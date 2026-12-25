@@ -54,7 +54,8 @@ jobs:
             pion/app/scripts/platform
             pion/station/scripts/ensure-pionc.sh
       # (the pin's toolchain, as ensure-pionc.sh keeps it: the Pion station's cache when the two pins are one)
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
+        id: toolchain
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/app/TOOLCHAIN') }}
@@ -65,6 +66,11 @@ jobs:
           pionc=$(PION_TOOLCHAIN_FILE=pion/app/TOOLCHAIN sh pion/station/scripts/ensure-pionc.sh --print-path)
           "$pionc" --version
           echo "PIONC=$pionc" >> "$GITHUB_ENV"
+      - if: github.ref == 'refs/heads/main' && steps.toolchain.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: ${{ steps.toolchain.outputs.cache-primary-key }}
       - name: fmt, check and test
         run: |
           "$PIONC" fmt --check pion/tools/apptools

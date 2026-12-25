@@ -309,7 +309,7 @@ class TestMqCancelStale(unittest.TestCase):
         self.assertEqual(cancelled, [])
         self.assertEqual(res["cancelled"], [])
 
-    def test_graphql_failure_null_truncation_and_non_queued_null_headcommit_disable_absence_cancel(self) -> None:
+    def test_graphql_failure_null_truncation_and_active_null_headcommit_disable_absence_cancel(self) -> None:
         bad_responses = [
             lambda *_a: (_ for _ in ()).throw(RuntimeError("502 Bad Gateway")),
             lambda *_a: {"data": {"repository": {"mergeQueue": None}}},
@@ -317,6 +317,12 @@ class TestMqCancelStale(unittest.TestCase):
             lambda *_a: {"errors": [{"message": "rate limited"}]},
             lambda *_a: _mq_response([SHA_LIVE], extra_nodes=[{"state": "AWAITING_CHECKS", "headCommit": None}]),
             lambda *_a: _mq_response([SHA_LIVE], extra_nodes=[{"state": "MERGEABLE", "headCommit": {"oid": "bad"}}]),
+            lambda *_a: _mq_response([SHA_LIVE], extra_nodes=[{"state": "LOCKED", "headCommit": None}]),
+            lambda *_a: _mq_response([SHA_LIVE], extra_nodes=[{"headCommit": None}]),
+            lambda *_a: _mq_response(
+                [SHA_LIVE],
+                extra_nodes=[{"state": "UNMERGEABLE", "headCommit": None}, {"state": "AWAITING_CHECKS", "headCommit": None}],
+            ),
         ]
         for idx, gql in enumerate(bad_responses):
             with self.subTest(case=idx):
@@ -368,6 +374,28 @@ class TestMqCancelStale(unittest.TestCase):
         )
         self.assertEqual(res["live_shas"], {SHA_LIVE})
         self.assertEqual(cancelled, [451])
+
+    def test_unmergeable_entry_with_null_headcommit_still_allows_absence_cancel(self) -> None:
+        # GitHub keeps an entry it is removing as UNMERGEABLE without a head commit, just as the groups behind it are
+        # replaced: the sweep that this triggers must still cancel the replaced groups' runs, and keep the live ones.
+        cancelled: list[int] = []
+        runs_by_wf = {
+            "pipeline.yml": [_run(461, SHA_STALE, age_s=120.0), _run(462, SHA_LIVE, age_s=120.0)],
+            "pion-station.yml": [],
+            "pion-station-main.yml": [_run(463, SHA_STALE, age_s=120.0)],
+            "pion-ui.yml": [],
+        }
+        res = mod.cancel_stale_runs(
+            env=_env(EVENT_NAME="push"),
+            now_epoch=NOW_EPOCH,
+            monotonic_fn=lambda: 100.0,
+            graphql_fn=lambda *_a: _mq_response([SHA_LIVE], extra_nodes=[{"state": "UNMERGEABLE", "headCommit": None}]),
+            list_runs_fn=lambda _api, _repo, wf, _tok, _t: runs_by_wf[wf],
+            cancel_run_fn=lambda _api, _repo, rid, _tok, _t: cancelled.append(rid) or 202,
+            log=lambda _m: None,
+        )
+        self.assertEqual(res["live_shas"], {SHA_LIVE})
+        self.assertEqual(cancelled, [461, 463])
 
     def test_ignores_non_merge_group_completed_and_self_workflow(self) -> None:
         cancelled: list[int] = []

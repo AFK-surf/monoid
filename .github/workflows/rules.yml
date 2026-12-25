@@ -155,7 +155,7 @@ jobs:
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: sh pion/station/scripts/ensure-pionc.sh
-      - if: steps.pion.outputs.cache-hit != 'true'
+      - if: github.ref == 'refs/heads/main' && steps.pion.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/pion-station-toolchain
@@ -374,7 +374,7 @@ jobs:
           fi
       - id: had
         if: steps.changes.outputs.skip != 'true'
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: ~/tamarin
           key: tamarin-1.12.0-maude-3.5.1
@@ -390,6 +390,11 @@ jobs:
           m=$(find ~/tamarin/maude -name 'maude*' -type f -perm -u+x | head -1)
           ln -sf "$m" bin/maude
           echo "$(dirname "$m")" > maude-lib
+      - if: github.ref == 'refs/heads/main' && steps.changes.outputs.skip != 'true' && steps.had.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/tamarin
+          key: ${{ steps.had.outputs.cache-primary-key }}
       - name: each lemma verified, each planted mistake caught
         if: steps.changes.outputs.skip != 'true'
         run: |
