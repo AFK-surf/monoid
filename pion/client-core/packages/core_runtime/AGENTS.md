@@ -21,6 +21,12 @@
 - `core_runtime` answers no protocol topic (`pion/client-core/packages/protocol/src/protocol.pion`) with a static placeholder: `pion/client-core/test/sfreplay-audit.test.mjs` holds the ledger's `static-stub` at 0 (`node pion/client-core/scripts/coverage-ledger.mjs` counts what is missing).
 - A connection shares one bounded kept-value store between the router and the runtime topics. A first reply consumes the saved delta base. Tokens for objects identify a value in this connection's run.
 - A `chat` made for the typed bus (`answer_chat_topic`'s `raw_md_bus`: the bus on and the subscription typed) carries each agent's kept Markdown JSON as a `Json::Str` in its tree's place, read by nothing on the way and crossing as `core_bus` `RawJson`. Whatever says such a value as JSON reads the trees back first (`bus_out.pion` `materialize_raw_md`), and nothing else reads its `md`.
+- A chat list said again gives way part way through to a chat being opened alone (`opening_waits`: `core_pion.c` counts
+  its `subscribe`), never to words typed or sent, and is made to its end after `LIST_GIVES_MOST` times or
+  `LIST_GIVES_US` in a row. One that stopped is no list: nothing of it is said or kept but the rows made, and every row
+  or station it took as changed is owed again beside what changed meanwhile (`sync`'s `cc_chats_give_way.pion`). A step
+  added to the list's making that grows with the chats asks `RowsMemo::stops` as it goes, reads the database only
+  through `RowsMemo::reading`, and keeps nothing outside the list being made of a read that failed.
 - `core_runtime` holds the app's subscriptions itself: a change `sync` tells only through `self.router` reaches none of them, so it is also handed to the runtime's drain (a `take_*` it reads) and said with `emit_topic_refresh`. Whatever changes which database is mounted says again every topic read of it (`emit_account_switch_refresh`).
 
 - Whether this device sends reports is asked only of `consent()` (`sync`'s `reports_consent.pion`), never of a prefs

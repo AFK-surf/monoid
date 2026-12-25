@@ -2,6 +2,7 @@
 // app's `libstillfail_shell` exports them (client/shell/src/sqlite_ffi.rs), passed to the system's SQLite, which a test
 // links where it has no shell.
 
+#include <stdint.h>
 #include "../../../../station/packages/sqlite_ffi/native/tmpdir_guard_test.c"
 #include <errno.h>
 #include <sqlite3.h>
@@ -27,6 +28,13 @@ int sql_native_test_gone(const char *path) {
     struct stat st;
     return lstat(path, &st) == -1 && errno == ENOENT;
 }
+
+// Two words a statement may give way to (`shell_native::set_waiting`, `with_waiting`), as the test says.
+static int64_t g_test_waiting[2];
+const int64_t *sql_native_test_waiting_word(int i) { return &g_test_waiting[i & 1]; }
+void sql_native_test_set_waiting(int i, int64_t n) { __atomic_store_n(&g_test_waiting[i & 1], n, __ATOMIC_RELEASE); }
+// (the shell itself, which these tests link none of, is told the word too)
+void bsh_set_waiting(const int64_t *word) { (void)word; }
 
 int sf_sqlite3_open_v2(const char *filename, sqlite3 **db, int flags, const char *vfs) { return sqlite3_open_v2(filename, db, flags, vfs); }
 int sf_sqlite3_close_v2(sqlite3 *db) { return sqlite3_close_v2(db); }

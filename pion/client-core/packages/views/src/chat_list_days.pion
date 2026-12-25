@@ -1,0 +1,70 @@
+// The days a chat list is bucketed into, of its rows as they are ordered.
+
+import "base_codec"
+import "i18n"
+
+/// `days: [{ daysAgo, label, items }]` (`daysAgo: -1` for pinned) of `projected`, and its rows with the day each is in.
+fn bucket_days(projected : Array[ProjectedItem], now_ms : Int64, tz_offset_ms : Int64, utc_offset_at : Option[(Int64) -> Int], lang : String) -> (Array[base_codec::Json], Array[DayRow]) {
+  let today = local_day_index(now_ms, tz_offset_ms)
+  let bucket_keys : Array[Int64] = []
+  let bucket_items : Map[Int64, Array[ProjectedItem]] = Map::new()
+  for i in 0..<projected.length() {
+    let it = projected[i]
+    // (by its own local day: a day ahead of today, its station's clock ahead, is a day of its own, `#days`)
+    let d_ago = match it.pinned_at {
+      Some(_) => PINNED_BUCKET
+      None => {
+        let offset_ms = match utc_offset_at {
+          Some(offset_at) => offset_at(it.last_active).to_int64() * 60000L
+          None => tz_offset_ms
+        }
+        today - local_day_index(it.last_active, offset_ms)
+      }
+    }
+    match bucket_items.get(d_ago) {
+      Some(xs) => xs.push(it)
+      None => {
+        bucket_keys.push(d_ago)
+        bucket_items.set(d_ago, [it])
+      }
+    }
+  }
+  // Sort bucket keys ascending (the pinned first, then a day ahead, 0 today, 1 yesterday, ...).
+  for i in 1..<bucket_keys.length() {
+    let cur = bucket_keys[i]
+    let mut j = i - 1
+    while j >= 0 && bucket_keys[j] > cur {
+      bucket_keys[j + 1] = bucket_keys[j]
+      j -= 1
+    }
+    bucket_keys[j + 1] = cur
+  }
+  let days_json : Array[base_codec::Json] = []
+  let day_rows : Array[DayRow] = []
+  for i in 0..<bucket_keys.length() {
+    let k = bucket_keys[i]
+    let xs = match bucket_items.get(k) {
+      Some(a) => a
+      None => []
+    }
+    // Use the civil days already computed above. The label never needs a second time-zone lookup.
+    let label = if k == PINNED_BUCKET {
+      i18n::tr(lang, "core-views.pinned")
+    } else {
+      day_bucket_label_at(k, (today - k) * 86400000L, today * 86400000L, 0, lang)
+    }
+    let rows : Array[base_codec::Json] = []
+    for j in 0..<xs.length() {
+      rows.push(xs[j].row)
+      day_rows.push(DayRow::{ label, row: xs[j].row, created_at: xs[j].created_at, last_active: xs[j].last_active })
+    }
+    let day_fields : Array[(String, base_codec::Json)] = [
+      ("daysAgo", base_codec::json_int64(if k == PINNED_BUCKET { -1L } else { k })),
+      ("label", base_codec::json_str(label)),
+    ]
+    // (`#days`' `pinned` and `at` are the core's own: `ChatDay` sends neither, `shapes/chat.ts`)
+    day_fields.push(("items", base_codec::json_arr(rows)))
+    days_json.push(base_codec::json_obj(day_fields))
+  }
+  (days_json, day_rows)
+}

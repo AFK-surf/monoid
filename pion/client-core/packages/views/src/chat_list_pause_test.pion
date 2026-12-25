@@ -1,0 +1,52 @@
+import "base_codec"
+
+fn clp_must(cond : Bool, msg : String) -> Unit { if !cond { panic("list pause: " + msg) } }
+
+/// A list with something of each kind of its reads held.
+fn clp_list(memo : RowsMemo) -> ListReads {
+  let list = memo.list_for("clp")
+  list.body = Some(base_codec::Json::Null)
+  list.window = Some([])
+  list.window_gen = 4L
+  list.adv_gen_from = 3L
+  list.counts.set("all", (3, 1))
+  list.group_sums.set("all", [])
+  list.workspace_sums = Some(([], group_index([])))
+  list.arc_threads = ["1"]
+  list.tags_checked = true
+  list.tags_ready = true
+  list
+}
+
+fn clp_held(list : ListReads) -> Bool {
+  list.body.is_some() || list.window.is_some() || list.counts.length() > 0 || list.group_sums.length() > 0 ||
+  list.workspace_sums.is_some() || list.arc_threads.length() > 0 || list.tags_checked || list.tags_ready
+}
+
+test "a list that stopped part way keeps none of its reads; one whole before the stop keeps all, and one not asked to stop never looks" {
+  let memo = RowsMemo::new()
+  let looks = [0]
+  let list = clp_list(memo)
+  clp_must(!memo.stops() && !memo.gave_way() && !memo.pause_end(), "nothing asked it to stop")
+  // stopped part way: dropped, and only at the pause's end
+  memo.pause_begin(fn() -> Bool { looks[0] += 1; looks[0] >= 2 })
+  memo.making(list)
+  clp_must(!memo.stops() && memo.stops() && memo.stops(), "stops at its second look")
+  clp_must(looks[0] == 2, "asks no more once stopped: " + looks[0].to_string())
+  clp_must(memo.pause_end() && !clp_held(list), "half a list was kept")
+  clp_must(!memo.stops() && looks[0] == 2, "the pause outlived its list")
+  // whole, then stopped in what is made of it
+  let _ = clp_list(memo)
+  memo.pause_begin(fn() -> Bool { looks[0] += 1; looks[0] >= 4 })
+  memo.making(list)
+  clp_must(!memo.stops(), "not yet")
+  memo.list_whole()
+  clp_must(memo.stops() && memo.pause_end(), "stopped after it was whole")
+  clp_must(clp_held(list), "a whole list was dropped")
+  // stopped, then said whole: it is not
+  memo.pause_begin(fn() -> Bool { true })
+  memo.making(list)
+  clp_must(memo.stops(), "at once")
+  memo.list_whole()
+  clp_must(memo.pause_end() && !clp_held(list), "a stopped list was taken for whole")
+}
