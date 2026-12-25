@@ -1626,13 +1626,29 @@ echo ${shellKey}
   assert.match(keepStep, /ci_core_reach\.py check "\$reach_out" "\$RUNNER_TEMP\/station-host-sessions-said\.out" \|\| keep=false/);
   assert.match(keepStep, /ci_core_reach\.py check --filtered "\$reach_out" "\$guards_out" \|\| keep=false/);
   assert.match(keepStep, /if \[ "\$keep" != true \]; then\n[\s\S]*?ok=false[\s\S]*?exit 0\n\s+fi\n/);
-  // Both jobs check out what their snapshots are taken and checked with.
-  for (const [what, src] of [["pipeline.yml", pipeline], ["macos-pion-cache.yml", warmer]] as const) {
-    const paths = /sparse-checkout: &station-host-paths \|\n((?: {12}.*\n)+)|&station-host-paths \|\n((?: {12}.*\n)+)/.exec(src);
-    const list = (paths?.[1] ?? paths?.[2] ?? "").split("\n").map((l) => l.trim());
-    for (const script of ["ci_core_reach.py", "ci_mq_artifact.py", "ci_plan_pion_ui.py"]) {
-      assert.ok(list.includes(`/pion/app/scripts/${script}`), `${what} checks out ${script}`);
-    }
+  // Both jobs check out what their snapshots are taken and checked with, in the checkout mode each workflow uses.
+  const pipelinePathsMatch = /sparse-checkout-cone-mode: false\n {10}sparse-checkout: &station-host-paths \|\n((?: {12}.*\n)+)/.exec(pipeline);
+  assert.ok(pipelinePathsMatch, "pipeline.yml defines non-cone &station-host-paths");
+  const pipelinePaths = pipelinePathsMatch[1]!.split("\n").map((l) => l.trim()).filter(Boolean);
+  for (const script of ["ci_core_reach.py", "ci_mq_artifact.py", "ci_plan_pion_ui.py"]) {
+    assert.ok(pipelinePaths.includes(`/pion/app/scripts/${script}`), `pipeline.yml checks out ${script}`);
+  }
+  const warmerPathsMatch = /sparse-checkout: &station-host-paths \|\n((?: {12}.*\n)+)/.exec(warmer);
+  assert.ok(warmerPathsMatch, "macos-pion-cache.yml defines cone-mode &station-host-paths");
+  assert.doesNotMatch(warmer, /sparse-checkout-cone-mode:\s*false/, "macos-pion-cache.yml uses cone mode");
+  const warmerPaths = warmerPathsMatch[1]!.split("\n").map((l) => l.trim()).filter(Boolean);
+  assert.ok(warmerPaths.includes("pion/app/scripts"), "macos-pion-cache.yml checks out pion/app/scripts in cone mode");
+  for (const entry of warmerPaths) {
+    assert.doesNotMatch(entry, /\.(py|sh|ts|mjs|js|json|toml|lock|yml|yaml)$/, `macos-pion-cache.yml cone-mode entry must be a directory: ${entry}`);
+  }
+  const coneTmp = mkdtempSync(join(tmpdir(), "mac-cone-"));
+  try {
+    assert.equal(spawnSync("git", ["init", "-q"], { cwd: coneTmp, encoding: "utf8" }).status, 0);
+    assert.equal(spawnSync("git", ["sparse-checkout", "init", "--cone"], { cwd: coneTmp, encoding: "utf8" }).status, 0);
+    const coneSet = spawnSync("git", ["sparse-checkout", "set", "--", ...warmerPaths], { cwd: coneTmp, encoding: "utf8" });
+    assert.equal(coneSet.status, 0, `macos-pion-cache.yml &station-host-paths must be valid cone-mode directories: ${coneSet.stderr}`);
+  } finally {
+    rmSync(coneTmp, { recursive: true, force: true });
   }
   assert.match(warmerSessionsBlock, /pion-station-reach-host-sessions-darwin-arm64-v3-\$\{tc_sha\}-\$\{shell_key\}\$\{pionc_sha\}/);
   assert.match(macSessionsJob, /pion-station-reach-host-sessions-darwin-arm64-v3-\$\{toolchain_rev\}-\$\{shell_key\}\$\{pionc_sha\}/);
