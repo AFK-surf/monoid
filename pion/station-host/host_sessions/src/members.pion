@@ -241,7 +241,10 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   if path.starts_with("/copies/") && !(ask.method == "GET" && path == "/copies/settings") { return copies_route(owner,pool,remoting,ask,path,query) }
   match session_files_route(w,s,db,owner,pool,ask,path,query) { Some(r) => return r; None => () }
   match session_preview_route(w,db,owner,pool,ask,path,query) { Some(r) => return r; None => () }
-  match git_identities_route(owner.data,Some(ask.viewer),home_workspace(w,owner.data),ask.method,path,query,ask.body,clock_now_ms(w)) { Some(r) => return Some(r); None => () }
+  match git_identities_route(owner.data,Some(ask.viewer),home_workspace(w,owner.data),ask.method,path,query,ask.body,clock_now_ms(w),told=fn(ws : String, sub : String) {
+    remoting.events.tell("gitIdentity",base_codec::json_obj([("workspace",base_codec::json_str(ws))]),base_codec::json_obj([("workspace",base_codec::json_str(ws)),("subs",base_codec::json_arr([base_codec::json_str(sub)]))]),
+      Some("gitIdentity\u{0}" + ws + "\u{0}" + sub))
+  }) { Some(r) => return Some(r); None => () }
   let parts = path.split("/")
   if ask.method == "POST" && parts.length() == 4 && parts[1] == "threads" && parts[3] == "report" && feedback_offered(w,owner.data,app) {
     return member_thread_report(w,db,owner,pool,ask,parts[2],updates=updates)

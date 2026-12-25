@@ -1,0 +1,401 @@
+// The Git commit identity a person uses in every workspace of theirs (设置 › 账号): one choice, filled in once, kept in
+// each workspace's database (`workspace_pref(ws, "gitPersonalPrefs")`: `{sub, personal, owed, met, old, fold}`) as
+// `cc_progress.pion` keeps the progress choice, the newest of them theirs. A workspace's own (`cc_git_identity.pion`)
+// stands over it there, name and email each by itself, on the station that starts the agents.
+//
+// Carried by that file's one read of a station (`GET /git-identities`, its `personal`) and written back alone where the
+// station lacks it (`PUT {personal}`), so opening a station asks nothing more. A station whose answer does not name
+// `personal` is from before (`old`): it uses the workspace's own alone, and the pages say so.
+//
+// `fold` is the way over from before, when each workspace had to be filled in: as the person first sets this, a
+// workspace whose own says the same is to follow it. Its own is cleared only once every station of the workspace holds
+// this one: cleared earlier, a station from before would commit under the machine's name.
+
+import "base_codec"
+import "i18n"
+import "present"
+import "protocol"
+import "sql"
+import "store"
+import "views"
+
+let GIT_PERSONAL_PREF : String = "gitPersonalPrefs"
+
+/// The choice as kept and carried; both words empty is one cleared, kept so an older one never comes back.
+struct GitPersonal {
+  name : String
+  email : String
+  rev : Int64
+  at : Int64
+}
+
+struct GitPersonalHeld {
+  personal : Option[GitPersonal]
+  owed : Array[String]
+  met : Array[String]
+  old : Array[String]
+  /// The workspace's own words to clear once every station holds the person's.
+  fold : Option[(String, String)]
+}
+
+fn git_personal_of(raw : Option[base_codec::Json]) -> Option[GitPersonal] {
+  match raw {
+    Some(base_codec::Json::Obj(fields)) => {
+      let j = base_codec::Json::Obj(fields)
+      match (base_codec::json_get(j, "gitName"), base_codec::json_get(j, "gitEmail"), progress_count(base_codec::json_get(j, "rev"), 1L), progress_count(base_codec::json_get(j, "at"), 0L)) {
+        (Some(base_codec::Json::Str(name)), Some(base_codec::Json::Str(email)), Some(rev), Some(at)) => Some(GitPersonal::{ name, email, rev, at })
+        _ => None
+      }
+    }
+    _ => None
+  }
+}
+
+fn git_personal_json(p : GitPersonal) -> base_codec::Json {
+  base_codec::json_obj([
+    ("gitName", base_codec::json_str(p.name)),
+    ("gitEmail", base_codec::json_str(p.email)),
+    ("rev", base_codec::json_int64(p.rev)),
+    ("at", base_codec::json_int64(p.at)),
+  ])
+}
+
+/// Whether `a` stands over `b`: the higher `rev`, then the later `at`, then the larger words (the station's the same).
+fn git_personal_over(a : GitPersonal, b : GitPersonal) -> Bool {
+  if a.rev != b.rev {
+    return a.rev > b.rev
+  }
+  if a.at != b.at {
+    return a.at > b.at
+  }
+  if a.name != b.name {
+    return a.name > b.name
+  }
+  a.email > b.email
+}
+
+fn git_personal_same(a : GitPersonal, b : GitPersonal) -> Bool {
+  !git_personal_over(a, b) && !git_personal_over(b, a)
+}
+
+/// What is kept in `ws` for person `sub`; a record that cannot be read is an error, never none: nothing is written
+/// over it.
+fn ClientCore::gp_held_read(self : ClientCore, ws : String, sub : String) -> Result[GitPersonalHeld, String] {
+  let none = GitPersonalHeld::{ personal: None, owed: [], met: [], old: [], fold: None }
+  let raw = match store::get_workspace_pref(self.db, ws, GIT_PERSONAL_PREF) {
+    sql::SqlResult::Ok(Some(s)) =>
+    match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => return Err("gitPersonalPrefs: not JSON")
+    }
+    sql::SqlResult::Ok(None) => return Ok(none)
+    sql::SqlResult::Err(e) => return Err(e.to_string())
+  }
+  match base_codec::json_get(raw, "sub") {
+    Some(base_codec::Json::Str(s)) => if s != sub { return Ok(none) }
+    _ => return Ok(none)
+  }
+  let fold = match base_codec::json_get(raw, "fold") {
+    Some(base_codec::Json::Arr(words)) if words.length() == 2 =>
+    match (words[0], words[1]) {
+      (base_codec::Json::Str(n), base_codec::Json::Str(e)) => Some((n, e))
+      _ => None
+    }
+    _ => None
+  }
+  Ok(GitPersonalHeld::{
+    personal: git_personal_of(base_codec::json_get(raw, "personal")),
+    owed: present::ch_strings(present::cj_arr(raw, "owed")),
+    met: present::ch_strings(present::cj_arr(raw, "met")),
+    old: present::ch_strings(present::cj_arr(raw, "old")),
+    fold,
+  })
+}
+
+/// For what only shows it: none read is none.
+fn ClientCore::gp_held(self : ClientCore, ws : String, sub : String) -> GitPersonalHeld {
+  match self.gp_held_read(ws, sub) {
+    Ok(h) => h
+    Err(_) => GitPersonalHeld::{ personal: None, owed: [], met: [], old: [], fold: None }
+  }
+}
+
+fn ClientCore::gp_write(self : ClientCore, ws : String, sub : String, h : GitPersonalHeld, staged : Bool = false) -> Result[Unit, String] {
+  let raw = base_codec::json_stringify(base_codec::json_obj([
+    ("sub", base_codec::json_str(sub)),
+    ("personal", match h.personal { Some(p) => git_personal_json(p); None => base_codec::json_null() }),
+    ("owed", present::ch_str_arr(h.owed)),
+    ("met", present::ch_str_arr(h.met)),
+    ("old", present::ch_str_arr(h.old)),
+    ("fold", match h.fold { Some((n, e)) => base_codec::json_arr([base_codec::json_str(n), base_codec::json_str(e)]); None => base_codec::json_null() }),
+  ]))
+  match if staged { self.put_workspace_pref_soon_staged(ws, GIT_PERSONAL_PREF, raw) } else { self.put_workspace_pref_soon(ws, GIT_PERSONAL_PREF, raw) } {
+    sql::SqlResult::Ok(_) => {
+      self.device_touch("settings")
+      self.gi_touch()
+      Ok(())
+    }
+    sql::SqlResult::Err(e) => Err(e.to_string())
+  }
+}
+
+/// The person's: the newest of what their workspaces keep.
+fn ClientCore::gp_now_read(self : ClientCore, sub : String) -> Result[Option[GitPersonal], String] {
+  let mut out : Option[GitPersonal] = None
+  for ws in self.progress_workspaces() {
+    match self.gp_held_read(ws, sub)?.personal {
+      Some(p) => out = match out { Some(o) => if git_personal_over(p, o) { Some(p) } else { Some(o) }; None => Some(p) }
+      None => ()
+    }
+  }
+  Ok(out)
+}
+
+/// Its words, none where nothing is set.
+fn ClientCore::gp_words(self : ClientCore, sub : String) -> Option[(String, String)] {
+  match self.gp_now_read(sub) {
+    Ok(Some(p)) => if p.name.length() > 0 || p.email.length() > 0 { Some((p.name, p.email)) } else { None }
+    _ => None
+  }
+}
+
+/// `given` kept in every workspace of theirs where it is newer, and owed to each of their stations but the one that
+/// said it. `chosen` where the person sets it here: a workspace whose own says the same is then to follow it, the
+/// first time.
+fn ClientCore::gp_take(self : ClientCore, sub : String, given : GitPersonal, besides : String, chosen : Bool) -> Result[Unit, String] {
+  let was = self.gp_now_read(sub)?
+  match was {
+    Some(w) => if !git_personal_over(given, w) { return Ok(()) }
+    None => ()
+  }
+  let first = match was { Some(w) => w.name.length() == 0 && w.email.length() == 0; None => true }
+  let held : Array[(String, GitPersonalHeld)] = []
+  for ws in self.progress_workspaces() {
+    held.push((ws, self.gp_held_read(ws, sub)?))
+  }
+  let reached : Array[String] = []
+  for h in held {
+    let (ws, prev) = h
+    let owed : Array[String] = []
+    for id in self.gi_station_ids(ws) {
+      let address = ws + "/" + id
+      if address == besides {
+        continue
+      }
+      if !prev.old.contains(id) {
+        owed.push(id)
+      }
+      // (one from before too: it may have been brought up to date since)
+      if self.gi_reached(address) {
+        reached.push(address)
+      }
+    }
+    let fold = if chosen && first && (given.name.length() > 0 || given.email.length() > 0) {
+      let own_held = self.gi_held(ws, sub)
+      match (own_held.confirmed, own_held.pending) {
+        (Some(own), None) =>
+        if (own.name.length() == 0 || own.name == given.name) && (own.email.length() == 0 || own.email == given.email) { Some((own.name, own.email)) } else { None }
+        _ => None
+      }
+    } else if given.name.length() == 0 && given.email.length() == 0 {
+      // (nothing left to follow: the workspace keeps its own)
+      None
+    } else {
+      prev.fold
+    }
+    self.gp_write(ws, sub, GitPersonalHeld::{ ..prev, personal: Some(given), owed, fold }, staged=!chosen)?
+  }
+  for address in reached {
+    self.gi_enqueue(address)
+  }
+  Ok(())
+}
+
+/// Station `id` of `ws` heard: which lists it stands in, written where that moved.
+fn ClientCore::gp_mark(self : ClientCore, ws : String, sub : String, id : String, owed~ : Bool, old~ : Bool) -> Unit {
+  let prev = match self.gp_held_read(ws, sub) {
+    Ok(h) => h
+    Err(_) => return
+  }
+  let next = GitPersonalHeld::{ ..prev, owed: views::gi_flag(prev.owed, id, owed), met: views::gi_flag(prev.met, id, !old), old: views::gi_flag(prev.old, id, old) }
+  if next.owed.contains(id) == prev.owed.contains(id) && next.met.contains(id) == prev.met.contains(id) && next.old.contains(id) == prev.old.contains(id) {
+    return
+  }
+  let _ = self.gp_write(ws, sub, next, staged=true)
+}
+
+/// Station `address` answered its read (`said`; none: it has no such route at all): the newer kept, what it lacks
+/// brought. Before `gi_read` reads what is kept of the workspace's own, which `gp_fold` may move.
+fn ClientCore::gp_heard(self : ClientCore, address : String, ws : String, id : String, sub : String, epoch : Int64, said : Option[base_codec::Json]) -> Unit {
+  let told = match said { Some(s) => base_codec::json_get(s, "personal"); None => None }
+  if told is None {
+    self.gp_mark(ws, sub, id, owed=false, old=true)
+    return
+  }
+  let there = git_personal_of(told)
+  match there {
+    Some(t) => { let _ = self.gp_take(sub, t, address, false) }
+    None => ()
+  }
+  let now = match self.gp_now_read(sub) {
+    Ok(n) => n
+    Err(_) => return
+  }
+  let bring = match (now, there) {
+    (Some(n), Some(t)) => if git_personal_over(n, t) { Some(n) } else { None }
+    (n, None) => n
+    (None, _) => None
+  }
+  match bring {
+    // (who only reads the workspace writes nothing there: theirs is not owed to it)
+    Some(p) if self.choose_role(ws) != "viewer" => {
+      self.gp_mark(ws, sub, id, owed=true, old=false)
+      let _ = self.station_send_reply_k(address, "PUT", "/git-identities", base_codec::json_obj([("personal", git_personal_json(p))]), "git-personal-write", fn(got : StationReply) -> Unit {
+        if self.account_epoch != epoch || self.gi_who(ws) != Some(sub) {
+          return
+        }
+        match got {
+          StationReply::Answered(status, back) =>
+          if status >= 200 && status < 300 {
+            match git_personal_of(base_codec::json_get(back, "personal")) {
+              Some(kept) => {
+                let _ = self.gp_take(sub, kept, address, false)
+                let settled = match self.gp_now_read(sub) { Ok(Some(n)) => git_personal_same(n, kept); _ => false }
+                self.gp_mark(ws, sub, id, owed=!settled, old=false)
+              }
+              None => ()
+            }
+          } else if status == 403 {
+            self.gp_mark(ws, sub, id, owed=false, old=false)
+          }
+          // (not answered: still owed, brought as its stream opens again)
+          StationReply::Refused(_) | StationReply::NotAnswered(_) => ()
+        }
+        self.gp_fold(ws, sub)
+      })
+    }
+    _ => self.gp_mark(ws, sub, id, owed=false, old=false)
+  }
+  self.gp_fold(ws, sub)
+}
+
+/// The workspace's own cleared where it is to follow (`fold`) and every station of it holds the person's.
+fn ClientCore::gp_fold(self : ClientCore, ws : String, sub : String) -> Unit {
+  let held = match self.gp_held_read(ws, sub) {
+    Ok(h) => h
+    Err(_) => return
+  }
+  let (name, email) = match held.fold {
+    Some(words) => words
+    None => return
+  }
+  let own = self.gi_held(ws, sub)
+  // (changed or cleared since: the person's later word)
+  let stands = match (own.confirmed, own.pending) {
+    (Some(c), None) => c.name == name && c.email == email
+    _ => false
+  }
+  if !stands {
+    let _ = self.gp_write(ws, sub, GitPersonalHeld::{ ..held, fold: None }, staged=true)
+    return
+  }
+  if self.choose_role(ws) == "viewer" {
+    return
+  }
+  for id in self.gi_station_ids(ws) {
+    if !held.met.contains(id) || held.owed.contains(id) {
+      return
+    }
+  }
+  match self.gp_write(ws, sub, GitPersonalHeld::{ ..held, fold: None }, staged=true) {
+    Ok(_) => { let _ = self.gi_begin(ws, sub, "clear", "", "") }
+    Err(_) => ()
+  }
+}
+
+/// Whether station `id` of `ws` is to be read for it though its stream only went on: owed it, or never heard of it.
+fn ClientCore::gp_wants(self : ClientCore, ws : String, sub : String, id : String) -> Bool {
+  let h = self.gp_held(ws, sub)
+  h.owed.contains(id) || (!h.met.contains(id) && !h.old.contains(id))
+}
+
+/// What 设置 › 账号 shows (`GitPersonalShown`): the person's words; where none are set, the workspace's own set last,
+/// to begin from; the stations from before, by name.
+fn ClientCore::gp_shown(self : ClientCore, ws : String) -> base_codec::Json {
+  let mut name = ""
+  let mut email = ""
+  let fields : Array[(String, base_codec::Json)] = []
+  let outdated : Array[String] = []
+  match self.progress_who(ws) {
+    Some(sub) =>
+    match self.gp_words(sub) {
+      Some((n, e)) => {
+        name = n
+        email = e
+        for w in self.progress_workspaces() {
+          let old = self.gp_held(w, sub).old
+          if old.length() > 0 {
+            for s in self.gi_stations(w) {
+              if old.contains(s.0) && !outdated.contains(s.1) {
+                outdated.push(s.1)
+              }
+            }
+          }
+        }
+      }
+      None => {
+        let mut last : Option[views::GiConfirmed] = None
+        for w in self.progress_workspaces() {
+          match self.gi_held(w, sub).confirmed {
+            Some(c) => if (match last { Some(l) => c.at > l.at; None => true }) { last = Some(c) }
+            None => ()
+          }
+        }
+        match last {
+          Some(l) => {
+            fields.push(("suggestName", base_codec::json_str(l.name)))
+            fields.push(("suggestEmail", base_codec::json_str(l.email)))
+          }
+          None => ()
+        }
+      }
+    }
+    None => ()
+  }
+  fields.push(("gitName", base_codec::json_str(name)))
+  fields.push(("gitEmail", base_codec::json_str(email)))
+  fields.push(("outdated", present::ch_str_arr(outdated)))
+  base_codec::json_obj(fields)
+}
+
+/// `gitIdentity.setPersonal {workspace, gitName, gitEmail}`: kept at once and carried to every workspace's stations;
+/// both empty clears it.
+fn ClientCore::gp_set(self : ClientCore, ws : String, params : base_codec::Json) -> Result[Int, protocol::CoreError] {
+  let sub = self.gi_refused(ws, false)?
+  let (name, email) = match views::gi_set_words(params) {
+    Ok(words) => words
+    Err("core-misc.gitIdentity.valueRequired") => ("", "")
+    Err(key) => return Err(invalid_params(i18n::tr(self.lang, key)))
+  }
+  let failed = fn(why : String) -> protocol::CoreError { protocol::CoreError::{ code: "sql_error", message: why } }
+  let was = match self.gp_now_read(sub) {
+    Ok(w) => w
+    Err(why) => return Err(failed(why))
+  }
+  let same = match was {
+    Some(w) => w.name == name && w.email == email
+    None => name.length() == 0 && email.length() == 0
+  }
+  if !same {
+    let at = self.choose_now()
+    let rev = match was {
+      Some(w) => if w.rev + 1L > at { w.rev + 1L } else { at }
+      None => if at > 1L { at } else { 1L }
+    }
+    match self.gp_take(sub, GitPersonal::{ name, email, rev, at }, "", true) {
+      Ok(_) => ()
+      Err(why) => return Err(failed(why))
+    }
+  }
+  Ok(self.git_identity.seq)
+}

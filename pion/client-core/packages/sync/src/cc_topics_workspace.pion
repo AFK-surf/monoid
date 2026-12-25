@@ -1432,6 +1432,8 @@ fn ClientCore::evaluate_settings_topic(self : ClientCore, id : Int64, topic : pr
       let (minutes, strength, during_turn, seq) = self.progress_shown(if scope_ok { ws_scope } else { "" })
       let (rs_on, rs_seq) = self.reply_suggest_shown(if scope_ok { ws_scope } else { "" })
       let shown = present::cj_with(present::cj_with(present::cj_with(present::cj_with(present::cj_with(present::cj_with(j, "progressMinutes", base_codec::json_int64(minutes)), "progressStrength", base_codec::json_str(strength)), "progressDuringTurn", base_codec::json_bool(during_turn)), "progressSeq", base_codec::json_int64(seq)), "replySuggest", base_codec::json_bool(rs_on)), "replySuggestSeq", base_codec::json_int64(rs_seq))
+      // (the Git identity the person uses in every workspace, 设置 › 账号: `cc_git_personal.pion`) // non-ui: a page's name
+      let shown = present::cj_with(shown, "gitPersonal", self.gp_shown(if scope_ok { ws_scope } else { "" }))
       return Some(protocol::CoreEvent::Value(id, shown, None))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))

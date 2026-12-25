@@ -426,14 +426,31 @@ fn ensure_fx_git_identities() -> Unit {
   if !fixture_open.git_identities_ready {
     fixture_open.git_identities_ready = true
     fx_git_identities.set("ws1", ("Lin", "lin@spark.example.com"))
-    fx_git_identities.set("ws2", ("Lin", "lin@personal.example.com"))
+    fx_git_identities.set("ws2", ("", ""))
   }
+}
+
+/// The Git identity the made-up person uses in every workspace (`settings.gitPersonal`), the workspace's own set last to
+/// begin from where none is.
+fn fx_git_personal_json() -> codec::Json {
+  let (name, email) = fx_git_personal.v
+  let pairs = [("gitName", str(name)), ("gitEmail", str(email)), ("outdated", codec::Json::Array(collections::arr_map(fx_git_outdated.v, str)))]
+  if name == "" && email == "" {
+    pairs.push(("suggestName", str("Lin")))
+    pairs.push(("suggestEmail", str("lin@personal.example.com")))
+  }
+  obj(pairs)
 }
 
 fn fx_git_identity_json(ws : String) -> codec::Json {
   ensure_fx_git_identities()
   let pair = collections::ordered_map_get_mapkey(fx_git_identities, ws).unwrap_or(("", ""))
-  obj([("gitName", str(pair.0)), ("gitEmail", str(pair.1)), ("outdated", codec::Json::Array(collections::arr_map(fx_git_outdated.v, str))), ("error", str(fx_git_error.v)), ("seq", codec::Json::Number(1.0, Option::None))])
+  let pairs = [("gitName", str(pair.0)), ("gitEmail", str(pair.1)), ("outdated", codec::Json::Array(collections::arr_map(fx_git_outdated.v, str))), ("error", str(fx_git_error.v)), ("seq", codec::Json::Number(1.0, Option::None))]
+  if fx_git_personal.v.0 != "" || fx_git_personal.v.1 != "" {
+    pairs.push(("personalName", str(fx_git_personal.v.0)))
+    pairs.push(("personalEmail", str(fx_git_personal.v.1)))
+  }
+  obj(pairs)
 }
 
 ///|
@@ -444,9 +461,10 @@ fn fixture_reset() -> Unit {
   fx_referral.v = ""
   fx_progress.v = (10.0, "require", false)
   fx_reply_suggest.v = true
+  fx_git_personal.v = ("Lin", "lin@personal.example.com")
   fx_git_identities.clear()
   fx_git_identities.set("ws1", ("Lin", "lin@spark.example.com"))
-  fx_git_identities.set("ws2", ("Lin", "lin@personal.example.com"))
+  fx_git_identities.set("ws2", ("", ""))
   fixture_open.git_identities_ready = true
   fx_git_outdated.v = []
   fx_git_error.v = ""
@@ -2045,7 +2063,14 @@ pub fn fixture_page(mode : String) -> String {
     "settings-workspace-git-unset" => {
       ensure_fx_git_identities()
       fx_git_identities.set("ws1", ("", ""))
+      fx_git_personal.v = ("", "")
     }
+    // (the workspace with none of its own: what the person uses everywhere)
+    "settings-workspace-git-follows" => {
+      ensure_fx_git_identities()
+      fx_git_identities.set("ws1", ("", ""))
+    }
+    "settings-me-git-unset" => fx_git_personal.v = ("", "")
     _ => fx_connect_step.v = "team"
   }
   // a new connect's dialog over 连接 (src/sfpages new_connect.mbt), at the step said above
@@ -2098,7 +2123,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-about-flow" | "settings-about-traced" => "about"
     "settings-fonts-coming" | "settings-fonts-code" => "fonts"
     "settings-prices" => "prices:7"
-    "settings-workspace-l4es-bound" | "settings-l4es" | "settings-l4es-bound" | "settings-workspace-garden-bound" | "settings-garden" | "settings-garden-pending" | "settings-garden-bound" | "settings-garden-reconnect-pending" | "settings-workspace-provision-keys" | "settings-provision-keys" | "settings-provision-keys-operator" | "settings-serverless-new" | "settings-serverless-remove-only" | "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" | "settings-workspace-personal" | "settings-workspace-git-outdated" | "settings-workspace-git-unset" => "workspace"
+    "settings-workspace-git-follows" | "settings-workspace-l4es-bound" | "settings-l4es" | "settings-l4es-bound" | "settings-workspace-garden-bound" | "settings-garden" | "settings-garden-pending" | "settings-garden-bound" | "settings-garden-reconnect-pending" | "settings-workspace-provision-keys" | "settings-provision-keys" | "settings-provision-keys-operator" | "settings-serverless-new" | "settings-serverless-remove-only" | "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" | "settings-workspace-personal" | "settings-workspace-git-outdated" | "settings-workspace-git-unset" => "workspace"
     "settings-stations-serverless" | "settings-stations-motion" | "settings-stations-incompatible" | "settings-stations-low" | "settings-stations-unmarked" | "settings-stations-os" | "settings-stations-updating" =>
     "stations"
     "settings-connects-motion" => "connects"
@@ -2150,7 +2175,7 @@ pub fn fixture_page(mode : String) -> String {
     // (an account on several stations by its key, and one station's profiles from its page)
     "settings-profile-account" => "profile-account:ws1/st1/cc"
     "settings-profiles-station" | "settings-profiles-station-console-only" => "profiles:ws1/st1"
-    "settings-me-reading" => "me"
+    "settings-me-reading" | "settings-me-git-unset" => "me"
     // (the account's referrals: one of three counted, at the standard plan already, on the test channel's plan, and a
     // cloud from before that refuses them, as 账号 is everywhere else)
     "settings-me-referral" | "settings-me-referral-capped" | "settings-me-referral-beta" | "settings-me-referral-old" => {
@@ -4434,7 +4459,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     })]),)
     // what the settings say of the workspace (the core's views/settings.ts)
     "settings" =>
-    Some(obj([("progressMinutes", codec::Json::Number(fx_progress.v.0, Option::None)), ("progressStrength", str(fx_progress.v.1)), ("progressDuringTurn", if fx_progress.v.2 { codec::Json::True } else { codec::Json::False }), ("replySuggest", if fx_reply_suggest.v { codec::Json::True } else { codec::Json::False })]),)
+    Some(obj([("progressMinutes", codec::Json::Number(fx_progress.v.0, Option::None)), ("progressStrength", str(fx_progress.v.1)), ("progressDuringTurn", if fx_progress.v.2 { codec::Json::True } else { codec::Json::False }), ("replySuggest", if fx_reply_suggest.v { codec::Json::True } else { codec::Json::False }), ("gitPersonal", fx_git_personal_json())]),)
     // (as the core answers it: every tab, the one asked (`part`, the first where none or another is said) with its
     // days, its first `limit` of them; two changes, none more)
     // (as the core answers it: every tab, the one asked (`part`, the first where none or another is said) with its
@@ -5474,6 +5499,11 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
       ensure_fx_git_identities()
       fx_git_identities.set(ws_id, (gn, ge))
       fx_git_error.v = ""
+      fx_changed()
+      Some(Ok(obj([("ok", codec::Json::True), ("seq", codec::Json::Number(2.0, Option::None))])))
+    }
+    "gitIdentity.setPersonal" => {
+      fx_git_personal.v = (utf16::trim(text(p, "gitName"), chars=" \t\r\n"), utf16::trim(text(p, "gitEmail"), chars=" \t\r\n"))
       fx_changed()
       Some(Ok(obj([("ok", codec::Json::True), ("seq", codec::Json::Number(2.0, Option::None))])))
     }

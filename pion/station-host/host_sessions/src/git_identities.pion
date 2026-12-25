@@ -54,9 +54,19 @@ fn git_identity_tool(data : String, db : sql_db::Db, home : Option[String], key 
     }
     let email = target()?
     let status = prop(station_drivers::git_identities_get_response(raw,workspace,email),"me")
-    let active = station_drivers::resolve_session_git_identity_from_json(raw,Some(workspace),Some(email)).is_some()
+    let used = station_drivers::resolve_session_git_identity_from_json(raw,Some(workspace),Some(email))
+    let active = used.is_some()
     let fields : Array[(String,base_codec::Json)] = [("workspace",base_codec::json_str(workspace))]
     match status { Obj(fs) => { for f in fs { fields.push(f) } }; _ => () }
+    // (what the member uses in every workspace, set in their own account settings; the workspace's own stands over it)
+    match station_drivers::git_personal_get(raw,workspace,email) {
+      Some(p) if p.git_name != "" || p.git_email != "" => fields.push(("personal",base_codec::json_obj([("gitName",base_codec::json_str(p.git_name)),("gitEmail",base_codec::json_str(p.git_email))])))
+      _ => ()
+    }
+    match used {
+      Some(u) => fields.push(("effective",base_codec::json_obj([("gitName",base_codec::json_str(u.git_name.unwrap_or(""))),("gitEmail",base_codec::json_str(u.git_email.unwrap_or("")))])))
+      None => ()
+    }
     fields.push(("active",base_codec::json_bool(active)))
     fields.push(("note",base_codec::json_str(if active {
       "Active: sessions and local jobs for this member in this workspace automatically inject their Git user.name/user.email via GIT_CONFIG_*."
@@ -115,9 +125,25 @@ fn git_said(e : String) -> host_http::Reply {
   said(400, e)
 }
 
+// A member's own identity for every workspace, brought here by their device: nobody writes another's.
+fn git_personal_put(data : String, viewer : Option[host_mesh::Viewer], viewer_email : Option[String], ws : String, raw : base_codec::Json, told : Option[(String,String) -> Unit]) -> host_http::Reply {
+  let (v,email) = match (viewer,viewer_email) { (Some(v),Some(e)) => (v,e); _ => return said(403,"a personal Git identity is a person's own") }
+  let given = match station_drivers::git_personal_of(raw) { Ok(p) => p; Err(e) => return git_said(e) }
+  let (next,now) = match station_drivers::git_personal_set_json(read_git_identities(data),ws,email,given) { Ok(r) => r; Err(e) => return git_said(e) }
+  match next {
+    Some(file) => {
+      match write_git_identities(data,file) { Err(e) => return said(500,e); Ok(_) => () }
+      match told { Some(f) => f(ws,v.sub); None => () }
+    }
+    None => ()
+  }
+  reply(200,base_codec::json_stringify(base_codec::json_obj([("personal",station_drivers::git_personal_json(now))])))
+}
+
 // `GET`, `PUT`, `DELETE /git-identities` (git-identity/module.ts `gitIdentityRoutes`) for a member in their workspace,
 // or the station's own door in its home workspace (`viewer` None: its local admin, who manages it). None: another route.
-fn git_identities_route(data : String, viewer : Option[host_mesh::Viewer], home : Option[String], method : String, path : String, query : String, body : String, now : Int64) -> Option[host_http::Reply] {
+// `PUT {personal}` is the member's own for every workspace, `told` its workspace and account once it moved here.
+fn git_identities_route(data : String, viewer : Option[host_mesh::Viewer], home : Option[String], method : String, path : String, query : String, body : String, now : Int64, told? : (String,String) -> Unit) -> Option[host_http::Reply] {
   if path != "/git-identities" && path != "/git-identities/" { return None }
   let ws_given = match viewer { Some(v) => station_drivers::normalize_git_workspace(v.workspace); None => None }
   let workspace = match ws_given { Some(w) => Some(w); None => match home { Some(h) => station_drivers::normalize_git_workspace(h); None => None } }
@@ -129,6 +155,10 @@ fn git_identities_route(data : String, viewer : Option[host_mesh::Viewer], home 
   match viewer { Some(v) if v.read_only() => return Some(said(403,"read-only")); _ => () }
   let ws = match workspace { Some(w) => w; None => return Some(said(400,"workspace is required")) }
   let parsed = if method == "PUT" { match base_codec::json_parse(body) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) } } else { base_codec::json_null() }
+  match base_codec::json_get(parsed,"personal") {
+    Some(raw) => return Some(git_personal_put(data,viewer,viewer_email,ws,raw,told))
+    None => ()
+  }
   let given = if method == "PUT" { field(parsed,"email") } else { query_param("?" + query,"email").unwrap_or("") }
   let requested = if given.trim() != "" { station_drivers::normalize_member_email(given) } else { viewer_email }
   let email = match requested { Some(e) => e; None => return Some(said(400,"invalid member email")) }

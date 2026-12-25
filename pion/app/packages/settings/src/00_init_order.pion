@@ -404,6 +404,9 @@ let fx_runs_none : signals::Ref[Bool] = signals::ref_new(false)
 let fx_git_identities : collections::OrderedMap[String, (String, String)] = collections::ordered_map_new()
 
 // origin: fixture.mbt:717:1:44:56
+/// The Git identity the made-up person uses in every workspace; fixture_reset resets it.
+let fx_git_personal : signals::Ref[(String, String)] = signals::ref_new(("Lin", "lin@personal.example.com"))
+
 let fx_git_outdated : signals::Ref[Array[String]] = signals::ref_new([])
 
 // origin: fixture.mbt:721:1:34:46

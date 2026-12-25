@@ -508,6 +508,8 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.settings.forms.envAssignments" => "环境变量赋值"
       "tui.ui.settings.forms.envKeyValue" => "环境变量（每行 KEY=VALUE，可选）"
       "tui.ui.settings.forms.envNote" => "输入或粘贴 KEY=value 赋值。此终端会遮蔽草稿内容。"
+      "tui.ui.settings.forms.gitEmail" => "Git 提交邮箱（所有 workspace）"
+      "tui.ui.settings.forms.gitName" => "Git 提交姓名（所有 workspace）"
       "tui.ui.settings.forms.history" => "执行记录"
       "tui.ui.settings.forms.installSlackApp" => "安装 Slack 应用"
       "tui.ui.settings.forms.joinCode" => "加入码"
@@ -1225,6 +1227,8 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.settings.forms.envAssignments" => "環境變數設定"
       "tui.ui.settings.forms.envKeyValue" => "環境變數（每行 KEY=VALUE，選填）"
       "tui.ui.settings.forms.envNote" => "輸入或貼上 KEY=value 設定。此終端機會遮蔽草稿內容。"
+      "tui.ui.settings.forms.gitEmail" => "Git 提交信箱（所有 workspace）"
+      "tui.ui.settings.forms.gitName" => "Git 提交姓名（所有 workspace）"
       "tui.ui.settings.forms.history" => "執行記錄"
       "tui.ui.settings.forms.installSlackApp" => "安裝 Slack 應用程式"
       "tui.ui.settings.forms.joinCode" => "加入碼"
@@ -1942,6 +1946,8 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.settings.forms.envAssignments" => "環境変数の割り当て"
       "tui.ui.settings.forms.envKeyValue" => "環境変数（1 行に KEY=VALUE、任意）"
       "tui.ui.settings.forms.envNote" => "KEY=value の割り当てを入力または貼り付けてください。このターミナルでは下書きが伏せ字で表示されます。"
+      "tui.ui.settings.forms.gitEmail" => "Git コミットのメール（すべての workspace）"
+      "tui.ui.settings.forms.gitName" => "Git コミットの名前（すべての workspace）"
       "tui.ui.settings.forms.history" => "実行履歴"
       "tui.ui.settings.forms.installSlackApp" => "Slack アプリをインストール"
       "tui.ui.settings.forms.joinCode" => "参加コード"
@@ -2659,6 +2665,8 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.settings.forms.envAssignments" => "환경 변수 할당"
       "tui.ui.settings.forms.envKeyValue" => "환경 변수(줄마다 KEY=VALUE, 선택)"
       "tui.ui.settings.forms.envNote" => "KEY=value 할당을 입력하거나 붙여 넣으세요. 이 터미널은 초안을 가려서 표시합니다."
+      "tui.ui.settings.forms.gitEmail" => "Git 커밋 이메일(모든 workspace)"
+      "tui.ui.settings.forms.gitName" => "Git 커밋 이름(모든 workspace)"
       "tui.ui.settings.forms.history" => "실행 기록"
       "tui.ui.settings.forms.installSlackApp" => "Slack 앱 설치"
       "tui.ui.settings.forms.joinCode" => "참가 코드"
@@ -3376,6 +3384,8 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.settings.forms.envAssignments" => "Environment assignments"
       "tui.ui.settings.forms.envKeyValue" => "Environment (KEY=VALUE per line, optional)"
       "tui.ui.settings.forms.envNote" => "Enter or paste KEY=value assignments. This terminal masks the draft."
+      "tui.ui.settings.forms.gitEmail" => "Git commit email (all workspaces)"
+      "tui.ui.settings.forms.gitName" => "Git commit name (all workspaces)"
       "tui.ui.settings.forms.history" => "Execution history"
       "tui.ui.settings.forms.installSlackApp" => "Install the Slack app"
       "tui.ui.settings.forms.joinCode" => "Join code"
@@ -4098,6 +4108,8 @@ fn all_keys() -> Array[String] {
     "tui.ui.settings.forms.envAssignments",
     "tui.ui.settings.forms.envKeyValue",
     "tui.ui.settings.forms.envNote",
+    "tui.ui.settings.forms.gitEmail",
+    "tui.ui.settings.forms.gitName",
     "tui.ui.settings.forms.history",
     "tui.ui.settings.forms.installSlackApp",
     "tui.ui.settings.forms.joinCode",

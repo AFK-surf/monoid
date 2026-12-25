@@ -43,8 +43,7 @@ let pace_splits_known : collections::OrderedMap[String, Array[Int]] = collection
   // not yet reachable when the recorded press arrives
   "drive-play", [7, 120]), (// The tap on 验证可用后再添加 follows the visibility check by 62 ms.
   // At 7 fps the replay has yet to draw the control. At 120 fps it matches the strict pass.
-  "settings-profile", [7]), ("settings-station-settings", [7]), (// 7 fps: step 10 `=完成` not drawn yet at 2416.53 ms when the recorded press arrives
-  "settings-workspace-people", [7]), (// 4: - | strict sub {"topic":"chat","compact":true,"session":…,"station":…}
+  "settings-profile", [7]), ("settings-station-settings", [7]), (// 4: - | strict sub {"topic":"chat","compact":true,"session":…,"station":…}
   "notice-looking", [7]), (// wide-answer-reply at 120 (#5519): the new chat page sends its composer, machineSessions.list and status's
   // release in the frame at 1050 ms, notify.permission (sent once notify's values are in, which came after that
   // frame) in the next, at 1058.3; the strict pass sends all four in its frame at 1083.3, notify.permission before
