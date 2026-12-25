@@ -972,6 +972,7 @@ fn retry_pressed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
   let waits = is_retrying_wait(last)
   // (its login's station did not lend it a moment ago: asked again, but by a press kept for the answer that came now)
   if !replayed { borrow_clear_error(owner, lend_key(text_column(srow, "profile"), text_column(srow, "ws"))) }
+  hold_now(db, owner, key)
   if waits || (!cap_paused && owner.failed_input.contains(key) && !held_unanswered(owner, key)) {
     match give_held_now(w, s, e, db, owner, key) { Some(given) => return given; None => () }
   }

@@ -810,6 +810,7 @@ fn cancel_retry(w : World, db : sql_db::Db, owner : TurnOwner, key : String, bod
   }
   let rate_limit = is_rate_limit_refill(last)
   if !(is_retrying_wait(last) || rate_limit) || int_column(last,"about_thread") != thread || int_column(last,"about_n") != seq { return Ok(()) }
+  hold_now(db,owner,key)
   cancel_waiting(owner,key)
   net_forget(owner,key)
   let _ = owner.failover.refill_failures.remove(key)
@@ -892,23 +893,26 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
       abandon_waiting(owner,key)
       if is_borrow { borrow_forget(owner, key) }
-      if is_borrow && can_give(db, owner, key) {
+      let went = if is_borrow && can_give(db, owner, key) {
         clear_failed_input(owner, key)
         match deliver_pending(w, s, e, db, owner) {
-          Err(err) => return Err((500, err))
-          Ok(_) => return Ok(())
+          Err(err) => Err((500, err))
+          Ok(_) => Ok(())
         }
-      }
-      let now_row = match db.first("SELECT * FROM sessions WHERE key=?1",[k]) { Ok(Some(r)) => r; _ => srow }
-      let go_on = if is_borrow {
-        station_drivers::GO_ON_AFTER_NETWORK
-      } else if is_auth {
-        station_drivers::GO_ON_AFTER_AUTH
       } else {
-        station_drivers::GO_ON_AFTER_SPENT
+        let now_row = match db.first("SELECT * FROM sessions WHERE key=?1",[k]) { Ok(Some(r)) => r; _ => srow }
+        let go_on = if is_borrow {
+          station_drivers::GO_ON_AFTER_NETWORK
+        } else if is_auth {
+          station_drivers::GO_ON_AFTER_AUTH
+        } else {
+          station_drivers::GO_ON_AFTER_SPENT
+        }
+        match resume_turn(w,s,e,db,owner,now_row,key,thread,go_on) { Err(err) => Err(err); Ok(_) => Ok(()) }
       }
-      let _ = resume_turn(w,s,e,db,owner,now_row,key,thread,go_on)?
-      Ok(())
+      // (none begun: the station's own try goes on there)
+      keep_own_try(db, owner, key)
+      went
     }
     None => {
       if is_limit && !pinned {

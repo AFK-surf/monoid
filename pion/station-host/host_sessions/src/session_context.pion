@@ -604,10 +604,11 @@ fn context_cleared(db : sql_db::Db, owner : TurnOwner, key : String, read_back :
     // (what was held for the station's own try goes into the new conversation now: that try let go of, nothing else
     // would give it. What a turn given up on left is given by a person's word alone: its turn stays failed, its notice
     // offering 重试)
+    hold_now(db,owner,key)
     let left = held_unanswered(owner,key) || owner.failover.held_said.contains(key)
     let gives = !left && own_try_waits(db,key) is Ok(true)
     own_try_over(owner,key)
-    let _ = stop_wait_in_db(db,key,held=left)
+    let _ = stop_wait_in_db(db,key,refill=true,held=left)
     if gives { clear_failed_input(owner,key); owner.inbox_changed = true }
   }
   let _ = owner.nudging.remove(key)

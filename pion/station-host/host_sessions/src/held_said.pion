@@ -21,14 +21,15 @@ fn InputBatch::notices_alone(self : InputBatch, row : Map[String,base_codec::Jso
   InputBatch::{session:row,deliveries:[],messages:messages,trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:self.notices_upto,hinted:Map::new(),human_texts:[],human_at:0L,commands:[],unresolved_remote_users:[]}
 }
 
-// Whether nothing of `batch` may be given now: all of it is held so, any notice in it held with it and none come since.
-// (While that turn may be at work nothing starts by itself beside it: what waits is counted then, as ever.)
+// Whether nothing of `batch` may be given now: all of it is held so, any notice in it held with it and none come since,
+// or all of it waits since a turn was given up on (`held_unanswered`), for the turn that takes that one up again.
 fn only_held(owner : TurnOwner, key : String, batch : InputBatch) -> Bool {
+  let all = owner.failed_input.get(key) == Some(batch.newest())
   match owner.failover.held_said.get(key) {
-    Some(said) if said == batch.newest_said() && !owner.failover.strays.contains(key) => ()
-    _ => return false
+    // (that turn is over: a notice come since is given alone)
+    Some(said) if said == batch.newest_said() && !owner.failover.strays.contains(key) => batch.notices_upto == 0L || (all && !owner.failover.held_late.contains(key))
+    _ => all && held_unanswered(owner, key)
   }
-  batch.notices_upto == 0L || (owner.failed_input.get(key) == Some(batch.newest()) && !owner.failover.held_late.contains(key))
 }
 
 // Whether anything `key` waits for can be given now. What decides whether a turn goes on by itself (a wait that is
@@ -39,7 +40,7 @@ fn can_give(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
   let with_process = owner.failover.held_runners.contains(key)
   // (nothing begins for it while a process holds messages of its: written_held.pion)
   if with_process && !owner.active.contains(key) { return false }
-  if !owner.failover.held_said.contains(key) && !with_process { return true }
+  if !owner.failover.held_said.contains(key) && !held_unanswered(owner, key) && !with_process { return true }
   match pending_batches(db, owner.notices, held=owner.failover.held_runners) {
     Ok(batches) => {
       for b in batches { if text_column(b.session, "key") == key { return !only_held(owner, key, b) } }

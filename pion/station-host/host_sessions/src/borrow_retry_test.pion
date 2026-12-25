@@ -468,8 +468,10 @@ fn br_hold_message(w : World, engine : SessionEngine, db : sql_db::Db, owner : T
   owner.inbox_changed = false
 }
 
+// The host of s1's account answered: s1 may start on it, its login lent.
 fn br_ready(owner : TurnOwner) -> Unit {
-  owner.borrow.slot_ready.set("s1", (BPR_PROFILE, Ok("{}")))
+  let _ = owner.borrow.slot_asking.remove("s1")
+  owner.borrow.slot_ready.set("s1", (BPR_PROFILE, Ok("{\"ok\":true}")))
   owner.borrow.lent.set(bpr_loan(), Ok(""))
 }
 
