@@ -196,9 +196,10 @@ test("what the Pion core runs answering each way the app asks follows what it se
       const b = sizes[knob].runs[way];
       // (every way asked at one is asked at each size: one missing would never be judged)
       assert.ok(b !== undefined, `${way}: asked at k = 1, not at ${knob}`);
-      // Optimistic overlay calls currently fire refresh:chats twice (so chat_counts batch 785b2b2abca5b0e0 runs twice);
-      // byChatBuckets requires exactly one batch, so judge those two calls directly until double-refresh is fixed.
-      const judgedBig = way === "call:chat.pin" || way === "call:chat.archive"
+      // Optimistic chat.pin currently rolls back synchronously offline and fires refresh:chats twice
+      // (so chat_counts batch 785b2b2abca5b0e0 runs twice); byChatBuckets requires exactly one batch,
+      // so judge call:chat.pin directly while call:chat.archive uses strict byChatBuckets.
+      const judgedBig = way === "call:chat.pin"
         ? b
         : byChatBuckets(way, a, b, a.buckets, b.buckets);
       violations.push(...judge(way, knob, a, judgedBig));

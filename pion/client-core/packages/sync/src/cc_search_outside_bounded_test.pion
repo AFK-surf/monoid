@@ -567,3 +567,93 @@ test "outside search read of the list (no index yet) finds a chat by the title i
   // (a chat no one named says no words: never found by the new chat's)
   xs_must(core.outside_found(OPS_WS, "新对话", ["新对话"], Map::new()).length() == 0, "no new chat's words searched")
 }
+
+test "R17: invalidate_overlay keeps archive_filters.entries warm and drops window; restoring hides row and SQLite change invalidates" {
+  let rt = effect::Runtime::new()
+  let st = XsStation::new()
+  let core = xs_core(rt, st)
+  let addr = OPS_WS + "/st1"
+  let briefs = core.confirmed_station_briefs(OPS_WS, is_online=Some(fn(_ : String) -> Bool { true }))
+  let mut proj_group_by = 0
+  let mut tag_group_by = 0
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" {
+        return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
+      }
+      if op == "sql.all" {
+        let q = j_str(args, "sql")
+        if q.contains("GROUP BY coalesce(c.project, '')") {
+          proj_group_by += 1
+          return shell::AskResult::Ok(base_codec::json_arr([
+            base_codec::json_arr([base_codec::json_str("alpha"), base_codec::json_int(2)]),
+          ]))
+        }
+        if q.contains("GROUP BY g.tag") {
+          tag_group_by += 1
+          return shell::AskResult::Ok(base_codec::json_arr([
+            base_codec::json_arr([base_codec::json_str("t1"), base_codec::json_int(1)]),
+          ]))
+        }
+        return shell::AskResult::Ok(base_codec::json_arr([]))
+      }
+      shell::AskResult::Ok(base_codec::json_obj([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let fdb = match sql::Sql::open(sh, "r17-overlay-warm") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  // Warm entries via project_archive_filters.
+  let _ = match views::project_archive_filters(fdb, briefs, filters_cache=Some(core.rows_memo.archive_filters)) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  xs_must(proj_group_by == 1 && tag_group_by == 1, "initial read warms project and tag counts")
+
+  // Overlay changes (pin/archive/rename) call invalidate_overlay -> drop_window only, keeping entries warm.
+  proj_group_by = 0
+  tag_group_by = 0
+  core.rows_memo.invalidate_overlay(addr)
+  xs_must(core.rows_memo.archive_filters.get(addr).is_some(), "invalidate_overlay preserves archive_filters.entries")
+  let _ = match views::project_archive_filters(fdb, briefs, filters_cache=Some(core.rows_memo.archive_filters)) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  xs_must(proj_group_by == 0 && tag_group_by == 0, "after invalidate_overlay, warm entries run 0 GROUP BY queries")
+
+  // Direct SQLite chat mutation (invalidate_station) clears entries and forces recount.
+  core.rows_memo.invalidate_station(addr)
+  xs_must(core.rows_memo.archive_filters.get(addr).is_none(), "invalidate_station clears archive_filters.entries")
+  let _ = match views::project_archive_filters(fdb, briefs, filters_cache=Some(core.rows_memo.archive_filters)) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  xs_must(proj_group_by == 1 && tag_group_by == 1, "after invalidate_station, recounts both dimensions")
+}
+
+test "R17: offline archive holds in single tx/notify and restoring removes chat from archive immediately" {
+  let rt = effect::Runtime::new()
+  let (core, peer) = laa_core(rt, sqlite_shell::SqliteShell::new(rt), "r17-restore")
+  core.set_online(false)
+  core.attach_station_transport(CO_ST, peer.transport())
+  core.note_station_link(CO_ST, ConnectionState::Connected)
+  laa_archived_row(core.db, "arch-1", 90, laa_agent("agy", "model"))
+  let _ = laa_ok(core.db.run("INSERT OR REPLACE INTO list (station, list, confirmed) VALUES ('" + CO_ST + "', 'archived', 1)"))
+  let briefs = [cf_brief(CO_ST, "A")]
+  let before = ao_json(laa_ok(views::project_archive(core.db, CO_WS, briefs, 5000L, filters_cache=Some(core.rows_memo.archive_filters), window_topic="archive", limit=1, restoring_of=fn(s) { core.local_outbox.restoring_keys(s) })))
+  xs_must(j_int(before, "total") == 1, "archived chat visible before restore")
+  // Warm entries then apply an overlay change; entries remain warm.
+  let _ = laa_ok(views::project_archive_filters(core.db, briefs, filters_cache=Some(core.rows_memo.archive_filters)))
+  xs_must(core.rows_memo.archive_filters.get(CO_ST).is_some(), "entries warm before overlay")
+  core.rows_memo.invalidate_overlay(CO_ST)
+  xs_must(core.rows_memo.archive_filters.get(CO_ST).is_some(), "entries stay warm across invalidate_overlay")
+  // Unarchive (restoring overlay) immediately hides chat from archive projection even with warm entries.
+  let _ = ch_call(core, 91, "chat.archive", "{\"station\":\"" + CO_ST + "\",\"session\":\"arch-1\",\"thread\":90,\"archived\":false}")
+  let during = ao_json(laa_ok(views::project_archive(core.db, CO_WS, briefs, 5000L, filters_cache=Some(core.rows_memo.archive_filters), window_topic="archive", limit=1, restoring_of=fn(s) { core.local_outbox.restoring_keys(s) })))
+  xs_must(j_int(during, "total") == 0, "restoring overlay immediately hides chat from archive")
+  core.stop()
+}

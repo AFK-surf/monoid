@@ -420,7 +420,7 @@ pub fn RowsMemo::invalidate_overlay(self : RowsMemo, station : String) -> Unit {
   // for every key written in the burst. observe_rows breaks the span for other writes.
   self.fleet.drop(station)
   match self.projects { Some(c) => c.drop(station); None => () }
-  self.archive_filters.remove(station)
+  self.archive_filters.drop_window() // keep pure-SQLite counts; drop window (restoring_keys)
   for key in self.list_keys {
     if self.lists.get(key) is Some(list) {
       if list.opener_keys.length() > 0 { list.body = None }
