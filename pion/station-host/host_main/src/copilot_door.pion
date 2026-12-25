@@ -21,6 +21,8 @@ extern "C" fn hn_http_stream_to_fd(
   wake : Int,
   fd : Int,
   stop_on_401 : Int,
+  proxy_mode : Int,
+  proxy : Ptr,
 ) -> Int
 
 let COPILOT_REPLAY_MAX : Int = 1048576
@@ -355,6 +357,7 @@ fn stream_copilot_once(
   lease : host_upkeep::CopilotLease,
   body_bytes : Bytes,
   stop_on_401 : Int,
+  via~ : (Int, String) = (0, ""),
 ) -> Int {
   let sb = StringBuilder()
   sb.write_string("authorization: Bearer " + lease.token + "\n")
@@ -375,6 +378,8 @@ fn stream_copilot_once(
     cfd,
     fd,
     stop_on_401,
+    via.0,
+    via.1.as_cstr(),
   )
 }
 
@@ -402,7 +407,7 @@ fn handle_copilot_hijack(
   }
   let stream_once = fn(lease : host_upkeep::CopilotLease, body_bytes : Bytes, stop_on_401 : Int) -> Int {
     if host_runtime::cancelled(stop) { return -1 }
-    stream_copilot_once(fd, cfd, method, parsed, headers, lease, body_bytes, stop_on_401)
+    stream_copilot_once(fd, cfd, method, parsed, headers, lease, body_bytes, stop_on_401, via=host_upkeep::account_egress_via(data, parsed.profile, lease.api))
   }
   run_copilot_door_request(fd, leftover, cfd, data, method, parsed, bearer, content_length, chunked, ask_lease, stream_once)
   if cfd >= 0 { host_runtime::unsubscribe(w, stop, cfd) }

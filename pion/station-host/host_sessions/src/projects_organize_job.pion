@@ -97,9 +97,9 @@ fn organize_decision_completion(w : World, db : sql_db::Db, data : String, ws : 
   if model == "" { return None }
   let configs = dec_candidates(w, db, data, model, ws=in_ws)
   if configs.length() == 0 { return None }
-  let config = configs[0].1
+  let (profile, config) = configs[0]
   if config.provider != "chat_logprobs" { return None }
-  Some(Completion::{ endpoint: config.endpoint, key: config.api_key, model: config.model, headers: if config.session_header { [("x-opencode-session", fresh_id())] } else { [] } })
+  Some(Completion::{ endpoint: config.endpoint, key: config.api_key, model: config.model, headers: if config.session_header { [("x-opencode-session", fresh_id())] } else { [] }, profile })
 }
 
 fn OrganizeJob::helper(self : OrganizeJob) -> HelperCtx { HelperCtx::{ data: self.data, assets: self.assets, stop: self.stop, share: self.share } }
