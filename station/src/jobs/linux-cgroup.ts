@@ -39,6 +39,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { totalmem } from "node:os";
 import { log } from "../ops/log.ts";
 import { PROBE_WORD } from "./agent-scope.ts";
+import { setBackgroundWeight } from "./background-weight.ts";
 import { platform } from "../platform/index.ts";
 import { productName } from "../ops/i18n.ts";
 
@@ -250,9 +251,12 @@ let probed: Promise<Fence | null> | null = null;
 /// This station's fence for its jobs, probed once (the first job waits for it, ~50 ms); null: jobs run unfenced.
 export function jobFence(): Promise<Fence | null> {
   if (probed !== null) return probed;
-  probed = probeFence(liveIo()).then(
-    ({ fence, why, alone }) => {
-      if (fence !== null) log.info("jobs", "jobs fenced in cgroup scopes", { memoryMax: fence.limits.max, memoryHigh: fence.limits.high, allJobsMax: fence.total, ...(alone !== "" ? { notUnderOne: alone } : {}) });
+  const io = liveIo();
+  probed = probeFence(io).then(
+    async ({ fence, why, alone }) => {
+      // (jobs outside the slice are not under BACKGROUND_SLICE: no weight of theirs to set)
+      const weight = fence !== null && fence.total !== null ? await setBackgroundWeight({ ...io, read: (path) => readFile(path, "utf8") }, fence.argv) : null;
+      if (fence !== null) log.info("jobs", "jobs fenced in cgroup scopes", { memoryMax: fence.limits.max, memoryHigh: fence.limits.high, allJobsMax: fence.total, ...(alone !== "" ? { notUnderOne: alone } : {}), ...(weight !== null ? { backgroundCpuWeight: weight } : {}) });
       else if (platform.os === "linux") log.info("jobs", "jobs not fenced in cgroup scopes", { why });
       return fence;
     },

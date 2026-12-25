@@ -23,6 +23,10 @@ pub let ACCOUNT_EMAILS_DDL : String = "CREATE TABLE IF NOT EXISTS account_emails
 
 pub let SIDEBAR_ORDERS_DDL : String = "CREATE TABLE IF NOT EXISTS sidebar_orders (ws TEXT NOT NULL, sub TEXT NOT NULL, orders TEXT NOT NULL, PRIMARY KEY (ws, sub));"
 
+// Per-person reply suggestion preference (host_sessions `member_settings.pion`, station `api/routes/reply-suggest.ts`),
+// carried across devices and workspaces as progress_prefs is.
+pub let REPLY_SUGGEST_PREFS_DDL : String = "CREATE TABLE IF NOT EXISTS reply_suggest_prefs (ws TEXT NOT NULL, sub TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (ws, sub));"
+
 // Per-session compaction timestamp ring (bounded 20-entry ascending JSON array of epoch-ms);
 // kept in a side table so `sessions` row width and scan cost stay unchanged for uncompacted sessions.
 pub let SESSION_COMPACTIONS_DDL : String = "CREATE TABLE IF NOT EXISTS session_compactions (session TEXT PRIMARY KEY, times TEXT NOT NULL) WITHOUT ROWID;"
@@ -294,6 +298,7 @@ pub fn core_schema_ddl() -> String {
   "  ws TEXT NOT NULL, sub TEXT NOT NULL, email TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (ws, sub)" +
   ");" +
   "CREATE INDEX IF NOT EXISTS progress_prefs_by_email ON progress_prefs (ws, email);" +
+  REPLY_SUGGEST_PREFS_DDL +
   INBOX_STATE_DDL +
   ACCOUNT_EMAILS_DDL +
   SIDEBAR_ORDERS_DDL +

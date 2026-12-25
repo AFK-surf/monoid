@@ -10,6 +10,11 @@ import "rig_signed_proto"
 import "rig_use_proto"
 import "station_rig"
 
+pub struct RigRpcError {
+  pub message : String
+  pub refused : Bool
+}
+
 pub enum RigHostOp {
   PersistPendingLock(String, String, Channel[Result[Unit, String]])
   PersistFullPending(String, Int64, Channel[Result[Unit, String]])
@@ -17,7 +22,7 @@ pub enum RigHostOp {
   VerifyAdd(String, String, Channel[Option[Bool]])
   DropRigAddIfMatches(String, String, String, Channel[Result[Bool, String]])
   HealMissingProof(String, String, String)
-  ForwardRigGrant(String, String, String, Channel[Result[String, String]])
+  ForwardRigGrant(String, String, String, Channel[Result[String, RigRpcError]])
 }
 
 fn push_rig_device_event(event_subs : Array[DeviceEventsQueue], workspace : String, name : String, now_ms : Int64) -> Unit {
@@ -715,7 +720,7 @@ pub fn DevicesService::release_station_use_mcp_json(
   device_opt : Option[String],
 ) -> Result[String, String] {
   let reply : Channel[Result[String, String]] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::ReleaseStationUseMcp(session, rig_id_opt, device_opt, None, None, true, reply)) {
+  if !self.mailbox.send(DeviceCommand::ReleaseStationUseMcp(session, rig_id_opt, device_opt, None, None, None, true, reply)) {
     return Err("devices actor stopped")
   }
   reply.recv().unwrap_or(Err("devices actor stopped"))

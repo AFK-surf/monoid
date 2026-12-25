@@ -19,7 +19,7 @@ test "rigs_requests: pinned personal-lock mismatch maps to actionable localized 
     },
     bring: fn(_r : RigRequest) -> Result[Int64, BringError] { Err(BringError::Refused(refusal_msg[0])) },
     unreached: fn(_r : RigRequest) -> Unit { () },
-    release_remote: fn(_r : RigRequest, _rev : Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Unit { () },
+    release_remote: fn(_r : RigRequest, _rev : Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Bool { true },
     notify: fn(_s : String, _text : String) -> Unit { () },
     told: fn(_r : RigRequest) -> Unit { () },
   })

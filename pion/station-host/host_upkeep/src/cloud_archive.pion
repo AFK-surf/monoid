@@ -252,7 +252,7 @@ fn CloudArchive::check_over(self : CloudArchive) -> Bool {
   match self.check_until { Some(at) => (self.cfg.now)() >= at; None => false }
 }
 
-// `complete_only`: those conversations are sealed into and let go to, whole and of a workspace this station is in (each
+// `complete_only`: those conversations are sealed into and let go to, whole and of a workspace this station takes members of (each
 // takes that workspace's alone, `takes_ws`). Else every one kept, which older archives are read from.
 fn CloudArchive::targets(self : CloudArchive, complete_only : Bool) -> Array[station_replica::NormalizedS3Target] {
   let every = (self.cfg.backup)().s3

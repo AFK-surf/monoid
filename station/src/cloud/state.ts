@@ -1980,6 +1980,12 @@ export class Cloud {
     return [...new Set([home, ...(this.state?.joined ?? []).flatMap((j) => (j.rig === undefined ? [j.workspace] : []))])];
   }
 
+  /// The same, null while it is not known: no cloud.json, none that can be reached, or one that names no workspace (one
+  /// that does not read leaves the state as it was, `reload`). Nothing kept of a workspace is let go of by that.
+  knownWorkspaces(): string[] | null {
+    return this.state === null || (!this.state.workspace && !this.removed()) ? null : this.joinedWorkspaces();
+  }
+
   /// The full (non-rig) workspaces this station is in.
   fullMemberships(): Membership[] {
     return this.memberships().filter((m) => m.rig === undefined);

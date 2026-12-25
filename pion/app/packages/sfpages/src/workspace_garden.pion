@@ -37,26 +37,6 @@ fn garden_workspace_url(origin : String, slug : String) -> String {
   }
 }
 
-fn suggest_garden_station(core : settings::Core, here : settings::Here) -> String {
-  match settings::stations_of(core, here).value {
-    Some(codec::Json::Array(arr)) => {
-      let mut fallback = ""
-      for s in arr {
-        let raw = {
-          let addr = settings::text(Some(s), "station")
-          if addr != "" { addr } else { settings::text(Some(s), "id") }
-        }
-        if raw == "" { continue }
-        let addr = if raw.contains("/") { raw } else { here.workspace + "/" + raw }
-        if fallback == "" { fallback = addr }
-        if settings::flag(Some(s), "online") { return addr }
-      }
-      fallback
-    }
-    _ => ""
-  }
-}
-
 ///|
 /// Monoid Garden (the workspace page's row): unconnected (manager starts device auth), pending browser approval
 /// (shows 8-char verification code, copy/reopen actions, click-driven finish, cancel), or connected (shows Garden URL,
@@ -214,16 +194,17 @@ pub fn ws_garden_panel(
 
     // 2. Connected state (visible read-only to all members; managers may reconnect or disconnect).
     v.show(fn() { !is_pending() && bound() }, fn(body) {
-      let pref_sig = sfbase::suggest_pref_signal(here.workspace, here.email)
-      let garden_station = fn() { suggest_garden_station(core, here) }
-      let loaded_station : signals::Ref[String] = signals::ref_new("")
-      body.reacts(garden_station, fn(st) {
-        if st != "" && st != loaded_station.v {
-          loaded_station.v = st
-          sfbase::suggest_pref_load(core, here, st)
-        }
-      })
-      let pref_available = fn() { garden_station() != "" && pref_sig.get().available }
+      let scope_ = fn() { here.workspace }
+      let params_of = fn(ws : String) -> collections::OrderedMap[String, codec::Json] {
+        ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(ws))]; collections::ordered_map_from_array(pairs) })
+      }
+      let read_reply_suggest = fn(v : Option[codec::Json]) -> Bool {
+        !(settings::field(v, "replySuggest") is Some(codec::Json::False))
+      }
+      let read_reply_suggest_seq = fn(v : Option[codec::Json]) -> Option[Int64] {
+        opt_seq(v, "replySuggestSeq")
+      }
+      let reply_suggest_opt = OptimisticChoice::new(body, core, scope_, "settings", params_of, read_reply_suggest, read_reply_suggest_seq)
       sf::style_node(body, fn() { ui::style(gap=.S3) }, loc="src/sfpages/workspace_garden.pion@stillfail")
       body.each_of(fn() {
         match binding() { Some(value) => [value]; None => [] }
@@ -238,23 +219,27 @@ pub fn ws_garden_panel(
         sf::style_node(note, fn() { sf::panel_words_in_node(note) }, loc="src/sfpages/workspace_garden.pion@stillfail")
         sf::words_node(note, fn() { sf::t("web-pages.settings.garden.connectedNote") }, fn() { pf_muted }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
       }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
-      body.show(pref_available, fn(pref_box) {
-        sf::dialog_group_node(pref_box, fn(rows) {
-          sf::switch_row_node(
-            rows,
-            fn() { sf::t("web-pages.settings.garden.replySuggest.title") },
-            fn() { pref_sig.get().enabled },
-            fn(next) {
-              let st = signals::untracked(garden_station)
-              if st != "" { sfbase::suggest_pref_set(core, here, st, next) }
-            },
-            note=fn() { sf::t("web-pages.settings.garden.replySuggest.description") },
-            busy=fn() { pref_sig.get().pending },
-            disabled=fn() { pref_sig.get().pending },
-            loc="src/sfpages/workspace_garden.pion@stillfail",
-          )
-        }, loc="src/sfpages/workspace_garden.pion@stillfail")
-      }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
+      sf::dialog_group_node(body, fn(rows) {
+        sf::switch_row_node(
+          rows,
+          fn() { sf::t("web-pages.settings.garden.replySuggest.title") },
+          fn() { reply_suggest_opt.get() },
+          fn(next) {
+            reply_suggest_opt.submit(next, fn(ws, finish) {
+              settings::act(
+                core,
+                sf::t("web-pages.settings.garden.replySuggest.title"),
+                "replySuggest.set",
+                settings::obj([("workspace", settings::str(ws)), ("enabled", if next { codec::Json::True } else { codec::Json::False })]),
+                then=fn(ans) { finish(true, opt_seq(Some(ans), "seq")) },
+                failed=fn() { finish(false, Option::None) },
+              )
+            })
+          },
+          note=fn() { sf::t("web-pages.settings.garden.replySuggest.description") },
+          loc="src/sfpages/workspace_garden.pion@stillfail",
+        )
+      }, loc="src/sfpages/workspace_garden.pion@stillfail")
       sf::dialog_group_node(body, fn(rows) {
         sf::link_row_node(rows, fn() { sf::t("web-pages.settings.garden.openGarden") }, fn() {
           let b = signals::untracked(binding)
