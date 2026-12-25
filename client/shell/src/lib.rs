@@ -182,10 +182,9 @@ pub(crate) struct Inner {
     /// A pool for each cloud entry requests go through (`entry`: station/AGENTS.md, Cloud TCP entries), by its host and
     /// port and whether it follows redirects.
     pub(crate) entries: Mutex<HashMap<(String, u16, bool), reqwest::Client>>,
-    /// A pool for each set of extra certificates requests bring (`caPem`), by its text, their cloud entry, whether it
-    /// follows redirects and whether it is of cleartext requests. A station with `NODE_EXTRA_CA_CERTS` sends the same
-    /// text with each request.
-    pub(crate) ca_pools: Mutex<HashMap<(String, Option<(String, u16)>, bool, bool), reqwest::Client>>,
+    /// A pool for each set of extra certificates requests bring (`caPem`), the last used at the end. A station with
+    /// `NODE_EXTRA_CA_CERTS` sends the same text with each request.
+    pub(crate) ca_pools: Mutex<Vec<(net::CaPool, reqwest::Client)>>,
     /// Fetch calls still owned by the core. Their exchange is dropped when its caller stops waiting, even between
     /// response headers and the body. Registered before spawning, so an immediate cancellation cannot miss it.
     pub(crate) fetches: Mutex<HashMap<u64, tokio::sync::oneshot::Sender<()>>>,

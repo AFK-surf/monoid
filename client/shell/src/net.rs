@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
@@ -295,6 +296,16 @@ const HTTP_POOL_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 
 /// The most pools kept for extra certificates (`Inner::ca_pools`).
 const CA_POOLS_MOST: usize = 16;
+
+/// What the requests of one pool in `Inner::ca_pools` have in common: the SHA-256 of their certificates' text, their
+/// cloud entry, whether they follow redirects and whether they are cleartext.
+#[derive(PartialEq)]
+pub(crate) struct CaPool {
+    pem: [u8; 32],
+    entry: Option<(String, u16)>,
+    follow: bool,
+    plain: bool,
+}
 
 /// As the Rust core's native host had it: HTTP/2 pings and TCP keepalive find connections a sleep or a new network left dead.
 /// `follow`: redirects followed (up to ten, `redirect: "follow"`: a download's 302 to its storage); else none, its 3xx
@@ -1565,22 +1576,23 @@ impl Inner {
     /// The kept client that also trusts `pem`: made once, as reading a system's whole certificate list and a new
     /// connection for each request took longer than most requests.
     fn ca_client(&self, pem: &str, entry: Option<(String, u16)>, follow: bool, plain: bool) -> Result<reqwest::Client, String> {
-        let key = (pem.to_owned(), entry, follow, plain);
+        let key = CaPool { pem: Sha256::digest(pem.as_bytes()).into(), entry, follow, plain };
         let mut pools = self.ca_pools.lock().unwrap();
-        if let Some(c) = pools.get(&key) {
-            return Ok(c.clone());
+        if let Some(i) = pools.iter().position(|(k, _)| *k == key) {
+            pools[i..].rotate_left(1);
+            return Ok(pools[pools.len() - 1].1.clone());
         }
         let idle = if plain { HTTP_PLAIN_POOL_IDLE_TIMEOUT } else { HTTP_POOL_IDLE_TIMEOUT };
         let mut builder = http_builder_with_idle(&tls::tls_config_with_ca(Some(pem), None), follow, idle).no_proxy();
-        if let Some((host, port)) = &key.1 {
+        if let Some((host, port)) = &key.entry {
             builder = builder.dns_resolver(Arc::new(EntryResolver { host: host.clone(), port: *port }));
         }
         let client = builder.build().map_err(http_error)?;
         // (a changed certificate file leaves its old text's pools behind)
         if pools.len() >= CA_POOLS_MOST {
-            pools.clear();
+            pools.remove(0);
         }
-        pools.insert(key, client.clone());
+        pools.push((key, client.clone()));
         Ok(client)
     }
 
@@ -2797,7 +2809,7 @@ not-valid-base64!!!
         assert!(custom_http_client(&default_tls, true, None, Some(TEST_CA_PEM), None, None, None).is_ok());
     }
 
-    async fn read_one_http_request(stream: &mut tokio::net::TcpStream) -> bool {
+    async fn read_one_http_request(stream: &mut (impl tokio::io::AsyncRead + Unpin)) -> bool {
         let mut buf = Vec::with_capacity(512);
         let mut tmp = [0u8; 1024];
         let header_end = loop {
@@ -2916,40 +2928,102 @@ not-valid-base64!!!
         server.abort();
     }
 
-    #[test]
-    fn requests_with_the_same_extra_certificates_share_a_connection() {
+    /// As `spawn_keepalive_post_server`, over TLS with a certificate `CA_PEM` signed. Its port, and how many handshakes
+    /// it finished.
+    async fn spawn_keepalive_tls_server() -> (u16, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+        let config = tls::server_tls_config(tls::test_certs::LEAF_PEM, tls::test_certs::LEAF_PKCS8_KEY, Some(&["http/1.1".into()])).expect("server config");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("local_addr").port();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_bg = accepts.clone();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let task = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let (acceptor, accepts) = (acceptor.clone(), accepts_bg.clone());
+                tokio::spawn(async move {
+                    let Ok(mut stream) = acceptor.accept(stream).await else { return };
+                    accepts.fetch_add(1, Ordering::SeqCst);
+                    while read_one_http_request(&mut stream).await {
+                        let ok = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok";
+                        if stream.write_all(ok).await.is_err() || stream.flush().await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        (port, accepts, task)
+    }
+
+    /// A shell of its own for `test`, its directory named `name`.
+    fn with_shell<F: Future<Output = ()>>(name: &str, test: impl FnOnce(Arc<Inner>) -> F) {
         extern "C" fn noop_complete(_: *mut std::ffi::c_void, _: u64, _: *const u8, _: usize, _: *const u8, _: usize, _: *const u8, _: usize, _: u8) {}
-        let dir = std::env::temp_dir().join(format!("sf-shell-ca-pool-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("sf-shell-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let shell = crate::Shell::start(dir.clone(), noop_complete, std::ptr::null_mut()).expect("shell start");
-        shell.runtime.block_on(async {
-            let (url, accepts, server) = spawn_keepalive_post_server(None).await;
-            let send = |ca: &str, follow: bool| {
-                let redirect = if follow { "follow" } else { "manual" };
-                let args = json!({ "method": "POST", "url": url, "redirect": redirect, "caPem": ca });
-                let req = shell.inner.request(&args, Some(b"{}".to_vec())).expect("build request");
-                async move { assert_eq!(req.send().await.expect("send").bytes().await.expect("bytes").as_ref(), b"ok") }
-            };
-            send("one", false).await;
-            send("one", false).await;
-            assert_eq!(accepts.load(Ordering::SeqCst), 1, "the second request goes on the first one's connection");
-            send("two", false).await;
-            assert_eq!(accepts.load(Ordering::SeqCst), 2, "other certificates, another pool");
-            send("one", true).await;
-            assert_eq!(accepts.load(Ordering::SeqCst), 3, "one that follows redirects, another pool");
-            send("one", false).await;
-            assert_eq!(accepts.load(Ordering::SeqCst), 3, "the first pool is still kept");
-            shell.inner.run("reset", json!({}), None).await.expect("reset");
-            send("one", false).await;
-            assert_eq!(accepts.load(Ordering::SeqCst), 4, "a reset lets go of them");
-            for i in 0..CA_POOLS_MOST * 2 {
-                send(&format!("{i}"), false).await;
-            }
-            assert!(shell.inner.ca_pools.lock().unwrap().len() <= CA_POOLS_MOST, "never more than the most");
-            server.abort();
-        });
+        shell.runtime.block_on(test(shell.inner.clone()));
         drop(shell);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    async fn post(inner: &Inner, args: Value) -> Result<(), String> {
+        let answer = inner.request(&args, Some(b"{}".to_vec()))?.send().await.map_err(err)?;
+        assert_eq!(answer.bytes().await.map_err(err)?.as_ref(), b"ok");
+        Ok(())
+    }
+
+    #[test]
+    fn requests_with_the_same_extra_certificates_share_a_tls_connection() {
+        with_shell("ca-pool-tls", |inner| async move {
+            let ca = tls::test_certs::CA_PEM;
+            let (port, accepts, server) = spawn_keepalive_tls_server().await;
+            let url = format!("https://localhost:{port}/");
+            for _ in 0..2 {
+                post(&inner, json!({ "method": "POST", "url": url, "caPem": ca })).await.expect("trusted by the extra certificate");
+            }
+            assert_eq!(accepts.load(Ordering::SeqCst), 1, "one handshake for both");
+            post(&inner, json!({ "method": "POST", "url": url, "caPem": "other" })).await.expect_err("not by another text's pool");
+            post(&inner, json!({ "method": "POST", "url": url })).await.expect_err("nor by the pools without extra certificates");
+
+            // cloud.test is a name only its entry reaches.
+            let named = json!({ "method": "POST", "url": "https://cloud.test/", "caPem": ca, "entry": { "host": "127.0.0.1", "port": port } });
+            for _ in 0..2 {
+                post(&inner, named.clone()).await.expect("through the entry");
+            }
+            assert_eq!(accepts.load(Ordering::SeqCst), 2, "a pool of its own, kept too");
+            assert_eq!(inner.ca_pools.lock().unwrap().len(), 3);
+
+            let bound = json!({ "method": "POST", "url": format!("https://127.0.0.1:{port}/"), "caPem": ca, "localAddr": "127.0.0.1" });
+            post(&inner, bound).await.expect("from a bound address");
+            let proxied = json!({ "method": "POST", "url": url, "caPem": ca, "proxy": "http://127.0.0.1:1" });
+            post(&inner, proxied).await.expect_err("through its proxy, which is not there");
+            assert_eq!(inner.ca_pools.lock().unwrap().len(), 3, "neither is kept");
+            server.abort();
+        });
+    }
+
+    #[test]
+    fn extra_certificates_pools_are_apart_and_bounded() {
+        with_shell("ca-pool", |inner| async move {
+            let (url, accepts, server) = spawn_keepalive_post_server(None).await;
+            let send = async |ca: &str, redirect: &str| {
+                post(&inner, json!({ "method": "POST", "url": url, "redirect": redirect, "caPem": ca })).await.expect("send");
+                accepts.load(Ordering::SeqCst)
+            };
+            assert_eq!(send("one", "manual").await, 1);
+            assert_eq!(send("one", "manual").await, 1, "the second request goes on the first one's connection");
+            assert_eq!(send("two", "manual").await, 2, "other certificates, another pool");
+            assert_eq!(send("one", "follow").await, 3, "one that follows redirects, another pool");
+            assert_eq!(send("one", "manual").await, 3, "the first pool is still kept");
+            inner.run("reset", json!({}), None).await.expect("reset");
+            assert_eq!(send("one", "manual").await, 4, "a reset lets go of them");
+            for i in 0..CA_POOLS_MOST * 2 {
+                assert_eq!(send(&i.to_string(), "manual").await, 5 + i);
+                assert!(inner.ca_pools.lock().unwrap().len() <= CA_POOLS_MOST, "never more than the most");
+                assert_eq!(send("one", "manual").await, 5 + i, "the one in use is never let go");
+            }
+            server.abort();
+        });
     }
 
     #[test]
