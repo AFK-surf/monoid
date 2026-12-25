@@ -1561,7 +1561,7 @@ test "a station's permissions: each grant's mark across the middle of its title'
     // (its 设置 tab: what it is let do)
     t.click(.Radio, label="设置")
     t.run_for(ui::move_most_ms)
-    for g in [("monitor", "屏幕录制"), ("cursor", "辅助功能"), ("file-text", "文稿")] {
+    for g in [("monitor", "屏幕录制"), ("pointer", "辅助功能"), ("file-text", "文稿")] {
       let title = match collections::arr_search_by(t.words(), fn(x) { x.0 == g.1 }) {
         Some(i) => {
           let x = t.words()[i]
