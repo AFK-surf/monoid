@@ -85,6 +85,12 @@ pub struct PeerReply {
   pub no_bytes : Bool
 }
 
+/// Whether what was asked may have been done with nothing heard of it: no answer, no refusal of that station's own
+/// (`refused`), and no word that it was never reached (`unreached` with no connection up).
+pub fn PeerReply::unheard(self : PeerReply) -> Bool {
+  self.result.is_err() && !self.refused && (self.stopped || !self.unreached)
+}
+
 // Strictly non-blocking queue for `PeerReply`s backed by Pion's unbounded `Channel::new(0)`:
 // guarantees at the type level that callers never pass a blocking bounded `Channel::new(N)` (preventing
 // Plane <-> actor ABBA deadlocks and `PlaneInbox::stop` stalls) while never dropping terminal replies to
