@@ -52,6 +52,13 @@ test "shutdown tracker: a step of a thread is named while it runs, and the threa
   debug_assert(t.still_running() == ["part"], "itself after it")
 }
 
+test "shutdown tracker: a step on a thread never named leaves no name behind" {
+  let t = ShutdownTracker::new()
+  let within = t.during("part", "part:read", fn() -> Array[String] { t.still_running() })
+  debug_assert(within == ["part:read"], "its step while it runs: " + within.join(","))
+  debug_assert(t.still_running().length() == 0, "nothing after it: " + t.still_running().join(","))
+}
+
 test "owner threads: one started by a handle that hangs is named, whichever package started it" (w : World) {
   let t = owner_threads()
   let hang : Channel[Unit] = Channel::new(1)
