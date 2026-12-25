@@ -216,6 +216,26 @@ test "monoid: 接着用…的账号？ shows only where still.fail keeps one; �
 }
 
 ///|
+test "monoid: an account signed in on as many devices as it may be is told so, and what to do; another way back says to sign in" {
+  let limit = "已登录的设备数量已达上限，请先退出一台旧设备后再试。"
+  let once = "登录一次就好，聊天都在。"
+  for case in [("too_many_sessions", limit, once), ("fallback", once, limit)] {
+    let (end, said, unsaid) = case
+    let calls : Array[Made] = []
+    let t = handover_tester(calls, "monoid-carry", env=handover_monoid, answer=fn(name) { if name == "handover.receive" { Some(Ok(settings::obj([("end", settings::str(end))]))) } else { None } })
+    t.click(.Button, label="继续")
+    t.run_for(ui::move_most_ms)
+    handover_says(t, "answer", [("answer", "a-1")])
+    handover_must(t.find(said) is Some(_) && t.find(unsaid) is None, end + ": said")
+    handover_must(t.find("没换成") is None, end + ": not the refusal's page")
+    // (nothing left under way: 继续 is there to press)
+    t.click(.Button, label="继续")
+    t.run_for(ui::move_most_ms)
+    handover_must(named(calls, "handover.continue").length() == 2, end + ": not left waiting")
+  }
+}
+
+///|
 test "monoid: 没换成 leads back to still.fail; a root not written down keeps the app shut till it is, or signs out" {
   let t = handover_tester([], "monoid-refused", env=handover_monoid)
   handover_must(t.find("没换成") is Some(_), "refused")

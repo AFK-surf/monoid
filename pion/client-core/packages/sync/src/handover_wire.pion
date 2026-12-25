@@ -57,12 +57,14 @@ pub struct HandoverSigs {
 
 /// How the request ended. `Signed`: this device is on the person's lock of `root`. `SignedInOnly`: the sign-in stands
 /// and the device is still to be approved. `Refused`: neither; the person presses the switch again. `Fallback`: this way
-/// cannot be used here; sign in, then approve with the code.
+/// cannot be used here; sign in, then approve with the code. `TooManySessions`: the account is signed in on as many devices
+/// as it may be; the person signs out of one, then presses the switch again.
 pub enum HandoverEnd {
   Signed
   SignedInOnly
   Refused
   Fallback
+  TooManySessions
 }
 
 /// A workspace whose lock binds the person, and whether the device was put in it.
@@ -287,6 +289,7 @@ fn HandoverEnd::text(self : HandoverEnd) -> String {
     HandoverEnd::SignedInOnly => "signed_in_only"
     HandoverEnd::Refused => "refused"
     HandoverEnd::Fallback => "fallback"
+    HandoverEnd::TooManySessions => "too_many_sessions"
   }
 }
 
@@ -319,6 +322,7 @@ pub fn handover_answer_of(j : base_codec::Json) -> Option[HandoverAnswer] {
     Some("signed_in_only") => HandoverEnd::SignedInOnly
     Some("refused") => HandoverEnd::Refused
     Some("fallback") => HandoverEnd::Fallback
+    Some("too_many_sessions") => HandoverEnd::TooManySessions
     _ => return None
   }
   let (id, nonce, sub, by) = match (hw_text(j, "id", 32), hw_text(j, "nonce", 32), hw_text(j, "sub", 256), hw_text(j, "by", 64, empty=true)) {
