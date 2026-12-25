@@ -778,7 +778,7 @@ test "parity(state-question-reader): expired waiting timer does not clobber comm
     }
   })
   debug_assert(busy_hits.load() == 1, "attempt 1 hit SQLITE_BUSY, attempt 2 succeeded")
-  // Reply is withheld until the actor processes StateWriteDone (causal ordering before MID_TURN_WAITS / progress_post).
+  // Reply is withheld until the actor processes StateWriteDone (causal ordering before mid_waits / progress_post).
   debug_assert(!(reply_ch.try_recv() is Ok(Some(_))), "retry reply must wait for actor StateWriteDone")
   // Timer expires in the window between worker commit and StateWriteDone: must not clobber all_done.
   debug_assert(poll_mid_turn_waits(db, owner, 806000L) == 0, "expired waiting timer must not steer after all_done committed")
@@ -1022,7 +1022,7 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
   debug_assert(ext_cnt == 1L, "external commit rolled back before retry and inserted exactly 1 entry: " + ext_cnt.to_string())
 
   // 5. External chat_post(waiting) causal reply ordering: `notify_connect_post_committed` withholds
-  //    HTTP 200 until the actor processes `StateWriteDone` and arms `MID_TURN_WAITS`, and falls back
+  //    HTTP 200 until the actor processes `StateWriteDone` and arms `mid_waits`, and falls back
   //    to direct reply when the actor mailbox is stopped.
   {
     debug_assert(db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at,declared,wait_seconds,state_seq) VALUES('turn-ext-wait','" + key + "',2,'input',50000,'waiting',60,1)").is_ok(), "seed turn-ext-wait")
