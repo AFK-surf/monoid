@@ -310,3 +310,27 @@ test "machine logins: link changes refresh the waiting card, only login changes 
   mlc_must(frame_of(told, 2) is Some(frame) && base_codec::json_get(frame, "value").is_some(), "the new login pushes workspace marks")
   core.stop()
 }
+
+test "machine logins: login-screen event with huge row key ignores out-of-cap rows without OOM" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = mlc_core(rt, st)
+  let station = OPS_WS + "/st1"
+  core.station_memory_told(
+    station,
+    "login-screen",
+    mlc_json("{\"id\":\"l1\",\"full\":true,\"rows\":{\"0\":\"Enter code:\",\"24\":\"line24\",\"2000\":\"over\",\"999999999\":\"oom\"},\"cursor\":{\"x\":11,\"y\":0},\"echo\":true}"),
+  )
+  let v = mlc_value(mlc_sub(core, 1, "machineLoginScreen", ",\"id\":\"l1\""))
+  match base_codec::json_get(v, "rows") {
+    Some(base_codec::Json::Arr(rows)) => {
+      mlc_must(rows.length() == 25, "out-of-cap row keys ignored on wire: len=" + rows.length().to_string())
+      mlc_must(
+        base_codec::json_stringify(rows[0]) == "\"Enter code:\"" && base_codec::json_stringify(rows[24]) == "\"line24\"",
+        "valid rows delivered to subscriber",
+      )
+    }
+    _ => panic("missing rows: " + base_codec::json_stringify(v))
+  }
+  core.stop()
+}
