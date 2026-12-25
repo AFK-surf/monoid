@@ -100,3 +100,30 @@ test "transient: a wait or a refill over while its session was held does not sta
     assert_run(!is_some(a.waiting), how + ": its wait is over with that turn")
   }
 }
+
+test "transient: a refill over while its session was held goes on though it is queued at its account's cap, a wait does not" {
+  for how in ["takeRefill", "release"] {
+    let sim = TransientSim::new()
+    sim.say("s1", "one")
+    sim.ends("s1", "{\"kind\":\"completed\"}")
+    let a = get_actor(sim.s.actors, "s1")
+    a.paused_cap = true
+    a.refill = Some(a.refills)
+    a.refill_at = sim.s.now - 1.0
+    let t0 = sim.s.timers.length()
+    sim.call("s1", how)
+    assert_run(sim.timer_for(t0, 0.0).is_some(), how + ": its refill gone on with")
+  }
+  for how in ["takeWait", "release"] {
+    let sim = TransientSim::new()
+    sim.say("s1", "one")
+    sim.ends("s1", "{\"kind\":\"completed\"}")
+    let a = get_actor(sim.s.actors, "s1")
+    a.paused_cap = true
+    a.waiting = Some(a.waits)
+    a.waiting_until = sim.s.now - 1.0
+    let t0 = sim.s.timers.length()
+    sim.call("s1", how)
+    assert_run(sim.timer_for(t0, 0.0).is_none(), how + ": its wait left to the queue")
+  }
+}
