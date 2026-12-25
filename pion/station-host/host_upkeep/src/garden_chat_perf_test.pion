@@ -158,7 +158,7 @@ test "garden_chat_perf: letters and letter_deliveries use PKs and skip deliverie
 
   let caps = match gc_probe_station_caps(db) { Ok(c) => c; Err(e) => panic(e) }
   let g = station_cloud::CloudGarden::{ origin: "http://127.0.0.1:1", tenant_slug: "acme", handle: "bot", token: "tok" }
-  let b = GcBinding::{ ws: "ws-a", target_key: "tk", garden: g, cancel: host_runtime::CancelToken::new(), gen: 1L }
+  let b = GcBinding::{ ws: "ws-a", target_key: "tk", garden: g, cancel: host_runtime::CancelToken::new(), gen: 1L, page_base: "" }
 
   let ld_calls : Array[Int] = [0]
   db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _n : Int, _vm : Int) -> Unit {
@@ -232,7 +232,7 @@ test "garden_chat_perf: backfill merges chat-sync.db writes (<=2 COMMITs), batch
     let sync = GardenChatSync::start_with_debounce(w, s, data + "-parked", sync_stop, 0L)
     let g = station_cloud::CloudGarden::{ origin: origin, tenant_slug: "acme", handle: "bot", token: "tok1" }
     let tk = garden_target_key("ws-a", origin, "acme", "bot")
-    let b = GcBinding::{ ws: "ws-a", target_key: tk, garden: g, cancel: host_runtime::CancelToken::new(), gen: 1L }
+    let b = GcBinding::{ ws: "ws-a", target_key: tk, garden: g, cancel: host_runtime::CancelToken::new(), gen: 1L, page_base: "" }
     let _ = match gc_upsert_target(sync_db, tk, "ws-a", g, 100L, false) { Ok(t) => t; Err(e) => panic(e) }
 
     // 1) Observe station_db: gc_next_backfill_batch loads all non-evicted threads in 1 query;

@@ -598,6 +598,7 @@ test "McpServers round 3 regressions: uncommitted gating, occupancy rollback, is
     let owner_ct_reload = TurnOwner::{ ..wt_test_owner(root), mcp: Some(srv_ct_reload) }
     let close_ct1 = close_card(w, db, "12", confirm_body(n_ct1), "owner@example.com", owner=Some(owner_ct_reload), role="owner", ws=Some("ws1"))
     dh_check(close_ct1.status == 200, "thread 12 card closes 200 after restart: " + close_ct1.body)
+    dh_check(person_told_after(owner_ct_reload.box) == Some(250L), "an approved server is told to the overview as a person's")
     let close_ct2 = close_card(w, db, "13", confirm_body(n_ct2), "owner@example.com", owner=Some(owner_ct_reload), role="owner", ws=Some("ws1"))
     dh_check(close_ct2.status == 200, "thread 13 card closes 200 after restart: " + close_ct2.body)
     let cfg_ct = match station_sys::read_file_strict(cfg_path) { Ok(b) => b.to_string(); Err(_) => "" }

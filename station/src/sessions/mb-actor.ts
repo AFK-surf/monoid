@@ -604,6 +604,8 @@ function errorOf(error: unknown, runtime: RuntimeKind): Json {
     // (its process did not reach its model service as it opened, agy.ts `AgyUnreached`: the program waits on that
     // service as for a turn that could not reach it, `rpc_open_k` `unreached`)
     ...(unreached ? { unreached: true } : {}),
+    // (its app-server did not answer in time, codex.ts `CodexUnanswered`: tried again as a startup past its deadline)
+    ...((error as { openTimeout?: unknown } | null)?.openTimeout === true ? { openTimeout: true } : {}),
     // (a startup failure in the network's words, e.g. agy.ts `AgyNoCatalog`: retried `START_RETRY_MOST` times by
     // `rpc_open_k` / `after_open_timeout` before being left for a person with its original message)
     ...(openNetwork ? { openNetwork: true } : {}),
@@ -762,6 +764,10 @@ export class MbActor {
     return session && !session.busy() && !this.#mirror.turn && !this.#mirror.warm && !this.#mirror.deferredEnd ? now - this.#mirror.idleSince : null;
   }
 
+  awaitsRefill(): boolean {
+    return this.#mirror.refill;
+  }
+
   holdsState(): boolean {
     return this.#mirror.codexUpdate || this.#mirror.notices > 0 || this.#mirror.waiting || this.#mirror.refill || this.#mirror.toolsRetry || this.#mirror.warm || this.#mirror.deferredEnd || this.#mirror.afreshPending === true;
   }
@@ -839,6 +845,8 @@ export class MbActor {
   }
   goOn() { return this.#call("goOn").then(() => undefined); }
   allowanceReset() { return this.#call("allowanceReset").then(() => undefined); }
+  /// An account it could go on with was read with room: a wait for a refill is asked again.
+  quotaRead() { return this.#call("quotaRead").then(() => undefined); }
   recover() { return this.#call("recover").then(() => undefined); }
   cutOffByRestart(): Promise<boolean> { return this.#call("cutOffByRestart").then((v) => v === true); }
   takeWait() { return this.#call("takeWait").then(() => undefined); }

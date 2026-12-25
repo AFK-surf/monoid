@@ -212,7 +212,42 @@ test "parity(slack): Working('') clears immediately and suppresses a deferred pr
   debug_assert(slack_thread_serial_count() == before_count, "all thread queues evicted")
 }
 
-test "parity(slack): outbound post queue steals queued station notices ahead of local posts, waits on running head, cancels cleanly, and evicts" {
+test "parity(slack): a turn that works again takes back where the thread stood, though a stop superseded its status" (w : World) {
+  station_sys::set_world(w)
+  // (no such connect: the edits Slack would be asked for go nowhere, what the station holds of the line says them)
+  let dir = station_sys::tmpdir() + "/sf-slack-stood-" + host_shim::wall_ms().to_string() + "-" + host_shim::pid().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let _ = station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[]}".to_bytes())
+  let cid = "sl-stood-" + host_shim::wall_ms().to_string()
+  let key = slack_thread_serial_key(cid, "C1", "1.4")
+  let skey = slack_stands_key(cid, "C1", "1.4")
+  let before_count = slack_thread_serial_count()
+  let t0 = 40000L
+  let stands_map : Map[String, String] = Map::new()
+  stands_map.set(skey, "1\n8000003\nDone\nnamed it")
+  let stands = Some(Mutex::new(stands_map))
+
+  let work = match slack_thread_serial_enqueue(dir, cid, "ws1", stands, "C1", "1.4", SlackLiveAction::Working("thinking", Some("m1")), t0) {
+    Some(j) => j
+    None => panic("expected immediate Working")
+  }
+  debug_assert(slack_lines(stands_get(stands, skey), 4).length() == 4, "the older turn's line stands before the job runs")
+  debug_assert(slack_thread_serial_enqueue(dir, cid, "ws1", stands, "C1", "1.4", SlackLiveAction::Working("", None), t0 + 10L).is_none(), "the stop's clear waits behind it")
+  let (latest_gen, _) = slack_thread_serial_gens(key)
+  debug_assert(work.gen < latest_gen, "the stop superseded the status")
+  work.run(w)
+  debug_assert(slack_lines(stands_get(stands, skey), 4).length() == 1, "the older turn's line is taken back: " + stands_get(stands, skey))
+
+  SLACK_THREAD_SERIAL.with_lock(fn(st) {
+    let _ = st.last_working_ms.remove(key)
+    let _ = st.shown_working.remove(key)
+  })
+  debug_assert(slack_thread_serial_count() == before_count, "idle thread evicted")
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "parity(slack): outbound post queue steals queued station notices ahead of local posts, waits on running head, cancels cleanly, and evicts" (w : World) {
+  station_sys::set_world(w)
   let cid = "sl-post-q-" + host_shim::wall_ms().to_string()
   let k1 = slack_thread_serial_key(cid, "C1", "10.1")
   let k2 = slack_thread_serial_key(cid, "C2", "20.1")

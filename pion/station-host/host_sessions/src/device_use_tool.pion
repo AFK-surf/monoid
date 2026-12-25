@@ -442,6 +442,8 @@ fn plane_open_device_tunnel(
   station : String,
   device_id : String,
   device_name : String,
+  controlled~ : Bool = false,
+  stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new(),
 ) -> Result[Int, String] {
   let q = host_mesh::ReplyQueue::new(1)
   let req = base_codec::json_obj([
@@ -450,20 +452,22 @@ fn plane_open_device_tunnel(
     ("station", base_codec::json_str(station)),
     ("device", base_codec::json_str(device_id)),
     ("name", base_codec::json_str(device_name)),
+    ("controlled", base_codec::json_bool(controlled)),
   ])
   if !plane.forward_to(req, host_mesh::Reply::{ queue: q, token: 0L, wake: 0L }) {
     return Err("station mesh is stopping")
   }
-  match q.recv_timeout(DEVICE_FORWARD_TIMEOUT_MS) {
-    Ok(Some(r)) => match r.result {
+  match q.recv_until(stop, DEVICE_FORWARD_TIMEOUT_MS) {
+    Got(r) => match r.result {
       Ok(a) => match parse_forwarded_local_port(a.json()) {
         Some(p) => Ok(p)
         None => Err("device forward did not return a local port")
       }
       Err(e) => Err(e)
     }
-    Ok(None) => Err("station mesh stopped")
-    Err(_) => Err("opening device tunnel timed out")
+    Closed => Err("station mesh stopped")
+    Late => Err("opening device tunnel timed out")
+    Stopped => Err(READ_STOPPED)
   }
 }
 

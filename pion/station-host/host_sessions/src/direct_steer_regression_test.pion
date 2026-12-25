@@ -22,7 +22,7 @@ fn dreg_arm_wait(db : sql_db::Db, owner : TurnOwner, key : String, turn : String
   debug_assert(!(prop(result, "isError") is Bool(true)), base_codec::json_stringify(result))
   let row = dreg_turn_row(db, key, turn)
   debug_assert(text_column(row, "declared") == "waiting" && int_column(row, "wait_seconds") == secs.to_int64(), "waiting recorded")
-  debug_assert(snapshot_mid_turn_waits(owner.data, at).contains(key), "mid-turn timer armed")
+  debug_assert(snapshot_mid_turn_waits(owner.data_slot, at).contains(key), "mid-turn timer armed")
 }
 
 fn dreg_seed_base(db : sql_db::Db, key : String, turn : String) -> Unit {
@@ -270,7 +270,7 @@ fn dreg_continue_orders(read_first : Bool, letter : Bool) -> Unit {
   if read_first {
     debug_assert(handle_turn_read(db, owner, key, turn) is Ok(false), "direct Read alone must not wake A before direct Written")
     debug_assert(text_column(dreg_turn_row(db, key, turn), "declared") == "waiting", "direct Read must NOT clear re-armed wait")
-    debug_assert(snapshot_mid_turn_waits(dir, 5210L).contains(key), "mid-turn wait stays armed after direct Read")
+    debug_assert(snapshot_mid_turn_waits(data_slot_of(dir), 5210L).contains(key), "mid-turn wait stays armed after direct Read")
     // Duplicate Read while direct Written is still missing must remain in direct branch.
     debug_assert(handle_turn_read(db, owner, key, turn) is Ok(false), "duplicate direct Read must not wake A")
     debug_assert(text_column(dreg_turn_row(db, key, turn), "declared") == "waiting", "duplicate direct Read preserves wait")
@@ -286,7 +286,7 @@ fn dreg_continue_orders(read_first : Bool, letter : Bool) -> Unit {
     // Now direct Read arrives -> both receipts paired -> wakes A without clearing re-armed wait!
     debug_assert(handle_turn_read(db, owner, key, turn) is Ok(true), "paired direct Read wakes A")
     debug_assert(text_column(dreg_turn_row(db, key, turn), "declared") == "waiting", "paired direct Read must NOT clear re-armed wait")
-    debug_assert(snapshot_mid_turn_waits(dir, 5270L).contains(key), "mid-turn wait stays armed after paired direct Read")
+    debug_assert(snapshot_mid_turn_waits(data_slot_of(dir), 5270L).contains(key), "mid-turn wait stays armed after paired direct Read")
   }
   debug_assert(dreg_stamp_of(db, key, letter, "msg-A") == -1L, "A still unstamped before A is delivered")
   debug_assert(owner.failed_input.get(key) == Some("sentinel-failed") && owner.read_back.contains(key) && owner.long_chat_pending.get(key) == Some(turn), "direct receipts never clear sentinels")
@@ -306,7 +306,7 @@ fn dreg_continue_orders(read_first : Bool, letter : Bool) -> Unit {
   if read_first {
     debug_assert(handle_turn_read(db, owner, key, turn, at_ms=5400L) is Ok(false), "A Read before A Written clears wait but waits for Written")
     debug_assert(text_column(dreg_turn_row(db, key, turn), "declared") == "", "A Read clears re-armed waiting")
-    debug_assert(!snapshot_mid_turn_waits(dir, 5400L).contains(key), "A Read cancels mid-turn wait")
+    debug_assert(!snapshot_mid_turn_waits(data_slot_of(dir), 5400L).contains(key), "A Read cancels mid-turn wait")
     debug_assert(dreg_stamp_of(db, key, letter, "msg-A") == -1L, "A not stamped until A Written")
     debug_assert(handle_turn_written(db, owner, key, turn, 5450L) is Ok(true), "A Written stamps A and wakes B")
   } else {
@@ -315,7 +315,7 @@ fn dreg_continue_orders(read_first : Bool, letter : Bool) -> Unit {
     debug_assert(text_column(dreg_turn_row(db, key, turn), "declared") == "waiting", "wait kept until A Read")
     debug_assert(handle_turn_read(db, owner, key, turn, at_ms=5450L) is Ok(true), "A Read stamps A, clears wait, and wakes B")
     debug_assert(run.pending.is_none() && !run.has_steer_written(), "paired Read clears pending and steer_written")
-    debug_assert(text_column(dreg_turn_row(db, key, turn), "declared") == "" && !snapshot_mid_turn_waits(dir, 5460L).contains(key), "A Read clears wait")
+    debug_assert(text_column(dreg_turn_row(db, key, turn), "declared") == "" && !snapshot_mid_turn_waits(data_slot_of(dir), 5460L).contains(key), "A Read clears wait")
   }
   debug_assert(dreg_stamp_of(db, key, letter, "msg-A") == 5450L && dreg_stamp_of(db, key, letter, "msg-B") == -1L, "A stamped, B unstamped")
 
@@ -384,7 +384,7 @@ test "dreg busy paths: progress, compacted, and mid-turn wait backoff" (w : Worl
   debug_assert(poll_mid_turn_waits(db, owner, 63000L, home=fn() -> String { "w1" }, now_wall_ms=63000L) == 0, "mid-turn wait deferred when busy")
   debug_assert(!(run.input.try_recv() is Ok(Some(_))), "no steer when mid-turn wait busy")
   debug_assert(text_column(dreg_turn_row(db, key, turn), "declared") == "waiting", "DB declared='waiting' preserved while busy")
-  debug_assert(snapshot_mid_turn_waits(dir, 63000L).contains(key), "timer preserved in MID_TURN_WAITS while busy")
+  debug_assert(snapshot_mid_turn_waits(data_slot_of(dir), 63000L).contains(key), "timer preserved in MID_TURN_WAITS while busy")
   // Immediate retry +1ms later must NOT spin/fire before backoff window.
   debug_assert(poll_mid_turn_waits(db, owner, 63001L, home=fn() -> String { "w1" }, now_wall_ms=63001L) == 0, "backoff prevents immediate busy spin")
   // Clear opening (initial prompt Written), advance past backoff -> fires strictly once and clears DB!

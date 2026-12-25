@@ -20,6 +20,12 @@ pub enum TurnFailKind {
   Context
   Exited
   ModelUnsupported
+  // Its session not open in time, its prompt never given (open_retry.pion).
+  OpenTimeout
+  // Its prompt given and never answered: it may be at work, so nothing gives it again.
+  Unanswered
+  // Nothing heard of its model for too long: left for a person, unlike a connection lost.
+  Silent
   Other
 }
 
@@ -148,7 +154,7 @@ pub fn drive_claude_stream_result(
   }
   let input = RunnerInput::{
     compact: compact,
-    data: "",
+    data: "", data_slot: data_slot_of(""),
     profile_home: "",
     mcp_url: "",
     credential: "",
@@ -249,7 +255,7 @@ pub fn drive_bridge_events_json(
   }
   let input = RunnerInput::{
     compact: false,
-    data: "",
+    data: "", data_slot: data_slot_of(""),
     profile_home: "",
     mcp_url: "",
     credential: "",

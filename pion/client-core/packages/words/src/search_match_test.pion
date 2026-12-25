@@ -2,7 +2,7 @@ test "search spelling and initials" {
   for pair in [("设置", "shezhi"), ("设置", "shez"), ("发布", "fabu"), ("重启", "chongqi"), ("重要", "zhongyao"), ("调试", "tiaoshi"), ("调用", "diaoyong"), ("执行", "zhixing"), ("换行", "huanhang"), ("长度", "changdu"), ("增长", "zengzhang"), ("更新", "gengxin"), ("修复", "xiufu"), ("归档", "guidang"), ("清单", "qingdan"), ("关于 › 更新日志", "guanyugengxin"), ("滤", "lv"), ("滤", "lu")] {
     if match_title_score(pair.0, [pair.1]) != 250 { panic(pair.1) }
   }
-  for pair in [("设置", "sz"), ("发布清单", "fbqd"), ("发布清单", "fabuqd"), ("左子健", "zzj")] {
+  for pair in [("设置", "sz"), ("发布清单", "fbqd"), ("发布清单", "fabuqd"), ("周知远", "zzy")] {
     if match_title_score(pair.0, [pair.1]) != 220 { panic(pair.1) }
   }
   if pinyin_match("设", "sh").is_some() || pinyin_match("english", "english").is_some() { panic("noise") }

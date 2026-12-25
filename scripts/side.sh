@@ -48,7 +48,7 @@ for part in $parts; do
     # Run up to 3 independent files in parallel (each uses its own mkdtempSync dir and ephemeral ports; Node sorts
     # test files alphabetically) so macOS and 4-vCPU Linux stay well under the 5-minute cap.
     station-pion) (
-      cd station && node ../scripts/native.ts run mesh runner archive-rs pion-reader launcher station-pion -- \
+      cd station && node ../scripts/native.ts run mesh runner archive-rs pion-reader launcher station-pion cli -- \
         node --import ./test/setup-env.mjs --test --test-concurrency="${STILLFAIL_SIDE_PION_JOBS:-3}" side/pion-station-*.test.ts
     ) || status=1 ;;
     # Required on an isolated Linux machine before expanding the Pure Pion rollout.
@@ -73,9 +73,9 @@ for part in $parts; do
       cd station && node ../scripts/native.ts run mesh runner archive-rs pion-reader launcher station-pion -- \
         node --import ./test/setup-env.mjs --test --test-concurrency=1 side/pion-scale-gate.test.ts
     ) || status=1 ;;
-    # The native parts' tests of real processes' timing (#[ignore = "side: …"]): a handover with no gap on real ports,
-    # restarts' backoff, a signal that leaves a grandchild be, and live-binary rescue chaos recovery.
-    rust) for crate in launcher runner rescue; do (cd station/native/$crate && cargo test --locked -- --ignored) || status=1; done ;;
+    # The rescue's tests of real processes' timing (#[ignore = "side: …"]): live-binary chaos recovery. The launcher's
+    # and the runner's run in their own workflows (pion/launcher/scripts/test-launcher.sh, pion/runner/scripts/test.sh).
+    rust) (cd station/native/rescue && cargo test --locked -- --ignored) || status=1 ;;
     # The Linux screen helper on a private Xvfb display. SCREEN_BIN names a built stillfail-screen-linux binary.
     x11-keys) python3 station/side/x11-key-leases.py || status=1 ;;
     # The locks end to end (e2e/locks.ts): alice's and bob's devices, each still.fail's Pion core (e2e/pion-core-driver.ts),

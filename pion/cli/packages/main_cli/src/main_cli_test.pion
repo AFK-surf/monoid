@@ -130,6 +130,7 @@ test "Windows: the launcher's commands, their words in any case" {
   expect(win(["station", "id"], [], []), ": " + station + "|id|" + data)
   expect(win(["station", "enroll", "https://x", "t"], [], []), ": " + station + "|enroll|https://x|t|" + data)
   expect(win(["lock", "reset", "--workspace", "w"], [], []), ": " + station + "|lock|reset|--workspace|w|" + data)
+  expect(win(["engine"], [], []), ": " + station + "|engine|" + data)
   expect(win(["heap"], [("STILLFAIL_STATION_BIN", "D:\\s.exe"), ("STILLFAIL_DATA", "D:\\d")], []), ": D:\\s.exe|heap|--data|D:\\d")
 }
 
@@ -175,14 +176,34 @@ test "Windows: the screen service, and the command its scripts keep" {
   expect(win(["screen-service", "status"], [], []), "1: stillfail screen-service: stillfail-screen-svc.exe not found in " + APP)
   expect(win(["screen-service"], [], [own]), "2: usage: stillfail screen-service install|uninstall|status")
   let ps = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe|-NoLogo|-NoProfile|-NonInteractive|-ExecutionPolicy|Bypass|-Command|"
-  expect(win(["screen-service", "Install"], [], [own]), "STILLFAIL_SVC_BIN=" + own + " STILLFAIL_SVC_DO=install : " + ps + ELEVATED)
-  expect(win(["screen-service", "uninstall"], [], [installed]), "STILLFAIL_SVC_BIN=" + installed + " STILLFAIL_SVC_DO=uninstall : " + ps + ELEVATED)
+  expect(win(["screen-service", "Install"], [], [own]), "STILLFAIL_SVC_BIN=" + own + " STILLFAIL_SVC_DO=install STILLFAIL_SVC_PRODUCT=monoid : " + ps + ELEVATED)
+  expect(win(["screen-service", "uninstall"], [], [installed]), "STILLFAIL_SVC_BIN=" + installed + " STILLFAIL_SVC_DO=uninstall STILLFAIL_SVC_PRODUCT=monoid : " + ps + ELEVATED)
   // (what PowerShell is given to read holds no path, and no double quote CommandLineToArgvW would take for its own)
   expect(if ELEVATED.contains("\"") || ELEVATED.contains("C:") { "in it" } else { "none" }, "none")
   expect(win(["screen-service", "install"], [], []), "1: stillfail screen-service: stillfail-screen-svc.exe not found in " + APP)
   expect(win(["uninstall"], [], []), "2: stillfail uninstall: run it as " + APP + "\\bin\\stillfail.cmd uninstall")
   expect(win([], [], []), "2: " + USAGE_WINDOWS)
   expect(win(["move", "x"], [], []), "2: " + USAGE_WINDOWS)
+}
+
+test "Windows: the screen service is shown under the name of the cloud its station is in, one of two words" {
+  let monoid = "{\"garden\":{\"origin\":\"https://app.still.fail\"},\"name\":\"a \\\"origin\\\"\",\"origin\" : \"https://App.monoid.build\"}"
+  expect(product_shown(monoid, "stillfail"), "monoid")
+  expect(product_shown("{\"origin\":\"https://monoid.zone:8443/x\"}", "stillfail"), "monoid")
+  expect(product_shown("{\"origin\":\"https://app.still.fail\"}", "monoid"), "still.fail")
+  expect(product_shown("{\"origin\":\"https://notmonoid.build\"}", "monoid"), "still.fail")
+  // (in no cloud, or one that cannot be read: the command's)
+  for none in ["", "{", "{\"origin\":null,\"garden\":{\"origin\":\"https://app.still.fail\"}}", "[\"origin\",\"x\"]"] {
+    expect(product_shown(none, "monoid"), "monoid")
+    expect(product_shown(none, "stillfail"), "still.fail")
+    expect(product_shown(none, "my data --dir C:\\x"), "still.fail")
+  }
+  let user = "C:\\Users\\lin"
+  let app = user + "\\.stillfail\\app"
+  let svc = app + "\\station\\stillfail-screen-svc.exe"
+  let m = machine_with_contents(true, [("USERPROFILE", user)], [svc], [(user + "\\.stillfail\\mesh\\cloud.json", monoid)])
+  let told = said(plan(m, app, user + "\\.local\\bin\\stillfail.exe", ["screen-service", "install"]))
+  expect(if told.contains(" STILLFAIL_SVC_PRODUCT=monoid : ") { "monoid" } else { told }, "monoid")
 }
 
 test "Windows standalone ~/.local/bin/<product>.exe resolves release, custom sidecar, and direct PowerShell uninstall" {

@@ -1,0 +1,440 @@
+// A chat page's `letters`, how many letters its thread's record counts (`cc_chats_window.pion` `with_chat_cc`), through
+// the whole runtime over real SQLite: said as the chat opens, said again once a frame where the count moved, and none
+// said, nor the page made, for a chat not shown or a count that stays. The count is looked at as each frame ends
+// (`take_letter_counts_moved`), so whichever write moved it is told, and one taken back is not left shown; its page is
+// made in the turn that comes at once after that frame, as what else a frame leaves is (`FrameRefreshes`).
+
+import "base_codec"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "sync"
+import "views"
+import "wire"
+
+struct LetterCountRig {
+  h : Harness
+  sess : RuntimeSession
+  remote : RlhStation
+  ev : sync::StationEvents
+  station : String
+  // The other station, holding the same chat: its answers and its events.
+  there : (String, RlhStation, sync::StationEvents)
+  // Database asks refused, by op (`sqlite_shell`'s `refuse`).
+  refuse : Map[String, String]
+  mut view : base_codec::Json
+  mut statements : Int
+}
+
+fn lcn_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("check failed: " + msg) }
+}
+
+/// A station with one chat, thread 42; `counts` is what its summary says of its letters.
+fn lcn_rig(counts : String) -> LetterCountRig {
+  let base = Harness::new()
+  let sqlite = sqlite_shell::SqliteShell::new(base.rt)
+  sqlite.seed_empty_account("account-u-a")
+  let h = Harness::{ ..base, sh: sqlite.sh, ran: sqlite.ran }
+  let db = match open_checked_account_db(h.sh, "account-u-a") { Ok((db, false)) => db; _ => panic("writable account") }
+  let sess = signed_in_db(h, db, false)
+  set_current_session(Some(sess))
+  let core = sess.core
+  let me = match sync::parse_cloud_me_strict(rh_json(me_json("u-a", [IT_WS1]))) { Ok(v) => v; Err(e) => panic(e) }
+  let ws = match sync::parse_cloud_workspace_strict(rh_json(workspace_json(IT_WS1, [IT_ST1, IT_ST2])), IT_WS1) { Ok(v) => v; Err(e) => panic(e) }
+  lcn_must(core.commit_cloud_me(me, req_seq=core.membership.next_cloud_seq()) is Ok(true), "account")
+  lcn_must(core.commit_cloud_workspace(ws, req_seq=core.membership.next_cloud_seq()) is Ok(true), "workspace")
+  let station = IT_WS1 + "/" + IT_ST1
+  sess.live_sync_enabled = true
+  let (remote, ev) = lcn_station(sess, station, counts)
+  let other = IT_WS1 + "/" + IT_ST2
+  let (far, far_ev) = lcn_station(sess, other, counts)
+  let r = LetterCountRig::{ h, sess, remote, ev, station, there: (other, far, far_ev), refuse: sqlite.refuse, view: base_codec::Json::Null, statements: 0 }
+  r.settle()
+  r
+}
+
+fn lcn_station(sess : RuntimeSession, station : String, counts : String) -> (RlhStation, sync::StationEvents) {
+  let remote = rlh_station()
+  sess.core.attach_station_transport(station, remote.transport(), workspace=IT_WS1)
+  sess.station_online.set(station, true)
+  let ev = match sess.core.station_events(station) { Some(e) => e; None => panic("station") }
+  let row = rh_json("{\"id\":\"c-42\",\"session\":\"k\",\"thread\":42,\"title\":\"T\",\"agents\":[{\"key\":\"k\",\"runtime\":\"claude\",\"process\":\"cold\"}]}")
+  lcn_must(ev.apply_snapshot(base_codec::json_arr([row])) is sql::SqlResult::Ok(_), "chat")
+  lcn_must(ev.put_thread_one(rh_json(lcn_summary(counts))), "summary")
+  let entries = rh_json("{\"last\":1,\"entries\":[{\"n\":1,\"kind\":\"message\",\"thread\":42,\"ts\":\"1\",\"authorKind\":\"person\",\"author\":\"alice@example.com\",\"text\":\"one\",\"at\":1790000000000}]}")
+  lcn_must(ev.apply_thread_entries(42, entries) is sql::SqlResult::Ok(_), "message")
+  (remote, ev)
+}
+
+fn lcn_summary(counts : String) -> String {
+  "{\"id\":42,\"surface\":\"ember\",\"channel\":\"EMBER\",\"threadTs\":\"42.0\",\"title\":\"T\",\"home\":\"k\",\"createdAt\":1789000000000,\"last\":1,\"sessions\":[{\"session\":\"k\"}]" + counts + "}"
+}
+
+fn LetterCountRig::settle(self : LetterCountRig) -> Unit {
+  let _ = self.h.rt.run_ready()
+  self.turns()
+  lcn_must(self.sess.core.db.flush_soon() is sql::SqlResult::Ok(_), "settle writes")
+  pion_rt_test_emitted_clear()
+  self.h.ran.clear()
+}
+
+/// Opens the chat; the statements its first page ran.
+fn LetterCountRig::open(self : LetterCountRig, at : Option[String] = None) -> Int {
+  let from = self.h.ran.length()
+  send(self.h, self.sess, "{\"id\":95,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + at.unwrap_or(self.station) + "\",\"thread\":42}}")
+  let cost = self.h.ran.length() - from
+  let _ = drain_and_emit(self.sess)
+  self.view = emitted_view(95L)
+  let _ = self.frame()
+  self.settle()
+  cost
+}
+
+/// Turns of the runtime till no page waits, each due at once after the one before.
+fn LetterCountRig::turns(self : LetterCountRig) -> Unit {
+  let mut due = drain_and_emit(self.sess)
+  while frame_refreshes_left([self.sess]) {
+    lcn_must(due == Some(self.h.rt.now()), "what a frame leaves is made at once after it")
+    due = drain_and_emit(self.sess)
+  }
+}
+
+/// One frame of the runtime and the turns after it: how many times the chat was told, how many times its page was made (`statements`: all it
+/// asked of the database).
+fn LetterCountRig::frame(self : LetterCountRig) -> (Int, Int) {
+  let _ = self.h.rt.run_ready()
+  let from = self.h.ran.length()
+  self.turns()
+  self.statements = self.h.ran.length() - from
+  self.view = emitted_view(95L, previous=self.view)
+  let told = emitted("\"id\":95,")
+  let made = self.made()
+  pion_rt_test_emitted_clear()
+  self.h.ran.clear()
+  (told, made)
+}
+
+fn LetterCountRig::made(self : LetterCountRig) -> Int {
+  let mut n = 0
+  for q in self.h.ran { if q == store::sql_chat_by_thread() { n += 1 } }
+  n
+}
+
+/// Letters `from` to `to`, each an event of its own in one chunk of the station's stream.
+fn LetterCountRig::letters(self : LetterCountRig, from : Int, to : Int) -> Unit {
+  let events : Array[wire::Event] = []
+  for n in from..=to {
+    let s = n.to_string()
+    events.push(wire::Event::{ id: None, name: "letters", data: "{\"id\":42,\"letters\":[{\"n\":" + s + ",\"from\":\"peer-" + s + "\",\"text\":\"letter " + s + "\",\"at\":" + (2000 + n).to_string() + "}]}" })
+  }
+  lcn_must(self.ev.apply_sse_batch(events) is sql::SqlResult::Ok(_), "letters")
+}
+
+/// The summary a gap or an older count asks again, answered with `counts`.
+fn LetterCountRig::reread(self : LetterCountRig, counts : String) -> (Int, Int) {
+  let _ = self.h.rt.run_ready()
+  self.h.rt.advance(views::EVENTS_COALESCE_MS)
+  let _ = self.frame()
+  self.remote.answer("/threads/42", 200, lcn_summary(counts))
+  self.frame()
+}
+
+fn LetterCountRig::shows(self : LetterCountRig, count : Option[Int], why : String) -> Unit {
+  lcn_must(base_codec::json_get(self.view, "thread").is_some(), why + ": the chat's page: " + base_codec::json_stringify(self.view))
+  let got = match base_codec::json_get(self.view, "letters") { Some(base_codec::Json::Num(n, _)) => Some(n.to_int()); Some(_) => Some(-1); None => None }
+  let words = match got { Some(n) => n.to_string(); None => "none" }
+  lcn_must(got == count, why + ": letters shown " + words)
+}
+
+test "chat letter count: said as the chat opens, none where its station counts none, for no statement or request more" {
+  let costs : Array[(Int, Int)] = []
+  for c in [(",\"letters\":3,\"lettersLast\":7", Some(3)), (",\"letters\":0,\"lettersLast\":7", None), ("", None)] {
+    let r = lcn_rig(c.0)
+    let asked = r.remote.asked.length()
+    let cost = r.open()
+    r.shows(c.1, "opened with \"" + c.0 + "\"")
+    costs.push((cost, r.remote.asked.length() - asked))
+    stop_runtime_session(r.sess)
+  }
+  lcn_must(costs[0] == costs[2] && costs[1] == costs[2], "opening costs the same: " + costs[0].0.to_string() + "/" + costs[0].1.to_string() + " and " + costs[2].0.to_string() + "/" + costs[2].1.to_string())
+}
+
+test "chat letter count: a letter that comes while the chat is open is said once, the first one too" {
+  for had in [3, 0] {
+    let n = had.to_string()
+    let r = lcn_rig(",\"letters\":" + n + ",\"lettersLast\":" + n)
+    let _ = r.open()
+    r.letters(had + 1, had + 1)
+    let (told, made) = r.frame()
+    r.shows(Some(had + 1), "after a letter over " + n)
+    lcn_must(told == 1 && made == 1, "one frame, one page: " + told.to_string() + " " + made.to_string())
+    // (one to look at the summary that moved, five to make the page)
+    lcn_must(r.statements <= 6, "at most six statements for it: " + r.statements.to_string())
+    stop_runtime_session(r.sess)
+  }
+}
+
+test "chat letter count: letters in a row before a frame make the page once" {
+  let r = lcn_rig(",\"letters\":3,\"lettersLast\":3")
+  let _ = r.open()
+  r.letters(4, 8)
+  r.letters(9, 9)
+  r.letters(10, 12)
+  let (told, made) = r.frame()
+  r.shows(Some(12), "after nine letters")
+  lcn_must(told == 1 && made == 1, "one frame, one page: " + told.to_string() + " " + made.to_string())
+  stop_runtime_session(r.sess)
+}
+
+test "chat letter count: a letter heard again neither says nor makes the page" {
+  let r = lcn_rig(",\"letters\":3,\"lettersLast\":3")
+  let _ = r.open()
+  r.letters(4, 4)
+  let _ = r.frame()
+  r.shows(Some(4), "after a letter")
+  r.letters(4, 4)
+  r.letters(3, 4)
+  let (told, made) = r.frame()
+  lcn_must(told == 0 && made == 0, "nothing for letters heard again: " + told.to_string() + " " + made.to_string())
+  r.shows(Some(4), "after letters heard again")
+  stop_runtime_session(r.sess)
+}
+
+test "chat letter count: fewer letters are said, none takes the count away, the same count is not said again" {
+  let r = lcn_rig(",\"letters\":3,\"lettersLast\":3")
+  let _ = r.open()
+  r.shows(Some(3), "opened")
+  // (a gap in the letters: the summary is read again)
+  r.letters(6, 6)
+  let _ = r.reread(",\"letters\":2,\"lettersLast\":6")
+  r.shows(Some(2), "fewer")
+  r.letters(8, 8)
+  let (told, _) = r.reread(",\"letters\":2,\"lettersLast\":8")
+  r.shows(Some(2), "the same count")
+  lcn_must(told == 0, "the same count is not said again: " + told.to_string())
+  r.letters(10, 10)
+  let _ = r.reread(",\"letters\":0,\"lettersLast\":10")
+  r.shows(None, "none left")
+  stop_runtime_session(r.sess)
+}
+
+test "chat letter count: letters archived elsewhere, their last number the same, are said fewer" {
+  let r = lcn_rig(",\"letters\":3,\"lettersLast\":3")
+  let _ = r.open()
+  r.shows(Some(3), "opened")
+  // (its agent's detail names the thread with another count over the same last letter: the summary is read again)
+  r.sess.core.session_detail_read(r.station, "k")
+  r.remote.answer("/sessions/k?turns=0&jobs=now", 200, "{\"key\":\"k\",\"threads\":[" + lcn_summary(",\"letters\":1,\"lettersLast\":3") + "]}")
+  let _ = r.frame()
+  r.shows(Some(3), "the device's count kept until the summary is read")
+  let _ = r.reread(",\"letters\":1,\"lettersLast\":3")
+  r.shows(Some(1), "archived")
+  lcn_must(r.remote.count("/threads/42") == 1, "read again once")
+  stop_runtime_session(r.sess)
+}
+
+test "chat letter count: a chat not open is not made for its letters, nor once closed" {
+  let r = lcn_rig(",\"letters\":3,\"lettersLast\":3")
+  r.letters(4, 5)
+  lcn_must(r.frame() == (0, 0), "never opened")
+  let _ = r.open()
+  r.shows(Some(5), "opened after")
+  send(r.h, r.sess, "{\"id\":95,\"unsubscribe\":true}")
+  r.settle()
+  r.letters(6, 7)
+  lcn_must(r.frame() == (0, 0), "closed")
+  stop_runtime_session(r.sess)
+}
+
+/// The statements the look at the end of a frame runs, and whether it finds a count that moved.
+fn LetterCountRig::look(self : LetterCountRig) -> (Int, Bool) {
+  let from = self.h.ran.length()
+  let moved = self.sess.core.take_letter_counts_moved()
+  (self.h.ran.length() - from, moved.is_some())
+}
+
+test "chat letter count: looking costs no statement for a chat not open, nor one open whose summary did not move" {
+  let r = lcn_rig(",\"letters\":3,\"lettersLast\":3")
+  r.letters(4, 4)
+  lcn_must(r.look() == (0, false), "never opened")
+  let _ = r.open()
+  lcn_must(r.look() == (0, false), "open, nothing written")
+  // (another chat's summary, and the same chat's on another station)
+  lcn_must(r.ev.put_thread_one(rh_json("{\"id\":43,\"surface\":\"ember\",\"title\":\"U\",\"letters\":9,\"lettersLast\":9}")), "another chat")
+  lcn_must(r.there.2.put_thread_one(rh_json(lcn_summary(",\"letters\":9,\"lettersLast\":9"))), "another station")
+  lcn_must(r.look() == (0, false), "open, other summaries moved")
+  let _ = r.frame()
+  r.letters(5, 5)
+  lcn_must(r.look() == (1, true), "one read of a summary that moved")
+  lcn_must(r.look() == (0, false), "looked at once")
+  send(r.h, r.sess, "{\"id\":95,\"unsubscribe\":true}")
+  r.settle()
+  r.letters(6, 6)
+  lcn_must(r.look() == (0, false), "closed")
+  stop_runtime_session(r.sess)
+}
+
+test "chat letter count: a thread list that moved it is said of a chat that moved, and of one opened with no station named" {
+  for moved in [true, false] {
+    let r = lcn_rig(",\"letters\":3,\"lettersLast\":3")
+    let why = if moved { "moved" } else { "no station named" }
+    let (at, remote) = if moved { (r.there.0, r.there.1) } else { (r.station, r.remote) }
+    if moved {
+      let to = store::MovedTo::{ station: at, thread: Some(42), there: Some(42), at: None, came: false }
+      lcn_must(store::put_moved(r.sess.db, r.station, "k", Some(to)) is sql::SqlResult::Ok(_), "move")
+    }
+    // (none named is the station in view)
+    if !moved { r.sess.core.rebind_default_station(r.station, IT_WS1) }
+    let _ = r.open(at=if moved { None } else { Some("") })
+    lcn_must(r.sess.core.chat_sub_resolved_target(95L) == Some((at, Some(42))), why + ": resolved")
+    r.shows(Some(3), why + ": opened")
+    r.sess.core.history_stream_opened(at)
+    let _ = r.frame()
+    remote.answer("/threads?archived=0&page=", 200, "[" + lcn_summary(",\"letters\":5,\"lettersLast\":5") + "]")
+    let _ = r.frame()
+    r.shows(Some(5), why + ": after the list")
+    stop_runtime_session(r.sess)
+  }
+}
+
+test "chat letter count: a chat handed back says its count though its messages cannot be read" {
+  let r = lcn_rig(",\"letters\":3,\"lettersLast\":3")
+  let (there, _, far) = r.there
+  let _ = r.open(at=Some(there))
+  r.shows(Some(3), "opened there")
+  let back = "{\"session\":\"k\",\"station\":\"" + IT_ST1 + "\",\"thread\":42,\"there\":42}"
+  lcn_must(far.apply_sse_batch([wire::Event::{ id: None, name: "chat-moved", data: back }]) is sql::SqlResult::Ok(_), "handed back")
+  let _ = r.frame()
+  lcn_must(r.sess.core.chat_sub_resolved_target(95L) == Some((r.station, Some(42))), "shown where it is now")
+  r.remote.answer("/threads/42", 200, lcn_summary(",\"letters\":5,\"lettersLast\":5"))
+  let _ = r.h.rt.run_ready()
+  let mut failed = 0
+  for i in 0..<r.remote.asked.length() {
+    let path = r.remote.asked[i].0
+    if !r.remote.answered[i] && path.starts_with("/threads/42/entries") { r.remote.answer(path, 500, "{}"); failed += 1 }
+  }
+  lcn_must(failed > 0, "its messages asked")
+  let _ = r.frame()
+  r.shows(Some(5), "handed back")
+  stop_runtime_session(r.sess)
+}
+
+test "chat letter count: a page that failed is made again once for a count, and a count is said once its reads go through" {
+  let r = lcn_rig(",\"letters\":3,\"lettersLast\":3")
+  let _ = r.open()
+  // (nothing read at all: no page made, and the count said the first frame it can be)
+  r.letters(4, 4)
+  r.refuse.set("sql.all", "disk I/O error")
+  for _i in 0..<5 { lcn_must(r.frame() == (0, 0), "no page made while nothing can be read") }
+  r.refuse.remove("sql.all")
+  let _ = r.frame()
+  r.shows(Some(4), "read again")
+  // (its record read, its page not: each frame as `drain_slot_frame` ends it)
+  let frames = fn(n : Int) -> Int {
+    let mut made = 0
+    for _i in 0..<n {
+      if r.sess.core.take_letter_counts_moved() is Some(moved) {
+        made += 1
+        r.refuse.set("sql.all", "disk I/O error")
+        emit_topic_refresh(r.sess, "chat", touched_threads=Some(moved))
+        r.refuse.remove("sql.all")
+      }
+    }
+    made
+  }
+  r.letters(5, 5)
+  lcn_must(frames(1) == 1 && emitted("\"id\":95,\"error\"") == 1, "its page failed: " + emitted_text())
+  let _ = r.frame()
+  r.shows(Some(5), "made again the next frame")
+  r.letters(6, 6)
+  let made = frames(6)
+  lcn_must(made == 2, "one more for a count whose page keeps failing: " + made.to_string())
+  lcn_must(r.look() == (0, false), "and no statement after")
+  r.letters(7, 7)
+  let _ = r.frame()
+  r.shows(Some(7), "the next letter")
+  stop_runtime_session(r.sess)
+}
+
+test "chat letter count: letters taken back with their transaction are not left shown, and the next ones are said" {
+  for shown in [true, false] {
+    let r = lcn_rig(",\"letters\":3,\"lettersLast\":3")
+    let _ = r.open()
+    r.letters(4, 5)
+    if shown {
+      let _ = r.frame()
+      r.shows(Some(5), "before the commit")
+    }
+    r.sess.core.db.rollback_soon()
+    let (told, _) = r.frame()
+    r.shows(Some(3), "taken back")
+    lcn_must((told > 0) == shown, "said again only where it was shown: " + told.to_string())
+    r.letters(4, 4)
+    let _ = r.frame()
+    r.shows(Some(4), "the next letter")
+    stop_runtime_session(r.sess)
+  }
+}
+
+test "chat letter count: the app's messages waiting, a frame makes no page more for a count, said at once after them" {
+  let r = lcn_rig(",\"letters\":3,\"lettersLast\":3")
+  let _ = r.open()
+  send(r.h, r.sess, "{\"id\":96,\"subscribe\":{\"topic\":\"status\"}}")
+  r.settle()
+  let seen : Array[String] = []
+  for tag in ["a", "b", "c"] {
+    refresh_later(r.sess, "status", only=Some(fn(_topic : protocol::Topic) -> Bool {
+      if !seen.contains(tag) { seen.push(tag) }
+      true
+    }))
+  }
+  r.letters(4, 4)
+  // (the first of what waits made, then the frame gives way: what it left is not taken up again in it)
+  pion_rt_test_set_queued(1L, 0L)
+  let due = drain_and_emit(r.sess)
+  lcn_must(seen.join("") == "a", "one made while messages wait: " + seen.join(""))
+  lcn_must(due == Some(r.h.rt.now()) && r.made() == 0, "the count waits for a turn due at once")
+  pion_rt_test_set_queued(0L, 0L)
+  // (the wake a message ends with)
+  let _ = pion_core_runtime_on_wake()
+  lcn_must(seen.join("") == "abc" && !frame_refreshes_left([r.sess]), "the rest in the next wake: " + seen.join(""))
+  let _ = r.frame()
+  r.shows(Some(4), "after the messages")
+  stop_runtime_session(r.sess)
+}
+
+test "chat letter count: an archive that leaves its refreshes to the wake never leaves more than may wait" {
+  let r = lcn_rig(",\"letters\":3,\"lettersLast\":3")
+  let _ = r.open()
+  send(r.h, r.sess, "{\"id\":96,\"subscribe\":{\"topic\":\"status\"}}")
+  send(r.h, r.sess, "{\"id\":97,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
+  r.settle()
+  let mut full = false
+  let mut said = ""
+  // (from few enough that the frame's own fill it just to the bound, where the count's is the one past it)
+  for before in (FRAME_REFRESHES_MOST - 16)..=FRAME_REFRESHES_MOST {
+    let n = before.to_string()
+    // (the count moved with no event left of it: the archive's is the frame's only one)
+    lcn_must(r.ev.put_thread_one(rh_json(lcn_summary(",\"letters\":" + n + ",\"lettersLast\":" + n))), "summary")
+    r.sess.core.outbox.clear()
+    let req = protocol::CoreRequest::Call(3L, "chat.archive", base_codec::json_obj([]), None)
+    let call = match chat_call_refresh(r.sess, req) { Some(c) => c; None => panic("no call") }
+    call.events = 1
+    r.sess.core.outbox.tell(sync::CoreEvent::OverlayApplied(r.station, "thread:42", "chat.archive"))
+    for _i in 0..<before { refresh_later(r.sess, "status") }
+    let clean : Array[Bool] = [false]
+    pion_rt_test_set_queued(1L, 0L)
+    let _ = drain_slot_frame(r.sess, r.sess.core.account_epoch, None, call=Some(call), defer_refreshes=true, clean_archive_out=Some(clean))
+    pion_rt_test_set_queued(0L, 0L)
+    let left = r.sess.refreshes.left()
+    said += " " + n + ":" + left.to_string() + (if clean[0] { "" } else { "!" })
+    lcn_must(left <= FRAME_REFRESHES_MOST, "bounded:" + said)
+    full = full || (clean[0] && left == FRAME_REFRESHES_MOST)
+    let _ = r.frame()
+    r.shows(Some(before), "said after it")
+  }
+  lcn_must(full, "none reached the bound:" + said)
+  stop_runtime_session(r.sess)
+}

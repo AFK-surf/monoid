@@ -148,6 +148,43 @@ test("plan.sh reads the G3 paths from check.sh and scopes non-G3 check_base", as
   verify();
 });
 
+test("plan has G3's binaries built whenever check-base widens its range to all for a change to CI's own files", async () => {
+  // check-base's own words for it (pipeline.yml, base-inputs): what they widen runs every step, G3 among them.
+  const start = pipeline.indexOf("\n  check-base:\n");
+  const widen = /ci_changed" \| (grep '\^\\\.github\/' \| grep -vE '[^']+' >\/dev\/null); then range=all; fi/.exec(pipeline.slice(start))![1]!;
+  const cli = ".github/workflows/release-link-cli.yml";
+  const files: [string[], boolean][] = [
+    [[".github/workflows/deploy-link.yml"], true],
+    [[".github/workflows/pipeline.yml"], true],
+    [[".github/actions/node/action.yml"], true],
+    // (a rules file is taken out before plan picks its parts, not before check-base reads what changed)
+    [[".github/AGENTS.md", "shared/shapes/lock.ts"], true],
+    [[cli, ".github/workflows/deploy-link.yml"], true],
+    [[cli], false],
+    [[cli, "cloud/monoid-link/cli_release.py", "cloud/monoid-link/cli_release_test.py"], false],
+    [[".github/workflows/relay.yml"], false],
+  ];
+  const range = `${"a".repeat(40)}..${"b".repeat(40)}`;
+  const events = ["pull_request", "merge_group"];
+  const plans = await planMatrix(events.flatMap((GITHUB_EVENT_NAME) => files.map(([paths]) => ({
+    changed: paths.join("\n"), range, GITHUB_REF: "refs/heads/branch", GITHUB_EVENT_NAME,
+  }))));
+  events.forEach((event, e) => files.forEach(([paths, all], i) => {
+    const what = `${event}: ${paths.join(" ")}`;
+    const { flags } = plans[e * files.length + i]!;
+    const widened = spawnSync("bash", ["-c", widen], { input: `${paths.join("\n")}\n` }).status === 0;
+    assert.equal(widened, all, `${what}: check-base's range`);
+    if (all) assert.equal(flags.check_base, "true", `${what}: check_base`);
+    // (native-missing-plan.test.ts: this flag alone has station-pion:linux-x64 built ahead)
+    assert.equal(flags.check_base_g3, String(all), `${what}: check_base_g3`);
+    if (paths.includes(cli)) assert.equal(flags.check_linux, "true", `${what}: check_linux`);
+  }));
+  // Its workflow alone still has the command line release's own guards run (check.sh's part ts, check-linux's).
+  const guards = /  if touches '([^']+)'; then\n    prep cloud deps cloud\n.*cli_release_test\.py/.exec(check)?.[1];
+  assert.ok(guards, "check.sh runs cli_release_test.py");
+  assert.equal(spawnSync("grep", ["-qE", guards], { input: `${cli}\n` }).status, 0);
+});
+
 test("G3 runs for a change to any file the binaries it runs are built from (scripts/native.ts's inputs)", () => {
   // (in one grep: every input file of station-pion, pion-reader, the shell they link, mesh and runner g3_paths leaves
   // out, or g3_paths_but takes back)
@@ -204,7 +241,7 @@ test("G3 runs in check-base, in gate.needs, with the binaries this run built and
   assert.match(base, /if: \$\{\{ !cancelled\(\) && needs\.plan\.result == 'success' && contains\(fromJSON\('\["success","skipped"\]'\), needs\.natives-build-linux\.result\) && contains\(fromJSON\('\["success","skipped"\]'\), needs\.natives-readers-linux\.result\) && \(\(github\.ref != 'refs\/heads\/main' && needs\.plan\.outputs\.check_base == 'true'\) \|\| github\.event_name == 'workflow_dispatch'\) \}\}/);
   const baseNeeds = /needs: \[([^\]]+)\]/.exec(base)![1]!.split(",").map((s) => s.trim());
   assert.deepEqual(baseNeeds, ["plan", "natives-build-linux", "natives-readers-linux"]);
-  // (a branch's natives: what station=true wants of Linux, and the runner and mesh always)
+  // (a branch's natives: what station=true wants of Linux, and the runner always; the mesh part is the prebuild workflow's)
   const planJob = readFileSync(join(root, "scripts/plan-job.sh"), "utf8");
   assert.match(pipeline, /run: bash scripts\/plan-job\.sh\n/);
   assert.match(planJob, /plan_has\(\) \{ \[\[ \$plan_raw == \*\$'\\n'"\$1=true"\$'\\n'\* \]\]; \}/);
@@ -212,7 +249,7 @@ test("G3 runs in check-base, in gate.needs, with the binaries this run built and
   assert.ok(want, "plan's natives step wants the station's parts when station=true");
   for (const part of ["pion-reader:linux-x64", "station-pion:linux-x64"]) assert.ok(want[1]!.split(" ").includes(part), part);
   const branch = /^ {2}BRANCH_NATIVES: (.+)$/m.exec(pipeline)![1]!.split(" ");
-  for (const part of ["runner:linux-x64", "mesh:linux-x64"]) assert.ok(branch.includes(part), part);
+  assert.ok(branch.includes("runner:linux-x64"));
   // (the step: every binary it runs by native.ts, the sessions host said on, the leak guard of station tests, 15 s)
   const step = check.split("\n").find((l) => l.includes('remembered "tests: Pion station sessions host (G3)"'));
   assert.ok(step, "check.sh runs G3");
@@ -625,11 +662,7 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     const subdir = /^subdir = "([^"]*)"$/m.exec(block)?.[1] ?? "";
     if (rev) hostPairs.push([rev, subdir]);
   }
-  const revCounts = new Map<string, number>();
-  for (const [r] of hostPairs) revCounts.set(r, (revCounts.get(r) ?? 0) + 1);
-  const sampleSubdirPair = hostPairs.find(([r, sd]) => sd.length > 0 && revCounts.get(r) === 1) ?? hostPairs.find(([, sd]) => sd.length > 0);
-  assert.ok(sampleSubdirPair, "host lockfile includes at least one subdir package");
-  const [sampleRev, sampleSubdir] = sampleSubdirPair;
+  assert.ok(hostPairs.some(([, sd]) => sd === "std/net"), "host lockfile includes AFK-surf/pion std/net");
 
   const runGitBudget = (home: string, scope: "host" | "station" | "updater", cwd: string = root) => {
     const ghOut = join(home, "gh-out");
@@ -673,9 +706,9 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     writeFileSync(pinsFlock, "");
     mkdirSync(rootTmp, { recursive: true });
 
-    // Negative proof 1: leave out sampleSubdir manifest -> must refuse to save without mutating mirrors/staging.
+    // Negative proof 1: leave out std/net manifest -> must refuse to save without mutating mirrors/staging.
     for (const [rev, subdir] of hostPairs) {
-      if (rev === sampleRev && subdir === sampleSubdir) continue;
+      if (subdir === "std/net") continue;
       const dir = subdir ? join(checkouts, rev, subdir) : join(checkouts, rev);
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, "pion.toml"), 'name = "pkg"\n');
@@ -691,26 +724,27 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     assert.ok(existsSync(repos), "refused save must not mutate repos/");
     assert.ok(existsSync(reposV2), "refused save must not mutate repos-v2/");
 
-    // Negative proof 2: sparse/<rev>/<sampleSubdir>/pion.toml exists, but sparse/<rev>.ro lacks `sub:<sampleSubdir>` seal -> refuse.
-    mkdirSync(join(sparse, sampleRev, sampleSubdir), { recursive: true });
-    writeFileSync(join(sparse, sampleRev, sampleSubdir, "pion.toml"), 'name = "pkg"\n');
-    writeFileSync(join(sparse, `${sampleRev}.ro`), "sub:packages/__other__\n");
-    writeFileSync(join(sparse, `${sampleRev}.used`), "1\n");
-    writeFileSync(join(sparse, `${sampleRev}.flock`), "");
+    // Negative proof 2: sparse/<rev>/std/net/pion.toml exists, but sparse/<rev>.ro lacks `sub:std/net` seal -> refuse.
+    const [pionRev] = hostPairs.find(([, sd]) => sd === "std/net")!;
+    mkdirSync(join(sparse, pionRev, "std/net"), { recursive: true });
+    writeFileSync(join(sparse, pionRev, "std/net/pion.toml"), 'name = "net"\n');
+    writeFileSync(join(sparse, `${pionRev}.ro`), "sub:std/http\n");
+    writeFileSync(join(sparse, `${pionRev}.used`), "1\n");
+    writeFileSync(join(sparse, `${pionRev}.flock`), "");
     mkdirSync(join(sparse, staleRev), { recursive: true });
     writeFileSync(join(sparse, `${staleRev}.ro`), "sub:packages/old\n");
     writeFileSync(join(sparse, `${staleRev}.used`), "1\n");
-    assert.ok(!existsSync(join(checkouts, sampleRev, sampleSubdir, "pion.toml")), "sampleSubdir only in sparse/");
-    assert.ok(!existsSync(join(sparse, sampleRev, "pion.toml")), "sampleRev has no root pion.toml");
+    assert.ok(!existsSync(join(checkouts, pionRev, "std/net/pion.toml")), "std/net only in sparse/");
+    assert.ok(!existsSync(join(sparse, pionRev, "pion.toml")), "pion rev has no root pion.toml");
 
     const unsealed = runGitBudget(fakeHome, "host");
     assert.equal(unsealed.out, "ok=false");
     assert.match(unsealed.stdout, /incomplete host checkouts: missing 1 /);
     assert.ok(existsSync(reposV2), "unsealed sparse refusal must not drop repos-v2/");
 
-    // Positive proof: add `sub:<sampleSubdir>` seal to sparse/<rev>.ro -> must save, drop repos/, repos-v2/, trash/, pins/,
+    // Positive proof: add `sub:std/net` seal to sparse/<rev>.ro -> must save, drop repos/, repos-v2/, trash/, pins/,
     // pins.flock, *.tmp.*, stale checkouts/sparse + markers + .flock, and keep active checkouts/sparse + .ro/.used.
-    writeFileSync(join(sparse, `${sampleRev}.ro`), `sub:packages/__other__\nsub:${sampleSubdir}\n`);
+    writeFileSync(join(sparse, `${pionRev}.ro`), "sub:std/http\nsub:std/net\n");
     const hit = runGitBudget(fakeHome, "host");
     assert.equal(hit.out, "ok=true");
     assert.match(hit.stdout, /pion-cas: saving host git /);
@@ -725,12 +759,11 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     assert.ok(!existsSync(join(sparse, staleRev)), "stale sparse checkout pruned");
     assert.ok(!existsSync(join(sparse, `${staleRev}.ro`)), "stale sparse .ro marker pruned");
     assert.ok(!existsSync(join(sparse, `${staleRev}.used`)), "stale sparse .used marker pruned");
-    assert.ok(!existsSync(join(sparse, `${sampleRev}.flock`)), "ephemeral .flock file pruned");
-    assert.ok(existsSync(join(sparse, sampleRev, sampleSubdir, "pion.toml")), "host sparse checkout kept");
-    assert.ok(existsSync(join(sparse, `${sampleRev}.ro`)), "host sparse .ro marker kept");
-    assert.ok(existsSync(join(sparse, `${sampleRev}.used`)), "host sparse .used marker kept");
-    const keptCheckoutRev = hostPairs.find(([r]) => r !== sampleRev)![0];
-    assert.ok(existsSync(join(checkouts, `${keptCheckoutRev}.ro`)), "host checkouts .ro marker kept");
+    assert.ok(!existsSync(join(sparse, `${pionRev}.flock`)), "ephemeral .flock file pruned");
+    assert.ok(existsSync(join(sparse, pionRev, "std/net/pion.toml")), "host sparse pion checkout kept");
+    assert.ok(existsSync(join(sparse, `${pionRev}.ro`)), "host sparse .ro marker kept");
+    assert.ok(existsSync(join(sparse, `${pionRev}.used`)), "host sparse .used marker kept");
+    assert.ok(existsSync(join(checkouts, `${pionRev}.ro`)), "host checkouts .ro marker kept");
   } finally {
     rmSync(fakeHome, { recursive: true, force: true });
   }
@@ -1440,7 +1473,7 @@ echo ${shellKey}
     assert.equal(kv.cas_macos, "pion-cas-v2-pipeline-station-host-macos-hash_not_rev-srcs");
     assert.equal(kv.cas_sessions, "pion-cas-v2-pipeline-station-host-macos-sessions-hash_not_rev-srcs");
     assert.equal(kv.cas_build, "pion-cas-v2-pipeline-station-host-macos-build-hash_not_rev-srcs");
-    assert.equal(kv.reach_prefix, `pion-station-reach-host-sessions-darwin-arm64-v2-${rev}-${shellKey}`, "reach_prefix must use 40-char git rev and 24-char shell_key");
+    assert.equal(kv.reach_prefix, `pion-station-reach-host-sessions-darwin-arm64-v3-${rev}-${shellKey}`, "reach_prefix must use 40-char git rev and 24-char shell_key");
     assert.equal(kv.reach_macos_prefix, `pion-station-reach-station-host-macos-darwin-arm64-v2-${rev}-${shellKey}`, "reach_macos_prefix must use 40-char git rev and 24-char shell_key");
   } finally {
     rmSync(reachTmp, { recursive: true, force: true });
@@ -1455,7 +1488,7 @@ echo ${shellKey}
       HIT_MACOS: "true",
       HIT_SESSIONS: "true",
       HIT_BUILD: "true",
-      HIT_REACH: "pion-station-reach-host-sessions-darwin-arm64-v2-tc-sha-1-1",
+      HIT_REACH: "pion-station-reach-host-sessions-darwin-arm64-v3-tc-sha-1-1",
       HIT_REACH_MACOS: "pion-station-reach-station-host-macos-darwin-arm64-v2-tc-sha-1-1",
     },
     encoding: "utf8",
@@ -1577,20 +1610,39 @@ echo ${shellKey}
   assert.ok(macSessionsJobStart >= 0, "pipeline.yml has station-host-macos-sessions");
   const macSessionsJobEnd = pipeline.slice(macSessionsJobStart + 1).search(/\n  [a-z0-9-]+:\n/);
   const macSessionsJob = pipeline.slice(macSessionsJobStart, macSessionsJobEnd < 0 ? undefined : macSessionsJobStart + 1 + macSessionsJobEnd);
-  assert.deepEqual(extractExtList(warmerSessionsBlock), extractExtList(macSessionsJob), "host_sessions ext_now list must stay synced between pipeline.yml and macos-pion-cache.yml");
+// Main's snapshot and a run's are made with the same things only where one script says them for both.
+  assert.match(warmerSessionsBlock, /ext_now=\$\(bash scripts\/host-sessions-made-with\.sh\)\n/);
+  assert.match(macSessionsJob, /made_with=\$\(bash scripts\/host-sessions-made-with\.sh\)\n/);
+  // A test main's refresh skipped is one no snapshot answers for: the guards run after it, and are checked with it.
+  assert.match(warmerSessionsBlock, /if \[ "\$rc" -eq 0 \] && \[ "\$\{#reach_args\[@\]\}" -gt 0 \]; then\n\s+bash scripts\/host-sessions-guards\.sh /);
   assert.match(warmerSessionsBlock, /--write-reach "\$reach_out"/, "macos-pion-cache.yml must publish darwin-arm64 host_sessions reach snapshot on main");
   assert.match(warmerSessionsBlock, /--package host_sessions pion\/station-host --jobs 8 --write-reach "\$reach_out" \$\{reach_args\[@\]\+"\$\{reach_args\[@\]\}"\}/, "macos-pion-cache.yml host_sessions warm must use --jobs 8 and optional incremental --affected-from");
   assert.match(warmerSessionsBlock, /select_reach_args "host_sessions" "\$prev_reach" "\$prev_ext" "\$ext_now"/);
   assert.match(macSessionsJob, /--affected-from "\$reach_in"/, "station-host-macos-sessions must consume darwin-arm64 reach snapshot");
-  assert.match(warmerSessionsBlock, /pion-station-reach-host-sessions-darwin-arm64-v2-\$\{tc_sha\}-\$\{shell_key\}\$\{pionc_sha\}/);
-  assert.match(macSessionsJob, /pion-station-reach-host-sessions-darwin-arm64-v2-\$\{toolchain_rev\}-\$\{shell_key\}\$\{pionc_sha\}/);
+  // A run of main attempted again tests everything and saves nothing, nor does one with a test that passed only by itself.
+  assert.match(warmerSessionsBlock, /if \[ "\$GITHUB_RUN_ATTEMPT" = 1 \]; then\n\s+select_reach_args "host_sessions" [^\n]+\n\s+fi\n/);
+  const keepStep = warmer.split("\n      - ").find((step) => step.includes("\n        id: reach-budget\n"))!;
+  assert.match(keepStep, /\[ "\$GITHUB_RUN_ATTEMPT" = 1 \] \|\| keep=false/);
+  assert.match(keepStep, /ci_core_reach\.py check "\$reach_out" "\$RUNNER_TEMP\/station-host-sessions-said\.out" \|\| keep=false/);
+  assert.match(keepStep, /ci_core_reach\.py check --filtered "\$reach_out" "\$guards_out" \|\| keep=false/);
+  assert.match(keepStep, /if \[ "\$keep" != true \]; then\n[\s\S]*?ok=false[\s\S]*?exit 0\n\s+fi\n/);
+  // Both jobs check out what their snapshots are taken and checked with.
+  for (const [what, src] of [["pipeline.yml", pipeline], ["macos-pion-cache.yml", warmer]] as const) {
+    const paths = /sparse-checkout: &station-host-paths \|\n((?: {12}.*\n)+)|&station-host-paths \|\n((?: {12}.*\n)+)/.exec(src);
+    const list = (paths?.[1] ?? paths?.[2] ?? "").split("\n").map((l) => l.trim());
+    for (const script of ["ci_core_reach.py", "ci_mq_artifact.py", "ci_plan_pion_ui.py"]) {
+      assert.ok(list.includes(`/pion/app/scripts/${script}`), `${what} checks out ${script}`);
+    }
+  }
+  assert.match(warmerSessionsBlock, /pion-station-reach-host-sessions-darwin-arm64-v3-\$\{tc_sha\}-\$\{shell_key\}\$\{pionc_sha\}/);
+  assert.match(macSessionsJob, /pion-station-reach-host-sessions-darwin-arm64-v3-\$\{toolchain_rev\}-\$\{shell_key\}\$\{pionc_sha\}/);
 
   // Verify incremental reach-key and prev-reach restore wiring match the save path verbatim and align with pipeline.yml.
   const reachKeyBlk = warmer.split("\n      - ").find((step) => step.includes("\n        id: reach-key\n"));
   assert.ok(reachKeyBlk, "reach-key step present in macos-pion-cache.yml");
   assert.match(reachKeyBlk, /if: github\.ref == 'refs\/heads\/main' && \(matrix\.name == 'macos' \|\| matrix\.name == 'macos-sessions'\) && steps\.install\.outputs\.ready == 'true'/);
   assert.match(reachKeyBlk, /prefix="pion-station-reach-station-host-macos-darwin-arm64-v2-\$\{tc_sha\}-\$\{shell_key\}\$\{pionc_sha\}"/);
-  assert.match(reachKeyBlk, /prefix="pion-station-reach-host-sessions-darwin-arm64-v2-\$\{tc_sha\}-\$\{shell_key\}\$\{pionc_sha\}"/);
+  assert.match(reachKeyBlk, /prefix="pion-station-reach-host-sessions-darwin-arm64-v3-\$\{tc_sha\}-\$\{shell_key\}\$\{pionc_sha\}"/);
   const prevReachBlk = warmer.split("\n      - ").find((step) => step.includes("\n        id: prev-reach\n"));
   const saveReachBlk = warmer.split("\n      - ").find((step) => step.startsWith("name: Save darwin-arm64 reach cache (main)\n"));
   assert.ok(prevReachBlk, "prev-reach step present in macos-pion-cache.yml");

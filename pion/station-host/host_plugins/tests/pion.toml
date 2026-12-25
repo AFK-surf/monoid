@@ -20,3 +20,6 @@ sql_db = { path = "../../../station/packages/sql_db" }
 station_sys = { path = "../../../station-main/packages/station_sys" }
 station_vault = { path = "../../../station-main/packages/station_vault" }
 websocket = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "websocket-v0.2.1", subdir = "packages/websocket" }
+
+[native]
+allow_deps = ["crypto_accel", "fs", "ioerr", "os", "proc", "rand"]

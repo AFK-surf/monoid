@@ -146,10 +146,10 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
         m.set("screenBitrate", codec::Json::Number(bitrate_.get().to_double(), Option::None))
       }
       if chroma444_.get() {
-        m.set("screenChroma444", codec::Json::True)
+        m.set("screenChroma444", codec::Json::String("on"))
       }
       if gamepad_mouse_.get() {
-        m.set("screenGamepadMouse", codec::Json::True)
+        m.set("screenGamepadMouse", codec::Json::String("on"))
       }
       if hold_menu_.get() {
         m.set("screenHoldMenu", codec::Json::String("on"))
@@ -191,14 +191,24 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
         _ => ()
       }
       match settings::field(Some(params), "screenChroma444") {
-        Some(codec::Json::True) => chroma444_.set(true)
-        Some(codec::Json::False) | Some(codec::Json::Null) => chroma444_.set(false)
-        _ => ()
+        Some(codec::Json::String("on")) => chroma444_.set(true)
+        Some(codec::Json::Null) => chroma444_.set(false)
+        Some(_) => {
+          calls.push((name, params, Option::None))
+          done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("invalid_params")), ("message", codec::Json::String("invalid:screenChroma444"))]))))
+          return
+        }
+        Option::None => ()
       }
       match settings::field(Some(params), "screenGamepadMouse") {
-        Some(codec::Json::True) => gamepad_mouse_.set(true)
-        Some(codec::Json::False) | Some(codec::Json::Null) => gamepad_mouse_.set(false)
-        _ => ()
+        Some(codec::Json::String("on")) => gamepad_mouse_.set(true)
+        Some(codec::Json::Null) => gamepad_mouse_.set(false)
+        Some(_) => {
+          calls.push((name, params, Option::None))
+          done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("invalid_params")), ("message", codec::Json::String("invalid:screenGamepadMouse"))]))))
+          return
+        }
+        Option::None => ()
       }
       match settings::field(Some(params), "screenHoldMenu") {
         Some(codec::Json::String("on")) => hold_menu_.set(true)

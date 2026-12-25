@@ -1,0 +1,127 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+
+// A phone plugged into a machine that nothing can open yet (its `screens`' `phones`), as both 远程 pages say it: its
+// name and what to do, never pressed, gone or a device by itself as the station says so.
+
+///|
+/// `base` with Maple's `phones` those of `said` now: (name, line) each.
+fn waiting_said(base : sfbase::Source, said : signals::Signal[Array[(String, String)]]) -> sfbase::Source {
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let tp = (base.topic_read)(name, params)
+    guard name == "screens" && settings::text(Some(codec::Json::Object(params)), "station") == "ws1/st2" else { return tp }
+    let now = said.get()
+    guard tp.value is Some(codec::Json::Object(m)) else { return tp }
+    let whole : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+    let it = collections::ordered_map_iter_lazy(m)
+    while true {
+      match (it.next)() {
+        Some((k, v)) => { whole.set(k, v) }
+        Option::None => break
+      }
+    }
+    // (none: no `phones` at all, as the core says it)
+    if !now.is_empty() {
+      whole.set("phones", codec::Json::Array(collections::arr_map(now, fn(p) {
+        settings::obj([("state", settings::str("offline")), ("name", settings::str(p.0)), ("line", settings::str(p.1))])
+      })))
+    }
+    sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(whole)), version: tp.version + 1 + now.length() }
+  } }
+}
+
+///|
+/// Nothing pressed says `name`: a phone that waits is told, never a control.
+fn waiting_no_control(t : ui::Tester, name : String) -> Unit {
+  for b in collections::arr_concat(t.all(.Button), t.all(.Link)) {
+    if !b.hidden && b.label.contains(name) { panic("no control says " + name + ": " + b.label) }
+  }
+}
+
+///|
+/// Every fault of a page's layout there is a count of, at `at`.
+fn waiting_clean(t : ui::Tester, at : String) -> Unit {
+  let faults = [t.corner_faults(), t.gap_faults(), t.height_faults(), t.first_line_faults(), t.line_start_faults(), t.fixed_outgrown(), t.squeeze_faults(), t.contrast_faults()]
+  for f in faults {
+    if !f.is_empty() { panic(at + ": " + f.join("; ")) }
+  }
+}
+
+///|
+let waiting_unauthorized : (String, String) = ("安卓手机", "还没允许调试，解锁手机点「允许」")
+
+///|
+let waiting_offline : (String, String) = ("Pixel 8", "手机没有响应，重新插一下数据线")
+
+///|
+test "远程 as it was: a phone that waits is said under its machine with what to do, no control; its words follow what the station says, and it goes by itself" {
+  for win in [(1280.0, 800.0, 0), (390.0, 844.0, 2), (320.0, 844.0, 2)] {
+    new_run()
+    let said = signals::signal([waiting_unauthorized])
+    let src = waiting_said(fixture_app("place-remote"), said)
+    let at = "\{win.0}"
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=win.0, h=win.1, platform=win.2, loc="src/sfapp/remote_waiting_wbtest_test.pion:63")
+    t.run_for(first_page_ms + ui::move_most_ms)
+    for w in [waiting_unauthorized.0, waiting_unauthorized.1] {
+      if t.find(w) is Option::None { panic(at + ": says " + w) }
+    }
+    waiting_no_control(t, waiting_unauthorized.0)
+    waiting_clean(t, at)
+    said.set([waiting_offline])
+    t.run_for(ui::move_most_ms)
+    if t.find(waiting_unauthorized.1) is Some(_) { panic(at + ": what it waited for before is gone") }
+    if t.find(waiting_offline.0) is Option::None || t.find(waiting_offline.1) is Option::None { panic(at + ": what it waits for now") }
+    waiting_clean(t, at + " offline")
+    said.set([])
+    t.run_for(ui::move_most_ms)
+    if t.find(waiting_offline.0) is Some(_) || t.find(waiting_offline.1) is Some(_) { panic(at + ": gone by itself") }
+  }
+}
+
+///|
+test "大屏 远程's 连接远程: a phone that waits under its machine's line with what to do, no control; gone by itself, the machine's others as they were" {
+  new_run()
+  let said = signals::signal([waiting_unauthorized, waiting_offline])
+  let src = waiting_said(fixture_app("place-remote-ws"), said)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, windows_beside=true, loc="src/sfapp/remote_waiting_wbtest_test.pion:90")
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.host_says_finger(Some(false))
+  t.run_for(first_page_ms + ui::move_most_ms)
+  t.click(.Button, label="远程")
+  t.run_for(ui::move_most_ms)
+  launcher_connect_open(t, "Maple")
+  for w in [waiting_unauthorized.0, waiting_unauthorized.1, waiting_offline.0, waiting_offline.1] {
+    if t.find(w) is Option::None { panic("under Maple's line: " + w) }
+  }
+  waiting_no_control(t, waiting_unauthorized.0)
+  waiting_no_control(t, waiting_offline.0)
+  t.run_for(ui::move_most_ms)
+  launcher_clean(t, "a machine with phones that wait")
+  said.set([])
+  t.run_for(ui::move_most_ms)
+  if t.find(waiting_offline.1) is Some(_) || t.find(waiting_unauthorized.1) is Some(_) { panic("gone by itself") }
+  if launcher_keys(t, "Maple 新建终端").length() != 1 { panic("the machine's others as they were") }
+}
+
+///|
+test "小屏 远程's ＋: a phone that waits under its machine's line with what to do, on as many lines as it takes at 320 wide" {
+  for w in [390.0, 320.0] {
+    new_run()
+    let src = waiting_said(fixture_app("place-remote-ws"), signals::signal([waiting_unauthorized, waiting_offline]))
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=844.0, platform=2, loc="src/sfapp/remote_waiting_wbtest_test.pion:118")
+    t.run_for(first_page_ms + ui::move_most_ms)
+    remote_phone_new(t)
+    launcher_connect_open(t, "Maple")
+    for s in [waiting_unauthorized.0, waiting_unauthorized.1, waiting_offline.0, waiting_offline.1] {
+      if t.find(s) is Option::None { panic("\{w}: " + s) }
+    }
+    waiting_no_control(t, waiting_unauthorized.0)
+    launcher_clean(t, "\{w}")
+  }
+}

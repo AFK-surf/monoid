@@ -1,4 +1,3 @@
-import "base_codec"
 import "codec"
 import "collections"
 import "core_bus"
@@ -20,7 +19,6 @@ import "view"
 /// works out for them (views/usage.ts scale: the most 80, its top 100 in two steps).
 fn usage_week(parts : Array[Array[Double]]) -> codec::Json {
   let daily : Array[codec::Json] = []
-  let mut max = 0.0
   for i, ps in parts {
     let mut cost = 0.0
     for p in ps {
@@ -28,14 +26,18 @@ fn usage_week(parts : Array[Array[Double]]) -> codec::Json {
     }
     daily.push(codec::Json::Object(collections::ordered_map_from_array([("day", codec::Json::String("2026-10-\{17 + i}")), ("label", codec::Json::String("10/\{17 + i}")), ("today", (if (i == parts.length() - 1) { codec::Json::True } else { codec::Json::False })), (// (what the core says of it: views/usage.ts)
       "name", codec::Json::String(if i == parts.length() - 1 { "今天" } else { "10/\{17 + i}" })), ("tick", codec::Json::String(if i == parts.length() - 1 { "今天" } else { "10/\{17 + i}" })), ("shares", codec::Json::Array(collections::arr_map(ps, fn(p) { codec::Json::Number(if cost > 0.0 { p / cost } else { 0.0 }, Option::None) }))), ("cost", codec::Json::Number(cost, Option::None)), ("parts", codec::Json::Array(collections::arr_map(ps, fn(p) { codec::Json::Number(p, Option::None) }))), ("partsText", codec::Json::Array(collections::arr_map(ps, fn(p) { codec::Json::String("$\{p.to_int()}") }))), ("costText", codec::Json::String("$\{cost.to_int()}")), ("callsText", codec::Json::String("\{(cost * 10.0).to_int()} 次调用"))])))
-    max = if cost > max { cost } else { max }
   }
   let series : Array[codec::Json] = if parts.length() > 0 && parts[0].length() > 1 {
     [codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("a")), ("name", codec::Json::String("Ann"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("b")), ("name", codec::Json::String("Bo"))]))]
   } else {
     [codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("a")), ("name", codec::Json::String("Ann"))]))]
   }
-  codec::Json::Object(collections::ordered_map_from_array([("daily", codec::Json::Array(daily)), ("split", codec::Json::String("models")), ("series", codec::Json::Array(series)), ("max", codec::Json::Number(max, Option::None)), ("top", codec::Json::Number(100.0, Option::None)), ("ticks", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("value", codec::Json::Number(Double::from_bits(0x4049000000000000UL.reinterpret_as_int64()), Option::None)), ("label", codec::Json::String("50"))])), codec::Json::Object(collections::ordered_map_from_array([("value", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None)), ("label", codec::Json::String("100"))]))]))]))
+  let none = codec::Json::Array([])
+  let said = fn(s : String) { codec::Json::String(s) }
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("daily", codec::Json::Array(daily)), ("split", said("models")), ("series", codec::Json::Array(series)), ("top", codec::Json::Number(100.0, Option::None)),
+    ("empty", codec::Json::False), ("many", codec::Json::False), ("tiles", none), ("lists", none), ("notes", none), ("versus", said("")), ("period", said("")), ("basis", said("")),
+  ]))
 }
 
 ///|
@@ -167,10 +169,10 @@ fn usage_year_now() -> codec::Json {
   let tips : Array[codec::Json] = []
   for k in 0..<(52 * 7) {
     cells.push(codec::Json::Number(if k == 51 * 7 + 6 { -1.0 } else { 1.0 }, Option::None))
-    tips.push(codec::Json::String(if k == 51 * 7 + 6 { "" } else { "第 \{k} 天 · 1 token" }))
+    if k < 51 * 7 + 6 { tips.push(codec::Json::String("\{k + 1}")) }
   }
-  let weeks = collections::arr_makei(52, fn(w) { codec::Json::String("第 \{w} 周") })
-  codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("Token 活跃度")), ("sub", codec::Json::String("近 12 个月")), ("views", codec::Json::Array([codec::Json::String("按天"), codec::Json::String("按周"), codec::Json::String("累计")])), ("weekdays", codec::Json::Array([codec::Json::String("日"), codec::Json::String("一"), codec::Json::String("二"), codec::Json::String("三"), codec::Json::String("四"), codec::Json::String("五"), codec::Json::String("六")])), ("months", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("week", codec::Json::Number(Double::from_bits(0x4045800000000000UL.reinterpret_as_int64()), Option::None)), ("label", codec::Json::String("9月"))])), codec::Json::Object(collections::ordered_map_from_array([("week", codec::Json::Number(Double::from_bits(0x4047800000000000UL.reinterpret_as_int64()), Option::None)), ("label", codec::Json::String("10月"))])), codec::Json::Object(collections::ordered_map_from_array([("week", codec::Json::Number(Double::from_bits(0x4049800000000000UL.reinterpret_as_int64()), Option::None)), ("label", codec::Json::String("11月"))]))])), ("cells", codec::Json::Array(cells)), ("weekly", codec::Json::Array(Array::make(52, codec::Json::Number(1.0, Option::None)))), ("cumulative", codec::Json::Array(Array::make(52, codec::Json::Number(1.0, Option::None)))), ("tips", codec::Json::Array(tips)), ("weekTips", codec::Json::Array(weeks)), ("runningTips", codec::Json::Array(weeks)), ("less", codec::Json::String("少")), ("more", codec::Json::String("多")), ("captions", codec::Json::Array([codec::Json::String(""), codec::Json::String("每列一周"), codec::Json::String("累计")]))]))
+  let weeks = collections::arr_makei(52, fn(w) { codec::Json::String("\{w}") })
+  codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("Token 活跃度")), ("sub", codec::Json::String("近 12 个月")), ("views", codec::Json::Array([codec::Json::String("按天"), codec::Json::String("按周"), codec::Json::String("累计")])), ("weekdays", codec::Json::Array([codec::Json::String("日"), codec::Json::String("一"), codec::Json::String("二"), codec::Json::String("三"), codec::Json::String("四"), codec::Json::String("五"), codec::Json::String("六")])), ("months", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("week", codec::Json::Number(Double::from_bits(0x4045800000000000UL.reinterpret_as_int64()), Option::None)), ("label", codec::Json::String("9月"))])), codec::Json::Object(collections::ordered_map_from_array([("week", codec::Json::Number(Double::from_bits(0x4047800000000000UL.reinterpret_as_int64()), Option::None)), ("label", codec::Json::String("10月"))])), codec::Json::Object(collections::ordered_map_from_array([("week", codec::Json::Number(Double::from_bits(0x4049800000000000UL.reinterpret_as_int64()), Option::None)), ("label", codec::Json::String("11月"))]))])), ("cells", codec::Json::Array(cells)), ("weekly", codec::Json::Array(Array::make(52, codec::Json::Number(1.0, Option::None)))), ("cumulative", codec::Json::Array(Array::make(52, codec::Json::Number(1.0, Option::None)))), ("tips", codec::Json::Array(tips)), ("weekTips", codec::Json::Array(weeks)), ("runningTips", codec::Json::Array(weeks)), ("dates", codec::Json::Array(collections::arr_map([(0, 9), (350, 1)], fn(d) { codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(d.0.to_double(), Option::None)), ("day", codec::Json::Number(d.1.to_double(), Option::None)), ("date", codec::Json::String("11月{day}日"))])) }))), ("said", codec::Json::Array(collections::arr_map(["{date} · {tokens}", "{date}起一周 · {tokens}", "截至{date}累计 · {tokens}", "{n} token", "没有用 token", "暂无可用记录"], fn(x) { codec::Json::String(x) }))), ("less", codec::Json::String("少")), ("more", codec::Json::String("多")), ("captions", codec::Json::Array([codec::Json::String(""), codec::Json::String("每列一周"), codec::Json::String("累计")]))]))
 }
 
 ///|
@@ -187,7 +189,10 @@ test "the year: a month whose weeks have not the room for its name says none, no
     root.box(fn(b) {
       b.width(.Is(Some(720.0)), loc="src/sfpages/usage_wbtest.mbt:214:9-214:33@stillfail") |> ignore
       sf::look_lent(b, sf::Look::Wide)
-      let sum = codec::Json::Object(collections::ordered_map_from_array([("summary", codec::Json::Object(collections::ordered_map_from_array([("activity", usage_year_now())])))]))
+      let sum = match usage_week([[1.0]]) {
+        codec::Json::Object(o) => { o.set("summary", codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("")), ("figures", codec::Json::Array([])), ("activity", usage_year_now()), ("asOf", codec::Json::String(""))]))); codec::Json::Object(o) }
+        o => o
+      }
       let act = match sfbase::usage_view_of(Some(sum)) {
         Some(uv) => match uv.summary { Some(sm) => sm.activity; Option::None => Option::None }
         Option::None => Option::None
@@ -220,7 +225,7 @@ test "the year: a month whose weeks have not the room for its name says none, no
   let side = cells[0].2
   t.move_to(xs[50] + side / 2.0, ys[3] + side / 2.0)
   t.run_for(sf::tip_delay_ms * 2.0)
-  if !(t.find("第 \{50 * 7 + 3} 天 · 1 token") is Some(_)) { panic("assertion failed at usage_wbtest.mbt:246: \{t.drawn_text()}") }
+  if !(t.find("11月4日 · 354 token") is Some(_)) { panic("assertion failed at usage_wbtest.mbt:246: \{t.drawn_text()}") }
   t.leave()
   t.run_for(sf::tip_delay_ms * 2.0)
 }
@@ -1225,43 +1230,26 @@ test "用量: auto-to-owner toggle hides when no automated owners exist, switche
 
 ///|
 test "用量: workload scrub over Today future unobserved bucket shows em-dash instead of whole-day totals" {
-  let sv : Option[codec::Json] = Some(codec::Json::Object(collections::ordered_map_from_array([
-    ("id", codec::Json::String("ws/willow")),
-    ("name", codec::Json::String("Willow")),
-    ("reported", codec::Json::True),
-    ("peakText", codec::Json::String("平均 4.2")),
-    ("cpuText", codec::Json::String("8.5 / 16 核")),
-    ("cpuWarn", codec::Json::True),
-    ("memText", codec::Json::String("32 GB / 64 GB")),
-    ("memWarn", codec::Json::True),
-    ("cpus", codec::Json::Number(16.0, Option::None)),
-    ("memTotalKib", codec::Json::Number(67108864.0, Option::None)),
-  ])))
-  // Future bucket emitted by core when `started == false`: no `st`, no `peak`, no `cpu`, no `mem`, zero activity.
-  let future_bucket : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
-    ("at", codec::Json::Number(1796800000000.0, Option::None)),
-    ("label", codec::Json::String("今天 22:00–24:00")),
-    ("agent", codec::Json::Number(0.0, Option::None)),
-    ("job", codec::Json::Number(0.0, Option::None)),
-    ("task", codec::Json::Number(0.0, Option::None)),
-  ]))
-  let multi = wl_station_scrub_display(sfbase::workload_bucket_of_json(future_bucket), 0, sv, false)
+  let sv = core_bus::TypedWorkloadStation::{
+    id: "ws/willow", name: "Willow", online: false, reported: true, peak_text: "平均 4.2", cpu_text: "8.5 / 16 核", cpu_warn: true,
+    mem_text: "32 GB / 64 GB", mem_warn: true, cpus: Some(16L), mem_total_kib: Some(67108864L),
+  }
+  // Future bucket emitted by core when `started == false`: no `st`, no `peaks`, no `cpu`, no `mem`, zero activity.
+  let future_bucket = core_bus::TypedWorkloadBucket::{
+    at: 1796800000000L, label: "今天 22:00–24:00", tick: "", agent: 0L, job: 0L, task: 0L,
+    cpu: Option::None, mem: Option::None, peaks: Option::None, st: "",
+  }
+  let multi = wl_station_scrub_display(future_bucket, 0, sv, false)
   if !(multi == ("—", "—", false, "—", false)) {
     panic("multi-station future bucket must display em-dash, got " + multi.0 + " / " + multi.1)
   }
-  let single = wl_station_scrub_display(sfbase::workload_bucket_of_json(future_bucket), 0, sv, true)
+  let single = wl_station_scrub_display(future_bucket, 0, sv, true)
   if !(single == ("—", "—", false, "—", false)) {
     panic("single-station future bucket must display em-dash, got " + single.0 + " / " + single.1)
   }
-  // An observed quiet bucket (started == true -> has `peak: 0`) still renders average 0 rather than em-dash.
-  let observed_quiet : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
-    ("at", codec::Json::Number(1796700000000.0, Option::None)),
-    ("agent", codec::Json::Number(0.0, Option::None)),
-    ("job", codec::Json::Number(0.0, Option::None)),
-    ("task", codec::Json::Number(0.0, Option::None)),
-    ("peak", codec::Json::Number(0.0, Option::None)),
-  ]))
-  let quiet_single = wl_station_scrub_display(sfbase::workload_bucket_of_json(observed_quiet), 0, sv, true)
+  // An observed quiet bucket (started == true -> has `peaks`) still renders average 0 rather than em-dash.
+  let observed_quiet = core_bus::TypedWorkloadBucket::{ ..future_bucket, at: 1796700000000L, label: "", peaks: Some(core_bus::TypedWorkloadPeaks::{ work: 0L, cpu: Option::None, mem: Option::None }) }
+  let quiet_single = wl_station_scrub_display(observed_quiet, 0, sv, true)
   if !(quiet_single.0 == sf::t("core-views.usage.workload.avg") + " 0") {
     panic("observed quiet single-station bucket must keep avg 0, got " + quiet_single.0)
   }
@@ -1411,20 +1399,13 @@ test "usage: costSplit pills, profiles billing tags, and top-bar Export CSV butt
 }
 
 ///|
-test "usage: real TypedView::Usage path renders stripped scalar head via chats_typed_lookup" {
-  let full_json = "{\"split\":\"models\",\"empty\":false,\"versus\":\"vs 7d\",\"period\":\"7 days\",\"many\":false,\"top\":100,\"basis\":\"List price\",\"tiles\":[{\"label\":\"费用\",\"value\":\"$99\",\"sub\":\"API\",\"trend\":\"up\"}],\"series\":[{\"key\":\"opus\",\"name\":\"Opus Typed\",\"costText\":\"$99\"}],\"daily\":[{\"day\":\"2026-12-20\",\"label\":\"12/20\",\"cost\":99,\"costText\":\"$99\",\"calls\":12,\"callsText\":\"12 次调用\",\"name\":\"12/20\",\"tick\":\"12/20\",\"shares\":[1.0],\"partsText\":[\"$99\"]}],\"lists\":[{\"key\":\"models\",\"title\":\"按模型\",\"items\":[{\"key\":\"opus\",\"title\":\"Opus Typed\",\"costText\":\"$99\",\"share\":1.0,\"shareText\":\"100%\",\"tokensText\":\"99 万\",\"deleted\":false}],\"parts\":[{\"key\":\"opus\"}]}]}"
-  let base_v = match base_codec::json_parse(full_json) {
-    base_codec::JsonParseResult::Ok(j) => j
-    _ => panic("bad typed usage fixture")
-  }
-  let snap = core_bus::typed_usage_from_base(base_v)
-  let head = match codec::parse_json("{\"split\":\"models\",\"empty\":false,\"versus\":\"vs 7d\",\"period\":\"7 days\",\"many\":false,\"top\":100,\"basis\":\"List price\"}") {
-    Ok(v) => v
-    Err(_) => panic("bad head json")
-  }
+test "usage: the page draws the struct its value came with" {
+  let full_json = "{\"split\":\"models\",\"notes\":[],\"empty\":false,\"versus\":\"vs 7d\",\"period\":\"7 days\",\"many\":false,\"top\":100,\"basis\":\"List price\",\"tiles\":[{\"label\":\"费用\",\"value\":\"$99\",\"sub\":\"API\",\"trend\":\"up\"}],\"series\":[{\"key\":\"opus\",\"name\":\"Opus Typed\",\"costText\":\"$99\"}],\"daily\":[{\"day\":\"2026-12-20\",\"label\":\"12/20\",\"cost\":99,\"costText\":\"$99\",\"calls\":12,\"callsText\":\"12 次调用\",\"name\":\"12/20\",\"tick\":\"12/20\",\"shares\":[1.0],\"partsText\":[\"$99\"]}],\"lists\":[{\"key\":\"models\",\"title\":\"按模型\",\"items\":[{\"key\":\"opus\",\"title\":\"Opus Typed\",\"costText\":\"$99\",\"share\":1.0,\"shareText\":\"100%\",\"tokensText\":\"99 万\",\"deleted\":false}],\"parts\":[{\"key\":\"opus\"}]}]}"
+  let head = codec::Json::String("view 1")
+  let view = core_bus::view_read("usage", full_json)
   let was = sfbase::chats_typed_lookup.v
   sfbase::chats_typed_lookup.v = fn(v) {
-    if physical_equal(v, head) { Some(core_bus::TypedView::Usage(snap)) } else { Option::None }
+    if physical_equal(v, head) { view } else { Option::None }
   }
   let t = setting_tester(.Usage, 1280.0, platform=0, h=1600.0, over=fn(base) {
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
@@ -1440,6 +1421,157 @@ test "usage: real TypedView::Usage path renders stripped scalar head via chats_t
   let saw_model = t.find("Opus Typed") is Some(_)
   sfbase::chats_typed_lookup.v = was
   if !saw_tile || !saw_model {
-    panic("usage page must render typed tiles/lists from stripped scalar head; drawn=" + t.drawn_text())
+    panic("usage page must draw the struct; drawn=" + t.drawn_text())
+  }
+}
+
+///|
+test "usage: 390x844 @ 1.3x and 1.0x keep non-overlapping date ticks, full peak label, and zero layout faults" {
+  let dates = ["11/10", "11/11", "11/12", "11/13", "11/14", "11/15", "今天"]
+  for comma in [true, false] {
+    for cfg in [(390.0, 844.0, 2, 1.3), (390.0, 844.0, 2, 1.0), (1280.0, 800.0, 0, 1.0)] {
+      let (w, h, platform, scale) = cfg
+      let tag = "comma=\{comma} \{w}x\{h}@\{scale}"
+      usage_reset()
+      let env : Array[(String, String)] = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
+      let t = setting_tester(.Usage, w, platform=platform, mode="settings-usage-real", h=h, env=env, ready=fn() {
+        sf::set_comma_look(comma)
+      })
+      if scale != 1.0 {
+        t.set_font_scale(scale)
+      }
+      t.run_for(ui::move_most_ms)
+      let wo = t.words_over_now()
+      if wo.length() > 0 {
+        sf::set_comma_look(false)
+        panic("\{tag}: unexpected words_over: " + wo.join("; "))
+      }
+      let sf_list = t.scroll_faults()
+      if sf_list.length() > 0 {
+        sf::set_comma_look(false)
+        panic("\{tag}: unexpected scroll_faults: " + sf_list.join("; "))
+      }
+      let cf_list = t.corner_faults()
+      if cf_list.length() > 0 {
+        sf::set_comma_look(false)
+        panic("\{tag}: unexpected corner_faults: " + cf_list.join("; "))
+      }
+      // Peak cost label renders in full without ellipsis truncation.
+      let peak_lines = t.lines_of("$116")
+      if peak_lines.length() == 0 || !collections::arr_iter(peak_lines).any(fn(l) { l == "$116" }) {
+        sf::set_comma_look(false)
+        panic("\{tag}: expected full peak label $116, got lines=" + peak_lines.join(", "))
+      }
+      // Every date tick renders in full with strictly positive horizontal separation from its neighbor.
+      let mut prev_right = -1.0
+      for d in dates {
+        let lines = t.lines_of(d)
+        if lines.length() == 0 || !collections::arr_iter(lines).any(fn(l) { l == d }) {
+          sf::set_comma_look(false)
+          panic("\{tag}: date tick \{d} truncated or missing: " + lines.join(", "))
+        }
+        match t.rect_of(d) {
+          Some((dx, _, dw, _)) => {
+            if prev_right >= 0.0 && dx <= prev_right {
+              sf::set_comma_look(false)
+              panic("\{tag}: date tick \{d} overlaps previous tick (prev_right=\{prev_right}, dx=\{dx})")
+            }
+            prev_right = dx + dw
+          }
+          Option::None => {
+            sf::set_comma_look(false)
+            panic("\{tag}: missing rect for date tick \{d}")
+          }
+        }
+      }
+      // 30-day view at 390x844 @ 1.3x must also stay fault-free.
+      if scale == 1.3 {
+        t.tap_text("30 天")
+        t.run_for(ui::move_most_ms)
+        let wo30 = t.words_over_now()
+        let sf30 = t.scroll_faults()
+        let cf30 = t.corner_faults()
+        if wo30.length() > 0 || sf30.length() > 0 || cf30.length() > 0 {
+          sf::set_comma_look(false)
+          panic("\{tag} 30d faults: words_over=\{wo30.length()} scroll=\{sf30.length()} corner=\{cf30.length()}")
+        }
+      }
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+/// The fixture's load as the struct a page is told.
+fn uw_load() -> core_bus::TypedWorkloadView {
+  let src = sffixture::fixture("settings")
+  match sfbase::workload_of(src.topic("usageWorkload", collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("days", codec::Json::Number(7.0, Option::None))])).get().value) {
+    Some(v) => v
+    _ => panic("the fixture says no load")
+  }
+}
+
+///|
+test "usage: the load a page holds is the struct it showed, let go of at once as its workspace's auth epoch moves" {
+  let load = uw_load()
+  let kept : LoadShown[(String, Int)] = LoadShown::new()
+  if kept.show(("ws1", 0), Option::None) is Some(_) { panic("shown before any was said") }
+  let _ = kept.show(("ws1", 0), Some(load))
+  // (asked anew, its topic saying none: the very struct, whole)
+  let on = kept.show(("ws1", 0), Option::None)
+  if !(on is Some(v) && physical_equal(v, load) && v.buckets.items.length() > 0) { panic("not shown on while asked anew") }
+  if kept.show(("ws1", 1), Option::None) is Some(_) { panic("shown past the boundary") }
+  if !(kept.held.v is Option::None) { panic("held past the boundary") }
+  if kept.show(("ws1", 0), Option::None) is Some(_) { panic("shown again") }
+}
+
+///|
+test "usage and stations overview: the load drawn stays while it is asked anew, and is gone at its workspace's auth boundary" {
+  for page in [settings::Route::Usage, settings::Route::StationsOverview] {
+    usage_reset()
+    let said : signals::Signal[Bool] = signals::signal(true)
+    let base_src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+    let t = setting_tester(page, 1280.0, platform=0, mode="settings-stations-overview-fleet", h=4200.0, over=fn(base) {
+      let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+        let snap = base.topic(name, params).get().snapshot()
+        if name == "usageWorkload" && !said.get() { sfbase::Topic::{ ..snap, value: Option::None } } else { snap }
+      } }
+      base_src.v = Some(src)
+      src
+    })
+    t.run_for(ui::move_most_ms)
+    let at = if page is settings::Route::Usage { "usage" } else { "overview" }
+    if t.find("整机内存") is Option::None { panic(at + ": the load not drawn") }
+    let peak = match sfbase::workload_of(collections::opt_unwrap(base_src.v).topic("usageWorkload", collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("days", codec::Json::Number(7.0, Option::None))])).get().value) {
+      Some(v) => v.memory.peak_value
+      _ => panic(at + ": no load said")
+    }
+    let figures = fn(t : ui::Tester) { collections::arr_any(t.drawn_words_found(), fn(d) { d.3.contains(peak) }) }
+    if !figures(t) { panic(at + ": its figures not drawn: " + peak) }
+    said.set(false)
+    t.run_for(ui::move_most_ms)
+    if !figures(t) || t.find("整机内存") is Option::None { panic(at + ": gone while asked anew") }
+    sfbase::invalidate_auth_scope(collections::opt_unwrap(base_src.v), fn(_, _) { true })
+    t.run_for(ui::move_most_ms)
+    if figures(t) || t.find("整机内存") is Some(_) { panic(at + ": still drawn past the boundary") }
+    said.set(true)
+    t.run_for(ui::move_most_ms)
+    if !figures(t) { panic(at + ": not drawn as it is said again") }
+  }
+}
+
+///|
+/// Every made-up `usage` value is one the page reads, or its pages here would draw nothing and still pass.
+test "usage: the made-up values are whole ones" {
+  let str = fn(s : String) { codec::Json::String(s) }
+  let days = fn(n : Double) { ("days", codec::Json::Number(n, Option::None)) }
+  let only = ("only", codec::Json::Object(collections::ordered_map_from_array([("list", str("people")), ("key", str("lin@example.com"))])))
+  for mode in ["settings-usage", "settings-usage-real", "settings-usage-details-pending", "settings-usage-split"] {
+    for params in [[days(7.0)], [days(30.0)], [days(7.0), ("split", str("models"))], [days(30.0), ("split", str("profiles"))], [days(7.0), ("prices", codec::Json::True)], [days(7.0), only], [days(7.0), ("day", str("2026-10-05"))]] {
+      let asked = collections::ordered_map_from_array(params)
+      if settings::fixture_topic(mode, "usage", asked) is Some(v) && core_bus::view_read("usage", v.stringify()) is Option::None {
+        panic(mode + " " + codec::Json::Object(asked).stringify() + ": " + v.stringify())
+      }
+    }
   }
 }

@@ -645,6 +645,7 @@ fn Harness::new(
   sql_shell : Option[shell::Shell] = None,
   hub_key : Bool = false,
   hold_damage : Bool = false,
+  fail_damage_delete : Option[Array[Bool]] = None,
   verify : (base_codec::Json) -> Option[Bool] = fn(_args) { None },
   verified_storage : Option[Map[String, Bytes]] = None,
   // (a host's clock, `Runtime::live`, for a test that drives its timers through the host's own wakes)
@@ -675,7 +676,16 @@ fn Harness::new(
           }
           if op == "storage.set" {
             match b { Some(raw) => marks.set(key, raw); None => () }
-          } else if op == "storage.delete" { marks.remove(key) }
+          } else if op == "storage.delete" {
+            match fail_damage_delete {
+              Some(flag) if flag.length() > 0 && flag[0] => {
+                holder[0].sh.settle(id, 2, "storage delete failed", Bytes::new(0))
+                return
+              }
+              _ => ()
+            }
+            marks.remove(key)
+          }
           holder[0].sh.answer(id, base_codec::json_obj([]))
           return
         }
@@ -1301,6 +1311,17 @@ fn reply_storage(h : Harness, key : String, value : Option[Bytes]) -> Unit {
   }
 }
 
+/// Let a reading of this device's keys end, none kept to replace the signing key and none on the person's own lock.
+fn finish_keys(h : Harness, sess : RuntimeSession) -> Unit {
+  let _ = drain_and_emit(sess)
+  let _ = h.rt.run_ready()
+  reply_storage(h, PERSONAL_KEY_ID, None)
+  match sess.identity {
+    Some(id) if !id.reading => ()
+    _ => panic("this device's keys still being read")
+  }
+}
+
 test "runtime: this device's keys read at start reach the lock and vaults topics subscribed" {
   let h = Harness::new()
   let sess = signed_in_session(h)
@@ -1324,16 +1345,18 @@ test "runtime: this device's keys read at start reach the lock and vaults topics
   let _ = h.rt.run_ready()
   runtime_integration_must(pion_rt_test_secure_gets() == gets_before + 1, "the sealed signing key asked of secure.*")
   reply_storage(h, DEVICE_BASE_KEY, Some(seed_of_hex(RFC_SEED)))
-  runtime_integration_must(emitted(RFC_PUB) >= 1, "the device's id told: " + emitted_text())
-  runtime_integration_must(emitted("\"id\":20,") > lock_frames, "lock refreshed")
+  runtime_integration_must(emitted(RFC_PUB) == 0 && emitted("\"id\":20,") == lock_frames, "nothing told of a reading not ended")
 
   // `secure.*` answers on the next turn (`drain_and_emit`, outside any task): a sealed seed, taken once no plain
-  // file of an app from before is there; the signing key then reaches both topics.
-  let lock_after = emitted("\"id\":20,")
-  let vaults_after = emitted("\"id\":21,")
+  // file of an app from before is there. Every key answered, what was read reaches both topics at once.
   let _ = drain_and_emit(sess)
   let _ = h.rt.run_ready()
   reply_storage(h, SIGNER_KEY, None)
+  finish_keys(h, sess)
+  runtime_integration_must(emitted(RFC_PUB) >= 1, "the device's id told: " + emitted_text())
+  let lock_after = emitted("\"id\":20,")
+  let vaults_after = emitted("\"id\":21,")
+  runtime_integration_must(lock_after == lock_frames + 1, "lock refreshed once")
   let signer = match sess.identity {
     Some(id) => {
       runtime_integration_must(id.base_id() == RFC_PUB, "base read")

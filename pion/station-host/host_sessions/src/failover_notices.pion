@@ -21,7 +21,8 @@ fn turn_fail_reason(fail_kind : TurnFailKind, error_msg : String) -> station_dri
     TurnFailKind::Network => station_drivers::FailureReason::Network
     TurnFailKind::Context => station_drivers::FailureReason::Context
     TurnFailKind::Exited => station_drivers::FailureReason::Exited
-    TurnFailKind::RuntimeMissing(_) => station_drivers::FailureReason::Other
+    TurnFailKind::OpenTimeout | TurnFailKind::Silent => station_drivers::FailureReason::Network
+    TurnFailKind::RuntimeMissing(_) | TurnFailKind::Unanswered => station_drivers::FailureReason::Other
     TurnFailKind::Model | TurnFailKind::Other => station_drivers::failure_of(error_msg, station_drivers::FailureWords::empty())
   }
 }
@@ -30,7 +31,7 @@ fn is_rate_limit_failure(fail_kind : TurnFailKind, msg : String) -> Bool {
   if upstream_failed(fail_kind, msg) { return false }
   match fail_kind {
     TurnFailKind::RateLimit => true
-    TurnFailKind::Auth | TurnFailKind::Refused | TurnFailKind::Blocked | TurnFailKind::Denied | TurnFailKind::Network | TurnFailKind::Context | TurnFailKind::Exited | TurnFailKind::ModelUnsupported | TurnFailKind::Overloaded => false
+    TurnFailKind::Auth | TurnFailKind::Refused | TurnFailKind::Blocked | TurnFailKind::Denied | TurnFailKind::Network | TurnFailKind::Context | TurnFailKind::Exited | TurnFailKind::ModelUnsupported | TurnFailKind::Overloaded | TurnFailKind::OpenTimeout | TurnFailKind::Unanswered | TurnFailKind::Silent => false
     _ => station_drivers::failure_of(msg, station_drivers::FailureWords::empty()) is station_drivers::FailureReason::RateLimit
   }
 }
@@ -43,11 +44,14 @@ let FAILURE_DETAIL_REASONS : ImmArray[String] = ["auth", "refused", "blocked", "
 // One its runtime ended (`ran`) leads with its failure's kind, else what the message says (`station_drivers::failure_of`,
 // `runtime.ts` `failureOf`); one the station failed itself (its process not opened, its files not restored) with
 // `other`, as the actor's `start_turn_handle_error` says it, but for a limit, which waits for its refill. One already
-// led by a reason is kept as it came.
+// led by a reason is kept as it came, but a limit, whose readers look for `rate_limit` (`session_refills`, a retry).
 fn failure_detail(fail_kind : TurnFailKind, msg : String, ran~ : Bool = true) -> String {
   if fail_kind is TurnFailKind::RuntimeMissing(_) { return "other: " + msg }
   let colon = msg.index_of(":")
-  if colon > 0 && base_codec::string_in(FAILURE_DETAIL_REASONS, msg.slice(0, colon)) { return msg }
+  if colon > 0 && base_codec::string_in(FAILURE_DETAIL_REASONS, msg.slice(0, colon)) {
+    let lead = msg.slice(0, colon)
+    if !(fail_kind is TurnFailKind::RateLimit) || lead == "rate_limit" || lead == "limit" { return msg }
+  }
   let reason = if is_rate_limit_failure(fail_kind, msg) {
     "rate_limit"
   } else if !ran || (fail_kind is TurnFailKind::Other && msg == AGY_STATE_DIR_INVALID) {
@@ -64,6 +68,8 @@ fn failure_detail(fail_kind : TurnFailKind, msg : String, ran~ : Bool = true) ->
       TurnFailKind::Context => "context"
       TurnFailKind::Exited => "exited"
       TurnFailKind::ModelUnsupported => "model_unsupported"
+      TurnFailKind::Silent => "network"
+      TurnFailKind::OpenTimeout | TurnFailKind::Unanswered => "other"
       TurnFailKind::Model => match station_drivers::failure_of(msg, station_drivers::FailureWords::empty()) {
         station_drivers::FailureReason::Other => "model"
         r => station_drivers::failure_reason_to_str(r)
@@ -434,7 +440,7 @@ fn after_session_configured_with(
           for gk in rel_keys {
             owner.rooms.end_stopped(gk)
             if !owner.rooms.held(gk) {
-              if has_pending_delivery(db, gk, notices=Some(owner.notices)) {
+              if can_give(db, owner, gk) {
                 if gk == key { released_delivered_self = true }
                 match on_deliver { Some(f) => f(gk); None => () }
               } else {
@@ -469,11 +475,11 @@ fn after_session_configured_with(
     for item in borrow_items(owner, BORROW_AUTO_RESUME_QUEUE) {
       if item.key == key {
         borrow_forget(owner, key)
-        if has_pending_delivery(db, key, notices=Some(owner.notices)) && on_deliver is Some(deliver) {
+        if can_give(db, owner, key) && on_deliver is Some(deliver) {
           deliver(key)
           return
         }
-        if on_resume is Some(resume) && resume(srow, item.tid, station_drivers::RESUME_AFTER_RESTART) { return }
+        if on_resume is Some(resume) && resume(srow, item.tid, cut_off_words(db, key)) { return }
         manual_resume_notice(w_opt, db, owner, key, item.turn, now_ms)
         return
       }
@@ -495,7 +501,8 @@ fn after_session_configured_with(
   } else {
     station_drivers::GO_ON_AFTER_SPENT
   }
-  if has_pending_delivery(db, key, notices=Some(owner.notices)) {
+  let words = with_unread_words(words, detail.ends_with(WORDS_UNREAD))
+  if can_give(db, owner, key) {
     cancel_waiting(owner, key)
     net_forget(owner, key)
     let _ = owner.failover.refill_failures.remove(key)

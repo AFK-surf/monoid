@@ -1,0 +1,79 @@
+import "host_runtime"
+import "json"
+
+// A door told to stop with `held` requests under way (each a path asked), its grace over at once where `late`, else
+// each answered as soon as the door drains: what it said was left. The door's clock is the test's own.
+fn dl_run(w : World, held : ImmArray[String], late : Bool) -> ImmArray[DrainLeft] {
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, listener)
+  let token = host_runtime::CancelToken::new()
+  let inbox_res : Result[host_runtime::Mailbox[Publication], String] = host_runtime::Mailbox::new(4)
+  let inbox = match inbox_res { Ok(b) => b; Err(e) => panic(e) }
+  let ready : Channel[Bool] = Channel::new(1)
+  let arrived : Channel[Pending] = Channel::new(8)
+  let said : Channel[ImmArray[DrainLeft]] = Channel::new(2)
+  let now = AtomicInt::new(1000)
+  let deadlines : Mutex[(Int64, Int64)] = Mutex::new((0L, 0L))
+  let calls = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let routes = Routes::new()
+      let hold = Route::HandleJson(fn(_req : Request) -> Handler {
+        Handler::LaterText(fn(_body : String, done : Pending) -> Unit { let _ = arrived.send(done) })
+      })
+      routes.add("POST", "/mcp", hold)
+      routes.pattern("POST", "/mcp/x/:server", hold)
+      let _ = serve_routes(w, None, token, listener, Door::Agents, inbox, fn() -> String { "" }, ready, routes,
+        drain_deadlines=Some(deadlines), clock=fn() -> Int64 { now.load().to_int64() * 1000L },
+        on_left=fn(left : ImmArray[DrainLeft]) -> Unit { let _ = calls.fetch_add(1); let _ = said.send(left) })
+      let _ = said.send([])
+    })
+    debug_assert(ready.recv() == Some(true), "the door is ready")
+    let clients : Array[Int] = []
+    for path in held {
+      let cli = tcp_connect(w, "127.0.0.1", port)
+      debug_assert(tcp_write(w, cli, "POST " + path + " HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nContent-Length: 0\r\n\r\n") > 0, "asked")
+      let done = match arrived.recv() { Some(d) => d; None => panic("not held") }
+      if path == "/mcp" { done.says("chat_read") }
+      if !late { let _ = done.send(Reply::{ status: 200, body: "{}" }) }
+      clients.push(cli)
+      let _ = now.fetch_add(100)
+    }
+    let at = now.load().to_int64() * 1000L
+    let _ = deadlines.lock()
+    // (over already, or an hour away: only an answer ends that one)
+    deadlines.set(if late { (at, at) } else { (at + 3_600_000_000L, at + 3_600_000_000L) })
+    deadlines.unlock()
+    host_runtime::cancel(token)
+    for cli in clients { while tcp_read(w, cli, 4096) != "" { () }; tcp_close(w, cli) }
+  })
+  tcp_close(w, listener)
+  inbox.stop()
+  inbox.release(w)
+  let left = match said.recv() { Some(l) => l; None => panic("nothing said") }
+  debug_assert(calls.load() == (if late { 1 } else { 0 }), "said once, and only where the grace ran out")
+  left
+}
+
+test "drain_left: what a stop waited its whole grace for is said by route and tool, never what was asked" (w : World) {
+  let left = dl_run(w, ["/mcp", "/mcp?key=secret", "/mcp", "/mcp/x/private-name"], true)
+  let mut said = ""
+  for d in left { said = said + d.state + " " + d.what + " " + d.count.to_string() + " " + d.oldest_ms.to_string() + "\n" }
+  debug_assert(said.contains("waiting POST /mcp chat_read 2 400\n"), said)
+  debug_assert(said.contains("waiting POST /mcp 1 300\n"), said)
+  debug_assert(said.contains("waiting POST /mcp/x/:server 1 100\n"), said)
+  debug_assert(!said.contains("private") && !said.contains("secret"), said)
+}
+
+test "drain_left: a stop whose requests were answered in time says nothing" (w : World) {
+  debug_assert(dl_run(w, ["/mcp"], false).length() == 0, "said")
+}
+
+test "drain_left: a request is never said by the name another's handler gave" {
+  let c = held_client(5)
+  c.routed("POST /mcp", 1000L)
+  c.named = Some(Mutex::new("station_task"))
+  debug_assert(drain_kind(c) == "POST /mcp station_task", drain_kind(c))
+  c.routed("GET /shelf", 2000L)
+  debug_assert(drain_kind(c) == "GET /shelf" && c.asked_us == 2000L, drain_kind(c))
+}

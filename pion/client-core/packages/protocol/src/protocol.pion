@@ -2,6 +2,7 @@
 // compatible with `client/core-ts/src/protocol.ts`, wired to Slice 1 local read-only store queries.
 
 import "base_codec"
+import "core_bus"
 import "store"
 
 pub struct Topic {
@@ -187,6 +188,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("module", ParamKind::PStr, ParamHow::HDef),
       ("limit", ParamKind::PU32, ParamHow::HSkip),
       ("targetsOnly", ParamKind::PBool, ParamHow::HSkipFalse),
+      ("item", ParamKind::PStr, ParamHow::HSkip),
     ])
   }
   if name == "stationWorkload" {
@@ -888,6 +890,8 @@ pub enum CoreRequest {
   Subscribe(Int64, Topic, Bool, Option[Int64], Option[String], SubGen)
   Unsubscribe(Int64, Bool, Bool)
   Cancel(Int64, Bool)
+  /// A subscription made ahead of its page (`"ahead": true` beside its topic): its page shows.
+  Shown(Int64)
 }
 
 pub struct CoreError {
@@ -935,6 +939,8 @@ pub enum CoreEvent {
   Err(Int64, CoreError)
   CodedErr(Int64, CoreError, base_codec::Json, Option[String])
   Value(Int64, base_codec::Json, Option[Bytes])
+  /// A subscription's value made as a struct (`router_views.pion`), never JSON till it leaves the core's process.
+  View(Int64, core_bus::TypedView)
   Delta(Int64, Array[base_codec::Json], Option[Int64], Bool)
   Waiting(Int64)
   Same(Int64)
@@ -1060,6 +1066,7 @@ pub fn parse_client_message(raw : base_codec::Json, bytes : Option[Bytes] = None
     Some(c) => return ParseRequestResult::Ok(CoreRequest::Cancel(id, c))
     None => ()
   }
+  if opt_bool_field(raw, "shown") == Some(true) { return ParseRequestResult::Ok(CoreRequest::Shown(id)) }
   ParseRequestResult::Invalid(bad)
 }
 
@@ -1090,6 +1097,7 @@ pub fn encode_core_event(ev : CoreEvent) -> (String, Option[Bytes]) {
     }
     CoreEvent::Err(id, err) => encode_reply_error(id, err)
     CoreEvent::CodedErr(id, err, code, token) => encode_reply_error(id, err, coded=code, force_token?=token)
+    CoreEvent::View(id, view) => (encode_view(id, view, None), None)
     CoreEvent::Value(id, v, bytes) => {
       let j = base_codec::json_obj([("id", base_codec::json_int64(id)), ("value", v)])
       (base_codec::json_stringify(j), bytes)
@@ -1148,6 +1156,7 @@ fn append_wire_out_gen(fields : Array[(String, base_codec::Json)], gen : WireOut
 /// `Unsubscribed`, `Waiting`, and subscription `Err` frames (`core/client.mbt`).
 pub fn encode_sub_event_with_auth(ev : CoreEvent, gen : WireOutGen) -> (String, Option[Bytes]) {
   match ev {
+    CoreEvent::View(id, view) => (encode_view(id, view, Some(gen)), None)
     CoreEvent::Value(id, v, bytes) => {
       let fields : Array[(String, base_codec::Json)] = [
         ("id", base_codec::json_int64(id)),

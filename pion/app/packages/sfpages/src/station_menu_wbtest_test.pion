@@ -45,7 +45,7 @@ test "a station's menu leaves out what it does not offer, one line before what t
     (true, true, false, menu_node, ["edit", "power", "boxes", "line", "trash"]),
   ] { let (online, mine, joined, features, expected) = pair;
     let station : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("st1")), ("name", codec::Json::String("Willow")), ("online", (if online { codec::Json::True } else { codec::Json::False })), ("mine", (if mine { codec::Json::True } else { codec::Json::False })), ("joined", (if joined { codec::Json::True } else { codec::Json::False })), menu_overview(features)]))
-    let entries = station_menu_items(core, here, Some(station))
+    let entries = station_menu_items(core, here, typed_station_of(station))
     let icons = collections::arr_map(entries, fn(entry) { match entry { Some(item) => item.icon; Option::None => "line" } })
     if !(icons == expected) { panic("assert_eq failed at station_menu_wbtest.mbt:34: online=\{online} mine=\{mine} joined=\{joined}") }
     if !(collections::opt_unwrap(collections::opt_unwrap(collections::arr_last(entries))).danger) { panic("assertion failed at station_menu_wbtest.mbt:35: expected true") }
@@ -68,7 +68,7 @@ test "a station its workspace's org owns: its menu has no rename, tasks mode, re
   let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
   let station : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("st1")), ("name", codec::Json::String("Willow")), ("online", codec::Json::True), ("mine", codec::Json::True), menu_overview(menu_pion)]))
   let managed = settings::station_org_managed(core, here, "st1")
-  let icons = collections::arr_map(station_menu_items(core, here, Some(station)), fn(entry) { match entry { Some(item) => item.icon; Option::None => "line" } })
+  let icons = collections::arr_map(station_menu_items(core, here, typed_station_of(station)), fn(entry) { match entry { Some(item) => item.icon; Option::None => "line" } })
   sffixture::fix_org_said("")
   if !managed { panic("the org's station not seen as the org's") }
   if !(icons == ["power", "move"]) { panic("org station menu: " + icons.join(",")) }
@@ -131,7 +131,7 @@ fn menu_icons_of(station : codec::Json, org : String, hidden : Option[Array[Stri
     }
   } }
   let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
-  let icons = collections::arr_map(station_menu_items(core, here, Some(station)), fn(entry) { match entry { Some(item) => item.icon; Option::None => "line" } })
+  let icons = collections::arr_map(station_menu_items(core, here, typed_station_of(station)), fn(entry) { match entry { Some(item) => item.icon; Option::None => "line" } })
   sffixture::fix_org_said("")
   sffixture::fix_hidden_said(Option::None)
   icons
@@ -147,7 +147,7 @@ test "a station its workspace's org owns, every way out offered and its connects
 }
 
 ///|
-test "a non-manager member sees only batch switch/unlock when online, non-tasks and able to switch chats" {
+test "a non-manager member sees only batch switch/unlock when online and able to switch chats" {
   sfbase::reset()
   reset()
   settings::reset()
@@ -158,28 +158,25 @@ test "a non-manager member sees only batch switch/unlock when online, non-tasks 
   let core = sfbase::settings_core(src, rig_workspace)
   let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
   let obj = fn(pairs : Array[(String, codec::Json)]) { codec::Json::Object(collections::ordered_map_from_array(pairs)) }
-  let mk = fn(online : Bool, mode : String, features : Array[String]) {
+  let mk = fn(online : Bool, features : Array[String]) {
     obj([
       ("station", codec::Json::String("ws1/st1")),
       ("id", codec::Json::String("st1")),
       ("name", codec::Json::String("Willow")),
       ("online", if online { codec::Json::True } else { codec::Json::False }),
-      ("mode", codec::Json::String(mode)),
       menu_overview(features),
     ])
   }
   let icons_of = fn(st : codec::Json) {
-    collections::arr_map(station_menu_items(core, here, Some(st), manager=false), fn(entry) { match entry { Some(item) => item.icon; Option::None => "line" } })
+    collections::arr_map(station_menu_items(core, here, typed_station_of(st), manager=false), fn(entry) { match entry { Some(item) => item.icon; Option::None => "line" } })
   }
-  let on_full = icons_of(mk(true, "default", menu_pion))
+  let on_full = icons_of(mk(true, menu_pion))
   if !(on_full == ["move"]) { panic("non-manager online default: " + on_full.join(",")) }
-  if !station_menu_offers(core, here, Some(mk(true, "default", menu_pion)), manager=false) { panic("non-manager offers batch") }
-  let off_full = icons_of(mk(false, "default", menu_pion))
-  if !(off_full == []) || station_menu_offers(core, here, Some(mk(false, "default", menu_pion)), manager=false) { panic("non-manager offline must be empty") }
-  let on_tasks = icons_of(mk(true, "tasks", menu_pion))
-  if !(on_tasks == []) || station_menu_offers(core, here, Some(mk(true, "tasks", menu_pion)), manager=false) { panic("non-manager tasks must be empty") }
-  let on_node = icons_of(mk(true, "default", menu_node))
-  if !(on_node == []) || station_menu_offers(core, here, Some(mk(true, "default", menu_node)), manager=false) { panic("non-manager Node station must be empty: " + on_node.join(",")) }
+  if !station_menu_offers(core, here, typed_station_of(mk(true, menu_pion)), manager=false) { panic("non-manager offers batch") }
+  let off_full = icons_of(mk(false, menu_pion))
+  if !(off_full == []) || station_menu_offers(core, here, typed_station_of(mk(false, menu_pion)), manager=false) { panic("non-manager offline must be empty") }
+  let on_node = icons_of(mk(true, menu_node))
+  if !(on_node == []) || station_menu_offers(core, here, typed_station_of(mk(true, menu_node)), manager=false) { panic("non-manager Node station must be empty: " + on_node.join(",")) }
 }
 
 ///|

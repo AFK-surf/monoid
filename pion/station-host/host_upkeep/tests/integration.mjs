@@ -268,9 +268,12 @@ test("handover: a chat let be as a restart cut it off is let be there, of the sa
   }));
 });
 
-test("patrol workers open their databases together and report startup errors", async (t) => {
-  const root = await sandbox(t);
-  await runBinary(["patrol-start", root], { ...process.env, TMPDIR: root }, 10000);
+test("starting the patrol waits for no worker's database; one that cannot open its own says so and ends the other, and a stop as they open ends both", async (t) => {
+  await Promise.all(["stop", "rounds", "disk", "both"].map(async (name) => {
+    const root = await sandbox(t);
+    const { stderr } = await runBinary(["patrol-start", root, name], { ...process.env, TMPDIR: root }, 10000);
+    assert.equal(stderr.includes("upkeep patrol failed"), name !== "stop", `${name}: ${stderr}`);
+  }));
 });
 
 test("concurrent runtime checks share one shell PATH probe per mode, including failures", async (t) => {
@@ -446,6 +449,10 @@ test("only the selected signed older archive reaches the installer", async (t) =
   assert.equal((await readFile(join(runDir,"update.exit"),"utf8")).trim(),"0");
   assert.equal(await readFile(join(app,"BUILD"),"utf8"),"2\n");
   assert.equal(JSON.parse(await readFile(join(runDir,"update.started"))).from,"0.1.3");
+  const own = "update.exit." + JSON.parse(await readFile(join(runDir,"update.started"))).run;
+  const ended = waitFile(runDir, own);
+  try { await ended.result; } finally { ended.stop(); }
+  assert.equal((await readFile(join(runDir,own),"utf8")).trim(),"0");
   assert.deepEqual(JSON.parse(await readFile(join(root,"config.json"))),{autoUpdate:false,autoUpdateAfter:"0.1.3",other:"kept"});
 });
 

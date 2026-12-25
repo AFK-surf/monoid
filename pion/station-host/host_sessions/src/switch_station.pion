@@ -100,13 +100,17 @@ fn switch_session_in_viewer_ws(row : Map[String, base_codec::Json], viewer : hos
 }
 
 /// `POST /sessions/:key/handoff` — any workspace member switches a native chat to another station
-/// (optionally unlocking automatic cross-station handoff and resuming unanswered messages).
+/// (optionally unlocking automatic cross-station handoff and resuming unanswered messages). With `settings` (a model
+/// this station does not run, as `/configure` takes them) it runs so there: the target takes the chat on that very
+/// model or refuses it, picking the account itself, so none is named. Its files stay, so a chat whose `jobs` run in
+/// them, or linked with others, is refused, said why.
 fn handle_member_handoff(
   w : World,
   db : sql_db::Db,
   owner : TurnOwner,
   ask : host_mesh::MemberAsk,
   key : String,
+  jobs~ : Option[station_jobs::JobManager] = None,
 ) -> host_http::Reply {
   let body = match base_codec::json_parse(if ask.body == "" { "{}" } else { ask.body }) {
     Ok(j) => j
@@ -118,6 +122,16 @@ fn handle_member_handoff(
   let here = field(read_cloud_doc(w, owner.data), "station")
   if to != "" && here != "" && to == here {
     return said(400, "target station must be different from current station")
+  }
+  let change = match parse_peer_change(prop(body, "settings")) {
+    Ok(c) => c
+    Err(e) => return said(400, e.message)
+  }
+  if let Some(c) = change {
+    if to == "" { return said(400, "a station to run the model on is required") }
+    if field(c, "runtime") == "acp" || field(c, "profile") != "" || values(prop(c, "profiles")).length() > 0 {
+      return said(400, "the target station picks the account")
+    }
   }
   let row = match db.first("SELECT key, ws, archived_at, connect, running FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
@@ -135,6 +149,17 @@ fn handle_member_handoff(
   if owner.active.contains(key) || int_column(row, "running") != 0L {
     return said(409, "session is currently running a turn")
   }
+  if change is Some(_) {
+    if host_upkeep::handover_together(db, key).length() != 1 {
+      return coded(409, "a linked chat cannot move alone", "station.refused.chat.modelLinked")
+    }
+    // (a job stays with the files it runs in: left here, it would tell its end to nobody)
+    match (match jobs { Some(js) => jobs_up_count(db, js, key); None => Ok(0) }) {
+      Ok(0) => ()
+      Ok(n) => return coded(409, "the chat has jobs up", "station.refused.chat.modelJobs", args=[("n", base_codec::json_str(n.to_string()))])
+      Err(e) => return said(500, e)
+    }
+  }
   match try_submit_cross_station_handoff(
     Some(w),
     db,
@@ -147,6 +172,7 @@ fn handle_member_handoff(
     "",
     TurnFailKind::Other,
     Some(HandoffReply::MemberHandoff(ask)),
+    change~,
     unlock_auto=unlock_auto,
     resume_unanswered=resume_unanswered,
     allow_pinned_manual=true,

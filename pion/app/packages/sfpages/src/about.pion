@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "motion"
 import "settings"
@@ -42,13 +43,28 @@ pub fn about_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, 
   let host : signals::Signal[String] = signals::signal(if managed { hostapi::app_said("local_station") } else { "" }, same=fn(a, b) {
     a == b
   })
+  // (this machine's station told the core as what this page is about while it shows, so that it is linked though it is in
+  // a workspace the device does not follow: its version and its update are read here alone)
+  let wid = ui::reactive_window_id()
+  let about_station = signals::ref_new("")
+  let station_told = signals::ref_new("")
+  let tell_station = fn(address : String) {
+    if station_told.v != address {
+      station_told.v = address
+      sfbase::focus_station_said(core.call, wid, address)
+    }
+  }
   v.when_active(while_covered=true, fn() {
     page_active.v = true
     active_gen.v += 1
     if managed {
       host.set(hostapi::app_said("local_station"))
     }
-    fn() { page_active.v = false }
+    tell_station(about_station.v)
+    fn() {
+      page_active.v = false
+      tell_station("")
+    }
   })
   |> ignore
   v.owns(fn() { page_disposed.v = true }) |> ignore
@@ -66,6 +82,14 @@ pub fn about_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, 
     |> ignore
   }
   let station = fn() { Some(match codec::parse_json(host.get()) { Ok(x) => x, Err(_) => codec::Json::Null }) }
+  if managed {
+    v.reacts(fn() { station_address_in_reach(core, host_station_address(station())) }, fn(address) {
+      about_station.v = address
+      if page_active.v {
+        tell_station(address)
+      }
+    })
+  }
   // (what is said of what the pointer rests on, its station's row's: drawn over the page in its own node, station_node's)
   let tips = sf::TipLayer::new(fn() { Some(v) })
   // (its blocks: the version's; this machine's station's where there is one (its data); the statistics' where the
@@ -96,13 +120,23 @@ pub fn about_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, 
       section("web-pages.settings.nav.version", fn(s) {
         sf::group_node(s, fn(g) {
           version_rows_node(g, core, active_token)
+          // (an account let into the test channel, on monoid's released build: the way to its test version, a text
+          // button opening this platform's download of it, under the version's rows: beta_download_offered)
+          g.show(fn() { beta_download_offered(core) }, fn(r) {
+            sf::link_row_node(r, fn() { sf::t("web-pages.about.beta.download") }, fn() { beta_download_open(core) }, note=fn() {
+              sf::t(if ui::platform() == 1 { "web-pages.about.beta.noteIos" } else { "web-pages.about.beta.note" })
+            }, acts=true, loc="src/sfpages/about.pion@stillfail")
+          }, loc="src/sfpages/about.pion@stillfail")
           sf::row_box_node(g, fn() { sf::t("web-pages.settings.nav.changelog") }, press=fn() { (core.push)(.Changelog) }, fn(row) {
             row.chevron()
           }, loc="src/sfpages/about.pion@stillfail")
           // (the way back to the recap on every screen: the rail's own is a wide window's alone)
-          sf::row_box_node(g, fn() { sf::t("web-main.recap.replay") }, press=fn() { sfnoel::recap_open_manual() }, fn(row) {
-            row.chevron()
+          g.show(at_once=true, fn() { sfbase::christmas_recap_feature.get() }, fn(slot) {
+            sf::row_box_node(slot, fn() { sf::t("web-main.recap.replay") }, press=fn() { sfnoel::recap_open_manual() }, fn(row) {
+              row.chevron()
+            }, loc="src/sfpages/about.pion@stillfail")
           }, loc="src/sfpages/about.pion@stillfail")
+          |> ignore
         }, loc="src/sfpages/about.pion@stillfail")
       })
       // this machine's station, under the app's own: its version and the way to its newer release
@@ -162,7 +196,7 @@ pub fn about_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, 
             g.show(fn() { size() > 0.0 }, fn(r) {
               sf::link_row_node(r, fn() { sf::t("web-pages.about.perf.share") }, acts=true, fn() {
                 if active_token() > 0 {
-                  hostapi::share("", "still.fail-perf.log", "text/plain", hostapi::perf_read()) |> ignore
+                  hostapi::share("", sf::product() + "-perf.log", "text/plain", hostapi::perf_read()) |> ignore
                 }
               }, loc="src/sfpages/about.pion@stillfail")
             }, loc="src/sfpages/about.pion@stillfail")
@@ -246,6 +280,41 @@ fn version_rows_node(g : view::View, core : settings::Core, active_token : () ->
 }
 
 ///|
+/// Whether 关于 offers 下载测试版: on monoid's released build (not the test channel's own app, which is the test
+/// version), while an account here is let into the test channel (the `workspaces` topic's entry of it says `beta`, its
+/// `/v1/me`'s `user.beta`, as a station's 测试版 switch is offered by it: `present_station.pion` `beta_offered`).
+fn beta_download_offered(core : settings::Core) -> Bool {
+  if sfbase::is_test_channel() || sf::product() != "monoid" {
+    return false
+  }
+  match (core.topic)("workspaces", collections::ordered_map_new()).get().value {
+    Some(codec::Json::Array(entries)) => {
+      for e in entries {
+        if settings::flag(Some(e), "beta") {
+          return true
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+///|
+/// 下载测试版 pressed: this platform's way to the test version (`sfbase::beta_download_target`); on iOS, where
+/// TestFlight is not there to open, monoid.zone's site.
+fn beta_download_open(core : settings::Core) -> Unit {
+  let url = sfbase::beta_download_target(ui::platform(), ui::env("STILLFAIL_UPDATE_FEED"))
+  if ui::platform() == 1 {
+    if !ui::open_url(url) {
+      (core.open_link)(sfbase::monoid_get_url(1, true, ""))
+    }
+  } else {
+    (core.open_link)(url)
+  }
+}
+
+///|
 /// How tall the room the update's bar opens is (row_below's 6 over it, the bar's 3): how far its opening moves.
 // moved to 00_init_order.pion: version_bar_room
 
@@ -305,7 +374,7 @@ fn station_address_in_reach(core : settings::Core, address : String) -> String {
 /// to it, how an update goes or why it failed, its 自动更新 for its workspace's managers), out of its software alone
 /// (`stationPart`'s `updates`, its `station`), and why an update asked here failed under it. Otherwise (in no workspace
 /// of this account's, away, its software not read yet) its version as its host says it, and while it is away, that its
-/// update is seen once it is up.
+/// update is seen once it is up, or, where its host says it runs, once the app reaches it.
 fn about_station_node(g : view::View, core : settings::Core, managed : Bool, host : () -> Option[codec::Json], tips : sf::TipLayer, active_token : () -> Int) -> Unit {
   // (its address in its workspace as it stands now from live host JSON, or in another it is in with this account)
   let cur_address = fn() {
@@ -330,14 +399,16 @@ fn about_station_node(g : view::View, core : settings::Core, managed : Bool, hos
     }
   }
   // (its own software, while it is up)
-  let own = fn(address : String) -> Option[codec::Json] {
+  let own_now = signals::computed(fn(_) -> Option[core_bus::TypedSoftwareVersion] {
+    let address = cur_address()
     guard here(address) is Some(h) else { return Option::None }
     guard settings::flag(row(address), "online") else { return Option::None }
-    match settings::station_part(core, h, address, "updates") {
-      Some(codec::Json::Array(updates)) => collections::arr_iter(updates).find_first(fn(u) { settings::text(Some(u), "id") == "station" })
-      _ => Option::None
+    match sfbase::station_part_updates_of(settings::station_part(core, h, address, "updates")) {
+      Some(updates) => collections::arr_iter(updates.to_array()).find_first(fn(u) { u.id == "station" })
+      Option::None => Option::None
     }
-  }
+  }, same=sfbase::opt_software_same, loc="src/sfpages/about.pion@stillfail")
+  let own = fn() -> Option[core_bus::TypedSoftwareVersion] { own_now.get() }
   // (its workspace's owners and admins: theirs to turn its 自动更新, as on its page)
   let manager = fn(address : String) {
     guard here(address) is Some(h) else { return false }
@@ -346,7 +417,7 @@ fn about_station_node(g : view::View, core : settings::Core, managed : Bool, hos
   }
   g.pick(fn() {
     let address = cur_address()
-    let up = own(address) is Some(_)
+    let up = own() is Some(_)
     (address, up, up && manager(address))
   }, fn(r, k) {
     let (address, up, is_mgr) = k
@@ -357,12 +428,12 @@ fn about_station_node(g : view::View, core : settings::Core, managed : Bool, hos
         let allowed = active_token() > 0 &&
         address != "" &&
         sfbase::same_machine(live_local_station_address(managed), address) &&
-        signals::untracked(fn() { own(address) is Some(_) && manager(address) })
+        signals::untracked(fn() { sfbase::same_machine(cur_address(), address) && own() is Some(_) && manager(address) })
         if allowed {
           (core.call)(name, params, done)
         }
       } }
-      software_row_node(r, guarded_core, address, fn() { own(address) }, is_mgr, fn() {
+      software_row_node(r, guarded_core, address, own, is_mgr, fn() {
         settings::is_doing(core, ["software.updateAll"], [("station", address)]) ||
         settings::is_doing(core, ["software.update"], [("station", address), ("id", "station")])
       }, fn() { false }, fn() { true }, tips, active_token=active_token)
@@ -374,7 +445,11 @@ fn about_station_node(g : view::View, core : settings::Core, managed : Bool, hos
         }
       }, note=fn() {
         if row(address) is Some(_) && !settings::flag(row(address), "online") {
-          sf::t("web-pages.stations.softwareOffline")
+          // (its host says it runs: only the app's link to it is not up, never said offline beside 本机 Station's 运行中)
+          match settings::text(host(), "runner") {
+            "" | "none" => sf::t("web-pages.stations.softwareOffline")
+            _ => sf::t("web-pages.stations.softwareUnlinked")
+          }
         } else {
           ""
         }
@@ -382,9 +457,10 @@ fn about_station_node(g : view::View, core : settings::Core, managed : Bool, hos
     }
   }, loc="src/sfpages/about.pion@stillfail")
   // (why an update asked here failed, under it: as under its page's software)
-  g.show(fn() { software_failed.get(cur_address()) is Option::Some(_) }, fn(foot) {
-    sf::style_node(foot, fn() { sw_foot() }, loc="src/sfpages/about.pion@stillfail")
-    sf::words_node(foot, fn() { software_failed.get(cur_address()).unwrap_or("") }, fn() { sw_failed_line }, loc="src/sfpages/about.pion@stillfail") |> ignore
+  g.show(fn() { software_failed.get(cur_address()) is Option::Some(_) }, fn(f) {
+    sw_foot_row_node(f, fn(foot) {
+      sf::words_node(foot, fn() { software_failed.get(cur_address()).unwrap_or("") }, fn() { sw_failed_line }, loc="src/sfpages/about.pion@stillfail") |> ignore
+    })
   }, loc="src/sfpages/about.pion@stillfail")
 }
 

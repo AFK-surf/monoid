@@ -65,70 +65,51 @@ pub fn feishu_text_posts(text : String) -> Array[String] {
   out
 }
 
-fn feishu_extract_post_locale_images(node : base_codec::Json, mid : String, out : Array[base_codec::Json]) -> Unit {
-  match base_codec::json_get(node, "content") {
-    Some(Arr(paras)) => {
-      for para in paras {
-        match para {
-          Arr(els) => {
-            for el in els {
-              let tag = j_str(el, "tag")
-              if tag == "img" {
-                let ikey = j_str(el, "image_key")
-                if ikey != "" {
-                  out.push(base_codec::json_obj([
-                    ("id", base_codec::json_str(ikey)),
-                    ("name", base_codec::json_str(ikey + ".png")),
-                    ("size", base_codec::json_int(0)),
-                    ("url", base_codec::json_str("feishu:image:" + mid + ":" + ikey)),
-                  ]))
-                }
-              } else if tag == "media" {
-                let fkey = j_str(el, "file_key")
-                let cover = j_str(el, "image_key")
-                if fkey != "" {
-                  let fname = { let n = j_str(el, "file_name"); if n != "" { n } else { fkey + ".mp4" } }
-                  let fields : Array[(String, base_codec::Json)] = [
-                    ("id", base_codec::json_str(fkey)),
-                    ("name", base_codec::json_str(fname)),
-                    ("size", base_codec::json_int(0)),
-                    ("url", base_codec::json_str("feishu:file:" + mid + ":" + fkey)),
-                  ]
-                  if cover != "" {
-                    fields.push(("thumbUrl", base_codec::json_str("feishu:image:" + mid + ":" + cover)))
-                  }
-                  out.push(base_codec::json_obj(fields))
-                }
-              }
-            }
-          }
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
+/// What a message says: its text, and that some of its files could not be received.
+fn feishu_said(w : World, data : String, m : station_connects::FeishuInbound) -> String {
+  if m.files_missed == 0 { return m.text }
+  let missed = host_upkeep::config_lang(w, data).tr("station.feishu.filesMissed", [("n", m.files_missed.to_string())])
+  if m.text == "" { missed } else { m.text + "\n\n" + missed }
 }
 
-fn feishu_extract_post_images(raw_body : String, mid : String) -> Array[base_codec::Json] {
+/// A message's files as an event and a history carry them.
+fn feishu_files_of(m : station_connects::FeishuInbound) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
-  match base_codec::json_parse(raw_body) {
-    Ok(bj) => {
-      let mut found_loc = false
-      for loc in ["zh_cn", "en_us", "ja_jp"] {
-        match base_codec::json_get(bj, loc) {
-          Some(node) if node is Obj(_) => {
-            found_loc = true
-            feishu_extract_post_locale_images(node, mid, out)
-          }
-          _ => ()
-        }
-      }
-      if !found_loc { feishu_extract_post_locale_images(bj, mid, out) }
-    }
-    Err(_) => ()
+  for f in m.files {
+    let fields : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str(f.id)),
+      ("name", base_codec::json_str(f.name)),
+      ("size", base_codec::json_int(0)),
+      ("url", base_codec::json_str(f.url.unwrap_or(""))),
+    ]
+    match f.thumb_url { Some(u) => fields.push(("thumbUrl", base_codec::json_str(u))); None => () }
+    out.push(base_codec::json_obj(fields))
   }
   out
+}
+
+fn feishu_files_json(m : station_connects::FeishuInbound) -> String {
+  if m.files.length() == 0 { "" } else { base_codec::json_stringify(base_codec::json_arr(feishu_files_of(m))) }
+}
+
+/// A message asked of the API (`message_id`), read for what it says as one just sent is. Nothing is routed by it, so one
+/// naming no message or chat of its own is read all the same: a message just sent is dropped without them.
+fn feishu_read_asked(item : base_codec::Json, message_id : String, bot_open_id : String, app_id : String) -> Option[station_connects::FeishuInbound] {
+  let fields : Array[(String, base_codec::Json)] = []
+  match item { Obj(fs) => { for kv in fs { fields.push(kv) } }; _ => return None }
+  if j_str(item, "message_id") == "" { base_codec::json_obj_set(fields, "message_id", base_codec::json_str(message_id)) }
+  if j_str(item, "chat_id") == "" { base_codec::json_obj_set(fields, "chat_id", base_codec::json_str("unsaid")) }
+  station_connects::feishu_parse_message_for_app(station_connects::feishu_listed_as_event(base_codec::json_obj(fields)), bot_open_id, app_id)
+}
+
+/// One message of a history, whoever sent it, this bot too (`surface.ts` `history`).
+fn feishu_read_asked_of_anyone(item : base_codec::Json, message_id : String, bot_open_id : String, app_id : String) -> Option[station_connects::FeishuInbound] {
+  let sid = j_str(base_codec::json_get(item, "sender").unwrap_or(base_codec::json_null()), "id")
+  let by = if sid != "" { sid } else if bot_open_id != "" { bot_open_id } else { "app" }
+  let fields : Array[(String, base_codec::Json)] = []
+  match item { Obj(fs) => { for kv in fs { fields.push(kv) } }; _ => return None }
+  base_codec::json_obj_set(fields, "sender", base_codec::json_obj([("sender_type", base_codec::json_str("user")), ("id", base_codec::json_str(by))]))
+  feishu_read_asked(base_codec::json_obj(fields), message_id, bot_open_id, app_id)
 }
 
 fn feishu_is_image_path(path : String) -> Bool {
@@ -559,53 +540,6 @@ pub fn feishu_chat_info(
   Ok(base_codec::json_get(parsed, "data").unwrap_or(base_codec::json_null()))
 }
 
-fn feishu_inbound_files_json(msg : base_codec::Json, mid : String) -> String {
-  let mtype = j_str(msg, "message_type")
-  let raw = j_str(msg, "content")
-  let files : Array[base_codec::Json] = []
-  if mtype == "post" {
-    for img in feishu_extract_post_images(raw, mid) { files.push(img) }
-  } else if mtype == "image" {
-    match base_codec::json_parse(raw) {
-      Ok(bj) => {
-        let ikey = j_str(bj, "image_key")
-        if ikey != "" {
-          files.push(base_codec::json_obj([
-            ("id", base_codec::json_str(ikey)),
-            ("name", base_codec::json_str("image.png")),
-            ("size", base_codec::json_int(0)),
-            ("url", base_codec::json_str("feishu:image:" + mid + ":" + ikey)),
-          ]))
-        }
-      }
-      Err(_) => ()
-    }
-  } else if mtype == "file" || mtype == "media" || mtype == "audio" {
-    match base_codec::json_parse(raw) {
-      Ok(bj) => {
-        let fkey = j_str(bj, "file_key")
-        let cover = if mtype == "media" { j_str(bj, "image_key") } else { "" }
-        let fallback = if mtype == "audio" { fkey + ".opus" } else if mtype == "media" { fkey + ".mp4" } else { fkey }
-        let fname = { let n = j_str(bj, "file_name"); if n != "" { n } else { fallback } }
-        if fkey != "" {
-          let fields : Array[(String, base_codec::Json)] = [
-            ("id", base_codec::json_str(fkey)),
-            ("name", base_codec::json_str(fname)),
-            ("size", base_codec::json_int(0)),
-            ("url", base_codec::json_str("feishu:file:" + mid + ":" + fkey)),
-          ]
-          if cover != "" {
-            fields.push(("thumbUrl", base_codec::json_str("feishu:image:" + mid + ":" + cover)))
-          }
-          files.push(base_codec::json_obj(fields))
-        }
-      }
-      Err(_) => ()
-    }
-  }
-  if files.length() > 0 { base_codec::json_stringify(base_codec::json_arr(files)) } else { "" }
-}
-
 struct FeishuAskedCard {
   text : String
   thread_ts : String
@@ -674,12 +608,13 @@ fn feishu_card_ended_text(msg_id : String, said : String) -> Option[String] {
   })
 }
 
-fn feishu_answered_card_json(question_text : String, who : String, said : String) -> base_codec::Json {
+/// A question's card once answered (feishu/cards.ts `answeredCard`): its text, and who answered what.
+fn feishu_answered_card_json(question_text : String, who : String, said : String, words : host_upkeep::Words) -> base_codec::Json {
   let els : Array[base_codec::Json] = []
   if question_text.trim() != "" {
     els.push(base_codec::json_obj([("tag", base_codec::json_str("markdown")), ("content", base_codec::json_str(question_text))]))
   }
-  let note_txt = if who != "" { who + ": " + said } else { said }
+  let note_txt = if who != "" { words.tr("station.feishu.answered", [("name", who), ("answer", said)]) } else { said }
   els.push(base_codec::json_obj([("tag", base_codec::json_str("markdown")), ("content", base_codec::json_str("<font color='grey'>" + note_txt + "</font>"))]))
   base_codec::json_obj([
     ("schema", base_codec::json_str("2.0")),
@@ -688,7 +623,7 @@ fn feishu_answered_card_json(question_text : String, who : String, said : String
       ("enable_forward", base_codec::json_bool(true)),
     ])),
     ("header", base_codec::json_obj([
-      ("title", base_codec::json_obj([("tag", base_codec::json_str("plain_text")), ("content", base_codec::json_str("Sent"))])),
+      ("title", base_codec::json_obj([("tag", base_codec::json_str("plain_text")), ("content", base_codec::json_str(words.tr("station.feishu.sent", [])))])),
       ("template", base_codec::json_str("green")),
     ])),
     ("body", base_codec::json_obj([("elements", base_codec::json_arr(els))])),
@@ -899,13 +834,13 @@ fn feishu_run_card_action(data : String, cfg : LiveConnectConfig, hdr : base_cod
   if ch == "" || thread_ts == "" { return None }
   if said == "" {
     return Some(base_codec::json_stringify(base_codec::json_obj([
-      ("toast", base_codec::json_obj([("type", base_codec::json_str("warning")), ("content", base_codec::json_str("Write an answer first"))])),
+      ("toast", base_codec::json_obj([("type", base_codec::json_str("warning")), ("content", base_codec::json_str(w_i18n.tr("station.feishu.answerEmpty", [])))])),
     ])))
   }
   match feishu_check_binding(data, cfg.id, ch, thread_ts) { Err(e) => return refused(e); Ok(_) => () }
   if already_answered {
     return Some(base_codec::json_stringify(base_codec::json_obj([
-      ("toast", base_codec::json_obj([("type", base_codec::json_str("info")), ("content", base_codec::json_str("Already answered"))])),
+      ("toast", base_codec::json_obj([("type", base_codec::json_str("info")), ("content", base_codec::json_str(w_i18n.tr("station.feishu.answeredBefore", [])))])),
     ])))
   }
   let user = { let u = j_str(oper, "open_id"); if u != "" { u } else { "feishu-user" } }
@@ -913,6 +848,7 @@ fn feishu_run_card_action(data : String, cfg : LiveConnectConfig, hdr : base_cod
   let tenant = j_str(hdr, "tenant_key")
   let surface = if tenant != "" { "feishu:" + tenant } else { "feishu" }
   let card_msg_ts = "card-" + ev_id
+  feishu_note_heard(cfg.id, card_msg_ts, called=true, said=false)
   let reply : Channel[Bool] = Channel::new(1)
   FEISHU_CARD_WAITERS.with_lock(fn(wm) {
     wm.set(card_msg_ts, reply)
@@ -951,7 +887,7 @@ fn feishu_run_card_action(data : String, cfg : LiveConnectConfig, hdr : base_cod
   })
   if !delivered {
     return Some(base_codec::json_stringify(base_codec::json_obj([
-      ("toast", base_codec::json_obj([("type", base_codec::json_str("error")), ("content", base_codec::json_str("Could not deliver answer. Please try again."))])),
+      ("toast", base_codec::json_obj([("type", base_codec::json_str("error")), ("content", base_codec::json_str(w_i18n.tr("station.slack.answerUnconfirmed", [])))])),
     ])))
   }
   if msg_id != "" {
@@ -962,11 +898,12 @@ fn feishu_run_card_action(data : String, cfg : LiveConnectConfig, hdr : base_cod
       m2.set(msg_id, FeishuAskedCard::{ text: question_text, thread_ts, answered: true })
     })
   }
+  let who = namebook_known_person(data, "feishu", cfg.id, user).unwrap_or("")
   Some(base_codec::json_stringify(base_codec::json_obj([
-    ("toast", base_codec::json_obj([("type", base_codec::json_str("success")), ("content", base_codec::json_str("Sent"))])),
+    ("toast", base_codec::json_obj([("type", base_codec::json_str("success")), ("content", base_codec::json_str(w_i18n.tr("station.feishu.sent", [])))])),
     ("card", base_codec::json_obj([
       ("type", base_codec::json_str("raw")),
-      ("data", feishu_answered_card_json(question_text, "", said)),
+      ("data", feishu_answered_card_json(question_text, who, said, w_i18n)),
     ])),
   ])))
 }
@@ -1129,52 +1066,9 @@ pub fn feishu_take_inbound_parent(connect_id : String, message_ts : String) -> S
   out
 }
 
-fn feishu_extract_quoted_text(msg_type : String, content_raw : String) -> String {
-  let content = match base_codec::json_parse(content_raw) { Ok(j) => j; Err(_) => return "" }
-  if msg_type == "text" {
-    return j_str(content, "text")
-  }
-  if msg_type == "post" {
-    let sb = StringBuilder()
-    let title = j_str(content, "title")
-    if title != "" { sb.write_string(title) }
-    match base_codec::json_get(content, "content") {
-      Some(Arr(lines)) => {
-        for line in lines {
-          match line {
-            Arr(elems) => {
-              if sb.to_string() != "" { sb.write_string("\n") }
-              for el in elems {
-                let tag = j_str(el, "tag")
-                if tag == "text" || tag == "a" || tag == "md" {
-                  sb.write_string(j_str(el, "text"))
-                }
-              }
-            }
-            _ => ()
-          }
-        }
-      }
-      _ => ()
-    }
-    return sb.to_string().trim()
-  }
-  ""
-}
-
-/// Whether a listed message's `sender` is this bot's own: a bot sender (`"app"` from the OpenAPI, `"bot"` as live
-/// events say) whose id is this app's or this bot's open_id, or says none.
-fn feishu_quoted_is_own(sender : base_codec::Json, app_id : String, bot_open_id : String) -> Bool {
-  let st = j_str(sender, "sender_type")
-  if st != "app" && st != "bot" { return false }
-  let sid = j_str(sender, "id")
-  sid == "" || sid == app_id || (bot_open_id != "" && sid == bot_open_id)
-}
-
 /// Fetches a quoted Feishu parent message via `GET /open-apis/im/v1/messages/:id`
 /// (Node `station/src/feishu/surface.ts` `quoted`), returning `(quoted_text, quoted_files_json)`.
-/// This bot's own messages (`sender.sender_type` `"app"` or `"bot"` matching `cfg.feishu_app_id` or `bot_open_id`)
-/// return empty `("", "")`; messages from peer bots are preserved.
+/// It is read as a message just sent is: this bot's own return empty `("", "")`, messages from peer bots are preserved.
 pub fn feishu_fetch_quoted_message(
   w : World,
   data : String,
@@ -1201,18 +1095,8 @@ pub fn feishu_fetch_quoted_message(
     Some(Arr(items)) if items.length() > 0 => items[0]
     _ => return Ok(("", ""))
   }
-  let sender = base_codec::json_get(item, "sender").unwrap_or(base_codec::json_null())
-  if feishu_quoted_is_own(sender, cfg.feishu_app_id, cfg.feishu_bot_open_id) {
-    return Ok(("", ""))
+  match feishu_read_asked(item, message_id, cfg.feishu_bot_open_id, cfg.feishu_app_id) {
+    Some(m) => Ok((feishu_said(w, data, m), feishu_files_json(m)))
+    None => Ok(("", ""))
   }
-  let msg_type = j_str(item, "msg_type")
-  let body_obj = base_codec::json_get(item, "body").unwrap_or(base_codec::json_null())
-  let content_raw = j_str(body_obj, "content")
-  let text = feishu_extract_quoted_text(msg_type, content_raw)
-  let msg_for_files = base_codec::json_obj([
-    ("message_type", base_codec::json_str(msg_type)),
-    ("content", base_codec::json_str(content_raw)),
-  ])
-  let files_json = feishu_inbound_files_json(msg_for_files, message_id)
-  Ok((text, files_json))
 }

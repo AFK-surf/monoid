@@ -95,3 +95,44 @@ test "cc_station_recap: a workspace with stations but no local roster makes the 
   csr_must(present::cj_string(full, "costText") == Some("$50.00"), "include the second station")
   csr_must(!present::cj_true(full, "partial"), "an empty workspace needs no reports")
 }
+
+test "cc_station_recap: two signed-in accounts contribute their own reports even at the same station" {
+  let rt = effect::Runtime::new_at(None, 1797940800000L)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let cores : Array[ClientCore] = []
+  for user in ["lin", "sam"] {
+    seed_empty_account(sh, user)
+    let h = match store::open_account_db(sh.sh, user) {
+      sql::SqlResult::Ok(h) => h
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    let tr = csr_make_transport([], fn(_, _) { panic("offline") })
+    let core = ClientCore::new(user, user + "/box", rt, h.db, tr, fn() -> Unit { })
+    let _ = core.set_db_account_sub("u-" + user)
+    for ws in [user, "shared"] {
+      let _ = core.membership.bind_station(ws, ws + "/box")
+      let _ = store::upsert_workspace(core.db, ws, "{\"id\":\"" + ws + "\",\"stations\":[{\"id\":\"box\"}]}")
+      let cost = if ws == "shared" { 2.0 } else if user == "lin" { 42.0 } else { 8.0 }
+      core.put_station_recap(ws + "/box", 2026, core.utc_offset_min, cctu_parse_or_null(csr_recap_body(cost, 1.0)))
+    }
+    cores.push(core)
+  }
+  for core in cores {
+    core.set_slot_peers(Some(SlotPeers::{
+      cores: fn() { cores },
+      owner: fn(ws) { if ws == "sam" { Some(cores[1]) } else { Some(cores[0]) } },
+      answers_all: fn() { physical_equal(core, cores[0]) },
+    }))
+  }
+  for i in 0..<2 {
+    let v = csr_eval_recap(cores[i], if i == 0 { "lin" } else { "sam" })
+    csr_must(present::cj_string(v, "costText") == Some("$54.00"), "the same four personal reports in either account")
+    csr_must(present::cj_num(v, "activeDays") == Some(1.0), "one day across accounts")
+  }
+  let epoch = cores[1].membership.bump_cred_epoch("shared")
+  let _ = cores[1].membership.install_pending_auth_confirm("shared", cores[1].auth.workspace_auth_gen("shared").to_int64() + 1L, epoch)
+  let _ = cores[1].auth.bump_workspace("shared")
+  csr_must(present::cj_string(csr_eval_recap(cores[0], "lin"), "costText") == Some("$52.00"), "only one shared report lost confirmation")
+  for core in cores { core.set_slot_peers(None) }
+  csr_must(present::cj_string(csr_eval_recap(cores[0], "lin"), "costText") == Some("$44.00"), "a signed-out account no longer contributes")
+}

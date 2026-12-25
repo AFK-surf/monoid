@@ -139,6 +139,7 @@ struct GctMockState {
   mut reject_token : String
   mut base64_raw_page : Bool
   mut default_visibility : String
+  refused_puts : Map[String, Int]
 }
 
 fn gct_segs_of(st : GctMockState, ext : String) -> Array[String] {
@@ -163,7 +164,7 @@ fn gct_new_mock() -> Mutex[GctMockState] {
   Mutex::new(GctMockState::{
     reqs: [], chats: Map::new(), chat_segs: [], next_id: 1,
     fail_next_seg_status: 0, fail_next_raw_404: false, fail_next_raw_after_429: false, fail_next_seg_409_cid: "",
-    reject_token: "", base64_raw_page: false, default_visibility: "private",
+    reject_token: "", base64_raw_page: false, default_visibility: "private", refused_puts: Map::new(),
   })
 }
 
@@ -222,6 +223,8 @@ fn gct_raw_json_res(segs : Array[String], path : String, use_b64 : Bool) -> (Int
   (200, "application/json", body)
 }
 
+fn gct_is_file_put(method : String, path : String) -> Bool { method == "PUT" && path.contains("/files?uri=") }
+
 fn gct_handle_mock(w : World, fd : Int, mock : Mutex[GctMockState]) -> Unit {
   let (method, path, headers, body) = match gct_read_http_req(w, fd) { Ok(v) => v; Err(_) => return }
   let auth = gct_header_get(headers, "authorization")
@@ -231,6 +234,10 @@ fn gct_handle_mock(w : World, fd : Int, mock : Mutex[GctMockState]) -> Unit {
     let mut out : (Int, String, String) = (404, "application/json", "{}")
     if st.reject_token != "" && auth == "Bearer " + st.reject_token {
       out = (401, "application/json", "{\"error\":\"unauthorized\"}")
+    } else if gct_is_file_put(method, path) {
+      out = (st.refused_puts.get(body).unwrap_or(201), "application/json", "{}")
+    } else if method == "POST" && path.ends_with("/files/missing") {
+      out = (200, "application/json", "{}")
     } else if method == "POST" && path == "/api/v1/chats" {
       let ext = match gc_parse_json(body) { Some(j) => gc_str(j, "external_chat_id"); None => "" }
       match st.chats.get(ext) {
@@ -412,7 +419,7 @@ test "garden_chat_delta: 201 entries + done turn barrier keeps done after entry 
   gct_must_run(db, "INSERT INTO turns(id, session_key, started_at, ended_at, declared, detail, thread) VALUES('t-done', 's-a', 2000, 2500, 'all_done', 'finished', 1)", [])
   let caps = match gc_probe_station_caps(db) { Ok(c) => c; Err(e) => panic(e) }
   let g = station_cloud::CloudGarden::{ origin: "http://127.0.0.1:1", tenant_slug: "acme", handle: "bot", token: "tok" }
-  let b = GcBinding::{ ws: "ws-a", target_key: garden_target_key("ws-a", g.origin, g.tenant_slug, g.handle), garden: g, cancel: host_runtime::CancelToken::new(), gen: 1L }
+  let b = GcBinding::{ ws: "ws-a", target_key: garden_target_key("ws-a", g.origin, g.tenant_slug, g.handle), garden: g, cancel: host_runtime::CancelToken::new(), gen: 1L, page_base: "" }
   let cur = gc_empty_cursor_row(b.target_key, 1L, "ws-a/chat/CHAT/1")
   let p1 = match gc_build_delta(db, sdb, caps, b, "ws-a", 1L, cur, cur.address) { Ok(Some(p)) => p; _ => panic("expected p1") }
   debug_assert(p1.next_state.entry_n == 200L && p1.next_state.turn_at == 0L && !p1.payload.contains("\"done\""), "page 1 must hold done turn behind truncated 200-entry barrier")
@@ -601,6 +608,20 @@ test "garden_chat_sync: JSON /raw base64 adopt, 504 outbox, 404 reset, 429 pause
     })
     debug_assert(ok_moved, "moved re-adopted station B segment and uploaded only entry 3")
 
+    // Chats sent before their pages were known are read again, and each names its own.
+    sync.sync_bindings("ws-a", [("ws-a", g2)], page_base=fn(ws : String) -> String { "https://app.example.com/o/" + ws + "/st-1/" })
+    let ok_pages = gct_wait_until(w, 4000L, fn() -> Bool {
+      mock.with_lock(fn(st) {
+        let mut named = 0
+        for chat in ["ws-a/chat/CHAT/1", "ws-a/chat/CHAT/5"] {
+          let segs = gct_segs_of(st, chat)
+          if segs[segs.length() - 1].contains("\"url\":\"https://app.example.com/o/ws-a/st-1/s-a\"") { named += 1 }
+        }
+        named == 2
+      })
+    })
+    debug_assert(ok_pages, "a new page base sends every chat's page")
+
     // Disconnect stops sync cleanly.
     sync.sync_bindings("ws-a", [])
     let count_after = mock.with_lock(fn(st) { st.reqs.length() })
@@ -637,7 +658,7 @@ test "garden_chat_sync: crash recovery replays pending outbox row on restart" (w
   let _ = gc_save_cursor(sync_db, GcThreadCursorRow::{
     target_key: tk, thread_id: 1L, address: "ws-a/chat/CHAT/1", garden_chat_id: "chat-crash", visibility: "tenant",
     state: GardenCursorState::empty(), pending_key: pending_key, pending_payload: pending_payload, pending_state: pending_state.to_json(),
-    retries: 0, next_retry_at: 1L,
+    retries: 0, next_retry_at: 1L, file_entry_n: 0L, file_letter_n: 0L,
   })
   sync_db.close()
 

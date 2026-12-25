@@ -139,13 +139,19 @@ pub fn stale_build_kind() -> String {
 }
 
 ///|
+/// Where a newer build of this product is got by hand.
+fn stale_build_page() -> String {
+  if sf::product() == "monoid" { "https://monoid.build/download" } else { "https://still.fail/download" }
+}
+
+///|
 /// Runs the upgrade action for an over-7-day-old build on this platform (zero dead ends on Desktop/Android/iOS/Web).
 pub fn stale_build_action(src : Source) -> Unit {
   match stale_build_kind() {
     "web" => ui::update_apply("")
     "ios" =>
     if !ui::open_url("itms-beta://") {
-      ui::open_url("https://still.fail/download") |> ignore
+      ui::open_url(stale_build_page()) |> ignore
     }
     "feed" =>
     match update_now() {
@@ -159,7 +165,7 @@ pub fn stale_build_action(src : Source) -> Unit {
         update_go_inner(src, fallback_dialog=true)
       }
     }
-    _ => ui::open_url("https://still.fail/download") |> ignore
+    _ => ui::open_url(stale_build_page()) |> ignore
   }
 }
 
@@ -1078,7 +1084,7 @@ fn update_dialog_foot(v : view::View, src : Source, close : () -> Unit) -> Unit 
 ///|
 /// Asked again each time the core says a newer build may be out (still.fail cloud said a release is out, or its socket
 /// opened again), in every frame beside update_first: the build got ready is the newest, not one heard of before (one
-/// put in as the app quits or while it is away, then another as the newer one asks: 2026-11-09, pengxiao, 「不会用最新
+/// put in as the app quits or while it is away, then another as the newer one asks: 2026-11-09, 「不会用最新
 /// 的版本，而是会连续更新好几次」).
 pub fn update_on_release(c : ui::Ctx, src : Source) -> Unit {
   if !update_asks() {

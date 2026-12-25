@@ -890,18 +890,31 @@ fn W4RefreshHub::new(
   rt : effect::Runtime,
 ) -> W4RefreshHub {
   let calls : Array[FakeHubCall] = []
+  let keys = [0]
   let sh = shell::Shell::stood_in(rt, fn(id : Int64, op : String, args : base_codec::Json, bytes : Option[Bytes]) -> Unit {
     calls.push(FakeHubCall::{ id: id, op: op, args: args, bytes: bytes })
-  }, fn(op : String, _args : base_codec::Json) -> shell::AskResult {
+  }, fn(op : String, args : base_codec::Json) -> shell::AskResult {
     if op == "crypto.mldsa87Keygen" {
+      // (a key of its own each time, as the shell makes them: a token used with another key than its own shows)
+      keys[0] += 1
+      let seed = Bytes::new(32)
+      seed[0] = keys[0].to_byte()
+      let public_key = Bytes::new(2592)
+      public_key[0] = keys[0].to_byte()
       return shell::AskResult::Ok(base_codec::json_obj([
-        ("seed", base_codec::json_str(base_codec::hex_encode(Bytes::new(32)))),
-        ("publicKey", base_codec::json_str(base_codec::hex_encode(Bytes::new(2592)))),
+        ("seed", base_codec::json_str(base_codec::hex_encode(seed))),
+        ("publicKey", base_codec::json_str(base_codec::hex_encode(public_key))),
       ]))
     }
     if op == "crypto.mldsa87Sign" {
+      // (the signature carries its seed's mark, the public key's too: one signed with another seed, or a wiped one, shows)
+      let signature = Bytes::new(4627)
+      match hub_hex_field(args, "seed", 32) {
+        Some(seed) => { signature[0] = seed[0] }
+        None => panic("the shell takes a 32-byte seed as hex")
+      }
       return shell::AskResult::Ok(base_codec::json_obj([
-        ("signature", base_codec::json_str(base_codec::hex_encode(Bytes::new(4627)))),
+        ("signature", base_codec::json_str(base_codec::hex_encode(signature))),
       ]))
     }
     shell::AskResult::Ok(base_codec::json_obj([]))
@@ -1216,6 +1229,59 @@ test "w4 org_exp=None pure personal token schedules no early refresh timer" {
   h.advance_secs(1260)
   w4_must(token_calls[0] == 1 && h.opened.length() == 1 && h.closed.length() == 0,
     "pure personal token made zero early refresh fetches past T+1200s")
+  h.pool.close()
+  h.drain()
+}
+
+/// The hash of the key the hello on `handle` was signed with, as the Hub holds it to the token's `pk_sha256`: the
+/// hello's public key, once its signature is seen to be by that key's own seed.
+fn W4RefreshHub::hello_key_hash(self : W4RefreshHub, handle : Int64) -> String {
+  for item in self.sent_text {
+    let (h, msg) = item
+    if h == handle && j_str(msg, "type") == "hello" {
+      return match (base_codec::base64url_decode(j_str(msg, "publicKey")), base_codec::base64url_decode(j_str(msg, "signature"))) {
+        (Some(pk), Some(signature)) => {
+          w4_must(signature[0] == pk[0], "hello signed with the seed of the public key it carries")
+          crypto::sha256_hex(pk)
+        }
+        _ => panic("hello publicKey or signature is not base64url")
+      }
+    }
+  }
+  panic("no hello on handle " + handle.to_string())
+}
+
+test "w4 org_exp refresh signs the replacement hello with the key its token was fetched for" {
+  let rt = effect::Runtime::new()
+  let t0 = rt.now() / 1000L
+  let asked : Array[String] = []
+  let h = W4RefreshHub::new(fn(hash, _may, _abort, k) -> Unit {
+    asked.push(hash)
+    let n = asked.length().to_int64()
+    // The second fetch fails: the retry after it makes a key again, never the one let go of.
+    if n == 2L {
+      k(effect::Exit::Failed(effect::EffectError::Custom(HUB_UNAVAILABLE)))
+    } else {
+      let at = rt.now() / 1000L
+      k(effect::Exit::Succeeded(w4_grant_json("grant-" + n.to_string(), at + 43200L, Some(at + 1800L))))
+    }
+  }, rt)
+  h.pool.probe_connectors("ent")
+  let _ = h.complete_handshake(10L)
+  w4_must(asked.length() == 1 && h.hello_key_hash(10L) == asked[0], "first hello signed with its token's key")
+
+  h.advance_secs(1205)
+  w4_must(asked.length() == 3 && h.opened.length() == 2, "refresh failed once, then dialed the replacement")
+  w4_must(h.complete_handshake(11L) == "grant-3", "replacement hello carries the refreshed token")
+  w4_must(h.hello_key_hash(11L) == asked[2], "replacement hello signed with its token's key")
+  w4_must(asked[0] != asked[1] && asked[1] != asked[2] && asked[0] != asked[2], "each token fetched for a new key")
+
+  // The replacement's own refresh does the same.
+  h.advance_secs(1200)
+  w4_must(asked.length() == 4 && h.opened.length() == 3, "the replacement refreshes in its turn")
+  w4_must(h.complete_handshake(12L) == "grant-4", "second replacement hello carries its token")
+  w4_must(h.hello_key_hash(12L) == asked[3], "second replacement hello signed with its token's key")
+  w4_must(rt.now() / 1000L >= t0 + 2405L, "past the first token's org_exp")
   h.pool.close()
   h.drain()
 }

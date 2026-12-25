@@ -6,11 +6,6 @@ import "sql"
 import "sqlite_shell"
 import "store"
 
-fn w185_old_origin_sql(db : sql::Sql) -> String {
-  let j = store::overview_fields_sql(db)
-  "CASE WHEN json_type(" + j + ",'$.mesh.origin')='text' AND coalesce(" + j + "->>'$.mesh.state','')<>'removed' THEN " + j + "->'$.mesh.origin' END"
-}
-
 fn w185_old_profiles_page_sql(db : sql::Sql) -> String {
   let common = "'id',s.json->'$.id','name',s.json->'$.name','online',s.json->'$.online'"
   let profiles = if store::has_overview_profiles(db) {
@@ -306,31 +301,14 @@ test "w185 overview fields fast paths match overview_fields_sql across overlays 
       w185_json_same(sql::col_text(old_prof[i], 2), new_prof[i].json, "profiles " + new_prof[i].address)
     }
   }
-  // 6. station_origins fallback + station_page_documents("brief") fallback + SQL interception
+  // 6. station_page_documents("brief") fallback + SQL interception
   mt_run(db, "DELETE FROM station_part")
-  let old_orig = mt_rows(db, "SELECT s.address,CASE WHEN json_valid(s.json) THEN json_extract((" + w185_old_origin_sql(db) + "),'$') END FROM station s WHERE s.kind='overview' ORDER BY s.address")
-  db.row_caches.remove("station_origin")
-  let at_orig = sh.ran.length()
-  let new_orig = store::station_origins(db)
-  w185_check_sql(sh, at_orig, "station_origins fallback", true, false)
-  for r in old_orig {
-    let addr = sql::col_text(r, 0)
-    let want = match sql::col_opt_text(r, 1) { Some(o) => Some((None, o)); None => None }
-    ocs_must(new_orig.get(addr) == want, "origin " + addr)
-  }
-  ocs_must(new_orig.get("ws/removed").is_none() && new_orig.get("ws/removed-ov").is_none(), "removed hides origin")
-  ocs_must(new_orig.get("ws/replace") == Some((None, "edge-new")) && new_orig.get("ws/corrupt") == Some((None, "edge-keep")) && new_orig.get("ws/frac") == Some((None, "edge-frac")), "origin overlay semantics")
-  ocs_must(new_orig.get("ws/dup-mesh-tomb") == Some((None, "b")) && new_orig.get("ws/dup-mesh-set") == Some((None, "c")), "dup mesh origin semantics")
-  ocs_must(new_orig.get("ws/esc-mesh-none") == Some((None, "esc")) && new_orig.get("ws/esc-mesh-set") == Some((None, "new")) && new_orig.get("ws/esc-mesh-del").is_none() && new_orig.get("ws/esc-dup-mesh-tomb") == Some((None, "b")), "escaped mesh origin semantics")
   db.row_caches.remove("station_brief")
-  db.row_caches.remove("station_origin")
   db.row_caches.remove("station_enforcing")
   let at_brief = sh.ran.length()
   let brief_rows = pcb_ok(store::station_page_documents(db, "ws", "brief"))
   ocs_must(brief_rows.length() > 0, "brief rows")
   w185_check_sql(sh, at_brief, "station_page_documents(brief) fallback", true, true)
-  let brief_orig = store::station_origins(db)
-  ocs_must(brief_orig.get("ws/replace") == Some((None, "edge-new")) && brief_orig.get("ws/removed-ov").is_none() && brief_orig.get("ws/dup-mesh-tomb") == Some((None, "b")) && brief_orig.get("ws/esc-dup-mesh-tomb") == Some((None, "b")), "brief fallback populated origins")
   // 7. Legacy station_overview_profiles holding bad JSON '{': keep_missing_overview_fits skips writing fit.
   let triggers = mt_rows(db, "SELECT name,sql FROM sqlite_master WHERE name GLOB 'station_*_overview_profiles'")
   mt_exec(db, "DELETE FROM station; DELETE FROM station_overview_field; DELETE FROM station_fit; CREATE TABLE station_overview_profiles (address TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID")
@@ -423,32 +401,6 @@ fn w185_old_profiles_page_fair(db : sql::Sql) -> sql::SqlResult[Array[store::Sta
   }
 }
 
-fn w185_old_origins_fair(db : sql::Sql) -> Map[String, (Option[Int64], String)] {
-  let read : Map[String, (Option[Int64], String)] = Map::new()
-  let missing : Array[base_codec::Json] = []
-  let probe = "SELECT s.address,CASE WHEN p.origin_rev IS NOT NULL THEN json_extract(p.origin,'$') END,p.origin_rev IS NOT NULL FROM station s LEFT JOIN station_part p ON p.address=s.address WHERE s.kind='overview'"
-  let _ = db.query_each(probe, [], fn(r : sql::SqlRow) -> Bool {
-    if r.col_int(2) != 0 {
-      if r.col_opt_text(1) is Some(o) { read.set(r.col_text(0), (None, o)) }
-    } else {
-      missing.push(base_codec::json_str(r.col_text(0)))
-    }
-    true
-  })
-  if missing.length() > 0 {
-    let fb = "SELECT s.address,CASE WHEN p.origin_rev IS NOT NULL THEN json_extract(p.origin,'$') WHEN json_valid(s.json) THEN json_extract((" +
-    w185_old_origin_sql(db) + "),'$') END FROM json_each(?1) AS a CROSS JOIN station s ON s.address=a.value AND s.kind='overview' LEFT JOIN station_part p ON p.address=s.address"
-    let _ = db.query_each(fb, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(missing)))], fn(r : sql::SqlRow) -> Bool {
-      match r.col_opt_text(1) {
-        Some(o) => read.set(r.col_text(0), (None, o))
-        None => read.remove(r.col_text(0))
-      }
-      true
-    })
-  }
-  read
-}
-
 fn w185_old_fits_fair(core : ClientCore) -> Array[(String, Int, String)] {
   let db = core.db
   let clock = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
@@ -511,14 +463,6 @@ fn w185_verify_bench_equiv(core : ClientCore, pairs : Array[(String, String)]) -
   for i in 0..<old_prof.length() {
     ocs_must(old_prof[i].address == new_prof[i].address && old_prof[i].confirmed == new_prof[i].confirmed, "bench prof key")
     w185_json_same(old_prof[i].json, new_prof[i].json, "bench prof " + old_prof[i].address)
-  }
-  db.row_caches.remove("station_origin")
-  let old_orig = w185_old_origins_fair(db)
-  let new_orig = store::station_origins(db)
-  ocs_must(db.row_caches.contains("station_origin"), "station_origins populated row cache")
-  ocs_must(old_orig.length() == new_orig.length() && new_orig.length() == 24, "bench orig equiv count")
-  for p in pairs {
-    ocs_must(old_orig.get(p.0) == new_orig.get(p.0), "bench orig " + p.0)
   }
 }
 
@@ -598,33 +542,16 @@ fn w185_run_one_bench(core : ClientCore, sh : sqlite_shell::SqliteShell, pairs :
   let mut bytes3 = 0
   for r in prof_rows { bytes3 += r.json.to_bytes().length() }
   cw_say("w185-csv," + round.to_string() + "," + order.to_string() + ",station_page_profiles," + side + "," + us3.to_string() + "," + steps3.to_string() + "," + bytes3.to_string() + "," + prof_rows.length().to_string())
-  // 4. station_origins fallback (fair: both probe + fallback -> Map[String, (Option[Int64], String)])
-  db.row_caches.remove("station_origin")
-  let at4 = sh.ran.length()
-  let t4 = clock_monotonic_us()
-  let orig_map = if is_new {
-    store::station_origins(db)
-  } else {
-    w185_old_origins_fair(db)
-  }
-  let us4 = clock_monotonic_us() - t4
-  let steps4 = w185_steps_since(sh, at4)
-  ocs_must(orig_map.length() == 24, "bench origins count")
-  let mut bytes4 = 0
-  for p in pairs {
-    if orig_map.get(p.0) is Some((_, o)) { bytes4 += o.to_bytes().length() }
-  }
-  cw_say("w185-csv," + round.to_string() + "," + order.to_string() + ",station_origins_fallback," + side + "," + us4.to_string() + "," + steps4.to_string() + "," + bytes4.to_string() + "," + orig_map.length().to_string())
 }
 
-test "w185 AB/BA real SQLite 4KiB WAL benchmark" (world : World) {
+test "w185 AB/BA real SQLite 4KiB WAL benchmark" {
   let p = smf_getenv(str_data_ptr("W185_BENCH\u{0}"))
   if ptr_is_null(p) || cstr_to_str(p) != "1" { return }
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/w185-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(world, path)
-  sh.keep_wal_file("w185", path, world=Some(world))
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file("w185", path)
   let db = pcb_ok(store::open_account_db(sh.sh, "w185")).db
   mt_exec(db, "PRAGMA page_size=4096; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0")
   let core = ClientCore::new("ws", OR_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})

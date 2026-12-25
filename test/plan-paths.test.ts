@@ -94,6 +94,9 @@ planTest("the core's end to end runs run on a branch", (checkPlan) => {
 
 planTest("station host inputs select the matching Mac shards and Linux session tests on a branch", (checkPlan) => {
   checkPlan("scripts/station-host-macos-cleanup.sh", {}, (flags) => assert.equal(flags.station_host_macos, "true"));
+  for (const script of ["scripts/host-sessions-guards.sh", "scripts/host-sessions-made-with.sh"]) {
+    checkPlan(script, {}, (flags) => assert.equal(flags.station_host_macos_sessions, "true", script));
+  }
   const check = (path: string, expectedMac: string, expectedSessions = expectedMac) => {
     checkPlan(`pion/station-host/${path}`, {}, (p) => {
       assert.equal(p.station_host_macos, expectedMac, path);
@@ -277,7 +280,7 @@ planTest("the preview host deploys for every file it is made of, the annotate bu
 });
 
 planTest("the browser's iroh deploys the web for its vendored crates and native.ts, not for the shell's alone", (checkPlan) => {
-  for (const f of ["vendor/netwatch/src/lib.rs", "vendor/noq-udp/src/lib.rs", "vendor/n0-mainline/Cargo.toml", "vendor/iroh-mdns-address-lookup/src/lib.rs", "vendor/swarm-discovery/src/lib.rs", "scripts/native.ts"]) {
+  for (const f of ["vendor/netwatch/src/lib.rs", "vendor/noq-udp/src/lib.rs", "vendor/n0-mainline/Cargo.toml", "vendor/iroh-mainline-address-lookup/src/lib.rs", "vendor/iroh-mdns-address-lookup/src/lib.rs", "vendor/swarm-discovery/src/lib.rs", "scripts/native.ts"]) {
     checkPlan(f, {}, (p) => {
       assert.ok(parts(p).includes("web-beta"), f);
       assert.equal(p.bundle, "true", f);

@@ -914,6 +914,13 @@ pub fn ActorsGen::recover_k(
   )
 }
 
+/// Whether `a` starts by itself later: a startup that failed at its own retry, one at its account's cap in its place.
+/// A wait over by then is not gone on with before it, which would start it at once. A refill is held back by that retry
+/// alone: one waiting for a place at the cap is itself what goes on without that place (`refills_at_k`).
+fn starts_later(a : Actor) -> Bool {
+  a.open_retry_at > 0.0 || a.paused_cap
+}
+
 /// Re-arm a recorded wait timer on startup (`actor_run.mbt:772-790`).
 pub fn ActorsGen::take_wait_k(
   self : ActorsGen,
@@ -921,6 +928,10 @@ pub fn ActorsGen::take_wait_k(
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
   if is_some(a.waiting) || is_some(a.turn) {
+    // (one that ran out while its chat was held, `fire_wait_now_k`: gone on with now)
+    if !is_some(a.turn) && a.waiting_until <= self.gen.counters.now && !starts_later(a) {
+      self.wait_ms(a, a.waiting_seconds, 0.0)
+    }
     k(effect::Exit::Succeeded(()))
     return
   }
@@ -998,7 +1009,7 @@ pub fn ActorsGen::release_k(
   self.enqueue_k(
     a,
     fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
-      if is_some(a.waiting) && a.waiting_until <= self.gen.counters.now {
+      if is_some(a.waiting) && a.waiting_until <= self.gen.counters.now && !starts_later(a) {
         self.wait_ms(a, a.waiting_seconds, 0.0)
       }
       if is_some(a.mid_waiting) && a.mid_waiting_until <= self.gen.counters.now {
@@ -1013,7 +1024,7 @@ pub fn ActorsGen::release_k(
           None => ()
         }
       }
-      if is_some(a.refill) && a.refill_at <= self.gen.counters.now {
+      if is_some(a.refill) && a.refill_at <= self.gen.counters.now && a.open_retry_at <= 0.0 {
         self.await_refill(a, self.gen.counters.now)
       }
       // (waiting for its account's concurrency cap: woken in its place in `cap_wait_queue`, never ahead of it)
@@ -1518,7 +1529,7 @@ pub fn ActorsGen::compacted_k(
                                       self.wait_ms(a, a.waiting_seconds, 0.0)
                                     }
                                   }
-                                  self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
+                                  self.can_give_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
                                     match ex_hp {
                                       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                                       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
@@ -2291,6 +2302,11 @@ pub fn ActorsGen::snapshot(self : ActorsGen, a : Actor) -> base_codec::Json {
   } else {
     base_codec::json_null()
   }
+  let refill_floor_ms = if is_some(a.refill) {
+    sessions_core::jnum(max0(a.refill_floor - now))
+  } else {
+    base_codec::json_null()
+  }
   let agent_j = match a.agent {
     Some(g) => sessions_core::jint(g.handle)
     None => base_codec::json_null()
@@ -2336,6 +2352,7 @@ pub fn ActorsGen::snapshot(self : ActorsGen, a : Actor) -> base_codec::Json {
           ("codexRetried", sessions_core::jbool(r.codex_retried)),
           ("passive", sessions_core::jbool(r.passive)),
           ("fresh", sessions_core::jbool(r.fresh)),
+          ("held", sessions_core::jbool(r.held)),
         ])
         None => base_codec::json_null()
       },
@@ -2345,6 +2362,7 @@ pub fn ActorsGen::snapshot(self : ActorsGen, a : Actor) -> base_codec::Json {
     ("toolsRetryMs", tools_retry_ms),
     ("stopRequested", sessions_core::jbool(a.stop_requested)),
     ("refillMs", refill_ms),
+    ("refillFloorMs", refill_floor_ms),
     ("idleMs", sessions_core::jnum(max0(now - a.idle_since))),
     ("stale", sessions_core::jbool(a.stale)),
     ("restart", sessions_core::jbool(a.restart)),
@@ -2480,6 +2498,7 @@ pub fn ActorsGen::adopt(
         codex_retried: is_opt_json_true(sessions_core::jget(q, "codexRetried")),
         passive: is_opt_json_true(sessions_core::jget(q, "passive")),
         fresh: is_opt_json_true(sessions_core::jget(q, "fresh")),
+        held: is_opt_json_true(sessions_core::jget(q, "held")),
       })
     }
     _ => a.queued_retry
@@ -2621,7 +2640,11 @@ pub fn ActorsGen::adopt(
     None => ()
   }
   match sessions_core::num_of(sessions_core::jget(snap, "refillMs")) {
-    Some(ms) => self.await_refill(a, now + ms)
+    Some(ms) => {
+      // (a station from before it does not say how soon after its failure a reading may end it: the least of it, from now)
+      a.refill_floor = now + sessions_core::num_of(sessions_core::jget(snap, "refillFloorMs")).unwrap_or(refill_failure_backoff_ms(0))
+      self.await_refill(a, now + ms)
+    }
     None => ()
   }
   match sessions_core::num_of(sessions_core::jget(snap, "toolsRetryMs")) {
@@ -3282,7 +3305,10 @@ pub fn ActorsGen::called_k(
                         effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
                         effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
                         effect::Exit::Succeeded(has_p) => {
-                          if (!cap_paused && has_p) || is_json_null(last) || !retryable(last) || !about_is(last, thread, seq) {
+                          // (held as its turn was given up on, and handed in the turn that takes it up again)
+                          let kept = match a.queued_retry { Some(r) => r.held; None => false }
+                          let held = (is_some(a.held_handed) || kept) && a.open_retry_at <= 0.0 && !a.paused_cap && !a.compacting
+                          if (!cap_paused && (has_p || kept) && !held) || is_json_null(last) || !retryable(last) || !about_is(last, thread, seq) {
                             tk(effect::Exit::Succeeded(()))
                             return
                           }
@@ -3292,6 +3318,13 @@ pub fn ActorsGen::called_k(
                             a.cap_wait_notified = false
                             a.force_session_cap = true
                             self.log(a, "info", "manually starting a turn queued by account concurrency cap, as asked")
+                            if take_kept_retry(a) is Some(r) {
+                              self.start_kept_retry_k(a, r, tk)
+                              return
+                            }
+                            // (a person asks for it: what is held with a turn given up on is given too, as 重试 does)
+                            a.held_handed = None
+                            a.held_read = false
                             if has_p {
                               self.pump_k(a, -1, tk)
                               return
@@ -3334,15 +3367,43 @@ pub fn ActorsGen::called_k(
                               effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
                               effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
                               effect::Exit::Succeeded(words) => {
-                                self.start_turn_k(a, "resume", words, turn_for_nobody(), None, false, 0, true, fn(
-                                  ex_st : effect::Exit[Unit],
-                                ) -> Unit {
+                                let started = fn() -> Unit {
                                   if is_some(a.turn) {
                                     a.refill = None
                                     a.refill_failures = 0
                                     self.cancel_actor_timer(a, "refill")
                                   }
-                                  tk(ex_st)
+                                }
+                                if held {
+                                  // (one kept since a press before is that one, never two)
+                                  let retry = match take_kept_retry(a) {
+                                    Some(r) => r
+                                    None => QueuedRetry::{
+                                      kind: "resume",
+                                      text: words,
+                                      by: turn_for_nobody(),
+                                      codex_retried: false,
+                                      passive: false,
+                                      fresh: true,
+                                      held: true,
+                                    }
+                                  }
+                                  self.start_kept_retry_k(a, retry, fn(ex_kr : effect::Exit[Unit]) -> Unit {
+                                    started()
+                                    tk(ex_kr)
+                                  })
+                                  return
+                                }
+                                self.start_turn_k(a, "resume", words, turn_for_nobody(), None, false, 0, true, fn(
+                                  ex_st : effect::Exit[Unit],
+                                ) -> Unit {
+                                  started()
+                                  match ex_st {
+                                    effect::Exit::Succeeded(_) if has_p || a.notices.length() > 0 => {
+                                      self.drain_steered_after_retry_k(a, tk)
+                                    }
+                                    _ => tk(ex_st)
+                                  }
                                 })
                               }
                             }
@@ -3383,7 +3444,7 @@ pub fn ActorsGen::called_k(
             effect::Exit::Succeeded(false) => {
               a.refill = None
               a.refill_failures = 0
-              self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
+              self.can_give_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
                 match ex_hp {
                   effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
                   effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
@@ -3474,7 +3535,7 @@ pub fn ActorsGen::called_k(
                           }
                           a.refill = None
                           a.refill_failures = 0
-                          self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
+                          self.can_give_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
                             match ex_hp {
                               effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                               effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
@@ -3516,6 +3577,35 @@ pub fn ActorsGen::called_k(
     )
     return
   }
+  // (an account it could go on with was read with room: its wait asked again, ended no sooner than its backoff)
+  if method == "quotaRead" {
+    self.enqueue_k(
+      a,
+      fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        let soonest = if a.refill_floor > self.gen.counters.now { a.refill_floor } else { self.gen.counters.now }
+        if !is_some(a.refill) || is_some(a.turn) || soonest >= a.refill_at {
+          tk(effect::Exit::Succeeded(()))
+          return
+        }
+        let waited = a.refill
+        self.refills_at_k(a, fn(ex : effect::Exit[Double]) -> Unit {
+          match ex {
+            effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
+            effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
+            effect::Exit::Succeeded(at) => {
+              let want = if at > soonest { at } else { soonest }
+              if a.refill == waited && !is_some(a.turn) && want < a.refill_at {
+                self.await_refill(a, want)
+              }
+              tk(effect::Exit::Succeeded(()))
+            }
+          }
+        })
+      },
+      finish_null(k),
+    )
+    return
+  }
   if method == "recover" {
     a.open_kind = "recover"
     self.recover_k(a, false, k)
@@ -3534,6 +3624,10 @@ pub fn ActorsGen::called_k(
       a,
       fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
         if is_some(a.refill) || is_some(a.turn) {
+          // (one that came while its chat was held: gone on with now)
+          if !is_some(a.turn) && a.refill_at <= self.gen.counters.now && a.open_retry_at <= 0.0 {
+            self.await_refill(a, self.gen.counters.now)
+          }
           tk(effect::Exit::Succeeded(()))
           return
         }
@@ -3727,7 +3821,7 @@ pub fn ActorsGen::called_k(
                     effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
                     effect::Exit::Succeeded(true) => tk(effect::Exit::Succeeded(()))
                     effect::Exit::Succeeded(false) => {
-                      self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
+                      self.can_give_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
                         match ex_hp {
                           effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
                           effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
@@ -3736,7 +3830,11 @@ pub fn ActorsGen::called_k(
                             match a.queued_retry {
                               Some(r) => {
                                 a.queued_retry = None
-                                self.start_turn_k(a, r.kind, r.text, r.by, None, r.passive, 0, r.fresh, tk)
+                                if r.held {
+                                  self.start_kept_retry_k(a, r, tk)
+                                } else {
+                                  self.start_turn_k(a, r.kind, r.text, r.by, None, r.passive, 0, r.fresh, tk)
+                                }
                               }
                               None => {
                                 if a.notices.length() > 0 {

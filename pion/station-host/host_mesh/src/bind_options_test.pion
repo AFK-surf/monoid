@@ -53,6 +53,25 @@ test "what the environment says is bound as Node binds it" {
   debug_assert(plain.dscp_refused == "" && !unset.contains("bindAddr") && !unset.contains("dscp") && !unset.contains("dht") && unset.contains("\"discovery\":true") && unset.contains("\"backupKeepAliveMs\":15000"), unset)
 }
 
+test "DHT defaults off when every connected workspace has only one station, and explicit network.dht overrides it" {
+  let single = match base_codec::json_parse("{\"station\":\"st-1\",\"peers\":[{\"id\":\"st-1\"}],\"rigs\":[],\"joined\":[]}") { Ok(v) => v; Err(_) => panic("json") }
+  let multi = match base_codec::json_parse("{\"station\":\"st-1\",\"peers\":[{\"id\":\"st-1\"},{\"id\":\"st-2\"}],\"rigs\":[]}") { Ok(v) => v; Err(_) => panic("json") }
+  let with_rig = match base_codec::json_parse("{\"station\":\"st-1\",\"peers\":[],\"rigs\":[{\"id\":\"rig-1\"}]}") { Ok(v) => v; Err(_) => panic("json") }
+  let joined_multi = match base_codec::json_parse("{\"station\":\"st-1\",\"peers\":[],\"joined\":[{\"workspace\":\"w2\",\"peers\":[{\"id\":\"st-2\"}]}]}") { Ok(v) => v; Err(_) => panic("json") }
+  debug_assert(!cloud_json_has_other_station(single), "single station workspace has no other station")
+  debug_assert(cloud_json_has_other_station(multi), "multi-peer workspace has another station")
+  debug_assert(cloud_json_has_other_station(with_rig), "workspace with rig has another station")
+  debug_assert(cloud_json_has_other_station(joined_multi), "joined workspace peer counts as another station")
+  debug_assert(!effective_dht("{}", true, false), "default off on single-station workspace")
+  debug_assert(effective_dht("{}", true, true), "default on on multi-station workspace")
+  debug_assert(effective_dht("{\"network\":{\"dht\":true}}", true, false), "explicit true overrides single-station default")
+  debug_assert(!effective_dht("{\"network\":{\"dht\":false}}", true, true), "explicit false overrides multi-station default")
+  debug_assert(!effective_dht("{\"network\":{\"dht\":true}}", false, true), "STILLFAIL_NO_DHT=1 overrides explicit true")
+  let env_on = BindEnv::of(None, None, None, None)
+  let bind_off = base_codec::json_stringify(station_bind(Bytes::new(32), [], env_on, "bbr", "", dht=false).args)
+  debug_assert(bind_off.contains("\"dht\":false"), "station_bind dht=false emits dht:false: " + bind_off)
+}
+
 test "a DSCP the environment names wrong refuses the bind, as Node's does" {
   for bad in ["99", "0", "abc", "", "1234", "-1", " 46"] {
     let env = BindEnv::of(None, None, None, Some(bad))

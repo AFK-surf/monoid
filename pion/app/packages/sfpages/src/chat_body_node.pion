@@ -1894,6 +1894,8 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   if opened is Some(_) && !collections::ordered_map_contains_mapkey(sfbase::go_tos, chat) {
     jump.put.set(1)
   }
+  // (how tall what may be said next stands in the list's foot: chat_suggest_node's)
+  let suggest_tall : signals::Signal[Double] = signals::signal(0.0, same=fn(a, b) { a == b })
   v.box(fn(o) {
     o.grow(.Is(1.0), loc="src/sfpages/chat_body_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/chat_body_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/chat_body_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_body_node.pion@stillfail") |> ignore
     let bands = chat_body_bands(o, list, under, jump, here)
@@ -1923,7 +1925,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       let ks = keys.get()
       live_causes(ks)
       ks
-    }, est=chat_row_est, est_by=fn() { chat_row_est * sfbase::prose_text_scale() * sfbase::prose_line_scale() }, heights_version=sfbase::typography_version, bar=ui::tree_scroll_bar(), top_covered=cover, foot_clear=fn() { foot() + foot_clear_extra() }, bands=bands, bar_clear=fn() {
+    }, est=chat_row_est, est_by=fn() { chat_row_est * sfbase::prose_text_scale() * sfbase::prose_line_scale() }, heights_version=sfbase::typography_version, bar=ui::tree_scroll_bar(), top_covered=cover, foot_clear=fn() { foot() + suggest_tall.get() + foot_clear_extra() }, bands=bands, bar_clear=fn() {
       let f = scroll.foot_hides_now()
       (cover() + ui::scroll_bar_clear, if f > 0.0 { f + ui::scroll_bar_clear } else { 0.0 })
     }, head=fn(h) {
@@ -1938,6 +1940,11 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         Option::None => ()
       }
       f.box(fn(g) { g.height(.By(fn() { Some(foot()) }), loc="src/sfpages/chat_body_node.pion@stillfail") |> ignore }, loc="src/sfpages/chat_body_node.pion@stillfail") |> ignore
+      // (over a composer alone: what it says goes in that one's draft)
+      match to {
+        Some(r) if composer is Some(_) => chat_suggest_node(f, src, r, here.view, scroll, width, side, shows, suggest_tall)
+        _ => ()
+      }
       // (the round buttons standing on the composer's top, float_lift over what it shows there (told by it as it is
       // made: composer_floats_drop_lent), as the old page's float_box: after the room under the last row, not on its
       // top, which stood them that room (list_foot, and the bell's ask_clear) higher, over the last message)
@@ -2588,7 +2595,7 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
             _ => None
           }
         }
-        frame(fn(b) { chat_switch_station_node(b, src, here, sw_of) })
+        frame(fn(b) { chat_stuck_node(b, src, here, fn() { None }, sw_of, keeps.opened, keeps.copied) })
       }
       KArchived => frame(fn(b) { chat_archived_node(b, src, here) })
       KAway => frame(fn(b) { chat_away_node(b, src, here) })

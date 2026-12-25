@@ -288,6 +288,7 @@ fn StationEvents::clear_row_callbacks(self : StationEvents) -> Unit {
   self.untracked_kept.clear()
   self.untracked_kept_told = None
   self.untracked_archived_keys = []
+  self.untracked_archived = false
   self.rows_told_archived.clear()
   self.rows_told_archived_projects = false
   self.rows_told_archived_tags = false
@@ -309,6 +310,7 @@ fn StationEvents::rows_told_clear(self : StationEvents) -> Unit {
   self.untracked_kept.clear()
   self.untracked_kept_told = None
   self.untracked_archived_keys = []
+  self.untracked_archived = false
   self.rows_told_archived.clear()
   self.rows_told_archived_projects = false
   self.rows_told_archived_tags = false
@@ -382,6 +384,7 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   let untracked = untracked_level > 0
   let archived = self.rows_told_archived.taken()
   let archived_touched = archived.touched
+  let untracked_archived = self.untracked_archived || archived_touched
   let archived_projects = self.rows_told_archived_projects
   let archived_tags = self.rows_told_archived_tags
   let tracked_writes = self.rows_told_chat_writes
@@ -402,7 +405,7 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   let bad_writes = untracked || (gen_before >= 0L && !known)
   if bad_writes {
     self.woke.committed_marks_noop = false
-    self.tell_untracked(kept, known, untracked_level, span, rows, archived, threads, gen_before, gen_after, observed_writes, opened_named)
+    self.tell_untracked(untracked_archived, kept, known, untracked_level, span, rows, archived, threads, gen_before, gen_after, observed_writes, opened_named)
   } else if known && observed_writes > 0L {
     let mut rows_noop = !archived.touched && rows.length() > 0 && !marks_touched
     if rows_noop {
@@ -539,6 +542,8 @@ fn upsert_chat_change_in_burst(
   prior_row : Option[ChatExistingRow] = None,
   hot : Option[HotChatRows] = None,
   texts : Option[OpenedTexts] = None,
+  diffs : Option[HotChatRows] = None,
+  source : ChatWriteSource = ChatWriteSource::Unsaid,
 ) -> sql::SqlResult[ChatPut] {
   let cid = j_str(payload, "id")
   // (rows held across bursts only where this put reads its row alone)
@@ -569,7 +574,7 @@ fn upsert_chat_change_in_burst(
   }
   let (old, chat_before) = (match existing { Some(r) => r.json; None => "" }, opened_chat_gen(b.db))
   let (slim, array) = opened_parts(b.db, cid, archived, payload, old, texts, prior_row.is_some())
-  let put = match finish_chat_change(b, station, slim, docs, archived, cid, existing, place, replace, need_counts, count_active, hot) {
+  let put = match finish_chat_change(b, station, slim, docs, archived, cid, existing, place, replace, need_counts, count_active, hot, diffs, source) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => v
   }
@@ -590,6 +595,8 @@ fn finish_chat_change(
   need_counts : views::CountRead,
   count_active : Bool,
   hot : Option[HotChatRows],
+  diffs : Option[HotChatRows],
+  source : ChatWriteSource,
 ) -> sql::SqlResult[ChatPut] {
   let inherited = if replace { None } else { existing }
   let mut merged = payload
@@ -844,7 +851,7 @@ fn finish_chat_change(
     sql::SqlResult::Ok(writes) => {
       let mut kept_wrote = false
       if writes > 0 {
-        if json_only { match hot { Some(h) => h.note_json_diff(b.db, match existing { Some(r) => r.parsed; None => None }, clean, (station.to_bytes().length() + cid.to_bytes().length() + raw.to_bytes().length()).to_int64()); None => () } }
+        if json_only { match diffs { Some(h) => h.note_json_diff(b.db, match existing { Some(r) => r.parsed; None => None }, clean, (station.length() + cid.length() + raw.length()).to_int64(), source); None => () } }
         match existing {
           Some(r) if archived == 0 && b.db.verified_tables.contains("chat_row") && r.kept_has_state && r.kept_key.is_some() => match views::rewrite_kept_chat(b.db, station, cid, r.kept_key.unwrap_or(""), merged, pinned_at, last_active, unread, fn(ws : String) -> views::Members { docs.workspace_members(b.db, ws) }, keep_state=r.kept_has_state, state_raw=Some(clean)) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -908,6 +915,14 @@ fn thread_made_cols(view : base_codec::Json) -> (Int64, Int64, Option[String], O
   (sort_at, j_int64(view, "createdAt"), j_opt_str(view, "surface"), if members.length() > 0 { Some(members[0]) } else { None })
 }
 
+// Archiving can change the total without moving the tail. A late larger tail
+// after a failed handover rollback can still win until the next refresh.
+fn letters_need_read(local : base_codec::Json, incoming : base_codec::Json) -> Bool {
+  let (total, last) = letter_counts(local)
+  let (next_total, next_last) = letter_counts(incoming)
+  next_last < last || (next_last == last && next_total != total)
+}
+
 /// Write a thread row 1:1 with `SessionsThreadsStore.#putThreadRow`: nothing where the row held is the same, else the
 /// columns that moved alone (`sql_thread_put`), its members only where they moved, each of those that did alone
 /// (`put_thread_members_moved`). The thread list's batches (`row_batch`) write rows whole, as they did.
@@ -918,6 +933,7 @@ fn put_thread_in_burst(
   listed_override : Option[Int],
   member_batch : Option[ThreadMemberBatch] = None,
   row_batch : Option[ThreadRowBatch] = None,
+  reply : Option[Array[Int]] = None,
 ) -> sql::SqlResult[Unit] {
   let id = match j_opt_u64(view, "id") {
     Some(v) => v.to_int()
@@ -930,6 +946,11 @@ fn put_thread_in_burst(
       sql::SqlResult::Ok(found) => found
     }
   }
+  let view = if reply is Some(r) && prior is Some(row) &&
+  base_codec::json_parse(row.json) is base_codec::JsonParseResult::Ok(held) && letters_need_read(held, view) {
+    r.push(id)
+    with_letter_counts(view, held)
+  } else { view }
   let is_listed = match listed_override {
     Some(l) => l
     None => match prior {
@@ -1264,7 +1285,7 @@ fn StationEvents::put_summary_in_burst(
     ]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => {
-        if diff_reason != "" { store::note_session_summary_diff(b.db, diff_reason, (self.station.to_bytes().length() + key.to_bytes().length() + raw_json.to_bytes().length()).to_int64()) }
+        if diff_reason != "" { store::note_session_summary_diff(b.db, diff_reason, (self.station.length() + key.length() + raw_json.length()).to_int64()) }
         let delta = summary_owner_delta(existing, listed, ord, prepend_strict, summary)
         store::session_summary_caches_preserved_one(b.db, before_sess, self.station, key, listed == 1, raw_json, delta is store::ListedOwnerDelta::Unchanged, owner_delta=Some(delta))
         self.volatile_keys.remove(key)
@@ -1383,7 +1404,13 @@ fn set_read_counted(
   }
 }
 
-/// Update a boolean field (`hidden` or `muted`) on all `chat` rows of `(station, thread)`.
+/// The index chats are found in by their origin's thread, said to a statement once it is made (an older store makes it
+/// after its first views, `indexes_later`).
+fn by_origin_thread(db : sql::Sql) -> String {
+  if db.indexes_later.contains("chat_origin_thread") { "" } else { " INDEXED BY chat_origin_thread" }
+}
+
+/// Update a boolean field (`hidden` or `muted`) on all `chat` rows of `(station, thread)`, or of that origin thread.
 /// Marks `rows_told_untracked` (2) whenever any `chat` row is updated so active search caches fail closed.
 fn StationEvents::patch_chats_for_thread_bool_in_burst(
   self : StationEvents,
@@ -1398,7 +1425,10 @@ fn StationEvents::patch_chats_for_thread_bool_in_burst(
     " AND NOT EXISTS (SELECT 1 FROM shared_sidecar WHERE station = chat.station AND id = chat.id)"
   } else { "" }
   // (read whole before any is written: what is read is the rows as they were)
-  match store::rows_typed(b.db, "SELECT archived, id, json FROM chat WHERE station = ? AND thread = ?" + legacy, [sql::SqlParam::Text(self.station), sql::SqlParam::Int(thread)], fn(r : sql::SqlRow) -> (Int, String, String) {
+  // (a connect's chat may have no thread of its own here: the station marks it by its origin's)
+  let q = "SELECT archived, id, json FROM chat WHERE station = ? AND thread = ?" + legacy +
+  " UNION ALL SELECT archived, id, json FROM chat" + by_origin_thread(b.db) + " WHERE station = ? AND thread IS NULL AND origin_thread = ?" + legacy
+  match store::rows_typed(b.db, q, [sql::SqlParam::Text(self.station), sql::SqlParam::Int(thread), sql::SqlParam::Text(self.station), sql::SqlParam::Int(thread)], fn(r : sql::SqlRow) -> (Int, String, String) {
     (r.col_int(0), r.col_text(1), r.col_text(2))
   }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -1416,7 +1446,7 @@ fn StationEvents::patch_chats_for_thread_bool_in_burst(
             ]) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
               sql::SqlResult::Ok(n) => {
-                self.note_untracked_chat_row(1L, cid, session=j_str(cj, "session"), thread=Some(thread), named_dropped=n > 0)
+                self.note_untracked_chat_row(1L, cid, arch~, session=j_str(cj, "session"), thread=Some(thread), named_dropped=n > 0)
                 changed.push(cid)
               }
             }

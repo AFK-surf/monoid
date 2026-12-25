@@ -1,0 +1,164 @@
+// A pool account's settings kept here (`share.poolLocal`): a manager edits them (accounts/index.ts
+// `putPoolLocalSettings`), and they are what its chats run by, within what the pool gives.
+
+import "base_codec"
+import "host_http"
+import "sql_db"
+import "station_drivers"
+import "station_store"
+import "station_sys"
+
+fn plt_profile(id : String, more : String, local : String) -> String {
+  "{\"id\":\"" + id + "\",\"name\":\"Pool\",\"runtime\":\"claude\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"}," + more +
+  "\"models\":[\"claude-opus-5-6\",\"claude-sonnet-5-6\",\"claude-haiku-5-5\"],\"share\":{\"id\":\"sh-" + id + "\",\"borrowed\":true,\"origin\":\"pool\",\"host\":\"st-host\",\"hostWorkspace\":\"pool-ws\",\"workspaces\":[\"ws-1\"]" + (if local == "" { "" } else { ",\"poolLocal\":" + local }) + "}}"
+}
+
+fn plt_dir(w : World, name : String, profiles : Array[String]) -> String {
+  station_sys::set_world(w)
+  let dir = scratch(name)
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", ("{\"profiles\":[" + profiles.join(",") + "]}").to_bytes()), "config")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"st-local\",\"workspace\":\"ws-1\"}".to_bytes(), 384), "cloud")
+  dir
+}
+
+struct PltDoor {
+  dir : String
+  door : ProfileDoor
+  db : sql_db::Db
+  owner : TurnOwner
+}
+
+fn plt_open(w : World, name : String, profiles : Array[String]) -> PltDoor {
+  let dir = plt_dir(w, name, profiles)
+  let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
+  PltDoor::{ dir, door: nac_door(dir), db, owner: wt_test_owner(dir) }
+}
+
+// What a PUT of `body` as a `role` answers: "" where it was done, else the refusal's body.
+fn PltDoor::put(self : PltDoor, w : World, id : String, body : String, role~ : String = "admin") -> String {
+  match self.door.edit_profile(w, self.db, self.owner, id, ar_ask("PUT", "/profiles/" + id, body, role), b5_overview_stub()) {
+    None => ""
+    Some(r) => r.status.to_string() + " " + r.body.to_string()
+  }
+}
+
+fn PltDoor::entry(self : PltDoor, w : World, id : String) -> base_codec::Json {
+  config_profile(w, self.dir, id).unwrap_or(base_codec::json_null())
+}
+
+fn PltDoor::seen(self : PltDoor, w : World, role : String) -> base_codec::Json {
+  let seen = profiles_view(w, self.db, self.dir, None, Some(ar_ask("GET", "/overview", "", role).viewer))
+  if seen.length() == 0 { panic("no profile seen") }
+  seen[0]
+}
+
+test "a home manager's settings for a pool account are kept, shown and refused past the pool's own" (w : World) {
+  let d = plt_open(w, "plt-edit", [plt_profile("p1", "\"contextDefault\":300000,\"maxConcurrentSessions\":4,\"disabledModels\":[\"claude-haiku-5-5\"],", "")])
+  let done = d.put(w, "p1", "{\"contextDefault\":200000,\"maxConcurrentSessions\":2,\"disableModels\":[\"claude-opus-5-6\"],\"expectedPolicy\":\"blocklist\"}")
+  debug_assert(done == "", "the edit is done: " + done)
+  let seen = d.seen(w, "admin")
+  let share = prop(seen, "share")
+  debug_assert(prop(share, "poolSettings") is Bool(true), "a manager may edit them: " + base_codec::json_stringify(share))
+  debug_assert(plt_num(share, "poolContextMax") == 300000 && plt_num(share, "poolSessionMax") == 4, "the pool's own bounds")
+  debug_assert(plt_num(seen, "contextDefault") == 200000 && plt_num(seen, "maxConcurrentSessions") == 2, "what is in force here")
+  debug_assert(base_codec::json_stringify(prop(seen, "disabledModels")) == "[\"claude-opus-5-6\"]", "the one off here alone: " + base_codec::json_stringify(prop(seen, "disabledModels")))
+  debug_assert(prop(prop(d.seen(w, "member"), "share"), "poolSettings") is Null, "not a member's to edit")
+  for refusal in [
+    ("{\"contextDefault\":400000}", "400", "poolContextLimit"),
+    ("{\"maxConcurrentSessions\":5}", "400", "poolConcurrencyLimit"),
+    ("{\"disableModels\":[\"claude-haiku-5-5\"]}", "400", "poolModelUnavailable"),
+    ("{\"disableModels\":[\"claude-sonnet-5-6\"],\"expectedPolicy\":\"allowlist\"}", "409", "poolSettingsChanged"),
+    ("{\"claudeArtifacts\":true}", "400", "poolArtifactsUnavailable"),
+    ("{\"name\":\"Mine\"}", "400", "poolSettingsInvalid"),
+  ] {
+    let (body, status, code) = refusal
+    let said = d.put(w, "p1", body)
+    debug_assert(said.starts_with(status) && said.contains("station.refused.profile." + code), body + ": " + said)
+  }
+  let member = d.put(w, "p1", "{\"contextDefault\":200000}", role="member")
+  debug_assert(member.starts_with("403"), "a member's edit: " + member)
+  debug_assert(d.put(w, "p1", "{\"contextDefault\":null,\"maxConcurrentSessions\":null,\"enableModels\":[\"claude-opus-5-6\"]}") == "", "each given back to the pool")
+  debug_assert(prop(prop(d.entry(w, "p1"), "share"), "poolLocal") is Null, "nothing of its own is left")
+  debug_assert(plt_num(d.seen(w, "admin"), "contextDefault") == 300000, "the pool's again")
+  d.db.close()
+}
+
+test "a pool account that lists its models: one is turned off here and on again, the pool's list as it was" (w : World) {
+  let d = plt_open(w, "plt-list", [plt_profile("p1", "\"modelPolicy\":\"allowlist\",\"allowedModels\":[\"claude-opus-5-6\",\"claude-sonnet-5-6\"],", "")])
+  let runs = fn(model : String) -> Bool {
+    let cfg = base_codec::json_obj(read_config_obj(w, d.dir))
+    select_profile_with_config(None, d.db, d.owner, cfg, Some("ws-1"), 1000L, "claude", Some(model), Some("ws-1"), ["p1"], [], true).is_ok()
+  }
+  debug_assert(runs("claude-opus-5-6"), "before")
+  let off = d.put(w, "p1", "{\"disableModels\":[\"claude-opus-5-6\"],\"expectedPolicy\":\"allowlist\"}")
+  debug_assert(off == "" && !runs("claude-opus-5-6") && runs("claude-sonnet-5-6"), "off here: " + off)
+  debug_assert(base_codec::json_stringify(prop(d.entry(w, "p1"), "allowedModels")) == "[\"claude-opus-5-6\",\"claude-sonnet-5-6\"]", "the pool's list")
+  let not_given = d.put(w, "p1", "{\"disableModels\":[\"claude-haiku-5-5\"],\"expectedPolicy\":\"allowlist\"}")
+  debug_assert(not_given.starts_with("400") && not_given.contains("station.refused.profile.poolModelUnavailable"), "one the pool lists not: " + not_given)
+  let changed = d.put(w, "p1", "{\"disableModels\":[\"claude-sonnet-5-6\"],\"expectedPolicy\":\"blocklist\"}")
+  debug_assert(changed.starts_with("409"), "asked of another policy: " + changed)
+  debug_assert(d.put(w, "p1", "{\"enableModels\":[\"claude-opus-5-6\"],\"expectedPolicy\":\"allowlist\"}") == "" && runs("claude-opus-5-6"), "on again")
+  d.db.close()
+}
+
+test "a pool account's settings kept here are what its chats run by" (w : World) {
+  let local = "{\"contextDefault\":200000,\"maxConcurrentSessions\":1,\"backgroundOnMessage\":false,\"disabledModels\":[\"claude-opus-5-6\"]}"
+  // (each offers a model's 1M window beside it)
+  let wide = fn(p : String) -> String { p.replace("\"models\":[", "\"models\":[\"claude-sonnet-5-6[1m]\",") }
+  let d = plt_open(w, "plt-run", [wide(plt_profile("p1", "\"contextDefault\":300000,\"maxConcurrentSessions\":4,", local)), wide(plt_profile("p2", "\"modelPolicy\":\"allowlist\",\"allowedModels\":[\"claude-opus-5-6\",\"claude-sonnet-5-6\"],", "{\"disabledModels\":[\"claude-opus-5-6\",\"claude-sonnet-5-6[1m]\"]}"))])
+  let cfg = base_codec::json_obj(read_config_obj(w, d.dir))
+  for id in ["p1", "p2"] {
+    let pick = fn(model : String) -> String { match select_profile_with_config(None, d.db, d.owner, cfg, Some("ws-1"), 1000L, "claude", Some(model), Some("ws-1"), [id], [], true) { Ok(p) => p.id; Err(e) => "refused: " + e } }
+    debug_assert(pick("claude-sonnet-5-6") == id, id + ": a chat of a model left on runs: " + pick("claude-sonnet-5-6"))
+    debug_assert(pick("claude-opus-5-6") != id, id + ": a chat of the model turned off here is not given the account")
+    // (the pool's list lets a model's 1M window in with it: turned off here alone, the model itself stays)
+    debug_assert((pick("claude-sonnet-5-6[1m]") == id) == (id == "p1"), id + ": the 1M window alone: " + pick("claude-sonnet-5-6[1m]"))
+  }
+  let row : Map[String, base_codec::Json] = Map::new()
+  for kv in [("key", "s-1"), ("runtime", "claude"), ("profile", "p1"), ("ws", "ws-1"), ("cwd", d.dir), ("workspace", d.dir), ("token", "tok"), ("model", "claude-sonnet-5-6")] { row.set(kv.0, base_codec::json_str(kv.1)) }
+  match plan(w, d.db, d.dir, d.dir + "/assets", 8080, "", row, None, true) {
+    Ok((spec, _, _)) => debug_assert(spec.settings_json.unwrap_or("").contains("\"autoCompactWindow\":200000"), "Claude Code compacts at the cap set here: " + spec.settings_json.unwrap_or(""))
+    Err(e) => panic(e)
+  }
+  let entry = profile_entry_json(w, d.dir, "p1")
+  debug_assert(prop(entry, "backgroundOnMessage") is Bool(false), "a message does not send its work to the background")
+  let caps : Map[String, Int] = Map::new()
+  let _ = account_loads(ProfileStatusSnapshot::load(d.db), cfg, d.dir, Map::new(), Map::new(), caps=Some(caps))
+  let least : Array[Int] = []
+  for k in caps.keys() { least.push(caps[k]) }
+  debug_assert(least.length() == 1 && least[0] == 1, "one session at a time")
+  d.db.close()
+}
+
+test "a pool Codex account's switch for new messages is a manager's too, and holds for the turn under way" (w : World) {
+  let codex = plt_profile("cx", "", "").replace("\"runtime\":\"claude\"", "\"runtime\":\"codex\"")
+  let d = plt_open(w, "plt-message-first", [codex])
+  let _ = mf_running(d.owner, "codex", profile="cx")
+  let (_, ch) = mf_hold(d.owner, "station_task", mf_args("log", "k"))
+  let off = d.put(w, "cx", "{\"backgroundOnMessage\":false}")
+  debug_assert(off == "" && prop(d.seen(w, "member"), "backgroundOnMessage") is Bool(false), "turned off and shown so: " + off)
+  let _ = move_held_calls(w, d.owner, HOLDS_MESSAGE_MS)
+  debug_assert(mf_said(ch) == "", "the running turn's call goes on in front: " + mf_said(ch))
+  let on = d.put(w, "cx", "{\"backgroundOnMessage\":true}")
+  let _ = move_held_calls(w, d.owner, HOLDS_MESSAGE_MS)
+  let said = mf_said(ch)
+  debug_assert(on == "" && said.contains("background as #1"), "on again, the same turn's call makes way: " + on + said)
+  d.db.close()
+}
+
+test "a restricted account says so in the station's language, with the provider's words" (w : World) {
+  let d = plt_open(w, "plt-restricted", [plt_profile("p1", "", "")])
+  debug_assert(station_sys::write_file_atomic(d.dir + "/config.json", ("{\"language\":\"zh\",\"profiles\":[" + plt_profile("p1", "", "") + "]}").to_bytes()), "config")
+  for c in [
+    ("API Error: Your account can't receive replies.\n  See the Verification Portal", "账号受限：Your account can't receive replies. See the Verification Portal"),
+    ("api error:  ", "账号已被服务商限制，请前往验证门户处理"),
+  ] {
+    debug_assert(d.door.handle_restricted_report(Some(w), d.db, "p1", c.0, 7000L) == "blocked", "blocked")
+    let quota = prop(d.seen(w, "admin"), "quota")
+    debug_assert(field(quota, "state") == "blocked" && field(quota, "detail") == c.1, "what the accounts page shows: " + field(quota, "detail"))
+  }
+  d.db.close()
+}
+
+fn plt_num(o : base_codec::Json, key : String) -> Int { match prop(o, key) { Num(n, _) => n.to_int(); _ => -1 } }

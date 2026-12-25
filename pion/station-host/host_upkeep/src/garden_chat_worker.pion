@@ -51,6 +51,16 @@ fn gc_requeue_moved(self : GardenChatSync, tids : Array[Int64], sids : Array[Str
   })
 }
 
+// The worker's wait with nothing to do: its connections let rest once it lasts (`sql_db::Db::rest`).
+fn gc_wait_wake(self : GardenChatSync, wait_ms : Int64, station_db : sql_db::Db, sync_db : sql_db::Db) -> Result[Option[Int], Unit] {
+  host_runtime::recv_rest_idle(
+    wait_ms,
+    fn() -> Option[Int] { self.wake.recv() },
+    fn(ms : Int64) -> Result[Option[Int], Unit] { self.wake.recv_timeout(ms) },
+    fn() -> Unit { station_db.rest(); sync_db.rest() },
+  )
+}
+
 fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
   let stop_ptr = Some(gc_stop_word_at(self.stop_word))
   let mut station_opt : Option[sql_db::Db] = None
@@ -58,6 +68,7 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
   let mut known_targets : Map[String, Int64] = Map::new()
   let mut adopt_sessions : Map[String, Map[Int64, GcAdoptSession]] = Map::new()
   let mut adopt_limits : Map[String, Map[Int64, Int]] = Map::new()
+  let mut files = GcFileProgress::new()
   let mut turns_ready = false
   let mut caps_cache : Option[(Int, Int64, GcStationCaps)] = None
   let watches_cache = GcWatchesCache::new()
@@ -71,6 +82,7 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
     known_targets = Map::new()
     adopt_sessions = Map::new()
     adopt_limits = Map::new()
+    files = GcFileProgress::new()
     turns_ready = false
     caps_cache = None
     watches_cache.clear()
@@ -208,6 +220,7 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
         let _ = known_targets.remove(k)
         let _ = adopt_sessions.remove(k)
         let _ = adopt_limits.remove(k)
+        files.drop_target(k)
       }
     }
     for b in bindings {
@@ -217,6 +230,7 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
             known_targets.set(b.target_key, b.gen)
             let _ = adopt_sessions.remove(b.target_key)
             let _ = adopt_limits.remove(b.target_key)
+            files.drop_target(b.target_key)
           }
           Err(msg) => {
             io_eprintln(w, "WARN: garden chat sync upsert target failed: " + msg)
@@ -333,7 +347,7 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
       }
       for b in bindings {
         if host_runtime::cancelled(b.cancel) { continue }
-        match gc_sync_one_thread(self, w, station_db, sync_db, caps, adopt_sessions, adopt_limits, b, active_tks, home_ws, tid, false, clock_now_ms(w), watches_cache=Some(watches_cache)) {
+        match gc_sync_one_thread(self, w, station_db, sync_db, caps, adopt_sessions, adopt_limits, b, active_tks, home_ws, tid, false, clock_now_ms(w), watches_cache=Some(watches_cache), files=files) {
           GcSyncStep::More => {
             gc_requeue_dirty_threads(self, [tid], immediate=true)
             dirty_has_more = true
@@ -370,7 +384,7 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
       match gc_due_retry_threads(sync_db, b.target_key, now_wall) {
         Ok(tids) if tids.length() > 0 => {
           let tid = tids[0]
-          match gc_sync_one_thread(self, w, station_db, sync_db, caps, adopt_sessions, adopt_limits, b, active_tks, home_ws, tid, true, clock_now_ms(w), watches_cache=Some(watches_cache)) {
+          match gc_sync_one_thread(self, w, station_db, sync_db, caps, adopt_sessions, adopt_limits, b, active_tks, home_ws, tid, true, clock_now_ms(w), watches_cache=Some(watches_cache), files=files) {
             GcSyncStep::More => gc_requeue_dirty_threads(self, [tid], immediate=true)
             GcSyncStep::LocalDbErr => { local_db_err = true }
             _ => ()
@@ -444,7 +458,7 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
               continue
             }
             let step = gc_sync_one_thread(
-              self, w, station_db, sync_db, caps, adopt_sessions, adopt_limits, b, active_tks, home_ws, cand.id, false, clock_now_ms(w), backfill_tid=Some(cand.id), watches_cache=Some(watches_cache),
+              self, w, station_db, sync_db, caps, adopt_sessions, adopt_limits, b, active_tks, home_ws, cand.id, false, clock_now_ms(w), backfill_tid=Some(cand.id), watches_cache=Some(watches_cache), files=files,
             )
             match step {
               GcSyncStep::SettledAdvanced | GcSyncStep::DeferredAdvanced => {
@@ -519,10 +533,10 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
       continue
     }
     if earliest_wait < 0L {
-      match self.wake.recv() { Some(_) => (); None => break }
+      match gc_wait_wake(self, -1L, station_db, sync_db) { Ok(None) => break; _ => () }
     } else if earliest_wait > 0L {
       // timer: wait until next retry backoff, quarantine, or target pause expires.
-      let _ = self.wake.recv_timeout(earliest_wait)
+      let _ = gc_wait_wake(self, earliest_wait, station_db, sync_db)
     }
   }
   close_dbs()

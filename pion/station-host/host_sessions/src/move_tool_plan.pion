@@ -8,8 +8,8 @@ import "station_common"
 import "station_store"
 import "station_sys"
 
-// `station_move` tool plan/item/module formatting, outcome contract, single-item non-chat moves, and non-blocking
-// remote `move.tool` wait with `ANSWER_SOON_MS` release + final `StationNotice` (1:1 with Node `tools/move.ts`).
+// `station_move` tool plan/item/module formatting, outcome contract, and single-item non-chat moves (1:1 with
+// Node `tools/move.ts`); the wait for a tool's move is move_tool_wait.pion's.
 
 let MOVE_ANSWER_SOON_MS : Int64 = 20000L
 let MOVE_PAGE_DEFAULT : Int = 50
@@ -635,61 +635,6 @@ fn MoveHandle::move_single_connect(
     Ok(_) => { done.push(base_codec::json_str("connects " + item)); base_codec::json_null() }
     Err(e) => failed_item("connects", item, e)
   }
-}
-
-// A self move and a remote move must leave the front thread free for status and stop.
-// An empty at_id selects the local scheduler. Both wait for the actual outcome off-thread.
-fn MoveHandle::spawn_move_tool(self : MoveHandle, w : World, s : Scope, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], eff_ws : String, at_id : String, at_name : String, action : String, rest_json : String, session : String, rid : String, done : host_http::Pending) -> Unit {
-  let soon = move_soon_ms(w)
-  let what = if at_id == "" { action } else { action + " on " + at_name }
-  spawn(s, fn() -> Unit {
-    let ch : Channel[Result[String, String]] = Channel::new(1)
-    spawn(s, fn() -> Unit {
-      if at_id == "" {
-        let _ = ch.send(self.tool_in(w,lang,data,plane,session,eff_ws,rest_json,true,box=Some(box)))
-        return
-      }
-      let rest = match base_codec::json_parse(rest_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
-      match probe_remote_zero_file_cap(lang, plane, eff_ws, at_id, at_name, rest) {
-        Err(e) => { let _ = ch.send(Err(e)); return }
-        Ok(_) => ()
-      }
-      let res = if action == "move" || action == "back" {
-        let told = "tool:" + action + ":" + host_upkeep::random_hex(6)
-        let req = base_codec::json_obj([("method", base_codec::json_str("move.tool")), ("workspace", base_codec::json_str(eff_ws)), ("args", rest), ("told", base_codec::json_str(told)), ("wake", base_codec::json_bool(true))])
-        self.ask_step(lang, plane, eff_ws, at_id, req, told)
-      } else {
-        let req = base_codec::json_obj([("method", base_codec::json_str("move.tool")), ("workspace", base_codec::json_str(eff_ws)), ("args", rest), ("wake", base_codec::json_bool(true))])
-        ask_station(lang, plane, eff_ws, at_id, req, None)
-      }
-      let out = match res { Ok(ans) => Ok(base_codec::json_stringify(ans)); Err(e) => Err(e) }
-      let _ = ch.send(out)
-    })
-    match ch.recv_timeout(soon) {
-      Ok(Some(res)) => answer(rid, res, done)
-      Ok(None) => answer(rid, Err(move_words(lang, "station.move.why.stopping", [])), done)
-      Err(_) => {
-        let uw = base_codec::json_stringify(base_codec::json_obj([
-          ("underWay", base_codec::json_bool(true)),
-          ("say", base_codec::json_str("station_move " + what + " is still under way: its answer is told in this chat once it ends. Do not ask again; end your turn waiting (status shows where each item stands meanwhile).")),
-        ]))
-        answer(rid, Ok(uw), done)
-        match ch.recv() {
-          Some(Ok(raw)) => {
-            let say = match base_codec::json_parse(raw) {
-              Ok(j) => { let s2 = field(j, "say"); if s2 != "" { s2 } else { raw } }
-              Err(_) => raw
-            }
-            tell_move_result(w, lang, data, plane, box, eff_ws, session, "station_move " + what + " ended: " + say)
-          }
-          Some(Err(e)) => {
-            tell_move_result(w, lang, data, plane, box, eff_ws, session, "station_move " + what + " did not go: " + e)
-          }
-          None => ()
-        }
-      }
-    }
-  })
 }
 
 // GET /moved (api/routes/hub.ts): the chats of the viewer's workspace handed to other stations and shown there, a page

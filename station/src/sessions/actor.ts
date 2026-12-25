@@ -365,6 +365,9 @@ export type Snapshot = {
   /// Its allowance ran out with no account to move to: how long until it goes on (optional: a station from before
   /// it does not say).
   refillMs?: number | null;
+  /// How long until a reading of an allowance with room may end that wait: what is left of the backoff after its
+  /// failures (optional: a station from before it does not say).
+  refillFloorMs?: number | null;
   /// How long its process had been idle (optional: a station from before it does not say): taken up, it has been idle
   /// that long already, so a station updated often still ends idle processes (hub.ts `evictIdle`).
   idleMs?: number;
@@ -1065,6 +1068,7 @@ export function failureNotice(outcome: TurnOutcome): string {
 /// not fail.
 export function failureNoticeCoded(outcome: TurnOutcome): { text: string; code: NoticeCode | null } {
   if (outcome.kind !== "failed") return { text: "", code: null };
+  if (outcome.unanswered) return failedWith(code("station.notice.startUnanswered"), "");
   const reason = outcome.reason as string;
   const model = reason === "rate_limit" ? modelLimitOf(outcome.message) : null;
   if (model !== null) return failedWith(code("station.notice.modelLimit", { model }), outcome.message);

@@ -282,6 +282,22 @@ test("the Windows installer has every placeholder filled, in both languages and 
   assert.match(windowsInstallScript("https://ember.test", "stable", "en"), /\('[^']*\{0\}[^']*' -f \$nodeVersion\)/);
 });
 
+test("the Windows installer a release carries says the product of the cloud it is told, a station come from still.fail's as still.fail's", () => {
+  for (const lang of ["zh", "en"] as const) {
+    const script = bundledWindowsInstallScript(lang);
+    // (what is said: neither the comments, nor the task names and homes the script goes by)
+    const said = script.split("\n").filter((l) => /^\s*[^#\s]/.test(l) && /still\.fail/.test(l) && !/\$productName = 'still\.fail'|HasStation \$before 'still\.fail'/.test(l));
+    assert.equal(said.length, 1, said.join("\n"));
+    assert.match(said[0]!, /stillfail[^']*STILLFAIL_DATA=\{1\}/);
+    // The cloud's name is taken before the station's own home may make $productName another's.
+    const named = script.indexOf("$cloudName = $productName");
+    assert.ok(named > script.indexOf("$productName = 'monoid'") && named < script.indexOf("$leafData -eq '.stillfail'"));
+  }
+  const script = bundledWindowsInstallScript("en");
+  assert.ok(script.includes("Say (('{0} station updated; running agents weren''t interrupted' -f $cloudName))"));
+  assert.ok(script.includes("Say (('{0} station is already up to date ({1}); no update needed' -f $cloudName, $short))"));
+});
+
 test("the installer a Windows release carries is the cloud's, its cloud the one the station names", () => {
   for (const lang of ["zh", "en"] as const) {
     const script = bundledWindowsInstallScript(lang);
@@ -1270,6 +1286,29 @@ if (-not (${handoff})) { throw 'recovery rejected' }
 ` });
     assert.equal(result.status, 0, result.stderr);
   });
+});
+
+test("the Windows installer hands over only to a launcher that becomes the release's own; one from before is restarted", { skip: !powershell && "no PowerShell" }, async () => {
+  for (const script of [windowsInstallScript("https://ember.test", "stable", "en"), bundledWindowsInstallScript("en")]) {
+    const gate = /^if \((-not \$joining [^\n]*\$said\.handoff[^\n]*)\) \{$/m.exec(script)?.[1];
+    assert.ok(gate);
+    const result = await runSharedPs(powershell!, { command: `
+$ErrorActionPreference = 'Stop'
+$joining = $false
+$station = 1
+$sameTask = $true
+$said = '{"startedAt":1700000000000,"handoff":1,"drain":1,"channel":1}' | ConvertFrom-Json
+if (${gate}) { throw 'handed over to a launcher that stays as it is' }
+$said = '{"startedAt":1700000000000,"handoff":1,"drain":1,"channel":1,"renew":1}' | ConvertFrom-Json
+if (-not (${gate})) { throw 'a launcher that renews itself was not handed over to' }
+$sameTask = $false
+if (${gate}) { throw 'another task' }
+$said = $null
+$sameTask = $true
+if (${gate}) { throw 'no launcher' }
+` });
+    assert.equal(result.status, 0, result.stderr);
+  }
 });
 
 test("Windows RollbackRestart restores the previous app directory, Scheduled Task XML, and falls back or unregisters newly created tasks", { skip: !powershell && "no PowerShell" }, async () => {

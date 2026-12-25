@@ -32,7 +32,8 @@ fn ClientCore::choose_drop_empty_pick(self : ClientCore, key : String) -> Unit {
 
 /// `set` (`pick.set`): picks in a control's panel. `open` starts from what it runs on now again (`open: false`
 /// discards the unsaved draft); `clear` starts over too; `otherStations` lists the models still to borrow;
-/// `showUnrunnable` lists those none of whose runtimes the station has installed.
+/// `showUnrunnable` lists those none of whose runtimes the station has installed; `elsewhere`: the station to go to for
+/// the model picked, one of its `borrow.at` or `stay.at` (this one: it stays), how hard it thinks kept.
 fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String, params : base_codec::Json) -> Result[Unit, protocol::CoreError] {
   let o = match present::choose_of(of_name, self.lang) {
     Ok(x) => x
@@ -41,9 +42,10 @@ fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String,
   let key = choose_pick_key(station, of_name)
   let runtime_only = cj_string(params, "runtime").is_some() && !ch_given(params, "model")
   let clear = present::cj_true(params, "clear")
+  if ch_given(params, "model") || ch_given(params, "open") || clear || runtime_only { self.choose.elsewhere.remove(key) }
   if ch_given(params, "model") || clear {
     self.choose_borrow_let_go(station, of_name)
-  } else if present::cj_false(params, "open") {
+  } else if present::cj_false(params, "open") || present::cj_true(params, "asked") {
     // (a borrowing cancelled before it was answered; one answered is on its way and stays)
     self.choose_borrow_void(station, of_name)
   }
@@ -63,16 +65,29 @@ fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String,
   // (a Hub connect's panel opened: what it shows read at the connect's revision now)
   if present::cj_true(params, "open") || clear {
     self.choose.drop_after_save.remove(key)
+    self.choose.asked.remove(key)
     self.choose.hub_rev.remove(key)
     self.choose.drafts.remove(key)
-    self.choose.other_stations.remove(key)
+    if clear { self.choose.other_stations.remove(key) } else { self.choose.other_stations.set(key, false) }
     self.choose.show_unrunnable.remove(key)
   } else if present::cj_false(params, "open") {
+    // (closed: what other stations have is not read for it any more)
+    self.choose.other_stations.remove(key)
     if self.choose.saving.get(key).unwrap_or(0) == 0 {
       self.choose.drafts.remove(key)
       self.choose.drop_after_save.remove(key)
+      self.choose.asked.remove(key)
     } else {
       self.choose.drop_after_save.set(key, true)
+    }
+  } else if present::cj_true(params, "asked") {
+    // (picked over what is on its way and not confirmed: what was asked shown again, kept if it is refused)
+    self.choose.elsewhere.remove(key)
+    self.choose.other_stations.remove(key)
+    self.choose.drop_after_save.remove(key)
+    match self.choose.asked.get(key) {
+      Some(d) if !present::cj_none(d) => self.choose.drafts.set(key, d)
+      _ => self.choose.drafts.remove(key)
     }
   } else if runtime_only && !ch_given(params, "profiles") && !ch_given(params, "profile") {
     self.choose_drop_empty_pick(key)
@@ -112,12 +127,27 @@ fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String,
   }
   match present::cj_bool(params, "otherStations") {
     Some(true) => self.choose.other_stations.set(key, true)
-    Some(false) => self.choose.other_stations.remove(key)
+    Some(false) => self.choose.other_stations.set(key, false)
     None => ()
   }
   match present::cj_bool(params, "showUnrunnable") {
     Some(true) => self.choose.show_unrunnable.set(key, true)
     Some(false) => self.choose.show_unrunnable.remove(key)
+    None => ()
+  }
+  match cj_string(params, "elsewhere") {
+    Some(at) => {
+      // (chosen for the model shown as it runs, which is then the one picked, whatever led to it)
+      let mut d = self.choose.drafts.get(key).unwrap_or(base_codec::json_obj([]))
+      let shown = match self.choose_pick_now(station, of_name, full=false) { Ok(v) => present::cj_at(v, "draft"); Err(_) => base_codec::Json::Null }
+      for f in ["model", "runtime"] {
+        if present::cj_text(shown, f) is Some(x) { d = present::cj_with(d, f, base_codec::json_str(x)) }
+      }
+      // (what else it was set to run with is the other station's account's)
+      for f in ["fast", "speed", "tui", "context"] { d = present::cj_without(d, f) }
+      self.choose.drafts.set(key, d)
+      if at == station { self.choose.elsewhere.remove(key) } else { self.choose.elsewhere.set(key, at) }
+    }
     None => ()
   }
   let fields : Array[String] = []
@@ -332,7 +362,10 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
     self.choose_unsaved(station, of_name)
     return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.ultrafast_unavailable")))
   }
-  // Not run here till its account is borrowed (`pick.borrow`).
+  // Not run here till its account is borrowed or the chat goes to its station (`pick.borrow`).
+  if present::elsewhere_route(present::cj_at(v, "borrowOption")) != "" {
+    return Err(invalid_params(cj_string(present::cj_at(v, "borrow"), "note").unwrap_or("")))
+  }
   if !present::cj_none(present::cj_at(v, "borrow")) {
     return Err(invalid_params(i18n::tr(lang, "core-logic.choose.borrow.first")))
   }
@@ -429,10 +462,12 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
             _ => ()
           }
         }
-        if !present::cj_eq(present::cj_at(next, "runtime"), present::cj_at(previous, "runtime")) {
+        // (one before it still on its way may be refused: what this one needs is said whole)
+        let over = self.choose.saving.get(key).unwrap_or(0) > 0
+        if !present::cj_eq(present::cj_at(next, "runtime"), present::cj_at(previous, "runtime")) || (over && !present::cj_none(present::cj_at(next, "runtime"))) {
           p.push(("runtime", present::cj_at(next, "runtime")))
         }
-        if present::cj_true(v, "claudeModeAvailable") && present::cj_true(next, "tui") != present::cj_true(previous, "tui") {
+        if present::cj_true(v, "claudeModeAvailable") && (over || present::cj_true(next, "tui") != present::cj_true(previous, "tui")) {
           p.push(("tui", base_codec::json_bool(present::cj_true(next, "tui"))))
         }
         if present::cj_true(v, "fastAvailable") {
@@ -549,7 +584,7 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
       }
       // (Workers' own run always names its runtime: none may be kept yet; picked back to the connect's own, they follow
       // it again)
-      if worker || !present::cj_eq(present::cj_at(next, "runtime"), present::cj_at(previous, "runtime")) {
+      if worker || self.choose.saving.get(key).unwrap_or(0) > 0 || !present::cj_eq(present::cj_at(next, "runtime"), present::cj_at(previous, "runtime")) {
         bind.push(("runtime", present::cj_at(next, "runtime")))
       }
       let follows = if worker {
@@ -575,6 +610,7 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
     ChooseSaved::Done(_) => self.choose.drafts.remove(key)
     ChooseSaved::Op(_, _, _) => {
       self.choose.saved_next.set(key, next)
+      self.choose.asked.set(key, self.choose.drafts.get(key).unwrap_or(base_codec::Json::Null))
       self.choose.saving.set(key, self.choose.saving.get(key).unwrap_or(0) + 1)
     }
   }
@@ -663,6 +699,7 @@ fn ClientCore::choose_settled(self : ClientCore, station : String, of_name : Str
   } else {
     self.choose.saving.remove(key)
     self.choose.drop_after_save.remove(key)
+    self.choose.asked.remove(key)
   }
 }
 
@@ -877,19 +914,18 @@ fn ClientCore::choose_lent_now_run(self : ClientCore, station : String) -> Unit 
     }
     for i in 0..<asks.length() {
       let (of_name, name, params) = asks[i]
-      self.choose_perform_k(name, params, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-        if self.account_epoch == epoch {
-          match res {
-            Err(_) => self.choose_unsaved(station, of_name)
-            Ok(_) => ()
-          }
+      let turn = self.choose_turn_key(station, of_name)
+      let done = fn(refused : Bool) -> Unit {
+        if self.choose_turn_key(station, of_name) == turn {
+          if refused { self.choose_unsaved(station, of_name) }
           self.choose_settled(station, of_name)
         }
         left[0] = left[0] - 1
         if left[0] == 0 {
           fk(effect::Exit::Succeeded(()))
         }
-      })
+      }
+      self.choose_in_turn(station, of_name, fn(k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit { self.choose_perform_k(name, params, k) }, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit { done(res is Err(_)) }, fn() -> Unit { done(false) })
     }
   })
 }
@@ -1133,13 +1169,22 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
       self.choose_perform_k("session.settings", op_params, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
         match res {
           Ok(answer) => self.reply_later(protocol::CoreEvent::Ok(id, choose_repick_said(lang, answer, was, names), None))
-          Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+          Err(e) => self.reply_later(protocol::CoreEvent::Err(id, choose_refused_said(e, lang)))
         }
       })
       None
     }
     "pick.borrow" => {
       let of_name = field("of")
+      match self.choose_go(station, of_name, params) {
+        Ok(None) => ()
+        Ok(Some(ChooseGone::Kept(said))) => return ok(said)
+        Ok(Some(ChooseGone::Asked(op_params, name, picks))) => {
+          self.choose_go_ask(id, station, of_name, op_params, name, picks)
+          return None
+        }
+        Err(e) => return err(e)
+      }
       let (op_params, picks) = match self.choose_borrow(station, of_name) {
         Ok(x) => x
         Err(e) => return err(e)
@@ -1176,21 +1221,9 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
           ok(d)
         }
         Ok(ChooseSaved::Op(name, op_params, notice)) => {
-          let epoch = self.account_epoch
-          // (a connect the Hub runs: its binding written through the Hub, as `connect.hubUpsert`)
-          let send = fn(k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
-            if name == "connect.hubUpsert" {
-              match self.call_hub_connect(id, name, op_params, then=k) {
-                Some(protocol::CoreEvent::Err(_, e)) => k(Err(e))
-                Some(_) => k(Err(invalid_params(name)))
-                None => ()
-              }
-            } else {
-              self.choose_perform_k(name, op_params, k)
-            }
-          }
-          send(fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-            if self.account_epoch == epoch {
+          let turn = self.choose_turn_key(station, of_name)
+          let answered = fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+            if self.choose_turn_key(station, of_name) == turn {
               match res {
                 Err(_) => self.choose_unsaved(station, of_name)
                 Ok(_) => ()
@@ -1214,9 +1247,22 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
                 }
                 self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj(fs), None))
               }
-              Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+              Err(e) => self.reply_later(protocol::CoreEvent::Err(id, choose_refused_said(e, self.lang)))
             }
-          })
+          }
+          if name == "connect.hubUpsert" {
+            // (a connect the Hub runs: its binding written through the Hub, which takes one of its revision alone)
+            match self.call_hub_connect(id, name, op_params, then=answered) {
+              Some(protocol::CoreEvent::Err(_, e)) => answered(Err(e))
+              Some(_) => answered(Err(invalid_params(name)))
+              None => ()
+            }
+          } else {
+            self.choose_in_turn(station, of_name, fn(k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit { self.choose_perform_k(name, op_params, k) }, answered, fn() -> Unit {
+              if self.choose_turn_key(station, of_name) == turn { self.choose_settled(station, of_name) }
+              self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("saved", base_codec::json_bool(false))]), None))
+            })
+          }
           None
         }
       }

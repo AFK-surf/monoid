@@ -1,6 +1,7 @@
 // Parity tests for `station/test/agy.test.ts` workspace skill materialization, budget enforcement,
 // omitted-skills instruction notice, and live `refresh_agy_skill_links` on mid-turn `promptTakeover` steer.
 
+import "host_upkeep"
 import "host_runtime"
 import "station_drivers"
 import "station_ops"
@@ -43,13 +44,13 @@ test "parity(agy): agy_skills materialization, AGY_SKILL_BUDGET fitting, agy_wit
   debug_assert(kept1 == 2 && left1.length() == 0, "materialized 2 skills, 0 omitted")
   let team_md = ws + "/.agent/skills/team-skill/SKILL.md"
   let deploy_md = ws + "/.agent/skills/deploy/SKILL.md"
-  debug_assert(kind_of(ws + "/.agent/skills/team-skill") == "dir", "team-skill is real dir")
-  debug_assert(kind_of(team_md) == "file", "team-skill SKILL.md is non-symlink regular file")
-  debug_assert(kind_of(deploy_md) == "file", "deploy SKILL.md is non-symlink regular file")
+  debug_assert(host_upkeep::kind_of(ws + "/.agent/skills/team-skill") == "dir", "team-skill is real dir")
+  debug_assert(host_upkeep::kind_of(team_md) == "file", "team-skill SKILL.md is non-symlink regular file")
+  debug_assert(host_upkeep::kind_of(deploy_md) == "file", "deploy SKILL.md is non-symlink regular file")
   debug_assert(station_sys::lstat_raw(ws + "/.agent/skills/team-skill/scripts").is_some(), "sibling scripts linked")
   debug_assert(station_sys::lstat_raw(ws + "/.agent/skills/team-skill/.venv").is_none(), ".venv excluded")
-  let team_st1 = match stat_of(team_md) { Some(s) => s; None => panic("stat team_md") }
-  let src_st1 = match stat_of(shared + "/team-skill/SKILL.md") { Some(s) => s; None => panic("stat src") }
+  let team_st1 = match host_upkeep::stat_of(team_md) { Some(s) => s; None => panic("stat team_md") }
+  let src_st1 = match host_upkeep::stat_of(shared + "/team-skill/SKILL.md") { Some(s) => s; None => panic("stat src") }
   debug_assert(team_st1.ino == src_st1.ino && team_st1.dev == src_st1.dev, "hard-linked to source inode")
 
   // 2. Budget fitting: own skills prioritized over shared, smallest shared first, and agy_with_omitted_skills wording.
@@ -135,8 +136,8 @@ test "parity(agy): agy_skills materialization, AGY_SKILL_BUDGET fitting, agy_wit
   debug_assert(saw_v2_pruned, "fake agy subprocess observed v2-steered and pruned deploy upon receiving steer, got: " + seen_data)
   let after_steer = match station_sys::read_file_strict(team_md) { Ok(b) => b.to_string(); Err(_) => panic("read team_md after steer") }
   debug_assert(after_steer.contains("description: v2-steered"), "mid-turn steer relinked team-skill SKILL.md to v2-steered: " + after_steer)
-  let team_st2 = match stat_of(team_md) { Some(s) => s; None => panic("stat team_md after steer") }
-  let src_st2 = match stat_of(shared + "/team-skill/SKILL.md") { Some(s) => s; None => panic("stat src after steer") }
+  let team_st2 = match host_upkeep::stat_of(team_md) { Some(s) => s; None => panic("stat team_md after steer") }
+  let src_st2 = match host_upkeep::stat_of(shared + "/team-skill/SKILL.md") { Some(s) => s; None => panic("stat src after steer") }
   debug_assert(team_st2.ino == src_st2.ino && team_st2.dev == src_st2.dev, "mid-turn steer hard-linked to new v2 inode")
   debug_assert(station_sys::lstat_raw(ws + "/.agent/skills/deploy").is_none(), "mid-turn steer pruned removed deploy skill")
 

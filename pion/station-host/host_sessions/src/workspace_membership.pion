@@ -6,6 +6,7 @@ import "base_codec"
 import "host_connects"
 import "host_native"
 import "host_runtime"
+import "host_shim"
 import "host_upkeep"
 import "sql_db"
 import "station_cloud"
@@ -188,6 +189,7 @@ fn request_reconcile_home_workspace(
 }
 
 fn publish_garden_chat_from_state(
+  data : String,
   garden_chat : Option[host_upkeep::GardenChatSync],
   state : Option[station_cloud::CloudState],
 ) -> Unit {
@@ -196,7 +198,13 @@ fn publish_garden_chat_from_state(
     Some(gc) => {
       let active = host_upkeep::active_garden_bindings(state)
       let home_ws = match state { Some(st) => st.workspace; None => "" }
-      gc.sync_bindings(home_ws, active)
+      let now_secs = host_shim::wall_ms().to_double() / 1000.0
+      gc.sync_bindings(home_ws, active, page_base=fn(ws : String) -> String {
+        match pages_for_workspace(data, Some(ws), now_secs) {
+          Some((origin, _, station)) => session_page_link(origin, ws, station, "")
+          None => ""
+        }
+      })
     }
   }
 }
@@ -277,9 +285,9 @@ fn suspend_workspace_actors_in_actor(
   }
   for id in left_ids {
     if owner.data == "" {
-      let _ = owner.left.remove(id)
-    } else if end_left_runner_hard(station_drivers::runners_dir(owner.data, "/"), id).is_ok() {
-      let _ = owner.left.remove(id)
+      owner.left_drop(id)
+    } else if end_left_on_actor(station_drivers::runners_dir(owner.data, "/"), id).kept().is_none() {
+      owner.left_drop(id)
     }
   }
   Ok(matched)
@@ -352,16 +360,12 @@ fn downgrade_disk_runner_keys(
   let parts : Array[String] = []
   let mut has_disk = false
   let names = read_runners_dir_strict(runners)?
-  for name in names {
-    if name.ends_with(".json") {
-      let id = name.slice(0, name.length() - 5)
-      if warm_kind_of_id(id).is_some() {
-        has_disk = true
-        match runner_key_part_of(id) {
-          Some(p) => parts.push(p)
-          None => ()
-        }
-      }
+  for id in host_upkeep::runner_ids(runners, names) {
+    if warm_kind_of_id(id).is_none() { continue }
+    has_disk = true
+    match runner_key_part_of(id) {
+      Some(p) if !parts.contains(p) => parts.push(p)
+      _ => ()
     }
   }
   for id in owner.left.keys() {

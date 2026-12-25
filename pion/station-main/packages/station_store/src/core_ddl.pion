@@ -318,7 +318,7 @@ pub fn core_schema_ddl() -> String {
   "  ws TEXT NOT NULL, sub TEXT NOT NULL, drafts TEXT NOT NULL, PRIMARY KEY (ws, sub)" +
   ");" +
   "CREATE TABLE IF NOT EXISTS handed_over (" +
-  "  session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, thread INTEGER, there INTEGER, at INTEGER NOT NULL" +
+  "  session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, thread INTEGER, there INTEGER, at INTEGER NOT NULL, vault_owners TEXT" +
   ");" +
   "CREATE TABLE IF NOT EXISTS cut_off_let_be (" +
   "  session TEXT PRIMARY KEY, turn TEXT NOT NULL, at INTEGER NOT NULL" +

@@ -217,22 +217,6 @@ fn gc_text_or_null(v : base_codec::Json, k : String) -> base_codec::Json {
   }
 }
 
-fn gc_attachments(v : base_codec::Json) -> Option[base_codec::Json] {
-  let items = match gc_parse_json(gc_str(v, "attachments")) {
-    Some(base_codec::Json::Arr(xs)) => xs
-    _ => return None
-  }
-  let out : Array[base_codec::Json] = []
-  for item in items {
-    out.push(base_codec::json_obj([
-      ("name", base_codec::json_str(gc_str(item, "name"))),
-      ("size", base_codec::json_int64(gc_i64(item, "size"))),
-      ("uri", base_codec::json_str("file://" + gc_str(item, "path"))),
-    ]))
-  }
-  Some(base_codec::json_arr(out))
-}
-
 fn gc_session_field(session : Option[(String, String)]) -> Option[(String, base_codec::Json)] {
   match session {
     Some((runtime, id)) => {
@@ -270,6 +254,8 @@ pub fn gc_monoid_entry(v : base_codec::Json, session : Option[(String, String)])
   if is_edit {
     fields.push(("target", base_codec::json_str(gc_i64(v, "target").to_string())))
     fields.push(("text", gc_text_or_null(v, "text")))
+    // A message's files come later than it does where they are fetched on demand: the edit that brings them says them all.
+    match gc_attachments(v) { Some(base_codec::Json::Arr(a)) if a.length() > 0 => fields.push(("attachments", base_codec::Json::Arr(a))); _ => () }
   } else {
     fields.push(("text", base_codec::json_str(gc_str(v, "text"))))
     match gc_attachments(v) { Some(a) => fields.push(("attachments", a)); None => () }
@@ -381,6 +367,7 @@ fn gc_build_meta_line(
   thread : base_codec::Json,
   parent : String,
   encoded_watches : Option[Array[base_codec::Json]],
+  page_base : String,
 ) -> String {
   let raw_title = gc_clean(gc_str(thread, "title"))
   let title = if raw_title != "" { raw_title } else { gc_clean(gc_str(thread, "auto_title")) }
@@ -414,7 +401,10 @@ fn gc_build_meta_line(
     fields.push(("title", base_codec::json_null()))
   }
   let home = gc_clean(gc_str(thread, "home"))
-  if home != "" { fields.push(("key", base_codec::json_str(home))) }
+  if home != "" {
+    fields.push(("key", base_codec::json_str(home)))
+    if page_base != "" { fields.push(("url", base_codec::json_str(page_base + station_common::encode_uri_component(home)))) }
+  }
   let p = gc_clean(parent)
   if p != "" {
     fields.push(("parent", base_codec::json_obj([
@@ -429,30 +419,32 @@ fn gc_build_meta_line(
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
-/// Encodes thread metadata (title, labels, home key, parent, optional watches) into a `garden.chat.v1` `meta` record string.
+/// Encodes thread metadata (title, labels, home key, its page under `page_base` where there is one, parent, optional watches) into a `garden.chat.v1` `meta` record string.
 pub fn gc_monoid_meta(
   thread : base_codec::Json,
   parent : String,
   watches~ : Option[Array[GcWatchRow]] = None,
+  page_base~ : String = "",
 ) -> String {
   let encoded = match watches { Some(ws) => Some(gc_encode_watches(ws)); None => None }
-  gc_build_meta_line(thread, parent, encoded)
+  gc_build_meta_line(thread, parent, encoded, page_base)
 }
 
 /// Builds the wire `meta` line (always carrying `watches` at the end, including `[]` when empty)
 /// and its canonical semantic hash (identical to pre-watches `gc_monoid_meta(thread, parent)` when
-/// `watches` is empty so existing watch-free chats are never re-uploaded).
+/// `watches` is empty so a chat without any is not uploaded again).
 pub fn gc_monoid_meta_wire_and_hash(
   thread : base_codec::Json,
   parent : String,
   watches : Array[GcWatchRow],
+  page_base~ : String = "",
 ) -> (String, String) {
   let encoded = gc_encode_watches(watches)
-  let wire_line = garden_truncate_record(gc_build_meta_line(thread, parent, Some(encoded)))
+  let wire_line = garden_truncate_record(gc_build_meta_line(thread, parent, Some(encoded), page_base))
   let semantic_line = if encoded.length() > 0 {
     wire_line
   } else {
-    garden_truncate_record(gc_build_meta_line(thread, parent, None))
+    garden_truncate_record(gc_build_meta_line(thread, parent, None, page_base))
   }
   (wire_line, gc_sha256_str(semantic_line))
 }

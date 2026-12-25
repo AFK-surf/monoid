@@ -48,9 +48,10 @@
       "pion/station-host/tests/e2e/hub-fanout-sleep.test.ts",
       "pion/station-host/tests/e2e/rescue.test.ts",
       "pion/station-host/tests/e2e/awake-holder-ends.test.ts",
-      "pion/station-host/tests/e2e/comma-control-plane.test.ts"
+      "pion/station-host/tests/e2e/comma-control-plane.test.ts",
+      "pion/station-host/tests/e2e/org-oneway-ctrl.test.ts"
     ],
-    "pass": 54,
+    "pass": 55,
     "skipped": 0
   },
   "e2e:moves": {
@@ -83,7 +84,7 @@
       "pion/station-host/tests/e2e/cmft-v2-lifecycle.test.ts",
       "pion/station-host/tests/e2e/drive-transfers-stations.test.ts"
     ],
-    "pass": 56,
+    "pass": 57,
     "skipped": 0
   },
   "token:rows-compare": {
@@ -113,17 +114,20 @@
       "pion/station-host/tests/e2e/ops-members.test.ts",
       "pion/station-host/tests/e2e/member-workspaces.test.ts",
       "pion/station-host/tests/e2e/settings-members.test.ts",
-      "pion/station-host/tests/e2e/members-copies-move-drive.test.ts"
+      "pion/station-host/tests/e2e/members-copies-move-drive.test.ts",
+      "pion/station-host/tests/e2e/lock-logins-parity.test.ts",
+      "pion/station-host/tests/e2e/profiles-residual-parity.test.ts"
     ],
-    "pass": 36,
+    "pass": 38,
     "skipped": 0
   },
   "token:core-station": {
     "files": [
       "pion/station-host/tests/e2e/core-station.test.ts",
-      "pion/station-host/tests/e2e/core-local.test.ts"
+      "pion/station-host/tests/e2e/core-local.test.ts",
+      "pion/station-host/tests/e2e/org-oneway-ctrl-relay.test.ts"
     ],
-    "pass": 13,
+    "pass": 15,
     "skipped": 0
   },
   "token:fb241-e2e": {
@@ -139,6 +143,14 @@
       "pion/station-host/tests/e2e/cross-engine-front.test.ts"
     ],
     "pass": 1,
+    "skipped": 0
+  },
+  "engines:stall-4": {
+    "namePattern": "fallback for stalls",
+    "files": [
+      "pion/station-host/tests/e2e/cross-engine-front-stall.test.ts"
+    ],
+    "pass": 2,
     "skipped": 0
   },
   "engines:stall-3": {

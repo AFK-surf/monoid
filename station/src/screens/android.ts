@@ -4,11 +4,15 @@
 // lent to a chat is in that grant's adb server (adb/servers.ts), not here.
 import { type ChildProcess, type ChildProcessWithoutNullStreams, execFile, spawn } from "node:child_process";
 import { randomInt } from "node:crypto";
+import { existsSync } from "node:fs";
 import net from "node:net";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { wall } from "../ops/fibers.ts";
+import { writePrivateSoon } from "../ops/files.ts";
 import { log } from "../ops/log.ts";
 import { platform } from "../platform/index.ts";
+import { type WaitingPhone, WaitingPhones, type WaitingTold, waitingOf } from "./android-waiting.ts";
 import { CaptureStrikes } from "./capture-strikes.ts";
 import { type FindOptions, ScreenRefused } from "./hub.ts";
 import type { Panel } from "./sim-mask.ts";
@@ -411,13 +415,13 @@ export function wordsOf(said: string): string {
 }
 
 /// What `adb track-devices -l` has said so far (`carry`, the rest of what was said before it kept, as bytes: a list's
-/// length is its bytes, as adb counts them): the devices of each whole list (`<four hex digits of length><lines>`), what
+/// length is its bytes, as adb counts them): the lines of each whole list (`<four hex digits of length><lines>`), what
 /// stays unsaid yet, and how many lines were no list (adb's `* daemon not running; starting now` before the first, a
 /// server's own words). Such a line is dropped up to its end, and the lists after it are read as ever: one stray line never
 /// stops the following. A line that goes on past SAID_KEPT is dropped and `discarding` says its end is still to come: what
 /// comes up to a real newline is dropped, across chunks.
-export function trackBlocks(carry: Buffer, discarding = false): { lists: string[][]; rest: Buffer; junk: number; discarding: boolean } {
-  const lists: string[][] = [];
+export function trackBlocks(carry: Buffer, discarding = false): { lists: string[]; rest: Buffer; junk: number; discarding: boolean } {
+  const lists: string[] = [];
   let junk = 0;
   for (;;) {
     if (discarding) {
@@ -442,7 +446,7 @@ export function trackBlocks(carry: Buffer, discarding = false): { lists: string[
     if (head.length < 4) break;
     const length = parseInt(head, 16);
     if (carry.length < 4 + length) break;
-    lists.push(devicesOf(carry.subarray(4, 4 + length).toString("utf8")));
+    lists.push(carry.subarray(4, 4 + length).toString("utf8"));
     carry = carry.subarray(4 + length);
   }
   return { lists, rest: carry, junk, discarding: false };
@@ -1046,12 +1050,26 @@ type Entry = { id: string; serial: string; source: AndroidScreen; remove: () => 
 /// list takes it along, so what a look begun before finds is no one's (another device may be on the serial by then).
 type Look = { stop: AbortController; again: (() => void) | null };
 
+/// Whether a process before this one listed a device of this machine's adb (`before`), and that told to the next (`keep`).
+/// A station updates itself many times a day: without it a phone unplugged over an update, and plugged in a while after,
+/// was never heard of again.
+export type AndroidSeen = { before: boolean; keep(): void | Promise<void> };
+
+/// Kept as the file `run/android-seen` of `data` (the Pion station's too).
+export function androidSeen(data: string): AndroidSeen {
+  const file = join(data, "run", "android-seen");
+  return {
+    before: existsSync(file), // sync: read once, before the station serves
+    keep: () => writePrivateSoon(file, "").catch((error: Error) => log.warn("screens", "that an Android device was listed could not be kept", { error: error.message })),
+  };
+}
+
 /// The devices on this machine's adb, each a screen while it is on it. A machine without adb lists none.
 ///
 /// A device that is not on adb for the moment (adb's server restarting, an emulator slow to answer, `track-devices` ended and
 /// started again) keeps its screen, its source and its views for GONE_AFTER: it comes back in place, by its id under a new
 /// serial too (a phone on USB then Wi-Fi). Only a device let go of after that, or an emulator closed through `discard`, is
-/// gone to its views. Following is kept for good once a device was listed; before, for FOLLOWED_FOR after the last ask.
+/// gone to its views. Following is kept for good once a device was listed (`AndroidSeen`); before, for FOLLOWED_FOR after the last ask.
 export class AndroidScreens {
   readonly #screens: Screens & { changed(): void };
   readonly #adb: () => string | null;
@@ -1080,25 +1098,33 @@ export class AndroidScreens {
   readonly #again_ms: number;
   /// When following stops, nothing listed (`FOLLOWED_FOR` after the screens were last asked for).
   #rest: (() => void) | null = null;
-  /// A device was listed once: following is not let go of any more (a device plugged in after a rest was never heard of).
-  #sticky = false;
+  /// A device was listed once, by this process or one before (`seen`): following is not let go of any more (a device
+  /// plugged in after a rest was never heard of).
+  #sticky: boolean;
+  readonly #seen: AndroidSeen | undefined;
   /// The first list of this run of `track-devices` came, the looks at its devices begun (or there is none to wait for).
   #settled = false;
   /// Until when who tells the screens waits for the first look at the devices of this run (0: it is over, or a device is
   /// known already, in the list while it is away: nothing to wait for).
   #firstBy = 0;
   readonly #watchers = new Set<() => void>();
+  /// The phones plugged in that nothing can open yet, and what members were last told of them.
+  readonly #waiting: WaitingPhones;
+  #toldWaiting = "[]";
 
   /// `timer`, `follow` and `look` are for tests: the clock and deadlines, `adb track-devices` and a look at one device (a screen
   /// made with `link(id)`). `stopping`: told first as the station stops, before the screens are let go of (its views are
   /// told the station stops, not that their screen is gone).
-  constructor(o: { screens: Screens & { changed(): void }; adb: () => string | null; file?: string; lookAgain?: number; stopping?: () => void; timer?: AndroidTimer; follow?: (path: string) => ChildProcess; look?: (path: string, serial: string, link: (id: string) => ScreenLink, signal: AbortSignal) => Promise<AndroidScreen> }) {
+  constructor(o: { screens: Screens & { changed(): void }; adb: () => string | null; file?: string; lookAgain?: number; stopping?: () => void; timer?: AndroidTimer; follow?: (path: string) => ChildProcess; look?: (path: string, serial: string, link: (id: string) => ScreenLink, signal: AbortSignal) => Promise<AndroidScreen>; seen?: AndroidSeen }) {
     this.#screens = o.screens;
+    this.#seen = o.seen;
+    this.#sticky = o.seen?.before === true;
     this.#adb = o.adb;
     this.#again_ms = o.lookAgain ?? LOOK_AGAIN;
     this.#file = o.file ?? SERVER_FILE;
     this.#stopping = o.stopping ?? noop;
     this.#timer = o.timer ?? { now: () => wall.now(), after: (ms, f) => wall.after(ms, f) };
+    this.#waiting = new WaitingPhones(this.#timer, () => this.#tellWaiting());
     this.#spawn = o.follow ?? ((path) => adbSpawn(path, ["track-devices", "-l"]));
     this.#lookAt = o.look ?? ((path, serial, link, signal) => this.#screen(path, serial, link, signal));
   }
@@ -1141,7 +1167,7 @@ export class AndroidScreens {
       carry = heard.rest;
       discarding = heard.discarding;
       if (heard.junk > 0) log.info("screens", "adb's device tracking said what is no list", { lines: heard.junk });
-      for (const serials of heard.lists) this.#heard(serials);
+      for (const lines of heard.lists) this.#heard(lines);
     });
   }
 
@@ -1185,17 +1211,21 @@ export class AndroidScreens {
 
   #ask() {
     this.start();
+    this.#restLater();
+  }
+
+  #restLater() {
     this.#rest?.();
     this.#rest = null;
     // (one listed once is followed for good: nothing to rest)
     if (!this.#sticky) this.#rest = this.#timer.after(FOLLOWED_FOR, () => this.#stopFollowing()); // timer: a deadline (nothing asked for the screens, none listed)
   }
 
-  /// Not asked for in a while: adb's devices let go of while none was ever listed (asked for again: followed again, by a
+  /// Not asked for in a while: adb's devices let go of while none was ever listed and no phone waits (asked for again: followed again, by a
   /// run of its own at once, whether or not this one's process has ended by then).
   #stopFollowing() {
     this.#rest = null;
-    if (this.#closed || this.#sticky || this.#entries.size > 0) return;
+    if (this.#closed || this.#sticky || this.#entries.size > 0 || this.#waiting.any) return;
     this.#again?.();
     this.#again = null;
     this.#forgetLooks();
@@ -1263,12 +1293,13 @@ export class AndroidScreens {
   /// A list of adb's devices came: a device not on it is away at once (not after the looks at the devices new to it, which
   /// may take long); the looks follow. One away whose serial is listed again is not back until its look says it is the
   /// same device: a serial may be another device's now.
-  #heard(serials: string[]) {
-    this.#serials = serials.filter(shownDevice);
+  #heard(lines: string) {
+    this.#serials = devicesOf(lines).filter(shownDevice);
     const listed = new Set(this.#serials);
     for (const entry of [...this.#entries.values()]) if (!listed.has(entry.serial) && entry.missingSince === null) this.#missing(entry);
     for (const [serial, look] of [...this.#looks]) if (!listed.has(serial)) this.#unlook(serial, look);
     for (const [serial, closing] of [...this.#closing]) if (closing.killed && !listed.has(serial)) this.#closing.delete(serial);
+    this.#hold(waitingOf(lines));
     this.#look();
     this.#settle();
   }
@@ -1277,6 +1308,28 @@ export class AndroidScreens {
   #lost() {
     this.#forgetLooks();
     for (const entry of this.#entries.values()) if (entry.missingSince === null) this.#missing(entry);
+    this.#hold([]);
+  }
+
+  /// The phones that wait now. As the last one goes, following goes on for a while: it is let in, or plugged in again as it
+  /// was told to be, and nobody asks for the screens meanwhile.
+  #hold(phones: WaitingPhone[]) {
+    const had = this.#waiting.any;
+    this.#waiting.heard(phones);
+    if (had && !this.#waiting.any) this.#restLater();
+    this.#tellWaiting();
+  }
+
+  #tellWaiting() {
+    const now = JSON.stringify(this.phones());
+    if (now === this.#toldWaiting) return;
+    this.#toldWaiting = now;
+    this.#screens.changed();
+  }
+
+  /// The phones plugged in that nothing can open yet, as members are told them (hub.ts `Teller`).
+  phones(): WaitingTold[] {
+    return this.#waiting.told(new Set([...this.#entries.values()].map((e) => e.serial)));
   }
 
   /// What was known of the list and the looks begun on it is no more: one that ends later changes nothing.
@@ -1307,6 +1360,8 @@ export class AndroidScreens {
   #drop(entry: Entry) {
     if (this.#entries.get(entry.id) !== entry) return;
     this.#entries.delete(entry.id);
+    // (the list's change as it goes tells a phone that waits on its serial too)
+    this.#toldWaiting = JSON.stringify(this.phones());
     entry.expire();
     entry.remove();
     entry.source.gone();
@@ -1379,6 +1434,7 @@ export class AndroidScreens {
   #bind(serial: string, source: AndroidScreen) {
     const held = this.#entries.get(source.id);
     if (held === undefined) {
+      if (!this.#sticky) void this.#seen?.keep();
       this.#sticky = true;
       this.#entries.set(source.id, { id: source.id, serial, source, remove: this.#screens.add(source), missingSince: null, expire: noop });
       this.#wake();
@@ -1432,6 +1488,7 @@ export class AndroidScreens {
     this.#rest?.();
     this.#again?.();
     this.#forgetLooks();
+    this.#waiting.heard([]);
     this.#follow?.kill();
     for (const entry of [...this.#entries.values()]) this.#drop(entry);
     this.#wake();

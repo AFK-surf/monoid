@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "effect"
+import "shell"
 import "sql"
 import "sqlite_shell"
 import "store"
@@ -158,6 +159,7 @@ test "heard: a refused cursor write restores the prior readings and stream posit
   heard_check(held.length() > 0, "first readings held")
   // (a position is held for the batch's commit, so the write that can be refused is the batch's opening)
   let _ = core.db.flush_soon()
+  heard_elapsed(core, 60000)
   sh.refuse.set("sql.exec", "write refused")
   let next = wire::Event::{ id: Some("af.2"), name: "overview-patch", data: "{\"set\":{\"machine\":{\"cpu\":3}}}" }
   heard_check(ev.apply_sse_batch([next]) is sql::SqlResult::Err(_), "write error returned to the stream")
@@ -222,5 +224,536 @@ test "heard: a workspace memory purge runs no SQL with a pending position" {
   core.events.reset_state()
   heard_check(store::get_sync_tag(core.db, OR_ST, "overview") is sql::SqlResult::Ok(None), "a normal reset clears the tag")
   core.stop()
+  sh.dispose()
+}
+
+// A controlled stream and a second station sharing its writer. The failed
+// statement runs on that writer, inside the same SQLite transaction as b.1.
+struct HeardCtrlTransport {
+  core : ClientCore
+  sh : sqlite_shell::SqliteShell
+  name : String
+  st : ResumedStation
+  inject : Array[Bool]
+  cancels : Array[Int]
+}
+
+fn HeardCtrlTransport::new(name : String) -> HeardCtrlTransport {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account(name)
+  let inject = [false]
+  let bridge = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
+    if inject[0] && op == "sql.all" && j_str(args, "sql") == HOT_SESSION_MANY {
+      inject[0] = false
+      let raw = match sh.db_of(j_int(args, "id")) { Some(v) => v; None => panic("missing writer") }
+      match raw.exec("INSERT OR ROLLBACK INTO meta (key, value) VALUES ('w157_rb','1'),('w157_rb','1')") {
+        Ok(_) => panic("duplicate key accepted")
+        Err(e) => heard_check(e.message.contains("UNIQUE constraint failed"), e.message)
+      }
+      return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_CONSTRAINT: rollback" })
+    }
+    sh.sh.ask(op, args)
+  }, fn(n) { sh.sh.random(n) })
+  let db = batch_ok(store::open_account_db(bridge, name)).db
+  batch_ok(store::heard_put(db, "ws", "ws/b", "b.0"))
+  let st = ResumedStation::new()
+  let core = ClientCore::new("ws", "ws/b", rt, db, st.transport(), fn() -> Unit {})
+  core.attach_station_transport("ws/b", st.transport(), workspace="ws", event_stream=Some(st.event_stream()))
+  core.start()
+  let _ = rt.run_ready()
+  let first = st.streams[0]
+  heard_check(first.path.contains("since=b.0"), "initial position " + first.path)
+  (first.on_headers)([("stillfail-resumed", "1")])
+  (first.on_chunk)("id: b.0\nevent: workload\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  batch_ok(db.flush_soon())
+  let cancels = [0]
+  core.events.set_active_cancel(fn() -> Unit { cancels[0] += 1 })
+  HeardCtrlTransport::{ core, sh, name, st, inject, cancels }
+}
+
+fn heard_thread_one() -> wire::Event {
+  wire::Event::{ id: Some("b.1"), name: "thread", data: "{\"id\":88,\"entries\":[{\"n\":1,\"thread\":88,\"kind\":\"message\",\"text\":\"one\"}]}" }
+}
+
+fn HeardCtrlTransport::buffer_one(self : HeardCtrlTransport) -> Unit {
+  let ev = self.core.events
+  let _ = batch_ok(ev.apply_sse_batch([heard_thread_one()]))
+  heard_check(ev.mirror.pending_commit && ev.db.has_soon_open() && ev.cursor.since() == Some("b.1"), "pending first event")
+  heard_check(store::history_entry_numbers(ev.db, ev.station, 88) == [1], "first entry visible")
+}
+
+fn HeardCtrlTransport::rollback(self : HeardCtrlTransport) -> Unit {
+  let db = self.core.db
+  let a = StationEvents::new("ws", "ws/a", db, self.core.outbox, self.st.transport())
+  a.set_mirror_commit_timer(mirror_commit_timer(self.core.rt))
+  let losses = db.soon_rollback_count()
+  self.inject[0] = true
+  let result = a.apply_sse_batch([
+    wire::Event::{ id: Some("cd.3"), name: "session", data: "{\"key\":\"one\",\"title\":\"one\"}" },
+    wire::Event::{ id: Some("cd.3"), name: "session", data: "{\"key\":\"two\",\"title\":\"two\"}" },
+  ])
+  heard_check(!self.inject[0] && (result is sql::SqlResult::Err(_)), "station A rolled back")
+  heard_check(db.soon_rollback_count() > losses && !db.has_soon_open(), "shared batch rolled back")
+  heard_check(store::history_entry_numbers(db, "ws/b", 88) == [], "station B lost the buffered entry")
+}
+
+fn HeardCtrlTransport::check_disk(self : HeardCtrlTransport, position : Option[String], entries : Array[Int]) -> Unit {
+  let other = batch_ok(sql::Sql::open(self.sh.sh, self.name))
+  for db in [self.core.db, other] {
+    heard_check(store::heard_read(db, "ws", "ws/b") == position, "cursor on both connections")
+    heard_check(store::history_entry_numbers(db, "ws/b", 88) == entries, "entries on both connections")
+  }
+  other.close()
+}
+
+fn HeardCtrlTransport::finish(self : HeardCtrlTransport) -> Unit {
+  self.core.stop()
+  self.core.db.close()
+  self.sh.dispose()
+}
+
+fn HeardCtrlTransport::replay(self : HeardCtrlTransport, since : Bool = true) -> Unit {
+  let rt = self.core.rt
+  let _ = rt.run_ready()
+  rt.advance(1000)
+  let _ = rt.run_ready()
+  let opens = self.st.streams
+  heard_check(opens.length() >= 2, "reconnected")
+  let next = opens[opens.length() - 1]
+  heard_check(!next.path.contains("since=b.1") && next.path.contains("since=b.0") == since, "replay path " + next.path)
+  (next.on_headers)([("stillfail-resumed", "1")])
+  (next.on_chunk)(("id: b.1\nevent: thread\ndata: " + heard_thread_one().data + "\n\n").to_bytes())
+  let _ = rt.run_ready()
+  batch_ok(self.core.db.flush_soon())
+  self.check_disk(Some("b.1"), [1])
+  self.finish()
+}
+
+test "heard: a shared rollback stops the next event or a marks reply before it can skip a thread" {
+  for mode in ["event", "marks"] {
+    let t = HeardCtrlTransport::new("heard-loss-" + mode)
+    let ev = t.core.events
+    t.buffer_one()
+    t.rollback()
+    let before = t.cancels[0]
+    if mode == "event" {
+      let result = ev.apply_sse_batch([wire::Event::{ id: Some("b.2"), name: "workload", data: "{}" }])
+      heard_check(result is sql::SqlResult::Err(_), "next event refused")
+    } else {
+      let result = ev.apply_marks_to_db(ses_marks_payload(), true)
+      heard_check(result is sql::SqlResult::Err(_), "marks refused")
+    }
+    heard_check(t.cancels[0] == before + 1 && ev.cursor.since() == Some("b.0"), "cancelled at committed cursor")
+    t.check_disk(Some("b.0"), [])
+    t.finish()
+  }
+}
+
+test "heard: stop and reattach recover even after another station committed a later batch" {
+  for mode in ["stop", "reattach", "fail"] {
+    let t = HeardCtrlTransport::new("heard-restart-" + mode)
+    let core = t.core
+    let db = core.db
+    t.buffer_one()
+    if mode == "fail" {
+      t.sh.fail_commits = 1
+    } else {
+      let commits = db.soon_commit_count()
+      let batch = db.soon_batch()
+      t.rollback()
+      let c = StationEvents::new("ws", "ws/c", db, core.outbox, t.st.transport())
+      c.set_mirror_commit_timer(mirror_commit_timer(core.rt))
+      let _ = batch_ok(c.apply_sse_batch([heard_thread_one()]))
+      batch_ok(db.flush_soon())
+      heard_check(db.soon_commit_count() > commits && db.soon_batch() > batch, "another station committed")
+    }
+    if mode == "reattach" {
+      core.attach_station_transport("ws/b", t.st.transport(), workspace="ws", event_stream=Some(t.st.event_stream()))
+    } else {
+      core.stop()
+      heard_check(core.events.cursor.since() == Some("b.0"), "stop restored cursor")
+      core.start()
+    }
+    t.replay()
+  }
+}
+
+test "heard: rollback before probing, before adoption and after adoption drops the old skip bound" {
+  for mode in ["wants", "opened", "adopted"] {
+    let t = HeardCtrlTransport::new("heard-probe-" + mode)
+    let ev = t.core.events
+    let rt = t.core.rt
+    t.buffer_one()
+    if mode == "wants" {
+      ev.handoff.skip_through = Some("b.1")
+      t.rollback()
+    }
+    ev.set_wants_host(rt, !ev.wants_host)
+    ev.reconcile_wants(rt)
+    let _ = rt.run_ready()
+    if mode == "wants" {
+      heard_check(ev.handoff.skip_through.is_none() && ev.handoff.probe.is_none(), "old skip bound cleared")
+    } else {
+      let p = match ev.handoff.probe { Some(v) => v; None => panic("probe missing") }
+      let probe = t.st.streams[1]
+      (probe.on_chunk)(": opened\n\n".to_bytes())
+      heard_check(p.opened && p.epoch == ev.stream_epoch && ev.handoff.skip_through == Some("b.1"), "first chunk opened probe")
+      (probe.on_headers)([("stillfail-resumed", "1")])
+      if mode == "opened" {
+        t.rollback()
+        let _ = rt.run_ready()
+        heard_check(p.cancelled && ev.handoff.probe.is_none(), "lost probe cancelled before adoption")
+        heard_check(ev.state is ConnectionState::Connecting, "replacement stream connecting after rollback")
+      } else {
+        let _ = rt.run_ready()
+        heard_check(p.sink.is_some() && ev.handoff.probe.is_none() && ev.handoff.skip_through == Some("b.1"), "probe adopted")
+        let cancelled = [false]
+        ev.set_active_cancel(fn() -> Unit { cancelled[0] = true })
+        t.rollback()
+        (probe.on_chunk)(("id: b.1\nevent: thread\ndata: " + heard_thread_one().data + "\n\n").to_bytes())
+        heard_check(cancelled[0] && ev.handoff.skip_through.is_none(), "aborted before skipping replay")
+      }
+    }
+    t.replay()
+  }
+}
+
+test "heard: list completion and direct cursor writes cannot revive a lost position" {
+  for mode in ["last", "owed", "write"] {
+    let t = HeardCtrlTransport::new("heard-reply-" + mode)
+    let ev = t.core.events
+    let epoch = ev.heard_reading()
+    for list in HEARD_LISTS {
+      if list != "sessions" || mode == "owed" { ev.heard_list_read(list, epoch, list != "sessions") }
+    }
+    batch_ok(ev.db.flush_soon())
+    t.buffer_one()
+    t.rollback()
+    if mode == "write" {
+      ev.heard_write(Some("b.1"))
+    } else {
+      heard_check(t.core.keep_session_list(ev.station, []) && ev.db.has_soon_open(), "sessions reply opened another batch")
+      ev.heard_list_read("sessions", epoch, true)
+    }
+    heard_check(t.cancels[0] == 1, "late reply stopped the stream")
+    batch_ok(ev.db.flush_soon())
+    t.check_disk(None, [])
+    t.replay(since=false)
+  }
+}
+
+test "heard: two mirrors of the same address survive an unrelated rollback" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("heard-same-address")
+  let db = batch_ok(store::open_account_db(sh.sh, "heard-same-address")).db
+  let st = ResumedStation::new()
+  let core = ClientCore::new("ws", "b", rt, db, st.transport(), fn() -> Unit {})
+  core.attach_station_transport("ws/b", st.transport(), workspace="ws")
+  let first = core.events
+  let second = match core.extra_events.get("ws/b") { Some(ev) => ev; None => panic("missing second mirror") }
+  heard_check(first.heard_address() == "ws/b" && second.heard_address() == "ws/b", "same address")
+  let resets = [0]
+  for ev in [first, second] {
+    ev.woke.on_sql_replay = Some(fn() -> Unit { resets[0] += 1 })
+    let _ = batch_ok(ev.apply_sse_batch([heard_thread_one()]))
+    heard_check(ev.mirror.pending_commit, "pending mirror")
+  }
+  heard_check(first.mirror.soon_batch == second.mirror.soon_batch, "shared batch")
+  batch_ok(db.flush_soon())
+  let losses = db.soon_rollback_count()
+  batch_ok(db.exec("BEGIN IMMEDIATE"))
+  batch_ok(db.exec("ROLLBACK"))
+  core.sync_soon_losses_all()
+  for ev in [first, second] {
+    heard_check(ev.cursor.since() == Some("b.1") && store::history_entry_numbers(db, ev.station, 88) == [1], "committed mirror retained")
+  }
+  heard_check(db.soon_rollback_count() > losses && resets[0] == 0 && !first.mirror.pending_commit && !second.mirror.pending_commit, "independent rollback")
+  core.stop()
+  db.close()
+  sh.dispose()
+}
+
+test "heard: SQL failure stays on the old stream when wants change" {
+  let t = HeardCtrlTransport::new("heard-wants-end")
+  let ev = t.core.events
+  let rt = t.core.rt
+  let resets = [0]
+  let previous = ev.woke.on_sql_replay
+  ev.woke.on_sql_replay = Some(fn() -> Unit {
+    resets[0] += 1
+    if let Some(cb) = previous { cb() }
+  })
+  t.buffer_one()
+  t.rollback()
+  ev.set_wants_host(rt, !ev.wants_host)
+  ev.reconcile_wants(rt)
+  let _ = rt.run_ready()
+  heard_check(t.st.streams.length() == 2 && resets[0] == 1, "wants reopened from one reset")
+  let next = t.st.streams[1]
+  heard_check(next.path.contains("since=b.0"), "wants reopened from disk")
+  heard_check(!ev.woke.sql_failed_in_stream, "wants inherited SQL failure")
+  (next.on_headers)([("stillfail-resumed", "1")])
+  (next.on_chunk)("id: b.0\nevent: workload\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  (next.k)(effect::Exit::Succeeded(()))
+  let _ = rt.run_ready()
+  heard_check(ev.woke.waiting.is_some(), "ordinary reconnect scheduled")
+  rt.advance(3000)
+  let _ = rt.run_ready()
+  heard_check(t.st.streams.length() == 3 && resets[0] == 1, "ordinary end did not replay SQL")
+  ev.woke.on_sql_replay = previous
+  t.finish()
+}
+
+test "heard: SQL failure stays on the old stream during reconnect backoff" {
+  let t = HeardCtrlTransport::new("heard-backoff")
+  let ev = t.core.events
+  let rt = t.core.rt
+  (t.st.streams[0].k)(effect::Exit::Succeeded(()))
+  let _ = rt.run_ready()
+  heard_check(ev.woke.waiting.is_some() && ev.mirror.on_stream_sql_fail.is_none(), "between streams")
+  t.buffer_one()
+  t.rollback()
+  ev.heard_write(Some("b.1"))
+  heard_check(ev.cursor.since() == Some("b.0"), "backoff reset to disk")
+  rt.advance(3000)
+  let _ = rt.run_ready()
+  heard_check(t.st.streams.length() == 2 && t.st.streams[1].path.contains("since=b.0"), "backoff reopened from disk")
+  heard_check(!ev.woke.sql_failed_in_stream, "backoff inherited SQL failure")
+  t.finish()
+}
+
+test "heard: immediate commit failure during thread catch-up stops the old stream" {
+  let t = HeardCtrlTransport::new("heard-immediate")
+  let core = t.core
+  let _ = batch_ok(core.local_outbox.send_message(core.rt, 88, "ck-out", "lin@example.com", "out", 2000L))
+  batch_ok(core.db.flush_soon())
+  t.buffer_one()
+  t.sh.fail_commits = 1
+  let result = core.events.apply_thread_entries(88, dk_parse("{\"last\":2,\"entries\":[{\"thread\":88,\"n\":2,\"kind\":\"message\",\"text\":\"out\",\"clientKey\":\"ck-out\"}]}"))
+  heard_check((result is sql::SqlResult::Err(_)) && t.sh.fail_commits == 0, "catch-up failed its immediate commit")
+  heard_check(t.cancels[0] == 1, "catch-up rollback stops old stream")
+  t.check_disk(Some("b.0"), [])
+  t.replay()
+}
+
+fn heard_sessions_loss(last : Bool) -> Unit {
+  let t = HeardCtrlTransport::new(if last { "heard-last-list" } else { "heard-earlier-list" })
+  let ev = t.core.events
+  let epoch = ev.heard_reading()
+  for list in HEARD_LISTS {
+    if list != "sessions" && (last || list != "threads") {
+      ev.heard_list_read(list, epoch, true)
+    }
+  }
+  batch_ok(ev.db.flush_soon())
+  let count = "SELECT count(*) FROM session WHERE station='ws/b' AND key='lost-session'"
+  heard_check(t.core.keep_session_list(ev.station, [dk_parse("{\"key\":\"lost-session\",\"title\":\"lost\"}")]), "session list saved")
+  ev.heard_list_read("sessions", epoch, true)
+  heard_check(ev.db.has_soon_open() && prb_count(ev.db, count) == 1, "session visible before rollback")
+  t.rollback()
+  heard_check(prb_count(ev.db, count) == 0, "session rolled back")
+  (t.st.streams[0].on_chunk)("id: b.1\nevent: workload\ndata: {}\n\n".to_bytes())
+  heard_check(t.cancels[0] == 1, "lost session list stops old stream")
+  let _ = t.core.rt.run_ready()
+  t.core.rt.advance(1000)
+  let _ = t.core.rt.run_ready()
+  heard_check(t.st.streams.length() == 2 && !t.st.streams[1].path.contains("since="), "reconnect without a cursor")
+  batch_ok(ev.db.flush_soon())
+  t.check_disk(None, [])
+  t.finish()
+}
+
+test "heard: the last session list rolls back with the cursor" {
+  heard_sessions_loss(true)
+}
+
+test "heard: a session list rolls back before other lists finish" {
+  heard_sessions_loss(false)
+}
+
+test "heard: cadence saves the first empty burst and the next one at sixty seconds" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "heard-minute")
+  batch_ok(core.db.flush_soon())
+  heard_event(core.events, 1, "workload")
+  heard_elapsed(core, 5000)
+  let start = sh.ran.length()
+  for i in 5..<60 {
+    hb_apply(core.events, "af." + i.to_string(), "workload", "{}")
+    heard_check(!core.db.has_soon_open(), "early empty burst opened a transaction")
+    heard_elapsed(core, 1000)
+  }
+  heard_check(heard_count(sh, start, "BEGIN IMMEDIATE") == 0 && heard_reopen(sh, "heard-minute") == Some("af.1"), "no early write")
+  heard_event(core.events, 60, "workload")
+  heard_elapsed(core, 5000)
+  heard_check(heard_count(sh, start, "COMMIT") == 1 && heard_reopen(sh, "heard-minute") == Some("af.60"), "minute boundary")
+  sh.dispose()
+}
+
+fn heard_measure_stream(dense : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/heard-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file("heard-mixed", path)
+  let core = or_core(rt, sh, "heard-mixed", fresh_schema=true)
+  let db = core.db
+  or_overview(core, 1)
+  batch_ok(db.flush_soon())
+  mt_exec(db, "PRAGMA wal_autocheckpoint=0")
+  let page = pcs_int(core, "PRAGMA page_size")
+  let _ = mt_rows(db, "PRAGMA wal_checkpoint(TRUNCATE)")
+  let start = sh.ran.length()
+  let events = hb_stations(core, rt, if dense { 3 } else { 1 })
+  let batches = if dense { 540 } else { 100 }
+  let entries = [0, 0, 0]
+  for i in 0..<batches {
+    let j = i % events.length()
+    let ev = events[j]
+    let seq = i / events.length() + 1
+    let id = "af." + seq.to_string()
+    if (dense && i % 10 == 9) || (!dense && i % 5 >= 3) {
+      entries[j] += 1
+      heard_event(ev, seq, "thread", "{\"id\":7,\"entries\":[{\"n\":" + entries[j].to_string() + ",\"kind\":\"message\",\"text\":\"test\"}]}")
+    } else if i % 5 == 1 && j == 0 {
+      hb_apply(ev, id, "overview-patch", "{\"set\":{\"machine\":{\"cpu\":" + i.to_string() + "}}}")
+    } else if i % 5 == 2 {
+      hb_apply(ev, id, "usage", "{\"from\":1}")
+    } else {
+      hb_apply(ev, id, "workload", "{}")
+    }
+    heard_elapsed(core, if !dense { 6000 } else if j == 2 { 334 } else { 333 })
+  }
+  if dense { heard_elapsed(core, 5000) }
+  heard_check(!db.has_soon_open(), "last deadline fired")
+  let commits = heard_count(sh, start, "COMMIT")
+  let bytes = psd_bytes(path + "-wal")
+  let (busy, frames, done) = wci_ckpt_now(db)
+  heard_check(busy == 0L && frames > 0L && frames == done, "WAL checkpoint")
+  heard_check(bytes == 32L + frames * (page + 24).to_int64(), "physical bytes")
+  cw_say((if dense { "heard-dense" } else { "heard-sparse" }) + " commits=" + commits.to_string() + " WAL=" + bytes.to_string() + " frames=" + frames.to_string())
+  heard_check(commits <= (if dense { 54 } else { 41 }), if dense { "dense commit budget" } else { "sparse commit budget" })
+  for j in 0..<events.length() {
+    let ev = events[j]
+    let last = if dense { 180 } else { 100 }
+    heard_check(store::history_entry_numbers(db, ev.station, 7).length() == (if dense { 18 } else { 40 }), "complete history")
+    heard_check(ev.cursor.since() == Some("af." + last.to_string()), "stream reached last event")
+    let persisted = hb_reopen(sh, "heard-mixed", ev.heard_address()).unwrap_or("")
+    let written = if dense { 174 + 3 * j } else { 100 }
+    heard_check(store::cursor_up_to("af." + written.to_string(), persisted) && store::cursor_up_to(persisted, "af." + last.to_string()), "last write covered")
+  }
+  sh.dispose()
+  for suffix in ["", "-wal", "-shm", "-journal"] {
+    let file = path + suffix
+    let _ = unlink(file.as_cstr())
+    let _ = file.length()
+  }
+}
+
+test "heard: cadence a restart replays the skipped position before the next durable entry" {
+  for restart in [false, true] {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let core = or_core(rt, sh, "heard-replay")
+    heard_event(core.events, 1, "workload")
+    heard_elapsed(core, 5000)
+    hb_apply(core.events, "af.2", "workload", "{}")
+    heard_check(!core.db.has_soon_open() && core.events.cursor.since() == Some("af.2"), "only in memory")
+    let ev = if restart {
+      core.db.close()
+      let reopened = or_core(rt, sh, "heard-replay", fresh_schema=true)
+      reopened.events.heard_restore()
+      heard_check(reopened.events.cursor.since() == Some("af.1"), "resume from disk")
+      hb_apply(reopened.events, "af.2", "workload", "{}")
+      reopened.events
+    } else { core.events }
+    let other = batch_ok(sql::Sql::open(sh.sh, "heard-replay"))
+    heard_event(ev, 3, "thread", heard_thread_one().data)
+    heard_check(store::heard_read(other, "ws", OR_ST) == Some("af.1") && store::history_entry_numbers(other, OR_ST, 88) == [], "nothing visible early")
+    batch_ok(ev.db.flush_soon())
+    heard_check(store::heard_read(other, "ws", OR_ST) == Some("af.3") && store::history_entry_numbers(other, OR_ST, 88) == [1], "entry and position together")
+    other.close()
+    sh.dispose()
+  }
+}
+
+test "heard: cadence rides another station's write and forgets a lost position" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "heard-ride")
+  let other = hb_stations(core, rt, 2)[1]
+  heard_event(core.events, 1, "workload")
+  heard_elapsed(core, 5000)
+  let start = sh.ran.length()
+  let _ = batch_ok(other.apply_sse_batch([heard_thread_one()]))
+  heard_event(core.events, 2, "workload")
+  heard_check(heard_count(sh, start, "BEGIN IMMEDIATE") == 1 && core.db.has_soon_open(), "one shared transaction")
+  sh.fail_commits = 1
+  heard_check(core.db.flush_soon() is sql::SqlResult::Err(_), "commit failed")
+  core.events.heard_sync_soon_losses()
+  heard_check(other.mirror_sync_soon_losses(), "other mirror lost its write")
+  heard_check(heard_reopen(sh, "heard-ride") == Some("af.1") && other.cursor.since().is_none() && store::history_entry_numbers(core.db, other.station, 88) == [], "rolled back together")
+  heard_event(core.events, 2, "workload")
+  batch_ok(core.db.flush_soon())
+  heard_check(heard_reopen(sh, "heard-ride") == Some("af.2"), "lost position offered again")
+  sh.dispose()
+}
+
+test "heard: cadence whole marks cannot overwrite a newer position or undo a fresh reading" {
+  for forget in [false, true] {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    sh.seed_empty_account("heard-pair")
+    let db = batch_ok(store::open_account_db(sh.sh, "heard-pair")).db
+    let st = ResumedStation::new()
+    let core = ClientCore::new("ws", "b", rt, db, st.transport(), fn() -> Unit {})
+    core.attach_station_transport("ws/b", st.transport(), workspace="ws")
+    let a = core.events
+    let b = match core.extra_events.get("ws/b") { Some(ev) => ev; None => panic("missing mirror") }
+    hb_apply(a, "b.1", "workload", "{}")
+    batch_ok(db.flush_soon())
+    hb_apply(a, "b.2", "workload", "{}")
+    heard_check(!db.has_soon_open() && hb_reopen(sh, "heard-pair", "ws/b") == Some("b.1"), "skipped second id")
+    if forget {
+      let _ = b.heard_reading()
+    } else {
+      hb_apply(b, "b.3", "workload", "{}")
+    }
+    batch_ok(db.flush_soon())
+    let expected = if forget { None } else { Some("b.3") }
+    heard_check(hb_reopen(sh, "heard-pair", "ws/b") == expected, "second mirror took effect")
+    let _ = batch_ok(a.apply_marks_to_db(ses_marks_payload(), true))
+    batch_ok(db.flush_soon())
+    heard_check(hb_reopen(sh, "heard-pair", "ws/b") == expected && a.cursor.to_keep().is_none(), "marks did not write stale id")
+    sh.dispose()
+  }
+}
+
+test "heard: cadence mixed stream WAL and commits" {
+  heard_measure_stream(false)
+  heard_measure_stream(true)
+}
+
+test "heard: cadence a write restarts the minute and switching accounts resets it" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "heard-before")
+  heard_event(core.events, 1, "workload")
+  heard_elapsed(core, 59000)
+  heard_event(core.events, 2, "thread", heard_thread_one().data)
+  heard_elapsed(core, 2000)
+  hb_apply(core.events, "af.3", "workload", "{}")
+  heard_check(!core.db.has_soon_open() && heard_reopen(sh, "heard-before") == Some("af.2"), "write restarted the minute")
+  sh.seed_empty_account("heard-after")
+  let db = batch_ok(store::open_account_db(sh.sh, "heard-after")).db
+  core.events.switch_db(db)
+  heard_event(core.events, 4, "workload")
+  batch_ok(db.flush_soon())
+  heard_check(heard_reopen(sh, "heard-after") == Some("af.4"), "first position on new database")
   sh.dispose()
 }

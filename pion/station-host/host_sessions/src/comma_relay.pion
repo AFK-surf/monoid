@@ -2,6 +2,7 @@ import "base_codec"
 import "host_connects"
 import "host_mesh"
 import "host_runtime"
+import "host_upkeep"
 import "sql_db"
 import "station_common"
 import "station_sys"
@@ -121,8 +122,8 @@ fn Remoting::comma_task_back(self : Remoting, w : World, s : Scope, owner : Turn
   let op = field(request, "op")
   let params = prop(request, "params")
   let connect_ws = match verify_comma_connect_scope(w, self.data, connect, ws) { Ok(v) => v; Err(_) => None }
-  let rec = match host_connects::CommaTasksStore::load_strict(w, self.data + "/comma-tasks.json") {
-    Ok(st) => st.get(connect, field(params, "task"))
+  let rec = match host_connects::comma_task(self.data + "/comma-tasks.json", connect, field(params, "task")) {
+    Ok(found) => found
     Err(e) => { req.answer(Err(e)); return }
   }
   match comma_task_back_authorize(op, connect_ws, ws, rec, req.peer) {
@@ -137,12 +138,12 @@ fn Remoting::comma_task_back(self : Remoting, w : World, s : Scope, owner : Turn
     Ok(_) => ()
   }
   let stop_tok = owner.cmft.station_stop
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("comma_relayed", fn() -> Unit {
     req.answer(match comma_recv_reply(reply, stop_tok, ms + 5000L, "comma worker stopped", "comma task_back timed out") {
       Ok(raw) => match base_codec::json_parse(raw) { Ok(j) => Ok(host_mesh::PeerAnswer::of(j, None)); Err(e) => Err(e) }
       Err(e) => Err(e)
     })
-  })
+  }) })
 }
 
 // `comma.task`: what Comma asked another station's connect of a Task it handed here, as that connect's own here.
@@ -183,7 +184,7 @@ fn comma_task_here(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db
   if op == "task.invite" {
     if task == "" { return Err("task is required") }
     let s_j = match base_codec::json_get(params, "start") { Some(Obj(fs)) => base_codec::json_obj(fs); _ => return Err("start is required") }
-    if prop(params, "replace") is Bool(true) { return Err("still.fail does not replace a running task session") }
+    if prop(params, "replace") is Bool(true) { return Err(host_upkeep::config_lang(w, data).tr("station.comma.oneModel", [])) }
     let runtime = optional(field(s_j, "runtime").trim())
     let links = match base_codec::json_get(params, "links") { Some(v) => host_connects::comma_valid_links(v); None => None }
     let links_json = match links { Some(ls) => base_codec::json_stringify(host_connects::comma_links_to_json(ls)); None => "" }
@@ -267,7 +268,7 @@ fn run_comma_relayed(w : World, s : Scope, bridge : host_connects::CommaBridge, 
   while true {
     match bridge.relayed_out.recv() {
       None => break
-      Some(out) => spawn(s, fn() -> Unit { comma_relayed_cmd(w, plane, stop, out) })
+      Some(out) => spawn(s, fn() -> Unit { host_upkeep::sessions_thread("comma_relayed_cmd", fn() -> Unit { comma_relayed_cmd(w, plane, stop, out) }) })
     }
   }
 }

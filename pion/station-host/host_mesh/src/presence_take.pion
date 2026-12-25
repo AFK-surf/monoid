@@ -89,6 +89,7 @@ fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStor
     OutsideChat(token,chat) => p.outside_chat(token,chat)
     ServeOutside(queue,wake) => p.net.outside = Some((queue,wake))
     ReachShrunk => p.peer_exchanges_check(clock_now_ms(w)/1000L)
+    ReachSaid => p.reach_heard(clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
     Forward(request,to) => p.forward(request,to,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
     DeviceAdmitDone(local,handle,why) => p.forward_device_admitted(local,handle,why,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
     Roster(ws,to) => to.tell(Ok(PeerAnswer::of(p.roster(ws,clock_now_ms(w)/1000L),None)))

@@ -50,7 +50,9 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       self.choose.saved_next.remove(key)
     }
   }
-  let other_stations = self.choose.other_stations.get(key).is_some()
+  // (`Some(false)`: its panel is open and lists this station's alone)
+  let looked = self.choose.other_stations.get(key)
+  let other_stations = looked == Some(true)
   // (a model borrowed from it on its way here: picked in it still, `#lent`)
   let lent = match self.choose_lent_for(station, of_name) {
     Some(p) => p
@@ -96,7 +98,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     (value_model_str.is_some() && present::option_of(here_options, value_model_str, lang).is_none()))
   let borrow_ov = fn(st : String) -> base_codec::Json { self.choose_borrow_overview_for(station, overview, st) }
   let mut any_borrowable = false
-  let options : Array[base_codec::Json] = if need_borrowable {
+  let mut options : Array[base_codec::Json] = if need_borrowable {
     self.preload_borrow_overviews(station, stations)
     let borrowed = self.choose_borrowable(scope_ws, station, own, stations, fixed_rt, borrow_ov)
     any_borrowable = borrowed.length() > 0
@@ -118,6 +120,24 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       self.choose_borrow_overview_lazy(station, stations, st, preloaded)
     })
     here_options
+  }
+  // Those had by going to their station: listed as the others' are, or as one of them is picked, never for what runs now
+  // alone; else, as the panel opens, only whether there is one.
+  let uninstalled = present::uninstalled_runtimes(overview)
+  // (another station chosen for it: had there, whatever is left here by now; `choose_spent_here` offers the choice)
+  let asked_key = choose_asked_key(draft, value, check_m)
+  let (asked, multi) = choose_asked_accounts(draft, value)
+  let went = agg.is_none() && self.choose.elsewhere.contains(key)
+  let left = fn(opt : base_codec::Json) -> Bool { went && present::elsewhere_key(opt) == asked_key }
+  let unrunnable_here = fn(opt : base_codec::Json) -> Bool { choose_cannot_run(uninstalled, agg.is_some(), opt) || left(opt) }
+  let gone_drafted = (present::cj_in(draft, "model") || other_stations || went) && choose_gone_from(here_options, check_m, asked_key, lang, runtime, unrunnable_here)
+  let lists_elsewhere = (other_stations && full) || gone_drafted
+  if !is_hub && (is_new || is_session) && present::cj_fields(lent).length() == 0 && (lists_elsewhere || (full && looked.is_some() && !any_borrowable)) {
+    let mut ready = false
+    for x in here_options { if left(x) && !choose_cannot_run(uninstalled, agg.is_some(), x) { ready = true } }
+    let (all, any) = self.choose_with_elsewhere(station, o, here_options.length(), options, all_stations, list=lists_elsewhere, unrunnable=unrunnable_here, asked=if gone_drafted { asked_key } else { "" }, key~, runtime~, ready~)
+    options = all
+    any_borrowable = any_borrowable || any
   }
   let option_by_model : Map[String, base_codec::Json] = Map::new()
   for i in 0..<options.length() {
@@ -208,23 +228,14 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     None => lead_m
   }
   let none_picked = present::cj_in(draft, "profiles") && (match present::cj_get(draft, "profiles") { Some(base_codec::Json::Arr(_)) => true; _ => false }) && present::norm_profiles(present::cj_get(draft, "profiles")).is_none()
-  let (asked, multi) = if present::cj_in(draft, "profiles") {
-    match present::norm_profiles(present::cj_get(draft, "profiles")) {
-      Some(ps) => (ps, true)
-      None => ([], false)
-    }
-  } else if present::cj_in(draft, "profile") {
-    match present::cj_text(draft, "profile") {
-      Some(p) => ([p], false)
-      None => ([], false)
-    }
-  } else {
-    present::choice_accounts(value)
-  }
   let draft_profile = if present::cj_in(draft, "profile") { present::cj_text(draft, "profile") } else { present::cj_text(value, "profile") }
   let draft_rt = match runtime { Some(r) => Some(r); None => value_rt }
   let option = present::option_of(options, m, lang, runtime=draft_rt, profile=draft_profile)
-  let value_option = present::option_of(options, cj_string(value, "model"), lang, runtime=value_rt, profile=present::cj_text(value, "profile"))
+  // (what it is set to is said as this station has it, whoever else could run it)
+  let value_in = fn(of : Array[base_codec::Json]) -> Option[base_codec::Json] {
+    present::option_of(of, cj_string(value, "model"), lang, runtime=value_rt, profile=present::cj_text(value, "profile"))
+  }
+  let value_option = match value_in(here_options) { Some(x) => Some(x); None => value_in(options) }
   let fusion_split = match m {
     Some(x) => present::split_devin_fusion(x)
     None => None
@@ -305,7 +316,9 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     Some(x) => present::ch_strings(present::cj_arr(present::cj_at(x, "efforts"), on_name))
     None => if fixed || is_session { present::reasoning_fallback(on_name) } else { [] }
   }
-  let (p0, ps0, dropped) = present::resolve_accounts(accounts, asked, multi)
+  // (going to its station, the account it runs on here is not kept)
+  let goes = option is Some(x) && present::elsewhere_route(x) != ""
+  let (p0, ps0, dropped) = present::resolve_accounts(accounts, if goes { [] } else { asked }, multi)
   let (profile, profiles) = present::lock_acp_account(on, option, accounts, p0, ps0)
   let profiles_set : Option[Map[String, Bool]] = match profiles {
     Some(ps) => {
@@ -516,7 +529,11 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   let most = if runnable > accounts.length() { runnable } else { accounts.length() }
   let repick = if on_name != "acp" && !none_picked && !present::cj_none(current) && profile.is_none() && most > 1 && on == value_rt { Some(i18n::tr(lang, "core-logic.choose.account.repick")) } else { None }
   let borrow = match option {
-    Some(x) => if cj_string(x, "availability") == Some("borrowable") { self.choose_borrow_view(station, x) } else { base_codec::Json::Null }
+    Some(x) => if cj_string(x, "availability") == Some("borrowable") {
+      let view = self.choose_borrow_view(station, x)
+      // (the model and what it runs on are part of what is confirmed: another by the press is another way)
+      present::cj_with(view, "way", base_codec::json_str(cj_string(view, "way").unwrap_or("") + " " + on_name + " " + cj_string(x, "model").unwrap_or("")))
+    } else { base_codec::Json::Null }
     None => base_codec::Json::Null
   }
   let out : Array[(String, base_codec::Json)] = [("fastAvailable", base_codec::json_bool(fast_available))]
@@ -695,7 +712,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   }
   let moves_off = !none_picked && profile.is_none() && kept.is_none() && m.is_some() && !present::cj_none(current) && !on_current
   let model_name_now = match option {
-    Some(x) if present::cj_true(x, "acpDefault") => option_name
+    Some(x) if goes || present::cj_true(x, "acpDefault") => option_name
     _ => name_of(m, on, profile)
   }
   let level_text = fn(level : Option[String], rt : Option[String], pid : Option[String]) -> String {
@@ -760,9 +777,11 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   } else {
     account_text(if asked.length() > 0 { Some(asked[0]) } else { None })
   }
+  // (none that can run it is within reach: said of the stations to choose among, not as a switch to one that can)
+  let away = !goes && option is Some(x) && choose_is_away(overview, x, asked, runtime)
   let mut force = if dropped {
     Some(i18n::tr(lang, "core-logic.choose.force.dropped", args=[("account", dropped_account), ("model", match model_name_now { Some(n) => n; None => "" })]))
-  } else if moves_off {
+  } else if moves_off && !away {
     Some(i18n::tr(lang, "core-logic.choose.force.moves_off", args=[("account", current_name), ("model", match model_name_now { Some(n) => n; None => "" })]))
   } else {
     None
@@ -854,7 +873,6 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   for x in [option, value_option] {
     match x { Some(o) => match cj_string(o, "model") { Some(km) => kept_models.push(km); None => () }; None => () }
   }
-  let uninstalled = present::uninstalled_runtimes(overview)
   let unavailable : Map[String, Bool] = Map::new()
   let mut unrunnable = 0
   let shown : Array[base_codec::Json] = []
@@ -865,7 +883,8 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
         let n = present::cj_arr(opt, "runtimes").length()
         n > 0 && a.missing(opt, lang).length() == n
       }
-      _ => present::option_unrunnable_in(uninstalled, opt)
+      // (had by going there, it runs there)
+      _ => present::elsewhere_route(opt) == "" && present::option_unrunnable_in(uninstalled, opt)
     }
     if missing {
       unavailable.set(auto_option_key(opt), true)
@@ -1321,27 +1340,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     Some(x) => match cj_string(x, "model") { Some(s) => s; None => match base_lead { Some(b) => b; None => "" } }
     None => match base_lead { Some(b) => b; None => "" }
   }
-  let sidekicks : Array[base_codec::Json] = []
-  match base_lead {
-    Some(bl) => if avail_sides.length() > 0 {
-      sidekicks.push(base_codec::json_obj([
-        ("id", base_codec::json_str("")),
-        ("text", base_codec::json_str(i18n::tr(lang, "core-logic.choose.sidekick.none"))),
-        ("model", base_codec::json_str(lead_model_id)),
-        ("maker", base_codec::Json::Null),
-      ]))
-      for i in 0..<avail_sides.length() {
-        let s = avail_sides[i]
-        sidekicks.push(base_codec::json_obj([
-          ("id", base_codec::json_str(s)),
-          ("text", base_codec::json_str(present::sidekick_name(s, lang))),
-          ("model", base_codec::json_str("fusion-" + bl + "-sidekick-" + s)),
-          ("maker", present::model_maker_said(Some(s), base_codec::Json::Null, lang)),
-        ]))
-      }
-    }
-    None => ()
-  }
+  let sidekicks = choose_sidekicks(base_lead, avail_sides, lead_model_id, lang)
   let sidekick_now = match fusion_split {
     Some((_, _, side)) => if on_name == "devin" { side } else { "" }
     None => ""
@@ -1370,16 +1369,16 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
         }
       }
     }
-    if unrunnable > 0 {
-      for i in 0..<annotated.length() {
-        if unavailable.contains(auto_option_key(annotated[i])) { annotated[i] = j_set_field(annotated[i], "unrunnable", base_codec::json_bool(true)) }
-      }
+  }
+  if unrunnable > 0 {
+    for i in 0..<annotated.length() {
+      if unavailable.contains(auto_option_key(annotated[i])) { annotated[i] = j_set_field(annotated[i], "unrunnable", base_codec::json_bool(true)) }
     }
   }
   out.push(("effortDefault", match level { Some(l) => if present::ch_has(efforts, l) { base_codec::json_str(l) } else { base_codec::Json::Null }; None => base_codec::Json::Null }))
   out.push(("fastPlan", base_codec::json_bool(fast_plan)))
   out.push(("fastText", present::cj_opt_str(fast_text)))
-  out.push(("options", base_codec::json_arr(if unrunnable > 0 && agg.is_none() { present::mark_unrunnable_in(uninstalled, annotated) } else { annotated })))
+  out.push(("options", base_codec::json_arr(annotated)))
   if any_borrowable {
     out.push(("otherStations", base_codec::json_bool(other_stations)))
   }
@@ -1439,7 +1438,12 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   })))
   out.push(("accountWarn", base_codec::json_bool(none_picked || dropped || moves_off)))
   out.push(("saveText", base_codec::json_str(save_text)))
-  out.push(("borrow", borrow))
+  let (borrow_said, stay) = if looked.is_some() && !is_hub && agg.is_none() && present::cj_fields(lent).length() == 0 && (goes || present::cj_none(borrow)) && option is Some(x) {
+    self.choose_spent_here(station, o, here_options, present::elsewhere_key(x), all_stations, borrow,
+      spent=fn(opt) { goes || choose_is_spent(opt, asked, runtime) }, runs=fn(opt) { !choose_cannot_run(uninstalled, false, opt) }, away~)
+  } else { (borrow, base_codec::Json::Null) }
+  out.push(("borrow", borrow_said))
+  if !present::cj_none(stay) { out.push(("stay", stay)) }
   out.push(("combos", choose_combo_views(used_combos)))
   if pins.length() > 0 { out.push(("pins", choose_combo_views(pins))) }
   out.push(("liked", base_codec::json_arr(liked)))

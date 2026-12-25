@@ -3,7 +3,9 @@
 // `session.handoff.chat.status` read-only oracle, and Fence 5 crash recovery.
 import "base_codec"
 import "host_http"
+import "host_runtime"
 import "sql_db"
+import "station_store"
 import "station_sys"
 
 let HANDOFF_CHAT_MARK_MESSAGES : String = "UPDATE deliveries INDEXED BY deliveries_pending SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL"
@@ -90,9 +92,14 @@ fn handoff_chat_commit_source_db_deltas(
       Ok(None) => ()
     }
     let ws_col = sql_db::row_val(srow, "ws")
+    let vault_owners = match station_store::session_vault_owners_json(t, key) {
+      Ok(Some(v)) => base_codec::json_str(v)
+      Ok(None) => base_codec::json_null()
+      Err(e) => return Err(e.message)
+    }
     match t.run(
-      "INSERT INTO handed_over(session, station, ws, thread, there, at) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(session) DO UPDATE SET station=?2, ws=?3, thread=?4, there=?5, at=?6",
-      [base_codec::json_str(key), base_codec::json_str(to), ws_col, sql_db::int64_to_json(thread_a), sql_db::int64_to_json(thread_b), sql_db::int64_to_json(now_ms)],
+      "INSERT INTO handed_over(session, station, ws, thread, there, at, vault_owners) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(session) DO UPDATE SET station=?2, ws=?3, thread=?4, there=?5, at=?6, vault_owners=COALESCE(?7, handed_over.vault_owners)",
+      [base_codec::json_str(key), base_codec::json_str(to), ws_col, sql_db::int64_to_json(thread_a), sql_db::int64_to_json(thread_b), sql_db::int64_to_json(now_ms), vault_owners],
     ) {
       Ok(_) => ()
       Err(e) => return Err(e.message)
@@ -197,6 +204,13 @@ fn handle_native_chat_handoff_prepared(
     return
   }
   let now_ms = owner.wall_ms(w)
+  let cancelled_precommit = match owner.failover.handoff_cancels.get(outcome.key) {
+    Some((tok_id, ctok)) if tok_id == outcome.token => {
+      let _ = owner.failover.handoff_cancels.remove(outcome.key)
+      host_runtime::cancelled(ctok)
+    }
+    _ => false
+  }
   let parked = take_parked_rate_limit_run(owner, outcome.key, outcome.token)
   let stopped = take_stopped_handoff(owner, outcome.key, outcome.token)
   let fail_cleanup = fn(err : String, retain : Bool) -> Unit {
@@ -231,7 +245,7 @@ fn handle_native_chat_handoff_prepared(
             Some(w), engine, db, outcome.key, outcome.turn, Some(outcome.error_msg), now_ms,
             ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()),
             data=data, s_opt=Some(s), opener=owner.opener, remote_live=owner.remote_live,
-            fail_kind=outcome.fail_kind, slack_live=slack_live, owner=Some(owner),
+            fail_kind=outcome.fail_kind, slack_live=slack_live, owner=Some(owner), owe=true,
           )
           if !retain {
             match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) { Err(e) => io_eprintln(w, e); _ => () }
@@ -256,6 +270,10 @@ fn handle_native_chat_handoff_prepared(
     fail_cleanup(outcome.error, outcome.retain_in_flight)
     return
   }
+  if cancelled_precommit {
+    fail_cleanup("the move was stopped before it committed", true)
+    return
+  }
   // (a turn a person stopped while its chat was staged: nothing is committed, the target's staging aborted by the
   // recovery, the turn ended as stopped)
   if stopped {
@@ -277,8 +295,7 @@ fn handle_native_chat_handoff_prepared(
     }
   }
   if outcome.turn != "" {
-    engine.app.gen().counters.now = now_ms.to_double()
-    if engine.end_turn(outcome.turn, "aborted", base_codec::json_str("other: handed_off"), base_codec::json_null(), base_codec::json_null(), stop_key=Some(outcome.key)) is Err(_) { let _ = engine.store("setRunning",[base_codec::json_str(outcome.key),base_codec::json_bool(false)]) }
+    engine.end_or_owe(outcome.key, outcome.turn, "aborted", base_codec::json_str("other: handed_off"), now_ms)
   }
   let out_file = handoff_out_path(data, outcome.key)
   let de_json = base_codec::json_stringify(base_codec::json_arr(delta_entries))
@@ -403,6 +420,8 @@ fn handle_native_chat_activate_done(
   ok : Bool,
   pending_reply : Option[HandoffWaiter],
   token : Int64,
+  passwords~ : Option[host_passwords::PasswordsService] = None,
+  devices~ : Option[host_devices::DevicesService] = None,
 ) -> Unit {
   if owner.failover.handoff_in_flight.get(key) != Some(token) {
     if owner.failover.handoff_in_flight.get(key).is_none() {
@@ -422,6 +441,7 @@ fn handle_native_chat_activate_done(
     let _ = handoff_chat_finalize_source_db(db, key, ws, now_ms)
     abandon_waiting(owner, key)
     detach_warm_for_retry(owner, key)
+    revoke_moved_session_grants(w, db, owner, remoting, passwords, devices, key)
     handoff_chat_emit_moved_event(remoting, key, to, thread_a, thread_b, ws, home_ws)
     told_rows(owner, [comma_session_row(key)])
     let _ = station_sys::unlink(handoff_out_path(data, key))

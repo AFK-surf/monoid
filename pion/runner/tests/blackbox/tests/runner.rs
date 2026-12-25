@@ -129,6 +129,21 @@ impl Runner {
         names
     }
 
+    /// Does `what` while the runner stands still: it finds all of it at once as it goes on.
+    fn held<T>(&self, what: impl FnOnce() -> T) -> T {
+        let pid = self.child.as_ref().unwrap().id() as i32;
+        // SAFETY: signals and waits for this test's own child, which WUNTRACED does not reap as it stops.
+        unsafe {
+            assert_eq!(libc::kill(pid, libc::SIGSTOP), 0);
+            let mut status = 0;
+            assert_eq!(libc::waitpid(pid, &mut status, libc::WUNTRACED), pid);
+            assert!(libc::WIFSTOPPED(status), "{status:#x}");
+        }
+        let done = what();
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGCONT) }, 0);
+        done
+    }
+
     /// Waits for a runner this test started to exit, with its code.
     fn exited(&mut self) -> i32 {
         self.child.as_mut().unwrap().wait().unwrap().code().unwrap_or(-1)
@@ -192,8 +207,7 @@ impl Client {
     }
 
     /// Closes its side and reads to the end: the runner reads a connection's messages in order up to its end, so once
-    /// the end is back, everything sent before (an ack, say) has been taken. Dropping the connection instead leaves it
-    /// to a race: the next connection, coming first, ends this one with its messages unread.
+    /// the end is back, everything sent before (an ack, say) has been taken.
     fn leave(mut self) {
         self.writer.shutdown(std::net::Shutdown::Write).unwrap();
         while self.recv().is_some() {}
@@ -437,6 +451,85 @@ fn an_ack_on_a_connection_replaced_moves_nothing() {
     let mut line = String::new();
     next.reader.read_line(&mut line).unwrap();
     assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), json!({"op": "attached", "out": 4, "err": 0, "keep": 0}), "where the current one stood: the old one's late ack taken from nobody");
+}
+
+/// The first line a connection is sent as it attaches.
+fn attached(client: &mut Client) -> Value {
+    client.send(json!({"op": "attach"}));
+    let mut line = String::new();
+    client.reader.read_line(&mut line).unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
+#[test]
+fn what_a_connection_had_sent_is_done_before_the_next_one_is_heard() {
+    // The one before is closed as the next one comes, or still open.
+    for closed in [true, false] {
+        let runner = Runner::start(&format!("late-{closed}"), "printf 'one\\ntwo\\n'; while read x; do echo \"got $x\"; done");
+        let mut old = runner.connect();
+        old.send(json!({"op": "attach"}));
+        let (mut at, mut got) = ([0, 0], [vec![], vec![]]);
+        old.read_until(&mut at, &mut got, 0, 8);
+        old.handled();
+        let (mut new, old) = runner.held(|| {
+            old.send(json!({"op": "ack", "out": 8, "err": 0, "keep": 4}));
+            old.write(b"go\n");
+            // Asked by the connection for itself: the next one hears nothing of it.
+            old.send(json!({"op": "nothing"}));
+            old.send(json!({"op": "attach"}));
+            // Not whole: its line has no end.
+            old.writer.write_all(format!("{}", json!({"op": "write", "data": B64.encode("half\n")})).as_bytes()).unwrap();
+            (runner.connect(), (!closed).then_some(old))
+        });
+        assert_eq!(attached(&mut new), json!({"op": "attached", "out": 8, "err": 0, "keep": 4}), "closed: {closed}");
+        new.write(b"more\n");
+        new.send(json!({"op": "close_stdin"}));
+        // Each input once and in order, the half one never.
+        let ([out, _], exit) = new.until_exit([8, 0]);
+        assert_eq!(String::from_utf8(out).unwrap(), "got go\ngot more\n", "closed: {closed}");
+        assert_eq!(exit["code"], 0);
+        drop(old);
+    }
+}
+
+#[test]
+fn a_connection_that_keeps_writing_does_not_hold_up_the_next_one() {
+    let runner = Runner::start("writing", "read x; echo $x");
+    let mut old = runner.connect();
+    old.send(json!({"op": "attach"}));
+    old.handled();
+    let (begun, writes) = std::sync::mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        let acks = "{\"op\":\"ack\",\"out\":0,\"err\":0}\n".repeat(1000);
+        // Until the runner lets this connection go.
+        while old.writer.write_all(acks.as_bytes()).is_ok() {
+            let _ = begun.send(());
+        }
+    });
+    writes.recv().unwrap();
+    let mut new = runner.connect();
+    assert_eq!(attached(&mut new), json!({"op": "attached", "out": 0, "err": 0, "keep": null}));
+    new.write(b"hi\n");
+    let ([out, _], exit) = new.until_exit([0, 0]);
+    assert_eq!(out, b"hi\n");
+    assert_eq!(exit["code"], 0);
+    writer.join().unwrap();
+}
+
+#[test]
+fn an_ack_is_kept_though_its_connection_ends_with_output_unread() {
+    // More output than a socket holds: the runner is still sending it as the connection ends.
+    let runner = Runner::start("unread", "head -c 1048576 /dev/zero | tr '\\0' a; read x");
+    let mut old = runner.connect();
+    old.send(json!({"op": "attach"}));
+    let (mut at, mut got) = ([0, 0], [vec![], vec![]]);
+    old.read_until(&mut at, &mut got, 0, 1);
+    runner.held(|| {
+        old.send(json!({"op": "ack", "out": at[0], "err": 0}));
+        drop(old);
+    });
+    let mut new = runner.connect();
+    assert_eq!(attached(&mut new)["out"], at[0]);
 }
 
 #[test]

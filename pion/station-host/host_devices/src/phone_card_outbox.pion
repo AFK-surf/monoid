@@ -57,6 +57,23 @@ fn resolve_card_entry_n_in_tx(db : sqlite_ffi::Db, thread : Int64, card_ts : Str
   out
 }
 
+fn card_outbox_needs_widening_ddl(ddl : String) -> Bool {
+  if ddl == "" { return false }
+  !ddl.contains("'adb'") || !ddl.contains("'enroll'") || !ddl.contains("'folderOrganize'") || !ddl.contains("'password'") || !ddl.contains("'plugin'") || !ddl.contains("'rig'") || !ddl.contains("'signin'") || !ddl.contains("'vault'")
+}
+
+fn widen_card_outbox_in_tx(db : sqlite_ffi::Db) -> Result[Unit, String] {
+  let sql = "DROP TABLE IF EXISTS card_outbox_wider;" +
+  "CREATE TABLE card_outbox_wider(thread INTEGER NOT NULL,ts TEXT NOT NULL,id INTEGER NOT NULL,agent TEXT NOT NULL,field TEXT NOT NULL CHECK(field IN ('adb','enroll','folderOrganize','password','plugin','rig','signin','vault')),close_card INTEGER NOT NULL CHECK(close_card IN (0,1)),outcome TEXT NOT NULL,PRIMARY KEY(thread,ts,id)) WITHOUT ROWID;" +
+  "INSERT INTO card_outbox_wider(thread,ts,id,agent,field,close_card,outcome) SELECT thread,ts,id,agent,field,close_card,outcome FROM card_outbox;" +
+  "DROP TABLE card_outbox;" +
+  "ALTER TABLE card_outbox_wider RENAME TO card_outbox;"
+  match db.exec(sql) {
+    Ok(_) => Ok(())
+    Err(e) => Err(sql_err(e))
+  }
+}
+
 pub fn ensure_card_outbox_in_tx(db : sqlite_ffi::Db) -> Result[Unit, String] {
   if table_exists_in_tx(db, "card_outbox_meta") && table_exists_in_tx(db, "card_outbox") && table_exists_in_tx(db, "card_outbox_head") {
     return Ok(())

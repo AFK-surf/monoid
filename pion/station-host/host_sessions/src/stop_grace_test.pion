@@ -1,0 +1,53 @@
+import "sql_db"
+import "station_jobs"
+import "station_sessions_host"
+import "station_sys"
+
+// A stopped job's group has its grace, then is killed (jobs_ports.pion `start_stop_grace`), and one manager never takes
+// another's child for its own.
+
+test "a stop waits for its group: answered at once where it is gone, as its end is taken in, or once killed after its grace" (_w : World) {
+  let db = notices_store()
+  let pending : Array[PendingLeftBehind] = []
+  let killed : Array[Int] = []
+  let live : Map[Int, Bool] = Map::new()
+  let alive_fn = fn(g : Int) -> Bool { live.contains(g) }
+  let signal = fn(g : Int, sig : Int) -> Unit { if sig == station_sys::SIG_KILL { killed.push(g) } }
+  let mut done = 0
+  let answer = fn() -> Unit { done += 1 }
+  let stop = fn(g : Int, running : Array[station_sessions_host::RunningJob]) -> Unit {
+    start_stop_grace(pending, "j", g, running, 1000L, 5000L, alive_fn, answer)
+  }
+  stop(41, [])
+  debug_assert(done == 1 && pending.length() == 0, "gone already")
+  live.set(42, true)
+  stop(42, [station_sessions_host::RunningJob::{ id: "other", pgid: 42 }])
+  debug_assert(done == 2 && pending.length() == 0, "another job's group let be")
+  // Its end taken in while a child of its is left: still waited for, then answered with no kill.
+  stop(42, [])
+  settle_ended_group(pending, 42, alive_fn)
+  debug_assert(done == 2 && pending.length() == 1, "a child left is waited for")
+  live.remove(42)
+  settle_ended_group(pending, 42, alive_fn)
+  debug_assert(done == 3 && pending.length() == 0 && killed.length() == 0, "ended by itself")
+  // One that never ends: let be through its grace, then killed, both who asked answered.
+  live.set(43, true)
+  stop(43, [])
+  stop(43, [])
+  tick_left_behind_jobs(db, pending, 5999L, alive_fn, signal)
+  debug_assert(done == 3 && killed.length() == 0 && pending.length() == 1, "its grace")
+  tick_left_behind_jobs(db, pending, 6000L, alive_fn, signal)
+  debug_assert(done == 5 && killed.length() == 1 && killed[0] == 43 && pending.length() == 0, "killed after it")
+  db.close()
+}
+
+test "two job managers of one process share no event id, so a child one left is no end of the other's" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("job-events")
+  let make = fn() -> station_jobs::JobManager {
+    station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  }
+  let a = make()
+  let b = make()
+  debug_assert(b.next_event_id >= a.next_event_id + 1048576L, "ranges apart")
+}

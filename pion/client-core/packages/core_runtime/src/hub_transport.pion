@@ -7,10 +7,10 @@ import "sync"
 // (`core_runtime_bridge.c`: 0 in every app, which keeps `hub_wire.pion`'s own).
 extern "C" fn pion_core_e2e_hub_timeout_ms(which : Int) -> Int
 
-fn hub_client_pool(sess : RuntimeSession) -> sync::HubClientPool {
+fn hub_client_pool(sess : RuntimeSession, temporary : Bool = false) -> sync::HubClientPool {
   match sess.hub_pool {
-    Some(pool) => pool
-    None => {
+    Some(pool) if !temporary => pool
+    _ => {
       let account = sess.core.db_account_sub.unwrap_or("")
       let pool = sync::HubClientPool::new(sess.sh, fn(
         hash : String, link_current : () -> Bool, on_abort : (() -> Unit) -> Unit, k : (effect::Exit[base_codec::Json]) -> Unit,
@@ -48,6 +48,9 @@ fn hub_client_pool(sess : RuntimeSession) -> sync::HubClientPool {
         ping_ms=pion_core_e2e_hub_timeout_ms(1),
         probe_grace_ms=pion_core_e2e_hub_timeout_ms(2),
       )
+      // A one-off personal read owns its socket and cannot reconfigure the
+      // account's background routes, connectors or presence callbacks.
+      if temporary { return pool }
       pool.set_connector_changed(fn(ws : String, available : Bool) -> Unit {
         if !sess.stopped && sess.core.db_account_sub == Some(account) {
           sess.core.hub_connector_changed(ws, available)
@@ -170,6 +173,7 @@ fn station_transport_for(
   station : String,
   mesh_transport : sync::StationTransport,
   get_cred : (String, Bool, sync::EndpointClaim, (effect::Exit[String]) -> Unit) -> Unit,
+  request_pool : Option[sync::HubClientPool] = None,
 ) -> sync::Transport {
   if sess.core.push_only && sess.hub_pool is Some(pool) {
     pool.configure(linked_hub_routes(sess))
@@ -192,7 +196,8 @@ fn station_transport_for(
       sess.core.is_xshare_held(workspace) && !sess.core.can_read_workspace(workspace)
     }),
   )
-  sync::Transport::new(hub_client_pool(sess), workspace, station, eligible, fn(fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit {
+  let routes = match request_pool { Some(p) => p; None => hub_client_pool(sess) }
+  sync::Transport::new(routes, workspace, station, eligible, fn(fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit {
     // The account's device credential for the same identity as iroh, read of the device's base key alone: a Hub
     // route never brings the mesh up (no endpoint bound, no relay dialled).
     let gen = sess.session_gen

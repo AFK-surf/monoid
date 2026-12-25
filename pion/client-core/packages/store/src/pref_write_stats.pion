@@ -15,7 +15,7 @@ pub fn pref_write_bucket(key : String) -> String {
     | "boardDrafts" | "noticesHistory" | "stationMarks" | "stationOs" | "station_memberships"
     | "links" | "opened" | "frecency" | "searchHistory" | "ways" | "workspaceSettings" | "wsRecords"
     | "gitIdentityPrefs" | "progressPrefs" | "feedback" | "feedbackDismissed"
-    | "lock" | "lockLogs" | "lockBodies" | "lockPending" | "lockSafe" | "lockServes" | "lockAsked" | "lockSignedHere" | "lockAdded"
+    | "lock" | "lockLogs" | "lockBodies" | "lockPending" | "lockSafe" | "lockServes" | "lockAsked" | "lockSignedHere" | "lockAdded" | "rotatedSharedSignKey"
     | "vault" | "vaultTook" | "xshareOwed" | "sidebarOrder" => key
     _ => "other"
   }
@@ -45,11 +45,11 @@ fn note_write_bucket(m : Map[String, (Int, Int64)], db : sql::Sql, bucket : Stri
 }
 
 /// Record one successful `workspace_pref` upsert against `db` (UTF-8 bytes of workspace + key + raw json).
-pub fn note_pref_write(db : sql::Sql, workspace : String, key : String, raw : String) -> Unit { note_write_bucket(db.pref_writes, db, pref_write_bucket(key), 64, (workspace.to_bytes().length() + key.to_bytes().length() + raw.to_bytes().length()).to_int64()) }
+pub fn note_pref_write(db : sql::Sql, workspace : String, key : String, raw : String) -> Unit { if db.write_stats { note_write_bucket(db.pref_writes, db, pref_write_bucket(key), 64, (workspace.to_bytes().length() + key.to_bytes().length() + raw.to_bytes().length()).to_int64()) } }
 /// Record one successful `session` summary-only write diff bucket against `db`.
-pub fn note_session_summary_diff(db : sql::Sql, bucket : String, bytes : Int64) -> Unit { note_write_bucket(db.session_summary_diffs, db, safe_summary_diff_bucket(bucket), 32, bytes) }
+pub fn note_session_summary_diff(db : sql::Sql, bucket : String, bytes : Int64) -> Unit { if db.write_stats { note_write_bucket(db.session_summary_diffs, db, safe_summary_diff_bucket(bucket), 32, bytes) } }
 
-fn drain_write_top(m : Map[String, (Int, Int64)], norm : (String) -> String, limit : Int) -> String {
+fn drain_write_top(m : Map[String, (Int, Int64)], norm : (String) -> String, limit : Int, rest~ : String = "") -> String {
   if m.length() == 0 { return "" }
   let normalized : Map[String, (Int, Int64)] = Map::new()
   for raw_key in m.keys() {
@@ -60,8 +60,15 @@ fn drain_write_top(m : Map[String, (Int, Int64)], norm : (String) -> String, lim
   }
   m.clear()
   let items : Array[(String, Int, Int64)] = []
+  let mut rest_rows = 0
+  let mut rest_bytes = 0L
   for key in normalized.keys() {
     let (rows, bytes) = normalized.get(key).unwrap_or((0, 0L))
+    if rest != "" && key == rest {
+      rest_rows = rows
+      rest_bytes = bytes
+      continue
+    }
     let mut i = items.length()
     items.push((key, rows, bytes))
     while i > 0 {
@@ -73,10 +80,16 @@ fn drain_write_top(m : Map[String, (Int, Int64)], norm : (String) -> String, lim
     items[i] = (key, rows, bytes)
   }
   let out : Array[String] = []
-  for i in 0..<(if items.length() < limit { items.length() } else { limit }) {
+  for i in 0..<items.length() {
     let (key, rows, bytes) = items[i]
-    out.push(key + "=" + rows.to_string() + "/" + bytes.to_string())
+    if i < limit {
+      out.push(key + "=" + rows.to_string() + "/" + bytes.to_string())
+    } else {
+      rest_rows += rows
+      rest_bytes += bytes
+    }
   }
+  if rest != "" && rest_rows > 0 { out.push(rest + "=" + rest_rows.to_string() + "/" + rest_bytes.to_string()) }
   out.join(",")
 }
 
@@ -84,5 +97,6 @@ fn drain_write_top(m : Map[String, (Int, Int64)], norm : (String) -> String, lim
 pub fn take_pref_writes(db : sql::Sql) -> String { drain_write_top(db.pref_writes, pref_write_bucket, 6) }
 /// Drain `session` summary-only diff attribution (top 6 by bytes), allowlist-checked on drain.
 pub fn take_session_summary_diffs(db : sql::Sql) -> String { drain_write_top(db.session_summary_diffs, safe_summary_diff_bucket, 6) }
-/// Format and clear top `limit` `(rows, bytes)` buckets (bytes desc, rows desc, key asc).
-pub fn format_write_top(m : Map[String, (Int, Int64)], limit : Int) -> String { drain_write_top(m, fn(k) { k }, limit) }
+/// Format and clear top `limit` `(rows, bytes)` buckets (bytes desc, rows desc, key asc). With `rest` named, the buckets
+/// past them and the one of that name are summed under it, said last and only where there are any: nothing is left out.
+pub fn format_write_top(m : Map[String, (Int, Int64)], limit : Int, rest~ : String = "") -> String { drain_write_top(m, fn(k) { k }, limit, rest~) }

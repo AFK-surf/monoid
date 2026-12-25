@@ -147,6 +147,150 @@ test "a large log's index is registered as log.index, a small table's as index, 
   s.dispose()
 }
 
+/// An account that lacks `chat_summary_plain`, its build and no other task registered where it is due.
+fn mt_plain_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell) -> ClientCore {
+  let core = mt_core(rt, s)
+  core.db.indexes_later.set("chat_summary_plain", true)
+  mt_run(core.db, "DROP INDEX chat_summary_plain")
+  core.maint_begin()
+  core
+}
+
+/// The app opened again: whether the build is pending.
+fn mt_plain_open(core : ClientCore) -> Bool {
+  core.maint_open()
+  core.maint_only(MAINT_PLAIN_TASK)
+  core.maint_begin()
+  core.maint_pending() == 1
+}
+
+fn mt_plain_turn(core : ClientCore) -> Option[Int64] {
+  let now = core.rt.now()
+  core.maint_turn(now, Some(maint_quiet_of(now - store::MAINT_IDLE_MS, false, false)), false)
+}
+
+fn mt_plain_made(core : ClientCore) -> Bool {
+  mt_has_index(core.db, "chat_summary_plain") && !core.db.indexes_later.contains("chat_summary_plain")
+}
+
+fn mt_minute(core : ClientCore) -> Int { (core.rt.now() / 60000L).to_int() }
+
+test "the index of a led chat's summary is never forced, unlike the chat lists' own" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_plain_core(rt, s)
+  let db = core.db
+  db.indexes_later.set("chat_recent", true)
+  core.maint_open()
+  mt_must(core.maint_has("index:chat_recent") && core.maint_has(MAINT_PLAIN_TASK), "apart: " + core.maint_names().join(","))
+  // Three days of a quiet every 10 minutes, each interrupted, the app opened again every hour: a try reads the chats
+  // from the first, so 3 the first day (the later two after 4 and 8 hours), then one a day.
+  mt_waiting(s, true)
+  let mut tries = 0
+  let mut first_day = 0
+  for i in 0..<432 {
+    if i % 6 == 0 { let _ = mt_plain_open(core) }
+    let _ = mt_plain_turn(core)
+    for told in core.maint_take_told() {
+      mt_must(!told.forced && told.outcome == "preempted", "gives way: " + told.outcome)
+      tries += 1
+    }
+    if i == 143 { first_day = tries }
+    mt_must(!mt_plain_made(core), "gives way, quiet " + i.to_string())
+    rt.advance(600000)
+  }
+  mt_must(first_day == 3 && tries == 5, "tries: " + first_day.to_string() + " the first day, " + tries.to_string() + " in three")
+  mt_waiting(s, false)
+  rt.advance(86400000)
+  mt_must(mt_plain_open(core), "due again")
+  let _ = mt_plain_turn(core)
+  mt_must(mt_plain_made(core) && core.maint_pending() == 0, "made in a quiet")
+  mt_must(mt_kept(db, MAINT_PLAIN_TASK) == (0, 0), "nothing kept once made")
+  for told in core.maint_take_told() { mt_must(!told.forced, "never forced") }
+  s.dispose()
+}
+
+test "the summary's index interrupted holds back no other task till an open finds it due" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_plain_core(rt, s)
+  mt_must(mt_plain_open(core), "due at first")
+  core.maint_add(maint_task("entry.span", MaintJob::EntrySpan))
+  mt_waiting(s, true)
+  let _ = mt_plain_turn(core)
+  mt_waiting(s, false)
+  mt_must(!mt_plain_made(core) && core.maint_names().join(",") == "entry.span", "let go of for this open: " + core.maint_names().join(","))
+  let _ = mt_plain_turn(core)
+  mt_must(core.maint.last_stepped_name == "entry.span", "the task after it goes on")
+  while core.maint_pending() > 0 { let _ = mt_plain_turn(core) }
+  // (nothing pending: the WAL's quiet checkpoint asks no more, `wal_checkpoint_wake`)
+  rt.advance(4 * 3600000 - 60000)
+  mt_must(!mt_plain_open(core), "before its time: not registered")
+  rt.advance(120000)
+  mt_must(mt_plain_open(core), "at its time: registered")
+  let _ = mt_plain_turn(core)
+  mt_must(mt_plain_made(core), "made")
+  s.dispose()
+}
+
+test "the summary's index begins only once the writes held are committed and its try is written down" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_plain_core(rt, s)
+  let db = core.db
+  mt_must(mt_plain_open(core), "due")
+  match db.run_soon("INSERT INTO meta (key, value) VALUES ('cursor w/a', '7')", [], fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit { } }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("maint: burst: " + e.message)
+  }
+  s.fail_commits = 1
+  mt_must(mt_plain_turn(core) == Some(1000L), "the burst's commit failed: tried later")
+  mt_must(!mt_plain_made(core) && mt_kept(db, MAINT_PLAIN_TASK) == (0, 0) && core.maint_pending() == 1, "not begun, no try counted")
+  mt_run(db, "CREATE TRIGGER mt_refuse BEFORE INSERT ON meta WHEN new.key LIKE 'task %' BEGIN SELECT RAISE(ABORT, 'refused'); END")
+  core.maint_add(maint_task("entry.span", MaintJob::EntrySpan))
+  mt_must(mt_plain_turn(core) == Some(0L), "the next task at once")
+  mt_must(!mt_plain_made(core) && core.maint_names().join(",") == "entry.span", "the try not written down: not begun, let go of")
+  let _ = mt_plain_turn(core)
+  mt_must(core.maint.last_stepped_name == "entry.span", "the others go on")
+  mt_run(db, "DROP TRIGGER mt_refuse")
+  mt_must(mt_plain_open(core), "the next open tries")
+  let _ = mt_plain_turn(core)
+  mt_must(mt_plain_made(core), "made")
+  s.dispose()
+}
+
+test "the summary's index waits a day at most after the clock was set back, and a try's record that says nothing is none" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_plain_core(rt, s)
+  let key = store::maint_kept_key(MAINT_PLAIN_TASK)
+  let keep = fn(v : String) -> Unit { mt_must(store::put_meta(core.db, key, v) is sql::SqlResult::Ok(_), "kept") }
+  rt.advance(600000)
+  keep(store::maint_kept_json(2, mt_minute(core) + 100000))
+  let mut hours = 0
+  while !mt_plain_open(core) {
+    mt_must(hours < 24, "opened again each hour, due within a day")
+    hours += 1
+    rt.advance(3600000)
+  }
+  mt_must(hours == 24 && mt_kept(core.db, MAINT_PLAIN_TASK).0 == 2, "its tries stand, after " + hours.to_string() + " hours")
+  for bad in ["", "{", "[]", "null", "{\"n\":-3,\"o\":2000000000}", "{\"n\":2,\"o\":-5}", "{\"n\":\"x\",\"o\":2000000000}"] {
+    keep(bad)
+    mt_must(mt_plain_open(core), "as none: " + bad)
+  }
+  // (a record that cannot be read: not tried this open, and left as it is)
+  keep(store::maint_kept_json(2, mt_minute(core)))
+  core.db.invalidate_caches()
+  s.refuse.set("sql.all", "refused")
+  let pending = core.maint_plain_due()
+  s.refuse.remove("sql.all")
+  mt_must(!pending && mt_kept(core.db, MAINT_PLAIN_TASK) == (2, mt_minute(core)), "unread: not tried, not written over")
+  mt_must(mt_plain_open(core), "read: due")
+  let _ = mt_plain_turn(core)
+  mt_must(mt_plain_made(core), "made")
+  s.dispose()
+}
+
 test "natively a large log's index interrupted again and again across opens is never forced, gives way shown or hidden, and is made once nothing waits" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
@@ -1010,9 +1154,9 @@ test "chat.find quiet window starts again after each request" {
   s.dispose()
 }
 
-fn mt_trim_file(world : World, rt : effect::Runtime, s : sqlite_shell::SqliteShell, pages : Int, find : Bool = false) -> (ClientCore, String) {
+fn mt_trim_file(rt : effect::Runtime, s : sqlite_shell::SqliteShell, pages : Int, find : Bool = false) -> (ClientCore, String) {
   let path = wci_tmpdir() + "/trim-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  s.keep_wal_file(MT_ACCT, path, world=Some(world))
+  s.keep_wal_file(MT_ACCT, path)
   let core = if find { mt_find_core(rt, s, rollup=true) } else { mt_core(rt, s) }
   let db = core.db
   mt_exec(db, "PRAGMA auto_vacuum=INCREMENTAL")
@@ -1043,10 +1187,10 @@ fn mt_trim_done(core : ClientCore, s : sqlite_shell::SqliteShell, path : String,
   }
 }
 
-test "room.trim yields to rollup and chat.find until exactly thirty quiet seconds" (world : World) {
+test "room.trim yields to rollup and chat.find until exactly thirty quiet seconds" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let (core, path) = mt_trim_file(world, rt, s, 16, find=true)
+  let (core, path) = mt_trim_file(rt, s, 16, find=true)
   let start = s.ran.length()
   let now = rt.now()
   let q = Some(maint_quiet_of(now, false, false))
@@ -1064,11 +1208,11 @@ test "room.trim yields to rollup and chat.find until exactly thirty quiet second
   mt_trim_done(core, s, path, start, 1)
 }
 
-test "room.trim runs immediately while hidden or without foreground tracking" (world : World) {
+test "room.trim runs immediately while hidden or without foreground tracking" {
   for hidden in [true, false] {
     let rt = effect::Runtime::new()
     let s = sqlite_shell::SqliteShell::new(rt)
-    let (core, path) = mt_trim_file(world, rt, s, 16)
+    let (core, path) = mt_trim_file(rt, s, 16)
     let start = s.ran.length()
     let q = if hidden { Some(maint_quiet_of(rt.now(), true, false)) } else { None }
     let _ = core.maint_turn(rt.now(), q, false)
@@ -1076,10 +1220,10 @@ test "room.trim runs immediately while hidden or without foreground tracking" (w
   }
 }
 
-test "room.trim waits again after foreground activity between steps" (world : World) {
+test "room.trim waits again after foreground activity between steps" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let (core, path) = mt_trim_file(world, rt, s, 320)
+  let (core, path) = mt_trim_file(rt, s, 320)
   let start = s.ran.length()
   let before = store::freelist_pages(core.db)
   mt_must(before > 256L, "more than one step")

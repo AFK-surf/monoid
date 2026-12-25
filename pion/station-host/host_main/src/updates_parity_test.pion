@@ -46,7 +46,7 @@ fn up_test_state(door : host_upkeep::UpdatesDoor, current : String, latest : Opt
     retry_at: -1L,
     retry_wait: 120000L,
     next_look: 0L,
-    following: None,
+    following: None, following_run: None,
     follow_at: -1L,
     done_until: -1L,
     until_at: -1L,
@@ -58,6 +58,8 @@ fn up_test_state(door : host_upkeep::UpdatesDoor, current : String, latest : Opt
     runtime_cancels: Map::new(),
     runtime_cancel_gen: Map::new(),
     runtime_done: Map::new(),
+    repaired: None,
+    old_codex: OldCodexWaits::new(),
   }
 }
 

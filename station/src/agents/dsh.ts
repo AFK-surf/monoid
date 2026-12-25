@@ -17,7 +17,7 @@ import { mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { facts } from "../accounts/catalog.ts";
+import { limitsAt } from "../accounts/catalog.ts";
 import { seesImages } from "../accounts/models.ts";
 import { Said } from "../ops/i18n.ts";
 import { code } from "../ops/notice-code.ts";
@@ -25,7 +25,7 @@ import { log } from "../ops/log.ts";
 import { peerHttpBase } from "../tools/http.ts";
 import { chars } from "./live.ts";
 import { type Events, type Replayed, OwnProcessDriver, OwnProcessSession, type TurnState, parseLine } from "./own-process.ts";
-import { DSH_KEY, dshRoute, expandRoute, profileEnv, profileModel, type DshRoute } from "./profiles.ts";
+import { DSH_KEY, dshRoute, expandRoute, profileEnv, profileModel, isKimiK3, kimiK3Compat, thinksAdaptively, type DshRoute } from "./profiles.ts";
 import type { RunnerInfo } from "./runner.ts";
 import { cleanEnv, failureOf, uuid, type FailureReason, type OpenOptions, type TurnOutcome } from "./runtime.ts";
 import { keepLocal } from "../ops/agent-env.ts";
@@ -85,16 +85,14 @@ const literal = (text: string) => text.replaceAll("{{", "{​{");
 /// for (none: dsh's default), with the effort in the route's terms (none: the route's default).
 export type DshSetup = { patch: Json[]; provider?: string; model?: string; effort?: string };
 
-/// A model's window and most output as the model catalog says them, for a model pi-ai has no entry of its own for (any
+/// A model's window and most output as its provider and the model catalog say them, for a model pi-ai has no entry of its own for (any
 /// on the station's route). Without them it takes its default window (256K before dsh 0.2.2, 1M since) and 128K of
 /// output: a 200K model was never compacted before its provider refused it, and Opus 5.5 (1M) on dsh 0.2.1 had a turn
 /// failed as an overflow once a request's input passed 256K (FB-17). The output only where it leaves room in the
 /// window; none known, pi-ai's own.
-function capacity(model: string): { contextWindow?: number; maxTokens?: number } {
-  const known = facts(model);
-  const window = known?.context;
+function capacity(model: string, baseURL: string): { contextWindow?: number; maxTokens?: number } {
+  const { context: window, output } = limitsAt(model, baseURL);
   if (window === undefined || !Number.isInteger(window) || window <= 0) return {};
-  const output = known?.output;
   return { contextWindow: window, ...(output !== undefined && Number.isInteger(output) && output > 0 && output < window ? { maxTokens: output } : {}) };
 }
 
@@ -112,15 +110,19 @@ export function dshSetup(route: DshRoute | null, model: string | undefined, effo
   let chosenEffort: string | undefined;
   if (route?.kind === "pi") {
     if (model === undefined) throw new Error("the profile names no model for DeepSeek Harness");
-    const entry: Json = { id: model, ...(seesImages(model) ? { input: ["text", "image"] } : {}), ...capacity(model) };
+    const entry: Json = { id: model, ...(seesImages(model) ? { input: ["text", "image"] } : {}), ...capacity(model, route.baseURL) };
     const provider: Json = { displayName: route.name, api: route.api, baseURL: route.baseURL, apiKeyEnv: DSH_KEY, models: [entry] };
     if (route.headers) provider.headers = expandRoute(route.headers, sessionRoute);
     // pi-ai gives a reasoning model's instructions the "developer" role and sends `store: false` on an OpenAI protocol
     // at an address it does not know. Gateways refuse the "developer" role (FB-7: 400 Unexpected role "developer"),
     // and endpoints such as Google Gemini's OpenAI-compatible API reject `store` with HTTP 400. Everywhere outside
     // OpenAI's own API, instructions go as "system" and `store` is omitted.
-    if (route.api !== "anthropic-messages" && !openaiOwn(route.baseURL)) provider.compat = { supportsDeveloperRole: false, supportsStore: false };
+    // On Anthropic's protocol, a Claude model that thinks adaptively is said to (profiles.ts `thinksAdaptively`).
+    if (route.api === "anthropic-messages") {
+      if (thinksAdaptively(model)) provider.compat = { forceAdaptiveThinking: true };
+    } else if (!openaiOwn(route.baseURL)) provider.compat = { supportsDeveloperRole: false, supportsStore: false };
     const reasoning = piEffort(effort);
+    if (route.api === "openai-completions" && isKimiK3(model)) provider.compat = { ...(provider.compat as Json), ...kimiK3Compat(reasoning) };
     chosenEffort = reasoning;
     if (reasoning) {
       provider.reasoning = reasoning;

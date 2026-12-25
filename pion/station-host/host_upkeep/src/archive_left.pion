@@ -50,7 +50,9 @@ fn al_is_uuid(s : String) -> Bool {
   true
 }
 
-fn al_remove_tree_best_effort(path : String) -> Int64 {
+// (`stopped` once true, nothing more goes: what is left is found again in a later round)
+fn al_remove_tree_best_effort(path : String, stopped : () -> Bool = fn() -> Bool { false }) -> Int64 {
+  if stopped() { return 0L }
   match lstat_fields(path) {
     None => 0L
     Some(f) => {
@@ -59,12 +61,12 @@ fn al_remove_tree_best_effort(path : String) -> Int64 {
         match station_sys::read_dir(path) {
           Some(names) => {
             for name in names {
-              freed += al_remove_tree_best_effort(path + "/" + name)
+              freed += al_remove_tree_best_effort(path + "/" + name, stopped=stopped)
             }
           }
           None => ()
         }
-        let _ = station_sys::rmdir(path)
+        if !stopped() { let _ = station_sys::rmdir(path) }
         freed
       } else {
         let sz = base_codec::parse_int64_str(if f.length() > 1 { f[1] } else { "0" }).unwrap_or(0L)
@@ -107,18 +109,18 @@ pub fn drop_legacy_claude_tmp(workspace : String, cwd : String = "") -> Unit {
   }
 }
 
-fn drop_session_tmp_in(workspace : String, tmp_base : String = "/tmp", cwd : String = "") -> Unit {
+fn drop_session_tmp_in(workspace : String, tmp_base : String = "/tmp", cwd : String = "", stopped : () -> Bool = fn() -> Bool { false }) -> Unit {
   if cwd != "" || al_basename(workspace) != "workspace" { return }
   let room_tmp = parent_of(slashed(workspace)) + "/tmp"
-  let _ = al_remove_tree_best_effort(room_tmp)
+  let _ = al_remove_tree_best_effort(room_tmp, stopped=stopped)
   match legacy_claude_tmp_in(workspace, tmp_base=tmp_base) {
-    Some(dir) => { let _ = al_remove_tree_best_effort(dir) }
+    Some(dir) => { let _ = al_remove_tree_best_effort(dir, stopped=stopped) }
     None => ()
   }
 }
 
-fn drop_session_tmp(workspace : String, cwd : String = "") -> Unit {
-  drop_session_tmp_in(workspace, cwd=cwd)
+fn drop_session_tmp(workspace : String, cwd : String = "", stopped : () -> Bool = fn() -> Bool { false }) -> Unit {
+  drop_session_tmp_in(workspace, cwd=cwd, stopped=stopped)
 }
 
 fn carried_on(parent : String, id : String, current : Option[String], file : String) -> Option[String] {
@@ -138,8 +140,8 @@ fn al_is_regular_file(path : String) -> Bool {
 let AL_COMPARE_CHUNK : Int64 = 1048576L
 
 // Stream-compare `prefix_path` against the start of `whole_path` in 1 MiB chunks
-// without loading either file completely into RAM. Returns `Some((is_prefix, prefix_size))`.
-fn al_files_prefix_stream(prefix_path : String, whole_path : String) -> Option[(Bool, Int64)] {
+// without loading either file completely into RAM. Returns `Some((is_prefix, prefix_size))`, None once `t` is cancelled.
+fn al_files_prefix_stream(t : host_runtime::CancelToken, prefix_path : String, whole_path : String) -> Option[(Bool, Int64)] {
   let pf = match station_sys::file_open_ro(prefix_path) { Ok(f) => f; Err(_) => return None }
   let wf = match station_sys::file_open_ro(whole_path) {
     Ok(f) => f
@@ -154,6 +156,7 @@ fn al_files_prefix_stream(prefix_path : String, whole_path : String) -> Option[(
   let mut off = 0L
   let mut same = true
   while off < plen {
+    if host_runtime::cancelled(t) { let _ = pf.close(); let _ = wf.close(); return None }
     let rem = plen - off
     let take = if rem < AL_COMPARE_CHUNK { rem } else { AL_COMPARE_CHUNK }
     let pb = match pf.pread(off, take) {
@@ -175,12 +178,60 @@ fn al_files_prefix_stream(prefix_path : String, whole_path : String) -> Option[(
   Some((same, plen))
 }
 
+let AL_PACKED_CHUNK : Int64 = 262144L
+
+// Whether what the zstd frames of `packed_path` hold is the start of `whole_path`, taken apart and compared a piece at a
+// time, nothing of it written. None where either cannot be read, a frame is cut or broken, or once `t` is cancelled.
+fn al_packed_prefix_stream(t : host_runtime::CancelToken, packed_path : String, whole_path : String) -> Option[Bool] {
+  let pf = match station_sys::file_open_ro(packed_path) { Ok(f) => f; Err(_) => return None }
+  let wf = match station_sys::file_open_ro(whole_path) {
+    Ok(f) => f
+    Err(_) => { let _ = pf.close(); return None }
+  }
+  let res = match zstd_dec_open() {
+    Err(_) => None
+    Ok(id) => {
+      let same = al_packed_prefix_on(t, id, pf, wf)
+      zstd_close(id)
+      same
+    }
+  }
+  let _ = pf.close()
+  let _ = wf.close()
+  res
+}
+
+fn al_packed_prefix_on(t : host_runtime::CancelToken, id : Int64, pf : station_sys::ReadOnlyFile, wf : station_sys::ReadOnlyFile) -> Option[Bool] {
+  let mut at = 0L
+  let mut off = 0L
+  let mut ended = false
+  while at < pf.size {
+    let rem = pf.size - at
+    let mut given = match pf.pread(at, if rem < AL_PACKED_CHUNK { rem } else { AL_PACKED_CHUNK }) { Ok(b) => b; Err(_) => return None }
+    if given.length() == 0 { return None }
+    at += given.length().to_int64()
+    let mut more = true
+    while more {
+      if host_runtime::cancelled(t) { return None }
+      let (piece, whole, left) = match zstd_dec_push_piece(id, given, AL_COMPARE_CHUNK.to_int()) { Ok(p) => p; Err(_) => return None }
+      given = Bytes::new(0)
+      ended = whole
+      more = left
+      let n = piece.length().to_int64()
+      if n == 0L { continue }
+      if off + n > wf.size { return Some(false) }
+      match wf.pread(off, n) { Ok(b) if b == piece => (); Ok(_) => return Some(false); Err(_) => return None }
+      off += n
+    }
+  }
+  if ended { Some(true) } else { None }
+}
+
 // Check if `file` (plain) or `file.zst` (packed) is byte-for-byte the start of `whole`,
 // holding `<file>.archive-lock` throughout comparison and unlink and comparing in 1 MiB chunks.
-// Returns `(dropped_bytes, differs)`: never leaves `.comparing` temp files behind.
+// Returns `(dropped_bytes, differs)`: writes nothing, so a stop ends it at its next piece with nothing to clean.
 fn drop_if_start_of(
   t : host_runtime::CancelToken,
-  data : String,
   file : String,
   whole : String,
   droppable : () -> Bool,
@@ -197,7 +248,7 @@ fn drop_if_start_of(
   match seg_with_file_lock(t, lock_path, 30000, do_wait, fn() -> Result[(Int64, Bool), String] {
     if !droppable() || !al_is_regular_file(whole) { return Ok((0L, false)) }
     if al_is_regular_file(file) {
-      return match al_files_prefix_stream(file, whole) {
+      return match al_files_prefix_stream(t, file, whole) {
         Some((true, plen)) => {
           if !droppable() { return Ok((0L, false)) }
           if station_sys::unlink(file) { Ok((plen, false)) } else { Ok((0L, false)) }
@@ -212,28 +263,13 @@ fn drop_if_start_of(
       Some(f) if f.length() > 1 => base_codec::parse_int64_str(f[1]).unwrap_or(0L)
       _ => 0L
     }
-    let comparing = with_extension(file, "jsonl.comparing-" + station_sys::random_hex(4).unwrap_or("0"))
-    let _ = station_sys::unlink(comparing)
-    if !host_native::acquire_shell(data + "/shell") { return Ok((0L, false)) }
-    let client = builders_core::ShellClient::new()
-    // sync: zstd.check `into` streams decompression directly to disk on the lock-held temp file
-    let dec = client.shell_call_wait(
-      "zstd.check",
-      base_codec::json_obj([("path", base_codec::json_str(zst)), ("into", base_codec::json_str(comparing))]),
-      None,
-    )
-    host_native::release_shell()
-    let cmp = match dec {
-      Ok(_) => al_files_prefix_stream(comparing, whole)
-      Err(_) => None
-    }
-    let _ = station_sys::unlink(comparing)
+    let cmp = al_packed_prefix_stream(t, zst, whole)
     match cmp {
-      Some((true, _)) => {
+      Some(true) => {
         if !droppable() { return Ok((0L, false)) }
         if station_sys::unlink(zst) { Ok((zst_sz, false)) } else { Ok((0L, false)) }
       }
-      Some((false, _)) => Ok((0L, true))
+      Some(false) => Ok((0L, true))
       None => Ok((0L, false))
     }
   }) {
@@ -289,7 +325,7 @@ fn db_left_at(db : sql_db::Db, key : String, id : String) -> Option[Int64] {
   }
 }
 
-fn drop_left_tmp_in(db : sql_db::Db, key : String, id : String, now : Int64, tmp_base : String = "/tmp") -> Int64 {
+fn drop_left_tmp_in(db : sql_db::Db, key : String, id : String, now : Int64, tmp_base : String = "/tmp", stopped : () -> Bool = fn() -> Bool { false }) -> Int64 {
   if station_sys::os_name() == "win32" || !al_is_uuid(id) { return 0L }
   let row = match db.first(
     "SELECT workspace, cwd, archived_at, runtime_session_id FROM sessions WHERE key = ? LIMIT 1",
@@ -317,7 +353,7 @@ fn drop_left_tmp_in(db : sql_db::Db, key : String, id : String, now : Int64, tmp
   let mut freed = 0L
   for dir in claude_tmp_dirs(ws, project, Some(id), tmp_base=tmp_base) {
     if stat(dir).kind == 1 {
-      freed += al_remove_tree_best_effort(dir)
+      freed += al_remove_tree_best_effort(dir, stopped=stopped)
     }
   }
   freed
@@ -437,7 +473,7 @@ fn pack_left_session(
     let mut dropped = 0L
     match carried_on(parent, id, current, file) {
       Some(whole) if al_is_regular_file(whole) => {
-        let (d, _) = drop_if_start_of(t, data, file, whole, droppable)
+        let (d, _) = drop_if_start_of(t, file, whole, droppable)
         dropped = d
       }
       _ => ()
@@ -461,7 +497,7 @@ fn pack_left_session(
     let file = packed_carried[i]
     match carried_on(parent, id, current, file) {
       Some(whole) => {
-        let (d, differs) = drop_if_start_of(t, data, file, whole, droppable)
+        let (d, differs) = drop_if_start_of(t, file, whole, droppable)
         freed += d
         if differs {
           let memo_key = file + "\x00" + whole

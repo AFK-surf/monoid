@@ -1,0 +1,258 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+// Tools whose answer is another station's hold no worker while it is awaited: here the pool has one worker, and the plane
+// answers only when told to. Judged by what is answered while an ask is out, never by a clock.
+
+test "tool-asks: a tool waiting for another station leaves the one worker to the next, and is answered as it comes or as the station stops" (w : World) {
+  station_sys::set_world(w)
+  let dir = tws_dir()
+  let pool = WaitPool::new(1, 8)
+  let plane = host_mesh::PlaneInbox::new()
+  let tool = fn(name : String, args : String) -> Channel[host_http::Reply] {
+    let ch : Channel[host_http::Reply] = Channel::new(1)
+    debug_assert(pool.submit(Job::Tool(StationTool::{
+      name, stop: host_runtime::CancelToken::new(), data: dir, assets: "", session: "s1", workspace: Some("ws1"), plane: Some(plane), upkeep: None, xshare: None,
+      id: "1", args, done: host_http::Pending::waiting(ch), box: None,
+    })), "taken " + name)
+    ch
+  }
+  let asked = fn(label : String) -> host_mesh::Reply {
+    match plane.input.recv() {
+      Some(m) => match tws_asked(m) { Some((l, to)) if l == label => to; Some((l, _)) => panic("asked " + l + ", not " + label); None => panic("asked something else than " + label) }
+      None => panic("not asked " + label)
+    }
+  }
+  let said = fn(ch : Channel[host_http::Reply]) -> String { match ch.recv() { Some(r) => r.body; None => panic("no answer") } }
+  let link = "{\"chat\":\"" + TWS_LINK + "\"}"
+  let give = fn(to : host_mesh::Reply, raw : String) -> Unit {
+    to.tell(match base_codec::json_parse(raw) { Ok(v) => Ok(host_mesh::PeerAnswer::of(v, None)); Err(e) => Err(e) })
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    pool.start(w, s, None, with_tool_asks=true)
+    let read = tool("chat_read", link)
+    let read_to = asked("session.read")
+    let history = tool("session_history", link)
+    let history_to = asked("session.read")
+    // (two asks are out: the one worker still reads this station's own chats)
+    debug_assert(!said(tool("chat_list", "{\"compact\":true}")).contains(READ_STOPPED), "this station's list")
+    debug_assert(read.try_recv().is_err() && history.try_recv().is_err(), "nothing said before its station answered")
+    // (the later one first: each answer goes to its own call)
+    give(history_to, "{\"text\":\"the history\"}")
+    debug_assert(said(history).contains("the history"), "the history to its caller")
+    give(read_to, "{\"text\":\"the chat\"}")
+    debug_assert(said(read).contains("the chat"), "the chat to its caller")
+    // (a read with attachments asks on, from a worker)
+    let files = tool("chat_read", link)
+    give(asked("session.read"), "{\"text\":\"- /far/a.txt (3 bytes)\",\"files\":[{\"path\":\"/far/a.txt\",\"name\":\"a.txt\",\"size\":3}]}")
+    asked("session.file").tell(Err("gone"))
+    debug_assert(said(files).contains("/far/a.txt (gone)"), "its attachment asked for and said left")
+    let refused = tool("chat_archive", link)
+    asked("session.archive").tell(Err("no way there"))
+    debug_assert(said(refused).contains("no way there") && pool.tool_asks.waiting() == 0, "refused as the station said, none kept")
+    let left = tool("chat_archive", link)
+    let _ = asked("session.archive")
+    pool.stop()
+    let end = said(left)
+    debug_assert(end.contains(READ_STOPPED) && end.contains("may already be archived"), "as the station stops: " + end)
+  })
+  debug_assert(pool.tool_asks.waiting() == 0, "nothing kept")
+  uc_rm_rf(dir)
+}
+
+test "tool-asks: a search, every station's chats, a letter and a new chat leave the one worker to the next too" (w : World) {
+  station_sys::set_world(w)
+  let dir = tws_dir()
+  let pool = WaitPool::new(1, 8)
+  let plane = host_mesh::PlaneInbox::new()
+  let tool = fn(name : String, args : String) -> Channel[host_http::Reply] {
+    let ch : Channel[host_http::Reply] = Channel::new(1)
+    debug_assert(pool.submit(Job::Tool(StationTool::{
+      name, stop: host_runtime::CancelToken::new(), data: dir, assets: "", session: "s1", workspace: Some("ws1"), plane: Some(plane), upkeep: None, xshare: None,
+      id: "1", args, done: host_http::Pending::waiting(ch), box: None,
+    })), "taken " + name)
+    ch
+  }
+  let asked = fn(label : String) -> host_mesh::Reply {
+    match plane.input.recv() {
+      Some(m) => match tws_asked(m) { Some((l, to)) if l == label => to; Some((l, _)) => panic("asked " + l + ", not " + label); None => panic("asked something else than " + label) }
+      None => panic("not asked " + label)
+    }
+  }
+  let said = fn(ch : Channel[host_http::Reply]) -> String { match ch.recv() { Some(r) => r.body; None => panic("no answer") } }
+  let link = "{\"chat\":\"" + TWS_LINK + "\"}"
+  let give = fn(to : host_mesh::Reply, raw : String) -> Unit {
+    to.tell(match base_codec::json_parse(raw) { Ok(v) => Ok(host_mesh::PeerAnswer::of(v, None)); Err(e) => Err(e) })
+  }
+  let own = fn() -> Unit { debug_assert(!said(tool("chat_list", "{\"compact\":true}")).contains(READ_STOPPED), "this station's list meanwhile") }
+  let hit = "{\"groups\":[{\"kind\":\"chat\",\"hits\":[{\"key\":\"k\",\"title\":\"a needle there\"}]}]}"
+  SEARCH_COOLDOWN.clear("st-b")
+  scope(w, fn(s : Scope) -> Unit {
+    pool.start(w, s, None, with_tool_asks=true)
+    // (the hub first, then the station itself; the worker free at each wait)
+    let search = tool("search", "{\"query\":\"needle\",\"kinds\":[\"chat\"]}")
+    give(asked("list"), TWS_STATIONS)
+    let hub_to = asked("fanout")
+    own()
+    give(hub_to, "null")
+    let far_to = asked("search.query")
+    own()
+    debug_assert(search.try_recv().is_err(), "nothing said before its station answered")
+    give(far_to, hit)
+    let found = said(search)
+    debug_assert(found.contains("a needle there") && !found.contains("did not answer"), "found there: " + found)
+    let all = tool("chat_list", "{\"station\":\"all\"}")
+    give(asked("list"), TWS_STATIONS)
+    let list_to = asked("session.list")
+    own()
+    give(list_to, "{\"text\":\"the chats there\"}")
+    let listed = said(all)
+    debug_assert(listed.contains("## a") && listed.contains("the chats there"), "every station's: " + listed)
+    let letter = tool("session_send", "{\"to\":\"" + TWS_LINK + "\",\"text\":\"hi\"}")
+    let letter_to = asked("session.message")
+    own()
+    give(letter_to, "{}")
+    debug_assert(said(letter).contains("Sent to "), "the letter went")
+    let made = tool("chat_create", "{\"station\":\"b\",\"for\":\"me\",\"key\":\"k\",\"text\":\"hi\"}")
+    give(asked("list"), "{\"id\":\"st-b\",\"name\":\"b\"}")
+    let made_to = asked("session.create")
+    own()
+    // (as its station answers one it just made: its first message is a second ask, with the worker free again)
+    give(made_to, "{\"session\":\"far-1\",\"link\":\"\",\"said\":false}")
+    let first_to = asked("session.message")
+    own()
+    debug_assert(made.try_recv().is_err(), "nothing said before the first message went")
+    give(first_to, "{}")
+    let opened = said(made)
+    debug_assert(opened.contains("Opened far-1 (far-1 on station st-b); its agent is far-1."), "opened: " + opened)
+    let db = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(db.first("SELECT child FROM opened_chats WHERE child_station='st-b' AND child='far-1' AND parent='s1'", []) is Ok(Some(_)), "kept as opened from here")
+    db.close()
+    debug_assert(pool.tool_asks.waiting() == 0, "none kept")
+    let left = tool("chat_list", "{\"station\":\"all\"}")
+    give(asked("list"), TWS_STATIONS)
+    let _ = asked("session.list")
+    pool.stop()
+    debug_assert(said(left).contains(READ_STOPPED), "as the station stops")
+    // (answered with no worker left: kept as opened, its first message not asked for)
+    let late_ch : Channel[host_http::Reply] = Channel::new(1)
+    let late = ToolAsk::{
+      call: StationTool::{
+        name: "chat_create", stop: host_runtime::CancelToken::new(), data: dir, assets: "", session: "s1", workspace: Some("ws1"), plane: Some(plane), upkeep: None, xshare: None,
+        id: "1", args: "{}", done: host_http::Pending::waiting(late_ch), box: None,
+      },
+      plane, ws: Some("ws1"), station: "st-b", request: "{}",
+      answer: AnswerOpened(PeerOpening::{ station: "st-b", ws: "ws1", args: "{\"for\":\"me\",\"key\":\"k2\",\"text\":\"hi\"}", from: "null", room: "", now_ms: 1L }),
+    }
+    late.say_stopping(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("session", base_codec::json_str("far-2"))]), None)))
+    let unsent = said(late_ch)
+    debug_assert(unsent.contains("opened far-2") && unsent.contains(READ_STOPPED), "said as not sent: " + unsent)
+    debug_assert(plane.input.try_recv().is_err(), "nothing more asked")
+    let kept = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(kept.first("SELECT child FROM opened_chats WHERE child='far-2'", []) is Ok(Some(_)), "kept as opened")
+    // (a worker that comes to its ask once closed asks nobody, though the call itself was not told to stop)
+    pool.tool_asks.take(late.call, ToolAsked(ToolAsk::{ ..late, answer: AnswerArchive("st-b") }))
+    debug_assert(said(late_ch).contains("may already be archived") && plane.input.try_recv().is_err(), "not asked once closed")
+    pool.tool_asks.take(late.call, ToolGathers(ToolGather::{ call: late.call, plane, ws: "ws1", from: GatherPeers(["st-b"]), request: "{}", until: gather_now() + 60000L, then: GatherList(["b"], [""], [0], "{}") }))
+    debug_assert(said(late_ch).contains(READ_STOPPED) && plane.input.try_recv().is_err(), "nor several")
+    kept.close()
+  })
+  debug_assert(pool.tool_asks.waiting() == 0, "nothing kept")
+  uc_rm_rf(dir)
+}
+
+test "tool-asks: what a station does not answer in time is left out, and its late answer is nobody's" (w : World) {
+  let asks = ToolAsks::new()
+  let plane = host_mesh::PlaneInbox::new()
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  let gather = fn(until : Int64) -> ToolGather {
+    ToolGather::{
+      call: StationTool::{
+        name: "chat_list", stop: host_runtime::CancelToken::new(), data: "", assets: "", session: "s1", workspace: Some("ws1"), plane: Some(plane), upkeep: None, xshare: None,
+        id: "1", args: "{}", done: host_http::Pending::waiting(ch), box: None,
+      },
+      plane, ws: "ws1", from: GatherPeers(["st-b", "st-c"]), request: "{\"method\":\"session.list\"}", until,
+      then: GatherList(["b", "c"], ["Not listed: b", "Not listed: c"], [0, 1], "{}"),
+    }
+  }
+  debug_assert(!asks.gather(gather(10L)), "none kept before the thread runs")
+  asks.open()
+  debug_assert(asks.gather(gather(10L)) && asks.gather(gather(20L)), "kept")
+  let r = fn(token : Int64) -> host_mesh::PeerReply {
+    host_mesh::PeerReply::{ token, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("text", base_codec::json_str("chats of " + token.to_string()))]), None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
+  }
+  // (the first's second station, twice, and one of nobody's)
+  asks.held.with_lock(fn(h) {
+    debug_assert(h.gathers[0].take(r(2L)) && h.gathers[0].take(r(2L)) && !h.gathers[0].take(r(3L)) && h.gathers[0].left == 1, "the first's second")
+  })
+  debug_assert(asks.gathered(9L).length() == 0, "none is due")
+  let due = asks.gathered(10L)
+  debug_assert(due.length() == 1 && asks.waiting() == 1, "the first alone is due")
+  match due[0].0.next(due[0].1) {
+    ToolSaid(Ok(text)) => debug_assert(text == "## b\nNot listed: b\n\n## c\nchats of 2", text)
+    _ => panic("the list")
+  }
+  asks.held.with_lock(fn(h) { debug_assert(!h.gathers[0].take(r(1L)), "a late answer is nobody's") })
+  let _ = w
+}
+
+test "tool-asks: a message to another workspace's chat keeps the grant for its answer unless it was refused or never went" (w : World) {
+  station_sys::set_world(w)
+  let dir = tws_dir()
+  let pool = WaitPool::new(1, 8)
+  let plane = host_mesh::PlaneInbox::new()
+  let x = XshareHandle::{
+    input: Channel::new(4), peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(1), roster_latch: host_mesh::RosterLatch::new(),
+    roster_pending: AtomicInt::new(0), listed: Mutex::new(Map::new()),
+  }
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  let call = StationTool::{
+    name: "session_send", stop: host_runtime::CancelToken::new(), data: dir, assets: "", session: "s1", workspace: Some("ws1"), plane: Some(plane), upkeep: None, xshare: Some(x),
+    id: "1", args: "{}", done: host_http::Pending::waiting(ch), box: None,
+  }
+  let send = fn() -> Unit {
+    let answer = AnswerSent("b", "ses:b", XshareSending::{ session: "s1", grant: "ws2/st-b", unheard: false })
+    pool.tool_asks.take(call, ToolAsked(ToolAsk::{ call, plane, ws: Some("ws2"), station: "st-b", request: "{\"method\":\"session.message\"}", answer }))
+  }
+  let went = fn() -> host_mesh::Reply {
+    match plane.input.recv() {
+      Some(m) => match tws_asked(m) { Some(("session.message", to)) => to; _ => panic("another ask") }
+      None => panic("not asked")
+    }
+  }
+  let kept = fn() -> Bool {
+    let took = match x.input.recv() { Some(XSent("s1", "ws2/st-b", took, done)) => { let _ = done.send(true); took }; _ => panic("its grant settled") }
+    debug_assert(ch.recv() is Some(_), "its caller answered")
+    took
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    pool.start(w, s, None, with_tool_asks=true)
+    send()
+    went().tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)))
+    debug_assert(kept(), "taken")
+    send()
+    went().tell_refused("not shared")
+    debug_assert(!kept(), "refused")
+    send()
+    went().tell_unreached("not connected")
+    debug_assert(!kept(), "not reached")
+    send()
+    went().tell(Err("peer membership changed"))
+    debug_assert(kept(), "ended here with nothing heard of it")
+    send()
+    went().tell_unreached("gone", stopped=true)
+    debug_assert(kept(), "its answer lost: it may have been taken")
+    send()
+    let _ = went()
+    pool.stop()
+    debug_assert(kept(), "out as the station stops: it may have been taken")
+    send()
+    debug_assert(!kept() && plane.input.try_recv().is_err(), "never went")
+  })
+  debug_assert(pool.tool_asks.waiting() == 0, "nothing kept")
+  uc_rm_rf(dir)
+}

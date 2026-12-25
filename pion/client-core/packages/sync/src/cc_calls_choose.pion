@@ -118,7 +118,7 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
       effect::Exit::Interrupted => k(Err(host_failure(lang, "interrupted")))
       effect::Exit::Failed(e) => {
         let text = effect_error_text(e)
-        if text == "offline" { k(Err(offline_err)) } else { k(Err(host_failure(lang, text))) }
+        if text == "offline" { k(Err(offline_err)) } else { k(Err(station_transport_failure(e, lang, self.cloud_origin))) }
       }
       effect::Exit::Succeeded(reply) =>
       if reply.status >= 200 && reply.status < 300 {
@@ -479,7 +479,8 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
         }
         set("model", base_codec::json_str(mm))
       }
-      None => ()
+      // (an ACP agent's default model, which has no name: the one picked before is let go of)
+      None => if ch_given(params, "model") && cj_string(params, "runtime") == Some("acp") { set("model", base_codec::Json::Null) }
     }
     match present::cj_text(params, "runtime") {
       Some(rt) => {

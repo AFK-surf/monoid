@@ -1,6 +1,7 @@
 import "base_codec"
 import "crypto"
 import "host_connects"
+import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
 import "station_common"
@@ -286,6 +287,38 @@ fn install_own_node_with(
   res
 }
 
+/// What a download with nothing coming in for `STALLED_AFTER_MS` fails with.
+let DOWNLOAD_STALLED : String = "download stalled"
+let STALLED_AFTER_MS : Int64 = 60000L
+
+/// Whether a file last seen to grow at `since` has stood still for too long at `now` (ms).
+fn download_stalled(since : Int64, now : Int64) -> Bool { now - since >= STALLED_AFTER_MS }
+
+/// `Updates.download`: `fetch` writes `dest`; a minute without anything coming in ends it.
+fn fetch_unstalled(w : World, stop : host_runtime::CancelToken, dest : String, fetch : (host_runtime::CancelToken) -> Result[Unit, String]) -> Result[Unit, String] {
+  let until = host_runtime::CancelToken::child(stop)
+  let over = host_runtime::CancelToken::new()
+  let stalled = AtomicInt::new(0)
+  let mut res : Result[Unit, String] = Err(DOWNLOAD_STALLED)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { host_mesh::owner_thread("updates_node_stall", fn() -> Unit {
+      let mut last = -1L
+      let mut since = clock_monotonic_us() / 1000L
+      while !host_runtime::cancelled(until) && !host_runtime::cancelled(over) {
+        let got = file_size(dest).unwrap_or(0L)
+        let now = clock_monotonic_us() / 1000L
+        if got != last { last = got; since = now }
+        if download_stalled(since, now) { stalled.store(1); host_runtime::cancel(until); break }
+        // timer: a sample of this machine (the file the download's native thread writes, which says nothing as it goes)
+        sleep_ms(w, 100)
+      }
+    }) })
+    res = fetch(until)
+    host_runtime::cancel(over)
+  })
+  if stalled.load() != 0 && !host_runtime::cancelled(stop) && res.is_err() { Err(DOWNLOAD_STALLED) } else { res }
+}
+
 /// `Updates.installNode`: downloads, verifies, and unpacks `node` into `<data>/node/<dist>` using real HTTP + tar.
 fn install_own_node(
   w : World,
@@ -313,7 +346,9 @@ fn install_own_node(
       }
     },
     fn(url : String, dest : String) -> Result[Unit, String] {
-      host_upkeep::fetch_file(w, stop, url, "", dest, OWN_NODE_ARCHIVE_MAX, "", 300000)
+      fetch_unstalled(w, stop, dest, fn(until : host_runtime::CancelToken) -> Result[Unit, String] {
+        host_upkeep::fetch_file(w, until, url, "", dest, OWN_NODE_ARCHIVE_MAX, "", 300000)
+      })
     },
     fn(tar_prog : String, archive_file : String, unpacked_dir : String) -> Result[Unit, host_upkeep::Said] {
       let tar_plan = How::{ program: tar_prog, args: ["-xf", archive_file, "-C", unpacked_dir].to_imm(), node: None, no_update: None }
@@ -385,7 +420,7 @@ fn place_own_node_with(
     Ok(_) => ()
     Err(e) => {
       let _ = station_sys::unlink(file)
-      return Err(host_upkeep::Said::Text(e))
+      return Err(if e == DOWNLOAD_STALLED { said("station.updates.downloadStalled", []) } else { host_upkeep::Said::Text(e) })
     }
   }
   let got_sha = sha256_file_under(home, archive, stop)

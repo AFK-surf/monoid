@@ -4,6 +4,7 @@ import "station_common"
 struct DesktopAudio {
   opus : Bool
   mut enabled : Bool
+  mut refused : Bool
   mut asked : Bool
   mut codec : String
   mut packet : Option[Bytes]
@@ -17,7 +18,7 @@ struct DesktopAudio {
 }
 
 fn DesktopAudio::new(opus : Bool) -> DesktopAudio {
-  DesktopAudio::{opus,enabled:false,asked:false,codec:"pcm_s16le",packet:None,spoken:"",sound:true,timed:false,
+  DesktopAudio::{opus,enabled:false,refused:false,asked:false,codec:"pcm_s16le",packet:None,spoken:"",sound:true,timed:false,
     video_at:0L,timestamps:[],timestamp_slot:0,silence:0}
 }
 
@@ -27,8 +28,14 @@ fn DesktopAudio::request(self : DesktopAudio, write : (String) -> Result[Unit,St
   else { self.enabled = false }
 }
 
+/// The view's info says whether it captures sound. A refused capture stays off.
+fn DesktopAudio::offered(self : DesktopAudio, on : Bool) -> Unit {
+  self.enabled = on && !self.refused
+}
+
+/// The sound's config can come before the view's info: Windows starts its sound on a thread of its own, while the info
+/// waits for the display's capture and encoder. So the config is read whether or not the sound is on yet.
 fn DesktopAudio::receive(self : DesktopAudio, kind : Int, data : Bytes) -> Unit {
-  if !self.enabled { return }
   if kind == 8 {
     let doc = match base_codec::json_parse(data.to_string()) { Ok(doc) => doc; Err(_) => base_codec::json_null() }
     let codec = station_common::json_str_field(doc,"codec").unwrap_or("")
@@ -36,11 +43,12 @@ fn DesktopAudio::receive(self : DesktopAudio, kind : Int, data : Bytes) -> Unit 
     station_common::json_int_field(doc,"sampleRate") == Some(48000) && station_common::json_int_field(doc,"channels") == Some(2) {
       self.codec = codec
     } else {
+      self.refused = true
       self.enabled = false
       self.packet = None
     }
   }
-  if kind != 9 || !self.asked { return }
+  if kind != 9 || !self.enabled || !self.asked { return }
   self.asked = false
   let size = data.length()-8
   if (self.codec == "pcm_s16le" && size != 3840) || (self.codec == "opus" && (size < 1 || size > 1275)) {

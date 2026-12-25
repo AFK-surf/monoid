@@ -61,10 +61,10 @@ test "w175 member events preempt background work only with a listener" (w : Worl
     running: false, spare: false, rates: false, live: [], live_subs: [], host: false,
     logs: [], logins: Map::new(), profile_patch: true, compat: runtime_compat_from_headers("{}"),
   })
-  let start = events_now()
+  let start = overview_now()
   ev.overviews.accounts_changed_background(start + 60000L)
   ev.overview_soon()
-  sched_must(ev.overviews.due >= start && ev.overviews.due <= events_now(), "listener preempts")
+  sched_must(ev.overviews.due >= start && ev.overviews.due <= overview_now(), "listener preempts")
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
@@ -160,7 +160,7 @@ fn W175Stream::publish(self : W175Stream, view : String) -> Unit {
   match change.patch(true, false) {
     Some((patch, merged)) => {
       self.frames += 1
-      self.rows += change.items.length()
+      self.rows += (match change.profiles { Some(p) => p.items.length(); None => 0 })
       self.bytes += ("id: run." + self.frames.to_string() + "\nevent: overview-patch\ndata: " + patch + "\n\n").length()
       self.told = merged
     }

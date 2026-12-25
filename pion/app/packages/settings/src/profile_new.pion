@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "signals"
 
 // A new profile's draft on a station, as the core's add flow has it (`profileFlow`; its page sfpages new_profile.mbt):
@@ -75,7 +76,7 @@ pub fn drop_login(core : Core, station : String, n : NewProfile) -> Unit {
   n.gen += 1
   if n.login.get() != "" {
     let made = match pending_login(core, station, n.login.get()) {
-      Some(l) => has(Some(l), "created")
+      Some(l) => l.created is Some(_)
       Option::None => false
     }
     if !made {
@@ -98,17 +99,10 @@ pub fn new_profile_signing_in(station : String) -> Bool {
 
 ///|
 /// A sign-in under way on a station, by its id (its overview's `logins`, that part alone).
-pub fn pending_login(core : Core, station : String, id : String) -> Option[codec::Json] {
-  match station_part_in(core, workspace_of(station), station, "logins") {
-    Some(codec::Json::Array(a)) => {
-      for l in a {
-        if text(Some(l), "id") == id {
-          return Some(l)
-        }
-      }
-      Option::None
-    }
-    _ => Option::None
+pub fn pending_login(core : Core, station : String, id : String) -> Option[core_bus::TypedPendingLogin] {
+  match (pending_logins_read.v)(station_part_in(core, workspace_of(station), station, "logins")) {
+    Some(ls) => collections::arr_iter(ls.to_array()).find_first(fn(l) { l.id == id })
+    Option::None => Option::None
   }
 }
 

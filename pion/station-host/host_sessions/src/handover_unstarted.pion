@@ -34,7 +34,7 @@ fn end_unstarted(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, owne
   })?
   match owner.active.get(key) {
     Some(run) if run.turn == turn => {
-      let _ = owner.active.remove(key)
+      owner.active_drop(key)
       sync_owner_read_procs(owner)
       match w_opt { Some(w) => run.input.release(w); None => () }
     }

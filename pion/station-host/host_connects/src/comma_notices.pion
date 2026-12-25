@@ -4,8 +4,8 @@ import "base_codec"
 // while the socket is up. A turn's `cmft.usage` the socket could not take is kept, CMFT_USAGE_PENDING_MOST at most,
 // and sent again under the same `id`, in order, before the next and as the socket comes back; a `cmft.draft` shows
 // what a turn does now and is let go when it cannot be sent at once, but its last (`idle`), which is kept as `usage`
-// is. A session's newer draft lets go of its `idle` still queued, so an `idle` kept never follows the next turn's
-// `working`.
+// is. A session's newer draft lets go of its `idle` still queued, but one naming the messages its turn took
+// (`source_message_ids`): nothing else says them where the turn called no tool, so it goes first, in its place.
 
 let CMFT_USAGE_PENDING_MOST : Int = 256
 let CMFT_DRAFT_SEND_MS : Int64 = 1000L
@@ -24,7 +24,15 @@ fn comma_notice_field(params : String, name : String) -> String {
   }
 }
 
-/// A session's `idle` still queued let go of as a newer draft of it comes, and the kept notices beyond
+/// Whether a queued draft tells no more than its status: one that names messages is not made up for by a newer one.
+fn comma_draft_names_none(params : String) -> Bool {
+  match base_codec::json_parse(params) {
+    Ok(j) => match base_codec::json_get(j, "source_message_ids") { Some(Arr(ids)) => ids.length() == 0; _ => true }
+    Err(_) => true
+  }
+}
+
+/// A session's `idle` still queued that names no message let go of as a newer draft of it comes, and the kept notices beyond
 /// CMFT_USAGE_PENDING_MOST, the oldest first, let go (cmft.ts `CMFT_USAGE_PENDING_MAX`).
 fn comma_notices_bound(queued : Array[QueuedOutbound]) -> Unit {
   let n = queued.length()
@@ -34,7 +42,7 @@ fn comma_notices_bound(queued : Array[QueuedOutbound]) -> Unit {
       let older : Array[QueuedOutbound] = []
       for i in 0..<(n - 1) {
         match queued[i].cmd {
-          Notify(m2, p2) if m2 == "cmft.draft" && chat != "" && comma_notice_field(p2, "chat_key") == chat && comma_notice_field(p2, "status") == "idle" => ()
+          Notify(m2, p2) if m2 == "cmft.draft" && chat != "" && comma_notice_field(p2, "chat_key") == chat && comma_notice_field(p2, "status") == "idle" && comma_draft_names_none(p2) => ()
           _ => older.push(queued[i])
         }
       }

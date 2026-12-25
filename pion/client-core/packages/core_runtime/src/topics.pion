@@ -16,9 +16,11 @@ fn emit_refresh_for(
   emit_archive_ui_config_changes(sess)
 }
 
-/// The archive and searches of each workspace whose `ui_config.chats_mine_only` turned read again (they show the
-/// viewer's own alone there): only then, never as every cloud commit.
+/// The archive pages made of something else now (a station named, added or gone, whose archive the viewer may see:
+/// `ClientCore::archive_moved`) read again, and the searches of each workspace whose `ui_config.chats_mine_only` turned
+/// (they show the viewer's own alone there): only then, never as every cloud commit.
 fn emit_archive_ui_config_changes(sess : RuntimeSession) -> Unit {
+  emit_topic_refresh(sess, "archive", only=fn(topic : protocol::Topic) -> Bool { sess.core.archive_moved(topic) })
   let flipped = sess.core.take_ui_config_changed_ws()
   if flipped.length() == 0 {
     return
@@ -30,7 +32,6 @@ fn emit_archive_ui_config_changes(sess : RuntimeSession) -> Unit {
       _ => flipped.contains(shown)
     }
   }
-  emit_topic_refresh(sess, "archive", only=in_flipped)
   emit_topic_refresh(sess, "search", only=fn(topic : protocol::Topic) -> Bool {
     in_flipped(topic) || !(topic.param("elsewhere") is Some(base_codec::Json::Bool(false)))
   })
@@ -217,6 +218,7 @@ fn emit_topic_refresh_sliced(
   only_sub_ids : Option[Map[Int64, Bool]] = None,
   skip_core_deltas : Bool = false,
   should_yield : Option[() -> Bool] = None,
+  why : Option[String] = None,
 ) -> RefreshLeft {
   // (a slot let go of says nothing more, whatever answer of before reaches it: what it held is another's, or
   // waiting, now)
@@ -275,7 +277,7 @@ fn emit_topic_refresh_sliced(
   if dirty_more {
     return RefreshLeft::DirtyPages
   }
-  let chat_work = if topic_name == "chats" { sess.core.start_chat_list_work() } else { None }
+  let chat_work = if topic_name == "chats" { sess.core.start_chat_list_work(why=chat_list_why(why, changed_keys.is_some(), header_only, deferred_only)) } else { None }
   let readers = if topic_name == "chat" && touched_threads is Some(keys) {
     runtime_chat_readers(sess, sess.core.chat_frame_candidates(keys, unresolved_chat_ids))
   } else {
@@ -347,6 +349,7 @@ fn emit_topic_refresh_sliced(
     sub.unseen_change = false
     let began = sess.sh.rt.now()
     let mark = turn_mark(sess)
+    mark.sample_opening(sub.opening)
     // (a chat's page made again for what changed in it: how long, by part, `report_chat_update`)
     let parts_from = if topic_name == "chat" && sub.opening.is_none() { Some(sess.core.chat_update_parts_now()) } else { None }
     let got = evaluate_runtime_topic(sess, sub.id, sub.topic, changed_keys=changed_keys, header_only=header_only, chat_work=chat_work, opening=sub.opening)
@@ -435,6 +438,12 @@ fn emit_topic_refresh_sliced(
   }
   sess.core.finish_chat_list_work(chat_work)
   RefreshLeft::Done
+}
+
+/// Why chat lists are made again, as it is reported: asked for named chats, the header, what was left behind while
+/// the app was hidden, or the cause the frame said (`FrameRefresh.why`) of a whole list.
+fn chat_list_why(why : Option[String], keyed : Bool, header_only : Bool, deferred_only : Bool) -> String {
+  if header_only { "header" } else if keyed { "changed" } else if deferred_only { "shown" } else { why.unwrap_or("whole") }
 }
 
 /// What only the runtime knows as `sess.core` answers `chats`, `chat` and `stations` for it: the wall clock and

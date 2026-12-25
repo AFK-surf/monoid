@@ -69,6 +69,14 @@ test "scheduling.policy: none configured reads epoch 0 and no policy, with the d
   maple.answer("GET", "/scheduling/policy", 200, "{\"ok\":true,\"epoch\":0,\"policyHash\":\"\",\"policy\":null,\"defaultPolicy\":" + SC_POLICY + ",\"shadowStats\":" + SC_STATS + "}")
   let _ = rt.run_ready()
   sc_is(ch_at(ch_later(core, 3), ["ok"]), "{\"supported\":true,\"station\":\"" + ch_st("st1") + "\",\"epoch\":0,\"policyHash\":\"\",\"policy\":null,\"defaultPolicy\":" + SC_POLICY + ",\"shadowStats\":" + SC_STATS + "}", "the default")
+  // (whether the station would take a change from this member, as it says it; not said where it is no yes or no)
+  for said in [("true", ",\"canEdit\":true"), ("false", ",\"canEdit\":false"), ("\"yes\"", "")] {
+    let _ = ch_call(core, 4, "scheduling.policy", "{\"stations\":" + sc_stations(["st1"]) + "}")
+    let _ = rt.run_ready()
+    maple.answer("GET", "/scheduling/policy", 200, "{\"ok\":true,\"epoch\":0,\"policyHash\":\"\",\"policy\":null,\"canEdit\":" + said.0 + ",\"shadowStats\":" + SC_STATS + "}")
+    let _ = rt.run_ready()
+    sc_is(ch_at(ch_later(core, 4), ["ok"]), "{\"supported\":true,\"station\":\"" + ch_st("st1") + "\",\"epoch\":0,\"policyHash\":\"\",\"policy\":null,\"defaultPolicy\":null,\"shadowStats\":" + SC_STATS + said.1 + "}", "canEdit " + said.0)
+  }
 }
 
 test "scheduling.policy: stations all from before say it is not supported, never an error" {
@@ -212,4 +220,46 @@ test "scheduling.station and scheduling.setStation target only the named station
       ch_must(elm.count(method, "/scheduling/station") == 0, "no fallback to another station")
     }
   }
+}
+
+test "scheduling.setPolicy: writes the policy to the named station alone, against the epoch and hash it was read at" {
+  let rt = effect::Runtime::new()
+  let (core, maple, elm, _) = sc_core(rt)
+  let params = "{\"station\":\"" + ch_st("st1") + "\",\"policy\":" + SC_POLICY + ",\"expectedEpoch\":3,\"expectedHash\":\"a1b2\"}"
+  ch_must(ch_call(core, 1, "scheduling.setPolicy", params).is_none(), "answered later")
+  let _ = rt.run_ready()
+  sc_is(sc_j(maple.body_of("PUT", "/scheduling/policy")), "{\"policy\":" + SC_POLICY + ",\"expectedEpoch\":3,\"expectedHash\":\"a1b2\"}", "what is sent")
+  maple.answer("PUT", "/scheduling/policy", 200, "{\"ok\":true,\"epoch\":4,\"policyHash\":\"c3d4\",\"policy\":" + SC_POLICY + "}")
+  let _ = rt.run_ready()
+  sc_is(ch_at(ch_later(core, 1), ["ok"]), "{\"supported\":true,\"station\":\"" + ch_st("st1") + "\",\"epoch\":4,\"policyHash\":\"c3d4\",\"policy\":" + SC_POLICY + ",\"defaultPolicy\":null,\"shadowStats\":null}", "what stands now")
+  ch_must(elm.count("PUT", "/scheduling/policy") == 0, "no other station written")
+}
+
+test "scheduling.setPolicy: one changed meanwhile, refused or failed is an error, never tried on another station" {
+  for status in [403, 404, 409, 500] {
+    let rt = effect::Runtime::new()
+    let (core, maple, elm, _) = sc_core(rt)
+    let params = "{\"station\":\"" + ch_st("st1") + "\",\"policy\":" + SC_POLICY + ",\"expectedEpoch\":3,\"expectedHash\":\"a1b2\"}"
+    let _ = ch_call(core, 1, "scheduling.setPolicy", params)
+    let _ = rt.run_ready()
+    maple.answer("PUT", "/scheduling/policy", status, "{\"ok\":false,\"error\":\"no\",\"epoch\":5,\"policyHash\":\"e5\"}")
+    let _ = rt.run_ready()
+    let code = ch_text(ch_later(core, 1), ["error", "code"])
+    ch_must(code == "http_" + status.to_string(), "status " + status.to_string() + ": " + code)
+    ch_must(elm.count("PUT", "/scheduling/policy") == 0, "no other station written")
+  }
+}
+
+test "scheduling.setPolicy: asked without a policy, an epoch or a hash, nothing is sent" {
+  let rt = effect::Runtime::new()
+  let (core, maple, _, _) = sc_core(rt)
+  let st = "\"station\":\"" + ch_st("st1") + "\""
+  let mut id = 1
+  for params in ["{" + st + "}", "{" + st + ",\"policy\":null,\"expectedEpoch\":3,\"expectedHash\":\"a\"}", "{" + st + ",\"policy\":{},\"expectedHash\":\"a\"}", "{" + st + ",\"policy\":{},\"expectedEpoch\":3}"] {
+    let (code, _) = ch_refused(core, id, "scheduling.setPolicy", params)
+    ch_must(code == "invalid_params", params)
+    id += 1
+  }
+  let _ = rt.run_ready()
+  ch_must(maple.count("PUT", "/scheduling/policy") == 0, "nothing sent")
 }

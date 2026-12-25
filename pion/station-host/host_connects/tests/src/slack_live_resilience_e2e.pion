@@ -691,7 +691,7 @@ fn test_slack_disconnect_hydration_and_no_starvation_e2e(w : World, base : Strin
     let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), ("http://127.0.0.1:" + http_port.to_string()).as_cstr(), 1)
     let _ = host_connects::with_connects(w, dir, "", fn(h : host_connects::ConnectsHandle) -> Unit {
       let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(32)
-      let on_change : Channel[Bool] = Channel::new(16)
+      let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
       let ctl = host_connects::ConnectsCtlQueue::new()
       host_connects::start_live_connects(w, s, dir, h, taken_by_actor(s, inbound, stop), on_change, stop, ctl)
       let fail_rn = fn(msg : String) -> Unit {

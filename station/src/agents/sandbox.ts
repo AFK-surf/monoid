@@ -1,4 +1,4 @@
-// Sandboxes as targets of station_task (托管重任务, 左子健 2026-11-13: 「直接写 station 配置就好吧，然后就多一个可以排任务的
+// Sandboxes as targets of station_task (托管重任务, 2026-11-13: 「直接写 station 配置就好吧，然后就多一个可以排任务的
 // 目标」): each of config.json's `sandboxes` is an l4es front door (`{name}.WORKSPACE@host`, at a size of its operator's),
 // listed by station_list and sent tasks by its name as a station is. Nothing is installed there and no agent runs there:
 // the station takes the task itself (jobs/remote.ts `ask`), as its own job, and runs its command in a sandbox of the

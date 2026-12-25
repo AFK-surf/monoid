@@ -85,8 +85,9 @@ pub fn remote_workspace_off_reset() -> Unit {
 pub let agent_click_model_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 ///|
-/// Whether 2026's Christmas (the recap, its replay buttons, the winter snow) is on: for everyone, once the prefs have come
-/// (features_from_prefs), so nothing of it shows before what says the recap was seen. Followed.
+/// Whether 2026's Christmas (the recap, its replay buttons, the winter snow, `/noel`) is on: for everyone but a newcomer
+/// (the prefs' `newcomer`), once the prefs have come (features_from_prefs), so nothing of it shows before what says the
+/// recap was seen. Followed.
 // monoid-process-global: the device's prefs have come, one for every window as they are
 pub let christmas_recap_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
@@ -282,7 +283,7 @@ pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
     }
   }
   agent_click_model_feature.set(settings::feature_from(prefs, "agentClickModel"))
-  christmas_recap_feature.set(prefs is Some(_))
+  christmas_recap_feature.set(prefs is Some(_) && !settings::flag(prefs, "newcomer"))
   classic_snapshot.set(classic_snapshot_of(prefs))
   settings::classic_settle(prefs)
   let cq = settings::feature_from(prefs, "cmdQuote")
@@ -731,6 +732,19 @@ pub fn focus_said_of(src : Source, wid : Int, params : collections::OrderedMap[S
 }
 
 ///|
+/// Tells the core the station the page on show in window `wid` is about (`address`; "" as it is left), through `call`
+/// (its source's): the core links it while it shows, whichever workspace it is in, though 同步所有 workspace is off.
+/// Nothing of a window closed already: the core let go of all it told (focus_window_closed).
+pub fn focus_station_said(call : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit, wid : Int, address : String) -> Unit {
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(address))])
+  if wid > 0 {
+    guard collections::arr_iter(ui::windows_open_here()).any(fn(w) { w.0 == wid }) else { return }
+    params.set("window", codec::Json::Number(wid.to_double(), Option::None))
+  }
+  call("client.focus", codec::Json::Object(params), answer_unread)
+}
+
+///|
 /// Tells the core where the attention of window `wid` of this run beside its first is (`client.focus {window, visible,
 /// focused, workspace}`), as the host says of that window alone (@ui.window_visible_of, window_focused_of): its own,
 /// never the first window's nor another's (attend is the first's). Only a change is told.
@@ -783,7 +797,7 @@ fn focus_window_closed(wid : Int) -> Unit {
 fn system_said(json : String) -> Unit {
   let mut short_of_memory = false
   if (match codec::parse_json(json) { Ok(x) => x, Err(_) => codec::Json::Null }) is codec::Json::Object(m) {
-    if collections::ordered_map_get_mapkey(m, "url_failed") is Some(codec::Json::True) {
+    if collections::ordered_map_get_mapkey(m, "url_failed") is Some(codec::Json::True) && !monoid_open_next() {
       toast_later(sf::t("android-misc.link.cantOpen"))
     }
     // (iOS, short of memory: what is on screen goes on; the core lets go of what it can make again, told below)
@@ -803,6 +817,8 @@ fn system_said(json : String) -> Unit {
       hostapi::SystemSaid::Over(over) => share_over.set(over)
       // Android 12+ system launch splash overlay state (true until exit callback removes it or fallback fires)
       hostapi::SystemSaid::Splash(held) => system_splash_held.set(held)
+      // back from the app a link opened: that link did not fail
+      .Shown(_) => monoid_ways.v = monoid_ways_none()
       // a tab or an item of the system's own bars chosen (sfdesk's rail_native.mbt takes it as it draws)
       // a tab or an item of the system's own bars chosen (sfdesk's rail_native.mbt takes it as it draws)
       .NavTapped(id) => {

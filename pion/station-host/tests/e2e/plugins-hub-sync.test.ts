@@ -102,8 +102,13 @@ test("plugins kept level between three stations with the hub on: head by the hub
     workspace: WS, workspace_name: "Team", name: id.slice(0, 4), relay_url: "", relay_urls: [], revocations: [],
     peers: peersReady ? peersOf(id) : peersOf(id).filter((p) => p.id === id), hub: { url: hubUrl, workspaces: [WS] },
   }));
-  const { hubs, viaHub, push } = hub;
+  const { hubs, hubUrl, viaHub, push } = hub;
   for (const s of [a, b, c]) {
+    // (the hub alone, never iroh in its place: a station has at most two background asks to another under way by the
+    // hub, and with `fallback`, which a hub the cloud names always has, one more goes by iroh at once. As the stations
+    // are told of each other, the memory, the policy, the MCP and the plugins ask together: whether the head went by
+    // the hub was a race of these asks.)
+    writeFileSync(join(s.data, "config.json"), JSON.stringify({ language: "en", hub: { url: hubUrl, fallback: false } }));
     mkdirSync(join(s.data, "mesh"), { recursive: true });
     writeFileSync(join(s.data, "mesh", "cloud.json"), hub.cloud(s.id));
   }

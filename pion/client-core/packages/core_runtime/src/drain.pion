@@ -98,6 +98,8 @@ struct FrameRefresh {
   /// its readers are made, and what `sess.core` says of the topic itself was said already.
   only_sub_ids : Option[Map[Int64, Bool]]
   skip_core_deltas : Bool
+  /// What had a whole chat list made again, as it is reported (`chat_list_why`).
+  why : Option[String]
 }
 
 /// The topics the frames drained said again, in the order they were said, under the account they were said of: each
@@ -294,6 +296,7 @@ fn refresh_later(
   lists : Option[OverlayLists] = None,
   sliced : Option[SlicedChats] = None,
   place_only : Bool = false,
+  why : Option[String] = None,
 ) -> Unit {
   let q = sess.refreshes
   if q.epoch != sess.core.account_epoch {
@@ -323,6 +326,7 @@ fn refresh_later(
     dirty_pages,
     only_sub_ids: None,
     skip_core_deltas: false,
+    why,
   })
 }
 
@@ -359,6 +363,7 @@ fn run_frame_refresh(
     only_sub_ids=r.only_sub_ids,
     skip_core_deltas=r.skip_core_deltas,
     should_yield=may_yield,
+    why=r.why,
   )
   sess.telemetry.steps.note_part("refresh", r.name, from, pion_core_mono_us())
   let rest = match left {
@@ -680,7 +685,9 @@ fn wake_spent(own : Int64, wake_from : Int64, wake_yielded : Array[Bool]) -> Boo
 /// only by a wake with its slice left and no message of the app's waiting, never inside one being taken (`spent`).
 fn telemetry_turn_noted(dev : RuntimeSession, steps : CoreSteps, next : Option[Int64], spent : Bool) -> Option[Int64] {
   let from = pion_core_mono_us()
-  let mut due = next
+  // (the device's one decision, once for every account; what of it was refused, tried again as it is due)
+  note_accounts_unread(dev)
+  let mut due = earlier_due(next, reports_again_due(dev))
   for slot in all_slots(dev) {
     due = client_telemetry_turn(slot, due, later=spent || app_waits())
   }
@@ -962,16 +969,7 @@ fn drain_slot_frame(
         }
         sync::ChatRefresh::Topic(name, only) => refresh_later(sess, name, only=Some(only))
         sync::ChatRefresh::Chat(threads, unresolved) => refresh_later(sess, "chat", touched_threads=threads, unresolved_chat_ids=unresolved)
-        sync::ChatRefresh::Chats(keys) => {
-          let lists = if keys.is_none() && !t.chat_all && evs.length() == 1 && t.overlay_workspace is Some(ws) {
-            overlay_lists(sess, ws, evs[0], call)
-          } else if call is Some(c) && keys is Some(ks) && ks.length() == 1 && evs.length() == 1 &&
-          evs[0] is sync::CoreEvent::ThreadReadChanged(_, _, _, _) {
-            c.read_lists(sess, ks[0])
-          } else { None }
-          let sliced = if keys.is_none() && lists.is_none() && call is Some(c) { c.sliced_chats(sess) } else { None }
-          refresh_later(sess, "chats", changed_keys=keys, lists=lists, sliced=sliced)
-        }
+        sync::ChatRefresh::Chats(keys) => chats_later(sess, evs, t, keys, call)
         sync::ChatRefresh::ChatsHead => refresh_later(sess, "chats", changed_keys=Some([]), header_only=true)
         sync::ChatRefresh::Made(sent) => {
           for one in sent {
@@ -1004,7 +1002,7 @@ fn drain_slot_frame(
   for name in touched {
     if !whole_queued.contains(name) {
       whole_queued.push(name)
-      refresh_later(sess, name)
+      refresh_later(sess, name, why=Some("device"))
     }
   }
   let place_only = sess.core.only_group_place()
@@ -1018,7 +1016,7 @@ fn drain_slot_frame(
       _ => windows
     }
     if only.is_some() {
-      refresh_later(sess, "chats", only=only, place_only=place_only && windows.is_none())
+      refresh_later(sess, "chats", only=only, place_only=place_only && windows.is_none(), why=Some(if windows.is_some() { "window" } else { "paging" }))
     }
   }
   // the stations whose down cause moved as the cloud's socket went or came (`recause_station_links`): their pages told
@@ -1116,14 +1114,9 @@ fn drain_slot_frame(
       }
     }
   }
-  // a station's cloud moved: the lock's `monoidHint` (`cc_lock_brands.pion`)
-  let lock_brands_any = sess.core.take_lock_brands_touched()
-  if lock_brands_any {
-    refresh_later(sess, "lock")
-  }
   let full_any = sess.db.take_full_changed()
   if full_any { refresh_later(sess, "status") }
-  let lock_any = lock_draft_any || pair_prompts || pair_lock || lock_brands_any
+  let lock_any = lock_draft_any || pair_prompts || pair_lock
   let told_any = choose_told.length() + recaused.length() + changelog_told.length() + host_told.length() + touched_told.length() + (if grouped_or_windows { 1 } else { 0 }) + (if adb_any { 1 } else { 0 })
   let mut clean_send = false
   if call is Some(c) {
@@ -1178,11 +1171,42 @@ fn drain_slot_frame(
   if clean_archive_out is Some(out) && out.length() > 0 {
     out[0] = clean_archive
   }
-  if !defer_refreshes || !(clean_send || clean_archive) || sess.refreshes.left() > FRAME_REFRESHES_MOST {
+  let run_now = !defer_refreshes || !(clean_send || clean_archive) || sess.refreshes.left() > FRAME_REFRESHES_MOST
+  if run_now {
     let _ = run_frame_refreshes(sess, whole=whole, wake_from=wake_from, yield_first=yield_first)
+  }
+  // (after the frame's own refreshes: a page they made said its count already. Left to the turn that comes at once after
+  // this one, so what they gave way to goes first; made here only down to what may wait)
+  if sess.core.take_letter_counts_moved() is Some(threads) {
+    refresh_later(sess, "chat", touched_threads=Some(threads))
+    if sess.refreshes.left() > FRAME_REFRESHES_MOST { let _ = run_frame_refreshes(sess, whole=whole, wake_from=wake_from, yield_first=yield_first) }
   }
   if targets.length() > 0 { sess.core.end_focus_bindings() }
   true
+}
+
+/// The chat lists said again for what `evs`, the frame's events, moved: in a pass of the call's own where one stands.
+fn chats_later(sess : RuntimeSession, evs : Array[sync::CoreEvent], t : sync::ChatTally, keys : Option[Array[(String, String)]], call : Option[CallRefresh]) -> Unit {
+  let lists = if keys.is_none() && !t.chat_all && evs.length() == 1 && t.overlay_workspace is Some(ws) {
+    overlay_lists(sess, ws, evs[0], call)
+  } else if call is Some(c) && keys is Some(ks) && ks.length() == 1 && evs.length() == 1 &&
+  evs[0] is sync::CoreEvent::ThreadReadChanged(_, _, _, _) {
+    c.read_lists(sess, ks[0])
+  } else { None }
+  let sliced = if keys.is_none() && lists.is_none() && call is Some(c) { c.sliced_chats(sess) } else { None }
+  refresh_later(sess, "chats", changed_keys=keys, lists=lists, sliced=sliced, why=Some(chats_event_why(evs)))
+}
+
+/// What the frame's events were, never how much of the lists they had made again: `overlay` where all were what a person
+/// did here, shown at once or taken back.
+fn chats_event_why(evs : Array[sync::CoreEvent]) -> String {
+  for ev in evs {
+    match ev {
+      sync::CoreEvent::OverlayApplied(_, _, _) | sync::CoreEvent::OverlayRolledBack(_, _, _, _, _) => ()
+      _ => return "event"
+    }
+  }
+  if evs.length() > 0 { "overlay" } else { "event" }
 }
 
 // Only the current, single, visible reader can use its last projection.

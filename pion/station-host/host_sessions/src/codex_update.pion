@@ -1,0 +1,146 @@
+import "base_codec"
+import "host_mesh"
+import "sql_db"
+import "station_drivers"
+import "station_ops"
+import "station_store"
+
+// A turn Codex refused because it is too old for the turn's model (actor.ts `codexTooOld`, mb-actor.ts `updateCodex`):
+// its chat is told, the updates actor updates the Codex the software page shows (host_main `updates_old_codex.pion`),
+// and the chat goes on with its work in the conversation it was in. The turn is kept meanwhile as one suspended, so a
+// stop, a message or a station stopping finds it. Once for each piece of work: a turn that goes on so and is refused
+// again says so.
+
+let CODEX_RETRY : String = "codex_retry"
+
+struct CodexUpdates {
+  replies : host_mesh::ReplyQueue
+  // By session, the ask that is for its turn (an answer to another is dropped) and the app-server it ran on (its slot).
+  waiting : Map[String, (Int64, SuspendedAuthTurn, Int)]
+  mut next : Int64
+}
+
+fn CodexUpdates::new() -> CodexUpdates { CodexUpdates::{ replies: host_mesh::ReplyQueue::new(), waiting: Map::new(), next: 0L } }
+
+fn CodexUpdates::turn_of(self : CodexUpdates, key : String) -> Option[String] {
+  match self.waiting.get(key) { Some((_, wt, _)) => Some(wt.run.turn); None => None }
+}
+
+fn CodexUpdates::let_go(self : CodexUpdates, key : String) -> Option[String] {
+  let turn = self.turn_of(key)
+  let _ = self.waiting.remove(key)
+  turn
+}
+
+fn CodexUpdates::take_all(self : CodexUpdates) -> Array[SuspendedAuthTurn] {
+  let out : Array[SuspendedAuthTurn] = []
+  for key in self.waiting.keys() { out.push(self.waiting[key].1) }
+  self.waiting.clear()
+  out
+}
+
+// The version the app-server `turn` ran on said, the command it was started by, and its slot (-1: gone).
+fn codex_ran_on(owner : TurnOwner, key : String, turn : String) -> (String, String, Int) {
+  for id in owner.accounts.keys() {
+    let account = owner.accounts[id]
+    if !account.serves(key, turn) { continue }
+    let mut version = ""
+    account.version.with_lock(fn(kept) { if kept.length() > 0 { version = kept[0] } })
+    return (version, account.program, account.slot)
+  }
+  ("", "", -1)
+}
+
+// Whether the turn that ended is kept until Codex is updated: one with no state said, not itself such a retry.
+fn codex_update_asked(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, run : Running, error : Option[String], fail_kind : TurnFailKind, now_ms : Int64) -> Bool {
+  let why = match error { Some(e) if codex_too_old(e) => e; _ => return false }
+  if session_runtime_of(db, key) != "codex" || session_archived(db, key) { return false }
+  match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NULL AND kind<>?3", [base_codec::json_str(run.turn), base_codec::json_str(key), base_codec::json_str(CODEX_RETRY)]) {
+    Ok(Some(_)) => ()
+    _ => return false
+  }
+  let door = match updates_door_for(owner.data) { Some(d) => d; None => return false }
+  let updates = owner.failover.codex_updates
+  updates.next += 1L
+  let (version, program, slot) = codex_ran_on(owner, key, run.turn)
+  if !door.old_codex(version, program, host_mesh::Reply::{ queue: updates.replies, token: updates.next, wake: MESH_WAKE }) { return false }
+  updates.waiting.set(key, (updates.next, SuspendedAuthTurn::{ key: key, run: run, error_msg: why, fail_kind: fail_kind, login_gen: 0L, suspended_at_mono_ms: owner.mono_ms() }, slot))
+  let _ = owner.nudging.remove(key)
+  owner.release_slot(key)
+  owner.borrow.sync_local_active(owner)
+  let word = "station.notice.codexUpdating"
+  let coded = station_store::EntryNotice::coded(station_ops::notice_code(word))
+  let _ = turn_notice_at(db, key, run.turn, failover_words(w_opt, owner.data).tr(word, []), now_ms, bind_retry=false, notice=Some(coded), owner=Some(owner), w_opt=w_opt, data=owner.data)
+  true
+}
+
+// What the updates actor answered, each to the turn that asked and waits still. True when any was.
+fn codex_updates_taken(
+  w_opt : Option[World], s_opt : Option[Scope], engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, now_ms : Int64,
+  on_start~ : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]] = None,
+) -> Bool {
+  let updates = owner.failover.codex_updates
+  let mut any = false
+  while true {
+    let (token, said) = match updates.replies.try_recv() {
+      Ok(Some(r)) => (r.token, match r.result { Ok(a) => a.json(); Err(e) => base_codec::json_obj([("why", base_codec::json_str(e))]) })
+      _ => break
+    }
+    for key in updates.waiting.keys() {
+      let (asked, wt, slot) = updates.waiting[key]
+      if asked != token { continue }
+      let _ = updates.waiting.remove(key)
+      any = true
+      if prop(said, "why") is Str(_) {
+        codex_update_failed(w_opt, s_opt, engine, db, owner, wt, field(said, "why"), prop(said, "code"), now_ms)
+      } else {
+        codex_updated(w_opt, s_opt, engine, db, owner, wt, slot, now_ms, on_start)
+      }
+      break
+    }
+  }
+  any
+}
+
+fn codex_update_failed(w_opt : Option[World], s_opt : Option[Scope], engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, wt : SuspendedAuthTurn, why : String, code : base_codec::Json, now_ms : Int64) -> Unit {
+  fail_unread(w_opt, db, owner, wt.key, wt.run)
+  let word = "station.notice.codexUpdateFailed"
+  let text = "⚠️ " + failover_words(w_opt, owner.data).tr(word, [("why", why)])
+  let coded = station_ops::notice_code(word, args=[("why", if code is Obj(_) { code } else { base_codec::json_str(why) })], failed=true)
+  let _ = finish_with(
+    w_opt, engine, db, wt.key, wt.run.turn, Some(wt.error_msg), now_ms, ran=true,
+    comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()),
+    data=owner.data, s_opt=s_opt, opener=owner.opener, remote_live=owner.remote_live, fail_kind=wt.fail_kind, owner=Some(owner), owe=true,
+    said=Some((text, station_store::EntryNotice::coded(coded))),
+  )
+  surface_asked(db, owner, wt.key)
+  wake_turn_waiters(owner, wt.key)
+}
+
+// The app-server it ran on (`slot`: the turns assigned to it since forgot this one) is replaced first, so the turn begins
+// on the new one, its conversation resumed.
+// One whose words were never given (still opening) is given them again; else it is told to go on.
+fn codex_updated(
+  w_opt : Option[World], s_opt : Option[Scope], engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, wt : SuspendedAuthTurn, slot : Int, now_ms : Int64,
+  on_start : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]],
+) -> Unit {
+  match owner.accounts.get(wt.run.profile) {
+    Some(a) if a.slot == slot => owner.drain_codex(wt.run.profile, a)
+    _ => ()
+  }
+  engine.app.gen().counters.now = now_ms.to_double()
+  let _ = engine.end_turn(wt.run.turn, "failed", base_codec::json_str(failure_detail(wt.fail_kind, wt.error_msg, ran=true)), base_codec::json_null(), base_codec::json_null())
+  let resend = wt.run.opening && wt.run.prompt != ""
+  let thread = if wt.run.thread_id > 0L { sql_db::int64_to_json(wt.run.thread_id) } else { base_codec::json_null() }
+  let went = start_tools_resume_turn(
+    w_opt, s_opt, engine, db, owner, wt.key, wt.run.turn, thread, wt.run.thread_id, wt.run.trigger_ts, now_ms, false,
+    on_start~, pending=if resend { wt.run.pending } else { None }, kind=CODEX_RETRY,
+    prompt=if resend { wt.run.prompt } else { user_line(station_drivers::GO_ON_AFTER_CODEX_UPDATE) },
+  )
+  // (nothing begun: whoever waits for the chat's turn to end, a move, waits no more)
+  if !went {
+    let _ = engine.store("setRunning", [base_codec::json_str(wt.key), base_codec::json_bool(false)])
+    surface_asked(db, owner, wt.key)
+    wake_turn_waiters(owner, wt.key)
+  }
+}

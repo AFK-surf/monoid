@@ -1,0 +1,109 @@
+// A thread started in host_main's `owners` scope runs under its name (host_mesh shutdown_tracker.pion `owner_thread`),
+// so a stop that hangs on it says which it is, in whichever package it is started. What is checked is: no `spawn(owners`
+// with no name; `owners` given to nothing but the starts listed below, whose packages' every other thread with no name
+// is counted with whose scope it is in. Not seen: a new thread of host_connects outside drive_peer.pion, of
+// host_devices (a rig's `DevicesService` alone) or of host_vault (`test-proxy`, `test-ssh-agent` of the UI's asks, given
+// the admin pool's scope): host_devices and host_vault are below host_mesh or beside it, and cannot name one.
+
+// What may be given the `owners` scope.
+let OWNERS_GIVEN_TO : Array[String] = [
+  "admin_pool.start(", "admin_pool.run_worker(", "host_upkeep::ShareHandle::start(", "host_mesh::MeshDirHandle::start(",
+  "host_upkeep::CopiesHandle::start(", "host_connects::DriveService::start(", "host_upkeep::ProcessWatchHandle::start(",
+  "wire_process_watch_backfills(", "host_upkeep::GardenChatSync::start(", "host_upkeep::ManagedMcp::start(",
+  "host_upkeep::MemoryHandle::start(", "host_plugins::PluginsHandle::start(", "host_sessions::MoveHandle::start(",
+  "start_updates(", "host_sessions::XshareHandle::start(", "host_sessions::MoveItems::start(", "spawn_rig_host_bridge(",
+  "host_sessions::ReadIndexBuilder::start_with_gate(", "upkeep.start_patrol(", "host_upkeep::start_patrol(",
+  "host_devices::DevicesService::start(",
+]
+
+// The threads with no name of the packages started from there: how many each file starts, and whose scope that is.
+let OWNERS_ELSEWHERE : Array[(String, Int, String)] = [
+  ("host_connects/drive_peer.pion", 0, ""),
+  ("host_main/actors.pion", 2, "the parts' scope around the station's, joined after it"),
+  ("host_main/admin_drive.pion", 1, "the HTTP door's workers"),
+  ("host_main/admin_ops.pion", 1, "the doors' scope"),
+  ("host_main/copilot_door.pion", 1, "the HTTP door's workers"),
+  ("host_main/devices_connects.pion", 7, "a stream's or a dispatcher's own scope, joined by the named thread"),
+  ("host_main/lifecycle.pion", 5, "the supervisor's own scope"),
+  ("host_main/local_door.pion", 1, "the HTTP door's workers"),
+  ("host_main/main.pion", 5, "the version's, the checkpoint's and the doors' scopes"),
+  ("host_main/member_screen_stream.pion", 1, "a stream's own scope"),
+  ("host_main/peer_http.pion", 2, "a stream's own scope"),
+  ("host_main/preview.pion", 1, "the HTTP door's workers"),
+  ("host_main/preview_ws.pion", 4, "a stream's own scope"),
+  ("host_main/replica.pion", 1, "the exporter's own scope"),
+  ("host_main/rig.pion", 2, "the duplex dispatcher's and the doors' scopes"),
+  ("host_main/rig_cloud_sync.pion", 4, "the watcher's own scope, joined by the named thread"),
+  ("host_main/shutdown_watch.pion", 1, "the watch's own scope"),
+  ("host_main/updates_run.pion", 3, "a check's own scope, joined by the named thread"),
+  ("host_main/whole_device_stream.pion", 1, "a stream's own scope"),
+  ("host_mesh/peer_door.pion", 1, "the HTTP door's workers"),
+  ("host_mesh/presence_org_rpc.pion", 1, "the plane's own scope"),
+  ("host_mesh/presence_tools.pion", 5, "the plane's own scope"),
+  ("host_upkeep/actor.pion", 2, "the parts' scope around the station's, joined after it"),
+  ("host_upkeep/cloud_stop.pion", 1, "a pass's own scope, joined by the named thread"),
+  ("host_upkeep/copies_peer_close.pion", 1, "the caller's own scope, joined by the named thread"),
+  ("host_upkeep/file_search_parallel.pion", 6, "a search's own scope"),
+  ("host_upkeep/gpu_sample.pion", 3, "a sample's own scope"),
+  ("host_upkeep/log_export_unsent.pion", 2, "the ending process's own scope"),
+  ("host_upkeep/log_export_worker.pion", 2, "the log's scope, joined last"),
+  ("host_upkeep/machine_logins.pion", 1, "a read's own scope, joined by the named thread"),
+  ("host_upkeep/managed_mcp.pion", 8, "the actor's own scope, joined by the named thread"),
+  ("host_upkeep/search.pion", 2, "a search's own scope"),
+]
+
+fn guard_station_source(w : World, root : String, package : String, name : String) -> String {
+  match guard_read_text(w, root + "/pion/station-host/" + package + "/src/" + name) { Ok(s) => s; Err(_) => panic("read " + package + "/" + name) }
+}
+
+test "owners' scope: no thread is started in it with no name, and it is given only to the starts listed" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let found : Array[String] = []
+  let mut given = 0
+  for name in ["main.pion", "rig.pion"] {
+    let lines = guard_station_source(w, root, "host_main", name).split("\n")
+    for at in 0..<lines.length() {
+      let line = lines[at].trim()
+      if line.starts_with("//") || !line.contains("owners") || line.contains("fn(owners : Scope)") { continue }
+      if line.contains("spawn(owners") {
+        let next = if at + 1 < lines.length() { lines[at + 1] } else { "" }
+        if guard_spawns(line + "\n" + next).1 != 0 { found.push(name + ":" + (at + 1).to_string() + " no name") }
+        continue
+      }
+      let mut known = false
+      for x in OWNERS_GIVEN_TO { if line.contains(x) { known = true } }
+      if known { given += 1 } else { found.push(name + ":" + (at + 1).to_string() + " given to a start not listed") }
+    }
+  }
+  debug_assert(given > 20, "the sources read: " + given.to_string())
+  debug_assert(found.length() == 0, "name it (`host_mesh::owner_thread`), or list the start and name its threads: " + found.join("; "))
+}
+
+test "owners' scope: every thread of the packages started in it runs under a name, or is listed with whose scope it is in" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let found : Array[String] = []
+  let mut named = 0
+  for package in ["host_main", "host_upkeep", "host_mesh", "host_plugins", "host_connects"] {
+    for name in match guard_read_dir(w, root + "/pion/station-host/" + package + "/src") { Some(ns) => ns; None => panic("read_dir") } {
+      if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
+      let file = package + "/" + name
+      let mut most = 0
+      let mut listed = false
+      for x in OWNERS_ELSEWHERE { if x.0 == file { most = x.1; listed = true } }
+      if package == "host_connects" && !listed { continue }
+      let (by_name, bare) = guard_spawns(guard_station_source(w, root, package, name))
+      named += by_name
+      if bare != most { found.push(file + ": " + bare.to_string() + " with no name, " + most.to_string() + " listed") }
+    }
+  }
+  debug_assert(named > 80, "the packages' sources read: " + named.to_string())
+  debug_assert(found.length() == 0, "name them (`host_mesh::owner_thread`), or list whose scope they are in: " + found.join("; "))
+}
+
+test "the plane's inbox never holds up the start: it is made unopened, the plane starting after the parts that ask it" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  for name in ["main.pion", "rig.pion"] {
+    let text = guard_station_source(w, root, "host_main", name)
+    debug_assert(text.contains("PlaneInbox::new_unopened()") && !text.contains("PlaneInbox::new()"), name)
+  }
+}

@@ -39,6 +39,29 @@ test "place: members only, a policy that cannot be read is a 500, and none or of
   db.close()
 }
 
+test "a policy turned off places chats and tasks and picks accounts as none kept does, whatever rules it holds" {
+  let member = viewer_of("w1", true, "member")
+  let body = "{\"request\":{\"kind\":\"chat\",\"runtime\":\"claude\"}}"
+  let none = sched_db()
+  let off = sched_db()
+  sched_must(sched_policy_merge(off, "w-off", sched_kept(SCHED_T_OFF)) is Ok(_), "off kept")
+  // (a chat: each says off with no decision, so it is begun where it was asked)
+  let asked = fn(db : sql_db::Db, ws : String) -> base_codec::Json { sched_of(sched_place_now(sched_place_asked(db, host_mesh::Viewer::{ ..member, workspace: ws }, body))) }
+  let (a, b) = (asked(none, "w-none"), asked(off, "w-off"))
+  sched_must(field(a, "mode") == "off" && field(b, "mode") == "off" && prop(a, "decision") is Null && prop(b, "decision") is Null, "a chat: " + base_codec::json_stringify(b))
+  // (a task: the built-in policy, nothing judged beside it)
+  match (sched_task_policy(none, "w-none"), sched_task_policy(off, "w-off")) {
+    (Ok((p, s, None)), Ok((q, t, None))) => sched_must(s == "builtin" && t == s && base_codec::json_stringify(p) == base_codec::json_stringify(q), "a task: the built-in one")
+    _ => panic("a task is placed by the built-in policy")
+  }
+  // (an account's pick: no policy in force, no account policy, no share)
+  let picked = match sched_route_kept(off, "w-off") { Ok(Some(k)) => k; _ => panic("the policy kept") }
+  sched_must(picked.enforced is None && picked.said.length() == 0 && !picked.fair, "an account: nothing of the policy read")
+  sched_must(sched_route_kept(none, "w-none") is Ok(None), "none kept")
+  none.close()
+  off.close()
+}
+
 test "place: shadow and enforce decided over the stations, what the body says of the workspace, policy or world ignored" {
   let member = viewer_of("w1", true, "member")
   let db = sched_db()

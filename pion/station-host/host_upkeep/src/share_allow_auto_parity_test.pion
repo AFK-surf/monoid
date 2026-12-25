@@ -30,6 +30,10 @@ struct ShareMesh {
   described : Array[String]
   pending_replies : Map[Int64, host_mesh::Reply]
   mut next_tok : Int64
+  // The method whose answers wait on their way back ("": none), and those waiting.
+  mut slow : String
+  slow_toks : Map[Int64, Bool]
+  late : Array[(host_mesh::Reply, Result[host_mesh::PeerAnswer, String])]
 }
 
 fn ShareMesh::new() -> ShareMesh {
@@ -42,6 +46,9 @@ fn ShareMesh::new() -> ShareMesh {
     described: [],
     pending_replies: Map::new(),
     next_tok: 100L,
+    slow: "",
+    slow_toks: Map::new(),
+    late: [],
   }
 }
 
@@ -184,6 +191,7 @@ fn ShareMesh::pump(self : ShareMesh) -> Unit {
                 match self.pending_replies.get(tok) {
                   Some(r) => {
                     let _ = self.pending_replies.remove(tok)
+                    if self.slow_toks.contains(tok) { self.late.push((r, res)); continue }
                     match res {
                       Ok(_) => r.tell(res)
                       Err(e) => r.tell_refused(e)
@@ -220,6 +228,7 @@ fn ShareMesh::pump(self : ShareMesh) -> Unit {
                           self.next_tok += 1L
                           let tok = self.next_tok
                           self.pending_replies.set(tok, reply)
+                          if self.slow != "" && method == self.slow { self.slow_toks.set(tok, true) }
                           let base_req = host_mesh::PeerRequest::local(eff_ws, id, req_str, target.sharing.plane)
                           let routed = host_mesh::PeerRequest::{ ..base_req, token: tok }
                           target.sharing.serve(self.w, routed)

@@ -386,34 +386,27 @@ fn runtime_station_get_cred_k(
   }
 }
 
-fn runtime_attach_mesh_station(
+/// A temporary recap link and a background link use the same membership
+/// checks and transport settings. Their mesh keys must stay distinct.
+fn station_mesh_config(
   sess : RuntimeSession,
+  sm : sync::StationMesh,
   target_ws : String,
   target_st : String,
   peer_id : String,
   relays : Array[String],
-  // (the relays a host connected it with, the mesh's home while `/v1/me` names none: `station.connect` alone; a
-  // reconcile retuned the mesh once before its stations)
-  home_on_relays : Bool = false,
-  batched : Bool = false,
+  link_key : String,
   ws_ways : Option[(Array[String], Array[String])] = None,
-  kept_last_seen : Option[Option[Int64]] = None,
-) -> Unit {
+) -> sync::MeshStationConfig {
   let core_ref = sess.core
   let epoch = core_ref.account_epoch
   let current = fn() -> Bool { !sess.stopped && core_ref.account_epoch == epoch }
   let get_cred = fn(dev_id : String, fresh : Bool, claim : sync::EndpointClaim, ck : (effect::Exit[String]) -> Unit) -> Unit {
     runtime_station_get_cred_k(sess, target_ws, epoch, dev_id, fresh, claim, ck)
   }
-  // (on the session's one mesh, its links to this workspace's stations kept apart from another workspace's: `mesh.link`
-  // by the station's address)
-  if home_on_relays {
-    retune_station_mesh(sess, fallback=relays)
-  }
-  let sm = station_mesh_of(sess)
   let (theirs, off) = station_dial_ways(sess, target_ws, relays, ws_ways=ws_ways)
   let station = target_st.slice(target_ws.length() + 1, target_st.length())
-  let cfg = sync::MeshStationConfig::new(
+  sync::MeshStationConfig::new(
     target_ws,
     peer_id,
     relays,
@@ -438,11 +431,36 @@ fn runtime_attach_mesh_station(
     }),
     // (one base key for every endpoint of this device: drawn once, never by each link on a first start)
     store=Some(runtime_mesh_store(sess)),
-    link_scope=target_ws,
+    link_scope=link_key,
     get_mesh_k=Some(fn(k : (effect::Exit[mesh::Mesh]) -> Unit) -> Unit { sm.get_k(k) }),
     // (its requests and streams keep it active: an idle station is on fewer relays and pinged less)
     activity=Some(sm.activity()),
   )
+}
+
+fn runtime_attach_mesh_station(
+  sess : RuntimeSession,
+  target_ws : String,
+  target_st : String,
+  peer_id : String,
+  relays : Array[String],
+  // (the relays a host connected it with, the mesh's home while `/v1/me` names none: `station.connect` alone; a
+  // reconcile retuned the mesh once before its stations)
+  home_on_relays : Bool = false,
+  batched : Bool = false,
+  ws_ways : Option[(Array[String], Array[String])] = None,
+  kept_last_seen : Option[Option[Int64]] = None,
+) -> Unit {
+  let core_ref = sess.core
+  // (on the session's one mesh, its links to this workspace's stations kept apart from another workspace's: `mesh.link`
+  // by the station's address)
+  if home_on_relays {
+    retune_station_mesh(sess, fallback=relays)
+  }
+  let sm = station_mesh_of(sess)
+  let station = target_st.slice(target_ws.length() + 1, target_st.length())
+  let cfg = station_mesh_config(sess, sm, target_ws, target_st, peer_id, relays, target_ws, ws_ways=ws_ways)
+  let get_cred = cfg.get_credential_k
   // (a workspace's stations behind one that admitted this device asked through it saying this core's build)
   sm.leaf().set_build(sess.core.device_build)
   let mut use_last_seen = kept_last_seen
@@ -469,7 +487,7 @@ fn runtime_attach_mesh_station(
     }),
     event_stream=Some(record_station_events(endpoint.event_stream(), target_st, sm.inbound())),
     mesh_lock_retry_at=Some(fn() -> Option[Int64] { ctrl.ordinary_lock_retry_at() }),
-    mesh_lock_wait_k=Some(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.wait_ordinary_lock_k(k) }),
+    mesh_lock_wait_k=Some(fn(refused : (effect::EffectError, Option[Int]) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.wait_ordinary_lock_k(refused, k) }),
     hub_alive=Some(fn() -> Bool { endpoint.hub_alive() }),
     hub_established=Some(fn() -> Unit { endpoint.note_events_established() }),
     mesh_health_k=Some(fn(was : Bool, k : (effect::Exit[Bool]) -> Unit) -> Unit {
@@ -771,4 +789,30 @@ fn reattach_desired_mesh_stations(sess : RuntimeSession) -> Unit {
       None => ()
     }
   }
+}
+
+fn wire_recap_read(sess : RuntimeSession) -> Unit {
+  sess.core.set_recap_read(sync::RecapRead::{ get: fn(t, req_id, path, headers, done) {
+    if !autodial_enabled(sess) {
+      done(effect::Exit::Failed(effect::EffectError::Custom("station unavailable")))
+      return
+    }
+    let sm = station_mesh_of(sess)
+    let link_key = "recap:" + sess.db.id.to_string() + ":" + req_id.to_string() + ":" + t.workspace
+    let cfg = station_mesh_config(sess, sm, t.workspace, t.address, t.peer_id, t.relays, link_key)
+    let (ctrl, tr) = sync::shell_mesh_transport(sess.sh, cfg)
+    let pool = hub_client_pool(sess, temporary=true)
+    if sess.core.hub_routes().get(t.workspace) is Some(url) {
+      let route : Map[String, String] = Map::new()
+      route.set(t.workspace, url)
+      pool.configure(route)
+    }
+    let endpoint = station_transport_for(sess, sm, ctrl, t.workspace, t.address, t.peer_id, tr, cfg.get_credential_k, request_pool=Some(pool))
+    let transport = sess.core.with_own_build(endpoint.transport())
+    (transport.request_k)("GET", path, headers, "".to_bytes(), fn(reply) {
+      pool.close()
+      ctrl.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
+      done(reply)
+    })
+  } })
 }

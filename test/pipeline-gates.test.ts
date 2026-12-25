@@ -7,7 +7,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, posix } from "node:path";
+import { basename, dirname, join, posix } from "node:path";
 import test from "node:test";
 import { gunzipSync } from "node:zlib";
 import { inputsByGit, inputsIn, inputsOf, tree } from "../scripts/native.ts";
@@ -349,7 +349,6 @@ test("Mac station reuse: only a confirmed main publication replaces the planned 
   assert.equal(evalJob(mq, {}, { outputs }), true);
   assert.equal(evalJob(mq, {}, {}), false);
   assert.equal(evalJob(mq, { plan: "failure" }, { outputs }), false);
-  assert.equal(evalJob(mac, { "natives-mac-shell-station": "cancelled" }, { outputs }), false);
   assert.equal(evalJob(mac, {}, { cancelled: true, outputs }), false);
   for (const result of ["success", "skipped", "failure", "cancelled"]) {
     for (const published of ["true", "false", ""]) {
@@ -449,12 +448,125 @@ test("pipeline: station-host-sessions runs host_static_guards unconditionally an
   const macRun = String(macStep.run ?? "");
   assert.match(macRun, /^use_aff=0$/m, "macOS host_sessions initializes use_aff=0 before affected-from check");
   assert.match(macRun, /reach_args\+=\(--affected-from "\$reach_in"\)\n\s+use_aff=1/, "macOS host_sessions sets use_aff=1 when affected-from matches");
-  const macGuardMatch = /if \[ "\$run_guards" -eq 1 \]; then\n([\s\S]*?)\nfi/.exec(macRun);
-  assert.ok(macGuardMatch, "macOS host-sessions-guards block runs under run_guards == 1");
-  const macFilters = macGuardMatch[1]!.match(/--filter "/g) ?? [];
-  assert.equal(macFilters.length, 18, "all 18 Darwin runtime/frontmatter/keychain guards remain");
-  assert.match(macGuardMatch[1]!, /assert d\.get\("ok"\) is True and d\.get\("total", 0\) >= 18/, "macOS guard fails closed if fewer than 18 tests run");
-  assert.match(macGuardMatch[1]!, /assert found, "missing JSON summary line"/, "macOS guard fails closed if JSON summary is missing");
+  assert.match(macRun, /if \[ "\$use_aff" -eq 1 \]; then\n\s+bash scripts\/host-sessions-guards\.sh "\$hs_out" "\$guards_out"/, "macOS guards follow every affected run");
+  const guards = readFileSync(new URL("../scripts/host-sessions-guards.sh", import.meta.url), "utf8");
+  assert.equal((guards.match(/--filter "/g) ?? []).length, 18, "all 18 Darwin runtime/frontmatter/keychain guards remain");
+  assert.match(guards, /assert d\.get\("ok"\) is True and d\.get\("total", 0\) >= 18/, "macOS guard fails closed if fewer than 18 tests run");
+  assert.match(guards, /assert found, "missing JSON summary line"/, "macOS guard fails closed if JSON summary is missing");
+});
+
+test("pipeline: the Mac's host_sessions leaves a snapshot only from a queue run's first attempt, and takes the nearest", () => {
+  const steps = docs[".github/workflows/pipeline.yml"]!.jobs!["station-host-macos-sessions"]!.steps!;
+  const named = (name: string) => steps.find((s) => s.name === name)!;
+  const upload = named("Keep the host_sessions reach snapshot for later runs (merge_group)");
+  const save = named("Check host_sessions reach save budget (main / workflow_dispatch)");
+  for (const [step, event] of [[upload, "merge_group"], [save, "workflow_dispatch"]] as const) {
+    const wants = String(step.if).split(" && ");
+    for (const want of [`github.event_name == '${event}'`, "steps.test.outcome == 'success'", "steps.test.outputs.keep_reach == 'true'",
+      "github.run_attempt == 1"]) assert.ok(wants.includes(want), `${step.name}: ${want}`);
+    assert.doesNotMatch(String(step.if), /\|\|/, step.name);
+  }
+  assert.equal(String((upload as { with?: Record<string, unknown> }).with?.name), "${{ steps.queue-reach.outputs.name }}");
+
+  const run = String(named("Run macOS host_sessions unit tests").run);
+  assert.ok(String(upload.if).includes("steps.queue-reach.outputs.name != ''"));
+  assert.equal(steps.find((s) => s.id === "queue-reach")!.if, "runner.environment != 'self-hosted'");
+  const chooses = /\n(reach_args=\(\)\nuse_aff=0\n[\s\S]*?\nfi\n)source /.exec(run)?.[1];
+  assert.ok(chooses, "the part that chooses a snapshot");
+  const keeps = /\n(keep=true\n[\s\S]*?keep_reach=\$keep" >> "\$GITHUB_OUTPUT")/.exec(run)?.[1];
+  assert.ok(keeps, "the part that says whether the snapshot is kept");
+  const dir = mkdtempSync(join(tmpdir(), "mac-reach-"));
+  const bash = (script: string, env: Record<string, string>) => {
+    const r = spawnSync("bash", ["-c", `set -euo pipefail\n${script}`], {
+      cwd: new URL("..", import.meta.url), encoding: "utf8", env: { PATH: process.env.PATH!, RUNNER_TEMP: dir, ...env },
+    });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    return r.stdout;
+  };
+  try {
+    const [near, far] = ["a".repeat(40), "b".repeat(40)];
+    const main = join(dir, "main");
+    mkdirSync(main);
+    const put = (files: Record<string, string>) => { for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text); };
+    const chosen = (event: string, files: Record<string, string>, more: Record<string, string> = {}) => {
+      rmSync(dir, { recursive: true, force: true });
+      mkdirSync(main, { recursive: true });
+      put({ "queue-reach.pid": "", "queue-reach.log": "", "host-sessions-made-with": "now\n", ...files });
+      const said = bash(`reach_in=${main}/reach.json ext_in=${main}/ext.sha256 reach_out=${dir}/out.json ext_out=${dir}/ext\n` +
+        `${chooses}\nprintf 'ARGS %s\\n' "$use_aff \${reach_args[*]-}"`, { GITHUB_EVENT_NAME: event, GITHUB_RUN_ATTEMPT: "1", RUNNER_ENVIRONMENT: "github-hosted", ...more });
+      return /^ARGS (.*)$/m.exec(said)![1]!.replaceAll(dir, "").trim();
+    };
+    const mains = { "main/reach.json": "{}", "main/ext.sha256": "now\n", "main/commit": `${near}\n` };
+    const queues = { "queue-reach.json": "{}", "queue-reach.commits": `${near}\n${far}\n` };
+    for (const event of ["pull_request", "merge_group"]) {
+      assert.equal(chosen(event, {}), "0 --write-reach /out.json");
+      assert.equal(chosen(event, mains), "1 --affected-from /main/reach.json --write-reach /out.json");
+      assert.equal(chosen(event, { ...mains, "main/commit": far, ...queues }), "1 --affected-from /queue-reach.json --write-reach /out.json");
+      assert.equal(chosen(event, { ...mains, ...queues }), "1 --affected-from /main/reach.json --write-reach /out.json");
+      // (what main's tests read is not what these read: its snapshot is no baseline, however near)
+      assert.equal(chosen(event, { ...mains, "main/ext.sha256": "other\n" }), "0 --write-reach /out.json");
+      assert.equal(chosen(event, { ...mains, "main/ext.sha256": "other\n", ...queues }), "1 --affected-from /queue-reach.json --write-reach /out.json");
+      // The commits alone, or commits that say none, never stand for a snapshot.
+      assert.equal(chosen(event, { "queue-reach.commits": `${near}\n` }), "0 --write-reach /out.json");
+      assert.equal(chosen(event, { ...mains, "main/commit": "", ...queues, "queue-reach.commits": "" }), "1 --affected-from /queue-reach.json --write-reach /out.json");
+      // A run attempted again tests everything, and so does a self-hosted Mac, which has none of the queue's files.
+      assert.equal(chosen(event, { ...mains, ...queues }, { GITHUB_RUN_ATTEMPT: "2" }), "0 --write-reach /out.json");
+      assert.equal(chosen(event, { ...mains, ...queues }, { RUNNER_ENVIRONMENT: "self-hosted" }), "0");
+    }
+    // A run by hand (main's among them) tests everything, whatever snapshot is there.
+    assert.equal(chosen("workflow_dispatch", { ...mains, ...queues }), "0 --write-reach /out.json");
+    assert.equal(chosen("push", { ...mains, ...queues }), "0");
+
+    // Main's snapshot is taken only where all it was made with stands: one part changed alone, and it is not.
+    const bin = join(dir, "..", `${basename(dir)}-bin`);
+    mkdirSync(bin);
+    try {
+      const parts: Record<string, string> = { uname: "arm64", sw_vers: "27.0", "xcode-select": "/X/Contents/Developer", plutil: "27A1",
+        xcrun: "26A1", node: "v24", runner: "r1", cli: "c1" };
+      const stub = (name: string, body: string) => { writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`); chmodSync(join(bin, name), 0o755); };
+      const madeWith = (change: Record<string, string> = {}, fails = "") => {
+        const said = { ...parts, ...change };
+        for (const name of ["uname", "sw_vers", "xcode-select", "plutil", "xcrun"]) stub(name, name === fails ? "exit 1" : `echo ${said[name]}`);
+        stub("node", `case "$*" in -v) ${fails === "node" ? "exit 1" : `echo ${said.node}`} ;; *"key runner"*) ${fails === "runner" ? "exit 1" : `echo ${said.runner}`} ;; *"key cli"*) ${fails === "cli" ? "exit 1" : `echo ${said.cli}`} ;; *) exit 9 ;; esac`);
+        return spawnSync("bash", ["scripts/host-sessions-made-with.sh"], { cwd: new URL("..", import.meta.url), encoding: "utf8",
+          env: { PATH: `${bin}:${process.env.PATH}` } });
+      };
+      const now = madeWith().stdout;
+      assert.match(now, /^[0-9a-f]{64}\n$/);
+      assert.equal(madeWith().stdout, now);
+      for (const part of Object.keys(parts)) {
+        const failed = madeWith({}, part);
+        assert.notEqual(failed.status, 0, `${part} cannot be read`);
+        assert.equal(failed.stdout, "", part);
+        if (part === "xcode-select") continue; // (where Xcode is, not which it is)
+        const other = madeWith({ [part]: "other" }).stdout;
+        assert.match(other, /^[0-9a-f]{64}\n$/);
+        const files = { ...mains, "host-sessions-made-with": now };
+        assert.equal(chosen("merge_group", { ...files, "main/ext.sha256": now }), "1 --affected-from /main/reach.json --write-reach /out.json");
+        assert.equal(chosen("merge_group", { ...files, "main/ext.sha256": other }), "0 --write-reach /out.json", `another ${part}`);
+      }
+    } finally {
+      rmSync(bin, { recursive: true, force: true });
+    }
+
+    const line = (more: object) => `${JSON.stringify({ ok: true, total: 1, passed: 1, failed: 0, deps_skipped: 0, tests: [{ name: "a", ok: true }], ...more })}\n`;
+    const kept = (guards: boolean, left = 60, first = line({}), guardOut = line({ filtered_out: 4987 })) => {
+      put({ "out.json": JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [{}] }), "hs.out": first,
+        "guards.out": guardOut, output: "" });
+      bash(`reach_out=${dir}/out.json hs_out=${dir}/hs.out guards_out=${dir}/${guards ? "guards" : "no-guards"}.out JOB_END=$(( $(date +%s) + ${left} ))\n${keeps}`,
+        { GITHUB_OUTPUT: join(dir, "output") });
+      return readFileSync(join(dir, "output"), "utf8").trim();
+    };
+    assert.equal(kept(false), "keep_reach=true");
+    assert.equal(kept(true), "keep_reach=true", "clean filtered guards keep the snapshot");
+    assert.equal(kept(false, 3), "keep_reach=false");
+    assert.equal(kept(false, 60, line({ isolated_reruns: 1 })), "keep_reach=false");
+    assert.equal(kept(false, 60, line({ filtered_out: 1 })), "keep_reach=false", "the main run never filters tests out");
+    assert.equal(kept(true, 60, line({}), line({ filtered_out: 4987, isolated_reruns: 1 })), "keep_reach=false", "a guard that passed only by itself");
+    assert.equal(kept(true, 60, line({}), line({})), "keep_reach=false", "guards without filtered_out");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("pipeline: station-host-macos guards external fixtures and static source scanners before --affected-from", () => {
@@ -518,7 +630,9 @@ test("pipeline: station-host-macos guards external fixtures and static source sc
   }
   assert.doesNotMatch(run, /export PION_NO_PROVENANCE/);
   const macSessionsStep = docs[".github/workflows/pipeline.yml"]!.jobs!["station-host-macos-sessions"]!.steps!.find((s) => s.name === "Run macOS host_sessions unit tests")!;
-  const macSessionsRun = String(macSessionsStep.run ?? "");
+  const macSessionsGuards = readFileSync(new URL("../scripts/host-sessions-guards.sh", import.meta.url), "utf8");
+  assert.match(String(macSessionsStep.run ?? ""), /^\s*bash scripts\/host-sessions-guards\.sh /m);
+  const macSessionsRun = `${String(macSessionsStep.run ?? "")}\n${macSessionsGuards}`;
   const macSessCmds = macSessionsRun.split("\n").filter((l) => /pionc test /.test(l));
   assert.equal(macSessCmds.length, 2, "expected host_sessions and darwin guard pionc commands");
   for (const line of macSessCmds) {
@@ -729,24 +843,18 @@ test("changelog follows the client puts: runs only when no client put ran", () =
   for (const name of Object.keys(PUTS)) assert.equal(evalJob("changelog", { ...none, [name]: "success" }), false, `${name} put it`);
 });
 
-test("native consumers wait only for their own target and reject failed or cancelled builds", () => {
+test("the clients wait for no native build, and check-linux for its own", () => {
   const outputs = { android_beta: "true", web_beta: "true", static: "true", bundle: "true", check_linux: "true" };
-  for (const job of ["android", "app-web", "static", "bundle", "check-linux"]) {
-    const build = job === "android" ? "natives-build-android" : "natives-build-wasm";
-    const opts = { outputs, ref: job === "bundle" || job === "check-linux" ? "refs/pull/42/merge" : "refs/heads/main" };
-    const needs = needsOf(jobBlock(pipeline, job));
-    assert.ok(needs.includes(build), job);
-    if (job === "check-linux") {
-      assert.ok(needs.includes("natives-build-linux") && needs.includes("natives-readers-linux"));
-    } else {
-      const unrelated = job === "android" ? "natives-build" : "natives-build-linux";
-      assert.ok(!needs.includes(unrelated), job);
-      for (const result of ["failure", "in_progress"]) {
-        assert.equal(evalJob(job, { [unrelated]: result, [build]: "skipped" }, opts), true, job);
-      }
-    }
-    assert.equal(evalJob(job, { [build]: "skipped" }, opts), true, job);
-    for (const result of ["failure", "cancelled"]) assert.equal(evalJob(job, { [build]: result }, opts), false, job);
+  // (what the web and Android take is made of Rust: prebuilt, fetched)
+  for (const job of ["android", "app-web", "static", "bundle"]) {
+    assert.deepEqual(needsOf(jobBlock(pipeline, job)).filter((n) => n.startsWith("natives")), [], job);
+    assert.equal(evalJob(job, {}, { outputs, ref: job === "bundle" ? "refs/pull/42/merge" : "refs/heads/main" }), true, job);
+  }
+  for (const build of ["natives-build-linux", "natives-readers-linux"]) {
+    const opts = { outputs, ref: "refs/pull/42/merge" };
+    assert.ok(needsOf(jobBlock(pipeline, "check-linux")).includes(build));
+    assert.equal(evalJob("check-linux", { [build]: "skipped" }, opts), true);
+    for (const result of ["failure", "cancelled"]) assert.equal(evalJob("check-linux", { [build]: result }, opts), false, result);
   }
 });
 
@@ -761,41 +869,26 @@ test("jobs independent of Wasm restore only their platform's receipts", () => {
   }
 });
 
-test("natives-readers-linux runs when natives-build-linux is skipped and station-host-sessions skips reader receipts", () => {
+test("natives-readers-linux runs when planned and station-host-sessions skips reader receipts", () => {
   const readerMatrix = '{"include":[{"target":"linux-x64","parts":"station-pion:linux-x64"}]}';
   for (const opts of [pr, queue]) {
     const withReaders = { ...opts, outputs: { linux_host_readers_matrix: readerMatrix } };
-    assert.equal(evalJob("natives-readers-linux", { "natives-build-linux": "success" }, withReaders), true);
-    assert.equal(evalJob("natives-readers-linux", { "natives-build-linux": "skipped" }, withReaders), true);
-    assert.equal(evalJob("natives-readers-linux", { "natives-build-linux": "failure" }, withReaders), false);
-    assert.equal(evalJob("natives-readers-linux", { "natives-build-linux": "cancelled" }, withReaders), false);
-    assert.equal(evalJob("natives-readers-linux", { plan: "failure", "natives-build-linux": "skipped" }, withReaders), false);
+    assert.equal(evalJob("natives-readers-linux", {}, withReaders), true);
+    assert.equal(evalJob("natives-readers-linux", { plan: "failure" }, withReaders), false);
     assert.equal(
-      evalJob("natives-readers-linux", { "natives-build-linux": "skipped" }, { ...opts, outputs: { linux_host_readers_matrix: '{"include":[]}' } }),
+      evalJob("natives-readers-linux", {}, { ...opts, outputs: { linux_host_readers_matrix: '{"include":[]}' } }),
       false,
     );
   }
 
   const jobs = docs[".github/workflows/pipeline.yml"]!.jobs!;
-  const readerJob = jobs["natives-readers-linux"]!;
-  assert.equal((readerJob as { env?: Record<string, string> }).env?.STAGE1_OK, "${{ needs.natives-build-linux.result }}");
-  const readerNatives = readerJob.steps!.find((step) => step.uses === "./.github/actions/natives")!;
-  for (const [stage1, want] of [["success", "natives-linux-x64-shell natives-linux-x64-readers"], ["skipped", ""]] as const) {
-    const val: unknown = evaluate(String(readerNatives.with?.manifests), {
-      lookup: (p: string) => p === "env.STAGE1_OK" ? stage1 : p === "needs.plan.outputs.branch_manifests" ? "natives-linux-x64-shell natives-linux-x64-readers" : "",
-      cancelled: false,
-      needs: [],
-    }).value;
-    assert.equal(val, want, `natives-readers-linux manifests when STAGE1_OK=${stage1}`);
-  }
-
   assert.deepEqual(needsOf(jobBlock(pipeline, "station-host-sessions")), ["plan", "natives-build-linux"]);
   const sessionsNatives = jobs["station-host-sessions"]!.steps!.find((step) => step.uses === "./.github/actions/natives")!;
   assert.equal(sessionsNatives.with?.targets, "linux-x64");
   assert.equal(sessionsNatives.with?.["exclude-parts"], "pion-reader,station-pion");
-  for (const [buildResult, want] of [["success", "natives-linux-x64-shell natives-linux-x64-readers"], ["skipped", ""]] as const) {
+  for (const [buildResult, want] of [["success", "natives-linux-x64 natives-win32-x64"], ["skipped", ""]] as const) {
     const val: unknown = evaluate(String(sessionsNatives.with?.manifests), {
-      lookup: (p: string) => p === "needs.natives-build-linux.result" ? buildResult : p === "needs.plan.outputs.branch_manifests" ? "natives-linux-x64-shell natives-linux-x64-readers" : "",
+      lookup: (p: string) => p === "needs.natives-build-linux.result" ? buildResult : p === "needs.plan.outputs.branch_manifests" ? "natives-linux-x64 natives-win32-x64" : "",
       cancelled: false,
       needs: [],
     }).value;
@@ -822,10 +915,9 @@ test("native status jobs cover every build and main bypasses the join", () => {
   for (const name of ["natives", "gate", "natives-store", "done", "planned-out"]) {
     const needs = needsOf(jobBlock(pipeline, name));
     if (name !== "gate") assert.ok(!needs.includes("natives"), `${name} waits for natives`);
-    for (const b of ["natives-build-linux", "natives-readers-linux", "natives-build", "natives-linux-readers",
-      "natives-build-wasm", "natives-build-android"]) assert.ok(needs.includes(b), `${name} needs ${b}`);
+    for (const b of ["natives-build-linux", "natives-readers-linux", "natives-build"]) assert.ok(needs.includes(b), `${name} needs ${b}`);
   }
-  for (const build of ["natives-build-wasm", "natives-build-android"]) {
+  for (const build of ["natives-build-linux", "natives-readers-linux", "natives-build"]) {
     const skipped = Object.fromEntries(needsOf(jobBlock(pipeline, "natives")).filter(n => n !== "plan").map(n => [n, "skipped"]));
     assert.equal(evalJob("natives", { ...skipped, [build]: "failure" }), true);
     for (const name of ["done", "planned-out"]) {
@@ -1364,15 +1456,12 @@ test("natives: every job that may build pion-reader, station-pion, launcher or c
   };
   // What builds none of them: Rust alone, or only fetches what a natives job published.
   const others = new Set([
-    "natives-mac-shell-station", "publish-mac-shell-station", "publish-mac-station-pion-mq",
+    "publish-mac-station-pion-mq",
     "station-host-sessions", "station-host-macos", "station-host-macos-build",
   ]);
   // Jobs sharing an anchored step list (`steps: *…`) are checked through the job holding the anchor.
   const aliases: Record<string, string> = {
-    "publish-readers-now": "publish-reader-steps",
-    "natives-build-wasm": "hosted-build-steps", "natives-build-android": "hosted-build-steps",
-    "natives-build": "hosted-build-steps", "natives-linux-readers": "hosted-reader-steps",
-    "natives-win-reader": "hosted-reader-steps", "natives-win-reader-main": "hosted-reader-steps",
+    "natives-build": "hosted-build-steps",
     "station-natives-linux-arm64": "station-natives-linux-steps", "station-natives-win": "station-natives-linux-steps",
     "station-natives-win-arm64": "station-natives-linux-steps",
   };
@@ -1398,12 +1487,6 @@ test("natives: every job that may build pion-reader, station-pion, launcher or c
     }
   }
   assert.match(jobBlock(pipeline, "natives-build-linux"), /^    steps: &hosted-build-steps$/m);
-  assert.match(jobBlock(pipeline, "natives-readers-linux"), /^    steps: &hosted-reader-steps$/m);
-  assert.match(jobBlock(mainNatives, "publish-readers"), /^    steps: &publish-reader-steps$/m);
-  const now = jobBlock(mainNatives, "publish-readers-now");
-  assert.deepEqual(needsOf(now), ["plan"]);
-  assert.match(now, /^    steps: \*publish-reader-steps$/m);
-  assert.match(now, /fromJSON\(needs.plan.outputs.readers_now_matrix\)/);
   assert.match(jobBlock(stable, "station-natives-linux"), /^    steps: &station-natives-linux-steps$/m);
 });
 
@@ -1432,34 +1515,19 @@ test("beta-station: wait-natives and station-other wait out a cold publisher: 12
 
 test("station-host-macos-sessions drops natives-mac-reader and ensures cli:darwin-arm64 in place", () => {
   const block = jobBlock(pipeline, "station-host-macos-sessions");
-  assert.deepEqual(needsOf(block), ["plan", "natives-mac-shell-station"]);
+  assert.deepEqual(needsOf(block), ["plan"]);
   const jobs = docs[".github/workflows/pipeline.yml"]!.jobs!;
   const job = jobs["station-host-macos-sessions"]!;
   assert.doesNotMatch(String(job.if ?? ""), /needs\.natives-mac-reader/);
   for (const opts of [pr, queue, { event: "workflow_dispatch", ref: "refs/heads/main" }]) {
     const withSessions = { ...opts, outputs: { station_host_macos_sessions: "true" } };
-    for (const shell of ["success", "skipped"] as const) {
-      assert.equal(evalJob("station-host-macos-sessions", { "natives-mac-shell-station": shell, "natives-mac-reader": "failure" }, withSessions), true);
-      assert.equal(evalJob("station-host-macos-sessions", { "natives-mac-shell-station": shell, "natives-mac-reader": "cancelled" }, withSessions), true);
-    }
-    for (const shell of ["failure", "cancelled"] as const) {
-      assert.equal(evalJob("station-host-macos-sessions", { "natives-mac-shell-station": shell }, withSessions), false);
+    for (const reader of ["failure", "cancelled"] as const) {
+      assert.equal(evalJob("station-host-macos-sessions", { "natives-mac-reader": reader }, withSessions), true);
     }
   }
 
-  const nativesStep = job.steps!.find((step) => step.uses === "./.github/actions/natives")!;
-  assert.equal(nativesStep.with?.targets, "darwin-arm64");
-  assert.equal(nativesStep.with?.["exclude-parts"], "pion-reader");
-  assert.equal(nativesStep.with?.pattern, "natives-mac-shell-station-${{ github.sha }}");
-  assert.doesNotMatch(String(nativesStep.with?.manifests ?? ""), /natives-mac-reader/);
-  for (const [shell, want] of [["success", "natives-mac-shell-station"], ["skipped", ""]] as const) {
-    const val: unknown = evaluate(String(nativesStep.with?.manifests), {
-      lookup: (p: string) => p === "needs.natives-mac-shell-station.result" ? shell : "",
-      cancelled: false,
-      needs: [],
-    }).value;
-    assert.equal(val, want, `station-host-macos-sessions manifests when natives-mac-shell-station=${shell}`);
-  }
+  // The static shell is prebuilt and the runner and CLI are fetched or built in place: no branch receipts to restore.
+  assert.ok(!job.steps!.some((step) => step.uses === "./.github/actions/natives"));
 
   const installStep = job.steps!.find((step) => step.name === "Install native Apple station shell and host tools")!;
   const resolveStep = job.steps!.find((step) => step.name === "Resolve host compiler and reach key")!;
@@ -1605,7 +1673,6 @@ test("station-host-sessions, station-host-macos, and station-host-macos-sessions
       assert.match(stop, /kill -TERM -- "-\$pid"/);
     } else {
       assert.match(prefetch, /if: runner\.environment != 'self-hosted'/);
-      assert.match(prefetch, /PREFETCH_SHELL: \$\{\{ needs\.natives-mac-shell-station\.result != 'success' && '1' \|\| '0' \}\}/);
       assert.match(stop, /if: always\(\) && runner\.environment != 'self-hosted'/);
       assert.match(stop, /source scripts\/station-host-macos-cleanup\.sh/);
       assert.match(stop, /stop_tree "\$pid"/);
@@ -1676,6 +1743,7 @@ test("station-host-macos-build slims sparse checkout, prefetches host tools, ski
     "libs/mesh-transport/Cargo.toml",
     "vendor/libadb",
     "vendor/iroh",
+    "vendor/iroh-mainline-address-lookup",
     "vendor/iroh-mdns-address-lookup",
     "vendor/n0-mainline",
     "vendor/netwatch",
@@ -1739,7 +1807,6 @@ test("station-host-macos-build slims sparse checkout, prefetches host tools, ski
 
   const prefetch = build.slice(prefetchIdx, casIdx);
   assert.match(prefetch, /if: runner\.environment != 'self-hosted'/);
-  assert.match(prefetch, /PREFETCH_SHELL: \$\{\{ needs\.natives-mac-shell-station\.result != 'success' && '1' \|\| '0' \}\}/);
   assert.match(prefetch, /perl -MPOSIX -e 'setsid\(\); exec @ARGV'/);
   assert.match(prefetch, /env -u GITHUB_ENV -u GITHUB_OUTPUT -u GITHUB_PATH -u GITHUB_STEP_SUMMARY/);
 
@@ -2429,11 +2496,10 @@ test("merge groups only restore launcher, bundle and Windows desktop caches", ()
 
 // A merge group's ref (gh-readonly-queue/main/pr-*) is deleted once it merges, so a cache saved there is never read
 // again yet counts against the repository's 10 GiB until evicted.
-test("merge groups only restore native build, reader, mac shell-station and check-rust caches", () => {
+test("merge groups only restore native build, reader and check-rust caches", () => {
   const jobs = docs[".github/workflows/pipeline.yml"]!.jobs!;
   const expected: Record<string, number> = {
-    "natives-build-linux": 7, "natives-build": 7, "natives-build-wasm": 7, "natives-build-android": 7, "natives-readers-linux": 2, "natives-linux-readers": 2,
-    "natives-win-reader": 2, "natives-win-reader-main": 2, "natives-mac-shell-station": 1, "check-rust": 1,
+    "natives-build-linux": 2, "natives-build": 2, "natives-readers-linux": 2, "check-rust": 1,
   };
   for (const [name, want] of Object.entries(expected)) {
     const steps = jobs[name]!.steps!;
@@ -2445,10 +2511,7 @@ test("merge groups only restore native build, reader, mac shell-station and chec
       const restore = steps.find((step) => step.uses === "actions/cache/restore@v6" && step.if === twin);
       assert.deepEqual(restore?.with, save.with, `${name}: ${save.with?.key}`);
     }
-    if (!name.startsWith("natives-build")) continue;
-    const writes = steps.filter((step) => (step as { id?: string }).id === "cargo-save-budget" || step.uses === "actions/cache/save@v6");
-    assert.equal(writes.length, 4, name);
-    for (const step of writes) assert.match(step.if ?? "", /github\.event_name != 'merge_group' &&/, name);
+    assert.ok(!steps.some((step) => step.uses === "actions/cache/save@v6"), name);
   }
 });
 
@@ -2691,8 +2754,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
             paths = String(pathsFor("linux-x64"));
           }
           dirs = typeof paths !== "string" ? [] : sparseDirs(paths);
-          const target = job === "natives-build-wasm" ? "wasm32" : job === "natives-build-android" ? "android-arm64"
-            : job === "natives-build" ? "linux-arm64" : "linux-x64";
+          const target = job === "natives-build" ? "linux-arm64" : "linux-x64";
           cone = coneFor(target);
           if (workflow === ".github/workflows/pipeline.yml" && job === "desktop-build" && typeof paths === "string") {
             assert.equal(cone, false);
@@ -2981,160 +3043,44 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
   assert.ok(!missing.size, [...missing].join("\n"));
 });
 
-test("both session gates restore mesh before tests and reject a skipped planned matrix", () => {
+test("both session gates restore the planned natives before tests and reject a skipped planned matrix", () => {
   const matrix = jobBlock(pionStation, "gate-natives");
   assert.match(matrix, /needs: \[pion-unit\]/);
-  assert.match(matrix, /deadline=\$\(\(JOB_END - 15\)\)/);
-  assert.match(matrix, /acquire-pipeline-natives\.sh --gate-mesh "\$out" "\$deadline"/);
+  assert.match(matrix, /with-timeout\.sh @\$\(\(JOB_END - 15\)\) node scripts\/native\.ts ensure --outbox/);
   for (const job of ["gate-w8-sessions-1", "gate-w7-w8-sessions"]) {
     const block = jobBlock(pionStation, job);
     assert.match(jobIf(block), /needs\.gate-natives\.result == 'skipped' && needs\.pion-unit\.outputs\.gate_natives_matrix == '\{"include":\[\]\}'/);
-    assert.match(block, /deadline=\$\(\(JOB_START_EPOCH \+ 75\)\)/);
-    assert.match(block, /with-timeout\.sh "@\$deadline" bash scripts\/acquire-pipeline-natives\.sh --restore-mesh "\$RUNNER_TEMP\/gate-natives-mesh" "\$deadline"/);
-    assert.ok(block.indexOf("--restore-mesh") < block.indexOf("native.ts run mesh"));
+    assert.ok(block.indexOf("pion-station-gate-natives-other") < block.indexOf("native.ts run mesh"));
   }
   assert.match(jobBlock(pionStation, "pion-station-gate"), /"\$PLAN_GATE_NATIVES" = "true" \] && \[ "\$RES_GATE_NATIVES" != "success"/);
 });
 
-// --- natives-mac / publish-mac: one VM per heavy Apple part on macos-26 ----------------------------------------------
-// Two cold shell-apple targets on one 4-core macos-26 never met 5 minutes (main 50116735034, 50117348032).
-const macMatrix = (runner: string, ...parts: string[]) => {
-  const out = execFileSync("bash", ["scripts/mac-natives-matrix.sh", runner, ...parts], { cwd: new URL("..", import.meta.url), encoding: "utf8" });
-  const kv = Object.fromEntries(out.trim().split("\n").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
-  assert.deepEqual(Object.keys(kv).sort(), ["mac_matrix", "natives_mac_manifests"]);
-  type Entry = { slot: string; label: string; family: string; lockfile: string; cache_part: string; target: string; parts: string };
-  return { include: (JSON.parse(kv.mac_matrix!) as { include: Entry[] }).include, manifests: kv.natives_mac_manifests! };
-};
-
-test("mac-natives-matrix gives each heavy Apple part a VM of its own on macos-26 and one entry on Mini1", () => {
-  const hosted = '"macos-26"', mini = '["self-hosted","quick"]';
-  assert.deepEqual(macMatrix(hosted), { include: [], manifests: "" });
-  assert.deepEqual(macMatrix(mini, ""), { include: [], manifests: "" });
-
-  const light = macMatrix(hosted, "launcher:darwin-arm64");
-  assert.deepEqual(light.include, [{ slot: "default", label: "darwin-arm64", family: "other", lockfile: "station/native/*/Cargo.lock", cache_part: "", target: "", parts: "launcher:darwin-arm64" }]);
-  assert.equal(light.manifests, "natives-mac");
-
-  // (the failing main: both iOS shells missing)
-  const ios = macMatrix(hosted, "shell-apple:ios-arm64 shell-apple:ios-sim-arm64");
-  assert.deepEqual(ios.include.map((e) => [e.slot, e.parts, e.cache_part, e.family, e.lockfile]), [
-    ["shell-ios-arm64", "shell-apple:ios-arm64", "shell-apple-ios-arm64", "client", "client/Cargo.lock"],
-    ["shell-ios-sim-arm64", "shell-apple:ios-sim-arm64", "shell-apple-ios-sim-arm64", "client", "client/Cargo.lock"],
-  ]);
-  assert.equal(ios.manifests, "natives-mac-shell-ios-arm64 natives-mac-shell-ios-sim-arm64");
-
-  const all = ["mesh:darwin-arm64", "launcher:darwin-arm64", "runner:darwin-arm64", "rescue:darwin-arm64", "archive-rs:darwin-arm64",
-    "shell-apple:darwin-arm64", "shell-apple:ios-arm64", "shell-apple:ios-sim-arm64", "helper:darwin-arm64"];
-  const full = macMatrix(hosted, all.join(" "));
-  const bySlot = Object.fromEntries(full.include.map((e) => [e.slot, e]));
-  assert.deepEqual(Object.keys(bySlot).sort(), ["default", "mesh-darwin-arm64", "rescue-darwin-arm64", "shell-darwin-arm64", "shell-ios-arm64", "shell-ios-sim-arm64"]);
-  assert.equal(bySlot["default"]!.parts, "launcher:darwin-arm64 runner:darwin-arm64 archive-rs:darwin-arm64 helper:darwin-arm64");
-  assert.deepEqual([bySlot["mesh-darwin-arm64"]!.family, bySlot["mesh-darwin-arm64"]!.lockfile, bySlot["mesh-darwin-arm64"]!.cache_part, bySlot["mesh-darwin-arm64"]!.target], ["mesh", "station/native/mesh/Cargo.lock", "mesh-darwin-arm64", "darwin-arm64"]);
-  assert.deepEqual([bySlot["rescue-darwin-arm64"]!.family, bySlot["rescue-darwin-arm64"]!.lockfile, bySlot["rescue-darwin-arm64"]!.cache_part, bySlot["rescue-darwin-arm64"]!.target], ["rescue", "station/native/rescue/Cargo.lock", "rescue-darwin-arm64", "darwin-arm64"]);
-  for (const target of ["darwin-arm64", "ios-arm64", "ios-sim-arm64"]) {
-    assert.equal(bySlot[`shell-${target}`]!.target, target);
-  }
-  // every part once, none dropped
-  assert.deepEqual(full.include.flatMap((e) => e.parts.split(" ")).sort(), [...all].sort());
-  // each manifest is the natives action's `natives-mac-<sha>` or `natives-mac-*-<sha>`
-  for (const m of full.manifests.split(" ")) assert.match(m + "-SHA", /^natives-mac(-.+)?-SHA$/);
-  assert.equal(full.manifests.split(" ").length, full.include.length);
-
-  // Mini1 (warm target) keeps one entry with every part, as before
-  const one = macMatrix(mini, ...all);
-  assert.deepEqual(one.include, [{ slot: "default", label: "mac", family: "client", lockfile: "client/Cargo.lock", cache_part: "", target: "", parts: all.join(" ") }]);
-  assert.equal(one.manifests, "natives-mac");
-});
-
-test("natives-mac and publish-mac run the planned matrix, read crates in the queue, and save shell, mesh, rescue and partial targets separately on main", () => {
+// --- natives-mac / publish-mac -----------------------------------------------------------------------------------------
+test("natives-mac and publish-mac build plan's Apple parts in one job and hand them on", () => {
   const jobs: [string, string, string][] = [["pipeline.yml", jobBlock(pipeline, "natives-mac"), "natives_mac_runner"], ["main-natives-linux.yml", jobBlock(mainNatives, "publish-mac"), "mac_runner"]];
   for (const [file, block, runner] of jobs) {
     assert.match(block, /^    timeout-minutes: 5$/m, file);
     assert.match(block, new RegExp(`runs-on: \\$\\{\\{ fromJSON\\(needs\\.plan\\.outputs\\.${runner}\\) \\}\\}`), file);
-    assert.match(block, /strategy:\n      fail-fast: false\n      matrix: \$\{\{ fromJSON\(needs\.plan\.outputs\.mac_matrix\) \}\}/, file);
-    assert.match(jobIf(block), /needs\.plan\.outputs\.mac_matrix != '\{"include":\[\]\}'/, file);
-    assert.match(block, /MISSING_MAC: \$\{\{ matrix\.parts \}\}/, file);
-    for (const step of ensureSteps(block)) assert.doesNotMatch(step, /missing_mac_list/, `${file}: builds the entry's parts alone`);
-    assert.match(block, /contains\(matrix\.parts, 'runner:'\) \|\| contains\(matrix\.parts, 'launcher:'\)/, file);
-    assert.match(block, /if: runner\.environment != 'self-hosted' && matrix\.cache_part != ''/, file);
-    // crates by the entry's family and lockfile, client's key shared with natives-mac-shell-station
-    assert.match(block, /key: native-cargo-reg-v3-\$\{\{ matrix\.family \}\}-mac-\$\{\{ hashFiles\(matrix\.lockfile\) \}\}/, file);
-    // v4 target caches for shell, mesh and rescue (falling back to v3 and native-mac-cargo-v1)
-    for (const [fam, lock] of [
-      ["shell", "'client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**'"],
-      ["mesh", "'station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**'"],
-      ["rescue", "'station/native/rescue/Cargo.lock', 'vendor/**'"],
-    ] as const) {
-      assert.match(block, new RegExp(`key: native-${fam}-cargo-v4-\\$\\{\\{ matrix\\.target \\}\\}-\\$\\{\\{ env\\.RUST_TOOLCHAIN \\}\\}-\\$\\{\\{ hashFiles\\(${lock.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\) \\}\\}`), `${file} ${fam}`);
-    }
-    assert.doesNotMatch(block, /id: native-mac-cargo/, file);
-    const saves = [...block.matchAll(/^      - (?:id: [\w-]+\n        )?if: (.+)\n(?:        .*\n)*?        uses: actions\/cache\/save@v6/gm)];
-    assert.equal(saves.length, 4, `${file}: separate shell, mesh, rescue and partial target saves`);
-    assert.match(saves[0]![1]!, /steps\.trim-apple-shell\.outputs\.save == 'true'/);
-    assert.match(saves[1]![1]!, /steps\.trim-apple-mesh\.outputs\.save == 'true'/);
-    assert.match(saves[2]![1]!, /steps\.trim-apple-rescue\.outputs\.save == 'true'/);
-    assert.match(saves[3]![1]!, /steps\.cargo-save-budget\.outputs\.save == 'true'/);
-    const budget = block.split(/^(?=      - )/m).find((s) => s.includes("id: cargo-save-budget"))!;
-    assert.match(budget, /if: always\(\) && !cancelled\(\) && runner\.environment != 'self-hosted' && github\.ref == 'refs\/heads\/main' && steps\.build\.outcome == 'failure' && matrix\.cache_part != ''/, file);
-    assert.match(budget, /left=\$\(\(JOB_END - \$\(date \+%s\)\)\)\n {10}if \[ "\$left" -ge 20 \]/, file);
-    assert.match(block, /key: native-mac-cargo-v1-\$\{\{ matrix\.cache_part \}\}-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/, file);
-    assert.match(block, /continue-on-error: true\n        with:\n          path: \$\{\{ runner\.temp \}\}\/target\/native/, file);
-    // heavy parts leave 45 s for the save
-    assert.match(block, /with-timeout\.sh @\$\(\(JOB_END - 45\)\)/, file);
-    for (const step of ensureSteps(block)) {
-      assert.ok(step.includes(PION_TOKEN_ENV), `${file}: ensure has PION_TOKEN`);
-      assert.match(step, /id: build/, file);
-    }
+    assert.match(block, /MISSING_MAC: \$\{\{ needs\.plan\.outputs\.missing_mac_list \}\}/, file);
+    assert.match(block, /contains\(needs\.plan\.outputs\.missing_mac_list, 'runner:'\) \|\| contains\(needs\.plan\.outputs\.missing_mac_list, 'launcher:'\)/, file);
+    for (const step of ensureSteps(block)) assert.ok(step.includes(PION_TOKEN_ENV), `${file}: ensure has PION_TOKEN`);
   }
-
-  // natives-mac-shell-station and publish-mac-shell-station keep an isolated v4 target cache and never cross-fallback to shell-apple-darwin-arm64
-  for (const [file, block] of [["pipeline.yml", jobBlock(pipeline, "natives-mac-shell-station")], ["main-natives-linux.yml", jobBlock(mainNatives, "publish-mac-shell-station")]] as const) {
-    assert.match(block, /key: native-shell-cargo-v4-darwin-arm64-station-\$\{\{ env\.RUST_TOOLCHAIN \}\}-\$\{\{ hashFiles\('client\/Cargo\.lock', 'vendor\/\*\*', 'libs\/mesh-transport\/\*\*'\) \}\}/, file);
-    assert.doesNotMatch(block, /shell-apple-darwin-arm64/, file);
-    assert.match(block, /STILLFAIL_CARGO_REPORT: "1"/, file);
-    assert.match(block, /with-timeout\.sh @\$\(\(JOB_END - 45\)\)/, file);
-    const saves = [...block.matchAll(/^      - (?:id: [\w-]+\n        )?if: (.+)\n(?:        .*\n)*?        uses: actions\/cache\/save@v6/gm)];
-    assert.equal(saves.length, 2, `${file}: shell-station trim and failure saves`);
-    assert.match(saves[0]![1]!, /steps\.trim-apple-shell-station\.outputs\.save == 'true'/);
-    assert.match(saves[1]![1]!, /steps\.cargo-save-budget\.outputs\.save == 'true'/);
-  }
-
-  // natives-mac-reader stays parallel (needs: plan) and restores client registry + darwin-arm64 shell target read-only
-  const reader = jobBlock(pipeline, "natives-mac-reader");
-  assert.deepEqual(needsOf(reader), ["plan"]);
-  assert.match(reader, /key: native-cargo-reg-v3-client-mac-\$\{\{ hashFiles\('client\/Cargo\.lock'\) \}\}/);
-  assert.match(reader, /key: native-shell-cargo-v4-darwin-arm64-\$\{\{ env\.RUST_TOOLCHAIN \}\}-\$\{\{ hashFiles\('client\/Cargo\.lock', 'vendor\/\*\*', 'libs\/mesh-transport\/\*\*'\) \}\}/);
-  assert.match(reader, /python3 \.github\/cargo_cache\.py unpack shell-apple-darwin-arm64/);
-  assert.match(reader, /python3 \.github\/cargo_mtime\.py restore shell-apple-darwin-arm64/);
-  assert.doesNotMatch(reader, /actions\/cache\/save@v6/);
-
-  // the queue never writes caches (only restore), the branches and main may write crates
+  assert.deepEqual(needsOf(jobBlock(pipeline, "natives-mac-reader")), ["plan"]);
   const natives = jobBlock(pipeline, "natives-mac");
-  const steps = natives.split(/^(?=      - )/m);
-  for (const s of steps.filter((s) => /uses: actions\/cache@v6/.test(s))) assert.match(s, /github\.event_name != 'merge_group'/);
-  assert.ok(steps.some((s) => /github\.event_name == 'merge_group'/.test(s) && /uses: actions\/cache\/restore@v6/.test(s) && /native-cargo-reg-v3-/.test(s)));
-  for (const s of steps.filter((s) => /actions\/cache\/save@v6/.test(s))) assert.doesNotMatch(s, /merge_group/);
-
-  // each entry stages its own manifest, as the natives action matches it (natives-mac-<sha>, natives-mac-*-<sha>)
-  assert.match(natives, /MANIFEST: \$\{\{ matrix\.slot == 'default' && 'natives-mac' \|\| format\('natives-mac-\{0\}', matrix\.slot\) \}\}/);
+  assert.match(natives, /MANIFEST: natives-mac\n/);
   assert.match(natives, /native-handoff\.mjs put "\$RUNNER_TEMP\/natives" "\$RUNNER_TEMP\/\$\{MANIFEST\}\.r2\.json"/);
   assert.match(natives, /name: "\$\{\{ env\.MANIFEST \}\}-\$\{\{ github\.sha \}\}"/);
-  const action = readFileSync(new URL("../.github/actions/natives/action.yml", import.meta.url), "utf8");
-  assert.match(action, /"natives-mac-\$GITHUB_SHA" "natives-mac-\*-\$GITHUB_SHA"/);
-
-  // check-mac and desktop-build read every entry's manifest, branch_manifests too
-  assert.match(jobBlock(pipeline, "check-mac"), /needs\.natives-mac\.result == 'success' && needs\.plan\.outputs\.natives_mac_manifests \|\| ''/);
-  assert.match(jobBlock(pipeline, "desktop-build"), /manifests: "\$\{\{ needs\.natives-mac\.result == 'success' && needs\.plan\.outputs\.natives_mac_manifests \|\| '' \}\}"/);
-  assert.doesNotMatch(pipeline, /'natives-mac' \|\| ''/);
-  const plan = jobBlock(pipeline, "plan");
-  assert.match(plan, /mac_matrix: \$\{\{ steps\.natives\.outputs\.mac_matrix \}\}/);
-  assert.match(plan, /natives_mac_manifests: \$\{\{ steps\.natives\.outputs\.natives_mac_manifests \}\}/);
-  const planJobSh = readFileSync(new URL("../scripts/plan-job.sh", import.meta.url), "utf8");
-  assert.match(plan, /run: bash scripts\/plan-job\.sh\n/);
-  assert.match(planJobSh, /for m in \$natives_mac_manifests; do branch_manifests\+=\("\$m"\); done/);
-  assert.doesNotMatch(planJobSh, /branch_manifests\+=\(natives-mac\)/);
-  assert.match(jobBlock(mainNatives, "plan"), /mac_matrix: \$\{\{ steps\.plan\.outputs\.mac_matrix \}\}/);
+  for (const job of ["check-mac", "desktop-build"]) assert.match(jobBlock(pipeline, job), /needs\.natives-mac\.result == 'success' && 'natives-mac' \|\| ''/, job);
   assert.match(jobBlock(mainNatives, "publish-mac-reader"), /needs: \[plan, publish-mac\]/);
+});
+
+test("only the prebuild workflow builds Rust native parts: no other job restores a Cargo target for one", () => {
+  for (const [file, text] of [["pipeline.yml", pipeline], ["main-natives-linux.yml", mainNatives], ["pion-station.yml", pionStation]] as const) {
+    assert.doesNotMatch(text, /native-(shell|mesh|rescue|mac)-cargo-/, file);
+  }
+  const lists = [...pipeline.matchAll(/^  BRANCH_\w+: (.+)$/gm)].flatMap((m) => m[1]!.split(" "));
+  assert.ok(lists.length > 0);
+  assert.deepEqual(lists.filter((p) => /^(shell|mesh|rescue|screen|archive-rs|station-load|iroh-wasm)/.test(p)), []);
 });
 
 test("only main's static web deployment saves the shared Brotli cache", () => {
@@ -3486,7 +3432,7 @@ test("pion-ui: test_check_android_java whole-lane path gate fails closed and kee
   assert.doesNotMatch(uiCheck, /STILLFAIL_SKIP_ANDROID_JAVA_E2E/);
   // Host build reuses plan.outputs.py_java fail-closed to skip Android Java cache restore and compile gate when inputs are unchanged.
   const hostBuild = jobBlock(pionUi, "pion-app-host-build");
-  assert.match(hostBuild, /id:\s*android-java-cache\n\s+if:\s*needs\.plan\.result != 'success' \|\| \(needs\.plan\.outputs\.host == 'true' && needs\.plan\.outputs\.py_java != 'false'\)/);
+  assert.match(hostBuild, /id:\s*android-java-cache\n\s+if:\s*needs\.plan\.result != 'success' \|\| needs\.plan\.outputs\.py_java != 'false'/);
   assert.match(hostBuild, /PY_JAVA:\s*\$\{\{\s*needs\.plan\.outputs\.py_java\s*\}\}/);
   assert.match(hostBuild, /"\$\{PY_JAVA:-true\}"\s*=\s*"false"/);
   assert.match(hostBuild, /Phase Android Java compile gate: skipped \(unchanged inputs\)/);
@@ -4288,9 +4234,12 @@ test("pion-ui: linux-linker action, py_plan/py_sharded/py_git_mq fail-closed gat
     "pion-ui-cold-cas",
     "pion-app-sfpages",
     "pion-app-pages-test",
+    "pion-app-sfapp-smoke",
+    "pion-rules-sched",
     "pion-app-ui-motion",
     "pion-app-pages-motion",
     "pion-app-realsize",
+    "pion-app-fullstack",
     "pion-app-replay-flows",
     "pion-app-host-build",
     "pion-client-core-test",
@@ -4559,9 +4508,11 @@ test("pion-ui.yml seeded sparse checkouts use pion-ui-pack-seed cache with plan 
     "pion-app-sfpages",
     "pion-app-web-build",
     "pion-app-pages-test",
+    "pion-app-sfapp-smoke",
     "pion-app-ui-motion",
     "pion-app-pages-motion",
     "pion-app-realsize",
+    "pion-app-fullstack",
     "pion-app-replay-flows",
     "pion-app-host-build",
     "pion-app-host-windows",
@@ -4588,7 +4539,7 @@ test("pion-ui.yml seeded sparse checkouts use pion-ui-pack-seed cache with plan 
     assert.equal(retry.uses, "actions/checkout@v7", name);
     assert.equal(retry.with?.["sparse-checkout"], seeded.env?.INPUT_SPARSE_CHECKOUT, name);
   }
-  for (const excluded of ["plan"]) {
+  for (const excluded of ["plan", "pion-rules-sched"]) {
     const steps = jobs[excluded]!.steps!;
     assert.ok(!steps.some((s) => s.id === "pack-seed" || s.env?.SEED_DIR === ".git-pack-seed"), excluded);
   }
@@ -5159,4 +5110,75 @@ test("pion-station-main delegates the 7 non-mesh tail suites to zero-pnpm statio
   const peersSrc = readFileSync(join(repoRoot, "pion/station-host/tests/peers.mjs"), "utf8");
   assert.doesNotMatch(peersSrc, /createRequire|station\/package\.json|from\s+["']ws["']|\(["']ws["']\)/);
   assert.match(wf, /station-host-linux-bin:/);
+});
+
+test("stable-updater-cache.yml saves the Mac updater under the paths and key stable.yml's desktop-build restores", () => {
+  const cacheOf = (step: Step | undefined) => ({ path: step?.with?.path, key: step?.with?.key });
+  const restored = docs[".github/workflows/stable.yml"]!.jobs!["desktop-build"]!.steps!.find(s => s.id === "updater");
+  const mac = docs[".github/workflows/stable-updater-cache.yml"]!.jobs!.mac! as { needs?: unknown; "runs-on"?: string; steps?: Step[] };
+  const want = cacheOf(restored);
+  assert.match(String(want.key), /^app-mac-updater-v2-\$\{\{ hashFiles\(/);
+  assert.deepEqual(cacheOf(mac.steps!.find(s => s.id === "updater")), want);
+  const saves = mac.steps!.filter(s => s.uses?.startsWith("actions/cache/save@"));
+  assert.deepEqual(saves.map(cacheOf), [want]);
+  // One Mac builds and saves it, whatever becomes of the Windows jobs.
+  assert.equal(mac["runs-on"], "macos-26");
+  assert.equal(mac.needs, undefined);
+  // The checkout has every file the key is made of.
+  const dirs = String(mac.steps!.find(s => s.uses?.startsWith("actions/checkout@"))!.with!["sparse-checkout"]).trim().split("\n");
+  for (const [, file] of String(want.key).matchAll(/'([^']+)'/g)) {
+    assert.ok(dirs.some(d => file === d || file!.startsWith(d + "/")), `${file} is checked out`);
+  }
+});
+
+test("mac-app.sh builds the updater with its own pinned pionc when PIONC names the app's", () => {
+  const macAppSh = readFileSync(new URL("../pion/app/scripts/mac-app.sh", import.meta.url), "utf8");
+  const from = macAppSh.indexOf('  if [ -n "${INVAR_UPDATER_BIN:-}" ]');
+  const block = macAppSh.slice(from, macAppSh.indexOf("  UPDATER_MINOS=", from));
+  assert.ok(from > 0 && block.includes("pion/updater/scripts/build.sh"), "mac-app.sh builds the updater");
+  const dir = mkdtempSync(join(tmpdir(), "mac-updater-pionc-"));
+  try {
+    const put = (path: string, text: string, mode = 0o644) => {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), text, { mode });
+    };
+    const pin = "a".repeat(40);
+    const files = ["bin/pionc", "bin/qbe", "lib/libpionrt.a", "share/pion/runtime/pion_rt.c", "share/pion/runtime/pion_rt.h"];
+    const toolchain = (root: string, sha: string) => {
+      for (const f of files) put(`${root}/${f}`, `${sha} ${f}\n`, 0o755);
+      put(`${root}/TOOLCHAIN_SHA`, sha + "\n");
+      put(`${root}/SHA256SUMS`, files.map(f => `${createHash("sha256").update(`${sha} ${f}\n`).digest("hex")}  ${f}\n`).join(""));
+    };
+    toolchain(`cache/pion-station-toolchain/${pin}`, pin);
+    toolchain("app-toolchain", "b".repeat(40));
+    put("src/pion/station/TOOLCHAIN", pin + "\n");
+    put("src/pion/station/scripts/ensure-pionc.sh", readFileSync(new URL("../pion/station/scripts/ensure-pionc.sh", import.meta.url), "utf8"));
+    // The build itself stands in: it asks ensure-pionc.sh for its compiler as pion/updater/scripts/build.sh does.
+    put("src/pion/updater/scripts/build.sh", `set -eu
+env_out=$(sh "$(dirname "$0")/../../station/scripts/ensure-pionc.sh" --print-env)
+eval "$env_out"
+printf '%s\\n' "$PION_BUILD_SHA" "$PIONC" "$PION_QBE" "$PION_RT_DIR" "\${PION_RT_SRC:-none}" "$PION_REQUIRE_PINNED" > "$2"
+chmod +x "$2"
+`);
+    for (const f of ["updater/pion.toml", "updater/pion.lock", "updater/packages/updater_cli/pion.toml", "updater/packages/updater_cli/src/a.pion",
+      "base/packages/base_codec/pion.toml", "base/packages/base_codec/src/a.pion"]) put(`src/pion/${f}`, "x\n");
+    mkdirSync(join(dir, "out"));
+    const app = join(dir, "app-toolchain");
+    const run = spawnSync("bash", ["-c", `set -euo pipefail\n${block}\nprintf '%s\\n' "$PIONC" "$PION_QBE" "$PION_RT_SRC"; cat "$UPDATER_BIN"`], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH, HOME: dir, XDG_CACHE_HOME: join(dir, "cache"), SF_SRC: join(dir, "src"), OUT: join(dir, "out"),
+        MACOSX_DEPLOYMENT_TARGET: "12.0", PIONC: `${app}/bin/pionc`, PION_QBE: `${app}/bin/qbe`, PION_RT_SRC: `${app}/share/pion/runtime/pion_rt.c`,
+      },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    const real = execFileSync("sh", ["-c", 'cd "$1" && pwd -P', "sh", join(dir, "cache/pion-station-toolchain", pin)], { encoding: "utf8" }).trim();
+    assert.deepEqual(run.stdout.trim().split("\n"), [
+      // the app's own build keeps its compiler
+      `${app}/bin/pionc`, `${app}/bin/qbe`, `${app}/share/pion/runtime/pion_rt.c`,
+      pin, `${real}/bin/pionc`, `${real}/bin/qbe`, `${real}/share/pion/runtime`, "none", "1",
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

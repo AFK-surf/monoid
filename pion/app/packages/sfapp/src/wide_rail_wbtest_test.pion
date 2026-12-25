@@ -532,16 +532,21 @@ test "wide: 待处理's panel lists a chat that waits on the viewer; 忽略 on i
   let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="待处理")).rect
   t.tap(bx + bw / 2.0, by + bh / 2.0)
   t.frame()
+  // (the chat open beside it has a card with a 忽略 of its own: the row's alone, on the line of its words)
+  let row_dismiss = fn(at : (Double, Double)) {
+    collections::arr_filter(t.words(), fn(w) { w.0 == "忽略" && w.2 < at.1 + 30.0 && w.2 + w.4 > at.1 - 30.0 })
+  }
   // one gone wrong is not let go from here
   let (ax, ay) = collections::opt_unwrap(t.find("磁盘满了"))
   t.move_to(ax, ay)
   t.frame()
-  if !(t.find("忽略") is Option::None) { panic("assertion failed at wide_rail_wbtest.mbt:586: expected true") }
+  if row_dismiss((ax, ay)).length() != 0 { panic("assertion failed at wide_rail_wbtest.mbt:586: expected true") }
   let (x, y) = collections::opt_unwrap(t.find("选一个发布日期"))
   t.move_to(x, y)
   t.frame()
-  let (dx, dy) = collections::opt_unwrap(t.find("忽略"))
-  t.tap(dx, dy)
+  let its = row_dismiss((x, y))
+  if its.length() != 1 { panic("the row's 忽略: \{its.length()}") }
+  t.tap(its[0].1 + its[0].3 / 2.0, its[0].2 + its[0].4 / 2.0)
   // (its row closing its room as it goes, gone once that is over)
   t.run_for(ui::move_most_ms)
   let d = named(calls, "decision.dismiss")
@@ -2146,5 +2151,49 @@ test "QCC capsule opens via window_open_here, mounts skydive_capsule_window_tree
   if has_wid(wid) {
     panic("closed capsule wid must be unregistered from ui::windows_open_here()")
   }
+  settings::reset()
+}
+
+///|
+test "QCC's rail button and account are there as the app is started again" {
+  new_run()
+  let base = sffixture::fixture("home")
+  let kept = codec::Json::Object(collections::ordered_map_from_array([
+    ("on", codec::Json::String("1")),
+    ("source", codec::Json::String("profile")),
+    ("station", codec::Json::String("ws1/mac1")),
+    ("profile", codec::Json::String("cx-mac1")),
+    ("label", codec::Json::String("lin@example.com (Pro)")),
+  ]))
+  let writes : Array[String] = []
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let tp = (base.topic_read)(name, params)
+      match tp.value {
+        Some(codec::Json::Object(m)) if name == "prefs" => {
+          let v = m.copy()
+          v.set("qcc", kept)
+          sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(v)) }
+        }
+        _ => tp
+      }
+    },
+    call: fn(name, params, done) {
+      if name == "prefs.set" && settings::has(Some(params), "qcc") { writes.push(params.stringify()) }
+      (base.call)(name, params, done)
+    },
+  }
+  let t = wsw_tester(src, 60.0, platform=0)
+  if t.query(.Button, label="QCC · \u{2325}Space") is Option::None {
+    panic("QCC kept on must be on the rail as the app starts")
+  }
+  if !settings::skydive_has_ready_account(settings::skydive_state_untracked()) {
+    panic("the account kept must be chosen as the app starts")
+  }
+  if !writes.is_empty() { panic("a start writes nothing: " + writes.join(",")) }
+  settings::skydive_set_hotkey_mode(false)
+  t.run_for(ui::move_most_ms)
+  if writes != ["{\"qcc\":{\"on\":null}}"] { panic("turning it off is kept: " + writes.join(",")) }
   settings::reset()
 }

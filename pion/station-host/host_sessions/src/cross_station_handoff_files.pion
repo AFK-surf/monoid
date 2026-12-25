@@ -226,12 +226,13 @@ fn handoff_file_part(data : String, session : String, workspace : String, base :
 
 /// A part of a file of a chat handed from this very station, read as `session.handoff.file` reads it for another
 /// (a station does not ask itself).
-fn handoff_own_file_part(data : String, home_ws : String, ws : String, request : base_codec::Json) -> Result[host_mesh::PeerAnswer, String] {
-  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
+fn handoff_own_file_part(data : String, home_ws : String, ws : String, request : base_codec::Json, reads~ : Option[IndexStop] = None) -> Result[host_mesh::PeerAnswer, String] {
+  let db = stopped_store_open(data, 500, reads)?
   let _ = db.set_query_only(true)
   let session = field(request, "session")
   let room = handoff_file_room(db, home_ws, ws, session)
   db.close()
+  if index_stop_said(reads) { return Err(READ_STOPPED) }
   match (room, sanitize_session_upload_name(field(request, "name"))) {
     (Ok(w), Some(base)) if w != "" => handoff_file_part(data, session, w, base, "part", request)
     (Err(e), _) => Err(e)

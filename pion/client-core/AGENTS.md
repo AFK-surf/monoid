@@ -5,7 +5,7 @@ Pure-Pion client core workspace on `pion/base` and `AFK-surf/pion-packages` tags
 1. Strongly typed, immutable domain structures, zero-write cold chat open, and zero-serialization `FrameOutbox[T]` for the Invar render thread.
 2. A removable thin JSON protocol adapter (`packages/protocol`) and C ABI bridge (`packages/core_abi/native/core_pion.c`) implementing `packages/core_abi/native/core_api.h`, every app's one core header.
 
-See the root `AGENTS.md` for references to client/core-ts. Follow the local rules in `packages/store` (reads, kept derivations, cold opens), `sync`, `views` (locks, presets), `vault` and `core_runtime`.
+See the root `AGENTS.md` for references to client/core-ts. Follow the local rules in `packages/store`, `sync`, `views`, `vault` and `core_runtime`.
 
 ## Packages
 
@@ -15,7 +15,7 @@ See the root `AGENTS.md` for references to client/core-ts. Follow the local rule
 - `store`: the account's SQLite (schema, chat list, transcripts, `MdStore`, prefs).
 - `protocol`: `CoreRequest` / `CoreEvent` / `Topic`, the JSON wire codec (`shared/topics.ts`, `shared/shapes/`), keyed deltas, topic policy and the local router.
 - `views`: pure view projections, the safe-mode lock state machine and the rows each page reads.
-- `present`: what `sync` shows from its inputs alone. It has no state, database, station or clock. It imports only `base_codec`, `crypto`, `i18n`, `mermaid`, `protocol`, `qrcode`, `regex`, `session_state`, `usage_summary`, `views` and `words`. Code that needs `ClientCore`, the database or a station stays in `sync`.
+- `present`: what `sync` shows from its inputs alone. It has no state, database, station or clock. It imports only `base_codec`, `core_bus`, `crypto`, `i18n`, `mermaid`, `protocol`, `qrcode`, `regex`, `session_state`, `usage_summary`, `views` and `words`.
 - `sync`: `ClientCore`, the sync engine, the optimistic outbox, station transports and every call and topic (`cc_*.pion`); the accounts kept apart and the writes shown at once: `packages/sync/AGENTS.md`.
 - `core_runtime` (standalone, outside the workspace's tests): the real `core_api.h` engine, its natives and the device's storage.
 - Standalone native C hosts build `core_runtime_direct` so they link `sql_native`. Keep `core_runtime` independent of that driver for the WebAssembly worker and tests with `sqlite_shell`.
@@ -31,7 +31,7 @@ See the root `AGENTS.md` for references to client/core-ts. Follow the local rule
 
 - Pushed, never polled: what changes is told by cloud `/v1/events`, a station's `/events`, a link opening again or a page first showing it (root `AGENTS.md`). A timer is only for a backoff, a deadline, a debounce or a live on-screen sample (link speed, wait counters) while shown.
 - Cache first: each signed-in account owns one SQLite database with one writer and forward-only migrations; topics read SQLite, never the network.
-- One sync owns all traffic: a page and `client.focus` only raise priority; subscribing opens no request. A station's latest, unread and working chats come first, the rest at idle priority (giving way to anything asked) and only for the workspace in view (others keep their first layer and live events; with `otherWorkspaces` off, none till seen or held). Read only while shown: usage, archived chats, what no event log keeps (screens, terminals, logins, transfers, rigs, devices), agents' transcripts and live events.
+- One sync owns all traffic: a page and `client.focus` only raise priority; subscribing opens no request. A station's latest, unread and working chats come first, the rest idle (giving way to anything asked) and only for the workspace in view (others keep their first layer and live events; with `otherWorkspaces` off, none till seen or held bar a focused `station`). Read only while shown: usage, archived chats, what no event log keeps (screens, terminals, logins, transfers, rigs, devices), agents' transcripts and live events.
 - Actions never wait for the network: applied at once (outbox, pending chat, kept rename/pin/archive overlays), tracked on `doing`, rolled back with an error on failure; an archive whose station is not reached is held and sent as its link comes up, across a restart. Local items match station items by exact `clientKey`, never by guessing.
 - Workspaces are isolated from each other. File readers share kept bytes and in-flight ranges of the same version.
 - Databases the TypeScript core wrote are opened in place (the web's, an app from before): keep `md_key`, `entry_min_rows` and every table, index and trigger statement as it made them (`test/fixtures/ts-core-made.json`, `core_gate perf`), so nothing is made again. A table only this core keeps, derived from a shared one (`thread_digest` of `thread`), stands only where the source's triggers drop its stale rows.
@@ -40,7 +40,7 @@ See the root `AGENTS.md` for references to client/core-ts. Follow the local rule
 
 ### What a topic sends is bounded
 
-- The app parses every core message on its frame thread: a whole topic value is at most 32 KB and a change delta 4 KB (`core_gate pc-scale`); a chat frame may carry up to 16,384 UTF-8 bytes of placed preview originals beside its JSON, counted in every combined-byte check.
+- The app parses every core message on its frame thread: a whole value is at most 32 KB, a change 4 KB (`core_gate pc-scale`), but `usage`, `usageRecap`, `usageWorkload`, `stationMove`, `connectCandidates`, `wsRecords` go whole: open pages ask, few changes. A chat frame may carry up to 16,384 UTF-8 bytes of placed preview originals beside its JSON, counted in every combined-byte check.
 - List items carry only what their rows show; detail pages subscribe to per-item topics. Press-only data is read on press from SQLite and its panel opened whole once answered. A topic dropped (`keep`) and asked again (`have`) is answered `same` or a delta against what was kept, held to the delta bar.
 - Values conform to their declared shapes (`shapes_gen.pion`), stripping fields only the core reads; topics with different fields get separate shapes. Picture bytes never go in a topic value: a token, the bytes fetched beside a call. A new station notice is coded and rendered by its code.
 - Read work follows sent work: answering a query or applying a sync cause reads at most 2x what it sends or writes (or 8 KB) and stays constant as the workspace grows 3x (`test/pion-scale-gate.test.mjs`, `core_gate view-work`, `core_gate pc-scale`, `core_gate budgets`, whose known lists only fall).
@@ -55,7 +55,7 @@ See the root `AGENTS.md` for references to client/core-ts. Follow the local rule
 - Personal locks, moved state and ADB grants verify via `vault_verify_host.pion` (`device/verified`), never another cache or none (`check-structure.mjs` rule 12).
 - A key or seed is made only where none is kept, never where one could not be read. The box key (`user: true`) is never read in the background. Every secret in hand is wiped as it is let go of, as the account goes and as the session stops.
 - The vault is always encrypted: no production source reads or writes a plain `vault_secrets` account document (`scripts/check-structure.mjs` refuses `get_account_doc`/`put_account_doc` of it), `account.doc` answers `null` for it, and `vaultItems` lists only the encrypted vault's items. Tests plant such a document and check that none of it comes out.
-- An account rebuild (`db-damaged/<name>`): read the seven local action and preference tables into memory before deleting the database, restore them and the import stamp in one transaction, checkpoint, then clear the flag. Sign-out deletes the account database before cleaning up its flag. Where the old Rust database exists, keep a signed-out receipt so it is never imported again. A former-history import publishes its completion receipt only after its checkpoint.
+- An account rebuild: sync the local action and preference rows into its flag (`db-damaged/<name>`) before deleting the database; a retry reads them there. Restore them and the import stamp in one transaction, checkpoint, clear the flag. It holds personal data: sign-out stays owed until both are gone. Where the old Rust database exists, keep a signed-out receipt: never import it again. A former-history import publishes its receipt only after its checkpoint.
 - `secure.delete` leaves `<data>/secure/<hex>[.user].deleted`, so Electron's sealed file never brings a key back. A migration's write-back, a set and a delete run one at a time under `cs_keep_lock`, never held while the person is asked.
 
 ### What a call acts under

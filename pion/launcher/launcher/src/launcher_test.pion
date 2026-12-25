@@ -36,7 +36,10 @@ fn fixture_with_retry(retry : Int64) -> State {
     front_retry : 300000L,
     front_probe : 30000L,
     kill_grace : 10000L,
-    mesh_unready : 90000L
+    mesh_unready : 90000L,
+    stall_retry : 3600000L,
+    stall_retry_max : 86400000L,
+    stall_clean : 86400000L
   }
   initial(config, p, tm, "", never)
 }

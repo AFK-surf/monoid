@@ -35,6 +35,22 @@ int mesh_set_small_buf(int fd, int bytes) {
   return setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof(bytes)) == 0 ? 0 : -1;
 }
 
+// Raise AF_UNIX SO_SNDBUF on both ends; macOS defaults to 8 KiB and Unix stream capacity is governed by the sender.
+int mesh_set_buf_pair(int a, int b, int bytes) {
+  if (bytes <= 0) return -1;
+  int r1 = setsockopt(a, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof(bytes));
+  int r2 = setsockopt(b, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof(bytes));
+  return (r1 == 0 && r2 == 0) ? 0 : -1;
+}
+
+int mesh_get_sock_buf(int fd, int is_rcv) {
+  int val = 0;
+  socklen_t len = (socklen_t)sizeof(val);
+  int opt = is_rcv ? SO_RCVBUF : SO_SNDBUF;
+  if (getsockopt(fd, SOL_SOCKET, opt, &val, &len) != 0) return -1;
+  return val;
+}
+
 int mesh_wake_new(void) {
 #ifdef __APPLE__
   int kq = kqueue();
@@ -371,6 +387,24 @@ int mesh_abort_rst(int fd) {
 
 int mesh_set_small_buf(int fd, int bytes) {
   return setsockopt(mesh_sock(fd), SOL_SOCKET, SO_SNDBUF, (const char *)&bytes, (int)sizeof(bytes)) == 0 ? 0 : -1;
+}
+
+// Windows host_socketpair is a loopback TCP pair, so raise both send and receive buffers.
+int mesh_set_buf_pair(int a, int b, int bytes) {
+  if (bytes <= 0) return -1;
+  int r1 = setsockopt(mesh_sock(a), SOL_SOCKET, SO_SNDBUF, (const char *)&bytes, (int)sizeof(bytes));
+  int r2 = setsockopt(mesh_sock(a), SOL_SOCKET, SO_RCVBUF, (const char *)&bytes, (int)sizeof(bytes));
+  int r3 = setsockopt(mesh_sock(b), SOL_SOCKET, SO_SNDBUF, (const char *)&bytes, (int)sizeof(bytes));
+  int r4 = setsockopt(mesh_sock(b), SOL_SOCKET, SO_RCVBUF, (const char *)&bytes, (int)sizeof(bytes));
+  return (r1 == 0 && r2 == 0 && r3 == 0 && r4 == 0) ? 0 : -1;
+}
+
+int mesh_get_sock_buf(int fd, int is_rcv) {
+  int val = 0;
+  int len = (int)sizeof(val);
+  int opt = is_rcv ? SO_RCVBUF : SO_SNDBUF;
+  if (getsockopt(mesh_sock(fd), SOL_SOCKET, opt, (char *)&val, &len) != 0) return -1;
+  return val;
 }
 
 // A wake: the reading end of a socket pair (readable once signalled, as an eventfd), its writing end kept here by the
@@ -795,45 +829,5 @@ int mesh_list_ipv4_interfaces(char *out, int out_cap) {
   }
   free(buf);
   return pos;
-}
-#endif
-
-#ifdef _WIN32
-// Writes bytes to stderr: returns 0 on success, 1 on closed-stream error, 2 on transient error.
-int mesh_write_stderr(const char *bytes, int length) {
-    if (!bytes || length <= 0) return 0;
-    HANDLE h = GetStdHandle(STD_ERROR_HANDLE);
-    if (h == NULL || h == INVALID_HANDLE_VALUE) return 1;
-    int off = 0;
-    while (off < length) {
-        DWORD wrote = 0;
-        if (!WriteFile(h, bytes + off, (DWORD)(length - off), &wrote, NULL)) {
-            DWORD err = GetLastError();
-            if (err == ERROR_BROKEN_PIPE || err == ERROR_NO_DATA || err == ERROR_INVALID_HANDLE || err == ERROR_BAD_PIPE) {
-                return 1;
-            }
-            return 2;
-        }
-        if (wrote == 0) return 1;
-        off += (int)wrote;
-    }
-    return 0;
-}
-#else
-// Writes bytes to stderr (fd 2): returns 0 on success, 1 on closed-stream error (EIO/EPIPE/EBADF), 2 on transient error.
-int mesh_write_stderr(const char *bytes, int length) {
-    if (!bytes || length <= 0) return 0;
-    int off = 0;
-    while (off < length) {
-        ssize_t n = write(2, bytes + off, (size_t)(length - off));
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            if (errno == EIO || errno == EPIPE || errno == EBADF) return 1;
-            return 2;
-        }
-        if (n == 0) return 1;
-        off += (int)n;
-    }
-    return 0;
 }
 #endif

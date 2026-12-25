@@ -33,7 +33,7 @@ test "org-oneway-ctrl mesh: allowlist, asymmetric A->B vs B->A isolation, direct
     "task.prepare", "task.start", "task.get", "task.gets", "task.log", "task.stop", "task.files", "task.collected", "task.list", "task.mirrors", "task.clean",
     "file.get", "file.put",
     "sync.begin", "sync.put", "sync.commit", "sync.abort", "sync.changes", "sync.base", "sync.have", "sync.manifest",
-    "rig.describe", "connect.list",
+    "rig.describe", "connect.list", "devices.list",
   ] {
     debug_assert(inbound_controller_method(ok_m), "expected allowed: " + ok_m)
   }
@@ -95,8 +95,16 @@ test "org-oneway-ctrl mesh: allowlist, asymmetric A->B vs B->A isolation, direct
     q_x.inbound_controller = true
     debug_assert(!exchange_admitted(store_b, "st_b", q_x, secs), "q_in denied on B: " + bad_in_m)
   }
-  // Port forwarding is disabled for inbound controllers on B (matching member_duplex_plane).
-  debug_assert(!forward_allowed(store_b, "ws_b", "st_a", secs, true), "B does not serve port forwards to inbound controller A")
+  // Ports and devices go one way too: A reaches B's, and B none of A's, whichever end is asked.
+  for allowed in [forward_allowed, device_tunnel_allowed] {
+    debug_assert(allowed(store_a, "ws_b", "st_b", secs, false), "A asks for B's")
+    debug_assert(allowed(store_b, "ws_b", "st_a", secs, true), "B serves A its own")
+    debug_assert(!allowed(store_b, "ws_a", "st_a", secs, false) && !allowed(store_b, "ws_b", "st_a", secs, false), "B asks for none of A's")
+    debug_assert(!allowed(store_a, "ws_a", "st_b", secs, true) && !allowed(store_a, "ws_b", "st_b", secs, true), "A serves B nothing")
+    debug_assert(!allowed(store_a, "", "st_b", secs, false) && !allowed(store_a, "ws_a", "st_b", secs, false), "only in B's own workspace, named")
+    debug_assert(!allowed(store_b, "ws_b", "st_x", secs, true), "no other station")
+  }
+  debug_assert(!peer_http_allowed(store_b, "ws_b", "st_a", secs), "a web request of a full member is not a controller's")
   debug_assert(still_admitted(store_b, "st_b", "ws_b", "st_a", secs, Ok(PeerAnswer::of(base_codec::json_null(), None)), inbound_controller=true).is_ok(), "still_admitted ok before revoke")
 
   let q_out = exchange_for("st_b", "ws_b", Bytes::new(0), None, None, None, -1L, Read, 1000L, method="session.list")
@@ -106,11 +114,12 @@ test "org-oneway-ctrl mesh: allowlist, asymmetric A->B vs B->A isolation, direct
   // Revoke A on B and B on A -> immediately rejected!
   match store_b.state { Some(s) => s.inbound_controllers = []; None => panic("missing state b") }
   debug_assert(!exchange_admitted(store_b, "st_b", q_in, secs), "q_in rejected after revoke")
-  debug_assert(!forward_allowed(store_b, "ws_b", "st_a", secs, true), "port forward rejected after revoke")
+  debug_assert(!forward_allowed(store_b, "ws_b", "st_a", secs, true) && !device_tunnel_allowed(store_b, "ws_b", "st_a", secs, true), "B serves no port or device after revoke")
   debug_assert(still_admitted(store_b, "st_b", "ws_b", "st_a", secs, Ok(PeerAnswer::of(base_codec::json_null(), None)), inbound_controller=true).is_err(), "still_admitted fails after revoke")
 
   match store_a.state { Some(s) => s.controlled_workspaces = []; None => panic("missing state a") }
   debug_assert(!exchange_admitted(store_a, "st_a", q_out, secs), "q_out rejected after revoke")
+  debug_assert(!forward_allowed(store_a, "ws_b", "st_b", secs, false) && !device_tunnel_allowed(store_a, "ws_b", "st_b", secs, false), "A asks for no port or device after revoke")
   debug_assert(!accepts_controlled_notification(store_a, "ws_b", "st_b", "task.changed", secs), "task.changed rejected after revoke")
 }
 
@@ -148,4 +157,203 @@ test "org-oneway-ctrl mesh: Plane::rosters emits inbound_controllers separately 
   match store_b.state { Some(s) => { s.removed_at = None; s.inbound_controllers = [] }; None => panic("missing state b") }
   let r_empty = p.rosters(1700000000L)
   debug_assert(base_codec::json_stringify(base_codec::json_get(r_empty, "inbound_controllers").unwrap_or(base_codec::json_null())) == "[]", "empty inbound_controllers must emit []")
+}
+
+test "org-oneway-ctrl mesh: inbound controller preserves xshare.changed and OUTSIDE_SHARE_METHODS on outside channel" {
+  let ic_a = "[{\"id\":\"st_a\",\"name\":\"alpha-1\",\"workspace\":\"ws_a\",\"workspace_name\":\"Alpha\"}]"
+  let store_b = oc_test_store("ws_b", "st_b", "agent", true, "[]", ic_a)
+  let key = match station_cloud::StationKey::from_seed(Bytes::new(32)) { Ok(k) => k; Err(e) => panic(e) }
+  let p = Plane::{
+    net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
+    inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(store_b, key),
+    version: "0.0.0", serial: 0L, dark_wake_paused: false, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: station_common::FifoQueue::new(), next: 0L, last: "",
+    said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
+    person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
+    ways: load_ways_store("/oc_outside_test", "st_b", store_b, 1700000000L, store_b.fs),
+    ways_sync: WaysSyncState::new(), tools: PresenceTools::new("/oc_outside_test"), cloud_entry: CloudEntryWatch::new(""),
+    hub: HubRuntime::new("", "", "", store_b.fs, 0L), mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
+  }
+  let q_share = PeerQueue::new()
+  let q_out = PeerQueue::new()
+  p.serve(["share."], base_codec::json_obj([]), q_share, 0L, [], "", None)
+  p.net.outside = Some((q_out, 0L))
+  let secs = 1700000000L
+
+  // 1. With control edge A->B active, xshare.changed routes to outside queue (never inbound_controller).
+  let q_xs = exchange_for("st_a", "ws_b", Bytes::new(), None, None, None, -1L, Read, 0L)
+  let h_xs = base_codec::json_obj([("workspace", base_codec::json_str("ws_b")), ("request", base_codec::json_obj([("method", base_codec::json_str("xshare.changed"))]))])
+  p.request_head(q_xs, h_xs, 1000L, secs)
+  match q_out.try_take() {
+    Some(r) => debug_assert(r.outside && !r.inbound_controller && r.peer == "st_a" && r.workspace == "ws_b", "xshare.changed routed to outside")
+    None => panic("expected xshare.changed in outside queue while control edge active")
+  }
+  debug_assert(q_share.try_take().is_none(), "xshare.changed not routed to share sink")
+
+  // 2. With control edge A->B active, share.list and share.changed route to share sink with outside=true.
+  for sm in ["share.list", "share.changed"] {
+    debug_assert(!inbound_controller_method(sm), sm + " must never be added to inbound_controller_method")
+    let qs = exchange_for("st_a", "ws_b", Bytes::new(), None, None, None, -1L, Read, 0L)
+    let hs = base_codec::json_obj([("workspace", base_codec::json_str("ws_b")), ("request", base_codec::json_obj([("method", base_codec::json_str(sm))]))])
+    p.request_head(qs, hs, 1001L, secs)
+    match q_share.try_take() {
+      Some(r) => debug_assert(r.outside && !r.inbound_controller && r.peer == "st_a" && r.workspace == "ws_b", sm + " routed via outside to share sink")
+      None => panic("expected " + sm + " in share sink while control edge active")
+    }
+    debug_assert(q_out.try_take().is_none(), sm + " not routed to xshare outside queue")
+  }
+
+  // 3. memory.put is STILL rejected.
+  let q_bad = exchange_for("st_a", "ws_b", Bytes::new(), None, None, None, -1L, Read, 0L)
+  let h_bad = base_codec::json_obj([("workspace", base_codec::json_str("ws_b")), ("request", base_codec::json_obj([("method", base_codec::json_str("memory.put"))]))])
+  p.request_head(q_bad, h_bad, 1002L, secs)
+  debug_assert(q_out.try_take().is_none() && q_share.try_take().is_none(), "memory.put must stay rejected")
+
+  // 4. After revoking control edge A->B, outside sharing continues working identically.
+  match store_b.state { Some(s) => s.inbound_controllers = []; None => panic("missing state b") }
+  let q_xs2 = exchange_for("st_a", "ws_b", Bytes::new(), None, None, None, -1L, Read, 0L)
+  p.request_head(q_xs2, h_xs, 1003L, secs)
+  match q_out.try_take() {
+    Some(r) => debug_assert(r.outside && !r.inbound_controller, "xshare.changed continues after revoke")
+    None => panic("expected xshare.changed in outside queue after revoke")
+  }
+  let q_sh2 = exchange_for("st_a", "ws_b", Bytes::new(), None, None, None, -1L, Read, 0L)
+  let h_sh2 = base_codec::json_obj([("workspace", base_codec::json_str("ws_b")), ("request", base_codec::json_obj([("method", base_codec::json_str("share.list"))]))])
+  p.request_head(q_sh2, h_sh2, 1004L, secs)
+  match q_share.try_take() {
+    Some(r) => debug_assert(r.outside && !r.inbound_controller, "share.list continues after revoke")
+    None => panic("expected share.list in share sink after revoke")
+  }
+}
+
+test "org-oneway-ctrl mesh: a connection come before the roster names its peer is heard once it does" {
+  let ic_a = "[{\"id\":\"st_a\",\"name\":\"alpha-1\",\"workspace\":\"ws_a\",\"workspace_name\":\"Alpha\"}]"
+  let secs = 1700000000L
+  let now = 1000L
+  let store_b = oc_test_store("ws_b", "st_b", "agent", true, "[]", "[]")
+  let p = lo_plane(store_b, 7, "st_b", true)
+  let q_in = PeerQueue::new()
+  p.serve(["session."], base_codec::json_obj([]), q_in, 0L, [], "", None)
+  match p.front {
+    Some(front) => { front.remotes.set(41L, "st_a"); front.alpns.set(41L, station_mesh::PEER_BYTES_ALPN) }
+    None => panic("expected a front")
+  }
+  p.accepted(41L, now, secs)
+  let ic = match p.net.pool.inbound.get(41L) { Some(v) => v; None => panic("expected the connection kept") }
+  debug_assert(ic.outsider, "not named by the roster yet")
+
+  // A stream on this connection, as `peer_completed` takes it, then its head.
+  let asked = fn(sid : Int64) -> Exchange {
+    let waiting = match p.net.active.get(ic.accept_call_id) { Some(v) => v; None => panic("expected acceptBi waiting") }
+    let _ = p.net.active.remove(ic.accept_call_id)
+    p.pool_accept_stream(waiting, sid, now, secs)
+    let mut got : Option[Exchange] = None
+    for id in p.net.active.keys() { match p.net.active.get(id) { Some(q) if q.stream == sid => got = Some(q); _ => () } }
+    match got { Some(q) => q; None => panic("expected the stream read") }
+  }
+  let list = base_codec::json_obj([("workspace", base_codec::json_str("ws_b")), ("request", base_codec::json_obj([("method", base_codec::json_str("session.list"))]))])
+
+  let before = asked(51L)
+  debug_assert(before.outsider, "still an outsider's while the roster does not name it")
+  p.request_head(before, list, now, secs)
+  debug_assert(q_in.try_take().is_none(), "refused before the roster names it")
+
+  match (store_b.state, oc_test_store("ws_b", "st_b", "agent", true, "[]", ic_a).state) {
+    (Some(s), Some(named)) => s.inbound_controllers = named.inbound_controllers
+    _ => panic("missing state")
+  }
+  let after = asked(52L)
+  debug_assert(!after.outsider && !ic.outsider, "the same connection is a peer's once the roster names it")
+  p.request_head(after, list, now, secs)
+  match q_in.try_take() {
+    Some(r) => debug_assert(r.peer == "st_a" && r.inbound_controller, "heard as the controller's")
+    None => panic("expected session.list heard on the kept connection")
+  }
+}
+
+fn oc_forward_plane(store_a : station_cloud::CloudStore) -> Plane {
+  let key = match station_cloud::StationKey::from_seed(Bytes::new(32)) { Ok(k) => k; Err(e) => panic(e) }
+  Plane::{
+    net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
+    inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(store_a, key),
+    version: "0.0.0", serial: 0L, dark_wake_paused: false, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: station_common::FifoQueue::new(), next: 0L, last: "",
+    said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
+    person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
+    ways: load_ways_store("/oc_forward_test", "st_b", store_a, 1700000000L, store_a.fs),
+    ways_sync: WaysSyncState::new(), tools: PresenceTools::new("/oc_forward_test"), cloud_entry: CloudEntryWatch::new(""),
+    hub: HubRuntime::new("", "", "", store_a.fs, 0L), mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
+  }
+}
+
+test "org-oneway-ctrl mesh: only a forward marked controlled finds a controlled station" {
+  let store_a = oc_test_store("ws_a", "st_a", "agent", true, "[{\"workspace\":\"ws_b\",\"workspace_name\":\"Beta\",\"peers\":[{\"id\":\"st_b\",\"name\":\"beta-1\",\"version\":\"1.0.0\"}]}]", "[]")
+  let p = oc_forward_plane(store_a)
+  let secs = 1700000000L
+  debug_assert(p.forward_target("ws_b", "st_b", true, secs) == Ok(("st_b", "beta-1")), "marked: found, with its name")
+  debug_assert(p.forward_target("ws_b", "st_b", false, secs).is_err(), "an ordinary forward finds none")
+  debug_assert(p.forward_target("ws_a", "st_b", false, secs).is_err(), "nor in the home workspace")
+  debug_assert(p.forward_target("", "st_b", true, secs).is_err() && p.forward_target("ws_a", "st_b", true, secs).is_err(), "the controlled workspace is named")
+}
+
+// A forward's answer as asked now, the plane doing the rest of it.
+fn oc_forward(p : Plane, req : String, secs : Int64) -> Result[String, String] {
+  let q = ReplyQueue::new(1)
+  p.forward(req, Reply::{ queue: q, token: 0L, wake: 0L }, secs * 1000L, secs)
+  match q.recv_timeout(0L) {
+    Ok(Some(r)) => match r.result { Ok(a) => Ok(base_codec::json_stringify(a.json())); Err(e) => Err(e) }
+    _ => Err("not answered")
+  }
+}
+
+test "org-oneway-ctrl mesh: a controlled workspace's forwards are not among the chat's ordinary ones, and go with it" {
+  let granted = "[{\"workspace\":\"ws_b\",\"workspace_name\":\"Beta\",\"peers\":[{\"id\":\"st_b\",\"name\":\"beta-1\",\"version\":\"1.0.0\"}]}]"
+  let store_a = oc_test_store("ws_a", "st_a", "agent", true, granted, "[]")
+  let p = oc_forward_plane(store_a)
+  let secs = 1700000000L
+  let add = fn(local : Int, controlled : Bool, device : String) -> Unit {
+    let (ws, st, name) = if controlled { ("ws_b", "st_b", "beta-1") } else { ("ws_a", "st_own", "own-1") }
+    p.forwards.insert_forward(Forward::{
+      session: "s1", workspace: ws, station: st, name: name, port: if device == "" { local } else { 0 }, job: "", local: local, listener: 1L,
+      connections: 0, served: 0, quiet_since: 0L, failed: "", down_until: 0L, cancelled: false, controlled: controlled,
+    })
+    if device != "" { p.forwards.device_by_local.set(local, device) }
+  }
+  let there = fn(local : Int) -> Bool { p.forwards.by_local.contains(local) }
+  let all = fn() -> Unit { add(18001, false, ""); add(18002, false, "dev"); add(18003, true, ""); add(18004, true, "dev"); add(18005, true, "far") }
+  all()
+
+  // Listed apart: the ordinary list names nothing of the controlled workspace, and the other nothing of this one.
+  let own = match oc_forward(p, "{\"session\":\"s1\"}", secs) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(own.contains("18001") && own.contains("18002") && !own.contains("18003") && !own.contains("beta-1") && !own.contains("ws_b"), "ordinary: " + own)
+  let far = match oc_forward(p, "{\"session\":\"s1\",\"controlled\":true}", secs) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(far.contains("18003") && far.contains("18004") && far.contains("ws_b") && far.contains("st_b") && !far.contains("18001") && !far.contains("own-1"), "controlled: " + far)
+
+  // Closed apart, and neither tells of the other's.
+  debug_assert(oc_forward(p, "{\"session\":\"s1\",\"close\":18003}", secs) == Err("no forward of this session at 127.0.0.1:18003") && there(18003), "an ordinary close leaves it")
+  debug_assert(oc_forward(p, "{\"session\":\"s1\",\"close\":18001,\"controlled\":true}", secs).is_err() && there(18001), "nor the other way")
+
+  // A device's port here, and giving devices back, are the ordinary ones' alone, open or opening.
+  debug_assert(oc_forward(p, "{\"session\":\"s1\",\"device_port\":\"dev\"}", secs) == Ok("{\"port\":18002}"), "its own device")
+  debug_assert(oc_forward(p, "{\"session\":\"s1\",\"device_port\":\"far\"}", secs) == Ok("{\"port\":null}"), "not the other's")
+  let opening = Forward::{
+    session: "s1", workspace: "ws_b", station: "st_b", name: "beta-1", port: 0, job: "", local: 0, listener: -1L,
+    connections: 0, served: 0, quiet_since: 0L, failed: "", down_until: 0L, cancelled: false, controlled: true,
+  }
+  p.forwards.pending_device.set(p.forwards.track_pending(opening), "far")
+  debug_assert(oc_forward(p, "{\"session\":\"s1\",\"close_device\":\"far\"}", secs) == Ok("{\"closed\":[]}"), "one of the other's is none")
+  debug_assert(oc_forward(p, "{\"session\":\"s1\",\"close_device\":\"*\"}", secs) == Ok("{\"closed\":[\"own-1\"]}"), "all are its own")
+  debug_assert(!there(18002) && there(18004) && there(18005) && !opening.cancelled, "the other's stay")
+  match oc_forward(p, "{\"session\":\"s1\",\"close\":18003,\"controlled\":true}", secs) {
+    Ok(v) => debug_assert(v.contains("ws_b") && v.contains("18003") && !there(18003), "closed, with where it was: " + v)
+    Err(e) => panic(e)
+  }
+
+  // The control ending takes them, open or opening, and leaves the chat's own; the chat's archive takes all.
+  p.recheck_forwards(secs)
+  debug_assert(there(18004), "kept while the control is")
+  p.client.store.state = oc_test_store("ws_a", "st_a", "agent", true, "[]", "[]").state
+  p.recheck_forwards(secs)
+  debug_assert(there(18001) && !there(18004) && !there(18005) && opening.cancelled, "gone with the control")
+  all()
+  let _ = oc_forward(p, "{\"session\":\"s1\",\"archived\":true}", secs)
+  debug_assert(p.forwards.by_local.length() == 0, "all go with the chat")
 }

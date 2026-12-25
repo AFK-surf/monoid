@@ -5,6 +5,7 @@ import "host_native"
 import "base_codec"
 import "host_mesh"
 import "host_runtime"
+import "host_shim"
 import "js_json"
 import "station_cloud"
 import "station_sys"
@@ -26,6 +27,12 @@ pub struct LogExportHandle {
   role : String
   waiting : Mutex[Array[host_mesh::QueuedLogLine]]
   dropped : AtomicInt
+  // The batch on its way and the drops it says, kept until the send is answered: a stop that cannot wait for the answer
+  // takes them from here (`save_unsent`). Locked inside `waiting`, never the other way.
+  sending : Mutex[Array[host_mesh::QueuedLogLine]]
+  sending_dropped : AtomicInt
+  // Files of earlier processes sent but not removable (log_export_unsent.pion).
+  resent : Mutex[Array[String]]
   closed : AtomicInt
   logs_enabled : AtomicInt
   cmd : Channel[LogWorkerCmd]
@@ -88,7 +95,10 @@ pub fn LogExportHandle::set_logs_enabled(self : LogExportHandle, enabled : Bool)
     self.waiting.with_lock(fn(_) {
       self.waiting.set([])
       self.dropped.store(0)
+      self.sending.update(fn(_) { [] })
+      self.sending_dropped.store(0)
     })
+    forget_unsent(self.data)
   }
 }
 
@@ -261,6 +271,79 @@ fn say_not_sent(h : LogExportHandle, at : Int64, err : String) -> Unit {
   }
 }
 
+// The batch taken for a send, answered: gone.
+fn LogExportHandle::sending_done(self : LogExportHandle) -> Unit {
+  self.waiting.with_lock(fn(_) {
+    self.sending.update(fn(_) { [] })
+    self.sending_dropped.store(0)
+  })
+}
+
+// The batch on its way put back before the lines waiting, asked with `waiting` held. Nothing where a stop took it.
+fn LogExportHandle::unsent_in_lock(self : LogExportHandle, q : Array[host_mesh::QueuedLogLine]) -> (Array[host_mesh::QueuedLogLine], Int) {
+  let merged : Array[host_mesh::QueuedLogLine] = []
+  self.sending.with_lock(fn(batch) { for l in batch { merged.push(l) } })
+  for l in q { merged.push(l) }
+  let dropped = self.dropped.load() + self.sending_dropped.load()
+  self.sending.update(fn(_) { [] })
+  self.sending_dropped.store(0)
+  host_mesh::trim_queued_logs(merged, dropped, LOG_MAX_WAITING)
+}
+
+fn LogExportHandle::requeue_sending(self : LogExportHandle) -> Unit {
+  self.waiting.with_lock(fn(q) {
+    let (lines, dropped) = self.unsent_in_lock(q)
+    self.waiting.set(lines)
+    self.dropped.store(dropped)
+  })
+}
+
+// Everything not sent, and how many were dropped before it, taken in one step: no line is left between the two.
+fn LogExportHandle::take_unsent(self : LogExportHandle) -> (Array[LogLine], Int) {
+  let out : Array[LogLine] = []
+  let dropped = self.waiting.with_lock(fn(q) {
+    let (lines, n) = self.unsent_in_lock(q)
+    for l in lines { out.push(from_queued_line(l)) }
+    self.waiting.set([])
+    self.dropped.store(0)
+    n
+  })
+  (out, dropped)
+}
+
+// An empty body of this process's, `held` bytes kept for the record of dropped lines.
+fn LogExportHandle::body(self : LogExportHandle, station : String, held : Int) -> LogBody {
+  let opt_or_none = fn(s : String) -> Option[String] { if s == "" { None } else { Some(s) } }
+  let resource = otlp_logs_resource(
+    station,
+    self.version,
+    opt_or_none(self.os),
+    opt_or_none(self.arch),
+    opt_or_none(self.runtime),
+    opt_or_none(self.role),
+  )
+  log_body(resource, otlp_logs_scope(), held, LOG_MAX_BODY)
+}
+
+// Of the batch taken for a send only its first `n` lines fit in the body: the others wait again, ahead of the lines
+// after them. False where a stop took the batch meanwhile, or logs were turned off.
+fn LogExportHandle::send_only(self : LogExportHandle, n : Int) -> Bool {
+  self.waiting.with_lock(fn(q) {
+    let going : Array[host_mesh::QueuedLogLine] = []
+    let rest : Array[host_mesh::QueuedLogLine] = []
+    self.sending.with_lock(fn(batch) {
+      for i in 0..<batch.length() { if i < n { going.push(batch[i]) } else { rest.push(batch[i]) } }
+    })
+    if going.length() == 0 { return false }
+    for l in q { rest.push(l) }
+    let (lines, dropped) = host_mesh::trim_queued_logs(rest, self.dropped.load(), LOG_MAX_WAITING)
+    self.waiting.set(lines)
+    self.dropped.store(dropped)
+    self.sending.update(fn(_) { going })
+    true
+  })
+}
+
 pub fn drain_handle_with(
   h : LogExportHandle,
   now_ms : () -> Int64,
@@ -287,59 +370,42 @@ pub fn drain_handle_with(
         let batch_dropped = h.dropped.load()
         h.dropped.store(0)
         h.waiting.set(rest)
+        let going : Array[host_mesh::QueuedLogLine] = []
+        for l in batch { going.push(l) }
+        h.sending.update(fn(_) { going })
+        h.sending_dropped.store(batch_dropped)
         batch_dropped
       }
     })
-    if batch.length() == 0 { return true }
+    if batch.length() == 0 {
+      // Then what earlier processes could not send; never in a stop's own budget.
+      return mono_deadline_ms > 0L || h.resend_unsent(now_ms, send)
+    }
 
     let now = now_ms()
     let timeout_ms = if mono_deadline_ms > 0L {
       let left = mono_deadline_ms - (clock_monotonic_us() / 1000L)
       if left <= 0L {
-        h.waiting.with_lock(fn(q2) {
-          let merged : Array[host_mesh::QueuedLogLine] = []
-          for l in batch { merged.push(l) }
-          for l in q2 { merged.push(l) }
-          let (nw, nd) = host_mesh::trim_queued_logs(merged, h.dropped.load() + batch_dropped, LOG_MAX_WAITING)
-          h.waiting.set(nw)
-          h.dropped.store(nd)
-        })
+        h.requeue_sending()
         return false
       }
       if left > 30000L { 30000 } else { left.to_int() }
     } else {
       30000
     }
-    let lines : Array[LogLine] = []
-    for item in batch { lines.push(from_queued_line(item)) }
-    let opt_or_none = fn(s : String) -> Option[String] { if s == "" { None } else { Some(s) } }
-    let body = build_otlp_logs_body(
-      lines,
-      station,
-      batch_dropped,
-      h.home,
-      now,
-      h.version,
-      opt_or_none(h.os),
-      opt_or_none(h.arch),
-      opt_or_none(h.runtime),
-      opt_or_none(h.role),
-    )
-    match send(body, now, timeout_ms) {
-      LogSendResult::Sent => ()
+    let said_dropped = match dropped_record(batch_dropped, now, h.home) { Some(r) => Some(base_codec::json_stringify(r)); None => None }
+    let body = h.body(station, match said_dropped { Some(r) => r.length() + 1; None => 0 })
+    for item in batch { if !body.add(log_record(from_queued_line(item), h.home)) { break } }
+    if body.records.length() < batch.length() && !h.send_only(body.records.length()) { return false }
+    match send(body.text(said_dropped), now, timeout_ms) {
+      LogSendResult::Sent => h.sending_done()
       LogSendResult::Refused(_, err) => {
+        h.sending_done()
         say_not_sent(h, now_ms(), err)
         return false
       }
       LogSendResult::Retryable(err) => {
-        h.waiting.with_lock(fn(q2) {
-          let merged : Array[host_mesh::QueuedLogLine] = []
-          for l in batch { merged.push(l) }
-          for l in q2 { merged.push(l) }
-          let (nw, nd) = host_mesh::trim_queued_logs(merged, h.dropped.load() + batch_dropped, LOG_MAX_WAITING)
-          h.waiting.set(nw)
-          h.dropped.store(nd)
-        })
+        h.requeue_sending()
         say_not_sent(h, now_ms(), err)
         return false
       }
@@ -370,6 +436,9 @@ pub fn new_log_export_handle(
     role,
     waiting: Mutex::new([]),
     dropped: AtomicInt::new(0),
+    sending: Mutex::new([]),
+    sending_dropped: AtomicInt::new(0),
+    resent: Mutex::new([]),
     closed: AtomicInt::new(0),
     logs_enabled: AtomicInt::new(initial_enabled),
     cmd: Channel::new(8),
@@ -391,57 +460,40 @@ pub fn LogExportHandle::start(
   let arch = station_sys::arch_name()
   let runtime = "pion"
   let h = new_log_export_handle(data, version, home, os, arch, runtime, role)
-  let waiting = h.waiting
-  let dropped = h.dropped
-  let closed = h.closed
-  let logs_enabled = h.logs_enabled
-  let cmd = h.cmd
-  let http_cancel = h.http_cancel
-  let said_failed = h.said_failed
   spawn(s, fn() -> Unit {
-    let worker_h = LogExportHandle::{ data, version, home, os, arch, runtime, role, waiting, dropped, closed, logs_enabled, cmd, http_cancel, said_failed }
-    let mut backoff_ms = if every_ms > 0L { every_ms } else { LOG_EVERY_MS }
-    while true {
-      // timer: periodic OTLP log batch flush with bounded retry backoff
-      match worker_h.cmd.recv_timeout(backoff_ms) {
-        Ok(Some(LogWorkerCmd::Flush(reply))) => {
-          let ok = drain_handle_with(worker_h, fn() -> Int64 { clock_now_ms(w) }, 0L, fn(body : String, now : Int64, tms : Int) -> LogSendResult {
-            post_cloud_logs_http_cancel(w, worker_h.http_cancel, data, body, now, tms)
-          })
-          backoff_ms = if ok {
-            if every_ms > 0L { every_ms } else { LOG_EVERY_MS }
-          } else {
-            let next = backoff_ms * 2L
-            if next > LOG_BACKOFF_MAX_MS { LOG_BACKOFF_MAX_MS } else { next }
-          }
-          let _ = reply.send(ok)
-          if worker_h.closed.load() != 0 && host_runtime::cancelled(worker_h.http_cancel) { break }
-        }
-        Ok(Some(LogWorkerCmd::Shutdown(mono_deadline_ms, done))) => {
-          worker_h.closed.store(1)
-          let ok = drain_handle_with(worker_h, fn() -> Int64 { clock_now_ms(w) }, mono_deadline_ms, fn(body : String, now : Int64, tms : Int) -> LogSendResult {
-            post_cloud_logs_http_cancel(w, worker_h.http_cancel, data, body, now, tms)
-          })
-          let _ = done.send(ok)
-          break
-        }
-        Ok(None) => break
-        Err(_) => {
-          let ok = drain_handle_with(worker_h, fn() -> Int64 { clock_now_ms(w) }, 0L, fn(body : String, now : Int64, tms : Int) -> LogSendResult {
-            post_cloud_logs_http_cancel(w, worker_h.http_cancel, data, body, now, tms)
-          })
-          backoff_ms = if ok {
-            if every_ms > 0L { every_ms } else { LOG_EVERY_MS }
-          } else {
-            let next = backoff_ms * 2L
-            if next > LOG_BACKOFF_MAX_MS { LOG_BACKOFF_MAX_MS } else { next }
-          }
-          if worker_h.closed.load() != 0 && host_runtime::cancelled(worker_h.http_cancel) { break }
-        }
-      }
-    }
+    h.run_worker(w, every_ms, fn(body : String, now : Int64, tms : Int) -> LogSendResult {
+      post_cloud_logs_http_cancel(w, h.http_cancel, data, body, now, tms)
+    })
   })
   h
+}
+
+// The worker's thread: a round of sends every `every_ms`, or as asked, until the stop's own.
+fn LogExportHandle::run_worker(self : LogExportHandle, w : World, every_ms : Int64, send : (String, Int64, Int) -> LogSendResult) -> Unit {
+  let every = if every_ms > 0L { every_ms } else { LOG_EVERY_MS }
+  let now_ms = fn() -> Int64 { clock_now_ms(w) }
+  let mut backoff_ms = every
+  let after = fn(ok : Bool, was : Int64) -> Int64 {
+    if ok { every } else if was * 2L > LOG_BACKOFF_MAX_MS { LOG_BACKOFF_MAX_MS } else { was * 2L }
+  }
+  while true {
+    // timer: periodic OTLP log batch flush with bounded retry backoff
+    match self.cmd.recv_timeout(backoff_ms) {
+      Ok(Some(LogWorkerCmd::Flush(reply))) => {
+        let ok = drain_handle_with(self, now_ms, 0L, send)
+        backoff_ms = after(ok, backoff_ms)
+        let _ = reply.send(ok)
+      }
+      Ok(Some(LogWorkerCmd::Shutdown(mono_deadline_ms, done))) => {
+        self.closed.store(1)
+        let _ = done.send(drain_handle_with(self, now_ms, mono_deadline_ms, send))
+        break
+      }
+      Ok(None) => break
+      Err(_) => backoff_ms = after(drain_handle_with(self, now_ms, 0L, send), backoff_ms)
+    }
+    if self.closed.load() != 0 && host_runtime::cancelled(self.http_cancel) { break }
+  }
 }
 
 /// Non-blocking enqueue: reads only the in-memory `logs_enabled` atomic (zero disk I/O on the hot path).
@@ -469,7 +521,8 @@ pub fn LogExportHandle::flush(self : LogExportHandle, timeout_ms : Int64 = 5000L
 }
 
 /// Closes intake and flushes queued logs within a hard `timeout_ms` budget (default 5 s).
-/// If an in-flight HTTP request exceeds the budget, cancels `http_cancel` immediately so shutdown never hangs.
+/// If an in-flight HTTP request exceeds the budget, cancels `http_cancel` immediately so shutdown never hangs. What was
+/// not sent by then is kept on disk for the next process (log_export_unsent.pion).
 pub fn LogExportHandle::shutdown(self : LogExportHandle, timeout_ms : Int64 = LOG_SHUTDOWN_MS) -> Unit {
   self.closed.store(1)
   let budget = if timeout_ms > 0L { timeout_ms } else { LOG_SHUTDOWN_MS }
@@ -485,6 +538,7 @@ pub fn LogExportHandle::shutdown(self : LogExportHandle, timeout_ms : Int64 = LO
     host_runtime::cancel(self.http_cancel)
   }
   self.cmd.close()
+  self.save_unsent(host_shim::wall_ms())
 }
 
 pub fn set_station_log(handle : Option[LogExportHandle]) -> Unit {
@@ -532,4 +586,34 @@ pub fn station_log_warn(w : World, at : String, message : String, fields : Array
 
 pub fn station_log_error(w : World, at : String, message : String, fields : Array[(String, base_codec::Json)] = []) -> Unit {
   station_log_emit(w, LogLevel::Error, at, message, fields)
+}
+
+/// The log written by a thread of its own from now on, in `s`, a scope that outlasts all that says a line. Called once
+/// the process has set its signals: the thread takes their mask.
+pub fn start_log_writer(s : Scope) -> Unit {
+  if !host_runtime::begin_log_writer() { return }
+  spawn(s, fn() -> Unit { host_runtime::run_log_writer(log_lines_dropped) })
+}
+
+// Said by the log's writer once it caught up: one warning for all the lines dropped meanwhile.
+fn log_lines_dropped(lines : Int, behind_ms : Int64) -> String {
+  let h = g_station_log.with_lock(fn(current) { current })
+  log_lines_dropped_to(h, host_shim::wall_ms(), lines, behind_ms)
+}
+
+// `station_log_warn` in two halves: the export takes the warning (its queue in memory, never a wait), and the line for
+// stderr goes back to the writer. Through `host_runtime::log_out` it could be dropped itself, and then told again.
+fn log_lines_dropped_to(h : Option[LogExportHandle], now : Int64, lines : Int, behind_ms : Int64) -> String {
+  let line = LogLine::{
+    ms: now,
+    level: LogLevel::Warn,
+    at: "station",
+    message: "the log could not be written in time, lines dropped here",
+    fields: [("lines", base_codec::json_int(lines)), ("behindMs", base_codec::json_int64(behind_ms))],
+  }
+  match h {
+    Some(exporter) => exporter.add(line)
+    None => ()
+  }
+  format_log_stderr_line(line)
 }

@@ -1,4 +1,5 @@
 import "host_runtime"
+import "station_sys"
 
 fn we_mk_runner(id : String, idle_at : Int64) -> WarmRunner {
   let box_r : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(4)
@@ -19,7 +20,8 @@ fn we_mk_runner(id : String, idle_at : Int64) -> WarmRunner {
   }
 }
 
-test "parity(warm-evict): hard cap evicts oldest excess immediately, warm_count=0 evicts all idle, active runners spared" {
+test "parity(warm-evict): hard cap evicts oldest excess immediately, warm_count=0 evicts all idle, active runners spared" (w : World) {
+  station_sys::set_world(w)
   let owner = TurnOwner::{ ..wt_test_owner("/tmp/warm-evict-cap"), warm_count: 4, warm_grace: 30L * 60000L }
   let runners : Array[WarmRunner] = []
   for i in 0..<10 {
@@ -60,7 +62,8 @@ test "parity(warm-evict): hard cap evicts oldest excess immediately, warm_count=
   debug_assert(ev0 == 1 && due0 == -1L && host_runtime::cancelled(r0.stop), "cap=0 evicts immediately")
 }
 
-test "parity(warm-evict): handover preserves cumulative idle deadline and reduced cap evicts oldest excess at once" {
+test "parity(warm-evict): handover preserves cumulative idle deadline and reduced cap evicts oldest excess at once" (w : World) {
+  station_sys::set_world(w)
   let min_ms = 60000L
   let owner = TurnOwner::{ ..wt_test_owner("/tmp/warm-evict-handover"), warm_count: 2, warm_grace: 30L * min_ms }
   let oldest = we_mk_runner("claude-oldest", 1000L)

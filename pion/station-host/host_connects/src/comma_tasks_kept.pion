@@ -1,0 +1,94 @@
+import "base_codec"
+
+// The file as last read, for a lookup of one Task, which else reads and parses every Task's memory with it. A Task is
+// kept as its JSON text (a `Json` is never kept under a lock other threads take).
+struct KeptTask {
+  key : String
+  thread_ts : String
+  text : String
+}
+
+struct KeptTasks {
+  stamp : String
+  by_connect : Map[String, Map[String, KeptTask]]
+}
+
+let KEPT_TASKS : Mutex[Map[String, KeptTasks]] = Mutex::new(Map::new())
+
+fn read_kept_tasks(path : String) -> Result[Map[String, Map[String, KeptTask]], String] {
+  let by_connect : Map[String, Map[String, KeptTask]] = Map::new()
+  for pair in read_tasks_fields(path)? {
+    let tasks : Map[String, KeptTask] = Map::new()
+    for tpair in connect_tasks_fields(path, pair)? {
+      let rec = task_record_from_json(tpair.0, tpair.1)?
+      tasks.set(tpair.0, KeptTask::{ key: tpair.0, thread_ts: rec.thread_ts, text: base_codec::json_stringify(tpair.1) })
+    }
+    by_connect.set(pair.0, tasks)
+  }
+  Ok(by_connect)
+}
+
+// The Task `pick` finds among those of `connect_id`, as `load_strict` would give it. The file is read again only once its
+// fingerprint changed (or is too new to tell a change by), so one that did not change waits for no writer's lock either.
+fn find_task(
+  path : String,
+  connect_id : String,
+  pick : (Map[String, KeptTask]) -> Option[KeptTask],
+  read : (String) -> Result[Map[String, Map[String, KeptTask]], String] = read_kept_tasks,
+) -> Result[Option[CommaTaskRecord], String] {
+  let stamp = fn() -> String { match host_native::stable_fingerprint(path) { Ok(Some(fp)) => fp; _ => "" } }
+  let of_connect = fn(all : Map[String, Map[String, KeptTask]]) -> Option[KeptTask] {
+    match all.get(connect_id) { Some(tasks) => pick(tasks); None => None }
+  }
+  let now = stamp()
+  let mut hit = false
+  let mut found : Option[KeptTask] = None
+  if now != "" {
+    KEPT_TASKS.with_lock(fn(slots) {
+      match slots.get(path) {
+        Some(kept) if kept.stamp == now => { hit = true; found = of_connect(kept.by_connect) }
+        _ => ()
+      }
+    })
+  }
+  if !hit {
+    let _ = COMMA_TASKS_LOCK.lock()
+    let before = stamp()
+    let res = read(path)
+    let after = stamp()
+    COMMA_TASKS_LOCK.unlock()
+    let all = res?
+    found = of_connect(all)
+    if before != "" && after == before {
+      KEPT_TASKS.with_lock(fn(slots) {
+        if slots.length() >= 4 && slots.get(path).is_none() { slots.clear() }
+        slots.set(path, KeptTasks::{ stamp: before, by_connect: all })
+      })
+    }
+  }
+  match found {
+    Some(t) => match base_codec::json_parse(t.text) {
+      Ok(j) => Ok(Some(task_record_from_json(t.key, j)?))
+      Err(e) => Err("corrupt " + path + ": " + e)
+    }
+    None => Ok(None)
+  }
+}
+
+pub fn comma_task(path : String, connect_id : String, task : String) -> Result[Option[CommaTaskRecord], String] {
+  find_task(path, connect_id, fn(tasks) { tasks.get(task) })
+}
+
+fn on_thread(thread_ts : String) -> (Map[String, KeptTask]) -> Option[KeptTask] {
+  fn(tasks) {
+    for key in tasks.keys() {
+      let t = tasks[key]
+      if t.thread_ts == thread_ts { return Some(t) }
+    }
+    None
+  }
+}
+
+pub fn comma_task_by_thread(path : String, connect_id : String, thread_ts : String) -> Result[Option[CommaTaskRecord], String] {
+  find_task(path, connect_id, on_thread(thread_ts))
+}

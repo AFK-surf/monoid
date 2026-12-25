@@ -11,6 +11,7 @@ extern "C" fn upkeep_rm_rf_one_fs(trusted_root : Ptr, path : Ptr, wake : Int, ti
 extern "C" fn upkeep_rm_rf_one_fs_checked(trusted_root : Ptr, path : Ptr, require_dev : Int64, wake : Int, timeout_ms : Int) -> Int
 extern "C" fn upkeep_workspace_manifest(path : Ptr, length : Ptr, wake : Int, timeout_ms : Int) -> Ptr
 extern "C" fn upkeep_compare_trees(src : Ptr, dst : Ptr, wake : Int, timeout_ms : Int) -> Int
+extern "C" fn upkeep_ascii_folded_contains(hay : Ptr, hay_len : Int64, needle : Ptr, needle_len : Int64) -> Int
 
 fn file_size(path : String) -> Int64 { upkeep_file_size(path.as_cstr()) }
 
@@ -198,6 +199,17 @@ pub fn remove_tree_under_root(root : String,path : String) -> Result[Unit,String
   } else {
     Err("failed to remove " + path)
   }
+}
+
+/// As `remove_tree_under_root`, let go part way once `t` is cancelled: what is left is the next round's.
+fn remove_tree_under_root_until(t : host_runtime::CancelToken, root : String, path : String) -> Result[Unit, String] {
+  if !safe_absolute(root) || !safe_absolute(path) || path == "/" || is_win_drive_root(path) || path == root || !within(path, root) {
+    return Err("refusing to remove invalid path")
+  }
+  let rc = host_runtime::with_wake(t, fn(wake : Int) -> Int { upkeep_rm_rf_one_fs(root.as_cstr(), path.as_cstr(), wake, 60000) })
+  let _ = root.length()
+  let _ = path.length()
+  if rc == 0 { Ok(()) } else { Err("failed to remove " + path) }
 }
 
 fn remove_tree_under_root_cancellable(w : World,t : host_runtime::CancelToken,root : String,path : String,timeout_ms : Int) -> Result[Unit,String] {

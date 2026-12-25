@@ -1,0 +1,43 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "sfbase"
+
+// What the pages take typed, of the JSON their tests are written in.
+
+fn typed_station_of(v : codec::Json) -> Option[core_bus::TypedStationView] {
+  Some(sfbase::station_view_from_json(v))
+}
+
+fn typed_profile_from(v : codec::Json) -> core_bus::TypedProfile {
+  sfbase::profiles_from_json(codec::Json::Array([v]))[0]
+}
+
+fn typed_state_from(v : codec::Json) -> Option[core_bus::TypedProfileState] {
+  let states = codec::Json::Object(collections::ordered_map_from_array([("p", v)]))
+  let s = sfbase::station_view_from_json(codec::Json::Object(collections::ordered_map_from_array([("profileStates", states)])))
+  match s.profile_states {
+    Some(xs) if xs.length() > 0 => Some(xs[0].state)
+    _ => Option::None
+  }
+}
+
+fn typed_software_of(v : codec::Json) -> Option[core_bus::TypedSoftwareVersion] {
+  Some(sfbase::software_version_from_json(v))
+}
+
+fn typed_network_of(v : codec::Json) -> Option[core_bus::TypedStationNetwork] {
+  let overview = codec::Json::Object(collections::ordered_map_from_array([("network", v)]))
+  match sfbase::station_view_from_json(codec::Json::Object(collections::ordered_map_from_array([("overview", overview)]))).overview {
+    Some(ov) => ov.network
+    Option::None => Option::None
+  }
+}
+
+fn typed_gpus_of(gpus : Array[codec::Json]) -> ImmArray[core_bus::TypedHostGpu] {
+  let host = codec::Json::Object(collections::ordered_map_from_array([("gpus", codec::Json::Array(gpus))]))
+  match sfbase::station_view_from_json(codec::Json::Object(collections::ordered_map_from_array([("host", host)]))).host {
+    Some(h) => h.gpus
+    Option::None => panic("no host")
+  }
+}

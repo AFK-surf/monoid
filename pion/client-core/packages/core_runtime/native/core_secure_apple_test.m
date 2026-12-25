@@ -54,6 +54,25 @@ static OSStatus safe_storage_copy(CFDictionaryRef query, CFTypeRef *out) {
   return safe_storage_status;
 }
 #define CORE_SECURE_SAFE_STORAGE_COPY(query, out) safe_storage_copy((query), (out))
+// What the Keychain holds from before, by account, while `past_stub` is set (past_gate alone).
+static NSDictionary<NSString *, NSData *> *past_stub;
+static int past_stub_asked;
+static OSStatus past_stub_copy(CFDictionaryRef query, CFTypeRef *out) {
+  past_stub_asked++;
+  NSDictionary *q = (__bridge NSDictionary *)query;
+  NSString *account = q[(id)kSecAttrAccount];
+  if (account) {
+    NSData *v = past_stub[account];
+    if (!v) return errSecItemNotFound;
+    *out = CFBridgingRetain(v);
+    return errSecSuccess;
+  }
+  NSMutableArray *items = [NSMutableArray array];
+  for (NSString *a in past_stub) [items addObject:@{(id)kSecAttrAccount : a}];
+  *out = CFBridgingRetain(items);
+  return errSecSuccess;
+}
+#define CORE_SECURE_PAST_COPY(query, out) (past_stub ? past_stub_copy((query), (out)) : kc_copy((query), (out)))
 #include "core_secure_apple.m"
 
 #include <sys/stat.h>
@@ -140,6 +159,7 @@ static taken take_one(int64_t want) { return take_next(want, YES); }
 static void open_dir(NSString *dir) {
   const char *d = dir.fileSystemRepresentation;
   CHECK(pion_core_secure_open(d, (int64_t)strlen(d)) == 1, "open %s", d);
+  pion_core_secure_legacy_allow(2);
 }
 
 #define KEY(s) s, (int64_t)strlen(s)
@@ -363,7 +383,8 @@ static void sealed_errors(NSString *root) {
   NSMutableData *flipped = [blob mutableCopy];
   ((uint8_t *)flipped.mutableBytes)[flipped.length - 1] ^= 0x5a;
   NSArray<NSData *> *broken = @[
-    [blob subdataWithRange:NSMakeRange(0, blob.length - 1)], [blob subdataWithRange:NSMakeRange(0, 7)], flipped,
+    [blob subdataWithRange:NSMakeRange(0, blob.length - 1)], [blob subdataWithRange:NSMakeRange(0, blob.length - 16)],
+    [blob subdataWithRange:NSMakeRange(0, 7)], flipped,
     [@"SFS1" dataUsingEncoding:NSUTF8StringEncoding], [@"not sealed at all" dataUsingEncoding:NSUTF8StringEncoding], [NSData data],
   ];
   for (NSUInteger i = 0; i < broken.count; i++) {
@@ -564,6 +585,107 @@ static void kept_read_most(NSString *root) {
   CHECK(t.kind == 1 && t.bytes.length == 5, "CA_KEPT_MOST itself read: %d %lu", t.kind, (unsigned long)t.bytes.length);
 }
 
+static void secure_v2_apple(NSString *root) {
+  CHECK(pion_core_secure_v2_mode() == 1, "apple v2_mode == 1");
+  NSString *dir = [root stringByAppendingPathComponent:@"v2apple"];
+  [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+  const char *prev = getenv("STILLFAIL_KEYS_IN_FILES");
+  NSString *prev_s = prev ? @(prev) : nil;
+  setenv("STILLFAIL_KEYS_IN_FILES", "1", 1);
+  open_dir(dir);
+  int64_t blen = 0;
+  char *b = (char *)pion_core_secure_kek_backend(&blen);
+  CHECK(b && blen == 5 && !memcmp(b, "files", 5), "files backend when STILLFAIL_KEYS_IN_FILES=1");
+  pion_core_secure_free(b, blen);
+  const char *iid = "fedcba9876543210fedcba9876543210";
+  uint8_t kek[32], got[32];
+  for (int i = 0; i < 32; i++) kek[i] = (uint8_t)(0x20 + i);
+  int64_t out_n = 0;
+  CHECK(pion_core_secure_kek_get(iid, 32, "keychain", 8, got, sizeof got, &out_n) == -1, "mismatch backend rejected");
+  CHECK(pion_core_secure_kek_set(iid, 32, "files", 5, kek, 32) == 0, "files kek_set");
+  CHECK(pion_core_secure_kek_get(iid, 32, "files", 5, got, sizeof got, &out_n) == 1 && out_n == 32 && !memcmp(got, kek, 32), "files kek_get");
+  // legacy_allow(0) blocks legacy file reads
+  NSString *sdir = [dir stringByAppendingPathComponent:@"secure"];
+  [NSFileManager.defaultManager createDirectoryAtPath:sdir withIntermediateDirectories:YES attributes:nil error:nil];
+  [[NSData dataWithBytes:"xyz" length:3] writeToFile:[sdir stringByAppendingPathComponent:@"6c6567"] atomically:YES];
+  pion_core_secure_legacy_allow(0);
+  pion_core_secure_get(210, KEY("leg"), 0, KEY(""));
+  taken t = take_one(210);
+  CHECK(t.kind == 0 && [t.text isEqualToString:@"{\"none\":true}"], "legacy_allow(0) blocks legacy file");
+  pion_core_secure_legacy_allow(1);
+  pion_core_secure_get(211, KEY("leg"), 0, KEY(""));
+  t = take_one(211);
+  CHECK(t.kind == 1 && t.bytes.length == 3, "legacy_allow(1) reads legacy file read-only");
+  if (prev_s) setenv("STILLFAIL_KEYS_IN_FILES", prev_s.UTF8String, 1);
+  else unsetenv("STILLFAIL_KEYS_IN_FILES");
+  // iOS container UUID move: derive ~/<rest> from old Containers/Data/Application/<OLD_UUID>/<rest> path
+  NSString *old_ios_sdir = @"/private/var/mobile/Containers/Data/Application/11111111-1111-1111-1111-111111111111/Library/Application Support/stillfail/core/secure";
+  NSString *rel_ios = legacy_container_relative(old_ios_sdir);
+  CHECK([rel_ios isEqualToString:@"~/Library/Application Support/stillfail/core/secure"],
+        "iOS legacy_container_relative derived %s", rel_ios.UTF8String);
+  NSArray<NSString *> *cands = legacy_dir_candidates(old_ios_sdir);
+  CHECK(cands.count >= 2 && [cands[0] isEqualToString:rel_ios] && [cands containsObject:old_ios_sdir],
+        "iOS legacy_dir_candidates includes ~/<rest> first and literal old path");
+  CHECK(legacy_container_relative(@"/Users/alice/Library/Application Support/core/secure") == nil,
+        "non-iOS path returns nil container relative");
+}
+
+// secure.past held to the gate secure.get is: closed, migrating (the directory it moved from), deleted here, the mark
+// not to be looked at, and open as before.
+static void past_gate(NSString *root) {
+  const char *prev = getenv("STILLFAIL_KEYS_IN_FILES");
+  NSString *prev_s = prev ? [NSString stringWithUTF8String:prev] : nil;
+  unsetenv("STILLFAIL_KEYS_IN_FILES");
+  // (what an iOS app kept under its whole path before accounts named the home, moved here since)
+  NSString *here = [root stringByAppendingPathComponent:@"past-here/core"];
+  NSString *before = [@"/private/var/mobile/Containers/Data/Application/11111111-1111-1111-1111-111111111111"
+      stringByAppendingString:@"/Library/Application Support/stillfail/core"];
+  NSString *here_sdir = unprivate([here stringByAppendingPathComponent:@"secure"]);
+  NSString *before_sdir = unprivate([before stringByAppendingPathComponent:@"secure"]);
+  NSString *tail = account_tail(@"lock-signer", NO);
+  NSData *moved = [NSData dataWithBytes:"moved" length:5];
+  past_stub = @{[before_sdir stringByAppendingString:tail] : moved};
+  open_dir(here);
+  const char *b = before.UTF8String;
+  pion_core_secure_legacy_dir(b, (int64_t)strlen(b));
+  NSString *none = @"{\"sizes\":[]}";
+  // closed: none, and the Keychain never asked
+  pion_core_secure_legacy_allow(0);
+  past_stub_asked = 0;
+  pion_core_secure_past(301, KEY("lock-signer"));
+  taken t = take_one(301);
+  CHECK(t.kind == 1 && [t.text isEqualToString:none] && past_stub_asked == 0, "past, closed: %s, asked %d", t.text.UTF8String, past_stub_asked);
+  // migrating: what the directory it moved from kept
+  pion_core_secure_legacy_allow(1);
+  pion_core_secure_past(302, KEY("lock-signer"));
+  t = take_one(302);
+  CHECK(t.kind == 1 && [t.bytes isEqualToData:moved], "past, migrating: %s", t.text.UTF8String);
+  // open as before: this directory's own, never the one it moved from
+  pion_core_secure_legacy_allow(2);
+  pion_core_secure_past(303, KEY("lock-signer"));
+  t = take_one(303);
+  CHECK(t.kind == 1 && [t.text isEqualToString:none], "past, open, another directory's: %s", t.text.UTF8String);
+  // deleted here: none
+  pion_core_secure_legacy_allow(1);
+  NSString *mark = secure_path(here_sdir, @"lock-signer", NO, @".deleted");
+  [NSFileManager.defaultManager createDirectoryAtPath:here_sdir withIntermediateDirectories:YES attributes:nil error:nil];
+  CHECK([[NSData data] writeToFile:mark atomically:YES], "deleted mark not written");
+  past_stub_asked = 0;
+  pion_core_secure_past(304, KEY("lock-signer"));
+  t = take_one(304);
+  CHECK(t.kind == 1 && [t.text isEqualToString:none] && past_stub_asked == 0, "past, deleted: %s", t.text.UTF8String);
+  // the mark not to be looked at (a link to itself): an error, never none
+  [NSFileManager.defaultManager removeItemAtPath:mark error:nil];
+  CHECK(symlink(mark.fileSystemRepresentation, mark.fileSystemRepresentation) == 0, "no link to itself");
+  pion_core_secure_past(305, KEY("lock-signer"));
+  t = take_one(305);
+  CHECK(t.kind == 2 && [t.text hasPrefix:@"secure.get: the deleted mark not read"], "past, mark not read: %d %s", t.kind, t.text.UTF8String);
+  unlink(mark.fileSystemRepresentation);
+  past_stub = nil;
+  if (prev_s) setenv("STILLFAIL_KEYS_IN_FILES", prev_s.UTF8String, 1);
+  printf("past gate: %s\n", bad ? "FAILED" : "ok");
+}
+
 int main(void) {
   woken = dispatch_semaphore_create(0);
   @autoreleasepool {
@@ -575,6 +697,8 @@ int main(void) {
     sealed_errors(root);
     unreadable_files(root);
     kept_read_most(root);
+    secure_v2_apple(root);
+    past_gate(root);
     const char *kc = getenv("CORE_SECURE_TEST_KEYCHAIN");
     if (kc && strcmp(kc, "1") == 0) keychain_migration(root);
     else printf("keychain electron_sealed migration: not run (CORE_SECURE_TEST_KEYCHAIN=1 runs it)\n");

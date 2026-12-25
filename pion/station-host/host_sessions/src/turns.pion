@@ -169,6 +169,8 @@ struct TurnOwner {
   active : Map[String,Running]
   box : host_runtime::Mailbox[Request]
   data : String
+  // `data`'s registry prefix (`data_slot_of`), resolved once as the owner is made.
+  data_slot : String
   port : Int
   // The turns each session ended without a state since its last message (nudge.pion).
   nudging : Map[String,Nudging]
@@ -260,9 +262,11 @@ fn TurnOwner::clear_hooks(self : TurnOwner) -> Unit {
   self.chat_made = None
 }
 
-fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json]) -> Result[Unit,String] {
+// `written`: what follows it here before the hooks hear of it.
+fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json], written~ : () -> Unit = fn() -> Unit {}) -> Result[Unit,String] {
   match self.app.actors.current.local_store(name,args) {
     Ok(Some(_)) => {
+      written()
       self.hooks.stored(name,args,self.app.gen().counters.now.to_int64())
       Ok(())
     }
@@ -273,12 +277,25 @@ fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_c
 
 // Opens turn `id` of session `key` (its JSON string) of `kind` at `now_ms` (store.ts `startTurnFor`): the one way a turn
 // begins here, so its `started_at` is that moment, never the last one another step set the clock to; the latest turn is
-// the one started last (`ORDER BY started_at DESC`).
+// the one started last (`ORDER BY started_at DESC`). The end the turn before it is owed is written with it, first
+// (owed_ends.pion). Any other turn of the session still open is closed as cut off, a suspended one too: whatever asks
+// looks at `has_suspended_turn` first.
 fn SessionEngine::start_turn_for(self : SessionEngine, now_ms : Int64, id : String, key : base_codec::Json, kind : String, by : base_codec::Json, quiet~ : Bool = false) -> Result[Unit,String] {
   self.app.gen().counters.now = now_ms.to_double()
   let args = [base_codec::json_str(id), key, base_codec::json_str(kind), by]
-  if quiet { args.push(base_codec::json_bool(true)) }
-  self.store("startTurnFor", args)
+  let owed = match key { Str(k) => self.owed.by.get(k); _ => None }
+  if quiet || owed.is_some() { args.push(base_codec::json_bool(quiet)) }
+  match owed { Some(o) => args.push(o.to_json()); None => () }
+  self.store("startTurnFor", args, written=fn() -> Unit {
+    match owed {
+      Some(o) => {
+        let _ = self.owed.by.remove(o.key)
+        self.owed.landed.push(o)
+        self.hooks.stored("endTurn", o.args(), o.at)
+      }
+      None => ()
+    }
+  })
 }
 
 fn SessionEngine::end_turn(
@@ -292,7 +309,9 @@ fn SessionEngine::end_turn(
     args.push(match stop_key { Some(key) => base_codec::json_str(key); None => base_codec::json_null() })
     args.push(base_codec::json_bool(quiet))
   }
-  self.store("endTurn", args)
+  self.store("endTurn", args)?
+  match self.hooks.spans { Some(spans) => spans.turn_ended(id, status, detail); None => () }
+  Ok(())
 }
 
 // Resolve whether this turn starts a fresh runtime conversation (actor.ts:545-556):
@@ -387,7 +406,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
         let fresh = dl.afresh_note.is_some() || owner.read_back.get(dl.key).unwrap_or(false) || dl.read_back
         match warm_start(w,s,owner,dl.row,bin,dl.spec,fresh,WarmTurn::{mar: if dl.spec.runtime is Mar { dl.spec.setup_json } else { None }, input:dl.input,prompt:dl.prompt,warm_only:false},mcp_mounts=dl.mcp_mounts) { Err(e) => { dl.steer.release(w); return Err(e) }; Ok(_) => () }
         if dl.pending_long { owner.long_chat_pending.set(dl.key, dl.turn) }
-        owner.active.set(dl.key,if turn_cancel { dl.run } else { Running::{..dl.run,stop:owner.warm[dl.key].stop} })
+        owner.active_put(dl.key,if turn_cancel { dl.run } else { Running::{..dl.run,stop:owner.warm[dl.key].stop} })
         sync_owner_read_procs(owner)
         owner.borrow.sync_local_active(owner)
         return Ok(())
@@ -399,9 +418,10 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
     // (codex.ts `prompt`: the tier its turn asks, as its launch worked it out: station_drivers `codex_service_tier`)
     let tier = dl.spec.codex_turn_tier.unwrap_or("")
     let req = CodexTurn::{input:dl.input,options:dl.spec.mcp_config_json.unwrap_or("{}"),prompt:dl.prompt,stop:dl.stop,service_tier:tier}
+    if !owner.accounts.contains(dl.profile_id) { owner.failover.spans.opening(dl.key, dl.turn, "codex", text_column(dl.row, "model"), "kick") }
     match start_codex(w,s,owner,dl.profile_id,dl.spec,req,binary=dl.bin) { Err(e) => { dl.steer.release(w); return Err(e) }; Ok(_) => () }
     if dl.pending_long { owner.long_chat_pending.set(dl.key, dl.turn) }
-    owner.active.set(dl.key,dl.run)
+    owner.active_put(dl.key,dl.run)
     sync_owner_read_procs(owner)
     owner.borrow.sync_local_active(owner)
     return Ok(())
@@ -416,29 +436,31 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
   let prompt = dl.prompt
   let input = dl.input
   let spec = dl.spec
+  let profile_id = dl.profile_id
   owner.failover.tools.note_process_opened(key, text_column(dl.row, "runtime"))
+  owner.failover.spans.opening(key, turn, text_column(dl.row, "runtime"), text_column(dl.row, "model"), "kick")
   if dl.pending_long { owner.long_chat_pending.set(key, turn) }
-  owner.active.set(key,dl.run)
+  owner.active_put(key,dl.run)
   sync_owner_read_procs(owner)
   owner.borrow.sync_local_active(owner)
   match spec.runtime {
     Dsh | Cursor | Copilot | Pi => {
-      spawn(s,fn() -> Unit {
+      spawn(s,fn() -> Unit { host_upkeep::sessions_thread("turn_bridge", fn() -> Unit {
         match run_bridge_runtime(w,move spec,prompt,stop,input) {
           Ok(_) => { steer.stop(); if box.send(Request::Ended(key,turn,None,TurnFailKind::Other)) { wake() } }
           Err((kind,err)) => { steer.stop(); if box.send(Request::Ended(key,turn,Some(err),kind)) { wake() } }
         }
-      })
+      }) })
       return Ok(())
     }
     _ => ()
   }
-  spawn(s,fn() -> Unit {
-    match run_child_typed(w,move spec,prompt,stop,input) {
+  spawn(s,fn() -> Unit { host_upkeep::sessions_thread("turn_child", fn() -> Unit {
+    match run_child_typed(w,move spec,prompt,stop,input,profile_id~) {
       Ok(_) => { steer.stop(); if box.send(Request::Ended(key,turn,None,TurnFailKind::Other)) { wake() } }
       Err((kind,err)) => { steer.stop(); if box.send(Request::Ended(key,turn,Some(err),kind)) { wake() } }
     }
-  })
+  }) })
   Ok(())
 }
 
@@ -525,6 +547,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   // Do NOT clear `long_chat_pending` until `Request::Written(key, turn)` confirms delivery (and never consume it on explicit `/compact`).
   let pending_long = !compact && afresh_note.is_none() && owner.long_chat_pending.contains(key)
   owner.borrow.take_slot(key,profile_id)?
+  if !compact { note_overage_credits(Some(w), db, owner, key, profile_id, owner.wall_ms(w)) }
   let started = start_runner_from_login(w, s, e, db, owner, LoginStart::{ row, key, turn, given, compact, prior, cmft_prepared, afresh_note, resume_id, plan_row, prompt, pending_long }, preplanned, None, login=login, failure~)
   if started.is_err() { owner.release_slot(key) }
   started
@@ -580,27 +603,31 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
       (spec, home, instructions, mcp_mounts)
     }
   }
+  claude_tui_startable(w,owner,spec,profile_id,text_column(row,"ws"),failure)?
   // (the runtime session it is in recorded before a process opens on it: actor.ts `ranIn`)
   runtime_session_opening(db, key, row, owner.wall_ms(w))
   let keyarg = base_codec::json_str(key)
   e.store("setRunning",[keyarg,base_codec::json_bool(true)])?
   owner.failover.cloud_notifier.resumed(text_column(row, "ws"), key, owner.wall_ms(w))
   cmft_turn_started(w,db,owner,key,row,cmft_prepared,turn_id=turn)
+  if !compact { turn_span_started(db, owner, key, turn, text_column(row, "runtime"), text_column(row, "model")) }
   let stop = host_runtime::CancelToken::new()
   let steer : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
   circuit_turn_started(Some(w),db,owner,key,profile_id,text_column(row,"runtime"),owner.wall_ms(w))
   team_try_begun(Some(w),db,owner,key,profile_id,text_column(row,"runtime"),text_column(row,"model"),owner.wall_ms(w))
   prior.push(profile_id)
-  let steerable = is_steerable_runtime(spec.runtime, text_column(row,"runtime"), compact) && (!(spec.runtime is Vibe) || has_in_proc || spec.bridge_script.is_some())
+  // (a terminal ends on a message given while it works: kept for the next turn)
+  let steerable = is_steerable_runtime(spec.runtime, text_column(row,"runtime"), compact) && !claude_tui_row(row) && (!(spec.runtime is Vibe) || has_in_proc || spec.bridge_script.is_some())
   let made = Running::{queue: steer_queue(text_column(row, "runtime")),progress_post:false, progress_seq: 0L,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true,direct_ack:0,compact:compact}
   let run = match kept { Some(k) => { k.input.release(w); Running::{..made,pending:k.pending,thread_id:k.thread_id,trigger_ts:k.trigger_ts} }; None => made }
   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
-  let input = RunnerInput::{compact:compact,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,db,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,ws:text_column(row,"ws"),share:owner.borrow.share,resume:resume_id,sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
+  let input = RunnerInput::{compact:compact,data:owner.data,data_slot:owner.data_slot,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,db,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,ws:text_column(row,"ws"),share:owner.borrow.share,resume:resume_id,sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
   match owner.hooks {
     Some(h) => match h.runner_launches {
       Some(launch_ch) => {
         owner.failover.tools.note_process_opened(key, text_column(row, "runtime"))
-        owner.active.set(key,run)
+        owner.failover.spans.opening(key, turn, text_column(row, "runtime"), text_column(row, "model"), "kick")
+        owner.active_put(key,run)
         sync_owner_read_procs(owner)
         owner.borrow.sync_local_active(owner)
         let launch = ActorRunnerLaunch::{
@@ -631,7 +658,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
             return Ok(())
           }
           Err(e) => {
-            let _ = owner.active.remove(key)
+            owner.active_drop(key)
             sync_owner_read_procs(owner)
             wake_turn_waiters(owner, key)
             owner.borrow.sync_local_active(owner)
@@ -652,7 +679,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
       RunnerSourceState::RunnerMissing => None
       RunnerSourceState::RunnerPending => {
         if pending_long { owner.long_chat_pending.set(key, turn) }
-        owner.active.set(key, run)
+        owner.active_put(key, run)
         sync_owner_read_procs(owner)
         owner.borrow.sync_local_active(owner)
         owner.failover.deferred_runner_launches.set(key, DeferredRunnerLaunch::{ row, key, turn, profile_id, spec, input, prompt, run, steer, stop, afresh_note, read_back, pending_long, bin: None, mcp_mounts })
@@ -660,13 +687,13 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
         let assets = owner.assets
         let wait_key = key
         let wait_turn = turn
-        spawn(s, fn() -> Unit {
+        spawn(s, fn() -> Unit { host_upkeep::sessions_thread("runner_binary", fn() -> Unit {
           let bin = match wait_runner_binary_state(w, assets) {
             RunnerSourceState::RunnerFound(b) if b != "" => Some(b)
             _ => None
           }
           if box.send(Request::RunnerReady(wait_key, wait_turn, bin)) { wake() }
-        })
+        }) })
         return Ok(())
       }
       _ => None
@@ -721,7 +748,7 @@ fn compact_chat_preflight(db : sql_db::Db, owner : TurnOwner, key : String) -> R
     _ => return Err(NoConversation)
   }
   let rt = text_column(row,"runtime")
-  if rt != "claude" && rt != "codex" && rt != "mar" { return Err(CannotCompact(runtime_title_of(rt))) }
+  if rt != "claude" && rt != "codex" && rt != "mar" && rt != "copilot" { return Err(CannotCompact(runtime_title_of(rt))) }
   let cmft_prep = match cmft_prepare_turn(db, owner.cmft, key) { Ok(p) => p; Err(e) => return Err(Other(e)) }
   Ok((row, cmft_prep))
 }
@@ -743,7 +770,7 @@ fn compact_chat(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   // session marked running by `start_runner` as it starts and idle again by `finish_compaction` as it ends)
   let id = new_id(w)
   let failure = [TurnFailKind::Other]
-  match start_runner(w,s,e,db,owner,row,key,id,user_line("/compact"),true,cmft_prepared=cmft_prep,failure~) {
+  match start_runner(w,s,e,db,owner,row,key,id,compact_line(row),true,cmft_prepared=cmft_prep,failure~) {
     Err(err) => {
       let user_err = if is_missing_or_disabled_profile_error(err) {
         format_missing_profile_user_error(Some(w), owner.data, key, text_column(row, "runtime"), text_column(row, "profile"), err)
@@ -788,14 +815,11 @@ fn retry_prompt_words(outcome : Option[String], declared : Option[String], detai
   }
 }
 
+// Why a retry could not start, told in its thread as a failed turn's is (`finish_turn_core`): one text and one code for
+// the same failure, and the account to sign in again.
 fn post_retry_failure_notice_in_tx(t : sql_db::Db, key : String, thread : Int64, err : String, now : Int64, fail_kind~ : TurnFailKind = TurnFailKind::Other, language~ : Option[host_upkeep::Words] = None) -> Result[Unit, sql_db::SqlError] {
-  let (text, notice) = match fail_kind {
-    TurnFailKind::RuntimeMissing(_) => {
-      let (said, coded) = failed_turn_notice_payload(err, words=language, kind=fail_kind)
-      (said, Some(coded))
-    }
-    _ => (err, None)
-  }
+  let profile = match t.first("SELECT profile FROM sessions WHERE key=?1", [base_codec::json_str(key)])? { Some(r) => optional(text_column(r, "profile")); None => None }
+  let (text, notice) = failed_turn_notice_payload(err, words=language, kind=fail_kind, profile~)
   let tid = sql_db::int64_to_json(thread)
   let latest = t.first("SELECT author_kind,text FROM entries WHERE thread=?1 ORDER BY n DESC LIMIT 1",[tid])?
   match latest {
@@ -804,7 +828,7 @@ fn post_retry_failure_notice_in_tx(t : sql_db::Db, key : String, thread : Int64,
   }
   let duplicate = t.first("SELECT 1 FROM (SELECT outcome,about_thread,about_n FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL ORDER BY started_at DESC,rowid DESC LIMIT 1) p JOIN entries e ON e.thread=p.about_thread AND e.n=p.about_n WHERE p.outcome='failed' AND e.thread=?2 AND e.author_kind='station' AND e.text=?3 AND NOT EXISTS (SELECT 1 FROM entries newer WHERE newer.thread=e.thread AND newer.n>e.n AND newer.author_kind!='station')",[base_codec::json_str(key),tid,base_codec::json_str(text)])?
   if duplicate.is_some() { return Ok(()) }
-  let _ = station_says_in_tx(t, key, thread, text, now, notice=notice)?
+  let _ = station_says_in_tx(t, key, thread, text, now, notice=Some(notice))?
   Ok(())
 }
 
@@ -825,8 +849,8 @@ fn post_retry_failure_notice_at_checked(db : sql_db::Db, key : String, thread : 
   }
 }
 
-fn post_retry_failure_notice(w : World, db : sql_db::Db, key : String, thread : Int64, err : String) -> Unit {
-  let _ = post_retry_failure_notice_checked(w, db, key, thread, err)
+fn post_retry_failure_notice(w : World, db : sql_db::Db, data : String, key : String, thread : Int64, err : String) -> Unit {
+  let _ = post_retry_failure_notice_checked(w, db, key, thread, err, language=Some(host_upkeep::config_lang(w, data)))
 }
 
 fn post_retry_failure_notice_at(db : sql_db::Db, key : String, thread : Int64, err : String, now : Int64) -> Unit {
@@ -905,6 +929,32 @@ enum RetryFailedOutcome {
   Waiting
 }
 
+// Whether what waits for `key` is held because a turn of it was given up on, none having taken it since.
+fn held_unanswered(owner : TurnOwner, key : String) -> Bool {
+  match owner.failover.given_up.get(key) { Some(n) => owner.failed_input.get(key) == Some(n); None => false }
+}
+
+// `InputBatch::newest` of nothing at all.
+let NOTHING_WAITED : String = "[[],0]"
+
+fn hold_unanswered(owner : TurnOwner, key : String, newest : String) -> Unit {
+  fail_input(owner, key, newest)
+  owner.failover.given_up.set(key, newest)
+}
+
+// A turn given up on is over (`Request::TurnGone`). True where a notice that came meanwhile waited for that alone: it
+// goes on as ever, with what is held (but what that turn may have read: `deliver_pending_with`). Else what is held stays
+// so, for a person or the next notice.
+fn turn_gone(owner : TurnOwner, key : String, turn : String) -> Bool {
+  let left : Array[String] = []
+  for t in owner.failover.strays.get(key).unwrap_or([]) { if t != turn { left.push(t) } }
+  if left.length() > 0 { owner.failover.strays.set(key, left); return false }
+  let _ = owner.failover.strays.remove(key)
+  if !owner.failover.held_late.contains(key) { return false }
+  if !owner.failover.held_said.contains(key) { clear_failed_input(owner, key) }
+  true
+}
+
 fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, raw_body : String, hub_action_key~ : Option[(station_store::HubInboxScope, Int, String)] = None) -> Result[RetryFailedOutcome, RetryFailedErr] {
   let (thread, srow, last, cmft_prep) = retry_failed_preflight_checked(db, owner, key, raw_body)?
   let outcome = optional(text_column(last, "outcome"))
@@ -918,7 +968,9 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
     Ok(b) => b
     Err(err) => return Err(RetryFailedErr::RetryTransient(500, err.message))
   }
-  if !cap_paused && has_pending {
+  // (held as its turn was given up on: handed in the turn that takes it up again, as its prompt is written,
+  // `should_deliver_after_turn_ack`)
+  if !cap_paused && has_pending && !held_unanswered(owner, key) && !owner.failover.held_said.contains(key) {
     return Err(RetryFailedErr::RetryStale(409, "session has pending messages"))
   }
   // (a local Claude login being read: retried as it is read; a borrowed login being lent: retried as it comes,
@@ -934,6 +986,8 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
     return Err(RetryFailedErr::RetryBusy(409, "the account's login is being lent by its station; retry again in a moment"))
   }
   let _ = owner.nudging.remove(key)
+  // (a person asks for it: what that turn may have read is handed again)
+  let _ = owner.failover.held_said.remove(key)
   abandon_waiting(owner, key)
   let _ = owner.failover.overloaded_retries.remove(key)
   if cap_paused && has_pending {
@@ -953,6 +1007,7 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
     let _ = owner.failover.cap_queue.remove(key)
   }
   let words = if cap_paused { station_drivers::GO_ON_AFTER_FAILED } else { retry_prompt_words(outcome, declared, detail) }
+  let words = with_unread_words(words, left_unread(db, key))
   let settle_action = match hub_action_key {
     Some((hk, seq_idx, _)) => Some((hk, seq_idx))
     None => None
@@ -1023,7 +1078,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     Err(err) => if fail_on_plan_err {
       return Err((500, err))
     } else {
-      return match post_retry_failure_notice_checked(w, db, key, thread, err, settle_action~) {
+      return match post_retry_failure_notice_checked(w, db, key, thread, err, settle_action~, language=Some(host_upkeep::config_lang(w, owner.data))) {
         Ok(()) => Ok(ResumeTurnOutcome::TerminalNotice)
         Err(db_err) => Err((500, "retry failure notice persist failed: " + db_err))
       }
@@ -1040,9 +1095,10 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
   // `kimi_waiting`; its place not held, it is not kept and says the sign-in's words below)
   if kimi_waiting(w, owner, plan_row) {
     if !fail_on_plan_err && park_for_login(owner, text_column(plan_row, "profile"), key, "", park_work) { return Ok(ResumeTurnOutcome::Waiting) }
-    let signin = host_upkeep::config_lang(w, owner.data).tr("station.profile.kimiSignInAgain", [])
+    let said_in = host_upkeep::config_lang(w, owner.data)
+    let signin = said_in.tr("station.profile.kimiSignInAgain", [])
     if fail_on_plan_err { return Err((500, signin)) }
-    return match post_retry_failure_notice_checked(w, db, key, thread, signin, settle_action~) {
+    return match post_retry_failure_notice_checked(w, db, key, thread, signin, settle_action~, language=Some(said_in)) {
       Ok(()) => Ok(ResumeTurnOutcome::TerminalNotice)
       Err(db_err) => Err((500, "retry failure notice persist failed: " + db_err))
     }
@@ -1216,17 +1272,4 @@ fn session_notice_at(db : sql_db::Db, key : String, text : String, at : Int64, n
 
 fn turn_notice(w : World, db : sql_db::Db, key : String, turn : String, text : String, bind_retry : Bool = true, notice : Option[station_store::EntryNotice] = None, hooks : Option[ActorHooks] = None, owner : Option[TurnOwner] = None, data : String = "") -> Result[Unit,sql_db::SqlError] {
   turn_notice_at(db, key, turn, text, hooks_wall_ms(w, hooks), bind_retry=bind_retry, notice=notice, owner=owner, w_opt=Some(w), data=data)
-}
-
-// `since`: when the first of the turns it ended without a state started; an agent's post since then is its reply.
-fn fallback_reply(db : sql_db::Db, key : String, turn : String, text : String, since : base_codec::Json, at : Int64) -> Result[Unit,sql_db::SqlError] {
-  let k = base_codec::json_str(key)
-  db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-    let row = match t.first("SELECT u.thread, COALESCE(?3,u.started_at) AS since FROM turns u JOIN sessions s ON s.key=u.session_key WHERE u.id=?1 AND u.session_key=?2 AND u.ended_at IS NULL AND u.declared IS NULL AND s.archived_at IS NULL AND s.runtime!='mar'",[base_codec::json_str(turn),k,since])? { Some(r) => r; None => return Ok(()) }
-    if replied_since_in_tx(t, key, sql_db::row_val(row, "thread"), sql_db::row_val(row, "since"))? { return Ok(()) }
-    let clipped = if text.length()>16384 { text.slice(0,16384) } else { text }
-    let msg = station_store::NewMessage::{thread:row_id(row,"thread")?,ts:None,author_kind:"agent",author:key,agent_identity:None,text:Some("> "+clipped.replace("\n","\n> ")),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:at}
-    let _=station_store::insert_message_in_tx(t,msg)?
-    Ok(())
-  })
 }

@@ -147,6 +147,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["uploadMbps", opt("f64"), { doc: "The most its backup uploads take of the uplink, in megabits a second (0: no limit). Absent from stations before it." }],
     ["evictArchivedAfterDays", opt("f64"), { doc: "Days an archived chat stays on disk once its cloud archive holds it, then let go (0: kept). Absent from stations before the cloud archive." }],
     ["canCompact", opt("bool"), { doc: "Whether this viewer can request early cleanup of deleted cloud backup content in this workspace." }],
+    ["canEditS3", opt("bool"), { doc: "Whether this viewer may add, change or take out S3 targets: the station's home workspace's owners and admins. Absent from stations before it, and for others." }],
     ["s3Version", opt("String"), { doc: "Snapshot version of the station's S3 backup targets, sent back as expectedS3Version on S3 updates. Absent from older stations." }],
     ["peers", vec("CopyPeerChoice"), { doc: "Other stations in the workspace available as backup targets." }],
     ["s3", vec("CopyS3Target"), { doc: "Configured external R2/S3 backup targets and their sync status." }],
@@ -573,6 +574,9 @@ export const STATION_SHAPES: Record<string, Shape> = {
   StationNetwork: struct([
     ["congestion", "String", { doc: "The saved congestion controller: cubic (default) or experimental bbr." }],
     ["canEdit", opt("bool"), { doc: "The viewer manages the station: may change it (`network.set`)." }],
+    ["dht", opt("bool"), { doc: "Whether Mainline DHT relay discovery is enabled for this station (false when STILLFAIL_NO_DHT=1, else config.network.dht if set, else false when every connected workspace has only this station)." }],
+    ["dhtDefault", opt("bool"), { doc: "The automatic default for DHT based on connected workspace station count (false when every connected workspace has only one station)." }],
+    ["dhtEnvOff", opt("bool"), { doc: "True when STILLFAIL_NO_DHT=1 is set in the station's environment, overriding config.json." }],
   ], { doc: "A station's advanced network settings, read when it starts." }),
   StationContext: struct([
     ["afreshWhenCold", "bool", { doc: "A person's message to an agent at rest whose large context's prompt cache is over starts it afresh (its\ncontext cleared, told to read back what it needs), as 换新上下文 does by hand (`context.setAfresh`)." }],
@@ -606,6 +610,11 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["error", opt("String"), { doc: "Why it failed, in words." }],
     ["unsigned", opt("bool"), { doc: "The workspace is in safe mode and this device signs no station into it: it joins, and an owner protects it." }],
   ], { doc: "A station being added by a code of six characters (`joinable`'s `pairing`)." }),
+  JoinableLockSource: struct([
+    ["id", "String", { doc: "Workspace ID with security mode on that blocks adding this station." }],
+    ["name", "String", { said: true, doc: "Display name of the locked workspace." }],
+    ["owner", "bool", { doc: "Whether the viewer is an owner of this locked workspace and can turn off its security mode." }],
+  ], { doc: "A workspace with security mode on that blocks adding a joinable station." }),
   JoinableStation: struct([
     ["station", "String", { doc: "Its address in its home workspace: what `station.join` names." }],
     ["id", "String"],
@@ -619,18 +628,19 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["online", "bool"],
     ["line", "String", { said: true, doc: "Its home workspace and whether it is up, in a line: Acme · 在线; with `needsLock`, why it cannot be added." }],
     ["needsLock", "bool", { default: true, doc: "Its home is in security mode and this workspace is not: it joins only one in it too, so it is shown\nbut not to be picked." }],
+    ["lockedWorkspaces", opt(vec("JoinableLockSource")), { doc: "All workspaces with security mode on that block adding this station here (owner-manageable ones first)." }],
     ["rig", "bool", { default: true, doc: "Whether this entry is a tasks-only station (rig) in its source workspace (joins via signed rig.join as tasks-only)." }],
     ["canFull", "bool", { default: true, doc: "Whether the viewer can add this station to the target workspace as a full station (false for non-managers or rig sources)." }],
   ], { doc: "A station that could be added to a workspace." }),
   MembershipsView: struct([
-    ["manages", "bool", { doc: "The viewer is an owner or admin of its home workspace (the one the page is in): only they see this." }],
+    ["manages", "bool", { doc: "The viewer is an owner or admin of the workspace the page is in: only they see this." }],
     ["loading", "bool", { doc: "Not read yet." }],
     ["error", opt("String"), { said: true, doc: "Why it could not be read (a station from before several workspaces is in its home one alone)." }],
     ["unavailable", opt("String"), { said: true, doc: "Authoritative cross-workspace directory list is unavailable (older cloud without station_memberships)." }],
     ["canJoin", "bool", { doc: "It may join another workspace (not while a workspace lock holds it to one)." }],
     ["workspaces", vec("StationMembership"), { doc: "The workspaces it is in, its home one first." }],
     ["stationWorkspaces", opt(vec("StationWorkspace")), { doc: "Station-authorized workspace list with real IDs and modes (from GET /workspaces on full stations), used by the profile editor." }],
-  ], { doc: "The workspaces a station is in (the `memberships` topic; views/memberships.ts), for its home workspace's owners and admins." }),
+  ], { doc: "The workspaces a station is in (the `memberships` topic; views/memberships.ts), for the owners and admins of each of them." }),
   StationWorkspace: struct([
     ["workspace", "String"],
     ["name", "String", { said: true, doc: "The workspace's name." }],
@@ -756,11 +766,17 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["count", "String", { said: true, doc: "Of every module's items, done of total." }],
     ["note", "String", { said: true, doc: "What stands out, the worst first (1 项失败 · 2 项已停 · 迁移中 · 聊天「…」); none where nothing does." }],
     ["allThere", "bool", { doc: "All of it there: the page offers taking the station out of the workspace in 全部迁移's place." }],
-    ["allMove", opt("MoveAll"), { doc: "Its first card's 全部迁移 and its confirmation; none with nothing left to move, no target, no right, or while a turn runs." }],
-    ["allBack", opt("MoveAll"), { doc: "Its ⋯'s 全部迁回 and its confirmation; none with nothing there or while a turn runs." }],
+    ["allMove", opt("String"), { said: true, doc: "What its first card's move of everything confirms: how many, with how many cannot move (of the items read); none with nothing left to move, no target, no right, or while a turn runs." }],
+    ["allBack", opt("String"), { said: true, doc: "What its ⋯'s move of everything back confirms: how many; none with nothing there or while a turn runs." }],
     ["modules", vec("MoveModule"), { doc: "Its modules that have items, in the order their needs make." }],
     ["nothing", "String", { said: true, doc: "Every module empty: the one line its card says then (none otherwise)." }],
+    ["size", opt("MoveSize"), { doc: "What moving the chat asked (`item`) takes; none where its station does not say." }],
   ], { doc: "What of a station moves to another, module by module (the `stationMove` topic: move.ts, of the station's GET /move)." }),
+  MoveSize: struct([
+    ["light", "String", { said: true, doc: "Moving the chat alone (4.2 MB; none: not known)." }],
+    ["full", "String", { said: true, doc: "Moving it with its files and history (none: not known)." }],
+    ["measuring", "bool", { doc: "Not measured yet: neither is known." }],
+  ]),
   MoveTarget: struct([
     ["station", "String", { doc: "Its id: `move.start`'s `to`." }],
     ["name", "String", { said: true }],
@@ -768,12 +784,10 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["why", "String", { said: true, doc: "Why it cannot be chosen now and what makes it one, in words (offline, too old, moving off\nthere); none: it can." }],
   ]),
   MoveNow: struct([
+    ["module", "String"],
+    ["line", "String", { said: true, doc: "Its module, its label and how far it is, in a line." }],
     ["paused", opt("bool")], // The current file transfer is paused.
     ["held", opt("bool")], // The sender holds the chat for the final switch.
-    ["module", "String"],
-    ["item", "String"],
-    ["line", "String", { said: true, doc: "Its module, its label and how far it is, in a line." }],
-    ["progress", opt("MoveProgress")],
     ["stopping", "bool", { doc: "Asked to stop (`move.stop`): ends after the item under way." }],
   ]),
   MoveProgress: struct([
@@ -781,26 +795,16 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["total", "f64"],
     ["text", "String", { said: true, doc: "How far, in its unit (bytes as bytes)." }],
   ]),
-  MoveAll: struct([
-    ["n", "i64", { client: "I54" }],
-    ["title", "String", { said: true, doc: "Its confirmation's, naming the station." }],
-    ["text", "String", { said: true, doc: "Its confirmation's count, with how many cannot move (of the items read) on the same line." }],
-  ]),
   MoveModule: struct([
     ["id", "String", { doc: "accounts | connects | repos | vault | settings | chats | jobs: in this order (move.ts MODULES), one unknown after them" }],
     ["needs", vec("String"), { doc: "The modules it needs moved first, by their ids (the page names them, as it names the module by its id)." }],
-    ["done", "i64", { client: "I54" }],
-    ["total", "i64", { client: "I54" }],
     ["count", "String", { said: true, doc: "Done of total." }],
-    ["mark", "String", { doc: "moving | failed | stopped | \"\": what of it is not as it should be." }],
-    ["markText", "String", { said: true }],
     ["opens", "bool", { doc: "Its items open by themselves: something of it moving, failed or stopped." }],
     ["action", "String", { doc: "move | back | \"\": its action at its first line (迁移, 迁回); none while a turn runs." }],
     ["items", vec("MoveItem"), { doc: "Of the module asked alone (the topic's `module`), as many as its `limit`." }],
     ["more", "bool", { doc: "Its list goes on past them (a larger `limit` asks more)." }],
   ]),
   MoveItem: struct([
-    ["paused", opt("bool")], // The current file transfer is paused.
     ["id", "String"],
     ["label", "String", { said: true }],
     ["state", "String", { doc: "here | moving | there | failed | stopped | cannot" }],

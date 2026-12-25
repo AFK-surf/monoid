@@ -19,7 +19,10 @@ import "station_sys"
 let EVERY_MS : Int64 = 21600000L
 let FIRST_RETRY_MS : Int64 = 60000L
 let RUNTIME_LIMIT_MS : Int64 = 600000L
+// How long nothing is heard of the station's installer before it is given up on, and the most one is followed however
+// slow its download goes on. It is never ended for either: one given up on may still install.
 let STATION_LIMIT_MS : Int64 = 1200000L
+let STATION_MOST_MS : Int64 = 21600000L
 let DONE_SHOWN_MS : Int64 = 600000L
 // How often an update under way is looked at: its installer is another program writing run/update.* (Node watches
 // run/ and looks every 5 s besides; here the look is the watch).
@@ -132,6 +135,10 @@ enum Work {
   // A runtime's install or removal ended: kind, task generation, why it failed, what is read of it after,
   // whether it was a removal, and whether it was cancelled by POST /updates/cancel.
   RuntimeEnded(String, Int, Option[host_upkeep::Said], Option[Seen], Bool, Bool)
+  // Codex was put in place of an incomplete one by the repair of this generation, the one before kept there.
+  Repaired(Int, String)
+  // Codex read again for turns refused as too old (`old_codex_read`), under this generation.
+  OldCodexRead(Int, Seen)
 }
 
 struct StartedUpdate { version : String; from : Option[String]; at : Int64 }
@@ -202,6 +209,8 @@ struct Updates {
   mut next_look : Int64
   // An update followed (`follow`): when it started and from what, and when it is next looked at.
   mut following : Option[StartedUpdate]
+  // The name update.started gives the update followed (none by a station from before).
+  mut following_run : Option[String]
   mut follow_at : Int64
   mut done_until : Int64
   // The nearest end of an observation window (`until`) still ahead, looked at as it comes (-1: none).
@@ -220,6 +229,9 @@ struct Updates {
   runtime_cancel_gen : Map[String, Int]
   // Per-runtime exit barrier signalled only after the worker's child tree has exited and cleanup finished.
   runtime_done : Map[String, host_runtime::CancelToken]
+  // A repair of Codex that came through, until its end is taken: its generation, and where the command before is kept.
+  mut repaired : Option[(Int, String)]
+  old_codex : OldCodexWaits
 }
 
 fn kind_name(kind : String) -> String {

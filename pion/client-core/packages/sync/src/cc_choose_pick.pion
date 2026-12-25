@@ -53,7 +53,7 @@ fn ClientCore::pick_session_changed(self : ClientCore, st : String, key : Option
 }
 
 /// The account a session names as a model control shows it where none of the profiles that could run it is that one.
-fn choose_agent_fallback_account(overview : base_codec::Json, session : base_codec::Json, lang : String) -> base_codec::Json {
+fn choose_agent_fallback_account(overview : base_codec::Json, session : base_codec::Json, now : Int64, lang : String) -> base_codec::Json {
   let profile = match cj_string(session, "profile") {
     Some(pid) => present::overview_profile(overview, pid)
     None => base_codec::Json::Null
@@ -68,7 +68,7 @@ fn choose_agent_fallback_account(overview : base_codec::Json, session : base_cod
     ("current", base_codec::json_bool(true)),
     ("kind", present::cj_opt_str(cj_string(present::cj_at(p, "access"), "kind"))),
     ("runtime", present::cj_opt_str(present::cj_text(p, "runtime"))),
-    ("quota", present::quota_for(present::cj_at(p, "quota"), match cj_string(session, "model") { Some(m) => Some(m); None => cj_string(p, "model") })),
+    ("quota", present::quota_known(present::quota_for(present::profile_quota(p), match cj_string(session, "model") { Some(m) => Some(m); None => cj_string(p, "model") }), now)),
   ]
   match cj_string(p, "providerMark") {
     Some(m) => fields.push(("mark", base_codec::json_str(m)))
@@ -101,7 +101,7 @@ fn ClientCore::choose_agent(self : ClientCore, station : String, key : String) -
     }
   }
   if present::cj_none(account) {
-    account = choose_agent_fallback_account(overview, session, self.lang)
+    account = choose_agent_fallback_account(overview, session, now, self.lang)
   }
   Some(base_codec::json_obj([
     ("session", session),
@@ -126,7 +126,7 @@ fn ClientCore::choose_repick_names(self : ClientCore, station : String, key : St
   if was.is_some() {
     return (was, names)
   }
-  (cj_string(choose_agent_fallback_account(overview, session, self.lang), "id"), names)
+  (cj_string(choose_agent_fallback_account(overview, session, self.choose_now(), self.lang), "id"), names)
 }
 
 /// `#now`: what control `o` on `station` runs on now; `Ok(None)` while it is not known.
@@ -246,7 +246,7 @@ fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::C
       let ov = self.choose_model_overview_or_null(station)
       // Only the account it is on is made a line; a station whose runtime can change offers its own options.
       let (account0, runnable) = present::runnable_summary(ov, s, agent_now, lang)
-      let account = if present::cj_none(account0) { choose_agent_fallback_account(ov, s, lang) } else { account0 }
+      let account = if present::cj_none(account0) { choose_agent_fallback_account(ov, s, agent_now, lang) } else { account0 }
       let value : Array[(String, base_codec::Json)] = [
         ("model", present::cj_opt_str(present::cj_text(s, "model"))),
         ("runtime", match present::cj_get(s, "runtime") { Some(x) => x; None => base_codec::Json::Null }),
@@ -313,6 +313,7 @@ fn ClientCore::choose_borrow_view(self : ClientCore, station : String, option : 
     Some(n) => n
     None => match present::cj_get(option, "model") { Some(base_codec::Json::Str(s)) => s; Some(x) => base_codec::json_stringify(x); None => "undefined" }
   }
+  if present::elsewhere_route(option) != "" { return self.choose_route_view(option, name) }
   let station_name = match cj_string(b, "stationName") { Some(x) => x; None => "" }
   let account = present::with_account_plan(match cj_string(b, "profileName") { Some(x) => x; None => "" }, b)
   let vars = [("station", station_name), ("account", account), ("model", name)]
@@ -340,6 +341,7 @@ fn ClientCore::choose_borrow_view(self : ClientCore, station : String, option : 
     ("lines", present::ch_str_arr([body, kind, i18n::tr(lang, "core-logic.choose.borrow.environment")])),
     ("action", base_codec::json_str(action)),
     ("confirmAction", base_codec::json_str(confirm)),
+    ("way", base_codec::json_str(choose_way(option))),
     ("allowed", base_codec::json_bool(allowed && !pending)),
     ("why", why),
   ])

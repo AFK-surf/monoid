@@ -2,6 +2,7 @@ import "host_native"
 import "base_codec"
 import "connects_proto"
 import "host_runtime"
+import "host_upkeep"
 import "http"
 
 // Comma protocol types, workspace scope guards, metadata framing, and inbound RPC dispatch.
@@ -96,6 +97,8 @@ pub struct CommaRelayedOut {
 }
 
 pub struct CommaBridge {
+  // The data directory, whose config.json says the language it refuses in ("" none: the default one).
+  data : String
   pub rpc_in : Channel[CommaInboundRpc]
   pub meta_ver : AtomicInt
   pub reconcile_ver : AtomicInt
@@ -116,8 +119,9 @@ pub struct CommaBridge {
   pub relayed_out : Channel[CommaRelayedOut]
 }
 
-pub fn CommaBridge::new() -> CommaBridge {
+pub fn CommaBridge::new(data~ : String = "") -> CommaBridge {
   CommaBridge::{
+    data: data,
     rpc_in: Channel::new(64),
     meta_ver: AtomicInt::new(0),
     reconcile_ver: AtomicInt::new(0),
@@ -135,6 +139,7 @@ pub fn CommaBridge::new() -> CommaBridge {
 
 pub fn CommaBridge::clone(self : CommaBridge) -> CommaBridge {
   CommaBridge::{
+    data: self.data,
     rpc_in: self.rpc_in,
     meta_ver: self.meta_ver,
     reconcile_ver: self.reconcile_ver,
@@ -400,7 +405,7 @@ fn handle_comma_request(
   if method == "task.invite" {
     let task = j_str(params, "task").trim()
     if task == "" { ws_send_error(ws, req_id, "task is required"); return }
-    if j_bool(params, "replace", false) { ws_send_error(ws, req_id, "still.fail does not replace a running task session"); return }
+    if j_bool(params, "replace", false) { ws_send_error(ws, req_id, host_upkeep::config_lang(w, data).tr("station.comma.oneModel", [])); return }
     let start_j = match base_codec::json_get(params, "start") {
       Some(Obj(fs)) => base_codec::json_obj(fs)
       _ => { ws_send_error(ws, req_id, "start is required"); return }
@@ -415,9 +420,9 @@ fn handle_comma_request(
     let links_json = match links_opt { Some(ls) => base_codec::json_stringify(comma_links_to_json(ls)); None => "" }
     // P0-1: if an existing record is present (including legacy `workspace == ""`), verify ownership BEFORE invite
     // so an unverified/foreign task can never inherit old memory/links/cursors or bind to this workspace.
-    match CommaTasksStore::load_strict(w, store_path) {
+    match comma_task(store_path, cfg.id, task) {
       Err(e) => { ws_send_error(ws, req_id, e); return }
-      Ok(st) => match st.get(cfg.id, task) {
+      Ok(found) => match found {
         Some(old) => match check_record_workspace(store_path, cfg, eff_ws, bridge, old, stop=stop) {
           TaskWsCheck::Verified => ()
           TaskWsCheck::NotOwned => { ws_send_error(ws, req_id, "task belongs to a different workspace"); return }
@@ -445,9 +450,9 @@ fn handle_comma_request(
   if method == "task.put" {
     let task = j_str(params, "task").trim()
     if task == "" { ws_send_error(ws, req_id, "task is required"); return }
-    let rec = match CommaTasksStore::load_strict(w, store_path) {
+    let rec = match comma_task(store_path, cfg.id, task) {
       Err(e) => { ws_send_error(ws, req_id, e); return }
-      Ok(st) => match st.get(cfg.id, task) {
+      Ok(found) => match found {
         Some(r) => match check_record_workspace(store_path, cfg, eff_ws, bridge, r, stop=stop) {
           TaskWsCheck::Verified => r
           TaskWsCheck::Failed(e) => { ws_send_error(ws, req_id, e); return }
@@ -503,9 +508,9 @@ fn handle_comma_request(
 
   if method == "task.status" {
     let task = j_str(params, "task").trim()
-    let rec = match CommaTasksStore::load_strict(w, store_path) {
+    let rec = match comma_task(store_path, cfg.id, task) {
       Err(e) => { ws_send_error(ws, req_id, e); return }
-      Ok(st) => match st.get(cfg.id, task) {
+      Ok(found) => match found {
         Some(r) if !r.left => match check_record_workspace(store_path, cfg, eff_ws, bridge, r, stop=stop) {
           TaskWsCheck::Verified => r
           TaskWsCheck::Failed(e) => { ws_send_error(ws, req_id, e); return }
@@ -542,9 +547,9 @@ fn handle_comma_request(
 
   if method == "task.leave" {
     let task = j_str(params, "task").trim()
-    let belongs = match CommaTasksStore::load_strict(w, store_path) {
+    let belongs = match comma_task(store_path, cfg.id, task) {
       Err(e) => { ws_send_error(ws, req_id, e); return }
-      Ok(st) => match st.get(cfg.id, task) {
+      Ok(found) => match found {
         Some(r) => match check_record_workspace(store_path, cfg, eff_ws, bridge, r, stop=stop) {
           TaskWsCheck::Verified => true
           TaskWsCheck::NotOwned => false

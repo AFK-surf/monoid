@@ -165,6 +165,11 @@ struct PairTry {
   bound_personal : Option[PairPersonalScope]
   // a try of a workspace root's confirmation (`lock.adoptNewRoot`, `cc_lock_adopt.pion`)
   mut adopt : Option[PairAdopt]
+  // per-attempt stage-and-retry guard on `duplicate_sign_key`
+  mut dup_key_retried : Bool
+  mut dup_key_retry_fn : Option[(String) -> Unit]
+  // the signing key it says is this device's, once picked (`cc_lock_pair_key.pion`)
+  mut sign_key : Option[String]
 }
 
 fn PairTry::met_list(self : PairTry) -> Array[PairMet] {
@@ -413,6 +418,15 @@ fn ClientCore::pair_seek_done(self : ClientCore, y : PairTry) -> Unit {
   } else if y.met.length() > 0 {
     y.state = "code"
   } else if y.last_ends.length() > 0 {
+    let mut dup = false
+    for i in 0..<y.last_ends.length() {
+      if y.last_ends[i].code == "duplicate_sign_key" {
+        dup = true
+      }
+    }
+    if dup && self.pair_maybe_retry_dup_key(y) {
+      return
+    }
     y.state = "failed"
     y.error = Some(pair_ended_text(self.lang, y.last_ends))
   } else {
@@ -582,6 +596,17 @@ fn ClientCore::pair_dial_answered(
       line.close()
       k(false)
       return
+    }
+    if t == Some("no") && error == Some("duplicate_sign_key") && self.pair_looking(y) {
+      let mut said = false
+      for i in 0..<y.last_ends.length() {
+        if y.last_ends[i].code == "duplicate_sign_key" {
+          said = true
+        }
+      }
+      if !said {
+        y.last_ends.push(protocol::CoreError::{ code: "duplicate_sign_key", message: "duplicate_sign_key" })
+      }
     }
     if t == Some("no") && error == Some("off") && self.pair_looking(y) {
       let mut said = false
@@ -990,7 +1015,7 @@ fn ClientCore::pair_try_one_k(
           }
           let sent_confirm = [false]
           m.line.send_checked(base_codec::json_obj(confirm), fn() -> Bool {
-            let ok = self.pair_confirm_peer_current(y, m)
+            let ok = self.pair_confirm_peer_current(y, m) && self.pair_key_stands(y)
             if ok {
               sent_confirm[0] = true
             }
@@ -1141,6 +1166,21 @@ fn ClientCore::pair_conclude_k(
     if !self.pair_current(y) {
       k(Err(protocol::CoreError::{ code: "pair_ended", message: pair_ended_text(self.lang, ends) }))
       return
+    }
+    match found {
+      None => {
+        let mut dup = false
+        for i in 0..<ends.length() {
+          if ends[i].code == "duplicate_sign_key" || (ends[i].code == "pair_unsigned" && ends[i].message.contains("duplicate_sign_key")) {
+            dup = true
+          }
+        }
+        if dup && self.pair_maybe_retry_dup_key(y) {
+          k(Ok(base_codec::json_obj([("retrying", base_codec::json_bool(true))])))
+          return
+        }
+      }
+      Some(_) => ()
     }
     match found {
       Some(a) => {

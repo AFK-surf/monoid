@@ -156,6 +156,7 @@ fn sfreplay_op(op : String, args : base_codec::Json) -> String {
           }
           return ok_resp(base_codec::json_obj(fs))
         }
+        protocol::CoreRequest::Shown(id) => return ok_resp(base_codec::json_obj([("kind", base_codec::json_str("shown")), ("id", base_codec::json_int64(id))]))
         protocol::CoreRequest::Cancel(id, c) =>
         return ok_resp(base_codec::json_obj([
           ("kind", base_codec::json_str("cancel")),

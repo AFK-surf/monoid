@@ -553,6 +553,30 @@ test "Track P R3: crossing breakpoint mid horizontal trackpad paging recenters i
 }
 
 ///|
+/// Whether the icon `name` of the bar along the top is drawn over the picture, not faded all the way out: something no
+/// larger than a tool, drawn after the picture (the largest image of the frame), where the icon is laid out.
+fn tool_drawn_over_picture(t : ui::Tester, name : String) -> Bool {
+  let drawn = t.drawn_order()
+  let mut picture = -1
+  let mut area = 0.0
+  for k in 0..<drawn.length() {
+    let (kind, _, _, w, h, _) = drawn[k]
+    if kind == 4 && w * h > area {
+      picture = k
+      area = w * h
+    }
+  }
+  let at = collections::arr_filter(t.locate("icon:" + name), fn(p) { p.1 < 80.0 })
+  for k in (picture + 1)..<drawn.length() {
+    let (_, x, y, w, h, alpha) = drawn[k]
+    if w <= 40.0 && h <= 40.0 && alpha > 0.0 && collections::arr_any(at, fn(p) { p.0 >= x && p.0 <= x + w && p.1 >= y && p.1 <= y + h }) {
+      return true
+    }
+  }
+  false
+}
+
+///|
 test "Track P R4: a tap shows or hides the bars and the ways beside at once, no fade and no wait for a second; two still zoom" {
   // Phone touch: hidden at the tap's own moment, the ways beside unreachable then, nothing left moving
   let t = preview_tester("step", w=390.0, platform=2)
@@ -560,8 +584,8 @@ test "Track P R4: a tap shows or hides the bars and the ways beside at once, no 
   let v = collections::opt_unwrap(sfbase::viewer.get())
   let next = sf::t("web-main.preview.nextKey")
   if !(v.bars_shown() && t.all(.Button, label=next).length() == 1) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:564: starts with bars and the way after shown") }
-  // (the head's words seen along the top, as drawn)
-  let head_seen = fn() { collections::arr_iter(t.glyphs_seen()).any(fn(g) { g.1 < 80.0 }) }
+  // (the head's tools seen, as drawn: a picture's name is said nowhere there)
+  let head_seen = fn() { tool_drawn_over_picture(t, "download") }
   if !(head_seen()) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:567: starts with the head seen") }
   t.tap(195.0, 422.0)
   t.draw()
@@ -588,7 +612,7 @@ test "Track P R4: a tap shows or hides the bars and the ways beside at once, no 
   td.move_to(cx, cy)
   td.draw()
   if !(vd.bars_shown()) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:592: desktop: bars shown before click") }
-  let bar_seen = fn() { !td.locate("icon:download").is_empty() }
+  let bar_seen = fn() { tool_drawn_over_picture(td, "download") }
   if !(bar_seen()) { panic("assertion failed at viewer_image_redesign_wbtest.mbt:594: desktop: the bar's tools drawn before click") }
   td.tap(cx, cy)
   td.draw()

@@ -78,6 +78,12 @@ enum Files {
     return out
   }
 
+  /// The microphone's grant as the still.fail app words its own (its `permissions`): `default` where macOS never asked.
+  static func microphone() -> String {
+    let value = preflight("kTCCServiceMicrophone")
+    return value == 2 ? "default" : word(value)
+  }
+
   private static func word(_ value: Int32) -> String {
     value == 0 ? "granted" : value == 1 ? "denied" : "unknown"
   }
@@ -294,7 +300,7 @@ enum Files {
     guard let at = location(path) else { return }
     let state = state(at.grant)
     if state != "granted" {
-      throw FileRefusal(code: "grant", message: "macOS has not let still.fail Helper open \(at.top)", fields: ["grant": at.grant.rawValue, "state": state, "top": at.top])
+      throw FileRefusal(code: "grant", message: "macOS has not let \(Product.name) Helper open \(at.top)", fields: ["grant": at.grant.rawValue, "state": state, "top": at.top])
     }
   }
 
@@ -478,6 +484,10 @@ enum Files {
           liveState: state,
           freshFiles: { Status.fresh()?["files"] as? [String: String] }
         )
+        if since && !daemon.startsAgainAtOnce {
+          daemon.whenIdle(grant: true)
+          throw FileRefusal(code: "EBUSY", message: Daemon.afterQcc)
+        }
         if since { throw FileRefusal(code: "restart", message: "starting again to have the grant", fields: ["pid": Int(getpid())]) }
         throw refusal
       }
@@ -485,7 +495,7 @@ enum Files {
       var answer: [String: Any] = ["error": refusal.message, "code": refusal.code]
       for (k, v) in refusal.fields { answer[k] = v }
       channel.line(answer)
-      if refusal.code == "restart" { DispatchQueue.main.async { daemon.restart() } }
+      if refusal.code == "restart" { daemon.whenIdle(grant: true) }
     } catch {
       channel.line(["error": "\(error)", "code": "EIO"])
     }

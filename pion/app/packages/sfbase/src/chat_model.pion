@@ -1209,6 +1209,9 @@ pub struct ChatSwitchTarget {
   pub id : String
   pub name : String
   pub fit : String
+  /// Its account that takes the chat best ("" where its accounts are not known), and how much of its quota is left.
+  pub profile : String
+  pub left : Option[Double]
 }
 
 ///|
@@ -1231,7 +1234,7 @@ fn chat_switch_station_of(v : Option[codec::Json]) -> Option[ChatSwitchStation] 
     let to = Some(t)
     let id = settings::text(to, "id")
     if id != "" {
-      targets.push(ChatSwitchTarget::{ id, name: settings::text(to, "name"), fit: settings::text(to, "fit") })
+      targets.push(ChatSwitchTarget::{ id, name: settings::text(to, "name"), fit: settings::text(to, "fit"), profile: settings::text(to, "profile"), left: opt_number(to, "left") })
     }
   }
   if session == "" || targets.length() == 0 {
@@ -1275,6 +1278,8 @@ pub struct ChatView {
   pub moving : Option[ChatMoving]
   pub move_failed : Option[(String, String, String, Double)]
   pub switch_station : Option[ChatSwitchStation]
+  /// When the quota it is stuck on is given again.
+  pub refills_at : Option[Double]
   pub cache_cold : Option[(String, String, String, Bool)]
   pub state : Option[(String, String, String)]
   pub state_ask : Option[Double]
@@ -1442,6 +1447,7 @@ fn chat_view_of(v : codec::Json, messages : Array[Message], was : Option[(codec:
       _ => Option::None
     },
     switch_station: chat_switch_station_of(settings::field(s, "switchStation")),
+    refills_at: opt_number(s, "refillsAt"),
     cache_cold: match settings::field(s, "cacheCold") {
       cold if (match cold { Some(codec::Json::Object(_)) => true, _ => false }) => Some((settings::text(cold, "session"), settings::text(cold, "status"), settings::text(cold, "detail"), settings::flag(cold, "afresh")))
       _ => Option::None

@@ -238,7 +238,7 @@ pub fn show_page() -> Unit {
 }
 
 ///|
-/// The page brought over whatever is in use: what is opened to be written in at once (新建对话, ⌘N: pengxiao,
+/// The page brought over whatever is in use: what is opened to be written in at once (新建对话, ⌘N:
 /// 2026-10-25, opened from the sidebar in use it showed beside it), a fixture's page as the app begins (a picture's).
 pub fn bring_page() -> Unit {
   wide.tape_ask.set(Some(TapePane::Page))
@@ -647,7 +647,7 @@ fn side_brand_h(bar : Bool, top : Double) -> Double {
     side_top_web
   } else {
     // (beside the rail's first place, in the window's corner: its row as far over that place's 38 as ever, the bell and
-    // 新建对话 on one line, pengxiao, 2026-10-25; pushed under the status bar when the sidebar runs full height)
+    // 新建对话 on one line, 2026-10-25; pushed under the status bar when the sidebar runs full height)
     rail_top_corner() - side_over_rail + (if side_full_height(bar) { top } else { 0.0 })
   }
 }

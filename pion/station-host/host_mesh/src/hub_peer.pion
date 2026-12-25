@@ -31,6 +31,14 @@ struct HubAsk {
   deadline : Int64
 }
 
+// A mailbox message its handler still fails after both, by this station's own clock and count, is given up: refused for
+// good and said in the log. One message no handler can take would else hold back the acknowledgement of all after it,
+// given again whole at every reconnect. The time a message waited at the Hub counts for nothing: a station back after
+// days has tried none of them yet.
+let GIVE_UP_AGE_MS : Int64 = 86400000L
+
+let GIVE_UP_FAILURES : Int64 = 10L
+
 struct HubPeerWork {
   id : String
   hub_id : String
@@ -328,7 +336,8 @@ fn Plane::hub_peer_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
           match outcome {
             Rejected(why) => self.hub_peer_reject(work, why, secs)
             ReceiptCommitted(_) => self.hub_peer_applied(work, secs, receipt_committed=true)
-            None => self.hub_peer_transient(work, "station did not answer the Hub request", secs)
+            NoRoom => self.hub_peer_transient(work, "no room here", secs)
+            None => self.hub_peer_transient(work, "station did not answer the Hub request", secs, by_handler=true)
           }
         }
       } else {
@@ -958,7 +967,7 @@ fn Plane::hub_peer_stale_gen_expire(self : Plane, work : HubPeerWork, outcome : 
       let n = self.hub_settle_coalesced(work)
       self.hub_ack(n)
     }
-    ReceiptCommitted(_) | None => {
+    ReceiptCommitted(_) | NoRoom | None => {
       if self.hub.inbox_store.is_active() {
         match self.hub.inbox_store.lookup(key) {
           Ok(Some(_)) => {
@@ -1002,7 +1011,7 @@ fn Plane::hub_connector_retry(self : Plane, token : Int64, why : String, now : I
     let _ = self.hub.inbound.remove(token)
     let _ = take_hub_handler_outcome(token)
     self.said.push("Hub connector event " + work.seq.to_string() + " retries exhausted (not ACKed): " + why)
-    self.hub_peer_transient(work, why, secs)
+    self.hub_peer_transient(work, why, secs, by_handler=true)
   }
 }
 
@@ -1102,13 +1111,30 @@ fn Plane::hub_peer_reject(self : Plane, work : HubPeerWork, why : String, secs :
   self.hub_ack(n)
 }
 
-fn Plane::hub_peer_transient(self : Plane, work : HubPeerWork, why : String, secs : Int64) -> Unit {
+/// Notes one more failure of the message of `key` where it was handled: whether it is given up now (`GIVE_UP_AGE_MS`,
+/// `GIVE_UP_FAILURES`). A count that cannot be kept gives nothing up.
+fn Plane::hub_peer_given_up(self : Plane, key : station_store::HubInboxScope, secs : Int64) -> Bool {
+  let now = secs * 1000L
+  match self.hub.inbox_store.note_handler_failure(key, now) {
+    Ok((failures, first)) => failures >= GIVE_UP_FAILURES && now - first >= GIVE_UP_AGE_MS
+    Err(_) => false
+  }
+}
+
+/// `work` kept unacknowledged, to come again. `by_handler`: it failed where it was handled, not for want of room or a
+/// stop here, so it counts toward giving it up (nothing does once the station is stopping: its parts refuse all).
+fn Plane::hub_peer_transient(self : Plane, work : HubPeerWork, why : String, secs : Int64, by_handler~ : Bool = false) -> Unit {
   if work.conn_gen != self.hub.machine.conn_gen || work.hub_id != self.hub.hub_effective_id() || work.station_id != self.client.key.id { return }
   if work.seq <= 0L { return }
   if self.hub.inbox_store.is_active() {
     let key = self.hub_inbox_key(work.ws, work.seq, work.msg_id)
     match self.hub.inbox_store.record_transient(key, why, secs * 1000L) {
-      Ok(true) => ()
+      Ok(true) => if by_handler && self.inbox.stopping.load() == 0 && self.hub_peer_given_up(key, secs) {
+        self.said.push("Hub inbox seq " + work.seq.to_string() + " (" + work.msg_id + ") given up after a day of failures, never applied: " + why)
+        // (a refusal that cannot be kept comes back here with `by_handler` false: noted, and tried again)
+        self.hub_peer_reject(work, "given up: " + why, secs)
+        return
+      }
       Ok(false) => {
         // Already ACKed or receipt committed: resolve barriers, evict stale waiters, and advance ACK.
         let cleared = match self.hub.inbox_store.resolve_pending_from_receipt(key) {
@@ -1183,7 +1209,7 @@ fn Plane::hub_peer_answer(self : Plane, token : Int64, result : Result[PeerAnswe
         let n = self.hub_settle_coalesced(work)
         self.hub_ack(n)
       }
-      None => {
+      NoRoom | None => {
         match result {
           Ok(_) => {
             if self.hub.inbox_store.is_active() {
@@ -1239,6 +1265,10 @@ fn Plane::hub_peer_answer(self : Plane, token : Int64, result : Result[PeerAnswe
     match outcome {
       Rejected(why) => { self.hub_peer_reject(work, why, secs); return true }
       ReceiptCommitted(_) => { self.hub_peer_applied(work, secs, receipt_committed=true); return true }
+      NoRoom => {
+        self.hub_peer_transient(work, match result { Err(why) => why; Ok(_) => "no room here" }, secs)
+        return true
+      }
       None => ()
     }
   }
@@ -1262,7 +1292,7 @@ fn Plane::hub_peer_reply(self : Plane, work : HubPeerWork, result : Result[PeerA
   if work.seq > 0L {
     match result {
       Ok(_) => self.hub_peer_applied(work, secs)
-      Err(why) => self.hub_peer_transient(work, why, secs)
+      Err(why) => self.hub_peer_transient(work, why, secs, by_handler=true)
     }
     return
   }

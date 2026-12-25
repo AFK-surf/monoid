@@ -178,8 +178,8 @@ fn codex_token_fetch(
     if !sh.send(host_upkeep::ShareMsg::Lend(id, ws, rejected, reply)) {
       return (503, codex_token_err_json("station is stopping"))
     }
-    match rq.recv_timeout(25000L) {
-      Ok(Some(ans)) => match ans.result {
+    match rq.recv_until(stop, 25000L) {
+      Got(ans) => match ans.result {
         Ok(_) => match codex_token_read_view(w, auth_file) {
           Some(v) => return codex_token_answer_view(v, clock_now_ms(w))
           None => return (401, codex_token_err_json("Codex login was not received from host"))
@@ -190,8 +190,8 @@ fn codex_token_fetch(
           return (st, codex_token_err_json(msg))
         }
       }
-      Ok(None) => return (503, codex_token_err_json("station is stopping"))
-      Err(_) => return (503, codex_token_err_json("borrowed Codex token request timed out"))
+      Closed | Stopped => return (503, codex_token_err_json("station is stopping"))
+      Late => return (503, codex_token_err_json("borrowed Codex token request timed out"))
     }
   }
 

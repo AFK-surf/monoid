@@ -3,6 +3,7 @@
 // (~2-3 KB, well under the 32 KB topic-bytes ceiling).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 
 pub struct UsageRecapSource {
@@ -260,14 +261,14 @@ fn urv_format_hhmm(min : Int) -> String {
   uv_two(min / 60) + ":" + uv_two(min % 60)
 }
 
-/// Aggregate per-station `GET /usage/recap` payloads into a shaped `UsageRecapView`.
+/// Aggregate per-station `GET /usage/recap` payloads into the year.
 pub fn usage_recap_view(
   sources : Array[UsageRecapSource],
   year : Int,
   now_ms : Int64,
   utc_offset_min : Int,
   lang : String,
-) -> base_codec::Json {
+) -> core_bus::TypedUsageRecapView {
   let y = if year >= 2000 && year <= 2100 { year } else { 2026 }
   let year_days = if urv_is_leap(y) { 366 } else { 365 }
   let start_day = uv_four(y) + "-01-01"
@@ -509,7 +510,7 @@ pub fn usage_recap_view(
     }
   }
 
-  let daily_bars : Array[base_codec::Json] = []
+  let daily_bars : Array[Double] = []
   for idx in 0..<num_days {
     let active = day_cost_nano[idx] > 0L || day_calls[idx] > 0.0
     let bar = if !active {
@@ -524,7 +525,7 @@ pub fn usage_recap_view(
       let v = urv_round3(metric / max_day_metric)
       if v < 0.05 { 0.05 } else { v }
     }
-    daily_bars.push(base_codec::json_num(bar))
+    daily_bars.push(bar)
   }
 
   let mut max_month : Double = 0.0
@@ -533,7 +534,7 @@ pub fn usage_recap_view(
       max_month = month_totals[m]
     }
   }
-  let monthly_bars : Array[base_codec::Json] = []
+  let monthly_bars : Array[Double] = []
   for m in 0..<12 {
     let v = if !month_active[m] {
       0.0
@@ -543,7 +544,7 @@ pub fn usage_recap_view(
     } else {
       0.05
     }
-    monthly_bars.push(base_codec::json_num(v))
+    monthly_bars.push(v)
   }
 
   let (busiest_label, busiest_value) = if busiest_idx >= 0 {
@@ -574,7 +575,7 @@ pub fn usage_recap_view(
   }
   let denom_tokens = if tot_tokens >= tot_model_tokens { tot_tokens } else { tot_model_tokens }
   let denom_calls = if tot_calls >= tot_model_calls { tot_calls } else { tot_model_calls }
-  let models_arr : Array[base_codec::Json] = []
+  let models_arr : Array[core_bus::TypedRecapModel] = []
   let m_limit = if model_list.length() < 5 { model_list.length() } else { 5 }
   for i in 0..<m_limit {
     let m = model_list[i]
@@ -587,14 +588,12 @@ pub fn usage_recap_view(
     } else {
       0.0
     }
-    models_arr.push(
-      base_codec::json_obj([
-        ("title", base_codec::json_str(m.title)),
-        ("share", base_codec::json_num(share)),
-        ("costText", base_codec::json_str(urv_cost_text(m.cost_nano, m.priced, m.unpriced))),
-        ("tokensText", base_codec::json_str(urv_tokens_text(lang, m.tokens))),
-      ]),
-    )
+    models_arr.push(core_bus::TypedRecapModel::{
+      title: m.title,
+      share,
+      cost_text: urv_cost_text(m.cost_nano, m.priced, m.unpriced),
+      tokens_text: urv_tokens_text(lang, m.tokens),
+    })
   }
 
   let chat_list : Array[RecapChatBucket] = []
@@ -605,52 +604,40 @@ pub fn usage_recap_view(
     }
   }
   urv_sort_chats(chat_list)
-  let chats_arr : Array[base_codec::Json] = []
+  let chats_arr : Array[core_bus::TypedRecapChat] = []
   let c_limit = if chat_list.length() < 3 { chat_list.length() } else { 3 }
   for i in 0..<c_limit {
     let ch = chat_list[i]
     let c_text = urv_cost_text(ch.cost_nano, ch.priced, ch.unpriced)
     let t_text = urv_tokens_text(lang, ch.tokens)
     let v_text = if c_text != "" { c_text } else if ch.tokens > 0.0 { t_text } else { urv_calls_text(lang, ch.calls) }
-    chats_arr.push(
-      base_codec::json_obj([
-        ("title", base_codec::json_str(ch.title)),
-        ("valueText", base_codec::json_str(v_text)),
-        ("tokensText", base_codec::json_str(t_text)),
-        ("costText", base_codec::json_str(c_text)),
-      ]),
-    )
+    chats_arr.push(core_bus::TypedRecapChat::{ title: ch.title, value_text: v_text, tokens_text: t_text, cost_text: c_text })
   }
 
   let empty = tot_calls <= 0.0 && tot_cost_nano <= 0L && tot_tokens <= 0.0
-  let raw_fields : Array[(String, base_codec::Json)] = [
-    ("year", base_codec::json_int(y)),
-    ("startDay", base_codec::json_str(start_day)),
-    ("endDay", base_codec::json_str(end_day)),
-    ("startWeekday", base_codec::json_int(start_weekday)),
-    ("yearDays", base_codec::json_int(year_days)),
-    ("endsToday", base_codec::json_bool(ends_today)),
-    ("costText", base_codec::json_str(urv_cost_text(tot_cost_nano, tot_priced, tot_unpriced))),
-    ("callsText", base_codec::json_str(urv_calls_text(lang, tot_calls))),
-    ("tokensText", base_codec::json_str(urv_tokens_text(lang, tot_tokens))),
-    ("activeDays", base_codec::json_int(active_days)),
-    ("streakDays", base_codec::json_int(streak_days)),
-    ("busiestLabel", base_codec::json_str(busiest_label)),
-    ("busiestValue", base_codec::json_str(busiest_value)),
-  ]
-  if earliest_shifted >= 0 {
-    raw_fields.push(("earliestPrompt", base_codec::json_str(urv_format_hhmm(urv_prompt_unshift(earliest_shifted)))))
+  let prompt = fn(shifted : Int) -> Option[String] { if shifted >= 0 { Some(urv_format_hhmm(urv_prompt_unshift(shifted))) } else { None } }
+  core_bus::TypedUsageRecapView::{
+    year: y,
+    start_day,
+    end_day,
+    start_weekday,
+    year_days,
+    ends_today,
+    cost_text: urv_cost_text(tot_cost_nano, tot_priced, tot_unpriced),
+    calls_text: urv_calls_text(lang, tot_calls),
+    tokens_text: urv_tokens_text(lang, tot_tokens),
+    active_days,
+    streak_days,
+    busiest_label,
+    busiest_value,
+    earliest_prompt: prompt(earliest_shifted),
+    latest_prompt: prompt(latest_shifted),
+    daily_bars: core_bus::Rows::of(daily_bars),
+    monthly_bars: core_bus::Rows::of(monthly_bars),
+    models: core_bus::Rows::of(models_arr),
+    top_chats: core_bus::Rows::of(chats_arr),
+    reading,
+    partial,
+    empty,
   }
-  if latest_shifted >= 0 {
-    raw_fields.push(("latestPrompt", base_codec::json_str(urv_format_hhmm(urv_prompt_unshift(latest_shifted)))))
-  }
-  raw_fields.push(("dailyBars", base_codec::json_arr(daily_bars)))
-  raw_fields.push(("monthlyBars", base_codec::json_arr(monthly_bars)))
-  raw_fields.push(("models", base_codec::json_arr(models_arr)))
-  raw_fields.push(("topChats", base_codec::json_arr(chats_arr)))
-  raw_fields.push(("reading", base_codec::json_bool(reading)))
-  raw_fields.push(("partial", base_codec::json_bool(partial)))
-  raw_fields.push(("empty", base_codec::json_bool(empty)))
-  let raw_view = base_codec::json_obj(raw_fields)
-  as_shaped("UsageRecapView", raw_view)
 }

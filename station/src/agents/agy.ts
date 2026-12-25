@@ -31,7 +31,7 @@ import { chars } from "./live.ts";
 import type { Events, Replayed } from "./own-process.ts";
 import { runnerId } from "./process.ts";
 import { accessKind, expandRoute, profileEnv, profileModel, profileVia, vertexKeyFile } from "./profiles.ts";
-import { AGY_REPO_RULES_COMMAND, agyHookCommand } from "./repo-rules.ts";
+import { AGY_POST_INVOCATION_COMMAND, AGY_REPO_RULES_COMMAND, agyHookCommand } from "./repo-rules.ts";
 import type { RunnerInfo } from "./runner.ts";
 import {
   cleanEnv,
@@ -1131,7 +1131,7 @@ export async function agyHooks(home: string): Promise<void> {
     ...current,
     stillfail: {
       PostToolUse: [{ matcher: AGY_REPO_RULES_TOOLS, hooks: [{ type: "command", command: AGY_REPO_RULES_COMMAND, timeout: AGY_HOOK_SECONDS }] }],
-      PostInvocation: [{ type: "command", command: AGY_REPO_RULES_COMMAND, timeout: AGY_HOOK_SECONDS }],
+      PostInvocation: [{ type: "command", command: AGY_POST_INVOCATION_COMMAND, timeout: AGY_HOOK_SECONDS }],
       Stop: [{ type: "command", command: AGY_STOP_COMMAND, timeout: AGY_HOOK_SECONDS }],
     },
   };

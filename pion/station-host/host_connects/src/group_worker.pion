@@ -226,7 +226,7 @@ pub fn run_group_worker(
   handle : ConnectsHandle,
   bridge : GroupBridge,
   transport : GroupShellTransport,
-  on_change : Channel[Bool],
+  on_change : host_runtime::BoundedChan[Bool],
   stop : host_runtime::CancelToken,
 ) -> Unit {
   let out_ch : host_runtime::BoundedChan[GroupOutboundCmd] = host_runtime::BoundedChan::new(64)
@@ -264,7 +264,7 @@ pub fn run_group_worker(
     if !in_scope {
       drain_fail_group_out(out_ch, "station is not a member of the connect workspace")
       let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("workspace out of scope"))
-      let _ = on_change.send(true)
+      let _ = on_change.try_send(true)
       sleep_worker_cancellable(w, stop, worker_stop, 1000L)
       continue
     }
@@ -273,7 +273,7 @@ pub fn run_group_worker(
       _ => {
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::AuthFailed("invalid_auth"))
         bridge.set_auth_failed(cfg.id, sig)
-        let _ = on_change.send(true)
+        let _ = on_change.try_send(true)
         break
       }
     }
@@ -318,7 +318,7 @@ pub fn run_group_worker(
         if host_runtime::cancelled(stop) || host_runtime::cancelled(worker_stop) { break }
         bridge.set_auth_failed(cfg.id, sig)
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::AuthFailed(why))
-        let _ = on_change.send(true)
+        let _ = on_change.try_send(true)
         drain_fail_group_out(out_ch, "group auth refused: " + err_msg)
         break
       }
@@ -326,7 +326,7 @@ pub fn run_group_worker(
         link.close()
         if host_runtime::cancelled(stop) || host_runtime::cancelled(worker_stop) { break }
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError(err_msg))
-        let _ = on_change.send(true)
+        let _ = on_change.try_send(true)
         drain_fail_group_out(out_ch, "group server unreachable: " + err_msg)
         sleep_worker_cancellable(w, stop, worker_stop, backoff)
         backoff = if backoff * 2L < MAX_BACKOFF_MS { backoff * 2L } else { MAX_BACKOFF_MS }
@@ -427,7 +427,7 @@ pub fn run_group_worker(
       if init_ok && cfg_ok && !host_runtime::cancelled(stop) && !host_runtime::cancelled(worker_stop) {
         backoff = INITIAL_BACKOFF_MS
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened(st.bot_user_id))
-        let _ = on_change.send(true)
+        let _ = on_change.try_send(true)
 
         let ep_id_val = link.endpoint_id
         let spaces_snap = st.spaces_snapshot
@@ -596,7 +596,7 @@ pub fn run_group_worker(
               auth_refused = true
               bridge.set_auth_failed(cfg.id, sig)
               let _ = handle.apply_socket_event(cfg.id, SocketEvent::AuthFailed(why))
-              let _ = on_change.send(true)
+              let _ = on_change.try_send(true)
               drain_fail_group_out(out_ch, "group auth refused: " + err_msg)
               host_runtime::cancel(conn_stop)
               break
@@ -801,7 +801,7 @@ pub fn run_group_worker(
     drain_fail_group_out(out_ch, "group connection ended")
     if auth_refused || permanent_stop || host_runtime::cancelled(stop) || host_runtime::cancelled(worker_stop) { break }
     let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
-    let _ = on_change.send(true)
+    let _ = on_change.try_send(true)
     if scope_changed { backoff = INITIAL_BACKOFF_MS; continue }
     sleep_worker_cancellable(w, stop, worker_stop, backoff)
     backoff = if backoff * 2L < MAX_BACKOFF_MS { backoff * 2L } else { MAX_BACKOFF_MS }

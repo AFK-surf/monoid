@@ -15,6 +15,7 @@ extern "C" fn hc_helper_symlink(target : Ptr, link_path : Ptr) -> Int
 extern "C" fn hc_helper_file_mode(path : Ptr) -> Int
 
 let HELPER_APP : String = "still.fail Helper.app"
+let HELPER_PROGRAM : String = "/Contents/MacOS/stillfail-helper"
 let HELPER_LOCAL_NETWORK : String = "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork"
 let HELPER_CODE_FILES : Array[String] = [
   "Contents/MacOS/stillfail-helper",
@@ -28,6 +29,7 @@ let HELPER_WRITE_CHUNK : Int = 262144
 struct HelperInstallResult {
   path : String
   replaced : Bool
+  had_existing : Bool
 }
 
 pub struct HelperRefusal {
@@ -49,9 +51,15 @@ pub fn helper_refusal(code : String, message : String) -> HelperRefusal {
 pub struct DesktopHelper {
   data : String
   source : String
+  /// Where the release's apps are, one of each product's name; "" where `source` alone is meant.
+  release : String
   launching : Mutex[Array[Int64]]
   installed : Mutex[Array[String]]
   requests : Mutex[Map[String, Int64]]
+  /// 1 while its window is wanted for showing and driving this Mac (`ask_screen`).
+  screen_wanted : AtomicInt
+  /// 1 while that window, asked for, is known not to have come up.
+  screen_unshown : AtomicInt
   // Grants cache: [status_json, unanswered_key] and [checked_ms, attempted_ms, has_unanswered, folders_enabled]
   grants_text : Mutex[Array[String]]
   grants_meta : Mutex[Array[Int64]]
@@ -66,11 +74,12 @@ pub fn DesktopHelper::new(w : World, data : String, assets : String) -> Option[D
   if station_sys::os_name() != "darwin" { return None }
   let source = env_get(w, "STILLFAIL_HELPER").unwrap_or("")
   let released = assets + "/" + HELPER_APP
-  let found = if source != "" && fs_exists(w, source + "/Contents/Info.plist") { source }
-  else if fs_exists(w, released + "/Contents/Info.plist") { released }
+  if source != "" && fs_exists(w, source + "/Contents/Info.plist") { return Some(DesktopHelper::with_hooks(data, source)) }
+  let found = if fs_exists(w, released + "/Contents/Info.plist") { released }
   else if fs_exists(w, data + "/helper/" + HELPER_APP + "/Contents/Info.plist") { data + "/helper/" + HELPER_APP }
-  else { return None }
-  Some(DesktopHelper::with_hooks(data, found))
+  else { "" }
+  let helper = DesktopHelper::with_hooks(data, found, release=assets)
+  if helper.bundle(w) == "" { None } else { Some(helper) }
 }
 
 fn DesktopHelper::with_hooks(
@@ -81,13 +90,17 @@ fn DesktopHelper::with_hooks(
   test_launch_mode : Int = 0,
   start_timeout_ms : Int64 = HELPER_START_MS,
   folders_enabled : Bool = true,
+  release : String = "",
 ) -> DesktopHelper {
   DesktopHelper::{
     data,
     source,
-    launching: Mutex::new([-1000000000L]),
-    installed: Mutex::new([""]),
+    release,
+    launching: Mutex::new([-1000000000L, -1000000000L]),
+    installed: Mutex::new(["", ""]),
     requests: Mutex::new(Map::new()),
+    screen_wanted: AtomicInt::new(0),
+    screen_unshown: AtomicInt::new(0),
     grants_text: Mutex::new(["", ""]),
     grants_meta: Mutex::new([-1000000000L, -1000000000L, 0L, if folders_enabled { 1L } else { 0L }]),
     test_port: AtomicInt::new(test_port),
@@ -121,14 +134,16 @@ fn DesktopHelper::dial(self : DesktopHelper, w : World) -> Int {
     if fd >= 0 { let _ = tcp_set_nonblock(w, fd, true) }
     return fd
   }
-  let path = self.data + "/helper/helper.sock"
+  let path = self.socket()
   let fd = hc_helper_dial(path.as_cstr())
   let _ = path.length()
   fd
 }
 
-fn helper_token(data : String) -> Result[String, String] {
-  match station_sys::read_file_under_nofollow_capped(data, "helper/token", 4096L) {
+fn helper_token(data : String) -> Result[String, String] { helper_token_under(data, "helper/token") }
+
+fn helper_token_under(root : String, path : String) -> Result[String, String] {
+  match station_sys::read_file_under_nofollow_capped(root, path, 4096L) {
     Ok(raw) if raw.to_string().trim() != "" => Ok(raw.to_string().trim())
     _ => Err("still.fail Helper's token is unavailable")
   }
@@ -229,7 +244,7 @@ fn install_helper_bundle_fs(
   }
   let dest = dir + "/" + drive_base_name(app)
   if helper_bundle_matches(real_source, dest) {
-    return Ok(HelperInstallResult::{ path: dest, replaced: false })
+    return Ok(HelperInstallResult::{ path: dest, replaced: false, had_existing: true })
   }
   if !station_sys::mkdir_p(dir) {
     return Err("cannot prepare the still.fail Helper directory")
@@ -254,7 +269,7 @@ fn install_helper_bundle_fs(
     return Err("cannot install still.fail Helper")
   }
   if had_dest { helper_rm_tree(old) }
-  Ok(HelperInstallResult::{ path: dest, replaced: true })
+  Ok(HelperInstallResult::{ path: dest, replaced: true, had_existing: had_dest })
 }
 
 /// Copies the release's helper `.app` bundle into `dir` unless the installed copy matches all code/signature files.
@@ -276,7 +291,7 @@ fn install_helper_bundle(
   }
   let dest = dir + "/" + drive_base_name(app)
   if helper_bundle_matches(real_source, dest) {
-    return Ok(HelperInstallResult::{ path: dest, replaced: false })
+    return Ok(HelperInstallResult::{ path: dest, replaced: false, had_existing: true })
   }
   if !station_sys::mkdir_p(dir) {
     return Err("cannot prepare the still.fail Helper directory")
@@ -302,7 +317,7 @@ fn install_helper_bundle(
     return Err("cannot install still.fail Helper")
   }
   if had_dest { helper_rm_tree(old) }
-  Ok(HelperInstallResult::{ path: dest, replaced: true })
+  Ok(HelperInstallResult::{ path: dest, replaced: true, had_existing: had_dest })
 }
 
 fn helper_parse_reply(raw : String) -> Result[base_codec::Json, HelperRefusal] {
@@ -365,7 +380,7 @@ fn helper_read_head_line(
     }
     for event in events {
       match event {
-        Cancelled => return Err(helper_refusal("EIO", "station stopping"))
+        Cancelled => return Err(helper_refusal("ECANCELED", "station stopping"))
         Timeout => return Err(helper_refusal("EIO", "still.fail Helper did not answer in time"))
         Source(_, mask) => {
           if (mask & net::EV_WRITE) != 0 && !output.drain(w) {
@@ -406,32 +421,12 @@ fn DesktopHelper::endpoint_rich(
   fields : Array[(String, base_codec::Json)],
   timeout : Int,
 ) -> Result[base_codec::Json, HelperRefusal] {
-  let token = match helper_token(self.data) { Ok(t) => t; Err(e) => return Err(helper_refusal("EIO", e)) }
+  if host_runtime::cancelled(stop) { return Err(helper_refusal("ECANCELED", "station stopping")) }
+  let token = match self.token() { Ok(t) => t; Err(e) => return Err(helper_refusal("EIO", e)) }
   base_codec::json_obj_set(fields, "token", base_codec::json_str(token))
   let fd = self.dial(w)
   if fd < 0 { return Err(helper_refusal("EIO", "still.fail Helper did not answer")) }
-  let reactor : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
-  let answer = match reactor {
-    Ok(r) => {
-      let res = if !r.add(w, fd, 0, net::EV_READ | net::EV_WRITE) {
-        Err(helper_refusal("EIO", "cannot watch still.fail Helper"))
-      } else {
-        let output = host_runtime::Stream::new(fd)
-        let wire = base_codec::json_stringify(base_codec::json_obj(fields)) + "\n"
-        if !output.enqueue(wire) {
-          Err(helper_refusal("EIO", "still.fail Helper request is too large"))
-        } else {
-          match helper_read_head_line(w, r, fd, output, timeout) {
-            Ok((head, _)) => Ok(head)
-            Err(e) => Err(e)
-          }
-        }
-      }
-      r.close(w)
-      res
-    }
-    Err(e) => Err(helper_refusal("EIO", e))
-  }
+  let answer = endpoint_on_fd(w, stop, fd, fields, timeout)
   tcp_close(w, fd)
   answer
 }
@@ -454,7 +449,7 @@ fn DesktopHelper::stream_read(
   on_chunk : (Bytes) -> Result[Unit, HelperRefusal],
 ) -> Result[(base_codec::Json, Int64), HelperRefusal] {
   match self.ensure(w, stop) { Ok(_) => (); Err(e) => return Err(helper_refusal("EIO", e)) }
-  let token = match helper_token(self.data) { Ok(t) => t; Err(e) => return Err(helper_refusal("EIO", e)) }
+  let token = match self.token() { Ok(t) => t; Err(e) => return Err(helper_refusal("EIO", e)) }
   base_codec::json_obj_set(fields, "token", base_codec::json_str(token))
   let fd = self.dial(w)
   if fd < 0 { return Err(helper_refusal("EIO", "still.fail Helper did not answer")) }
@@ -502,7 +497,7 @@ fn helper_run_stream_read(
     let mut eof = false
     for event in events {
       match event {
-        Cancelled => return Err(helper_refusal("EIO", "station stopping"))
+        Cancelled => return Err(helper_refusal("ECANCELED", "station stopping"))
         Timeout => return Err(helper_refusal("EIO", "still.fail Helper ended before it answered"))
         Source(_, mask) => {
           if (mask & (net::EV_READ | net::EV_ERR)) != 0 {
@@ -537,7 +532,7 @@ fn DesktopHelper::stream_write(
   timeout : Int,
 ) -> Result[(Int64, Bool), HelperRefusal] {
   match self.ensure(w, stop) { Ok(_) => (); Err(e) => return Err(helper_refusal("EIO", e)) }
-  let token = match helper_token(self.data) { Ok(t) => t; Err(e) => return Err(helper_refusal("EIO", e)) }
+  let token = match self.token() { Ok(t) => t; Err(e) => return Err(helper_refusal("EIO", e)) }
   base_codec::json_obj_set(fields, "token", base_codec::json_str(token))
   let fd = self.dial(w)
   if fd < 0 { return Err(helper_refusal("EIO", "still.fail Helper did not answer")) }
@@ -597,7 +592,7 @@ fn helper_run_stream_write(
     }
     for event in events {
       match event {
-        Cancelled => return Err(helper_refusal("EIO", "station stopping"))
+        Cancelled => return Err(helper_refusal("ECANCELED", "station stopping"))
         Timeout => return Err(helper_refusal("EIO", "still.fail Helper did not answer in time"))
         Source(_, mask) => {
           if (mask & net::EV_WRITE) != 0 && !output.drain(w) {
@@ -642,7 +637,7 @@ fn DesktopHelper::request_rich(self : DesktopHelper, w : World, stop : host_runt
 }
 
 fn DesktopHelper::pid(self : DesktopHelper, w : World, stop : host_runtime::CancelToken) -> Option[Int64] {
-  if helper_token(self.data).is_err() { return None }
+  if self.token().is_err() { return None }
   match self.endpoint_rich(w, stop, [("op", base_codec::json_str("hello"))], 1000) {
     Ok(doc) => station_common::json_int64_field(doc, "pid")
     Err(_) => None
@@ -663,95 +658,151 @@ fn DesktopHelper::restarted(self : DesktopHelper, w : World, stop : host_runtime
   Err("station stopping")
 }
 
-fn DesktopHelper::ensure_with(
-  self : DesktopHelper,
-  force : Bool,
-  hello : () -> Bool,
-  install : () -> Result[HelperInstallResult, String],
-  quit : () -> Unit,
-  launch : (String) -> Result[Unit, String],
-) -> Result[Unit, String] {
-  let result = self.launching.with_lock(fn(attempt) {
-    self.installed.with_lock(fn(inst) {
-      let now = self.now_ms()
-      if inst[0] != "" {
-        if hello() {
-          Ok(())
-        } else if !force && now - attempt[0] < HELPER_LAUNCH_BACKOFF_MS {
-          Err("still.fail Helper did not answer")
-        } else {
-          attempt[0] = now
-          launch(inst[0])
-        }
-      } else {
-        match install() {
-          Err(e) => {
-            attempt[0] = now
-            Err(e)
-          }
-          Ok(installed) => {
-            inst[0] = installed.path
-            let up = hello()
-            if up && installed.replaced {
-              quit()
-              attempt[0] = now
-              launch(installed.path)
-            } else if up {
-              Ok(())
-            } else if !force && now - attempt[0] < HELPER_LAUNCH_BACKOFF_MS {
-              Err("still.fail Helper did not answer")
-            } else {
-              attempt[0] = now
-              launch(installed.path)
-            }
-          }
-        }
-      }
-    })
-  })
-  result
-}
-
 fn DesktopHelper::ensure(self : DesktopHelper, w : World, stop : host_runtime::CancelToken, force : Bool = false) -> Result[Unit, String] {
-  let hello = fn() -> Bool {
-    match self.endpoint_rich(w, stop, [("op", base_codec::json_str("hello"))], 1000) {
-      Ok(doc) => base_codec::json_get(doc, "ok") is Some(Bool(true))
-      Err(_) => false
-    }
-  }
-  self.ensure_with(
-    force,
-    hello,
-    fn() -> Result[HelperInstallResult, String] { install_helper_bundle(w, stop, self.source, self.data + "/helper") },
-    fn() -> Unit { let _ = self.endpoint_rich(w, stop, [("op", base_codec::json_str("quit"))], 1000) },
-    fn(bundle : String) -> Result[Unit, String] { self.launch_installed(w, stop, bundle, hello) },
-  )
+  self.ensure_with_launcher(w, stop, force=force)
 }
 
-fn DesktopHelper::launch_installed(
+fn DesktopHelper::ensure_with_launcher(
   self : DesktopHelper,
   w : World,
   stop : host_runtime::CancelToken,
-  bundle : String,
-  hello : () -> Bool,
+  force : Bool = false,
+  launcher : Option[(String, host_runtime::CancelToken) -> Result[Unit, String]] = None,
+  on_grace : Option[() -> Unit] = None,
 ) -> Result[Unit, String] {
-  let _ = ensure_helper_token(self.data)?
-  let sock = self.data + "/helper/helper.sock"
-  let _ = hc_path_unlink(sock.as_cstr())
+  let bundle = self.bundle(w)
+  // (where the app is shared each product has a place of its own, so the one up there is ours, and never ours to end)
+  let hello = fn() -> HelperHello { self.hello_probe(w, stop, wanted=if shared_helper(self.source) is Some(_) { "" } else { drive_base_name(bundle) }) }
+  let mut quitting = false
+  let mut failed = false
+  let result = self.ensure_with_attempt(
+    force,
+    fn() -> Bool { host_runtime::cancelled(stop) },
+    hello,
+    fn() -> Result[HelperInstallResult, String] {
+      match self.share(w, stop, bundle)? {
+        Some(place) => Ok(HelperInstallResult::{ path: place.app, replaced: false, had_existing: true })
+        None => {
+          let installed = install_helper_bundle(w, stop, bundle, self.data + "/helper")?
+          helper_drop_others(w, self.data + "/helper", installed.path)
+          Ok(installed)
+        }
+      }
+    },
+    fn(_old_pid : Int64) -> Bool {
+      if host_runtime::cancelled(stop) { return false }
+      quitting = true
+      let sent = self.endpoint_rich(w, stop, [("op", base_codec::json_str("quit"))], 1000)
+      if sent.is_err() && host_runtime::cancelled(stop) { return false }
+      let _ = helper_wait_lock_free(w, stop, self.data + "/helper/helper.lock", 2000L)
+      true
+    },
+    fn(bundle : String, attempt : Array[Int64]) -> Result[Unit, String] {
+      let up = self.launch_installed(w, stop, bundle, hello, attempt, launcher=launcher, on_grace=on_grace, replacing=quitting)
+      failed = up.is_err() && !host_runtime::cancelled(stop)
+      up
+    },
+    wanted=drive_base_name(bundle),
+  )
+  if failed { self.share_failed() }
+  result
+}
+
+fn DesktopHelper::launch_installed(
+  self : DesktopHelper, w : World, stop : host_runtime::CancelToken,
+  bundle : String, hello : () -> HelperHello, attempt : Array[Int64],
+  launcher : Option[(String, host_runtime::CancelToken) -> Result[Unit, String]] = None,
+  on_grace : Option[() -> Unit] = None,
+  replacing : Bool = false,
+) -> Result[Unit, String] {
+  if host_runtime::cancelled(stop) { return Err("station stopping") }
+  // (a shared app's token is made as it is put there; its socket may be another program's start's, and one that holds
+  // its lock may serve another program: neither is this station's to take away)
+  let shared = shared_helper(self.source) is Some(_)
   let mode = self.test_launch_mode.load()
-  if mode == 1 {
-    let _ = self.test_launches.fetch_add(1)
-  } else if mode == 2 {
-    let _ = self.test_launches.fetch_add(1)
-    return Err("LSOpenURLsWithRole() failed with error -610 at 0x7a68c38ff0")
-  } else {
-    let _ = host_upkeep::command(w, stop, ["/usr/bin/open", "-n", "-g", "--env", "STILLFAIL_HELPER_SOCKET=" + sock, bundle], 15000)?
+  let sock = self.socket()
+  let lock = self.dir() + "/helper.lock"
+  if mode == 0 {
+    let elapsed = self.now_ms() - attempt[1]
+    if elapsed >= 0L && elapsed < self.start_timeout_ms {
+      if let Some(cb) = on_grace { cb() }
+      let rem = self.start_timeout_ms - elapsed
+      let start_us = clock_monotonic_us()
+      let mut saw_busy = false
+      let mut wait_until = start_us + (if rem < 2000L { rem } else { 2000L }) * 1000L
+      let full_until = start_us + rem * 1000L
+      while clock_monotonic_us() < wait_until {
+        if host_runtime::cancelled(stop) { return Err("station stopping") }
+        match hello() {
+          HelloUp(_) => { attempt[1] = -1000000000L; return Ok(()) }
+          HelloBusy(msg) => { attempt[1] = -1000000000L; return Err(msg) }
+          HelloCancelled => return Err("station stopping")
+          HelloOther(_) => break
+          HelloDown => ()
+        }
+        if !saw_busy && helper_lock_state(lock) is LockBusy {
+          saw_busy = true
+          wait_until = full_until
+        }
+        sleep_ms(w, 50) // timer: wait for a recently cancelled LaunchServices launch to publish its socket.
+      }
+      if host_runtime::cancelled(stop) { return Err("station stopping") }
+      match hello() {
+        HelloUp(_) => { attempt[1] = -1000000000L; return Ok(()) }
+        HelloBusy(msg) => { attempt[1] = -1000000000L; return Err(msg) }
+        HelloCancelled => return Err("station stopping")
+        HelloOther(_) | HelloDown => ()
+      }
+    }
+  }
+  if !shared { let _ = ensure_helper_token(self.data)? }
+  if host_runtime::cancelled(stop) { return Err("station stopping") }
+  if mode == 0 && !shared {
+    match helper_lock_state(lock) {
+      LockUnknown => return Err("still.fail Helper's lock could not be checked")
+      LockBusy => {
+        if host_runtime::cancelled(stop) { return Err("station stopping") }
+        sleep_ms(w, 50) // timer: re-probe once before evicting in case the Helper just bound its socket.
+        if host_runtime::cancelled(stop) { return Err("station stopping") }
+        match hello() {
+          // (one being replaced that did not quit still answers: it is ended below, never taken for the new one)
+          HelloUp(_) => if !replacing { attempt[1] = -1000000000L; return Ok(()) }
+          HelloBusy(msg) => { attempt[1] = -1000000000L; return Err(msg) }
+          HelloCancelled => return Err("station stopping")
+          HelloOther(_) | HelloDown => ()
+        }
+        helper_evict_orphan(w, stop, self.data)
+        if host_runtime::cancelled(stop) { return Err("station stopping") }
+        if !(helper_lock_state(lock) is LockFree) {
+          return Err("still.fail Helper is still holding its lock")
+        }
+      }
+      LockFree => ()
+    }
+  }
+  if !shared { let _ = hc_path_unlink(sock.as_cstr()) }
+  let _ = sock.length()
+  if mode == 1 { let _ = self.test_launches.fetch_add(1) }
+  else if mode == 2 { let _ = self.test_launches.fetch_add(1); return Err("LSOpenURLsWithRole() failed with error -610 at 0x7a68c38ff0") }
+  else {
+    attempt[1] = self.now_ms()
+    match launcher {
+      Some(launch_fn) => launch_fn(bundle, stop)?
+      None => {
+        let _ = host_upkeep::command(w, stop, ["/usr/bin/open", "-n", "-g", "--env", "STILLFAIL_HELPER_SOCKET=" + sock, bundle], 15000)?
+      }
+    }
   }
   let deadline = clock_monotonic_us() + self.start_timeout_ms * 1000L
-  while clock_monotonic_us() < deadline && !host_runtime::cancelled(stop) {
-    if hello() { return Ok(()) }
-    // timer: wait for LaunchServices to publish the external Helper's socket.
-    sleep_ms(w, 50)
+  while clock_monotonic_us() < deadline {
+    if host_runtime::cancelled(stop) { return Err("station stopping") }
+    match hello() {
+      HelloUp(_) => { attempt[1] = -1000000000L; return Ok(()) }
+      HelloCancelled => return Err("station stopping")
+      HelloOther(_) | HelloBusy(_) | HelloDown => ()
+    }
+    sleep_ms(w, 50) // timer: wait for LaunchServices to publish the external Helper's socket.
   }
+  if host_runtime::cancelled(stop) { return Err("station stopping") }
   Err("still.fail Helper did not start or no one is signed in to the Mac")
 }

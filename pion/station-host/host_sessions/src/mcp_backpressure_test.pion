@@ -141,7 +141,7 @@ test "MCP burst yields to shared mailbox after MCP_BURST_CAP without starving ei
       Some(Http(Mcp(_, b), _)) => order.push("m" + b)
       Some(RostersChanged) => order.push("rosters")
       Some(ConnectsChanged) => order.push("connects")
-      other => panic("unexpected request in fairness drain: " + request_kind_name(request_kind_of(other)))
+      other => panic("unexpected request in fairness drain: " + (match other { Some(req) => request_name(req); None => "none" }))
     }
   }
   debug_assert(order.length() == total, "every queued item drained")

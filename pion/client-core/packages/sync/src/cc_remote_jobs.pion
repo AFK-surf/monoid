@@ -49,10 +49,46 @@ fn ClientCore::has_remote_jobs_for_chat(self : ClientCore, station : String, age
 fn ClientCore::append_remote_jobs(
   self : ClientCore, station : String, agents : Array[String], jobs : Array[base_codec::Json], briefs : Array[views::StationBrief],
 ) -> Unit {
-  let keys : Map[String, Bool] = Map::new()
-  for key in agents { keys.set(key, true) }
   let seen : Map[String, Bool] = Map::new()
   for j in jobs { seen.set(jk_key(station, j_str(j, "id")), true) }
+  self.append_remote_jobs_seen(station, agents, jobs, seen, briefs)
+}
+
+fn ClientCore::remote_job_ids_on_station(
+  self : ClientCore,
+  station : String,
+  agents : Array[String],
+  seen : Map[String, Bool],
+  briefs : Array[views::StationBrief],
+) -> Array[String] {
+  let keys : Map[String, Bool] = Map::new()
+  for key in agents { keys.set(key, true) }
+  let out : Array[String] = []
+  let added : Map[String, Bool] = Map::new()
+  for b in briefs {
+    let addr = b.address
+    if addr != station || !b.online { continue }
+    let (items, _) = self.jobs_for_station(addr)
+    for j in items {
+      let id = j_str(j, "id")
+      if id == "" || seen.contains(jk_key(addr, id)) || added.contains(id) { continue }
+      match task_owner(addr, j_str(j, "session")) {
+        Some((owner, key, _)) if owner == station && keys.contains(key) => {
+          added.set(id, true)
+          out.push(id)
+        }
+        _ => ()
+      }
+    }
+  }
+  out
+}
+
+fn ClientCore::append_remote_jobs_seen(
+  self : ClientCore, station : String, agents : Array[String], out : Array[base_codec::Json], seen : Map[String, Bool], briefs : Array[views::StationBrief],
+) -> Unit {
+  let keys : Map[String, Bool] = Map::new()
+  for key in agents { keys.set(key, true) }
   for b in briefs {
     let addr = b.address
     if !b.online || choose_scope_of(addr) != choose_scope_of(station) { continue }
@@ -63,7 +99,7 @@ fn ClientCore::append_remote_jobs(
       match task_owner(addr, j_str(j, "session")) {
         Some((owner, key, sandbox)) if owner == station && keys.contains(key) => {
           let name = if sandbox != "" { sandbox } else if b.name != "" { b.name } else { b.id }
-          jobs.push(present::job_with_fields(present::job_listed(j), [
+          out.push(present::job_with_fields(present::job_listed(j), [
             ("station", base_codec::json_str(addr)), ("stationName", base_codec::json_str(name)),
           ]))
           seen.set(jk_key(addr, id), true)

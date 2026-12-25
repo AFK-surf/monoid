@@ -221,14 +221,14 @@ pub fn claude_reset_retry(
   }
 }
 
-fn lend_profile_sync(share : Option[host_upkeep::ShareHandle], id : String, rejected : String, unsupported_msg : String, expired_msg : String) -> Result[base_codec::Json, (Int, String)] {
+fn lend_profile_sync(stop : host_runtime::CancelToken, share : Option[host_upkeep::ShareHandle], id : String, rejected : String, unsupported_msg : String, expired_msg : String) -> Result[base_codec::Json, (Int, String)] {
   let sh = match share { Some(s) => s; None => return Err((503, unsupported_msg)) }
   let q = host_mesh::ReplyQueue::new(1)
   if !sh.send(host_upkeep::ShareMsg::Lend(id, "", rejected, host_mesh::Reply::{ queue: q, token: 1L, wake: 0L })) {
     return Err((503, unsupported_msg))
   }
-  match q.recv_timeout(30000L) {
-    Ok(Some(rep)) => match rep.result {
+  match q.recv_until(stop, 30000L) {
+    Got(rep) => match rep.result {
       Ok(ans) => Ok(ans.json())
       Err(e) => Err((502, if e != "" { e } else { expired_msg }))
     }
@@ -247,7 +247,7 @@ fn run_codex_quota_reset(
 ) -> Result[String, (Int, String)] {
   let id = field(profile, "id")
   if is_borrowed(profile) {
-    match lend_profile_sync(share, id, "", words.tr("station.quota.resetUnsupported", []), words.tr("station.quota.signInExpired", [])) {
+    match lend_profile_sync(stop, share, id, "", words.tr("station.quota.resetUnsupported", []), words.tr("station.quota.signInExpired", [])) {
       Ok(_) => ()
       Err(e) => return Err(e)
     }
@@ -315,7 +315,7 @@ fn run_quota_reset(w : World, stop : host_runtime::CancelToken, data : String, s
       let cred_dir = if is_machine { claude_machine_dir(w) } else { home }
       let get_token = fn(rejected : String) -> Result[String, (Int, String)] {
         if borrowed {
-          let got = match lend_profile_sync(share, id, rejected, words.tr("station.quota.resetUnsupported", []), words.tr("station.quota.signInExpired", [])) {
+          let got = match lend_profile_sync(stop, share, id, rejected, words.tr("station.quota.resetUnsupported", []), words.tr("station.quota.signInExpired", [])) {
             Ok(j) => j
             Err(e) => return Err(e)
           }
@@ -348,8 +348,8 @@ fn run_quota_reset(w : World, stop : host_runtime::CancelToken, data : String, s
       Some(sh) => {
         let ch : Channel[Result[String, String]] = Channel::new(1)
         if sh.send(host_upkeep::ShareMsg::Status(field(profile, "id"), false, "", ch)) {
-          match ch.recv() {
-            Some(Ok(text)) => match base_codec::json_parse(text) { Ok(j) => prop(j, "quota"); Err(_) => base_codec::json_null() }
+          match host_runtime::wait_unless(ch, stop) {
+            Got(Ok(text)) => match base_codec::json_parse(text) { Ok(j) => prop(j, "quota"); Err(_) => base_codec::json_null() }
             _ => base_codec::json_null()
           }
         } else { base_codec::json_null() }

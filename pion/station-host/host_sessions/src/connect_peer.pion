@@ -457,7 +457,7 @@ fn execute_connect_call(
           Err(host_connects::FeishuBeginUnknown(e)) => Err(e)
           Err(host_connects::FeishuBeginAfterPost(ch, tts, msg_id, e)) => Err(encode_relay_route_failed_err(ch, tts, msg_id, e))
         }
-        (Some(w), "group") => group_call_begin(w, groups, local, workspace, target, text, title, kept, card_opt)
+        (Some(w), "group") => group_call_begin(w, data, groups, local, workspace, target, text, title, kept, card_opt)
         (None, "slack") | (None, "feishu") | (None, "group") => Err("world unavailable")
         _ => Err("that connect has no such call")
       }
@@ -773,6 +773,7 @@ fn execute_connect_call(
         }
         (Some(w), "feishu", _) => feishu_working_dispatch(w, data, local, workspace, home_str, stands, ch, tts, mts, status_text, page_url, pre_ticket=feishu_ticket)
         (Some(w), "telegram", _) => telegram_peer_working(w, peer_stop(stop), data, local, ch, tts, mts, status_text)
+        (_, "weixin", _) => weixin_peer_working(data, local, ch, tts, status_text)
         (Some(_), "group", Some(bridge)) if ch != "" => {
           let _ = bridge.send_outbound(local, host_connects::GroupOutboundCmd::Live(workspace, ch, host_connects::group_topic_of_thread(ch, tts), status_text, mts))
         }

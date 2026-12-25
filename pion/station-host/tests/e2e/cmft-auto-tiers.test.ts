@@ -7,14 +7,14 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { killGroups } from "../../../../station/test/kill-groups.ts";
+import { endRunners } from "./end-runners.ts";
 
 type Json = any;
 
@@ -297,17 +297,7 @@ test("a Comma connect's automatic run: answered at once, its first turn held for
     await new Promise((r) => host.once("exit", r));
     comma.socket?.destroy();
     for (const s of [comma.server, decider.server]) { s.closeAllConnections(); s.close(); }
-    const groups: number[] = [];
-    const runners = join(data, "run", "runners");
-    for (const f of existsSync(runners) ? readdirSync(runners).filter((n) => n.endsWith(".json")) : []) {
-      try {
-        const info = JSON.parse(readFileSync(join(runners, f), "utf8"));
-        if (typeof info.pgid === "number") groups.push(info.pgid);
-        if (typeof info.runner === "number") groups.push(info.runner);
-      } catch {}
-    }
-    // Both the runner and its agent lead separate groups. Wait for exit before the file leak check.
-    await killGroups(groups);
+    await endRunners(data);
     rmSync(dir, { recursive: true, force: true });
   }
 });

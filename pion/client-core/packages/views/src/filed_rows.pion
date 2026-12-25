@@ -1,0 +1,353 @@
+// Which filed chats of the personal Arc list are read and made whole, and what the others are listed by.
+// The list shows a window of its rows, but its folders say how many chats they hold and how those stand, so every filed
+// chat takes part in it. Only the rows that can be shown, and those whose columns leave open how they show
+// (`store::ArcApartRow::whole`), are read of their records. Each other one is a stub: a row of what its columns say
+// (`filed_stub`), which goes through the same counts, order and groups as a whole row. Choosing which rows are stubs
+// (`FiledAsk::pick`) is all that differs from a list made whole: a stub is never told to a page (`PersonalArcMade`).
+
+import "base_codec" as b
+import "sql"
+import "store"
+
+/// The first field of a stub, which no row told to a page has.
+let FILED_STUB : String = "~filed"
+
+/// What a personal Arc list's filed chats are chosen by: its folders' rows as read (`rows`, one array while they stand),
+/// the folders' record (`doc`), the rows its window shows, and which rows the list keeps at all (`mine`, `hidden`,
+/// `watching` as `store::ChatWindowQuery` says them).
+pub struct FiledAsk {
+  rows : Array[store::ArcApartRow]
+  doc : b::Json
+  window : Int
+  keeps : store::ChatWindowQuery
+}
+
+pub fn FiledAsk::new(rows : Array[store::ArcApartRow], doc : b::Json, window : Int, mine : Bool, hidden : Int, watching : Bool) -> FiledAsk {
+  let keeps = store::ChatWindowQuery::{ stations: [], mine, hidden, watching, apart_threads: [], apart_sessions: [], limit: 0 }
+  FiledAsk::{ rows, doc, window, keeps }
+}
+
+/// Whether `self` is asked of the very rows and record `other` was, for as many rows and of the same ones.
+fn FiledAsk::same(self : FiledAsk, other : FiledAsk) -> Bool {
+  physical_equal(self.rows, other.rows) && physical_equal(self.doc, other.doc) && self.window == other.window &&
+  self.keeps.mine == other.keeps.mine && self.keeps.hidden == other.keeps.hidden && self.keeps.watching == other.keeps.watching
+}
+
+/// Which rows of a `FiledAsk` are stubs: each by its `memo_key`, its place among the rows. `named`: chosen by the keys
+/// some were asked under too (`FiledChoice::named`), which the rows do not say.
+struct FiledPick {
+  rows : Array[store::ArcApartRow]
+  stubs : Array[Option[b::Json]]
+  slim : Map[String, Int]
+  named : Bool
+}
+
+/// The stubs made last, each beside the row it was made of, and the choice made last with all it was made by.
+/// Owner: the account's `RowsMemo`, let go of with it (another account, another database). Bound: the rows of the one
+/// list asked last (one stub each at most); another list's take their place, so nothing is ever let go of for room.
+/// Nothing here says a row is current: a stub is taken again only for a row whose every field it is made of is the same
+/// (`stub_same`), its station and `rowid` among them, so a write, a transaction rolled back, another database, a
+/// station no longer read and two stations with one id each miss it by what they read. The rows themselves come of
+/// `chat` as it stands (`arc_folder_rows`), read again whenever that is not certain.
+struct FiledKept {
+  mut rows : Array[store::ArcApartRow]
+  mut stubs : Array[Option[b::Json]]
+  mut asked : Option[FiledAsk]
+  mut paging : String
+  mut picked : Option[FiledPick]
+  /// The chats a folder's manual order names by the key they were asked under (`FiledChoice::named`), as `chat` stands.
+  named : store::DbKeyedCache[Array[String]]
+}
+
+fn FiledKept::new() -> FiledKept {
+  FiledKept::{ rows: [], stubs: [], asked: None, paging: "", picked: None, named: store::DbKeyedCache::new(["chat"], max_entries=4) }
+}
+
+/// What this device lays over the rows: the chats made here by their stations (`project_chats`' `made_here`), the
+/// messages of theirs that did not go (by thread), its changes by id and by thread, and the sessions moved away.
+struct FiledOver {
+  made : Map[String, Array[(Int, String, String)]]
+  failed : Map[String, Map[Int, String]]
+  by_id : Map[String, Map[String, ChatChangeOverlay]]
+  by_thread : Map[String, Map[Int, ChatChangeOverlay]]
+  moved : Map[String, Bool]
+}
+
+fn FiledOver::none(self : FiledOver) -> Bool {
+  self.made.length() == 0 && self.failed.length() == 0 && self.by_id.length() == 0 && self.by_thread.length() == 0 && self.moved.length() == 0
+}
+
+/// A filed chat's row of its columns alone: its keys, its folder, and its state and mark as `build_listed_chat` makes
+/// them of a record its columns say all of (`store::ArcApartRow::whole` false): running, else unread as its viewer's.
+fn filed_stub(r : store::ArcApartRow) -> b::Json {
+  let out : Array[(String, b::Json)] = [
+    (FILED_STUB, b::json_bool(true)), ("id", b::json_str(r.id)), ("session", b::json_str(r.session.unwrap_or(r.id))),
+    ("station", b::json_str(r.station)),
+  ]
+  match r.thread { Some(t) => out.push(("thread", b::json_int64(t))); None => () }
+  if r.run != 0 {
+    out.push(("tone", b::json_str("busy")))
+    out.push(("state", b::json_str("run")))
+  } else if r.unread && r.mine {
+    out.push(("tone", b::json_str("done")))
+  }
+  out.push(("pinFolder", b::json_str(r.folder)))
+  b::json_obj(out)
+}
+
+fn is_filed_stub(row : b::Json) -> Bool {
+  match row { Obj(fs) => fs.length() > 0 && fs[0].0 == FILED_STUB; _ => false }
+}
+
+/// Whether a stub of `x` is one of `y` too: all `filed_stub` reads, and the row's own identity.
+fn stub_same(x : store::ArcApartRow, y : store::ArcApartRow) -> Bool {
+  physical_equal(x, y) || (x.rowid == y.rowid && x.id == y.id && x.station == y.station && x.session == y.session && x.thread == y.thread &&
+    x.folder == y.folder && x.run == y.run && x.unread == y.unread && x.mine == y.mine)
+}
+
+/// The stubs of `rows`, those still good of the last ones kept; the rest are made as they are taken (`FiledPick::take`).
+fn FiledKept::stubs_of(self : FiledKept, rows : Array[store::ArcApartRow]) -> Array[Option[b::Json]] {
+  if physical_equal(self.rows, rows) { return self.stubs }
+  let out : Array[Option[b::Json]] = []
+  // (a row come or gone moves the ones after it by one: looked for where it was, then beside it)
+  let mut shift = 0
+  for i in 0..<rows.length() {
+    let mut found : Option[b::Json] = None
+    for d in [shift, shift - 1, shift + 1] {
+      let at = i + d
+      if at < 0 || at >= self.rows.length() || !stub_same(self.rows[at], rows[i]) { continue }
+      found = self.stubs[at]
+      shift = d
+      break
+    }
+    out.push(found)
+  }
+  self.rows = rows
+  self.stubs = out
+  out
+}
+
+fn stub_at(rows : Array[store::ArcApartRow], stubs : Array[Option[b::Json]], i : Int) -> b::Json {
+  match stubs[i] {
+    Some(s) => s
+    None => { let s = filed_stub(rows[i]); stubs[i] = Some(s); s }
+  }
+}
+
+/// A row chosen as a stub put among the list's (`apart`: read apart from its window, as every filed one is), and by how
+/// much it counts beside the window (`arc_extra_in`); none where the row is to be made whole.
+fn FiledPick::take(self : FiledPick, dk : String, arc : (Map[String, Bool], Map[String, Bool]), stations : Array[StationBrief], projected : Array[ProjectedItem]) -> Option[Int] {
+  let i = match self.slim.get(dk) { Some(i) => i; None => return None }
+  let r = self.rows[i]
+  let row = stub_at(self.rows, self.stubs, i)
+  projected.push(ProjectedItem::{
+    station: r.station, id: r.id, pinned_at: None, created_at: r.created_at, last_active: r.last_active, row,
+    place: station_place(stations, r.station), ord: r.ord,
+  })
+  Some(if arc_extra_in(arc.0, arc.1, r.station, r.id, row) { 1 } else { 0 })
+}
+
+/// Whether the body `list` holds shows each row this choice wants whole as a whole one: none of its stubs is one.
+/// A list asked for whole (`pick` none) holds only where it has no stub.
+fn ListReads::filed_holds(self : ListReads, pick : Option[FiledPick]) -> Bool {
+  if self.slim.length() == 0 { return true }
+  let p = match pick { Some(p) => p; None => return false }
+  if physical_equal(p.slim, self.slim) { return true }
+  for k in self.slim.keys() { if !p.slim.contains(k) { return false } }
+  true
+}
+
+/// `filed_pick` where a list says which filed chats it holds (`filed`); none, every row made whole, where it does not.
+fn RowsMemo::filed_for(self : RowsMemo, db : sql::Sql, filed : Option[FiledAsk], reader : Option[GroupPaging], marks : ViewerMarks, over : FiledOver) -> sql::SqlResult[Option[FiledPick]] {
+  match (filed, reader) {
+    (Some(ask), Some(pg)) => match self.filed_pick(db, ask, pg, marks, over) { sql::SqlResult::Err(e) => sql::SqlResult::Err(e); sql::SqlResult::Ok(p) => sql::SqlResult::Ok(Some(p)) }
+    _ => sql::SqlResult::Ok(None)
+  }
+}
+
+/// The choice for `ask` with `over` laid over its rows. A row is made whole where its columns leave open how it shows,
+/// a mark or a change of this device names it, it is the chat open, it runs while folders are ordered by state (which
+/// tells one that waits from one at work), or it can be among the rows shown (`FiledChoice::page`).
+fn RowsMemo::filed_pick(self : RowsMemo, db : sql::Sql, ask : FiledAsk, pg : GroupPaging, marks : ViewerMarks, over : FiledOver) -> sql::SqlResult[FiledPick] {
+  let kept = self.filed
+  let plain = marks.pins.length() == 0 && over.none()
+  let paging = personal_arc_paging(pg)
+  // (one chosen by keys looked up is let go of once `chat` moved, before any other choice looks some up again)
+  if kept.picked is Some(p) && p.named && !kept.named.is_current(db) { kept.picked = None }
+  if plain && kept.asked is Some(a) && kept.picked is Some(p) && a.same(ask) && kept.paging == paging {
+    return sql::SqlResult::Ok(p)
+  }
+  let by_state = store::folder_sort_parse(pg.folder_sort) is Status(_)
+  let choice = FiledChoice::{ rows: ask.rows, stubs: kept.stubs_of(ask.rows), by: Map::new(), looked: false }
+  let folders = b::json_get(ask.doc, "folders").unwrap_or(b::json_obj([]))
+  let live : Map[String, Bool] = Map::new()
+  for i in 0..<ask.rows.length() {
+    let r = ask.rows[i]
+    let shown = match live.get(r.folder) {
+      Some(l) => l
+      None => { let l = folder_is_live(folders, r.folder); live.set(r.folder, l); l }
+    }
+    // (one of a folder gone is the time list's, made whole; one the list leaves out, hidden or led, is read of its
+    // columns by the same test and takes no place among those shown)
+    if !shown || !store::arc_overlaid_keeps(r, ask.keeps) { continue }
+    if r.whole || (by_state && r.run != 0) || filed_opens(r, pg) || (!plain && filed_changed(r, marks, over)) {
+      continue
+    }
+    match choice.by.get(r.folder) { Some(at) => at.push(i); None => choice.by.set(r.folder, [i]) }
+  }
+  match choice.page(db, kept.named, ask, folders, pg) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+  let slim : Map[String, Int] = Map::new()
+  for f in choice.by.keys() {
+    for i in choice.by.get(f).unwrap_or([]) { slim.set(memo_key(ask.rows[i].station, ask.rows[i].id), i) }
+  }
+  let picked = FiledPick::{ rows: ask.rows, stubs: choice.stubs, slim, named: choice.looked }
+  if plain {
+    kept.asked = Some(ask)
+    kept.paging = paging
+    kept.picked = Some(picked)
+  }
+  sql::SqlResult::Ok(picked)
+}
+
+/// Whether filed row `r` is the chat open (`GroupPaging::is_open`).
+fn filed_opens(r : store::ArcApartRow, pg : GroupPaging) -> Bool {
+  if !pg.has_open() || r.station != pg.open_station { return false }
+  match pg.open_thread {
+    Some(t) => r.thread == Some(t.to_int64())
+    None => match pg.open_session { Some(s) => r.id == s || r.session == Some(s); None => false }
+  }
+}
+
+/// Whether this device lays anything over filed row `r`: a pin of the viewer's, a change on its way (one of a chat with
+/// no thread of its own can be of the thread it began in, which only its record says), a move away, a message that did
+/// not go (which puts it first where folders are ordered by state), or the key it was asked under here.
+fn filed_changed(r : store::ArcApartRow, marks : ViewerMarks, over : FiledOver) -> Bool {
+  let session = r.session.unwrap_or(r.id)
+  let thread = match r.thread { Some(t) => Some(t.to_int()); None => None }
+  if marks.pins.length() > 0 && marks.pins.contains(r.station + ":" + r.id) { return true }
+  if row_has_changing_overlay(r.station, r.id, session, thread, over.by_id, over.by_thread) { return true }
+  if thread.is_none() && over.by_thread.get(r.station) is Some(m) && m.length() > 0 { return true }
+  if over.moved.length() > 0 && over.moved.contains(memo_key(r.station, session)) { return true }
+  if thread is Some(t) && over.failed.get(r.station) is Some(f) && f.contains(t) { return true }
+  if over.made.get(r.station) is Some(known) { for k in known { if thread == Some(k.0) { return true } } }
+  false
+}
+
+fn folder_is_live(folders : b::Json, fid : String) -> Bool {
+  match b::json_get(folders, fid) { Some(f) => j_opt_str(f, "name").is_some() && !j_bool(f, "gone"); None => false }
+}
+
+/// The rows of each folder still to be stubs (their places in `rows`), as the rows that can be shown are taken out.
+struct FiledChoice {
+  rows : Array[store::ArcApartRow]
+  stubs : Array[Option[b::Json]]
+  by : Map[String, Array[Int]]
+  /// Whether a key was looked up (`named`).
+  mut looked : Bool
+}
+
+/// Take out the rows that can be among those shown. The list shows its first rows, folder by folder as `arc_groups`
+/// puts them, at most `window` and the share of the groups just opened (`personal_arc_made`'s `first_made`). A row put
+/// before one of these only makes it show fewer of them, and the order among them is the same whatever else is there.
+/// One the list leaves out is not among them (`filed_pick`): counted, it would keep the place of one that is shown. So
+/// the first that many of them, none of a folder folded, hold every one shown.
+fn FiledChoice::page(self : FiledChoice, db : sql::Sql, named : store::DbKeyedCache[Array[String]], ask : FiledAsk, folders : b::Json, pg : GroupPaging) -> sql::SqlResult[Unit] {
+  let order = b::json_get(ask.doc, "order").unwrap_or(b::json_obj([]))
+  let manual = b::json_get(order, "byFolder").unwrap_or(b::json_obj([]))
+  let at : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  let put = fn(fid : String) {
+    if self.by.contains(fid) && !seen.contains(fid) { seen.set(fid, true); at.push(fid) }
+  }
+  for k in j_arr(order, "top") { if k is Str(key) && key.starts_with("folder:") { put(key.slice(7, key.length())) } }
+  if folders is Obj(fs) { for f in fs { put(f.0) } }
+  let mut left = ask.window
+  if left >= 0 {
+    let mut opened = pg.opened("unclassified")
+    for fid in at { if pg.opened("folder:" + fid) { opened = true } }
+    if opened { left += GROUP_OPEN_BONUS_MAX }
+  }
+  for fid in at {
+    if left <= 0 { break }
+    if pg.collapsed("folder:" + fid) { continue }
+    let mut rows = self.by.get(fid).unwrap_or([])
+    if rows.length() > left {
+      // (one its order names by the key it was asked under is placed by its record: made whole, as many as there are)
+      let by_hand = j_arr(manual, fid)
+      let whole = match self.named(db, named, rows, by_hand) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(w) => w }
+      if whole.length() > 0 {
+        let rest : Array[Int] = []
+        for i in rows { if !whole.contains(memo_key(self.rows[i].station, self.rows[i].id)) { rest.push(i) } }
+        rows = rest
+      }
+      if rows.length() > left {
+        self.by.set(fid, self.past(rows, by_hand, pg.folder_sort, left))
+        break
+      }
+    }
+    left -= rows.length()
+    self.by.remove(fid)
+  }
+  sql::SqlResult::Ok(())
+}
+
+/// The rows of a folder (`at`) past its first `n`, in the order it shows them (`personal_bucket`).
+fn FiledChoice::past(self : FiledChoice, at : Array[Int], by_hand : Array[b::Json], sort : String, n : Int) -> Array[Int] {
+  let items : Array[DayRow] = []
+  let active : Map[String, Int64] = Map::new()
+  let place : Map[String, Int] = Map::new()
+  for i in at {
+    let r = self.rows[i]
+    items.push(DayRow::{ label: "", row: stub_at(self.rows, self.stubs, i), created_at: r.created_at, last_active: r.last_active })
+    place.set(memo_key(r.station, r.id), i)
+    if sort != "" { active.set(r.station + "/" + r.id, r.last_active) }
+  }
+  let ordered = personal_bucket(items, by_hand, sort~, active~).items
+  let out : Array[Int] = []
+  for k in n..<ordered.length() {
+    let row = ordered[k].row
+    match place.get(memo_key(j_str(row, "station"), j_str(row, "id"))) { Some(i) => out.push(i); None => () }
+  }
+  out
+}
+
+/// The listed chats asked for under a key (`?1`: `[station, key]` each).
+let FILED_NAMED : String = "SELECT c.station, c.id FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = k.value->>0 AND c.client_key = k.value->>1 AND c.archived = 0"
+
+/// The chats (`memo_key`s) a folder's manual order names by a key they were asked under (`manual_at`): what it names
+/// that is none of its rows' ids, looked up by `chat_client`. A chat gone is looked for so too, and found nowhere.
+fn FiledChoice::named(self : FiledChoice, db : sql::Sql, held : store::DbKeyedCache[Array[String]], at : Array[Int], by_hand : Array[b::Json]) -> sql::SqlResult[Map[String, Bool]] {
+  let out : Map[String, Bool] = Map::new()
+  if by_hand.length() == 0 { return sql::SqlResult::Ok(out) }
+  let ids : Map[String, Bool] = Map::new()
+  let stations : Array[String] = []
+  for i in at {
+    let r = self.rows[i]
+    ids.set(r.station + "/" + r.id, true)
+    if !stations.contains(r.station) { stations.push(r.station) }
+  }
+  let asked : Array[b::Json] = []
+  for entry in by_hand {
+    guard entry is Str(k) && !ids.contains(k) else { continue }
+    for st in stations {
+      if k.starts_with(st + "/") { asked.push(b::json_arr([b::json_str(st), b::json_str(k.slice(st.length() + 1, k.length()))])) }
+    }
+  }
+  if asked.length() == 0 { return sql::SqlResult::Ok(out) }
+  self.looked = true
+  let key = b::json_stringify(b::json_arr(asked))
+  let found = match held.hit(db, key) {
+    Some(f) => f
+    None => {
+      let f : Array[String] = []
+      match db.query_each(FILED_NAMED, [sql::SqlParam::Text(key)], fn(r : sql::SqlRow) -> Bool { f.push(memo_key(r.col_text(0), r.col_text(1))); true }) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      if held.is_current(db) { held.put(key, f) }
+      f
+    }
+  }
+  for k in found { out.set(k, true) }
+  sql::SqlResult::Ok(out)
+}

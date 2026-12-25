@@ -689,9 +689,10 @@ static WCHAR *local_run(WCHAR *command, const WCHAR *channel, const WCHAR *data)
 
 typedef struct {
   char verb[16];
-  WCHAR *command;  // what is run (NULL: the act needs none here, or local_decide says)
+  WCHAR *command;  // what is run (NULL: the act needs none here, or local_decide/local_join says)
   WCHAR *channel;
   WCHAR *data;
+  char *join;      // `join {…}` JSON payload, resolved and unpacked on local_thread
   int decide;      // open, start, stop, restart: what is run found on the act's thread (local_decide)
 } local_job;
 
@@ -876,6 +877,10 @@ static WCHAR *own_open(const WCHAR *data) {
     const WCHAR *home = _wgetenv(L"USERPROFILE"), *had = _wgetenv(L"PATH");
     size_t n = wcslen(home ? home : L"") + wcslen(had ? had : L"") + 32;
     WCHAR *with = (WCHAR *)calloc(n, sizeof(WCHAR)), *before = had ? _wcsdup(had) : NULL;
+    WCHAR *before_data = NULL;
+    DWORD had_data = GetEnvironmentVariableW(L"STILLFAIL_DATA", NULL, 0);
+    if (had_data && (before_data = (WCHAR *)calloc(had_data, sizeof(WCHAR)))) GetEnvironmentVariableW(L"STILLFAIL_DATA", before_data, had_data);
+    int named_data = data && *data && (!had_data || before_data);
     STARTUPINFOEXW si;
     memset(&si, 0, sizeof si);
     si.StartupInfo.cb = sizeof si;
@@ -894,16 +899,17 @@ static WCHAR *own_open(const WCHAR *data) {
         InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &size)) {
       _snwprintf(with, n, L"%ls\\.local\\bin;%ls", home ? home : L"", had ? had : L"");
       SetEnvironmentVariableW(L"PATH", with);
-      SetEnvironmentVariableW(L"STILLFAIL_DATA", data);
+      if (named_data) SetEnvironmentVariableW(L"STILLFAIL_DATA", data);
       if (UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, only, sizeof only, NULL, NULL))
         started = CreateProcessW(NULL, command, NULL, NULL, TRUE, CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, NULL, NULL, &si.StartupInfo, &pi);
-      SetEnvironmentVariableW(L"STILLFAIL_DATA", NULL);
+      if (named_data) SetEnvironmentVariableW(L"STILLFAIL_DATA", before_data);
       SetEnvironmentVariableW(L"PATH", before);
       DeleteProcThreadAttributeList(si.lpAttributeList);
     }
     free(si.lpAttributeList);
     free(with);
     free(before);
+    free(before_data);
     if (log != INVALID_HANDLE_VALUE) CloseHandle(log);
     if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
     if (!started) return _wcsdup(L"start");
@@ -983,9 +989,31 @@ static WCHAR *local_decide(local_job *j) {
   return _wcsdup(local_alive(pid) ? L"byHand" : L"noService");
 }
 
+// `join {…}`: resolve and unpack the release on the worker thread, then hand `enroll --stay` to local_run.
+static WCHAR *local_join(local_job *j) {
+  station_ask ask;
+  if (!j->data || !j->join || !station_ask_read(j->join, &ask)) return _wcsdup(L"origin");
+  WCHAR release[MAX_PATH * 2];
+  WCHAR *why = own_release(j->data, release, MAX_PATH * 2);
+  if (why) {
+    station_ask_free(&ask);
+    return why;
+  }
+  WCHAR *command = (WCHAR *)calloc(4096, sizeof(WCHAR));
+  if (!command) {
+    station_ask_free(&ask);
+    return _wcsdup(L"join");
+  }
+  _snwprintf(command, 4095, L"\"%ls\\mesh\\target\\release\\stillfail-station.exe\" enroll %hs %hs --stay --data \"%ls\"%hs%hs", release,
+             ask.origin, ask.token, j->data, ask.lock[0] ? " --lock " : "", ask.lock);
+  station_ask_free(&ask);
+  j->command = command;
+  return NULL;
+}
+
 static DWORD WINAPI local_thread(void *arg) {
   local_job *j = (local_job *)arg;
-  WCHAR *failed = j->decide ? local_decide(j) : NULL;
+  WCHAR *failed = j->join ? local_join(j) : j->decide ? local_decide(j) : NULL;
   if (!failed && j->command) {
     failed = local_run(j->command, j->channel, j->data);
     if (!failed && !strcmp(j->verb, "open")) own_door_wait(j->data, 60000, 0);
@@ -1001,14 +1029,22 @@ static DWORD WINAPI local_thread(void *arg) {
   free(j->command);
   free(j->channel);
   free(j->data);
+  free(j->join);
   free(j);
   station_changed();
   return 0;
 }
 
-// `verb` begun with `command` (or one local_decide finds) on a thread of its own, unless something is being done
-// already ("busy")
-static void local_begin_job(const char *verb, WCHAR *command, const WCHAR *channel, const WCHAR *data, int decide) {
+static void local_fail(const WCHAR *why) {
+  AcquireSRWLockExclusive(&local_lock);
+  local_set(&local_failed, why);
+  ReleaseSRWLockExclusive(&local_lock);
+  station_changed();
+}
+
+// `verb` begun with `command` (or one local_decide / local_join finds) on a thread of its own, unless something is
+// being done already ("busy")
+static void local_begin_job(const char *verb, WCHAR *command, const WCHAR *channel, const WCHAR *data, int decide, const char *join) {
   AcquireSRWLockExclusive(&local_lock);
   if (local_doing[0]) {
     local_set(&local_failed, L"busy");
@@ -1022,10 +1058,15 @@ static void local_begin_job(const char *verb, WCHAR *command, const WCHAR *chann
   local_set(&local_said, NULL);
   ReleaseSRWLockExclusive(&local_lock);
   local_job *j = (local_job *)calloc(1, sizeof *j);
-  if (!j) {
+  if (!j || (join && !(j->join = _strdup(join)))) {
+    if (j) {
+      free(j->join);
+      free(j);
+    }
     free(command);
     AcquireSRWLockExclusive(&local_lock);
     local_doing[0] = 0;
+    if (join) local_set(&local_failed, L"join");
     ReleaseSRWLockExclusive(&local_lock);
     station_changed();
     return;
@@ -1042,7 +1083,7 @@ static void local_begin_job(const char *verb, WCHAR *command, const WCHAR *chann
 }
 
 static void local_begin(const char *verb, WCHAR *command, const WCHAR *channel, const WCHAR *data) {
-  local_begin_job(verb, command, channel, data, 0);
+  local_begin_job(verb, command, channel, data, 0, NULL);
 }
 
 // `pick_folder`: the system's folder dialog, on a thread of its own (it runs its own messages; the app goes on drawing)
@@ -1109,9 +1150,7 @@ static void sf_station_act_utf8(const char *arg, size_t arg_len) {
     if (command) {
       local_begin(install ? "install" : "update", command, ask.beta ? L"beta" : NULL, data);
     } else {
-      AcquireSRWLockExclusive(&local_lock);
-      local_set(&local_failed, L"origin");
-      ReleaseSRWLockExclusive(&local_lock);
+      local_fail(L"origin");
     }
     if (ok) station_ask_free(&ask);
     free(a);
@@ -1120,23 +1159,12 @@ static void sf_station_act_utf8(const char *arg, size_t arg_len) {
   if (!wcsncmp(a, L"join ", 5)) {
     // the station here joined to a workspace beside those it is in, as it is run now (its release's own `enroll --stay`)
     int u = WideCharToMultiByte(CP_UTF8, 0, a + 5, -1, NULL, 0, NULL, NULL);
-    char *j8 = (char *)malloc((size_t)u + 1);
+    char *j8 = u > 0 ? (char *)malloc((size_t)u + 1) : NULL;
     if (j8) WideCharToMultiByte(CP_UTF8, 0, a + 5, -1, j8, u, NULL, NULL);
-    station_ask ask;
-    WCHAR release[MAX_PATH * 2], *why = NULL;
-    // (what is asked is held to a URL's and a token's characters: station_ask_read)
-    if (j8 && station_ask_read(j8, &ask)) {
-      WCHAR *command = (WCHAR *)calloc(4096, sizeof(WCHAR));
-      why = own_release(data, release, MAX_PATH * 2);
-      if (command && !why) {
-        _snwprintf(command, 4095, L"\"%ls\\mesh\\target\\release\\stillfail-station.exe\" enroll %hs %hs --stay --data \"%ls\"%hs%hs", release,
-                   ask.origin, ask.token, data, ask.lock[0] ? " --lock " : "", ask.lock);
-        local_begin("join", command, NULL, data);
-      } else {
-        free(command);
-      }
-      free(why);
-      station_ask_free(&ask);
+    if (j8 && j8[0]) {
+      local_begin_job("join", NULL, NULL, data, 0, j8);
+    } else {
+      local_fail(L"origin");
     }
     free(j8);
     free(a);
@@ -1181,7 +1209,7 @@ static void sf_station_act_utf8(const char *arg, size_t arg_len) {
   }
   char verb[16];
   WideCharToMultiByte(CP_UTF8, 0, a, -1, verb, sizeof verb, NULL, NULL);
-  local_begin_job(verb, NULL, NULL, data, 1);
+  local_begin_job(verb, NULL, NULL, data, 1, NULL);
   free(a);
 }
 

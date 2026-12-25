@@ -525,7 +525,7 @@ test "folders: opening a folder new chat on a phone resets stale fresh state" {
   if !(sfbase::app.nav.top() is .NewChat) { panic("expected NewChat") }
   t.type_text("hello folder")
   t.run_for(50.0)
-  t.key(ui::key_code_enter)
+  tap_send(t)
   t.run_for(ui::move_most_ms * 2.0)
   if !created.v { panic("expected newChat.create after folder_new_chat") }
   if take_stations.is_empty() || !take_stations[0].starts_with("ws1/") {
@@ -2011,7 +2011,7 @@ test "folders: six compact sidebar marks align with the archive column and the p
   let (x, y, w, h) = t.get(.Link, label=title).rect
   let col = x + w - 14.0
   let check = fn(name : String, centre : Double) {
-    if centre != col { panic("\{name} at \{centre}, expected \{col}") }
+    if (centre - col).abs() > 0.001 { panic("\{name} at \{centre}, expected \{col}") }
   }
   check("add folder", mid(t.get(.Button, label="新建文件夹").rect))
   let loose_plus = collections::opt_unwrap(loose_chat_button(t))
@@ -2036,7 +2036,7 @@ test "folders: six compact sidebar marks align with the archive column and the p
   // Arc keeps the chevron in the end column, one 24pt slot and a 6pt gap past More.
   check("more plus chevron slot", mid(t.get(.Button, label="更多文件夹操作").rect) + 30.0)
   if !collections::arr_iter(t.drawn_instances()).any(fn(a) {
-    a[5] == 11.0 && a[0] + a[2] / 2.0 == col && (a[1] + a[3] / 2.0 - hy).abs() < 2.0 && a[2] > a[3]
+    a[5] == 11.0 && (a[0] + a[2] / 2.0 - col).abs() <= 0.001 && (a[1] + a[3] / 2.0 - hy).abs() < 2.0 && a[2] > a[3]
   }) { panic("hover moved the chevron") }
   t.move_to(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)

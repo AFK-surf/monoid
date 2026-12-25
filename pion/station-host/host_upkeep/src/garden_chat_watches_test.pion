@@ -54,6 +54,15 @@ test "garden chat watches: pure record encoding, semantic hash, and adopt foldin
   )
   debug_assert(one_hash == gc_sha256_str(one_wire), "non-empty hash mismatch")
 
+  // A chat's page: named beside its key, part of the hash, and adopted as it was sent.
+  let base = "https://app.example.com/o/ws-a/st-1/"
+  let (page_wire, page_hash) = gc_monoid_meta_wire_and_hash(thread, "", [], page_base=base)
+  debug_assert(page_wire == "{\"type\":\"meta\",\"labels\":[],\"title\":\"Ops\",\"key\":\"chat:c-1\",\"url\":\"https://app.example.com/o/ws-a/st-1/chat%3Ac-1\",\"watches\":[]}", "page wire mismatch: " + page_wire)
+  debug_assert(page_hash != empty_hash, "a chat sent without its page is sent again")
+  let acc_page = garden_adopt_fold_lines(GardenAdoptAcc::from_state(GardenCursorState::empty()), page_wire + "\n", 1L)
+  debug_assert(acc_page.meta_hash == page_hash, "adopt page hash mismatch")
+  debug_assert(!gc_monoid_meta(gct_must_json("{\"title\":\"Ops\"}"), "", page_base=base).contains("url"), "a chat with no session has no page")
+
   // Adopt folding parity: old watch-free, explicit watches:[], and preserved watches on subsequent omitted meta
   let acc_old = garden_adopt_fold_lines(GardenAdoptAcc::from_state(GardenCursorState::empty()), base_meta + "\n", 1L)
   debug_assert(acc_old.meta_hash == empty_hash, "adopt old watch-free meta hash mismatch")
@@ -101,6 +110,7 @@ test "garden chat watches: delta planner covers watch-only chat, left_at, multi-
     garden: station_cloud::CloudGarden::{ origin: "http://127.0.0.1:1", tenant_slug: "t", handle: "h", token: "tok" },
     cancel: host_runtime::CancelToken::new(),
     gen: 1L,
+    page_base: "",
   }
 
   // 1. Old watch-free chat with pre-watches meta_hash -> Ok(None) (no re-upload!)

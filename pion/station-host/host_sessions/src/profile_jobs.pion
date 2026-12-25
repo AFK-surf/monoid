@@ -148,29 +148,37 @@ pub enum ProfileDone {
   LoginFinished(String,Int64,Result[LoginSettled,(String,String)])
 }
 
-fn run_pool_hosts_job(share : Option[host_upkeep::ShareHandle], make_msg : (host_http::Pending) -> host_upkeep::ShareMsg) -> host_http::Reply {
+// What the share actor answers to `make_msg`, `write` where it changes anything; `stop`: the station's own, begun.
+fn share_answer(share : Option[host_upkeep::ShareHandle], none : String, make_msg : (host_http::Pending) -> host_upkeep::ShareMsg, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new(), write~ : Bool = true) -> host_http::Reply {
   match share {
-    Some(sh) => {
-      let reply : Channel[host_http::Reply] = Channel::new(1)
-      if sh.send(make_msg(host_http::Pending::waiting(reply))) {
-        reply.recv().unwrap_or(reply_text(503,"station starting"))
-      } else {
-        reply_text(503,"station starting")
-      }
-    }
-    None => reply_text(503,"station starting")
+    Some(sh) => answer_unless_stopping(stop, write, fn(done : host_http::Pending) -> Bool { sh.send(make_msg(done)) })
+    None => reply_text(503,none)
   }
 }
 
-fn run_move_profile_job(share : Option[host_upkeep::ShareHandle], id : String, to : String, ws : String) -> Result[String, (Int, String)] {
+fn run_pool_hosts_job(share : Option[host_upkeep::ShareHandle], make_msg : (host_http::Pending) -> host_upkeep::ShareMsg, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new(), write~ : Bool = true) -> host_http::Reply {
+  share_answer(share, "station starting", make_msg, stop~, write~)
+}
+
+fn run_move_profile_job(share : Option[host_upkeep::ShareHandle], id : String, to : String, ws : String, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[String, (Int, String)] {
   match share {
     Some(sh) => {
       let reply : Channel[Result[(String,String),String]] = Channel::new(1)
-      let res = if sh.send(host_upkeep::ShareMsg::MoveHost(id,to,ws,reply,"")) { reply.recv().unwrap_or(Err("station is stopping")) } else { Err("station is stopping") }
-      match res { Ok((there,_)) => Ok(there); Err(e) => Err((409, e)) }
+      if host_runtime::cancelled(stop) || !sh.send(host_upkeep::ShareMsg::MoveHost(id,to,ws,reply,"")) { return Err((409, "station is stopping")) }
+      match host_runtime::wait_unless(reply, stop) {
+        Got(Ok((there,_))) => Ok(there)
+        Got(Err(e)) => Err((409, e))
+        _ => Err((503, STOPPING_UNSURE))
+      }
     }
     None => Err((503, "station starting"))
   }
+}
+
+// What the share actor says of a borrowed account's host. None: the station stopped first, which is no word of the host's
+// (one told as its failure would be kept as the account's).
+fn share_said(reply : Channel[Result[String,String]], stop : host_runtime::CancelToken) -> Option[Result[String,String]] {
+  match host_runtime::wait_unless(reply, stop) { Got(r) => Some(r); _ => None }
 }
 
 fn ProfileJob::told(self : ProfileJob, done : ProfileDone) -> Unit {
@@ -180,6 +188,8 @@ fn ProfileJob::told(self : ProfileJob, done : ProfileDone) -> Unit {
 // Profile `id`'s login checked by `check`, told with the generation it was asked under.
 fn ProfileJob::run_check(self : ProfileJob, id : String, then : Bool, ticket : Int64, generation : String, check : () -> base_codec::Json) -> Unit {
   let c = check()
+  // (cut short by the stop, it says nothing of the login: the next process checks it)
+  if host_runtime::cancelled(self.stop) { return }
   // (told with the logical generation it was asked under: a renewal of the login the check made keeps it, a sign-in or
   // a token given meanwhile bumps it, making this older news: failover_recheck.pion `check_generation_stale`)
   self.told(Checked(self.ask,id,base_codec::json_stringify(c),then,ticket,generation,""))
@@ -220,7 +230,8 @@ fn ProfileJob::run_check_any(self : ProfileJob, w : World, id : String, profile_
 
 fn ProfileJob::refused(self : ProfileJob, status : Int, words : String) -> Unit { self.told(Refused(self.ask,status,words)) }
 
-fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "") -> Unit {
+// `leaving`: the station's stop begun, while the mesh still answers people (`WaitPool.leaving`).
+fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "", leaving~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Unit {
   match self.work {
     OpenLoginPage(connects,ask,failed,nothing) => match connects.open_login_page(ask) {
       Ok(screen) => self.told(LoginPageOpened(self.ask,ask.id,ask.generation,screen,nothing))
@@ -266,7 +277,7 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "") -> Unit 
       let (said,began) = team_try_run(w,self.stop,self.data,id,home,groups)
       self.told(TeamTried(id,said,began))
     }
-    TeamTryHost(id) => self.told(TeamTriedThere(id,team_try_there(self.share,id)))
+    TeamTryHost(id) => match team_try_there(self.share,id,host_runtime::CancelToken::any(self.stop,leaving)) { Some(said) => self.told(TeamTriedThere(id,said)); None => () }
     Probe(id,home,token,generation,ticket) => {
       let (kind,info) = match claude_probe(w,self.stop,home,token,data=self.data,profile_id=id) {
         ProbeTold(i) => ("told",base_codec::json_stringify(i))
@@ -310,46 +321,36 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "") -> Unit 
       let got : Result[String,String] = match self.share {
         Some(sh) => {
           let reply : Channel[Result[String,String]] = Channel::new(1)
-          if sh.send(host_upkeep::ShareMsg::Status(id,recheck,restricted,reply)) { reply.recv().unwrap_or(Err("station is stopping")) } else { Err("station is stopping") }
+          if sh.send(host_upkeep::ShareMsg::Status(id,recheck,restricted,reply)) {
+            match share_said(reply,host_runtime::CancelToken::any(self.stop,leaving)) { Some(r) => r; None => return }
+          } else { return }
         }
         None => Err("this station borrows no profiles")
       }
       match got { Ok(text) => self.told(HostSaid(self.ask,id,as_check,text,"",recheck)); Err(e) => self.told(HostSaid(self.ask,id,as_check,"",if e == "" { "the host did not answer" } else { e },recheck)) }
     }
     Share(id,body,by) => {
-      let r = match self.share {
-        Some(sh) => {
-          let reply : Channel[host_http::Reply] = Channel::new(1)
-          if sh.send(host_upkeep::ShareMsg::Profile(id,body,by,host_http::Pending::waiting(reply))) { reply.recv().unwrap_or(reply_text(503,"station is stopping")) } else { reply_text(503,"station is stopping") }
-        }
-        None => reply_text(503,"profiles are not shared on this station")
-      }
+      let r = share_answer(self.share,"profiles are not shared on this station",fn(done : host_http::Pending) -> host_upkeep::ShareMsg { host_upkeep::ShareMsg::Profile(id,body,by,done) },stop=leaving)
       if r.status != 200 { self.told(Refused(self.ask,r.status,field(match base_codec::json_parse(r.body) { Ok(j) => j; Err(_) => base_codec::json_null() },"error"))) } else { self.told(Shared(self.ask,id)) }
     }
     ShareSkill(name,body) => {
-      let r = match self.share {
-        Some(sh) => {
-          let reply : Channel[host_http::Reply] = Channel::new(1)
-          if sh.send(host_upkeep::ShareMsg::Skill(name,body,host_http::Pending::waiting(reply))) { reply.recv().unwrap_or(reply_text(503,"station starting")) } else { reply_text(503,"station starting") }
-        }
-        None => reply_text(503,"station starting")
-      }
+      let r = share_answer(self.share,"station starting",fn(done : host_http::Pending) -> host_upkeep::ShareMsg { host_upkeep::ShareMsg::Skill(name,body,done) },stop=leaving)
       if r.status != 200 { self.told(Refused(self.ask,r.status,field(match base_codec::json_parse(r.body) { Ok(j) => j; Err(_) => base_codec::json_null() },"error"))) } else { self.told(SkillShared(self.ask)) }
     }
     PoolHostsList(ws) => {
-      let r = run_pool_hosts_job(self.share, fn(done : host_http::Pending) -> host_upkeep::ShareMsg { host_upkeep::ShareMsg::PoolHostsList(ws, done) })
+      let r = run_pool_hosts_job(self.share, fn(done : host_http::Pending) -> host_upkeep::ShareMsg { host_upkeep::ShareMsg::PoolHostsList(ws, done) }, stop=leaving, write=false)
       self.told(PoolHostsDone(self.ask,r.status,r.body))
     }
     PoolHostsPut(ws,body) => {
-      let r = run_pool_hosts_job(self.share, fn(done : host_http::Pending) -> host_upkeep::ShareMsg { host_upkeep::ShareMsg::PoolHostsPut(ws, body, done) })
+      let r = run_pool_hosts_job(self.share, fn(done : host_http::Pending) -> host_upkeep::ShareMsg { host_upkeep::ShareMsg::PoolHostsPut(ws, body, done) }, stop=leaving)
       self.told(PoolHostsDone(self.ask,r.status,r.body))
     }
     PoolHostsDelete(ws,station) => {
-      let r = run_pool_hosts_job(self.share, fn(done : host_http::Pending) -> host_upkeep::ShareMsg { host_upkeep::ShareMsg::PoolHostsDelete(ws, station, done) })
+      let r = run_pool_hosts_job(self.share, fn(done : host_http::Pending) -> host_upkeep::ShareMsg { host_upkeep::ShareMsg::PoolHostsDelete(ws, station, done) }, stop=leaving)
       self.told(PoolHostsDone(self.ask,r.status,r.body))
     }
     MoveProfile(id,to,ws) => {
-      match run_move_profile_job(self.share, id, to, ws) {
+      match run_move_profile_job(self.share, id, to, ws, stop=leaving) {
         Ok(there) => self.told(ProfileMoved(self.ask, there))
         Err((status, words)) => self.told(Refused(self.ask, status, words))
       }
@@ -395,7 +396,7 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "") -> Unit 
         Ok(j) => string_items(j)
         Err(_) => []
       }
-      let http_fn = interactive_http_fn(w, self.stop)
+      let http_fn = kimi_renewal_http_fn(w, self.stop)
       let env_base = env_get(w, "STILLFAIL_KIMI_AUTH_API").unwrap_or("")
       let results = run_scan_renew_kimis_with(self.data, if env_base != "" { kimi_strip_slash(env_base) } else { "" }, now_ms, skip_ids, http_fn)
       let arr : Array[base_codec::Json] = []

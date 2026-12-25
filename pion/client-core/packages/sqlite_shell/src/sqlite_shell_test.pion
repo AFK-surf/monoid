@@ -179,12 +179,13 @@ test "every statement is measured by its fingerprint as SQLite counts it, its va
   let told = base_codec::json_stringify(m)
   must(!told.contains("secret"), told)
   must(told.contains("SELECT k, n FROM t WHERE n >= ? OR k = ? ORDER BY n"), told)
-  // the same statement on a connection of the test's own: the same steps
+  // the same statement on a connection of the test's own: the same steps and sorts
   let beside = match s.open_beside("kernel") { Ok(d) => d; Err(e) => panic(e) }
   let st = match beside.prepare(q) { Ok(x) => x; Err(e) => panic(e.message) }
   let _ = st.bind_int64(1, 0L)
-  while st.step() is Ok(sqlite::StepResult::Row) { () }
-  let steps = st.vm_steps(reset=false)
+  while st.step() == 100 { () }
+  let steps = st.status(4, false)
+  let sorts = st.status(2, false)
   let _ = st.finalize()
   let entries = match base_codec::json_get(m, "entries") { Some(base_codec::Json::Arr(a)) => a; _ => [] }
   let mut found = false
@@ -193,6 +194,7 @@ test "every statement is measured by its fingerprint as SQLite counts it, its va
       Some(base_codec::Json::Str(t)) if t.starts_with("SELECT k, n FROM t") => {
         found = true
         must(base_codec::json_stringify(base_codec::json_get(e, "steps").unwrap_or(base_codec::json_null())) == steps.to_string(), "steps " + steps.to_string() + " " + told)
+        must(base_codec::json_stringify(base_codec::json_get(e, "sorts").unwrap_or(base_codec::json_null())) == sorts.to_string(), "sorts")
       }
       _ => ()
     }
@@ -299,57 +301,41 @@ fn one_write(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> Uni
   }
 }
 
-fn total_idle(s : SqliteShell) -> Int {
-  let mut total = 0
-  for id in s.conns.keys() {
-    total += s.idle_of(id)
-  }
-  total
-}
-
-fn total_open_stmts(s : SqliteShell) -> Int {
-  let mut total = 0
-  for id in s.conns.keys() {
-    if let Some(c) = s.conns.get(id) {
-      total += c.db.open_statement_count()
-    }
-  }
-  total
-}
-
 test "a repeated write reuses its handle, binds every value again and drops the handle on errors" {
+  let before = sqlite_ffi::table_use()
   let s = SqliteShell::new(effect::Runtime::new())
   let db = kernel_db(s)
   let c = match s.conns.get(db.id) { Some(c) => c; None => panic("no connection") }
-  let raw = c.db
   let q = "INSERT INTO t VALUES (?, ?)"
   one_write(db, q, [base_codec::json_str("a"), base_codec::json_int(1)])
-  must(c.idle.length() == 1 && raw.open_statement_count() == 1, "one idle write")
+  must(c.idle.length() == 1, "one idle write")
+  let handle = c.idle[0].stmt.handle
   one_write(db, q, [base_codec::json_str("b"), base_codec::json_null()])
-  must(c.idle.length() == 1 && raw.open_statement_count() == 1 && c.idle[0].sql == q, "same cached write")
+  must(c.idle.length() == 1 && c.idle[0].stmt.handle == handle, "same generation of the same handle")
   match db.run(q, [base_codec::json_str("c")]) {
     sql::SqlResult::Err(e) => must(e.message.contains("Got 1, needed 2"), e.message)
     sql::SqlResult::Ok(_) => panic("accepted a missing parameter")
   }
-  must(total_idle(s) == 0 && total_open_stmts(s) == 0, "wrong parameter count released the statement")
+  must(sqlite_ffi::table_use().2 == before.2, "wrong parameter count released the statement")
   one_write(db, q, [base_codec::json_str("c"), base_codec::json_int(3)])
   match db.run(q, [base_codec::json_str("c"), base_codec::json_int(4)]) {
     sql::SqlResult::Err(e) => must(e.message.contains("UNIQUE constraint failed"), e.message)
     sql::SqlResult::Ok(_) => panic("duplicate key")
   }
-  must(total_idle(s) == 0 && total_open_stmts(s) == 0, "constraint failure released the statement")
+  must(sqlite_ffi::table_use().2 == before.2, "constraint failure released the statement")
   one_write(db, q, [base_codec::json_str("d"), base_codec::json_int(5)])
   match db.all("SELECT group_concat(k || coalesce(n, '-'), '') FROM (SELECT * FROM t ORDER BY k)") {
     sql::SqlResult::Ok(rows) => must(sql::col_text(rows[0], 0) == "a1b-c3d5", "each row kept its own values")
     sql::SqlResult::Err(e) => panic(e.message)
   }
   db.close()
-  must(total_idle(s) == 0 && raw.open_statement_count() == 0 && total_open_stmts(s) == 0, "close released the statement")
+  must(sqlite_ffi::table_use().2 == before.2, "close released the statement")
   s.dispose()
-  must(s.kept.length() == 0 && total_open_stmts(s) == 0, "dispose closed the keeper")
+  must(sqlite_ffi::table_use().0 == before.0, "dispose closed the keeper")
 }
 
 test "a reused write counts each run after a meter take and obeys both budgets" {
+  let before = sqlite_ffi::table_use().2
   let s = SqliteShell::new(effect::Runtime::new())
   let db = kernel_db(s)
   let q = "UPDATE t SET n = n + ?"
@@ -367,16 +353,16 @@ test "a reused write counts each run after a meter take and obeys both budgets" 
   let field = fn(key : String) -> String {
     base_codec::json_stringify(base_codec::json_get(entries[0], key).unwrap_or(base_codec::json_null()))
   }
-  must(field("fp") == base_codec::json_stringify(base_codec::json_str(print_of(q).fp)), "fresh meter entry")
+  must(field("fp") == base_codec::json_stringify(base_codec::json_str(sqlite_ffi::print_of(q).fp)), "fresh meter entry")
   must(field("calls") == "2" && field("steps") == (2L * steps).to_string(), "both calls and their steps")
   let b = sql::budget(steps=Some(1L))
   must(out_by(db.run_within(b, q, [base_codec::json_int(100)])) == "steps", "own budget interrupted a hit")
-  must(total_idle(s) == 1 && total_open_stmts(s) == 1, "interrupt released only the update")
+  must(sqlite_ffi::table_use().2 == before + 1L, "interrupt released only the update")
   one_write(db, q, [base_codec::json_int(4)])
-  let old = meter_strict()
-  set_meter_strict(1L)
+  let old = sqlite_ffi::meter_strict()
+  sqlite_ffi::set_meter_strict(1L)
   let failed = db.run(q, [base_codec::json_int(100)])
-  set_meter_strict(old)
+  sqlite_ffi::set_meter_strict(old)
   match failed {
     sql::SqlResult::Err(e) => must(e.message.starts_with("over the test budget of 1 steps"), e.message)
     sql::SqlResult::Ok(_) => panic("strict budget did not stop the write")
@@ -386,9 +372,9 @@ test "a reused write counts each run after a meter take and obeys both budgets" 
   one_write(db, q, [base_codec::json_int(20)])
   must(out_by(db.run_within(b, q, [base_codec::json_int(100)])) == "refused:in_transaction", "kept the transaction")
   match db.exec("ROLLBACK") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
-  must(total_idle(s) == 2 && total_open_stmts(s) == 2, "rollback kept the idle writes")
+  must(sqlite_ffi::table_use().2 == before + 2L, "rollback kept the idle writes")
   match db.exec("CREATE TEMP TABLE _t (x INT)") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
-  must(total_idle(s) == 0 && total_open_stmts(s) == 0, "exec cleared the idle writes")
+  must(sqlite_ffi::table_use().2 == before, "exec cleared the idle writes")
   match db.all("SELECT n FROM t") {
     sql::SqlResult::Ok(rows) => must(sql::col_int(rows[0], 0) == 10, "interrupts and rollback left no changes")
     sql::SqlResult::Err(e) => panic(e.message)
@@ -397,18 +383,17 @@ test "a reused write counts each run after a meter take and obeys both budgets" 
 }
 
 test "idle writes use exact SQL, stay on one connection and release their slots on eviction, DDL, delete and dispose" {
+  let before = sqlite_ffi::table_use()
   let s = SqliteShell::new(effect::Runtime::new())
   let db = kernel_db(s)
   let other = match sql::Sql::open(s.sh, "kernel") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
-  let raw_db = match s.conns.get(db.id) { Some(c) => c.db; None => panic("no db") }
-  let raw_other = match s.conns.get(other.id) { Some(c) => c.db; None => panic("no other") }
   let q = "INSERT INTO t VALUES (?, 0)"
   one_write(other, q, [base_codec::json_str("other")])
   // All IDLE_MOST + 1 statements have the same normalized text.
   for i in 0..<(IDLE_MOST + 1) {
     one_write(db, "INSERT INTO t VALUES (?, " + i.to_string() + ")", [base_codec::json_str(i.to_string())])
     let kept = if i < IDLE_MOST { i + 1 } else { IDLE_MOST }
-    must(total_idle(s) == 1 + kept && total_open_stmts(s) == 1 + kept, "idle statements at " + i.to_string())
+    must(sqlite_ffi::table_use().2 == before.2 + 1L + kept.to_int64(), "idle statements at " + i.to_string())
   }
   let want_sum = IDLE_MOST * (IDLE_MOST + 1) / 2
   match other.all("SELECT sum(n) FROM t") {
@@ -417,7 +402,7 @@ test "idle writes use exact SQL, stay on one connection and release their slots 
   }
   match db.run("DROP TABLE t") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
   // (left: the other connection's write and its read)
-  must(total_idle(s) == 2 && total_open_stmts(s) == 2, "DDL released this connection's statements")
+  must(sqlite_ffi::table_use().2 == before.2 + 2L, "DDL released this connection's statements")
   match db.exec("CREATE TABLE t (k TEXT PRIMARY KEY, n INTEGER CHECK(n > 0))") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
   match other.run(q, [base_codec::json_str("new")]) {
     sql::SqlResult::Err(e) => must(e.message.contains("CHECK constraint failed"), e.message)
@@ -425,30 +410,32 @@ test "idle writes use exact SQL, stay on one connection and release their slots 
   }
   one_write(db, "REPLACE INTO t VALUES (?, 1)", [base_codec::json_str("new")])
   one_write(other, "DELETE FROM t WHERE k = ?", [base_codec::json_str("new")])
-  must(total_idle(s) == 3 && total_open_stmts(s) == 3, "two connections with idle writes (and the other's read)")
+  must(sqlite_ffi::table_use().2 == before.2 + 3L, "two connections with idle writes (and the other's read)")
   match sql::delete_db(s.sh, "kernel") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
-  must(s.kept.length() == 0 && total_idle(s) == 0 && raw_db.open_statement_count() == 0 && raw_other.open_statement_count() == 0 && total_open_stmts(s) == 0, "delete released both connections and the keeper")
+  let deleted = sqlite_ffi::table_use()
+  must(deleted.0 == before.0 && deleted.2 == before.2, "delete released both connections and the keeper")
   let fresh = kernel_db(s)
-  let raw_fresh = match s.conns.get(fresh.id) { Some(c) => c.db; None => panic("no fresh") }
   one_write(fresh, q, [base_codec::json_str("fresh")])
   s.dispose()
-  must(s.kept.length() == 0 && total_idle(s) == 0 && raw_fresh.open_statement_count() == 0 && total_open_stmts(s) == 0, "dispose released the new connection and statement")
+  let after = sqlite_ffi::table_use()
+  must(after.0 == before.0 && after.2 == before.2, "dispose released the new connection and statement")
 }
 
 test "only a single parameterized write without result columns stays idle" {
+  let before = sqlite_ffi::table_use().2
   let s = SqliteShell::new(effect::Runtime::new())
   let db = kernel_db(s)
   let p = [base_codec::json_int(1)]
   one_write(db, "INSERT INTO t VALUES ('k', 0)", [])
-  must(total_idle(s) == 0 && total_open_stmts(s) == 0, "no parameters")
+  must(sqlite_ffi::table_use().2 == before, "no parameters")
   one_write(db, "UPDATE t SET n = ?; DELETE FROM t", p)
-  must(total_idle(s) == 0 && total_open_stmts(s) == 0 && count_t(db) == 1, "only the first statement ran")
+  must(sqlite_ffi::table_use().2 == before && count_t(db) == 1, "only the first statement ran")
   match db.all("UPDATE t SET n = ?", p) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
-  must(total_idle(s) == 0 && total_open_stmts(s) == 0, "no statements from all")
+  must(sqlite_ffi::table_use().2 == before, "no statements from all")
   // Both statements reach DONE without a row, but they have result columns.
   for q in ["SELECT ? WHERE 0", "UPDATE t SET n = ? WHERE 0 RETURNING n"] {
     match db.run(q, p) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
-    must(total_idle(s) == 0 && total_open_stmts(s) == 0, q)
+    must(sqlite_ffi::table_use().2 == before, q)
   }
   s.dispose()
 }

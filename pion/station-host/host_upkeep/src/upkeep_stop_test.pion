@@ -1,0 +1,303 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "proc"
+import "sql_db"
+import "station_common"
+import "station_jobs"
+import "station_ops"
+import "station_sys"
+
+// The upkeep's rounds as the station stops: no other directory is looked into and no other tree is begun,
+// and what a stop leaves of one is the next round's, never read as whole.
+
+test "upkeep stop: orphan transcripts look into no other directory once the station stops" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = cp3_tmp_dir("orphan-stop")
+  let id = fn(n : Int) -> String { "0000000" + n.to_string() + "-0000-4000-8000-000000000000" }
+  for home in ["p", "q"] {
+    for n in 1..<4 {
+      let project = data + "/homes/" + home + "/projects/x" + n.to_string()
+      debug_assert(station_sys::mkdir_p(project + "/" + id(n) + "/subagents"), "a session's directory")
+      let day = data + "/homes/" + home + "/sessions/2026/0" + n.to_string()
+      debug_assert(station_sys::mkdir_p(day), "a day")
+      debug_assert(station_sys::write_file_atomic(day + "/rollout-" + id(n) + ".jsonl", "{}\n".to_bytes()), "a transcript")
+    }
+  }
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  match db.exec("CREATE TABLE sessions(key TEXT, runtime TEXT, runtime_session_id TEXT, original_runtime TEXT); CREATE TABLE runtime_sessions(session TEXT, id TEXT, runtime TEXT)") { Ok(_) => (); Err(e) => panic(e.message) }
+  let now = clock_now_ms(w)
+  let listed = fn(stop_at : Int) -> Int {
+    let stop = host_runtime::CancelToken::new()
+    let n : Array[Int] = [0]
+    let got = relieve_orphans_listing(w, stop, db, data, now, 0L, true, fn(d : String) -> Array[String] {
+      n[0] = n[0] + 1
+      if n[0] == stop_at { host_runtime::cancel(stop) }
+      fs_list_dir(w, d)
+    })
+    debug_assert(got == Ok([]), "nothing old enough to go")
+    n[0]
+  }
+  let all = listed(-1)
+  debug_assert(all > 12, "directories to look into: " + all.to_string())
+  for at in 1..<(all + 1) { debug_assert(listed(at) == at, "stopped at " + at.to_string() + ", looked into " + listed(at).to_string()) }
+  db.close()
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "upkeep stop: what was set aside to be deleted is left to the next round" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = cp3_tmp_dir("retiring-stop")
+  for n in ["a", "b", "c"] {
+    debug_assert(station_sys::mkdir_p(data + "/.retiring/" + n + "/deep"), "mkdir")
+    debug_assert(station_sys::write_file_atomic(data + "/.retiring/" + n + "/deep/file", "x".to_bytes()), "a file")
+  }
+  let stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop)
+  debug_assert(clean_retiring_dir(data, stop=stop) == 0, "none begun")
+  debug_assert(station_sys::read_dir(data + "/.retiring").unwrap_or([]).length() == 3, "all left")
+  // (one a stop let go of part way goes as the others do)
+  debug_assert(station_sys::unlink(data + "/.retiring/b/deep/file"), "part of one gone")
+  debug_assert(clean_retiring_dir(data) == 3, "the next round takes them all")
+  let _ = remove_tree_under_root(parent, data)
+}
+
+fn ust_put(path : String, text : String) -> Unit {
+  debug_assert(station_sys::mkdir_p(path.slice(0, path.length() - path.split("/")[path.split("/").length() - 1].length() - 1)), "a directory for " + path)
+  debug_assert(station_sys::write_file_atomic(path, text.to_bytes()), path)
+}
+
+fn ust_stopped() -> host_runtime::CancelToken {
+  let t = host_runtime::CancelToken::new()
+  host_runtime::cancel(t)
+  t
+}
+
+test "upkeep stop: old marks, backups and bundles are left to the next round" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = cp3_tmp_dir("small-stop")
+  for n in ["a", "b", "c", "d", "e"] {
+    ust_put(data + "/transcript-marks/" + n + ".json", "{\"state\":{\"path\":\"/none/" + n + "\"}}")
+    ust_put(data + "/config.json.bak-" + n, "{}")
+    ust_put(data + "/repo-bundles/clone/" + n + ".bundle", "x")
+  }
+  let far = clock_now_ms(w) + 400L * 86400000L
+  let left = fn() -> (Int, Int, Int) {
+    let mut baks = 0
+    for n in fs_list_dir(w, data) { if n.starts_with("config.json.bak-") { baks = baks + 1 } }
+    (station_sys::read_dir(data + "/transcript-marks").unwrap_or([]).length(), baks, station_sys::read_dir(data + "/repo-bundles/clone").unwrap_or([]).length())
+  }
+  let run = fn(t : host_runtime::CancelToken) -> Unit {
+    clean_orphan_marks(w, t, data + "/transcript-marks")
+    keep_newest_files(w, t, data, "config.json.bak-", 3)
+    let _ = prune_expired_repo_bundles(w, data, far, stop=t)
+  }
+  run(ust_stopped())
+  debug_assert(left() == (5, 5, 5), "none begun")
+  run(host_runtime::CancelToken::new())
+  debug_assert(left() == (0, 3, 0), "the next round takes them")
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "upkeep stop: what names the shared clones is read no further once the station stops" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = cp3_tmp_dir("refs-stop")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  match db.exec("CREATE TABLE sessions(key TEXT PRIMARY KEY, workspace TEXT, cwd TEXT, archived_at INTEGER); CREATE TABLE jobs(cwd TEXT, state TEXT, port INTEGER)") { Ok(_) => (); Err(e) => panic(e.message) }
+  for i in 0..<5 {
+    match db.exec("INSERT INTO sessions VALUES('k" + i.to_string() + "','/w" + i.to_string() + "','/c',NULL)") { Ok(_) => (); Err(e) => panic(e.message) }
+  }
+  let run = fn(stop_at : Int) -> (Int, Bool) {
+    let t = host_runtime::CancelToken::new()
+    let reads = [0]
+    let got = shared_repo_refs(t, db, data, fn() -> Option[Array[String]] { Some(["/h1", "/h2", "/h3"]) }, fn(_ : String) -> StrictJson {
+      reads[0] = reads[0] + 1
+      if reads[0] == stop_at { host_runtime::cancel(t) }
+      StrictJson::Missing
+    })
+    (reads[0], got is Ok(Some(_)))
+  }
+  // (three presets, five sessions, the moves)
+  debug_assert(run(-1) == (9, true), "nine files read")
+  for at in 1..<8 { debug_assert(run(at) == (at, false), "stopped at file " + at.to_string() + ": " + run(at).0.to_string()) }
+  db.close()
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "upkeep stop: a clone or a room let go is gone whole from its place, its files taken up by the next process" (w : World) {
+  station_sys::set_world(w)
+  let (parent, dir) = cp3_tmp_dir("aside-stop")
+  let root = match real(dir) { Some(r) => r; None => panic(dir) }
+  let clone = root + "/repos/acme/app"
+  let ready = fn() -> Unit {
+    for f in [".git/HEAD", ".git/objects/pack/p", "src/a"] { ust_put(clone + "/" + f, "ref: refs/heads/main\n") }
+    debug_assert(discover(w, root).length() == 1, "a shared clone")
+  }
+  ready()
+  // the process ends as its files are deleted
+  let aside = match set_aside(root, clone, 1L) { Some(p) => p; None => panic("not set aside") }
+  debug_assert(station_sys::unlink(aside + "/.git/HEAD"), "part of it deleted")
+  debug_assert(discover(w, root).length() == 0 && stat(clone).kind == 0, "no clone is found of what is left")
+  // a session cloning it meanwhile gets a whole one, which what deletes the rest leaves alone
+  let git = fn(args : Array[String]) -> Unit {
+    let cmd = ["git"]
+    for a in args { cmd.push(a) }
+    let made = proc::child_spawn(w, cmd, proc::spawn_options())
+    match made {
+      Ok(c) => {
+        debug_assert(match proc::child_wait(w, c) { Ok(s) => s.success(); Err(_) => false }, "git " + args.join(" "))
+        proc::child_close(w, c)
+      }
+      Err(e) => panic(e.to_string())
+    }
+  }
+  git(["init", "-q", root + "/origin"])
+  git(["-C", root + "/origin", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "one"])
+  git(["clone", "-q", root + "/origin", clone])
+  debug_assert(discover(w, root).length() == 1, "cloned again in its place")
+  debug_assert(clean_retiring_dir(root) == 1 && stat(aside).kind == 0, "the next process deletes the rest")
+  git(["-C", clone, "fsck"])
+  git(["-C", clone, "rev-parse", "-q", "--verify", "HEAD"])
+  debug_assert(remove_tree_under_root(root, clone) == Ok(()), "the clone")
+  // and whole where nothing stops it; none begun once the station stops
+  ready()
+  debug_assert(remove_set_aside(w, ust_stopped(), root, clone, 60000).is_err() && discover(w, root).length() == 1, "none begun")
+  debug_assert(remove_set_aside(w, host_runtime::CancelToken::new(), root, clone, 60000) == Ok(true), "removed")
+  debug_assert(stat(clone).kind == 0 && station_sys::read_dir(root + "/.retiring").unwrap_or([]).length() == 0, "nothing left of it")
+  debug_assert(set_aside(root, root, 1L).is_none() && set_aside(root, "/elsewhere", 1L).is_none(), "nothing outside the station's directory")
+  let _ = remove_tree_under_root(parent, dir)
+}
+
+test "upkeep stop: no round cut short is recorded as done" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = cp3_tmp_dir("marks-stop")
+  let now = 1800000000000L
+  let lock = Mutex::new(0)
+  let quiet = fn(_ : String) -> Unit { () }
+  let kept = fn(k : String) -> Option[Int64] { pd_state_field(data, k) }
+  // the rooms no session names
+  let rooms = fn(t : host_runtime::CancelToken, at : Int64) -> Unit {
+    let _ = run_orphan_rooms_step(None, at, lock, UpkeepTimestamps::new(), pd_save_fn(data), quiet, fn() -> Result[Unit, String] {
+      if at == now { host_runtime::cancel(t) }
+      Ok(())
+    }, stop=fn() -> Bool { host_runtime::cancelled(t) })
+  }
+  rooms(host_runtime::CancelToken::new(), now)
+  debug_assert(kept("lastOrphanRoomsAt").is_none(), "orphan rooms: a stop is recorded as a round")
+  rooms(host_runtime::CancelToken::new(), now + 1L)
+  debug_assert(kept("lastOrphanRoomsAt") == Some(now + 1L), "orphan rooms: a whole round is recorded")
+  // the clones' branches, the stop at the last clone
+  let clone = data + "/repos/acme"
+  let made = proc::child_spawn(w, ["git", "init", "-q", clone], proc::spawn_options())
+  match made { Ok(c) => { let _ = proc::child_wait(w, c); proc::child_close(w, c) }; Err(e) => panic(e.to_string()) }
+  let t = host_runtime::CancelToken::new()
+  let asked = [0]
+  debug_assert(prune_repo_branches_pass(w, t, data, now, fn() -> Bool { asked[0] = asked[0] + 1; if asked[0] == 2 { host_runtime::cancel(t) }; false }).is_err(), "branches: a stop at the last clone is a whole pass")
+  debug_assert(asked[0] == 2, "one clone")
+  // the clones' packs, recorded apart from their branches, which are recorded first
+  debug_assert(repo_packs_daily_due(w, data, now, lock, RepoPackState::new()), "packs: none was ever")
+  debug_assert(save_field(w, data, "lastRepoBranchesAt", base_codec::json_int64(now)).is_ok(), "the branches' round recorded")
+  let packs = fn(st : RepoPackState, stops : Bool) -> Int {
+    let t = host_runtime::CancelToken::new()
+    let ran = [0]
+    debug_assert(repo_packs_daily_due(w, data, now, lock, st), "the daily pass is due")
+    let _ = run_repo_packs_upkeep(w, t, st, data, now, true, lock, quiet, repo_git=Some(fn(_ : String, args : Array[String], _ : Int64, _ : Bool, _ : String) -> (Bool, String) {
+      if args.contains("gc") { ran[0] = ran[0] + 1 }
+      if stops { host_runtime::cancel(t) }
+      (true, "")
+    }))
+    ran[0]
+  }
+  let _ = packs(RepoPackState::new(), true)
+  debug_assert(kept("lastRepoPacksDailyAt") == Some(0L), "packs: a stop is recorded as a daily pass")
+  let next = RepoPackState::new()
+  debug_assert(packs(next, false) == 1, "packs: the next process begins the daily pass again")
+  debug_assert(kept("lastRepoPacksDailyAt") == Some(now) && !repo_packs_daily_due(w, data, now + 1L, lock, RepoPackState::new()), "packs: a whole one is recorded")
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "upkeep stop: a dedicated host's caches cut short are not recorded as cleaned, and the step is named" (w : World) {
+  station_sys::set_world(w)
+  let data = pd_mktemp("caches-stop")
+  let home = data + "/home"
+  let old = "aa0123456789abcdef0123456789abcdef012345"
+  let _ = pd_seed_mbc_unit(home, "aa", old)
+  let sys = station_jobs::sys_fs()
+  let t = host_runtime::CancelToken::new()
+  let tracker = host_mesh::ShutdownTracker::new()
+  let steps = PatrolSteps::new(Some(tracker), "upkeep_disk")
+  tracker.enter("upkeep_disk")
+  let at : Array[String] = []
+  let hooks = DedicatedCacheHooks::{
+    ..DedicatedCacheHooks::system(),
+    ports: Some(station_jobs::DedicatedCachePorts::{ ..station_jobs::sys_dedicated_cache_ports(), homedir: fn() -> Option[String] { Some(home) } }),
+    role: Some(fn() -> station_ops::MachineRoleResolution { station_ops::MachineRoleResolution::{ role: station_ops::MachineRole::Dedicated, source: "config" } }),
+    fs: Some(station_jobs::FsPort::{ ..sys, remove_file: fn(p : String) -> Bool {
+      at.push(tracker.still_running().join(","))
+      host_runtime::cancel(t)
+      (sys.remove_file)(p)
+    } }),
+  }
+  let p = Patrol::{ sessions: None, jobs: fn() -> Unit { () }, remote: fn(_ : RemoteMaintenance) -> Unit { () }, error: fn(e : String) -> Unit { panic(e) } }
+  renewables(w, t, data, p, Mutex::new(0), DedicatedCacheState::new(), "low", clock_now_ms(w) + 400L * station_jobs::DAY_MS, dedicated_hooks=hooks, steps=steps)
+  debug_assert(at.length() > 0 && at[0] == "upkeep_disk:caches", "named as it runs: " + at.join(" "))
+  debug_assert(tracker.still_running() == ["upkeep_disk"], "and itself after it")
+  debug_assert(pd_state_field(data, "lastExternalCachesAt").is_none(), "a stop is recorded as a round")
+  // a step within a step is named alone
+  let inner = steps.during("orphans", fn() -> String { steps.during("agy", fn() -> String { tracker.still_running().join(",") }) + " " + tracker.still_running().join(",") })
+  debug_assert(inner == "upkeep_disk:agy upkeep_disk:orphans", inner)
+  pd_cleanup(data)
+}
+
+test "upkeep stop: a store from before the packs' record takes the branches' last round for it" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = cp3_tmp_dir("packs-since")
+  let now = 1800000000000L
+  let day = station_jobs::REPO_BRANCHES_EVERY_MS
+  let lock = Mutex::new(0)
+  let due = fn(at : Int64) -> Bool { repo_packs_daily_due(w, data, at, lock, RepoPackState::new()) }
+  ust_put(data + "/upkeep-state.json", "{\"lastRepoBranchesAt\":" + (now - 1000L).to_string() + "}")
+  debug_assert(!due(now), "no daily pass as the station updates")
+  // the branches' next round is recorded before the packs begin, and the station stops between the two
+  debug_assert(save_field(w, data, "lastRepoBranchesAt", base_codec::json_int64(now + day)).is_ok(), "the branches' round")
+  debug_assert(due(now + day), "due a day after the round taken for it")
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "upkeep stop: what is set aside and not deleted frees nothing" (w : World) {
+  station_sys::set_world(w)
+  let (parent, dir) = cp3_tmp_dir("aside-kept")
+  let root = match real(dir) { Some(r) => r; None => panic(dir) }
+  let room = root + "/sessions/c/r"
+  let deep = StringBuilder::new()
+  for _ in 0..<130 { deep.write_string("/d") }
+  let half = deep.to_string()
+  debug_assert(station_sys::mkdir_p(room + half + half), "made")
+  // (deeper than a removal goes)
+  debug_assert(remove_set_aside(w, host_runtime::CancelToken::new(), root, room, 60000) == Ok(false), "said deleted")
+  let retiring = root + "/.retiring"
+  let left = station_sys::read_dir(retiring).unwrap_or([])
+  debug_assert(stat(room).kind == 0 && left.length() == 1, "out of its place alone")
+  debug_assert(station_sys::rename(retiring + "/" + left[0] + half + "/d", retiring + "/rest"), "no longer so deep")
+  // the next relief deletes it before it looks for more
+  let db = rw3_open_db(root + "/stillfail.db")
+  debug_assert(relieve_repos_now(w, host_runtime::CancelToken::new(), db, root, 1L, 1L, free_probe=Some(fn() -> Option[Int64] { Some(0L) })) == Ok([]), "no clone")
+  debug_assert(station_sys::read_dir(root + "/.retiring").unwrap_or([]).length() == 0, "its room not freed")
+  db.close()
+  let _ = remove_tree_under_root(parent, dir)
+}
+
+extern "C" fn upkeep_reap(pid : Int, cancel : Int) -> Int
+
+test "upkeep stop: a killed command the system does not let end yet holds the stop a moment only, and is reaped after" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  // (one not killed at all stands in for it: it ends as its input does)
+  let child = match proc::child_spawn(w, ["sh", "-c", "read x"], proc::spawn_options()) { Ok(c) => c; Err(e) => panic(e.to_string()) }
+  let pid = proc::child_pid(child)
+  let stop = ust_stopped()
+  let left = host_runtime::with_wake(stop, fn(fd : Int) -> Int { upkeep_reap(pid, fd) })
+  debug_assert(left == 1 && upkeep_child_exited_nowait(pid) == 0, "let go of while it still runs")
+  proc::child_close_stdin(w, child)
+  // timer: the system tells no one that a child was reaped
+  while upkeep_child_exited_nowait(pid) != -1 { sleep_ms(w, 1) }
+}

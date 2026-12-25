@@ -19,19 +19,36 @@ the same.
   exponent 3 (ring refused below 65537); adb's keys use 65537. `curve25519-dalek` is bumped from 4 to 5 (Cargo.toml) to
   share one copy with iroh's `ed25519-dalek`.
 
-- **PermissionFlow** (Swift, EYHN/PermissionFlow at 9b02967, as Cue's Computer Use pins it; only SystemSettingsKit and
-  PermissionFlow; station/native/screen uses it for its permission window)
-  - Cue's patches (Cue `systems/connector/salix-connect/native/macos/patches/`): the panel lists the steps
+- **PermissionFlow** (Swift, jaywcjlove/PermissionFlow v3.1.0; only SystemSettingsKit and PermissionFlow;
+  station/native/helper uses it for its permission window). Up to macOS 27.2 the app is dragged into System Settings'
+  list; from 27.3, whose lists take no drops, the panel says how to add it with the list's + (upstream's `pickerGuide`).
+  - From Cue's patches (Cue `systems/connector/salix-connect/native/macos/patches/`): the panel lists the steps
     (`guidanceSteps`) with a header that keeps its width, the drag card says the app's display name, its "Drag" label
     is the localizer's.
   - The floating panel takes any file to drag, not only an `.app` (PermissionFlowController.swift).
   - Its words are the host's (`PermissionFlowLocalizer.words`, the station's language), not a resource bundle: the
-    helper ships as one app with nothing beside its executable. PermissionFlowButton (unused, its words a bundle's)
-    is left out.
-  - The floating drop panel stays hidden until System Settings' window frame is tracked (falling back to screen bottom
-    after 1.5 s if tracking stalls, never centered over System Settings) and moves beside or above System Settings when
-    space below is too short, so it never covers the System Settings permission list (PermissionFlowController.swift,
-    FloatingDropPanel.swift, PermissionFlowPanelView.swift).
+    helper ships as one app with nothing beside its executable (PermissionFlowResources.swift keeps only the page names'
+    keys). A host without a word for 27's Accessibility pages has its word for Accessibility there.
+  - Left out: PermissionFlowButton (unused, its words a bundle's), the Calendars and Reminders status providers and the
+    extended-status products (they would link EventKit and others into the helper).
+  - The floating drop panel stays hidden until System Settings' window frame is tracked (falling back, if tracking
+    stalls for 1.5 s, to the bottom of the screen, or for the 27.3 steps to its top right corner, never centered over
+    System Settings) and moves beside or above System Settings when space below is too short, so it never covers the
+    System Settings permission list. Upstream's waiting panel shows only when it is started from a source frame
+    (PermissionFlowController.swift, FloatingDropPanel.swift, PermissionFlowPanelView.swift).
+  - The 27.3 guide is a title, numbered steps of a line each and a copy of the app's path for an app not in the list, in
+    place of upstream's text and card (PermissionFlowPane.swift, UI/PickerGuideView.swift; its look, Comma's, in
+    UI/GuideLook.swift). Its panel is beside System Settings, level with its top, or on a narrow screen over its sidebar
+    above the dialogs' buttons, never over what the steps have a person press (FloatingDropPanel.swift).
+  - The 27.3 steps follow what System Settings has up (Tracking/GuideProgress.swift, from SettingsWindowTracker.swift's
+    list of windows: owner, level and size, which need no grant). The way it works is after egoist/mygo #4168 (a step for
+    what is up, a step picked by hand kept) and AccessGuide's `Flow.swift` (the step held between two dialogs), both MIT;
+    no code of theirs is copied. That the grant was given is only ever the host's word (`grantsLooked`), and the last
+    step is shown done for a beat before the panel goes on (`isFinishing`).
+  - The host may ask macOS for the screen 1.5 s after its 27.3 steps are first shown (`requestAccess`), wherever they
+    are shown: macOS then lists the app with a switch. Let go as the panel closes or goes on to another pane.
+    `saysSteps` tells the host they are up, `isGuiding` that the panel is, which the person may have closed
+    (PermissionFlowController.swift).
 
 - **serve-sim** (Swift, EvanBacon/serve-sim at 0193e65, `packages/serve-sim/Sources`, Apache-2.0; still.fail Helper's
   `simulator.view` uses it, docs/remote-screens.md "Simulators"): only the iOS Simulator's capture and input,
@@ -62,6 +79,10 @@ the same.
   - src/guardian.rs, src/receiver.rs: receivers exit on `NoMoreSenders` so `RemoveInterface` actually stops the
     per-interface task and drops its UDP 5353 socket instead of leaking it; `guardian` holds the main v4/v6 receiver
     handles, ignores duplicate `AddInterface` requests, and keeps running when a dynamic interface receiver exits.
+- **iroh-mainline-address-lookup 0.5.0** (src/lib.rs; client/ only)
+  - The task that publishes holds the DHT, not the lookup, which holds that task: letting the lookup go ends both, and
+    the DHT's actor and UDP socket with them. Upstream's went on for as long as the process, publishing every hour.
+
 - **iroh-mdns-address-lookup 0.4.0** (src/lib.rs)
   - Multicast goes out on, and is received from, every local IPv4 interface (swarm-discovery's `add_interface_v4`),
     not only the default route's. A machine on two networks was only announced on the first.

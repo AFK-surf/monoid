@@ -110,7 +110,13 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   /// Text sharp to the pixel asked (`chroma: "444"`, an H.265 view's): captured whole-chroma (BGRA) and encoded HEVC
   /// 4:4:4 where this Mac's encoder takes it (`full`), else 4:2:0 as any (the encoder's name says which).
   let chroma444: Bool
-  var full = false
+  var full = false {
+    didSet { transferring.withLock { transferFull = full } }
+  }
+  /// Mirror of `full` guarded by `transferring` so `transferred()` reads it safely off `queue`
+  /// and keeps BGRA for 4:4:4 frames captured before `makeSession()` runs (every `full` assignment,
+  /// including a direct 4:2:0 fallback `false -> false`, updates `transferFull` via `didSet`).
+  private(set) var transferFull = false
   /// The pictures in Display P3 (`gamut: "p3"`, a video's only), else in sRGB: never the display's own space (a
   /// wide-gamut display's colours, shown as sRGB, come out washed out).
   let p3: Bool
@@ -217,6 +223,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     jpeg = (options["codec"] as? String) == "jpeg"
     hevc = (options["codec"] as? String) == "h265"
     chroma444 = hevc && (options["chroma"] as? String) == "444"
+    transferFull = chroma444
     p3 = !jpeg && (options["gamut"] as? String) == "p3"
     windowID = (options["window"] as? NSNumber).map { CGWindowID($0.uint32Value) }
     input = ScreenInput(channel: channel, displayID: displayID, gamepadMouse: (options["gamepadMouse"] as? Bool) == true)
@@ -460,19 +467,19 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   }
 
   /// `crop` of `source` (all of it: nil) scaled into a buffer of the view's own `size`: NV12 for the video's encoder,
-  /// BGRA for a JPEG.
+  /// BGRA for a JPEG or HEVC 4:4:4.
   func transferred(_ source: CVPixelBuffer, crop: CGRect?, to size: (Int, Int)) -> CVPixelBuffer? {
     transferring.lock()
     defer { transferring.unlock() }
     if transfer == nil {
       VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &transfer)
       // NV12 made (a made-up picture's) with the BT.709 matrix the encoder tags; the colours themselves left as they are.
-      // (BGRA for a JPEG, and for HEVC 4:4:4, which the encoder takes as it is)
-      if let transfer, !jpeg, !full {
+      // (BGRA for a JPEG, and for HEVC 4:4:4, which ignores the matrix; set unconditionally in case a session falls back to 4:2:0.)
+      if let transfer, !jpeg {
         VTSessionSetProperty(transfer, key: kVTPixelTransferPropertyKey_DestinationYCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
       }
     }
-    let format = jpeg || full ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+    let format = jpeg || transferFull ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
     if pool == nil || poolSize != size || poolFormat != format {
       let attributes: [CFString: Any] = [
         kCVPixelBufferPixelFormatTypeKey: format,
@@ -720,7 +727,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   /// The display woken (as a person touching the Mac does) and kept on until the view ends: a display asleep is
   /// captured black.
   func wake() {
-    let reason = "A still.fail view of this screen is open" as CFString
+    let reason = "A \(Product.name) view of this screen is open" as CFString
     var activity: IOPMAssertionID = 0
     IOPMAssertionDeclareUserActivity(reason, kIOPMUserActiveLocal, &activity)
     IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleDisplaySleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn), reason, &awake)
@@ -740,7 +747,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
 
   func stream(_ stream: SCStream, didStopWithError error: Error) {
     channel.sendJSON(4, ["stopped": error.localizedDescription])
-    shutdown(channel.fd, SHUT_RDWR)
+    channel.end()
   }
 
   /// A new picture: kept as the latest, encoded once one is wanted.
@@ -818,6 +825,11 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   /// Apple silicon Mac takes it by this name where it encodes it (one that does not refuses it: Main then).
   static let hevcMain444 = "HEVC_Main444_AutoLevel" as CFString
 
+  /// Reports whether an HEVC decoder configuration record (`hvcC`) declares 4:4:4 chroma (`chroma_format_idc == 3`).
+  static func isHevc444Config(_ hvcc: Data) -> Bool {
+    hvcc.count > 16 && (hvcc[hvcc.startIndex + 16] & 0x03) == 3
+  }
+
   /// The profiles a session of `kind` asks for, best first (the first the encoder takes is kept); `full`: 4:4:4 first.
   static func profiles(_ kind: String, full: Bool = false) -> [CFString] {
     if kind == "h265" { return (full ? [hevcMain444] : []) + [kVTProfileLevel_HEVC_Main_AutoLevel] }
@@ -836,14 +848,22 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     let lowLatency: [CFString: Any] = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true, kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true]
     let hardware: [CFString: Any] = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true]
     let h265 = hevc && (encoder.isEmpty || codec == "h265")
-    var tries: [(String, String, [CFString: Any])] = []
-    if h265 { tries += [("h265", "hardware, low latency", lowLatency), ("h265", "hardware", hardware)] }
-    tries += [("h264", "hardware, low latency", lowLatency), ("h264", "hardware", hardware), ("h264", "software", [:])]
-    for (kind, name, specification) in tries {
+    // Once 4:4:4 falls back to 4:2:0, keep 4:2:0 for subsequent resizes of this view, matching the h265 latch above.
+    let try444 = h265 && chroma444 && (encoder.isEmpty || full)
+    var tries: [(String, String, [CFString: Any], [CFString: Any]?)] = []
+    if try444 {
+      // hevc.rtvc returns noErr for HEVC_Main444_AutoLevel when imageBufferAttributes is nil yet silently outputs 4:2:0;
+      // explicit 444v imageBufferAttributes is required for true 4:4:4 output.
+      let fullAttrs: [CFString: Any] = [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange]
+      tries += [("h265", "hardware, low latency", lowLatency, fullAttrs), ("h265", "hardware", hardware, fullAttrs)]
+    }
+    if h265 { tries += [("h265", "hardware, low latency", lowLatency, nil), ("h265", "hardware", hardware, nil)] }
+    tries += [("h264", "hardware, low latency", lowLatency, nil), ("h264", "hardware", hardware, nil), ("h264", "software", [:], nil)]
+    for (kind, name, specification, sourceAttributes) in tries {
       var made: VTCompressionSession?
       let status = VTCompressionSessionCreate(
         allocator: nil, width: Int32(width), height: Int32(height), codecType: kind == "h265" ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264,
-        encoderSpecification: specification as CFDictionary, imageBufferAttributes: nil, compressedDataAllocator: nil,
+        encoderSpecification: specification as CFDictionary, imageBufferAttributes: sourceAttributes as CFDictionary?, compressedDataAllocator: nil,
         outputCallback: nil, refcon: nil, compressionSessionOut: &made)
       guard status == noErr, let made else { continue }
       let set = { (key: CFString, value: Any) in VTSessionSetProperty(made, key: key, value: value as CFTypeRef) }
@@ -853,13 +873,17 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
       _ = set(kVTCompressionPropertyKey_MaxFrameDelayCount, 0)
       // H.264: High first (CABAC and 8×8 transforms: small text finer at the same rate), still with no frames
       // reordered (no B-frames, above); Constrained High where the low-latency encoder takes only that; then Main, then
-      // Baseline (constrained where the system has it). H.265: Main.
+      // Baseline (constrained where the system has it). H.265: Main 4:4:4 when sourceAttributes asks for it, else Main.
       var profile = "default"
-      let profiles = ScreenView.profiles(kind, full: chroma444)
+      let profiles = ScreenView.profiles(kind, full: sourceAttributes != nil)
       for p in profiles
       where set(kVTCompressionPropertyKey_ProfileLevel, p) == noErr {
         profile = p as String
         break
+      }
+      if sourceAttributes != nil && profile != ScreenView.hevcMain444 as String {
+        VTCompressionSessionInvalidate(made)
+        continue
       }
       let rate = bitrate ?? max(1_000_000, width * height * 3)
       ScreenView.setRate(made, rate)
@@ -874,7 +898,11 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
       _ = set(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, 3600)
       // The pictures' colours in the stream's VUI (as each picture is tagged: `colors`).
       for (key, value) in colors { _ = set(key, value) }
-      VTCompressionSessionPrepareToEncodeFrames(made)
+      let prepared = VTCompressionSessionPrepareToEncodeFrames(made)
+      if sourceAttributes != nil && prepared != noErr {
+        VTCompressionSessionInvalidate(made)
+        continue
+      }
       finer = false
       session = made
       size = (width, height)
@@ -949,16 +977,21 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     tell(part)
     if let format = CMSampleBufferGetFormatDescription(sample),
       let atoms = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms) as? [String: Any],
-      let avcC = atoms[codec == "h265" ? "hvcC" : "avcC"] as? Data, avcC != lastConfig
+      let avcC = atoms[codec == "h265" ? "hvcC" : "avcC"] as? Data
     {
-      lastConfig = avcC
-      let dimensions = CMVideoFormatDescriptionGetDimensions(format)
-      var config = Data()
-      var w = UInt32(dimensions.width).bigEndian, h = UInt32(dimensions.height).bigEndian
-      config.append(Data(bytes: &w, count: 4))
-      config.append(Data(bytes: &h, count: 4))
-      config.append(avcC)
-      channel.send(2, config)
+      if full && codec == "h265" && !ScreenView.isHevc444Config(avcC) {
+        full = false
+      }
+      if avcC != lastConfig {
+        lastConfig = avcC
+        let dimensions = CMVideoFormatDescriptionGetDimensions(format)
+        var config = Data()
+        var w = UInt32(dimensions.width).bigEndian, h = UInt32(dimensions.height).bigEndian
+        config.append(Data(bytes: &w, count: 4))
+        config.append(Data(bytes: &h, count: 4))
+        config.append(avcC)
+        channel.send(2, config)
+      }
     }
     var key = true
     if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[CFString: Any]],

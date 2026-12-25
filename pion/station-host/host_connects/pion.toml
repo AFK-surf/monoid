@@ -33,13 +33,13 @@ terminals_proto = { path = "proto/terminals_proto" }
 base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.2", subdir = "packages/base64" }
 flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.15", subdir = "packages/flate" }
 crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.8", subdir = "packages/crypto" }
-http = { std = true }
+http = { git = "https://github.com/AFK-surf/pion.git", rev = "3ce68b25c38f0c548c39889f92d0801c31f6e098", subdir = "std/http" }
 url = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "url-v0.1.4", subdir = "packages/url" }
 websocket = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "websocket-v0.2.1", subdir = "packages/websocket" }
 http1 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "http1-v0.2.0", subdir = "packages/http1" }
-json = { std = true }
-net = { std = true }
-proc = { std = true }
+json = { git = "https://github.com/AFK-surf/pion.git", rev = "3ce68b25c38f0c548c39889f92d0801c31f6e098", subdir = "std/json" }
+net = { git = "https://github.com/AFK-surf/pion.git", rev = "3ce68b25c38f0c548c39889f92d0801c31f6e098", subdir = "std/net" }
+proc = { git = "https://github.com/AFK-surf/pion.git", rev = "3ce68b25c38f0c548c39889f92d0801c31f6e098", subdir = "std/proc" }
 
 [link.linux]
 c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c", "native/drive_own_fs.c", "native/helper_socket.c", "native/farview_reap.c", "native/sim_pdf.c", "native/desktop_linux_pad.c"]

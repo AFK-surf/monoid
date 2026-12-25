@@ -34,7 +34,7 @@ pub enum XshareMsg {
   XPageLater(XPage, host_http::Pending)
   // A session's message to another workspace's chat begun (pending: its answers taken from memory), and ended (its
   // grant kept, on disk, once that station took it, then told): session, `<workspace>/<station>`, taken.
-  XSending(String, String)
+  XSending(String, String, Channel[Bool])
   XSent(String, String, Bool, Channel[Bool])
   // An answer under a reply grant kept when it came was taken: session, `<as>/<station>`.
   XAnswered(String, String)
@@ -196,6 +196,8 @@ struct XShares {
   mut lapse_at : Int64
   // Reply grants of sends in flight, `<session>\n<grant>` → how many (index.ts `pending`).
   sending : Map[String, Int]
+  // (of each of those, the time its grant was kept at before it: `going`; -1: it was not)
+  before : Map[String, Int64]
   // What chat_list lists (`XshareHandle.listed`), and whether it is to be made again.
   listed_now : Mutex[Map[String, String]]
   mut dirty : Bool
@@ -205,29 +207,29 @@ struct XShares {
 
 pub fn XshareHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request]) -> XshareHandle {
   let h = XshareHandle::{ input: Channel::new(256), peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(128), roster_latch: host_mesh::RosterLatch::new(), roster_pending: AtomicInt::new(0), listed: Mutex::new(Map::new()) }
-  spawn(s, fn() -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else if !h.input.send(XPeer(r)) { break }; None => break } } })
-  spawn(s, fn() -> Unit { while true { match h.answers.recv() { Some(r) => { if !h.input.send(XHeard(r)) { break } }; None => break } } })
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("xshare_peers", fn() -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else if !h.input.send(XPeer(r)) { break }; None => break } } }) })
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("xshare_answers", fn() -> Unit { while true { match h.answers.recv() { Some(r) => { if !h.input.send(XHeard(r)) { break } }; None => break } } }) })
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("xshare_rosters", fn() -> Unit {
     while h.roster_latch.wait() {
       if h.roster_pending.fetch_add(1) == 0 { if !h.input.send(XshareMsg::XChanged) { break } }
     }
-  })
+  }) })
   let jobs : Channel[XWork] = Channel::new(64)
-  spawn(s, fn() -> Unit { run_xwork(w, data, plane, jobs, h.input, box) })
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("xshare_work", fn() -> Unit { run_xwork(w, data, plane, jobs, h.input, box) }) })
   // Register plane subscriptions before spawning the actor thread that reads the initial world via `plane.rosters()`:
   // `PlaneInbox` is FIFO, so `WatchRostersLatch` is guaranteed to be installed before `Rosters(to)` executes and no
   // `peers_current: false -> true` transition can be missed between the initial snapshot and latch registration.
   let _ = plane.serve(["xshare."], base_codec::json_obj([("xshare", base_codec::json_int(1))]), h.peers, 0L)
   let _ = plane.serve_outside(h.peers, 0L)
   let _ = plane.watch_rosters_latch(h.roster_latch)
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("xshare", fn() -> Unit {
     match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
       Ok(db) => {
         let now = clock_now_ms(w)
         let x = XShares::{
           w: Some(w), data: data, plane: plane, box: box, answers: h.answers, db: db, state: read_xstate(data, now), world: read_world(w, data, plane),
           asks: Map::new(), trusts: Map::new(), next: 0L, round: false, outstanding: 0, again: false, pending: false, retry_at: -1L, retry_ms: XSHARE_RETRY_MS,
-          listed: Map::new(), heard: Map::new(), authorized: Map::new(), lapsed: now, lapse_at: -1L, sending: Map::new(), listed_now: h.listed, dirty: true, jobs: jobs,
+          listed: Map::new(), heard: Map::new(), authorized: Map::new(), lapsed: now, lapse_at: -1L, sending: Map::new(), before: Map::new(), listed_now: h.listed, dirty: true, jobs: jobs,
         }
         x.run(h)
         jobs.close()
@@ -235,7 +237,7 @@ pub fn XshareHandle::start(w : World, s : Scope, data : String, plane : host_mes
       }
       Err(e) => io_eprintln(w, "xshare: the store not opened: " + e.message)
     }
-  })
+  }) })
   h
 }
 
@@ -261,12 +263,18 @@ fn XShares::run(self : XShares, h : XshareHandle) -> Unit {
   self.lapse_later()
   self.reconcile()
   self.sync_reach()
+  self.plane.reach_said()
   self.list_borrowed()
   while true {
     let now = self.now()
     let mut wait = -1L
     for at in [self.retry_at, self.lapse_at] { if at >= 0L { let left = if at > now { at - now } else { 0L }; if wait < 0L || left < wait { wait = left } } }
-    let got = if wait < 0L { match h.input.recv() { Some(m) => Ok(Some(m)); None => Ok(None) } } else { h.input.recv_timeout(wait) }
+    let got = host_runtime::recv_rest_idle(
+      wait,
+      fn() -> Option[XshareMsg] { h.input.recv() },
+      fn(ms : Int64) -> Result[Option[XshareMsg], Unit] { h.input.recv_timeout(ms) },
+      fn() -> Unit { self.db.rest() },
+    )
     match got {
       Ok(None) => break
       Err(_) => ()
@@ -276,7 +284,7 @@ fn XShares::run(self : XShares, h : XshareHandle) -> Unit {
       Ok(Some(XStore(rows))) => self.store_said(rows)
       Ok(Some(XPageAsk(page, done))) => { let _ = done.send(self.page(page)) }
       Ok(Some(XPageLater(page, done))) => { let (status, body) = self.page(page); let _ = done.send(host_http::Reply::{ status: status, body: body }) }
-      Ok(Some(XSending(session, grant))) => { let k = session + "\n" + grant; self.sending.set(k, self.sending.get(k).unwrap_or(0) + 1); self.sync_reach() }
+      Ok(Some(XSending(session, grant, done))) => { self.going(session, grant); self.sync_reach(); let _ = done.send(true) }
       Ok(Some(XSent(session, grant, took, done))) => { self.sent(session, grant, took); self.sync_reach(); let _ = done.send(true) }
       Ok(Some(XAnswered(session, grant))) => { self.answered_from(session, grant); self.sync_reach() }
       Ok(Some(XAddress(station, request, done))) => { let _ = done.send(self.address(station, request)) }

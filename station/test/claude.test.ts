@@ -19,7 +19,7 @@ import { turnAfter } from "./reference/live.ts";
 import { RenewRefused } from "../src/accounts/console.ts";
 import { claudeOAuthToken, saveClaudeToken } from "../src/accounts/oauth.ts";
 import { Said } from "../src/ops/i18n.ts";
-import { REPO_RULES_COMMAND, REPO_RULES_HOOK, hookCommand, hookNode } from "../src/agents/repo-rules.ts";
+import { REPO_RULES_COMMAND, REPO_RULES_HOOK, agyHookCommand, hookCommand, hookCommandIn, hookNode } from "../src/agents/repo-rules.ts";
 import { SLACK_SPOKEN, SPEAKS } from "../src/tools/mcp.ts";
 import { claudeProject } from "../src/read/transcript.ts";
 import { AgentsHost } from "../src/agents/mb-agents.ts";
@@ -476,6 +476,19 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     assert.equal(REPO_RULES_COMMAND, `'${process.execPath}' '${REPO_RULES_HOOK}' 2>/dev/null || true`);
     // Every word quoted for the shell that runs it, a quote in one too.
     assert.equal(hookCommand("/a b/it's.mjs", "x y", "$(z)"), `'${process.execPath}' '/a b/it'\\''s.mjs' 'x y' '$(z)' 2>/dev/null || true`);
+  });
+
+  test("a release's own program runs the hooks it knows, Node only where it cannot start", () => {
+    const [station, node] = [join("/app", "station"), join("/app", "node", "bin", "node")];
+    const [native, rules, silent, stop] = ["stillfail-station-pion", "repo-rules-hook.mjs", "subagent-hook.mjs", "agy-stop-hook.mjs"].map((name) => join(station, name));
+    const release = (path: string) => path === native || path === node;
+    assert.equal(hookCommandIn(release, rules), `'${native}' '${rules}' 2>/dev/null || '${node}' '${rules}' 2>/dev/null || true`);
+    assert.equal(hookCommandIn(release, silent, "a,b"), `'${native}' '${silent}' 'a,b' 2>/dev/null || '${node}' '${silent}' 'a,b' 2>/dev/null || true`);
+    assert.equal(agyHookCommand(rules, "linux", release), `'${native}' '${rules}' 2>/dev/null || '${node}' '${rules}' 2>/dev/null || printf '{}'`);
+    assert.equal(agyHookCommand(rules, "windows", (path) => path === `${native}.exe` || path === node), `call "${native}.exe" "${rules}" 2>nul || call "${node}" "${rules}" 2>nul || echo {}`);
+    // A hook the program does not run stays Node's, and so does each in a release without the program.
+    assert.equal(agyHookCommand(stop, "linux", release), `'${node}' '${stop}' 2>/dev/null || printf '{}'`);
+    assert.equal(hookCommandIn((path) => path === node, rules), `'${node}' '${rules}' 2>/dev/null || true`);
   });
 
   test("sets of hooks are joined event by event, none replacing another's", () => {
@@ -1005,6 +1018,37 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     release.resolve();
     await assert.rejects(pending, /agents were let go/);
     await taken.dispose();
+  });
+
+  // The Pion station's own words of a process it leaves running, held to the same file by its claude_left_snapshot_test.pion.
+  const leftByPion = (mode: "print" | "terminal"): ClaudeSnapshot =>
+    JSON.parse(JSON.parse(readFileSync(join(dirname(fake), "fixtures", "claude-left-by-pion.json"), "utf8"))[mode]);
+  const takenUp = async (tui: boolean, left: ClaudeSnapshot, events: (event: RuntimeEvent) => void) => {
+    const first = driver();
+    const o = options({ tui });
+    const session = await first.open(o, () => {});
+    await first.freeze();
+    const { runner } = session.snapshot() as ClaudeSnapshot;
+    first.detach();
+    await allLeft();
+    return driver().adopt(o, { ...left, id: session.id()!, runner }, events);
+  };
+  test("a session the Pion station left idle in print mode goes on with its next turn here", async () => {
+    const over = Promise.withResolvers<RuntimeEvent>();
+    const taken = await takenUp(false, leftByPion("print"), (event) => {
+      if (event.type === "turnEnded") over.resolve(event);
+    });
+    await taken.prompt("say:after");
+    assert.deepEqual(outcome([await over.promise]), { kind: "completed" });
+    await taken.dispose();
+  });
+  test("one the Pion station left idle in a terminal is started again here only once its own login is about to run out", async () => {
+    const left = leftByPion("terminal");
+    for (const [snapshot, again] of [[left, false], [{ ...left, machineExpires: Date.now() }, true]] as const) {
+      const taken = await takenUp(true, snapshot, () => {});
+      assert.equal(taken.outlived!(), again);
+      await taken.dispose();
+    }
   });
 
   test("a detached Claude driver cannot replace a runner the next driver has adopted", async () => {

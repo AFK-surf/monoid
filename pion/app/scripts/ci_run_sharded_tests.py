@@ -34,6 +34,7 @@ Hardening guarantees:
 from __future__ import annotations
 import argparse
 import concurrent.futures
+import contextlib
 import glob
 import hashlib
 import heapq
@@ -55,6 +56,9 @@ _ACTIVE_PROCS: set[subprocess.Popen[str]] = set()
 _ACTIVE_SNAPSHOT: tuple[subprocess.Popen[str], ...] = ()
 _CANCEL_EVENT = threading.Event()
 _FORCE_KILLED = False
+# The main thread is starting a process no one can end yet: a signal then waits until the process is known.
+_SPAWNING = False
+_HELD_SIGNAL: int | None = None
 
 
 class _CancelledError(Exception):
@@ -155,6 +159,24 @@ def _terminate_active_procs(grace_s: float = 0.5) -> None:
     _terminate_procs(procs, grace_s=grace_s)
 
 
+@contextlib.contextmanager
+def _signals_held():
+    """Hold a signal back while the main thread starts a process, then raise it. Raised inside `Popen`, it would leave
+    the started process running with no one to end it. Python runs handlers on the main thread alone."""
+    global _SPAWNING, _HELD_SIGNAL
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    _SPAWNING = True
+    try:
+        yield
+    finally:
+        _SPAWNING = False
+        held, _HELD_SIGNAL = _HELD_SIGNAL, None
+        if held is not None:
+            raise _SignalCancel(held)
+
+
 def _run_managed(
     cmd: list[str],
     *,
@@ -165,15 +187,16 @@ def _run_managed(
         with _ACTIVE_LOCK:
             if _CANCEL_EVENT.is_set():
                 raise _CancelledError("cancelled")
-            proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                env=env,
-                start_new_session=(os.name == "posix"),
-            )
-            _add_active_proc_locked(proc)
+            with _signals_held():
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    env=env,
+                    start_new_session=(os.name == "posix"),
+                )
+                _add_active_proc_locked(proc)
         stdout, stderr = proc.communicate()
     except BaseException:
         if proc is not None:
@@ -190,13 +213,18 @@ def _run_managed(
 
 
 def _handle_signal(signum: int, _frame) -> None:
+    global _HELD_SIGNAL
     already = _CANCEL_EVENT.is_set()
     _CANCEL_EVENT.set()
     if already:
         _force_kill_snapshot()
+    if _SPAWNING:
+        _HELD_SIGNAL = signum
+        return
     raise _SignalCancel(signum)
 
 
+# A test may take the test binary's World: `test "name" (w : World) {`.
 TEST_RE = re.compile(r'^test\s+"((?:\\.|[^"\\])*)"(?:\s*\([^)]*\))?\s*\{', re.M)
 PANIC_PREFIX_RE = re.compile(r"^pion panic at [^\n:]+:\d+:\s*")
 
@@ -741,7 +769,7 @@ def _main_impl() -> int:
     ap.add_argument("--known-fail-file", default=None)
     ap.add_argument("--weights-file", default=None)
     ap.add_argument("--save-testbin", default=None)
-    ap.add_argument("--build-only", action="store_true", help="Save the package testbin without running tests")
+    ap.add_argument("--build-only", action="store_true", help="Link every testbin the passes ask for and run no test")
     ap.add_argument("--reuse-testbin", default=None)
     ap.add_argument("--chunk-size", type=int, default=8)
     ap.add_argument("--jobs", type=int, default=max(1, min(os.cpu_count() or 4, 4)))
@@ -771,8 +799,6 @@ def _main_impl() -> int:
     ap.add_argument("--motion-known-fail-file", default=None)
     args = ap.parse_args()
 
-    if args.build_only and not args.save_testbin:
-        ap.error("--build-only requires --save-testbin")
     if args.save_testbin and args.reuse_testbin:
         sys.stderr.write("FAIL: --save-testbin and --reuse-testbin are mutually exclusive\n")
         return 2
@@ -787,8 +813,8 @@ def _main_impl() -> int:
     if args.judge and args.fps is None:
         sys.stderr.write("FAIL: --judge requires --fps\n")
         return 2
-    if (args.fps is not None or args.judge) and (args.save_testbin or args.reuse_testbin or args.build_only):
-        sys.stderr.write("FAIL: --save-testbin/--reuse-testbin/--build-only carry the testbin built with no defines; not with --fps/--judge\n")
+    if (args.fps is not None or args.judge) and (args.save_testbin or args.reuse_testbin):
+        sys.stderr.write("FAIL: --save-testbin/--reuse-testbin carry the testbin built with no defines; not with --fps/--judge\n")
         return 2
 
     if args.chunk_size <= 0:
@@ -860,12 +886,6 @@ def _main_impl() -> int:
     if not all_tests:
         sys.stderr.write(f"FAIL: 0 tests discovered in {args.pkg_dir}\n")
         return 2
-
-    if args.build_only:
-        with tempfile.TemporaryDirectory(prefix="pion-shard-") as tmp_dir:
-            testbin, bin_env = build_and_find_testbin(pionc, args.pkg_dir, os.path.join(tmp_dir, "testbin"), all_tests)
-            save_testbin(testbin, args.save_testbin, args.pkg_dir, all_tests, bin_env)
-        return 0
 
     selected = select_tests(
         all_tests,
@@ -988,7 +1008,7 @@ def _main_impl() -> int:
         for key, (b, bin_env) in list(built.items()):
             record_variant(key, b, bin_env, sha256_file(b))
 
-        overlap_links = len(to_build) > 1 and args.jobs >= 2 and not args.save_testbin
+        overlap_links = len(to_build) > 1 and args.jobs >= 2 and not (args.save_testbin or args.build_only)
         if to_build:
             key0, d0 = to_build[0]
             b0, env0, sha0 = link(0, d0)
@@ -1016,6 +1036,9 @@ def _main_impl() -> int:
         if args.save_testbin:
             testbin, bin_env = built[variant_key({})]
             save_testbin(testbin, args.save_testbin, args.pkg_dir, all_tests, bin_env)
+        if args.build_only:
+            print(f"Build only: ran no test of {args.pkg_dir}", flush=True)
+            return 0
         weighted_chunks = build_chunks(
             shard_tests,
             args.chunk_size,

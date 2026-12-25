@@ -55,6 +55,8 @@ pub struct Core {
   pub generation : (String, collections::OrderedMap[String, codec::Json]) -> (Int, Bool)
   pub call : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit
   pub push : (Route) -> Unit
+  /// Open Settings › Security for `workspace` ("" or the current workspace pushes it on the current stack).
+  pub open_security : (String) -> Unit
   pub pop : () -> Unit
   pub in_place : (Route) -> Unit
   pub home : () -> Unit
@@ -632,8 +634,8 @@ pub fn reset() -> Unit {
   profile_forms.v = 0
   machine_sessions.clear(loc="src/sfapp/settings/core.pion@stillfail")
   machine_sessions_asked.clear()
-  adding_reset([], false)
-  adding.serial.set(0)
+  add_here_error_sig.set("")
+  adding_seq.v = 0
   mark_pictures.v = 0
   env_form.v = 0
   versions_state.updating.clear()
@@ -658,6 +660,7 @@ pub fn reset() -> Unit {
   left_core.v = Option::None
   move_chosen.clear(loc="src/sfapp/settings/core.pion@stillfail")
   skydive_reset()
+  grants_reset()
   (fixture_open.on_reset)()
 }
 

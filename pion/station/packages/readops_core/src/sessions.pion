@@ -238,6 +238,7 @@ pub fn profiles(
     base_codec::json_obj([
       ("path", base_codec::json_str(nodepath::join(sep, [data, "config.json"]))),
       ("strict", base_codec::json_bool(false)),
+      ("tell", base_codec::json_bool(true)),
     ]),
   ) {
     Ok(base_codec::Json::Str(text)) => {

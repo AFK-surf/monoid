@@ -120,7 +120,7 @@ test "a failed software update shows its reason without a hover" {
     let update : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("station")), ("name", codec::Json::String("Station")), ("installed", codec::Json::True), ("updatable", codec::Json::True), ("state", codec::Json::String("failed")), ("shownText", codec::Json::String("0.1.6814")), ("failedText", codec::Json::String("更新失败")), ("message", codec::Json::String(reason))]))
     let core = sfbase::settings_core(src, rig_workspace)
     let t = station_part_tester(fn(p) {
-      software_row_node(p, core, "ws1/st1", fn() { Some(update) }, true, fn() { false }, fn() { false }, fn() { true }, sf::TipLayer::new(fn() { Option::None }))
+      software_row_node(p, core, "ws1/st1", fn() { typed_software_of(update) }, true, fn() { false }, fn() { false }, fn() { true }, sf::TipLayer::new(fn() { Option::None }))
     }, w=w, h=300.0, platform=platform)
     if !(t.find(reason) is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:140: \{dmath::format_double_shortest(w)} platform \{platform}") }
     if !(t.query(.Button, label="重试") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:141: expected true") }
@@ -140,7 +140,7 @@ test "a station's update said beside its name keeps clear of the name" {
     let update : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("station")), ("name", codec::Json::String("Station")), ("installed", codec::Json::True), ("updatable", codec::Json::True), ("state", codec::Json::String("idle")), ("shownText", codec::Json::String("0.1.8100")), ("done", codec::Json::String("已更新到 0.1.8100，agent 未中断")), ("channel", codec::Json::String("beta")), ("auto", codec::Json::True)]))
     let core = sfbase::settings_core(src, rig_workspace)
     let t = station_part_tester(fn(p) {
-      software_row_node(p, core, "ws1/st1", fn() { Some(update) }, true, fn() { false }, fn() { true }, fn() { true }, sf::TipLayer::new(fn() { Option::None }))
+      software_row_node(p, core, "ws1/st1", fn() { typed_software_of(update) }, true, fn() { false }, fn() { true }, fn() { true }, sf::TipLayer::new(fn() { Option::None }))
     }, w=w, h=300.0, platform=platform)
     // (the phone in the report had its words bigger: the system's setting, 1.3)
     for scale in [1.0, 1.3] {
@@ -180,7 +180,7 @@ test "an incomplete Codex offers its manager an explicit npm repair" {
     let codex : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("codex")), ("name", codec::Json::String("Codex")), ("installed", codec::Json::True), ("repairable", codec::Json::True), ("state", codec::Json::String("idle")), ("shownText", codec::Json::String("0.166.0")), ("note", codec::Json::String("Codex 缺少执行组件"))]))
     let core = sfbase::settings_core(src, rig_workspace)
     let t = station_part_tester(fn(p) {
-      software_row_node(p, core, "ws1/st1", fn() { Some(codex) }, true, fn() { false }, fn() { false }, fn() { true }, sf::TipLayer::new(fn() { Option::None }))
+      software_row_node(p, core, "ws1/st1", fn() { typed_software_of(codex) }, true, fn() { false }, fn() { false }, fn() { true }, sf::TipLayer::new(fn() { Option::None }))
     }, w=w, h=300.0, platform=platform)
     if !(t.query(.Button, label="用 npm 修复") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:212: \{dmath::format_double_shortest(w)} platform \{platform}") }
     t.click(.Button, label="用 npm 修复")
@@ -427,6 +427,35 @@ fn s3_target_topic(s : sfbase::Source, name : String, params : collections::Orde
 fn assert_s3_target_options(payload : codec::Json, expected : codec::Json, at : String) -> Unit {
   for key in ["forcePathStyle", "includeAttachments", "includeTranscripts"] {
     if settings::field(Some(payload), key) != Some(expected) { panic(at + " changed " + key) }
+  }
+}
+
+test "a joined workspace's admin changes the switches and is offered no S3 target control" {
+  let words = "备份到自己的存储桶，目前只能在主工作区里设置"
+  for item in [(390.0, 2), (1280.0, 0)] {
+    let (width, platform) = item
+    for workspace in [false, true] {
+      let at = (if workspace { "workspace " } else { "station " }) + width.to_string()
+      let open = fn(mode : String) {
+        let t = setting_tester(if workspace { .Backup } else { .StationBackup("ws1/st1") }, width, platform=platform, mode=mode, h=2600.0)
+        t.run_for(ui::move_most_ms)
+        t
+      }
+      // a Tester is read out before the next is made
+      let read = fn(mode : String) {
+        let t = open(mode)
+        let shown : Array[String] = []
+        for word in ["编辑", "添加", words, "Cloudflare R2"] {
+          if t.find(word) is Some(_) { shown.push(word) }
+        }
+        (shown.join(" | "), t.squeeze_faults())
+      }
+      let (home, home_faults) = read(if workspace { "settings-backup" } else { "settings-backup-station" })
+      let (joined, faults) = read(if workspace { "settings-backup-joined" } else { "settings-backup-station-joined" })
+      if home != "编辑 | 添加 | Cloudflare R2" { panic(at + ": the home workspace is offered them: " + home) }
+      if joined != words + " | Cloudflare R2" { panic(at + ": a joined workspace is told where they are set: " + joined) }
+      if faults != home_faults { panic(at + ": " + faults.join(" | ")) }
+    }
   }
 }
 
@@ -1965,7 +1994,8 @@ test "a station's overview: its browser one row opening it, the agents' pages an
     let core = sfbase::settings_core(src, rig_workspace)
     let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
     let s = fn() { settings::station_of(core, here(), "ws1/st1") }
-    let keys = station_overview_keys(core, here, s())
+    let sv = sfbase::station_view_of(s())
+    let keys = station_overview_keys(core, here, "ws1/st1", "st1", station_online(sv), station_silent(sv), station_has_host(sv), terminals_offered(core, sv), sfbase::station_console_only_t(sv), station_has_drive(sv), true)
     if !(keys.contains("allScreens")) { panic("assertion failed at station_page_wbtest.mbt:1507: allScreens key: \{at}") }
     let t = station_part_tester(fn(p) {
       p.gap(.Is(20.0), loc="src/sfpages/station_page_wbtest.mbt:1509:7-1509:22@stillfail") |> ignore
@@ -2044,7 +2074,7 @@ test "gone back, updating by itself held till a newer release says so under the 
     let held : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("station")), ("name", codec::Json::String("Station")), ("installed", codec::Json::True), ("updatable", codec::Json::True), ("state", codec::Json::String("idle")), ("shownText", codec::Json::String("0.1.1290")), ("latest", codec::Json::String("0.1.1300")), ("newer", codec::Json::True), ("channel", codec::Json::String("stable")), ("auto", codec::Json::False), ("autoAfter", codec::Json::String("0.1.1300"))]))
     let core = sfbase::settings_core(src, rig_workspace)
     let t = station_part_tester(fn(p) {
-      software_row_node(p, core, "ws1/st1", fn() { Some(held) }, true, fn() { false }, fn() { false }, fn() { true }, sf::TipLayer::new(fn() { Option::None }))
+      software_row_node(p, core, "ws1/st1", fn() { typed_software_of(held) }, true, fn() { false }, fn() { false }, fn() { true }, sf::TipLayer::new(fn() { Option::None }))
     }, w=w, h=400.0, platform=platform)
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
     if !(t.find("自动更新暂停到 0.1.1300 之后的版本") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:1591: " + at) }
@@ -2075,7 +2105,7 @@ test "retrying a failed restore asks first and stays with the same station page"
     ])
     let token = [1]
     let t = station_part_tester(fn(p) {
-      software_row_node(p, core, "ws1/st1", fn() { Some(row) }, true, fn() { false }, fn() { false }, fn() { true }, sf::TipLayer::new(fn() { Option::None }), active_token=fn() { token[0] })
+      software_row_node(p, core, "ws1/st1", fn() { typed_software_of(row) }, true, fn() { false }, fn() { false }, fn() { true }, sf::TipLayer::new(fn() { Option::None }), active_token=fn() { token[0] })
     }, w=390.0, h=720.0, platform=2)
     t.click(.Button, label=sf::t("common.retry"))
     t.draw()
@@ -2140,7 +2170,7 @@ test "an overridden station with autoWhen shows override status, hides auto swit
     let row_json : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("station")), ("name", codec::Json::String("Station")), ("installed", codec::Json::True), ("updatable", codec::Json::True), ("state", codec::Json::String("idle")), ("shownText", codec::Json::String("本地替换版（基于 0.1.1288）")), ("latest", codec::Json::String("0.1.1300")), ("overridden", codec::Json::True), ("overrideBase", codec::Json::String("0.1.1288")), ("overrideKind", codec::Json::String("overlay")), ("overrideNote", codec::Json::String("mm2 overview 扇出热修复")), ("autoWhen", codec::Json::Array([codec::Json::String("#8270"), codec::Json::String("FB-123")])), ("channel", codec::Json::String("stable")), ("auto", codec::Json::False)]))
     let core = sfbase::settings_core(src, rig_workspace)
     let rt = station_part_tester(fn(p) {
-      software_row_node(p, core, "ws1/st1", fn() { Some(row_json) }, true, fn() { false }, fn() { false }, fn() { true }, sf::TipLayer::new(fn() { Option::None }))
+      software_row_node(p, core, "ws1/st1", fn() { typed_software_of(row_json) }, true, fn() { false }, fn() { false }, fn() { true }, sf::TipLayer::new(fn() { Option::None }))
     }, w=w, h=400.0, platform=platform)
     for scale in [1.0, 1.3] {
       rt.set_font_scale(scale)
@@ -2164,7 +2194,7 @@ test "an overridden station with autoHeld shows paused note and restore button c
     let held : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("station")), ("name", codec::Json::String("Station")), ("installed", codec::Json::True), ("updatable", codec::Json::True), ("state", codec::Json::String("idle")), ("shownText", codec::Json::String("本地替换版")), ("overridden", codec::Json::True), ("autoHeld", codec::Json::True), ("channel", codec::Json::String("stable")), ("auto", codec::Json::False)]))
     let core = sfbase::settings_core(src, rig_workspace)
     let t = station_part_tester(fn(p) {
-      software_row_node(p, core, "ws1/st1", fn() { Some(held) }, true, fn() { false }, fn() { false }, fn() { true }, sf::TipLayer::new(fn() { Option::None }))
+      software_row_node(p, core, "ws1/st1", fn() { typed_software_of(held) }, true, fn() { false }, fn() { false }, fn() { true }, sf::TipLayer::new(fn() { Option::None }))
     }, w=w, h=400.0, platform=platform)
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
     if !(t.find("本地替换中，已暂停自动更新") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:1678: " + at) }
@@ -2280,9 +2310,9 @@ test "single GPU uses GPU label without index while VRAM-only and unmeasured GPU
   let pct_gpu = settings::obj([("big", codec::Json::String("79")), ("unit", codec::Json::String("%")), ("left", codec::Json::Number(79.0, Option::None)), ("level", codec::Json::String("ok")), ("title", codec::Json::String("GPU 空闲率")), ("titleShort", codec::Json::String("GPU 空闲")), ("total", codec::Json::String("16 核")), ("model", codec::Json::String("Apple M1 Pro"))])
   let vram_gpu = settings::obj([("big", codec::Json::String("20.0")), ("unit", codec::Json::String("GB")), ("left", codec::Json::Number(83.0, Option::None)), ("level", codec::Json::String("ok")), ("title", codec::Json::String("GPU 可用显存")), ("titleShort", codec::Json::String("可用显存")), ("total", codec::Json::String("总显存 24 GB")), ("model", codec::Json::String("RTX 4090"))])
   let dash_gpu = settings::obj([("big", codec::Json::String("—")), ("unit", codec::Json::String("")), ("left", codec::Json::Number(100.0, Option::None)), ("level", codec::Json::String("ok")), ("title", codec::Json::String("GPU 空闲率")), ("titleShort", codec::Json::String("GPU 空闲")), ("total", codec::Json::String("显存 16G")), ("model", codec::Json::String("AMD Radeon"))])
-  let (d1, _) = station_dials_of([], [pct_gpu], true)
+  let (d1, _) = station_dials_of([], typed_gpus_of([pct_gpu]), true)
   if !(d1[0].label == "GPU 占用率" && d1[0].number == "21" && d1[0].turns) { panic("single percentage GPU should turn to GPU 占用率 21") }
-  let (d2, _) = station_dials_of([], [vram_gpu, dash_gpu], true)
+  let (d2, _) = station_dials_of([], typed_gpus_of([vram_gpu, dash_gpu]), true)
   if !(d2[0].label == "GPU 可用显存" && d2[0].number == "20.0" && !d2[0].turns) { panic("VRAM-only GPU should not turn") }
   if !(d2[1].label == "GPU 空闲率" && d2[1].number == "—" && !d2[1].turns) { panic("unmeasured GPU should not turn") }
 }
@@ -3377,7 +3407,7 @@ test "MCP: what the page knows of the stations, told apart: hosted, away with no
   wholes.set("d", settings::obj([("overview", settings::obj([("mcpServers", codec::Json::Array([srv("z", false)]))]))]))
   let rows = [st("a", true), st("b", true), st("c", true), st("d", false), st("e", false)]
   let t = mcp_tally(rows, fn(a) { settings::Read::{ value: wholes.get(a), error: Option::None, version: 0 } })
-  if collections::arr_map(t.served, fn(x) { settings::text(Some(x), "key") }) != ["a/x", "a/y", "d/z"] { panic("served wrong") }
+  if collections::arr_map(t.served, fn(x) { x.key }) != ["a/x", "a/y", "d/z"] { panic("served wrong") }
   if t.offline != 1 || t.reading != 1 || t.online != 3 || t.shared != 1 { panic("counts wrong: \{t.offline} \{t.reading} \{t.online} \{t.shared}") }
   if mcp_default_host(rows, t.served) != "a" { panic("default host not the first hosting one") }
   // (one up that could not be read: with those away, never read without end)
@@ -3598,8 +3628,8 @@ test "归档后本地保留: shown only where the station says it, the steps wit
   if !(en_one.contains(("1", "1 day")) && en_one.contains(("7", "7 days (default)")) && en_one.contains(("15", "15 days"))) { panic("en days: \{repr_array(collections::arr_map(en_one, fn(c) { c.1 }))}") }
   if !(en_seven.contains(("7", "7 days (default)"))) { panic("en 7 days") }
   // (a station before the cloud archive says none: nothing to set; a whole number from 0 up is the station's)
-  let bk = fn(v : codec::Json) { Some(settings::obj([("evictArchivedAfterDays", v)])) }
-  if !(copies_evict_of(Some(settings::obj([]))) is Option::None) { panic("absent: none") }
+  let bk = fn(v : codec::Json) { sfbase::copy_backup_from_json(Some(settings::obj([("evictArchivedAfterDays", v)]))) }
+  if !(copies_evict_of(sfbase::copy_backup_from_json(Some(settings::obj([])))) is Option::None) { panic("absent: none") }
   if !(copies_evict_of(bk(codec::Json::Number(0.0, Option::None))) == Some(0.0)) { panic("0: kept") }
   if !(copies_evict_of(bk(codec::Json::Number(1.5, Option::None))) is Option::None && copies_evict_of(bk(codec::Json::Number(-1.0, Option::None))) is Option::None && copies_evict_of(bk(codec::Json::String("15"))) is Option::None) { panic("not a whole number of days: none") }
   // Per-station page, on a phone (320 and 390) and a computer, at every frame rate the app is held to
@@ -3748,6 +3778,32 @@ test "归档后本地保留: shown only where the station says it, the steps wit
   if !(old_calls.length() == 1) { panic("the station that keeps days alone asked: \{old_calls.length()}") }
   if !(settings::text(Some(old_calls[0]), "station").ends_with("st1") && settings::number(Some(old_calls[0]), "evictArchivedAfterDays") == 30.0) { panic("30 days to Willow") }
   if !(sfbase::toast_words() == "已应用到 1 台，1 台离线或版本过旧未更新") { panic("Maple said not updated: \{sfbase::toast_words()}") }
+}
+
+///|
+test "when software was last checked is a row of its card: its words begin where the others' do, with a row's room under them" {
+  let t = setting_tester(.Station("ws1/st1"), 390.0, platform=2, h=2400.0, ready=fn() {
+    settings::station_parts.put("ws1/st1", "settings")
+  })
+  t.run_for(ui::move_most_ms)
+  t.draw()
+  let words = t.words()
+  let find = fn(said : String) {
+    match collections::arr_search_by(words, fn(x) { x.0.starts_with(said) }) {
+      Some(i) => words[i]
+      Option::None => panic("missing \{said}")
+    }
+  }
+  let newer = find("有新版本")
+  let checked = find("上次检查")
+  let next = find("权限")
+  if (newer.1 - checked.1).abs() > 0.5 {
+    panic("its words begin at \{dmath::format_double_shortest(checked.1)}, the others' at \{dmath::format_double_shortest(newer.1)}")
+  }
+  let under = next.2 - (checked.2 + checked.4)
+  if under < 40.0 {
+    panic("only \{dmath::format_double_shortest(under)} from its words to the next section: the row has no room under them")
+  }
 }
 
 ///|
@@ -3928,8 +3984,8 @@ test "FB-153: retrying clears old inline error, updating state hides RPC error, 
   let core = sfbase::settings_core(src, rig_workspace)
   let tips = sf::TipLayer::new(fn() { Option::None })
   let t = station_part_tester(fn(p) {
-    software_row_node(p, core, "ws1/st1", fn() { Some(codex_row.get()) }, true, fn() { false }, fn() { false }, fn() { true }, tips)
-    software_row_node(p, core, "ws1/st1", fn() { Some(gemini_row.get()) }, true, fn() { false }, fn() { false }, fn() { true }, tips)
+    software_row_node(p, core, "ws1/st1", fn() { typed_software_of(codex_row.get()) }, true, fn() { false }, fn() { false }, fn() { true }, tips)
+    software_row_node(p, core, "ws1/st1", fn() { typed_software_of(gemini_row.get()) }, true, fn() { false }, fn() { false }, fn() { true }, tips)
   }, w=390.0, h=600.0, platform=2)
   let install_buttons = fn() { collections::arr_filter(t.words(), fn(x) { x.0 == "安装" }) }
   let buttons = install_buttons()
@@ -4231,7 +4287,7 @@ test "expanded station variables fit inside the settings card in both looks" {
     let core = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
     let station = settings::obj([("overview", settings::obj([("agentEnv", codec::Json::Array([]))]))])
     let t = station_part_tester(fn(p) {
-      station_system_node(p, core, "ws1/st1", fn() { Some(station) }, true, fn() { true })
+      station_system_node(p, core, "ws1/st1", fn() { Some(sfbase::station_view_from_json(station)) }, true, fn() { true })
     }, w=390.0, h=900.0, platform=1)
     t.tap_text("Agent 环境变量")
     t.run_for(ui::move_most_ms)
@@ -4366,7 +4422,7 @@ test "uninstalled runtime rows hide 未安装 and place 安装 inline at the tra
           sf::group_node(p, fn(g) {
             software_list_node(g, core, "ws1/st1", fn() {
               match rows {
-                codec::Json::Array(xs) => xs
+                codec::Json::Array(xs) => collections::arr_map(xs, sfbase::software_version_from_json)
                 _ => []
               }
             }, true, fn() { false }, fn() { true }, fn() { true }, fn(id) { id == "mistral" }, tips)
@@ -4485,7 +4541,7 @@ test "uninstalled runtime rows hide 未安装 and place 安装 inline at the tra
   let tips_tr = sf::TipLayer::new(fn() { Option::None })
   let t_tr = station_part_tester(fn(p) {
     sf::group_node(p, fn(g) {
-      software_row_node(g, core_tr, "ws1/st1", fn() { Some(row_sig.get()) }, true, fn() { false }, fn() { false }, fn() { true }, tips_tr)
+      software_row_node(g, core_tr, "ws1/st1", fn() { typed_software_of(row_sig.get()) }, true, fn() { false }, fn() { false }, fn() { true }, tips_tr)
     }, loc="src/sfpages/station_page_wbtest.mbt@stillfail")
   }, w=390.0, h=400.0, platform=2)
   t_tr.run_for(ui::move_most_ms)
@@ -4524,7 +4580,7 @@ test "uninstalled runtime rows hide 未安装 and place 安装 inline at the tra
     let tips_ro = sf::TipLayer::new(fn() { Option::None })
     let t_ro = station_part_tester(fn(p) {
       sf::group_node(p, fn(g) {
-        software_row_node(g, core_ro, "ws1/st1", fn() { Some(mk_copilot("idle", false)) }, is_mgr, fn() { false }, fn() { false }, fn() { is_online }, tips_ro)
+        software_row_node(g, core_ro, "ws1/st1", fn() { typed_software_of(mk_copilot("idle", false)) }, is_mgr, fn() { false }, fn() { false }, fn() { is_online }, tips_ro)
       }, loc="src/sfpages/station_page_wbtest.mbt@stillfail")
     }, w=390.0, h=400.0, platform=2)
     t_ro.run_for(ui::move_most_ms)

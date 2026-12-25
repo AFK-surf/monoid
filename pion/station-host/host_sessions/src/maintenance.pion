@@ -37,6 +37,7 @@ fn CloseWaiter::answer(self : CloseWaiter, r : host_http::Reply) -> Unit {
 // A chat is held (never scheduled by deliver_pending / waiting timers) while EITHER lock is active.
 struct RoomUses {
   counts : Mutex[Map[String,Int]]
+  holds : RoomHolds
   stopped : Mutex[Map[String,Bool]]
   restoring : Mutex[Map[String,Bool]]
   closing : Mutex[Map[String,Bool]]
@@ -62,6 +63,7 @@ struct RoomUses {
 fn RoomUses::new(pack_control : Option[host_upkeep::ColdPackControl] = None) -> RoomUses {
   RoomUses::{
     counts: Mutex::new(Map::new()),
+    holds: RoomHolds::new(),
     stopped: Mutex::new(Map::new()),
     restoring: Mutex::new(Map::new()),
     closing: Mutex::new(Map::new()),
@@ -279,7 +281,8 @@ fn RoomUses::take_deferred_recovery(self : RoomUses, key : String) -> Option[(St
   out
 }
 
-fn RoomUses::start(self : RoomUses,key : String,exclusive : Bool) -> Bool {
+// `what` names the work for a stop that waits for it (room_holds.pion).
+fn RoomUses::start(self : RoomUses,key : String,exclusive : Bool,what~ : String = "other",at_us~ : Option[Int64] = None) -> Bool {
   self.counts.with_lock(fn(counts) {
     let is_closing = self.closing.with_lock(fn(closing) {
       let is_closing = closing.contains(key)
@@ -288,7 +291,10 @@ fn RoomUses::start(self : RoomUses,key : String,exclusive : Bool) -> Bool {
     if is_closing { false } else {
       let n = counts.get(key).unwrap_or(0)
       let ok = if exclusive { n == 0 } else { n >= 0 }
-      if ok { counts.set(key,if exclusive { -1 } else { n+1 }) }
+      if ok {
+        counts.set(key,if exclusive { -1 } else { n+1 })
+        self.holds.note(key, what, at_us.unwrap_or(clock_monotonic_us()))
+      }
       ok
     }
   })
@@ -305,6 +311,7 @@ fn RoomUses::start_restore(self : RoomUses,key : String) -> Bool {
       let ok = n == 0
       if ok {
         counts.set(key,-1)
+        self.holds.note(key, "restore", clock_monotonic_us())
         self.restoring.with_lock(fn(restoring) {
           restoring.set(key,true)
         })
@@ -501,12 +508,19 @@ fn RoomUses::end(self : RoomUses,key : String) -> Unit {
       counts.set(key,n-1)
     } else {
       let _ = counts.remove(key)
+      self.holds.clear(key)
       self.restoring.with_lock(fn(restoring) {
         let _ = restoring.remove(key)
       })
       if n == -1 { let _ = self.release_seq.fetch_add(1) }
     }
   })
+}
+
+// One of the commands that share a room (`start` not exclusive) let go here, not through the mailbox.
+fn RoomUses::end_shared(self : RoomUses,key : String,what : String) -> Unit {
+  self.holds.let_go(key, what)
+  self.end(key)
 }
 
 fn RoomUses::end_stopped(self : RoomUses,key : String) -> Unit {
@@ -521,6 +535,14 @@ fn RoomUses::end_stopped(self : RoomUses,key : String) -> Unit {
 /// How many holds `held` reads were let go so far (`release_seq`).
 fn RoomUses::release_gen(self : RoomUses) -> Int {
   self.release_seq.load()
+}
+
+fn RoomUses::is_exclusive(self : RoomUses,key : String) -> Bool {
+  let excl = self.counts.with_lock(fn(counts) {
+    let excl = counts.get(key) == Some(-1)
+    excl
+  })
+  excl
 }
 
 fn RoomUses::held(self : RoomUses,key : String) -> Bool {
@@ -583,7 +605,7 @@ fn lease_orphan_path(jobs : station_jobs::JobManager, owner : TurnOwner, room_pa
   if room_path == "" { return false }
   let real_room = station_sys::realpath(room_path).unwrap_or(room_path)
   if jobs.any_room_job(fn(j : station_jobs::JobRecord) -> Bool { same_room(j.cwd, real_room) }) { return false }
-  owner.rooms.start(real_room, true)
+  owner.rooms.start(real_room, true, what="orphan")
 }
 
 pub fn orphan_room_lease(box : host_runtime::Mailbox[Request]) -> (String, () -> Result[Unit, String]) -> Result[Bool, String] {
@@ -610,7 +632,7 @@ fn lease_room(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,
   let row = match db.first("SELECT workspace FROM sessions WHERE key=?1 AND COALESCE(running,0)=0 AND " + check,args) { Ok(Some(r)) => r; _ => return false }
   let ws = match station_sys::realpath(text_column(row,"workspace")) { Some(s) => s; None => return false }
   if jobs.any_room_job(fn(j : station_jobs::JobRecord) -> Bool { j.session == key || same_room(j.cwd, ws) }) { return false }
-  owner.rooms.start(key,true)
+  owner.rooms.start(key,true,what=if archived { "pack" } else { "reclaim" })
 }
 
 fn RoomUses::writing(self : RoomUses, key : String) -> Bool {
@@ -682,12 +704,20 @@ fn room_job_path_for_hold(workspace : String, archived : Bool) -> Result[Option[
 // A chat held while it is handed over (sessions/hub.ts `holdChat`): not in a turn, its warm runner ended, then leased as
 // an idle room is, so no turn starts until it is let go. Archived chats may be held for move too.
 fn hold_for_move(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,key : String) -> MoveHoldResult {
-  if owner.active.contains(key) || has_suspended_turn(owner, key) || owner.rooms.writing(key) { return MoveHoldResult::Busy }
+  if owner.active.contains(key) || has_suspended_turn(owner, key) || owner.rooms.writing(key) || owner.failover.handoff_in_flight.contains(key) || calls_behind(owner, key) { return MoveHoldResult::Busy }
   detach_warm_for_retry(owner,key)
   if owner.warm.contains(key) { return MoveHoldResult::Busy }
-  let row = match db.first("SELECT archived_at, COALESCE(running,0) AS running, workspace FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
+  let row = match db.first("SELECT archived_at, COALESCE(running,0) AS running, workspace, COALESCE(ws,'') AS ws FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     Ok(None) => return MoveHoldResult::Missing
+    Err(e) => return MoveHoldResult::Failed(e.message)
+  }
+  if handoff_ws_is_inactive(text_column(row, "ws")) {
+    return MoveHoldResult::Missing
+  }
+  match db.first("SELECT 1 FROM handed_over WHERE session=?1 LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(_)) => return MoveHoldResult::Missing
+    Ok(None) => ()
     Err(e) => return MoveHoldResult::Failed(e.message)
   }
   let running = match sql_db::row_val(row, "running") { Num(d, _) => d.to_int64() != 0L; _ => false }
@@ -704,7 +734,7 @@ fn hold_for_move(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwn
   }) {
     return MoveHoldResult::Busy
   }
-  if owner.rooms.start(key, true) { MoveHoldResult::Held } else { MoveHoldResult::Busy }
+  if owner.rooms.start(key, true, what="move") { MoveHoldResult::Held } else { MoveHoldResult::Busy }
 }
 
 // A chat held because it arrived stopped: orthogonal to maintenance/handover (`counts = -1`) and idempotent.
@@ -734,7 +764,8 @@ fn handle_hold_stopped(db : sql_db::Db,jobs : station_jobs::JobManager,owner : T
   let _ = ch.send(held)
 }
 
-fn release_room(box : host_runtime::Mailbox[Request], rooms : RoomUses, key : String) -> Unit {
+fn release_room(box : host_runtime::Mailbox[Request], rooms : RoomUses, key : String, what : String) -> Unit {
+  rooms.holds.let_go(key, what)
   if box.send(Request::Release(key)) {
     wake()
   } else {
@@ -785,12 +816,12 @@ fn restore_arrived_holds(db : sql_db::Db,jobs : station_jobs::JobManager,owner :
   }
 }
 
-fn with_room(db : sql_db::Db,cache : SessionPathsCache,box : host_runtime::Mailbox[Request],rooms : RoomUses,key : String,at : Int64,archived : Bool,work : () -> Result[Unit,String]) -> Result[Bool,String] {
+fn with_room(db : sql_db::Db,cache : SessionPathsCache,box : host_runtime::Mailbox[Request],rooms : RoomUses,key : String,at : Int64,archived : Bool,stop : host_runtime::CancelToken,work : () -> Result[Unit,String]) -> Result[Bool,String] {
   let reply : Channel[Bool] = Channel::new(1)
   if !box.send(Request::Lease(key,at,archived,reply)) { return Err("station stopping") }
   wake()
   if reply.recv() != Some(true) { return Ok(false) }
-  let result = if exclusive_paths_cached(db, key, cache=Some(cache)) {
+  let result = if exclusive_paths_cached(db, key, stop=Some(stop), cache=Some(cache)) && !host_runtime::cancelled(stop) {
     match work() { Ok(_) => Ok(true); Err(e) => Err(e) }
   } else { Ok(false) }
   if box.send(Request::Release(key)) { wake() } else { rooms.end(key) }
@@ -818,12 +849,12 @@ pub fn session_maintenance_for_box(w : World, data : String, box : host_runtime:
   }
 }
 
-fn patrol_rooms(w : World,data : String,box : host_runtime::Mailbox[Request],rooms : RoomUses,limits : host_upkeep::WorkspaceWatch,stop : host_runtime::CancelToken) -> Unit {
+fn patrol_rooms(w : World,data : String,box : host_runtime::Mailbox[Request],rooms : RoomUses,limits : host_upkeep::WorkspaceWatch,stop : host_runtime::CancelToken,started : Option[Int64] = None,step_ms : Int = 60000) -> Unit {
   let cache = SessionPathsCache::new()
   let owner = host_upkeep::SessionMaintenance::{
-    with_idle:fn(db : sql_db::Db, k : String,at : Int64,action : () -> Result[Unit,String]) -> Result[Bool,String] { with_room(db,cache,box,rooms,k,at,false,action) },
-    with_archived:fn(db : sql_db::Db, k : String,at : Int64,action : () -> Result[Unit,String]) -> Result[Bool,String] { with_room(db,cache,box,rooms,k,at,true,action) },
+    with_idle:fn(db : sql_db::Db, k : String,at : Int64,action : () -> Result[Unit,String]) -> Result[Bool,String] { with_room(db,cache,box,rooms,k,at,false,stop,action) },
+    with_archived:fn(db : sql_db::Db, k : String,at : Int64,action : () -> Result[Unit,String]) -> Result[Bool,String] { with_room(db,cache,box,rooms,k,at,true,stop,action) },
     pack_history:fn(k : String,t : host_runtime::CancelToken) -> Result[Unit,String] { pack_session_history(w,data,k,t=t) }
   }
-  match host_upkeep::patrol_sessions(Some(w),stop,data,owner,0L,fn(db : sql_db::Db,now : Int64) -> Result[Unit,String] { measure_working(w,data,db,box,limits,now,stop) }) { Err(e) => io_eprintln(w,e); _ => () }
+  match host_upkeep::patrol_sessions(Some(w),stop,data,owner,fn() -> Option[Int64] { archive_policy_age(data) },fn(db : sql_db::Db,now : Int64) -> Result[Unit,String] { measure_working(w,data,db,box,limits,now,stop) },step_ms=step_ms,started=started,pack_control=rooms.pack_control) { Err(e) => io_eprintln(w,e); _ => () }
 }

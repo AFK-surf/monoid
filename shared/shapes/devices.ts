@@ -72,7 +72,13 @@ export const DEVICE_SHAPES: Record<string, Shape> = {
     ["requests", vec("RigRequestRow")],
     ["host", opt("HostRow"), { doc: "Its machine and meters as it last said them to the station that heard it last; absent while none has\nsaid them or it was not reached since." }],
     ["software", opt("SoftwareVersion"), { doc: "Its own station software as it last said it (version, latest, auto-update); absent from a rig before software reporting." }],
+    ["network", opt("RigNetwork"), { doc: "Its network settings (Mainline DHT) as it last said them; absent from a rig before network reporting." }],
   ], { doc: "A rig of a workspace (the `rigs` topic's `rigs`)." }),
+  RigNetwork: struct([
+    ["dht", "bool", { doc: "Whether Mainline DHT relay discovery is enabled on this rig." }],
+    ["dhtDefault", opt("bool"), { doc: "The automatic default for DHT based on connected workspace station count." }],
+    ["dhtEnvOff", opt("bool"), { doc: "True when STILLFAIL_NO_DHT=1 is set in the rig's environment." }],
+  ], { doc: "A rig's network settings as it last said them." }),
   DeviceGrant: struct([
     ["request", "String"],
     ["station", "String", { doc: "The station (its id) whose chat holds it." }],
@@ -305,8 +311,14 @@ export const DEVICE_SHAPES: Record<string, Shape> = {
     ["line", "String", { said: true, doc: "What it is and who is on it, as its station's list says (`ScreenItem.line`)." }],
     ["agent", "bool", { default: true, doc: "An agent drives it now." }],
   ], { doc: "One of the screens of a chat's station (`ChatView.screens`)." }),
+  WaitingPhone: struct([
+    ["state", "String", { doc: "`unauthorized` (its person has not allowed debugging) or `offline` (it does not answer)." }],
+    ["name", "String", { said: true, doc: "Its model, or words for a phone where adb does not know it yet." }],
+    ["line", "String", { said: true, doc: "What to do about it." }],
+  ], { doc: "A phone plugged into a station that nothing can open yet (`ScreensView.phones`): said, never opened." }),
   ScreensView: struct([
     ["screens", vec("ScreenItem")],
+    ["phones", opt(vec("WaitingPhone")), { doc: "Phones plugged into the station that nothing can open yet, and why; left out when none." }],
     ["browser", opt("bool"), { doc: "The station can open and keep browser pages for people (`screen.openBrowser`)." }],
     ["outdated", "bool", { doc: "The station is from before screens: it has none to show until it is updated." }],
     ["control", "bool", { doc: "The viewer may drive them (a read-only member only sees)." }],

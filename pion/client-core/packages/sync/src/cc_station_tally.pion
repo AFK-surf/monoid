@@ -112,6 +112,9 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
       if changed.contains("chat") || changed.contains("part") || changed.contains("connects") {
         self.page_overview_changed(st)
       }
+      if changed.contains("profiles") {
+        self.chat_accounts_touched(st)
+      }
       s.overviews.push((st, changed, delta))
       s.stations = true
       if changed.contains("connects") {
@@ -229,7 +232,7 @@ fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally,
     t.chat = true
     t.chat_all = true
     s.now.push(("tags", fn(topic : protocol::Topic) -> Bool { topic_text(topic, "scope") == at }))
-    s.now.push(("archive", fn(topic : protocol::Topic) -> Bool { topic_scope(self, topic) == at }))
+    s.now.push(("archive", self.archives_moved()))
   } else if kind == "history_threads" {
     s.now.push(("chat", fn(topic : protocol::Topic) -> Bool { topic_text(topic, "station") == at }))
   } else if kind == "history_catching" || kind == "counts_running" || kind == "chats_listed" {
@@ -558,6 +561,8 @@ pub fn ClientCore::station_tally_refresh(
         let ev_ws = self.membership.station_workspace(ev.0, fallback_ws=self.workspace)
         if ev_ws.length() > 0 && t_ws.length() > 0 && t_ws != ev_ws { continue }
         if overview_changes_pick(ev.1, ev.0, tst, of_name, delta=ev.2) { return true }
+        // (a panel opened lists what every station up runs, one sharing nothing too: `choose_with_elsewhere`)
+        if (of_name == "new" || session.is_some()) && self.choose.other_stations.contains(choose_pick_key(tst, of_name)) && overview_changes_model(ev.1, delta=ev.2) { return true }
         if pick_follows_auto_pool(of_name) && auto_overview_changes_pick(ev.1, ev.2) {
           if watch_auto.is_none() { watch_auto = Some(self.choose_pick_watches_auto_pool(auto_ws, tst, of_name)) }
           if watch_auto == Some(true) { return true }
@@ -614,7 +619,6 @@ pub fn ClientCore::station_tally_refresh(
 }
 
 fn ClientCore::tally_delete_views(self : ClientCore, s : StationTally, st : String) -> Unit {
-  for name in ["archive", "fleet"] {
-    s.now.push((name, fn(t : protocol::Topic) -> Bool { self.archive_names_station(t, st) }))
-  }
+  s.now.push(("archive", self.archives_moved()))
+  s.now.push(("fleet", fn(t : protocol::Topic) -> Bool { self.archive_names_station(t, st) }))
 }

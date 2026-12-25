@@ -88,6 +88,10 @@ fn unposted_said_text(owner : TurnOwner, key : String, turn_id : String) -> Stri
   }
 }
 
+fn turn_posted(owner : TurnOwner, key : String, turn_id : String) -> Bool {
+  match owner.said_turns.get(key) { Some(st) => st.turn == turn_id && st.posted; None => false }
+}
+
 // Whether `key` has already posted a visible message in `thread` since `started_at`
 // (or since the start of the active undeclared follow-up chain for `nudge`/`resume` turns).
 // Rolling back stops at any preceding turn that already declared a state (such as `waiting`,
@@ -101,7 +105,7 @@ fn replied_since_for_turn_in_tx(
   started_at : base_codec::Json,
 ) -> Result[Bool, sql_db::SqlError] {
   let mut since = started_at
-  if turn_kind != "input" && turn_kind != "message" {
+  if turn_kind != "input" && turn_kind != "message" && turn_kind != "job" {
     let prevs = t.all(
       "SELECT id, kind, declared, started_at FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 32",
       [base_codec::json_str(key)],
@@ -119,7 +123,7 @@ fn replied_since_for_turn_in_tx(
       }
       since = sql_db::row_val(p, "started_at")
       let pk = text_column(p, "kind")
-      if pk == "input" || pk == "message" {
+      if pk == "input" || pk == "message" || pk == "job" {
         break
       }
     }

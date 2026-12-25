@@ -256,8 +256,7 @@ fn tcc_turns(core : ClientCore, s : sqlite_shell::SqliteShell, size : Int, expec
   tcc_must(plan.contains("SEARCH t USING PRIMARY KEY"), plan)
   let message = "things size=" + size.to_string() + " windows=" + windows.to_string() + " peak=" + peak.to_string()
   cw_say(message)
-  // Calibrated for pure-Pion SQLite VM step accounting (windows and SEARCH t USING PRIMARY KEY preserved).
-  tcc_must(windows == expected && peak > 0L && peak <= 8000L, message)
+  tcc_must(windows == expected && peak > 0L && peak <= 4500L, message)
   peak
 }
 

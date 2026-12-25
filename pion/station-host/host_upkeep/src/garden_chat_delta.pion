@@ -312,7 +312,7 @@ fn gc_build_delta_loaded(
   }
 
   let parent = gc_parent_of(station_db, sync_db, caps, b.target_key, home_ws, thread_id, thread_home=Some(home))?
-  let (meta_line, meta_hash) = gc_monoid_meta_wire_and_hash(thread, parent, watches)
+  let (meta_line, meta_hash) = gc_monoid_meta_wire_and_hash(thread, parent, watches, page_base=b.page_base)
   let meta_changed = cur.state.meta_hash == "" || meta_hash != cur.state.meta_hash
   let links_text = gc_thread_links_text(station_db, caps, thread_id)?
   let links_hash = gc_sha256_str(links_text)

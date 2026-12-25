@@ -12,7 +12,7 @@ import { delimiter, dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BRIDGE, DshDriver, classifyFailure, dshSetup } from "../src/agents/dsh.ts";
-import { dshRoute, profileEnv, profileRuntimes } from "../src/agents/profiles.ts";
+import { dshRoute, profileEnv, profileRuntimes, thinksAdaptively } from "../src/agents/profiles.ts";
 import type { AgentSession, OpenOptions, Profile, RuntimeEvent } from "../src/agents/runtime.ts";
 import { allLeft } from "../src/agents/runner.ts";
 import { learn } from "../src/accounts/catalog.ts";
@@ -436,12 +436,24 @@ describe("what a profile runs DeepSeek Harness on", () => {
   test("instructions go as system and store is omitted on an OpenAI protocol anywhere but OpenAI's own API", () => {
     // FB-7: a gateway behind a custom provider refused the "developer" role pi-ai gives a reasoning model's instructions.
     // Google Gemini's OpenAI-compatible endpoint also rejects `store: false` with HTTP 400.
-    const compat = (access: Record<string, unknown>) =>
-      dshSetup(dshRoute(profile(access)), "m", "high", "", "/h", "r", "http://127.0.0.1:1/mcp").patch.find((p) => p.id === "llm-pi-ai").config.providers.stillfail.compat;
+    const compat = (access: Record<string, unknown>, model = "m") =>
+      dshSetup(dshRoute(profile(access)), model, "high", "", "/h", "r", "http://127.0.0.1:1/mcp").patch.find((p) => p.id === "llm-pi-ai").config.providers.stillfail.compat;
     assert.deepEqual(compat({ kind: "api-provider", provider: "custom", key: "k", endpoint: "https://gateway.example/v1", protocol: "chat_completions" }), { supportsDeveloperRole: false, supportsStore: false });
     assert.deepEqual(compat({ kind: "api-provider", provider: "google", key: "k" }), { supportsDeveloperRole: false, supportsStore: false });
     assert.equal(compat({ kind: "api-provider", provider: "openai", key: "k" }), undefined, "OpenAI's own takes it");
     assert.equal(compat({ kind: "api-provider", provider: "minimax", key: "k" }), undefined, "Anthropic's protocol has no such role");
+    // Kimi's K3 family has its reasoning given back even where a step had none.
+    assert.deepEqual(compat({ kind: "api-provider", provider: "moonshotai", key: "k" }, "k3.1-pro"), { supportsDeveloperRole: false, supportsStore: false, requiresReasoningContentOnAssistantMessages: true, thinkingFormat: "openai", supportsReasoningEffort: true });
+    // FB-269: a Claude that thinks adaptively refuses pi-ai's `thinking.type: "enabled"` with HTTP 400.
+    assert.deepEqual(compat({ kind: "anthropic-api", key: "k" }, "claude-fable-5-2"), { forceAdaptiveThinking: true });
+    assert.equal(compat({ kind: "anthropic-api", key: "k" }, "claude-opus-4-5"), undefined, "one that takes a budget");
+  });
+
+  test("a Claude thinks adaptively from 4.6 on, however a gateway writes it", () => {
+    for (const model of ["claude-fable-5-2", "claude-opus-5-6", "claude-haiku-5-5", "claude-sonnet-5", "claude-opus-4-6", "claude-opus-4-7-20260401", "anthropic/claude-opus-5.6", "us.anthropic.claude-opus-4.8-v1:0", "Claude-Opus-5-6[1m]", "claude-opus-10"])
+      assert.ok(thinksAdaptively(model), model);
+    for (const model of ["claude-opus-4-5", "claude-haiku-4-5-20251001", "claude-opus-4-20250514", "claude-sonnet-4", "claude-3-7-sonnet-20250219", "claude-", "claude-opus", "claude-opus-", "MiniMax-M2", "gpt-5"])
+      assert.ok(!thinksAdaptively(model), model);
   });
 
   test("a model dsh is started on declares image input when it reads images, and nothing when it does not", () => {

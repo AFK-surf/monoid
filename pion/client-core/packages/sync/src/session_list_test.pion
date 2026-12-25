@@ -1,4 +1,4 @@
-// Session list replacement on real SQLite, both at the store and through GET /sessions.
+// Session list replacement on real SQLite, both at the store and through a read of the station.
 
 import "base_codec"
 import "effect"
@@ -57,7 +57,7 @@ test "session list: a failed removal rolls back the new summaries and the read r
   let read_list = fn() -> Unit {
     core.sessions_read(st, done=Some(fn(value : Bool) -> Unit { saved.push(value) }))
     let _ = rt.run_ready()
-    station.answer("GET", "/sessions", 200, "{\"sessions\":[{\"key\":\"new\"},{\"key\":\"same\",\"turns\":8}]}")
+    station.answer("POST", "/changed/sessions", 200, "{\"order\":[\"new\",\"same\"],\"rows\":[{\"key\":\"new\"},{\"key\":\"same\",\"turns\":8}]}")
     let _ = rt.run_ready()
   }
   let start = s.ran.length()

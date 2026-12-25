@@ -3,9 +3,11 @@
 // 1:1 parity with `pion/station-host/host_upkeep/src/garden_chat_sync.pion`.
 import { join } from "node:path";
 import type { CloudGarden } from "../cloud/state.ts";
+import { typeOf } from "../drive/drive.ts";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import type { StoreChange } from "../store/rows.ts";
+import { type SaidFile, chatFileUri, readChatFile, saidFiles, uploadTimeoutMs } from "./chat-files.ts";
 import {
   type AdoptAccumulator,
   type CursorWatermark,
@@ -91,10 +93,21 @@ interface AdoptSession {
   verifyMatchedSeq: number;
 }
 
+/** How far a thread's files are in Garden chat `chatId`: another chat's says nothing of it. */
+interface FileProgress {
+  chatId: string;
+  /** The `uri`s this chat was told of since its cursor's file marks last moved past them. */
+  told: Set<string>;
+  /** The chat takes no files (an older Garden's), or one could not be read: left alone until the station starts again. */
+  held: boolean;
+}
+
 interface ActiveBinding {
   ws: string;
   garden: CloudGarden;
   targetKey: string;
+  /** Where the workspace's chats have their pages (`<origin>/o/<ws>/<station>/`), "" where they have none. */
+  pageBase: string;
   pausedUntil: number;
   pausedFailures: number;
   authPausedToken: string | null;
@@ -103,6 +116,7 @@ interface ActiveBinding {
   backfillBuf: number[];
   adoptSessions: Map<number, AdoptSession>;
   adoptLimits: Map<number, number>;
+  files: Map<number, FileProgress>;
   abort: AbortController;
 }
 
@@ -154,6 +168,7 @@ function isAbortError(err: unknown): boolean {
 }
 
 export class GardenChatSync {
+  readonly #data: string;
   readonly #store: GardenChatStore;
   readonly #clock: GardenChatSyncClock;
   readonly #schedule: GardenChatSyncSchedule;
@@ -187,6 +202,7 @@ export class GardenChatSync {
   #timerDueAt = 0;
 
   constructor(data: string, opts: GardenChatSyncOptions = {}) {
+    this.#data = data;
     this.#store = new GardenChatStore(data, opts.storePath ?? join(data, "stillfail.db"));
     this.#clock = opts.clock ?? wall;
     this.#schedule = opts.schedule ?? ((ms, fn) => wall.after(ms, fn));
@@ -209,7 +225,7 @@ export class GardenChatSync {
   }
 
   /** Synchronously updates active `(workspace -> CloudGarden)` bindings and aborts removed/replaced targets. */
-  syncBindings(homeWs: string, bindings: ReadonlyMap<string, CloudGarden>): void {
+  syncBindings(homeWs: string, bindings: ReadonlyMap<string, CloudGarden>, pageBase: (ws: string) => string = () => ""): void {
     if (this.#stopped) return;
     this.#homeWs = homeWs;
     const next = new Map<string, ActiveBinding>();
@@ -218,10 +234,18 @@ export class GardenChatSync {
     for (const [ws, g] of bindings) {
       if (isSkippedWorkspace(ws)) continue;
       const targetKey = targetKeyOf(ws, g.origin, g.tenant_slug, g.handle);
+      const base = pageBase(ws);
       const prev = this.#bindings.get(ws);
       if (prev !== undefined && prev.targetKey === targetKey) {
         const tokenChanged = prev.garden.token !== g.token;
         prev.garden = g;
+        // Every chat is read again: each names its page. Pages not known for now leave the ones named.
+        if (base !== "" && prev.pageBase !== base) {
+          prev.pageBase = base;
+          prev.needsTargetUpsert = true;
+          prev.resetBackfillOnUpsert = true;
+          resumedOrAdded = true;
+        }
         // Token rotation clears 401/403 pause immediately without resetting backfill_done.
         if (tokenChanged && prev.authPausedToken !== null) {
           prev.authPausedToken = null;
@@ -236,6 +260,7 @@ export class GardenChatSync {
           ws,
           garden: g,
           targetKey,
+          pageBase: base,
           pausedUntil: 0,
           pausedFailures: 0,
           authPausedToken: null,
@@ -244,6 +269,7 @@ export class GardenChatSync {
           backfillBuf: [],
           adoptSessions: new Map(),
           adoptLimits: new Map(),
+          files: new Map(),
           abort: new AbortController(),
         });
         resumedOrAdded = true;
@@ -841,10 +867,126 @@ export class GardenChatSync {
     return false;
   }
 
-  async #fetchGarden(b: ActiveBinding, path: string, init: RequestInit): Promise<Response> {
+  async #fetchGarden(b: ActiveBinding, path: string, init: RequestInit, timeoutMs = this.#requestTimeoutMs): Promise<Response> {
     const url = `${b.garden.origin}${path}`;
-    const signal = AbortSignal.any([b.abort.signal, AbortSignal.timeout(this.#requestTimeoutMs)]);
+    const signal = AbortSignal.any([b.abort.signal, AbortSignal.timeout(timeoutMs)]);
     return this.#fetch(url, { ...init, signal });
+  }
+
+  /**
+   * Gives the thread's Garden chat the files its synced rows say, one a round, so no chat's words wait behind another's
+   * files. Garden is told of a file this station has no more, or one too large, so its readers are.
+   */
+  async #syncFiles(b: ActiveBinding, threadId: number): Promise<SyncStep> {
+    const cursor = this.#store.getCursor(b.targetKey, threadId);
+    if (cursor === null || cursor.garden_chat_id === "") return "settled";
+    if (cursor.file_entry_n >= cursor.entry_n && cursor.file_letter_n >= cursor.letter_n) {
+      b.files.delete(threadId);
+      return "settled";
+    }
+    let progress = b.files.get(threadId);
+    if (progress === undefined || progress.chatId !== cursor.garden_chat_id) {
+      progress = { chatId: cursor.garden_chat_id, told: new Set(), held: false };
+      b.files.set(threadId, progress);
+    }
+    if (progress.held) return "settled";
+
+    const next = this.#nextFile(cursor, progress.told);
+    if (next.moved) this.#store.saveCursor(cursor);
+    if (next.file === null) return "more";
+
+    const failed = await this.#sendFile(b, cursor.garden_chat_id, next.file);
+    if (!this.#isStillBound(b)) return "deferred";
+    if (failed === "held") {
+      progress.held = true;
+      return "settled";
+    }
+    if (failed !== null) {
+      this.#deferOnTargetError(b, cursor, failed.token, failed.status, failed.retryAfter);
+      return "deferred";
+    }
+    this.#clearTargetPause(b);
+    progress.told.add(chatFileUri(next.file.path));
+    return "more";
+  }
+
+  /** The next file not told of, `cursor`'s file marks moved past the rows before it; null at the end of a page. */
+  #nextFile(cursor: ThreadCursorRow, told: ReadonlySet<string>): { file: SaidFile | null; moved: boolean } {
+    const [stream, mark, to] =
+      cursor.file_entry_n < cursor.entry_n
+        ? (["entries", "file_entry_n", cursor.entry_n] as const)
+        : (["letters", "file_letter_n", cursor.letter_n] as const);
+    const from = cursor[mark];
+    const page = this.#store.queryFilesPage(stream, cursor.thread_id, from, to);
+    for (const row of page.rows) {
+      const file = saidFiles(row.attachments).find((f) => !told.has(chatFileUri(f.path)));
+      if (file !== undefined) return { file, moved: cursor[mark] !== from };
+      cursor[mark] = Number(row.n);
+    }
+    if (!page.truncated) cursor[mark] = to;
+    return { file: null, moved: true };
+  }
+
+  /** Moves `cursor`'s file marks, its words just said, past the rows that say no file: a chat of words alone is written once. */
+  #passFileless(cursor: ThreadCursorRow): void {
+    const none = new Set<string>();
+    while (cursor.file_entry_n < cursor.entry_n || cursor.file_letter_n < cursor.letter_n) {
+      if (this.#nextFile(cursor, none).file !== null) return;
+    }
+  }
+
+  /** Null once Garden has the file or knows why there is none; `held` where the thread's files are to be left alone. */
+  async #sendFile(
+    b: ActiveBinding,
+    chatId: string,
+    file: SaidFile,
+  ): Promise<{ status: number | null; retryAfter: number; token: string } | "held" | null> {
+    const token = b.garden.token;
+    const base = `/api/v1/chats/${encodeURIComponent(chatId)}/files`;
+    const uri = chatFileUri(file.path);
+    const read = await readChatFile(this.#data, file);
+    if (!this.#isStillBound(b)) return null;
+    if (read === "unread") {
+      log.warn("garden-chat", "could not read a chat file; the chat's files wait for the next start", { chatId });
+      return "held";
+    }
+    const missing = (why: "gone" | "too_large"): Promise<Response> =>
+      this.#fetchGarden(b, `${base}/missing`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ uri, missing: why }),
+      });
+    let res: Response;
+    try {
+      if (typeof read === "string") {
+        res = await missing(read);
+      } else {
+        res = await this.#fetchGarden(
+          b,
+          `${base}?uri=${encodeURIComponent(uri)}&content_type=${encodeURIComponent(typeOf(file.name))}`,
+          { method: "PUT", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/octet-stream" }, body: read.bytes },
+          uploadTimeoutMs(this.#requestTimeoutMs, read.bytes.byteLength),
+        );
+        if (res.status === 413) {
+          await res.body?.cancel();
+          res = await missing("too_large");
+        }
+      }
+      await res.body?.cancel();
+    } catch {
+      return { status: null, retryAfter: 0, token };
+    }
+    if (res.ok) return null;
+    if (isTargetLevelStatus(res.status)) return { status: res.status, retryAfter: retryAfterMs(res), token };
+    log.warn("garden-chat", "chat file rejected; the chat goes on without it", { status: res.status, chatId });
+    return res.status === 404 ? "held" : null;
+  }
+
+  /** The files this station has are given anew to a chat it takes up: what the chat holds of them is not known. */
+  #takeUpChat(cursor: ThreadCursorRow, chatId: string): void {
+    cursor.garden_chat_id = chatId;
+    cursor.file_entry_n = 0;
+    cursor.file_letter_n = 0;
   }
 
   #deferOnTargetError(b: ActiveBinding, cursor: ThreadCursorRow, tokenUsed: string, status: number | null, retryAfter: number): void {
@@ -1014,7 +1156,13 @@ export class GardenChatSync {
     return stepVerify();
   }
 
+  /** A thread's words, then, with none left to say, its files. */
   async #syncThread(b: ActiveBinding, thread: ThreadRow): Promise<SyncStep> {
+    const step = await this.#syncWords(b, thread);
+    return step === "settled" && this.#isStillBound(b) ? this.#syncFiles(b, thread.id) : step;
+  }
+
+  async #syncWords(b: ActiveBinding, thread: ThreadRow): Promise<SyncStep> {
     if (!this.#isStillBound(b)) return "deferred";
     const now = this.#clock.now();
     const existing = this.#store.getCursor(b.targetKey, thread.id);
@@ -1050,7 +1198,7 @@ export class GardenChatSync {
           return "deferred";
         }
         this.#clearTargetPause(b);
-        cursor.garden_chat_id = sess.chatId;
+        this.#takeUpChat(cursor, sess.chatId);
         cursor.visibility = sess.visibility;
         cursor.entry_n = step.state.entry_n;
         cursor.letter_n = step.state.letter_n;
@@ -1164,7 +1312,7 @@ export class GardenChatSync {
         cursor.meta_hash = step.state.meta_hash;
         cursor.links_hash = step.state.links_hash;
         cursor.meta_seq = step.state.meta_seq;
-        cursor.garden_chat_id = chatId;
+        this.#takeUpChat(cursor, chatId);
         cursor.visibility = vis;
         cursor.retries = 0;
         cursor.next_retry_at = 0;
@@ -1184,7 +1332,7 @@ export class GardenChatSync {
         cursor.meta_seq = 0;
       }
 
-      cursor.garden_chat_id = chatId;
+      this.#takeUpChat(cursor, chatId);
       cursor.visibility = vis;
       cursor.retries = 0;
       cursor.next_retry_at = 0;
@@ -1321,6 +1469,7 @@ export class GardenChatSync {
       cursor.pending_state = "";
       cursor.retries = 0;
       cursor.next_retry_at = 0;
+      this.#passFileless(cursor);
       this.#store.saveCursor(cursor);
       if (hasMore && this.#isStillBound(b)) {
         return "more";
@@ -1406,7 +1555,7 @@ export class GardenChatSync {
 
       const parent = this.#store.parentOf(this.#homeWs, b.targetKey, thread);
       const watches = this.#store.activeWatchesFor(thread.id);
-      const { line: metaLine, hash: metaHash } = monoidMetaWireAndHash(thread, parent, watches, this.#maxRecordBytes);
+      const { line: metaLine, hash: metaHash } = monoidMetaWireAndHash(thread, parent, watches, this.#maxRecordBytes, b.pageBase);
       const metaChanged = metaHash !== cursor.meta_hash;
 
       const links = this.#store.linksFor(thread.id);
@@ -1461,15 +1610,14 @@ export class GardenChatSync {
         } catch {
           letterObj = null;
         }
-        let lines: string[] = [];
+        let line = "";
         if (letterObj !== null) {
           const whose = letterObj.way === "in" ? String(row.recipient ?? "") : String(row.author ?? "");
           const linkStr = typeof letterObj.link === "string" ? letterObj.link : "";
           const peer = linkStr !== "" ? this.#store.peerAddress(this.#homeWs, peerCache, linkStr) : "";
-          const line = monoidLetter(row as unknown as LetterLike, this.#store.runtimeAt(runtimeCache, whose, rawAt), peer);
-          if (line !== "") lines = [line];
+          line = monoidLetter(row as unknown as LetterLike, this.#store.runtimeAt(runtimeCache, whose, rawAt), peer);
         }
-        lItems.push({ effAt, rawAt, kind: "letter", n, turnSeq: 0, turnId: "", lines });
+        lItems.push({ effAt, rawAt, kind: "letter", n, turnSeq: 0, turnId: "", lines: line !== "" ? [line] : [] });
       }
 
       prevAt = 0;
@@ -1492,6 +1640,8 @@ export class GardenChatSync {
       const chosenLines: string[] = [];
       let bytes = 0;
       const pushLines = (lines: readonly string[]): boolean => {
+        // (a record to be cut begins a segment: cut beside others it would not fit, and be cut again for the next one)
+        if (chosenLines.length > 0 && lines.some((l) => Buffer.byteLength(l, "utf8") > this.#maxRecordBytes)) return false;
         const framed = frameSegments(lines, Number.MAX_SAFE_INTEGER, this.#maxRecordBytes);
         const chunk = framed[0] ?? "";
         if (chunk === "") return true;

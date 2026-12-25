@@ -178,6 +178,7 @@ struct SpeechRun {
   held : Array[(Bytes, Int64)]
   mut held_bytes : Int
   mut ending : String
+  mut src : Option[Source]
   mut done : (String) -> Unit
   mut gen : Int
   /// The plugin takes WAV, not raw PCM: the recording kept till its end (`speech_wav_most` at most).
@@ -212,6 +213,7 @@ let speech_run : SpeechRun = SpeechRun::{
   held: [],
   held_bytes: 0,
   ending: "",
+  src: Option::None,
   done: fn(_) { },
   gen: 0,
   wav: false,
@@ -299,6 +301,7 @@ pub fn speech_begin(
   r.held.clear()
   r.held_bytes = 0
   r.ending = ""
+  r.src = Some(src)
   r.done = done
   r.wav = false
   r.pcm.clear()
@@ -557,6 +560,9 @@ pub fn speech_holds(draft : String) -> Bool {
 /// Nothing running any more: what was heard and shown let go of.
 fn speech_let_go() -> Unit {
   speech_run.gen += 1
+  speech_run.session = ""
+  speech_run.ending = ""
+  speech_run.src = Option::None
   speech_run.held.clear()
   speech_run.held_bytes = 0
   speech_run.pcm.clear()
@@ -571,14 +577,41 @@ fn speech_let_go() -> Unit {
 ///|
 fn speech_fail(code : String, words : String) -> Unit {
   speech_run.gen += 1
+  speech_run.session = ""
+  speech_run.ending = ""
+  speech_run.src = Option::None
   speech_run.held.clear()
   speech_run.held_bytes = 0
   speech_run.pcm.clear()
   speech_run.pcm_bytes = 0
   speech_level.set(0.0)
+  speech_native_final.set("")
+  speech_native_partial.set("")
   speech_session.set(("", "", ""))
   speech_failure.set((if code == "" { "failed" } else { code }, words))
   speech_phase.set(SpeechPhase::Failed)
+}
+
+///|
+fn speech_source() -> Option[Source] {
+  match speech_run.src {
+    Some(src) => Some(src)
+    Option::None => speech_src.v
+  }
+}
+
+///|
+/// Cancels the active plugin STT session when the host ends or fails outside a normal commit.
+fn speech_cancel_plugin() -> Unit {
+  let r = speech_run
+  if r.mode != SpeechMode::System && r.session != "" {
+    let session = r.session
+    r.session = ""
+    match speech_source() {
+      Some(src) => speech_plugin_end(src, r.mode == SpeechMode::Device, r.ws, r.station, session, "cancel", -1)
+      Option::None => ()
+    }
+  }
 }
 
 ///|
@@ -671,27 +704,22 @@ pub fn speech_heard(json : String, bytes : Option[Bytes]) -> Unit {
     }
     "started" => if phase == SpeechPhase::Starting { speech_phase.set(SpeechPhase::Listening) }
     "ended" =>
-    // (the system's dictation ends with its last words; a plugin's comes on its topic: `speech_settle`)
+    // (the system's dictation ends with its last words; a plugin's commit settles on its topic (`speech_settle`),
+    // while an unexpected host stop before committing cancels and clears the plugin session)
     if speech_run.mode == SpeechMode::System {
-      if phase == SpeechPhase::Committing {
-        let words = speech_join(speech_native_final.untracked(), speech_native_partial.untracked())
-        let done = speech_run.done
-        speech_let_go()
-        if words != "" {
-          done(words)
-        }
-      } else {
-        // (ended by the system itself, its words kept: as a commit)
-        let words = speech_join(speech_native_final.untracked(), speech_native_partial.untracked())
-        let done = speech_run.done
-        speech_let_go()
-        if words != "" {
-          done(words)
-        }
+      let words = speech_join(speech_native_final.untracked(), speech_native_partial.untracked())
+      let done = speech_run.done
+      speech_let_go()
+      if words != "" {
+        done(words)
       }
+    } else if phase != SpeechPhase::Committing {
+      speech_cancel_plugin()
+      speech_let_go()
     }
     "error" => {
       let code = settings::text(v, "code")
+      speech_cancel_plugin()
       speech_fail(code, settings::text(v, "message"))
     }
     _ => ()
@@ -744,7 +772,7 @@ fn speech_pcm(b : Bytes, ms : Int64) -> Unit {
       return
     }
     if r.pcm_bytes + b.length() > speech_wav_most {
-      match speech_src.v {
+      match speech_source() {
         Some(src) => speech_finish(src, true)
         Option::None => ()
       }
@@ -763,7 +791,7 @@ fn speech_pcm(b : Bytes, ms : Int64) -> Unit {
     }
     return
   }
-  match speech_src.v {
+  match speech_source() {
     Some(src) => speech_plugin_audio(src, b, ms)
     Option::None => ()
   }

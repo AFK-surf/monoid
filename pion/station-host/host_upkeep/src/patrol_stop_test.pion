@@ -1,0 +1,244 @@
+// A stopping station's patrol (`patrol_rooms`): no work begins after the stop, and what is under way ends at its next
+// step, with nothing kept, said or left half made of it.
+
+import "base_codec"
+import "footprint"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_sys"
+
+// A directory tree with no end in any time a test has: each directory holds two more. Each entry looked at is counted.
+fn psn_endless(looked : Array[Int], on_look : (Int) -> Unit) -> footprint::FsOps {
+  footprint::FsOps::{
+    lstat: fn(_path : String) -> footprint::StatInfo {
+      looked[0] += 1
+      on_look(looked[0])
+      footprint::StatInfo::{ code: 0, kind: 2L, dev: 1L, ino: looked[0].to_int64(), nlink: 1L, blocks: 8L }
+    },
+    readdir: fn(_path : String) -> (Bytes, Int) { ("a\x00b\x00".to_bytes(), 0) },
+    readdir_stat: None,
+    exists: fn(_path : String) -> Bool { false },
+    is_dir: fn(_path : String) -> Bool { false },
+    head: fn(_path : String, _most : Int) -> (Bytes, Int) { (Bytes::new(0), 0) },
+    now_ms: fn() -> Int64 { 0L },
+  }
+}
+
+test "patrol stop: a workspace walk under way ends at its next entry, keeps and says nothing, and is walked again" (w : World) {
+  station_sys::set_world(w)
+  let data = ws_size_dir("patrol-stop")
+  let watch = WorkspaceWatch::new(data)
+  let working = fn(_s : String) -> Bool { true }
+  let told = [0]
+  let notify = fn(_s : String, _p : String, _sz : Int64, _lim : Int64, _c : Bool) -> Result[Unit, String] {
+    told[0] += 1
+    Ok(())
+  }
+  let stop = host_runtime::CancelToken::new()
+  let looked = [0]
+  let ops = psn_endless(looked, fn(n : Int) -> Unit { if n == 100 { host_runtime::cancel(stop) } })
+  let res = watch.consider_disk("s1", "/ws", 50000L, working, notify, stop, measure=fn(line : String, stopped : () -> Bool) -> base_codec::Json {
+    footprint::answer_with_ops_cancel(line, "/", ops, stopped)
+  })
+  debug_assert(looked[0] <= 101, "the walk went on after the stop: " + looked[0].to_string() + " entries")
+  debug_assert(res.is_err(), "a walk cut short is no reading")
+  debug_assert(told[0] == 0 && station_sys::lstat_raw(data + "/workspace-limits").is_none(), "nothing said or written")
+
+  // the next round, over the limit: the workspace is measured again and told
+  let asked = [0]
+  let again = watch.consider_disk("s1", "/ws", 50001L, working, notify, host_runtime::CancelToken::new(), measure=fn(_line : String, _stopped : () -> Bool) -> base_codec::Json {
+    asked[0] += 1
+    base_codec::json_obj([("size", base_codec::json_int64(11L * WS_TEST_GIB)), ("complete", base_codec::json_bool(true))])
+  })
+  debug_assert(again.is_ok() && asked[0] == 1, "measured again")
+  debug_assert(told[0] == 1 && station_sys::lstat_raw(data + "/workspace-limits").is_some(), "and told")
+  let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), data.as_cstr(), -1, 30000)
+}
+
+test "patrol stop: told to stop as it measures, it begins no archive work" (w : World) {
+  station_sys::set_world(w)
+  let data = ws_size_dir("patrol-stop-archive")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let stop = host_runtime::CancelToken::new()
+  let archived = [0]
+  let res = patrol_sessions_loop(
+    stop,
+    db,
+    fn(_d : sql_db::Db, _now : Int64) -> Result[Unit, String] { host_runtime::cancel(stop); Ok(()) },
+    fn(_now : Int64) -> Unit { archived[0] += 1 },
+    fn(e : String) -> Unit { panic(e) },
+    fn(_ms : Int) -> Result[Unit, String] { Ok(()) },
+    fn() -> Int64 { 0L },
+    first_ms=0L,
+  )
+  debug_assert(res.is_ok() && archived[0] == 0, "archive work began after the stop")
+  db.close()
+  let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), data.as_cstr(), -1, 30000)
+}
+
+test "patrol stop: an idle round asks for no other session once told to stop" (w : World) {
+  host_shim::set_world(w)
+  let root = ch_tmp("patrol-stop-idle")
+  let data = root + "/data"
+  debug_assert(station_sys::mkdir_p(data), "mkdir data")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("CREATE TABLE sessions(key TEXT PRIMARY KEY, workspace TEXT, last_active_at INTEGER, archived_at INTEGER)")
+  for i in 1..<4 {
+    let ws = data + "/sessions/chat/s" + i.to_string() + "/workspace"
+    debug_assert(station_sys::mkdir_p(ws), "mkdir ws")
+    let _ = db.exec("INSERT INTO sessions VALUES('s" + i.to_string() + "','" + ws + "'," + i.to_string() + ",NULL)")
+  }
+  let stop = host_runtime::CancelToken::new()
+  let asked : Array[String] = []
+  let owner = SessionMaintenance::{
+    with_idle: fn(_db : sql_db::Db, k : String, _t : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] {
+      asked.push(k)
+      host_runtime::cancel(stop)
+      Ok(false)
+    },
+    with_archived: fn(_db : sql_db::Db, _k : String, _t : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
+    pack_history: fn(_k : String, _c : host_runtime::CancelToken) -> Result[Unit, String] { Ok(()) },
+  }
+  let res = clean_idle_custom(w, stop, db, data, 1000000L, 1000L, 16, owner, Mutex::new(0), None)
+  debug_assert(asked.length() == 1 && asked[0] == "s1", "asked for " + asked.join(","))
+  debug_assert(res.is_err(), "the round is not done")
+  db.close()
+  cold_test_rm_rf(root)
+}
+
+fn psn_lines(from : Int, to : Int) -> String {
+  let sb = StringBuilder()
+  for i in from..<to { sb.write_string("{\"n\":" + i.to_string() + ",\"text\":\"" + (i * 7919).to_string() + "\"}\n") }
+  sb.to_string()
+}
+
+test "patrol stop: a left transcript is compared a piece at a time, writes nothing, and a stop leaves it" (w : World) {
+  host_shim::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let root = ch_tmp("patrol-stop-left")
+  let never = host_runtime::CancelToken::new()
+  let packed = root + "/a.jsonl"
+  let whole = root + "/whole.jsonl"
+  let start = psn_lines(0, 60000)
+  ch_write(whole, start + psn_lines(60000, 60010))
+  let fresh = fn(text : String) -> Unit {
+    let _ = station_sys::unlink(packed + ".zst")
+    ch_write(packed, text)
+    debug_assert(pack_transcript_file(never, root, packed, fn() -> Bool { true }, segment_bytes=300000) == Ok(true), "packed")
+  }
+
+  // stopped once it holds the lock: not compared, not dropped, not said to differ
+  fresh(start)
+  let stop = host_runtime::CancelToken::new()
+  let asked = [0]
+  let stopping = fn() -> Bool {
+    asked[0] += 1
+    if asked[0] == 2 { host_runtime::cancel(stop) }
+    true
+  }
+  debug_assert(drop_if_start_of(stop, packed, whole, stopping) == (0L, false), "dropped after the stop")
+  debug_assert(stat(packed + ".zst").kind == 2, "the packed one stays")
+  let names = station_sys::read_dir(root).unwrap_or([])
+  for n in names { debug_assert(!n.contains("comparing"), "left " + n) }
+
+  // the next process: frames of many pieces compared to their end
+  let (freed, differs) = drop_if_start_of(never, packed, whole, fn() -> Bool { true })
+  debug_assert(freed > 0L && !differs && stat(packed + ".zst").kind == 0, "the start of the other is dropped")
+
+  // one that differs in its last line, and one longer than the other
+  fresh(start + "{\"n\":-1}\n")
+  debug_assert(drop_if_start_of(never, packed, whole, fn() -> Bool { true }) == (0L, true), "it differs at its end")
+  fresh(psn_lines(0, 60011))
+  debug_assert(drop_if_start_of(never, packed, whole, fn() -> Bool { true }) == (0L, true), "it goes on past the other")
+  debug_assert(stat(packed + ".zst").kind == 2, "both stay")
+
+  // a cut one says nothing, and stays
+  let bytes = station_sys::read_file_strict(packed + ".zst").unwrap_or(Bytes::new(0))
+  debug_assert(station_sys::write_file_atomic(packed + ".zst", bytes.slice(0, bytes.length() / 3)), "cut")
+  ch_write(whole, psn_lines(0, 60020))
+  debug_assert(drop_if_start_of(never, packed, whole, fn() -> Bool { true }) == (0L, false), "a cut one is not judged")
+  debug_assert(stat(packed + ".zst").kind == 2, "the cut one stays")
+
+  // the plain one too
+  ch_write(packed, start)
+  asked[0] = 0
+  let stop2 = host_runtime::CancelToken::new()
+  let stopping2 = fn() -> Bool {
+    asked[0] += 1
+    if asked[0] == 2 { host_runtime::cancel(stop2) }
+    true
+  }
+  debug_assert(drop_if_start_of(stop2, packed, whole, stopping2) == (0L, false) && stat(packed).kind == 2, "the plain one stays")
+  cold_test_rm_rf(root)
+}
+
+test "patrol stop: a check of a packed transcript under way is given up at once" (w : World) {
+  host_shim::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let root = ch_tmp("patrol-stop-check")
+  let held = root + "/held"
+  let packed = root + "/t.jsonl"
+  ch_write(packed, psn_lines(0, 10))
+  debug_assert(pack_transcript_file(host_runtime::CancelToken::new(), root, packed, fn() -> Bool { true }) == Ok(true), "packed")
+  let holder = host_runtime::CancelToken::new()
+  debug_assert(command(w, holder, ["mkfifo", held, held + ".began", held + ".never"], 60000).is_ok(), "mkfifo")
+  let stop = host_runtime::CancelToken::new()
+  let done : Channel[String] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let got = match seg_zstd_check(stop, base_codec::json_obj([("path", base_codec::json_str(packed + ".zst")), ("same", base_codec::json_str(held))])) { Ok(_) => "checked"; Err(e) => e }
+      let _ = done.send(got)
+    })
+    // (it writes nothing and holds the pipe open, so the check has begun and has no end of its own)
+    spawn(s, fn() -> Unit { let _ = command(w, holder, ["sh", "-c", "exec 3>\"$0\"; echo > \"$0.began\"; exec cat \"$0.never\"", held], 60000) })
+    debug_assert(command(w, host_runtime::CancelToken::new(), ["cat", held + ".began"], 60000).is_ok(), "the check began")
+    host_runtime::cancel(stop)
+    let got = done.recv().unwrap_or("")
+    host_runtime::cancel(holder)
+    debug_assert(got == "cancelled", "the check ended by the stop: " + got)
+  })
+  cold_test_rm_rf(root)
+}
+
+test "patrol stop: a transcript being packed stays whole, and what was written of its archive goes" (w : World) {
+  host_shim::set_world(w)
+  let root = ch_tmp("patrol-stop-pack")
+  let file = root + "/t.jsonl"
+  ch_write(file, psn_lines(0, 100))
+  let stop = host_runtime::CancelToken::new()
+  // (its archive broken as the stop comes: a check that ran on would say so)
+  let res = pack_transcript_file(stop, root, file, fn() -> Bool { true }, on_before_check=Some(fn(_n : Int) -> Unit {
+    ch_write(file + ".zst.writing", "broken")
+    host_runtime::cancel(stop)
+  }))
+  debug_assert(res == Ok(false), "stopped, not failed")
+  debug_assert(stat(file).kind == 2 && stat(file + ".zst").kind == 0 && stat(file + ".zst.writing").kind == 0, "the transcript as it was")
+  debug_assert(pack_transcript_file(host_runtime::CancelToken::new(), root, file, fn() -> Bool { true }) == Ok(true), "the next process packs it")
+  cold_test_rm_rf(root)
+}
+
+test "patrol stop: a left scratch tree's removal ends at its next entry, and the next round ends it" (w : World) {
+  host_shim::set_world(w)
+  let root = ch_tmp("patrol-stop-tmp")
+  let dir = root + "/scratch"
+  debug_assert(station_sys::mkdir_p(dir + "/d"), "mkdir")
+  for n in ["a", "b", "d/c"] { ch_write(dir + "/" + n, "12345") }
+  let asked = [0]
+  let freed = al_remove_tree_best_effort(dir, stopped=fn() -> Bool { asked[0] += 1; asked[0] > 2 })
+  debug_assert(freed <= 5L && stat(dir).kind == 1, "it went on: " + freed.to_string())
+  debug_assert(al_remove_tree_best_effort(dir) == 15L - freed && stat(dir).kind == 0, "the rest goes the next time")
+  cold_test_rm_rf(root)
+}
+
+test "patrol stop: a restore removes what a stopped pack left of its check" (w : World) {
+  host_shim::set_world(w)
+  let root = ch_tmp("patrol-stop-verify")
+  let data = root + "/data"
+  let room = data + "/sessions/chat/s1"
+  debug_assert(station_sys::mkdir_p(room + "/workspace.verify/d") && station_sys::mkdir_p(room + "/workspace"), "mkdir")
+  ch_write(room + "/workspace.verify/d/a", "copy")
+  debug_assert(restore_workspace(w, host_runtime::CancelToken::new(), data, room, [room]).is_ok(), "restored")
+  debug_assert(stat(room + "/workspace.verify").kind == 0 && stat(room + "/workspace").kind == 1, "the copy is gone")
+  cold_test_rm_rf(root)
+}

@@ -1,0 +1,122 @@
+import "collections"
+import "signals"
+import "ui"
+import "view"
+
+// Stage poster scaling (stage_poster_box in stage_node.pion): when a narrow viewport scales a 420pt poster down
+// (`across() < 1.0`), the poster must still lay out at its full unscaled natural height before visual scaling so
+// growable children inside the poster never shrink against the scaled spacer height and overlap header or footer.
+
+///|
+fn stage_word_box(t : ui::Tester, text : String) -> (Double, Double, Double, Double) {
+  match collections::arr_last(collections::arr_filter(t.words(), fn(x) { x.0 == text })) {
+    Some(w) => (w.1, w.2, w.3, w.4)
+    Option::None => panic("missing expected stage text: \{text}")
+  }
+}
+
+///|
+fn stage_tall_poster_body(parent : view::View) -> Unit {
+  parent.box(fn(card) {
+    card
+    .width(.Is(Some(420.0)), loc="src/controls/stage_node_wbtest_test.pion@ui")
+    .min_height(.Is(Some(540.0)), loc="src/controls/stage_node_wbtest_test.pion@ui")
+    .padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/controls/stage_node_wbtest_test.pion@ui")
+    |> ignore
+    card.box(fn(head) {
+      head.words(.Is("STAGE_HEAD"), loc="src/controls/stage_node_wbtest_test.pion@ui") |> ignore
+    }, loc="src/controls/stage_node_wbtest_test.pion@ui")
+    |> ignore
+    // Intentionally omit `.shrink(.Is(0.0))` here to verify `stage_poster_box` itself decouples vertical layout
+    // height from `holder`'s scaled spacer height.
+    card.box(fn(body_wrap) {
+      body_wrap
+      .grow(.Is(1.0), loc="src/controls/stage_node_wbtest_test.pion@ui")
+      .fills_across(.Is(true), loc="src/controls/stage_node_wbtest_test.pion@ui")
+      .lies_along(.Is(.Middle), loc="src/controls/stage_node_wbtest_test.pion@ui")
+      .padding(.Is((0.0, 24.0, 0.0, 24.0)), loc="src/controls/stage_node_wbtest_test.pion@ui")
+      |> ignore
+      body_wrap.box(fn(body) {
+        body.fills_across(.Is(true), loc="src/controls/stage_node_wbtest_test.pion@ui") |> ignore
+        body.box(fn(top) {
+          top.words(.Is("STAGE_BODY_TOP"), loc="src/controls/stage_node_wbtest_test.pion@ui") |> ignore
+        }, loc="src/controls/stage_node_wbtest_test.pion@ui")
+        |> ignore
+        body.box(fn(mid) {
+          mid.height(.Is(Some(560.0)), loc="src/controls/stage_node_wbtest_test.pion@ui") |> ignore
+        }, loc="src/controls/stage_node_wbtest_test.pion@ui")
+        |> ignore
+        body.box(fn(bot) {
+          bot.words(.Is("STAGE_BODY_BOT"), loc="src/controls/stage_node_wbtest_test.pion@ui") |> ignore
+        }, loc="src/controls/stage_node_wbtest_test.pion@ui")
+        |> ignore
+      }, loc="src/controls/stage_node_wbtest_test.pion@ui")
+      |> ignore
+    }, loc="src/controls/stage_node_wbtest_test.pion@ui")
+    |> ignore
+    card.box(fn(foot) {
+      foot.words(.Is("STAGE_FOOT"), loc="src/controls/stage_node_wbtest_test.pion@ui") |> ignore
+    }, loc="src/controls/stage_node_wbtest_test.pion@ui")
+    |> ignore
+  }, loc="src/controls/stage_node_wbtest_test.pion@ui")
+  |> ignore
+}
+
+///|
+fn assert_stage_poster_uncollapsed(t : ui::Tester, label : String) -> Unit {
+  let wo = t.words_over_now()
+  if wo.length() > 0 {
+    panic("\{label}: unexpected words_over: " + wo.join("; "))
+  }
+  let head = stage_word_box(t, "STAGE_HEAD")
+  let top = stage_word_box(t, "STAGE_BODY_TOP")
+  let bot = stage_word_box(t, "STAGE_BODY_BOT")
+  let foot = stage_word_box(t, "STAGE_FOOT")
+  if head.1 + head.3 > top.1 + 0.5 {
+    panic("\{label}: header (\{head.1}+\{head.3}) overlaps body top (\{top.1})")
+  }
+  if bot.1 + bot.3 > foot.1 + 0.5 {
+    panic("\{label}: body bottom (\{bot.1}+\{bot.3}) overlaps footer (\{foot.1})")
+  }
+}
+
+///|
+test "stage_fit_node lays out narrow posters at full natural height before scaling" {
+  let t = ui::Tester::new(fn(_c) { }, w=344.0, h=882.0, platform=2, words_over_held=false, loc="src/controls/stage_node_wbtest_test.pion:82@ui")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    root.box(fn(col) {
+      col
+      .width(.Is(Some(312.0)), loc="src/controls/stage_node_wbtest_test.pion@ui")
+      .max_height(.Is(Some(780.0)), loc="src/controls/stage_node_wbtest_test.pion@ui")
+      |> ignore
+      stage_fit_node(col, 420.0, fn() { 1.0 }, stage_tall_poster_body)
+    }, loc="src/controls/stage_node_wbtest_test.pion@ui")
+    |> ignore
+  })
+  t.draw()
+  assert_stage_poster_uncollapsed(t, "stage_fit_node 344x882")
+  t.dispose()
+}
+
+///|
+test "stage_scroll_node lays out narrow posters at full natural height before scaling" {
+  let t = ui::Tester::new(fn(_c) { }, w=344.0, h=882.0, platform=2, words_over_held=false, loc="src/controls/stage_node_wbtest_test.pion:102@ui")
+  t.check_looks(false)
+  let scroll = view::Scroll::new()
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    root.box(fn(col) {
+      col
+      .width(.Is(Some(312.0)), loc="src/controls/stage_node_wbtest_test.pion@ui")
+      .max_height(.Is(Some(780.0)), loc="src/controls/stage_node_wbtest_test.pion@ui")
+      |> ignore
+      stage_scroll_node(col, 420.0, scroll, Option::None, fn() { 1.0 }, stage_tall_poster_body)
+    }, loc="src/controls/stage_node_wbtest_test.pion@ui")
+    |> ignore
+  })
+  t.draw()
+  assert_stage_poster_uncollapsed(t, "stage_scroll_node 344x882")
+  t.dispose()
+}

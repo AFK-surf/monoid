@@ -39,9 +39,9 @@ pub enum Plan {
   Swap(Job)
 }
 
-pub let USAGE_UNIX : String = "usage: stillfail start [--port N] | stillfail move <folder> | stillfail status | stillfail update [--beta|--stable] | stillfail station enroll <cloud-origin> <token> [--provider comma] [--lock <hash>] [--join | --stay] | stillfail station id | stillfail lock status | stillfail lock reset [--workspace <id>] | stillfail heap | stillfail [-C <repo>] worktree <args> | stillfail admin <command>"
+pub let USAGE_UNIX : String = "usage: stillfail start [--port N] | stillfail move <folder> | stillfail status | stillfail engine | stillfail update [--beta|--stable] | stillfail station enroll <cloud-origin> <token> [--provider comma] [--lock <hash>] [--join | --stay] | stillfail station id | stillfail lock status | stillfail lock reset [--workspace <id>] | stillfail heap | stillfail [-C <repo>] worktree <args> | stillfail admin <command>"
 
-pub let USAGE_WINDOWS : String = "usage: stillfail start [--port N] | stillfail status | stillfail update [--beta|--stable] | stillfail station enroll <cloud-origin> <token> [--provider comma] | stillfail station id | stillfail lock status | stillfail lock reset [--workspace <id>] | stillfail screen-service install|uninstall|status | stillfail uninstall [--purge] | stillfail [-C <repo>] worktree <args> | stillfail admin <command>"
+pub let USAGE_WINDOWS : String = "usage: stillfail start [--port N] | stillfail status | stillfail engine | stillfail update [--beta|--stable] | stillfail station enroll <cloud-origin> <token> [--provider comma] | stillfail station id | stillfail lock status | stillfail lock reset [--workspace <id>] | stillfail screen-service install|uninstall|status | stillfail uninstall [--purge] | stillfail [-C <repo>] worktree <args> | stillfail admin <command>"
 
 pub let USAGE_WORKTREE : String = "usage: stillfail [-C <repo>] worktree add [--detach|-d|-b <branch>|-B <branch>] <path> [<commit-ish>]"
 
@@ -404,9 +404,71 @@ fn admin(m : Machine, app : String, data : String, name : String, rest : Array[S
   Plan::Say("stillfail admin: no Node with admin-cli in " + app + sep + "station or " + app + sep + "bin; update (" + cmd + " update) or reinstall still.fail", 1)
 }
 
+/// The string a JSON object's own `key` holds, never one of an object within it ("": none). No escape is read: what is
+/// asked for holds none.
+fn json_own(text : String, key : String) -> String {
+  let mut depth = 0
+  let mut i = 0
+  let mut last = ""
+  let mut named = false
+  while i < text.length() {
+    let c = text.code_unit_at(i)
+    if c == 34 {
+      let start = i + 1
+      i = start
+      while i < text.length() && text.code_unit_at(i) != 34 {
+        i = i + (if text.code_unit_at(i) == 92 { 2 } else { 1 })
+      }
+      if i >= text.length() {
+        return ""
+      }
+      let word = text.slice(start, i)
+      if depth == 1 && named && last == key {
+        return word
+      }
+      last = word
+      named = false
+    } else if c == 123 || c == 91 {
+      depth = depth + 1
+      named = false
+    } else if c == 125 || c == 93 {
+      depth = depth - 1
+    } else if c == 58 {
+      named = true
+    } else if c == 44 {
+      named = false
+    }
+    i = i + 1
+  }
+  ""
+}
+
+/// Whose name a person reads for the station of `cloud` (its mesh/cloud.json), as the station itself says it
+/// (client/i18n/brand.ts `productOf`): by the cloud it is in, else by the command's. One of two fixed words, which an
+/// administrator's command line may hold.
+fn product_shown(cloud : String, command : String) -> String {
+  let origin = ascii_lower(json_own(cloud, "origin"))
+  let mut from = 0
+  let mut i = 0
+  while i + 3 <= origin.length() {
+    if origin.slice(i, i + 3) == "://" {
+      from = i + 3
+      break
+    }
+    i = i + 1
+  }
+  let mut to = from
+  while to < origin.length() && origin.code_unit_at(to) != 47 && origin.code_unit_at(to) != 58 {
+    to = to + 1
+  }
+  let host = "." + origin.slice(from, to)
+  let monoid = if origin.length() == 0 { command == "monoid" } else { host.ends_with(".monoid.build") || host.ends_with(".monoid.zone") }
+  if monoid { "monoid" } else { "still.fail" } // brand: the one of the two it is
+}
+
 /// `screen-service install|uninstall|status` (Windows): the service's own program, the release's, a clone's, or the one
 /// installed.
-fn screen_service(m : Machine, app : String, sub : String) -> Plan {
+fn screen_service(m : Machine, app : String, data : String, name : String, sub : String) -> Plan {
   let at = first_there(m, app, ["station/stillfail-screen-svc.exe", "station/native/screen/target/release/stillfail-screen-svc.exe"])
   let installed = "C:\\Program Files\\still.fail\\screen-service\\stillfail-screen-svc.exe"
   let svc = if at.length() > 0 {
@@ -419,15 +481,16 @@ fn screen_service(m : Machine, app : String, sub : String) -> Plan {
   if sub == "status" {
     return Plan::Run([svc, "status"], [])
   }
+  let product = product_shown((m.read_file)(data + "\\mesh\\cloud.json"), name)
   // (with an administrator's rights, asked of Windows where it runs without them, as bin/stillfail.ps1 did: by Windows
   // PowerShell, which this program need not link the shell's libraries for; the program and the word as variables,
   // never in the line PowerShell reads)
-  Plan::Run(plus(windows_powershell(m), ["-Command", ELEVATED]), [("STILLFAIL_SVC_BIN", svc), ("STILLFAIL_SVC_DO", sub)])
+  Plan::Run(plus(windows_powershell(m), ["-Command", ELEVATED]), [("STILLFAIL_SVC_BIN", svc), ("STILLFAIL_SVC_DO", sub), ("STILLFAIL_SVC_PRODUCT", product)])
 }
 
 /// `screen-service install|uninstall` in Windows PowerShell, `$env:STILLFAIL_SVC_BIN` its program and
-/// `$env:STILLFAIL_SVC_DO` the word.
-pub let ELEVATED : String = "$ErrorActionPreference = 'Stop'; $svc = $env:STILLFAIL_SVC_BIN; $sub = $env:STILLFAIL_SVC_DO; Remove-Item Env:STILLFAIL_SVC_BIN, Env:STILLFAIL_SVC_DO; $me = [Security.Principal.WindowsIdentity]::GetCurrent(); $svcArgs = if ($sub -eq 'install') { @('install', '--user-sid', $me.User.Value) } else { @('uninstall') }; if (([Security.Principal.WindowsPrincipal]$me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { & $svc @svcArgs; exit $LASTEXITCODE }; $p = Start-Process -FilePath $svc -ArgumentList $svcArgs -Verb RunAs -PassThru -Wait; if ($p.ExitCode -ne 0) { exit $p.ExitCode }; & $svc status; exit 0"
+/// `$env:STILLFAIL_SVC_DO` the word, `$env:STILLFAIL_SVC_PRODUCT` whose name Windows' list of services shows it under.
+pub let ELEVATED : String = "$ErrorActionPreference = 'Stop'; $svc = $env:STILLFAIL_SVC_BIN; $sub = $env:STILLFAIL_SVC_DO; $product = $env:STILLFAIL_SVC_PRODUCT; Remove-Item Env:STILLFAIL_SVC_BIN, Env:STILLFAIL_SVC_DO, Env:STILLFAIL_SVC_PRODUCT; $me = [Security.Principal.WindowsIdentity]::GetCurrent(); $svcArgs = if ($sub -eq 'install') { @('install', '--user-sid', $me.User.Value, '--product', $product) } else { @('uninstall') }; if (([Security.Principal.WindowsPrincipal]$me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { & $svc @svcArgs; exit $LASTEXITCODE }; $p = Start-Process -FilePath $svc -ArgumentList $svcArgs -Verb RunAs -PassThru -Wait; if ($p.ExitCode -ne 0) { exit $p.ExitCode }; & $svc status; exit 0"
 
 /// The launcher's `update` (`STILLFAIL_STATION_BIN`, else the release's): Ok(the program and what comes before
 /// `update`), or Err(the launcher looked for). A clone with no launcher built has Node's station, where it has a Node
@@ -586,7 +649,7 @@ pub fn plan(m : Machine, app : String, argv0 : String, args : Array[String]) -> 
   if first == "start" {
     return launcher(["run", "--app", app, "--data", data], 1)
   }
-  if first == "status" || first == "heap" {
+  if first == "status" || first == "engine" || first == "heap" {
     return launcher([first], 1)
   }
   if first == "station" && (second == "enroll" || second == "status" || second == "id") {
@@ -602,20 +665,20 @@ pub fn plan(m : Machine, app : String, argv0 : String, args : Array[String]) -> 
   if !m.windows && a0.starts_with("-C") {
     return Plan::Say(USAGE_WORKTREE, 2)
   }
+  let cmd_name = if m.windows {
+    let p = exe_product(argv0)
+    if p.length() > 0 { p } else { dots_off(leaf(own, true)) }
+  } else {
+    leaf(argv0, false)
+  }
   if first == "admin" {
-    let cmd_name = if m.windows {
-      let p = exe_product(argv0)
-      if p.length() > 0 { p } else { dots_off(leaf(own, true)) }
-    } else {
-      leaf(argv0, false)
-    }
     return admin(m, app, data, cmd_name, tail(args, 1))
   }
   if m.windows && first == "screen-service" {
     if second != "install" && second != "uninstall" && second != "status" {
       return Plan::Say("usage: stillfail screen-service install|uninstall|status", 2)
     }
-    return screen_service(m, app, second)
+    return screen_service(m, app, data, cmd_name, second)
   }
   if first == "update" {
     return update(m, app, data, args)

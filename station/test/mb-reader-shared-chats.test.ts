@@ -414,3 +414,89 @@ test("only a live chat that owns exactly one session offers permanent deletion",
     rmSync(data, { recursive: true, force: true });
   }
 });
+
+// What an agent declared of an open turn while its process runs is on its row only where the row asks a person something
+// (a card, a need): elsewhere the turn reads as one nothing was declared of, byte for byte. Once the turn ended, or the
+// process no longer runs, the row says it as it is.
+test("a running agent's state is on its row only where the row asks, by the reader as by the worker", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
+  const data = mkdtempSync(join(tmpdir(), "mb-reader-quiet-running-"));
+  writeFileSync(join(data, "config.json"), "{}");
+  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+  const db = store.db;
+  const STATES = [null, "all_done", "final", "waiting", "need_human", "need_help", "need_decision", "block"];
+  const options = { type: "options", options: [{ label: "yes" }, { label: "no" }] };
+  const keys: { key: string; state: string | null; runs: boolean; ended: boolean; asked: string }[] = [];
+  let ts = 0;
+  const chat = (key: string, members: string[]) => {
+    for (const m of members) store.insertSession({ key: m, connect: "ember", runtime: "claude", profile: "cc", workspace: "/w", token: m, createdAt: 1, lastActiveAt: 1000, ws: "w" } as Parameters<Store["insertSession"]>[0]);
+    const id = store.openThread("ember", "CHAT", key, key, null).id;
+    for (const m of members) store.joinThread(id, m, "ember");
+    return id;
+  };
+  const say = (t: number, kind: "person" | "agent", author: string, text: string, extra: Record<string, unknown> = {}) => {
+    const at = String(++ts);
+    store.insertMessage({ ...newMessage(t, at, kind, author, text), at: 10_000 + ts, ...extra } as ReturnType<typeof newMessage>);
+    return { n: Number(db.prepare("SELECT MAX(n) AS n FROM entries WHERE thread = ?").get(t)!.n), ts: at };
+  };
+  const turn = db.prepare("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need,wait_seconds,wait_for,wait_watch,about_thread,about_n,about_ts) VALUES (?,?,'message',10000,?,?,?,?,?,?,?,?,?,?)");
+  for (const runs of [true, false]) for (const ended of [false, true]) for (const state of STATES) for (const asked of ["nothing", "card"]) {
+    const key = [runs ? "runs" : "still", ended ? "ended" : "open", state ?? "none", asked].join("-");
+    const id = chat(key, [key]);
+    say(id, "person", "p@x", "go");
+    const m = say(id, "agent", key, "said", asked === "card" ? { card: options } : {});
+    const on = state !== null;
+    turn.run(`t-${key}`, key, ended ? 20_000 : null, ended ? "completed" : null, state, on ? "a key" : null, state === "waiting" ? 600 : null, state === "waiting" ? "the build" : null, state === "waiting" ? 1 : null, on ? id : null, on ? m.n : null, on ? m.ts : null);
+    keys.push({ key, state, runs, ended, asked });
+  }
+  // Two agents of one chat: one runs and says it waits, the other needs a person: the row asks, so both say all.
+  const pair = chat("pair", ["pair-runs", "pair-asks"]);
+  say(pair, "person", "p@x", "go");
+  const ask = say(pair, "agent", "pair-asks", "which key?");
+  turn.run("t-pair-runs", "pair-runs", null, null, "waiting", "the build", 600, "the build", 1, null, null, null);
+  turn.run("t-pair-asks", "pair-asks", 20_000, "completed", "need_help", "a key", null, null, null, pair, ask.n, ask.ts);
+  const readers = (mb: string | null) => {
+    const r = readersOf(data, mb);
+    r.processes = () => new Map([...keys.filter((k) => k.runs).map((k) => [k.key, "running"] as const), ["pair-runs", "running"]]);
+    return r;
+  };
+  const worker = readers(null);
+  const program = readers(binary);
+  try {
+    const ops: [string, unknown][] = [
+      ["sharedOf", { sessions: null, threads: null }],
+      ["sharedOf", { sessions: keys.slice(0, 9).map((k) => k.key), threads: [pair] }],
+      ["sharedChats", { viewer: { workspace: "w", home: true }, sessions: null, threads: null }],
+      ["chats", { viewer: { email: "p@x", workspace: "w", home: true }, archived: false }],
+    ];
+    for (const [op, args] of ops) {
+      const said = await program.read(op, args, "en");
+      assert.ok(said.includes("\"lastTurn\":"), `${op} says turns`);
+      assert.equal(said, await worker.read(op, args, "en"), op);
+    }
+    const rows = JSON.parse(await program.read("sharedChats", { viewer: { workspace: "w", home: true }, sessions: null, threads: null }, "en")) as any[];
+    const agent = (key: string) => rows.flatMap((r) => r.agents.map((a: any) => ({ a, r }))).find(({ a }) => a.key === key)!;
+    let quiet = 0;
+    for (const k of keys) {
+      const { a, r } = agent(k.key);
+      const asks = r.card !== undefined || r.need !== undefined;
+      assert.equal(asks, k.asked === "card" || ["need_help", "need_decision", "block"].includes(k.state ?? ""), `${k.key} asks`);
+      assert.equal(a.process === "running", k.runs, k.key);
+      assert.equal(a.lastTurn.endedAt, k.ended ? 20_000 : null, k.key);
+      if (k.runs && !k.ended && !asks) {
+        const none = agent("runs-open-none-nothing").a.lastTurn;
+        assert.equal(JSON.stringify({ ...a.lastTurn, id: "" }), JSON.stringify({ ...none, id: "" }), k.key);
+        quiet++;
+      } else {
+        assert.equal(a.lastTurn.declared === null, k.state === null, k.key);
+        assert.equal(a.lastTurn.need, k.state === null ? undefined : "a key", k.key);
+        assert.equal(a.lastTurn.waitFor, k.state === "waiting" ? "the build" : undefined, k.key);
+      }
+    }
+    assert.equal(quiet, 5);
+    assert.equal(agent("pair-runs").a.lastTurn.waitFor, "the build");
+  } finally {
+    worker.close(); program.close();
+    store.close();
+    rmSync(data, { recursive: true, force: true });
+  }
+});

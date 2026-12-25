@@ -78,10 +78,7 @@ pub fn chooser_button_node(parent : view::View, words : () -> String, choices : 
       |> ignore
       // (its chevron after its words, the gap a button's between them, laid out by its ink: button's end_icon)
       lv.box(fn(g) { g.width(.By(fn() { Some(if theme().touch { 8.0 } else { 6.0 }) }), loc="src/controls/chooser_button_node.pion@ui") |> ignore }, loc="src/controls/chooser_button_node.pion@ui") |> ignore
-      let (ink_l, ink_r) = match icon_numbers("chevron-down") {
-        Some(d) => ui::shapes_ink_in(icon_shapes(d, button_icon / 24.0, 0x000000FFL), button_icon)
-        Option::None => (0.0, 0.0)
-      }
+      let (ink_l, ink_r) = icon_ink_in("chevron-down", button_icon)
       icon_node(lv, "chevron-down", button_icon, .By(ink), loc="src/controls/chooser_button_node.pion@ui").margin(.Is((-ink_l, 0.0, -ink_r, 0.0)), loc="src/controls/chooser_button_node.pion@ui") |> ignore
     }, loc="src/controls/chooser_button_node.pion@ui")
     // (its words changed: its ground from the shape it had, its words and chevron from where they were, together)

@@ -247,7 +247,12 @@ pub fn station_http_error(lang : String, status : Int, body : Bytes, origin~ : S
     None => match text {
       // A refusal said by the key of its words (`station.files.notFound`…): in the reader's words where the catalog has
       // it; any other key-shaped text as `i18n::tr` says it, as the TypeScript core's `t(e)` does (R6).
-      Some(e) => if is_station_error_key(e) {
+      Some(e) => if e == "no usable account on target station" || e == "no usable subscription account on target station" {
+        // (a station from before this refusal had a code)
+        i18n::tr(lang, "station.refused.chat.noAccountThere")
+      } else if away_said(e, lang, status) is Some(words) {
+        words
+      } else if is_station_error_key(e) {
         let as_key = base_codec::json_obj([("key", base_codec::json_str(e))])
         if i18n::code_valid(as_key) { i18n::code_said(as_key, lang, origin) } else { i18n::tr(lang, e) }
       } else {
@@ -262,6 +267,48 @@ pub fn station_http_error(lang : String, status : Int, body : Bytes, origin~ : S
   }
   let eff_code = if status == 409 && base_codec::json_get(data, "moved").is_some() { "moved" } else { code }
   protocol::CoreError::{ code: eff_code, message: said }
+}
+
+/// What a station that cannot take a request just now says with no code, as every version of it says it (its door, its
+/// queues and its stop), in the reader's words; None for any other refusal.
+fn away_said(said : String, lang : String, status : Int) -> Option[String] {
+  let state = match said {
+    "member duplex dispatcher is busy" | "too many pending overview requests" => "busy"
+    "the station did not answer in time; try again" | "the station did not answer in time" => return Some(i18n::tr(lang, "station.refused.rig.noAnswer"))
+    _ => away_state(said)
+  }
+  match state {
+    "busy" => Some(i18n::tr(lang, "station.refused.busy", [("status", status.to_string())]))
+    "starting" => Some(i18n::tr(lang, "station.refused.station.starting"))
+    "stopping" | "closing" => Some(i18n::tr(lang, "station.refused.station.stopping"))
+    _ => None
+  }
+}
+
+/// The state `said` gives as the whole of its first clause ("the station is busy; try again shortly", "station_stopping",
+/// "The Station is stopping"; "busy" where it gives two), else "": a clause that goes on ("the station is busy with a
+/// move of this chat") is another refusal's own, which says more than these words do, unless all it asks is to try again
+/// shortly ("the station is busy with the vault; try again shortly").
+fn away_state(said : String) -> String {
+  let mut end = 0
+  while end < said.length() && end < 48 && said[end] != 59 && said[end] != 58 && said[end] != 46 { end += 1 }
+  let words = ascii_lower_trim(said.slice(0, end)).replace("_", " ").split(" ")
+  let mut at = 0
+  if at < words.length() && (words[at] == "the" || words[at] == "this") { at += 1 }
+  if at >= words.length() || words[at] != "station" { return "" }
+  at += 1
+  if at < words.length() && words[at] == "is" { at += 1 }
+  if at < words.length() && words[at] == "still" { at += 1 } // brand: the word "still", read in what a station says
+  if at >= words.length() || !(["busy", "starting", "stopping", "closing"].contains(words[at])) { return "" }
+  let state = words[at]
+  match words.length() - at {
+    1 => state
+    3 if words[at + 1] == "or" && (words[at + 2] == "busy" || words[at + 2] == "stopping") => "busy"
+    _ => {
+      let rest = ascii_lower_trim(said.slice(end, said.length()))
+      if state == "busy" && (rest == "; try again shortly" || rest == "; ask again shortly") { state } else { "" }
+    }
+  }
 }
 
 /// Whether a station's refusal says one of `keys`, as the TypeScript core's `e.coded.key` checks do: `e` came from
@@ -384,6 +431,7 @@ fn ClientCore::station_op_fence_err(self : ClientCore, st : String, ws : String,
 /// its fallback on `404`), never through the outbox. Refused while the workspace's permissions are being
 /// confirmed again (`PendingAuthConfirm`), and an answer that comes after the workspace's access changed
 /// is dropped for the gate's error. An answer is shaped as the clients show it (`shape_station_answer`).
+/// `follow`: the call's params, asked once more where its chat is when `st` says it handed that chat on.
 fn ClientCore::call_station_read(
   self : ClientCore,
   id : Int64,
@@ -391,6 +439,7 @@ fn ClientCore::call_station_read(
   req : OpRequest,
   st : String,
   signin_id~ : Option[String] = None,
+  follow~ : Option[base_codec::Json] = None,
 ) -> Option[protocol::CoreEvent] {
   let is_write = req.method != "GET"
   if is_write {
@@ -446,6 +495,14 @@ fn ClientCore::call_station_read(
       self.reply_later(protocol::CoreEvent::Err(id, fence_err()))
       fk(effect::Exit::Succeeded(()))
       return
+    }
+    match (follow, ex) {
+      (Some(params), effect::Exit::Succeeded(reply)) if reply.status == 409 =>
+      if self.follow_moved_call(id, call_name, canon, reply, params) {
+        fk(effect::Exit::Succeeded(()))
+        return
+      }
+      _ => ()
     }
     let ev = match station_http_outcome(ex) {
       effect::Exit::Interrupted => protocol::CoreEvent::Err(id, host_failure(lang, "interrupted"))
@@ -615,6 +672,30 @@ fn ClientCore::call_station_read(
     }, still_readable, cap=caps[0])
   })
   None
+}
+
+/// Ask a call `st` refused for a chat it handed on again where that chat is, as if asked there, never a third time.
+/// False: nothing was asked, the refusal stands.
+fn ClientCore::follow_moved_call(self : ClientCore, id : Int64, call_name : String, st : String, reply : HttpReply, params : base_codec::Json) -> Bool {
+  let aimed = match self.aim_refused_call(st, reply, params) {
+    Some(p) => p
+    None => return false
+  }
+  match self.moving_gate(id, call_name, aimed) {
+    Some(ev) => {
+      self.reply_later(ev)
+      return true
+    }
+    None => ()
+  }
+  match self.call_station_op(id, call_name, aimed, follow=false) {
+    Some(Some(ev)) => {
+      self.reply_later(ev)
+      true
+    }
+    Some(None) => true
+    None => false
+  }
 }
 
 /// Execute an optimistic chat/decision overlay operation (`chat.rename`, `chat.pin`, `chat.archive`,

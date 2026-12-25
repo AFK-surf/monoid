@@ -1,0 +1,111 @@
+import "codec"
+import "hostapi"
+import "signals"
+
+// What this computer's system lets the app and still.fail Helper do (the host's native call `permissions`, macOS's
+// alone; "" elsewhere), for 权限 and what opens it. `app`: the app's own grants; `helper`: the Helper's, once the app
+// asks it itself (none until then: QCC runs on the app's own, and the station says the Helper's). Each `{grants:
+// [{grant, state}]}`: `capture`, `control`, `microphone`; `granted`, `denied`, `default`, `unknown`.
+
+///|
+/// What the host says of the grants, as a signal: read as it is first asked, and again as the host posts a change.
+fn grants_said() -> signals::Signal[String] {
+  match grants_said_kept.v {
+    Some(s) => s
+    Option::None => {
+      let s = signals::signal(signals::untracked(fn() { hostapi::app_said("permissions") }), same=fn(a, b) { a == b })
+      grants_said_kept.v = Some(s)
+      s
+    }
+  }
+}
+
+///|
+/// The host posted that a grant may have changed (its `permissions` message): read again.
+pub fn grants_posted() -> Unit {
+  grants_said().set(hostapi::app_said("permissions"))
+}
+
+///|
+/// The host's words last parsed: asked by every row, changed seldom.
+fn grants_json() -> Option[codec::Json] {
+  let raw = grants_said().get()
+  match grants_parsed_kept.v {
+    Some((said, v)) if said == raw => Some(v)
+    _ => {
+      let v = match codec::parse_json(raw) { Ok(x) => x, Err(_) => codec::Json::Null }
+      grants_parsed_kept.v = Some((raw, v))
+      Some(v)
+    }
+  }
+}
+
+///|
+/// Whether the host says its grants at all: where it does not, 权限 has the notifications alone.
+pub fn grants_here() -> Bool {
+  field(grants_json(), "app") is Some(_)
+}
+
+///|
+/// Whether the app asks the Helper itself: QCC's grants are the Helper's then, not the app's.
+pub fn helper_grants_here() -> Bool {
+  field(grants_json(), "helper") is Some(_)
+}
+
+///|
+/// The grants `owner` (`app`, `helper`) says, by name, in its order. The app's screen grants are QCC's: none of them
+/// once the Helper has them.
+pub fn grant_names(owner : String) -> Array[String] {
+  let out : Array[String] = []
+  for g in items(field(grants_json(), owner), "grants") {
+    let name = text(Some(g), "grant")
+    if owner != "app" || name == "microphone" || !helper_grants_here() {
+      out.push(name)
+    }
+  }
+  out
+}
+
+///|
+/// How `owner`'s grant `name` stands, `unknown` where it says none.
+pub fn grant_state(owner : String, name : String) -> String {
+  for g in items(field(grants_json(), owner), "grants") {
+    if text(Some(g), "grant") == name {
+      return match text(Some(g), "state") {
+        "granted" => "granted"
+        "denied" => "denied"
+        "default" => "default"
+        _ => "unknown"
+      }
+    }
+  }
+  "unknown"
+}
+
+///|
+/// `owner`'s grant `name` asked of the person: the system's own prompt or its settings, as the host has it.
+pub fn grant_ask(owner : String, name : String) -> Unit {
+  hostapi::app_tell("permissions.ask", obj([("owner", str(owner)), ("grant", str(name))]).stringify())
+}
+
+///|
+/// How many of the grants the host says are not given.
+pub fn grants_missing() -> Int {
+  let mut n = 0
+  for owner in ["app", "helper"] {
+    for name in grant_names(owner) {
+      let state = grant_state(owner, name)
+      if state == "default" || state == "denied" {
+        n += 1
+      }
+    }
+  }
+  n
+}
+
+///|
+/// A run begins: the host asked anew.
+fn grants_reset() -> Unit {
+  grants_said_kept.v = Option::None
+  grants_parsed_kept.v = Option::None
+}

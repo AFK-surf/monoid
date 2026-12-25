@@ -143,8 +143,9 @@ fn web_open_beside(src : sfbase::Source, r : sfbase::ChatRef, from : String, url
 fn web_tab_page_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, tab : String, way : sfpages::WebPageIn, back : () -> Unit, on_back : () -> Unit, keys? : sfpages::WebKeys) -> Unit {
   guard web_tab(tab) is Some((id, url, owner)) else { return }
   let keys = keys.unwrap_or(web_tab_keys(src, r, tab, way, back))
+  let top = if way == sfpages::WebPageIn::Side { fn() { 0.0 } } else { fn() { ui::system_bars().top } }
   // (its account's alone: the chat's workspace's owner now, else none opens)
-  sfpages::web_tab_node(q, id, url, fn() { if web_tab_owner(r) == owner { owner } else { "" } }, way, keys, on_back, fn() { 0.0 })
+  sfpages::web_tab_node(q, id, url, fn() { if web_tab_owner(r) == owner { owner } else { "" } }, way, keys, on_back, top)
 }
 
 ///|
@@ -388,7 +389,7 @@ fn web_window_tabs_node(n : view::View, app_src : sfbase::Source, src : sfbase::
       .padding(.By(fn() {
         let start = if ui::window_keys_left_now() { web_window_keys_in } else { 8.0 }
         let end = if ui::window_keys_own_now() { sf::window_keys_room(roots=ui::tree_corner_roots_now()) } else { 8.0 }
-        (start, sf::window_keys_bar_over_now() + 4.0, end, 0.0)
+        (start, sf::dmax(ui::system_bars().top, sf::window_keys_bar_over_now()) + 4.0, end, 0.0)
       }))
       |> ignore
       sf::tab_strip_node(row, sf::TabStripSpec::{
@@ -430,7 +431,7 @@ fn web_window_tabs_node(n : view::View, app_src : sfbase::Source, src : sfbase::
             ui::set_window_title_of(wid, sf::t("web-pages.screen.newTab"))
           }
           let keys = sfpages::WebKeys::{ ..sfpages::web_keys(), close: Some(fn() { close_tab(tab) }), under_top: Some(fn() { w.tabs.get().length() > 1 }) }
-          sfpages::web_blank_node(b, blank.field, sfpages::WebPageIn::Lone, keys, fn(url) { blank_went(tab, url) })
+          sfpages::web_blank_node(b, blank.field, sfpages::WebPageIn::Lone, keys, fn(url) { blank_went(tab, url) }, top=fn() { ui::system_bars().top })
           return
         }
         Option::None => ()

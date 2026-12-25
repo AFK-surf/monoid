@@ -583,7 +583,6 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       audience,
       sub,
       name: profile?.name || claims.name || "",
-      picture: profile?.picture ?? "",
       nonce,
     });
     return reply({
@@ -868,8 +867,10 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     return directory(async () => {
       // (one call of the Directory, not two: every ask of every device waits its turn there)
       const said = { base, kind: input.kind === "app" || input.kind === "web" ? input.kind : undefined, label: typeof input.label === "string" ? input.label.slice(0, 120) : undefined };
-      const { role, credential_expires_at, ...told } = await readDirectory(env, (d) => d.credentialDevice(sub, ws, input.device as string, said));
-      const signed = await signCredential(env, { sub, email: claims.email, name: claims.name ?? "", ws, role, device: input.device as string, sid: claims.sid }, "EdDSA", credential_expires_at);
+      const { role, account, credential_expires_at, ...told } = await readDirectory(env, (d) => d.credentialDevice(sub, ws, input.device as string, said));
+      // (the token's own where the Directory is still the one from before, as a deploy goes out)
+      const { email, name } = account ?? { email: claims.email, name: claims.name ?? "" };
+      const signed = await signCredential(env, { sub, email, name, ws, role, device: input.device as string, sid: claims.sid }, "EdDSA", credential_expires_at);
       // The device's relay token (grants.ts signRelayToken), renewed with its credential.
       const relay = await signRelayToken(env, input.device as string, { acc: sub });
       return { ...signed, ...told, relay_token: relay.token, relay_token_expires_at: relay.expires_at };

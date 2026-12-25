@@ -84,6 +84,15 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
       }
       ev
     }
+    protocol::CoreRequest::Shown(id) => {
+      if self.router.active_sub_topic(id) is Some(topic) && self.chat_ahead_ended(id) {
+        let key = protocol::topic_key(topic)
+        self.note_fresh_chat_subscribe(topic)
+        self.push_subs_where(fn(t) { protocol::topic_key(t) == key })
+        self.chat_topic_shown(topic)
+      }
+      None
+    }
     protocol::CoreRequest::Cancel(id, _) => {
       self.call_cancel(id)
       self.router.handle(req)
@@ -122,6 +131,10 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
   // (a write of a chat going to another station now: refused, saying where it goes; and a move of one chat asked,
   // kept till it is answered: cc_moving_gate.pion)
   match self.moving_gate(id, call_name, params) {
+    Some(ev) => return Some(ev)
+    None => ()
+  }
+  match self.light_move_gate(id, call_name, params) {
     Some(ev) => return Some(ev)
     None => ()
   }
@@ -180,6 +193,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "rig.setMode" => return self.call_rig(id, call_name, params)
     "rig.vouch" => return self.call_rig(id, call_name, params)
     "rig.setAutoUpdate" => return self.call_rig(id, call_name, params)
+    "rig.setDht" => return self.call_rig(id, call_name, params)
     "rig.update" => return self.call_rig(id, call_name, params)
     "rig.checkUpdates" => return self.call_rig(id, call_name, params)
     "plugin.setEnabled" | "plugin.uninstall" | "plugin.resignHead" | "plugin.clearQuarantine" | "plugin.inspectAsk" | "plugin.approveInstall" | "plugin.rejectInstall" | "plugin.module" => return self.call_plugin(id, call_name, params)
@@ -429,8 +443,9 @@ fn is_overlay_station_op(name : String) -> Bool {
 /// host's cloud executor (`cc_calls_ops.pion`), optimistic chat/decision overlay operations apply a local
 /// SQLite `changing` overlay and await the real station reply, and every other station read or write goes
 /// directly over the station's transport. `None` when it names none, else `Some` of what is answered at once
-/// (`Some(None)`: answered later, through `emit_wire_out`).
-fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String, params : base_codec::Json) -> Option[Option[protocol::CoreEvent]] {
+/// (`Some(None)`: answered later, through `emit_wire_out`). `follow`: a chat its station says it handed on is asked
+/// of where it is, once.
+fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String, params : base_codec::Json, follow~ : Bool = true) -> Option[Option[protocol::CoreEvent]] {
   let enriched = match base_codec::json_get(params, "station") {
     Some(base_codec::Json::Str(_)) => params
     _ => j_set_field(params, "station", base_codec::json_str(self.station))
@@ -518,7 +533,9 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
             return Some(self.call_overlay_op(id, call_name, req, st_target, chat_id, arc_was~))
           }
           let signin_id = if call_name == "signin.deny" { proto_str(params, "id") } else { None }
-          return Some(self.call_station_read(id, call_name, req, st_target, signin_id~))
+          // (`copies.handoff` names the station a chat goes to, not where it is)
+          let again = if follow && call_name != "copies.handoff" { Some(with_lang) } else { None }
+          return Some(self.call_station_read(id, call_name, req, st_target, signin_id~, follow=again))
         }
       }
     }

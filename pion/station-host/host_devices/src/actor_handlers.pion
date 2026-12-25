@@ -35,10 +35,10 @@ fn handle_command(
   let now_secs = now_ms / 1000L
   match cmd {
     DeviceCommand::SharePhone(conn_fd, phone_key, owner_email, owner_name, workspace, transport_host, transport_port, reply) => {
-      handle_share_phone(w, s, actor_mailbox, actor_token, phones, retired_phones, seq, conn_fd, phone_key, owner_email, owner_name, workspace, transport_host, transport_port, reply)
+      handle_share_phone(w, s, actor_mailbox, actor_token, phones, retired_phones, event_subs, seq, conn_fd, phone_key, owner_email, owner_name, workspace, transport_host, transport_port, reply)
     }
     DeviceCommand::SharePhoneReverse(conn_fd, phone_key, owner_email, owner_name, workspace, handoff_ch, reply) => {
-      handle_share_phone_reverse(w, s, actor_mailbox, actor_token, phones, retired_phones, tcp_asked, product, seq, conn_fd, phone_key, owner_email, owner_name, workspace, handoff_ch, reply)
+      handle_share_phone_reverse(w, s, actor_mailbox, actor_token, phones, retired_phones, event_subs, tcp_asked, product, seq, conn_fd, phone_key, owner_email, owner_name, workspace, handoff_ch, reply)
     }
     DeviceCommand::TriggerPhoneConnect(phone_key, workspace) => {
       handle_trigger_phone_connect(w, s, store, actor_mailbox, phones, event_subs, tcp_asked, product, phone_key, workspace, now_ms)
@@ -358,6 +358,9 @@ fn handle_command(
     DeviceCommand::RigDescribeDone(ws, rig_id, res) => {
       handle_rig_describe_done_with(store, rig_reqs, ws, rig_id, res, now_ms, event_subs, spawn_rig_outbox_dispatch(s, actor_mailbox))
     }
+    DeviceCommand::RigAccess(ws, session, rig_ids, target_station, reply) => {
+      let _ = reply.send(Ok(rig_access_json(rig_reqs.reqs, rig_reqs.outbox, ws, session, rig_ids, target_station)))
+    }
     DeviceCommand::RigWorkspaceSnapshot(ws, rig_ids, reply) => {
       handle_rig_workspace_snapshot_async_with(store, rig_reqs, rig_reqs.outbox, ws, rig_ids, now_ms, reply, spawn_rig_describe_dispatch(s, actor_mailbox), spawn_rig_outbox_dispatch(s, actor_mailbox))
     }
@@ -371,6 +374,7 @@ fn handle_share_phone(
   actor_token : host_runtime::CancelToken,
   phones : Map[String, ActivePhone],
   retired_phones : Map[Int64, ActivePhone],
+  event_subs : Array[DeviceEventsQueue],
   offer_id : Int64,
   conn_fd : Int,
   phone_key : String,
@@ -662,7 +666,7 @@ fn handle_decide_phone_grant(
     let _ = reply.send(Err("only the owner may decide this request"))
     return
   }
-  if dec.grant_scope.is_some() && sess.archived_at.is_some() {
+  if dec.grant_scope.is_some() && (!sess.is_live_here() || store.is_session_handed_over(existing.session).unwrap_or(true)) {
     let _ = reply.send(Err("the chat is archived"))
     return
   }

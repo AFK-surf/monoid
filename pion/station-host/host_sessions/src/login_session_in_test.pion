@@ -1,0 +1,23 @@
+// Which workspace a chat told of a login is in: what cannot be read now is an error, told again, never a no.
+
+import "sql_db"
+import "station_sys"
+
+test "a chat of the home workspace is no refusal while that workspace cannot be read" (w : World) {
+  let _ = station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-login-session-in-" + clock_monotonic_us().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  let db = match sql_db::Db::create(dir + "/stillfail.db", wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+  if !(login_session_in(db, "home-chat", Some("w1"), "w1") is Err(_)) { panic("a store that cannot be read is no answer") }
+  for sql in ["CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT)", "INSERT INTO sessions VALUES ('home-chat', NULL), ('own-chat', 'w2')"] {
+    match db.exec(sql) { Ok(_) => (); Err(e) => panic(e.message) }
+  }
+  if !(login_session_in(db, "home-chat", None, "w1") is Err(_)) { panic("the home workspace unread is no refusal") }
+  if login_session_in(db, "home-chat", Some("w1"), "w1") != Ok(true) { panic("the home workspace's own chat") }
+  if login_session_in(db, "home-chat", Some("w1"), "w2") != Ok(false) { panic("no chat of another workspace") }
+  if login_session_in(db, "own-chat", None, "w2") != Ok(true) { panic("a chat that says its workspace needs no home") }
+  if login_session_in(db, "own-chat", None, "w1") != Ok(false) { panic("nor is it of another") }
+  if login_session_in(db, "none", None, "w1") != Ok(false) { panic("no such chat") }
+  db.close()
+  aas_rm(dir)
+}

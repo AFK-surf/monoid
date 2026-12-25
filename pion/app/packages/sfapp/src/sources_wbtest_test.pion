@@ -7,7 +7,7 @@ import "ui"
 
 ///|
 test "sources: a screen's words found back to the app's lines, the library's parts to where they were asked for" {
-  let t = screen_in("home", corner_windows[0], "zh", loc="src/sfapp/sources_wbtest.mbt:7:11-7:53@stillfail")
+  let t = screen_in("home", corner_windows[0], "zh", comma=true, loc="src/sfapp/sources_wbtest.mbt:7:11-7:53@stillfail")
   // (each line of words the window's tree draws, where its sources are said)
   let said : Array[String] = []
   for w in t.words() {

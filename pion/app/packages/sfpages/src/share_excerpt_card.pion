@@ -944,8 +944,6 @@ fn ex_table_node(parent : view::View, drawn : Array[ExDrawn], from : Int, to : I
 /// Renders one Swiss-style excerpt share card (`flat=false` rounded on stage, `flat=true` square-edged PNG).
 fn excerpt_card_node(parent : view::View, plan : () -> ExcerptPlan, page_idx : () -> Int, source_title : String, date_label : String, qr_shapes : Array[paint::Shape], flat : Bool) -> Unit {
   let host = ex_product_host()
-  let prod = sf::product()
-  let is_monoid = prod == "monoid"
   parent.box(fn(card) {
     card
     .width(.Is(Some(ex_card_w)), loc="src/sfpages/share_excerpt_card.pion@stillfail")
@@ -1024,6 +1022,7 @@ fn excerpt_card_node(parent : view::View, plan : () -> ExcerptPlan, page_idx : (
       }
       body_wrap
       .grow(.Is(1.0), loc="src/sfpages/share_excerpt_card.pion@stillfail")
+      .shrink(.Is(0.0), loc="src/sfpages/share_excerpt_card.pion@stillfail")
       .fills_across(.Is(true), loc="src/sfpages/share_excerpt_card.pion@stillfail")
       .lies_along(.Is(.Middle), loc="src/sfpages/share_excerpt_card.pion@stillfail")
       .padding(.Is((0.0, 32.0, 0.0, 32.0)), loc="src/sfpages/share_excerpt_card.pion@stillfail")
@@ -1095,13 +1094,8 @@ fn excerpt_card_node(parent : view::View, plan : () -> ExcerptPlan, page_idx : (
             brand.row(.Is(true), loc="src/sfpages/share_excerpt_card.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/share_excerpt_card.pion@stillfail").gap(.Is(7.0), loc="src/sfpages/share_excerpt_card.pion@stillfail") |> ignore
             sf::drawable_node(brand, "stillfail_mark", 18.0, loc="src/sfpages/share_excerpt_card.pion@stillfail") |> ignore
             brand.box(fn(name) {
-              let runs = if is_monoid {
-                [text::span("monoid", weight=700, color=ex_ink)]
-              } else {
-                [text::span("still", weight=700, color=ex_ink), text::span(".", weight=700, color=sf::share_receipt_orange), text::span("fail", weight=700, color=ex_ink)]
-              }
               name
-              .words_runs(.Is(runs), loc="src/sfpages/share_excerpt_card.pion@stillfail")
+              .words_runs(.By(fn() { product_runs(fn(s, dot) { text::span(s, weight=700, color=if dot { sf::share_receipt_orange } else { ex_ink }) }) }), loc="src/sfpages/share_excerpt_card.pion@stillfail")
               .words_look(.Is(view::WordsLook::of(16.0, weight=700, line=20.0, wrap=false)), loc="src/sfpages/share_excerpt_card.pion@stillfail")
               .ink(.Is(ex_ink), loc="src/sfpages/share_excerpt_card.pion@stillfail")
               |> ignore

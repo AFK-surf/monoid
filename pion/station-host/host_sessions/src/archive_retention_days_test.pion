@@ -1,0 +1,195 @@
+// The archive policy as config.json says it: one answer for packing (`patrol_rooms`) and emptying (`archive_policy_current`).
+
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_sys"
+
+test "archive policy: days, off, the default, and none where the config cannot be read" (w : World) {
+  let data = lw_temp_dir(w, "archive-policy")
+  let day : Int64 = 86400000L
+  let cases : Array[(String, Option[Int64])] = [
+    ("{}", Some(7L * day)),
+    ("{\"archivedWorkspaceDays\":1}", Some(day)),
+    ("{\"archivedWorkspaceDays\":0.5}", Some(day / 2L)),
+    ("{\"archivedWorkspaceDays\":0}", Some(0L)),
+    ("{\"archivedWorkspaceDays\":-3}", Some(0L)),
+    ("{\"archivedWorkspaceDays\":36500}", Some(36500L * day)),
+    ("{\"archivedWorkspaceDays\":106751991167}", Some(36500L * day)),
+    ("{\"archivedWorkspaceDays\":1e308}", Some(36500L * day)),
+    ("{\"archivedWorkspaceDays\":2e-8}", Some(1L)),
+    ("{\"archivedWorkspaceDays\":1e-9}", None),
+    ("{\"archivedWorkspaceDays\":\"1\"}", None),
+    ("{\"archivedWorkspaceDays\":null}", None),
+    ("{\"archivedWorkspaceDays\":1", None),
+    ("[]", None),
+    ("", None),
+  ]
+  debug_assert(archive_policy_age(data) == None, "no config")
+  for c in cases {
+    let (text, want) = c
+    debug_assert(station_sys::write_file_atomic(data + "/config.json", text.to_bytes()), "write " + text)
+    debug_assert(archive_policy_age(data) == want, "age of " + text)
+    for age in [0L, day / 2L, day, 7L * day] {
+      debug_assert(archive_policy_current(data, age) == (age > 0L && want == Some(age)), "emptying agrees on " + text)
+    }
+  }
+  debug_assert(station_sys::unlink(data + "/config.json") && station_sys::mkdir_p(data + "/config.json"), "a config that cannot be read")
+  debug_assert(archive_policy_age(data) == None && !archive_policy_current(data, 7L * day), "unreadable")
+  lw_rm(data)
+}
+
+// The archived chats the patrol asks a lease for in its first round, under `config`.
+fn apt_leased(w : World, config : String) -> String {
+  let base = lw_temp_dir(w, "archive-patrol")
+  let data = station_sys::realpath(base).unwrap_or(base)
+  let db = wt_setup_db(data)
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", config.to_bytes()), "config")
+  let now = clock_now_ms(w)
+  for s in [("expired", now - 3L * 86400000L), ("recent", now - 3600000L)] {
+    let (key, at) = s
+    let ws = lw_mk_room(data, key)
+    lw_insert_session(db, key, "claude", ws, ws, key)
+    debug_assert(db.run("UPDATE sessions SET archived_at=?1 WHERE key=?2", [sql_db::int64_to_json(at), base_codec::json_str(key)]).is_ok(), "archive")
+  }
+  let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match made { Ok(b) => b; Err(e) => panic(e) }
+  let stop = host_runtime::CancelToken::new()
+  let leased : Array[String] = []
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      patrol_rooms(w, data, box, RoomUses::new(), host_upkeep::WorkspaceWatch::new(data), stop, started=Some(0L), step_ms=1)
+      box.stop()
+    })
+    while true {
+      match box.recv_timeout(20000L) {
+        Ok(Some(Request::Lease(key, _, _, reply))) => {
+          leased.push(key)
+          let _ = reply.send(false)
+          // `recent` is the last in every order
+          if key == "recent" { host_runtime::cancel(stop) }
+        }
+        Ok(Some(_)) => ()
+        Ok(None) => break
+        Err(_) => { host_runtime::cancel(stop); break }
+      }
+    }
+  })
+  box.release(w)
+  db.close()
+  lw_rm(base)
+  leased.join(",")
+}
+
+test "archive policy: the station's patrol packs by the config's days" (w : World) {
+  debug_assert(apt_leased(w, "{\"archivedWorkspaceDays\":1}") == "recent", "one day leaves the expired chat alone")
+  debug_assert(apt_leased(w, "{}") == "expired,recent", "seven days unless said")
+  debug_assert(apt_leased(w, "{\"archivedWorkspaceDays\":0}") == "expired,recent", "kept for good")
+}
+
+test "archive policy: emptying asks for nothing without a policy, and the longest one still comes due" (w : World) {
+  let base = lw_temp_dir(w, "archive-expire")
+  let data = station_sys::realpath(base).unwrap_or(base)
+  let db = wt_setup_db(data)
+  let day : Int64 = 86400000L
+  let now = 20000L * day
+  let ws = lw_mk_room(data, "old")
+  lw_insert_session(db, "old", "claude", ws, ws, "old")
+  debug_assert(db.run("UPDATE sessions SET archived_at=?1 WHERE key='old'", [sql_db::int64_to_json(now - 30L * day)]).is_ok(), "archive")
+  for c in [("{\"archivedWorkspaceDays\":\"1\"}", 0), ("{", 0), ("{}", 1)] {
+    let (text, want) = c
+    debug_assert(station_sys::write_file_atomic(data + "/config.json", text.to_bytes()), "write " + text)
+    let waits = WaitPool::new(1, 4)
+    let due = expire_archived_workspaces(w, db, activity_test_jobs(data), wt_test_owner(data), data, now, ExpireArchivedCursor::new(), waits)
+    debug_assert(waits.empty_inflight.load() == want, "emptying under " + text)
+    debug_assert(due == None, "next look under " + text)
+  }
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", "{\"archivedWorkspaceDays\":1e308}".to_bytes()), "write the longest")
+  let age = match archive_policy_age(data) { Some(v) => v; None => panic("longest") }
+  let step = ArchiveSweep::new(now, age).page(db, host_runtime::CancelToken::new(), fn() -> Option[(Int64, Int64)] { None }, fn(_k, _at, _w, _e) { false })
+  debug_assert(match step { ArchiveStep::Done(Some(due)) => due == now - 30L * day + age && next_expire_archived_at(now, Some(due)) > now; _ => false }, "due in time")
+  db.close()
+  lw_rm(base)
+}
+
+// The station's patrol over one archived and one idle chat; `on_lease` answers each lease it asks for.
+fn apt_patrol(w : World, data : String, rooms : RoomUses, cloud : Bool, on_lease : (String, Bool) -> Bool, over : () -> Bool) -> Unit {
+  let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match made { Ok(b) => b; Err(e) => panic(e) }
+  let stop = host_runtime::CancelToken::new()
+  // (before the patrol measures, which asks what is not answered here)
+  let until = clock_now_ms(w) + 20000L
+  scope(w, fn(s : Scope) -> Unit {
+    if cloud {
+      spawn(s, fn() -> Unit { host_upkeep::run_cloud_back(w, data, "origin", stop) })
+      // its thread has begun once it answers
+      while host_upkeep::cloud_attachment_ask("none", "none", stop) == Err("this conversation is in its cloud archive, which this station does not read now") {}
+    }
+    spawn(s, fn() -> Unit {
+      patrol_rooms(w, data, box, rooms, host_upkeep::WorkspaceWatch::new(data), stop, started=Some(0L), step_ms=1)
+      box.stop()
+    })
+    while true {
+      match box.recv_timeout(20L) {
+        Ok(Some(Request::Lease(key, _, archived, reply))) => { let _ = reply.send(on_lease(key, archived)) }
+        Ok(Some(_)) => ()
+        Ok(None) => break
+        Err(_) => ()
+      }
+      if over() || clock_now_ms(w) > until { host_runtime::cancel(stop) }
+    }
+  })
+  box.release(w)
+}
+
+fn apt_store(w : World, name : String, config : String) -> (String, String) {
+  let base = lw_temp_dir(w, name)
+  let data = station_sys::realpath(base).unwrap_or(base)
+  let db = wt_setup_db(data)
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", config.to_bytes()), "config")
+  let now = clock_now_ms(w)
+  for key in ["archived", "idle"] {
+    let ws = lw_mk_room(data, key)
+    debug_assert(station_sys::write_file_atomic(ws + "/file.txt", key.to_bytes()), "file")
+    lw_insert_session(db, key, "claude", ws, ws, key)
+  }
+  debug_assert(db.run("UPDATE sessions SET archived_at=?1 WHERE key='archived'", [sql_db::int64_to_json(now - 3600000L)]).is_ok(), "archive")
+  debug_assert(db.run("UPDATE sessions SET last_active_at=?1 WHERE key='idle'", [sql_db::int64_to_json(now - 2L * 86400000L)]).is_ok(), "idle")
+  db.close()
+  (base, data)
+}
+
+test "archive policy: with one that cannot be read the station's patrol packs nothing, and the idle and cloud rounds go on" (w : World) {
+  let target = "{\"id\":\"t\",\"name\":\"T\",\"endpoint\":\"http://127.0.0.1:1\",\"bucket\":\"kept\",\"accessKeyId\":\"ak\",\"secretAccessKey\":\"sk\",\"encryptionKey\":\"abababababababababababababababababababababababababababababababab\"," +
+  "\"includeTranscripts\":true,\"includeAttachments\":true}"
+  let (base, data) = apt_store(w, "archive-no-policy", "{\"archivedWorkspaceDays\":\"1\",\"backup\":{\"s3\":[" + target + "]}}")
+  // what only the cloud archive's own round removes
+  let left = data + "/replica/cloud-chat-left"
+  debug_assert(station_sys::mkdir_p(data + "/replica") && station_sys::write_file_atomic(left, "x".to_bytes()), "left over")
+  let asked : Array[String] = []
+  apt_patrol(w, data, RoomUses::new(), true, fn(key, archived) { asked.push(key + ":" + archived.to_string()); false }, fn() { station_sys::lstat_raw(left).is_none() })
+  debug_assert(station_sys::lstat_raw(left).is_none(), "the cloud archive's round ran")
+  debug_assert(asked.join(",") == "idle:false", "the idle chat alone is looked at: " + asked.join(","))
+  let room = data + "/sessions/chat/archived"
+  debug_assert(station_sys::lstat_raw(room + "/workspace/file.txt").is_some() && station_sys::lstat_raw(room + "/cold").is_none(), "neither packed nor emptied")
+  lw_rm(base)
+}
+
+test "archive policy: a chat opened again cancels the patrol's pack, its workspace whole and not marked cold" (w : World) {
+  let (base, data) = apt_store(w, "archive-cancel", "{}")
+  let rooms = RoomUses::new(pack_control=Some(host_upkeep::ColdPackControl::new()))
+  let cancelled = [false]
+  let idle = [false]
+  apt_patrol(w, data, rooms, false, fn(key, archived) {
+    if !archived { idle[0] = true; return false }
+    // (as `archive_restore` does for a chat a person opens)
+    cancelled[0] = match rooms.pack_control { Some(c) => c.cancel_pack(key); None => false }
+    true
+  }, fn() { idle[0] })
+  debug_assert(cancelled[0], "the pack under way is cancelled")
+  let room = data + "/sessions/chat/archived"
+  debug_assert(station_sys::lstat_raw(room + "/workspace/file.txt").is_some(), "workspace whole")
+  for name in ["/cold", "/workspace.tar.zst", "/workspace.retiring"] { debug_assert(station_sys::lstat_raw(room + name).is_none(), "no " + name) }
+  lw_rm(base)
+}

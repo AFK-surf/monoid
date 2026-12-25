@@ -11,14 +11,14 @@ let LAUNCHER_EVENT_FIELDS : ImmArray[String] = [
   "heartbeatTimeoutMs", "misses", "probeMs", "retries", "reason", "exitTimeoutMs",
   "healthAgeMs", "rssBytes", "openFds", "heldMaxMs", "front", "presenceOnline",
   "relayConflict", "procState", "wchan", "pcpu", "threads", "kernelStack", "mainStack",
-  "engine", "delayMs", "pionVersion", "fallbackEngine", "fallbackPionVersion",
+  "engine", "delayMs", "pionVersion", "fallbackEngine", "fallbackPionVersion", "stalls", "step",
 ]
 
 let LAUNCHER_ERROR_KINDS : ImmArray[String] = [
   "node_hung_killed", "node_crashed", "front_hung_killed", "mesh_unready_recover",
 ]
 
-let CRASH_FIELDS : ImmArray[String] = ["at", "pid", "version", "origin", "error"]
+let CRASH_FIELDS : ImmArray[String] = ["at", "pid", "version", "origin", "error", "stillRunning"]
 
 pub struct LauncherEvent {
   pub level : String

@@ -133,6 +133,16 @@ fn seg_shell_json(client : builders_core::ShellClient, op : String, args : base_
   }
 }
 
+// `zstd.check` that writes nothing (no `into`): given up at once when `t` is cancelled, what still reads left to end by
+// itself. One that writes a file, and `zstd.segments`, is waited for: its file is removed only once nothing writes it.
+fn seg_zstd_check(t : host_runtime::CancelToken, args : base_codec::Json) -> Result[base_codec::Json, String] {
+  if host_runtime::cancelled(t) { return Err("segment cancelled") }
+  let (js, _) = host_runtime::with_wake(t, fn(wake : Int) -> Result[(String, Bytes), String] {
+    host_native::shell_run("zstd.check", base_codec::json_stringify(args), None, wake, 0)
+  })?
+  match base_codec::json_parse(js) { Ok(j) => Ok(j); Err(e) => Err(e) }
+}
+
 fn seg_extract_sha256(j : base_codec::Json) -> Result[String, String] {
   match base_codec::json_get(j, "sha256") {
     Some(Str(s)) if s != "" => Ok(s)
@@ -202,6 +212,7 @@ fn segment_transcript(
       Some(f) if f[0] == "file" => ()
       _ => return Err("refusing non-regular transcript archive: " + source)
     }
+    if host_runtime::cancelled(t) { return Err("segment cancelled") }
     if seg_is_already_segmented(source) { return Ok(false) }
     let temp = with_extension(source, "zst.writing")
     let _ = station_sys::unlink(temp)
@@ -222,6 +233,7 @@ fn segment_transcript(
         ]),
         None,
       )?
+      if host_runtime::cancelled(t) { return Err("segment cancelled") }
       let listed = match base_codec::json_get(made, "frames") {
         Some(Arr(items)) if items.length() > 0 => items
         _ => return Err("zstd.segments produced no frames for " + source)
@@ -255,20 +267,13 @@ fn segment_transcript(
         Some(fs) if fs.length() == sizes.length() => ()
         _ => return Err(temp + ": seek table does not read back")
       }
-      let orig_check = seg_shell_json(
-        client,
-        "zstd.check",
-        base_codec::json_obj([("path", base_codec::json_str(source))]),
-        None,
-      )?
-      let new_check = seg_shell_json(
-        client,
-        "zstd.check",
+      let orig_check = seg_zstd_check(t, base_codec::json_obj([("path", base_codec::json_str(source))]))?
+      let new_check = seg_zstd_check(
+        t,
         base_codec::json_obj([
           ("path", base_codec::json_str(temp)),
           ("frames", base_codec::json_arr(frame_tuples)),
         ]),
-        None,
       )?
       if seg_extract_sha256(orig_check)? != seg_extract_sha256(new_check)? {
         return Err("segmented transcript sha256 mismatch for " + source)
@@ -314,8 +319,8 @@ fn seg_world_wait(w : World, t : host_runtime::CancelToken) -> (Int) -> Bool {
   }
 }
 
-fn archived_session_transcripts(db : sql_db::Db, data : String, key : String) -> Result[Array[String], String] {
-  session_history_files(db, data, key, false)
+fn archived_session_transcripts(t : host_runtime::CancelToken, db : sql_db::Db, data : String, key : String) -> Result[Array[String], String] {
+  session_history_files(db, data, key, false, t=t)
 }
 
 pub let TRANSCRIPT_CHANGED_BACKOFF : ImmArray[Int] = [100, 300]
@@ -397,6 +402,7 @@ pub fn pack_transcript_file(
           ]),
           None,
         )?
+        if host_runtime::cancelled(t) { return Ok(false) }
         let listed = match base_codec::json_get(made, "frames") {
           Some(Arr(items)) if items.length() > 0 => items
           _ => return Err("zstd.segments produced no frames for " + confined)
@@ -434,16 +440,18 @@ pub fn pack_transcript_file(
           Some(hook) => hook(attempt)
           None => ()
         }
-        let checked = seg_shell_json(
-          client,
-          "zstd.check",
+        let checked = match seg_zstd_check(
+          t,
           base_codec::json_obj([
             ("path", base_codec::json_str(temp)),
             ("frames", base_codec::json_arr(frame_tuples)),
             ("same", base_codec::json_str(confined)),
           ]),
-          None,
-        )?
+        ) {
+          Ok(c) => c
+          Err(_) if host_runtime::cancelled(t) => return Ok(false)
+          Err(e) => return Err(e)
+        }
         match base_codec::json_get(checked, "differs") {
           Some(Str(reason)) => {
             let _ = station_sys::unlink(temp)

@@ -6,8 +6,13 @@ import "utf16"
 // (settings-scheduling-enforce), none kept by stations saying the default they place by (settings-scheduling-default)
 // or by ones from before it was said (settings-scheduling-none), stations from before it (settings-scheduling-old),
 // its live check answered with no rule (settings-scheduling-refused) or by no station up that serves it now
-// (settings-scheduling-explain-old). Its first rule takes new chats from the connect 星火助手 (k1)
-// and places them on Claude 主账号 (cc), the fixture's own. Made-up stations and accounts.
+// (settings-scheduling-explain-old), turned off after a trial (settings-scheduling-off), or so by a station from before
+// one turned off said the default (settings-scheduling-off-old), changed by another as this one is turned off
+// (settings-scheduling-changed: refused, then in shadow), with stations whose agents can be told to change it
+// (settings-scheduling-ask), in force as a member who manages nothing reads it (settings-scheduling-member) or as an
+// owner whose station takes no change from them (settings-scheduling-managed). Its first
+// rule takes new chats from the connect 星火助手 (k1) and places them on Claude 主账号 (cc), the fixture's own. Made-up
+// stations and accounts.
 
 fn fx_sched_json(text : String) -> codec::Json {
   match codec::parse_json(text) {
@@ -82,12 +87,29 @@ fn fx_scheduling_call(name : String, params : codec::Json) -> Option[Result[code
     _ => ""
   }
   match name {
+    "scheduling.setPolicy" => {
+      if fx_sched.v == "changed" {
+        fx_sched.v = ""
+        return Some(Err(obj([("code", str("http_409")), ("message", str("the scheduling policy was changed meanwhile: read it again"))])))
+      }
+      // (as the station takes it: against the epoch and hash it was read at, the policy whole)
+      let policy = field(Some(params), "policy")
+      let epoch = if fx_sched.v == "enforce" { 8.0 } else { 7.0 }
+      if number(Some(params), "expectedEpoch") != epoch || text(Some(params), "expectedHash") != FX_SCHED_HASH || items(policy, "rules").is_empty() || text(policy, "mode") != "off" || text(Some(params), "station") == "" {
+        return Some(Err(obj([("code", str("http_400")), ("message", str("not a policy turned off"))])))
+      }
+      fx_sched.v = "off"
+      Some(Ok(obj([("supported", codec::Json::True), ("station", str(text(Some(params), "station")))])))
+    }
     "scheduling.policy" =>
     Some(Ok(match fx_sched.v {
       "old" => obj([("supported", codec::Json::False)])
       "default" => fx_sched_json("{\"supported\":true,\"station\":\"" + at + "\",\"epoch\":0,\"policyHash\":\"\",\"policy\":null,\"defaultPolicy\":" + FX_SCHED_POLICY_DEFAULT + ",\"shadowStats\":{\"evaluated\":0,\"diverged\":0,\"lastDivergences\":[]}}")
       "none" => fx_sched_json("{\"supported\":true,\"station\":\"" + at + "\",\"epoch\":0,\"policyHash\":\"\",\"policy\":null,\"shadowStats\":{\"evaluated\":0,\"diverged\":0,\"lastDivergences\":[]}}")
-      "enforce" => fx_sched_json("{\"supported\":true,\"station\":\"" + at + "\",\"epoch\":8,\"policyHash\":\"" + FX_SCHED_HASH + "\",\"policy\":" + fx_sched_policy("enforce") + ",\"shadowStats\":{\"evaluated\":0,\"diverged\":0,\"lastDivergences\":[]}}")
+      "off" => fx_sched_json("{\"supported\":true,\"station\":\"" + at + "\",\"epoch\":9,\"policyHash\":\"" + FX_SCHED_HASH + "\",\"policy\":" + FX_SCHED_POLICY_ENFORCE.replace("\"mode\":\"enforce\"", "\"mode\":\"off\"") + ",\"defaultPolicy\":" + FX_SCHED_POLICY_DEFAULT + ",\"shadowStats\":" + FX_SCHED_STATS + "}")
+      "off-old" => fx_sched_json("{\"supported\":true,\"station\":\"" + at + "\",\"epoch\":9,\"policyHash\":\"" + FX_SCHED_HASH + "\",\"policy\":" + FX_SCHED_POLICY_ENFORCE.replace("\"mode\":\"enforce\"", "\"mode\":\"off\"") + ",\"shadowStats\":" + FX_SCHED_STATS + "}")
+      "enforce" | "changed" | "member" => fx_sched_json("{\"supported\":true,\"station\":\"" + at + "\",\"epoch\":8,\"policyHash\":\"" + FX_SCHED_HASH + "\",\"policy\":" + fx_sched_policy("enforce") + ",\"shadowStats\":{\"evaluated\":0,\"diverged\":0,\"lastDivergences\":[]}}")
+      "managed" => fx_sched_json("{\"supported\":true,\"station\":\"" + at + "\",\"epoch\":8,\"policyHash\":\"" + FX_SCHED_HASH + "\",\"policy\":" + fx_sched_policy("enforce") + ",\"canEdit\":false,\"shadowStats\":{\"evaluated\":0,\"diverged\":0,\"lastDivergences\":[]}}")
       _ => fx_sched_json("{\"supported\":true,\"station\":\"" + at + "\",\"epoch\":7,\"policyHash\":\"" + FX_SCHED_HASH + "\",\"policy\":" + fx_sched_policy("shadow") + ",\"shadowStats\":" + FX_SCHED_STATS + "}")
     }))
     "scheduling.explain" => {
@@ -98,7 +120,7 @@ fn fx_scheduling_call(name : String, params : codec::Json) -> Option[Result[code
       let from_connect = text(request, "connectId") == "k1"
       Some(Ok(match fx_sched.v {
         "old" | "explain-old" => obj([("supported", codec::Json::False)])
-        "default" => fx_sched_answer(at, if task { FX_SCHED_DEFAULT_TASK } else if from_connect { FX_SCHED_DEFAULT_CONNECT } else { FX_SCHED_DEFAULT_CHAT })
+        "default" | "off" => fx_sched_answer(at, if task { FX_SCHED_DEFAULT_TASK } else if from_connect { FX_SCHED_DEFAULT_CONNECT } else { FX_SCHED_DEFAULT_CHAT })
         _ if task && flag(field(request, "require"), "gpu") => fx_sched_answer(at, FX_SCHED_GPU)
         _ if task => fx_sched_answer(at, FX_SCHED_TASK)
         "refused" => fx_sched_answer(at, if from_connect { FX_SCHED_REFUSED } else { FX_SCHED_REFUSED_REST })

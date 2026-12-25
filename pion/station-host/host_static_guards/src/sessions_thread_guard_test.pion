@@ -1,0 +1,62 @@
+// A thread started in the sessions actor's scope runs under its name (host_upkeep sessions_threads.pion
+// `sessions_thread`), so a stop that hangs on it says which it is. One started with none is refused here, but where its
+// scope is another: how many each such file starts, and whose scope that is.
+let SPAWNS_ELSEWHERE : Array[(String, Int, String)] = [
+  ("actor.pion", 4, "the actor's outer scope, joined after its watch"),
+  ("actor_watch.pion", 1, "the watch's own scope"),
+  ("agy_machine.pion", 2, "a test's own scope"),
+  ("bridge_common.pion", 1, "the caller's own scope, joined by the named thread"),
+  ("claude_oauth.pion", 1, "the caller's own scope, joined by the named thread"),
+  ("copilot.pion", 1, "the caller's own scope, joined by the named thread"),
+  ("device_local_tunnel.pion", 2, "a tunnel's own scope, joined by the named thread"),
+  ("device_pairing.pion", 1, "the desk's own scope, joined by the named thread"),
+  ("infer_run.pion", 1, "the caller's own scope, joined by the named thread"),
+  ("plugin_connects.pion", 1, "a link's own scope, joined by the named thread"),
+  ("plugin_stt_door.pion", 1, "a link's own scope, joined by the named thread"),
+  ("pool_browser_routes.pion", 1, "the HTTP door's workers"),
+  ("renewal_stop.pion", 1, "the caller's own scope, joined by the named thread"),
+  ("rig_remoting.pion", 6, "a rig's own scope: it runs no sessions actor"),
+  ("routes.pion", 1, "the HTTP door's workers"),
+  ("runner.pion", 1, "the caller's own scope, joined by the named thread"),
+  ("sandbox_bridge.pion", 2, "its own process's scope"),
+]
+
+// The threads `text` starts with a name (`sessions_thread`, `owner_thread`, or host_main's own `tracker.enter` first in
+// its body) and with none.
+fn guard_spawns(text : String) -> (Int, Int) {
+  let mut named = 0
+  let mut bare = 0
+  let lines = text.split("\n")
+  for at in 0..<lines.length() {
+    let line = lines[at]
+    if line.trim().starts_with("//") { continue }
+    let parts = (" " + line).split("spawn(")
+    for part in 1..<parts.length() {
+      let before = parts[part - 1]
+      let last = before.slice(before.length() - 1, before.length())
+      if last != " " && last != "{" && last != ";" && last != "(" { continue }
+      let next = if at + 1 < lines.length() { lines[at + 1].trim() } else { "" }
+      let entered = parts[part].contains("tracker.enter(") || next.starts_with("tracker.enter(")
+      if parts[part].contains("sessions_thread(") || parts[part].contains("owner_thread(") || entered { named += 1 } else { bare += 1 }
+    }
+  }
+  (named, bare)
+}
+
+test "every thread host_sessions starts runs under a name, or is listed with whose scope it is in" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let src = root + "/pion/station-host/host_sessions/src"
+  let found : Array[String] = []
+  let mut named = 0
+  for name in match guard_read_dir(w, src) { Some(ns) => ns; None => panic("read_dir") } {
+    if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
+    let text = match guard_read_text(w, src + "/" + name) { Ok(s) => s; Err(_) => panic("read " + name) }
+    let (by_name, bare) = guard_spawns(text)
+    named += by_name
+    let mut most = 0
+    for x in SPAWNS_ELSEWHERE { if x.0 == name { most = x.1 } }
+    if bare != most { found.push(name + ": " + bare.to_string() + " with no name, " + most.to_string() + " listed") }
+  }
+  debug_assert(named > 60, "the package's sources read: " + named.to_string())
+  debug_assert(found.length() == 0, "name them (`host_upkeep::sessions_thread`), or list whose scope they are in: " + found.join("; "))
+}

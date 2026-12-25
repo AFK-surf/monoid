@@ -356,12 +356,14 @@ fn route_request(dev : RuntimeSession, raw : base_codec::Json, req : protocol::C
       promote_from_push_only(dev)
       // (what `id` held before let go of first, wherever it was: `store.ts` `subscribe`'s `unsubscribe(client, id)`)
       slots_let_go(dev, id)
+      if topic.name == "chat" && base_codec::json_get(raw, "ahead") is Some(base_codec::Json::Bool(true)) { dev.slots.ahead.set(id, true) } else { dev.slots.ahead.remove(id) }
       match route_topic(dev, topic) {
         SlotRoute::To(s) => {
           note_held(dev, id, s, topic, keyed)
           deliver_request(s, raw, protocol::CoreRequest::Subscribe(id, topic, keyed, from_id, have, gen))
+          if topic.name == "usageRecap" { read_recap_rosters(s) }
           // (one of every account's held: each other slot holds it too, `slot_peers.pion`)
-          if aggregate_index(topic).is_some() && slots_multi(dev) {
+          if (aggregate_index(topic).is_some() || topic.name == "usageRecap") && slots_multi(dev) {
             sync_shadow_subs(dev)
           }
         }
@@ -378,7 +380,14 @@ fn route_request(dev : RuntimeSession, raw : base_codec::Json, req : protocol::C
         }
       }
     }
+    protocol::CoreRequest::Shown(id) => {
+      if !dev.slots.ahead.contains(id) { return }
+      dev.slots.ahead.remove(id)
+      // (one still waiting for its slot is subscribed as any page's once it opens)
+      if dev.slots.held.contains(id) { deliver_request(held_slot(dev, id), raw, req) }
+    }
     protocol::CoreRequest::Unsubscribe(id, _, keep) => {
+      dev.slots.ahead.remove(id)
       if take_waiting(dev, id).is_some() {
         if keep {
           emit_reply_unsubscribed(dev, id)
@@ -387,7 +396,7 @@ fn route_request(dev : RuntimeSession, raw : base_codec::Json, req : protocol::C
       }
       let s = held_slot(dev, id)
       let aggregate = match dev.slots.held.get(id) {
-        Some(h) => aggregate_index(h.topic).is_some()
+        Some(h) => aggregate_index(h.topic).is_some() || h.topic.name == "usageRecap"
         None => false
       }
       dev.slots.held.remove(id)
@@ -610,10 +619,11 @@ fn release_waiting_everywhere(dev : RuntimeSession, id : Int64) -> Unit {
 fn slots_let_go(dev : RuntimeSession, id : Int64) -> Unit {
   let _ = take_waiting(dev, id)
   match dev.slots.held.get(id) {
-    Some(_) => {
+    Some(h) => {
       let s = held_slot(dev, id)
       dev.slots.held.remove(id)
       release_sub_id(s, id)
+      if h.topic.name == "usageRecap" { sync_recap_shadows(dev) }
     }
     None => ()
   }
@@ -956,6 +966,7 @@ fn slots_changed_now(sess : RuntimeSession) -> Unit {
     }
   }
   sync_shadow_subs(dev)
+  refresh_shadow_readers(dev, "usageRecap")
   emit_topic_refresh(dev, "workspaces")
   // (what every account's says again as a slot opened or went, or a workspace's owner moved: one let go of with no
   // workspace of its own takes its calls, waits and prompts with it; one unchanged says nothing, its value the same)
@@ -1178,6 +1189,7 @@ fn deliver_subscribe(s : RuntimeSession, id : Int64, topic : protocol::Topic, ke
   if !runtime_subscribe(s, id, topic, keyed, have, from_id) {
     dispatch_to_core(s, protocol::CoreRequest::Subscribe(id, topic, keyed, from_id, have, protocol::SubGen::none()))
   }
+  if topic.name == "usageRecap" { read_recap_rosters(s) }
   // (answered in this turn: the first views may be out, `maint_wake`)
   s.core.maint_viewed()
 }

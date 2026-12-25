@@ -301,7 +301,7 @@ test "answered card: a person's words told alone move a chatRow subscribed, by i
   let _ = core.db.run("UPDATE thread SET surface = 'chat' WHERE station = ? AND id = 7", params=[base_codec::json_str(st)])
   let t = ChatTally::new()
   let s = StationTally::new()
-  let entry = store::Entry::{ n: 11, kind: "message", author_kind: "person", author: "lin@example.com", text: "Yes", notice: None, files: 0, letter: false }
+  let entry = store::Entry::{ n: 11, kind: "message", author_kind: "person", author: "lin@example.com", text: "Yes", notice: None, files: 0, letter: false, edits: 0 }
   ch_must(core.tally_chat_event(t, CoreEvent::EntryAdded(st, 7, entry, None)), "a chat's entry")
   ch_must(!t.all_dirty && t.keys.length() == 1, "told by its key alone")
   let mut moved = ""
@@ -353,6 +353,57 @@ test "answered card: a row kept asking is taken as kept, and read again only onc
   let answered = ac_listed(again, 3)
   ch_must(answered == "busy/absent" && again.rows_memo.json_reads == 1, "made again once answered: " + answered + " reads=" + again.rows_memo.json_reads.to_string())
   again.stop()
+  sh.dispose()
+}
+
+/// Its list made in a refresh that is reported: the rows it took from memory, from disk, those it made and the records it
+/// read, and whether the report says the same of the first two.
+fn ac_taken(core : ClientCore) -> String {
+  ac_settle(core)
+  // (a table of its list told changed, no row of it: its body made again of rows as they are held, never taken whole)
+  match core.db.run("UPDATE chat_counts SET n = n WHERE 0") {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  let work = core.start_chat_list_work()
+  let (made, read) = (core.rows_memo.rows_made, core.rows_memo.json_reads)
+  let topic = protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(CH_WS))] }
+  ch_must(core.answer_chats_topic(9L, topic, core.own_topic_host(), work~) is Some(protocol::CoreEvent::Value(_, _, _)), "a list")
+  let w = match work { Some(w) => w; None => panic("reported") }
+  let (memory, disk) = match w.from { Some(from) => core.chat_rows_taken(from); None => panic("counted") }
+  let told = base_codec::json_stringify(base_codec::json_obj(core.chat_list_told(w).1))
+  for want in [("reused", memory), ("kept", disk)] {
+    ch_must(told.contains("\"n.chats." + want.0 + "\":" + base_codec::json_stringify(chat_count_band(want.1))), want.0 + " in " + told)
+  }
+  "memory=" + memory.to_string() + " disk=" + disk.to_string() + " made=" + (core.rows_memo.rows_made - made).to_string() +
+  " records=" + (core.rows_memo.json_reads - read).to_string()
+}
+
+test "answered card: a row taken from disk is told apart from one in memory, and one made again once answered is neither" {
+  let rt = effect::Runtime::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_core(rt, ChStation::new(), db)
+  ac_thread(core, "chat", 10, [ac_card_said(10)])
+  ac_put(core, ac_row(10))
+  let first = ac_taken(core)
+  ch_must(first == "memory=0 disk=0 made=1 records=1", "made first: " + first)
+  core.rows_memo.flush_listed(core.db)
+  core.stop()
+  // a core started again: of disk once, then of memory, where nothing says it came of disk but how it was taken
+  let again = ac_core(rt, ChStation::new(), db)
+  let cold = ac_taken(again)
+  ch_must(cold == "memory=0 disk=1 made=0 records=0", "taken from disk: " + cold)
+  let warm = ac_taken(again)
+  ch_must(warm == "memory=1 disk=0 made=0 records=0", "taken from memory: " + warm)
+  // its answer said to a core that holds it in memory, and to one that finds it on disk still asking
+  oe_echo(again, [oe_said(11, "alice@example.com", "Yes")])
+  let held = ac_taken(again)
+  ch_must(held == "memory=0 disk=0 made=1 records=1", "in memory, answered since: " + held)
+  again.stop()
+  let last = ac_core(rt, ChStation::new(), db)
+  let found = ac_taken(last)
+  ch_must(found == "memory=0 disk=0 made=1 records=1", "on disk, answered since: " + found)
+  last.stop()
   sh.dispose()
 }
 
@@ -641,7 +692,7 @@ test "answered card: a moved chat's row and watch asked of where it was settle a
     sql::SqlResult::Err(e) => panic(e.to_string())
     _ => ()
   }
-  let entry = store::Entry::{ n: 11, kind: "message", author_kind: "person", author: "alice@example.com", text: "Yes", notice: None, files: 0, letter: false }
+  let entry = store::Entry::{ n: 11, kind: "message", author_kind: "person", author: "alice@example.com", text: "Yes", notice: None, files: 0, letter: false, edits: 0 }
   let told = ac_tell_ids(core, [CoreEvent::EntryAdded(b, 7, entry, None)], [80, 81])
   let fresh = ac_moved_subs(core, 82, 83)
   ch_must(fresh == "row=busy watch=busy", "read whole, both settled: " + fresh)
@@ -686,7 +737,7 @@ test "answered card: a moved chat's readers are told once a frame, never another
   let _ = ch_topic(core, 84, "{\"topic\":\"chatRow\",\"station\":\"" + c + "\",\"session\":\"k1\"}")
   let _ = core.drain_pending_wire_events()
   let entry = fn(n : Int) -> CoreEvent {
-    CoreEvent::EntryAdded(b, 7, store::Entry::{ n, kind: "message", author_kind: "person", author: "alice@example.com", text: "Yes", notice: None, files: 0, letter: false }, None)
+    CoreEvent::EntryAdded(b, 7, store::Entry::{ n, kind: "message", author_kind: "person", author: "alice@example.com", text: "Yes", notice: None, files: 0, letter: false, edits: 0 }, None)
   }
   // where it was and where it is, in one frame: the answer held at B
   match store::log_put(core.db, "entry", b, 7, [(11, oe_said(11, "alice@example.com", "Yes"))]) {

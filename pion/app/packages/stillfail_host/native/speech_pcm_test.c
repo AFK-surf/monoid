@@ -64,6 +64,22 @@ int main(void) {
   CHECK(none.level == 0.0 && loud.level <= 1.0, "levels within 0..1");
   CHECK(sf_speech_level_of(1.0) == 1.0 && sf_speech_level_of(0.001) < 0.3, "dB scale");
 
+  // (a second across route switches: 48 kHz built-in mic <-> 16 kHz / 8 kHz Bluetooth HFP)
+  sf_speech_framer fr_switch;
+  sf_speech_framer_reset(&fr_switch, 48000.0);
+  said sw = {0, 0, 0.0, 0};
+  double switch_rates[] = {48000.0, 16000.0, 8000.0, 48000.0};
+  for (int r = 0; r < 4; r++) {
+    sf_speech_framer_set_rate(&fr_switch, switch_rates[r]);
+    int n = (int)(switch_rates[r] * 0.25);
+    float *seg = malloc(sizeof(float) * (size_t)n);
+    for (int i = 0; i < n; i++) seg[i] = 0.5f * sinf((float)(2.0 * 3.141592653589793 * 440.0 * i / switch_rates[r]));
+    sf_speech_framer_push_f32(&fr_switch, seg, n, take, &sw);
+    free(seg);
+  }
+  CHECK(sw.pieces == 10 || sw.pieces == 9, "route switches preserve total 100 ms pieces");
+  CHECK(sw.samples == sw.pieces * SF_SPEECH_PIECE && sw.level > 0.0 && sw.level <= 1.0, "route switches keep valid levels");
+
   // (16-bit in: the same)
   sf_speech_framer f;
   sf_speech_framer_reset(&f, SF_SPEECH_RATE);

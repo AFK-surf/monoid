@@ -1,13 +1,16 @@
 // The workspace's scheduling policy as a member reads it, and what it would decide now, read-only, 1:1 with
 // `client/core-ts/src/scheduling.ts` (`parseScheduling`, `run`, `answered`): what pion/station-host
 // scheduling_door.pion answers. `scheduling.policy {stations}` asks `GET /scheduling/policy` (the policy, its epoch and
-// hash, with none kept the default it stands by, `defaultPolicy`, and what it would have done in shadow,
+// hash, with none kept, or it off, the default it stands by, `defaultPolicy`, and what it would have done in shadow,
 // `shadowStats`) of the first of `stations` (the workspace's up, in the
 // order the page lists them) that serves it; `scheduling.explain {stations, request}` asks `POST /scheduling/explain`
 // what pion/sched would decide for `request` over the workspace as it stands, and why (`lines`). A station from before
 // them (404, 405, 501) is passed over for the next; none serving them answers `{supported: false}`, never an error. A
 // request the station refuses (400) is its answer (`ok: false` with the station's words). Station settings instead address exactly one station.
 // A write replaces the entire scheduling object, so never interpret a malformed reply as empty settings.
+// `scheduling.setPolicy {station, policy, expectedEpoch, expectedHash}` writes the workspace's policy at the one station
+// it was read from (`PUT /scheduling/policy`), against the epoch and hash it was read at: one changed meanwhile is
+// refused there (409), and a write not answered is an error, never tried on another station.
 
 import "base_codec"
 import "i18n"
@@ -20,7 +23,7 @@ fn sched_before(status : Int) -> Bool {
 
 /// `scheduling.policy` and `scheduling.explain` (`core/calls.ts` `kind: "scheduling"`).
 fn is_scheduling_call(call_name : String) -> Bool {
-  call_name == "scheduling.station" || call_name == "scheduling.setStation" || call_name == "scheduling.policy" || call_name == "scheduling.explain"
+  call_name == "scheduling.station" || call_name == "scheduling.setStation" || call_name == "scheduling.setPolicy" || call_name == "scheduling.policy" || call_name == "scheduling.explain"
 }
 
 #derive(Eq)
@@ -29,6 +32,7 @@ enum SchedulingOperation {
   Explain
   ReadStation
   SetStation
+  SetPolicy
 }
 
 /// One ask of `scheduling.*`, carried from one station of `stations` to the next.
@@ -70,6 +74,24 @@ fn sched_stations_of(lang : String, params : base_codec::Json) -> Result[Array[S
   Ok(out)
 }
 
+/// What `scheduling.setPolicy` sends: the policy whole, with the epoch and hash it was read at, none of them left out.
+fn sched_policy_body(lang : String, params : base_codec::Json) -> Result[base_codec::Json, protocol::CoreError] {
+  let missing = fn(name : String) -> Result[base_codec::Json, protocol::CoreError] { Err(invalid_params(i18n::tr(lang, "core-misc.params.missing", [("field", name)]))) }
+  let policy = match base_codec::json_get(params, "policy") {
+    Some(base_codec::Json::Obj(f)) => base_codec::json_obj(f)
+    _ => return missing("policy")
+  }
+  let epoch = match base_codec::json_get(params, "expectedEpoch") {
+    Some(base_codec::Json::Num(n, raw)) => base_codec::Json::Num(n, raw)
+    _ => return missing("expectedEpoch")
+  }
+  let hash = match base_codec::json_get(params, "expectedHash") {
+    Some(base_codec::Json::Str(h)) => base_codec::json_str(h)
+    _ => return missing("expectedHash")
+  }
+  Ok(base_codec::json_obj([("policy", policy), ("expectedEpoch", epoch), ("expectedHash", hash)]))
+}
+
 /// `scheduling.policy {stations}` and `scheduling.explain {stations, request}`: answered once a station serving them
 /// answered, or none did (`None` now).
 fn ClientCore::call_scheduling(self : ClientCore, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
@@ -77,10 +99,11 @@ fn ClientCore::call_scheduling(self : ClientCore, id : Int64, call_name : String
   let operation = match call_name {
     "scheduling.station" => SchedulingOperation::ReadStation
     "scheduling.setStation" => SchedulingOperation::SetStation
+    "scheduling.setPolicy" => SchedulingOperation::SetPolicy
     "scheduling.explain" => SchedulingOperation::Explain
     _ => SchedulingOperation::Policy
   }
-  let single = operation == SchedulingOperation::ReadStation || operation == SchedulingOperation::SetStation
+  let single = operation == SchedulingOperation::ReadStation || operation == SchedulingOperation::SetStation || operation == SchedulingOperation::SetPolicy
   let targets = if single {
     base_codec::json_obj([("stations", base_codec::json_arr([base_codec::json_get(params, "station").unwrap_or(base_codec::json_null())]))])
   } else { params }
@@ -92,6 +115,11 @@ fn ClientCore::call_scheduling(self : ClientCore, id : Int64, call_name : String
     match base_codec::json_get(params, "scheduling") {
       Some(value) if value is base_codec::Json::Obj(_) || value is base_codec::Json::Null => base_codec::json_obj([("scheduling", value)])
       _ => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(lang, "core-misc.params.missing", [("field", "scheduling")]))))
+    }
+  } else if operation == SchedulingOperation::SetPolicy {
+    match sched_policy_body(lang, params) {
+      Ok(b) => b
+      Err(e) => return Some(protocol::CoreEvent::Err(id, e))
     }
   } else if operation == SchedulingOperation::Explain {
     match base_codec::json_get(params, "request") {
@@ -117,17 +145,19 @@ fn ClientCore::sched_ask(self : ClientCore, ask : SchedAsk, i : Int, failed : Op
   }
   let st = ask.stations[i]
   let lang = self.lang
-  let got = fn(g : StationGot) -> Unit { self.sched_got(ask, i, failed, g) }
+  let got = fn(g : StationReply) -> Unit { self.sched_got(ask, i, failed, g) }
   // (what it was asked under gone meanwhile: its answer dropped)
   let dropped = fn() -> Unit { self.reply_later(protocol::CoreEvent::Err(ask.id, self.auth_stale_err())) }
   let sent = if ask.operation == SchedulingOperation::ReadStation {
-    self.station_get_k(st, "/scheduling/station", "scheduling-station", got, on_drop=dropped, require_json=true)
+    self.station_get_reply_k(st, "/scheduling/station", "scheduling-station", got, on_drop=dropped, require_json=true)
   } else if ask.operation == SchedulingOperation::SetStation {
-    self.station_send_k(st, "PUT", "/scheduling/station", ask.body, "scheduling-set-station", got, on_drop=dropped, require_json=true)
+    self.station_send_reply_k(st, "PUT", "/scheduling/station", ask.body, "scheduling-set-station", got, on_drop=dropped, require_json=true)
+  } else if ask.operation == SchedulingOperation::SetPolicy {
+    self.station_send_reply_k(st, "PUT", "/scheduling/policy", ask.body, "scheduling-set-policy", got, on_drop=dropped, require_json=true)
   } else if ask.operation == SchedulingOperation::Explain {
-    self.station_send_k(st, "POST", "/scheduling/explain", ask.body, "scheduling-explain", got, on_drop=dropped, reads=true, require_json=true)
+    self.station_send_reply_k(st, "POST", "/scheduling/explain", ask.body, "scheduling-explain", got, on_drop=dropped, reads=true, require_json=true)
   } else {
-    self.station_get_k(st, "/scheduling/policy", "scheduling-policy", got, on_drop=dropped, require_json=true)
+    self.station_get_reply_k(st, "/scheduling/policy", "scheduling-policy", got, on_drop=dropped, require_json=true)
   }
   if !sent {
     // (not reached: another may serve it)
@@ -137,14 +167,14 @@ fn ClientCore::sched_ask(self : ClientCore, ask : SchedAsk, i : Int, failed : Op
 }
 
 /// What station `i` said: its answer, else the next asked.
-fn ClientCore::sched_got(self : ClientCore, ask : SchedAsk, i : Int, failed : Option[protocol::CoreError], g : StationGot) -> Unit {
+fn ClientCore::sched_got(self : ClientCore, ask : SchedAsk, i : Int, failed : Option[protocol::CoreError], g : StationReply) -> Unit {
   if self.auth.workspace_auth_gen(ask.ws) != ask.gen {
     self.reply_later(protocol::CoreEvent::Err(ask.id, self.auth_stale_err()))
     return
   }
   let st = ask.stations[i]
   let e = match g {
-    StationGot::Answered(status, said) => {
+    StationReply::Answered(status, said) => {
       if status >= 200 && status < 300 {
         if ask.operation == SchedulingOperation::ReadStation || ask.operation == SchedulingOperation::SetStation {
           let scheduling = match base_codec::json_get(said, "scheduling") {
@@ -164,7 +194,7 @@ fn ClientCore::sched_got(self : ClientCore, ask : SchedAsk, i : Int, failed : Op
         }
         return
       }
-      if sched_before(status) {
+      if sched_before(status) && ask.operation != SchedulingOperation::SetPolicy {
         self.sched_ask(ask, i + 1, failed)
         return
       }
@@ -183,9 +213,10 @@ fn ClientCore::sched_got(self : ClientCore, ask : SchedAsk, i : Int, failed : Op
       }
       e
     }
+    StationReply::Refused(ce) => ce
     // (an answer that is no JSON: `requests.call`'s `bad_response`)
-    StationGot::NotAnswered("bad_response") => protocol::CoreError::{ code: "bad_response", message: i18n::tr(self.lang, "station.core.invalidReply") }
-    StationGot::NotAnswered(why) => protocol::CoreError::{ code: "offline", message: why }
+    StationReply::NotAnswered("bad_response") => protocol::CoreError::{ code: "bad_response", message: i18n::tr(self.lang, "station.core.invalidReply") }
+    StationReply::NotAnswered(why) => protocol::CoreError::{ code: "offline", message: why }
   }
   // (another of them may serve it: the first failure said only where none did)
   self.sched_ask(ask, i + 1, match failed { Some(f) => Some(f); None => Some(e) })
@@ -200,7 +231,7 @@ fn sched_answered(explain : Bool, station : String, a : base_codec::Json) -> bas
     }
   }
   if !explain {
-    return base_codec::json_obj([
+    let said = [
       ("supported", base_codec::json_bool(true)),
       ("station", base_codec::json_str(station)),
       ("epoch", match base_codec::json_get(a, "epoch") { Some(base_codec::Json::Num(n, raw)) => base_codec::Json::Num(n, raw); _ => base_codec::json_int(0) }),
@@ -208,7 +239,10 @@ fn sched_answered(explain : Bool, station : String, a : base_codec::Json) -> bas
       ("policy", obj("policy")),
       ("defaultPolicy", obj("defaultPolicy")),
       ("shadowStats", obj("shadowStats")),
-    ])
+    ]
+    // (whether the station would take a change from this member; one from before says nothing of it)
+    match base_codec::json_get(a, "canEdit") { Some(base_codec::Json::Bool(b)) => said.push(("canEdit", base_codec::json_bool(b))); _ => () }
+    return base_codec::json_obj(said)
   }
   let lines : Array[base_codec::Json] = []
   match base_codec::json_get(a, "lines") {

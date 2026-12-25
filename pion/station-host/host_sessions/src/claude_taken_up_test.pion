@@ -1,0 +1,207 @@
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+
+// A Claude Code left running with work in its background, taken up by the next station (hub.ts `adoptOne`, claude.ts
+// `handedOver`): whatever token its account runs on by then, once what that needs is ready.
+
+fn ctu_login(dir : String, token : String, expires : Int64) -> Unit {
+  let login = "{\"claudeAiOauth\":{\"accessToken\":\"" + token + "\",\"expiresAt\":" + expires.to_string() + "}}"
+  debug_assert(station_sys::write_file_atomic(ctu_home(dir) + "/.credentials.json", login.to_bytes()), "login")
+}
+
+// The home of the one profile of station `dir`.
+fn ctu_home(dir : String) -> String {
+  match base_codec::json_parse(match station_sys::read_file_strict(dir + "/config.json") { Ok(b) => b.to_string(); Err(_) => panic("config") }) {
+    Ok(j) => match prop(j, "profiles") { Arr(ps) => field(ps[0], "home"); _ => panic("profiles") }
+    Err(e) => panic(e)
+  }
+}
+
+// A station with the sessions `tui` and `print`, its CLI there, their account borrowed where `borrowed`.
+fn ctu_station(w : World, name : String, expires : Int64, borrowed : Bool) -> (String, SessionEngine, sql_db::Db) {
+  let (dir, engine, db) = ctm_setup(w, "taken-" + name, expires)
+  let bin = host_upkeep::own_node_global_bin_for(dir, station_sys::os_name())
+  debug_assert(station_sys::mkdir_p(bin) && station_sys::write_atomic_under_nofollow(bin, "claude", "#!/bin/sh\n".to_bytes(), 493).is_ok(), "claude")
+  if borrowed {
+    let cfg = match station_sys::read_file_strict(dir + "/config.json") { Ok(b) => b.to_string(); Err(_) => panic("config") }
+    debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.replace("\"enabled\":true", "\"enabled\":true,\"share\":{\"borrowed\":true,\"host\":\"peer\"}").to_bytes()), "borrowed")
+  }
+  (dir, engine, db)
+}
+
+// The owner of a station starting on `dir`; `lent`: the token its account is lent now ("" for one of its own).
+fn ctu_owner(w : World, dir : String, lent : String) -> TurnOwner {
+  let owner = TurnOwner::{ ..mbw_make_owner(dir), port: 39999 }
+  ctu_lend(w, owner, lent)
+  owner
+}
+
+fn ctu_lend(w : World, owner : TurnOwner, lent : String) -> Unit {
+  if lent == "" { return }
+  let k = lend_key("cc", "W1")
+  let now = clock_now_ms(w)
+  owner.borrow.lent.set(k, Ok(lent))
+  owner.borrow.lent_at.set(k, now)
+  owner.borrow.lent_expiry.set(k, now + 28800000L)
+}
+
+// Turn `id` given `key`'s process as the station gives it, the program an agent of `bgw_claude`; its pids and what it was
+// written are in `dir`.
+fn ctu_give(w : World, s : Scope, bin : String, dir : String, db : sql_db::Db, owner : TurnOwner, key : String, id : String, said : String) -> Unit {
+  let row = ctm_row(db, key)
+  let (lent, renews) = match owner.borrow.take_login(w, owner, "cc", "claude", "W1", tui=key == "tui") { Ok(v) => v; Err(e) => panic(e) }
+  let mounts = claude_mcp_servers_for(w, db, owner, row)
+  let (spec, home, _) = match plan(w, db, dir, owner.assets, owner.port, owner.site_instructions, row, lent, mcp_servers=mounts, lent_renews=renews, plugin_tools=claude_plugins_mounted(db, owner, row), console_only=is_console_only_mode(owner.borrow.share)) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(spec.env_var(CLAUDE_TOKEN_VAR).unwrap_or("") != "", "handed its token")
+  let turn = bgw_turn(owner, key, id, said)
+  let first = WarmTurn::{ ..turn, input: RunnerInput::{ ..turn.input, profile_home: home } }
+  let args = ["-c", bgw_claude(dir), "claude"]
+  for a in spec.args { args.push(a) }
+  match warm_start(w, s, owner, row, bin, station_drivers::DriverLaunchSpec::{ ..spec, program: "/bin/sh", args: args.to_imm() }, false, first, mcp_mounts=mounts) { Err(e) => panic(e); Ok(_) => () }
+  bgw_pump(owner, owner.box, false)
+}
+
+// `key`'s process left running idle with a command in its background, as its station stops: its snapshot.
+fn ctu_leave(w : World, bin : String, dir : String, db : sql_db::Db, owner : TurnOwner, key : String) -> String {
+  let mut left = ""
+  scope(w, fn(s : Scope) -> Unit {
+    ctu_give(w, s, bin, dir, db, owner, key, "t1", "watch-it")
+    let r = owner.warm[key]
+    host_runtime::cancel(r.leave)
+    host_runtime::cancel(r.stop)
+    left = match r.told.recv_timeout(10000L) { Ok(Some(t)) => t; _ => panic("nothing said of it") }
+    debug_assert(r.joined.recv_timeout(10000L) is Ok(Some(false)), "left running")
+  })
+  left
+}
+
+fn ctu_found(w : World, db : sql_db::Db, owner : TurnOwner, key : String, left : String) -> Unit {
+  let agents : Map[String, String] = Map::new()
+  agents.set(key, left)
+  match take_up_left(w, db, owner, 60000L, agents) { Err(e) => panic(e); Ok(_) => () }
+}
+
+test "background work: a print-mode Claude is taken up with what it runs though its account's token is another now" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let bin = match rl_runner_bin() { Some(b) => b; None => return }
+  let hours = clock_now_ms(w) + 28800000L
+  let key = "print"
+  // (its own login renewed in its file; a borrowed one lent anew; and one started by a station from before `account`)
+  // (macOS says no environment of its own `/bin/sh`, which this agent is: the last is told by it)
+  for case_ in if station_sys::os_name() == "darwin" { ["renewed", "lent"] } else { ["renewed", "lent", "from-before"] } {
+    let borrowed = case_ == "lent"
+    let (dir, engine, db) = ctu_station(w, case_, hours, borrowed)
+    let left = ctu_leave(w, bin, dir, db, ctu_owner(w, dir, if borrowed { "tok-lent-1" } else { "" }), key)
+    if !borrowed { ctu_login(dir, "tok-renewed", hours + 1000L) }
+    if case_ == "from-before" {
+      let runners = station_drivers::runners_dir(dir, "/")
+      let name = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, key) + ".who"
+      let who = json_under(runners, name)
+      let old = base_codec::json_obj([("runner", prop(who, "runner")), ("digest", prop(who, "digest"))])
+      debug_assert(station_sys::write_atomic_under_nofollow(runners, name, base_codec::json_stringify(old).to_bytes(), 384).is_ok(), "as it was kept")
+    }
+    let after = ctu_owner(w, dir, if borrowed { "tok-lent-2" } else { "" })
+    scope(w, fn(s : Scope) -> Unit {
+      ctu_found(w, db, after, key, left)
+      settle_background(w, s, db, after)
+      debug_assert(after.warm.contains(key) && after.left.length() == 0, case_ + ": taken up")
+      ctu_lend(w, after, if borrowed { "tok-lent-3" } else { "" })
+      ctu_give(w, s, bin, dir, db, after, key, "t2", "go on")
+      let got = bgw_file(dir, "in")
+      debug_assert(bgw_file(dir, "pids").length() == 1, case_ + ": another process was started")
+      debug_assert(got.length() == 2 && got[1].contains("go on") && !got[1].contains("stopped"), case_ + ": " + got.join("|"))
+      bgw_end(after, key)
+    })
+    engine.close()
+  }
+}
+
+test "background work: a Claude in a terminal is gone on with until its own token runs out, whatever its account's is now" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let bin = match rl_runner_bin() { Some(b) => b; None => return }
+  let now = clock_now_ms(w)
+  let key = "tui"
+  for case_ in [("hours-left", 28800000L, 1), ("minutes-left", 240000L, 2)] {
+    let (name, lasts, processes) = case_
+    let (dir, engine, db) = ctu_station(w, name, now + lasts, false)
+    let left = ctu_leave(w, bin, dir, db, ctu_owner(w, dir, ""), key)
+    debug_assert(left.contains("\"machineExpires\":" + (now + lasts).to_string()), name + ": its snapshot says when: " + left)
+    ctu_login(dir, "tok-renewed", now + 28800000L)
+    let after = ctu_owner(w, dir, "")
+    scope(w, fn(s : Scope) -> Unit {
+      ctu_found(w, db, after, key, left)
+      ctu_give(w, s, bin, dir, db, after, key, "t2", "go on")
+      let pids = bgw_file(dir, "pids").length()
+      debug_assert(pids == processes, name + ": processes " + pids.to_string())
+      bgw_end(after, key)
+    })
+    engine.close()
+  }
+}
+
+test "background work: a Claude left running is taken up once its chat is free, not given up on" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let bin = match rl_runner_bin() { Some(b) => b; None => return }
+  let key = "print"
+  let (dir, engine, db) = ctu_station(w, "not-ready", clock_now_ms(w) + 28800000L, false)
+  let left = ctu_leave(w, bin, dir, db, ctu_owner(w, dir, ""), key)
+  let after = ctu_owner(w, dir, "")
+  scope(w, fn(s : Scope) -> Unit {
+    ctu_found(w, db, after, key, left)
+    debug_assert(db.exec("UPDATE sessions SET running=1 WHERE key='print'").is_ok(), "a turn of it is being settled")
+    settle_background(w, s, db, after)
+    debug_assert(!after.warm.contains(key) && after.left.length() == 1, "not yet, and still running")
+    debug_assert(db.exec("UPDATE sessions SET running=0 WHERE key='print'").is_ok(), "settled")
+    settle_background(w, s, db, after)
+    debug_assert(after.warm.contains(key) && after.left.length() == 0, "taken up")
+    bgw_end(after, key)
+  })
+  engine.close()
+}
+
+test "background work: a chat archived with some left running is told nothing of it once restored" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = ctm_setup(w, "archived-background", 0L)
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let owner = ctm_owner(dir, launches)
+  let key = "print"
+  let jobs = parity_jobs(dir)
+  let shown : Array[String] = []
+  owner.failover.tell_work = Some(fn(_ : String, event : base_codec::Json) -> Unit { shown.push(base_codec::json_stringify(event)) })
+  background_left(owner, key, "[{\"id\":\"b1\",\"kind\":\"command\",\"description\":\"watch CI\"}]")
+  debug_assert(archive_chat_at(db, jobs, owner, None, key, 3000L).is_ok(), "archived")
+  debug_assert(shown.length() == 1 && shown[0].contains("\"tasks\":[]"), "nothing runs in it any more: " + shown.join("|"))
+  scope(w, fn(s : Scope) -> Unit { settle_background(w, s, db, owner) })
+  let turn = background_noted(owner, key, bgw_turn(owner, key, "t9", "back again"), false, 1L)
+  debug_assert(turn.prompt.contains("back again") && !turn.prompt.contains("watch CI"), "told: " + turn.prompt)
+  engine.close()
+}
+
+test "background work: a chat deleted with some left running leaves nothing of it" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = ctm_setup(w, "deleted-background", 0L)
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let owner = ctm_owner(dir, launches)
+  let key = "print"
+  let shown : Array[String] = []
+  owner.failover.tell_work = Some(fn(_ : String, event : base_codec::Json) -> Unit { shown.push(base_codec::json_stringify(event)) })
+  background_stopped(owner, key, "[{\"id\":\"b0\",\"kind\":\"command\",\"description\":\"build\"}]")
+  owner.failover.stopped_told.set(key, "t1")
+  background_left(owner, key, "[{\"id\":\"b1\",\"kind\":\"command\",\"description\":\"watch CI\"}]")
+  let ch : Channel[host_http::Reply] = Channel::new(2)
+  let answer = delete_session_deferred_at(Some(w), 3000L, db, parity_jobs(dir), owner, key, None, None, None, CloseWaiter::Local(host_http::Pending::waiting(ch)))
+  debug_assert(match answer { Some(r) => r.status == 200; None => false }, match answer { Some(r) => r.body; None => "not answered" })
+  debug_assert(int_column(ma_row(db, "SELECT COUNT(*) AS n FROM sessions WHERE key='print'"), "n") == 0L, "deleted")
+  debug_assert(shown.length() == 1 && shown[0].contains("\"tasks\":[]"), "nothing runs in it any more: " + shown.join("|"))
+  let f = owner.failover
+  debug_assert(!f.going_tasks.contains(key) && !f.stopped_tasks.contains(key) && !f.stopped_told.contains(key), "kept")
+  engine.close()
+}

@@ -1,8 +1,11 @@
 // The station's screens: the registry its parts add their sources to (source.ts
 // `makeScreens`), and who is on each now. What members are told of them (GET /admin/api/screens, `screens` on the
 // event stream, the agents' `screen` tool) is said here; the views themselves go over the member link (mesh/screens.ts).
+import { helperName } from "../helper/app.ts";
+import { byHand } from "../helper/grants.ts";
 import { wall } from "../ops/fibers.ts";
-import { type Lang, tr } from "../ops/i18n.ts";
+import { type Lang, productName, tr } from "../ops/i18n.ts";
+import type { WaitingTold } from "./android-waiting.ts";
 import { type ChromePictures, picturesOf, toldOf } from "./sim-chrome.ts";
 import type { SimDebug } from "./sim-debug.ts";
 import { type ScreenAccess, type ScreenBrowser, type ScreenSource, type ScreenView, type Screens, type ViewOptions, makeScreens } from "./source.ts";
@@ -52,19 +55,25 @@ export class ScreenRefused extends Error {
 /// The message for what is missing; none when nothing is.
 export function accessShown(access: ScreenAccess | undefined, lang: Lang): AccessShown | undefined {
   if (access === undefined || (access.capture && access.control && access.unsupported === undefined && access.reason === undefined)) return undefined;
-  const named = { app: access.app || "still.fail Helper" };
+  // Who may not, by the product's name; what to look for in System Settings, by the name it lists.
+  const who = { app: productName() };
+  const named = { app: access.app || helperName() };
   const message =
     access.reason ? tr(lang, `station.screen.${access.reason}`)
     : access.unsupported === "platform" ? tr(lang, "station.screen.unsupported")
     : access.unsupported === "helper" ? tr(lang, "station.screen.noHelper")
     : [
         // Neither: it cannot be viewed either, so not "viewed but not controlled".
-        !access.capture && !access.control ? tr(lang, "station.screen.bothOff", named)
-        : !access.capture ? tr(lang, "station.screen.captureOff", named)
-        : tr(lang, "station.screen.controlOff", named),
-        // Where it is granted: the window on the machine, up now or once the screen is opened.
-        tr(lang, access.asking ? "station.screen.asking" : "station.screen.toAsk", named),
-      ].join(" ");
+        !access.capture && !access.control ? tr(lang, "station.screen.bothOff", who)
+        : !access.capture ? tr(lang, "station.screen.captureOff", who)
+        : tr(lang, "station.screen.controlOff", who),
+        // Where it is granted: the window on the machine, up now or once the screen is opened; by hand where it did not come up.
+        access.asking ? tr(lang, "station.screen.asking", named)
+        : access.unshown === "signedOut" ? tr(lang, "station.permissions.signedOut")
+        : access.unshown === "byHand" ? byHand(lang, [...(access.capture ? [] : ["capture" as const]), ...(access.control ? [] : ["control" as const])], named.app)
+        : tr(lang, "station.screen.toAsk", named),
+      // non-ui: a sentence end matched; a full-width stop needs no space after it
+      ].reduce((said, next) => said + (said.endsWith("。") ? "" : " ") + next);
   const help = access.reason && ["linuxNoDisplay", "linuxTools", "linuxToolsFailed", "linuxUnavailable", "linuxPortalUnavailable", "linuxX11FallbackUnavailable"].includes(access.reason);
   return { capture: access.capture, control: access.control, message, ...(access.app ? { app: access.app } : {}), ...(access.path ? { path: access.path } : {}), ...(access.asking ? { asking: true } : {}), ...(help ? { help: "linux-desktop" as const } : {}) };
 }
@@ -89,6 +98,8 @@ export type Teller = {
   told(): void;
   /// What is waited for before the screens are told: its first look, a little; null: nothing.
   first(signal: AbortSignal): Promise<void> | null;
+  /// Phones plugged in that are no screens yet, and why (android-waiting.ts).
+  phones?(): WaitingTold[];
 };
 
 export class ScreenHub implements Screens {
@@ -292,7 +303,7 @@ export class ScreenHub implements Screens {
   }
 
   /// Whether a view `device` opens of `id`, asking to drive, drives it: one person's view drives a screen at a time, any
-  /// number look (pengxiao, 2026-11-12). Its person asking (`taken`) takes it: every person's view on another device that
+  /// number look (2026-11-12). Its person asking (`taken`) takes it: every person's view on another device that
   /// drives it goes on only looking, told it was `by` (an agent's waits as before). Opened again by itself (a link that
   /// went, a resize), it drives only while no such view does, and not soon after it was made to only look (`mayDrive`).
   /// `took`: whose views it took it from.
@@ -493,11 +504,15 @@ export class ScreenHub implements Screens {
 
   /// Computes the screen list for `lang` once alongside each `ScreenSource`, so callers (GET /screens, events.screens)
   /// can project per-workspace visibility without recomputing `title()`, `size()`, or `access()`.
-  listedEntries(lang: Lang): { browser?: boolean; entries: { source: ScreenSource; data: Record<string, unknown> }[] } {
+  /// `phones`: what is plugged in and cannot be opened, said beside the screens (never one of them: a client from before
+  /// would show a device that does not open), left out where there is none.
+  listedEntries(lang: Lang): { browser?: boolean; phones?: WaitingTold[]; entries: { source: ScreenSource; data: Record<string, unknown> }[] } {
     const folder = this.#o.drop?.() ?? null;
     const browser = this.#browser?.available() === true;
+    const phones = [...this.#tellers].flatMap((t) => t.phones?.() ?? []);
     return {
       ...(browser ? { browser: true } : {}),
+      ...(phones.length > 0 ? { phones } : {}),
       entries: this.list().map((s) => {
         const { width, height } = s.size();
         const access = accessShown(s.access?.(), lang);
@@ -532,10 +547,10 @@ export class ScreenHub implements Screens {
     };
   }
 
-  listed(lang: Lang): { browser?: boolean; screens: Record<string, unknown>[] } {
-    const { browser, entries } = this.listedEntries(lang);
+  listed(lang: Lang): { browser?: boolean; phones?: WaitingTold[]; screens: Record<string, unknown>[] } {
+    const { entries, ...beside } = this.listedEntries(lang);
     return {
-      ...(browser ? { browser: true } : {}),
+      ...beside,
       screens: entries.map((e) => e.data),
     };
   }

@@ -41,6 +41,11 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
   let thread = match sql_db::parse_int64_strict(id) { Some(i) if i > 0L => i; _ => return said(400,"invalid thread") }
   let parsed = match base_codec::json_parse(body) { Ok(j) => j; Err(_) => base_codec::json_null() }
   let text = match IncomingMessage::from_json(body) { Ok(v) => v.text.trim(); _ => "" }
+  // (a platform's thread is written to in its platform alone: hub.ts's first refusal of this route)
+  match db.first("SELECT surface FROM threads WHERE id=?1",[sql_db::int64_to_json(thread)]) {
+    Ok(Some(r)) if !handoff_is_native_surface(text_column(r,"surface")) => return said_coded(host_upkeep::config_lang(w,data).in_lang(lang),400,"station.admin.postOnlyStillfail")
+    _ => ()
+  }
   // (a chat handed to another station and shown there: said where it went, run nothing here)
   match moved_from_thread(db,thread) {
     Some(m) => return reply(409,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(host_upkeep::config_lang(w,data).in_lang(lang).tr("station.move.movedThere",[]))),("moved",m)])))
@@ -194,9 +199,9 @@ fn append_letter(db : sql_db::Db, thread : base_codec::Json, sender : String, te
   match row { Some(r) => Ok(sql_db::row_val(r,"n")); None => Err(reject("letter was not stored")) }
 }
 
-fn send_letter(w : World, db : sql_db::Db, sender : String, request : Letter, caller_ws : String = "", target_ws : Option[String] = None, home_ws : String = "", on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> base_codec::Json {
+fn send_letter(w : World, db : sql_db::Db, sender : String, request : Letter, caller_ws : String = "", target_ws : Option[String] = None, home_ws : String = "", on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None, data~ : String = "") -> base_codec::Json {
   if is_external_plugin_session(db,sender) { return text_result(PLUGIN_EXTERNAL_REFUSAL,true) }
-  match letter_here(db,sender,request.to,request.text,clock_now_ms(w),base_codec::json_null(),caller_ws=caller_ws,target_ws=target_ws,home_ws=home_ws,on_rows~) {
+  match letter_here(db,sender,request.to,request.text,clock_now_ms(w),base_codec::json_null(),caller_ws=caller_ws,target_ws=target_ws,home_ws=home_ws,on_rows~,data~) {
     Ok(said) => text_result(said,false)
     Err(e) => text_result(e.message,true)
   }
@@ -205,12 +210,13 @@ fn send_letter(w : World, db : sql_db::Db, sender : String, request : Letter, ca
 // session_send to chat `to` here: the letter kept in its chat for its agents (with the files kept in its uploads,
 // `attachments`), and in the sender's own as sent; once committed, each letter and the sessions it went to told through
 // `on_rows` (store.ts `insertLetter`, `deliverLetter`).
-fn letter_here(db : sql_db::Db, sender : String, to : String, given : String, now : Int64, attachments : base_codec::Json, caller_ws : String = "", target_ws : Option[String] = None, home_ws : String = "", on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> Result[String,sql_db::SqlError] {
+fn letter_here(db : sql_db::Db, sender : String, to : String, given : String, now : Int64, attachments : base_codec::Json, caller_ws : String = "", target_ws : Option[String] = None, home_ws : String = "", on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None, data~ : String = "") -> Result[String,sql_db::SqlError] {
   if sender == to { return Err(reject("use chat_post for your own conversation")) }
   let text = given.trim()
   if text == "" { return Err(reject("a letter needs text")) }
   if text.length() > LETTER_MOST && js_json::points(text).length() > LETTER_MOST { return Err(reject("text is too long (at most " + LETTER_MOST.to_string() + " characters): put the rest in a file and name its path")) }
   let told : Array[base_codec::Json] = []
+  let heads = letter_heads(data,home=home_ws)
   let said = db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] {
     told.clear()
     let from = base_codec::json_str(sender)
@@ -219,13 +225,18 @@ fn letter_here(db : sql_db::Db, sender : String, to : String, given : String, no
     let targets = recipients(t,tid,Some(sql_db::row_val(row,"ws")),home_ws~)?
     for key in targets { if key == sender { return Err(reject("use chat_post for your own conversation")) } }
     for key in targets { can_accept_letter(t,key)? }
-    let title = text_column(row,"sender_title")
-    let n = append_letter(t,tid,sender,"From " + title + " (" + sender + ")\n\n" + text,"in",title,now,attachments=attachments)?
+    let own_ws = match t.first("SELECT ws FROM sessions WHERE key=?1",[from])? { Some(r) => optional(text_column(r,"ws")).unwrap_or(heads.home); None => heads.home }
+    let title = headed_as(t,sender,text_column(row,"sender_title"),own_ws,optional(text_column(row,"ws")).unwrap_or(heads.home),now)?
+    let link = heads.link(t,sender)?
+    let surface = match t.first("SELECT surface FROM threads WHERE id=?1",[tid])? { Some(r) => text_column(r,"surface"); None => "" }
+    let n = append_letter(t,tid,sender,heads.came(surface,title,link,text),"in",title,now,attachments=attachments,link=link)?
     for key in targets { let _ = station_store::deliver_letter_in_tx(t,json_id(tid)?,json_id(n)?,key,now)? }
     letter_change_in_tx(t,tid,n,told)?
-    match t.first("SELECT id FROM threads WHERE home=?1 ORDER BY id DESC LIMIT 1",[from])? {
+    match t.first("SELECT id,surface FROM threads WHERE home=?1 ORDER BY id DESC LIMIT 1",[from])? {
       Some(own) => {
-        let own_n = append_letter(t,sql_db::row_val(own,"id"),sender,text,"out",text_column(row,"title"),now,attachments=attachments)?
+        let their = text_column(row,"title")
+        let their_link = heads.link(t,to)?
+        let own_n = append_letter(t,sql_db::row_val(own,"id"),sender,heads.went(text_column(own,"surface"),their,their_link,text),"out",their,now,attachments=attachments,link=their_link)?
         letter_change_in_tx(t,sql_db::row_val(own,"id"),own_n,told)?
       }
       None => ()
@@ -256,12 +267,16 @@ fn rows_to_actor(box : Option[host_runtime::Mailbox[Request]], rows : Array[base
   }
 }
 
+// What the chat of the sender `src` is called (messages.ts `senderTitle`): as the chat list calls it, its session's own
+// title only where its chat was never named.
+let SENDER_TITLE : String = "COALESCE((SELECT COALESCE(NULLIF(h.title,''),NULLIF(h.auto_title,'')) FROM threads h WHERE h.home=src.key ORDER BY h.id DESC LIMIT 1),NULLIF(src.title,''),src.key)"
+
 // The chat a letter of `sender`'s goes to: in its workspace, or shared to write with its workspace on this station
 // (others.ts `reachable`/`isSharedWith`), not archived by hand.
 fn letter_thread(t : sql_db::Db, sender : String, to : String, now : Int64 = 0L, caller_ws : String = "", target_ws : Option[String] = None, home_ws : String = "") -> Result[Map[String,base_codec::Json],sql_db::SqlError] {
   let cross_ws = match target_ws { Some(w) if caller_ws != "" && w != caller_ws => true; _ => false }
   let same = if cross_ws { None } else {
-    t.first("SELECT th.id,th.hidden_by,s.archived_by,COALESCE(th.title,s.title,s.key) title,s.ws,COALESCE(src.title,src.key) sender_title,src.workspace room FROM sessions src JOIN sessions s ON s.key=?2 AND COALESCE(NULLIF(s.ws,''),?3) IS COALESCE(NULLIF(src.ws,''),?3) JOIN thread_sessions target ON target.session=s.key AND target.left_at IS NULL JOIN threads th ON th.id=target.thread WHERE src.key=?1 AND src.archived_at IS NULL ORDER BY (th.home=s.key) DESC,th.id DESC LIMIT 1",[base_codec::json_str(sender),base_codec::json_str(to),base_codec::json_str(home_ws)])?
+    t.first("SELECT th.id,th.hidden_by,s.archived_by,COALESCE(NULLIF(th.title,''),NULLIF(th.auto_title,''),NULLIF(s.title,''),s.key) title,s.ws," + SENDER_TITLE + " sender_title,src.workspace room FROM sessions src JOIN sessions s ON s.key=?2 AND COALESCE(NULLIF(s.ws,''),?3) IS COALESCE(NULLIF(src.ws,''),?3) JOIN thread_sessions target ON target.session=s.key AND target.left_at IS NULL JOIN threads th ON th.id=target.thread WHERE src.key=?1 AND src.archived_at IS NULL ORDER BY (th.home=s.key) DESC,th.id DESC LIMIT 1",[base_codec::json_str(sender),base_codec::json_str(to),base_codec::json_str(home_ws)])?
   }
   let row = match same {
     Some(r) => r
@@ -280,7 +295,7 @@ fn letter_thread(t : sql_db::Db, sender : String, to : String, now : Int64 = 0L,
         (Some(share), Some(st)) if share.with(caller_ws) => {
           if !share.write { return Err(reject("that chat is shared with your workspace to read only: nothing can be sent to it")) }
           let _ = station_store::used_chat_share(t, to, [caller_ws], now)
-          match t.first("SELECT th.id,th.hidden_by,s.archived_by,COALESCE(th.title,s.title,s.key) title,s.ws,COALESCE(src.title,src.key) sender_title,src.workspace room FROM sessions src JOIN sessions s ON s.key=?2 JOIN threads th ON th.id=?3 WHERE src.key=?1 AND src.archived_at IS NULL LIMIT 1",[base_codec::json_str(sender),base_codec::json_str(to),sql_db::int64_to_json(st.id)])? {
+          match t.first("SELECT th.id,th.hidden_by,s.archived_by,COALESCE(NULLIF(th.title,''),NULLIF(th.auto_title,''),NULLIF(s.title,''),s.key) title,s.ws," + SENDER_TITLE + " sender_title,src.workspace room FROM sessions src JOIN sessions s ON s.key=?2 JOIN threads th ON th.id=?3 WHERE src.key=?1 AND src.archived_at IS NULL LIMIT 1",[base_codec::json_str(sender),base_codec::json_str(to),sql_db::int64_to_json(st.id)])? {
             Some(r) => r
             None => return Err(reject("unknown chat"))
           }
@@ -332,8 +347,13 @@ fn letter_from_peer_local(w : World, data : String, home : String, req : host_me
   match peer_delivery_workspace(request,req.workspace,req.outside) { Ok(_) => (); Err(e) => return AnsweredRejected(e) }
   let files = prop(request,"files")
   if (text == "" && values(files).length() == 0) || target == "" || from == "" { return AnsweredRejected("a message needs to, session and text or files") }
-  let title = match base_codec::json_get(request,"from") { Some(f) if field(f,"title").trim() != "" => field(f,"title"); _ => from }
-  let link = field(prop(request,"from"),"link")
+  let (title, link) = if req.inbound_controller {
+    let cloud = disk_json(w, data + "/mesh/cloud.json").unwrap_or(base_codec::json_null())
+    (inbound_controller_origin_from_cloud(cloud, req.peer), "")
+  } else {
+    let t = match base_codec::json_get(request,"from") { Some(f) if field(f,"title").trim() != "" => field(f,"title"); _ => from }
+    (t, field(prop(request,"from"),"link"))
+  }
   let lang = host_upkeep::config_lang(w,data)
   let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Answered(Err(e.message)) }
   let hub_key = req.hub_inbox_key()
@@ -490,81 +510,16 @@ fn letter_from_peer_local(w : World, data : String, home : String, req : host_me
   }
 }
 
-fn letter_from_peer(w : World, data : String, home : String, req : host_mesh::PeerRequest, only_thread : Option[Int64] = None, share_as : String = "", plane : Option[host_mesh::PlaneInbox] = None, box : Option[host_runtime::Mailbox[Request]] = None) -> Result[base_codec::Json,String] {
-  match letter_from_peer_local(w, data, home, req, only_thread=only_thread, share_as=share_as, has_plane=plane.is_some(), box~) {
+fn letter_from_peer(w : World, data : String, home : String, req : host_mesh::PeerRequest, only_thread : Option[Int64] = None, share_as : String = "", box : Option[host_runtime::Mailbox[Request]] = None) -> Result[base_codec::Json,String] {
+  match letter_from_peer_local(w, data, home, req, only_thread=only_thread, share_as=share_as, box~) {
     Answered(res) => res
     AnsweredRejected(e) => Err(e)
     AnsweredCommitted(res, _) => res
-    Forward(dest_station, forward_ws, fwd) => {
-      match plane {
-        Some(p) => match p.ask(Some(forward_ws), dest_station, fwd, None) { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
-        None => Err("no session on this station (it may have been deleted)")
-      }
-    }
+    Forward(_, _, _) => Err("no session on this station (it may have been deleted)")
   }
 }
 
-// Fixed bounded worker pool exclusively for remote stale-link handover `session.message` forwards.
-// Local final deliveries run directly on `MoveHandle`'s peer loop without touching this pool, so even
-// when both stations' forward pools are 100% saturated in mutual A <-> B forwarding, local final
-// deliveries on both sides complete immediately with zero deadlock.
-struct PeerForwardPool {
-  queue : Channel[(host_mesh::PeerRequest, String, String, String)]
-  queued : AtomicInt
-  capacity : Int
-}
-
-fn PeerForwardPool::start(
-  s : Scope,
-  plane : host_mesh::PlaneInbox,
-  workers : Int = 4,
-  capacity : Int = 32,
-) -> PeerForwardPool {
-  let queue : Channel[(host_mesh::PeerRequest, String, String, String)] = Channel::new(capacity)
-  let queued = AtomicInt::new(0)
-  let pool = PeerForwardPool::{ queue: queue, queued: queued, capacity: capacity }
-  for _ in 0..<workers {
-    spawn(s, fn() -> Unit {
-      while true {
-        match queue.recv() {
-          None => break
-          Some((req, dest_station, forward_ws, fwd_raw)) => {
-            let _ = queued.fetch_add(-1)
-            if req.is_cancelled() { continue }
-            let hold = host_runtime::UpdateHold::acquire()
-            match base_codec::json_parse(fwd_raw) {
-              Ok(fwd) => match plane.ask(Some(forward_ws), dest_station, fwd, None) {
-                Ok(ans) => req.answer(Ok(host_mesh::PeerAnswer::of(ans.json(), None)))
-                Err(e) => req.answer(Err(e))
-              }
-              Err(e) => req.answer(Err(e))
-            }
-            hold.release()
-          }
-        }
-      }
-    })
-  }
-  pool
-}
-
-fn PeerForwardPool::submit(self : PeerForwardPool, req : host_mesh::PeerRequest, dest_station : String, forward_ws : String, fwd : base_codec::Json) -> Unit {
-  if self.queued.fetch_add(1) >= self.capacity {
-    let _ = self.queued.fetch_add(-1)
-    req.answer(Err("station is busy; retry shortly"))
-    return
-  }
-  if !self.queue.send((req, dest_station, forward_ws, base_codec::json_stringify(fwd))) {
-    let _ = self.queued.fetch_add(-1)
-    req.answer(Err("station stopping"))
-  }
-}
-
-fn PeerForwardPool::close(self : PeerForwardPool) -> Unit {
-  self.queue.close()
-}
-
-fn deliver_peer_letter_in_move(w : World, data : String, home : String, req : host_mesh::PeerRequest, box : host_runtime::Mailbox[Request], fwd_pool : PeerForwardPool) -> Unit {
+fn deliver_peer_letter_in_move(w : World, data : String, home : String, req : host_mesh::PeerRequest, box : host_runtime::Mailbox[Request], plane : host_mesh::PlaneInbox, forwards : PeerForwards) -> Unit {
   match letter_from_peer_local(w, data, home, req, has_plane=true, box=Some(box)) {
     Answered(Ok(v)) => {
       req.answer(Ok(host_mesh::PeerAnswer::of(v, None)))
@@ -577,7 +532,7 @@ fn deliver_peer_letter_in_move(w : World, data : String, home : String, req : ho
       if !dup && box.send(Request::Moved("")) { wake() }
     }
     AnsweredCommitted(Err(e), _) => req.answer(Err(e))
-    Forward(dest_station, forward_ws, fwd) => fwd_pool.submit(req, dest_station, forward_ws, fwd)
+    Forward(dest_station, forward_ws, fwd) => forwards.letter(plane, req, dest_station, forward_ws, fwd)
   }
 }
 
@@ -607,7 +562,6 @@ fn finish_peer_claim(data : String, claims : PeerClaims, result : Result[(base_c
 }
 
 fn peer_message_tx(t : sql_db::Db, data : String, home : String, req : host_mesh::PeerRequest, request : base_codec::Json, text : String, target : String, from : String, title : String, link : String, lang : host_upkeep::Words, prepared_workspace : String, claims : PeerClaims, now : Int64, only_thread : Option[Int64] = None, share_as : String = "", told~ : Array[base_codec::Json] = [], hub_dup~ : Array[Bool] = [], hub_key_override : Option[station_store::HubInboxScope] = None, relay_key~ : Option[station_store::HubRelayDedupKey] = None) -> Result[(base_codec::Json, Bool), sql_db::SqlError] {
-  let _ = data
   let hub_key = match hub_key_override { Some(hk) => Some(hk); None => req.hub_inbox_key() }
   if req.hub_inbox_required && hub_key.is_none() {
     return Err(sql_db::sql_error(5, "missing hub inbox scope"))
@@ -634,7 +588,7 @@ fn peer_message_tx(t : sql_db::Db, data : String, home : String, req : host_mesh
       base_codec::json_str(target),base_codec::json_str(req.peer),base_codec::json_str(from),
     ])?
   } else { None }
-  let answer = base_codec::json_obj([("thread",base_codec::json_str(text_column(row,"channel")+"/"+text_column(row,"thread_ts"))),("title",base_codec::json_str(text_column(row,"title")))])
+  let answer = base_codec::json_obj([("thread",base_codec::json_str(text_column(row,"channel")+"/"+text_column(row,"thread_ts"))),("title",base_codec::json_str(text_column(row,"title"))),("link",nullable_text(letter_heads(data,home~).link(t,target)?))])
   if opener.is_some() {
     let key = [tid,base_codec::json_str(author)]
     if t.first("SELECT 1 FROM entries WHERE thread=?1 AND author=?2 AND kind='message' LIMIT 1",key)?.is_some() {

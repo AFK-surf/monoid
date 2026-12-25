@@ -229,7 +229,7 @@ fn test_telegram_connect_stop_e2e(w : World, base : String) -> Result[Unit, Stri
     })
     let ran = host_connects::with_connects(w, dir, "", fn(h : host_connects::ConnectsHandle) -> Unit {
       let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(32)
-      let on_change : Channel[Bool] = Channel::new(16)
+      let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
       host_connects::start_live_connects(w, s, dir, h, taken_by_actor(s, inbound, stop), on_change, stop, ctx.ctl)
       result = tgcs_cases(w, s, ctx)
       let _ = ctx.gate_tg2.send(true)

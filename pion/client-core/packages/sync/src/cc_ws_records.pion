@@ -8,6 +8,7 @@
 // made here by the same rules.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "i18n"
 import "present"
@@ -253,61 +254,103 @@ fn ClientCore::ws_records_read_on(self : ClientCore, st : String, gen : Int, ws_
   })
 }
 
-/// The `wsRecords` topic: `{viewer, rows}`.
+/// A record as a page is told of it, whether kept or on its way over what is.
+struct WsrShown { kind : String, realm : String, id : String, rank : String, body : base_codec::Json }
+
+/// The `wsRecords` topic: the stations' folders where their kinds alone are asked for, else 远程's.
 fn ClientCore::evaluate_ws_records_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let ws = topic_text(topic, "workspace")
-  let kinds = ws_records::record_kinds(topic_text(topic, "kinds"))
+  let asked = ws_records::record_kinds(topic_text(topic, "kinds"))
+  let mut stations = asked.length() > 0
+  for k in asked { stations = stations && k.starts_with("station_") }
+  let kinds : Array[String] = []
+  for k in asked { if stations || k.starts_with("remote_") { kinds.push(k) } }
+  let refused = fn(e : String) { Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: e })) }
   let viewer = match self.ws_records_viewer(ws) {
     Ok(v) => v
-    Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: e }))
+    Err(e) => return refused(e)
   }
   // (what is kept, a row each, read by what the page asks writing nothing, then what is on its way over it)
   let kept = match store::ws_records_live_read(self.db, ws, kinds, viewer, ws_records::record_seen) {
     sql::SqlResult::Ok(k) => k
-    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: e.to_string() }))
+    sql::SqlResult::Err(e) => return refused(e.to_string())
   }
-  let rows : Array[(String, base_codec::Json)] = []
+  let rows : Map[String, WsrShown] = Map::new()
   for k in kept {
     // (a body kept that cannot be read, or is not an object as every row's is, is never shown as none)
     let body = match base_codec::json_parse(k.body) {
       base_codec::JsonParseResult::Ok(base_codec::Json::Obj(f)) => base_codec::Json::Obj(f)
-      _ => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: "ws_records: a row's body cannot be read" }))
+      _ => return refused("ws_records: a row's body cannot be read")
     }
-    rows.push((ws_records::record_key(k.kind, k.realm, k.owner, k.id), base_codec::json_obj([
-      ("kind", base_codec::json_str(k.kind)), ("scope", base_codec::json_str(k.realm)), ("owner", base_codec::json_str(k.owner)),
-      ("id", base_codec::json_str(k.id)), ("rank", base_codec::json_str(k.rank)), ("body", body), ("updatedAt", base_codec::json_int64(k.updated_at)),
-    ])))
+    rows.set(ws_records::record_key(k.kind, k.realm, k.owner, k.id), WsrShown::{ kind: k.kind, realm: k.realm, id: k.id, rank: k.rank, body })
   }
   let prefix = ws + "\u{1f}"
   for k in self.ws_records_pending.keys() {
-    if k.starts_with(prefix) { base_codec::json_obj_set(rows, k.slice(prefix.length(), k.length()), self.ws_records_pending[k]) }
+    guard k.starts_with(prefix) else { continue }
+    let r = self.ws_records_pending[k]
+    let key = k.slice(prefix.length(), k.length())
+    let (kind, realm) = (j_str(r, "kind"), j_str(r, "scope"))
+    if base_codec::json_get(r, "deletedAt") is Some(Num(_, _)) || !kinds.contains(kind) || !ws_records::record_seen(realm, j_str(r, "owner"), viewer) {
+      let _ = rows.remove(key)
+      continue
+    }
+    rows.set(key, WsrShown::{ kind, realm, id: j_str(r, "id"), rank: j_str(r, "rank"), body: base_codec::json_get(r, "body").unwrap_or(base_codec::json_obj([])) })
   }
-  let shown : Array[base_codec::Json] = []
-  for pair in rows {
-    let r = pair.1
-    if base_codec::json_get(r, "deletedAt") is Some(Num(_, _)) { continue }
-    if !kinds.contains(j_str(r, "kind")) || !ws_records::record_seen(j_str(r, "scope"), j_str(r, "owner"), viewer) { continue }
-    shown.push(r)
-  }
-  // (by kind, scope, rank, id: their words joined by U+0000, which none of them holds, sort as the tuple does)
+  // (by rank, then id: their words joined by U+0000, which none of them holds, sort as the tuple does)
   let order : Array[String] = []
-  let by_key : Map[String, base_codec::Json] = Map::new()
-  for r in shown {
-    let k = j_str(r, "kind") + "\u{0}" + j_str(r, "scope") + "\u{0}" + j_str(r, "rank") + "\u{0}" + j_str(r, "id")
-    order.push(k)
-    by_key.set(k, r)
+  let by_place : Map[String, WsrShown] = Map::new()
+  for k in rows.keys() {
+    let r = rows[k]
+    let at = r.rank + "\u{0}" + r.id + "\u{0}" + r.realm + "\u{0}" + r.kind
+    order.push(at)
+    by_place.set(at, r)
   }
   order.sort()
-  let out : Array[base_codec::Json] = []
-  for k in order {
-    let r = by_key[k]
-    out.push(base_codec::json_obj([
-      ("kind", base_codec::json_str(j_str(r, "kind"))), ("scope", base_codec::json_str(j_str(r, "scope"))), ("id", base_codec::json_str(j_str(r, "id"))),
-      ("rank", base_codec::json_str(j_str(r, "rank"))), ("body", base_codec::json_get(r, "body").unwrap_or(base_codec::json_obj([]))),
-      ("updatedAt", base_codec::json_get(r, "updatedAt").unwrap_or(base_codec::json_int(0))),
-    ]))
+  let shown : Array[WsrShown] = []
+  for at in order { shown.push(by_place[at]) }
+  Some(protocol::CoreEvent::View(id, if stations { wsr_stations(shown) } else { wsr_remote(shown) }))
+}
+
+/// 远程's of `rows`, a bookmark whose folder is not among them left out.
+fn wsr_remote(rows : Array[WsrShown]) -> core_bus::TypedView {
+  let folders : Array[core_bus::TypedRemoteFolder] = []
+  let here : Map[String, Bool] = Map::new()
+  for r in rows {
+    guard r.kind == "remote_folder" else { continue }
+    here.set(r.realm + "/" + r.id, true)
+    folders.push(core_bus::TypedRemoteFolder::{ realm: r.realm, id: r.id, rank: r.rank, name: j_str(r.body, "name"), note: j_str(r.body, "note") })
   }
-  Some(protocol::CoreEvent::Value(id, base_codec::json_obj([("viewer", base_codec::json_str(viewer)), ("rows", base_codec::json_arr(out))]), None))
+  let items : Array[core_bus::TypedRemoteItem] = []
+  for r in rows {
+    guard r.kind == "remote_item" else { continue }
+    let folder = j_str(r.body, "folderId")
+    let to = base_codec::json_get(r.body, "target").unwrap_or(base_codec::json_null())
+    let kind = j_str(to, "kind")
+    guard (kind == "screen" || kind == "terminal") && (folder == "" || here.contains(r.realm + "/" + folder)) else { continue }
+    items.push(core_bus::TypedRemoteItem::{
+      realm: r.realm, id: r.id, rank: r.rank, folder, title: j_str(r.body, "title"), station_name: j_str(r.body, "stationName"), kind,
+      station: j_str(to, "station"), screen: j_str(to, "screen"), cwd: j_str(to, "cwd"),
+    })
+  }
+  core_bus::TypedView::WsRecords(core_bus::TypedWsRecordsView::{ folders: core_bus::Rows::of(folders), items: core_bus::Rows::of(items) })
+}
+
+/// The stations' folders of `rows`, a station whose folder is not among them left out.
+fn wsr_stations(rows : Array[WsrShown]) -> core_bus::TypedView {
+  let folders : Array[core_bus::TypedStationFolder] = []
+  let here : Map[String, Bool] = Map::new()
+  for r in rows {
+    guard r.kind == "station_folder" else { continue }
+    here.set(r.realm + "/" + r.id, true)
+    folders.push(core_bus::TypedStationFolder::{ realm: r.realm, id: r.id, rank: r.rank, name: j_str(r.body, "name"), note: j_str(r.body, "note"), icon: j_str(r.body, "icon") })
+  }
+  let items : Array[core_bus::TypedStationItem] = []
+  for r in rows {
+    let folder = j_str(r.body, "folderId")
+    guard r.kind == "station_item" && here.contains(r.realm + "/" + folder) else { continue }
+    items.push(core_bus::TypedStationItem::{ realm: r.realm, id: r.id, rank: r.rank, folder, station: j_str(r.body, "station") })
+  }
+  core_bus::TypedView::StationRecords(core_bus::TypedStationRecordsView::{ folders: core_bus::Rows::of(folders), items: core_bus::Rows::of(items) })
 }
 
 /// The first full station of `ws` reached now.
@@ -430,25 +473,29 @@ fn ClientCore::ws_records_send_batch(
   }
   let at = next
   let st = stations[at]
-  let sent = self.station_send_k(st, "POST", "/ws-records/batch", batch, "ws-records-batch", fn(got : StationGot) -> Unit {
+  let sent = self.station_send_reply_k(st, "POST", "/ws-records/batch", batch, "ws-records-batch", fn(got : StationReply) -> Unit {
     match got {
-      StationGot::Answered(status, said) if status >= 200 && status < 300 => {
+      StationReply::Answered(status, said) if status >= 200 && status < 300 => {
         self.ws_records_take(ws, present::choose_station_id(st), base_codec::json_obj([("rows", base_codec::json_get(said, "rows").unwrap_or(base_codec::json_arr([])))]))
         settle()
         self.reply_later(protocol::CoreEvent::Ok(id, said, None))
       }
-      StationGot::Answered(400, said) if j_str(said, "code") == "station.refused.records.badKind" ||
+      StationReply::Answered(400, said) if j_str(said, "code") == "station.refused.records.badKind" ||
       (count > 200 && j_str(said, "code") == "station.refused.records.tooMany") => {
         match self.ws_records_send_batch(id, ws, stations, at + 1, skipped, batch, count, settle) {
           Some(ev) => self.reply_later(ev)
           None => ()
         }
       }
-      StationGot::Answered(status, said) => {
+      StationReply::Answered(status, said) => {
         settle()
         self.reply_later(protocol::CoreEvent::Err(id, self.station_refusal(status, said)))
       }
-      StationGot::NotAnswered(why) => {
+      StationReply::Refused(ce) => {
+        settle()
+        self.reply_later(protocol::CoreEvent::Err(id, ce))
+      }
+      StationReply::NotAnswered(why) => {
         settle()
         self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "station_offline", message: why }))
       }

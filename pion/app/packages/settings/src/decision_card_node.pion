@@ -1,0 +1,84 @@
+import "sf"
+import "text"
+import "ui"
+import "view"
+
+// A card in a chat that asks for one decision, in the shape every ask card of the app has (rig_card_node's,
+// phone_ask's, vault_ask's) for one that answers no request of its own (a chat's switch-station prompt): what happened
+// as its title, the top-right `×` that puts it away, the line the decision turns on, and under a hairline its answer
+// tray: the act and the quieter ones.
+
+///|
+/// A decision card in `v`: `title()`, `note()` under it (none while it says none), the `×` that puts it away (`dismiss`:
+/// its label, while busy, while disabled, its press; none where None), and while `foot_shown()` its tray made by `foot`
+/// (decision_foot_node's). `more`: what else it says under its note, over its tray.
+pub fn decision_card_node(v : view::View, title : () -> String, note : () -> String, foot_shown : () -> Bool, foot : (view::View) -> Unit, more? : (view::View) -> Unit, dismiss? : (() -> String, () -> Bool, () -> Bool, () -> Unit)) -> Unit {
+  let loc = "src/sfapp/settings/decision_card_node.pion@stillfail"
+  let comma = sf::comma_look_now()
+  vault_pass_card_node(v, comma_card=comma, fn(k) {
+    k.box(fn(what) {
+      sf::style_node(what, fn() { sf::ask_what }, loc=loc)
+      what.padding(.Is(if comma { (16.0, 16.0, 16.0, 12.0) } else { (sf::card_pad_now(), 18.0, sf::card_pad_now(), 12.0) }), loc=loc) |> ignore
+      what.box(fn(head) {
+        sf::style_node(head, fn() { vault_head_wrap() }, in_row=true, loc=loc)
+        head.box(fn(title_col) {
+          sf::style_node(title_col, fn() { vault_head_title() }, loc=loc)
+          title_col
+          .words_runs(.By(fn() { [text::span(title(), weight=600, color=sf::theme().p.text)] }), loc=loc)
+          .words_look(.By(fn() { ui::style_words(sf::ask_title) }), loc=loc)
+          .ink(.By(fn() { ui::style_ink(sf::ask_title) }), loc=loc)
+          |> ignore
+        }, loc=loc)
+        |> ignore
+        match dismiss {
+          Some((label, busy, disabled, press)) => ask_top_dismiss_node(head, fn() { true }, label, busy, disabled, press, comma_pad=comma)
+          Option::None => ()
+        }
+      }, loc=loc)
+      |> ignore
+      what.show(fn() { note() != "" }, fn(n) {
+        sf::words_node(n, note, fn() { sf::ask_note }, loc=loc) |> ignore
+      }, loc=loc)
+      match more {
+        Some(make) => make(what)
+        Option::None => ()
+      }
+    }, loc=loc)
+    |> ignore
+    k.show(foot_shown, fn(s) {
+      s.width_share(.Is(1.0), loc=loc) |> ignore
+      ask_tray_node(s, words_in=comma, foot)
+    }, loc=loc)
+  })
+}
+
+///|
+/// A decision card's acts in its tray `v`: `act` (the one to do, solid) and `quiet` (the others), each made by its maker.
+/// Comma's look: the quiet ones then the act at the end (comma_ask_foot's), the first clear of the card's other corner
+/// however wide they are together. still.fail's own: the act then the quiet ones in the tray's start corner. Each line of
+/// buttons over the one before it, the act's at the foot.
+pub fn decision_foot_node(v : view::View, act : (view::View) -> Unit, quiet : Array[(view::View) -> Unit]) -> Unit {
+  let loc = "src/sfapp/settings/decision_card_node.pion@stillfail"
+  if sf::comma_look_now() {
+    v.box(fn(f) {
+      f.width_share(.Is(1.0), loc=loc).padding(.Is((8.0, 0.0, 0.0, 0.0)), loc=loc) |> ignore
+      comma_ask_foot(f, Option::None, fn(g) {
+        for q in quiet {
+          q(g)
+        }
+        act(g)
+      })
+    }, loc=loc)
+    |> ignore
+    return
+  }
+  v.box(fn(f) {
+    sf::style_node(f, fn() { sf::ask_foot.then(ui::css("w=Full")) }, loc=loc)
+    f.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc=loc) |> ignore
+    act(f)
+    for q in quiet {
+      q(f)
+    }
+  }, loc=loc)
+  |> ignore
+}

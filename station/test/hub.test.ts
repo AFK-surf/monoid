@@ -4863,7 +4863,7 @@ test("a model's own limit passes over that model alone on its account: its other
 
 test("a failure whose words name no limit, where the allowance asked again shows one, is not moved: its notice offers 重新分配账号", async () => {
   // 2026-11-14: Claude Code said "You've hit your Fable limit · resets …", which no words here named; read as the model
-  // failing, the chat stayed on its account and failed four times over. 左子健: 「查了额度不要自动切，提示的时候带个重新分配账号的按钮」.
+  // failing, the chat stayed on its account and failed four times over. 「查了额度不要自动切，提示的时候带个重新分配账号的按钮」.
   const time = testClock();
   const r = new Rig({ clock: time.clock });
   r.edit((raw) => {
@@ -5111,6 +5111,37 @@ test("a manual allowance reset wakes only waiting sessions on that account, incl
   await settle();
   const promptCountFor = (route: string) => r.claude.sessions.filter((s) => s.options.route === route).reduce((n, s) => n + s.prompts.length, 0);
   assert.deepEqual(agents.map((a) => promptCountFor(a.options.route)), [2, 2, 2, 1], "old timers do not start the resumed or stopped sessions again");
+  await r.close();
+});
+
+test("an allowance read with room again before its refill resumes the session waiting on it, not sooner than a minute after it failed", async () => {
+  const time = testClock();
+  const r = new Rig({ clock: time.clock });
+  const start = time.clock.currentTimeMillisUnsafe();
+  const read = (usedPercent: number) => {
+    const checkedAt = time.clock.currentTimeMillisUnsafe();
+    r.hub.accounts.setHealth(() => ({ quota: { state: "ok", checkedAt, windows: [{ usedPercent, resetsAt: start + 7200_000 }] } }));
+    r.hub.quotaRead("cc");
+  };
+  read(100);
+  await r.accept(message());
+  await settle();
+  const agent = r.claude.last();
+  const prompts = () => r.claude.sessions.reduce((n, s) => n + s.prompts.length, 0);
+  agent.end({ kind: "failed", reason: "rate_limit", message: "usage limit reached" });
+  await settle();
+  await time.adjust(30_000);
+  read(100);
+  await settle();
+  read(5);
+  await settle();
+  await time.adjust(29_000);
+  await settle();
+  assert.equal(prompts(), 1, "held to the backoff");
+  await time.adjust(1_000);
+  await settle();
+  assert.equal(prompts(), 2, "goes on two hours before the refill expected");
+  assert.equal(untimed(r.claude.last().prompts.at(-1)!), GO_ON_AFTER_REFILL);
   await r.close();
 });
 

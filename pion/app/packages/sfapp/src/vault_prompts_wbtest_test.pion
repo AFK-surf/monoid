@@ -1,8 +1,11 @@
+import "codec"
 import "collections"
 import "dmath"
 import "halt"
 import "settings"
 import "sf"
+import "sfbase"
+import "sffixture"
 import "ui"
 
 // A device of the person's set up without the key to a vault of theirs, waiting on this one (settings/vault_prompts.mbt):
@@ -361,4 +364,41 @@ test "pairing prompt with clarity metadata shows device code, build, willSign, a
     }
   }
   if !(wrong == []) { panic("assert_eq failed at vault_prompts_wbtest.mbt:387") }
+}
+
+///|
+/// How wide the device code `K7M-4PX` of a vault key prompt is drawn in a wide window with a mouse, Comma's look turned
+/// on before the prompt comes (`first`) or while it is up.
+fn code_width_in_comma(first : Bool) -> Double {
+  sf::presenters_reset()
+  new_run()
+  sfbase::cached_comma_look.v = false
+  let src = sffixture::fixture("settings-vault-prompt")
+  let turn = fn() {
+    let on = codec::Json::Object(collections::ordered_map_from_array([("commaLook", codec::Json::True)]))
+    (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("experimental", on)])), sfbase::answer_unread)
+  }
+  if first { turn() }
+  open_fixture_mode("settings-vault-prompt")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1200.0, h=800.0, platform=0, loc="src/sfapp/vault_prompts_wbtest.pion:383@stillfail")
+  t.run_for(ui::move_most_ms * 2.0)
+  if !first {
+    if sf::comma_look_now() { panic("Comma's look is on before it is turned on") }
+    turn()
+    t.run_for(ui::move_most_ms * 2.0)
+  }
+  if !sf::comma_look_now() { panic("Comma's look is not on") }
+  match collections::arr_iter(t.text_runs()).find_first(fn(r) { r.text == "K7M-4PX" }) {
+    Some(r) => r.x1 - r.x0
+    None => panic("the device code is not drawn")
+  }
+}
+
+///|
+test "a vault key prompt up as Comma's look is turned on: its device code takes that look's size" {
+  let from_start = code_width_in_comma(true)
+  let turned = code_width_in_comma(false)
+  if (from_start - turned).abs() > 0.01 {
+    panic("the code is \{dmath::format_double_shortest(turned)} wide, and \{dmath::format_double_shortest(from_start)} where the look was on from the start")
+  }
 }

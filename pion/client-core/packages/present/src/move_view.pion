@@ -2,6 +2,7 @@
 // with `client/core-ts/src/move.ts` (`moveShown`, `moveWhy`, `freeText`, `moveLimit`, `moduleName`).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 
 /// `MOVE_PAGE`, `MOVE_SHOWN_MOST`: a page of a module's items, and the most the page shows of one.
@@ -41,9 +42,10 @@ fn mv_str(v : base_codec::Json, k : String) -> String {
   }
 }
 
+/// (one past what a double holds is none: JSON writes it as `null`, which no page could read)
 fn mv_num(v : base_codec::Json, k : String) -> Double {
   match cj_get(v, k) {
-    Some(base_codec::Json::Num(n, _)) => n
+    Some(base_codec::Json::Num(n, _)) => if n.is_finite() { n } else { 0.0 }
     _ => 0.0
   }
 }
@@ -67,14 +69,14 @@ fn mv_count(done : Double, total : Double, lang : String) -> String {
 }
 
 /// `progressOf`: how far one item has gone inside it, in its unit.
-fn mv_progress(p : base_codec::Json, lang : String) -> base_codec::Json {
+fn mv_progress(p : base_codec::Json, lang : String) -> Option[core_bus::TypedMoveItemProgress] {
   if !cj_is_obj(p) {
-    return base_codec::Json::Null
+    return None
   }
   let done = mv_num(p, "done")
   let total = mv_num(p, "total")
   let text = if cj_string(p, "unit") == Some("bytes") { js_bytes(done) + " / " + js_bytes(total) } else { mv_count(done, total, lang) }
-  base_codec::json_obj([("done", pt_num(done)), ("total", pt_num(total)), ("text", base_codec::json_str(text))])
+  Some(core_bus::TypedMoveItemProgress::{ done, total, text })
 }
 
 fn mv_rank(m : base_codec::Json) -> Int {
@@ -88,18 +90,19 @@ fn mv_rank(m : base_codec::Json) -> Int {
 }
 
 /// What `moveShown` is given beside the answer: the station chosen and its name, the module open, the stations it may
-/// go to and whether the viewer may move.
+/// go to, whether the viewer may move and what moving the chat asked takes.
 pub struct MoveAsked {
   to : String
   to_name : String
   module : String
-  targets : Array[base_codec::Json]
+  targets : Array[core_bus::TypedMoveTarget]
   can_move : Bool
+  size : Option[core_bus::TypedMoveSize]
 }
 
 /// `moveShown`: what `GET /move` said (`raw`, the module asked's items as many as were read, `more` whether its list
 /// goes on) as the page draws it.
-pub fn move_shown(raw : base_codec::Json, o : MoveAsked, lang : String) -> base_codec::Json {
+pub fn move_shown(raw : base_codec::Json, o : MoveAsked, lang : String) -> core_bus::TypedStationMoveView {
   // (in the page's order; one it does not know after them as the station has it)
   let given = cj_arr(raw, "modules")
   let modules : Array[base_codec::Json] = []
@@ -138,7 +141,7 @@ pub fn move_shown(raw : base_codec::Json, o : MoveAsked, lang : String) -> base_
       None => move_module_name(mv_module_of(named), lang)
     }
   }
-  let item_of = fn(module : String, x : base_codec::Json) -> base_codec::Json {
+  let item_of = fn(module : String, x : base_codec::Json) -> core_bus::TypedMoveItem {
     let named = module + " " + mv_str(x, "id")
     let state = { let s = mv_str(x, "state"); if s == "" { "here" } else { s } }
     let cannot = match cj_get(x, "cannot") { Some(base_codec::Json::Str(c)) => Some(c); _ => None }
@@ -210,24 +213,18 @@ pub fn move_shown(raw : base_codec::Json, o : MoveAsked, lang : String) -> base_
       ""
     }
     let label = { let l = mv_str(x, "label"); if l != "" { l } else { mv_str(x, "id") } }
-    base_codec::json_obj([
-      ("id", base_codec::json_str(mv_str(x, "id"))),
-      ("label", base_codec::json_str(label)),
-      ("state", base_codec::json_str(if cannot.is_some() && state == "here" { "cannot" } else { state })),
-      ("paused", base_codec::json_bool(paused)),
-      ("stateText", base_codec::json_str(state_text)),
-      ("note", base_codec::json_str(note)),
-      ("progress", if state == "moving" { mv_progress(cj_at(x, "progress"), lang) } else { base_codec::Json::Null }),
-      ("action", base_codec::json_str(action)),
-    ])
+    core_bus::TypedMoveItem::{
+      id: mv_str(x, "id"), label, state: if cannot.is_some() && state == "here" { "cannot" } else { state }, state_text, note,
+      progress: if state == "moving" { mv_progress(cj_at(x, "progress"), lang) } else { None }, action,
+    }
   }
   // (a module with nothing is not shown)
-  let shown : Array[base_codec::Json] = []
+  let shown : Array[core_bus::TypedMoveModule] = []
   let mut to_move = 0.0
   let mut to_back = 0.0
   let mut done_all = 0.0
   let mut total_all = 0.0
-  let mut any_mark = false
+  let mut any_opens = false
   for m in modules {
     let total = mv_num(m, "total")
     if !(total > 0.0) {
@@ -251,23 +248,17 @@ pub fn move_shown(raw : base_codec::Json, o : MoveAsked, lang : String) -> base_
         failed_here = true
       }
     }
-    let mark = if moving_in == id { "moving" } else if failed_here { "failed" } else if stopped_here { "stopped" } else { "" }
-    let mark_text = match mark {
-      "moving" => i18n::tr(lang, "core-views.move.mark.moving")
-      "failed" => i18n::tr(lang, "core-views.move.mark.failed")
-      "stopped" => i18n::tr(lang, "core-views.move.mark.stopped")
-      _ => ""
-    }
-    any_mark = any_mark || mark != ""
+    let opens = moving_in == id || failed_here || stopped_here
+    any_opens = any_opens || opens
     let open = o.module == id
-    let needs : Array[base_codec::Json] = []
+    let needs : Array[String] = []
     for n in cj_arr(m, "needs") {
       match n {
-        base_codec::Json::Str(s) => if s != "" { needs.push(n) }
+        base_codec::Json::Str(s) => if s != "" { needs.push(s) }
         _ => ()
       }
     }
-    let items : Array[base_codec::Json] = []
+    let items : Array[core_bus::TypedMoveItem] = []
     if open {
       for x in page {
         items.push(item_of(id, x))
@@ -277,19 +268,11 @@ pub fn move_shown(raw : base_codec::Json, o : MoveAsked, lang : String) -> base_
     to_back = to_back + done
     done_all = done_all + done
     total_all = total_all + total
-    shown.push(base_codec::json_obj([
-      ("id", base_codec::json_str(id)),
-      ("needs", base_codec::json_arr(needs)),
-      ("done", pt_num(done)),
-      ("total", pt_num(total)),
-      ("count", base_codec::json_str(mv_count(done, total, lang))),
-      ("mark", base_codec::json_str(mark)),
-      ("markText", base_codec::json_str(mark_text)),
-      ("opens", base_codec::json_bool(mark != "")),
-      ("action", base_codec::json_str(if !acts { "" } else if done >= total { "back" } else { "move" })),
-      ("items", base_codec::json_arr(items)),
-      ("more", base_codec::json_bool(open && mv_str(m, "more") != "")),
-    ]))
+    shown.push(core_bus::TypedMoveModule::{
+      id, needs: core_bus::Rows::of(needs), count: mv_count(done, total, lang), opens,
+      action: if !acts { "" } else if done >= total { "back" } else { "move" },
+      items: core_bus::Rows::of(items), more: open && mv_str(m, "more") != "",
+    })
   }
   // (what moves now, what stands out of it, and what the page offers of all of it)
   let moving_label = match moving {
@@ -297,23 +280,11 @@ pub fn move_shown(raw : base_codec::Json, o : MoveAsked, lang : String) -> base_
     None => ""
   }
   let moving_shown = match moving {
-    None => base_codec::Json::Null
+    None => None
     Some(m) => {
-      let progress = mv_progress(cj_at(m, "progress"), lang)
       let parts = [move_module_name(moving_in, lang), moving_label]
-      match cj_string(progress, "text") {
-        Some(t) => parts.push(t)
-        None => ()
-      }
-      base_codec::json_obj([
-        ("module", base_codec::json_str(moving_in)),
-        ("item", base_codec::json_str(mv_str(m, "id"))),
-        ("line", base_codec::json_str(parts.join(" · "))),
-        ("progress", progress),
-        ("paused", base_codec::json_bool(cj_true(m, "paused"))),
-        ("held", base_codec::json_bool(cj_true(m, "held"))),
-        ("stopping", base_codec::json_bool(cj_true(m, "stopping"))),
-      ])
+      if mv_progress(cj_at(m, "progress"), lang) is Some(p) { parts.push(p.text) }
+      Some(core_bus::TypedMoveNow::{ module: moving_in, line: parts.join(" · "), paused: cj_true(m, "paused"), held: cj_true(m, "held"), stopping: cj_true(m, "stopping") })
     }
   }
   // (the worst first: what failed, what is stopped, what moves now)
@@ -365,35 +336,39 @@ pub fn move_shown(raw : base_codec::Json, o : MoveAsked, lang : String) -> base_
     i18n::tr(lang, "core-views.move.all.text", [("n", n_move)]) + " · " + i18n::tr(lang, "core-views.move.all.cannot", [("n", cannot_all.to_string())])
   }
   let all_move = if !acts || to_move == 0.0 || o.to == "" {
-    base_codec::Json::Null
+    None
   } else {
-    base_codec::json_obj([("n", pt_num(to_move)), ("title", base_codec::json_str(i18n::tr(lang, "core-views.move.all.title", [("name", o.to_name)]))), ("text", base_codec::json_str(all_text))])
+    Some(all_text)
   }
   let all_back = if !acts || to_back == 0.0 || o.to == "" {
-    base_codec::Json::Null
+    None
   } else {
-    base_codec::json_obj([
-      ("n", pt_num(to_back)),
-      ("title", base_codec::json_str(i18n::tr(lang, "core-views.move.back.title", [("name", o.to_name)]))),
-      ("text", base_codec::json_str(i18n::tr(lang, "core-views.move.back.text", [("n", ch_num_text(to_back))]))),
-    ])
+    Some(i18n::tr(lang, "core-views.move.back.text", [("n", ch_num_text(to_back))]))
   }
-  base_codec::json_obj([
-    ("to", base_codec::json_str(o.to)),
-    ("toName", base_codec::json_str(o.to_name)),
-    ("targets", base_codec::json_arr(o.targets)),
-    ("canMove", base_codec::json_bool(o.can_move)),
-    ("moving", moving_shown),
-    ("title", base_codec::json_str(if o.to_name == "" { i18n::tr(lang, "core-views.move.summary.title") } else { i18n::tr(lang, "core-views.move.summary.to", [("name", o.to_name)]) })),
-    ("count", base_codec::json_str(mv_count(done_all, total_all, lang))),
-    ("note", base_codec::json_str(standout.join(" · "))),
-    ("allThere", base_codec::json_bool(acts && o.to != "" && total_all > 0.0 && to_move == 0.0)),
-    ("active", base_codec::json_bool(moving.is_some() || stopped.length() > 0 || any_mark)),
-    ("allMove", all_move),
-    ("allBack", all_back),
-    ("modules", base_codec::json_arr(shown)),
-    ("nothing", base_codec::json_str(if modules.length() > 0 && shown.length() == 0 { i18n::tr(lang, "core-views.move.nothing") } else { "" })),
-  ])
+  // (said before the modules are handed over: `Rows::of` leaves `shown` empty)
+  let nothing = if modules.length() > 0 && shown.length() == 0 { i18n::tr(lang, "core-views.move.nothing") } else { "" }
+  core_bus::TypedStationMoveView::{
+    to: o.to, to_name: o.to_name, targets: core_bus::Rows::of(o.targets), can_move: o.can_move, moving: moving_shown,
+    active: moving.is_some() || stopped.length() > 0 || any_opens,
+    title: if o.to_name == "" { i18n::tr(lang, "core-views.move.summary.title") } else { i18n::tr(lang, "core-views.move.summary.to", [("name", o.to_name)]) },
+    count: mv_count(done_all, total_all, lang), note: standout.join(" · "),
+    all_there: acts && o.to != "" && total_all > 0.0 && to_move == 0.0, all_move, all_back, modules: core_bus::Rows::of(shown),
+    nothing, size: o.size,
+  }
+}
+
+/// What `GET /move/size` said (`raw`, None: nothing yet, or `failed` for good) in words: none where the station says none.
+pub fn move_size_shown(raw : Option[base_codec::Json], failed : Bool, lang : String) -> Option[core_bus::TypedMoveSize] {
+  if raw.is_none() && failed {
+    return None
+  }
+  let said = raw.unwrap_or(base_codec::Json::Null)
+  let light = match cj_num(said, "light") { Some(n) => js_bytes(n); None => "" }
+  let full = match cj_num(said, "full") {
+    Some(n) => if cj_true(said, "atLeast") { i18n::tr(lang, "core-views.move.atLeast", [("size", js_bytes(n))]) } else { js_bytes(n) }
+    None => ""
+  }
+  Some(core_bus::TypedMoveSize::{ light, full, measuring: light == "" && full == "" && (raw.is_none() || cj_true(said, "measuring")) })
 }
 
 /// `moveWhy`: why another station of the workspace cannot be moved to now ("" it can).

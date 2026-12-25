@@ -129,7 +129,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   if path.starts_with("/vault/") {
     let browser = match connects { Some(h) => Some(h.browser_vault()); None => None }
     let job = Grant(Member(ask,path.slice(6,path.length()),query,browser))
-    return if pool.submit(job) { None } else { Some(said(503,"the station is busy with the vault; try again shortly")) }
+    return if remoting.decisions.unwrap_or(pool).submit(job) { None } else { Some(said(503,"the station is busy with the vault; try again shortly")) }
   }
   if ask.method == "GET" && path == "/devices" {
     return Some(match remoting.device_inventory(ask.viewer.workspace,true) {
@@ -170,7 +170,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
       return Some(response)
     }
   }
-  if path.starts_with("/passwords/") { return passwords_route(passwords, pool, ask, path) }
+  if path.starts_with("/passwords/") { return passwords_route(passwords, remoting.decisions.unwrap_or(pool), ask, path) }
   if path.starts_with("/enroll/") { return enroll_route(w, db, owner, ask, path) }
   if path.starts_with("/folders/proposals/") { return folder_proposals_route(w, db, owner, ask, path) }
   match remoting.login_route(pool,owner.stop,owner.box,ask,path) { Some(r) => return r; None => () }
@@ -201,7 +201,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
     return Some(reply(200,base_codec::json_stringify(interrupted_all(db,owner,ask.viewer.workspace,ask.viewer.home))))
   }
   // (moving, for the viewer's own workspace: its owners and admins move, every member reads; move/routes.ts)
-  if path == "/move" || path == "/move/back" || path == "/move/stop" || path == "/move/pause" || path == "/move/resume" || path == "/moved" || path == "/retire" || path == "/retire/preview" || path == "/retire/again" {
+  if path == "/move" || path == "/move/size" || path == "/move/back" || path == "/move/stop" || path == "/move/pause" || path == "/move/resume" || path == "/moved" || path == "/retire" || path == "/retire/preview" || path == "/retire/again" {
     let m = match moves { Some(m) => m; None => return Some(said(404,"moving chats is not available on this station")) }
     // (what retiring would move, and retiring: the workspace's owners and admins alone, copies.ts)
     if let Some(r) = move_station_refusal(w, owner.data, ask, path) { return Some(r) }
@@ -237,7 +237,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   match member_residual_route(w, db, jobs, owner, pool, remoting.plane, connects, control_fd, ask, path, query) { Some(r) => return r; None => () }
   if path == "/rigs" || path.starts_with("/rigs/") { return rig_route(db, devices, pool, remoting.plane, ask, path, query) }
   match terminal_route(connects,ask,path) { Some(r) => return Some(r); None => () }
-  if path == "/drive" || path.starts_with("/drive/") { return drive_route(connects,pool,ask,path,query) }
+  if path == "/drive" || path.starts_with("/drive/") { return drive_route(connects,pool,owner.box,ask,path,query) }
   if path.starts_with("/copies/") && !(ask.method == "GET" && path == "/copies/settings") { return copies_route(owner,pool,remoting,ask,path,query) }
   match session_files_route(w,s,db,owner,pool,ask,path,query) { Some(r) => return r; None => () }
   match session_preview_route(w,db,owner,pool,ask,path,query) { Some(r) => return r; None => () }
@@ -248,6 +248,9 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   }
   if ask.method == "POST" && parts.length() == 4 && parts[1] == "threads" && (parts[3] == "regenerate-title" || parts[3] == "selection-intent") {
     return member_infer(w,db,owner,pool,ask,parts[2],parts[3] == "regenerate-title")
+  }
+  if ask.method == "POST" && parts.length() == 4 && parts[1] == "threads" && parts[3] == "suggest" {
+    return member_suggest(owner.data,remoting.suggests,ask,parts[2])
   }
   if ask.method == "POST" && (path == "/projects/rename" || path == "/projects/merge") {
     match presets_at(w,owner.data,Some(ask.viewer.workspace)) {
@@ -346,10 +349,10 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
       return clear_ended_jobs_async(db, jobs, remoting.events, key, pool, ClearAnswer::Member(ask))
     }
   }
-  Some(member_route(w,s,engine,db,jobs,owner,connects,remoting.events,ask,path,query,passwords=passwords,plane=remoting.plane,etag_out=etag_out,lengths=lengths))
+  Some(member_route(w,s,engine,db,jobs,owner,connects,remoting.events,ask,path,query,passwords=passwords,plane=remoting.plane,etag_out=etag_out,lengths=lengths,sched_set=fn(ws : String, p : SchedPolicy) -> Unit { remoting.sched_stands(ws,p,by_person=true); remoting.sched_sync(Some(ws)) }))
 }
 
-fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, connects : Option[host_connects::ConnectsHandle], events : MemberEvents, ask : host_mesh::MemberAsk, path : String, query : String, passwords : Option[host_passwords::PasswordsService] = None, plane : Option[host_mesh::PlaneInbox] = None, etag_out : Option[Array[String]] = None, lengths : Option[TranscriptLengthsGatherer] = None) -> host_http::Reply {
+fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, connects : Option[host_connects::ConnectsHandle], events : MemberEvents, ask : host_mesh::MemberAsk, path : String, query : String, passwords : Option[host_passwords::PasswordsService] = None, plane : Option[host_mesh::PlaneInbox] = None, etag_out : Option[Array[String]] = None, lengths : Option[TranscriptLengthsGatherer] = None, sched_set~ : (String, SchedPolicy) -> Unit = fn(_ : String, _ : SchedPolicy) -> Unit { ()}) -> host_http::Reply {
   let viewer = ask.viewer
   let parts = path.split("/")
   let n = parts.length()
@@ -357,13 +360,13 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
   let key = if n >= 3 && parts[1] == "sessions" { http::url_decode(parts[2].replace("+","%2B")) } else { "" }
   let thread = if n >= 3 && parts[1] == "threads" { parts[2] } else { "" }
   match owner.mcp {
-    Some(m) => match mcp_servers_route(w,owner.data,m.managed,viewer.manages(),ask.method,path,ask.body,viewer.email) { Some(r) => return r; None => () }
+    Some(m) => match mcp_servers_route(w,owner.data,m.managed,viewer.manages(),ask.method,path,ask.body,viewer.email,mcp_told=fn() -> Unit { overview_changed(owner) }) { Some(r) => return r; None => () }
     None => ()
   }
   if ask.method == "GET" && path == "/copies/settings" {
     if !viewer.manages() { return coded(403,"only the workspace's owners and admins manage backup settings","station.refused.copies.settingsManagersOnly") }
     return match owner.copies {
-      Some(copies) => reply(200,base_codec::json_stringify(host_upkeep::compact_status(copies.s3_settings(w,owner.data,viewer.workspace), viewer.manages())))
+      Some(copies) => reply(200,base_codec::json_stringify(host_upkeep::backup_status(copies.s3_settings(w,owner.data,viewer.workspace), viewer.manages(), viewer.home)))
       None => said(404,"backup settings are not available on this station")
     }
   }
@@ -397,7 +400,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     ("POST",4) if key != "" && parts[3] == "stop" => match stop_session(w,db,owner,key,jobs) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
     ("POST",4) if key != "" && parts[3] == "cancel-retry" => match cancel_retry(w,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
     ("POST",4) if key != "" && parts[3] == "reassign" => match reassign_session(w,s,engine,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
-    ("POST",4) if key != "" && parts[3] == "handoff" => handle_member_handoff(w, db, owner, ask, key)
+    ("POST",4) if key != "" && parts[3] == "handoff" => handle_member_handoff(w, db, owner, ask, key, jobs=Some(jobs))
     ("POST",3) if parts[1] == "sessions" && parts[2] == "unlock-auto" => handle_member_unlock_auto(db, owner, ask)
     ("POST",3) if parts[1] == "sessions" && parts[2] == "handoff-batch" => handle_member_handoff_batch(w, db, owner, ask)
     ("POST",3) if parts[1] == "sessions" && parts[2] == "resume-interrupted" => {
@@ -445,7 +448,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
       record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace)
       post_member_message_with_cc(w, db, owner, events, ask, thread, author)
     }
-    ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author,owner=Some(owner),role=viewer.role,ws=Some(viewer.workspace),hooks=Some(engine.hooks),lang=ask_lang(ask),read=Some(events))
+    ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author,owner=Some(owner),role=viewer.role,ws=Some(viewer.workspace),hooks=Some(engine.hooks),lang=ask_lang(ask),read=Some(events),press=Some(SchedPress::{viewer:viewer,set:sched_set}))
     ("GET",2) if parts[1] == "status" => member_status(w,db,owner.data,viewer,owner,connects,!engine.app.host.exited && !engine.app.host.flags.failed)
     // (read by the reader's own readops on the members' read lane: a timeline's end told back for its lengths)
     _ if ask.method == "GET" || (ask.method == "POST" && path.starts_with("/changed/")) => {
@@ -562,13 +565,13 @@ fn terminal_route(connects : Option[host_connects::ConnectsHandle], ask : host_m
 
 // The station's drive as members ask it (api/routes/drive.ts, routes/transfers.ts), of their workspace's folders:
 // host_connects' drive answered on the wait pool, its headers (a read's `stillfail-total`) as it gives them.
-fn drive_route(connects : Option[host_connects::ConnectsHandle], pool : WaitPool, ask : host_mesh::MemberAsk, path : String, query : String) -> Option[host_http::Reply] {
+fn drive_route(connects : Option[host_connects::ConnectsHandle], pool : WaitPool, box : host_runtime::Mailbox[Request], ask : host_mesh::MemberAsk, path : String, query : String) -> Option[host_http::Reply] {
   let c = match connects { Some(c) => c; None => return Some(said(404,"no drive on this station")) }
   let parts : Array[String] = []
   for p in path.split("/") { if p != "" { parts.push(p) } }
   // (POST /drive/transfers/<id>/cancel or /retry, transfers.ts: the id handed on as `id`, a member's own transfers alone)
   if ask.method == "POST" && parts.length() == 4 && parts[0] == "drive" && parts[1] == "transfers" && (parts[3] == "cancel" || parts[3] == "retry") {
-    let job = DriveAsked(MemberDrive::{drive:c.drive,data:c.data_dir,ask:ask,action:"transfer_" + parts[3],query:"id=" + parts[2],watches:None})
+    let job = DriveAsked(MemberDrive::{drive:c.drive,data:c.data_dir,ask:ask,action:"transfer_" + parts[3],query:"id=" + parts[2],watches:None,box})
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
   }
   let action = match (ask.method,path) {
@@ -590,7 +593,7 @@ fn drive_route(connects : Option[host_connects::ConnectsHandle], pool : WaitPool
     ("GET","/drive/transfers") => "transfers"
     _ => return Some(no_route(ask.method,path,"this station does not serve " + ask.method + " /admin/api" + path + " yet"))
   }
-  let job = DriveAsked(MemberDrive::{drive:c.drive,data:c.data_dir,ask:ask,action:action,query:query,watches:c.watches})
+  let job = DriveAsked(MemberDrive::{drive:c.drive,data:c.data_dir,ask:ask,action:action,query:query,watches:c.watches,box})
   if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
 }
 

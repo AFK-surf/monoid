@@ -301,6 +301,20 @@ fn signin_record_state(db : sql_db::Db, now : Int64, row : base_codec::Json, sta
   }
 }
 
+fn signin_record_kept(db : sql_db::Db, now : Int64, row : base_codec::Json, kept : String, box : Option[host_runtime::Mailbox[Request]] = None) -> Result[Unit,String] {
+  let fields = match row { Obj(fields) => fields; _ => return Err("the sign-in request could not be read") }
+  base_codec::json_obj_set(fields,"kept",base_codec::json_str(kept))
+  let body = base_codec::json_obj(fields)
+  let result = db.tx(fn(tx : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+    let _ = tx.run("UPDATE signin_asks SET body=?2 WHERE id=?1",[base_codec::json_str(field(row,"id")),base_codec::json_str(base_codec::json_stringify(body))])?
+    queue_signin_card_in_tx(tx,now,body,true)
+  })
+  match result {
+    Ok(_) => { wake_signin_outbox(box); Ok(()) }
+    Err(e) => Err(e.message)
+  }
+}
+
 let SIGNIN_LATEST_THREAD_SQL : String =
 "SELECT t.id,t.surface,t.channel,t.thread_ts,m.connect FROM latest_thread_rows r CROSS JOIN thread_sessions m ON m.session=r.session AND m.thread=r.thread CROSS JOIN threads t ON t.id=r.thread WHERE r.session=?1 AND m.left_at IS NULL AND COALESCE(t.hidden_by,'')!='manual' ORDER BY r.has_last DESC,r.last_delivery DESC,r.joined_at DESC,r.member_rowid DESC LIMIT 1"
 

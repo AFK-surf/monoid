@@ -83,10 +83,10 @@ fn fsb_core(rt : effect::Runtime, s : WciShell, name : String) -> ClientCore {
 }
 
 /// `rounds` of scenario `kind`: the µs in the calls, the µs with the batch committed, the commits.
-fn fsb_run(world : World, kind : String, rounds : Int) -> (Int64, Int64, Int) {
+fn fsb_run(kind : String, rounds : Int) -> (Int64, Int64, Int) {
   let rt = effect::Runtime::new()
   rt.advance(10000)
-  let s = wci_shell(world, rt)
+  let s = wci_shell(rt)
   let core = fsb_core(rt, s, "acct-fsb-" + kind)
   let noop = fn(_due : () -> Unit) -> (() -> Unit) { fn() -> Unit { () } }
   let mut fg = 0L
@@ -115,12 +115,12 @@ fn fsb_run(world : World, kind : String, rounds : Int) -> (Int64, Int64, Int) {
   (fg, total, commits)
 }
 
-test "focus soon bench: client.focus on a WAL file with a batch open" (world : World) {
+test "focus soon bench: client.focus on a WAL file with a batch open" {
   if !fsb_on("FOCUS_SOON_BENCH") {
     return
   }
   for kind in ["A", "B", "C"] {
-    let (fg, total, commits) = fsb_run(world, kind, FSB_ROUNDS)
+    let (fg, total, commits) = fsb_run(kind, FSB_ROUNDS)
     fsb_say("FSB kind=" + kind + " rounds=" + FSB_ROUNDS.to_string() + " fg_us=" + fg.to_string() + " total_us=" + total.to_string() + " commits=" + commits.to_string())
   }
 }

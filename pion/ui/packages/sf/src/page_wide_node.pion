@@ -75,6 +75,9 @@ fn wide_page_node(v : view::View, title : () -> String, blocks : () -> Array[Str
   }
   v.box(made_for=loc, fn(sc) {
     sc.grow(.Is(1.0), loc="src/controls/page_wide_node.pion@ui") |> ignore
+    // (this window's toasts' cover, as the page is made: its end kept clear of them, toast_foot_room)
+    let cover_sig = toast_cover_room.v
+    let foot_room = toast_foot_room(sc, scroll, cover_sig)
     // (only the block coming to be first or ceasing to be so lays out its top room again, not every block as blocks() grows)
     let is_first = sc.selected(fn() { collections::arr_get(blocks(), 0) })
     // (a block of the page's come or gone by data makes its way, the list's (View::comes); what the frame keeps over it
@@ -85,7 +88,7 @@ fn wide_page_node(v : view::View, title : () -> String, blocks : () -> Array[Str
       place.set_curtain(fn(item) { match item { .WideBlock(k) => pred(k), _ => false } }, blur=fold_blur, zoom=fold_zoom)
       place
     })
-    sc.scrolls_window(scroll, items, place?=place, reorders?=collections::opt_map(reorders, fn(r) { fn(item) { match item { .WideBlock(k) => !other.v && r(k), _ => false } } }), bar=ui::tree_scroll_bar(), est=pg_block_est, comes=fn(k) { !other.v && k is .WideBlock(_) }, goes=fn(k) { !other.v && k is .WideBlock(_) }, near_foot?=near_foot, end_room=fn() { desk_foot_h + frame().foot }, keep_alive?=collections::opt_map(keep_alive, fn(ka) { fn() { collections::arr_map(ka(), fn(k) { WideItem::WideBlock(k) }) } }), reused?=collections::opt_map(reused, fn(r) {
+    sc.scrolls_window(scroll, items, place?=place, reorders?=collections::opt_map(reorders, fn(r) { fn(item) { match item { .WideBlock(k) => !other.v && r(k), _ => false } } }), bar=ui::tree_scroll_bar(), est=pg_block_est, comes=fn(k) { !other.v && k is .WideBlock(_) }, goes=fn(k) { !other.v && k is .WideBlock(_) }, near_foot?=near_foot, end_room=fn() { foot_room(desk_foot_h + frame().foot) }, keep_alive?=collections::opt_map(keep_alive, fn(ka) { fn() { collections::arr_map(ka(), fn(k) { WideItem::WideBlock(k) }) } }), reused?=collections::opt_map(reused, fn(r) {
       fn(item) {
         match item {
           .WideBlock(k) => r(k)
@@ -779,7 +782,16 @@ fn wide_link_row_node(parent : view::View, title : () -> String, press : (view::
       }), loc="src/controls/page_wide_node.pion@ui")
       .min_height(.By(fn() { Some(theme().items.least) }), loc="src/controls/page_wide_node.pion@ui")
       // (a face across its middle, as its words: the old view's, row_top only where it is not a face)
-      .lines_up(.By(fn() { Some(if under() && !face { view::Along::Start } else { .Middle }) }), loc="src/controls/page_wide_node.pion@ui")
+      .lines_up(.By(fn() {
+        if !under() || face {
+          Some(view::Along::Middle)
+        } else if by_side {
+          // (as high as the row, its control across its middle: its lead and its words from the top still)
+          Option::None
+        } else {
+          Some(.Start)
+        }
+      }), loc="src/controls/page_wide_node.pion@ui")
       |> ignore
       // (a face's row not pressed holds its face as the old view's row did, by its corner: its picture across its middle,
       // in no corner of the card it is in; wide_list_row_ground's InnerOr, a container to the corner rule)
@@ -821,7 +833,12 @@ fn wide_link_row_node(parent : view::View, title : () -> String, press : (view::
       }
       match lead {
         .NoLead => ()
-        .LeadIcon(_) | .LeadLine(_) => if !lines_from_lead { lead_line(r) }
+        .LeadIcon(_) | .LeadLine(_) =>
+        if by_side && !face {
+          r.box(fn(at) { lead_line(at) }, loc="src/controls/page_wide_node.pion@ui") |> ignore
+        } else if !lines_from_lead {
+          lead_line(r)
+        }
         .LeadMade(f) => r.box(fn(l) { f(l) }, loc="src/controls/page_wide_node.pion@ui") |> ignore
         // (in the row's corner, out from its words to the ladder's inset from its start and top)
         // (in the row's corner, out from its words to the ladder's inset from its start and top)

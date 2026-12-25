@@ -29,7 +29,7 @@ fn cls_make_input(
   let inbox = match inbox_res { Ok(m) => m; Err(e) => panic(e) }
   RunnerInput::{
     compact: false,
-    data: "",
+    data: "", data_slot: data_slot_of(""),
     profile_home: "",
     mcp_url: "",
     credential: credential,
@@ -77,7 +77,7 @@ test "codex live steps: codex_frame emits metadata-only live events for chat_pos
     loaded: Map::new(),
     refused: Map::new(),
     next_id: 2,
-    ready: true,
+    ready: true, waits: CodexWaits::new(),
   }
   let run = CodexRun::none()
   codex_follow(state, run, req, "rt-1")
@@ -175,7 +175,7 @@ test "codex live steps: isolates parallel sessions, stale turnId, unknown thread
     loaded: Map::new(),
     refused: Map::new(),
     next_id: 2,
-    ready: true,
+    ready: true, waits: CodexWaits::new(),
   }
   let run = CodexRun::none()
   codex_follow(state, run, CodexTurn::{ input: in1, options: "{}", prompt: "", stop: in1.stop, service_tier: "" }, "rt-a")
@@ -209,7 +209,7 @@ test "codex live steps: isolates parallel sessions, stale turnId, unknown thread
   state.turns.set("chat:c-fresh", ThreadTurn::{
     request: CodexTurn::{ input: in3, options: "{}", prompt: user_line("hi"), stop: in3.stop, service_tier: "" },
     turn_id: "", cancel_at: -1L, interrupt_sent: false, thread_id: "thr-c", restarting: false, fresh: false,
-    started_ms: 0L, first_output_ms: -1L, last_event_ms: 0L, retry_count: 0, last_retry_error: "", overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "", live: codex_live_new(),
+    started_ms: 0L, first_output_ms: -1L, last_event_ms: 0L, retry_count: 0, last_retry_error: "", overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "", live: codex_live_new(), wait: CodexWait::new(),
   })
   let _ = codex_frame(write, state, cls_parse("{\"method\":\"item/started\",\"params\":{\"threadId\":\"thr-c\",\"turnId\":\"rt-old\",\"item\":{\"type\":\"sleep\",\"id\":\"sf-0\",\"durationMs\":1000}}}"))
   debug_assert(cls_drain_live(sessions).length() == 0, "fresh turn without turn/started must ignore stale item")
@@ -301,7 +301,7 @@ fn cls_run_unfinished_rollout_notify(w : World, initial_n : Int, target_n : Int)
     loaded: Map::new(),
     refused: Map::new(),
     next_id: 2,
-    ready: true,
+    ready: true, waits: CodexWaits::new(),
   }
   let run = CodexRun::none()
   codex_follow(state, run, CodexTurn::{ input: input, options: "{}", prompt: "", stop: input.stop, service_tier: "" }, "rt-1")

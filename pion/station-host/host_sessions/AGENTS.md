@@ -1,17 +1,18 @@
 # host_sessions
 
-- Every decision of pion/sched this package makes goes through `sched_decide_with_plugins` or
-  `sched_decide_actor_soft` (scheduling_door.pion), and `scheduling_signals_test.pion` refuses any other
-  `sched_core::decide_json`. Off the sessions actor (a wait pool's or `connect_pool`'s thread) the workspace's schedule
-  plugins are loaded on that thread for the decision alone (`sched_plugins_load`, once for every ask of one placement)
-  and let go after it (`sched_plugins_done`). On the sessions actor (`account_route_sched.pion`,
-  `session_admit_sched.pion`) no plugin runs, however well compiled: one spending its fuel would stall the actor. There
-  the plugins' schedule signals alone are read, from memory.
+- Every decision of pion/sched goes through `sched_decide_with_plugins`, `sched_decide_read` or `sched_decide_actor_soft`
+  (scheduling_door.pion; `host_static_guards` refuses others). Off the sessions actor (a wait pool's or
+  `connect_pool`'s thread) the workspace's schedule plugins are loaded on it for the decision alone
+  (`sched_plugins_load`, once a placement) and let go after (`sched_plugins_done`). On the sessions actor
+  (`account_route_sched.pion`, `session_admit_sched.pion`) no plugin runs (its fuel would stall the actor): only the
+  plugins' schedule signals are read, from memory.
 - A world a member gave (`/scheduling/explain` or `/simulate` with `world`) is decided with no schedule signal, so the
-  same input gives the same bytes on every end; only a world of the stations as they are now reads them.
-- With no policy kept, `GET /scheduling/policy` and a live `/scheduling/explain` or `/simulate` say the default the
-  stations compile to now (`sched_default_policy_of`, scheduling_default.pion): it is shown and explained, never kept,
-  synced or enforced, so what places chats and picks accounts with none in force stays as it was.
+  same input gives the same bytes everywhere; only a live world reads them.
+- With no policy kept, or one kept off (`SchedPolicy::by_default`), `GET /scheduling/policy` and a live
+  `/scheduling/explain` or `/simulate` say the default compiled now (scheduling_default.pion): shown and explained, never kept,
+  synced or enforced.
+- An agent changes no policy: `scheduling_policy` keeps a proposal, written only as an owner or admin confirms its card,
+  judged at the press, in the transaction closing the card (`scheduling_proposals.pion`). Nothing else closes it.
 - A schedule signal only orders (`PreferNoSchedule`): it never refuses a candidate, and with no policy in force the
   account pick reads none.
 - Prefer another healthy subscription for the same model when a new chat would take the last free slot on a busy
@@ -37,7 +38,8 @@
   is believed, so a list would only keep a chat off one that is well again.
 - Only a real request tells whether a refused Gemini Team account is well again (`team_limits.pion`): with chats that
   need it, one turn tries it every host_upkeep `TEAM_TRY_MS` for all stations together, and none tries it with no chat
-  that does. Until then a turn no person asked for (a job's end, an agent's letter, a wait that is over) waits. A person's
+  that does. Until then a turn no person asked for (a job's end, an agent's letter, a wait that is over, whatever a
+  Comma connect's program sends) waits, and a chat leaves the account for any other with something left. A person's
   立即重试 or a new sign-in tries it at once (`team_try.pion`), never one a person turned off, and nothing here ever turns
   one on. Its coming through, or the person's next message, ends the chats' lists of what refused them. Every step
   asks for such a mark first: no other account's limit, recovery or pick goes through it.
@@ -94,6 +96,20 @@
   lane's word (`sql_db::Db::stop_on`), said as it closes before its queues: no statement starts after it, the one
   running and any wait for a lock end at SQLite's next look, and what was read then is answered as the station
   stopping, never as read.
+- A wait pool job that only reads the store on a connection of its own (a tool's, another station's read, the pace) opens
+  it with `stopped_store_open` on the pool's word (`WaitPool::say_stop`, as the actor begins to stop), and looks at the word
+  again before it answers, reads once more or keeps anything: many reads here take a refused statement for no rows. Every
+  wait of a job (the mesh, a file, a program, another actor) takes its stop. One cut short
+  after a write was asked ends the wait alone, and says it may have been done.
+- Every connection of the Comma indexes' keeper and builder is opened stopped on their one word (`IndexStop`,
+  `comma_index_stop.pion`), said as the actor begins to stop, before its turns are settled: nothing opens one without
+  it. A build it cuts short is no failed build (not said, retried or counted), and what either thread read since is
+  answered as the station stopping, never as read. Why: one index write is one transaction of up to thousands of
+  statements, and a stop waiting for it ran out its 20 s, was killed and lost it all again.
+- A pass of the usage counter records calls in one transaction and says them in `session_usage` in the next, a session
+  each: nothing but `usage_totals` tells of one recorded and not said, and no later pass names it. So a stop begins no
+  other session's, and the first pass of a process, or the one after a failed pass or save, says those left
+  (`unsaved_sessions`).
 - `sqlite_ffi` looks handles up with no lock: a connection and its statements are used and closed only by the thread
   holding its `sql_db::Db` (head of `station_sqlite.c`). Never hand a raw handle to another thread.
 - A member's keyed message keeps its answer in `kept_sends` in the message's own transaction (delivery.pion
@@ -106,7 +122,7 @@
   through `station_says_in_tx` alone, which keeps them and says them in the platform thread they are in, marked as the
   station's (`station_says.pion`); `station_says_test.pion` refuses a station entry written any other way but those it
   lists with why. An entry kept for the app alone (a card's, an agent's word) is never posted by default. Why: notices
-  written straight to the store never reached the Slack or Feishu thread people were in.
+  written straight to the store never reached people's Slack or Feishu thread.
 - A connect message is told taken to its platform's reader (`ack`) only once it is kept: written here, or answered by
   the station its thread went to (any answer, whatever its `delivered` says); one whose route is not settled is left
   untold, so the platform gives it again and the store keeps it once by its ts. A thread's first station is pinned and
@@ -128,3 +144,9 @@
 - Failover of an adopted or self-started turn whose `run.prompt` is empty (`failover_prompt` in
   `borrowed_failover.pion`) falls back to a valid `UserInput` continuation line so `noted_prompt`
   preserves read-back notes and ACP runtimes never receive an empty `session/prompt`.
+- A person's move of one chat is light by default (`files: "without"`, a `Go` with `light`): the hand-over's own zero-file
+  turn, never a second way. A full move (files, jobs, needs) is only what someone chose. `POST /move` that says no
+  `files` stays full, as apps from before mean it. What light cannot carry (a job running, linked chats) is refused
+  with the full move offered, and nothing ever turns a light move into a full one by itself.
+- Name every thread started in the sessions actor's scope (`host_upkeep::sessions_thread`), by what it is, never whom
+  it serves. Why: a stop that hung on one said only `scope_join`.

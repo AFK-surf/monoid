@@ -89,6 +89,8 @@ pub enum Request {
   LeasePath(String,Channel[Bool])
   Release(String)
   Serving
+  // The agents' doors take no new call and wait a while for those they have: none of these is to wait for another station.
+  AgentsClosing
   Http(Command, host_http::Pending)
   PoolBrowserAccess(String,Int64,Bool,Channel[Result[PoolBrowserAccess,host_http::Reply]])
   ConnectInbound(host_connects::ConnectInboundEvent)
@@ -99,6 +101,7 @@ pub enum Request {
   CrossStationHandoffDone(CrossStationHandoffOutcome)
   NativeChatHandoffPrepared(NativeChatHandoffOutcome)
   HandoffChatActivateDone(String, String, String, String, Int64, Int64, String, Bool, Option[HandoffWaiter], Int64)
+  CancelHandoff(String)
   CrossStationHandoffRecovered(ImmArray[String], ImmArray[String], Int)
   HandoffLocalRouteCas(String, String, String, String, String, Channel[Result[Unit, String]])
   HandoffPreparedVerified(String, Bool, Bool)
@@ -124,7 +127,9 @@ pub enum Request {
   StateWriteDone(String, String, String, Int64, Bool, Bool, Bool, Int64, Int64, String, Option[(host_http::Pending, host_http::Reply)])
   McpAsksWritten
   RuntimeChanged(String, Bool, Bool)
+  // The overview changed: by itself (it waits out the rest, `OverviewsTold::asked`), or by what a person did.
   PublishOverview
+  PersonChangedOverview
   ProfilesConfigChanged
   CatalogRepriced(String)
   CatalogNewModels(String)
@@ -148,14 +153,20 @@ pub enum Request {
   // What a turn said as its result (runner.pion), the words forwarded if it and its nudges end without a state.
   Answer(String,String,String)
   Notice(String,String,String)
+  // As `Notice`, one of the station's own words by its key (`station.notice.…`, none of its places filled): (key, turn, word).
+  CodedNotice(String,String,String)
   // One-time deduplicated notice that the upstream model is overloaded and retrying (FB-192): (key, turn).
   OverloadNotice(String,String)
+  // A turn's model said or did something of its own: what goes on with it is not given its message again.
+  Worked(String,String)
   // Runtime compacted its context mid-turn or between turns (`long-chat.test.ts`): (key, turn).
   Compacted(String,String)
   // An ACP runtime's station MCP tool failed as unreachable (`parse_acp` `toolsLost`): (key, turn, why).
   ToolsLost(String,String,String)
   // A word of the station's for a session's agent from another thread (a workspace over its limit): an inbox notice.
   StationNotice(String,String)
+  // Tool calls that went to the background were answered (message_first.pion).
+  CallsBack
   MoveResult(String,String,String) // workspace, home workspace, request
   // Trigger off-actor fixed bug-report poll (`feedback.pion` `tell_fixed_for_station`) on `WaitPool`.
   TellFixed
@@ -195,6 +206,8 @@ pub enum Request {
   TierDecided(TierDecided)
   // Where the scheduler placed a station_task with no station named (scheduling_task.pion): sent there, or refused.
   TaskPlaced(TaskPlaced)
+  // A proposed scheduling policy compared with the one that stands (scheduling_tool.pion).
+  SchedCompared(SchedCompared)
   // Asynchronous cc forwarding results from `connect_pool` (cc.pion).
   CcDone(CcDone)
   // Station words written on another connection than the actor's, committed: `(thread, n, session)` to be said in
@@ -215,7 +228,14 @@ pub enum Request {
   AccountClosed(String,Int)
   SteerReceipt(String, String, Int, BatchReceipt)
   Written(String,String)
+  // Its words written and its agent gone before it answered them: given, perhaps to nobody (unread_words.pion).
+  WordsOut(String,String)
+  // A turn given up on that was maybe at work still (`TurnFailKind::Unanswered`) is known to be over: it ended, or its
+  // app-server did (codex_patience.pion).
+  TurnGone(String,String)
   WarmBackground(String,String,Bool)
+  // What a session's process has in its background now: its key, the process's stamp, the list (background_work.pion).
+  BackgroundTasks(String,String,String)
   Read(String,String)
   // A mid-turn steer RPC (e.g. Vibe `_monoid/steer`) was rejected or unavailable: clear pending/unread
   // without marking deliveries delivered, and stop mid-turn steering for the remainder of this turn.
@@ -240,6 +260,10 @@ pub enum Request {
   RostersChanged
   // Chats whose share with other workspaces changed or lapsed (xshare.pion, comma-joined thread ids): their views told.
   SharesChanged(String)
+  // A letter another station took, for its sender's own chat to keep: `{session,title,link,text}` (`letter_went`).
+  LetterWent(String)
+  // The process of this session answered as it opened (run_spans.pion).
+  AgentOpened(String)
   // The store's changes another thread wrote, kept in `PendingStoreChanges` (store_changes.pion): the actor told to take
   // them up, as it does after any request it takes.
   StoreChanged
@@ -504,6 +528,12 @@ fn mcp_route(box : host_runtime::Mailbox[Request], req : host_http::Request, pat
 // Registers `POST /mcp`, `/mcp/core`, `/mcp/plugins` and `/mcp/x/:server` (shared by the TCP agents' door and
 // `<data>/run/mcp.sock`).
 pub fn register_mcp(routes : host_http::Routes, box : host_runtime::Mailbox[Request], mcp_lane : Option[McpLane] = None) -> Unit {
+  routes.when_closing(fn(req : host_http::Request) -> Option[host_http::Handler] {
+    if req.path != "/mcp" && !req.path.starts_with("/mcp/") { return None }
+    Some(host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
+      let _ = done.send(match closing_door_answer(body) { Some(said) => reply(200, said); None => reply(503, host_http::CLOSING_SAID) })
+    }))
+  })
   routes.add("POST","/mcp",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler { mcp_route(box, req, "", mcp_lane=mcp_lane) }))
   routes.add("POST","/mcp/core",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler { mcp_route(box, req, "core", mcp_lane=mcp_lane) }))
   routes.add("POST","/mcp/plugins",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler { mcp_route(box, req, "plugins", mcp_lane=mcp_lane) }))
@@ -556,7 +586,10 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     if data != "" {
       routes.add("POST","/admin-api/uploads",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
         let name = query_param(req.raw_path,"name").unwrap_or("file")
-        host_http::Handler::Upload(MAX_UPLOAD,fn(body : String) -> host_http::Reply { save_upload(data,name,body,host_shim::wall_ms()) })
+        host_http::Handler::Upload(MAX_UPLOAD,fn(body : String) -> host_http::Reply {
+          let r = save_upload(data,name,body,host_shim::wall_ms())
+          if r.body.starts_with("station.") { reply(r.status,host_upkeep::words_at(data).tr(r.body,[])) } else { r }
+        })
       }))
     }
     match xshare {

@@ -781,7 +781,7 @@ test "term_pace_wait_ms rounds remaining delay up to avoid double wakeups" {
 }
 
 test "feishu settled cards set update_multi and green or grey header templates" {
-  let answered = base_codec::json_stringify(feishu_answered_card_json("Merge?", "Ada", "Yes"))
+  let answered = base_codec::json_stringify(feishu_answered_card_json("Merge?", "Ada", "Yes", host_upkeep::words_for("en")))
   debug_assert(answered.contains("\"update_multi\":true"), "answered card sets update_multi")
   debug_assert(answered.contains("\"template\":\"green\""), "answered card sets green header")
   let ended_closed = feishu_card_ended_json("options", "Merge?", "withdrawn")

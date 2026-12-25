@@ -451,7 +451,7 @@ test "继续 on an external-limit notice takes precedence over 上报 and resume
 }
 
 ///|
-test "quota-spent auto-retry notice offers both 继续 (session.retry) and 停止 (session.cancelRetry); disabled read only/offline; gone once stopped" {
+test "quota-spent auto-retry notice offers both 继续 (session.retry) and 停止 (session.cancelRetry); none read only/offline; gone once stopped" {
   let calls : Array[(String, codec::Json)] = []
   let cont = signals::signal(true)
   let retry = signals::signal(true)
@@ -484,12 +484,9 @@ test "quota-spent auto-retry notice offers both 继续 (session.retry) and 停�
       nt_msg(words="额度已用完，恢复后自动继续", failed=true, cont=true, retry=true)
     }, view=nt_view(offline=off))
     t2.run_for(ui::move_most_ms)
-    if !(t2.get(.Button, label="继续").disabled) { panic("继续 disabled when ro/offline") }
-    if !(t2.get(.Button, label="停止").disabled) { panic("停止 disabled when ro/offline") }
-    t2.tap_text("停止")
-    t2.frame()
-    if !(blocked_calls.length() == 0) { panic("no calls when ro/offline") }
-    let faults = nt_audit(t2, 0, 0, 0, 2)
+    if t2.query(.Button, label="继续") is Some(_) || t2.query(.Button, label="停止") is Some(_) { panic("nothing to press when ro/offline") }
+    if !(t2.find("额度已用完，恢复后自动继续") is Some(_)) { panic("why it is stuck still said when ro/offline") }
+    let faults = nt_audit(t2, 0, 0, 0, 0)
     if !(faults.is_empty()) { panic("audit faults: " + faults.join(" | ")) }
   }
 }

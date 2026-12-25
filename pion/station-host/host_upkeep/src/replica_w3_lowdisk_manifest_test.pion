@@ -26,7 +26,7 @@ fn rw3_make_handle(data : String) -> CopiesHandle {
   }
   // This fixture starts no S3 worker. Its queue is already drained when Copies stops.
   let _ = s3.drained.send(true)
-  CopiesHandle::{keeper_views:Mutex::new(Map::new()),
+  CopiesHandle::{keeper_views:Mutex::new(Map::new()),store_stop:CloudStoreStop::new(),
     s3: s3, wake: Channel::new(1), woken: AtomicInt::new(0), said: Mutex::new([]), replies: Mutex::new([]),
     stop: AtomicInt::new(0), deleting: Mutex::new([0]), deletion_until_us: Mutex::new(0L), deletion_stamps: Mutex::new(""), deletion_drained: Channel::new(1), stop_token: host_runtime::CancelToken::new(), disk_low: AtomicInt::new(0),
     peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(16),

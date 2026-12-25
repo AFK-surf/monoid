@@ -11,6 +11,13 @@ fn sc_sub(core : ClientCore, id : Int, topic : String) -> String {
   }
 }
 
+fn sc_json(txt : String) -> base_codec::Json {
+  match base_codec::json_parse(txt) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => panic("not JSON: " + txt)
+  }
+}
+
 fn sc_value(txt : String) -> base_codec::Json {
   match base_codec::json_parse(txt) {
     base_codec::JsonParseResult::Ok(j) =>
@@ -110,6 +117,70 @@ test "screens: read as shown, desktop first, each said as its row shows it, told
   let _ = rt.run_ready()
   sc_must(st.seen.length() == seen, "not read again while refused")
   sc_must(core.local_outbox.total_outbox_count() == 0, "never through the outbox")
+}
+
+test "screens: a phone that waits is said with them as the station says it, and goes as it says none; what an older station answers has none" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  let station = OPS_WS + "/st1"
+  let _ = sc_sub(core, 1, "screens")
+  let _ = rt.run_ready()
+  st.answer(200, "{\"screens\":[],\"phones\":[{\"state\":\"unauthorized\"},{\"state\":\"offline\",\"model\":\"Pixel 8\"}]}")
+  let _ = rt.run_ready()
+  let first = sc_value(sc_sub(core, 2, "screens"))
+  let phones = sc_list(first, "phones")
+  sc_must(sc_list(first, "screens").length() == 0 && phones.length() == 2, "said beside the screens: " + base_codec::json_stringify(first))
+  sc_must(sc_field(phones[0], "state") == "\"unauthorized\"" && sc_field(phones[1], "name") == "\"Pixel 8\"", "each as it waits: " + base_codec::json_stringify(first))
+  // told as it changes: one allowed since is a screen, no phone that waits
+  core.station_memory_told(station, "screens", sc_json("{\"screens\":[],\"phones\":[{\"state\":\"offline\"}]}"))
+  let one = sc_value(sc_sub(core, 3, "screens"))
+  sc_must(sc_list(one, "phones").length() == 1, "told: one left")
+  // (a station from before, and one with none that waits, say no `phones`: a page that shows some is told the value whole,
+  // without them, and one asked again under what it kept is told to take them off it)
+  let _ = rt.run_ready()
+  let _ = ops_frames(core)
+  core.station_memory_told(station, "screens", sc_json("{\"screens\":[]}"))
+  let _ = rt.run_ready()
+  let frame = match frame_of(ops_frames(core), 3) { Some(f) => base_codec::json_stringify(f); None => panic("the page is told") }
+  let none = sc_value(frame)
+  sc_must(sc_field(none, "phones") == "absent", "the value whole, without them: " + frame)
+  let ops = protocol::diff(one, none)
+  sc_must(base_codec::json_stringify(base_codec::json_arr(ops)) == "[{\"path\":[\"phones\"],\"remove\":true}]", "a change takes them off")
+  sc_must(sc_field(protocol::apply(one, ops), "phones") == "absent", "none stays of what was kept")
+  sc_must(sc_field(sc_value(sc_sub(core, 4, "screens")), "phones") == "absent", "none told: none said")
+}
+
+test "screens: held ones shown again a while after are asked for again, so a station looks for a phone plugged in since" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  let _ = sc_sub(core, 1, "screens")
+  let _ = rt.run_ready()
+  st.answer(200, "{\"screens\":[{\"id\":\"desktop\",\"title\":\"\",\"width\":2880,\"height\":1800}]}")
+  let _ = rt.run_ready()
+  sc_must(st.seen.length() == 1, "read as first shown: " + st.seen.join(" | "))
+  // shown again at once: what is held stands, nothing is asked
+  let _ = sc_sub(core, 2, "screens")
+  let _ = rt.run_ready()
+  sc_must(st.seen.length() == 1, "not asked again so soon: " + st.seen.join(" | "))
+  // a while after, the station has let its adb go: shown again it is asked, what is held shown meanwhile
+  rt.advance(SCREENS_ASK_AGAIN_MS.to_int())
+  let again = sc_value(sc_sub(core, 3, "screens"))
+  let _ = rt.run_ready()
+  sc_must(sc_list(again, "screens").length() == 1 && sc_field(again, "known") == "true", "what is held is shown at once: " + base_codec::json_stringify(again))
+  sc_must(st.seen.length() == 2 && st.seen[1] == "GET /screens", "asked again: " + st.seen.join(" | "))
+  st.answer(200, "{\"screens\":[{\"id\":\"desktop\",\"title\":\"\",\"width\":2880,\"height\":1800},{\"id\":\"android:R5CT1\",\"kind\":\"simulator\",\"title\":\"Pixel · Android 16\"}]}")
+  let _ = rt.run_ready()
+  let now = sc_value(sc_sub(core, 4, "screens"))
+  sc_must(sc_list(now, "screens").length() == 2, "the phone is listed: " + base_codec::json_stringify(now))
+  // one listed: the station follows its adb for good, and tells what changes
+  rt.advance(SCREENS_ASK_AGAIN_MS.to_int())
+  let _ = sc_sub(core, 5, "screens")
+  let _ = rt.run_ready()
+  sc_must(st.seen.length() == 2, "not asked again with a device listed: " + st.seen.join(" | "))
 }
 
 test "terminals: read as shown, a station from before outdated, an older read landing after a newer word dropped" {

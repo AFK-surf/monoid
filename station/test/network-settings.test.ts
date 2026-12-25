@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { Cloud } from "../src/cloud/state.ts";
 import { ConfigFile } from "../src/ops/config.ts";
-import { BACKUP_IDLE_MS, BACKUP_KEEP_ALIVE_MS, backupSlowTimingOf, backupTimingOf, checkNetwork, congestionOf } from "../src/mesh/settings.ts";
+import { BACKUP_IDLE_MS, BACKUP_KEEP_ALIVE_MS, backupSlowTimingOf, backupTimingOf, checkNetwork, congestionOf, dhtDefaultOf, dhtOf, hasOtherStationInWorkspaces } from "../src/mesh/settings.ts";
 import { MONOID_ORIGIN, routes } from "../src/api/routes/network.ts";
 import type { Request } from "../src/api/request.ts";
 
@@ -37,6 +37,42 @@ test("network choices persist, validate and belong to station managers", async (
     assert.equal(changed, 2);
     assert.throws(() => config.update((raw) => { raw.network.congestion = "bad"; }), /cubic or bbr/);
     assert.equal(congestionOf(new ConfigFile(dir).raw()), "bbr");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("DHT defaults off when every connected workspace has only one station, and explicit network.dht overrides it", async () => {
+  const singleWs = { station: "st-1", peers: [{ id: "st-1" }], rigs: [], joined: [] };
+  const multiPeer = { station: "st-1", peers: [{ id: "st-1" }, { id: "st-2" }], rigs: [], joined: [] };
+  const withRig = { station: "st-1", peers: [{ id: "st-1" }], rigs: [{ id: "rig-1" }], joined: [] };
+  const joinedMulti = { station: "st-1", peers: [], rigs: [], joined: [{ workspace: "w2", peers: [{ id: "st-2" }] }] };
+  assert.equal(hasOtherStationInWorkspaces(null), false);
+  assert.equal(hasOtherStationInWorkspaces(singleWs), false);
+  assert.equal(dhtDefaultOf(singleWs), false);
+  assert.equal(dhtOf({}, singleWs, false), false);
+  assert.equal(dhtOf({ network: { dht: true } }, singleWs, false), true);
+  assert.equal(dhtOf({ network: { dht: true } }, singleWs, true), false, "STILLFAIL_NO_DHT=1 overrides config");
+  assert.equal(hasOtherStationInWorkspaces(multiPeer), true);
+  assert.equal(hasOtherStationInWorkspaces(withRig), true);
+  assert.equal(hasOtherStationInWorkspaces(joinedMulti), true);
+  assert.equal(dhtOf({}, multiPeer, false), true);
+  assert.equal(dhtOf({ network: { dht: false } }, multiPeer, false), false);
+
+  const dir = mkdtempSync(join(tmpdir(), "network-dht-"));
+  try {
+    const config = new ConfigFile(dir);
+    config.check = (raw) => checkNetwork(raw.network);
+    const route = routes({ config })[0]!;
+    const req = (body: unknown): Request => ({
+      method: "PUT", path: "/network/settings", query: [], headers: {}, lang: "zh",
+      body: Buffer.from(JSON.stringify(body)),
+      viewer: { sub: "a", email: "a@x", name: "A", role: "owner", workspace: "w", device: "d" },
+    });
+    assert.equal((await route.handle(req({ dht: "yes" }), [])).status, 400);
+    const r1 = await route.handle(req({ dht: true }), []);
+    assert.equal(r1.status, 200);
+    assert.deepEqual(JSON.parse(r1.body.toString("utf8")), { congestion: "bbr", dht: true, dhtDefault: false, dhtEnvOff: false });
+    assert.equal(new ConfigFile(dir).raw().network.dht, true);
+    assert.throws(() => config.update((raw) => { raw.network.dht = "bad"; }), /boolean/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -163,13 +199,13 @@ test("POST /station/cloud-origin switches legacy still.fail origins to monoid, e
       let changed = 0;
       const route = routes({ config: new ConfigFile(dir), cloud, changed: () => changed++ }).find((r) => String(r.pattern).includes("cloud-origin"))!;
       assert.equal((await route.handle(req("member", { origin: MONOID_ORIGIN }), [])).status, 403);
-      assert.equal((await route.handle(req("admin", { origin: MONOID_ORIGIN }, false), [])).status, 403);
-      assert.equal((await route.handle(req("owner", { origin: MONOID_ORIGIN }, false), [])).status, 403);
+      assert.equal((await route.handle(req("member", { origin: MONOID_ORIGIN }, false), [])).status, 403);
       for (const bad of ["{not-json", {}, { origin: "https://evil.example" }, { origin: "https://app.still.fail" }]) {
         assert.equal((await route.handle(req("owner", bad), [])).status, 400);
       }
       assert.equal(changed, 0);
-      const ok = await route.handle(req("admin", { origin: MONOID_ORIGIN }), []);
+      // (an admin of a joined workspace manages the station as the home one's does)
+      const ok = await route.handle(req("admin", { origin: MONOID_ORIGIN }, false), []);
       assert.equal(ok.status, 200);
       assert.deepEqual(JSON.parse(ok.body.toString()), { origin: MONOID_ORIGIN });
       assert.equal(changed, 1);

@@ -15,6 +15,9 @@ pub let JOB_NOTIFY_BODY_LIMIT : Int = 64 * 1024
 pub let JOB_STOP_GRACE_MS : Int64 = 5000.to_int64()
 pub let STILL_OURS_TOLERANCE_MS : Int64 = 5000.to_int64()
 pub let JOB_COMMAND_NAME : String = "stillfail-job"
+// The process's event queue outlives a manager: each manager's events have a range of their own, below the station's
+// other ones (30 << 32), so a child one manager left is never another's end.
+let NEXT_JOB_EVENTS : Mutex[Int64] = Mutex::new(4294967296L)
 let TAIL_INIT_CHUNK : Int64 = (64 * 1024).to_int64()
 let TAIL_MAX_SCAN : Int64 = (4 * 1024 * 1024).to_int64()
 
@@ -205,7 +208,7 @@ pub struct ProcBackend {
 pub fn real_proc_backend() -> ProcBackend {
   ProcBackend::{
     spawn_proc: fn(event_id : Int64, opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
-      station_sys::proc_spawn(event_id, opts)
+      station_sys::proc_spawn(event_id, station_sys::niced_options(opts))
     },
     kill_handle: fn(cp : station_sys::ChildProcess, sig : Int, group : Bool) -> Int {
       cp.kill(sig, group)
@@ -284,6 +287,8 @@ pub struct JobManager {
   pub mut on_notify : (String, String) -> Unit
   pub mut on_remote_changed : (JobRecord) -> Unit
   pub mut on_job_changed : (JobRecord) -> Unit
+  /// The product this station is, whose name its own lines in a job's log go under (`note`).
+  pub mut said_as : () -> String
   /// A job's environment as its session's member would have it (jobs.ts `withJobGitIdentity`: their Git commit
   /// identity); as built where none is given.
   pub mut env_for : (String, Array[String]) -> Array[String]
@@ -343,6 +348,13 @@ pub struct OnceRun {
   pub mut code : Int
 }
 
+fn job_events_base() -> Int64 {
+  let base = NEXT_JOB_EVENTS.lock()
+  NEXT_JOB_EVENTS.set(base + 1048576L)
+  NEXT_JOB_EVENTS.unlock()
+  base
+}
+
 pub fn JobManager::new(
   data_dir : String,
   fs : FsPort,
@@ -369,6 +381,7 @@ pub fn JobManager::new(
     on_notify: on_notify,
     on_remote_changed: on_remote_changed,
     on_job_changed: fn(_j : JobRecord) -> Unit {},
+    said_as: fn() -> String { "still.fail" }, // brand: until the host says which
     env_for: fn(_s : String, env : Array[String]) -> Array[String] { env },
     fence: None,
     resolve_fence: None,
@@ -388,7 +401,7 @@ pub fn JobManager::new(
     kill_failed_pgids: Map::new(),
     screen_claims: [],
     next_seq: 1.to_int64(),
-    next_event_id: 4294967296L,
+    next_event_id: job_events_base(),
     once_runs: Map::new(),
     once_ending: Map::new(),
     schedule_backoff: Map::new(),
@@ -417,7 +430,7 @@ pub fn JobManager::run_once(self : JobManager, job : JobRecord, run_id : String,
   let _ = (self.fs.remove_file)(exit_p)
   let opts = station_sys::SpawnOptions::{
     program: "/bin/sh",
-    args: lasting_job_args_under(self.ensure_fence(), job.command, exit_p, job.log_path, windows=self.fs.sep == "\\"),
+    args: lasting_job_args_under(self.ensure_fence(), job.command, exit_p, job.log_path, said_as=(self.said_as)(), windows=self.fs.sep == "\\"),
     env: Some(self.build_env(job)),
     cwd: job.cwd,
     new_pgid: true,
@@ -736,6 +749,16 @@ pub fn lasting_job_args(command : String, exit_path : String, log_path : String,
   ["-c", "exec >>\"$3\" 2>&1; " + job_wrapper_for(windows), JOB_COMMAND_NAME, command, exit_path, log_path]
 }
 
+/// A line of the station's own in a job's log, under the product's name (jobs.ts `ownNote`).
+pub fn JobManager::note(self : JobManager, said : String) -> String { "[" + (self.said_as)() + "] " + said }
+
+/// What the sessions program has appended to a job's log: its own line there names no product but still.fail, which the
+/// station's stands for (jobs.ts `node.append`).
+pub fn JobManager::note_of_program(self : JobManager, text : String) -> String {
+  let own = "[still.fail] " // brand: the program's own mark
+  if station_common::str_has_prefix(text, own) { self.note(text.slice(own.length(), text.length())) } else { text }
+}
+
 pub fn JobManager::set_fence(self : JobManager, fence : Option[JobFence]) -> Unit {
   self.fence = fence
   self.fence_resolved = true
@@ -783,7 +806,7 @@ fn JobManager::spawn_job_record(
   let args = if pipe_stdio {
     ["-c", job.command]
   } else {
-    lasting_job_args_under(self.ensure_fence(), job.command, exit_p, job.log_path, windows=self.fs.sep == "\\")
+    lasting_job_args_under(self.ensure_fence(), job.command, exit_p, job.log_path, said_as=(self.said_as)(), windows=self.fs.sep == "\\")
   }
   let opts = station_sys::SpawnOptions::{
     program: "/bin/sh",

@@ -342,7 +342,7 @@ fn rail_top_h(bar : Bool) -> Double {
   } else if ui::window_keys_left() {
     rail_keys_under()
   } else if wide.tape.get() {
-    // (and its first place's middle on the line of the sidebar's first row beside it, 新建对话's: pengxiao, 2026-10-25)
+    // (and its first place's middle on the line of the sidebar's first row beside it, 新建对话's: 2026-10-25)
     sf::dmax(sf::rail_in_tape(), tape_first_row_mid() - rail_item_side / 2.0)
   } else {
     rail_top_corner()
@@ -740,7 +740,7 @@ fn rail_icon(src : sfbase::Source, place : String) -> String {
     "hidden" => "eye-off"
     "archive" => "archive"
     "files" => "folder"
-    "remote" => "monitor"
+    "remote" => "laptop"
     "profiles" => "quota"
     "connects" => "plug"
     "usage" => "chart"
@@ -758,7 +758,7 @@ fn rail_icon(src : sfbase::Source, place : String) -> String {
 /// look alone, so still.fail's keys draw nothing again as the page changes.
 fn rail_glyph(src : sfbase::Source, place : String, on : () -> Bool) -> String {
   let name = rail_icon(src, place)
-  if sf::comma_look() && on() && sf::icon_numbers(name + "-fill") is Some(_) { name + "-fill" } else { name }
+  if sf::comma_look() && on() && sf::icon_known(name + "-fill") { name + "-fill" } else { name }
 }
 
 ///|

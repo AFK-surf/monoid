@@ -5,13 +5,16 @@ version = "0.1.0"
 [dependencies]
 station_sys = { path = "../../../station-main/packages/station_sys" }
 host_shim = { path = "../../../station/packages/host_shim" }
-json = { std = true }
+json = { git = "https://github.com/AFK-surf/pion.git", rev = "3ce68b25c38f0c548c39889f92d0801c31f6e098", subdir = "std/json" }
 host_runtime = { path = "../../host_runtime" }
 host_http = { path = "../../host_http" }
-proc = { std = true }
+proc = { git = "https://github.com/AFK-surf/pion.git", rev = "3ce68b25c38f0c548c39889f92d0801c31f6e098", subdir = "std/proc" }
 
 [link.linux]
 c_sources = ["sockets.c"]
 
 [link.macos]
 c_sources = ["sockets.c"]
+
+[native]
+allow_deps = ["crypto_accel", "fs", "ioerr", "os", "proc", "rand"]

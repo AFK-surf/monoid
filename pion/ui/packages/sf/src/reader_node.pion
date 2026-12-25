@@ -2,6 +2,7 @@ import "collections"
 import "dmath"
 import "glass"
 import "headless"
+import "hostapi"
 import "motion"
 import "paint"
 import "signals"
@@ -33,6 +34,19 @@ import "view"
 // reader.* (reader_bindings), at their key's moment; none of a tab's (the window's keys are the chat's).
 
 ///|
+/// Horizontal safe-area padding applied by the host root shell (`sides_room`): none when turned sideways, leading
+/// cutout always, and trailing cutout unless `native_on` handles it via `native_clear`.
+fn reader_sides_room() -> (Double, Double) {
+  if hostapi::turned_sideways() {
+    return (0.0, 0.0)
+  }
+  let b = ui::system_bars()
+  let left = dmax(0.0, b.left)
+  let right = if native_on() { 0.0 } else { dmax(0.0, b.right) }
+  (left, right)
+}
+
+///|
 /// A text read (Reader) as nodes in `parent` (all of its room): `file` (read as `key`, Markdown or not) on its paper,
 /// back to `back_label` (`on_back`); while it comes, how far it has; failed, why; empty, so said. On 小屏 a phone's bars
 /// that a tap brings, else a desktop's bar and its panels docked at its right; `host`: OwnPage for a page of its own,
@@ -40,9 +54,10 @@ import "view"
 /// doc_column_ems), `width()` its width (its panel beside the text where it has room for both). `move_beside`: while
 /// its first says so, a
 /// desktop's bar's 移到侧边 (its file to a tab beside the page), where offered. `source`: 源码 in its bars (not in a tab,
-/// whose own tools say it), its text shown as it is written in place of the reader.
+/// whose own tools say it), its text shown as it is written in place of the reader. `images`: a Markdown file's images
+/// beside it, by their addresses as written (markdown_node's).
 
-pub fn reader_node(parent : view::View, key : String, file : ViewerFile, markdown~ : Bool, back_label~ : () -> String, on_back~ : () -> Unit, host? : ReaderHost, width? : () -> Double, move_beside? : Option[(() -> Bool, () -> Unit)], source? : Option[() -> Unit], window? : Option[(() -> Bool, () -> Unit)], back_to_main? : Option[() -> Unit], code? : (String) -> Option[(view::View, () -> String) -> Unit], loc~ : String = "") -> view::View {
+pub fn reader_node(parent : view::View, key : String, file : ViewerFile, markdown~ : Bool, back_label~ : () -> String, on_back~ : () -> Unit, host? : ReaderHost, width? : () -> Double, move_beside? : Option[(() -> Bool, () -> Unit)], source? : Option[() -> Unit], window? : Option[(() -> Bool, () -> Unit)], back_to_main? : Option[() -> Unit], code? : (String) -> Option[(view::View, () -> String) -> Unit], images? : (String) -> Option[PlacedNode], loc~ : String = "") -> view::View {
   let window = match window { Some(v) => v, None => Option::None }
   let back_to_main = match back_to_main { Some(v) => v, None => Option::None }
   // (in a window of its own beside the app's: no way back in it, 移回主窗口 at its bar's end)
@@ -73,7 +88,21 @@ pub fn reader_node(parent : view::View, key : String, file : ViewerFile, markdow
   }
   let paper = fn() { reader_paper((viewer_host().reader_style)().paper) }
   parent.box(made_for=loc, fn(page) {
-    page.over(.Is(true), loc="src/controls/reader_node.pion@ui").ground(.By(fn() { paper().ground }), loc="src/controls/reader_node.pion@ui") |> ignore
+    if beside {
+      page.over(.Is(true), loc="src/controls/reader_node.pion@ui").ground(.By(fn() { paper().ground }), loc="src/controls/reader_node.pion@ui") |> ignore
+    } else {
+      page.over(.Is(true), loc="src/controls/reader_node.pion@ui") |> ignore
+      // (its paper edge to edge behind the root's horizontal safe-area padding and any native column)
+      page.box(fn(g) {
+        g
+        .over(.Is(true), loc="src/controls/reader_node.pion@ui")
+        .offset(.By(fn() { (-reader_sides_room().0, 0.0) }), loc="src/controls/reader_node.pion@ui")
+        .width(.By(fn() { Some(page.window_w()) }), loc="src/controls/reader_node.pion@ui")
+        .ground(.By(fn() { paper().ground }), loc="src/controls/reader_node.pion@ui")
+        |> ignore
+      }, loc="src/controls/reader_node.pion@ui")
+      |> ignore
+    }
     // (over the whole window, what it shows and its chrome clear of the column of the system's bars down the window's
     // trailing edge, an iPhone Duo's on its side (native_clear), its paper on under it, as a film's or a page's opened
     // over it is (sfbase's viewer_tree.mbt); in a tab, the tab's room)
@@ -88,15 +117,19 @@ pub fn reader_node(parent : view::View, key : String, file : ViewerFile, markdow
       Some(w) if beside => fn() { w() >= beside_both_least }
       _ => fn() { !small() }
     }
+    let avail_w = fn() {
+      let (l, r) = if beside { (0.0, 0.0) } else { reader_sides_room() }
+      dmax(0.0, root.window_w() - l - r - clear())
+    }
     let tab_w = match width {
       Some(w) => w
-      Option::None => fn() { dmax(0.0, root.window_w() - clear()) }
+      Option::None => avail_w
     }
-    // (the width of a row of the column's list: the room's, clear of the system's bars)
+    // (the width of a row of the column's list: the room's, clear of the system's bars and horizontal cutouts)
     let row_w = fn() {
       match width {
         Some(w) => dmax(0.0, w() - clear())
-        Option::None => dmax(0.0, root.window_w() - clear())
+        Option::None => avail_w()
       }
     }
     reader_start(root, r)
@@ -138,7 +171,7 @@ pub fn reader_node(parent : view::View, key : String, file : ViewerFile, markdow
         ReaderEmpty => reader_note_node(p, fn() { t("web-pages.drive.reader.empty") }, paper, loc="src/controls/reader_node.pion@ui")
         ReaderReads =>
         match r.book.untracked() {
-          Some(book) => reader_column_node(p, r, book, beside, ems, wide, small, paper, row_w, code_block, loc="src/controls/reader_node.pion@ui")
+          Some(book) => reader_column_node(p, r, book, beside, ems, wide, small, paper, row_w, code_block, images, loc="src/controls/reader_node.pion@ui")
           Option::None => ()
         }
       }
@@ -371,7 +404,7 @@ fn reader_coming_node(parent : view::View, r : Reading, paper : () -> ReaderPape
 /// the top of what shows is followed (ListPlace::on_sight) and kept as it holds still; a desktop's bar told which way
 /// it is read; a tap on the text takes or brings a phone's bars.
 
-fn reader_column_node(parent : view::View, r : Reading, book : Book, beside : Bool, ems : () -> Option[Double], wide : () -> Bool, small : () -> Bool, paper : () -> ReaderPaper, row_w : () -> Double, code_block : (String) -> Option[(view::View, () -> String) -> Unit], loc~ : String = "") -> Unit {
+fn reader_column_node(parent : view::View, r : Reading, book : Book, beside : Bool, ems : () -> Option[Double], wide : () -> Bool, small : () -> Bool, paper : () -> ReaderPaper, row_w : () -> Double, code_block : (String) -> Option[(view::View, () -> String) -> Unit], images : Option[(String) -> Option[PlacedNode]], loc~ : String = "") -> Unit {
   let style = fn() { (viewer_host().reader_style)() }
   let room = fn() { viewer_room_of(parent) }
   let bleed = fn() { reader_bleed(r, ems, wide, style, row_w) }
@@ -459,7 +492,7 @@ fn reader_column_node(parent : view::View, r : Reading, book : Book, beside : Bo
         }
       })
       |> ignore
-      l.scrolls_window(view::Scroll::list(), fn() { keys }, fn(row, k) { reader_chunk_node(row, r, book, k, ems, wide, small, style, paper, bleed, code_block) }, est=reader_est_chars, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), place=r.list, top_covered=fn() {
+      l.scrolls_window(view::Scroll::list(), fn() { keys }, fn(row, k) { reader_chunk_node(row, r, book, k, ems, wide, small, style, paper, bleed, code_block, images) }, est=reader_est_chars, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), place=r.list, top_covered=fn() {
         if !beside && small() && r.chrome.get() {
           room().0 + narrow_bar_off + narrow_found_down
         } else {
@@ -556,7 +589,7 @@ fn reader_panel_room(r : Reading, wide : () -> Bool) -> Double {
 /// a chat's Markdown is drawn, its headings a document's), a text's heading lines in 600 and a fifth larger, the places
 /// found on it marked (the one gone to stronger); what a jump to it brings marked (View::sought: where in it the offset
 /// is, at its share of its height). A tap on it a phone's bars (on 小屏: `small`).
-fn reader_chunk_node(row : view::View, r : Reading, book : Book, k : Int, ems : () -> Option[Double], wide : () -> Bool, small : () -> Bool, style : () -> ReaderStyle, paper : () -> ReaderPaper, bleed : () -> Double, code_block : (String) -> Option[(view::View, () -> String) -> Unit]) -> Unit {
+fn reader_chunk_node(row : view::View, r : Reading, book : Book, k : Int, ems : () -> Option[Double], wide : () -> Bool, small : () -> Bool, style : () -> ReaderStyle, paper : () -> ReaderPaper, bleed : () -> Double, code_block : (String) -> Option[(view::View, () -> String) -> Unit], images : Option[(String) -> Option[PlacedNode]]) -> Unit {
   ignore(small)
   // (its places found, and the one gone to where it is on it: worked out as the search changes, not as it scrolls)
   let mine = signals::computed(fn(_) { collections::arr_filter(r.matches.get(), fn(m) { m.chunk == k }) }, loc="src/controls/reader_node.pion@ui")
@@ -595,7 +628,7 @@ fn reader_chunk_node(row : view::View, r : Reading, book : Book, k : Int, ems : 
           Option::None => Some(-1)
         }
       }
-      markdown_node(m, fn() { book.text }, nodes=fn() { collections::arr_get(book.parts, k).unwrap_or([]) }, size=fn() { style().size.to_double() }, line=fn() { style().line }, apart=k > 0, ink=fn() { paper().ink }, document=true, found=fn() { if mine.get().length() > 0 { [r.searched.get()] } else { [] } }, found_at=md_found_at, on_link=viewer_host().on_link, code=code_block, serif=fn() { style().face == "serif" }, bleed=bleed, loc="src/controls/reader_node.pion@ui")
+      markdown_node(m, fn() { book.text }, nodes=fn() { collections::arr_get(book.parts, k).unwrap_or([]) }, size=fn() { style().size.to_double() }, line=fn() { style().line }, apart=k > 0, ink=fn() { paper().ink }, document=true, found=fn() { if mine.get().length() > 0 { [r.searched.get()] } else { [] } }, found_at=md_found_at, on_link=viewer_host().on_link, code=code_block, images?=images, serif=fn() { style().face == "serif" }, bleed=bleed, loc="src/controls/reader_node.pion@ui")
     } else {
       m.box(fn(w) {
         w
@@ -834,6 +867,14 @@ fn reader_found_node(parent : view::View, r : Reading, paper : () -> ReaderPaper
     .as_ground()
     |> ignore
   }, said_look=fn() { desk_found_words.then(ui::text_style(color=.Data(paper().ink))) }, ink=fn() { paper().ink }, prev_label=fn() { t("android-misc.drive.reader.prevHit") }, next_label=fn() { t("android-misc.drive.reader.nextHit") }, close_label=fn() { t("common.close") }, key_side=desk_found_key)
+  // (system Back follows the reader's Escape order: close any open panel first, then clear the active search hit)
+  .takes_back(fn() {
+    if r.panel.untracked() != NoPanel {
+      reader_close_panel(r)
+    } else {
+      r.hit.set(-1)
+    }
+  })
   |> ignore
 }
 
@@ -852,6 +893,7 @@ fn reader_found_node(parent : view::View, r : Reading, paper : () -> ReaderPaper
 
 fn reader_panel_docked(parent : view::View, r : Reading, paper : () -> ReaderPaper, tab : Option[() -> Double], loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(row) {
+    row.takes_back(fn() { reader_close_panel(r) }) |> ignore
     style_node(row, fn() { desk_panel_row }, loc="src/controls/reader_node.pion@ui")
     row.box(fn(room) { style_node(room, fn() { desk_panel_room }, in_row=true, loc="src/controls/reader_node.pion@ui") }, loc="src/controls/reader_node.pion@ui") |> ignore
     row.box(fn(p) {

@@ -72,7 +72,7 @@ fn sleep_cancellable(w : World, stop : host_runtime::CancelToken, ms : Int64) ->
   }
 }
 
-fn run_slack_worker(w : World, s : Scope, data : String, cfg : LiveConnectConfig, handle : ConnectsHandle, inbound : Channel[ConnectInboundEvent], on_change : Channel[Bool], stop : host_runtime::CancelToken) -> Unit {
+fn run_slack_worker(w : World, s : Scope, data : String, cfg : LiveConnectConfig, handle : ConnectsHandle, inbound : Channel[ConnectInboundEvent], on_change : host_runtime::BoundedChan[Bool], stop : host_runtime::CancelToken) -> Unit {
   let base = slack_base_url(w)
   let mut backoff = 500L
   while !host_runtime::cancelled(stop) {
@@ -154,7 +154,7 @@ fn run_slack_worker(w : World, s : Scope, data : String, cfg : LiveConnectConfig
             if mtype == "hello" {
               let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened(bot_uid))
               slack_on_connect_opened(w, s, data, cfg.id, bot_uid, stop)
-              let _ = on_change.send(true)
+              let _ = on_change.try_send(true)
             } else if mtype == "disconnect" {
               break
             } else if mtype == "slash_commands" {
@@ -174,7 +174,7 @@ fn run_slack_worker(w : World, s : Scope, data : String, cfg : LiveConnectConfig
     hc_ws_close(ws)
     if !host_runtime::cancelled(stop) {
       let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
-      let _ = on_change.send(true)
+      let _ = on_change.try_send(true)
       sleep_cancellable(w, stop, backoff)
     }
   }
@@ -210,7 +210,7 @@ pub fn start_live_connects(
   data : String,
   handle : ConnectsHandle,
   inbound : Channel[ConnectInboundEvent],
-  on_change : Channel[Bool],
+  on_change : host_runtime::BoundedChan[Bool],
   stop : host_runtime::CancelToken,
   ctl : ConnectsCtlQueue,
   comma_bridge : Option[CommaBridge] = None,
@@ -219,7 +219,7 @@ pub fn start_live_connects(
   group_shell : Option[GroupShellTransport] = None,
 ) -> Unit {
   let started : Channel[Bool] = Channel::new(1)
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("connects", fn() -> Unit {
     let kept : Map[String, Worker] = Map::new()
     let held : Map[String, Bool] = Map::new()
     let comma = CommaRun::{bridge:comma_bridge,host:comma_host,stop:stop}
@@ -296,7 +296,7 @@ pub fn start_live_connects(
       run_connects(w, s, data, handle, inbound, on_change, kept, held, None)
       slack_reconcile_upgrades(w, s, data, handle, stop)
       match group_bridge { Some(gb) => gb.reconcile_connects(); None => () }
-      let _ = on_change.send(true)
+      let _ = on_change.try_send(true)
       all_stopped
     }
     while !host_runtime::cancelled(stop) {
@@ -362,14 +362,14 @@ pub fn start_live_connects(
         None => ()
       }
     }
-  })
+  }) })
   let _ = started.recv()
   match comma_bridge {
     Some(bridge) => {
       let sup_h = handle.clone()
       let sup_b = bridge.clone()
       let sup_hi = comma_host.unwrap_or(CommaHostInfo::default())
-      spawn(s, fn() -> Unit {
+      spawn(s, fn() -> Unit { host_upkeep::sessions_thread("comma_supervisor", fn() -> Unit {
         let mut seen_ver = sup_b.reconcile_ver.load()
         let mut cfg_err_backoff = 100L
         let mut cfg_err_logged = false
@@ -412,9 +412,9 @@ pub fn start_live_connects(
                     let wb = sup_b.clone()
                     let whi = sup_hi
                     let wc = c.snapshot()
-                    spawn(inner, fn() -> Unit {
+                    spawn(inner, fn() -> Unit { host_upkeep::sessions_thread("connect:comma", fn() -> Unit {
                       run_comma_worker(w, data, wc.local(), move whi, move wh, move wb, on_change, stop)
-                    })
+                    }) })
                   }
                 }
               }
@@ -422,7 +422,7 @@ pub fn start_live_connects(
             sleep_cancellable(w, stop, 100L)
           }
         })
-      })
+      }) })
     }
     None => ()
   }
@@ -431,7 +431,7 @@ pub fn start_live_connects(
       let sup_h = handle.clone()
       let sup_gb = gbridge.clone()
       let sup_gs = gshell.clone()
-      spawn(s, fn() -> Unit {
+      spawn(s, fn() -> Unit { host_upkeep::sessions_thread("group_supervisor", fn() -> Unit {
         // Start with seen_ver = -1 so initial connects are reconciled immediately on startup,
         // and track per-connect `(enabled, sig)` so unchanged connects keep their live state (P2-1).
         let mut seen_ver = -1
@@ -498,9 +498,9 @@ pub fn start_live_connects(
                   let wb = sup_gb.clone()
                   let wtr = sup_gs.clone()
                   let wc = c.snapshot()
-                  spawn(inner, fn() -> Unit {
+                  spawn(inner, fn() -> Unit { host_upkeep::sessions_thread("connect:group", fn() -> Unit {
                     run_group_worker(w, data, wc.local(), move wh, move wb, move wtr, on_change, stop)
-                  })
+                  }) })
                 }
               }
               for old_id in seen_state.keys() {
@@ -515,7 +515,7 @@ pub fn start_live_connects(
             sleep_cancellable(w, stop, 100L)
           }
         })
-      })
+      }) })
     }
     _ => ()
   }
@@ -553,7 +553,7 @@ pub fn connect_worker_fingerprint(data : String, cfg : LiveConnectConfig) -> Str
 }
 
 // What tells the sessions actor a pause it asked for is done (`Pause`).
-fn drained_event(kind : String, token : String) -> ConnectInboundEvent {
+pub fn drained_event(kind : String, token : String) -> ConnectInboundEvent {
   ConnectInboundEvent::{kind:kind,connect_id:token,workspace:"",surface:"",channel:"",thread_ts:"",message_ts:"",author:"",text:"",attachments:None,is_mention:false,bind_runtime:"",bind_profile:"",explicit_runtime: "", explicit_model: "", ack:None,files_json:"", quoted: "", from_bot: false, open_thread_id: "", message_position: "" }
 }
 
@@ -590,7 +590,7 @@ fn run_connects(
   data : String,
   handle : ConnectsHandle,
   inbound : Channel[ConnectInboundEvent],
-  on_change : Channel[Bool],
+  on_change : host_runtime::BoundedChan[Bool],
   running : Map[String, Worker],
   paused : Map[String, Bool],
   comma : Option[CommaRun],
@@ -679,7 +679,7 @@ fn run_connects(
       Some(done) => {
         let h = handle.clone()
         let c = cfg.snapshot()
-        spawn(s, fn() -> Unit {
+        spawn(s, fn() -> Unit { host_upkeep::sessions_thread(if slack { "connect:slack" } else if weixin { "connect:weixin" } else if telegram { "connect:telegram" } else { "connect:feishu" }, fn() -> Unit {
           if slack {
             run_slack_worker(w, s, data, c.local(), move h, inbound, on_change, own)
           } else if weixin {
@@ -690,7 +690,7 @@ fn run_connects(
             run_feishu_worker(w, data, c.local(), move h, inbound, on_change, own)
           }
           let _ = done.send(true)
-        })
+        }) })
       }
       None => ()
     }
@@ -704,9 +704,9 @@ fn run_connects(
             let b = bridge.clone()
             let hi = run.host.unwrap_or(CommaHostInfo::default())
             let stop = run.stop
-            spawn(s, fn() -> Unit {
+            spawn(s, fn() -> Unit { host_upkeep::sessions_thread("connect:comma", fn() -> Unit {
               run_comma_worker(w, data, c.local(), move hi, move h, move b, on_change, stop)
-            })
+            }) })
           }
           None => ()
         }

@@ -590,6 +590,7 @@ pub fn view(c : ui::Ctx, src : sfbase::Source) -> Unit {
   sf::set_words(sfbase::fill)
   sfbase::live_watch_sync_texts()
   sfbase::push_texts_sync()
+  settings::skydive_guide_words_sync()
   sf::set_viewer_host(viewer_host_of(src))
   // a chat's file downloaded by the core, all here: kept where the system keeps downloads, whatever page shows
   // (downloads.mbt)
@@ -776,11 +777,16 @@ fn layout_name(l : sf::Layout) -> String {
 /// What the app shows as a whole in a window `width` wide (sfbase's Shown, its name shown_kind's): what the window's
 /// tree picks (app_tree's share sheet over another app, app_is, shell_is), a page the stack's top: on 小屏 the page on
 /// top, on 中屏 and 大屏 the page the pane lands on and shows (the chats' sidebar or the rail beside it are no page;
-/// sfdesk's land pushes what it lands on), a window of its own its page. What is presented over it (a sheet, a panel,
-/// a menu) is not said.
+/// sfdesk's land pushes what it lands on), a window of its own its page. The Christmas recap, open in the window, is
+/// said in the page's place: it draws the whole window at every frame, which would count as the page's. What else is
+/// presented over it (a sheet, a panel, a menu) is not said.
 fn shown_now(src : sfbase::Source, width : Double) -> sfbase::Shown {
   if sfbase::share_over.get() {
     return sfbase::Shown::Share
+  }
+  match sfnoel::recap_stage() {
+    Some(stage) => return sfbase::Shown::Recap(stage)
+    Option::None => ()
   }
   match app_is(src) {
     AppIs::Failed | AppIs::Starting => sfbase::Shown::Starting
@@ -1067,6 +1073,8 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     // (a browser's tab: the workspace it kept in view from the start, before anything reads the workspace in view;
     // sfbase's tab_workspace_begin)
     sfbase::tab_workspace_begin()
+    // (before anything opens a link: whose failure Android says late)
+    sfbase::monoid_ways_watch()
   }
   // (how it looks and what it is set in, told first of all, before any page of nodes is made: app_looks_told; its shell
   // as its own width lays it out, each window's)
@@ -1249,12 +1257,24 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       settings::feature_from(p, "cmdQuote"),
       settings::feature_from(p, "commaLook"),
       settings::feature_from(p, "plugins"),
-      (settings::feature_from(p, "agentClickModel"), cm),
+      (settings::feature_from(p, "agentClickModel"), cm, p is Some(_) && !settings::flag(p, "newcomer")),
     )
   }, fn(_) {
     root_prefs_features_runs.v = root_prefs_features_runs.v + 1
     let p = signals::untracked(fn() { src.topic("prefs", collections::ordered_map_new()).get().value })
     sfbase::features_from_prefs(p)
+  })
+  // (QCC's settings on this device: put back as the prefs come, kept in them as they change; a desktop's alone)
+  host_reacts(root, wid, fn() {
+    if !settings::skydive_desktop_here() {
+      return (false, Option::None, [])
+    }
+    let p = src.topic("prefs", collections::ordered_map_new()).get().value
+    (p.is_some(), settings::field(p, "qcc"), settings::skydive_kept_of(settings::skydive_state()))
+  }, fn(now) {
+    if now.0 {
+      settings::skydive_keep(now.1, src.call)
+    }
   })
   // (the plugins' switch turned off: their pages left in each window's own stack)
   root.reacts(fn() { sfbase::plugins_feature.get() }, fn(on) { if !on { sfbase::plugin_pages_left() } })
@@ -1480,7 +1500,8 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   // (each takes the window's sides itself, whichever shell is under them: sides.pion)
   full_layers_node(root, src)
   // Auto-open the 2026 Christmas Recap onboarding overlay once per device in the main window while unseen,
-  // never over the way in to a first workspace (its account has no year to look back on yet).
+  // never over the way in to a first workspace (its account has no year to look back on yet), nor while the workspaces
+  // are still read: just signed in, whether there is one is not known yet.
   if first {
     root.reacts(fn() {
       let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
@@ -1489,7 +1510,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
         app_is(src) is .SignedIn,
         prefs is Some(_),
         settings::flag(prefs, "christmasRecapSeen"),
-        landing_now(src) || sfnoel::noel_open() || sfbase::preview_open() || sfbase::viz_full_open() || sf::presenting(),
+        (sfbase::first_lone_page() is None && sfbase::workspace_in_view(src).0 is None) || sfnoel::noel_open() || sfbase::preview_open() || sfbase::viz_full_open() || sf::presenting(),
       )
     }, fn(st) {
       if st.0 && st.1 && st.2 && !st.3 && !st.4 {
@@ -1515,7 +1536,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     }
   }, on_copied=fn() { sfbase::toast_later(sf::t("common.copied")) }, loc="src/sfapp/app.pion@stillfail")
   // what a write said, over all of it, in every state and shell (sfbase's toasts_node)
-  sfbase::toasts_node(root, fn() { toast_bottom_now(root) }) |> ignore
+  sfbase::toasts_node(root, fn() { toast_bottom_now(root, src) }) |> ignore
   // what a finger hides as it drags a field's caret or what is picked, shown larger over all of it, signed in or not
   // (the library's loupe_node: a switch's knob held's glass)
   sf::loupe_node(root, fn() { true }, loc="src/sfapp/app.pion@stillfail")
@@ -1866,7 +1887,7 @@ fn lone_pages(v : view::View, src : sfbase::Source, wid : Int, shown : signals::
       }
       // (a page of the open web: its bar the window's top row, its 移回主窗口 at its end (the window's own buttons' where
       // they are the app's: lone_dock); the window's title its page's, as the page says it: sfpages' web_page_node)
-      Some((.WebPage(at), _)) => sfpages::web_page_node(q, at, sfpages::WebPageIn::Lone, fn() { "" }, fn() { lone_closed(q) }, fn() { 0.0 })
+      Some((.WebPage(at), _)) => sfpages::web_page_node(q, at, sfpages::WebPageIn::Lone, fn() { "" }, fn() { lone_closed(q) }, fn() { ui::system_bars().top })
       Some(_) => ()
       None => ()
     }
@@ -2009,7 +2030,7 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
       }
     }, on_copied=fn() { sfbase::toast_later(sf::t("common.copied")) }, loc="src/sfapp/app.pion@stillfail")
     // (at the notification center's end no composer is under it: at the window's foot, clear of what the page offers)
-    sfbase::toasts_node(root, fn() { if sfdesk::window_center_covers(wid) { sf::toast_bottom } else { toast_bottom_now(root) } }) |> ignore
+    sfbase::toasts_node(root, fn() { if sfdesk::window_center_covers(wid) { sf::toast_bottom } else { toast_bottom_now(root, src) } }) |> ignore
     sf::loupe_node(root, fn() { true }, loc="src/sfapp/app.pion@stillfail")
     // (a station's screen's or a terminal's window: its dock 收入远程标签栏, as its bar's)
     sf::window_keys_node(root, line=fn() { .Bar }, dark=fn() {
@@ -2219,11 +2240,23 @@ fn workspace_gate_node(q : view::View, src : sfbase::Source, core : settings::Co
 
 ///|
 /// How far over what the system's bars leave of the window's foot the toast is, for the window's tree's (toast's,
-/// followed): the wide frame's 24; the narrow one's over the bar's room.
-fn toast_bottom_now(v : view::View) -> Double {
+/// followed): the wide frame's 24; the narrow one's over the bar's room, but for a settings page pushed with nothing at
+/// its foot (no bar, toolbar or composer there: a chat's, a new chat's or a web page's keep theirs), 24 too.
+fn toast_bottom_now(v : view::View, src : sfbase::Source) -> Double {
   let wide = !(sf::layout(v.window_w()) is sf::Layout::Small) || sf::native_able()
   // (over the system's bars at the window's foot: the toaster keeps clear of them itself, View::clear)
-  let base = if wide {
+  let foot_free = if wide {
+    false
+  } else {
+    match sfbase::workspace_in_view(src).0 {
+      Some(w) => !narrow_bar_shown(src, w) && (match sfbase::app.nav.top() {
+        sfbase::Page::Setting(_) | sfbase::Page::Settings => true
+        _ => false
+      })
+      Option::None => false
+    }
+  }
+  let base = if wide || foot_free {
     sf::toast_bottom
   } else {
     bar_room_for(v.window_w())

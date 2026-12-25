@@ -110,8 +110,17 @@ fn team_holds_input(w : Option[World], db : sql_db::Db, owner : TurnOwner, key :
   let left = team_held(w, db, owner, profile_id, runtime, model, now_ms)
   if left <= 0L { return false }
   let due = owner.mono_ms() + left
-  NET_REDELIVER.with_lock(fn(m : Map[String, NetRedeliver]) -> Unit { m.set(carry_slot_key(owner.data, key), NetRedeliver::{ key, runtime: TEAM_WAITS, due_mono_ms: due }) })
+  NET_REDELIVER.with_lock(fn(m : Map[String, NetRedeliver]) -> Unit { m.set(owner.slot_key(key), NetRedeliver::{ key, runtime: TEAM_WAITS, due_mono_ms: due }) })
   true
+}
+
+/// Where chat `key` runs instead of a Team account whose mark stands: any account of its own here with something left,
+/// asked last. An ordinary move wants a share worth moving for (`room_to_move`), since the account left comes back at a
+/// known time; Google refuses this one for as long as it likes, so little is better than none.
+fn leave_team_account(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, home : Option[String], now_ms : Int64, row : Map[String, base_codec::Json], key : String, runtime : String, profile_id : String, pinned : Bool) -> (String, String) {
+  if pinned || team_held(w, db, owner, profile_id, runtime, text_column(row, "model"), now_ms) <= 0L { return (runtime, profile_id) }
+  // (never a billed-per-use key: that one is the ordinary pick's to give)
+  maybe_failover_before_turn_with_config(w, db, owner, cfg, home, now_ms, row, key, runtime, profile_id, pinned, only_paid=true, any_room=true)
 }
 
 // The profiles here of the account a Team mark is kept by.

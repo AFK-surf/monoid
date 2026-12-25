@@ -5,9 +5,9 @@ import "host_runtime"
 import "host_upkeep"
 import "sql_db"
 
-// Zero-file lightweight chat move (`station_move { action: "move", files: "without", ... }`):
-// validates arguments, move switches, capability negotiation, and workspace isolation, then dispatches
-// `Command::SessionHandoff` off-actor without blocking `MoveHandle::front` or the sessions actor.
+// A chat moved light (`files`: "without", what station_move does with one chat unless told otherwise, and what the app's
+// 迁移 asks): the zero-file hand-over (cross_station_handoff.pion) run as a turn of the mover, so it is said moving, waits
+// for its turn, is stopped and is said failed as a move of its files is.
 
 fn parse_move_files_mode(args : base_codec::Json) -> Result[String, String] {
   match base_codec::json_get(args, "files") {
@@ -38,23 +38,7 @@ fn check_remote_zero_file_open_cap(
         return Err(move_words(lang, "station.move.offThere", [("station", at_name)]))
       }
       if !(prop(open, "moveFilesWithout") is Bool(true)) {
-        return Err("Update station " + at_name + " to use files: \"without\" (zero-file move)")
-      }
-      Ok(())
-    }
-  }
-}
-
-fn check_target_move_open(
-  lang : host_upkeep::Words,
-  to_name : String,
-  open_res : Result[base_codec::Json, String],
-) -> Result[Unit, String] {
-  match open_res {
-    Err(_) => Err(move_words(lang, "station.move.unreachable", [("station", to_name)]))
-    Ok(open) => {
-      if !(prop(open, "on") is Bool(true)) {
-        return Err(move_words(lang, "station.move.offThere", [("station", to_name)]))
+        return Err("Update station " + at_name + " to move a chat without its files, or pass files: \"with\" to move them too")
       }
       Ok(())
     }
@@ -68,6 +52,7 @@ fn probe_remote_zero_file_cap(
   at_id : String,
   at_name : String,
   args : base_codec::Json,
+  stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new(),
 ) -> Result[Unit, String] {
   if parse_move_files_mode(args)? != "without" {
     return Ok(())
@@ -76,144 +61,127 @@ fn probe_remote_zero_file_cap(
     ("method", base_codec::json_str("move.open")),
     ("workspace", base_codec::json_str(eff_ws)),
   ])
-  check_remote_zero_file_open_cap(lang, at_name, ask_station(lang, plane, eff_ws, at_id, open_req, None))
+  check_remote_zero_file_open_cap(lang, at_name, ask_station(lang, plane, eff_ws, at_id, open_req, None, stop=stop))
 }
 
-fn validate_zero_file_move_args(
-  action : String,
-  all : Bool,
-  module : String,
-  item : String,
-  to : String,
-  caller_session : String,
-  history : String,
-  with_needs : Bool,
-  arrive_stopped : Bool,
-) -> Result[Unit, String] {
-  if action != "move" {
-    return Err("files: \"without\" is only supported for action \"move\"")
+/// Whether a `station_move` call moves its chat light: the default for one chat. `files: "with"`, or an argument only a
+/// move of its files has (`history`, `withNeeds`, `arriveStopped`), moves it whole; `all` and other modules always do.
+fn tool_moves_light(args : base_codec::Json) -> Result[Bool, String] {
+  let mode = parse_move_files_mode(args)?
+  if mode == "without" {
+    check_light_move_args(args, field(args, "action").trim() != "move")?
+    return Ok(true)
   }
-  if all {
-    return Err("files: \"without\" cannot be combined with all: true")
-  }
-  if module != "" && module != "chats" {
-    return Err("files: \"without\" is only supported for module \"chats\"")
-  }
-  if history != "" || with_needs || arrive_stopped {
+  Ok(mode == "" && field(args, "action").trim() == "move" && check_light_move_args(args, false) == Ok(()))
+}
+
+/// What a light move cannot do, said to who asked it.
+fn check_light_move_args(args : base_codec::Json, back : Bool) -> Result[Unit, String] {
+  if back { return Err("files: \"without\" is only supported for action \"move\"") }
+  let said = fn(k : String) -> Bool { base_codec::json_get(args, k) is Some(Bool(true)) }
+  if said("all") { return Err("files: \"without\" cannot be combined with all: true") }
+  let module = field(args, "module").trim()
+  if module != "" && module != "chats" { return Err("files: \"without\" is only supported for module \"chats\"") }
+  if field(args, "history").trim() != "" || said("withNeeds") || said("arriveStopped") {
     return Err("files: \"without\" cannot be combined with history, withNeeds, or arriveStopped")
-  }
-  if item == "" {
-    return Err("item: specify the chat session key to move")
-  }
-  if caller_session != "" && item == caller_session {
-    return Err("files: \"without\" cannot move the chat currently running this tool call; ask from another chat on this station")
-  }
-  if to == "" {
-    return Err("to: name the other station (station_list lists them)")
   }
   Ok(())
 }
 
-/// Verifies that `item` exists in `stillfail.db`, is not handed over, and belongs to `eff_ws`
-/// (`COALESCE(ws, home) == eff_ws`). Prevents cross-workspace zero-file handoff.
-fn verify_zero_file_session_ws(data : String, home : String, eff_ws : String, item : String) -> Result[Unit, String] {
-  if eff_ws == "" { return Err("this station is in no workspace") }
-  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
-    Ok(d) => d
+/// The arguments given on to another station, with `files` said where the move is light by default: a station from
+/// before, whose default moves the files, never decides it.
+fn with_files_said(args : base_codec::Json, light : Bool) -> base_codec::Json {
+  if light { with_key(args, "files", base_codec::json_str("without")) } else { args }
+}
+
+fn light_move_error(rep : host_http::Reply) -> Option[String] {
+  if rep.status >= 200 && rep.status < 300 { return None }
+  match base_codec::json_parse(rep.body) {
+    Ok(j) if field(j, "error") != "" => Some(field(j, "error"))
+    _ => Some(if rep.body != "" { rep.body } else { "HTTP " + rep.status.to_string() })
+  }
+}
+
+/// Why chat `item` cannot go light, in words that name the full move as the way on; what else refuses it is found by the
+/// hand-over itself (`handoff_check_eligibility`, `handoff_check_native_chat_eligibility`).
+fn light_move_refusal(db : sql_db::Db, lang : host_upkeep::Words, item : String, jobs_up : () -> Result[Int, String]) -> Result[Unit, String] {
+  let (label, archived) = match db.first("SELECT COALESCE(NULLIF(title,''), key) AS label, archived_at FROM sessions WHERE key=?1", [base_codec::json_str(item)]) {
+    Ok(Some(r)) => (text_column(r, "label"), !(sql_db::row_val(r, "archived_at") is Null))
+    Ok(None) => return Err(move_words(lang, "station.move.why.noSuchChat", []))
     Err(e) => return Err(e.message)
   }
-  let res = verify_zero_file_session_ws_db(db, home, eff_ws, item)
-  db.close()
-  res
+  if archived { return Err(move_words(lang, "station.move.why.archived", [("chat", label)])) }
+  if host_upkeep::handover_together(db, item).length() != 1 {
+    return Err(move_words(lang, "station.move.why.lightLinked", [("chat", label)]))
+  }
+  // (a job stays with the files it runs in: left here, it would tell its end to nobody)
+  let jobs = jobs_up()?
+  if jobs > 0 { return Err(move_words(lang, "station.move.why.lightJobs", [("chat", label), ("n", jobs.to_string())])) }
+  Ok(())
 }
 
-fn verify_zero_file_session_ws_db(db : sql_db::Db, home : String, eff_ws : String, item : String) -> Result[Unit, String] {
-  match db.first(
-    "SELECT s.ws, EXISTS(SELECT 1 FROM handed_over h WHERE h.session=s.key) AS is_handed FROM sessions s WHERE s.key=?1 LIMIT 1",
-    [base_codec::json_str(item)],
-  ) {
-    Ok(Some(row)) => {
-      let raw_ws = text_column(row, "ws")
-      if int_column(row, "is_handed") != 0L || raw_ws.starts_with("handed:") {
-        return Err("chat " + item + " has already been handed over")
+enum LightMoveSendResult {
+  Replied(host_http::Reply)
+  Failed(String)
+  Unknown(String)
+}
+
+enum LightMoveOutcome {
+  Moved
+  Failed(String)
+  Unknown(String)
+}
+
+fn send_zero_file_handoff_checked(
+  box : host_runtime::Mailbox[Request],
+  item : String,
+  to_id : String,
+  stopping~ : () -> Bool = fn() -> Bool { false },
+  timeout_ms~ : Int64 = 120000L,
+  grace_ms~ : Int64 = 5000L,
+  poll_ms~ : Int64 = 100L,
+) -> LightMoveSendResult {
+  if stopping() {
+    return LightMoveSendResult::Failed("move stopped")
+  }
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  let pending = host_http::Pending::waiting(ch)
+  // (`moveTurn`: the turn that asks says the chat moving already, which is no other move of it)
+  let body = base_codec::json_stringify(base_codec::json_obj([("to", base_codec::json_str(to_id)), ("moveTurn", base_codec::json_bool(true))]))
+  if !box.try_send(Request::Http(Command::SessionHandoff(item, body), pending)) {
+    return LightMoveSendResult::Failed("the station is busy or stopping; try again shortly")
+  }
+  wake()
+  let step = if poll_ms > 0L { poll_ms } else { 100L }
+  let mut waited = 0L
+  while true {
+    if stopping() { break }
+    let slice = if timeout_ms - waited < step { timeout_ms - waited } else { step }
+    if slice <= 0L { break }
+    match ch.recv_timeout(slice) {
+      Ok(Some(rep)) => return LightMoveSendResult::Replied(rep)
+      Ok(None) => return LightMoveSendResult::Failed("station is stopping")
+      Err(_) => {
+        waited += slice
+        if waited >= timeout_ms { break }
       }
-      let row_ws = if raw_ws == "" { home } else { raw_ws }
-      if row_ws == "" || row_ws != eff_ws {
-        return Err("chat " + item + " is outside this workspace")
+    }
+  }
+  // Cancel only pre-commit work on the actor; if the source commit already happened this is a no-op.
+  let _ = box.try_send(Request::CancelHandoff(item))
+  wake()
+  match ch.recv_timeout(grace_ms) {
+    Ok(Some(rep)) => LightMoveSendResult::Replied(rep)
+    Ok(None) => LightMoveSendResult::Unknown("station is stopping while handoff outcome is still unknown")
+    Err(_) => {
+      let why = if stopping() {
+        "move stopped while handoff outcome is still unknown"
+      } else {
+        "timed out waiting for zero-file handoff; outcome is still unknown"
       }
-      Ok(())
+      LightMoveSendResult::Unknown(why)
     }
-    Ok(None) => Err("no chat " + item + " on this station")
-    Err(e) => Err(e.message)
   }
-}
-
-fn format_zero_file_move_reply(rep : host_http::Reply, item : String, to_id : String, to_name : String) -> Result[String, String] {
-  if rep.status < 200 || rep.status >= 300 {
-    let err = match base_codec::json_parse(rep.body) {
-      Ok(j) if field(j, "error") != "" => field(j, "error")
-      _ => if rep.body != "" { rep.body } else { "zero-file handoff failed (HTTP " + rep.status.to_string() + ")" }
-    }
-    return Err(err)
-  }
-  let ans = match base_codec::json_parse(rep.body) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
-  let target_link = field(ans, "link")
-  let handoff_id = field(ans, "handoffId")
-  let target_session = {
-    let s = field(ans, "session")
-    if s != "" { s } else { item }
-  }
-  let say = if rep.status == 202 {
-    "Handing chat " + item + " to " + to_name + " without files (activating)."
-  } else if target_link != "" {
-    "Moved chat " + item + " to " + to_name + " without files (" + target_link + ")."
-  } else {
-    "Moved chat " + item + " to " + to_name + " without files."
-  }
-  Ok(base_codec::json_stringify(base_codec::json_obj([
-    ("ok", base_codec::json_bool(true)),
-    ("mode", base_codec::json_str("without_files")),
-    ("to", base_codec::json_str(to_id)),
-    ("toName", base_codec::json_str(to_name)),
-    ("session", base_codec::json_str(target_session)),
-    ("targetLink", base_codec::json_str(target_link)),
-    ("handoffId", base_codec::json_str(handoff_id)),
-    ("say", base_codec::json_str(say)),
-  ])))
-}
-
-fn run_zero_file_move_with(
-  lang : host_upkeep::Words,
-  args : base_codec::Json,
-  here : String,
-  caller_session : String,
-  move_enabled : Bool,
-  resolve_station : (String) -> Option[(String, String)],
-  verify_ws : (String) -> Result[Unit, String],
-  check_target_open : (String, String) -> Result[Unit, String],
-  send_handoff : (String, String) -> Result[host_http::Reply, String],
-) -> Result[String, String] {
-  if !move_enabled {
-    return Err(move_words(lang, "station.move.off", []))
-  }
-  let action = field(args, "action").trim()
-  let all = match base_codec::json_get(args, "all") { Some(Bool(true)) => true; _ => false }
-  let module = field(args, "module").trim()
-  let item = field(args, "item").trim()
-  let to = field(args, "to").trim()
-  let history = field(args, "history").trim()
-  let with_needs = match base_codec::json_get(args, "withNeeds") { Some(Bool(true)) => true; _ => false }
-  let arrive_stopped = match base_codec::json_get(args, "arriveStopped") { Some(Bool(true)) => true; _ => false }
-  validate_zero_file_move_args(action, all, module, item, to, caller_session, history, with_needs, arrive_stopped)?
-  let (to_id, to_name) = match resolve_station(to) {
-    None => return Err("no station " + to + " in this chat's workspace: station_list lists them")
-    Some((tid, _)) if tid == here => return Err("that is this station: name another")
-    Some(pair) => pair
-  }
-  verify_ws(item)?
-  check_target_open(to_id, to_name)?
-  let rep = send_handoff(item, to_id)?
-  format_zero_file_move_reply(rep, item, to_id, to_name)
 }
 
 fn send_zero_file_handoff_to_actor(
@@ -221,53 +189,135 @@ fn send_zero_file_handoff_to_actor(
   item : String,
   to_id : String,
 ) -> Result[host_http::Reply, String] {
-  let ch : Channel[host_http::Reply] = Channel::new(1)
-  let pending = host_http::Pending::waiting(ch)
-  let body = base_codec::json_stringify(base_codec::json_obj([("to", base_codec::json_str(to_id))]))
-  if !box.try_send(Request::Http(Command::SessionHandoff(item, body), pending)) {
-    return Err("the station is busy or stopping; try again shortly")
-  }
-  wake()
-  match ch.recv_timeout(120000L) {
-    Ok(Some(rep)) => Ok(rep)
-    Ok(None) => Err("station is stopping")
-    Err(_) => Err("timed out waiting for zero-file handoff")
+  match send_zero_file_handoff_checked(box, item, to_id) {
+    Replied(rep) => Ok(rep)
+    Failed(e) | Unknown(e) => Err(e)
   }
 }
 
-fn MoveHandle::tool_zero_file(
-  self : MoveHandle,
+/// The light move of chat `item` itself, preserving an `Unknown` outcome when timeout/stop
+/// occurs after dispatch without a reply and without confirmed source commit.
+fn run_light_move_outcome(
   lang : host_upkeep::Words,
-  data : String,
-  plane : host_mesh::PlaneInbox,
-  box_opt : Option[host_runtime::Mailbox[Request]],
-  here : String,
-  home : String,
-  eff_ws : String,
-  caller_session : String,
-  args : base_codec::Json,
-) -> Result[String, String] {
-  let box = match box_opt {
-    Some(b) => b
-    None => return Err("zero-file handoff is unavailable on this station")
+  check : () -> Result[Unit, String],
+  hold : () -> Result[Unit, String],
+  held : () -> Unit,
+  send : () -> LightMoveSendResult,
+  left : () -> Bool,
+  release : () -> Unit,
+  stopping~ : () -> Bool = fn() -> Bool { false },
+) -> LightMoveOutcome {
+  match check() { Err(e) => return LightMoveOutcome::Failed(e); Ok(_) => () }
+  if stopping() { return LightMoveOutcome::Failed("move stopped") }
+  match hold() { Err(e) => return LightMoveOutcome::Failed(e); Ok(_) => () }
+  held()
+  if stopping() {
+    release()
+    return LightMoveOutcome::Failed("move stopped")
   }
-  run_zero_file_move_with(
+  let sent = send()
+  let out = match sent {
+    Replied(rep) => match light_move_error(rep) {
+      Some(e) => LightMoveOutcome::Failed(move_words(lang, "station.move.why.lightFailed", [("why", e)]))
+      None => LightMoveOutcome::Moved
+    }
+    Failed(e) => if left() { LightMoveOutcome::Moved } else { LightMoveOutcome::Failed(move_words(lang, "station.move.why.lightFailed", [("why", e)])) }
+    Unknown(e) => if left() { LightMoveOutcome::Moved } else { LightMoveOutcome::Unknown(e) }
+  }
+  release()
+  out
+}
+
+/// The light move of chat `item` itself: refused by `check`, held by `hold` (its turn waited for), handed by `send`, let
+/// go of by `release` whatever came of it. `left` says whether the chat went all the same where `send` heard no answer.
+fn run_light_move_with(
+  lang : host_upkeep::Words,
+  check : () -> Result[Unit, String],
+  hold : () -> Result[Unit, String],
+  held : () -> Unit,
+  send : () -> Result[host_http::Reply, String],
+  left : () -> Bool,
+  release : () -> Unit,
+) -> Result[Unit, String] {
+  match run_light_move_outcome(
     lang,
-    args,
-    here,
-    caller_session,
-    self.move_is_on(),
-    fn(given : String) -> Option[(String, String)] { station_of_loose(plane, eff_ws, given) },
-    fn(item : String) -> Result[Unit, String] { verify_zero_file_session_ws(data, home, eff_ws, item) },
-    fn(to_id : String, to_name : String) -> Result[Unit, String] {
-      let open_req = base_codec::json_obj([
-        ("method", base_codec::json_str("move.open")),
-        ("workspace", base_codec::json_str(eff_ws)),
-      ])
-      check_target_move_open(lang, to_name, ask_station(lang, plane, eff_ws, to_id, open_req, None))
+    check,
+    hold,
+    held,
+    fn() -> LightMoveSendResult {
+      match send() { Ok(rep) => LightMoveSendResult::Replied(rep); Err(e) => LightMoveSendResult::Failed(e) }
     },
-    fn(item : String, to_id : String) -> Result[host_http::Reply, String] {
-      send_zero_file_handoff_to_actor(box, item, to_id)
+    left,
+    release,
+  ) {
+    Moved => Ok(())
+    Failed(e) | Unknown(e) => Err(e)
+  }
+}
+
+// One chat's turn that moves no files (`files`: "without"): its rows alone go, its workspace stays here and its agent is
+// told where. Said moving, waited for, stopped and failed as a whole move of it is; nothing it needs is moved or lent, as
+// the other station runs it on an account of its own.
+fn MoveHandle::run_light_go(
+  self : MoveHandle,
+  w : World,
+  data : String,
+  lang : host_upkeep::Words,
+  plane : host_mesh::PlaneInbox,
+  box : host_runtime::Mailbox[Request],
+  to : String,
+  name : String,
+  ws : String,
+  item : String,
+  by : String,
+  wait_done : Option[Channel[String]],
+  wait_busy : Bool,
+) -> Unit {
+  let (_, home) = here_of(plane)
+  let _ = chat_failures_clear(data, ws, item)
+  match turn_begun(data, ws, "move", to, by, item) { Err(e) => io_eprintln(w, "move: " + e); Ok(_) => () }
+  self.set("moving", base_codec::json_obj([("module", base_codec::json_str("chats")), ("id", base_codec::json_str(item)), ("label", base_codec::json_str(item)), ("progress", base_codec::json_null()), ("ws", base_codec::json_str(ws))]))
+  let id = "l-" + host_upkeep::random_hex(8)
+  let is_stopping = fn() -> Bool { self.stopping() }
+  let r = run_light_move_outcome(
+    lang,
+    fn() -> Result[Unit, String] {
+      let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+      let r = match host_upkeep::chat_movable(db, home, ws, item) {
+        Ok(_) => light_move_refusal(db, lang, item, fn() -> Result[Int, String] {
+          match jobs_up_or(box, item) { Ok(xs) => Ok(xs.length()); Err(e) => Err(e) }
+        })
+        Err(_) => Err(move_words(lang, "station.move.why.notInWorkspaceNow", []))
+      }
+      db.close()
+      if r.is_ok() { self.shown.begin(id, ws, to, name, [item]) }
+      r
     },
+    fn() -> Result[Unit, String] { self.hold_all_for_move(box, lang, wait_busy)([item]) },
+    fn() -> Unit { self.shown.held(id); self.shown.stage(id, "rows", 0L, 0L) },
+    fn() -> LightMoveSendResult { send_zero_file_handoff_checked(box, item, to, stopping=is_stopping) },
+    fn() -> Bool { !handover_left_session_here(data, item) },
+    fn() -> Unit { if box.send(Request::Release(item)) { wake() } },
+    stopping=is_stopping,
   )
+  let (done, failed) = match r {
+    Moved => {
+      self.shown.stage(id, "show", 0L, 0L)
+      ([named_item("chats", item)], base_codec::json_null())
+    }
+    Failed(e) => {
+      chat_failures_record(data, ws, item, to, e, clock_now_ms(w), to_name=name)
+      ([], failed_item("chats", item, e))
+    }
+    Unknown(e) => {
+      ([], base_codec::json_obj([
+        ("module", base_codec::json_str("chats")),
+        ("id", base_codec::json_str(item)),
+        ("error", base_codec::json_str(e)),
+        ("uncertain", base_codec::json_bool(true)),
+      ]))
+    }
+  }
+  self.shown.end(id)
+  self.ended(w, data, ws, "move", to, by, item, done, failed, [], wait_done=wait_done)
 }

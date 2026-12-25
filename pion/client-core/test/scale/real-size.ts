@@ -73,7 +73,7 @@ const pick = <T>(pool: readonly T[], i: number): T => pool[((i % pool.length) + 
 // ── people ──
 
 const PEOPLE_BASE = [
-  { sub: "s1", email: "me@x.com", name: "左子健" },
+  { sub: "s1", email: "me@x.com", name: "周知远" },
   { sub: "s2", email: "lina@acme.dev", name: "Lina Park" },
   { sub: "s3", email: "wang.lei@acme.dev", name: "王磊" },
   { sub: "s4", email: "chen.yu@acme.dev", name: "陈雨" },
@@ -1696,8 +1696,8 @@ function signedEntry(chain: Entry[], kind: string, body: unknown, by: ReturnType
   return { ...e, sig: { key: by.id, alg: "Ed25519" as const, sig: by.signBytes(lockBytes(entryHash(e))) } } as Entry;
 }
 export const OWN_LOCK: Entry[] = (() => {
-  const g = signedEntry([], "genesis", { sub: "s1", device: { key: LOG.id, id: VAULT_DEVICE, label: "macos still.fail · 左子健的 MacBook Pro", sign_key: VAULT_SIGNER.id } }, LOG);
-  return [g, signedEntry([g], "device", { key: PHONE_LOG.id, id: PHONE_DEVICE, label: "android still.fail · 左子健的 Pixel 9 Pro XL", sign_key: PHONE_SIGNER.id }, LOG)];
+  const g = signedEntry([], "genesis", { sub: "s1", device: { key: LOG.id, id: VAULT_DEVICE, label: "macos still.fail · 周知远的 MacBook Pro", sign_key: VAULT_SIGNER.id } }, LOG);
+  return [g, signedEntry([g], "device", { key: PHONE_LOG.id, id: PHONE_DEVICE, label: "android still.fail · 周知远的 Pixel 9 Pro XL", sign_key: PHONE_SIGNER.id }, LOG)];
 })();
 
 /// The owner's vault in the workspace with no safe mode: `个人`, keyed for both their devices, on Maple.
@@ -1871,7 +1871,7 @@ export function screensOf(now: number): J {
   const views = (who: [string, string, string][]) => who.map(([name, device, app], i) => ({ id: `v-${name}-${i}`, name, device, app, at: now - (i + 1) * 4 * MIN, control: i === 0, ...(app === "agent" ? { agent: true } : {}) }));
   return {
     screens: [
-      { id: "desktop", kind: "desktop", title: "Maple", width: 3456, height: 2234, viewers: ["左子健"], controlledBy: ["左子健"], views: views([["左子健", "still.fail 桌面版 · MacBook Pro", "desktop"]]), clipboard: ["text", "png"], drop: { folder: "/Users/maple/Downloads", reveal: true } },
+      { id: "desktop", kind: "desktop", title: "Maple", width: 3456, height: 2234, viewers: ["周知远"], controlledBy: ["周知远"], views: views([["周知远", "still.fail 桌面版 · MacBook Pro", "desktop"]]), clipboard: ["text", "png"], drop: { folder: "/Users/maple/Downloads", reveal: true } },
       { id: "browser:T1", kind: "browser", title: "Pull request #5244 · acme/app", width: 1280, height: 800, viewers: ["修复 Android 上聊天列表滚动掉帧", "Lina Park"], controlledBy: ["修复 Android 上聊天列表滚动掉帧"], views: views([["修复 Android 上聊天列表滚动掉帧", "agent", "agent"], ["Lina Park", "still.fail · Pixel 8", "android"]]), clipboard: ["text"], peek: true, closable: true, openedBy: CHAT.keys[0], drop: { folder: "/Users/maple/Downloads", reveal: false } },
       { id: "browser:T2", kind: "browser", title: "Grafana · relay 1k 并发", width: 1440, height: 900, viewers: [], controlledBy: [], views: [], clipboard: ["text"], peek: true, closable: true, openedBy: keyOf(0, 30) },
     ],
@@ -2002,7 +2002,7 @@ export function moveOf(now: number, asked: { to: string; module: string; limit?:
     return {
       ...quiet, to: "", toName: "", moving: null, active: step > 0, allMove: null, allBack: null, allThere: false, note: "",
       count: `${step} / ${quiet.modules.reduce((n: number, m: J) => n + m.total, 0)}`,
-      modules: quiet.modules.map((m: J) => ({ ...m, done: done(m), count: m.total === 0 ? m.count : `${done(m)} / ${m.total}`, mark: "", markText: "", opens: false, action: "" })),
+      modules: quiet.modules.map((m: J) => ({ ...m, count: m.total === 0 ? m.count : `${done(m)} / ${m.total}`, opens: false, action: "" })),
     };
   }
   const item = (id: string, label: string, state: string, more: J = {}) => ({ id, label, state, needs: [], ...more });

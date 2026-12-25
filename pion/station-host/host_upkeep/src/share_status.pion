@@ -60,6 +60,8 @@ pub enum ShareEvent {
   TeamTryAsk(String, host_mesh::PeerRequest)
   // Pool configs put since the last, in the order they were taken (share_pool_login.pion `PoolConfigOp`).
   PoolConfigured(Array[PoolConfigOp])
+  // Profiles of config.json made or changed here with no placement to say so (an account handed over): shown again.
+  ProfilesChanged
 }
 
 pub fn ShareHandle::is_host_unreachable(self : ShareHandle, host : String) -> Bool {
@@ -85,6 +87,7 @@ let SHARE_STATUS_ASK_CAP : Int = 64
 pub struct ShareEventState {
   borrow_unavailable : Map[String, Bool]
   host_recovered : Map[String, Bool]
+  mut profiles_changed : Bool
   status_asks : Array[(String, Bool, String, Bool, host_mesh::PeerRequest)]
   team_asks : Array[(String, host_mesh::PeerRequest)]
   // The account pool's sign-ins (share_pool_login.pion): whether this station is a pool now, each config's `login` /
@@ -97,7 +100,7 @@ pub struct ShareEventState {
 }
 
 // Non-blocking coalescing queue from Sharing actor to sessions actor (prevents bidirectional channel deadlock).
-// `BorrowUnavailable` and `HostRecovered` coalesce in sets and are never dropped; `HostStatusAsk` is bounded
+// `BorrowUnavailable`, `HostRecovered` and `ProfilesChanged` coalesce in sets and are never dropped; `HostStatusAsk` is bounded
 // by `SHARE_STATUS_ASK_CAP` and fails open to cached `status_answer` when full.
 pub struct ShareEventQueue {
   inner : Mutex[ShareEventState]
@@ -108,6 +111,7 @@ pub fn ShareEventQueue::new() -> ShareEventQueue {
     inner: Mutex::new(ShareEventState::{
       borrow_unavailable: Map::new(),
       host_recovered: Map::new(),
+      profiles_changed: false,
       status_asks: [],
       team_asks: [],
       pool_is: false,
@@ -132,6 +136,8 @@ pub fn ShareEventQueue::push_host_recovered(self : ShareEventQueue, host : Strin
     st.host_recovered.set(host, true)
   })
 }
+
+pub fn ShareEventQueue::push_profiles_changed(self : ShareEventQueue) -> Unit { self.inner.with_lock(fn(st) { st.profiles_changed = true }) }
 
 pub fn ShareEventQueue::try_push_status_ask(
   self : ShareEventQueue,
@@ -158,6 +164,7 @@ pub fn ShareEventQueue::drain(self : ShareEventQueue) -> Array[ShareEvent] {
     st.borrow_unavailable.clear()
     for h in st.host_recovered.keys() { out.push(ShareEvent::HostRecovered(h)) }
     st.host_recovered.clear()
+    if st.profiles_changed { st.profiles_changed = false; out.push(ShareEvent::ProfilesChanged) }
     for item in st.status_asks {
       let (pid, recheck, restricted, verify_restricted, req) = item
       out.push(ShareEvent::HostStatusAsk(pid, recheck, restricted, verify_restricted, req))
@@ -179,6 +186,16 @@ fn Sharing::emit_borrow_unavailable(self : Sharing, id : String, not_renewed~ : 
   match self.lending.events {
     Some(q) => {
       q.push_borrow_unavailable(id, not_renewed=not_renewed)
+      self.wake_sessions()
+    }
+    None => ()
+  }
+}
+
+fn Sharing::emit_profiles_changed(self : Sharing) -> Unit {
+  match self.lending.events {
+    Some(q) => {
+      q.push_profiles_changed()
       self.wake_sessions()
     }
     None => ()

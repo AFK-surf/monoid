@@ -97,7 +97,7 @@ const openStore = (data: string) => {
 };
 const tokenOf = (s: Store, key: string) => (s.getSession(key) as any).token as string;
 const borrowedOf = (data: string) => Object.values(readJson(join(data, "xshare", "state.json"))?.borrowed ?? {}) as any[];
-const lettersOf = (data: string) => rows<{ thread: number; author: string; text: string }>(data, "SELECT thread, author, text FROM letters ORDER BY rowid");
+const lettersOf = (data: string) => rows<{ thread: number; author: string; text: string; way: string }>(data, "SELECT thread, author, text, json_extract(letter, '$.way') AS way FROM letters ORDER BY rowid");
 
 test("xshare live multi-station: multi-workspace host, untrusted rejection, guest roster update and offline catchup", { skip, timeout: 150_000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
@@ -337,7 +337,10 @@ test("xshare-caller live multi-station: multi-ws caller isolation, wire headers,
     const linkSW4 = linkOf("w4", a.id, sW4.key);
     const badReply = await tool(sh.door, tokenOf(storeH, cW3.key), "session_send", { to: linkSW4, text: "wrong ws w3" });
     assert.equal(badReply.error, true, badReply.text);
-    assert.equal(lettersOf(a.data).filter((l) => l.thread === sW4.thread).length, 0);
+    // (what s_w4 wrote c_rw is kept in its own chat, going out: Node's keptOut)
+    const keptAtSW4 = lettersOf(a.data).filter((l) => l.thread === sW4.thread);
+    assert.equal(keptAtSW4.filter((l) => l.way === "in").length, 0, "nothing from w3 reaches s_w4");
+    assert.ok(keptAtSW4.every((l) => !l.text.includes("wrong ws w3")));
 
     const okReply = await tool(sh.door, tokenOf(storeH, cRw.key), "session_send", { to: linkSW4, text: "answer as w1" });
     assert.equal(okReply.error, false, okReply.text);

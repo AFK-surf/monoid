@@ -843,7 +843,7 @@ fn signin_bitwarden_locking_src(calls : Array[(String, codec::Json)], items : Ar
     } else {
       (b.topic_read)(name, params)
     }
-  }, topic_key: b.topic_key, topic_keyed: b.topic_keyed, topic_scope: b.topic_scope, topic_alive: b.topic_alive, topic_lease_own: b.topic_lease_own, waits: b.waits, generation: b.generation, call: fn(name, params, done) {
+  }, topic_key: b.topic_key, topic_keyed: b.topic_keyed, topic_scope: b.topic_scope, topic_alive: b.topic_alive, topic_lease_own: b.topic_lease_own, topic_ahead: b.topic_ahead, waits: b.waits, generation: b.generation, call: fn(name, params, done) {
     if name != "password.signinFill" {
       (b.call)(name, params, done)
       return
@@ -2024,5 +2024,225 @@ test "Comma sign-in has one cancellation beside the on-screen sign-in action" {
     if width == 320.0 && (ky >= y || (kx - shells[0].x - 16.0).abs() > 0.5) { panic("folded chooser must align with the title") }
     let (cx, cy, cw, ch) = cancels[0].rect
     if cx + cw > x || cy != y || cw < settings::comma_ask_btn_min_w || ch != h || h != 32.0 { panic("cancel and sign-in must share a tray row") }
+  }
+}
+
+///|
+test "sign-in card auto-save failure offers Retry and Don't save: Retry resets signin_saving to asked before vault.approve, blocks duplicate in-flight calls, recovers on error, and settles on granted" {
+  let s = fn(v : String) { codec::Json::String(v) }
+  let done_post = fn(kept : String) {
+    let p : Array[(String, codec::Json)] = [("status", s("done")), ("keep", codec::Json::True), ("save", s("r-save"))]
+    if kept != "" {
+      p.push(("kept", s(kept)))
+    }
+    signin_post_with(more=collections::ordered_map_from_array(p))
+  }
+  for comma in [false, true] {
+    for w in [390.0, 760.0] {
+      let at = "comma=\{comma} w=\{dmath::format_double_shortest(w)}"
+      let calls : Array[(String, codec::Json)] = []
+      let pending : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(Option::None)
+      let fail_immediate = signals::ref_new(true)
+      let base = card_src("chat-signin", calls=calls)
+      let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+        (base.call)(name, params, done)
+        if name == "vault.approve" {
+          if fail_immediate.v {
+            done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", s("vault_locked")), ("message", s("Vault is locked"))]))))
+          } else {
+            // Verify signin_saving was reset to "asked" before vault.approve is invoked
+            if signin_saving.get("r-save") != Some("asked") {
+              panic("signin_saving must be asked before vault.approve (\{at})")
+            }
+            pending.v = Some(done)
+          }
+        }
+      } }
+      let m = signals::signal(done_post(""))
+      let t = card_new(w, src, fn() { m.get() }, begun=fn() {
+        (signin_host(.NoManager))()
+        sf::set_comma_look(comma)
+      })
+      t.run_for(ui::move_most_ms)
+      if !card_has(t, "无法存入密钥库") { panic("missing save failed note (\{at})") }
+      if t.query(.Button, label="重试") is Option::None { panic("missing Retry button (\{at})") }
+      if t.query(.Button, label="不存") is Option::None { panic("missing Don't save button (\{at})") }
+      if t.query(.Button, label="取消") is Some(_) || t.query(.Button, label="取消登录") is Some(_) {
+        panic("save-failed card must not render cancel button (\{at})")
+      }
+      if !t.corner_faults().is_empty() { panic("corner faults: \{t.corner_faults().join(", ")} (\{at})") }
+      if !t.scroll_faults().is_empty() { panic("scroll faults: \{t.scroll_faults().join(", ")} (\{at})") }
+      (match card_audit(t, "save-failed \{at}", 0) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+
+      // Retry: keep second vault.approve pending in flight
+      fail_immediate.v = false
+      t.click(.Button, label="重试")
+      t.run_for(1.0)
+      if signin_saving.get("r-save") != Some("asked") { panic("signin_saving should be asked in flight (\{at})") }
+      if !card_has(t, "正在存入密钥库") { panic("note should switch to saving while retrying (\{at})") }
+      let approves_1 = collections::arr_filter(calls, fn(c) { c.0 == "vault.approve" })
+      if approves_1.length() != 2 { panic("expected 2 vault.approve calls, got \{approves_1.length()} (\{at})") }
+      if settings::text(Some(approves_1[1].1), "request") != "r-save" { panic("wrong request id (\{at})") }
+      // Duplicate tap while Retry is fading out / in flight must not fire a third vault.approve
+      if t.query(.Button, label="重试") is Some(_) {
+        t.click(.Button, label="重试")
+        t.run_for(1.0)
+      }
+      let approves_dup = collections::arr_filter(calls, fn(c) { c.0 == "vault.approve" })
+      if approves_dup.length() != 2 { panic("duplicate in-flight vault.approve fired (\{at})") }
+      t.run_for(ui::move_most_ms)
+
+      // Fail the retried call -> card returns to SaveFailed with both buttons
+      match pending.v {
+        Some(done) => {
+          pending.v = Option::None
+          done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", s("vault_locked")), ("message", s("Still locked"))]))))
+        }
+        Option::None => panic("missing pending callback (\{at})")
+      }
+      t.run_for(ui::move_most_ms)
+      if signin_saving.get("r-save") != Some("failed") { panic("signin_saving should return to failed (\{at})") }
+      if !card_has(t, "无法存入密钥库") { panic("note should return to save failed (\{at})") }
+      if t.query(.Button, label="重试") is Option::None || t.query(.Button, label="不存") is Option::None {
+        panic("buttons should return after failed retry (\{at})")
+      }
+
+      // Retry again and succeed -> card settles cleanly to kept outcome line
+      t.click(.Button, label="重试")
+      t.run_for(1.0)
+      let approves_2 = collections::arr_filter(calls, fn(c) { c.0 == "vault.approve" })
+      if approves_2.length() != 3 { panic("expected 3 vault.approve calls, got \{approves_2.length()} (\{at})") }
+      match pending.v {
+        Some(done) => {
+          pending.v = Option::None
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        }
+        Option::None => panic("missing second pending callback (\{at})")
+      }
+      m.set(done_post("granted"))
+      t.run_for(ui::move_most_ms)
+      if !card_has(t, "已登录 github.com · 已存入密钥库") { panic("card should settle to kept outcome (\{at})") }
+      sf::set_comma_look(false)
+    }
+  }
+}
+
+///|
+test "sign-in card auto-save failure Don't save calls vault.deny, disables buttons while in flight, recovers on error, and settles on denied" {
+  let s = fn(v : String) { codec::Json::String(v) }
+  let done_post = fn(kept : String) {
+    let p : Array[(String, codec::Json)] = [("status", s("done")), ("keep", codec::Json::True), ("save", s("r-save"))]
+    if kept != "" {
+      p.push(("kept", s(kept)))
+    }
+    signin_post_with(more=collections::ordered_map_from_array(p))
+  }
+  for comma in [false, true] {
+    let at = "comma=\{comma}"
+    let calls : Array[(String, codec::Json)] = []
+    let deny_pending : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(Option::None)
+    let base = card_src("chat-signin", calls=calls)
+    let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+      (base.call)(name, params, done)
+      if name == "vault.approve" {
+        done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", s("vault_locked")), ("message", s("Vault is locked"))]))))
+      } else if name == "vault.deny" {
+        deny_pending.v = Some(done)
+      }
+    } }
+    let m = signals::signal(done_post(""))
+    let t = card_new(390.0, src, fn() { m.get() }, begun=fn() {
+      (signin_host(.NoManager))()
+      sf::set_comma_look(comma)
+    })
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="不存")
+    t.run_for(1.0)
+    let denies_1 = collections::arr_filter(calls, fn(c) { c.0 == "vault.deny" })
+    if denies_1.length() != 1 { panic("expected 1 vault.deny call, got \{denies_1.length()} (\{at})") }
+    if settings::text(Some(denies_1[0].1), "request") != "r-save" { panic("wrong request id on vault.deny (\{at})") }
+    if signin_saving.get("r-save") != Some("denying") { panic("signin_saving should be denying (\{at})") }
+    if !card_has(t, "无法存入密钥库") { panic("note should stay saveFailedShort while denying (\{at})") }
+    if !t.get(.Button, label="不存").disabled || !t.get(.Button, label="重试").disabled {
+      panic("both buttons must disable while vault.deny is in flight (\{at})")
+    }
+    // Fail vault.deny -> buttons recover
+    match deny_pending.v {
+      Some(done) => {
+        deny_pending.v = Option::None
+        done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", s("offline")), ("message", s("offline"))]))))
+      }
+      Option::None => panic("missing deny pending callback (\{at})")
+    }
+    t.run_for(ui::move_most_ms)
+    if signin_saving.get("r-save") != Some("failed") { panic("signin_saving should recover to failed after deny error (\{at})") }
+    if t.get(.Button, label="不存").disabled || t.get(.Button, label="重试").disabled {
+      panic("buttons should re-enable after deny error (\{at})")
+    }
+    // Second Don't save succeeds -> card settles to notKept outcome line
+    t.click(.Button, label="不存")
+    t.run_for(1.0)
+    let denies_2 = collections::arr_filter(calls, fn(c) { c.0 == "vault.deny" })
+    if denies_2.length() != 2 { panic("expected 2 vault.deny calls, got \{denies_2.length()} (\{at})") }
+    match deny_pending.v {
+      Some(done) => {
+        deny_pending.v = Option::None
+        done(Ok(codec::Json::Object(collections::ordered_map_new())))
+      }
+      Option::None => panic("missing second deny pending callback (\{at})")
+    }
+    m.set(done_post("denied"))
+    t.run_for(ui::move_most_ms)
+    if !card_has(t, "已登录 github.com · 未存入密钥库") { panic("card should settle to notKept outcome (\{at})") }
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "sign-in card auto-save failure respects assignee checks: non-assignee sees no Retry or Don't save buttons and triggers no vault calls" {
+  let s = fn(v : String) { codec::Json::String(v) }
+  let post = signin_post_with(more=collections::ordered_map_from_array([("status", s("done")), ("keep", codec::Json::True), ("save", s("r-save"))]), theirs=true)
+  for comma in [false, true] {
+    let calls : Array[(String, codec::Json)] = []
+    let t = card_new(390.0, signin_src(fails=true, calls=calls), fn() { post }, begun=fn() {
+      (signin_host(.NoManager))()
+      signin_saving.put("r-save", "failed")
+      sf::set_comma_look(comma)
+    })
+    t.run_for(ui::move_most_ms)
+    if !card_has(t, "等 陈 完成") { panic("non-assignee should see assignee text") }
+    if t.query(.Button, label="重试") is Some(_) || t.query(.Button, label="不存") is Some(_) {
+      panic("non-assignee must not see Retry or Don't save buttons")
+    }
+    let vault_calls = collections::arr_filter(calls, fn(c) { c.0 == "vault.approve" || c.0 == "vault.deny" })
+    if !vault_calls.is_empty() { panic("non-assignee must not trigger vault calls") }
+    if !t.corner_faults().is_empty() { panic("corner faults: \{t.corner_faults().join(", ")}") }
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "Comma save-failed sign-in card places Don't save left of Retry with no Cancel button and concentric corners" {
+  let s = fn(v : String) { codec::Json::String(v) }
+  let post = signin_post_with(more=collections::ordered_map_from_array([("status", s("done")), ("keep", codec::Json::True), ("save", s("r-save"))]))
+  for width in [320.0, 390.0, 760.0] {
+    let t = card_new(width, signin_src(fails=true), fn() { post }, begun=fn() {
+      (signin_host(.NoManager))()
+      sf::set_comma_look(true)
+    })
+    t.run_for(ui::move_most_ms)
+    let cancels = t.all(.Button, label="取消")
+    let top_cancels = t.all(.Button, label="取消登录")
+    let (rx, ry, rw, rh) = t.get(.Button, label="重试").rect
+    let (dx, dy, dw, dh) = t.get(.Button, label="不存").rect
+    let shells = collections::arr_filter(t.boxes_held(), fn(b) { b.radius == 16.0 && (b.x + b.w - rx - rw - 8.0).abs() < 0.5 && (b.y + b.h - ry - rh - 8.0).abs() < 0.5 })
+    let faults = t.corner_faults()
+    let s_faults = t.scroll_faults()
+    sf::set_comma_look(false)
+    if !cancels.is_empty() || !top_cancels.is_empty() { panic("save-failed card must have no cancel button at width=\{width}") }
+    if shells.is_empty() || !faults.is_empty() || !s_faults.is_empty() { panic("concentric/scroll fault at width=\{width}: \{faults.join(", ")} \{s_faults.join(", ")}") }
+    if dx + dw > rx || dy != ry || dw < settings::comma_ask_btn_min_w || rw < settings::comma_ask_btn_min_w || dh != rh || rh != 32.0 {
+      panic("Don't save and Retry must share a tray row with Don't save left of Retry at width=\{width}")
+    }
   }
 }

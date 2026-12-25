@@ -773,8 +773,8 @@ fn station_ref_tester(calls : Array[Made], why : String, owner~ : Bool = true) -
         sfbase::Topic::{ ..topic, value: Some(chat) }
       }
       "stationMove" => {
-        let target = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("st2")), ("name", codec::Json::String("Maple")), ("why", codec::Json::String(why))]))
-        sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(collections::ordered_map_from_array([("targets", codec::Json::Array([target]))]))) }
+        let said = "{\"to\":\"\",\"toName\":\"\",\"targets\":[{\"station\":\"st2\",\"name\":\"Maple\",\"free\":\"\",\"why\":" + codec::Json::String(why).stringify() + "}],\"canMove\":true,\"active\":false,\"title\":\"\",\"count\":\"\",\"note\":\"\",\"allThere\":false,\"modules\":[],\"nothing\":\"\"}"
+        sfbase::Topic::{ ..topic, value: match codec::parse_json(said) { Ok(v) => Some(v); Err(_) => None } }
       }
       _ => topic
     }
@@ -811,7 +811,7 @@ test "station mention offers a separate move action for an eligible target" {
   let moves = named(calls, "move.start")
   if moves.length() != 1 || !named(calls, "chat.send").is_empty() { panic("expected exactly one move") }
   let p = Some(moves[0].params)
-  if settings::text(p, "station") != "ws1/st1" || settings::text(p, "to") != "st2" || settings::text(p, "module") != "chats" || settings::text(p, "item") != "s-c1" || !settings::flag(p, "withNeeds") { panic("wrong chat or target") }
+  if settings::text(p, "station") != "ws1/st1" || settings::text(p, "to") != "st2" || settings::text(p, "module") != "chats" || settings::text(p, "item") != "s-c1" || settings::text(p, "files") != "without" || settings::flag(p, "withNeeds") { panic("wrong chat or target") }
 }
 
 ///|

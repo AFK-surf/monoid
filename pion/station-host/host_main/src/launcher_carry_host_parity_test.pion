@@ -24,6 +24,8 @@ fn lch_launcher(fd : Int, carries : Bool, heartbeats : Bool) -> Launcher {
     shown_admin: -1,
     passwords: None,
     vault: None,
+    take_in: TakeIn::new(),
+    cmft: host_sessions::CmftCarry::new(),
     updates: None,
   }
 }
@@ -93,4 +95,21 @@ test "parity(launcher-carry): new launcher emits heartbeat and carry frames, and
   debug_assert(ch.handle_control_line("{\"op\":\"stop\"}", say_fn, hup_fn, freeze_fn, apply_fn, on_retire=fn(handover : Bool) -> Unit { stop_retired = if handover { 2 } else { 1 } }) == Ok(false), "stop ends loop")
   debug_assert(stop_retired == 1, "stop retires presence as a plain stop")
   debug_assert(said.length() == 3 && said[2].contains("\"carry\"") && said[2].contains("\"held\":[2]"), "new launcher emitted carry frame: " + said.join(" | "))
+}
+
+test "launcher carry: Comma's frame tokens come and go through the channel alone and stay out of what is kept of it" {
+  let control = lch_launcher(5, true, false)
+  let said : Array[String] = []
+  let ask = fn(line : String) -> Bool {
+    match control.handle_control_line(line, fn(s : String) -> Result[Unit, String] { said.push(s); Ok(()) }, fn() -> Unit { () }, fn() -> Option[json::JsonValue] { None }, fn(_ : json::JsonValue) -> Unit { () }) {
+      Ok(k) => k
+      Err(e) => panic(e)
+    }
+  }
+  let _ = ask("{\"op\":\"carried\",\"carried\":{\"vault\":{},\"cmft\":{\"channel:c:x\":[{\"frame\":\"f-1\",\"url\":\"https://comma.example/mcp\",\"headers\":[[\"Authorization\",\"Bearer tok-1\"]]}]}}}")
+  let kept = control.carried.lock()
+  debug_assert(!kept.contains("tok-1"), "not kept with what the station's pages read")
+  control.carried.unlock()
+  let _ = ask("{\"op\":\"handover\"}")
+  debug_assert(said.length() == 1 && said[0].contains("\"cmft\":{\"channel:c:x\":[{") && said[0].contains("Bearer tok-1"), "given on to the next: " + said.join(""))
 }

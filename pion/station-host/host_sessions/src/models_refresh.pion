@@ -9,14 +9,58 @@ import "sched_core"
 // How old a subscription's model list may grow before it is asked again (accounts/index.ts MODELS_EVERY_MS).
 let MODELS_EVERY_MS : Int64 = 3600000L
 
+// The same for an account used with a key (accounts/index.ts API_MODELS_EVERY_MS): its check also reads the limits
+// its provider gives each model (`learn_provider_model_facts`), which seldom change.
+let API_MODELS_EVERY_MS : Int64 = 86400000L
+
+fn api_profile(p : base_codec::Json) -> Bool { field(prop(p, "access"), "kind") == "api-provider" }
+
+// Whether this station itself reads `p`'s models: a borrowed subscription's host does, but a borrowed key is held here.
+fn reads_models_here(p : base_codec::Json) -> Bool {
+  if prop(p, "enabled") is Bool(false) { return false }
+  api_profile(p) || (field(prop(p, "access"), "kind") == "subscription" && !is_borrowed(p))
+}
+
+// The kept statuses one round of model reads goes by, all read at once: an account at a time, each read waits its turn at a
+// busy disk, and the sessions actor with it.
+struct ModelStatuses {
+  texts : Map[String, (String, String)]
+  checked_at : Map[String, Int64]
+  parsed : Map[String, (Option[base_codec::Json], Option[base_codec::Json])]
+}
+
+fn ModelStatuses::load(db : sql_db::Db) -> ModelStatuses {
+  let all = ModelStatuses::{ texts: Map::new(), checked_at: Map::new(), parsed: Map::new() }
+  for row in profile_status_load_rows(db).unwrap_or([]) { all.texts.set(row.0, (row.1, row.2)) }
+  for row in db.all("SELECT profile, checked_at FROM profile_status WHERE checked_at IS NOT NULL", []).unwrap_or([]) {
+    match row.get("checked_at") { Some(Num(n, _)) => all.checked_at.set(text_column(row, "profile"), n.to_int64()); _ => () }
+  }
+  all
+}
+
+// `status_of` profile `id`, from these.
+fn ModelStatuses::of(self : ModelStatuses, id : String) -> (Option[base_codec::Json], Option[base_codec::Json]) {
+  match self.parsed.get(id) { Some(st) => return st; None => () }
+  let st = match self.texts.get(id) { Some((check, quota)) => (status_object(check), status_object(quota)); None => (None, None) }
+  self.parsed.set(id, st)
+  st
+}
+
+fn status_in(statuses : Option[ModelStatuses], db : sql_db::Db, id : String) -> (Option[base_codec::Json], Option[base_codec::Json]) {
+  match statuses { Some(all) => all.of(id); None => status_of(db, id) }
+}
+
 // When own profile `id`'s models were last asked, as far as this run knows: its check's `checkedAt` (a check that
 // found the same may keep the one before) or the ask this run made since. None: never checked.
-fn ProfileDoor::models_asked_at(self : ProfileDoor, db : sql_db::Db, id : String) -> Option[Int64] {
-  let (chk, _) = status_of(db, id)
+fn ProfileDoor::models_asked_at(self : ProfileDoor, db : sql_db::Db, id : String, statuses~ : Option[ModelStatuses] = None) -> Option[Int64] {
+  let (chk, _) = status_in(statuses, db, id)
   let chk = match chk { Some(c) => c; None => return None }
-  let checked_at_col = match db.first("SELECT checked_at FROM profile_status WHERE profile = ?1", [base_codec::json_str(id)]) {
-    Ok(Some(r)) => match r.get("checked_at") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
-    _ => 0L
+  let checked_at_col = match statuses {
+    Some(all) => all.checked_at.get(id).unwrap_or(0L)
+    None => match db.first("SELECT checked_at FROM profile_status WHERE profile = ?1", [base_codec::json_str(id)]) {
+      Ok(Some(r)) => match r.get("checked_at") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
+      _ => 0L
+    }
   }
   let checked_at = if checked_at_col > 0L {
     checked_at_col
@@ -30,14 +74,18 @@ fn ProfileDoor::models_asked_at(self : ProfileDoor, db : sql_db::Db, id : String
 // Whether own subscription `p`'s models are to be asked again: one checked, still signed in and not blocked
 // (`quota_polling_paused`), last asked an hour ago — or an own `agy` subscription whose saved check lacks models or
 // `modelEfforts.agy` (left by an older Pion check) and has not been asked this run yet. A borrowed one's host reads its own.
-fn ProfileDoor::models_due(self : ProfileDoor, db : sql_db::Db, p : base_codec::Json, now : Int64) -> Bool {
-  if prop(p, "enabled") is Bool(false) || is_borrowed(p) || field(prop(p, "access"), "kind") != "subscription" { return false }
+// An account used with a key is asked once a run, as Node checks every one at its start (an account checked by an older
+// station has no limits kept), then each `API_MODELS_EVERY_MS`.
+fn ProfileDoor::models_due(self : ProfileDoor, db : sql_db::Db, p : base_codec::Json, now : Int64, statuses~ : Option[ModelStatuses] = None) -> Bool {
+  if !reads_models_here(p) { return false }
   if self.is_console_only() { return false }
   let id = field(p, "id")
-  let at = match self.models_asked_at(db, id) { Some(at) => at; None => return false }
-  if self.tokens.checks.contains(id) || self.quota_polling_paused(db, id) { return false }
+  if self.tokens.checks.contains(id) || self.quota_polling_paused(db, id, statuses~) { return false }
+  if api_profile(p) && !self.tokens.models_asked_at.contains(id) { return true }
+  let at = match self.models_asked_at(db, id, statuses~) { Some(at) => at; None => return false }
+  if api_profile(p) { return now - at >= API_MODELS_EVERY_MS }
   if field(p, "runtime") == "agy" && !self.tokens.models_asked_at.contains(id) {
-    match status_of(db, id).0 {
+    match status_in(statuses, db, id).0 {
       Some(c) => {
         let missing_models = match prop(c, "models") { Arr(ms) => ms.length() == 0; _ => true }
         let missing_efforts = prop(prop(c, "modelEfforts"), "agy") is Null
@@ -52,13 +100,14 @@ fn ProfileDoor::models_due(self : ProfileDoor, db : sql_db::Db, p : base_codec::
 // Asks own subscription `p`'s models again in the background, as its check (never by its login: `recheck` revokes
 // it), stamped as asked so no round asks it again meanwhile. A check that fails keeps the models found before
 // (`preserve_prior_models`). Whether it was taken.
-fn ProfileDoor::refresh_models_of(self : ProfileDoor, db : sql_db::Db, p : base_codec::Json, now : Int64) -> Bool {
+fn ProfileDoor::refresh_models_of(self : ProfileDoor, db : sql_db::Db, p : base_codec::Json, now : Int64, statuses~ : Option[ModelStatuses] = None) -> Bool {
   let id = field(p, "id")
   self.tokens.models_asked_at.set(id, now)
+  let before = prev_check_opt_json(status_in(statuses, db, id).0)
   if claude_subscription(p) && !(prop(p, "machine") is Bool(true)) {
-    self.check(id, home_of_profile(self.data, p), false, prev_check_json_of(db, id), now=now)
+    self.check(id, home_of_profile(self.data, p), false, before, now=now)
   } else {
-    self.submit_check_any(id, base_codec::json_stringify(p), false, "", prev_check_json_of(db, id), from="models_refresh", now=now)
+    self.submit_check_any(id, base_codec::json_stringify(p), false, "", before, from="models_refresh", now=now)
   }
 }
 
@@ -72,7 +121,7 @@ fn ProfileDoor::refresh_models_if_due(self : ProfileDoor, w_opt : Option[World],
 }
 
 // The allowance round's share of the hour's model reads (once a `QUOTA_EVERY_MS`, followed or not; timer: providers
-// push no new models): the oldest due first, at most what spreads every own subscription over `MODELS_EVERY_MS`.
+// push no new models): the oldest due first, at most what spreads every account read here over `MODELS_EVERY_MS`.
 fn ProfileDoor::refresh_due_models(self : ProfileDoor, db : sql_db::Db, ps : Array[base_codec::Json], now : Int64) -> Bool {
   if self.tokens.next_models_round == 0L {
     self.tokens.next_models_round = now + QUOTA_EVERY_MS
@@ -80,12 +129,13 @@ fn ProfileDoor::refresh_due_models(self : ProfileDoor, db : sql_db::Db, ps : Arr
   }
   if now < self.tokens.next_models_round { return false }
   self.tokens.next_models_round = now + QUOTA_EVERY_MS
+  let statuses = Some(ModelStatuses::load(db))
   let mut own = 0L
   let due : Array[(Int64, base_codec::Json)] = []
   for p in ps {
-    if prop(p, "enabled") is Bool(false) || is_borrowed(p) || field(prop(p, "access"), "kind") != "subscription" { continue }
+    if !reads_models_here(p) { continue }
     own = own + 1L
-    if self.models_due(db, p, now) { due.push((self.models_asked_at(db, field(p, "id")).unwrap_or(0L), p)) }
+    if self.models_due(db, p, now, statuses~) { due.push((self.models_asked_at(db, field(p, "id"), statuses~).unwrap_or(0L), p)) }
   }
   let most = models_per_round(own)
   let taken : Map[String, Bool] = Map::new()
@@ -99,10 +149,10 @@ fn ProfileDoor::refresh_due_models(self : ProfileDoor, db : sql_db::Db, ps : Arr
     }
     if pick < 0 { break }
     taken.set(field(due[pick].1, "id"), true)
-    if self.refresh_models_of(db, due[pick].1, now) { any = true }
+    if self.refresh_models_of(db, due[pick].1, now, statuses~) { any = true }
     n = n + 1L
   }
-  self.retry_due_transient_checks(db, ps, now, taken) || any
+  self.retry_due_transient_checks(db, ps, now, taken, statuses~) || any
 }
 
 let TRANSIENT_RETRY_PER_ROUND : Int = 4
@@ -123,14 +173,14 @@ fn TokenQuotas::note_check_result(self : TokenQuotas, id : String, check : base_
   }
 }
 
-fn ProfileDoor::retry_due_transient_checks(self : ProfileDoor, db : sql_db::Db, ps : Array[base_codec::Json], now : Int64, taken : Map[String, Bool]) -> Bool {
+fn ProfileDoor::retry_due_transient_checks(self : ProfileDoor, db : sql_db::Db, ps : Array[base_codec::Json], now : Int64, taken : Map[String, Bool], statuses~ : Option[ModelStatuses] = None) -> Bool {
   if self.is_console_only() { return false }
   let ready : Array[(Int64, base_codec::Json)] = []
   for p in ps {
     let id = field(p, "id")
     if taken.contains(id) || self.tokens.checks.contains(id) || prop(p, "enabled") is Bool(false) || is_borrowed(p) { continue }
-    let check = match self.status_of_with_pending(db, id).0 { Some(c) => c; None => continue }
-    if !retryable_profile_check(check) || self.quota_polling_paused(db, id) { continue }
+    let check = match self.overlay_status(id, status_in(statuses, db, id)).0 { Some(c) => c; None => continue }
+    if !retryable_profile_check(check) || self.quota_polling_paused(db, id, statuses~) { continue }
     let due = match self.tokens.check_retry_backoff.get(id) {
       Some((_, at)) => at
       None => match prop(check, "checkedAt") { Num(t, _) if t > 0.0 => t.to_int64() + QUOTA_EVERY_MS; _ => 0L }
@@ -143,12 +193,12 @@ fn ProfileDoor::retry_due_transient_checks(self : ProfileDoor, db : sql_db::Db, 
   let mut any = false
   for i in 0..<ready.length() {
     if i >= TRANSIENT_RETRY_PER_ROUND { break }
-    if self.refresh_models_of(db, ready[i].1, now) { any = true }
+    if self.refresh_models_of(db, ready[i].1, now, statuses~) { any = true }
   }
   any
 }
 
-// How many own subscriptions' models one round asks: all of `own` over the hour's rounds, at least one.
+// How many accounts' models one round asks: all of `own` over the hour's rounds, at least one.
 fn models_per_round(own : Int64) -> Int64 {
   let rounds = MODELS_EVERY_MS / QUOTA_EVERY_MS
   let most = (own + rounds - 1L) / rounds

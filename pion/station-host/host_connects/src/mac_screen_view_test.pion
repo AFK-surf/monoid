@@ -1,0 +1,162 @@
+// A Mac's Helper as the tests of its screen's permissions have it, on a loopback port, and a member's view of that screen
+// from the request to the answer.
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "net"
+import "station_common"
+import "station_sys"
+
+struct FakeMac {
+  helper : DesktopHelper
+  capture : AtomicInt
+  control : AtomicInt
+  /// Whether its window is up, how often it was asked for, and what the last ask said.
+  up : AtomicInt
+  shown : AtomicInt
+  /// 1: its window is up for a folder alone.
+  folder : AtomicInt
+  said : Mutex[String]
+  pid : AtomicInt
+  /// How often `hello` is still answered by the process it is before the next one (`pid` + 1) does; 0: it stays.
+  leaves : AtomicInt
+  /// 1: takes the ask for its window and shows none; 2: refuses the ask.
+  stuck : AtomicInt
+}
+
+fn fake_mac_doc(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) { Ok(doc) => doc; Err(e) => panic(e + ": " + text) }
+}
+
+fn fake_mac_answer(mac : FakeMac, ask : String) -> String {
+  let doc = fake_mac_doc(ask)
+  let flag = fn(n : AtomicInt) -> String { if n.load() == 1 { "true" } else { "false" } }
+  match station_common::json_str_field(doc, "op") {
+    Some("hello") => {
+      if mac.leaves.load() > 0 && mac.leaves.fetch_add(-1) == 1 { let _ = mac.pid.fetch_add(1) }
+      "{\"ok\":true,\"v\":1,\"pid\":" + mac.pid.load().to_string() + "}\n"
+    }
+    Some("permissions.show") if mac.stuck.load() == 2 => "{\"error\":\"no window\"}\n"
+    Some("permissions.show") => {
+      let _ = mac.shown.fetch_add(1)
+      let _ = mac.said.lock()
+      mac.said.set(ask)
+      mac.said.unlock()
+      if mac.stuck.load() == 0 { mac.folder.store(0); mac.up.store(1) }
+      "{\"ok\":true}\n"
+    }
+    Some("status") =>
+    "{\"capture\":" + flag(mac.capture) + ",\"control\":" + flag(mac.control) + ",\"asking\":" + flag(mac.up)
+    + ",\"asked\":" + (if mac.folder.load() == 1 { "[\"documents\"]" } else if mac.up.load() == 1 { "[\"capture\",\"control\"]" } else { "[]" }) + ",\"responsible\":{\"pid\":7,\"path\":\"/x/monoid Helper.app\",\"name\":\"monoid Helper\"}}\n"
+    _ => "{\"error\":\"unknown op\"}\n"
+  }
+}
+
+/// `run` with a Mac whose Helper answers on a port of its own.
+fn with_fake_mac(w : World, name : String, run : (FakeMac, host_runtime::CancelToken) -> Unit) -> Unit {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let base = make_helper_test_dir(name)
+  let data = base + "/data"
+  debug_assert(station_sys::mkdir_p(data + "/helper"), "helper directory")
+  let app = make_release_bundle_fs(base + "/release", "code", "<plist/>", "signed")
+  let _ = install_helper_bundle_fs(app, data + "/helper")
+  let _ = ensure_helper_token(data)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen")
+  let port = tcp_local_port(w, lfd)
+  let mac = FakeMac::{
+    helper: DesktopHelper::with_hooks(data, app, test_port=port), capture: AtomicInt::new(0), control: AtomicInt::new(0),
+    up: AtomicInt::new(0), shown: AtomicInt::new(0), folder: AtomicInt::new(0), said: Mutex::new(""), pid: AtomicInt::new(100), leaves: AtomicInt::new(0), stuck: AtomicInt::new(0),
+  }
+  let over = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while over.load() == 0 {
+        let fd = tcp_accept(w, lfd)
+        if fd < 0 { break }
+        if over.load() == 0 { let _ = tcp_write(w, fd, fake_mac_answer(mac, tcp_read(w, fd, 65536))) }
+        tcp_close(w, fd)
+      }
+    })
+    run(mac, host_runtime::CancelToken::new())
+    over.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { tcp_close(w, wake) }
+  })
+  tcp_close(w, lfd)
+  helper_rm_tree(base)
+}
+
+test "a member opening a Mac's screen it does not allow is answered with what is missing, its window up there" (w : World) {
+  if station_sys::os_name() != "darwin" { return }
+  with_fake_mac(w, "mac-view", fn(mac : FakeMac, stop : host_runtime::CancelToken) -> Unit {
+    let (near, far) = match host_mesh::open_duplex_socketpair() { Ok(pair) => pair; Err(e) => panic(e) }
+    let reader = ScreenReader::{ name: "a", device: "d", client: "c", app: "a", self_id: "" }
+    let _ = tcp_set_nonblock(w, far, true)
+    let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
+    let reactor = match opened { Ok(r) => r; Err(e) => panic(e) }
+    let _ = reactor.add(w, far, 0, net::EV_READ)
+    let link = SocketStream::{ fd: far, reactor, stream: host_runtime::Stream::new(far), stop, received: "", eof: false }
+    let dir = mac.helper.data
+    let _ = desktop_screen_link(w, link, dir, dir, ScreenViews::new(), reader, "{\"codecs\":[\"h264\"]}", false, "", 0L, None, Some(mac.helper), None)
+    reactor.close(w)
+    tcp_close(w, far)
+    let answer = tcp_read(w, near, 65536)
+    tcp_close(w, near)
+    debug_assert(answer.starts_with("{\"status\":503,"), answer)
+    debug_assert(answer.contains("\"access\":{\"capture\":false,\"control\":false,") && answer.contains("\"asking\":true"), answer)
+    debug_assert(mac.shown.load() == 1, "its window is up")
+  })
+}
+
+test "read_helper_screen aggregates beyond 16 KiB and handles EOF and IO_AGAIN" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let (rfd, wfd) = match host_mesh::open_screen_duplex_socketpair() {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  debug_assert(tcp_set_nonblock(w, rfd, true), "set rfd nonblocking")
+  let stop = host_runtime::CancelToken::new()
+  let opened_r : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
+  let reactor = match opened_r {
+    Ok(r) => r
+    Err(e) => panic(e)
+  }
+  debug_assert(reactor.add(w, rfd, 0, net::EV_READ), "add rfd to reactor")
+  // Empty non-blocking read returns Ok(None) (IO_AGAIN).
+  match read_helper_screen(w, reactor, rfd, 0) {
+    Ok(None) => ()
+    _ => panic("expected Ok(None) when helper socket is empty")
+  }
+  // Write 64 KiB + shutdown_write (256 KiB socket buffer guarantees non-blocking completion) then read once.
+  let total = 65536
+  let sb = StringBuilder()
+  for i in 0..<total { sb.write_char((65 + (i % 26)).unsafe_to_char()) }
+  let payload = sb.to_string()
+  let mut off = 0
+  while off < total {
+    let n = tcp_write(w, wfd, payload.slice(off, total))
+    if n <= 0 { panic("write to helper test socketpair failed") }
+    off += n
+  }
+  let _ = host_runtime::shutdown_write(wfd)
+  tcp_close(w, wfd)
+
+  match read_helper_screen(w, reactor, rfd, 0) {
+    Ok(Some(bytes)) => {
+      debug_assert(bytes.length() == total, "single read_helper_screen must aggregate all 64 KiB, got: " + bytes.length().to_string())
+      debug_assert(bytes.to_string() == payload, "aggregated 64 KiB matches byte-for-byte")
+    }
+    Ok(None) => panic("expected buffered 64 KiB, got None")
+    Err(e) => panic("read_helper_screen failed: " + e)
+  }
+  // Next call observes clean persistent EOF.
+  match read_helper_screen(w, reactor, rfd, 0) {
+    Ok(Some(bytes)) => debug_assert(bytes.length() == 0, "subsequent read cleanly returns empty EOF")
+    Ok(None) => panic("expected EOF, got None")
+    Err(e) => panic("expected EOF, got Err: " + e)
+  }
+  reactor.close(w)
+  tcp_close(w, rfd)
+}

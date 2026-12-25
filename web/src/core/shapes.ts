@@ -695,6 +695,13 @@ export interface PrefsView {
 	 */
 	saveTo?: Record<string, string>;
 	/**
+	 * How QCC is set on this device: `on` (`1`), `keys` (its shortcut, none: the default), `dryRun` (`1`), `reasoning`
+	 * (`low` or `high`, none: medium), the account it uses (`source`: `profile`, by `station`, `profile` and `label`, or `standalone`) and
+	 * whether a ChatGPT account is signed in here directly (`direct`: `1`, its `email`). Never a token, and never that unrestricted control
+	 * is on. None: as it comes.
+	 */
+	qcc?: Record<string, string>;
+	/**
 	 * The chat last open, by workspace, as the core keeps it from `client.focus` (a settings page leaves it as it
 	 * was; a new chat shown, none): what the workspace's page goes back to.
 	 */
@@ -900,12 +907,12 @@ export interface PrefsView {
 	traced?: boolean;
 	/** Whether this app build is older than 7 days (`STALE_BUILD_MS`). Absent when fresh or in dev. */
 	staleBuild?: boolean;
-	/** Dismissed the workspace-migrated monoid suggestion card on this still.fail device (does not suppress active cross-brand mixing warnings). */
+	/** The card of a workspace switched to monoid let go of on this still.fail device (the `lock` topic's `monoidHint`). */
 	monoidHintDismissed?: boolean;
-	/** Dismissed the warning against mixing still.fail and monoid clients on this still.fail device (security still says it). */
-	monoidMixedDismissed?: boolean;
 	/** Whether the 2026 Christmas recap onboarding overlay has been seen on this device. */
 	christmasRecapSeen?: boolean;
+	/** The biggest snowball rolled off the winter snow on this device, in points across; none: none yet. */
+	snowballBest?: number;
 	/** The product's name on this app's channel: still.fail or youdid.wtf (monoid or monoid.zone on monoid's cloud). */
 	productName?: string;
 	/**
@@ -954,6 +961,8 @@ export interface PrefsView {
 	classic?: Record<string, boolean>;
 	/** Per-account classic mode switches keyed by signed-in account sub; each signed-in account maps to its currently enabled switches (`{}` when all are off); omitted when signed out. */
 	classicByAccount?: Record<string, Record<string, boolean>>;
+	/** Every signed-in account is at most 15 days old, or its age is not known yet; omitted otherwise. */
+	newcomer?: boolean;
 }
 
 /** A moment in words, fresh each minute: 3 分钟前 (`ago`), 9/20 14:05:09 (`full`), 3 小时后 (`until`), whether it has come. */

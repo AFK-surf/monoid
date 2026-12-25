@@ -1101,6 +1101,7 @@ pub fn ActorsGen::await_refill_after_failure(self : ActorsGen, a : Actor, at : D
       ("failures", sessions_core::jint(a.refill_failures)),
     ])
   }
+  a.refill_floor = min_at
   self.await_refill(a, clamped)
 }
 
@@ -1162,6 +1163,18 @@ pub fn ActorsGen::give_notices_k(
                     effect::Exit::Succeeded(busy) => {
                       if !still(a, was) {
                         k(effect::Exit::Succeeded(()))
+                        return
+                      }
+                      // (held as its turn was given up on, those come since with them as long as that turn may be at
+                      // work: `hold_unanswered_k`)
+                      if !busy && is_some(a.held_handed) && a.strays.length() > 0 {
+                        a.held_late = true
+                        k(effect::Exit::Succeeded(()))
+                        return
+                      }
+                      if !a.held_read { a.held_handed = None }
+                      if !busy && !a.paused_cap && take_kept_retry(a) is Some(r) {
+                        self.start_kept_retry_k(a, r, k)
                         return
                       }
                       if busy {
@@ -1628,6 +1641,16 @@ fn ActorsGen::pump_after_guards_k(
                             a.cap_wait_notified = false
                             a.force_session_cap = true
                           }
+                          // (held as its turn was given up on, nobody having said more: whatever asks, a compaction's
+                          // end or a pause's, `hold_unanswered_k`)
+                          if (!busy || a.held_read) && hkey != "" && a.held_handed == Some(hkey) {
+                            finish(effect::Exit::Succeeded(()))
+                            return
+                          }
+                          if hkey != "" {
+                            a.held_handed = None
+                            a.held_read = false
+                          }
                           if !busy &&
                           before_failures >= 0 &&
                           before_failures < a.start_failures &&
@@ -1657,6 +1680,10 @@ fn ActorsGen::pump_after_guards_k(
                                 if !a.starting_turn {
                                   a.starting_turn = true
                                   reserved = true
+                                }
+                                if take_kept_retry(a) is Some(r) {
+                                  self.start_kept_retry_k(a, r, finish)
+                                  return
                                 }
                                 a.nudges = 0
                                 self.cancel_tools_retry(a)
@@ -2253,7 +2280,7 @@ pub fn ActorsGen::warm_waited_on_k(
             effect::Exit::Failed(err) => k(effect::Exit::Failed(err))
             effect::Exit::Succeeded(true) => k(effect::Exit::Succeeded(false))
             effect::Exit::Succeeded(false) => {
-              self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
+              self.can_give_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
                 match ex_hp {
                   effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                   effect::Exit::Failed(err) => k(effect::Exit::Failed(err))
@@ -2873,6 +2900,7 @@ fn ActorsGen::start_turn_now_k(
                                     codex_retried: false,
                                     passive: passive,
                                     fresh: fresh,
+                                    held: false,
                                   })
                                 }
                                 finish(effect::Exit::Failed(e))
@@ -2900,6 +2928,7 @@ fn ActorsGen::start_turn_now_k(
                           codex_retried: false,
                           passive: passive,
                           fresh: fresh,
+                          held: false,
                         })
                       }
                     }
@@ -3974,7 +4003,11 @@ pub fn ActorsGen::wake_queued_k(
                       effect::Exit::Succeeded(true) => step_pump()
                       effect::Exit::Succeeded(false) => {
                         a.queued_retry = None
-                        self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
+                        if r.held {
+                          self.start_kept_retry_k(a, r, finish)
+                          return
+                        }
+                        self.can_give_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
                           match ex_hp {
                             effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                             effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
@@ -4127,7 +4160,7 @@ fn ActorsGen::resume_cap_k(
                     tk(effect::Exit::Succeeded(()))
                   }
                   effect::Exit::Succeeded(false) => {
-                    self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
+                    self.can_give_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
                       match ex_hp {
                         effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
                         effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
@@ -4137,6 +4170,10 @@ fn ActorsGen::resume_cap_k(
                           match a.queued_retry {
                             Some(r) => {
                               a.queued_retry = None
+                              if r.held {
+                                self.start_kept_retry_k(a, r, tk)
+                                return
+                              }
                               if !has_p {
                                 self.start_turn_k(
                                   a,
@@ -4715,7 +4752,7 @@ pub fn ActorsGen::fire_refill_k(
                 }
                 a.refill = None
                 self.log(a, "info", "its allowance should have refilled; going on")
-                self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
+                self.can_give_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
                   match ex_hp {
                     effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                     effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
@@ -5227,6 +5264,10 @@ pub fn ActorsGen::on_turn_ended_k(
     self.compacted_k(a, outcome, k)
     return
   }
+  if is_opt_json_true(sessions_core::jget(outcome, "unanswered")) {
+    a.strays.push(generation)
+    a.held_read = a.steered_unread.length() > 0 || (a.held_read && is_some(a.held_handed))
+  }
   let init_kind = sessions_core::text_of(outcome, "kind")
   let init_reason = sessions_core::text_of(outcome, "reason")
   let message = sessions_core::text_of(outcome, "message")
@@ -5340,6 +5381,93 @@ pub fn ActorsGen::on_turn_ended_k(
   check_limit(init_kind, init_reason, false, false)
 }
 
+/// What waits as its turn is given up on that may be at work still: held until a person says more or presses 重试
+/// (`retryFailed`), whatever else asks for it to be handed on meanwhile.
+fn ActorsGen::hold_unanswered_k(
+  self : ActorsGen,
+  a : Actor,
+  finish : (effect::Exit[Unit]) -> Unit,
+  k : () -> Unit,
+) -> Unit {
+  self.pending_and_format_k(a, false, fn(ex : effect::Exit[Option[Delivery]]) -> Unit {
+    match ex {
+      effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+      effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+      effect::Exit::Succeeded(d) => {
+        let handed = match d {
+          Some(waiting) => handed_ids(waiting.pending)
+          None => ""
+        }
+        a.held_handed = Some(handed)
+        k()
+      }
+    }
+  })
+}
+
+/// The person's 重试 of a turn given up on that is still to start, once (`QueuedRetry::held`).
+pub fn take_kept_retry(a : Actor) -> Option[QueuedRetry] {
+  match a.queued_retry {
+    Some(r) if r.held => {
+      a.queued_retry = None
+      Some(r)
+    }
+    _ => None
+  }
+}
+
+/// A person's 重试 of a turn given up on: what waited with that turn is held no more, its own words first and then the
+/// rest in the same turn. One that cannot start yet (its account's cap, a startup that timed out, an afresh not done) is
+/// kept whole for when it can; one that failed for good has what waits held again, for the next 重试.
+pub fn ActorsGen::start_kept_retry_k(
+  self : ActorsGen,
+  a : Actor,
+  r : QueuedRetry,
+  k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  a.held_handed = None
+  a.held_read = false
+  self.start_turn_k(a, r.kind, r.text, r.by, None, r.passive, 0, r.fresh, fn(ex_st : effect::Exit[Unit]) -> Unit {
+    match ex_st {
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      // (its afresh still not done, nothing was started: kept whole too, `start_turn_k`)
+      effect::Exit::Succeeded(_) if a.afresh_pending && !is_some(a.turn) => {
+        a.queued_retry = Some(r)
+        k(effect::Exit::Succeeded(()))
+      }
+      effect::Exit::Succeeded(_) => self.drain_steered_after_retry_k(a, k)
+      effect::Exit::Failed(e) => {
+        let capped = a.paused_cap
+        let kept = capped || a.open_retry_at > 0.0
+        if kept {
+          a.queued_retry = Some(r)
+        }
+        self.hold_unanswered_k(a, k, fn() -> Unit {
+          if kept {
+            // (at the cap, what waits with it is no newer message to go past the queue for: `pump_after_guards_k`)
+            if capped {
+              a.failed_handed = a.held_handed.unwrap_or("")
+            }
+            a.held_handed = None
+          }
+          k(effect::Exit::Failed(e))
+        })
+      }
+    }
+  })
+}
+
+/// Whether its turn, stopped to go on at once on another run or afresh, was not heard to stop (`unanswered`): it may be
+/// at work still, so nothing goes on by itself beside it (host_sessions `actor_handle_ended_with` alike).
+fn change_unheard(a : Actor, outcome : base_codec::Json, kind : String) -> Bool {
+  if kind != "aborted" || !a.stop_requested || a.compacting || is_some(a.clear_after) { return false }
+  if !is_opt_json_true(sessions_core::jget(outcome, "unanswered")) { return false }
+  match a.turn {
+    Some(t) => a.switch_after == Some(t.id) || (a.afresh_after == Some(t.id) && !is_some(t.declared))
+    None => false
+  }
+}
+
 fn ActorsGen::on_turn_ended_body_k(
   self : ActorsGen,
   a : Actor,
@@ -5352,6 +5480,25 @@ fn ActorsGen::on_turn_ended_body_k(
   limit : Option[base_codec::Json],
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
+  if change_unheard(a, outcome, init_kind) {
+    // (given up on instead: what waits is held, and the change stands for the turn that takes it up)
+    let why = "Codex did not confirm that its turn stopped"
+    a.stop_requested = false
+    a.switch_after = None
+    if is_some(a.afresh_after) {
+      a.afresh_after = None
+      a.afresh_pending = true
+      self.mirror(a)
+    }
+    let given_up = base_codec::json_obj([
+      ("kind", sessions_core::jstr("failed")),
+      ("reason", sessions_core::jstr("other")),
+      ("message", sessions_core::jstr(why)),
+      ("unanswered", sessions_core::jbool(true)),
+    ])
+    self.on_turn_ended_body_k(a, given_up, "failed", "other", why, lent_expired, ran_out, limit, k)
+    return
+  }
   self.idle_now(a)
   let turn = a.turn
   // (a turn a person's afresh stopped: one that said a state ends as it said (waiting, done or needing a person), its
@@ -6700,7 +6847,24 @@ fn ActorsGen::on_turn_ended_notices_k(
             hold_next~,
           )
         }
-        let go_on = fn() -> Unit { go_on_with(false) }
+        // (nor one given up on that may be at work still, `unanswered`: what was said meanwhile waits with its notices
+        // for a person to press 重试 (`retryFailed`) or say more, having read that it stopped)
+        let unanswered = kind == "failed" && is_opt_json_true(sessions_core::jget(outcome, "unanswered"))
+        if unanswered { a.held_late = false }
+        // (what was given into it and not said to be read waits again too, or nobody would ever have it: `held_read`)
+        let go_on = fn() -> Unit {
+          if !unanswered {
+            go_on_with(false)
+            return
+          }
+          self.requeue_unread_steered_k(a, fn(ex_rq : effect::Exit[(Int, Int)]) -> Unit {
+            match ex_rq {
+              effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+              effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+              effect::Exit::Succeeded(_) => self.hold_unanswered_k(a, finish, fn() -> Unit { go_on_with(true) })
+            }
+          })
+        }
         // (a clear asked while this turn waited, done now it ended stopped and was said so, before anything starts the
         // next turn in its old context: `called_k` `clear`)
         let clear = match (a.clear_after, recorded) {
@@ -6813,7 +6977,7 @@ fn ActorsGen::on_turn_ended_notices_k(
                                       ])
                                       a.refill = None
                                       a.refill_failures = 0
-                                      self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
+                                      self.can_give_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
                                         match ex_hp {
                                           effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                                           effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
@@ -6953,6 +7117,7 @@ fn ActorsGen::on_turn_ended_notices_k(
                                                 codex_retried: false,
                                                 passive: false,
                                                 fresh: false,
+                                                held: false,
                                               })
                                               self.pause_for_session_cap_k(
                                                 a,
@@ -7271,6 +7436,7 @@ fn ActorsGen::on_turn_ended_notices_k(
                                             codex_retried: t.codex_retried,
                                             passive: false,
                                             fresh: false,
+                                            held: false,
                                           })
                                           self.pause_for_session_cap_k(
                                             a,
@@ -7402,7 +7568,7 @@ fn ActorsGen::on_turn_ended_finalize_k(
                 }
                 // (held: nothing of what waits to be handed is started in its old context)
                 let pending_k = fn(pk : (effect::Exit[Bool]) -> Unit) -> Unit {
-                  if hold_next { pk(effect::Exit::Succeeded(false)) } else { self.has_pending_k(a, pk) }
+                  if hold_next { pk(effect::Exit::Succeeded(false)) } else { self.can_give_k(a, pk) }
                 }
                 pending_k(fn(ex_hp : effect::Exit[Bool]) -> Unit {
                   match ex_hp {

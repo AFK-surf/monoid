@@ -82,6 +82,7 @@ pub fn register_icons(icons : Map[String, String]) -> Unit {
     }
   }
   icon_read.clear()
+  icon_told.clear()
   made.clear()
   parts_made.clear()
   mention_drawings.clear()
@@ -126,6 +127,7 @@ pub fn notify_assets_changed() -> Unit {
 pub fn reset_assets() -> Unit {
   icon_data.clear()
   icon_read.clear()
+  icon_told.clear()
   made.clear()
   parts_made.clear()
   math_drawings.clear()

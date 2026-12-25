@@ -231,7 +231,7 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
   })
   |> ignore
   // desktop pointer: the bars as the last click left them, never hidden by the hand resting or leaving the window, nor
-  // shown by it moving over the picture (zuozijian, 2026-11-25); leaving, what its hovering lit goes out
+  // shown by it moving over the picture (2026-11-25); leaving, what its hovering lit goes out
   if vw.shown_kind() == Some(KImage) {
     root.reacts(at_start=false, fn() { root.pointer_within() && sf::pointer_rests() }, fn(within) {
       if !within && sf::pointer_rests() {
@@ -1426,6 +1426,13 @@ fn strip_wheel_starts_new(sw : StripWheel, dx : Double, is_mom : Bool) -> Bool {
 }
 
 ///|
+/// Whether a wheel says the fingers were set down or lifted and no more. A Mac's first move of a sweep is said as set
+/// down too, with its way: a move as any other.
+fn fingers_said(w : view::Wheel) -> Bool {
+  (w.mods & (view::wheel_touch | view::wheel_lift)) != 0 && w.dx == 0.0 && w.dy == 0.0
+}
+
+///|
 /// A wheel over the canvas of viewer `vw` (node `canvas`) as a pull (a trackpad's two fingers going down a fitted
 /// picture, as a finger takes it down, the picture going with them): closed once they have it pull_shut down, back to
 /// fitted where they stop short (wheel_rest_ms with none come). Whether it was one: a mouse's wheel, one with a key held,
@@ -1439,9 +1446,13 @@ fn Viewer::wheel_pull(self : Viewer, canvas : view::View, w : view::Wheel) -> Bo
   if !sf::pointer_rests() ||
   marking.on ||
   z.nw <= 0.0 ||
-  (w.mods & view::wheel_momentum.lnot()) != 0 ||
+  (w.mods & wheel_no_sweep) != 0 ||
   self.held {
     return false
+  }
+  // (the fingers set down or lifted: neither begins a pull nor puts off its letting go)
+  if fingers_said(w) {
+    return self.wheel_pulling
   }
   // (as the fingers go: a wheel's dy is the way the page goes under them, the other way)
   let (dx, dy) = (-w.dx, -w.dy)
@@ -1495,10 +1506,14 @@ fn Viewer::wheel_page(self : Viewer, canvas : view::View, src : Source, w : view
   if !sf::pointer_rests() ||
   marking.on ||
   z.nw <= 0.0 ||
-  (w.mods & view::wheel_momentum.lnot()) != 0 ||
+  (w.mods & wheel_no_sweep) != 0 ||
   self.held ||
   z.zoomed_at(w.at) {
     return false
+  }
+  // (the fingers set down or lifted: no page turned by it, and a spent sweep's tail told from the next as if unsaid)
+  if fingers_said(w) {
+    return sw.state != StripWheelState::Idle
   }
   let (dx, dy) = (-w.dx, -w.dy)
   let is_mom = (w.mods & view::wheel_momentum) != 0
@@ -1634,7 +1649,7 @@ pub fn bar_as_nodes(v : Viewer, w : Double) -> Bool {
 ///|
 /// How much of the window's top a fitted picture keeps clear of: the system's own band over the window (a phone's status
 /// bar, `ui::system_bars().top`; a phone's browser or installed web page has one too), never the viewer's own bar, which
-/// floats over the full-bleed stage without shrinking the picture (zuozijian, 2026-11-25). None where the host's bars
+/// floats over the full-bleed stage without shrinking the picture (2026-11-25). None where the host's bars
 /// are laid out by the host (iPhone Duo, `native_on`) or the system has none (a desktop window).
 fn Viewer::bar_over(_self : Viewer, _w : Double) -> Double {
   if sf::native_on() { 0.0 } else { sf::dmax(0.0, ui::system_bars().top) }

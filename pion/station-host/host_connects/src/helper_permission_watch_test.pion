@@ -22,6 +22,36 @@ test "the Helper overview reports ordered macOS permissions and includes Local N
   debug_assert(base_codec::json_stringify(asked) == "[\"control\"]","only grants the Helper can ask for")
 }
 
+test "the Helper's window says how macOS 27.3 adds an app, in each language" {
+  let overrides : Array[String] = []
+  for lang in ["en", "zh", "zh-TW", "ja", "ko"] {
+    let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some(lang)), product: station_ops::stillfail_product() }
+    let panel = base_codec::json_get(permission_words(words),"panel").unwrap_or(base_codec::json_null())
+    let said = fn(key : String) -> String { station_common::json_str_field(panel,"permission_flow." + key).unwrap_or("") }
+    // The app's name, put where `%@` is by the panel: once, and no `{app}` left.
+    for key in ["picker.screen_recording", "picker.accessibility", "picker.accessibility.chosen"] {
+      let at = said(key).index_of("%@")
+      if at < 0 || said(key).slice(at + 2,said(key).length()).index_of("%@") >= 0 || said(key).index_of("{") >= 0 { panic(lang + " " + key + ": " + said(key)) }
+    }
+    for key in ["pane.device_control_and_data_access", "picker.screen_recording.title", "picker.accessibility.title", "picker.screen_recording.missing", "picker.accessibility.missing", "picker.copy", "picker.copied", "picker.failed", "picker.paste", "picker.copy_missing", "picker.copied_control", "picker.copied_list", "picker.accessibility.astray", "picker.step_done", "picker.close"] {
+      if said(key) == "" || said(key).index_of("station.") >= 0 || said(key).index_of("{") >= 0 { panic(lang + " " + key + ": " + said(key)) }
+    }
+    overrides.push(said("pane.system_and_app_protection_override"))
+  }
+  // Another product's window names its own Helper, in every word of it.
+  for lang in ["en", "zh", "zh-TW", "ja", "ko"] {
+    for p in station_ops::branded_products() {
+      let said = base_codec::json_stringify(permission_words(host_upkeep::Words::{ lang: station_ops::lang_of(Some(lang)), product: p.product }))
+      if said.index_of("still.fail") >= 0 || said.index_of(helper_name(p.product)) < 0 { panic(lang + ": " + said) }
+    }
+  }
+  // As System Settings itself says it.
+  let settings = ["System & App Protection Override", "系统与App保护覆盖", "覆蓋系統與App防護", "システムとアプリの保護の上書き", "시스템 및 앱 보호 기능 오버라이드"]
+  for i in 0..<settings.length() {
+    if overrides[i] != settings[i] { panic(overrides[i]) }
+  }
+}
+
 // Mirrors `station/test/permissions.test.ts:137-501`:
 // - HelperFiles seeding from HelperGrants snapshot with 0 files.access calls, /Volumes/Documents isolation,
 //   sync_from_status propagation (grant, revoke, Full Disk Access all=granted override), and failure-backoff reset.

@@ -347,15 +347,10 @@ fn Plane::stream_next(self : Plane, token : Int64) -> Unit {
   if st.want { st.want = false; self.member_ready(token) }
 }
 
-fn Plane::stream_written(self : Plane, door : Door, token : Int64, ok : Bool) -> Unit {
+fn Plane::stream_written(self : Plane, token : Int64, ok : Bool) -> Unit {
   let st = match self.members.streams.get(token) { Some(s) => s; None => return }
   st.writing = false
-  if !ok {
-    self.stream_close_zstd(st)
-    door.state.finish_request_stream(st.sid)
-    self.stream_gone(token)
-    return
-  }
+  if !ok { self.stream_cut(token, st); return }
   self.stream_next(token)
 }
 
@@ -678,6 +673,18 @@ pub fn authorize_member_duplex(kind : MemberDuplexKind, viewer : Viewer, method 
   }
 }
 
+extern "C" fn mesh_set_buf_pair(a : Int, b : Int, bytes : Int) -> Int
+
+// macOS defaults AF_UNIX SO_SNDBUF to 8 KiB; 256 KiB avoids stalling screen frames without inflating backlog.
+let SCREEN_DUPLEX_BUF_BYTES : Int = 262144
+
 pub fn open_duplex_socketpair() -> Result[(Int, Int), String] {
   host_runtime::socketpair()
+}
+
+pub fn open_screen_duplex_socketpair() -> Result[(Int, Int), String] {
+  let (a, b) = host_runtime::socketpair()?
+  // Best-effort: keep the socketpair working if the OS clamps or rejects the larger buffer.
+  let _ = mesh_set_buf_pair(a, b, SCREEN_DUPLEX_BUF_BYTES)
+  Ok((a, b))
 }

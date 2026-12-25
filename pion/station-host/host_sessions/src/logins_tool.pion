@@ -34,7 +34,7 @@ fn Logins::act(self : Logins, args : base_codec::Json, starter : station_devices
     let answer = fn() { match self.manager.get(id) { Some(v) => done(Ok(self.told(v,id))); None => done(Err("no login " + id)) } }
     match (base_codec::json_get(args,"cancel"),base_codec::json_get(args,"paste")) {
       (Some(Bool(true)),_) => { self.cancel(id,None); answer(); return }
-      (_,Some(Bool(on))) => { match self.manager.paste(id,on) { Ok(_) => answer(); Err(r) => done(Err(r.message)) }; return }
+      (_,Some(Bool(on))) => { match self.manager.paste(id,on) { Ok(_) => answer(); Err(r) => done(Err(login_said(self.data,"",r.message))) }; return }
       _ => ()
     }
     let text = match base_codec::json_get(args,"input") { Some(Str(s)) if s != "" => Some(s); _ => None }
@@ -43,7 +43,7 @@ fn Logins::act(self : Logins, args : base_codec::Json, starter : station_devices
       _ => None
     }
     if text.is_none() && key.is_none() { done(Ok(self.told(view,id))); return }
-    match self.manager.input(id,text,key) { Err(r) => { done(Err(r.message)); return }; Ok(_) => () }
+    match self.manager.input(id,text,key) { Err(r) => { done(Err(login_said(self.data,"",r.message))); return }; Ok(_) => () }
     if !self.flush(id) { done(Err("login input buffer full or closed")); return }
     self.after_settled(id,LOGIN_INPUT_WAIT_MS,answer)
     return
@@ -191,6 +191,20 @@ fn home_of(data : String) -> Option[String] {
   }
 }
 
+/// Whether `session` is a chat of `ws` here. An error where that cannot be said now (its store, or a chat of the home
+/// workspace while `home` cannot be read): never a no, which would refuse for good what may be told again.
+fn login_session_in(db : sql_db::Db, session : String, home : Option[String], ws : String) -> Result[Bool,String] {
+  match db.first("SELECT ws FROM sessions WHERE key=?1",[base_codec::json_str(session)]) {
+    Err(e) => Err(e.message)
+    Ok(None) => Ok(false)
+    Ok(Some(row)) => match (optional(text_column(row,"ws")),home) {
+      (Some(own),_) => Ok(own == ws)
+      (None,Some(h)) => Ok(h == ws)
+      (None,None) => Err("this station's workspace cannot be read now")
+    }
+  }
+}
+
 // Another station's request of a login (module.ts `bus.on("login.")`): its agent's call acted on here, or a login of
 // this station's agents there telling them of it.
 fn Remoting::login_request(self : Remoting, req : host_mesh::PeerRequest, request : base_codec::Json) -> Unit {
@@ -224,11 +238,14 @@ fn Remoting::login_request(self : Remoting, req : host_mesh::PeerRequest, reques
       }
       // (only of a login this station's agent asked that station for, in that workspace, still waited on)
       let ours = match self.logins.sent.get(login_sent_key(req.peer,login)) { Some(p) => p.station == req.peer && p.workspace == req.workspace && p.session == session; None => false }
-      let known = match self.db.first("SELECT 1 FROM sessions WHERE key=?1 AND COALESCE(ws,?2)=?3",[base_codec::json_str(session),base_codec::json_str(home_of(self.data).unwrap_or("")),base_codec::json_str(req.workspace)]) { Ok(Some(_)) => true; _ => false }
+      let known = match login_session_in(self.db,session,home_of(self.data),req.workspace) {
+        Ok(v) => v
+        Err(why) => { req.answer(Err(why)); return }
+      }
       // (an end told again after its answer was lost: taken once, answered as taken)
       let told_before = prop(request,"ended") is Bool(true) && (match self.logins.ended_sent.get(login_sent_key(req.peer,login)) { Some(p) => p.station == req.peer && p.workspace == req.workspace && p.session == session; None => false })
       if !ours && told_before { req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]),None))); return }
-      if !ours || !known || text == "" { req.answer(Err("no such login of this station's")); return }
+      if !ours || !known || text == "" { req.reject("no such login of this station's"); return }
       if prop(request,"ended") is Bool(true) {
         let k = login_sent_key(req.peer,login)
         match self.logins.sent.get(k) { Some(p) => self.logins.ended_sent.set(k,p); None => () }
@@ -328,7 +345,7 @@ fn Remoting::login_route(self : Remoting, pool : WaitPool, stop : host_runtime::
   let parts : Array[String] = []
   for p in path.split("/") { if p != "" { parts.push(p) } }
   let out = fn(status : Int, body : base_codec::Json) -> Option[Option[host_http::Reply]] { Some(Some(host_http::Reply::{status:status,body:base_codec::json_stringify(body)})) }
-  let no = fn(status : Int, why : String) -> Option[Option[host_http::Reply]] { Some(Some(login_refused(status,why))) }
+  let no = fn(status : Int, why : String) -> Option[Option[host_http::Reply]] { Some(Some(login_refused(status,login_said(self.data,station_ops::core_lang_of(ask.headers),why)))) }
   if parts.length() == 1 && ask.method == "GET" {
     let all : Array[base_codec::Json] = []
     let listed : Array[String] = []

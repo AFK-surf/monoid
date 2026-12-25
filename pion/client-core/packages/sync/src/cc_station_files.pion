@@ -493,8 +493,8 @@ fn ClientCore::station_file_stream(
             let error = match mesh::mesh_error_of(e) {
               Some(m) => protocol::CoreError::{ code: m.code, message: m.message }
               None =>
-              match station_mesh_refusal_json(e) {
-                Some(refusal) => protocol::CoreError::{ code: j_str(refusal, "code"), message: link_failure_words(e, self.lang, origin=self.cloud_origin) }
+              match handshake_refusal_core_error(e, self.lang, self.cloud_origin) {
+                Some(ce) => ce
                 None =>
                 if effect_error_text(e) == IDLE_TIMEOUT {
                   protocol::CoreError::{ code: "timeout", message: i18n::tr(self.lang, "core-logic.mesh.timed_out") }
@@ -795,6 +795,7 @@ fn ClientCore::kept_first_step(self : ClientCore, kf : KeptFirst, at : Int64) ->
     let pieces : Array[Bytes] = []
     let head : Array[PartHead] = []
     let sent : Array[Int64] = [0L]
+    let head_mismatch : Array[Bool] = [false]
     match kf.held {
       Some(held) => if !held.stopped {
         // Cancellation releases the range without calling its completion. Keep the matching prefix here.
@@ -812,13 +813,18 @@ fn ClientCore::kept_first_step(self : ClientCore, kf : KeptFirst, at : Int64) ->
       if sink.is_none() {
         out.push(piece)
       }
-      match sink {
-        Some(f) => f(piece)
-        None => ()
+      if !head_mismatch[0] {
+        match sink {
+          Some(f) => f(piece)
+          None => ()
+        }
       }
     }, fn(h : PartHead) -> Unit {
       if head.length() == 0 {
         head.push(h)
+      }
+      if sink.is_some() && (from_here[0] || at > offset) && !same(h) {
+        head_mismatch[0] = true
       }
     }, fn(res : Result[PartGot, FileFail]) -> Unit {
       match kf.held {
@@ -876,8 +882,8 @@ fn ClientCore::kept_first_step(self : ClientCore, kf : KeptFirst, at : Int64) ->
             got.push(answer)
           }
           if !same(answer.head) {
-            // another file than the one kept: none of what was kept goes with it
-            if from_here[0] && sink.is_some() {
+            // another file than the one kept or already streamed: none of what was sent goes with it
+            if (from_here[0] || at > offset) && sink.is_some() {
               changed()
               return
             }

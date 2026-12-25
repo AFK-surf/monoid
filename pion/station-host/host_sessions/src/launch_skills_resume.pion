@@ -1,3 +1,4 @@
+import "host_upkeep"
 import "locate"
 import "nodepath"
 import "station_sys"
@@ -207,7 +208,7 @@ fn claude_bring_transcript(w : World, home : String, session_id : String, cwd : 
   let here = dir + "/" + session_id + ".jsonl"
   if here == found { return }
   let _ = station_sys::mkdir_p(dir)
-  if !hard_link(found, here) && !station_sys::symlink(found, here, is_dir=false) {
+  if host_upkeep::hard_link(found, here) != 0 && !station_sys::symlink(found, here, is_dir=false) {
     io_eprintln(w, "claude: could not bring transcript for session " + session_id + " to " + here)
   }
 }
@@ -329,7 +330,7 @@ fn claude_is_long_chat_note(para : String, expected_threads : String) -> Bool {
 // fresh `--session-id` because the prior transcript was missing. Preserves any leading `[Delivered at ... (UTC)]\n`
 // header on the first text block, preserves all non-text blocks (e.g. images) and extra JSON fields, skips `/compact`
 // and empty prompts, and deduplicates strictly against the first text block's leading note paragraph(s).
-fn claude_prompt_with_resume_lost(prompt : String, input : RunnerInput, resume_lost : Bool) -> String {
+fn claude_prompt_with_resume_lost(prompt : String, input : RunnerInput, resume_lost : Bool, claude_home~ : String = station_sys::env_homedir() + "/.claude") -> String {
   if !resume_lost || prompt == "" || input.compact { return prompt }
   let root_fields : Array[(String, base_codec::Json)] = match base_codec::json_parse(prompt.trim()) {
     Ok(Obj(fs)) => {
@@ -402,7 +403,7 @@ fn claude_prompt_with_resume_lost(prompt : String, input : RunnerInput, resume_l
       }
     }
   }
-  let note = if already_has_long { expected_lost } else { expected_full }
+  let note = acp_resume_lost_from_disk(input.data, input.key, already_has_long=already_has_long, claude_home=Some(claude_home))
   let next_content : Array[base_codec::Json] = if first_text_idx >= 0 {
     let block_fields : Array[(String, base_codec::Json)] = match content[first_text_idx] {
       Obj(fs) => {

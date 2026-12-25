@@ -86,7 +86,7 @@ pub fn sent_reset() -> Unit {
 /// outbox entry of its words, by a key of its own ("local:n"); the first of this device's own rows not there when it
 /// was sent (an outbox entry, or a message after the newest there then: what it became) is it, from then on by that
 /// row's key. (An older page of the chat read meanwhile has the viewer's own messages in it, not there when it was sent
-/// either: taken for it, it left the list and its words had nowhere to fly, pengxiao 2026-10-25.)
+/// either: taken for it, it left the list and its words had nowhere to fly, 2026-10-25.)
 pub struct LocalSent {
   pub row : Outgoing
   pub before : collections::OrderedMap[String, Bool]

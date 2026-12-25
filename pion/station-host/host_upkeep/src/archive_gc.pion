@@ -53,7 +53,7 @@ fn CloudArchive::drain_delete_queue(self : CloudArchive, db : sql_db::Db,limit :
   for group in groups.keys() {
     let jobs = groups[group]
     let failed : Map[Int64,String] = Map::new()
-    if !searched {
+    if !searched && !self.is_stopping() {
       let first = jobs[0]
       for t in targets {
         if archive_matches(t,first.target_id,first.target_scope) && self.has_unverified_recovery(db,t).unwrap_or(true) {
@@ -64,18 +64,27 @@ fn CloudArchive::drain_delete_queue(self : CloudArchive, db : sql_db::Db,limit :
       }
     }
     let result = self.delete_batch(db,jobs,failed)
-    // A failed local acknowledgement must keep the rest of its chain too.
-    let blocked : Map[String,String] = Map::new()
-    for job in jobs {
-      if let Some(e) = blocked.get(job.chain) { failed.set(job.id,e) }
-      let status = match failed.get(job.id) { Some(e) => Err(e); None => result }
-      match status {
-        Ok(_) => match station_store::cloud_delete_queue_done(db,job.id) {
-          Ok(_) => done+=1
-          Err(e) => { blocked.set(job.chain,e.message); (self.cfg.log_warn)(e.message) }
+    // What a stop cut short is no failure of its target: its rows stay as they are, no attempt counted, and the next
+    // process goes on in the same order. The rest is kept whole or, the store stopped already, not at all: a deletion
+    // published and still queued is found done when it is tried again.
+    let stopped = self.is_stopping()
+    if !stopped || result.is_ok() {
+      let _ = self.settled(fn() -> Result[Unit,String] {
+        // A failed local acknowledgement must keep the rest of its chain too.
+        let blocked : Map[String,String] = Map::new()
+        for job in jobs {
+          if let Some(e) = blocked.get(job.chain) { failed.set(job.id,e) }
+          let status = match failed.get(job.id) { Some(e) => Err(e); None => result }
+          match status {
+            Ok(_) => match station_store::cloud_delete_queue_done(db,job.id) {
+              Ok(_) => done+=1
+              Err(e) => { blocked.set(job.chain,e.message); (self.cfg.log_warn)(e.message) }
+            }
+            Err(e) => { blocked.set(job.chain,e); if !stopped { let _ = station_store::cloud_delete_queue_fail(db,job.id,e) } }
+          }
         }
-        Err(e) => { blocked.set(job.chain,e); let _ = station_store::cloud_delete_queue_fail(db,job.id,e) }
-      }
+        Ok(())
+      })
     }
     archive_busy.with_lock(fn(held) {
       let active = held[self.cfg.data]
@@ -83,7 +92,11 @@ fn CloudArchive::drain_delete_queue(self : CloudArchive, db : sql_db::Db,limit :
       if active.length()==0 { let _ = held.remove(self.cfg.data) }
     })
     cloud_delete_group_settled(self.cfg.data,group)
-    match result { Err(e) => (self.cfg.log_warn)("Archive deletion deferred: "+e); Ok(_) => wake_manual_compaction() }
+    match result {
+      Err(_) if stopped => (self.cfg.log_info)("Archive deletion cancelled")
+      Err(e) => (self.cfg.log_warn)("Archive deletion deferred: "+e)
+      Ok(_) => wake_manual_compaction()
+    }
   }
   Ok(done)
 }
@@ -153,7 +166,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
     }
     for pair in cloud_catalog_scopes(db,t)? {
       if workspace!="" && workspace!=pair.0 { continue }
-      if force && self.is_stopping() { return Err("Backup cleanup stopped") }
+      if self.is_stopping() { return if force { Err("Backup cleanup stopped") } else { Ok(()) } }
       if !force && !compact_needed_locally(db, t, pair.0, pair.1, now)? { continue }
       let result = with_catalog_write_lock(t,pair.0,pair.1,fn() { self.is_stopping() },fn() -> Result[Unit,String] {
         let cat = self.catalog(db,t,pair.0,pair.1)?
@@ -165,7 +178,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
         let sweep = !force && sweep_due(db,cat,now)?
         if !sweep && !cat.root_rows.contains("v:pending") && !cat.compaction_due(now,force)? { return Ok(()) }
         self.mark_archives(db,cat,[],sweep_at=if sweep { Some(now) } else { None })?
-        if force && self.is_stopping() { return Err("Backup cleanup stopped") }
+        if self.is_stopping() { return Err("Backup cleanup stopped") }
         cat.compact_bundles(now,force)?
         if cat.changed() { cat.commit([],now)? }
         if sweep { record_sweep(db,cat,now)? }
@@ -239,6 +252,7 @@ fn CloudArchive::mark_archives(self : CloudArchive, db : sql_db::Db,cat : Catalo
     }
   }
   let visit = fn(m : station_replica::CloudManifest,text : String,old : Bool) -> Result[Unit,String] {
+    self.going()?
     let id = m.archive_id
     let sha = crypto::sha256_hex(text.to_bytes())
     let receipt = receipts.get(id)
@@ -349,22 +363,30 @@ fn CloudArchive::mark_archives(self : CloudArchive, db : sql_db::Db,cat : Catalo
     }
   }
   self.finish_legacy(db,cat,roots,receipts,legacy,false,defer_shared=defer_shared)?
-  cat.commit(events,at)?
-  for pair in changed {
-    let m = pair.0
-    let prior = pair.2
-    for r in catalog_sql(station_store::cloud_receipts(db,prior.conversation_key))? {
-      if r.archive_id!=m.archive_id || r.ws!=m.ws || r.origin!=m.origin || r.manifest_sha256!=prior.manifest_sha256 { continue }
-      if !archive_matches(t,r.target_id,receipt_target_scope(db,r)?) { continue }
-      // Only update the receipt that still names this archive. Never recreate
-      // a receipt that another deletion removed during publication.
-      let _ = catalog_sql(db.run("UPDATE cloud_archives SET manifest_key=?1,manifest_sha256=?2,max_entry_n_json=?3,target_scope=?4 " +
-        "WHERE conversation_key=?5 AND target_id=?6 AND archive_id=?7 AND manifest_sha256=?8 AND ws=?9 AND origin=?10 " +
-        "AND (target_scope=?4 OR target_scope='') AND (evicted_at IS NOT NULL OR touched_at IS NOT NULL)",
-        [base_codec::json_str("a:"+m.archive_id),base_codec::json_str(pair.1),base_codec::json_str(base_codec::json_stringify(m.max_entry_n_json)),
-          base_codec::json_str(binding),base_codec::json_str(r.conversation_key),base_codec::json_str(r.target_id),
-          base_codec::json_str(m.archive_id),base_codec::json_str(r.manifest_sha256),base_codec::json_str(m.ws),base_codec::json_str(m.origin)]))?
+  let receipted = fn() -> Result[Unit,String] {
+    for pair in changed {
+      let m = pair.0
+      let prior = pair.2
+      for r in catalog_sql(station_store::cloud_receipts(db,prior.conversation_key))? {
+        if r.archive_id!=m.archive_id || r.ws!=m.ws || r.origin!=m.origin || r.manifest_sha256!=prior.manifest_sha256 { continue }
+        if !archive_matches(t,r.target_id,receipt_target_scope(db,r)?) { continue }
+        // Only update the receipt that still names this archive. Never recreate
+        // a receipt that another deletion removed during publication.
+        let _ = catalog_sql(db.run("UPDATE cloud_archives SET manifest_key=?1,manifest_sha256=?2,max_entry_n_json=?3,target_scope=?4 " +
+          "WHERE conversation_key=?5 AND target_id=?6 AND archive_id=?7 AND manifest_sha256=?8 AND ws=?9 AND origin=?10 " +
+          "AND (target_scope=?4 OR target_scope='') AND (evicted_at IS NOT NULL OR touched_at IS NOT NULL)",
+          [base_codec::json_str("a:"+m.archive_id),base_codec::json_str(pair.1),base_codec::json_str(base_codec::json_stringify(m.max_entry_n_json)),
+            base_codec::json_str(binding),base_codec::json_str(r.conversation_key),base_codec::json_str(r.target_id),
+            base_codec::json_str(m.archive_id),base_codec::json_str(r.manifest_sha256),base_codec::json_str(m.ws),base_codec::json_str(m.origin)]))?
+      }
     }
+    Ok(())
   }
-  Ok(())
+  // (a deletion of what this commit retired that fails, or that a stop cuts, leaves the queue's rows for another try)
+  cat.commit(events,at,publish=fn(step) {
+    self.settled(fn() {
+      self.during("publish",step)?
+      self.during("receipts",receipted)
+    })
+  })
 }

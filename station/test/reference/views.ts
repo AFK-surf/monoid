@@ -629,6 +629,14 @@ export function chats(station: Store, viewer: Viewer, archived: boolean, scope: 
   return rows.map((row) => chatRow.rowFor(row, own));
 }
 
+/// An agent of a row that asks nothing: while its process runs, its open turn says no state yet (devices show it at work
+/// whatever it declared). It is said once the turn ended or the process no longer runs.
+function quietWhileRunning(a: Json): Json {
+  if (a.process !== "running" || a.lastTurn === null || a.lastTurn.endedAt !== null) return a;
+  const { ending: _e, need: _n, about: _a, waitSeconds: _s, waitFor: _f, waitWatch: _w, ...turn } = a.lastTurn;
+  return { ...a, lastTurn: { ...turn, declared: null } };
+}
+
 /// The chat list as the station makes it once for everyone who sees it (`chats` without a viewer): each row with its
 /// workspace (`ws`), what names it (`named`: the chat or Slack thread a name is taken from, by the one rule titles.ts
 /// has), who it is mine for (`mineOf`), its latest message and the latest before that its author did not write (`said`:
@@ -684,6 +692,8 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
       key, runtime: x.runtime, model: x.model, effort: x.effort, process: s.processes.get(x.key) ?? "cold",
       pending: stat?.pending ?? 0, lastTurn: stat?.lastTurn ? turnSummary(stat.lastTurn) : null,
     };
+    // (how many wait is said only once its process no longer runs)
+    if (v.process === "running") v.pending = 0;
     if (v.process === "coldFailed" || v.process === "warmFailed") {
       v.startFailed = true;
       v.process = v.process === "warmFailed" ? "warm" : "cold";
@@ -868,6 +878,7 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
       // With no card waiting: what an agent needs a person for all the same, the message that asks.
       const need = needView(api, t.thread.id, agents, dismissed, names);
       if (need !== null) row.need = need;
+      else row.agents = agents.map(quietWhileRunning);
     }
     const list = answered.get(t.thread.id);
     if (list !== undefined) {

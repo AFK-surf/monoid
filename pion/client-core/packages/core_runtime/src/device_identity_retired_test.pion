@@ -1,0 +1,275 @@
+// The retired signing key (`lock-signer-prev`, `device_identity_retired.pion`): kept and read back before another takes the
+// place of the one in use, whichever way; never put back over that one by a lock that names it again; told with the
+// other keys, its failure its own.
+
+import "base_codec"
+import "lock"
+import "sync"
+
+fn rt_must(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("device_identity_retired_test: " + msg)
+  }
+}
+
+fn rt_holds(keep : PubKeep, key : String, seed : Bytes) -> Bool {
+  match keep.sealed.get(key) {
+    Some(b) => b == seed
+    None => false
+  }
+}
+
+/// `keep`'s identity, a write of `fails`' key refused while it is named there, its keys read.
+fn rt_identity(keep : PubKeep, fails : Array[String]) -> DeviceIdentity {
+  let of = keep.identity()
+  let id = DeviceIdentity::new(IdentityKeep::{
+    ..of.keep,
+    set_sealed: fn(k, v, cb) { if fails.contains(k) { cb(Err("disk full")) } else { (of.keep.set_sealed)(k, v, cb) } },
+  })
+  match of.personal_keep { Some(p) => id.set_personal_keep(p); None => () }
+  id.read_base_k(fn(_) { () })
+  id.load_k(fn(r) { id.load_side_signers_bg(r, fn() { () }) })
+  id
+}
+
+/// `next` promoted: what it came to.
+fn rt_promote(keep : PubKeep, id : DeviceIdentity, next : Bytes, free : Bool) -> Bool {
+  let out : Array[SignerRead] = []
+  id.promote_next_signer_k(pub_id(next), fn(_key) { free }, fn(k, cb) { keep.sealed.remove(k); cb(Ok(())) }, fn(r) { out.push(r) })
+  rt_must(out.length() == 1, "answered once")
+  match out[0] { SignerRead::Kept(i) => i == pub_id(next); _ => false }
+}
+
+test "retired key: kept before the next one takes its place; cut short between, a new start does it whole" {
+  let k1 = fb246_seed(221)
+  let k2 = fb246_seed(222)
+  let keep = PubKeep::new()
+  keep.sealed.set(SIGNER_KEY, k1.slice(0, 32))
+  keep.sealed.set(SIGNER_NEXT_KEY, k2.slice(0, 32))
+  let fails = [SIGNER_KEY]
+  let id = rt_identity(keep, fails)
+  rt_must(!rt_promote(keep, id, k2, true), "the replacement not written")
+  rt_must(rt_holds(keep, SIGNER_PREV_KEY, k1) && rt_holds(keep, SIGNER_KEY, k1) && rt_holds(keep, SIGNER_NEXT_KEY, k2), "K1 kept twice, K2 as it was")
+  rt_must(id.signer_id() == Some(pub_id(k1)), "K1 still in use")
+  // The process gone here; another begins on the same store.
+  fails.clear()
+  let again = rt_identity(keep, fails)
+  rt_must(again.signer_id() == Some(pub_id(k1)) && again.next_signer_id() == Some(pub_id(k2)) && again.prev_signer_id().is_none(), "a retired key that is the one in use is none")
+  // (no lock is asked whether it is free: it is the one to retire)
+  rt_must(rt_promote(keep, again, k2, false), "done whole")
+  rt_must(rt_holds(keep, SIGNER_PREV_KEY, k1) && rt_holds(keep, SIGNER_KEY, k2) && !keep.sealed.contains(SIGNER_NEXT_KEY), "each in its slot")
+  rt_must(again.signer_id() == Some(pub_id(k2)) && again.prev_signer_id() == Some(pub_id(k1)), "both in hand")
+  let said = "entry".to_bytes()
+  rt_must(again.sign_with(pub_id(k1), said).is_some() && again.sign_with(pub_id(k1), said) != again.sign(said), "K1 signs where asked for by its id")
+}
+
+test "retired key: a slot not to be written over, or not kept as written, leaves the key in use where it is" {
+  let k1 = fb246_seed(223)
+  let k2 = fb246_seed(224)
+  let old = fb246_seed(225)
+  for case in ["in use", "unread", "damaged", "unwritten", "free"] {
+    let keep = PubKeep::new()
+    keep.sealed.set(SIGNER_KEY, k1.slice(0, 32))
+    keep.sealed.set(SIGNER_NEXT_KEY, k2.slice(0, 32))
+    let slot = if case == "damaged" { old.slice(0, 9) } else { old.slice(0, 32) }
+    keep.sealed.set(SIGNER_PREV_KEY, slot)
+    let id = rt_identity(keep, if case == "unwritten" { [SIGNER_PREV_KEY] } else { [] })
+    if case == "unread" {
+      keep.fails.set("sealed:" + SIGNER_PREV_KEY, "storage.get: EIO")
+    }
+    let went = rt_promote(keep, id, k2, case != "in use")
+    if case == "free" {
+      rt_must(went && rt_holds(keep, SIGNER_PREV_KEY, k1) && rt_holds(keep, SIGNER_KEY, k2), "no lock's: written over")
+    } else {
+      rt_must(!went && id.signer_id() == Some(pub_id(k1)) && keep.signer_sets.length() == 0, case + ": K1 in use")
+      rt_must(match keep.sealed.get(SIGNER_PREV_KEY) { Some(b) => b == slot; None => false }, case + ": its slot as it was")
+      rt_must(rt_holds(keep, SIGNER_NEXT_KEY, k2), case + ": K2 kept for the next try")
+    }
+  }
+}
+
+/// `id` asked for `want`, which the storage from before keeps: whether that was looked at, and whether it was written.
+fn rt_recover(id : DeviceIdentity, want : Bytes) -> (Bool, Bool) {
+  let looked = [false]
+  let out : Array[Bool] = []
+  id.recover_signer_k(pub_id(want), fn() { true }, fn(_key, cb) { looked[0] = true; cb(Ok([want.slice(0, 32)])) }, fn(_key) { true }, fn(_settled, wrote) { out.push(wrote) })
+  rt_must(out.length() == 1, "answered once")
+  (looked[0], out[0])
+}
+
+test "retired key: the storage from before never puts it back over the key in use; another one found there retires that first" {
+  let k1 = fb246_seed(226)
+  let k2 = fb246_seed(227)
+  let lost = fb246_seed(228)
+  for unread in [false, true] {
+    let keep = PubKeep::new()
+    keep.sealed.set(SIGNER_KEY, k2.slice(0, 32))
+    keep.sealed.set(SIGNER_PREV_KEY, k1.slice(0, 32))
+    let id = rt_identity(keep, [])
+    if unread {
+      keep.fails.set("sealed:" + SIGNER_PREV_KEY, "storage.get: EIO")
+    }
+    rt_must(rt_recover(id, k1) == (false, false), "neither looked for nor written")
+    rt_must(id.signer_id() == Some(pub_id(k2)) && rt_holds(keep, SIGNER_KEY, k2) && keep.signer_sets.length() == 0, "K2 in use")
+    if !unread {
+      rt_must(rt_recover(id, lost) == (true, true), "one lost is found")
+      rt_must(id.signer_id() == Some(pub_id(lost)) && rt_holds(keep, SIGNER_KEY, lost), "in use again")
+      rt_must(rt_holds(keep, SIGNER_PREV_KEY, k2) && id.prev_signer_id() == Some(pub_id(k2)), "K2 kept as the retired one")
+    }
+  }
+}
+
+test "retired key: an unmoved lock back on K1 with K1 in the storage from before too: K2 stays in use and the lock is put on it" {
+  let was = pub_save()
+  let k1 = fb246_seed(229)
+  let k2 = fb246_seed(230)
+  let keep = PubKeep::new()
+  keep.sealed.set(SIGNER_KEY, k2.slice(0, 32))
+  keep.sealed.set(SIGNER_PREV_KEY, k1.slice(0, 32))
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [])
+  send(h, sess, "{\"id\":40,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  let _ = sess.core.load_person_lock_json(base_codec::json_null(), "u-a")
+  let id = keep.identity()
+  sess.identity = Some(id)
+  let looked = [0]
+  sess.core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] { id.sign(bytes) }))
+  wire_self_heal_and_dual_key(sess, id)
+  wire_lock_signer_recovery(sess.core, id, fn(_key, cb) { looked[0] += 1; cb(Ok([k1.slice(0, 32)])) }, fn() { tell_device_identity(sess, id) })
+  // A lock of another genesis key, this device in it by K1: whatever wrote it, this is what is held.
+  rd_hold(sess.core, IT_WS1, rd_genesis(IT_WS1, k1, pub_id(k1), pub_id(fb246_seed(231))))
+  let read = pub_read(sess, id)
+  rt_must(read.length() == 1 && read[0].is_ok(), "read whole")
+  rt_must(sess.core.device_sign_key == Some(pub_id(k2)) && sess.core.device_prev_sign_key == Some(pub_id(k1)), "both told")
+  let view = sess.core.safe_mode_view_for(IT_WS1)
+  rt_must(view.signs, "it signs there with K1")
+  rd_settle([(h, sess)])
+  let said = rd_commit(h, IT_WS1)
+  rt_must(said.contains(pub_id(k2)), "put on K2: " + said)
+  rd_settle([(h, sess)])
+  let _ = sess.core.safe_mode_view_for(IT_WS1)
+  rd_settle([(h, sess)])
+  rt_must(looked[0] == 0 && keep.signer_sets.length() == 0, "the storage from before not asked, nothing written over K2")
+  rt_must(id.signer_id() == Some(pub_id(k2)) && rt_holds(keep, SIGNER_KEY, k2) && rt_holds(keep, SIGNER_PREV_KEY, k1), "each as it was")
+  rt_must(sess.core.lock_key_unused(pub_id(k1)) && !sess.core.lock_key_unused(pub_id(k2)) && !keep.sealed.contains(SIGNER_NEXT_KEY), "the lock on K2, no key made")
+  // An account mounted after is told both.
+  let hb = Harness::new()
+  let late = signed_in_session(hb)
+  late.identity = Some(id)
+  late.slots.primary = Some(sess)
+  sess.slots.others.push(late)
+  wire_slot_identity(late)
+  rt_must(late.core.device_sign_key == Some(pub_id(k2)) && late.core.device_prev_sign_key == Some(pub_id(k1)), "the account mounted after too")
+  was.restore()
+}
+
+test "retired key: one a lock still names, its slot lost since it was read, is sealed there again and nothing takes the key in use's place" {
+  let was = pub_save()
+  let p = fb246_seed(236)
+  let k1 = fb246_seed(237)
+  let lost = fb246_seed(238)
+  let other = fb246_seed(239)
+  for fails in [false, true] {
+    let keep = PubKeep::new()
+    keep.sealed.set(SIGNER_KEY, k1.slice(0, 32))
+    keep.sealed.set(SIGNER_PREV_KEY, p.slice(0, 32))
+    let refused : Array[String] = []
+    let id = rt_identity(keep, refused)
+    // Two accounts of this device: one's lock names P, another's a key only the storage from before has.
+    let session = fn(ws : String, sk : Bytes) -> (Harness, RuntimeSession) {
+      let h = Harness::new()
+      let sess = signed_in_session(h)
+      read_me(h, sess)
+      answer_me(h, [ws])
+      answer_workspace(h, ws, [])
+      send(h, sess, "{\"id\":40,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + ws + "\"}}")
+      let _ = sess.core.load_person_lock_json(base_codec::json_null(), "u-a")
+      sess.identity = Some(id)
+      sess.core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] { id.sign(bytes) }))
+      wire_self_heal_and_dual_key(sess, id)
+      sess.core.set_prev_signer_status(id.prev_signer_status())
+      let _ = sess.core.set_device_identity(id.base_id(), id.signer_id(), prev_sign_key=Some(id.prev_signer_id()), heal=false)
+      rd_hold(sess.core, ws, rd_genesis(ws, sk, pub_id(sk), pub_id(other)))
+      (h, sess)
+    }
+    let (_, a) = session(IT_WS1, p)
+    let (hb, b) = session(IT_WS2, lost)
+    b.slots.primary = Some(a)
+    a.slots.others.push(b)
+    a.core.set_all_slots_for_heal(Some(fn() { [a.core, b.core] }))
+    b.core.set_all_slots_for_heal(Some(fn() { [a.core, b.core] }))
+    let looked = [0]
+    wire_lock_signer_recovery(b.core, id, fn(_key, cb) { looked[0] += 1; cb(Ok([lost.slice(0, 32)])) }, fn() { () })
+    rt_must(!b.core.lock_key_unused(pub_id(p)), "P named by the first account's lock")
+    keep.sealed.remove(SIGNER_PREV_KEY)
+    if fails { refused.push(SIGNER_PREV_KEY) }
+    let _ = b.core.safe_mode_view_for(IT_WS2)
+    rd_settle([(hb, b)])
+    rt_must(looked[0] == 1, "the other's lock had its key looked for")
+    rt_must(id.signer_id() == Some(pub_id(k1)) && rt_holds(keep, SIGNER_KEY, k1) && keep.signer_sets.length() == 0, "K1 in use, not written over")
+    rt_must(id.prev_signer_id() == Some(pub_id(p)) && id.sign_with(pub_id(p), "x".to_bytes()).is_some(), "P signs")
+    rt_must(a.core.secure_fault().is_none() && b.core.secure_fault().is_none(), "no fault of the device")
+    let next = rt_identity(keep, [])
+    rt_must(next.signer_id() == Some(pub_id(k1)), "the next run on K1")
+    if fails {
+      rt_must(!keep.sealed.contains(SIGNER_PREV_KEY), "not written: only refused")
+    } else {
+      rt_must(rt_holds(keep, SIGNER_PREV_KEY, p) && next.prev_signer_id() == Some(pub_id(p)), "P there for the next run")
+    }
+  }
+  // Another key in the slot, no lock's, and P in hand still one's: neither is written.
+  let keep = PubKeep::new()
+  keep.sealed.set(SIGNER_KEY, k1.slice(0, 32))
+  keep.sealed.set(SIGNER_NEXT_KEY, lost.slice(0, 32))
+  keep.sealed.set(SIGNER_PREV_KEY, p.slice(0, 32))
+  let id = rt_identity(keep, [])
+  keep.sealed.set(SIGNER_PREV_KEY, other.slice(0, 32))
+  let promote = fn(free : (String) -> Bool) -> Bool {
+    let out : Array[SignerRead] = []
+    id.promote_next_signer_k(pub_id(lost), free, fn(k, cb) { keep.sealed.remove(k); cb(Ok(())) }, fn(r) { out.push(r) })
+    match out[0] { SignerRead::Kept(_) => true; _ => false }
+  }
+  rt_must(!promote(fn(key) { key != pub_id(p) }) && rt_holds(keep, SIGNER_PREV_KEY, other) && rt_holds(keep, SIGNER_KEY, k1), "each as it was")
+  // P no lock's any more, its slot lost: nothing left to keep.
+  keep.sealed.remove(SIGNER_PREV_KEY)
+  rt_must(promote(fn(_key) { true }) && rt_holds(keep, SIGNER_PREV_KEY, k1) && rt_holds(keep, SIGNER_KEY, lost), "replaced, K1 retired")
+  was.restore()
+}
+
+test "retired key: its slot unread or damaged is its failure alone: the device not at fault, no key looked for in its place" {
+  let was = pub_save()
+  let k1 = fb246_seed(232)
+  let k2 = fb246_seed(233)
+  for case in ["unread", "damaged"] {
+    let keep = PubKeep::new()
+    keep.sealed.set(SIGNER_KEY, k2.slice(0, 32))
+    keep.sealed.set(SIGNER_PREV_KEY, if case == "damaged" { k1.slice(0, 9) } else { k1.slice(0, 32) })
+    if case == "unread" {
+      keep.fails.set("sealed:" + SIGNER_PREV_KEY, "storage.get: EIO")
+    }
+    let sess = signed_in_session(Harness::new())
+    let id = keep.identity()
+    sess.identity = Some(id)
+    let read = pub_read(sess, id)
+    rt_must(read.length() == 1 && read[0].is_ok() && sess.core.secure_fault().is_none(), case + ": no fault")
+    rt_must(sess.core.device_sign_key == Some(pub_id(k2)) && sess.core.device_prev_sign_key.is_none(), case + ": K2 told, no retired one")
+    rt_must(id.prev_signer_status() == "failed" && rt_recover(id, k1) == (false, false), case + ": nothing put in K2's place")
+  }
+  was.restore()
+}
+
+test "retired key: a public key kept beside its slot in secure/v2, as the others'" {
+  let sv = SecureV2State::new()
+  let m = Fb246Mem::new("files")
+  let _ = bootstrap_secure_v2(sv, "/retired/peek", fb246_host(m))
+  let k1 = fb246_seed(234)
+  v2_set_k(sv, SIGNER_PREV_KEY, false, k1, fn(r) { rt_must(r.is_ok(), "kept") })
+  rt_must(v2_peek_pub_key(sv, SIGNER_PREV_KEY, false) == Ok(Some(pub_id(k1))), "its public key readable")
+  let bad : Array[Bool] = []
+  v2_set_k(sv, SIGNER_PREV_KEY, false, k1.slice(0, 9), fn(r) { bad.push(r.is_err()) })
+  rt_must(bad == [true], "no seed, not kept")
+  sv.reset()
+}

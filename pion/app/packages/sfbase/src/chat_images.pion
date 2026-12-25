@@ -7,7 +7,7 @@ import "ui"
 // Chats' pictures as their messages show them (`station.file` with `thumb`, `station.poster`), asked of the core once
 // each and kept as images: "" while one comes, "!" when it could not be had. One its station could not be reached for
 // (the network, the station away: any failure but the station saying it has none) is asked again, not kept failed
-// for the app's life (pengxiao, 2026-10-25): when its station is reached again, when its chat is opened again, when it
+// for the app's life (2026-10-25): when its station is reached again, when its chat is opened again, when it
 // is pressed (`again`). How far one has come while it comes, as the core says it (`coming`), for its message to show.
 
 ///|
@@ -421,13 +421,21 @@ pub fn ChatImages::held(self : ChatImages, id : String) -> Bool {
 pub fn ChatImages::again(self : ChatImages, station : String) -> Unit {
   let ids = collections::ordered_map_iter_lazy(self.unreached).filter(fn(e) { station == "" || e.1 == station }).map(fn(e) { e.0 }).to_array()
   for id in ids {
-    self.unreached.remove(id)
-    self.keys.remove(id)
-    self.coming.remove(id)
-    self.since.remove(id)
-    self.tell(id)
-    self.tell_coming(id)
+    self.retry(id)
   }
+}
+
+///|
+/// Picture `id`, which failed (for want of its station or not), asked again from the next frame on: what a press on it
+/// asks. One coming or here is left as it is.
+pub fn ChatImages::retry(self : ChatImages, id : String) -> Unit {
+  guard self.keys.get(id) == Some("!") else { return }
+  self.unreached.remove(id)
+  self.keys.remove(id)
+  self.coming.remove(id)
+  self.since.remove(id)
+  self.tell(id)
+  self.tell_coming(id)
 }
 
 ///|

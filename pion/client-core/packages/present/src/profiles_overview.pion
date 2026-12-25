@@ -3,7 +3,9 @@
 // calls only spares work), `poolOf` and `#9994`'s `neededFor` / `planForWeight` (`neededPlan`): each pool's
 // allowance left hour by hour from two days back to a week on, its pace, the hours it goes without and how many more
 // accounts of its usual plan would keep it from going without. Its accounts and their hours are
-// `profiles_pools.pion`'s; the exponential weights are the TypeScript core's doubles, bit for bit.
+// `profiles_pools.pion`'s; the exponential weights are the TypeScript core's doubles, bit for bit. Unlike the TypeScript
+// core, the pace is read of the hours on record alone (`known`): never made up of the cycle's average where few are
+// known, and none said (no hour it runs out) where less than one is.
 
 import "base_codec"
 
@@ -690,26 +692,31 @@ pub fn ov_pool_of(spec : OvSpec, now : Double, offset_min : Int) -> base_codec::
     }
     past_burn.push(b)
   }
+  // Hours before the first one on record are not known: they weigh nothing (`ov_past_of`), the hour it fell in only
+  // for its part after it, and a pool known less than an hour has no pace said.
+  let mut known_most = 0.0 - 1.0 / 0.0
+  for p in pasts {
+    known_most = ov_max(known_most, p.known)
+  }
+  let known_f = ov_clamp(known_most, 0.0, OV_HISTORY_HOURS.to_double())
+  let hour_known = known_f >= 1.0
+  let part = fn(j : Int) -> Double { ov_clamp(known_f - j.to_double(), 0.0, 1.0) }
   let recent_w = ov_recent_weights()
   let mut recent_sum = 0.0
-  for w in recent_w {
-    recent_sum = recent_sum + w
+  for j, w in recent_w {
+    recent_sum = recent_sum + w * part(j)
   }
   let mut recent = 0.0
   for j in 0..<OV_RECENT_HOURS {
     recent += recent_w[j] * past_burn[j]
   }
-  recent = recent / recent_sum
-  let mut known_most = 0.0 - 1.0 / 0.0
-  for p in pasts {
-    known_most = ov_max(known_most, p.known)
-  }
-  let known = ov_max(1.0, ov_math_round(known_most)).to_int()
+  recent = if hour_known { recent / recent_sum } else { 0.0 }
+  let known = known_f.ceil().to_int()
   let mut known_sum = 0.0
   for j in 0..<known {
     known_sum = known_sum + past_burn[j]
   }
-  let mean_known = known_sum / known.to_double()
+  let mean_known = if hour_known { known_sum / known_f } else { 0.0 }
   let mut cycle_avg = 0.0
   for i, s in active {
     match s.long {
@@ -729,15 +736,15 @@ pub fn ov_pool_of(spec : OvSpec, now : Double, offset_min : Int) -> base_codec::
       }
     }
   }
-  let base = if known >= 24 { mean_known } else { (known.to_double() * mean_known + (24 - known).to_double() * cycle_avg) / 24.0 }
+  let base = mean_known
   let sums : Array[Double] = Array::make(24, 0.0)
   let counts : Array[Double] = Array::make(24, 0.0)
   for j in 0..<known {
     let lh = ov_local_hour(now - (j.to_double() + 0.5) * OV_HOUR_MS, offset_min)
     sums[lh] = sums[lh] + past_burn[j]
-    counts[lh] = counts[lh] + 1.0
+    counts[lh] = counts[lh] + part(j)
   }
-  let mean = if known > 0 { known_sum / known.to_double() } else { 0.0 }
+  let mean = mean_known
   let diurnal : Array[Double] = []
   for lh in 0..<24 {
     diurnal.push(if mean > 0.0 { ov_clamp((sums[lh] + OV_DIURNAL_PRIOR * mean) / (counts[lh] + OV_DIURNAL_PRIOR) / mean, OV_DIURNAL_MIN, OV_DIURNAL_MAX) } else { 1.0 })
@@ -762,20 +769,80 @@ pub fn ov_pool_of(spec : OvSpec, now : Double, offset_min : Int) -> base_codec::
     traj.push(ov_clamp(sim.avail[h], 0.0, 100.0))
   }
   let will_starve : Array[Bool] = []
+  for h in 0..<OV_FUTURE_HOURS {
+    will_starve.push(ov_starves(sim, h))
+  }
+  // When it runs out is its weeks' (or months') alone, as if no five hours' window held it back: a window filling is
+  // a pause of a few hours, said apart (`shortFullHours`, `shortBackHours`), never as the pool run out.
+  let mut long_tanks : Array[OvTank] = []
+  let mut any_short = false
+  for t in tanks {
+    any_short = any_short || t.has_short
+    long_tanks.push(OvTank::{ ..t, has_short: false })
+  }
+  if !any_short {
+    long_tanks = tanks
+  }
+  let long_sim = if any_short { ov_simulate(long_tanks, demand, sim_buf) } else { sim }
+  let mut long_open = false
+  for t in tanks {
+    if t.locked_till <= 0.0 && t.left > 0.3 {
+      long_open = true
+    }
+  }
+  let pace_moving = recent > 0.05 || base > 0.05
   let mut first = -1
   for h in 0..<OV_FUTURE_HOURS {
-    let st = ov_starves(sim, h)
-    will_starve.push(st)
-    if st && first < 0 {
+    if first < 0 && ov_starves(long_sim, h) {
       first = h
     }
   }
-  let exhaust : Option[Int] = if now_avail <= 0.3 || (now_starved && (recent > 0.05 || base > 0.05)) {
+  let exhaust : Option[Int] = if now_avail <= 0.3 || (!long_open && pace_moving) {
     Some(0)
-  } else if first >= 0 {
+  } else if hour_known && first >= 0 {
     Some(first + 1)
   } else {
     None
+  }
+  // The first pause a five hours' window makes before then, and when it ends where that is known: full now as the
+  // windows stand (weeks left, every open one's five hours spent), whatever the pace; back when the first of those
+  // renews, if a station said when.
+  let mut short_full : Option[Int] = None
+  let mut short_back : Option[Int] = None
+  if any_short && exhaust != Some(0) {
+    if now_starved && long_open {
+      short_full = Some(0)
+      let mut soonest = -1.0
+      for t in tanks {
+        if t.locked_till <= 0.0 && t.left > 0.3 && t.has_short && t.short_used >= 100.0 {
+          match t.short_reset_in {
+            Some(r) => if soonest < 0.0 || r < soonest { soonest = r }
+            None => ()
+          }
+        }
+      }
+      if soonest >= 0.0 {
+        short_back = Some(ov_max(1.0, soonest.ceil()).to_int())
+      }
+    } else {
+      let till = match exhaust { Some(x) => x; None => OV_FUTURE_HOURS + 1 }
+      let mut at = -1
+      for h in 0..<OV_FUTURE_HOURS {
+        if at < 0 && will_starve[h] && !ov_starves(long_sim, h) {
+          at = h
+        }
+      }
+      if at >= 0 && at + 1 < till {
+        let mut end = at
+        while end < OV_FUTURE_HOURS && will_starve[end] {
+          end += 1
+        }
+        short_full = Some(at + 1)
+        if end < OV_FUTURE_HOURS {
+          short_back = Some(ov_max((end + 1).to_double(), (at + 2).to_double()).to_int())
+        }
+      }
+    }
   }
   let fh = OV_FUTURE_HOURS.to_double()
   let mut held = 0.0
@@ -830,6 +897,8 @@ pub fn ov_pool_of(spec : OvSpec, now : Double, offset_min : Int) -> base_codec::
     ("total", base_codec::json_int(total)),
     ("nowPct", ov_json_num(ov_math_round(ov_clamp(now_avail, 0.0, 100.0)))),
     ("exhaustHours", match exhaust { Some(x) => base_codec::json_int(x); None => base_codec::Json::Null }),
+    ("shortFullHours", match short_full { Some(x) => base_codec::json_int(x); None => base_codec::Json::Null }),
+    ("shortBackHours", match short_back { Some(x) => base_codec::json_int(x); None => base_codec::Json::Null }),
     ("currentBurnPerHour", ov_json_num(ov_round(ov_max(0.0, recent), 2))),
     ("sustainablePerHour", ov_json_num(ov_round(sustainable, 2))),
     ("netPerHour", ov_json_num(ov_round(if over_pace { ov_min(-0.1, sustainable - ov_max(recent, base)) } else { net }, 1))),

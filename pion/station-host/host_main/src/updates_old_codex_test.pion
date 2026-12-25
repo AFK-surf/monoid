@@ -1,0 +1,133 @@
+// A turn refused as its Codex is too old (updates_old_codex.pion): what each ask is answered with; and a Codex without
+// its code mode host on the software page.
+
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "station_sys"
+
+fn oc_updates(data : String, version : String) -> Updates {
+  let u = Updates::{ ..up_test_state(host_upkeep::UpdatesDoor::new(), "0.1.1", None), data: data, kinds: ["station", "codex"] }
+  u.items.set("codex", oc_item(version))
+  u
+}
+
+fn oc_seen(version : String) -> Seen {
+  let how = How::{ program: "/nowhere/npm", args: ["install"].to_imm(), node: None, no_update: None }
+  Seen::{ installed: true, version: Some(version), latest: None, how: Some(how), uninstall: None, unremovable: None, at: Some("/opt/codex"), repairable: false, unusable: false, note: None }
+}
+
+fn oc_item(version : String) -> Item { item_of(oc_seen(version)) }
+
+fn oc_ask(replies : host_mesh::ReplyQueue, token : Int64, running : String, program~ : String = "/opt/codex") -> host_upkeep::OldCodexAsk {
+  host_upkeep::OldCodexAsk::{ running, program, reply: host_mesh::Reply::{ queue: replies, token, wake: 0L } }
+}
+
+// What the asks were answered, in order: `token:` and the code of why not, the words of one with none, or "ok".
+fn oc_told(replies : host_mesh::ReplyQueue) -> Array[String] {
+  let out : Array[String] = []
+  while true {
+    match replies.try_recv() {
+      Ok(Some(r)) => {
+        let said = match r.result { Ok(a) => a.json(); Err(e) => panic(e) }
+        let at = r.token.to_string() + ":"
+        match base_codec::json_get(said, "why") {
+          Some(Str(why)) => {
+            debug_assert(why != "" && !why.starts_with("station."), "in words: " + why)
+            let key = match base_codec::json_get(said, "code") { Some(c) => match base_codec::json_get(c, "key") { Some(Str(k)) => k; _ => why }; None => why }
+            out.push(at + key)
+          }
+          _ => out.push(at + "ok")
+        }
+      }
+      _ => break
+    }
+  }
+  out
+}
+
+fn oc_dir(name : String) -> String {
+  let dir = station_sys::tmpdir() + "/old-codex-" + name + "-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(dir) && station_sys::write_file_atomic(dir + "/config.json", "{\"language\":\"en\"}".to_bytes()), "its data")
+  dir
+}
+
+test "old codex: one updated since the turn began needs no install; another installation is told apart" (w : World) {
+  station_sys::set_world(w)
+  let dir = oc_dir("newer")
+  let u = oc_updates(dir, "0.90.0")
+  let replies = host_mesh::ReplyQueue::new()
+  scope(w, fn(s : Scope) -> Unit {
+    u.old_codex.asks.push(oc_ask(replies, 1L, "0.90.0"))
+    u.old_codex.asks.push(oc_ask(replies, 2L, "0.90.0", program="/home/lin/bin/codex"))
+    u.old_codex_read(w, s, 0, oc_seen("0.99.0"))
+  })
+  debug_assert(oc_told(replies) == ["1:ok", "2:station.notice.codexDifferentPath"], "each its own answer")
+  debug_assert(u.items["codex"].updating is None && u.old_codex.asks.length() == 0, "nothing installed")
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "old codex: the page's Codex is updated once for all that ask, each answered as it ends" (w : World) {
+  station_sys::set_world(w)
+  for after in [("0.99.0", "ok"), ("0.90.0", "station.notice.codexNoNewVersion"), ("", "station.notice.codexVersionUnknown")] {
+    let dir = oc_dir("update")
+    let u = oc_updates(dir, "0.90.0")
+    let replies = host_mesh::ReplyQueue::new()
+    // (the install itself has nothing to run: how it ends is said below)
+    host_runtime::cancel(u.stop)
+    scope(w, fn(s : Scope) -> Unit {
+      u.old_codex.asks.push(oc_ask(replies, 1L, "0.90.0"))
+      u.old_codex_read(w, s, 0, oc_seen("0.90.0"))
+      debug_assert(u.items["codex"].updating is Some(_), "the page shows it updating")
+      u.update_old_codex(w, s, oc_ask(replies, 2L, "0.90.0"))
+      debug_assert(oc_told(replies).length() == 0, "answered once it ended")
+      let ended = oc_item(after.0)
+      if after.0 == "" { ended.version = None }
+      u.items.set("codex", ended)
+      u.old_codex_step(w, s)
+    })
+    debug_assert(oc_told(replies) == ["1:" + after.1, "2:" + after.1], "all told what it came to: " + after.1)
+    let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
+  }
+}
+
+test "old codex: an update that failed, or cannot be, is told in its own words" (w : World) {
+  station_sys::set_world(w)
+  let dir = oc_dir("failed")
+  let u = oc_updates(dir, "0.90.0")
+  let replies = host_mesh::ReplyQueue::new()
+  scope(w, fn(s : Scope) -> Unit {
+    u.items["codex"].updating = Some(1L)
+    u.update_old_codex(w, s, oc_ask(replies, 1L, "0.90.0"))
+    let failed = oc_item("0.90.0")
+    failed.failed = Some(host_upkeep::Said::Text("npm ERR! ENOSPC"))
+    u.items.set("codex", failed)
+    u.old_codex_step(w, s)
+    debug_assert(oc_told(replies) == ["1:npm ERR! ENOSPC"], "npm's words")
+    u.old_codex.asks.push(oc_ask(replies, 2L, "0.90.0"))
+    u.old_codex_read(w, s, 0, Seen::{ ..oc_seen("0.90.0"), how: None, note: Some(host_upkeep::Said::Text("installed by a package manager")) })
+    debug_assert(oc_told(replies) == ["2:installed by a package manager"], "the page's note")
+  })
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "codex without its code mode host: the page says why, by the file that is missing" (w : World) {
+  station_sys::set_world(w)
+  let dir = oc_dir("no-host")
+  let words = config_lang(w, dir)
+  for repairable in [true, false] {
+    let u = oc_updates(dir, "0.90.0")
+    let (how, note) = codex_missing_said(dir + "/codex-code-mode-host", repairable)
+    let item = item_of(Seen::{ ..oc_seen("0.90.0"), how: how, note: note, repairable: repairable, unusable: true })
+    u.items.set("codex", item)
+    let reply : Channel[Result[Unit, (Int, String, Option[String])]] = Channel::new(1)
+    scope(w, fn(s : Scope) -> Unit { u.update(w, s, "codex", None, words, reply) })
+    match reply.try_recv() {
+      Ok(Some(Err((400, why, _)))) => debug_assert(why.contains(dir + "/codex-code-mode-host"), "an update is refused with it: " + why)
+      _ => panic("an update would leave it as incomplete")
+    }
+  }
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
+}

@@ -9,6 +9,7 @@ import { access, chmod, copyFile, lstat, mkdtemp, readFile, readdir, readlink, r
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { wall } from "../ops/fibers.ts";
+import { productName } from "../ops/i18n.ts";
 import type { Env, Found, Host, HostSample, Platform, ProcessIdentity, ProcessInfo } from "./index.ts";
 import { unixPaths } from "./paths.ts";
 import { holder, installJobCli, jobCliFound, osCpuTicks } from "./processes.ts";
@@ -845,15 +846,23 @@ export const unix: Platform = {
   installerExt: "sh",
   async startInstaller(script, runDir, env) {
     // A copy: the installer replaces the release it is in. Off the station's thread so file I/O does not hold it up.
+    // Put in place whole, never written over: an update given up on may still read its own.
     const copy = join(runDir, "install.sh");
     try {
-      await copyFile(script, copy);
+      await copyFile(script, `${copy}.writing`);
+      await rename(`${copy}.writing`, copy);
     } catch {
       return false;
     }
-    const shell = `( sh "$1"; s=$?; printf '%s\\n' "$s" > "$2/update.exit.writing.$$" && mv -f -- "$2/update.exit.writing.$$" "$2/update.exit" ) > "$2/update.log" 2>&1 < /dev/null &`;
+    // What updates before it left goes first, their log taken away rather than emptied: one whose installer still runs
+    // goes on writing to its own. Its exit is said in update.exit unless another update began since (update.started names
+    // it), then, where it has a name, in update.exit.<name>, last, as its follower takes it for ended then.
+    const shell = `rm -f -- "$2/update.log" "$2"/update.exit.[0-9]*
+( sh "$1"; s=$?; w="$2/update.exit.writing.$$"
+case "$3:$(cat "$2/update.started" 2>/dev/null)" in :*|*:|*"\\"run\\":\\"$3\\""*) printf '%s\\n' "$s" > "$w" && mv -f -- "$w" "$2/update.exit" ;; esac
+[ -z "$3" ] || { printf '%s\\n' "$s" > "$w" && mv -f -- "$w" "$2/update.exit.$3"; } ) > "$2/update.log" 2>&1 < /dev/null &`;
     return new Promise<boolean>((resolve) => {
-      const child = spawn("/bin/sh", ["-c", shell, "sh", copy, runDir], { env, stdio: "ignore", detached: true });
+      const child = spawn("/bin/sh", ["-c", shell, "sh", copy, runDir, env.STILLFAIL_UPDATE_RUN ?? ""], { env, stdio: "ignore", detached: true });
       child.on("error", () => resolve(false));
       child.on("exit", (code) => resolve(code === 0));
       child.unref();
@@ -881,7 +890,7 @@ export const unix: Platform = {
   holdAwake(why) {
     if (MACOS) return holder(spawn("caffeinate", ["-i", "-w", String(process.pid)], { stdio: "ignore" }));
     if (unix.findCommand("systemd-inhibit", process.env) === null) return null;
-    return holder(spawn("systemd-inhibit", ["--what=idle:sleep", "--who=still.fail", `--why=${why}`, "--mode=block", "cat"], { stdio: ["pipe", "ignore", "ignore"] }));
+    return holder(spawn("systemd-inhibit", ["--what=idle:sleep", `--who=${productName()}`, `--why=${why}`, "--mode=block", "cat"], { stdio: ["pipe", "ignore", "ignore"] }));
   },
 
   browsers(env) {

@@ -189,6 +189,12 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
     principal_id TEXT NOT NULL, handle TEXT NOT NULL, token_id TEXT NOT NULL, token TEXT NOT NULL,
     updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL
   )`);
+  // (a granted Drive bucket, once kept for chats' files: they go to the chat itself)
+  for (const column of ["bucket_id", "bucket_prefix"]) {
+    if (db.rows("PRAGMA table_info(workspace_garden)").some((r) => r.name === column)) {
+      db.run(`ALTER TABLE workspace_garden DROP COLUMN ${column}`);
+    }
+  }
   db.run(`CREATE TABLE IF NOT EXISTS garden_grants (
     workspace TEXT PRIMARY KEY, sub TEXT NOT NULL, origin TEXT NOT NULL, device_code TEXT NOT NULL,
     user_code TEXT NOT NULL, expires_at INTEGER NOT NULL

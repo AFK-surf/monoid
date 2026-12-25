@@ -1308,7 +1308,7 @@ fn Gesture::mods_give(self : Gesture, send : (codec::Json) -> Unit) -> Unit {
 /// scroll. Driving it directly: a tap is a click where it is (down and up, the primary button; tapped again near it
 /// just after, where the first one was: DirectTap), a press held a right click, a drag a drag (down, moves, up; zoomed
 /// in and near the stage's edge, the picture panned on under it: EdgePan), two fingers moving together a wheel while
-/// the frame is fitted, and zoomed in they pan it here instead (pengxiao, 2026-11-12: 「放大时双指平移画面」). Either way two
+/// the frame is fitted, and zoomed in they pan it here instead (2026-11-12: 「放大时双指平移画面」). Either way two
 /// fingers spreading zoom the frame here (it is not sent); only looking, moving together pan it when zoomed, one finger
 /// too, and a double tap zooms in where it is (or back to fitted). A modifier held on the keys row goes round what a
 /// press clicks or drags, its key down before the first button and up after the last.

@@ -4,7 +4,6 @@ import "crypto"
 import "host_runtime"
 import "http"
 import "station_common"
-import "station_ops"
 
 extern "C" fn hc_path_stat(path : Ptr, follow : Int, out_size : Ptr, out_mtime_ms : Ptr) -> Int
 extern "C" fn hc_path_read_dir(path : Ptr, out_len : Ptr) -> Ptr
@@ -57,45 +56,6 @@ pub fn DriveViewer::for_workspace(ws : String, is_home : Bool, allow_anywhere : 
 // folder stays home-only); no watch, an event stream the door does not carry here, so their app reads a folder again as it shows it.
 pub fn DriveViewer::member(ws : String, is_home : Bool, write : Bool, manage : Bool, who : String, lang : String) -> DriveViewer {
   DriveViewer::{ ..DriveViewer::for_workspace(ws, is_home, write), write: write, manage: manage, who: who, watch: false, lang: lang }
-}
-
-pub struct DriveErr {
-  pub status : Int
-  pub code : String
-  pub message : String
-  pub have : Option[Int64]
-  /// The station's catalog code (`station.refused.drive.*`) of the words, where the site gives one.
-  pub error_code : Option[base_codec::Json]
-}
-
-fn d_err(status : Int, code : String, msg : String) -> DriveErr {
-  DriveErr::{ status: status, code: code, message: msg, have: None, error_code: None }
-}
-
-fn d_err_have(status : Int, code : String, msg : String, have : Int64) -> DriveErr {
-  DriveErr::{ status: status, code: code, message: msg, have: Some(have), error_code: None }
-}
-
-/// `d_err` with the catalog `key` of its words (`station.refused.drive.*`, whole) and the key's arguments.
-fn d_err_coded(status : Int, code : String, msg : String, key : String, args~ : Array[(String, base_codec::Json)] = []) -> DriveErr {
-  DriveErr::{ status: status, code: code, message: msg, have: None, error_code: Some(station_ops::notice_code(key, args=args)) }
-}
-
-pub fn drive_err_json(e : DriveErr) -> base_codec::Json {
-  let fs : Array[(String, base_codec::Json)] = [
-    ("code", base_codec::json_str(e.code)),
-    ("error", base_codec::json_str(e.message)),
-  ]
-  // (`errorCode` right after `error`, before `have`: station_ops' `with_error_code`)
-  match e.error_code {
-    Some(c) => if station_ops::valid_code(c) { fs.push(("errorCode", c)) }
-    None => ()
-  }
-  match e.have {
-    Some(h) => fs.push(("have", base_codec::json_int64(h)))
-    None => ()
-  }
-  base_codec::json_obj(fs)
 }
 
 // A listing stops at this many entries.
@@ -378,40 +338,6 @@ pub fn resolve_drive_target(
   resolve_drive_target_with_prot(data, protected_dirs(w, data), viewer, root, rel, anywhere, must_exist)
 }
 
-fn mime_for_name(name : String) -> String {
-  let mut dot = -1
-  for i in 0..<name.length() {
-    if name.code_unit_at(i) == 46 { dot = i }
-  }
-  if dot < 0 { return "application/octet-stream" }
-  let ext = http::ascii_lower(name.slice(dot + 1, name.length()))
-  match ext {
-    "md" | "markdown" => "text/markdown; charset=utf-8"
-    "txt" | "log" | "csv" => "text/plain; charset=utf-8"
-    "json" => "application/json; charset=utf-8"
-    "html" | "htm" => "text/html; charset=utf-8"
-    "css" => "text/css; charset=utf-8"
-    "js" | "mjs" => "text/javascript; charset=utf-8"
-    "png" => "image/png"
-    "jpg" | "jpeg" => "image/jpeg"
-    "gif" => "image/gif"
-    "webp" => "image/webp"
-    "svg" => "image/svg+xml"
-    "pdf" => "application/pdf"
-    "zip" => "application/zip"
-    "mp4" | "m4v" => "video/mp4"
-    "webm" => "video/webm"
-    "ogv" => "video/ogg"
-    "mov" => "video/quicktime"
-    "3gp" => "video/3gpp"
-    "3g2" => "video/3gpp2"
-    "mp3" => "audio/mpeg"
-    "wav" => "audio/wav"
-    "ogg" => "audio/ogg"
-    _ => "application/octet-stream"
-  }
-}
-
 fn is_digit(c : Int) -> Bool { c >= 48 && c <= 57 }
 fn ascii_lc_char(c : Int) -> Int { if c >= 65 && c <= 90 { c + 32 } else { c } }
 
@@ -464,7 +390,7 @@ fn entry_json(name : String, rel_path : String, st : StatInfo) -> base_codec::Js
     ("mtime", base_codec::json_int64(st.mtime_ms)),
   ]
   if !st.is_dir {
-    fs.push(("type", base_codec::json_str(mime_for_name(name))))
+    fs.push(("type", base_codec::json_str(station_common::mime_for_name(name))))
   }
   base_codec::json_obj(fs)
 }
@@ -574,10 +500,10 @@ fn drive_op_read_with_prot(data : String, prot : Array[String], viewer : DriveVi
   let want = if length <= 0L { st.size - offset } else { length }
   let capped = if want <= 0L { 0L } else if want > 4194304L { 4194304L } else { want }
   if offset >= st.size || capped == 0L {
-    return Ok((Bytes::new(0), st.size, st.mtime_ms, mime_for_name(drive_base_name(full))))
+    return Ok((Bytes::new(0), st.size, st.mtime_ms, station_common::mime_for_name(drive_base_name(full))))
   }
   match read_range_path(full, offset, capped) {
-    Ok((bytes, total, mtime)) => Ok((bytes, total, mtime, mime_for_name(drive_base_name(full))))
+    Ok((bytes, total, mtime)) => Ok((bytes, total, mtime, station_common::mime_for_name(drive_base_name(full))))
     Err(_) => Err(d_err(500, "io_error", "cannot read file"))
   }
 }

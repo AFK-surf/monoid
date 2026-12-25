@@ -517,6 +517,8 @@ describe("what a profile runs Pi on", () => {
     assert.deepEqual(setup.provider.models, [{ id: "pi-test-model", name: "pi-test-model", reasoning: false, input: ["text", "image"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 400_000, maxTokens: 64_000 }]);
     assert.equal(setup.provider.compat, undefined, "Pi registerProvider reads compat from each model entry");
     assert.equal(setup.provider.models[0].compat, undefined, "Anthropic's protocol has its system prompt apart");
+    const adaptive = piSetup(piRoute(profile({ kind: "anthropic-api", key: "k" })), "claude-opus-5-6", options({ effort: "high" }), "/f.jsonl", null).setup.provider;
+    assert.deepEqual(adaptive.models[0].compat, { forceAdaptiveThinking: true }, "a Claude that refuses `thinking.type: enabled` is said to think adaptively");
     const google = piSetup(piRoute(profile({ kind: "api-provider", provider: "google", key: "k" })), "gemini-3-flash", options({ effort: undefined }), "/f.jsonl", null).setup.provider;
     assert.equal(google.compat, undefined);
     assert.deepEqual(
@@ -537,6 +539,14 @@ describe("what a profile runs Pi on", () => {
       { supportsDeveloperRole: false, supportsStore: false, cacheControlFormat: "anthropic" },
       "Bare claude-* IDs on openai-completions gateways also get Anthropic cache_control markers",
     );
+    const kimi = (model: string, effort: string | undefined) => piSetup(piRoute(profile({ kind: "api-provider", provider: "moonshotai", key: "k" })), model, options({ effort }), "/f.jsonl", null).setup.provider.models[0];
+    for (const [effort, sent] of [["high", true], [undefined, false]] as const) {
+      const entry = kimi("kimi-k3.1-pro", effort);
+      assert.equal(entry.reasoning, true, "a K3 always reasons, an effort chosen or not");
+      assert.deepEqual(entry.compat, { supportsDeveloperRole: false, supportsStore: false, requiresReasoningContentOnAssistantMessages: true, thinkingFormat: "openai", supportsReasoningEffort: sent });
+    }
+    for (const id of ["k3", "k3-256k", "k3.1-pro", "moonshotai/Kimi-K3.1-Pro"]) assert.equal(kimi(id, undefined).reasoning, true, id);
+    for (const id of ["kimi-k2.6", "k30", "k3.", "grok3"]) assert.equal(kimi(id, undefined).reasoning, false, id);
     assert.equal(
       piSetup(piRoute(profile({ kind: "api-provider", provider: "openai", key: "k" })), "gpt-5", options({ effort: undefined }), "/f.jsonl", null).setup.provider.models[0].compat,
       undefined,

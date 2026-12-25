@@ -53,7 +53,7 @@ test "pool account station readiness keeps local and remote availability checks"
   ]
   for scenario in scenarios {
     let (p, st, expected) = scenario
-    if pl_station_profile_usable(Some(p), Some(st), "ws1", by_id) != expected {
+    if pl_station_profile_usable(typed_profile_from(p), Some(st), "ws1", by_id) != expected {
       panic("unexpected station readiness: " + p.stringify())
     }
   }
@@ -243,11 +243,11 @@ test "batch management labels pool accounts as Monoid-provided and keeps ordinar
       ("batchShareWhy", settings::str("borrowed")),
     ],
   )
-  if profiles_batch_why(Some(pool_row)) != "Monoid 下发" {
-    panic("workspace pool batch row must show Monoid 下发, got: " + profiles_batch_why(Some(pool_row)))
+  if profiles_batch_why(profile_row_of(pool_row)) != "Monoid 下发" {
+    panic("workspace pool batch row must show Monoid 下发, got: " + profiles_batch_why(profile_row_of(pool_row)))
   }
-  if profiles_batch_why(Some(borrow_row)) != "由其他 station 分享" {
-    panic("workspace borrowed batch row must keep ordinary share label, got: " + profiles_batch_why(Some(borrow_row)))
+  if profiles_batch_why(profile_row_of(borrow_row)) != "由其他 station 分享" {
+    panic("workspace borrowed batch row must keep ordinary share label, got: " + profiles_batch_why(profile_row_of(borrow_row)))
   }
 
   let pool_profile = pool_test_with(settings::field(Some(pool_row), "profile").unwrap_or(codec::Json::Null), [
@@ -273,9 +273,9 @@ test "batch management labels pool accounts as Monoid-provided and keeps ordinar
       ("profiles", codec::Json::Array([pool_profile, borrow_profile])),
     ])),
   ])
-  let station_row = profiles_batch_row("ws1/st1", pool_profile, settings::field(Some(station_full), "overview"), Some(station_full), group="claude", group_title="Claude")
-  if profiles_batch_why(Some(station_row)) != "Monoid 下发" {
-    panic("station pool batch row must show Monoid 下发, got: " + profiles_batch_why(Some(station_row)))
+  let station_row = pm_station_rows("ws1/st1", Some(sfbase::station_view_from_json(station_full)), Some(station_full), [station_full])[0]
+  if profiles_batch_why(station_row) != "Monoid 下发" {
+    panic("station pool batch row must show Monoid 下发, got: " + profiles_batch_why(station_row))
   }
 
   let profiles_val = settings::obj([
@@ -375,19 +375,19 @@ test "batch management sharing filter includes Monoid-provided category and excl
     ],
   )
 
-  if !pm_matches_share(pool_row, 0) || pm_matches_share(pool_row, 1) || pm_matches_share(pool_row, 2) || pm_matches_share(pool_row, 3) || !pm_matches_share(pool_row, 4) {
+  if !pm_matches_share(profile_row_of(pool_row), 0) || pm_matches_share(profile_row_of(pool_row), 1) || pm_matches_share(profile_row_of(pool_row), 2) || pm_matches_share(profile_row_of(pool_row), 3) || !pm_matches_share(profile_row_of(pool_row), 4) {
     panic("workspace pool row must match only All and Monoid-provided share filters")
   }
-  if !pm_matches_share(unshared_row, 1) || pm_matches_share(unshared_row, 4) {
+  if !pm_matches_share(profile_row_of(unshared_row), 1) || pm_matches_share(profile_row_of(unshared_row), 4) {
     panic("unshared row must not match Monoid-provided filter")
   }
-  if !pm_matches_share(whitelist_row, 2) || pm_matches_share(whitelist_row, 4) {
+  if !pm_matches_share(profile_row_of(whitelist_row), 2) || pm_matches_share(profile_row_of(whitelist_row), 4) {
     panic("whitelist row must not match Monoid-provided filter")
   }
-  if !pm_matches_share(manual_row, 3) || pm_matches_share(manual_row, 4) {
+  if !pm_matches_share(profile_row_of(manual_row), 3) || pm_matches_share(profile_row_of(manual_row), 4) {
     panic("manual row must match Manual and not Monoid-provided filter")
   }
-  if !pm_matches_share(borrow_row, 3) || pm_matches_share(borrow_row, 4) {
+  if !pm_matches_share(profile_row_of(borrow_row), 3) || pm_matches_share(profile_row_of(borrow_row), 4) {
     panic("ordinary borrowed row must not match Monoid-provided filter")
   }
 
@@ -422,7 +422,7 @@ test "batch management sharing filter includes Monoid-provided category and excl
       ("profiles", codec::Json::Array([manual_profile, pool_profile, borrow_profile])),
     ])),
   ])
-  let station_pool_row = profiles_batch_row("ws1/st1", pool_profile, settings::field(Some(station_full), "overview"), Some(station_full), group="claude", group_title="Claude")
+  let station_pool_row = pm_station_rows("ws1/st1", Some(sfbase::station_view_from_json(station_full)), Some(station_full), [station_full])[1]
   if pm_matches_share(station_pool_row, 3) || !pm_matches_share(station_pool_row, 4) {
     panic("station pool row must match Monoid-provided filter and not Manual")
   }
@@ -601,17 +601,15 @@ test "console_only station hides manual profile management, shows banner, filter
   if t_acc.find("分享给其他 station") is Some(_) || t_acc.find("所在 station") is Some(_) {
     panic("console_only detail must hide share and move rows")
   }
-  // 5) share_pick_of and profiles_batch_row filter out peer console_only stations.
+  // 5) share_pick_of and a station's rows filter out peer console_only stations.
   let pick = share_pick_of([std_station2, co_station], "st2", None, false, false, true)
   if pick.stations.length() != 1 || settings::text(Some(pick.stations[0]), "id") != "st2" {
     panic("share_pick_of must exclude peer console_only station st1")
   }
   let shared_prof = pool_test_json("{\"id\":\"own-sh\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"name\":\"lin@example.com\",\"access\":{\"kind\":\"subscription\"},\"enabled\":true,\"serves\":true,\"share\":{\"id\":\"sh2\",\"role\":\"host\",\"allow\":[\"st1\"]}}")
-  let batch_row = profiles_batch_row("ws1/st2", shared_prof, settings::field(Some(std_station2), "overview"), Some(std_station2), stations=[std_station2, co_station], group="claude", group_title="Claude")
-  match settings::field(Some(batch_row), "shareStationCount") {
-    Some(codec::Json::Number(n, _)) if n == 1.0 => ()
-    _ => panic("profiles_batch_row shareStationCount must exclude console_only station st1")
-  }
+  let shared_station = pool_test_with(std_station2, [("overview", pool_test_with(settings::field(Some(std_station2), "overview").unwrap_or(settings::obj([])), [("profiles", codec::Json::Array([shared_prof]))]))])
+  let shared_row = pm_station_rows("ws1/st2", Some(sfbase::station_view_from_json(shared_station)), Some(std_station2), [std_station2, co_station])[0]
+  if shared_row.share_stations != Some(1) { panic("a row's count of stations must exclude console_only station st1") }
   // 5b) Standard station account detail move targets exclude peer console_only station (move row is non-clickable when only peer is console_only).
   let std_own_station = pool_test_json("{\"station\":\"ws1/st2\",\"id\":\"st2\",\"name\":\"Maple\",\"online\":true,\"overview\":{\"sharing\":true}}")
   let std_own_profile = pool_test_json("{\"id\":\"own-cc\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"name\":\"lin@example.com\",\"access\":{\"kind\":\"subscription\"},\"enabled\":true,\"serves\":true,\"checkTone\":\"green\",\"checkLine\":\"已登录\"}")

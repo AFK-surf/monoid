@@ -11,6 +11,15 @@ pub struct StatusProcesses {
   taken_up : AtomicInt
   handing_over : AtomicInt
   owned_runners : Mutex[Map[String, Bool]]
+  // The sessions whose process began or stopped running since `take_run_moved`: their chat rows say it, and how many
+  // messages wait only while it does not run, so they are read again whatever else changed (member_events_shared.pion).
+  run_moved : Mutex[Array[String]]
+  // How many times the maps the three syncs read changed (`TurnOwner::procs_moved`), and what each sync last built from:
+  // that count and the maps' sizes (sizes too, so a write that went round the count still builds again).
+  moves : AtomicInt
+  runners_seen : Mutex[Array[Int]]
+  read_seen : Mutex[Array[Int]]
+  sync_seen : Mutex[Array[Int]]
 }
 
 pub fn StatusProcesses::new() -> StatusProcesses {
@@ -21,7 +30,33 @@ pub fn StatusProcesses::new() -> StatusProcesses {
     taken_up: AtomicInt::new(0),
     handing_over: AtomicInt::new(0),
     owned_runners: Mutex::new(Map::new()),
+    run_moved: Mutex::new([]),
+    moves: AtomicInt::new(0),
+    runners_seen: Mutex::new([]),
+    read_seen: Mutex::new([]),
+    sync_seen: Mutex::new([]),
   }
+}
+
+fn StatusProcesses::moved(self : StatusProcesses) -> Unit {
+  self.moves.store(self.moves.load() + 1)
+}
+
+// Whether `now` differs from what `seen` kept, keeping `now` when it does.
+fn procs_due(seen : Mutex[Array[Int]], now : Array[Int]) -> Bool {
+  seen.with_lock(fn(cur) -> Bool {
+    let mut same = cur.length() == now.length()
+    if same {
+      for i in 0..<now.length() {
+        if cur[i] != now[i] { same = false; break }
+      }
+    }
+    if !same {
+      cur.clear()
+      for n in now { cur.push(n) }
+    }
+    !same
+  })
 }
 
 fn StatusProcesses::mark_taken_up(self : StatusProcesses) -> Unit {
@@ -34,6 +69,8 @@ fn StatusProcesses::mark_handing_over(self : StatusProcesses) -> Unit {
 }
 
 fn StatusProcesses::sync_runners(self : StatusProcesses, owner : TurnOwner, active_ids~ : Map[String, Array[String]] = Map::new()) -> Unit {
+  let now = [self.moves.load(), owner.warm.length(), owner.left.length(), owner.accounts.length(), owner.active.length()]
+  if !procs_due(self.runners_seen, now) { return }
   let warm = owner.warm
   let left = owner.left
   let active = owner.active
@@ -79,7 +116,9 @@ pub fn StatusProcesses::is_owned_runner(self : StatusProcesses, id : String) -> 
   })
 }
 
-fn StatusProcesses::should_end_live_orphan(
+// Whether the runner `id`, running since `started_at`, is nobody's: no terminal's, none this station keeps, old, and this
+// station took up what is its own and hands nothing over.
+pub fn StatusProcesses::should_end_live_orphan(
   self : StatusProcesses,
   id : String,
   started_at : Int64,
@@ -216,6 +255,14 @@ fn StatusProcesses::sync(
     self.note_session(k)
   }
   changed
+}
+
+// `sync` of the owner's turns and warm runners, on a pass of the actor that finds them changed since the last
+// (`procs_due`): it is unchanged (false) otherwise, so nothing is noted or told.
+fn StatusProcesses::sync_owner(self : StatusProcesses, owner : TurnOwner) -> Bool {
+  let now = [self.moves.load(), owner.active.length(), owner.warm.length()]
+  if !procs_due(self.sync_seen, now) { return false }
+  self.sync(owner.active, owner.warm)
 }
 
 // Member reads run on separate connections. Keep the status socket's process list independent.
@@ -360,26 +407,46 @@ fn StatusProcesses::sync_read_states(self : StatusProcesses, active : Map[String
   for k in warm.keys() { next.set(k, "warm") }
   for k in failed.keys() { next.set(k, if warm.contains(k) { "warmFailed" } else { "coldFailed" }) }
   for k in active.keys() { next.set(k, "running") }
-  self.read_inner.with_lock(fn(cur) {
+  let moved : Array[String] = []
+  let changed = self.read_inner.with_lock(fn(cur) {
     let mut changed = cur.length() != next.length()
     for pair in cur { if next.get(pair.0) != Some(pair.1) { changed = true; break } }
     if changed {
+      let ran : Map[String, Bool] = Map::new()
+      for pair in cur { if pair.1 == "running" { ran.set(pair.0, true) } }
+      for k in ran.keys() { if !active.contains(k) { moved.push(k) } }
+      for k in active.keys() { if !ran.contains(k) { moved.push(k) } }
       cur.clear()
       for k in next.keys() { cur.push((k, next[k])) }
     }
     changed
   })
+  if moved.length() > 0 { self.run_moved.with_lock(fn(all) { for k in moved { all.push(own_str(k)) } }) }
+  changed
+}
+
+/// The sessions whose process began or stopped running since this was last asked.
+fn StatusProcesses::take_run_moved(self : StatusProcesses) -> Array[String] {
+  let out : Array[String] = []
+  self.run_moved.with_lock(fn(all) {
+    for k in all { out.push(own_str(k)) }
+    all.clear()
+  })
+  out
 }
 
 fn sync_owner_read_procs(owner : TurnOwner) -> Unit {
-  if let Some(sp) = owner.status_procs { let _ = sp.sync_read_states(owner.active, owner.warm, owner.failed_input) }
+  if let Some(sp) = owner.status_procs {
+    let now = [sp.moves.load(), owner.active.length(), owner.warm.length(), owner.failed_input.length()]
+    if procs_due(sp.read_seen, now) { let _ = sp.sync_read_states(owner.active, owner.warm, owner.failed_input) }
+  }
 }
 
 fn fail_input(owner : TurnOwner, key : String, newest : String) -> Unit {
-  owner.failed_input.set(key, newest)
+  owner.failed_put(key, newest)
   sync_owner_read_procs(owner)
 }
 
 fn clear_failed_input(owner : TurnOwner, key : String) -> Unit {
-  if owner.failed_input.contains(key) { let _ = owner.failed_input.remove(key); sync_owner_read_procs(owner) }
+  if owner.failed_input.contains(key) || owner.failover.given_up.contains(key) { owner.failed_drop(key); sync_owner_read_procs(owner) }
 }

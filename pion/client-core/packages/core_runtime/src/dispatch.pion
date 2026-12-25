@@ -342,6 +342,10 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
     protocol::CoreRequest::Call(_, "client.focus", _, _) => sess.core.focus_workspaces()
     _ => []
   }
+  let prev_focus_stations : Array[String] = match req {
+    protocol::CoreRequest::Call(_, "client.focus", _, _) => sess.core.focus_stations()
+    _ => []
+  }
   let previous_lang = sess.core.lang
   let prev_net_prefs : Option[(Bool, Option[Int])] = match req {
     protocol::CoreRequest::Call(_, "prefs.set", params, _) if !quiet && (base_codec::json_get(params, "dht").is_some() || base_codec::json_get(params, "meshDscp").is_some()) =>
@@ -479,7 +483,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
         None => ()
       }
     } else if call_name == "client.focus" {
-      if sess.core.focus_workspaces() != prev_focus_ws && !sess.core.other_workspaces_on() {
+      if (sess.core.focus_workspaces() != prev_focus_ws || sess.core.focus_stations() != prev_focus_stations) && !sess.core.other_workspaces_on() {
         let _ = reconcile_station_autodial(sess, frame_alone=true)
         read_linked_workspaces(sess, only_unfetched=true)
         sess.core.feedback_sync_linked()
@@ -826,6 +830,17 @@ fn drain_pending_prefs_calls(dev : RuntimeSession) -> Unit {
 fn enqueue_prefs_reread_call(sess : RuntimeSession, req : protocol::CoreRequest, quiet : Bool) -> Unit {
   let dev = slot_dev(sess)
   dev.prefs_pending_calls.push((sess, req, quiet))
+  // (the person's own switch: off holds at once, kept or not; on only once it is kept)
+  match req {
+    protocol::CoreRequest::Call(_, "prefs.set", params, _) if base_codec::json_get(params, "reports").is_some() => {
+      if sync::prefs_reports_off(params) {
+        dev.core.reports_consent().press_off()
+        settle_slots_reporting(dev)
+        for s in all_slots(dev) { s.core.refresh_prefs_topic() }
+      }
+    }
+    _ => ()
+  }
   if dev.prefs_reread_in_flight[0] {
     return
   }

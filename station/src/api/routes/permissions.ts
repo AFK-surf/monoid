@@ -8,13 +8,13 @@
 // no such route (404).
 import { type Answer, type Request, json } from "../request.ts";
 import type { Route } from "../admin.ts";
-import { type Lang, tr } from "../../ops/i18n.ts";
+import type { Lang } from "../../ops/i18n.ts";
 import { readOnly } from "../../mesh/credential.ts";
 import { askWords } from "../../helper/files.ts";
-import { GrantRefused, type GrantsView, type HelperGrants, isGrant } from "../../helper/grants.ts";
+import { type GrantId, GrantRefused, type GrantsView, type HelperGrants, grantRefusedWords, isGrant } from "../../helper/grants.ts";
 
-const refused = (status: number, key: string, lang: Lang, args: Record<string, unknown> = {}): Answer =>
-  json(status, JSON.stringify({ error: tr(lang, key, args) }));
+const refused = (status: number, key: string, lang: Lang, grant: GrantId | null = null): Answer =>
+  json(status, JSON.stringify({ error: grantRefusedWords(lang, key, grant) }));
 
 /// What the overview says of them to `viewer`: the grants, and whether they may ask for one (null before the first
 /// look, which is then made: told once known).
@@ -36,10 +36,10 @@ export function routes({ grants }: { grants: HelperGrants }): Route[] {
         if (!isGrant(grant)) return refused(400, "station.permissions.unknown", r.lang);
         try {
           const { window, screen } = await grants.request(grant, askWords(r.lang), true);
-          if (window === "none") return refused(503, "station.permissions.none", r.lang);
+          if (window === "none") return refused(503, "station.permissions.none", r.lang, grant);
           return json(200, JSON.stringify({ window, screen }));
         } catch (e) {
-          if (e instanceof GrantRefused) return refused(e.key === "station.permissions.noHelper" ? 503 : e.key === "station.permissions.unknown" ? 400 : 409, e.key, r.lang);
+          if (e instanceof GrantRefused) return refused(e.key === "station.permissions.noHelper" || e.key === "station.permissions.signedOut" ? 503 : e.key === "station.permissions.unknown" ? 400 : 409, e.key, r.lang, grant);
           throw e;
         }
       },

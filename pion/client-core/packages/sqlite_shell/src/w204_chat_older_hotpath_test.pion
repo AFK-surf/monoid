@@ -36,7 +36,7 @@ fn w204_ok[T](r : sql::SqlResult[T], msg : String) -> T {
   }
 }
 
-fn w204_wal_open(world : World, tag : String) -> (SqliteShell, sql::Sql, String, String) {
+fn w204_wal_open(tag : String) -> (SqliteShell, sql::Sql, String, String) {
   let mut root = w204_env("TMPDIR")
   if root == "" { root = "/tmp" }
   while root.ends_with("/") { root = root.slice(0, root.length() - 1) }
@@ -45,8 +45,8 @@ fn w204_wal_open(world : World, tag : String) -> (SqliteShell, sql::Sql, String,
   let dir = bytes_from_ptr(bytes_data_ptr(tmpl), tmpl.length() - 1).to_string()
   let path = dir + "/account.db"
   let s = SqliteShell::new(effect::Runtime::new())
-  seed_empty_account_file(world, path)
-  s.keep_wal_file(tag, path, world=Some(world))
+  seed_empty_account_file(path)
+  s.keep_wal_file(tag, path)
   let db = w204_ok(store::open_account_db(s.sh, tag), "open").db
   (s, db, dir, path)
 }
@@ -278,8 +278,8 @@ fn w204_seed_entries(db : sql::Sql, st : String, th : Int) -> Unit {
   }
 }
 
-test "w204: preload_chat_markdown reuses key_memo, skips preloaded keys, keeps every=true older readings" (world : World) {
-  let (s, db, dir, path) = w204_wal_open(world, "w204-md")
+test "w204: preload_chat_markdown reuses key_memo, skips preloaded keys, keeps every=true older readings" {
+  let (s, db, dir, path) = w204_wal_open("w204-md")
   let _ = w204_ok(store::ensure_md_kept_counted(db), "ensure md")
   let st = "ws/a"
   let md_seed = store::MdStore::new(db, st)
@@ -293,8 +293,8 @@ test "w204: preload_chat_markdown reuses key_memo, skips preloaded keys, keeps e
   w204_ok(md_seed.flush_turn(), "flush md seed")
 
   let entries = [
-    store::Entry::{ n: 1, kind: "message", author_kind: "agent", author: "ag", text: t1, notice: None, files: 0, letter: false },
-    store::Entry::{ n: 2, kind: "message", author_kind: "agent", author: "ag", text: t2, notice: None, files: 0, letter: false },
+    store::Entry::{ n: 1, kind: "message", author_kind: "agent", author: "ag", text: t1, notice: None, files: 0, letter: false, edits: 0},
+    store::Entry::{ n: 2, kind: "message", author_kind: "agent", author: "ag", text: t2, notice: None, files: 0, letter: false, edits: 0},
   ]
   let raw = [
     (1, base_codec::json_obj([("n", base_codec::json_int(1)), ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("agent")), ("text", base_codec::json_str(t1))])),
@@ -341,8 +341,8 @@ test "w204: preload_chat_markdown reuses key_memo, skips preloaded keys, keeps e
   w204_wal_close(s, db, dir, path)
 }
 
-test "w204: older_chat_entries preload_md=false skips sql_md_many with identical output" (world : World) {
-  let (s, db, dir, path) = w204_wal_open(world, "w204-older")
+test "w204: older_chat_entries preload_md=false skips sql_md_many with identical output" {
+  let (s, db, dir, path) = w204_wal_open("w204-older")
   let _ = w204_ok(store::ensure_md_kept_counted(db), "ensure md")
   let st = "ws/a"
   w204_seed_entries(db, st, 7)
@@ -381,8 +381,8 @@ test "w204: older_chat_entries preload_md=false skips sql_md_many with identical
   w204_wal_close(s, db, dir, path)
 }
 
-test "w204: sql_chat_linked_meta_bounded CTE plan, boundary 64/65, empty ?1, steps, rollback" (world : World) {
-  let (s, db, dir, path) = w204_wal_open(world, "w204-lm")
+test "w204: sql_chat_linked_meta_bounded CTE plan, boundary 64/65, empty ?1, steps, rollback" {
+  let (s, db, dir, path) = w204_wal_open("w204-lm")
   let _ = w204_ok(store::ensure_chat_linked_meta(db), "ensure meta")
 
   // Plan gate: non-empty and empty ?1 both use materialized st CTE and exact covering/PK searches.

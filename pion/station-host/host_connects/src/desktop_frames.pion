@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_runtime"
+import "host_upkeep"
 import "js_json"
 import "net"
 import "proc"
@@ -50,6 +51,7 @@ pub struct DesktopFrames {
   mut on_close : Option[() -> Unit]
   source_fd : Int
   nonblock_read : Bool
+  made : ScreenMade
 }
 
 pub fn DesktopFrames::release_target(self : DesktopFrames) -> ScreenReleaseTarget {
@@ -183,7 +185,9 @@ fn DesktopFrames::dimensions(self : DesktopFrames, width : Int, height : Int, de
 fn DesktopFrames::metadata(self : DesktopFrames, bytes : Bytes) -> Result[Unit,String] {
   let doc = desktop_meta(bytes)?
   let kind = station_common::json_str_field(doc,"type").unwrap_or("")
-  if let Some(e) = station_common::json_str_field(doc,"error") { return Err(e) }
+  if let Some(e) = station_common::json_str_field(doc,"error") {
+    return Err(match station_common::json_str_field(doc,"code") { Some("restart") => restarting_said(station_common::json_int64_field(doc,"pid").unwrap_or(0L)); Some("capture") => HELPER_NO_CAPTURE; _ => e })
+  }
   if kind == "error" || kind == "input_error" {
     if let Some(msg) = station_common::json_str_field(doc,"message") { return Err(msg) }
     if kind == "input_error" && station_common::json_str_field(doc,"code") == Some("textUnsupported") {
@@ -192,12 +196,13 @@ fn DesktopFrames::metadata(self : DesktopFrames, bytes : Bytes) -> Result[Unit,S
     return Err("the desktop helper refused input")
   }
   if let Some(audio) = self.audio {
-    audio.enabled = station_common::json_bool_field(doc,"audio").unwrap_or(false)
+    audio.offered(station_common::json_bool_field(doc,"audio").unwrap_or(false))
   }
   if let Some(codec) = station_common::json_str_field(doc,"codec") {
     if !self.options.codecs.contains(codec) { return Err(NO_DESKTOP_CODEC) }
     self.codec = codec
   }
+  self.made.heard(doc,self.codec)
   if let Some(regions) = station_common::json_bool_field(doc,"regions") { self.viewport.regions = regions }
   if self.wire is Helper { self.viewport.update_windows(doc) }
   match self.wire {
@@ -408,14 +413,14 @@ pub fn DesktopFrames::input(self : DesktopFrames, mac : base_codec::Json, linux 
   }
 }
 
-fn desktop_pipe(stop : host_runtime::CancelToken, wire : DesktopWire, options : DesktopVideoOptions, codec : String, read : (Int) -> Result[Option[Bytes],String], write : (String) -> Result[Unit,String], lang : station_ops::Lang = station_ops::Lang::En) -> DesktopFrames {
+fn desktop_pipe(stop : host_runtime::CancelToken, wire : DesktopWire, options : DesktopVideoOptions, codec : String, read : (Int) -> Result[Option[Bytes],String], write : (String) -> Result[Unit,String], lang : station_ops::Lang = station_ops::Lang::En, made~ : Option[ScreenMade] = None) -> DesktopFrames {
   let native_helper = wire is Helper || wire is WinNative(_)
   let audio = if native_helper && options.audio { Some(DesktopAudio::new(options.opus)) } else { None }
   let clipboard = if native_helper && !options.peek { Some(DesktopClipboard::new(options.private_clip)) } else { None }
   let cursor = DesktopCursor::new(options.binary_cursor,options.custom_cursor)
   let mic = if native_helper && !options.peek { Some(DesktopMic::new()) } else { None }
   let pads = if native_helper && !options.peek { Some(DesktopPads::new()) } else { None }
-  DesktopFrames::{wire,read,write,stop,options,header:Bytes::new(5),buffer:Bytes::new(0),at:0,pending:None,filled:0,codec,config:"",width:0,height:0,started:false,asked:false,closed:false,released:false,last_jpeg:Bytes::new(0),last_ts:0L,lang,audio,clipboard,cursor,mic,linux_mic:None,pointer_lock:false,viewport:DesktopViewport::new(),pads,linux_keys:Map::new(),x11_releaser:None,on_close:None,source_fd:-1,nonblock_read:false}
+  DesktopFrames::{wire,read,write,stop,options,header:Bytes::new(5),buffer:Bytes::new(0),at:0,pending:None,filled:0,codec,config:"",width:0,height:0,started:false,asked:false,closed:false,released:false,last_jpeg:Bytes::new(0),last_ts:0L,lang,audio,clipboard,cursor,mic,linux_mic:None,pointer_lock:false,viewport:DesktopViewport::new(),pads,linux_keys:Map::new(),x11_releaser:None,on_close:None,source_fd:-1,nonblock_read:false,made:match made { Some(m) => m; None => desktop_made(wire) }}
 }
 
 pub fn[T] with_desktop_frames(w : World, stop : host_runtime::CancelToken, helper : Option[DesktopHelper], data : String, assets : String, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
@@ -423,11 +428,11 @@ pub fn[T] with_desktop_frames(w : World, stop : host_runtime::CancelToken, helpe
   with_desktop_video(w,stop,helper,data,assets,options,use,agent_view=true)
 }
 
-pub fn[T] with_desktop_video(w : World, stop : host_runtime::CancelToken, helper : Option[DesktopHelper], data : String, assets : String, options : DesktopVideoOptions, use : (DesktopFrames) -> Result[T,String], agent_view : Bool = false) -> Result[T,String] {
+pub fn[T] with_desktop_video(w : World, stop : host_runtime::CancelToken, helper : Option[DesktopHelper], data : String, assets : String, options : DesktopVideoOptions, use : (DesktopFrames) -> Result[T,String], agent_view : Bool = false, words : Option[host_upkeep::Words] = None) -> Result[T,String] {
   let os = station_sys::os_name()
   if os == "darwin" {
     return match helper {
-      Some(helper) => with_mac_frames(w,stop,helper,options,use)
+      Some(helper) => helper.view_granted(w,stop,words,options.peek,fn(at : base_codec::Json) -> Result[T,String] { with_mac_frames(w,stop,helper,options,at,use) })
       None => Err("still.fail Helper is not installed on this Mac")
     }
   }
@@ -436,14 +441,10 @@ pub fn[T] with_desktop_video(w : World, stop : host_runtime::CancelToken, helper
   with_linux_frames(w,stop,data,assets,options,agent_view,use)
 }
 
-fn[T] with_mac_frames(w : World, stop : host_runtime::CancelToken, helper : DesktopHelper, options : DesktopVideoOptions, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
-  let at = helper.status(w,stop)?
-  if desktop_grant_state(at,"capture") != "granted" {
-    return Err("Screen Recording is not granted to still.fail Helper. Ask for it with the `permissions` tool (request capture).")
-  }
+fn[T] with_mac_frames(w : World, stop : host_runtime::CancelToken, helper : DesktopHelper, options : DesktopVideoOptions, at : base_codec::Json, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
   let codec = options.choose(["h265","h264","jpeg"])?
   let fields = options.fields(codec)
-  fields.push(("token",base_codec::json_str(helper_token(helper.data)?)))
+  fields.push(("token",base_codec::json_str(helper.token()?)))
   fields.push(("op",base_codec::json_str("screen.view")))
   if options.gamepad_mouse { fields.push(("gamepadMouse",base_codec::json_bool(true))) }
   if options.audio {
@@ -459,11 +460,13 @@ fn[T] with_simulator_frames(w : World, stop : host_runtime::CancelToken, helper 
   helper.ensure(w,stop)?
   let codec = options.choose(["h265","h264","jpeg"])?
   let fields = options.fields(codec)
-  fields.push(input_word("token",helper_token(helper.data)?))
+  fields.push(input_word("token",helper.token()?))
   fields.push(input_word("op","simulator.view"))
   fields.push(input_word("udid",device.udid))
-  let input = SimulatorInput::{edge:-1,held:0,temporary:Map::new()}
-  with_mac_helper_frames(w,stop,helper,options,codec,fields,Simulator(input),use)
+  helper.asked_again(w,stop,0L,fn() -> Result[T,String] {
+    let input = SimulatorInput::{edge:-1,held:0,temporary:Map::new()}
+    with_mac_helper_frames(w,stop,helper,options,codec,fields,Simulator(input),use)
+  })
 }
 
 pub fn[T] with_simulator_pictures(w : World, stop : host_runtime::CancelToken, helper : Option[DesktopHelper], device : SimulatorScreen, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
@@ -532,7 +535,7 @@ fn[T] with_helper_socket_wire(
 }
 
 fn[T] with_mac_helper_frames(w : World, stop : host_runtime::CancelToken, helper : DesktopHelper, options : DesktopVideoOptions, codec : String, fields : Array[(String,base_codec::Json)], wire : DesktopWire, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
-  let path = helper.data+"/helper/helper.sock"
+  let path = helper.socket()
   let fd = hc_helper_dial(path.as_cstr())
   let _ = path.length()
   if fd < 0 { return Err("cannot reach still.fail Helper for the screen") }
@@ -562,13 +565,31 @@ fn write_helper_screen(w : World, reactor : host_runtime::Reactor[Int], fd : Int
   Ok(())
 }
 
+// Pion's `pion_tcp_read_nb` reads at most 16 KiB per syscall; coalesce up to 256 KiB per batch.
+// If EOF or an error arrives after `got > 0`, return the buffered bytes first and surface EOF/error on the next call.
+let HELPER_SCREEN_READ_MAX : Int = 262144
+
+fn read_helper_screen_nb(w : World, fd : Int) -> Result[Option[Bytes],String] {
+  let buf = StringBuilder()
+  let mut got = 0
+  while got < HELPER_SCREEN_READ_MAX {
+    let n = tcp_read_nb(w,fd,buf,HELPER_SCREEN_READ_MAX-got)
+    if n > 0 {
+      got += n
+    } else if n == net::IO_AGAIN {
+      return if got > 0 { Ok(Some(buf.to_string().to_bytes())) } else { Ok(None) }
+    } else if n == 0 {
+      return Ok(Some(if got > 0 { buf.to_string().to_bytes() } else { Bytes::new(0) }))
+    } else {
+      return if got > 0 { Ok(Some(buf.to_string().to_bytes())) } else { Err("cannot read still.fail Helper's desktop") }
+    }
+  }
+  Ok(Some(buf.to_string().to_bytes()))
+}
+
 fn read_helper_screen(w : World, reactor : host_runtime::Reactor[Int], fd : Int, wait : Int) -> Result[Option[Bytes],String] {
   if wait <= 0 {
-    let buf = StringBuilder()
-    let n = tcp_read_nb(w,fd,buf,32768)
-    if n >= 0 { return Ok(Some(buf.to_string().to_bytes())) }
-    if n == net::IO_AGAIN { return Ok(None) }
-    return Err("cannot read still.fail Helper's desktop")
+    return read_helper_screen_nb(w,fd)
   }
   if !reactor.interest(w,fd,true,false) { return Err("cannot watch still.fail Helper's desktop") }
   let until = clock_monotonic_us()+wait.to_int64()*1000L
@@ -577,10 +598,10 @@ fn read_helper_screen(w : World, reactor : host_runtime::Reactor[Int], fd : Int,
     for event in reactor.wait(w,left.to_int())? {
       match event {
         Source(_,_) => {
-          let buf = StringBuilder()
-          let n = tcp_read_nb(w,fd,buf,32768)
-          if n >= 0 { return Ok(Some(buf.to_string().to_bytes())) }
-          if n != net::IO_AGAIN { return Err("cannot read still.fail Helper's desktop") }
+          match read_helper_screen_nb(w,fd)? {
+            Some(bytes) => return Ok(Some(bytes))
+            None => ()
+          }
         }
         Cancelled => return Err("station stopping")
         Timeout => return Ok(None)

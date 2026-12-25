@@ -3,14 +3,13 @@
 // Tests of creation, recovery and migration open their databases directly.
 import "effect"
 import "sql"
-import "sqlite"
+import "sqlite_ffi"
 import "store"
 
-let EMPTY_ACCOUNT : Array[sqlite::Db] = []
-let EMPTY_ACCOUNT_SNAP : Array[(Bytes, Bytes, Bytes)] = []
+let EMPTY_ACCOUNT : Array[sqlite_ffi::Db] = []
 
 /// The empty account image, made once a test process. Only ever read: it is copied, never lent.
-fn ensure_empty_account() -> sqlite::Db {
+fn ensure_empty_account() -> sqlite_ffi::Db {
   if EMPTY_ACCOUNT.length() == 0 {
     let builder = SqliteShell::new(effect::Runtime::new(), install_waiting=false)
     let h = match store::open_account_db(builder.sh, ":memory:") {
@@ -27,41 +26,17 @@ fn ensure_empty_account() -> sqlite::Db {
   EMPTY_ACCOUNT[0]
 }
 
-fn ensure_empty_account_snapshot() -> (Bytes, Bytes, Bytes) {
-  if EMPTY_ACCOUNT_SNAP.length() == 0 {
-    let main = MemAccessHandle::new()
-    let wal = MemAccessHandle::new()
-    let journal = MemAccessHandle::new()
-    let dst = match shell_open_opfs(main, wal, journal) {
-      Ok(d) => d
-      Err(e) => panic(e.message)
-    }
-    match dst.backup_from(ensure_empty_account()) { Ok(_) => (); Err(e) => panic(e.message) }
-    let _ = dst.close()
-    EMPTY_ACCOUNT_SNAP.push((main.to_snapshot(), wal.to_snapshot(), journal.to_snapshot()))
-  }
-  EMPTY_ACCOUNT_SNAP[0]
-}
-
 pub fn SqliteShell::seed_empty_account(self : SqliteShell, name : String) -> Unit {
   if self.has(name) { return }
-  if name == ":memory:" {
-    let dst = match self.open_beside(name) { Ok(d) => d; Err(e) => panic(e) }
-    match dst.backup_from(ensure_empty_account()) { Ok(_) => (); Err(e) => panic(e.message) }
-    let _ = dst.close()
-    return
-  }
-  let (main_snap, wal_snap, journal_snap) = ensure_empty_account_snapshot()
-  let main = MemAccessHandle::from_snapshot(main_snap)
-  let wal = MemAccessHandle::from_snapshot(wal_snap)
-  let journal = MemAccessHandle::from_snapshot(journal_snap)
-  self.kept.set(name, KeptDb::Mem(main, wal, journal, [1L, 1L]))
+  let dst = match self.open_beside(name) { Ok(d) => d; Err(e) => panic(e) }
+  match dst.backup_from(ensure_empty_account()) { Ok(_) => (); Err(e) => panic(e.message) }
+  let _ = dst.close()
 }
 
 /// The empty account written to a new file at `path`, for a test whose shell opens files on disk itself.
-pub fn seed_empty_account_file(world : World, path : String) -> Unit {
-  let flags = sqlite::OPEN_READWRITE | sqlite::OPEN_CREATE
-  let dst = match sqlite::Db::open_with_flags(world, path, flags, busy_timeout_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+pub fn seed_empty_account_file(path : String) -> Unit {
+  let flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_CREATE | sqlite_ffi::OPEN_NO_MUTEX
+  let dst = match sqlite_ffi::Db::open(path, flags, busy_timeout_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
   match dst.backup_from(ensure_empty_account()) { Ok(_) => (); Err(e) => panic(e.message) }
   let _ = dst.close()
 }

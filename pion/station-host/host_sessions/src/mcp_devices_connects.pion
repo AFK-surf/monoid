@@ -282,7 +282,7 @@ fn call_devices_or_connects_tool(
       }
       let rid = base_codec::json_stringify(id)
       let svc_async = svc.clone()
-      spawn(workers, fn() -> Unit {
+      spawn(workers, fn() -> Unit { host_upkeep::sessions_thread("phone_send", fn() -> Unit {
         let body = if host_runtime::cancelled(stop) {
           text_result("station stopping", true)
         } else {
@@ -309,7 +309,7 @@ fn call_devices_or_connects_tool(
           result: body,
         }
         let _ = done.send(reply(200, rpc.to_json()))
-      })
+      }) })
       return Some(None)
     }
     return Some(Some(match name {
@@ -383,7 +383,7 @@ fn call_devices_or_connects_tool(
             let rid = base_codec::json_stringify(id)
             let svc_async = svc.clone()
             let poster = owner.poster()
-            spawn(workers, fn() -> Unit {
+            spawn(workers, fn() -> Unit { host_upkeep::sessions_thread("station_use", fn() -> Unit {
               let said = fn(asked : host_devices::StationUseSaid) -> base_codec::Json { said_with_rig_notice(w, stop, None, poster, None, Some(p), session, ws, asked) }
               let body = if host_runtime::cancelled(stop) {
                 text_result("station stopping", true)
@@ -396,7 +396,7 @@ fn call_devices_or_connects_tool(
                 }
                 let org_reply = org_station_use(roster_j, target, dev_opt, is_done)
                 if org_reply is Some(out) { out } else { match move delegated_child {
-                  Some((cs, ch, ctitle, cws, open_rows)) => run_delegated_station_use_worker(p, move svc_async, said, roster_j, ws, session, target, is_done, dev_opt, raw_args, cs, ch, ctitle, cws, open_rows.to_array())
+                  Some((cs, ch, ctitle, cws, open_rows)) => run_delegated_station_use_worker(p, move svc_async, stop, said, roster_j, ws, session, target, is_done, dev_opt, raw_args, cs, ch, ctitle, cws, open_rows.to_array())
                   None => if is_done {
                     let rig_opt : Result[Option[String], String] = if target == "" {
                       Ok(None)
@@ -418,9 +418,12 @@ fn call_devices_or_connects_tool(
                     match resolve_station_use_from_roster(roster_j, target) {
                       Err(e) => text_result(e, true)
                       Ok(Some((rig_id, rig_name, rig_owner, rig_email))) => {
-                        match (move svc_async).ask_station_use_resolved_mcp_json(session, ws, raw_args, rig_id, rig_name, rig_owner, rig_email) {
-                          Ok(v) => said(v)
-                          Err(e) => text_result(e, true)
+                        match if dev_opt.is_none() { open_rig_words(p, svc_async, stop, ws, session, rig_id, rig_name) } else { None } {
+                          Some(words) => text_result(words, false)
+                          None => match (move svc_async).ask_station_use_resolved_mcp_json(session, ws, raw_args, rig_id, rig_name, rig_owner, rig_email) {
+                            Ok(v) => said(v)
+                            Err(e) => text_result(e, true)
+                          }
                         }
                       }
                       Ok(None) => match (move svc_async).ask_station_use_mcp_json(session, ws, raw_args) {
@@ -437,7 +440,7 @@ fn call_devices_or_connects_tool(
                 result: body,
               }
               let _ = done.send(reply(200, rpc.to_json()))
-            })
+            }) })
             return Some(None)
           }
           None => {

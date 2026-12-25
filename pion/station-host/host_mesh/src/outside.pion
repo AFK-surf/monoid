@@ -30,10 +30,13 @@ pub struct Reaches {
   owed : Mutex[Map[String, Bool]]
   read_grants : Mutex[Map[String, Bool]]
   put_grants : Mutex[Map[String, Int64]]
+  // Not 0 once the part keeping the shares has read what it kept and said all of the above but `pool` (`reach_said`): until
+  // then a pair missing here is one not known yet, never one not shared.
+  said : AtomicInt
 }
 
 pub fn Reaches::new() -> Reaches {
-  Reaches::{ pairs: Mutex::new(Map::new()), pool: Mutex::new(Map::new()), owed: Mutex::new(Map::new()), read_grants: Mutex::new(Map::new()), put_grants: Mutex::new(Map::new()) }
+  Reaches::{ pairs: Mutex::new(Map::new()), pool: Mutex::new(Map::new()), owed: Mutex::new(Map::new()), read_grants: Mutex::new(Map::new()), put_grants: Mutex::new(Map::new()), said: AtomicInt::new(0) }
 }
 
 fn reach_key(station : String, ws : String) -> String { station + "\n" + ws }
@@ -179,6 +182,47 @@ fn outside_can_spool(reach : Reaches, peer : String, env : station_mesh::PeerReq
   reach.can_put(peer, caller, env.workspace, to, host_shim::wall_ms())
 }
 
+// How long a file of another workspace's station waits for the shares to be read. Its sender waits `ANSWER_MS` for a word,
+// so it hears this station's own refusal, never a silence.
+let REACH_SAID_MS : Int64 = 15000L
+
+let REACH_UNSAID : String = "this station is still starting; try again shortly"
+
+// Whether a request with bytes, its head here, is of another workspace's station (`spool_decide`), and one it may be heard
+// for (`outside_admits`).
+fn Plane::outside_bytes(self : Plane, q : Exchange, env : station_mesh::PeerRequestEnvelope, method : String, secs : Int64) -> Bool {
+  let store = self.client.store
+  let other = q.outsider || outside_declared_as(env, method) || (eligible(store, env.workspace, q.peer, secs).is_none() && eligible_rig_peer(store, env.workspace, q.peer, secs).is_none() && inbound_controller_peer(store, env.workspace, q.peer, secs).is_none())
+  other && outside_admits(store, self.client.key.id, self.net.outside.is_some(), env.workspace, q.peer, method, true, secs)
+}
+
+// A file of another workspace's station that came before the shares were read (`Reaches.said`): nothing is decided of it.
+// It is held with no read asked, so its sender waits, until `reach_said` or REACH_SAID_MS, among the exchanges under an id
+// never issued: a cancel, a stop or a deadline finds it there.
+fn Plane::hold_for_reach(self : Plane, q : Exchange, now : Int64, secs : Int64) -> Bool {
+  if self.inbox.reach.said.load() != 0 || q.frame.decided || !q.frame.wants_body() { return false }
+  let env = match q.frame.head { Some(h) => match station_mesh::decode_peer_request(h) { Ok(v) => v; Err(_) => return false }; None => return false }
+  if !self.outside_bytes(q, env, station_common::json_str_field(env.request, "method").unwrap_or(""), secs) { return false }
+  q.stage = Shares
+  q.deadline = now + REACH_SAID_MS
+  self.serial -= 1L
+  q.call_id = self.serial
+  self.net.active.set(q.call_id, q)
+  true
+}
+
+// The shares are read: each file held for them goes on as if its head came now.
+fn Plane::reach_heard(self : Plane, now : Int64, secs : Int64) -> Unit {
+  for id in self.net.active.keys() {
+    let q = match self.net.active.get(id) { Some(v) => v; None => continue }
+    if !(q.stage is Shares) || host_runtime::cancelled(q.cancel) { continue }
+    self.remove_active(q)
+    q.stage = Read
+    q.deadline = now + ANSWER_MS
+    self.read_on(q, true, now, secs)
+  }
+}
+
 // Whether this station may ask `station` of workspace `ws` (not one of its own) anything: xshare/index.ts `reaches`.
 pub fn PlaneInbox::reaches(self : PlaneInbox, station : String, ws : String) -> Bool { self.reach.has(station, ws) }
 
@@ -225,6 +269,12 @@ pub fn PlaneInbox::reach_put(self : PlaneInbox, grants : Array[(String, String, 
   }
 }
 
+// The part keeping the shares has read them and said them (`reach`, `reach_read`, `reach_put`): what was held for it is
+// decided now.
+pub fn PlaneInbox::reach_said(self : PlaneInbox) -> Unit {
+  if self.reach.said.fetch_add(1) == 0 { let _ = self.input.send(PlaneMessage::ReachSaid) }
+}
+
 // Requests of stations of other workspaces (`OUTSIDE_METHODS`) go to `queue`, each `PeerRequest::outside`, followed by
 // the system event `wake` (0: none): bus.ts `outside`. With none registered, every one is refused as before.
 pub fn PlaneInbox::serve_outside(self : PlaneInbox, queue : PeerQueue, wake : Int64) -> Bool {
@@ -254,10 +304,12 @@ fn outside_admits(store : station_cloud::CloudStore, self_id : String, served : 
 
 // Whether `station` of workspace `ws` is asked as another workspace's (peer.ts `workspaceFor`): `ws` not one of this
 // station's, this station in one, and the part keeping the shares saying it reaches it (or, strictly for an outbound
-// `xshare.changed { gone: true }` removal notice with `allow_owed`, owes it a removal notice).
-fn outside_target(store : station_cloud::CloudStore, reach : Reaches, wanted : Option[String], station : String, secs : Int64, allow_owed : Bool = false) -> Option[String] {
+// `xshare.changed { gone: true }` removal notice with `allow_owed`, owes it a removal notice). Where this station is only
+// a rig of `ws`, a request `asked_as` another of its workspaces is asked so too; what it asks as the rig goes as ever.
+fn outside_target(store : station_cloud::CloudStore, reach : Reaches, wanted : Option[String], station : String, secs : Int64, allow_owed : Bool = false, asked_as : String = "") -> Option[String] {
   let ws = match wanted { Some(w) if w != "" => w; _ => return None }
-  if store.removed() || store.home().is_none() || store.membership(ws, secs.to_double()).is_some() { return None }
+  if store.removed() || store.home().is_none() { return None }
+  if store.membership(ws, secs.to_double()).is_some() && !(store.rig_in(ws).is_some() && asked_as != ws && full_member_of(store, asked_as, secs)) { return None }
   if (if allow_owed { reach.can_dial(station, ws) } else { reach.has(station, ws) }) { Some(ws) } else { None }
 }
 
@@ -311,9 +363,12 @@ fn outside_still(store : station_cloud::CloudStore, reach : Reaches, q : Exchang
   if store.removed() || store.home().is_none() { return false }
   if q.answer.is_some() {
     let ok = if q.outside_owed { reach.can_dial(q.peer, q.workspace) } else { reach.has(q.peer, q.workspace) }
-    return ok && store.membership(q.workspace, secs.to_double()).is_none()
+    // (asked while a rig of that workspace: `outside_target`)
+    return ok && (store.membership(q.workspace, secs.to_double()).is_none() || store.rig_in(q.workspace).is_some())
   }
   if !full_member_of(store, q.workspace, secs) { return false }
+  // (a request its part has not answered, nor could: the shares are not read yet)
+  if reach.said.load() == 0 && base_codec::string_in(OUTSIDE_METHODS, q.method) { return true }
   if q.outside_put_to != "" {
     return reach.can_put(q.peer, q.outside_as, q.workspace, q.outside_put_to, secs * 1000L)
   }

@@ -99,12 +99,15 @@ fn places_for_session(
 // Each file at `paths` (relative ones in `room`) copied into `uploads` (a directory as it really is): its name, where
 // the copy is and its size; the first that is missing, not a file or over 50 MB refuses them all, nothing left behind.
 // On macOS, protected files route through `Places::file` (Helper or isolated child probe) before copying into `uploads`.
-fn copy_attachments(room : String, uploads : String, paths : Array[String], now : Int64, places : host_connects::Places, inline_previews : Bool = false) -> Result[Array[base_codec::Json],String] {
+fn copy_attachments(room : String, uploads : String, paths : Array[String], now : Int64, places : host_connects::Places, inline_previews : Bool = false, staged_at : Array[String] = []) -> Result[Array[base_codec::Json],String] {
   let sep = peer_path_sep()
   let sources : Array[(String,String,String,Int64)] = []
   let staged : Array[(String,String)] = []
-  for given in paths {
-    let orig_path = if nodepath::is_absolute(sep,given) { given } else { nodepath::join(sep,[room,given]) }
+  for i in 0..<paths.length() {
+    let given = paths[i]
+    // (`staged_at`: where each was copied to already, read there and named as it was given)
+    let at = if i < staged_at.length() { staged_at[i] } else { given }
+    let orig_path = if nodepath::is_absolute(sep,at) { at } else { nodepath::join(sep,[room,at]) }
     let path = match places.file(orig_path, uploads, host_connects::PlaceAsker::agent(), MAX_UPLOAD.to_int64()) {
       Ok(p) => {
         if p != orig_path { staged.push((p, nodepath::dirname(sep, p))) }
@@ -120,7 +123,7 @@ fn copy_attachments(room : String, uploads : String, paths : Array[String], now 
     let size = file.size
     let _ = file.close()
     if size > MAX_UPLOAD.to_int64() { cleanup_staged_dirs(staged); return Err("too large (over 50 MB): " + given) }
-    let base_name = nodepath::basename(sep,orig_path)
+    let base_name = nodepath::basename(sep,given)
     match validate_widget_file(real, base_name) {
       Ok(_) => ()
       Err(e) => { cleanup_staged_dirs(staged); return Err(e) }
@@ -221,7 +224,7 @@ fn send_letter_files(db : sql_db::Db, waits : WaitPool, data : String, box : hos
 fn letter_filed(w : World, db : sql_db::Db, filed : LetterFiled, data : String = "", on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> Unit {
   if filed.why != "" { answer(filed.rid,Err(filed.why),filed.done); return }
   let made = filed.made
-  match letter_here(db,filed.sender,filed.to,filed.text,clock_now_ms(w),base_codec::json_str(made),caller_ws=filed.caller_ws,target_ws=filed.target_ws,home_ws=filed.home_ws,on_rows~) {
+  match letter_here(db,filed.sender,filed.to,filed.text,clock_now_ms(w),base_codec::json_str(made),caller_ws=filed.caller_ws,target_ws=filed.target_ws,home_ws=filed.home_ws,on_rows~,data~) {
     Ok(said) => answer(filed.rid,Ok(said),filed.done)
     Err(e) => {
       let_copies_go(made, data=data)
@@ -385,13 +388,11 @@ fn start_create_chat_files(
   if text == "" || (mode != "me" && mode != "person") {
     return Some(Err("give an opening message and who the chat is for"))
   }
-  let userkey = field(args, "key")
-  if userkey != "" {
-    match db.first("SELECT child FROM opened_chats WHERE parent_station='' AND parent=? AND key=? AND child_station='' LIMIT 1", [base_codec::json_str(session), base_codec::json_str(userkey)]) {
-      Ok(Some(r)) => return Some(Ok("already opened " + text_column(r, "child")))
-      Ok(None) => ()
-      Err(e) => return Some(Err(e.message))
-    }
+  let cloud = failover_disk_json(None, data + "/mesh/cloud.json").unwrap_or(base_codec::json_null())
+  match opened_before(db, cloud, session, field(args, "key").trim()) {
+    Ok(Some(said)) => return Some(Ok(said))
+    Ok(None) => ()
+    Err(e) => return Some(Err(e.message))
   }
   let room = match db.first("SELECT workspace FROM sessions WHERE key=? AND archived_at IS NULL", [base_codec::json_str(session)]) {
     Ok(Some(r)) => text_column(r, "workspace")

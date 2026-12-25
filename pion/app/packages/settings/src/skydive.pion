@@ -103,6 +103,13 @@ pub struct SkydiveUiState {
   pub draft_nonce : Int
   pub step_copies : Array[String]
   pub steps : Array[(String, String)]
+  /// What was just asked of QCC waits for these grants of still.fail Helper (`capture`, `control`, `microphone`), and goes
+  /// on by itself once they are given; `helper_failed`: why it does not go on but as a person tries again (`helper`: the
+  /// Helper did not come; `app`: it starts QCC for no app or program that is not whole; `start`: QCC did not start), else "".
+  pub grants_missing : Array[String]
+  pub helper_failed : String
+  /// Asked for in the Helper's window: the capsule no longer says them over it, and has its way back to it.
+  pub grants_asked : Bool
 }
 
 ///|
@@ -158,6 +165,9 @@ pub fn skydive_default_state() -> SkydiveUiState {
     draft_nonce: 0,
     step_copies: [],
     steps: [],
+    grants_missing: [],
+    helper_failed: "",
+    grants_asked: false,
   }
 }
 
@@ -405,7 +415,16 @@ pub fn skydive_reset_session_fields(s : SkydiveUiState) -> SkydiveUiState {
     draft_nonce: 0,
     steps: [],
     step_copies: [],
+    grants_missing: [],
+    helper_failed: "",
+    grants_asked: false,
   }
+}
+
+///|
+/// Whether QCC waits for a person to let still.fail Helper do its work.
+pub fn skydive_waits_for_grants(s : SkydiveUiState) -> Bool {
+  s.helper_failed != "" || s.grants_missing.length() > 0
 }
 
 ///|
@@ -894,12 +913,14 @@ pub fn skydive_reset() -> Unit {
     Option::None => ()
   }
   skydive_actions_kept.v = Option::None
+  skydive_guide_words_lang.v = ""
   skydive_profile_lease_requester_kept.v = Option::None
   skydive_now_ms_kept.v = Option::None
   skydive_lease_in_flight_until_ms.v = 0L
   skydive_lease_seq_kept.v = 0L
   skydive_lease_in_flight_seq_kept.v = 0L
   skydive_capsule_wid_kept.v = 0
+  skydive_kept_reset()
 }
 
 ///|
@@ -1288,6 +1309,26 @@ pub fn skydive_capsule_submit(raw : String) -> Bool {
   }
   skydive_update_state(fn(s) { skydive_capsule_reduce(s, "submit", trimmed) })
   true
+}
+
+///|
+/// What went wrong and what to do about it, in the person's language: QCC's helper and its host say it in codes and
+/// English. What a station said is in their language already, and is kept.
+pub fn skydive_error_words(raw : String) -> String {
+  match raw {
+    "" => ""
+    "Waiting for workspace Codex subscription authorization" => tr("web-pages.skydive.error.waiting")
+    "SkydiveHost not found" | "SkydiveHost binary not bundled" | "skydive_rtc_unavailable" => tr("web-pages.skydive.error.missing")
+    "SkydiveHost exited unexpectedly" | "Failed to start SkydiveHost" | "Failed to send command to SkydiveHost" => tr("web-pages.skydive.error.stopped")
+    "Failed to open QCC capsule window" => tr("web-pages.skydive.error.window")
+    "Failed to remove stored credentials" => tr("web-pages.skydive.error.credentials")
+    "Missing access token from station" | "Station returned an empty access token" | "Failed to obtain Codex access token" => tr("web-pages.skydive.error.token")
+    "create_offer_failed" | "set_answer_failed" | "session_created_timeout" => tr("web-pages.skydive.error.network")
+    _ if raw.starts_with("webrtc_") => tr("web-pages.skydive.error.network")
+    _ if raw.starts_with("Enable Screen Recording") => tr("web-pages.skydive.error.screen")
+    _ if raw.starts_with("Enable Accessibility") => tr("web-pages.skydive.error.accessibility")
+    _ => raw
+  }
 }
 
 ///|

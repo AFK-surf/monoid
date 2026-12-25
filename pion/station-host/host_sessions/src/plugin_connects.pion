@@ -74,13 +74,13 @@ fn serve_plugin_connects(w : World, data : String, tools : host_plugins::PluginT
     // through a claim that holds goes on over a restart, one whose claim went meanwhile does not)
     host_plugins::settle_all_gates(w, data, tools.signals)
     host_plugins::claims_changed()
-    spawn(s, fn() -> Unit {
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread("plugin_claims", fn() -> Unit {
       while !host_runtime::cancelled(PLUGIN_CONNECTS_STOP) {
         host_plugins::claims_wait()
         // (waited for where the actor is behind, never dropped: plugin_identity_door.pion)
         if !host_runtime::cancelled(PLUGIN_CONNECTS_STOP) && box.send(Request::PluginClaimsChanged) { wake() }
       }
-    })
+    }) })
     // (what the connects no claim of which was known here wait for: this thread's alone)
     let waits : Map[String, PluginClaimWait] = Map::new()
     while !host_runtime::cancelled(PLUGIN_CONNECTS_STOP) {
@@ -178,7 +178,7 @@ fn plugin_claimed(w : World, s : Scope, plane : host_mesh::PlaneInbox, here : St
         None => ()
       }
       // (looked at again once its time is past, if nothing else told this thread to before)
-      if fresh { spawn(s, fn() -> Unit { plugin_claim_due(until) }) }
+      if fresh { spawn(s, fn() -> Unit { host_upkeep::sessions_thread("plugin_claim_due", fn() -> Unit { plugin_claim_due(until) }) }) }
     }
   }
 }
@@ -253,7 +253,7 @@ fn plugin_connects_apply(w : World, s : Scope, data : String, tools : host_plugi
       plugin_connect_ended(k, r)
       continue
     }
-    spawn(s, fn() -> Unit { run_plugin_connect(w, tools, k, ws, id, r, inbound, vault, fn() { plugin_connect_may_run(data, here, ws, id, signals, plugin_connects_paused()) }) })
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread("plugin_connect", fn() -> Unit { run_plugin_connect(w, tools, k, ws, id, r, inbound, vault, fn() { plugin_connect_may_run(data, here, ws, id, signals, plugin_connects_paused()) }) }) })
   }
   PLUGIN_CONNECTS_SETTLING.unlock()
 }

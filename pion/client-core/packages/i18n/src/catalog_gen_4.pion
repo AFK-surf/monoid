@@ -75,14 +75,18 @@ pub fn catalog_entries_4(key : String) -> Option[LangEntries] {
   #|station.notice.runDefaultModel默认模型預設模型default modelデフォルトモデル기본 모델
   #|station.notice.runStandard标准標準Standard標準표준
   #|station.notice.runtimeMissing无法启动 agent：此 station 尚未安装 {name}無法啟動 agent：此 station 尚未安裝 {name}Couldn't start the agent: {name} isn't installed on this stationagent を起動できませんでした：この station に {name} がインストールされていませんagent를 시작할 수 없습니다: 이 station에 {name} 미설치
+  #|station.notice.startUnansweredCodex 没回应，已停下。重发前先看看做到哪了Codex 沒回應，已停下。重發前先看看做到哪了Codex did not answer, so it was stopped. Check what it did before you send again.Codex から応答がないため停止しました。再送する前に、どこまで進んだか確認してくださいCodex가 응답하지 않아 중지했습니다. 다시 보내기 전에 어디까지 했는지 확인하세요
   #|station.notice.stopped已停止当前任务已停止目前任務Stopped the current task現在のタスクを停止しました현재 작업을 중지했습니다
   #|station.notice.toolsOutOfReach{runtime} 的进程连不上 station 的工具（账号 {profile}），连试 3 次都没成，也没有别的账号或运行时可以接着跑。请在对话设置里换个运行时或账号（或取消固定账号），再回复即可继续{runtime} 的處理程序連不上 station 的工具（帳號 {profile}），連試 3 次都沒成，也沒有別的帳號或執行環境可以接著跑。請在對話設定裡換個執行環境或帳號（或取消固定帳號），再回覆即可繼續{runtime}'s processes cannot reach the station's tools (account {profile}): 3 tries in a row failed, and no other account or runtime can take this chat on. Switch the runtime or account in the chat's settings (or unpin the account), then reply to continue{runtime} のプロセスが station のツールに接続できません（アカウント {profile}）。3 回連続で失敗し、引き継げる別のアカウントやランタイムもありません。チャット設定でランタイムまたはアカウントを切り替える（またはアカウント固定を解除する）と、返信で続行できます{runtime} 프로세스가 station의 도구에 연결할 수 없습니다(계정 {profile}). 3회 연속 실패했으며 이 대화를 이어받을 다른 계정이나 런타임도 없습니다. 대화 설정에서 런타임이나 계정을 변경(또는 계정 고정 해제)한 뒤 답장하면 계속합니다
   #|station.notice.vaultReused已按你对自己对话的授权使用「{name}」已依你對自己對話的授權使用「{name}」Used "{name}" with your approval for your own chats自分の会話への承認に基づいて「{name}」を使用しました내 대화에 대한 승인으로 "{name}"을(를) 사용했습니다
   #|station.password.card.title请求使用密码管理器条目「{label}」：{reason}請求使用密碼管理器項目「{label}」：{reason}Request to use password manager item "{label}": {reason}パスワードマネージャー項目「{label}」の使用申請：{reason}비밀번호 관리자 항목 「{label}」 사용 요청: {reason}
+  #|station.permissions.byHand授权窗口没弹出来，请在这台 Mac 的「系统设置 › 隐私与安全性 › {list}」里允许 {app}授權視窗沒彈出來，請在這台 Mac 的「系統設定 › 隱私權與安全性 › {list}」裡允許 {app}The permission window didn't open. On this Mac, allow {app} in System Settings › Privacy & Security › {list}許可ウィンドウを表示できませんでした。この Mac の「システム設定 › プライバシーとセキュリティ › {list}」で {app} を許可してください권한 요청 창이 열리지 않았습니다. 이 Mac의 ‘시스템 설정 › 개인정보 보호 및 보안 › {list}’에서 {app}을(를) 허용하세요
   #|station.permissions.noDisk该 Mac 未连接外接磁盘，请连接后再申请該 Mac 未連接外接磁碟，請連接後再申請No external disk is connected to that Mac; connect one, then request againその Mac に外部ディスクが接続されていません。接続してから再度リクエストしてください해당 Mac에 연결된 외장 디스크가 없습니다. 연결한 후 다시 요청하세요
   #|station.permissions.noHelperstill.fail Helper 未响应，请稍后重试still.fail Helper 無回應，請稍後重試still.fail Helper isn't responding; try again laterstill.fail Helper が応答していません。しばらくしてからもう一度お試しくださいstill.fail Helper가 응답하지 않습니다. 잠시 후 다시 시도하세요
   #|station.permissions.noNetworkDisk该 Mac 未连接网络磁盘，请连接后再申请該 Mac 未連接網路磁碟，請連接後再申請No network disk is mounted on that Mac; mount one, then request againその Mac にネットワークディスクがマウントされていません。マウントしてから再度リクエストしてください해당 Mac에 마운트된 네트워크 디스크가 없습니다. 마운트한 후 다시 요청하세요
   #|station.permissions.none无法在该 Mac 上显示授权窗口無法在該 Mac 上顯示授權視窗Couldn't show the permission window on that Macその Mac 上に許可ウィンドウを表示できませんでした해당 Mac에 권한 요청 창을 표시할 수 없습니다
+  #|station.permissions.signedOut请先用运行 station 的账号登录这台 Mac，再试一次請先用執行 station 的帳號登入這台 Mac，再試一次Sign in to this Mac with the account that runs the station, then try againstation を実行しているアカウントでこの Mac にログインしてから、もう一度お試しくださいstation을 실행하는 계정으로 이 Mac에 로그인한 후 다시 시도하세요
+  #|station.permissions.silent{app} 没有响应，请重启 station 再试{app} 沒有回應，請重新啟動 station 再試{app} isn't responding. Restart the station, then try again{app} が応答していません。station を再起動してから、もう一度お試しください{app}이(가) 응답하지 않습니다. station을 재시동한 후 다시 시도하세요
   #|station.permissions.unknown此 station 无法申请该权限此 station 無法申請該權限This permission can't be requested on this stationこの station ではこの権限をリクエストできません이 station에서는 해당 권한을 요청할 수 없습니다
   #|station.place.gone{cwd} 不存在{cwd} 不存在{cwd} doesn't exist{cwd} は存在しません{cwd}이(가) 존재하지 않습니다
   #|station.place.grantstation 需要「{folder}」（{top}）的权限才能使用 {cwd}。请在 {machine} 上的 still.fail Helper 窗口中允许，然后重试。station 需要「{folder}」（{top}）的權限才能使用 {cwd}。請在 {machine} 上的 still.fail Helper 視窗中允許，然後重試。The station needs permission for {folder} ({top}) to use {cwd}. Allow it in the still.fail Helper window on {machine}, then try again.station が {cwd} を使用するには「{folder}」（{top}）へのアクセス権限が必要です。{machine} 上の still.fail Helper ウィンドウで許可してから、もう一度お試しください。station이 {cwd}을(를) 사용하려면 “{folder}”({top}) 권한이 필요합니다. {machine}의 still.fail Helper 창에서 허용한 후 다시 시도하세요.
@@ -140,6 +144,7 @@ pub fn catalog_entries_4(key : String) -> Option[LangEntries] {
   #|station.profile.kimiSignedOutKimi 登录已失效Kimi 登入已失效Kimi sign-in expiredKimi のサインインの有効期限が切れましたKimi 로그인이 만료되었습니다
   #|station.profile.kiroSubscriptionKiro 账号Kiro 帳號Kiro accountKiro アカウントKiro 계정
   #|station.profile.lastForRuntime这是最后一个 {runtime} Profile，{users} 仍在使用它运行這是最後一個 {runtime} Profile，{users} 仍在使用它執行This is the last {runtime} Profile, and {users} still use itこれは最後の {runtime} Profile であり、{users} がまだ使用しています마지막 {runtime} Profile이며, {users}에서 아직 사용 중입니다
+  #|station.profile.machineHomeOnlyCursor 和 GitHub Copilot 的本机登录，目前只能在这台 station 的主工作区里添加Cursor 和 GitHub Copilot 的本機登入，目前只能在這台 station 的主工作區裡新增The Cursor and GitHub Copilot sign-ins of this machine can be added only in the station's home workspace for nowこのマシンの Cursor と GitHub Copilot のログインは、現在この station のホームワークスペースでのみ追加できます이 머신의 Cursor 및 GitHub Copilot 로그인은 현재 이 station의 홈 워크스페이스에서만 추가할 수 있습니다
   #|station.profile.modelOff「{profile}」无法运行 {model}「{profile}」無法執行 {model}“{profile}” can't run {model}「{profile}」では {model} を実行できません“{profile}”에서는 {model}을(를) 실행할 수 없습니다
   #|station.profile.modelsStale{detail}，模型列表暂时无法刷新{detail}，模型清單暫時無法重新整理{detail}; can't refresh models now{detail}。現在モデル一覧を更新できません{detail} — 지금은 모델 목록을 새로고침할 수 없습니다
   #|station.profile.modelsUnreadable无法获取 {provider} 的模型（{status}）無法取得 {provider} 的模型（{status}）Can't read {provider}'s models ({status}){provider} のモデルを取得できません（{status}）{provider}의 모델 목록을 불러올 수 없습니다 ({status})
@@ -215,7 +220,10 @@ pub fn catalog_entries_4(key : String) -> Option[LangEntries] {
   #|station.refused.browser.readOnly只读成员不能操作这个标签页；请联系 workspace 管理员唯讀成員不能操作這個分頁；請聯絡 workspace 管理員Read-only members can't control this tab; ask a workspace admin閲覧のみのメンバーはこのタブを操作できません。ワークスペースの管理者に依頼してください읽기 전용 멤버는 이 탭을 조작할 수 없습니다. 워크스페이스 관리자에게 요청하세요
   #|station.refused.busy这台 station 暂时忙不过来，请稍后再试（{status}）這台 station 暫時忙不過來，請稍後再試（{status}）This station is busy; try again shortly ({status})この station は現在混み合っています。しばらくしてからもう一度お試しください（{status}）이 station이 지금 바쁩니다. 잠시 후 다시 시도하세요({status})
   #|station.refused.chat.gone这台 station 上找不到这个对话；请回到对话列表重新打开這台 station 上找不到這個對話；請回到對話列表重新開啟This station has no such chat; go back to the chat list and open it againこの station にこのチャットが見つかりません。チャット一覧に戻って開き直してください이 station에서 이 대화를 찾을 수 없습니다. 대화 목록으로 돌아가 다시 여세요
+  #|station.refused.chat.modelJobs这个对话有 {n} 个后台任务，任务要用这台 station 上的文件，换模型时带不走：请先停掉任务再试。這個對話有 {n} 個背景任務，任務要用這台 station 上的檔案，換模型時帶不走：請先停掉任務再試。This chat has {n} background jobs that need the files on this station and cannot move with it. Stop them, then try again.このチャットにはバックグラウンドジョブが {n} 件あり、この station のファイルを使うため一緒に移動できません。ジョブを停止してからもう一度お試しください。이 대화에는 백그라운드 작업 {n}개가 있으며, 이 station의 파일을 사용하므로 함께 옮길 수 없습니다. 작업을 중지한 후 다시 시도하세요.
+  #|station.refused.chat.modelLinked这个对话和其他对话关联在一起，不能单独迁到另一台 station：请选这台 station 上的模型。這個對話和其他對話關聯在一起，不能單獨遷到另一台 station：請選這台 station 上的模型。This chat is linked with other chats and cannot move to another station alone. Pick a model on this station.このチャットは他のチャットとつながっているため、単独では別の station に移動できません。この station のモデルを選んでください。이 대화는 다른 대화와 연결되어 있어 혼자 다른 station으로 옮길 수 없습니다. 이 station의 모델을 선택하세요.
   #|station.refused.chat.moving这个对话正在迁移，请在迁移结束后重试。這個對話正在移轉，請在移轉完成後重試。This chat is moving to another station. Try again when the move is complete.このチャットは別の station に移動中です。移動が完了してからもう一度お試しください。이 대화를 다른 station으로 옮기는 중입니다. 이동이 완료된 후 다시 시도하세요.
+  #|station.refused.chat.noAccountThere要换去的 station 现在没有账号能运行这个模型，对话还在原来的 station。请换一台 station 或换个模型再试。要換去的 station 現在沒有帳號能執行這個模型，對話還在原來的 station。請換一台 station 或換個模型再試。No account on that station can run this model right now, so the chat stayed where it was. Pick another station or model and try again.移動先の station には今このモデルを実行できるアカウントがないため、チャットは元の station に残っています。別の station かモデルを選んでください。옮기려는 station에는 지금 이 모델을 실행할 수 있는 계정이 없어 대화는 원래 station에 그대로 있습니다. 다른 station이나 모델을 선택해 다시 시도하세요.
   #|station.refused.conflict这次操作和这台 station 上的当前状态冲突（{status}）；请刷新后再试這次操作和這台 station 上的目前狀態衝突（{status}）；請重新整理後再試This conflicts with the station's current state ({status}); refresh and try againこの操作は station の現在の状態と競合しています（{status}）。更新してから再試行してください이 작업이 station의 현재 상태와 충돌합니다({status}). 새로고침한 뒤 다시 시도하세요
   #|station.refused.copies.accessKeyRequired请填写 access key ID請填寫 access key IDEnter the access key IDaccess key ID を入力してくださいaccess key ID를 입력하세요
   #|station.refused.copies.archiveHeld{n} 个已归档对话只保存在这个 S3/R2 目标的云端归档里，不能删除或改动它；请先取消归档这些对话（会自动取回本机），或保持这个目标不变{n} 個已封存對話只保存在這個 S3/R2 目標的雲端封存裡，不能刪除或變更它；請先取消封存這些對話（會自動取回本機），或保持這個目標不變1 archived chat is kept only in this S3/R2 target's cloud archive, so it cannot be removed or changed; unarchive it first (it comes back to this station), or keep the target as it is{n} archived chats are kept only in this S3/R2 target's cloud archive, so it cannot be removed or changed; unarchive them first (they come back to this station), or keep the target as it isアーカイブ済みの会話 {n} 件がこの S3/R2 ターゲットのクラウドアーカイブにのみ保存されているため、削除・変更できません。先にそれらのアーカイブを解除する（この Station に自動で戻ります）か、ターゲットをそのままにしてください보관된 대화 {n}개가 이 S3/R2 대상의 클라우드 보관함에만 있어 삭제하거나 바꿀 수 없습니다. 먼저 해당 대화의 보관을 해제하거나(이 Station으로 자동으로 돌아옵니다) 대상을 그대로 두세요
@@ -229,6 +237,7 @@ pub fn catalog_entries_4(key : String) -> Option[LangEntries] {
   #|station.refused.copies.notEmpty这台 station 已经有自己的对话；备份只能恢复到新的 station 上這台 station 已經有自己的對話；備份只能還原到新的 station 上This station already has chats of its own; a backup can only be restored to a new stationこの station にはすでに独自のチャットがあります。バックアップは新しい station にのみ復元できます이 station에는 이미 자체 대화가 있습니다. 백업은 새 station에만 복원할 수 있습니다
   #|station.refused.copies.restoreManagersOnly只有 workspace 的所有者和管理员可以恢复丢失的 station 的对话，请联系他们只有 workspace 的擁有者和管理員可以還原遺失的 station 的對話，請聯絡他們Only workspace owners and admins can restore a lost station's chats; ask one of them失われた station のチャットを復元できるのはワークスペースのオーナーと管理者のみです。どちらかに依頼してください워크스페이스 소유자와 관리자만 잃어버린 station의 대화를 복원할 수 있습니다. 둘 중 한 명에게 요청하세요
   #|station.refused.copies.restoreRunning这台 station 上已有一个恢复正在进行，请等它完成這台 station 上已有一個還原正在進行，請等它完成A restore is already under way on this station; wait for it to finishこの station ではすでに復元が進行中です。完了するまでお待ちください이 station에서 이미 복원이 진행 중입니다. 완료될 때까지 기다리세요
+  #|station.refused.copies.s3HomeOnly备份到自己的存储桶，目前只能在主工作区里设置備份到自己的儲存桶，目前只能在主工作區裡設定Backup to your own storage bucket can be set up only in the home workspace for now自分のストレージバケットへのバックアップは、現在ホームワークスペースでのみ設定できます내 스토리지 버킷으로의 백업은 현재 홈 워크스페이스에서만 설정할 수 있습니다
   #|station.refused.copies.secretKeyRequired请填写 secret access key請填寫 secret access keyEnter the secret access keysecret access key を入力してくださいsecret access key를 입력하세요
   #|station.refused.copies.settingsManagersOnly只有 workspace 的所有者和管理员可以修改备份设置，请联系他们只有 workspace 的擁有者和管理員可以修改備份設定，請聯絡他們Only workspace owners and admins can change backup settings; ask one of themバックアップ設定を変更できるのはワークスペースのオーナーと管理者のみです。どちらかに依頼してください워크스페이스 소유자와 관리자만 백업 설정을 변경할 수 있습니다. 둘 중 한 명에게 요청하세요
   #|station.refused.copies.targetNameRequired请为这个备份目标起个名字請為這個備份目標命名Give this backup target a nameこのバックアップ先に名前を付けてください이 백업 대상의 이름을 입력하세요
@@ -332,6 +341,7 @@ pub fn catalog_entries_4(key : String) -> Option[LangEntries] {
   #|station.refused.profile.poolConcurrencyLimit号池最多允许 {max} 个并发会话，请调低设置值或恢复跟随号池。號池最多允許 {max} 個並行工作階段，請調低設定值或恢復跟隨號池。The pool allows up to {max} concurrent sessions. Enter a lower value or follow the pool setting.プールの同時セッション数の上限は {max} です。値を下げるか、プールの設定に戻してください。풀에서는 세션을 동시에 최대 {max}개까지 실행할 수 있습니다. 값을 낮추거나 풀 설정을 따르도록 되돌리세요.
   #|station.refused.profile.poolContextLimit号池的默认上下文上限为 {max} 个 token，请调低设置值或恢复跟随号池。號池的預設上下文上限為 {max} 個 token，請調低設定值或恢復跟隨號池。The pool limits the default context to {max} tokens. Enter a lower value or follow the pool setting.プールのデフォルトコンテキストの上限は {max} トークンです。値を下げるか、プールの設定に戻してください。풀의 기본 컨텍스트 한도는 {max}토큰입니다. 값을 낮추거나 풀 설정을 따르도록 되돌리세요.
   #|station.refused.profile.poolHomeManagersOnly只有此 station 主工作区的所有者和管理员可以修改这些设置，请联系他们。只有此 station 主工作區的擁有者和管理員可以修改這些設定，請聯絡他們。Only owners and admins of this station’s home workspace can change these settings. Ask one of them to make the change.この設定を変更できるのは、この station のホームワークスペースのオーナーと管理者です。変更を依頼してください。이 station의 홈 워크스페이스 소유자와 관리자만 이 설정을 변경할 수 있습니다. 소유자나 관리자에게 변경을 요청하세요.
+  #|station.refused.profile.poolManagersOnly只有此账号所服务的 workspace 的所有者和管理员可以修改这些设置，请联系他们。只有此帳號所服務的 workspace 的擁有者和管理員可以修改這些設定，請聯絡他們。Only owners and admins of a workspace this account serves can change these settings. Ask one of them to make the change.この設定を変更できるのは、このアカウントを利用できるワークスペースのオーナーと管理者です。変更を依頼してください。이 계정을 사용할 수 있는 워크스페이스의 소유자와 관리자만 이 설정을 변경할 수 있습니다. 소유자나 관리자에게 변경을 요청하세요.
   #|station.refused.profile.poolModelUnavailable此模型在号池账号上不可用，请刷新账号详情并从可用模型中重新选择。此模型在號池帳號上無法使用，請重新整理帳號詳情，並從可用模型中重新選擇。This model is unavailable on the pool account. Refresh the account page and choose a model from the available list.このモデルはプールアカウントで利用できません。アカウント詳細を更新して、利用可能なモデルを選び直してください。이 풀 계정에서는 해당 모델을 사용할 수 없습니다. 계정 상세 페이지를 새로고침하고 사용 가능한 모델을 다시 선택하세요.
   #|station.refused.profile.poolSettingsChanged号池副本或其设置已变化，请刷新账号详情后重试。號池副本或其設定已變更，請重新整理帳號詳情後再試一次。The pool copy or its settings changed. Refresh the account page and try again.プールアカウントのコピーまたは設定が変わりました。アカウント詳細を更新してからやり直してください。풀 계정 사본이나 설정이 변경되었습니다. 계정 상세 페이지를 새로고침한 뒤 다시 시도하세요.
   #|station.refused.profile.poolSettingsInvalid此号池账号仅支持保存模型、后台运行、默认上下文和并发上限，请刷新页面、检查输入后重试。此號池帳號僅支援儲存模型、背景執行、預設上下文和並行上限，請重新整理頁面並檢查輸入後再試一次。You can save only models, background mode, default context, and concurrency for this pool account. Refresh the page, check your inputs, and try again.このプールアカウントで保存できるのは、モデル、バックグラウンド実行、デフォルトコンテキスト、同時セッション数の上限です。ページを更新し、入力を確認してからやり直してください。이 풀 계정에서는 모델, 백그라운드 실행, 기본 컨텍스트와 동시 세션 한도만 저장할 수 있습니다. 페이지를 새로고침하고 입력을 확인한 뒤 다시 시도하세요.
@@ -386,6 +396,11 @@ pub fn catalog_entries_4(key : String) -> Option[LangEntries] {
   #|station.refused.rig.switchAgain这次批准签署得太久了，请重新切换这台 station這次核准簽署得太久了，請重新切換這台 stationThis approval was signed too long ago; switch the station againこの承認は署名されてから時間が経ちすぎています。もう一度 station を切り替えてください이 승인은 서명된 지 너무 오래되었습니다. station을 다시 전환하세요
   #|station.refused.rig.tasksOnly这台 station 只执行任务，请在完整的 station 上操作這台 station 只執行任務，請在完整的 station 上操作This station only runs tasks; do this on a full stationこの station はタスク専用です。通常の station で操作してください이 station은 작업 전용입니다. 전체 station에서 진행하세요
   #|station.refused.rig.tokenOtherWorkspace这个登记码属于另一个 workspace；请在要添加这台 station 的 workspace 中重新创建這個登記碼屬於另一個 workspace；請在要新增這台 station 的 workspace 中重新建立This enrollment token is for a different workspace; create one in the workspace you're adding this station toこの登録トークンは別のワークスペース用です。この station を追加するワークスペースで新しく作成してください이 등록 토큰은 다른 워크스페이스용입니다. 이 station을 추가할 워크스페이스에서 새로 만드세요
+  #|station.refused.scheduling.changed策略刚被别人改过，这张卡已作废，请让 agent 按最新的重新提一次策略剛被別人改過，這張卡已作廢，請讓 agent 按最新的重新提一次The policy was changed meanwhile, so this card is void. Ask the agent to propose it again from the latest oneその間にポリシーが変更されたため、このカードは無効です。最新のものをもとに、エージェントにもう一度提案するよう頼んでください그사이 정책이 바뀌어 이 카드는 무효가 되었습니다. 최신 정책을 기준으로 에이전트에게 다시 제안하도록 요청해 주세요
+  #|station.refused.scheduling.expired这张卡超过 24 小时，已作废，请让 agent 重新提一次這張卡超過 24 小時，已作廢，請讓 agent 重新提一次This card is more than 24 hours old and is void. Ask the agent to propose it againこのカードは24時間を過ぎたため無効です。エージェントにもう一度提案するよう頼んでください이 카드는 24시간이 지나 무효가 되었습니다. 에이전트에게 다시 제안하도록 요청해 주세요
+  #|station.refused.scheduling.gone这个提案已经失效，请让 agent 重新提一次這個提案已經失效，請讓 agent 重新提一次This proposal is no longer valid. Ask the agent to propose it againこの提案は無効になりました。エージェントにもう一度提案するよう頼んでください이 제안은 더 이상 유효하지 않습니다. 에이전트에게 다시 제안하도록 요청해 주세요
+  #|station.refused.scheduling.managersOnly只有工作区所有者或管理员能在 app 里确认调度策略的改动只有工作區擁有者或管理員能在 app 裡確認調度策略的改動Only workspace owners and admins can confirm a scheduling policy change, in the appスケジューリングポリシーの変更を確認できるのは、アプリ上のワークスペースのオーナーと管理者だけです스케줄링 정책 변경은 워크스페이스 소유자와 관리자만 앱에서 확인할 수 있습니다
+  #|station.refused.scheduling.notSaved没能保存，什么都没改，请再点一次沒能儲存，什麼都沒改，請再點一次It could not be saved and nothing was changed. Press it again保存できませんでした。何も変更していません。もう一度押してください저장하지 못했으며 아무것도 바뀌지 않았습니다. 다시 눌러 주세요
   #|station.refused.search.managersOnly只有 workspace 的所有者和管理员可以设置这台 station 的搜索范围，请联系他们只有 workspace 的擁有者和管理員可以設定這台 station 的搜尋範圍，請聯絡他們Only workspace owners and admins can choose what this station's search finds; ask one of themこの station の検索範囲を設定できるのはワークスペースのオーナーと管理者のみです。どちらかに依頼してください워크스페이스 소유자와 관리자만 이 station의 검색 범위를 설정할 수 있습니다. 둘 중 한 명에게 요청하세요
   #|station.refused.search.tooLong搜索内容最多 {limit} 个字符；请缩短后再搜索搜尋內容最多 {limit} 個字元；請縮短後再搜尋A search can be at most {limit} characters; shorten it and search again検索語は {limit} 文字以内で入力してください。短くしてもう一度検索してください검색어는 최대 {limit}자까지 입력할 수 있습니다. 줄여서 다시 검색하세요
   #|station.refused.session.hasPending这个对话还有消息没送到 agent；等送到后再重试這個對話還有訊息沒送到 agent；等送到後再重試This chat has messages not yet delivered to the agent; retry once they areこのチャットにはまだ agent に届いていないメッセージがあります。届いてから再試行してください이 대화에 아직 agent에게 전달되지 않은 메시지가 있습니다. 전달된 뒤 다시 시도하세요
@@ -407,6 +422,7 @@ pub fn catalog_entries_4(key : String) -> Option[LangEntries] {
   #|station.refused.signin.nothing请输入要填入的用户名、密码或验证码請輸入要填入的使用者名稱、密碼或驗證碼Enter a username, password or code to fill in入力するユーザー名、パスワード、またはコードを入力してください입력할 사용자 이름, 비밀번호 또는 코드를 입력하세요
   #|station.refused.station.starting这台 station 还在启动，请稍后再试這台 station 還在啟動，請稍後再試This station is still starting; try again in a momentこの station はまだ起動中です。しばらくしてからもう一度お試しください이 station은 아직 시작하는 중입니다. 잠시 후 다시 시도하세요
   #|station.refused.station.stopping这台 station 正在停止或重启，请稍后再试這台 station 正在停止或重新啟動，請稍後再試This station is stopping or restarting; try again in a momentこの station は停止または再起動中です。しばらくしてからもう一度お試しください이 station이 중지 또는 재시작하는 중입니다. 잠시 후 다시 시도하세요
+  #|station.refused.station.stoppingUnsure这台 station 正在停止或重启，刚才的操作可能已经生效；等它回来后请先看看现在的状态，再决定要不要重做這台 station 正在停止或重新啟動，剛才的操作可能已經生效；等它回來後請先看看目前的狀態，再決定要不要重做This station is stopping or restarting, and this may already have been done; once it's back, check how things are before you do it againこの station は停止または再起動中で、今の操作はすでに反映されている可能性があります。戻ったら、やり直す前に現在の状態を確認してください이 station이 중지 또는 재시작하는 중이며, 방금 작업이 이미 적용되었을 수 있습니다. 다시 켜지면 현재 상태를 먼저 확인한 뒤 다시 시도하세요
   #|station.refused.terminal.gone这个终端已经结束，请新开一个這個終端機已經結束，請開啟新的終端機This terminal has ended; open a new oneこのターミナルは終了しています。新しいターミナルを開いてください이 터미널은 종료되었습니다. 새 터미널을 여세요
   #|station.refused.terminal.limit一台 station 最多保留 {limit} 个终端，请先结束一个一台 station 最多保留 {limit} 個終端機，請先結束一個A station can keep at most {limit} terminals; end one first1 台の station で開いておけるターミナルは最大 {limit} 個です。先に 1 つ終了してくださいstation 하나에서 열어 둘 수 있는 터미널은 최대 {limit}개입니다. 먼저 하나를 종료하세요
   #|station.refused.tooLarge请求太大，这台 station 不接受；请分成小一些的部分請求太大，這台 station 不接受；請分成小一些的部分The request is too large for this station; send it in smaller partsリクエストが大きすぎるため、この station は受け付けません。小さく分けて送ってください요청이 너무 커서 이 station이 받을 수 없습니다. 더 작게 나누어 보내세요
@@ -501,15 +517,88 @@ pub fn catalog_entries_4(key : String) -> Option[LangEntries] {
   #|station.runtime.disabled这台 Station 已停用 {runtime}，可以在 Station 设置的「软件与更新」里重新启用這台 Station 已停用 {runtime}，可以在 Station 設定的「軟體與更新」裡重新啟用{runtime} is turned off on this station. Turn it back on in Station settings under Software.この Station では {runtime} が無効になっています。Station 設定の「ソフトウェアと更新」から再度有効にできます이 Station에서 {runtime} 런타임이 꺼져 있습니다. Station 설정의 ‘소프트웨어 및 업데이트’에서 다시 켤 수 있습니다.
   #|station.runtimes.badSettingsruntime 开关参数不正确runtime 開關參數不正確Invalid runtime settingランタイム設定が無効です런타임 설정이 올바르지 않습니다
   #|station.runtimes.managersOnly只有 workspace 管理员能停用或启用运行时只有 workspace 管理員能停用或啟用執行環境Only workspace admins can turn runtimes off or back onランタイムの有効・無効を切り替えられるのはワークスペース管理者のみです워크스페이스 관리자만 런타임을 끄거나 다시 켤 수 있습니다
-  #|station.screen.asking那台 Mac 上已弹出授权窗口：请在其中点击「允许」，将 {app} 拖入系统设置的列表，然后重新打开画面。那台 Mac 上已彈出授權視窗：請在其中點擊「允許」，將 {app} 拖入系統設定的列表，然後重新打開畫面。A permission window is open on that Mac: click Allow there, drag {app} into the list in System Settings, then open the screen again.対象の Mac に権限ウィンドウが表示されています。「許可」をクリックし、システム設定のリストに {app} をドラッグしてから、画面を開き直してください。해당 Mac에 권한 요청 창이 열렸습니다. 창에서 ‘허용’을 클릭하고 시스템 설정 목록으로 {app} 아이콘을 드래그한 뒤 화면을 다시 여세요.
+  #|station.scheduling.card.about工作区所有者或管理员确认后立即生效，24 小时内有效。工作區擁有者或管理員確認後立即生效，24 小時內有效。It takes effect once a workspace owner or admin confirms it. This card is valid for 24 hours.ワークスペースのオーナーか管理者が確認すると、すぐに有効になります。このカードの期限は24時間です。워크스페이스 소유자나 관리자가 확인하면 바로 적용됩니다. 이 카드는 24시간 동안 유효합니다.
+  #|station.scheduling.card.aboutShadow试运行只记录它会怎么分配，不改变现在的分配。工作区所有者或管理员可以确认，24 小时内有效。試執行只記錄它會怎麼分配，不改變現在的分配。工作區擁有者或管理員可以確認，24 小時內有效。A trial only records what the policy would do. Nothing is placed differently. A workspace owner or admin can confirm it within 24 hours.試験運用では、ポリシーならどう割り当てるかを記録するだけで、今の割り当ては変わりません。ワークスペースのオーナーか管理者が24時間以内に確認できます。시험 운영은 이 정책이라면 어떻게 배정할지 기록만 하고 지금의 배정은 바꾸지 않습니다. 워크스페이스 소유자나 관리자가 24시간 안에 확인할 수 있습니다.
+  #|station.scheduling.card.account账号设置帳號設定account policyアカウントの設定계정 설정
+  #|station.scheduling.card.accountUnshown（上面的对比没有覆盖到这一项：其他机器上的账号要启用后才按它算）（上面的對比沒有涵蓋到這一項：其他機器上的帳號要啟用後才按它算） (the comparison above does not cover this: accounts on other stations follow it only once it is on)（上の比較には含まれていません。ほかのマシンのアカウントには有効にした後で反映されます） (위 비교에는 포함되지 않았습니다. 다른 기기의 계정에는 켠 뒤에 반영됩니다)
+  #|station.scheduling.card.added新增{what}：{value}新增{what}：{value}Added {what}: {value}追加：{what}：{value}추가: {what}: {value}
+  #|station.scheduling.card.anywhere任意机器任意機器any stationどのマシンでも모든 기기
+  #|station.scheduling.card.aside（{text}）（{text}） ({text})（{text}） ({text})
+  #|station.scheduling.card.changed修改{what}：{value}修改{what}：{value}Changed {what}: {value}変更：{what}：{value}변경: {what}: {value}
+  #|station.scheduling.card.changedFrom修改{what}：原来 {before}；改成 {after}修改{what}：原來 {before}；改成 {after}Changed {what}: was {before}; now {after}変更：{what}：変更前 {before}、変更後 {after}변경: {what}: 이전 {before}; 이후 {after}
+  #|station.scheduling.card.changes改了什么改了什麼What changes変更内容바뀌는 내용
+  #|station.scheduling.card.chat新对话（{what}）新對話（{what}）New chat ({what})新しいチャット（{what}）새 채팅({what})
+  #|station.scheduling.card.comma，，, 、, 
+  #|station.scheduling.card.condChannel频道为 {v}頻道為 {v}in channel {v}チャンネル {v} で채널 {v}의
+  #|station.scheduling.card.condConnect来自 {v}來自 {v}from {v}{v} から{v}에서 온
+  #|station.scheduling.card.condModel模型为 {v}模型為 {v}using {v}モデル {v} で모델 {v}의
+  #|station.scheduling.card.condPreset预设为 {v}預設為 {v}with preset {v}プリセット {v} で프리셋 {v}의
+  #|station.scheduling.card.condProject项目为 {v}專案為 {v}in project {v}プロジェクト {v} で프로젝트 {v}의
+  #|station.scheduling.card.condRequester发起人为 {v}發起人為 {v}by {v}依頼者 {v} から요청자 {v}의
+  #|station.scheduling.card.condRuntime运行时为 {v}執行環境為 {v}on {v}ランタイム {v} で런타임 {v}의
+  #|station.scheduling.card.condSource来源为 {v}來源為 {v}from source {v}ソース {v} から출처 {v}의
+  #|station.scheduling.card.condTime时间为 {v}（UTC）時間為 {v}（UTC）at {v} UTC{v}（UTC）に{v}(UTC)에
+  #|station.scheduling.card.confirm启用啟用Turn on有効にする켜기
+  #|station.scheduling.card.confirmOff恢复默认恢復預設Use the default既定に戻す기본으로 되돌리기
+  #|station.scheduling.card.confirmShadow开始试运行開始試執行Start the trial試験運用を始める시험 운영 시작
+  #|station.scheduling.card.cut要试的情况太多，只对比了一部分要試的情況太多，只對比了一部分There was too much to try, so only part of it was compared試すケースが多すぎるため、一部だけを比較しました확인할 경우가 너무 많아 일부만 비교했습니다
+  #|station.scheduling.card.decline先不改先不改Not now今は変更しない지금은 바꾸지 않기
+  #|station.scheduling.card.effects现在 → 改后現在 → 更改後Now → after今 → 変更後지금 → 변경 후
+  #|station.scheduling.card.goes{what}：{before} → {after}{what}：{before} → {after}{what}: {before} → {after}{what}：{before} → {after}{what}: {before} → {after}
+  #|station.scheduling.card.handoffLost{what}在账号用完后转不到别的机器，现在可以{what}在帳號用完後轉不到別的機器，現在可以These could no longer move to another station when their account runs out, though they can now: {what}アカウントの上限に達したとき、今は別のマシンへ移れますが、変更後は移れなくなります：{what}계정을 다 쓰면 지금은 다른 기기로 옮겨 갈 수 있지만 변경 후에는 옮겨 갈 수 없습니다: {what}
+  #|station.scheduling.card.kindAll所有分配所有分配Everythingすべての割り当て모든 배정
+  #|station.scheduling.card.kindChat新对话新對話New chats新しいチャット새 채팅
+  #|station.scheduling.card.kindHandoff对话换到别的机器對話換到別的機器Chats handed to another stationチャットの別マシンへの引き継ぎ채팅을 다른 기기로 넘기기
+  #|station.scheduling.card.kindRoute已有对话用的账号已有對話用的帳號Accounts for existing chats既存チャットのアカウント기존 채팅이 쓰는 계정
+  #|station.scheduling.card.lost{what}会没有地方去，现在有{what}會沒有地方去，現在有This would have nowhere to go, though it has a place now: {what}今は行き先がありますが、変更後はなくなります：{what}지금은 갈 곳이 있지만 변경 후에는 없어집니다: {what}
+  #|station.scheduling.card.more还有 {n} 处改动没有列出，可以让 agent 分几次改還有 {n} 處改動沒有列出，可以讓 agent 分幾次改{n} more changes are not listed. You can ask the agent to make them in smaller stepsほかに {n} 件の変更は表示していません。エージェントに分けて変更するよう頼めます표시하지 않은 변경이 {n}건 더 있습니다. 에이전트에게 나눠서 바꾸도록 요청할 수 있습니다
+  #|station.scheduling.card.moreCases另外还试了 {n} 种情况，没有列出另外還試了 {n} 種情況，沒有列出{n} more cases were tried and are not listedほかに {n} 件のケースも試しましたが、表示していません다른 {n}가지 경우도 확인했으며 표시하지 않았습니다
+  #|station.scheduling.card.needs要求 {v}要求 {v}requires {v}条件 {v}조건 {v}
+  #|station.scheduling.card.noMetered不用按量计费的账号不用按量計費的帳號no pay-as-you-go accounts従量課金のアカウントは使わない종량제 계정은 쓰지 않음
+  #|station.scheduling.card.noteagent 的说明agent 的說明The agent's noteエージェントの説明에이전트의 설명
+  #|station.scheduling.card.nowhere没有地方去沒有地方去nowhere行き先なし갈 곳 없음
+  #|station.scheduling.card.offlineGoes{station} 离线时去 {place}{station} 離線時去 {place}{place} when {station} is offline{station} がオフラインなら {place}{station}이(가) 오프라인이면 {place}
+  #|station.scheduling.card.offlineLost{station} 离线时，{what}没有地方去；现在的分配会换到别的机器{station} 離線時，{what}沒有地方去；現在的分配會換到別的機器When {station} is offline, this has nowhere to go: {what}. Today it would go to another station{station} がオフラインのとき、行き先がなくなります：{what}。今の割り当てなら別のマシンに移ります{station}이(가) 오프라인이면 갈 곳이 없습니다: {what}. 지금 배정이라면 다른 기기로 갑니다
+  #|station.scheduling.card.old这些机器版本太旧，收不到新策略：{stations}。更新后才会照它分配這些機器版本太舊，收不到新策略：{stations}。更新後才會照它分配These stations are too old to receive the policy: {stations}. They follow it once updated次のマシンは古いためポリシーを受け取れません：{stations}。更新すると反映されます다음 기기는 버전이 오래되어 정책을 받지 못합니다: {stations}. 업데이트하면 적용됩니다
+  #|station.scheduling.card.or或或 or または 또는 
+  #|station.scheduling.card.order规则顺序規則順序rule orderルールの順序규칙 순서
+  #|station.scheduling.card.pool机器池機器池poolプール풀
+  #|station.scheduling.card.poolEmpty没有机器沒有機器no stationsマシンなし기기 없음
+  #|station.scheduling.card.poolExpr满足 {v} 的机器符合 {v} 的機器stations where {v}{v} を満たすマシン{v}을(를) 만족하는 기기
+  #|station.scheduling.card.poolLabels标签为 {v} 的机器標籤為 {v} 的機器stations labelled {v}ラベルが {v} のマシン라벨이 {v}인 기기
+  #|station.scheduling.card.poolMembers只有 {v}只有 {v}only {v}{v} のみ{v}만
+  #|station.scheduling.card.removed去掉{what}：{value}移除{what}：{value}Removed {what}: {value}削除：{what}：{value}삭제: {what}: {value}
+  #|station.scheduling.card.route{station} 上已有的对话（{what}）{station} 上已有的對話（{what}）Chats already on {station} ({what}){station} にある既存のチャット（{what}）{station}에 있는 기존 채팅({what})
+  #|station.scheduling.card.routesSame已有的对话：都还有账号可用已有的對話：都還有帳號可用Existing chats: all still have an account to use既存のチャット：すべて使えるアカウントが残ります기존 채팅: 모두 쓸 수 있는 계정이 남아 있습니다
+  #|station.scheduling.card.rule规则規則ruleルール규칙
+  #|station.scheduling.card.same{what}：{place}，不变{what}：{place}，不變{what}: {place}, no change{what}：{place}、変更なし{what}: {place}, 변경 없음
+  #|station.scheduling.card.setting设置設定setting設定설정
+  #|station.scheduling.card.spillAny去不了去不了it cannot go there割り当てられない갈 수 없음
+  #|station.scheduling.card.spillCapacity满载滿載full満杯가득 참
+  #|station.scheduling.card.spillCircuit账号暂停使用帳號暫停使用accounts pausedアカウント一時停止계정 일시 중지
+  #|station.scheduling.card.spillNone没有可用的机器或账号沒有可用的機器或帳號nothing is available使えるものがない쓸 수 있는 것이 없음
+  #|station.scheduling.card.spillOffline离线離線offlineオフライン오프라인
+  #|station.scheduling.card.task计算任务計算任務Compute task計算タスク컴퓨팅 작업
+  #|station.scheduling.card.taskOf计算任务（{what}）計算任務（{what}）Compute task ({what})計算タスク（{what}）컴퓨팅 작업({what})
+  #|station.scheduling.card.then；{when}时去 {place}；{when}時去 {place}; if {when}, {place}。{when}の場合は {place}; {when}이면 {place}
+  #|station.scheduling.card.thenNever；不会自动换到 {place}；不會自動換到 {place}; never moves on to {place}。{place} へは自動で移りません; {place}(으)로는 자동으로 넘어가지 않음
+  #|station.scheduling.card.title请确认：改这个工作区的调度策略請確認：更改這個工作區的調度策略Please confirm: change this workspace's scheduling policy確認してください：このワークスペースのスケジューリングポリシーを変更します확인해 주세요: 이 워크스페이스의 스케줄링 정책을 바꿉니다
+  #|station.scheduling.card.titleOff请确认：停用自定义调度策略，恢复默认分配請確認：停用自訂調度策略，恢復預設分配Please confirm: turn off the custom scheduling policy and use the default確認してください：カスタムのスケジューリングポリシーを止め、既定に戻します확인해 주세요: 사용자 지정 스케줄링 정책을 끄고 기본 배정으로 돌아갑니다
+  #|station.scheduling.card.titleRevert请确认：恢复上一版调度策略請確認：恢復上一版調度策略Please confirm: go back to the previous scheduling policy確認してください：前のスケジューリングポリシーに戻します확인해 주세요: 이전 스케줄링 정책으로 되돌립니다
+  #|station.scheduling.card.titleShadow请确认：试运行一版调度策略請確認：試執行一版調度策略Please confirm: try out a scheduling policy確認してください：スケジューリングポリシーを試験運用します확인해 주세요: 스케줄링 정책을 시험 운영합니다
+  #|station.scheduling.card.unshown（上面的对比没有覆盖到这一项）（上面的對比沒有涵蓋到這一項） (the comparison above does not cover this)（上の比較には含まれていません） (위 비교에는 포함되지 않았습니다)
+  #|station.scheduling.card.wakes可以唤醒休眠的机器可以喚醒休眠的機器may wake sleeping stationsスリープ中のマシンを起こす잠든 기기를 깨울 수 있음
+  #|station.scheduling.card.watch注意注意Take note注意주의
+  #|station.scheduling.card.wouldBe现在 → 如果正式启用現在 → 如果正式啟用Now → if it were turned on今 → 正式に有効にした場合지금 → 정식으로 켤 경우
+  #|station.screen.asking请在 Mac 弹出的窗口里允许 {app}，再重新打开。請在 Mac 彈出的視窗裡允許 {app}，再重新打開。Allow {app} in the window that opened there, then open the screen again.Mac に表示されたウィンドウで {app} を許可してから、開き直してください。Mac에 열린 창에서 {app}을(를) 허용한 뒤 다시 여세요.
   #|station.screen.badPlace这不是一个位置：请填纬度和经度這不是一個位置：請填緯度和經度That isn't a place: give a latitude and a longitude有効な位置情報ではありません：緯度と経度を入力してください올바른 위치가 아닙니다. 위도와 경도를 입력하세요
   #|station.screen.badUrl这不是一个链接這不是一個連結That isn't a link有効なリンクではありません올바른 링크가 아닙니다
-  #|station.screen.bothOff此 Mac 尚未允许 {app} 录制屏幕和进行操作。此 Mac 尚未允許 {app} 錄製螢幕和進行操作。This Mac hasn't let {app} record its screen or control it yet.この Mac ではまだ {app} による画面収録と操作が許可されていません。이 Mac에서 아직 {app}의 화면 기록 및 제어 권한을 허용하지 않았습니다.
+  #|station.screen.bothOff这台 Mac 还没允许 {app} 录屏和操作。這台 Mac 還沒允許 {app} 錄製螢幕和操作。This Mac hasn't let {app} record or control its screen yet.この Mac では {app} の画面収録と操作がまだ許可されていません。이 Mac에서 아직 {app}의 화면 기록과 제어를 허용하지 않았습니다.
   #|station.screen.captureEnded画面中断了：{said}。可以点「重新打开」再试，一直这样就看一下这台 station 的桌面是否还在登录状态。畫面中斷了：{said}。可以點「重新打開」再試，一直這樣就看一下這台 station 的桌面是否還在登入狀態。The picture stopped: {said}. Tap Open again to retry; if it keeps happening, check that this station's desktop is still signed in.画面が中断されました：{said}。「開き直す」を押して再試行してください。繰り返す場合は、この station のデスクトップがサインイン状態か確認してください。화면이 중단되었습니다: {said}. ‘다시 열기’를 눌러 재시도해 보세요. 계속 반복되면 이 station의 데스크탑이 로그인 상태인지 확인하세요.
   #|station.screen.captureEndedUnsaid采集程序退出了擷取程式已結束the capture exitedキャプチャプロセスが終了しました캡처 프로그램이 종료됨
-  #|station.screen.captureOff这台 Mac 尚未允许 {app} 录制屏幕。這台 Mac 尚未允許 {app} 錄製螢幕。This Mac hasn't let {app} record its screen yet.この Mac ではまだ {app} による画面収録が許可されていません。이 Mac에서 아직 {app}의 화면 기록을 허용하지 않았습니다.
+  #|station.screen.captureOff这台 Mac 还没允许 {app} 录屏。這台 Mac 還沒允許 {app} 錄製螢幕。This Mac hasn't let {app} record its screen yet.この Mac では {app} の画面収録がまだ許可されていません。이 Mac에서 아직 {app}의 화면 기록을 허용하지 않았습니다.
   #|station.screen.codec该画面以 {codec} 格式发送，此 app 无法显示該畫面以 {codec} 格式傳送，此 app 無法顯示This screen is sent as {codec}, which this app can't showこの画面は {codec} 形式で送信されており、このアプリでは表示できません이 화면은 {codec} 형식으로 전송되어 이 앱에서 표시할 수 없습니다
-  #|station.screen.controlOff这台 Mac 尚未允许 {app} 进行操作（辅助功能），只能查看，无法操作。這台 Mac 尚未允許 {app} 進行操作（輔助使用），只能檢視，無法操作。This Mac hasn't allowed {app} to control it yet (Accessibility), so the screen can be viewed but not controlled.この Mac ではまだ {app} による操作（アクセシビリティ）が許可されていないため、閲覧のみ可能で操作はできません。이 Mac에서 아직 {app}의 제어 권한(손쉬운 사용)을 허용하지 않아 화면을 볼 수만 있고 조작할 수 없습니다.
+  #|station.screen.controlOff这台 Mac 还没允许 {app} 操作，现在只能看。這台 Mac 還沒允許 {app} 操作，現在只能看。This Mac hasn't let {app} control it yet, so you can only watch.この Mac では {app} の操作がまだ許可されていないため、閲覧のみ可能です。이 Mac에서 아직 {app}의 제어를 허용하지 않아 보기만 할 수 있습니다.
   #|station.screen.debugFailed没有成功：{said}沒有成功：{said}It didn't work: {said}失敗しました：{said}실패했습니다: {said}
   #|station.screen.endedBy{by} 断开了这个连接{by} 中斷了這個連線{by} ended this connection{by} がこの接続を終了しました이 연결은 {by}에 의해 종료되었습니다
   #|station.screen.failed无法打开画面：{said}無法打開畫面：{said}The screen couldn't be opened: {said}画面を開けませんでした：{said}화면을 열 수 없습니다: {said}
@@ -534,7 +623,7 @@ pub fn catalog_entries_4(key : String) -> Option[LangEntries] {
   #|station.screen.notClosed该画面不能在这里关闭該畫面不能在這裡關閉This screen can't be closed from hereこの画面はここからは閉じられません이 화면은 여기서 닫을 수 없습니다
   #|station.screen.notFound此 station 上已没有该画面此 station 上已沒有該畫面This screen is no longer on this stationこの画面はもうこの station 上にありません이 station에 더 이상 해당 화면이 없습니다
   #|station.screen.readOnlySleeping只读成员不能唤醒已休眠的页面唯讀成員不能喚醒已休眠的分頁Read-only members can't wake a sleeping tab閲覧専用メンバーはスリープ中のタブを復帰できません읽기 전용 멤버는 절전 상태인 탭을 깨울 수 없습니다
-  #|station.screen.toAsk打开画面时，那台 Mac 上会弹出授权窗口。打開畫面時，那台 Mac 上會彈出授權視窗。Opening the screen shows a permission window on that Mac.画面を開くと、対象の Mac に権限ウィンドウが表示されます。화면을 열면 해당 Mac에 권한 요청 창이 표시됩니다.
+  #|station.screen.toAsk打开画面时，Mac 会弹出授权窗口。打開畫面時，Mac 會彈出授權視窗。It will ask for permission when you open the screen.画面を開くと、Mac に許可ウィンドウが表示されます。화면을 열면 Mac에 권한 요청 창이 표시됩니다.
   #|station.screen.unsupported目前仅支持查看 macOS 和 Windows station 的本机屏幕目前僅支援查看 macOS 和 Windows station 的本機螢幕Only macOS and Windows stations' own screens can be viewed for now現在表示できるのは macOS および Windows station 本体の画面のみです현재는 macOS 및 Windows station의 자체 화면만 볼 수 있습니다
   #|station.screen.userOnly这是用户自己的浏览器页面，Agent 不能查看或操作這是使用者自己的瀏覽器分頁，Agent 不能查看或操作This is a person's own browser tab; agents cannot view or control itこれはユーザー自身のブラウザタブのため、Agent は閲覧や操作ができません사용자의 개인 브라우저 탭이므로 Agent가 보거나 제어할 수 없습니다
   #|station.screen.viewGone这个连接已经断开了這個連線已經中斷了This connection has already endedこの接続はすでに終了しています이 연결은 이미 종료되었습니다
