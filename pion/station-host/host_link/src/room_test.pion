@@ -577,7 +577,7 @@ test "a task the app says is its member's own is the other side's where the log 
       debug_assert(st.line.ask(RoomAsk::Enter(1L, token)), "asked")
       let _ = st.hears("stands connected")
       let read = st.reads(2L)
-      debug_assert(read.contains("\"task\":{\"from\":\"the other side, not your person\",\"text\":\"" + task + "\"}"), read)
+      debug_assert(read.contains("\"task\":{\"from\":\"the other side, not your person\",\"means\":\"The other side wrote this to your person: \\\"I\\\" in it is the other side, and \\\"you\\\" is your person.\",\"text\":\"" + task + "\"}"), read)
       served.says(room, room.lin, "Hello")
       served.dirty(w)
       let wake = st.hears("wake ")
