@@ -512,6 +512,7 @@ fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int
 }
 
 fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : AtomicInt, reader : String, assets : String, app : String, actors : Actors, token : host_runtime::CancelToken, wal_ckpt_start : Channel[Bool], wal_ckpt_stop : host_runtime::CancelToken, mcp_unix : Int = -1, account_lease_unix : Int = -1, fresh_schema : Bool = false) -> Result[Unit, String] {
+  sql_db::set_brief_refused(false)
   control.starting(w, "actors")
   let key = station_cloud::StationKey::from_seed(seed(w,data+"/mesh")?)?
   let plane = host_mesh::PlaneInbox::new_unopened(); if control.fd >= 0 && control.carries && control.heartbeats { plane.set_restart_front_fd(control.fd) }
@@ -1152,7 +1153,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
   for b in boxes { b.release(w) }
   if let Some(ub) = mcp_unix_box { ub.release(w) }
   if let Some(ab) = al_unix_box { ab.release(w) }
-  if control.handover.load() != 0 { sql_db::set_no_ckpt_on_close_all(true) }
+  if control.handover.load() != 0 { sql_db::set_no_ckpt_on_close_all(true) } else { sql_db::set_brief_refused(true) }
   let _ = db.close()
   if failed.load() != 0 { Err("station actor failed") } else { Ok(()) }
 }

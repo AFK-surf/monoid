@@ -22,6 +22,8 @@ int32_t stq_file_stamp(const char *path, int64_t *out_w0, int64_t *out_w1, int64
 int32_t stq_disable_memstatus(void);
 int32_t stq_has_search_match(void);
 int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms);
+int64_t stq_let_go(int64_t db);
+int32_t stq_take_over(int64_t db, int32_t busy_timeout_ms);
 void stq_set_no_ckpt_on_close_all(int32_t enable);
 int32_t stq_set_no_ckpt_on_close(int64_t db_h, int32_t enable);
 int32_t stq_set_qpsg(int64_t db_h, int32_t enable);

@@ -118,6 +118,27 @@ pub fn DevicesStore::close(self : DevicesStore) -> Unit {
   let _ = self.db.close()
 }
 
+let DEVICES_DDL : String =
+"CREATE TABLE IF NOT EXISTS adb_requests (id TEXT PRIMARY KEY, session TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);" +
+"CREATE INDEX IF NOT EXISTS adb_requests_by_owner ON adb_requests (owner, status);" +
+"CREATE INDEX IF NOT EXISTS adb_requests_by_session ON adb_requests (session, status);" +
+"CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, ws TEXT NOT NULL, body TEXT NOT NULL);" +
+"CREATE INDEX IF NOT EXISTS devices_by_ws ON devices (ws);" +
+"CREATE TABLE IF NOT EXISTS adb_revokes (id TEXT PRIMARY KEY, owner TEXT NOT NULL, exp INTEGER NOT NULL, body TEXT NOT NULL);" +
+"CREATE INDEX IF NOT EXISTS adb_revokes_by_owner ON adb_revokes (owner, exp);" +
+"CREATE TABLE IF NOT EXISTS rig_requests (id TEXT PRIMARY KEY, ws TEXT NOT NULL, session TEXT NOT NULL, rig TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);" +
+"CREATE INDEX IF NOT EXISTS rig_requests_by_session ON rig_requests (session, status);" +
+"CREATE INDEX IF NOT EXISTS rig_requests_by_rig ON rig_requests (rig, status);" +
+"CREATE TABLE IF NOT EXISTS closed_cards (thread INTEGER NOT NULL, n INTEGER NOT NULL, viewer TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (thread, n));" +
+"CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, workspace TEXT NOT NULL, ws TEXT, archived_at INTEGER);" +
+"CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, state TEXT NOT NULL, pgid INTEGER);" +
+"CREATE TABLE IF NOT EXISTS rig_person_chains (genesis TEXT PRIMARY KEY, owner TEXT NOT NULL, chain_json TEXT NOT NULL, updated_at INTEGER NOT NULL);" +
+"CREATE TABLE IF NOT EXISTS rig_grant_usage (request_id TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL);"
+
+/// Every table this package keeps in the station's store, for one made whole before its actors open it: a table made
+/// later has each connection already open read the whole schema again.
+pub fn store_ddl() -> String { DEVICES_DDL + RIG_OUTBOX_DDL }
+
 fn DevicesStore::init_schema(self : DevicesStore) -> Result[Unit, String] {
   self.exec_raw("PRAGMA synchronous = NORMAL;")?
   // Read-only fast path: when all tables/indexes already exist (e.g. handover or another
@@ -145,23 +166,8 @@ fn DevicesStore::init_schema(self : DevicesStore) -> Result[Unit, String] {
   }
   if !schema_ready {
     self.exec_raw("PRAGMA journal_mode = WAL;")?
-    let ddl = "CREATE TABLE IF NOT EXISTS adb_requests (id TEXT PRIMARY KEY, session TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);" +
-    "CREATE INDEX IF NOT EXISTS adb_requests_by_owner ON adb_requests (owner, status);" +
-    "CREATE INDEX IF NOT EXISTS adb_requests_by_session ON adb_requests (session, status);" +
-    "CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, ws TEXT NOT NULL, body TEXT NOT NULL);" +
-    "CREATE INDEX IF NOT EXISTS devices_by_ws ON devices (ws);" +
-    "CREATE TABLE IF NOT EXISTS adb_revokes (id TEXT PRIMARY KEY, owner TEXT NOT NULL, exp INTEGER NOT NULL, body TEXT NOT NULL);" +
-    "CREATE INDEX IF NOT EXISTS adb_revokes_by_owner ON adb_revokes (owner, exp);" +
-    "CREATE TABLE IF NOT EXISTS rig_requests (id TEXT PRIMARY KEY, ws TEXT NOT NULL, session TEXT NOT NULL, rig TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);" +
-    "CREATE INDEX IF NOT EXISTS rig_requests_by_session ON rig_requests (session, status);" +
-    "CREATE INDEX IF NOT EXISTS rig_requests_by_rig ON rig_requests (rig, status);" +
-    "CREATE TABLE IF NOT EXISTS closed_cards (thread INTEGER NOT NULL, n INTEGER NOT NULL, viewer TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (thread, n));" +
-    "CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, workspace TEXT NOT NULL, ws TEXT, archived_at INTEGER);" +
-    "CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, state TEXT NOT NULL, pgid INTEGER);" +
-    "CREATE TABLE IF NOT EXISTS rig_person_chains (genesis TEXT PRIMARY KEY, owner TEXT NOT NULL, chain_json TEXT NOT NULL, updated_at INTEGER NOT NULL);" +
-    "CREATE TABLE IF NOT EXISTS rig_grant_usage (request_id TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL);"
     self.with_immediate_tx(fn() -> Result[Unit, String] {
-      self.exec_raw(ddl)
+      self.exec_raw(DEVICES_DDL)
     })?
   }
   if card_outbox_needs_widening_ddl(card_outbox_sql) {

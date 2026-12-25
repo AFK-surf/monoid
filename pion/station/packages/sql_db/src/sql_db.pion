@@ -278,6 +278,8 @@ pub struct Db {
   /// The word this connection was stopped on (`stop_on`): once said, no new statement starts here (only what closes a
   /// transaction), and SQLite gives up the one running at its next look.
   mut stop_word : Option[Ptr]
+  // (its handle may serve another job once closed: reuse.pion)
+  mut brief : Bool
   /// What every table's write generation counts beside its own (table_gen.pion): a write whose table is not known, a
   /// rollback, a backup or a close.
   mut any_table_gen : Int64
@@ -819,11 +821,12 @@ fn Db::errmsg(self : Db) -> String {
   decode_utf8_lossy_bytes(self.raw.errmsg_bytes())
 }
 
-fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlError] {
+fn open_db(path : String, extra_flags : Int, wait_ms : Int, kept~ : Option[sqlite_ffi::Db] = None) -> Result[Db, SqlError] {
   let key_before = file_stamp_key_for_path(path)
   let base_flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_URI | sqlite_ffi::OPEN_NO_MUTEX
   let flags = extra_flags | base_flags
-  let initial_raw = match sqlite_ffi::Db::open(path, flags, busy_timeout_ms=wait_ms) {
+  let opened = match kept { Some(d) => Ok(d); None => sqlite_ffi::Db::open(path, flags, busy_timeout_ms=wait_ms) }
+  let initial_raw = match opened {
     Ok(d) => d
     Err(e) => {
       let msg = decode_utf8_lossy_bytes(sqlite_ffi::errstr_bytes(e.code))
@@ -894,6 +897,7 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     sticky: false,
     kept_most: KEPT_MOST,
     stop_word: None,
+    brief: false,
     any_table_gen: 0L,
     pending_outflow_chats_write: false,
     pending_mesh_announcements_write: false,
@@ -1030,6 +1034,7 @@ pub fn Db::attach(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
 /// Open or create a SQLite database (with OPEN_CREATE; supports `:memory:`).
 /// What other connections knew of a file once at `path` is let go (a file made again there may take its inode).
 pub fn Db::create(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
+  drop_brief(path=path)
   let db = open_db(path, sqlite_ffi::OPEN_CREATE, wait_ms)?
   shared_schema_forget_path(path)
   file_stamp_forget_path(path)
@@ -1115,6 +1120,7 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     sticky: false,
     kept_most: KEPT_MOST,
     stop_word: None,
+    brief: false,
     any_table_gen: 0L,
     pending_outflow_chats_write: false,
     pending_mesh_announcements_write: false,
@@ -1281,6 +1287,7 @@ pub fn Db::close(self : Db) -> Unit {
   if self.closed {
     return
   }
+  let brief = self.brief_now()
   self.closed = true
   self.query_only = false
   self.tx_notes_pending.clear()
@@ -1291,7 +1298,7 @@ pub fn Db::close(self : Db) -> Unit {
   self.kept.drop_all()
   self.schema.forget()
   self.forget_cols()
-  let _ = self.raw.close()
+  if !brief || !keep_brief(self.raw, self.opened_file_key) { let _ = self.raw.close() }
   // A short-lived reader has no writes to publish. Invalidate only outstanding writes on close.
   self.publish_shared_writes()
   self.end_opened_view_commit()
@@ -1522,6 +1529,7 @@ pub fn Db::rest(self : Db) -> Unit {
   }
   self.kept.drop_all()
   let _ = self.raw.rest()
+  rest_brief()
 }
 
 /// What `has_column` kept let go (a backup replacing the schema whole, or the connection closing).
@@ -1667,7 +1675,9 @@ pub fn Db::backup_from_template(self : Db, src : BackupTemplate) -> Result[Unit,
 }
 
 fn Db::backup_from_raw(self : Db, src : sqlite_ffi::Db) -> Result[Unit, SqlError] {
+  if self.path != "" { drop_brief(path=self.path) }
   self.conn_has_untrusted_temp = true
+  self.brief = false
   if self.iter_depth > 0 {
     return Err(sql_error(21, "backup while a cursor is stepping on this connection"))
   }
@@ -1894,6 +1904,8 @@ fn Db::conn_pragmas(self : Db, sql : String) -> Result[Unit, SqlError] {
   if self.sticky || self.stop_said() {
     return Err(preempted_error())
   }
+  // (settings another job must not find)
+  self.brief = false
   // (told the query observer as `Db::exec` tells it: a test's account of what ran)
   match self.observer {
     Some(cb) => cb(sql, [], 0, 0)
@@ -1933,11 +1945,13 @@ pub fn Db::set_cache_size_kib(self : Db, kib : Int) -> Result[Unit, SqlError] {
 /// During station handover, skip close checkpoints across all connections in this process.
 pub fn set_no_ckpt_on_close_all(enable : Bool) -> Unit {
   sqlite_ffi::set_no_ckpt_on_close_all(enable)
+  set_brief_refused(enable)
 }
 
 /// Skip the last connection's synchronous WAL checkpoint. The next opener can read the committed frames.
 pub fn Db::set_no_ckpt_on_close(self : Db, enable : Bool) -> Bool {
   if self.closed { return false }
+  self.brief = false
   self.raw.set_no_ckpt_on_close(enable)
 }
 
@@ -2082,7 +2096,7 @@ fn Db::prepared(self : Db, sql : String, params : Array[base_codec::Json]) -> Re
   if self.sticky || self.stop_said() {
     return Err(preempted_error())
   }
-  if !self.conn_has_untrusted_temp && pragma_taints_untrusted_temp(sql) { self.conn_has_untrusted_temp = true }
+  if (self.brief || !self.conn_has_untrusted_temp) && pragma_taints_untrusted_temp(sql) { self.conn_has_untrusted_temp = true; self.brief = false }
   // Some PRAGMAs take effect during prepare, even if binding then fails.
   if self.query_only && sql_starts(sql, "pragma") { let _ = self.before_pragma(sql) }
   let kept = match self.kept.take(sql) {
@@ -2209,7 +2223,7 @@ fn Db::prepared_args(self : Db, sql : String, params : Array[SqlArg]) -> Result[
   if self.sticky || self.stop_said() {
     return Err(preempted_error())
   }
-  if !self.conn_has_untrusted_temp && pragma_taints_untrusted_temp(sql) { self.conn_has_untrusted_temp = true }
+  if (self.brief || !self.conn_has_untrusted_temp) && pragma_taints_untrusted_temp(sql) { self.conn_has_untrusted_temp = true; self.brief = false }
   if self.query_only && sql_starts(sql, "pragma") { let _ = self.before_pragma(sql) }
   let kept = match self.kept.take(sql) {
     Some(k) => k
@@ -3846,7 +3860,7 @@ fn is_drop_temp_table_sql(sql : String) -> Bool {
 // Once arbitrary DDL or an attachment was possible, never trust this handle
 // again, even across rollback. SQLite calls ATTACH and some PRAGMAs readonly.
 fn Db::note_snapshot_sql(self : Db, sql : String, readonly : Bool) -> Bool {
-  if self.conn_has_untrusted_temp { return false }
+  if self.conn_has_untrusted_temp && !self.brief { return false }
   if readonly && (sql_starts(sql, "select") || sql_starts(sql, "with")) && !sql.contains(";") { return false }
   if is_tx_control_sql(sql) || sql == "ROLLBACK" { return false }
   if !self.query_only && ((sql_starts(sql, "create") && is_pure_temp_table_as_select_sql(sql)) ||
@@ -3859,6 +3873,7 @@ fn Db::note_snapshot_sql(self : Db, sql : String, readonly : Bool) -> Bool {
     if !lower.contains("temp") && !lower.contains("attach") { return false }
   }
   self.conn_has_untrusted_temp = true
+  self.brief = false
   false
 }
 

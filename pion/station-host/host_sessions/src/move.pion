@@ -968,7 +968,7 @@ fn MoveHandle::settle_all(self : MoveHandle, w : World, data : String, plane : h
   if only != "" { let _ = self.exchange_directory(w,data,plane,box,only,PROBE_MS) }
   settle_connects(w,data,plane,box,only,fn(p : String) -> Bool { self.exchange_directory(w,data,plane,box,p,PROBE_MS) })
   // (what a stop left of lending put right, the hand-overs settled first: no turn under way)
-  match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
+  match sql_db::Db::attach_brief(data + "/stillfail.db",wait_ms=5000) {
     Ok(db) => { let r = host_upkeep::lent_recover(w,data,db); db.close(); match r { Err(e) => io_eprintln(w,"move: what was being lent not put right: " + e); Ok(_) => () } }
     Err(e) => io_eprintln(w,"move: what was being lent not put right: " + e.message)
   }

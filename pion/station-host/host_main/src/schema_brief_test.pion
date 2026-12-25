@@ -1,0 +1,208 @@
+// `Db::attach_brief`: a connection of one short job, closed clean, serves the next job on the same file; and a fresh
+// store has every table the actors keep before any of them opens it.
+
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "sqlite_ffi"
+import "station_sys"
+
+let sbt_counter : AtomicInt = AtomicInt::new(0)
+
+fn sbt_dir(name : String) -> String {
+  let n = sbt_counter.fetch_add(1)
+  let dir = station_sys::tmpdir() + "/sf-hm-brief-" + name + "-" + host_shim::pid().to_string() + "-" + n.to_string()
+  let _ = station_sys::mkdir_p(dir)
+  dir
+}
+
+fn sbt_store(path : String) -> Unit {
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic("create: " + e.message) }
+  debug_assert(db.set_journal_wal().is_ok(), "wal")
+  debug_assert(db.exec("CREATE TABLE a (x)").is_ok() && db.run("INSERT INTO a VALUES (?1)", [base_codec::json_int(1)]).is_ok(), "seed")
+  db.close()
+}
+
+fn sbt_brief(path : String) -> sql_db::Db {
+  match sql_db::Db::attach_brief(path, wait_ms=250) { Ok(d) => d; Err(e) => panic("attach_brief: " + e.message) }
+}
+
+fn sbt_count(db : sql_db::Db) -> Int {
+  match db.first("SELECT count(*) AS n FROM a", []) { Ok(Some(r)) => sql_db::row_int(r, "n"); _ => -1 }
+}
+
+fn sbt_done(path : String) -> Unit {
+  sql_db::drop_brief(path=path)
+  for tail in ["", "-wal", "-shm", "-journal"] { let _ = station_sys::unlink(path + tail) }
+  let _ = station_sys::rmdir(path.slice(0, path.length() - "/s.db".length()))
+}
+
+// (`total_changes` is SQLite's own mark of a connection used before: what it changed since it was opened)
+test "a brief connection closed clean serves the next job on that file, on another thread too" (w : World) {
+  station_sys::set_world(w)
+  let path = sbt_dir("again") + "/s.db"
+  sbt_store(path)
+  let first = sbt_brief(path)
+  debug_assert(first.total_changes() == 0L && first.run("INSERT INTO a VALUES (2)", []).is_ok(), "the first is new")
+  first.close()
+  let said : Channel[Int64] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let db = sbt_brief(path)
+      let was = db.total_changes()
+      let n = sbt_count(db)
+      db.close()
+      let _ = said.send(if n == 2 { was } else { -1L })
+    })
+  })
+  debug_assert(said.recv() == Some(1L), "the connection the first job wrote on")
+  // One let go while another job holds one: both kept, no third.
+  let held = [sbt_brief(path), sbt_brief(path), sbt_brief(path)]
+  let (open, _, _, _) = sqlite_ffi::table_use()
+  for db in held { db.close() }
+  let (kept, _, _, _) = sqlite_ffi::table_use()
+  debug_assert(open - kept == 1L, "two at most kept: " + (open - kept).to_string())
+  sbt_done(path)
+}
+
+test "a brief connection given settings, a word said, a transaction or a file no longer there is not used again" (w : World) {
+  station_sys::set_world(w)
+  let path = sbt_dir("clean") + "/s.db"
+  sbt_store(path)
+  let fresh = fn(what : String) -> Unit {
+    let db = sbt_brief(path)
+    debug_assert(db.total_changes() == 0L, "a new connection after one with " + what)
+    db.close()
+    sql_db::drop_brief(path=path)
+  }
+  let used = fn(also : (sql_db::Db) -> Bool) -> Unit {
+    let db = sbt_brief(path)
+    debug_assert(db.run("INSERT INTO a VALUES (3)", []).is_ok() && also(db), "used")
+    db.close()
+  }
+  used(fn(db : sql_db::Db) -> Bool { db.set_query_only(true).is_ok() })
+  fresh("query_only")
+  used(fn(db : sql_db::Db) -> Bool { db.set_read_pragmas().is_ok() })
+  fresh("a cache of its own")
+  used(fn(db : sql_db::Db) -> Bool { db.exec("CREATE TEMP TABLE t (x)").is_ok() })
+  fresh("a temporary table")
+  // Settings by a raw statement, alone or in a batch, through each way a statement is run.
+  for sql in ["PRAGMA foreign_keys = OFF", "pragma cache_size = -64", " /* c */ PRAGMA cache_size = -64", "BEGIN; PRAGMA cache_size = -64; COMMIT",
+    "INSERT INTO a VALUES (4); PRAGMA cache_size = -64"] {
+    used(fn(db : sql_db::Db) -> Bool { db.exec(sql).is_ok() })
+    fresh("exec " + sql)
+  }
+  used(fn(db : sql_db::Db) -> Bool { db.first("PRAGMA cache_size = -64", []).is_ok() })
+  fresh("a setting read")
+  used(fn(db : sql_db::Db) -> Bool { db.id() != 0L })
+  fresh("its handle asked for")
+  // Known by its token alone it is used again.
+  let token = sbt_brief(path)
+  debug_assert(token.run("INSERT INTO a VALUES (5)", []).is_ok() && token.conn_token() != 0, "its token")
+  token.close()
+  let again = sbt_brief(path)
+  debug_assert(again.total_changes() == 1L && again.conn_token() != token.conn_token(), "the same connection, another job's token")
+  again.close()
+  sql_db::drop_brief(path=path)
+  let word = sql_db::stop_word()
+  used(fn(db : sql_db::Db) -> Bool { let on = db.stop_on(word); sql_db::stop_word_say(word); on })
+  fresh("its stop word said")
+  // A word not said is let go of with the connection: said later, it stops nobody else's job.
+  let later = sql_db::stop_word()
+  used(fn(db : sql_db::Db) -> Bool { db.stop_on(later) })
+  sql_db::stop_word_say(later)
+  let next = sbt_brief(path)
+  debug_assert(next.total_changes() == 1L && sbt_count(next) > 0, "the next job is not stopped on the last one's word")
+  next.close()
+  // Another file at its path.
+  let _ = station_sys::unlink(path)
+  let _ = station_sys::unlink(path + "-wal")
+  let _ = station_sys::unlink(path + "-shm")
+  sbt_store(path)
+  let other = sbt_brief(path)
+  debug_assert(sbt_count(other) == 1, "the file there now")
+  other.close()
+  // A store written whole over: what was kept of it is closed first, one of another file is not.
+  let beside = sbt_dir("beside") + "/s.db"
+  sbt_store(beside)
+  let from = match sql_db::Db::attach(beside) { Ok(d) => d; Err(e) => panic("attach: " + e.message) }
+  let into = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic("attach: " + e.message) }
+  sbt_brief(beside).close()
+  let (two, _, _, _) = sqlite_ffi::table_use()
+  debug_assert(into.backup_from(from).is_ok(), "written over")
+  let (one, _, _, _) = sqlite_ffi::table_use()
+  debug_assert(two - one == 1L, "the one kept of it closed: " + (two - one).to_string())
+  into.close()
+  from.close()
+  sbt_done(beside)
+  sbt_brief(path).close()
+  // As the process hands over, none is kept.
+  let (before, _, _, _) = sqlite_ffi::table_use()
+  sql_db::set_no_ckpt_on_close_all(true)
+  let (after, _, _, _) = sqlite_ffi::table_use()
+  let db = sbt_brief(path)
+  db.close()
+  let (still, _, _, _) = sqlite_ffi::table_use()
+  sql_db::set_no_ckpt_on_close_all(false)
+  debug_assert(before - after == 1L && still == after, "let go of as it hands over")
+  sbt_done(path)
+}
+
+test "a brief connection is closed once kept its time, and none is kept as the station stops" (w : World) {
+  station_sys::set_world(w)
+  let path = sbt_dir("rest") + "/s.db"
+  sbt_store(path)
+  sql_db::drop_brief()
+  let open = fn() -> Int64 { let (n, _, _, _) = sqlite_ffi::table_use(); n }
+  let none = open()
+  sbt_brief(path).close()
+  sql_db::rest_brief()
+  debug_assert(open() == none + 1L, "kept its time")
+  sql_db::rest_brief(kept_us=0L)
+  debug_assert(open() == none, "closed after it")
+  sql_db::rest_brief(kept_us=0L)
+  // One held as the station stops is closed as it is let go, as is one opened later, on another thread too.
+  sbt_brief(path).close()
+  let held = sbt_brief(path)
+  sbt_brief(path).close()
+  debug_assert(open() == none + 2L, "one held, one kept")
+  sql_db::set_brief_refused(true)
+  debug_assert(open() == none + 1L, "the one kept closed")
+  held.close()
+  debug_assert(open() == none, "the one held not kept")
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let late = sbt_brief(path)
+      debug_assert(sbt_count(late) == 1, "still answered")
+      late.close()
+    })
+  })
+  debug_assert(open() == none, "none kept after the stop")
+  sql_db::set_brief_refused(false)
+  sbt_brief(path).close()
+  debug_assert(open() == none + 1L, "kept again")
+  sbt_done(path)
+}
+
+test "a fresh store has the actors' own tables before any actor opens it" (w : World) {
+  station_sys::set_world(w)
+  let dir = sbt_dir("tables")
+  let path = dir + "/stillfail.db"
+  debug_assert(open_schema_db_detail(path, 1700000000000L, on_fresh=install_actor_tables) is Ok((None, true)), "opened")
+  let db = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic("attach: " + e.message) }
+  let cookie = fn() -> Int64 { match db.first("PRAGMA schema_version", []) { Ok(Some(r)) => sql_db::row_int(r, "schema_version").to_int64(); _ => -1L } }
+  let was = cookie()
+  for t in ["pending_handed", "adb_requests", "rig_outbox", "vault_plain", "vault_mine_ended", "job_asks", "scheduling_policy", "plugin_asks", "enroll_requests", "folder_organize_proposals", "plugin_identity_claims", "usage_counter"] {
+    debug_assert(db.has_schema("table", t).unwrap_or(false), t)
+  }
+  debug_assert(db.has_column("usage_counter", "timed_v").unwrap_or(false), "timed_v")
+  debug_assert(db.first("SELECT 1 FROM usage_counter", []) is Ok(None), "since when calls are counted is the counter's to say")
+  // What each actor makes of its own as it starts changes nothing more.
+  debug_assert(host_upkeep::open_handed(db).is_ok() && host_vault::ensure_vault_use_index_schema(db).is_ok(), "handed, vault")
+  match host_devices::DevicesStore::open(path, "") { Ok(s) => s.close(); Err(e) => panic("devices: " + e) }
+  debug_assert(db.tx_err(host_sessions::install_start_schema, fn(e : sql_db::SqlError) -> String { e.message }) is Err(_), "a column already there")
+  debug_assert(was >= 0L && cookie() == was, "the schema stands")
+  db.close()
+  for tail in ["", "-wal", "-shm", "-journal"] { let _ = station_sys::unlink(path + tail) }
+  let _ = station_sys::rmdir(dir)
+}

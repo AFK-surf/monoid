@@ -486,7 +486,7 @@ fn EmptyWorkspaceJob::finish_done(
 // in memory (`sql_db::READ_CONN_PRAGMAS`) for the scans of each archived chat's rooms, set as the connection's own
 // (`Db::set_read_pragmas`), which lets go no cache the process keeps by its shared write generations.
 fn archive_reader(data : String) -> Option[sql_db::Db] {
-  let db = match sql_db::Db::attach(data + "/stillfail.db") { Ok(d) => d; Err(_) => return None }
+  let db = match sql_db::Db::attach_brief(data + "/stillfail.db") { Ok(d) => d; Err(_) => return None }
   match db.set_read_pragmas(query_only=true) {
     Ok(_) => Some(db)
     Err(_) => { db.close(); None }

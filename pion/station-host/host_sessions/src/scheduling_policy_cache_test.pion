@@ -237,7 +237,7 @@ test "scheduling_policy cache: more workspaces than are kept, and more connectio
   let warm = spc_count(db, fn() { for i in 0..<total { sched_must(spc_say(db, ws_of(i)) == want(i), "again " + i.to_string()) } })
   sched_must(warm == 16 * 5, "those past the bound read again, the rest kept: " + warm.to_string())
   let mut kept_ws = -1
-  let id = db.id()
+  let id = db.conn_token().to_int64()
   SCHED_POLICY_KEPT.with_lock(fn(book) { kept_ws = match book.kept.get(id) { Some(e) => e.by_ws.length(); None => 0 } })
   sched_must(kept_ws == SCHED_POLICY_KEPT_WS_MOST, "bounded: " + kept_ws.to_string())
   // More connections than are kept: the one asked longest ago let go, every read still right.

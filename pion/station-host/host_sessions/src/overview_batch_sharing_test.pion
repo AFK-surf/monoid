@@ -352,7 +352,7 @@ test "overview batch sharing: SQL call counts for V=0 and V=20 (batch vs non-bat
     // local + 3 w1 managers share failed_chats["w1"] (3 standalone chats -> 3 calls each, not 4*3=12).
     debug_assert(b_movable == 3L && n_movable == 12L, "chat_movable must be 3 vs 12, got " + b_movable.to_string() + " vs " + n_movable.to_string())
     debug_assert(b_together == 3L && n_together == 12L, "handover_together must be 3 vs 12, got " + b_together.to_string() + " vs " + n_together.to_string())
-    // On a single `db_nb` connection, `SCHED_POLICY_KEPT` also caches per `(db.id, data_version, table_gen)` after 1 read/ws.
+    // On a single `db_nb` connection, `SCHED_POLICY_KEPT` also caches per `(conn_token, data_version, table_gen)` after 1 read/ws.
     // The cold-connection boundary test below verifies `OverviewBatch.sched_enforced` skips SQL even across distinct connections.
     debug_assert(b_sched == 2L && n_sched == 2L, "scheduling_policy must be 2 (once per ws) on both connections, got " + b_sched.to_string() + " vs " + n_sched.to_string())
     // 2 interrupted sessions x 2 unique (home, ws) scopes = 4 vs 21 x 2 = 42.

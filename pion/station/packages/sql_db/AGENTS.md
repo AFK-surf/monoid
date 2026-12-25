@@ -1,6 +1,14 @@
 # Working in `pion/station/packages/sql_db` (for agents)
 
 - The one exception to single-thread ownership is a `BackupTemplate` whose raw `:memory:` handle is shared and closed across threads only under the `FRESH_SCHEMAS` lock.
+- A connection of one short job on the station's store opens with `Db::attach_brief`, not `Db::attach` (`reuse.pion`): it
+  takes over the idle one an earlier job closed, its schema read already. Give it no setting, temporary table or stop
+  word through its raw handle, know it by `Db::conn_token` and never `Db::id`/`handle_id` (it is closed then), and never one that outlives its job: a kept one is closed only as another rests, the
+  checkpoint worker looks, its file is replaced or the process stops. No `Db` crosses a thread: each job has a handle of its own.
+- `BRIEF`'s lock (`reuse.pion`) is held to put in and take out alone, a leaf: with it held never call `stq_open`,
+  `stq_close`, `stq_let_go`, `stq_take_over` or `meter_close`, nor take `g_table_lock`, `g_closed_lock` or
+  `SHARED_SCHEMA*`'s locks, and never take it holding one of those. `g_table_lock` and `g_closed_lock` are never held
+  together, nor `g_table_lock` over a call into SQLite.
 - Run a statement under a budget only through `Db::*_within` (`meter.pion`; its steps and snapshots, as every
   transaction here, in `sql_db.pion`): outside any transaction or in the step it opens, a `SELECT`/`WITH` read alone
   also inside another's. SQLite rolls a whole transaction back when a write in it is

@@ -166,7 +166,7 @@ fn profile_checks_from_db(db : sql_db::Db) -> Map[String,base_codec::Json] {
 
 fn profile_checks_from_data(data : String) -> Map[String,base_codec::Json] {
   if data == "" { return Map::new() }
-  match sql_db::Db::attach(data + "/stillfail.db", wait_ms=2000) {
+  match sql_db::Db::attach_brief(data + "/stillfail.db", wait_ms=2000) {
     Ok(db) => {
       let out = profile_checks_from_db(db)
       // (a connection for this read alone: nothing kept of it would be asked again)

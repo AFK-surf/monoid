@@ -1,0 +1,21 @@
+import "host_plugins"
+import "sql_db"
+import "station_store"
+
+/// The tables the sessions actor and the usage counter keep of their own, made in `db`'s open transaction as a store
+/// is first made, before any actor opens it. Each still makes its own where a store lacks it (one from before it, or
+/// the Node station's), but one made then has every connection already open read the whole schema again.
+pub fn install_start_schema(db : sql_db::Db) -> Result[Unit, String] {
+  let made = fn(r : Result[Unit, sql_db::SqlError]) -> Result[Unit, String] {
+    match r { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+  }
+  made(db.exec(JOB_ASKS_TABLE))?
+  sched_policy_ensure(db)?
+  host_plugins::ensure_asks_schema(db)?
+  ensure_enroll_schema(db)?
+  ensure_folder_proposals_schema(db)?
+  made(station_store::ensure_plugin_identity_schema(db))?
+  // (its row is the counter's to put in: it says since when calls are counted)
+  made(db.exec(USAGE_COUNTER_TABLE))?
+  made(db.exec("ALTER TABLE usage_counter ADD COLUMN timed_v INTEGER NOT NULL DEFAULT 0"))
+}

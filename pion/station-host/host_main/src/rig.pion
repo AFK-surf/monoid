@@ -338,6 +338,7 @@ fn serve_rig(
   assets : String = "",
   app : String = "",
 ) -> Result[Unit, String] {
+  sql_db::set_brief_refused(false)
   let _ = open_schema_for_launcher(w, data + "/stillfail.db", control)?
   let key = station_cloud::StationKey::from_seed(seed(w, data + "/mesh")?)?
   let station_id = key.id
@@ -547,7 +548,7 @@ fn serve_rig(
   match dev_handle { Some(d) => d.release(w); None => () }
   mesh.release(w)
   for b in boxes { b.release(w) }
-  if control.handover.load() != 0 { sql_db::set_no_ckpt_on_close_all(true) }
+  if control.handover.load() != 0 { sql_db::set_no_ckpt_on_close_all(true) } else { sql_db::set_brief_refused(true) }
   let _ = db.close()
   if failed.load() != 0 { Err("rig actor failed") } else { Ok(()) }
 }

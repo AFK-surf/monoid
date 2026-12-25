@@ -109,7 +109,7 @@ fn sched_route_kept(db : sql_db::Db, ws : String) -> Result[Option[SchedRouteKep
   let mark = match db.first("SELECT epoch, policy_hash FROM scheduling_policy WHERE ws=?1",[base_codec::json_str(ws)]) {
     Ok(Some(r)) => (match sql_db::row_val(r,"epoch") { Num(n,_) => n.to_int64(); _ => 0L }).to_string() + ":" + text_column(r,"policy_hash")
     Ok(None) => {
-      match before { Some(b) if sched_policy_still(db,b) => sched_policy_keep_ws(db.id(),b.0,b.1,ws,None); _ => () }
+      match before { Some(b) if sched_policy_still(db,b) => sched_policy_keep_ws(db.conn_token().to_int64(),b.0,b.1,ws,None); _ => () }
       let _ = SCHED_ROUTE_POLICIES.remove(ws)
       return Ok(None)
     }
@@ -117,7 +117,7 @@ fn sched_route_kept(db : sql_db::Db, ws : String) -> Result[Option[SchedRouteKep
   }
   if kept.mark == mark {
     // (its text not read: its mark alone is kept, so the next pick asks nothing)
-    match before { Some(b) if sched_policy_still(db,b) => sched_policy_keep_mark(db.id(),b.0,b.1,ws,mark); _ => () }
+    match before { Some(b) if sched_policy_still(db,b) => sched_policy_keep_mark(db.conn_token().to_int64(),b.0,b.1,ws,mark); _ => () }
     return Ok(Some(kept))
   }
   let read = match sched_policy_read(db,ws) {

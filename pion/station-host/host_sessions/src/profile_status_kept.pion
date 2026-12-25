@@ -77,7 +77,7 @@ fn profile_status_hit(book : ProfileStatusKeptBook, id : Int64, dv : Int64, tg :
 /// `(profile, check_json, quota_json)` of every row, as kept of this connection where it still stands.
 fn profile_status_try_cached(db : sql_db::Db) -> Option[Array[(String, String, String)]] {
   let (dv, tg) = profile_status_marks(db)?
-  let id = db.id()
+  let id = db.conn_token().to_int64()
   let mut out : Option[Array[(String, String, String)]] = None
   PROFILE_STATUS_KEPT.with_lock(fn(book) {
     out = match profile_status_hit(book, id, dv, tg) {
@@ -92,7 +92,7 @@ fn profile_status_try_cached(db : sql_db::Db) -> Option[Array[(String, String, S
 /// it is known to have no row, `None` where nothing is kept of it.
 fn profile_status_try_cached_one(db : sql_db::Db, profile : String) -> Option[Option[(String, String)]] {
   let (dv, tg) = profile_status_marks(db)?
-  let id = db.id()
+  let id = db.conn_token().to_int64()
   let mut out : Option[Option[(String, String)]] = None
   PROFILE_STATUS_KEPT.with_lock(fn(book) {
     out = match profile_status_hit(book, id, dv, tg) {
@@ -382,7 +382,7 @@ fn profile_status_shared_count() -> Int {
 
 /// Lets go of what is kept of a connection about to close (what is kept of its file for the process stays).
 pub fn profile_status_let_go(db : sql_db::Db) -> Unit {
-  let id = db.id()
+  let id = db.conn_token().to_int64()
   PROFILE_STATUS_KEPT.with_lock(fn(book) { book.kept.remove(id) })
 }
 
@@ -438,7 +438,7 @@ pub fn profile_status_load_rows(db : sql_db::Db) -> Result[Array[(String, String
   let before = profile_status_marks_before(db)
   let rows = profile_status_read_rows(db)?
   match before {
-    Some(b) if profile_status_still(db, b) => profile_status_keep(db.id(), b.0, b.1, rows)
+    Some(b) if profile_status_still(db, b) => profile_status_keep(db.conn_token().to_int64(), b.0, b.1, rows)
     _ => ()
   }
   Ok(rows)
@@ -502,7 +502,7 @@ pub fn profile_status_load_one(db : sql_db::Db, profile : String) -> Result[Opti
   let before = profile_status_marks_before(db)
   let one = profile_status_read_one(db, profile)?
   match before {
-    Some(b) if profile_status_still(db, b) => profile_status_keep_one(db.id(), b.0, b.1, profile, one)
+    Some(b) if profile_status_still(db, b) => profile_status_keep_one(db.conn_token().to_int64(), b.0, b.1, profile, one)
     _ => ()
   }
   Ok(one)
