@@ -50,6 +50,24 @@ test "savepoint control accepts plain names only and fails open on multi-stateme
   db.close()
 }
 
+test "a table made by its one definition moves its own generation alone, any other statement every table's" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "acct"))
+  let made = fn(sql : String) -> (Bool, Bool) {
+    let (a, b) = (db.table_generation("alpha"), db.table_generation("beta"))
+    let _ = unwrap_sql(db.exec_statement(sql, false, new_table="alpha"))
+    (db.table_generation("alpha") > a, db.table_generation("beta") > b)
+  }
+  if made("CREATE TABLE IF NOT EXISTS alpha (x INTEGER)") != (true, false) { panic("its own generation alone") }
+  for sql in [
+    "CREATE TABLE IF NOT EXISTS alpha (x INTEGER); UPDATE beta SET x = 1", "CREATE TABLE IF NOT EXISTS beta (x INTEGER)", "CREATE TABLE alpha (x INTEGER)", "DROP TABLE alpha",
+    "ALTER TABLE beta RENAME TO alpha",
+  ] {
+    if made(sql) != (true, true) { panic("every table's: " + sql) }
+  }
+  db.close()
+}
+
 test "spaced or commented schema-qualified DML fails open while plain DML isolates target table" {
   let stand = Stand::new()
   let db = unwrap_sql(Sql::open(stand.shell, "acct"))

@@ -10,7 +10,7 @@ pub fn pref_write_bucket(key : String) -> String {
   if key.starts_with("choice:usual:") { return "choice:usual:*" }
   if key.starts_with("place:") { return "place:*" }
   match key {
-    "inboxState" | "inboxHandledSystem" | "presetRecords" | "choice:projectsInfo" | "choice:projectsInfoByStation"
+    "inboxState" | "inbox_item" | "inboxHandledSystem" | "presetRecords" | "choice:projectsInfo" | "choice:projectsInfoByStation"
     | "choice:folders" | "choice:last" | "choice:liked" | "choice:arcTopOrder" | "choice:folderOrder"
     | "boardDrafts" | "noticesHistory" | "stationMarks" | "stationOs" | "station_memberships"
     | "links" | "opened" | "frecency" | "searchHistory" | "ways" | "workspaceSettings" | "wsRecords"
@@ -46,6 +46,13 @@ fn note_write_bucket(m : Map[String, (Int, Int64)], db : sql::Sql, bucket : Stri
 
 /// Record one successful `workspace_pref` upsert against `db` (UTF-8 bytes of workspace + key + raw json).
 pub fn note_pref_write(db : sql::Sql, workspace : String, key : String, raw : String) -> Unit { if db.write_stats { note_write_bucket(db.pref_writes, db, pref_write_bucket(key), 64, (workspace.to_bytes().length() + key.to_bytes().length() + raw.to_bytes().length()).to_int64()) } }
+/// Record one row of `inbox_item` written, beside the prefs' (it took the place of `inboxState`, so the two compare).
+pub fn note_inbox_item_write(db : sql::Sql, ws : String, sub : String, r : InboxItemRow) -> Unit {
+  if !db.write_stats { return }
+  let mut bytes = 0
+  for t in [ws, sub, r.kind, r.key, r.json] { bytes += t.to_bytes().length() }
+  note_write_bucket(db.pref_writes, db, INBOX_ITEM_TABLE, 64, bytes.to_int64())
+}
 /// Record one successful `session` summary-only write diff bucket against `db`.
 pub fn note_session_summary_diff(db : sql::Sql, bucket : String, bytes : Int64) -> Unit { if db.write_stats { note_write_bucket(db.session_summary_diffs, db, safe_summary_diff_bucket(bucket), 32, bytes) } }
 

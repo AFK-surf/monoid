@@ -36,7 +36,7 @@ fn wmr_seed(core : ClientCore, count : Int) -> Unit {
   }
   let state = base_codec::json_obj([("v", base_codec::json_int(1)), ("dismissed", base_codec::json_obj([])),
     ("snoozed", base_codec::json_obj([])), ("kept", base_codec::json_obj(kept))])
-  wmr_pref(core, "inboxState", base_codec::json_stringify(base_codec::json_obj([
+  irk_put(core.db, CH_WS, base_codec::json_stringify(base_codec::json_obj([
     ("sub", base_codec::json_str("u-alice")), ("state", state), ("owed", base_codec::json_arr([])), ("met", base_codec::json_arr([])),
   ])))
   let notices : Array[base_codec::Json] = []

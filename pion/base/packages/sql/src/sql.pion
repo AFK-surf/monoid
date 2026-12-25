@@ -491,9 +491,13 @@ pub fn Sql::stage_write(self : Sql, table : String) -> Int64 {
   self.any_table_gen + old
 }
 
-fn Sql::note_write(self : Sql, sql : String, is_exec : Bool, index_ddl : Bool = false) -> Unit {
+fn Sql::note_write(self : Sql, sql : String, is_exec : Bool, index_ddl : Bool = false, new_table : String = "") -> Unit {
   if is_exec {
     if sql == "BEGIN IMMEDIATE" || sql == "COMMIT" || sql_plain_savepoint(sql, "SAVEPOINT ") || sql_plain_savepoint(sql, "RELEASE SAVEPOINT ") {
+      return
+    }
+    if new_table != "" && sql_table_definition(sql, new_table) {
+      self.table_gens.set(new_table, self.table_gens.get(new_table).unwrap_or(0L) + 1L)
       return
     }
     self.any_table_gen += 1L
@@ -727,15 +731,20 @@ pub fn Sql::exec_index(self : Sql, sql : String) -> SqlResult[Unit] {
   self.exec_statement(sql, sql_index_definition(sql))
 }
 
-fn Sql::exec_statement(self : Sql, sql : String, index_ddl : Bool) -> SqlResult[Unit] {
+/// Whether `sql` is the one definition of `table` made where it is not, and nothing else.
+fn sql_table_definition(sql : String, table : String) -> Bool {
+  sql.starts_with("CREATE TABLE IF NOT EXISTS " + table + " (") && !sql.contains(";") && !sql.contains("\u{0}")
+}
+
+fn Sql::exec_statement(self : Sql, sql : String, index_ddl : Bool, new_table : String = "") -> SqlResult[Unit] {
   if self.savepoint_depth > 0 || self.in_soon_depth > 0 {
-    return self.exec_now(sql, index_ddl=index_ddl)
+    return self.exec_now(sql, index_ddl=index_ddl, new_table~)
   }
   // An explicit transaction or DDL has its own boundaries.
   match self.flush_soon() {
     SqlResult::Ok(_) => {
       if sql == "ROLLBACK" && !self.read_only { self.soon_losses += 1L }
-      self.exec_now(sql, index_ddl=index_ddl, settle_soon=true)
+      self.exec_now(sql, index_ddl=index_ddl, settle_soon=true, new_table~)
     }
     SqlResult::Err(e) => SqlResult::Err(e)
   }
@@ -759,7 +768,7 @@ fn Sql::exec_post_write_guard(self : Sql, sql : String) -> Option[SqlResult[Unit
 
 /// `seen`: whether what is read on this handle may change by it (a deferred batch's own commit changes nothing its
 /// writes did not already say, so the reads made since stand).
-fn Sql::exec_now(self : Sql, sql : String, index_ddl : Bool = false, seen : Bool = true, settle_soon : Bool = false) -> SqlResult[Unit] {
+fn Sql::exec_now(self : Sql, sql : String, index_ddl : Bool = false, seen : Bool = true, settle_soon : Bool = false, new_table : String = "") -> SqlResult[Unit] {
   if self.read_only && !(sql_tx_close_control(sql) && (self.tx_open || self.savepoint_depth > 0)) {
     return SqlResult::Ok(())
   }
@@ -783,7 +792,7 @@ fn Sql::exec_now(self : Sql, sql : String, index_ddl : Bool = false, seen : Bool
   }
   if seen { self.generation += 1L }
   let trimming = sql_incremental_vacuum(sql)
-  if !trimming { self.note_write(sql, true, index_ddl=index_ddl) }
+  if !trimming { self.note_write(sql, true, index_ddl=index_ddl, new_table~) }
   self.occupied = None
   // Arbitrary DDL may contain a VACUUM that applies a new page size.
   if self.page_bytes > 0L && !sql_tx_control(sql) {

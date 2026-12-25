@@ -1,0 +1,374 @@
+// The inbox's record kept a row an entry (cc_inbox_rows.pion, store's inbox_items.pion) on real SQLite: read the same as
+// the document it was kept in before through any order of writes, commits and commits lost; that document moved in by the
+// first write or left whole; and what one change costs of the log.
+
+import "base_codec"
+import "effect"
+import "prop"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn irt_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("inbox_rows_test: " + msg) }
+}
+
+fn irt_held(core : ClientCore) -> InboxHeld {
+  match core.inbox_record(OPS_WS, "u-alice") {
+    Ok(h) => h
+    Err(e) => panic("inbox_rows_test: " + e)
+  }
+}
+
+fn irt_write(core : ClientCore, h : InboxHeld) -> Result[Unit, String] {
+  core.inbox_write(OPS_WS, "u-alice", h, (h.state, h.owed, h.met), false)
+}
+
+fn irt_wrote(core : ClientCore, h : InboxHeld) -> Unit {
+  if irt_write(core, h) is Err(e) { panic("inbox_rows_test: write: " + e) }
+}
+
+fn irt_put_former(core : ClientCore, raw : String) -> Unit {
+  dns_ok(store::put_workspace_pref(core.db, OPS_WS, store::INBOX_FORMER_PREF, raw))
+}
+
+fn irt_former(db : sql::Sql) -> Option[String] {
+  dns_ok(store::get_workspace_pref(db, OPS_WS, store::INBOX_FORMER_PREF))
+}
+
+fn irt_made(db : sql::Sql) -> Bool {
+  mt_rows(db, store::INBOX_ITEM_MADE).length() > 0
+}
+
+/// A record in the size of a busy workspace's: `n` chats kept, each by a dot of its own, every one of `stations` met.
+fn irt_full(n : Int, stations : Int) -> InboxHeld {
+  let s = inbox_empty()
+  for i in 0..<n {
+    let at = 1798000000000L + i.to_int64() * 37000L
+    let actor = "a0b1c2d3e4f5061" + (i % 6).to_string()
+    let dot = KeptDot::{ actor, counter: i.to_int64() + 1L, at, seq: Some(1000L + i.to_int64()), assigned: false }
+    s.kept.set("chat:" + pcs_address(1 + i % stations) + "/chat:c-" + crypto::sha256_hex(i.to_string().to_bytes()).slice(0, 48), InboxKept::{ at, seq: dot.seq, dots: [dot] })
+    s.kept_ctx.set(actor, i.to_int64() + 1L)
+  }
+  let met : Array[String] = []
+  for i in 1..<(stations + 1) { met.push("st" + i.to_string()) }
+  InboxHeld::{ state: Some(s), owed: [], met, actor: Some("a0b1c2d3e4f50610") }
+}
+
+let IRT_KEYS : Array[String] = [
+  "chat:ws/st1/c1", "chat:ws/st1/thread:7", "fail:中文@1", "a\"b", "back\\slash", "nul\u{0}x", "nul", "🌊", "～", "'; DROP TABLE inbox_item; --", "%_",
+]
+
+struct IrtCmd {
+  op : Int
+  key : Int
+  n : Int
+}
+
+fn irt_state_step(s : InboxState, c : IrtCmd) -> Unit {
+  let k = IRT_KEYS[c.key]
+  let at = 1798000000000L + c.n.to_int64()
+  match c.op {
+    0 => s.dismissed.set(k, InboxDismissed::{ at, deleted: c.n % 3 == 0 })
+    1 => s.snoozed.set(k, InboxSnoozed::{ until: at + 9000000000000L, at, wake_seq: if c.n % 2 == 0 { Some(c.n.to_int64()) } else { None } })
+    2 => {
+      let dots : Array[KeptDot] = []
+      for i in 0..<(c.n % 3) {
+        dots.push(KeptDot::{ actor: "dev" + i.to_string(), counter: c.n.to_int64() + 1L, at, seq: if i == 0 { Some(9L) } else { None }, assigned: i == 1 })
+      }
+      // (an entry says its dots' own latest)
+      s.kept.set(k, if dots.length() > 0 { inbox_kept_of_dots(dots) } else { InboxKept::{ at, seq: if c.n % 2 == 0 { Some(9L) } else { None }, dots } })
+      // (a context names no counter below one it holds)
+      for d in dots { s.kept_ctx.set(d.actor, d.counter.max(s.kept_ctx.get(d.actor).unwrap_or(0L))) }
+    }
+    _ => { s.dismissed.remove(k); s.snoozed.remove(k); s.kept.remove(k) }
+  }
+}
+
+fn irt_flip(ids : Array[String], id : String) -> Array[String] {
+  let out = ids.copy()
+  match out.index_of(id) {
+    Some(i) => { let _ = out.remove(i) }
+    None => out.push(id)
+  }
+  out
+}
+
+/// The commands run on a core that keeps rows and on the document kept as before, compared after each.
+fn irt_replay(cmds : Array[IrtCmd]) -> Option[prop::PropFailure] {
+  let (core, s, _) = kio_open(effect::Runtime::new(), 1, 1)
+  let start = irk_doc_of("u-alice", InboxHeld::{ ..irt_full(3, 2), owed: ["st2"] })
+  irt_put_former(core, start)
+  let _ = dns_ok(core.db.flush_soon())
+  let mut doc = start
+  let mut durable = start
+  let mut bad : Option[prop::PropFailure] = None
+  for i, c in cmds {
+    let was = match inbox_record_of(Some(doc), "u-alice") { Ok(h) => h; Err(e) => panic(e) }
+    if c.op < 8 {
+      let st = inbox_state_copy(was.state)
+      if c.op < 4 { irt_state_step(st, c) }
+      let next = match c.op {
+        4 => InboxHeld::{ ..was, owed: irt_flip(was.owed, "st" + c.key.to_string()) }
+        5 => InboxHeld::{ ..was, met: irt_flip(was.met, "st" + c.key.to_string()) }
+        6 => InboxHeld::{ ..was, actor: Some("actor" + c.key.to_string()) }
+        7 => InboxHeld::{ ..was, state: Some(inbox_merge(st, irt_full(c.key, 3).state.unwrap_or(inbox_empty()), 0L)) }
+        _ => InboxHeld::{ ..was, state: Some(st) }
+      }
+      irt_wrote(core, next)
+      doc = irk_doc_of("u-alice", next)
+    } else if c.op == 8 {
+      let _ = dns_ok(core.db.flush_soon())
+      durable = doc
+    } else if c.op == 9 {
+      s.fail_commits = 1
+      if core.db.flush_soon() is sql::SqlResult::Err(_) { doc = durable } else { durable = doc }
+      s.fail_commits = 0
+    } else {
+      core.inbox_memo_reset_account()
+    }
+    let old = match inbox_record_of(Some(doc), "u-alice") { Ok(h) => h; Err(e) => panic(e) }
+    let new = irt_held(core)
+    if irk_doc_of("u-alice", new) != irk_doc_of("u-alice", old) || dc_digest(new.state) != dc_digest(old.state) ||
+    ib_text(core.inbox_state_shown(OPS_WS)) != ib_text(old.state.unwrap_or(inbox_empty())) {
+      bad = Some(prop::failure("same record", "document " + irk_doc_of("u-alice", old) + "\n  rows " + irk_doc_of("u-alice", new), step_index=i))
+      break
+    }
+  }
+  if bad is None {
+    let _ = dns_ok(core.db.flush_soon())
+    let other = prb_open(s, DK_ACCT)
+    let kept = irk_doc(other, OPS_WS).unwrap_or("none")
+    if kept != doc { bad = Some(prop::failure("same on disk", "document " + doc + "\n  rows " + kept)) }
+    other.close()
+  }
+  s.dispose()
+  bad
+}
+
+test "inbox rows: any order of writes, commits and commits lost reads as the document did, state and digest byte for byte" {
+  prop::check_commands("inbox rows", prop::config(12, max_shrink_steps=80), fn(rng : prop::Rng) -> Array[IrtCmd] {
+    let out : Array[IrtCmd] = []
+    for _ in 0..<40 { out.push(IrtCmd::{ op: rng.below(11), key: rng.below(IRT_KEYS.length()), n: rng.below(1000) }) }
+    out
+  }, irt_replay, fn(c : IrtCmd) -> String { "{\"op\":" + c.op.to_string() + ",\"key\":" + c.key.to_string() + ",\"n\":" + c.n.to_string() + "}" })
+}
+
+test "inbox rows: the former document is read as it is, moved in whole by the first write, and left whole where that write is lost" {
+  let (core, s, _) = kio_open(effect::Runtime::new(), 1, 1)
+  let former = irk_doc_of("u-alice", InboxHeld::{ ..irt_full(20, 3), owed: ["st3"] })
+  irt_put_former(core, former)
+  dns_ok(core.db.flush_soon())
+  let from = s.ran.length()
+  let h = irt_held(core)
+  irt_must(irk_doc_of("u-alice", h) == former && irk_writes(s.ran, from) == 0 && !irt_made(core.db), "read as it is, nothing written")
+  let st = inbox_state_copy(h.state)
+  st.dismissed.set("new", InboxDismissed::{ at: 5L, deleted: false })
+  let next = InboxHeld::{ ..h, state: Some(st) }
+  // (the write refused half-way, then its commit lost: the document stands, no row and no table)
+  for half in [true, false] {
+    if half {
+      let _ = core.db.exec("CREATE TEMP TRIGGER irt_stop BEFORE DELETE ON workspace_pref WHEN OLD.key = 'inboxState' BEGIN SELECT RAISE(ABORT, 'stopped'); END")
+      irt_must(irt_write(core, next) is Err(_), "refused half-way")
+      let _ = core.db.exec("DROP TRIGGER irt_stop")
+      let _ = dns_ok(core.db.flush_soon())
+    } else {
+      irt_wrote(core, next)
+      irt_must(irt_held(core).state.unwrap_or(inbox_empty()).dismissed.contains("new"), "read before its commit")
+      s.fail_commits = 1
+      irt_must(core.db.flush_soon() is sql::SqlResult::Err(_), "commit lost")
+    }
+    irt_must(irt_former(core.db) == Some(former) && !irt_made(core.db), "the document left whole")
+    irt_must(irk_doc_of("u-alice", irt_held(core)) == former, "read as before")
+  }
+  irt_wrote(core, next)
+  dns_ok(core.db.flush_soon())
+  let other = prb_open(s, DK_ACCT)
+  irt_must(irt_former(other) is None && irk_doc(other, OPS_WS) == Some(irk_doc_of("u-alice", next)), "moved in whole")
+  other.close()
+  s.dispose()
+}
+
+test "inbox rows: a former document that cannot be read refuses every write and is left byte for byte" {
+  let (core, s, _) = kio_open(effect::Runtime::new(), 1, 1)
+  for raw in ["{not json", "{\"sub\":\"u-alice\",\"state\":{\"v\":2},\"owed\":[],\"met\":[]}", "{\"sub\":\"u-alice\",\"state\":{\"v\":1,\"dismissed\":{\"k\":{\"at\":\"x\"}},\"snoozed\":{}},\"owed\":[],\"met\":[]}"] {
+    irt_put_former(core, raw)
+    irt_must(core.inbox_record(OPS_WS, "u-alice") is Err(_), "never taken as none: " + raw)
+    irt_must(irt_write(core, irt_full(1, 1)) is Err(_), "never written over")
+    irt_must(bp_call(core, 1, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + ikb_key(1, "c1") + "\"}").contains("sql_error"), "the call refused")
+    irt_must(irt_former(core.db) == Some(raw) && !irt_made(core.db), "left as it was")
+  }
+  s.dispose()
+}
+
+test "inbox rows: what an older app kept meanwhile is merged with the rows, what either owes kept and carried" {
+  let (core, s, _) = kio_open(effect::Runtime::new(), 3, 1)
+  let mine = inbox_empty()
+  mine.dismissed.set("rows", InboxDismissed::{ at: 10L, deleted: false })
+  mine.dismissed.set("both", InboxDismissed::{ at: 10L, deleted: false })
+  irt_wrote(core, InboxHeld::{ state: Some(mine), owed: ["st2"], met: ["st1", "st3"], actor: Some("rows-actor") })
+  dns_ok(core.db.flush_soon())
+  // (the older app read none, so began a record of its own)
+  let theirs = inbox_empty()
+  theirs.dismissed.set("older", InboxDismissed::{ at: 20L, deleted: false })
+  theirs.dismissed.set("both", InboxDismissed::{ at: 20L, deleted: true })
+  irt_put_former(core, irk_doc_of("u-alice", InboxHeld::{ state: Some(theirs), owed: ["st1"], met: ["st3"], actor: Some("older-actor") }))
+  let h = irt_held(core)
+  irt_must(ib_text(h.state.unwrap_or(inbox_empty())) == ib_text(inbox_merge(mine, theirs, 0L)), "the states merged as two stations' are")
+  irt_must(irk_sorted(h.owed).join(",") == "st1,st2" && h.met.join(",") == "st3" && h.actor == Some("rows-actor"), "owed by either, met by both: " + irk_doc_of("u-alice", h))
+  kio_keep(core, 1, ikb_key(1, "c1"), 1)
+  dns_ok(core.db.flush_soon())
+  let now = irt_held(core)
+  let other = prb_open(s, DK_ACCT)
+  irt_must(irt_former(other) is None && irk_doc(other, OPS_WS) == Some(irk_doc_of("u-alice", now)), "one record again")
+  irt_must(now.state.unwrap_or(inbox_empty()).dismissed.contains("rows") && now.state.unwrap_or(inbox_empty()).dismissed.contains("older") && now.owed.contains("st2"), "nothing lost")
+  other.close()
+  s.dispose()
+}
+
+test "inbox rows: a handle that writes nothing reads what is there, the table made or not" {
+  for former in [None, Some(irk_doc_of("u-alice", irt_full(2, 2)))] {
+    let (core, s, _) = kio_open(effect::Runtime::new(), 1, 1)
+    if former is Some(raw) { irt_put_former(core, raw) }
+    dns_ok(core.db.flush_soon())
+    core.db.set_read_only(true)
+    let h = irt_held(core)
+    irt_must((if h.state is None { None } else { Some(irk_doc_of("u-alice", h)) }) == former && !irt_made(core.db), "no table: the document, or none")
+    let _ = core.inbox_state_shown(OPS_WS)
+    core.db.set_read_only(false)
+    irt_wrote(core, irt_full(4, 2))
+    dns_ok(core.db.flush_soon())
+    core.db.set_read_only(true)
+    irt_must(irk_doc_of("u-alice", irt_held(core)) == irk_doc_of("u-alice", irt_full(4, 2)), "the rows")
+    // (another program writes the same file: read anew)
+    let other = prb_open(s, DK_ACCT)
+    let _ = dns_ok(other.run("DELETE FROM inbox_item WHERE kind = 'kept'"))
+    other.close()
+    irt_must(irt_held(core).state.unwrap_or(inbox_empty()).kept.length() == 0, "never held")
+    s.dispose()
+  }
+}
+
+test "inbox rows: another person's record on the device is never shown and gives way to the next write, as the document did" {
+  let (core, s, _) = kio_open(effect::Runtime::new(), 1, 1)
+  irk_put(core.db, OPS_WS, irk_doc_of("u-bob", irt_full(3, 1)))
+  irt_must(irt_held(core).state is None, "not shown")
+  irt_wrote(core, irt_full(1, 1))
+  dns_ok(core.db.flush_soon())
+  irt_must(mt_rows(core.db, "SELECT DISTINCT sub FROM inbox_item").length() == 1 && irk_doc(core.db, OPS_WS) == Some(irk_doc_of("u-alice", irt_full(1, 1))), "one person's")
+  s.dispose()
+}
+
+test "inbox rows: 19 stations back one after another each write their own row alone" {
+  let rt = effect::Runtime::new()
+  let (core, s, st, path) = irt_wal_open(rt, 19, 19)
+  let _ = rt.run_ready()
+  let _ = kio_answer_all(s, st, rt, 404)
+  let ids : Array[String] = []
+  for i in 1..<20 { ids.push("st" + i.to_string()) }
+  let full = irt_full(250, 19)
+  irt_wrote(core, InboxHeld::{ ..full, owed: ids, met: [] })
+  dns_ok(core.db.flush_soon())
+  let answer = ("{\"state\":" + base_codec::json_stringify(inbox_state_json(irt_held(core).state.unwrap_or(inbox_empty()))) + "}").to_bytes()
+  core.inbox_carry(DL_ST)
+  for i in 2..<20 { core.inbox_carry(pcs_address(i)) }
+  let _ = rt.run_ready()
+  let mut back = 0
+  let mut frames = 0
+  while st.waiting() > 0 {
+    let had = irk_rows(core.db, OPS_WS)
+    irt_zero(core.db)
+    let from = s.ran.length()
+    carry_answer(rt, st, answer)
+    dns_ok(core.db.flush_soon())
+    frames += irt_frames(core.db)
+    irt_must(irk_writes(s.ran, from) <= 1, "one write of the record")
+    let moved = irk_moved(had, irk_rows(core.db, OPS_WS))
+    irt_must(moved.length() <= 1 && (moved.length() == 0 || moved[0].starts_with("station st")), "its own row alone: " + moved.join(","))
+    back += moved.length()
+  }
+  let h = irt_held(core)
+  irt_must(back == 19 && h.owed.length() == 0 && h.met.length() == 19, "each once: " + back.to_string())
+  // (each commit takes the station's own time last heard with it; the flag's row alone is counted below)
+  ob_say("inbox_item 19 stations back, a commit each with the station's own row: frames=" + frames.to_string())
+  irt_wal_end(s, path)
+}
+
+/// `n` stations' core as `kio_open`'s, its account in a file with a log of its own.
+fn irt_wal_open(rt : effect::Runtime, n : Int, reached : Int) -> (ClientCore, sqlite_shell::SqliteShell, FileStation, String) {
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/inbox-rows-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
+  s.keep_wal_file(DK_ACCT, path)
+  let (core, st) = kio_open_on(rt, s, n, reached)
+  dns_ok(core.db.flush_soon())
+  mt_exec(core.db, "PRAGMA wal_autocheckpoint=0")
+  (core, s, st, path)
+}
+
+fn irt_wal_end(s : sqlite_shell::SqliteShell, path : String) -> Unit {
+  s.dispose()
+  for suffix in ["", "-wal", "-shm", "-journal"] {
+    let file = path + suffix
+    let _ = unlink(file.as_cstr())
+    let _ = file.length()
+  }
+}
+
+fn irt_zero(db : sql::Sql) -> Unit {
+  let _ = dns_ok(db.all("PRAGMA wal_checkpoint(TRUNCATE)"))
+}
+
+/// The frames written to the log since it was last emptied.
+fn irt_frames(db : sql::Sql) -> Int {
+  let (busy, frames, done) = wci_ckpt_now(db)
+  irt_must(busy == 0L && frames >= 0L && frames == done, "the log measured")
+  frames.to_int()
+}
+
+test "inbox rows: a change to a record of 46 KB over 19 stations writes a few pages of the log, never the record" {
+  let (core, s, _, path) = irt_wal_open(effect::Runtime::new(), 19, 1)
+  let full = irt_full(256, 19)
+  irt_wrote(core, full)
+  dns_ok(core.db.flush_soon())
+  let size = irk_doc(core.db, OPS_WS).unwrap_or("").to_bytes().length()
+  irt_must(size > 44000 && size < 50000, "the record's size: " + size.to_string())
+  let sub = "u-alice"
+  let keys = full.state.unwrap_or(inbox_empty()).kept.keys()
+  // (a statement a turn, a commit each, over rows spread through the table)
+  let cost = fn(what : String, most : Int, step : (Int) -> Unit) -> Unit {
+    step(0)
+    dns_ok(core.db.flush_soon())
+    irt_zero(core.db)
+    for i in 1..<21 {
+      step(i)
+      dns_ok(core.db.flush_soon())
+    }
+    let n = irt_frames(core.db)
+    ob_say("inbox_item " + what + ": frames=" + n.to_string() + " of 20 commits")
+    irt_must(n <= most * 20, what + ": " + n.to_string() + " frames of 20 commits")
+  }
+  let edit = fn(i : Int) -> Unit {
+    let h = irt_held(core)
+    let st = inbox_state_copy(h.state)
+    let k = keys[(i * 7) % keys.length()]
+    let dot = KeptDot::{ actor: "a0b1c2d3e4f50610", counter: 2000L + i.to_int64(), at: 1799000000000L + i.to_int64(), seq: Some(5000L), assigned: false }
+    st.kept.set(k, InboxKept::{ at: dot.at, seq: dot.seq, dots: [dot] })
+    st.kept_ctx.set(dot.actor, dot.counter)
+    irt_wrote(core, InboxHeld::{ ..h, state: Some(st) })
+  }
+  cost("one chat kept again", 3, edit)
+  cost("one put out for one kept", 5, fn(i : Int) -> Unit {
+    let h = irt_held(core)
+    let st = inbox_state_copy(h.state)
+    let dot = KeptDot::{ actor: "a0b1c2d3e4f50610", counter: 3000L + i.to_int64(), at: 1799100000000L + i.to_int64(), seq: Some(5000L), assigned: false }
+    st.kept.set("chat:" + pcs_address(1 + i % 19) + "/chat:c-new-" + i.to_string(), InboxKept::{ at: dot.at, seq: dot.seq, dots: [dot] })
+    st.kept_ctx.set(dot.actor, dot.counter)
+    let trimmed = inbox_trim(st, 0L)
+    irt_must(trimmed.kept.length() == st.kept.length() - 1, "the oldest let go of")
+    irt_wrote(core, InboxHeld::{ ..h, state: Some(trimmed) })
+  })
+  cost("a station's flag", 2, fn(i : Int) -> Unit { core.inbox_mark(OPS_WS, sub, true, "st" + (1 + i % 19).to_string(), i < 19) })
+  cost("nothing changed", 0, fn(_ : Int) -> Unit { irt_wrote(core, irt_held(core)) })
+  irt_wal_end(s, path)
+}

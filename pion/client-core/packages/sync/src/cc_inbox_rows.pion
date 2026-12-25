@@ -1,0 +1,231 @@
+// The inbox record as store's `inbox_items.pion` keeps it, a row for each thing it holds, and what of it a write moves.
+//
+// `kind` and `key` of a row, and its JSON:
+// - `dismissed`, `snoozed`, `kept`: an item's key, its entry as the record's document wrote it.
+// - `ctx`: an actor of the kept chats' context, its counter.
+// - `station`: a station's id, whether it is owed the record and was met (`{"owed":true,"met":true}`, none a row).
+// - `self` (key ''): whether a state is kept, and the actor kept with it.
+//
+// The document kept before (`store::INBOX_FORMER_PREF`) is read beside the rows while it stands: before its first write
+// here, or put there by an older app since. Both are the person's, so they are merged as two stations' are, and the
+// write that moves it in keeps the whole.
+
+import "base_codec"
+import "present"
+import "sql"
+import "store"
+
+/// The record of a workspace as read for a person: `whole` where a write keeps it entire (the former document stands,
+/// or another person's rows do), `former` that document.
+struct InboxRecordHeld {
+  sub : String
+  former : Option[String]
+  whole : Bool
+  held : InboxHeld
+}
+
+fn ClientCore::inbox_record(self : ClientCore, ws : String, sub : String) -> Result[InboxHeld, String] {
+  match self.inbox_memo.record(self.db, ws, sub) {
+    Ok(r) => Ok(r.held)
+    Err(e) => Err(e)
+  }
+}
+
+/// The record of `ws` for `sub` as `memo` holds it, else read. One that cannot be read, or is not of its shape, is an
+/// error: never none, so nothing is written over it.
+fn InboxMemo::record(self : InboxMemo, db : sql::Sql, ws : String, sub : String) -> Result[InboxRecordHeld, String] {
+  let former = match store::get_workspace_pref(db, ws, store::INBOX_FORMER_PREF) {
+    sql::SqlResult::Ok(raw) => raw
+    sql::SqlResult::Err(e) => {
+      self.records.remove(ws)
+      return Err(e.to_string())
+    }
+  }
+  if self.records.settle(db) {
+    match self.records.get(ws) {
+      Some(r) if r.sub == sub && r.former == former => return Ok(r)
+      _ => ()
+    }
+  }
+  let made = match store::inbox_items_read(db, ws) {
+    sql::SqlResult::Ok(rows) => inbox_record_made(rows, former, sub)
+    sql::SqlResult::Err(e) => Err(e.to_string())
+  }
+  match made {
+    Ok(r) => if self.records.settle(db) { self.records.put(ws, r) }
+    Err(_) => self.records.remove(ws)
+  }
+  made
+}
+
+fn inbox_record_made(rows : Array[store::InboxItemRead], former : Option[String], sub : String) -> Result[InboxRecordHeld, String] {
+  let (held, others) = inbox_record_of_rows(rows, sub)?
+  match former {
+    None => Ok(InboxRecordHeld::{ sub, former, whole: others, held })
+    Some(_) => Ok(InboxRecordHeld::{ sub, former, whole: true, held: inbox_held_merge(held, inbox_record_of(former, sub)?) })
+  }
+}
+
+/// What the rows of a workspace hold of `sub`, and whether any is another person's.
+fn inbox_record_of_rows(rows : Array[store::InboxItemRead], sub : String) -> Result[(InboxHeld, Bool), String] {
+  let dismissed : Array[(String, base_codec::Json)] = []
+  let snoozed : Array[(String, base_codec::Json)] = []
+  let kept : Array[(String, base_codec::Json)] = []
+  let ctx : Array[(String, base_codec::Json)] = []
+  let owed : Array[String] = []
+  let met : Array[String] = []
+  let mut actor : Option[String] = None
+  let mut stated = false
+  let mut others = false
+  for r in rows {
+    if r.sub != sub {
+      others = true
+      continue
+    }
+    let j = r.json
+    match r.kind {
+      "dismissed" => dismissed.push((r.key, j))
+      "snoozed" => snoozed.push((r.key, j))
+      "kept" => kept.push((r.key, j))
+      "ctx" => ctx.push((r.key, j))
+      "station" => {
+        if base_codec::json_get(j, "owed") is Some(base_codec::Json::Bool(true)) { owed.push(r.key) }
+        if base_codec::json_get(j, "met") is Some(base_codec::Json::Bool(true)) { met.push(r.key) }
+      }
+      "self" => {
+        stated = base_codec::json_get(j, "state") is Some(base_codec::Json::Bool(true))
+        actor = inbox_actor_said(j)
+      }
+      // (a newer app's: left as it is)
+      _ => ()
+    }
+  }
+  let state = if stated || dismissed.length() > 0 || snoozed.length() > 0 || kept.length() > 0 || ctx.length() > 0 {
+    Some(inbox_state_of(base_codec::json_obj([
+      ("v", base_codec::json_int(1)), ("dismissed", base_codec::json_obj(dismissed)), ("snoozed", base_codec::json_obj(snoozed)),
+      ("kept", base_codec::json_obj(kept)), ("keptCtx", base_codec::json_obj(ctx)),
+    ]))?)
+  } else {
+    None
+  }
+  Ok((InboxHeld::{ state, owed, met, actor }, others))
+}
+
+/// The rows' record `a` and the former document's `b` as one: the states merged as two stations' are, a station owed by
+/// either owed, and met only where both say so (one only one of them met is carried the whole again).
+fn inbox_held_merge(a : InboxHeld, b : InboxHeld) -> InboxHeld {
+  if inbox_held_nothing(a) { return b }
+  if inbox_held_nothing(b) { return a }
+  let state = match (a.state, b.state) {
+    (Some(x), Some(y)) => Some(inbox_merge(x, y, 0L))
+    (Some(_), None) => a.state
+    (None, _) => b.state
+  }
+  let owed = a.owed.copy()
+  for id in b.owed { if !owed.contains(id) { owed.push(id) } }
+  let met : Array[String] = []
+  for id in a.met { if b.met.contains(id) { met.push(id) } }
+  InboxHeld::{ state, owed, met, actor: match a.actor { Some(_) => a.actor; None => b.actor } }
+}
+
+fn inbox_held_nothing(h : InboxHeld) -> Bool {
+  h.state is None && h.actor is None && h.owed.length() == 0 && h.met.length() == 0
+}
+
+fn inbox_self_json(h : InboxHeld) -> Option[String] {
+  if h.state is None && h.actor is None { return None }
+  let fields = [("state", base_codec::json_bool(h.state is Some(_)))]
+  if h.actor is Some(a) { fields.push(("actor", base_codec::json_str(a))) }
+  Some(base_codec::json_stringify(base_codec::json_obj(fields)))
+}
+
+fn inbox_station_json(h : InboxHeld, id : String) -> Option[String] {
+  let fields : Array[(String, base_codec::Json)] = []
+  if h.owed.contains(id) { fields.push(("owed", base_codec::json_bool(true))) }
+  if h.met.contains(id) { fields.push(("met", base_codec::json_bool(true))) }
+  if fields.length() == 0 { None } else { Some(base_codec::json_stringify(base_codec::json_obj(fields))) }
+}
+
+/// The rows to put and to let go of for a record `was` to be `now`.
+struct InboxMoved {
+  sub : String
+  puts : Array[store::InboxItemRow]
+  drops : Array[(String, String)]
+}
+
+fn InboxMoved::text(self : InboxMoved, kind : String, key : String, was : Option[String], now : Option[String]) -> Unit {
+  match now {
+    Some(json) => if was != now { self.puts.push(store::InboxItemRow::{ sub: self.sub, kind, key, json }) }
+    None => if was is Some(_) { self.drops.push((kind, key)) }
+  }
+}
+
+fn InboxMoved::entries[T](self : InboxMoved, kind : String, was : Map[String, T], now : Map[String, T], json : (T) -> base_codec::Json) -> Unit {
+  for k in now.keys() {
+    guard now.get(k) is Some(e) else { continue }
+    let old = was.get(k)
+    // (a merge hands an entry it kept back as it is)
+    if old is Some(o) && physical_equal(o, e) { continue }
+    self.text(kind, k, match old { Some(o) => Some(base_codec::json_stringify(json(o))); None => None }, Some(base_codec::json_stringify(json(e))))
+  }
+  for k in was.keys() { if !now.contains(k) { self.drops.push((kind, k)) } }
+}
+
+fn inbox_moved(sub : String, was : InboxHeld, now : InboxHeld) -> InboxMoved {
+  let out = InboxMoved::{ sub, puts: [], drops: [] }
+  match (was.state, now.state) {
+    (Some(x), Some(y)) if physical_equal(x, y) => ()
+    (x, y) => {
+      let (a, b) = (x.unwrap_or(inbox_empty()), y.unwrap_or(inbox_empty()))
+      out.entries("dismissed", a.dismissed, b.dismissed, inbox_dismissed_json)
+      out.entries("snoozed", a.snoozed, b.snoozed, inbox_snoozed_json)
+      out.entries("kept", a.kept, b.kept, inbox_kept_json)
+      for k in b.kept_ctx.keys() {
+        if a.kept_ctx.get(k) != b.kept_ctx.get(k) { out.text("ctx", k, None, Some(b.kept_ctx.get(k).unwrap_or(0L).to_string())) }
+      }
+      for k in a.kept_ctx.keys() { if !b.kept_ctx.contains(k) { out.drops.push(("ctx", k)) } }
+    }
+  }
+  let seen : Map[String, Bool] = Map::new()
+  for list in [was.owed, was.met, now.owed, now.met] {
+    for id in list {
+      if seen.contains(id) { continue }
+      seen.set(id, true)
+      out.text("station", id, inbox_station_json(was, id), inbox_station_json(now, id))
+    }
+  }
+  out.text("self", "", inbox_self_json(was), inbox_self_json(now))
+  out
+}
+
+/// The record of `ws` for `sub` kept as `next`, the rows that moved alone, with what `beside` writes in the same
+/// transaction (its answer handed back); what is held of the record in memory follows only once it is written.
+fn ClientCore::inbox_record_put[T](self : ClientCore, ws : String, sub : String, next : InboxHeld, beside : (sql::Burst) -> sql::SqlResult[T]) -> Result[T, String] {
+  let db = self.db
+  let base = self.inbox_memo.record(db, ws, sub)?
+  let moved = inbox_moved(sub, if base.whole { inbox_held_none() } else { base.held }, next)
+  let step = fn(b : sql::Burst) -> sql::SqlResult[T] {
+    if base.whole || moved.puts.length() > 0 || moved.drops.length() > 0 {
+      if store::inbox_items_write(b, ws, sub, moved.puts, moved.drops, base.whole) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    }
+    beside(b)
+  }
+  // (the other workspaces' records stand: every write of the table is this one)
+  let wrote = self.inbox_memo.records.over_write(db, fn() -> sql::SqlResult[T] {
+    // (a transaction the host opened is its own: the write goes in it)
+    if !db.has_soon_open() && !db.is_closed() && db.in_transaction() is sql::SqlResult::Ok(true) {
+      step(sql::Burst::in_step(db))
+    } else {
+      self.cache_step_in_soon_tx(step)
+    }
+  })
+  match wrote {
+    sql::SqlResult::Err(e) => Err(e.to_string())
+    sql::SqlResult::Ok(out) => {
+      if self.inbox_memo.records.settle(db) {
+        self.inbox_memo.records.put(ws, InboxRecordHeld::{ sub, former: None, whole: false, held: next })
+      }
+      Ok(out)
+    }
+  }
+}

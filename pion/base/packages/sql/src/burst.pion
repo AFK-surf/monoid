@@ -113,6 +113,16 @@ pub fn Burst::exec(self : Burst, sql : String) -> SqlResult[Unit] {
   }
 }
 
+/// `table` made by `sql`, its one definition, where it is not: what is kept of the other tables stands, since none of
+/// their rows moved. Any other `sql` counts as `exec`'s does.
+pub fn Burst::exec_table(self : Burst, table : String, sql : String) -> SqlResult[Unit] {
+  match self.begin() {
+    SqlResult::Err(e) => SqlResult::Err(e)
+    SqlResult::Ok(_) if self.db.soon_open => self.db.exec_now(sql, new_table=table)
+    SqlResult::Ok(_) => self.db.exec_statement(sql, false, new_table=table)
+  }
+}
+
 pub fn Burst::run(self : Burst, sql : String, params : Array[base_codec::Json] = []) -> SqlResult[Int] {
   match self.begin() {
     SqlResult::Err(e) => SqlResult::Err(e)

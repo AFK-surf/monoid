@@ -427,7 +427,7 @@ const R23_TABLE_GEN_MOST = {
   "packages/sync/src/cc_history_span.pion": 7,
   "packages/sync/src/cc_inbox_handled.pion": 1,
   "packages/sync/src/cc_inbox_marks.pion": 3,
-  "packages/sync/src/cc_inbox_memo.pion": 4,
+  "packages/sync/src/cc_inbox_memo.pion": 3,
   "packages/sync/src/cc_job_chats.pion": 2,
   "packages/sync/src/cc_linked_meta.pion": 6,
   "packages/sync/src/cc_list_marks.pion": 8,
