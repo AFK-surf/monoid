@@ -150,6 +150,9 @@ test "a station's overview: no 屏幕, Profile or 文件 part where the workspac
   let s = typed_station_of(so_obj([
     ("station", settings::str("ws1/st1")),
     ("id", settings::str("st1")),
+    ("name", settings::str("Willow")),
+    ("summary", settings::str("")),
+    ("stateText", settings::str("")),
     ("online", codec::Json::True),
     ("profileMode", settings::str("console_only")),
     ("overview", so_obj([("drive", so_obj([("roots", codec::Json::Array([]))]))])),

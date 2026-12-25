@@ -751,13 +751,16 @@ export class DirectoryWorkspaces {
     return this.view(sub, id, this.changed(id, true));
   }
 
-  /** Fails unless the caller manages the workspace, or owns the named rig (before a picture it sends is kept: api.ts). */
+  /** Fails unless the caller manages the workspace, or owns the named rig, and any named station belongs to it (before a picture it sends is kept: api.ts). */
   manages(sub: string, id: string, station?: string): void {
     if (
       !MANAGERS.includes(this.#db.role(sub, id))
       && (!station || !this.#db.one("SELECT 1 AS x FROM station_members WHERE station = ? AND workspace = ? AND rig = 1 AND enrolled_by = ?", station, id, sub))
     ) {
       fail(403, "forbidden");
+    }
+    if (station && !this.#db.one("SELECT 1 AS x FROM station_members WHERE station = ? AND workspace = ?", station, id)) {
+      fail(404, "station_not_found");
     }
   }
 

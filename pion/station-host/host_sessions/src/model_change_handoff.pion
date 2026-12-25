@@ -116,7 +116,7 @@ fn unmoved_code(error : String) -> Option[String] {
     // (asked and not answered: it may have gone, so none of these says it stayed)
     "station is stopping while handoff outcome is still unknown" | "move stopped while handoff outcome is still unknown" => Some("station.refused.station.stoppingUnsure")
     "timed out waiting for zero-file handoff; outcome is still unknown" => Some("station.refused.chat.moveUnsure")
-    _ => if error.starts_with(NOT_LIVE_HERE) { Some("station.refused.chat.gone") } else if error.starts_with(POLICY_UNREAD) { Some("station.refused.failed") } else if error == NO_ACCOUNT_THERE || error == NO_SUBSCRIPTION_THERE { Some("station.refused.chat.noAccountThere") } else { None }
+    _ => if error.starts_with(NOT_LIVE_HERE) { Some("station.refused.chat.gone") } else if error.starts_with(POLICY_UNREAD) { Some("station.refused.failed") } else if error == NO_ACCOUNT_THERE || error.starts_with(NO_ACCOUNT_THERE + ": ") || error == NO_SUBSCRIPTION_THERE || error.starts_with(NO_SUBSCRIPTION_THERE + ": ") { Some("station.refused.chat.noAccountThere") } else { None }
   }
 }
 
@@ -127,7 +127,15 @@ fn unmoved_words(lang : host_upkeep::Words, error : String) -> String {
     Some(key) => {
       let words = lang.tr(key, if unmoved_says_status(key) { [("status","409")] } else { [] })
       let stop = "。" // non-ui: the full stop taken off words the catalog said
-      if words.ends_with(stop) { words.slice(0,words.length() - stop.length()) } else if words.ends_with(".") { words.slice(0,words.length() - 1) } else { words }
+      let base = if words.ends_with(stop) { words.slice(0,words.length() - stop.length()) } else if words.ends_with(".") { words.slice(0,words.length() - 1) } else { words }
+      let detail = if error.starts_with(NO_ACCOUNT_THERE + ": ") {
+        error.slice(NO_ACCOUNT_THERE.length() + 2, error.length()).trim()
+      } else if error.starts_with(NO_SUBSCRIPTION_THERE + ": ") {
+        error.slice(NO_SUBSCRIPTION_THERE.length() + 2, error.length()).trim()
+      } else {
+        ""
+      }
+      if detail != "" { base + " (" + detail + ")" } else { base }
     }
     None => error
   }

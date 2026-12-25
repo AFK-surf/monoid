@@ -214,9 +214,9 @@ fn icon_action_by(parent : view::View, icon : String, label : () -> String, pres
 
 ///|
 /// What a part does at its heading's end (action's, as a node: section_node's `ends`): wide, the quiet button with its
-/// mark; narrow, the heading's trailing words in the link's ink, room round them for a finger, rippling as pressed; a
-/// spinner in their place while it is `busy`; `bad`: one that takes something away, in the red. `press` done as it is
-/// pressed, while it is not `disabled`.
+/// mark; narrow, the heading's trailing words in the link's ink, room round them for a finger, rippling as pressed, a
+/// spinner where they were while it is `busy` (words_at_work_node), quiet as a button's while it is `disabled`; `bad`: one
+/// that takes something away, in the red. `press` done as it is pressed, while it is neither.
 
 pub fn action_node(parent : view::View, label : () -> String, press : () -> Unit, icon? : String, busy? : () -> Bool, disabled? : () -> Bool, bad? : Bool, loc~ : String = "") -> Unit {
   let icon = match icon { Some(v) => v, None => "" }
@@ -226,21 +226,18 @@ pub fn action_node(parent : view::View, label : () -> String, press : () -> Unit
 
   match look_node(parent) {
     Look::Wide => button_node(loc=loc, parent, label, press, tone=if bad { .GhostDanger } else { .Ghost }, icon=icon, busy=busy, disabled=disabled) |> ignore
-    .Narrow =>
-    parent.pick(fn() { if busy() { 0 } else if disabled() { 1 } else { 2 } }, fn(p, what) {
-      match what {
-        0 => spinner_node(p, size=spinner_inline, loc="src/controls/own_head_node.pion@ui") |> ignore
-        _ =>
-        p.box(fn(a) {
-          style_node(a, fn() { pg_action() }, loc="src/controls/own_head_node.pion@ui")
-          if what == 2 {
-            pressed_node(a, press, .Is(if comma_look_now() { comma_control_corner } else { 1.0e6 }), .Button, label, loc="src/controls/own_head_node.pion@ui")
-          }
-          words_node(a, label, fn() { if bad { pg_action_bad } else { pg_action_words } }, loc="src/controls/own_head_node.pion@ui") |> ignore
-        }, loc="src/controls/own_head_node.pion@ui")
-        |> ignore
-      }
-    }, loc="src/controls/own_head_node.pion@ui")
+    .Narrow => {
+      let live = if bad { pg_action_bad } else { pg_action_words }
+      let style = fn() { if disabled() && !busy() { live.then(ui::text_style(color=.Data(off_ink()))) } else { live } }
+      ripple_button_node(loc=loc, parent, label, press, disabled=fn() { busy() || disabled() }, fn(a, _) {
+        a.focus_ring_theme(loc="src/controls/own_head_node.pion@ui") |> ignore
+        style_node(a, fn() { pg_action() }, loc="src/controls/own_head_node.pion@ui")
+        let words = words_node(a, label, style, loc="src/controls/own_head_node.pion@ui")
+        words_at_work_node(a, words, busy, style, loc="src/controls/own_head_node.pion@ui")
+        view::Live::Is(if comma_look_now() { comma_control_corner } else { 1.0e6 })
+      })
+      |> ignore
+    }
   }
 }
 

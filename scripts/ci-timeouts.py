@@ -72,6 +72,7 @@ LONGER = {
     ("preview.yml", "linux"): 10,
     ("prebuild.yml", "build"): 15,
     # Background cache warmer (daily schedule, manual dispatch, and main lockfile/toolchain pushes; blocks no PR/merge).
+    ("native-cargo-cache.yml", "warm-shell-apple"): 15,
     # SOC 2 CodeQL scan of the shipped TypeScript (daily schedule and manual dispatch only; blocks no PR or push):
     # 9m57s measured, 5 minutes' margin.
     ("security-checks.yml", "codeql"): 15,
@@ -115,6 +116,8 @@ LONGER = {
     ("pitr-drill-link.yml", "drill"): 10,
     # Manual workflow_dispatch signing the monoid-link command line waits for the verdict of Apple's notary.
     ("release-link-cli.yml", "sign"): 10,
+    # Manual workflow_dispatch streams bounded 30-600s fault-only tail lines for monoid-link-server.
+    ("tail-link-faults.yml", "tail"): 15,
     # Only the 4-hourly schedule gets 5 minutes. After a dependency change, building both motion variants
     # can leave less than the 25 seconds needed to save the new objects on a 3-minute push.
     ("pion-ui.yml", "pion-ui-check"): 5,

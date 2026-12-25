@@ -163,11 +163,23 @@ test "production wiring: resolve_session_dir_arguments signals need_session_dir 
   })
   let h = ProcessWatchHandle::new(8)
   let mut triggered = 0
+  // With `sessions_live_workspace` present, live argument lookup resolves immediately without requesting a rebuild.
+  let live_got = resolve_session_dir_arguments(db, ["node /tmp/ws-1/app.js"], "/Users/tester", fn() -> Unit {
+    triggered += 1
+    h.signal_need_session_dir()
+  })
+  match live_got {
+    Some(m) => debug_assert(m.get("node /tmp/ws-1/app.js") == Some("s-1"), "live path resolves s-1 immediately")
+    None => panic("live workspace index should resolve immediately above 32 live sessions")
+  }
+  debug_assert(triggered == 0, "live workspace index does not trigger need_dir callback")
+  // Legacy fallback (without `sessions_live_workspace`): signals need_session_dir when `session_dir_rows` is unready.
+  debug_assert(db.exec("DROP INDEX sessions_live_workspace").is_ok(), "drop sessions_live_workspace")
   let got = resolve_session_dir_arguments(db, ["node /tmp/ws-1/app.js"], "/Users/tester", fn() -> Unit {
     triggered += 1
     h.signal_need_session_dir()
   })
-  debug_assert(got.is_none(), "unready >32 live sessions returns None")
+  debug_assert(got.is_none(), "unready legacy fallback >32 live sessions returns None")
   debug_assert(triggered == 1, "on_need_dir callback fired once")
   debug_assert(h.next_need_session_dir(), "signalled need_session_dir on Ok(None)")
   h.stop()

@@ -272,7 +272,7 @@ fn ClientCore::evaluate_station_topic(self : ClientCore, id : Int64, topic : pro
         }
         None => (None, None, None, None)
       }
-      Some(protocol::CoreEvent::Value(id, present::station_page_view(input, c, overview_clock~, decorated~, station_overview~, profile_summary~), None))
+      Some(protocol::CoreEvent::View(id, core_bus::TypedView::Station(present::station_page_view(input, c, overview_clock~, decorated~, station_overview~, profile_summary~))))
     }
   }
 }

@@ -225,7 +225,7 @@ fn pst_info(online : Bool) -> StationInfo {
 }
 
 fn pst_page(overview : Option[base_codec::Json], online : Bool, block : base_codec::Json) -> base_codec::Json {
-  station_page_view(
+  let sv = station_page_view(
     StationPageIn::{
       ws: "ws",
       station: pst_info(online),
@@ -249,6 +249,8 @@ fn pst_page(overview : Option[base_codec::Json], online : Bool, block : base_cod
     },
     pst_clock(),
   )
+  let (_, text) = core_bus::view_text(core_bus::TypedView::Station(sv))
+  pst_parse(text)
 }
 
 test "station_page: no host reading asked here: no host, no way, never silent; an overview not read: connecting; one not readable: incompatible" {

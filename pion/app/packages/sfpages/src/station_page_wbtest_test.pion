@@ -225,7 +225,7 @@ test "a new station's backup to restore is a row of its 设置, 恢复到这台 
     // legacy station without backup field: quiet backup status stays hidden
     let legacy = setting_tester(.Station("ws1/st1"), w, platform=platform, mode="settings-station-copies-alone", h=2400.0)
     legacy.run_for(ui::move_most_ms)
-    if !(legacy.find("再加一台 station 就会自动备份") is Option::None) { panic("assertion failed at station_page_wbtest.mbt:255: quiet legacy backup status not shown: \{at}") }
+    if !(legacy.find("还没有其他 Station 能存备份") is Option::None) { panic("assertion failed at station_page_wbtest.mbt:255: quiet legacy backup status not shown: \{at}") }
     if !(legacy.find("恢复到这台") is Option::None) { panic("assertion failed at station_page_wbtest.mbt:256: nothing to press: \{at}") }
     // station with backup settings (no restore offers): quiet backup status stays in the dedicated 备份 tab, not Station 设置
     let t = setting_tester(.Station("ws1/st1"), w, platform=platform, mode="settings-station-copies", h=2400.0)
@@ -887,7 +887,8 @@ test "S3 snapshot forceRemovePending closes a refused confirmation and a fresh r
           }
           3 => {
             if settings::text(Some(params), "expectedS3Version") != current.v.1 { panic("fixture needs the current version") }
-            current.v = (settings::items(Some(params), "s3"), "snapshot-3")
+            let kept_ids = collections::arr_map(settings::items(Some(params), "s3"), fn(x) { settings::text(Some(x), "id") })
+            current.v = (collections::arr_filter(current.v.0, fn(x) { kept_ids.contains(settings::text(Some(x), "id")) }), "snapshot-3")
             visible.set(current.v)
             done(Ok(settings::obj([])))
           }
@@ -1360,6 +1361,100 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
   if !(restore_calls.length() == 1) { panic("assert_eq failed at station_page_wbtest.mbt:711") }
   if !(settings::text(Some(restore_calls[0].1), "fromS3") == "r2-1") { panic("assert_eq failed at station_page_wbtest.mbt:712") }
   if !(settings::text(Some(restore_calls[0].1), "fromStation") == "") { panic("assert_eq failed at station_page_wbtest.mbt:713") }
+}
+
+///|
+test "备份 says station backup is off, R2 / S3 apart from it, and leads to the stations to turn accepting on at" {
+  let off_note = "没有备份到其他 Station"
+  let declined_note = "其他 Station 现在都不接收备份"
+  for item in [(320.0, 2, "zh", 1.0), (390.0, 2, "zh", 1.3), (1280.0, 0, "zh", 1.0), (320.0, 2, "en", 1.3), (1280.0, 0, "en", 1.0)] {
+    let (w, platform, lang, scale) = item
+    for state in ["off", "off-s3", "declined", "declined-two"] {
+      let at = state + " " + dmath::format_double_shortest(w) + " " + lang
+      for page in [(settings::Route::Backup, "settings-backup-"), (settings::Route::StationBackup("ws1/st1"), "settings-backup-station-")] {
+        let t = setting_tester(page.0, w, platform=platform, mode=page.1 + state, h=2600.0, host=fn(t) {
+          sf::set_language(Some(lang))
+          t.set_font_scale(scale)
+        })
+        t.run_for(ui::move_most_ms)
+        let audit = t.audit()
+        let squeezed = t.squeeze_faults()
+        sf::set_language(Some("zh"))
+        if audit != [] || squeezed != [] { panic(at + ": " + repr_array(collections::arr_map(audit, fn(e) { utf16::debug_quote(e) })) + repr_array(collections::arr_map(squeezed, fn(e) { utf16::debug_quote(e) }))) }
+      }
+    }
+  }
+  for pair in [(390.0, 2), (1280.0, 0)] {
+    let (w, platform) = pair
+    let sep = if sf::look_for(w) is .Narrow { ", " } else { ": " }
+    for state in ["off", "off-s3", "declined"] {
+      let at = state + " " + dmath::format_double_shortest(w)
+      let calls : Array[codec::Json] = []
+      let t = setting_tester(.StationBackup("ws1/st1"), w, platform=platform, mode="settings-backup-station-" + state, h=2600.0, over=fn(s) {
+        sfbase::Source::{ ..s, call: fn(name, params, done) {
+          if name == "copies.setSettings" {
+            calls.push(params)
+            done(Ok(settings::obj([])))
+            return
+          }
+          (s.call)(name, params, done)
+        } }
+      })
+      t.run_for(ui::move_most_ms)
+      let auto = state == "declined"
+      if (t.find(off_note) is Some(_)) != (state == "off") { panic("off, no R2: " + at) }
+      if (t.find(declined_note) is Some(_)) != auto { panic("no station takes them: " + at) }
+      if (t.find("已备份到 Cloudflare R2 · 1 分钟前") is Some(_)) != (state == "off-s3") { panic("R2 goes on by itself: " + at) }
+      if (t.query(.Link, label="Maple") is Some(_)) != auto { panic("the way to Maple only where it is the one to change: " + at) }
+      let mode = if auto { "自动（2 台）" } else { "关闭" }
+      if t.query(.Button, label="备份方式" + sep + mode) is None { panic("how backups go: " + at) }
+      if auto {
+        t.click(.Link, label="Maple")
+        t.run_for(ui::move_most_ms)
+        if sfbase::app.nav.top() != sfbase::Page::Setting(.StationBackup("ws1/st2")) { panic("Maple's own page: " + at) }
+      } else {
+        // Turned on where it says it is off.
+        t.click(.Button, label="备份方式" + sep + mode)
+        t.run_for(ui::move_most_ms)
+        t.tap_text("自动（2 台）")
+        t.run_for(ui::move_most_ms)
+        if calls.length() != 1 || settings::text(Some(calls[0]), "mode") != "auto" { panic("turned on in place: " + at) }
+      }
+    }
+    // Two take none, Cedar away: each has its row, and only Cedar's says that its page has nothing to turn on yet.
+    let two = setting_tester(.StationBackup("ws1/st1"), w, platform=platform, mode="settings-backup-station-declined-two", h=2600.0)
+    two.run_for(ui::move_most_ms)
+    let declines = two.find("不接收他人备份")
+    let away = two.find("不接收他人备份 · 当前离线")
+    if two.find(declined_note) is None || declines is None || away is None || declines == away { panic("Maple takes none, Cedar takes none and is away") }
+    if two.query(.Link, label="Maple") is None { panic("Maple's row") }
+    two.click(.Link, label="Cedar")
+    two.run_for(ui::move_most_ms)
+    if sfbase::app.nav.top() != sfbase::Page::Setting(.StationBackup("ws1/st3")) { panic("Cedar's own page") }
+    let there = setting_tester(.StationBackup("ws1/st3"), w, platform=platform, mode="settings-backup-station-declined-two", h=2600.0)
+    there.run_for(ui::move_most_ms)
+    if there.find(sf::t("web-pages.backup.station.offline")) is None { panic("Cedar's page says it is away") }
+    let all = setting_tester(.Backup, w, platform=platform, mode="settings-backup-off-s3", h=2600.0)
+    all.run_for(ui::move_most_ms)
+    if all.find("未开启互备 · Cloudflare R2 · 不接收他人备份") is None || all.find("未开启互备 · 不接收他人备份") is None { panic("each station says it is off") }
+  }
+  // One peer that takes backups, or is not heard from yet (its station says it does), and none is to be changed.
+  let row = fn(id : String, online : Bool) { settings::obj([("station", settings::str("ws1/" + id)), ("online", copies_bool(online))]) }
+  let copies_of = fn(mode : String, peers : Array[(String, Bool)]) {
+    let given = collections::arr_map(peers, fn(p) { settings::obj([("station", settings::str(p.0)), ("name", settings::str(p.0)), ("acceptOthers", copies_bool(p.1)), ("online", codec::Json::True)]) })
+    sfbase::copy_backup_from_json(Some(settings::obj([("mode", settings::str(mode)), ("stations", codec::Json::Array([])), ("acceptOthers", codec::Json::False), ("peers", codec::Json::Array(given))])))
+  }
+  let to_change = fn(mode : String, peers : Array[(String, Bool)]) { copies_declined_peers(copies_of(mode, peers), "ws1/", None).length() }
+  if to_change("auto", [("a", false), ("b", false)]) != 2 { panic("every one declined") }
+  if to_change("auto", [("a", false), ("b", true)]) != 0 { panic("one takes them") }
+  if to_change("auto", []) != 0 || to_change("manual", [("a", false)]) != 0 { panic("none to change") }
+  // One gone from the workspace has no page to open; one this device does not reach is away, whatever the station heard.
+  let listed = Some([row("st1", true), row("a", false)])
+  let left = copies_declined_peers(copies_of("auto", [("a", false), ("gone", false)]), "ws1/", listed)
+  if left.length() != 1 || left[0].station != "a" { panic("only the one still in the workspace") }
+  if copies_declined_note(left[0], "ws1/", listed) != "不接收他人备份 · 当前离线" { panic("away from this device") }
+  if copies_declined_note(left[0], "ws1/", Some([row("a", true)])) != "不接收他人备份" { panic("reached") }
+  if copies_declined_note(left[0], "ws1/", None) != "不接收他人备份" { panic("the list not read yet: as the station heard") }
 }
 
 ///|
@@ -3431,12 +3526,13 @@ test "MCP: the page and its add dialog draw the same, clean, at 60, 120, 24 and 
 
 ///|
 test "MCP: what the page knows of the stations, told apart: hosted, away with none known, up and unread" {
-  let st = fn(addr : String, up : Bool) { settings::obj([("station", settings::str(addr)), ("name", settings::str(addr)), ("online", if up { codec::Json::True } else { codec::Json::False })]) }
-  let srv = fn(name : String, shared : Bool) { settings::obj([("name", settings::str(name)), ("shared", if shared { codec::Json::True } else { codec::Json::False })]) }
+  let st = fn(addr : String, up : Bool) { settings::obj([("station", settings::str(addr)), ("id", settings::str(addr)), ("name", settings::str(addr)), ("summary", settings::str("")), ("stateText", settings::str("")), ("online", if up { codec::Json::True } else { codec::Json::False })]) }
+  let srv = fn(name : String, shared : Bool) { settings::obj([("name", settings::str(name)), ("transport", settings::str("stdio")), ("enabled", codec::Json::True), ("shared", if shared { codec::Json::True } else { codec::Json::False }), ("status", settings::str("ready")), ("toolCount", codec::Json::Number(0.0, Option::None))]) }
   let wholes : Map[String, codec::Json] = Map::new()
-  wholes.set("a", settings::obj([("overview", settings::obj([("mcpServers", codec::Json::Array([srv("x", true), srv("y", false)]))]))]))
-  wholes.set("b", settings::obj([("overview", settings::obj([("mcpServers", codec::Json::Array([]))]))]))
-  wholes.set("d", settings::obj([("overview", settings::obj([("mcpServers", codec::Json::Array([srv("z", false)]))]))]))
+  let whole_of = fn(addr : String, srvs : Array[codec::Json]) { settings::obj([("station", settings::str(addr)), ("id", settings::str(addr)), ("name", settings::str(addr)), ("summary", settings::str("")), ("stateText", settings::str("")), ("online", codec::Json::True), ("overview", settings::obj([("mcpServers", codec::Json::Array(srvs))]))]) }
+  wholes.set("a", whole_of("a", [srv("x", true), srv("y", false)]))
+  wholes.set("b", whole_of("b", []))
+  wholes.set("d", whole_of("d", [srv("z", false)]))
   let rows = [st("a", true), st("b", true), st("c", true), st("d", false), st("e", false)]
   let t = mcp_tally(rows, fn(a) { settings::Read::{ value: wholes.get(a), error: Option::None, version: 0 } })
   if collections::arr_map(t.served, fn(x) { x.key }) != ["a/x", "a/y", "d/z"] { panic("served wrong") }
@@ -4319,7 +4415,7 @@ test "expanded station variables fit inside the settings card in both looks" {
     let core = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
     let station = settings::obj([("overview", settings::obj([("agentEnv", codec::Json::Array([]))]))])
     let t = station_part_tester(fn(p) {
-      station_system_node(p, core, "ws1/st1", fn() { Some(sfbase::station_view_from_json(station)) }, true, fn() { true })
+      station_system_node(p, core, "ws1/st1", fn() { Some(typed_station_fill(station)) }, true, fn() { true })
     }, w=390.0, h=900.0, platform=1)
     t.tap_text("Agent 环境变量")
     t.run_for(ui::move_most_ms)

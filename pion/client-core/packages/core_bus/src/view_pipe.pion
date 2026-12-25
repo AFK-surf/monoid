@@ -23,7 +23,8 @@ pub fn is_view_topic(name : String) -> Bool {
   name == "profileFlow" || name == "slackTokens" || name == "agentEnvForm" ||
   name == "notices" || name == "archive" ||
   name == "changelog" || name == "linkRooms" || name == "vaultItems" || name == "vaultUses" ||
-  name == "drive" || name == "handover" || name == "chatThings" || name == "jobLog" || name == "stationPart"
+  name == "drive" || name == "handover" || name == "chatThings" || name == "jobLog" || name == "stationPart" ||
+  name == "station" || name == "history"
 }
 
 /// Whether `a` and `b` show the same, or neither is one.
@@ -74,7 +75,9 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::Handover(v) => ("handover", json::to_string(v))
     TypedView::ChatThings(v) => ("chatThings", json::to_string(v))
     TypedView::JobLog(v) => ("jobLog", json::to_string(v))
+    TypedView::History(v) => ("history", strip_null_fields(json::to_string(v), keep_md_in_content=true))
     TypedView::StationPart(v) => station_part_text(v)
+    TypedView::Station(v) => ("station", strip_null_fields(json::to_string(v)))
     _ => ("", "")
   }
 }
@@ -123,12 +126,20 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "handover" => read_as(text, fn(v : TypedHandoverView) -> TypedView { TypedView::Handover(v) }, unread)
     "chatThings" => read_as(text, fn(v : TypedChatThingsView) -> TypedView { TypedView::ChatThings(v) }, unread)
     "jobLog" => read_as(text, fn(v : TypedJobLogView) -> TypedView { TypedView::JobLog(v) }, unread)
+    "history" => match read_as(text, fn(v : TypedHistoryView) -> TypedView { TypedView::History(v) }, unread) {
+      Some(TypedView::History(v)) => match validate_history_i54(v) {
+        Ok(ok) => Some(TypedView::History(ok))
+        Err(msg) => { unread(msg); None }
+      }
+      _ => None
+    }
     "stationPart archiving" => read_as(text, fn(v : TypedArchivingView) -> TypedView { TypedView::StationPart(TypedStationPart::Archiving(v)) }, unread)
     "stationPart profiles" => rows_as(text, fn(v : Rows[TypedProfile]) -> TypedView { TypedView::StationPart(TypedStationPart::Profiles(v)) }, unread)
     "stationPart machineLogins" => rows_as(text, fn(v : Rows[TypedMachineLogin]) -> TypedView { TypedView::StationPart(TypedStationPart::MachineLogins(v)) }, unread)
     "stationPart logins" => rows_as(text, fn(v : Rows[TypedPendingLogin]) -> TypedView { TypedView::StationPart(TypedStationPart::Logins(v)) }, unread)
     "stationPart updates" => rows_as(text, fn(v : Rows[TypedSoftwareVersion]) -> TypedView { TypedView::StationPart(TypedStationPart::Updates(v)) }, unread)
     "stationPart copies" => read_as(text, fn(v : TypedStationCopies) -> TypedView { TypedView::StationPart(TypedStationPart::Copies(v)) }, unread)
+    "station" => read_as(text, fn(v : TypedStationView) -> TypedView { TypedView::Station(v) }, unread)
     _ => None
   }
 }

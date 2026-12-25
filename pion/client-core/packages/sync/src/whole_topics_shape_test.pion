@@ -151,3 +151,80 @@ test "a job's log as sent is JobLogView: empty, row-only, styled lines, non-fini
   if bad.output_at.is_some() { panic("non-finite outputAt must be omitted") }
   ans_is("JobLogView", "jobLog", core_bus::TypedView::JobLog(bad), "non-finite", full=false)
 }
+
+test "an agent's history as sent is HistoryView: empty, all variants, non-finite wait omitted" {
+  let empty = core_bus::TypedHistoryView::{
+    items: core_bus::Rows::of([]), live: core_bus::Rows::of([]), phase: None, usage: None, usage_line: None,
+    edge: "", empty: true, loaded: true, more: None, failed: None, older: None,
+  }
+  ans_is("HistoryView", "history", core_bus::TypedView::History(empty), "empty", full=false)
+  let md = core_bus::TypedMd::{ raw: "[[\"p\",[\"hi\",{\"k\":null}]]]" }
+  let place = core_bus::TypedPlace::{ name: "#ops", surface: "slack", session: Some("s"), url: Some("https://example.com"), app: Some("slack://x") }
+  let full = core_bus::TypedHistoryView::{
+    items: core_bus::Rows::of([
+      core_bus::TypedHistoryItem::{
+        key: "k1", entries: core_bus::Rows::of([0L, 1L]),
+        body: core_bus::TypedHistoryBody::Received(core_bus::TypedHistoryReceived::{
+          note: Some("note"),
+          tasks: core_bus::Rows::of([core_bus::TypedHistoryTask::{ text: "run", agent: true, failed: false, result: Some("ok"), md: Some(md), line: Some("run") }]),
+          messages: core_bus::Rows::of([core_bus::TypedHistoryMessage::{
+            from: core_bus::TypedHistoryFrom::{ name: "Lin", slack_user: Some("U1"), bound: true },
+            text: "hi", md: Some(md), place: Some(place), notice: Some("n"),
+          }]),
+        }),
+        turn: Some(core_bus::TypedHistoryTurn::{ time: Some("10:00") }), work: Some(false),
+      },
+      core_bus::TypedHistoryItem::{
+        key: "k2", entries: core_bus::Rows::of([2L, 2L]),
+        body: core_bus::TypedHistoryBody::Text(core_bus::TypedHistoryText::{ text: "t", md: core_bus::TypedMd::{ raw: "null" }, line: "t", subagent: true }),
+        turn: None, work: Some(true),
+      },
+      core_bus::TypedHistoryItem::{
+        key: "k3", entries: core_bus::Rows::of([3L, 3L]),
+        body: core_bus::TypedHistoryBody::Post(core_bus::TypedHistoryPost::{ text: "p", md, place: Some(place), block: true, failed: false, unsent: true, ends: Some("done") }),
+        turn: None, work: None,
+      },
+      core_bus::TypedHistoryItem::{
+        key: "k4", entries: core_bus::Rows::of([4L, 4L]),
+        body: core_bus::TypedHistoryBody::Mark(core_bus::TypedHistoryMark::{ text: "w", wait: Some(core_bus::TypedHistoryWait::{ since: 1000L, until: Some(2000L), seconds: Some(1L), what: Some("x") }), ends: Some("waiting") }),
+        turn: None, work: None,
+      },
+      core_bus::TypedHistoryItem::{
+        key: "k5", entries: core_bus::Rows::of([5L, 6L]),
+        body: core_bus::TypedHistoryBody::Group(core_bus::TypedHistoryGroup::{
+          summary: "s", title: "T", failures: 1L, pending: 0L,
+          rows: core_bus::Rows::of([
+            core_bus::TypedHistoryRow::Thought(core_bus::TypedHistoryThought::{ text: "th", md: core_bus::TypedMd::{ raw: "null" }, first: "th", entries: core_bus::Rows::of([5L]), brief: true }),
+            core_bus::TypedHistoryRow::Step(core_bus::TypedHistoryStep::{ said: Some("said"), name: "Read", hint: "a.pion", meta: "1ms", failed: true, call: "c1", result: Some("err"), entries: core_bus::Rows::of([6L]), brief: false }),
+          ]),
+        }),
+        turn: None, work: Some(true),
+      },
+    ]),
+    live: core_bus::Rows::of([core_bus::TypedHistoryLive::{ text: "working" }]),
+    phase: Some(core_bus::TypedHistoryPhase::{ phase: "requesting", text: "Thinking", since: 9007199254740991L }),
+    usage: Some(core_bus::Rows::of([core_bus::TypedUsageLine::{ label: "In", value: "10" }])),
+    usage_line: Some("10 in"),
+    edge: "start", empty: false, loaded: true, more: Some(true), failed: Some("f"), older: Some("o"),
+  }
+  ans_is("HistoryView", "history", core_bus::TypedView::History(full), "full", full=true)
+  // Non-finite phase.since and wait.{since,until,seconds} from live JSON are omitted/normalized safely.
+  let inf = base_codec::Json::Num(1.0 / 0.0, "")
+  let nan = base_codec::Json::Num(0.0 / 0.0, "")
+  let live = base_codec::json_obj([
+    ("loaded", base_codec::json_bool(true)),
+    ("phase", base_codec::json_obj([("phase", base_codec::json_str("requesting")), ("since", inf)])),
+    ("timeline", base_codec::json_arr([
+      base_codec::json_obj([("kind", base_codec::json_str("tool_call")), ("callId", base_codec::json_str("w")), ("tool", base_codec::json_str("chat_state")), ("text", base_codec::json_str("{\"kind\":\"waiting\",\"seconds\":5}")), ("at", nan)]),
+    ])),
+  ])
+  let cx = present::HistoryContext::{
+    threads: [], members: views::Members::none(), slack_users: [], bot_user_id: None, bot_name: "", slack_names: [],
+    runtime: "claude", started: true, offset_min: 0, workspaces: [], now: Some(1791277200000.0), stations: [],
+    chat_title: None, agy_text: None, turn_open: false, lang: "en", brand: "still.fail",
+    md_of: fn(t : String) -> (core_bus::TypedMd, String) { (core_bus::TypedMd::{ raw: "null" }, t) },
+  }
+  let odd = present::present_history(live, cx)
+  if odd.phase.is_some() { panic("non-finite phase.since must be omitted") }
+  ans_is("HistoryView", "history", core_bus::TypedView::History(odd), "non-finite", full=false)
+}

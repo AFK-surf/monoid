@@ -771,7 +771,7 @@ if part ts; then
   if touches '^\.github/(actions/setup-mac/(disk-floor|upkeep)\.sh|actions/disk-mark/|test_setup_mac_disk_floor\.sh)'; then
     step "CI: macos-ci jobs stop in setup-mac on a full disk, and say its free space at start and end" sh .github/test_setup_mac_disk_floor.sh
   fi
-  if touches '^\.github/((test_)?cargo_(cache|mtime)\.py|workflows/(native-cargo-cache|pipeline|main-natives-linux)\.yml)$|^scripts/native\.ts$'; then
+  if touches '^\.github/((test_)?cargo_(cache|mtime)\.py|workflows/(native-cargo-cache|pipeline|prebuild|main-natives-linux)\.yml)$|^scripts/native\.ts$'; then
     step "CI: native Cargo cache" python3 .github/test_cargo_cache.py
   fi
   if touches '^\.github/(mac_signing|test_mac_signing)\.py$'; then

@@ -1,0 +1,189 @@
+import "codec"
+import "collections"
+import "plugin_proto" as proto
+import "settings"
+import "sf"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+// What a plugin's view asks for outside itself (plugin_view_net.pion), asked of the core, and the code of a sign-in under
+// way as the app's panel shows it (plugin_view_signin_node.pion). Every app's but the browser's
+// (plugin_view_reach_web.pion).
+
+///|
+/// The core's params for a call of this view: its workspace, station, plugin and module, and `more`.
+fn pv_params(v : PluginView, more : Array[(String, codec::Json)]) -> codec::Json {
+  let ps = [
+    ("workspace", codec::Json::String(v.ws)),
+    ("station", codec::Json::String(v.station)),
+    ("id", codec::Json::String(v.plugin)),
+    ("sha256", codec::Json::String(v.sha)),
+  ]
+  codec::Json::Object(collections::ordered_map_from_array(collections::arr_concat(ps, more)))
+}
+
+///|
+/// A failed call's code: the core's own word where it is one a view is promised, else `other`.
+fn pv_failed(id : Int64, e : codec::Json, other : String) -> proto::AsyncResult {
+  let code = settings::text(Some(e), "code")
+  let said = settings::text(Some(e), "message")
+  match code {
+    "signin_required" | "signin_cancelled" | "signin_denied" | "signin_expired" | "signin_unavailable" | "network" | "http_too_large" | "concurrency" =>
+    proto::AsyncResult::Failed(id, code, said)
+    _ => proto::AsyncResult::Failed(id, other, said)
+  }
+}
+
+///|
+/// Effect `e` (an HTTP request or a sign-in) asked of the core, `k` told its outcome once.
+fn pv_ask(v : PluginView, e : proto::Effect, k : (proto::AsyncResult) -> Unit) -> Unit {
+  let src = match v.src {
+    Some(s) => s
+    Option::None => return k(proto::AsyncResult::Failed(proto::effect_id(e), "network", "this view reaches nothing here"))
+  }
+  match e {
+    proto::Effect::HttpRequest(id, http_method, url, headers, body, secret_ref, enc) => {
+      let hs : Array[codec::Json] = []
+      for h in headers {
+        hs.push(codec::Json::Array([codec::Json::String(h.name), codec::Json::String(h.value)]))
+      }
+      let params = pv_params(v, [
+        ("method", codec::Json::String(http_method)),
+        ("url", codec::Json::String(url)),
+        ("headers", codec::Json::Array(hs)),
+        ("body", codec::Json::String(body)),
+        ("bodyEncoding", codec::Json::String(enc)),
+        ("secretRef", codec::Json::String(secret_ref)),
+      ])
+      (src.read_bytes)("plugin.view.http", params, fn(r) {
+        k(match r {
+          Ok((said, bytes)) => pv_answered(id, said, bytes)
+          Err(e) => pv_failed(id, e, "network")
+        })
+      })
+    }
+    proto::Effect::UiSignin(id, key, "begin") => pv_signin_begin(v, src, id, key, k)
+    proto::Effect::UiSignin(id, key, action) => {
+      let name = if action == "out" { "plugin.view.signin.out" } else { "plugin.view.signin.status" }
+      (src.call)(name, pv_params(v, [("key", codec::Json::String(key))]), fn(r) {
+        k(match r {
+          Ok(j) => pv_signed(id, settings::flag(Some(j), "signedIn"), true)
+          Err(e) if settings::text(Some(e), "code") == "unsupported" => pv_signed(id, false, false)
+          Err(e) => pv_failed(id, e, "signin_unavailable")
+        })
+      })
+    }
+    _ => k(proto::AsyncResult::Failed(proto::effect_id(e), "unsupported", "not a view's"))
+  }
+}
+
+///|
+fn pv_answered(id : Int64, said : codec::Json, bytes : Bytes) -> proto::AsyncResult {
+  let hs : Array[proto::Header] = []
+  for h in settings::items(Some(said), "headers") {
+    match h {
+      codec::Json::Array(nv) if nv.length() == 2 =>
+      match (nv[0], nv[1]) {
+        (codec::Json::String(name), codec::Json::String(value)) => hs.push(proto::Header::{ name, value })
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  let status = match settings::field(Some(said), "status") {
+    Some(codec::Json::Number(n, _)) => n.to_int()
+    _ => 0
+  }
+  proto::AsyncResult::HttpResponse(id, status, hs, bytes.to_string())
+}
+
+///|
+/// Has the person sign in for `key`: the code asked for and shown, `k` told as they did, refused, or closed it. Any other
+/// under way in the view is given up.
+fn pv_signin_begin(v : PluginView, src : Source, id : Int64, key : String, k : (proto::AsyncResult) -> Unit) -> Unit {
+  let site = pv_signin_site(v, key)
+  let s = pv_signin_opened(v, id, k)
+  v.signin.set(PluginSigninShown::Asking(site))
+  (src.call)("plugin.view.signin.begin", pv_params(v, [("key", codec::Json::String(key))]), fn(r) {
+    match r {
+      Ok(j) => {
+        let flow = settings::text(Some(j), "flow")
+        if s.over {
+          return pv_signin_cancel(v, src, flow)
+        }
+        s.flow = flow
+        // (the site the core holds the sign-in to, by the registry's manifest as it reads it)
+        v.signin.set(PluginSigninShown::Code(settings::text(Some(j), "site"), settings::text(Some(j), "userCode"), settings::text(Some(j), "verificationUri")))
+        (src.call)("plugin.view.signin.wait", pv_flow_params(v, flow), fn(r) {
+          // (over already: nothing to tell the core)
+          s.flow = ""
+          match r {
+            Ok(j) => {
+              let on = settings::flag(Some(j), "signedIn")
+              if on && !s.over && settings::text(Some(j), "kept") == "run" {
+                toast_later(sf::t("web-pages.plugins.view.signin.runOnly"))
+              }
+              pv_signin_end(v, s, pv_signed(id, on, true))
+            }
+            Err(e) => pv_signin_end(v, s, pv_failed(id, e, "signin_unavailable"))
+          }
+        })
+      }
+      // (said till the person closes it)
+      Err(e) if settings::text(Some(e), "code") == "unsupported" => if !s.over { v.signin.set(PluginSigninShown::Elsewhere(site)) }
+      Err(e) => pv_signin_end(v, s, pv_failed(id, e, "signin_unavailable"))
+    }
+  })
+}
+
+///|
+fn pv_flow_params(v : PluginView, flow : String) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(v.ws)), ("flow", codec::Json::String(flow))]))
+}
+
+///|
+fn pv_signin_cancel(v : PluginView, src : Source, flow : String) -> Unit {
+  if flow != "" {
+    (src.call)("plugin.view.signin.cancel", pv_flow_params(v, flow), fn(_) { () })
+  }
+}
+
+///|
+/// Where `code` may break into two lines: after its dash, or in its middle where it has none.
+fn plugin_signin_code_groups(code : String) -> Array[Int] {
+  let n = utf16::len(code)
+  let k = match utf16::find(code, "-") {
+    Some(i) => i + 1
+    Option::None => n / 2
+  }
+  if k > 0 && k < n { [k, n - k] } else { [] }
+}
+
+///|
+fn plugin_signin_code_node(b : view::View, v : PluginView, site : String, code : String, uri : String) -> Unit {
+  let copied = signals::signal(false)
+  sf::read_words_node(b, fn() { sf::t("web-pages.plugins.view.signin.lead", args=[("site", site)]) }, fn() { sf::body }, loc="src/sfbase/plugin_view_signin_node.pion@stillfail") |> ignore
+  b.box(fn(c) {
+    c.padding(.Is((0.0, ui::Space::S3.px(), 0.0, ui::Space::S3.px())), loc="src/sfbase/plugin_view_signin_node.pion@stillfail") |> ignore
+    // (as the service spells it on one line, or in two where that is too narrow for it, never cut short)
+    sf::code_display_node(c, fn() { code }, groups=plugin_signin_code_groups(code), loc="src/sfbase/plugin_view_signin_node.pion@stillfail").gap(.Is(0.0), loc="src/sfbase/plugin_view_signin_node.pion@stillfail") |> ignore
+  }, loc="src/sfbase/plugin_view_signin_node.pion@stillfail")
+  |> ignore
+  sf::read_words_node(b, fn() { sf::t("web-pages.plugins.view.signin.note") }, fn() { sf::caption }, loc="src/sfbase/plugin_view_signin_node.pion@stillfail") |> ignore
+  b.box(fn(acts) {
+    plugin_signin_acts_look(acts)
+    sf::button_node(acts, fn() { sf::t(if copied.get() { "web-pages.plugins.view.signin.openAgain" } else { "web-pages.plugins.view.signin.open" }) }, fn() {
+      copy_then(code, fn() { copied.set(true) })
+      open_link(uri)
+    }, tone=.Primary, icon="external", loc="src/sfbase/plugin_view_signin_node.pion@stillfail")
+    |> ignore
+    sf::button_node(acts, fn() { sf::t("web-pages.plugins.view.signin.copy") }, fn() {
+      copy_then(code, fn() { toast_later(sf::t("common.copied")) })
+    }, loc="src/sfbase/plugin_view_signin_node.pion@stillfail")
+    |> ignore
+    plugin_signin_close_node(acts, v, false)
+  }, loc="src/sfbase/plugin_view_signin_node.pion@stillfail")
+  |> ignore
+}

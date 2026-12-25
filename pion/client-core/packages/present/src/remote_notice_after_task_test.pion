@@ -26,9 +26,9 @@ fn rnt_notice(key : String, code : Int, log : String) -> base_codec::Json {
 fn rnt_lines(entries : Array[base_codec::Json]) -> Array[(String, Bool)] {
   let cx = stream_context()
   let live = base_codec::json_obj([("timeline", base_codec::json_arr(entries))])
-  let plain = present_history(live, cx)
+  let plain = hv_json(present_history(live, cx))
   let memo = HistoryMemo::new()
-  if !base_codec::json_eq(present_history(live, cx, memo=Some(memo)), plain) { panic("a memo's page differs") }
+  if !base_codec::json_eq(hv_json(present_history(live, cx, memo=Some(memo))), plain) { panic("a memo's page differs") }
   let out : Array[(String, Bool)] = []
   for item in hw_arr(plain, "items") {
     let body = hw_at(item, "body")

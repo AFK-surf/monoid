@@ -225,7 +225,7 @@ fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::So
       "machine" =>
       machine_offers_node(b, core, station, fn() { collections::opt_map(s(), fn(sv) { sv.name }).unwrap_or("") }, fn() {
         match s() {
-          Some(sv) => match sv.overview { Some(ov) => Some(ov.machine_logins); Option::None => Option::None }
+          Some(sv) => match sv.overview { Some(ov) => Some(ov.machine_logins.items); Option::None => Option::None }
           Option::None => Option::None
         }
       }, fn(rt) { edit([("provider", settings::str(settings::runtime_plan_provider(rt))), ("method", settings::str("plan"))]) }, tips)

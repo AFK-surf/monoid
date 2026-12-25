@@ -481,6 +481,7 @@ fn chat_skip_reason_local(
   skip_vault : Bool,
   moved_repos : Array[String],
   moved_vaults : Array[String],
+  repo_have_map~ : Option[Map[String, Bool]] = None,
 ) -> Option[String] {
   if skip_connects {
     for k in keys {
@@ -504,7 +505,12 @@ fn chat_skip_reason_local(
           let wd = text_column(r, "workspace")
           for entry in host_upkeep::workspace_repo_entries(wd) {
             let (repo_id, _, _) = entry
-            if !(to != "" && moved_repos.contains(prefix + repo_id)) {
+            let url = if repo_id.starts_with("repo:") && repo_id.length() > 5 { repo_id.slice(5, repo_id.length()) } else { "" }
+            let there = match repo_have_map {
+              Some(hm) => url != "" && hm.get(url) == Some(true)
+              None => to != "" && moved_repos.contains(prefix + repo_id)
+            }
+            if !there {
               return Some(lang.tr("station.move.why.moduleSkipped", [("need", lang.tr("station.move.module.repos", []))]))
             }
           }
@@ -529,6 +535,235 @@ fn chat_skip_reason_local(
     }
   }
   None
+}
+
+fn move_waits_json(wf : station_replica::MoveWaits) -> base_codec::Json {
+  let label = match wf.label { Some(l) if l != "" => l; _ => wf.id }
+  base_codec::json_obj([
+    ("module", base_codec::json_str(wf.module_id)),
+    ("id", base_codec::json_str(wf.id)),
+    ("label", base_codec::json_str(label)),
+  ])
+}
+
+fn stopped_for_of_back(request : base_codec::Json) -> String {
+  let sf = prop(request, "stoppedFor")
+  if !(sf is Obj(_)) { return "" }
+  let mod_id = field(sf, "module")
+  let id = field(sf, "id")
+  if mod_id == "" || id == "" { return "" }
+  let label = match field(sf, "label") { "" => id; l => l }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("module", base_codec::json_str(mod_id)),
+    ("id", base_codec::json_str(id)),
+    ("label", base_codec::json_str(label)),
+  ]))
+}
+
+fn query_repo_have_map(
+  data : String,
+  home : String,
+  ws : String,
+  ask_have : (Array[String]) -> Result[base_codec::Json, String],
+) -> Result[(Array[(String, String, String)], Map[String, Bool], Bool), String] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  let entries = host_upkeep::repo_worktree_map(db, home, ws)
+  db.close()
+  let list = entries?
+  let have_map : Map[String, Bool] = Map::new()
+  if list.length() == 0 { return Ok((list, have_map, false)) }
+  let urls : Array[String] = []
+  for entry in list {
+    let (id, _, _) = entry
+    if id.starts_with("repo:") && id.length() > 5 {
+      urls.push(id.slice(5, id.length()))
+    }
+  }
+  let mut failed = false
+  let mut i = 0
+  while i < urls.length() {
+    let end = if i + 500 < urls.length() { i + 500 } else { urls.length() }
+    let chunk : Array[String] = []
+    for j in i..<end { chunk.push(urls[j]) }
+    match ask_have(chunk) {
+      Ok(ans) => match prop(ans, "have") {
+        Obj(fs) => { for kv in fs { if kv.1 is Bool(true) { have_map.set(kv.0, true) } } }
+        _ => ()
+      }
+      Err(_) => { failed = true; break }
+    }
+    i = end
+  }
+  Ok((list, have_map, failed))
+}
+
+fn build_whole_repos_items(
+  data : String,
+  home : String,
+  ws : String,
+  lang : host_upkeep::Words,
+  ask_have : (Array[String]) -> Result[base_codec::Json, String],
+  moved_state : Map[String, Bool],
+) -> Result[Array[station_replica::MoveItem], String] {
+  let (list, have_map, failed) = query_repo_have_map(data, home, ws, ask_have)?
+  if list.length() == 0 { return Ok([]) }
+  let out : Array[station_replica::MoveItem] = []
+  let unanswered = lang.tr("station.move.sched.unanswered", [])
+  for entry in list {
+    let (id, _, label) = entry
+    let url = if id.starts_with("repo:") && id.length() > 5 { id.slice(5, id.length()) } else { "" }
+    if !failed && url != "" && have_map.get(url) == Some(true) {
+      // In-memory only: never record a pre-existing target repo in `repos-moved.json`.
+      moved_state.set("repos " + id, true)
+    }
+    let cannot : Option[String] = if failed { Some(unanswered) } else { None }
+    out.push(station_replica::MoveItem::{
+      module_id: "repos",
+      id: id,
+      label: label,
+      needs: [],
+      cannot: cannot,
+      again: failed,
+      size: None,
+      leaves: None,
+    })
+  }
+  Ok(out)
+}
+
+fn build_whole_vault_items(
+  data : String,
+  ws : String,
+  moved_state : Map[String, Bool],
+) -> Result[Array[station_replica::MoveItem], String] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  let res = host_upkeep::vault_items(data, db, ws)
+  db.close()
+  let rows = res?
+  let out : Array[station_replica::MoveItem] = []
+  for r in rows {
+    let id = field(r, "id")
+    if id == "" { continue }
+    let label = match field(r, "label") { "" => id; l => l }
+    if field(r, "state") == "there" {
+      moved_state.set("vault " + id, true)
+    }
+    out.push(station_replica::MoveItem::{
+      module_id: "vault",
+      id: id,
+      label: label,
+      needs: [],
+      cannot: None,
+      again: false,
+      size: None,
+      leaves: None,
+    })
+  }
+  Ok(out)
+}
+
+fn build_whole_settings_items(
+  w : World,
+  data : String,
+  lang : host_upkeep::Words,
+  peer_settings : Map[String, base_codec::Json],
+  peer_settings_err : String,
+  moved_state : Map[String, Bool],
+) -> Array[station_replica::MoveItem] {
+  let cfg = base_codec::json_obj(read_config_obj(w, data))
+  let rows = host_upkeep::setting_items(data, lang, cfg, peer_settings, peer_settings_err)
+  let out : Array[station_replica::MoveItem] = []
+  for r in rows {
+    let id = field(r, "id")
+    if id == "" { continue }
+    let label = match field(r, "label") { "" => id; l => l }
+    if field(r, "state") == "there" {
+      moved_state.set("settings " + id, true)
+    }
+    let cannot : Option[String] = match field(r, "cannot") { "" => None; s => Some(s) }
+    let again = prop(r, "again") is Bool(true)
+    out.push(station_replica::MoveItem::{
+      module_id: "settings",
+      id: id,
+      label: label,
+      needs: [],
+      cannot: cannot,
+      again: again,
+      size: None,
+      leaves: None,
+    })
+  }
+  out
+}
+
+fn attach_whole_chat_needs(
+  data : String,
+  ws : String,
+  items : Array[station_replica::MoveItem],
+  whole_repos : Array[station_replica::MoveItem],
+  whole_vaults : Array[station_replica::MoveItem],
+  skip_repos : Bool,
+  skip_vault : Bool,
+) -> Result[Array[station_replica::MoveItem], String] {
+  if items.length() == 0 || (skip_repos && skip_vault) { return Ok(items) }
+  let repo_set : Map[String, Bool] = Map::new()
+  for r in whole_repos { repo_set.set(r.id, true) }
+  let vault_set : Map[String, Bool] = Map::new()
+  for v in whole_vaults { vault_set.set(v.id, true) }
+  if repo_set.length() == 0 && vault_set.length() == 0 { return Ok(items) }
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  let out : Array[station_replica::MoveItem] = []
+  for it in items {
+    let needs : Array[station_replica::MoveNeed] = []
+    for n in it.needs { needs.push(n) }
+    let seen : Map[String, Bool] = Map::new()
+    for n in needs { seen.set(n.module_id + " " + n.id, true) }
+    let keys = host_upkeep::handover_together(db, it.id)
+    for k in keys {
+      if !skip_repos && repo_set.length() > 0 {
+        match db.first("SELECT COALESCE(workspace,'') AS workspace FROM sessions WHERE key=?1", [base_codec::json_str(k)]) {
+          Ok(Some(r)) => {
+            for entry in host_upkeep::workspace_repo_entries(text_column(r, "workspace")) {
+              let (repo_id, _, _) = entry
+              let nk = "repos " + repo_id
+              if repo_set.contains(repo_id) && !seen.contains(nk) {
+                seen.set(nk, true)
+                needs.push(station_replica::MoveNeed::{ module_id: "repos", id: repo_id })
+              }
+            }
+          }
+          Ok(None) => ()
+          Err(e) => { db.close(); return Err(e.message) }
+        }
+      }
+      if !skip_vault && vault_set.length() > 0 {
+        match host_upkeep::chat_needs(db, ws, k) {
+          Ok(vs) => {
+            for vid in vs {
+              let nk = "vault " + vid
+              if vault_set.contains(vid) && !seen.contains(nk) {
+                seen.set(nk, true)
+                needs.push(station_replica::MoveNeed::{ module_id: "vault", id: vid })
+              }
+            }
+          }
+          Err(e) => { db.close(); return Err(e) }
+        }
+      }
+    }
+    out.push(station_replica::MoveItem::{ ..it, needs: needs })
+  }
+  db.close()
+  Ok(out)
 }
 
 fn MoveHandle::build_scheduled_move_modules(
@@ -565,6 +800,10 @@ fn MoveHandle::build_scheduled_move_modules(
   skip_vault~ : Bool = false,
   skip_jobs~ : Bool = false,
   skip_accounts~ : Bool = false,
+  whole_repos~ : Array[station_replica::MoveItem] = [],
+  whole_vaults~ : Array[station_replica::MoveItem] = [],
+  whole_settings~ : Array[station_replica::MoveItem] = [],
+  repo_have_map~ : Option[Map[String, Bool]] = None,
 ) -> Array[station_replica::MoveModule] {
   let state_of = fn(it : station_replica::MoveItem) -> station_replica::MoveItemStateKind {
     if moved_state.get(it.module_id + " " + it.id) == Some(true) { station_replica::MoveItemStateKind::There } else { station_replica::MoveItemStateKind::Here }
@@ -580,7 +819,7 @@ fn MoveHandle::build_scheduled_move_modules(
     }
   }
 
-  let back_peer_step = fn(mod_name : String, item_id : String, src : String) -> Result[Unit, String] {
+  let back_peer_step = fn(mod_name : String, item_id : String, src : String, stopped_for : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
     let wire_id = if mod_name == "accounts" { resolve_account_back_id(w, data, ws, here_id, src, item_id) } else { item_id }
     let told = "back:" + mod_name + ":" + wire_id + ":" + host_upkeep::random_hex(6)
     let bfields : Array[(String, base_codec::Json)] = [
@@ -593,6 +832,12 @@ fn MoveHandle::build_scheduled_move_modules(
     ]
     if mod_name == "chats" && ask_history { bfields.push(("askHistory", base_codec::json_bool(true))) }
     if mod_name == "chats" && (history == "with" || history == "without") { bfields.push(("history", base_codec::json_str(history))) }
+    if mod_name == "chats" {
+      match stopped_for {
+        Some(wf) => bfields.push(("stoppedFor", move_waits_json(wf)))
+        None => ()
+      }
+    }
     let suffix = "@" + here_id
     if mod_name == "accounts" && item_id.starts_with("own:") && item_id.ends_with(suffix) {
       bfields.push(("restoreId", base_codec::json_str(item_id.slice(4, item_id.length() - suffix.length()))))
@@ -621,15 +866,81 @@ fn MoveHandle::build_scheduled_move_modules(
         // skip repeating the remote `move.back` RPC and succeed once local cleanup completes.
         let _ = self.back_account_with_cleanup(
           w, data, home, here_id, ws, src, it.id, box,
-          fn() -> Result[Unit, String] { back_peer_step("accounts", it.id, src) },
+          fn() -> Result[Unit, String] { back_peer_step("accounts", it.id, src, None) },
         )?
         let _ = moved_state.remove("accounts " + it.id)
         Ok(())
       },
       state_of),
-    noop_move_module("chats", ["accounts"],
+    noop_move_module("repos", [],
       fn(_ws : String, _to : String) -> Result[Array[station_replica::MoveItem], String] {
-        let items = build_chat_move_items(data, home, ws, lang, chat_keys, peer_accounts, peer_accounts_err, here=here_id, w=Some(w))?
+        if whole { Ok(whole_repos) } else if eff_mod == "repos" {
+          Ok([station_replica::MoveItem::{ module_id: "repos", id: item, label: item, needs: [], cannot: None, again: false, size: None, leaves: None }])
+        } else { Ok([]) }
+      },
+      fn(it : station_replica::MoveItem, dst : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
+        match self.move_single_repo(w, data, plane, dst, ws, it.id, extra_done) {
+          Null => { moved_state.set("repos " + it.id, true); Ok(()) }
+          f => Err(field(f, "error"))
+        }
+      },
+      fn(it : station_replica::MoveItem, src : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
+        self.back_single_repo(w, data, plane, src, ws, it.id)?
+        let _ = moved_state.remove("repos " + it.id)
+        Ok(())
+      },
+      state_of),
+    noop_move_module("vault", [],
+      fn(_ws : String, _to : String) -> Result[Array[station_replica::MoveItem], String] {
+        if whole { Ok(whole_vaults) } else if eff_mod == "vault" {
+          Ok([station_replica::MoveItem::{ module_id: "vault", id: item, label: item, needs: [], cannot: None, again: false, size: None, leaves: None }])
+        } else { Ok([]) }
+      },
+      fn(it : station_replica::MoveItem, dst : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
+        match self.move_single_vault(w, data, plane, dst, ws, it.id, extra_done) {
+          Null => { moved_state.set("vault " + it.id, true); Ok(()) }
+          f => Err(field(f, "error"))
+        }
+      },
+      fn(it : station_replica::MoveItem, src : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
+        let done_v : Array[base_codec::Json] = []
+        let refused_v : Array[base_codec::Json] = []
+        let failures_v : Array[base_codec::Json] = []
+        match self.back_single_vault_with_deps(w, data, plane, box, src, ws, it.id, eff_with_needs, done_v, refused_v, failures_v) {
+          Ok(true) => {
+            let _ = moved_state.remove("vault " + it.id)
+            Ok(())
+          }
+          Ok(false) => {
+            let why = if refused_v.length() > 0 { field(refused_v[0], "why") } else { "vault rollback refused" }
+            Err(if why != "" { why } else { "vault rollback refused" })
+          }
+          Err(e) => Err(e)
+        }
+      },
+      state_of),
+    noop_move_module("settings", [],
+      fn(_ws : String, _to : String) -> Result[Array[station_replica::MoveItem], String] {
+        if whole { Ok(whole_settings) } else if eff_mod == "settings" {
+          Ok([station_replica::MoveItem::{ module_id: "settings", id: item, label: item, needs: [], cannot: None, again: false, size: None, leaves: None }])
+        } else { Ok([]) }
+      },
+      fn(it : station_replica::MoveItem, dst : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
+        match self.move_single_setting(w, data, plane, dst, ws, it.id, extra_done) {
+          Null => { moved_state.set("settings " + it.id, true); Ok(()) }
+          f => Err(field(f, "error"))
+        }
+      },
+      fn(it : station_replica::MoveItem, src : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
+        self.back_single_setting(w, data, plane, src, ws, it.id)?
+        let _ = moved_state.remove("settings " + it.id)
+        Ok(())
+      },
+      state_of),
+    noop_move_module("chats", ["accounts", "repos", "vault"],
+      fn(_ws : String, _to : String) -> Result[Array[station_replica::MoveItem], String] {
+        let base_items = build_chat_move_items(data, home, ws, lang, chat_keys, peer_accounts, peer_accounts_err, here=here_id, w=Some(w))?
+        let items = if whole { attach_whole_chat_needs(data, ws, base_items, whole_repos, whole_vaults, skip_repos, skip_vault)? } else { base_items }
         if whole && (skip_accounts || skip_connects || skip_repos || skip_vault) {
           let out : Array[station_replica::MoveItem] = []
           let moved_repos = if skip_repos { host_upkeep::move_repos_moved_load(data) } else { [] }
@@ -666,7 +977,7 @@ fn MoveHandle::build_scheduled_move_modules(
             }
             if skip_why is None && (skip_connects || skip_repos || skip_vault) {
               skip_why = match local_db {
-                Ok(db) => chat_skip_reason_local(data, home, ws, to, lang, db, keys, skip_connects, skip_repos, skip_vault, moved_repos, moved_vaults)
+                Ok(db) => chat_skip_reason_local(data, home, ws, to, lang, db, keys, skip_connects, skip_repos, skip_vault, moved_repos, moved_vaults, repo_have_map=repo_have_map)
                 Err(e) => Some(e)
               }
             }
@@ -698,8 +1009,8 @@ fn MoveHandle::build_scheduled_move_modules(
           peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, here=here_id, w_opt=Some(w),
         )
       },
-      fn(it : station_replica::MoveItem, src : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
-        back_peer_step("chats", it.id, src)?
+      fn(it : station_replica::MoveItem, src : String, wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
+        back_peer_step("chats", it.id, src, wf)?
         chat_back_shown(data, lang, plane, ws, src, it.id)?
         let _ = moved_state.remove("chats " + it.id)
         let done_back : Array[base_codec::Json] = []
@@ -748,21 +1059,8 @@ fn MoveHandle::build_scheduled_move_modules(
         }
       },
       fn(it : station_replica::MoveItem, src : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
-        back_peer_step("connects", it.id, src)?
+        back_peer_step("connects", it.id, src, None)?
         let _ = moved_state.remove("connects " + it.id)
-        Ok(())
-      },
-      state_of),
-    noop_move_module("repos", [], mk_single_plan("repos"),
-      fn(it : station_replica::MoveItem, dst : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
-        match self.move_single_repo(w, data, plane, dst, ws, it.id, extra_done) {
-          Null => { moved_state.set("repos " + it.id, true); Ok(()) }
-          f => Err(field(f, "error"))
-        }
-      },
-      fn(it : station_replica::MoveItem, src : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
-        self.back_single_repo(w, data, plane, src, ws, it.id)?
-        let _ = moved_state.remove("repos " + it.id)
         Ok(())
       },
       state_of),
@@ -784,43 +1082,6 @@ fn MoveHandle::build_scheduled_move_modules(
         self.back_single_job(w, data, plane, box, src, ws, it.id)?
         let _ = moved_state.remove("jobs " + it.id)
         Ok(())
-      },
-      state_of),
-    noop_move_module("settings", [], mk_single_plan("settings"),
-      fn(it : station_replica::MoveItem, dst : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
-        match self.move_single_setting(w, data, plane, dst, ws, it.id, extra_done) {
-          Null => { moved_state.set("settings " + it.id, true); Ok(()) }
-          f => Err(field(f, "error"))
-        }
-      },
-      fn(it : station_replica::MoveItem, src : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
-        self.back_single_setting(w, data, plane, src, ws, it.id)?
-        let _ = moved_state.remove("settings " + it.id)
-        Ok(())
-      },
-      state_of),
-    noop_move_module("vault", [], mk_single_plan("vault"),
-      fn(it : station_replica::MoveItem, dst : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
-        match self.move_single_vault(w, data, plane, dst, ws, it.id, extra_done) {
-          Null => { moved_state.set("vault " + it.id, true); Ok(()) }
-          f => Err(field(f, "error"))
-        }
-      },
-      fn(it : station_replica::MoveItem, src : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
-        let done_v : Array[base_codec::Json] = []
-        let refused_v : Array[base_codec::Json] = []
-        let failures_v : Array[base_codec::Json] = []
-        match self.back_single_vault_with_deps(w, data, plane, box, src, ws, it.id, eff_with_needs, done_v, refused_v, failures_v) {
-          Ok(true) => {
-            let _ = moved_state.remove("vault " + it.id)
-            Ok(())
-          }
-          Ok(false) => {
-            let why = if refused_v.length() > 0 { field(refused_v[0], "why") } else { "vault rollback refused" }
-            Err(if why != "" { why } else { "vault rollback refused" })
-          }
-          Err(e) => Err(e)
-        }
       },
       state_of),
   ]
@@ -849,6 +1110,8 @@ fn MoveHandle::run_scheduled_go(
   peer_accounts~ : Option[base_codec::Json] = None,
   peer_accounts_err~ : String = "",
   skip_modules~ : Array[String] = [],
+  peer_settings~ : Map[String, base_codec::Json] = Map::new(),
+  peer_settings_err~ : String = "",
 ) -> Unit {
   let (here_id, home) = here_of(plane)
   let whole = item == ""
@@ -858,6 +1121,7 @@ fn MoveHandle::run_scheduled_go(
   let skip_repos = whole && skip_modules.contains("repos")
   let skip_jobs = whole && skip_modules.contains("jobs")
   let skip_vault = whole && skip_modules.contains("vault")
+  let skip_settings = whole && skip_modules.contains("settings")
   let eff_mod = if whole { "" } else if module == "" { "chats" } else { module }
   // Clear prior single-chat failure immediately when retrying that chat (Node `scheduler.ts:403`).
   if !whole && eff_mod == "chats" {
@@ -878,7 +1142,7 @@ fn MoveHandle::run_scheduled_go(
     Null if whole && !skip_connects => match self.pause_connects(w, data, plane, box, ws) { Ok(ids) => ids; Err(e) => { preflight_err = e; Map::new() } }
     _ => Map::new()
   }
-  if whole && !skip_chats && (preflight_err is Null) { preflight_err = platform_refusal(w, data, here_of(plane).0, home, ws, to) }
+  if whole && !skip_chats && (preflight_err is Null) { preflight_err = platform_refusal(w, data, here_of(plane).0, home, ws, to, skip_connects=skip_connects) }
   if !(preflight_err is Null) {
     if paused_connects.length() > 0 && box.send(Request::ConnectsResume) { wake() }
     self.ended(w, data, ws, "move", to, by, item, [], preflight_err, lent, wait_done=wait_done, asked_module=if eff_mod == "" { "chats" } else { eff_mod })
@@ -897,9 +1161,10 @@ fn MoveHandle::run_scheduled_go(
 
   let handled_non_routed : Array[String] = []
   let moved_non_routed : Array[String] = []
+  let handled_nr_profiles : Array[String] = []
   let mut nr_accounts_done = false
   if whole && !skip_connects && !self.stopping() {
-    let (nr_err, acct_done) = self.move_non_routed_connects(w, data, plane, box, to, ws, paused_connects, extra_done, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, refused=extra_refused, handled_connects=handled_non_routed, moved_connects=moved_non_routed, with_accounts=!skip_accounts, skip_chats=skip_chats)
+    let (nr_err, acct_done) = self.move_non_routed_connects(w, data, plane, box, to, ws, paused_connects, extra_done, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, refused=extra_refused, handled_connects=handled_non_routed, moved_connects=moved_non_routed, with_accounts=!skip_accounts, skip_chats=skip_chats, handled_profiles=handled_nr_profiles)
     nr_accounts_done = acct_done
     if !(nr_err is Null) {
       if paused_connects.length() > 0 && box.send(Request::ConnectsResume) { wake() }
@@ -909,6 +1174,54 @@ fn MoveHandle::run_scheduled_go(
   }
 
   let moved_state : Map[String, Bool] = Map::new()
+  let ask_repo_have = fn(urls : Array[String]) -> Result[base_codec::Json, String] {
+    let url_jsons : Array[base_codec::Json] = []
+    for u in urls { url_jsons.push(base_codec::json_str(u)) }
+    ask_station(lang, plane, ws, to, base_codec::json_obj([
+      ("method", base_codec::json_str("move.repo.have")),
+      ("workspace", base_codec::json_str(ws)),
+      ("urls", base_codec::json_arr(url_jsons)),
+    ]), None)
+  }
+  let whole_repos : Array[station_replica::MoveItem] = if whole && !skip_repos && !self.stopping() {
+    match build_whole_repos_items(data, home, ws, lang, ask_repo_have, moved_state) {
+      Ok(xs) => xs
+      Err(e) => {
+        if paused_connects.length() > 0 && box.send(Request::ConnectsResume) { wake() }
+        self.ended(w, data, ws, "move", to, by, item, extra_done, failed_item("repos", ws, e), lent, wait_done=wait_done, refused=extra_refused, asked_module="repos")
+        return
+      }
+    }
+  } else { [] }
+  let repo_have_map : Option[Map[String, Bool]] = if whole && skip_repos && !skip_chats && !self.stopping() {
+    match query_repo_have_map(data, home, ws, ask_repo_have) {
+      Ok((_, hm, false)) => Some(hm)
+      Ok((_, _, true)) => {
+        if paused_connects.length() > 0 && box.send(Request::ConnectsResume) { wake() }
+        self.ended(w, data, ws, "move", to, by, item, extra_done, failed_item("repos", ws, lang.tr("station.move.sched.unanswered", [])), lent, wait_done=wait_done, refused=extra_refused, asked_module="repos")
+        return
+      }
+      Err(e) => {
+        if paused_connects.length() > 0 && box.send(Request::ConnectsResume) { wake() }
+        self.ended(w, data, ws, "move", to, by, item, extra_done, failed_item("repos", ws, e), lent, wait_done=wait_done, refused=extra_refused, asked_module="repos")
+        return
+      }
+    }
+  } else { None }
+  let whole_vaults : Array[station_replica::MoveItem] = if whole && !skip_vault && !self.stopping() {
+    match build_whole_vault_items(data, ws, moved_state) {
+      Ok(xs) => xs
+      Err(e) => {
+        if paused_connects.length() > 0 && box.send(Request::ConnectsResume) { wake() }
+        self.ended(w, data, ws, "move", to, by, item, extra_done, failed_item("vault", ws, e), lent, wait_done=wait_done, refused=extra_refused, asked_module="vault")
+        return
+      }
+    }
+  } else { [] }
+  let whole_settings : Array[station_replica::MoveItem] = if whole && !skip_settings && !self.stopping() {
+    build_whole_settings_items(w, data, lang, peer_settings, peer_settings_err, moved_state)
+  } else { [] }
+
   let mods = self.build_scheduled_move_modules(
     w, data, lang, plane, box, to, name, ws, here_id, home, whole, eff_mod, item,
     eff_with_needs, arrive_stopped, ask_history, history, wait_busy,
@@ -919,9 +1232,13 @@ fn MoveHandle::run_scheduled_go(
     skip_vault=skip_vault,
     skip_jobs=skip_jobs,
     skip_accounts=skip_accounts,
+    whole_repos=whole_repos,
+    whole_vaults=whole_vaults,
+    whole_settings=whole_settings,
+    repo_have_map=repo_have_map,
   )
 
-  let (done, refused, stopped, resumed, failures, failed0) = if whole && chat_keys.length() == 0 {
+  let (done, refused, stopped, resumed, failures, failed0) = if whole && chat_keys.length() == 0 && whole_repos.length() == 0 && whole_vaults.length() == 0 && whole_settings.length() == 0 {
     ([], [], [], [], [], base_codec::json_null())
   } else {
     let sched = match station_replica::MoveScheduler::new(mods) {
@@ -960,8 +1277,11 @@ fn MoveHandle::run_scheduled_go(
     failures.push(f)
     if failed is Null { failed = f }
   }
-  if whole && (!skip_accounts || !skip_connects) && !self.stopping() && (failed is Null) {
-    failed = self.move_rest(w, data, plane, box, to, ws, paused_connects, done, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, refused=refused, skip_accounts=nr_accounts_done, skip_connects=handled_non_routed, with_accounts=!skip_accounts, skip_all_connects=skip_connects, skip_chats=skip_chats)
+  // Isolated per-item failures in `outcome.failures` / `extra_failures` must NOT skip `move_rest`, or chats moved
+  // with `stoppedFor: accounts` would stay stopped permanently while routed connects stay stranded on source.
+  if whole && (!skip_accounts || !skip_connects) && !self.stopping() {
+    let rest_err = self.move_rest(w, data, plane, box, to, ws, paused_connects, done, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, refused=refused, skip_accounts=nr_accounts_done, skip_connects=handled_non_routed, with_accounts=!skip_accounts, skip_all_connects=skip_connects, skip_chats=skip_chats, skip_profile_ids=handled_nr_profiles)
+    if !(rest_err is Null) && (failed is Null) { failed = rest_err }
   }
   if paused_connects.length() > 0 && box.send(Request::ConnectsResume) { wake() }
   // Persist single-chat failure in `<data>/move/chat-failures.json` (batch `all: true` moves are ignored).

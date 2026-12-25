@@ -502,7 +502,7 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
     let ch = changes()
     let runtimes = match sfbase::station_view_of(settings::station_of(core, here(), station)) {
       Some(sv) => sv.runtimes
-      Option::None => [].take_imm()
+      Option::None => core_bus::Rows::of([])
     }
     !collections::arr_iter(runtimes.to_array())
     .any(fn(r) { (ch || r.runtime == runtime) && r.models.length() > 0 })

@@ -403,3 +403,165 @@ test "text_*_local gates world()==None, draining STOPPED/fail-open/close=true, a
 
   test_cleanup(w, dir, prev_world, false, false)
 }
+
+test "fs_*_local match station_fs_ops on real FS, return None without World, and return STOPPED while draining" (w : World) {
+  let prev_world = world()
+  // 1. Without World: all 4 return None (so callers fall back to shell_sync_json).
+  WORLD.set(None)
+  if fs_stat_local("/tmp", follow=true, tell=false).is_some() ||
+  fs_readdir_local("/tmp", tell=false).is_some() ||
+  fs_readdir_typed_local("/tmp", tell=false).is_some() ||
+  fs_realpath_local("/tmp", tell=false).is_some() {
+    WORLD.set(prev_world)
+    panic("fs_*_local must return None when World is unset")
+  }
+
+  let dir = match test_make_temp_dir(w) {
+    Ok(d) => d
+    Err(e) => {
+      WORLD.set(prev_world)
+      panic("mkdir failed: " + e)
+    }
+  }
+  set_world(w)
+  let sep = if station_fs_ops::is_win() { "\\" } else { "/" }
+  let file_path = dir + sep + "regular.txt"
+  let sub_dir = dir + sep + "sub"
+  let missing_path = dir + sep + "missing"
+  let file_parent = file_path + sep + "child"
+  let dangling = dir + sep + "dangling"
+  let loop_a = dir + sep + "loop_a"
+  let loop_b = dir + sep + "loop_b"
+
+  let ep0 = TAKING.with_lock(fn(t : Taking) -> Epoch { t.epoch })
+  let _ = station_fs_ops::op_mkdir(w, base_codec::json_obj([("path", base_codec::json_str(sub_dir)), ("recursive", base_codec::json_bool(false))]))
+  let _ = station_fs_ops::op_write(w, test_fake_codec(ep0), base_codec::json_obj([("path", base_codec::json_str(file_path)), ("text", base_codec::json_str("hi")), ("syncDir", base_codec::json_bool(false))]))
+  if !station_fs_ops::is_win() {
+    let _ = station_fs_ops::op_symlink(w, base_codec::json_obj([("target", base_codec::json_str(missing_path)), ("path", base_codec::json_str(dangling))]))
+    let _ = station_fs_ops::op_symlink(w, base_codec::json_obj([("target", base_codec::json_str(loop_b)), ("path", base_codec::json_str(loop_a))]))
+    let _ = station_fs_ops::op_symlink(w, base_codec::json_obj([("target", base_codec::json_str(loop_a)), ("path", base_codec::json_str(loop_b))]))
+    let bad = Bytes::new(2)
+    bad[0] = 120 as Byte
+    bad[1] = 0xFF as Byte
+    let bad_name = bad.to_string()
+    let _ = station_fs_ops::op_write(w, test_fake_codec(ep0), base_codec::json_obj([("path", base_codec::json_str(sub_dir + sep + bad_name)), ("text", base_codec::json_str("")), ("syncDir", base_codec::json_bool(false))]))
+  }
+
+  let paths = if station_fs_ops::is_win() {
+    [file_path, sub_dir, missing_path, file_parent]
+  } else {
+    [file_path, sub_dir, missing_path, file_parent, dangling, loop_a]
+  }
+  for tell in [false, true] {
+    for p in paths {
+      let want_stat = station_fs_ops::op_stat(w, base_codec::json_obj([("path", base_codec::json_str(p)), ("tell", base_codec::json_bool(tell))]))
+      let got_stat = fs_stat_local(p, follow=true, tell=tell)
+      match (got_stat, want_stat) {
+        (Some(Ok(None)), Ok(base_codec::Json::Null)) => ()
+        (Some(Ok(Some(gs))), Ok(base_codec::Json::Str(ws))) => if gs != ws {
+          test_fail(w, dir, prev_world, false, false, "stat mismatch for " + p + ": " + gs + " != " + ws)
+        }
+        (Some(Err(ge)), Err(we)) => if ge != we {
+          test_fail(w, dir, prev_world, false, false, "stat err mismatch for " + p + ": " + ge + " != " + we)
+        }
+        _ => test_fail(w, dir, prev_world, false, false, "stat shape mismatch for " + p)
+      }
+
+      let want_rd = station_fs_ops::op_readdir(w, base_codec::json_obj([("path", base_codec::json_str(p)), ("tell", base_codec::json_bool(tell))]))
+      let got_rd = fs_readdir_local(p, tell=tell)
+      match (got_rd, want_rd) {
+        (Some(Ok(None)), Ok(base_codec::Json::Null)) => ()
+        (Some(Ok(Some(gs))), Ok(base_codec::Json::Arr(ws))) => {
+          if gs.length() != ws.length() {
+            test_fail(w, dir, prev_world, false, false, "readdir len mismatch for " + p)
+          }
+          for i in 0..<gs.length() {
+            match ws[i] {
+              base_codec::Json::Str(s) => if gs[i] != s {
+                test_fail(w, dir, prev_world, false, false, "readdir item mismatch for " + p)
+              }
+              _ => test_fail(w, dir, prev_world, false, false, "readdir want non-str")
+            }
+          }
+        }
+        (Some(Err(ge)), Err(we)) => if ge != we {
+          test_fail(w, dir, prev_world, false, false, "readdir err mismatch for " + p + ": " + ge + " != " + we)
+        }
+        _ => test_fail(w, dir, prev_world, false, false, "readdir shape mismatch for " + p)
+      }
+
+      let want_rdt = station_fs_ops::op_readdir(w, base_codec::json_obj([("path", base_codec::json_str(p)), ("types", base_codec::json_bool(true)), ("tell", base_codec::json_bool(tell))]))
+      let got_rdt = fs_readdir_typed_local(p, tell=tell)
+      match (got_rdt, want_rdt) {
+        (Some(Ok(None)), Ok(base_codec::Json::Null)) => ()
+        (Some(Ok(Some(gs))), Ok(base_codec::Json::Arr(ws))) => {
+          if gs.length() != ws.length() {
+            test_fail(w, dir, prev_world, false, false, "readdir(types) len mismatch for " + p)
+          }
+          for i in 0..<gs.length() {
+            let (gn, gk) = gs[i]
+            match ws[i] {
+              base_codec::Json::Arr(pair) => {
+                if pair.length() != 2 {
+                  test_fail(w, dir, prev_world, false, false, "readdir(types) pair len mismatch")
+                }
+                match (pair[0], pair[1]) {
+                  (base_codec::Json::Str(wn), base_codec::Json::Str(wk)) => if gn != wn || gk != wk {
+                    test_fail(w, dir, prev_world, false, false, "readdir(types) mismatch for " + p)
+                  }
+                  _ => test_fail(w, dir, prev_world, false, false, "readdir(types) want non-str")
+                }
+              }
+              _ => test_fail(w, dir, prev_world, false, false, "readdir(types) want non-arr")
+            }
+          }
+        }
+        (Some(Err(ge)), Err(we)) => if ge != we {
+          test_fail(w, dir, prev_world, false, false, "readdir(types) err mismatch for " + p + ": " + ge + " != " + we)
+        }
+        _ => test_fail(w, dir, prev_world, false, false, "readdir(types) shape mismatch for " + p)
+      }
+
+      let want_rp = station_fs_ops::op_realpath(w, base_codec::json_obj([("path", base_codec::json_str(p)), ("tell", base_codec::json_bool(tell))]))
+      let got_rp = fs_realpath_local(p, tell=tell)
+      match (got_rp, want_rp) {
+        (Some(Ok(None)), Ok(base_codec::Json::Null)) => ()
+        (Some(Ok(Some(gs))), Ok(base_codec::Json::Str(ws))) => if gs != ws {
+          test_fail(w, dir, prev_world, false, false, "realpath mismatch for " + p + ": " + gs + " != " + ws)
+        }
+        (Some(Err(ge)), Err(we)) => if ge != we {
+          test_fail(w, dir, prev_world, false, false, "realpath err mismatch for " + p + ": " + ge + " != " + we)
+        }
+        _ => test_fail(w, dir, prev_world, false, false, "realpath shape mismatch for " + p)
+      }
+    }
+  }
+
+  // 3. Draining: all 4 return Some(Err(STOPPED)).
+  TAKING.with_lock(fn(t : Taking) -> Unit { t.draining = true })
+  match (
+    fs_stat_local(file_path, follow=true, tell=false),
+    fs_readdir_local(dir, tell=false),
+    fs_readdir_typed_local(dir, tell=false),
+    fs_realpath_local(dir, tell=false),
+  ) {
+    (Some(Err(e1)), Some(Err(e2)), Some(Err(e3)), Some(Err(e4))) => {
+      if e1 != station_fs_ops::STOPPED || e2 != station_fs_ops::STOPPED || e3 != station_fs_ops::STOPPED || e4 != station_fs_ops::STOPPED {
+        TAKING.with_lock(fn(t : Taking) -> Unit { t.draining = false })
+        test_fail(w, dir, prev_world, false, false, "draining must return STOPPED")
+      }
+    }
+    _ => {
+      TAKING.with_lock(fn(t : Taking) -> Unit { t.draining = false })
+      test_fail(w, dir, prev_world, false, false, "draining must return Some(Err(STOPPED))")
+    }
+  }
+
+  // 4. Once draining ends: fs_stat_local works again.
+  TAKING.with_lock(fn(t : Taking) -> Unit { t.draining = false })
+  match fs_stat_local(file_path, follow=true, tell=false) {
+    Some(Ok(Some("file"))) => ()
+    _ => test_fail(w, dir, prev_world, false, false, "fs_stat_local must succeed after resume")
+  }
+  test_cleanup(w, dir, prev_world, false, false)
+}

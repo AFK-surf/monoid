@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, posix } from "node:path";
 import test from "node:test";
@@ -2489,6 +2489,22 @@ test("check-base and check-linux range=all standalone workflow filters stay iden
     assert.ok(m, `${job} filters standalone workflows before forcing range=all`);
     assert.equal(m[1], expected, `${job} standalone workflow regex matches scripts/plan.sh standalone_wf verbatim`);
   }
+});
+
+// A fork's cloud checks start by contributions-cloud.yml's paths: a path cloud_inputs has and it lacks would skip them
+// without a word. Here, not in check-parts.test.ts: a change to check.sh or to the workflow alone runs this file.
+test("contributions-cloud.yml starts for cloud_inputs and itself, no more and no less", () => {
+  const root = join(import.meta.dirname, "..");
+  const checkSh = readFileSync(join(root, "scripts/check.sh"), "utf8");
+  const inputs = checkSh.match(/^cloud_inputs="([^"]+)"$/m)![1]!.trim().split(/\s+/);
+  const file = ".github/workflows/contributions-cloud.yml";
+  const expected = inputs.map((p) => {
+    assert.ok(existsSync(join(root, p)), `${p}, in cloud_inputs, is in the tree`);
+    return statSync(join(root, p)).isDirectory() ? `${p}/**` : p;
+  });
+  // (YAML 1.1 reads the key `on` as true)
+  const on = (docs[file] as unknown as Record<string, { pull_request?: { paths?: string[] } }>).true!;
+  assert.deepEqual([...on.pull_request!.paths!].sort(), [...expected, file].sort(), `${file}'s pull_request.paths are cloud_inputs`);
 });
 
 test("check-station-pr runs only on pull_request when station_tests_pr=true and is required by gate", () => {

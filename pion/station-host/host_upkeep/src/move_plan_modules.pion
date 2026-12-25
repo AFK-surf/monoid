@@ -261,7 +261,7 @@ fn repo_items_from(data : String, ws : String, to : String, entries : Array[(Str
   out
 }
 
-fn vault_items(data : String, db : sql_db::Db, ws : String) -> Result[Array[base_codec::Json], String] {
+pub fn vault_items(data : String, db : sql_db::Db, ws : String) -> Result[Array[base_codec::Json], String] {
   let out : Array[base_codec::Json] = []
   let moved = move_vault_moved_load(data)
   let mut after = ""
@@ -586,7 +586,7 @@ fn job_items(
   Ok(out)
 }
 
-fn setting_items(
+pub fn setting_items(
   data : String,
   lang : Words,
   cfg : base_codec::Json,
@@ -611,7 +611,7 @@ fn setting_items(
         ]
         if !is_moved {
           if peer_settings_err != "" {
-            fs.push(("cannot", base_codec::json_str("the other station did not answer (" + short_label(peer_settings_err) + "): try again")))
+            fs.push(("cannot", base_codec::json_str(lang.tr("station.move.sched.unanswered", []) + " (" + short_label(peer_settings_err) + ")")))
             fs.push(("again", base_codec::json_bool(true)))
           } else {
             match peer_settings.get(k) {

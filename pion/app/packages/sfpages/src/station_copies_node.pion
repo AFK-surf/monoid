@@ -114,6 +114,45 @@ fn copies_mode_of(backup : Option[core_bus::TypedCopyBackup], picked_manual : Bo
 }
 
 ///|
+/// The station of `address` among the workspace's, as the lists show it.
+fn copies_listed(listed : Option[Array[codec::Json]], address : String) -> Option[codec::Json] {
+  match listed {
+    Some(all) => collections::arr_iter(all).find_first(fn(s) { settings::text(Some(s), "station") == address })
+    None => None
+  }
+}
+
+///|
+/// What the row of a station that takes no backups says: away too where this device does not reach it, as its page then
+/// has nothing to turn on (what the station backed up from last heard, until the list is read).
+fn copies_declined_note(p : core_bus::TypedCopyPeerChoice, ws : String, listed : Option[Array[codec::Json]]) -> String {
+  let online = match copies_listed(listed, ws + p.station) {
+    Some(s) => settings::flag(Some(s), "online")
+    None => p.online
+  }
+  let declined = sf::t("web-pages.stations.copies.peerDeclined")
+  if online { declined } else { declined + " · " + sf::t("web-pages.stations.copies.peerOffline") }
+}
+
+///|
+/// The other stations to turn accepting on at, where backups are to go to others by themselves and every one said it
+/// takes none; none while one takes them or is not heard from yet (its station says it does). One gone from `listed`, the
+/// workspace's stations (None until read), has no page to go to and is left out.
+fn copies_declined_peers(backup : Option[core_bus::TypedCopyBackup], ws : String, listed : Option[Array[codec::Json]]) -> Array[core_bus::TypedCopyPeerChoice] {
+  match backup {
+    Some(b) if b.mode == "auto" => {
+      let peers = b.peers.to_array()
+      if collections::arr_iter(peers).any(fn(p) { p.accept_others }) {
+        []
+      } else {
+        collections::arr_filter(peers, fn(p) { listed is None || copies_listed(listed, ws + p.station) is Some(_) })
+      }
+    }
+    _ => []
+  }
+}
+
+///|
 /// The upload limits offered (Mbps, 0 for none), slowest first and no limit last; the station's own default among them.
 // kept across runs: a value (no element of it changes)
 // moved to 00_init_order.pion: copies_upload_steps
@@ -1134,6 +1173,13 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
   let selected_stations = fn() -> Array[String] { copies_selected_ids(backup()) }
   let ui_mode = fn() -> String { copies_mode_of(backup(), picked_manual.get()) }
   let peers = fn() { match backup() { Some(b) => b.peers.to_array(); Option::None => [] } }
+  let ws = settings::workspace_of(station) + "/"
+  let listed = fn() -> Option[Array[codec::Json]] {
+    match settings::stations_of(core, settings::Here::{ ..here(), workspace: settings::workspace_of(station) }).value {
+      Some(codec::Json::Array(all)) => Some(all)
+      _ => None
+    }
+  }
   let s3_items = fn() { match backup() { Some(b) => b.s3.to_array(); Option::None => [] } }
   let can_compact = fn() { can_edit() && (match backup() { Some(b) => b.can_compact == Some(true); Option::None => false }) && !s3_items().is_empty() }
   let compacting = signals::signal(false)
@@ -1203,7 +1249,7 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
       })
       "history" =>
       st_section_node(b, fn() { sf::t("web-pages.backup.station.history") }, ends=(fn() { true }, fn(e) {
-        sf::action_node(e, fn() { sf::t("web-pages.backup.station.historyRefresh") }, load_history, disabled=fn() { history_loading.get() }, loc="src/sfpages/station_copies_node.pion@stillfail")
+        sf::action_node(e, fn() { sf::t("web-pages.backup.station.historyRefresh") }, load_history, busy=fn() { history_loading.get() }, loc="src/sfpages/station_copies_node.pion@stillfail")
       }), fn(sec) {
         sec.reacts(online, fn(is_on) {
           if is_on && !history_loaded.untracked() && !history_loading.untracked() {
@@ -1279,6 +1325,14 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
               }
             }
           }, note=fn() { sf::t("web-pages.stations.copies.modeNote") }, disabled=saving, busy=saving, loc="src/sfpages/station_copies_node.pion@stillfail")
+          // (nowhere to go to while every other station takes none: each opens its own page, where accepting is turned on)
+          g.each(fn() { copies_declined_peers(backup(), ws, listed()) }, fn(p) { p.station }, fn(row, p) {
+            let at = signals::untracked(fn() { p.get().station })
+            if narrow_card {
+              sf::card_rule_node(row, loc="src/sfpages/station_copies_node.pion@stillfail")
+            }
+            sf::link_row_node(row, fn() { p.get().name }, fn() { (core.push)(.StationBackup(ws + at)) }, note=fn() { copies_declined_note(p.get(), ws, listed()) }, goes=true, loc="src/sfpages/station_copies_node.pion@stillfail")
+          }, loc="src/sfpages/station_copies_node.pion@stillfail")
           g.show(fn() { ui_mode() == "manual" }, fn(pm) {
             if narrow_card {
               sf::card_rule_node(pm, loc="src/sfpages/station_copies_node.pion@stillfail")
