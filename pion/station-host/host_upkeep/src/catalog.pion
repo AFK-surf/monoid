@@ -47,6 +47,7 @@ struct Catalog {
   opened : Map[String,CatalogPack]
   mut frame : String
   mut plain : Bytes
+  last_stats : CatalogCommitStats
 }
 
 fn catalog_s3[T](r : Result[T,station_replica::S3ErrorKind]) -> Result[T,String] {
@@ -219,6 +220,7 @@ fn Catalog::open(client : station_replica::S3Client, ws : String, origin : Strin
     allocated:Map::new(), unpublished:None, seed:crypto::bytes_to_hex(ca_nonce()?), seq:0, closed:false, attachment_budget:8388608,
     pending:Map::new(), opened:Map::new(),
     frame:"", plain:Bytes::new(0),
+    last_stats:CatalogCommitStats::new(),
   }
   let root = match state { Some(s) => s.root; None => None }
   match root {
@@ -591,6 +593,7 @@ fn Catalog::sweep(self : Catalog, now : Int64,
       _ => None
     }
   }
+  self.last_stats.prelist = if prelisted.is_none() { "none" } else if matched_prelist.is_some() { "hit" } else { "miss" }
   match matched_prelist {
     Some(pl) => {
       for k in pl.idx_keys { take_key(k)? }
@@ -686,13 +689,18 @@ fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone],
   let a = match self.access { Some(v) => v; None => return Err(catalog_bad) }
   let state = match self.state { Some(v) => v; None => return Err(catalog_bad) }
   if self.closed { return Err(catalog_bad) }
+  let t_commit0 = clock_monotonic_us() / 1000L
   (a.check)()?
   self.flush_bundles(if now >= 0L { now } else if events.length() > 0 { events[0].deleted_at } else { self.client.catalog_time() }, archive_releases=archive_releases)?
   for k in self.allocated.keys() { if !self.live_object(k) { return Err(catalog_bad) } }
   self.closed = true
+  let t_del_prev0 = clock_monotonic_us() / 1000L
   self.delete_retired(state,self.previous)?
+  let del_prev_ms = clock_monotonic_us() / 1000L - t_del_prev0
   let mut root = state.root
   if self.root_dirty || self.dirty.length() > 0 || self.retired.length() > 0 {
+    let t_pages0 = clock_monotonic_us() / 1000L
+    self.last_stats.dirty_pages = self.dirty.length()
     for p in self.dirty.keys() {
       let cur_id = self.pages.get(p)
       match cur_id { Some(id) => self.retired.set(self.path(id),true); None => () }
@@ -723,6 +731,7 @@ fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone],
     for k in self.root_rows.keys() { rows.set(k,self.root_rows.get(k).unwrap_or("")) }
     for k in self.retired.keys() { rows.set("-"+k,"") }
     root = Some(self.write_page("C1",catalog_encode("C1",rows))?)
+    self.last_stats.write_pages_ms = clock_monotonic_us() / 1000L - t_pages0
   }
   (a.check)()?
   let published : Array[station_replica::FenceState] = []
@@ -733,7 +742,9 @@ fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone],
     // A failed fence request can have published these keys.
     self.unpublished = None
     catalog_note_mod(self.client.target, self.ws, self.origin)
+    let t_fence0 = clock_monotonic_us() / 1000L
     let next = catalog_s3(self.fence.commit(state,a.owner,root,events))?
+    self.last_stats.fence_ms = clock_monotonic_us() / 1000L - t_fence0
     (self.stage_pending)(pending)
     (a.save)(next.pin,false)?
     if !self.archive_mutated && events.length() == 0 &&
@@ -745,7 +756,10 @@ fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone],
     Ok(())
   })?
   if published.length() == 0 { return Err(catalog_bad) }
+  let t_del0 = clock_monotonic_us() / 1000L
   self.delete_retired(published[0],self.retired.keys())?
+  self.last_stats.delete_ms = del_prev_ms + (clock_monotonic_us() / 1000L - t_del0)
+  self.last_stats.commit_ms = clock_monotonic_us() / 1000L - t_commit0
   self.committed_hash = published[0].pin.hash
   self.release_caches()
   Ok(())
