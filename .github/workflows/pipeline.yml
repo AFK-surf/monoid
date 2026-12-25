@@ -41,10 +41,10 @@ env:
   # is, its readers too: a branch that changes the station builds it all, for station-win-arm64 to run on that machine.
   BRANCH_WIN_ARM64: launcher:win32-arm64 runner:win32-arm64 agent-desktop:win32-arm64 pion-reader:win32-arm64 station-pion:win32-arm64 cli:win32-arm64 updater:win32-arm64
   BRANCH_MAC_NATIVES: launcher:darwin-arm64 runner:darwin-arm64 helper:darwin-arm64
-  # The Mac's readers, built in a job of their own (natives-mac-reader) beside natives-mac: desktop-build uses none of them
-  # and waits for natives-mac alone, never for the reader's minutes; check-mac, mac-build and the station wait for both.
-  # stillfail-cli and stillfail-updater are built there too, with the same pinned pionc.
-  BRANCH_MAC_READER: pion-reader:darwin-arm64 cli:darwin-arm64 updater:darwin-arm64
+  # The Mac's standalone Pion station tools (cli, updater), built in a job of their own (natives-mac-reader) beside
+  # natives-mac: desktop-build and check-mac use none of them, and station-bundle.sh no longer ships a separate
+  # pion-reader binary (stillfail-pion symlinks to stillfail-station-pion). main still publishes pion-reader:darwin-arm64.
+  BRANCH_MAC_READER: cli:darwin-arm64 updater:darwin-arm64
   # The Mac's full Pion station, in a job of its own (natives-mac-station-pion): neither desktop-build nor check-mac
   # waits on it.
   BRANCH_MAC_STATION_PION: station-pion:darwin-arm64
@@ -2189,8 +2189,8 @@ jobs:
   # (2026-11-17). macos-26, not macos-15: the Helper's Package.swift asks for Swift 6.2, Xcode 26's.
   # vars.MINI1 == 'off' puts main's there too.
   check-mac:
-    needs: [plan, natives-mac, natives-mac-reader]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && needs.plan.result == 'success' && needs.plan.outputs.check_mac == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
+    needs: [plan, natives-mac]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && needs.plan.result == 'success' && needs.plan.outputs.check_mac == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
     runs-on: ${{ fromJSON(github.ref == 'refs/heads/main' && vars.MINI1 != 'off' && '["self-hosted", "macos-ci"]' || '"macos-26"') }}
     timeout-minutes: 5
     env:
@@ -2256,7 +2256,7 @@ jobs:
         uses: ./.github/actions/setup
         with: { pnpm: 'false', allow-preinstalled-node: 'true' }
       - uses: ./.github/actions/natives
-        with: { manifests: "${{ format('{0} {1}', needs.natives-mac.result == 'success' && 'natives-mac' || '', needs.natives-mac-reader.result == 'success' && 'natives-mac-reader' || '') }}" }
+        with: { manifests: "${{ needs.natives-mac.result == 'success' && 'natives-mac' || '' }}" }
       - name: Mac-only checks (helper, iOS crash reports, Mac release prebuild)
         run: |
           range='${{ needs.plan.outputs.range }}'
@@ -2762,13 +2762,13 @@ jobs:
 
   # A branch: the station's bundle main would release, built with the prebuilt native parts (unsigned,
   # nothing sent). Runs on ubuntu-24.04 (testing linux-x64's builders + packing darwin-arm64's layout with both
-  # linux-x64 and darwin-arm64 branch natives restored) unless this branch rebuilt pion-reader:darwin-arm64
-  # (natives-mac-reader) or changed macOS-specific startup/packaging inputs (plan.outputs.mac_build_macos), in which
-  # case it runs on macos-15 to execute the Darwin bundle directly without burning hosted macOS slots on routine PRs.
+  # linux-x64 and darwin-arm64 branch natives restored) unless macOS-specific startup/packaging inputs changed
+  # (plan.outputs.mac_build_macos), in which case it runs on macos-15 to execute the Darwin bundle directly
+  # without burning hosted macOS slots on routine PRs.
   mac-build:
     needs: [plan, natives-build-linux, natives-readers-linux, natives-mac, natives-mac-reader, natives-mac-station-pion]
     if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && needs.plan.outputs.mac_bundle_from_host != 'true' && github.ref != 'refs/heads/main' && (needs.plan.outputs.station == 'true' || needs.plan.outputs.mac_build_macos == 'true' || needs.plan.outputs.release_smoke == 'true') && github.event_name != 'pull_request' }}
-    runs-on: ${{ (needs.natives-mac-reader.result == 'success' || needs.plan.outputs.mac_build_macos == 'true') && 'macos-15' || 'ubuntu-24.04' }}
+    runs-on: ${{ needs.plan.outputs.mac_build_macos == 'true' && 'macos-15' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps: &mac-bundle-steps
       - if: runner.os == 'Linux'
@@ -2825,7 +2825,7 @@ jobs:
   mac-build-from-host:
     needs: [plan, natives-build-linux, natives-readers-linux, natives-mac, natives-mac-reader, station-host-macos-build]
     if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && needs.station-host-macos-build.result == 'success' && github.event_name == 'merge_group' && needs.plan.outputs.mac_bundle_from_host == 'true' }}
-    runs-on: ${{ (needs.natives-mac-reader.result == 'success' || needs.plan.outputs.mac_build_macos == 'true') && 'macos-15' || 'ubuntu-24.04' }}
+    runs-on: ${{ needs.plan.outputs.mac_build_macos == 'true' && 'macos-15' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps: *mac-bundle-steps
 
