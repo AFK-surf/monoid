@@ -12,6 +12,8 @@ struct TurnEnds {
   kept_waits : Map[String, String]
   profiles : ProfilesSeen
   limit_checks : Map[String, LimitCheck]
+  // The ends that came in as the station stops, by session, left to its settling (stop_window.pion).
+  stop_kept : Map[String, (String, Option[String], TurnFailKind)]
   opens : Map[String, OpenDeadline]
   starts : Map[String, KeptStart]
   // (run_changed.pion, held_kept.pion)
@@ -20,7 +22,7 @@ struct TurnEnds {
 }
 
 fn TurnEnds::new() -> TurnEnds {
-  TurnEnds::{ gave_up: Map::new(), kept_waits: Map::new(), profiles: ProfilesSeen::new(), limit_checks: Map::new(), opens: Map::new(), starts: Map::new(), changed_runs: Map::new(), held_posts: Map::new() }
+  TurnEnds::{ gave_up: Map::new(), kept_waits: Map::new(), profiles: ProfilesSeen::new(), limit_checks: Map::new(), stop_kept: Map::new(), opens: Map::new(), starts: Map::new(), changed_runs: Map::new(), held_posts: Map::new() }
 }
 
 // Session `key` where it still goes on here: not archived, nor handed over or on its way.

@@ -2589,6 +2589,8 @@ fn actor_handle_ended_with(
   fail_kind~ : TurnFailKind = TurnFailKind::Other, slack_live~ : Option[(String, String, String, String, SlackLiveAction) -> Unit] = None,
 ) -> Bool {
   match owner.active.get(key) { Some(r) if r.turn == turn => (); _ => return false }
+  // (as the station stops, an agent gone with the machine is no crash: left to the settling, stop_window.pion)
+  if kept_for_settling(db, owner, key, turn, error, fail_kind) { return false }
   // (a turn that said it waits and a person's afresh stopped keeps what was left of its wait: `afresh_after_end`)
   let mid_left = mid_turn_wait_left(owner, key, turn, now_mono_ms)
   cancel_mid_turn_wait(owner, key)
@@ -2641,7 +2643,7 @@ fn actor_handle_ended_with(
       Some(err) => {
         let plain_err = auth_reopen_message(err)
         let is_stall_err = plain_err.contains("heard nothing from its model for ") && plain_err.ends_with(": its process was ended")
-        if (fail_kind is TurnFailKind::Auth) || (fail_kind is TurnFailKind::Silent) || is_stall_err || agent_unheard(plain_err) {
+        if (fail_kind is TurnFailKind::Auth) || (fail_kind is TurnFailKind::Silent) || is_stall_err || agent_unheard(plain_err) || (owner.leaving() && stop_cuts(err, fail_kind)) {
           match db.first("SELECT declared FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)]) {
             Ok(Some(r)) => text_column(r, "declared") != ""
             _ => false

@@ -1138,7 +1138,7 @@ fn resume_interrupted(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, 
       Ok(Some(r)) => int_column(r,"thread")
       _ => continue
     }
-    match resume_turn(w,s,e,db,owner,srow,key,thread,cut_off_words(db,key)) { Ok(_) => n = n + 1; Err(_) => () }
+    match resume_turn(w,s,e,db,owner,srow,key,thread,cut_off_words(db,owner,key)) { Ok(_) => n = n + 1; Err(_) => () }
   }
   if keys.length() > 0 && owner.box.try_send(Request::PersonChangedOverview) { wake() }
   n

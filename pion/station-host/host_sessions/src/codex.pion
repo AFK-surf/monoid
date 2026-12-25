@@ -872,7 +872,7 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
       }
       Ok(ErrorStream(_)) => ()
       Ok(Exited(detail)) => return Err(if detail != "" { "exited: Codex app-server exited (" + detail + ")" } else { "exited: Codex app-server exited" })
-      Ok(Closed) => return Err("Codex app-server disconnected")
+      Ok(Closed) => return Err(CODEX_LINE_LOST)
       Ok(Idle) => ()
       Err(e) => {
         if host_runtime::cancelled(account.stop) { break }
@@ -902,7 +902,7 @@ fn codex_actor_cleanup(account : AccountRunner, state : CodexState, handed~ : Ar
   for id in state.pending.keys() {
     match state.pending[id] {
       RateLimits(reply, _) => {
-        let _ = reply.send(Err("Codex app-server stopped"))
+        let _ = reply.send(Err(CODEX_STOPPED))
       }
       _ => ()
     }
@@ -913,11 +913,11 @@ fn codex_actor_cleanup(account : AccountRunner, state : CodexState, handed~ : Ar
       _ => break
     }
   }
-  if renewal && state.sessions.send(Request::Renewed(state.profile, "Codex app-server stopped")) { wake() }
+  if renewal && state.sessions.send(Request::Renewed(state.profile, CODEX_STOPPED)) { wake() }
   while true {
     match account.rate_limits.try_recv() {
       Ok(Some(ask)) => {
-        let _ = ask.reply.send(Err("Codex app-server stopped"))
+        let _ = ask.reply.send(Err(CODEX_STOPPED))
       }
       _ => break
     }
@@ -933,7 +933,7 @@ fn codex_actor_cleanup(account : AccountRunner, state : CodexState, handed~ : Ar
         let fk = if reason.starts_with("exited:") { TurnFailKind::Exited } else { TurnFailKind::Other }
         (reason, fk)
       }
-      _ => ("Codex app-server stopped", TurnFailKind::Other)
+      _ => (CODEX_STOPPED, TurnFailKind::Other)
     }
   }
   for key in state.turns.keys() {
