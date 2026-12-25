@@ -316,6 +316,13 @@ fn rd_rig_rows_with(
         _ => (false, false)
       }
     }
+    let offline_opt = match latest {
+      None => None
+      Some(r) => match rd_get(r, "offline") {
+        Some(base_codec::Json::Bool(b)) => Some(b)
+        _ => None
+      }
+    }
     // (a grant of one of its devices is the `devices` topic's: devices.ts)
     let grants : Array[base_codec::Json] = []
     match latest {
@@ -357,6 +364,10 @@ fn rd_rig_rows_with(
       match rd_get(l, "pool_name") { Some(base_codec::Json::Str(v)) => row.push(("poolName", base_codec::json_str(v))); _ => () }
       match rd_get(l, "isolation_mode") { Some(base_codec::Json::Str(v)) => row.push(("isolationMode", base_codec::json_str(v))); _ => () }
       row.push(("vaultAllow", base_codec::json_bool(rd_get(l, "vault_allow") is Some(base_codec::Json::Bool(true)))))
+    }
+    match offline_opt {
+      Some(b) => row.push(("offline", base_codec::json_bool(b)))
+      None => ()
     }
     if !(host is base_codec::Json::Null) {
       row.push(("host", host))

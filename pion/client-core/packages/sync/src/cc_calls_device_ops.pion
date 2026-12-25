@@ -61,7 +61,7 @@ fn ClientCore::call_device_more(self : ClientCore, id : Int64, name : String, pa
       let ws = match need("workspace") { Ok(v) => v; Err(e) => return refused(e) }
       let st = match need("station") { Ok(v) => v; Err(e) => return refused(e) }
       let device = match need("device") { Ok(v) => v; Err(e) => return refused(e) }
-      self.rig_settings_k(ws, st, Some(device), open, later)
+      self.rig_settings_k(ws, st, Some(device), Some(open), None, later)
       None
     }
     "device.scan" => {

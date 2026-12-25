@@ -382,7 +382,17 @@ fn ClientCore::call_rig_more(self : ClientCore, id : Int64, name : String, param
       }
       let ws = match need("workspace") { Ok(v) => v; Err(e) => return refused(e) }
       let rig = match need("rig") { Ok(v) => v; Err(e) => return refused(e) }
-      self.rig_settings_k(ws, rig, None, open, later)
+      self.rig_settings_k(ws, rig, None, Some(open), None, later)
+      None
+    }
+    "rig.setOffline" => {
+      let offline = match base_codec::json_get(params, "offline") {
+        Some(base_codec::Json::Bool(b)) => b
+        _ => return refused(self.rig_missing("offline"))
+      }
+      let ws = match need("workspace") { Ok(v) => v; Err(e) => return refused(e) }
+      let rig = match need("rig") { Ok(v) => v; Err(e) => return refused(e) }
+      self.rig_settings_k(ws, rig, None, None, Some(offline), later)
       None
     }
     "rig.setMode" => {
@@ -595,15 +605,16 @@ fn ClientCore::rig_revoke_k(
   })
 }
 
-/// `#setOpen` (`device` None) and `setDeviceOpen`: 免批准 on or off of rig `rig` (or of one of its devices) as its person
-/// signs it (`SettingsBody`), numbered after what the rig has as far as a station said and after what was signed here
-/// last, carried to the rig by a station.
+/// `#setOpen` / `#setOffline` (`device` None) and `setDeviceOpen`: 免批准 / offline LAN mode of rig `rig` (or of one
+/// of its devices) as its person signs it (`SettingsBody`), numbered after what the rig has as far as a station said
+/// and after what was signed here last, preserving the other rig-level flag on the shared `SettingsBody`.
 fn ClientCore::rig_settings_k(
   self : ClientCore,
   ws : String,
   rig : String,
   device : Option[String],
-  open : Bool,
+  open_opt : Option[Bool],
+  offline_opt : Option[Bool],
   k : (Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit,
 ) -> Unit {
   let (_, rname) = match self.rig_mine(ws, rig) {
@@ -615,10 +626,35 @@ fn ClientCore::rig_settings_k(
   }
   let f = self.rig_fence(ws)
   let mut known = 0.0
+  let mut best_seq = -1.0
+  let mut best_has_offline = false
+  let mut cur_open = false
+  let mut cur_offline = false
   let told = self.rig_told(ws, rig)
   for i in 0..<told.length() {
     match device {
-      None => known = rig_max(known, rig_number(told[i], "settings"))
+      None => {
+        let s = rig_number(told[i], "settings")
+        known = rig_max(known, s)
+        if s == s {
+          let has_off = match base_codec::json_get(told[i], "offline") {
+            Some(base_codec::Json::Bool(_)) => true
+            _ => false
+          }
+          if s > best_seq || (s == best_seq && has_off && !best_has_offline) {
+            best_seq = s
+            best_has_offline = has_off
+            cur_open = match base_codec::json_get(told[i], "open") {
+              Some(base_codec::Json::Bool(b)) => b
+              _ => false
+            }
+            cur_offline = match base_codec::json_get(told[i], "offline") {
+              Some(base_codec::Json::Bool(b)) => b
+              _ => false
+            }
+          }
+        }
+      }
       Some(d) => {
         let ds = present::cj_arr(told[i], "devices")
         for j in 0..<ds.length() {
@@ -629,6 +665,17 @@ fn ClientCore::rig_settings_k(
       }
     }
   }
+  if device is None {
+    match self.rigs_devices.rig_settings_last.get(ws + "\n" + rig) {
+      Some((last_seq, last_open, last_offline)) if last_seq.to_double() >= best_seq => {
+        cur_open = last_open
+        cur_offline = last_offline
+      }
+      _ => ()
+    }
+  }
+  let final_open = match open_opt { Some(v) => v; None => cur_open }
+  let final_offline = match offline_opt { Some(v) => v; None => cur_offline }
   // (what it was asked under gone already: nothing numbered, read or signed)
   match self.rig_fence_err(f) {
     Some(e) => {
@@ -646,14 +693,18 @@ fn ClientCore::rig_settings_k(
     k(Err((protocol::CoreError::{ code: "bad_response", message: i18n::tr(self.lang, "station.core.invalidReply") }, 0)))
     return
   }
-  self.rigs_devices.numbered.set(key, seq.to_int64())
+  let seq_i64 = seq.to_int64()
+  self.rigs_devices.numbered.set(key, seq_i64)
   let fields : Array[(String, base_codec::Json)] = [
     ("ws", base_codec::json_str(ws)),
     ("rig", base_codec::json_str(rig)),
-    ("seq", base_codec::json_int64(seq.to_int64())),
-    ("open", base_codec::json_bool(open)),
+    ("seq", base_codec::json_int64(seq_i64)),
+    ("open", base_codec::json_bool(final_open)),
     ("at", base_codec::json_int64(now)),
   ]
+  if device is None && final_offline {
+    fields.push(("offline", base_codec::json_bool(true)))
+  }
   let reason = match device {
     None => i18n::tr(self.lang, "core-misc.rig.reason.settings", [("name", rname)])
     Some(d) => {
@@ -668,7 +719,22 @@ fn ClientCore::rig_settings_k(
   self.rig_sign_k(f, "settings", fields, reason, None, fn(s : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     match s {
       Err(e) => k(Err((e, 0)))
-      Ok(signed) => self.rig_via_k(f, "POST", rig_path(rig, "settings"), base_codec::json_obj([("signed", signed), ("chain", self.rig_chain())]), "rig-settings", k)
+      Ok(signed) => self.rig_via_k(f, "POST", rig_path(rig, "settings"), base_codec::json_obj([("signed", signed), ("chain", self.rig_chain())]), "rig-settings", fn(r : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
+        match (device, r) {
+          (None, Ok(_)) => {
+            let skey = ws + "\n" + rig
+            let prev_seq = match self.rigs_devices.rig_settings_last.get(skey) {
+              Some((ps, _, _)) => ps
+              None => -1L
+            }
+            if seq_i64 >= prev_seq {
+              self.rigs_devices.rig_settings_last.set(skey, (seq_i64, final_open, final_offline))
+            }
+          }
+          _ => ()
+        }
+        k(r)
+      })
     }
   })
 }

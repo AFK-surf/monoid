@@ -237,6 +237,7 @@ fn rig_use_node(b : view::View, core : settings::Core, here : () -> settings::He
   let mine = fn() { settings::flag(rig(), "mine") }
   let vouched = fn() { settings::flag(rig(), "vouched") }
   let open = fn() { settings::flag(rig(), "open") }
+  let offline = fn() { settings::flag(rig(), "offline") }
   let on = fn() { [("rig", id)] }
   sf::section_node(b, fn() { sf::t("web-pages.rigs.use") }, fn(s) {
     sf::group_node(s, fn(g) {
@@ -244,7 +245,13 @@ fn rig_use_node(b : view::View, core : settings::Core, here : () -> settings::He
       g.show(fn() { mine() && vouched() }, fn(o) {
         sf::switch_row_node(o, fn() { sf::t("web-pages.rigs.open") }, open, fn(to) {
           settings::act(core, sf::t("web-pages.rigs.open"), "rig.setOpen", settings::obj([("workspace", settings::str(signals::untracked(ws))), ("rig", settings::str(id)), ("open", (if to { codec::Json::True } else { codec::Json::False }))]))
-        }, note=fn() { sf::t("web-pages.rigs.openNote") }, busy=fn() { settings::is_doing(core, ["rig.setOpen"], on()) }, loc="src/sfpages/station_rig.pion@stillfail")
+        }, note=fn() { sf::t("web-pages.rigs.openNote") }, disabled=fn() { settings::is_doing(core, ["rig.setOffline"], on()) }, busy=fn() { settings::is_doing(core, ["rig.setOpen"], on()) }, loc="src/sfpages/station_rig.pion@stillfail")
+      }, loc="src/sfpages/station_rig.pion@stillfail")
+      // 离线局域网模式: its person's switch, on the same signed settings as 免批准
+      g.show(fn() { mine() && vouched() }, fn(o) {
+        sf::switch_row_node(o, fn() { sf::t("web-pages.rigs.offline") }, offline, fn(to) {
+          settings::act(core, sf::t("web-pages.rigs.offline"), "rig.setOffline", settings::obj([("workspace", settings::str(signals::untracked(ws))), ("rig", settings::str(id)), ("offline", (if to { codec::Json::True } else { codec::Json::False }))]))
+        }, note=fn() { sf::t("web-pages.rigs.offlineNote") }, disabled=fn() { settings::is_doing(core, ["rig.setOpen"], on()) }, busy=fn() { settings::is_doing(core, ["rig.setOffline"], on()) }, loc="src/sfpages/station_rig.pion@stillfail")
       }, loc="src/sfpages/station_rig.pion@stillfail")
       g.show(fn() { !mine() && open() }, fn(o) {
         sf::link_row_node(o, fn() { sf::t("web-pages.rigs.openOn") }, fn() { }, goes=false, chevron=false, loc="src/sfpages/station_rig.pion@stillfail")

@@ -481,7 +481,7 @@ let SH_TABLE : ImmArray[String] = [
   "RigGrant S0 0:1 0:1 0:1 0:1 0:1 0:1 0:1 0:1 0:7 0:4 0:4", "request", "station", "stationName", "session", "chat", "title", "by", "timeoutKind", "timeoutSeconds", "exp", "until",
   "RigNetwork S0 0:2 2:?2 2:?2", "dht", "dhtDefault", "dhtEnvOff",
   "RigRequestRow S0 0:1 0:1 0:1 0:1 0:1 0:1 0:1 0:1 0:7 0:4 0:1 2:?1", "id", "station", "session", "chat", "title", "by", "reason", "timeoutKind", "timeoutSeconds", "at", "status", "targetStation",
-  "RigRow S0 0:1 0:1 0:1 0:1 0:1 2:?1 2:?1 2:?1 2:?1 2:?2 0:2 0:1 0:2 2:?2 0:2 0:2 0:*@RigGrant 0:*@RigRequestRow 2:?@HostRow 2:?@SoftwareVersion 2:?@RigNetwork", "id", "name", "owner", "ownerEmail", "ownerName", "managed", "poolId", "poolName", "isolationMode", "vaultAllow", "mine", "code", "vouched", "reached", "known", "open", "grants", "requests", "host", "software", "network",
+  "RigRow S0 0:1 0:1 0:1 0:1 0:1 2:?1 2:?1 2:?1 2:?1 2:?2 0:2 0:1 0:2 2:?2 0:2 0:2 2:?2 0:*@RigGrant 0:*@RigRequestRow 2:?@HostRow 2:?@SoftwareVersion 2:?@RigNetwork", "id", "name", "owner", "ownerEmail", "ownerName", "managed", "poolId", "poolName", "isolationMode", "vaultAllow", "mine", "code", "vouched", "reached", "known", "open", "offline", "grants", "requests", "host", "software", "network",
   "RigsView S0 2:?7 0:2 0:2 0:1 0:*@RigRow", "ownDeviceCount", "locked", "app", "personal", "rigs",
   "RowAgent S0 0:@RuntimeKind 0:1 2:?@Maker", "runtime", "agentText", "maker",
   "RowCreator S0 0:1", "id",

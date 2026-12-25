@@ -68,6 +68,7 @@ export const DEVICE_SHAPES: Record<string, Shape> = {
     ["reached", opt("bool"), { doc: "Whether a station reached it when it last looked; absent when none has said." }],
     ["known", "bool", { doc: "Whether a station has said how it is (`open`, `grants`)." }],
     ["open", "bool", { doc: "免批准: every chat of the workspace uses it with no grant (`rig.setOpen`)." }],
+    ["offline", opt("bool"), { doc: "Offline LAN mode: keep approved grants working while offline (`rig.setOffline`)." }],
     ["grants", vec("RigGrant")],
     ["requests", vec("RigRequestRow")],
     ["host", opt("HostRow"), { doc: "Its machine and meters as it last said them to the station that heard it last; absent while none has\nsaid them or it was not reached since." }],

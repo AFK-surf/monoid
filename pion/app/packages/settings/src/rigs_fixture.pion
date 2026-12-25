@@ -17,6 +17,7 @@ import "utf16"
 /// whose new chats were paused and those whose update was asked.
 struct RigsFixture {
   mut open : Bool
+  mut offline : Bool
   mut revoked : Bool
   mut answered : Bool
   mut vouched : Bool
@@ -45,6 +46,7 @@ fn rigs_fixture_mode(mode : String) -> Bool {
 /// As a run starts.
 fn rigs_fixture_reset() -> Unit {
   fx_rigs.open = false
+  fx_rigs.offline = false
   fx_rigs.revoked = false
   fx_rigs.answered = false
   fx_rigs.vouched = false
@@ -134,7 +136,7 @@ fn rigs_fixture_topic(mode : String) -> codec::Json {
   if true {
     if !fx_rigs.removed {
       let vouched = !locked || fx_rigs.vouched
-      rigs.push(obj([("id", str("aa11")), ("name", str(rigs_fixture_name("aa11", "build-box"))), ("owner", str("u1")), ("ownerEmail", str("lin@example.com")), ("ownerName", str("林")), ("mine", codec::Json::True), ("code", str("K7Q-2MX")), ("vouched", (if vouched { codec::Json::True } else { codec::Json::False })), ("reached", codec::Json::True), ("known", (if vouched { codec::Json::True } else { codec::Json::False })), ("open", (if fx_rigs.open { codec::Json::True } else { codec::Json::False })), ("grants", if fx_rigs.revoked || !vouched {
+      rigs.push(obj([("id", str("aa11")), ("name", str(rigs_fixture_name("aa11", "build-box"))), ("owner", str("u1")), ("ownerEmail", str("lin@example.com")), ("ownerName", str("林")), ("mine", codec::Json::True), ("code", str("K7Q-2MX")), ("vouched", (if vouched { codec::Json::True } else { codec::Json::False })), ("reached", codec::Json::True), ("known", (if vouched { codec::Json::True } else { codec::Json::False })), ("open", (if fx_rigs.open { codec::Json::True } else { codec::Json::False })), ("offline", (if fx_rigs.offline { codec::Json::True } else { codec::Json::False })), ("grants", if fx_rigs.revoked || !vouched {
         codec::Json::Array([])
       } else {
         codec::Json::Array([obj([("request", str("r-7")), ("station", str("st1")), ("stationName", str("Willow")), ("session", str("s-c1")), ("chat", str("CHAT/1")), ("title", str("修 CI")), ("by", str("zhou@example.com")), ("timeoutKind", str("idle")), ("timeoutSeconds", codec::Json::Number(3600.0, Option::None)), ("exp", codec::Json::Number(2.0e9, Option::None)), ("until", codec::Json::Number(1.9e9, Option::None))])])
@@ -145,7 +147,7 @@ fn rigs_fixture_topic(mode : String) -> codec::Json {
       }), ("software", obj([("id", str("station")), ("name", str("Station")), ("installed", codec::Json::True), ("version", str("0.1.15800")), ("latest", str("0.1.16289")), ("newer", codec::Json::True), ("downgrade", codec::Json::False), ("earlier", codec::Json::Array([])), ("channel", str("stable")), ("auto", if fx_rigs.sw_auto { codec::Json::True } else { codec::Json::False }), ("autoWhen", codec::Json::Array([])), ("updatable", codec::Json::True), ("uninstallable", codec::Json::False), ("repairable", codec::Json::False), ("state", str(if fx_rigs.sw_updating { "updating" } else { "idle" })), ("checkedAt", codec::Json::Number(fx_rigs.sw_checked_at, Option::None)), ("shownText", str("0.1.15800")), ("tipText", str("")), ("updatingText", str("正在更新")), ("failedText", str("更新失败"))])), ("network", obj([("dht", if fx_rigs.dht { codec::Json::True } else { codec::Json::False }), ("dhtDefault", codec::Json::True), ("dhtEnvOff", codec::Json::False)]))]))
     }
     let gpu = rigs_fixture_gpu_id(mode)
-    rigs.push(obj([("id", str(gpu)), ("name", str(rigs_fixture_name(gpu, "gpu-01"))), ("owner", str("u4")), ("ownerEmail", str("chen@example.com")), ("ownerName", str("陈")), ("mine", codec::Json::False), ("code", str("P4D-9TR")), ("vouched", codec::Json::True), ("reached", codec::Json::False), ("known", codec::Json::True), ("open", codec::Json::True), ("grants", codec::Json::Array([])), ("requests", codec::Json::Array([])), ("software", obj([("id", str("station")), ("name", str("Station")), ("installed", codec::Json::True), ("version", str("0.1.16289")), ("latest", str("0.1.16289")), ("newer", codec::Json::False), ("downgrade", codec::Json::False), ("earlier", codec::Json::Array([])), ("channel", str("stable")), ("auto", codec::Json::True), ("autoWhen", codec::Json::Array([])), ("updatable", codec::Json::True), ("uninstallable", codec::Json::False), ("repairable", codec::Json::False), ("state", str("idle")), ("checkedAt", codec::Json::Number(1734480000000.0, Option::None)), ("shownText", str("0.1.16289")), ("tipText", str("已是最新版本")), ("updatingText", str("正在更新")), ("failedText", str("更新失败"))])), ("network", obj([("dht", codec::Json::False), ("dhtDefault", codec::Json::False), ("dhtEnvOff", codec::Json::False)]))]))
+    rigs.push(obj([("id", str(gpu)), ("name", str(rigs_fixture_name(gpu, "gpu-01"))), ("owner", str("u4")), ("ownerEmail", str("chen@example.com")), ("ownerName", str("陈")), ("mine", codec::Json::False), ("code", str("P4D-9TR")), ("vouched", codec::Json::True), ("reached", codec::Json::False), ("known", codec::Json::True), ("open", codec::Json::True), ("offline", codec::Json::False), ("grants", codec::Json::Array([])), ("requests", codec::Json::Array([])), ("software", obj([("id", str("station")), ("name", str("Station")), ("installed", codec::Json::True), ("version", str("0.1.16289")), ("latest", str("0.1.16289")), ("newer", codec::Json::False), ("downgrade", codec::Json::False), ("earlier", codec::Json::Array([])), ("channel", str("stable")), ("auto", codec::Json::True), ("autoWhen", codec::Json::Array([])), ("updatable", codec::Json::True), ("uninstallable", codec::Json::False), ("repairable", codec::Json::False), ("state", str("idle")), ("checkedAt", codec::Json::Number(1734480000000.0, Option::None)), ("shownText", str("0.1.16289")), ("tipText", str("已是最新版本")), ("updatingText", str("正在更新")), ("failedText", str("更新失败"))])), ("network", obj([("dht", codec::Json::False), ("dhtDefault", codec::Json::False), ("dhtEnvOff", codec::Json::False)]))]))
   }
   if mode == "settings-station-tasks-org" {
     rigs.push(obj([("id", str("cc33")), ("name", str("render-01")), ("owner", str("org:o1")), ("ownerEmail", str("")), ("ownerName", str("星火实验室")), ("managed", str("org")), ("poolId", str("p1")), ("poolName", str("渲染池")), ("isolationMode", str("sandboxed")), ("vaultAllow", codec::Json::False), ("mine", codec::Json::False), ("code", str("")), ("vouched", codec::Json::True), ("reached", codec::Json::True), ("known", codec::Json::True), ("open", codec::Json::True), ("grants", codec::Json::Array([])), ("requests", codec::Json::Array([]))]))
@@ -166,6 +168,11 @@ fn rigs_fixture_call(name : String, p : Option[codec::Json]) -> Option[Result[co
     Some(Ok(obj([("token", str("made-up")), ("install", str("curl -fsSL https://still.fail/install.sh | sh -s -- 4f7c2a9e1b rig:9d2e6a41c07b")), ("installWindows", str("& ([scriptblock]::Create((irm https://still.fail/install.ps1))) 4f7c2a9e1b rig:9d2e6a41c07b")), ("installDocker", str("docker run -d --restart unless-stopped -v stillfail:/home/stillfail -e STILLFAIL_ORIGIN=https://still.fail ghcr.io/afk-surf/stillfail-station 4f7c2a9e1b rig:9d2e6a41c07b")), ("command", str("stillfail station enroll https://still.fail 4f7c2a9e1b --rig 9d2e6a41c07b"))]),),)
     "rig.setOpen" => {
       fx_rigs.open = flag(p, "open")
+      fx_changed()
+      Some(Ok(obj([("delivered", codec::Json::True)])))
+    }
+    "rig.setOffline" => {
+      fx_rigs.offline = flag(p, "offline")
       fx_changed()
       Some(Ok(obj([("delivered", codec::Json::True)])))
     }
