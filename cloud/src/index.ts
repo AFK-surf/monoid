@@ -57,7 +57,7 @@ export { Station } from "./station";
 import { sampleOwnRelay } from "./relay-load";
 import { checkServices, stageNative } from "./status";
 import { checkModels } from "./models";
-import { PROBE_EVERY_MIN, probeRelays, probeRelaysHttp } from "./probes";
+import { PROBE_EVERY_MIN, probeRelays, probeRelaysHttp, summarizeCnProbe } from "./probes";
 import { evaluateRelayQuarantine, QUARANTINE_CHECK_EVERY_MIN, relaysToProbeHttp, type QuarantineChange } from "./relay-registry";
 import { allRelayUrls, sameUrl } from "./relays";
 import { CLASSIC_SWITCH_IDS } from "./types";
@@ -701,7 +701,14 @@ async function probeAndSay(env: Env): Promise<void> {
     return relaysToProbeHttp(state.own, state.relays, lastSampled, nowSeconds());
   })().catch(() => [] as string[]);
   const [found, httpFound] = await Promise.all([probeRelays(relays, get, wait), probeRelaysHttp(silent, get, wait)]);
-  for (const [relay, lines] of found) await relayToTelemetry(env, relay, null, lines.map((fields) => ({ what: "relay probe", fields })));
+  for (const [relay, lines] of found) {
+    const cn = summarizeCnProbe(lines);
+    const entries = [
+      ...lines.map((fields) => ({ what: "relay probe", fields })),
+      ...(cn ? [{ what: "relay probe cn", fields: cn }] : []),
+    ];
+    await relayToTelemetry(env, relay, null, entries);
+  }
   for (const [relay, lines] of httpFound) await relayToTelemetry(env, relay, null, lines.map((fields) => ({ what: "relay http probe", fields })));
   const unsettled = silent.filter((relay) => !httpFound.has(relay));
   if (unsettled.length > 0) console.warn(`relay http probe: refused or unsettled, kept what was found before: ${unsettled.join(", ")}`);
