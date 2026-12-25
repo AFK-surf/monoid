@@ -42,13 +42,10 @@ test "a Pi profile signed in to Google AI Ultra is a Google account, but none of
   let planned_item = pu_json(
     "{\"key\":\"q\",\"group\":\"agy\",\"usable\":true,\"look\":false,\"state\":null,\"profile\":{\"id\":\"q\",\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\",\"plan\":\"google-ai-ultra\"},\"planText\":\"\",\"checkTone\":\"green\",\"quota\":{\"state\":\"unsupported\",\"windows\":[]}},\"members\":[{\"station\":\"ws/st\",\"profileId\":\"q\"}]}",
   )
-  let pools = cj_arr(profiles_overview([agy, ultra, planned_item], fn(_s : String) -> base_codec::Json { base_codec::Json::Null }, now, 480), "pools")
-  let said : Array[base_codec::Json] = []
-  for p in pools {
-    said.push(base_codec::json_arr([cj_at(p, "title"), cj_at(p, "ready"), cj_at(p, "total")]))
-  }
-  let got = base_codec::json_stringify(base_codec::json_arr(said))
-  pu_must(got == "[[\"Gemini\",1,1]]", "pools: " + got)
+  let pools = profiles_overview([agy, ultra, planned_item], fn(_s : String) -> base_codec::Json { base_codec::Json::Null }, now, 480).pools.items
+  let mut got = ""
+  for p in pools { got = got + p.title + " " + p.ready.to_string() + "/" + p.total.to_string() + ";" }
+  pu_must(got == "Gemini 1/1;", "pools: " + got)
 }
 
 test "Ultra profile hoists check.reauthAt and formats reauthText in viewer timezone" {

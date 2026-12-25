@@ -30,7 +30,7 @@ fn sw_slot(used : Double, burst : Double, short : Option[OvWin]) -> OvSlot {
 }
 
 fn sw_pool(slot : OvSlot) -> base_codec::Json {
-  ov_pool_of(OvSpec::{ title: "Gemini", slots: [slot] }, SW_NOW, 480)
+  ov_said(ov_pool_of(OvSpec::{ title: "Gemini", slots: [slot] }, SW_NOW, 480))
 }
 
 fn sw_says(j : base_codec::Json, want : Array[(String, String)]) -> Unit {

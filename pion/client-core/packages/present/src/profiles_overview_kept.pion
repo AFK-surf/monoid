@@ -1,4 +1,5 @@
 import "base_codec"
+import "core_bus"
 import "protocol"
 import "views"
 
@@ -8,9 +9,9 @@ struct OvKeptPool {
   accounts : Array[OvAccount]
   hours : Array[base_codec::Json]
   slots : Array[OvSlot]
-  base : base_codec::Json
-  speed : Option[base_codec::Json]
-  full : base_codec::Json
+  base : core_bus::TypedOverviewPool
+  speed : Option[core_bus::TypedPoolSpeed]
+  full : core_bus::TypedOverviewPool
 }
 
 struct OvKeptScope {
@@ -22,7 +23,7 @@ struct OvKeptScope {
   speeds : OvSpeeds
   profiles : Array[base_codec::Json]
   pools : Map[String, OvKeptPool]
-  out : base_codec::Json
+  out : core_bus::TypedProfilesOverviewView
 }
 
 /// The account's latest overviews. A hit only reads row inputs and references to the relevant pace profiles.
@@ -74,7 +75,7 @@ pub fn ProfilesOverviewMemo::has_pace_station(self : ProfilesOverviewMemo, st : 
 }
 
 pub fn ProfilesOverviewMemo::project(self : ProfilesOverviewMemo, ws : String, items : Array[base_codec::Json],
-  pace : (String) -> base_codec::Json, now_ms : Int64, offset_min : Int, said : String = "", raw : Option[Map[String, PaceRaw]] = None) -> base_codec::Json {
+  pace : (String) -> base_codec::Json, now_ms : Int64, offset_min : Int, said : String = "", raw : Option[Map[String, PaceRaw]] = None) -> core_bus::TypedProfilesOverviewView {
   self.asked += 1
   profiles_overview_of(items, pace, now_ms, offset_min, Some((self, ws)), said=said, raw~)
 }
@@ -274,14 +275,6 @@ fn ov_same_refs(a : Array[base_codec::Json], b : Array[base_codec::Json]) -> Boo
   true
 }
 
-fn ov_optional_eq(a : Option[base_codec::Json], b : Option[base_codec::Json]) -> Bool {
-  match (a, b) {
-    (Some(x), Some(y)) => base_codec::json_eq(x, y)
-    (None, None) => true
-    _ => false
-  }
-}
-
 /// A changed minute alone does not refresh a page until the next quarter.
 /// Compare the inputs before choosing the clock for all pools.
 struct OvPoolInput {
@@ -369,7 +362,7 @@ fn ov_slots(pool : OvPoolInput, h : (base_codec::Json) -> OvHours, now : Double,
 }
 
 fn profiles_overview_of(items : Array[base_codec::Json], pace : (String) -> base_codec::Json,
-  now_ms : Int64, offset_min : Int, memo : Option[(ProfilesOverviewMemo, String)], said : String = "", raw : Option[Map[String, PaceRaw]] = None) -> base_codec::Json {
+  now_ms : Int64, offset_min : Int, memo : Option[(ProfilesOverviewMemo, String)], said : String = "", raw : Option[Map[String, PaceRaw]] = None) -> core_bus::TypedProfilesOverviewView {
   let asked = (now_ms.to_double() / 60000.0).floor() * 60000.0
   let prev = match memo { Some((kept, ws)) => kept.scopes.get(ws); None => None }
   let pace_memo = match memo { Some((kept, _)) => Some(kept.pace_memo); None => None }
@@ -452,7 +445,7 @@ fn profiles_overview_of(items : Array[base_codec::Json], pace : (String) -> base
   let same_clock = same_minute && match prev { Some(v) => v.offset == offset_min; None => false }
   let h = ov_hours_by(fn(st : String) -> base_codec::Json { stations.get(st).unwrap_or(base_codec::Json::Null) }, memo=pace_memo, sources=Some(sources))
   let next : Map[String, OvKeptPool] = Map::new()
-  let pools : Array[base_codec::Json] = []
+  let pools : Array[core_bus::TypedOverviewPool] = []
   for pool in pending {
     let (slots, base) = match pool.was {
       Some(v) if same_clock && pool.same => (v.slots, v.base)
@@ -466,18 +459,19 @@ fn profiles_overview_of(items : Array[base_codec::Json], pace : (String) -> base
       _ => ov_speed_of(speeds.totals, pool.title, now)
     }
     let full = match pool.was {
-      Some(v) if physical_equal(v.base, base) && ov_optional_eq(v.speed, speed) => v.full
-      _ => match speed { Some(v) => cj_with(base, "speed", v); None => base }
+      Some(v) if physical_equal(v.base, base) && v.speed == speed => v.full
+      _ => core_bus::TypedOverviewPool::{ ..base, speed }
     }
     next.set(pool.title, OvKeptPool::{ rows: pool.rows, accounts: pool.accounts, hours: pool.hours, slots, base, speed, full })
     pools.push(full)
   }
+  let none = pools.length() == 0
   let out = match prev {
     Some(v) if unchanged => v.out
-    _ => base_codec::json_obj([("pools", base_codec::json_arr(pools))])
+    _ => core_bus::TypedProfilesOverviewView::{ pools: core_bus::Rows::of(pools) }
   }
   match memo {
-    Some((kept, ws)) => if pools.length() == 0 {
+    Some((kept, ws)) => if none {
       kept.scopes.remove(ws)
     } else {
       if kept.scopes.length() >= 8 && prev.is_none() { kept.scopes.remove(kept.scopes.keys()[0]) }
