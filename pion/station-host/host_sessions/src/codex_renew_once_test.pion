@@ -112,3 +112,31 @@ test "two renewals of a Codex login asked while the first is unanswered: its app
   debug_assert(n == 1, "asked once: " + n.to_string())
   debug_assert(told == ["Codex app-server stopped"], "let go, told once: " + told.join("|"))
 }
+
+// What a stopped app-server says of its renewals, `under_way` of them unanswered and `queued` not yet taken: which of
+// the two the second ask is as its app-server goes is up to the threads.
+fn cx_renew_left(under_way : Bool, queued : Int) -> Array[String] {
+  let box_r : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(8)
+  let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+  let account = AccountRunner::new(box, host_runtime::CancelToken::new(), Channel::new(4))
+  let sess_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
+  let sessions = match sess_r { Ok(m) => m; Err(e) => panic(e) }
+  let state = CodexState::{ profile: "plus", sessions: sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: true, waits: CodexWaits::new() }
+  if under_way { state.pending.set(2, Answer::Renew) }
+  for _ in 0..<queued { debug_assert(account.renew.send(1), "a renewal asked") }
+  codex_actor_cleanup(account, state)
+  let told : Array[String] = []
+  for r in rdl_drain_requests(sessions) {
+    match r { Request::Renewed(p, why) if p == "plus" => told.push(why); _ => () }
+  }
+  told
+}
+
+test "renewals of a Codex login left as its app-server goes are told once, under way or not yet taken" (w : World) {
+  station_sys::set_world(w)
+  for left in [(true, 0), (true, 1), (true, 2), (false, 1), (false, 2)] {
+    let told = cx_renew_left(left.0, left.1)
+    debug_assert(told == ["Codex app-server stopped"], left.0.to_string() + ", " + left.1.to_string() + ": " + told.join("|"))
+  }
+  debug_assert(cx_renew_left(false, 0).length() == 0, "none asked, none told")
+}

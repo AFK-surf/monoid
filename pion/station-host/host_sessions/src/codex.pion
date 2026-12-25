@@ -892,14 +892,13 @@ fn codex_actor_cleanup(account : AccountRunner, state : CodexState, handed~ : Ar
   let _ = account.handed.send(said.join("\n"))
   account.box.stop()
   account.holds.gone()
-  // (a renewal asked and never answered: said so, so that a lend waiting on it goes on; none asked after this)
+  // (a renewal asked and never answered: said so, so that a lend waiting on it goes on; none asked after this. Said once
+  // for one under way and any still to be taken, as an answer to it would be)
+  let mut renewal = codex_renewing(state)
   account.renew.close()
   account.rate_limits.close()
   for id in state.pending.keys() {
     match state.pending[id] {
-      Renew => {
-        if state.sessions.send(Request::Renewed(state.profile, "Codex app-server stopped")) { wake() }
-      }
       RateLimits(reply, _) => {
         let _ = reply.send(Err("Codex app-server stopped"))
       }
@@ -908,12 +907,11 @@ fn codex_actor_cleanup(account : AccountRunner, state : CodexState, handed~ : Ar
   }
   while true {
     match account.renew.try_recv() {
-      Ok(Some(_)) => {
-        if state.sessions.send(Request::Renewed(state.profile, "Codex app-server stopped")) { wake() }
-      }
+      Ok(Some(_)) => renewal = true
       _ => break
     }
   }
+  if renewal && state.sessions.send(Request::Renewed(state.profile, "Codex app-server stopped")) { wake() }
   while true {
     match account.rate_limits.try_recv() {
       Ok(Some(ask)) => {
