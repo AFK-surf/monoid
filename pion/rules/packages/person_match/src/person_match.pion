@@ -1,0 +1,113 @@
+// Pure zero-IO viewer-to-person matcher shared between Station (`readops_core::is_mine`) and
+// Client Core (`sync::viewer_matches_person`, `views::is_viewer_person`).
+import "base_codec"
+
+fn pm_ascii_lower(s : String) -> String {
+  let bs = s.to_bytes()
+  let mut changed = false
+  for i in 0..<bs.length() {
+    let b = bs[i].to_int()
+    if b >= 65 && b <= 90 {
+      changed = true
+      break
+    }
+  }
+  if !changed { return s }
+  let sb = StringBuilder::new()
+  for i in 0..<bs.length() {
+    let b = bs[i].to_int()
+    if b >= 65 && b <= 90 {
+      sb.write_byte((b + 32) as Byte)
+    } else {
+      sb.write_byte(bs[i])
+    }
+  }
+  sb.to_string()
+}
+
+fn pm_json_str(obj : base_codec::Json, key : String) -> String {
+  match obj {
+    base_codec::Json::Obj(fields) => {
+      let mut i = fields.length()
+      while i > 0 {
+        i = i - 1
+        if fields[i].0 == key {
+          return match fields[i].1 {
+            base_codec::Json::Str(s) => s
+            _ => ""
+          }
+        }
+      }
+      ""
+    }
+    _ => ""
+  }
+}
+
+fn pm_colon_tail(pid : String) -> String {
+  let bytes = pid.to_bytes()
+  let mut i = bytes.length()
+  while i > 0 {
+    i = i - 1
+    if bytes[i].to_int() == 58 {
+      return bytes.slice(i + 1, bytes.length()).to_string()
+    }
+  }
+  pid
+}
+
+fn pm_selves_has(selves : Array[String], candidate : String) -> Bool {
+  if candidate.length() == 0 { return false }
+  for i in 0..<selves.length() {
+    let su = selves[i]
+    if su.length() > 0 && su == candidate { return true }
+  }
+  false
+}
+
+fn pm_reserved_id(pid : String) -> Bool {
+  pid == "local" || pid == "system:auto" || pid.starts_with("plugin:") || pid.starts_with("channel:")
+}
+
+/// Whether `person` matches the viewer identified by `viewer_email` and linked platform `selves`.
+///
+/// - When `viewer_email` is non-empty, ASCII case-insensitive match on `person.id` or `person.email`.
+///   An empty `viewer_email` means the email was reassigned to another account and matches nothing by email.
+/// - Platform ID match against `selves` (skipping `local`, `system:auto`, `plugin:*`, `channel:*`):
+///   - `via == "slack"`: strip up to the last `:` (`slack:<connect>:<id>`, `T...:<id>`, or bare `<id>`).
+///   - `via == "feishu"`: strip up to the last `:` ONLY when `id` starts with `"slack:"`
+///     (never strip arbitrary team prefixes on `feishu`, e.g. `T012345:ou_x`).
+///   - Dead `via == "lark"` is not matched as a distinct `via` tag.
+/// - Direct non-email `selves` match (legacy bare `ou_...`, account `sub-...`, or exact stored
+///   `slack:<connect>:<id>`) rejects any candidate containing `"@"` so an email in `selves` can
+///   never match another account.
+pub fn viewer_matches_person(viewer_email : String, selves : Array[String], person : base_codec::Json) -> Bool {
+  match person {
+    base_codec::Json::Obj(_) => ()
+    _ => return false
+  }
+  let pid = pm_json_str(person, "id")
+  let email = pm_json_str(person, "email")
+  if viewer_email.length() > 0 {
+    let low_me = pm_ascii_lower(viewer_email)
+    if pid.length() > 0 && pm_ascii_lower(pid) == low_me {
+      return true
+    }
+    if email.length() > 0 && pm_ascii_lower(email) == low_me {
+      return true
+    }
+  }
+  if selves.length() == 0 || pm_reserved_id(pid) { return false }
+  let via = pm_json_str(person, "via")
+  if (via == "slack" || (via == "feishu" && pid.starts_with("slack:"))) && pid.length() > 0 {
+    let tail = pm_colon_tail(pid)
+    if !tail.contains("@") && pm_selves_has(selves, tail) { return true }
+  }
+  if pid.length() > 0 && (!pid.contains("@") || (pid.starts_with("slack:") && !pm_colon_tail(pid).contains("@"))) && pm_selves_has(selves, pid) {
+    return true
+  }
+  if email.length() > 0 && !email.contains("@") && !email.contains(":") && pm_selves_has(selves, email) {
+    return true
+  }
+  false
+}
