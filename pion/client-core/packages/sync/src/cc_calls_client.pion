@@ -7,6 +7,7 @@
 // this device keeps it). And the `connects` topic (`present`'s `connects_view.pion`).
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "protocol"
@@ -421,23 +422,20 @@ fn ClientCore::evaluate_connects_topic(self : ClientCore, id : Int64, topic : pr
   let me = if self.viewer_marks.me == "" { None } else { Some(self.viewer_marks.me) }
   let members = self.live_members_index(ws)
   let mine = match topic.param("mine") { Some(base_codec::Json::Bool(b)) => b; _ => false }
-  let (hub_waiting, hub_failing, hub_has_items) = if mine {
-    (false, None, false)
-  } else {
-    let (w, f) = self.hub_connects_wait_state(ws)
-    (w, f, self.hub_connect_has_rows(ws))
-  }
-  let held = present::connects_view(
+  let (hub_waiting, hub_failing) = if mine { (false, None) } else { self.hub_connects_wait_state(ws) }
+  let view = present::connects_view(
     stations,
     me,
     members,
     mine,
-    self.station_clock(),
+    self.lang,
     hub_waiting=hub_waiting,
     hub_failing=hub_failing,
-    hub_has_items=hub_has_items,
+    hub_can_manage=self.hub_manages(ws),
+    hub_rows=if mine { [] } else { self.hub_connect_rows(ws) },
+    offline_rows=if mine { [] } else { self.offline_connect_rows(ws, infos) },
   )
-  Some(protocol::CoreEvent::Value(id, self.with_offline_connects(ws, infos, self.with_hub_connects(ws, held, mine), mine), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::Connects(view)))
 }
 
 /// A file of the draft `key` by its id, among those taken to be sent too (`#state(key)`'s `files` and `taken.files`).

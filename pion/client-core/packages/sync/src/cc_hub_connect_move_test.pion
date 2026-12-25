@@ -180,10 +180,10 @@ test "Hub edits preserve settings omitted by the caller" {
 
 test "Hub member summaries fit the connector shape" {
   let row = hub_test_json("{\"connectId\":\"shared\",\"kind\":\"lark\",\"state\":\"connected\",\"leaseHeld\":true}")
-  let shown = present::as_shaped("Connect", hub_connect_shown(row, "en"))
-  hub_must(j_str(shown, "id") == "shared" && j_str(shown, "presence") == "online", "connector remains in the list")
-  hub_must(j_str(shown, "name") == "Lark" && j_str(shown, "placeText") == "Lark" && j_str(shown, "runtimeText") == "", "only show known configuration")
-  hub_must(j_str(hub_field(shown, "feishu"), "appSecret") == "", "the view never needs credentials")
+  let shown = hub_connect_shown(row, "en")
+  hub_must(shown.id == "shared" && shown.presence == "online", "connector remains in the list")
+  hub_must(shown.name == "Lark" && shown.place_text == "Lark" && shown.runtime_text == "", "only show known configuration")
+  hub_must(shown.feishu is Some(app) && app.app_secret == "", "the view never needs credentials")
 }
 
 test "Hub delete waits for a running connector to stop and uses its new revision" {

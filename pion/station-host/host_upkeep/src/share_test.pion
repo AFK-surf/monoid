@@ -433,3 +433,8 @@ test "lend_claude_creds answers from already-read credentials and refuses expire
   debug_assert(ask("tok-setup", 0L, "", now, now, false).is_ok(), "setup token allowed within workspace")
   debug_assert(ask_err("tok-setup", 0L, "", now, now, true) == POOL_TOO_LONG, "setup token refused for outside pool")
 }
+
+test "format_sh_log_line prefixes share logs with UTC ISO timestamp and WARN level" {
+  let line = format_sh_log_line(1700000000000L, "share: the host did not lend it: s1: peer request timed out")
+  debug_assert(line == "2023-11-14T22:13:20.000Z  WARN share: the host did not lend it: s1: peer request timed out", "got: " + line)
+}

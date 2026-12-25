@@ -297,7 +297,7 @@ test "RPC connect.bindSession sends null session for new thread and key for exis
       match top.value {
         Some(codec::Json::Object(page)) => {
           let next = page.copy()
-          next.set("bound", rpc_parse("{\"key\":\"s-old\",\"titleText\":\"Old Thread\"}"))
+          next.set("bound", rpc_parse("{\"key\":\"s-old\",\"titleText\":\"Old Thread\",\"statusText\":\"\",\"tone\":\"neutral\",\"time\":{}}"))
           match page.get("connect") {
             Some(codec::Json::Object(bot)) => {
               let next_bot = bot.copy()

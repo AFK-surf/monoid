@@ -13,15 +13,14 @@ fn csp_check(db : sql::Sql, id : String, n : Int) -> Unit {
 fn csp_compare(db : sql::Sql, cold : sql::Sql, id : String, n : Int) -> Unit {
   let connect = base_codec::json_obj([("id", base_codec::json_str(id)), ("session", base_codec::json_str("k0"))])
   let shown = fn(x : base_codec::Json) -> base_codec::Json { x }
-  let chat = fn(_key : String) -> Option[Int] { Some(7) }
-  let expected = present::connect_sessions(connect, store::sessions_listed(cold, "s"), shown, chat, "en")
+  let expected = present::connect_sessions(connect, store::sessions_listed(cold, "s"), shown)
   let rows = match store::connect_page_rows(db, "s", id, Some("k0")) {
     Some(r) => r
     None => panic("missing connect page")
   }
-  let actual = present::connect_session_page(connect, rows.0, rows.1, rows.2, shown, chat, "en")
+  let actual = present::connect_session_page(rows.0, rows.1, rows.2, shown)
   mt_must(rows.2 == n, id + " running " + rows.2.to_string())
-  mt_must(base_codec::json_stringify(base_codec::json_obj(expected)) == base_codec::json_stringify(base_codec::json_obj(actual)), "connect page matches for " + id)
+  mt_must(expected.own == actual.own && expected.bound == actual.bound && expected.running == actual.running, "connect page matches for " + id)
 }
 
 let CSP_DROP_ACTIVE : String = "DROP TRIGGER session_connect_active_put; DROP TRIGGER session_connect_active_set; DROP TRIGGER session_connect_active_drop; DROP TABLE session_connect_active_row"
