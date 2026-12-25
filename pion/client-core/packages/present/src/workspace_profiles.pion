@@ -343,7 +343,10 @@ pub fn workspace_profile_items(
   skip_station_rows : Bool = false,
 ) -> Array[base_codec::Json] {
   let cx = WpCtx::new(stations, lang, origin, overview_only=overview_only, skip_station_rows=skip_station_rows)
-  wp_items(cx, None, false).0
+  match wp_items(cx, None, false) {
+    Some((items, _)) => items
+    None => []
+  }
 }
 
 /// What `workspace_profiles` made last, kept by its caller for the next of the same workspace (`memo`): each station's
@@ -437,9 +440,13 @@ fn wp_same_list(a : Array[(Int, base_codec::Json)], b : Array[(Int, base_codec::
   true
 }
 
+/// How many profiles are read, or items made, between two looks at whether to stop.
+let WP_SLICE : Int = 16
+
 /// The items in the list's first order (`order`), each with its place in the sorted order where `sorted`; kept of
-/// `memo` and kept in it as they were where all they are made of stands.
-fn wp_items(cx : WpCtx, memo : Option[WorkspaceProfilesMemo], sorted : Bool) -> (Array[base_codec::Json], Array[WpSortKey]) {
+/// `memo` and kept in it as they were where all they are made of stands. None where `stop`, asked after each
+/// `WP_SLICE` profiles read or items made, said so: `memo` holds what is made so far beside what it held.
+fn wp_items(cx : WpCtx, memo : Option[WorkspaceProfilesMemo], sorted : Bool, stop : Option[() -> Bool] = None) -> Option[(Array[base_codec::Json], Array[WpSortKey])] {
   let stations = cx.stations
   let env = match memo {
     Some(_) => wp_env(cx)
@@ -451,7 +458,18 @@ fn wp_items(cx : WpCtx, memo : Option[WorkspaceProfilesMemo], sorted : Bool) -> 
   }
   let next_stations : Map[String, WpStationKept] = Map::new()
   let listed_by_station : Array[WpStationKept] = []
+  let mut fresh = 0
   for s in stations {
+    if fresh >= WP_SLICE {
+      fresh = 0
+      if (match stop { Some(f) => f(); None => false }) {
+        match memo {
+          Some(m) => { for at in next_stations.keys() { if next_stations.get(at) is Some(k) { m.stations.set(at, k) } } }
+          None => ()
+        }
+        return None
+      }
+    }
     let held = match memo {
       Some(m) =>
       match m.stations.get(s.station) {
@@ -468,6 +486,7 @@ fn wp_items(cx : WpCtx, memo : Option[WorkspaceProfilesMemo], sorted : Bool) -> 
         for p in listed {
           accounts.push(wp_account(p))
         }
+        fresh += listed.length()
         WpStationKept::{ overview: s.overview, joined: s.joined, listed, accounts }
       }
     }
@@ -561,7 +580,24 @@ fn wp_items(cx : WpCtx, memo : Option[WorkspaceProfilesMemo], sorted : Bool) -> 
   let items : Array[base_codec::Json] = []
   let sorts : Array[WpSortKey] = []
   let next_items : Map[String, WpItemKept] = Map::new()
+  let mut made = 0
   for key in order {
+    if made >= WP_SLICE {
+      made = 0
+      if (match stop { Some(f) => f(); None => false }) {
+        match memo {
+          Some(m) => {
+            // (its items of another making of the stations are none of this one's)
+            if !same_env { m.items = Map::new() }
+            m.env = env
+            m.stations = next_stations
+            for k in next_items.keys() { if next_items.get(k) is Some(x) { m.items.set(k, x) } }
+          }
+          None => ()
+        }
+        return None
+      }
+    }
     let at = match groups.get(key) {
       Some(xs) => xs
       None => continue
@@ -589,6 +625,7 @@ fn wp_items(cx : WpCtx, memo : Option[WorkspaceProfilesMemo], sorted : Bool) -> 
           list.push((stations[x.0], x.1))
         }
         let item = cx.item(key, list)
+        made += 1
         items.push(item)
         let sort = if sorted { wp_sort_key(item) } else { WP_NO_SORT }
         if sorted {
@@ -612,7 +649,7 @@ fn wp_items(cx : WpCtx, memo : Option[WorkspaceProfilesMemo], sorted : Bool) -> 
     }
     None => ()
   }
-  (items, sorts)
+  Some((items, sorts))
 }
 
 /// `views.ts` `PROFILE_ROW_FIELDS`: what the list's merge and an account's row read of a station's decorated profile
@@ -766,8 +803,28 @@ pub fn workspace_profiles(
   skip_station_rows : Bool = false,
   memo : Option[WorkspaceProfilesMemo] = None,
 ) -> base_codec::Json {
+  match workspace_profiles_in_turns(stations, lang, origin, overview_only=overview_only, skip_station_rows=skip_station_rows, memo=memo) {
+    Some(listed) => listed
+    None => base_codec::Json::Null
+  }
+}
+
+/// `workspace_profiles` made a slice a turn: none where `stop` said to, what is made so far kept in `memo`, of which
+/// the same call goes on.
+pub fn workspace_profiles_in_turns(
+  stations : Array[ProfilesStation],
+  lang : String,
+  origin : String,
+  overview_only : Bool = false,
+  skip_station_rows : Bool = false,
+  memo : Option[WorkspaceProfilesMemo] = None,
+  stop : Option[() -> Bool] = None,
+) -> Option[base_codec::Json] {
   let cx = WpCtx::new(stations, lang, origin, overview_only=overview_only, skip_station_rows=skip_station_rows)
-  let (made, keys) = wp_items(cx, memo, true)
+  let (made, keys) = match wp_items(cx, memo, true, stop=stop) {
+    Some(x) => x
+    None => return None
+  }
   let items = wp_sort_items(made, keys)
   let waiting : Array[String] = []
   for s in stations {
@@ -781,11 +838,11 @@ pub fn workspace_profiles(
       attention += 1
     }
   }
-  base_codec::json_obj([
+  Some(base_codec::json_obj([
     ("items", base_codec::json_arr(items)),
     ("attention", base_codec::json_int(attention)),
     ("wait", cv_wait_note(waiting, [], items.length() == 0, lang)),
-  ])
+  ]))
 }
 
 /// The list's order of two accounts (`workspaceProfiles`' sort): below zero where `a` goes first.

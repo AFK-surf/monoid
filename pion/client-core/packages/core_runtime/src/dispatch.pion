@@ -371,7 +371,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
     return
   }
   let yielding = !quiet && req is protocol::CoreRequest::Subscribe(_, t, _, _, _, _) && (t.name == "profilesOverview" || (t.name == "profiles" && t.param("rows").is_none()))
-  if yielding { sess.core.set_profiles_yield(Some(match profiles_yield { Some(f) => f; None => initial_profiles_yield(runtime_web()) })) }
+  if yielding { sess.core.set_profiles_yield(Some(match profiles_yield { Some(f) => f; None => initial_profiles_yield(runtime_web()) }), resumed=req is protocol::CoreRequest::Subscribe(id, _, _, _, _, _) && sess.core.profiles_waits(id)) }
   let reply = sess.core.with_deferred_marks_push(policy.defer_marks_push, fn() {
     sess.core.handle_request(req, read_unchanged=read_unchanged, defer_marks_push=policy.defer_marks_push, defer_prefs_push=policy.defer_prefs_push, defer_overlay_push=defer_overlay_push, deferred_overlays=deferred_overlays)
   })
