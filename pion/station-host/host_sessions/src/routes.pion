@@ -48,7 +48,8 @@ pub enum Command {
   Entries(String)
   CloseCard(String,String)
   SetTitle(String,String)
-  Settings(String,String)
+  // Its session, what is asked, and the language it was asked in (`stillfail-lang`; "": none said).
+  Settings(String,String,String)
   JobNotify(String,String)
   JobReport(String,String)
   // A job's `stillfail-job screen`: its authorization header and body.
@@ -624,7 +625,8 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     }))
     routes.pattern("POST","/admin-api/sessions/:key/settings",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
-      host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::Settings(key,json::stringify(body)), done) })
+      let lang = req.head.header("stillfail-lang").unwrap_or("")
+      host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::Settings(key,json::stringify(body),lang), done) })
     }))
     routes.pattern("POST","/admin-api/sessions/:key/archive",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))

@@ -172,7 +172,7 @@ fn bad_fast(args : base_codec::Json) -> Bool {
 fn settings_submit(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, by : String, dest : SettingsDestination, words~ : Option[host_upkeep::Words] = None) -> Option[host_http::Reply] {
   let infer = dest.agent()
   // (hub.ts POST /sessions/:key/settings: a person is told in their own words, an agent in the tool's)
-  if !infer && bad_fast(args) { return Some(said(400,words.unwrap_or(host_upkeep::config_lang(w,owner.data)).tr("station.admin.badFast",[]))) }
+  if !infer && bad_fast(args) { return Some(said_coded(words.unwrap_or(host_upkeep::config_lang(w,owner.data)),400,"station.admin.badFast")) }
   let local = fn() -> Option[host_http::Reply] { Some(settings_local(w,s,engine,db,owner,key,args,by,infer)) }
   if base_codec::json_get(args,"runtime").is_none() && base_codec::json_get(args,"model").is_none() { return local() }
   let c = match parse_peer_change(args) { Ok(Some(v)) => v; Ok(None) => return local(); Err(e) => return Some(settings_refused(e.message,args)) }

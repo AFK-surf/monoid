@@ -1888,8 +1888,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   }
                   CloseCard(id,body) => close_card(w,db,id,body,"local",owner=Some(owner),hooks=Some(engine.hooks),read=Some(remoting.events))
                   SetTitle(id,body) => set_thread_title(db,remoting,id,body)
-                  Settings(key,body) => match base_codec::json_parse(body) {
-                    Ok(args) => match settings_submit(w,s,engine,db,owner,key,args,"local",LocalSettings(done)) { Some(r) => r; None => continue }
+                  Settings(key,body,lang) => match base_codec::json_parse(body) {
+                    Ok(args) => match settings_submit(w,s,engine,db,owner,key,args,"local",LocalSettings(done),words=Some(host_upkeep::config_lang(w,data).in_lang(lang))) { Some(r) => r; None => continue }
                     _ => said(400,"invalid settings")
                   }
                   Message(id,body) => match command_message_async(w,s,engine,db,owner,waits,remoting,id,body,done) { Some(r) => r; None => continue }

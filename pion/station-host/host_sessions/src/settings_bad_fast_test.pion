@@ -21,7 +21,11 @@ test "settings: a fast that is no boolean is refused in the words of whoever ask
       let words = host_upkeep::words_for(lang)
       for args in ["{\"fast\":\"yes\"}", "{\"fast\":1,\"model\":\"opus\"}"] {
         match settings_submit(w, s, eng, db, owner, key, sched_j(args), "lin@example.com", dest, words=Some(words)) {
-          Some(r) => debug_assert(r.status == 400 && field(sched_j(r.body), "error") == words.tr("station.admin.badFast", []), r.body)
+          Some(r) => {
+            let said = sched_j(r.body)
+            debug_assert(r.status == 400 && field(said, "error") == words.tr("station.admin.badFast", []), r.body)
+            debug_assert(field(prop(said, "errorCode"), "key") == "station.admin.badFast", "its code, for an app to word: " + r.body)
+          }
           None => panic("taken: " + args)
         }
       }
