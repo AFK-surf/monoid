@@ -10,6 +10,8 @@ struct StationBackTrace {
   attrs : Array[(String, base_codec::Json)]
   way : Option[() -> Option[(Option[String], Option[String])]]
   mut opened : Bool
+  // why the stream was first opened again since the return (`opening_why`), none yet
+  mut reason : Option[String]
   mut heard : Bool
   mut requests : Int
   mut bytes : Int64
@@ -38,6 +40,7 @@ pub fn ClientCore::start_station_back(self : ClientCore, st : String, events : S
     ],
     way: self.station_host.way_readers.get(st),
     opened: false,
+    reason: None,
     heard: false,
     requests: 0,
     bytes: 0L,
@@ -78,6 +81,10 @@ fn ClientReports::finish_back(self : ClientReports, st : String, now : Int64, en
   }
   trace.attrs.push(("stillfail.back.requests", base_codec::json_int(trace.requests)))
   trace.attrs.push(("stillfail.back.bytes", base_codec::json_int64(trace.bytes)))
+  match trace.reason {
+    Some(why) => trace.attrs.push(("stillfail.back.reason", base_codec::json_str(why)))
+    None => ()
+  }
   trace.attrs.push(("stillfail.back.end", base_codec::json_str(end)))
   trace.attrs.push(("stillfail.back.end_state", base_codec::json_str(trace.end_state)))
   self.record("station.back", trace.attrs)
@@ -115,11 +122,24 @@ fn StationEvents::note_back_state(self : StationEvents) -> Unit {
   }
 }
 
+/// The stream begun again since the return, for `why`: the first says when and why, a try after it is that one's.
+fn StationEvents::back_reopening(self : StationEvents, now : Int64, why : String) -> Unit {
+  match self.back_trace() {
+    Some(t) if t.reason.is_none() && !t.opened => {
+      t.reason = Some(why)
+      t.attrs.push(("stillfail.back.reopen_ms", base_codec::json_int64(now - t.began)))
+    }
+    _ => ()
+  }
+}
+
 fn StationEvents::back_opened(self : StationEvents, now : Int64, resumed : Bool, hub : Bool) -> Unit {
   self.note_back_state()
   match self.back_trace() {
     Some(t) if !t.opened => {
       t.opened = true
+      // (a try already on its way as the app came back)
+      if t.reason.is_none() { t.reason = Some(self.handoff.why) }
       t.attrs.push(("stillfail.back.opened_ms", base_codec::json_int64(now - t.began)))
       t.attrs.push(("stillfail.back.resumed", base_codec::json_bool(resumed)))
       let way = if hub { Some((Some("hub"), None)) } else {

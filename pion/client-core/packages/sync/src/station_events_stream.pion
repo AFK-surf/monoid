@@ -678,6 +678,8 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   // `station_events_handoff.pion`)
   let adopt = self.take_probe(my_epoch)
   if adopt.is_none() { self.handoff.skip_through = None }
+  self.handoff.why = opening_why(adopt.is_some(), follow_first, previous)
+  self.back_reopening(rt.now(), self.handoff.why)
   let adopted_trace = match adopt {
     Some(p) => {
       let t = p.trace
@@ -698,6 +700,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         }
         None => ()
       }
+      t.put("stillfail.reason", base_codec::json_str(self.handoff.why))
       headers.push(t.header())
       Some((r, t))
     }
@@ -1282,6 +1285,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         self.woke.hub_sleeping = !opened_box[0] && station_sleeping(ended_err[0])
         if self.woke.sql_failed_in_stream {
           self.woke.sql_failed_in_stream = false
+          self.handoff.previous = Some(("sql_failed", if opened_at[0] >= 0L { rt.now() - opened_at[0] } else { 0L }))
           self.clear_handover()
           self.link.ended(opened_box[0], false, false, ended_err[0], cloud_offline=self.woke.cloud_offline)
           self.note_back_state()
