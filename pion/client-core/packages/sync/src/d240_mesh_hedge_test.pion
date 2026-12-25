@@ -249,6 +249,34 @@ test "d240 requests: a keyed write to a station that said it keeps writes once i
   hd_close(net, ctrl)
 }
 
+test "d240 requests: a keyed write whose stream never opens goes on a new link after 5 s, sent once" {
+  let (net, ctrl, m, link) = hd_fixture(["https://only.example.test/"])
+  let out : Array[effect::Exit[HttpReply]] = []
+  hd_request(net, ctrl, "GET", "/overview", [], out)
+  let first = hd_asked(net, "/admin/api/overview")[0]
+  net.give(first.sid, "{\"status\":200,\"headers\":{\"stillfail-idempotent\":\"1\"}}\n{}".to_bytes())
+  net.end(first.sid)
+  net.settle()
+  hd_must(out.length() == 1 && ctrl.idempotent, "the station said it keeps writes once")
+  let w : Array[effect::Exit[HttpReply]] = []
+  net.hold_ops.push("conn.openBi")
+  hd_request(net, ctrl, "POST", "/threads/1/read", [("idempotency-key", "k-1")], w)
+  net.hold_ops.clear()
+  net.settle(ms=4000)
+  hd_must(link.usable() && w.length() == 0 && hd_asked(net, "/admin/api/threads/1/read").length() == 0, "waits on its link")
+  net.settle(ms=2000)
+  let asks = hd_asked(net, "/admin/api/threads/1/read")
+  hd_must(!link.usable() && m.current(LF_B, link_scope=LF_WS).is_some(), "the stuck link gone, a new one stands")
+  hd_must(asks.length() == 1 && w.length() == 0 && asks[0].head.contains("k-1"), "sent once, on the new link")
+  net.answer(asks[0], 200, "{}")
+  net.settle()
+  hd_must(w.length() == 1 && w[0] is effect::Exit::Succeeded(_), "answered")
+  net.answer_held("conn.openBi")
+  net.settle()
+  hd_must(hd_asked(net, "/admin/api/threads/1/read").length() == 1 && w.length() == 1, "the stream that opens late carries nothing")
+  hd_close(net, ctrl)
+}
+
 test "d240 requests: a slow GET is asked on a standby way as well, a read stripped of its wire-only marks" {
   let a = "https://fast.example.test/"
   let b = "https://standby.example.test/"

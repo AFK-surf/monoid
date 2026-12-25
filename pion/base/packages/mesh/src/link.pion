@@ -364,6 +364,8 @@ pub struct Link {
   pub endpoint : base_codec::Json
   // Its mesh owns the stream leases. Closing the mesh clears this shared cell.
   mut streams : Int
+  // those of them still being opened (`open_watch.pion`)
+  openings : Openings
   owner : Array[Option[Mesh]]
 }
 
@@ -1026,7 +1028,7 @@ fn Link::sent_k(
     None => ()
   }
   let ended = self.stream_began()
-  open_on_k(self.sh, self.conn, self.fibers, self.gone, fn(sex : effect::Exit[Stream]) -> Unit {
+  self.open_watched_k(head, fn(sex : effect::Exit[Stream]) -> Unit {
     match sex {
       effect::Exit::Interrupted => {
         ended()
@@ -1168,6 +1170,7 @@ fn Link::stream_began(self : Link) -> () -> Unit {
   fn() -> Unit {
     if !ended[0] {
       ended[0] = true
+      self.openings_own_ends()
       self.streams -= 1
       self.tell_streams()
     }

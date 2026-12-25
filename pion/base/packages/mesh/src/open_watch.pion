@@ -1,0 +1,175 @@
+// A stream that never opens on a link that is up. QUIC opens a stream at once while the other end has room for one,
+// whatever the network does, so an open left waiting means the other end gives no room back: its pings are answered
+// and nothing asked gets through. The link is then taken for gone (`Mesh::drop_way`), and what waited fails as on any
+// link lost: its request, never sent, goes on another way or a new dial.
+//
+// Only opening is judged. A request whose stream did open is never taken for lost here, however long its answer takes.
+
+import "base_codec"
+import "effect"
+
+/// How long a stream may take to open before its link is taken for gone.
+pub let open_stuck_ms : Int = 5000
+
+/// How late the watch may wake before the wait counts for nothing: the program slept, and what came meanwhile is not
+/// read yet.
+let open_late_ms : Int = 1000
+
+/// How long after a link was taken for gone so another of the same place may be: a place whose every link sticks is
+/// not dialled in a loop.
+pub let open_drop_gap_ms : Int = 60000
+
+/// The streams of our own open on a link from which one that waits says nothing of the other end: an end gives room
+/// for 100, so these alone may fill it, and what they leave is given back only a round trip after they end.
+let open_own_full : Int = 90
+
+/// An open that took this long is said (`mesh.open`).
+let open_said_ms : Int = 1000
+
+/// The streams of a link still being opened, oldest first, and the one timer that watches them.
+struct Openings {
+  mut waiting : Array[OpenWait]
+  mut timer : Option[effect::Fiber[Unit]]
+  /// When something here last explained a wait (our own streams filled the link, the program slept): waits count from
+  /// then at the earliest.
+  mut excused_at : Int64
+  mut dropped : Bool
+}
+
+struct OpenWait {
+  uid : Int
+  since : Int64
+}
+
+fn Openings::new() -> Openings {
+  Openings::{ waiting: [], timer: None, excused_at: 0L, dropped: false }
+}
+
+/// Opens a stream for a request, watched until it opens. `head` is the request's, read for its trace alone and only
+/// where opening was slow.
+fn Link::open_watched_k(self : Link, head : (Bool) -> String, k : (effect::Exit[Stream]) -> Unit) -> Unit {
+  let one = OpenWait::{ uid: next_uid(), since: self.sh.rt.now() }
+  self.openings.waiting.push(one)
+  self.watch_openings(open_stuck_ms)
+  open_on_k(self.sh, self.conn, self.fibers, self.gone, fn(ex : effect::Exit[Stream]) -> Unit {
+    let own = self.own_open()
+    self.opening_over(one)
+    let took = (self.sh.rt.now() - one.since).to_int()
+    if took >= open_said_ms {
+      self.say_open(head, took, own, match ex {
+        effect::Exit::Succeeded(_) => "opened"
+        effect::Exit::Interrupted => "left"
+        effect::Exit::Failed(_) => if self.openings.dropped { "replaced" } else { "lost" }
+      })
+    }
+    k(ex)
+  })
+}
+
+fn Link::opening_over(self : Link, one : OpenWait) -> Unit {
+  let kept : Array[OpenWait] = []
+  for w in self.openings.waiting {
+    if w.uid != one.uid { kept.push(w) }
+  }
+  self.openings.waiting = kept
+  if kept.length() == 0 {
+    match self.openings.timer {
+      Some(f) => {
+        self.openings.timer = None
+        f.interrupt()
+      }
+      None => ()
+    }
+  }
+}
+
+/// The streams of our own that did open.
+fn Link::own_open(self : Link) -> Int {
+  self.streams - self.openings.waiting.length()
+}
+
+/// One of our own is about to end: where they filled the link until now, the wait for the room it leaves starts here.
+fn Link::openings_own_ends(self : Link) -> Unit {
+  if self.own_open() >= open_own_full { self.openings.excused_at = self.sh.rt.now() }
+}
+
+fn Link::watch_openings(self : Link, wait : Int) -> Unit {
+  if self.openings.timer.is_some() { return }
+  let due = self.sh.rt.now() + wait.to_int64()
+  self.openings.timer = Some(self.fibers.fork_named("mesh open watch", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    effect::sleep_k(wait, fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(_) => {
+          self.openings.timer = None
+          self.judge_openings(due)
+          fk(effect::Exit::Succeeded(()))
+        }
+        other => fk(other)
+      }
+    })
+  }))
+}
+
+fn Link::judge_openings(self : Link, due : Int64) -> Unit {
+  let waiting = self.openings.waiting
+  if waiting.length() == 0 || self.openings.dropped || self.ended_as_told().is_some() { return }
+  let now = self.sh.rt.now()
+  if now - due > open_late_ms.to_int64() || self.own_open() >= open_own_full {
+    self.openings.excused_at = now
+    self.watch_openings(open_stuck_ms)
+    return
+  }
+  let since = if waiting[0].since > self.openings.excused_at { waiting[0].since } else { self.openings.excused_at }
+  let waited = (now - since).to_int()
+  if waited < open_stuck_ms {
+    self.watch_openings(open_stuck_ms - waited)
+    return
+  }
+  guard self.owner[0] is Some(mesh) else {
+    self.openings.dropped = true
+    self.close(reason="lost")
+    return
+  }
+  let place = Place::{ link_scope: self.link_scope, peer: self.peer }.map_key()
+  match mesh.open_dropped_at.get(place) {
+    Some(at) if now - at < open_drop_gap_ms.to_int64() => {
+      self.watch_openings((at + open_drop_gap_ms.to_int64() - now).to_int())
+      return
+    }
+    _ => ()
+  }
+  mesh.open_dropped_at.set(place, now)
+  self.openings.dropped = true
+  mesh.record("open", fn() -> String {
+    station_tag(self.peer) + " stuck " + waited.to_string() + "ms, " + waiting.length().to_string() + " waiting, link dropped"
+  })
+  mesh.drop_way(self.peer, link=Some(self), link_scope=self.link_scope)
+}
+
+/// The slow open said as a span of the request that waited: how long, how it ended, and how many streams of our own
+/// were open meanwhile. A slow request with none waited for its answer.
+fn Link::say_open(self : Link, head : (Bool) -> String, took : Int, own : Int, outcome : String) -> Unit {
+  guard self.owner[0] is Some(mesh) else { return }
+  let s = mesh.span("mesh.open", self.peer, parent=head_traceparent(head(false)))
+  let set = s.own_fn
+  set("ms", SpanValue::Int(took.to_int64()))
+  set("streams", SpanValue::Int(own.to_int64()))
+  set("outcome", SpanValue::Str(outcome))
+  if outcome == "replaced" || outcome == "lost" {
+    let failed = s.fail_fn
+    failed()
+  }
+  let end = s.end_fn
+  end()
+}
+
+fn head_traceparent(line : String) -> Option[String] {
+  match base_codec::json_parse(line) {
+    base_codec::JsonParseResult::Ok(head) =>
+    match base_codec::json_get(head, "headers") {
+      Some(headers) => json_get_str(headers, "traceparent")
+      None => None
+    }
+    base_codec::JsonParseResult::Err(_) => None
+  }
+}
