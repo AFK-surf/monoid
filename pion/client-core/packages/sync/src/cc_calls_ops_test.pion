@@ -805,6 +805,25 @@ test "memory.put: PUT /memory with path, text and baseHash, and the memory read 
   }
 }
 
+test "session.new: each says a client key of its own, by which its station knows it asked again after a restart" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  core.set_online(true)
+  let keys : Array[String] = []
+  for id in ["41", "42"] {
+    let _ = core.handle_wire("{\"id\":" + id + ",\"call\":\"session.new\",\"params\":{\"station\":\"" + OPS_WS + "/st1\",\"runtime\":\"claude\"}}")
+    let _ = rt.run_ready()
+    cc_calls_ops_must(st.seen.length() == keys.length() + 1 && st.seen[keys.length()] == "POST /sessions", "asked of its station")
+    let body = match base_codec::json_parse(bytes_to_str(st.bodies[keys.length()])) { base_codec::JsonParseResult::Ok(j) => j; base_codec::JsonParseResult::Err(e) => panic(e) }
+    cc_calls_ops_must(j_str(body, "runtime") == "claude", "what was asked")
+    keys.push(j_str(body, "clientKey"))
+  }
+  // (the stand-in shell draws zeros: 16 bytes drawn for each)
+  cc_calls_ops_must(keys[0].length() == 32 && keys[1].length() == 32, "a key each: " + keys.join(", "))
+}
+
 test "profile.retryLimit: POST /profiles/:id/retry-limit of the account's station, nothing in its body" {
   let params = base_codec::json_obj([("station", base_codec::json_str(OPS_WS + "/st1")), ("id", base_codec::json_str("a/b"))])
   match ops_request("profile.retryLimit", params) {

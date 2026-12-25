@@ -200,6 +200,7 @@ HOST_ENGINES_TESTS_EXACT = frozenset({
     "pion/station-host/tests/e2e/cross-engine-move-items.test.ts",
     "pion/station-host/tests/e2e/cross-engine-front.test.ts",
     "pion/station-host/tests/e2e/cross-engine-front-stall.test.ts",
+    "pion/station-host/tests/e2e/cross-engine-writes-once.test.ts",
     "pion/station-host/tests/e2e/inbound-taken-engines.test.ts",
     "pion/station-host/tests/e2e/whole-move-workspaces.test.ts",
     "pion/station-host/tests/e2e/waiting-timers-handover.test.ts",
@@ -314,6 +315,7 @@ HOST_E2E_ONLY_EXACT = frozenset({
     "pion/station-host/tests/e2e/vault-plain.test.ts",
     "pion/station-host/tests/e2e/ways-told.test.ts",
     "pion/station-host/tests/e2e/whole-move.test.ts",
+    "pion/station-host/tests/e2e/writes-once-restart.test.ts",
     "pion/station-host/tests/e2e/xshare-caller-transport.test.ts",
     "pion/station-host/tests/e2e/xshare-workspaces.test.ts",
 })

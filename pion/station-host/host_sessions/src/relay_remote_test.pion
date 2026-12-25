@@ -4,9 +4,11 @@ import "base_codec"
 import "host_connects"
 import "host_runtime"
 import "host_shim"
+import "host_upkeep"
 import "sql_db"
 import "station_jobs"
 import "station_mesh"
+import "station_ops"
 import "station_store"
 import "station_sys"
 
@@ -498,10 +500,11 @@ test "T7 relay_remote: honest 504 outcome_unknown and 500 local_commit_failed pa
   debug_assert(!is_relay_outcome_unknown_err("channel_not_found"), "business refusal is NOT outcome_unknown")
   debug_assert(!is_relay_outcome_unknown_err("connect_refused: not_in_channel"), "connect_refused is NOT outcome_unknown")
 
-  let j504 = relay_outcome_unknown_json("peer request timed out")
+  let en = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  let j504 = relay_outcome_unknown_json(en)
   debug_assert(field(j504, "code") == "outcome_unknown", "504 code")
   debug_assert(field(j504, "stage") == "begin", "504 stage")
-  debug_assert(field(j504, "error") == "peer request timed out", "504 error")
+  debug_assert(field(j504, "error") == "It may have been sent. Check there first, and send again only if it's missing" && field(prop(j504, "errorCode"), "key") == "station.outcomeUnknown.relay", "504 error")
 
   let rw = RelayWrite::{
     session: "s1", connect: "sl-peer@st-2", surface: "slack:T1", channel: "C1", thread_ts: "300.1", begun_ts: "300.1",
@@ -984,7 +987,7 @@ test "T16 relay_remote: scoped hub idempotency key, channel mismatch, target col
   }
   let gate_aborted : Mutex[Array[Int]] = Mutex::new([1])
   let reply_ch : Channel[Result[Int64, String]] = Channel::new(1)
-  let req = RelayCommitTargetReq::{ write: rw_gate, gate: gate_aborted, reply: reply_ch }
+  let req = RelayCommitTargetReq::{ write: rw_gate, receipt: None, gate: gate_aborted, reply: reply_ch }
   let gate_res = handle_relay_commit_target_req(w, db, owner, claims, "ws_1", req)
   debug_assert(match gate_res { Err(e) => e.contains("aborted after timeout"); Ok(_) => false }, "gate=1 aborts commit")
   let new_cnt = match db.first("SELECT COUNT(*) AS n FROM threads WHERE channel='C16_NEW'", []) {
@@ -993,7 +996,7 @@ test "T16 relay_remote: scoped hub idempotency key, channel mismatch, target col
   }
   debug_assert(new_cnt == 0, "gate=1 must not write target thread to DB")
   // Unconfirmed 504 JSON shape when gate was already 2 (actor committing):
-  let j_unc = relay_local_commit_unconfirmed_json(rw_gate, "timed out while committing")
+  let j_unc = relay_local_commit_unconfirmed_json(rw_gate, host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() })
   debug_assert(field(j_unc, "code") == "outcome_unknown" && field(j_unc, "stage") == "local_commit_unconfirmed" && prop(j_unc, "doNotRetry") is Bool(true), "504 local_commit_unconfirmed shape")
 
   db.close()
@@ -1553,7 +1556,7 @@ test "T19 relay_remote: concurrent places/open, 429 deadline+default, mixed-vers
       let _ = bar_a.send(())
     })
     let _ = bar_a.recv_timeout(5000L)
-    let _ = handle_relay_commit_target_req(w, db, owner, claims, "ws_1", RelayCommitTargetReq::{ write: rw_race, gate: race_gate_a, reply: race_ch_a })
+    let _ = handle_relay_commit_target_req(w, db, owner, claims, "ws_1", RelayCommitTargetReq::{ write: rw_race, receipt: None, gate: race_gate_a, reply: race_ch_a })
   })
   debug_assert(wait_unconfirmed_a.load() == 0, "production relay_commit_wait_outcome returned confirmed abort (unconf=false)")
   let committed_rows_a = match db.first("SELECT COUNT(*) AS c FROM threads WHERE channel='CR' AND thread_ts='9.1'", []) {
@@ -1583,7 +1586,7 @@ test "T19 relay_remote: concurrent places/open, 429 deadline+default, mixed-vers
       owner,
       claims,
       "ws_1",
-      RelayCommitTargetReq::{ write: rw_race, gate: race_gate_b, reply: race_ch_b },
+      RelayCommitTargetReq::{ write: rw_race, receipt: None, gate: race_gate_b, reply: race_ch_b },
       on_enter=Some(fn() {
         let _ = entered_b.send(())
         let _ = release_b.recv_timeout(5000L)

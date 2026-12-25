@@ -682,8 +682,9 @@ export class Drive {
 
   /// Put in the machine's trash (./trash.ts), as its own file browser does (through still.fail Helper, macOS's own, in
   /// a folder macOS protects): `no_trash` where none takes it, for the asker to say whether it goes for good.
-  /// `permanent`: removed, a folder with all it holds. The root itself is not.
-  remove(root: string, path: string, anywhere = false, permanent = false): Promise<void> {
+  /// `permanent`: removed, a folder with all it holds. The root itself is not. `begin`: told just before it goes, which it
+  /// does not where that throws.
+  remove(root: string, path: string, anywhere = false, permanent = false, begin?: () => void): Promise<void> {
     return this.#run(async () => {
       const at = await this.place(root, path, anywhere);
       if (at.parts.length === 0) throw new DriveError("invalid_request", "the root itself is not removed");
@@ -691,12 +692,37 @@ export class Drive {
       try {
         // A link is removed as a link, not what it points at.
         await at.fs.lstat(at.entry);
+        begin?.();
         if (!permanent) {
           if ((await at.fs.trash(at.entry, (this.deps.now ?? wallNow)(), this.deps.home)) === null) throw new DriveError("no_trash", "no trash takes it here");
           return;
         }
         await at.fs.remove(at.entry);
       } catch (e) {
+        throw failed(e);
+      }
+    });
+  }
+
+  /// Whether what a removal names is there: a link as a link, not what it points at. A root that is no folder now (a
+  /// disk taken out, a link to it left) is refused, never taken for its content gone.
+  stillThere(root: string, path: string, anywhere = false): Promise<boolean> {
+    return this.#run(async () => {
+      const at = await this.place(root, path, anywhere);
+      if (at.parts.length === 0) throw new DriveError("invalid_request", "the root itself is not removed");
+      try {
+        // (a root outside the protected folder what is asked is in: the Helper is asked within that folder alone)
+        const top = await (at.fs.helper && (await this.#locked(at.top)) === null ? direct : at.fs).stat(at.top);
+        if (!top.dir) throw new DriveError("not_a_directory", "that is not a folder");
+      } catch (e) {
+        throw failed(e);
+      }
+      try {
+        await at.fs.lstat(at.entry);
+        return true;
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" || code === "ENOTDIR") return false;
         throw failed(e);
       }
     });

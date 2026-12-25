@@ -937,12 +937,8 @@ fn is_relay_definite_refusal_err(err : String) -> Bool {
 }
 
 /// JSON body for `504` when target `begin` outcome is unknown (no blind retry).
-fn relay_outcome_unknown_json(err : String) -> base_codec::Json {
-  base_codec::json_obj([
-    ("error", base_codec::json_str(err)),
-    ("code", base_codec::json_str("outcome_unknown")),
-    ("stage", base_codec::json_str("begin")),
-  ])
+fn relay_outcome_unknown_json(words : host_upkeep::Words) -> base_codec::Json {
+  with_key(outcome_unknown_json(words, "station.outcomeUnknown.relay"), "stage", base_codec::json_str("begin"))
 }
 
 /// JSON body for `500` when the external platform message was already sent, but post-send metadata,
@@ -975,9 +971,11 @@ fn relay_local_commit_failed_json(r : RelayWrite, err : String) -> base_codec::J
 }
 
 /// JSON body for `504` when waiting for `RelayCommitTarget` timed out after the actor already started committing.
-fn relay_local_commit_unconfirmed_json(r : RelayWrite, err : String) -> base_codec::Json {
+fn relay_local_commit_unconfirmed_json(r : RelayWrite, words : host_upkeep::Words) -> base_codec::Json {
+  let key = "station.outcomeUnknown.relay"
   base_codec::json_obj([
-    ("error", base_codec::json_str(err)),
+    ("error", base_codec::json_str(words.tr(key, []))),
+    ("errorCode", station_ops::notice_code(key)),
     ("code", base_codec::json_str("outcome_unknown")),
     ("stage", base_codec::json_str("local_commit_unconfirmed")),
     ("channel", base_codec::json_str(r.channel)),

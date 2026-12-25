@@ -284,6 +284,8 @@ pub enum Request {
   RelayRelease(String,String,String)
   RelayCommitTarget(RelayCommitTargetReq)
   RelayOriginPosted(RelayOriginPostedReq)
+  // A keyed write done outside the store, kept as begun or answered (write_receipts.pion).
+  KeptWrite(host_mesh::WriteReceipt,KeptWriteStep)
   // These connects (\n-joined ids) to stop taking what their platforms say, told true once they did and what they
   // took before is in the store (a whole move's, before its chats go).
   ConnectsPause(String,Channel[Bool])
