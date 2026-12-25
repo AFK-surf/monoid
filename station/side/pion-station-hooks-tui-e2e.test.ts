@@ -15,6 +15,7 @@
 //    byte-for-byte stdout lifecycle frame parity, clean exit, and zero orphan processes.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync, type ChildProcess, type SpawnSyncReturns } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   copyFileSync,
@@ -528,12 +529,31 @@ test("3. claude-tui hook: byte-for-byte Node parity on SessionStart, UserPromptS
   };
 
   const longErr = "E".repeat(1650);
+  const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
   const hookPayloads = [
     JSON.stringify({ session_id: "rt-sess-42", hook_event_name: "SessionStart" }),
     JSON.stringify({
       session_id: "rt-sess-42",
       hook_event_name: "UserPromptSubmit",
       prompt: '<pasted_content id="p-1">\nhello from paste\nline 2\n</pasted_content>',
+    }),
+    // FB-273: Claude Code 2.1.358 wrapper (\n\n + closing id + trailing \n)
+    JSON.stringify({
+      session_id: "rt-sess-42",
+      hook_event_name: "UserPromptSubmit",
+      prompt: '\n\n<pasted_content id="92b1">\n<station_message>\nline 1\nline 2\n</station_message>\n</pasted_content id="92b1">\n',
+    }),
+    // FB-273: 2.1.358 wrapper with extra open attrs + inner escaped <pasted_content> tags + word boundary
+    JSON.stringify({
+      session_id: "rt-sess-42",
+      hook_event_name: "UserPromptSubmit",
+      prompt: '\n\n<pasted_content id="92b1" path="/tmp/paste.txt">\n<station_message>\n<\\pasted_content id="dead">\n<\\/pasted_content>\n<\\PASTED_CONTENT>\n<pasted_content_other>\n</station_message>\n</pasted_content id="92b1">\n',
+    }),
+    // FB-273: Mismatched open/close ids must NOT be stripped
+    JSON.stringify({
+      session_id: "rt-sess-42",
+      hook_event_name: "UserPromptSubmit",
+      prompt: '<pasted_content id="92b1">\nhello\n</pasted_content id="other">',
     }),
     JSON.stringify({
       session_id: "rt-sess-42",
@@ -561,8 +581,23 @@ test("3. claude-tui hook: byte-for-byte Node parity on SessionStart, UserPromptS
     if (okSrv.received.length > before) pionEvents.push(okSrv.received[okSrv.received.length - 1]!);
   }
 
-  assert.equal(nodeEvents.length, 3, "expected 3 forwarded hook events from Node");
+  assert.equal(nodeEvents.length, 6, "expected 6 forwarded hook events from Node");
   assert.deepEqual(pionEvents, nodeEvents, "Pion claude-tui hook events must match Node byte-for-byte");
+  assert.equal(
+    (JSON.parse(nodeEvents[2]!) as { prompt: string }).prompt,
+    sha256("<station_message>\nline 1\nline 2\n</station_message>"),
+    "2.1.358 pasted_content wrapper must unwrap to exact inner digest",
+  );
+  assert.equal(
+    (JSON.parse(nodeEvents[3]!) as { prompt: string }).prompt,
+    sha256('<station_message>\n<pasted_content id="dead">\n</pasted_content>\n<PASTED_CONTENT>\n<pasted_content_other>\n</station_message>'),
+    "2.1.358 inner escaped pasted_content tags must normalize idempotently while keeping word boundary",
+  );
+  assert.equal(
+    (JSON.parse(nodeEvents[4]!) as { prompt: string }).prompt,
+    sha256('<pasted_content id="92b1">\nhello\n</pasted_content id="other">'),
+    "mismatched open/close pasted_content ids must not be stripped",
+  );
 
   // Bridge refusal -> non-zero exit
   const badSrv = await startHookTcpServer("nope\n");
@@ -833,7 +868,10 @@ process.stdin.on("data", (chunk) => {
     const pasted = buf.slice(start + 6, end);
     buf = buf.slice(end + 7);
     report.pasted = pasted;
-    runHook({ session_id: process.env.STILLFAIL_RUNTIME_SESSION_ID, hook_event_name: "UserPromptSubmit", prompt: pasted });
+    const hookPrompt = process.env.FAKE_PASTE_21358 === "1"
+      ? "\\n\\n<pasted_content id=\\"92b1\\">\\n" + pasted.replace(/<(\\/?pasted_content\\b)/gi, "<\\\\$1") + "\\n</pasted_content id=\\"92b1\\">\\n"
+      : pasted;
+    runHook({ session_id: process.env.STILLFAIL_RUNTIME_SESSION_ID, hook_event_name: "UserPromptSubmit", prompt: hookPrompt });
     report.steps.push("user_prompt_submit");
     if (process.env.FAKE_STOP_FAILURE === "1") {
       runHook({
@@ -864,7 +902,7 @@ process.stdin.on("end", () => process.exit(0));
 
   // Keep bridge stdin OPEN until BOTH init AND result frames arrive on stdout (proving result came
   // from Stop / StopFailure hook, never from early stdin EOF close()), then end stdin for clean exit.
-  function runBridgeTurn(cmd: string, args: string[], extraEnv: Record<string, string>, spawnCwd: string = emptyCwd): Promise<AsyncRunResult> {
+  function runBridgeTurn(cmd: string, args: string[], extraEnv: Record<string, string>, spawnCwd: string = emptyCwd, inputLine: string = turnInput): Promise<AsyncRunResult> {
     return new Promise((resolve, reject) => {
       const child = spawn(cmd, args, {
         cwd: spawnCwd,
@@ -898,7 +936,7 @@ process.stdin.on("end", () => process.exit(0));
         clearTimeout(timer);
         resolve({ status: code, signal, stdout, stderr });
       });
-      child.stdin?.write(turnInput);
+      child.stdin?.write(inputLine);
     });
   }
 
@@ -1023,8 +1061,42 @@ process.stdin.on("end", () => process.exit(0));
   );
   assert.deepEqual(psym.steps, ["tools_listed", "session_start", "user_prompt_submit", "stop"]);
 
+  // (e) FB-273: Claude Code 2.1.358 pasted_content wrapper + inner tag escape round-trip (Node vs Pion native)
+  const paste21358Input = JSON.stringify({
+    type: "user",
+    message: {
+      content: [{ text: 'check <pasted_content id="dead">\ninner\n</pasted_content>\n<PASTED_CONTENT>\n<pasted_content_other>' }],
+    },
+  }) + "\n";
+  const node21358Report = join(dir, "node-21358-report.json");
+  const pion21358Report = join(dir, "pion-21358-report.json");
+  const n21358Res = await runBridgeTurn(
+    process.execPath,
+    [claudeTuiMjs, process.execPath, fakeRunner, "/usr/bin/fake-claude", "--settings", initialSettings, "--mcp-config", initialMcp],
+    { FAKE_REPORT_FILE: node21358Report, FAKE_PASTE_21358: "1" },
+    emptyCwd,
+    paste21358Input,
+  );
+  const p21358Res = await runBridgeTurn(
+    bin,
+    ["claude-tui", process.execPath, fakeRunner, "/usr/bin/fake-claude", "--settings", initialSettings, "--mcp-config", initialMcp],
+    { FAKE_REPORT_FILE: pion21358Report, FAKE_PASTE_21358: "1" },
+    emptyCwd,
+    paste21358Input,
+  );
+  assert.equal(n21358Res.status, 0, `Node 2.1.358 bridge stderr: ${n21358Res.stderr}`);
+  assert.equal(p21358Res.status, 0, `Pion 2.1.358 bridge stderr: ${p21358Res.stderr}`);
+  assert.equal(p21358Res.stdout, n21358Res.stdout, "2.1.358 pasted_content round-trip stdout must match Node byte-for-byte");
+  assert.equal(
+    p21358Res.stdout,
+    '{"type":"system","subtype":"init"}\n{"type":"result","is_error":false,"result":""}\n',
+    "2.1.358 pasted_content round-trip must succeed without premature-stop error",
+  );
+  const p21358 = JSON.parse(readFileSync(pion21358Report, "utf8")) as RunnerReport;
+  assert.deepEqual(p21358.steps, ["tools_listed", "session_start", "user_prompt_submit", "stop"]);
+
   // Verify zero orphan processes across all Pion runs.
-  for (const pid of [pr.pid, pm.pid, pfr.pid, prel.pid, psym.pid]) {
+  for (const pid of [pr.pid, pm.pid, pfr.pid, prel.pid, psym.pid, p21358.pid]) {
     let alive = true;
     try {
       process.kill(pid, 0);
