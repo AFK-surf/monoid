@@ -454,8 +454,8 @@ let CHAT_AT_WORK_INDEX : String = "CREATE INDEX IF NOT EXISTS chat_at_work ON ch
 /// A station's listed chats by the names a leader calls them, led ones too: no column of it moves as a chat works.
 let CHAT_LISTED_ID_INDEX : String = "CREATE INDEX IF NOT EXISTS chat_listed_id ON chat (station, id, session, ord) WHERE archived = 0"
 
-/// Indexes no read names any more. An older app makes them again at its open, so an open that finds one makes
-/// `chat_at_work` again, whose step drops them (`replace_chat_index_with`).
+/// Indexes no read names once what replaces them is made (`listed_scan_index`). An older app makes them again at its
+/// open, so an open that finds one makes `chat_at_work` again, whose step drops them (`replace_chat_index_with`).
 let CHAT_INDEXES_RETIRED : Array[String] = ["chat_listed"]
 
 /// Whether the index waits for `chat_counts` (`maint_chat_index_task`): until that table is whole the list is counted
@@ -698,7 +698,10 @@ pub fn ensure_chat_indexes_later(db : sql::Sql, include : (String) -> Bool, know
           for row in rows {
             let n = sql::col_text(row, 0)
             let q = sql::col_text(row, 1)
-            if CHAT_INDEXES_RETIRED.contains(n) { retired = true }
+            if CHAT_INDEXES_RETIRED.contains(n) {
+              retired = true
+              db.verified_tables.set(n, true)
+            }
             if chat_index_current(n, q) {
               m.set(n, true)
             } else if chat_index_wider(n, q) {
@@ -775,6 +778,7 @@ fn chat_index_wider(name : String, ddl : String) -> Bool {
 fn chat_index_built(db : sql::Sql, name : String) -> Unit {
   db.indexes_later.remove(name)
   db.tasks_later.remove(CHAT_INDEX_TASK + name)
+  if name == "chat_at_work" { for r in CHAT_INDEXES_RETIRED { db.verified_tables.remove(r) } }
   if name == "chat_visible" || name == "chat_marks" || name == "chat_summary_plain" { db.verified_tables.set(name, true) }
 }
 
