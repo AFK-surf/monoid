@@ -1276,6 +1276,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               resume_login_starts(w, s, engine, db, owner, None, settle_ended)
               settle_borrowed_failover_waiters(Some(w), Some(s), engine, db, owner, owner.wall_ms(w))
               match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+              warm_lent(w,s,db,owner)
             }
             if codex_updates_taken(Some(w), Some(s), engine, db, owner, owner.wall_ms(w)) {
               match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
@@ -1661,7 +1662,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(GroupRpc(rpc)) => handle_group_rpc(w, s, engine, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, rpc)
               Some(MessagePrepared(req_id, res)) => finish_message_prep(req_id, res)
               Some(SubagentsCarried(done)) => handle_subagents_carried(Some(w), Some(s), engine, db, owner, done)
-              Some(ClaudeHanded(profile, generation, got)) => claude_handed_arrived(
+              Some(ClaudeHanded(profile, generation, got)) => { claude_handed_arrived(
                 owner,
                 profile,
                 generation,
@@ -1678,8 +1679,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 },
                 fn() { match local_claude_login(w, owner.data, profile) { Some(l) => owner.borrow.unread.set(profile, l); None => () } },
                 fn() { match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, e); _ => () } },
-              )
-              Some(KimiHanded(profile)) => kimi_handed_arrived(w, s, engine, db, owner, profile, settle_ended)
+              ); warm_signed_in(w, s, db, owner, profile) }
+              Some(KimiHanded(profile)) => { kimi_handed_arrived(w, s, engine, db, owner, profile, settle_ended); warm_signed_in(w, s, db, owner, profile) }
               Some(LaunchDirLooked(key, profile, why)) => launch_dir_looked(
                 owner, key, why,
                 fn() { resume_login_starts(w, s, engine, db, owner, Some(profile), settle_ended) },
