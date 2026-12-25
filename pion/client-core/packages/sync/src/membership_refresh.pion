@@ -77,8 +77,8 @@ pub fn AccountRefreshCoordinator::clear_backoff(self : AccountRefreshCoordinator
   self.backoff.clear()
 }
 
-/// `sub`'s refreshes wait out nothing more (answered, signed out, signed in or taken in again).
-fn AccountRefreshCoordinator::clear_backoff_of(self : AccountRefreshCoordinator, sub : String) -> Unit {
+/// `sub`'s refreshes wait out nothing more (answered, signed out, signed in or taken in again, or a person waits).
+pub fn AccountRefreshCoordinator::clear_backoff_of(self : AccountRefreshCoordinator, sub : String) -> Unit {
   let prefix = sub + "\u{01}"
   let gone : Array[String] = []
   for key in self.backoff.keys() {

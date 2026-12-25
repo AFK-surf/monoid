@@ -1,0 +1,98 @@
+// An identity (`auth.identityToken`) a person waits on, over a network that fails under it.
+
+import "base_codec"
+import "views"
+
+let IAG_URL : String = IT_ORIGIN + "/v1/auth/identity-token"
+let IAG_REFRESH : String = IT_ORIGIN + "/v1/auth/refresh"
+
+fn iag_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("identity again: " + msg + ": " + emitted_text()) }
+}
+
+fn iag_ask(h : Harness, sess : RuntimeSession, id : Int) -> Unit {
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":" + id.to_string() + ",\"call\":\"auth.identityToken\",\"params\":{\"account\":\"u-a\",\"audience\":\"monoid.link\",\"nonce\":\"nonce-1\"}}")
+}
+
+fn iag_take(h : Harness, url : String) -> HeldCall {
+  match h.take_fetch(url) { Some(c) => c; None => panic("identity again: nothing asked of " + url + ": " + emitted_text()) }
+}
+
+fn iag_fail(h : Harness, sess : RuntimeSession, c : HeldCall) -> Unit {
+  h.sh.refuse(c.id, "client error (Connect): tcp connect error: Connection refused (os error 111)")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+}
+
+fn iag_given(h : Harness, sess : RuntimeSession, c : HeldCall, id : Int) -> Unit {
+  h.reply(c, 200, "{\"identity_token\":\"id-a\",\"audience\":\"monoid.link\"}")
+  let _ = drain_and_emit(sess)
+  iag_must(emitted("\"id\":" + id.to_string() + ",\"ok\"") == 1 && emitted("id-a") == 1, "given once")
+}
+
+fn iag_refused(id : Int) -> Bool { emitted("\"id\":" + id.to_string() + ",\"error\":{\"code\":\"host\"") == 1 }
+
+test "an identity asked as the network changes is asked again, and given" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  iag_ask(h, sess, 21)
+  let _ = iag_take(h, IAG_URL)
+  send(h, sess, "{\"id\":22,\"call\":\"client.wake\",\"params\":{\"away\":0,\"network\":true}}")
+  iag_must(!iag_refused(21), "not failed by the change")
+  let _ = h.rt.advance(2000)
+  let _ = h.rt.run_ready()
+  iag_given(h, sess, iag_take(h, IAG_URL), 21)
+}
+
+test "an identity the cloud answered is never asked again, whatever it answered" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  for status in [403, 429, 500, 503] {
+    iag_ask(h, sess, status)
+    h.reply(iag_take(h, IAG_URL), status, "{\"error\":\"server_error\"}")
+    let _ = drain_and_emit(sess)
+    iag_must(emitted("\"id\":" + status.to_string() + ",\"error\"") == 1, "told at once")
+    let _ = h.rt.advance(2000)
+    let _ = h.rt.run_ready()
+    iag_must(h.take_fetch(IAG_URL).is_none(), "asked once")
+  }
+}
+
+test "an identity that got no answer is asked once more, and refused if that gets none either" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  iag_ask(h, sess, 21)
+  iag_fail(h, sess, iag_take(h, IAG_URL))
+  iag_must(!iag_refused(21) && h.take_fetch(IAG_URL).is_none(), "it waits for the network")
+  let _ = h.rt.advance(2000)
+  let _ = h.rt.run_ready()
+  iag_given(h, sess, iag_take(h, IAG_URL), 21)
+  iag_ask(h, sess, 23)
+  iag_fail(h, sess, iag_take(h, IAG_URL))
+  let _ = h.rt.advance(2000)
+  let _ = h.rt.run_ready()
+  iag_fail(h, sess, iag_take(h, IAG_URL))
+  iag_must(iag_refused(23), "refused")
+  let _ = h.rt.advance(2000)
+  let _ = h.rt.run_ready()
+  iag_must(h.take_fetch(IAG_URL).is_none(), "no third")
+}
+
+test "an identity asked again refreshes the token at once, however lately a refresh failed" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  let list = sess.core.auth_store.accounts
+  for i in 0..<list.length() {
+    if list[i].sub == "u-a" { list[i] = views::StoredAccount::{ ..list[i], access_expires: 1L } }
+  }
+  iag_ask(h, sess, 21)
+  iag_fail(h, sess, iag_take(h, IAG_REFRESH))
+  iag_must(iag_refused(21) && h.take_fetch(IAG_URL).is_none(), "no token, no request")
+  iag_ask(h, sess, 22)
+  let again = iag_take(h, IAG_REFRESH)
+  h.reply(again, 200, "{\"access\":\"acc-a2\",\"refresh\":\"ref-a2\",\"access_expires\":4102444800}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  iag_given(h, sess, iag_take(h, IAG_URL), 22)
+}
