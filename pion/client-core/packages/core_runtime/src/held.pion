@@ -50,6 +50,9 @@ struct HeldTurns {
   mut rounds_cpu_us : Int64
   mut rounds_cpu_known : Bool
   mut sent_at : Option[Int64]
+  /// When this window was begun (the wall clock; none before the first turn). It ends only as a held turn tells it, a
+  /// minute or hours later, so what is summed over it is a rate only beside its length (`stillfail.window_ms`).
+  mut window_from : Option[Int64]
   /// The statements asked of the shell (`sql::statements`: how many and how long they held the thread, only ever
   /// growing) and the thread's CPU time (`pion_core_thread_cpu_us`, negative when unavailable) as the turn began.
   mut asked_from : Int64
@@ -103,14 +106,15 @@ fn HeldTurns::new() -> HeldTurns {
   HeldTurns::{
     rounds: 0, ms: 0L, worst_ms: 0L, worst_holder: "", worst_wal: None, worst_dirty: 0L, worst_top: base_codec::json_arr([]), worst_steps: base_codec::json_arr([]),
     worst_asked: 0L, worst_asked_us: 0L, worst_sqlite_us: None, worst_cache_miss: None, worst_cpu_us: None, rounds_cpu_us: 0L, rounds_cpu_known: true,
-    sent_at: None, asked_from: 0L, asked_us_from: 0L, cpu_us_from: -1L, worst_ctx: (false, None), worst_faults: None, worst_sched_wait_us: None, worst_nice: None, worst_process: (None, None), worst_seen: "", process_from: (-1L, -1L), faults_from: -1L, sched_wait_us_from: -1L, shown: (0, 0L), turn_from: (false, -1L), fg_seq: 0, fg_sub_by: Map::new(), fg_call_by: Map::new(), fg_sub_n: 0, fg_sub_over_16: 0, fg_sub_max_us: 0L,
+    sent_at: None, window_from: None, asked_from: 0L, asked_us_from: 0L, cpu_us_from: -1L, worst_ctx: (false, None), worst_faults: None, worst_sched_wait_us: None, worst_nice: None, worst_process: (None, None), worst_seen: "", process_from: (-1L, -1L), faults_from: -1L, sched_wait_us_from: -1L, shown: (0, 0L), turn_from: (false, -1L), fg_seq: 0, fg_sub_by: Map::new(), fg_call_by: Map::new(), fg_sub_n: 0, fg_sub_over_16: 0, fg_sub_max_us: 0L,
     fg_sub_over16_by: Map::new(), fg_sub_worst_detail: None, fg_sub_worst: "", fg_sub_buckets: Array::make(FG_BUCKETS, 0), fg_call_n: 0, fg_call_over_16: 0, fg_call_max_us: 0L,
     fg_call_over16_by: Map::new(), fg_call_worst_detail: None, fg_call_worst: "", fg_call_buckets: Array::make(FG_BUCKETS, 0), fg_sent_at: None, unreported: false,
   }
 }
 
-/// `core.held`'s window begun again, as it was told or is let go of (when the last one was told is kept).
-fn HeldTurns::held_anew(self : HeldTurns) -> Unit {
+/// `core.held`'s window begun again, as it was told or is let go of, at `now` (when the last one was told is kept).
+fn HeldTurns::held_anew(self : HeldTurns, now : Int64) -> Unit {
+  self.window_from = Some(now)
   self.rounds = 0
   self.ms = 0L
   self.worst_ms = 0L
@@ -178,12 +182,13 @@ fn held_begin(sess : RuntimeSession) -> Unit {
   if reporting && h.unreported {
     // (what the shell's meter counted meanwhile goes unsaid)
     let _ = sql::meter(sess.sh, take=true)
-    h.held_anew()
+    h.held_anew(sess.sh.rt.now())
     h.fg_anew()
     h.unreported = false
   }
   // (a turn begun with reporting off counts for nothing, though it turns it on: the first of all does so)
   if !reporting { h.unreported = true }
+  if h.window_from.is_none() { h.window_from = Some(sess.sh.rt.now()) }
   t.mark = if reporting { "sql.total" } else { "" }
   t.begin()
   h.asked_from = t.calls
@@ -549,6 +554,10 @@ fn held_count(
     ("stillfail.sql.window", base_codec::json_str(base_codec::json_stringify(window))),
     ("stillfail.shown", base_codec::json_bool(h.worst_ctx.0)),
   ]
+  // (unsaid where the clock was set back meanwhile)
+  if h.window_from is Some(from) && now >= from {
+    attrs.push(("stillfail.window_ms", base_codec::json_int64(now - from)))
+  }
   if h.shown.0 > 0 {
     attrs.push(("stillfail.shown_rounds", base_codec::json_int(h.shown.0)))
     attrs.push(("stillfail.shown_worst_ms", base_codec::json_int64(h.shown.1)))
@@ -612,7 +621,7 @@ fn held_count(
   if h.rounds_cpu_known && h.rounds > 0 {
     attrs.push(("stillfail.rounds_cpu_ms", base_codec::json_int64((h.rounds_cpu_us + 500L) / 1000L)))
   }
-  h.held_anew()
+  h.held_anew(now)
   h.sent_at = Some(now)
   Some(attrs)
 }
