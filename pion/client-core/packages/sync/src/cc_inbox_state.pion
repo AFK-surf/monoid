@@ -854,6 +854,7 @@ fn ClientCore::inbox_mark(self : ClientCore, ws : String, sub : String, owed_lis
 
 /// Station `id` put in or taken out of `owed` and `met` as given (none: as it is), in one write where either moved.
 fn ClientCore::inbox_mark_flags(self : ClientCore, ws : String, sub : String, id : String, owed? : Bool, met? : Bool) -> Unit {
+  if !self.choose_ws_held(ws) { return }
   let prev = match self.inbox_record(ws, sub) {
     Ok(h) => h
     Err(_) => return
@@ -1002,6 +1003,7 @@ fn ClientCore::inbox_arm_wake(self : ClientCore) -> Unit {
   self.inbox_wake_gen += 1L
   self.inbox_wake_at = earliest
   let gen = self.inbox_wake_gen
+  let epoch = self.account_epoch
   match earliest {
     None => ()
     Some(at) => {
@@ -1010,7 +1012,7 @@ fn ClientCore::inbox_arm_wake(self : ClientCore) -> Unit {
       let _ = self.rt.fork_quiet_named("inbox wake", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
         // timer: deadline to wake earliest snoozed inbox item
         effect::sleep_k(delay, fn(ex : effect::Exit[Unit]) -> Unit {
-          if self.inbox_wake_gen == gen {
+          if ex is effect::Exit::Succeeded(_) && self.account_epoch == epoch && self.inbox_wake_gen == gen && !self.db.is_closed() {
             self.inbox_wake_at = None
             self.inbox_record_woken_snoozes(self.choose_now())
             self.device_touch("workspaceMarks")
