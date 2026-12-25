@@ -115,7 +115,7 @@ fn ClientCore::publish_listed(self : ClientCore, st : String, th : Int, entries 
     given=Some(given),
   ) {
     sql::SqlResult::Ok(j) =>
-    match base_codec::json_get(self.with_vault_cards(present::chat_drawn(j), st), "messages") {
+    match base_codec::json_get(present::typed_to_json(self.with_vault_cards(present::chat_drawn(j), st)), "messages") {
       Some(base_codec::Json::Arr(ms)) => ms
       _ => []
     }

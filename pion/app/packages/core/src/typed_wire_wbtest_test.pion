@@ -459,23 +459,23 @@ test "远程's records are found by the value they came as" {
   client.reset()
 }
 
-test "a chat's letters are found by their typed head, which keeps its title and whole alone" {
+test "a chat's letters are found by their typed view_mark head" {
   serve(fn(_) { }) |> ignore
   tw_on()
   tw_auth()
   let s = client.subscribe("chatLetters")
-  let letter = base_codec::json_obj([("seq", base_codec::json_int(1)), ("text", base_codec::json_str("hi"))])
-  let chat = base_codec::json_obj([("key", base_codec::json_str("k")), ("title", base_codec::json_str("A")), ("letters", base_codec::json_arr([letter]))])
-  let snap = core_bus::typed_chat_letters_from_base(base_codec::json_obj([("title", base_codec::json_str("T")), ("chats", base_codec::json_arr([chat])), ("whole", base_codec::json_bool(true))]))
+  let letter = "{\"seq\":1,\"thread\":1,\"ts\":\"1\",\"authorKind\":\"agent\",\"author\":\"a\",\"text\":\"hi\",\"attachments\":[],\"quotes\":[],\"createdAt\":1,\"mine\":false,\"system\":false,\"by\":{\"name\":\"\"},\"waiting\":false}"
+  let raw = "{\"title\":\"T\",\"chats\":[{\"key\":\"k\",\"title\":\"A\",\"last\":\"\",\"lastActiveAt\":1,\"letters\":[" + letter + "]}],\"whole\":true}"
+  guard core_bus::view_read("chatLetters", raw) is Some(core_bus::TypedView::ChatLetters(snap)) else { panic("bad chatLetters view") }
   let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::ChatLetters(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: Some(1) })
   if !receive_said(mark, Option::None) { panic("not taken") }
   guard s.value is Some(head) else { panic("no value") }
-  if head.stringify() != "{\"title\":\"T\",\"whole\":true}" { panic("its head: " + head.stringify()) }
+  guard head is codec::Json::String(tag) && tag.starts_with("view ") else { panic("expected view_mark head: " + head.stringify()) }
   match typed_of(head) {
-    Some(core_bus::TypedView::ChatLetters(v)) => if !physical_equal(v, snap) || v.chats[0].title != "A" || v.chats[0].letters.length() != 1 { panic("another view") }
+    Some(core_bus::TypedView::ChatLetters(v)) => if !physical_equal(v, snap) || v.chats.items[0].title != "A" || v.chats.items[0].letters.items.length() != 1 { panic("another view") }
     _ => panic("its letters not found by their value")
   }
-  if bus_json_to_codec(snap.chats[0].letters[0]).stringify() != "{\"seq\":1,\"text\":\"hi\"}" { panic("a letter read") }
+  if core_bus::chat_msg_wire_text(snap.chats.items[0].letters.items[0]).contains("\"text\":\"hi\"") == false { panic("a letter wire text") }
   tw_off()
   serve_end()
   client.reset()
@@ -575,7 +575,7 @@ test "a vault's typed items go as soon as nothing holds them: replaced, refused,
   unmask()
   guard core_bus::view_read("vaultItems", tw_items_text("D")) is Some(view) else { panic("no items") }
   let head = codec::Json::Object(collections::ordered_map_from_array([("vault", codec::Json::String("v"))]))
-  typed_came(head, view, Option::None)
+  typed_came(head, view)
   parsed_left.v = Some(("left", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(5.0, Option::None)), ("value", head)])), 0))
   typed_prune_sensitive()
   if typed_of(head) is None { panic("left parsed for its frame") }

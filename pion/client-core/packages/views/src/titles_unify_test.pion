@@ -82,7 +82,7 @@ test "titles_unify: an archived chat opened with no row of it named as its threa
       id: thread, last: Some(1), read: Some(1), unread: Some(0), sort_at: now, created_at: now, surface: Some(surface), first_member: None, json,
     })
     fake.entries.set(station + ":" + thread.to_string(), [(1, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"go\",\"at\":1000}")])
-    match project_chat(db, store::MdStore::new(db, station), station, thread, "lin@example.com", now, rows=30, archived_row=true) {
+    match ct_view_res(project_chat(db, store::MdStore::new(db, station), station, thread, "lin@example.com", now, rows=30, archived_row=true)) {
       sql::SqlResult::Ok(v) => j_str(v, "title")
       sql::SqlResult::Err(e) => panic(e.message)
     }

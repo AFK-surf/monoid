@@ -2,12 +2,13 @@
 // The message can prompt a read. Only the station's row can open the card.
 
 import "base_codec"
+import "core_bus"
 import "present"
 import "sql"
 import "store"
 import "views"
 
-fn ClientCore::chat_card_mend(self : ClientCore, st : String, th : Int, page : ChatPage, view : base_codec::Json, row : base_codec::Json) -> Unit {
+fn ClientCore::chat_card_mend(self : ClientCore, st : String, th : Int, page : ChatPage, view : core_bus::TypedChatView, row : base_codec::Json) -> Unit {
   if page.last.is_some() || page.has_gap { return }
   let last = card_row_last(row)
   let shown = page.shown_last()
@@ -53,18 +54,20 @@ fn card_row_last(row : base_codec::Json) -> Int {
 }
 
 /// Only inspect the part of the page past the row. Ordinary messages leave the question open.
-fn missing_card_seq(view : base_codec::Json, last : Int) -> Int {
-  let messages = present::cj_arr(view, "messages")
+fn missing_card_seq(view : core_bus::TypedChatView, last : Int) -> Int {
+  let messages = view.messages.items
   let mut i = messages.length()
   while i > 0 {
     i -= 1
     let message = messages[i]
-    let seq = cvf_seq(Some(message), "seq")
-    if seq <= last || j_str(message, "authorKind") == "person" { return 0 }
-    let card = match base_codec::json_get(message, "card") { Some(c) => c; None => continue }
-    if j_str(card, "type") != "options" && j_str(card, "type") != "text" { return 0 }
-    let decision = present::cj_at(message, "decision")
-    if !j_bool(decision, "resolved") || j_has(decision, "text") || j_bool(decision, "dismissed") { return 0 }
+    let seq = if message.seq > 0L { message.seq.to_int() } else { 0 }
+    if seq <= last || message.author_kind == "person" { return 0 }
+    let card = match message.card { Some(c) => c; None => continue }
+    if card.card_type != "options" && card.card_type != "text" { return 0 }
+    match message.decision {
+      Some(d) => if !d.resolved || d.text.is_some() || d.dismissed == Some(true) { return 0 }
+      None => return 0
+    }
     return seq
   }
   0

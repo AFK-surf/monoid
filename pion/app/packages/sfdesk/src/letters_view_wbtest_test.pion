@@ -1,0 +1,23 @@
+import "codec"
+import "core_bus"
+import "sfbase"
+
+test "letters_state handles view_mark string heads for waiting, empty, and shown typed chatLetters views" {
+  let old_lookup = sfbase::chats_typed_lookup.v
+  let check = fn(text : String, mark : String, want : LettersState) {
+    guard core_bus::view_read("chatLetters", text) is Some(core_bus::TypedView::ChatLetters(snap)) else {
+      panic("invalid chatLetters fixture: " + text)
+    }
+    let head = codec::Json::String(mark)
+    sfbase::chats_typed_lookup.v = fn(v) {
+      if physical_equal(v, head) { Some(core_bus::TypedView::ChatLetters(snap)) } else { Option::None }
+    }
+    if letters_state(Some(head)) != want {
+      panic("letters_state mismatch for " + mark)
+    }
+  }
+  check("{\"title\":\"T\",\"chats\":[],\"whole\":false}", "view 7001", .LettersWaiting)
+  check("{\"title\":\"T\",\"chats\":[],\"whole\":true}", "view 7002", .LettersNone)
+  check("{\"title\":\"T\",\"chats\":[{\"key\":\"k1\",\"title\":\"A\",\"last\":\"\",\"lastActiveAt\":0,\"letters\":[]}],\"whole\":true}", "view 7003", .LettersShown)
+  sfbase::chats_typed_lookup.v = old_lookup
+}

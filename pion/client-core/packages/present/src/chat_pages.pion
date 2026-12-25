@@ -7,7 +7,9 @@
 // `messageOf`) and `client/core-ts/src/format.ts` `dayLabel` / `clock` as the outline reads them.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
+import "json"
 import "views"
 
 /// Who a chat's page shows its messages for and by (`views.ts` `#peopleOf`): the viewer, the Slack people who are the
@@ -320,24 +322,45 @@ fn cp_trimmed(v : base_codec::Json, k : String) -> Option[String] {
   }
 }
 
-/// Who decides a card, in words (`decisions.ts` `labelAssignee`, `decider`).
-pub fn label_assignee(card : base_codec::Json, p : PagePeople, lang : String) -> base_codec::Json {
-  cp_label_assignee(card, p, lang)
+/// Decode a small `base_codec::Json` sub-object into a `#derive(Json)` `core_bus` struct.
+pub fn typed_from_json[T : json::FromJson](j : base_codec::Json) -> Option[T] {
+  views::tv_decode(j)
 }
 
-fn cp_label_assignee(card : base_codec::Json, p : PagePeople, lang : String) -> base_codec::Json {
-  let who = match cp_trimmed(card, "assignee") {
+/// Convert a `#derive(Json)` `core_bus` struct to `base_codec::Json` (only for rare legacy sub-object bridges).
+pub fn typed_to_json[T : json::WriteJson](v : T) -> base_codec::Json {
+  match base_codec::json_parse(core_bus::strip_null_fields(json::to_string(v), keep_md_in_content=true)) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => base_codec::Json::Null
+  }
+}
+
+/// Convert a raw job JSON into its presented, stamped, shaped `TypedJob`.
+pub fn typed_job_shown(j : base_codec::Json, c : PresentClock) -> Option[core_bus::TypedJob] {
+  views::tv_job(as_shaped("Job", present_times(job_shown(j, c), c)))
+}
+
+/// Who decides a card, in words (`decisions.ts` `labelAssignee`, `decider`).
+pub fn label_assignee_text(assignee : Option[String], p : PagePeople, lang : String) -> String {
+  let trimmed = match assignee {
+    Some(s) => {
+      let t = js_trim(s)
+      if t.length() > 0 { Some(t) } else { None }
+    }
+    None => None
+  }
+  let who = match trimmed {
     Some(w) => Some(w)
     None => match cp_trimmed(p.creator, "email") {
       Some(w) => Some(w)
       None => cp_trimmed(p.creator, "id")
     }
   }
-  let text = match who {
+  match who {
     Some(w) => if page_is_viewer(p.viewer, w, []) {
       i18n::tr(lang, "core-logic.decisions.assignee.you")
     } else {
-      let started = if cj_is_obj(p.creator) && cj_text(card, "assignee").is_none() {
+      let started = if cj_is_obj(p.creator) && assignee.is_none() {
         match cj_text(p.creator, "name") { Some(n) => if n.length() > 0 { Some(n) } else { None }; None => None }
       } else {
         None
@@ -350,7 +373,15 @@ fn cp_label_assignee(card : base_codec::Json, p : PagePeople, lang : String) -> 
     }
     None => i18n::tr(lang, "core-logic.decisions.assignee.none")
   }
-  cj_with(card, "assigneeText", base_codec::json_str(text))
+}
+
+/// Who decides a card, in words (`decisions.ts` `labelAssignee`, `decider`).
+pub fn label_assignee(card : base_codec::Json, p : PagePeople, lang : String) -> base_codec::Json {
+  cp_label_assignee(card, p, lang)
+}
+
+fn cp_label_assignee(card : base_codec::Json, p : PagePeople, lang : String) -> base_codec::Json {
+  cj_with(card, "assigneeText", base_codec::json_str(label_assignee_text(cj_text(card, "assignee"), p, lang)))
 }
 
 /// The name and source chat of a letter sent by an agent outside the chat.
@@ -644,10 +675,68 @@ fn page_drawn_md_texts(messages : Array[base_codec::Json]) -> Array[String] {
   out
 }
 
+fn cp_typed_letter_msg(m : base_codec::Json, lang : String) -> Option[core_bus::TypedChatMessage] {
+  let (card, opts_from_card) = match cj_get(m, "card") {
+    Some(base_codec::Json::Obj(fs)) => {
+      let (c, o) = views::project_card(base_codec::Json::Obj(fs), lang=lang)
+      (Some(c), o)
+    }
+    _ => (None, None)
+  }
+  let mut stripped = cj_with(cj_with(cj_with(m, "card", base_codec::json_null()), "notice", base_codec::json_null()), "decision", base_codec::json_null())
+  if !(cj_get(stripped, "thread") is Some(base_codec::Json::Num(_, _))) { stripped = cj_with(stripped, "thread", base_codec::json_int(0)) }
+  if !(cj_get(stripped, "ts") is Some(base_codec::Json::Str(_))) { stripped = cj_with(stripped, "ts", base_codec::json_str("")) }
+  if !(cj_get(stripped, "authorKind") is Some(base_codec::Json::Str(_))) { stripped = cj_with(stripped, "authorKind", base_codec::json_str("")) }
+  if !(cj_get(stripped, "author") is Some(base_codec::Json::Str(_))) { stripped = cj_with(stripped, "author", base_codec::json_str("")) }
+  if !(cj_get(stripped, "createdAt") is Some(base_codec::Json::Num(_, _))) { stripped = cj_with(stripped, "createdAt", base_codec::json_int(0)) }
+  let base : core_bus::TypedChatMessage = views::tv_decode(stripped)?
+  let options = match opts_from_card { Some(o) => Some(o); None => base.options }
+  Some(core_bus::TypedChatMessage::{ ..base, notice: None, decision: None, card, options })
+}
+
+/// Populate `time` fields on a `TypedChatLettersView` directly (matching `present_times` for `ChatLettersView`).
+pub fn stamp_chat_letters(v : core_bus::TypedChatLettersView, c : PresentClock) -> core_bus::TypedChatLettersView {
+  let chats : Array[core_bus::TypedLetterChat] = []
+  for ch in v.chats.items {
+    let letters : Array[core_bus::TypedChatMessage] = []
+    for m in ch.letters.items {
+      let time = if m.created_at > 0L {
+        Some(views::tv_said_at_one(
+          "createdAt",
+          views::format_relative_time(m.created_at, c.now, c.offset_min, c.lang),
+          views::format_absolute_time(m.created_at, c.offset_min),
+        ))
+      } else {
+        m.time
+      }
+      letters.push(core_bus::TypedChatMessage::{ ..m, time })
+    }
+    let ch_time = if ch.last_active_at > 0L {
+      let ms = ch.last_active_at.to_double()
+      Some(core_bus::Fields::of([
+        core_bus::TypedStampEntry::{
+          key: "lastActiveAt",
+          stamp: core_bus::TypedStamp::{
+            at: ms,
+            ago: views::format_relative_time(ch.last_active_at, c.now, c.offset_min, c.lang),
+            full: views::format_absolute_time(ch.last_active_at, c.offset_min),
+            until: time_until(ms, c.now, c.lang),
+            past: ch.last_active_at <= c.now,
+          },
+        },
+      ]))
+    } else {
+      ch.time
+    }
+    chats.push(core_bus::TypedLetterChat::{ ..ch, time: ch_time, letters: core_bus::Rows::of(letters) })
+  }
+  core_bus::TypedChatLettersView::{ ..v, chats: core_bus::Rows::of(chats) }
+}
+
 /// What a chat's agents and other chats' wrote each other (`#chatLetters`): `entries` and `letters` all of its held, in
 /// any order; `title` and `agents` its page's; `whole` once all is here.
 pub fn chat_letters_value(
-  title : base_codec::Json,
+  title : String,
   thread : base_codec::Json,
   agents : Array[base_codec::Json],
   entries : Array[(Int, base_codec::Json)],
@@ -658,7 +747,7 @@ pub fn chat_letters_value(
   lang : String,
   brand : String,
   preload_md~ : Option[(Array[String]) -> Unit] = None,
-) -> base_codec::Json {
+) -> core_bus::TypedChatLettersView {
   let keys = thread_members(thread)
   let written : Array[base_codec::Json] = []
   for m in merge_messages(entries, lang) {
@@ -698,11 +787,24 @@ pub fn chat_letters_value(
     let msgs : Array[base_codec::Json] = []; for item in shown { msgs.push(item.0) }
     let texts = page_drawn_md_texts(msgs); if texts.length() > 1 { pre(texts) }
   }
-  let chats : Array[base_codec::Json] = []
+  let chats : Array[core_bus::TypedLetterChat] = []
   for c in letters_by_chat(shown, lang) {
-    chats.push(cj_with(c, "letters", base_codec::json_arr(page_drawn(cj_arr(c, "letters"), agents, md_of))))
+    let drawn = page_drawn(cj_arr(c, "letters"), agents, md_of)
+    let letters_t : Array[core_bus::TypedChatMessage] = []
+    for d in drawn {
+      if cp_typed_letter_msg(d, lang) is Some(lm) { letters_t.push(lm) }
+    }
+    chats.push(core_bus::TypedLetterChat::{
+      key: cj_text(c, "key").unwrap_or(""),
+      title: cj_text(c, "title").unwrap_or(""),
+      link: views::tv_str(c, "link"),
+      last: cj_text(c, "last").unwrap_or(""),
+      last_active_at: views::tv_i64(c, "lastActiveAt").unwrap_or(0L),
+      time: None,
+      letters: core_bus::Rows::of(letters_t),
+    })
   }
-  base_codec::json_obj([("title", title), ("chats", base_codec::json_arr(chats)), ("whole", base_codec::json_bool(whole))])
+  core_bus::TypedChatLettersView::{ title, chats: core_bus::Rows::of(chats), whole }
 }
 
 /// The messages of `entries` merged with their edits (`merge`) that say something besides words: not letters, not

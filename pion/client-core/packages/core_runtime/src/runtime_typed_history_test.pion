@@ -74,11 +74,10 @@ test "runtime: an agent's history goes typed via CoreEvent::View and resets on s
     let _ = drain_and_emit(sess)
     rth_frames(v, views)
   }
-  let n = fn() { sess.router_typed.views.length() }
   let last = fn() { views[views.length() - 1] }
   let _ = core_bus::enable(typed=true)
   ask()
-  if rth_frames(now[0], views) != "typed" || n() != 0 { panic("first value: " + emitted_text()) }
+  if rth_frames(now[0], views) != "typed" { panic("first value: " + emitted_text()) }
   let first = last()
   if !first.loaded || first.more != Some(true) || first.live.items.length() != 1 { panic("head") }
   if refresh(rth_view("three", true, "p", 1)) != "" { panic("unchanged") }
@@ -89,18 +88,16 @@ test "runtime: an agent's history goes typed via CoreEvent::View and resets on s
   if refresh(rth_view("THREE", false, "q", 1)) != "typed" { panic("phase") }
   if refresh(rth_view("THREE", false, "q", 2)) != "typed" { panic("live") }
   let _ = core_bus::enable(typed=false)
-  if refresh(rth_view("four", false, "q", 2)) != "whole" || n() != 0 { panic("typed off") }
+  if refresh(rth_view("four", false, "q", 2)) != "whole" { panic("typed off") }
   let _ = core_bus::enable(typed=true)
-  if refresh(rth_view("five", false, "q", 2)) != "typed" || n() != 0 { panic("typed on") }
+  if refresh(rth_view("five", false, "q", 2)) != "typed" { panic("typed on") }
   send(h, sess, "{\"id\":49,\"unsubscribe\":true}")
   let _ = drain_and_emit(sess)
-  if n() != 0 { panic("unsubscribe") }
   ask()
-  if rth_frames(now[0], views) != "typed" || n() != 0 { panic("resubscribe") }
+  if rth_frames(now[0], views) != "typed" { panic("resubscribe") }
   sess.core.router.switch_db(sess.core.db)
-  if n() != 0 { panic("switch db") }
-  if refresh(rth_view("six", false, "q", 2)) != "typed" || n() != 0 { panic("refill") }
+  if refresh(rth_view("six", false, "q", 2)) != "typed" { panic("refill") }
   core_bus::disable()
   let _ = refresh(rth_view("seven", false, "q", 2))
-  if emitted("\"items\":[") != 1 || emitted("\"seven\"") < 1 || n() != 0 { panic("bus off: " + emitted_text()) }
+  if emitted("\"items\":[") != 1 || emitted("\"seven\"") < 1 { panic("bus off: " + emitted_text()) }
 }

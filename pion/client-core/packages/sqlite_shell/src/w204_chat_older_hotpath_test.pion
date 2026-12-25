@@ -5,7 +5,7 @@
 //             exact boundary (64 vs 65), deduplication, parity vs legacy 3-branch UNION ALL,
 //             VM-step bound, `read_linked_meta_many` steady-state savings, and outer `ROLLBACK`.
 // Note: `sqlite_shell` depends only on `store` (not `sync`/`views`/`core_bus`); cross-package
-// `ClientCore` + `project_chat` + `typed_chat_from_base` parity and 5-round AB/BA runs are verified
+// `ClientCore` + `project_chat` + `TypedChatView` parity and 5-round AB/BA runs are verified
 // with temporary dual-binary harnesses on identical BASE and HEAD worktrees.
 
 import "base_codec"

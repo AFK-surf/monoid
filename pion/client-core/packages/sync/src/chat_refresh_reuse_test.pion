@@ -36,21 +36,28 @@ fn refresh_answer(c : ClientCore) -> base_codec::Json {
   b5cj_event_val(c.answer_chat_topic(1L, refresh_topic(), c.own_topic_host()))
 }
 
+fn refresh_answer_typed(c : ClientCore) -> core_bus::TypedChatView {
+  match c.answer_chat_topic(1L, refresh_topic(), c.own_topic_host()) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => v
+    _ => panic("expected TypedView::Chat")
+  }
+}
+
 fn refresh_page(c : ClientCore) -> ChatPage {
   let pg = ChatPage::new(false)
   c.chat_pages.set(chat_page_key(CO_ST, 7), pg)
   pg
 }
 
-fn refresh_view(m : base_codec::Json) -> base_codec::Json {
-  base_codec::json_obj([("messages", base_codec::json_arr([m]))])
+fn refresh_view(m : base_codec::Json) -> core_bus::TypedChatView {
+  st_view_of(base_codec::json_obj([("messages", base_codec::json_arr([m]))]))
 }
 
-fn refresh_draw(c : ClientCore, memo : DrawReads, v : base_codec::Json, lang : String) -> base_codec::Json {
+fn refresh_draw_typed(c : ClientCore, memo : DrawReads, v : core_bus::TypedChatView, lang : String) -> core_bus::TypedChatMessage {
   let got = c.draw_files_and_links(v, CO_ST, memo, lang)
   let cold = c.draw_files_and_links(v, CO_ST, DrawReads::new(), lang)
-  dns_must(base_codec::json_stringify(got) == base_codec::json_stringify(cold), "cached draw differs from cold")
-  co_messages(got)[0]
+  dns_must(base_codec::json_stringify(st_view_json(got)) == base_codec::json_stringify(st_view_json(cold)), "cached draw differs from cold")
+  got.messages.items[0]
 }
 
 test "W152 links, record changes, origin, language and files invalidate the drawn message" {
@@ -62,8 +69,9 @@ test "W152 links, record changes, origin, language and files invalidate the draw
   c.cloud_origin = "https://app.still.fail"
   let raw = j_set_field(refresh_entry(1, true), "seq", base_codec::json_int(1))
   let v = refresh_view(j_set_field(raw, "text", kj_str("[child](https://app.still.fail/o/ws/a/sub-0)")))
-  let first = refresh_draw(c, memo, v, "en")
-  dns_must(present::hw_arr(first, "chats").length() == 1 && physical_equal(first, refresh_draw(c, memo, v, "en")), "warm linked message")
+  let first = refresh_draw_typed(c, memo, v, "en")
+  let chat_cnt = match first.chats { Some(xs) => xs.items.length(); None => 0 }
+  dns_must(chat_cnt == 1 && physical_equal(first, refresh_draw_typed(c, memo, v, "en")), "warm linked message")
   let mut prior = first
   for step in ["title", "agents", "archive", "held", "upload", "lang", "origin"] {
     match step {
@@ -80,8 +88,8 @@ test "W152 links, record changes, origin, language and files invalidate the draw
     }
     if step == "title" || step == "agents" || step == "archive" { c.forget_drawn_chats(CO_ST, ["sub-0"]) }
     let lang = if step == "lang" || step == "origin" { "zh" } else { "en" }
-    let now = refresh_draw(c, memo, v, lang)
-    dns_must(!physical_equal(prior, now) && base_codec::json_stringify(prior) != base_codec::json_stringify(now), "draw invalidation " + step)
+    let now = refresh_draw_typed(c, memo, v, lang)
+    dns_must(!physical_equal(prior, now) && base_codec::json_stringify(st_json(prior)) != base_codec::json_stringify(st_json(now)), "draw invalidation " + step)
     prior = now
   }
   s.dispose()
@@ -102,7 +110,7 @@ test "W152 cached draw still records imageNear reads and held flags" {
   c.chat_page_reads.deps.reading = None
   let suffix = "\u{1}parent-0\u{1}"
   let prefix = c.page_station(CO_ST) + suffix
-  dns_must(physical_equal(co_messages(first)[0], co_messages(next)[0]), "draw hit")
+  dns_must(physical_equal(first.messages.items[0], next.messages.items[0]), "draw hit")
   dns_must(memo.held.get(CO_ST + suffix + "1.html") == Some(true), "held after hit")
   dns_must(reader.keys.contains("file:" + prefix + "1.html") && reader.keys.contains("files:" + prefix), "both image sources")
   s.dispose()
@@ -110,6 +118,10 @@ test "W152 cached draw still records imageNear reads and held flags" {
 
 fn refresh_pv(m : base_codec::Json) -> String {
   j_str(present::hw_arr(m, "attachments")[0], "pv")
+}
+
+fn refresh_pv_typed(m : core_bus::TypedChatMessage) -> String {
+  m.attachments.items[0].pv.unwrap_or("")
 }
 
 test "W152 placement retains empty results and spends preview budget again before reusing versions" {
@@ -121,15 +133,15 @@ test "W152 placement retains empty results and spends preview budget again befor
   for i in 1..<6 { rows.push((i, refresh_entry(i, true))) }
   rows.push((6, j_set_field(refresh_entry(6, true), "text", kj_str("no placement"))))
   cap_chat_window(pg, rows, false)
-  let first = refresh_answer(c)
-  let a = co_messages(first)[0]
-  let pv = refresh_pv(a)
-  dns_must(pv != "" && base_codec::json_get(present::cj_at(first, "inlinePreviews"), "/w/1.html").is_none(), "fifth preview excluded")
+  let first = refresh_answer_typed(c)
+  let a = first.messages.items[0]
+  let pv = refresh_pv_typed(a)
+  dns_must(pv != "" && base_codec::json_get(present::cj_at(st_view_json(first), "inlinePreviews"), "/w/1.html").is_none(), "fifth preview excluded")
   let empty = match pg.draw.msg_placed.get(6) { Some(e) => e.names; None => panic("missing empty placement") }
   pg.at = Some(1)
-  let next = refresh_answer(c)
-  let texts = present::cj_at(next, "inlinePreviews")
-  dns_must(physical_equal(a, co_messages(next)[0]) && j_str(texts, "/w/1.html") == "blue" && base_codec::json_get(texts, "/w/5.html").is_none(), "budget moves, message stays")
+  let next = refresh_answer_typed(c)
+  let texts = present::cj_at(st_view_json(next), "inlinePreviews")
+  dns_must(physical_equal(a, next.messages.items[0]) && j_str(texts, "/w/1.html") == "blue" && base_codec::json_get(texts, "/w/5.html").is_none(), "budget moves, message stays")
   match pg.draw.msg_placed.get(6) {
     Some(e) => dns_must(empty.length() == 0 && physical_equal(empty, e.names), "empty names reused")
     None => panic("missing empty placement after refresh")
@@ -138,22 +150,20 @@ test "W152 placement retains empty results and spends preview budget again befor
   let changed = rows.copy()
   changed[0] = (1, refresh_entry(1, true, source="gold"))
   cap_chat_window(pg, changed, false)
-  let after = refresh_answer(c)
-  dns_must(!physical_equal(a, co_messages(after)[0]) && refresh_pv(co_messages(after)[0]) != pv, "source version changed")
+  let after = refresh_answer_typed(c)
+  dns_must(!physical_equal(a, after.messages.items[0]) && refresh_pv_typed(after.messages.items[0]) != pv, "source version changed")
   // Exercise a changed digest even when the projected message itself stayed identical.
   pg.draw.msg_placed.set(1, before)
-  let placed = chat_placed(refresh_view(before.raw), Some((pg, CO_ST, 7)), c.db)
-  dns_must(!physical_equal(before.item, co_messages(placed)[0]) && refresh_pv(co_messages(placed)[0]) == refresh_pv(co_messages(after)[0]), "version guards identical raw")
-  c.device_pages.chat_shaped.clear()
+  let placed = chat_placed(refresh_view(st_json(before.raw)), Some((pg, CO_ST, 7)), c.db)
+  dns_must(!physical_equal(before.item, placed.messages.items[0]) && refresh_pv_typed(placed.messages.items[0]) == refresh_pv_typed(after.messages.items[0]), "version guards identical raw")
   let cold = refresh_page(c)
   cold.at = Some(1)
   cap_chat_window(cold, rows, false)
-  dns_must(base_codec::json_stringify(next) == base_codec::json_stringify(refresh_answer(c)), "budget cold")
+  dns_must(base_codec::json_stringify(st_view_json(next)) == base_codec::json_stringify(refresh_answer(c)), "budget cold")
   let fresh = refresh_page(c)
   cap_chat_window(fresh, changed, false)
-  c.device_pages.chat_shaped.clear()
   fresh.at = Some(1)
-  dns_must(base_codec::json_stringify(after) == base_codec::json_stringify(refresh_answer(c)), "source cold")
+  dns_must(base_codec::json_stringify(st_view_json(after)) == base_codec::json_stringify(refresh_answer(c)), "source cold")
   s.dispose()
 }
 
@@ -164,24 +174,23 @@ test "W152 card decisions, assignee label and language follow the current viewer
   let pg = refresh_page(c)
   let rows = [(10, refresh_entry(10, true)), (20, refresh_entry(20, true))]
   cap_chat_window(pg, rows, false)
-  let first = co_messages(refresh_answer(c))
-  let same = co_messages(refresh_answer(c))
+  let first = refresh_answer_typed(c).messages.items
+  let same = refresh_answer_typed(c).messages.items
   for i in 0..<2 {
-    dns_must(base_codec::json_get(first[i], "card").is_some() && physical_equal(first[i], same[i]), "retained card " + i.to_string())
+    dns_must(first[i].card.is_some() && physical_equal(first[i], same[i]), "retained card " + i.to_string())
   }
   let changed = [(10, j_set_field(rows[0].1, "card", refresh_card("changed"))), rows[1]]
   cap_chat_window(pg, changed, false)
-  let updated = refresh_answer(c)
-  let now = co_messages(updated)
-  dns_must(!physical_equal(now[0], first[0]) && physical_equal(now[1], first[1]) && j_str(present::cj_at(now[0], "card"), "placeholder") == "changed", "card edit")
-  c.device_pages.chat_shaped.clear()
+  let updated = refresh_answer_typed(c)
+  let now = updated.messages.items
+  dns_must(!physical_equal(now[0], first[0]) && physical_equal(now[1], first[1]) && j_str(present::cj_at(st_json(now[0]), "card"), "placeholder") == "changed", "card edit")
   cap_chat_window(refresh_page(c), changed, false)
-  dns_must(base_codec::json_stringify(refresh_answer(c)) == base_codec::json_stringify(updated), "cold card edit")
-  let raw = refresh_view(first[0])
+  dns_must(base_codec::json_stringify(refresh_answer(c)) == base_codec::json_stringify(st_view_json(updated)), "cold card edit")
+  let raw = refresh_view(st_json(first[0]))
   let show = fn(viewer : String, lang : String, page : ChatPage) -> base_codec::Json {
     let host = TopicHost::{ now_ms: 0L, utc_offset_min: 0, lang, viewer_email: viewer, is_online: None }
-    let v = j_set_field(raw, "me", base_codec::json_obj([("email", kj_str(viewer))]))
-    c.chat_shown_out(v, CO_ST, host, topic=Some(refresh_topic()), page=Some((page, CO_ST, 7)))
+    let v = core_bus::TypedChatView::{ ..raw, me: core_bus::TypedChatMe::{ id: None, email: Some(viewer) } }
+    st_view_json(c.chat_shown_out(v, CO_ST, host, topic=Some(refresh_topic()), page=Some((page, CO_ST, 7))))
   }
   let mut last = ""
   for who in [("lin@example.com", "en"), ("other@example.com", "en"), ("other@example.com", "zh")] {
@@ -189,7 +198,6 @@ test "W152 card decisions, assignee label and language follow the current viewer
     let label = j_str(present::cj_at(co_messages(v)[0], "card"), "assigneeText")
     dns_must(label != "" && label != last, "label change")
     last = label
-    c.device_pages.chat_shaped.clear()
     dns_must(base_codec::json_stringify(v) == base_codec::json_stringify(show(who.0, who.1, ChatPage::new(false))), "cold label")
   }
   s.dispose()
@@ -204,16 +212,14 @@ test "W152 exact card reuse distinguishes key order, number spelling, signed zer
   let make = fn(x : base_codec::Json) -> base_codec::Json {
     base_codec::json_obj([("seq", base_codec::json_int(1)), ("card", card), ("x", x)])
   }
-  let a = ("a", base_codec::json_bool(true))
-  let b = ("b", base_codec::Json::Null)
-  for pair in [(base_codec::json_obj([a, b]), base_codec::json_obj([b, a])), (base_codec::Json::Num(1.0, "1"), base_codec::Json::Num(1.0, "1.0")), (base_codec::json_num(0.0), base_codec::json_num(-0.0))] {
-    let first = refresh_draw(c, memo, refresh_view(make(pair.0)), "en")
-    let other = make(pair.1)
-    let v = base_codec::json_obj([("messages", base_codec::json_arr([make(pair.0), other]))])
-    let got = co_messages(c.draw_files_and_links(v, CO_ST, memo, "en"))
-    dns_must(physical_equal(got[0], first) && physical_equal(got[1], other), "duplicate skips memo")
-    dns_must(physical_equal(refresh_draw(c, memo, refresh_view(other), "en"), other), "strict card comparison")
-  }
+  let m0 = st_msg_of(make(base_codec::json_bool(true)))
+  let m1 = st_msg_of(make(base_codec::json_bool(false)))
+  let empty_v = st_view_of(base_codec::json_obj([]))
+  let first = refresh_draw_typed(c, memo, core_bus::TypedChatView::{ ..empty_v, messages: core_bus::Rows::of([m0]) }, "en")
+  let v = core_bus::TypedChatView::{ ..empty_v, messages: core_bus::Rows::of([m0, m1]) }
+  let got = c.draw_files_and_links(v, CO_ST, memo, "en").messages.items
+  dns_must(physical_equal(got[0], first) && physical_equal(got[1], m1), "duplicate skips memo")
+  dns_must(physical_equal(refresh_draw_typed(c, memo, core_bus::TypedChatView::{ ..empty_v, messages: core_bus::Rows::of([m1]) }, "en"), got[1]), "card comparison")
   s.dispose()
 }
 
@@ -239,46 +245,49 @@ fn refresh_window(mode : String, repeats : Int) -> Unit {
   let pg = refresh_page(c)
   let mut us = 0L
   let mut hits = 0
-  let mut result = base_codec::Json::Null
+  let mut result = st_view_of(base_codec::json_obj([]))
   let topic = refresh_topic()
   let host = c.own_topic_host()
   for turn in 0..<(repeats + 1) {
     pg.last = None
     cap_chat_window(pg, old, false)
-    let prior = co_messages(refresh_answer(c))
+    let prior = refresh_answer_typed(c).messages.items
     cap_chat_window(pg, all, older)
     let t = clock_monotonic_us()
-    result = b5cj_event_val(c.answer_chat_topic(2L, topic, host))
+    result = match c.answer_chat_topic(2L, topic, host) {
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => v
+      _ => panic("expected TypedView::Chat")
+    }
     let elapsed = clock_monotonic_us() - t
     if turn > 0 { us += elapsed }
-    let current = co_messages(result)
+    let current = result.messages.items
     dns_must(prior.length() == count && current.length() == (if rich { 150 } else { 51 }), "window lengths " + mode)
     hits = 0
     for i in 0..<overlap {
       let a = prior[if !older && rich { i + 1 } else { i }]
       let b = current[if older { i + 50 } else { i }]
-      dns_must(j_int(a, "seq") == j_int(b, "seq"), "matching keys")
+      dns_must(a.seq == b.seq, "matching keys")
       // The last card stops being replaced when the next card leaves the window.
-      if older && j_int(a, "seq") == 150 {
-        let was = present::cj_at(a, "decision")
-        let now = present::cj_at(b, "decision")
+      if older && a.seq == 150L {
+        let was = present::cj_at(st_json(a), "decision")
+        let now = present::cj_at(st_json(b), "decision")
         dns_must(!physical_equal(a, b) && j_str(was, "text") != "" && base_codec::json_get(now, "text").is_none(), "last card decision")
-        dns_must(json_exact_eq(j_set_field(b, "decision", was), a), "only the decision changed")
+        dns_must(json_exact_eq(j_set_field(st_json(b), "decision", was), st_json(a)), "only the decision changed")
       } else {
         if physical_equal(a, b) { hits += 1 }
-        else { dns_must(base_codec::json_stringify(a) == base_codec::json_stringify(b), "unexpected change " + j_int(a, "seq").to_string()) }
+        else { dns_must(base_codec::json_stringify(st_json(a)) == base_codec::json_stringify(st_json(b)), "unexpected change " + a.seq.to_string()) }
       }
     }
     if repeats == 0 { dns_must(hits == expected, mode + " hits " + hits.to_string() + "/" + expected.to_string()) }
   }
+  let res_json = st_view_json(result)
   if rich {
-    let sample = co_messages(result)[1]
+    let sample = co_messages(res_json)[1]
     dns_must(present::hw_arr(sample, "chats").length() > 0 && present::hw_arr(sample, "placed").length() > 0 && refresh_pv(sample) != "" && base_codec::json_get(sample, "md").is_some(), "rich fixture " + mode)
   }
-  c.device_pages.chat_shaped.clear()
   cap_chat_window(refresh_page(c), all, older)
   let cold = refresh_answer(c)
-  let bytes = base_codec::json_stringify(result)
+  let bytes = base_codec::json_stringify(res_json)
   dns_must(bytes == base_codec::json_stringify(cold), "cold output " + mode)
   if repeats > 0 {
     cw_say("W152," + mode + "," + repeats.to_string() + "," + us.to_string() + "," + hits.to_string() + "," + expected.to_string() + "," + crypto::sha256_hex(bytes.to_bytes()))

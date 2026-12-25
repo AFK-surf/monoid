@@ -7,6 +7,7 @@
 // not carry for any window yet.
 
 import "base_codec"
+import "core_bus"
 import "present"
 import "protocol"
 
@@ -233,12 +234,12 @@ pub fn ClientCore::reuse_focus_view(
   self : ClientCore,
   target : (String, Option[Int], Option[String]),
   topic : protocol::Topic,
-  value : base_codec::Json,
+  value : core_bus::TypedChatView,
 ) -> Bool {
   let (st, thread, key) = target
   let th = match thread { Some(t) => t; None => return false }
   if topic_text(topic, "station") != st || !st.contains("/") || topic_text(topic, "key") != "" ||
-  j_bool(value, "threadMoved") { return false }
+  value.thread_moved == Some(true) { return false }
   let session = topic_text(topic, "session")
   if session == "" {
     match topic.param("thread") {
@@ -266,10 +267,9 @@ pub fn ClientCore::reuse_focus_view(
   // Check the outgoing value too, before reusing its visit.
   let (newest, short, tail) = chat_view_shown_newest_and_short(value)
   if newest != slot.view_shown_newest || short != slot.view_short || tail != slot.view_tail { return false }
-  let shown_unread = match base_codec::json_get(value, "unreadLine") {
+  let shown_unread : Option[Int] = match value.unread_line {
     None => None
-    Some(base_codec::Json::Num(n, _)) if n.to_int().to_double() == n => Some(n.to_int())
-    Some(_) => return false
+    Some(n) => Some(n.to_int())
   }
   if !slot.visit_started {
     if slot.focus_unread.is_some() { return false }
@@ -277,19 +277,20 @@ pub fn ClientCore::reuse_focus_view(
   } else if shown_unread != slot.view_unread_line || slot.visit_read != slot.view_read_cursor {
     return false
   }
-  for message in present::cj_arr(value, "messages") {
-    if j_bool(message, "said") { return false }
+  for message in value.messages.items {
+    if message.said == Some(true) { return false }
   }
-  let shown_agents = present::cj_arr(value, "agents")
+  let shown_agents = value.agents.items
   if shown_agents.length() != slot.view_agents.length() { return false }
   for i in 0..<shown_agents.length() {
     let agent = shown_agents[i]
-    let session = base_codec::json_get(agent, "session").unwrap_or(base_codec::Json::Null)
-    if j_bool(agent, "started") || present::cj_string(session, "key") != Some(slot.view_agents[i].key) ||
-    present::cj_string(agent, "status") != Some(slot.view_agents[i].status) { return false }
+    if agent.started == Some(true) || agent.session.key != slot.view_agents[i].key ||
+    agent.status != slot.view_agents[i].status { return false }
   }
-  let thread_view = base_codec::json_get(value, "thread").unwrap_or(base_codec::Json::Null)
-  if proto_int(thread_view, "id") != Some(th) { return false }
+  match value.thread {
+    Some(tv) if tv.id == th.to_int64() => ()
+    _ => return false
+  }
   slot.focus_clean = false
   if slot.visit_started && slot.visit_visible {
     slot.visit_again = false
@@ -624,7 +625,7 @@ pub fn ClientCore::focus_read_changed(self : ClientCore, st : String, th : Int, 
 
 pub enum FocusViewStep {
   Unchanged
-  Patched(base_codec::Json)
+  Patched(core_bus::TypedChatView)
   Rebuild
 }
 
@@ -638,16 +639,31 @@ pub fn ClientCore::focus_may_patch(self : ClientCore, station : String, thread :
   }
 }
 
-// Keep the original array and its rows when the last visit left no marks.
-fn without_visit_flags(view : base_codec::Json, field : String, flag : String) -> base_codec::Json {
-  let rows = present::cj_arr(view, field)
+// Clear `said` flags from messages when the last visit left any marks.
+fn without_said_flags(view : core_bus::TypedChatView) -> core_bus::TypedChatView {
+  let rows = view.messages.items
   for row in rows {
-    if j_bool(row, flag) {
-      let next : Array[base_codec::Json] = []
+    if row.said == Some(true) {
+      let next : Array[core_bus::TypedChatMessage] = []
       for item in rows {
-        next.push(if j_bool(item, flag) { present::cj_without(item, flag) } else { item })
+        next.push(if item.said == Some(true) { core_bus::TypedChatMessage::{ ..item, said: None } } else { item })
       }
-      return present::cj_with(view, field, base_codec::json_arr(next))
+      return core_bus::TypedChatView::{ ..view, messages: core_bus::Rows::of(next) }
+    }
+  }
+  view
+}
+
+// Clear `started` flags from agents when the last visit left any marks.
+fn without_started_flags(view : core_bus::TypedChatView) -> core_bus::TypedChatView {
+  let rows = view.agents.items
+  for row in rows {
+    if row.started == Some(true) {
+      let next : Array[core_bus::TypedChatAgent] = []
+      for item in rows {
+        next.push(if item.started == Some(true) { core_bus::TypedChatAgent::{ ..item, started: None } } else { item })
+      }
+      return core_bus::TypedChatView::{ ..view, agents: core_bus::Rows::of(next) }
     }
   }
   view
@@ -658,7 +674,7 @@ pub fn ClientCore::apply_focus_view(
   self : ClientCore,
   target : (String, Option[Int], Option[String]),
   topic : protocol::Topic,
-  value : base_codec::Json,
+  value : core_bus::TypedChatView,
   now_ms : Int64 = -1L,
 ) -> FocusViewStep {
   if self.reuse_focus_view(target, topic, value) {
@@ -670,7 +686,7 @@ pub fn ClientCore::apply_focus_view(
   let (st, thread, key) = target
   let th = match thread { Some(t) => t; None => return FocusViewStep::Rebuild }
   if topic_text(topic, "station") != st || !st.contains("/") || topic_text(topic, "key") != "" ||
-  j_bool(value, "threadMoved") { return FocusViewStep::Rebuild }
+  value.thread_moved == Some(true) { return FocusViewStep::Rebuild }
   let session = topic_text(topic, "session")
   if session == "" {
     match topic.param("thread") {
@@ -698,20 +714,16 @@ pub fn ClientCore::apply_focus_view(
   // Check the outgoing value too, before reusing its visit.
   let (newest, short, tail) = chat_view_shown_newest_and_short(value)
   if newest != slot.view_shown_newest || short != slot.view_short || tail != slot.view_tail { return FocusViewStep::Rebuild }
-  let shown_agents = present::cj_arr(value, "agents")
+  let shown_agents = value.agents.items
   if shown_agents.length() != slot.view_agents.length() { return FocusViewStep::Rebuild }
   for i in 0..<shown_agents.length() {
     let agent = shown_agents[i]
-    let session = base_codec::json_get(agent, "session").unwrap_or(base_codec::Json::Null)
-    if present::cj_string(session, "key") != Some(slot.view_agents[i].key) ||
-    present::cj_string(agent, "status") != Some(slot.view_agents[i].status) { return FocusViewStep::Rebuild }
+    if agent.session.key != slot.view_agents[i].key || agent.status != slot.view_agents[i].status {
+      return FocusViewStep::Rebuild
+    }
   }
-  let thread_view = base_codec::json_get(value, "thread").unwrap_or(base_codec::Json::Null)
-  if proto_int(thread_view, "id") != Some(th) { return FocusViewStep::Rebuild }
-  // ThreadShown normally omits read. Only the full projection holds the cursor in that case.
-  match base_codec::json_get(thread_view, "read") {
-    None => ()
-    Some(base_codec::Json::Num(n, _)) if n == slot.view_thread_read.to_double() => ()
+  let thread_view = match value.thread {
+    Some(tv) if tv.id == th.to_int64() => tv
     _ => return FocusViewStep::Rebuild
   }
   if slot.visit_started && slot.visit_visible && slot.visit_again && slot.visit_top > slot.view_shown_newest {
@@ -720,13 +732,11 @@ pub fn ClientCore::apply_focus_view(
   let attend_sess = if key.is_some() || session == "" { key } else { Some(session) }
   if attend_sess is Some(k) && self.focus_making(st, k) { return FocusViewStep::Rebuild }
   let updated = match slot.focus_unread {
-    Some(n) if proto_int(thread_view, "unread") != Some(n) =>
-    present::cj_with(value, "thread", present::cj_with(thread_view, "unread", base_codec::json_int(n)))
+    Some(n) if thread_view.unread != n.to_int64() =>
+    core_bus::TypedChatView::{ ..value, thread: Some(core_bus::TypedThreadShown::{ ..thread_view, unread: n.to_int64() }) }
     _ => value
   }
-  let messages = without_visit_flags(updated, "messages", "said")
-  let agents = without_visit_flags(messages, "agents", "started")
-  let base = if base_codec::json_get(agents, "unreadLine").is_some() { present::cj_without(agents, "unreadLine") } else { agents }
+  let base = core_bus::TypedChatView::{ ..without_started_flags(without_said_flags(updated)), unread_line: None }
   let next = self.attend_chat_view(st, th, attend_sess, base, known_read=slot.view_thread_read, now_ms=now_ms, preserve_agents=true)
-  if protocol::json_equal(value, next) { FocusViewStep::Unchanged } else { FocusViewStep::Patched(next) }
+  if core_bus::typed_chat_same(value, next) { FocusViewStep::Unchanged } else { FocusViewStep::Patched(next) }
 }

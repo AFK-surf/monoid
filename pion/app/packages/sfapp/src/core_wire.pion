@@ -50,8 +50,6 @@ pub fn wire_core_client(client : core::Client, src : sfbase::Source) -> () -> Un
   sfbase::json_read_once.v = core::json_read_once
   // (a chat's messages handed typed beside its keyed list, each read into JSON only as it shows: core::typed_views)
   sfbase::chat_typed_beside.v = core::typed_messages_beside
-  sfbase::chat_typed_decode.v = core::bus_json_to_codec
-  sfbase::chat_typed_decode_prev.v = core::bus_json_to_codec_prev
   fn() {
     unsub()
     unsub_delivered()

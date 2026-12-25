@@ -1,4 +1,4 @@
-// A `chat` the runtime answers, handed typed on the bus (`bus_out.pion` `emit_typed`) where the app asked for it so
+// A `chat` the runtime answers, handed typed on the bus (`bus_out.pion` `emit_runtime_chat_view`) where the app asked for it so
 // (`core_bus::enable(typed=true)`): its value whole and typed, never JSON nor a keyed change; each message read again
 // only where it changed; told nothing new, nothing goes; an error goes as ever and what went typed before it is
 // forgotten; with the bus off in between, the value goes whole as JSON; with typed views off, as JSON as before.
@@ -121,7 +121,7 @@ fn rtch_msgs(v : base_codec::Json) -> Array[base_codec::Json] {
   }
 }
 
-test "runtime: a chat handed typed goes whole and typed, its messages read again only where they changed" {
+test "runtime: a chat handed typed goes whole and typed, keeping unchanged messages by identity" {
   let h = Harness::new()
   let (sess, station) = rtch_session(h)
   let _ = core_bus::enable(typed=true)
@@ -132,60 +132,52 @@ test "runtime: a chat handed typed goes whole and typed, its messages read again
   rtch_must(first.length() >= 1, "said typed: " + other)
   rtch_must(!other.contains("v") && !other.contains("d"), "nothing of it as JSON: " + other)
   let snap = first[first.length() - 1]
-  rtch_must(snap.messages.length() == 3 && snap.messages[2].ts == "3" && snap.messages[0].seq == 1.0, "its messages")
-  match snap.head {
-    core_bus::BusJson::Obj(fields) => {
-      for f in fields {
-        rtch_must(f.0 != "messages", "messages beside them")
-      }
-    }
-    _ => rtch_must(false, "head kind")
-  }
+  let ms = snap.messages.items
+  rtch_must(ms.length() == 3 && ms[2].ts == "3" && ms[0].seq == 1L, "its messages")
   guard sess.runtime_subs.get(40L) is Some(sub) else { panic("no subscription") }
-  rtch_must(sub.chat_memo.length() == 3 && sub.last_typed_chat is Some(_) && sub.last_val is Some(_), "messages kept as read")
-  guard sub.last_val is Some(v) else { panic("no value") }
+  rtch_must(sub.last_view is Some(core_bus::TypedView::Chat(_)) && sub.last_val.is_none(), "typed view kept without wire json")
   // (told nothing new: nothing goes)
   pion_rt_test_emitted_clear()
   emit_topic_refresh(sess, "chat")
   rgn_settle(h, sess)
   let (again, other2) = rtch_typed(rtc_frames(), 40L)
   rtch_must(again.length() == 0 && other2 == "", "nothing new said again: " + other2)
-  // (one message streams: the value whole and typed, the others the very ones read)
-  let ms = rtch_msgs(v)
-  let grown = base_codec::json_obj([("thread", base_codec::json_int(7)), ("n", base_codec::json_int(3)), ("text", base_codec::json_str("msg3 and more")), ("ts", base_codec::json_str("3")), ("seq", base_codec::json_int(3))])
-  let v2 = rtch_with(v, [ms[0], ms[1], grown])
+  // (one message streams: the value whole and typed, the others the very ones kept)
+  let grown = core_bus::TypedChatMessage::{ ..ms[2], text: "msg3 and more" }
+  let v2 = core_bus::TypedChatView::{ ..snap, messages: core_bus::Rows::of([ms[0], ms[1], grown]) }
   pion_rt_test_emitted_clear()
-  rtch_must(emit_typed(sess, sub, v2, changed=true), "said typed")
+  rtch_must(emit_runtime_chat_view(sess, sub, v2, changed=true), "said typed")
   let (streamed, other3) = rtch_typed(rtc_frames(), 40L)
   rtch_must(streamed.length() == 1 && other3 == "", "one typed whole: " + other3)
-  let s2 = streamed[0]
-  rtch_must(physical_equal(s2.messages[0], snap.messages[0]) && physical_equal(s2.messages[1], snap.messages[1]), "N-1 reused")
-  rtch_must(!physical_equal(s2.messages[2], snap.messages[2]) && s2.messages[2].seq == 3.0, "the changed one read again")
+  let s2 = streamed[0].messages.items
+  rtch_must(physical_equal(s2[0], ms[0]) && physical_equal(s2[1], ms[1]), "N-1 reused")
+  rtch_must(!physical_equal(s2[2], ms[2]) && s2[2].seq == 3L, "the changed one updated")
   // (the same again, changed: nothing goes)
   pion_rt_test_emitted_clear()
-  rtch_must(emit_typed(sess, sub, rtch_with(v, [ms[0], ms[1], grown]), changed=true), "said")
+  rtch_must(emit_runtime_chat_view(sess, sub, core_bus::TypedChatView::{ ..snap, messages: core_bus::Rows::of([ms[0], ms[1], grown]) }, changed=true), "said")
   rtch_must(rtch_typed(rtc_frames(), 40L).0.length() == 0, "the same shown again goes nowhere")
   // (an error goes as ever; what went typed is forgotten, so the next goes whole)
   pion_rt_test_emitted_clear()
   emit_runtime(sess, sub, protocol::CoreEvent::Err(40L, protocol::CoreError::{ code: "x", message: "y" }))
+  note_runtime_sent(sess, sub, None)
   let (_, other4) = rtch_typed(rtc_frames(), 40L)
-  rtch_must(other4 == "e" && sub.last_typed_chat is None, "an error as ever: " + other4)
+  rtch_must(other4 == "e" && sub.last_view is None, "an error as ever: " + other4)
   pion_rt_test_emitted_clear()
-  rtch_must(emit_typed(sess, sub, v2, changed=true), "said")
+  rtch_must(emit_runtime_chat_view(sess, sub, v2, changed=true), "said")
   rtch_must(rtch_typed(rtc_frames(), 40L).0.length() == 1, "whole again after an error")
   // (waiting and the same go as ever, never typed)
   pion_rt_test_emitted_clear()
   emit_runtime(sess, sub, protocol::CoreEvent::Waiting(40L))
   emit_runtime(sess, sub, protocol::CoreEvent::Same(40L))
   rtch_must(rtch_typed(rtc_frames(), 40L).1 == "ws", "waiting and same")
-  // (the bus gone off between the check and the frame: nothing said typed, nothing noted, for the caller to say JSON)
+  // (the bus gone off: falls back to wire JSON whole, returning false for stamp guard)
   core_bus::disable()
   pion_rt_test_emitted_clear()
-  rtch_must(!emit_typed(sess, sub, v2, changed=true) && sub.last_typed_chat is None, "bus off: not said typed")
-  rtch_must(rtch_typed(rtc_frames(), 40L).0.length() == 0, "nothing typed with the bus off")
+  rtch_must(!emit_runtime_chat_view(sess, sub, v2, changed=true), "bus off: fallback to wire json")
+  rtch_must(rtch_typed(rtc_frames(), 40L).0.length() == 0 && emitted("{\"id\":40,\"value\"") == 1, "wire json whole when bus turned off")
 }
 
-test "runtime: with typed views off a chat goes as JSON as before" {
+test "runtime: with typed views off a chat goes as wire JSON with delta updates" {
   let h = Harness::new()
   let (sess, station) = rtch_session(h)
   let _ = core_bus::enable(typed=false)
@@ -194,7 +186,16 @@ test "runtime: with typed views off a chat goes as JSON as before" {
   let (views, _) = rtch_typed(rtc_frames(), 41L)
   rtch_must(views.length() == 0, "none typed")
   guard sess.runtime_subs.get(41L) is Some(sub) else { panic("no subscription") }
-  rtch_must(sub.chat_memo.length() == 0 && sub.last_typed_chat is None, "nothing read typed")
+  guard sub.last_view is Some(core_bus::TypedView::Chat(snap)) else { panic("typed view kept for wire delta") }
+  rtch_must(sub.last_val is Some(_) && sub.chat_wire_msgs.length() == 3, "wire json and message cache kept")
+  let ms = snap.messages.items
+  let prev0 = sub.chat_wire_msgs[0].1
+  let grown = core_bus::TypedChatMessage::{ ..ms[2], text: "msg3 streamed" }
+  let v2 = core_bus::TypedChatView::{ ..snap, messages: core_bus::Rows::of([ms[0], ms[1], grown]) }
+  pion_rt_test_emitted_clear()
+  rtch_must(emit_runtime_chat_view(sess, sub, v2, changed=true), "wire delta sent")
+  rtch_must(physical_equal(sub.chat_wire_msgs[0].1, prev0), "unchanged wire message JSON reused")
+  rtch_must(rtch_typed(rtc_frames(), 41L).1 == "d", "delta emitted on wire")
   core_bus::disable()
 }
 
@@ -208,4 +209,147 @@ test "kept Markdown drops raw text when the origin changes a link" {
   rtch_must(!stale && md.trees().raw_if_same(text, tree) == Some(raw), "unmodified")
   let changed = views::md_for_origin(tree, "https://custom.example")
   rtch_must(!physical_equal(tree, changed) && md.trees().raw_if_same(text, changed).is_none(), "rewritten")
+}
+
+test "reuse_chat_msgs preserves unchanged message pointers across fresh decodes and prepends" {
+  let h = Harness::new()
+  let (sess, station) = rtch_session(h)
+  let _ = core_bus::enable(typed=true)
+  rtch_subscribe(h, sess, station, 42)
+  guard sess.runtime_subs.get(42L) is Some(sub) else { panic("no subscription") }
+  guard sub.last_view is Some(core_bus::TypedView::Chat(snap)) else { panic("no typed chat") }
+  let text = core_bus::view_text(core_bus::TypedView::Chat(snap)).1
+  guard core_bus::view_read("chat", text) is Some(core_bus::TypedView::Chat(fresh)) else { panic("re-decode failed") }
+  let fms = fresh.messages.items
+  let grown = core_bus::TypedChatMessage::{ ..fms[2], text: "msg3 fresh tail" }
+  let streamed = core_bus::TypedChatView::{ ..fresh, messages: core_bus::Rows::of([fms[0], fms[1], grown]) }
+  let reused = reuse_chat_msgs(Some(snap), streamed)
+  rtch_must(physical_equal(reused.messages.items[0], snap.messages.items[0]), "tail index 0 reused")
+  rtch_must(physical_equal(reused.messages.items[1], snap.messages.items[1]), "tail index 1 reused")
+  rtch_must(!physical_equal(reused.messages.items[2], snap.messages.items[2]), "changed index 2 replaced")
+  let older = core_bus::TypedChatMessage::{ ..fms[0], seq: 0L, ts: "1797000000.0", text: "older" }
+  let prepended = core_bus::TypedChatView::{ ..fresh, messages: core_bus::Rows::of([older, fms[0], fms[1], fms[2]]) }
+  let reused2 = reuse_chat_msgs(Some(reused), prepended)
+  rtch_must(physical_equal(reused2.messages.items[1], snap.messages.items[0]), "shifted index 1 reused")
+  rtch_must(physical_equal(reused2.messages.items[2], snap.messages.items[1]), "shifted index 2 reused")
+  rtch_must(!physical_equal(reused2.messages.items[0], snap.messages.items[0]), "prepended msg distinct")
+  core_bus::disable()
+}
+
+fn rtch_waiting_sub(id : Int64, topic : protocol::Topic, have : Option[String], ag : Int64, vg : Int64) -> RuntimeSub {
+  RuntimeSub::{
+    id,
+    opening: None,
+    topic,
+    keyed: true,
+    last_val: None,
+    source: None,
+    walks: protocol::DiffWork::new(),
+    last_err: None,
+    unseen_change: false,
+    unseen_focus_val: None,
+    kept_token: None,
+    auth_gen: ag,
+    vault_gen: vg,
+    asked: Some((have, None)),
+    last_view: None,
+    wire_from: None,
+    chat_wire_msgs: [],
+  }
+}
+
+fn rtch_seed_router_token(sess : RuntimeSession, id : Int64, topic : protocol::Topic, ag : Int64, vg : Int64) -> (String, base_codec::Json) {
+  let dummy = base_codec::json_obj([("id", base_codec::json_int(7))])
+  sess.core.router.set_topic_evaluator(fn(rid, _) { Some(protocol::CoreEvent::Value(rid, dummy, None)) })
+  let r_tok = sess.core.router.kept.remember(topic, dummy, ag, vg, None)
+  rtch_must(r_tok != "", "router kept token created")
+  let ev = sess.core.router.handle(protocol::CoreRequest::Subscribe(id, topic, false, None, Some(r_tok), protocol::SubGen::none()))
+  rtch_must(ev is Some(protocol::CoreEvent::Same(_)), "router sub holds matching kept token")
+  rtch_must(sess.core.router.active_kept_token(topic, r_tok, ag, vg, dummy), "router active_kept_token seeded")
+  (r_tok, dummy)
+}
+
+test "runtime: native chat Waiting->View hits Same and clears sub.asked" {
+  let h = Harness::new()
+  let (sess, station) = rtch_session(h)
+  let _ = core_bus::enable(typed=true)
+  rtch_subscribe(h, sess, station, 48)
+  guard sess.runtime_subs.get(48L) is Some(sub48) else { panic("no sub 48") }
+  let topic = sub48.topic
+  let (ag, vg) = runtime_gens(sess, topic)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":48,\"unsubscribe\":true,\"keep\":true}")
+  rgn_settle(h, sess)
+  let mut tok = ""
+  for f in rtc_frames() {
+    if core_bus::frame_id(f) == 48L {
+      match f.kind {
+        core_bus::CoreFrameKind::Unsubscribed(_, Some(t)) => tok = t
+        _ => ()
+      }
+    }
+  }
+  rtch_must(tok != "", "kept token returned on keep=true")
+  let sub49 = rtch_waiting_sub(49L, topic, Some(tok), ag, vg)
+  sess.runtime_subs.set(49L, topic, protocol::topic_key(topic), sub49)
+  pion_rt_test_emitted_clear()
+  emit_topic_refresh(sess, "chat")
+  rgn_settle(h, sess)
+  let (typed, other) = rtch_typed(rtc_frames(), 49L)
+  rtch_must(typed.length() == 0 && other == "s", "Waiting->View hit Same: " + other)
+  rtch_must(sub49.asked.is_none() && sub49.kept_token == Some(tok), "sub.asked cleared and kept_token preserved")
+  core_bus::disable()
+}
+
+test "runtime: native chat have miss clears active router and runtime kept tokens" {
+  let h = Harness::new()
+  let (sess, station) = rtch_session(h)
+  let _ = core_bus::enable(typed=true)
+  rtch_subscribe(h, sess, station, 50)
+  guard sess.runtime_subs.get(50L) is Some(sub50) else { panic("no sub 50") }
+  guard sub50.last_view is Some(core_bus::TypedView::Chat(snap)) else { panic("no typed chat") }
+  let topic = sub50.topic
+  let (ag, vg) = runtime_gens(sess, topic)
+  sub50.kept_token = Some("rt-tok")
+  sess.runtime_subs.note_token(50L, true)
+  let (r_tok, dummy) = rtch_seed_router_token(sess, 60L, topic, ag, vg)
+  let sub51 = rtch_waiting_sub(51L, topic, Some("stale-tok"), ag, vg)
+  sess.runtime_subs.set(51L, topic, protocol::topic_key(topic), sub51)
+  let changed = core_bus::TypedChatView::{ ..snap, title: "Updated Title" }
+  pion_rt_test_emitted_clear()
+  rtch_must(emit_runtime_chat_view(sess, sub51, changed, changed=false, asked=Some((Some("stale-tok"), None))), "sent typed")
+  let (typed, other) = rtch_typed(rtc_frames(), 51L)
+  rtch_must(typed.length() == 1 && other == "", "have miss emits Typed: " + other)
+  rtch_must(sub50.kept_token.is_none(), "runtime kept token cleared on Typed emit")
+  rtch_must(!sess.core.router.active_kept_token(topic, r_tok, ag, vg, dummy), "router active kept token cleared on Typed emit")
+  core_bus::disable()
+}
+
+test "runtime: native chat auth_gen bump prevents Same and clears kept tokens on Typed emit" {
+  let h = Harness::new()
+  let (sess, station) = rtch_session(h)
+  let _ = core_bus::enable(typed=true)
+  rtch_subscribe(h, sess, station, 52)
+  guard sess.runtime_subs.get(52L) is Some(sub52) else { panic("no sub 52") }
+  guard sub52.last_view is Some(core_bus::TypedView::Chat(snap)) else { panic("no typed chat") }
+  let topic = sub52.topic
+  let (ag, vg) = runtime_gens(sess, topic)
+  let stale_tok = sess.core.router.kept.remember_view(topic, core_bus::TypedView::Chat(snap), ag, vg)
+  rtch_must(stale_tok != "", "stale kept view token created")
+  let _ = sess.core.auth.bump_all()
+  let (ag2, vg2) = runtime_gens(sess, topic)
+  rtch_must(ag2 != ag || vg2 != vg, "auth_gen bumped")
+  sub52.kept_token = Some("rt-tok-old")
+  sess.runtime_subs.note_token(52L, true)
+  let (r_tok, dummy) = rtch_seed_router_token(sess, 61L, topic, ag2, vg2)
+  let sub53 = rtch_waiting_sub(53L, topic, Some(stale_tok), ag, vg)
+  sess.runtime_subs.set(53L, topic, protocol::topic_key(topic), sub53)
+  pion_rt_test_emitted_clear()
+  rtch_must(emit_runtime_chat_view(sess, sub53, snap, changed=false, asked=Some((Some(stale_tok), None))), "sent typed after auth bump")
+  let (typed, other) = rtch_typed(rtc_frames(), 53L)
+  rtch_must(typed.length() == 1 && other == "", "auth_gen bump emits Typed, never Same: " + other)
+  rtch_must(sub53.auth_gen == ag2 && sub53.vault_gen == vg2, "sub gens updated")
+  rtch_must(sub52.kept_token.is_none(), "runtime kept token cleared after auth bump")
+  rtch_must(!sess.core.router.active_kept_token(topic, r_tok, ag2, vg2, dummy), "router active kept token cleared after auth bump")
+  core_bus::disable()
 }

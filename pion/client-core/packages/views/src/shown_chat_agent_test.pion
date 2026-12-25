@@ -1,6 +1,8 @@
 // A chat's agent as its page shows it (`ShownChatAgent`) reads where it stands of what `chat_agent_shown` projected
 // (`status`, `wait`, `session.statusLead`), never of its cut `lastTurn`; a `RawSession` is asked of the session whole.
 import "base_codec"
+import "core_bus"
+import "json"
 import "session_state"
 
 fn sca_raw(text : String) -> session_state::RawSession {
@@ -35,32 +37,34 @@ test "a shown agent at work as its session whole said, its turn cut to a summary
 test "a page's agents read of its view and given back as they came" {
   let a = sca_shown("{\"key\":\"a\",\"process\":\"running\"}")
   let b = sca_shown("{\"key\":\"b\",\"pending\":1}")
-  let view = base_codec::json_obj([("agents", base_codec::json_arr(shown_chat_agents_json([a, b])))])
+  let view = core_bus::TypedChatView::{
+    ..empty_chat_view("", "", false, false),
+    agents: core_bus::Rows::of([a.typed, b.typed]),
+  }
   let back = shown_chat_agents_of_view(view)
   sca_must(back.length() == 2 && back[0].key() == "a" && back[1].key() == "b", "both, in order")
   sca_must(base_codec::json_stringify(back[0].as_json()) == base_codec::json_stringify(a.as_json()), "as they came")
-  sca_must(shown_chat_agents_of_view(base_codec::json_obj([])).length() == 0, "no agents: none")
-  sca_must(shown_chat_agent(base_codec::json_obj([])).key() == "" && shown_chat_agent(base_codec::json_obj([])).status() == "", "nothing said: empty")
+  sca_must(shown_chat_agents_of_view(empty_chat_view("", "", false, false)).length() == 0, "no agents: none")
+  let empty_t = ct_agent_of("{}")
+  sca_must(shown_chat_agent_typed(empty_t).key() == "" && shown_chat_agent_typed(empty_t).status() == "", "nothing said: empty")
+}
+
+fn sca_agent_json(text : String) -> ShownChatAgent {
+  shown_chat_agent_typed(ct_agent_of(text))
 }
 
 test "a shown agent's model said empty is none, as its page reads it" {
-  let empty = shown_chat_agent(base_codec::json_obj([("session", base_codec::json_obj([("model", base_codec::json_str(""))]))]))
+  let empty = sca_agent_json("{\"session\":{\"model\":\"\"}}")
   sca_must(empty.model() == None, "an empty model: none")
   sca_must(sca_shown("{\"key\":\"e\",\"model\":\"\"}").model() == None, "projected of an empty model: none")
 }
 
 test "a shown agent's work is read of its projected fields alone, never its nested turn" {
   // (running with no wait and no lead, its nested turn saying it waits: the projection decides, at work)
-  let mixed = shown_chat_agent(base_codec::json_obj([
-    ("status", base_codec::json_str("running")),
-    ("session", base_codec::json_obj([("key", base_codec::json_str("m")), ("lastTurn", base_codec::json_obj([("ending", base_codec::json_str("waiting")), ("endedAt", base_codec::json_int(2))]))])),
-  ]))
+  let mixed = sca_agent_json("{\"status\":\"running\",\"session\":{\"key\":\"m\",\"lastTurn\":{\"ending\":\"waiting\",\"endedAt\":2}}}")
   sca_must(mixed.at_work(), "running, no wait, no lead: at work whatever its turn says")
-  let led = shown_chat_agent(base_codec::json_obj([
-    ("status", base_codec::json_str("running")),
-    ("session", base_codec::json_obj([("statusLead", base_codec::json_str("watch"))])),
-  ]))
+  let led = sca_agent_json("{\"status\":\"running\",\"session\":{\"statusLead\":\"watch\"}}")
   sca_must(!led.at_work(), "led by a watch: not at work")
-  let waits = shown_chat_agent(base_codec::json_obj([("status", base_codec::json_str("running")), ("wait", base_codec::json_obj([]))]))
+  let waits = sca_agent_json("{\"status\":\"running\",\"wait\":{}}")
   sca_must(!waits.at_work(), "a wait: not at work")
 }

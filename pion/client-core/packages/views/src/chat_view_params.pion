@@ -3,6 +3,7 @@
 // `chatForSession` & `client/core-ts/src/views/views.ts` `boundThread`, `#unchatted`).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "session_state"
 import "sql"
@@ -272,38 +273,13 @@ fn raw_agent_from_session_tables(db : sql::Sql, station : String, key : String) 
   }
 }
 
-fn rewrite_thread_id_as_here(chat_val : base_codec::Json, here_thread : Int, there_thread : Int) -> base_codec::Json {
+fn rewrite_thread_id_as_here(chat_val : core_bus::TypedChatView, here_thread : Int, there_thread : Int) -> core_bus::TypedChatView {
   if here_thread == there_thread {
     return chat_val
   }
-  match chat_val {
-    base_codec::Json::Obj(fields) => {
-      let out : Array[(String, base_codec::Json)] = []
-      for i in 0..<fields.length() {
-        let (k, v) = fields[i]
-        if k == "thread" {
-          match v {
-            base_codec::Json::Obj(tf) => {
-              let next_tf : Array[(String, base_codec::Json)] = []
-              for ti in 0..<tf.length() {
-                let (tk, tv) = tf[ti]
-                if tk == "id" {
-                  next_tf.push(("id", base_codec::json_int(here_thread)))
-                } else {
-                  next_tf.push((tk, tv))
-                }
-              }
-              out.push((k, base_codec::json_obj(next_tf)))
-            }
-            _ => out.push((k, v))
-          }
-        } else {
-          out.push((k, v))
-        }
-      }
-      base_codec::json_obj(out)
-    }
-    _ => chat_val
+  match chat_val.thread {
+    Some(th) => core_bus::TypedChatView::{ ..chat_val, thread: Some(core_bus::TypedThreadShown::{ ..th, id: here_thread.to_int64() }) }
+    None => chat_val
   }
 }
 
@@ -391,7 +367,8 @@ pub fn project_chat_by_params(
   answered : Option[(String, Int, Int) -> Bool] = None,
   // (for a page going to the app typed: its agents' kept Markdown as JSON, unread, `project_chat`'s `raw_md_bus`)
   raw_md_bus : Bool = false,
-) -> sql::SqlResult[base_codec::Json] {
+  out_handoff : Option[Array[base_codec::Json]] = None,
+) -> sql::SqlResult[core_bus::TypedChatView] {
   let mut eff_station = station
   let mut eff_thread = thread
   let mut here_thread : Option[Int] = None
@@ -547,6 +524,7 @@ pub fn project_chat_by_params(
         held_thread=held_thread,
         out_thread=out_thread,
         answered~,
+        out_handoff~,
         raw_md_bus~,
       ) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -615,13 +593,17 @@ pub fn project_chat_by_params(
         }
         match raw_opt {
           Some(ra) => {
+            match (out_handoff, base_codec::json_get(ra, "handoffStage")) {
+              (Some(cell), Some(base_codec::Json::Obj(fs))) => cell.push(base_codec::Json::Obj(fs))
+              _ => ()
+            }
             let raw = session_state::raw_session(ra)
             chat_agents_raw.push(raw)
             let connect_hint = match j_opt_str_any(ra, "connect") {
               Some(c) => Some(c)
               None => row_connect
             }
-            chat_agents_out.push(chat_agent_shown(raw, connect_hint, reads, lang=lang, jobs=match card { Some(c) => c.session_jobs; None => None }))
+            chat_agents_out.push(chat_agent_shown(raw, connect_hint, reads, lang=lang, jobs=match card { Some(c) => c.session_jobs; None => None }, compact_jobs=compact))
             match base_codec::json_get(ra, "archivedAt") {
               Some(base_codec::Json::Num(_, _)) | Some(base_codec::Json::Str(_)) => eff_archived = true
               _ => ()
@@ -634,7 +616,7 @@ pub fn project_chat_by_params(
         for ai in 0..<row_agents_raw.length() {
           let raw = session_state::raw_session(row_agents_raw[ai])
           chat_agents_raw.push(raw)
-          chat_agents_out.push(chat_agent_shown(raw, row_connect, reads, lang=lang))
+          chat_agents_out.push(chat_agent_shown(raw, row_connect, reads, lang=lang, compact_jobs=compact))
         }
       }
       eff_archived = eff_archived || json_is_archived(chat_doc)
@@ -681,29 +663,19 @@ pub fn project_chat_by_params(
       } else {
         chat_view_title(chat_doc, None, rename_ov, lang)
       }
-      let out : Array[(String, base_codec::Json)] = [
-        ("archived", base_codec::json_bool(eff_archived)),
-        ("me", chat_viewer(viewer_email)),
-        ("title", base_codec::json_str(title)),
-        ("cc", base_codec::json_arr([])),
-        ("people", base_codec::json_arr(j_arr(chat_doc, "people"))),
-        ("agents", base_codec::json_arr(shown_chat_agents_json(chat_agents_out))),
-        ("messages", base_codec::json_arr([])),
-        ("elsewhere", base_codec::json_arr(elsewhere_timed((reads.elsewhere)(chat_agents_out, chat_agents_raw, None, [], false, false), now_ms, utc_offset_min, lang))),
-        ("outbox", base_codec::json_arr([])),
-        ("screens", base_codec::json_arr([])),
-        ("asks", base_codec::json_arr([])),
-        ("openers", base_codec::json_arr([])),
-        ("opened", base_codec::json_arr([])),
-        ("more", base_codec::json_bool(false)),
-        ("newer", base_codec::json_bool(false)),
-        ("offline", base_codec::json_bool(!online)),
-        ("pending", base_codec::json_bool(is_pending)),
-        ("link", base_codec::json_obj([("state", base_codec::json_str(if online { "online" } else { "offline" }))])),
-      ]
-      push_chat_classified_shown(out, chat_doc, [], tag_changes, eff_station)
-      let built = base_codec::json_obj(out)
-      sql::SqlResult::Ok(if compact { compact_chat_json(built) } else { built })
+      let (project, project_locked, tags) = classified_typed(chat_doc, [], tag_changes, eff_station)
+      let built = core_bus::TypedChatView::{
+        ..empty_chat_view(viewer_email, title, online, is_pending),
+        archived: eff_archived,
+        people: tv_chat_people(j_arr(chat_doc, "people")),
+        agents: shown_chat_agents_typed(chat_agents_out),
+        elsewhere: core_bus::Rows::of(elsewhere_timed((reads.elsewhere)(chat_agents_out, chat_agents_raw, None, [], false, false), now_ms, utc_offset_min, lang)),
+        unread_above: None,
+        project,
+        project_locked,
+        tags,
+      }
+      sql::SqlResult::Ok(if compact { compact_chat_view(built) } else { built })
     }
   }
 }

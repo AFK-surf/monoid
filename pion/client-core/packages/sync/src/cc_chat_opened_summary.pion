@@ -176,8 +176,8 @@ fn ClientCore::summary_moves_same(self : ClientCore, h : OpenedSummaryHeld) -> B
 }
 
 fn ClientCore::with_opened_summary(
-  self : ClientCore, related : base_codec::Json, station : String, row : base_codec::Json, lang : String, draw : Option[DrawReads],
-) -> base_codec::Json {
+  self : ClientCore, related : core_bus::TypedChatView, station : String, row : base_codec::Json, lang : String, draw : Option[DrawReads],
+) -> core_bus::TypedChatView {
   let inline = match base_codec::json_get(row, "opened") { Some(base_codec::Json::Arr(xs)) => Some(xs); _ => None }
   let empty = match inline { Some(xs) => xs.length() == 0; None => !j_has(row, "~opened") || views::opened_counts(row).0 == 0 }
   let (_, _, _, key) = self.opened_parent_keys(station, row, lang)
@@ -243,11 +243,13 @@ fn ClientCore::with_opened_summary(
     h.result
   })
   if count == 0 { return related }
-  let fields = [("count", base_codec::json_int(count)), ("ledCount", base_codec::json_int(led))]
-  if tone != "" { fields.push(("tone", base_codec::json_str(tone))) }
-  let view = present::cj_with(related, "openedSummary", base_codec::json_obj(fields))
+  let summary = core_bus::TypedOpenedSummary::{
+    count: count.to_int64(),
+    led_count: led.to_int64(),
+    tone: if tone != "" { Some(tone) } else { None },
+  }
   let text = i18n::tr(lang, "core-views.opened", args=[("n", count.to_string())])
-  present::cj_with(view, "openedText", base_codec::json_str(text))
+  core_bus::TypedChatView::{ ..related, opened_summary: Some(summary), opened_text: Some(text) }
 }
 
 /// The summary of the full list where one held still stands; what it depends on put in `h`.

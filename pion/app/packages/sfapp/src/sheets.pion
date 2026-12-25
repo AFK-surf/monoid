@@ -816,7 +816,7 @@ fn open_info(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
 /// on, its screens, what it runs on, its account, its history, its context by hand (context.mbt), its jobs. A row that
 /// opens something closes the panel (`close`) first.
 fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, close : () -> Unit) -> Unit {
-  let chat = fn() { src.topic("chat", sfbase::chat_params(r)).get().value }
+  let chat = fn() { sfbase::chat_head_json(src, r) }
   // (the agent as the chat has it, told only as it changes: what reads it not run again as each message of the chat
   // does)
   let agent = signals::computed(fn(_) { sfbase::agent_json(chat(), key) }, loc="src/sfapp/sheets.pion@stillfail")

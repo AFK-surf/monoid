@@ -1,10 +1,12 @@
 // Persist the same indexed projection that the incremental opened-list path patches.
 // The target index needs only identity and archive status. It never supplies a link's record.
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "present"
 import "sql"
 import "store"
+import "views"
 
 let OPENED_PACK_MIN : Int = 32
 
@@ -342,7 +344,7 @@ fn ClientCore::read_opened_pack(
     id: 0L, station, parent_key, opened_gen: self.db.table_generation("chat_opened") + store::chat_opened_delta_gen(self.db), raw_prefix: prev, chat_gen, moved_gen, workspace_gen,
     dirty: false, from_pack: true, dep_stations: stations, dep_station_auth: [], dep_targets: NamedFacts::new(),
     asked, places: Map::new(), items_by_idx: [], ranks_by_idx: [], dirty_targets: dirty,
-    items: [], items_json: base_codec::json_null(),
+    items: [], items_json: base_codec::json_null(), typed_rows: None,
   }
   if self.pack_signature(entry, true) != Some(sql::col_text(row, 0)) { return None }
   let targets = match pack_parse(row, 3) { Some(a) => a; None => return None }
@@ -386,4 +388,62 @@ fn clear_pack_draw(d : DrawReads) -> Unit {
   d.opened.clear()
   d.opened_cache_id = 0L
   d.opened_chat_gen = -1L
+}
+
+/// A chat topic's value with its `opened` (and `openedText` where it opened any) put in place of the empty one its
+/// view leaves.
+pub fn ClientCore::with_opened(
+  self : ClientCore,
+  value : core_bus::TypedChatView,
+  station : String,
+  thread : Option[Int],
+  session : Option[String],
+  lang : String,
+  draw : Option[DrawReads] = None,
+  listed : Option[views::ListedChatRead] = None,
+  held : Option[views::ThreadChatRead] = None,
+  summary : Bool = false,
+  for_sub : Bool = false,
+) -> core_bus::TypedChatView {
+  let (row, active) = match views::projected_listed_chat(listed, self.db, station, thread) {
+    Some((_, doc)) => (doc, true)
+    // (its active row as the page's projection read it by its thread, where nothing wrote `chat` since)
+    None if held is Some(h) && thread is Some(th) && views::thread_chat_holds(self.db, h, station, th) => (h.row, true)
+    None => match self.chat_opened_record(station, thread, session) {
+      Some(r) => (parse_lineage_json(r.json), r.archived == 0)
+      None => (base_codec::Json::Null, false)
+    }
+  }
+  let lineage = if active { row } else { self.archived_lineage(station, thread, row) }
+  let related = self.with_chat_lineage(value, station, lineage, lang, draw)
+  if summary {
+    let result = self.with_opened_summary(related, station, row, lang, draw)
+    if for_sub && active { self.schedule_chat_opened_check(station, row) }
+    return result
+  }
+  let (opened, opened_json) = self.chat_opened_cached(station, row, lang, draw=draw)
+  if for_sub && active { self.schedule_chat_opened_check(station, row) }
+  if opened.length() == 0 { return related }
+  let text = i18n::tr(lang, "core-views.opened", args=[("n", opened.length().to_string())])
+  let (_, _, _, parent_key) = self.opened_parent_keys(station, row, lang)
+  let entry_opt = if parent_key.length() > 0 { self.opened_kept.entries.get(parent_key) } else { None }
+  let typed_opened = match entry_opt {
+    Some(e) => match e.typed_rows {
+      Some((cached_j, rows)) if physical_equal(cached_j, opened_json) => rows
+      _ => {
+        let rows = decode_typed_opened(opened_json)
+        e.typed_rows = Some((opened_json, rows))
+        rows
+      }
+    }
+    None => decode_typed_opened(opened_json)
+  }
+  core_bus::TypedChatView::{ ..related, opened: typed_opened, opened_text: Some(text) }
+}
+
+fn decode_typed_opened(opened_json : base_codec::Json) -> core_bus::Rows[core_bus::TypedOpenedChat] {
+  match opened_json {
+    base_codec::Json::Arr(xs) => views::tv_decode_rows(xs)
+    _ => core_bus::Rows::of([])
+  }
 }

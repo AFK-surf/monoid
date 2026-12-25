@@ -1260,7 +1260,7 @@ test "project_chat: messages, tool folding, cards, image tokens without bytes, o
 
   let md_store = store::MdStore::new(db, station)
   let before_ops = fake.ran.length()
-  let view = match project_chat(db, md_store, station, thread, "alice@example.com", now, rows=30) {
+  let view = match ct_view_res(project_chat(db, md_store, station, thread, "alice@example.com", now, rows=30)) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
@@ -1287,7 +1287,8 @@ test "project_chat: messages, tool folding, cards, image tokens without bytes, o
   assert(base_codec::json_get(dec5, "chosen").is_none())
 
   let att0 = j_arr(m5, "attachments")[0]
-  assert_eq(j_str(att0, "token"), "tok-img-1")
+  assert_eq(j_str(att0, "name"), "shot.png")
+  assert(base_codec::json_get(att0, "token").is_none())
   assert(base_codec::json_get(att0, "bytes").is_none())
   assert(base_codec::json_get(att0, "base64").is_none())
   assert(base_codec::json_get(att0, "dataUrl").is_none())
@@ -1403,7 +1404,7 @@ test "project_chat: a message from before cards, with top-level options only, as
     (1, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"alice@example.com\",\"text\":\"Go?\",\"at\":1000}"),
     (2, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"claude\",\"text\":\"Which?\",\"at\":2000,\"options\":[{\"label\":\" Left \"},{\"label\":\"Right\",\"action\":\"close\"}]}"),
   ])
-  let view = match project_chat(db, store::MdStore::new(db, station), station, 43, "alice@example.com", now, rows=30) {
+  let view = match ct_view_res(project_chat(db, store::MdStore::new(db, station), station, 43, "alice@example.com", now, rows=30)) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }

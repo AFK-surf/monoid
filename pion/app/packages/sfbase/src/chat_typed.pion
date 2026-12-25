@@ -5,12 +5,10 @@ import "settings"
 import "sf"
 
 // A chat as the core hands it typed (`core_bus::TypedChatView`, a native app's own core: `core::typed_views`): the
-// topic's value is what the chat says beside its messages (its view's `head`, read as JSON as ever), and its messages
-// are the core's `TypedChatMsg`s, kept by key beside the subscription's keyed lists (`chat_typed_beside`, read by
-// ChatMessages). What the list reads of every message it holds (its seq, time, keys, a notice's fold, how many slices
-// its words are) is read of what the core read of it; a message is read into JSON (`chat_typed_decode`) only as what
-// shows it asks for it whole. What reads a chat whole (chat_read, its sheets, a find) reads its messages' JSON as
-// ever (chat_message_jsons), each message read once while it is the same.
+// topic's value is a `view_mark()` string head, and its messages are the core's `TypedChatMessage`s, kept by key beside
+// the subscription's keyed lists (`chat_typed_beside`, read by ChatMessages). What the list reads of every message it
+// holds (its seq, time, keys, a notice's fold, how many slices its words are) is read directly off the typed struct; a
+// message is decoded into JSON (`core_bus::chat_msg_wire_text`) only as what shows it asks for it whole.
 
 ///|
 /// The typed view a `chat` value `v` came with (the host's, `chats_typed_lookup`; or one said before, kept with its
@@ -35,31 +33,67 @@ pub fn chat_typed_of(v : codec::Json) -> Option[core_bus::TypedChatView] {
 }
 
 ///|
-/// Message `m` that came typed read into the app's JSON (the host's `chat_typed_decode`), counted
-/// (chat_typed_decoded).
-pub fn chat_typed_json(m : core_bus::TypedChatMsg) -> codec::Json {
-  chat_typed_decoded.v += 1
-  (chat_typed_decode.v)(m.raw)
+/// Resolve a `chat` topic value to its JSON head object: decodes `TypedChatView` once via `chat_head_wire_text`
+/// (cached by view pointer in `chat_head_decoded`) for `view_mark()` heads, and returns JSON values unchanged.
+pub fn chat_head_value(v : Option[codec::Json]) -> Option[codec::Json] {
+  guard v is Some(raw) else { return Option::None }
+  guard chat_typed_of(raw) is Some(snap) else { return v }
+  match chat_head_decoded.v {
+    Some((s, j)) if physical_equal(s, snap) => return Some(j)
+    _ => ()
+  }
+  match codec::parse_json(core_bus::chat_head_wire_text(snap)) {
+    Ok(j) => {
+      chat_head_decoded.v = Some((snap, j))
+      Some(j)
+    }
+    Err(_) => Option::None
+  }
 }
 
 ///|
-/// Message `m` that came typed read into the app's JSON from its previous reading `(prev_m, prev_j)` (the host's
-/// `chat_typed_decode_prev`), counted (chat_typed_decoded).
-pub fn chat_typed_json_prev(prev_m : core_bus::TypedChatMsg, prev_j : codec::Json, m : core_bus::TypedChatMsg) -> codec::Json {
+/// Message `m` that came typed decoded into the app's JSON via `core_bus::chat_msg_wire_text`, counted
+/// (`chat_typed_decoded`).
+pub fn chat_typed_json(m : core_bus::TypedChatMessage) -> codec::Json {
   chat_typed_decoded.v += 1
-  (chat_typed_decode_prev.v)(prev_m.raw, prev_j, m.raw)
+  match codec::parse_json(core_bus::chat_msg_wire_text(m)) {
+    Ok(j) => j
+    Err(_) => codec::Json::Null
+  }
+}
+
+///|
+/// Message `m` decoded from its previous reading `(prev_m, prev_j)`, reusing unchanged `md` block pointers so streaming
+/// appends do not churn rendered markdown prefixes.
+pub fn chat_typed_json_prev(prev_m : core_bus::TypedChatMessage, prev_j : codec::Json, m : core_bus::TypedChatMessage) -> codec::Json {
+  let next_j = chat_typed_json(m)
+  match (prev_m.md, m.md, prev_j, next_j) {
+    (Some(_), Some(_), codec::Json::Object(po), codec::Json::Object(no)) =>
+    match (collections::ordered_map_get_mapkey(po, "md"), collections::ordered_map_get_mapkey(no, "md")) {
+      (Some(codec::Json::Array(pm)), Some(codec::Json::Array(nm))) => {
+        let mut i = 0
+        while i < pm.length() && i < nm.length() {
+          if json_exact(pm[i], nm[i]) { nm[i] = pm[i] }
+          i += 1
+        }
+      }
+      _ => ()
+    }
+    _ => ()
+  }
+  next_j
 }
 
 ///|
 /// Whether typed chat messages `a` and `b` share the same non-empty message identity.
-fn typed_msg_same_id(a : core_bus::TypedChatMsg, b : core_bus::TypedChatMsg) -> Bool {
-  a.seq == b.seq && a.ts == b.ts && a.outgoing == b.outgoing && (a.ts != "" || a.outgoing != "" || a.seq != 0.0)
+fn typed_msg_same_id(a : core_bus::TypedChatMessage, b : core_bus::TypedChatMessage) -> Bool {
+  a.seq == b.seq && a.ts == b.ts && a.outgoing == b.outgoing && (a.ts != "" || a.outgoing.unwrap_or("") != "" || a.seq != 0L)
 }
 
 ///|
 /// The messages of chat value `v` as JSON: its `messages` where it came as JSON; where it came typed, each of its
-/// messages read into JSON (chat_typed_json) where it was not read before (chat_typed_jsons_last: the same message the
-/// same JSON), the same array for the same view.
+/// messages read into JSON (`chat_typed_json`) where it was not read before (`chat_typed_jsons_last`: the same message
+/// the same JSON), the same array for the same view.
 pub fn chat_message_jsons(v : codec::Json) -> Array[codec::Json] {
   guard chat_typed_of(v) is Some(snap) else { return settings::items(Some(v), "messages") }
   match chat_typed_jsons_last.v {
@@ -70,10 +104,10 @@ pub fn chat_message_jsons(v : codec::Json) -> Array[codec::Json] {
     Some((_, _, p)) => p
     Option::None => []
   }
-  let msgs = snap.messages
+  let msgs = snap.messages.items
   let shift = msgs.length() - prev.length()
   let out : Array[codec::Json] = Array::with_capacity(msgs.length())
-  let read : Array[(core_bus::TypedChatMsg, codec::Json)] = Array::with_capacity(msgs.length())
+  let read : Array[(core_bus::TypedChatMessage, codec::Json)] = Array::with_capacity(msgs.length())
   for i in 0..<msgs.length() {
     let m = msgs[i]
     let j = if i < prev.length() && physical_equal(prev[i].0, m) {
@@ -95,38 +129,11 @@ pub fn chat_message_jsons(v : codec::Json) -> Array[codec::Json] {
 }
 
 ///|
-/// Field `key` of what crossed `j` (its last where said twice), nothing read into JSON.
-fn bus_field(j : core_bus::BusJson, key : String) -> Option[core_bus::BusJson] {
-  match j {
-    core_bus::BusJson::Obj(fields) => {
-      let mut i = fields.length() - 1
-      while i >= 0 {
-        if fields[i].0 == key {
-          return Some(fields[i].1)
-        }
-        i -= 1
-      }
-      Option::None
-    }
-    _ => Option::None
-  }
-}
-
-///|
-/// Whether any message of a chat handed typed has an attachment with a preview's version (`pv`): read where the
-/// messages crossed, none read into JSON (viz_file's raw_has_preview_versions).
+/// Whether any message of a chat handed typed has an attachment with a preview's version (`pv`).
 fn chat_typed_has_preview_versions(snap : core_bus::TypedChatView) -> Bool {
-  for m in snap.messages {
-    match bus_field(m.raw, "attachments") {
-      Some(core_bus::BusJson::Arr(atts)) => {
-        for a in atts {
-          match bus_field(a, "pv") {
-            Some(core_bus::BusJson::Str(pv)) if pv != "" => return true
-            _ => ()
-          }
-        }
-      }
-      _ => ()
+  for m in snap.messages.items {
+    for a in m.attachments.items {
+      if a.pv.unwrap_or("") != "" { return true }
     }
   }
   false
@@ -189,28 +196,35 @@ pub fn chat_said_of_json(j : codec::Json) -> ChatSaid {
 }
 
 ///|
-/// ChatSaid of message `m` that came typed: what the core read of it.
-pub fn chat_said_of_typed(m : core_bus::TypedChatMsg) -> ChatSaid {
-  let elsewhere : Array[String] = Array::with_capacity(m.elsewhere_keys.length())
-  for k in m.elsewhere_keys {
-    elsewhere.push(k)
+/// ChatSaid of message `m` that came typed: read directly off the typed struct.
+pub fn chat_said_of_typed(m : core_bus::TypedChatMessage) -> ChatSaid {
+  let seq = m.seq.to_double()
+  let elsewhere = match m.elsewhere {
+    Some(es) => collections::arr_map(es.to_array(), fn(e) { e.key })
+    Option::None => []
   }
   ChatSaid::{
-    seq: m.seq,
+    seq,
     ts: m.ts,
-    outgoing: m.outgoing,
+    outgoing: m.outgoing.unwrap_or(""),
     elsewhere,
     mine: m.mine,
     system: m.system,
-    said: m.said,
+    said: m.said.unwrap_or(false),
     author_kind: m.author_kind,
-    by_agent: m.by_agent,
-    ending: m.ending,
-    has_card: m.has_card,
-    notice_foldable: m.notice_foldable,
-    notice_count: m.notice_count,
-    notice_last_seq: m.notice_last_seq,
-    notice_failed: m.notice_failed,
+    by_agent: m.by.agent.unwrap_or(""),
+    ending: m.ending.unwrap_or(""),
+    has_card: m.card.is_some(),
+    notice_foldable: core_bus::chat_msg_notice_foldable(m),
+    notice_count: match m.notice {
+      Some(n) => match n.count { Some(c) if c >= 2L => c.to_int(); _ => 1 }
+      Option::None => 1
+    },
+    notice_last_seq: match m.notice {
+      Some(n) => match n.last_seq { Some(s) => s.to_double(); _ => seq }
+      Option::None => seq
+    },
+    notice_failed: match m.notice { Some(n) => n.failed; Option::None => false },
   }
 }
 
@@ -255,16 +269,27 @@ pub fn chat_said_slices_raw(j : codec::Json) -> Int {
 }
 
 ///|
-/// chat_said_slices_raw of message `m` that came typed, of what the core read of it (its card in its words' place, the
-/// pieces of its tree); of its JSON (`json`) only where its words have no tree to say it by.
-pub fn chat_said_slices_typed(m : core_bus::TypedChatMsg, json : () -> codec::Json) -> Int {
-  if m.in_place_card {
+/// `chat_said_slices_raw` of message `m` that came typed, reading its card and `TypedMd.raw` directly.
+pub fn chat_said_slices_typed(m : core_bus::TypedChatMessage, json : () -> codec::Json) -> Int {
+  if core_bus::chat_msg_in_place_card(m) {
     return 1
   }
-  // (an ask to install a plugin: in its words' place where its workspace's plugins are on, which its JSON names)
-  if m.md_slices >= 0 && !m.has_plugin_ask {
-    m.md_slices
-  } else {
-    chat_said_slices_raw(json())
+  if m.card is Some(c) && c.plugin_ask is Some(pa) && plugins_on(pa.ws) {
+    return 1
+  }
+  if m.mine || m.system || m.author_kind == "person" {
+    return 1
+  }
+  match m.md {
+    Some(md) if m.text != "" && md.raw != "[]" =>
+    match core_bus::md_raw_facts(md.raw, false) {
+      Some((n, _)) => if n > 1 { n } else { 1 }
+      Option::None => chat_said_slices_raw(json())
+    }
+    Some(_) => 1
+    Option::None => match sf::markdown_pieces(m.text, Option::None) {
+      Some(ps) if ps.length() > 1 => ps.length()
+      _ => 1
+    }
   }
 }

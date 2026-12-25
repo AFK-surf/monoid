@@ -2194,13 +2194,14 @@ pub let app : App = App::{
 // (made from nothing, a source's first: from the head read of this chat as a page of it was left, chat_head_seeds:
 // Derived::seeded)
 let chat_head_read : Derived[ChatHead] = Derived::new_by("chat", fn(v, was) {
-  let view = chat_view_of(v, [], match was {
+  let head = chat_head_value(Some(v)).unwrap_or(v)
+  let view = chat_view_of(head, [], match was {
     Some(w) => Some((w.raw, w.view))
     Option::None => Option::None
   })
   match was {
-    Some(w) if chat_head_same(w.view, view) => ChatHead::{ raw: v, view: w.view }
-    _ => ChatHead::{ raw: v, view: view }
+    Some(w) if chat_head_same(w.view, view) => ChatHead::{ raw: head, view: w.view }
+    _ => ChatHead::{ raw: head, view: view }
   }
 }, same=fn(a, b) { physical_equal(a.view, b.view) }).seeded(fn(params, v) { chat_head_seed(chat_params_key(params), v) })
 
@@ -2209,6 +2210,7 @@ let chat_head_read : Derived[ChatHead] = Derived::new_by("chat", fn(v, was) {
 let chat_read : Derived[ChatRead] = Derived::new_ref("chat", fn(v, was) {
   chat_read_made.v += 1
   let message_json = chat_message_jsons(v)
+  let head = chat_head_value(Some(v)).unwrap_or(v)
   // (made from nothing, a source's first: from what was read of this chat as a page of it was left, where it is the
   // same chat's, as from the read before: chat_read_seeds, Derived::seeded)
   let (read, messages) = match was {
@@ -2231,7 +2233,7 @@ let chat_read : Derived[ChatRead] = Derived::new_ref("chat", fn(v, was) {
       }
     }
   }
-  let view = chat_view_of(v, messages, match was {
+  let view = chat_view_of(head, messages, match was {
     Some(w) => Some((w.raw, w.view))
     Option::None => Option::None
   })
@@ -2244,8 +2246,8 @@ let chat_read : Derived[ChatRead] = Derived::new_ref("chat", fn(v, was) {
     }
     Option::None => chat_entries(view)
   }
-  ChatRead::{ raw: v, message_json: message_json, view: view, list: list, message_end: message_end, read: read }
-}).seeded(fn(params, v) { chat_read_seed(chat_params_key(params), v, chat_message_jsons(v)) })
+  ChatRead::{ raw: head, message_json: message_json, view: view, list: list, message_end: message_end, read: read }
+}).seeded(fn(params, v) { chat_read_seed(chat_params_key(params), chat_head_value(Some(v)).unwrap_or(v), chat_message_jsons(v)) })
 
 // origin: pick.mbt:59:1:30:42
 let pick_serial : signals::Ref[Int] = signals::ref_new(0)
@@ -2570,20 +2572,10 @@ pub let chats_typed_lookup : signals::Ref[(codec::Json) -> Option[core_bus::Type
 // monoid-process-global: installed once by the app host, for the one core every window reads
 pub let json_read_once : signals::Ref[(codec::Json, String, () -> Option[core_bus::TypedView]) -> Option[core_bus::TypedView]] = signals::ref_new(fn(_, _, read) { read() })
 
-/// What a message of a chat handed typed is read into JSON by (the app's host: `core::bus_json_to_codec`); none read
-/// where no host hands any.
-// monoid-process-global: installed once by the app host, for the one core every window reads
-pub let chat_typed_decode : signals::Ref[(core_bus::BusJson) -> codec::Json] = signals::ref_new(fn(_) { codec::Json::Null })
-
-/// Incremental variant of `chat_typed_decode` that reuses unchanged nodes from `(prev_raw, prev_codec)` when decoding
-/// `next_raw` (the app's host: `core::bus_json_to_codec_prev`); defaults to `chat_typed_decode`.
-// monoid-process-global: installed once by the app host, for the one core every window reads
-pub let chat_typed_decode_prev : signals::Ref[(core_bus::BusJson, codec::Json, core_bus::BusJson) -> codec::Json] = signals::ref_new(fn(_, _, next) { (chat_typed_decode.v)(next) })
-
 /// The messages of a chat handed typed beside a subscription's keyed list of its `messages` (the app's host:
 /// `core::typed_messages_beside`); none where no host hands any.
 // monoid-process-global: installed once by the app host, for the one core every window reads
-pub let chat_typed_beside : signals::Ref[(signals::KeyedList[String, codec::Json]) -> Option[signals::KeyedList[String, core_bus::TypedChatMsg]]] = signals::ref_new(fn(_) { Option::None })
+pub let chat_typed_beside : signals::Ref[(signals::KeyedList[String, codec::Json]) -> Option[signals::KeyedList[String, core_bus::TypedChatMessage]]] = signals::ref_new(fn(_) { Option::None })
 
 /// How many messages of chats handed typed were read into JSON (chat_typed_json) in this run: what a test of the work
 /// a change costs counts, never its value.
@@ -2593,7 +2585,10 @@ pub let chat_typed_decoded : signals::Ref[Int] = signals::ref_new(0)
 /// The view chat_message_jsons read last, its messages' JSON, and each message with its JSON: what the next view's
 /// messages that did not change are read as.
 // monoid-process-global: made of the core's messages, the same whichever window reads them; emptied as a run begins
-let chat_typed_jsons_last : signals::Ref[Option[(core_bus::TypedChatView, Array[codec::Json], Array[(core_bus::TypedChatMsg, codec::Json)])]] = signals::ref_new(Option::None)
+let chat_typed_jsons_last : signals::Ref[Option[(core_bus::TypedChatView, Array[codec::Json], Array[(core_bus::TypedChatMessage, codec::Json)])]] = signals::ref_new(Option::None)
+
+// monoid-process-global: last decoded typed chat head (without messages), cleared with chat_typed_jsons_last
+let chat_head_decoded : signals::Ref[Option[(core_bus::TypedChatView, codec::Json)]] = signals::ref_new(Option::None)
 
 // origin: rows.mbt:507:5:37:49
 pub let open_titled : signals::Ref[String] = signals::ref_new("")

@@ -1,15 +1,15 @@
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "session_state"
 import "views"
 
-fn ces_view(agents : Array[views::ShownChatAgent]) -> base_codec::Json {
-  base_codec::json_obj([
-    ("thread", base_codec::json_obj([("id", base_codec::json_int(7))])),
-    ("agents", base_codec::json_arr(views::shown_chat_agents_json(agents))),
-    ("messages", base_codec::json_arr([])),
-    ("outbox", base_codec::json_arr([])),
-  ])
+fn ces_view(agents : Array[views::ShownChatAgent]) -> core_bus::TypedChatView {
+  core_bus::TypedChatView::{
+    ..pct_empty_view(),
+    thread: Some(pct_thread(7L)),
+    agents: views::shown_chat_agents_typed(agents),
+  }
 }
 
 fn ces_row(agents : Array[base_codec::Json]) -> base_codec::Json {
@@ -33,8 +33,8 @@ test "chat_end_state keeps watch footer when view.agents carries shaped TurnSumm
 
   let out = chat_end_state(ces_view([shown]), ces_row([raw]), "zh")
   let watching = i18n::tr("zh", "core-views.present.watching")
-  if hw_str(out, "stateLead") != Some("watch") || hw_str(out, "stateText") != Some(watching) || hw_str(out, "stateRest") != Some(watching) {
-    panic("expected watch footer, got: " + base_codec::json_stringify(out))
+  if out.state_lead != Some("watch") || out.state_text != Some(watching) || out.state_rest != Some(watching) {
+    panic("expected watch footer, got: " + base_codec::json_stringify(pct_json(out)))
   }
 }
 
@@ -45,8 +45,8 @@ test "chat_end_state omits wait footer for non-watch waiting and when waitWatch 
   let shown = views::chat_agent_shown(session_state::raw_session(raw), None, views::ChatReads::none(), lang="zh")
   if views::shown_agent_at_work(shown) { panic("waiting agent must not be treated as actively at work") }
   let out = chat_end_state(ces_view([shown]), ces_row([raw]), "zh")
-  if hw_str(out, "stateLead").is_some() || hw_str(out, "stateText").is_some() {
-    panic("wait footer must be omitted when wait row owns it: " + base_codec::json_stringify(out))
+  if out.state_lead.is_some() || out.state_text.is_some() {
+    panic("wait footer must be omitted when wait row owns it: " + base_codec::json_stringify(pct_json(out)))
   }
 }
 
@@ -60,8 +60,8 @@ test "chat_end_state suppresses stale footer without turning an open-turn non-ru
   let shown = views::chat_agent_shown(session_state::raw_session(active_raw), None, views::ChatReads::none(), lang="zh")
   if !views::shown_agent_at_work(shown) { panic("open-turn agent must be treated as at work") }
   let out = chat_end_state(ces_view([shown]), ces_row([row_agent]), "zh")
-  if hw_str(out, "stateLead").is_some() || hw_str(out, "stateText").is_some() {
-    panic("active open-turn agent must suppress stale footer and never emit unexpected: " + base_codec::json_stringify(out))
+  if out.state_lead.is_some() || out.state_text.is_some() {
+    panic("active open-turn agent must suppress stale footer and never emit unexpected: " + base_codec::json_stringify(pct_json(out)))
   }
 }
 
@@ -81,7 +81,7 @@ test "chat_end_state hides dismissed need when that agent is actively working ag
     ),
   )
   let out = chat_end_state(ces_view([shown]), row, "en")
-  if hw_str(out, "stateLead").is_some() || hw_str(out, "stateText").is_some() {
-    panic("working agent must not keep dismissed need footer: " + base_codec::json_stringify(out))
+  if out.state_lead.is_some() || out.state_text.is_some() {
+    panic("working agent must not keep dismissed need footer: " + base_codec::json_stringify(pct_json(out)))
   }
 }

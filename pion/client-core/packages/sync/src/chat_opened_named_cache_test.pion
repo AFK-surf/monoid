@@ -393,7 +393,7 @@ test "draw reads the archived record by key after the opened list kept its colum
   let _ = onc_read(c.db, [(CO_ST, "old")], c.opened_meta)
   onc_flush(c.db, c.opened_meta)
   let start = s.ran.length()
-  let draw = fn() -> String { laa_chats(c.draw_files_and_links(laa_view(["old"]), CO_ST, DrawReads::new(), "en")) }
+  let draw = fn() -> String { laa_chats(st_view_json(c.draw_files_and_links(st_view_of(laa_view(["old"])), CO_ST, DrawReads::new(), "en"))) }
   let shown = draw()
   onc_must(shown.contains("old:archived=[{") && co_ran(s, start, store::sql_chat_named_many()) == 0 && co_ran(s, start, store::sql_chat_records_many()) == 1, "archived record only")
   onc_flush(c.db, c.opened_meta)
@@ -414,7 +414,7 @@ test "with_opened reads listed records directly after a columns-only fill" {
   let _ = onc_read(c.db, keys, c.opened_meta, columns_only=true)
   onc_flush(c.db, c.opened_meta)
   c.opened_meta.clear()
-  let show = fn() -> String { base_codec::json_stringify(c.with_opened(base_codec::json_obj([]), CO_ST, Some(7), None, "en")) }
+  let show = fn() -> String { base_codec::json_stringify(st_view_json(c.with_opened(st_view_of(base_codec::json_obj([])), CO_ST, Some(7), None, "en"))) }
   let start = s.ran.length()
   let value = show()
   onc_must(value.contains("sub-1") && co_ran(s, start, store::sql_chat_named_many()) == 0 && co_ran(s, start, store::sql_chat_records_many()) == 1, "listed records only")

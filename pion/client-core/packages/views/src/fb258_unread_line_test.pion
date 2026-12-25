@@ -48,7 +48,7 @@ test "fb258 project_chat: read None and Some(0) omit unreadLine while preserving
     } else {
       None
     }
-    let view = match project_chat(db, md_store, station, 9, "alice@example.com", now, rows=30, page_entries=page_entries, at=anchor) {
+    let view = match ct_view_res(project_chat(db, md_store, station, 9, "alice@example.com", now, rows=30, page_entries=page_entries, at=anchor)) {
       sql::SqlResult::Ok(v) => v
       sql::SqlResult::Err(e) => panic(e.message)
     }
