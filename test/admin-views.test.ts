@@ -474,6 +474,30 @@ test("the_relays_page_charts_what_was_dropped_says_what_the_probes_found_and_kee
   // Nothing sampled of what was dropped (the tests' and the clouds' from before): no chart, no probes said.
   const quiet: J = relays({ relays: [{ ...answer.relays[0], probes: undefined, day: { ...day, dropped: [] } }] }, null, now, 480).relays[0];
   assert.deepEqual([quiet.charts.map((c: J) => c.id), quiet.probes], [["rate", "open"], undefined]);
+
+  // Scheduled HTTP TLS + `/ping` probes (2 probes per carrier): 1/2 failing shows `1/2 不通` in amber, not `50.0% 丢包` in red.
+  const httpAnswer = {
+    relays: [{
+      ...answer.relays[0],
+      probes: {
+        at: now - 600,
+        lines: [
+          { probe_country: "CN", probe_region: "", probe_city: "Shanghai", probe_asn: 9808, probe_network: "China Mobile", status: "finished", status_code: 200, tcp_ms: 42, rtt_avg: 42, total_ms: 190, loss: 0 },
+          { probe_country: "CN", probe_region: "", probe_city: "Beijing", probe_asn: 9808, probe_network: "China Mobile", status: "failed", failure_source: "target", error_kind: "tls_reset", tcp_ms: 18, loss: 100 },
+          { probe_country: "CN", probe_region: "", probe_city: "Guangzhou", probe_asn: 4134, probe_network: "Chinanet", status: "failed", failure_source: "target", error_kind: "tls_reset", tcp_ms: 16, loss: 100 },
+          { probe_country: "CN", probe_region: "", probe_city: "Shenzhen", probe_asn: 4134, probe_network: "Chinanet", status: "failed", failure_source: "target", error_kind: "tls_reset", tcp_ms: 20, loss: 100 },
+          { probe_country: "HK", probe_region: "", probe_city: "Hong Kong", probe_asn: 9269, probe_network: "HKBN", status: "finished", status_code: 200, tcp_ms: 12, rtt_avg: 12, total_ms: 85, loss: 0 },
+        ],
+      },
+    }],
+    registry: answer.registry,
+  };
+  const hv: J = relays(httpAnswer, null, now, 480).relays[0];
+  assert.deepEqual(hv.probes.items, [
+    { label: "移动", value: "42 ms · 1/2 不通", tone: "amber" },
+    { label: "电信", value: "不通", tone: "red" },
+    { label: "香港", value: "12 ms" },
+  ]);
 });
 
 test("a_codes_row_carries_each_products_sign_up_link", () => {

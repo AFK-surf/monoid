@@ -14,7 +14,9 @@ import { isHttpProbeFailed, isHttpProbeReachable } from "./relay-registry";
 
 const GLOBALPING = "https://api.globalping.io/v1/measurements";
 
-/** How often the relays are probed, in minutes: up to 15 relays × 8 probes twice an hour (240/h) fits within Globalping's free 250/h quota. */
+/** How often the relays are probed, in minutes: each round costs 8 probes per relay plus 4 per silent/quarantined relay
+ * (`probeRelaysHttp`), i.e. `16 * relays + 8 * silent` per hour (e.g. 12 relays with up to 4 silent = 224/h, or 14 with
+ * up to 3 silent = 248/h), staying within Globalping's free 250/h quota. */
 export const PROBE_EVERY_MIN = 30;
 
 /** Where the probes are (8 per relay): each of China's three major carriers (2 each), its data centres (1) and Hong Kong (1). */
@@ -30,7 +32,7 @@ export const LOCATIONS = [
 export const SETTLE_MS = 45_000;
 
 /** Normalized failure category for a scheduled TLS + `/ping` probe (never carries raw error text or IP addresses). */
-export type ProbeErrorKind = "tls_reset" | "tls_alert" | "timeout" | "refused" | "http_error" | "other";
+export type ProbeErrorKind = "tls_reset" | "tcp_reset" | "tls_alert" | "timeout" | "refused" | "http_error" | "other";
 
 /** What a probe found of a relay, as its `relay probe` line says it. */
 export type ProbeLine = {
@@ -39,11 +41,13 @@ export type ProbeLine = {
   probe_city: string;
   probe_asn: number;
   probe_network: string;
-  /** End-to-end TLS + `/ping` latency, ms (set only when the relay answered 2xx/3xx; kept as `rtt_avg` for console compatibility). */
+  /** TCP handshake round trip, ms (set from `tcp_ms` when the relay answered 2xx/3xx, matching historical TCP ping scale). */
   rtt_avg?: number;
   rtt_min?: number;
   rtt_max?: number;
-  /** 0 when the relay answered 2xx/3xx, 100 when it failed (kept as `loss` for console compatibility). */
+  /** End-to-end DNS + TCP + TLS + HTTP request duration, ms. */
+  total_ms?: number;
+  /** 0 when the relay answered 2xx/3xx, 100 when it failed at the target (kept as `loss` for legacy compatibility). */
   loss?: number;
   status: string;
   status_code?: number;
@@ -209,8 +213,14 @@ const probeOf = (probe: Record<string, unknown>) => ({
   probe_network: text(probe.network),
 });
 
-/** Classify a probe failure into a normalized category without retaining raw error text or addresses. */
-export function classifyProbeError(rawOutput: unknown, statusCode?: number): ProbeErrorKind {
+/** Classify a probe failure into a normalized category without retaining raw error text or addresses.
+ * Classifies a reset as `tls_reset` only when TCP connected (`tcp_ms` set) and TLS did not finish (`tls_ms` unset);
+ * TCP-stage resets (`tcp_ms` unset) are `tcp_reset`, and post-TLS resets fall into `other`. */
+export function classifyProbeError(
+  rawOutput: unknown,
+  statusCode?: number,
+  timings?: { tcp_ms?: number; tls_ms?: number },
+): ProbeErrorKind {
   if (typeof statusCode === "number" && Number.isInteger(statusCode) && statusCode > 0 && (statusCode < 200 || statusCode >= 400)) {
     return "http_error";
   }
@@ -223,7 +233,9 @@ export function classifyProbeError(rawOutput: unknown, statusCode?: number): Pro
     s.includes("unexpected eof") ||
     s.includes("epipe")
   ) {
-    return "tls_reset";
+    if (timings?.tcp_ms !== undefined && timings?.tls_ms === undefined) return "tls_reset";
+    if (timings?.tcp_ms === undefined) return "tcp_reset";
+    return "other";
   }
   if (
     s.includes("ssl alert") ||
@@ -310,6 +322,7 @@ function lineOf(result: unknown): ProbeLine[] {
   const timings = got.timings ?? undefined;
   if (timings && typeof timings === "object") {
     for (const [key, from] of [
+      ["total_ms", "total"],
       ["dns_ms", "dns"],
       ["tcp_ms", "tcp"],
       ["tls_ms", "tls"],
@@ -324,11 +337,10 @@ function lineOf(result: unknown): ProbeLine[] {
   const probeSideFault = status === "failed" && (source === "internal" || source === "resolver");
   if (ok) {
     line.loss = 0;
-    const total = num(timings?.total);
-    if (total !== undefined) line.rtt_avg = total;
+    if (line.tcp_ms !== undefined) line.rtt_avg = line.tcp_ms;
   } else if ((status === "failed" && !probeSideFault) || (status === "finished" && code !== undefined)) {
     line.loss = 100;
-    line.error_kind = classifyProbeError(got.rawOutput, code);
+    line.error_kind = classifyProbeError(got.rawOutput, code, { tcp_ms: line.tcp_ms, tls_ms: line.tls_ms });
   }
   return [line];
 }

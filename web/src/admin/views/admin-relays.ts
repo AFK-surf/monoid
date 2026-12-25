@@ -75,7 +75,7 @@ const NETWORKS: [string, (line: J) => boolean][] = [
   ["cn", (l) => get(l, "probe_country") === "CN"],
 ];
 
-/** What the latest probes found of a relay (cloud/src/relay-load.ts recordProbes): each network's round trip and loss, on average. */
+/** What the latest probes found of a relay (cloud/src/relay-load.ts recordProbes): each network's TCP round trip and reachability. */
 function probed(r: J, now: number, offsetMin: number) {
   const p = get(r, "probes");
   const lines = arr(get(p, "lines"));
@@ -87,11 +87,49 @@ function probed(r: J, now: number, offsetMin: number) {
     const mine = lines.filter((l) => !taken.has(l) && of(l));
     for (const l of mine) taken.add(l);
     if (mine.length === 0) continue;
-    const avg = (key: string) => {
-      const v = mine.map((l) => num(l, key)).filter((x): x is number => x !== null);
+    const avg = (src: J[], key: string) => {
+      const v = src.map((l) => num(l, key)).filter((x): x is number => x !== null);
       return v.length === 0 ? null : v.reduce((a, b) => a + b, 0) / v.length;
     };
-    const rtt = avg("rtt_avg"), loss = avg("loss");
+    const isHttpProbe = mine.some(
+      (l) =>
+        num(l, "status_code") !== null ||
+        num(l, "tcp_ms") !== null ||
+        num(l, "total_ms") !== null ||
+        typeof get(l, "error_kind") === "string" ||
+        typeof get(l, "failure_source") === "string",
+    );
+    if (isHttpProbe) {
+      const conclusive = mine.filter((l) => {
+        const st = get(l, "status");
+        if (st === "offline" || st === "in-progress") return false;
+        const src = get(l, "failure_source");
+        if (st === "failed" && (src === "internal" || src === "resolver")) return false;
+        return true;
+      });
+      const ok = conclusive.filter((l) => {
+        if (get(l, "status") !== "finished") return false;
+        const code = num(l, "status_code");
+        if (code !== null) return code >= 200 && code < 400;
+        const lLoss = num(l, "loss");
+        return num(l, "rtt_avg") !== null && (lLoss === null || lLoss < 100);
+      });
+      const failed = conclusive.length - ok.length;
+      const rtt = avg(ok, "rtt_avg") ?? avg(ok, "tcp_ms") ?? avg(ok, "total_ms");
+      if (conclusive.length === 0 || ok.length === 0 || rtt === null) {
+        items.push({ label: t(`core-views.admin.relay.probe.${id}`), value: t("core-views.admin.relay.probe.none"), tone: "red" });
+      } else if (failed > 0) {
+        const value = t("core-views.admin.relay.probe.value_failed", { ms: Math.round(rtt), failed, total: conclusive.length });
+        const tone = failed * 2 > conclusive.length ? "red" : "amber";
+        items.push({ label: t(`core-views.admin.relay.probe.${id}`), value, tone });
+      } else {
+        const value = t("core-views.admin.relay.probe.value", { ms: Math.round(rtt) });
+        const tone = rtt >= 300 ? "amber" : undefined;
+        items.push({ label: t(`core-views.admin.relay.probe.${id}`), value, ...(tone ? { tone } : {}) });
+      }
+      continue;
+    }
+    const rtt = avg(mine, "rtt_avg"), loss = avg(mine, "loss");
     const value = rtt === null ? t("core-views.admin.relay.probe.none") : loss !== null && loss > 0 ? t("core-views.admin.relay.probe.value_loss", { ms: Math.round(rtt), loss: format.fixed1(loss) }) : t("core-views.admin.relay.probe.value", { ms: Math.round(rtt) });
     const tone = rtt === null || (loss !== null && loss >= 20) ? "red" : (loss !== null && loss >= 5) || rtt >= 300 ? "amber" : undefined;
     items.push({ label: t(`core-views.admin.relay.probe.${id}`), value, ...(tone ? { tone } : {}) });
