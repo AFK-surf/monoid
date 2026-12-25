@@ -318,6 +318,8 @@ fn net_try_now(owner : TurnOwner, key : String, runtime : String, secs : Int64, 
 // for anew, and it runs as what a person says does (`asked_now`). One whose timer is gone is armed anew.
 fn retry_wait_now(owner : TurnOwner, key : String, srow : Map[String, base_codec::Json], now_mono_ms : Int64) -> Unit {
   let _ = owner.failover.held_said.remove(key)
+  // (its own try still asking a lender for a place: this one asks as a person's does, not in that one's queue)
+  if owner.failover.cap_queue.get(key) is Some(info) && info.queued_auto.is_some() { let _ = owner.failover.cap_queue.remove(key) }
   borrow_clear_error(owner, lend_key(text_column(srow, "profile"), text_column(srow, "ws")))
   let state = owner.retries.entry_or_new(key)
   match (state.net_redeliver, state.borrow_redeliver) {

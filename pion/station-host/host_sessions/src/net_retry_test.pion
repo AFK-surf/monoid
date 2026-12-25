@@ -254,7 +254,9 @@ test "net retry: a person's 重试 on a turn that waits to be tried again makes 
       owner.retries.net_probes.set("codex", "s2")
       owner.active.set("s2", r2_make_run(BPR_PROFILE, "t-s2", [BPR_PROFILE]))
       // (what no turn gives again by itself, a person's press does: held_said.pion)
-      if c.2 { owner.failover.held_said.set("s1", owner.failed_input["s1"]) }
+      if c.2 {
+        match pending_batches(db, owner.notices, data=owner.data) { Ok(rows) => owner.failover.held_said.set("s1", rows[0].newest_said()); Err(e) => panic(e.message) }
+      }
       for _ in 0..<2 {
         match retry_failed(w, s, engine, db, owner, "s1", bpr_body(1L)) { Ok(_) => (); Err((code, why)) => panic(c.0 + " refused: " + code.to_string() + " " + why) }
       }
@@ -295,6 +297,22 @@ test "net retry: a person's 重试 on a turn that waits is held by no circuit; a
     br_ready(owner)
     fire_due_waiting(w, s, engine, db, owner, owner.mono_ms() + 1_000L)
     debug_assert(bpr_launched(told).length() == 1 && !owner.retries.take_asked_now("s1"), "started as the login came")
+  })
+  // (its own try was over and asks its lender for a place as it is pressed: no more in that try's queue)
+  bpr_run(w, "retry-wait-slot", ["s1"], fn(s, engine, db, owner, told) {
+    nr_waits(db, owner, "overloaded: server_overloaded", false, 0L)
+    owner.borrow.slot_asking.set("s1", (BPR_PROFILE, Channel::new(1)))
+    let _ = owner.waiting.remove("s1")
+    let last = ma_row(db, "SELECT * FROM turns WHERE id='t-s1'")
+    keep_auto(owner, "s1", BPR_PROFILE, WaitingWake(last, 600L))
+    for _ in 0..<BREAKER_RULE.failures { owner.failover.breaker.on_failure(BPR_PROFILE, owner.wall_ms(w)) }
+    match retry_failed(w, s, engine, db, owner, "s1", bpr_body(1L)) { Ok(_) => (); Err((code, why)) => panic("refused: " + code.to_string() + " " + why) }
+    fire_due_waiting(w, s, engine, db, owner, owner.mono_ms())
+    debug_assert(bpr_launched(told).length() == 0 && !owner.failover.cap_queue.is_queued("s1"), "waits for the answer alone")
+    let _ = owner.borrow.slot_asking.remove("s1")
+    br_ready(owner)
+    fire_due_waiting(w, s, engine, db, owner, owner.mono_ms() + 1_000L)
+    debug_assert(bpr_launched(told).length() == 1 && !owner.active["s1"].turn.is_empty(), "started past the circuit as the place came")
   })
   // (a press whose wait ended otherwise leaves nothing for a later one)
   bpr_run(w, "retry-wait-left", ["s1"], fn(s, engine, db, owner, told) {
