@@ -1161,7 +1161,7 @@ fn MoveHandle::drain_turns_on_shutdown(self : MoveHandle, w : World, data : Stri
         self.release_turn()
         req.answer(Err(stopping))
       }
-      Go(to, name, ws, module, item, by, _, _, wait_done, _, _, _, _) => {
+      Go(to, name, ws, module, item, by, _, _, wait_done, _, _, _, _, _) => {
         let eff_mod = if module == "" { "chats" } else { module }
         if eff_mod == "chats" && item != "" {
           chat_failures_record(data, ws, item, to, stopping, clock_now_ms(w), to_name=name)
