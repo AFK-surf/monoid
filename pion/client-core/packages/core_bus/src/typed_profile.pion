@@ -799,7 +799,8 @@ fn tp_quota_of(v : Option[base_codec::Json]) -> Option[TypedQuota] {
   if !bis_obj(v) { return None }
   let rows = bitems(v, "windows")
   let windows : Array[TypedQuotaWindow] = Array::with_capacity(rows.length())
-  for row in rows { windows.push(tp_quota_window_of(row)) }
+  // (a window that does not say what is left is not known: left out, never read as one with none left)
+  for row in rows { if tc_opt_i64(Some(row), "left") is Some(_) { windows.push(tp_quota_window_of(row)) } }
   Some(TypedQuota::{
     credits: tp_quota_credits_of(bfield(v, "credits")),
     plan: bopt_text(v, "plan"),
@@ -851,7 +852,8 @@ fn tp_profile_quota_of(v : Option[base_codec::Json]) -> Option[TypedProfileQuota
   if !bis_obj(v) { return None }
   let rows = bitems(v, "windows")
   let windows : Array[TypedPickQuotaWindow] = Array::with_capacity(rows.length())
-  for row in rows { windows.push(tp_pick_quota_window_of(row)) }
+  // (a window that does not say what is left is not known: left out, never read as one with none left)
+  for row in rows { if tc_opt_i64(Some(row), "left") is Some(_) { windows.push(tp_pick_quota_window_of(row)) } }
   Some(TypedProfileQuota::{
     state: btext(v, "state"),
     windows: windows.take_imm(),
