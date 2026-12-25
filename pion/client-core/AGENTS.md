@@ -40,7 +40,7 @@ See the root `AGENTS.md` for references to client/core-ts. Follow the local rule
 
 ### What a topic sends is bounded
 
-- The app parses core messages on its frame thread: a value is at most 32 KB, a change 4 KB (`core_gate pc-scale`), but `usage`, `usageRecap`, `usageWorkload`, `stationMove`, `connects`, `connect`, `connectCandidates`, `wsRecords`, `profilesOverview`, `modelCache` go whole. A chat frame may carry 16,384 UTF-8 bytes of placed preview originals beside its JSON, counted in every byte check.
+- The app parses core messages on its frame thread: a value is at most 32 KB, a change 4 KB (`core_gate pc-scale`), but what `core_bus`'s `is_view_topic` names goes whole. A chat frame may carry 16,384 UTF-8 bytes of placed preview originals beside its JSON, counted in every byte check.
 - List items carry only what their rows show; detail pages subscribe to per-item topics. Press-only data is read on press from SQLite and its panel opened whole once answered. A topic dropped (`keep`) and asked again (`have`) is answered `same` or a delta against what was kept, held to the delta bar.
 - Values conform to their declared shapes (`shapes_gen.pion`), stripping fields only the core reads; topics with different fields get separate shapes. Picture bytes never go in a topic value: a token, the bytes fetched beside a call. A new station notice is coded and rendered by its code.
 - Read work follows sent work: answering a query or applying a sync cause reads at most 2x what it sends or writes (or 8 KB) and stays constant as the workspace grows 3x (`test/pion-scale-gate.test.mjs`, `core_gate view-work`, `core_gate pc-scale`, `core_gate budgets`, whose known lists only fall).

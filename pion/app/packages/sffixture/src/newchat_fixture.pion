@@ -317,10 +317,10 @@ pub fn fix_preset_one(id : String) -> Option[codec::Json] {
   let one = Some(p)
   let home = if mine { "ws1/st1" } else { settings::text(one, "station") }
   let name_of = fn(address : String) { settings::text(Some(fix_station(utf16::substr(address, start=4, end=utf16::len(address)))), "name") }
-  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(settings::text(one, "name"))), ("dirs", codec::Json::Array(collections::arr_map(settings::items(one, "dirs"), fn(d) {
+  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("name", codec::Json::String(settings::text(one, "name"))), ("dirs", codec::Json::Array(collections::arr_map(settings::items(one, "dirs"), fn(d) {
     let at = if settings::text(Some(d), "station") == "" { home } else { settings::text(Some(d), "station") }
     codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::String(settings::text(Some(d), "path"))), ("repo", codec::Json::String(settings::text(Some(d), "repo"))), ("station", codec::Json::String(at)), ("stationName", codec::Json::String(name_of(at)))]))
-  }))), ("instructions", codec::Json::String(settings::text(one, "instructions"))), ("autoStation", (if settings::flag(one, "autoStation") { codec::Json::True } else { codec::Json::False })), ("station", codec::Json::String(settings::text(one, "station"))), ("stations", codec::Json::Array(settings::items(one, "stations"))), ("mine", (if mine { codec::Json::True } else { codec::Json::False })), ("whose", codec::Json::String(if mine { "我" } else { settings::text(one, "whose") })), ("home", codec::Json::String(home)), ("homeName", codec::Json::String(name_of(home)))])
+  }))), ("instructions", codec::Json::String(settings::text(one, "instructions"))), ("autoStation", (if settings::flag(one, "autoStation") { codec::Json::True } else { codec::Json::False })), ("station", codec::Json::String(settings::text(one, "station"))), ("stations", codec::Json::Array(settings::items(one, "stations"))), ("whose", codec::Json::String(if mine { "我" } else { settings::text(one, "whose") }))])
   match settings::field(one, "model") {
     Option::Some(m) if (match m { .Object(_) => true, _ => false }) => out.set("model", m)
     _ => ()
@@ -357,13 +357,13 @@ fn fix_preset_design() -> codec::Json {
 }
 
 ///|
-/// A made-up station's presets and the folders it offers (the `presets` topic): Maple's a design folder and a clone of
+/// The folders a made-up station offers, and its clones under way (the `presets` topic): Maple's a design folder and a clone of
 /// still.fail of its own (offered under Maple too), the first station's the rest.
 pub fn fix_presets_of(station : String) -> codec::Json {
   if station.ends_with("st2") {
-    codec::Json::Object(collections::ordered_map_from_array([("presets", codec::Json::Array([])), ("candidates", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::String("/Users/me/Design/still.fail 设计稿")), ("name", codec::Json::String("still.fail 设计稿")), ("repo", codec::Json::Null), ("chats", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("lastAt", codec::Json::Number(Double::from_bits(0x427A194EE2F00000UL.reinterpret_as_int64()), Option::None)), ("where", codec::Json::String("~/Design/still.fail 设计稿"))])), codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::String("/Users/me/code/still.fail")), ("name", codec::Json::String("still.fail")), ("repo", codec::Json::String("github.com/AFK-surf/still.fail")), ("chats", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("lastAt", codec::Json::Number(Double::from_bits(0x427A194EE2F00000UL.reinterpret_as_int64()), Option::None)), ("where", codec::Json::String("~/code/still.fail"))]))]))]))
+    codec::Json::Object(collections::ordered_map_from_array([("candidates", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::String("/Users/me/Design/still.fail 设计稿")), ("name", codec::Json::String("still.fail 设计稿")), ("repo", codec::Json::Null), ("chats", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("where", codec::Json::String("~/Design/still.fail 设计稿"))])), codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::String("/Users/me/code/still.fail")), ("name", codec::Json::String("still.fail")), ("repo", codec::Json::String("github.com/AFK-surf/still.fail")), ("chats", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("where", codec::Json::String("~/code/still.fail"))]))]))]))
   } else {
-    codec::Json::Object(collections::ordered_map_from_array([("presets", codec::Json::Array(new_fix.presets)), ("candidates", match fix_candidates() {
+    codec::Json::Object(collections::ordered_map_from_array([("candidates", match fix_candidates() {
       codec::Json::Array(a) => codec::Json::Array(collections::arr_concat(a, new_fix.cloned))
       other => other
     }), ("clones", codec::Json::Array(new_fix.clones))]))
@@ -381,10 +381,7 @@ pub fn fix_candidates() -> codec::Json {
   ], fn(x) {
     let (name, at, repo, chats, cached) = x
     let path = if cached { "/Users/me/.stillfail/repos/" + name } else { "/Users/me" + utf16::substr(at, start=1, end=utf16::len(at)) }
-    let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("path", codec::Json::String(path)), ("name", codec::Json::String(name)), ("repo", if repo == "" { codec::Json::Null } else { codec::Json::String(repo) }), ("chats", codec::Json::Number(chats.to_double(), Option::None)), ("lastAt", codec::Json::Number(Double::from_bits(0x427A194EE2F00000UL.reinterpret_as_int64()), Option::None)), ("where", codec::Json::String(at))])
-    if cached {
-      o.set("cached", codec::Json::True)
-    }
+    let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("path", codec::Json::String(path)), ("name", codec::Json::String(name)), ("repo", if repo == "" { codec::Json::Null } else { codec::Json::String(repo) }), ("chats", codec::Json::Number(chats.to_double(), Option::None)), ("where", codec::Json::String(at))])
     // (still.fail's own touch icon, as the station finds it in web/public)
     if name == "still.fail" {
       o.set("icon", codec::Json::String(fix_sf_icon))

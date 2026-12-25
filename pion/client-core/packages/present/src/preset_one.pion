@@ -1,8 +1,10 @@
-// One preset whole, as its page shows and edits it (the `preset` topic), 1:1 with `client/core-ts/src/views/presets.ts`
+// Presets as their topics say them: what a station offers for one (`presets`), someone else's as a list of them shows it
+// (`otherPresets`), and one whole, as its page shows and edits it (`preset`), 1:1 with `client/core-ts/src/views/presets.ts`
 // `#one`'s value and `whoseOf`, of a record `sync` found (`cc_preset_one.pion`: the person's own, someone else's as last
 // read, or the one kept with the pick of it).
 
 import "base_codec"
+import "core_bus"
 
 /// `whoseOf`: whose a record is as people read it: the member's name where the workspace's members say it, else their
 /// email, else who made it.
@@ -33,70 +35,114 @@ pub fn preset_whose(members : Array[base_codec::Json], r : base_codec::Json) -> 
   created_by
 }
 
-/// `#one`'s value: `r` whole, its folders' and home's stations by name (`names` by address and by id: else the id),
-/// `project` the person's own default for it, `mine` whether it is theirs.
+/// `#one`'s value: `r` whole, its folders' stations by name (`names` by address and by id: else the id).
 pub fn preset_one_view(
   r : base_codec::Json,
-  ws : String,
-  mine : Bool,
   whose : String,
   names : Map[String, String],
-  project : Option[String],
   lang : String,
   folder : Option[String],
   title : Option[String] = None,
-) -> base_codec::Json {
-  let name_of = fn(address : String) -> String {
-    match names.get(address) {
-      Some(n) => n
-      None => choose_station_id(address)
-    }
-  }
-  let dirs : Array[base_codec::Json] = []
+) -> core_bus::TypedPresetOne {
+  let dirs : Array[core_bus::TypedPresetDir] = []
   for d in cj_arr(r, "dirs") {
-    let st = match cj_string(d, "station") {
-      Some(s) => s
-      None => ""
-    }
-    dirs.push(base_codec::json_obj([
-      ("path", base_codec::json_str(match cj_string(d, "path") { Some(p) => p; None => "" })),
-      ("repo", base_codec::json_str(match cj_string(d, "repo") { Some(p) => p; None => "" })),
-      ("station", base_codec::json_str(st)),
-      ("stationName", base_codec::json_str(name_of(st))),
-    ]))
+    let station = cj_string(d, "station").unwrap_or("")
+    let station_name = match names.get(station) { Some(n) => n; None => choose_station_id(station) }
+    dirs.push(core_bus::TypedPresetDir::{ path: cj_string(d, "path").unwrap_or(""), repo: cj_string(d, "repo").unwrap_or(""), station, station_name })
   }
-  let home = ws + "/" + (match cj_string(r, "home") { Some(h) => h; None => "" })
-  let fields : Array[(String, base_codec::Json)] = [
-    ("id", cj_at(r, "id")),
-    ("name", cj_at(r, "name")),
-    ("dirs", base_codec::json_arr(dirs)),
-    ("instructions", cj_at(r, "instructions")),
-    ("autoStation", base_codec::json_bool(cj_true(r, "autoStation"))),
-    ("station", base_codec::json_str(match cj_string(r, "station") { Some(s) => s; None => "" })),
-    ("stations", match cj_get(r, "stations") { Some(base_codec::Json::Arr(xs)) => base_codec::json_arr(xs); _ => base_codec::json_arr([]) }),
-  ]
-  match cj_get(r, "model") {
-    None | Some(base_codec::Json::Null) | Some(base_codec::Json::Bool(false)) => ()
-    Some(base_codec::Json::Str(s)) => if s.length() > 0 { fields.push(("model", base_codec::json_str(s))) }
-    Some(base_codec::Json::Num(n, _)) => if n != 0.0 { fields.push(("model", cj_at(r, "model"))) }
-    Some(m) => fields.push(("model", m))
+  let meta = preset_meta(r, names, lang, title~)
+  core_bus::TypedPresetOne::{
+    name: cj_string(r, "name").unwrap_or(""),
+    dirs: core_bus::Rows::of(dirs),
+    instructions: cj_string(r, "instructions").unwrap_or(""),
+    auto_station: cj_true(r, "autoStation"),
+    station: cj_string(r, "station").unwrap_or(""),
+    stations: preset_strings(r, "stations"),
+    model: preset_model_view(cj_at(r, "model")),
+    folder,
+    summary: meta.summary,
+    maker: preset_maker(meta),
+    whose,
   }
-  if let Some(fid) = folder { fields.push(("folder", base_codec::json_str(fid))) }
-  match project {
-    Some(p) => fields.push(("project", base_codec::json_str(p)))
-    None => ()
+}
+
+fn preset_maker(meta : PresetMeta) -> Option[core_bus::TypedMaker] {
+  match meta.maker { Some(id) => Some(core_bus::TypedMaker::{ id }); None => None }
+}
+
+fn preset_strings(v : base_codec::Json, k : String) -> core_bus::Rows[String] {
+  let out : Array[String] = []
+  for x in cj_arr(v, k) {
+    if x is base_codec::Json::Str(s) { out.push(s) }
   }
-  // (`presetMeta`'s summary and maker: a row's runtime and first folder are the list's, not the page's)
-  let meta : Array[(String, base_codec::Json)] = []
-  preset_meta(meta, r, names, lang, title~)
-  for p in meta {
-    if p.0 == "summary" || p.0 == "maker" {
-      fields.push(p)
-    }
+  core_bus::Rows::of(out)
+}
+
+/// A preset's model as its record names it: a runtime this core does not know too, as saving it writes it back.
+fn preset_model_view(m : base_codec::Json) -> Option[core_bus::TypedPresetModel] {
+  if !cj_is_obj(m) { return None }
+  Some(core_bus::TypedPresetModel::{
+    model: cj_string(m, "model").unwrap_or(""),
+    runtime: cj_string(m, "runtime"),
+    effort: cj_string(m, "effort"),
+    fast: cj_bool(m, "fast"),
+    tui: cj_bool(m, "tui"),
+    speed: cj_string(m, "speed"),
+    context: match cj_num(m, "context") { Some(n) => Some(n.to_int()); None => None },
+    profile: cj_string(m, "profile"),
+    profiles: if cj_at(m, "profiles") is base_codec::Json::Arr(_) { Some(preset_strings(m, "profiles")) } else { None },
+  })
+}
+
+/// Someone else's preset `r` as a list of them shows it (`#othersView`); a runtime this core does not know left out.
+pub fn other_preset_row(
+  r : base_codec::Json,
+  id : String,
+  whose : String,
+  station : String,
+  names : Map[String, String],
+  lang : String,
+  title : Option[String] = None,
+) -> core_bus::TypedOtherPreset {
+  let meta = preset_meta(r, names, lang, title~)
+  core_bus::TypedOtherPreset::{
+    id,
+    name: cj_string(r, "name").unwrap_or(""),
+    whose,
+    station,
+    station_name: names.get(cj_text(r, "home").unwrap_or("")).unwrap_or(""),
+    summary: meta.summary,
+    maker: preset_maker(meta),
+    runtime: match meta.runtime { Some(k) if runtime_kinds().contains(k) => Some(k); _ => None },
+    dir_name: meta.dir_name,
+    dir_repo: meta.dir_repo,
   }
-  fields.push(("mine", base_codec::json_bool(mine)))
-  fields.push(("whose", base_codec::json_str(whose)))
-  fields.push(("home", base_codec::json_str(home)))
-  fields.push(("homeName", base_codec::json_str(name_of(home))))
-  base_codec::json_obj(fields)
+}
+
+/// The `presets` topic of what a station said to `GET /presets`: the folders it offers and the clones under way, never
+/// its presets (a person's own are `newChat`'s and `preset`'s). What is no object is left out, a field not there or of
+/// another type its type's default.
+pub fn station_presets_view(said : base_codec::Json) -> core_bus::TypedPresetsView {
+  let candidates : Array[core_bus::TypedPresetCandidate] = []
+  for c in cj_arr(said, "candidates") {
+    if !cj_is_obj(c) { continue }
+    candidates.push(core_bus::TypedPresetCandidate::{
+      path: cj_string(c, "path").unwrap_or(""),
+      name: cj_string(c, "name").unwrap_or(""),
+      repo: cj_string(c, "repo"),
+      chats: cj_num(c, "chats").unwrap_or(0.0).to_int(),
+      place: cj_string(c, "where"),
+      icon: cj_string(c, "icon"),
+    })
+  }
+  let clones : Array[core_bus::TypedPresetClone] = []
+  for c in cj_arr(said, "clones") {
+    if !cj_is_obj(c) { continue }
+    clones.push(core_bus::TypedPresetClone::{
+      id: cj_string(c, "id").unwrap_or(""),
+      state: cj_string(c, "state").unwrap_or(""),
+      error: cj_string(c, "error").unwrap_or(""),
+    })
+  }
+  core_bus::TypedPresetsView::{ candidates: core_bus::Rows::of(candidates), clones: core_bus::Rows::of(clones) }
 }

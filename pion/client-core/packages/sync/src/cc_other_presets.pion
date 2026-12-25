@@ -2,6 +2,7 @@
 // The station supplies others' records on demand. No records from another authorization are displayed.
 
 import "base_codec"
+import "core_bus"
 import "present"
 import "protocol"
 import "views"
@@ -130,7 +131,7 @@ fn ClientCore::other_presets_all(self : ClientCore, ws : String, stations : Arra
 fn ClientCore::evaluate_other_presets_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let ws = topic_text(topic, "scope")
   if !self.choose_ws_held(ws) || self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
-    return Some(protocol::CoreEvent::Value(id, views::project_other_presets([], [], "", false), None))
+    return Some(other_presets_told(id, false, []))
   }
   let listed = self.choose_listed(ws)
   let (records, reading) = self.other_presets_all(ws, listed)
@@ -148,22 +149,16 @@ fn ClientCore::evaluate_other_presets_topic(self : ClientCore, id : Int64, topic
     let created_b = present::cj_num(records.get(b).unwrap_or(base_codec::Json::Null), "createdAt").unwrap_or(0.0)
     if created_a < created_b { -1 } else if created_a > created_b { 1 } else { protocol::compare_utf16(a, b) }
   })
-  let items : Array[base_codec::Json] = []
+  let rows : Array[core_bus::TypedOtherPreset] = []
   for key in sorted {
     if held_record(mine, key).is_some() { continue }
     let r = records.get(key).unwrap_or(base_codec::Json::Null)
-    let home = present::cj_text(r, "home").unwrap_or("")
-    let fields = [
-      ("id", base_codec::json_str(key)),
-      ("name", present::cj_at(r, "name")),
-      ("whose", base_codec::json_str(present::preset_whose(members, r))),
-      ("station", base_codec::json_str(choose_address(ws, home))),
-      ("stationName", base_codec::json_str(names.get(home).unwrap_or(""))),
-    ]
-    present::preset_meta(fields, r, names, self.lang, title=self.preset_model_title(choose_address(ws, home), r))
-    items.push(base_codec::json_obj(fields))
+    let at = choose_address(ws, present::cj_text(r, "home").unwrap_or(""))
+    rows.push(present::other_preset_row(r, key, present::preset_whose(members, r), at, names, self.lang, title=self.preset_model_title(at, r)))
   }
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("OtherPresetsView", base_codec::json_obj([
-    ("reading", base_codec::json_bool(reading)), ("presets", base_codec::json_arr(items)),
-  ])), None))
+  Some(other_presets_told(id, reading, rows))
+}
+
+fn other_presets_told(id : Int64, reading : Bool, rows : Array[core_bus::TypedOtherPreset]) -> protocol::CoreEvent {
+  protocol::CoreEvent::View(id, core_bus::TypedView::OtherPresets(core_bus::TypedOtherPresetsView::{ reading, presets: core_bus::Rows::of(rows) }))
 }

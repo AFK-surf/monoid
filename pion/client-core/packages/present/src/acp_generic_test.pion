@@ -339,8 +339,7 @@ test "Qoder shows one title per name and uses only the selected account on a but
     acp_must(cj_text(opt,"name") == Some(title), "search label unchanged")
     let shown = present_profile_core(p, "en", true, catalogs=Some(catalogs))
     acp_must(cj_text(cj_at(shown,"names"),model) == Some(name), "profile " + name)
-    let preset : Array[(String,base_codec::Json)] = []
-    preset_meta(preset,base_codec::json_obj([("model",v)]),Map::new(),"en",title=qoder_model_title(p,model))
-    acp_must(cj_text(base_codec::json_obj(preset),"summary") == Some(name + " Extra high"), "preset " + name)
+    let preset = preset_meta(base_codec::json_obj([("model",v)]),Map::new(),"en",title=qoder_model_title(p,model))
+    acp_must(preset.summary == Some(name + " Extra high"), "preset " + name)
   }
 }

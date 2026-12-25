@@ -50,7 +50,7 @@ const TOPIC_SHAPE = {
   drive: "DriveFolder", driveBrowse: "DriveBrowseView", notices: "NoticesView", lock: "LockView", vaults: "VaultsView",
   vaultItems: "VaultItemsView", vaultUses: "VaultUsesView", joinable: "JoinableView", memberships: "MembershipsView",
   screens: "ScreensView", terminals: "TerminalsView", stationNet: "StationNet", workspaceWays: "WorkspaceWaysView",
-  chatLetters: "ChatLettersView", chatThings: "ChatThingsView", presets: "StationPresets", otherPresets: "OtherPresetsView",
+  chatLetters: "ChatLettersView", chatThings: "ChatThingsView",
   linkPreview: "LinkPreview", filePeek: "FilePeek", messagePeek: "MessagePeek", chatPeek: "ChatItem",
   job: "Job", boardDrafts: "BoardDraftsView", chatSubchats: "ChatSubchatsView",
 };

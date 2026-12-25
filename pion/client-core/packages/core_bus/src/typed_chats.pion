@@ -46,6 +46,9 @@ pub enum TypedView {
   Connect(TypedConnectView)
   ProfilesOverview(TypedProfilesOverviewView)
   ModelCache(TypedModelCacheView)
+  Presets(TypedPresetsView)
+  Preset(TypedPresetOne)
+  OtherPresets(TypedOtherPresetsView)
   Station(TypedStationView)
   StationPart(TypedStationPartView)
 }
@@ -946,6 +949,9 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Connect(x), TypedView::Connect(y)) => x == y
     (TypedView::ProfilesOverview(x), TypedView::ProfilesOverview(y)) => x == y
     (TypedView::ModelCache(x), TypedView::ModelCache(y)) => x == y
+    (TypedView::Presets(x), TypedView::Presets(y)) => x == y
+    (TypedView::Preset(x), TypedView::Preset(y)) => x == y
+    (TypedView::OtherPresets(x), TypedView::OtherPresets(y)) => x == y
     (TypedView::Station(x), TypedView::Station(y)) => typed_station_same(x, y)
     (TypedView::StationPart(x), TypedView::StationPart(y)) => typed_station_part_same(x, y)
     _ => false
