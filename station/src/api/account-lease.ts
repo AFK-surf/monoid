@@ -664,11 +664,14 @@ function readJsonBody(req: IncomingMessage): Promise<{ ok: true; data: Record<st
     const done = (v: { ok: true; data: Record<string, unknown> } | { ok: false; status: number; error: string }) => {
       if (settled) return;
       settled = true;
+      chunks.length = 0;
       resolve(v);
     };
     req.on("data", (chunk: Buffer) => {
+      if (settled) return;
       bytes += chunk.length;
       if (bytes > LEASE_BODY_MOST) {
+        chunks.length = 0;
         req.resume();
         done({ ok: false, status: 413, error: "body_too_large" });
         return;
@@ -676,7 +679,9 @@ function readJsonBody(req: IncomingMessage): Promise<{ ok: true; data: Record<st
       chunks.push(chunk);
     });
     req.on("end", () => {
+      if (settled) return;
       const raw = Buffer.concat(chunks).toString("utf8").trim();
+      chunks.length = 0;
       if (raw === "") { done({ ok: true, data: {} }); return; }
       try {
         const parsed = JSON.parse(raw);
@@ -689,18 +694,25 @@ function readJsonBody(req: IncomingMessage): Promise<{ ok: true; data: Record<st
         done({ ok: false, status: 400, error: "invalid_json" });
       }
     });
+    req.on("aborted", () => done({ ok: false, status: 400, error: "read_failed" }));
+    req.on("close", () => {
+      if (!req.complete) done({ ok: false, status: 400, error: "read_failed" });
+    });
     req.on("error", () => done({ ok: false, status: 400, error: "read_failed" }));
   });
 }
 
 function sendJson(res: ServerResponse, r: LeaseHttpResult): void {
+  if (res.destroyed || res.writableEnded) return;
   const payload = JSON.stringify(r.body);
-  res.writeHead(r.status, {
-    "content-type": "application/json",
-    "content-length": Buffer.byteLength(payload),
-    ...(r.headers ?? {}),
-  });
-  res.end(payload);
+  try {
+    res.writeHead(r.status, {
+      "content-type": "application/json",
+      "content-length": Buffer.byteLength(payload),
+      ...(r.headers ?? {}),
+    });
+    res.end(payload);
+  } catch {}
 }
 
 const LEASE_ACTION_RE = /^\/v1\/leases\/([A-Za-z0-9_-]{4,128})\/(renew|release)$/;
@@ -708,7 +720,13 @@ const LEASE_ACTION_RE = /^\/v1\/leases\/([A-Za-z0-9_-]{4,128})\/(renew|release)$
 export function accountLeaseServer(manager: AccountLeaseManager) {
   const server = createServer((req, res) => {
     void (async () => {
-      const u = new URL(req.url ?? "/", "http://station");
+      let u: URL;
+      try {
+        u = new URL(req.url ?? "/", "http://station");
+      } catch {
+        sendJson(res, { status: 400, body: { error: "invalid_url" } });
+        return;
+      }
       const method = req.method ?? "GET";
 
       if (method === "GET" && u.pathname === "/v1/availability") {

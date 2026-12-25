@@ -140,7 +140,12 @@ export function statusOf(i: StatusInput): LocalStatus {
 /// nothing.
 export type StatusRoute = "status" | "watch" | "health" | "poolState" | "poolConfig" | "poolLogin" | "bootstrapGet" | "bootstrapPut" | null;
 export function routeOf(method: string | undefined, url: string | undefined): StatusRoute {
-  const u = new URL(url ?? "/", "http://station");
+  let u: URL;
+  try {
+    u = new URL(url ?? "/", "http://station");
+  } catch {
+    return null;
+  }
   if (method === "PUT" && u.pathname === "/v1/pool/config") return "poolConfig";
   if (method === "PUT" && u.pathname === "/v1/bootstrap") return "bootstrapPut";
   if (poolLoginOf(method, u.pathname) !== null) return "poolLogin";
@@ -189,18 +194,40 @@ function readBody(req: IncomingMessage, most: number): Promise<Buffer | null> {
   return new Promise((resolve, reject) => {
     const parts: Buffer[] = [];
     let size = 0;
+    let settled = false;
+    const ok = (value: Buffer | null) => {
+      if (settled) return;
+      settled = true;
+      parts.length = 0;
+      resolve(value);
+    };
+    const fail = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      parts.length = 0;
+      reject(err instanceof Error ? err : new Error(String(err)));
+    };
     req.on("data", (b: Buffer) => {
+      if (settled) return;
       size += b.length;
       if (size <= most) parts.push(b);
       else parts.length = 0;
     });
-    req.on("end", () => resolve(size > most ? null : Buffer.concat(parts)));
-    req.on("error", reject);
+    req.on("end", () => ok(size > most ? null : Buffer.concat(parts)));
+    req.on("aborted", () => fail(new Error("request aborted")));
+    req.on("close", () => {
+      if (!req.complete) fail(new Error("request closed before end"));
+    });
+    req.on("error", fail);
   });
 }
 
-const answerJson = (res: ServerResponse, status: number, body: unknown) =>
-  void res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(`${JSON.stringify(body)}\n`);
+const answerJson = (res: ServerResponse, status: number, body: unknown) => {
+  if (res.destroyed || res.writableEnded) return;
+  try {
+    res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(`${JSON.stringify(body)}\n`);
+  } catch {}
+};
 
 async function answerPool(route: "poolState" | "poolConfig", req: IncomingMessage, res: ServerResponse, pool: () => PoolSide | null) {
   const side = pool();
@@ -306,7 +333,13 @@ function rejectUpgrade(socket: Duplex, status: number, words: string, body: unkn
 }
 
 function upgradePoolBrowser(req: IncomingMessage, socket: Duplex, head: Buffer, pool: () => PoolSide | null) {
-  const ask = poolLoginOf(req.method, new URL(req.url ?? "/", "http://station").pathname);
+  let pathname: string;
+  try {
+    pathname = new URL(req.url ?? "/", "http://station").pathname;
+  } catch {
+    return rejectUpgrade(socket, 400, "Bad Request", { error: "invalid request url" });
+  }
+  const ask = poolLoginOf(req.method, pathname);
   if (ask?.kind !== "stream") return rejectUpgrade(socket, 404, "Not Found", { error: "not found" });
   const logins = pool()?.logins;
   if (!logins) return rejectUpgrade(socket, 503, "Service Unavailable", { error: "the station is starting; ask again" });
@@ -342,16 +375,40 @@ export function statusServer(
   const watchers = new Set<ServerResponse>();
   let last = "";
   let pending: (() => void) | null = null;
+  let closed = false;
+  const dropWatcher = (res: ServerResponse) => {
+    watchers.delete(res);
+    if (watchers.size === 0 && pending !== null) {
+      pending();
+      pending = null;
+    }
+  };
   const tell = () => {
     pending = null;
-    if (watchers.size === 0) return;
-    const text = JSON.stringify(now());
+    if (closed || watchers.size === 0) return;
+    let text: string;
+    try {
+      text = JSON.stringify(now());
+    } catch (e) {
+      log.warn("status", "the local status was not made", { error: (e as Error).message });
+      return;
+    }
     if (text === last) return;
     last = text;
-    for (const res of watchers) res.write(`${text}\n`);
+    for (const res of [...watchers]) {
+      if (res.destroyed || res.writableEnded) {
+        dropWatcher(res);
+        continue;
+      }
+      try {
+        res.write(`${text}\n`);
+      } catch {
+        dropWatcher(res);
+      }
+    }
   };
   const off = changed(() => {
-    if (watchers.size === 0 || pending !== null) return;
+    if (closed || watchers.size === 0 || pending !== null) return;
     pending = time.after(SETTLE_MS, tell);
   });
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
@@ -384,11 +441,18 @@ export function statusServer(
       return void res.writeHead(503, { "content-type": "application/json" }).end(JSON.stringify({ error: "the station is starting; ask again" }));
     }
     if (route === "status") return void res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(`${text}\n`);
-    res.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store" });
-    res.write(`${text}\n`);
+    if (closed || res.destroyed || res.writableEnded) return;
+    try {
+      res.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store" });
+      res.write(`${text}\n`);
+    } catch {
+      return;
+    }
     last = text;
+    if (closed || res.destroyed || res.writableEnded) return;
     watchers.add(res);
-    res.on("close", () => void watchers.delete(res));
+    res.on("close", () => dropWatcher(res));
+    res.on("error", () => dropWatcher(res));
   });
   const upgraded = new Set<Duplex>();
   server.on("upgrade", (req, socket, head) => {
@@ -400,11 +464,18 @@ export function statusServer(
   return {
     server,
     close: () => {
+      closed = true;
       off();
       pending?.();
-      for (const res of watchers) res.end();
+      pending = null;
+      for (const res of [...watchers]) {
+        try { res.end(); } catch {}
+      }
       watchers.clear();
-      for (const socket of upgraded) socket.destroy();
+      for (const socket of [...upgraded]) {
+        try { socket.destroy(); } catch {}
+      }
+      upgraded.clear();
       server.close();
     },
   };
