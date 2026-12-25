@@ -38,15 +38,11 @@ fn st_resolves(ty : SchTy, at : String) -> Unit {
 /// The names `SH_TABLE`'s lines begin with, read off its text alone: a line's head says after its name what the shape is
 /// (`S<n>`, `W<n>` or `T`), which no word a shape holds does.
 fn st_table_names() -> Array[String] {
+  let kinds = ["S0", "S1", "W0", "W1", "W2", "W3", "T"]
   let names : Array[String] = []
   for s in SH_TABLE {
-    let mut at = 0
-    while at < s.length() && s.code_unit_at(at) != 32 { at = at + 1 }
-    let rest = s.slice(at, s.length())
-    if rest == " T" || rest.starts_with(" T :") || rest.starts_with(" S0") || rest.starts_with(" S1") || rest.starts_with(" W0 ")
-    || rest.starts_with(" W1 ") || rest.starts_with(" W2 ") || rest.starts_with(" W3 ") {
-      names.push(s.slice(0, at))
-    }
+    let parts = s.split(" ")
+    if parts.length() > 1 && kinds.contains(parts[1]) { names.push(parts[0]) }
   }
   names
 }

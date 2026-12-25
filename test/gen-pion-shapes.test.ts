@@ -1,5 +1,5 @@
 // pion/client-core/scripts/gen-pion-shapes.mjs on a copy of what it reads and writes: current as checked in; two changes
-// that each add a shape merge, as git merges them, into what the merged schema writes; a shape taken out of the table
+// that each add shapes merge, as git merges them, into what the merged schema writes; a shape taken out of the table
 // fails `--check`.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -56,12 +56,13 @@ test("current as checked in, and not with a shape's line taken out", (t) => {
   assert.match(r.stderr, /shapes_gen\.pion is not current/);
 });
 
-test("two changes that each add a shape merge into what the merged schema writes", (t) => {
+test("two changes that each add shapes merge into what the merged schema writes", (t) => {
   const base = join(copy(t), SHAPES);
-  const ours = copy(t, ["AaaMerged"]);
+  // (two on one side: a count of the shapes, were one written again, conflicts, where one on each side writes one number)
+  const ours = copy(t, ["AaaMerged", "AabMerged"]);
   const theirs = copy(t, ["ZzzMerged"]);
-  const both = written(copy(t, ["AaaMerged", "ZzzMerged"]));
-  assert.ok(both.includes('  "AaaMerged S0 ') && both.includes('  "ZzzMerged S0 '), "both shapes are written");
+  const both = written(copy(t, ["AaaMerged", "AabMerged", "ZzzMerged"]));
+  assert.ok(both.includes('  "AaaMerged S0 ') && both.includes('  "ZzzMerged S0 '), "the shapes are written");
   written(ours);
   written(theirs);
   const r = spawnSync("git", ["merge-file", "-p", join(ours, SHAPES), base, join(theirs, SHAPES)], { encoding: "utf8", timeout: 30_000 });

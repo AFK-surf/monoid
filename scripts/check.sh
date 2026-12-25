@@ -1034,6 +1034,9 @@ if part ts; then
   if touches '^shared/shapes/|^pion/client-core/scripts/gen-pion-shapes\.mjs$|^pion/client-core/packages/present/src/shapes_gen\.pion$'; then
     step "pion client core shapes generated from the shared schema" node pion/client-core/scripts/gen-pion-shapes.mjs --check
   fi
+  if [ $tests_ran = 0 ] && touches '^pion/client-core/scripts/gen-pion-shapes\.mjs$|^test/gen-pion-shapes\.test\.ts$'; then
+    step "pion client core shapes: what fails and how two additions merge" node --test test/gen-pion-shapes.test.ts
+  fi
   # A push's words said on a device, tested by the client core from the vectors the web's worker is held to too.
   if touches '^client/i18n/push-notice-vectors\.json$|^pion/client-core/scripts/gen-push-vectors\.mjs$|^pion/client-core/packages/views/src/push_notice_vectors_test\.pion$'; then
     step "pion client core push words test from the shared vectors" node pion/client-core/scripts/gen-push-vectors.mjs --check
