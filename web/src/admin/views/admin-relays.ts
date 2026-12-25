@@ -191,6 +191,8 @@ function relay(r: J, range: Range, now: number, offsetMin: number, registry: J) 
   const start = num(s, "start") ?? 0, step = num(s, "step") ?? 1;
   const sentSeries = values(s, "sent"), recvSeries = values(s, "recv"), openSeries = values(s, "open");
   const droppedSeries = values(s, "dropped");
+  const chartPeak = (series: (number | null)[][], show: (value: number) => string) =>
+    series.some((line) => line.some((v) => v !== null)) ? t("core-views.admin.relay.peak", { value: show(peak(series)) }) : "–";
   return {
     url,
     name,
@@ -203,7 +205,7 @@ function relay(r: J, range: Range, now: number, offsetMin: number, registry: J) 
       {
         id: "rate",
         label: t("core-views.admin.relay.chart_rate"),
-        peak: t("core-views.admin.relay.peak", { value: rate(peak([sentSeries, recvSeries])) }),
+        peak: chartPeak([sentSeries, recvSeries], rate),
         series: [
           { id: "sent", label: t("core-views.admin.relay.sent"), values: sentSeries },
           { id: "recv", label: t("core-views.admin.relay.recv"), values: recvSeries },
@@ -212,7 +214,7 @@ function relay(r: J, range: Range, now: number, offsetMin: number, registry: J) 
       {
         id: "open",
         label: t("core-views.admin.relay.open"),
-        peak: t("core-views.admin.relay.peak", { value: String(peak([openSeries])) }),
+        peak: chartPeak([openSeries], String),
         series: [{ id: "open", label: t("core-views.admin.relay.open"), values: openSeries }],
       },
       // The share of packets it dropped over the range (none charted where nothing was sampled).

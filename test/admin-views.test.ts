@@ -213,6 +213,22 @@ test("the_relays_page_says_each_relays_load_now_and_over_the_range", () => {
   assert.ok(w.relays[0]!.ticks.every((tick: J) => /^\d+\/\d+$/.test(tick.label)));
 });
 
+test("relay charts distinguish an unsampled range from measured zeroes", () => {
+  const now = NOW - (NOW % 3600);
+  // One fresh report gives a current connection count, but the last pair of reports was 25 hours ago.
+  const day = Array<number | null>(288).fill(null);
+  const week = Array<number | null>(168).fill(null);
+  week[167 - 25] = 0;
+  const relay = {
+    url: "https://relay.example", at: now, open: 5,
+    day: { start: now - 287 * 300, step: 300, sent: day, recv: day, open: day },
+    week: { start: now - 167 * 3600, step: 3600, sent: week, recv: week, open: week },
+  };
+  const peaks = (range: string) => relays({ relays: [relay] }, range, now, 0).relays[0]!.charts.map((c: J) => c.peak);
+  assert.deepEqual(peaks("week"), ["峰值 0 B/s", "峰值 0"]);
+  assert.deepEqual(peaks("day"), ["–", "–"]);
+});
+
 test("weekly charts mark local midnight between hourly samples across the new year", () => {
   const start = Date.UTC(2026, 11, 31) / 1000;
   const week = ticks(start, 3600, 168, "week", 330);
