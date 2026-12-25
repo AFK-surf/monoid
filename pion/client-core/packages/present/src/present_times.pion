@@ -877,6 +877,13 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
     owned = true
   }
   if has_windows && has_state {
+    match base_codec::json_obj_get(fields, "last") {
+      Some(base_codec::Json::Obj(lf)) => {
+        fields = pt_with(fields, owned, "last", quota_last_said(base_codec::Json::Obj(lf), c))
+        owned = true
+      }
+      _ => ()
+    }
     match base_codec::json_obj_get(fields, "credits") {
       Some(base_codec::Json::Obj(cf)) => {
         fields = pt_with(fields, owned, "creditsText", base_codec::json_str(views::credits_text(base_codec::Json::Obj(cf), c.lang)))

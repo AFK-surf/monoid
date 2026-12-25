@@ -156,7 +156,7 @@ test "FB-186: consecutive unanswered reads back off 5m -> 15m -> 30m -> 60m cap 
     QuotaAny(_, _, t, g) => {
       let _ = door.apply_quota_checked(
         db, "cx",
-        "{\"state\":\"ok\",\"windows\":[],\"checkedAt\":" + base.to_string() + "}",
+        "{\"state\":\"ok\",\"windows\":[{\"label\":\"W\",\"usedPercent\":40,\"resetsAt\":" + (base + 86400000L).to_string() + "}],\"checkedAt\":" + base.to_string() + "}",
         base, t, g, Some(cc), None, words,
       )
     }
@@ -194,7 +194,10 @@ test "FB-186: consecutive unanswered reads back off 5m -> 15m -> 30m -> 60m cap 
     if m == 55 {
       // Past 30m QUOTA_STANDS_MS, transitions to unavailable while still backing off to 60m.
       match status_of(db, "cx").1 {
-        Some(q) => debug_assert(field(q, "state") == "unavailable", "unavailable at 55m")
+        Some(q) => {
+          debug_assert(field(q, "state") == "unavailable", "unavailable at 55m")
+          if !(prop(prop(q, "last"), "windows") is Arr(ws) && ws.length() > 0) { panic("what was last read is kept: " + base_codec::json_stringify(q)) }
+        }
         None => panic("expected unavailable quota")
       }
     }

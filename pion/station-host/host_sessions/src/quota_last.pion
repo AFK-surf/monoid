@@ -1,0 +1,46 @@
+import "base_codec"
+import "sql_db"
+
+// The allowance an account last had, kept beside a reading that failed (`last` of `quota_json`): shown greyed with its
+// age, never read by the account pick, the limits or the scheduling world, which read `state` and `windows` alone.
+
+fn quota_num(q : base_codec::Json, key : String) -> Option[Int64] {
+  match prop(q, key) { Num(n, _) if n == n && n > 0.0 && n < 9.0e15 => Some(n.to_int64()); _ => None }
+}
+
+/// The windows of `key` in `q`, read at `checked_at`, that have not refilled by `now`: one saying when it refills till
+/// then, one saying only how long it is till that long after it was read, one saying neither as long as it is kept.
+fn quota_windows_standing(q : base_codec::Json, key : String, checked_at : Int64, now : Int64) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  match prop(q, key) {
+    Arr(ws) => {
+      for w in ws {
+        let ends = match quota_num(w, "resetsAt") {
+          Some(at) => Some(at)
+          None => match quota_num(w, "minutes") { Some(m) => Some(checked_at + m * 60000L); None => None }
+        }
+        match ends { Some(at) if at <= now => (); _ => out.push(w) }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// `clean`, a reading to keep in the place of `stored`, with what was last read of the allowance where it failed
+/// (`unavailable`, but for a login that is over): `stored`'s own windows, or the `last` it carried on.
+fn with_last_reading(stored : Option[base_codec::Json], clean : base_codec::Json, signed_out : Bool, now : Int64) -> base_codec::Json {
+  if signed_out || field(clean, "state") != "unavailable" { return clean }
+  let from = match stored {
+    Some(q) if field(q, "state") == "ok" => q
+    Some(q) if field(q, "state") == "unavailable" => prop(q, "last")
+    _ => return clean
+  }
+  let checked_at = match quota_num(from, "checkedAt") { Some(at) => at; None => return clean }
+  let windows = quota_windows_standing(from, "windows", checked_at, now)
+  let scoped = quota_windows_standing(from, "scoped", checked_at, now)
+  if windows.length() == 0 && scoped.length() == 0 { return clean }
+  let last : Array[(String, base_codec::Json)] = [("checkedAt", sql_db::int64_to_json(checked_at)), ("windows", base_codec::json_arr(windows))]
+  if scoped.length() > 0 { last.push(("scoped", base_codec::json_arr(scoped))) }
+  with_key(clean, "last", base_codec::json_obj(last))
+}

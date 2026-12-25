@@ -791,6 +791,10 @@ fn pl_row_node(r : view::View, core : settings::Core, now : () -> ProfileRow, ti
         }, loc="src/sfpages/profiles_list.pion@stillfail")
       }, loc="src/sfpages/profiles_list.pion@stillfail")
       |> ignore
+      // (its chips' age where they are not of now, at the line's end: the row as high as any)
+      head.show(at_once=true, fn() { windows() && !sorting_this() && sfbase::quota_age(quota()) != "" }, fn(a) {
+        sfbase::quota_age_node(a, quota)
+      }, loc="src/sfpages/profiles_list.pion@stillfail")
       if !sample {
         if is_key_row {
           head.show(at_once=true, sorting_this, fn(btns) {

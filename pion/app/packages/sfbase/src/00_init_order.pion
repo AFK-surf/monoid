@@ -2423,6 +2423,9 @@ fn quota_absent_slot() -> ui::Style {
 // origin: quota_node.mbt:1115:1:41:41
 let quota_absent_mark : ui::TextStyle = ui::text_style(size=.Caption, weight=.Normal, leading=.L4, wrap=false, color=.Muted, narrow=ui::text_patch(size=.Xs))
 
+/// How long ago chips were read, after them.
+let quota_age_words : ui::TextStyle = ui::text_style(size=.Caption, weight=.Normal, leading=.L4, wrap=false, color=.Muted, tabular=true)
+
 // origin: quota_node.mbt:1126:1:37:37
 fn quota_compact_row() -> ui::Style {
   css_kept("row w=Full gap=S1_5 align=ACenter")

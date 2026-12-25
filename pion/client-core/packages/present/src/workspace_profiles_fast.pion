@@ -101,6 +101,13 @@ fn wp_row_quota(q : base_codec::Json, c : PresentClock) -> base_codec::Json {
     }
     fields.push(("windows", value))
   }
+  // (what was last read of one that cannot be read now: said of now as the row is read, `quota_row_last_said`)
+  let last = cj_at(q, "last")
+  if cj_is_obj(last) {
+    let kept = wp_picked(last, ["checkedAt"])
+    kept.push(("windows", wp_used_windows(cj_arr(last, "windows"), cj_arr(last, "scoped"), c.lang)))
+    fields.push(("last", base_codec::json_obj(kept)))
+  }
   base_codec::json_obj(fields)
 }
 
