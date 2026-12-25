@@ -40,7 +40,7 @@ export function cloudEntry(raw: any): CloudEntry | null {
 /// One direct attempt and at most one delayed entry, sharing one budget. The cancellation owns only pending sockets.
 export function dialCloud(io: DialIO, origin: string, entry: CloudEntry | null, budget: number, done: (error: Error | null, socket?: Socket) => void): () => void {
   const target = new URL(origin);
-  const sockets = new Set<Socket>();
+  const sockets = new Map<Socket, () => void>();
   const failures: Error[] = [];
   let finished = false;
   let edgeStarted = false;
@@ -51,28 +51,48 @@ export function dialCloud(io: DialIO, origin: string, entry: CloudEntry | null, 
     finished = true;
     stopHedge();
     stopDeadline();
-    for (const s of sockets) if (s !== winner) s.destroy();
+    for (const [s, detach] of sockets) {
+      if (s !== winner) {
+        detach();
+        s.destroy();
+      }
+    }
     sockets.clear();
     done(error, winner);
   };
   const start = (host: string, port: number) => {
     if (finished) return;
-    let socket: Socket;
+    let socket: Socket | undefined;
+    let settled = false;
+    let detach = () => {};
     const failed = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      detach();
       if (finished) return;
       if (socket) { sockets.delete(socket); socket.destroy(); }
       failures.push(error);
       if (entry && !edgeStarted) startEdge();
       else if (sockets.size === 0) finish(new AggregateError(failures, "cloud TLS connections failed"));
     };
+    const onClose = () => failed(new Error("cloud TLS socket closed before handshake"));
+    const onConnect = () => {
+      if (settled) { socket?.destroy(); return; }
+      settled = true;
+      socket?.removeListener("close", onClose);
+      // Leave an error consumer until the protocol owner takes the socket; late errors must never escape.
+      finish(null, socket);
+    };
+    detach = () => {
+      socket?.removeListener("close", onClose);
+      socket?.removeListener("secureConnect", onConnect);
+    };
     try {
       socket = io.tls(host, port, target.hostname);
-      sockets.add(socket);
+      sockets.set(socket, detach);
       socket.once("error", failed);
-      socket.once("secureConnect", () => {
-        // Leave an error consumer until the protocol owner takes the socket; late errors must never escape.
-        finish(null, socket);
-      });
+      socket.once("close", onClose);
+      socket.once("secureConnect", onConnect);
     } catch (e) { failed(e as Error); }
   };
   const startEdge = () => {
@@ -142,18 +162,56 @@ export class CloudTransport {
   /// Each WebSocket gets its own dial and an encompassing TLS + Upgrade deadline.
   websocket(url: string, headers: Record<string, string>, WebSocketType: typeof WebSocket): WebSocket {
     let cancelDial = () => {};
+    let stop = () => {};
     const targetOrigin = canonicalCloudOriginOf(url) ?? CLOUD_ORIGIN;
     const socket = new WebSocketType(url, { headers, createConnection: ((_options: unknown, callback: (error: Error | null, socket?: TLSSocket) => void) => {
       cancelDial = this.dial(20_000, (error, connected) => callback!(error, connected as TLSSocket), targetOrigin);
       return undefined as unknown as TLSSocket;
     }) as unknown as WebSocket.ClientOptions["createConnection"] });
-    // timer: a deadline for this exclusive TLS + HTTP Upgrade handshake.
-    const stop = this.io.after(20_000, () => { cancelDial(); socket.terminate(); });
-    socket.once("open", stop);
-    socket.once("close", () => { stop(); cancelDial(); });
-    socket.once("error", () => { stop(); cancelDial(); });
     const terminate = socket.terminate.bind(socket);
-    socket.terminate = () => { cancelDial(); stop(); terminate(); };
+    const finishWait = () => {
+      stop();
+      this.#pending.delete(abortPending);
+    };
+    const detach = () => {
+      socket.removeListener("open", onOpen);
+      socket.removeListener("close", onClose);
+      socket.removeListener("error", onError);
+    };
+    const onOpen = () => {
+      finishWait();
+      detach();
+    };
+    const onClose = () => {
+      finishWait();
+      detach();
+      cancelDial();
+    };
+    const onError = () => {
+      finishWait();
+      socket.removeListener("open", onOpen);
+      cancelDial();
+    };
+    const abortPending = () => {
+      finishWait();
+      cancelDial();
+      terminate();
+    };
+    socket.terminate = () => {
+      finishWait();
+      cancelDial();
+      terminate();
+    };
+    if (this.#closed || socket.readyState >= WebSocketType.CLOSING) {
+      cancelDial();
+      return socket;
+    }
+    this.#pending.add(abortPending);
+    // timer: a deadline for this exclusive TLS + HTTP Upgrade handshake.
+    stop = this.io.after(20_000, abortPending);
+    socket.once("open", onOpen);
+    socket.once("close", onClose);
+    socket.once("error", onError);
     return socket;
   }
   async close(): Promise<void> {
