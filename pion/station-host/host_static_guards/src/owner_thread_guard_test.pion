@@ -99,3 +99,11 @@ test "owners' scope: every thread of the packages started in it runs under a nam
   debug_assert(named > 80, "the packages' sources read: " + named.to_string())
   debug_assert(found.length() == 0, "name them (`host_mesh::owner_thread`), or list whose scope they are in: " + found.join("; "))
 }
+
+test "the plane's inbox never holds up the start: it is made unopened, the plane starting after the parts that ask it" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  for name in ["main.pion", "rig.pion"] {
+    let text = guard_station_source(w, root, "host_main", name)
+    debug_assert(text.contains("PlaneInbox::new_unopened()") && !text.contains("PlaneInbox::new()"), name)
+  }
+}

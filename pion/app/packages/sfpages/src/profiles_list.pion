@@ -146,9 +146,10 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
     } else {
       let states = station_states_now.get()
       let online = stations_online_by_id.get()
+      let up = fn(id : String) { collections::ordered_map_get_mapkey(online, id).unwrap_or(false) }
       let st = one()
       collections::arr_map(collections::opt_map(station_profiles_now.get(), fn(xs) { xs.to_array() }).unwrap_or([]), fn(p) {
-        pl_station_row(only, p, states, pl_station_profile_usable(p, st, only_ws, online))
+        profile_row_of_station(only, p, states, st, only_ws, up)
       })
     }
     profiles_in_order(rows, key_order.get())
@@ -547,8 +548,6 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
 }
 
 ///|
-
-///|
 /// What a block of the profiles' list is: a section's heading (its title), or an account's row (which
 /// piece of its section's card it is, the key of the row immediately preceding it in its section, and its
 /// section's dynamically-measured compact quota group layout).
@@ -566,83 +565,6 @@ let PL_MANUAL_HEAD : String = "g/manual"
 /// Whether a block of the list is of those turned off by hand: their heading, a row of theirs.
 fn pl_is_manual_key(k : String) -> Bool {
   k == PL_MANUAL_HEAD || k.starts_with("pm/") || k.starts_with("pmp/")
-}
-
-///|
-/// Whether a station's own profile was turned off by hand, by its state as the station's page has it (`state`, where it
-/// says its `kind`); else (before that page came, or from a core saying none) by the profile itself: turned off or
-/// withheld here, and not a copy turned off where it is lent from.
-fn pl_station_manual(p : core_bus::TypedProfile, state : Option[Option[core_bus::TypedProfileState]], usable : Bool) -> Bool {
-  match state {
-    Some(Some(st)) if st.kind.unwrap_or("") != "" => st.kind == Some("manual")
-    _ => !usable && !profile_host_off_t(p) && (p.enabled == Some(false) || p.serves == Some(false))
-  }
-}
-
-/// Whether a copy was turned off where it is lent from.
-fn profile_host_off_t(p : core_bus::TypedProfile) -> Bool {
-  match p.share {
-    Some(sh) => sh.role == "user" && p.enabled == Some(false) && (sh.host_off == Some(true) || sh.pausable != Some(true))
-    Option::None => false
-  }
-}
-
-///|
-/// Station `station`'s own profile `p` as its row: how it is as the core's `states` of the station's page say it, by
-/// the profile's own check and trouble only before they came.
-fn pl_station_row(station : String, p : core_bus::TypedProfile, states : Option[ImmArray[core_bus::TypedProfileStateEntry]], usable : Bool) -> ProfileRow {
-  let said = collections::opt_map(states, fn(xs) {
-    collections::opt_map(collections::arr_iter(xs.to_array()).find_first(fn(x) { x.id == p.id }), fn(x) { x.state })
-  })
-  let fine = no_profile_row.state
-  let state = match (said, p.trouble) {
-    (Some(st), _) => st.unwrap_or(fine)
-    (None, Some(t)) =>
-    if p.check_tone == "green" {
-      core_bus::TypedProfileState::{ ..fine, text: t.title, tone: "amber" }
-    } else {
-      core_bus::TypedProfileState::{ ..fine, text: first_said(p.check_text, t.title), tone: p.check_tone }
-    }
-    (None, None) => if p.check_tone == "green" { fine } else { core_bus::TypedProfileState::{ ..fine, text: p.check_text, tone: p.check_tone } }
-  }
-  profile_row_of_station(station, p, state, usable, pl_station_manual(p, said, usable))
-}
-
-///|
-/// Whether a profile on station `st` is usable in workspace `ws`, matching `views/profiles.ts`
-/// (`profileAvailability` + `profileServes` + `enabled`).
-fn pl_station_profile_usable(p : core_bus::TypedProfile, st : Option[codec::Json], ws : String, by_id : collections::OrderedMap[String, Bool]) -> Bool {
-  if p.enabled == Some(false) {
-    return false
-  }
-  let serves = match p.serves {
-    Some(true) => true
-    Some(false) => false
-    Option::None => !settings::flag(st, "joined") || p.workspaces.to_array().contains(ws)
-  }
-  if !serves {
-    return false
-  }
-  if st is Some(_) && !settings::flag(st, "online") {
-    return false
-  }
-  match p.share {
-    Some(sh) if sh.role == "user" && (match p.access { Some(a) => a.kind == "subscription"; Option::None => false }) => {
-      let reachable = !(sh.reachable == Some(false))
-      if share_is_pooled(Some(sh)) {
-        if !reachable {
-          return false
-        }
-      } else {
-        let host_online = collections::ordered_map_get_mapkey(by_id, sh.host).unwrap_or(false)
-        if !host_online || !reachable {
-          return false
-        }
-      }
-    }
-    _ => ()
-  }
-  true
 }
 
 ///|

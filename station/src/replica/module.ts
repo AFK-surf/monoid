@@ -20,7 +20,8 @@ import { pendingCompaction, pendingLegacy } from "../store/cloud-archive.ts";
 import { deleteRoutes } from "./catalog-access.ts";
 import { CloudArchive } from "./cloud-archive.ts";
 import { transcriptCopy } from "../sessions/lifecycle.ts";
-import { readBackupConfig } from "./backup-config.ts";
+import { backupStanding } from "./backup-standing.ts";
+import { readBackupConfig, settleBackups, stoppedAt } from "./backup-config.ts";
 import { Retire } from "./retire.ts";
 import { RetireAsks, chatCards } from "./retire-asks.ts";
 import { retireTools } from "../tools/retire.ts";
@@ -54,10 +55,14 @@ export const CopiesLive = Layer.effectDiscard(
       Effect.sync(() => new ProgramRunner({ db: join(data, "stillfail.db"), replica: join(data, "replica"), dataDir: data, origin: key.id })),
       (r) => Effect.promise(() => r.close()),
     );
+    const backup = () => readBackupConfig(agents.config.raw(), cloud.home());
+    const joined = () => cloud.fullMemberships().map((m) => m.workspace);
+    let settleLeft = () => {};
     const copies = new Copies({
       data, store,
       here: () => key.id,
       places: () => ({ home: cloud.home(), workspaces: cloud.fullMemberships().map((m) => ({ workspace: m.workspace, name: m.name })) }),
+      within: () => cloud.joinedWorkspaces(),
       roster: (ws) => {
         const m = cloud.membership(ws);
         if (m === null || !cloud.peersCurrent) return null;
@@ -71,9 +76,13 @@ export const CopiesLive = Layer.effectDiscard(
       changed: () => events.overviewSoon("copies"),
       restart: () => restarter(data),
       taking: () => retire.takingNow(),
-      backup: () => readBackupConfig(agents.config.raw()),
+      backup,
       traces: () => meshSide.traces ?? null,
       diskSpace: () => diskOf(data),
+      away: (ws) => cloudArchive.away(ws),
+      othersHeld: (id) => cloudArchive.othersHeld(id),
+      leftCleared: () => settleLeft(),
+      s3StoppedAt: (ws) => stoppedAt(agents.config.raw(), ws),
       retireOldGensNeeded: (ws, targetId) => store.retireOldGensNeeded(ws, targetId),
       clearRetireOldGens: (ws, targetId, retiredAt) => {
         store.clearRetireOldGens(ws, targetId, retiredAt);
@@ -90,7 +99,7 @@ export const CopiesLive = Layer.effectDiscard(
       wakeCleanup: () => compact.wake(),
       store,
       config: () => hub.config(),
-      backup: () => readBackupConfig(agents.config.raw()),
+      backup,
       home: () => cloud.home(),
       origin: () => key.id,
       now: () => hub.now(),
@@ -126,14 +135,47 @@ export const CopiesLive = Layer.effectDiscard(
       },
       s3: { pace: copies.pace },
       diskLow: () => copies.diskPressure(),
+      disk: () => diskOf(data),
+      joined,
+      changed: () => {
+        events.overviewSoon("copies");
+        settle();
+      },
+      cleaned: () => settleLeft(),
     });
+    // Whose each target is, written down as the station starts, joins or leaves a workspace, or its config changes
+    // (backup-config.ts `settleBackups`); nothing is written where nothing changed.
+    const settleIn = (raw: Json): boolean => {
+      const standing = backupStanding(cloud, store.db, backup, hub.now());
+      return standing !== null && settleBackups(raw, standing);
+    };
+    const settle = () => {
+      const { backup: b, workspaceBackups: w } = agents.config.raw() ?? {};
+      if (b === undefined && w === undefined) return;
+      if (!settleIn(structuredClone({ ...(b === undefined ? {} : { backup: b }), ...(w === undefined ? {} : { workspaceBackups: w }) }))) return;
+      void agents.config.updateSoon((raw) => void settleIn(raw)).then(() => copies.configChanged(),
+        (e) => log.warn("copies", "whose the backup targets are was not written down", { error: (e as Error).message }));
+    };
+    // (once nothing is left here of a workspace this station left, its targets go: as its last chat does, the last
+    // deletion owed to them is done, or the last Live copy others left there is gone, asked for here)
+    settleLeft = () => {
+      const here = new Set(cloud.joinedWorkspaces());
+      if (here.size === 0 || !backup().s3.some((t) => t.ws !== null && !here.has(t.ws))) return;
+      settle();
+      copies.clearLeft();
+    };
     hub.cloudArchive = cloudArchive;
-    store.cloudDeleteRoutes = () => deleteRoutes(readBackupConfig(agents.config.raw()), key.id, copies.formerly(), cloud.home());
+    store.cloudDeleteRoutes = () => deleteRoutes(backup(), key.id, copies.formerly(), cloud.home());
     store.cloudReplay = sessionReplays(hub, fibers);
-    const deletes = cloudDeletes(fibers, () => store.cloudDeleteQueueList(1, true)[0], limit => cloudArchive.drainDeleteQueue(limit));
+    const deletes = cloudDeletes(fibers, () => store.cloudDeleteQueueList(1, true)[0], async limit => {
+      const done = await cloudArchive.drainDeleteQueue(limit);
+      if (done > 0) settleLeft();
+      return done;
+    });
     const compact = compactRequests(fibers, store, () => hub.now(),
       (now, force, ws, scope) => cloudArchive.compact(now, force, ws, scope));
-    const offConfig = agents.config.listen(() => { deletes.kick(); compact.wake(); });
+    const offConfig = agents.config.listen(() => { cloudArchive.recountAway(); settle(); deletes.kick(); compact.wake(); });
+    settle();
     let stoppingArchives: Promise<void> | undefined;
     // (handing over to the next process: the archive is told to stop and not waited for, and queued deletions are left
     // to the next process)
@@ -275,24 +317,30 @@ export const CopiesLive = Layer.effectDiscard(
     bus.on("replica.", copies.answers());
     bus.formerly((station, ws) => copies.now(ws, station), key.id);
     yield* Effect.acquireRelease(Effect.sync(() => store.subscribe((c) => {
-      if (c.type === "sessionRemoved") deletes.kick();
+      if (c.type === "sessionRemoved") {
+        deletes.kick();
+        settleLeft();
+      }
       copies.told(c);
     })), (off) => Effect.sync(off));
     yield* Effect.acquireRelease(Effect.sync(() => agents.onDiskSpace((tier) => copies.setDiskSpace(tier))), (off) => Effect.sync(off));
     // (the workspaces, or their stations, changed: what this station keeps and whom it tells, worked out again)
     let roster = "";
-    const rosterNow = () => JSON.stringify(cloud.fullMemberships().map((m) => [m.workspace, m.peers.map((p: Json) => p?.id)]).concat([[String(cloud.peersCurrent)]]));
+    const rosterNow = () => JSON.stringify(cloud.fullMemberships().map((m) => [m.workspace, m.peers.map((p: Json) => p?.id)]).concat([[String(cloud.peersCurrent)], cloud.joinedWorkspaces()]));
     yield* Effect.acquireRelease(
       Effect.sync(() => cloud.listen(() => {
         const now = rosterNow();
         if (now === roster) return;
         roster = now;
+        settle();
+        settleLeft();
         void copies.placesChanged().catch((e) => log.warn("copies", "the workspaces' copies not worked out again", { error: (e as Error).message }));
       })),
       (off) => Effect.sync(off),
     );
     bus.whenAttached(() => {
       roster = rosterNow();
+      settleLeft();
       void copies.start().catch((e) => log.warn("copies", "the copies did not start", { error: (e as Error).message }));
       void retire.start().catch((e) => log.warn("retire", "the retirement did not go on", { error: (e as Error).message }));
     });
@@ -301,9 +349,9 @@ export const CopiesLive = Layer.effectDiscard(
       (viewer) => {
         const manage = managesStation(viewer);
         const view = copies.overview(viewer.workspace, manage) as { backup: ReturnType<Copies["backupView"]> };
-        return { ...view, backup: manage ? backupStatus(view.backup, true, viewer.home !== false) : view.backup, ...(retire.overview(viewer.workspace) as object) };
+        return { ...view, backup: manage ? backupStatus(view.backup, true, true) : view.backup, ...(retire.overview(viewer.workspace) as object) };
       },
-      (viewer) => `${viewer.workspace}\0${managesStation(viewer) ? "1" : "0"}\0${viewer.home === false ? "0" : "1"}`,
+      (viewer) => `${viewer.workspace}\0${managesStation(viewer) ? "1" : "0"}`,
     );
     // One chat of a station that does not answer gone on with here, from its copy (handoff.ts).
     const handoffs = new Handoffs({
@@ -323,10 +371,11 @@ export const CopiesLive = Layer.effectDiscard(
       retire,
       starts: RETIRE_STARTS,
       config: agents.config,
+      home: () => cloud.home(),
       changed: () => events.overviewChanged("admin:copies"),
       handoff: (a) => handoffs.ask(a),
       quiet: (ws) => agents.hub.quietIn(ws),
-      cloudStranded: (gone) => store.cloudStranded(gone),
+      cloudStranded: (change, not) => store.cloudStranded(change, not),
       cloudDeletePending: (gone) => store.cloudDeletePending(gone),
       pendingCompaction: scope => pendingCompaction(store.db, scope),
       pendingLegacy: scope => pendingLegacy(store.db, scope),

@@ -319,8 +319,8 @@ fn seg_world_wait(w : World, t : host_runtime::CancelToken) -> (Int) -> Bool {
   }
 }
 
-fn archived_session_transcripts(db : sql_db::Db, data : String, key : String) -> Result[Array[String], String] {
-  session_history_files(db, data, key, false)
+fn archived_session_transcripts(t : host_runtime::CancelToken, db : sql_db::Db, data : String, key : String) -> Result[Array[String], String] {
+  session_history_files(db, data, key, false, t=t)
 }
 
 pub let TRANSCRIPT_CHANGED_BACKOFF : ImmArray[Int] = [100, 300]

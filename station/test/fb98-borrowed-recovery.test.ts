@@ -145,8 +145,14 @@ test("FB-98: a host answers a borrower from its cached allowance when its provid
     await settle();
     assert.equal((first as any)?.quota?.windows?.[0]?.usedPercent, 10);
 
-    // A round later its provider hangs: the borrower is answered with the cached allowance within 5 s.
+    // At 5m, Claude's 30m freshness floor keeps the cached allowance without re-probing.
     await time.adjust(QUOTA_EVERY_MS);
+    const cachedAt5m = await accounts.lentHealth("max");
+    assert.equal(reads, 1, "Claude lentHealth stays cached at 5m");
+    assert.equal(cachedAt5m.quota?.windows?.[0]?.usedPercent, 10);
+
+    // Past Claude's [30m, 60m] pacing window its provider hangs: the borrower is answered with the cached allowance within 5 s.
+    await time.adjust(55 * 60_000);
     slow = deferred<ProfileQuota>();
     const before = reads;
     let second: Awaited<ReturnType<Accounts["lentHealth"]>> | null = null;

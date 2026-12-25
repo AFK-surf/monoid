@@ -9,11 +9,12 @@ struct StationFeatureSpec {
   station : Bool
 }
 
-// Node's (features.ts `GRADUATED_SAID`), plus `scheduling` (`scheduling_door.pion`) and `plugins` (`plugins_door.pion`),
+// Node's (features.ts `GRADUATED_SAID`), plus `scheduling` (`scheduling_door.pion`), `schedulingPropose` (its agents
+// can propose a scheduling policy: `scheduling_tool.pion`) and `plugins` (`plugins_door.pion`),
 // which this host alone serves, so an app skips stations that have none, and `lightMove`: POST /move heeds `files`
 // "without", which any other station would take for a move of the files. `chatModelHandoff`: `POST
 // /sessions/:key/handoff` takes `settings` (`switch_station.pion`); one from before would move the chat and drop them.
-let GRADUATED_SAID : ImmArray[String] = ["terminal", "projects", "folders", "stationMove", "scheduling", "plugins", "memberMentions", "mergedEntry", "lightMove", "chatModelHandoff"]
+let GRADUATED_SAID : ImmArray[String] = ["terminal", "projects", "folders", "stationMove", "scheduling", "schedulingPropose", "plugins", "memberMentions", "mergedEntry", "lightMove", "chatModelHandoff"]
 
 fn default_station_feature_registry() -> Array[StationFeatureSpec] {
   [

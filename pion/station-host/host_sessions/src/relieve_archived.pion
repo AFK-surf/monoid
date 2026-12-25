@@ -324,8 +324,8 @@ fn lease_archive(
     if cwd != "" { paths.set(cwd, true) }
   }
   // Job admission checks held_path even when the incoming session differs.
-  if !owner.rooms.start(room, true) { return None }
-  if !owner.rooms.start(key, true) {
+  if !owner.rooms.start(room, true, what="empty_path") { return None }
+  if !owner.rooms.start(key, true, what="empty") {
     owner.rooms.end(room)
     return None
   }
@@ -531,7 +531,7 @@ fn EmptyWorkspaceJob::run(self : EmptyWorkspaceJob, w : World) -> Unit {
 fn release_archive(box : host_runtime::Mailbox[Request], rooms : RoomUses, key : String, room : String) -> Unit {
   // A path has no deferred turns. Only the key needs actor bookkeeping.
   rooms.end(room)
-  release_room(box, rooms, key)
+  release_room(box, rooms, key, "empty")
 }
 
 fn EmptyWorkspaceJob::inspect(self : EmptyWorkspaceJob, w : World, db : sql_db::Db, scan : ArchiveSweep) -> (ArchiveStep, Bool) {

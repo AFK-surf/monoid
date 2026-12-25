@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { Secrets } from "../src/vault/secrets.ts";
 import { VaultStore } from "../src/vault/store.ts";
+import { noPlain } from "./vault-no-plain.ts";
 
 function fixture() {
   const db = new DatabaseSync(":memory:"), vaults = new VaultStore(db);
@@ -11,7 +12,7 @@ function fixture() {
   const lock = { ws: "w" } as never;
   const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => lock,
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-    proxy: {} as never, vaults, plain: {} as never });
+    proxy: {} as never, vaults, plain: noPlain });
   const put = (id: string, fields: string) => db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,'s','granted',?)")
     .run(id, `{"ws":"w","id":"${id}","session":"s",${fields},"item":"${id}","mode":"env","status":"granted"}`);
   const read = async (vault: string, sub: string, email: string, limit = 10) =>
@@ -87,7 +88,7 @@ test("a vault-use identity with an isolated surrogate keeps JavaScript identity"
   const lock = { ws: "w" } as never;
   const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => lock,
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-    proxy: {} as never, vaults, plain: {} as never });
+    proxy: {} as never, vaults, plain: noPlain });
   try {
     const body = JSON.stringify({ ws: "w", id: "r", session: "s", vault: id, at: 10, item: "r", mode: "env", status: "granted" });
     db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w','r','s','granted',?)").run(body);

@@ -286,19 +286,20 @@ test "parity(fb98-borrowed-recovery): not_lent -> mark_borrow_unavailable, host 
   debug_assert(hdoor.tick_lent_health(hdb, 11000L) == 0, "with nothing cached, waits past 10s")
   debug_assert(ssr_take_answer(p1) is None, "still waiting")
   let _ = keep_check_and_quota_at(hdb, "max", None, Some(ssr_parse_json(ssr_ok_quota_json(11000L, 10))), 11000L)
+  let _ = hdoor.tokens.quota_in_flight.remove("max")
   hdoor.settle_lent_health_for(hdb, "max", false, 11000L)
   let a1_json = match ssr_take_answer(p1) { Some(Ok(a)) => base_codec::json_stringify(a.json()); _ => panic("expected a1") }
   debug_assert(a1_json.contains("\"usedPercent\":10"), "first reading returns 10%")
 
-  // Fresh cache (< 5m): answers immediately with 0 QuotaAny submitted.
+  // Fresh cache (< 30m for Claude): answers immediately with 0 QuotaAny submitted (even at 5m).
   let pf = host_mesh::PlaneInbox::new()
   let rf = host_mesh::PeerRequest::local("ws1", "st-b", "{}", pf)
-  let _ = hdoor.handle_host_status_ask(None, hdb, "max", false, "", rf, 12000L)
-  debug_assert(ajq_drain_pool_jobs(hpool).length() == 0, "fresh cache does not re-probe")
-  debug_assert(ssr_take_answer(pf) is Some(Ok(_)), "fresh cache answers immediately")
+  let _ = hdoor.handle_host_status_ask(None, hdb, "max", false, "", rf, 11000L + QUOTA_EVERY_MS)
+  debug_assert(ajq_drain_pool_jobs(hpool).length() == 0, "Claude 5m cache does not re-probe")
+  debug_assert(ssr_take_answer(pf) is Some(Ok(_)), "Claude 5m cache answers immediately")
 
-  // A round later (5m elapsed), provider hangs: answered within 5s from cached 10%.
-  let t_stale = 11000L + QUOTA_EVERY_MS
+  // Past Claude's 30m freshness floor, provider hangs: answered within 5s from cached 10%.
+  let t_stale = 11000L + CLAUDE_QUOTA_MIN_MS
   let p2 = host_mesh::PlaneInbox::new()
   let r2 = host_mesh::PeerRequest::local("ws1", "st-b", "{}", p2)
   let _ = hdoor.handle_host_status_ask(None, hdb, "max", false, "", r2, t_stale)

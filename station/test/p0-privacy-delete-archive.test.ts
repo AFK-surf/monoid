@@ -42,7 +42,7 @@ function makeRig(opts: Partial<Pick<ConstructorParameters<typeof CloudArchive>[0
   const cold = new ColdRooms(() => r.hub);
   r = new Rig({ cold });
   const bucket = new Bucket();
-  const backup = opts.backup ?? (() => readBackupConfig(targetConfig()));
+  const backup = opts.backup ?? (() => readBackupConfig(targetConfig(), "ws"));
   r.store.cloudDeleteRoutes = () => deleteRoutes(backup(), ORIGIN, [], "ws");
   let now = 0;
   const cloud = new CloudArchive({
@@ -351,7 +351,7 @@ test("cold-stored .jsonl.zst transcript is not double-compressed in CloudArchive
 });
 
 test("S3Place retires old head/<oldGen>.enc once current gen syncs and reclaims deleted attachments", async () => {
-  const target = readBackupConfig(targetConfig()).s3[0]!;
+  const target = readBackupConfig(targetConfig(), "ws").s3[0]!;
   const now = () => 1700000000000;
   const bucket = new Bucket();
   const place = new S3Place(target, { now }, bucket.s3Client(target, now));
@@ -543,7 +543,7 @@ test("multi-target recovery: newly added target Y verifies cleanly without deadl
   };
   let useBoth = false;
   let now = 0;
-  const backup = () => readBackupConfig(useBoth ? targetYCfg : targetXCfg);
+  const backup = () => readBackupConfig(useBoth ? targetYCfg : targetXCfg, "ws");
   r.store.cloudDeleteRoutes = () => deleteRoutes(backup(), ORIGIN, [], "ws");
   const clientFor = (t: NormalizedS3Target) => {
     const b = t.id === "r2y" ? bucketY : bucketX;
@@ -612,7 +612,7 @@ test("64 deferred deletions cannot starve an orphan on another backup target", a
   const base = targetConfig().backup.s3[0]!;
   const backup = () => readBackupConfig({ backup: { s3: [
     { ...base, id: "r2x", bucket: "archive-x" }, { ...base, id: "r2y", bucket: "archive-y" },
-  ] } });
+  ] } }, "ws");
   const { r, cloud, at } = makeRig({ backup, client: (target) => remote.client(target) });
   try {
     const s1 = await makeArchived(r, "1700000040.000100", { uniquePayload: "PROTECTED" });

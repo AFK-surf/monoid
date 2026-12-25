@@ -1,0 +1,96 @@
+// A workspace whose chats stopped going to a station's S3 targets (`cc_backup_stopped.pion`), on real SQLite: its owner
+// or admin is told once on this device, whatever its overview says after and across a run of the core; a member never;
+// one nobody was there to be shown it is told it later. The core is `choose_test.pion`'s (Maple is `st1`).
+
+import "base_codec"
+import "effect"
+import "sqlite_shell"
+import "store"
+
+fn bst_copies(line : String, at : Int64) -> base_codec::Json {
+  let backup : Array[(String, base_codec::Json)] = [("s3", base_codec::json_arr([]))]
+  if at > 0L { backup.push(("s3StoppedAt", base_codec::json_int64(at))) }
+  base_codec::json_obj([("line", base_codec::json_str(line)), ("backup", base_codec::json_obj(backup))])
+}
+
+/// What the frame after its events makes of them.
+fn bst_framed(core : ClientCore) -> Unit {
+  let _ = overlay_test_take(core, core.drain_frame())
+}
+
+/// Maple's overview told whole, its backup's S3 targets stopped at `at` (0: not).
+fn bst_told(core : ClientCore, line : String, at : Int64) -> Unit {
+  nr_told(core, [("overview", base_codec::json_stringify(base_codec::json_obj([("name", base_codec::json_str("Maple")), ("copies", bst_copies(line, at))])))])
+  bst_framed(core)
+}
+
+fn bst_patched(core : ClientCore, line : String, at : Int64) -> Unit {
+  nr_told(core, [("overview-patch", base_codec::json_stringify(base_codec::json_obj([("set", base_codec::json_obj([("copies", bst_copies(line, at))]))])))])
+  bst_framed(core)
+}
+
+fn bst_looking(core : ClientCore) -> Unit {
+  let _ = ch_topic(core, 91, "{\"topic\":\"notify\"}")
+}
+
+fn bst_core(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  ch_core_db(rt, ChStation::new(), css_real_db(sh, name))
+}
+
+test "backup stopped: the patch that first says it tells its owner, once, across the overviews after it and a run of the core" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("bst-once")
+  let core = bst_core(rt, sh, "bst-once")
+  bst_looking(core)
+  bst_told(core, "level", 0L)
+  ch_must(nr_shown(core) == "", "nothing stopped: " + nr_shown(core))
+  // (`copies` alone moves: a reading, held in memory but for this)
+  bst_patched(core, "level", 480000L)
+  ch_must(nr_shown(core) == "backup_stopped:;", "told as it is first said: " + nr_shown(core))
+  let n = core.notify_shown()[0]
+  ch_must(n.title == "Maple" && n.url == "/w/" + CH_WS + "/s/st1/backup" && n.body.contains("00:08"), "which station, since when and where to go: " + n.title + " " + n.url + " " + n.body)
+  bst_patched(core, "behind", 480000L)
+  bst_told(core, "level", 480000L)
+  core.notice_backup_stopped(ch_st("st1"))
+  ch_must(nr_shown(core) == "backup_stopped:;", "never again: " + nr_shown(core))
+  let _ = core.db.flush_soon()
+  core.stop()
+  let again = bst_core(rt, sh, "bst-once")
+  bst_looking(again)
+  bst_told(again, "level", 480000L)
+  again.notice_backup_stopped(ch_st("st1"))
+  ch_must(nr_shown(again) == "", "not in the run after either: " + nr_shown(again))
+  again.stop()
+  sh.dispose()
+}
+
+test "backup stopped: what nobody was there to see is not taken as told" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("bst-away")
+  let core = bst_core(rt, sh, "bst-away")
+  bst_told(core, "level", 480000L)
+  ch_must(nr_shown(core) == "" && store::get_workspace_pref(core.db, CH_WS, BACKUP_STOPPED_PREF) is sql::SqlResult::Ok(None), "nobody looks: not told, nor kept as told")
+  bst_looking(core)
+  // (its stream opening again asks it)
+  core.notice_backup_stopped(ch_st("st1"))
+  ch_must(nr_shown(core) == "backup_stopped:;", "told as somebody looks: " + nr_shown(core))
+  core.stop()
+  sh.dispose()
+}
+
+test "backup stopped: an admin is told, a member never" {
+  for who in [("admin", "backup_stopped:;"), ("member", "")] {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    sh.seed_empty_account("bst-role")
+    let core = bst_core(rt, sh, "bst-role")
+    core.set_viewer("lin@example.com", sub="u-alice", role=who.0)
+    bst_looking(core)
+    bst_told(core, "level", 480000L)
+    ch_must(nr_shown(core) == who.1, who.0 + ": " + nr_shown(core))
+    core.stop()
+    sh.dispose()
+  }
+}

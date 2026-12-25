@@ -145,27 +145,6 @@ jobs:
             pion/station
       - uses: ./.github/actions/setup
         with: { pnpm-cache-scope: station }
-      # The simulator tests' devices, made and set booting while the rest installs and runs (the natives and the
-      # packages too, not before it: side-mac took 357 s): each test's own cold boot, five in a row, took this job past
-      # its 10 minutes (134713681856). The iPhone is shared by four of them in turn (SIM_SHARED_UDID), the Duo used by
-      # its own (SIM_DUO_UDID); only persistent runners need to delete them.
-      - name: simulators made
-        run: |
-          # The station uses CoreSimulator directly. Do not let its tests silently skip on a new image.
-          test -x /Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/bin/simctl
-          xcrun simctl list -j runtimes > "$RUNNER_TEMP/runtimes.json"
-          picked() { node -e '
-            const rs = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).runtimes.filter((r) => r.isAvailable && r.platform === "iOS");
-            const r = process.argv[2] === "duo" ? rs.filter((r) => r.supportedDeviceTypes?.some((t) => t.identifier.endsWith(".iPhone-Duo"))).at(-1) : rs.at(-1);
-            const t = r && (process.argv[2] === "duo" ? { identifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo" } : r.supportedDeviceTypes.find((t) => t.productFamily === "iPhone"));
-            if (t) console.log(t.identifier + " " + r.identifier);' "$RUNNER_TEMP/runtimes.json" "$1"; }
-          set -- $(picked iphone)
-          [ $# -eq 2 ] || { echo "::error::No available iOS simulator runtime with an iPhone"; exit 1; }
-          u=$(xcrun simctl create "still.fail side shared" "$1" "$2")
-          echo "SIM_SHARED_UDID=$u" >> "$GITHUB_ENV"
-          (xcrun simctl boot "$u" >/dev/null 2>&1 &)
-          set -- $(picked duo)
-          if [ $# -eq 2 ]; then u=$(xcrun simctl create "still.fail side duo" "$1" "$2"); echo "SIM_DUO_UDID=$u" >> "$GITHUB_ENV"; (xcrun simctl boot "$u" >/dev/null 2>&1 &); fi
       - uses: ./.github/actions/natives
       - run: pnpm --dir station install --frozen-lockfile
       # mesh-relay has no published archive. Save it before the simulator tests can time out.
@@ -183,6 +162,27 @@ jobs:
       - if: steps.relay-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v6
         with: *relay-cache
+      # The simulator tests' devices, made and set booting once the packages and the relay are in, never beside them: two
+      # booting beside pnpm's install left it 118 to 608 s of the job's 10 minutes, and no test began. They boot while the
+      # tests that need no screen run, before the screens' own. The iPhone is shared by four of them in turn
+      # (SIM_SHARED_UDID), the Duo used by its own (SIM_DUO_UDID); only persistent runners need to delete them.
+      - name: simulators made
+        run: |
+          # The station uses CoreSimulator directly. Do not let its tests silently skip on a new image.
+          test -x /Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/bin/simctl
+          xcrun simctl list -j runtimes > "$RUNNER_TEMP/runtimes.json"
+          picked() { node -e '
+            const rs = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).runtimes.filter((r) => r.isAvailable && r.platform === "iOS");
+            const r = process.argv[2] === "duo" ? rs.filter((r) => r.supportedDeviceTypes?.some((t) => t.identifier.endsWith(".iPhone-Duo"))).at(-1) : rs.at(-1);
+            const t = r && (process.argv[2] === "duo" ? { identifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo" } : r.supportedDeviceTypes.find((t) => t.productFamily === "iPhone"));
+            if (t) console.log(t.identifier + " " + r.identifier);' "$RUNNER_TEMP/runtimes.json" "$1"; }
+          set -- $(picked iphone)
+          [ $# -eq 2 ] || { echo "::error::No available iOS simulator runtime with an iPhone"; exit 1; }
+          u=$(xcrun simctl create "still.fail side shared" "$1" "$2")
+          echo "SIM_SHARED_UDID=$u" >> "$GITHUB_ENV"
+          (xcrun simctl boot "$u" >/dev/null 2>&1 &)
+          set -- $(picked duo)
+          if [ $# -eq 2 ]; then u=$(xcrun simctl create "still.fail side duo" "$1" "$2"); echo "SIM_DUO_UDID=$u" >> "$GITHUB_ENV"; (xcrun simctl boot "$u" >/dev/null 2>&1 &); fi
       # (the simulators' pictures as the tests took them, kept when one fails: a tap on the Duo's inner panel that opened
       # nothing for a minute could not be told from its log alone, 41636490524)
       - name: side (station)
@@ -226,7 +226,7 @@ jobs:
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
-        with: { sparse-checkout: *station-paths }
+        with: { sparse-checkout: *station-pion-paths }
       - uses: ./.github/actions/setup
         with: { pnpm-cache-scope: station }
       - uses: ./.github/actions/natives
@@ -250,3 +250,7 @@ jobs:
           /usr/bin/python3 test/linux-gamepad.py
           xvfb-run -a -s '-screen 0 800x600x24' /usr/bin/python3 test/linux-x11-gstreamer.py
           STILLFAIL_TEST_X11_APT=1 xvfb-run -a -s '-screen 0 1280x800x24' node --import ./test/setup-env.mjs --test --test-name-pattern='private APT pair' test/linux-screen-tools.test.ts
+      - name: Pion station X11 screen lifecycle
+        run: |
+          STILLFAIL_MB_STATION_BIN="$(node scripts/native.ts file station-pion)" \
+            node scripts/native.ts run mesh screen-linux -- node --test pion/station-host/tests/e2e/x11-screen-lifecycle.test.ts

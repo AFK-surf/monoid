@@ -1,0 +1,223 @@
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+fn oa_run(turn : String, tid : Int64, ns : Array[Int], opening~ : Bool = true) -> Running {
+  let made : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
+  let mailbox = match made { Ok(m) => m; Err(e) => panic(e) }
+  let marks : Array[InputMark] = []
+  for n in ns { marks.push(InputMark::{ letter: false, thread: sql_db::int64_to_json(tid), n: base_codec::json_int(n) }) }
+  let pending = PendingInput::{ deliveries: marks, notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }
+  Running::{ queue: steer_queue(), progress_post: false, progress_seq: 0L, pending: Some(pending), tried: [], profile: "cc", prompt: "", steerable: false, input: mailbox, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: host_runtime::CancelToken::new(), turn, thread_id: tid, trigger_ts: "", opening, direct_ack: 0, compact: false }
+}
+
+fn oa_seed_turn(db : sql_db::Db, key : String, turn : String, tid : Int64, declared~ : String = "") -> Unit {
+  if declared == "" {
+    debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES(?1,?2,?3,'input',1000)", [base_codec::json_str(turn), base_codec::json_str(key), sql_db::int64_to_json(tid)]).is_ok())
+  } else {
+    debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,declared) VALUES(?1,?2,?3,'input',1000,?4)", [base_codec::json_str(turn), base_codec::json_str(key), sql_db::int64_to_json(tid), base_codec::json_str(declared)]).is_ok())
+  }
+}
+
+fn oa_delivered(db : sql_db::Db, key : String, n : Int) -> Bool {
+  ot_said(db, "SELECT CASE WHEN delivered_at IS NULL THEN '0' ELSE '1' END AS said FROM deliveries WHERE session='" + key + "' AND n=" + n.to_string()) == "1"
+}
+
+fn oa_written_steers_count(db : sql_db::Db, key : String, n : Int) -> String {
+  ot_said(db, "SELECT CAST(COUNT(*) AS TEXT) AS said FROM written_steers WHERE session='" + key + "' AND kind=0 AND n=" + n.to_string())
+}
+
+test "owed_acks: Written meeting a locked store retries with backoff and emits session-pending once unlocked" (w : World) {
+  station_sys::set_world(w)
+  let (tmp, db, key, tid) = tc_chat(["hello"])
+  debug_assert(db.set_busy_timeout_ms(0).is_ok())
+  let seen : Array[String] = []
+  let owner = dpe_owner(tmp, seen)
+  let run = oa_run("t1", tid, [1], opening=true)
+  owner.active.set(key, run)
+  owe_locked(db, fn() -> Unit {
+    debug_assert(handle_turn_written(db, owner, key, "t1", 2000L).is_err(), "locked store")
+    note_owed_turn_ack(owner, key, "t1", OwedAckKind::Written, 2000L, 10000L)
+  })
+  debug_assert(!tc_delivered(db, key, 1) && run.pending.is_some() && seen.length() == 0, "still pending, nothing told")
+  debug_assert(owner.failover.owed_acks.delay(10000L) == OWED_ACK_FIRST_MS, "scheduled with initial backoff")
+  let _ = settle_owed_acks(None, db, owner, 10000L + OWED_ACK_FIRST_MS - 1L)
+  debug_assert(!tc_delivered(db, key, 1) && owner.failover.owed_acks.delay(10000L) == OWED_ACK_FIRST_MS, "not retried before due")
+  owe_locked(db, fn() -> Unit {
+    let _ = settle_owed_acks(None, db, owner, 10000L + OWED_ACK_FIRST_MS)
+  })
+  let retry_at = 10000L + OWED_ACK_FIRST_MS
+  debug_assert(owner.failover.owed_acks.delay(retry_at) == OWED_ACK_FIRST_MS * 2L, "locked again backs off")
+  let _ = settle_owed_acks(None, db, owner, retry_at + OWED_ACK_FIRST_MS * 2L)
+  debug_assert(tc_delivered(db, key, 1) && run.pending.is_none(), "committed once unlocked")
+  debug_assert(seen == [dpe_running_pending(key, 0)], "session-pending emitted: " + seen.join(" "))
+  debug_assert(owner.failover.owed_acks.delay(99000L) == -1L, "cleared")
+  let _ = settle_owed_acks(None, db, owner, 99000L)
+  debug_assert(seen.length() == 1, "told once")
+  run.input.release(w)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(tmp)
+}
+
+test "owed_acks: WordsOut keeps unread marker and completes through Written retry" (w : World) {
+  station_sys::set_world(w)
+  let (tmp, db, key, tid) = tc_chat(["hello"])
+  debug_assert(db.set_busy_timeout_ms(0).is_ok())
+  let seen : Array[String] = []
+  let owner = dpe_owner(tmp, seen)
+  let run = oa_run("t1", tid, [1], opening=true)
+  owner.active.set(key, run)
+  owe_locked(db, fn() -> Unit {
+    debug_assert(handle_words_out(db, owner, key, "t1", 2000L).is_err(), "locked store")
+    note_owed_turn_ack(owner, key, "t1", OwedAckKind::Written, 2000L, 10000L)
+  })
+  debug_assert(owner.failover.words_out.get(key) == Some("t1"), "words_out kept")
+  debug_assert(!tc_delivered(db, key, 1) && run.pending.is_some(), "still pending")
+  let _ = settle_owed_acks(None, db, owner, 10000L + OWED_ACK_FIRST_MS)
+  debug_assert(tc_delivered(db, key, 1) && run.pending.is_none(), "committed")
+  debug_assert(owner.failover.words_out.get(key) == Some("t1"), "words_out preserved")
+  debug_assert(seen == [dpe_running_pending(key, 0)], "session-pending emitted: " + seen.join(" "))
+  debug_assert(owner.failover.owed_acks.delay(99000L) == -1L, "cleared")
+  run.input.release(w)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(tmp)
+}
+
+test "owed_acks: Read meeting a locked store retries commit, clears unread and declared state" (w : World) {
+  station_sys::set_world(w)
+  let (tmp, db, key, tid) = tc_chat(["follow-up"])
+  oa_seed_turn(db, key, "t1", tid, declared="waiting")
+  debug_assert(db.set_busy_timeout_ms(0).is_ok())
+  let seen : Array[String] = []
+  let owner = dpe_owner(tmp, seen)
+  let run = oa_run("t1", tid, [1], opening=false)
+  run.mark_unread_deliveries([InputMark::{ letter: false, thread: sql_db::int64_to_json(tid), n: base_codec::json_int(1) }])
+  run.mark_steer_written()
+  owner.active.set(key, run)
+  owe_locked(db, fn() -> Unit {
+    debug_assert(handle_turn_read(db, owner, key, "t1", at_ms=3100L).is_err(), "locked store")
+    note_owed_turn_ack(owner, key, "t1", OwedAckKind::Read, 3100L, 10000L)
+  })
+  debug_assert(!tc_delivered(db, key, 1) && run.unread && run.has_steer_written(), "still unread and pending")
+  debug_assert(ot_said(db, "SELECT COALESCE(declared,'') AS said FROM turns WHERE id='t1'") == "waiting", "declared kept while locked")
+  let _ = settle_owed_acks(None, db, owner, 10000L + OWED_ACK_FIRST_MS)
+  debug_assert(tc_delivered(db, key, 1) && !run.unread && run.pending.is_none(), "committed and cleared")
+  debug_assert(ot_said(db, "SELECT COALESCE(declared,'') AS said FROM turns WHERE id='t1'") == "", "declared cleared")
+  debug_assert(seen.contains(dpe_running_pending(key, 0)), "session-pending emitted: " + seen.join(" "))
+  debug_assert(owner.failover.owed_acks.delay(99000L) == -1L, "cleared")
+  run.input.release(w)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(tmp)
+}
+
+test "owed_acks: SteerReceipt Wrote retries written_steers_keep and Through retries prefix commit" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/owed-acks-steer-" + clock_monotonic_us().to_string()
+  let _ = (station_jobs::sys_fs().mkdir_p)(dir)
+  let (store, db, key) = hpa_seed_db(dir)
+  debug_assert(db.set_busy_timeout_ms(0).is_ok())
+  let owner = wt_test_owner(dir)
+  let run = Running::{ ..hpa_make_run("turn-1", 2L), queue: steer_queue("claude") }
+  owner.active.set(key, run)
+  for i in 1..<3 {
+    let n = i.to_string()
+    debug_assert(db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(2," + n + ",'1701." + n + "','message','person','lin@example.com','m-" + n + "',2000); INSERT INTO deliveries(thread,n,session) VALUES(2," + n + ",'" + key + "')").is_ok())
+    debug_assert(pt_deliver(db, owner, key, [], [], 1250L).is_ok())
+    match run.input.try_recv() {
+      Ok(Some(_)) => ()
+      _ => panic("missing steer " + n)
+    }
+    if i == 1 {
+      owe_locked(db, fn() -> Unit {
+        debug_assert(batch_receipt(db, owner, key, "turn-1", 1, BatchReceipt::Wrote, 1300L).is_err(), "keep locked")
+        note_owed_steer_receipt(owner, key, "turn-1", 1, BatchReceipt::Wrote, 1300L, 10000L)
+      })
+      debug_assert(run.pending.is_none() && run.queue.written.length() == 1, "steer 1 moved into written")
+      debug_assert(owner.failover.owed_acks.by.length() == 1, "owed SteerKeep(1)")
+      let _ = settle_owed_acks(None, db, owner, 10000L + OWED_ACK_FIRST_MS)
+      debug_assert(oa_written_steers_count(db, key, 1) == "1", "written_steers kept after retry")
+      debug_assert(owner.failover.owed_acks.delay(99000L) == -1L, "keep cleared")
+    } else {
+      debug_assert(batch_receipt(db, owner, key, "turn-1", 2, BatchReceipt::Wrote, 1350L).is_ok())
+    }
+  }
+  owe_locked(db, fn() -> Unit {
+    debug_assert(batch_receipt(db, owner, key, "turn-1", 1, BatchReceipt::Through, 1400L).is_err(), "prefix locked")
+    note_owed_steer_receipt(owner, key, "turn-1", 1, BatchReceipt::Through, 1400L, 20000L)
+  })
+  debug_assert(!oa_delivered(db, key, 1) && run.queue.written.length() == 2, "prefix still uncommitted")
+  let _ = settle_owed_acks(None, db, owner, 20000L + OWED_ACK_FIRST_MS)
+  debug_assert(oa_delivered(db, key, 1) && !oa_delivered(db, key, 2), "only prefix committed")
+  debug_assert(run.queue.written.length() == 1 && oa_written_steers_count(db, key, 1) == "0", "written_steers cleared for n=1")
+  debug_assert(owner.failover.owed_acks.delay(99000L) == -1L, "prefix cleared")
+  run.input.release(w)
+  db.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "owed_acks: SteerReceipt Wrote failing after early Through owes SteerPrefix" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/owed-acks-early-" + clock_monotonic_us().to_string()
+  let _ = (station_jobs::sys_fs().mkdir_p)(dir)
+  let (store, db, key) = hpa_seed_db(dir)
+  debug_assert(db.set_busy_timeout_ms(0).is_ok())
+  let owner = wt_test_owner(dir)
+  let run = Running::{ ..hpa_make_run("turn-1", 2L), queue: steer_queue("claude") }
+  owner.active.set(key, run)
+  debug_assert(db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(2,1,'1701.1','message','person','lin@example.com','early',2000); INSERT INTO deliveries(thread,n,session) VALUES(2,1,'" + key + "')").is_ok())
+  debug_assert(pt_deliver(db, owner, key, [], [], 1250L).is_ok())
+  let _ = run.input.try_recv()
+  debug_assert(batch_receipt(db, owner, key, "turn-1", 1, BatchReceipt::Through, 1290L).is_ok())
+  owe_locked(db, fn() -> Unit {
+    debug_assert(batch_receipt(db, owner, key, "turn-1", 1, BatchReceipt::Wrote, 1300L).is_err(), "locked on early Through+Wrote")
+    note_owed_steer_receipt(owner, key, "turn-1", 1, BatchReceipt::Wrote, 1300L, 10000L)
+  })
+  debug_assert(!oa_delivered(db, key, 1) && owner.failover.owed_acks.by.length() == 1, "owed SteerPrefix")
+  let _ = settle_owed_acks(None, db, owner, 10000L + OWED_ACK_FIRST_MS)
+  debug_assert(oa_delivered(db, key, 1) && run.queue.written.length() == 0 && !run.unread, "committed on retry")
+  debug_assert(owner.failover.owed_acks.delay(99000L) == -1L, "cleared")
+  run.input.release(w)
+  db.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "owed_acks: stale turn is dropped and handover settle runs before due without waiting on locks" (w : World) {
+  station_sys::set_world(w)
+  let (tmp, db, key, tid) = tc_chat(["hello"])
+  debug_assert(db.set_busy_timeout_ms(0).is_ok())
+  let seen : Array[String] = []
+  let owner = dpe_owner(tmp, seen)
+  let r1 = oa_run("t1", tid, [1], opening=true)
+  owner.active.set(key, r1)
+  owe_locked(db, fn() -> Unit {
+    debug_assert(handle_turn_written(db, owner, key, "t1", 2000L).is_err())
+    note_owed_turn_ack(owner, key, "t1", OwedAckKind::Written, 2000L, 10000L)
+  })
+  // Replaced by a new turn: stale owed ack is dropped without committing.
+  let r2 = oa_run("t2", tid, [1], opening=true)
+  owner.active.set(key, r2)
+  let _ = settle_owed_acks(None, db, owner, 10000L + OWED_ACK_FIRST_MS)
+  debug_assert(!tc_delivered(db, key, 1) && owner.failover.owed_acks.delay(99000L) == -1L, "stale turn dropped")
+  // Handover all=true does not wait for a locked store, and commits before due once unlocked.
+  owe_locked(db, fn() -> Unit {
+    debug_assert(handle_turn_written(db, owner, key, "t2", 3000L).is_err())
+    note_owed_turn_ack(owner, key, "t2", OwedAckKind::Written, 3000L, 20000L)
+  })
+  debug_assert(db.set_busy_timeout_ms(5000).is_ok())
+  owe_locked(db, fn() -> Unit {
+    let began = clock_monotonic_us()
+    let _ = settle_owed_acks(None, db, owner, 20000L, all=true)
+    debug_assert(clock_monotonic_us() - began < 5000000L, "did not wait for lock")
+  })
+  debug_assert(!tc_delivered(db, key, 1) && owner.failover.owed_acks.delay(20000L) == OWED_ACK_FIRST_MS * 2L, "backed off")
+  let _ = settle_owed_acks(None, db, owner, 20000L, all=true)
+  debug_assert(tc_delivered(db, key, 1) && r2.pending.is_none() && owner.failover.owed_acks.delay(99000L) == -1L, "committed before due on handover")
+  r1.input.release(w)
+  r2.input.release(w)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(tmp)
+}

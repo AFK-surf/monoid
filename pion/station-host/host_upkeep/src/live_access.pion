@@ -39,9 +39,10 @@ fn Copies::live_stamps_in(self : Copies, db : sql_db::Db, refused : (String,Stri
   let rows : Array[(String,base_codec::Json)] = []
   let errors : Array[(String,String)] = []
   for ws in self.workspaces {
-    if self.backup.s3.length() == 0 { break }
+    let targets = station_replica::own_targets(self.backup.s3, ws)
+    if targets.length() == 0 { continue }
     let watermark = export_watermark(db,ws)?.to_string()
-    for target in self.backup.s3 {
+    for target in targets {
       let slot = ws+"\n"+target.id
       let ledger = match live_stamp_ledger(db,ws,target,self.here,fn() { self.backup }) {
         Ok(v) => v
@@ -120,7 +121,7 @@ fn Copies::close_ledger_progress(
   let mut pending = false
   for ws in self.workspaces {
     if !self.heads.contains(ws) { continue }
-    for target in self.backup.s3 {
+    for target in station_replica::own_targets(self.backup.s3, ws) {
       let slot = ws+"\n"+target.id
       if rejected.contains(slot) { continue }
       let binding = jstr(after, "scope\n"+slot)
@@ -158,7 +159,7 @@ fn live_sync(
     return Err(s3_failed("the connection could not be given its stop word"))
   }
   let backup = fn() -> station_replica::NormalizedBackupConfig {
-    s3_step("config",fn() { station_replica::read_backup_config(read_json(w,real+"/config.json").unwrap_or(base_codec::json_null())) })
+    s3_step("config",fn() { backup_config(w, real) })
   }
   let result = live_sync_with(db,real,level,head,stamp,backup,fn(hashes) {
     s3_step("export",fn() { export_sources(exports,fn() -> Bool { host_runtime::cancelled(level.stop) },hashes) })

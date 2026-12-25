@@ -240,7 +240,14 @@ pub fn PlaneInbox::stop(self : PlaneInbox, ms : Int64) -> Unit {
   let _ = self.take_drop_streams()
 }
 
-pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:host_runtime::BoundedChan::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),retired:AtomicInt::new(0),dark_wake:AtomicInt::new(0),probe_ask:Mutex::new(None),drop_streams:Mutex::new(Map::new()),drop_streams_pending:AtomicInt::new(0),network_changed_gen:AtomicInt::new(0),network_changed_seen:AtomicInt::new(0),actor_answers:Channel::new(0),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),host_software:Mutex::new(""),host_network:Mutex::new(""),description_generation:AtomicInt::new(0),scheduling_generation:AtomicInt::new(0),account_summary:Mutex::new(""),task_slots:Mutex::new([]),sched_said:Mutex::new(Map::new()),sched_generation:AtomicInt::new(0),hub_connectors_available:AtomicInt::new(0),relay_load:Mutex::new("null"),device_admit:Mutex::new(None),listening:AtomicInt::new(0),relay_conflict:AtomicInt::new(0),restart_front_fd:AtomicInt::new(-1),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None),peer_rtts:PeerRttBook::new()} }
+pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::over(host_runtime::BoundedChan::new(256)) }
+
+// The inbox of a plane that starts after the station's parts, which ask it from their own start: none of them waits for
+// room before the plane runs (`run_presence` opens it). Why: the main thread starts the plane and tells it things
+// first, so more than 256 asks by then once kept the station from ever starting.
+pub fn PlaneInbox::new_unopened() -> PlaneInbox { PlaneInbox::over(host_runtime::BoundedChan::new_unopened(256)) }
+
+fn PlaneInbox::over(input : host_runtime::BoundedChan[PlaneMessage]) -> PlaneInbox { PlaneInbox::{input,gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),retired:AtomicInt::new(0),dark_wake:AtomicInt::new(0),probe_ask:Mutex::new(None),drop_streams:Mutex::new(Map::new()),drop_streams_pending:AtomicInt::new(0),network_changed_gen:AtomicInt::new(0),network_changed_seen:AtomicInt::new(0),actor_answers:Channel::new(0),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),host_software:Mutex::new(""),host_network:Mutex::new(""),description_generation:AtomicInt::new(0),scheduling_generation:AtomicInt::new(0),account_summary:Mutex::new(""),task_slots:Mutex::new([]),sched_said:Mutex::new(Map::new()),sched_generation:AtomicInt::new(0),hub_connectors_available:AtomicInt::new(0),relay_load:Mutex::new("null"),device_admit:Mutex::new(None),listening:AtomicInt::new(0),relay_conflict:AtomicInt::new(0),restart_front_fd:AtomicInt::new(-1),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None),peer_rtts:PeerRttBook::new()} }
 
 pub fn PlaneInbox::set_device_admit(self : PlaneInbox, ch : Option[host_runtime::BoundedChan[DeviceAdmitCheck]]) -> Unit {
   self.device_admit.set(ch)
@@ -1024,6 +1031,9 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   let mut stopping : Option[Channel[Bool]] = None
   // (what it keeps, told once a round for `stillfail heap`: plane_live.pion)
   let live = PlaneLive::new()
+  let waited = inbox.input.queued_extra()
+  if waited > 256 { said.push("INFO mesh: " + waited.to_string() + " asks waited for the mesh to start") }
+  inbox.input.open()
   let mut last_disk_poll_ms : Int64 = -1L
   let trim_pace = host_runtime::TrimPace::new(host_runtime::trim_clock_ms())
   let mut last_mesh_gen : Int = -1

@@ -9,11 +9,15 @@ fn live_text(v : js_json::JValue, field : String) -> String {
   text_or(jval_get(v, field), "")
 }
 
-fn live_target(files : Files, data : String, id : String) -> Result[js_json::JValue, String] {
+// (the station's shared targets, then those of the workspace being restored)
+fn live_target(files : Files, data : String, ws : String, id : String) -> Result[js_json::JValue, String] {
   let config = read_json(files, files.join([data, "config.json"]))?
-  let backup = match jval_get(config, "backup") { Some(v) => v; None => return Err("Missing backup configuration") }
+  let part = fn(v : Option[js_json::JValue], key : String) { match v { Some(o) => jval_get(o, key); None => None } }
+  let targets : Array[js_json::JValue] = []
+  for t in list_of(part(jval_get(config, "backup"), "s3")) { targets.push(t) }
+  for t in list_of(part(part(jval_get(config, "workspaceBackups"), "s3"), ws)) { targets.push(t) }
   let mut found : Option[js_json::JValue] = None
-  for t in list_of(jval_get(backup, "s3")) {
+  for t in targets {
     if live_text(t, "id") != id { continue }
     if found.is_some() { return Err("Duplicate S3 target") }
     found = Some(t)
@@ -45,7 +49,7 @@ fn filter_live_restore(folded : Folded, files : Files, data : String, dir : Stri
   live_text(ready, "origin") != origin || live_text(ready, "gen") != live_text(head, "gen") {
     return Err("The S3 restore scope changed")
   }
-  let t = live_target(files, data, id)?
+  let t = live_target(files, data, ws, id)?
   let key = match crypto::hex_to_bytes(live_text(t, "encryptionKey")) {
     Some(k) if k.length() == 32 => k
     _ => return Err("Invalid S3 restore key")
@@ -121,8 +125,7 @@ fn live_upload_dir(files : Files, data : String, key : String, workspace : Strin
     Some(tag) => return Some(files.join([data,"session-uploads",tag]))
     None => ()
   }
-  let room = match files.session_room_of_path(data,workspace) { Some(r) => r; None => return None }
-  if files.base_of(room) != key && files.session_room_dir_of(data,key) != Some(room) { return None }
+  let room = match files.own_session_room(data,key,workspace) { Some(r) => r; None => return None }
   if files.join([room,"workspace"]) != workspace { return None }
   Some(files.join([workspace,"uploads"]))
 }

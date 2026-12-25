@@ -110,6 +110,14 @@
     "one": "1 archived chat is kept only in this S3/R2 target's cloud archive, so it cannot be removed or changed; unarchive it first (it comes back to this station), or keep the target as it is",
     "other": "{n} archived chats are kept only in this S3/R2 target's cloud archive, so it cannot be removed or changed; unarchive them first (they come back to this station), or keep the target as it is"
   },
+  "station.refused.copies.archiveHeldOthers": {
+    "one": "1 archived chat of another workspace is still kept in this S3/R2 target, so it can't be removed or pointed elsewhere yet; it is being brought back to this station, try again once it is",
+    "other": "{n} archived chats of other workspaces are still kept in this S3/R2 target, so it can't be removed or pointed elsewhere yet; they are being brought back to this station, try again once they are"
+  },
+  "station.refused.copies.heldUnreachable": {
+    "one": "These details can't read 1 archived chat of another workspace kept in this S3/R2 target, so nothing was saved; enter details that reach the same bucket, or wait until it is back on this station",
+    "other": "These details can't read {n} archived chats of other workspaces kept in this S3/R2 target, so nothing was saved; enter details that reach the same bucket, or wait until they are back on this station"
+  },
   "station.refused.copies.cleanupPending": "This S3/R2 target still has pending cleanup ({deletes} deletes, {legacy} legacy items, {compaction} bundles to compact). Run Clean up now first, or force-remove it if the bucket is unreachable (old objects may remain in the bucket)",
   "station.refused.androidTv.timedOut": "The Android TV didn't answer in time; check that it's on and on the same network as this station, then try again",
   "station.refused.androidTv.stopped": "Connecting to the Android TV was cancelled because this station is stopping; try again once it's back",
@@ -245,5 +253,20 @@
   "station.refused.foldersOrganize.gone": "This folder organization proposal no longer exists or was already decided",
   "station.refused.foldersOrganize.viewersCannot": "Viewers cannot approve or deny folder organization proposals",
   "station.refused.foldersOrganize.notAssignee": "Only the owner of these personal folders can decide this proposal",
-  "station.refused.foldersOrganize.personRequired": "Personal folders require a signed-in member account"
+  "station.refused.foldersOrganize.personRequired": "Personal folders require a signed-in member account",
+  "station.refused.link.none": "This prepared session was not found; start again",
+  "station.refused.link.over": "This session is no longer connected to its chat",
+  "station.refused.link.entered": "The AI is in the chat already; to make it leave, remove it in the chat",
+  "station.refused.link.invite": "This invite cannot be used; make another",
+  "station.refused.link.network": "The chat service could not be reached; try again",
+  "station.refused.link.login": "{name} is not signed in; sign in to an account first",
+  "station.refused.link.quota": "{name} is out of quota; choose another AI or wait until it is back",
+  "station.refused.link.check": "{name}'s account does not work now; check the account or choose another AI",
+  "station.refused.link.program": "{name} is not installed on this station; install it or choose another AI",
+  "station.refused.link.busy": "The station is busy; try again shortly",
+  "station.refused.scheduling.managersOnly": "Only workspace owners and admins can confirm a scheduling policy change, in the app",
+  "station.refused.scheduling.gone": "This proposal is no longer valid. Ask the agent to propose it again",
+  "station.refused.scheduling.changed": "The policy was changed meanwhile, so this card is void. Ask the agent to propose it again from the latest one",
+  "station.refused.scheduling.expired": "This card is more than 24 hours old and is void. Ask the agent to propose it again",
+  "station.refused.scheduling.notSaved": "It could not be saved and nothing was changed. Press it again"
 }

@@ -182,7 +182,7 @@ test "former Live root waits for the first transcript sweep before publishing" (
   station_sys::set_world(w)
   let (parent,data) = rw3_tmp("former-live-transcripts")
   let copies = rsc_make_copies(data,OTHER,"w1",[OTHER])
-  let target = ca_backup_cfg(true,true,15,"kept").s3[0]
+  let target = ca_backup_cfg(true,true,15,"kept",owner="w1").s3[0]
   copies.backup.s3.push(target)
   let stamps = base_codec::json_obj([("w1\n"+target.id,base_codec::json_str("0:"))])
   let heads = base_codec::json_obj([("w1",station_replica::head_to_json(test_head(1L,[S3_BATCH],Map::new())))])

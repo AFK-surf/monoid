@@ -126,6 +126,7 @@ test "parity(cloud-archive): CancelToken aborts upkeep immediately, on_evicted n
   let stop = host_runtime::CancelToken::new()
   let evicted_threads : Array[Int64] = []
   let cloud = CloudArchive::new(CloudArchiveConfig::{
+    joined: fn() { None }, disk: fn() { None }, changed: fn() { }, home_again_most: 16,
     data: rig.root,
     origin: CA_ORIGIN,
     home: fn() -> Option[String] { Some("ws") },

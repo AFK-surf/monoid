@@ -183,7 +183,7 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
         match (coded_refusal, code) {
           (Some(send), Some(c)) => match j_str(c, "key") {
             "station.refused.copies.cleanupPending" => send(err, c, if token == "" { None } else { Some(token) })
-            "station.refused.copies.archiveHeld" => send(err, c, None)
+            "station.refused.copies.archiveHeld" | "station.refused.copies.archiveHeldOthers" | "station.refused.copies.heldUnreachable" => send(err, c, None)
             _ => k(Err(err))
           }
           _ => k(Err(err))

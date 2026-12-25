@@ -1,0 +1,82 @@
+/// `/link/rooms` at the members' door, and what a room's thread asks of the sessions actor.
+
+import "base_codec"
+import "host_connects"
+import "host_devices"
+import "host_http"
+import "host_link"
+import "host_mesh"
+import "host_passwords"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_jobs"
+
+/// None: not one of these routes. Some(None): answered later.
+fn link_route(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, profiles : ProfileDoor, remoting : Remoting, connects : Option[host_connects::ConnectsHandle], passwords : Option[host_passwords::PasswordsService], devices : Option[host_devices::DevicesService], ask : host_mesh::MemberAsk) -> Option[Option[host_http::Reply]] {
+  match (ask.method, path_of(ask)) {
+    ("GET", "/link/rooms") => Some(Some(link_list(db, owner, ask.viewer)))
+    ("POST", "/link/rooms") => Some(link_prepare_here(w, db, owner, profiles, remoting, ask, false))
+    ("POST", "/link/rooms/enter") => Some(link_enter(owner, ask))
+    ("POST", "/link/rooms/cancel") => Some(Some(link_cancel(owner, ask, owner.wall_ms(w), fn(room : LinkRoom) -> Bool {
+      link_delete_untouched(w, db, jobs, owner, remoting, connects, passwords, devices, room)
+    })))
+    _ => None
+  }
+}
+
+fn link_prepare_here(w : World, db : sql_db::Db, owner : TurnOwner, profiles : ProfileDoor, remoting : Remoting, ask : host_mesh::MemberAsk, checked : Bool) -> Option[host_http::Reply] {
+  let open = fn(a : host_mesh::MemberAsk, body : String, opening : LinkOpening) -> host_http::Reply {
+    open_local(w, db, owner, body, link_person(a.viewer), Some(a.viewer.workspace), lang=ask_lang(a), plane=remoting.plane, creator_sub=a.viewer.sub, events=Some(remoting.events), link=Some(opening))
+  }
+  let check = fn(id : String) -> Bool {
+    profiles.submit_check_any(id, "", true, "gen:" + profiles.tokens.login_generation_of(id).to_string(), prev_check_json_of(db, id), from="link")
+  }
+  link_prepare(db, owner, ask, checked, owner.wall_ms(w), open, check)
+}
+
+/// The openings that waited for profile `id` go on, those past their time too.
+fn link_recheck(w : World, db : sql_db::Db, owner : TurnOwner, profiles : ProfileDoor, remoting : Remoting, id : String) -> Unit {
+  link_checked(owner, id, owner.mono_ms(), fn(ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
+    link_prepare_here(w, db, owner, profiles, remoting, ask, true)
+  })
+}
+
+fn link_profiled(w : World, db : sql_db::Db, owner : TurnOwner, profiles : ProfileDoor, remoting : Remoting, done : ProfileDone) -> Unit {
+  if owner.link.checking.length() == 0 { return }
+  match done {
+    Checked(_, id, _, _, _, _, _) | HostSaid(_, id, _, _, _, _) => {
+      let _ = profiles.flush_status_writes(db, owner.mono_ms())
+      link_recheck(w, db, owner, profiles, remoting, id)
+    }
+    _ => ()
+  }
+}
+
+/// Deletes the room's session, with its files, if it is as it was made: judged in the step that deletes it. (Its
+/// folder is empty but for what the station put there.)
+fn link_delete_untouched(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, remoting : Remoting, connects : Option[host_connects::ConnectsHandle], passwords : Option[host_passwords::PasswordsService], devices : Option[host_devices::DevicesService], room : LinkRoom) -> Bool {
+  if !link_untouched(db, owner, room) { return false }
+  let key = room.session
+  let still = fn(t : sql_db::Db) -> Bool { link_untouched(t, owner, room) }
+  match start_delete_local_session_at(Some(w), owner.wall_ms(w), db, jobs, owner, key, connects, passwords, owner.copies, devices=devices, remoting=Some(remoting), may_delete_extra=Some(still)) {
+    Ok(cleanup) => {
+      match cleanup.run_fs() { Ok(_) => (); Err(e) => io_eprintln(w, "link: the files of a chat never used are left: " + e) }
+      remoting.close_session(key)
+      true
+    }
+    Err(r) => { io_eprintln(w, "link: a chat never used is kept: " + r.body); false }
+  }
+}
+
+/// A room's thread, in the actor's scope: what it says wakes the actor once each.
+fn link_spawn(w : World, s : Scope, data : String, box : host_runtime::Mailbox[Request], line : host_link::RoomLine) -> Unit {
+  let session = line.session
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("link_room", fn() -> Unit {
+    host_link::serve_room(w, data, line, host_link::link_server(), fn(word : host_link::RoomWord) -> Bool {
+      if !box.send(Request::LinkSaid(session, move word)) { return false }
+      wake()
+      true
+    })
+  }) })
+}

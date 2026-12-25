@@ -559,7 +559,7 @@ fn ProfileDoor::ask_check(self : ProfileDoor, db : sql_db::Db, id : String, p : 
   let (ticket,before) = self.tokens.begin_check(id)
   let prev_check_json = prev_check_opt_json(prev_check)
   let work = if claude_subscription(p) && !(prop(p,"machine") is Bool(true)) {
-    Check(id,home_of_profile(self.data,p),false,ticket,self.check_generation(id),prev_check_json,rediscover_decision)
+    Check(id,home_of_profile(self.data,p),false,ticket,self.check_generation(id),prev_check_json,rediscover_decision,false)
   } else {
     profile_check_work_from_body(id,p,body,ticket,prev_check_json=prev_check_json,rediscover_decision=rediscover_decision)
   }

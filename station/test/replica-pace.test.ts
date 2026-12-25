@@ -129,11 +129,11 @@ test("backup.uploadMbps: default, checked, kept", () => {
   checkBackupConfig({ uploadMbps: 20 });
 
   // A change of other settings keeps the rate; a change of the rate is kept; the default is not written out.
-  const kept = applyBackupUpdate({ backup: { uploadMbps: 20 } }, { acceptOthers: false }).backup;
+  const kept = applyBackupUpdate({ backup: { uploadMbps: 20 } }, { acceptOthers: false }, "ws", "ws").backup;
   assert.equal(kept.uploadMbps, 20);
-  assert.equal(applyBackupUpdate({}, { uploadMbps: 0 }).backup.uploadMbps, 0);
-  assert.equal(applyBackupUpdate({}, { acceptOthers: true }).backup.uploadMbps, undefined);
-  assert.throws(() => applyBackupUpdate({}, { uploadMbps: -3 }));
+  assert.equal(applyBackupUpdate({}, { uploadMbps: 0 }, "ws", "ws").backup.uploadMbps, 0);
+  assert.equal(applyBackupUpdate({}, { acceptOthers: true }, "ws", "ws").backup.uploadMbps, undefined);
+  assert.throws(() => applyBackupUpdate({}, { uploadMbps: -3 }, "ws", "ws"));
 });
 
 test("pace: an S3 PUT goes paced, whole, with its length and not chunked", async () => {

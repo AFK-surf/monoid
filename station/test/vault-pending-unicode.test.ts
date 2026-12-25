@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { Secrets } from "../src/vault/secrets.ts";
 import { VaultStore } from "../src/vault/store.ts";
+import { noPlain } from "./vault-no-plain.ts";
 
 for (const [subCode, emailCode] of [[0xd800, 0xdc00], [0xdc00, 0xd800]]) {
   test(`pending requests keep isolated surrogate identities (${subCode.toString(16)}, ${emailCode.toString(16)})`, async () => {
@@ -11,7 +12,7 @@ for (const [subCode, emailCode] of [[0xd800, 0xdc00], [0xdc00, 0xd800]]) {
     vaults.putVault({ ws: "w", id: "v", seq: 0, members: [sub] } as never);
     const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w" } as never),
       hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-      proxy: {} as never, vaults, plain: {} as never });
+      proxy: {} as never, vaults, plain: noPlain });
     try {
       const insert = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,'s','pending',?)");
       insert.run("member", JSON.stringify({ ws: "w", id: "member", session: "s", vault: "v", at: 0, item: "i", mode: "env", status: "pending" }));

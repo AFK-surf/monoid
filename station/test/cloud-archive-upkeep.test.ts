@@ -208,7 +208,7 @@ test("cold replay can read the same archive and keep a new offline target after 
   assert.ok(state);
   const event = { sessionTag: fence.sessionTag(key, row.createdAt), archiveId: receipt.archiveId, deletedAt: now };
   const latest = await fence.commit(state, ORIGIN, state.root, [event]);
-  const cfg = readBackupConfig(targetConfig());
+  const cfg = readBackupConfig(targetConfig(), "ws");
   const src = cfg.s3[0]!;
   const access = () => catalogAccess(r.store, src, receipt.ws, ORIGIN, ORIGIN, [], () => cfg);
   const open = () => Catalog.open(bucket.s3Client(src), receipt.ws, ORIGIN, access());
@@ -252,7 +252,7 @@ test("archive reads respect the local pin without acknowledging new deletions", 
   assert.ok(state);
   const name = fence.base + "/fence.enc";
   const original = bucket.objects.get(name)!;
-  const config = readBackupConfig(targetConfig());
+  const config = readBackupConfig(targetConfig(), "ws");
   const target = config.s3[0]!;
   const access = () => catalogAccess(r.store, target, receipt.ws, ORIGIN, ORIGIN, [], () => config);
   const prior = await cloud.attachment(a.key, "shot.png");
@@ -964,7 +964,7 @@ test("compact skips a busy writer only for a clean scope swept within a day", as
   const { r, cloud, cloudOf, bucket, due } = await sealedRound(1);
   t.after(() => r.close());
   const db = r.store.db;
-  const target = readBackupConfig(targetConfig()).s3[0]!;
+  const target = readBackupConfig(targetConfig(), "ws").s3[0]!;
   await cloud.compact(due, false);
   const reset = () => db.prepare("UPDATE cloud_catalog_upkeep SET swept_at=?,pending_legacy=0,pending_compaction=0").run(due);
   reset();

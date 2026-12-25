@@ -1,0 +1,102 @@
+import "base_codec"
+import "host_runtime"
+import "proc"
+import "station_common"
+import "station_sys"
+
+// Git as a move runs it in the repository cache (`move_repos.pion`): ended with every process it started once the
+// station stops, and never where that would leave a lock or half a change of a repository's refs.
+
+pub let REPO_GIT_STOPPED : String = "the station is stopping"
+
+// `git` in `dir` as the station runs it (no prompt; the environment's repository left out), its output, or what it
+// said as it failed. `stop` ends it and all it started, within a look (`REPO_GIT_STOPPED`). `input`: what it reads.
+pub fn repo_git(w : World, dir : String, args : Array[String], ms : Int = 60000, stop : host_runtime::CancelToken = host_runtime::CancelToken::new(), input : String = "") -> Result[String, String] {
+  if host_runtime::cancelled(stop) { return Err(REPO_GIT_STOPPED) }
+  let argv = ["env", "-u", "GIT_DIR", "-u", "GIT_WORK_TREE", "-u", "GIT_COMMON_DIR", "-u", "GIT_INDEX_FILE", "-u", "GIT_OBJECT_DIRECTORY", "-u", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_TERMINAL_PROMPT=0", "git", "-C", dir]
+  for a in args { argv.push(a) }
+  let out : Array[Bytes] = []
+  let err : Array[Bytes] = []
+  let started = clock_monotonic_us() / 1000L
+  let code : Mutex[Map[String, Int]] = Mutex::new(Map::new())
+  let options = proc::SpawnOptions::{ ..proc::spawn_options(), new_process_group: true }
+  let ran = host_runtime::with_child(w, argv, options, fn(child : proc::Child) -> Result[Unit, String] {
+    let given = input.to_bytes()
+    let mut at = 0
+    while at < given.length() { at += proc::child_write_stdin(w, child, given.slice(at, given.length()))? }
+    proc::child_close_stdin(w, child)
+    let mut out_done = false
+    let mut err_done = false
+    while !(out_done && err_done) {
+      if host_runtime::cancelled(stop) { return Err(REPO_GIT_STOPPED) }
+      if clock_monotonic_us() / 1000L - started > ms.to_int64() { return Err("git took too long") }
+      if !err_done {
+        match proc::child_read_stderr_timeout(w, child, 65536, if out_done { 100 } else { 0 })? { Data(c) => err.push(c); Timeout => (); Eof => err_done = true }
+      }
+      if !out_done {
+        match proc::child_read_stdout_timeout(w, child, 65536, 100)? { Data(c) => out.push(c); Timeout => (); Eof => out_done = true }
+      }
+    }
+    match proc::child_wait(w, child)? {
+      Exited(c) => { code.with_lock(fn(m) { m.set("code", c) }) }
+      _ => { code.with_lock(fn(m) { m.set("code", -1) }) }
+    }
+    Ok(())
+  })
+  let said = station_common::bytes_concat_all(err).to_string()
+  match ran { Err(e) => return Err(if e != REPO_GIT_STOPPED && said.trim() != "" { said.trim() } else { e }); Ok(_) => () }
+  let c = code.with_lock(fn(m) {
+    let c = m.get("code").unwrap_or(-1)
+    c
+  })
+  if c != 0 { return Err(if said.trim() != "" { said.trim() } else { "git exited " + c.to_string() }) }
+  Ok(station_common::bytes_concat_all(out).to_string())
+}
+
+// Each clone in the cache and the remote its `origin` names, by name. Err only as the station stops: what was not read
+// then is not known.
+pub fn repo_origins(w : World, data : String, stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[Array[(String, String)], String] {
+  let sorted = station_sys::read_dir(move_repos_dir(data)).unwrap_or([]).copy()
+  sorted.sort()
+  let out : Array[(String, String)] = []
+  for name in sorted {
+    if name.starts_with(".") { continue }
+    let dir = move_repos_dir(data) + "/" + name
+    let origin = repo_git(w, dir, ["remote", "get-url", "origin"], stop=stop)
+    if host_runtime::cancelled(stop) { return Err(REPO_GIT_STOPPED) }
+    match origin { Ok(o) => out.push((dir, o.trim())); Err(_) => () }
+  }
+  Ok(out)
+}
+
+// The clone here of remote `url` (None: none), as the cache's clones say their `origin`.
+pub fn repo_clone_of(w : World, data : String, url : String, stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[Option[String], String] {
+  for o in repo_origins(w, data, stop)? { if o.1 == url { return Ok(Some(o.0)) } }
+  Ok(None)
+}
+
+// What a bundle sent along has of the clone of `url` taken into it (heads and tags as they are there), the bundle let go
+// after. Its objects first, which may take long and is ended by a stop: git leaves at most a `tmp_pack_*` then, no lock
+// and no ref changed, so the same bundle is taken as if for the first time (git's own gc removes the file once old: by
+// its name it could be another git's). Then its refs, all in one short transaction no stop ends.
+pub fn move_repo_fetch(w : World, dir : String, bundle : String, stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[base_codec::Json, String] {
+  let r = repo_bundle_taken(w, dir, bundle, stop)
+  let _ = station_sys::unlink(bundle)
+  let _ = r?
+  Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+}
+
+fn repo_bundle_taken(w : World, dir : String, bundle : String, stop : host_runtime::CancelToken) -> Result[Unit, String] {
+  let refs = repo_git(w, dir, ["bundle", "unbundle", bundle], ms=REPO_GIT_MS, stop=stop)?
+  let sb = StringBuilder::new()
+  for line in refs.split("\n") {
+    let at = line.index_of(" ")
+    if at <= 0 { continue }
+    let name = line.slice(at + 1, line.length())
+    if name.starts_with("refs/heads/") || name.starts_with("refs/tags/") { sb.write_string("update " + name + " " + line.slice(0, at) + "\n") }
+  }
+  let updates = sb.to_string()
+  if updates == "" { return Ok(()) }
+  let _ = repo_git(w, dir, ["update-ref", "--stdin"], input=updates)?
+  Ok(())
+}

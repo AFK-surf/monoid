@@ -91,6 +91,8 @@ class MockS3Server {
 
   target(overrides: Partial<NormalizedS3Target> = {}): NormalizedS3Target {
     return {
+      ws: HOME,
+      legacy: true,
       id: "r2tr",
       name: "R2 Transcripts",
       endpoint: this.endpoint,

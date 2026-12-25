@@ -93,7 +93,7 @@ fn settle_profile_workspaces(
 fn station_workspaces_of(data : String) -> Array[String] {
   let out : Array[String] = []
   match home_workspace_from_disk(data) { Ok(Some(h)) => out.push(h); _ => () }
-  for ws in joined_workspaces(data) { if !out.contains(ws) { out.push(ws) } }
+  for ws in host_upkeep::joined_workspaces(data).unwrap_or([]) { if !out.contains(ws) { out.push(ws) } }
   out
 }
 

@@ -118,6 +118,22 @@ test "a settings row's words at its end leave it before its title is cut: About 
 }
 
 ///|
+test "a settings row whose words at its end leave it keeps its red dot: Secrets whole, 1 waiting for you gone, that it needs a look still said" {
+  let t = settings_at_end(1400.0, locale="en-US")
+  let (x, y, w, h) = match side_row_at(t, "Secrets", 400.0) {
+    Some(r) => r
+    _ => panic("no Secrets in the sidebar")
+  }
+  let in_row = fn(at : Double) { at >= y && at < y + h }
+  let words = collections::arr_filter(t.words(), fn(b) { b.1 < 400.0 && in_row(b.2) })
+  let said = collections::arr_map(words, fn(b) { b.0 })
+  if !(said == ["Secrets"]) { panic("in its row: \{said.join("|")}") }
+  let dots = collections::arr_filter(t.drawn_rects(), fn(r) { r.2 == sf::dot_across && r.3 == sf::dot_across && r.4 == sf::theme().p.red && r.0 > x && r.0 < x + w && in_row(r.1) })
+  if !(dots.length() == 1) { panic("\{dots.length()} red dots in its row") }
+  if !(t.squeeze_faults() == []) { panic("squeezed") }
+}
+
+///|
 test "wide: with no bell in the rail the sidebar's foot says what is wrong with the stations and 运行中 N; the chip opens what is left up long over it, the trouble leads to the stations" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="home-foot")

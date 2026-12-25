@@ -459,6 +459,37 @@ test "a joined workspace's admin changes the switches and is offered no S3 targe
   }
 }
 
+test "backup targets that went to another workspace: since when, what is still to come back, and one of its own offered; their owner is told how many are held" {
+  let stopped = "从 12月24日 18:05 起，本工作区的对话不再备份到存储桶。要继续备份，请添加自己的存储桶。"
+  let coming = "还有 12 个归档对话要从原来的存储桶取回本机"
+  let short = "磁盘空间不够，还差 3.2 GB。腾出空间后会接着取回剩下的 12 个归档对话。"
+  let held = "其他工作区还有 12 个归档对话只存在这里，正在取回。取回完之前，不能删除它，也不能改加密密钥、桶名或前缀。"
+  for item in [(390.0, 2), (1280.0, 0)] {
+    let (width, platform) = item
+    for page in [(true, "moved", stopped + "|" + coming), (false, "moved", stopped + "|" + coming), (false, "moved-short", stopped + "|" + short), (true, "held", held), (false, "held", held)] {
+      let (workspace, mode, expected) = page
+      let at = mode + (if workspace { " workspace " } else { " station " }) + width.to_string()
+      // a Tester is read out before the next is made
+      let read = fn(mode : String) {
+        let t = setting_tester(if workspace { .Backup } else { .StationBackup("ws1/st1") }, width, platform=platform, mode=mode, h=2600.0)
+        t.run_for(ui::move_most_ms)
+        let shown : Array[String] = []
+        for word in [stopped, coming, short, held] {
+          if t.find(word) is Some(_) { shown.push(word) }
+        }
+        (shown.join("|"), t.find("添加") is Some(_), t.squeeze_faults())
+      }
+      let base = if workspace { "settings-backup" } else { "settings-backup-station" }
+      let (plain, _, plain_faults) = read(base)
+      let (said, offered, faults) = read(base + "-" + mode)
+      if plain != "" { panic(at + ": said where nothing moved: " + plain) }
+      if said != expected { panic(at + ": " + said) }
+      if !offered { panic(at + ": a target of its own is offered") }
+      if faults != plain_faults { panic(at + ": " + faults.join(" | ")) }
+    }
+  }
+}
+
 test "S3 target options survive rename and connection test; new and missing options default on" {
   for scenario in ["station", "workspace", "missing", "new"] {
     let workspace = scenario == "workspace"

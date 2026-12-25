@@ -1,5 +1,6 @@
 import "host_native"
 import "base_codec"
+import "builders_replica"
 import "host_connects"
 import "host_http"
 import "host_mesh"
@@ -10,16 +11,7 @@ import "station_mesh"
 import "station_store"
 import "station_sys"
 
-fn sanitize_path_segment(s : String) -> String {
-  let sb = StringBuilder()
-  for i in 0..<s.length() {
-    let c = s.code_unit_at(i)
-    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95 || c == 46
-    sb.write_byte((if ok { c } else { 95 }) as Byte)
-  }
-  let out = sb.to_string()
-  if out == "" || out == "." || out == ".." { "s" } else { out }
-}
+fn sanitize_path_segment(s : String) -> String { builders_replica::room_segment(s) }
 
 fn config_json_from_snapshot(data : String) -> base_codec::Json {
   match host_native::config_snapshot(data) {

@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { TAG, newBoxPair, openSeal, saveContext, signedBytes, type BoxCert } from "../src/vault/crypto.ts";
 import { Secrets } from "../src/vault/secrets.ts";
 import { VaultStore } from "../src/vault/store.ts";
+import { noPlain } from "./vault-no-plain.ts";
 
 function aliceBoxLock() {
   const key = generateKeyPairSync("ed25519").privateKey;
@@ -43,7 +44,7 @@ test("a newly published device reads only its owner's waiting secrets", () => {
       const vaults = new VaultStore(observed);
       const secrets = new Secrets({ db: observed, data: ".", now: () => 0, home: () => "w", lock: () => null,
         hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-        proxy: {} as never, vaults, plain: {} as never });
+        proxy: {} as never, vaults, plain: noPlain });
       const insert = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,'s',?,?)");
       const put = (id: string, owner: string, status: string) => insert.run(id, status, JSON.stringify({
         ws: "w", id, session: "s", vault: "v", owner, at: 0, item: "i", mode: "env", status,
@@ -78,7 +79,7 @@ test("an older handover can write its pending save after reboxing", () => {
     const vaults = new VaultStore(db);
     const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => null,
       hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-      proxy: {} as never, vaults, plain: {} as never });
+      proxy: {} as never, vaults, plain: noPlain });
     secrets.carry({ keeper: { boxes: [], held: [] }, unsaved: [["mine", { value: "test-secret" }]] });
     secrets.reboxed();
     db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w','mine','s','pending',?)").run(JSON.stringify({
@@ -115,7 +116,7 @@ test("a newly registered device looks up only the older handover's save ids", as
       const vaults = new VaultStore(observed);
       const secrets = new Secrets({ db: observed, data: ".", now: () => 0, home: () => "w", lock: () => null,
         hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-        proxy: {} as never, vaults, plain: {} as never, backfill: { previousGone } });
+        proxy: {} as never, vaults, plain: noPlain, backfill: { previousGone } });
       const insert = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,'s',?,?)");
       const put = (id: string, status: string, owner: string) => insert.run(id, status, JSON.stringify({
         ws: "w", id, session: "s", vault: "v", owner, at: 0, item: "i", mode: "env", status,
@@ -143,7 +144,7 @@ test("a device tells its owner's waiting requests in their existing order", () =
     const vaults = new VaultStore(db);
     const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => null,
       hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-      proxy: {} as never, vaults, plain: {} as never });
+      proxy: {} as never, vaults, plain: noPlain });
     const unsaved: [string, Record<string, string>, { ws: string; owner: string }[]][] = [];
     for (const id of ["z", "a"]) {
       db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,'s','pending',?)").run(id, JSON.stringify({

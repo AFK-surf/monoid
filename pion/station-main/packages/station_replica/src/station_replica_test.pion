@@ -132,7 +132,7 @@ test "backup_config validation and strict secret hiding" {
       ]),
     ),
   ])
-  let norm = read_backup_config(raw_cfg)
+  let norm = read_backup_config(raw_cfg, home="ws")
   assert(norm.mode == "auto")
   assert(norm.upload_mbps == 12.0)
   assert(norm.s3.length() == 1)
@@ -140,6 +140,8 @@ test "backup_config validation and strict secret hiding" {
     norm,
     [],
     fn(_id) { S3TargetStatus::{ to: 5.to_int64(), at: Some(100.to_int64()), error: None, reason: None } },
+    "ws",
+    fn(_) { 0 },
   )
   let json_str = base_codec::json_stringify(backup_view_to_json(view))
   // Secrets must NEVER appear in GET /copies/settings or overview!
@@ -325,6 +327,7 @@ test "s3 sigv4 signing and delete_objects 1000-key pagination" {
   assert(rfc3986_encode("a b/c!d") == "a%20b%2Fc%21d")
 
   let target = NormalizedS3Target::{
+    ws: "ws1", legacy: true,
     include_attachments: true,
     id: "r2",
     name: "R2",
@@ -866,6 +869,7 @@ test "P2-12 backup update xml parser and s3 content-length cap" {
 
   // S3 get_object rejects Content-Length > max_bytes.
   let target = NormalizedS3Target::{
+    ws: "ws1", legacy: true,
     include_attachments: true,
     id: "r2",
     name: "R2",
@@ -943,7 +947,7 @@ test "P2-12 backup update xml parser and s3 content-length cap" {
       ]),
     ),
   ])
-  match apply_backup_update(existing_raw, upd_json, fn(_n) { test_key_hex }) {
+  match apply_backup_update(existing_raw, upd_json, fn(_n) { test_key_hex }, "ws", "ws") {
     Ok(res) => {
       assert(res.backup.s3.length() == 2)
       assert(res.backup.s3[0].secret_access_key == "SEC")
@@ -1657,6 +1661,7 @@ pub fn carry_presets_for_asker(
 
 test "s3 multipart upload succeeds above threshold and aborts on part or complete failure" {
   let target = NormalizedS3Target::{
+    ws: "ws1", legacy: true,
     include_attachments: true,
     id: "mp",
     name: "mp",
@@ -1819,6 +1824,7 @@ test "s3 multipart upload succeeds above threshold and aborts on part or complet
 
 test "s3 pace enforces per-64KiB slice waits, LEDBAT RTT backoff, and cancel abort" {
   let target = NormalizedS3Target::{
+    ws: "ws1", legacy: true,
     include_attachments: true,
     id: "pc",
     name: "pc",
@@ -1945,17 +1951,17 @@ test "evictArchivedAfterDays: 7 by default, a whole number of days 0..3650, said
   assert(at(base_codec::json_num(1.5)) == 7)
   assert(at(base_codec::json_num(-1.0)) == 7)
   assert(at(base_codec::json_str("15")) == 7)
-  let view = build_backup_view(none, [], fn(_id) { S3TargetStatus::{ to: 0.to_int64(), at: None, error: None, reason: None } })
+  let view = build_backup_view(none, [], fn(_id) { S3TargetStatus::{ to: 0.to_int64(), at: None, error: None, reason: None } }, "ws", fn(_) { 0 })
   assert(base_codec::json_stringify(backup_view_to_json(view)).contains("\"evictArchivedAfterDays\":7"))
-  match apply_backup_update(base_codec::json_obj([]), base_codec::json_obj([("evictArchivedAfterDays", base_codec::json_num(0.0))]), fn(_n) { "" }) {
+  match apply_backup_update(base_codec::json_obj([]), base_codec::json_obj([("evictArchivedAfterDays", base_codec::json_num(0.0))]), fn(_n) { "" }, "ws", "ws") {
     Ok(r) => assert(r.backup.evict_archived_after_days == 0)
     Err(_) => assert(false)
   }
-  match apply_backup_update(base_codec::json_obj([]), base_codec::json_obj([("evictArchivedAfterDays", base_codec::json_num(2.5))]), fn(_n) { "" }) {
+  match apply_backup_update(base_codec::json_obj([]), base_codec::json_obj([("evictArchivedAfterDays", base_codec::json_num(2.5))]), fn(_n) { "" }, "ws", "ws") {
     Ok(_) => assert(false)
     Err(e) => assert(e.contains("evictArchivedAfterDays"))
   }
-  match apply_backup_update(base_codec::json_obj([]), base_codec::json_obj([("evictArchivedAfterDays", base_codec::json_num(4000.0))]), fn(_n) { "" }) {
+  match apply_backup_update(base_codec::json_obj([]), base_codec::json_obj([("evictArchivedAfterDays", base_codec::json_num(4000.0))]), fn(_n) { "" }, "ws", "ws") {
     Ok(_) => assert(false)
     Err(e) => assert(e.contains("evictArchivedAfterDays"))
   }

@@ -4,6 +4,7 @@ import { test } from "node:test";
 import type { Held } from "../src/vault/keeper.ts";
 import { PLAIN } from "../src/vault/plain.ts";
 import { Secrets } from "../src/vault/secrets.ts";
+import { noPlain } from "./vault-no-plain.ts";
 
 function fixture() {
   const db = new DatabaseSync(":memory:");
@@ -23,7 +24,7 @@ function fixture() {
   } });
   const secrets = new Secrets({ db: observed, data: ".", now: () => 0, home: () => "w", lock: () => null,
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-    proxy: {} as never, vaults: {} as never, plain: {} as never });
+    proxy: {} as never, vaults: {} as never, plain: noPlain });
   const insert = db.prepare("INSERT INTO vault_grants(ws,id,session,body) VALUES(?,?,'s','{}')");
   const held = (ws: string, id: string, vault: string): Held => ({
     request: { ws, id, session: "s", vault, item: "i", chat: "", mode: "env", reason: "", box: "", at: 0, status: "granted" },

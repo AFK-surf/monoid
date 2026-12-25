@@ -125,7 +125,9 @@ fn pack_archived_room_with(
   has_cwd : Bool = false,
 ) -> Result[Unit, String] {
   if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
-  if !has_cwd { drop_session_tmp(ws) }
+  if !has_cwd { drop_session_tmp(ws, stopped=fn() -> Bool { host_runtime::cancelled(t) }) }
+  // (a room with no `cold` mark is packed again: what is left of its scratch goes then)
+  if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
   let mut workspace_deferred = false
   if stat(room + "/workspace.tar.zst").kind == 0 {
     if !win32 {

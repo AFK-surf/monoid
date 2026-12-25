@@ -571,6 +571,100 @@ fn handoff_chat_export_pages_ro_full(
   Ok((pages, exported_max_n, exported_max_letter_n))
 }
 
+/// Packs exported single-table chunks (`[{"table": t, "rows": [...]}]`) into multi-table `"tables"` batches for
+/// `session.handoff.chat.rows`, preserving table and row order. Filters unsupported tables before packing, merges
+/// adjacent rows of the same table into one `{"table": t, "rows": [...]}` object, and bounds each batch to at most
+/// `HANDOFF_CHAT_PAGE_LIMIT` rows and `HANDOFF_CHAT_PAGE_MAX_BYTES` serialized `"tables"` UTF-8 bytes (a single row
+/// whose wrapped batch exceeds `HANDOFF_CHAT_PAGE_MAX_BYTES` goes alone as a 1-row batch).
+fn pack_handoff_chat_row_batches(
+  pages : Array[base_codec::Json],
+  target_has_mentions~ : Bool = true,
+  target_has_opened~ : Bool = true,
+  target_has_letters~ : Bool = true,
+) -> Array[base_codec::Json] {
+  let batches : Array[base_codec::Json] = []
+  let mut batch_tables : Array[base_codec::Json] = []
+  let mut cur_table = ""
+  let mut cur_rows : Array[base_codec::Json] = []
+  let mut batch_rows = 0
+  let mut batch_bytes = 2 // "[]"
+
+  for page in pages {
+    let table = field(page, "table")
+    if !target_has_mentions && table == "thread_mentions" {
+      continue
+    }
+    if !target_has_opened && HANDOFF_CHAT_OPENED_TABLES.contains(table) {
+      continue
+    }
+    if !target_has_letters && table == "letter_deliveries" {
+      continue
+    }
+    let rows = values(prop(page, "rows"))
+    if rows.length() == 0 {
+      continue
+    }
+    let table_wrap = base_codec::json_stringify(base_codec::json_obj([
+      ("table", base_codec::json_str(table)),
+      ("rows", base_codec::json_arr([])),
+    ])).to_bytes().length()
+    for row in rows {
+      let row_bytes = base_codec::json_stringify(row).to_bytes().length()
+      let same_table = cur_rows.length() > 0 && cur_table == table
+      let add_bytes = if batch_rows == 0 {
+        table_wrap + row_bytes
+      } else if same_table {
+        1 + row_bytes
+      } else {
+        1 + table_wrap + row_bytes
+      }
+      if batch_rows > 0 && (batch_rows >= HANDOFF_CHAT_PAGE_LIMIT || batch_bytes + add_bytes > HANDOFF_CHAT_PAGE_MAX_BYTES) {
+        if cur_rows.length() > 0 {
+          batch_tables.push(base_codec::json_obj([
+            ("table", base_codec::json_str(cur_table)),
+            ("rows", base_codec::json_arr(cur_rows)),
+          ]))
+          cur_table = ""
+          cur_rows = []
+        }
+        batches.push(base_codec::json_arr(batch_tables))
+        batch_tables = []
+        batch_rows = 0
+        batch_bytes = 2
+      }
+      if batch_rows == 0 {
+        cur_table = table
+        cur_rows = [row]
+        batch_rows = 1
+        batch_bytes = 2 + table_wrap + row_bytes
+      } else if cur_table == table {
+        cur_rows.push(row)
+        batch_rows = batch_rows + 1
+        batch_bytes = batch_bytes + 1 + row_bytes
+      } else {
+        batch_tables.push(base_codec::json_obj([
+          ("table", base_codec::json_str(cur_table)),
+          ("rows", base_codec::json_arr(cur_rows)),
+        ]))
+        cur_table = table
+        cur_rows = [row]
+        batch_rows = batch_rows + 1
+        batch_bytes = batch_bytes + 1 + table_wrap + row_bytes
+      }
+    }
+  }
+  if cur_rows.length() > 0 {
+    batch_tables.push(base_codec::json_obj([
+      ("table", base_codec::json_str(cur_table)),
+      ("rows", base_codec::json_arr(cur_rows)),
+    ]))
+  }
+  if batch_tables.length() > 0 {
+    batches.push(base_codec::json_arr(batch_tables))
+  }
+  batches
+}
+
 /// Off-actor pool execution for native chat handoff (`HandoffPoolJob::StartChat`).
 fn run_native_chat_handoff_job(w : World, job : NativeChatHandoffJob, sched_cache : host_plugins::CompiledSchedCache) -> Unit {
   let plane = match job.plane { Some(p) => p; None => return }
@@ -899,25 +993,21 @@ fn execute_native_chat_handoff_with(
         break
       }
     }
+    let batches = pack_handoff_chat_row_batches(
+      pages,
+      target_has_mentions~,
+      target_has_opened~,
+      target_has_letters~,
+    )
     let mut rows_err = ""
-    for p_idx in 0..<pages.length() {
-      let page_table = field(pages[p_idx], "table")
-      if !target_has_mentions && page_table == "thread_mentions" {
-        continue
-      }
-      if !target_has_opened && HANDOFF_CHAT_OPENED_TABLES.contains(page_table) {
-        continue
-      }
-      if !target_has_letters && page_table == "letter_deliveries" {
-        continue
-      }
+    for b_idx in 0..<batches.length() {
       let page_req = base_codec::json_obj([
         ("method", base_codec::json_str(HANDOFF_CHAT_ROWS)),
         ("workspace", base_codec::json_str(job.ws)),
         ("handoffId", base_codec::json_str(handoff_id)),
         ("session", base_codec::json_str(job.key)),
-        ("page", base_codec::json_str(handoff_id + "-" + p_idx.to_string())),
-        ("tables", base_codec::json_arr([pages[p_idx]])),
+        ("page", base_codec::json_str(handoff_id + "-" + b_idx.to_string())),
+        ("tables", batches[b_idx]),
       ])
       match ask_fn(to_id, page_req) {
         Ok(_) => ()
