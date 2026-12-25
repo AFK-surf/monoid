@@ -4164,8 +4164,8 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     const typedNow = [...(fnNames(bus, "router_typed_topic") ?? []), ...(fnNames(bus, "typed_sub") ?? [])].filter((t) => !R22_UNTYPED_TOPICS.has(t));
     assert(typedNow.length >= 2, "rule 22: the bus's typed topics read");
     const said = fnBodyRange(codeOnly(bus), "bus_router_sub_said");
-    const viewless = bus.slice(0, said[0]) + bus.slice(said[0], said[1]).replace(/topic\.name\s*==\s*"jobLog"|"jobLog"(?=\s*=>)/, (m) => m.replace("jobLog", "__gone__")) + bus.slice(said[1]);
-    assert(viewless !== bus && checkUntypedBusTopics(read(PROTOCOL_SRC), viewless).some((e) => e.includes("`jobLog`")), "rule 22: jobLog's view taken out of bus_router_sub_said fails");
+    const viewless = bus.slice(0, said[0]) + bus.slice(said[0], said[1]).replace(/topic\.name\s*==\s*"chatLetters"|"chatLetters"(?=\s*=>)/, (m) => m.replace("chatLetters", "__gone__")) + bus.slice(said[1]);
+    assert(viewless !== bus && checkUntypedBusTopics(read(PROTOCOL_SRC), viewless).some((e) => e.includes("`chatLetters`")), "rule 22: chatLetters's view taken out of bus_router_sub_said fails");
     for (const t of typedNow) {
       const untyped = bus.replace(new RegExp(String.raw`((?:[A-Za-z_][A-Za-z0-9_]*\.)*name\s*==\s*)"${t}"|"${t}"(\s*==\s*(?:[A-Za-z_][A-Za-z0-9_]*\.)*name)`, "g"), (_m, a, b) => a !== undefined ? `${a}"__gone__"` : `"__gone__"${b}`);
       assert(untyped !== bus && checkUntypedBusTopics(read(PROTOCOL_SRC), untyped).some((e) => e.includes(`\`${t}\``)), `rule 22: ${t} taken out of the bus fails`);

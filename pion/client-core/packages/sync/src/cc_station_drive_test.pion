@@ -29,7 +29,7 @@ test "drive: a folder read as shown and again as shown again, its entries in wor
   let _ = rt.run_ready()
   dr_must(st.seen.length() == 1 && st.seen[0] == "GET /drive/list?root=%2Fdata&path=a%20b", "read: " + st.seen.join(" | "))
   let _ = ops_frames(core)
-  st.answer(200, "{\"path\":\"a b\",\"entries\":[{\"name\":\"docs\",\"dir\":true,\"size\":0,\"mtime\":0},{\"name\":\"README\",\"dir\":false,\"size\":2048.0,\"mtime\":86400000.0,\"type\":\"text/plain\"},{\"name\":\"clip.ts\",\"dir\":false,\"size\":5,\"mtime\":0}]}")
+  st.answer(200, "{\"path\":\"a b\",\"entries\":[{\"name\":\"docs\",\"dir\":true,\"size\":0,\"mtime\":0},{\"name\":\"README\",\"dir\":false,\"size\":2048,\"mtime\":86400000,\"type\":\"text/plain\"},{\"name\":\"clip.ts\",\"dir\":false,\"size\":5,\"mtime\":0}]}")
   let _ = rt.run_ready()
   let pushed = base_codec::json_stringify(base_codec::json_arr(ops_frames(core)))
   dr_must(pushed.contains("\"name\":\"README\",\"dir\":false,\"size\":2048.0,\"mtime\":86400000.0,\"type\":\"text/plain\",\"kind\":\"text\",\"sizeText\":\"2.0 KB\",\"timeText\":\"1/2\""), "a file: " + pushed)
