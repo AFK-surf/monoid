@@ -172,6 +172,8 @@ export type Urls = {
   openrouter?: string;
   /// Featherless API base override for tests (`https://api.featherless.ai/v1` when not given).
   featherless?: string;
+  /// bf16.ai API base override for tests (`https://api.bf16.ai/v1` when not given).
+  bf16?: string;
   /// Kiro / CodeWhisperer quota endpoint override for tests (`https://q.<region>.amazonaws.com` when not given).
   kiroApi?: string;
   /// Mistral's API (a Mistral Vibe profile's budget: vibe-quota.ts); `https://api.mistral.ai` when not given.
@@ -946,7 +948,9 @@ async function checkApi(source: Source, at: Endpoints, key: string, lang: Lang, 
       ? (urls.commandCode ?? base)
       : source.id === "featherless"
         ? (urls.featherless ?? base)
-        : isKimiCode(source.id) && urls.kimiApi
+        : source.id === "bf16"
+          ? (urls.bf16 ?? base)
+          : isKimiCode(source.id) && urls.kimiApi
           ? urls.kimiApi.replace(/\/+$/, "")
           : base;
   if (source.id === "command-code") {
@@ -989,7 +993,7 @@ async function checkApi(source: Source, at: Endpoints, key: string, lang: Lang, 
   const response = await get(`${listAt}/models`, headers);
   if (response.status === 401 || response.status === 403) return check("failed", t("station.profile.keyRefused", { provider: source.name, status: response.status }), null, "auth");
   const attachFavicon = async (res: ProfileCheck): Promise<ProfileCheck> => {
-    if (source.id === "custom" || source.id === "featherless") {
+    if (source.id === "custom" || source.id === "featherless" || source.id === "bf16") {
       const icon = await providerFavicon(listAt).catch(() => null);
       if (icon !== null) res.icon = icon;
     }

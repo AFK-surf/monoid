@@ -1,0 +1,63 @@
+fn bf16_eq(got : String, want : String, what : String) -> Unit {
+  if got != want { panic(what + ": got " + got + " want " + want) }
+}
+
+fn bf16_ok(cond : Bool, what : String) -> Unit {
+  if !cond { panic(what) }
+}
+
+test "bf16_api_base normalizes default and trailing slashes" {
+  bf16_eq(bf16_api_base(None), "https://api.bf16.ai/v1", "default base")
+  bf16_eq(bf16_api_base(Some("  ")), "https://api.bf16.ai/v1", "blank base")
+  bf16_eq(bf16_api_base(Some("https://api.bf16.ai/v1///")), "https://api.bf16.ai/v1", "trim slashes")
+}
+
+test "bf16_quota_of parses /v1/me balance, tier, and concurrency" {
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let q = match base_codec::json_parse("{\"object\":\"account\",\"balance\":{\"available_usd\":12.5,\"reserved_usd\":0},\"tier\":{\"id\":\"L1\",\"name\":\"Tier 1\",\"max_concurrent_requests\":10,\"requests_per_minute\":600},\"concurrency\":{\"limit\":10,\"in_use\":1}}") {
+    Ok(j) => bf16_quota_of(j, words, 1000L)
+    Err(_) => panic("parse me")
+  }
+  bf16_eq(field(q, "state"), "ok", "state")
+  bf16_eq(field(q, "plan"), "Tier 1", "plan")
+  bf16_eq(field(q, "detail"), "10 concurrency", "detail")
+  let cr = prop(q, "credits")
+  bf16_eq(field(cr, "balance"), "$12.50", "balance")
+  bf16_ok(prop(cr, "hasCredits") is Bool(true), "hasCredits")
+  bf16_ok(prop(cr, "unlimited") is Bool(false), "unlimited")
+
+  let zero_q = match base_codec::json_parse("{\"balance\":{\"available_usd\":0,\"reserved_usd\":0},\"tier\":{\"id\":\"L0\",\"name\":\"Free\",\"max_concurrent_requests\":3}}") {
+    Ok(j) => bf16_quota_of(j, words, 1000L)
+    Err(_) => panic("parse zero")
+  }
+  bf16_eq(field(zero_q, "state"), "ok", "zero state")
+  bf16_eq(field(zero_q, "plan"), "Free", "zero plan")
+  bf16_eq(field(zero_q, "detail"), "3 concurrency", "zero detail fallback")
+  bf16_eq(field(prop(zero_q, "credits"), "balance"), "$0.00", "zero balance")
+  bf16_ok(prop(prop(zero_q, "credits"), "hasCredits") is Bool(false), "zero hasCredits")
+
+  let empty = match base_codec::json_parse("{}") {
+    Ok(j) => bf16_quota_of(j, words, 1000L)
+    Err(_) => panic("parse empty")
+  }
+  bf16_eq(field(empty, "state"), "unsupported", "empty state")
+}
+
+test "check_bf16_quota_core handles 200 and 401" {
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let ok_q = check_bf16_quota_core(1000L, "sk-bf16-v1-test", "https://api.bf16.ai/v1", words, fn(_m, u, _h, _b, _t) {
+    bf16_eq(u, "https://api.bf16.ai/v1/me", "me url")
+    Ok((200, "{\"balance\":{\"available_usd\":42.488,\"reserved_usd\":0.012},\"tier\":{\"id\":\"L2\",\"name\":\"Tier 2\"},\"concurrency\":{\"limit\":30,\"in_use\":0}}"))
+  })
+  bf16_eq(field(ok_q, "state"), "ok", "ok state")
+  bf16_eq(field(ok_q, "plan"), "Tier 2", "ok plan")
+  bf16_eq(field(ok_q, "detail"), "30 concurrency", "ok detail")
+  bf16_eq(field(prop(ok_q, "credits"), "balance"), "$42.49", "ok balance")
+
+  let bad_q = check_bf16_quota_core(1000L, "sk-bf16-v1-bad", "https://api.bf16.ai/v1", words, fn(_m, _u, _h, _b, _t) {
+    Ok((401, "{\"error\":{\"message\":\"Invalid API key\",\"type\":\"authentication_error\"}}"))
+  })
+  bf16_eq(field(bad_q, "state"), "unavailable", "401 state")
+
+  bf16_ok(provider_favicon_origins("https://api.bf16.ai/v1") == ["https://api.bf16.ai", "https://bf16.ai"], "bf16 favicon origins")
+}

@@ -82,7 +82,7 @@ fn all_protocols() -> Array[Protocol] {
   [Protocol::ChatCompletions, Protocol::Responses, Protocol::Anthropic]
 }
 
-/// Complete API provider catalog in offered order (43 providers).
+/// Complete API provider catalog in offered order (45 providers).
 pub fn provider_sources() -> Array[Source] {
   [
     // Labs
@@ -126,6 +126,7 @@ pub fn provider_sources() -> Array[Source] {
     make_source("nvidia", "NVIDIA", Some("https://integrate.api.nvidia.com/v1"), None, None, None, false, [], false, ClaudeAuth::Bearer, false),
     make_source("baseten", "Baseten", Some("https://inference.baseten.co/v1"), None, None, None, false, [], false, ClaudeAuth::Bearer, false),
     make_source("featherless", "Featherless", Some("https://api.featherless.ai/v1"), None, None, None, false, [], false, ClaudeAuth::Bearer, false),
+    make_source("bf16", "bf16.ai", Some("https://api.bf16.ai/v1"), Some("https://api.bf16.ai/v1"), Some("https://api.bf16.ai"), None, false, [], false, ClaudeAuth::Bearer, false),
     make_source("cloudflare-workers-ai", "Cloudflare Workers AI", None, None, None, None, true, [Protocol::ChatCompletions], false, ClaudeAuth::Bearer, false),
     // Local
     make_source("ollama", "Ollama", None, None, None, None, true, [Protocol::ChatCompletions], true, ClaudeAuth::Bearer, false),

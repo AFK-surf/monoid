@@ -439,6 +439,9 @@ export async function checkQuota(profile: Profile, env: Env, codexRateLimits: Co
       if (provider === "featherless") {
         return await featherlessQuota(urls.featherless, key, lang);
       }
+      if (provider === "bf16") {
+        return await bf16Quota(urls.bf16, key, lang);
+      }
       if (provider === "mistral" && vibeKeyProfile(profile)) return await vibeQuota(profile, urls, lang);
     }
     if (kind === "anthropic-api" || kind === "api-provider") return quota("unsupported", [], tr(lang, "station.quota.payAsYouGo"));
@@ -825,6 +828,61 @@ async function featherlessQuota(override: string | undefined, key: string, lang:
     }
   }
   return featherlessQuotaOf(body, lang, balanceBody);
+}
+
+/// bf16.ai API base (`https://api.bf16.ai/v1` by default).
+export function bf16ApiBase(override: string | undefined): string {
+  return (override?.trim() || "https://api.bf16.ai/v1").replace(/\/+$/, "");
+}
+
+function bf16Num(v: unknown): number | null {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string") {
+    const trimmed = v.trim();
+    if (trimmed === "") return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+/// Parses bf16.ai `GET /v1/me` response into a ProfileQuota.
+export function bf16QuotaOf(body: Json, lang: Lang = stationLang()): ProfileQuota {
+  if (!isObject(body)) return quota("unavailable", [], tr(lang, "station.quota.planUnavailable"));
+  const balanceObj = isObject(body.balance) ? body.balance : null;
+  const available = balanceObj !== null ? bf16Num(balanceObj.available_usd) : null;
+  const tierObj = isObject(body.tier) ? body.tier : null;
+  const planName =
+    (tierObj !== null && typeof tierObj.name === "string" && tierObj.name.trim()) ||
+    (tierObj !== null && typeof tierObj.id === "string" && tierObj.id.trim()) ||
+    "";
+  const concObj = isObject(body.concurrency) ? body.concurrency : null;
+  const concurrency =
+    (concObj !== null ? bf16Num(concObj.limit) : null) ??
+    (tierObj !== null ? bf16Num(tierObj.max_concurrent_requests) : null);
+  const detail = concurrency !== null && concurrency > 0 ? `${Math.round(concurrency)} concurrency` : null;
+  if (available !== null) {
+    const bal = Math.max(0, available);
+    const q = quota("ok", [], detail);
+    if (planName !== "") q.plan = planName;
+    q.credits = { hasCredits: bal > 0, unlimited: false, balance: `$${bal.toFixed(2)}` };
+    return q;
+  }
+  return quota("unsupported", [], tr(lang, "station.quota.payAsYouGo"));
+}
+
+/// bf16.ai prepaid credit balance and tier concurrency via `GET /v1/me`.
+async function bf16Quota(override: string | undefined, key: string, lang: Lang): Promise<ProfileQuota> {
+  const base = bf16ApiBase(override);
+  const response = await get(`${base}/me`, { authorization: `Bearer ${key}`, accept: "application/json" });
+  if (!response.ok) return refused("bf16.ai ", response, lang);
+  let body: Json;
+  try {
+    body = await response.json();
+  } catch {
+    return quota("unavailable", [], tr(lang, "station.quota.planUnavailable"));
+  }
+  return bf16QuotaOf(body, lang);
 }
 
 /// Kimi Code's allowance: its answer's `usage` (the week) and `limits` (each with its window, 5 hours say), each as a

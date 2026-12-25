@@ -1,0 +1,91 @@
+import "base_codec"
+import "host_upkeep"
+
+// bf16.ai prepaid credit balance & tier concurrency probe (`station/src/accounts/quota.ts` `bf16Quota`, `bf16QuotaOf`).
+
+pub fn bf16_api_base(override : Option[String]) -> String {
+  let mut raw = override.unwrap_or("https://api.bf16.ai/v1").trim()
+  if raw == "" { raw = "https://api.bf16.ai/v1" }
+  while raw.ends_with("/") { raw = raw.slice(0, raw.length() - 1) } // cap: trim trailing slashes
+  raw
+}
+
+fn bf16_num(v : base_codec::Json) -> Option[Double] {
+  match v {
+    Num(n, _) if n == n => Some(n)
+    Str(s) => parse_double_str(s)
+    _ => None
+  }
+}
+
+/// Parses bf16.ai `GET /v1/me` JSON (`quota.ts` `bf16QuotaOf`).
+pub fn bf16_quota_of(body : base_codec::Json, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
+  match body {
+    Obj(_) => ()
+    _ => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
+  }
+  let balance_obj = prop(body, "balance")
+  let available = match balance_obj {
+    Obj(_) => bf16_num(prop(balance_obj, "available_usd"))
+    _ => None
+  }
+  let tier_obj = prop(body, "tier")
+  let plan_name = match tier_obj {
+    Obj(_) => {
+      let name = field(tier_obj, "name").trim()
+      if name != "" { name } else { field(tier_obj, "id").trim() }
+    }
+    _ => ""
+  }
+  let conc_obj = prop(body, "concurrency")
+  let concurrency = match conc_obj {
+    Obj(_) => match bf16_num(prop(conc_obj, "limit")) {
+      Some(n) => Some(n)
+      None => match tier_obj {
+        Obj(_) => bf16_num(prop(tier_obj, "max_concurrent_requests"))
+        _ => None
+      }
+    }
+    _ => match tier_obj {
+      Obj(_) => bf16_num(prop(tier_obj, "max_concurrent_requests"))
+      _ => None
+    }
+  }
+  let detail = match concurrency {
+    Some(c) if c > 0.0 => Some(quota_round_half_away(c).to_string() + " concurrency")
+    _ => None
+  }
+  match available {
+    Some(amt) => {
+      let bal = if amt > 0.0 { amt } else { 0.0 }
+      let fs = make_quota("ok", [], detail, now)
+      if plan_name != "" { fs.push(("plan", base_codec::json_str(plan_name))) }
+      fs.push(("credits", base_codec::json_obj([
+        ("hasCredits", base_codec::json_bool(bal > 0.0)),
+        ("unlimited", base_codec::json_bool(false)),
+        ("balance", base_codec::json_str(format_usd(bal))),
+      ])))
+      return base_codec::json_obj(fs)
+    }
+    None => ()
+  }
+  base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.payAsYouGo", [])), now))
+}
+
+pub fn check_bf16_quota_core(
+  now : Int64,
+  key : String,
+  base : String,
+  words : host_upkeep::Words,
+  http_fn : (String, String, Array[(String, String)], String, Int) -> Result[(Int, String), String],
+) -> base_codec::Json {
+  let hdrs = [("authorization", "Bearer " + key), ("accept", "application/json")]
+  match http_fn("GET", base + "/me", hdrs, "", 15000) {
+    Ok((st, body)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
+      Ok(j) => bf16_quota_of(j, words, now)
+      Err(_) => base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
+    }
+    Ok((st, text)) => quota_refused_saying("bf16.ai ", st, text, words, now)
+    Err(_) => base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.unanswered", [])), now))
+  }
+}

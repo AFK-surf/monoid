@@ -23,6 +23,13 @@ test "present_profile exposes check.icon data URL as providerMark for custom and
     panic("expected featherless providerMark to use check.icon, got " + fl_mark)
   }
 
+  let bf = pfi_json("{\"id\":\"p2b\",\"name\":\"bf16.ai\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"bf16\"},\"check\":{\"state\":\"ok\",\"detail\":\"ok\",\"models\":[\"deepseek/deepseek-v4.1-flash-uncensored\"],\"icon\":\"" + icon + "\"}}")
+  let bf_shown = present_profile(bf, "en")
+  let bf_mark = cj_string(bf_shown, "providerMark").unwrap_or("")
+  if bf_mark != icon {
+    panic("expected bf16 providerMark to use check.icon, got " + bf_mark)
+  }
+
   let non_data = pfi_json("{\"id\":\"p3\",\"name\":\"Custom\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"custom\"},\"check\":{\"state\":\"ok\",\"detail\":\"ok\",\"models\":[],\"icon\":\"https://example.com/favicon.ico\"}}")
   let non_data_shown = present_profile(non_data, "en")
   let non_data_mark = cj_string(non_data_shown, "providerMark").unwrap_or("")

@@ -329,6 +329,7 @@ fn check_api_provider_core(
   http_fn : (String, String, Array[(String, String)], String, Int) -> Result[(Int, String), String],
   kimi_api_override : Option[String] = None,
   featherless_override : Option[String] = None,
+  bf16_override : Option[String] = None,
   gemini_override : Option[String] = None,
   data : String = "",
 ) -> base_codec::Json {
@@ -382,6 +383,8 @@ fn check_api_provider_core(
     openrouter_override.unwrap_or(base)
   } else if source.id == "featherless" {
     featherless_override.unwrap_or(base)
+  } else if source.id == "bf16" {
+    bf16_override.unwrap_or(base)
   } else if source.id == "kimi-code" || source.id == "kimi-code-global" {
     kimi_api_override.unwrap_or(base)
   } else if source.id == "google" {
@@ -556,9 +559,9 @@ fn check_api_provider(w : World, stop : host_runtime::CancelToken, data : String
     Ok((st, body))
   }
   // Test endpoint override for kimi-code (corresponds to Node `urls` injection in accounts-kimi.test.ts).
-  let res = check_api_provider_core(clock_now_ms(w), source, endpoint, protocol, key, is_login, words, env_get(w, "STILLFAIL_COMMAND_CODE_API"), env_get(w, "STILLFAIL_OPENROUTER_API"), http_fn, kimi_api_override=env_get(w, "STILLFAIL_KIMI_API"), featherless_override=env_get(w, "STILLFAIL_FEATHERLESS_API"), gemini_override=env_get(w, "STILLFAIL_GEMINI_API"), data=data)
+  let res = check_api_provider_core(clock_now_ms(w), source, endpoint, protocol, key, is_login, words, env_get(w, "STILLFAIL_COMMAND_CODE_API"), env_get(w, "STILLFAIL_OPENROUTER_API"), http_fn, kimi_api_override=env_get(w, "STILLFAIL_KIMI_API"), featherless_override=env_get(w, "STILLFAIL_FEATHERLESS_API"), bf16_override=env_get(w, "STILLFAIL_BF16_API"), gemini_override=env_get(w, "STILLFAIL_GEMINI_API"), data=data)
   let st = field(res, "state")
-  if (source.id == "custom" || source.id == "featherless") && (st == "ok" || st == "unknown") {
+  if (source.id == "custom" || source.id == "featherless" || source.id == "bf16") && (st == "ok" || st == "unknown") {
     let probe_url = match station_drivers::resolve_endpoints(source, endpoint, protocol) {
       Some(at) => match at.chat {
         Some(u) => Some(u)
