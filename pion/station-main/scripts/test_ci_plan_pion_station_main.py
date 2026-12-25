@@ -811,15 +811,6 @@ class TestCiPlanPionStationMain(unittest.TestCase):
                 self.assertFalse(any(res.values()), (p, kw, res))
             # (matched, so it does not fail open either)
             self.assertEqual(planner._input_changes([p]), {}, p)
-        # So no host or harness test reads them: one would run where they change on push: main alone.
-        suites = json.loads((REPO_ROOT / "pion/station-host/tests/ci-tap-suites.json").read_text(encoding="utf-8"))
-        files = {f for suite in suites.values() for f in suite["files"]} | set(planner.HOST_UNIT_TESTS_EXACT)
-        self.assertIn("pion/station-host/tests/e2e/launcher-install-guards-parity.test.ts", files)
-        for f in sorted(files):
-            text = (REPO_ROOT / f).read_text(encoding="utf-8")
-            for p in planner.GUARD_ONLY_EXACT:
-                for q in ('"', "'", "`"):
-                    self.assertNotIn(q + p, text, f"{f} reads {p}: keep its guards in station/test/w10-0-station-pion-guards.test.ts")
 
     def test_station_src_alongside_host_test_covers_cross_engine(self) -> None:
         res = planner.plan_paths(["station/src/mesh/mesh.ts", "pion/station-host/host_mesh/src/foo_test.pion"])

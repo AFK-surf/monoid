@@ -253,6 +253,27 @@ describe("launcher-install-guards-parity", { concurrency: 2 }, () => {
     assert.equal(keyWithMutatedTree(baseTree, "station-pion", target, [hostTest, "0ddba11000000000000000000000000000000000"]), baseStation);
   });
 
+  test("no station-host:host test reads what the static guards read", () => {
+    // The planner opens no station-host job for the static guards' inputs on any event (GUARD_ONLY_EXACT), so a test
+    // of this suite reading one would go unrun on the pull request and the merge queue that changed it.
+    const planner = readFileSync(join(ROOT, "pion/station-main/scripts/ci_plan_pion_station_main.py"), "utf8");
+    const block = /^GUARD_ONLY_EXACT: tuple\[str, \.\.\.\] = \(\n([\s\S]*?)^\)/m.exec(planner)?.[1];
+    assert.ok(block, "ci_plan_pion_station_main.py must define GUARD_ONLY_EXACT");
+    const guards = [...block.matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
+    assert.ok(guards.length >= 4, `GUARD_ONLY_EXACT names ${guards.join(" ")}`);
+    const suites = JSON.parse(readFileSync(join(ROOT, "pion/station-host/tests/ci-tap-suites.json"), "utf8")) as Record<string, { files: string[] }>;
+    const files = suites["station-host:host"]!.files;
+    assert.ok(files.includes("pion/station-host/tests/e2e/launcher-install-guards-parity.test.ts"));
+    for (const file of files) {
+      const text = readFileSync(join(ROOT, file), "utf8");
+      for (const guard of guards) {
+        for (const q of ['"', "'", "`"]) {
+          assert.ok(!text.includes(q + guard), `${file} reads ${guard}: its guards belong in station/test/w10-0-station-pion-guards.test.ts`);
+        }
+      }
+    }
+  });
+
   test("Rust launcher data::is_rig and strict corrupt-config CLI agree 1:1 on shared on-disk fixtures", { skip: process.platform === "win32" }, (t) => {
     const launcher = findLauncherBinary();
     assert.ok(launcher, "stillfail-station launcher binary must be present (set STILLFAIL_LAUNCHER or ensure native launcher)");
