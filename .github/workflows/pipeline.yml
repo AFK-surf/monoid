@@ -2063,6 +2063,9 @@ jobs:
           fi
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Full check (station, core)
+        env:
+          # check-base sparse-checks out pion/ without *_test.pion; scripts/check.sh runs --only-pion-unit inline in plan / check-linux.
+          STILLFAIL_TEST_SLEEPS_WITHOUT_PION_UNIT: "1"
         run: |
           range='${{ steps.base-inputs.outputs.range }}'
           test -n "$range"
