@@ -113,20 +113,29 @@ test "parity(account_rules): 2. model-scoped windows vs global windows" {
     arp_must(!st_usable && !ar_usable, "global full dominates " + model)
   }
 
-  // Scoped Fable window: Station merges `scoped` via `quota_for_model`; Client Core reads merged `windows`
-  // (as `present::quota_for` produces before calling `account_rules`).
+  // Scoped Fable window: exact same raw `scoped_j` fed to both Station and `account_rules` (no pre-merge).
   let scoped_raw = "{\"state\":\"ok\",\"windows\":[{\"label\":\"weekly\",\"usedPercent\":10,\"resetsAt\":" + future + "}]," +
   "\"scoped\":[{\"label\":\"weekly Fable\",\"usedPercent\":100,\"resetsAt\":" + future + ",\"scope\":\"Fable\"}]}"
   let scoped_j = arp_parse(scoped_raw)
-  let merged_fable_j = arp_parse("{\"state\":\"ok\",\"windows\":[{\"label\":\"weekly\",\"usedPercent\":10,\"resetsAt\":" + future + "},{\"label\":\"weekly Fable\",\"usedPercent\":100,\"resetsAt\":" + future + ",\"scope\":\"Fable\"}]}")
   let st_fable = profile_usable(arp_station_health(scoped_j, Some("claude-fable-5-2"), "ok", false), now)
-  let ar_fable = !account_rules::quota_exhausted(merged_fable_j, "claude-fable-5-2", now_d)
+  let ar_fable = !account_rules::quota_exhausted(scoped_j, "claude-fable-5-2", now_d)
   arp_must(!st_fable && !ar_fable, "fable blocked by scoped window on both sides")
   let st_sonnet = profile_usable(arp_station_health(scoped_j, Some("sonnet"), "ok", false), now)
-  let ar_sonnet = !account_rules::quota_exhausted(merged_fable_j, "sonnet", now_d)
+  let ar_sonnet = !account_rules::quota_exhausted(scoped_j, "sonnet", now_d)
   arp_must(st_sonnet && ar_sonnet, "sonnet unaffected by Fable scoped window on both sides")
   let st_prefixed = profile_usable(arp_station_health(scoped_j, Some("fable/claude-sonnet-4"), "ok", false), now)
-  arp_must(st_prefixed, "station ignores provider prefix fable/")
+  let ar_prefixed = !account_rules::quota_exhausted(scoped_j, "fable/claude-sonnet-4", now_d)
+  arp_must(st_prefixed && ar_prefixed, "both sides ignore provider prefix fable/")
+
+  // Multi-word scope `"Claude Fable"` must match `claude-fable-5-2` on both sides without affecting sonnet.
+  let scoped_multi_j = arp_parse("{\"state\":\"ok\",\"windows\":[{\"label\":\"weekly\",\"usedPercent\":10,\"resetsAt\":" + future + "}]," +
+    "\"scoped\":[{\"label\":\"weekly Claude Fable\",\"usedPercent\":100,\"resetsAt\":" + future + ",\"scope\":\"Claude Fable\"}]}")
+  let st_multi_fable = profile_usable(arp_station_health(scoped_multi_j, Some("claude-fable-5-2"), "ok", false), now)
+  let ar_multi_fable = !account_rules::quota_exhausted(scoped_multi_j, "claude-fable-5-2", now_d)
+  arp_must(!st_multi_fable && !ar_multi_fable, "multi-word Claude Fable blocks claude-fable-5-2 on both sides")
+  let st_multi_sonnet = profile_usable(arp_station_health(scoped_multi_j, Some("claude-sonnet-4-6"), "ok", false), now)
+  let ar_multi_sonnet = !account_rules::quota_exhausted(scoped_multi_j, "claude-sonnet-4-6", now_d)
+  arp_must(st_multi_sonnet && ar_multi_sonnet, "multi-word Claude Fable ignores claude-sonnet-4-6 on both sides")
 
   // Model-scoped window past reset becomes usable again on both sides.
   let agy_reset_j = arp_parse("{\"state\":\"ok\",\"windows\":[" +
@@ -199,7 +208,7 @@ test "parity(account_rules): 4. restricted and pinned accounts (spent, login, fa
   let ok_q_raw = "{\"state\":\"ok\",\"checkedAt\":9000,\"windows\":[{\"label\":\"5h\",\"usedPercent\":30,\"resetsAt\":" + future + "}]}"
   let ok_q = arp_parse(ok_q_raw)
   let blocked_q = arp_parse("{\"state\":\"blocked\",\"windows\":[],\"credits\":{\"hasCredits\":true,\"unlimited\":true}}")
-  let full_q_raw = "{\"state\":\"ok\",\"checkedAt\":1000,\"windows\":[{\"label\":\"5h\",\"usedPercent\":100,\"resetsAt\":" + future + "}]}"
+  let full_q_raw = "{\"state\":\"ok\",\"checkedAt\":9000,\"windows\":[{\"label\":\"5h\",\"usedPercent\":100,\"resetsAt\":" + future + "}]}"
   let full_q = arp_parse(full_q_raw)
 
   // Normal usable.

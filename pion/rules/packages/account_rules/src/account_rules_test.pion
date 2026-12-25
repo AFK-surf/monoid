@@ -151,9 +151,14 @@ test "window_applies_to_model handles gemini/3p group scopes and provider prefix
   account_rules_must(window_applies_to_model(Some("3p"), "us.anthropic.claude-opus-4-6@20260101", true), "region-prefixed claude is 3p")
   account_rules_must(!window_applies_to_model(Some("3p"), "google/gemini-2.5-flash", true), "gemini not 3p")
   account_rules_must(window_applies_to_model(Some("gemini"), "", true), "empty model matches group scope")
-  account_rules_must(window_applies_to_model(Some("Opus"), "claude-opus-4-6", false), "substring scope case-insensitive")
-  account_rules_must(!window_applies_to_model(Some("Opus"), "claude-sonnet-4-6", false), "substring mismatch")
-  account_rules_must(!window_applies_to_model(Some("Opus"), "", false), "empty model rejects substring scope")
+  account_rules_must(window_applies_to_model(Some("Opus"), "claude-opus-4-6", false), "word scope case-insensitive")
+  account_rules_must(!window_applies_to_model(Some("Opus"), "claude-sonnet-4-6", false), "word scope mismatch")
+  account_rules_must(!window_applies_to_model(Some("Opus"), "", false), "empty model rejects word scope")
+  account_rules_must(scope_owned_by_model("Claude Fable", "claude-fable-5-2"), "multi-word scope matches")
+  account_rules_must(!scope_owned_by_model("Fable", "fable/claude-sonnet-4"), "provider prefix ignored")
+  account_rules_must(!scope_owned_by_model("   ", "claude-fable-5-2"), "blank scope owns nothing")
+  account_rules_must(window_applies_to_model(Some("Claude Fable"), "claude-fable-5-2", false), "window_applies multi-word scope")
+  account_rules_must(!window_applies_to_model(Some("Fable"), "fable/claude-sonnet-4", false), "window_applies ignores provider prefix")
 }
 
 test "quota_exhausted, quota_refill_at, quota_left_percent, and quota_fresh_or_reset" {

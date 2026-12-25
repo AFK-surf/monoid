@@ -226,6 +226,52 @@ pub fn quota_windows_within_limit(state : String, windows : Array[(Int, Option[I
   quota_windows_used_max(state, windows, now_ms) < 100
 }
 
+fn ar_model_words(m : String) -> Array[String] {
+  let lower = base_codec::mn_lower(m)
+  let out : Array[String] = []
+  let mut start = -1
+  let n = lower.length()
+  for i in 0..<(n + 1) {
+    let is_alnum = if i < n {
+      let c = lower.code_unit_at(i)
+      (c >= 97 && c <= 122) || (c >= 48 && c <= 57)
+    } else {
+      false
+    }
+    if is_alnum {
+      if start < 0 { start = i }
+    } else if start >= 0 {
+      out.push(lower.slice(start, i))
+      start = -1
+    }
+  }
+  out
+}
+
+/// Whether a model-scoped quota window label `sc` is owned by `model`:
+/// strips provider/region/`@`/`[context]` via `base_codec::model_key` and requires
+/// every ASCII alphanumeric word in `sc` to appear in the normalized model's words.
+pub fn scope_owned_by_model(sc : String, model : String) -> Bool {
+  let sw = ar_model_words(sc)
+  if sw.length() == 0 {
+    return false
+  }
+  let mw = ar_model_words(base_codec::model_key(model.trim()))
+  for w in sw {
+    let mut found = false
+    for x in mw {
+      if x == w {
+        found = true
+        break
+      }
+    }
+    if !found {
+      return false
+    }
+  }
+  true
+}
+
 /// Whether a quota window with optional `win_scope` applies to `model`.
 pub fn window_applies_to_model(win_scope : Option[String], model : String, has_group_scope : Bool) -> Bool {
   let sc = match win_scope {
@@ -248,11 +294,10 @@ pub fn window_applies_to_model(win_scope : Option[String], model : String, has_g
   if mkey == "" {
     return false
   }
-  let low_sc = base_codec::mn_lower(sc)
-  mkey.contains(low_sc)
+  scope_owned_by_model(sc, model)
 }
 
-/// The windows of `quota` that `model` spends from.
+/// The windows of `quota` that `model` spends from, including matching entries in `scoped`.
 pub fn quota_windows_for_model(quota : base_codec::Json, model : String) -> Array[base_codec::Json] {
   let wins = ar_arr(quota, "windows")
   let mut has_group_scope = false
@@ -266,6 +311,14 @@ pub fn quota_windows_for_model(quota : base_codec::Json, model : String) -> Arra
   for w in wins {
     if window_applies_to_model(ar_str(w, "scope"), model, has_group_scope) {
       out.push(w)
+    }
+  }
+  if model.trim() != "" {
+    for w in ar_arr(quota, "scoped") {
+      match ar_str(w, "scope") {
+        Some(sc) if scope_owned_by_model(sc, model) => out.push(w)
+        _ => ()
+      }
     }
   }
   out
