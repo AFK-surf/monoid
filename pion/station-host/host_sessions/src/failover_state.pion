@@ -102,6 +102,8 @@ struct FailoverState {
   // Per-TurnOwner FIFO queue for sessions paused by per-account `maxConcurrentSessions` caps.
   in_flight_claims : Map[String, (String, Int64)]
   cap_queue : CapQueue
+  // The accounts' checks the pass of `deliver_pending` under way judges by (profile_status_snapshot.pion).
+  pass_status : PassStatus
   // Background trailing-60m booked call count per account (`accountResilience.maxCallsPerHour`).
   hourly_calls : HourlyCalls
   mut hourly_calls_seen_rev : Int64
@@ -235,6 +237,7 @@ fn FailoverState::new() -> FailoverState {
     sched_signals: None,
     in_flight_claims: Map::new(),
     cap_queue: CapQueue::new(),
+    pass_status: PassStatus::{ on: false, kept: None },
     hourly_calls: HourlyCalls::new(),
     hourly_calls_seen_rev: 0L,
     rate_cap_stops: Map::new(),

@@ -698,7 +698,7 @@ fn maybe_failover_before_turn_with_config(
   let listed = parse_session_profiles(row)
   let ws = optional(text_column(row, "ws"))
   // (one read of the profiles' checks for every judgment of this turn's account below: nothing here writes them)
-  let snap = Some(ProfileStatusSnapshot::load(db))
+  let snap = Some(owner.failover.pass_status.load(db))
   let among = workspace_runtime_candidates(w_opt, db, cfg, owner.data, rt, ws, home, snap~, console_only=is_console_only_mode(owner.borrow.share))
   let mut in_among = false
   for p in among {
