@@ -44,7 +44,7 @@ export class DirectoryFeedback {
     const memberships = input.station ? this.#db.memberships(input.station) : [];
     if (input.workspace && !memberships.includes(input.workspace)) fail(403, "not_in_workspace");
     const workspace = input.station ? (input.workspace ?? memberships[0] ?? null) : null;
-    const chatWorkspace = chatWorkspaceNamed(input.context);
+    const chatWorkspace = input.station ? chatWorkspaceNamed(input.context) : null;
     const number = ((this.#db.one("SELECT MAX(number) AS n FROM feedback")?.n as number | null) ?? 0) + 1;
     const id = ulid();
     this.#db.run(
@@ -94,11 +94,14 @@ export class DirectoryFeedback {
   /** A report's row as the console has it. */
   #feedbackOf(r: Row, replies: FeedbackReply[], slim: boolean): AdminFeedback {
     let context: Record<string, unknown> | null = null;
-    try {
-      context = r.context ? (JSON.parse(r.context as string) as Record<string, unknown>) : null;
-    } catch {
-      // Cut at its limit: shown as it came.
-      context = { text: r.context };
+    if (r.context) {
+      try {
+        const parsed = JSON.parse(r.context as string) as unknown;
+        context = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : { text: r.context };
+      } catch {
+        // Cut at its limit: shown as it came.
+        context = { text: r.context };
+      }
     }
     return {
       id: r.id as string,
@@ -173,15 +176,11 @@ export class DirectoryFeedback {
   /** A station's reports that are fixed and it has not told of yet, with where it reported each. */
   fixedUntold(station: string): { desktopPlatform: string | null; id: string; number: number; title: string; channel: "stable" | "beta"; version: number; parts: Part[]; session: string | null; thread: string | null }[] {
     return this.#db.rows("SELECT id, number, title, channel, fixed_in, fixed_parts, context FROM feedback WHERE station = ? AND fixed_in IS NOT NULL AND told_at IS NULL AND status = 'fixed' ORDER BY number", station).map((r) => {
-      let context: Record<string, unknown> = {};
+      const context = contextOf((r.context as string | null) ?? null);
       let parts: Part[] = [];
       try {
-        context = JSON.parse((r.context as string | null) ?? "{}") as Record<string, unknown>;
-      } catch {
-        // Cut at its limit: no session to tell.
-      }
-      try {
-        parts = JSON.parse((r.fixed_parts as string | null) ?? "[]") as Part[];
+        const parsed = JSON.parse((r.fixed_parts as string | null) ?? "[]") as unknown;
+        parts = Array.isArray(parsed) ? (parsed.filter((p): p is Part => typeof p === "string") as Part[]) : [];
       } catch {
         parts = [];
       }
@@ -291,11 +290,13 @@ export class DirectoryFeedback {
 
     if (undelivered.length > 0) {
       const now = nowSeconds();
+      let delivered = 0;
       this.#db.ctx.storage.transactionSync(() => {
         chunked(undelivered, (batch, marks) => {
-          this.#db.run(`UPDATE feedback_replies SET delivered_at = ? WHERE id IN (${marks})`, now, ...batch);
+          delivered += this.#db.ctx.storage.sql.exec(`UPDATE feedback_replies SET delivered_at = ? WHERE id IN (${marks}) AND delivered_at IS NULL`, now, ...batch).rowsWritten;
         });
       });
+      if (delivered > 0) this.#host.adminChanged("feedback");
     }
 
     const feedback = rows.map((r): WorkspaceFeedback => {
@@ -403,7 +404,7 @@ export class DirectoryFeedback {
   toldFixed(station: string, ids: string[]): void {
     const now = nowSeconds();
     let told = 0;
-    for (const id of ids) told += this.#db.ctx.storage.sql.exec("UPDATE feedback SET told_at = ? WHERE id = ? AND station = ? AND fixed_in IS NOT NULL AND told_at IS NULL", now, id, station).rowsWritten;
+    for (const id of ids) told += this.#db.ctx.storage.sql.exec("UPDATE feedback SET told_at = ? WHERE id = ? AND station = ? AND fixed_in IS NOT NULL AND told_at IS NULL AND status = 'fixed'", now, id, station).rowsWritten;
     // (the console shows when each was told)
     if (told > 0) this.#host.adminChanged("feedback");
   }
