@@ -28,11 +28,12 @@ import { DatabaseSync } from "node:sqlite";
 import { createRequire } from "node:module";
 import type { WebSocket } from "../../../../station/node_modules/ws/index.d.ts";
 import { mbStationBinary, NO_STATION, readerEnv } from "../../../../station/test/mb-harness.ts";
-import { Store } from "../../../../station/src/store/store.ts";
-import { keepUsage } from "../../../../station/src/usage/module.ts";
+import { emptyStore, setupRetireHarness } from "./fault-replica-retire-harness.ts";
 
 const requireFromStation = createRequire(new URL("../../../../station/package.json", import.meta.url));
 const { WebSocketServer } = requireFromStation("ws") as typeof import("../../../../station/node_modules/ws/index.d.ts");
+
+setupRetireHarness();
 
 const binary = mbStationBinary();
 const skip = binary === null ? NO_STATION : process.platform === "win32" ? "the launcher's descriptors are Unix's" : false;
@@ -230,14 +231,20 @@ test("a whole station: the plane's models read at once, config.json and cloud.js
   // A session in two chats: which is its chat is the copy index's to say, not prepared on a store new to it.
   // Also seed a Gemini call whose session_usage starts unpriced (no catalog yet), so the main process's catalog load
   // and refresh are verified end to end through GET /admin-api/sessions/s1.
-  const seed = Store.open(join(data, "stillfail.db"), join(data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
-  seed.insertSession({ key: "s1", connect: "local", runtime: "claude", profile: "cc", workspace: data, token: "t1", createdAt: Date.now(), lastActiveAt: Date.now() });
-  for (const ts of ["t1", "t2"]) seed.joinThread(seed.openThread("ember", "local", ts, `chat ${ts}`, null).id, "s1", "local");
-  seed.recordUsage("/s1", { session: "s1", offset: 1, model: "unpriced-test-model" }, "agy", [[{
-    id: "c-gem-1", at: Date.now(), model: "unpriced-test-model", subagent: false, fast: false,
-    input: 1_000_000, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, output: 0, calls: 1, context: null, window: null,
-  }, { turn: null, thread: null, person: "p", profile: "agy" }]]);
-  keepUsage(seed, "s1", true);
+  await emptyStore(data);
+  const seed = new DatabaseSync(join(data, "stillfail.db"), { timeout: 5000 });
+  const at = Date.now();
+  seed.prepare("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at) VALUES ('s1', 'local', 'thread', 'claude', 'cc', ?, 't1', ?, ?)").run(data, at, at);
+  for (const ts of ["t1", "t2"]) {
+    const { lastInsertRowid } = seed.prepare("INSERT INTO threads (surface, channel, thread_ts, title, created_at) VALUES ('chat', 'local', ?, ?, ?)").run(ts, `chat ${ts}`, at);
+    seed.prepare("INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?, 's1', 'local', ?)").run(lastInsertRowid, at);
+  }
+  // (the call as the usage counter records it, and what the session's summary says of it: what a station wrote)
+  seed.prepare(`INSERT INTO usage (id, at, session, person, profile, runtime, model, subagent, fast, input, cache_read, cache_write, cache_write_long, output, calls)
+    VALUES ('c-gem-1', ?, 's1', 'p', 'agy', 'agy', 'unpriced-test-model', 0, 0, 1000000, 0, 0, 0, 0, 1)`).run(at);
+  seed.exec("INSERT INTO usage_files (path, session, offset, model) VALUES ('/s1', 's1', 1, 'unpriced-test-model')");
+  seed.prepare("INSERT INTO session_usage (session, usage) VALUES ('s1', ?)")
+    .run('{"modelCalls":1,"inputTokens":1000000,"cachedTokens":0,"outputTokens":0,"cost":0,"unpricedCalls":1,"model":"unpriced-test-model","contextWindow":null}');
   seed.close();
   const a = await launch(data, app, { STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_PARTS_DOOR: "1" });
   await a.next("ready", (m) => m.ready === true);
