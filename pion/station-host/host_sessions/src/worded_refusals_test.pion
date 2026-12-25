@@ -48,18 +48,19 @@ test "refusals: a read-only member's clone is refused in their language (api/rou
 test "refusals: a clone a move waits for says which station did not finish it and to move it again (replica/repos.ts)" {
   let words = host_upkeep::words_for("en")
   let url = "https://git.example.com/wrf-late.git"
-  let late = repo_made_register(url)
-  match repo_made_wait(late, url, "Studio", words, 0L) {
-    Err(e) => debug_assert(e == "the clone of " + url + " on Studio did not end in 0 min: move it again", e)
-    Ok(_) => panic("no clone ended")
+  let waited = fn(waiter : Channel[Result[Unit, String]], ms : Int64) -> String {
+    let cloning = fn() -> Result[base_codec::Json, (String, Bool)] { Ok(pj("{\"cloning\":true}")) }
+    match clone_waited(waiter, host_runtime::CancelToken::new(), "This station is stopping", clone_late(words, url, "Studio", ms), cloning, again_ms=ms, wait_ms=ms) { Err(e) => e; Ok(_) => "cloned" }
   }
+  let late = waited(repo_made_register(url), 0L)
+  debug_assert(late == "the clone of " + url + " on Studio did not end in 0 min: move it again", late)
   let failed = repo_made_register(url)
   repo_made_notify(url, "disk full")
-  match repo_made_wait(failed, url, "Studio", words, CLONE_WAIT_MS) { Err(e) => debug_assert(e == "disk full", e); Ok(_) => panic("it failed there") }
+  debug_assert(waited(failed, CLONE_WAIT_MS) == "disk full", "it failed there")
   // (the station stops: whoever waits is let go at once, never for the hour)
   let waiting = repo_made_register(url)
   repo_made_stopped()
-  match repo_made_wait(waiting, url, "Studio", words, CLONE_WAIT_MS) { Err(e) => debug_assert(e == "This station is stopping", e); Ok(_) => panic("nothing ended") }
+  debug_assert(waited(waiting, CLONE_WAIT_MS) == "This station is stopping", "nothing ended")
   repo_made_unregister(url)
 }
 
