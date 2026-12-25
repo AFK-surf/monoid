@@ -871,10 +871,12 @@ static BOOL sf_update_open_of(NSDictionary *record, int64_t build) {
 }
 
 /// Whether build `build` is not to be fetched by itself yet, by the updater's `open-failures.json` (`record`): macOS
-/// refused to open it, or an update kept its quarantine mark (`anyBuild`: that holds every build), and its hold still
-/// runs at `now` (Unix seconds). A hold longer than any the updater gives is a clock put back since, and holds nothing.
-static BOOL sf_update_open_held(NSDictionary *record, int64_t build, double now) {
+/// refused to open it, or an update kept its quarantine mark (`anyBuild`: that holds every build, while `here`, the one
+/// it was to replace, still runs), and its hold still runs at `now` (Unix seconds). A hold longer than any the updater
+/// gives is a clock put back since, and holds nothing.
+static BOOL sf_update_open_held(NSDictionary *record, int64_t build, int64_t here, double now) {
   double until = sf_open_number(record, @"retryAt");
+  if ([record[@"anyBuild"] isEqual:@YES] && sf_open_number(record, @"from") != (double)here) return NO;
   return sf_update_open_of(record, build) && until > now && until - now <= SF_OPEN_HOLD_MOST;
 }
 
@@ -2324,9 +2326,10 @@ static int32_t sf_tell(NSString *what, NSString *a, int32_t n, int32_t m) {
   if ([what isEqual:@"bar_switch_ready"]) return sf_app_bundle() ? 1 : 0;
   if ([what isEqual:@"crash_pending"]) return sf_scan_crash_pending_mask();
 #if !TARGET_OS_IPHONE
-  // whether the build `n` waits before it is fetched by itself again (updates.pion's `update_held`)
+  // whether the build `n` waits before it is fetched by itself again, this one (`m`) running (updates.pion's
+  // `update_held`)
   if ([what isEqual:@"update_open_held"]) {
-    return sf_app_bundle() && sf_update_open_held(sf_update_open_record(), n, NSDate.date.timeIntervalSince1970) ? 1 : 0;
+    return sf_app_bundle() && sf_update_open_held(sf_update_open_record(), n, m, NSDate.date.timeIntervalSince1970) ? 1 : 0;
   }
   // whether the updater left the build `n` out, this one (`m`) still in its place (updates.pion's `update_left_out`)
   if ([what isEqual:@"update_left_out"]) {

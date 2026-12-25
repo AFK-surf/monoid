@@ -356,7 +356,7 @@ fn update_file_name(v : codec::Json) -> String {
 /// at once on any network. Found by itself it waits out the host's hold (`update_held`), shown as left out meanwhile
 /// (`UpdateNow::LeftOut`); each later check asks again.
 fn update_fetch_found(v : codec::Json, now : Bool) -> Unit {
-  if !now && update_held.v is Some(held) && held(settings::number(Some(v), "versionCode").to_int()) {
+  if !now && update_held.v is Some(held) && held(settings::number(Some(v), "versionCode").to_int(), this_version()) {
     hostapi::log("update: \{settings::text(Some(v), "versionName")} did not open here; waiting before it is fetched again")
     return
   }
@@ -609,17 +609,66 @@ pub fn update_download_url() -> String {
 }
 
 ///|
-/// Whether `e`, a failure as the host says it, is of the updater that puts the build in this one's place (its helper not
-/// started, or refusing: "updater helper rejected handoff (status 1)"), not of the download.
-fn update_left_out_error(e : String) -> Bool {
-  e.contains("updater")
+/// Whether `e`, a failure as the host says it, is of putting the downloaded build in this one's place (its updater not
+/// started, refusing or not answering in time, the installer not run), not of the download.
+fn update_put_error(e : String) -> Bool {
+  e.contains("updater") || e == "staged update bundle missing" || e == "system is shutting down" || e == "its installer failed" || e.starts_with("the installer did not start") || e.starts_with("cannot write to ") || e.starts_with("can't replace ")
 }
 
 ///|
-/// Why the updater did not put a build in place, as the host says it, for the reports alone ("" while none).
-pub fn update_left_out_why() -> String {
+/// Whether `e`, a failure as a Mac's host says it, is one that trying again here does not mend: the updater could not take
+/// the quarantine mark off the build (its exit status 3), or the app has no updater in it. Every other one may pass (an
+/// update under way, a lock held, a slow disk), so it stays a failure to try again.
+// (read of the host's words while the pinned one gives no `code` in its update_state: read that once it does)
+fn update_left_out_error(e : String) -> Bool {
+  ui::platform() == 0 && (e == "updater helper rejected handoff (status 3)" || e == "updater helper missing from app bundle")
+}
+
+///|
+/// Why a downloaded build was not put in place, whether or not it may be tried again ("" while none, or where the download
+/// failed): a word of this app's own for each kind, for the reports. The host's words may name files, so none goes there.
+pub fn update_put_why() -> String {
   let how = update_how.get()
-  if how.phase == "failed" && update_left_out_error(how.error) { how.error } else { "" }
+  if how.phase == "failed" && update_put_error(how.error) { update_put_kind(how.error) } else { "" }
+}
+
+///|
+/// The kind of `e` (update_put_error's), as update_put_why says it.
+fn update_put_kind(e : String) -> String {
+  if e.contains("rejected handoff") {
+    for n in ["1", "2", "3"] {
+      if e.contains("(status " + n + ")") {
+        return "refused_" + n
+      }
+    }
+    "refused"
+  } else if e.contains("in time") {
+    "no_answer"
+  } else if e.contains("helper missing") {
+    "updater_missing"
+  } else if e.contains("launch") || e.starts_with("the installer did not start") {
+    "not_started"
+  } else if e.contains("exited with status") || e == "its installer failed" {
+    "ended_early"
+  } else if e.starts_with("cannot copy") || e.starts_with("cannot install") || e.starts_with("cannot create") {
+    "updater_not_copied"
+  } else if e.starts_with("cannot write to ") || e.starts_with("can't replace ") {
+    "place_not_writable"
+  } else {
+    "other"
+  }
+}
+
+///|
+/// What the reports say of a build not put in place for `why` (update_put_why's), "" nothing: of a quarantine mark that
+/// stayed what the updater wrote down (`record`, "" once told: it stands for a day, each start with it), of any other
+/// its kind.
+pub fn update_put_report(why : String, record : () -> String) -> String {
+  match why {
+    "" => ""
+    "refused_3" => record()
+    _ => "outcome=refused reason=" + why
+  }
 }
 
 ///|
@@ -627,7 +676,8 @@ pub fn update_left_out_why() -> String {
 /// short, bytes that are not the feed's file (every host's "mismatch": another size or SHA-256 than the feed's, asked
 /// again whole past caches and still so, FB-138; a Windows host from before said its SHA-256 so), a build quarantined
 /// after it did not start (the hosts' "quarantined", said only at the person's press), the download's answer
-/// ("status 404", as Updates.java says it: 下载返回 404), else as said.
+/// ("status 404", as Updates.java says it: 下载返回 404), a downloaded build not put in place (更新没装上, the host's own
+/// words left to the reports), else as said.
 pub fn update_error(e : String) -> String {
   match e {
     "incomplete" => sf::t("android-misc.updates.incomplete")
@@ -637,6 +687,7 @@ pub fn update_error(e : String) -> String {
     "quarantined" => sf::t("android-misc.updates.quarantined")
     e if e.starts_with("status ") =>
     sf::t("android-misc.updates.httpStatus", args=[("status", utf16::exact_view(e, start=7))])
+    e if update_put_error(e) => sf::t("android-misc.updates.leftOut")
     e => e
   }
 }

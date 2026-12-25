@@ -1216,6 +1216,12 @@ test "wide: the update's card says each stage in its own words: coming (how far,
   t.frame()
   t.run_for(ui::move_most_ms)
   if !(said("更新下载失败").length() == 1 && said("需重试").length() == 1 && said("下载的文件不完整，请重试").length() == 1) { panic("failed: \{all()}") }
+  // downloaded and not put in place: said once, to try again, neither a failed download nor the host's words
+  t.tells_update("{\"phase\":\"failed\",\"percent\":-1,\"error\":\"updater helper rejected handoff (status 1)\",\"file\":\"stillfail-beta-0.1.9999.apk\"}")
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(said("更新没装上").length() == 1 && said("需重试").length() == 1 && said("更新下载失败").length() == 0 && !all().contains("updater")) { panic("not put in place: \{all()}") }
+  if !(t.query(.Button, label="重试") is Some(_)) { panic("not put in place: its press") }
   // its button: the key's press, the card shut
   sffixture::fixture_update_goes("0.1.9999", "ready", away=false)
   t.frame()

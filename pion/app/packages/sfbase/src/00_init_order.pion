@@ -52,8 +52,9 @@ pub let cached_theme_pref : signals::Ref[String] = signals::ref_new("system")
 
 // origin: app_frame.mbt:98:5:52:69
 /// Whether the host asks that the build of this version code not be fetched by itself yet: macOS would not open it, the
-/// updater put the old one back, and fetching it at once again would only repeat that (`pion/updater`'s holds).
-pub let update_held : signals::Ref[Option[(Int) -> Bool]] = signals::ref_new(Option::None) // monoid-process-global: the host's updater holds a build for the whole app
+/// updater put the old one back, and fetching it at once again would only repeat that (`pion/updater`'s holds). Told the
+/// one running too, the second: a hold may be of an update from that one alone.
+pub let update_held : signals::Ref[Option[(Int, Int) -> Bool]] = signals::ref_new(Option::None) // monoid-process-global: the host's updater holds a build for the whole app
 
 /// Whether the host's updater could not put the build of the first version code in the place of this one, the second
 /// (macOS would not open it, or would have asked about it first): the person gets it by hand (`UpdateNow::LeftOut`).

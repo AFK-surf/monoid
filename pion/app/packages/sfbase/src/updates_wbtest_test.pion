@@ -73,20 +73,45 @@ test "a build the host holds is not fetched by itself, is at the person's word, 
   let fetched : Array[String] = []
   h.update_fetch = fn(_url, _sha256, _size, name, now, _delta) { fetched.push(name + (if now { " asked" } else { "" })) }
   update.source = Some(UpdateSource::{ check: fn(_version, _now, _done) { }, url: fn(file) { file } })
+  update_version.v = 211
   let build = fn(n : Int) -> codec::Json {
     codec::Json::Object(collections::ordered_map_from_array([("versionCode", codec::Json::Number(n.to_double(), Option::None)), ("versionName", codec::Json::String("0.1.\{n}")), ("file", codec::Json::String("mac/\{n}.zip"))]))
   }
-  update_held.v = Some(fn(n) { n == 212 })
+  update_held.v = Some(fn(n, here) { n == 212 && here == 211 })
   update_fetch_found(build(212), false)
   let held = fetched.join(",")
   update_fetch_found(build(212), true)
   update_fetch_found(build(213), false)
-  update_held.v = Some(fn(_) { false })
+  update_held.v = Some(fn(_, _) { false })
   update_fetch_found(build(212), false)
   h.update_fetch = orig_fetch
   update_reset()
   if held != "" { panic("fetched while held: " + held) }
   if fetched.join(",") != "212.zip asked,213.zip,212.zip" { panic("fetched " + fetched.join(",")) }
+}
+
+///|
+test "an update not put in place is reported by a word of the app's own, a mark that stayed by its record alone, once" {
+  let kinds = [
+    ("updater helper rejected handoff (status 1)", "refused_1"), ("updater helper rejected handoff (status 3)", "refused_3"),
+    ("updater helper rejected handoff (status 77)", "refused"), ("updater helper did not confirm preflight in time", "no_answer"),
+    ("updater helper missing from app bundle", "updater_missing"), ("failed to launch updater helper (5)", "not_started"),
+    ("could not launch updater", "not_started"), ("updater helper exited with status 9", "ended_early"),
+    ("cannot copy updater helper: /Users/lin/x", "updater_not_copied"), ("cannot write to /Users/lin/Applications", "place_not_writable"),
+    ("can't create staging dir /Users/lin/.app.updater-stage: denied", "other"),
+  ]
+  for k in kinds {
+    let (e, kind) = k
+    if !(update_put_error(e) && update_put_kind(e) == kind) { panic("\{e}: \{update_put_kind(e)}") }
+  }
+  for e in ["incomplete", "mismatch", "quarantined", "status 404", "no space"] {
+    if update_put_error(e) { panic("\{e} is the download's") }
+  }
+  // (the record told before, by the last run: nothing more; one not told: what it says)
+  if update_put_report("refused_3", fn() { "" }) != "" { panic("a mark told once is told again") }
+  if update_put_report("refused_3", fn() { "outcome=gave_up" }) != "outcome=gave_up" { panic("a mark is told by its record") }
+  let asked : signals::Ref[Bool] = signals::ref_new(false)
+  if update_put_report("no_answer", fn() { asked.v = true; "x" }) != "outcome=refused reason=no_answer" || asked.v { panic("another is told by its kind") }
 }
 
 ///|
