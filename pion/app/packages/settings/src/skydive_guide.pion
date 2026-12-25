@@ -58,6 +58,7 @@ fn skydive_guide_words() -> codec::Json {
       ("permission_flow.picker.screen_recording.missing", str(tr("station.helper.window.pickCaptureMissing"))),
       ("permission_flow.picker.accessibility.title", str(tr("station.helper.window.guideControlTitle"))),
       ("permission_flow.picker.accessibility", str(fill("station.helper.window.pickControl", [("app", "%@")]))),
+      ("permission_flow.picker.accessibility.chosen", str(fill("station.helper.window.pickControlChosen", [("app", "%@")]))),
       ("permission_flow.picker.accessibility.missing", str(tr("station.helper.window.pickControlMissing"))),
       ("permission_flow.picker.copy", str(tr("station.helper.window.copyPath"))),
       ("permission_flow.picker.copied", str(tr("station.helper.window.copied"))),

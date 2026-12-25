@@ -83,7 +83,9 @@ struct Install {
       if there < newest {
         // Held until it is in its place, so none starts meanwhile; not to be had, the new one waits for the next time.
         let still = running == nil ? stopped() : nil
-        defer { if let still { close(still) } }
+        // (let go of by name: a program being started meanwhile holds a copy of every descriptor until it runs, and with
+        // it a lock that was only closed)
+        defer { if let still { flock(still, LOCK_UN); close(still) } }
         // (none there, or one that is not the team's, is replaced whoever holds the lock: no client starts it or takes
         // what it answers for the Helper's, and it would never put the waiting one in its place, so all would wait for ever)
         if still != nil || there == 0 { try swap() }
