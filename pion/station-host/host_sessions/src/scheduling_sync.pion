@@ -48,8 +48,8 @@ struct SchedSync {
   // Tasks this station placed that their stations' word does not count yet, and what a policy in shadow would have
   // done (scheduling_observe.pion).
   mut holds : Array[TaskHold]
-  // Remote stations chosen for in-flight chat_create keys before `opened_chats` records them (scheduling_chat_create.pion).
-  chat_places : Map[String,String]
+  // Remote stations (and optional fallback runtime/model) chosen for in-flight chat_create keys before `opened_chats` records them.
+  chat_places : Map[String,(String,String,String)]
   shadow : SchedShadow
 }
 

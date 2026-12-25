@@ -677,15 +677,16 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
         }
         ChatLocal => {
           let user_key = field(coerced, "key").trim()
-          let existing_remote : Option[String] = match opened_record(db, remoting.cloud_state(), session, user_key) {
+          let existing_remote : Option[(String, String, String)] = match opened_record(db, remoting.cloud_state(), session, user_key) {
             Err(e) => return Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result(e.message, true) }.to_json()))
-            Ok(OpenedRemote(target)) => Some(target)
+            Ok(OpenedRemote(target)) => Some((target, "", ""))
             Ok(OpenedLocal(_)) => None
             Ok(OpenedNone) => remoting.chat_kept(session, user_key)
           }
           match existing_remote {
-            Some(target) => {
-              if remoting.submit_peer_chat_create(owner, waits, session, workspace, coerced, target, base_codec::json_stringify(id), done) { return None }
+            Some((target, kept_rt, kept_model)) => {
+              let forward_args = sched_chat_with_fallback_model(coerced, kept_rt, kept_model)
+              if remoting.submit_peer_chat_create(owner, waits, session, workspace, forward_args, target, base_codec::json_stringify(id), done) { return None }
               text_result("the station is busy; ask again shortly", true)
             }
             None => match create_chat_local_reply(w,db,waits,owner,session,coerced,id,done) {

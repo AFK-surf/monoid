@@ -47,6 +47,7 @@ let SHADOW_SAMPLE_BYTES_MOST : Int = 32768
 let GIB : Double = 1073741824.0
 let CHAT_HOLD_MS : Int64 = 15000L
 let CHAT_HOLDS_MOST : Int = 256
+let CHAT_RECENT_MOST : Int = 64
 
 // Of the queue's line (jobs_ports.pion `remote_queue_jobs_json`'s rows) at `now_ms`: the task CPU slots what runs holds
 // (admit `slots_taken`: a small task none until it is past its slot) and the tasks waiting for slots (neither a small
@@ -189,7 +190,7 @@ fn SchedShadow::chats_of(self : SchedShadow, ws : String) -> Mutex[ChatHolds] {
       Some(m) => m
       None => {
         if all.length() >= SHADOW_WORKSPACES_MOST { let _ = all.remove(all.keys()[0]) }
-        let m = Mutex::new(ChatHolds::{holds:[],next_seq:0L})
+        let m = Mutex::new(ChatHolds::{holds:[],next_seq:0L,recent:[]})
         all.set(ws,m)
         m
       }
@@ -216,6 +217,19 @@ pub struct ChatHold {
 pub struct ChatHolds {
   mut holds : Array[ChatHold]
   mut next_seq : Int64
+  // Bounded LRU of recently placed stations (oldest first, newest last), matching client-core's `AUTO_RECENT_MAX`.
+  mut recent : Array[String]
+}
+
+fn ChatHolds::note_recent(self : ChatHolds, station : String) -> Unit {
+  if station == "" { return }
+  let next : Array[String] = []
+  for s in self.recent { if s != station { next.push(s) } }
+  next.push(station)
+  let kept : Array[String] = []
+  let from = if next.length() > CHAT_RECENT_MOST { next.length() - CHAT_RECENT_MOST } else { 0 }
+  for i in from..<next.length() { kept.push(next[i]) }
+  self.recent = kept
 }
 
 fn chat_count(j : base_codec::Json) -> Int { match j { Num(n,_) if n > 0.0 => n.to_int(); _ => 0 } }
@@ -377,6 +391,7 @@ fn ChatHolds::held_input(self : ChatHolds, key : String, input : base_codec::Jso
 // of any hold of the same chat. Full, the oldest goes.
 fn ChatHolds::hold(self : ChatHolds, key : String, station : String, account : String, input : base_codec::Json, now_ms : Int64) -> Unit {
   if station == "" { return }
+  self.note_recent(station)
   if key == "" { self.next_seq += 1L }
   let mut base = 0
   let mut base_turns = 0
