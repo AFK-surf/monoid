@@ -34,6 +34,7 @@ pub struct Pace {
   mut bases : Map[String, RttBase]
   // What the last adjustment went by (`delay` -1.0: no round trip told), for the slow-pace word alone.
   mut last_delay : Double
+  mut last_max_delay : Double
   mut last_samples : Int
 }
 
@@ -46,6 +47,7 @@ pub fn Pace::new() -> Pace {
     has_adjusted: false,
     bases: Map::new(),
     last_delay: -1.0,
+    last_max_delay: -1.0,
     last_samples: 0,
   }
 }
@@ -55,11 +57,12 @@ pub fn bytes_per_second(mbps : Double) -> Double {
   if mbps > 0.0 { mbps * 1000000.0 / 8.0 } else { 0.0 }
 }
 
-/// Queuing delay over each connection's 10-minute least RTT, returning the maximum across peers (None if none).
+/// Queuing delay over each connection's 10-minute least RTT: the lower median across connections (None if none), so
+/// one far peer or relay whose own path queues does not hold this machine's uplink at the floor, while a queue at that
+/// uplink, showing on most connections, still does.
 pub fn Pace::delay(self : Pace, now : Double, rtts : Array[RttSample]) -> Option[Double] {
   let half = math_floor(now / (pace_base_ms / 2.0)).to_int64()
-  let mut most : Option[Double] = None
-  let mut told = 0
+  let delays : Array[Double] = []
   for i in 0..<rtts.length() {
     let sample = rtts[i]
     let ms = sample.ms
@@ -84,12 +87,7 @@ pub fn Pace::delay(self : Pace, now : Double, rtts : Array[RttSample]) -> Option
       }
     }
     let base_min = if b.least < b.before { b.least } else { b.before }
-    let over = ms - base_min
-    told += 1
-    most = match most {
-      None => Some(over)
-      Some(m) => Some(if over > m { over } else { m })
-    }
+    delays.push(ms - base_min)
   }
   // Evict connections not seen for > 1 half-window.
   let bkeys = self.bases.keys()
@@ -100,8 +98,23 @@ pub fn Pace::delay(self : Pace, now : Double, rtts : Array[RttSample]) -> Option
       None => ()
     }
   }
-  self.last_samples = told
-  most
+  self.last_samples = delays.length()
+  if delays.length() == 0 {
+    self.last_max_delay = -1.0
+    return None
+  }
+  // (insertion sort: a station keeps a few dozen connections at most, and `Array::sort` takes no `Double`)
+  for i in 1..<delays.length() {
+    let v = delays[i]
+    let mut j = i - 1
+    while j >= 0 && delays[j] > v {
+      delays[j + 1] = delays[j]
+      j = j - 1
+    }
+    delays[j + 1] = v
+  }
+  self.last_max_delay = delays[delays.length() - 1]
+  Some(delays[(delays.length() - 1) / 2])
 }
 
 /// Effective bytes/sec under `ceiling`: backs off by `pace_down` past `pace_target_ms` down to `pace_floor`,
@@ -120,6 +133,7 @@ pub fn Pace::rate(self : Pace, ceiling : Double, now : Double, rtts : Array[RttS
   let delay = match delay_opt {
     None => {
       self.last_delay = -1.0
+      self.last_max_delay = -1.0
       self.cur_rate = Some(ceiling)
       return ceiling
     }
@@ -167,6 +181,12 @@ pub fn Pace::current_rate(self : Pace) -> Option[Double] { self.cur_rate }
 
 /// The queuing delay the last adjustment went by (-1.0: none told) and how many round trips it was of.
 pub fn Pace::last_delay(self : Pace) -> (Double, Int) { (self.last_delay, self.last_samples) }
+
+/// The queuing delay the last adjustment went by (the connections' lower median), the most of any connection (both
+/// -1.0: none told), and how many round trips it was of.
+pub fn Pace::last_delay_stats(self : Pace) -> (Double, Double, Int) {
+  (self.last_delay, self.last_max_delay, self.last_samples)
+}
 
 /// The rate under which a backup counts as held back: a tenth of the ceiling, at least 128 KiB/s, never above it.
 pub fn pace_slow_line(ceiling : Double) -> Double {
@@ -221,6 +241,7 @@ pub fn Pace::try_take(self : Pace, n : Int, ceiling : Double, now : Double, rtts
   self.has_adjusted = trial.has_adjusted
   self.bases = trial.bases
   self.last_delay = trial.last_delay
+  self.last_max_delay = trial.last_max_delay
   self.last_samples = trial.last_samples
   true
 }
