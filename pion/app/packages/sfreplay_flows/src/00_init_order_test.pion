@@ -145,10 +145,11 @@ let init_topic_bytes_known_test : Unit = {
     // 31,106 B with chats grouped by arc (+1,539 B), folders (+30 B) and stations' host metrics (+825 B).
     // Including envelopes takes 33 KB; again and unheld both remain zero.
     ("settings-run-settings", 33, 0, 0), ("settings-sheet-sinking", 41, 0, 0), ("settings-station-mark", 41, 2, 0), ("settings-station-settings", 41, 3, 0), ("settings-vault-item", 39, 0, 0),
-    // Recorded again on the Pion core, now that adding people sends the stations seen. 13 whole values came again,
-    // 6,296 B in all: workspace and workspaces, whole each time the mark is set or taken off (8, 5,508 B),
-    // doing for the adding and the setting (4, 365 B), and workspaceWays as the page opens (1, 423 B).
-    ("settings-workspace-people", 32, 13, 0),
+    // Recorded again with 成员 a page of its own. 26 whole values came again, 8,015 B in all: workspace and
+    // workspaces, whole each time the mark is set or taken off (8, 5,508 B), doing for the adding and the setting
+    // (4, 365 B), and main's core's saying again what it had said of a topic still held (as in settings-device-pages):
+    // lockPrompts empty (9, 414 B), vaults (3, 882 B) and workspaceWays (2, 846 B) as the pages open.
+    ("settings-workspace-people", 35, 26, 0),
     // Re-recorded on the Pion core. Larger prefs and grouped chats account for 4,839 extra bytes.
     // chatJobs and driveBrowse repeat four and three whole values. Downloads sends one 113-byte line, then deltas.
     ("share", 36, 10, 0), ("share-files", 29, 2, 0), ("share-new-chat", 25, 1, 0), ("sheet-drag", 23, 2, 0), ("sheets-sinking", 25, 3, 0), ("station-file-sent", 38, 3, 0), ("station-files", 26, 1, 0), ("station-rename", 50, 1, 0), ("video-frames", 24, 0, 0), ("viewer", 28, 3, 0), ("wide-answer-reply", 26, 0, 0), ("wide-new-chat", 22, 3, 0), ("wide-newline", 26, 0, 0), // (wide-places recorded again 2026-11-17, 文件 made once as nodes: its home folder's listing and browsing now come
