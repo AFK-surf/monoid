@@ -9,7 +9,6 @@ import "effect"
 import "mesh"
 import "protocol"
 import "sync"
-import "i18n"
 import "shell"
 
 /// Away this long, the connections under the core are taken for gone.
@@ -54,13 +53,8 @@ fn Wake::request_wake(self : Wake) -> shell::RequestWake {
 }
 
 fn wire_request_wakes(sh : shell::Shell) -> Unit {
-  // The host errors use the same words as wake-words.ts.
-  sh.enable_request_wakes(
-    shell::REQUEST_HEDGE_HEADER,
-    i18n::tr("zh", "core-misc.wake.dropped"),
-    i18n::tr("zh", "core-misc.wake.gone"),
-    i18n::tr("zh", "core-misc.wake.network"),
-  )
+  let (dropped, gone, network) = sync::request_wake_words()
+  sh.enable_request_wakes(shell::REQUEST_HEDGE_HEADER, dropped, gone, network)
 }
 
 /// Long enough away that the connections under the core are taken for gone.

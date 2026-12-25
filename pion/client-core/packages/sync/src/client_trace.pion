@@ -329,7 +329,8 @@ fn client_allowed_error_type(code : String) -> Bool {
     "rate_limited" | "not_beta" | "cred_epoch_changed" | "credential_failed" | "credential_refused" | "auth_stale" |
     "p2p_not_dialed" | "station_sleeping" | "station_wake_failed" | "hub_down" | "hub_timeout" |
     "station_offline" | "workspace_locked" | "unsupported" | "timeout" | "cancelled" |
-    "lock_unconfirmed" | "lock_station" | "lock_other" | "server_error" => true
+    "lock_unconfirmed" | "lock_station" | "lock_other" | "server_error" |
+    "network_changed" | "wake_dropped" | "connect_failed" | "connection_cut" => true
     _ => false
   }
 }

@@ -1,0 +1,83 @@
+// A cloud request that got no answer: what its span says of why, and what people are told.
+
+import "base_codec"
+import "effect"
+import "i18n"
+import "mesh"
+
+fn cun_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic(msg) }
+}
+
+/// The `error.type` of each span a cloud write makes as the shell fails its requests with `whys`, one each.
+fn cun_types(path : String, whys : Array[String]) -> Array[String] {
+  let rt = effect::Runtime::new()
+  let held : Array[(Int64, String, base_codec::Json, Option[Bytes])] = []
+  let sh = cw_shell(rt, held)
+  let said : Array[String] = []
+  let failed : Array[Bool] = []
+  let span = fn() -> mesh::Span {
+    mesh::Span::{
+      ..mesh::Span::none(),
+      set_fn: fn(key, value) { if key == "error.type" && value is mesh::SpanValue::Str(s) { said.push(s) } },
+      fail_fn: fn() { failed.push(true) },
+    }
+  }
+  let auth = CloudOpAuth::{
+    token_k: fn(k) { k(Ok("acc")) },
+    refresh_k: fn(k) { k(Ok("acc")) },
+    still_current: fn() -> Bool { true },
+  }
+  let told : Array[String] = []
+  let _ = rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    cloud_op_k(sh, "https://cloud.example", "en", "POST", path, None, auth, fn(r) {
+      told.push(match r { Ok(_) => "ok"; Err(e) => e.code })
+      k(effect::Exit::Succeeded(()))
+    }, span_factory=Some(span))
+  })
+  let _ = rt.run_ready()
+  for i in 0..<whys.length() {
+    cun_must(held.length() == i + 1 && told.length() == 0, path + ": one request at a time")
+    sh.refuse(held[i].0, whys[i])
+    let _ = rt.run_ready()
+    let _ = rt.advance(60000)
+    let _ = rt.run_ready()
+  }
+  cun_must(held.length() == whys.length() && told == ["host"], path + ": told once, asked no more")
+  cun_must(failed.length() == whys.length() && said.length() == whys.length(), path + ": a span each")
+  for word in said { cun_must(client_allowed_error_type(word), word + " may be said") }
+  said
+}
+
+test "a cloud request that got no answer says why in one word, never the failure's own text" {
+  let (dropped, gone, network) = request_wake_words()
+  let url = " for url (https://cloud.example/v1/workspaces): "
+  for c in [
+    (network, "network_changed"),
+    (dropped, "wake_dropped"),
+    (gone, "wake_dropped"),
+    ("error sending request" + url + "client error (Connect): tcp connect error: Connection refused (os error 111)", "connect_failed"),
+    ("error sending request" + url + "client error (Connect): dns error: failed to lookup address information", "connect_failed"),
+    ("error sending request" + url + "client error (Connect): operation timed out", "connect_failed"),
+    ("error sending request" + url + "client error (SendRequest): connection error: Connection reset by peer (os error 54)", "connection_cut"),
+    ("request or response body error" + url + "connection error", "connection_cut"),
+    ("no answer within 15000 ms", "timeout"),
+    ("TypeError: Failed to fetch", "host"),
+  ] {
+    let said = cun_types("/v1/workspaces", [c.0])
+    cun_must(said == [c.1], c.0 + " says " + said[0])
+  }
+}
+
+test "an identity asked twice says why each request got no answer" {
+  let (_, _, network) = request_wake_words()
+  let said = cun_types("/v1/auth/identity-token", [network, "client error (Connect): tcp connect error"])
+  cun_must(said == ["network_changed", "connect_failed"], "both, in order")
+}
+
+test "a request given up on a wake is told as the network's failure, not this device's" {
+  let (dropped, gone, network) = request_wake_words()
+  for said in [dropped, gone, network] {
+    cun_must(host_failure("en", said).message == i18n::tr("en", "core-misc.host.network"), said)
+  }
+}
