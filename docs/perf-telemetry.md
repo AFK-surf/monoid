@@ -39,6 +39,9 @@ Real Android Doze / OEM background socket freezing, carrier CGNAT half-open TCP 
 - **`mesh.connect` / `mesh.route` / `mesh.path`** (existing): per-dial timing (`onto_ms`, `dialled_ms`, `credential_ms`), relay failover reasons, and path loss.
 - **`mesh.open`** (`open_watch.pion`): one request whose stream took at least 1 s to open on its link, a child of the request's span. A slow request without one waited for its answer.
   - `stillfail.ms`, `stillfail.streams` (streams of the app's own open on the link meanwhile; near 100 the app itself filled it) and `stillfail.outcome`: `opened`, `replaced` (the link was taken for gone after 5 s), `lost` (the link ended otherwise) or `left` (the request was cancelled).
+- **A station's request asked more than once** (`hub_second_way.pion`, `mesh_station_hedge.pion`), said on the request's own span (`GET`, `POST` and so on), whatever became of it; absent where it was asked once.
+  - `stillfail.asks` (how often in all), `stillfail.again_ms` (from the request's start until it was first asked again) and `stillfail.again_why`, the first time's: `hub_slow` (a person's message the Hub did not answer in 5 s, asked on the P2P link as well, the Hub's own still waited for), `link` (on the P2P link: its way slow, replaced or lost) or the Hub's code as it let go of the request (`hub_timeout`, `hub_down`, `station_offline` and so on), counted where the Hub was never reached too.
+  - `stillfail.path` stays the way that answered: with `hub_slow`, `hub` says the second was not needed, any other that it was the faster.
 
 ## Pillar 2: Loading (Cold Start, Wake HTTP Fanout, Chat Open)
 

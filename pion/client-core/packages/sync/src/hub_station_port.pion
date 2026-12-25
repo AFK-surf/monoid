@@ -63,6 +63,10 @@ pub struct Transport {
   mesh_hold_k : Option[(String, ((effect::Exit[Unit]) -> Unit) -> Unit, (effect::Exit[Unit]) -> Unit) -> Unit]
   mesh_wrote_k : Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, (effect::Exit[HttpReply]) -> Unit) -> Unit]
   on_path : Option[(Array[(String, String)], String) -> Unit]
+  /// Told as a request is asked again on another way, and why (`note_asked_again`).
+  on_again : (Array[(String, String)], String) -> Unit
+  /// What the station's answers say of it, on either way.
+  pub said : StationBuildSaid
   mut hub_serves : Bool
   // the life (`at`) under which the Hub said `station_offline` of a station still on its roster (`note_hub_gone`)
   mut hub_gone_at : Option[Int64]
@@ -93,6 +97,8 @@ pub fn Transport::new(
   mesh_wrote_k : Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, (effect::Exit[HttpReply]) -> Unit) -> Unit] = None,
   trace_fence : (Array[(String, String)]) -> Option[(String) -> String] = fn(_) { None },
   on_path : Option[(Array[(String, String)], String) -> Unit] = None,
+  on_again : (Array[(String, String)], String) -> Unit = fn(_, _) {},
+  said : StationBuildSaid = StationBuildSaid::new(),
   lang : () -> String = fn() -> String { "en" },
   serves_again : Option[() -> Unit] = None,
 ) -> Transport {
@@ -120,6 +126,8 @@ pub fn Transport::new(
     mesh_hold_k,
     mesh_wrote_k,
     on_path,
+    on_again,
+    said,
     hub_serves: false,
     hub_gone_at: None,
     fallen_back: [],
@@ -737,6 +745,11 @@ fn Transport::route_k(
   fallback_to_mesh : (Array[(String, String)]) -> Unit,
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
+  let told = on_head
+  let on_head = fn(status : Int, headers : Array[(String, String)]) -> Bool {
+    self.said.hear(headers)
+    told(status, headers)
+  }
   let on_p2p = fn() -> Unit { fallback_to_mesh(req.headers_now()) }
   let fallback = fn(code : String) -> Unit { fallback_to_mesh(hub_fell_back(req.headers_now(), code)) }
   let mode = self.trust_mode()
@@ -1127,6 +1140,7 @@ fn Transport::buffered_k(
   body : Bytes,
   regained : Int,
   k : (effect::Exit[HttpReply]) -> Unit,
+  ways : Option[SecondWay] = None,
 ) -> Unit {
   let mut status = 0
   let mut received : Array[(String, String)] = []
@@ -1145,6 +1159,15 @@ fn Transport::buffered_k(
       size += chunk.length()
       true
     }, fn(sent) {
+      let code = header_said(sent, HUB_FALLBACK_HEADER)
+      match ways {
+        Some(w) if !w.leaves() => {
+          k(effect::Exit::Failed(hub_error(code.unwrap_or(HUB_TIMEOUT))))
+          return
+        }
+        _ => ()
+      }
+      match code { Some(why) => (self.on_again)(sent, why); None => () }
       self.note_mesh_path(sent)
       let on_mesh = fn(done : (effect::Exit[HttpReply]) -> Unit) -> Unit {
         (self.mesh_transport.request_k)(method_name, path, without_wake(sent), body, fn(ex) {
@@ -1258,7 +1281,11 @@ fn Transport::read_again_k(
 pub fn Transport::transport(self : Transport) -> StationTransport {
   StationTransport::{
     request_k: fn(method_name : String, path : String, headers : Array[(String, String)], body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
-      self.buffered_k(method_name, path, headers, body, 0, k)
+      if self.second_way(method_name, path, headers) {
+        self.second_way_k(method_name, path, headers, body, k)
+      } else {
+        self.buffered_k(method_name, path, headers, body, 0, k)
+      }
     },
     stream_k: fn(path : String, headers : Array[(String, String)], on_chunk : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       self.streamed_k(path, headers, on_chunk, 0, k)
