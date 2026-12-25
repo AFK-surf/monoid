@@ -57,11 +57,29 @@ export class PushSubscriber {
     return this.#run();
   }
 
+  #isAllowed(): boolean {
+    try {
+      return this.#ways.allowed();
+    } catch {
+      return false;
+    }
+  }
+
+  #disarm(): void {
+    this.#waiting = false;
+    this.#backoffStep = 0;
+    this.#clearTimer();
+  }
+
   #clearTimer(): void {
     if (this.#cancelTimer !== null) {
       const cancel = this.#cancelTimer;
       this.#cancelTimer = null;
-      cancel();
+      try {
+        cancel();
+      } catch {
+        // Timer already cleared.
+      }
     }
   }
 
@@ -71,44 +89,83 @@ export class PushSubscriber {
       this.#again = true;
       return this.#running;
     }
-    this.#running = this.#once().finally(() => {
-      this.#running = null;
-      // The browser can come back online or become visible before the failed request settles.
-      const retry = this.#again || (this.#waiting && this.#onlineDuringAttempt);
-      this.#again = false;
-      this.#onlineDuringAttempt = false;
-      if (retry) {
-        void this.#run();
-      } else if (this.#waiting && this.#ways.schedule && this.#backoffStep < PUSH_RETRY_DELAYS_MS.length) {
-        const delay = PUSH_RETRY_DELAYS_MS[this.#backoffStep++]!;
-        this.#cancelTimer = this.#ways.schedule(() => {
-          this.#cancelTimer = null;
-          if (this.#waiting) void this.#run();
-        }, delay);
-      }
+    let finish!: () => void;
+    const done = new Promise<void>((resolve) => {
+      finish = resolve;
     });
-    return this.#running;
+    this.#running = done;
+    void (async () => {
+      try {
+        for (;;) {
+          await this.#once();
+          // The browser can come back online or become visible before the failed request settles.
+          const retry = this.#again || (this.#waiting && this.#onlineDuringAttempt);
+          this.#again = false;
+          this.#onlineDuringAttempt = false;
+          if (!retry) break;
+        }
+      } finally {
+        this.#running = null;
+        if (this.#waiting && this.#ways.schedule && this.#backoffStep < PUSH_RETRY_DELAYS_MS.length) {
+          const delay = PUSH_RETRY_DELAYS_MS[this.#backoffStep++]!;
+          let fired = false;
+          try {
+            const cancel = this.#ways.schedule(() => {
+              fired = true;
+              this.#cancelTimer = null;
+              if (this.#waiting) void this.#run();
+            }, delay);
+            if (!fired) this.#cancelTimer = cancel;
+          } catch {
+            // Scheduler unavailable: retries still run on online or visibility.
+          }
+        }
+        finish();
+      }
+    })();
+    return done;
   }
 
   async #once(): Promise<void> {
-    if (!this.#ways.allowed()) {
-      this.#waiting = false;
-      this.#backoffStep = 0;
-      this.#clearTimer();
+    if (!this.#isAllowed()) {
+      this.#disarm();
       return;
     }
     try {
       const vapid = await this.#ways.key();
-      if (vapid === null) throw new Error("no push key");
-      const key = Uint8Array.from(atob(vapid.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+      if (!this.#isAllowed()) {
+        this.#disarm();
+        return;
+      }
+      const key = decodeVapidKey(vapid);
       const subscription = await this.#ways.subscribe(key);
-      this.#waiting = false;
-      this.#backoffStep = 0;
-      this.#clearTimer();
-      this.#ways.give(JSON.stringify(subscription));
+      if (!this.#isAllowed()) {
+        this.#disarm();
+        return;
+      }
+      if (subscription === null || subscription === undefined) throw new Error("no push subscription");
+      const token = JSON.stringify(subscription);
+      if (typeof token !== "string" || token === "" || token === "null") throw new Error("invalid push subscription");
+      this.#disarm();
+      this.#ways.give(token);
     } catch {
+      if (!this.#isAllowed()) {
+        this.#disarm();
+        return;
+      }
       // Not now: the page shows notices alone while it is open, and tries again on backoff, online, or visibility.
       this.#waiting = true;
     }
   }
+}
+
+function decodeVapidKey(vapid: unknown): Uint8Array<ArrayBuffer> {
+  if (typeof vapid !== "string") throw new Error("no push key");
+  const clean = vapid.trim();
+  if (clean === "") throw new Error("no push key");
+  const b64 = clean.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+  const key = Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
+  if (key.length === 0) throw new Error("empty push key");
+  return key;
 }
