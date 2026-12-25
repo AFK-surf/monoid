@@ -149,7 +149,7 @@ fn stt_device_open_k(d : SttDevice, ask : sync::SttDeviceAsk, told : sync::SttDe
   }
   let keys : Array[String] = []
   for sd in m.capabilities.secrets {
-    if sd.inject is Some(_) && !keys.contains(sd.key) {
+    if sd.inject is Some(_) && sd.signin.is_none() && !keys.contains(sd.key) {
       keys.push(sd.key)
     }
   }

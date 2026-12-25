@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "id": "monoid.example.view-signin",
+  "version": "0.1.0",
+  "name": "Sign-in view",
+  "summary": "A page that signs its person in with their own account and says who they are.",
+  "abi": "monoid-plugin-v1",
+  "apiVersions": { "views.main_page": "v1alpha2" },
+  "wasm": { "file": "plugin.wasm", "sha256": "136b1ed283770acbe91b1f7a09c4a0eb2f621b7b5085a2f86024649e18c0e761", "profile": "core1+bulk+signext" },
+  "contributes": {
+    "views": [{ "slot": "main_page", "id": "who", "title": "Who am I", "icon": "chart" }]
+  },
+  "capabilities": {
+    "http": { "outbound": ["https://api.example.com/*"] },
+    "secrets": [
+      {
+        "key": "account",
+        "label": "Example",
+        "mode": "signin",
+        "signin": { "flow": "device", "site": "example.com", "clientId": "Iv23.example", "codeUrl": "https://example.com/login/device/code", "tokenUrl": "https://example.com/login/oauth/access_token" },
+        "inject": { "hosts": ["api.example.com"], "header": "Authorization", "prefix": "Bearer " }
+      }
+    ]
+  },
+  "limits": { "maxMemoryPages": 64, "fuelPerCall": 4000000, "maxAsyncSteps": 4, "maxConcurrentOps": 2 }
+}

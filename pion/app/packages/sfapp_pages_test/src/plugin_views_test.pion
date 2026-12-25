@@ -53,6 +53,16 @@ fn pvw_said(t : ui::Tester) -> String {
   collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ")
 }
 
+/// Taps the words `said` standing alone (tap_text takes the first that has them).
+fn pvw_tap(t : ui::Tester, said : String) -> Unit {
+  for w in t.words() {
+    if w.0 == said {
+      return t.tap(w.1 + w.3 / 2.0, w.2 + w.4 / 2.0)
+    }
+  }
+  panic("no " + said + ": " + pvw_said(t))
+}
+
 fn pvw_view() -> sfbase::PluginView {
   sfbase::plugin_view_of("ws1", "st1", pvw_plugin, "counter")
 }
@@ -548,4 +558,32 @@ test "plugin views: rail and view station selection skips non-plugin stations an
   if asked_stations.contains("st-node") { panic("must not query non-plugin station: " + asked_stations.join(",")) }
   if sfbase::plugin_views_station(src, "ws1") != "st1" { panic("fallback station: " + sfbase::plugin_views_station(src, "ws1")) }
   if !sfdesk::rail_items(src, "ws1").contains(place) { panic("rail place shown after fallback: " + sfdesk::rail_items(src, "ws1").join(",")) }
+}
+
+///|
+test "plugin views: a page that signs its person in shows the app's own code in its place, narrow and wide, and goes back" {
+  for c in [("plugin-view-signin", 1440.0), ("settings-plugin-view:st1#monoid.example.view-signin/who", 390.0), ("settings-plugin-view:st1#monoid.example.view-signin/who", 320.0)] {
+    let calls : Array[String] = []
+    let (t, _) = pvw_tester(c.0, c.1, [], calls)
+    if t.find("没有登录") is Option::None { panic(c.0 + ": its page signed out: " + pvw_said(t)) }
+    pvw_tap(t, "登录")
+    t.run_for(ui::move_most_ms)
+    if t.find("WDJB-") is Option::None || t.find("MJHT") is Option::None || !pvw_said(t).contains("example.com") || t.find("没有登录") is Some(_) { panic(c.0 + ": the code in its place: " + pvw_said(t)) }
+    if !(pvw_audit(t) == []) { panic(c.0 + " audit: " + pvw_audit(t).join(" ; ")) }
+    t.tap_text("取消")
+    t.run_for(ui::move_most_ms)
+    if t.find("MJHT") is Some(_) || !pvw_said(t).contains("signin_cancelled") || !calls.contains("plugin.view.signin.cancel") { panic(c.0 + ": closed: " + pvw_said(t)) }
+  }
+  let (t, _) = pvw_tester("plugin-view-signin-web", 1440.0, [], [])
+  pvw_tap(t, "登录")
+  t.run_for(ui::move_most_ms)
+  if !pvw_said(t).contains("浏览器里不能登录") || t.find("关闭") is Option::None { panic("in a browser: " + pvw_said(t)) }
+  if !(pvw_audit(t) == []) { panic("web audit: " + pvw_audit(t).join(" ; ")) }
+}
+
+///|
+test "plugin views: a plugin's page says whose account it uses and where it goes" {
+  let (t, _) = pvw_tester("settings-plugin:st1#monoid.example.view-signin", 390.0, [], [])
+  if !pvw_said(t).contains("使用各人自己的账号") || !pvw_said(t).contains("api.example.com") { panic("its permissions: " + pvw_said(t)) }
+  if !(pvw_audit(t) == []) { panic("audit: " + pvw_audit(t).join(" ; ")) }
 }

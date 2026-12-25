@@ -6668,6 +6668,15 @@ let words_keys : String =
 "web-pages.plugins.view.removed\u{1e}" +
 "web-pages.plugins.view.section\u{1e}" +
 "web-pages.plugins.view.sectionNote\u{1e}" +
+"web-pages.plugins.view.signin.asking\u{1e}" +
+"web-pages.plugins.view.signin.copy\u{1e}" +
+"web-pages.plugins.view.signin.elsewhere\u{1e}" +
+"web-pages.plugins.view.signin.lead\u{1e}" +
+"web-pages.plugins.view.signin.note\u{1e}" +
+"web-pages.plugins.view.signin.open\u{1e}" +
+"web-pages.plugins.view.signin.openAgain\u{1e}" +
+"web-pages.plugins.view.signin.runOnly\u{1e}" +
+"web-pages.plugins.view.signin.title\u{1e}" +
 "web-pages.plugins.view.unopened\u{1e}" +
 "web-pages.plugins.webOff\u{1e}" +
 "web-pages.plugins.ws.about.disabled\u{1e}" +
@@ -6719,6 +6728,8 @@ let words_keys : String =
 "web-pages.plugins.ws.perm.secretInject\u{1e}" +
 "web-pages.plugins.ws.perm.secretInjectNote\u{1e}" +
 "web-pages.plugins.ws.perm.secretRaw\u{1e}" +
+"web-pages.plugins.ws.perm.secretSignin\u{1e}" +
+"web-pages.plugins.ws.perm.secretSigninNote\u{1e}" +
 "web-pages.plugins.ws.perm.tool\u{1e}" +
 "web-pages.plugins.ws.perm.uiFile\u{1e}" +
 "web-pages.plugins.ws.perm.uiService\u{1e}" +
@@ -12326,6 +12337,15 @@ let en_packed : String =
 "This plugin or its view is no longer in the workspace, so the view was closed.\u{1e}" +
 "Views\u{1e}" +
 "On a wide screen they stay in the sidebar; open one here.\u{1e}" +
+"Getting a code from {site}…\u{1e}" +
+"Copy code\u{1e}" +
+"You can't sign in from a browser. Open this in the desktop or mobile app. A sign-in stays on the device it was made on, so each new device asks again.\u{1e}" +
+"Enter this code on the {site} page that opens. This continues by itself once you confirm there.\u{1e}" +
+"Your sign-in stays on this device. The plugin and other members never see it. On another device you sign in again.\u{1e}" +
+"Copy and open page\u{1e}" +
+"Open page again\u{1e}" +
+"This device has no safe place to keep the sign-in. You'll sign in again after you quit the app.\u{1e}" +
+"{plugin} wants you to sign in to {site}\u{1e}" +
 "The plugin's view didn't open: {error}.\u{1e}" +
 "The browser has no built-in plugins. Turn on Workspace plugins in Experimental features to manage the plugins installed in your workspace here.\u{1e}" +
 "The plugin is turned off for the whole workspace and runs on no station.\u{1e}" +
@@ -12377,6 +12397,8 @@ let en_packed : String =
 "Secrets used on its behalf\u{1e}" +
 "“{label}”, sent only to {hosts}; the plugin never sees it\u{1e}" +
 "Reads secrets in plain text\u{1e}" +
+"Use each person's own account\u{1e}" +
+"{site}, sent only to {hosts}, kept on the person's own devices\u{1e}" +
 "Tools for agents\u{1e}" +
 "Embeds station static files\u{1e}" +
 "Embeds station web services\u{1e}" +
@@ -17972,6 +17994,15 @@ let ja_packed : String =
 "このプラグインまたはそのビューはワークスペースにないため、ビューを閉じました。\u{1e}" +
 "ビュー\u{1e}" +
 "広い画面ではサイドバーに常駐します。ここから開けます。\u{1e}" +
+"{site} からコードを取得しています…\u{1e}" +
+"コードをコピー\u{1e}" +
+"ブラウザではサインインできません。デスクトップ版かモバイル版のアプリで開いてください。サインインはそれを行ったデバイスにだけ残るため、新しいデバイスではもう一度必要です。\u{1e}" +
+"開いた {site} のページでこのコードを入力してください。確認すると自動的に続きます。\u{1e}" +
+"サインインはこのデバイスにだけ保存され、プラグインやほかのメンバーには見えません。別のデバイスではもう一度サインインします。\u{1e}" +
+"コピーして開く\u{1e}" +
+"もう一度開く\u{1e}" +
+"このデバイスにはサインインを安全に保存する場所がありません。アプリを終了すると、もう一度サインインが必要です。\u{1e}" +
+"「{plugin}」が {site} へのサインインを求めています\u{1e}" +
 "プラグインのビューを開けませんでした：{error}。\u{1e}" +
 "ブラウザーには組み込みプラグインはありません。「実験的機能」で「ワークスペースのプラグイン」をオンにすると、ここでワークスペースのプラグインを管理できます。\u{1e}" +
 "プラグインはワークスペース全体で無効になっており、どの station でも動作しません。\u{1e}" +
@@ -18023,6 +18054,8 @@ let ja_packed : String =
 "代理で使うシークレット\u{1e}" +
 "「{label}」、{hosts} にだけ送信。プラグインは平文を見られません\u{1e}" +
 "シークレットを平文で読み取り\u{1e}" +
+"各自のアカウントを使用\u{1e}" +
+"{site}、送信先は {hosts} のみ、本人のデバイスにだけ保存\u{1e}" +
 "エージェント向けツール\u{1e}" +
 "Station の静的ファイルを埋め込む\u{1e}" +
 "Station の Web サービスを埋め込む\u{1e}" +
@@ -23618,6 +23651,15 @@ let ko_packed : String =
 "이 플러그인 또는 보기가 워크스페이스에 없어 보기를 닫았습니다.\u{1e}" +
 "보기\u{1e}" +
 "넓은 화면에서는 사이드바에 늘 표시됩니다. 여기서 열 수 있습니다.\u{1e}" +
+"{site}에서 코드를 받는 중…\u{1e}" +
+"코드 복사\u{1e}" +
+"브라우저에서는 로그인할 수 없습니다. 데스크톱 또는 모바일 앱에서 여세요. 로그인은 로그인한 기기에만 남으므로 새 기기에서는 다시 로그인해야 합니다.\u{1e}" +
+"열린 {site} 페이지에 이 코드를 입력하세요. 확인하면 자동으로 계속됩니다.\u{1e}" +
+"로그인은 이 기기에만 저장되며 플러그인이나 다른 멤버는 볼 수 없습니다. 다른 기기에서는 다시 로그인해야 합니다.\u{1e}" +
+"복사하고 열기\u{1e}" +
+"다시 열기\u{1e}" +
+"이 기기에는 로그인을 안전하게 보관할 곳이 없습니다. 앱을 종료하면 다시 로그인해야 합니다.\u{1e}" +
+"「{plugin}」에서 {site} 계정 로그인을 요청합니다\u{1e}" +
 "플러그인 보기를 열지 못했습니다: {error}.\u{1e}" +
 "브라우저에는 기본 제공 플러그인이 없습니다. 「실험적 기능」에서 「워크스페이스 플러그인」을 켜면 여기서 워크스페이스에 설치된 플러그인을 관리할 수 있습니다.\u{1e}" +
 "플러그인이 워크스페이스 전체에서 꺼져 있어 어떤 station에서도 실행되지 않습니다.\u{1e}" +
@@ -23669,6 +23711,8 @@ let ko_packed : String =
 "대신 사용하는 비밀 값\u{1e}" +
 "“{label}”, {hosts}에만 전송되며 플러그인은 원문을 볼 수 없음\u{1e}" +
 "비밀 값을 원문으로 읽기\u{1e}" +
+"각자의 계정 사용\u{1e}" +
+"{site}, {hosts}에만 전송, 본인 기기에만 저장\u{1e}" +
 "에이전트용 도구\u{1e}" +
 "Station 정적 파일 임베드\u{1e}" +
 "Station 웹 서비스 임베드\u{1e}" +
@@ -29264,6 +29308,15 @@ let zh_packed : String =
 "这个插件或它的视图已不在工作区，视图已关闭。\u{1e}" +
 "视图\u{1e}" +
 "在大屏上它们常驻侧边条，在这里点开查看。\u{1e}" +
+"正在向 {site} 要登录码…\u{1e}" +
+"复制登录码\u{1e}" +
+"浏览器里不能登录，请在电脑或手机 app 里打开。登录只留在登录时用的那台设备上，在别处登录过也要在新设备上再登录一次。\u{1e}" +
+"在打开的 {site} 页面里输入这个登录码，确认后这里会自动继续。\u{1e}" +
+"登录只留在这台设备上，插件看不到，也不会给工作区里的其他人。换一台设备要再登录一次。\u{1e}" +
+"复制并打开网页\u{1e}" +
+"再次打开网页\u{1e}" +
+"这台设备没有安全的地方保存登录，退出 app 后需要重新登录。\u{1e}" +
+"「{plugin}」要登录你的 {site} 账号\u{1e}" +
 "插件视图没能打开：{error}。\u{1e}" +
 "浏览器里没有内置插件。在「实验性功能」里打开「工作区插件」后，可以在这里管理工作区安装的插件。\u{1e}" +
 "插件已在整个工作区停用，不会在任何 station 上运行。\u{1e}" +
@@ -29315,6 +29368,8 @@ let zh_packed : String =
 "代为使用密钥\u{1e}" +
 "「{label}」，只发往 {hosts}，插件看不到明文\u{1e}" +
 "读取密钥明文\u{1e}" +
+"使用各人自己的账号\u{1e}" +
+"{site}，只发往 {hosts}，登录只留在本人的设备上\u{1e}" +
 "向智能体提供工具\u{1e}" +
 "嵌入 Station 静态文件\u{1e}" +
 "嵌入 Station Web 服务\u{1e}" +
@@ -34910,6 +34965,15 @@ let zh_tw_packed : String =
 "這個外掛或它的視圖已不在工作區，視圖已關閉。\u{1e}" +
 "視圖\u{1e}" +
 "在大螢幕上它們常駐側邊欄，在這裡點開查看。\u{1e}" +
+"正在向 {site} 要登入碼…\u{1e}" +
+"複製登入碼\u{1e}" +
+"瀏覽器裡不能登入，請在電腦或手機 app 裡開啟。登入只留在登入時用的那台裝置上，在別處登入過也要在新裝置上再登入一次。\u{1e}" +
+"在開啟的 {site} 頁面裡輸入這個登入碼，確認後這裡會自動繼續。\u{1e}" +
+"登入只留在這台裝置上，外掛看不到，也不會給工作區裡的其他人。換一台裝置要再登入一次。\u{1e}" +
+"複製並開啟網頁\u{1e}" +
+"再次開啟網頁\u{1e}" +
+"這台裝置沒有安全的地方儲存登入，結束 app 後需要重新登入。\u{1e}" +
+"「{plugin}」要登入你的 {site} 帳號\u{1e}" +
 "外掛視圖沒能開啟：{error}。\u{1e}" +
 "瀏覽器裡沒有內建外掛。在「實驗性功能」裡開啟「工作區外掛」後，可以在這裡管理工作區安裝的外掛。\u{1e}" +
 "外掛已在整個工作區停用，不會在任何 station 上執行。\u{1e}" +
@@ -34961,6 +35025,8 @@ let zh_tw_packed : String =
 "代為使用金鑰\u{1e}" +
 "「{label}」，只傳往 {hosts}，外掛看不到明文\u{1e}" +
 "讀取金鑰明文\u{1e}" +
+"使用各人自己的帳號\u{1e}" +
+"{site}，只送往 {hosts}，登入只留在本人的裝置上\u{1e}" +
 "向智慧體提供工具\u{1e}" +
 "嵌入 Station 靜態檔案\u{1e}" +
 "嵌入 Station Web 服務\u{1e}" +
@@ -37579,6 +37645,12 @@ let tab_viewers : collections::OrderedMap[String, TabViewer] = collections::orde
 
 // origin: viewer_tab.mbt:221:1:49:49
 let tab_viewer_revokes : signals::Signal[Int] = signals::signal(0)
+
+let init_plugin_views : Unit = {
+  // (what a view shows may be its person's own: gone with them)
+  on_account_revoked(fn(owner) { if owner != "" { plugin_views_owner_left(owner, "") } })
+  on_workspace_owner_change(fn(ws, old, _) { plugin_views_owner_left(old, ws) })
+}
 
 // What is asked of an account's stations, and the watch of a chat's move, belong to that account.
 let init_asks : Unit = {

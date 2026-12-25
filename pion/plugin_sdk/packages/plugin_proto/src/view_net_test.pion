@@ -1,0 +1,146 @@
+// What a view's `v1alpha2` adds: its own HTTP requests and its person's sign-in (a `signin` secret), held here to the
+// manifest that declares it, the grants that cut it, and what no plugin may do with it.
+
+fn vn_signin(site : String, code : String, token : String, host : String) -> String {
+  "\"signin\":{\"flow\":\"device\",\"site\":\"" + site + "\",\"clientId\":\"Iv23.test\",\"codeUrl\":\"" + code + "\",\"tokenUrl\":\"" + token +
+  "\"},\"inject\":{\"hosts\":[\"" +
+  host +
+  "\"],\"header\":\"Authorization\",\"prefix\":\"Bearer \"}"
+}
+
+let VN_CODE : String = "https://example.com/login/device/code"
+
+let VN_TOKEN : String = "https://example.com/login/oauth/access_token"
+
+fn vn_text(api : String, secret : String) -> String {
+  "{\"schema\":1,\"id\":\"monoid.test.pulls\",\"version\":\"0.1.0\",\"name\":\"Pulls\",\"abi\":\"monoid-plugin-v1\",\"apiVersions\":{\"views.main_page\":\"" + api +
+  "\"},\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"" +
+  rep0() +
+  "\"},\"contributes\":{\"views\":[{\"slot\":\"main_page\",\"id\":\"pulls\",\"title\":\"Pulls\",\"icon\":\"chart\"}]},\"capabilities\":{" +
+  "\"http\":{\"outbound\":[\"https://api.example.com/*\",\"https://example.com/*\",\"https://other.org/*\"]}," +
+  "\"secrets\":[{\"key\":\"account\",\"label\":\"Example\",\"mode\":\"signin\"," +
+  secret +
+  "}]}}"
+}
+
+fn vn_m(api : String) -> Manifest {
+  mf_parsed(vn_text(api, vn_signin("example.com", VN_CODE, VN_TOKEN, "api.example.com")))
+}
+
+fn vn_get(url : String, secret : String) -> Effect {
+  Effect::HttpRequest(1L, "GET", url, [], "", secret, BODY_UTF8)
+}
+
+fn vn_code(r : Result[Unit, PolicyError]) -> String {
+  match r {
+    Ok(_) => ""
+    Err(e) => e.code
+  }
+}
+
+test "view net: a sign-in is declared with its site, and every address and host of it is that site's" {
+  let m = vn_m("v1alpha2")
+  match signin_of(m, "account") {
+    Some(s) => ck(s.site == "example.com" && s.client_id == "Iv23.test" && s.code_url == VN_CODE && s.scopes.length() == 0, "read")
+    None => panic("no sign-in")
+  }
+  let sec = "capabilities.secrets[0]."
+  let bad = [
+    (vn_signin("example.com", "https://evil.org/login/device/code", VN_TOKEN, "api.example.com"), sec + "signin.codeUrl#invalid"),
+    (vn_signin("example.com", VN_CODE, "https://notexample.com/token", "api.example.com"), sec + "signin.tokenUrl#invalid"),
+    (vn_signin("example.com", "http://example.com/login/device/code", VN_TOKEN, "api.example.com"), sec + "signin.codeUrl#invalid"),
+    (vn_signin("example.com", VN_CODE, "https://example.com:8443/token", "api.example.com"), sec + "signin.tokenUrl#invalid"),
+    (vn_signin("example.com", VN_CODE, "https://example.com/token?x=1", "api.example.com"), sec + "signin.tokenUrl#invalid"),
+    (vn_signin("example.com", VN_CODE, VN_TOKEN, "other.org"), sec + "inject.hosts[0]#invalid"),
+    (vn_signin("github.io", VN_CODE, VN_TOKEN, "api.example.com"), sec + "signin.site#invalid"),
+    (vn_signin("com", VN_CODE, VN_TOKEN, "api.example.com"), sec + "signin.site#invalid"),
+    ("\"inject\":{\"hosts\":[\"api.example.com\"]}", sec + "signin#missing"),
+    (vn_signin("example.com", VN_CODE, VN_TOKEN, "api.example.com").replace("\"device\"", "\"password\""), sec + "signin.flow#invalid"),
+    (vn_signin("example.com", VN_CODE, VN_TOKEN, "api.example.com").replace("Iv23.test", "Iv23 test"), sec + "signin.clientId#invalid"),
+    (vn_signin("example.com", VN_CODE, VN_TOKEN, "api.example.com").replace("\"flow\"", "\"secret\":\"x\",\"flow\""), sec + "signin.secret#unknown_key"),
+  ]
+  for b in bad {
+    refused(vn_text("v1alpha2", b.0), b.1)
+  }
+  let good = vn_text("v1alpha2", vn_signin("example.com", VN_CODE, VN_TOKEN, "api.example.com"))
+  refused(good.replace("\"mode\":\"signin\"", "\"mode\":\"inject\""), sec + "signin#invalid")
+  refused(
+    good.replace("\"views\":[{\"slot\":\"main_page\",\"id\":\"pulls\",\"title\":\"Pulls\",\"icon\":\"chart\"}]", "\"tools\":[{\"name\":\"a\",\"description\":\"d\"}]"),
+    sec + "signin#unused",
+  )
+}
+
+test "view net: a v1alpha1 view reaches nothing, a v1alpha2 one its manifest's hosts" {
+  let (old, new) = (vn_m("v1alpha1"), vn_m("v1alpha2"))
+  let get = vn_get("https://api.example.com/user", "account")
+  ck(vn_code(check_effect(old, OpClass::Ui, get)) == "effect_forbidden", "v1alpha1 http")
+  ck(vn_code(check_effect(old, OpClass::Ui, Effect::UiSignin(1L, "account", "status"))) == "effect_forbidden", "v1alpha1 sign-in")
+  ck(surface_capabilities(old, OpClass::Ui) == ["ui.tree", "ui.patch_state"], "v1alpha1 told nothing new")
+  ck(vn_code(check_effect(new, OpClass::Ui, get)) == "", "v1alpha2 http")
+  ck(vn_code(check_effect(new, OpClass::Ui, vn_get("https://nowhere.org/", ""))) == "not_allowed", "outside its list")
+  ck(vn_code(check_effect(new, OpClass::Ui, Effect::KvGet(1L, "k"))) == "effect_forbidden", "nothing else is a view's")
+  ck(vn_code(check_effect(new, OpClass::Ui, Effect::WsConnect(1L, "wss://api.example.com/", ""))) == "effect_forbidden", "no socket")
+  ck(surface_capabilities(new, OpClass::Ui) == ["net.http", "secret.signin", "ui.tree", "ui.patch_state"], "told")
+  for a in ["status", "begin", "out"] {
+    ck(vn_code(check_effect(new, OpClass::Ui, Effect::UiSignin(1L, "account", a))) == "", a)
+  }
+  ck(vn_code(check_effect(new, OpClass::Ui, Effect::UiSignin(1L, "account", "read"))) == "signin_action", "no other action")
+  ck(vn_code(check_effect(new, OpClass::Ui, Effect::UiSignin(1L, "other", "begin"))) == "signin_unknown", "no other secret")
+  for c in [OpClass::Tool, OpClass::Connect, OpClass::Hook, OpClass::Cred, OpClass::Stt, OpClass::Sched] {
+    ck(vn_code(check_effect(new, c, Effect::UiSignin(1L, "account", "begin"))) == "effect_forbidden", "a view's alone: " + op_class_name(c))
+  }
+}
+
+test "view net: a sign-in's token goes with its view's requests to its hosts alone" {
+  let m = vn_m("v1alpha2")
+  ck(vn_code(check_effect(m, OpClass::Ui, vn_get("https://other.org/x", "account"))) == "secret_host", "another host")
+  ck(vn_code(check_effect(m, OpClass::Ui, vn_get("https://example.com/x", "account"))) == "secret_host", "the site itself, not named")
+  ck(vn_code(check_effect(m, OpClass::Tool, vn_get("https://api.example.com/user", "account"))) == "secret_surface", "a tool never carries it")
+  let own = Effect::HttpRequest(1L, "GET", "https://api.example.com/user", [Header::{ name: "authorization", value: "x" }], "", "account", BODY_UTF8)
+  ck(vn_code(check_effect(m, OpClass::Ui, own)) == "secret_header_collision", "its header is the host's")
+  let inject = mf_parsed(
+    vn_text("v1alpha2", "\"inject\":{\"hosts\":[\"api.example.com\"]}").replace("\"mode\":\"signin\"", "\"mode\":\"inject\""),
+  )
+  ck(vn_code(check_effect(inject, OpClass::Ui, vn_get("https://api.example.com/user", "account"))) == "secret_surface", "a workspace's key is not a view's")
+  match parse_url("https://api.example.com/a") {
+    Ok(from) => {
+      ck(check_redirect(m, NetKind::Http, from, "https://other.org/a", "account") is Err(_), "a redirect takes it nowhere else")
+      ck(check_redirect(m, NetKind::Http, from, "/b", "account") is Ok(_), "the same host")
+    }
+    Err(e) => panic(e)
+  }
+}
+
+test "view net: a plugin never asks its sign-in's addresses itself, however it spells them" {
+  let m = vn_m("v1alpha2")
+  for u in [
+    VN_CODE, VN_TOKEN, "https://example.com/login/device/code/", "https://example.com/Login/Device/Code", "https://example.com//login//device/code",
+    "https://example.com/login/device/c%6fde", "https://example.com/login/oauth/access%5Ftoken?x=1", "https://api.example.com/login/oauth/access_token",
+  ] {
+    ck(vn_code(check_effect(m, OpClass::Ui, vn_get(u, ""))) == "signin_address", u)
+  }
+  match parse_url("https://example.com/a") {
+    Ok(from) => ck(check_redirect(m, NetKind::Http, from, "/login/device/code", "") is Err(_), "nor by a redirect")
+    Err(e) => panic(e)
+  }
+  for u in ["https://example.com/login", "https://api.example.com/repos/a/b/contents/x%20y", "https://other.org/login/device/code"] {
+    ck(vn_code(check_effect(m, OpClass::Ui, vn_get(u, ""))) == "", "its own requests: " + u)
+  }
+}
+
+test "view net: a sign-in is a grant of its own, said with its site, and one left out is gone" {
+  let m = vn_m("v1alpha2")
+  let mut seen = false
+  for p in permissions(m) {
+    if p.key == "secret.signin" {
+      seen = p.params == ["account", "Example", "example.com", "api.example.com"] && p.tier == Tier::Tier2Networked
+    }
+    ck(p.key != "secret.inject", "never asked as a workspace's key")
+  }
+  ck(seen, "asked")
+  match effective_of_grants(m, full_grants(m)) {
+    Ok(e) => ck(signin_of(e, "account").is_some(), "granted")
+    Err(why) => panic(why)
+  }
+  ck(signin_of(effective_manifest(m, ["net.http", "secret.inject:account", "ui.view:main_page:Pulls"]), "account").is_none(), "another grant is not it")
+}

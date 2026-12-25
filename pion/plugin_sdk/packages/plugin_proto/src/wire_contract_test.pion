@@ -49,7 +49,7 @@ fn wc_without(j : Json, key : String) -> Json {
 test "wire contract: every operation's id, point and top-level request and answer keys" {
   // (op, class, point, request keys, keys a host may add, answer data keys)
   let frozen = [
-    (0x00FF, "async", "", "state,results,nowMs", "config", ""),
+    (0x00FF, "async", "", "state,results,nowMs", "config,view", ""),
     (0x0101, "sched", "sched", "workload,tier,nowMs,request,count,targets,accounts,candidates,hostApi,capabilities", "", "keep"),
     (0x0102, "sched", "sched", "workload,tier,nowMs,request,count,targets,accounts,candidates,hostApi,capabilities", "", "scores"),
     (0x0103, "sched", "sched", "workload,event,nowMs,request,targets,accounts,hostApi,capabilities", "session", "action"),
@@ -172,13 +172,14 @@ test "wire contract: every effect's kind, the keys hosts write and those it cann
     (Effect::UiStationRpc(11L, "refresh", obj([])), "ui_rpc", "id,kind,op,payload", "id,kind,op"),
     (Effect::UiEmbed("service", "devbox", "daily-board", ""), "ui_embed", "kind,embedKind,station,jobName", "kind,embedKind,station,jobName"),
     (Effect::UiEmbed("file", "devbox", "board/today.html", "workspace"), "ui_embed", "kind,embedKind,station,root,path", "kind,embedKind,station,root,path"),
+    (Effect::UiSignin(16L, "account", "begin"), "ui_signin", "id,kind,key,action", "id,kind,key,action"),
     (Effect::EmitTranscript(12L, 3L, "你好", true), "emit_transcript", "id,kind,segment,text,final", "id,kind,segment,text,final"),
     // (the optional keys are written only where they are not the default, so an old effect's wire stays as it was)
     (Effect::HttpRequest(13L, "POST", "https://a.example.com/x", [], "AAEC", "", BODY_BASE64), "http", "id,kind,method,url,headers,body,secretRef,bodyEncoding", "id,kind,method,url"),
     (Effect::WsSend(14L, 9L, "AAEC", true, ""), "ws_send", "id,kind,conn,payload,binary", "id,kind,conn,payload"),
     (Effect::WsSend(15L, 9L, "{\"token\":\"{{MONOID_SECRET}}\"}", false, "tok"), "ws_send", "id,kind,conn,payload,secretRef", "id,kind,conn,payload"),
   ]
-  ck(frozen.length() == 20, "every variant of Effect, and all optional keys")
+  ck(frozen.length() == 21, "every variant of Effect, and all optional keys")
   for f in frozen {
     let (e, kind, written, required) = f
     let j = effect_json(e)

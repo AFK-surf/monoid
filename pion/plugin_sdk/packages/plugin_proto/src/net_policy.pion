@@ -752,6 +752,64 @@ fn net_of(m : Manifest, kind : NetKind) -> NetCap {
   }
 }
 
+/// Whether `host` is `site` or a subdomain of it.
+pub fn is_site_host(site : String, host : String) -> Bool {
+  site.length() > 0 && (host == site || host.ends_with("." + site))
+}
+
+/// The path as a server may read it: percent-decoded, lowercase, its slashes run together and none at its end.
+fn plain_path(path : String) -> String {
+  let low = ascii_lower(path)
+  let sb = StringBuilder::new()
+  let mut i = 0
+  let mut slash = false
+  while i < low.length() {
+    let mut c = low.code_unit_at(i) & 0xFF
+    if c == 37 && i + 2 < low.length() {
+      let (h, l) = (hex_val(low.code_unit_at(i + 1) & 0xFF), hex_val(low.code_unit_at(i + 2) & 0xFF))
+      if h >= 0 && l >= 0 {
+        c = h * 16 + l
+        i = i + 2
+      }
+    }
+    i = i + 1
+    if c == 47 {
+      slash = true
+    } else {
+      if slash {
+        sb.write_string("/")
+        slash = false
+      }
+      sb.write_byte((if c >= 65 && c <= 90 { c + 32 } else { c }) as Byte)
+    }
+  }
+  sb.to_string()
+}
+
+/// Refuses a plugin's own request to an address its manifest signs people in by: the host alone runs a sign-in, so
+/// the plugin is never answered with a token itself, however it spells the path and whichever of the site's hosts it
+/// names.
+fn check_signin_address(m : Manifest, u : ParsedUrl) -> Result[Unit, PolicyError] {
+  for s in m.capabilities.secrets {
+    match s.signin {
+      Some(sp) =>
+      if is_site_host(sp.site, u.host) {
+        for a in [sp.code_url, sp.token_url] {
+          match parse_url(a) {
+            Ok(x) =>
+            if plain_path(u.path) == plain_path(x.path) {
+              return Err(policy_err("signin_address", "only the host asks " + sp.site + " to sign a person in"))
+            }
+            Err(_) => return Err(policy_err("signin_address", "the sign-in's address is unreadable"))
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  Ok(())
+}
+
 /// Decides whether the plugin may open `url`; on success the parsed URL to connect to.
 pub fn check_outbound(m : Manifest, kind : NetKind, url : String) -> Result[ParsedUrl, PolicyError] {
   check_outbound_with(m, kind, url, NetOpts::station())
@@ -782,6 +840,7 @@ pub fn check_outbound_with(m : Manifest, kind : NetKind, url : String, opts : Ne
   if u.scheme != want {
     return Err(policy_err("scheme", "only " + want + ":// is allowed"))
   }
+  check_signin_address(m, u)?
   let net = net_of(m, kind)
   match u.ip {
     Some(ip) => if ip_blocked(ip, net.allow_private_ip) {

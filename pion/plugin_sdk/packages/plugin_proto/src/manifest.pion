@@ -168,12 +168,29 @@ pub struct InjectSpec {
   pub prefix : String
 }
 
+/// How a person signs in with their own account for a `signin` secret (OAuth 2.0 device flow, RFC 8628): the host
+/// asks `code_url` for a code, shows it, and asks `token_url` until the person entered it at `site`. Every address,
+/// and every host the token goes to (`inject.hosts`), is `site` or a subdomain of it, so the one name the person is
+/// shown is where their account goes.
+pub struct SigninSpec {
+  /// `device`.
+  pub flow : String
+  pub site : String
+  pub client_id : String
+  pub code_url : String
+  pub token_url : String
+  pub scopes : Array[String]
+}
+
 pub struct SecretDecl {
   pub key : String
   pub label : String
-  /// `inject` (host adds it to outbound headers; the plugin never sees it) or `raw`.
+  /// `inject` (host adds it to outbound headers; the plugin never sees it), `signin` (the token of the person's own
+  /// sign-in, kept on their device and added as an `inject` one is; a view's alone) or `raw`.
   pub mode : String
   pub inject : Option[InjectSpec]
+  /// Set exactly where `mode` is `signin`.
+  pub signin : Option[SigninSpec]
 }
 
 pub struct UiServiceTarget {
@@ -1063,6 +1080,65 @@ pub fn is_valid_ui_file_path(path : String) -> Bool {
   false
 }
 
+/// The longest client id and scope a sign-in names, and the most scopes.
+let MAX_SIGNIN_TEXT : Int = 128
+
+let MAX_SIGNIN_SCOPES : Int = 16
+
+fn parse_signin(v : V, j : Option[Json], p0 : String, hosts : Array[String]) -> Option[SigninSpec] {
+  let p = p0 + ".signin"
+  let sj = match j {
+    Some(sj) => sj
+    None => {
+      v.add(p, "missing", "a sign-in names its site, client id and addresses")
+      return None
+    }
+  }
+  if !check_keys(v, sj, p, ["flow", "site", "clientId", "codeUrl", "tokenUrl", "scopes"]) {
+    return None
+  }
+  let flow = req_str(v, sj, "flow", p)
+  if flow.length() > 0 && flow != "device" {
+    v.add(p + ".flow", "invalid", "must be `device`")
+  }
+  let site = req_str(v, sj, "site", p)
+  // (a name whose subdomains are strangers' says nothing of who gets the token)
+  if site.length() > 0 && (!is_valid_hostname(site) || site.index_of(".") < 0 || is_shared_suffix(site)) {
+    v.add(p + ".site", "invalid", "must be the service's own lowercase DNS name (`github.com`)")
+  }
+  let client_id = req_str(v, sj, "clientId", p)
+  if !is_printable_text(client_id, MAX_SIGNIN_TEXT) || client_id.index_of(" ") >= 0 {
+    v.add(p + ".clientId", "invalid", "at most " + MAX_SIGNIN_TEXT.to_string() + " bytes of printable text without spaces")
+  }
+  let address = fn(key : String) -> String {
+    let url = req_str(v, sj, key, p)
+    if url.length() > 0 {
+      let ok = match parse_url(url) {
+        Ok(u) => u.scheme == "https" && u.port == 443 && u.ip.is_none() && u.query.length() == 0 && u.path != "/" && is_site_host(site, u.host)
+        Err(_) => false
+      }
+      if !ok {
+        v.add(p + "." + key, "invalid", "must be an https:// address with a path on `" + site + "` or a subdomain of it")
+      }
+    }
+    url
+  }
+  let code_url = address("codeUrl")
+  let token_url = address("tokenUrl")
+  let scopes = opt_str_list(v, sj, "scopes", p, MAX_SIGNIN_SCOPES)
+  for i, s in scopes {
+    if s.length() == 0 || !is_printable_text(s, MAX_SIGNIN_TEXT) || s.index_of(" ") >= 0 {
+      v.add(p + ".scopes[" + i.to_string() + "]", "invalid", "1.." + MAX_SIGNIN_TEXT.to_string() + " bytes of printable text without spaces")
+    }
+  }
+  for i, h in hosts {
+    if !is_site_host(site, h) {
+      v.add(p0 + ".inject.hosts[" + i.to_string() + "]", "invalid", "a sign-in's token goes only to `" + site + "` and its subdomains")
+    }
+  }
+  Some(SigninSpec::{ flow, site, client_id, code_url, token_url, scopes })
+}
+
 fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
   let none = Capabilities::{
     http: NetCap::{ outbound: [], allow_private_ip: false },
@@ -1126,7 +1202,7 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
       let keys : Map[String, Bool] = Map([])
       for i, x in xs {
         let p = "capabilities.secrets[" + i.to_string() + "]"
-        if !check_keys(v, x, p, ["key", "label", "mode", "inject"]) {
+        if !check_keys(v, x, p, ["key", "label", "mode", "inject", "signin"]) {
           continue
         }
         let key = req_str(v, x, "key", p)
@@ -1143,7 +1219,8 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
         }
         let mode = opt_str(v, x, "mode", p, "inject")
         let mut inject : Option[InjectSpec] = None
-        if mode == "inject" {
+        let mut signin : Option[SigninSpec] = None
+        if mode == "inject" || mode == "signin" {
           match jget(x, "inject") {
             Some(ij) =>
             if check_keys(v, ij, p + ".inject", ["hosts", "header", "prefix"]) {
@@ -1180,9 +1257,18 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
             v.add(p + ".inject", "invalid", "a raw secret has no injection rule")
           }
         } else {
-          v.add(p + ".mode", "invalid", "must be `inject` or `raw`")
+          v.add(p + ".mode", "invalid", "must be `inject`, `signin` or `raw`")
         }
-        secrets.push(SecretDecl::{ key, label, mode, inject })
+        if mode == "signin" {
+          let hosts = match inject {
+            Some(i) => i.hosts
+            None => []
+          }
+          signin = parse_signin(v, jget(x, "signin"), p, hosts)
+        } else if jget(x, "signin").is_some() {
+          v.add(p + ".signin", "invalid", "only a `signin` secret says how a person signs in")
+        }
+        secrets.push(SecretDecl::{ key, label, mode, inject, signin })
       }
     }
     Some(_) => v.add("capabilities.secrets", "type", "must be an array")
@@ -1413,6 +1499,13 @@ pub fn parse_manifest_json(j : Json) -> Result[Manifest, Array[Issue]] {
   contributes.connect.is_none() &&
   contributes.tools.length() == 0 {
     v.add("capabilities.schedSignal", "unused", "schedule signals are written from hooks, tools, connects or providers")
+  }
+  if contributes.views.length() == 0 && unknown_points.length() == 0 {
+    for i, s in capabilities.secrets {
+      if s.signin.is_some() {
+        v.add("capabilities.secrets[" + i.to_string() + "].signin", "unused", "only a view has its person sign in")
+      }
+    }
   }
   if (capabilities.ui_services.length() > 0 || capabilities.ui_files.length() > 0) && unknown_points.length() == 0 {
     let mut has_main_page = false

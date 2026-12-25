@@ -1,0 +1,1306 @@
+// The host a workspace plugin's view reaches the network by (`sync`'s `PluginNetHost`, cc_plugin_view_net.pion): its
+// requests made from this person's own device over the core's shell (`stt_net_of_shell`, as a speech-to-text provider's),
+// and the person's own sign-ins to the service a plugin names (a `signin` secret: OAuth's device flow, RFC 8628).
+//
+// A request is held to the plugin's own manifest cut to its grants by `plugin_proto`'s `check_effect_with`, never to a
+// private address whatever the manifest says (the network here is the person's home or office, not a station's); every
+// address its host resolves to is checked and the request goes to the one checked. A redirect is followed for `GET` and
+// `HEAD` alone, each hop checked again as a request of its own; one leaving the host the token was for goes on without it.
+//
+// A sign-in's tokens are kept in the device's secure store (secure.pion, never asking the person) under a name hashed
+// of account, workspace, plugin and key, and where the store has nowhere safe to keep them (a Linux desktop without a
+// keyring, whose store is a file) in memory alone till the app ends: never in the clear on disk. Neither the plugin nor
+// the app is ever told one, and an answer echoing one is withheld. A record says what it was made for (`pvn_binding`:
+// the client's id, the addresses, the hosts it goes to), so a plugin updated keeps its sign-in and one that changed
+// where it goes has none. Which records there are is one document of ordinary storage (`pvn_doc_key`: names, whose, no
+// token), written before a token is kept and marked before one is deleted, so a deletion a stop cut short is done the
+// next time. Every read and write of the two goes one at a time (`turn`).
+//
+// A token near its end is refreshed once however many requests wait on it, the new one kept before any uses it (a
+// refresh token works once: two refreshes at once, or one lost, end the sign-in). Only the service's own word that it
+// takes the token no more ends a sign-in; a network down or a server failing never does. A refresh or a sign-in that ends
+// after its sign-in was let go of writes nothing (`PvnRec.gone`, `PvnFlow.over`).
+
+import "base_codec"
+import "crypto"
+import "effect"
+import "plugin_proto" as proto
+import "shell"
+import "sync"
+
+/// Requests of views out at once, and sign-ins under way at once.
+let pvn_requests_most : Int = 8
+
+let pvn_flows_most : Int = 4
+
+/// The most of an answer a view is handed: it reads it on the app's frame thread, by an interpreter.
+let pvn_answer_most : Int = 262144
+
+let pvn_redirects_most : Int = 5
+
+/// How long before a token's end it is refreshed.
+let pvn_early_ms : Int64 = 60000L
+
+/// The least time between two asks whether the person entered the code (RFC 8628's own), and what `slow_down` adds.
+let pvn_poll_least_s : Int64 = 5L
+
+/// The longest a sign-in stays open, whatever the service says.
+let pvn_flow_most_ms : Int64 = 1800000L
+
+/// The document of ordinary storage saying which sign-ins are kept on this device.
+let pvn_doc_key : String = "device/plugin-signins"
+
+/// What the host stands on: the network, the secure store, the document's storage, the clock, a timer and chance.
+struct PvnEnv {
+  net : SttNet
+  store : SttSecretStore
+  doc_read : ((sync::HostStorageRead) -> Unit) -> Unit
+  doc_write : (base_codec::Json, (Result[Unit, String]) -> Unit) -> Unit
+  now : () -> Int64
+  after : (Int, () -> Unit) -> Unit
+  random : (Int) -> Bytes
+}
+
+/// A sign-in's record as the document lists it: whose, its name in the store, the registry's epoch it was made at, and
+/// whether it is let go of (`gone`: its token deleted, or owed to be).
+struct PvnEntry {
+  account : String
+  ws : String
+  plugin : String
+  name : String
+  epoch : Int64
+  mut gone : Bool
+}
+
+/// A sign-in in hand. `gone` once let go of: nothing of it is used or written after. `held` every token it had this run.
+struct PvnRec {
+  account : String
+  ws : String
+  plugin : String
+  name : String
+  epoch : Int64
+  binding : String
+  spec : proto::SigninSpec
+  mut access : String
+  mut refresh : String
+  /// When each ends (ms), 0 where the service said none.
+  mut access_until : Int64
+  mut refresh_until : Int64
+  /// `device` or `run` (`sync`'s `PluginSigninState`).
+  mut kept : String
+  mut gone : Bool
+  mut refreshing : Bool
+  waiters : Array[PvnWaiter]
+  held : Array[String]
+}
+
+/// Who waits on a refresh: the token its request was refused with ("" where none was yet).
+struct PvnWaiter {
+  refused : String
+  k : (Result[String, (String, String)]) -> Unit
+}
+
+/// A person signing in: the code the service waits for, and who waits for its end (kept in `end` where none does yet).
+struct PvnFlow {
+  id : String
+  ask : sync::PluginNetAsk
+  name : String
+  binding : String
+  spec : proto::SigninSpec
+  mut device_code : String
+  mut every_s : Int64
+  mut until : Int64
+  mut last : Bool
+  mut over : Bool
+  mut end : Option[Result[sync::PluginSigninState, (String, String)]]
+  waiters : Array[(Result[sync::PluginSigninState, (String, String)]) -> Unit]
+}
+
+struct PvnHost {
+  env : PvnEnv
+  recs : Map[String, PvnRec]
+  flows : Map[String, PvnFlow]
+  /// What is let go of whose records are not marked yet: a read of one begun before finds nothing.
+  forgot : Array[(PvnEntry) -> Bool]
+  jobs : Array[(() -> Unit) -> Unit]
+  mut busy : Bool
+  mut entries : Option[Array[PvnEntry]]
+  mut out : Int
+}
+
+/// Hands the core what runs plugins' work on this device: its speech-to-text sessions and its views' requests (startup.pion).
+fn wire_plugin_hosts(core : sync::ClientCore, sh : shell::Shell) -> Unit {
+  wire_stt_device(core, sh)
+  core.set_plugin_net_host(pvn_host_of(PvnHost::of(pvn_env_of(sh))))
+}
+
+fn pvn_env_of(sh : shell::Shell) -> PvnEnv {
+  PvnEnv::{
+    net: stt_net_of_shell(sh, fn(_c, _f, _b) { () }, fn(_c) { () }),
+    store: pvn_store_secure(),
+    doc_read: fn(k) { let _ = sh.rt.fork_quiet_named("plugin-net:doc", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      read_storage_json_state_k(sh, pvn_doc_key, fn(r) { fk(effect::Exit::Succeeded(())); k(r) })
+    }) },
+    doc_write: fn(doc, k) { write_storage_json_k(sh, pvn_doc_key, doc, k) },
+    now: fn() { pion_core_wall_now_ms() },
+    after: fn(ms, go) {
+      let _ = sh.rt.fork_quiet_named("plugin-net:signin", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        effect::sleep_k(ms, fn(_ex : effect::Exit[Unit]) -> Unit {
+          fk(effect::Exit::Succeeded(()))
+          go()
+        })
+      })
+    },
+    random: fn(n) { sh.random(n) },
+  }
+}
+
+/// The device's secure store, writing nothing where it is only a file (its key in a file beside it: Linux with no keyring).
+fn pvn_store_secure() -> SttSecretStore {
+  let s = stt_secret_store_secure()
+  SttSecretStore::{
+    get_many: s.get_many,
+    set: fn(name, value, k) {
+      let v2 = ensure_worker_root().secure_v2
+      if v2.active && (match v2.manifest { Some(m) => m.backend == "files", None => true }) {
+        k(Err("no secure store on this device"))
+      } else {
+        (s.set)(name, value, k)
+      }
+    },
+    delete: s.delete,
+  }
+}
+
+fn pvn_host_of(h : PvnHost) -> sync::PluginNetHost {
+  sync::PluginNetHost::{
+    http_k: fn(ask, req, k) { h.http_k(ask, req, k) },
+    status_k: fn(ask, key, k) { h.status_k(ask, key, k) },
+    begin_k: fn(ask, key, k) { h.begin_k(ask, key, k) },
+    wait_k: fn(flow, k) { h.wait_k(flow, k) },
+    cancel: fn(flow) { h.cancel(flow) },
+    out_k: fn(ask, key, k) { h.out_k(ask, key, k) },
+    forget: fn(account, ws, plugin) { h.forget(account, ws, plugin) },
+    forget_unlisted: fn(account, ws, epoch, ids) { h.forget_unlisted(account, ws, epoch, ids) },
+  }
+}
+
+/// The name a sign-in is kept under: as `stt_device_secret_name` makes a key's, apart from it.
+fn pvn_name(account : String, ws : String, plugin : String, key : String) -> String {
+  "psi1." + stt_device_secret_name(account, ws, plugin, key).slice(5, 37)
+}
+
+/// What a sign-in was made for: the client, the addresses and every host its token goes to.
+fn pvn_binding(m : proto::Manifest, key : String, s : proto::SigninSpec) -> String {
+  let parts = [s.flow, s.site, s.client_id, s.code_url, s.token_url]
+  for sd in m.capabilities.secrets {
+    match sd.inject {
+      Some(i) if sd.key == key => {
+        parts.push(i.header)
+        parts.push(i.prefix)
+        let hosts = i.hosts.copy()
+        hosts.sort()
+        for x in hosts {
+          parts.push(x)
+        }
+      }
+      _ => ()
+    }
+  }
+  let js : Array[base_codec::Json] = []
+  for p in parts {
+    js.push(base_codec::json_str(p))
+  }
+  crypto::sha256_hex(base_codec::json_stringify(base_codec::Json::Arr(js)).to_bytes())
+}
+
+/// The plugin as it is held to here: its manifest cut to its grants, no private address in reach, and a view that this
+/// app runs making requests of its own.
+fn pvn_manifest(ask : sync::PluginNetAsk) -> Result[proto::Manifest, (String, String)] {
+  let asked = match proto::parse_manifest(ask.manifest) {
+    Ok(m) => m
+    Err(_) => return Err(("plugin_refused", "the manifest cannot be read"))
+  }
+  let m = match proto::effective_of_grants(asked, ask.granted) {
+    Ok(m) => m
+    Err(why) => return Err(("plugin_refused", why))
+  }
+  let mut runs = false
+  for v in m.contributes.views {
+    if proto::view_reaches_out(m, v.slot) && proto::check_point_api(m, "views." + v.slot, ask.alpha) is proto::ApiCompat::Compatible(_) {
+      runs = true
+    }
+  }
+  if !runs {
+    return Err(("plugin_refused", "no view of this plugin makes requests of its own here"))
+  }
+  let caps = m.capabilities
+  Ok(proto::Manifest::{ ..m, capabilities: proto::Capabilities::{ ..caps, http: proto::NetCap::{ ..caps.http, allow_private_ip: false } } })
+}
+
+fn pvn_spec(m : proto::Manifest, key : String) -> Result[proto::SigninSpec, (String, String)] {
+  match proto::signin_of(m, key) {
+    Some(s) => Ok(s)
+    None => Err(("signin_unknown", "the plugin declares no sign-in `" + key + "`"))
+  }
+}
+
+/// Whether what was let go of (`account`, "" any workspace, "" any plugin) holds this one.
+fn pvn_covers(account : String, ws : String, plugin : String, a : String, w : String, p : String) -> Bool {
+  account == a && (ws == "" || ws == w) && (plugin == "" || plugin == p)
+}
+
+fn PvnHost::of(env : PvnEnv) -> PvnHost {
+  PvnHost::{ env, recs: Map::new(), flows: Map::new(), forgot: [], jobs: [], busy: false, entries: None, out: 0 }
+}
+
+// ── one at a time ──
+
+/// Runs `job` once every one before it is done (it says so by what it is handed, once).
+fn PvnHost::turn(self : PvnHost, job : (() -> Unit) -> Unit) -> Unit {
+  self.jobs.push(job)
+  self.next_job()
+}
+
+fn PvnHost::next_job(self : PvnHost) -> Unit {
+  if self.busy || self.jobs.is_empty() {
+    return
+  }
+  let job = self.jobs.remove(0)
+  self.busy = true
+  job(fn() {
+    self.busy = false
+    self.next_job()
+  })
+}
+
+/// The document read (once a run where it can be), what it owes deleted; an error where it cannot be read, never none.
+fn PvnHost::entries_k(self : PvnHost, k : (Result[Array[PvnEntry], String]) -> Unit) -> Unit {
+  match self.entries {
+    Some(es) => self.owed_k(es, fn() { k(Ok(es)) })
+    None =>
+    (self.env.doc_read)(fn(r) {
+      let es = match r {
+        sync::HostStorageRead::Absent => []
+        sync::HostStorageRead::Found(j) =>
+        match pvn_entries_of(j) {
+          Some(es) => es
+          None => return k(Err("the list of sign-ins is not one this app reads"))
+        }
+        sync::HostStorageRead::ReadError(e) => return k(Err(e))
+      }
+      self.entries = Some(es)
+      self.owed_k(es, fn() { k(Ok(es)) })
+    })
+  }
+}
+
+fn PvnHost::entries_write_k(self : PvnHost, es : Array[PvnEntry], k : (Result[Unit, String]) -> Unit) -> Unit {
+  let items : Array[base_codec::Json] = []
+  for e in es {
+    items.push(
+      base_codec::json_obj([
+        ("a", base_codec::json_str(e.account)),
+        ("w", base_codec::json_str(e.ws)),
+        ("p", base_codec::json_str(e.plugin)),
+        ("n", base_codec::json_str(e.name)),
+        ("e", base_codec::json_int64(e.epoch)),
+        ("gone", base_codec::json_bool(e.gone)),
+      ]),
+    )
+  }
+  (self.env.doc_write)(base_codec::json_obj([("v", base_codec::json_int(1)), ("items", base_codec::Json::Arr(items))]), k)
+}
+
+fn pvn_entries_of(j : base_codec::Json) -> Option[Array[PvnEntry]] {
+  if pvn_int(j, "v") != Some(1L) {
+    return None
+  }
+  let out : Array[PvnEntry] = []
+  match base_codec::json_get(j, "items") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        match (pvn_str(x, "a"), pvn_str(x, "w"), pvn_str(x, "p"), pvn_str(x, "n"), pvn_int(x, "e"), base_codec::json_get(x, "gone")) {
+          (Some(account), Some(ws), Some(plugin), Some(name), Some(epoch), Some(base_codec::Json::Bool(gone))) =>
+          out.push(PvnEntry::{ account, ws, plugin, name, epoch, gone })
+          _ => return None
+        }
+      }
+    }
+    _ => return None
+  }
+  Some(out)
+}
+
+/// The records marked gone deleted from the store, each off the list once it is; one that will not go stays owed.
+fn PvnHost::owed_k(self : PvnHost, es : Array[PvnEntry], k : () -> Unit) -> Unit {
+  let names : Array[String] = []
+  for e in es {
+    if e.gone {
+      names.push(e.name)
+    }
+  }
+  if names.is_empty() {
+    return k()
+  }
+  self.owed_next(es, names, 0, false, k)
+}
+
+fn PvnHost::owed_next(self : PvnHost, es : Array[PvnEntry], names : Array[String], at : Int, moved : Bool, k : () -> Unit) -> Unit {
+  if at >= names.length() {
+    if moved {
+      // (one not written down is deleted again the next time: there is nothing left to delete)
+      return self.entries_write_k(es, fn(_r) { k() })
+    }
+    return k()
+  }
+  let name = names[at]
+  (self.env.store.delete)(name, fn(r) {
+    match r {
+      Ok(_) => {
+        pvn_entry_drop(es, name)
+        self.owed_next(es, names, at + 1, true, k)
+      }
+      Err(_) => self.owed_next(es, names, at + 1, moved, k)
+    }
+  })
+}
+
+fn pvn_entry_drop(es : Array[PvnEntry], name : String) -> Unit {
+  for i, e in es {
+    if e.name == name {
+      let _ = es.remove(i)
+      return
+    }
+  }
+}
+
+fn pvn_entry(es : Array[PvnEntry], name : String) -> Option[PvnEntry] {
+  for e in es {
+    if e.name == name {
+      return Some(e)
+    }
+  }
+  None
+}
+
+/// Every record `which` names let go of: marked first, then deleted. An error where neither could be done.
+fn PvnHost::drop_k(self : PvnHost, which : (PvnEntry) -> Bool, k : (Result[Unit, String]) -> Unit) -> Unit {
+  self.entries_k(fn(r) {
+    let es = match r {
+      Ok(es) => es
+      Err(e) => return k(Err(e))
+    }
+    let names : Array[String] = []
+    for e in es {
+      if !e.gone && which(e) {
+        e.gone = true
+        names.push(e.name)
+      }
+    }
+    if names.is_empty() {
+      return k(Ok(()))
+    }
+    self.entries_write_k(es, fn(marked) {
+      self.owed_k(es, fn() {
+        let mut left = false
+        for n in names {
+          if pvn_entry(es, n) is Some(_) {
+            left = true
+          }
+        }
+        match marked {
+          Err(e) if left => k(Err(e))
+          _ => k(Ok(()))
+        }
+      })
+    })
+  })
+}
+
+// ── a sign-in's record ──
+
+/// The sign-in kept for `ask`'s `key`, made for what the plugin asks now; None where there is none.
+fn PvnHost::rec_k(self : PvnHost, ask : sync::PluginNetAsk, m : proto::Manifest, key : String, k : (Result[Option[PvnRec], (String, String)]) -> Unit) -> Unit {
+  let spec = match pvn_spec(m, key) {
+    Ok(s) => s
+    Err(e) => return k(Err(e))
+  }
+  let name = pvn_name(ask.account, ask.ws, ask.plugin, key)
+  let binding = pvn_binding(m, key, spec)
+  match self.recs.get(name) {
+    Some(rec) => return k(Ok(if rec.binding == binding { Some(rec) } else { None }))
+    None => ()
+  }
+  self.turn(fn(done) {
+    let end = fn(r : Result[Option[PvnRec], (String, String)]) {
+      k(r)
+      done()
+    }
+    match self.recs.get(name) {
+      Some(rec) => return end(Ok(if rec.binding == binding { Some(rec) } else { None }))
+      None => ()
+    }
+    self.entries_k(fn(r) {
+      let es = match r {
+        Ok(es) => es
+        Err(_) => return end(Err(pvn_unreadable()))
+      }
+      let e = match pvn_entry(es, name) {
+        Some(e) if !e.gone => e
+        _ => return end(Ok(None))
+      }
+      (self.env.store.get_many)([name], fn(got) {
+        // (a sign-in, or its account or plugin let go of, while it was read)
+        match self.recs.get(name) {
+          Some(rec) => return end(Ok(if rec.binding == binding { Some(rec) } else { None }))
+          None => ()
+        }
+        for f in self.forgot {
+          if f(e) {
+            return end(Ok(None))
+          }
+        }
+        match got {
+          Err(_) => end(Err(pvn_unreadable()))
+          Ok(vals) =>
+          match if vals.length() == 1 { vals[0] } else { None } {
+            None => end(Ok(None))
+            Some(b) =>
+            match pvn_rec_of(b.to_string(), ask, name, spec) {
+              None => end(Err(pvn_unreadable()))
+              Some(rec) =>
+              if rec.binding != binding {
+                end(Ok(None))
+              } else {
+                self.recs.set(name, rec)
+                end(Ok(Some(rec)))
+              }
+            }
+          }
+        }
+      })
+    })
+  })
+}
+
+fn pvn_unreadable() -> (String, String) {
+  ("signin_unavailable", "the sign-in kept on this device cannot be read now")
+}
+
+fn pvn_signed_out() -> (String, String) {
+  ("signin_required", "nobody is signed in")
+}
+
+fn pvn_rec_of(text : String, ask : sync::PluginNetAsk, name : String, spec : proto::SigninSpec) -> Option[PvnRec] {
+  let j = match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return None
+  }
+  if pvn_int(j, "v") != Some(1L) {
+    return None
+  }
+  match (pvn_str(j, "for"), pvn_str(j, "access"), pvn_str(j, "refresh"), pvn_int(j, "accessUntil"), pvn_int(j, "refreshUntil")) {
+    (Some(binding), Some(access), Some(refresh), Some(access_until), Some(refresh_until)) if access.length() > 0 =>
+    Some(pvn_rec(ask, name, binding, spec, PvnTokens::{ access, refresh, access_until, refresh_until }, "device"))
+    _ => None
+  }
+}
+
+/// What a service answered for a sign-in or its refresh ("" for no refresh token, 0 for no end said).
+struct PvnTokens {
+  access : String
+  refresh : String
+  access_until : Int64
+  refresh_until : Int64
+}
+
+fn pvn_rec(ask : sync::PluginNetAsk, name : String, binding : String, spec : proto::SigninSpec, t : PvnTokens, kept : String) -> PvnRec {
+  let rec = PvnRec::{
+    account: ask.account,
+    ws: ask.ws,
+    plugin: ask.plugin,
+    name,
+    epoch: ask.epoch,
+    binding,
+    spec,
+    access: "",
+    refresh: "",
+    access_until: 0L,
+    refresh_until: 0L,
+    kept,
+    gone: false,
+    refreshing: false,
+    waiters: [],
+    held: [],
+  }
+  rec.take(t)
+  rec
+}
+
+/// `t` in the place of what it had.
+fn PvnRec::take(self : PvnRec, t : PvnTokens) -> Unit {
+  self.access = t.access
+  self.refresh = t.refresh
+  self.access_until = t.access_until
+  self.refresh_until = t.refresh_until
+  for v in [t.access, t.refresh] {
+    if v.length() > 0 && !self.held.contains(v) {
+      self.held.push(v)
+    }
+  }
+}
+
+/// `rec` written to the store, on the list before it is; kept for this run alone where either cannot be.
+fn PvnHost::save_k(self : PvnHost, rec : PvnRec, k : () -> Unit) -> Unit {
+  self.turn(fn(done) {
+    let end = fn(kept : String) {
+      rec.kept = kept
+      k()
+      done()
+    }
+    if rec.gone {
+      return end("")
+    }
+    self.entries_k(fn(r) {
+      let es = match r {
+        Ok(es) => es
+        Err(_) => return end("run")
+      }
+      if rec.gone {
+        return end("")
+      }
+      match pvn_entry(es, rec.name) {
+        Some(e) if !e.gone => self.save_token_k(rec, es, end)
+        Some(_) =>
+        // (one owed a deletion that would not go: a stop now would delete the new one in its place)
+        end("run")
+        None => {
+          es.push(PvnEntry::{ account: rec.account, ws: rec.ws, plugin: rec.plugin, name: rec.name, epoch: rec.epoch, gone: false })
+          self.entries_write_k(es, fn(w) {
+            match w {
+              Ok(_) => self.save_token_k(rec, es, end)
+              Err(_) => {
+                pvn_entry_drop(es, rec.name)
+                end("run")
+              }
+            }
+          })
+        }
+      }
+    })
+  })
+}
+
+fn PvnHost::save_token_k(self : PvnHost, rec : PvnRec, es : Array[PvnEntry], end : (String) -> Unit) -> Unit {
+  // (let go of meanwhile: the deletion's turn comes after this one)
+  if rec.gone {
+    return end("")
+  }
+  let doc = base_codec::json_obj([
+    ("v", base_codec::json_int(1)),
+    ("for", base_codec::json_str(rec.binding)),
+    ("access", base_codec::json_str(rec.access)),
+    ("refresh", base_codec::json_str(rec.refresh)),
+    ("accessUntil", base_codec::json_int64(rec.access_until)),
+    ("refreshUntil", base_codec::json_int64(rec.refresh_until)),
+  ])
+  (self.env.store.set)(rec.name, base_codec::json_stringify(doc).to_bytes(), fn(r) {
+    match r {
+      Ok(_) => end("device")
+      Err(_) => {
+        // (what is kept there, where anything is, is of a token used up: deleted, never read as a sign-in again)
+        match pvn_entry(es, rec.name) {
+          Some(e) => e.gone = true
+          None => ()
+        }
+        self.entries_write_k(es, fn(_w) { self.owed_k(es, fn() { end("run") }) })
+      }
+    }
+  })
+}
+
+/// `rec` used no more, and none waiting on it left waiting.
+fn PvnHost::let_go(self : PvnHost, rec : PvnRec) -> Unit {
+  rec.gone = true
+  rec.access = ""
+  rec.refresh = ""
+  match self.recs.get(rec.name) {
+    Some(now) if now.gone => {
+      self.recs.remove(rec.name)
+    }
+    _ => ()
+  }
+  let ws = rec.waiters.copy()
+  rec.waiters.clear()
+  for w in ws {
+    (w.k)(Err(pvn_signed_out()))
+  }
+}
+
+/// The service takes `rec`'s tokens no more: deleted, unless the person signed in again meanwhile.
+fn PvnHost::refused(self : PvnHost, rec : PvnRec) -> Unit {
+  if rec.gone {
+    return
+  }
+  self.let_go(rec)
+  let name = rec.name
+  self.turn(fn(done) { self.drop_k(fn(e) { e.name == name }, fn(_r) { done() }) })
+}
+
+// ── the token a request goes with ──
+
+/// `rec`'s token to send: refreshed first where it is near its end, or is the one `refused` names.
+fn PvnHost::token_k(self : PvnHost, rec : PvnRec, refused : String, k : (Result[String, (String, String)]) -> Unit) -> Unit {
+  if rec.gone {
+    return k(Err(pvn_signed_out()))
+  }
+  let w = PvnWaiter::{ refused, k }
+  if rec.refreshing {
+    rec.waiters.push(w)
+    return
+  }
+  let near = rec.refresh != "" && rec.access_until > 0L && rec.access_until - (self.env.now)() <= pvn_early_ms
+  if refused != rec.access && !near {
+    return k(Ok(rec.access))
+  }
+  if rec.refresh == "" {
+    // (refused, and nothing to make another with)
+    self.refused(rec)
+    return k(Err(pvn_signed_out()))
+  }
+  rec.waiters.push(w)
+  rec.refreshing = true
+  let form = [("client_id", rec.spec.client_id), ("grant_type", "refresh_token"), ("refresh_token", rec.refresh)]
+  self.post_k(rec.spec.token_url, form, fn(r) {
+    // (let go of meanwhile: what came is dropped, who waited was told)
+    if rec.gone {
+      return
+    }
+    match self.said(r) {
+      PvnSaid::Tokens(t) => {
+        rec.take(PvnTokens::{ ..t, refresh: if t.refresh == "" { rec.refresh } else { t.refresh } })
+        self.save_k(rec, fn() { self.refreshed(rec, None) })
+      }
+      PvnSaid::Refused("bad_refresh_token") | PvnSaid::Refused("invalid_grant") => self.refused(rec)
+      PvnSaid::Refused(code) => self.refreshed(rec, Some(("signin_unavailable", "the service could not renew the sign-in: " + code)))
+      PvnSaid::Trouble(why) => self.refreshed(rec, Some(("network", why)))
+    }
+  })
+}
+
+/// A refresh ended: who waited handed the token there is, or why there is none to send.
+fn PvnHost::refreshed(self : PvnHost, rec : PvnRec, trouble : Option[(String, String)]) -> Unit {
+  rec.refreshing = false
+  let ws = rec.waiters.copy()
+  rec.waiters.clear()
+  let good = !rec.gone && (rec.access_until == 0L || rec.access_until > (self.env.now)())
+  for w in ws {
+    match trouble {
+      // (still good where only its end was near)
+      Some(_) if good && w.refused != rec.access => (w.k)(Ok(rec.access))
+      Some(e) => (w.k)(Err(e))
+      None => (w.k)(if rec.gone { Err(pvn_signed_out()) } else { Ok(rec.access) })
+    }
+  }
+}
+
+/// What the service's token address said.
+enum PvnSaid {
+  Tokens(PvnTokens)
+  /// Its own error, by name.
+  Refused(String)
+  /// No word of it on the sign-in: the network, a failing server, an answer that cannot be read.
+  Trouble(String)
+}
+
+fn PvnHost::said(self : PvnHost, r : Result[(Int, base_codec::Json), String]) -> PvnSaid {
+  let (status, j) = match r {
+    Ok(v) => v
+    Err(why) => return PvnSaid::Trouble(why)
+  }
+  if status >= 500 || status == 429 || status == 408 {
+    return PvnSaid::Trouble("the service answered " + status.to_string())
+  }
+  match pvn_str(j, "error") {
+    Some(code) if pvn_word(code) => return PvnSaid::Refused(code)
+    Some(_) => return PvnSaid::Trouble("the service's answer cannot be read")
+    None => ()
+  }
+  if status < 200 || status > 299 {
+    return PvnSaid::Trouble("the service answered " + status.to_string())
+  }
+  let bearer = match pvn_str(j, "token_type") {
+    Some(t) => proto::ascii_lower(t) == "bearer"
+    None => true
+  }
+  let access = pvn_str(j, "access_token").unwrap_or("")
+  let refresh = pvn_str(j, "refresh_token").unwrap_or("")
+  if !bearer || !pvn_token_ok(access) || (refresh != "" && !pvn_token_ok(refresh)) {
+    return PvnSaid::Trouble("the service's answer cannot be read")
+  }
+  let now = (self.env.now)()
+  let until = fn(field : String) {
+    match pvn_int(j, field) {
+      Some(s) if s > 0L && s < 1_000_000_000L => now + s * 1000L
+      _ => 0L
+    }
+  }
+  PvnSaid::Tokens(PvnTokens::{ access, refresh, access_until: until("expires_in"), refresh_until: until("refresh_token_expires_in") })
+}
+
+/// A token that can go in a header as it is: visible ASCII, no longer than a store keeps.
+fn pvn_token_ok(v : String) -> Bool {
+  proto::check_secret_value(v) is Ok(_) && v.length() <= 8192 && pvn_visible(v)
+}
+
+fn pvn_visible(v : String) -> Bool {
+  for i in 0..<v.length() {
+    let c = v.code_unit_at(i) & 0xFF
+    if c < 0x21 || c > 0x7E {
+      return false
+    }
+  }
+  true
+}
+
+/// An error's name as OAuth spells one.
+fn pvn_word(v : String) -> Bool {
+  v.length() > 0 && v.length() <= 64 && pvn_visible(v)
+}
+
+fn pvn_str(j : base_codec::Json, key : String) -> Option[String] {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+fn pvn_int(j : base_codec::Json, key : String) -> Option[Int64] {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Num(d, _)) if d >= 0.0 && d < 9.0e15 => Some(d.to_int64())
+    _ => None
+  }
+}
+
+// ── requests ──
+
+/// The addresses of `u`'s host, each held to `check`, then `go` with the first, the one to connect to (one refused
+/// among them is a rebinding attempt). A literal address is checked as it is.
+fn stt_net_resolved(net : SttNet, u : proto::ParsedUrl, check : (String) -> Result[Unit, proto::PolicyError], go : (Result[String, proto::PolicyError]) -> Unit) -> Unit {
+  if u.ip is Some(_) {
+    return match check(u.host) {
+      Ok(_) => go(Ok(u.host))
+      Err(pe) => go(Err(pe))
+    }
+  }
+  (net.resolve)(u.host, fn(r) {
+    match r {
+      Ok(ips) => {
+        if ips.length() == 0 {
+          go(Err(proto::policy_err("dns", "no address for " + u.host)))
+          return
+        }
+        for ip in ips {
+          match check(ip) {
+            Err(pe) => {
+              go(Err(pe))
+              return
+            }
+            Ok(_) => ()
+          }
+        }
+        go(Ok(ips[0]))
+      }
+      Err(e) => go(Err(proto::policy_err("dns", e)))
+    }
+  })
+}
+
+/// A form posted to one of a sign-in's own addresses (each `site`'s, by the manifest's own check), its JSON answer: no
+/// redirect followed, nothing of it logged or said.
+fn PvnHost::post_k(self : PvnHost, url : String, form : Array[(String, String)], k : (Result[(Int, base_codec::Json), String]) -> Unit) -> Unit {
+  let u = match proto::parse_url(url) {
+    Ok(u) if u.scheme == "https" => u
+    _ => return k(Err("the service's address cannot be read"))
+  }
+  let sb = StringBuilder::new()
+  for i, f in form {
+    if i > 0 {
+      sb.write_string("&")
+    }
+    sb.write_string(sync::encode_uri_component(f.0) + "=" + sync::encode_uri_component(f.1))
+  }
+  let body = sb.to_string()
+  let public_only = fn(ip : String) -> Result[Unit, proto::PolicyError] {
+    match proto::parse_ip(ip) {
+      Some(a) if !proto::ip_blocked(a, false) => Ok(())
+      _ => Err(proto::policy_err("ssrf_blocked", "the service's address is not a public one"))
+    }
+  }
+  stt_net_resolved(self.env.net, u, public_only, fn(ok) {
+    match ok {
+      Err(pe) => k(Err(pe.message))
+      Ok(ip) => {
+        let headers = [
+          pvn_header("Accept", "application/json"),
+          pvn_header("Content-Type", "application/x-www-form-urlencoded"),
+          pvn_header("User-Agent", pvn_agent),
+        ]
+        (self.env.net.http)(SttHttp::{ method: "POST", url: proto::url_text(u), headers, body, pinned_ip: ip }, fn(r) {
+          match r {
+            Err(why) => k(Err(why))
+            Ok((status, _h, text)) =>
+            match base_codec::json_parse(text) {
+              base_codec::JsonParseResult::Ok(j) => k(Ok((status, j)))
+              base_codec::JsonParseResult::Err(_) => k(Err("the service answered " + status.to_string() + " and nothing this app reads"))
+            }
+          }
+        })
+      }
+    }
+  })
+}
+
+/// Who a request says it is from where the plugin says none (some services answer none without).
+let pvn_agent : String = "monoid-plugin"
+
+fn pvn_header(name : String, value : String) -> proto::Header {
+  proto::Header::{ name, value }
+}
+
+/// A view's request on its way: what it goes as now, and what is left it of redirects and of a second try.
+struct PvnCall {
+  m : proto::Manifest
+  http_method : String
+  headers : Array[proto::Header]
+  body : String
+  rec : Option[PvnRec]
+  mut secret_ref : String
+  mut hops : Int
+  mut again : Bool
+  k : (Result[sync::PluginNetAnswer, (String, String)]) -> Unit
+}
+
+fn PvnHost::http_k(self : PvnHost, ask : sync::PluginNetAsk, req : sync::PluginNetRequest, k : (Result[sync::PluginNetAnswer, (String, String)]) -> Unit) -> Unit {
+  let m = match pvn_manifest(ask) {
+    Ok(m) => m
+    Err(e) => return k(Err(e))
+  }
+  let headers : Array[proto::Header] = []
+  for h in req.headers {
+    headers.push(pvn_header(h.0, h.1))
+  }
+  let e = proto::Effect::HttpRequest(1L, req.http_method, req.url, headers, req.body, req.secret_ref, req.encoding)
+  match proto::check_effect_with(m, proto::OpClass::Ui, e, proto::NetOpts::station()) {
+    Ok(_) => ()
+    Err(pe) => return k(Err((pe.code, pe.message)))
+  }
+  let u = match proto::check_outbound(m, proto::NetKind::Http, req.url) {
+    Ok(u) => u
+    Err(pe) => return k(Err((pe.code, pe.message)))
+  }
+  let body = if req.encoding == proto::BODY_BASE64 {
+    match proto::b64_decode(req.body) {
+      Some(b) => b
+      None => return k(Err(("http_body", "a `base64` body must be standard base64")))
+    }
+  } else {
+    req.body
+  }
+  if self.out >= pvn_requests_most {
+    return k(Err(("concurrency", "too many requests at once")))
+  }
+  self.out += 1
+  let end = fn(r : Result[sync::PluginNetAnswer, (String, String)]) {
+    self.out -= 1
+    k(r)
+  }
+  if !pvn_says(headers, "user-agent") {
+    headers.push(pvn_header("User-Agent", pvn_agent))
+  }
+  let call = PvnCall::{ m, http_method: req.http_method, headers, body, rec: None, secret_ref: req.secret_ref, hops: 0, again: false, k: end }
+  if req.secret_ref == "" {
+    return self.send(call, u, "")
+  }
+  self.rec_k(ask, m, req.secret_ref, fn(r) {
+    match r {
+      Err(e) => end(Err(e))
+      Ok(None) => end(Err(pvn_signed_out()))
+      Ok(Some(rec)) => self.send_with(PvnCall::{ ..call, rec: Some(rec) }, rec, u, "")
+    }
+  })
+}
+
+fn pvn_says(hs : Array[proto::Header], name : String) -> Bool {
+  for h in hs {
+    if proto::ascii_lower(h.name) == name {
+      return true
+    }
+  }
+  false
+}
+
+/// `call` sent with `rec`'s token, another than the one `refused` names.
+fn PvnHost::send_with(self : PvnHost, call : PvnCall, rec : PvnRec, u : proto::ParsedUrl, refused : String) -> Unit {
+  self.token_k(rec, refused, fn(t) {
+    match t {
+      Ok(token) => self.send(call, u, token)
+      Err(e) => (call.k)(Err(e))
+    }
+  })
+}
+
+/// `call` made of `u`, with `token` ("" none) where the manifest lets it go.
+fn PvnHost::send(self : PvnHost, call : PvnCall, u : proto::ParsedUrl, token : String) -> Unit {
+  let headers = call.headers.copy()
+  if token != "" {
+    match proto::plan_secret(call.m, call.secret_ref, u) {
+      Ok(plan) => headers.push(pvn_header(plan.header, plan.prefix + token))
+      Err(pe) => return (call.k)(Err((pe.code, pe.message)))
+    }
+  }
+  stt_net_resolved(self.env.net, u, fn(ip) { proto::check_resolved(call.m, proto::NetKind::Http, ip) }, fn(ok) {
+    let ip = match ok {
+      Ok(ip) => ip
+      Err(pe) => return (call.k)(Err((if pe.code == "dns" { "network" } else { pe.code }, pe.message)))
+    }
+    // (signed out while the name resolved: its token goes nowhere)
+    match call.rec {
+      Some(rec) if token != "" && rec.gone => return (call.k)(Err(pvn_signed_out()))
+      _ => ()
+    }
+    (self.env.net.http)(SttHttp::{ method: call.http_method, url: proto::url_text(u), headers, body: call.body, pinned_ip: ip }, fn(r) {
+      match r {
+        Err(why) => (call.k)(Err(("network", why)))
+        Ok((status, hs, body)) => self.came(call, u, token, status, hs, body)
+      }
+    })
+  })
+}
+
+fn PvnHost::came(self : PvnHost, call : PvnCall, u : proto::ParsedUrl, token : String, status : Int, hs : Array[proto::Header], body : String) -> Unit {
+  match call.rec {
+    // (its token taken no more: once with another. One just made and refused too is the resource's word, the plugin's)
+    Some(rec) if status == 401 && token != "" && !call.again => {
+      call.again = true
+      return self.send_with(call, rec, u, token)
+    }
+    _ => ()
+  }
+  if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) && (call.http_method == "GET" || call.http_method == "HEAD") {
+    match pvn_header_of(hs, "location") {
+      Some(to) => return self.follow(call, u, token, to)
+      None => ()
+    }
+  }
+  if body.length() > pvn_answer_most {
+    return (call.k)(Err(("http_too_large", "the answer is larger than " + pvn_answer_most.to_string() + " bytes")))
+  }
+  let shown : Array[proto::Header] = []
+  for h in hs {
+    let n = proto::ascii_lower(h.name)
+    if n != "set-cookie" && n != "set-cookie2" {
+      shown.push(h)
+    }
+  }
+  match call.rec {
+    Some(rec) if proto::result_echoes_secret(rec.held, proto::AsyncResult::HttpResponse(1L, status, shown, body)) =>
+    return (call.k)(Err(("secret_echo_blocked", "the answer carried the sign-in and was withheld")))
+    _ => ()
+  }
+  let out : Array[(String, String)] = []
+  for h in shown {
+    out.push((h.name, h.value))
+  }
+  (call.k)(Ok(sync::PluginNetAnswer::{ status, headers: out, body: body.to_bytes() }))
+}
+
+fn pvn_header_of(hs : Array[proto::Header], name : String) -> Option[String] {
+  for h in hs {
+    if proto::ascii_lower(h.name) == name {
+      return Some(h.value)
+    }
+  }
+  None
+}
+
+/// The redirect to `to` followed, checked as a request of its own; to another host without the token, for good.
+fn PvnHost::follow(self : PvnHost, call : PvnCall, from : proto::ParsedUrl, token : String, to : String) -> Unit {
+  if call.hops >= pvn_redirects_most {
+    return (call.k)(Err(("redirect_limit", "too many redirects")))
+  }
+  call.hops += 1
+  let carried = if token == "" { "" } else { call.secret_ref }
+  match proto::check_redirect(call.m, proto::NetKind::Http, from, to, carried) {
+    Ok(u) => self.send(call, u, token)
+    Err(pe) if pe.code == "secret_cross_origin" =>
+    match proto::check_redirect(call.m, proto::NetKind::Http, from, to, "") {
+      Ok(u) => {
+        call.secret_ref = ""
+        self.send(call, u, "")
+      }
+      Err(pe) => (call.k)(Err((pe.code, pe.message)))
+    }
+    Err(pe) => (call.k)(Err((pe.code, pe.message)))
+  }
+}
+
+// ── signing in ──
+
+fn PvnHost::state_of(self : PvnHost, rec : PvnRec) -> sync::PluginSigninState {
+  let now = (self.env.now)()
+  let dead = fn(until : Int64) { until > 0L && until <= now }
+  if rec.gone || (dead(rec.access_until) && (rec.refresh == "" || dead(rec.refresh_until))) {
+    return sync::PluginSigninState::{ signed_in: false, kept: "" }
+  }
+  sync::PluginSigninState::{ signed_in: true, kept: rec.kept }
+}
+
+fn PvnHost::status_k(self : PvnHost, ask : sync::PluginNetAsk, key : String, k : (Result[sync::PluginSigninState, (String, String)]) -> Unit) -> Unit {
+  let m = match pvn_manifest(ask) {
+    Ok(m) => m
+    Err(e) => return k(Err(e))
+  }
+  self.rec_k(ask, m, key, fn(r) {
+    match r {
+      Err(e) => k(Err(e))
+      Ok(None) => k(Ok(sync::PluginSigninState::{ signed_in: false, kept: "" }))
+      Ok(Some(rec)) => k(Ok(self.state_of(rec)))
+    }
+  })
+}
+
+/// A sign-in begun: the service asked for a code, any earlier one for the same key given up.
+fn PvnHost::begin_k(self : PvnHost, ask : sync::PluginNetAsk, key : String, k : (Result[sync::PluginSigninPrompt, (String, String)]) -> Unit) -> Unit {
+  let m = match pvn_manifest(ask) {
+    Ok(m) => m
+    Err(e) => return k(Err(e))
+  }
+  let spec = match pvn_spec(m, key) {
+    Ok(s) => s
+    Err(e) => return k(Err(e))
+  }
+  let name = pvn_name(ask.account, ask.ws, ask.plugin, key)
+  self.cancel_where(fn(f) { f.name == name || f.over })
+  if self.flows.length() >= pvn_flows_most {
+    return k(Err(("signin_unavailable", "too many sign-ins at once")))
+  }
+  let id = base_codec::hex_encode((self.env.random)(16))
+  let f = PvnFlow::{
+    id,
+    ask,
+    name,
+    binding: pvn_binding(m, key, spec),
+    spec,
+    device_code: "",
+    every_s: pvn_poll_least_s,
+    until: 0L,
+    last: false,
+    over: false,
+    end: None,
+    waiters: [],
+  }
+  self.flows.set(id, f)
+  let form = [("client_id", spec.client_id)]
+  if spec.scopes.length() > 0 {
+    form.push(("scope", spec.scopes.join(" ")))
+  }
+  self.post_k(spec.code_url, form, fn(r) {
+    if f.over {
+      return k(Err(pvn_cancelled()))
+    }
+    let failed = fn(code : String, why : String) {
+      self.drop_flow(f)
+      k(Err((code, why)))
+    }
+    let (status, j) = match r {
+      Ok(v) => v
+      Err(why) => return failed("network", why)
+    }
+    if status >= 500 || status == 429 {
+      return failed("network", "the service answered " + status.to_string())
+    }
+    let code = pvn_str(j, "device_code").unwrap_or("")
+    let user = pvn_str(j, "user_code").unwrap_or("")
+    let uri = pvn_str(j, "verification_uri").unwrap_or("")
+    let lasts = pvn_int(j, "expires_in").unwrap_or(0L)
+    // (what the person is told to open is the site they are told of, whatever the service answers)
+    let at_site = match proto::parse_url(uri) {
+      Ok(u) => u.scheme == "https" && u.port == 443 && proto::is_site_host(spec.site, u.host)
+      Err(_) => false
+    }
+    if !pvn_token_ok(code) || user.length() < 4 || user.length() > 32 || !pvn_visible(user) || !at_site || lasts <= 0L {
+      return failed("signin_unavailable", "the service gave no code to sign in with")
+    }
+    f.device_code = code
+    let every = pvn_int(j, "interval").unwrap_or(0L)
+    f.every_s = if every < pvn_poll_least_s { pvn_poll_least_s } else { every }
+    let ms = if lasts > pvn_flow_most_ms / 1000L { pvn_flow_most_ms } else { lasts * 1000L }
+    f.until = (self.env.now)() + ms
+    self.poll_later(f)
+    k(Ok(sync::PluginSigninPrompt::{ flow: id, user_code: user, uri, site: spec.site, expires_at: f.until }))
+  })
+}
+
+fn pvn_cancelled() -> (String, String) {
+  ("signin_cancelled", "the sign-in was given up")
+}
+
+/// Asks again after the service's own interval (an external service with no push: RFC 8628 has the device ask), one
+/// last time as the code runs out.
+fn PvnHost::poll_later(self : PvnHost, f : PvnFlow) -> Unit {
+  if f.last {
+    return self.end_flow(f, Err(("signin_expired", "the code ran out")))
+  }
+  let ms = f.every_s * 1000L
+  f.last = (self.env.now)() + ms >= f.until
+  (self.env.after)(ms.to_int(), fn() { self.poll(f) })
+}
+
+fn PvnHost::poll(self : PvnHost, f : PvnFlow) -> Unit {
+  if f.over {
+    return
+  }
+  let form = [("client_id", f.spec.client_id), ("device_code", f.device_code), ("grant_type", "urn:ietf:params:oauth:grant-type:device_code")]
+  self.post_k(f.spec.token_url, form, fn(r) {
+    // (given up meanwhile: a token that came all the same is dropped)
+    if f.over {
+      return
+    }
+    match self.said(r) {
+      PvnSaid::Tokens(t) => self.signed_in(f, t)
+      PvnSaid::Trouble(_) | PvnSaid::Refused("authorization_pending") => self.poll_later(f)
+      PvnSaid::Refused("slow_down") => {
+        f.every_s += 5L
+        self.poll_later(f)
+      }
+      PvnSaid::Refused("expired_token") => self.end_flow(f, Err(("signin_expired", "the code ran out")))
+      PvnSaid::Refused("access_denied") => self.end_flow(f, Err(("signin_denied", "the sign-in was refused")))
+      PvnSaid::Refused(code) => self.end_flow(f, Err(("signin_unavailable", "the service refused the sign-in: " + code)))
+    }
+  })
+}
+
+/// The person signed in: this in the place of what was kept, `f` ended once it is written.
+fn PvnHost::signed_in(self : PvnHost, f : PvnFlow, t : PvnTokens) -> Unit {
+  match self.recs.get(f.name) {
+    Some(old) => self.let_go(old)
+    None => ()
+  }
+  let rec = pvn_rec(f.ask, f.name, f.binding, f.spec, t, "run")
+  self.recs.set(f.name, rec)
+  self.save_k(rec, fn() { self.end_flow(f, if rec.gone { Err(pvn_cancelled()) } else { Ok(self.state_of(rec)) }) })
+}
+
+/// `f` over, told to who waits, or kept for who comes to.
+fn PvnHost::end_flow(self : PvnHost, f : PvnFlow, r : Result[sync::PluginSigninState, (String, String)]) -> Unit {
+  if f.over {
+    return
+  }
+  f.over = true
+  f.device_code = ""
+  if f.waiters.is_empty() {
+    f.end = Some(r)
+    return
+  }
+  self.drop_flow(f)
+  let ws = f.waiters.copy()
+  f.waiters.clear()
+  for w in ws {
+    w(r)
+  }
+}
+
+fn PvnHost::drop_flow(self : PvnHost, f : PvnFlow) -> Unit {
+  f.over = true
+  self.flows.remove(f.id)
+}
+
+fn PvnHost::wait_k(self : PvnHost, flow : String, k : (Result[sync::PluginSigninState, (String, String)]) -> Unit) -> Unit {
+  match self.flows.get(flow) {
+    None => k(Err(pvn_cancelled()))
+    Some(f) =>
+    match f.end {
+      Some(r) => {
+        self.drop_flow(f)
+        k(r)
+      }
+      None => f.waiters.push(k)
+    }
+  }
+}
+
+fn PvnHost::cancel(self : PvnHost, flow : String) -> Unit {
+  self.cancel_where(fn(f) { f.id == flow })
+}
+
+fn PvnHost::cancel_where(self : PvnHost, which : (PvnFlow) -> Bool) -> Unit {
+  let gone : Array[PvnFlow] = []
+  for id in self.flows.keys() {
+    match self.flows.get(id) {
+      Some(f) if which(f) => gone.push(f)
+      _ => ()
+    }
+  }
+  for f in gone {
+    self.end_flow(f, Err(pvn_cancelled()))
+    self.drop_flow(f)
+  }
+}
+
+/// Signed out by the person: answered once its token is deleted, or marked to be.
+fn PvnHost::out_k(self : PvnHost, ask : sync::PluginNetAsk, key : String, k : (Result[Unit, (String, String)]) -> Unit) -> Unit {
+  let name = pvn_name(ask.account, ask.ws, ask.plugin, key)
+  self.cancel_where(fn(f) { f.name == name })
+  match self.recs.get(name) {
+    Some(rec) => self.let_go(rec)
+    None => ()
+  }
+  self.forget_kept(fn(e) { e.name == name }, fn(r) {
+    match r {
+      Ok(_) => k(Ok(()))
+      Err(_) => k(Err(("signin_unavailable", "the sign-in kept on this device cannot be deleted now")))
+    }
+  })
+}
+
+// ── letting go ──
+
+/// The records `which` names deleted in a turn of its own, none of them read by one before it.
+fn PvnHost::forget_kept(self : PvnHost, which : (PvnEntry) -> Bool, k : (Result[Unit, String]) -> Unit) -> Unit {
+  self.forgot.push(which)
+  self.turn(fn(done) {
+    let _ = self.forgot.remove(0)
+    self.drop_k(which, fn(r) {
+      k(r)
+      done()
+    })
+  })
+}
+
+fn PvnHost::forget(self : PvnHost, account : String, ws : String, plugin : String) -> Unit {
+  self.forget_where(fn(a, w, p, _e) { pvn_covers(account, ws, plugin, a, w, p) })
+  self.forget_kept(fn(e) { pvn_covers(account, ws, plugin, e.account, e.ws, e.plugin) }, fn(_r) { () })
+}
+
+fn PvnHost::forget_unlisted(self : PvnHost, account : String, ws : String, epoch : Int64, ids : Array[String]) -> Unit {
+  let gone = fn(a : String, w : String, p : String, e : Int64) { a == account && w == ws && e < epoch && !ids.contains(p) }
+  self.forget_where(gone)
+  self.forget_kept(fn(e) { gone(e.account, e.ws, e.plugin, e.epoch) }, fn(_r) { () })
+}
+
+/// The sign-ins in hand and under way that `which` names (account, workspace, plugin, epoch) let go of at once.
+fn PvnHost::forget_where(self : PvnHost, which : (String, String, String, Int64) -> Bool) -> Unit {
+  self.cancel_where(fn(f) { which(f.ask.account, f.ask.ws, f.ask.plugin, f.ask.epoch) })
+  let gone : Array[PvnRec] = []
+  for name in self.recs.keys() {
+    match self.recs.get(name) {
+      Some(r) if which(r.account, r.ws, r.plugin, r.epoch) => gone.push(r)
+      _ => ()
+    }
+  }
+  for r in gone {
+    self.let_go(r)
+  }
+}

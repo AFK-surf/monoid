@@ -2985,6 +2985,7 @@ let words_keys : String =
 "web-pages.plugins.ask.perm.schedSignal\u{1e}" +
 "web-pages.plugins.ask.perm.secretInject\u{1e}" +
 "web-pages.plugins.ask.perm.secretRaw\u{1e}" +
+"web-pages.plugins.ask.perm.secretSignin\u{1e}" +
 "web-pages.plugins.ask.perm.tool\u{1e}" +
 "web-pages.plugins.ask.perm.uiFile\u{1e}" +
 "web-pages.plugins.ask.perm.uiService\u{1e}" +
@@ -5254,6 +5255,7 @@ let en_packed : String =
 "Write scheduling signals (prefix {prefix})\u{1e}" +
 "Use the secret “{label}” (sent for it to {hosts} alone, never shown to the plugin)\u{1e}" +
 "Read the secret “{label}” in plain text\u{1e}" +
+"Have each person sign in to {site} with their own account and reach {hosts} as them (the sign-in stays on their own devices; the plugin and other members never see it)\u{1e}" +
 "Give agents the tool {name}\u{1e}" +
 "Embed file `{path}` from {station} ({root})\u{1e}" +
 "Embed web service “{job}” from {station}\u{1e}" +
@@ -7511,6 +7513,7 @@ let ja_packed : String =
 "スケジューリング信号を書き込み（接頭辞 {prefix}）\u{1e}" +
 "シークレット「{label}」を使用（ホストが {hosts} にだけ送信し、プラグインには平文が見えません）\u{1e}" +
 "シークレット「{label}」の平文を読み取り\u{1e}" +
+"各自のアカウントで {site} にサインインし、本人として {hosts} にアクセスします（サインインは各自のデバイスにだけ残り、プラグインやほかのメンバーには見えません）\u{1e}" +
 "エージェントにツール {name} を提供\u{1e}" +
 "{station}（{root}）のファイル `{path}` を埋め込む\u{1e}" +
 "{station} の Web サービス「{job}」を埋め込む\u{1e}" +
@@ -9768,6 +9771,7 @@ let ko_packed : String =
 "스케줄링 신호 쓰기(접두사 {prefix})\u{1e}" +
 "시크릿 “{label}” 사용({hosts}에만 호스트가 대신 보내며 플러그인은 평문을 볼 수 없음)\u{1e}" +
 "시크릿 “{label}”을(를) 평문으로 읽기\u{1e}" +
+"각자 자신의 계정으로 {site}에 로그인하고 본인으로 {hosts}에 접근합니다(로그인은 각자의 기기에만 남으며 플러그인과 다른 멤버는 볼 수 없습니다)\u{1e}" +
 "에이전트에게 도구 {name} 제공\u{1e}" +
 "{station}({root})의 파일 `{path}` 임베드\u{1e}" +
 "{station}의 웹 서비스 “{job}” 임베드\u{1e}" +
@@ -12025,6 +12029,7 @@ let zh_packed : String =
 "写入调度信号（前缀 {prefix}）\u{1e}" +
 "使用密钥「{label}」（只由宿主代为发往 {hosts}，插件看不到明文）\u{1e}" +
 "读取密钥「{label}」的明文\u{1e}" +
+"让每个人用自己的账号登录 {site}，再以本人的身份访问 {hosts}（登录只留在各人的设备上，插件和其他成员都看不到）\u{1e}" +
 "向智能体提供工具 {name}\u{1e}" +
 "内嵌 {station}（{root}）的文件 `{path}`\u{1e}" +
 "内嵌 {station} 的 Web 服务「{job}」\u{1e}" +
@@ -14282,6 +14287,7 @@ let zh_tw_packed : String =
 "寫入排程訊號（前綴 {prefix}）\u{1e}" +
 "使用金鑰「{label}」（只由宿主代為傳往 {hosts}，外掛看不到明文）\u{1e}" +
 "讀取金鑰「{label}」的明文\u{1e}" +
+"讓每個人用自己的帳號登入 {site}，再以本人的身分存取 {hosts}（登入只留在各人的裝置上，外掛和其他成員都看不到）\u{1e}" +
 "向智慧體提供工具 {name}\u{1e}" +
 "內嵌 {station}（{root}）的檔案 `{path}`\u{1e}" +
 "內嵌 {station} 的 Web 服務「{job}」\u{1e}" +

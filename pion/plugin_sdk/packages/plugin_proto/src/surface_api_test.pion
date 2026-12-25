@@ -46,8 +46,8 @@ fn compat_text(c : ApiCompat) -> String {
 
 test "surface api: the eleven points and what this build speaks, frozen" {
   let golden = [
-    ("sched", "v2.0..v2.1", "v1.0"), ("tools", "v1.0", "v1.0"), ("hooks", "v1.0", "v1.0"), ("views.sidebar_applet", "v1alpha1", "v1alpha1"),
-    ("views.main_page", "v1alpha1", "v1alpha1"),
+    ("sched", "v2.0..v2.1", "v1.0"), ("tools", "v1.0", "v1.0"), ("hooks", "v1.0", "v1.0"), ("views.sidebar_applet", "v1alpha1, v1alpha2", "v1alpha1"),
+    ("views.main_page", "v1alpha1, v1alpha2", "v1alpha1"),
     ("views.message_card", "", "v1alpha1"), ("views.settings_panel", "", "v1alpha1"), ("connect", "v1alpha1", "v1alpha1"),
     ("provider.credentials", "v1alpha1", "v1alpha1"), ("provider.signal", "v1alpha1", "v1alpha1"),
     ("provider.stt", "v1alpha1", "v1alpha1"),
@@ -110,13 +110,13 @@ test "surface api: an alpha or beta is taken exactly, and only with experiments 
   ck(compat_text(check_point_api(m, "views.sidebar_applet", false)) == "alpha_disabled views.sidebar_applet v1alpha1", "experiments off")
   ck(compat_text(check_point_api(m, "connect", true)) == "ok v1alpha1", "connect default")
   ck(compat_text(check_point_api(m, "tools", false)) == "ok v1.0", "Ga needs no experiments")
-  let a2 = sa_m(with_api(full_manifest(), "{\"views.sidebar_applet\":\"v1alpha2\",\"connect\":\"v1beta1\",\"views.message_card\":\"v1.0\",\"hooks\":\"v2.0\"}"))
-  ck(compat_text(check_point_api(a2, "views.sidebar_applet", true)) == "host_too_old views.sidebar_applet v1alpha2 [v1alpha1]", "a newer alpha")
+  let a2 = sa_m(with_api(full_manifest(), "{\"views.sidebar_applet\":\"v1alpha3\",\"connect\":\"v1beta1\",\"views.message_card\":\"v1.0\",\"hooks\":\"v2.0\"}"))
+  ck(compat_text(check_point_api(a2, "views.sidebar_applet", true)) == "host_too_old views.sidebar_applet v1alpha3 [v1alpha1, v1alpha2]", "a newer alpha")
   ck(compat_text(check_point_api(a2, "connect", true)) == "host_too_old connect v1beta1 [v1alpha1]", "a beta")
   ck(compat_text(check_point_api(a2, "views.message_card", true)) == "unsupported views.message_card", "a point no host of this build runs")
   ck(compat_text(check_surface_api(a2, "views.message_card", [SurfaceApiSupport::{ major: 1L, max_minor: 0L, stage: ApiStage::Alpha, pre: 1L }], true)) == "host_too_old views.message_card v1.0 [v1alpha1]", "Ga past the alpha")
   let host = [SurfaceApiSupport::{ major: 1L, max_minor: 0L, stage: ApiStage::Beta, pre: 2L }]
-  ck(compat_text(check_surface_api(a2, "views.sidebar_applet", host, true)) == "plugin_too_old views.sidebar_applet v1alpha2 [v1beta2]", "an alpha after the beta")
+  ck(compat_text(check_surface_api(a2, "views.sidebar_applet", host, true)) == "plugin_too_old views.sidebar_applet v1alpha3 [v1beta2]", "an alpha after the beta")
   ck(compat_text(check_surface_api(a2, "connect", host, true)) == "plugin_too_old connect v1beta1 [v1beta2]", "an older beta")
 }
 

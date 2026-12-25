@@ -144,6 +144,7 @@ pub fn plugin_view_stops(pv : Option[codec::Json], view : String) -> String {
 /// Follows what the `plugin` topic says of the view's plugin (`read`): stops it where it may not run, asks its module
 /// where it is another than the one running (or none runs), and loads it as it comes, if it is still the one named.
 pub fn plugin_view_follow(src : Source, v : PluginView, ws : String, station : String, read : TopicState) -> Unit {
+  v.src = Some(src)
   let stop = fn(why : String) {
     if !(v.state.untracked() == PluginViewState::Stopped(why)) {
       plugin_view_stop(v, why)
@@ -257,15 +258,16 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
   }
   parent.switch_by(fn() {
     let w = if plugins_feature.get() { ws() } else { "" }
-    if w == "" { ("", "", false) } else {
+    if w == "" { ("", "", false, "") } else {
       let st = station(w)
-      (w, st, st != "" || station_rows(src, w).value is Some(_))
+      // (whose it is: another account's view is another one, plugin_view_of)
+      (w, st, st != "" || station_rows(src, w).value is Some(_), plugin_view_owner(w))
     }
   }, fn(p, now) {
     if embed is Some(_) {
       p.grow(.Is(1.0), loc="src/sfbase/plugin_view_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
     }
-    let (w, st, known) = now
+    let (w, st, known, _) = now
     if w == "" || st == "" {
       sf::read_words_node(p, fn() {
         if w == "" {
@@ -300,7 +302,8 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
           sf::button_node(again, fn() { sf::t("common.retry") }, fn() { plugin_view_retry(v) }, loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
         }, loc="src/sfbase/plugin_view_node.pion@stillfail")
       }, loc="src/sfbase/plugin_view_node.pion@stillfail")
-      root.show(at_once=true, fn() { v.state.get() is PluginViewState::Live || v.state.get() is PluginViewState::Failed(_) }, fn(t) {
+      root.show(at_once=true, fn() { !(v.signin.get() is PluginSigninShown::None) }, fn(panel) { plugin_view_signin_node(panel, v) }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+      root.show(at_once=true, fn() { v.signin.get() is PluginSigninShown::None && (v.state.get() is PluginViewState::Live || v.state.get() is PluginViewState::Failed(_)) }, fn(t) {
         match embed {
           Some(draw_embed) => {
             t.grow(.Is(1.0), loc="src/sfbase/plugin_view_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore

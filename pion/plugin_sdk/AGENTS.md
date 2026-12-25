@@ -56,6 +56,11 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   adversarial tests, and the harness enforces it through the same functions; never a second copy of a rule.
 - A host hands a plugin nothing that `echoes_secret` (results through `withhold_secret_echoes`, every request text
   at the last gate), and parses what a plugin hands it with `parse_json_limited`; guests use `parse_json`.
+- A person's own sign-in is a `signin` secret (`secret.signin`), told apart from a workspace's `inject` one: the host
+  runs its flow and holds its token, and a plugin learns only whether someone is signed in and how a sign-in ended. Its
+  addresses are held to its `site`, its client id is public (no field takes a client secret), and one begins only from a
+  person's press (`check_signin_press`). Only a view of `v1alpha2` or later reaches out (`view_reaches_out`), on the
+  person's own device; no station runs one.
 - A host serving a `monoid` import calls `import_allowed_in` with the class of the op being served: the static audit
   can refuse impure imports only for plugins that schedule and do nothing else.
 

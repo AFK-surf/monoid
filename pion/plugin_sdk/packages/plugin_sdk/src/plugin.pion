@@ -22,6 +22,11 @@ pub fn Ctx::of(req : proto::Json, config : proto::Json) -> Ctx {
   Ctx::{ now_ms: proto::jint_or(req, "nowMs", 0L), config, request: req }
 }
 
+/// The view's state as it is now, as a view's `resume` is told it (`{}` where the host says none).
+pub fn Ctx::view(self : Ctx) -> proto::Json {
+  proto::jget(self.request, "view").unwrap_or(proto::obj([]))
+}
+
 /// Open WebSocket connections the host holds for this plugin (connect requests carry them).
 pub fn Ctx::ws_conns(self : Ctx) -> Array[Int64] {
   let out : Array[Int64] = []
@@ -126,6 +131,9 @@ pub struct SchedPlugin {
 /// (an object of state values). A node with an `id` pressed is `OP_UI_EVENT` with `event` `{id, type, label, state}`;
 /// `OP_UI_INIT`'s request carries `state` too. Both are the whole state as the host holds it: a host may let the
 /// instance go between calls and begin it again (`monoid_plugin_init` alone), so a view keeps nothing of its own.
+/// From `v1alpha2` a view may make its own HTTP requests and have its person sign in (`Effects::signin_begin`): they go
+/// from the person's own device, several presses' answers may come in any order, and `resume`'s request says the
+/// view's state as it is then (`Ctx::view`).
 pub struct UiPlugin {
   pub init : (Ctx) -> proto::InvokeResult
   pub event : (Ctx, proto::Json) -> proto::InvokeResult

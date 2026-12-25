@@ -1,0 +1,596 @@
+// A view's requests and its person's sign-in (plugin_view_net.pion) against a made-up service: the device flow's code,
+// polls and tokens, how a token is kept, refreshed, taken no more and let go of, and what a redirect carries. The
+// network, the store, the document's storage and the clock are the test's (`Pvt`), so each answer comes when it says.
+
+import "base_codec"
+import "plugin_proto" as proto
+import "sync"
+
+let pvt_manifest : String =
+#|{
+#|  "schema": 1,
+#|  "id": "monoid.example.view-signin",
+#|  "version": "0.1.0",
+#|  "name": "Sign-in view",
+#|  "summary": "Says who is signed in.",
+#|  "abi": "monoid-plugin-v1",
+#|  "apiVersions": { "views.main_page": "v1alpha2" },
+#|  "wasm": { "file": "plugin.wasm", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "profile": "core1+bulk+signext" },
+#|  "contributes": { "views": [{ "slot": "main_page", "id": "who", "title": "Who am I", "icon": "chart" }] },
+#|  "capabilities": {
+#|    "http": { "outbound": ["https://api.example.com/*", "https://files.example.net/*", "https://up.example.com/*"] },
+#|    "secrets": [
+#|      {
+#|        "key": "account",
+#|        "label": "Example",
+#|        "mode": "signin",
+#|        "signin": { "flow": "device", "site": "example.com", "clientId": "Iv23.example", "codeUrl": "https://example.com/login/device/code", "tokenUrl": "https://example.com/login/oauth/access_token" },
+#|        "inject": { "hosts": ["api.example.com"], "header": "Authorization", "prefix": "Bearer " }
+#|      }
+#|    ]
+#|  },
+#|  "limits": { "maxMemoryPages": 64, "fuelPerCall": 4000000, "maxAsyncSteps": 4, "maxConcurrentOps": 2 }
+#|}
+
+fn pvt_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("plugin_view_net_test: " + msg)
+  }
+}
+
+/// The test's world: what was asked of the network and not answered, what is kept, the clock and its timers.
+struct Pvt {
+  sent : Array[SttHttp]
+  open : Array[(SttHttp, (Result[(Int, Array[proto::Header], String), String]) -> Unit)]
+  ips : Map[String, Array[String]]
+  kept : Map[String, Bytes]
+  doc : Array[base_codec::Json]
+  /// Each write in order: `doc`, `set`, `delete`.
+  wrote : Array[String]
+  timers : Array[(Int64, () -> Unit)]
+  /// Deletions not answered while `slow`.
+  late : Array[() -> Unit]
+  mut now : Int64
+  mut no_store : Bool
+  mut no_delete : Bool
+  mut bad_doc : Bool
+  mut slow : Bool
+}
+
+fn pvt() -> Pvt {
+  Pvt::{ sent: [], open: [], ips: Map::new(), kept: Map::new(), doc: [], wrote: [], timers: [], late: [], now: 1_000_000L, no_store: false, no_delete: false, bad_doc: false, slow: false }
+}
+
+/// A run of the app on `w`'s device: its own memory, the same store and storage.
+fn Pvt::run(w : Pvt) -> PvnHost {
+  let sent = w.sent
+  let open = w.open
+  PvnHost::of(PvnEnv::{
+    net: SttNet::{
+      resolve: fn(host, k) { k(Ok(w.ips.get(host).unwrap_or(["93.184.216.34"]))) },
+      http: fn(req, k) {
+        sent.push(req)
+        open.push((req, k))
+      },
+      ws_open: fn(_u, _ip, _h, k) { k(Err("none")) },
+      ws_send: fn(_c, _f, _b) { Err("none") },
+      ws_close: fn(_c) { () },
+    },
+    store: SttSecretStore::{
+      get_many: fn(names, k) {
+        let out : Array[Option[Bytes]] = []
+        for n in names {
+          out.push(w.kept.get(n))
+        }
+        if w.slow {
+          w.late.push(fn() { k(Ok(out)) })
+        } else {
+          k(Ok(out))
+        }
+      },
+      set: fn(name, v, k) {
+        if w.no_store {
+          return k(Err("no secure store"))
+        }
+        w.wrote.push("set")
+        w.kept.set(name, v)
+        k(Ok(()))
+      },
+      delete: fn(name, k) {
+        if w.no_delete {
+          return k(Err("busy"))
+        }
+        w.wrote.push("delete")
+        w.kept.remove(name)
+        k(Ok(()))
+      },
+    },
+    doc_read: fn(k) {
+      k(
+        if w.bad_doc {
+          sync::HostStorageRead::ReadError("busy")
+        } else if w.doc.is_empty() {
+          sync::HostStorageRead::Absent
+        } else {
+          sync::HostStorageRead::Found(w.doc[w.doc.length() - 1])
+        },
+      )
+    },
+    doc_write: fn(j, k) {
+      w.wrote.push("doc")
+      w.doc.push(j)
+      k(Ok(()))
+    },
+    now: fn() { w.now },
+    after: fn(ms, go) { w.timers.push((w.now + ms.to_int64(), go)) },
+    random: fn(n) {
+      let b = Bytes::new(n)
+      b[0] = (w.sent.length() & 0xFF) as Byte
+      b
+    },
+  })
+}
+
+/// The clock `ms` on, each timer due run in turn.
+fn Pvt::wait(w : Pvt, ms : Int64) -> Unit {
+  w.now += ms
+  let due : Array[() -> Unit] = []
+  let left : Array[(Int64, () -> Unit)] = []
+  for t in w.timers {
+    if t.0 <= w.now { due.push(t.1) } else { left.push(t) }
+  }
+  w.timers.clear()
+  for t in left {
+    w.timers.push(t)
+  }
+  for go in due {
+    go()
+  }
+}
+
+/// The oldest request not answered, answered.
+fn Pvt::say(w : Pvt, status : Int, body : String, to? : String) -> SttHttp {
+  pvt_must(w.open.length() > 0, "nothing asked to answer: " + body)
+  let (req, k) = w.open.remove(0)
+  k(Ok((status, match to { Some(u) => [proto::Header::{ name: "Location", value: u }], None => [] }, body)))
+  req
+}
+
+fn Pvt::cut(w : Pvt) -> Unit {
+  let (_, k) = w.open.remove(0)
+  k(Err("no route"))
+}
+
+fn pvt_ask(ws? : String, epoch? : Int64, manifest? : String, account? : String) -> sync::PluginNetAsk {
+  let text = manifest.unwrap_or(pvt_manifest)
+  let m = match proto::parse_manifest(text) {
+    Ok(m) => m
+    Err(_) => panic("plugin_view_net_test: its manifest")
+  }
+  sync::PluginNetAsk::{ account: account.unwrap_or("u-alice"), ws: ws.unwrap_or("ws1"), plugin: m.id, manifest: text, granted: proto::full_grants(m), alpha: true, epoch: epoch.unwrap_or(3L) }
+}
+
+fn pvt_get(h : PvnHost, ask : sync::PluginNetAsk, url? : String) -> Array[String] {
+  let got : Array[String] = []
+  let req = sync::PluginNetRequest::{ http_method: "GET", url: url.unwrap_or("https://api.example.com/user"), headers: [], body: "", secret_ref: "account", encoding: "utf8" }
+  h.http_k(ask, req, fn(r) {
+    got.push(match r {
+      Ok(a) => a.status.to_string() + " " + a.body.to_string()
+      Err((code, _)) => code
+    })
+  })
+  got
+}
+
+fn pvt_state(r : Result[sync::PluginSigninState, (String, String)]) -> String {
+  match r {
+    Ok(s) => if s.signed_in { "in:" + s.kept } else { "out" }
+    Err((code, _)) => code
+  }
+}
+
+fn pvt_status(h : PvnHost, ask : sync::PluginNetAsk) -> String {
+  let got : Array[String] = []
+  h.status_k(ask, "account", fn(r) { got.push(pvt_state(r)) })
+  pvt_must(got.length() == 1, "one answer")
+  got[0]
+}
+
+let PVT_CODE : String = "{\"device_code\":\"dev-1\",\"user_code\":\"WDJB-MJHT\",\"verification_uri\":\"https://example.com/login/device\",\"expires_in\":900,\"interval\":5}"
+
+fn pvt_tokens(n : Int) -> String {
+  "{\"access_token\":\"ghu_access-" + n.to_string() + "\",\"token_type\":\"bearer\",\"expires_in\":28800,\"refresh_token\":\"ghr_refresh-" + n.to_string() + "\",\"refresh_token_expires_in\":15811200}"
+}
+
+/// A sign-in begun and its code answered: its id, and where its end is said.
+fn pvt_begin(w : Pvt, h : PvnHost, ask : sync::PluginNetAsk, code? : String) -> (String, Array[String]) {
+  let flows : Array[String] = []
+  h.begin_k(ask, "account", fn(r) {
+    flows.push(match r {
+      Ok(p) => {
+        pvt_must(p.user_code == "WDJB-MJHT" && p.uri == "https://example.com/login/device" && p.site == "example.com", "the code as the service said it")
+        p.flow
+      }
+      Err((c, _)) => panic("plugin_view_net_test: begin: " + c)
+    })
+  })
+  let asked = w.say(200, code.unwrap_or(PVT_CODE))
+  pvt_must(asked.url == "https://example.com/login/device/code" && asked.body == "client_id=Iv23.example", "asked for a code: " + asked.url + " " + asked.body)
+  let ended : Array[String] = []
+  h.wait_k(flows[0], fn(r) { ended.push(pvt_state(r)) })
+  (flows[0], ended)
+}
+
+fn pvt_signed_in(w : Pvt, h : PvnHost, ask : sync::PluginNetAsk) -> Unit {
+  let (_, ended) = pvt_begin(w, h, ask)
+  w.wait(5000L)
+  let _ = w.say(200, pvt_tokens(1))
+  pvt_must(ended.length() == 1 && ended[0].starts_with("in:"), "signed in: " + ended.join(","))
+}
+
+fn pvt_auth(r : SttHttp) -> String {
+  pvn_header_of(r.headers, "authorization").unwrap_or("-")
+}
+
+test "plugin view net: the person signs in with a code, and requests go with their token" {
+  let w = pvt()
+  let h = w.run()
+  let ask = pvt_ask()
+  pvt_must(pvt_status(h, ask) == "out" && pvt_get(h, ask) == ["signin_required"] && w.sent.is_empty(), "signed out: nothing sent")
+  let (_, ended) = pvt_begin(w, h, ask)
+  w.wait(4999L)
+  pvt_must(w.open.is_empty(), "not asked before the service's interval")
+  w.wait(1L)
+  let poll = w.say(200, "{\"error\":\"authorization_pending\"}")
+  pvt_must(poll.body == "client_id=Iv23.example&device_code=dev-1&grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code", "the poll: " + poll.body)
+  w.wait(5000L)
+  let _ = w.say(200, "{\"error\":\"slow_down\"}")
+  w.wait(9999L)
+  pvt_must(w.open.is_empty(), "slower, as asked")
+  w.wait(1L)
+  // (a failing server is no refusal)
+  let _ = w.say(502, "bad gateway")
+  w.wait(10000L)
+  let _ = w.say(200, pvt_tokens(1))
+  pvt_must(ended == ["in:device"], "signed in: " + ended.join(","))
+  pvt_must(w.wrote == ["doc", "set"], "listed before it is kept: " + w.wrote.join(","))
+  let list = base_codec::json_stringify(w.doc[0])
+  pvt_must(!list.contains("ghu_") && !list.contains("ghr_"), "no token in ordinary storage")
+  let got = pvt_get(h, ask)
+  let sent = w.say(200, "{\"login\":\"alice\"}")
+  pvt_must(pvt_auth(sent) == "Bearer ghu_access-1" && got == ["200 {\"login\":\"alice\"}"], "sent with the token: " + got.join(","))
+  // (another run of the app reads it back)
+  let h2 = w.run()
+  pvt_must(pvt_status(h2, ask) == "in:device", "kept across a run")
+  // (another workspace, another person: not theirs)
+  pvt_must(pvt_status(h2, pvt_ask(ws="ws2")) == "out" && pvt_status(h2, pvt_ask(account="u-bob")) == "out", "one's own alone")
+}
+
+test "plugin view net: a sign-in refused, run out, given up, or answered with another site's address" {
+  let w = pvt()
+  let h = w.run()
+  let ask = pvt_ask()
+  let (_, denied) = pvt_begin(w, h, ask)
+  w.wait(5000L)
+  let _ = w.say(200, "{\"error\":\"access_denied\"}")
+  pvt_must(denied == ["signin_denied"], "refused there: " + denied.join(","))
+  let (_, over) = pvt_begin(w, h, ask, code="{\"device_code\":\"dev-1\",\"user_code\":\"WDJB-MJHT\",\"verification_uri\":\"https://example.com/login/device\",\"expires_in\":12,\"interval\":5}")
+  for _i in 0..<3 {
+    w.wait(5000L)
+    if w.open.length() > 0 {
+      let _ = w.say(200, "{\"error\":\"authorization_pending\"}")
+    }
+  }
+  pvt_must(over == ["signin_expired"], "run out: " + over.join(","))
+  // (given up as a poll is on its way: a token that comes all the same is dropped)
+  let (flow, left) = pvt_begin(w, h, ask)
+  w.wait(5000L)
+  h.cancel(flow)
+  let _ = w.say(200, pvt_tokens(1))
+  pvt_must(left == ["signin_cancelled"] && pvt_status(h, ask) == "out" && w.kept.length() == 0, "given up: " + left.join(","))
+  for uri in ["https://example.com.evil.test/login", "http://example.com/login/device", "https://evil.test/example.com"] {
+    let got : Array[String] = []
+    h.begin_k(ask, "account", fn(r) { got.push(match r { Ok(_) => "begun", Err((c, _)) => c }) })
+    let _ = w.say(200, "{\"device_code\":\"d\",\"user_code\":\"WDJB-MJHT\",\"verification_uri\":\"" + uri + "\",\"expires_in\":900}")
+    pvt_must(got == ["signin_unavailable"], "not the site the person is told of: " + uri)
+  }
+}
+
+test "plugin view net: requests at once refresh one token once, kept before any uses it" {
+  let w = pvt()
+  let h = w.run()
+  let ask = pvt_ask()
+  pvt_signed_in(w, h, ask)
+  w.wait(28_800_000L)
+  w.wrote.clear()
+  let a = pvt_get(h, ask)
+  let b = pvt_get(h, ask)
+  let c = pvt_get(h, ask)
+  pvt_must(w.open.length() == 1, "one refresh for three requests: " + w.open.length().to_string())
+  let asked = w.say(200, pvt_tokens(2))
+  pvt_must(asked.body == "client_id=Iv23.example&grant_type=refresh_token&refresh_token=ghr_refresh-1", "the refresh: " + asked.body)
+  pvt_must(w.wrote == ["set"], "kept once: " + w.wrote.join(","))
+  pvt_must(w.open.length() == 3, "then all three go")
+  for _i in 0..<3 {
+    pvt_must(pvt_auth(w.say(200, "ok")) == "Bearer ghu_access-2", "with the new token")
+  }
+  pvt_must(a == ["200 ok"] && b == ["200 ok"] && c == ["200 ok"], "all answered")
+  // (another run goes on from the new one)
+  let h2 = w.run()
+  let _ = pvt_get(h2, ask)
+  pvt_must(pvt_auth(w.say(200, "ok")) == "Bearer ghu_access-2", "the new one is what is kept")
+}
+
+test "plugin view net: two requests refused with the same token make one refresh" {
+  let w = pvt()
+  let h = w.run()
+  let ask = pvt_ask()
+  pvt_signed_in(w, h, ask)
+  let a = pvt_get(h, ask)
+  let b = pvt_get(h, ask)
+  let _ = w.say(401, "no")
+  let _ = w.say(401, "no")
+  pvt_must(w.open.length() == 1 && w.open[0].0.url == "https://example.com/login/oauth/access_token", "one refresh")
+  let _ = w.say(200, pvt_tokens(2))
+  let _ = w.say(200, "a")
+  let _ = w.say(200, "b")
+  pvt_must(a == ["200 a"] && b == ["200 b"], "both tried again once")
+  // (a third refused with the old one after: no other refresh)
+  let c = pvt_get(h, ask)
+  let _ = w.say(401, "still")
+  let _ = w.say(200, pvt_tokens(3))
+  let _ = w.say(401, "still")
+  pvt_must(c == ["401 still"] && pvt_status(h, ask) == "in:device", "refused with a token just made: the plugin's to read, the sign-in stays")
+}
+
+test "plugin view net: no network, a failing service or one that is busy signs nobody out" {
+  let w = pvt()
+  let h = w.run()
+  let ask = pvt_ask()
+  pvt_signed_in(w, h, ask)
+  w.wait(28_800_000L)
+  let a = pvt_get(h, ask)
+  w.cut()
+  pvt_must(a == ["network"] && pvt_status(h, ask) == "in:device", "no network: " + a.join(","))
+  for said in [(500, "{\"error\":\"bad_refresh_token\"}"), (503, "down"), (429, "{\"error\":\"rate\"}"), (200, "<html>"), (200, "{}"), (404, "no")] {
+    let g = pvt_get(h, ask)
+    let _ = w.say(said.0, said.1)
+    pvt_must(g == ["network"] && pvt_status(h, ask) == "in:device", said.0.to_string() + " " + said.1 + ": " + g.join(","))
+  }
+  // (nor an error that is not about the token)
+  let g = pvt_get(h, ask)
+  let _ = w.say(200, "{\"error\":\"incorrect_client_credentials\"}")
+  pvt_must(g == ["signin_unavailable"] && pvt_status(h, ask) == "in:device", "another error: " + g.join(","))
+  pvt_must(w.kept.length() == 1, "kept all along")
+  let ok = pvt_get(h, ask)
+  let _ = w.say(200, pvt_tokens(2))
+  let _ = w.say(200, "ok")
+  pvt_must(ok == ["200 ok"], "and goes on once the service answers")
+}
+
+test "plugin view net: the service's own refusal of the refresh signs out, here and on disk" {
+  for code in ["bad_refresh_token", "invalid_grant"] {
+    let w = pvt()
+    let h = w.run()
+    let ask = pvt_ask()
+    pvt_signed_in(w, h, ask)
+    w.wait(28_800_000L)
+    let a = pvt_get(h, ask)
+    let b = pvt_get(h, ask)
+    let _ = w.say(if code == "invalid_grant" { 400 } else { 200 }, "{\"error\":\"" + code + "\"}")
+    pvt_must(a == ["signin_required"] && b == ["signin_required"], "both told: " + a.join(",") + b.join(","))
+    pvt_must(w.kept.length() == 0 && pvt_status(h, ask) == "out" && pvt_status(w.run(), ask) == "out", "deleted")
+  }
+}
+
+test "plugin view net: signed out, the workspace left, the account signed out or the plugin gone deletes it" {
+  let ways : Array[(String, (PvnHost, sync::PluginNetAsk) -> Unit)] = [
+    ("signed out", fn(h, ask) { h.out_k(ask, "account", fn(r) { pvt_must(r is Ok(_), "out") }) }),
+    ("workspace left", fn(h, _a) { h.forget("u-alice", "ws1", "") }),
+    ("account signed out", fn(h, _a) { h.forget("u-alice", "", "") }),
+    ("plugin gone", fn(h, _a) { h.forget_unlisted("u-alice", "ws1", 4L, ["monoid.example.other"]) }),
+  ]
+  for way in ways {
+    let w = pvt()
+    let h = w.run()
+    let ask = pvt_ask()
+    pvt_signed_in(w, h, ask)
+    // (what is asked meanwhile, and a refresh on its way, write nothing back)
+    w.wait(28_800_000L)
+    let got = pvt_get(h, ask)
+    way.1(h, ask)
+    pvt_must(got == ["signin_required"] && w.kept.length() == 0, way.0 + ": " + got.join(","))
+    let _ = w.say(200, pvt_tokens(2))
+    pvt_must(w.kept.length() == 0 && w.open.is_empty() && pvt_status(h, ask) == "out", way.0 + ": the late refresh is dropped")
+    pvt_must(pvt_status(w.run(), ask) == "out", way.0 + ": and in another run")
+  }
+}
+
+test "plugin view net: what is another's stays, and so does a sign-in the plugin's update did not change" {
+  let w = pvt()
+  let h = w.run()
+  let ask = pvt_ask()
+  pvt_signed_in(w, h, ask)
+  h.forget("u-bob", "", "")
+  h.forget("u-alice", "ws2", "")
+  h.forget_unlisted("u-alice", "ws2", 9L, [])
+  h.forget_unlisted("u-alice", "ws1", 4L, [ask.plugin])
+  // (a registry older than the sign-in says nothing of it)
+  h.forget_unlisted("u-alice", "ws1", 3L, [])
+  pvt_must(pvt_status(h, ask) == "in:device", "kept")
+  let newer = pvt_manifest.replace("\"version\": \"0.1.0\"", "\"version\": \"0.2.0\"").replace("Says who is signed in.", "Says it better.")
+  for host in [h, w.run()] {
+    pvt_must(pvt_status(host, pvt_ask(manifest=newer, epoch=5L)) == "in:device", "an update keeps it")
+    for moved in [
+      pvt_manifest.replace("Iv23.example", "Iv23.another"),
+      pvt_manifest.replace("\"hosts\": [\"api.example.com\"]", "\"hosts\": [\"api.example.com\", \"up.example.com\"]"),
+      pvt_manifest.replace("login/oauth/access_token", "login/oauth/token"),
+    ] {
+      pvt_must(pvt_status(host, pvt_ask(manifest=moved)) == "out", "one that changed whom or where it goes has none")
+    }
+  }
+}
+
+test "plugin view net: a read on its way as it is let go of finds nothing" {
+  let w = pvt()
+  let ask = pvt_ask()
+  pvt_signed_in(w, w.run(), ask)
+  for way in 0..<3 {
+    let h = w.run()
+    w.slow = true
+    let got = pvt_get(h, ask)
+    match way {
+      0 => h.forget("u-alice", "", "")
+      1 => h.forget_unlisted("u-alice", "ws1", 9L, [])
+      _ => h.out_k(ask, "account", fn(_r) { () })
+    }
+    w.slow = false
+    let read = w.late.remove(0)
+    read()
+    pvt_must(got == ["signin_required"] && w.open.is_empty() && w.kept.length() == 0, "nothing sent: " + got.join(","))
+    pvt_signed_in(w, h, ask)
+  }
+}
+
+test "plugin view net: with nowhere safe to keep it, a sign-in lasts this run and never touches the disk" {
+  let w = pvt()
+  w.no_store = true
+  let h = w.run()
+  let ask = pvt_ask()
+  let (_, ended) = pvt_begin(w, h, ask)
+  w.wait(5000L)
+  let _ = w.say(200, pvt_tokens(1))
+  pvt_must(ended == ["in:run"], "said so: " + ended.join(","))
+  let got = pvt_get(h, ask)
+  pvt_must(pvt_auth(w.say(200, "ok")) == "Bearer ghu_access-1" && got == ["200 ok"], "works in this run")
+  pvt_must(w.kept.length() == 0 && pvt_status(h, ask) == "in:run", "kept nowhere")
+  for j in w.doc {
+    pvt_must(!base_codec::json_stringify(j).contains("gh"), "no token written")
+  }
+  pvt_must(pvt_status(w.run(), ask) == "out", "gone with the run")
+}
+
+test "plugin view net: a refresh that cannot be kept leaves no used-up token to be read again" {
+  let w = pvt()
+  let h = w.run()
+  let ask = pvt_ask()
+  pvt_signed_in(w, h, ask)
+  w.wait(28_800_000L)
+  w.no_store = true
+  let got = pvt_get(h, ask)
+  let _ = w.say(200, pvt_tokens(2))
+  let _ = w.say(200, "ok")
+  pvt_must(got == ["200 ok"] && pvt_status(h, ask) == "in:run" && w.kept.length() == 0, "goes on in this run")
+  pvt_must(pvt_status(w.run(), ask) == "out", "another run signs in again")
+}
+
+test "plugin view net: a deletion the store refused is owed to the next run" {
+  let w = pvt()
+  let h = w.run()
+  let ask = pvt_ask()
+  pvt_signed_in(w, h, ask)
+  w.no_delete = true
+  h.forget("u-alice", "", "")
+  pvt_must(w.kept.length() == 1 && pvt_status(h, ask) == "out", "not used again though still there")
+  let h2 = w.run()
+  pvt_must(pvt_status(h2, ask) == "out", "nor by another run")
+  w.no_delete = false
+  pvt_must(pvt_status(h2, ask) == "out" && w.kept.length() == 0, "deleted as it can be")
+}
+
+test "plugin view net: a list that cannot be read is no word that nobody is signed in, and is never written over" {
+  let w = pvt()
+  let ask = pvt_ask()
+  pvt_signed_in(w, w.run(), ask)
+  w.bad_doc = true
+  let h = w.run()
+  let docs = w.doc.length()
+  pvt_must(pvt_status(h, ask) == "signin_unavailable", "said so")
+  let (_, ended) = pvt_begin(w, h, ask)
+  w.wait(5000L)
+  let _ = w.say(200, pvt_tokens(5))
+  pvt_must(ended == ["in:run"] && w.doc.length() == docs, "signed in for this run alone")
+  w.bad_doc = false
+  pvt_must(pvt_status(w.run(), ask) == "in:device", "what was kept is there still")
+}
+
+test "plugin view net: a redirect is checked again, and another host is asked without the token" {
+  let w = pvt()
+  let h = w.run()
+  let ask = pvt_ask()
+  pvt_signed_in(w, h, ask)
+  let same = pvt_get(h, ask)
+  let _ = w.say(302, "", to="/user/alice")
+  let r = w.say(200, "ok")
+  pvt_must(r.url == "https://api.example.com/user/alice" && pvt_auth(r) == "Bearer ghu_access-1" && same == ["200 ok"], "the same host: with it")
+  let away = pvt_get(h, ask)
+  let _ = w.say(302, "", to="https://files.example.net/a")
+  pvt_must(pvt_auth(w.open[0].0) == "-", "another host: without it")
+  let _ = w.say(302, "", to="https://api.example.com/back")
+  let back = w.say(401, "who?")
+  pvt_must(pvt_auth(back) == "-" && away == ["401 who?"], "nor once it comes back: " + away.join(","))
+  for to in ["https://evil.test/", "http://api.example.com/user", "https://10.0.0.8/", "https://api.example.com:8443/"] {
+    let n = w.sent.length()
+    let got = pvt_get(h, ask)
+    let _ = w.say(302, "", to=to)
+    pvt_must(got.length() == 1 && !got[0].starts_with("200") && w.sent.length() == n + 1, "not followed: " + to + " " + got.join(","))
+  }
+  let round = pvt_get(h, ask)
+  for _i in 0..<6 {
+    let _ = w.say(302, "", to="/again")
+  }
+  pvt_must(round == ["redirect_limit"], "no end of them: " + round.join(","))
+}
+
+test "plugin view net: no private address, whatever a name resolves to, and no address the plugin did not name" {
+  let w = pvt()
+  let h = w.run()
+  let ask = pvt_ask()
+  pvt_signed_in(w, h, ask)
+  let n = w.sent.length()
+  for ips in [["127.0.0.1"], ["93.184.216.34", "192.168.1.1"], ["169.254.169.254"], ["::1"]] {
+    w.ips.set("api.example.com", ips)
+    let got = pvt_get(h, ask)
+    pvt_must(got.length() == 1 && w.sent.length() == n, "resolved to " + ips.join(",") + ": " + got.join(","))
+  }
+  w.ips.remove("api.example.com")
+  let other = pvt_get(h, ask, url="https://files.example.net/a")
+  pvt_must(other.length() == 1 && !other[0].starts_with("200") && w.sent.length() == n, "the token goes to its own hosts alone: " + other.join(","))
+  let unnamed = pvt_get(h, ask, url="https://evil.test/a")
+  pvt_must(unnamed.length() == 1 && w.sent.length() == n, "an address not named")
+  // (the sign-in's own addresses the same)
+  w.ips.set("example.com", ["10.0.0.1"])
+  let got : Array[String] = []
+  h.begin_k(ask, "account", fn(r) { got.push(match r { Ok(_) => "begun", Err((c, _)) => c }) })
+  pvt_must(got == ["network"] && w.sent.length() == n, "nor signs in at one: " + got.join(","))
+}
+
+test "plugin view net: an answer that says the token is withheld, and its cookies are never handed on" {
+  let w = pvt()
+  let h = w.run()
+  let ask = pvt_ask()
+  pvt_signed_in(w, h, ask)
+  let got = pvt_get(h, ask)
+  let _ = w.say(200, "you sent ghu_access-1")
+  pvt_must(got == ["secret_echo_blocked"], "withheld: " + got.join(","))
+  let heads : Array[String] = []
+  h.http_k(ask, sync::PluginNetRequest::{ http_method: "GET", url: "https://api.example.com/user", headers: [], body: "", secret_ref: "account", encoding: "utf8" }, fn(r) {
+    match r {
+      Ok(a) => { for x in a.headers { heads.push(x.0) } }
+      Err(_) => ()
+    }
+  })
+  let (_, k) = w.open.remove(0)
+  k(Ok((200, [proto::Header::{ name: "Set-Cookie", value: "a=1" }, proto::Header::{ name: "ETag", value: "x" }], "ok")))
+  pvt_must(heads == ["ETag"], "its headers: " + heads.join(","))
+}
+
+test "plugin view net: a plugin whose view makes no requests here, or whose grants leave them out, makes none" {
+  let w = pvt()
+  let h = w.run()
+  let ask = pvt_ask()
+  for a in [sync::PluginNetAsk::{ ..ask, alpha: false }, sync::PluginNetAsk::{ ..ask, granted: "{}" }, sync::PluginNetAsk::{ ..ask, manifest: ask.manifest.replace("v1alpha2", "v1alpha1") }] {
+    let got = pvt_get(h, a)
+    pvt_must(got.length() == 1 && got[0] != "signin_required" && w.sent.is_empty(), "refused: " + got.join(","))
+  }
+}

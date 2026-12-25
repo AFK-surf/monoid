@@ -3219,6 +3219,10 @@ pub fn fixture(mode : String) -> sfbase::Source {
       if name.starts_with("plugin.stt.device.") && fix_speech_secret_call(name, params, done) {
         return
       }
+      // a plugin's view's sign-in (plugins_fixture.pion)
+      if fix_view_signin_call(f.mode, name, done) {
+        return
+      }
       // chat-plugin's ask read and answered (plugin_fixture.pion)
       if name.starts_with("plugin.") && fix_plugin_call(f, name, params, done) {
         return

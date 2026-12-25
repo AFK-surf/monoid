@@ -968,6 +968,9 @@ pub fn open_mode(mode : String) -> Unit {
   } else if mode.starts_with("plugin-view-side") {
     // (a workspace plugin's sidebar applet as its rail's place: the counter's, 实验性功能's `plugins` on)
     sfbase::app.nav.replace(.Place("plugin:monoid.example.view-counter/counter"))
+  } else if mode.starts_with("plugin-view-signin") {
+    // (a workspace plugin's page of its own that signs its person in, as its rail's place)
+    sfbase::app.nav.replace(.Place("plugin:monoid.example.view-signin/who"))
   } else if mode == "place-stations-overview" || mode.starts_with("place-stations-overview-fleet") {
     // (-fleet: a workspace of real size, settings' fleet_fixture.pion)
     sfbase::app.nav.replace(.Place("stations"))
