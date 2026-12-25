@@ -17,14 +17,40 @@ fn rst_pack(w : World, data : String, ws : String) -> Unit {
   match pack_workspace(w, host_runtime::CancelToken::new(), data, ws, fn() -> Bool { true }) { Ok(_) => (); Err(e) => panic("pack: " + e) }
 }
 
-// A room put away, with a tree an interrupted packing left and what was written at the workspace's path since.
-// `both.txt` is in each, the newest one the live tree's.
-fn rst_room(w : World, data : String) -> String {
+// A room put away with a real packing, `packed.txt` and `both.txt` in its archive.
+fn rst_put_away(w : World, data : String) -> String {
   let room = data + "/sessions/chat/c-1"
   let ws = room + "/workspace"
   cold_test_write(ws + "/packed.txt", "packed")
   cold_test_write(ws + "/both.txt", "packed")
   rst_pack(w, data, ws)
+  room
+}
+
+// `from`, a room put away, made again in `data`: each file's bytes and mode, and the workspace's empty directory.
+fn rst_put_away_again(from : String, data : String) -> String {
+  let room = data + "/sessions/chat/c-1"
+  debug_assert(station_sys::mkdir_p(room), "mkdir " + room)
+  for name in station_sys::read_dir(from).unwrap_or([]) {
+    let (of, to) = (from + "/" + name, room + "/" + name)
+    if name == "workspace" {
+      debug_assert(station_sys::read_dir(of).unwrap_or([name]).is_empty() && station_sys::mkdir_p(to), "an empty workspace")
+    } else {
+      match station_sys::read_file_strict(of) {
+        Ok(b) => debug_assert(station_sys::write_file_atomic(to, b, sync=false), "write " + to)
+        Err(_) => panic("read " + of)
+      }
+    }
+    debug_assert(upkeep_copy_mode(of.as_cstr(), to.as_cstr()) == 0, "mode of " + to)
+  }
+  debug_assert(upkeep_copy_mode(from.as_cstr(), room.as_cstr()) == 0, "mode of " + room)
+  room
+}
+
+// `room`, put away, with a tree an interrupted packing left and what was written at the workspace's path since.
+// `both.txt` is in each, the newest one the live tree's.
+fn rst_room(room : String) -> String {
+  let ws = room + "/workspace"
   cold_test_write(room + "/workspace.retiring/retiring.txt", "retiring")
   cold_test_write(room + "/workspace.retiring/both.txt", "retiring")
   cold_test_write(ws + "/live.txt", "live")
@@ -79,6 +105,8 @@ fn rst_killed(w : World, data : String, room : String, at : Int) -> Bool {
 
 test "restore stop: a restore killed at any step, and the next one at any step, loses nothing and is never taken for done" (w : World) {
   host_shim::set_world(w)
+  let once = cold_test_tmp("restore-packed")
+  let put_away = rst_put_away(w, once)
   let mut first = 0
   let mut more = true
   while more {
@@ -87,7 +115,7 @@ test "restore stop: a restore killed at any step, and the next one at any step, 
     while again {
       let why = "killed at " + first.to_string() + " then " + second.to_string()
       let data = cold_test_tmp("restore-kill")
-      let room = rst_room(w, data)
+      let room = rst_room(rst_put_away_again(put_away, data))
       more = rst_killed(w, data, room, first)
       if more {
         debug_assert(room_cold(room), why + ": still cold")
@@ -105,6 +133,7 @@ test "restore stop: a restore killed at any step, and the next one at any step, 
     }
     first += 1
   }
+  cold_test_rm_rf(once)
   debug_assert(first > 8, "steps: " + first.to_string())
 }
 
@@ -148,7 +177,7 @@ test "restore stop: work told to stop answers once nothing of it runs any more" 
 test "restore stop: an unpacking and a transcript's are work a stop reaches, and what they made is under its own name" (w : World) {
   host_shim::set_world(w)
   let data = cold_test_tmp("restore-reached")
-  let room = rst_room(w, data)
+  let room = rst_room(rst_put_away(w, data))
   let archive = room + "/workspace.tar.zst"
   let stage = room + "/workspace.restoring"
   let packed = data + "/main.jsonl.zst"

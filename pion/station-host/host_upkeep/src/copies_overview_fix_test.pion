@@ -1336,7 +1336,8 @@ test "L3(Rank 1): places_changed and backup_changed skip export on empty idle st
   let _ = remove_tree_under_root(parent, data)
 }
 
-// The rosters as the plane says them: `home` and each of `ins` with `peer` in it.
+// The rosters as the plane says them: `home` and each of `ins` with `peer` in it. Whatever else the plane was asked (a
+// hello of the turn before) is let go of unanswered; `Stop` is this turn's end, sent once `rosters_changed` came back.
 fn cof_told(w : World, c : Copies, plane : host_mesh::PlaneInbox, here : String, home : String, ins : Array[String], peer : String) -> Unit {
   let list : Array[base_codec::Json] = []
   for ws in ins { list.push(base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("stations", base_codec::json_arr([base_codec::json_str(peer)]))])) }
@@ -1344,18 +1345,24 @@ fn cof_told(w : World, c : Copies, plane : host_mesh::PlaneInbox, here : String,
     ("current", base_codec::json_bool(true)), ("station", base_codec::json_str(here)), ("home", base_codec::json_str(home)), ("workspaces", base_codec::json_arr(list)),
   ]))
   let input = plane.input
+  let answered = AtomicInt::new(0)
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
-      match input.recv() {
-        Some(host_mesh::PlaneMessage::Rosters(reply)) => match base_codec::json_parse(said) {
-          Ok(j) => reply.tell(Ok(host_mesh::PeerAnswer::of(j, None)))
-          Err(_) => ()
+      while true {
+        match input.recv() {
+          Some(host_mesh::PlaneMessage::Rosters(reply)) => match base_codec::json_parse(said) {
+            Ok(j) => { reply.tell(Ok(host_mesh::PeerAnswer::of(j, None))); let _ = answered.fetch_add(1) }
+            Err(e) => panic("the rosters said do not read: " + e)
+          }
+          Some(host_mesh::PlaneMessage::Stop(_)) | None => break
+          _ => ()
         }
-        _ => ()
       }
     })
     c.rosters_changed(w)
+    let _ = input.send(host_mesh::PlaneMessage::Stop(Channel::new(1)))
   })
+  debug_assert(answered.load() > 0, "the rosters were read anew")
 }
 
 test "the copies kept of a workspace this station takes no members of now stay, and go once it left" (w : World) {
