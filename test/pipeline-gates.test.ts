@@ -3139,7 +3139,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
                 visit("scripts/ci_mq_native_artifact.py");
                 visit("station/test/station-bundle-builders.test.ts");
               } else {
-                visit("pion/station-host/tests/windows_lifecycle.mjs");
+                for (const name of ["lifecycle", "terminal"]) visit("pion/station-host/tests/windows_" + name + ".mjs");
                 for (const name of ["runner-windows", "terminals", "job-cli"]) visit("station/test/" + name + ".test.ts");
               }
             }

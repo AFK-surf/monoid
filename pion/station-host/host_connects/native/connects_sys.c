@@ -509,12 +509,16 @@ int hc_runner_start_win(const char *const *argv, int32_t argc, const char *cwd, 
         !(limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK))
       flags |= CREATE_BREAKAWAY_FROM_JOB;
   }
-  if (!CreateProcessW(program, line, NULL, NULL, TRUE, flags, env, dir, &startup.StartupInfo, &child)) goto done;
+  BOOL started = CreateProcessW(program, line, NULL, NULL, TRUE, flags, env, dir, &startup.StartupInfo, &child);
+  // The station's job may let nobody leave it: Task Scheduler's, which holds every task of a person signed in, does not,
+  // and the installer's task is one. The runner then stays in it: that job ends nobody as the station does.
+  if (!started && GetLastError() == ERROR_ACCESS_DENIED && (flags & CREATE_BREAKAWAY_FROM_JOB))
+    started = CreateProcessW(program, line, NULL, NULL, TRUE, flags & ~(DWORD)CREATE_BREAKAWAY_FROM_JOB, env, dir,
+                             &startup.StartupInfo, &child);
+  if (!started) goto done;
   CloseHandle(writer);
   writer = NULL;
-  // A nested job can still keep a child despite a successful breakaway.
-  if (child.dwProcessId > INT32_MAX || !IsProcessInJob(child.hProcess, NULL, &in_job) ||
-      in_job || ResumeThread(child.hThread) == (DWORD)-1) goto done;
+  if (child.dwProcessId > INT32_MAX || ResumeThread(child.hThread) == (DWORD)-1) goto done;
   result = hc_read_runner_ready(reader, buf, cap, 10000);
   if (result > 0) {
     *out_process = (int64_t)(uintptr_t)child.hProcess;
