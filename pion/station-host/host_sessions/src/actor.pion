@@ -1669,7 +1669,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   if is_borrowed(p) && field(prop(p, "access"), "kind") == "subscription" {
                     let _ = profiles.submit_ask_host(pid, false, None)
                   } else if claude_subscription(p) && !(prop(p, "machine") is Bool(true)) {
-                    let _ = profiles.check(pid, home_of_profile(data, p), false, prev_check_json_of(db, pid))
+                    let _ = profiles.check(pid, home_of_profile(data, p), false, prev_check_json_of(db, pid), background=true)
                   } else {
                     let _ = profiles.submit_check_any(pid, base_codec::json_stringify(p), false, "", prev_check_json_of(db, pid), from="actor:846")
                   }

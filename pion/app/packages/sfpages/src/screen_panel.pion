@@ -106,6 +106,13 @@ fn screen_os(src : sfbase::Source, station : String) -> String {
 }
 
 ///|
+/// The screen's station's `stationNet` as the core says it: read, this device samples its own link every two seconds.
+fn screen_net_said(s : ScreenSess) -> Option[codec::Json] {
+  let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]
+  s.src.topic("stationNet", collections::ordered_map_from_array(pairs)).get().value
+}
+
+///|
 /// This device's connection to the screen's station (the `stationNet` view: its way, round trip and packets lost), while
 /// the view is live; None before it is, or before the core has one open. Remote screens always travel over P2P (iroh),
 /// so when a station's primary `stationNet` is Hub and carries a live `p2p` reading, prefer `p2p`.
@@ -113,7 +120,12 @@ fn screen_net(s : ScreenSess) -> Option[codec::Json] {
   if s.phase() != "live" {
     return Option::None
   }
-  match s.src.topic("stationNet", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })).get().value {
+  // (read again, as the panel opens: what it said as the picture came, till it says it anew)
+  let said = match screen_net_said(s) {
+    Option::None => s.net_told.get()
+    now => now
+  }
+  match said {
     v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) =>
     match settings::field(v, "p2p") {
       // (a P2P link standing by beside the Hub measures nothing: no line on the view's bar)

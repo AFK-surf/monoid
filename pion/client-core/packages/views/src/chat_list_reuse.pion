@@ -98,18 +98,38 @@ fn memo_fresh(prev : MemoEntry, db : sql::Sql, trusted : Bool, gen : Int64) -> B
 struct KnownRows {
   db : sql::Sql
   losses : Int64
+  /// `chat`'s generation they are true of, -1 where that is not proved (`KnownTaken`).
+  gen : Int64
   rows : Array[(String, String, Option[Int], Option[Int])]
 }
 
+/// What a making takes of the rows held (`RowsMemo::take_known`).
+struct KnownTaken {
+  rows : Map[String, Bool]
+  /// Whether every write since those rows were true is known. Where not, a write may still owe this list its keys: the
+  /// body made of them must not be given again as current (`ListReads::body_again`).
+  proved : Bool
+}
+
 /// The rows held that a making told every changed key may keep unread (`memo_key`), none where a write was lost since.
+/// A row written since is not kept: its own keys may still be on their way as the list is made for other keys.
 /// They are let go of here: a making that fails keeps none, as the keys it was told are not told again.
-fn ListReads::take_known(self : ListReads, db : sql::Sql, told : Bool) -> Map[String, Bool] {
-  let out : Map[String, Bool] = Map::new()
-  if told && self.known is Some(k) && physical_equal(k.db, db) && k.losses == db.soon_rollback_count() {
-    for r in k.rows { out.set(memo_key(r.0, r.1), true) }
+fn RowsMemo::take_known(self : RowsMemo, list : ListReads, db : sql::Sql, told : Bool, gen : Int64) -> KnownTaken {
+  let rows : Map[String, Bool] = Map::new()
+  let mut proved = true
+  if told && list.known is Some(k) && physical_equal(k.db, db) && k.losses == db.soon_rollback_count() {
+    // (a write the row span holds names its row or its station: `count_commit`)
+    let spanned = k.gen >= 0L && gen == self.row_gen_to && k.gen >= self.row_gen_from && self.row_db is Some(d) && physical_equal(d, db)
+    proved = spanned
+    for r in k.rows {
+      let key = memo_key(r.0, r.1)
+      if spanned && self.row_touched.get(key).unwrap_or(-1L) > k.gen { continue }
+      if self.station_touched.get(r.0).unwrap_or(-1L) > k.gen { proved = false }
+      rows.set(key, true)
+    }
   }
-  self.known = None
-  out
+  list.known = None
+  KnownTaken::{ rows, proved }
 }
 
 /// The keys told to a list whose body stands without them: the rows held of them are no longer known.

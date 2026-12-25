@@ -216,12 +216,15 @@ fn ProfileDoor::handle_host_status_ask(
       None => ()
     }
   }
-  if has_cached && now_ms - asked_at < QUOTA_EVERY_MS {
+  let prof_opt = profile_from_config(w_opt, self.data, profile_id)
+  let is_claude = match prof_opt { Some(p) => local_claude_subscription(p); None => false }
+  let min_fresh = if is_claude { CLAUDE_QUOTA_MIN_MS } else { QUOTA_EVERY_MS }
+  let claude_held = is_claude && (self.tokens.quota_backed_off(profile_id, now_ms) || self.tokens.claude_due.get(profile_id).unwrap_or(0L) > now_ms)
+  if has_cached && (claude_held || now_ms - asked_at < min_fresh) {
     answer_peer_status(req, status_payload_from_db(db, profile_id))
     return false
   }
   if !gate.in_flight_quota.contains(profile_id) {
-    let prof_opt = profile_from_config(w_opt, self.data, profile_id)
     match prof_opt {
       Some(p) if !is_borrowed(p) => {
         // P1-9: Claude setup-token profiles use `token_quota` probe (never `QuotaAny`, which would write `unsupported`).
@@ -673,7 +676,7 @@ fn strip_quota_internal(quota : base_codec::Json) -> base_codec::Json {
     Obj(fs) => {
       let clean : Array[(String, base_codec::Json)] = []
       for kv in fs {
-        if kv.0 != "unanswered" && kv.0 != "recheck" && kv.0 != "signedOut" && kv.0 != "codexRenew" { clean.push(kv) }
+        if kv.0 != "unanswered" && kv.0 != "recheck" && kv.0 != "signedOut" && kv.0 != "codexRenew" && kv.0 != "retryAfterMs" { clean.push(kv) }
       }
       base_codec::json_obj(clean)
     }
