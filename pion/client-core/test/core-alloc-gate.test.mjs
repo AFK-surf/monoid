@@ -41,8 +41,7 @@ const ALLOC_BUDGET = readBudget();
 /// an option of one); a topic not here is not shaped.
 const TOPIC_SHAPE = {
   station: "StationView", chats: "ChatsView", projects: "ProjectsView", project: "ProjectDetailView", tags: "TagsView",
-  chatRow: "ChatItem", profiles: "ProfilesView", profile: "WorkspaceProfile", profileModels: "ProfileModels", profilesOverview: "ProfilesOverviewView",
-  modelCache: "ModelCacheView",
+  chatRow: "ChatItem", profiles: "ProfilesView", profile: "WorkspaceProfile", profileModels: "ProfileModels",
   newChat: "NewChatView", pick: "PickView", settings: "SettingsView", chat: "ChatView", chatJobs: "ChatJobsView",
   history: "HistoryView", agentCard: "AgentCardView",
   agentRates: "AgentRatesView", workspaceMarks: "WorkspaceMarksView",

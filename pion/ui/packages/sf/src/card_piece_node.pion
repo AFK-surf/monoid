@@ -163,7 +163,8 @@ pub fn card_piece_node(parent : view::View, piece : () -> CardPiece, rows : (vie
         .padding(.Is((inset, inset, inset, inset)), loc="src/controls/card_piece_node.pion@ui")
         .min_height(.By(fn() { least(corner) }), loc="src/controls/card_piece_node.pion@ui")
         .corners(.By(fn() { corners(corner) }), loc="src/controls/card_piece_node.pion@ui")
-        .ground(.By(card_fill_by(comma)), loc="src/controls/card_piece_node.pion@ui")
+        // (in bones, leave the card ground clear so invar's bone_ground does not crush dark cards into a pulsing slab while comparing against theme_wide)
+        .ground(.By(fn() { if card.in_bones() { 0L } else { card_fill_by(comma)() } }), loc="src/controls/card_piece_node.pion@ui")
         .clips(.Is(true), loc="src/controls/card_piece_node.pion@ui")
         .lends(part_at, PartAt::{ ..at, list: true, card: false })
         |> ignore
@@ -192,7 +193,7 @@ pub fn card_piece_node(parent : view::View, piece : () -> CardPiece, rows : (vie
         .grow(.Is(1.0), loc="src/controls/card_piece_node.pion@ui")
         .padding(.Is((card_pad_now(), 0.0, card_pad_now(), 0.0)), loc="src/controls/card_piece_node.pion@ui")
         .corners(.By(fn() { corners(r) }), loc="src/controls/card_piece_node.pion@ui")
-        .ground(.By(card_fill_by(comma)), loc="src/controls/card_piece_node.pion@ui")
+        .ground(.By(fn() { if card.in_bones() { 0L } else { card_fill_by(comma)() } }), loc="src/controls/card_piece_node.pion@ui")
         .clips(.Is(true), loc="src/controls/card_piece_node.pion@ui")
         .lends(part_at, PartAt::{ ..at, list: false, card: true })
         |> ignore
@@ -227,7 +228,8 @@ pub fn card_piece_node(parent : view::View, piece : () -> CardPiece, rows : (vie
         .grow(.Is(1.0), loc="src/controls/card_piece_node.pion@ui")
         .padding(.Is(if flush { (0.0, 0.0, 0.0, 0.0) } else { (pad, 0.0, pad, 0.0) }), loc="src/controls/card_piece_node.pion@ui")
         .corners(.By(fn() { corners(corner) }), loc="src/controls/card_piece_node.pion@ui")
-        .ground(.By(card_fill_by(comma)), loc="src/controls/card_piece_node.pion@ui")
+        // (in bones, leave the card ground clear so invar's bone_ground does not crush dark cards into a pulsing slab while comparing against theme_wide)
+        .ground(.By(fn() { if card.in_bones() { 0L } else { card_fill_by(comma)() } }), loc="src/controls/card_piece_node.pion@ui")
         .lends(part_at, PartAt::{ ..at, list: true, card: false })
         |> ignore
         if flush {
@@ -269,7 +271,7 @@ pub fn card_piece_node(parent : view::View, piece : () -> CardPiece, rows : (vie
       .padding(.Is(if flush { (0.0, 0.0, 0.0, 0.0) } else { (pad, 0.0, pad, 0.0) }), loc="src/controls/card_piece_node.pion@ui")
       .min_height(.By(fn() { least(corner) }), loc="src/controls/card_piece_node.pion@ui")
       .corners(.By(fn() { corners(corner) }), loc="src/controls/card_piece_node.pion@ui")
-      .ground(.By(card_fill_by(comma)), loc="src/controls/card_piece_node.pion@ui")
+      .ground(.By(fn() { if card.in_bones() { 0L } else { card_fill_by(comma)() } }), loc="src/controls/card_piece_node.pion@ui")
       .clips(.Is(true), loc="src/controls/card_piece_node.pion@ui")
       .lends(on_card_lent, true)
       |> ignore

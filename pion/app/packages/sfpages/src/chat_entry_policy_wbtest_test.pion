@@ -181,7 +181,7 @@ test "Bug A regression: Feedback arriving mid-flight is held until send lands" {
 
       // Start a flying local send from the composer
       let chat_key = body_ref.station + "\u{1}" + body_ref.session
-      let _ = sfbase::sent_local(chat_key, Some(v0), "hello flight", [], from=Some(sfbase::SentFrom::{ words: Some((120.0, 680.0)), words_room: Option::None, quote_ids: [], parts: [], delay: 0.0 }), now=(src.now)())
+      let _ = sfbase::sent_local(chat_key, Some(v0), "hello flight", [], from=Some(sfbase::SentFrom::{ words: Some((120.0, 680.0)), words_room: Option::None, quote_ids: [], parts: [], delay: 0.0, looks: [] }), now=(src.now)())
       let mid_flight_ms = sfbase::flight_desk_ms / 4.0
       t.run_for(mid_flight_ms)
 

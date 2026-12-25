@@ -14,6 +14,7 @@ import "json"
 pub fn is_view_topic(name : String) -> Bool {
   name == "usageWorkload" || name == "usage" || name == "usageRecap" || name == "stationMove" ||
   name == "connectCandidates" || name == "wsRecords" || name == "connects" || name == "connect" ||
+  name == "profilesOverview" || name == "modelCache" ||
   name == "fleet" || name == "stationUpdates"
 }
 
@@ -38,6 +39,8 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::StationRecords(v) => ("stationRecords", json::to_string(v))
     TypedView::Connects(v) => ("connects", json::to_string(v))
     TypedView::Connect(v) => ("connect", json::to_string(v))
+    TypedView::ProfilesOverview(v) => ("profilesOverview", json::to_string(v))
+    TypedView::ModelCache(v) => ("modelCache", json::to_string(v))
     TypedView::Fleet(v) => ("fleet", json::to_string(v))
     TypedView::StationUpdates(v) => ("stationUpdates", json::to_string(v))
     _ => ("", "")
@@ -62,6 +65,8 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "stationRecords" => read_as(text, fn(v : TypedStationRecordsView) -> TypedView { TypedView::StationRecords(v) }, unread)
     "connects" => read_as(text, fn(v : TypedConnectsView) -> TypedView { TypedView::Connects(v) }, unread)
     "connect" => read_as(text, fn(v : TypedConnectView) -> TypedView { TypedView::Connect(v) }, unread)
+    "profilesOverview" => read_as(text, fn(v : TypedProfilesOverviewView) -> TypedView { TypedView::ProfilesOverview(v) }, unread)
+    "modelCache" => read_as(text, fn(v : TypedModelCacheView) -> TypedView { TypedView::ModelCache(v) }, unread)
     "fleet" => read_as(text, fn(v : TypedFleetView) -> TypedView { TypedView::Fleet(v) }, unread)
     "stationUpdates" => read_as(text, fn(v : TypedStationUpdates) -> TypedView { TypedView::StationUpdates(v) }, unread)
     _ => None
