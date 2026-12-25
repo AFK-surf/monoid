@@ -142,7 +142,7 @@ fn nt_view(offline? : Bool) -> sfbase::ChatView {
 ///|
 /// The notice as the nodes draw it in its row (notice_said_node), `m` as it changes, kept open in `opened`; what
 /// is presented over it drawn; `row`, the row's node and key as it is made.
-fn nt_new(w : Double, src : sfbase::Source, m : () -> sfbase::Message, opened? : sf::LiveMap[String, Bool], copied? : sf::LiveMap[String, Double], view? : sfbase::ChatView, live_view? : () -> sfbase::ChatView, platform? : Int, row? : signals::Ref[Option[(view::View, String)]]) -> ui::Tester {
+fn nt_new(w : Double, src : sfbase::Source, m : () -> sfbase::Message, opened? : sf::LiveMap[String, Bool], copied? : sf::LiveMap[String, Double], view? : sfbase::ChatView, live_view? : () -> sfbase::ChatView, platform? : Int, row? : signals::Ref[Option[(view::View, String)]], hidden_retry_ts? : () -> String) -> ui::Tester {
   let opened = match opened { Some(x) => x, None => sf::LiveMap::new() }
   let copied = match copied { Some(x) => x, None => sf::LiveMap::new() }
   let view = match view { Some(x) => x, None => nt_view() }
@@ -169,7 +169,7 @@ fn nt_new(w : Double, src : sfbase::Source, m : () -> sfbase::Message, opened? :
     }
     root.box(fn(f) {
       sf::style_node(f, fn() { head_frame }, loc="src/sfpages/message_notice_node_wbtest.mbt:182:9-182:47@stillfail")
-      let made = notice_said_node(f, src, here, fn() { "m:ts9" }, fn() { row_side(w) }, fn() { 0.0 }, m, opened, copied)
+      let made = notice_said_node(f, src, here, fn() { "m:ts9" }, fn() { row_side(w) }, fn() { 0.0 }, m, opened, copied, hidden_retry_ts?=hidden_retry_ts)
       row.v = Some((made.node, (made.key)()))
     }, loc="src/sfpages/message_notice_node_wbtest.mbt:181:7-185:9@stillfail")
     |> ignore
@@ -1227,4 +1227,88 @@ test "long consecutive notice group (60 notices) collapses in O(1) and caps expa
   t.run_for(ui::move_most_ms)
   if !(t.find("显示更早的 20 条") is Some(_)) { panic("second step must leave 20 older notices") }
   if !(t.audit() == []) { panic("stepped 60-notice group audit failed: " + t.audit().join("; ")) }
+}
+
+///|
+test "borrow retry notice exposes switch account and cancel when both retry and reassign match" {
+  let m = nt_msg(words="office-mac-01 离线了，连上自动继续", failed=true, retry=true, reassign=true)
+  match notice_after(m) {
+    Some(act) => {
+      if act.label != sf::t("common.switchAccount") || act.call != "session.reassign" ||
+      act.second_label != sf::t("common.cancel") || act.second_call != "session.cancelRetry" ||
+      act.session != "s-c1" || act.second_session != "s-c1" {
+        panic("expected switch account + cancel, got: " + act.label + "/" + act.call + " + " + act.second_label + "/" + act.second_call)
+      }
+    }
+    Option::None => panic("expected dual notice action")
+  }
+  let calls : Array[(String, codec::Json)] = []
+  let t = nt_new(390.0, nt_src(Option::None, calls), fn() { m }, platform=2)
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label=sf::t("common.switchAccount")) is Option::None ||
+  t.query(.Button, label=sf::t("common.cancel")) is Option::None {
+    panic("expected both switch account and cancel buttons in rendered pill")
+  }
+  let legacy = nt_msg(words="office-mac-01 离线了，连上自动继续", failed=true, retry=true)
+  match notice_after(legacy) {
+    Some(act) => if act.label != sf::t("common.cancel") || act.call != "session.cancelRetry" || act.second_call != "" {
+      panic("legacy borrow retry must keep cancel only")
+    }
+    Option::None => panic("expected cancel action")
+  }
+  let mismatch = sfbase::Message::{ ..m, notice_reassign_session: "other" }
+  match notice_after(mismatch) {
+    Some(act) => if act.second_call != "" || act.call != "session.cancelRetry" {
+      panic("mismatched reassign session must fall back to cancel only")
+    }
+    Option::None => panic("expected cancel action")
+  }
+}
+
+///|
+test "trailing borrow retry notice shows ticking elapsed clock and hides clock when newer entry exists" {
+  let m = nt_msg(words="office-build-mac-01 离线了，连上自动继续", failed=true, retry=true, reassign=true)
+  let base_now = 1700000000000.0
+  let now_sig = signals::signal(base_now + 600000.0)
+  let mk_view = fn(last_entry : Double) -> sfbase::ChatView {
+    let wait_obj = codec::Json::Object(collections::ordered_map_from_array([
+      ("since", codec::Json::Number(base_now, Option::None)),
+      ("seconds", codec::Json::Null),
+      ("text", codec::Json::String("等待：office-build-mac-01 重连")),
+    ]))
+    sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_from_array([
+      ("title", codec::Json::String("发布")),
+      ("messages", codec::Json::Array([])),
+      ("lastEntry", codec::Json::Number(last_entry, Option::None)),
+      ("offline", codec::Json::False),
+      ("newer", codec::Json::False),
+      ("outbox", codec::Json::Array([])),
+      ("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([
+        ("session", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("s-c1"))]))),
+        ("status", codec::Json::String("running")),
+        ("wait", wait_obj),
+      ]))])),
+    ])))
+  }
+  let src = sfbase::Source::{ ..nt_src(Option::None, []), now: fn() { now_sig.get() } }
+  // Even when `lastEntry` advances from an edit/delete/card settle, the pill clock follows `hidden_retry_ts`.
+  let t = nt_new(320.0, src, fn() { m }, view=mk_view(12.0), platform=2, hidden_retry_ts=fn() { "ts9" })
+  t.run_for(ui::move_most_ms)
+  let drawn1 = collections::arr_map(t.words(), fn(w) { w.0 }).join(" ")
+  let c1 = sfbase::elapsed(600000.0)
+  if !drawn1.contains(c1) { panic("expected trailing retry notice clock " + c1 + ", got: " + drawn1) }
+  if drawn1.contains(sf::t("web-main.activity.stuck", args=[("minutes", "10")])) {
+    panic("retry notice clock must stay calm past 5m: " + drawn1)
+  }
+  now_sig.set(base_now + 605000.0)
+  t.run_for(1200.0)
+  let drawn2 = collections::arr_map(t.words(), fn(w) { w.0 }).join(" ")
+  let c2 = sfbase::elapsed(605000.0)
+  if !drawn2.contains(c2) { panic("expected ticking retry notice clock " + c2 + ", got: " + drawn2) }
+  let older_t = nt_new(390.0, src, fn() { m }, view=mk_view(10.0), platform=2, hidden_retry_ts=fn() { "" })
+  older_t.run_for(ui::move_most_ms)
+  let drawn_older = collections::arr_map(older_t.words(), fn(w) { w.0 }).join(" ")
+  if drawn_older.contains(c2) || drawn_older.contains(c1) {
+    panic("older retry notice must not duplicate clock once newer entry exists: " + drawn_older)
+  }
 }
