@@ -22,7 +22,7 @@ fn au_put(db : sql::Sql, id : String, title : String, last : String, ord : Doubl
 /// The archive's items as `[id, title]`, in `lang`, of `query`.
 fn au_items(db : sql::Sql, lang : String, query : String) -> Array[(String, String)] {
   let page = match views::project_archive(db, "ws-a", ao_briefs(1), 9000000L, query=query, lang=lang) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => ao_json(v)
     sql::SqlResult::Err(e) => panic("archive: " + e.message)
   }
   let out : Array[(String, String)] = []

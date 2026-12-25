@@ -2,6 +2,7 @@
 // (`cc_list_marks.pion`), on real SQLite: the same page as a station at a time, of one statement.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "sql"
 import "sqlite_shell"
@@ -71,6 +72,11 @@ fn AoRng::next(self : AoRng, n : Int) -> Int {
   (if v < 0 { -v } else { v }) % n
 }
 
+/// The page as it is sent.
+fn ao_json(v : core_bus::TypedArchiveView) -> base_codec::Json {
+  cst_parse(core_bus::view_text(core_bus::TypedView::Archive(v)).1)
+}
+
 /// The page as `project_archive` makes it, and the statements it ran.
 fn ao_page(db : sql::Sql, briefs : Array[views::StationBrief], limit : Int, restoring : Map[String, (Array[Int], Array[String])], include_subchats : Bool = false) -> (String, Array[String]) {
   let seen : Array[String] = []
@@ -81,7 +87,7 @@ fn ao_page(db : sql::Sql, briefs : Array[views::StationBrief], limit : Int, rest
         None => ([], [])
       }
     }) {
-      sql::SqlResult::Ok(j) => base_codec::json_stringify(j)
+      sql::SqlResult::Ok(j) => base_codec::json_stringify(ao_json(j))
       sql::SqlResult::Err(e) => panic("archive: " + e.message)
     }
   })
@@ -397,7 +403,7 @@ test "archive window: a cached heading follows local midnight and a change of of
     let seen : Array[String] = []
     let page = db.with_read_trace(fn(s : String) -> Unit { seen.push(s) }, fn() -> base_codec::Json {
       match views::project_archive(db, "ws-a", ao_briefs(1), now, filters_cache=Some(cache), window_topic="archive", limit=1, lang="en", offset_at=fn(_) { offset }) {
-        sql::SqlResult::Ok(v) => v
+        sql::SqlResult::Ok(v) => ao_json(v)
         sql::SqlResult::Err(e) => panic(e.message)
       }
     })

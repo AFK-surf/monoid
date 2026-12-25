@@ -20,7 +20,8 @@ pub fn is_view_topic(name : String) -> Bool {
   name == "presets" || name == "preset" || name == "otherPresets" ||
   name == "stationNet" || name == "stationDiag" || name == "hub" ||
   name == "doing" || name == "downloads" || name == "connectFlow" ||
-  name == "profileFlow" || name == "slackTokens" || name == "agentEnvForm"
+  name == "profileFlow" || name == "slackTokens" || name == "agentEnvForm" ||
+  name == "notices" || name == "archive"
 }
 
 /// Whether `a` and `b` show the same, or neither is one.
@@ -60,6 +61,8 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::ProfileFlow(v) => ("profileFlow", json::to_string(v))
     TypedView::SlackTokens(v) => ("slackTokens", json::to_string(v))
     TypedView::AgentEnvForm(v) => ("agentEnvForm", json::to_string(v))
+    TypedView::Notices(v) => ("notices", json::to_string(v))
+    TypedView::Archive(v) => ("archive", json::to_string(v))
     _ => ("", "")
   }
 }
@@ -98,6 +101,8 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "profileFlow" => read_as(text, fn(v : TypedProfileFlow) -> TypedView { TypedView::ProfileFlow(v) }, unread)
     "slackTokens" => read_as(text, fn(v : TypedTokenForm) -> TypedView { TypedView::SlackTokens(v) }, unread)
     "agentEnvForm" => read_as(text, fn(v : TypedAgentEnvForm) -> TypedView { TypedView::AgentEnvForm(v) }, unread)
+    "notices" => read_as(text, fn(v : TypedNoticesView) -> TypedView { TypedView::Notices(v) }, unread)
+    "archive" => read_as(text, fn(v : TypedArchiveView) -> TypedView { TypedView::Archive(v) }, unread)
     _ => None
   }
 }

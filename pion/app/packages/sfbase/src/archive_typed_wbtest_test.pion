@@ -1,41 +1,30 @@
 import "codec"
 import "collections"
 import "core_bus"
-import "signals"
 
-test "archive days agree with JSON, survive in last_said and stay with their page after eviction" {
-  let text = "{\"total\":6,\"days\":[{\"label\":\"D\",\"items\":[{\"station\":\"s\",\"id\":\"i\",\"session\":\"k\",\"thread\":0,\"title\":\"T\",\"last\":\"L\",\"at\":12,\"clock\":\"C\",\"how\":\"H\",\"deletable\":true,\"hasOpened\":true,\"place\":\"P\",\"stationEmoji\":\"E\",\"stationIcon\":\"I\"},null,{}, {\"thread\":null},{\"thread\":false}]},7,{\"label\":\"Y\",\"items\":[{\"thread\":23}]}]}"
-  let snap = core_bus::typed_archive_from_base(tt_base(text))
-  let head = tt_codec("{\"total\":6}")
-  let was = chats_typed_lookup.v
-  let _ = core_bus::enable()
+let atw_archive : String = "{\"days\":[{\"label\":\"D\",\"items\":[{\"station\":\"s\",\"id\":\"i\",\"session\":\"k\",\"thread\":0,\"title\":\"T\",\"last\":\"L\",\"at\":12,\"clock\":\"C\",\"how\":\"H\",\"deletable\":true}]}],\"errors\":[],\"wait\":{\"reading\":false,\"failing\":[],\"empty\":false},\"total\":6}"
+let atw_notices : String = "{\"items\":[{\"id\":\"I\",\"kind\":\"K\",\"workspace\":\"W\",\"station\":\"W/S\",\"stationId\":\"S\",\"session\":\"C\",\"title\":\"T\",\"body\":\"B\",\"tag\":\"G\",\"url\":\"U\",\"at\":9}]}"
+
+test "an archive told as a struct is read as its JSON is, and drawn again as its list was let go of" {
+  let mark = codec::Json::String("view 1")
+  guard core_bus::view_read("archive", atw_archive) is Some(view) else { panic("not an archive") }
+  let read = fn(v : codec::Json) { archive_view_of(Some(v)) }
+  let plain = read(tt_codec(atw_archive))
+  if !(plain is Some(a) && a.total == 6 && archive_days_of(plain)[0].items.items[0].thread == Some(0L)) { panic("its JSON") }
+  if dl_marked(mark, view, fn() { read(mark) }) != plain { panic("its struct") }
+  if read(mark) is Some(_) || archive_days_of(Option::None).length() != 0 { panic("a mark alone") }
   last_said_set([])
-  chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::Archive(snap)) } else { Option::None } }
-  let plain = archive_days_of(Some(tt_codec(text)))
-  if plain.length() != 3 || plain[0].items[0].thread != Some(0.0) || plain[0].items[4].thread != None || plain != archive_days_of(Some(head)) { panic("archive fields") }
-  last_put(made_source(), "archive", collections::ordered_map_new(), "archive", head)
-  chats_typed_lookup.v = fn(_) { Option::None }
-  let last : signals::Ref[(Option[codec::Json], ImmArray[core_bus::TypedArchiveDay])] = signals::ref_new((Option::None, []))
-  if archive_days_held(last, Some(head)) != plain { panic("lasting archive") }
+  dl_marked(mark, view, fn() { last_put(made_source(), "archive", collections::ordered_map_new(), "archive", mark) })
+  if read(mark) != plain { panic("the one last said") }
   last_said_set([])
-  if core_bus::released() != 1 || archive_typed_of(head) is Some(_) { panic("eviction") }
-  if archive_days_held(last, Some(head)) != plain || !archive_days_held(last, Some(tt_codec("{\"total\":6}"))).is_empty() { panic("head identity") }
-  core_bus::drain_trash()
-  core_bus::disable()
-  chats_typed_lookup.v = was
+  if read(mark) is Some(_) { panic("not let go of") }
 }
 
-test "a typed archive head let go of by the lookup, never in last_said, reads no days, its page keeping them" {
-  let snap = core_bus::typed_archive_from_base(tt_base("{\"total\":1,\"days\":[{\"label\":\"D\",\"items\":[{\"id\":\"i\"}]}]}"))
-  let head = tt_codec("{\"total\":1}")
-  let was = chats_typed_lookup.v
-  last_said_set([])
-  chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::Archive(snap)) } else { Option::None } }
-  let last : signals::Ref[(Option[codec::Json], ImmArray[core_bus::TypedArchiveDay])] = signals::ref_new((Option::None, []))
-  let held = archive_days_held(last, Some(head))
-  if held.length() != 1 || held[0].items[0].id != "i" { panic("typed days") }
-  chats_typed_lookup.v = fn(_) { Option::None }
-  if archive_typed_of(head) is Some(_) || archive_days_of(Some(head)).length() != 0 { panic("evicted head") }
-  if archive_days_held(last, Some(head)) != held { panic("page lost its days") }
-  chats_typed_lookup.v = was
+test "notices told as a struct are read as their JSON is" {
+  let mark = codec::Json::String("view 1")
+  guard core_bus::view_read("notices", atw_notices) is Some(view) else { panic("not notices") }
+  let plain = notices_items_of(Some(tt_codec(atw_notices)))
+  if plain.length() != 1 || plain[0].title != "T" || plain[0].target is Some(_) || plain[0].at != 9L { panic("their JSON") }
+  if dl_marked(mark, view, fn() { notices_items_of(Some(mark)) }) != plain { panic("their struct") }
+  if notices_items_of(Some(mark)).length() != 0 || notices_items_of(Option::None).length() != 0 { panic("none") }
 }

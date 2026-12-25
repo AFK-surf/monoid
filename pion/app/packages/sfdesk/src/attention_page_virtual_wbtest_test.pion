@@ -22,6 +22,15 @@ fn apv_n(x : Double) -> codec::Json {
 }
 
 ///|
+/// A notice with `pairs`, the rest it always says empty.
+fn apv_notice(pairs : Array[(String, codec::Json)]) -> codec::Json {
+  let all : Array[(String, codec::Json)] = []
+  for k in ["workspace", "stationId", "tag", "url"] { all.push((k, apv_s(""))) }
+  for p in pairs { all.push(p) }
+  apv_obj(all)
+}
+
+///|
 fn apv_obj(fields : Array[(String, codec::Json)]) -> codec::Json {
   codec::Json::Object(collections::ordered_map_from_array(fields))
 }
@@ -421,7 +430,7 @@ test "收件箱 on a phone: its filters, 最近通知记录 and 已延后 opened
   let snoozed = [apv_item(41, "延后的一个"), apv_item(42, "延后的两个")]
   s.marks.set(apv_marks(apv_items(40), snoozed=snoozed))
   s.notices.set(apv_obj([("items", codec::Json::Array([
-    apv_obj([("id", apv_s("n1")), ("kind", apv_s("done")), ("title", apv_s("记录里的一条")), ("body", apv_s("说了什么")), ("station", apv_s("ws1/st1")), ("session", apv_s("s-n1")), ("seq", apv_n(3.0)), ("at", apv_n(-60000.0))]),
+    apv_notice([("id", apv_s("n1")), ("kind", apv_s("done")), ("title", apv_s("记录里的一条")), ("body", apv_s("说了什么")), ("station", apv_s("ws1/st1")), ("session", apv_s("s-n1")), ("seq", apv_n(3.0)), ("at", apv_n(-60000.0))]),
   ]))]))
   let t = apv_open(s)
   wide.attention_tab.set("action")
@@ -436,7 +445,7 @@ test "收件箱 on a phone: its filters, 最近通知记录 and 已延后 opened
   t.run_for(ui::move_most_ms)
   if apv_at(t, "记录里的一条") is Option::None || apv_at(t, "对话 003") is Some(_) { panic("记录 lists the inbox or not its notices") }
   s.notices.set(apv_obj([("items", codec::Json::Array([
-    apv_obj([("id", apv_s("n1")), ("kind", apv_s("wait")), ("title", apv_s("更新的一条")), ("body", apv_s("新的内容")), ("station", apv_s("ws1/st1")), ("session", apv_s("s-n2")), ("seq", apv_n(4.0)), ("at", apv_n(-90000.0))]),
+    apv_notice([("id", apv_s("n1")), ("kind", apv_s("wait")), ("title", apv_s("更新的一条")), ("body", apv_s("新的内容")), ("station", apv_s("ws1/st1")), ("session", apv_s("s-n2")), ("seq", apv_n(4.0)), ("at", apv_n(-90000.0))]),
   ]))]))
   t.run_for(ui::move_most_ms)
   if apv_at(t, "更新的一条") is Option::None || apv_at(t, "记录里的一条") is Some(_) { panic("stale notice") }
@@ -636,7 +645,7 @@ test "待处理's rows to a pointer: hover's snooze done at once with no menu, t
 ///|
 test "待处理's 记录 on a phone: a notice held opens nothing and puts no menu over the window, as it never did" {
   let s = apv_source(apv_items(3))
-  s.notices.set(apv_obj([("items", codec::Json::Array([apv_obj([("id", apv_s("n1")), ("kind", apv_s("done")), ("title", apv_s("记录里的一条")), ("body", apv_s("说了什么")), ("station", apv_s("ws1/st1")), ("session", apv_s("s-n1")), ("seq", apv_n(3.0)), ("at", apv_n(-60000.0))])]))]))
+  s.notices.set(apv_obj([("items", codec::Json::Array([apv_notice([("id", apv_s("n1")), ("kind", apv_s("done")), ("title", apv_s("记录里的一条")), ("body", apv_s("说了什么")), ("station", apv_s("ws1/st1")), ("session", apv_s("s-n1")), ("seq", apv_n(3.0)), ("at", apv_n(-60000.0))])]))]))
   let t = apv_open(s)
   wide.attention_tab.set("history")
   t.run_for(ui::move_most_ms)
@@ -833,7 +842,7 @@ test "待处理's sidebar: a row's right click menu open as its row goes down ou
 test "待处理's sidebar: 最近通知记录 shows its notices the frame it opens, and a notice changed in place says and opens its new chat" {
   let s = apv_source(apv_items(3))
   let note = fn(title : String, body : String, session : String, seq : Double) {
-    apv_obj([("items", codec::Json::Array([apv_obj([("id", apv_s("n1")), ("kind", apv_s("done")), ("title", apv_s(title)), ("body", apv_s(body)), ("station", apv_s("ws1/st1")), ("session", apv_s(session)), ("seq", apv_n(seq)), ("at", apv_n(-60000.0))])]))])
+    apv_obj([("items", codec::Json::Array([apv_notice([("id", apv_s("n1")), ("kind", apv_s("done")), ("title", apv_s(title)), ("body", apv_s(body)), ("station", apv_s("ws1/st1")), ("session", apv_s(session)), ("seq", apv_n(seq)), ("at", apv_n(-60000.0))])]))])
   }
   s.notices.set(note("记录里的一条", "说了什么", "s-n1", 3.0))
   let t = apv_side_open(s)

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -41,6 +42,14 @@ test "an agent's card where the workspace's org hid 后台任务: no row of its 
   if ohm_card_jobs(["jobs"]) { panic("its jobs' row with jobs hidden") }
 }
 
+/// An archive with no chat, whose chats have `tags`.
+fn ohm_archive(tags : Array[String]) -> core_bus::TypedArchiveView {
+  core_bus::TypedArchiveView::{
+    days: core_bus::Rows::of([]), errors: core_bus::Rows::of([]), wait: core_bus::TypedUsageWait::{ reading: false, text: Option::None, failing: core_bus::Rows::of([]), empty: false }, note: Option::None,
+    total: 0, more: false, projects: Option::None, unclassified: false, tags: Some(core_bus::Rows::of(tags)), more_filters: false, filters_version: Option::None, subchats_hidden: 0,
+  }
+}
+
 ///|
 /// The words the archive's filter shows, its pills' bar and its panel opened, tag `plan` picked and among those to
 /// pick, tags shown or not (`tags`).
@@ -51,7 +60,7 @@ fn ohm_archive_words(tags : Bool) -> Array[String] {
   sf::presenters_reset()
   let tag : signals::Signal[Option[String]] = signals::signal(Some("plan"))
   let include_subchats : signals::Signal[Bool] = signals::signal(false)
-  let v = codec::Json::Object(collections::ordered_map_from_array([("tags", codec::Json::Array([codec::Json::String("plan"), codec::Json::String("ship")]))]))
+  let v = ohm_archive(["plan", "ship"])
   let call_filters = fn(_q : String, _off : Int, _lim : Int, _ver : String, done : (Result[codec::Json, codec::Json]) -> Unit) { done(Err(codec::Json::Null)) }
   let t = ui::Tester::new(fn(c) {
     sf::begin(c) |> ignore

@@ -974,8 +974,8 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
       _ => "done"
     }
   }
-  let row_time = fn() { match history { Some(n) => n().at, None => settings::number(v(), "at") } }
-  let timed = fn() { match history { Some(n) => n().at != 0.0, None => attention_timed(v()) } }
+  let row_time = fn() { match history { Some(n) => n().at.to_double(), None => settings::number(v(), "at") } }
+  let timed = fn() { match history { Some(n) => n().at != 0L, None => attention_timed(v()) } }
   let row_line = fn() { match history { Some(n) => n().body, None => attention_line(v(), now()) } }
   let title = fn() {
     let text = match history { Some(n) => n().title, None => settings::text(v(), "title") }

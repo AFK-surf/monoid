@@ -255,7 +255,7 @@ test "chats_mine_only: its archive and the archive's filters show the viewer's o
       search_cache=if mine { None } else { Some(search_cache) },
       filters_cache=if mine { None } else { Some(filters_cache) },
       query~, limit~, project~, tag~, mine_only=mine) {
-      sql::SqlResult::Ok(j) => j
+      sql::SqlResult::Ok(j) => ao_json(j)
       sql::SqlResult::Err(e) => panic(e.message)
     }
   }
@@ -293,7 +293,7 @@ test "chats_mine_only: its archive and the archive's filters show the viewer's o
   uc_must(asub_str(mine, "filtersVersion") != asub_str(all, "filtersVersion"), "a version of their own")
   // a chat of their own on its way out of the archive counts off theirs alone; another's never does
   let restoring = match views::project_archive(db, "ws", briefs, 10000L, restoring_of=fn(st) { if st == a { ([1, 2], ["a-new", "a-old"]) } else { ([], []) } }, mine_only=true) {
-    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Ok(j) => ao_json(j)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   uc_must(asub_int(restoring, "total") == 2 && asub_ids(restoring) == ["b-mine", "b-old"], "restoring: " + base_codec::json_stringify(restoring))

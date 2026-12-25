@@ -122,8 +122,7 @@ pub struct ArchiveSide {
   pub mut tag : signals::Signal[Option[String]]
   pub mut include_subchats : signals::Signal[Bool]
   pub mut filter_ws : String
-  pub mut last : Option[codec::Json]
-  pub mut last_days : (Option[codec::Json], ImmArray[core_bus::TypedArchiveDay])
+  pub mut last : Option[core_bus::TypedArchiveView]
   pub mut last_ws : String
   pub mut last_ver : signals::Signal[Int]
   pub mut note : signals::Signal[String]
@@ -147,7 +146,6 @@ fn wide_reset() -> Unit {
   archive_side.include_subchats.set(false)
   archive_side.filter_ws = ""
   archive_side.last = Option::None
-  archive_side.last_days = (Option::None, [])
   archive_side.last_ws = ""
   archive_side.last_ver.set(archive_side.last_ver.untracked() + 1)
   archive_side.note.set("")

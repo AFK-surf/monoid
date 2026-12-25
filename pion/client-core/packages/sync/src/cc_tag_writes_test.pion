@@ -206,7 +206,7 @@ test "tag.rename SQLite: chats and archive match the new name, merged rows count
     let chats = laa_ok(views::project_chats(core.db, "ws", briefs, rt.now(), core.rows_memo, core.viewer_marks, filter~, tag_changes=changes))
     let active = base_codec::json_stringify(chats)
     ch_must(active.contains("active-row") == visible, "chats " + name + " " + active)
-    let page = laa_ok(views::project_archive(core.db, "ws", briefs, rt.now(), tag=Some(name), tag_changes=changes))
+    let page = ao_json(laa_ok(views::project_archive(core.db, "ws", briefs, rt.now(), tag=Some(name), tag_changes=changes)))
     let archived = base_codec::json_stringify(page)
     ch_must(archived.contains("old-row") == visible && j_int(page, "total") == (if visible { 1 } else { 0 }), "archive " + name + " " + archived)
   }
