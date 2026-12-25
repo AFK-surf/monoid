@@ -160,7 +160,8 @@ pub struct MonoidLinkFrame {
 pub fn monoid_link_mount_node(parent : view::View, src : Source, is_mobile : Bool, top? : () -> Double) -> Unit {
   let frame = monoid_link_frame(parent, is_mobile, match top { Some(f) => f, None => fn() { 0.0 } })
   match monoid_link_hooks.v {
-    Some(h) => (h.mount)(parent, src, frame)
+    // (what it reads as it is mounted is how it begins: it follows its host by its own reactions)
+    Some(h) => signals::untracked(fn() { (h.mount)(parent, src, frame) })
     Option::None => {
       parent.grow(.Is(1.0), loc="src/sfbase/monoid_link.pion@stillfail").shrink(.Is(1.0), loc="src/sfbase/monoid_link.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfbase/monoid_link.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/monoid_link.pion@stillfail") |> ignore
       monoid_link_waiting_node(parent, frame)
