@@ -17748,7 +17748,14 @@ let sp_col_mem_w : Double = 68.0
 let sp_col_disk_w : Double = 62.0
 
 // origin: station_picker_node.mbt:29:1:29:29
-let sp_col_net_w : Double = 116.0
+// (the longest a region is named and a round trip of four figures: "法兰克福中继 9999 ms", "Cloudflare relay 9999 ms")
+let sp_col_net_w : Double = 156.0
+
+// (what it gives way down to where the table is narrow, the name of the way cut, never the round trip, before a station's
+// own name has less than sp_col_name_keeps)
+let sp_col_net_least : Double = 116.0
+
+let sp_col_name_keeps : Double = 150.0
 
 // origin: station_picker_node.mbt:32:1:29:29
 let sp_mark_size : Double = 16.0

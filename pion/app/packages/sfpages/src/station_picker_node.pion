@@ -65,7 +65,7 @@ struct StationPickEntry {
   name_lower : String
   summary_lower : String
   station : codec::Json
-  net : () -> Option[core_bus::TypedStationNet]
+  net : SpNetRead
 }
 
 ///|
@@ -114,7 +114,7 @@ fn station_pick_entries(src : sfbase::Source, stations : Array[codec::Json]) -> 
     let addr = settings::text(st, "station")
     let id = settings::text(st, "id")
     let name = settings::text(st, "name")
-    let net = station_net_from(src, addr)
+    let net = sp_net_from(src, addr)
     let key = if addr != "" { addr } else { id + "#" + i.to_string() }
     let disp_name = if name != "" { name } else { addr }
     entries.push(StationPickEntry::{
@@ -446,29 +446,110 @@ fn sp_meter_wide(m : Option[codec::Json]) -> String {
 }
 
 ///|
-/// Network status string in compact two-line rows (no middle dot): "直连 38ms" / "香港中继 459ms" / "未连接".
-fn sp_net_compact(net : Option[core_bus::TypedStationNet]) -> String {
-  guard net is Some(n) else { return sf::t("web-pages.stations.netNone") }
-  match settings::figure_text(n.rtt) {
-    "" => n.path
-    rtt => n.path + " " + utf16::replace_first(rtt, old=" ms", new="ms")
+/// What is known of how this device reaches a station that is up: not told yet; told, and it has no connection to it;
+/// how it goes; or it could not be read. Not told yet is never said as not connected.
+#derive(Eq)
+enum SpNet {
+  Waits
+  Away
+  Goes(core_bus::TypedStationNet)
+  Unread
+}
+
+///|
+/// How this device reaches a station, asked of the core while a row shows it (the core has the station say its machine's
+/// readings as long as that is, so never of every station at once). What was told stays said here when the row is made
+/// again, another folder chosen, till the core answers that one.
+struct SpNetRead {
+  topic : signals::Computed[sfbase::TopicState]
+  told : signals::Ref[SpNet]
+  // (nothing told in its time: said as not read)
+  late : signals::Signal[Bool]
+}
+
+///|
+fn sp_net_from(src : sfbase::Source, address : String) -> SpNetRead {
+  let (name, params) = station_net_ask(address)
+  SpNetRead::{ topic: src.topic(name, params), told: signals::ref_new(SpNet::Waits), late: signals::signal(false) }
+}
+
+///|
+/// What is known of it now.
+fn SpNetRead::now(self : SpNetRead) -> SpNet {
+  let said = self.topic.get()
+  let late = self.late.get()
+  match sfbase::station_net_of(said.value) {
+    Some(n) => self.told.v = SpNet::Goes(n)
+    None => if said.error is Some(_) { self.told.v = SpNet::Unread } else if said.value is Some(_) { self.told.v = SpNet::Away }
+  }
+  if self.told.v is .Waits && late { SpNet::Unread } else { self.told.v }
+}
+
+///|
+/// Network status in wide table cells, its way and its round trip: "直连", "38 ms" / "香港中继", "459 ms" / "未连接" /
+/// "—"; "" while not told.
+fn sp_net_parts(net : SpNet) -> (String, String) {
+  match net {
+    .Waits => ("", "")
+    .Away => (sf::t("web-pages.stations.netNone"), "")
+    .Unread => ("—", "")
+    .Goes(n) => (n.path, settings::figure_text(n.rtt))
   }
 }
 
 ///|
-/// Network status string in wide table cells: "直连 38 ms" / "香港中继 459 ms" / "未连接".
-fn sp_net_wide(net : Option[core_bus::TypedStationNet]) -> String {
-  guard net is Some(n) else { return sf::t("web-pages.stations.netNone") }
-  match settings::figure_text(n.rtt) {
-    "" => n.path
-    rtt => n.path + " " + rtt
+/// The same as one string.
+fn sp_net_wide(net : SpNet) -> String {
+  let (way, rtt) = sp_net_parts(net)
+  if rtt == "" { way } else { way + " " + rtt }
+}
+
+///|
+/// The same in compact two-line rows: "直连 38ms".
+fn sp_net_compact(net : SpNet) -> String {
+  match net {
+    .Goes(_) => utf16::replace_first(sp_net_wide(net), old=" ms", new="ms")
+    _ => sp_net_wide(net)
   }
 }
 
 ///|
 /// Parse network RTT in ms for sorting; disconnected or missing returns None.
-fn sp_net_rtt_ms(net : Option[core_bus::TypedStationNet]) -> Option[Double] {
-  collections::opt_bind(net, fn(n) { sp_parse_leading_double(settings::figure_text(n.rtt)) })
+fn sp_net_rtt_ms(net : SpNet) -> Option[Double] {
+  match net {
+    .Goes(n) => sp_parse_leading_double(settings::figure_text(n.rtt))
+    _ => Option::None
+  }
+}
+
+///|
+/// How long a network's bones stand unanswered before the row says it could not be read.
+let sp_net_most_ms : Double = 10000.0
+
+///|
+/// A row's network in `parent`: `said` in `look` once it is told, on one line of the same height as its bones before.
+/// Bones that are never answered give way to "—", and to what is told if it comes after. Of its two parts the first is
+/// cut where there is no room, never the second.
+fn sp_net_node(parent : view::View, net : SpNetRead, said : (SpNet) -> (String, String), look : () -> ui::TextStyle) -> Unit {
+  let waits = signals::computed(fn(_) { net.now() is .Waits }, same=fn(a, b) { a == b }, loc="src/sfpages/station_picker_node.pion@stillfail")
+  parent.pick(fn() { waits.get() }, at_once=true, fn(n, wait) {
+    n.row(.Is(true)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+    if wait {
+      n.at_moment_active(n.logic_at() + sp_net_most_ms, fn() { net.late.set(true) }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
+      sf::waiting_node(n, fn(w) {
+        sf::words_node(w, fn() { sf::sample_words(4) }, look, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
+      }, note=fn() { sf::WaitNote::{ reading: true, text: sf::t("common.reading"), failing: [] } }, loc="src/sfpages/station_picker_node.pion@stillfail")
+    } else {
+      n.gap(.By(fn() { ui::Space::px(.S1) })) |> ignore
+      sf::words_node(n, fn() { said(net.now()).0 }, look, loc="src/sfpages/station_picker_node.pion@stillfail")
+      .shrink(.Is(1.0)).min_width(.Is(Some(0.0))).cuts(.Is(true)).allow_ellipsis(.Is(true))
+      |> ignore
+      n.show(at_once=true, fn() { said(net.now()).1 != "" }, fn(rtt) {
+        rtt.shrink(.Is(0.0)) |> ignore
+        sf::words_node(rtt, fn() { said(net.now()).1 }, look, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/station_picker_node.pion@stillfail")
+    }
+  }, loc="src/sfpages/station_picker_node.pion@stillfail")
 }
 
 ///|
@@ -581,7 +662,7 @@ fn sp_auto_row_node(parent : view::View, src : sfbase::Source, w : sfbase::Works
 
 ///|
 /// Compact two-line station row (used by `< 6` popover/sheet and `>= 6` narrow drawer).
-fn sp_compact_station_row_node(parent : view::View, st : Option[codec::Json], name : String, net : () -> Option[core_bus::TypedStationNet], busy : signals::Computed[Bool], chosen : () -> Bool, highlighted : () -> Bool, press : () -> Unit) -> Unit {
+fn sp_compact_station_row_node(parent : view::View, st : Option[codec::Json], name : String, net : SpNetRead, busy : signals::Computed[Bool], chosen : () -> Bool, highlighted : () -> Bool, press : () -> Unit) -> Unit {
   let tips = parent.lent(sf::panel_tips_lent)
   let online = settings::flag(st, "online")
   let meters = signals::computed(fn(_) { settings::meters_said(settings::items(settings::field(st, "host"), "meters"), busy.get()) }, loc="src/sfpages/station_picker_node.pion@stillfail")
@@ -657,7 +738,7 @@ fn sp_compact_station_row_node(parent : view::View, st : Option[codec::Json], na
           sub.box(fn(sp) { sp.grow(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
           sub.box(fn(nb) {
             nb.shrink(.Is(0.0), loc="src/sfpages/station_picker_node.pion@stillfail").fit_whole(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
-            sf::words_node(nb, fn() { sp_net_compact(net()) }, fn() { sp_meta_muted }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
+            sp_net_node(nb, net, fn(n) { (sp_net_compact(n), "") }, fn() { sp_meta_muted })
           }, loc="src/sfpages/station_picker_node.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/station_picker_node.pion@stillfail")
@@ -684,7 +765,7 @@ fn station_few_picker_node(n : view::View, src : sfbase::Source, w : sfbase::Wor
     let st = Some(s)
     let addr = settings::text(st, "station")
     let id = settings::text(st, "id")
-    let net = station_net_from(src, addr)
+    let net = sp_net_from(src, addr)
     let here = !is_auto && addr == current
     sp_compact_station_row_node(n, st, settings::text(st, "name"), net, busy, fn() { here }, fn() { false }, fn() {
       sfbase::pick_new(src, w.id, ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) }))
@@ -705,7 +786,7 @@ fn sp_entry_matches_lower(needle : String, entry : StationPickEntry) -> Bool {
   if entry.summary_lower.contains(needle) {
     return true
   }
-  utf16::to_lower(sp_net_wide(signals::untracked(entry.net))).contains(needle)
+  utf16::to_lower(sp_net_wide(signals::untracked(fn() { entry.net.now() }))).contains(needle)
 }
 
 fn sp_entry_matches(q : String, entry : StationPickEntry) -> Bool {
@@ -787,8 +868,8 @@ fn sp_compare_entries(a : StationPickEntry, b : StationPickEntry, col : String, 
       sp_cmp_opt_double(disk_gb(sa, oa), disk_gb(sb, ob), asc)
     }
     "network" => {
-      let va = if oa { sp_net_rtt_ms((a.net)()) } else { None }
-      let vb = if ob { sp_net_rtt_ms((b.net)()) } else { None }
+      let va = if oa { sp_net_rtt_ms(a.net.now()) } else { None }
+      let vb = if ob { sp_net_rtt_ms(b.net.now()) } else { None }
       sp_cmp_opt_double(va, vb, asc)
     }
     _ => 0
@@ -927,12 +1008,12 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
   })
   let dt_view = sf::data_table_node(body, surface=.Plain, max_height=fn() { sp_table_body_max_h }, fn(dt) {
     dt.head(fn(h) {
-      h.col(fn() { sf::t("web-main.newChat.stationColStation") }, sort_key="name", sort=fn() { sort.get() }, on_sort=toggle_sort, loc="src/sfpages/station_picker_node.pion@stillfail")
+      h.col(fn() { sf::t("web-main.newChat.stationColStation") }, keeps=sp_col_name_keeps, sort_key="name", sort=fn() { sort.get() }, on_sort=toggle_sort, loc="src/sfpages/station_picker_node.pion@stillfail")
       h.col(fn() { sf::t("web-main.newChat.stationColRunning") }, width=fn() { Some(sp_col_running_w) }, align=.End, sort_key="running", sort=fn() { sort.get() }, on_sort=toggle_sort, loc="src/sfpages/station_picker_node.pion@stillfail")
       h.col(fn() { sf::t("web-main.newChat.stationColCpu") }, width=fn() { Some(sp_col_cpu_w) }, align=.End, sort_key="cpu", sort=fn() { sort.get() }, on_sort=toggle_sort, loc="src/sfpages/station_picker_node.pion@stillfail")
       h.col(fn() { sf::t("web-main.newChat.stationColMemory") }, width=fn() { Some(sp_col_mem_w) }, align=.End, sort_key="memory", sort=fn() { sort.get() }, on_sort=toggle_sort, loc="src/sfpages/station_picker_node.pion@stillfail")
       h.col(fn() { sf::t("web-main.newChat.stationColDisk") }, width=fn() { Some(sp_col_disk_w) }, align=.End, sort_key="disk", sort=fn() { sort.get() }, on_sort=toggle_sort, loc="src/sfpages/station_picker_node.pion@stillfail")
-      h.col(fn() { sf::t("web-main.newChat.stationColNetwork") }, width=fn() { Some(sp_col_net_w) }, align=.End, sort_key="network", sort=fn() { sort.get() }, on_sort=toggle_sort, loc="src/sfpages/station_picker_node.pion@stillfail")
+      h.col(fn() { sf::t("web-main.newChat.stationColNetwork") }, width=fn() { Some(sp_col_net_w) }, least=sp_col_net_least, align=.End, sort_key="network", sort=fn() { sort.get() }, on_sort=toggle_sort, loc="src/sfpages/station_picker_node.pion@stillfail")
     })
     dt.empty(fn(empty) {
       sf::style_node(empty, fn() { sp_empty_box() }, loc="src/sfpages/station_picker_node.pion@stillfail")
@@ -967,6 +1048,7 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
           tr.mark_cell(c1, loc="src/sfpages/station_picker_node.pion@stillfail")
           sf::style_node(c1, fn() { sp_cell_station() }, in_row=true, loc="src/sfpages/station_picker_node.pion@stillfail")
           c1.grow(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
+          sf::col_keeps(c1, sp_col_name_keeps)
           if role.many {
             sp_check_box(c1, chosen)
           }
@@ -1080,14 +1162,10 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
         row.box(fn(c6) {
           tr.mark_cell(c6, loc="src/sfpages/station_picker_node.pion@stillfail")
           sf::style_node(c6, fn() { sp_cell_num() }, in_row=true, loc="src/sfpages/station_picker_node.pion@stillfail")
-          c6.width(.Is(Some(sp_col_net_w)), loc="src/sfpages/station_picker_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
+          c6.width(.Is(Some(sp_col_net_w)), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
+          sf::col_yields(c6, sp_col_net_least)
           if online {
-            sf::words_node(c6, fn() { sp_net_wide((entry.net)()) }, fn() { sp_cell_muted }, loc="src/sfpages/station_picker_node.pion@stillfail")
-            .shrink(.Is(1.0), loc="src/sfpages/station_picker_node.pion@stillfail")
-            .min_width(.Is(Some(0.0)), loc="src/sfpages/station_picker_node.pion@stillfail")
-            .cuts(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail")
-            .allow_ellipsis(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail")
-            |> ignore
+            sp_net_node(c6, entry.net, sp_net_parts, fn() { sp_cell_muted })
           } else {
             sf::words_node(c6, fn() { "—" }, fn() { sp_cell_muted }, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
           }
