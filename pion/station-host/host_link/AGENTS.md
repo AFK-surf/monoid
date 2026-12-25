@@ -15,6 +15,10 @@ thread. The sessions actor's side is host_sessions' `link_*.pion`.
 - The wake is fixed words, with at most the task its own member wrote for the room, and nothing an outsider wrote, the
   chat's title included. What is unread wakes the agent once. The coming in of the other side's agent wakes the agent
   of the member who made the room once in the room's life; an agent put in again never speaks first.
+- An agent answers only what is asked of it, and looks only at what that needs: each reading says so after its messages
+  (`station.link.read.asked`), and the wake in short. An agent not told looked for a file it was not asked about through its
+  person's whole machine, other sessions' records and this station's keys too. It is words, no fence: an agent may still
+  not follow them.
 - A task is none where it is one of the apps' words for it (`no_task_words`, the same list as theirs, in every language:
   the two sides may differ). While nobody said anything, in the room or an agent's own person in its session, nothing an
   agent says goes out, or the two would begin with each other: but the question of the maker's agent, once in the room's
