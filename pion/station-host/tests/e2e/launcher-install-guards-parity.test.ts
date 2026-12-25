@@ -377,6 +377,7 @@ exit 0
       put("scripts/agents-paths.ts", "process.exit(0);\n");
       put("scripts/features-check.ts", "process.exit(0);\n");
       put("scripts/front-generation.ts", "process.exit(0);\n");
+      put("scripts/orphan-tests.ts", "process.exit(0);\n");
       put("scripts/pion-station-hygiene.mjs", "process.exit(0);\n");
       put("scripts/pion-station-gaps.ts", "process.exit(0);\n");
       put("test/pion-station-gaps.test.ts", "");

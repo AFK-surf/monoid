@@ -24,6 +24,11 @@ fn pt_args(action : String, key : String, more : Array[(String, String)] = []) -
   base_codec::json_obj(fs)
 }
 
+// A task's call for a sandbox of this station's own.
+fn pt_box(action : String, key : String) -> base_codec::Json {
+  base_codec::json_obj([("station", base_codec::json_str("sandbox:linux")), ("action", base_codec::json_str(action)), ("key", base_codec::json_str(key)), ("name", base_codec::json_str("t")), ("command", base_codec::json_str("true"))])
+}
+
 // A call asked of the first station, each answer it gets kept, and what it sent told to the mesh.
 fn pt_ask(h : DsHarness, name : String, args : base_codec::Json) -> Array[Result[base_codec::Json, String]] {
   let out : Array[Result[base_codec::Json, String]] = []
@@ -67,10 +72,12 @@ test "peer tool calls: a stop answers each at once, never as an error, and a lat
   ds_must(h.release_held() == 4, "released")
   ds_must(run.length() == 1 && get.length() == 1 && stop.length() == 1 && file.length() == 1, "answered once each")
   ds_must(pt_seen(h, "task.prepare") == 2 && pt_seen(h, "task.start") == 0, "prepared there, never started: " + h.faults.methods_seen.join(","))
-  // one asked once the doors close is not sent; one of this station's own is still served
+  // one asked once the doors close is not sent, to a sandbox either; one of this station's own is still served
   let sent = h.faults.methods_seen.length()
   let late = pt_restarting(pt_ask(h, "station_task", pt_args("run", "k2", more=[("name", "t"), ("command", "true")])), "a late run")
   ds_must(prop(late, "sent") is Bool(false) && field(late, "message").contains("was not sent") && h.faults.methods_seen.length() == sent, "not sent: " + base_codec::json_stringify(late))
+  let boxed = pt_restarting(pt_ask(h, "station_task", pt_box("run", "k3")), "a late run in a sandbox")
+  ds_must(prop(boxed, "sent") is Bool(false) && field(boxed, "station") == "sandbox:linux", "not sent: " + base_codec::json_stringify(boxed))
   h.close()
   host_native::release_shell()
 }
@@ -124,6 +131,21 @@ test "peer tool calls: a task whose station was being picked goes nowhere; one p
   host_native::release_shell()
 }
 
+test "peer tool calls: a stop answers one that waits for a sandbox of this station's own too, once" (w : World) {
+  let h = pt_open(w, "box")
+  ds_write(h.root + "/a/config.json", "{\"sandboxes\":[{\"name\":\"linux\",\"target\":\"{name}.team@127.0.0.1\"}]}")
+  let out : Array[Result[base_codec::Json, String]] = []
+  h.a.remoting.tool("station_task", "s1", pt_box("prepare", "k1"), fn(r : Result[base_codec::Json, String]) -> Unit { out.push(r) })
+  ds_must(out.length() == 0, "it waits")
+  h.a.remoting.peer_calls.close()
+  let said = pt_restarting(out, "a prepare in a sandbox")
+  ds_must(field(said, "station") == "sandbox:linux" && prop(said, "sent") is Bool(true), base_codec::json_stringify(said))
+  h.drain()
+  ds_must(out.length() == 1, "answered once")
+  h.close()
+  host_native::release_shell()
+}
+
 test "peer tool calls: what a closing door says, and which calls go to another station" {
   let door = fn(params : String) -> Option[String] { closing_door_answer("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":" + params + "}") }
   let plain = match door("{\"name\":\"station_task\",\"arguments\":{\"station\":\"station-B\",\"action\":\"run\",\"key\":\"k1\"}}") { Some(t) => t; None => panic("not answered") }
@@ -132,5 +154,5 @@ test "peer tool calls: what a closing door says, and which calls go to another s
   ds_must(door("{\"name\":\"chat_post\",\"arguments\":{}}") is None && closing_door_answer("{\"id\":1,\"method\":\"tools/list\"}") is None && closing_door_answer("no json") is None, "the rest: refused as before")
   let other = fn(station : String) -> Bool { asks_other_station(base_codec::json_obj([("station", base_codec::json_str(station))]), "station-A") }
   ds_must(other("station-B") && other("named") && !other("station-A") && !other(" self "), "another station's alone")
-  ds_must(!other("sandbox:l4es"), "a sandbox of this station's own")
+  ds_must(other("sandbox:l4es") && other("sandbox:l4es-large") && other("sandbox:station-A:colab-l4") && other("sandbox:station-B:colab-l4"), "every sandbox: each is another machine")
 }

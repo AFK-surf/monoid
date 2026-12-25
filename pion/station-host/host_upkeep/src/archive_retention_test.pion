@@ -60,12 +60,18 @@ test "archive retention: a pack cut short by a stop is taken up by the next proc
   let _ = rig.add_archived("s3", 4L, now - 1000L, "rt-3")
   let asked : Array[String] = []
   let stop = host_runtime::CancelToken::new()
+  let wake : Channel[Bool] = Channel::new(4)
+  CLOUD_BACK_WAKE.with_lock(fn(ws) { ws.clear(); ws.push(wake) })
+  CLOUD_ARCHIVE_KICKS.with_lock(fn(ks) { ks.clear() })
   let first = ArchiveCadence::new(0L).run_archive_upkeep_if_due(w, stop, rig.db, rig.root, now, Some(CLOUD_DAY_MS), arw_owner(asked, true),
     pack_fn=Some(fn(ws : String) -> Result[Unit, String] {
       if ws.contains("/s2/") { host_runtime::cancel(stop); return Err("cancelled") }
       Ok(())
   }))
   debug_assert(first.is_err() && asked.join(",") == "s1,s2", "stopped in s2: " + asked.join(","))
+  let kicks = CLOUD_ARCHIVE_KICKS.with_lock(fn(ks) { let n = ks.length(); ks.clear(); n })
+  CLOUD_BACK_WAKE.with_lock(fn(ws) { ws.clear() })
+  debug_assert(kicks == 1, "the cloud archive began all the same")
   asked.clear()
   let next = ArchiveCadence::new(0L).run_archive_upkeep_if_due(w, host_runtime::CancelToken::new(), rig.db, rig.root, now + 1L, Some(CLOUD_DAY_MS),
     arw_owner(asked, true), pack_fn=Some(fn(_ws : String) -> Result[Unit, String] { Ok(()) }))

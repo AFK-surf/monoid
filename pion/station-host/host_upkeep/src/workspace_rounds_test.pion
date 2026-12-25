@@ -13,6 +13,7 @@ fn wr_process(data : String, start : Int64, until : Int64, takes : Int64 = 0L, c
   let stop = host_runtime::CancelToken::new()
   let clock = [start]
   let rounds : Array[Int64] = []
+  let before : Array[Int64] = []
   let ran = patrol_sessions_loop(
     stop,
     db,
@@ -31,8 +32,13 @@ fn wr_process(data : String, start : Int64, until : Int64, takes : Int64 = 0L, c
     fn() -> Int64 { clock[0] },
     last_round=workspaces_measured_at(data),
     on_round=fn(at : Int64) -> Result[Unit, String] { keep_workspaces_measured(data, at) },
+    before_measure=fn(now : Int64) -> Unit {
+      debug_assert(before.length() == rounds.length(), "told before its round measures")
+      before.push(now)
+    },
   )
   debug_assert(ran.is_ok(), "the patrol ended well")
+  debug_assert(before == rounds, "each round is told of, one cut short too")
   db.close()
   rounds
 }

@@ -1,3 +1,5 @@
+import "base_codec"
+
 // Sockets the shell holds (native/sock.c), for a thread that waits on each step: `wake` (a cancellation's descriptor,
 // -1 for none) and `ms` (0 for none) bound every one, and a read or accept given up closes its socket.
 
@@ -6,7 +8,6 @@ extern "C" fn host_sock_listen_local(port : Ptr) -> Int64
 extern "C" fn host_sock_accept(listener : Int64, wake : Int, ms : Int) -> Int64
 extern "C" fn host_sock_listen_close(listener : Int64) -> Unit
 extern "C" fn host_sock_dial(host : Ptr, port : Int, wake : Int, ms : Int) -> Int64
-extern "C" fn host_sock_tls_dial(host : Ptr, port : Int, name : Ptr, ca_pem : Ptr, wake : Int, ms : Int) -> Int64
 extern "C" fn host_sock_tls_accept(conn : Int64, cert : Ptr, key : Ptr, pre : Ptr, pre_len : Int, wake : Int, ms : Int) -> Int64
 extern "C" fn host_sock_read(h : Int64, wake : Int, ms : Int, len : Ptr) -> Ptr
 extern "C" fn host_sock_write(h : Int64, data : Ptr, len : Int, wake : Int, ms : Int) -> Int
@@ -59,7 +60,21 @@ pub fn sock_dial(host : String, port : Int, wake : Int, ms : Int) -> Result[Int6
 
 /// A TLS connection to `host`:`port` checked for `name` against Mozilla's roots and `ca_pem` ("" for none).
 pub fn sock_tls_dial(host : String, port : Int, name : String, ca_pem : String, wake : Int, ms : Int) -> Result[Int64, String] {
-  handle(host_sock_tls_dial(host.as_cstr(), port, name.as_cstr(), ca_pem.as_cstr(), wake, ms), "TLS to " + host + " failed")
+  let fs : Array[(String, base_codec::Json)] = [
+    ("host", base_codec::json_str(host)),
+    ("port", base_codec::json_int(port)),
+    ("sni", base_codec::json_str(name)),
+  ]
+  if ca_pem != "" { fs.push(("caPem", base_codec::json_str(ca_pem))) }
+  if ms > 0 { fs.push(("timeoutMs", base_codec::json_int(ms))) }
+  let (text, _) = shell_run("tls.connect", base_codec::json_stringify(base_codec::json_obj(fs)), None, wake, ms)?
+  match base_codec::json_parse(text) {
+    Ok(j) => match base_codec::json_get(j, "id") {
+      Some(Num(n, _)) if n.to_int64() >= 0L => Ok(n.to_int64())
+      _ => Err("TLS to " + host + " failed")
+    }
+    Err(_) => Err("TLS to " + host + " failed")
+  }
 }
 
 /// The server side of TLS on accepted `conn`, which is taken either way; `pre`: bytes of the ClientHello already read.

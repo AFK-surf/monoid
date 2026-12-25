@@ -32,6 +32,9 @@ let CLOUD_DISK_LOW_EVICT_MOST : Int = 256
 /// makes the copies fold their whole generation again, so they go together (cloud-archive.ts `EVICT_EVERY_MS`).
 let CLOUD_EVICT_EVERY_MS : Int64 = 7200000L
 let CLOUD_DISK_LOW_EVICT_EVERY_MS : Int64 = 300000L
+/// How long a round checks archives before it lets go what it has checked and goes on to seal. A station is often
+/// replaced within minutes: a check without an end was begun again by each process, and nothing was let go or sealed.
+let CLOUD_EVICT_CHECK_MS : Int64 = 120000L
 /// Where a sealing batch is committed (cloud-archive.ts `SEAL_BATCH_BYTES`; a soft bound: the conversation that reaches
 /// it is in the batch): a workspace's conversations of a round go in as many batches as they need.
 let CLOUD_SEAL_BATCH_BYTES : Int64 = 8388608L
@@ -198,6 +201,8 @@ struct CloudArchive {
   /// first round that holds rounds apart (`last_evict_loaded`), so a station started again keeps the time between them.
   mut last_evict_at : Option[Int64]
   mut last_evict_loaded : Bool
+  /// When this round's check of archives ends (`CLOUD_EVICT_CHECK_MS`); none outside a round.
+  mut check_until : Option[Int64]
   /// What ends its statements as the station stops (`cloud_stop.pion`), and the thread it runs on, by the names a stop
   /// says it by: none in tests and on the deletion workers.
   mut store_stop : Option[CloudStoreStop]
@@ -218,6 +223,7 @@ fn CloudArchive::new(cfg : CloudArchiveConfig, recover_most : Int = CLOUD_RECOVE
     recovering: false,
     last_evict_at: None,
     last_evict_loaded: false,
+    check_until: None,
     store_stop: None,
     threads: None,
     thread: "",
@@ -230,6 +236,12 @@ fn CloudArchive::stop(self : CloudArchive) -> Unit {
 
 fn CloudArchive::is_stopping(self : CloudArchive) -> Bool {
   self.stopping.load() != 0 || (self.cfg.is_stopping)()
+}
+
+/// Whether the check of archives stops here: the station stops, or the round's time for it is over.
+fn CloudArchive::check_over(self : CloudArchive) -> Bool {
+  if self.is_stopping() { return true }
+  match self.check_until { Some(at) => (self.cfg.now)() >= at; None => false }
 }
 
 // `complete_only`: those conversations are sealed into and let go to, whole and of a workspace this station is in (each

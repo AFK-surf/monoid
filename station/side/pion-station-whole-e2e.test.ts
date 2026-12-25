@@ -4146,7 +4146,7 @@ test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary n
   // Seed a real session, thread, thread_sessions, 2 consecutive failed turns + ordinary station notice
   db.prepare(`INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, cwd, created_at, last_active_at, running, ws) VALUES (?, 'chat', 'chat', 'claude', 'default', ?, 'tok-1', ?, ?, ?, 0, ?)`)
     .run(sessKey, drive, drive, now, now, ws);
-  db.prepare(`INSERT INTO threads (id, surface, channel, thread_ts, title, created_at) VALUES (?, 'web', 'CHAT', ?, 'W17E3A Test', ?)`)
+  db.prepare(`INSERT INTO threads (id, surface, channel, thread_ts, title, created_at) VALUES (?, 'chat', 'CHAT', ?, 'W17E3A Test', ?)`)
     .run(threadId, `${threadId}.000000`, now);
   db.prepare(`INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?, ?, 'chat', ?)`)
     .run(threadId, sessKey, now);
@@ -4198,7 +4198,7 @@ test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary n
   const capThread = 702;
   db.prepare(`INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, cwd, created_at, last_active_at, running, ws) VALUES (?, 'chat', 'chat', 'claude', 'default', ?, 'tok-cap', ?, ?, ?, 0, ?)`)
     .run(capKey, drive, drive, now, now, ws);
-  db.prepare(`INSERT INTO threads (id, surface, channel, thread_ts, title, created_at) VALUES (?, 'web', 'CHAT', ?, 'W17E3A Cap', ?)`)
+  db.prepare(`INSERT INTO threads (id, surface, channel, thread_ts, title, created_at) VALUES (?, 'chat', 'CHAT', ?, 'W17E3A Cap', ?)`)
     .run(capThread, `${capThread}.000000`, now);
   db.prepare(`INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?, ?, 'chat', ?)`)
     .run(capThread, capKey, now);
@@ -4242,7 +4242,7 @@ test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary n
   const orphanThread = 704;
   db.prepare(`INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, cwd, created_at, last_active_at, running, ws) VALUES (?, 'chat', 'chat', 'claude', 'default', ?, 'tok-orph', ?, ?, ?, 1, ?)`)
     .run(orphanKey, drive, drive, now, now, ws);
-  db.prepare(`INSERT INTO threads (id, surface, channel, thread_ts, title, created_at) VALUES (?, 'web', 'CHAT', ?, 'W17E3A Orphan Restart', ?)`)
+  db.prepare(`INSERT INTO threads (id, surface, channel, thread_ts, title, created_at) VALUES (?, 'chat', 'CHAT', ?, 'W17E3A Orphan Restart', ?)`)
     .run(orphanThread, `${orphanThread}.000000`, now);
   db.prepare(`INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?, ?, 'chat', ?)`)
     .run(orphanThread, orphanKey, now);
@@ -4384,7 +4384,7 @@ done
   const now3 = Date.now();
   db3.prepare(`INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, cwd, created_at, last_active_at, running, ws) VALUES (?, 'chat', 'chat', 'claude', 'default', ?, 'tok-flow', ?, ?, ?, 0, ?)`)
     .run(flowKey, drive, drive, now3, now3, ws);
-  db3.prepare(`INSERT INTO threads (id, surface, channel, thread_ts, title, created_at) VALUES (?, 'web', 'CHAT', ?, 'W17E3A Real Flow', ?)`)
+  db3.prepare(`INSERT INTO threads (id, surface, channel, thread_ts, title, created_at) VALUES (?, 'chat', 'CHAT', ?, 'W17E3A Real Flow', ?)`)
     .run(flowThread, `${flowThread}.000000`, now3);
   db3.prepare(`INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?, ?, 'chat', ?)`)
     .run(flowThread, flowKey, now3);

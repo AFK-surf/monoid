@@ -36,6 +36,7 @@ fn said_grant(e : GrantError, personal : Bool = false) -> (Int, String) {
   match e {
     Gone(_, why) => (409, vault_gone_body("vault_refused", why))
     Refused(409, why) if why == LIBRARY_CHANGED => said(409, "vault_conflict", why)
+    Refused(503, why) => said(503, "vault_unavailable", why)
     _ => said(409, "vault_refused", grant_error(e), personal=personal)
   }
 }

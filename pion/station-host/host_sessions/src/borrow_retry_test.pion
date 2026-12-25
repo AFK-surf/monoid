@@ -555,3 +555,65 @@ test "borrow retry: explicit cancellation keeps the failed input held" (w : Worl
     debug_assert(bpr_launched(told).length() == 0 && owner.failed_input.contains("s1"))
   })
 }
+
+test "borrow retry: sibling waiter cannot erase a fresh transient not-lent answer before the retrying wait consumes it" (w : World) {
+  bpr_run(w, "sibling-transient-err", ["s1", "s2"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(1700000000000L, 0L)
+    let owner = br_clock_owner(base, clock)
+    jno_must_run(db, "UPDATE sessions SET profile_pinned=1", [])
+    jno_must_run(db, "UPDATE turns SET ended_at=NULL,outcome=NULL,detail=NULL,about_thread=NULL,about_n=NULL WHERE id='t-s1'", [])
+    debug_assert(borrow_open_failed(Some(w), engine, db, owner, "s1", "t-s1", None, br_outage(), clock.now_wall(), clock.now_mono()))
+    let wait_row = ma_row(db, "SELECT wait_for FROM turns WHERE id='t-s1'")
+    debug_assert(text_column(wait_row, "wait_for") == net_words(Some(w), owner.data, "station.wait.borrowHost"), "borrow wait label: " + text_column(wait_row, "wait_for"))
+    debug_assert(text_column(wait_row, "wait_for") != net_words(Some(w), owner.data, "station.wait.network"))
+    let notice_row = ma_row(db, "SELECT COUNT(*) AS n FROM entries e JOIN threads t ON t.id = e.thread WHERE t.home = 's1' AND e.notice LIKE '%station.notice.borrowNotLentRetrying%'")
+    let net_row = ma_row(db, "SELECT COUNT(*) AS n FROM entries e JOIN threads t ON t.id = e.thread WHERE t.home = 's1' AND e.notice LIKE '%station.notice.networkRetrying%'")
+    debug_assert(int_column(notice_row, "n") == 1L && int_column(net_row, "n") == 0L, "posts dedicated borrow notice")
+    debug_assert(owner.waiting.contains("s1") && owner.waiting["s1"].seconds == 15L)
+    // s1's 15s wait wakes, asks for a loan, and defers +500ms.
+    owner.borrow.slot_ready.set("s1", (BPR_PROFILE, Ok("{}")))
+    clock.advance(15000L)
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    debug_assert(bpr_asks(owner) == 1 && owner.waiting["s1"].seconds == 15L && owner.waiting["s1"].due_mono_ms == clock.now_mono() + 500L)
+    // Simulate drain_borrow_wake delivering a fresh transient not-lent answer, followed by s2 consuming the
+    // shared mailbox before s1's +500ms deferred wake runs (actor.pion MESH_WAKE order).
+    let tokens : Array[Int64] = []
+    for t in owner.borrow.asked.keys() { if owner.borrow.asked[t] == bpr_loan() { tokens.push(t) } }
+    for t in tokens { let _ = owner.borrow.asked.remove(t) }
+    owner.borrow.lent.set(bpr_loan(), Err(br_outage()))
+    owner.borrow.lent_at.set(bpr_loan(), clock_now_ms(w))
+    jno_must_run(db, "INSERT INTO deliveries(thread,n,session) VALUES(2,1,'s2')", [])
+    owner.borrow.slot_ready.set("s2", (BPR_PROFILE, Ok("{}")))
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok())
+    // s1's +500ms wake must consume that fresh transient error and advance to 30s instead of re-asking share.lend.
+    clock.advance(500L)
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    debug_assert(bpr_asks(owner) == 0, "s1 must not re-ask share.lend after sibling read transient not-lent")
+    debug_assert(bpr_launched(told).length() == 0)
+    debug_assert(owner.waiting.contains("s1") && owner.waiting["s1"].seconds == 30L, "s1 advances 15s -> 30s")
+    for k in ["s1", "s2"] { abandon_waiting(owner, k) }
+  })
+}
+
+test "borrow retry: a due sibling redelivery cannot clear a newer transient not-lent answer" (w : World) {
+  bpr_run(w, "redeliver-keeps-fresh-err", ["s1", "s2"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(1700000000000L, 0L)
+    let owner = br_clock_owner(base, clock)
+    jno_must_run(db, "UPDATE sessions SET profile_pinned=1", [])
+    jno_must_run(db, "UPDATE turns SET ended_at=NULL,outcome=NULL,detail=NULL,about_thread=NULL,about_n=NULL", [])
+    jno_must_run(db, "INSERT INTO deliveries(thread,n,session) VALUES(2,1,'s2')", [])
+    debug_assert(borrow_open_failed(Some(w), engine, db, owner, "s1", "t-s1", None, br_outage(), clock.now_wall(), clock.now_mono()))
+    debug_assert(borrow_open_failed(Some(w), engine, db, owner, "s2", "t-s2", Some(br_pending()), br_outage(), clock.now_wall(), clock.now_mono()))
+    owner.borrow.slot_ready.set("s1", (BPR_PROFILE, Ok("{}")))
+    owner.borrow.slot_ready.set("s2", (BPR_PROFILE, Ok("{}")))
+    // Both become due at t0 + 15s, just after a fresh transient not-lent answer arrived for the shared account.
+    clock.advance(15000L)
+    owner.borrow.lent.set(bpr_loan(), Err(br_outage()))
+    owner.borrow.lent_at.set(bpr_loan(), clock_now_ms(w) + 15000L)
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    debug_assert(bpr_asks(owner) == 0, "due sibling redelivery must not wipe a newer transient not-lent answer")
+    debug_assert(bpr_launched(told).length() == 0)
+    debug_assert(owner.waiting.contains("s1") && owner.waiting["s1"].seconds == 30L, "s1 advances 15s -> 30s")
+    for k in ["s1", "s2"] { abandon_waiting(owner, k) }
+  })
+}

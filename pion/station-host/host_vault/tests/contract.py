@@ -66,8 +66,11 @@ def guarded_lookups(db):
 def main():
     with tempfile.TemporaryDirectory(prefix="vault-host-") as tmp:
         root = Path(tmp)
-        binary = root / "contract"
-        subprocess.run(["pionc", "build", str(HERE), "-o", str(binary)], check=True)
+        if len(sys.argv) > 1 and sys.argv[1]:
+            binary = Path(sys.argv[1]).resolve()
+        else:
+            binary = root / "contract"
+            subprocess.run(["pionc", "build", str(HERE), "-o", str(binary)], check=True)
         key = root / "test-key"
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
         db = root / "station.db"
