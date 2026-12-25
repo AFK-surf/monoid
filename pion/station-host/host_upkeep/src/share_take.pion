@@ -71,6 +71,17 @@ struct HostMove {
   // Its home here, its sign-in files' (kept: the profile may be gone from config.json when a move is taken up again).
   home : String
   reply : Channel[Result[(String,String),String]]
+  // What was said of the share meanwhile (`share.changed`), heard once the hand-over is done here (`took`).
+  said : Array[host_mesh::PeerRequest]
+}
+
+// Holds a word of share `id` while this station hands it over (true): the new host's, its share undone as the login came
+// home, may be here before its answer that it took it, and the station that still hosts the share would refuse it.
+fn Sharing::said_while_moving(self : Sharing, id : String, req : host_mesh::PeerRequest) -> Bool {
+  for token in self.asks.keys() {
+    match self.asks[token] { TakeAsked(m) if m.share != "" && m.share == id => { m.said.push(req); return true }; _ => () }
+  }
+  false
 }
 
 // agents/runtime.ts RUNTIME_KINDS: a profile handed over runs one of these, or none (a service's).
@@ -174,7 +185,7 @@ fn Sharing::move_host(self : Sharing, w : Option[World], profile : String, to : 
   let send_pid = if restore_id != "" { restore_id } else { profile }
   let request : Array[(String,base_codec::Json)] = [("method",base_codec::json_str(if jstr(p,"modelPolicy") == "allowlist" { if selector is Null { "share.takeModelPolicy" } else { "share.takeSelectorModelPolicy" } } else if selector is Null { "share.take" } else { TAKE_SELECTOR })),("profileId",base_codec::json_str(send_pid)),("profile",base_codec::json_obj(given)),("served",station_common::json_str_arr(served)),("lang",base_codec::json_str(if said_lang(w,self.data) is station_ops::Lang::En { "en" } else { "zh" })),("email",if email == "" { base_codec::json_null() } else { base_codec::json_str(email) }),("credentials",base_codec::json_obj(credentials))]
   let moving = fn(share : String, made : Bool, allow : base_codec::Json, auto : Bool) -> HostMove {
-    HostMove::{to:to,profile:profile,share:share,made:made,allow:allow,auto:auto,credentials:files,name:name,email:email,ws:ws,served:served,home:home,reply:reply}
+    HostMove::{to:to,profile:profile,share:share,made:made,allow:allow,auto:auto,credentials:files,name:name,email:email,ws:ws,served:served,home:home,reply:reply,said:[]}
   }
   if jstr(share,"id") == "" && !sharing {
     request.push(("own",base_codec::json_bool(true)))
@@ -638,5 +649,5 @@ fn HostMove::to_json(self : HostMove, request : base_codec::Json) -> base_codec:
 }
 
 fn host_move_of(profile : String, r : base_codec::Json, reply : Channel[Result[(String,String),String]]) -> HostMove {
-  HostMove::{to:jstr(r,"to"),profile:profile,share:jstr(r,"share"),made:jtrue(r,"made"),allow:jget(r,"allow"),auto:jtrue(r,"auto"),credentials:json_strings(jget(r,"credentials")),name:jstr(r,"name"),email:jstr(r,"email"),ws:jstr(r,"ws"),served:json_strings(jget(r,"served")),home:jstr(r,"home"),reply:reply}
+  HostMove::{to:jstr(r,"to"),profile:profile,share:jstr(r,"share"),made:jtrue(r,"made"),allow:jget(r,"allow"),auto:jtrue(r,"auto"),credentials:json_strings(jget(r,"credentials")),name:jstr(r,"name"),email:jstr(r,"email"),ws:jstr(r,"ws"),served:json_strings(jget(r,"served")),home:jstr(r,"home"),reply:reply,said:[]}
 }
