@@ -60,6 +60,7 @@ pub fn toast_keeps_off(v : view::View, chat~ : Option[(String, String)] = Option
 pub fn toast_over_cards(tree : Int, line : Double, tall : Double, top_min : Double) -> Double {
   toast_cards_told.get() |> ignore
   let top_page = app.nav.top()
+  let preview = preview_open()
   let gap = ui::Space::px(.S2)
   let mut at = line
   for _ in toast_cards {
@@ -67,9 +68,14 @@ pub fn toast_over_cards(tree : Int, line : Double, tall : Double, top_min : Doub
     for c in toast_cards {
       if c.tree != tree { continue }
       match c.chat {
-        Some((st, sess)) => match top_page {
-          Page::Chat(open) if open.station == st && open.session == sess => ()
-          _ => continue
+        Some((st, sess)) =>
+        if preview {
+          continue
+        } else {
+          match top_page {
+            Page::Chat(open) if open.station == st && open.session == sess => ()
+            _ => continue
+          }
         }
         None => ()
       }
