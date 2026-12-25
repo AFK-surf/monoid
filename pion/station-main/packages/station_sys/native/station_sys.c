@@ -2803,6 +2803,7 @@ typedef struct {
 
 typedef struct {
     pthread_mutex_t lock;
+    pthread_cond_t cond;
     int running;
     int closing;
     int ifd;
@@ -2815,6 +2816,7 @@ typedef struct {
 
 static posix_fsw_hub_t g_fsw_hub = {
     .lock = PTHREAD_MUTEX_INITIALIZER,
+    .cond = PTHREAD_COND_INITIALIZER,
     .running = 0,
     .closing = 0,
     .ifd = -1,
@@ -2845,6 +2847,7 @@ static void *posix_fsw_hub_thread(void *arg) {
         if (rc < 0 && errno == EINTR) continue;
         if (rc < 0 || pfds[1].revents != 0) break;
         if (pfds[0].revents & POLLIN) {
+            int hub_closing = 0;
             for (;;) {
                 ssize_t len = read(ifd, buf, sizeof(buf));
                 if (len < 0 && errno == EINTR) continue;
@@ -2862,10 +2865,11 @@ static void *posix_fsw_hub_thread(void *arg) {
                     size_t cap_targets = 16;
 
                     pthread_mutex_lock(&g_fsw_hub.lock);
-                    if (!g_fsw_hub.closing) {
+                    hub_closing = g_fsw_hub.closing;
+                    if (!hub_closing) {
                         for (size_t i = 0; i < g_fsw_hub.count; i++) {
                             posix_fsw_entry_t *e = g_fsw_hub.entries[i];
-                            int match = (ev->mask & IN_Q_OVERFLOW) ? 1 : (e->wd == ev->wd);
+                            int match = (ev->mask & IN_Q_OVERFLOW) ? 1 : (e->wd >= 0 && e->wd == ev->wd);
                             if (!match) continue;
                             if (ev->mask & IN_IGNORED) {
                                 e->wd = -1;
@@ -2885,6 +2889,7 @@ static void *posix_fsw_hub_thread(void *arg) {
                         }
                     }
                     pthread_mutex_unlock(&g_fsw_hub.lock);
+                    if (hub_closing) break;
 
                     for (size_t i = 0; i < n_targets; i++) {
                         uint64_t eid = targets[i].event_id;
@@ -2915,10 +2920,44 @@ static void *posix_fsw_hub_thread(void *arg) {
                     if (targets != stack_targets) free(targets);
                     off += (ssize_t)step;
                 }
+                if (hub_closing) break;
             }
+            if (hub_closing) break;
         }
     }
     return NULL;
+}
+
+// Called with `g_fsw_hub.lock` held; always unlocks `g_fsw_hub.lock`.
+// When the last watch is gone (or a failed open started the hub with count == 0),
+// transitions `closing = 1`, joins the hub thread once outside the lock, tears down
+// all hub resources, clears `running`/`closing`, and broadcasts `cond` so any
+// waiting `sts_fs_watch_open` starts a fresh hub cleanly.
+static void posix_fsw_hub_maybe_stop_and_unlock(void) {
+    if (!(g_fsw_hub.count == 0 && g_fsw_hub.running && !g_fsw_hub.closing)) {
+        pthread_mutex_unlock(&g_fsw_hub.lock);
+        return;
+    }
+    g_fsw_hub.closing = 1;
+    pthread_t th = g_fsw_hub.thread;
+    int w1 = g_fsw_hub.wake[1];
+    pthread_mutex_unlock(&g_fsw_hub.lock);
+
+    wake_pipe_signal(w1);
+    pthread_join(th, NULL);
+    pthread_mutex_lock(&g_fsw_hub.lock);
+    close_fd_pair(g_fsw_hub.wake);
+    if (g_fsw_hub.ifd >= 0) {
+        close(g_fsw_hub.ifd);
+        g_fsw_hub.ifd = -1;
+    }
+    free(g_fsw_hub.entries);
+    g_fsw_hub.entries = NULL;
+    g_fsw_hub.cap = 0;
+    g_fsw_hub.running = 0;
+    g_fsw_hub.closing = 0;
+    pthread_cond_broadcast(&g_fsw_hub.cond);
+    pthread_mutex_unlock(&g_fsw_hub.lock);
 }
 
 int64_t sts_fs_watch_open(uint64_t event_id, const char *path) {
@@ -2941,6 +2980,9 @@ int64_t sts_fs_watch_open(uint64_t event_id, const char *path) {
     }
 
     pthread_mutex_lock(&g_fsw_hub.lock);
+    while (g_fsw_hub.closing) {
+        pthread_cond_wait(&g_fsw_hub.cond, &g_fsw_hub.lock);
+    }
     if (!g_fsw_hub.running) {
         int ifd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
         if (ifd < 0) {
@@ -2975,21 +3017,7 @@ int64_t sts_fs_watch_open(uint64_t event_id, const char *path) {
 
     int wd = inotify_add_watch(g_fsw_hub.ifd, path, mask);
     if (wd < 0) {
-        int should_stop = (g_fsw_hub.count == 0);
-        pthread_t th = g_fsw_hub.thread;
-        int w1 = g_fsw_hub.wake[1];
-        if (should_stop) g_fsw_hub.closing = 1;
-        pthread_mutex_unlock(&g_fsw_hub.lock);
-        if (should_stop) {
-            wake_pipe_signal(w1);
-            pthread_join(th, NULL);
-            pthread_mutex_lock(&g_fsw_hub.lock);
-            close_fd_pair(g_fsw_hub.wake);
-            if (g_fsw_hub.ifd >= 0) { close(g_fsw_hub.ifd); g_fsw_hub.ifd = -1; }
-            g_fsw_hub.running = 0;
-            g_fsw_hub.closing = 0;
-            pthread_mutex_unlock(&g_fsw_hub.lock);
-        }
+        posix_fsw_hub_maybe_stop_and_unlock();
         free(e->file_basename);
         free(e);
         return -1;
@@ -3005,7 +3033,7 @@ int64_t sts_fs_watch_open(uint64_t event_id, const char *path) {
                 if (g_fsw_hub.entries[i]->wd == wd) { shared_wd = 1; break; }
             }
             if (!shared_wd) (void)inotify_rm_watch(g_fsw_hub.ifd, wd);
-            pthread_mutex_unlock(&g_fsw_hub.lock);
+            posix_fsw_hub_maybe_stop_and_unlock();
             free(e->file_basename);
             free(e);
             return -1;
@@ -3021,7 +3049,7 @@ int64_t sts_fs_watch_open(uint64_t event_id, const char *path) {
             if (g_fsw_hub.entries[i]->wd == wd) { shared_wd = 1; break; }
         }
         if (!shared_wd) (void)inotify_rm_watch(g_fsw_hub.ifd, wd);
-        pthread_mutex_unlock(&g_fsw_hub.lock);
+        posix_fsw_hub_maybe_stop_and_unlock();
         free(e->file_basename);
         free(e);
         return -1;
@@ -3036,9 +3064,6 @@ int32_t sts_fs_watch_close(int64_t handle) {
     if (e == NULL) return 0;
 
     uint64_t eid = e->event_id;
-    int stop_hub = 0;
-    pthread_t th;
-    int w1 = -1;
 
     pthread_mutex_lock(&g_fsw_hub.lock);
     int wd = e->wd;
@@ -3058,32 +3083,7 @@ int32_t sts_fs_watch_close(int64_t handle) {
             (void)inotify_rm_watch(g_fsw_hub.ifd, wd);
         }
     }
-    if (g_fsw_hub.count == 0 && g_fsw_hub.running) {
-        g_fsw_hub.closing = 1;
-        stop_hub = 1;
-        th = g_fsw_hub.thread;
-        w1 = g_fsw_hub.wake[1];
-    }
-    pthread_mutex_unlock(&g_fsw_hub.lock);
-
-    if (stop_hub) {
-        wake_pipe_signal(w1);
-        pthread_join(th, NULL);
-        pthread_mutex_lock(&g_fsw_hub.lock);
-        if (g_fsw_hub.count == 0 && g_fsw_hub.closing) {
-            close_fd_pair(g_fsw_hub.wake);
-            if (g_fsw_hub.ifd >= 0) {
-                close(g_fsw_hub.ifd);
-                g_fsw_hub.ifd = -1;
-            }
-            free(g_fsw_hub.entries);
-            g_fsw_hub.entries = NULL;
-            g_fsw_hub.cap = 0;
-            g_fsw_hub.running = 0;
-            g_fsw_hub.closing = 0;
-        }
-        pthread_mutex_unlock(&g_fsw_hub.lock);
-    }
+    posix_fsw_hub_maybe_stop_and_unlock();
 
     push_tag_ctrl(eid, STS_EV_FS_CLOSED, NULL, 0);
     free(e->file_basename);
