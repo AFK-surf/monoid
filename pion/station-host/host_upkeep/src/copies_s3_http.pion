@@ -104,10 +104,10 @@ fn upload_pace_watch() -> station_replica::PaceSlowWatch {
 pub fn pace_slow_word(watch : station_replica::PaceSlowWatch, pace : station_replica::Pace, ceiling : Double, now : Double) -> Option[String] {
   let rate = match pace.current_rate() { Some(r) => if r < ceiling { r } else { ceiling }; None => return None }
   if !watch.observe(now, rate, ceiling) { return None }
-  let (delay, samples) = pace.last_delay()
+  let (delay, most, samples) = pace.last_delay_stats()
   Some("WARN: backup upload pace throttled effective_bps=" + math_floor(rate).to_int64().to_string() +
     " ceiling_bps=" + math_floor(ceiling).to_int64().to_string() + " delay_ms=" + math_floor(delay).to_int64().to_string() +
-    " samples=" + samples.to_string())
+    " max_delay_ms=" + math_floor(most).to_int64().to_string() + " samples=" + samples.to_string())
 }
 
 // Shutdown sends only bytes available in the shared burst; it never reserves a future upload slot.

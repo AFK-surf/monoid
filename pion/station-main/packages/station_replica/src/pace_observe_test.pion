@@ -75,3 +75,49 @@ test "s3: DeleteObjects, a conditional fence PUT and a multipart completion are 
   debug_assert(client.object_request("PUT", "k", Map::new(), "bytes".to_bytes()).is_ok(), "paced PUT")
   debug_assert(sleeps == [10000.0], "an upload waits its turn")
 }
+
+// A pace brought to its ceiling over `n` connections at their bases, then given `up` of them raised by `raised`: the
+// delay it then goes by, and its rate (replica-pace.test.ts "lower median").
+fn pace_after_raise(n : Int, up : Int, raised : Double) -> (Double, Double, Pace) {
+  let ceiling = 1000000.0
+  let pace = Pace::new()
+  let base : Array[RttSample] = []
+  for i in 0..<n { base.push(RttSample::{ key: "c" + i.to_string(), ms: 40.0 + i.to_double() }) }
+  let mut at = 0.0
+  let mut rate = 0.0
+  for _ in 0..<100 {
+    at = at + pace_adjust_ms
+    rate = pace.rate(ceiling, at, base)
+  }
+  debug_assert(rate == ceiling, "climbs to the ceiling at the bases")
+  let late : Array[RttSample] = []
+  for i in 0..<n { late.push(RttSample::{ key: base[i].key, ms: if i < up { base[i].ms + raised } else { base[i].ms } }) }
+  at = at + pace_adjust_ms
+  let r = pace.rate(ceiling, at, late)
+  let (delay, _, _) = pace.last_delay_stats()
+  (delay, r, pace)
+}
+
+test "pace: it goes by the lower median of the connections' delays, so one far peer queuing alone holds nothing back" {
+  let ceiling = 1000000.0
+  let raised = pace_target_ms + 200.0
+  // One of two, and four of nine, queuing on their own paths: no delay gone by, the ceiling kept, the most still told.
+  let (d1, r1, p1) = pace_after_raise(2, 1, raised)
+  debug_assert(d1 == 0.0 && r1 == ceiling, "1/2 raised: the ceiling kept")
+  debug_assert(p1.last_delay_stats() == (0.0, raised, 2), "1/2 raised: median 0, most raised, 2 told")
+  let (d4, r4, p4) = pace_after_raise(9, 4, raised)
+  debug_assert(d4 == 0.0 && r4 == ceiling, "4/9 raised: the ceiling kept")
+  debug_assert(p4.last_delay_stats() == (0.0, raised, 9), "4/9 raised: median 0, most raised, 9 told")
+  // Two of two, five of nine, nine of nine (this machine's uplink): down by pace_down at once.
+  let (d2, r2, _) = pace_after_raise(2, 2, raised)
+  debug_assert(d2 == raised && r2 == ceiling * pace_down, "2/2 raised: gives way")
+  let (d5, r5, _) = pace_after_raise(9, 5, raised)
+  debug_assert(d5 == raised && r5 == ceiling * pace_down, "5/9 raised: gives way")
+  let (d9, r9, _) = pace_after_raise(9, 9, raised)
+  debug_assert(d9 == raised && r9 == ceiling * pace_down, "9/9 raised: gives way")
+  // None told: the ceiling, and nothing said of a delay.
+  let none = Pace::new()
+  debug_assert(none.delay(0.0, []).is_none(), "no round trip: no delay")
+  debug_assert(none.rate(ceiling, 0.0, []) == ceiling, "no round trip: the ceiling")
+  debug_assert(none.last_delay_stats() == (-1.0, -1.0, 0), "no round trip: none told")
+}
