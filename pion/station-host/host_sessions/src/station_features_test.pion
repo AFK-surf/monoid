@@ -63,21 +63,21 @@ test "parity(features): the overview says what is on and graduated features on e
   let before = sf_app_dir("ov-before", None)
   let empty = base_codec::json_obj([])
   let cfg_beta = base_codec::json_obj([("updateChannel", base_codec::json_str("beta"))])
-  let grad = ["terminal", "projects", "folders", "stationMove", "scheduling", "plugins", "memberMentions", "lightMove", "chatModelHandoff"]
+  let grad = ["terminal", "projects", "folders", "stationMove", "scheduling", "plugins", "memberMentions", "mergedEntry", "lightMove", "chatModelHandoff"]
 
   debug_assert(sf_eq(GRADUATED_SAID.to_array(), grad), "GRADUATED_SAID: Node's, scheduling, plugins, memberMentions, lightMove and chatModelHandoff")
   let def = default_station_feature_registry()
   debug_assert(!station_feature_in("backupSlowTiming", empty, beta, def), "non-station beta feature stays off on station")
   debug_assert(station_feature_in("stationBackupSlowTiming", empty, beta, def), "station beta feature is on on beta")
   debug_assert(!station_feature_in("stationBackupSlowTiming", empty, stable, def), "station beta feature is off on stable")
-  debug_assert(sf_eq(station_features_in(empty, beta, def), ["stationBackupSlowTiming", "terminal", "projects", "folders", "stationMove", "scheduling", "plugins", "memberMentions", "lightMove", "chatModelHandoff"]), "default registry on beta")
+  debug_assert(sf_eq(station_features_in(empty, beta, def), ["stationBackupSlowTiming", "terminal", "projects", "folders", "stationMove", "scheduling", "plugins", "memberMentions", "mergedEntry", "lightMove", "chatModelHandoff"]), "default registry on beta")
   debug_assert(sf_eq(station_features_in(empty, stable, def), grad), "default registry on stable")
   debug_assert(sf_eq(station_features_in(empty, before, def), grad), "default registry without CHANNEL")
-  debug_assert(sf_eq(station_features_in(cfg_beta, stable, def), ["stationBackupSlowTiming", "terminal", "projects", "folders", "stationMove", "scheduling", "plugins", "memberMentions", "lightMove", "chatModelHandoff"]), "default registry with updateChannel=beta")
-  debug_assert(sf_eq(station_features_in(empty, beta, reg), ["sampleBeta", "terminal", "projects", "folders", "stationMove", "scheduling", "plugins", "memberMentions", "lightMove", "chatModelHandoff"]), "beta feature precedes graduated")
+  debug_assert(sf_eq(station_features_in(cfg_beta, stable, def), ["stationBackupSlowTiming", "terminal", "projects", "folders", "stationMove", "scheduling", "plugins", "memberMentions", "mergedEntry", "lightMove", "chatModelHandoff"]), "default registry with updateChannel=beta")
+  debug_assert(sf_eq(station_features_in(empty, beta, reg), ["sampleBeta", "terminal", "projects", "folders", "stationMove", "scheduling", "plugins", "memberMentions", "mergedEntry", "lightMove", "chatModelHandoff"]), "beta feature precedes graduated")
   debug_assert(sf_eq(station_features_in(empty, stable, reg), grad), "stable omits beta feature")
-  debug_assert(base_codec::json_stringify(station_features_json(empty, beta)) == "[\"stationBackupSlowTiming\",\"terminal\",\"projects\",\"folders\",\"stationMove\",\"scheduling\",\"plugins\",\"memberMentions\",\"lightMove\",\"chatModelHandoff\"]", "overview json matches beta")
-  debug_assert(base_codec::json_stringify(station_features_json(empty, stable)) == "[\"terminal\",\"projects\",\"folders\",\"stationMove\",\"scheduling\",\"plugins\",\"memberMentions\",\"lightMove\",\"chatModelHandoff\"]", "overview json matches stable")
+  debug_assert(base_codec::json_stringify(station_features_json(empty, beta)) == "[\"stationBackupSlowTiming\",\"terminal\",\"projects\",\"folders\",\"stationMove\",\"scheduling\",\"plugins\",\"memberMentions\",\"mergedEntry\",\"lightMove\",\"chatModelHandoff\"]", "overview json matches beta")
+  debug_assert(base_codec::json_stringify(station_features_json(empty, stable)) == "[\"terminal\",\"projects\",\"folders\",\"stationMove\",\"scheduling\",\"plugins\",\"memberMentions\",\"mergedEntry\",\"lightMove\",\"chatModelHandoff\"]", "overview json matches stable")
 
   let _ = station_sys::unlink(beta + "/CHANNEL")
   let _ = station_sys::rmdir(beta)

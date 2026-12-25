@@ -469,6 +469,12 @@ fn ClientCore::card_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   if st.length() == 0 {
     return
   }
+  // (a message as it reads now, its latest edit in it; a station from before knows no `merged` and says it as first said)
+  let path = if topic.name == "messagePeek" && self.choose_overview(st) is Some(ov) && store::station_has_capability(ov, "mergedEntry") {
+    path + "&merged=1"
+  } else {
+    path
+  }
   let key = protocol::topic_key(topic)
   self.link_cards.next += 1L
   let seq = self.link_cards.next
