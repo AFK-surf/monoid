@@ -3,6 +3,84 @@ import "sql_db"
 import "station_replica"
 import "station_store"
 
+fn seal_exists_sink(sink : station_replica::ReplicaSink, client : station_replica::S3Client, path : String) -> Result[Bool, String] {
+  match sink.kind {
+    station_replica::ReplicaSinkKind::CloudBroker => match catalog_s3((sink.head_object)(path))? {
+      Some(n) => Ok(n > 0L)
+      None => Ok(false)
+    }
+    station_replica::ReplicaSinkKind::ByoS3 => cas_exists(client, path)
+  }
+}
+
+fn seal_check_known_once(stager : SealStagedPass, id : String) -> Result[Bool, String] {
+  let value = match stager.read_cat_get(id)? { Some(v) => v; None => return Ok(false) }
+  if id.starts_with("b:") || (value.starts_with("b:s:") && value.length() == 68) {
+    let bkey = if id.starts_with("b:") { id } else { value }
+    let locator = match stager.read_cat_get(bkey)? {
+      Some(v) => v
+      None => {
+        if catalog_mod_seq(stager.t, stager.ws, stager.origin) != stager.snapshot_mod_seq {
+          return Err(SEAL_RETRY_SENTINEL)
+        }
+        return Err(catalog_bad)
+      }
+    }
+    match stager.cat_snapshot.open_pack(locator) {
+      Ok(pack) => {
+        let mut found = false
+        for e in pack.dir.entries {
+          if catalog_logical(e.hash, e.stored) == bkey { found = true; break }
+        }
+        if !found { return Err(catalog_bad) }
+      }
+      Err(e) if e == s3_error_text(station_replica::S3ErrorKind::NotFound) => {
+        if catalog_mod_seq(stager.t, stager.ws, stager.origin) != stager.snapshot_mod_seq {
+          return Err(SEAL_RETRY_SENTINEL)
+        }
+        stager.broken_priors.set(id, SealBrokenPrior::{
+          id: id, expected_val: value, is_small_cas: !id.starts_with("b:"), is_pack_item: id.starts_with("b:"),
+        })
+        return Ok(false)
+      }
+      Err(e) => return Err(e)
+    }
+  } else {
+    if !stager.cat_snapshot.valid_object(value) { return Err(catalog_bad) }
+    if !seal_exists_sink(stager.sink, stager.client, value)? {
+      if catalog_mod_seq(stager.t, stager.ws, stager.origin) != stager.snapshot_mod_seq {
+        return Err(SEAL_RETRY_SENTINEL)
+      }
+      stager.broken_priors.set(id, SealBrokenPrior::{
+        id: id, expected_val: value, is_small_cas: false, is_pack_item: false,
+      })
+      return Ok(false)
+    }
+  }
+  stager.record_reused(id, value)
+  Ok(true)
+}
+
+fn seal_refresh_snapshot(stager : SealStagedPass, arch : CloudArchive) -> Result[Unit, String] {
+  let try_only = match stager.wait_ms { Some(ms) => ms <= 0L; None => false }
+  let until = match stager.wait_ms { Some(ms) => Some(clock_monotonic_us() + ms * 1000L); None => None }
+  let waited = fn() { match until { Some(at) => clock_monotonic_us() >= at; None => false } }
+  let res = with_catalog_write_lock(stager.t, stager.ws, stager.origin, fn() { arch.is_stopping() || waited() }, fn() {
+    let fresh = arch.catalog(stager.db, stager.t, stager.ws, stager.origin)?
+    Ok((fresh, catalog_mod_seq(stager.t, stager.ws, stager.origin)))
+  }, try_only=try_only, on_wait=arch.cfg.yield_asks, op="seal_batch_taking")
+  match res {
+    Ok((fresh, seq)) => {
+      stager.cat_snapshot = fresh
+      stager.snapshot_mod_seq = seq
+      stager.last_cat[0] = Some(fresh)
+      Ok(())
+    }
+    Err(e) if e == catalog_wait_cancelled && !arch.is_stopping() => Err(catalog_busy)
+    Err(e) => Err(e)
+  }
+}
+
 fn seal_verify_reused(cat : Catalog, reused : Array[SealReusedEntry]) -> Result[Bool, String] {
   for entry in reused {
     let found_val = match cat.get(entry.id)? {
@@ -33,6 +111,10 @@ fn seal_adopt_cas(
   carry : SealCarry,
   adopted_paths : Map[String, Bool],
 ) -> Result[Bool, String] {
+  if cat.previous.contains(c.path) {
+    carry.drop_cas(c.stored)
+    return Ok(false)
+  }
   if contended || swept || now_ms - c.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < c.uploaded_at_ms {
     if !live_sweep_check_object(cat, c.path, c.uploaded_at_ms, swept, now_ms)? {
       carry.drop_cas(c.stored)
@@ -61,7 +143,7 @@ fn seal_adopt_cas(
         Some(bp) => !contended && bp.expected_val == prior && !bp.is_small_cas && !bp.is_pack_item
         None => false
       }
-      if !known_broken && live_exists_sink(cat.sink, prior)? { return Ok(true) }
+      if !known_broken && seal_exists_sink(cat.sink, cat.client, prior)? { return Ok(true) }
       cat.retire(prior)?
       cat.set(id, None)?
     }
@@ -84,6 +166,10 @@ fn seal_adopt_bundle(
   carry : SealCarry,
   adopted_paths : Map[String, Bool],
 ) -> Result[Bool, String] {
+  if cat.previous.contains(b.path) {
+    carry.drop_bundle(b)
+    return Ok(false)
+  }
   if contended || swept || now_ms - b.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < b.uploaded_at_ms {
     if !live_sweep_check_object(cat, b.path, b.uploaded_at_ms, swept, now_ms)? {
       carry.drop_bundle(b)
@@ -116,7 +202,7 @@ fn seal_adopt_bundle(
             Some(bp) => !contended && bp.expected_val == prior && !bp.is_small_cas && !bp.is_pack_item
             None => false
           }
-          if !known_broken && live_exists_sink(cat.sink, prior)? { continue }
+          if !known_broken && seal_exists_sink(cat.sink, cat.client, prior)? { continue }
           cat.retire(prior)?
           cat.set(id, None)?
           adopt.push(e)
@@ -167,6 +253,10 @@ fn seal_adopt_chat(
   carry : SealCarry,
   adopted_paths : Map[String, Bool],
 ) -> Result[Bool, String] {
+  if cat.previous.contains(ch.path) {
+    carry.drop_chat(ch.anchor)
+    return Ok(false)
+  }
   if contended || swept || now_ms - ch.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < ch.uploaded_at_ms {
     if !live_sweep_check_object(cat, ch.path, ch.uploaded_at_ms, swept, now_ms)? {
       carry.drop_chat(ch.anchor)
@@ -352,7 +442,7 @@ fn CloudArchive::seal_batch_taking(
 ) -> Result[(Array[station_store::CloudReceipt], Int), String] {
   let try_only = match wait_ms { Some(ms) => ms <= 0L; None => false }
   let carry = SealCarry::new()
-  let mut last_cat : Option[Catalog] = None
+  let last_cat : Array[Option[Catalog]] = [None]
   let mut retries = 0
   let mut out : Result[(Array[station_store::CloudReceipt], Int, Array[String]), String] = Err("Archive cancelled")
   while true {
@@ -374,11 +464,12 @@ fn CloudArchive::seal_batch_taking(
         break
       }
     }
-    last_cat = Some(plan.cat)
+    last_cat[0] = Some(plan.cat)
     // Phase 1B: completely unlocked reads, sealing, bundling, and immutable S3 PUTs.
-    let stager = match seal_run_stage(self, plan, db, t, ws, anchors, carry) {
+    let stager = match seal_run_stage(self, plan, db, t, ws, anchors, carry, wait_ms, last_cat) {
       Ok(s) => s
       Err(e) if e == SEAL_RETRY_SENTINEL => {
+        carry.clear_bundles()
         retries += 1
         if retries > SEAL_MAX_COMMIT_RETRIES { out = Err("S3 catalog changed repeatedly during seal"); break }
         continue
@@ -401,6 +492,7 @@ fn CloudArchive::seal_batch_taking(
         break
       }
       Ok(SealCommitOutcome::SealRetry) => {
+        carry.clear_bundles()
         retries += 1
         if retries > SEAL_MAX_COMMIT_RETRIES { out = Err("S3 catalog changed repeatedly during seal"); break }
         continue
@@ -411,22 +503,28 @@ fn CloudArchive::seal_batch_taking(
       }
     }
   }
-  // (the catalog let go first: a deletion worker woken takes it next)
-  if self.deletes_queued {
-    self.deletes_queued = false
-    (self.wake_deletes)()
-  }
   match out {
     Ok((receipts, took, unused)) => {
-      seal_delete_paths_best_effort(self, db, t, ws, last_cat, unused)
+      // Clean unused duplicate uploads before waking deletion workers so broker cleanup never contends with them.
+      seal_delete_paths_best_effort(self, db, t, ws, last_cat[0], unused)
+      if self.deletes_queued {
+        self.deletes_queued = false
+        (self.wake_deletes)()
+      }
       Ok((receipts, took))
     }
-    Err(e) if e.starts_with(SEAL_COMMIT_UNCERTAIN) => {
-      Err(e.slice(SEAL_COMMIT_UNCERTAIN.length(), e.length()))
-    }
     Err(e) => {
-      seal_delete_paths_best_effort(self, db, t, ws, last_cat, carry.all_paths)
-      Err(e)
+      // (the catalog let go first: a deletion worker woken takes it next)
+      if self.deletes_queued {
+        self.deletes_queued = false
+        (self.wake_deletes)()
+      }
+      if e.starts_with(SEAL_COMMIT_UNCERTAIN) {
+        Err(e.slice(SEAL_COMMIT_UNCERTAIN.length(), e.length()))
+      } else {
+        seal_delete_paths_best_effort(self, db, t, ws, last_cat[0], carry.all_paths)
+        Err(e)
+      }
     }
   }
 }

@@ -14,6 +14,7 @@ import "station_store"
 import "station_sys"
 
 let SEAL_MAX_COMMIT_RETRIES : Int = 3
+let SEAL_MAX_SNAPSHOT_REFRESHES : Int = 8
 let SEAL_RETRY_SENTINEL : String = "__seal_batch_retry__"
 let SEAL_COMMIT_UNCERTAIN : String = "__seal_commit_uncertain__"
 
@@ -109,6 +110,11 @@ fn SealCarry::drop_chat(self : SealCarry, anchor : String) -> Unit {
   let _ = self.chats.remove(anchor)
 }
 
+fn SealCarry::clear_bundles(self : SealCarry) -> Unit {
+  self.bundles.clear()
+  self.bundle_entries.clear()
+}
+
 struct SealPlan {
   cat : Catalog
   mod_seq : Int
@@ -133,8 +139,10 @@ struct SealStagedPass {
   sink : station_replica::ReplicaSink
   fence : station_replica::S3Fence
   db : sql_db::Db
-  cat_snapshot : Catalog
-  plan_mod_seq : Int
+  mut cat_snapshot : Catalog
+  mut snapshot_mod_seq : Int
+  wait_ms : Option[Int64]
+  last_cat : Array[Option[Catalog]]
   t : station_replica::NormalizedS3Target
   cas_order : Array[SealStagedCas]
   cas_by_stored : Map[String, SealStagedCas]
@@ -159,6 +167,8 @@ fn SealStagedPass::new(
   t : station_replica::NormalizedS3Target,
   ws : String,
   origin : String,
+  wait_ms : Option[Int64],
+  last_cat : Array[Option[Catalog]],
 ) -> Result[SealStagedPass, String] {
   Ok(SealStagedPass::{
     seed: crypto::bytes_to_hex(ca_nonce()?),
@@ -172,7 +182,9 @@ fn SealStagedPass::new(
     fence: plan.cat.fence,
     db: db,
     cat_snapshot: plan.cat,
-    plan_mod_seq: plan.mod_seq,
+    snapshot_mod_seq: plan.mod_seq,
+    wait_ms: wait_ms,
+    last_cat: last_cat,
     t: t,
     cas_order: [],
     cas_by_stored: Map::new(),
@@ -226,7 +238,7 @@ fn SealStagedPass::read_cat_get(self : SealStagedPass, id : String) -> Result[Op
   match self.cat_snapshot.get(id) {
     Ok(v) => Ok(v)
     Err(e) if e == s3_error_text(station_replica::S3ErrorKind::NotFound) &&
-    catalog_mod_seq(self.t, self.ws, self.origin) != self.plan_mod_seq => Err(SEAL_RETRY_SENTINEL)
+    catalog_mod_seq(self.t, self.ws, self.origin) != self.snapshot_mod_seq => Err(SEAL_RETRY_SENTINEL)
     Err(e) => Err(e)
   }
 }
@@ -239,54 +251,20 @@ fn SealStagedPass::record_reused(self : SealStagedPass, id : String, value : Str
   self.present.set(id, true)
 }
 
-fn SealStagedPass::known(self : SealStagedPass, id : String) -> Result[Bool, String] {
+fn SealStagedPass::known(self : SealStagedPass, arch : CloudArchive, id : String) -> Result[Bool, String] {
   if self.present.contains(id) { return Ok(true) }
-  let value = match self.read_cat_get(id)? { Some(v) => v; None => return Ok(false) }
-  if id.starts_with("b:") || (value.starts_with("b:s:") && value.length() == 68) {
-    let bkey = if id.starts_with("b:") { id } else { value }
-    let locator = match self.read_cat_get(bkey)? {
-      Some(v) => v
-      None => {
-        if catalog_mod_seq(self.t, self.ws, self.origin) != self.plan_mod_seq {
-          return Err(SEAL_RETRY_SENTINEL)
-        }
-        return Err(catalog_bad)
-      }
-    }
-    match self.cat_snapshot.open_pack(locator) {
-      Ok(pack) => {
-        let mut found = false
-        for e in pack.dir.entries {
-          if catalog_logical(e.hash, e.stored) == bkey { found = true; break }
-        }
-        if !found { return Err(catalog_bad) }
-      }
-      Err(e) if e == s3_error_text(station_replica::S3ErrorKind::NotFound) => {
-        if catalog_mod_seq(self.t, self.ws, self.origin) != self.plan_mod_seq {
-          return Err(SEAL_RETRY_SENTINEL)
-        }
-        self.broken_priors.set(id, SealBrokenPrior::{
-          id: id, expected_val: value, is_small_cas: !id.starts_with("b:"), is_pack_item: id.starts_with("b:"),
-        })
-        return Ok(false)
+  let mut refreshes = 0
+  while true {
+    match seal_check_known_once(self, id) {
+      Ok(found) => return Ok(found)
+      Err(e) if e == SEAL_RETRY_SENTINEL && refreshes < SEAL_MAX_SNAPSHOT_REFRESHES => {
+        refreshes += 1
+        seal_refresh_snapshot(self, arch)?
       }
       Err(e) => return Err(e)
     }
-  } else {
-    if !self.cat_snapshot.valid_object(value) { return Err(catalog_bad) }
-    let exists = live_exists_sink(self.sink, value)?
-    if !exists {
-      if catalog_mod_seq(self.t, self.ws, self.origin) != self.plan_mod_seq {
-        return Err(SEAL_RETRY_SENTINEL)
-      }
-      self.broken_priors.set(id, SealBrokenPrior::{
-        id: id, expected_val: value, is_small_cas: false, is_pack_item: false,
-      })
-      return Ok(false)
-    }
   }
-  self.record_reused(id, value)
-  Ok(true)
+  Err(SEAL_RETRY_SENTINEL)
 }
 
 fn SealStagedPass::attachment_loader(
@@ -322,6 +300,7 @@ fn SealStagedPass::remember_carry_bundle(self : SealStagedPass, id : String, b :
 
 fn SealStagedPass::stage_small(
   self : SealStagedPass,
+  arch : CloudArchive,
   carry : SealCarry,
   session : String,
   hash : String,
@@ -336,7 +315,7 @@ fn SealStagedPass::stage_small(
     self.remember_carry_bundle(id, b)
     return Ok(id)
   }
-  if self.known(id)? { return Ok(id) }
+  if self.known(arch, id)? { return Ok(id) }
   if !self.bundle_item_set.contains(logical) {
     let (tier, expiry) = cloud_tier(self.db, session)?
     self.bundle_item_set.set(logical, true)
@@ -386,7 +365,7 @@ fn SealStagedPass::put_file(
         let start = off - raw_len
         let put = fn() -> Result[String, String] {
           if small {
-            return self.stage_small(carry, session, stored, piece.length(), already_zst, fn() { ca_piece(real_path, start, raw_len) })
+            return self.stage_small(arch, carry, session, stored, piece.length(), already_zst, fn() { ca_piece(real_path, start, raw_len) })
           }
           let id = "c:" + stored
           if self.present.contains(id) { return Ok(id) }
@@ -394,7 +373,7 @@ fn SealStagedPass::put_file(
             self.remember_carry_cas(id, c)
             return Ok(id)
           }
-          if !self.known(id)? {
+          if !self.known(arch, id)? {
             let path = self.allocate("cas")
             carry.track_path(path)
             let sealed = station_replica::sfb1_seal(self.key, self.ctx("cas/" + stored), payload, ca_nonce()?)?
@@ -445,7 +424,7 @@ fn SealStagedPass::put_blob(
     if !self.present.contains(id) {
       match carry.bundle_entries.get(logical) {
         Some(b) => self.remember_carry_bundle(id, b)
-        None => if !self.known(id)? {
+        None => if !self.known(arch, id)? {
           if !self.bundle_item_set.contains(logical) {
             let (tier, expiry) = cloud_tier(self.db, session)?
             let load = self.attachment_loader(file, meta, packed, fn() {
@@ -464,7 +443,7 @@ fn SealStagedPass::put_blob(
   } else if !self.present.contains(id) {
     match carry.cas.get(meta.stored_sha256) {
       Some(c) => self.remember_carry_cas(id, c)
-      None => if !self.known(id)? {
+      None => if !self.known(arch, id)? {
         let obj_key = self.allocate("cas")
         carry.track_path(obj_key)
         let ctx = self.ctx("cas/" + meta.stored_sha256)
@@ -518,6 +497,7 @@ fn SealStagedPass::put_blob(
 
 fn SealStagedPass::chat(
   self : SealStagedPass,
+  arch : CloudArchive,
   carry : SealCarry,
   anchor : String,
   archive_id : String,
@@ -582,7 +562,7 @@ fn SealStagedPass::chat(
   match stream {
     None => {
       result?
-      let id = self.stage_small(carry, anchor, hash, size.to_int(), false, fn() { Ok(bytes_concat(first, size.to_int())) })?
+      let id = self.stage_small(arch, carry, anchor, hash, size.to_int(), false, fn() { Ok(bytes_concat(first, size.to_int())) })?
       Ok((id, hash, size, size, rows))
     }
     Some(out) => {
@@ -668,7 +648,7 @@ fn SealStagedPass::stage_archive(
       attachments.push(a)
     }
   }
-  let (chat_key, chat_sha, chat_raw_size, chat_comp_size, row_count) = self.chat(carry, anchor, archive_id, fn(take) {
+  let (chat_key, chat_sha, chat_raw_size, chat_comp_size, row_count) = self.chat(arch, carry, anchor, archive_id, fn(take) {
     station_store::cloud_rows(self.db, conv, fn(page) {
       (arch.cfg.yield_asks)()
       if arch.is_stopping() || cloud_is_deleting(anchor) { return Err("Archive cancelled") }
@@ -737,8 +717,10 @@ fn seal_run_stage(
   ws : String,
   anchors : Array[String],
   carry : SealCarry,
+  wait_ms : Option[Int64],
+  last_cat : Array[Option[Catalog]],
 ) -> Result[SealStagedPass, String] {
-  let stager = SealStagedPass::new(plan, db, t, ws, arch.cfg.origin)?
+  let stager = SealStagedPass::new(plan, db, t, ws, arch.cfg.origin, wait_ms, last_cat)?
   let mut bytes = 0L
   let mut took = anchors.length()
   let mut i = 0
