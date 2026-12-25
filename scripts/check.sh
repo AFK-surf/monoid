@@ -612,6 +612,7 @@ if part ts; then
   # The Helper a person's programs share is replaced only by a newer version (scripts/helper-version.ts).
   if [ -n "${range:-}" ] && touches '^station/native/helper/|^vendor/(PermissionFlow|serve-sim)/|^scripts/native\.ts$'; then step --inline "still.fail Helper: a change raises its version" node scripts/helper-version.ts "$range"; fi
   if [ $tests_ran = 0 ] && touches '^scripts/(helper-version|native)\.ts$|^test/helper-version\.test\.ts$|^station/native/helper/Info\.plist$'; then step --inline "still.fail Helper version guard test" node --test test/helper-version.test.ts; fi
+  if [ $tests_ran = 0 ] && touches '^scripts/helper-tests\.ts$|^test/helper-tests\.test\.ts$'; then step --inline "still.fail Helper tests' reader test" node --test test/helper-tests.test.ts; fi
   # The features not yet everyone's are one registry, the core's and the app's alike, each read where it decides and
   # none read once gone (shared/features.ts): any change may add or leave a branch on one.
   step --inline "features: one registry, no dead switch or branch left" node scripts/features-check.ts

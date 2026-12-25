@@ -390,9 +390,10 @@ test("Mac station reuse: only the queue bundle that needs the host waits for it"
 });
 
 test("main pushes skip checks but a failed or cancelled dispatch check holds deployed/beta", () => {
-  const checks = ["check-base", "check-mac", "check-linux", "check-rust", "check-station"];
+  const checks = ["check-base", "check-mac", "helper-tests", "check-linux", "check-rust", "check-station"];
+  for (const job of checks) assert.ok(needsOf(jobBlock(pipeline, "gate")).includes(job), `gate waits for ${job}`);
   const skipped = Object.fromEntries(checks.map((name) => [name, "skipped"]));
-  const outputs = { check_mac: "true", check_rust: "true", station_tests: "true", station: "true", android_beta: "true",
+  const outputs = { check_mac: "true", helper_tests: "true", check_rust: "true", station_tests: "true", station: "true", android_beta: "true",
     windows_natives: "true", launcher_windows: "true", station_host_sessions: "true", station_host_macos: "true",
     station_host_macos_unit: "true", station_host_macos_sessions: "true", station_host_macos_build: "true" };
   for (const job of [...checks, "windows-natives", "launcher-windows", "ui-windows",

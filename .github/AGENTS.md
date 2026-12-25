@@ -31,7 +31,7 @@
   `plan`). Main publishes by source key; branches stage in R2 with per-slot receipt artifacts.
   `natives-readers-linux` keeps pionc's CAS via `actions/pion-cas`. Each Rust check shard uses its own runner
   and Cargo target; `plan.sh` selects Rust checks when inputs change.
-- Run Apple jobs on Macs. Queue `check-mac`, `station-host-macos*` and `desktop-build` on
+- Run Apple jobs on Macs. Queue `check-mac`, `helper-tests`, `station-host-macos*` and `desktop-build` on
   `macos-26` (main uses `macos-ci` unless `vars.MINI1 = 'off'`). Keep stable R2 `--hand` on hosted Macs.
   Only `workflows/macos-pion-cache.yml` may save hosted CAS on `release/*` after a manual warm.
   Keep `natives-mac*` separate for the 5m cap. Use `--publish` on main's hosted Macs. With the production token,
