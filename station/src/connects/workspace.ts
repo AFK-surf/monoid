@@ -1463,13 +1463,26 @@ export class WorkspaceConnects {
           const total = load?.memory?.totalBytes;
           const avail = load?.memory?.availableBytes;
           const memRatio = typeof total === "number" && Number.isFinite(total) && total > 0 && typeof avail === "number" && Number.isFinite(avail) && avail >= 0 ? avail / total : -1;
+          const pressureWordTier = (v: unknown): number | null => {
+            if (typeof v !== "string") return null;
+            const w = v.toLowerCase();
+            if (w === "normal" || w === "ok") return 0;
+            if (w === "high" || w === "warn") return 1;
+            if (w === "critical") return 2;
+            return null;
+          };
+          const memTier =
+            pressureWordTier(described?.pressure) ??
+            pressureWordTier(load?.pressure) ??
+            pressureWordTier(load?.memoryPressure) ??
+            (memRatio < 0 ? 0 : memRatio < 0.05 ? 2 : memRatio < 0.15 ? 1 : 0);
           // Its CPUs too (shared/station-busy.ts): few agents on a machine held full by builds or tasks is no room.
           const share = load?.cpuBusy?.share;
           const cpu = typeof share === "number" && Number.isFinite(share) ? share : null;
           const one = Array.isArray(load?.loadAvg) ? load.loadAvg[0] : null;
-          const cores = load?.cpus;
-          const loadPerCore = typeof one === "number" && Number.isFinite(one) && typeof cores === "number" && cores > 0 ? one / cores : null;
-          return { station, idx, baseTurns, memRatio, cpu, loadPerCore };
+          const cores = typeof load?.cpus === "number" && Number.isFinite(load.cpus) && load.cpus > 0 ? load.cpus : null;
+          const loadPerCore = typeof one === "number" && Number.isFinite(one) && cores !== null ? one / cores : null;
+          return { station, idx, baseTurns, memTier, cpu, loadPerCore, cores };
         }),
       );
       // Read `inflightCount` and `rrCursor` after the parallel probe settles so simultaneous arrivals spread at once.
@@ -1478,9 +1491,12 @@ export class WorkspaceConnects {
         .filter((x): x is NonNullable<typeof x> => x !== null)
         .map((x) => ({ ...x, turns: x.baseTurns + this.inflightCount(id, x.station) }))
         .sort((a, b) => {
-          const by = lessBusy({ agents: a.turns, cpu: a.cpu, loadPerCore: a.loadPerCore }, { agents: b.turns, cpu: b.cpu, loadPerCore: b.loadPerCore });
+          const by = lessBusy(
+            { agents: a.turns, cpu: a.cpu, loadPerCore: a.loadPerCore, cores: a.cores },
+            { agents: b.turns, cpu: b.cpu, loadPerCore: b.loadPerCore, cores: b.cores },
+          );
           if (by !== 0) return by;
-          if (a.memRatio !== b.memRatio) return b.memRatio - a.memRatio;
+          if (a.memTier !== b.memTier) return a.memTier - b.memTier;
           const da = (a.idx - cursor + pool.length) % pool.length;
           const db = (b.idx - cursor + pool.length) % pool.length;
           return da - db;

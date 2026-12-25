@@ -616,7 +616,7 @@ fn ClientCore::choose_create(self : ClientCore, station : String, of_name : Stri
     Err(_) => false
   }
   if auto_mode {
-    self.choose.auto_recent.set(scope_ws, sid)
+    self.choose_note_recent(scope_ws, sid)
   } else {
     self.choose_keep_station(scope_ws, sid)
   }
@@ -897,7 +897,7 @@ fn ClientCore::choose_used(self : ClientCore, station : String, choice : base_co
   }
   match self.choose_online(scope_ws) {
     Ok((up, _)) => if self.choose_is_auto_mode(scope_ws, up, self.choose_picked_one(scope_ws)) {
-      self.choose.auto_recent.set(scope_ws, present::choose_station_id(station))
+      self.choose_note_recent(scope_ws, present::choose_station_id(station))
     }
     Err(_) => ()
   }

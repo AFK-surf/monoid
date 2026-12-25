@@ -1172,24 +1172,94 @@ pub fn profile_serves(p : base_codec::Json, workspace : String, joined : Bool) -
   views::profile_serves(p, workspace, joined)
 }
 
-/// `station-busy.ts` `full`: a station whose CPUs are this busy (or whose load per core is this high) is chosen only
-/// when every one is.
-pub fn busy_full(cpu : Option[Double]) -> Bool {
-  match cpu {
-    Some(c) => c >= 0.9
-    None => false
+/// Full load telemetry used when placing new chats automatically (`shared/station-busy.ts`).
+pub struct BusyInfo {
+  agents : Double
+  cpu : Option[Double]
+  load_per_core : Option[Double]
+  cores : Option[Double]
+  free_mem_bytes : Option[Double]
+}
+
+fn free_mem_of(mem : base_codec::Json) -> Option[Double] {
+  match cj_num(mem, "availableBytes") {
+    Some(avail) if avail >= 0.0 => Some(avail)
+    _ =>
+    match (cj_num(mem, "totalBytes"), cj_num(mem, "usedBytes")) {
+      (Some(total), Some(used)) if total > 0.0 && used >= 0.0 => Some(if total > used { total - used } else { 0.0 })
+      _ => None
+    }
   }
 }
 
-/// `station-busy.ts` `weight`: an agent running counts one, each quarter of its CPUs busy one more.
-pub fn busy_weight(agents : Double, cpu : Option[Double]) -> Double {
+/// Extract core-normalized load telemetry from a station row `s`, preferring raw live host `reading` when held.
+pub fn busy_info_of(s : base_codec::Json, reading : Option[base_codec::Json] = None) -> BusyInfo {
+  let (agents, meter_cpu) = busy_of(s)
+  let host = cj_at(s, "host")
+  let raw = match reading {
+    Some(r) if cj_is_obj(r) => r
+    _ => base_codec::Json::Null
+  }
+  let cpu = match cj_num(raw, "cpuBusy") {
+    Some(c) => Some(c)
+    None =>
+    match cj_num(host, "cpuBusy") {
+      Some(c) => Some(c)
+      None => meter_cpu
+    }
+  }
+  let load_per_core = match cj_num(raw, "load") {
+    Some(l) => Some(l)
+    None => cj_num(host, "load")
+  }
+  let cores = match cj_num(raw, "cpus") {
+    Some(c) if c > 0.0 => Some(c)
+    _ =>
+    match cj_num(host, "cpus") {
+      Some(c) if c > 0.0 => Some(c)
+      _ => None
+    }
+  }
+  let free_mem_bytes = match free_mem_of(cj_at(raw, "memory")) {
+    Some(m) => Some(m)
+    None => free_mem_of(cj_at(host, "memory"))
+  }
+  BusyInfo::{ agents, cpu, load_per_core, cores, free_mem_bytes }
+}
+
+/// Core count assumed when an older station does not report `cpus` (`shared/station-busy.ts` `DEFAULT_CORES`).
+let BUSY_DEFAULT_CORES : Double = 4.0
+
+/// `station-busy.ts` `full`: a station whose CPUs are this busy (0.9) or whose load per core is this high (1.5) is
+/// chosen only when every one is.
+pub fn busy_full(cpu : Option[Double], load_per_core : Option[Double] = None) -> Bool {
+  let cpu_full = match cpu {
+    Some(c) => c >= 0.9
+    None => false
+  }
+  let load_full = match load_per_core {
+    Some(l) => l >= 1.5
+    None => false
+  }
+  cpu_full || load_full
+}
+
+/// `station-busy.ts` `weight`: `agents * DEFAULT_CORES / effCores + floor(cpu * 4)`.
+/// Multiplies before dividing to avoid floating-point ULP drift, buckets only the CPU gauge at 0.25 so light idle
+/// CPU noise ties across LRU/RR (moving the old 12.5% round jump to 25% floor), and keeps every active or inflight
+/// agent distinct at any core count.
+pub fn busy_weight(agents : Double, cpu : Option[Double], cores : Option[Double] = None) -> Double {
   let a = if agents > 0.0 { agents } else { 0.0 }
   let c0 = match cpu {
     Some(c) => c
     None => 0.0
   }
   let c = if c0 < 0.0 { 0.0 } else if c0 > 1.0 { 1.0 } else { c0 }
-  a + ch_round(c * 4.0).to_double()
+  let eff_cores = match cores {
+    Some(n) if n > 0.0 => n
+    _ => BUSY_DEFAULT_CORES
+  }
+  a * BUSY_DEFAULT_CORES / eff_cores + (c * 4.0).floor()
 }
 
 /// `format.ts` `runtimeLabel`.

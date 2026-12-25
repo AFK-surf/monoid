@@ -1,0 +1,171 @@
+// Regression tests for core-normalized load scoring, bounded LRU anti-ping-pong spreading,
+// and eliminating static registration order bias in `ClientCore::choose_pick_best`.
+import "base_codec"
+import "effect"
+import "present"
+
+fn cpb_must(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("choose_placement_balance_test: " + msg)
+  }
+}
+
+fn cpb_row(id : String, turns : Int, cpu_pct : Double, cpus : Int, free_gib : Double, total_gib : Double, load_per_core : Double = 0.0, include_host_details : Bool = true) -> base_codec::Json {
+  let gib = 1073741824.0
+  let total = total_gib * gib
+  let used = (total_gib - free_gib) * gib
+  let host_fields : Array[(String, base_codec::Json)] = [
+    ("meters", base_codec::json_arr([base_codec::json_obj([("short", base_codec::json_str("CPU")), ("percent", base_codec::json_num(cpu_pct))])])),
+  ]
+  if include_host_details {
+    host_fields.push(("cpus", base_codec::json_int(cpus)))
+    host_fields.push(("cpuBusy", base_codec::json_num(cpu_pct / 100.0)))
+    host_fields.push(("load", base_codec::json_num(load_per_core)))
+    host_fields.push(("memory", base_codec::json_obj([("totalBytes", base_codec::json_num(total)), ("usedBytes", base_codec::json_num(used))])))
+  }
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("station", base_codec::json_str(ch_st(id))),
+    ("overview", base_codec::json_obj([("counts", base_codec::json_obj([("running", base_codec::json_int(turns))]))])),
+    ("host", base_codec::json_obj(host_fields)),
+  ])
+}
+
+fn cpb_reading(cpu_pct : Double, cpus : Int, free_gib : Double, total_gib : Double, load_per_core : Double = 0.0) -> base_codec::Json {
+  let gib = 1073741824.0
+  base_codec::json_obj([
+    ("cpus", base_codec::json_int(cpus)),
+    ("cpuBusy", base_codec::json_num(cpu_pct / 100.0)),
+    ("load", base_codec::json_num(load_per_core)),
+    ("memory", base_codec::json_obj([("totalBytes", base_codec::json_num(total_gib * gib)), ("usedBytes", base_codec::json_num((total_gib - free_gib) * gib))])),
+  ])
+}
+
+fn cpb_pick_id(core : ClientCore, pool : Array[base_codec::Json]) -> String {
+  match core.choose_pick_best(pool, CH_WS, None) {
+    Some(row) => row_text(row, "id")
+    None => panic("expected a station")
+  }
+}
+
+test "choose balance: 18-core idle station at 15.2% CPU is not penalized behind 4-core at 7.5%" {
+  // Verify the raw helpers have no 12.5% CPU cliff and normalize agents by cores.
+  cpb_must(present::busy_weight(0.0, Some(0.075), cores=Some(4.0)) == 0.0, "4c 0t 7.5% -> weight 0")
+  cpb_must(present::busy_weight(0.0, Some(0.152), cores=Some(18.0)) == 0.0, "18c 0t 15.2% -> weight 0 (no 12.5% cliff)")
+  cpb_must(present::busy_weight(1.0, Some(0.075), cores=Some(4.0)) > present::busy_weight(1.0, Some(0.152), cores=Some(18.0)), "1 turn weighs more on 4c than 18c")
+  cpb_must(present::busy_weight(1.0, Some(0.15), cores=Some(18.0)) > present::busy_weight(0.0, Some(0.15), cores=Some(18.0)), "18c 1t > 18c 0t")
+  cpb_must(present::busy_weight(4.0, Some(0.1), cores=Some(18.0)) < present::busy_weight(1.0, Some(0.1), cores=Some(4.0)), "18c 4t < 4c 1t")
+  cpb_must(present::busy_weight(5.0, Some(0.1), cores=Some(18.0)) > present::busy_weight(1.0, Some(0.1), cores=Some(4.0)), "18c 5t > 4c 1t")
+  cpb_must(present::busy_weight(1.0, None) == 1.0, "missing cores falls back to 4")
+  cpb_must(present::busy_full(Some(0.89), load_per_core=Some(1.5)), "load_per_core >= 1.5 marks station full")
+  cpb_must(present::busy_full(Some(0.9), load_per_core=Some(0.1)), "cpu >= 0.9 marks station full")
+
+  // On 18-core stations, 0 turns strictly beats 1 turn even when 1t is listed first.
+  let core_turn = ch_core(effect::Runtime::new(), ChStation::new())
+  let turn_pool = [
+    cpb_row("edge-one", 1, 15.0, 18, 49.0, 64.0, load_per_core=0.2),
+    cpb_row("edge-zero", 0, 15.0, 18, 49.0, 64.0, load_per_core=0.2),
+  ]
+  cpb_must(cpb_pick_id(core_turn, turn_pool) == "edge-zero", "18c 0t beats 18c 1t")
+
+  // Inline host details: 4c listed first must not beat 18c idle with more cores and free memory.
+  let core = ch_core(effect::Runtime::new(), ChStation::new())
+  let pool = [
+    cpb_row("edge-small", 0, 7.5, 4, 6.2, 8.5, load_per_core=0.2),
+    cpb_row("edge-big", 0, 15.2, 18, 49.0, 64.0, load_per_core=0.2),
+  ]
+  cpb_must(cpb_pick_id(core, pool) == "edge-big", "inline host: 18c idle wins over 4c idle")
+
+  // Shaped HostRow without extra host fields + raw reading in station_host.readings (real runtime path).
+  let core2 = ch_core(effect::Runtime::new(), ChStation::new())
+  core2.station_host.readings.set(ch_st("edge-small"), cpb_reading(7.5, 4, 6.2, 8.5, load_per_core=0.2))
+  core2.station_host.readings.set(ch_st("edge-big"), cpb_reading(15.2, 18, 49.0, 64.0, load_per_core=0.2))
+  let shaped_pool = [
+    cpb_row("edge-small", 0, 7.5, 4, 6.2, 8.5, include_host_details=false),
+    cpb_row("edge-big", 0, 15.2, 18, 49.0, 64.0, include_host_details=false),
+  ]
+  cpb_must(cpb_pick_id(core2, shaped_pool) == "edge-big", "station_host.readings: 18c idle wins over 4c idle")
+}
+
+test "choose balance: 10 idle stations (5 old 4c, 5 new 18c) distribute uniformly with no ping-pong" {
+  let core = ch_core(effect::Runtime::new(), ChStation::new())
+  let pool : Array[base_codec::Json] = []
+  for i in 0..<5 {
+    pool.push(cpb_row("old-" + i.to_string(), 0, 7.5, 4, 6.2, 8.5))
+  }
+  for i in 0..<5 {
+    pool.push(cpb_row("new-" + i.to_string(), 0, 15.2, 18, 49.0, 64.0))
+  }
+  let counts : Map[String, Int] = Map::new()
+  for _turn in 0..<10 {
+    let picked = cpb_pick_id(core, pool)
+    counts.set(picked, counts.get(picked).unwrap_or(0) + 1)
+    core.choose_note_recent(CH_WS, picked)
+  }
+  cpb_must(counts.length() == 10, "all 10 stations must be selected, got " + counts.length().to_string())
+  for i in 0..<5 {
+    cpb_must(counts.get("old-" + i.to_string()).unwrap_or(0) == 1, "old-" + i.to_string() + " picked once")
+    cpb_must(counts.get("new-" + i.to_string()).unwrap_or(0) == 1, "new-" + i.to_string() + " picked once")
+  }
+}
+
+test "choose balance: 10 identical idle stations rotate evenly across 20 consecutive chats" {
+  let core = ch_core(effect::Runtime::new(), ChStation::new())
+  let pool : Array[base_codec::Json] = []
+  for i in 0..<10 {
+    pool.push(cpb_row("edge-" + i.to_string(), 0, 10.0, 8, 16.0, 32.0))
+  }
+  let counts : Map[String, Int] = Map::new()
+  for _turn in 0..<20 {
+    let picked = cpb_pick_id(core, pool)
+    counts.set(picked, counts.get(picked).unwrap_or(0) + 1)
+    core.choose_note_recent(CH_WS, picked)
+  }
+  for i in 0..<10 {
+    let id = "edge-" + i.to_string()
+    cpb_must(counts.get(id).unwrap_or(0) == 2, id + " expected 2 picks, got " + counts.get(id).unwrap_or(0).to_string())
+  }
+}
+
+test "choose balance: auto_recent evicts entries beyond AUTO_RECENT_MAX (64)" {
+  let core = ch_core(effect::Runtime::new(), ChStation::new())
+  for i in 0..<70 {
+    core.choose_note_recent(CH_WS, "st-" + i.to_string())
+  }
+  // Oldest 6 (0..5) must be evicted (rank 0), 6 must be oldest retained (rank 1), 69 most recent (rank 64).
+  for i in 0..<6 {
+    cpb_must(core.choose_recent_rank(CH_WS, "st-" + i.to_string()) == 0, "st-" + i.to_string() + " evicted")
+  }
+  cpb_must(core.choose_recent_rank(CH_WS, "st-6") == 1, "st-6 oldest retained")
+  cpb_must(core.choose_recent_rank(CH_WS, "st-69") == 64, "st-69 most recent")
+  cpb_must(core.choose_last_recent(CH_WS) == Some("st-69"), "last_recent tracks newest")
+  // Re-noting st-10 moves it to most recent and preserves bounded length 64.
+  core.choose_note_recent(CH_WS, "st-10")
+  cpb_must(core.choose_recent_rank(CH_WS, "st-10") == 64, "re-noted station moves to tail")
+  cpb_must(core.choose_recent_rank(CH_WS, "st-6") == 1, "oldest retained unaffected on dedup")
+}
+
+test "choose balance: held (-1.5) interacts accurately with 18-core fractional busy_weight" {
+  // On an 18-core station, 6 turns weighs 6*4/18 = 1.333... (<= 1.5, held wins over 0t idle),
+  // whereas 7 turns weighs 7*4/18 = 1.555... (> 1.5, idle takes over).
+  let core = ch_core(effect::Runtime::new(), ChStation::new())
+  core.choose.auto_shown.set(CH_WS, "edge-18a")
+  let pool_6 = [
+    cpb_row("edge-18a", 6, 10.0, 18, 49.0, 64.0),
+    cpb_row("edge-18b", 0, 10.0, 18, 49.0, 64.0),
+  ]
+  cpb_must(cpb_pick_id(core, pool_6) == "edge-18a", "held -1.5 keeps 18c at 6t (1.333 < 1.5)")
+  let pool_7 = [
+    cpb_row("edge-18a", 7, 10.0, 18, 49.0, 64.0),
+    cpb_row("edge-18b", 0, 10.0, 18, 49.0, 64.0),
+  ]
+  cpb_must(cpb_pick_id(core, pool_7) == "edge-18b", "idle 18c takes over when held 18c hits 7t (1.556 > 1.5)")
+  // When shown station was just used (last_recent), damping is suppressed even at 1t.
+  core.choose.auto_shown.set(CH_WS, "edge-18a")
+  core.choose_note_recent(CH_WS, "edge-18a")
+  let pool_1 = [
+    cpb_row("edge-18a", 1, 10.0, 18, 49.0, 64.0),
+    cpb_row("edge-18b", 0, 10.0, 18, 49.0, 64.0),
+  ]
+  cpb_must(cpb_pick_id(core, pool_1) == "edge-18b", "no damping when shown == last_recent")
+}
