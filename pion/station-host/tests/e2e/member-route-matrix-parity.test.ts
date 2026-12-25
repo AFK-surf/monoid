@@ -33,7 +33,7 @@ function readOnlyMay({ method, path }: { method: string; path: string }): boolea
     (method === "POST" && (["/sessions/batch-pin", "/folders/migrate-from-projects"].includes(path) || READS.test(path)));
 }
 
-type Viewer = { sub: string; email: string; name?: string };
+type Viewer = { sub: string; email: string };
 const ADA: Viewer = { sub: "u1", email: "ada@x.com" };
 
 /// A Pion station of w1 (and `joined`) as the one asked for `member-routes-by-node.json` was set up, not run yet.
@@ -230,7 +230,7 @@ test("GET /usage/recap answers the Node station's JSON and ETag, 304 on If-None-
     await s.connect("owner");
     await s.usageCounted();
 
-    await s.connect("member", "w1", { sub: "u-lin", email: "lin@example.com", name: "Lin" });
+    await s.connect("member", "w1", { sub: "u-lin", email: "lin@example.com" });
     const lin = await s.ask("GET", RECAP);
     assert.equal(lin.status, 200, lin.text);
     assert.deepEqual(lin.json, node.recap.lin.body);
@@ -240,7 +240,7 @@ test("GET /usage/recap answers the Node station's JSON and ETag, 304 on If-None-
     assert.equal(again.status, 304, "304 on If-None-Match");
 
     // Another member with the first one's ETag: their own year, never a 304.
-    await s.connect("member", "w1", { sub: "u-pat", email: "pat@example.com", name: "Pat" });
+    await s.connect("member", "w1", { sub: "u-pat", email: "pat@example.com" });
     const pat = await s.ask("GET", RECAP, undefined, { "if-none-match": lin.headers.etag! });
     assert.equal(pat.status, 200, "no 304 across viewers");
     assert.deepEqual(pat.json, node.recap.pat.body);

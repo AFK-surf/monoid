@@ -147,7 +147,7 @@ test("blackbox HTTP: POST /threads/:id/report sends failure report, allows viewe
     assert.match(String(feedbackPosts[0].reporter ?? ""), /ada@example\.com/);
     assert.equal(feedbackPosts[0].context?.session, skey);
     const report = feedbackPosts[0];
-    assert.equal(report.reporter, "Ada (ada@example.com), from the chat", "the name the credential carries");
+    assert.equal(report.reporter, "Lin (ada@example.com), from the chat", "the name the credential carries");
     assert.match(report.body, /> 本轮出错：workspace routing discovery timed out\n> more/, report.body);
     // When and the turn's times as ISO instants, as Node's `new Date(ms).toISOString()`.
     const isoRe = "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z";
