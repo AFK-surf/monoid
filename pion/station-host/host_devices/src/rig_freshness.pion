@@ -375,9 +375,12 @@ fn rig_freshness_on_batch_done(
   }
   if !matches_expected { return }
   if state.needs_full_sync || !has_head_seq || rig_mod.grants.rev_seq() < head_seq {
-    if !has_head_seq || rig_mod.grants.rev_seq() < head_seq {
-      rig_cloud_revoke_schedule_sync_retry(state, rig_mod.grants.rev_seq(), state.needs_full_sync, now_ms)
+    let (retry_after, retry_full) = if state.needs_full_sync {
+      (0L, true)
+    } else {
+      (rig_mod.grants.rev_seq(), false)
     }
+    rig_cloud_revoke_schedule_sync_retry(state, retry_after, retry_full, now_ms)
     if !rig_is_rev_fresh(rig_mod, now_ms) {
       rig_freshness_enter_stale_grace_with(rigs, rig_mod, state, now_ms, send_fn, force_arm=true)
     }

@@ -507,3 +507,86 @@ test "rig freshness P1-A ioFailed arms 30s grace without RTT spam, connected off
   let _ = station_sys::unlink(grants_path)
   let _ = station_sys::unlink(dir + "/commands.log")
 }
+
+test "rig freshness batch done schedules full sync retry from after=0 when needs_full_sync is still set" (w : World) {
+  station_sys::set_world(w)
+  let dir = rf_tmp_dir("full-retry")
+  let grants_path = dir + "/grants.json"
+  let (_, _, genesis, _) = rf_make_person(65, "pat")
+  let rig_mod = rf_make_rig_mod(grants_path, genesis, 1800000000000L)
+  debug_assert(rig_mod.grants.advance_rev_seq(5L) is Ok(_), "advance rev_seq to 5")
+  let cfg = DevicesConfig::{ db_path: dir + "/stillfail.db", home_workspace: RF_WS, self_pid: 0 }
+  let store = match DevicesStore::open(":memory:", RF_WS) { Ok(s) => s; Err(e) => panic(e) }
+  let rigs : Map[String, RigState] = Map::new()
+  let rig = RigState::new(RF_RIG, RF_WS, "pat", genesis, rig_proto::StationMode::Tasks, false)
+  rigs.set(rig_map_key(RF_WS, RF_RIG), rig)
+  let tunnels : Map[Int64, ActiveRigTunnel] = Map::new()
+  let evs : Array[DeviceEventsQueue] = [DeviceEventsQueue::new()]
+  let st = RigCloudRevokeState::new()
+  st.cloud_ws_open = true
+  st.freshness.cloud_stillfail_origin = true
+  let t0 = 1800000000000L
+  let sent : Array[String] = []
+  let send_fn = fn(f : String) -> Bool {
+    sent.push(f)
+    true
+  }
+
+  // 1. Matched non-full batch missing head_seq while needs_full_sync=true must schedule (0, true), NOT (5, true).
+  st.needs_full_sync = true
+  st.active_sync = Some((5L, false, 0L))
+  rig_cloud_revoke_on_batch_with(cfg, store, rigs, tunnels, rig_mod, st, evs, "{\"type\":\"rig_revoke.batch\",\"after\":5,\"more\":false,\"entries\":[]}", t0, t0 / 1000L, send_fn)
+  debug_assert(st.needs_full_sync, "non-full batch must not clear needs_full_sync")
+  debug_assert(rig_mod.grants.rev_checked_at() == 0L, "non-full batch with needs_full_sync must not mark fresh")
+  match st.sync_retry {
+    Some((_, _, after, full)) => debug_assert(after == 0L && full, "retry must start full sync from after=0, not rev_seq=5")
+    None => panic("expected full sync retry scheduled")
+  }
+  debug_assert(st.freshness.stale_grace_due_ms == t0 + RIG_REV_STALE_GRACE_MS, "stale grace armed")
+  rig_cloud_revoke_tick_with(store, rigs, rig_mod, st, t0 + 5000L, send_fn)
+  debug_assert(sent.length() == 1 && sent[0] == "{\"type\":\"rig_revoke.sync\",\"after\":0}", "5s retry sends after=0")
+  sent.clear()
+
+  // 2. Direct check: needs_full_sync=true with has_head_seq=true and rev_seq < head_seq also schedules (0, true).
+  st.active_sync = None
+  st.sync_inflight = None
+  st.sync_retry = None
+  rig_freshness_on_batch_done(rigs, rig_mod, st, true, true, 8L, 5L, 0L, t0 + 5100L, send_fn)
+  match st.sync_retry {
+    Some((_, _, after, full)) => debug_assert(after == 0L && full, "rev_seq < head_seq with needs_full_sync schedules (0, true)")
+    None => panic("expected full sync retry for rev_seq < head_seq")
+  }
+
+  // 3. Matched non-full batch with has_head_seq=true and rev_seq >= head_seq while needs_full_sync=true
+  //    must STILL schedule (0, true) retry rather than dropping retry and waiting for the 60s heartbeat.
+  st.sync_retry = None
+  st.active_sync = Some((5L, false, 0L))
+  rig_cloud_revoke_on_batch_with(cfg, store, rigs, tunnels, rig_mod, st, evs, "{\"type\":\"rig_revoke.batch\",\"after\":5,\"head_seq\":5,\"more\":false,\"entries\":[]}", t0 + 5200L, (t0 + 5200L) / 1000L, send_fn)
+  debug_assert(st.needs_full_sync, "matched non-full batch at head_seq must not clear needs_full_sync")
+  debug_assert(rig_mod.grants.rev_checked_at() == 0L, "must not mark fresh while needs_full_sync is true")
+  match st.sync_retry {
+    Some((_, _, after, full)) => debug_assert(after == 0L && full, "matched non-full batch at head_seq schedules (0, true) retry")
+    None => panic("expected (0, true) retry when needs_full_sync is still set")
+  }
+  rig_cloud_revoke_tick_with(store, rigs, rig_mod, st, t0 + 10200L, send_fn)
+  debug_assert(sent.length() == 1 && sent[0] == "{\"type\":\"rig_revoke.sync\",\"after\":0}", "retry sends full sync after=0")
+  sent.clear()
+  // Completing the full sync clears needs_full_sync, confirms freshness, and clears stale grace.
+  rig_cloud_revoke_on_batch_with(cfg, store, rigs, tunnels, rig_mod, st, evs, "{\"type\":\"rig_revoke.batch\",\"after\":0,\"head_seq\":5,\"more\":false,\"entries\":[]}", t0 + 10300L, (t0 + 10300L) / 1000L, send_fn)
+  debug_assert(!st.needs_full_sync, "full sync batch clears needs_full_sync")
+  debug_assert(rig_mod.grants.rev_checked_at() == t0 + 10300L, "full sync batch confirms freshness")
+  debug_assert(st.freshness.stale_grace_due_ms == 0L, "full sync batch clears stale grace")
+
+  // 4. Regression check: when needs_full_sync=false, missing head_seq retries incrementally from rev_seq=5.
+  st.active_sync = Some((5L, false, 0L))
+  rig_cloud_revoke_on_batch_with(cfg, store, rigs, tunnels, rig_mod, st, evs, "{\"type\":\"rig_revoke.batch\",\"after\":5,\"more\":false,\"entries\":[]}", t0 + 11000L, (t0 + 11000L) / 1000L, send_fn)
+  match st.sync_retry {
+    Some((_, _, after, full)) => debug_assert(after == 5L && !full, "incremental batch without needs_full_sync retries from rev_seq=5")
+    None => panic("expected incremental retry")
+  }
+  rig_cloud_revoke_tick_with(store, rigs, rig_mod, st, t0 + 16000L, send_fn)
+  debug_assert(sent.length() == 1 && sent[0] == "{\"type\":\"rig_revoke.sync\",\"after\":5}", "incremental retry sends after=5")
+
+  let _ = station_sys::unlink(grants_path)
+  let _ = station_sys::unlink(dir + "/commands.log")
+}

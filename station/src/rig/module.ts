@@ -47,6 +47,18 @@ const peerDeniedCooldownMs = (strikes: number): number =>
 export const revStaleRefusal = (): string => tr(stationLang(), "station.rig.refusedStale");
 export const peerRevCheckRefusal = (): string => tr(stationLang(), "station.rig.refusedChecking");
 
+/// Decide the follow-up cloud sync retry `(after, full)` when a matched `rig_revoke.batch` finishes,
+/// or `null` when the batch confirms freshness (`!needsFullSync && hasHeadSeq && revSeq >= headSeq`).
+export function batchDoneSyncRetry(
+  needsFullSync: boolean,
+  hasHeadSeq: boolean,
+  revSeq: number,
+  headSeq: number,
+): { after: number; full: boolean } | null {
+  if (!needsFullSync && hasHeadSeq && revSeq >= headSeq) return null;
+  return needsFullSync ? { after: 0, full: true } : { after: revSeq, full: false };
+}
+
 export type RigDeps = {
   data: string;
   cloud: Cloud;
@@ -777,7 +789,8 @@ export class Rig {
         this.#needsFullCloudSync = false;
       }
       if (matchesExpected && this.#cloudSyncEpoch === epoch) {
-        if (!this.#needsFullCloudSync && hasHeadSeq && this.grants.revSeq() >= headSeq) {
+        const retry = batchDoneSyncRetry(this.#needsFullCloudSync, hasHeadSeq, this.grants.revSeq(), headSeq);
+        if (retry === null) {
           const now = this.#fibers.now();
           this.#lastCloudConfirmedAt = now;
           this.#markRevFresh(now, false);
@@ -790,9 +803,7 @@ export class Rig {
             }
           }
         } else {
-          if (!hasHeadSeq || this.grants.revSeq() < headSeq) {
-            this.#scheduleCloudSyncRetry(this.grants.revSeq(), this.#needsFullCloudSync);
-          }
+          this.#scheduleCloudSyncRetry(retry.after, retry.full);
           if (!this.#isRevFresh(this.#fibers.now())) this.#enterStaleGrace(true);
         }
       }
