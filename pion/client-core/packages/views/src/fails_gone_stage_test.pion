@@ -9,7 +9,7 @@ import "shell"
 import "sql"
 
 fn fg_brief(address : String) -> StationBrief {
-  StationBrief::{ address, id: address, name: address, emoji: None, icon: None, online: true, updating: false, offline_text: None, reconnecting_text: None, running: 0 }
+  StationBrief::{ address, id: address, name: address, emoji: None, icon: None, online: true, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 }
 }
 
 fn fg_failed_raw(id : String, thread : Int, ended_at : Int64) -> base_codec::Json {

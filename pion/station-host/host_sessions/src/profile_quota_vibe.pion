@@ -194,6 +194,6 @@ fn vibe_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, 
         _ => ""
       }
     })
-    Err(_) => quota_unanswered(words.tr("station.quota.unreachable", []), now)
+    Err(_) => quota_unreachable(words, now)
   }
 }

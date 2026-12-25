@@ -175,7 +175,8 @@
 //    `core_bus::TypedView` of it, made by a branch of its own in `bus_router_sub_said`, `emit_typed`, or the one their
 //    `else` makes: `R22_TYPED_VIEWS`) and `core_bus`'s `is_view_topic` does not name (made as a struct) is in `R22_UNTYPED_TOPICS`, which only falls: a topic added goes typed, never as
 //    JSON the app parses on its frame thread. An entry made typed, or one `topic_spec_fields` no longer names, fails
-//    until it goes, so a topic made typed cannot fall back to JSON unseen.
+//    until it goes, so a topic made typed cannot fall back to JSON unseen. The list holds `R22_UNTYPED_MOST` topics,
+//    exactly, so a new topic cannot go as JSON by being listed.
 //
 // 23. No production source under `packages/` (`*_test.pion` and the test driver `core_gate` aside) but
 //    `packages/store/src/keyed_cache.pion` (the primitive itself) calls `.table_generation(` (read of its code alone:
@@ -360,19 +361,21 @@ const R22_UNTYPED_TOPICS = new Set([
   "boardDrafts", "chatFeedback", "chatGpus", "chatJobs", "chatOutline", "chatPeek", "chatRow",
   "chatRows", "chatSubchats", "chatWatch", "composer",
   "connectFlow", "connection", "devices", "doing", "downloads", "draft", "driveBrowse", "drivePlace",
-  "driveTransfers", "filePeek", "filesTabs", "fleet", "folder", "folders", "fonts", "host", "hub",
+  "driveTransfers", "filePeek", "filesTabs", "folder", "folders", "fonts", "host", "hub",
   "hubNet", "imageNear", "job", "jobs", "joinable", "letters", "link", "linkPreview", "live", "lock", "lockDraft",
   "lockLive", "lockPrompts", "loginSessions", "longJobs", "machineLogin", "machineLoginScreen", "machineLogins",
-  "memberships", "memory", "messagePeek", "net", "newChat", "notify", "otherPresets",
-  "overview", "passwords", "pick", "plugin", "plugins", "prefs", "preset", "presets", "previewLoad", "profile",
+  "memberships", "memory", "messagePeek", "net", "newChat", "notify",
+  "overview", "passwords", "pick", "plugin", "plugins", "prefs", "previewLoad", "profile",
   "profileDetail", "profileFlow", "profileModels", "profilePace", "profilePlaces", "profiles",
   "project", "projects", "releases", "resources", "rigs", "screenCard", "screens", "session", "sessions",
   "settings", "shareIn", "slackApp", "slackTokens", "stationDiag", "stationNet",
-  "stationRates", "stationResources", "stationSearch", "stationUpdates", "stationUsage",
+  "stationRates", "stationResources", "stationSearch", "stationUsage",
   "stationWorkload", "stations", "status", "sttSession", "tags", "terminalCard", "terminals", "thread", "threads",
   "vaultGrants", "vaults", "way", "workspace", "workspaceMarks", "workspaceWays",
   "workspaces",
 ]);
+// How many those are, held exactly: a topic added there fails, and one made typed lowers it.
+const R22_UNTYPED_MOST = 107;
 const BUS_OUT_SRC = "packages/core_runtime/src/bus_out.pion";
 const VIEW_PIPE_SRC = "packages/core_bus/src/view_pipe.pion";
 // Rule 23: how many times each production file calls `.table_generation(` by hand, which only falls.
@@ -386,7 +389,7 @@ const R23_TABLE_GEN_MOST = {
   "packages/store/src/chat_thread_id.pion": 3,
   "packages/store/src/detail_jobs.pion": 4,
   "packages/store/src/elsewhere_reads.pion": 4,
-  "packages/store/src/event_cursor.pion": 2,
+  "packages/store/src/event_cursor.pion": 1,
   "packages/store/src/history_reads.pion": 5,
   "packages/store/src/md.pion": 4,
   "packages/store/src/moved.pion": 3,
@@ -3031,6 +3034,13 @@ function checkUntypedBusTopics(protocolText, busText, allowed = R22_UNTYPED_TOPI
   ];
 }
 
+/// Rule 22: `untyped` holds `most` topics, no more (a topic listed to go as JSON) and no fewer (`most` then falls too).
+function checkUntypedMost(untyped = R22_UNTYPED_TOPICS, most = R22_UNTYPED_MOST) {
+  if (untyped.size > most) return [`rule 22: R22_UNTYPED_TOPICS names ${untyped.size} topics, more than the ${most} of R22_UNTYPED_MOST, which only falls: a new topic goes typed, by a core_bus::TypedView of its own`];
+  if (untyped.size < most) return [`rule 22: R22_UNTYPED_TOPICS names ${untyped.size} topics, fewer than the ${most} of R22_UNTYPED_MOST: lower it to ${untyped.size}`];
+  return [];
+}
+
 /// Rule 22: the topics `protocolText` knows and how many of them `R22_UNTYPED_TOPICS` leaves typed, for the summary.
 function busTopicCounts(protocolText, untyped = R22_UNTYPED_TOPICS) {
   const known = fnNames(protocolText, "topic_spec_fields") ?? new Set();
@@ -3982,6 +3992,9 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(checkUntypedBusTopics(proto(known), bus(["t0", "t1"], ["t2", "t3"]), allowed).length === 0, "rule 22: typed or listed passes");
     const counts = busTopicCounts(proto(known), allowed);
     assert(counts.known === 22 && counts.typed === 4 && counts.untyped === 18, "rule 22: the summary counts the known topics typed and untyped");
+    assert(checkUntypedMost(allowed, 18).length === 0, "rule 22: a list of as many topics as said passes");
+    assert(checkUntypedMost(new Set([...allowed, "fresh"]), 18)[0]?.includes("only falls"), "rule 22: a topic added to the list fails");
+    assert(checkUntypedMost(new Set(known.slice(5)), 18)[0]?.includes("lower it to 17"), "rule 22: a list shorter than said fails until the count falls");
     const added = checkUntypedBusTopics(proto([...known, "fresh"]), bus(["t0", "t1"], ["t2", "t3"]), allowed);
     assert(added.length === 1 && added[0].includes("`fresh`") && added[0].includes("TypedView"), "rule 22: a topic added untyped fails");
     assert(checkUntypedBusTopics(proto([...known, "fresh"]), bus(["t0", "t1", "fresh"], ["t2", "t3"]), allowed).length === 0, "rule 22: a topic added typed passes");
@@ -4221,6 +4234,7 @@ if (process.argv.includes("--self-test")) {
     ...checkInsertOrReplace(files, read),
     ...checkWideWithoutRowid(files, read),
     ...checkUntypedBusTopics(read(PROTOCOL_SRC), read(BUS_OUT_SRC), undefined, read(VIEW_PIPE_SRC)),
+    ...checkUntypedMost(),
     ...checkTableGeneration(files, read),
     ...checkUnguardedUpserts(files, read),
     ...checkEngine(read(R25_MANIFEST), read(R25_DRIVER), need("client/Cargo.lock", 25)),

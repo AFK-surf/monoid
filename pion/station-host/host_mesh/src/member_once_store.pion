@@ -18,7 +18,7 @@ let KEPT_SEND_PUT : String = "INSERT INTO kept_sends(viewer, workspace, thread, 
 let KEPT_SEND_PUT_STALE : String = KEPT_SEND_PUT + " WHERE kept_sends.at <= ?9"
 let KEPT_SENDS_PAGE : String = "SELECT rowid AS r, viewer, workspace, thread, key, at, status, headers, body FROM kept_sends INDEXED BY kept_sends_at WHERE at >= ?1 AND (at > ?1 OR rowid > ?2) ORDER BY at, rowid LIMIT ?3"
 let KEPT_SENDS_SWEEP : String = "DELETE FROM kept_sends WHERE rowid IN (SELECT rowid FROM kept_sends INDEXED BY kept_sends_at WHERE at <= ?1 ORDER BY at LIMIT ?2)"
-let KEPT_SENDS_FIRST : String = "SELECT MIN(at) AS m FROM kept_sends"
+let KEPT_FIRST : String = "SELECT MIN(at) AS m FROM (SELECT MIN(at) AS at FROM kept_sends UNION ALL SELECT MIN(at) FROM kept_writes)"
 let KEPT_SENDS_PAGE_MOST : Int = 512
 let KEPT_SENDS_SWEEP_MOST : Int = 64
 // A sweep the store refused is tried again after this long.
@@ -210,12 +210,12 @@ fn OnceBook::recover_store(self : OnceBook, db : sql_db::Db, now : Int64) -> Res
     })
     if rows.length() < KEPT_SENDS_PAGE_MOST { break }
   }
-  Ok(())
+  self.recover_writes(db, now)
 }
 
-// The store's sweep due by its earliest kept send's end (none: -1), as the store says it.
+// The store's sweep due by its earliest kept send's or write's end (none: -1), as the store says it.
 fn OnceBook::sweep_due_from(self : OnceBook, db : sql_db::Db, now : Int64) -> Unit {
-  let due = match db.first(KEPT_SENDS_FIRST, []) {
+  let due = match db.first(KEPT_FIRST, []) {
     Ok(Some(row)) => match sql_db::row_val(row, "m") { Num(n, _) => n.to_int64() + ONCE_KEEP_MS; _ => -1L }
     Ok(None) => -1L
     Err(_) => now + KEPT_SENDS_SWEEP_BACKOFF_MS
@@ -246,10 +246,11 @@ pub fn OnceBook::sweep(self : OnceBook, db : sql_db::Db, now : Int64) -> Int64 {
       // (the store's not read yet: try again; recover updates a.due on success or sets backoff on failure)
       let _ = self.recover(db, now)
     } else {
-      match db.run(KEPT_SENDS_SWEEP, [sql_db::int64_to_json(now - ONCE_KEEP_MS), base_codec::json_int(KEPT_SENDS_SWEEP_MOST)]) {
-        Ok(n) if n >= KEPT_SENDS_SWEEP_MOST => ()
-        Ok(_) => self.sweep_due_from(db, now)
-        Err(_) => {
+      let sends = db.run(KEPT_SENDS_SWEEP, [sql_db::int64_to_json(now - ONCE_KEEP_MS), base_codec::json_int(KEPT_SENDS_SWEEP_MOST)])
+      match (sends, self.sweep_writes(db, now)) {
+        (Ok(n), Ok(m)) if n >= KEPT_SENDS_SWEEP_MOST || m >= KEPT_SENDS_SWEEP_MOST => ()
+        (Ok(_), Ok(_)) => self.sweep_due_from(db, now)
+        _ => {
           self.slots.with_lock(fn(_) {
             self.ages.with_lock(fn(a2) {
               a2.due = now + KEPT_SENDS_SWEEP_BACKOFF_MS

@@ -745,9 +745,9 @@ test "chat_gpus kept: a station's part written apart from the row its stream hol
   let t = cgk_topic(st, "s-0")
   let _ = cgk_eval(r, t, "cold")
   let mut n = 0
-  // (st1's overview told anew on its stream: held, and its part proved made of it)
+  // (st1's overview told anew on its stream, its machines moved: written, held, and its part proved made of it)
   let rewarm = fn(at : String) -> Unit {
-    cgk_tell(r, st, cgk_overview(1, 4, at))
+    cgk_tell(r, st, cgk_overview(1, 4, at, pad=at))
     cgk_must(r.core.warm_overview_profiles_fields(st).is_some(), "st1 held with its part")
     let w = cgk_eval(r, t, "warm at " + at)
     cgk_must(w.asked == 0 && w.said.contains("vm-1-0-0"), "warm: nothing asked, got " + cgk_cost(w) + " " + w.said)
@@ -793,7 +793,7 @@ test "chat_gpus kept: a station's part written apart from the row its stream hol
     let emptied = cgk_eval(r, t, "emptied before a write leaving the part")
     cgk_must(!emptied.said.contains("vm-1-0-0"), "emptied: " + emptied.said)
     if whole {
-      cgk_tell(r, st, cgk_overview(1, 4, at).replace("\"name\":\"Station 1\"", "\"name\":\"Renamed 1\""))
+      cgk_tell(r, st, cgk_overview(1, 4, at, pad=at).replace("\"name\":\"Station 1\"", "\"name\":\"Renamed 1\""))
     } else {
       cgk_tell(r, st, "{\"set\":{\"name\":\"renamed\"}}", name="overview-patch")
     }
@@ -809,7 +809,7 @@ test "chat_gpus kept: a station's part written apart from the row its stream hol
     let at = "17971075" + n.to_string() + "0000"
     rewarm(at)
     if whole {
-      cgk_tell(r, st, cgk_overview(1, 4, at).replace("\"name\":\"Station 1\"", "\"name\":\"Renamed 2\""))
+      cgk_tell(r, st, cgk_overview(1, 4, at, pad=at).replace("\"name\":\"Station 1\"", "\"name\":\"Renamed 2\""))
     } else {
       cgk_tell(r, st, "{\"set\":{\"name\":\"renamed2\"}}", name="overview-patch")
     }

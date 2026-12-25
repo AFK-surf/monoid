@@ -276,6 +276,15 @@ fn answer_overview_compat(ask : host_mesh::MemberAsk, kind : PendingOverviewKind
   ask.answer_projected(200, "application/json", body, once_compat_project)
 }
 
+// The overview could not be made. A keyed write the store keeps (`MemberAsk::write_receipt`) was done all the same, so
+// its own answer is given without the overview: an error here would be taken for the write's.
+fn answer_no_overview(ask : host_mesh::MemberAsk, kind : PendingOverviewKind, status : Int, err : String) -> Unit {
+  match kind {
+    MergeField(body, _) if ask.write_receipt().is_some() => ask.answer(200, "application/json", body)
+    _ => ask.answer(status, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(err))])))
+  }
+}
+
 /// Unified member overview responder for both reads (`GET /overview`) and writes (`PUT /auto-chats`, `POST /profiles`, `POST /comma/connects`, etc.).
 /// Writes execute once before calling this: `Ready` answers 200 immediately, `Err` answers 500 immediately,
 /// and `NotReady` either fails immediately with the worker's recorded terminal error or parks until `run_session_counts_worker` notifies the sessions actor.
@@ -290,13 +299,13 @@ fn PendingOverviews::answer_or_park(
       self.failed_err = None
       answer_overview_compat(ask, kind, j)
     }
-    Err(e) => ask.answer(500, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+    Err(e) => answer_no_overview(ask, kind, 500, e)
     NotReady => {
       match self.failed_err {
-        Some(e) => ask.answer(500, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+        Some(e) => answer_no_overview(ask, kind, 500, e)
         None => {
           if self.items.length() + self.reserved >= MAX_PENDING_OVERVIEWS {
-            ask.answer(503, "application/json", "{\"error\":\"too many pending overview requests\"}")
+            answer_no_overview(ask, kind, 503, "too many pending overview requests")
           } else {
             self.items.push(PendingOverview::{ ask: ask, kind: kind })
           }
@@ -327,10 +336,10 @@ fn PendingOverviews::answer_or_detach(
       self.failed_err = None
       slim.answer(200, "application/json", format_overview_body(kind, j))
     }
-    Err(e) => slim.answer(500, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+    Err(e) => answer_no_overview(slim, kind, 500, e)
     NotReady => {
       match self.failed_err {
-        Some(e) => slim.answer(500, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+        Some(e) => answer_no_overview(slim, kind, 500, e)
         None => self.detached_writes.push(PendingOverview::{ ask: slim, kind: kind })
       }
     }
@@ -374,12 +383,12 @@ fn PendingOverviews::drain(
   self.local_gets.clear()
   for item in batch {
     if err != "" {
-      item.ask.answer(500, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(err))])))
+      answer_no_overview(item.ask, item.kind, 500, err)
     } else {
       match overview_for(Some(item.ask.viewer)) {
         Ready(j) => answer_overview_compat(item.ask, item.kind, j)
-        Err(e) => item.ask.answer(500, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
-        NotReady => item.ask.answer(503, "application/json", "{\"error\":\"session counts are not ready\"}")
+        Err(e) => answer_no_overview(item.ask, item.kind, 500, e)
+        NotReady => answer_no_overview(item.ask, item.kind, 503, "session counts are not ready")
       }
     }
   }

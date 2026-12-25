@@ -1221,8 +1221,8 @@ fn list_with_header(body : base_codec::Json, stations : Array[StationBrief], lis
         None => i18n::tr(lang, "core-views.station.offline", args=[("name", st.name)])
       }
       sf.push(("offline", base_codec::json_str(off_txt)))
-      if st.updating {
-        sf.push(("updating", base_codec::json_bool(true)))
+      if st.updating || st.late {
+        sf.push((if st.updating { "updating" } else { "late" }, base_codec::json_bool(true)))
       }
     } else {
       online_n += 1

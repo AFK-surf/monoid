@@ -181,13 +181,14 @@ test "overview cold split: Scenario C GET /overview with overview_tag pure profi
   let base_fields = ocs_fields(ps, "station-c", 1, 140)
   owf_whole(warm, base_fields)
 
-  // C1: cold start + prior held reading cleared + overview_tag with only 2/40 profiles changed.
+  // C1: cold start + prior held readings replaced + overview_tag with only 2/40 profiles' quotas changed: nothing written.
   let cold = ocs_reopen(rt, sh, name, warm)
   // Hold a reading in memory before the tagged GET /overview arrives.
   or_patch(cold, or_readings(3, 501, 2, []))
   ocs_must(cold.events.rd.held.of(cold.db.id, OR_ST).length() == 4, "C1: prior readings held")
   // Simulate cold kept state (e.g., let_go_kept) while held readings exist, then tagged GET /overview.
   cold.events.rd.let_go_kept()
+  let c2_was = [ps[2], ps[31]]
   ps[2] = ocs_profile(2, 55, "ok")
   ps[31] = ocs_profile(31, 44, "ok")
   let c1_val = base_codec::json_obj(ocs_fields(ps, "station-c", 1, 140))
@@ -197,21 +198,26 @@ test "overview cold split: Scenario C GET /overview with overview_tag pure profi
   }))
   ocs_must(r1 >= 0, "C1: write_overview succeeded")
   ocs_must(ocs_station_writes(sh, at1) == 0, "C1: 0 station writes with overview_tag")
-  ocs_must(ocs_profile_updates(sh, at1) == 2 && ocs_profile_deletes(sh, at1) == 0 && ocs_profile_puts(sh, at1) == 0, "C1: 2 profile updates")
-  ocs_must(cold.events.read_sync_tag("overview") == Some(("\"etag-c1\"", "scope-c")), "C1: sync_tag updated")
-  ocs_must(cold.events.rd.held.of(cold.db.id, OR_ST).length() == 0, "C1: prior held readings cleared")
+  ocs_must(ocs_profile_updates(sh, at1) + ocs_profile_deletes(sh, at1) + ocs_profile_puts(sh, at1) == 0, "C1: 0 profile writes")
+  ocs_must(cold.events.read_sync_tag("overview").is_none(), "C1: no sync_tag beside a row that does not say all of it")
+  let held_c1 = cold.events.rd.held.of(cold.db.id, OR_ST)
+  ocs_must(held_c1.length() == 1 && held_c1[0].0 == "profiles", "C1: prior held readings replaced by the profiles told")
 
-  // C2: overview_tag with profiles + reading both changed -> must fail-closed to full write, 0 held readings.
-  ps[8] = ocs_profile(8, 95, "ok")
+  // C2: overview_tag with a profile + a reading both changed, one profile durably -> that slot alone written, the rest held.
+  ps[8] = ocs_slot_profile(8, 95, "ok")
   let c2_val = base_codec::json_obj(ocs_fields(ps, "station-c", 6, 140))
   let at2 = sh.ran.length()
   let _ = pcb_ok(sql::Burst::new(cold.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     cold.events.write_overview(b, c2_val, [], overview_tag=Some(("\"etag-c2\"", "scope-c")))
   }))
-  ocs_must(ocs_station_writes(sh, at2) == 1, "C2: fail-closed full write when reading also changed")
-  ocs_must(cold.events.read_sync_tag("overview") == Some(("\"etag-c2\"", "scope-c")), "C2: sync_tag updated")
-  ocs_must(cold.events.rd.held.of(cold.db.id, OR_ST).length() == 0, "C2: no held readings left")
-  ocs_must(ocs_overview_json(cold.db) == base_codec::json_stringify(c2_val), "C2: stored overview exact")
+  ocs_must(ocs_station_writes(sh, at2) == 0 && ocs_profile_updates(sh, at2) == 1, "C2: the durable slot alone written")
+  ocs_must(cold.events.read_sync_tag("overview").is_none(), "C2: no sync_tag beside a row that does not say all of it")
+  let held_c2 = cold.events.rd.held.of(cold.db.id, OR_ST)
+  ocs_must(base_codec::json_obj_get(held_c2, "profiles").is_some() && oph_text(base_codec::json_obj_get(held_c2, "machine")) == "{\"cpu\":6,\"memory\":18}", "C2: profiles and machine held")
+  let c2_row = ps.copy()
+  c2_row[2] = c2_was[0]
+  c2_row[31] = c2_was[1]
+  ocs_must(ocs_overview_json(cold.db) == base_codec::json_stringify(base_codec::json_obj(ocs_fields(c2_row, "station-c", 1, 140))), "C2: stored overview is the row's own")
 
   // C3: overview_tag with profiles length change (40 -> 41) -> fail-closed full write, sync_tag updated.
   let cold_c3 = ocs_reopen(rt, sh, name, cold)

@@ -14,7 +14,9 @@ import "json"
 pub fn is_view_topic(name : String) -> Bool {
   name == "usageWorkload" || name == "usage" || name == "usageRecap" || name == "stationMove" ||
   name == "connectCandidates" || name == "wsRecords" || name == "connects" || name == "connect" ||
-  name == "profilesOverview" || name == "modelCache"
+  name == "profilesOverview" || name == "modelCache" ||
+  name == "fleet" || name == "stationUpdates" ||
+  name == "presets" || name == "preset" || name == "otherPresets"
 }
 
 /// Whether `a` and `b` show the same, or neither is one.
@@ -40,6 +42,11 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::Connect(v) => ("connect", json::to_string(v))
     TypedView::ProfilesOverview(v) => ("profilesOverview", json::to_string(v))
     TypedView::ModelCache(v) => ("modelCache", json::to_string(v))
+    TypedView::Fleet(v) => ("fleet", json::to_string(v))
+    TypedView::StationUpdates(v) => ("stationUpdates", json::to_string(v))
+    TypedView::Presets(v) => ("presets", json::to_string(v))
+    TypedView::Preset(v) => ("preset", json::to_string(v))
+    TypedView::OtherPresets(v) => ("otherPresets", json::to_string(v))
     _ => ("", "")
   }
 }
@@ -64,6 +71,11 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "connect" => read_as(text, fn(v : TypedConnectView) -> TypedView { TypedView::Connect(v) }, unread)
     "profilesOverview" => read_as(text, fn(v : TypedProfilesOverviewView) -> TypedView { TypedView::ProfilesOverview(v) }, unread)
     "modelCache" => read_as(text, fn(v : TypedModelCacheView) -> TypedView { TypedView::ModelCache(v) }, unread)
+    "fleet" => read_as(text, fn(v : TypedFleetView) -> TypedView { TypedView::Fleet(v) }, unread)
+    "stationUpdates" => read_as(text, fn(v : TypedStationUpdates) -> TypedView { TypedView::StationUpdates(v) }, unread)
+    "presets" => read_as(text, fn(v : TypedPresetsView) -> TypedView { TypedView::Presets(v) }, unread)
+    "preset" => read_as(text, fn(v : TypedPresetOne) -> TypedView { TypedView::Preset(v) }, unread)
+    "otherPresets" => read_as(text, fn(v : TypedOtherPresetsView) -> TypedView { TypedView::OtherPresets(v) }, unread)
     _ => None
   }
 }

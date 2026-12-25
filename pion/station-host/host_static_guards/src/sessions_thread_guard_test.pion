@@ -36,8 +36,10 @@ fn guard_spawns(text : String) -> (Int, Int) {
       let last = before.slice(before.length() - 1, before.length())
       if last != " " && last != "{" && last != ";" && last != "(" { continue }
       let next = if at + 1 < lines.length() { lines[at + 1].trim() } else { "" }
-      let entered = parts[part].contains("tracker.enter(") || next.starts_with("tracker.enter(")
-      if parts[part].contains("sessions_thread(") || parts[part].contains("owner_thread(") || entered { named += 1 } else { bare += 1 }
+      let mut entered = false
+      for of in ["tracker.enter(", "leavable.enter("] { if parts[part].contains(of) || next.starts_with(of) { entered = true } }
+      for by in ["sessions_thread(", "owner_thread(", "loose_thread("] { if parts[part].contains(by) { entered = true } }
+      if entered { named += 1 } else { bare += 1 }
     }
   }
   (named, bare)

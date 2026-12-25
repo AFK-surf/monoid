@@ -62,6 +62,8 @@ import { liveClock } from "../ops/fibers.ts";
 import { readOnly } from "../mesh/credential.ts";
 import { admit, deviceWrite, elsewhere, members, notHere, screenSeen, went } from "./seen.ts";
 import { tr } from "../ops/i18n.ts";
+import { log } from "../ops/log.ts";
+import { KeptWrites, type StoredWrite, keptWriteKind } from "./kept-writes.ts";
 
 /// What a read-only member (a viewer, contract §4) may still ask besides reads: marks of their own (read, kept,
 /// dismissed), which change nothing anyone else sees.
@@ -381,6 +383,15 @@ export class Admin {
     }
     const keyPath = canonicalSendPath(r.method, r.path);
     const slotKey = `${r.viewer.email}\0${r.viewer.workspace ?? ""}\0${r.method}\0${keyPath}\0${key}`;
+    // One whose effect must not come twice is kept in the store (kept-writes.ts): what the process before kept is read first.
+    let keptWrite: StoredWrite | null = null;
+    if (keyed && this.deps.store !== undefined && r.viewer.email !== "" && keptWriteKind(r.method, r.path) !== null) {
+      const agents = this.tools.agents;
+      if (typeof this.deps.agents === "function" && agents === undefined) return runtimeCompatible(r, codedError(503, "station starting", "station.refused.station.starting"));
+      await agents?.previousGone;
+      if (!this.#keptWritesRead(this.deps.store)) return runtimeCompatible(r, codedError(503, "station starting", "station.refused.station.starting"));
+      keptWrite = this.#begun.of({ viewer: r.viewer.email, workspace: r.viewer.workspace ?? "", path: `${r.method} ${r.path}`, key: key! });
+    }
     const legacySendKey = messageSend ? `${r.viewer.email}\0\0POST\0${keyPath}\0${key}` : null;
     const projectRenameBodyHash =
       r.method === "POST" && /^\/projects\/(rename|merge)$/.test(r.path)
@@ -388,7 +399,9 @@ export class Admin {
         : undefined;
     // The receipt travels with the chat. Release only after once has kept it, including the body.
     let release: (() => void) | undefined;
-    const write = () => this.answer(r, (done) => { release = done; });
+    const asked = (as: Request) => this.answer(as, (done) => { release = done; });
+    const stored = keptWrite;
+    const write = stored === null ? () => asked(r) : () => stored.answered(r.lang, (kept) => asked({ ...r, kept }));
     let answer: Answer;
     try {
       answer = keyed ? await this.once(slotKey, write, projectRenameBodyHash, legacySendKey) : await write();
@@ -403,6 +416,32 @@ export class Admin {
     this.sharedChangedTags.delete(r);
     return applyS1aTag(r, projected, sharedTag);
   }
+
+  /// What the station before kept of members' keyed writes (either engine's `kept_writes`) taken up, once: those answered
+  /// among the slots, those begun and never answered in `#begun`. False where the store does not read: read again as
+  /// the next is asked, never taken for one with none.
+  #keptWritesRead(store: Store): boolean {
+    if (this.#keptWritesTaken) return true;
+    try {
+      for (const w of store.keptWritesWithin((this.deps.clock ?? liveClock).currentTimeMillisUnsafe())) {
+        const at = w.path.indexOf(" ");
+        if (at < 0) continue;
+        if (w.status === 0) { this.#begun.left(w, w.at); continue; }
+        const slotKey = `${w.viewer}\0${w.workspace}\0${w.path.slice(0, at)}\0${w.path.slice(at + 1)}\0${w.key}`;
+        const kept = json(w.status, w.body) as Kept;
+        const slot: Slot = { at: w.at, answer: Promise.resolve(kept) };
+        this.#settled.set(slot, kept);
+        this.slots.set(slotKey, slot);
+      }
+    } catch (error) {
+      log.warn("admin", "the kept writes in the store do not read: keyed writes kept there wait for them", { error: (error as Error).message });
+      return false;
+    }
+    this.#keptWritesTaken = true;
+    return true;
+  }
+  #keptWritesTaken = false;
+  readonly #begun = new KeptWrites(() => this.deps.store!, () => (this.deps.clock ?? liveClock).currentTimeMillisUnsafe());
 
   /// Drops expired slots at one clock reading, then picks `legacySendKey` only while it still holds an in-flight
   /// (`at === null`) or non-expired slot; an expired empty-workspace legacy entry is removed first so it never shadows

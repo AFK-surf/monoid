@@ -163,7 +163,9 @@ fn apt_store(w : World, name : String, config : String) -> (String, String) {
 test "archive policy: with one that cannot be read the station's patrol packs nothing, and the idle and cloud rounds go on" (w : World) {
   let target = "{\"id\":\"t\",\"name\":\"T\",\"endpoint\":\"http://127.0.0.1:1\",\"bucket\":\"kept\",\"accessKeyId\":\"ak\",\"secretAccessKey\":\"sk\",\"encryptionKey\":\"abababababababababababababababababababababababababababababababab\"," +
   "\"includeTranscripts\":true,\"includeAttachments\":true}"
-  let (base, data) = apt_store(w, "archive-no-policy", "{\"archivedWorkspaceDays\":\"1\",\"backup\":{\"s3\":[" + target + "]}}")
+  let (base, data) = apt_store(w, "archive-no-policy", "{\"archivedWorkspaceDays\":\"1\",\"workspaceBackups\":{\"s3\":{\"ws1\":[" + target + "]}}}")
+  // (archives are written to a workspace's own target, by a station in it)
+  debug_assert(station_sys::mkdir_p(data + "/mesh") && station_sys::write_file_atomic(data + "/mesh/cloud.json", "{\"station\":\"st-1\",\"workspace\":\"ws1\"}".to_bytes(), 384), "cloud")
   // what only the cloud archive's own round removes
   let left = data + "/replica/cloud-chat-left"
   debug_assert(station_sys::mkdir_p(data + "/replica") && station_sys::write_file_atomic(left, "x".to_bytes()), "left over")

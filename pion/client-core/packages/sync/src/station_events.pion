@@ -983,6 +983,7 @@ pub fn StationEvents::clear_overview_baselines(self : StationEvents, clear_disk 
   self.woke.overview_dirty_gen += 1
   if clear_disk {
     let _ = store::clear_sync_tag(self.db, self.station, "overview")
+    self.rd.held.tags.remove(self.station)
   }
   self.last_page_fields = None
   self.last_model_overview = None

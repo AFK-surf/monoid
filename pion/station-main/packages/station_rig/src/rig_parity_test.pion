@@ -140,7 +140,7 @@ test "parity(rig-requests): timeout validation (idle/fixed whole minutes 60s..30
     next_id: fn() -> String { "r1" },
     bring: fn(_r : RigRequest) -> Result[Int64, BringError] { Ok(now_box[0] / 1000L + 3600L) },
     unreached: fn(_r : RigRequest) -> Unit { () },
-    release_remote: fn(_r : RigRequest, _rev : Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Unit { () },
+    release_remote: fn(_r : RigRequest, _rev : Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Bool { true },
     notify: fn(_s : String, _m : String) -> Unit { () },
     told: fn(_r : RigRequest) -> Unit { () },
   })
@@ -184,8 +184,9 @@ test "parity(rig-requests): decide/revoke refusals, ended_there, agent release, 
     },
     bring: fn(_r : RigRequest) -> Result[Int64, BringError] { Ok(now_box[0] / 1000L + 7200L) },
     unreached: fn(_r : RigRequest) -> Unit { () },
-    release_remote: fn(r : RigRequest, rev : Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Unit {
+    release_remote: fn(r : RigRequest, rev : Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Bool {
       released.push((r.id, rev.is_some()))
+      true
     },
     notify: fn(_s : String, text : String) -> Unit { notified.push(text) },
     told: fn(_r : RigRequest) -> Unit { () },

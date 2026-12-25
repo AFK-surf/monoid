@@ -1,4 +1,4 @@
-// Wave 194 tests & dual-arm physical 4 KiB WAL AB/BA benchmark for `noticesHistory` 60s coalescing:
+// Wave 194 tests & dual-arm physical 4 KiB WAL AB/BA benchmark for `notices` 60s coalescing:
 //   - Core 60s coalescing semantics + memory immediacy + `stop()` early flush & timer cancel
 //   - R16 1: 10,000-round interleaved churn bound (held ws cap, unheld/read-only never arm, drop cancels timer)
 //   - R16 2: outer `soon_tx` COMMIT failure rollback & savepoint rollback auto-recovery + direct Err retry
@@ -36,25 +36,12 @@ fn w194_hex64(v : Int64) -> String {
 }
 
 fn w194_is_notices_sql(op : String, args : base_codec::Json) -> Bool {
-  if op != "sql.run" {
-    return false
-  }
-  let q = j_str(args, "sql")
-  if !q.contains("INSERT INTO workspace_pref") {
-    return false
-  }
-  match base_codec::json_get(args, "params") {
-    Some(base_codec::Json::Arr(ps)) => {
-      for p in ps {
-        match p {
-          base_codec::Json::Str(s) if s == "noticesHistory" => return true
-          _ => ()
-        }
-      }
-      false
-    }
-    _ => false
-  }
+  op == "sql.run" && j_str(args, "sql").contains("INSERT INTO notice_item")
+}
+
+// What is kept of `ws`'s notices, as one text.
+fn w194_kept(db : sql::Sql, ws : String) -> String {
+  base_codec::json_stringify(base_codec::json_arr(wpk_ok(store::notice_items_kept(db, ws), "read kept")))
 }
 
 fn w194_param_bytes(args : base_codec::Json) -> Int64 {
@@ -99,11 +86,12 @@ fn w194_setup_core(
   bound : Array[Int64],
   fail_insert : Array[Bool],
   seed : Array[Int64],
+  made~ : Bool = true,
 ) -> ClientCore {
   let bridge = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
     if w194_is_notices_sql(op, args) {
       if fail_insert[0] {
-        return shell::AskResult::Err(shell::ShellError::{ message: "injected noticesHistory insert fail" })
+        return shell::AskResult::Err(shell::ShellError::{ message: "injected notices insert fail" })
       }
       sql_n[0] += 1L
       bound[0] += w194_param_bytes(args)
@@ -111,6 +99,8 @@ fn w194_setup_core(
     sh.sh.ask(op, args)
   }, fn(n) { w194_det_random(seed, n) })
   let db = wpk_ok(store::open_account_db(bridge, db_name), "open " + db_name).db
+  // (the table stands already: the first keeping, a transaction of its own, is notice_rows_test.pion's)
+  if made { mt_exec(db, store::NOTICE_ITEM_DDL) }
   let c = ClientCore::new(CH_WS, ch_st("st1"), rt, db, ChStation::new().transport(), fn() -> Unit {})
   let _ = c.set_db_account_sub("u-alice")
   wpk_must(c.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(CH_WS, "Core", "owner")]), req_seq=1L).is_ok(), "me committed")
@@ -161,7 +151,7 @@ fn w194_emit_chat_notice(c : ClientCore, n : Int) -> Unit {
   c.notices_rows_changed(st, [RowTold::{ opened: None, counts: None, id: sid, before: Some(before), after: Some(after) }], false)
 }
 
-test "w194 noticesHistory coalesces 9 arrivals over 54s into 1 write at 60s and stop() flushes early" {
+test "w194 notices coalesces 9 arrivals over 54s into 1 write at 60s and stop() flushes early" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   sh.seed_empty_account("w194-coalesce")
@@ -187,9 +177,8 @@ test "w194 noticesHistory coalesces 9 arrivals over 54s into 1 write at 60s and 
     wpk_must(items.length() == 50 && items[49].session == "live-" + i.to_string(), "in-memory immediate visibility step " + i.to_string())
     rt.advance(6000)
     wpk_must(sql_n[0] == 0L, "0 SQL writes before 60s at step " + i.to_string())
-    wpk_must(!store::pref_pending_has(db, CH_WS, "noticesHistory"), "not staged before 60s at step " + i.to_string())
   }
-  // At t=54s still strictly below 60s: even flushing soon_tx produces 0 noticesHistory writes.
+  // At t=54s still strictly below 60s: even flushing soon_tx produces 0 notices writes.
   wpk_ok(db.flush_soon(), "noop flush at 54s")
   wpk_must(sql_n[0] == 0L, "still 0 SQL writes at t=54s")
   wpk_must(c.notices.save_armed, "60s timer stays armed at t=54s")
@@ -197,10 +186,10 @@ test "w194 noticesHistory coalesces 9 arrivals over 54s into 1 write at 60s and 
   // Reaching t=60s triggers the coalesced save once.
   rt.advance(6000)
   wpk_must(!c.notices.save_armed, "timer disarmed at 60s")
-  wpk_must(store::pref_pending_has(db, CH_WS, "noticesHistory"), "staged at 60s")
+  wpk_must(db.has_soon_open(), "in the deferred batch at 60s")
   wpk_ok(db.flush_soon(), "commit at 60s")
   wpk_must(sql_n[0] == 1L, "expected exactly 1 write at 60s, got " + sql_n[0].to_string())
-  let saved1 = wpk_ok(store::get_workspace_pref(db, CH_WS, "noticesHistory"), "read saved").unwrap_or("")
+  let saved1 = w194_kept(db, CH_WS)
   wpk_must(saved1.contains("live-8"), "saved latest notice live-8")
 
   // Another 60s with no new notice -> 0 extra writes.
@@ -215,7 +204,7 @@ test "w194 noticesHistory coalesces 9 arrivals over 54s into 1 write at 60s and 
   c.stop()
   wpk_must(!c.notices.save_armed && c.notices.dirty_ws.length() == 0, "stop cleared timer and dirty")
   wpk_must(sql_n[0] == 2L, "stop flushed immediately, got " + sql_n[0].to_string())
-  let saved2 = wpk_ok(store::get_workspace_pref(db, CH_WS, "noticesHistory"), "read after stop").unwrap_or("")
+  let saved2 = w194_kept(db, CH_WS)
   wpk_must(saved2.contains("live-99"), "stop persisted live-99")
   rt.advance(NOTICES_SAVE_COALESCE_MS)
   wpk_ok(db.flush_soon(), "after stop advance")
@@ -413,7 +402,7 @@ test "w194 R16 ambiguous commit+rollback reconciliation avoids false rewrite and
   let c = w194_setup_core(rt, sh, "w194-ambig", sql_n, bound, fail_insert, seed)
   let db = c.db
 
-  // Case 1: batch1 commits noticesHistory, then unrelated batch2 fails & rolls back -> 0 extra noticesHistory writes.
+  // Case 1: batch1 commits notices, then unrelated batch2 fails & rolls back -> 0 extra notices writes.
   w194_emit_chat_notice(c, 21)
   c.flush_notices_saves()
   wpk_ok(db.flush_soon(), "batch1 commit ok")
@@ -425,7 +414,7 @@ test "w194 R16 ambiguous commit+rollback reconciliation avoids false rewrite and
   wpk_ok(db.flush_soon(), "reconcile after batch1 ok + batch2 fail")
   wpk_must(sql_n[0] == 1L, "no false rewrite after unrelated batch2 rollback, got " + sql_n[0].to_string())
 
-  // Case 2: batch1 fails & rolls back noticesHistory, then unrelated batch2 succeeds & commits -> hash mismatch recovers.
+  // Case 2: batch1 fails & rolls back notices, then unrelated batch2 succeeds & commits -> rows gone recovers.
   // Note: `sql_n` counts every `INSERT INTO workspace_pref` sent to SQLite (incl. the rolled-back batch1 attempt).
   w194_emit_chat_notice(c, 22)
   c.flush_notices_saves()
@@ -436,8 +425,8 @@ test "w194 R16 ambiguous commit+rollback reconciliation avoids false rewrite and
   wpk_ok(db.flush_soon(), "batch2 commit ok")
   c.flush_notices_saves()
   wpk_ok(db.flush_soon(), "reconcile after batch1 fail + batch2 ok")
-  wpk_must(sql_n[0] == 3L, "expected recovery rewrite after hash mismatch, got " + sql_n[0].to_string())
-  let saved = wpk_ok(store::get_workspace_pref(db, CH_WS, "noticesHistory"), "read recovered").unwrap_or("")
+  wpk_must(sql_n[0] == 3L, "expected recovery rewrite after rows gone, got " + sql_n[0].to_string())
+  let saved = w194_kept(db, CH_WS)
   wpk_must(saved.contains("live-22"), "recovered live-22 persisted")
 
   db.close()
@@ -465,12 +454,12 @@ test "w194 R16 soon_tx COMMIT rollback, savepoint rollback, and direct Err recov
   wpk_must(db.soon_rollback_count() == rb0 + 1L, "rollback count incremented by 1")
   wpk_must(!c.notices.save_armed, "save_armed false after rollback")
   wpk_must(c.notices_items(Some(CH_WS)).length() == 1 && c.notices_items(Some(CH_WS))[0].session == "live-1", "memory intact after rollback")
-  wpk_must(wpk_ok(store::get_workspace_pref(db, CH_WS, "noticesHistory"), "absent in db").is_none(), "rolled back row absent")
+  wpk_must(w194_kept(db, CH_WS) == "[]", "rolled back row absent")
 
   // Retry via flush_notices_saves() + flush_soon() with NO new notice arriving.
   c.flush_notices_saves()
   wpk_ok(db.flush_soon(), "auto replay commit")
-  let after_rb = wpk_ok(store::get_workspace_pref(db, CH_WS, "noticesHistory"), "persisted after replay").unwrap_or("")
+  let after_rb = w194_kept(db, CH_WS)
   wpk_must(after_rb.contains("live-1"), "replayed live-1 persisted")
 
   // 2) Savepoint rollback inside an open soon_tx.
@@ -484,13 +473,13 @@ test "w194 R16 soon_tx COMMIT rollback, savepoint rollback, and direct Err recov
   sp.rollback()
   wpk_must(!db.in_savepoint() && c.notices.dirty_ws.contains(CH_WS), "savepoint rollback re-dirtied CH_WS")
   wpk_ok(db.flush_soon(), "commit outer soon_tx without rolled-back savepoint")
-  let after_sp_rb = wpk_ok(store::get_workspace_pref(db, CH_WS, "noticesHistory"), "still live-1").unwrap_or("")
+  let after_sp_rb = w194_kept(db, CH_WS)
   wpk_must(after_sp_rb.contains("live-1") && !after_sp_rb.contains("live-2"), "savepoint rolled back live-2")
 
   // Next flush restores live-2 automatically.
   c.flush_notices_saves()
   wpk_ok(db.flush_soon(), "savepoint recovery commit")
-  let after_sp_fix = wpk_ok(store::get_workspace_pref(db, CH_WS, "noticesHistory"), "persisted live-2").unwrap_or("")
+  let after_sp_fix = w194_kept(db, CH_WS)
   wpk_must(after_sp_fix.contains("live-2"), "recovered live-2 persisted")
 
   // 3) Direct statement Err inside savepoint puts ws back into dirty_ws without re-arming timer.
@@ -505,7 +494,7 @@ test "w194 R16 soon_tx COMMIT rollback, savepoint rollback, and direct Err recov
   wpk_must(!c.notices.save_armed && c.notices.dirty_ws.contains(CH_WS), "Err re-dirtied without arming timer")
   c.flush_notices_saves()
   wpk_ok(db.flush_soon(), "commit after Err recovery")
-  let after_err_fix = wpk_ok(store::get_workspace_pref(db, CH_WS, "noticesHistory"), "persisted live-3").unwrap_or("")
+  let after_err_fix = w194_kept(db, CH_WS)
   wpk_must(after_err_fix.contains("live-3"), "recovered live-3 persisted")
 
   db.close()
@@ -628,7 +617,7 @@ fn w194_bench_arm(new_arm : Bool, round : Int) -> (Int64, Int64, Int64, Int64, I
     }
   }
   if new_arm {
-    // At t=60000ms the single 60s timer fired and staged noticesHistory; commit once.
+    // At t=60000ms the single 60s timer fired and staged notices; commit once.
     wpk_must(!c.notices.save_armed, "new arm timer fired at 60s")
     wpk_ok(db.flush_soon(), "new commit")
   }
@@ -636,7 +625,7 @@ fn w194_bench_arm(new_arm : Bool, round : Int) -> (Int64, Int64, Int64, Int64, I
   let wal_b = psd_bytes(path + "-wal")
   let (busy, frames, done) = wci_ckpt_now(db)
   wpk_must(busy == 0L && frames > 0L && done == frames, "ckpt ok")
-  let raw = wpk_ok(store::get_workspace_pref(db, CH_WS, "noticesHistory"), "read final").unwrap_or("")
+  let raw = w194_kept(db, CH_WS)
   let row_b = raw.to_bytes().length()
   let fnv = w194_hex64(w194_fnv1a64(raw))
   wpk_must(sql_n[0] == (if new_arm { 1L } else { 10L }), "unexpected sql count: " + sql_n[0].to_string())

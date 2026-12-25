@@ -509,7 +509,9 @@ export class SlackSurface extends ConnectedSurface {
           ["unfurl_links", "false"],
         ],
         this.botToken,
-      );
+      ).catch((e: Error) => {
+        throw first === null ? e : new Error(`posted in part: ${e.message}`, { cause: e });
+      });
       if (first === null && typeof posted?.ts === "string") first = posted.ts;
       if (typeof posted?.ts === "string") this.heard(thread.channel, thread.threadTs, posted.ts, { text: said, blocks, ...(question ? { question } : {}) });
     };
@@ -942,7 +944,10 @@ export class SlackSurface extends ConnectedSurface {
         ["unfurl_links", "false"],
       ];
       if (root !== "") params.push(["thread_ts", root]);
-      const posted = await this.client.api("chat.postMessage", params, this.botToken);
+      const posted = await this.client.api("chat.postMessage", params, this.botToken).catch((e: Error) => {
+        // (a refusal of a later part is no refusal of the message: its first is there)
+        throw root === "" ? e : new Error(`posted in part: ${e.message}`, { cause: e });
+      });
       if (root === "") root = text(posted?.ts);
       if (root === "") throw new Error("slack chat.postMessage gave no ts");
       this.heard(channel, root, text(posted?.ts) || root, { text: part, blocks });

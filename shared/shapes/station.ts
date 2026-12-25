@@ -419,6 +419,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["folders", opt("bool"), { doc: "This station accepts personal folder pins." }],
     ["offline", opt("String"), { doc: "Each of its rows is offline, in these words (ChatItem `offline`), and not swiped away: said here once, not on\nthe rows of the `chats` list. Absent while online." }],
     ["updating", opt("bool"), { doc: "Each of its rows is gone for its update (ChatItem `updating`): its second line says `offline` unless it needs\nthe viewer. Absent otherwise." }],
+    ["late", opt("bool"), { doc: "Each of its rows is of a station not back since its update, past what one takes: its second line says `offline`\nunless it needs the viewer, marked as offline. Absent otherwise." }],
     ["reconnecting", opt("String"), { doc: "Each of its rows is marked with its link coming back, in these words (ChatItem `reconnecting`). Absent while\nlinked (and while offline)." }],
   ], { doc: "A station of the chats' list, as its rows read it (the list counts them). Its id, name, state, what it does and\nwhy it is offline (`id`, `name`, `state`, `message`, `cause`, `running`, `doing`) are the core's: the stations' rows\nsay them (StationRow)." }),
   StationTrouble: struct([
@@ -691,7 +692,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["resultText", "String", { said: true }],
   ], { doc: "One route tried when dialling a station (or this device's status to a relay when no dial attempt is recorded yet)." }),
   StationDiag: struct([
-    ["cause", "String", { doc: "network | unreached | station | lock | updating | error | silent" }],
+    ["cause", "String", { doc: "network | unreached | station | lock | updating | update_late | error | silent" }],
     ["summary", "String", { said: true }],
     ["detail", opt("String"), { said: true }],
     ["lastOnlineText", opt("String"), { said: true }],

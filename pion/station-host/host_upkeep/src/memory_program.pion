@@ -12,7 +12,7 @@ let IDLE_MS : Int64 = 60000L
 let ANSWER_MS : Int64 = 120000L
 
 /// How long the program has to end by itself once its input is closed.
-let CLOSE_MS : Int = 2000
+let CLOSE_MS : Int64 = 2000L
 
 let MEMORY_STOPPED : String = "station stopping"
 
@@ -51,7 +51,8 @@ pub struct MemoryProgram {
   program : String
   shell_dir : String
   stop : MemoryStop
-  mut child : Option[proc::Child]
+  // Held (`spawn_held`): a process that ends without joining the memory's thread ends it too.
+  mut child : Option[(proc::Child, host_runtime::HeldChild)]
   mut next : Int
   mut out : Bytes
   mut used : Int64
@@ -62,13 +63,14 @@ pub fn MemoryProgram::new(program : String, shell_dir : String, stop : MemorySto
 }
 
 // (one that does not end by itself, or is not to be waited for, is killed: it keeps nothing between asks)
-pub fn MemoryProgram::close(self : MemoryProgram, w : World) -> Unit {
+pub fn MemoryProgram::close(self : MemoryProgram, w : World, close_ms : Int64 = CLOSE_MS) -> Unit {
   match self.child {
-    Some(c) => {
+    Some((c, held)) => {
       self.stop.ending()
       proc::child_close_stdin(w, c)
-      if self.stop.said() || !(proc::child_wait_timeout(w, c, CLOSE_MS) is Ok(Some(_))) {
+      if !self.ended_by_itself(w, c, held, close_ms) {
         let _ = proc::child_kill_tree(w, c)
+        held.reaping()
         let _ = proc::child_wait(w, c)
       }
       proc::child_close(w, c)
@@ -79,6 +81,18 @@ pub fn MemoryProgram::close(self : MemoryProgram, w : World) -> Unit {
   self.out = Bytes::new(0)
 }
 
+// Whether it ended by itself in `close_ms`, its input closed: reaped then, and let go of in the same step. Not waited for
+// once a stop is said.
+fn MemoryProgram::ended_by_itself(self : MemoryProgram, w : World, c : proc::Child, held : host_runtime::HeldChild, close_ms : Int64) -> Bool {
+  let until = clock_monotonic_us() + close_ms * 1000L
+  while !self.stop.said() {
+    match held.try_wait(w, c) { Ok(Some(_)) => return true; Ok(None) => (); Err(_) => return false }
+    if clock_monotonic_us() >= until { return false }
+    sleep_ms(w, 5) // timer: a child's end is told to its waiter alone, and a wait that reaps it apart from `held` could leave its id there
+  }
+  false
+}
+
 // Let go after IDLE_MS with nothing asked of it (`#idle`); the time to wait until then (-1: none running).
 pub fn MemoryProgram::idle(self : MemoryProgram, w : World, now : Int64) -> Int64 {
   if self.child.is_none() { return -1L }
@@ -87,13 +101,13 @@ pub fn MemoryProgram::idle(self : MemoryProgram, w : World, now : Int64) -> Int6
 }
 
 fn MemoryProgram::started(self : MemoryProgram, w : World) -> Result[proc::Child, String] {
-  match self.child { Some(c) => return Ok(c); None => () }
+  match self.child { Some((c, _)) => return Ok(c); None => () }
   if self.program.contains("/") && station_sys::lstat_raw(self.program).is_none() {
     return Err("the memory's program (" + self.program + ") is not built here")
   }
   let _ = station_sys::mkdir_p(self.shell_dir)
-  let c = proc::child_spawn(w, [self.program, "--builder", "memory", "--shell-dir", self.shell_dir, "--sep", "/"], proc::SpawnOptions::{ ..proc::spawn_options(), new_process_group: true })?
-  self.child = Some(c)
+  let (c, held) = host_runtime::spawn_held(w, [self.program, "--builder", "memory", "--shell-dir", self.shell_dir, "--sep", "/"], proc::SpawnOptions::{ ..proc::spawn_options(), new_process_group: true })?
+  self.child = Some((c, held))
   self.stop.began(c)
   self.out = Bytes::new(0)
   Ok(c)

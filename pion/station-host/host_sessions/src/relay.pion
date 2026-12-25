@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_connects"
+import "host_mesh"
 import "sql_db"
 import "station_common"
 import "station_ops"
@@ -53,6 +54,8 @@ pub struct RelayWrite {
 // `gate` coordinates timeout handoff: [0]=pending, [1]=caller_timed_out, [2]=actor_committing.
 pub struct RelayCommitTargetReq {
   write : RelayWrite
+  // Its answer kept with it, where it came under a key the store keeps.
+  receipt : Option[host_mesh::WriteReceipt]
   gate : Mutex[Array[Int]]
   reply : Channel[Result[Int64,String]]
 }
@@ -579,6 +582,10 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
     release_claim()
     return Err(RelayPostFail::RelayRefused(refusal(503,"request cancelled")))
   }
+  if !write_begun(job.box,job.receipt) {
+    release_claim()
+    return Err(RelayPostFail::RelayRefused(refusal(503,"the station is busy; try again shortly")))
+  }
   let (th_channel,th_ts,begun_ts,begun_open_thread_id,begun_message_position) = if existing != "" {
     match slack_post_in(w,v,channel,existing,opening,stop=Some(job.stop),cancel=job.cancel) {
       Ok(ts) => (channel,existing,ts,"","")
@@ -604,7 +611,7 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
     match remote_connect_begin_checked(job.stop,job.plane,job.data,chat.ws,v.id,channel,opening,title,session=chat.session,want_kind=v.kind,home_ws=asker.home,idempotency_key=idem,expected_station=exp_station,expected_wire_id=exp_wire) {
       Some(Ok(out)) => match out.begun {
         Some(b) => (b.channel,b.thread_ts,out.ts,out.open_thread_id,out.message_position)
-        None => { release_claim(); return Err(fail("remote connect begin returned no thread")) }
+        None => { release_claim(); return Err(RelayPostFail::RelayOutcomeUnknown("remote connect begin returned no thread")) }
       }
       Some(Err(RemotePostFail::RemoteFailUnknown(e))) => { release_claim(); return Err(RelayPostFail::RelayOutcomeUnknown(e)) }
       Some(Err(RemotePostFail::RemoteFailRoute(ch,tts,ts,e))) => { release_claim(); return Err(RelayPostFail::RelayRouteFailed(ch,tts,ts,e)) }
@@ -646,7 +653,7 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
   // 1. Commit the target thread + session binding synchronously on the sessions actor BEFORE posting to origin.
   let commit_gate : Mutex[Array[Int]] = Mutex::new([0])
   let commit_ch : Channel[Result[Int64,String]] = Channel::new(1)
-  if !job.box.send(Request::RelayCommitTarget(RelayCommitTargetReq::{write:rwrite,gate:commit_gate,reply:commit_ch})) {
+  if !job.box.send(Request::RelayCommitTarget(RelayCommitTargetReq::{write:rwrite,receipt:job.receipt,gate:commit_gate,reply:commit_ch})) {
     release_claim()
     return Err(RelayPostFail::RelayLocalCommitFailed(rwrite,"the station is stopping"))
   }
@@ -772,7 +779,7 @@ fn handle_relay_commit_target_req(
     return res
   }
   match on_enter { Some(f) => f(); None => () }
-  let res = keep_relay_target(w,db,owner,home,req.write)
+  let res = keep_relay_target(w,db,owner,home,req.write,receipt=req.receipt)
   release_relay_slot(owner,claims,req.write.session,req.write.claim_key,req.write.claim_token)
   let _ = req.reply.send(res)
   res
@@ -781,7 +788,7 @@ fn handle_relay_commit_target_req(
 // Commits the target thread, `relayed_to`, `thread_sessions`, opening entry, relay opening registry,
 // and agent notice on the sessions actor (re-verifying inside the transaction that the session has not
 // been handed over and no other active session already owns the target thread).
-fn keep_relay_target(w : World, db : sql_db::Db, owner : TurnOwner, home : String, r : RelayWrite) -> Result[Int64,String] {
+fn keep_relay_target(w : World, db : sql_db::Db, owner : TurnOwner, home : String, r : RelayWrite, receipt~ : Option[host_mesh::WriteReceipt] = None) -> Result[Int64,String] {
   let now = clock_now_ms(w)
   let ws = match db.first("SELECT COALESCE(ws, ?2) AS ws FROM sessions WHERE key = ?1",[base_codec::json_str(r.session),base_codec::json_str(home)]) { Ok(Some(row)) => text_column(row,"ws"); _ => home }
   let kept = db.tx_err(fn(t : sql_db::Db) -> Result[Int64,String] {
@@ -817,6 +824,9 @@ fn keep_relay_target(w : World, db : sql_db::Db, owner : TurnOwner, home : Strin
     match station_store::join_thread(t,tid,r.session,r.connect,now) { Ok(_) => (); Err(e) => return Err(e.message) }
     let opening = station_store::NewMessage::{thread:tid,ts:Some(r.begun_ts),author_kind:"station",author:"station",agent_identity:None,text:Some(r.opening),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:now}
     match station_store::insert_message_in_tx(t,opening,notice=Some(station_store::EntryNotice::{profile:None,runtime:None,change:None,notice:station_store::notice_kept(r.opening,r.opening_code)})) { Ok(_) => (); Err(e) => return Err(e.message) }
+    if let Some(k) = receipt {
+      match k.put(t,now,200,base_codec::json_stringify(relay_post_response_json(tid,r,"",""))) { Ok(_) => (); Err(e) => return Err(e.message) }
+    }
     Ok(tid)
   }, fn(e : sql_db::SqlError) -> String { e.message })
   let tid = match kept { Ok(id) => id; Err(e) => return Err(e) }

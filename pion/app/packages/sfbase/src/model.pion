@@ -558,15 +558,15 @@ pub fn chat_item(v : codec::Json) -> ChatItem {
 
 ///|
 /// A row as its station's state makes it (the `chats` list's `stations`: said once for a station, not on each of its
-/// rows; client/core-ts views.ts `stationOn`, which this follows): offline, it is not swiped away; gone for its update,
-/// its second line says so unless it needs the viewer. The row as it is while its station says nothing of it.
+/// rows; client/core-ts views.ts `stationOn`, which this follows): offline, it is not swiped away; gone for its update, or
+/// not back since, its second line says so unless it needs the viewer. The row as it is while its station says nothing of it.
 fn station_on(item : ChatItem, station : Option[codec::Json]) -> ChatItem {
-  station_on_said(item, settings::opt_text(station, "offline"), settings::opt_text(station, "reconnecting"), settings::flag(station, "updating"))
+  station_on_said(item, settings::opt_text(station, "offline"), settings::opt_text(station, "reconnecting"), settings::flag(station, "updating"), settings::flag(station, "late"))
 }
 
 ///|
-/// station_on's, of what its station says: offline, reconnecting, gone for its update.
-fn station_on_said(item : ChatItem, offline : Option[String], reconnecting : Option[String], updating : Bool) -> ChatItem {
+/// station_on's, of what its station says: offline, reconnecting, gone for its update, not back since (`late`).
+fn station_on_said(item : ChatItem, offline : Option[String], reconnecting : Option[String], updating : Bool, late : Bool) -> ChatItem {
   if offline is Option::None && reconnecting is Option::None {
     return item
   }
@@ -574,7 +574,7 @@ fn station_on_said(item : ChatItem, offline : Option[String], reconnecting : Opt
   let next_swipe_archive = if offline is Some(_) { false } else { item.swipe_archive }
   let next_swipe_ask = if offline is Some(_) { Option::None } else { item.swipe_ask }
   let next_reconnecting = if reconnecting is Some(_) { reconnecting } else { item.reconnecting }
-  if !updating {
+  if !updating && !late {
     return ChatItem::{
       ..item,
       offline: next_offline,
@@ -590,7 +590,7 @@ fn station_on_said(item : ChatItem, offline : Option[String], reconnecting : Opt
       swipe_archive: next_swipe_archive,
       swipe_ask: next_swipe_ask,
       reconnecting: next_reconnecting,
-      updating: true,
+      updating,
     }
   } else {
     ChatItem::{
@@ -599,7 +599,7 @@ fn station_on_said(item : ChatItem, offline : Option[String], reconnecting : Opt
       swipe_archive: next_swipe_archive,
       swipe_ask: next_swipe_ask,
       reconnecting: next_reconnecting,
-      updating: true,
+      updating,
       state_text: offline,
       state_lead: "",
       state_lead_text: "",
