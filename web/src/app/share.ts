@@ -46,11 +46,25 @@ export function sharedOf(search: string): Shared | null {
 /// by then.
 const POPUP_STAYS_MS = 1500;
 
-type ExtensionRuntime = { sendMessage(id: string, message: unknown, answer: (reply: unknown) => void): void; lastError?: unknown };
+type ExtensionRuntime = { sendMessage(id: string, message: unknown, answer: (reply: unknown) => void): unknown; lastError?: unknown };
+
+function closeWindow(): void {
+  try {
+    window.close();
+  } catch {
+    // Window may already be closed or restricted.
+  }
+}
 
 /// Open a new tab if the browser allows it. Otherwise continue in the share window and leave it open.
 function openShareTab(url: string): boolean {
-  if (window.open(url, "_blank")) return true;
+  let opened: unknown = null;
+  try {
+    opened = window.open(url, "_blank");
+  } catch {
+    opened = null;
+  }
+  if (opened) return true;
   location.replace(url);
   return false;
 }
@@ -59,13 +73,21 @@ function openShareTab(url: string): boolean {
 /// and goes to, closing this window (apps/extension/background.js). If the extension cannot open the chat, use
 /// a new tab or continue in this window.
 function openFromPopup(s: Shared, url: string): void {
-  const alone = () => { if (openShareTab(url)) setTimeout(() => window.close(), POPUP_STAYS_MS); };
+  let fellBack = false;
+  const alone = () => {
+    if (fellBack) return;
+    fellBack = true;
+    if (openShareTab(url)) setTimeout(closeWindow, POPUP_STAYS_MS);
+  };
   const runtime = (globalThis as { chrome?: { runtime?: ExtensionRuntime } }).chrome?.runtime;
   if (!s.ext || !runtime?.sendMessage) return alone();
   try {
-    runtime.sendMessage(s.ext, { open: url }, (reply) => {
+    const result = runtime.sendMessage(s.ext, { open: url }, (reply) => {
       if (runtime.lastError || (reply as { ok?: boolean } | undefined)?.ok !== true) alone();
     });
+    if (result && typeof (result as PromiseLike<unknown>).then === "function") {
+      void Promise.resolve(result).catch(() => alone());
+    }
   } catch {
     alone();
   }
@@ -87,7 +109,11 @@ export function takeShare(post: (channel: string, json: string) => void, wrapOpe
     take() {
       if (taken || shared === null) return "";
       taken = true;
-      history.replaceState(null, "", "/");
+      try {
+        history.replaceState(null, "", "/");
+      } catch {
+        // Address cleanup refused: still hand the shared content to the app.
+      }
       return JSON.stringify({ text: shared.source, ...(shared.title ? { title: shared.title } : {}) });
     },
     // let go of, the window goes; 打开 still.fail (signed out here: signed in first), what is shared in a tab of its own
@@ -97,16 +123,22 @@ export function takeShare(post: (channel: string, json: string) => void, wrapOpe
         const q = new URLSearchParams(search);
         q.delete("popup");
         q.delete("ext");
-        if (!openShareTab(`${location.origin}/share?${q}`)) return;
+        const rest = q.toString();
+        if (!openShareTab(`${location.origin}/share${rest ? `?${rest}` : ""}`)) return;
       }
-      window.close();
+      closeWindow();
     },
   };
   (globalThis as { __mbshare?: ShareHook }).__mbshare = hook;
   if (shared?.popup) {
     post("system", JSON.stringify({ over: true }));
     wrapOpen((url) => {
-      const target = new URL(url, location.origin);
+      let target: URL;
+      try {
+        target = new URL(url, location.origin);
+      } catch {
+        return false;
+      }
       // The draft is in this browser. A fresh tab or the popup's fallback must not hand it off to the desktop app.
       if (target.origin === location.origin && isAppLinkPath(target.pathname)) target.searchParams.set(STAY_IN_WEB_PARAM, "1");
       openFromPopup(shared, target.href);
