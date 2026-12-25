@@ -554,9 +554,22 @@ fn wide_bar_title(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, v
   // (a rename of this chat: by the session the page names it by, or by its thread, as its "…" names it by its row's:
   // a chat a new chat's page became is named by the key it was sent under all along, its row by its station's session)
   let ours = fn(d : core_bus::TypedDoing) {
-    d.call == "chat.rename" &&
-    d.params.get("station") == r.station &&
-    (d.params.get("session") == r.session || view() is Some(v) && v.thread is Some(th) && d.params.get("thread") == th.to_int64().to_string())
+    guard d.call == "chat.rename" else { return false }
+    let st = d.params.get("station")
+    let sess = d.params.get("session")
+    match view() {
+      Some(v) => {
+        let th_st = sfbase::chat_thread_station(r, v)
+        let th_match = match v.thread {
+          Some(th) => d.params.get("thread") == th.to_int64().to_string()
+          Option::None => false
+        }
+        let on_origin = st == r.station && (sess == r.session || (!v.thread_moved && (th_match || (v.key != "" && sess == v.key))))
+        let on_live = th_st != r.station && st == th_st && (sess == r.session || (v.key != "" && sess == v.key) || th_match)
+        on_origin || on_live
+      }
+      Option::None => st == r.station && sess == r.session
+    }
   }
   let renaming = fn() {
     match settings::doing_among(sfbase::doing_now(src), ours) { Some(d) => d.params.get("title"); Option::None => "" }

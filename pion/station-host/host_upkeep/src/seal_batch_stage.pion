@@ -136,6 +136,7 @@ struct SealStagedPass {
   reused_seen : Map[String, Bool]
   broken_priors : Map[String, SealBrokenPrior]
   present : Map[String, Bool]
+  prewritten_leaves : Map[String, PrewrittenLeaf]
   staged_archives : Array[SealStagedArchive]
   mut took : Int
   mut attachment_budget : Int
@@ -177,6 +178,7 @@ fn SealStagedPass::new(
     reused_seen: Map::new(),
     broken_priors: Map::new(),
     present: Map::new(),
+    prewritten_leaves: Map::new(),
     staged_archives: [],
     took: 0,
     attachment_budget: 8388608,
@@ -756,6 +758,11 @@ fn seal_run_stage(
   match stager.prefetch_commit_leaves(arch) {
     Ok(_) => ()
     Err(e) if e == "Archive cancelled" || arch.is_stopping() => return Err(e)
+    Err(_) => ()
+  }
+  match stager.prewrite_dirty_leaves(arch, carry) {
+    Ok(_) => ()
+    Err(e) if prewrite_is_cancel(arch, e) => return Err(e)
     Err(_) => ()
   }
   Ok(stager)

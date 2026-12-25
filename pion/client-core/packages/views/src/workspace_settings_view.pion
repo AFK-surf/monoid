@@ -5,12 +5,28 @@
 import "base_codec"
 import "protocol"
 
-/// A workspace's settings as kept: `at` when changed, `rev` strictly above what it replaced so the latest change wins.
+/// A feature a workspace's managers turned on or off for everyone in it (`features`, by id), under a `rev` and `at` of
+/// its own: a station or a core from before keeps the record without it, so a record lacking one says nothing of it and
+/// never takes it away.
+pub struct WorkspaceFeature {
+  pub id : String
+  pub on : Bool
+  pub rev : Int64
+  pub at : Int64
+}
+
+/// A workspace's settings as kept: `at` when changed, `rev` strictly above what it replaced so the latest change wins
+/// (of `agy_file_input`; each of `features`, in their ids' order, has its own).
 pub struct WorkspaceSettings {
   pub agy_file_input : Bool
   pub rev : Int64
   pub at : Int64
+  pub features : Array[WorkspaceFeature]
 }
+
+/// The most features a record says, and the longest id of one.
+let WS_FEATURES_MOST : Int = 32
+let WS_FEATURE_ID_MOST : Int = 32
 
 /// What the device keeps for a workspace: its settings (none never said), the ids of its stations owed a carry, and
 /// of those read at least once (`met`).
@@ -31,6 +47,102 @@ fn ws_count(v : Option[base_codec::Json], least : Double) -> Option[Int64] {
   }
 }
 
+/// `features` as a record says them, in their ids' order; an id this build does not know is kept, so one from after goes
+/// on through it.
+fn ws_features_of(raw : Option[base_codec::Json]) -> Result[Array[WorkspaceFeature], String] {
+  let wrong = "workspaceSettings: features is {id: {on, rev, at}}"
+  let out : Array[WorkspaceFeature] = []
+  match raw {
+    None => ()
+    Some(base_codec::Json::Obj(fs)) => {
+      if fs.length() > WS_FEATURES_MOST { return Err(wrong) }
+      for f in fs {
+        let id = f.0
+        if id.length() == 0 || id.length() > WS_FEATURE_ID_MOST { return Err(wrong) }
+        match (base_codec::json_get(f.1, "on"), ws_count(base_codec::json_get(f.1, "rev"), 1.0), ws_count(base_codec::json_get(f.1, "at"), 0.0)) {
+          (Some(base_codec::Json::Bool(on)), Some(rev), Some(at)) => ws_feature_put(out, WorkspaceFeature::{ id, on, rev, at })
+          _ => return Err(wrong)
+        }
+      }
+    }
+    _ => return Err(wrong)
+  }
+  Ok(out)
+}
+
+/// Whether `a` is what stands beside `b` of the same feature: the higher `rev`, then the later `at`, then on.
+fn ws_feature_newer(a : WorkspaceFeature, b : WorkspaceFeature) -> Bool {
+  if a.rev != b.rev { return a.rev > b.rev }
+  if a.at != b.at { return a.at > b.at }
+  a.on && !b.on
+}
+
+/// Puts `f` in `out` at its id's place, or over the one there where it is newer.
+fn ws_feature_put(out : Array[WorkspaceFeature], f : WorkspaceFeature) -> Unit {
+  for i in 0..<out.length() {
+    if out[i].id == f.id {
+      if ws_feature_newer(f, out[i]) { out[i] = f }
+      return
+    }
+  }
+  out.push(f)
+  let mut i = out.length() - 1
+  while i > 0 && out[i - 1].id > out[i].id {
+    let was = out[i - 1]
+    out[i - 1] = out[i]
+    out[i] = was
+    i -= 1
+  }
+}
+
+/// What the workspace's managers said of feature `id`: on or off for everyone, none where they said nothing.
+pub fn workspace_feature_said(s : Option[WorkspaceSettings], id : String) -> Option[Bool] {
+  match s {
+    Some(x) => {
+      for f in x.features {
+        if f.id == id { return Some(f.on) }
+      }
+      None
+    }
+    None => None
+  }
+}
+
+/// `was` with feature `id` turned `on` at `at`, above what it replaces. Where nothing was said yet the rest is as unsaid
+/// (`rev` 1 at 0), under anything anyone says of it.
+pub fn workspace_feature_set(was : Option[WorkspaceSettings], id : String, on : Bool, at : Int64) -> WorkspaceSettings {
+  let base = was.unwrap_or(WorkspaceSettings::{ agy_file_input: false, rev: 1L, at: 0L, features: [] })
+  let mut rev = at
+  for f in base.features {
+    if f.id == id && f.rev + 1L > rev { rev = f.rev + 1L }
+  }
+  let features = base.features.copy()
+  ws_feature_put(features, WorkspaceFeature::{ id, on, rev, at })
+  WorkspaceSettings::{ agy_file_input: base.agy_file_input, rev: base.rev, at: base.at, features }
+}
+
+/// The features said on or off, as a `workspaces` row says them (`{id: on}`); none where none is.
+pub fn workspace_features_json(s : Option[WorkspaceSettings]) -> Option[base_codec::Json] {
+  match s {
+    Some(x) if x.features.length() > 0 => {
+      let fs : Array[(String, base_codec::Json)] = []
+      for f in x.features { fs.push((f.id, base_codec::json_bool(f.on))) }
+      Some(base_codec::json_obj(fs))
+    }
+    _ => None
+  }
+}
+
+/// Whether `now` says the same features on and off as `was`.
+pub fn workspace_features_same(was : Option[WorkspaceSettings], now : WorkspaceSettings) -> Bool {
+  let before = match was { Some(s) => s.features; None => [] }
+  if before.length() != now.features.length() { return false }
+  for i in 0..<before.length() {
+    if before[i].id != now.features[i].id || before[i].on != now.features[i].on { return false }
+  }
+  true
+}
+
 /// `workspaceSettingsOf`: a record as a device or station sends it, checked; `Err` says what is wrong (a
 /// `RecordRefusal`'s words).
 pub fn workspace_settings_of(raw : base_codec::Json) -> Result[WorkspaceSettings, String] {
@@ -43,19 +155,31 @@ pub fn workspace_settings_of(raw : base_codec::Json) -> Result[WorkspaceSettings
     Some(base_codec::Json::Bool(b)) => b
     _ => return Err("workspaceSettings: agyFileInput is a boolean")
   }
+  let features = match ws_features_of(base_codec::json_get(raw, "features")) {
+    Ok(fs) => fs
+    Err(why) => return Err(why)
+  }
   match (ws_count(base_codec::json_get(raw, "rev"), 1.0), ws_count(base_codec::json_get(raw, "at"), 0.0)) {
-    (Some(rev), Some(at)) => Ok(WorkspaceSettings::{ agy_file_input: agy, rev, at })
+    (Some(rev), Some(at)) => Ok(WorkspaceSettings::{ agy_file_input: agy, rev, at, features })
     _ => Err("workspaceSettings: rev and at are whole numbers")
   }
 }
 
-/// The record as it is written and sent.
+/// The record as it is written and sent (`features` only where one was said, as before there were any).
 pub fn workspace_settings_json(s : WorkspaceSettings) -> base_codec::Json {
-  base_codec::json_obj([
+  let out : Array[(String, base_codec::Json)] = [
     ("agyFileInput", base_codec::json_bool(s.agy_file_input)),
     ("rev", base_codec::json_int64(s.rev)),
     ("at", base_codec::json_int64(s.at)),
-  ])
+  ]
+  if s.features.length() > 0 {
+    let fs : Array[(String, base_codec::Json)] = []
+    for f in s.features {
+      fs.push((f.id, base_codec::json_obj([("on", base_codec::json_bool(f.on)), ("rev", base_codec::json_int64(f.rev)), ("at", base_codec::json_int64(f.at))])))
+    }
+    out.push(("features", base_codec::json_obj(fs)))
+  }
+  base_codec::json_obj(out)
 }
 
 fn ws_canonical(s : WorkspaceSettings) -> String {
@@ -67,15 +191,23 @@ pub fn workspace_settings_same(a : WorkspaceSettings, b : WorkspaceSettings) -> 
   ws_canonical(a) == ws_canonical(b)
 }
 
-/// `newerWorkspaceSettings`: the higher `rev`, then the later `at`, then one order for all.
+/// `newerWorkspaceSettings`: the higher `rev`, then the later `at`, then one order for all; each feature either says
+/// kept by its own, so neither side's word on one is lost to the other's on something else.
 pub fn newer_workspace_settings(a : WorkspaceSettings, b : WorkspaceSettings) -> WorkspaceSettings {
-  if a.rev != b.rev {
-    return if a.rev > b.rev { a } else { b }
+  let bare = fn(s : WorkspaceSettings) -> String {
+    ws_canonical(WorkspaceSettings::{ agy_file_input: s.agy_file_input, rev: s.rev, at: s.at, features: [] })
   }
-  if a.at != b.at {
-    return if a.at > b.at { a } else { b }
+  let first = if a.rev != b.rev {
+    a.rev > b.rev
+  } else if a.at != b.at {
+    a.at > b.at
+  } else {
+    bare(a) >= bare(b)
   }
-  if ws_canonical(a) >= ws_canonical(b) { a } else { b }
+  let top = if first { a } else { b }
+  let features = a.features.copy()
+  for f in b.features { ws_feature_put(features, f) }
+  WorkspaceSettings::{ agy_file_input: top.agy_file_input, rev: top.rev, at: top.at, features }
 }
 
 /// `said`: a record read, none where it is none or does not check.

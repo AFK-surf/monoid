@@ -3,9 +3,9 @@
 ## Mesh base isolation
 
 - The mesh base knows nothing of still.fail admission or routes so another program can run on it:
-  - `station/src/mesh/wire.ts`: lines and requests on a stream.
+  - `station/src/mesh/wire.ts`: requests on a stream, over the framing in `station/test/support/mesh/wire.ts`.
   - `station/src/mesh/door.ts`: control-stream hello, renewals, and one request per stream. Holds a refused hello until closed, or closes it with the refusal code and reason after `REFUSED_CLOSE_MS`.
-  - `station/src/mesh/endpoint.ts`: addon endpoint wrapper loaded from a caller-provided path (`STILLFAIL_MESH_NATIVE` and extras live in `station/src/mesh/native.ts`).
+  - `station/test/support/mesh/endpoint.ts`: addon endpoint wrapper loaded from a caller-provided path (`STILLFAIL_MESH_NATIVE` and extras live in `station/src/mesh/native.ts`).
   - `station/src/mesh/accept.ts`: accepts connections, serves them with the caller's handler (`station/src/mesh/mesh.ts` provides station protocols), and closes each with code 0 after serving finishes so writes arrive first.
 - `station/src/mesh/serve.ts` owns still.fail admission (credentials, locks, revocations) and request handling, passed to `door.ts` as `Admit`.
 - `scripts/mesh-base.ts` (run by `scripts/check.sh`) rejects imports from station business modules (including types) and any occurrence of still.fail's name in base files. Pass needed data as parameters.

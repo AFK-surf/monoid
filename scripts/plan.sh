@@ -93,20 +93,39 @@ linux_plan() {
   check_linux_bounded=$bounded
 }
 
+# Whether the jobs given, or any they need, run otherwise at the change's two commits, by pipeline.yml alone. When they
+# cannot be compared, they do.
+pipeline_differs() {
+  # (one path at a time, scripts/plan-covers.ts, there are no two commits)
+  if [ -n "${PLAN_SOURCE:-}" ] || ! [[ ${range:-} =~ ^([0-9a-f]{40})\.\.([0-9a-f]{40})$ ]]; then return 0; fi
+  local dir=${_plan_check_sh%/*} verdict
+  # (the base's file is fetched here when the checkout left it out)
+  verdict=$(bash "$dir/with-timeout.sh" 20 ruby --disable-gems "$dir/pipeline-closure.rb" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "$@") || return 0
+  [ "$verdict" != same ]
+}
+
 # Whether the change to .github/ reaches check-station or check-station-pr: an action they or the jobs they need use
 # (test/station-ci-plan.test.ts holds this list to the jobs), or what pipeline.yml says of those jobs, its two commits
-# compared. When they cannot be, it does. Their checkout leaves out every other file there but pion-station-main.yml,
+# compared (pipeline_differs). Their checkout leaves out every other file there but pion-station-main.yml,
 # which a test reads and its own workflow checks.
 station_ci() {
   if has '^\.github/actions/(natives|node|pion-cas|setup|setup-native-linux)/'; then return 0; fi
   if ! has '^\.github/workflows/pipeline\.yml$'; then return 1; fi
   # (main itself runs neither job)
-  if [ "${GITHUB_REF:-}" = refs/heads/main ] || [ -n "${PLAN_SOURCE:-}" ]; then return 0; fi
-  if ! [[ ${range:-} =~ ^([0-9a-f]{40})\.\.([0-9a-f]{40})$ ]]; then return 0; fi
-  local dir=${_plan_check_sh%/*} verdict
-  # (the base's file is fetched here when the checkout left it out)
-  verdict=$(bash "$dir/with-timeout.sh" 20 ruby --disable-gems "$dir/pipeline-closure.rb" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}") || return 0
-  [ "$verdict" != same ]
+  if [ "${GITHUB_REF:-}" = refs/heads/main ]; then return 0; fi
+  pipeline_differs check-station check-station-pr
+}
+
+# Whether a branch exercises the GitHub-hosted web and Mac release paths, without secrets or publishing: in the queue and
+# in a run by hand alike, when their CI changes. The jobs are those that read release_smoke in pipeline.yml
+# (test/station-ci-plan.test.ts holds this list to them). A release branch always does, and a run by hand when asked
+# (its release_smoke input, RELEASE_SMOKE here).
+release_ci() {
+  if [ "${GITHUB_REF:-}" = refs/heads/main ] || [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then return 1; fi
+  if [ "${RELEASE_SMOKE:-}" = true ] || [[ ${GITHUB_REF:-} == refs/heads/release/* ]] || [ "${range:-}" = all ]; then return 0; fi
+  if has '^(\.github/deploy\.sh$|\.github/actions/(setup|setup-mac|natives|pion-ui)/|scripts/release\.sh$)'; then return 0; fi
+  if ! has '^\.github/workflows/pipeline\.yml$'; then return 1; fi
+  pipeline_differs app-web static mac-build desktop-updater-mac desktop-build desktop
 }
 
 decide() {
@@ -235,9 +254,8 @@ decide() {
   pion_scale=false
   local pion_scale_excl='(_test\.pion$|_wbtest_test\.pion$|/(README|AGENTS|CLAUDE)\.md$|^pion/client-core/packages/(alloc_gate|live_shell_smoke|sqlite_shell)/)'
   if [ "${GITHUB_REF:-}" != refs/heads/main ] && { has '^(pion/client-core/(pion\.(toml|lock)$|scripts/(maint-sql|pion-scale-corpus-gen)\.mjs$|test/(pion-scale-[a-z.]+|wasm-sql-support|real-size-replay|scale-rpc-support)\.mjs$|test/chat-counts-scale\.ts$|test/scale/)|pion/(base|rules|sched)/pion\.(toml|lock)$|web/src/core/(sql-meter|wasm-sql)\.ts$|scripts/(scale-gate\.ts|plan\.sh)$|pion/app/TOOLCHAIN$|(package\.json|pnpm-lock\.yaml|\.node-version)$|\.github/workflows/(pipeline|scale-corpus)\.yml$|\.github/actions/pion-ui/)' || has_but '^(pion/(client-core|base|rules|sched)/packages/|pion/plugin_sdk/packages/plugin_proto/|pion/plugin_registry/packages/plugin_registry/|pion/station/packages/sqlite_ffi/)' "$pion_scale_excl"; }; then pion_scale=true; fi
-  # Exercise the GitHub-hosted web and Mac release paths, without secrets or publishing, when their CI changes.
   release_smoke=false
-  if [ "${GITHUB_REF:-}" != refs/heads/main ] && { [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] || has '^(\.github/workflows/pipeline\.yml$|\.github/deploy\.sh$|\.github/actions/(setup|natives|pion-ui)/|scripts/release\.sh$)'; }; then release_smoke=true; fi
+  if release_ci; then release_smoke=true; fi
   # The checks only a Mac can run (check-mac: Swift's still.fail Helper, the iOS app's product test, and Apple native
   # host tests; `check` runs them on Linux): only when one of them or CI's own files changed.
   check_mac=false
@@ -269,14 +287,14 @@ decide() {
   # Run the Windows on ARM64 PowerShell installer tests when any file in its transitive closure changes (without triggering a station release on main).
   win_installer_test=false
   if has '^(cloud/(package\.json|test/install-windows\.test\.ts|src/(install-windows|i18n|here)\.ts)|client/i18n/(brand\.ts|catalog/[^/]+/(common|cloud)\.json)|bin/stillfail\.ps1|\.node-version|scripts/plan\.sh)$' || has_but '^\.github/' "$standalone_wf"; then win_installer_test=true; fi
-  # Run the station's Windows tests (ui-windows, station-win-arm64) when only those tests change,
+  # Run the station's Windows tests (ui-windows, station-win-arm64) when only those tests, or the support modules they import, change,
   # which plan no station (and release none on main).
   station_windows_test=false
-  if has '^scripts/windows-checks\.ts$|^test/stillfail-admin-wrapper\.test\.ts$|^station/test/(runner-windows|terminals|job-cli|windows-handoff|remote-windows-paths|ui-live)\.test\.ts$|^pion/station-host/(tests/windows_lifecycle\.mjs|host_upkeep/native/command_win_test\.c|host_upkeep/native/memory_watch_win_test\.c|host_runtime/native/tree_win_test\.c|host_main/native/identity_win_test\.c)$'; then station_windows_test=true; fi
+  if has '^scripts/windows-checks\.ts$|^test/stillfail-admin-wrapper\.test\.ts$|^station/test/(runner-windows|terminals|job-cli|windows-handoff|remote-windows-paths|ui-live)\.test\.ts$|^station/test/support/|^pion/station-host/(tests/windows_lifecycle\.mjs|host_upkeep/native/command_win_test\.c|host_upkeep/native/memory_watch_win_test\.c|host_runtime/native/tree_win_test\.c|host_main/native/identity_win_test\.c)$'; then station_windows_test=true; fi
   # Run station-win-arm64-tests only when its transitive inputs (Node station, runner, pion-reader, cli, and its tests)
   # change, decoupling it from pion/station-host/, pion/station-main/, cloud/src/install*.ts, and release scripts.
   station_win_arm64_tests=false
-  if [ "${range:-}" = all ] || has '^(station/(src/|assets/|package\.json$|pnpm-lock\.yaml$|test/(setup-env\.mjs|reference/process\.ts|runner-windows\.test\.ts|terminals\.test\.ts|job-cli\.test\.ts)$)|shared/|client/shell/|libs/mesh-transport/|pion/rules/js/|client/whitespace\.ts$|vendor/|client/i18n/(catalog/[^/]+/station(\.refused)?\.json|brand\.ts|notice-code\.ts|notice-codes\.json|notice-edit-vectors\.json)$|client/Cargo\.(toml|lock)$|scripts/native\.ts$)' || has_but '^(pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/(build|ensure-pionc)\.sh$|packages/)|pion/cli/|pion/runner/(packages/|pion\.(toml|lock)$|scripts/build\.sh$)|pion/launcher/(launcher/|pion\.(toml|lock)$|scripts/build\.sh$)|pion/rules/packages/usage_summary/|pion/base/(packages/base_codec/|pion\.toml$))' '(_test\.(pion|c)$|-interop\.mjs$|/(AGENTS|CLAUDE|README)\.md$)'; then station_win_arm64_tests=true; fi
+  if [ "${range:-}" = all ] || has '^(station/(src/|assets/|package\.json$|pnpm-lock\.yaml$|test/support/|test/(setup-env\.mjs|reference/process\.ts|runner-windows\.test\.ts|terminals\.test\.ts|job-cli\.test\.ts)$)|shared/|client/shell/|libs/mesh-transport/|pion/rules/js/|client/whitespace\.ts$|vendor/|client/i18n/(catalog/[^/]+/station(\.refused)?\.json|brand\.ts|notice-code\.ts|notice-codes\.json|notice-edit-vectors\.json)$|client/Cargo\.(toml|lock)$|scripts/native\.ts$)' || has_but '^(pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/(build|ensure-pionc)\.sh$|packages/)|pion/cli/|pion/runner/(packages/|pion\.(toml|lock)$|scripts/build\.sh$)|pion/launcher/(launcher/|pion\.(toml|lock)$|scripts/build\.sh$)|pion/rules/packages/usage_summary/|pion/base/(packages/base_codec/|pion\.toml$))' '(_test\.(pion|c)$|-interop\.mjs$|/(AGENTS|CLAUDE|README)\.md$)'; then station_win_arm64_tests=true; fi
   # Branch PR non-blocking signal: run side rigs + locks-moved suites when the shared client auth/delta paths, station lock paths, or e2e harnesses
   # (e2e/, the Pion core's stdio driver they run) change.
   # Skip standalone check-base / check-linux runners when every changed path is proven a no-op for their heavy steps
@@ -363,7 +381,6 @@ decide() {
     check_mac=false
     helper_tests=false
     mac_build_macos=false
-    release_smoke=false
     windows_natives=false
     launcher_windows=false
     station_windows_test=false

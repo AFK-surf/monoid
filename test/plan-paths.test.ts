@@ -149,6 +149,7 @@ planTest("the station host's Windows tests alone run them on Windows, releasing 
     "station/test/windows-handoff.test.ts",
     "station/test/remote-windows-paths.test.ts",
     "station/test/ui-live.test.ts",
+    "station/test/support/mesh/endpoint.ts",
     "scripts/windows-checks.ts",
     "pion/station-host/tests/windows_lifecycle.mjs",
     "pion/station-host/host_upkeep/native/command_win_test.c",

@@ -7,8 +7,8 @@ import "signals"
 import "ui"
 import "view"
 
-// A workspace's own plugins in 设置 › 插件 (the core's `plugins` and `plugin` topics and `plugin.*` calls,
-// client/core-ts/src/views/plugins.ts): the list's group under the built-in ones, and one plugin's page. What they are
+// A workspace's own plugins in 设置 › Workspace › 插件 (the core's `plugins` and `plugin` topics and `plugin.*` calls,
+// client/core-ts/src/views/plugins.ts): the list on a page of its own, and one plugin's page. What they are
 // on a station (their state, a quarantine) is that station's: the list reads them of the one sfbase's plugins_station
 // picks, a plugin's page of the station its route names. Every word a state, a tier or a grant is said in is the
 // app's, matched whole here (never a key put together as it runs: gen-carried.mjs would not see it); what the station
@@ -295,7 +295,23 @@ pub fn workspace_plugins(core : settings::Core, here : () -> settings::Here) -> 
 }
 
 ///|
-/// Block `key` of 设置 › 插件 in `b`: the workspace's plugins' section (`ws-group`). In it, before their
+/// The workspace's plugins' page (`设置 › Workspace › 插件`), there while its plugins are on (sfbase's plugins_on): what the
+/// team installed, never the built-in ones, which are each device's (plugins_node); off, only who turns them on, and
+/// nothing of them read.
+pub fn ws_plugins_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
+  let theirs = workspace_plugins(core, here)
+  sf::page_node(v, fn() { sf::t("web-pages.plugins.title") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, lead=fn() { sf::t("web-pages.plugins.ws.lead") }, fn() {
+    if sfbase::plugins_on(here().workspace) { ["ws-group"] } else { ["off"] }
+  }, fn(b, key) {
+    match key {
+      "off" => sf::page_note_node(b, fn() { sf::t("web-pages.plugins.ask.featureOffNote") }, loc="src/sfpages/plugin_workspace.pion@stillfail")
+      _ => workspace_plugins_block_node(b, core, here, theirs, key)
+    }
+  })
+}
+
+///|
+/// Block `key` of 设置 › Workspace › 插件 in `b`: the workspace's plugins' section (`ws-group`). In it, before their
 /// rows, the card that says their registry no owner signed and why this device may change none of them.
 pub fn workspace_plugins_block_node(b : view::View, core : settings::Core, here : () -> settings::Here, p : WorkspacePlugins, key : String) -> Unit {
   let ws = fn() { here().workspace }
@@ -409,8 +425,8 @@ fn plugin_detail_views(pv : Option[codec::Json]) -> Array[(String, String)] {
 pub fn workspace_plugin_node(v : view::View, core : settings::Core, here : () -> settings::Here, station : String, id : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
   let ws = fn() { here().workspace }
   let read = fn() {
-    // (实验性功能's `plugins` off: nothing of it read, as a plugin gone)
-    if !sfbase::plugins_feature.get() {
+    // (the workspace's plugins off: nothing of it read, as a plugin gone)
+    if !sfbase::plugins_on(ws()) {
       return settings::Read::{ value: Some(codec::Json::Null), error: Option::None, version: 0 }
     }
     let (name, params) = sfbase::plugin_ask(ws(), station, id)
@@ -606,15 +622,15 @@ pub fn plugin_view_page_node(v : view::View, src : sfbase::Source, core : settin
     (core.topic)(name, params).get().value
   }
   let title = fn() {
-    // (实验性功能's `plugins` off: nothing of it read)
-    if !sfbase::plugins_feature.get() || ws() == "" || station == "" {
+    // (the workspace's plugins off: nothing of it read)
+    if !sfbase::plugins_on(ws()) || ws() == "" || station == "" {
       return view
     }
     let t = sfbase::plugin_view_of(ws(), station, id, view).title.get()
     if t != "" { t } else if pv() is Some(codec::Json::Object(_)) { plugin_name(pv()) } else { view }
   }
   let has_embed = fn() {
-    if !sfbase::plugins_feature.get() || ws() == "" || station == "" {
+    if !sfbase::plugins_on(ws()) || ws() == "" || station == "" {
       false
     } else {
       !(sfbase::plugin_view_of(ws(), station, id, view).embed.get() is sfbase::PluginViewEmbed::None)

@@ -67,8 +67,8 @@ fn archive_chat(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView)
   sfbase::leave_chat_back(r)
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("session", codec::Json::String(r.session)), ("archived", codec::Json::True)])
   match v.thread {
-    Some(th) => p.set("thread", codec::Json::Number(th, Option::None))
-    Option::None => ()
+    Some(th) if !v.thread_moved => p.set("thread", codec::Json::Number(th, Option::None))
+    _ => ()
   }
   sfbase::act(src, sfbase::tr("android-chat.archive.verb"), "archive/" + r.station + "/" + r.session, "chat.archive", codec::Json::Object(p), done=sf::t("web-main.chat.archivedNamed", args=[("title", v.title)]), done_action=sfbase::tr("android-chat.archived.undo"), done_run=sfbase::archive_undo(src, p), at_once=true)
 }

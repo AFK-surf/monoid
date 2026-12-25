@@ -203,7 +203,7 @@ fn pfh_run(n : Int) -> Unit {
   pf_must(f.sess.core.db.flush_soon() is sql::SqlResult::Ok(_), what + ": rolled back: flush overview")
   f.s.fail_commits = 1
   pfh_drain(f, what + ": rolled back", true)
-  let _ = f.h.rt.advance(2000)
+  let _ = f.h.rt.advance(4000)
   pfh_drain(f, what + ": rolled back", true)
   pf_must(f.s.fail_commits == 0, what + ": rolled back: the failure was not met")
   pf_must(pfh_marked(f, 1) == 0, what + ": rolled back: made again")

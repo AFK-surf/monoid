@@ -13,10 +13,9 @@ import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
-import { Store } from "../../../../station/src/store/store.ts";
-import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon, type Connection } from "../../../../station/test/support/mesh/endpoint.ts";
 import { adminRaw, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
-import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip, promptsIn } from "./fault-replica-retire-harness.ts";
+import { stationDir, plane, launch, given, readJson, binOf, emptyStore, fresh, setupRetireHarness, skip, promptsIn } from "./fault-replica-retire-harness.ts";
 
 const hasTestFilter = process.execArgv.some(
   (a) => a === "--test-name-pattern" || a.startsWith("--test-name-pattern=") || a === "--test-skip-pattern" || a.startsWith("--test-skip-pattern="),
@@ -734,7 +733,7 @@ test("blackbox HTTP: a station in no workspace refuses its chats' calls of outsi
   writeFileSync(script, SECOND_SERVER);
   const u = stationDir({ language: "en", profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }], mcpServers: { pub: { command: process.execPath, args: [script], env: { KIND: "pub" } } } });
   // (a chat of its own from before, its token known: a station in no workspace has no member door to make one)
-  Store.open(join(u.data, "stillfail.db"), join(u.data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never).close();
+  await emptyStore(u.data);
   const db = new DatabaseSync(join(u.data, "stillfail.db"));
   db.prepare("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('chat:c-unbound','ember','thread','claude','cc',?,'tok-unbound',?,?)").run(join(u.data, "sessions", "unbound"), Date.now(), Date.now());
   db.close();

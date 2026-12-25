@@ -245,28 +245,96 @@ fn overview_updates(us : Array[base_codec::Json], c : PresentClock) -> base_code
   base_codec::json_arr(out)
 }
 
-/// The caller has checked the whole overview. Keep its clock, but walk only the requested field.
-pub fn readable_station_part(raw : base_codec::Json, part : String, c : PresentClock) -> base_codec::Json {
-  let value = match part {
-    "updates" => match cj_get(raw, part) {
-      Some(base_codec::Json::Arr(us)) => overview_updates(us, c)
-      None => base_codec::json_arr([]) // Overview defaults this field.
-      _ => base_codec::Json::Null
+/// Typed `stationPart` from a validated overview (or a settings-only projection for `archiving`).
+/// `archiving`, `updates`, `copies` and `logins` construct structs directly; `machineLogins` temporarily
+/// reuses `logins_offered_inner` JSON until `present_profile_core` emits structs directly.
+pub fn readable_station_part_view(raw : base_codec::Json, part : String, c : PresentClock) -> Option[core_bus::TypedStationPart] {
+  if !cj_is_obj(raw) { return None }
+  match part {
+    "archiving" => match cj_get(raw, "archiving") {
+      Some(a) if cj_is_obj(a) && po_finite_num(a, "days").is_some() && po_finite_num(a, "slackDays").is_some() && cj_bool(a, "canEdit").is_some() =>
+      Some(core_bus::TypedStationPart::Archiving(archiving_shown(a, c.lang)))
+      _ => None
     }
-    "copies" => present_copies(cj_at(raw, part), c).unwrap_or(base_codec::Json::Null)
-    "logins" => cj_at(raw, part)
-    "machineLogins" => match cj_get(raw, part) {
+    "updates" => match cj_get(raw, "updates") {
+      Some(base_codec::Json::Arr(us)) => Some(core_bus::TypedStationPart::Updates(updates_shown(us, c.lang)))
+      None => Some(core_bus::TypedStationPart::Updates(core_bus::Rows::of([])))
+      _ => None
+    }
+    "copies" => match copies_shown(cj_at(raw, "copies"), c) {
+      Some(cp) => Some(core_bus::TypedStationPart::Copies(cp))
+      None => None
+    }
+    "logins" => match cj_get(raw, "logins") {
+      Some(base_codec::Json::Arr(_)) => Some(core_bus::TypedStationPart::Logins(core_bus::pending_logins_of(cj_at(raw, "logins"))))
+      _ => None
+    }
+    // Temporary boundary: reuses logins_offered_inner JSON until present_profile_core emits structs directly.
+    "machineLogins" => match cj_get(raw, "machineLogins") {
       Some(base_codec::Json::Arr(ls)) if ls.length() > 0 => {
         let profiles = cj_arr(raw, "profiles")
-        base_codec::json_arr(logins_offered_inner(ls, profiles, true))
+        let timed = present_times(base_codec::json_obj([("machineLogins", base_codec::json_arr(logins_offered_inner(ls, profiles, true)))]), c)
+        Some(core_bus::TypedStationPart::MachineLogins(core_bus::machine_logins_of(cj_at(timed, "machineLogins"))))
       }
-      Some(v) => v
-      None => if cj_is_obj(raw) { base_codec::json_arr([]) } else { base_codec::Json::Null }
+      Some(base_codec::Json::Arr(_)) => Some(core_bus::TypedStationPart::MachineLogins(core_bus::Rows::of([])))
+      None => Some(core_bus::TypedStationPart::MachineLogins(core_bus::Rows::of([])))
+      _ => None
     }
-    _ => return base_codec::Json::Null
+    _ => None
   }
-  let shown = present_times(base_codec::json_obj([(part, value)]), c)
-  station_part_from_shown(shown, part, c)
+}
+
+/// Typed `stationPart` extracted from an already-decorated and shaped overview.
+/// Temporary boundary: `profiles` and `machineLogins` read `present_profile_core` / `logins_offered_inner`
+/// decorated JSON until `present_profile_core` emits structs directly alongside `station` and `profiles`.
+pub fn station_part_from_shown_view(shown : base_codec::Json, part : String, c : PresentClock, conform : Bool = false) -> Option[core_bus::TypedStationPart] {
+  if !cj_is_obj(shown) { return None }
+  let read = fn() -> base_codec::Json { if conform { station_part_from_shown(shown, part, c) } else {
+    match cj_get(shown, part) {
+      Some(v) => v
+      None => if part == "machineLogins" || part == "updates" { base_codec::json_arr([]) } else { base_codec::Json::Null }
+    }
+  } }
+  let v = read()
+  match part {
+    "archiving" => match core_bus::archiving_of(v) {
+      Some(a) => Some(core_bus::TypedStationPart::Archiving(a))
+      None => None
+    }
+    "updates" => match v {
+      base_codec::Json::Arr(_) => Some(core_bus::TypedStationPart::Updates(core_bus::software_versions_of(v)))
+      _ => None
+    }
+    "copies" => match core_bus::copies_of(v) {
+      Some(cp) => Some(core_bus::TypedStationPart::Copies(cp))
+      None => None
+    }
+    "logins" => match v {
+      base_codec::Json::Arr(_) => Some(core_bus::TypedStationPart::Logins(core_bus::pending_logins_of(v)))
+      _ => None
+    }
+    "profiles" => match v {
+      base_codec::Json::Arr(_) => Some(core_bus::TypedStationPart::Profiles(core_bus::profiles_of(v)))
+      _ => None
+    }
+    "machineLogins" => match v {
+      base_codec::Json::Arr(_) => Some(core_bus::TypedStationPart::MachineLogins(core_bus::machine_logins_of(v)))
+      _ => None
+    }
+    _ => None
+  }
+}
+
+/// Typed `stationPart` from an optional overview (settings-only for `archiving` or full overview).
+pub fn station_part_view(overview : Option[base_codec::Json], station : String, part : String, c : PresentClock, settings_only : Bool = false) -> Option[core_bus::TypedStationPart] {
+  match overview {
+    Some(o) if settings_only && part == "archiving" => readable_station_part_view(o, "archiving", c)
+    Some(o) => {
+      let shown = if settings_only { decorate_overview(o, c, Some(station)) } else { overview_shown(o, c, station) }
+      station_part_from_shown_view(shown, part, c, conform=settings_only)
+    }
+    None => None
+  }
 }
 
 fn present_overview_inner(value : base_codec::Json, c : PresentClock, station : Option[String], fit_only : Bool) -> base_codec::Json {

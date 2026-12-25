@@ -30,7 +30,7 @@ fn ClientCore::evaluate_workspaces_topic(self : ClientCore, id : Int64, topic : 
     me_doc_override=me_override,
   ) {
     sql::SqlResult::Ok(j) => {
-      let own = self.ws_renamed_list(self.with_account_beta(j))
+      let own = self.ws_features_list(self.ws_renamed_list(self.with_account_beta(j)))
       let value = match self.workspaces_merge {
         Some(merge) => merge(own)
         None => own
@@ -61,7 +61,7 @@ pub fn ClientCore::own_workspaces_value(self : ClientCore) -> Option[base_codec:
     active_me_loaded=self.membership.cloud_me_loaded,
     me_doc_override=me_override,
   ) {
-    sql::SqlResult::Ok(j) => Some(self.ws_renamed_list(self.with_account_beta(j)))
+    sql::SqlResult::Ok(j) => Some(self.ws_features_list(self.ws_renamed_list(self.with_account_beta(j))))
     sql::SqlResult::Err(_) => None
   }
 }

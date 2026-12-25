@@ -74,8 +74,74 @@ pub fn ReverseBiOpener::from_mock(
   }
 }
 
+fn ReverseBiOpener::make_open(
+  self : ReverseBiOpener,
+  viewer : Viewer,
+  cancel : host_runtime::CancelToken,
+  token : Int64,
+  in_box : host_runtime::Mailbox[DuplexIn],
+  plane_done : Channel[Bool],
+  inbox : PlaneInbox,
+) -> MemberDuplexOpen {
+  MemberDuplexOpen::{
+    kind: MemberDuplexKind::Phone,
+    viewer,
+    viewer_key: self.viewer_key,
+    conn: self.conn,
+    method: "POST",
+    path: "/admin/api/adb",
+    headers: "{}",
+    head_json: "",
+    carry: "",
+    client_fin: false,
+    token: token,
+    cancel: cancel,
+    in_box: in_box,
+    plane_done: plane_done,
+    inbox: inbox,
+    reverse_reqs: None,
+    media: None,
+    media_token: 0L,
+    asked_at: clock_monotonic_us(),
+  }
+}
+
+// Closes the one-shot reply channel so any late plane send observes closure and cleans up,
+// and drains any Ok(...) that already raced into the buffer before close().
+fn ReverseBiOpener::abort_reply(
+  self : ReverseBiOpener,
+  w : World,
+  cancel : host_runtime::CancelToken,
+  reply : Channel[Result[(Int64, host_runtime::Mailbox[DuplexIn], Channel[Bool], Viewer), String]],
+) -> Unit {
+  reply.close()
+  match reply.try_recv() {
+    Ok(Some(Ok((token, in_box, plane_done, viewer)))) => {
+      self.make_open(viewer, cancel, token, in_box, plane_done, self.inbox).release_aborted(w)
+    }
+    _ => ()
+  }
+}
+
+fn ReverseBiOpener::abort_mock_reply(
+  self : ReverseBiOpener,
+  w : World,
+  viewer : Viewer,
+  cancel : host_runtime::CancelToken,
+  mreply : Channel[Result[(Int64, host_runtime::Mailbox[DuplexIn], Channel[Bool], PlaneInbox), String]],
+) -> Unit {
+  mreply.close()
+  match mreply.try_recv() {
+    Ok(Some(Ok((token, in_box, plane_done, inbox)))) => {
+      self.make_open(viewer, cancel, token, in_box, plane_done, inbox).release_aborted(w)
+    }
+    _ => ()
+  }
+}
+
 pub fn ReverseBiOpener::open(
   self : ReverseBiOpener,
+  w : World,
   cancel : host_runtime::CancelToken,
   timeout_ms : Int64,
 ) -> Result[MemberDuplexOpen, String] {
@@ -86,43 +152,44 @@ pub fn ReverseBiOpener::open(
     Some((viewer, ch)) => {
       let mreply : Channel[Result[(Int64, host_runtime::Mailbox[DuplexIn], Channel[Bool], PlaneInbox), String]] = Channel::new(1)
       if !ch.send((cancel, mreply)) {
+        mreply.close()
         return Err("phone reverse transport closed")
       }
       let deadline = clock_monotonic_us() + timeout_ms * 1000L
       while true {
-        if host_runtime::cancelled(cancel) { return Err("reverse tunnel cancelled") }
+        if host_runtime::cancelled(cancel) {
+          self.abort_mock_reply(w, viewer, cancel, mreply)
+          return Err("reverse tunnel cancelled")
+        }
         let rem_ms = (deadline - clock_monotonic_us() + 999L) / 1000L
-        if rem_ms <= 0L { host_runtime::cancel(cancel); return Err("the phone did not take the tunnel") }
+        if rem_ms <= 0L {
+          host_runtime::cancel(cancel)
+          self.abort_mock_reply(w, viewer, cancel, mreply)
+          return Err("the phone did not take the tunnel")
+        }
         let step = if rem_ms > 50L { 50L } else { rem_ms }
         match mreply.recv_timeout(step) {
           Ok(Some(Ok((token, in_box, plane_done, inbox)))) => {
-            return Ok(MemberDuplexOpen::{
-              kind: MemberDuplexKind::Phone,
-              viewer,
-              viewer_key: self.viewer_key,
-              conn: self.conn,
-              method: "POST",
-              path: "/admin/api/adb",
-              headers: "{}",
-              head_json: "",
-              carry: "",
-              client_fin: false,
-              token: token,
-              cancel: cancel,
-              in_box: in_box,
-              plane_done: plane_done,
-              inbox: inbox,
-              reverse_reqs: None,
-              media:None,
-              media_token:0L,
-              asked_at: clock_monotonic_us(),
-            })
+            let opened = self.make_open(viewer, cancel, token, in_box, plane_done, inbox)
+            if host_runtime::cancelled(cancel) {
+              mreply.close()
+              opened.release_aborted(w)
+              return Err("reverse tunnel cancelled")
+            }
+            return Ok(opened)
           }
-          Ok(Some(Err(e))) => return Err(e)
-          Ok(None) => return Err("phone connection closed")
+          Ok(Some(Err(e))) => {
+            mreply.close()
+            return Err(e)
+          }
+          Ok(None) => {
+            mreply.close()
+            return Err("phone connection closed")
+          }
           Err(_) => ()
         }
       }
+      self.abort_mock_reply(w, viewer, cancel, mreply)
       return Err("the phone did not take the tunnel")
     }
     None => ()
@@ -139,52 +206,49 @@ pub fn ReverseBiOpener::open(
     reply: reply,
   }) {
     host_runtime::cancel(cancel)
+    reply.close()
     return Err("station mesh plane stopped")
   }
   if !self.inbox.input.send(PlaneMessage::DuplexReadAck(0L)) {
     host_runtime::cancel(cancel)
+    self.abort_reply(w, cancel, reply)
     return Err("station mesh plane stopped")
   }
   let deadline = clock_monotonic_us() + timeout_ms * 1000L
   while true {
     if host_runtime::cancelled(cancel) {
+      self.abort_reply(w, cancel, reply)
       return Err("reverse tunnel cancelled")
     }
     let rem_ms = (deadline - clock_monotonic_us() + 999L) / 1000L
     if rem_ms <= 0L {
       host_runtime::cancel(cancel)
+      self.abort_reply(w, cancel, reply)
       return Err("the phone did not take the tunnel")
     }
     let step = if rem_ms > 50L { 50L } else { rem_ms }
     match reply.recv_timeout(step) {
       Ok(Some(Ok((token, in_box, plane_done, viewer)))) => {
-        return Ok(MemberDuplexOpen::{
-          kind: MemberDuplexKind::Phone,
-          viewer,
-          viewer_key: self.viewer_key,
-          conn: self.conn,
-          method: "POST",
-          path: "/admin/api/adb",
-          headers: "{}",
-          head_json: "",
-          carry: "",
-          client_fin: false,
-          token: token,
-          cancel: cancel,
-          in_box: in_box,
-          plane_done: plane_done,
-          inbox: self.inbox,
-          reverse_reqs: None,
-          media:None,
-          media_token:0L,
-          asked_at: clock_monotonic_us(),
-        })
+        let opened = self.make_open(viewer, cancel, token, in_box, plane_done, self.inbox)
+        if host_runtime::cancelled(cancel) {
+          reply.close()
+          opened.release_aborted(w)
+          return Err("reverse tunnel cancelled")
+        }
+        return Ok(opened)
       }
-      Ok(Some(Err(e))) => return Err(e)
-      Ok(None) => return Err("phone connection closed")
+      Ok(Some(Err(e))) => {
+        reply.close()
+        return Err(e)
+      }
+      Ok(None) => {
+        reply.close()
+        return Err("phone connection closed")
+      }
       Err(_) => ()
     }
   }
+  self.abort_reply(w, cancel, reply)
   Err("the phone did not take the tunnel")
 }
 

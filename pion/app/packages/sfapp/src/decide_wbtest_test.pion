@@ -919,3 +919,57 @@ test "小屏: 归档当前对话回到上一个路由，不跳到其他对话" {
     panic(errs.join(" | "))
   }
 }
+
+///|
+test "narrow archive_chat omits thread on a moved chat and keeps thread on an unmoved chat (including undo)" {
+  for moved in [true, false] {
+    let calls : Array[Made] = []
+    let t = fake_core(calls, over=fn(name, topic) {
+      guard name == "chat" && topic.value is Some(codec::Json::Object(raw)) else { return topic }
+      let chat = raw.copy()
+      chat.set("archivable", codec::Json::True)
+      chat.set("archived", codec::Json::False)
+      chat.set("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(42.0, Option::None))])))
+      if moved {
+        chat.set("threadMoved", codec::Json::True)
+        chat.set("threadStation", codec::Json::String("ws1/st2"))
+      }
+      sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(chat)) }
+    })
+    t.click(.Button, label=sfbase::tr("android-chat.archive"))
+    t.run_for(ui::move_most_ms)
+    let archived = named(calls, "chat.archive")
+    if archived.length() != 1 {
+      panic("moved=\{moved}: expected 1 chat.archive call, got \{archived.length()}")
+    }
+    let p = Some(archived[0].params)
+    if settings::text(p, "station") != "ws1/st1" || settings::text(p, "session") != "s-c1" || !settings::flag(p, "archived") {
+      panic("moved=\{moved}: archive call must carry origin station, origin session, and archived=true: " + archived[0].params.stringify())
+    }
+    if moved {
+      if settings::field(p, "thread") is Some(_) {
+        panic("moved=true: archive call must omit destination thread: " + archived[0].params.stringify())
+      }
+    } else if settings::number(p, "thread") != 42.0 {
+      panic("moved=false: archive call must keep thread 42: " + archived[0].params.stringify())
+    }
+    (archived[0].done)(Ok(codec::Json::Object(collections::ordered_map_new())))
+    t.tap_text(sfbase::tr("android-chat.archived.undo"))
+    t.run_for(ui::move_most_ms)
+    let all = named(calls, "chat.archive")
+    if all.length() != 2 {
+      panic("moved=\{moved}: expected 2 chat.archive calls after undo, got \{all.length()}")
+    }
+    let undo_p = Some(all[1].params)
+    if settings::text(undo_p, "station") != "ws1/st1" || settings::text(undo_p, "session") != "s-c1" || settings::flag(undo_p, "archived") {
+      panic("moved=\{moved}: undo call must carry origin station, origin session, and archived=false: " + all[1].params.stringify())
+    }
+    if moved {
+      if settings::field(undo_p, "thread") is Some(_) {
+        panic("moved=true: undo call must omit destination thread: " + all[1].params.stringify())
+      }
+    } else if settings::number(undo_p, "thread") != 42.0 {
+      panic("moved=false: undo call must keep thread 42: " + all[1].params.stringify())
+    }
+  }
+}

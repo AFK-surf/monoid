@@ -1,4 +1,4 @@
-import { local } from "../../../../client/calendar.ts";
+import { local, remEuclid } from "../../../../client/calendar.ts";
 // The console's 中继 page (`adminRelays`): how loaded still.fail's relays are, from what still.fail cloud worked out of
 // their counters (GET /v1/admin/relays, cloud/src/relay-load-view.ts): the numbers now, and a chart over a day or a week.
 // And a card of the same shape for still.fail cloud's Directory, of what it counts of itself (cloud/src/directory.ts
@@ -29,13 +29,18 @@ export const peak = (series: (number | null)[][]) => Math.max(0, ...series.flat(
 
 /** Where its x axis is marked: every six hours over a day, every midnight over a week, in local time. */
 export function ticks(start: number, step: number, count: number, range: Range, offsetMin: number): { index: number; label: string }[] {
+  if (step <= 0) return [];
   const out: { index: number; label: string }[] = [];
+  // The cloud aligns buckets to UTC. At UTC+05:30, local midnight is half a step before an hourly sample.
+  const shift = remEuclid(offsetMin * 60, step);
   for (let i = 0; i < count; i++) {
-    const ms = (start + i * step) * 1000;
+    const index = i - shift / step;
+    if (index < 0) continue;
+    const ms = (start + i * step - shift) * 1000;
     const [, month, day, , hour, minute] = local(ms, offsetMin);
     if (minute !== 0) continue;
-    if (range === "day" && hour % 6 === 0) out.push({ index: i, label: format.clock(ms, offsetMin) });
-    if (range === "week" && hour === 0) out.push({ index: i, label: `${month}/${day}` });
+    if (range === "day" && hour % 6 === 0) out.push({ index, label: format.clock(ms, offsetMin) });
+    if (range === "week" && hour === 0) out.push({ index, label: `${month}/${day}` });
   }
   return out;
 }

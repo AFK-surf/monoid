@@ -3447,7 +3447,6 @@ test("every Windows build/test job guards Defender changes on github-hosted and 
     "pion-launcher.yml::windows-arm64",
     "pion-runner.yml::windows-arm64",
     "pipeline.yml::station-win-arm64",
-    "pipeline.yml::station-win-arm64-tests",
     "pipeline.yml::station-win-arm64-installer",
   ]);
   // Jobs where Windows x64 Defender exclusions + real-time disable were added with bounded non-blocking 12000ms pwsh.

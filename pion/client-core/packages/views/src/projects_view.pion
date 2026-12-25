@@ -203,18 +203,21 @@ fn parse_snap_cursor(cursor : String) -> Option[(String, Int)] {
 
 fn digits_of(s : String) -> Option[Int] {
   let bs = s.to_bytes()
-  if bs.length() == 0 || bs.length() > 15 {
+  if bs.length() == 0 || bs.length() > 10 {
     return None
   }
-  let mut n = 0
+  let mut n = 0L
   for i in 0..<bs.length() {
     let c = bs[i].to_int()
     if c < 48 || c > 57 {
       return None
     }
-    n = n * 10 + (c - 48)
+    n = n * 10L + (c - 48).to_int64()
+    if n > 2147483647L {
+      return None
+    }
   }
-  Some(n)
+  Some(n.to_int())
 }
 
 fn json_bytes(v : base_codec::Json) -> Int {

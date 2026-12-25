@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type { WebSocket } from "ws";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { relayRecordOf, signRelayRecord } from "../../../../station/src/mesh/relay-records.ts";
 import { ENROLLMENT_ALPN, workspaceScope } from "../../../../station/src/mesh/enrollment-door.ts";
 import { LineReader, makeGrantKeysAndSigner, writeLine } from "./member-door.ts";

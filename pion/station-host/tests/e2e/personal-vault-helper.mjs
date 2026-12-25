@@ -7,8 +7,8 @@ import { createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, si
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { entryHash, signedBytes as lockBytes } from "../../../../shared/lock.ts";
-import { TAG, encryptWith, grantContext, itemContext, keyContext, newBoxPair, openSeal, saveContext, seal, signedBytes } from "../../../../station/src/vault/crypto.ts";
-import { VaultStore } from "../../../../station/src/vault/store.ts";
+import { TAG, encryptWith, grantContext, itemContext, keyContext, newBoxPair, openSeal, saveContext, seal, signedBytes } from "../../../../station/test/support/vault/crypto.ts";
+import { VaultStore } from "../../../../station/test/support/vault/store.ts";
 
 /** An Ed25519 key: its hex, its id (`ed25519:<hex>`) and a signer. */
 export function edKey() {

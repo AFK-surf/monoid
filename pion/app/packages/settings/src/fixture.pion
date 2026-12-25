@@ -422,6 +422,13 @@ pub fn fixture_runs_none(model : String) -> Unit {
 // moved to 00_init_order.pion: fx_agy_file_input
 
 ///|
+/// What made-up workspace `ws`'s managers said is on for everyone in it, as its row of `workspaces` says it (`features`);
+/// none where they said nothing.
+pub fn fixture_ws_features(ws : String) -> Option[codec::Json] {
+  collections::opt_map(fx_ws_features.get(ws), fn(m) { codec::Json::Object(m) })
+}
+
+///|
 fn ensure_fx_git_identities() -> Unit {
   if !fixture_open.git_identities_ready {
     fixture_open.git_identities_ready = true
@@ -469,6 +476,7 @@ fn fixture_reset() -> Unit {
   fx_git_outdated.v = []
   fx_git_error.v = ""
   fx_agy_file_input.clear()
+  fx_ws_features.clear()
   fx.names.clear()
   fx.archive_offers = true
   fx_connect_stations.clear()
@@ -1309,7 +1317,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-stations-tasks-theirs" => fx.willow_theirs = true
     "settings-stations-tasks-doing" => fx_rigs.mode_doing = true
     // (the workspace's plugins with Willow, their station, away: sffixture's plugins_fixture.pion)
-    "settings-plugins-offline" | "settings-plugin-offline" => fx.willow_away = true
+    "settings-ws-plugins-offline" | "settings-plugin-offline" => fx.willow_away = true
     "settings-station-away" => {
       fx.willow_away = true
       station_parts.put("ws1/st1", "settings")
@@ -2086,7 +2094,8 @@ pub fn fixture_page(mode : String) -> String {
     // (the workspace's plugins as a member sees them, with their registry no owner signed, with Willow away and
     // more than a page of them: sffixture's plugins_fixture.pion; one of them quarantined on Willow, as an owner, as a
     // member and with Willow away)
-    "settings-plugins-member" | "settings-plugins-resign" | "settings-plugins-offline" | "settings-plugins-many" | "settings-plugins-off" => "plugins"
+    "settings-ws-plugins-member" | "settings-ws-plugins-resign" | "settings-ws-plugins-offline" | "settings-ws-plugins-many" => "ws-plugins"
+    "settings-plugins-off" => "plugins"
     "settings-plugin-quarantined" | "settings-plugin-member" | "settings-plugin-offline" => "plugin:st1#dev.example.audit-hook"
     "settings-backup-station" | "settings-backup-station-joined" | "settings-backup-station-moved" | "settings-backup-station-moved-short" | "settings-backup-station-held" | "settings-backup-station-light" | "settings-backup-compact" | "settings-backup-s3-form" | "settings-backup-s3-form-partial" | "settings-backup-restore-s3" => "backup:ws1/st1"
     "settings-station-mark" | "settings-station-gpu" | "settings-station-gpu-many" | "settings-station-env" | "settings-station-processes" | "settings-station-lower" | "settings-station-versions" | "settings-station-update-failed" | "settings-station-updated" | "settings-station-back" | "settings-station-back-held" | "settings-station-override" | "settings-station-network" | "settings-station-away" | "settings-station-away-overview" | "settings-station-away-relays" | "settings-station-away-network" | "settings-station-legacy" | "settings-station-copies" | "settings-station-copies-alone" | "settings-station-copies-config" | "settings-station-copies-s3-form" | "settings-station-restore" | "settings-station-restore-offer" | "settings-station-restore-confirm" | "settings-station-restore-confirm-long" | "settings-station-restore-s3" | "settings-station-restored" | "settings-station-retire" | "settings-station-retire-panel" | "settings-station-retire-panel-pick" | "settings-station-retire-panel-none" | "settings-station-retire-panel-joined" | "settings-station-retire-panel-long" | "settings-station-retire-sending" | "settings-station-retire-sent" | "settings-station-retire-sent-failed" | "settings-station-retire-quiet" | "settings-station-retire-failed" | "settings-station-retire-accounts" | "settings-station-retire-done" | "settings-station-retire-done-left" | "settings-station-taking" | "settings-station-terminals" =>
@@ -2508,12 +2517,12 @@ fn fx_profiles() -> Array[codec::Json] {
     // Google accounts signed in to (settings-profiles-google): a company's on Gemini Enterprise, a person's on Ultra 5x,
     // their plans as the station's check says them
     for g in [("gw", "lin@company.example", "Enterprise Ultra"), ("gp", "lin@gmail.example", if fx_google_ultra.v { "Ultra 20x" } else { "Ultra 5x" })] {
-      profiles.push(fx_profile(g.0, g.1, "subscription", "green", "可用", "google", "Google 订阅", collections::arr_concat([("runtime", str("agy")), ("runtimes", codec::Json::Array([str("agy")])), ("email", str(g.1)), ("planText", str(g.2)), ("signInProvider", str("Google")), ("signInKind", str("google")), ("usesText", str("Antigravity CLI")), ("usedBy", codec::Json::Array([])), ("directQuota", (if (g.0 == "gp" && fx_google_direct.v) { codec::Json::True } else { codec::Json::False })), ("quota", obj([("state", str("ok")), ("windows", codec::Json::Array([fx_window("5 小时 · Gemini", "Gemini 5H", 99, "1 小时后恢复", "Gemini"), fx_window("每周 · Gemini", "Gemini W", 76, "3 天后恢复", "Gemini"), fx_window("5 小时 · Claude / GPT", "Claude / GPT 5H", 100, "3 小时后恢复", "Claude / GPT"), fx_window("每周 · Claude / GPT", "Claude / GPT W", 49, "3 天后恢复", "Claude / GPT")]))]))], if g.0 == "gp" { fx_team_limit() } else { [] })))
+      profiles.push(fx_profile(g.0, g.1, "subscription", "green", "可用", "google", "Google 订阅", collections::arr_concat([("runtime", str("agy")), ("runtimes", codec::Json::Array([str("agy")])), ("email", str(g.1)), ("planText", str(g.2)), ("signInProvider", str("Google")), ("signInKind", str("google")), ("usesText", str("Antigravity CLI")), ("usedBy", codec::Json::Array([])), ("directQuota", (if (g.0 == "gp" && fx_google_direct.v) { codec::Json::True } else { codec::Json::False })), ("quota", obj([("state", str("ok")), ("checkedAt", codec::Json::Number(0.0, Option::None)), ("windows", codec::Json::Array([fx_window("5 小时 · Gemini", "Gemini 5H", 99, "1 小时后恢复", "Gemini"), fx_window("每周 · Gemini", "Gemini W", 76, "3 天后恢复", "Gemini"), fx_window("5 小时 · Claude / GPT", "Claude / GPT 5H", 100, "3 小时后恢复", "Claude / GPT"), fx_window("每周 · Claude / GPT", "Claude / GPT W", 49, "3 天后恢复", "Claude / GPT")]))]))], if g.0 == "gp" { fx_team_limit() } else { [] })))
     }
   }
   if fx_colab_profiles.v {
-    profiles.push(fx_profile("gp-colab", "lin@gmail.example", "subscription", "green", "可用", "agy", "Google", [("runtime", str("agy")), ("runtimes", codec::Json::Array([str("agy")])), ("email", str("lin@gmail.example")), ("planText", str("Ultra 5x")), ("signInProvider", str("Google")), ("signInKind", str("google")), ("usesText", str("Antigravity CLI")), ("usedBy", codec::Json::Array([])), ("quota", obj([("state", str("ok")), ("windows", codec::Json::Array([fx_window("5 小时 · Gemini", "Gemini 5H", 99, "1 小时后恢复", "Gemini"), fx_window("每周 · Gemini", "Gemini W", 76, "3 天后恢复", "Gemini")]))]))]))
-    profiles.push(fx_profile("colab", "lin@colab.example", "service", "green", "可用", "colab", "Google Colab", [("runtime", codec::Json::Null), ("service", str("colab")), ("runtimes", codec::Json::Array([])), ("email", str("lin@colab.example")), ("access", obj([("kind", str("service")), ("key", str("")), ("service", str("colab")), ("login", codec::Json::True)])), ("providerName", str("Google Colab")), ("providerMark", str("colab")), ("signInProvider", str("Google Colab")), ("signInKind", str("colab")), ("kindText", str("Google Colab")), ("usesText", str("Google Colab GPU 算力")), ("planText", str("")), ("models", codec::Json::Array([])), ("available", codec::Json::Array([])), ("added", codec::Json::Array([])), ("series", codec::Json::Array([])), ("modelsText", str("")), ("canAddModel", codec::Json::False), ("decisionOnly", codec::Json::False), ("decisionModels", codec::Json::Array([])), ("usedBy", codec::Json::Array([])), ("share", codec::Json::Null), ("shareable", codec::Json::False), ("shareRefusal", str("Google Colab 算力账号仅保存在所属 station 上，不支持跨 station 分享")), ("check", obj([("state", str("ok")), ("detail", str("已登录，lin@colab.example")), ("models", codec::Json::Null), ("time", obj([("checkedAt", obj([("ago", str("刚刚"))]))]))])), ("quota", obj([("state", str("ok")), ("windows", codec::Json::Array([])), ("credits", obj([("hasCredits", codec::Json::True), ("unlimited", codec::Json::False), ("balance", str("2500.00 CU"))])), ("creditsText", str("2,500 CU")), ("detail", str("2 台运行中 · 24.70 CU/h")), ("machines", codec::Json::Array([fx_colab_first_machine(), obj([("id", str("gpu-g4-s-c3d4")), ("title", str("NVIDIA RTX PRO 6000 Blackwell")), ("note", str("G4 · 显存 96 GB · 不是这台 station 启动的")), ("usage", str("12.35 CU/h"))])])), ("time", obj([("checkedAt", obj([("ago", str("刚刚"))]))]))]))]))
+    profiles.push(fx_profile("gp-colab", "lin@gmail.example", "subscription", "green", "可用", "agy", "Google", [("runtime", str("agy")), ("runtimes", codec::Json::Array([str("agy")])), ("email", str("lin@gmail.example")), ("planText", str("Ultra 5x")), ("signInProvider", str("Google")), ("signInKind", str("google")), ("usesText", str("Antigravity CLI")), ("usedBy", codec::Json::Array([])), ("quota", obj([("state", str("ok")), ("checkedAt", codec::Json::Number(0.0, Option::None)), ("windows", codec::Json::Array([fx_window("5 小时 · Gemini", "Gemini 5H", 99, "1 小时后恢复", "Gemini"), fx_window("每周 · Gemini", "Gemini W", 76, "3 天后恢复", "Gemini")]))]))]))
+    profiles.push(fx_profile("colab", "lin@colab.example", "service", "green", "可用", "colab", "Google Colab", [("runtime", codec::Json::Null), ("service", str("colab")), ("runtimes", codec::Json::Array([])), ("email", str("lin@colab.example")), ("access", obj([("kind", str("service")), ("key", str("")), ("service", str("colab")), ("login", codec::Json::True)])), ("providerName", str("Google Colab")), ("providerMark", str("colab")), ("signInProvider", str("Google Colab")), ("signInKind", str("colab")), ("kindText", str("Google Colab")), ("usesText", str("Google Colab GPU 算力")), ("planText", str("")), ("models", codec::Json::Array([])), ("available", codec::Json::Array([])), ("added", codec::Json::Array([])), ("series", codec::Json::Array([])), ("modelsText", str("")), ("canAddModel", codec::Json::False), ("decisionOnly", codec::Json::False), ("decisionModels", codec::Json::Array([])), ("usedBy", codec::Json::Array([])), ("share", codec::Json::Null), ("shareable", codec::Json::False), ("shareRefusal", str("Google Colab 算力账号仅保存在所属 station 上，不支持跨 station 分享")), ("check", obj([("state", str("ok")), ("detail", str("已登录，lin@colab.example")), ("models", codec::Json::Null), ("time", obj([("checkedAt", obj([("ago", str("刚刚"))]))]))])), ("quota", obj([("state", str("ok")), ("checkedAt", codec::Json::Number(0.0, Option::None)), ("windows", codec::Json::Array([])), ("credits", obj([("hasCredits", codec::Json::True), ("unlimited", codec::Json::False), ("balance", str("2500.00 CU"))])), ("creditsText", str("2,500 CU")), ("detail", str("2 台运行中 · 24.70 CU/h")), ("machines", codec::Json::Array([fx_colab_first_machine(), obj([("id", str("gpu-g4-s-c3d4")), ("title", str("NVIDIA RTX PRO 6000 Blackwell")), ("note", str("G4 · 显存 96 GB · 不是这台 station 启动的")), ("usage", str("12.35 CU/h"))])])), ("time", obj([("checkedAt", obj([("ago", str("刚刚"))]))]))]))]))
   }
   if fx_acp_profile.v {
     profiles.push(fx_profile("acp1", "Internal ACP", "env", "green", "可用", "acp", "自定义 ACP Harness", [("runtime", str("acp")), ("runtimes", codec::Json::Array([str("acp")])), ("access", obj([("kind", str("env")), ("key", str("")), ("login", codec::Json::False)])), ("acp", obj([("command", str("/usr/local/bin/custom-acp")), ("args", codec::Json::Array([str("--acp"), str("--stdio")]))])), ("env", codec::Json::Array([obj([("key", str("ACP_API_KEY")), ("secret", codec::Json::True), ("value", str("••••"))]), obj([("key", str("ACP_ENDPOINT")), ("secret", codec::Json::False), ("value", str("••••"))])])), ("kindText", str("自定义 ACP Harness")), ("usesText", str("")), ("models", codec::Json::Array([])), ("available", codec::Json::Array([])), ("added", codec::Json::Array([])), ("series", codec::Json::Array([])), ("modelsText", str("")), ("canAddModel", codec::Json::True), ("share", codec::Json::Null), ("shareable", codec::Json::False), ("usedBy", codec::Json::Array([])), ("check", obj([("state", str("ok")), ("detail", str("已就绪 · Internal ACP v1.2")), ("models", codec::Json::Null), ("time", obj([("checkedAt", obj([("ago", str("刚刚"))]))]))])), ("quota", obj([("state", str("unsupported")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))]))]))
@@ -2528,7 +2537,7 @@ fn fx_profiles() -> Array[codec::Json] {
   }
   if fx_profile_states.v {
     let blocked = obj([("title", str("服务商拒绝了这个账号")), ("detail", str("账号已被服务商暂停")), ("next", str("在服务商处解除暂停后重新查询额度")), ("action", str("quota")), ("label", str("重新查询额度"))])
-    profiles.push(fx_profile("st-bob", "bob@example.com", "subscription", "red", "被服务商停用", "claude", "Claude 订阅", [("stateKind", str("provider")), ("email", str("bob@example.com")), ("planText", str("Max 5x")), ("trouble", blocked), ("quota", obj([("state", str("blocked")), ("detail", str("账号已被服务商暂停")), ("windows", codec::Json::Array([]))])), ("usedBy", codec::Json::Array([]))]))
+    profiles.push(fx_profile("st-bob", "bob@example.com", "subscription", "red", "被服务商停用", "claude", "Claude 订阅", [("stateKind", str("provider")), ("email", str("bob@example.com")), ("planText", str("Max 5x")), ("trouble", blocked), ("quota", obj([("state", str("blocked")), ("detail", str("账号已被服务商暂停")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))])), ("usedBy", codec::Json::Array([]))]))
     profiles.push(fx_profile("st-cat", "cat@example.com", "subscription", "amber", "已被 AFK Pool 停用", "claude", "Claude 订阅", [("stateKind", str("host")), ("email", str("cat@example.com")), ("planText", str("Max 20x")), ("enabled", codec::Json::False), ("usable", codec::Json::False), ("share", obj([("id", str("sh-pool1")), ("role", str("user")), ("host", str("pool1")), ("origin", str("pool")), ("poolName", str("AFK Pool")), ("allow", codec::Json::Null), ("reachable", codec::Json::True), ("hostOff", codec::Json::True)])), ("usedBy", codec::Json::Array([]))]))
     profiles.push(fx_profile("st-dan", "dan@example.com", "subscription", "neutral", "手动停用", "claude", "Claude 订阅", [("stateKind", str("manual")), ("email", str("dan@example.com")), ("planText", str("Pro")), ("enabled", codec::Json::False), ("usable", codec::Json::False), ("usedBy", codec::Json::Array([]))]))
     profiles.push(fx_profile("st-eve", "eve@example.com", "subscription", "neutral", "手动停用", "chatgpt", "ChatGPT 订阅", [("stateKind", str("manual")), ("email", str("eve@example.com")), ("planText", str("Plus")), ("enabled", codec::Json::False), ("usable", codec::Json::False), ("usedBy", codec::Json::Array([]))]))
@@ -5535,7 +5544,15 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
         Some(codec::Json::String(w)) if w != "" => w
         _ => "ws1"
       }
-      fx_agy_file_input.set(ws_id, flag(p, "agyFileInput"))
+      if field(p, "agyFileInput") is Some(_) { fx_agy_file_input.set(ws_id, flag(p, "agyFileInput")) }
+      match field(p, "features") {
+        Some(codec::Json::Object(fs)) => {
+          let kept = fx_ws_features.get(ws_id).unwrap_or(collections::ordered_map_new())
+          collections::ordered_map_each(fs, fn(k, v) { kept.set(k, v) })
+          fx_ws_features.set(ws_id, kept)
+        }
+        _ => ()
+      }
       fx_changed()
       Some(Ok(obj([("ok", codec::Json::True), ("seq", codec::Json::Number(2.0, Option::None))])))
     }

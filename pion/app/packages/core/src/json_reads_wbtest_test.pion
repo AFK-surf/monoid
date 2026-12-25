@@ -34,7 +34,7 @@ fn jr_value(s : Sub) -> codec::Json {
 fn jr_read(v : codec::Json, kind : String, n : Array[Int]) -> Unit {
   json_read_once(v, kind, fn() {
     n[0] += 1
-    match core_bus::typed_station_part_from_base("machineLogins", base_codec::Json::Arr([])) { Some(sp) => Some(core_bus::TypedView::StationPart(sp)); Option::None => Option::None }
+    core_bus::view_read("stationPart machineLogins", "[]")
   }) |> ignore
 }
 

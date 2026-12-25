@@ -137,3 +137,17 @@ test "a chat's things as sent are ChatThingsView: none, one of each kind, number
   guard clamped.pulls.items.length() == 2 && clamped.pulls.items[0].number == 2147483647 && clamped.pulls.items[1].number == 2147483647 &&
   clamped.pulls.items[0].checks_failed == 0 else { panic("clamped pull") }
 }
+
+test "a job's log as sent is JobLogView: empty, row-only, styled lines, non-finite outputAt omitted" {
+  let empty = present::job_log_view(present::log_logged(None, "", base_codec::json_null()), 1000.0, 400.0, "en")
+  ans_is("JobLogView", "jobLog", core_bus::TypedView::JobLog(empty), "empty", full=false)
+  let kept = present::log_logged(None, "\u{1b}[1;32mok\u{1b}[0m line\nplain", base_codec::json_int64(1000L))
+  let row = present::job_log_view(kept, 2000.0, 1.0, "en")
+  if row.lines.is_some() { panic("row should omit lines") }
+  ans_is("JobLogView", "jobLog", core_bus::TypedView::JobLog(row), "row", full=false)
+  let full = present::job_log_view(kept, 2000.0, 400.0, "en")
+  ans_is("JobLogView", "jobLog", core_bus::TypedView::JobLog(full), "full", full=false)
+  let bad = present::job_log_view(present::log_logged(None, "x", base_codec::Json::Num(1.0 / 0.0, "")), 2000.0, 400.0, "en")
+  if bad.output_at.is_some() { panic("non-finite outputAt must be omitted") }
+  ans_is("JobLogView", "jobLog", core_bus::TypedView::JobLog(bad), "non-finite", full=false)
+}

@@ -322,9 +322,9 @@ fn profile_models_off(prof : station_drivers::Profile) -> Array[String] {
 // one snapshot of the share's slots (`view`), never from the file again.
 // An account whose check failed (not one signed out) is left out too, but with `allow_failed_check`: a check that
 // did not go through says nothing of the account, and the pick still runs on it (`select_profile`).
-fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, active : Map[String,Int], view : Map[String,String], now_ms : Int64, allow_failed_check~ : Bool = false) -> Array[UsableAccount] {
+fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, active : Map[String,Int], view : Map[String,String], now_ms : Int64, allow_failed_check~ : Bool = false, snap~ : Option[ProfileStatusSnapshot] = None) -> Array[UsableAccount] {
   let off = string_items(prop(cfg,"disabledRuntimes"))
-  let snap = ProfileStatusSnapshot::load(db)
+  let snap = ProfileStatusSnapshot::given_or_load(snap, db)
   let loads = account_loads(snap,cfg,owner.data,active,view)
   let out : Array[UsableAccount] = []
   let console_only = view.get("pool:profile_mode") == Some("console_only") || is_console_only_mode(owner.borrow.share)
@@ -498,15 +498,19 @@ fn enabled_runtimes_in(cfg : base_codec::Json, home : Option[String], ws : Strin
 // then, so a station with no cap tells nobody of every turn), and each workspace's turns where its policy holds people
 // to a fair share (`fairShare`). None where config.json, a workspace's policy or its turns' chats cannot be read: what
 // was said stands.
-fn account_summaries_text(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, now_ms : Int64, phase~ : (Int) -> Unit = fn(_ : Int) -> Unit { }) -> Option[String] {
+fn account_summaries_text(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, now_ms : Int64, phase~ : (Int) -> Unit = fn(_ : Int) -> Unit { }, snap~ : Option[ProfileStatusSnapshot] = None, kept~ : Option[KeptProfileStatus] = None) -> Option[String] {
   phase(PHASE_SUMMARY_CONFIG)
   let cfg = match failover_disk_json(w_opt,owner.data + "/config.json") { Ok(c) => c; Err(_) => return None }
   let home = failover_home_ws(w_opt,owner.data)
   let (here,workspaces) = sched_here(owner.data)
   phase(PHASE_SUMMARY_ACCOUNTS)
   let (held,queued_total,_) = backlog_by_account(db,owner)
-  let snap = ProfileStatusSnapshot::load(db)
-  let usable = usable_profiles(db,owner,cfg,held,owner.borrow.slots_snapshot(),now_ms)
+  let snap = match (snap, kept) {
+    (Some(s), _) => s
+    (None, Some(k)) => k.load(db)
+    (None, None) => ProfileStatusSnapshot::load(db)
+  }
+  let usable = usable_profiles(db,owner,cfg,held,owner.borrow.slots_snapshot(),now_ms,snap=Some(snap))
   let egress = station_egress_of(cfg)
   let summaries : Array[(String,base_codec::Json)] = []
   let runtimes_by_ws : Array[(String,base_codec::Json)] = []
@@ -545,6 +549,6 @@ fn Remoting::account_summary_tick(self : Remoting, w : World, owner : TurnOwner,
   if owner.borrow.slots_changed() { account_summary_soon() }
   if !account_summary_take(rests) { return false }
   let plane = match self.plane { Some(p) => p; None => return true }
-  match account_summaries_text(Some(w),self.db,owner,owner.wall_ms(w),phase~) { Some(said) => { let _ = plane.set_host_account_summary(said) }; None => account_summary_due() }
+  match account_summaries_text(Some(w),self.db,owner,owner.wall_ms(w),phase~,kept=Some(self.summary_status)) { Some(said) => { let _ = plane.set_host_account_summary(said) }; None => account_summary_due() }
   true
 }

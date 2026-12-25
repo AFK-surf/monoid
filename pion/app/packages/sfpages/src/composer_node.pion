@@ -1769,8 +1769,8 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     // where the host says no paths, as Windows' does) read and put in as files picked are (c.files_into); either way
     // given to the draft, whose taker says where it takes no files (take_in_node)
     ui::paths_into(box, w.field, fn(paths) {
-      sfbase::files_into_many(w.key, sfbase::finder_dragged(src, paths))
-    }, takes=fn() { sfbase::finder_by_station_in(settings::workspace_of(station_at())) })
+      sfbase::files_into_many(w.key, sfbase::finder_dragged(src, settings::workspace_of(station_at()), paths))
+    }, takes=fn() { sfbase::finder_by_station_in(src, settings::workspace_of(station_at())) })
     |> ui::files_into(w.field, fn(files) { sfbase::picked_files_into(w.key, files) })
     |> ui::words_into(w.field)
     |> ignore
@@ -2621,8 +2621,8 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
     // machine is no station of the chat's workspace its agent cannot reach them, said so, no bare name left as words)
     if signals::untracked(no_files) {
       say_no_files()
-    } else if sfbase::finder_by_station_in(settings::workspace_of(station_at())) {
-      sfbase::files_into_many(w.key, sfbase::finder_dragged(src, paths))
+    } else if sfbase::finder_by_station_in(src, settings::workspace_of(station_at())) {
+      sfbase::files_into_many(w.key, sfbase::finder_dragged(src, settings::workspace_of(station_at()), paths))
     } else {
       sfbase::toast_later(sf::t("web-main.composer.folderUnreachable"))
     }

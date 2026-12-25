@@ -1466,7 +1466,7 @@ pub fn StationEvents::switch_db(self : StationEvents, new_db : sql::Sql) -> Unit
   self.stop()
   self.reset_state()
   self.db = new_db
-  self.heard_soon_losses = new_db.soon_rollback_count()
+  self.heard_reset_soon(new_db)
   self.mirror.soon_commits = new_db.soon_commit_count()
   self.mirror.soon_losses = new_db.soon_rollback_count()
 }

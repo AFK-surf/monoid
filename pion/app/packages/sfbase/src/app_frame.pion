@@ -313,9 +313,9 @@ pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
   if pl != plugins_told.v {
     plugins_told.v = pl
     plugins_feature.set(pl)
-    // (turned off: every view stops, its memory let go of)
+    // (turned off: the views it alone had on stop, their memory let go of)
     if !pl {
-      plugin_views_clear()
+      plugin_views_off()
     }
   }
   let ml = settings::feature_from(prefs, "monoidLink") && ui::platform() != 4

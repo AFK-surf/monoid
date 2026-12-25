@@ -143,9 +143,11 @@ fn any_station_updating(core : settings::Core) -> Bool {
 }
 
 ///|
+/// Whether 全部更新 has the app's own update to do: never one got by hand, whose page its row's 去下载 alone opens (no
+/// browser comes up by itself as the stations are done).
 fn app_has_action() -> Bool {
   match sfbase::update_as_row() {
-    Some((_, _, action)) => action != ""
+    Some((_, _, action)) => action != "" && !(sfbase::update_now() is sfbase::UpdateNow::LeftOut(_))
     Option::None => false
   }
 }

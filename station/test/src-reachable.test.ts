@@ -1,6 +1,8 @@
 // Every file in src/ is the station's: reached from the composition root (src/main.ts) and something of it in the
 // bundle, or only types. What only the tests use (a TypeScript reader or builder the reader replaced, a
 // constant the tests move their clock by) is in test/, test/reference/ for what the program is compared with.
+// One kind of file has nothing of its own in the bundle: the one line that gives on the module of its name in
+// test/support/, which the tests outside station/ take from there. That module is held to the same.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
@@ -34,6 +36,9 @@ test("every file of src/ with code is reached from src/main.ts and kept in its b
     // Only types: nothing of it runs, so nothing of it is bundled (an `import type` of it is erased).
     const { code } = transformSync(await readFile(join(ROOT, file), "utf8"), { loader: "ts", format: "esm" });
     if (code.replace(/^export \{\s*\};?$/m, "").trim() === "") continue;
+    const support = file.replace(/^src\//, "test/support/");
+    if (reached && code.trim() === `export * from "${"../".repeat(file.split("/").length - 1)}${support}";`
+      && (output!.inputs[support]?.bytesInOutput ?? 0) > 0) continue;
     (reached ? empty : unreached).push(file);
   }
   assert.deepEqual(unreached, [], "not reached from src/main.ts: move what only the tests use to test/");

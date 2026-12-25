@@ -4173,7 +4173,7 @@ fn viewer_saved_reset() -> Unit {
 ///|
 fn Viewer::saved_key(self : Viewer) -> String {
   match self.drive {
-    Some(d) => saved_key_drive(d.station, d.root, d.path, d.mtime)
+    Some(d) => saved_key_drive(d.station, d.root, d.path, d.size, d.mtime)
     Option::None =>
     if self.chat_file() {
       saved_key_chat(self.station, self.key, self.name)

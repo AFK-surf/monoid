@@ -96,7 +96,7 @@ export async function patchOf(
       await put(c.path, before, c.mode);
       kept.push(c);
     }
-    await g(["add", "-A"]);
+    await g(["-c", "core.excludesFile=", "add", "-f", "-A"]);
     for (const c of kept) {
       if (c.after === null) await rm(join(scratch, ...c.path.split("/")), { force: true });
       else await put(c.path, c.after, c.afterMode ?? c.mode);

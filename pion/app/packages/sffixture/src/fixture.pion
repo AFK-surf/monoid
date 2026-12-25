@@ -1858,7 +1858,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     f.mode.starts_with("screen-") {
       codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stations", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("members", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-1")), ("name", codec::Json::String("星火工作室")), ("stations", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("members", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("stations", codec::Json::Number(0.0, Option::None)), ("members", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))])
     } else {
-      codec::Json::Array([codec::Json::Object(fix_ui_config_into(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stations", codec::Json::Number(if settings::fx_no_station(f.mode) { 0.0 } else { 2.0 }, Option::None)), ("members", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]))), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("stations", codec::Json::Number(if fixture_ws2_has_station(f.mode) { 1.0 } else { 0.0 }, Option::None)), ("members", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))])
+      codec::Json::Array([codec::Json::Object(fix_ui_config_into(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stations", codec::Json::Number(if settings::fx_no_station(f.mode) { 0.0 } else { 2.0 }, Option::None)), ("members", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]), f.mode)), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("stations", codec::Json::Number(if fixture_ws2_has_station(f.mode) { 1.0 } else { 0.0 }, Option::None)), ("members", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))])
     }), ("invitations", codec::Json::Array([])), ("loaded", codec::Json::True)]))]))
     "prefs" => {
       let lf : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
@@ -2608,7 +2608,7 @@ fn fixture_features_json(test_channel : Bool, on : collections::OrderedMap[Strin
 fn fixture_experimental_items_json(test_channel : Bool, on : collections::OrderedMap[String, Bool]) -> codec::Json {
   let out : Array[codec::Json] = []
   for e in fixture_experimental_features {
-    if !e.1 || test_channel {
+    if (!e.1 || test_channel) && !fixture_workspace_features.contains(e.0) {
       out.push(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(e.0)), ("enabled", (if (on.get(e.0) == Some(true)) { codec::Json::True } else { codec::Json::False }))])))
     }
   }
@@ -2623,9 +2623,6 @@ fn fixture_experimental(mode : String) -> collections::OrderedMap[String, Bool] 
   // (STILLFAIL_LOOK=comma: a picture or film of any mode in Comma's look)
   if ui::env("STILLFAIL_LOOK") == "comma" {
     on.set("commaLook", true)
-  }
-  if fix_speech_plugins() {
-    on.set("plugins", true)
   }
   if ui::env("STILLFAIL_FILM_MONOID_LINK") == "1" {
     on.set("monoidLink", true)
@@ -2667,9 +2664,6 @@ fn fixture_classic() -> collections::OrderedMap[String, Bool] {
 fn fixture_experimental_of(mode : String) -> collections::OrderedMap[String, Bool] {
   if board_mode(mode) {
     ({ let pairs : Array[(String, Bool)] = [("board", true)]; collections::ordered_map_from_array(pairs) })
-  } else if fix_plugins_on(mode) || (plugin_mode(mode) && mode != "chat-plugin-off") {
-    // (the workspace's plugins' pages: their switch on, but where settings-plugins-off shows them as they are by default)
-    ({ let pairs : Array[(String, Bool)] = [("plugins", true)]; collections::ordered_map_from_array(pairs) })
   } else if mode == "triage-place" || mode == "triage-phase2" || mode == "triage-linear" || mode == "home-foot-inbox" || mode == "home-foot-dense" || mode == "home-foot-unified" {
     // (home-foot-inbox: home-foot's list and its foot's station down, with 收件箱 on; home-foot-dense: its 运行中 the
     // viewer's own)

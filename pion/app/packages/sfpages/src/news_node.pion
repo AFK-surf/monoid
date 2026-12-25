@@ -41,6 +41,7 @@ pub fn stale_build_card_node(parent : view::View, src : sfbase::Source) -> Unit 
         sfbase::UpdateNow::Ready(_, _) => sf::t("web-main.staleBuild.ready")
         .Allow(_) => sf::t("web-main.staleBuild.allow")
         .Coming(_, _) | .Installing(_) => sf::t("web-main.staleBuild.coming")
+        .LeftOut(_) => sf::t("android-misc.updates.leftOutNote")
         _ => sf::t("web-main.staleBuild.body")
       }
       _ => sf::t("web-main.staleBuild.downloadBody")
@@ -55,6 +56,7 @@ pub fn stale_build_card_node(parent : view::View, src : sfbase::Source) -> Unit 
         sfbase::UpdateNow::Ready(_, _) => sf::t("desktop.update.restart")
         .Allow(_) => sf::t("android-misc.updates.allow")
         .Coming(_, _) | .Installing(_) => sf::t("web-main.staleBuild.viewProgress")
+        .LeftOut(_) => sf::t("android-misc.updates.leftOutGet")
         _ => sf::t("web-main.staleBuild.updateNow")
       }
       _ => sf::t("web-main.staleBuild.download")

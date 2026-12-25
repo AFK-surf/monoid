@@ -178,8 +178,10 @@ export class SpeechInput {
         if (r.isFinal) done += r[0].transcript;
         else guess += r[0].transcript;
       }
-      fin = done;
-      this.#say({ event: "partial", text: fin + guess });
+      // A final clears the whole preview in speech_heard. If only a prefix settled, let ended
+      // take the complete preview, just as it does when all the words are still a guess.
+      fin = guess === "" ? done : "";
+      this.#say({ event: "partial", text: done + guess });
     };
     rec.onerror = (e) => {
       if (!this.#mine(open)) return;

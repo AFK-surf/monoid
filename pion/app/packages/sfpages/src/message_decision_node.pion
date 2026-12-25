@@ -49,7 +49,7 @@ fn decision_asks(m : sfbase::Message) -> Asks {
     Option::Some(at3) if (match at3.rig { Some(_) => true, _ => false }) => card_asks(m)
     Option::Some(at4) if (match at4.password { Some(_) => true, _ => false }) => card_asks(m)
     Option::Some(at6) if (match at6.plugin { Some(_) => true, _ => false }) =>
-    if sfbase::plugins_feature.get() {
+    if (match at6.plugin { Some(a) => sfbase::plugins_on(a.ws), _ => false }) {
       card_asks(m)
     } else {
       match at6.plugin {
@@ -212,7 +212,7 @@ fn decision_plugin_off_node(v : view::View, src : sfbase::Source, here : Message
     sf::style_node(b, fn() { decision_box() }, loc="src/sfpages/message_decision_node.pion@stillfail")
     sfbase::step_card_node(b, fn() { sf::t("web-pages.plugins.ask.featureOffTitle") }, fn() { sf::t("web-pages.plugins.ask.featureOffNote") }, fn() {
       if here.picture is Option::None && core is Some(_) {
-        Some(fn() { sfbase::open_page(.Setting(.Experimental)) })
+        Some(fn() { sfbase::open_page(.Setting(.Workspace)) })
       } else {
         Option::None
       }

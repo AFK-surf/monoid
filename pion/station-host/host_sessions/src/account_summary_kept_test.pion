@@ -1,0 +1,274 @@
+// Single-thread cross-tick cache (`KeptProfileStatus`) used by `Remoting::account_summary_tick`:
+// reuses parsed `profile_status` rows while the table stays unchanged for the same `Db` handle,
+// invalidates on writes from the same or another connection, keeps Codex `auth.json` and live
+// circuit reads fresh on every call, ignores `:memory:` DBs, never cross-reads across handles,
+// and bounds `live_catalog` memoization.
+
+import "base_codec"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+
+fn ask_file_store(name : String) -> (sql_db::Db, String, String) {
+  let dir = sched_scratch(name)
+  let file = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(file) { Ok(d) => d; Err(e) => panic(e.message) }
+  sched_must(db.exec("PRAGMA journal_mode=WAL").is_ok(), "wal")
+  sched_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+  (db, dir, file)
+}
+
+fn ask_remoting(w : World, data : String, db : sql_db::Db, cfg : base_codec::Json) -> (Remoting, TurnOwner, host_mesh::PlaneInbox, SessionEngine) {
+  sched_must(station_sys::mkdir_p(data + "/mesh") && station_sys::write_file_mode(data + "/mesh/cloud.json", "{\"station\":\"station-a\",\"workspace\":\"w1\"}".to_bytes(), 384), "cloud.json")
+  sched_must(station_sys::write_file_mode(data + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+  let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+  let owner = TurnOwner::{ ..wt_test_owner(data), box }
+  let engine = r2_test_engine(data, admin)
+  let jobs = station_jobs::JobManager::new(data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let plane = host_mesh::PlaneInbox::new()
+  let remoting = open_remoting(w, engine, data, data, 0, db, jobs, owner.notices, Some(plane), box, admin, None)
+  (remoting, owner, plane, engine)
+}
+
+fn ask_tick_summary(remoting : Remoting, w : World, owner : TurnOwner, plane : host_mesh::PlaneInbox) -> String {
+  account_summary_due()
+  sched_must(remoting.account_summary_tick(w, owner, false), "tick counted")
+  base_codec::json_stringify(prop(own_described(plane, true, ws="w1"), "scheduling"))
+}
+
+fn ask_set_check(db : sql_db::Db, id : String, state : String) -> Unit {
+  jno_must_run(db, "INSERT OR REPLACE INTO profile_status(profile,check_json,checked_at,quota_json,quota_at) VALUES(?1,?2,1,?3,1)", [
+    base_codec::json_str(id),
+    base_codec::json_str("{\"state\":\"" + state + "\",\"models\":[]}"),
+    base_codec::json_str("{\"state\":\"ok\"}"),
+  ])
+}
+
+test "account summary tick reuses parsed rows across ticks with byte-identical output and skips :memory:" (w : World) {
+  station_sys::set_world(w)
+  let cfg = sched_j("{\"profiles\":[" +
+    "{\"id\":\"a1\",\"runtime\":\"claude\",\"home\":\"homes/a1\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":4}," +
+    "{\"id\":\"a2\",\"runtime\":\"claude\",\"home\":\"homes/a2\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":4}" +
+    "]}")
+  let (db, dir, file) = ask_file_store("ask-reuse")
+  ask_set_check(db, "a1", "ok")
+  ask_set_check(db, "a2", "ok")
+  let (remoting, owner, plane, engine) = ask_remoting(w, dir, db, cfg)
+  let now = owner.wall_ms(w)
+  let expected = match account_summaries_text(Some(w), db, owner, now, snap=None) {
+    Some(t) => sched_j(t)
+    None => panic("expected summary")
+  }
+  let s1 = ask_tick_summary(remoting, w, owner, plane)
+  let snap1 = remoting.summary_status.load(db)
+  let _ = snap1.status("a1")
+  let mark = db.meter_mark()
+  let s2 = ask_tick_summary(remoting, w, owner, plane)
+  let snap2 = remoting.summary_status.load(db)
+  sched_must(occ_ran(db, mark, "FROM profile_status") == 0, "second tick skips profile_status queries")
+  sched_must(pst_same(snap1, snap2), "second tick reuses the same row map")
+  sched_must(s1 == s2, "consecutive ticks produce byte-identical scheduling output")
+  let exp_summary = base_codec::json_stringify(prop(prop(expected, "summaries"), "w1"))
+  let got_summary = base_codec::json_stringify(prop(sched_j(s2), "accountSummary"))
+  sched_must(got_summary == exp_summary, "cached tick matches uncached output byte-for-byte: " + got_summary + " vs " + exp_summary)
+  // Unrelated table commits leave the kept snapshot intact.
+  pspc_noise(db, 0)
+  let mark_noise = db.meter_mark()
+  let snap3 = remoting.summary_status.load(db)
+  sched_must(occ_ran(db, mark_noise, "FROM profile_status") == 0 && pst_same(snap2, snap3), "unrelated write keeps snapshot")
+  // Single-call shared snapshot path executes zero SQL when passed an existing snapshot.
+  let mark_shared = db.meter_mark()
+  let shared = account_summaries_text(Some(w), db, owner, now, snap=Some(snap3))
+  sched_must(shared == Some(base_codec::json_stringify(expected)), "shared snapshot matches uncached text byte-for-byte")
+  sched_must(occ_ran(db, mark_shared, "FROM profile_status") == 0, "shared snapshot path does not reload profile_status")
+  // `:memory:` DB has no external write token, so KeptProfileStatus never keeps it.
+  let mem_db = sched_db()
+  ask_set_check(mem_db, "a1", "ok")
+  let mem_kept = KeptProfileStatus::new()
+  let m1 = mem_kept.load(mem_db)
+  sched_must(mem_kept.kept is None, ":memory: DB is not cached")
+  let m2 = mem_kept.load(mem_db)
+  sched_must(!pst_same(m1, m2), ":memory: DB reloads each time")
+  mem_db.close()
+  // Unreadable config.json returns None at PHASE_SUMMARY_CONFIG without loading profile_status.
+  let fresh_kept = KeptProfileStatus::new()
+  let bad_cfg_dir = sched_scratch("ask-bad-cfg")
+  let bad_owner = wt_test_owner(bad_cfg_dir)
+  let phases : Array[String] = []
+  let mark_bad = db.meter_mark()
+  let bad_res = account_summaries_text(Some(w), db, bad_owner, now, phase=fn(p : Int) -> Unit { phases.push(phase_name(p)) }, kept=Some(fresh_kept))
+  sched_must(bad_res is None && phases == ["config"] && fresh_kept.kept is None && occ_ran(db, mark_bad, "FROM profile_status") == 0, "config failure skips profile_status load")
+  // Valid config.json loads kept snapshot inside PHASE_SUMMARY_ACCOUNTS.
+  let phases_ok : Array[String] = []
+  let ok_res = account_summaries_text(Some(w), db, owner, now, phase=fn(p : Int) -> Unit { phases_ok.push(phase_name(p)) }, kept=Some(fresh_kept))
+  sched_must(ok_res.is_some() && phases_ok == ["config", "accounts", "workspaces"] && fresh_kept.kept is Some(_), "kept load runs in accounts phase")
+  let _ = file
+  remoting.close()
+  engine.close()
+  db.close()
+}
+
+test "account summary tick invalidates immediately on same-connection, other-connection, rollback, and failed reads" (w : World) {
+  station_sys::set_world(w)
+  let cfg = sched_j("{\"profiles\":[" +
+    "{\"id\":\"a1\",\"runtime\":\"claude\",\"home\":\"homes/a1\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":4}," +
+    "{\"id\":\"a2\",\"runtime\":\"claude\",\"home\":\"homes/a2\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":4}" +
+    "]}")
+  let (db, dir, file) = ask_file_store("ask-inv")
+  let other = pspc_attach(file)
+  ask_set_check(db, "a1", "ok")
+  ask_set_check(db, "a2", "ok")
+  let (remoting, owner, plane, engine) = ask_remoting(w, dir, db, cfg)
+  let base = ask_tick_summary(remoting, w, owner, plane)
+  sched_must(base.contains("\"usableCount\":2"), "initial two accounts: " + base)
+  let s0 = remoting.summary_status.load(db)
+  // Same-connection write invalidates immediately.
+  ask_set_check(db, "a2", "login")
+  let after_same = ask_tick_summary(remoting, w, owner, plane)
+  sched_must(after_same.contains("\"usableCount\":1"), "same-conn login update seen immediately: " + after_same)
+  let s1 = remoting.summary_status.load(db)
+  sched_must(!pst_same(s0, s1), "same-conn write drops kept rows")
+  // Another connection write on the same file DB invalidates immediately.
+  ask_set_check(other, "a2", "ok")
+  let after_other = ask_tick_summary(remoting, w, owner, plane)
+  sched_must(after_other.contains("\"usableCount\":2"), "other-conn ok update seen immediately: " + after_other)
+  let s2 = remoting.summary_status.load(db)
+  sched_must(!pst_same(s1, s2), "other-conn write drops kept rows")
+  // Delete on other connection invalidates immediately.
+  jno_must_run(other, "DELETE FROM profile_status WHERE profile='a1'", [])
+  let s3 = remoting.summary_status.load(db)
+  sched_must(!pst_same(s2, s3) && pst_said(s3, "a1") == "-|-", "delete invalidates immediately")
+  // External process commit invalidates immediately.
+  pspc_external(w, file, "UPDATE profile_status SET check_json='{\"state\":\"login\",\"models\":[]}' WHERE profile='a2'")
+  let s_ext = remoting.summary_status.load(db)
+  sched_must(!pst_same(s3, s_ext) && pst_said(s_ext, "a2").starts_with("login|"), "external write invalidates immediately")
+  ask_set_check(other, "a2", "ok")
+  let _ = remoting.summary_status.load(db)
+  // Transaction reads its own uncommitted write and rollback does not leak.
+  let tx_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    ask_set_check(t, "a2", "login")
+    let inside = remoting.summary_status.load(t)
+    sched_must(pst_said(inside, "a2").starts_with("login|"), "tx sees uncommitted write")
+    Err(sql_db::sql_error(1, "rollback"))
+  })
+  sched_must(tx_res.is_err(), "tx rolled back")
+  let after_rb = remoting.summary_status.load(db)
+  sched_must(pst_said(after_rb, "a2").starts_with("ok|"), "rollback leaves committed state")
+  // Failed read is never kept.
+  jno_must_run(db, "ALTER TABLE profile_status RENAME TO profile_status_away", [])
+  let bad = remoting.summary_status.load(db)
+  sched_must(pst_said(bad, "a2") == "-|-" && remoting.summary_status.kept is None, "failed read is not kept")
+  jno_must_run(db, "ALTER TABLE profile_status_away RENAME TO profile_status", [])
+  sched_must(pst_said(remoting.summary_status.load(db), "a2").starts_with("ok|"), "read recovers once table returns")
+  other.close()
+  remoting.close()
+  engine.close()
+  db.close()
+}
+
+test "account summary tick reads Codex auth.json and live circuit state freshly while reusing profile_status rows" (w : World) {
+  station_sys::set_world(w)
+  let entry = fn(id : String) -> String { "{\"id\":\"" + id + "\",\"runtime\":\"codex\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8}" }
+  let cfg = sched_j("{\"profiles\":[" + entry("cx") + "," + entry("cx2") + "]}")
+  let (db, dir, _) = ask_file_store("ask-fresh")
+  ask_set_check(db, "cx", "ok")
+  ask_set_check(db, "cx2", "ok")
+  summary_codex_login(dir, "cx", "acct-codex-1")
+  summary_codex_login(dir, "cx2", "acct-codex-1")
+  let (remoting, owner, plane, engine) = ask_remoting(w, dir, db, cfg)
+  let t1 = ask_tick_summary(remoting, w, owner, plane)
+  sched_must(t1.contains("\"usableCount\":1,\"maxConcurrent\":8"), "same Codex login folded into one account: " + t1)
+  let snap1 = remoting.summary_status.load(db)
+  // Rewrite Codex auth.json without touching profile_status.
+  summary_codex_login(dir, "cx", "acct-codex-2")
+  let mark_auth = db.meter_mark()
+  let t2 = ask_tick_summary(remoting, w, owner, plane)
+  let snap2 = remoting.summary_status.load(db)
+  sched_must(occ_ran(db, mark_auth, "FROM profile_status") == 0 && pst_same(snap1, snap2), "auth.json rewrite keeps parsed rows")
+  sched_must(t2.contains("\"usableCount\":2,\"maxConcurrent\":16"), "auth.json rewrite visible immediately: " + t2)
+  // Flip live circuit state without touching profile_status.
+  let now = owner.wall_ms(w)
+  let acc2 = "[\"acct-codex-2\",\"user-1\"]"
+  let mark_circ = db.meter_mark()
+  owner.failover.mark_spent(acc2, false, now)
+  let t3 = ask_tick_summary(remoting, w, owner, plane)
+  let snap3 = remoting.summary_status.load(db)
+  sched_must(occ_ran(db, mark_circ, "FROM profile_status") == 0 && pst_same(snap2, snap3), "circuit open keeps parsed rows")
+  sched_must(t3.contains("\"circuit\":\"open\""), "live circuit open visible immediately: " + t3)
+  let _ = owner.failover.spent_at.remove(acc2)
+  let _ = owner.failover.spent_until.remove(acc2)
+  let _ = owner.failover.breaker.circuits.remove(acc2)
+  let t4 = ask_tick_summary(remoting, w, owner, plane)
+  sched_must(!t4.contains("\"circuit\":\"open\""), "live circuit close visible immediately: " + t4)
+  remoting.close()
+  engine.close()
+  db.close()
+}
+
+test "KeptProfileStatus does not cross-read across db handles and bounds live_catalog cache" (w : World) {
+  station_sys::set_world(w)
+  let (db1, file1) = psc_file_db("ask-h1")
+  let db1_other = pspc_attach(file1)
+  let (db2, _) = psc_file_db("ask-h2")
+  ask_set_check(db1, "a1", "ok")
+  ask_set_check(db2, "a1", "login")
+  let kept = KeptProfileStatus::new()
+  let s1 = kept.load(db1)
+  let s1_same = kept.load(db1)
+  sched_must(pst_same(s1, s1_same), "same handle hits")
+  let s1_other = kept.load(db1_other)
+  sched_must(!pst_same(s1, s1_other) && pst_said(s1_other, "a1").starts_with("ok|"), "different handle on same file misses")
+  let s2 = kept.load(db2)
+  sched_must(!pst_same(s1_other, s2) && pst_said(s2, "a1").starts_with("login|"), "different file handle reads its own state")
+  let s1_back = kept.load(db1)
+  sched_must(!pst_same(s2, s1_back) && pst_said(s1_back, "a1").starts_with("ok|"), "switching back reloads db1 state")
+  // live_catalog clears memoized entries at 32 so repeated config edits do not grow catalogs unbounded.
+  let cfg = sched_j("{\"profiles\":[{\"id\":\"a1\",\"runtime\":\"claude\",\"home\":\"homes/a1\",\"access\":{\"kind\":\"subscription\"}}]}")
+  let base_prof = match parse_profile_config(cfg, sched_scratch("ask-cat"), "a1", "claude") {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  for i in 0..<35 {
+    let p_i = station_drivers::Profile::{ ..base_prof, model: Some("model-" + i.to_string()) }
+    let eff = s1_back.live_catalog(p_i)
+    sched_must(eff.model == Some("model-" + i.to_string()), "catalog matches model-" + i.to_string())
+  }
+  let cat_len = s1_back.status("a1").catalogs.length()
+  sched_must(cat_len == 3, "catalogs cleared at 32 then kept 33..35, got " + cat_len.to_string())
+  db1_other.close()
+  db2.close()
+  db1.close()
+}
+
+test "account summary tick reflects poolLocalDisabledModels edits without reloading profile_status" (w : World) {
+  station_sys::set_world(w)
+  let make_cfg = fn(off_here : String) -> base_codec::Json {
+    sched_j("{\"profiles\":[{\"id\":\"pool-1\",\"runtime\":\"claude\",\"home\":\"homes/pool-1\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"model-a\",\"model-b\"],\"modelPolicy\":\"allowlist\",\"allowedModels\":[\"model-a\",\"model-b\"]" + off_here + "}]}")
+  }
+  let (db, dir, _) = ask_file_store("ask-off-here")
+  ask_set_check(db, "pool-1", "ok")
+  let (remoting, owner, plane, engine) = ask_remoting(w, dir, db, make_cfg(""))
+  let t1 = ask_tick_summary(remoting, w, owner, plane)
+  let s1 = remoting.summary_status.load(db)
+  sched_must(t1.contains("\"models\":[\"model-a\",\"model-b\"]"), "initial allowlist includes both models: " + t1)
+  // Turn model-a off locally in config.json without writing profile_status.
+  sched_must(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(make_cfg(",\"poolLocalDisabledModels\":[\"model-a\"]")).to_bytes(), 384), "write config off")
+  let mark_off = db.meter_mark()
+  let t2 = ask_tick_summary(remoting, w, owner, plane)
+  let s2 = remoting.summary_status.load(db)
+  sched_must(occ_ran(db, mark_off, "FROM profile_status") == 0 && pst_same(s1, s2), "config edit reuses profile_status rows")
+  sched_must(t2.contains("\"models\":[\"model-b\"]") && !t2.contains("model-a"), "model-a disappears immediately: " + t2)
+  // Remove model-a from poolLocalDisabledModels without writing profile_status.
+  sched_must(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(make_cfg(",\"poolLocalDisabledModels\":[]")).to_bytes(), 384), "write config restore")
+  let mark_on = db.meter_mark()
+  let t3 = ask_tick_summary(remoting, w, owner, plane)
+  let s3 = remoting.summary_status.load(db)
+  sched_must(occ_ran(db, mark_on, "FROM profile_status") == 0 && pst_same(s2, s3), "restore reuses profile_status rows")
+  sched_must(t3.contains("\"models\":[\"model-a\",\"model-b\"]"), "model-a returns immediately: " + t3)
+  remoting.close()
+  engine.close()
+  db.close()
+}

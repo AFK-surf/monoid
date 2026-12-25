@@ -231,6 +231,7 @@ pub fn ClientCore::drain_station_observations(self : ClientCore) -> Unit {
       }
     }
   }
+  self.sync_soon_losses_all()
   self.drain_profile_pace_writes()
   if self.station_observation_due.length() == 0 && self.station_contact_due.length() == 0 {
     return

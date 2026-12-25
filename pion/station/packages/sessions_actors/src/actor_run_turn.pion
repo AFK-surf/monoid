@@ -2639,29 +2639,41 @@ pub fn ActorsGen::start_turn_k(
   notices_taken : Int,
   fresh : Bool,
   k : (effect::Exit[Unit]) -> Unit,
+  net_wait_resume~ : Bool = false,
 ) -> Unit {
   // (an afresh whose context could not be rotated as its turn ended: rotated first, its jobs and wait kept; while it
   // cannot be, nothing starts in the old context, what waits to be handed left waiting)
   if !a.afresh_pending {
-    self.start_turn_now_k(a, kind, text, by, delivery, passive, notices_taken, fresh, k)
+    self.start_turn_now_k(a, kind, text, by, delivery, passive, notices_taken, fresh, k, net_wait_resume=net_wait_resume)
     return
   }
   self.clear_now_k(a, true, "station.notice.afresh", "as its afresh was not done yet", true, keep_waiting=true, fn(
     ex : effect::Exit[Option[(String, base_codec::Json)]],
   ) -> Unit {
     match ex {
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      effect::Exit::Succeeded(None) => self.start_turn_now_k(a, kind, text, by, delivery, passive, notices_taken, fresh, k)
+      effect::Exit::Interrupted => {
+        if !is_some(a.turn) {
+          self.net_probe_let_go(a)
+        }
+        k(effect::Exit::Interrupted)
+      }
+      effect::Exit::Succeeded(None) => self.start_turn_now_k(a, kind, text, by, delivery, passive, notices_taken, fresh, k, net_wait_resume=net_wait_resume)
       // (nothing left to rotate: it has no conversation of its own now)
       effect::Exit::Succeeded(Some((_, code))) if sessions_core::text_of(code, "key") == "station.context.empty" => {
         a.afresh_pending = false
-        self.start_turn_now_k(a, kind, text, by, delivery, passive, notices_taken, fresh, k)
+        self.start_turn_now_k(a, kind, text, by, delivery, passive, notices_taken, fresh, k, net_wait_resume=net_wait_resume)
       }
       effect::Exit::Succeeded(Some((r, _))) => {
+        if !is_some(a.turn) {
+          self.net_probe_let_go(a)
+        }
         self.log(a, "warn", "its afresh is still not done: nothing started in its old context", [("why", sessions_core::jstr(r))])
         k(effect::Exit::Succeeded(()))
       }
       effect::Exit::Failed(e) => {
+        if !is_some(a.turn) {
+          self.net_probe_let_go(a)
+        }
         self.log(a, "warn", "its afresh is still not done: nothing started in its old context", [
           ("why", sessions_core::jstr(sessions_core::error_message(e))),
         ])
@@ -2682,6 +2694,7 @@ fn ActorsGen::start_turn_now_k(
   notices_taken : Int,
   fresh : Bool,
   k : (effect::Exit[Unit]) -> Unit,
+  net_wait_resume~ : Bool = false,
 ) -> Unit {
   let own_slot = !a.starting_turn
   if own_slot {
@@ -2689,6 +2702,9 @@ fn ActorsGen::start_turn_now_k(
   }
   let mut paused_by_cap = false
   let finish = fn(ex : effect::Exit[Unit]) -> Unit {
+    if !is_some(a.turn) {
+      self.net_probe_let_go(a)
+    }
     if own_slot {
       a.starting_turn = false
       if !self.gen.counters.sealed && !is_some(a.turn) {
@@ -2901,6 +2917,7 @@ fn ActorsGen::start_turn_now_k(
                                     passive: passive,
                                     fresh: fresh,
                                     held: false,
+                                    net_wait_resume: net_wait_resume,
                                   })
                                 }
                                 finish(effect::Exit::Failed(e))
@@ -2929,11 +2946,12 @@ fn ActorsGen::start_turn_now_k(
                           passive: passive,
                           fresh: fresh,
                           held: false,
+                          net_wait_resume: net_wait_resume,
                         })
                       }
                     }
                     // (a try at a model not reached that could not start still waits on it: woken as it is reached)
-                    let net_resuming = open_retried(e) && a.net_words != "" && text == a.net_words
+                    let net_resuming = open_retried(e) && net_wait_resume
                     if net_resuming {
                       a.net_waiting = true
                     }
@@ -4039,6 +4057,7 @@ pub fn ActorsGen::wake_queued_k(
                                     }
                                   }
                                 },
+                                net_wait_resume=r.net_wait_resume,
                               )
                             }
                           }
@@ -4362,9 +4381,10 @@ fn ActorsGen::fire_wait_now_k(
                       return
                     }
                     if !is_json_null(last) && net_retrying(last) {
+                      let was_net_waiting = a.net_waiting
                       // (another session of its runtime tries its model now: this one waits on that, not beside it; or
                       // this one is that try, taken before anything is asked)
-                      if a.net_waiting && self.net_probe_busy(a) {
+                      if was_net_waiting && self.net_probe_busy(a) {
                         let again = retry_after(if a.net_failures > 0 { a.net_failures - 1 } else { 0 })
                         self.log(a, "info", "another session tries the model service again now; waiting on it", [
                           ("seconds", sessions_core::jnum(again)),
@@ -4375,21 +4395,21 @@ fn ActorsGen::fire_wait_now_k(
                       }
                       self.log(a, "info", "trying again a turn whose model service could not be reached", [
                         ("seconds", sessions_core::jnum(seconds)),
-                        ("tries", sessions_core::jint(if a.net_waiting { a.net_failures } else { a.silent_retries })),
+                        ("tries", sessions_core::jint(if was_net_waiting { a.net_failures } else { a.silent_retries })),
                       ])
-                      if a.net_waiting {
+                      if was_net_waiting {
                         self.net_probe_take(a)
                       }
                       self.words_k(a, "GO_ON_AFTER_NETWORK", [], fn(ex_w : effect::Exit[String]) -> Unit {
                         match ex_w {
                           effect::Exit::Interrupted => {
-                            if a.net_waiting {
+                            if was_net_waiting {
                               self.net_probe_let_go(a)
                             }
                             finish(effect::Exit::Interrupted)
                           }
                           effect::Exit::Failed(e) => {
-                            if a.net_waiting {
+                            if was_net_waiting {
                               self.net_probe_let_go(a)
                             }
                             finish(effect::Exit::Failed(e))
@@ -4397,7 +4417,18 @@ fn ActorsGen::fire_wait_now_k(
                           effect::Exit::Succeeded(words) => {
                             a.net_waiting = false
                             a.net_words = words
-                            self.start_turn_k(a, "resume", words, turn_for_nobody(), None, true, 0, false, finish)
+                            self.start_turn_k(
+                              a,
+                              "resume",
+                              words,
+                              turn_for_nobody(),
+                              None,
+                              true,
+                              0,
+                              false,
+                              finish,
+                              net_wait_resume=was_net_waiting,
+                            )
                           }
                         }
                       })
@@ -5460,7 +5491,7 @@ pub fn ActorsGen::start_kept_retry_k(
         })
       }
     }
-  })
+  }, net_wait_resume=r.net_wait_resume)
 }
 
 /// Whether its turn, stopped to go on at once on another run or afresh, was not heard to stop (`unanswered`): it may be
@@ -7124,6 +7155,7 @@ fn ActorsGen::on_turn_ended_notices_k(
                                                 passive: false,
                                                 fresh: false,
                                                 held: false,
+                                                net_wait_resume: false,
                                               })
                                               self.pause_for_session_cap_k(
                                                 a,
@@ -7449,6 +7481,7 @@ fn ActorsGen::on_turn_ended_notices_k(
                                             passive: false,
                                             fresh: false,
                                             held: false,
+                                            net_wait_resume: false,
                                           })
                                           self.pause_for_session_cap_k(
                                             a,
