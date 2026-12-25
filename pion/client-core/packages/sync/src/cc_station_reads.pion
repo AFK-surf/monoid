@@ -467,9 +467,6 @@ fn ClientCore::shown_again_on_confirm(self : ClientCore, topic : protocol::Topic
     let scope_ws = topic_scope(self, topic)
     return scope_ws.length() == 0 || scope_ws == ws
   }
-  if topic.name == "profilePace" {
-    return resource_key == "chats:" + topic_text(topic, "station")
-  }
   if topic.name == "driveTransfers" || topic.name == "rigs" || topic.name == "devices" || topic.name == "linkRooms" {
     return topic_text(topic, "workspace") == ws
   }
@@ -495,9 +492,7 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   self.minute_clock_arm()
   if topic.name == "profilesOverview" { self.view_refresh.cancel_profiles_eviction(self.profiles_overview_scope(topic)) }
   if topic.name == "profiles" { self.view_refresh.cancel_profile_rows_eviction(self.profiles_scope(topic)) }
-  if topic.name == "profilePace" {
-    self.profile_pace_shown(topic)
-  } else if topic.name == "profilesOverview" || topic.name == "modelCache" {
+  if topic.name == "profilesOverview" || topic.name == "modelCache" {
     // (every station of it read after the page's answer, in a turn of its own, where the page still shows it: never
     // before the answer it waits on)
     let key = protocol::topic_key(topic)

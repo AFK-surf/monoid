@@ -36,7 +36,6 @@ export type Topic =
   | { topic: "messagePeek"; station: string; thread: number; seq: number }
   // One chat's row (active or archived) a link names, read on demand as its card shows.
   | { topic: "chatPeek"; station: string; session: string }
-  | { topic: "threads"; station: string }
   | { topic: "slackApp"; station: string; connect: string }
   // A station's background jobs still up, each with the chat it is in.
   | { topic: "jobs"; station: string }

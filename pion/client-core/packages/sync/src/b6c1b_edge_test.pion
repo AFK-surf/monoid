@@ -49,14 +49,14 @@ test "edgeR2 draft follows 409" {
   core.stop()
 }
 
-test "edgeR2 authorized profilePace subscription starts reading after confirmation" {
+test "edgeR2 authorized pace subscription starts reading after confirmation" {
   let rt = effect::Runtime::new()
   let station = ChStation::new()
   let core = ch_core(rt, station)
   let st = ch_st("st1")
   let gen = core.auth.workspace_auth_gen(CH_WS).to_int64()
   let _ = core.membership.install_pending_auth_confirm(CH_WS, gen, 2L)
-  let _ = ch_wire(core, "{\"id\":18,\"subscribe\":{\"topic\":\"profilePace\",\"station\":\"" + st + "\"}}")
+  let _ = ch_wire(core, "{\"id\":18,\"subscribe\":{\"topic\":\"profilesOverview\",\"scope\":\"" + CH_WS + "\"}}")
   let _ = rt.run_ready()
   ch_must(station.count("GET", "/profiles/pace?v=2&compact=1") == 0, "pending")
   ch_must(core.confirm_station_auth_key(CH_WS, "chats:" + st, gen, 2L), "confirmation applies")
