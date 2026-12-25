@@ -4015,8 +4015,6 @@ jobs:
           else
             echo "cli:darwin-arm64 is not prebuilt; will ensure it in the test step after pionc setup"
           fi
-      - name: Say what this Mac is, before the tests
-        run: sh scripts/ci-mac-state.sh
       - name: Run macOS host_sessions unit tests
         id: test
         env:
@@ -4133,9 +4131,6 @@ jobs:
           path: ${{ runner.temp }}/station-host-sessions-reach.json
           retention-days: 1
           overwrite: true
-      - name: Say what ran on this Mac, after the tests
-        if: always()
-        run: sh scripts/ci-mac-state.sh
       - name: Stop prefetched macOS host tools
         if: always() && runner.environment != 'self-hosted'
         run: |
