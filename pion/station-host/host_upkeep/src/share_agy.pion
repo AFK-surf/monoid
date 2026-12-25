@@ -5,9 +5,9 @@ import "js_json"
 import "station_drivers"
 
 // An Antigravity CLI subscription's sign-in lent (share/index.ts `lendAgyHere`, agents/agy.ts `agyRenew`,
-// `agyLentFile`): its host lends the access token it has while it lasts AGY_LEND_MS; one closer to its end is renewed
-// first by `agy` itself (it holds the OAuth client Google renews it for), a lend waiting LEND_BOUND_MS at most for that
-// while it still lasts AGY_MIN_MS, then lent as it is, the renewal going on behind. The refresh token stays here. A
+// `agyLentFile`): its host lends the access token it has while it lasts AGY_MIN_MS, one with less than AGY_LEND_MS
+// renewed behind by `agy` itself (it holds the OAuth client Google renews it for); one closer to its end is renewed
+// first, a lend waiting LEND_MOST_MS at most for that. The refresh token stays here. A
 // borrower asks again as a process opens with 40 minutes left (station_drivers AGY_LENT_RENEW_MS), so what is lent
 // lasts longer than that.
 
@@ -281,14 +281,12 @@ fn Sharing::lend_agy(self : Sharing, w : Option[World], req : host_mesh::PeerReq
   let (_,expires) = agy_auth(w,home)
   let id = jstr(p,"id")
   self.note_lent_active(id,"agy",expires,now)
-  if expires - now >= AGY_LEND_MS { self.lend_agy_now(w,req,home,now); return }
+  if expires - now >= AGY_MIN_MS { self.lend_agy_now(w,req,home,now); return }
   if !self.renew_agy_once(w,id,home) { self.lend_agy_now(w,req,home,now); return }
-  let bounded = expires - now >= AGY_MIN_MS
-  self.lending.waiting.push(PendingLend::{req:req,share: self.share_id_of(p),id:id,runtime:"agy",rejected:"",began:now,deadline:now + (if bounded { LEND_BOUND_MS } else { LEND_MOST_MS }),bounded:bounded})
+  self.lending.waiting.push(PendingLend::{req:req,share: self.share_id_of(p),id:id,runtime:"agy",rejected:"",began:now,deadline:now + LEND_MOST_MS,bounded:false})
 }
 
-// What is lent of the sign-in as it is now. `since`: when the lend was asked, for one that lasted AGY_MIN_MS then and
-// waited for its renewal LEND_BOUND_MS at most; else now.
+// What is lent of the sign-in as it is now, where it lasts AGY_MIN_MS from `since`.
 fn Sharing::lend_agy_now(self : Sharing, w : Option[World], req : host_mesh::PeerRequest, home : String, since : Int64, waited~ : Int64 = 0L) -> Unit {
   let _ = self
   let (auth,expires) = agy_auth(w,home)
