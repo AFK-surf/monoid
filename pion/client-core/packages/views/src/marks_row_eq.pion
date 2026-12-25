@@ -74,7 +74,7 @@ fn MarksMemo::refresh_station_state(self : MarksMemo, db : sql::Sql, station : S
     return sql::SqlResult::Ok(st)
   }
   let dirty = st.dirty.keys()
-  let where = " WHERE c.station = ? AND c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)"
+  let where = " WHERE c.station = ? AND c.archived = 0 AND ((coalesce(c.led, 0) = 0 AND c.tone IS NOT NULL) OR c.asks = 1)"
   let fields = "SELECT c.id, c.last_active, c.json, c.unread FROM "
   let of = fn(r : sql::SqlRow) -> ColdMarkRow {
     warm_mark_row(station, r)

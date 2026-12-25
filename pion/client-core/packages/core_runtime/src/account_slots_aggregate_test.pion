@@ -264,7 +264,7 @@ test "multi-account B8b: workspaceMarks summary keeps peer shadow in summary mod
   let company_station = SL_WC + "/" + SL_STC
   let company_rows : Map[String, base_codec::Json] = Map::new()
   h.extra_sql.push(fn(stmt, args) {
-    if stmt == "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)" || stmt == views::MARKS_ONE {
+    if stmt == "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND ((coalesce(led, 0) = 0 AND tone IS NOT NULL) OR asks = 1)" || stmt == views::MARKS_ONE {
       if param_text(args, 0) == company_station {
         let out : Array[base_codec::Json] = []
         for k in company_rows.keys() {

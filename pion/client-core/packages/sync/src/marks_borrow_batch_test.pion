@@ -29,7 +29,7 @@ fn mbb_must(cond : Bool, what : String) -> Unit {
 }
 
 let MBB_WS2 : String = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
-let MBB_CHAT_MARKS : String = "CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)"
+let MBB_CHAT_MARKS : String = "CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND ((coalesce(led, 0) = 0 AND tone IS NOT NULL) OR asks = 1)"
 let MBB_PER_ST : String = "SELECT id, last_active, json, unread FROM chat WHERE station = ?"
 let MBB_DIRTY : String = "SELECT c.id, c.last_active, c.json, c.unread FROM json_each(?) j CROSS JOIN chat c ON c.id = j.value"
 let MBB_BATCH : String = "SELECT c.station, c.id, c.last_active, c.json, c.unread FROM json_each(?) AS s CROSS JOIN chat c ON c.station = s.value"
@@ -173,8 +173,8 @@ test "marks batch: twenty-five stations cold in one statement, as each read alon
   let addrs = mbb_addrs(13, 12)
   // (the plan: each station's marked chats by the index a station's own read takes, none of the table scanned; once
   // the register has made `chat_marks`, by it, both)
-  let mark_where = " WHERE c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)"
-  let one_stmt = "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)"
+  let mark_where = " WHERE c.archived = 0 AND ((coalesce(c.led, 0) = 0 AND c.tone IS NOT NULL) OR c.asks = 1)"
+  let one_stmt = "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND ((coalesce(led, 0) = 0 AND tone IS NOT NULL) OR asks = 1)"
   for made in [false, true] {
     if made {
       mbb_run(db, MBB_CHAT_MARKS)

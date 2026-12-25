@@ -690,8 +690,16 @@ fn finish_chat_change(
   let has_ask_fields = base_codec::json_get(merged, "card").is_some() ||
   base_codec::json_get(merged, "decision").is_some() ||
   base_codec::json_get(merged, "need").is_some()
-  let asks : Int = if archived != 0 || is_led {
+  let asks : Int = if archived != 0 {
     0
+  } else if is_led {
+    if views::has_undecided_person_only_card(merged) {
+      1
+    } else if has_ask_fields || has_agents {
+      0
+    } else {
+      match existing { Some(r) => r.asks; None => 0 }
+    }
   } else {
     match base_codec::json_get(merged, "asks") {
       Some(base_codec::Json::Bool(b)) => if b { 1 } else { 0 }

@@ -1003,6 +1003,61 @@ fn starter_of(
   Ok(None)
 }
 
+fn is_person_only_card(card : base_codec::Json) -> Bool {
+  if base_codec::json_eq(readops_core::json_val_or_null(card, "type"), base_codec::json_str("login")) {
+    return true
+  }
+  for k in ["vault", "adb", "rig", "signin", "password", "plugin", "enroll", "folderOrganize", "move", "retire", "mcpServer"] {
+    match readops_core::json_val(card, k) {
+      Some(base_codec::Json::Obj(_)) => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+fn pending_card_of(
+  db : sql_db::Db,
+  id : base_codec::Json,
+) -> Result[Option[base_codec::Json], readops_core::ReadError] {
+  let n = match readops_core::pending_card_number(db, id) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  match n {
+    base_codec::Json::Null => Ok(None)
+    _ => {
+      match readops_core::card_at(db, id, n) {
+        Ok(base_codec::Json::Arr(xs)) => {
+          if xs.length() == 2 {
+            Ok(Some(xs[1]))
+          } else {
+            Ok(None)
+          }
+        }
+        Ok(_) => Ok(None)
+        Err(e) => Err(e)
+      }
+    }
+  }
+}
+
+fn asked_of_card(
+  known : readops_core::Known,
+  t : Map[String, base_codec::Json],
+  card : base_codec::Json,
+) -> Result[Option[String], readops_core::ReadError] {
+  match readops_core::json_val(card, "assignee") {
+    Some(base_codec::Json::Str(a)) => {
+      if a.contains("@") {
+        return Ok(Some(a))
+      }
+      starter_of(known, t)
+    }
+    _ => starter_of(known, t)
+  }
+}
+
 fn asked_of(
   db : sql_db::Db,
   known : readops_core::Known,
@@ -1010,31 +1065,10 @@ fn asked_of(
   last : base_codec::Json,
 ) -> Result[Option[String], readops_core::ReadError] {
   let id = readops_core::field(t, "id")
-  let n = match readops_core::pending_card_number(db, id) {
-    Ok(v) => v
+  match pending_card_of(db, id) {
+    Ok(Some(card)) => return asked_of_card(known, t, card)
+    Ok(None) => ()
     Err(e) => return Err(e)
-  }
-  match n {
-    base_codec::Json::Null => ()
-    _ => {
-      match readops_core::card_at(db, id, n) {
-        Ok(base_codec::Json::Arr(xs)) => {
-          if xs.length() == 2 {
-            match readops_core::json_val(xs[1], "assignee") {
-              Some(base_codec::Json::Str(a)) => {
-                if a.contains("@") {
-                  return Ok(Some(a))
-                }
-                return starter_of(known, t)
-              }
-              _ => return starter_of(known, t)
-            }
-          }
-        }
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
-    }
   }
   match readops_core::one(db, readops_core::ASKER_BEFORE_SQL, [id, readops_core::json_val_or_null(last, "n")]) {
     Ok(Some(r)) => {
@@ -1094,10 +1128,12 @@ pub fn turn_notices(
   if turn_is_null || !at_is_num || readops_core::num(at) < since || mb_json_eq(at, ended) {
     return Ok(base_codec::json_obj([("ended", ended), ("notices", base_codec::json_arr([]))]))
   }
-  match is_led(db, base_codec::json_str(key)) {
-    Ok(true) => return Ok(base_codec::json_obj([("ended", at), ("notices", base_codec::json_arr([]))]))
-    Ok(false) => ()
+  let led = match is_led(db, base_codec::json_str(key)) {
+    Ok(b) => b
     Err(e) => return Err(e)
+  }
+  if led && !base_codec::json_eq(readops_core::json_val_or_null(turn, "declared"), base_codec::json_str("block")) {
+    return Ok(base_codec::json_obj([("ended", at), ("notices", base_codec::json_arr([]))]))
   }
   let missing : Array[base_codec::Json] = []
   let found : Array[(Map[String, base_codec::Json], base_codec::Json)] = []
@@ -1158,6 +1194,24 @@ pub fn turn_notices(
       Some(pair) => pair
       None => continue
     }
+    let only = if led {
+      if kind != "block" { continue }
+      match pending_card_of(db, id) {
+        Ok(Some(card)) if is_person_only_card(card) => match asked_of_card(known, t, card) {
+          Ok(o) => o
+          Err(e) => return Err(e)
+        }
+        Ok(_) => continue
+        Err(e) => return Err(e)
+      }
+    } else if kind == "block" {
+      match asked_of(db, known, t, last) {
+        Ok(o) => o
+        Err(e) => return Err(e)
+      }
+    } else {
+      None
+    }
     let names = match known.author_names(db, id) {
       Ok(ns) => ns
       Err(e) => return Err(e)
@@ -1166,14 +1220,6 @@ pub fn turn_notices(
       Ok(base_codec::Json::Str(s)) => s
       Ok(_) => ""
       Err(e) => return Err(e)
-    }
-    let only = if kind == "block" {
-      match asked_of(db, known, t, last) {
-        Ok(o) => o
-        Err(e) => return Err(e)
-      }
-    } else {
-      None
     }
     match notice(
       db,

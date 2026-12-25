@@ -122,3 +122,35 @@ test "chatWatch: only a pending request for this viewer has a kind, regardless o
   ca_must(watch_request(ca_json("{\"tone\":\"wait\",\"stateLead\":\"need\"}"), None) == "reply", "asked")
   ca_must(watch_request(ca_json("{\"tone\":\"wait\"}"), None) == "attention", "unidentified")
 }
+
+test "led subchat surfaces person-only approval cards for the decider and ignores leader asks" {
+  let lin = ca_lin()
+  let led_vault = "{\"thread\":9,\"mine\":true,\"unread\":true,\"opener\":{\"led\":true},\"card\":{\"seq\":5,\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"vault\":{\"request\":\"vr-1\"}},\"message\":{\"seq\":5,\"text\":\"Approve secret\"}},\"agents\":" + ca_agents("need_help") + "}"
+  let led_login = "{\"thread\":10,\"mine\":true,\"opener\":{\"led\":true},\"card\":{\"seq\":6,\"card\":{\"type\":\"login\",\"login\":\"lg-1\",\"assignee\":\"lin@example.com\"},\"message\":{\"seq\":6,\"text\":\"Sign in\"}},\"agents\":" + ca_agents("need_help") + "}"
+  let led_move = "{\"thread\":11,\"mine\":true,\"opener\":{\"led\":true},\"card\":{\"seq\":7,\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"move\":{\"id\":\"m-1\"}},\"message\":{\"seq\":7,\"text\":\"Approve move\"}},\"agents\":" + ca_agents("need_help") + "}"
+  let led_other_vault = "{\"thread\":12,\"mine\":true,\"opener\":{\"led\":true},\"card\":{\"seq\":8,\"card\":{\"type\":\"options\",\"assignee\":\"ana@example.com\",\"vault\":{\"request\":\"vr-2\"}},\"message\":{\"seq\":8,\"text\":\"Approve secret\"}},\"agents\":" + ca_agents("need_help") + "}"
+  let led_conv = "{\"thread\":13,\"mine\":true,\"unread\":true,\"opener\":{\"led\":true},\"card\":" + ca_card("lin@example.com") + ",\"agents\":" + ca_agents("need_help") + "}"
+  let led_need = "{\"thread\":14,\"mine\":true,\"unread\":true,\"opener\":{\"led\":true},\"need\":{\"seq\":9,\"decider\":\"lin@example.com\",\"message\":{\"seq\":9,\"text\":\"Leader?\"}},\"agents\":" + ca_agents("need_help") + "}"
+  let led_failed = "{\"thread\":15,\"mine\":true,\"unread\":true,\"creator\":{\"email\":\"lin@example.com\"},\"opener\":{\"led\":true},\"agents\":" + ca_agents("failed") + "}"
+
+  for raw in [led_vault, led_login, led_move] {
+    let j = ca_json(raw)
+    ca_must(decision_for_viewer(j, lin).is_some(), "person-only card in led chat waits on viewer")
+    ca_must(asked_decider_of_row(j) == Some("lin@example.com"), "decider resolved for led person-only card")
+    ca_must(needs_viewer(j, lin), "led person-only card needs viewer")
+    ca_must(board_stage_of(j, lin) == "wait", "led person-only card stage is wait")
+    ca_must(attention(j, lin, Some("block"), true) == Some("wait"), "led person-only card attention is wait")
+    let m = ca_marked(raw, true)
+    ca_must(m.tone == Some("wait") && m.waits && m.fallback_tone.is_none() && !m.unread && !m.block && m.failure.is_none(), "marked row waits cleanly without unread or block")
+  }
+  ca_must(decision_for_viewer(ca_json(led_other_vault), lin).is_none(), "other assignee vault card not for viewer")
+  ca_must(!needs_viewer(ca_json(led_other_vault), lin), "other assignee does not need viewer")
+  ca_must(read_marked_row("ws/st", "k", 1L, led_other_vault, Some(1L), lin, "zh", true).is_none(), "other assignee excluded from marks")
+
+  for raw in [led_conv, led_need, led_failed] {
+    let j = ca_json(raw)
+    ca_must(decision_for_viewer(j, lin).is_none(), "leader ask ignored for viewer")
+    ca_must(!needs_viewer(j, lin), "leader ask does not need viewer")
+    ca_must(read_marked_row("ws/st", "k", 1L, raw, Some(1L), lin, "zh", true).is_none(), "leader ask excluded from marks")
+  }
+}

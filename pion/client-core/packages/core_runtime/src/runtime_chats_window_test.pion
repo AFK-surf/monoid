@@ -357,7 +357,7 @@ test "runtime: prefs badgeKinds, jobsSeen and failsGone update the bell and the 
   let marked = [
     base_codec::json_arr([base_codec::json_str("f0"), base_codec::json_int(100), base_codec::json_str(failed), base_codec::json_int(1)]),
   ]
-  h.canned.set("SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)", marked)
+  h.canned.set("SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND ((coalesce(led, 0) = 0 AND tone IS NOT NULL) OR asks = 1)", marked)
   h.canned.set(views::MARKS_ONE, marked)
   let reads : Array[(String, Int)] = []
   r7w_chats(h, station, 1, reads=reads)

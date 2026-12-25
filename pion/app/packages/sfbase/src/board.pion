@@ -840,9 +840,9 @@ pub fn board_filter_of(src : Source, ws : String) -> String {
 
 ///|
 /// Whether the board shows chat `i` as a card of its own: not one an agent leads (chat_create for me), which is its
-/// leader's, said under it (its card's `subchats`).
+/// leader's, said under it (its card's `subchats`), unless it waits on the viewer for a card only a person can decide.
 pub fn board_card_own(i : ChatItem) -> Bool {
-  !i.opener_led
+  !i.opener_led || i.stage == "wait"
 }
 
 ///|

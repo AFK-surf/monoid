@@ -346,7 +346,8 @@ fn ClientCore::inbox_auto_keep_chat_id(
     }
   }
   let known_id = if rec.id.length() > 0 { Some(rec.id) } else { None }
-  if views::json_is_archived(raw) || j_bool(raw, "muted") || views::is_led_subchat(raw) {
+  let is_led = views::is_led_subchat(raw)
+  if views::json_is_archived(raw) || j_bool(raw, "muted") || (is_led && !views::has_person_only_card(raw)) {
     return known_id
   }
   let key = if rec.id.length() > 0 {
@@ -364,14 +365,14 @@ fn ClientCore::inbox_auto_keep_chat_id(
   // (when it is listed: its last activity, or later what it waits on them for or their failure, as 待处理 lists it)
   let me = self.viewer_me_json()
   let listed_at = views::marks_row_effective_at(raw, 0L, me)
-  let mine = j_bool(raw, "mine")
+  let mine = if is_led { false } else { j_bool(raw, "mine") }
   let unread = match rec.unread {
     Some(v) => v != 0
     None => j_bool(raw, "unread")
   }
   let mine_unread = mine && unread
   let has_wait = views::decision_for_viewer(raw, me).is_some()
-  let has_alert = views::failed_for_viewer(raw, me)
+  let has_alert = if is_led { false } else { views::failed_for_viewer(raw, me) }
   // Live-focused chat race: `thread` SSE entry may trigger `attend_check_due_read` before the `chat` row's
   // `unread=true` arrives; check whether the newly read entry is an agent message so actively viewed replies
   // still enter Notification Center as read/handled without polluting it on the user's own sends, and are kept at

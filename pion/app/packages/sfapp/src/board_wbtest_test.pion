@@ -1570,6 +1570,8 @@ test "大屏: each card where the core says its chat stands: one an agent leads 
   // (led by another chat's agent: under it, its leader's card saying so, not a card of its own)
   let led = sfbase::chat_item(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c16")), ("title", codec::Json::String("执行：状态与通知编码")), ("opener", codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::String("s-c11")), ("led", codec::Json::True)])))])))
   if sfbase::board_card_own(led) { panic("assertion failed at board_wbtest.mbt:1466: expected false") }
+  let led_wait = sfbase::chat_item(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c16w")), ("title", codec::Json::String("保存密钥")), ("stage", codec::Json::String("wait")), ("opener", codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::String("s-c11")), ("led", codec::Json::True)])))])))
+  if !sfbase::board_card_own(led_wait) { panic("assertion failed: led chat waiting on viewer must show on board") }
   if !(sfbase::board_card_own(sfbase::chat_item(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c17")), ("opener", codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::String("s-c11"))])))]))))) { panic("assertion failed at board_wbtest.mbt:1467: expected true") }
   if !(board_lane_now(src, "首页的列表改成按天分组") == "run") { panic("assert_eq failed at board_wbtest.mbt:1468") }
   if !(board_words_at(t, "1 个子会话进行中") is Some(_)) { panic("assertion failed at board_wbtest.mbt:1469: expected true") }

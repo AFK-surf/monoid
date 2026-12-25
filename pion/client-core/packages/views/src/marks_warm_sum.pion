@@ -103,12 +103,12 @@ fn MarksMemo::of_station_state(self : MarksMemo, db : sql::Sql, station : String
     }
     return sql::SqlResult::Ok(st)
   }
-  let where = " WHERE c.station = ? AND c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)"
+  let where = " WHERE c.station = ? AND c.archived = 0 AND ((coalesce(c.led, 0) = 0 AND c.tone IS NOT NULL) OR c.asks = 1)"
   let fields = "SELECT c.id, c.last_active, c.json, c.unread FROM "
   let select = if prior.is_none() {
     match self.cold_rows(db, station, false) {
       Some(rows) => sql::SqlResult::Ok(rows)
-      None => store::rows_typed(db, "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)",
+      None => store::rows_typed(db, "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND ((coalesce(led, 0) = 0 AND tone IS NOT NULL) OR asks = 1)",
         [sql::SqlParam::Text(station)],
         fn(r : sql::SqlRow) -> ColdMarkRow {
           ColdMarkRow::{ station, id: r.col_text(0), last_active: r.col_int64(1), text: r.col_text(2), parsed: None, unread: r.col_opt_int64(3) }

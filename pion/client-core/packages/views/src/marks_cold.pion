@@ -5,7 +5,7 @@ import "store"
 import "base_codec"
 
 let MARKS_JOIN : String = "chat AS c INDEXED BY chat_marks LEFT JOIN chat_marks_row AS m ON m.station = c.station AND m.id = c.id"
-let MARKS_FILTER : String = "c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)"
+let MARKS_FILTER : String = "c.archived = 0 AND ((coalesce(c.led, 0) = 0 AND c.tone IS NOT NULL) OR c.asks = 1)"
 pub let MARKS_MANY : String = "SELECT c.station, c.id, m.last_active, m.json, m.unread FROM json_each(?) AS s CROSS JOIN " + MARKS_JOIN + " WHERE c.station = s.value AND " + MARKS_FILTER
 pub let MARKS_ONE : String = "SELECT c.id, m.last_active, m.json, m.unread FROM " + MARKS_JOIN + " WHERE c.station = ? AND " + MARKS_FILTER
 pub let MARKS_MISSES : String = "SELECT j.key, c.last_active, c.json, c.unread FROM json_each(?) AS j CROSS JOIN chat AS c ON c.station = json_extract(j.value, '$[0]') AND c.archived = 0 AND c.id = json_extract(j.value, '$[1]')"

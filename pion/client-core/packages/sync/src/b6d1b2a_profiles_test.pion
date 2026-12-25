@@ -208,7 +208,7 @@ test "profiles and profilesOverview share the same kept station rows" {
   b6a_must(b6a_text(b6a_at(b6a_ix(b6a_at(renamed_value, "items"), 0), "where")) == "Renamed Studio 可用", "renamed where")
   b6a_must(b6a_text(b6a_at(b6a_ix(b6a_at(marks(5), "items"), 0), "stationName")) == "Renamed Studio", "renamed in the marks")
   for q in d.texts() {
-    let at = q.index_of("tone IS NOT NULL OR ")
+    let at = q.index_of("tone IS NOT NULL) OR ")
     if at >= 0 {
       b6a_must(!q.slice(at, q.length()).contains("asks = 1"), "renaming a station reads no marked rows: " + q)
     }

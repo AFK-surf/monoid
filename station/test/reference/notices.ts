@@ -110,6 +110,15 @@ function askedOf(s: Store, thread: number, createdBy: string | null, n: number |
   return starterOf(createdBy);
 }
 
+const isObj = (v: unknown): boolean => v !== null && typeof v === "object" && !Array.isArray(v);
+
+function isPersonOnlyCard(card: unknown): boolean {
+  if (!isObj(card)) return false;
+  const c = card as Record<string, unknown>;
+  if (c.type === "login") return true;
+  return ["vault", "adb", "rig", "signin", "password", "plugin", "enroll", "folderOrganize", "move", "retire", "mcpServer"].some((k) => isObj(c[k]));
+}
+
 /// Whether another chat's agent leads this one: what goes wrong in it is that agent's to hear, never pushed to a person.
 const isLed = (s: Store, key: string) =>
   store.one(s, "SELECT 1 FROM opened_chats WHERE child_station = '' AND child = ? AND led = 1", key) !== undefined;
@@ -122,8 +131,10 @@ export function turnNotices(s: Store, key: string, since: number, ended: number 
   const at = turn?.endedAt;
   if (turn === null || typeof at !== "number" || at < since) return { ended, notices: [] };
   if (at === ended) return { ended, notices: [] };
-  // A chat another chat's agent leads (chat_create for me) asks that agent, not its people: they are told nothing.
-  if (isLed(s, key)) return { ended: at, notices: [] };
+  // A chat another chat's agent leads (chat_create for me) asks that agent, not its people,
+  // except when blocked on a card only a person can decide.
+  const led = isLed(s, key);
+  if (led && turn.declared !== "block") return { ended: at, notices: [] };
   const api = apiOf(s);
   const missing: number[] = [];
   const found: { thread: ReturnType<typeof store.sessionThreads>[number]; last: MessageRow | null }[] = [];
@@ -144,8 +155,17 @@ export function turnNotices(s: Store, key: string, since: number, ended: number 
     const fresh = turn.declared === "block" && store.blockedAsk(s, thread.id, key, turn)?.fresh === true;
     const told = turnNotice(turn, last, key, translate(lang, "station.notice.file"), fresh);
     if (told === null) continue;
+    let asked: string | null = null;
+    if (led) {
+      if (told[0] !== "block") continue;
+      const card = store.pendingCard(s, thread.id);
+      if (card === null || card === undefined || !isPersonOnlyCard(card[1])) continue;
+      const assignee = card[1]?.assignee;
+      asked = typeof assignee === "string" && assignee.includes("@") ? assignee : starterOf(thread.createdBy);
+    } else if (told[0] === "block") {
+      asked = askedOf(s, thread.id, thread.createdBy, last?.n ?? null);
+    }
     const by = authorNames(api, thread.id)("agent", key) ?? "";
-    const asked = told[0] === "block" ? askedOf(s, thread.id, thread.createdBy, last?.n ?? null) : null;
     const n = notice(s, thread.id, last?.n ?? null, key, told[0], by, told[1], null, asked);
     if (n !== null) out.push(n);
   }

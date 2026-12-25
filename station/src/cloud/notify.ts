@@ -233,9 +233,10 @@ export class Notifier {
     const ended = turn?.endedAt;
     if (typeof ended !== "number" || ended < this.since || this.ended.get(key) === ended) return;
     this.ended.set(key, ended);
-    // A chat an agent leads (chat_create `for: "me"`) tells its leader how its turns end, not its people's phones: the
-    // leader takes up what it says and asks (sessions/opened.ts).
-    if (this.store.openerOf(key)?.led === true) return;
+    // A chat an agent leads (chat_create `for: "me"`) tells its leader how its turns end, not its people's phones,
+    // except when the turn blocks on a card only a person can decide (filtered by `turnNotices`).
+    const blockDeclared = turn?.declared === "block" || turn?.declared === "need_help" || turn?.declared === "need_human" || turn?.declared === "need_decision";
+    if (this.store.openerOf(key)?.led === true && !blockDeclared) return;
     this.ask("turnNotices", { key, since: this.since, ended: null, lang: stationLang() });
   }
 

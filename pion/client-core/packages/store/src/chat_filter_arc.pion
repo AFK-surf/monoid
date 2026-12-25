@@ -173,7 +173,7 @@ fn sql_filed_whole(db : sql::Sql) -> String {
   // (named by `INDEXED BY` only once seen made as it is now: a database just made has it and has not looked)
   let asks = if db.indexes_later.contains("chat_marks") { "coalesce(c.asks, 0) = 1" } else {
     "EXISTS (SELECT 1 FROM chat AS m" + (if db.verified_tables.contains("chat_marks") { " INDEXED BY chat_marks" } else { "" }) +
-    " WHERE m.station = c.station AND m.archived = 0 AND m.id = c.id AND coalesce(m.led, 0) = 0 AND (m.tone IS NOT NULL OR m.asks = 1) AND m.asks = 1)"
+    " WHERE m.station = c.station AND m.archived = 0 AND m.id = c.id AND ((coalesce(m.led, 0) = 0 AND m.tone IS NOT NULL) OR m.asks = 1) AND m.asks = 1)"
   }
   let unmade = if db.indexes_later.contains("chat_unmade") { "c." + sql_chat_unmade() } else {
     "EXISTS (SELECT 1 FROM chat AS u INDEXED BY chat_unmade WHERE u." + sql_chat_unmade() + " AND u.rowid = c.rowid)"

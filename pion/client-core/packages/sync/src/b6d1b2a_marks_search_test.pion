@@ -323,7 +323,7 @@ test "a station deleting a thread tells its active outline without reading anoth
 fn b6m_marked(reads : Array[B6aRan]) -> Array[(base_codec::Json, Array[String])] {
   let out : Array[(base_codec::Json, Array[String])] = []
   for r in reads {
-    if r.sql.contains("c.tone IS NOT NULL OR c.asks = 1") || r.sql.contains("tone IS NOT NULL OR asks = 1") {
+    if r.sql.contains("c.tone IS NOT NULL) OR c.asks = 1") || r.sql.contains("tone IS NOT NULL) OR asks = 1") {
       let ids : Array[String] = []
       for row in r.rows {
         ids.push(b6a_text(b6a_ix(row, 0)))

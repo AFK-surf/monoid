@@ -99,13 +99,13 @@ pub fn chat_marks_slim_from_json(v : base_codec::Json) -> String {
 
 /// Restore the row dropped by the chat trigger in the same transaction. Unread lives outside chat.json.
 pub fn sync_chat_marks_row(b : sql::Burst, station : String, id : String, archived : Int, is_led : Bool, tone : Option[String], asks : Int, at : Int64, unread : Option[Int64], clean : base_codec::Json) -> sql::SqlResult[Int] {
-  if archived != 0 || is_led || (tone.is_none() && asks != 1) || !b.db.verified_tables.contains(CHAT_MARKS_ROW) { return sql::SqlResult::Ok(0) }
+  if archived != 0 || ((is_led || tone.is_none()) && asks != 1) || !b.db.verified_tables.contains(CHAT_MARKS_ROW) { return sql::SqlResult::Ok(0) }
   let slim = MarksRowSlim::Text(chat_marks_slim_from_json(clean))
   b.run_typed(sql_chat_marks_row_put(), marks_row_params(MarksRowFill::{ station, id, at, unread, slim }))
 }
 
 fn sql_chat_marks_row_put() -> String {
-  "INSERT INTO chat_marks_row (station, id, last_active, unread, json) SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM chat WHERE station = ?1 AND archived = 0 AND id = ?2 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)) ON CONFLICT (station, id) DO UPDATE SET last_active = excluded.last_active, unread = excluded.unread, json = excluded.json WHERE chat_marks_row.last_active IS NOT excluded.last_active OR chat_marks_row.unread IS NOT excluded.unread OR chat_marks_row.json IS NOT excluded.json"
+  "INSERT INTO chat_marks_row (station, id, last_active, unread, json) SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM chat WHERE station = ?1 AND archived = 0 AND id = ?2 AND ((coalesce(led, 0) = 0 AND tone IS NOT NULL) OR asks = 1)) ON CONFLICT (station, id) DO UPDATE SET last_active = excluded.last_active, unread = excluded.unread, json = excluded.json WHERE chat_marks_row.last_active IS NOT excluded.last_active OR chat_marks_row.unread IS NOT excluded.unread OR chat_marks_row.json IS NOT excluded.json"
 }
 
 /// A row held to be kept: its text, or its record (`chat_marks_slim_parsed`) written out only as it is kept.

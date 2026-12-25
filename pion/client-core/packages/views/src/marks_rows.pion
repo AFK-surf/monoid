@@ -159,12 +159,17 @@ fn read_marked_row(station : String, id : String, last_active : Int64, text : St
 /// `read_marked_row` of `text` as it was parsed (`raw`); `None` where it was read without one, `raw` kept in its place.
 fn read_marked_row_parsed(station : String, id : String, last_active : Int64, raw : base_codec::Json, text : Option[String],
   unread_col : Option[Int64], me : base_codec::Json, lang : String, said : Bool) -> Option[MarkedRow] {
-  if json_is_archived(raw) || is_led_subchat(raw) { return None }
+  let led = is_led_subchat(raw)
+  if json_is_archived(raw) || (led && !has_undecided_person_only_card(raw)) { return None }
   let agents = session_state::raw_sessions_of_row(raw)
   let mine = j_bool(raw, "mine")
-  let unread = match unread_col {
-    Some(v) => v != 0L
-    None => j_bool(raw, "unread")
+  let unread = if led {
+    false
+  } else {
+    match unread_col {
+      Some(v) => v != 0L
+      None => j_bool(raw, "unread")
+    }
   }
   let state = session_state::row_state(agents)
   // (one rule with the sidebar's mark: `attention`, of its record with its unread as kept; what it is with what it
@@ -173,12 +178,20 @@ fn read_marked_row_parsed(station : String, id : String, last_active : Int64, ra
     Some(base_codec::Json::Bool(b)) if b == unread => raw
     _ => nv_set(raw, "unread", base_codec::json_bool(unread))
   }
-  let tone = match attention(held, me, state, true) {
-    Some("busy") => None
-    other => other
+  let led_decision = if led { decision_for_viewer(raw, me) } else { None }
+  if led && led_decision.is_none() { return None }
+  let tone = if led {
+    Some("wait")
+  } else {
+    match attention(held, me, state, true) {
+      Some("busy") => None
+      other => other
+    }
   }
-  let decision = if tone == Some("wait") { decision_for_viewer(raw, me) } else { None }
-  let fallback_tone = if tone == Some("wait") {
+  let decision = if led { led_decision } else if tone == Some("wait") { decision_for_viewer(raw, me) } else { None }
+  let fallback_tone = if led {
+    None
+  } else if tone == Some("wait") {
     match attention(held, me, state, false) {
       Some("busy") => None
       other => other
@@ -218,7 +231,7 @@ fn read_marked_row_parsed(station : String, id : String, last_active : Int64, ra
     ask_key, login, quick, waits, system, mine, watch: session_state::has_active_watch(agents), unread,
     by_person: unread && marks_said_by_person(raw), tone, fallback_tone,
     failure: if failed { Some(failure_key_at(station, raw, failure_at)) } else { None }, what, said_raw, said_parsed,
-    block: mine && state == Some("block"), muted,
+    block: !led && mine && state == Some("block"), muted,
   })
 }
 
