@@ -581,7 +581,7 @@ test "backup removal: verify two pages before a bounded replay and retry after a
 
 test "wave7b: catalog lock p99 stats window and slow_detail lazy evaluation" {
   let t = cwl_target()
-  catalog_lock_stats_clear()
+  CATALOG_LOCK_STATS.with_lock(fn(m) { m.clear() })
   let clock : Array[Int64] = [1000L]
   let logs : Array[String] = []
   let now = fn() -> Int64 { clock[0] }
@@ -629,7 +629,7 @@ test "wave7b: catalog lock p99 stats window and slow_detail lazy evaluation" {
   debug_assert(logs.length() == 0, "fresh window must not flush immediately")
 
   // 3) Bounded sample ring: > 512 samples stays capped at 512 while count/max_ms remain exact.
-  catalog_lock_stats_clear()
+  CATALOG_LOCK_STATS.with_lock(fn(m) { m.clear() })
   clock[0] = 0L
   logs.clear()
   for i in 1..<601 {
@@ -643,6 +643,6 @@ test "wave7b: catalog lock p99 stats window and slow_detail lazy evaluation" {
     match m.get("w7b_ring_op") { Some(s) => s.samples.length(); None => -1 }
   })
   debug_assert(cap_len == catalog_lock_stats_max_samples, "sample buffer must stay bounded at 512, got " + cap_len.to_string())
-  catalog_lock_stats_clear()
+  CATALOG_LOCK_STATS.with_lock(fn(m) { m.clear() })
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
 }

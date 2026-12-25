@@ -77,10 +77,6 @@ struct CatalogLockOpStats {
 
 let CATALOG_LOCK_STATS : Mutex[Map[String, CatalogLockOpStats]] = Mutex::new(Map::new())
 
-fn catalog_lock_stats_clear() -> Unit {
-  CATALOG_LOCK_STATS.with_lock(fn(m) { m.clear() })
-}
-
 fn catalog_lock_percentile(sorted : Array[Int64], pct : Int) -> Int64 {
   let n = sorted.length()
   if n == 0 { return 0L }
