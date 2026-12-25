@@ -100,6 +100,8 @@ fn ba_change_limit(name : String) -> Int {
     "notices/card" => 16
     "longJobs/job" => 16
     "resources/sample" => 8
+    // (made whole each time, as the views `core_bus::is_view_topic` names are)
+    "profilesOverview/down" => 8
     "connects mine/down" => 8
     _ => 4
   }
