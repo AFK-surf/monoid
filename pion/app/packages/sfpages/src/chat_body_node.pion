@@ -1231,6 +1231,12 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         Option::None => (whole.taken)()
       }
     },
+    hidden_retry_ts: fn() {
+      match by_key() {
+        Some(l) => (l.hidden_retry_ts)()
+        Option::None => (whole.hidden_retry_ts)()
+      }
+    },
     keys: fn() {
       match by_key() {
         Some(l) => (l.keys)()
@@ -1567,6 +1573,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       (rest_body.v)()
     },
     taken: listed.taken,
+    hidden_retry_ts: listed.hidden_retry_ts,
     keys: fn() { keys.get() },
     keys_index: staged.index,
     row_meta: meta,
@@ -2496,7 +2503,7 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
           (c.by / 2.0 - c.across, 0.0)
         }), loc="src/sfpages/chat_body_node.pion@stillfail")
         |> ignore
-        notice_said_node(p, src, here, key, side, top, m, keeps.opened, keeps.copied) |> ignore
+        notice_said_node(p, src, here, key, side, top, m, keeps.opened, keeps.copied, hidden_retry_ts=rows.hidden_retry_ts) |> ignore
       }
       KNoticeGroup => {
         picked_of_by(p, key)

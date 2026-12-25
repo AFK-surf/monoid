@@ -8,6 +8,8 @@ let BORROW_STARTS : Mutex[Map[String, Int]] = Mutex::new(Map::new())
 let BORROW_AUTO_RESUMES : Mutex[Map[String, Int]] = Mutex::new(Map::new())
 let BORROW_TRIED : Mutex[Map[String, Array[String]]] = Mutex::new(Map::new())
 let BORROW_DELAYS : ImmArray[Int64] = [15L, 30L, 60L]
+let BORROW_UNREACHABLE_SECS : Int64 = 120L
+let BORROW_UNREACHABLE_MS : Int64 = 120000L
 
 struct BorrowRetry {
   key : String
@@ -140,11 +142,24 @@ fn borrow_open_failed(
 ) -> Bool {
   if !is_transient_borrow_not_lent_error(err) { return false }
   let (host, cache) = match borrow_target(w, db, owner, key) { Some(target) => target; None => { borrow_forget(owner, key); return false } }
-  let secs = borrow_next(owner, key, if pending.is_some() { BORROW_STARTS } else { BORROW_RETRIES })
+  let unreachable = owner.borrow.is_host_unreachable(host)
+  let secs = if unreachable {
+    BORROW_UNREACHABLE_SECS
+  } else {
+    borrow_next(owner, key, if pending.is_some() { BORROW_STARTS } else { BORROW_RETRIES })
+  }
   if secs == 0L { return false }
-  net_tell(w, db, owner, key, turn, at, notice="station.notice.borrowNotLentRetrying")
+  let label = borrowed_host_label(w, owner.data, cache.split("\n")[0])
+  let (notice_key, wait_key, args) = if label != "" && unreachable {
+    ("station.notice.borrowHostOfflineRetrying", "station.wait.borrowHostNamed", [("host", label)])
+  } else if label != "" {
+    ("station.notice.borrowHostNotLentRetrying", "station.wait.borrowHostNamedRetry", [("host", label)])
+  } else {
+    ("station.notice.borrowNotLentRetrying", "station.wait.borrowHost", [])
+  }
+  net_tell(w, db, owner, key, turn, at, notice=notice_key, args=args)
   engine.app.gen().counters.now = at.to_double()
-  let _ = engine.store("setWaitFor", [base_codec::json_str(turn), base_codec::json_str(net_words(w, owner.data, "station.wait.borrowHost")), base_codec::json_bool(false)])
+  let _ = engine.store("setWaitFor", [base_codec::json_str(turn), base_codec::json_str(net_words(w, owner.data, wait_key, args=args)), base_codec::json_bool(false)])
   if engine.end_turn(turn, "failed", base_codec::json_str("borrow_not_lent: " + err), base_codec::json_str("waiting"), base_codec::json_num(secs.to_double()), stop_key=Some(key)) is Err(_) {
     borrow_forget(owner, key)
     return false
