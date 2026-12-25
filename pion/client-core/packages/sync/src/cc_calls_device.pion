@@ -397,7 +397,13 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
           self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "stationUpdates" })
         }
       }
-      return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+      // (the DHT turned on here while an account signed in here has it off, or no core yet: answered that it stays off)
+      let answer = if dht_choice == Some(true) && !self.prefs_dht_on() {
+        base_codec::json_obj([("dht", base_codec::json_str(""))])
+      } else {
+        base_codec::json_null()
+      }
+      return Some(protocol::CoreEvent::Ok(id, answer, None))
     }
   }
 }

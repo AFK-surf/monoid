@@ -22,6 +22,13 @@ fn dhs_said(core : ClientCore) -> Bool {
   }
 }
 
+fn dhs_answer(core : ClientCore, id : Int64, params : String) -> String {
+  match exs_prefs_set(core, id, params) {
+    protocol::CoreEvent::Ok(_, v, _) => base_codec::json_stringify(v)
+    _ => "refused"
+  }
+}
+
 test "dht sync: a choice here is sent as an explicit boolean, and the account's is taken from another device" {
   let (core, reqs) = exs_make_core("u-alice")
   let told = [0]
@@ -100,8 +107,11 @@ test "dht sync: this device's own space neither keeps the switch nor holds it of
   exs_must(local_reqs.length() == 0 && !local.account_dht_on(), "nothing kept or sent of the device's own space")
   a.set_dht_waits(true)
   exs_must(!a.prefs_dht_on() && !dhs_said(a), "off, and said so, while an account has no core here")
+  exs_must(dhs_answer(a, 2L, "{\"dht\":\"on\"}") == "{\"dht\":\"\"}", "a press answered that it stays off")
   a.set_dht_waits(false)
   exs_must(a.prefs_dht_on() && dhs_said(a), "on again")
+  exs_must(dhs_answer(a, 3L, "{\"dht\":\"on\"}") == "null" && dhs_answer(a, 4L, "{\"dht\":null}") == "null", "a press taken as it is answers nothing")
+  let _ = exs_prefs_set(a, 5L, "{\"dht\":\"on\"}")
   dhs_slots([local])
   exs_must(!local.prefs_dht_on(), "off with nobody signed in")
   a.set_slot_peers(None)
