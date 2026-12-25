@@ -49,6 +49,9 @@ struct PickEdits {
   mut pending : Bool
   mut close_after_save : Bool
   mut rollback : () -> Unit
+  // (the panel the newest edit was made in, and those one of whose was saved: triple_panel_id)
+  mut by : String
+  saved : Map[String, Bool]
 }
 
 ///|
@@ -59,6 +62,8 @@ struct Triple {
   // (by the pick: of its panels open now, or the last closed, till one opens anew)
   edits : Map[String, PickEdits]
   mut edits_made : Int
+  // (picks whose borrowing is asked, by the window it is asked in: what is picked is what it borrows)
+  asked : Map[String, Int]
   // (picks confirmed that were not taken: the next panel opened of each begins from what was picked, not over)
   unsaved : Map[String, Bool]
   // (a chat on its way to another station: nothing is picked for it here meanwhile)
@@ -81,7 +86,6 @@ struct TriplePanel {
   // (the window it is open in)
   win : Int
   gen : Int
-  mut saved_once : Bool
   // A second agent's pick is keyed by that agent, but its whole chat moves by the primary session.
   chat : Option[sfbase::ChatRef]
   mut serial : Int
@@ -143,6 +147,7 @@ fn triple_reset() -> Unit {
   triple.open.clear()
   triple.open_gens.clear()
   triple.edits.clear()
+  triple.asked.clear()
   triple.unsaved.clear()
   triple.going.clear()
   triple.accounts_asked = false
@@ -186,6 +191,12 @@ fn triple_open_in_any(me : String, but? : Int) -> Bool {
     if Some(wid) != but && (wid == 0 || ui::window_tree_of(wid) is Some(_)) && (triple.open.get(wid) is Some(o) && o.me == me) { return true }
   }
   false
+}
+
+///|
+/// Whether what is picked of `me` is in use beside window `but`: its panel open there, or its borrowing asked.
+fn triple_in_use(me : String, but : Int) -> Bool {
+  triple_open_in_any(me, but=but) || (triple.asked.get(me) is Some(wid) && (wid == 0 || ui::window_tree_of(wid) is Some(_)))
 }
 
 ///|
@@ -300,6 +311,10 @@ fn triple_pick_key(station : String, of : String) -> String {
 
 fn triple_panel_current(station : String, of : String, contents : TriplePanel) -> Bool {
   triple.open_gens.get(triple_gen_key(contents.win, triple_pick_key(station, of))) == Some(contents.gen)
+}
+
+fn triple_panel_id(contents : TriplePanel) -> String {
+  contents.win.to_string() + "/" + contents.gen.to_string()
 }
 
 /// Whether what `contents` picks and saves is still that of its pick: a panel opened anew after the last closed has its own.
@@ -446,6 +461,7 @@ fn flush_instant_save(src : sfbase::Source, station : String, of : String, conte
   edits.pending = false
   edits.saving = true
   let seq = edits.seq
+  let by = edits.by
   let finish = fn(failed : Bool) {
     edits.saving = false
     if !pick_edits_current(station, of, contents) { return }
@@ -458,8 +474,8 @@ fn flush_instant_save(src : sfbase::Source, station : String, of : String, conte
     }
   }
   sfbase::act(src, sf::t("common.save"), pick_save_key(station, of), "pick.save", codec::Json::Object(pick_params(station, of)), done="", of_station=station, ok=fn(result) {
-    if triple_panel_current(station, of, contents) {
-      if settings::field(Some(result), "saved") != Some(codec::Json::False) { contents.saved_once = true }
+    if pick_edits_current(station, of, contents) {
+      if settings::field(Some(result), "saved") != Some(codec::Json::False) { edits.saved.set(by, true) }
       let notice = settings::text(Some(result), "notice")
       if notice != "" { sfbase::toast_later(notice) }
     }
@@ -485,6 +501,7 @@ fn pick_draft(src : sfbase::Source, station : String, of : String, contents : Tr
     edits.seq += 1
     edits.inflight += 1
     edits.rollback = on_err
+    edits.by = triple_panel_id(contents)
     p.set("canSave", codec::Json::True)
   }
   let seq = edits.seq
@@ -699,12 +716,12 @@ pub fn open_triple_panel(src : sfbase::Source, station : String, of : String, fr
   }
   let win = ui::reactive_window_id()
   // (open in another window too: what is picked there stays as it is, one pick shown in both)
-  let shared = triple_open_in_any(me, but=win)
+  let shared = triple_in_use(me, win)
   let edits = match triple.edits.get(me) {
     Some(e) if shared => e
     _ => {
       triple.edits_made += 1
-      let e = PickEdits::{ id: triple.edits_made, edited: signals::signal(false, same=fn(a, b) { a == b }), seq: 0, inflight: 0, saving: false, pending: false, close_after_save: false, rollback: fn() { } }
+      let e = PickEdits::{ id: triple.edits_made, edited: signals::signal(false, same=fn(a, b) { a == b }), seq: 0, inflight: 0, saving: false, pending: false, close_after_save: false, rollback: fn() { }, by: "", saved: Map::new() }
       triple.edits.set(me, e)
       e
     }
@@ -722,7 +739,6 @@ pub fn open_triple_panel(src : sfbase::Source, station : String, of : String, fr
   let contents : TriplePanel = TriplePanel::{
     win: win,
     gen: next_gen,
-    saved_once: false,
     chat,
     serial: 0,
     closing_for_borrow: false,
@@ -763,11 +779,11 @@ pub fn open_triple_panel(src : sfbase::Source, station : String, of : String, fr
     triple_shut(station, of, contents)
     if triple_panel_current(station, of, contents) && !contents.closing_for_borrow && !contents.committed {
       // (open in another window: what is picked is let go of as the last one closes)
-      let last = !triple_open_in_any(me, but=win)
+      let last = !triple_in_use(me, win)
       if !signals::untracked(fn() { pick_on_its_way(station, of, contents) }) {
         contents.edits.close_after_save = last
         flush_instant_save(src, station, of, contents)
-        if contents.saved_once { (contents.on_commit)() }
+        if contents.edits.saved.contains(triple_panel_id(contents)) { (contents.on_commit)() }
       } else if last && contents.edits.edited.untracked() {
         pick_back(src, station, of)
       }
@@ -4442,7 +4458,7 @@ fn triple_station_node(line : view::View, st : () -> Option[codec::Json], look :
 /// Borrowing a model of another station's, asked first (borrow_dialog's), put up by the presenters as its panel's 借用 is
 /// pressed (open_triple_panel's `asks`), what it holds nodes: its title, its lines, 取消 and its action at its foot (a
 /// ring before them while it borrows), closed once it has borrowed it.
-fn borrow_ask(src : sfbase::Source, station : String, of : String, borrow : Option[codec::Json], gone? : () -> Unit, chat? : sfbase::ChatRef) -> Unit {
+pub fn borrow_ask(src : sfbase::Source, station : String, of : String, borrow : Option[codec::Json], gone? : () -> Unit, chat? : sfbase::ChatRef) -> Unit {
   let gone = match gone { Some(x) => x, None => fn() { } }
 
   let dkey = "pick.borrow/" + station + "/" + of
@@ -4457,10 +4473,15 @@ fn borrow_ask(src : sfbase::Source, station : String, of : String, borrow : Opti
   let allowed = settings::flag(borrow, "allowed")
   let borrowed = signals::ref_new(false)
   let ended = signals::ref_new(false)
+  let me = triple_pick_key(station, of)
+  let win = ui::reactive_window_id()
+  triple.asked.set(me, win)
   let finish = fn() {
     if !ended.v {
       ended.v = true
-      if !borrowed.v {
+      if triple.asked.get(me) == Some(win) { triple.asked.remove(me) }
+      // (its panel open in another window: what is picked is let go of as that closes)
+      if !borrowed.v && !triple_in_use(me, -1) {
         pick_back(src, station, of)
       }
       gone()

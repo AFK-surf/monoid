@@ -527,6 +527,30 @@ test "a model picked at once in two windows: a save refused leaves the other's p
       if saves.length() != 1 || drops.v != 0 { panic("saved after both closed") }
       saves[0](Ok(codec::Json::Null))
       if drops.v != 1 { panic("then let go of") }
+      // (its borrowing asked in the first window: what is picked stays till that is answered)
+      t.in_window(pair.wid, open)
+      settle()
+      let before = drops.v
+      let ask = fn() { sfpages::borrow_ask(src, "ws1/st1", "session:s-1", Some(settings::obj([("title", settings::str("借用")), ("action", settings::str("借用并使用")), ("allowed", codec::Json::True)]))) }
+      t.in_window(0, ask)
+      settle()
+      t.in_window(pair.wid, open)
+      settle()
+      if drops.v != before { panic("let go of while its borrowing is asked") }
+      t.in_window(0, fn() { t.click(.Button, label="取消") })
+      settle()
+      if drops.v != before + 1 { panic("let go of as it is cancelled") }
+      // (cancelled with the panel open in the other window: let go of as that closes)
+      t.in_window(pair.wid, open)
+      settle()
+      t.in_window(0, ask)
+      settle()
+      t.in_window(0, fn() { t.click(.Button, label="取消") })
+      settle()
+      if drops.v != before + 1 { panic("the other window's pick is let go of") }
+      t.in_window(pair.wid, open)
+      settle()
+      if drops.v != before + 2 { panic("let go of as the last closes") }
     }
     settle()
   }
