@@ -66,21 +66,37 @@ fn pm_selves_has(selves : Array[String], candidate : String) -> Bool {
 }
 
 fn pm_reserved_id(pid : String) -> Bool {
-  pid == "local" || pid == "system:auto" || pid.starts_with("plugin:") || pid.starts_with("channel:")
+  pid == "local" ||
+  pid == "system:auto" ||
+  pid.starts_with("plugin:") ||
+  pid.starts_with("channel:") ||
+  pid.starts_with("unclaimed:") ||
+  pid.starts_with("account:") ||
+  pid.contains(":unclaimed:") ||
+  pid.contains(":account:")
+}
+
+fn pm_valid_tail(tail : String) -> Bool {
+  tail.length() > 0 &&
+  !tail.contains("@") &&
+  !tail.starts_with("unclaimed:") &&
+  !tail.starts_with("account:")
 }
 
 /// Whether `person` matches the viewer identified by `viewer_email` and linked platform `selves`.
 ///
 /// - When `viewer_email` is non-empty, ASCII case-insensitive match on `person.id` or `person.email`.
 ///   An empty `viewer_email` means the email was reassigned to another account and matches nothing by email.
-/// - Platform ID match against `selves` (skipping `local`, `system:auto`, `plugin:*`, `channel:*`):
+/// - Platform ID match against `selves` (skipping `local`, `system:auto`, `plugin:*`, `channel:*`,
+///   `unclaimed:*`, `account:*`, and embedded `:unclaimed:` / `:account:` segments):
 ///   - `via == "slack"`: strip up to the last `:` (`slack:<connect>:<id>`, `T...:<id>`, or bare `<id>`).
 ///   - `via == "feishu"`: strip up to the last `:` ONLY when `id` starts with `"slack:"`
 ///     (never strip arbitrary team prefixes on `feishu`, e.g. `T012345:ou_x`).
 ///   - Dead `via == "lark"` is not matched as a distinct `via` tag.
 /// - Direct non-email `selves` match (legacy bare `ou_...`, account `sub-...`, or exact stored
-///   `slack:<connect>:<id>`) rejects any candidate containing `"@"` so an email in `selves` can
-///   never match another account.
+///   `slack:<connect>:<id>`) applies only when `via` is `"slack"`, `"feishu"`, or `"cloud"` (never
+///   when `via` is empty, so ambiguous `said.author` values stay unread) and rejects emails or
+///   reserved prefixes everywhere.
 pub fn viewer_matches_person(viewer_email : String, selves : Array[String], person : base_codec::Json) -> Bool {
   match person {
     base_codec::Json::Obj(_) => ()
@@ -101,13 +117,15 @@ pub fn viewer_matches_person(viewer_email : String, selves : Array[String], pers
   let via = pm_json_str(person, "via")
   if (via == "slack" || (via == "feishu" && pid.starts_with("slack:"))) && pid.length() > 0 {
     let tail = pm_colon_tail(pid)
-    if !tail.contains("@") && pm_selves_has(selves, tail) { return true }
+    if pm_valid_tail(tail) && pm_selves_has(selves, tail) { return true }
   }
-  if pid.length() > 0 && (!pid.contains("@") || (pid.starts_with("slack:") && !pm_colon_tail(pid).contains("@"))) && pm_selves_has(selves, pid) {
-    return true
-  }
-  if email.length() > 0 && !email.contains("@") && !email.contains(":") && pm_selves_has(selves, email) {
-    return true
+  if via == "slack" || via == "feishu" || via == "cloud" {
+    if pid.length() > 0 && (!pid.contains("@") || (pid.starts_with("slack:") && pm_valid_tail(pm_colon_tail(pid)))) && pm_selves_has(selves, pid) {
+      return true
+    }
+    if email.length() > 0 && !email.contains("@") && !email.contains(":") && !pm_reserved_id(email) && pm_selves_has(selves, email) {
+      return true
+    }
   }
   false
 }

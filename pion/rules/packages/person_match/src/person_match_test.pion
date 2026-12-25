@@ -56,6 +56,7 @@ test "viewer_matches_person enforces strict via rules without drift" {
   ])
   let sub_id = base_codec::json_obj([
     ("id", base_codec::json_str("sub-alice")),
+    ("via", base_codec::json_str("cloud")),
   ])
   let plugin_id = base_codec::json_obj([
     ("id", base_codec::json_str("plugin:p1:ou_alice")),
@@ -91,12 +92,76 @@ test "viewer_matches_person enforces strict via rules without drift" {
   ])
   person_match_must(!viewer_matches_person("alice@example.com", ["bob@example.com"], feishu_slack_email_tail), "email tail rejected")
   person_match_must(!viewer_matches_person("alice@example.com", ["slack:fs1@hub:bob@example.com"], feishu_slack_email_tail), "full id with email tail rejected")
-  person_match_must(!viewer_matches_person("", ["alice@example.com"], slack_full), "empty viewer_email never matches slack email")
+  let slack_email_tail = base_codec::json_obj([
+    ("id", base_codec::json_str("slack:sl1@hub:alice@example.com")),
+    ("via", base_codec::json_str("slack")),
+  ])
+  person_match_must(!viewer_matches_person("", ["alice@example.com"], slack_email_tail), "empty viewer_email never matches slack email tail")
+  person_match_must(!viewer_matches_person("", ["slack:sl1@hub:alice@example.com"], slack_email_tail), "empty viewer_email never matches full slack email id")
   let slack_bare_email = base_codec::json_obj([
     ("id", base_codec::json_str("bob@example.com")),
     ("via", base_codec::json_str("slack")),
   ])
   person_match_must(!viewer_matches_person("alice@example.com", ["bob@example.com"], slack_bare_email), "via=slack email id rejected against selves")
+
+  // Bare author objects without `via` (e.g. `said.author`) never match `selves`, keeping ambiguous authors unread.
+  let no_via_author = base_codec::json_obj([
+    ("id", base_codec::json_str("ou_shared")),
+    ("email", base_codec::json_str("ou_shared")),
+  ])
+  person_match_must(!viewer_matches_person("alice@example.com", ["ou_shared"], no_via_author), "no-via bare id stays unmatched")
+
+  // Reserved `unclaimed:` / `account:` prefixes and embedded segments never match `selves`.
+  let unclaimed_id = base_codec::json_obj([
+    ("id", base_codec::json_str("unclaimed:alice@example.com")),
+    ("via", base_codec::json_str("cloud")),
+  ])
+  let account_id = base_codec::json_obj([
+    ("id", base_codec::json_str("account:sub-alice")),
+    ("via", base_codec::json_str("cloud")),
+  ])
+  let slack_account = base_codec::json_obj([
+    ("id", base_codec::json_str("slack:c1:account:sub-alice")),
+    ("via", base_codec::json_str("slack")),
+  ])
+  let slack_unclaimed = base_codec::json_obj([
+    ("id", base_codec::json_str("slack:c1:unclaimed:alice")),
+    ("via", base_codec::json_str("slack")),
+  ])
+  person_match_must(!viewer_matches_person("alice@example.com", ["unclaimed:alice@example.com"], unclaimed_id), "unclaimed prefix rejected")
+  person_match_must(!viewer_matches_person("alice@example.com", ["account:sub-alice", "sub-alice"], account_id), "account prefix rejected")
+  person_match_must(!viewer_matches_person("alice@example.com", ["sub-alice", "account:sub-alice"], slack_account), "embedded :account: rejected")
+  person_match_must(!viewer_matches_person("alice@example.com", ["alice", "unclaimed:alice"], slack_unclaimed), "embedded :unclaimed: rejected")
+
+  // Empty tail, untrimmed whitespace, ASCII-only case folding, and non-slack/feishu/cloud `via` tags.
+  let slack_empty_tail = base_codec::json_obj([
+    ("id", base_codec::json_str("slack:c1:")),
+    ("via", base_codec::json_str("slack")),
+  ])
+  person_match_must(!viewer_matches_person("alice@example.com", ["", "c1"], slack_empty_tail), "empty tail rejected")
+  let spaced_email = base_codec::json_obj([
+    ("id", base_codec::json_str(" alice@example.com ")),
+  ])
+  person_match_must(!viewer_matches_person("alice@example.com", [], spaced_email), "whitespace is not trimmed")
+  let non_ascii = base_codec::json_obj([
+    ("id", base_codec::json_str("Ä@example.com")),
+  ])
+  person_match_must(!viewer_matches_person("ä@example.com", [], non_ascii), "non-ASCII case is not folded")
+  for other_via in ["telegram", "weixin", "group"] {
+    let p_other = base_codec::json_obj([
+      ("id", base_codec::json_str("slack:c1:u_alice")),
+      ("via", base_codec::json_str(other_via)),
+    ])
+    person_match_must(!viewer_matches_person("alice@example.com", ["u_alice", "slack:c1:u_alice"], p_other), "via=" + other_via + " rejected against selves")
+  }
+
+  // `email: "local"` is reserved too.
+  let local_email = base_codec::json_obj([
+    ("id", base_codec::json_str("u_x")),
+    ("email", base_codec::json_str("local")),
+    ("via", base_codec::json_str("cloud")),
+  ])
+  person_match_must(!viewer_matches_person("alice@example.com", ["local"], local_email), "reserved email local rejected")
 
   // Duplicate JSON keys follow last-wins semantics.
   let dup = base_codec::json_obj([
