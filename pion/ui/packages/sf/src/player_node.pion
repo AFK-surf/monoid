@@ -629,7 +629,7 @@ fn PlayerNode::follow(self : PlayerNode, n : view::View, name : String) -> Unit 
 /// to close it. `named` (true unless said): its file's name in its bar; a chat's attachment's says none, its name a
 /// stored file's and seldom of use to who looks at it (a song's still in its middle). The node.
 
-pub fn player_node(parent : view::View, p : player::Media, file : ViewerFile, stage : () -> (Double, Double), back_label~ : () -> String, on_back~ : () -> Unit, still~ : () -> String, flying~ : () -> Bool, going~ : () -> Bool, move_beside~ : () -> Option[() -> Unit], list? : () -> Array[String], on_go? : (String) -> Unit, embedded? : Bool, margin? : Double, window? : () -> Option[() -> Unit], back_to_main? : Option[() -> Unit], copy_video? : () -> Unit, named? : Bool, loc~ : String = "") -> view::View {
+pub fn player_node(parent : view::View, p : player::Media, file : ViewerFile, stage : () -> (Double, Double), back_label~ : () -> String, on_back~ : () -> Unit, still~ : () -> String, flying~ : () -> Bool, going~ : () -> Bool, move_beside~ : () -> Option[() -> Unit], list? : () -> Array[String], on_go? : (String) -> Unit, embedded? : Bool, margin? : Double, window? : () -> Option[() -> Unit], back_to_main? : Option[() -> Unit], copy_video? : () -> Unit, share? : () -> Unit, named? : Bool, loc~ : String = "") -> view::View {
   let back_to_main = match back_to_main { Some(v2) => v2, None => Option::None }
   let title = match named { Some(false) => "", _ => file.name }
   // (in a window of its own beside the app's: no way back in it, 移回主窗口 at its bar's end)
@@ -688,7 +688,7 @@ pub fn player_node(parent : view::View, p : player::Media, file : ViewerFile, st
     n.pick(at_once=true, fn() { layout(stage().0) is Layout::Small }, fn(k, small) {
       k.over(.Is(true), loc="src/controls/player_node.pion@ui") |> ignore
       if small {
-        phone_player_node(k, pn, file, title, stage, on_back, still, flying, going, back_to_main, copy_video, loc="src/controls/player_node.pion@ui")
+        phone_player_node(k, pn, file, title, stage, on_back, still, flying, going, back_to_main, copy_video, share, loc="src/controls/player_node.pion@ui")
         play_list_sheet_node(k, pn, loc="src/controls/player_node.pion@ui")
       } else {
         desk_player_node(k, pn, file, title, stage, back_label, on_back, still, flying, going, move_beside, window, back_to_main, copy_video, loc="src/controls/player_node.pion@ui")
@@ -2419,7 +2419,7 @@ fn volume_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, tips 
 /// at the top (back, its name, 下载: beside the system's bars, theirs); the controls at the foot. Its bar and controls
 /// away while a finger takes it down, once it was taken down, and as it goes.
 
-fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, title : String, stage : () -> (Double, Double), on_back : () -> Unit, still : () -> String, flying : () -> Bool, going : () -> Bool, back_to_main : Option[() -> Unit], copy_video : Option[() -> Unit], loc~ : String = "") -> Unit {
+fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, title : String, stage : () -> (Double, Double), on_back : () -> Unit, still : () -> String, flying : () -> Bool, going : () -> Bool, back_to_main : Option[() -> Unit], copy_video : Option[() -> Unit], on_share : Option[() -> Unit], loc~ : String = "") -> Unit {
   let comma = comma_look_now()
   parent.box(made_for=loc, fn(n) {
     let top_h = if comma { comma_tokens::space_6xl } else { phone_top_pill_h }
@@ -2601,8 +2601,14 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
                 |> ignore
               }
             }, loc="src/controls/player_node.pion@ui")
-            left.show(at_once=true, fn() { pn.pl.many() || (copy_video is Some(_) && picture()) }, fn(bal) {
-              bal.width(.Is(Some(if comma { 44.0 + phone_top_pill_gap } else { phone_top_pill_extra })), loc="src/controls/player_node.pion@ui").shrink(.Is(1.0), loc="src/controls/player_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/player_node.pion@ui") |> ignore
+            let extra_keys = fn() -> Int {
+              (if pn.pl.many() { 1 } else { 0 }) +
+              (if copy_video is Some(_) && picture() { 1 } else { 0 }) +
+              (if on_share is Some(_) { 1 } else { 0 })
+            }
+            left.show(at_once=true, fn() { extra_keys() > 0 }, fn(bal) {
+              let step = if comma { 44.0 + phone_top_pill_gap } else { phone_top_pill_extra }
+              bal.width(.By(fn() { Some(step * extra_keys().to_double()) }), loc="src/controls/player_node.pion@ui").shrink(.Is(1.0), loc="src/controls/player_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/player_node.pion@ui") |> ignore
             }, loc="src/controls/player_node.pion@ui")
           }, loc="src/controls/player_node.pion@ui")
           |> ignore
@@ -2686,6 +2692,10 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
               pill.show(at_once=true, picture, fn(k) {
                 media_key_node(k, fn() { "copy" }, fn() { t("web-main.preview.copyVideo") }, live, ink, copy, side=phone_key_side, faint=false, ripples=true, focus_pn=pn, loc="src/controls/player_node.pion@ui") |> ignore
               }, loc="src/controls/player_node.pion@ui")
+            }
+            if on_share is Some(f) {
+              media_key_node(pill, fn() { "share" }, fn() { t("android-misc.drive.share") }, live, ink, f, side=phone_key_side, faint=false, ripples=true, focus_pn=pn, loc="src/controls/player_node.pion@ui")
+              |> ignore
             }
             // 下载, as every file opened has it
             media_key_node(pill, fn() { "download" }, fn() { t("web-main.preview.download") }, live, ink, fn() { (file.save)() }, side=phone_key_side, faint=false, ripples=true, focus_pn=pn, loc="src/controls/player_node.pion@ui")
