@@ -5,6 +5,7 @@
 
 import "base_codec"
 import "host_connects"
+import "host_upkeep"
 import "sql_db"
 import "station_common"
 
@@ -70,8 +71,8 @@ fn platform_user_bound_any(db : sql_db::Db, user : String) -> Bool {
 }
 
 /// If `peers` uniquely map to a single lower-cased viewer email in `identities`, return it.
-/// Ambiguous multi-viewer matches fail closed (`None`).
-fn unique_bound_viewer_for_peers(db : sql_db::Db, peers : Array[String]) -> Option[String] {
+/// Ambiguous multi-viewer matches fail closed (`None`) and emit a non-PII warning when `w` is provided.
+fn unique_bound_viewer_for_peers(db : sql_db::Db, peers : Array[String], w~ : Option[World] = None) -> Option[String] {
   if peers.length() == 0 { return None }
   let arr : Array[base_codec::Json] = []
   for p in peers {
@@ -86,7 +87,19 @@ fn unique_bound_viewer_for_peers(db : sql_db::Db, peers : Array[String]) -> Opti
     Ok(rs) => rs
     Err(_) => return None
   }
-  if rows.length() != 1 { return None }
+  if rows.length() != 1 {
+    if rows.length() > 1 {
+      match w {
+        Some(world) => host_upkeep::station_log_warn(world, "identities", "feishu union peer match ambiguous", [
+          ("reason", base_codec::json_str("ambiguous")),
+          ("peerCount", sql_db::int64_to_json(arr.length().to_int64())),
+          ("viewerCount", sql_db::int64_to_json(rows.length().to_int64())),
+        ])
+        None => ()
+      }
+    }
+    return None
+  }
   let email = valid_member_email(text_column(rows[0], "v"))
   if email == "" { None } else { Some(email) }
 }
@@ -106,7 +119,7 @@ fn resolve_union_peer_email(
   let tk = feishu_connect_tenant(data, connect_id, surface)
   if dom == "" || tk == "" { return None }
   let peers = host_connects::feishu_union_peers(data, u, domain=dom, tenant_key=tk)
-  unique_bound_viewer_for_peers(db, peers)
+  unique_bound_viewer_for_peers(db, peers, w=w)
 }
 
 /// Whether `user` has a uniquely bound union peer that can resolve it locally without a remote API call.

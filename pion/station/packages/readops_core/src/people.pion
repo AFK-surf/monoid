@@ -56,6 +56,7 @@ fn personal_comma_owner_email(c : js_json::JValue) -> String {
 pub struct Known {
   db : sql_db::Db
   mut cached_accounts : Option[Accounts]
+  cached_slack_emails : Map[String, String]
   // When the station's other process changed what they are read from (unix ms, 0: not said).
   accounts_since : Int64
   pub client : builders_core::ShellClient
@@ -125,6 +126,7 @@ pub fn Known::of(
   Known::{
     db: db,
     cached_accounts: None,
+    cached_slack_emails: Map::new(),
     accounts_since: match json_val(ask, "accountsAt") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L },
     client: client,
     data: data,
@@ -643,18 +645,149 @@ pub fn Known::author_named(
   if kind is base_codec::Json::Str("person") { self.named(author, at) } else { Ok(author) }
 }
 
-/// `said` (a chat's last word: its `n`, `authorKind`, `author`) of `thread` with its author as `named`.
+/// Extract the bare platform user id from a raw author/id string (`slack:<connect>:<user>` or bare legacy id).
+/// Returns `""` for emails, `local`, `system:auto`, `plugin:`, `channel:`, `UNCLAIMED`, `account:`, or malformed ids.
+pub fn author_platform_tail(raw : String) -> String {
+  if raw == "" { return "" }
+  if raw.starts_with("slack:") {
+    let rest = host_shim::str_slice_bytes(raw, 6, raw.to_bytes().length())
+    match str_find_byte(rest, 58) {
+      Some(colon) if colon > 0 => {
+        match str_rev_find_byte(raw, 58) {
+          Some(last_colon) if last_colon + 1 < raw.to_bytes().length() => {
+            let tail = host_shim::str_slice_bytes(raw, last_colon + 1, raw.to_bytes().length())
+            if tail == "" || tail.contains("@") || tail.starts_with(UNCLAIMED) || tail.starts_with("account:") {
+              ""
+            } else {
+              tail
+            }
+          }
+          _ => ""
+        }
+      }
+      _ => ""
+    }
+  } else {
+    if raw.contains("@") || raw.contains(":") || raw == "local" || raw == "system:auto" { return "" }
+    if raw.starts_with(UNCLAIMED) || raw.starts_with("account:") || raw.starts_with("plugin:") || raw.starts_with("channel:") {
+      return ""
+    }
+    raw
+  }
+}
+
+/// Extract the bare platform user id from a `Person` JSON object (`id`, `via`) eligible for `identities` lookup.
+pub fn platform_user_tail(p : base_codec::Json) -> String {
+  let pid = match json_val(p, "id") { Some(base_codec::Json::Str(s)) => s; _ => return "" }
+  match json_val(p, "via") {
+    Some(base_codec::Json::Str("slack")) | Some(base_codec::Json::Str("feishu")) => author_platform_tail(pid)
+    Some(base_codec::Json::Str("cloud")) if !pid.starts_with("slack:") => author_platform_tail(pid)
+    _ => ""
+  }
+}
+
+fn Known::unique_identity_emails(self : Known, tails : Array[String]) -> Result[Map[String, String], ReadError] {
+  let missing : Array[String] = []
+  let out : Map[String, String] = Map::new()
+  for t in tails {
+    match self.cached_slack_emails.get(t) {
+      Some(v) => if v != "" { out.set(t, v) }
+      None => missing.push(t)
+    }
+  }
+  if missing.length() > 0 {
+    let fetched = match slack_users_unique_viewers(self.db, missing) {
+      Ok(m) => m
+      Err(e) => return Err(map_sql_err(e))
+    }
+    for t in missing {
+      let resolved_email = fetched.get(t).unwrap_or("")
+      self.cached_slack_emails.set(t, resolved_email)
+      if resolved_email != "" { out.set(t, resolved_email) }
+    }
+  }
+  Ok(out)
+}
+
+fn Known::unique_identity_email(self : Known, tail : String) -> Result[Option[String], ReadError] {
+  if tail == "" { return Ok(None) }
+  let res = self.unique_identity_emails([tail])?
+  Ok(res.get(tail))
+}
+
+/// Appends uniquely bound member email entries to `mine_of` for platform user entries in it.
+/// Ambiguous multi-viewer bindings, `PARKED`/`UNCLAIMED` rows, and shared ambiguous emails are skipped (fail-closed).
+pub fn Known::enrich_mine_of(self : Known, mine_of : Array[base_codec::Json]) -> Result[Unit, ReadError] {
+  let seen_emails : Map[String, Bool] = Map::new()
+  let tails : Array[String] = []
+  let tail_seen : Map[String, Bool] = Map::new()
+  for i in 0..<mine_of.length() {
+    let p = mine_of[i]
+    let pid = match json_val(p, "id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    let pem = match json_val(p, "email") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    if pid != "" && !pid.starts_with("slack:") && pid.contains("@") && !pid.starts_with(UNCLAIMED) && !pid.starts_with("account:") {
+      seen_emails.set(jscase::lower(jscase::trim(pid)), true)
+    }
+    if pem != "" && !pem.starts_with("slack:") && pem.contains("@") && !pem.starts_with(UNCLAIMED) && !pem.starts_with("account:") {
+      seen_emails.set(jscase::lower(jscase::trim(pem)), true)
+    }
+    let tail = platform_user_tail(p)
+    if tail != "" && !tail_seen.contains(tail) {
+      tail_seen.set(tail, true)
+      tails.push(tail)
+    }
+  }
+  if tails.length() == 0 { return Ok(()) }
+  let resolved = self.unique_identity_emails(tails)?
+  if resolved.length() == 0 { return Ok(()) }
+  let accounts = self.accounts()?
+  for i in 0..<tails.length() {
+    let raw_email = match resolved.get(tails[i]) {
+      Some(e) if e != "" => e
+      _ => continue
+    }
+    if accounts.unsure(raw_email) { continue }
+    let cur = accounts.name(raw_email, 0.0)
+    if cur == "" || cur.starts_with(UNCLAIMED) || cur.starts_with("account:") { continue }
+    let low = jscase::lower(jscase::trim(cur))
+    if low == "" || seen_emails.contains(low) { continue }
+    seen_emails.set(low, true)
+    mine_of.push(base_codec::json_obj([
+      ("id", base_codec::json_str(low)),
+      ("email", base_codec::json_str(low)),
+      ("via", base_codec::json_str("cloud")),
+    ]))
+  }
+  Ok(())
+}
+
+/// `said` (a chat's last word: its `n`, `authorKind`, `author`) of `thread` with its author as `named`
+/// (and a uniquely bound platform user id resolved to their member email; ambiguous ids stay unchanged).
 pub fn Known::said_named(self : Known, thread : base_codec::Json, said : base_codec::Json) -> Result[base_codec::Json, ReadError] {
   let author = json_val_or_null(said, "author")
   let r = match author { base_codec::Json::Str(r) if json_val_or_null(said, "authorKind") is base_codec::Json::Str("person") => r; _ => return Ok(said) }
+  let tail = author_platform_tail(r)
+  let base_ref = if tail != "" {
+    match self.unique_identity_email(tail)? {
+      Some(em) => em
+      None => return Ok(said)
+    }
+  } else {
+    r
+  }
   let mut at = base_codec::json_null()
-  if self.accounts()?.unsure(r) {
+  if self.accounts()?.unsure(base_ref) {
+    // `identities` carries no `sub` or bind timestamp, so a platform user bound to a reused email
+    // cannot be attributed to one account safely — leave the raw author unchanged (fail-closed).
+    if tail != "" { return Ok(said) }
     match one(self.db, "SELECT at FROM entries WHERE thread = ? AND n = ?", [thread, json_val_or_null(said, "n")])? {
       Some(e) => at = field(e, "at")
       None => ()
     }
   }
-  let to = self.named(author, at)?
+  let to = self.named(base_codec::json_str(base_ref), at)?
+  // Fail closed when a resolved platform email cannot be attributed to a single account.
+  if tail != "" && to is base_codec::Json::Str(s) && (s.starts_with(UNCLAIMED) || s.starts_with("account:")) { return Ok(said) }
   if base_codec::json_eq(to, author) { return Ok(said) }
   let out : Array[(String, base_codec::Json)] = []
   match said {

@@ -11,6 +11,7 @@
 import "base_codec"
 import "host_mesh"
 import "host_native"
+import "host_upkeep"
 import "sql_db"
 import "station_cloud"
 import "station_common"
@@ -20,6 +21,7 @@ let AUTO_IDENTITY_BACKFILL_MAX : Int = 32
 let AUTO_IDENTITY_SCAN_LIMIT : Int = 64
 let AUTO_IDENTITY_MAX_PAGES : Int = 8
 let AUTO_IDENTITY_MEMBER_LIMIT : Int = 64
+let UNION_ONLY_BINDS : AtomicInt = AtomicInt::new(0)
 let AUTO_IDENTITY_PROBE_FEISHU_SQL : String = "SELECT 1 FROM threads WHERE surface >= 'feishu' AND surface < 'feishv' LIMIT 1"
 let AUTO_IDENTITY_PROBE_SLACK_SQL : String = "SELECT 1 FROM threads WHERE surface >= 'slack' AND surface < 'slacl' LIMIT 1"
 let AUTO_IDENTITY_MANY_FEISHU_SQL : String = "SELECT 1 FROM threads WHERE surface >= 'feishu' AND surface < 'feishv' LIMIT 1 OFFSET 512"
@@ -171,14 +173,20 @@ fn account_other_emails(db : sql_db::Db, email : String) -> Result[(Array[String
   Ok((out, pairs.of(email).length() > 1))
 }
 
-/// Whether platform user `user` is not to be bound to `email` by itself: the person refused it, with this email or one
-/// their account had before; or the email was another account's, and the platform user is bound to someone already, so
-/// the platform may still name the one who had it.
+/// Whether platform user `user` is not to be bound to `email` by itself: returns `""` when allowed,
+/// or a non-PII reason code (`"opted_out"` | `"shared_email_refused"` | `"sql_error"`).
+fn identity_refuse_reason(db : sql_db::Db, data : String, email : String, user : String) -> String {
+  if identity_optout_has(data, email, user) { return "opted_out" }
+  let (others, shared) = match account_other_emails(db, email) { Ok(o) => o; Err(_) => return "sql_error" }
+  for e in others { if identity_optout_has(data, e, user) { return "opted_out" } }
+  if shared && !(db.first("SELECT 1 FROM identities WHERE slack_user=?1 LIMIT 1", [base_codec::json_str(user)]) is Ok(None)) {
+    return "shared_email_refused"
+  }
+  ""
+}
+
 fn identity_refused(db : sql_db::Db, data : String, email : String, user : String) -> Bool {
-  if identity_optout_has(data, email, user) { return true }
-  let (others, shared) = match account_other_emails(db, email) { Ok(o) => o; Err(_) => return true }
-  for e in others { if identity_optout_has(data, e, user) { return true } }
-  shared && !(db.first("SELECT 1 FROM identities WHERE slack_user=?1 LIMIT 1", [base_codec::json_str(user)]) is Ok(None))
+  identity_refuse_reason(db, data, email, user) != ""
 }
 
 fn identity_optout_add(data : String, viewer_email : String, slack_user : String) -> Result[Unit, String] {
@@ -345,7 +353,45 @@ fn live_viewer_emails_for_ws(events : MemberEvents, ws : String) -> Array[String
 
 // Core auto-binding logic: verifies workspace membership + opt-out, writes `identities` on first match
 // using the member's canonical email casing from the workspace roster.
-// Returns `Some(canonical_email)` only when a new `(viewer, slack_user)` row was inserted.
+// Returns `Ok(canonical_email)` only when a new `(viewer, slack_user)` row was inserted; otherwise
+// returns a structured non-PII reason code (`no_workspace` | `no_email` | `invalid_user` | `not_member` |
+// `opted_out` | `shared_email_refused` | `already_bound_same` | `sql_error`).
+fn auto_bind_platform_identity_detail_with(
+  db : sql_db::Db,
+  data : String,
+  ws : String,
+  user : String,
+  email : String,
+  files : station_cloud::CloudFs,
+  now_ms : Int64,
+  live_emails : Array[String],
+) -> Result[String, String] {
+  if ws == "" { return Err("no_workspace") }
+  let norm_email = valid_member_email(email)
+  if norm_email == "" { return Err("no_email") }
+  let norm_user = valid_platform_user_id(user)
+  if norm_user == "" { return Err("invalid_user") }
+  let members = workspace_member_emails_with(data, ws, files, now_ms, live_emails)
+  let canonical_email = match members.get(norm_email) {
+    Some(e) => e
+    None => return Err("not_member")
+  }
+  let refuse = identity_refuse_reason(db, data, norm_email, norm_user)
+  if refuse != "" { return Err(refuse) }
+  match db.first("SELECT 1 FROM identities WHERE lower(viewer) = ?1 AND slack_user = ?2 LIMIT 1", [base_codec::json_str(norm_email), base_codec::json_str(norm_user)]) {
+    Ok(Some(_)) => return Err("already_bound_same")
+    Ok(None) => ()
+    Err(_) => return Err("sql_error")
+  }
+  match db.run(
+    "INSERT OR IGNORE INTO identities (viewer, slack_user, at) VALUES (?1, ?2, ?3)",
+    [base_codec::json_str(canonical_email), base_codec::json_str(norm_user), sql_db::int64_to_json(now_ms)],
+  ) {
+    Ok(_) => Ok(canonical_email)
+    Err(_) => Err("sql_error")
+  }
+}
+
 fn auto_bind_platform_identity_with(
   db : sql_db::Db,
   data : String,
@@ -356,26 +402,25 @@ fn auto_bind_platform_identity_with(
   now_ms : Int64,
   live_emails : Array[String],
 ) -> Option[String] {
-  let norm_email = valid_member_email(email)
-  let norm_user = valid_platform_user_id(user)
-  if ws == "" || norm_email == "" || norm_user == "" { return None }
-  let members = workspace_member_emails_with(data, ws, files, now_ms, live_emails)
-  let canonical_email = match members.get(norm_email) {
-    Some(e) => e
-    None => return None
-  }
-  if identity_refused(db, data, norm_email, norm_user) { return None }
-  match db.first("SELECT 1 FROM identities WHERE lower(viewer) = ?1 AND slack_user = ?2 LIMIT 1", [base_codec::json_str(norm_email), base_codec::json_str(norm_user)]) {
-    Ok(Some(_)) => return None
-    Ok(None) => ()
-    Err(_) => return None
-  }
-  match db.run(
-    "INSERT OR IGNORE INTO identities (viewer, slack_user, at) VALUES (?1, ?2, ?3)",
-    [base_codec::json_str(canonical_email), base_codec::json_str(norm_user), sql_db::int64_to_json(now_ms)],
-  ) {
-    Ok(_) => Some(canonical_email)
+  match auto_bind_platform_identity_detail_with(db, data, ws, user, email, files, now_ms, live_emails) {
+    Ok(canonical_email) => Some(canonical_email)
     Err(_) => None
+  }
+}
+
+fn log_identity_bind_skip(w : World, ws : String, reason : String, other_bound : Bool) -> Unit {
+  if reason == "already_bound_same" { return }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("ws", base_codec::json_str(ws)),
+    ("reason", base_codec::json_str(reason)),
+  ]
+  if other_bound {
+    fields.push(("alreadyBoundOther", base_codec::json_bool(true)))
+  }
+  if reason == "opted_out" || reason == "shared_email_refused" || reason == "sql_error" || other_bound {
+    host_upkeep::station_log_warn(w, "identities", "platform identity bind skipped", fields)
+  } else {
+    host_upkeep::station_log_info(w, "identities", "platform identity bind skipped", fields)
   }
 }
 
@@ -391,7 +436,10 @@ fn auto_bind_platform_identity_silent(
   extra_live_emails~ : Array[String] = [],
 ) -> Option[String] {
   let eff_ws = if ws != "" { ws } else { home_workspace(w, data).unwrap_or("") }
-  if eff_ws == "" { return None }
+  if eff_ws == "" {
+    log_identity_bind_skip(w, "", "no_workspace", false)
+    return None
+  }
   let live = live_viewer_emails_for_ws(events, eff_ws)
   let seen : Map[String, Bool] = Map::new()
   for e in live { seen.set(station_common::ascii_lower(e), true) }
@@ -405,7 +453,24 @@ fn auto_bind_platform_identity_silent(
       }
     }
   }
-  auto_bind_platform_identity_with(db, data, eff_ws, user, email, host_native::cloud_files(w), now_ms, live)
+  let norm_user = valid_platform_user_id(user)
+  let norm_email = valid_member_email(email)
+  let other_bound = norm_user != "" && norm_email != "" && (db.first(
+    "SELECT 1 FROM identities WHERE slack_user = ?1 AND lower(viewer) != ?2 LIMIT 1",
+    [base_codec::json_str(norm_user), base_codec::json_str(norm_email)],
+  ) is Ok(Some(_)))
+  match auto_bind_platform_identity_detail_with(db, data, eff_ws, user, email, host_native::cloud_files(w), now_ms, live) {
+    Ok(canonical_email) => {
+      if other_bound {
+        log_identity_bind_skip(w, eff_ws, "already_bound_other", true)
+      }
+      Some(canonical_email)
+    }
+    Err(reason) => {
+      log_identity_bind_skip(w, eff_ws, reason, other_bound)
+      None
+    }
+  }
 }
 
 // Which chats are `email`'s changed: its devices read the list again.
@@ -442,6 +507,7 @@ fn auto_bind_platform_identity(
     Some(bound_email) => {
       let _ = propagate_union_peers_silent(w, db, data, events, ws, user, bound_email, now_ms, extra_live_emails=extra_live_emails)
       publish()
+      events.queue_shared_dirty([], [], true)
       tell_chats_changed(events, bound_email)
       true
     }
@@ -749,6 +815,13 @@ fn bind_platform_users(
                 match auto_bind_platform_identity_silent(w, db, data, events, c.ws, c.user, peer_email, now_ms, extra_live_emails=extra_live_emails) {
                   Some(bound_email) => {
                     bound_via_union = true
+                    let count = UNION_ONLY_BINDS.fetch_add(1) + 1
+                    host_upkeep::station_log_info(w, "identities", "platform identity bound via union peer only", [
+                      ("ws", base_codec::json_str(c.ws)),
+                      ("connect", base_codec::json_str(c.connect)),
+                      ("reason", base_codec::json_str("union_only_bind")),
+                      ("unionOnlyBinds", sql_db::int64_to_json(count.to_int64())),
+                    ])
                     note_bound(bound_email)
                     for pm in propagate_union_peers_silent(w, db, data, events, c.ws, c.user, bound_email, now_ms, connect_id=c.connect, extra_live_emails=extra_live_emails) {
                       note_bound(pm)
@@ -769,6 +842,7 @@ fn bind_platform_users(
   }
   if bound_emails.length() > 0 {
     publish()
+    events.queue_shared_dirty([], [], true)
     for em in bound_emails {
       tell_chats_changed(events, em)
     }
