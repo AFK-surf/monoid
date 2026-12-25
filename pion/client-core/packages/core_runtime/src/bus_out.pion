@@ -95,9 +95,6 @@ fn bus_id(id : Int64) -> Bool {
 fn emit_sub(core : sync::ClientCore, topic : protocol::Topic, ev : protocol::CoreEvent) -> Unit {
   let gen = core.sub_wire_out_gen(topic)
   if core.try_sub_event_sink_with_gen(topic, ev, gen) { return }
-  let ev = if topic.name == "history" && ev is protocol::CoreEvent::Value(id, v, b) {
-    protocol::CoreEvent::Value(id, sync::materialize_raw_md_history(v, core.md_store.trees()), b)
-  } else { ev }
   if bus_said(ev, Some(gen)) {
     return
   }
@@ -143,26 +140,25 @@ fn RouterTyped::forget(self : RouterTyped, id : Option[Int64]) -> Unit {
 /// view topics) whole and typed where the app asked for typed views (its router says no change of one:
 /// `protocol::Slice1Router::set_typed_whole`), holding `state`, never `core`.
 fn install_bus_sinks(core : sync::ClientCore, state : RouterTyped) -> Unit {
-  let trees = core.md_store.trees()
   core.set_event_sink(bus_sink)
   core.router.set_typed_whole(fn(id : Int64, topic : protocol::Topic) -> Bool {
     (router_typed_topic(topic) || core_bus::is_view_topic(topic.name)) && bus_id(id) && core_bus::typed_enabled() && core_bus::active_gen() > 0
   }, fn(id : Option[Int64]) -> Unit { state.forget(id) })
   core.set_sub_event_sink(fn(topic : protocol::Topic, ev : protocol::CoreEvent, gen : protocol::WireOutGen) -> Bool {
-    bus_router_sub_said(state, trees, topic, ev, gen)
+    bus_router_sub_said(state, topic, ev, gen)
   })
 }
 
-/// The router's topics whose values go typed (`chatLetters`, `history`, `search`, `chatSearch`).
+/// The router's topics whose values go typed (`chatLetters`, `search`, `chatSearch`).
 fn router_typed_topic(topic : protocol::Topic) -> Bool {
-  topic.name == "chatLetters" || topic.name == "history" ||
+  topic.name == "chatLetters" ||
   topic.name == "search" || topic.name == "chatSearch"
 }
 
 /// A value of a router's typed topic (`router_typed_topic`) said typed and whole, nothing where the page would show
 /// no change of what went last (true either way). False for any other frame, or with typed views off (said on the bus
 /// or as JSON).
-fn bus_router_sub_said(state : RouterTyped, trees : store::MdTrees, topic : protocol::Topic, ev : protocol::CoreEvent, gen : protocol::WireOutGen) -> Bool {
+fn bus_router_sub_said(state : RouterTyped, topic : protocol::Topic, ev : protocol::CoreEvent, gen : protocol::WireOutGen) -> Bool {
   guard router_typed_topic(topic) && ev is protocol::CoreEvent::Value(id, v, None) && bus_id(id) else { return false }
   let bus = core_bus::active_gen()
   if !core_bus::typed_enabled() || bus <= 0 {
@@ -172,13 +168,6 @@ fn bus_router_sub_said(state : RouterTyped, trees : store::MdTrees, topic : prot
   let prev = state.views.get(id)
   let view = match topic.name {
     "chatLetters" => core_bus::TypedView::ChatLetters(core_bus::typed_chat_letters_from_base(v))
-    "history" => {
-      let raw = fn(text : String, md : base_codec::Json) -> Option[String] { trees.raw_of(text, md) }
-      core_bus::TypedView::History(match prev {
-        Some((core_bus::TypedView::History(p), was)) => core_bus::typed_history_from_base(v, Some(p), was=was, md_raw=Some(raw))
-        _ => core_bus::typed_history_from_base(v, None, md_raw=Some(raw))
-      })
-    }
     "search" => core_bus::TypedView::Search(match prev { Some((core_bus::TypedView::Search(p), was)) => core_bus::typed_search_from_base(v, prev=p, was=was); _ => core_bus::typed_search_from_base(v) })
     "chatSearch" => core_bus::TypedView::ChatSearch(match prev { Some((core_bus::TypedView::ChatSearch(p), was)) => core_bus::typed_chat_search_from_base(v, prev=p, was=was); _ => core_bus::typed_chat_search_from_base(v) })
     _ => {

@@ -200,13 +200,23 @@ fn pair_code_node(b : view::View, flow : Adding, now : () -> Option[codec::Json]
   }, loc="src/sfapp/settings/station_pair.pion@stillfail")
   b.box(fn(r) {
     sf::style_node(r, fn() { pair_wait_line() }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+    r.wraps(.Is(Some(4.0)), loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
     sf::wait_line_node(r, fn() { tr("android-settings.station.pairWaiting") }, loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
-    r.show(fn() { ways && !flow.ways.get() }, fn(l) {
-      sf::link_node(l, fn() { tr("android-settings.station.ways") }, fn() {
-        sf::panel_reshaped_node(l)
-        flow.ways.set(true)
-      }, chevron=true, style=fn() { other_way_words }, ink=fn() { sf::theme().p.muted }, loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
-    }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+    if ways {
+      r.show(fn() { !flow.ways.get() }, fn(l) {
+        sf::link_node(l, fn() { tr("android-settings.station.ways") }, fn() {
+          sf::panel_reshaped_node(l)
+          flow.ways.set(true)
+        }, chevron=true, style=fn() { other_way_words }, ink=fn() { sf::theme().p.muted }, loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
+      }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+    } else {
+      sf::button_node(r, fn() { tr("android-settings.station.otherWays") }, fn() {
+        flow.error.set("")
+        flow.own_step.set(false)
+        flow.manual.set(true)
+      }, tone=.Ghost, compact=true, pad_x=0.0, min_width=0.0, loc="src/sfapp/settings/station_pair.pion@stillfail")
+      |> ignore
+    }
   }, loc="src/sfapp/settings/station_pair.pion@stillfail")
   |> ignore
 }

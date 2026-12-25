@@ -388,12 +388,12 @@ export class DirectoryStations {
     const emoji = input.emoji === undefined ? undefined : input.emoji === null || input.emoji === "" ? null : cleanEmoji(input.emoji) ?? fail(400, "invalid_emoji");
     const icon = input.icon === undefined ? undefined : input.icon === null || input.icon === "" ? null : cleanIcon(input.icon, publicOrigins(this.#db.env)) ?? fail(400, "invalid_icon");
     if (name === undefined && emoji === undefined && icon === undefined) fail(400, "invalid_name");
-    const existing = this.#db.one("SELECT rig FROM station_members WHERE station = ? AND workspace = ?", station, workspace);
+    const existing = this.#db.one("SELECT rig FROM station_members WHERE station = ? AND workspace = ?", station, workspace) ?? fail(404, "station_not_found");
     this.#db.enterprise.checkStationUpdate(workspace, station);
     if (name !== undefined) this.#db.run("UPDATE station_members SET name = ? WHERE station = ? AND workspace = ?", name, station, workspace);
     if (emoji !== undefined) this.#db.run("UPDATE station_members SET emoji = ? WHERE station = ? AND workspace = ?", emoji, station, workspace);
     if (icon !== undefined) this.#db.run("UPDATE station_members SET icon = ? WHERE station = ? AND workspace = ?", icon, station, workspace);
-    const kept = this.#host.changed(workspace, false, [], null, existing?.rig === 1 ? "full" : "all");
+    const kept = this.#host.changed(workspace, false, [], null, existing.rig === 1 ? "full" : "all");
     if (name !== undefined) this.#host.sendState(station);
     return this.#host.view(sub, workspace, kept);
   }

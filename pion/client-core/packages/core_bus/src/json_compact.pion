@@ -1,12 +1,13 @@
 // Compact JSON text helpers for wire/view encoding (pure string scanning, no `base_codec::Json`).
 
 /// Remove object fields whose value is `null` from valid JSON text while keeping array `null` elements and
-/// `"makers"` map values (`TypedMakerEntry` distinguishes explicit `null`). Temporary until `pionc` `#derive(Json)`
-/// supports omitting `Option::None`; falls back to `raw` on malformed or deeply nested input.
-pub fn strip_null_fields(raw : String) -> String {
+/// `"makers"` map values (`TypedMakerEntry` distinguishes explicit `null`). When `keep_md_in_content` is true,
+/// `"md"` values are copied verbatim (and kept even when `null` inside `content` of `thought`/`text`/`post`).
+/// Temporary until `monoid` bumps `pionc` past `#json(omit_default)`; falls back to `raw` on malformed or deeply nested input.
+pub fn strip_null_fields(raw : String, keep_md_in_content : Bool = false) -> String {
   let sb = StringBuilder::new()
   let mut i = sn_ws(raw, 0)
-  if !sn_value(raw, i, sb, false, 0, fn(next) { i = next }) { return raw }
+  if !sn_value(raw, i, sb, false, keep_md_in_content, false, 0, fn(next) { i = next }) { return raw }
   if sn_ws(raw, i) != raw.length() { return raw }
   sb.to_string()
 }
@@ -130,7 +131,7 @@ fn sn_skip_value(s : String, start : Int, depth : Int) -> Int {
   sn_skip_primitive(s, i)
 }
 
-fn sn_value(s : String, start : Int, sb : StringBuilder, keep_nulls : Bool, depth : Int, set_end : (Int) -> Unit) -> Bool {
+fn sn_value(s : String, start : Int, sb : StringBuilder, keep_nulls : Bool, md_mode : Bool, md_req : Bool, depth : Int, set_end : (Int) -> Unit) -> Bool {
   if depth > 128 { return false }
   let i = sn_ws(s, start)
   let n = s.length()
@@ -145,14 +146,17 @@ fn sn_value(s : String, start : Int, sb : StringBuilder, keep_nulls : Bool, dept
       return true
     }
     let mut wrote = 0
+    let mut content_keeps_md = false
     while j < n {
       let ke = sn_scan_str(s, j)
       if ke < 0 { return false }
       let kstart = j
+      let klen = ke - kstart
+      let is_md = md_mode && klen == 4 && s.slice(kstart, ke) == "\"md\""
       j = sn_ws(s, ke)
       if j >= n || s.code_unit_at(j) != 58 { return false }
       let vstart = sn_ws(s, j + 1)
-      if !keep_nulls && sn_is_null_at(s, vstart) {
+      if !keep_nulls && !(is_md && md_req) && sn_is_null_at(s, vstart) {
         let vend = sn_skip_value(s, vstart, depth + 1)
         if vend < 0 { return false }
         j = sn_ws(s, vend)
@@ -160,9 +164,21 @@ fn sn_value(s : String, start : Int, sb : StringBuilder, keep_nulls : Bool, dept
         if wrote > 0 { sb.write_char(',') }
         sb.write_substring(s, kstart, ke)
         sb.write_char(':')
-        let is_makers = ke - kstart == 8 && s.slice(kstart, ke) == "\"makers\""
+        let is_makers = klen == 8 && s.slice(kstart, ke) == "\"makers\""
+        let is_kind = md_mode && klen == 6 && s.slice(kstart, ke) == "\"kind\""
+        let is_content = md_mode && klen == 9 && s.slice(kstart, ke) == "\"content\""
         let mut vend = vstart
-        if !sn_value(s, vstart, sb, is_makers, depth + 1, fn(next) { vend = next }) { return false }
+        if is_md {
+          vend = sn_skip_value(s, vstart, depth + 1)
+          if vend < 0 { return false }
+          sb.write_substring(s, vstart, vend)
+        } else {
+          if !sn_value(s, vstart, sb, is_makers, md_mode, is_content && content_keeps_md, depth + 1, fn(next) { vend = next }) { return false }
+          if is_kind {
+            let kv = s.slice(vstart, vend)
+            content_keeps_md = kv == "\"thought\"" || kv == "\"text\"" || kv == "\"post\""
+          }
+        }
         wrote += 1
         j = sn_ws(s, vend)
       }
@@ -190,7 +206,7 @@ fn sn_value(s : String, start : Int, sb : StringBuilder, keep_nulls : Bool, dept
     while j < n {
       if wrote > 0 { sb.write_char(',') }
       let mut vend = j
-      if !sn_value(s, j, sb, false, depth + 1, fn(next) { vend = next }) { return false }
+      if !sn_value(s, j, sb, false, md_mode, false, depth + 1, fn(next) { vend = next }) { return false }
       wrote += 1
       j = sn_ws(s, vend)
       if j >= n { return false }

@@ -62,7 +62,7 @@ fn share_out_node(f : view::View, src : sfbase::Source, w : sfbase::Workspace) -
             _ => sf::t("web-main.stations.shareFetchingSoon")
           }
         }
-        sf::button_node(b, going, fn() { }, tone=.Primary, busy=fn() { true }, disabled=fn() { true }, on_night=true, loc="src/sfpages/stations_now.pion@stillfail") |> ignore
+        sf::button_node(b, going, fn() { }, tone=.Primary, busy=fn() { true }, busy_words=true, disabled=fn() { true }, on_night=true, loc="src/sfpages/stations_now.pion@stillfail") |> ignore
       }
       _ =>
       sf::button_node(b, fn() { sf::t("web-main.stations.shareFetchFailed") }, tone=.Primary, icon="retry", on_night=true, fn() {

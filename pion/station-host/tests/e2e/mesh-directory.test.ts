@@ -14,8 +14,8 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type { WebSocket } from "ws";
 import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
-import { relayRecordOf, signRelayRecord } from "../../../../station/src/mesh/relay-records.ts";
-import { ENROLLMENT_ALPN, workspaceScope } from "../../../../station/src/mesh/enrollment-door.ts";
+import { relayRecordOf, signRelayRecord } from "../../../../station/test/support/mesh/relay-records.ts";
+import { ENROLLMENT_ALPN, workspaceScope } from "../../../../station/test/support/mesh/enrollment-scope.ts";
 import { LineReader, makeGrantKeysAndSigner, writeLine } from "./member-door.ts";
 import { closers, given, launch, readJson, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
 

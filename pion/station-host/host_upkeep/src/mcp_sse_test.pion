@@ -1,5 +1,7 @@
 import "base_codec"
+import "host_native"
 import "host_runtime"
+import "station_common"
 
 test "resolve_sse_endpoint handles relative paths and blocks cross-origin and unsafe URLs" {
   // Valid relative and same-origin resolutions
@@ -330,4 +332,298 @@ test "SseMcp finish_connect prefers queued error over expired deadline" (w : Wor
     Err(e) => debug_assert(e.contains("SSE endpoint origin"), "expected queued origin error at expired deadline, got: " + e)
     Ok(_) => panic("queued error at expired deadline must fail finish_connect")
   }
+}
+
+fn sse_unit_hex(n : Int) -> String {
+  if n == 0 { return "0" }
+  let digits = "0123456789abcdef"
+  let mut v = n
+  let chars : Array[String] = []
+  while v > 0 {
+    let d = v % 16
+    chars.push(digits.slice(d, d + 1))
+    v = v / 16
+  }
+  let sb = StringBuilder()
+  let mut i = chars.length() - 1
+  while i >= 0 {
+    sb.write_string(chars[i])
+    i = i - 1
+  }
+  sb.to_string()
+}
+
+fn sse_unit_read_req(conn : Int64) -> Option[(String, String, String, String)] {
+  let mut buf = ""
+  let mut head_end = -1
+  let mut content_len = 0
+  while true {
+    match host_native::sock_read(conn, -1, 5000) {
+      Ok(b) if b.length() > 0 => {
+        buf = buf + b.to_string()
+        if head_end < 0 {
+          head_end = buf.index_of("\r\n\r\n")
+          if head_end >= 0 {
+            let head = buf.slice(0, head_end)
+            for line in head.split("\r\n") {
+              let at = line.index_of(":")
+              if at > 0 && station_common::ascii_lower(line.slice(0, at).trim()) == "content-length" {
+                content_len = base_codec::parse_int64_str(line.slice(at + 1, line.length()).trim()).unwrap_or(0L).to_int()
+              }
+            }
+          }
+        }
+        if head_end >= 0 && buf.length() >= head_end + 4 + content_len { break }
+      }
+      _ => return None
+    }
+  }
+  let head = buf.slice(0, head_end)
+  let body = buf.slice(head_end + 4, head_end + 4 + content_len)
+  let lines = head.split("\r\n")
+  if lines.length() == 0 { return None }
+  let parts = lines[0].split(" ")
+  if parts.length() < 2 { return None }
+  Some((parts[0], parts[1], head, body))
+}
+
+fn sse_unit_hdr(head : String, name : String) -> String {
+  for line in head.split("\r\n") {
+    let at = line.index_of(":")
+    if at > 0 && station_common::ascii_lower(line.slice(0, at).trim()) == name {
+      return line.slice(at + 1, line.length()).trim()
+    }
+  }
+  ""
+}
+
+fn sse_unit_chunk(conn : Int64, text : String) -> Bool {
+  let frame = sse_unit_hex(text.to_bytes().length()) + "\r\n" + text + "\r\n"
+  host_native::sock_write(conn, frame.to_bytes(), -1, 5000).is_ok()
+}
+
+test "ManagedMcp call_tool cancels per-call SSE wait without closing shared stream" (w : World) {
+  let (listener, port) = match host_native::sock_listen_local() { Ok(v) => v; Err(e) => panic(e) }
+  let srv_stop = host_runtime::CancelToken::new()
+  let sse_out : Channel[String] = Channel::new(16)
+  let hold_seen : Channel[Int] = Channel::new(4)
+  let post_held : Channel[Bool] = Channel::new(4)
+  let release_post : Channel[Bool] = Channel::new(4)
+  let seen_hdrs : Channel[(String, String)] = Channel::new(16)
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let wake = host_runtime::subscribe(srv_stop)
+      while !host_runtime::cancelled(srv_stop) {
+        let conn = match host_native::sock_accept(listener, wake, 0) { Ok(c) => c; Err(_) => break }
+        spawn(s, fn() -> Unit {
+          let (method, path, head, body) = match sse_unit_read_req(conn) {
+            Some(v) => v
+            None => { host_native::sock_close(conn); return }
+          }
+          if method == "GET" && path == "/sse" {
+            let _ = host_native::sock_write(conn, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n".to_bytes(), -1, 5000)
+            let _ = sse_unit_chunk(conn, "event: endpoint\ndata: /sse/post\n\n")
+            while !host_runtime::cancelled(srv_stop) {
+              match sse_out.recv() {
+                Some(msg) => { if !sse_unit_chunk(conn, msg) { break } }
+                None => break
+              }
+            }
+            host_native::sock_close(conn)
+            return
+          }
+          if method == "POST" && path == "/sse/post" {
+            let req = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => { host_native::sock_close(conn); return } }
+            let m = match base_codec::json_get(req, "method") { Some(Str(x)) => x; _ => "" }
+            let id = match base_codec::json_get(req, "id") { Some(Num(d, _)) => d.to_int(); _ => -1 }
+            if m == "tools/call" {
+              let _ = seen_hdrs.send((sse_unit_hdr(head, "authorization"), sse_unit_hdr(head, "x-per-call")))
+              let params = base_codec::json_get(req, "params").unwrap_or(base_codec::json_obj([]))
+              let tname = match base_codec::json_get(params, "name") { Some(Str(x)) => x; _ => "" }
+              if tname == "hold_post" {
+                let _ = post_held.send(true)
+                let _ = release_post.recv()
+                let _ = host_native::sock_write(conn, "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_bytes(), -1, 5000)
+                host_native::sock_close(conn)
+                return
+              }
+              let _ = host_native::sock_write(conn, "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_bytes(), -1, 5000)
+              host_native::sock_close(conn)
+              if tname == "ok" {
+                let _ = sse_out.send("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":" + id.to_string() + ",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"sse-ok\"}]}}\n\n")
+              } else if tname == "hold" {
+                let _ = hold_seen.send(id)
+              }
+              return
+            }
+            let _ = host_native::sock_write(conn, "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_bytes(), -1, 5000)
+            host_native::sock_close(conn)
+            if m == "initialize" {
+              let _ = sse_out.send("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":" + id.to_string() + ",\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{}}}\n\n")
+            } else if m == "tools/list" {
+              let _ = sse_out.send("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":" + id.to_string() + ",\"result\":{\"tools\":[{\"name\":\"ok\",\"description\":\"ok\"},{\"name\":\"hold\",\"description\":\"hold\"},{\"name\":\"hold_post\",\"description\":\"hold_post\"}]}}\n\n")
+            }
+            return
+          }
+          host_native::sock_close(conn)
+        })
+      }
+      if wake >= 0 { host_runtime::unsubscribe(w, srv_stop, wake) }
+    })
+
+    let conn_stop = host_runtime::CancelToken::new()
+    let client = SseMcp::new("stream", "http://127.0.0.1:" + port.to_string() + "/sse", [("Authorization", "Bearer shared-tok")], conn_stop)
+    let stream_id = match client.open_stream(w, timeout_ms=5000L) { Ok(id) => id; Err(e) => panic("open_stream: " + e) }
+    let ep_tx : Channel[Result[String, String]] = Channel::new(1)
+    spawn(s, fn() -> Unit { client.pump_stream(w, stream_id, ep_tx, fn() -> Unit {}, fn(_ : String) -> Unit {}) })
+    let _ = match client.finish_connect(w, ep_tx, handshake_ms=5000L) { Ok(r) => r; Err(e) => panic("finish_connect: " + e) }
+
+    let mgr = ManagedMcp::{
+      data: "",
+      input: Channel::new(0),
+      slots: Mutex::new(Map::new()),
+      dynamic: Mutex::new(Map::new()),
+      running: AtomicInt::new(1),
+      stop: host_runtime::CancelToken::new(),
+      plane: None,
+      peers: host_mesh::PeerQueue::new(),
+      roster_latch: host_mesh::RosterLatch::new(),
+      local_snapshots: Mutex::new(Map::new()),
+      dynamic_snapshots: Mutex::new(Map::new()),
+      peer_catalog: Mutex::new(Map::new()),
+      peer_synced: Mutex::new(Map::new()),
+      refresh: None, versions: peer_versions(),
+      peer_last_attempt: Mutex::new(Map::new()),
+      last_broadcast: Mutex::new(Map::new()), view_marks: Mutex::new(None),
+      persist_lock: Mutex::new(0),
+      calls: AtomicInt::new(0),
+    }
+    let slot = Slot::{
+      name: "stream",
+      cfg_raw: "{\"type\":\"sse\",\"url\":\"http://127.0.0.1:" + port.to_string() + "/sse\"}",
+      workspace: None,
+      enabled: true,
+      shared: false,
+      key: "k",
+      status: "ready",
+      tools_raw: "[{\"name\":\"ok\",\"description\":\"ok\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"hold\",\"description\":\"hold\",\"inputSchema\":{\"type\":\"object\"}}]",
+      tools_truncated: false,
+      error: None,
+      failures: 0,
+      connected_at: 0L,
+      gen: 1,
+      retry_at: 0L,
+      stdio: None,
+      http: None,
+      sse: Some(client),
+    }
+    mgr.slots.with_lock(fn(held) { held.set("stream", slot) })
+
+    // Per-call cancel via ManagedMcp::call_tool must abort promptly without closing the shared SSE stream.
+    let caller = host_runtime::CancelToken::new()
+    let call_res : Channel[String] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      let _ = call_res.send(base_codec::json_stringify(mgr.call_tool(w, "stream", "hold", base_codec::json_obj([]), caller=Some(caller))))
+    })
+    let _ = match hold_seen.recv_timeout(5000L) { Ok(Some(id)) => id; _ => panic("server never received hold call") }
+    let _ = seen_hdrs.try_recv()
+    let t0 = clock_monotonic_us()
+    host_runtime::cancel(caller)
+    let got_s = match call_res.recv_timeout(450L) {
+      Ok(Some(v)) => v
+      _ => {
+        client.close()
+        sse_out.close()
+        release_post.close()
+        host_runtime::cancel(srv_stop)
+        host_native::sock_listen_close(listener)
+        let _ = call_res.recv_timeout(1000L)
+        panic("ManagedMcp::call_tool on SSE did not honour caller cancel within 450ms")
+      }
+    }
+    let elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+    debug_assert(elapsed_ms < 500L, "cancel aborted promptly: " + elapsed_ms.to_string() + "ms")
+    debug_assert(got_s.contains("cancelled") && got_s.contains("\"isError\":true"), "expected cancelled error reply, got: " + got_s)
+    let pending_len = client.pending.with_lock(fn(pm) { pm.length() })
+    debug_assert(pending_len == 0, "cancelled pending entry removed, left: " + pending_len.to_string())
+    debug_assert(!client.is_closed(), "shared SSE stream stays open after per-call cancel")
+
+    // Follow-up call on the SAME shared SSE connection still succeeds.
+    let ok_reply = mgr.call_tool(w, "stream", "ok", base_codec::json_obj([]))
+    debug_assert(base_codec::json_stringify(ok_reply).contains("sse-ok"), "subsequent call on shared SSE stream succeeded")
+    match seen_hdrs.recv_timeout(2000L) {
+      Ok(Some((auth, xpc))) => debug_assert(auth == "Bearer shared-tok" && xpc == "", "shared headers sent: " + auth + "/" + xpc)
+      _ => panic("missing headers for ok call")
+    }
+
+    // Per-call cancel while the HTTP POST itself is blocked must also abort promptly without closing the shared stream.
+    let post_caller = host_runtime::CancelToken::new()
+    let post_res : Channel[String] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      let _ = post_res.send(base_codec::json_stringify(mgr.call_tool(w, "stream", "hold_post", base_codec::json_obj([]), caller=Some(post_caller))))
+    })
+    let _ = match post_held.recv_timeout(5000L) { Ok(Some(_)) => (); _ => panic("server never received hold_post call") }
+    let _ = seen_hdrs.try_recv()
+    let t1 = clock_monotonic_us()
+    host_runtime::cancel(post_caller)
+    let post_s = match post_res.recv_timeout(450L) {
+      Ok(Some(v)) => v
+      _ => {
+        release_post.close()
+        client.close()
+        sse_out.close()
+        host_runtime::cancel(srv_stop)
+        host_native::sock_listen_close(listener)
+        let _ = post_res.recv_timeout(1000L)
+        panic("ManagedMcp::call_tool on SSE did not abort blocked POST within 450ms")
+      }
+    }
+    let post_elapsed_ms = (clock_monotonic_us() - t1) / 1000L
+    debug_assert(post_elapsed_ms < 500L, "blocked POST cancel aborted promptly: " + post_elapsed_ms.to_string() + "ms")
+    debug_assert(post_s.contains("cancelled") && post_s.contains("\"isError\":true"), "expected cancelled error for blocked POST, got: " + post_s)
+    debug_assert(client.pending.with_lock(fn(pm) { pm.length() }) == 0, "blocked POST cancelled pending entry removed")
+    debug_assert(!client.is_closed(), "shared SSE stream stays open after blocked POST cancel")
+
+    // Pre-cancelled per-call stop returns Err("cancelled") immediately without sending a POST or closing the stream.
+    let pre_stop = host_runtime::CancelToken::new()
+    host_runtime::cancel(pre_stop)
+    match client.call(w, "ok", base_codec::json_obj([]), timeout_ms=5000L, stop=Some(pre_stop)) {
+      Err(e) => debug_assert(e == "cancelled", "pre-cancelled call returns cancelled, got: " + e)
+      Ok(_) => panic("pre-cancelled call must fail")
+    }
+    debug_assert(!client.is_closed(), "shared SSE stream stays open after pre-cancelled call")
+
+    // Direct SseMcp::call headers_override sends override headers without mutating shared headers, and rejects CRLF.
+    let ov_reply = match client.call(w, "ok", base_codec::json_obj([]), timeout_ms=5000L, headers_override=Some([("Authorization", "Bearer per-call-tok"), ("X-Per-Call", "yes")])) {
+      Ok(v) => v
+      Err(e) => panic("headers_override call failed: " + e)
+    }
+    debug_assert(base_codec::json_stringify(ov_reply).contains("sse-ok"), "headers_override call succeeded")
+    match seen_hdrs.recv_timeout(2000L) {
+      Ok(Some((auth, xpc))) => debug_assert(auth == "Bearer per-call-tok" && xpc == "yes", "override headers sent: " + auth + "/" + xpc)
+      _ => panic("missing headers for override call")
+    }
+    let after_ov = match client.call(w, "ok", base_codec::json_obj([]), timeout_ms=5000L) {
+      Ok(v) => v
+      Err(e) => panic("post-override shared call failed: " + e)
+    }
+    debug_assert(base_codec::json_stringify(after_ov).contains("sse-ok"), "post-override shared call succeeded")
+    match seen_hdrs.recv_timeout(2000L) {
+      Ok(Some((auth, xpc))) => debug_assert(auth == "Bearer shared-tok" && xpc == "", "shared headers intact after override: " + auth + "/" + xpc)
+      _ => panic("missing headers for post-override call")
+    }
+    match client.call(w, "ok", base_codec::json_obj([]), timeout_ms=5000L, headers_override=Some([("X-Bad", "a\r\nb")])) {
+      Err(e) => debug_assert(e.contains("invalid MCP HTTP header"), "CRLF override rejected: " + e)
+      Ok(_) => panic("CRLF override must be rejected")
+    }
+    debug_assert(client.pending.with_lock(fn(pm) { pm.length() }) == 0, "invalid header pending entry removed")
+    debug_assert(!client.is_closed(), "shared SSE stream stays open after invalid override header")
+
+    client.close()
+    sse_out.close()
+    release_post.close()
+    host_runtime::cancel(srv_stop)
+    host_native::sock_listen_close(listener)
+  })
 }

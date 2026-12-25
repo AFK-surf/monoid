@@ -1619,9 +1619,6 @@ fn lc_done_lit() -> ui::Style {
   style_kept("lc_done_lit", fn() { login_done.then(ui::css("bg=Over(Primary, A(Bg, O15))")) })
 }
 
-// origin: login_step_card_node.mbt:659:5:39:39
-pub let login_done_spin : ui::Style = ui::css("w=Full h=Full align=ACenter justify=JCenter")
-
 // origin: login_step_card_node.mbt:663:5:44:44
 pub let login_done_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.OnPrimary, wrap=false)
 

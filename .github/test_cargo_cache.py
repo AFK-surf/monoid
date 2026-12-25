@@ -257,6 +257,105 @@ class CargoMtimeTest(unittest.TestCase):
         profile = screen[screen.index("[profile.dev.package.opus-rs]\n"):].split("\n\n")[0]
         self.assertIn("\nopt-level = 3", profile)
 
+    def test_shell_apple_cache_warming_and_prebuild_stay_in_sync(self):
+        # native-cargo-cache.yml warms 1 shared ~/.cargo registry cache + 4 per-slot shell-apple* target caches on
+        # main; prebuild.yml restores them read-only (never saving from branches).
+        import hashlib
+
+        root = Path(__file__).parent
+        repo = root.parent
+        workflows = root / "workflows"
+        warm_wf = (workflows / "native-cargo-cache.yml").read_text()
+        prebuild_wf = (workflows / "prebuild.yml").read_text()
+
+        def job_body(text, name):
+            start = text.index("\n  " + name + ":\n")
+            rest = text[start + 1:]
+            ends = [i for i in (rest.find("\n  " + c) for c in "abcdefghijklmnopqrstuvwxyz#") if i > 0]
+            return rest[:min(ends)] if ends else rest
+
+        # 1. push.paths covers all dependency/vendored inputs and never client/shell/src.
+        push = warm_wf[warm_wf.index("  push:\n"):warm_wf.index("  schedule:\n")]
+        for required in [
+            "'client/Cargo.toml'",
+            "'client/Cargo.lock'",
+            "'client/shell/Cargo.toml'",
+            "'libs/mesh-transport/Cargo.toml'",
+            "'libs/mesh-transport/src/**'",
+            "'vendor/libadb/**'",
+            "'vendor/iroh/**'",
+            "'vendor/iroh-mdns-address-lookup/**'",
+            "'vendor/iroh-mainline-address-lookup/**'",
+            "'vendor/n0-mainline/**'",
+            "'vendor/netwatch/**'",
+            "'vendor/noq-udp/**'",
+            "'vendor/swarm-discovery/**'",
+        ]:
+            self.assertIn(required, push)
+        self.assertNotIn("client/shell/src", push)
+
+        # 2. plan decouples launcher_windows and shell_apple on push and fails open on >=300-file compare truncation.
+        plan = job_body(warm_wf, "plan")
+        self.assertIn("launcher_windows:", plan)
+        self.assertIn("shell_apple:", plan)
+        self.assertIn("-ge 300", plan)
+
+        # 3. warm-shell-cargo-reg caches only index/cache/git (no registry/src) with enableCrossOsArchive, saves on main only, and prunes old keys.
+        reg = job_body(warm_wf, "warm-shell-cargo-reg")
+        self.assertIn("node scripts/native.ts apple-cache-key --reg-only", reg)
+        self.assertIn("cargo fetch --locked --manifest-path client/Cargo.toml", reg)
+        self.assertIn("enableCrossOsArchive: true", reg)
+        self.assertIn("if: steps.reg-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'", reg)
+        self.assertNotIn("registry/src", reg)
+        self.assertIn("actions/caches?key=prebuild-cargo-reg-v1-", reg)
+        for block in re.findall(r"path: \|\n((?: +\S.*\n)+?) +key: \$\{\{ steps\.reg-key\.outputs\.reg_key \}\}", reg):
+            self.assertEqual(block.split(), ["~/.cargo/registry/index", "~/.cargo/registry/cache", "~/.cargo/git"])
+
+        # 4. warm-shell-apple warms all 4 slots, saves only .ci-target/native/<slot> on main only, prunes old slot caches, and uploads nothing.
+        apple = job_body(warm_wf, "warm-shell-apple")
+        for spec in [
+            "shell-apple:darwin-arm64",
+            "shell-apple-station:darwin-arm64",
+            "shell-apple:ios-arm64",
+            "shell-apple:ios-sim-arm64",
+        ]:
+            self.assertIn(f"- {spec}", apple)
+        self.assertIn("CARGO_TARGET_DIR: ${{ github.workspace }}/.ci-target", apple)
+        self.assertIn('node scripts/native.ts apple-cache-key "${{ matrix.spec }}"', apple)
+        self.assertIn('node scripts/native.ts warm-apple "${{ matrix.spec }}"', apple)
+        self.assertIn('python3 .github/cargo_mtime.py crate-restore ".ci-target/native/${{ steps.cache-key.outputs.slot }}"', apple)
+        self.assertIn('python3 .github/cargo_mtime.py crate-record ".ci-target/native/${{ steps.cache-key.outputs.slot }}"', apple)
+        self.assertIn("path: .ci-target/native/${{ steps.cache-key.outputs.slot }}", apple)
+        self.assertIn("restore-keys: ${{ steps.cache-key.outputs.prefix }}-", apple)
+        self.assertIn("if: steps.target-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'", apple)
+        self.assertIn("PRUNE_PREFIX: prebuild-shell-apple-v1-${{ steps.cache-key.outputs.slot }}-", apple)
+        for forbidden in ["gh release upload", "release-put.sh", "prebuild --release"]:
+            self.assertNotIn(forbidden, warm_wf)
+
+        # 5. prebuild.yml restores read-only (zero cache save) and runs crate-restore before prebuild.
+        build = job_body(prebuild_wf, "build")
+        self.assertIn("CARGO_TARGET_DIR: ${{ github.workspace }}/.ci-target", build)
+        self.assertIn('node scripts/native.ts apple-cache-key "${{ matrix.parts }}"', build)
+        self.assertIn("path: .ci-target/native/${{ steps.apple-cache-key.outputs.slot }}", build)
+        self.assertIn("restore-keys: ${{ steps.apple-cache-key.outputs.prefix }}-", build)
+        self.assertLess(
+            build.index('python3 .github/cargo_mtime.py crate-restore ".ci-target/native/${{ steps.apple-cache-key.outputs.slot }}"'),
+            build.index("node scripts/native.ts prebuild --release ${{ matrix.parts }}"),
+        )
+        self.assertNotIn("actions/cache/save@", prebuild_wf)
+        self.assertNotIn("uses: actions/cache@", prebuild_wf)
+
+        # 6. native.ts apple-cache-key --reg-only matches client/Cargo.lock SHA-256.
+        expected = "prebuild-cargo-reg-v1-" + hashlib.sha256((repo / "client/Cargo.lock").read_bytes()).hexdigest()[:32]
+        res = subprocess.run(
+            ["node", "scripts/native.ts", "apple-cache-key", "--reg-only"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.stdout.strip(), f"reg_key={expected}")
+
 
 if __name__ == "__main__":
     unittest.main()

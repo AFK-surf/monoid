@@ -644,6 +644,13 @@ export class DirectoryLocks {
     for (const map of [this.#devicesSeen, this.#pendingDevices]) for (const key of map.keys()) if (gone(key)) map.delete(key);
   }
 
+  /** Clears in-memory lock verification, fold, and request-push caches after lock tables are replaced by `moveImport`. */
+  resetLocks(): void {
+    this.#lockSeen.clear();
+    this.#lockFolded.clear();
+    this.#pushed.clear();
+  }
+
   /** The devices that asked for credentials in the workspace in the last 31 days: its owners and admins see everyone's
    * (what turning the lock on lists, when each was last used), a member their own. */
   devices(sub: string, workspace: string): { devices: DeviceView[] } {

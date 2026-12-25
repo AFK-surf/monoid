@@ -86,9 +86,16 @@ fn w197_hist_topic(st : String, key : String) -> protocol::Topic {
   }
 }
 
+fn w197_view_json(v : core_bus::TypedHistoryView) -> base_codec::Json {
+  match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::History(v)).1) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("w197: invalid history view_text")
+  }
+}
+
 fn w197_eval_history(core : ClientCore, st : String, key : String) -> base_codec::Json {
   match core.evaluate_history_topic(1L, w197_hist_topic(st, key)) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::History(v))) => w197_view_json(v)
     _ => panic("w197: evaluate_history_topic returned unexpected event")
   }
 }
@@ -378,8 +385,12 @@ test "w197 parity + SQL counts: 0 md_kept point queries, <=1 chat_opened_named, 
   let md_ref = c_fast.md_store_for(CO_ST)
   let now_ms = c_fast.choose_now()
   let of_ = "s:" + key
-  let tree_of = fn(text : String) -> base_codec::Json {
-    views::md_of_kept(md_ref, text, 0, now_ms, raw=true, exact=true, of_=of_).0
+  let tree_of = fn(text : String) -> core_bus::TypedMd {
+    let md = views::md_of_kept(md_ref, text, 0, now_ms, raw=true, exact=true, of_=of_).0
+    match md {
+      base_codec::Json::Str(raw) => core_bus::TypedMd::{ raw }
+      _ => core_bus::TypedMd::{ raw: base_codec::json_stringify(md) }
+    }
   }
   let ref_raw_val = present::history_topic_value(
     c_fast.live_fields(CO_ST, key, cached_tl, include_activity=false),
@@ -393,15 +404,15 @@ test "w197 parity + SQL counts: 0 md_kept point queries, <=1 chat_opened_named, 
     c_fast.host_brand(),
     fn(link : String) -> Option[String] { c_fast.chat_title_of_link(link, CO_ST) },
     fn(p : String) -> Option[String] { c_fast.agy_text_of(CO_ST, p) },
-    fn(text : String) -> (base_codec::Json, String) {
+    fn(text : String) -> (core_bus::TypedMd, String) {
       let tree = tree_of(text)
-      if tree is base_codec::Json::Str(raw) {
-        match present::md_line_of_raw(raw, text) {
+      if tree.raw.starts_with("[") {
+        match present::md_line_of_raw(tree.raw, text) {
           Some(line) => return (tree, line)
-          None => { let full = views::md_of_exact(md_ref, text, of_, now_ms); return (full, present::md_line_of(full, text)) }
+          None => { let full = views::md_of_exact(md_ref, text, of_, now_ms); return (core_bus::TypedMd::{ raw: base_codec::json_stringify(full) }, present::md_line_of(full, text)) }
         }
       }
-      (tree, present::md_line_of(tree, text))
+      (tree, present::md_line_of(match base_codec::json_parse(tree.raw) { base_codec::JsonParseResult::Ok(j) => j; _ => base_codec::Json::Null }, text))
     },
     md_only=Some(tree_of),
     slack_names=c_fast.slack_names_of(CO_ST),
@@ -409,16 +420,16 @@ test "w197 parity + SQL counts: 0 md_kept point queries, <=1 chat_opened_named, 
     log=Some(cached_tl.log),
   )
   let fast_raw_s = base_codec::json_stringify(out_fast_raw)
-  let ref_raw_s = base_codec::json_stringify(ref_memo.shaped_history(ref_raw_val))
+  let ref_raw_s = base_codec::json_stringify(w197_view_json(ref_raw_val))
   w197_must(fast_raw_s == ref_raw_s, "cold raw_md_bus=true mismatch vs callback-free history_topic_value")
-  w197_must(fast_raw_s.contains("\"md\":\"[["), "raw_md_bus=true must emit raw marker")
+  w197_must(fast_raw_s.contains("\"md\":[[") && !fast_raw_s.contains("\"md\":\"[["), "raw_md_bus=true must emit verbatim raw array")
 
   // Verify as_shaped("HistoryView", unshaped) matches byte-for-byte
   let out_unsh = c_fast.history_value(CO_ST, key)
   let out_unsh_s = base_codec::json_stringify(out_unsh)
   w197_must(!out_unsh_s.contains("\"md\":\"[["), "public history_value must not emit raw marker")
   let c_json = w197_new_cold_core(rt, db)
-  let out_json_shaped = c_json.read_history(CO_ST, key, true, raw_md_bus=false)
+  let out_json_shaped = w197_view_json(c_json.read_history_view(CO_ST, key, raw_md_bus=false))
   w197_must(base_codec::json_stringify(out_json_shaped) == base_codec::json_stringify(present::as_shaped("HistoryView", out_unsh)), "shaped json parity mismatch")
 
   // Warm append 2 entries (including mention markdown): 0 md_point queries
@@ -497,7 +508,7 @@ test "w197 parity + SQL counts: 0 md_kept point queries, <=1 chat_opened_named, 
         }
       },
       fn(_ : String) -> Option[String] { None },
-      fn(t : String) -> (base_codec::Json, String) { (base_codec::json_arr([]), t) },
+      fn(t : String) -> (core_bus::TypedMd, String) { (core_bus::TypedMd::{ raw: "[]" }, t) },
       memo=Some(ln_memo),
       md_preload=Some(fn(_ : Array[String]) -> Unit {}),
       prefetch_chat_titles=Some(fn(ls : Array[String]) -> Unit {
@@ -511,7 +522,7 @@ test "w197 parity + SQL counts: 0 md_kept point queries, <=1 chat_opened_named, 
         if added > 0 { batch_cnt[0] += 1 }
       }),
     )
-    base_codec::json_stringify(ln_val)
+    core_bus::view_text(core_bus::TypedView::History(ln_val)).1
   }
   let _ = eval_ln([base_codec::json_obj([("id", base_codec::json_int(7)), ("key", base_codec::json_str("sub-0")), ("title", base_codec::json_str("Local Zero"))])], [0], [0], Map::new())
   let ln_single = [0]
@@ -536,7 +547,7 @@ test "w197 parity + SQL counts: 0 md_kept point queries, <=1 chat_opened_named, 
         }
       },
       fn(_ : String) -> Option[String] { None },
-      fn(t : String) -> (base_codec::Json, String) { (base_codec::json_arr([]), t) },
+      fn(t : String) -> (core_bus::TypedMd, String) { (core_bus::TypedMd::{ raw: "[]" }, t) },
       memo=Some(ln2_memo),
       md_preload=Some(fn(_ : Array[String]) -> Unit {}),
       prefetch_chat_titles=Some(fn(ls : Array[String]) -> Unit {
@@ -550,7 +561,7 @@ test "w197 parity + SQL counts: 0 md_kept point queries, <=1 chat_opened_named, 
         if added > 0 { batch_cnt[0] += 1 }
       }),
     )
-    base_codec::json_stringify(ln2_val)
+    core_bus::view_text(core_bus::TypedView::History(ln2_val)).1
   }
   let ln2_create = base_codec::json_obj([("kind", base_codec::json_str("tool_call")), ("callId", base_codec::json_str("lc0")), ("tool", base_codec::json_str("chat_create")), ("text", base_codec::json_str("{\"title\":\"Local Zero\",\"id\":\"sub-0\"}"))])
   let ln2_sep = base_codec::json_obj([("kind", base_codec::json_str("user")), ("text", base_codec::json_str("sep"))])
@@ -629,11 +640,11 @@ test "w197 words & steps parity: duplicate-key hs_hint, mentions, CRLF thought, 
     threads: [], members, slack_users: [], bot_user_id: None, bot_name: "", slack_names: [],
     runtime: "claude", started: true, offset_min: 0, workspaces: [], now: Some(1_790_000_000_000.0),
     stations: [], chat_title: None, agy_text: None, turn_open: false,
-    md_of: fn(t : String) -> (base_codec::Json, String) { (base_codec::json_arr([]), t) },
+    md_of: fn(t : String) -> (core_bus::TypedMd, String) { (core_bus::TypedMd::{ raw: "[]" }, t) },
     lang: "en", brand: "still.fail",
   }
   let page = present::history_items(timeline, 0, cx)
-  let s = base_codec::json_stringify(base_codec::json_arr(page.shown))
+  let s = core_bus::view_text(core_bus::TypedView::History(core_bus::TypedHistoryView::{ items: core_bus::Rows::of(page.shown.copy()), live: core_bus::Rows::of([]), phase: None, usage: None, usage_line: None, edge: "", empty: false, loaded: false, more: None, failed: None, older: None })).1
   w197_must(s.contains("b.pion") && !s.contains("\"hint\":\"old\""), "duplicate-key hs_hint must respect last value: " + s)
   let agents = present::agents_of(timeline, [])
   let mut found_esc = false
@@ -655,16 +666,16 @@ test "w197 R16-1: 10,000-round cache churn bound & fixed_markdown=false preload 
     (1, base_codec::json_obj([("kind", base_codec::json_str("text")), ("text", base_codec::json_str("dup **word**"))])),
   ], None))
   for i in 0..<100 {
-    let _ = core.read_history(CO_ST, "r16-" + i.to_string(), true, raw_md_bus=true)
+    let _ = core.read_history_view(CO_ST, "r16-" + i.to_string(), raw_md_bus=true)
     w197_must(core.transcripts.histories.length() <= 32, "histories cache exceeded 32 at i=" + i.to_string())
     w197_must(core.transcripts.timelines.length() <= 32, "timelines cache exceeded 32 at i=" + i.to_string())
   }
-  let _ = core.read_history(CO_ST, "r16-seed", true, raw_md_bus=true)
+  let _ = core.read_history_view(CO_ST, "r16-seed", raw_md_bus=true)
   core.flush_all_md_stores()
-  let _ = core.read_history(CO_ST, "r16-seed", true, raw_md_bus=true)
+  let _ = core.read_history_view(CO_ST, "r16-seed", raw_md_bus=true)
   let at2 = sh.ran.length()
   for _ in 0..<10000 {
-    let _ = core.read_history(CO_ST, "r16-seed", true, raw_md_bus=true)
+    let _ = core.read_history_view(CO_ST, "r16-seed", raw_md_bus=true)
   }
   w197_must(sh.ran.length() - at2 == 0, "10,000 warm noop reads must execute 0 SQL")
   w197_must(core.transcripts.histories.length() <= 32, "histories cache bounded after 10,000 reads")
@@ -676,14 +687,14 @@ test "w197 R16-1: 10,000-round cache churn bound & fixed_markdown=false preload 
   let tl = [
     base_codec::json_obj([("kind", base_codec::json_str("user")), ("text", base_codec::json_str("<message via=\"web\" from=\"Lin\" ts=\"1\">Attached files:\n- /tmp/pasted-text-a9f10000-0000-4000-8000-000000000001.txt (pasted-text-a9f10000-0000-4000-8000-000000000001.txt, 10 bytes)</message>\n<task-notification><summary>Agent \"X\" completed</summary><status>completed</status><result>cached_md_key</result></task-notification>"))]),
   ]
-  let call_nf = fn(entries : Array[base_codec::Json]) -> base_codec::Json {
+  let call_nf = fn(entries : Array[base_codec::Json]) -> core_bus::TypedHistoryView {
     present::history_topic_value(
       base_codec::json_obj([("timeline", base_codec::json_arr(entries)), ("first", base_codec::json_int(0)), ("loaded", base_codec::json_bool(true))]),
       base_codec::Json::Null, base_codec::Json::Null, views::Members::none(), [],
       1_790_000_600_000.0, 0, "en", "still.fail",
       fn(_ : String) -> Option[String] { None },
       fn(_ : String) -> Option[String] { agy_calls[0] += 1; None },
-      fn(t : String) -> (base_codec::Json, String) { (base_codec::json_arr([]), t) },
+      fn(t : String) -> (core_bus::TypedMd, String) { (core_bus::TypedMd::{ raw: "[]" }, t) },
       memo=Some(memo_nf),
       md_preload=Some(fn(xs : Array[String]) -> Unit { for x in xs { preloaded.push(x) } }),
     )
@@ -708,17 +719,17 @@ test "w197 R16-2: outer SAVEPOINT + ROLLBACK TO SAVEPOINT consistency on same Cl
   let key = "sess-w197-sp"
   let (rt, sh, path, db, cold) = w197_seed_disk_core("sp", key)
   let c = w197_new_cold_core(rt, db)
-  let before = base_codec::json_stringify(c.read_history(CO_ST, key, true, raw_md_bus=true))
+  let before = core_bus::view_text(core_bus::TypedView::History(c.read_history_view(CO_ST, key, raw_md_bus=true))).1
   // `sql_target_table_lower("ROLLBACK TO SAVEPOINT ...")` returns None, so ClientCore's
   // `observe_writes` bumps all table generations (incl. transcript_table_gen) automatically.
   w197_must(db.exec("SAVEPOINT w197_sp") is sql::SqlResult::Ok(_), "SAVEPOINT ok")
   let spec_json = "{\"kind\":\"text\",\"text\":\"SPECULATIVE_ROW\"}"
   w197_must(db.run_typed("INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES (?, ?, ?, ?)", params=[sql::SqlParam::Text(CO_ST), sql::SqlParam::Text(key), sql::SqlParam::Int(200), sql::SqlParam::Text(spec_json)]) is sql::SqlResult::Ok(_), "insert speculative row")
-  let during = base_codec::json_stringify(c.read_history(CO_ST, key, true, raw_md_bus=true))
+  let during = core_bus::view_text(core_bus::TypedView::History(c.read_history_view(CO_ST, key, raw_md_bus=true))).1
   w197_must(during.contains("SPECULATIVE_ROW"), "same core inside savepoint sees speculative row")
   w197_must(db.exec("ROLLBACK TO SAVEPOINT w197_sp") is sql::SqlResult::Ok(_), "ROLLBACK TO SAVEPOINT ok")
   w197_must(db.exec("RELEASE SAVEPOINT w197_sp") is sql::SqlResult::Ok(_), "RELEASE SAVEPOINT ok")
-  let after = base_codec::json_stringify(c.read_history(CO_ST, key, true, raw_md_bus=true))
+  let after = core_bus::view_text(core_bus::TypedView::History(c.read_history_view(CO_ST, key, raw_md_bus=true))).1
   w197_must(after == before, "same core post-rollback snapshot must match pre-savepoint snapshot byte-for-byte")
   w197_must(!after.contains("SPECULATIVE_ROW"), "rolled-back row must not leak on same core")
   c.stop()
@@ -738,10 +749,10 @@ test "w197 R16-3: missing fields, malformed JSON, and mode toggling fail open wi
     (203, base_codec::json_obj([("kind", base_codec::json_str("thinking"))])),
   ], None))
   let c = w197_new_cold_core(rt, db)
-  let v_raw = c.read_history(CO_ST, key, true, raw_md_bus=true)
-  let v_json = c.read_history(CO_ST, key, true, raw_md_bus=false)
-  let v_raw2 = c.read_history(CO_ST, key, true, raw_md_bus=true)
-  let unsh = c.read_history(CO_ST, key, false, raw_md_bus=true)
+  let v_raw = w197_view_json(c.read_history_view(CO_ST, key, raw_md_bus=true))
+  let v_json = w197_view_json(c.read_history_view(CO_ST, key, raw_md_bus=false))
+  let v_raw2 = w197_view_json(c.read_history_view(CO_ST, key, raw_md_bus=true))
+  let unsh = c.history_value(CO_ST, key)
   w197_must(base_codec::json_stringify(v_raw) == base_codec::json_stringify(v_raw2), "raw mode toggle parity")
   w197_must(base_codec::json_stringify(v_raw) == base_codec::json_stringify(present::as_shaped("HistoryView", unsh)), "shaped malformed parity")
   w197_must(!base_codec::json_stringify(v_json).contains("\"md\":\"[["), "json mode clean after toggle")

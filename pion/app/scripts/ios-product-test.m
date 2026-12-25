@@ -46,6 +46,13 @@ int main(int argc, const char **argv) {
     if (![mb_share_text(@{@0: @"https://example.org/archive", @1: link, @2: link})
             isEqualToString:@"https://example.org/archive\nhttps://example.org/a"]) return 18;
     if (![mb_share_text(@{}) isEqualToString:@""]) return 19;
+    // The name can describe the original photo even when the shared bytes are already JPEG.
+    if (!mb_share_needs_jpeg_name(@"IMG_20261225.HEIC", UTTypeJPEG) ||
+        !mb_share_needs_jpeg_name(@"IMG_20261225.heif", UTTypeJPEG)) return 21;
+    if (mb_share_needs_jpeg_name(@"IMG_20261225.HEIC", UTTypeHEIC) ||
+        mb_share_needs_jpeg_name(@"IMG_20261225.HEIC", nil) ||
+        mb_share_needs_jpeg_name(@"IMG_20261225.jpeg", UTTypeJPEG) ||
+        mb_share_needs_jpeg_name(@"IMG_20261225.pdf", UTTypeJPEG)) return 22;
   }
   @autoreleasepool {
     // Keep the main queue free for the provider. Check the copy before its callback returns.

@@ -196,6 +196,35 @@ export class Pairing extends ProductionPairing {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, isolatedEnv(env));
   }
+  #alarmGate: Promise<void> | null = null;
+  #letAlarm: (() => void) | null = null;
+  #alarmHeld: Promise<void> | null = null;
+  #markAlarmHeld: (() => void) | null = null;
+  /** Holds the next `scheduleAlarm` call before it reaches storage until `letAlarm()`. */
+  holdNextAlarm() {
+    this.#alarmGate = new Promise<void>((resolve) => (this.#letAlarm = resolve));
+    this.#alarmHeld = new Promise<void>((resolve) => (this.#markAlarmHeld = resolve));
+  }
+  alarmHeld() {
+    return this.#alarmHeld ?? Promise.resolve();
+  }
+  letAlarm() {
+    this.#letAlarm?.();
+    this.#letAlarm = null;
+  }
+  getAlarm() {
+    return this.ctx.storage.getAlarm();
+  }
+  protected override async scheduleAlarm(atMs: number): Promise<void> {
+    const gate = this.#alarmGate;
+    if (gate) {
+      this.#alarmGate = null;
+      this.#markAlarmHeld?.();
+      this.#markAlarmHeld = null;
+      await gate;
+    }
+    await super.scheduleAlarm(atMs);
+  }
 }
 
 export class RelayLoad extends ProductionRelayLoad {
@@ -1572,6 +1601,10 @@ export class Account extends ProductionAccount {
   /** The session alarm, run by the test after it expires a session. */
   sweepSessions() {
     return this.alarm();
+  }
+  /** When the Account's alarm is set to go off (ms), or null. */
+  alarmAt() {
+    return this.ctx.storage.getAlarm();
   }
   /** Moves the session's last rotation `seconds` into the past (past its retry window, say). */
   age(id: string, seconds: number) {

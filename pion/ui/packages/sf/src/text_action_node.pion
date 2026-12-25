@@ -15,19 +15,24 @@ import "view"
 ///|
 /// Words pressed to do something in `parent`: `words()` in `style()` (the link's words, Meta, where not said), in a box
 /// `box()` says (none of its own where not said); named `label` (its words where not said), `press` done as it is
-/// pressed; while `disabled()`, taking no press nor the focus, faded where `style` says so. The node.
+/// pressed; while `disabled()`, taking no press nor the focus, faded where `style` says so. `busy`: while what it does is
+/// under way, neither, a spinner where its words were (words_at_work_node). The node.
 
-pub fn text_action_node(parent : view::View, words : () -> String, press : () -> Unit, style? : () -> ui::TextStyle, box? : () -> ui::Style, label? : () -> String, disabled? : () -> Bool, loc~ : String = "") -> view::View {
+pub fn text_action_node(parent : view::View, words : () -> String, press : () -> Unit, style? : () -> ui::TextStyle, box? : () -> ui::Style, label? : () -> String, disabled? : () -> Bool, busy? : () -> Bool, loc~ : String = "") -> view::View {
   let style = match style { Some(v) => v, None => fn() { text_action_words } }
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let off = match busy { Some(b) => fn() { disabled() || b() }, None => disabled }
 
-  headless::button(made_for=loc, parent, label.unwrap_or(words), fn(_) { press() }, disabled=disabled, fn(b, _) {
+  headless::button(made_for=loc, parent, label.unwrap_or(words), fn(_) { press() }, disabled=off, fn(b, _) {
     match box {
       Some(s) => style_node(b, s, loc="src/controls/text_action_node.pion@ui")
       Option::None => ()
     }
     focus_ring_node(b)
-    words_node(b, words, style, loc="src/controls/text_action_node.pion@ui") |> ignore
+    let said = words_node(b, words, style, loc="src/controls/text_action_node.pion@ui")
+    if busy is Some(on) {
+      words_at_work_node(b, said, on, style, loc="src/controls/text_action_node.pion@ui")
+    }
   }, loc="src/controls/text_action_node.pion@ui")
 }
 

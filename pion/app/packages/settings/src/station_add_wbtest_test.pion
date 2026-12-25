@@ -1315,7 +1315,7 @@ test "lock resolve dialog uses turn-off-all wording when multiple sources are al
 }
 
 ///|
-test "first_station_steps_node with has_cloud folds local command on web until expanded and defers station.pair" {
+test "first_station_steps_node with cloud places default way above L4ES on web, desktop, and phone" {
   sf::presenters_reset()
   sf::set_words(pw_ask_words)
   let here = Here::{ workspace: "ws-web", name: "Web WS", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
@@ -1325,6 +1325,11 @@ test "first_station_steps_node with has_cloud folds local command on web until e
   let join_read = signals::computed(fn(_) {
     Read::{ value: Some(obj([("offered", codec::Json::True), ("items", codec::Json::Array([obj([("station", str("ws2/st1")), ("id", str("st1")), ("name", str("Willow")), ("online", codec::Json::True)])])), ("pairing", pairing.get())])), error: Option::None, version: 1 }
   }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let cloud_marker = "CLOUD_L4ES_SLOT"
+  let render_cloud = fn(slot : view::View, _connect_ink : () -> Bool) {
+    sf::words_node(slot, fn() { cloud_marker }, fn() { peer_card_title }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail") |> ignore
+  }
+  // 1. Web desktop (relay == 0 when keys == 6, relay == 2 when keys == 0): command expanded by default above L4ES
   for spec in [(6, false), (0, true)] {
     let (keys, expect_relay_card) = spec
     let pair_calls : Array[String] = []
@@ -1344,39 +1349,66 @@ test "first_station_steps_node with has_cloud folds local command on web until e
       },
     }
     let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
-      first_station_steps_node(root, core, here, has_cloud=true)
+      first_station_steps_node(root, core, here, cloud=render_cloud)
     }, w=1280.0, h=800.0, platform=4, keys=keys, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
     t.run_for(ui::move_most_ms)
-    if !pair_calls.is_empty() {
-      panic("web has_cloud must not call station.pair before expanding (keys=" + keys.to_string() + ")")
-    }
-    if t.find(tr("android-settings.station.addOwn")) is None {
-      panic("missing addOwn button on web has_cloud")
-    }
-    if t.find(tr("web-pages.settings.stations.firstExisting")) is None {
-      panic("missing firstExisting button on web has_cloud when offered")
-    }
-    if t.find("curl https://still.fail/i | sh -s K7M-4X2") is Some(_) {
-      panic("pairing command must stay folded initially")
-    }
-    match t.query(.Link, label=tr("android-settings.station.addOwn")) {
-      Some(row) if row.expanded == Some(false) => ()
-      _ => panic("addOwn row must expose Role::Link with expanded=false initially")
-    }
-    t.click(.Link, label=tr("android-settings.station.addOwn"))
-    t.run_for(ui::move_most_ms)
-    match t.query(.Link, label=tr("android-settings.station.addOwn")) {
-      Some(row) if row.expanded == Some(true) => ()
-      _ => panic("addOwn row must expose Role::Link with expanded=true after clicking")
-    }
     if pair_calls.length() != 1 {
-      panic("expanding addOwn must call station.pair once, got " + pair_calls.length().to_string())
+      panic("web cloud must call station.pair once on load (keys=" + keys.to_string() + "), got " + pair_calls.length().to_string())
     }
-    if t.find("curl https://still.fail/i | sh -s K7M-4X2") is None {
-      panic("pairing command did not appear after expanding addOwn")
+    let (_, cmd_y) = first_at(t, "curl https://still.fail/i | sh -s K7M-4X2")
+    let (_, cloud_y) = first_at(t, cloud_marker)
+    let (_, existing_y) = first_at(t, tr("web-pages.settings.stations.firstExisting"))
+    if !(cmd_y < cloud_y && cloud_y < existing_y) {
+      panic("web order mismatch (keys=" + keys.to_string() + "): cmd=" + cmd_y.to_string() + " cloud=" + cloud_y.to_string() + " existing=" + existing_y.to_string())
     }
-    if expect_relay_card && t.find(tr("android-settings.station.webAppTitle")) is None {
-      panic("relay == 2 must show relay_card_node when expanded")
+    if expect_relay_card {
+      let (_, relay_y) = first_at(t, tr("android-settings.station.webAppTitle"))
+      if !(relay_y < cmd_y) {
+        panic("relay_card_node must be above command: relay=" + relay_y.to_string() + " cmd=" + cmd_y.to_string())
+      }
+    } else if t.find(tr("android-settings.station.webAppTitle")) is Some(_) {
+      panic("relay == 0 must not show relay_card_node")
     }
+    // Unattended install button sits on the same line as waiting indicator in code state
+    let (_, wait_y) = first_at(t, tr("android-settings.station.pairWaiting"))
+    let (_, manual_y) = first_at(t, tr("android-settings.station.otherWays"))
+    if (wait_y - manual_y).abs() > 8.0 {
+      panic("expected unattended install button inline with waiting indicator: wait_y=" + wait_y.to_string() + " manual_y=" + manual_y.to_string())
+    }
+  }
+  // 2. Desktop native (platform == 0): This Mac card above L4ES, Other ways below L4ES
+  let base_desk = pw_ask_test_core(signals::signal(codec::Json::Null), [])
+  let core_desk = Core::{
+    ..base_desk,
+    topic: fn(name, _) {
+      match name {
+        "workspace" => ws_read
+        "joinable" => join_read
+        _ => empty_read
+      }
+    },
+  }
+  let t_desk = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    first_station_steps_node(root, core_desk, here, cloud=render_cloud)
+  }, w=1280.0, h=800.0, platform=0, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  t_desk.set_app_said("local_station", "")
+  t_desk.run_for(ui::move_most_ms)
+  let (_, local_y) = first_at(t_desk, tr("web-pages.settings.thisMac.add"))
+  let (_, desk_cloud_y) = first_at(t_desk, cloud_marker)
+  let (_, other_y) = first_at(t_desk, tr("android-settings.station.addOther"))
+  if !(local_y < desk_cloud_y && desk_cloud_y < other_y) {
+    panic("desktop order mismatch: local=" + local_y.to_string() + " cloud=" + desk_cloud_y.to_string() + " other=" + other_y.to_string())
+  }
+  // 3. Mobile (platform == 2): default group above L4ES
+  let t_phone = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    first_station_steps_node(root, core_desk, here, cloud=render_cloud)
+  }, w=390.0, h=844.0, platform=2, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  t_phone.run_for(ui::move_most_ms)
+  let (_, phone_reuse_y) = first_at(t_phone, tr("web-pages.settings.stations.firstExisting"))
+  let (_, phone_cmd_y) = first_at(t_phone, tr("android-settings.station.byCommand"))
+  let (_, phone_desk_y) = first_at(t_phone, tr("android-settings.station.phoneDesktopRow"))
+  let (_, phone_cloud_y) = first_at(t_phone, cloud_marker)
+  if !(phone_reuse_y < phone_cmd_y && phone_cmd_y < phone_desk_y && phone_desk_y < phone_cloud_y) {
+    panic("phone order mismatch: reuse=" + phone_reuse_y.to_string() + " cmd=" + phone_cmd_y.to_string() + " desk=" + phone_desk_y.to_string() + " cloud=" + phone_cloud_y.to_string())
   }
 }
