@@ -709,6 +709,10 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
         a.push(("drop", sf::t("web-pages.appearance.drop.title"), .General, "拖拽 拖放 发送文件 引用路径 drag drop file path"))
       }
       a.push(("swipeArchive", sf::t("web-pages.general.swipeArchive.title"), .General, "左滑 滑动 归档 对话列表 手势 swipe archive gesture"))
+      if settings::text(settings::field(settings::workspace_view(core, here).value, "garden"), "tenant_slug") != "" {
+        // non-ui: settings search keywords
+        a.push(("replySuggest", sf::t("web-pages.general.replySuggest.title"), .General, "回复建议 推荐回复 下一步 建议 reply suggest suggestion garden"))
+      }
       a
     }
     "appearance" => {

@@ -582,6 +582,9 @@ pub let suggests_on : signals::Ref[Bool] = signals::ref_new(true)
 // monoid-process-global: keyed by the viewer, the workspace's sign-in and the chat, the same in every window
 let suggested_kept : collections::OrderedMap[String, signals::Signal[(Double, Array[String])]] = collections::ordered_map_new()
 
+// monoid-process-global: per-viewer per-workspace prompt suggestion preference fetched from Garden via station
+let suggest_pref_kept : collections::OrderedMap[String, signals::Signal[SuggestPref]] = collections::ordered_map_new()
+
 let suggested_most : Int = 64
 
 // origin: compose_given.mbt:25:1:49:68
@@ -6449,6 +6452,8 @@ let words_keys : String =
 "web-pages.general.autoLaunch.description\u{1e}" +
 "web-pages.general.autoLaunch.failed\u{1e}" +
 "web-pages.general.autoLaunch.title\u{1e}" +
+"web-pages.general.replySuggest.description\u{1e}" +
+"web-pages.general.replySuggest.title\u{1e}" +
 "web-pages.general.swipeArchive.description\u{1e}" +
 "web-pages.general.swipeArchive.title\u{1e}" +
 "web-pages.general.webData.askTitle\u{1e}" +
@@ -12041,6 +12046,8 @@ let en_packed : String =
 "Automatically start this app when you sign in\u{1e}" +
 "Could not change launch at login setting\u{1e}" +
 "Launch at login\u{1e}" +
+"Show suggested next replies at the end of chats, synced across devices via Garden for this workspace\u{1e}" +
+"Reply suggestions\u{1e}" +
 "When off, swiping left in the chat list no longer archives a chat, so it won't clash with page-switching gestures\u{1e}" +
 "Swipe left to archive\u{1e}" +
 "Clear built-in browser data?\u{1e}" +
@@ -17621,6 +17628,8 @@ let ja_packed : String =
 "システムにログインしたときに自動で起動します\u{1e}" +
 "ログイン時の自動起動設定を変更できませんでした\u{1e}" +
 "ログイン時に起動\u{1e}" +
+"チャットの末尾に次の返信候補を表示します。このワークスペースの Garden に保存され、デバイス間で同期されます\u{1e}" +
+"返信の提案\u{1e}" +
 "オフにすると、チャット一覧で左にスワイプしてもアーカイブされず、ページ切り替えのジェスチャーと競合しません\u{1e}" +
 "左スワイプでアーカイブ\u{1e}" +
 "内蔵ブラウザのデータを消去しますか？\u{1e}" +
@@ -23201,6 +23210,8 @@ let ko_packed : String =
 "시스템에 로그인할 때 이 앱을 자동으로 시작합니다\u{1e}" +
 "로그인 시 자동 실행 설정을 변경하지 못했습니다\u{1e}" +
 "로그인 시 자동 실행\u{1e}" +
+"대화 끝에 다음 답장 제안을 표시하며 이 워크스페이스의 Garden을 통해 기기 간 동기화됩니다\u{1e}" +
+"답장 제안\u{1e}" +
 "끄면 대화 목록에서 왼쪽으로 밀어도 보관되지 않아 페이지 전환 제스처와 겹치지 않습니다\u{1e}" +
 "왼쪽으로 밀어 보관\u{1e}" +
 "내장 브라우저 데이터를 지울까요?\u{1e}" +
@@ -28781,6 +28792,8 @@ let zh_packed : String =
 "登录系统后自动启动此应用\u{1e}" +
 "未能更改开机自启设置\u{1e}" +
 "开机自启\u{1e}" +
+"在对话末尾显示下一句建议，按工作区保存在 Garden，跨设备同步\u{1e}" +
+"回复建议\u{1e}" +
 "关闭后在对话列表左滑不再触发归档，避免与切页手势冲突\u{1e}" +
 "左滑归档对话\u{1e}" +
 "清除内置浏览器数据？\u{1e}" +
@@ -34361,6 +34374,8 @@ let zh_tw_packed : String =
 "登入系統後自動啟動此應用程式\u{1e}" +
 "無法變更開機自啟設定\u{1e}" +
 "開機自啟\u{1e}" +
+"在對話底部顯示下一句建議，依工作區儲存在 Garden，跨裝置同步\u{1e}" +
+"回覆建議\u{1e}" +
 "關閉後在對話列表左滑不再觸發封存，避免與切頁手勢衝突\u{1e}" +
 "左滑封存對話\u{1e}" +
 "清除內建瀏覽器資料？\u{1e}" +

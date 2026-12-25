@@ -1,3 +1,4 @@
+import "codec"
 import "hostapi"
 import "settings"
 import "sf"
@@ -20,9 +21,32 @@ fn desktop_auto_launch_here() -> Bool {
   p == 0 || p == 3 || p == 5
 }
 
+/// First online station address in `here` when the workspace has Monoid Garden bound.
+fn suggest_garden_station(core : settings::Core, here : settings::Here) -> String {
+  let bound = settings::text(settings::field(settings::workspace_view(core, here).value, "garden"), "tenant_slug") != ""
+  if !bound { return "" }
+  match settings::stations_of(core, here).value {
+    Some(codec::Json::Array(arr)) => {
+      let mut fallback = ""
+      for s in arr {
+        let raw = {
+          let addr = settings::text(Some(s), "station")
+          if addr != "" { addr } else { settings::text(Some(s), "id") }
+        }
+        if raw == "" { continue }
+        let addr = if raw.contains("/") { raw } else { here.workspace + "/" + raw }
+        if fallback == "" { fallback = addr }
+        if settings::flag(Some(s), "online") { return addr }
+      }
+      fallback
+    }
+    _ => ""
+  }
+}
+
 ///|
 /// What 通用 has on this device, in its order.
-fn general_keys() -> Array[String] {
+fn general_keys(show_reply_suggest : Bool) -> Array[String] {
   let k = ["language"]
   if desktop_auto_launch_here() {
     k.push("autoLaunch")
@@ -31,6 +55,9 @@ fn general_keys() -> Array[String] {
     k.push("drop")
   }
   k.push("swipeArchive")
+  if show_reply_suggest {
+    k.push("replySuggest")
+  }
   if sfbase::web_browser_here() {
     k.push("webData")
   }
@@ -44,6 +71,7 @@ pub fn general_node(
   core : settings::Core,
   on_back~ : () -> Unit,
   frame~ : () -> sf::PageFrame,
+  here? : settings::Here,
   said? : (sf::PageSaid) -> Unit,
   width? : () -> Double,
 ) -> Unit {
@@ -75,6 +103,23 @@ pub fn general_node(
       Option::None => ()
     }
   }
+  let pref_sig = match here {
+    Some(h) => Some(sfbase::suggest_pref_signal(h.workspace, h.email))
+    None => Option::None
+  }
+  let garden_station = fn() {
+    match here {
+      Some(h) => suggest_garden_station(core, h)
+      None => ""
+    }
+  }
+  let pref_available = fn() {
+    match pref_sig {
+      Some(sig) => garden_station() != "" && sig.get().available
+      None => false
+    }
+  }
+  let loaded_station : signals::Ref[String] = signals::ref_new("")
   // A covered Tape page needs the initial value before it wakes. Only a synchronous entry can reuse that read.
   let auto_launch_just_built = signals::ref_new(true)
   v.when_active(while_covered=true, fn() {
@@ -92,6 +137,16 @@ pub fn general_node(
         }))
       }
     }
+    match here {
+      Some(h) => {
+        let st = signals::untracked(garden_station)
+        if st != "" {
+          loaded_station.v = st
+          sfbase::suggest_pref_load(core, h, st)
+        }
+      }
+      None => ()
+    }
     fn() {
       page_active.v = false
       auto_launch_unfollow()
@@ -99,16 +154,25 @@ pub fn general_node(
     }
   })
   |> ignore
+  v.reacts(garden_station, fn(st) {
+    match here {
+      Some(h) if page_active.v && st != "" && st != loaded_station.v => {
+        loaded_station.v = st
+        sfbase::suggest_pref_load(core, h, st)
+      }
+      _ => ()
+    }
+  })
   auto_launch_just_built.v = false
   v.owns(close_popups) |> ignore
   v.owns(auto_launch_unfollow) |> ignore
   sf::page_node(v, fn() { sf::t("web-pages.settings.nav.general") }, on_back=on_back, frame=frame, said?=said, width?=width, fn() { [if wide() { "general:wide" } else { "general" }] }, fn(b, block) {
-    let keys = general_keys()
+    let keys = fn() { general_keys(pref_available()) }
     let rows = fn(g : view::View) {
-      g.each(fn() { keys }, fn(k) { k }, fn(r, k) {
+      g.each(keys, fn(k) { k }, fn(r, k) {
         let key = k.untracked()
         if !block.ends_with(":wide") {
-          r.show(fn() { keys[0] != key }, fn(l) { sf::card_rule_node(l) })
+          r.show(fn() { keys()[0] != key }, fn(l) { sf::card_rule_node(l) })
         }
         match key {
           // starting as the person signs in (a computer's alone): what the system says once set, or as it was with a
@@ -125,6 +189,42 @@ pub fn general_node(
           // a finger's swipe left on a chat's row archiving it (on unless turned off: chat_row_node's swipe_archive_on)
           "swipeArchive" =>
           sf::card_switch_node(r, fn() { sf::t("web-pages.general.swipeArchive.title") }, fn() { settings::pref(core, "swipeArchive") != "off" }, fn(on) { settings::set_pref(core, "swipeArchive", if on { "" } else { "off" }) }, note=fn() { sf::t("web-pages.general.swipeArchive.description") }, loc="src/sfpages/general.pion@stillfail")
+          // suggested replies at a chat's end, stored per workspace in Garden and synced across devices
+          "replySuggest" => {
+            let title = fn() { sf::t("web-pages.general.replySuggest.title") }
+            let note = fn() { sf::t("web-pages.general.replySuggest.description") }
+            let on = fn() {
+              match pref_sig {
+                Some(sig) => sig.get().enabled
+                None => true
+              }
+            }
+            let pending = fn() {
+              match pref_sig {
+                Some(sig) => sig.get().pending
+                None => false
+              }
+            }
+            let turn = fn(next : Bool) {
+              match here {
+                Some(h) => {
+                  let st = signals::untracked(garden_station)
+                  if st != "" {
+                    sfbase::suggest_pref_set(core, h, st, next)
+                  }
+                }
+                None => ()
+              }
+            }
+            if block.ends_with(":wide") {
+              sf::setting_node(r, title, note=note, fn(c) {
+                c.show(pending, fn(sp) { sf::spinner_node(sp, size=14.0, loc="src/sfpages/general.pion@stillfail") |> ignore }, loc="src/sfpages/general.pion@stillfail") |> ignore
+                sf::switch_node(c, on, turn, title, disabled=pending, loc="src/sfpages/general.pion@stillfail")
+              }, loc="src/sfpages/general.pion@stillfail")
+            } else {
+              sf::switch_row_node(r, title, on, turn, note=note, busy=pending, disabled=pending, loc="src/sfpages/general.pion@stillfail")
+            }
+          }
           // (this account's built-in browser's data, its sign-ins on sites among them: cleared once the person says so)
           "webData" =>
           sf::card_setting_node(r, fn() { sf::t("web-pages.general.webData.title") }, fn(c) {

@@ -222,6 +222,8 @@ enum Job {
   Infer(InferJob)
   // What a member may say next, asked of the workspace's Garden (member_suggest.pion).
   Suggest(SuggestJob)
+  // Read or update a member's prompt suggestion opt-out in Garden (member_suggest.pion).
+  SuggestPref(SuggestPrefJob)
   // The one-step tidy's folder plan asked of a model (projects_organize_job.pion).
   Organize(OrganizeJob)
   McpList(McpListJob)
@@ -643,6 +645,7 @@ fn WaitPool::run_worker(
       Some(BoardCarried(job)) => job.run()
       Some(Infer(job)) => job.run(w)
       Some(Suggest(job)) => job.run(w, stop_tok, reads)
+      Some(SuggestPref(job)) => job.run(w, stop_tok)
       Some(Organize(job)) => job.run(w)
       Some(McpList(job)) => job.run(w)
       Some(McpCall(job)) => job.run(w, stop_tok)
@@ -910,6 +913,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     BoardCarried(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     Infer(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     Suggest(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    SuggestPref(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     Organize(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     McpList(j) => answer(j.rid, Err("station stopping"), j.done)
     McpCall(j) => answer(j.rid, Err("station stopping"), j.done)

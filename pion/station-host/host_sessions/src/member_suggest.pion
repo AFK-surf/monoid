@@ -95,3 +95,64 @@ fn SuggestJob::run(self : SuggestJob, w : World, stop : host_runtime::CancelToke
     Err(_) => self.ask.answer(503, "application/json", said_body("suggestions are not available now"))
   }
 }
+
+struct SuggestPrefJob {
+  garden : station_cloud::CloudGarden
+  ask : host_mesh::MemberAsk
+  write_enabled : Option[Bool]
+}
+
+fn suggest_pref_reply(available : Bool, enabled : Bool) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("available", base_codec::json_bool(available)),
+    ("enabled", base_codec::json_bool(enabled)),
+  ]))
+}
+
+// `GET /suggest/preference` reads whether prompt suggestions are available and enabled for this member in Garden;
+// `PUT /suggest/preference` writes `{ enabled }` for this member in Garden so the preference syncs across devices.
+fn member_suggest_pref(data : String, pool : Option[WaitPool], ask : host_mesh::MemberAsk, is_put : Bool) -> Option[host_http::Reply] {
+  let garden = match suggest_garden(data, ask.viewer.workspace) {
+    Some(g) => g
+    None =>
+    return Some(if is_put {
+      coded(409, "Garden is not connected for this workspace", "station.refused.garden.missing")
+    } else {
+      reply(200, suggest_pref_reply(false, true))
+    })
+  }
+  let write_enabled : Option[Bool] = if is_put {
+    if ask.viewer.read_only() {
+      return Some(coded(403, "Read-only members cannot change preferences", "station.refused.read_only"))
+    }
+    if ask.viewer.email.trim() == "" {
+      return Some(said(400, "missing viewer email"))
+    }
+    match base_codec::json_parse(ask.body) {
+      Ok(j) => match base_codec::json_get(j, "enabled") {
+        Some(base_codec::Json::Bool(b)) => Some(b)
+        _ => return Some(said(400, "enabled must be a boolean"))
+      }
+      Err(_) => return Some(said(400, "invalid JSON body"))
+    }
+  } else {
+    None
+  }
+  match pool {
+    Some(p) if p.submit(SuggestPref(SuggestPrefJob::{ garden, ask, write_enabled })) => None
+    _ => Some(said(503, "the station is busy; try again shortly"))
+  }
+}
+
+fn SuggestPrefJob::run(self : SuggestPrefJob, w : World, stop : host_runtime::CancelToken) -> Unit {
+  let res = match self.write_enabled {
+    Some(enabled) => host_upkeep::garden_prompt_preference_set(w, self.garden.origin, self.garden.token, self.ask.viewer.email, enabled, stop)
+    None => host_upkeep::garden_prompt_preference_get(w, self.garden.origin, self.garden.token, self.ask.viewer.email, stop)
+  }
+  match res {
+    Ok((available, enabled)) => self.ask.answer(200, "application/json", suggest_pref_reply(available, enabled))
+    Err(host_upkeep::GardenApiErr::NotFound) => self.ask.answer(404, "application/json", said_body("no matching Garden account in this workspace"))
+    Err(host_upkeep::GardenApiErr::Auth(code, _)) => self.ask.answer(code, "application/json", said_body("Garden refused the preference request"))
+    Err(_) => self.ask.answer(503, "application/json", said_body("prompt suggestion preference is not available now"))
+  }
+}
