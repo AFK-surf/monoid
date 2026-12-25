@@ -162,14 +162,14 @@ fn rail_card_now(src : sfbase::Source) -> RailCardNow {
 fn rail_card_stations(src : sfbase::Source) -> Array[(String, String, String)] {
   match sfbase::workspace_in_view(src).0 {
     Some(w) if (src.asks_station_updates)() => {
-      let items = settings::items(sfpages::station_updates_now(sfbase::settings_core(src, w), w.id), "items")
+      let items = sfpages::station_updates_listed(sfbase::settings_core(src, w), w.id)
       let out : Array[(String, String, String)] = []
       for it in items {
-        if out.length() < rail_card_stations_most && settings::text(Some(it), "state") != "updating" {
-          let said = settings::text(Some(it), "versionText")
+        if out.length() < rail_card_stations_most && it.state != "updating" {
+          let said = it.version_text
           let at = said.index_of(" → ")
           let (from, to) = if at < 0 { ("", said) } else { (said.slice(0, at), said.slice(at + " → ".length(), said.length())) }
-          out.push((settings::text(Some(it), "name"), from, to))
+          out.push((it.name, from, to))
         }
       }
       out

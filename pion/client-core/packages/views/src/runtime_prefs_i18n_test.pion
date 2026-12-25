@@ -143,7 +143,7 @@ test "i18n: station updates, settings, archive and search say their words in eve
   ]
   let upd = fn(lang : String) -> base_codec::Json {
     match project_station_updates(db, "ws-1", now_ms, lang=lang) {
-      sql::SqlResult::Ok(v) => v
+      sql::SqlResult::Ok(v) => su_test_json(v)
       sql::SqlResult::Err(_) => panic("stationUpdates failed")
     }
   }

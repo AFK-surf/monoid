@@ -1,0 +1,99 @@
+// Two topics of a workspace's stations as the core makes them and the app and the terminal read them, whole
+// (`view_pipe.pion`): `fleet`, the card shared of its agents at work, and `stationUpdates`, the stations whose newer
+// release waits for this person. Every number is finite (JSON says no other). The names are `shared/shapes/usage.ts`'
+// and `shared/shapes/station.ts`' own, and so is what each field says.
+
+import "json"
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedFleetModel {
+  pub name : String
+  pub tokens : Int64
+  pub tokens_text : String
+  pub cost_text : String
+  pub line_text : String
+  pub of : String
+}
+
+/// What a kind of account spent.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedFleetSpent {
+  pub kind : String
+  pub name : String
+  pub accounts : Int
+  pub accounts_text : String
+  pub tokens : Int64
+  pub share : Double
+  pub lead : String
+  pub models : Rows[TypedFleetModel]
+}
+
+#derive(Eq, Json)
+pub struct TypedFleetStat {
+  pub label : String
+  pub value : String
+}
+
+#derive(Eq, Json)
+pub struct TypedFleetToday {
+  pub title : String
+  pub stats : Rows[TypedFleetStat]
+}
+
+#derive(Eq, Json)
+pub struct TypedFleetDay {
+  pub label : String
+  pub share : Double
+  pub value : String
+  pub today : Bool
+}
+
+#derive(Eq, Json)
+pub struct TypedFleetWeek {
+  pub title : String
+  pub stats : Rows[TypedFleetStat]
+  pub days : Rows[TypedFleetDay]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedFleetView {
+  pub at : String
+  pub spent : Rows[TypedFleetSpent]
+  pub chats : Int
+  pub chats_text : String
+  #json(rename = "where")
+  pub used_text : String
+  pub devices : Int
+  pub today : Option[TypedFleetToday]
+  pub week : Option[TypedFleetWeek]
+  pub tasks_text : Option[String]
+  pub tasks : Option[Int]
+  pub tasks_per : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedStationUpdate {
+  pub station : String
+  pub name : String
+  pub state : String
+  pub version_text : String
+  pub detail : Option[String]
+  pub stale : Option[Bool]
+  pub percent : Option[Int]
+  pub can_update : Bool
+  #json(default = false)
+  pub can_auto : Bool
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedStationUpdates {
+  pub items : Rows[TypedStationUpdate]
+  pub offered : Int
+  pub label_text : String
+  pub title_text : String
+}

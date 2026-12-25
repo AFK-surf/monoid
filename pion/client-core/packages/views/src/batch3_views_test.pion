@@ -483,7 +483,7 @@ test "Batch 3: search, chatSearch, settings, stationUpdates, archive (archived=1
   assert_opt_eq(j_opt_int(st_j, "progressMinutes"), Some(10))
 
   let upd_j = match project_station_updates(db, "ws-1", now_ms) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => su_test_json(v)
     sql::SqlResult::Err(_) => panic("stationUpdates failed")
   }
   assert_opt_eq(j_opt_int(upd_j, "offered"), Some(1))
