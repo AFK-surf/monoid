@@ -9,14 +9,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { loadAddon, type Connection, type Endpoint } from "../../../../station/test/support/mesh/endpoint.ts";
-import { RemoteSurface } from "../../../../station/src/connects/remote.ts";
-import { SlackSurface } from "../../../../station/src/slack/surface.ts";
-import { loginBlocks } from "../../../../station/src/slack/cards.ts";
 import { DATA as FEISHU_DATA, decode as decodeFeishuFrame, encode as encodeFeishuFrame } from "../../../../station/test/support/feishu/frame.ts";
-import { FeishuClient } from "../../../../station/src/feishu/web.ts";
-import { FeishuSurface } from "../../../../station/src/feishu/surface.ts";
-import { FeishuThreads } from "../../../../station/src/feishu/threads.ts";
-import { questionCard } from "../../../../station/src/feishu/cards.ts";
 import { LineReader, writeLine } from "./member-door.ts";
 import { closers, given, launch, plane, readJson, rows, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
 
@@ -466,44 +459,36 @@ test("final 7 peer RPCs + connect.moved: Slack/Feishu contracts, 1 GiB cap, uplo
   assert.deepEqual((await ask(peerEp, host.id, addr, "w1", { method: "connect.moved", connect: { id: "sl-remote", origin: peerId }, station: host.id })).result, { ok: true });
   assert.equal(readJson(join(host.data, "remote-connects.json"))[`sl-remote@${peerId}`], undefined);
 
-  // Node-local vs Node-over-QUIC-to-Pion parity checks (R4–R7):
+  // What the Node station asks and reads of another station's connect (R4–R7):
   const fsUp200 = await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-home", origin: host.id }, op: "upload", args: [{ name: "code.txt" }] }, Buffer.from("c"));
   plat.failNextFeishuFileReply(230001);
   assert.match(String((await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-home", origin: host.id }, op: "begin", args: ["ou_user_1", "code err", "", [{ path: fsUp200.result.result.path, name: "code.txt" }], null] })).error ?? ""), /230001|rate limited/i);
 
-  const nodeRemote = new RemoteSurface(
-    "sl-home",
-    connectRef,
-    host.id,
-    { workspace: "w1", has: ["history", "userOf", "places", "peopleIn", "findNoticeInHistory", "findNoticeInHistoryV2"] } as any,
-    async (_st, rq) => {
-      const response = await ask(peerEp, host.id, addr, "w1", rq);
-      if (response.error) throw new Error(response.error);
-      return response.result;
-    },
-    null,
-  );
-  const slackRef = {
-    botUserId: () => "UBOT",
-    me: { botId: "B1" },
-    botToken: "fixture",
-    client: { api: async (op: string, params: any) => (await fetch(`${plat.origin}/api/${op}`, { method: "POST", body: new URLSearchParams(params) })).json() },
+  // The requests are as Node's RemoteSurface sent them; the answers are what Node's own surface made of the same platform's.
+  const remote = async (op: string, ...args: unknown[]) => {
+    const response = await ask(peerEp, host.id, addr, "w1", { method: "connect.call", workspace: "w1", connect: connectRef, op, args });
+    assert.equal(response.error, undefined, op);
+    return response.result.result;
   };
-  const summarise = (xs: any[]) => xs.map((x) => ({ ts: x.ts, bot: x.fromBot, files: (x.files ?? []).map((f: any) => f.name) }));
-  assert.deepEqual(summarise(await nodeRemote.history({ channel: "CHISTORY", threadTs: "1700000000" }, "", 1)), summarise(await SlackSurface.prototype.history.call(slackRef, { channel: "CHISTORY", threadTs: "1700000000" }, "", 1)));
-  assert.equal(await nodeRemote.userOf("lin@example.com"), "U1");
-  assert.deepEqual(await nodeRemote.places(), [{ id: "C1", name: "general", kind: "channel" }]);
-  assert.deepEqual(await nodeRemote.peopleIn("C1"), [{ id: "U1", name: "Lin", aka: "Lin Chen" }]);
-  assert.deepEqual(await nodeRemote.findNoticeInHistory({ channel: "CNOTICE", threadTs: "1700.1" }, { proposalId: "p-42", sinceSec: 0, cursor: null, maxPages: 2 }), { ts: "1700.55", cursor: null, done: true });
-  assert.deepEqual(await nodeRemote.history({ channel: "CTABLE", threadTs: "1500" }, "", 1), await SlackSurface.prototype.history.call(slackRef, { channel: "CTABLE", threadTs: "1500" }, "", 1));
+  assert.deepEqual(await remote("history", { channel: "CHISTORY", threadTs: "1700000000" }, "", 1), [
+    { ts: "1700004199", user: "UBOT", text: "latest bot post", fromBot: true, files: [{ id: "F21", name: "review.txt", size: 42, url: "https://files.slack.com/f21" }] },
+  ]);
+  assert.equal(await remote("userOf", "lin@example.com"), "U1");
+  assert.deepEqual(await remote("places"), [{ id: "C1", name: "general", kind: "channel" }]);
+  assert.deepEqual(await remote("peopleIn", "C1"), [{ id: "U1", name: "Lin", aka: "Lin Chen" }]);
+  assert.deepEqual(await remote("findNoticeInHistory", { channel: "CNOTICE", threadTs: "1700.1" }, { proposalId: "p-42", sinceSec: 0, cursor: null, maxPages: 2 }), { ts: "1700.55", cursor: null, done: true });
+  assert.deepEqual(await remote("history", { channel: "CTABLE", threadTs: "1500" }, "", 1), [{ ts: "1701", user: "U1", text: "Summary\n\n| Count |\n| --- |\n| 5 |", fromBot: false }]);
 
   // Slack login cards (paste + device-code + ext-shared fail-closed) + 7100-char begin + >3500 edit false.
   const devPage = { domain: "example.com", url: "https://example.com/device", code: "TEST-CODE", paste: false };
   const loginShape = (bs: any[]) => ({ types: bs.map((b) => b.type), url: bs.flatMap((b) => b.elements ?? []).find((e) => e.url)?.url ?? null, hasCode: JSON.stringify(bs).includes("TEST-CODE") });
-  for (const [ch, shown] of [["CLOGIN", true], ["CEXT", false], ["CFAIL", false]] as const) {
+  // As Node's loginBlocks draws it: the page and its code, or the words alone where the channel is shared or unknown.
+  const shownCard = { types: ["markdown", "section", "actions"], url: "https://example.com/device", hasCode: true };
+  const wordsOnly = { types: ["markdown"], url: null, hasCode: false };
+  for (const [ch, card] of [["CLOGIN", shownCard], ["CEXT", wordsOnly], ["CFAIL", wordsOnly]] as const) {
     const start = plat.calls.length;
     await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: connectRef, op: "post", args: [{ channel: ch, threadTs: "1700.1" }, "Sign in", [], { type: "login", login: "fixture", page: devPage }] });
-    assert.deepEqual(loginShape(JSON.parse(plat.calls.slice(start).find((c) => c.path === "/api/chat.postMessage")!.form.get("blocks")!)), loginShape(loginBlocks("Sign in", "en", devPage, shown)));
+    assert.deepEqual(loginShape(JSON.parse(plat.calls.slice(start).find((c) => c.path === "/api/chat.postMessage")!.form.get("blocks")!)), card);
   }
   const beforeLong = plat.calls.length;
   const longBegin = await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: connectRef, op: "begin", args: ["CLONG", "a".repeat(7100), "", [], null] });
@@ -529,25 +514,14 @@ test("final 7 peer RPCs + connect.moved: Slack/Feishu contracts, 1 GiB cap, uplo
   // R8 P1-4: Feishu api JSON business code != 0 must fail.
   const apiBizErr = await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-home", origin: host.id }, op: "api", args: ["GET /open-apis/contact/v3/users/ou_absent", {}], whole: true });
   assert.match(String(apiBizErr.error ?? ""), /232001/);
-  // R8 P1-2: Feishu options card button value passes real Node FeishuSurface.answered -> [["omt_review","Accept"]].
-  const localFs = new FeishuSurface({
-    connect: "fs-home",
-    appId: "cli_fixture",
-    appSecret: "fixture",
-    domain: "feishu",
-    client: new FeishuClient("cli_fixture", "fixture", "feishu", plat.origin),
-    threads: new FeishuThreads(join(host.data, "peer-reference-threads.json")),
-  });
+  // R8 P1-2: a Feishu options card's button carries the value Node's questionCard gives it, which Node's surface reads as
+  // the thread's answer (a press taken by this host: connect-peer-rpcs.test.ts).
   const beforeOpt = plat.calls.length;
   const optReceipt = await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-home", origin: host.id }, op: "post", args: [{ channel: "oc_fixture", threadTs: "omt_review", replyTo: "om_chosen" }, "Choose", [], { type: "options", options: [{ label: "Accept" }] }] });
   assert.equal(optReceipt.result?.result, "om_text");
   const outCard = JSON.parse(JSON.parse(plat.calls.slice(beforeOpt).find((c) => c.path.endsWith("/om_chosen/reply"))!.body).content);
   const btnVal = outCard.body.elements.find((e: any) => e.tag === "button").behaviors[0].value;
-  const pressEvents: any[] = [];
-  const pressAck = await (localFs as any).answered({ operator: { open_id: "ou_fixture" }, context: { open_chat_id: "oc_fixture", open_message_id: "om_text" }, action: { value: btnVal } }, "fixture", (e: any) => pressEvents.push(e.message));
-  assert.deepEqual(pressEvents.map((e) => [e.threadTs, e.text]), [["omt_review", "Accept"]]);
-  assert.equal(pressAck?.toast?.type, "success");
-  assert.deepEqual(btnVal, questionCard("Choose", { type: "options", options: [{ label: "Accept" }] }, "omt_review", "en").body.elements.find((e: any) => e.tag === "button").behaviors[0].value);
+  assert.deepEqual(btnVal, { sf: "answer", t: "omt_review", l: "Accept" });
   // R8 P1-3: Feishu post history extracts inline img attachment ref.
   const inlineHist = await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-home", origin: host.id }, op: "history", args: [{ channel: "oc_fixture", threadTs: "omt_inline" }, "", 10] });
   assert.deepEqual(inlineHist.result?.result?.map((r: any) => ({ text: r.text, files: (r.files ?? []).map((f: any) => f.url) })), [{ text: "Diagram", files: ["feishu:image:om_inline:img_review"] }]);

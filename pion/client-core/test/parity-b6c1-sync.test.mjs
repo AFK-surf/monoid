@@ -1,51 +1,25 @@
-// Wave B6c-1 R3 contract parity test against the REAL Station `station/src/api/routes/changed.ts` handler:
-// verifies that `{ digests }` is rejected with 400 by the real Station route, while `{ held }` is accepted
-// and produces `{ order, rows }`, and bodies > 1_000_000 bytes are rejected with 413.
+// What the client core asks of a station's changed rows (POST /changed/<list>) is what the station reads: the core sends
+// `{ held }`, each held row's digest by its id, and reads `{ order, rows }`. The station's half runs in Pion
+// (reader_serve_test.pion): `changed_read` takes `{ held }`, refuses `{ digests }` with 400 and a body over
+// 1,000,000 bytes with 413. Here both sources are held to the one shape.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import { dirname, resolve } from "node:path";
-import { changed } from "../../../station/src/api/routes/changed.ts";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const syncSchedulerPath = resolve(__dirname, "../packages/sync/src/sync_scheduler.pion");
+const source = (path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
 
-const makeReq = (body) => ({
-  method: "POST",
-  path: "/changed/shared",
-  headers: new Headers({ "content-type": "application/json" }),
-  body: Buffer.from(body, "utf8"),
-});
+test("the core sends { held } and reads { order, rows }, as the station's changed_read takes and answers", () => {
+  const core = source("pion/client-core/packages/sync/src/sync_scheduler.pion");
+  assert.ok(core.includes('("held", base_codec::json_obj(digests))'), "sync_scheduler.pion sends { held }");
+  assert.ok(core.includes('json_get(j, "order")') && core.includes('json_get(j, "rows")'), "sync_scheduler.pion parses { order, rows }");
 
-test("real station POST /changed/shared rejects {digests} with 400 and accepts {held} returning {order,rows}", async () => {
-  const calls = [];
-  const read = async (_r, op, args) => {
-    calls.push({ op, args });
-    return { status: 200, headers: {}, body: JSON.stringify({ order: ["c1", "c2"], rows: [{ id: "c2", title: "Updated" }] }) };
-  };
+  const door = source("pion/station/packages/reader_serve/src/proto.pion");
+  const reads = door.slice(door.indexOf("pub fn changed_read("));
+  assert.ok(reads.startsWith("pub fn changed_read("), "proto.pion has changed_read");
+  const body = reads.slice(0, reads.indexOf("\n}\n"));
+  assert.ok(body.includes('json_get_last(obj, "held")'), "changed_read reads { held }");
+  assert.ok(body.includes("Route::Refuse(400,") && body.includes("body.length() > 1000000") && body.includes("Route::Refuse(413,"), "changed_read refuses what is not { held }, and too much");
 
-  // 1) Legacy/wrong `{ digests }` payload MUST be rejected with HTTP 400
-  const bad = await changed(read, makeReq(JSON.stringify({ digests: { c1: "d1" } })), "chats", { shared: 1 }, "id");
-  assert.equal(bad.status, 400, "real station route rejects { digests } with 400");
-  assert.equal(calls.length, 0, "read handler not invoked on 400");
-
-  // 2) Real `{ held }` payload MUST be accepted and forwarded with held map
-  const ok = await changed(read, makeReq(JSON.stringify({ held: { c1: "d1", c2: "old" } })), "chats", { shared: 1 }, "id");
-  assert.equal(ok.status, 200, "real station route accepts { held }");
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].op, "changed");
-  assert.deepEqual(calls[0].args.held, { c1: "d1", c2: "old" });
-  const parsed = JSON.parse(ok.body);
-  assert.deepEqual(parsed.order, ["c1", "c2"]);
-  assert.equal(parsed.rows.length, 1);
-
-  // 3) Oversized body (> 1_000_000 bytes) MUST return HTTP 413
-  const big = await changed(read, makeReq("x".repeat(1_000_001)), "chats", { shared: 1 }, "id");
-  assert.equal(big.status, 413, "real station route rejects oversized body with 413");
-
-  // 4) Static contract check: sync_scheduler.pion sends `"held"` and reads `"order"` & `"rows"`
-  const src = readFileSync(syncSchedulerPath, "utf8");
-  assert.ok(src.includes('("held", base_codec::json_obj(digests))'), "sync_scheduler.pion sends { held }");
-  assert.ok(src.includes('json_get(j, "order")') && src.includes('json_get(j, "rows")'), "sync_scheduler.pion parses { order, rows }");
+  const answer = source("pion/station/packages/readops_core/src/changed.pion");
+  assert.ok(answer.includes('("order", base_codec::json_arr(order))') && answer.includes('("rows", base_codec::json_arr(out))'), "changed.pion answers { order, rows }");
 });
