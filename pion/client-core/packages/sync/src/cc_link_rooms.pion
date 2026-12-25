@@ -279,6 +279,14 @@ fn ClientCore::link_rooms_shown(self : ClientCore, topic : protocol::Topic) -> U
   }
 }
 
+/// A station's stream opened, as it opens (`station_stream_opened`, never its background reconnect, which may run a
+/// while later): what was read before it, or is still out, may have missed a change told on no stream, so it is read
+/// again; a read a page begins after it is of this stream and stands. Resumed or not alike: `link_rooms` is of what the
+/// station holds in memory alone (`is_memory_event`), so a stream going on from its cursor does not tell it again.
+fn ClientCore::link_rooms_stream_opened(self : ClientCore, st : String) -> Unit {
+  self.link_rooms_moved(st)
+}
+
 /// What a station said may be old: its stream opened, or it told that its chats changed. Read where it shows, else as
 /// something shows it.
 fn ClientCore::link_rooms_moved(self : ClientCore, name : String) -> Unit {

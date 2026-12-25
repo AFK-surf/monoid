@@ -672,6 +672,7 @@ fn ClientCore::station_stream_opened(
   // (foreground & shown-only stream reads NEVER wait on `reconnect_bg_slots`)
   self.usage_stream_opened(st, resumed)
   self.workloads_stream_opened(st, resumed)
+  self.link_rooms_stream_opened(st)
   self.recaps_stream_opened(st)
   self.jobs_stream_opened(st, resumed)
   // (the logs shown read again as its stream opens: `sync.ts`' reconnect `readLog`)
@@ -835,7 +836,6 @@ fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : 
     self.read_drive_transfers(st)
   }
   self.projects_info_station_back(st)
-  self.link_rooms_moved(st)
   self.plugins_stream_opened(st)
   self.station_choices_opened(st)
   self.sidebar_opened(st, resumed && !restored)
