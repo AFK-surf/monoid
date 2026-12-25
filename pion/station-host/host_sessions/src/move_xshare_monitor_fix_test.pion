@@ -19,6 +19,13 @@ fn b7s_check(ok : Bool, why : String) -> Unit {
   if !ok { panic(why) }
 }
 
+fn b7s_mod(mods : Array[station_replica::MoveModule], id : String) -> station_replica::MoveModule {
+  for m in mods {
+    if m.id == id { return m }
+  }
+  panic("missing move module: " + id)
+}
+
 fn b7s_j(s : String) -> base_codec::Json {
   match base_codec::json_parse(s) { Ok(j) => j; Err(e) => panic(e) }
 }
@@ -77,7 +84,7 @@ test "B7 F-06: whole_refusal and platform_refusal allow non-routed connects and 
     stopped_fps.set(cid, host_upkeep::connect_fingerprint(w, dir, cid))
   }
   let (nr_err, nr_acct_done) = h.move_non_routed_connects(w, dir, inbox, box, "st-dst", "ws1", stopped_fps, done_nr, peer_accounts=Some(base_codec::json_obj([])), peer_ask=Some(mock_ask))
-  b7s_check(nr_err is Null && nr_acct_done, "move_non_routed_connects succeeds: " + base_codec::json_stringify(nr_err))
+  b7s_check(nr_err is Null && !nr_acct_done, "move_non_routed_connects succeeds without claiming all workspace accounts: " + base_codec::json_stringify(nr_err))
   b7s_check(seen_awaiting.length() == 3 && seen_awaiting.contains("s0") && seen_awaiting.contains("s1") && seen_awaiting.contains("s2") && !seen_awaiting.contains("s-gone"), "move_non_routed_connects sent exact awaiting keys: " + seen_awaiting.join(","))
 }
 
@@ -128,12 +135,15 @@ test "B7 F-06: whole move migrates bound local account before non-routed connect
   let done1 : Array[base_codec::Json] = []
   let refused1 : Array[base_codec::Json] = []
   let handled1 : Array[String] = []
+  let moved_pids1 : Array[String] = []
   let (nr_err1, acct_done1) = h1.move_non_routed_connects(
     w, dir1, inbox1, box1, "st-dst", "ws1", stopped1, done1,
     peer_accounts=Some(base_codec::json_obj([])), refused=refused1,
     peer_ask=Some(mock_ask1), share_send=Some(mock_share), handled_connects=handled1,
+    moved_profiles=moved_pids1,
   )
-  b7s_check(nr_err1 is Null && acct_done1, "bound non-routed connect whole move must succeed: " + base_codec::json_stringify(nr_err1))
+  b7s_check(nr_err1 is Null && !acct_done1, "bound non-routed connect whole move must succeed without claiming all workspace accounts: " + base_codec::json_stringify(nr_err1))
+  b7s_check(moved_pids1.length() == 1 && moved_pids1[0] == "p-local", "moved_profiles must record bound profile p-local: " + moved_pids1.join(","))
   b7s_check(order.length() == 2 && order[0] == "account:p-local" && order[1] == "connect:tg-bound", "account must move before non-routed connect: " + order.join(","))
   b7s_check(seen_bound_profiles.length() == 1 && seen_bound_profiles[0] == "p-dst", "connect.take must carry remapped profile p-dst: " + seen_bound_profiles.join(","))
   // Real whole-move forward account migration MUST have cleared the stale `acct_back_pending` marker!
@@ -149,7 +159,7 @@ test "B7 F-06: whole move migrates bound local account before non-routed connect
     w, dir1, inbox1, box1, "st-dst", "ws1", stopped1, done1,
     peer_accounts=Some(base_codec::json_obj([])), refused=refused1,
     share_send=Some(mock_share), peer_ask=Some(mock_ask1),
-    skip_accounts=acct_done1, skip_connects=handled1,
+    skip_accounts=acct_done1, skip_connects=handled1, skip_profile_ids=moved_pids1,
   )
   b7s_check(rest_err1 is Null, "move_rest succeeds after non-routed connects: " + base_codec::json_stringify(rest_err1))
   b7s_check(order.length() == 2, "move_rest must not re-move account or non-routed connect: " + order.join(","))
@@ -169,16 +179,18 @@ test "B7 F-06: whole move migrates bound local account before non-routed connect
   let done2 : Array[base_codec::Json] = []
   let refused2 : Array[base_codec::Json] = []
   let handled2 : Array[String] = []
+  let handled_pids2 : Array[String] = []
   let co_pa = Some(base_codec::json_obj([("consoleOnly", base_codec::json_bool(true))]))
   let (nr_err2, acct_done2) = h2.move_non_routed_connects(
     w, dir2, inbox1, box2, "st-dst", "ws1", stopped2, done2,
     peer_accounts=co_pa, refused=refused2, handled_connects=handled2,
+    handled_profiles=handled_pids2,
   )
-  b7s_check(nr_err2 is Null && acct_done2, "console_only move_non_routed_connects refuses cleanly")
+  b7s_check(nr_err2 is Null && !acct_done2, "console_only move_non_routed_connects refuses connect cleanly and leaves account refusals to move_rest")
   let rest_err2 = h2.move_rest(
     w, dir2, inbox1, box2, "st-dst", "ws1", stopped2, done2,
     peer_accounts=co_pa, refused=refused2,
-    skip_accounts=acct_done2, skip_connects=handled2,
+    skip_accounts=acct_done2, skip_connects=handled2, skip_profile_ids=handled_pids2,
   )
   b7s_check(rest_err2 is Null, "console_only move_rest succeeds")
   let mut acct_refs = 0
@@ -593,7 +605,7 @@ test "B7 F-06: scheduled connects plan refuses bound non-routed connect on conso
     false, "connects", "tg-bound", false, false, false, "", false,
     co_peer, "", [], moved_state, [], [], [], [],
   )
-  let items_co = match (mods_co[2].plan)("ws1", "st-dst") { Ok(xs) => xs; Err(e) => panic(e) }
+  let items_co = match (b7s_mod(mods_co, "connects").plan)("ws1", "st-dst") { Ok(xs) => xs; Err(e) => panic(e) }
   b7s_check(items_co.length() == 1 && items_co[0].cannot.is_some() && !items_co[0].again, "bound non-routed connect refused on console_only target")
 
   // 2) peer probe error: bound non-routed connect must have cannot != None and again == true.
@@ -602,7 +614,7 @@ test "B7 F-06: scheduled connects plan refuses bound non-routed connect on conso
     false, "connects", "tg-bound", false, false, false, "", false,
     None, "peer unreachable", [], moved_state, [], [], [], [],
   )
-  let items_err = match (mods_err[2].plan)("ws1", "st-dst") { Ok(xs) => xs; Err(e) => panic(e) }
+  let items_err = match (b7s_mod(mods_err, "connects").plan)("ws1", "st-dst") { Ok(xs) => xs; Err(e) => panic(e) }
   b7s_check(items_err.length() == 1 && items_err[0].cannot.is_some() && items_err[0].again, "bound non-routed connect refused with again=true on probe error")
 }
 
@@ -707,7 +719,7 @@ test "B7 F-36: all 7 scheduled move modules execute real back_item rollback inst
     None, "", [], moved_state, lent, extra_done, extra_stopped, extra_failures,
   )
   b7s_check(mods.length() == 7, "expected 7 scheduled move modules, got " + mods.length().to_string())
-  let expected = ["accounts", "chats", "connects", "repos", "jobs", "settings", "vault"]
+  let expected = ["accounts", "repos", "vault", "settings", "chats", "connects", "jobs"]
   for i in 0..<expected.length() {
     let m = mods[i]
     b7s_check(m.id == expected[i], "module order " + m.id)
@@ -772,7 +784,7 @@ test "B7 F-36: back_peer_step sends move.back wire payload matching peer_back an
     // 1) connects back_item
     let c_it = station_replica::MoveItem::{ module_id: "connects", id: "tg-1", label: "tg-1", needs: [], cannot: None, again: false, size: None, leaves: None }
     moved_state.set("connects tg-1", true)
-    match (mods[2].back_item)(c_it, "st-dst", None) {
+    match (b7s_mod(mods, "connects").back_item)(c_it, "st-dst", None) {
       Ok(_) => ()
       Err(e) => panic("connects back_item failed: " + e)
     }
@@ -781,7 +793,7 @@ test "B7 F-36: back_peer_step sends move.back wire payload matching peer_back an
     // 2) accounts back_item with own:<id>@<here> -> includes restoreId
     let a_it = station_replica::MoveItem::{ module_id: "accounts", id: "own:p1@st-here", label: "p1", needs: [], cannot: None, again: false, size: None, leaves: None }
     moved_state.set("accounts own:p1@st-here", true)
-    match (mods[0].back_item)(a_it, "st-dst", None) {
+    match (b7s_mod(mods, "accounts").back_item)(a_it, "st-dst", None) {
       Ok(_) => ()
       Err(e) => panic("accounts back_item failed: " + e)
     }
@@ -790,7 +802,7 @@ test "B7 F-36: back_peer_step sends move.back wire payload matching peer_back an
     // 3) vault back_item with valid vault:<owner>@ws1 -> sends remote move.vault.back and clears moved_state
     let v_it = station_replica::MoveItem::{ module_id: "vault", id: "vault:alice@ws1", label: "alice", needs: [], cannot: None, again: false, size: None, leaves: None }
     moved_state.set("vault vault:alice@ws1", true)
-    match (mods[6].back_item)(v_it, "st-dst", None) {
+    match (b7s_mod(mods, "vault").back_item)(v_it, "st-dst", None) {
       Ok(_) => ()
       Err(e) => panic("vault back_item failed: " + e)
     }

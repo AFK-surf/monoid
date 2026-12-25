@@ -122,6 +122,20 @@ fn connect_chat_movable_in_whole_move(data : String, ws : String, local : String
 /// Packs `described` entries for every platform connect of a chat being handed over.
 /// Refuses non-routed (`single-session`), non-Slack/Feishu (Telegram, Group, Weixin, Comma, plugin),
 /// cross-workspace, or unknown connects with localized `station.move.why.connectFirst`.
+fn stopped_for_exempts_connect(stopped_for : String, here : String, local : String) -> Bool {
+  if stopped_for == "" || local == "" { return false }
+  match base_codec::json_parse(stopped_for) {
+    Ok(j) if field(j, "module") == "connects" => {
+      let wid = field(j, "id")
+      if wid == "" { return false }
+      let (w_bare, _) = connect_known_of(wid, here)
+      let (l_bare, _) = connect_known_of(local, here)
+      wid == local || wid == local + "@" + here || (w_bare != "" && w_bare == l_bare)
+    }
+    _ => false
+  }
+}
+
 fn pack_chat_connects_described(
   data : String,
   here : String,
@@ -132,6 +146,7 @@ fn pack_chat_connects_described(
   platform_rows : Array[(String, String)],
   to~ : String = "",
   moved_connects~ : Array[String] = [],
+  stopped_for~ : String = "",
 ) -> Result[Array[base_codec::Json], String] {
   // Deduplicate by local connect id while preserving first-seen order and preferring a non-empty surface team.
   let order : Array[String] = []
@@ -183,7 +198,7 @@ fn pack_chat_connects_described(
         ]))
       }
       Some((_, described)) => {
-        if non_routed_connect_held_by_target(data, here, ws, local, to, moved_connects=moved_connects) {
+        if stopped_for_exempts_connect(stopped_for, here, local) || non_routed_connect_held_by_target(data, here, ws, local, to, moved_connects=moved_connects) {
           continue
         }
         return Err(refuse_connect(local, surface, field(described, "name"), field(described, "kind"), field(described, "mode")))
@@ -200,12 +215,15 @@ fn pack_chat_connects_described(
           ]))
         }
         Some(entry) => {
+          if stopped_for_exempts_connect(stopped_for, here, local) {
+            continue
+          }
           return Err(refuse_connect(local, surface, entry.name, entry.kind, entry.mode))
         }
         None => {
           // If this non-routed connect was already moved to destination `to` (in this whole-move's
           // `moved_connects` or an earlier attempt before retry), allow the chat to follow without a remote `described` entry.
-          if non_routed_connect_held_by_target(data, here, ws, local, to, moved_connects=moved_connects) {
+          if stopped_for_exempts_connect(stopped_for, here, local) || non_routed_connect_held_by_target(data, here, ws, local, to, moved_connects=moved_connects) {
             continue
           }
           return Err(refuse_connect(local, surface, "", "", ""))
