@@ -344,6 +344,8 @@ export interface DirectoryHost {
   stationSeesSub(station: string, sub: string, workspace?: string): boolean;
   resetFixesMarked(): void;
   resetDevicesSeen(of?: { workspace: string } | { sub: string }): void;
+  resetRelays(): void;
+  resetLocks(): void;
   flushDevices(force?: boolean): void;
   hubUrlFor(hubEnabled: unknown): string | undefined;
   /** Turns Hub on for a workspace (hub.ts `setWorkspaceHub`), as a managed station needs it to be woken. */
