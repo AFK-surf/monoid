@@ -61,6 +61,8 @@ pub struct StationReadings {
   mut told_counts : Int
   mut told_connects : Bool
   mut told_updates : Bool
+  // (what waits on a station's own update, told of a step of it held in memory alone: `overview_updates_held.pion`)
+  mut on_updates_held : (String, Array[base_codec::Json]) -> Unit
   mut told_profiles : Bool
   mut told_other : Bool
   mut on_changed : (String, Bool, Bool, Bool, Bool) -> Unit
@@ -102,7 +104,7 @@ pub struct StationReadings {
 }
 
 pub fn StationReadings::new() -> StationReadings {
-  StationReadings::{ held: OverviewReadings::new(), told: 0, told_counts: 0, told_connects: false, told_updates: false, told_profiles: false, told_other: false, on_changed: fn(_st : String, _counts : Bool, _running : Bool, _connects : Bool, _updates : Bool) -> Unit {}, on_profiles_changed: fn(_st : String) -> Unit {}, before: None, before_reachable_dirty: None, pc_reloaded: false, kept: None, kept_base: None, kept_profiles_part: None, cold_pair: false, baselines_of: None, profiles_split_proven: false, kept_json: None, borrow_memo: None, hot_chats: HotChatRows::new(), hot_sessions: HotSessionRows::new(), marks_memo: SharedMarksMemo::new(), shared_rows_lang: None, told_any_gen: -1L, on_written_alone: fn(_st : String, _table : String, _before : Int64, _after : Int64) -> Unit {} }
+  StationReadings::{ held: OverviewReadings::new(), told: 0, told_counts: 0, told_connects: false, told_updates: false, on_updates_held: fn(_st : String, _updates : Array[base_codec::Json]) -> Unit {}, told_profiles: false, told_other: false, on_changed: fn(_st : String, _counts : Bool, _running : Bool, _connects : Bool, _updates : Bool) -> Unit {}, on_profiles_changed: fn(_st : String) -> Unit {}, before: None, before_reachable_dirty: None, pc_reloaded: false, kept: None, kept_base: None, kept_profiles_part: None, cold_pair: false, baselines_of: None, profiles_split_proven: false, kept_json: None, borrow_memo: None, hot_chats: HotChatRows::new(), hot_sessions: HotSessionRows::new(), marks_memo: SharedMarksMemo::new(), shared_rows_lang: None, told_any_gen: -1L, on_written_alone: fn(_st : String, _table : String, _before : Int64, _after : Int64) -> Unit {} }
 }
 
 /// `station`'s readings held for database `db_id` (none: nothing over its overview kept).
@@ -134,8 +136,9 @@ pub fn OverviewReadings::software_over(self : OverviewReadings, db_id : Int, sta
   match (self.updates_station_of(db_id, station), sw) {
     (Some(base_codec::Json::Obj(uf)), base_codec::Json::Obj(sf)) => {
       let out : Array[(String, base_codec::Json)] = []
-      for f in sf { if f.0 != "percent" && f.0 != "progress" && f.0 != "checkedAt" { out.push(f) } }
-      for k in ["percent", "progress", "checkedAt"] { match base_codec::json_obj_get(uf, k) { Some(v) => out.push((k, v)); None => () } }
+      let moving = ["state", "message", "done", "percent", "progress", "checkedAt"]
+      for f in sf { if !moving.contains(f.0) { out.push(f) } }
+      for k in moving { match base_codec::json_obj_get(uf, k) { Some(v) => out.push((k, v)); None => () } }
       base_codec::json_obj(out)
     }
     _ => sw
@@ -213,14 +216,20 @@ fn fields_same_but_sessions(a : Array[(String, base_codec::Json)], b : Array[(St
 fn updates_progress_types_ok(fs : Array[(String, base_codec::Json)]) -> Bool {
   (match base_codec::json_obj_get(fs, "percent") { None | Some(base_codec::Json::Num(_, _)) | Some(base_codec::Json::Null) => true; _ => false }) &&
   (match base_codec::json_obj_get(fs, "progress") { None | Some(base_codec::Json::Str(_)) | Some(base_codec::Json::Null) => true; _ => false }) &&
+  (match base_codec::json_obj_get(fs, "done") { None | Some(base_codec::Json::Str(_)) | Some(base_codec::Json::Null) => true; _ => false }) &&
+  (match base_codec::json_obj_get(fs, "message") { None | Some(base_codec::Json::Str(_)) | Some(base_codec::Json::Null) => true; _ => false }) &&
   (match base_codec::json_obj_get(fs, "checkedAt") { None | Some(base_codec::Json::Str(_)) | Some(base_codec::Json::Num(_, _)) | Some(base_codec::Json::Null) => true; _ => false })
 }
-fn updates_progress_only(was : Option[base_codec::Json], next : base_codec::Json) -> Bool {
+/// Whether software `next` says over `was`, the row's, only what is held in memory: how far each item is and when it was
+/// looked at, and of the station's own how its update goes (`updates_item_settled`; a row an older app wrote may say
+/// such a state itself, and is then written anew).
+fn updates_passing_only(was : Option[base_codec::Json], next : base_codec::Json) -> Bool {
   let (ws, ns) = match (was, next) { (Some(base_codec::Json::Arr(ws)), base_codec::Json::Arr(ns)) if ws.length() == ns.length() => (ws, ns); _ => return false }
   for i in 0..<ns.length() {
     if physical_equal(ws[i], ns[i]) || protocol::json_equal(ws[i], ns[i]) { continue }
-    let (wf, nf) = match (ws[i], ns[i]) { (base_codec::Json::Obj(wf), base_codec::Json::Obj(nf)) if base_codec::json_obj_get(wf, "id") is Some(base_codec::Json::Str(_)) => (wf, nf); _ => return false }
-    if !(updates_progress_types_ok(wf) && updates_progress_types_ok(nf) && fields_same_but_updates_progress(wf, nf) && fields_same_but_updates_progress(nf, wf)) { return false }
+    let settled = if base_codec::json_get(ns[i], "id") is Some(base_codec::Json::Str("station")) && updates_item_passing(ns[i]) { updates_item_settled(ns[i]) } else { ns[i] }
+    let (wf, nf, sf) = match (ws[i], ns[i], settled) { (base_codec::Json::Obj(wf), base_codec::Json::Obj(nf), base_codec::Json::Obj(sf)) if base_codec::json_obj_get(wf, "id") is Some(base_codec::Json::Str(_)) => (wf, nf, sf); _ => return false }
+    if !(updates_progress_types_ok(wf) && updates_progress_types_ok(nf) && fields_same_but_updates_progress(wf, sf) && fields_same_but_updates_progress(sf, wf)) { return false }
   }
   true
 }
@@ -965,7 +974,7 @@ fn overview_readings_of(kept : Array[(String, base_codec::Json)], edits : Map[St
       return None
     }
     if k == "connects" && !connects_sessions_only(was, v) { return None }
-    if k == "updates" && !updates_progress_only(was, v) { return None }
+    if k == "updates" && !updates_passing_only(was, v) { return None }
     if k == "profiles" && !profiles_quota_only(was, v) { return None }
     if k == "disk" && !disk_tier_same(was, v) {
       return None
@@ -1071,15 +1080,7 @@ fn StationEvents::readings_batch_ended(self : StationEvents, committed : Bool) -
   self.rd.before_reachable_dirty = None
 }
 fn updates_station_progress_moved(was : Option[base_codec::Json], now : Option[base_codec::Json]) -> Bool {
-  match (was, now) {
-    (None, None) => false
-    (Some(a), Some(b)) => match (updates_station_item(a), updates_station_item(b)) {
-      (Some(sa), Some(sb)) => !protocol::json_equal(base_codec::json_get(sa, "percent").unwrap_or(base_codec::Json::Null), base_codec::json_get(sb, "percent").unwrap_or(base_codec::Json::Null)) || !protocol::json_equal(base_codec::json_get(sa, "progress").unwrap_or(base_codec::Json::Null), base_codec::json_get(sb, "progress").unwrap_or(base_codec::Json::Null))
-      (None, None) => false
-      _ => true
-    }
-    (Some(x), None) | (None, Some(x)) => match updates_station_item(x) { Some(s) => base_codec::json_get(s, "state") is Some(base_codec::Json::Str("updating")); None => false }
-  }
+  updates_station_moved(was, now, ["percent", "progress", "state", "done", "message"])
 }
 
 /// What the counts shown moved, held `was` before and `now` after (none held: those kept, whatever they are, so
@@ -1099,14 +1100,15 @@ fn counts_moved(was : Option[base_codec::Json], now : Option[base_codec::Json]) 
 
 /// After a batch: where it moved the readings held, `on_overview_readings` (`ClientCore::overview_readings_changed`),
 /// but where they were last written into its overview whole, which says all of it again.
-fn StationEvents::tell_readings(self : StationEvents, written : Bool) -> Unit {
+/// `updates`: what the batch told of its software, for what waits on it where nothing else of it was written.
+fn StationEvents::tell_readings(self : StationEvents, written : Bool, updates : Array[base_codec::Json] = []) -> Unit {
   if self.rd.told == 0 {
     return
   }
   let told = self.rd.told
   let counts = self.rd.told_counts
   let connects = self.rd.told_connects
-  let updates = self.rd.told_updates
+  let updates_moved = self.rd.told_updates
   let profiles = self.rd.told_profiles
   let other = self.rd.told_other
   self.rd.told = 0
@@ -1115,9 +1117,12 @@ fn StationEvents::tell_readings(self : StationEvents, written : Bool) -> Unit {
   self.rd.told_updates = false
   self.rd.told_profiles = false
   self.rd.told_other = false
+  if !written && updates_moved && updates.length() > 0 {
+    (self.rd.on_updates_held)(self.station, updates)
+  }
   if told == 2 || !written {
     if !profiles || other {
-      (self.rd.on_changed)(self.station, counts > 0, counts > 1, connects, updates)
+      (self.rd.on_changed)(self.station, counts > 0, counts > 1, connects, updates_moved)
     }
     if profiles {
       (self.rd.on_profiles_changed)(self.station)
