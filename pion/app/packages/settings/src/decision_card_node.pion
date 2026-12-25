@@ -100,7 +100,7 @@ pub fn decision_foot_node(v : view::View, act : (view::View) -> Unit, quiet : Ar
   }
   v.box(fn(f) {
     sf::style_node(f, fn() { sf::ask_foot.then(ui::css("w=Full justify=JEnd")) }, loc=loc)
-    f.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc=loc) |> ignore
+    f.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), loc=loc) |> ignore
     for q in quiet {
       q(f)
     }

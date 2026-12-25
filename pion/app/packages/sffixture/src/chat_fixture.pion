@@ -2990,7 +2990,7 @@ fn with_limit_turn(v : codec::Json, moved : Bool) -> codec::Json {
       } else {
         "这个账号的 Fable 额度已用完"
       }
-      let notice : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String(words)), ("detail", codec::Json::String("You've hit your Fable limit · resets Nov 20 at 9am (Asia/Tokyo). Switch to another model to continue."))])
+      let notice : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("failed", codec::Json::True), ("icon", codec::Json::String("quota")), ("words", codec::Json::String(words)), ("detail", codec::Json::String("You've hit your Fable limit · resets Nov 20 at 9am (Asia/Tokyo). Switch to another model to continue."))])
       if !moved {
         notice.set("reassignSession", codec::Json::String("s-c1"))
       }

@@ -343,6 +343,18 @@ pub fn put_notice_fields(
     }
     None => ()
   }
+  match coded {
+    Some(_) => match code {
+      Some(c) => match j_str(c, "key") {
+        "station.notice.borrowHostOfflineRetrying" => notice = nv_set(notice, "icon", base_codec::json_str("server"))
+        "station.notice.borrowHostNotLentRetrying" | "station.notice.borrowNotLentRetrying" | "station.notice.accountCapPaused" | "station.notice.accountCapProtectionPaused" | "station.notice.accountCapChoice" | "station.notice.accountCapProtectionChoice" | "station.notice.accountRateCapPaused" | "station.notice.accountRateCapUnavailable" =>
+        notice = nv_set(notice, "icon", base_codec::json_str("clock"))
+        _ => ()
+      }
+      None => ()
+    }
+    None => ()
+  }
   mf.push(("notice", notice))
   if j_bool(ctx.overview, "feedback") &&
   text.starts_with("⚠️") &&
@@ -512,6 +524,23 @@ pub fn mark_turn_notices(
           if offer || borrow_offer {
             notice = nv_set(notice, "reassignSession", base_codec::json_str(key))
           }
+          let cur_icon = j_opt_str(notice, "icon").unwrap_or("")
+          let next_icon = if stop_refill || detail.starts_with("rate_limit:") || detail.starts_with("limit:") {
+            "quota"
+          } else if borrow_wait {
+            if cur_icon == "server" { "server" } else { "clock" }
+          } else if capped || mk == "retrySession" {
+            "clock"
+          } else if detail.starts_with("blocked:") || detail.starts_with("denied:") || detail.starts_with("context:") {
+            "alert"
+          } else if detail.starts_with("auth:") {
+            "key"
+          } else {
+            cur_icon
+          }
+          if next_icon != "" && next_icon != cur_icon {
+            notice = nv_set(notice, "icon", base_codec::json_str(next_icon))
+          }
           // Anchor indeterminate retry elapsed clocks to the first matched notice's timestamp so periodic retries do
           // not reset the clock back to zero each time a new turn ends and rebinds to the same notice.
           if mk == "retrySession" && ai < agents_out.length() {
@@ -539,6 +568,7 @@ pub fn mark_turn_notices(
       }
       if stop_refill {
         notice = nv_set(notice, "retrySession", base_codec::json_str(key))
+        notice = nv_set(notice, "icon", base_codec::json_str("quota"))
       }
       next = nv_set(next, "notice", notice)
     }

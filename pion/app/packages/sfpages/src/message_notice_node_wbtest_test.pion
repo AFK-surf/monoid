@@ -22,11 +22,12 @@ import "view"
 /// said (`detail`); about `profile` (`link` where its link starts, or `profile_action`, what to do of it at its end); a runtime the station lacks (`install`); reportable;
 /// its agent waiting to retry (`retry`), or its failed turn to try again (`again`); a chat's run changed (`short`, `lines`,
 /// `sides`); failures said alike folded into it (`count` of them, the last at `last`).
-fn nt_msg(words? : String, md? : Option[codec::Json], failed? : Bool, detail? : String, link? : Int, profile_action? : String, profile? : String, software? : Option[codec::Json], install? : Bool, reportable? : Bool, retry? : Bool, again? : Bool, cont? : Bool, reassign? : Bool, short? : String, lines? : Array[String], sides? : Option[codec::Json], count? : Int, last? : Int) -> sfbase::Message {
+fn nt_msg(words? : String, md? : Option[codec::Json], failed? : Bool, detail? : String, icon? : String, link? : Int, profile_action? : String, profile? : String, software? : Option[codec::Json], install? : Bool, reportable? : Bool, retry? : Bool, again? : Bool, cont? : Bool, reassign? : Bool, short? : String, lines? : Array[String], sides? : Option[codec::Json], count? : Int, last? : Int) -> sfbase::Message {
   let words = match words { Some(v) => v, None => "Willow 的 codex 这一轮超时了，已经停下" }
   let md = match md { Some(v) => v, None => Option::None }
   let failed = match failed { Some(v) => v, None => false }
   let detail = match detail { Some(v) => v, None => "" }
+  let icon = match icon { Some(v) => v, None => "" }
   let link = match link { Some(v) => v, None => -1 }
   let profile_action = match profile_action { Some(v) => v, None => "" }
   let profile = match profile { Some(v) => v, None => "p1" }
@@ -52,6 +53,9 @@ fn nt_msg(words? : String, md? : Option[codec::Json], failed? : Bool, detail? : 
   n.set("md", md.unwrap_or(codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number((utf16::len(words)).to_double(), Option::None)])])])])))
   if detail != "" {
     n.set("detail", codec::Json::String(detail))
+  }
+  if icon != "" {
+    n.set("icon", codec::Json::String(icon))
   }
   if link >= 0 {
     n.set("linkAt", codec::Json::Number(link.to_double(), Option::None))
@@ -640,6 +644,27 @@ test "failures said alike folded: ×11 after their words and before 重试, both
       t.run_for(ui::move_most_ms)
       let joined = collections::arr_map(t.words(), fn(x) { x.0 }).join(" ")
       if !joined.contains("×11") { panic(at + ": expected inline ×11, got: " + joined) }
+      match collections::arr_iter(t.words()).find_first(fn(x) { x.0 == "×11" }) {
+        Some(cw) => {
+          let title_w = match collections::arr_iter(t.words()).find_first(fn(x) { x.0.contains(words.slice(0, 4)) }) {
+            Some(x) => (x.1, x.2, x.3, x.4)
+            None => halt::saying(at + ": title missing", loc="src/sfpages/message_notice_node_wbtest_test.pion@stillfail")
+          }
+          if cw.1 < title_w.0 || (cw.2 - title_w.1).abs() > 4.0 || cw.1 + cw.3 > w {
+            panic(at + ": ×11 must follow title on first line within viewport, count=(\{cw.1},\{cw.2},\{cw.3}) title=(\{title_w.0},\{title_w.1})")
+          }
+        }
+        None => {
+          match collections::arr_iter(t.words()).find_first(fn(x) { x.0.contains(" ×11") }) {
+            Some(rw) => {
+              if rw.1 < 0.0 || rw.1 + rw.3 > w {
+                panic(at + ": inline ×11 title must stay within viewport: (\{rw.1},\{rw.2},\{rw.3})")
+              }
+            }
+            None => panic(at + ": expected ×11 after title text, got: " + joined)
+          }
+        }
+      }
       let r = t.get(.Button, label=end).rect
       if !(r.0 >= 0.0 && r.0 + r.2 <= w) { panic(at + ": " + end + " button within viewport") }
       if t.find("·") is Some(_) { panic(at + ": no middle-dot separator") }
@@ -662,8 +687,10 @@ test "opened on several lines, a folded notice's ×11 and 重试 stay on its fir
     let r = t.get(.Button, label="重试").rect
     if !(r.0 >= 0.0 && r.0 + r.2 <= w) { panic(at + ": 重试 button within viewport") }
     if !(t.find("request r19: ECONNRESET") is Option::None) { panic(at + ": raw detail starts folded") }
+    if t.get(.Button, label="详情").expanded != Some(false) { panic(at + ": details toggle starts collapsed") }
     t.click(.Button, label="详情")
     t.run_for(ui::move_most_ms)
+    if t.get(.Button, label="详情").expanded != Some(true) { panic(at + ": details toggle reports expanded") }
     if !(t.find("request r19: ECONNRESET") is Some(_)) { panic(at + ": detail visible once opened") }
     // `Tester::audit`'s `first line` rule measures a wrapped multi-line title's whole box height (`54 = 3×18`)
     // instead of its first line, though the `14×14` icon is centered on line 1 (same known quirk as
@@ -1014,6 +1041,9 @@ test "queued notice stacks and wraps long actions when the pair alone cannot fit
   if aw <= 0.0 || ax < 0.0 || ax + aw > 170.0 || b < 0.0 || b + bw > 170.0 || overlap {
     panic("stacked actions must fit viewport without overlap: retry=(\{ax},\{top},\{aw},\{ah}) switch=(\{b},\{next},\{bw},\{bh})")
   }
+  if top <= next {
+    panic("primary Retry action must wrap below quiet Switch account: retry_y=\{top} switch_y=\{next}")
+  }
   t.click(.Button, label="Switch account")
   if calls.length() != 1 || calls[0].0 != "session.reassign" { panic("wrapped action must remain clickable") }
   sf::set_language(Option::None)
@@ -1021,31 +1051,81 @@ test "queued notice stacks and wraps long actions when the pair alone cannot fit
 
 ///|
 test "notice card keeps software settings clickable offline, preserves profile links, deduplicates queued prefix, and spins only the busy button" {
-  // 1. Software settings remains clickable while station is offline.
+  // 1. Software settings remains clickable while station is offline, but disabled when read_only.
   let sw_calls : Array[(String, codec::Json)] = []
   let sw_msg = nt_msg(words="无法启动 agent：缺少组件", failed=true, software=Some(codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("kind", codec::Json::String("settings")), ("action", codec::Json::String("软件设置"))]))))
   let ts = nt_new(390.0, nt_src(Option::None, sw_calls), fn() { sw_msg }, view=nt_view(offline=true))
   ts.run_for(ui::move_most_ms)
   if ts.get(.Button, label="软件设置").disabled { panic("software settings must remain clickable when offline") }
+  let ts_ro = nt_new(390.0, nt_src(Option::None, [], read_only=true), fn() { sw_msg })
+  ts_ro.run_for(ui::move_most_ms)
+  if !ts_ro.get(.Button, label="软件设置").disabled { panic("software settings must be disabled when read_only") }
 
   // 2. Profile-linked actionable notice preserves clickable link to Route::Profile.
   let linked = sfbase::Message::{ ..nt_msg(words="本轮出错：账号 alice 认证失败", failed=true, again=true), profile: "p-link", notice_link: 5 }
   let tl = nt_new(390.0, nt_src(Option::None, []), fn() { linked })
   tl.run_for(ui::move_most_ms)
-  if tl.query(.Link, label="账号 alice 认证失败") is Option::None && tl.find("账号 alice 认证失败") is Option::None {
-    panic("linked profile text must stay rendered on notice card")
-  }
+  t_tap_profile_link(tl)
 
-  // 3. Deduplicated cap-queue line drops repeated leading hourglass prefix while keeping the account name.
-  let cleaned = notice_clean_lines("⏳ 排队中 · 并发已满（8/8）", ["⏳ 排队中：账号「alice@example.com」已达并发上限（8/8）。有空位后自动启动"])
-  if cleaned != ["账号「alice@example.com」已达并发上限（8/8）。有空位后自动启动"] { panic("expected deduplicated queue note, got: " + cleaned.join(" | ")) }
+  // 3. Deduplicated cap-queue line drops repeated leading prefixes across all 5 locales while keeping the account name.
+  let cleaned_zh = notice_clean_lines("⏳ 排队中 · 并发已满（8/8）", ["⏳ 排队中：账号「alice@example.com」已达并发上限（8/8）。有空位后自动启动"])
+  if cleaned_zh != ["账号「alice@example.com」已达并发上限（8/8）。有空位后自动启动"] { panic("expected deduplicated zh queue note, got: " + cleaned_zh.join(" | ")) }
+  let cleaned_zh_comma = notice_clean_lines("⏳ 排队中 · 并发已满（8/8）", ["⏳ 排队中，账号「alice@example.com」已达并发上限（8/8）。"])
+  if cleaned_zh_comma != ["账号「alice@example.com」已达并发上限（8/8）。"] { panic("expected deduplicated zh comma queue note, got: " + cleaned_zh_comma.join(" | ")) }
+  let cleaned_tw = notice_clean_lines("⏳ 排隊中 · 並行已滿（8/8）", ["⏳ 排隊中，帳號「alice@example.com」已達並行上限（8/8）。"])
+  if cleaned_tw != ["帳號「alice@example.com」已達並行上限（8/8）。"] { panic("expected deduplicated zh-TW queue note, got: " + cleaned_tw.join(" | ")) }
+  let cleaned_en = notice_clean_lines("⏳ Queued · limit (8/8)", ["⏳ Queued. “alice@example.com” is at its concurrency limit (8/8)."])
+  if cleaned_en != ["“alice@example.com” is at its concurrency limit (8/8)."] { panic("expected deduplicated en queue note, got: " + cleaned_en.join(" | ")) }
+  let cleaned_ja = notice_clean_lines("⏳ 待機中 · 上限（8/8）", ["⏳ 待機中：アカウント「alice@example.com」が上限に達しました。"])
+  if cleaned_ja != ["アカウント「alice@example.com」が上限に達しました。"] { panic("expected deduplicated ja queue note, got: " + cleaned_ja.join(" | ")) }
+  let cleaned_ko = notice_clean_lines("⏳ 대기 중 · 한도(8/8)", ["⏳ 대기 중: 계정 “alice@example.com”이(가) 한도에 도달했습니다."])
+  if cleaned_ko != ["계정 “alice@example.com”이(가) 한도에 도달했습니다."] { panic("expected deduplicated ko queue note, got: " + cleaned_ko.join(" | ")) }
 
   // 4. Independent busy state: canceling does not spin the sibling Switch account button.
-  let borrow = nt_msg(words="借用账号所在的 office-mac-01 离线了，连上自动继续", failed=true, retry=true, reassign=true)
+  let borrow = nt_msg(words="借用账号所在的 office-mac-01 离线了，连上自动继续", failed=true, icon="server", retry=true, reassign=true)
   let tb = nt_new(390.0, nt_src(Some(nt_doing("session.cancelRetry")), []), fn() { borrow })
   tb.run_for(ui::move_most_ms)
   if !tb.get(.Button, label=sf::t("common.switchAccount")).disabled {
     panic("sibling action must be disabled while cancelRetry runs")
+  }
+
+  // 5. Semantic icons come from structured metadata, never localized prose substring matching.
+  if notice_card_lead_of(nt_msg(words="host offline-box refused borrow", failed=true, icon="clock", retry=true, reassign=true)) != ("clock", 1) {
+    panic("hostname containing 'offline' must not trigger server icon when icon is clock")
+  }
+  if notice_card_lead_of(nt_msg(words="借用宿主离线了", failed=true, icon="server", retry=true, reassign=true)) != ("server", 1) {
+    panic("offline borrow icon must be server")
+  }
+  if notice_card_lead_of(nt_msg(words="排队中", failed=true, icon="clock", again=true, reassign=true)) != ("clock", 1) {
+    panic("queued choice card must show clock, not quota")
+  }
+  if notice_card_lead_of(nt_msg(words="拒绝请求（403）", failed=true, icon="alert", cont=true)) != ("exclamation-triangle", 3) {
+    panic("blocked/denied/context continue notice must show alert, not quota")
+  }
+  if notice_card_lead_of(nt_msg(words="额度已用完", failed=true, icon="quota", reassign=true)) != ("quota", 1) {
+    panic("quota/limit notice must show quota")
+  }
+
+  // 6. Quota reset note stays visible directly; Markdown notice titles retain ×n count.
+  let quota_msg = nt_msg(words="这个账号的 Fable 额度已用完", failed=true, icon="quota", detail="You've hit your Fable limit · resets Nov 20 at 9am (Asia/Tokyo).", reassign=true)
+  let tq = nt_new(390.0, nt_src(Option::None, []), fn() { quota_msg })
+  tq.run_for(ui::move_most_ms)
+  if tq.find("resets Nov 20 at 9am") is Option::None { panic("quota reset note must remain visible without expanding details") }
+  if tq.query(.Button, label="详情") is Some(_) { panic("inline quota reset note should not render duplicate details toggle") }
+  let md_msg = nt_msg(words="请求 `foo` 失败", failed=true, again=true, count=3, last=12)
+  let tm = nt_new(390.0, nt_src(Option::None, []), fn() { md_msg })
+  tm.run_for(ui::move_most_ms)
+  if !collections::arr_map(tm.words(), fn(x) { x.0 }).join(" ").contains("×3") {
+    panic("markdown notice title must retain fold count ×3")
+  }
+}
+
+fn t_tap_profile_link(tl : ui::Tester) -> Unit {
+  sfbase::app.nav.push(.Settings)
+  tl.tap_run("账号 alice 认证失败")
+  tl.frame()
+  if sfbase::app.nav.top() != sfbase::Page::Setting(settings::Route::Profile("ws1/st1", "p-link")) {
+    panic("tapping linked profile text on notice card must open Route::Profile")
   }
 }
 

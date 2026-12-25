@@ -313,12 +313,12 @@ fn notice_strip_hourglass(words : String) -> (String, Int) {
 fn notice_clean_lines(title : String, lines : Array[String]) -> Array[String] {
   let (clean_title, _) = notice_strip_hourglass(title)
   let out : Array[String] = []
-  let queued = clean_title.starts_with("排队中") || clean_title.starts_with("Queued")
+  let queued = clean_title.starts_with("排队中") || clean_title.starts_with("排隊中") || clean_title.starts_with("Queued") || clean_title.starts_with("待機中") || clean_title.starts_with("대기 중")
   for raw in lines {
     let (stripped, _) = notice_strip_hourglass(raw)
     let mut line = stripped
     if queued {
-      for prefix in ["排队中：", "排队中:", "Queued:"] {
+      for prefix in ["排队中：", "排队中:", "排队中，", "排队中,", "排隊中：", "排隊中:", "排隊中，", "排隊中,", "Queued:", "Queued.", "Queued,", "待機中：", "待機中:", "대기 중:"] {
         if line.starts_with(prefix) {
           line = line.slice(prefix.length(), line.length()).trim()
           break
@@ -334,7 +334,21 @@ fn notice_clean_lines(title : String, lines : Array[String]) -> Array[String] {
 }
 
 ///|
-/// Which Invar icon and semantic tint lead an actionable notice card's title row.
+/// Whether a quota/limit card's `notice_detail` is a short human-readable reset note safe to display inline instead
+/// of folding behind `详情`.
+fn notice_inline_quota_note(m : sfbase::Message) -> Bool {
+  m.notice_icon == "quota" &&
+  m.notice_detail != "" &&
+  !m.notice_detail.contains("\n") &&
+  utf16::len(m.notice_detail) <= 160 &&
+  !m.notice_detail.contains("Error:") &&
+  !m.notice_detail.contains("req_")
+}
+
+///|
+/// Which Invar icon and semantic tint lead an actionable notice card's title row. Chosen strictly from structured
+/// metadata (`notice_software`, `install`, core-emitted `notice_icon`, profile action, retry/failed flags), never by
+/// searching localized message text.
 fn notice_card_lead_of(m : sfbase::Message) -> (String, Int) {
   match m.notice_software {
     Some(sw) if sw.kind == "settings" => ("settings", 2)
@@ -342,22 +356,26 @@ fn notice_card_lead_of(m : sfbase::Message) -> (String, Int) {
     _ =>
     if m.install is Some(i) && i.action != "" {
       ("download", 2)
-    } else if m.notice_retry_session != "" {
-      if m.notice_words.contains("离线") || m.notice_words.contains("離線") || m.notice_words.contains("offline") || m.notice_words.contains("オフライン") || m.notice_words.contains("오프라인") {
-        ("server", 1)
-      } else {
-        ("clock", 1)
-      }
-    } else if m.notice_reassign_session != "" || m.notice_continue_session != "" {
-      ("quota", 1)
-    } else if m.notice_words.starts_with("⏳ ") {
-      ("clock", 1)
-    } else if m.profile != "" && m.notice_profile_action != "" {
-      ("key", 2)
-    } else if m.notice_failed {
-      ("exclamation-triangle", 3)
     } else {
-      ("info", 2)
+      match m.notice_icon {
+        "server" => ("server", 1)
+        "clock" => ("clock", 1)
+        "quota" => ("quota", 1)
+        "key" => ("key", 2)
+        "alert" => ("exclamation-triangle", 3)
+        "settings" => ("settings", 2)
+        "download" => ("download", 2)
+        _ =>
+        if m.profile != "" && m.notice_profile_action != "" {
+          ("key", 2)
+        } else if m.notice_retry_session != "" {
+          ("clock", 1)
+        } else if m.notice_failed {
+          ("exclamation-triangle", 3)
+        } else {
+          ("info", 2)
+        }
+      }
     }
   }
 }
@@ -426,6 +444,7 @@ fn notice_card_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
     if w > 520.0 { 520.0 } else if w > 0.0 { w } else { 0.0 }
   }
   let inline_btn = fn() {
+    v.words_redone() |> ignore
     if has_second() || has_lines() || has_detail() || wait_since() is Some(_) || end() == NoEnd || width() < 340.0 {
       return false
     }
@@ -465,7 +484,7 @@ fn notice_card_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         parent.box(fn(tray) {
           sf::style_node(tray, fn() { ui::css("row w=Full justify=JEnd align=ACenter gap=S1_5 pt=S2") }, loc=loc)
           tray
-          .wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc=loc)
+          .wraps(.By(fn() { Some(sf::ask_foot_lines()) }), loc=loc)
           |> ignore
           for q in quiet {
             q(tray)
@@ -492,7 +511,7 @@ fn notice_card_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         let sw = fn() { m().notice_software.unwrap_or(no_notice_software) }
         let is_settings = fn() { sw().kind == "settings" }
         let busy = fn() { !is_settings() && software_notice_busy(src, (row.offline)(), here.station, sw()) }
-        let disabled = fn() { !is_settings() && (src.read_only || (row.offline)() || (row.moving)()) }
+        let disabled = fn() { src.read_only || (!is_settings() && ((row.offline)() || (row.moving)())) }
         let primary = make_btn(fn() { sw().action }, fn() {
           if !signals::untracked(is_settings) {
             guard !here_moving_refused(here) && !signals::untracked(busy) && !signals::untracked(disabled) else { return }
@@ -652,8 +671,17 @@ fn notice_card_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
             } else if kind == 2 {
               let th = ui::tree_theme()
               let sz = th.text_size(.Ui).0
-              sf::markdown_node(slot, fn() { notice_strip_hourglass(m().notice_words).0 }, tree=fn() { m().notice_md }, size=fn() { sz }, line=fn() { th.leading(.L5).unwrap_or(20.0) / sz }, one_line_by=fn() { false }, ink=fn() { sf::theme().p.text }, on_link=fn(h) { sfbase::open_link(h, chat=sfbase::chat_ref(here.station, here.session)) }, link_cards=(here.tips, message_link_card(src, here.station, fn() { "" }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, chat_agents=fn(h) { linked_agents_of(m())(h) }, station_mark=fn(st) { sfbase::station_mark_for(src, st) }, loc=loc)
+              slot.row(.Is(true), loc=loc).lines_up(.Is(Some(.Start)), loc=loc).gap(.Is(ui::Space::S1.px()), loc=loc) |> ignore
+              slot.box(fn(md_box) {
+                md_box.shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
+                sf::markdown_node(md_box, fn() { notice_strip_hourglass(m().notice_words).0 }, tree=fn() { m().notice_md }, size=fn() { sz }, line=fn() { th.leading(.L5).unwrap_or(20.0) / sz }, one_line_by=fn() { false }, ink=fn() { sf::theme().p.text }, on_link=fn(h) { sfbase::open_link(h, chat=sfbase::chat_ref(here.station, here.session)) }, link_cards=(here.tips, message_link_card(src, here.station, fn() { "" }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, chat_agents=fn(h) { linked_agents_of(m())(h) }, station_mark=fn(st) { sfbase::station_mark_for(src, st) }, loc=loc)
+                |> ignore
+              }, loc=loc)
               |> ignore
+              slot.show(fn() { m().notice_count > 1 }, along_row=true, fn(c) {
+                c.shrink(.Is(0.0), loc=loc) |> ignore
+                sf::words_node(c, fn() { "×\{m().notice_count}" }, fn() { title_look.then(ui::text_style(color=.Muted, tabular=true)) }, loc=loc) |> ignore
+              }, loc=loc)
             } else {
               slot.box(fn(w) {
                 w
@@ -696,8 +724,11 @@ fn notice_card_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
             sf::words_node(b, fn() { item.get().1 }, fn() { meta_style }, loc=loc) |> ignore
           }, loc=loc)
         }, loc=loc)
-        // Raw failure detail is always folded by default, revealing monospace detail + timestamp + compact Copy link.
-        col.show(fn() { m().notice_detail != "" }, fn(d) {
+        // Short quota reset notes stay visible directly; raw failure detail is folded behind `详情` with timestamp + Copy.
+        col.show(fn() { notice_inline_quota_note(m()) }, fn(n) {
+          sf::words_node(n, fn() { m().notice_detail }, fn() { meta_style }, loc=loc) |> ignore
+        }, loc=loc)
+        col.show(fn() { m().notice_detail != "" && !notice_inline_quota_note(m()) }, fn(d) {
           notice_detail_toggle_node(d, detail_open, fn() {
             let k = signals::untracked(ts)
             opened.put(k, !opened.get(k).unwrap_or(false))
@@ -1069,7 +1100,7 @@ fn notice_detail_toggle_node(v : view::View, open : () -> Bool, press : () -> Un
   v.box(fn(toggle) {
     sf::style_node(toggle, fn() { ui::css("row align=ACenter gap=S0_5") }, in_row=true, loc=loc)
     sf::presses_node(toggle, press)
-    toggle.says(.By(fn() { Some(view::said(.Button, label=label())) }), loc=loc) |> ignore
+    toggle.says(.By(fn() { Some(view::said(.Button, label=label(), expanded=open())) }), loc=loc) |> ignore
     toggle.box(fn(w) {
       w
       .words_runs(.By(fn() { [text::span(label(), underline=sf::lit_node(toggle))] }), loc=loc)

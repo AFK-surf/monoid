@@ -579,6 +579,7 @@ pub struct Message {
   pub notice_continue_session : String
   pub notice_reassign_session : String
   pub notice_detail : String
+  pub notice_icon : String
   pub notice_count : Int
   pub notice_last_seq : Double
   pub notice_opened_chat : Bool
@@ -909,6 +910,7 @@ pub fn message_of(m : codec::Json) -> Message {
     notice_continue_session: settings::text(settings::field(s, "notice"), "continueSession"),
     notice_reassign_session: settings::text(settings::field(s, "notice"), "reassignSession"),
     notice_detail: settings::text(settings::field(s, "notice"), "detail"),
+    notice_icon: settings::text(settings::field(s, "notice"), "icon"),
     notice_count: match opt_number(settings::field(s, "notice"), "count") {
       Some(n) if n >= 2.0 => n.to_int()
       _ => 1

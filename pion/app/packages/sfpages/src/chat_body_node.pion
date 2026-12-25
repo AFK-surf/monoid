@@ -2618,7 +2618,7 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
             _ => None
           }
         }
-        frame(fn(b) { chat_stuck_node(b, src, here, fn() { None }, sw_of, keeps.opened, keeps.copied) })
+        frame(fn(b) { chat_stuck_node(b, src, here, fn() { None }, sw_of, keeps.opened, keeps.copied, width=fn() { (here.width)() - 2.0 * side() }) })
       }
       KArchived => frame(fn(b) { chat_archived_node(b, src, here) })
       KAway => frame(fn(b) { chat_away_node(b, src, here) })
