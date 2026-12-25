@@ -4,9 +4,6 @@ import "base_codec"
 import "form"
 import "station_rig"
 
-let RIG_CLOUD_REVOKE_EXPIRY_SECS : Int64 = 30L * 86400L + 3600L
-let RIG_CLOUD_REVOKE_ACK_TIMEOUT_MS : Int64 = 15000L
-
 pub enum RigCloudRevokeEvent {
   Opened
   Closed
@@ -48,10 +45,9 @@ struct RigCloudRevokeState {
   mut cloud_ws_open : Bool
   mut rig_synced_on_conn : Bool
   mut needs_full_sync : Bool
-  mut full_sync_active : Bool
-  mut expected_sync_after : Option[Int64]
-  mut sync_inflight : Option[(Int64, Int64)]
-  mut sync_retry : Option[(Int, Int64, Int64)]
+  mut active_sync : Option[(Int64, Bool)]
+  mut sync_inflight : Option[(Int64, Int64, Bool)]
+  mut sync_retry : Option[(Int, Int64, Int64, Bool)]
   mut open_replay : Option[(Int, Int64)]
   known_rig_workspaces : Map[String, Bool]
   inflight : Map[String, RigCloudRevokeInflight]
@@ -65,8 +61,7 @@ fn RigCloudRevokeState::new() -> RigCloudRevokeState {
     cloud_ws_open: false,
     rig_synced_on_conn: false,
     needs_full_sync: false,
-    full_sync_active: false,
-    expected_sync_after: None,
+    active_sync: None,
     sync_inflight: None,
     sync_retry: None,
     open_replay: None,
@@ -75,20 +70,6 @@ fn RigCloudRevokeState::new() -> RigCloudRevokeState {
     retries: Map::new(),
     mem_fallback: Map::new(),
     last_db_err: None,
-  }
-}
-
-fn rig_cloud_revoke_key(ws : String, rig : String, req_id : String) -> String {
-  ws.length().to_string() + ":" + ws + "|" + rig.length().to_string() + ":" + rig + "|" + req_id
-}
-
-fn rig_cloud_revoke_retry_ms(step : Int) -> Int64 {
-  match step {
-    0 => 5000L
-    1 => 10000L
-    2 => 20000L
-    3 => 40000L
-    _ => 60000L
   }
 }
 
@@ -102,22 +83,19 @@ fn rig_cloud_send_frame(store : DevicesStore, frame_json : String) -> Bool {
   }
 }
 
-fn rig_cloud_revoke_is_expired(frame_json : String, now_secs : Int64) -> Bool {
-  match base_codec::json_parse(frame_json) {
-    Ok(j) => match base_codec::json_get(j, "signed") {
-      Some(s) => match base_codec::json_get(s, "body") {
-        Some(b) => match base_codec::json_get(b, "at") {
-          Some(Num(f, _)) => {
-            let at = f.to_int64()
-            at > 0L && at + RIG_CLOUD_REVOKE_EXPIRY_SECS <= now_secs
-          }
-          _ => false
-        }
-        None => false
+fn rig_cloud_revoke_prune_fallback(state : RigCloudRevokeState, now_secs : Int64) -> Unit {
+  if state.mem_fallback.length() == 0 { return }
+  let keys : Array[String] = []
+  for k in state.mem_fallback.keys() { keys.push(k) }
+  for k in keys {
+    match state.mem_fallback.get(k) {
+      Some(fb) if rig_cloud_revoke_is_expired(fb.frame_json, now_secs) => {
+        let _ = state.mem_fallback.remove(k)
+        let _ = state.retries.remove(k)
+        let _ = state.inflight.remove(k)
       }
-      None => false
+      _ => ()
     }
-    Err(_) => false
   }
 }
 
@@ -150,13 +128,36 @@ fn rig_cloud_revoke_schedule_open_replay(state : RigCloudRevokeState, now_ms : I
   state.open_replay = Some((next_step, now_ms + wait))
 }
 
-fn rig_cloud_revoke_schedule_sync_retry(state : RigCloudRevokeState, after : Int64, now_ms : Int64) -> Unit {
+fn rig_cloud_revoke_full_sync_pending(state : RigCloudRevokeState) -> Bool {
+  let inflight_full = match (state.active_sync, state.sync_inflight) {
+    (Some((_, true)), Some(_)) => true
+    _ => false
+  }
+  let retry_full = match state.sync_retry {
+    Some((_, _, _, true)) => true
+    _ => false
+  }
+  inflight_full || retry_full
+}
+
+fn rig_cloud_revoke_schedule_sync_retry(
+  state : RigCloudRevokeState,
+  after : Int64,
+  full : Bool,
+  now_ms : Int64,
+) -> Unit {
   if !state.cloud_ws_open { return }
-  let target_after = if state.needs_full_sync && !state.full_sync_active { 0L } else if after < 0L { 0L } else { after }
-  let step = match state.sync_retry { Some((s, _, _)) => s; None => 0 }
+  let mut eff_after = if after < 0L { 0L } else { after }
+  let mut eff_full = full
+  if state.needs_full_sync && !eff_full {
+    if rig_cloud_revoke_full_sync_pending(state) { return }
+    eff_after = 0L
+    eff_full = true
+  }
+  let step = match state.sync_retry { Some((s, _, _, _)) => s; None => 0 }
   let wait = rig_cloud_revoke_retry_ms(step)
   let next_step = if step < 5 { step + 1 } else { 5 }
-  state.sync_retry = Some((next_step, now_ms + wait, target_after))
+  state.sync_retry = Some((next_step, now_ms + wait, eff_after, eff_full))
 }
 
 fn rig_cloud_revoke_send_one(
@@ -190,21 +191,14 @@ fn rig_cloud_revoke_replay_all_with(
 ) -> Unit {
   if !state.cloud_ws_open { return }
   let now_secs = now_ms / 1000L
+  rig_cloud_revoke_prune_fallback(state, now_secs)
   let fb_keys : Array[String] = []
   for k in state.mem_fallback.keys() { fb_keys.push(k) }
   for k in fb_keys {
     match state.mem_fallback.get(k) {
-      Some(fb) => {
-        if rig_cloud_revoke_is_expired(fb.frame_json, now_secs) {
-          let _ = state.mem_fallback.remove(k)
-          let _ = state.retries.remove(k)
-          let _ = state.inflight.remove(k)
-        } else {
-          match rig_cloud_revoke_insert_row(store.db, fb.ws, fb.rig, fb.req_id, fb.frame_json) {
-            Ok(_) => { let _ = state.mem_fallback.remove(k) }
-            Err(err) => { state.last_db_err = Some(err) }
-          }
-        }
+      Some(fb) => match rig_cloud_revoke_insert_row(store.db, fb.ws, fb.rig, fb.req_id, fb.frame_json) {
+        Ok(_) => { let _ = state.mem_fallback.remove(k) }
+        Err(err) => { state.last_db_err = Some(err) }
       }
       None => ()
     }
@@ -278,7 +272,12 @@ fn rig_cloud_revoke_queue_with(
     Ok(_) => { let _ = state.mem_fallback.remove(k) }
     Err(err) => {
       state.last_db_err = Some(err)
-      state.mem_fallback.set(k, RigCloudRevokeFallback::{ ws, rig, req_id, frame_json })
+      rig_cloud_revoke_prune_fallback(state, now_ms / 1000L)
+      if state.mem_fallback.contains(k) || state.mem_fallback.length() < RIG_CLOUD_REVOKE_FALLBACK_CAP {
+        state.mem_fallback.set(k, RigCloudRevokeFallback::{ ws, rig, req_id, frame_json })
+      } else {
+        state.last_db_err = Some("rig_cloud_revokes fallback buffer full: " + err)
+      }
     }
   }
   let _ = state.retries.remove(k)
@@ -288,7 +287,11 @@ fn rig_cloud_revoke_queue_with(
   }
 }
 
-fn rig_cloud_revoke_sync_known_workspaces(rigs : Map[String, RigState], state : RigCloudRevokeState) -> Bool {
+fn rig_cloud_revoke_sync_known_workspaces(
+  rigs : Map[String, RigState],
+  rev_seq : Int64,
+  state : RigCloudRevokeState,
+) -> Bool {
   let current : Map[String, Bool] = Map::new()
   let mut added = false
   for k in rigs.keys() {
@@ -304,15 +307,8 @@ fn rig_cloud_revoke_sync_known_workspaces(rigs : Map[String, RigState], state : 
   }
   state.known_rig_workspaces.clear()
   for ws in current.keys() { state.known_rig_workspaces.set(ws, true) }
-  if added { state.needs_full_sync = true }
+  if added && rev_seq > 0L { state.needs_full_sync = true }
   added
-}
-
-fn rig_cloud_revoke_sync_frame(after : Int64) -> String {
-  base_codec::json_stringify(base_codec::json_obj([
-    ("type", base_codec::json_str("rig_revoke.sync")),
-    ("after", base_codec::json_int64(after)),
-  ]))
 }
 
 fn rig_cloud_revoke_send_sync_with(
@@ -320,22 +316,29 @@ fn rig_cloud_revoke_send_sync_with(
   rig_mod : station_rig::Rig,
   state : RigCloudRevokeState,
   after : Int64,
+  full : Bool,
   now_ms : Int64,
   send_fn : (String) -> Bool,
 ) -> Unit {
   if !state.cloud_ws_open || rig_mod.grants.held() || rigs.length() == 0 {
     return
   }
+  let mut eff_after = if after < 0L { 0L } else { after }
+  let mut eff_full = full
+  if state.needs_full_sync && !eff_full {
+    if rig_cloud_revoke_full_sync_pending(state) { return }
+    eff_after = 0L
+    eff_full = true
+  }
   state.sync_retry = None
   state.sync_inflight = None
-  let safe_after = if after < 0L { 0L } else { after }
-  if safe_after == 0L { state.full_sync_active = true }
-  state.expected_sync_after = Some(safe_after)
-  if send_fn(rig_cloud_revoke_sync_frame(safe_after)) {
+  if send_fn(rig_cloud_revoke_sync_frame(eff_after)) {
+    state.active_sync = Some((eff_after, eff_full))
     state.rig_synced_on_conn = true
-    state.sync_inflight = Some((now_ms, safe_after))
+    state.sync_inflight = Some((now_ms, eff_after, eff_full))
   } else {
-    rig_cloud_revoke_schedule_sync_retry(state, safe_after, now_ms)
+    state.active_sync = None
+    rig_cloud_revoke_schedule_sync_retry(state, eff_after, eff_full, now_ms)
   }
 }
 
@@ -349,24 +352,25 @@ fn rig_cloud_revoke_on_open_with(
 ) -> Unit {
   state.cloud_ws_open = true
   state.rig_synced_on_conn = false
-  state.full_sync_active = false
-  state.expected_sync_after = None
+  state.active_sync = None
   state.sync_inflight = None
   state.sync_retry = None
   state.open_replay = None
   state.inflight.clear()
   state.retries.clear()
   rig_cloud_revoke_replay_all_with(store, state, now_ms, send_fn)
-  let _ = rig_cloud_revoke_sync_known_workspaces(rigs, state)
-  let after = if state.needs_full_sync { 0L } else { rig_mod.grants.rev_seq() }
-  rig_cloud_revoke_send_sync_with(rigs, rig_mod, state, after, now_ms, send_fn)
+  let _ = rig_cloud_revoke_sync_known_workspaces(rigs, rig_mod.grants.rev_seq(), state)
+  if state.needs_full_sync {
+    rig_cloud_revoke_send_sync_with(rigs, rig_mod, state, 0L, true, now_ms, send_fn)
+  } else {
+    rig_cloud_revoke_send_sync_with(rigs, rig_mod, state, rig_mod.grants.rev_seq(), false, now_ms, send_fn)
+  }
 }
 
 fn rig_cloud_revoke_on_close(state : RigCloudRevokeState) -> Unit {
   state.cloud_ws_open = false
   state.rig_synced_on_conn = false
-  state.full_sync_active = false
-  state.expected_sync_after = None
+  state.active_sync = None
   state.sync_inflight = None
   state.sync_retry = None
   state.open_replay = None
@@ -385,8 +389,11 @@ fn rig_cloud_revoke_on_overflow_with(
   if !state.cloud_ws_open { return }
   state.inflight.clear()
   rig_cloud_revoke_replay_all_with(store, state, now_ms, send_fn)
-  let after = if state.needs_full_sync { 0L } else { rig_mod.grants.rev_seq() }
-  rig_cloud_revoke_send_sync_with(rigs, rig_mod, state, after, now_ms, send_fn)
+  if state.needs_full_sync {
+    rig_cloud_revoke_send_sync_with(rigs, rig_mod, state, 0L, true, now_ms, send_fn)
+  } else {
+    rig_cloud_revoke_send_sync_with(rigs, rig_mod, state, rig_mod.grants.rev_seq(), false, now_ms, send_fn)
+  }
 }
 
 fn rig_cloud_revoke_on_ack_with(
@@ -427,6 +434,8 @@ fn rig_cloud_revoke_tick_with(
   now_ms : Int64,
   send_fn : (String) -> Bool,
 ) -> Unit {
+  let now_secs = now_ms / 1000L
+  rig_cloud_revoke_prune_fallback(state, now_secs)
   if !state.cloud_ws_open { return }
   match state.open_replay {
     Some((_, due)) if due <= now_ms => rig_cloud_revoke_replay_all_with(store, state, now_ms, send_fn)
@@ -452,13 +461,15 @@ fn rig_cloud_revoke_tick_with(
       _ => ()
     }
   }
-  let now_secs = now_ms / 1000L
   for item in due {
     let (k, ws, rig, req_id) = item
     match rig_cloud_revoke_load_one(store.db, ws, rig, req_id) {
       Err(err) => {
         state.last_db_err = Some(err)
-        rig_cloud_revoke_schedule_retry(state, ws, rig, req_id, now_ms)
+        match state.mem_fallback.get(k) {
+          Some(fb) => rig_cloud_revoke_send_one(state, fb.ws, fb.rig, fb.req_id, fb.frame_json, now_ms, send_fn)
+          None => rig_cloud_revoke_schedule_retry(state, ws, rig, req_id, now_ms)
+        }
       }
       Ok(Some(frame_json)) => {
         if rig_cloud_revoke_is_expired(frame_json, now_secs) {
@@ -472,16 +483,11 @@ fn rig_cloud_revoke_tick_with(
       Ok(None) => {
         match state.mem_fallback.get(k) {
           Some(fb) => {
-            if rig_cloud_revoke_is_expired(fb.frame_json, now_secs) {
-              let _ = state.mem_fallback.remove(k)
-              let _ = state.retries.remove(k)
-            } else {
-              match rig_cloud_revoke_insert_row(store.db, fb.ws, fb.rig, fb.req_id, fb.frame_json) {
-                Ok(_) => { let _ = state.mem_fallback.remove(k) }
-                Err(err) => { state.last_db_err = Some(err) }
-              }
-              rig_cloud_revoke_send_one(state, fb.ws, fb.rig, fb.req_id, fb.frame_json, now_ms, send_fn)
+            match rig_cloud_revoke_insert_row(store.db, fb.ws, fb.rig, fb.req_id, fb.frame_json) {
+              Ok(_) => { let _ = state.mem_fallback.remove(k) }
+              Err(err) => { state.last_db_err = Some(err) }
             }
+            rig_cloud_revoke_send_one(state, fb.ws, fb.rig, fb.req_id, fb.frame_json, now_ms, send_fn)
           }
           None => { let _ = state.retries.remove(k) }
         }
@@ -489,17 +495,17 @@ fn rig_cloud_revoke_tick_with(
     }
   }
   match state.sync_inflight {
-    Some((sent_at, after)) if now_ms - sent_at >= RIG_CLOUD_REVOKE_ACK_TIMEOUT_MS => {
+    Some((sent_at, after, full)) if now_ms - sent_at >= RIG_CLOUD_REVOKE_ACK_TIMEOUT_MS => {
       state.sync_inflight = None
-      rig_cloud_revoke_schedule_sync_retry(state, after, now_ms)
+      state.active_sync = None
+      rig_cloud_revoke_schedule_sync_retry(state, after, full, now_ms)
     }
     _ => ()
   }
   match state.sync_retry {
-    Some((_, due_ms, after)) if due_ms <= now_ms => {
+    Some((_, due_ms, after, full)) if due_ms <= now_ms => {
       state.sync_retry = None
-      let target_after = if state.needs_full_sync && !state.full_sync_active { 0L } else { after }
-      rig_cloud_revoke_send_sync_with(rigs, rig_mod, state, target_after, now_ms, send_fn)
+      rig_cloud_revoke_send_sync_with(rigs, rig_mod, state, after, full, now_ms, send_fn)
     }
     _ => ()
   }
@@ -547,16 +553,6 @@ fn rig_cloud_revoke_apply_entry(
   }
 }
 
-fn json_nonneg_i64(j : base_codec::Json, key : String) -> Option[Int64] {
-  match base_codec::json_get(j, key) {
-    Some(Num(f, _)) => {
-      let n = f.to_int64()
-      if n >= 0L && n.to_double() == f { Some(n) } else { None }
-    }
-    _ => None
-  }
-}
-
 fn rig_cloud_revoke_on_push_with(
   cfg : DevicesConfig,
   store : DevicesStore,
@@ -579,7 +575,7 @@ fn rig_cloud_revoke_on_push_with(
   match rig_cloud_revoke_apply_entry(cfg, store, rigs, rig_tunnels, rig_mod, event_subs, ws, signed_j, base_codec::json_get(j, "chain"), now_ms, now_secs) {
     RigCloudRevokeApply::UnregisteredWorkspace => return
     RigCloudRevokeApply::IoFailed => {
-      rig_cloud_revoke_schedule_sync_retry(state, rig_mod.grants.rev_seq(), now_ms)
+      rig_cloud_revoke_schedule_sync_retry(state, rig_mod.grants.rev_seq(), false, now_ms)
       return
     }
     RigCloudRevokeApply::Applied => ()
@@ -587,10 +583,10 @@ fn rig_cloud_revoke_on_push_with(
   let cur = rig_mod.grants.rev_seq()
   if seq == cur + 1L {
     if rig_mod.grants.advance_rev_seq(seq) is Err(_) {
-      rig_cloud_revoke_schedule_sync_retry(state, cur, now_ms)
+      rig_cloud_revoke_schedule_sync_retry(state, cur, false, now_ms)
     }
   } else if seq > cur + 1L {
-    rig_cloud_revoke_send_sync_with(rigs, rig_mod, state, cur, now_ms, send_fn)
+    rig_cloud_revoke_send_sync_with(rigs, rig_mod, state, cur, false, now_ms, send_fn)
   }
 }
 
@@ -612,8 +608,12 @@ fn rig_cloud_revoke_on_batch_with(
   let after = json_nonneg_i64(j, "after").unwrap_or(0L)
   let head_seq = json_nonneg_i64(j, "head_seq").unwrap_or(0L)
   let more = match base_codec::json_get(j, "more") { Some(Bool(true)) => true; _ => false }
-  let matches_expected = match state.expected_sync_after { None => true; Some(exp) => exp == after }
+  let (matches_expected, batch_is_full) = match state.active_sync {
+    Some((exp, is_full)) if exp == after => (true, is_full)
+    _ => (false, false)
+  }
   if matches_expected {
+    state.active_sync = None
     state.sync_inflight = None
     state.sync_retry = None
   }
@@ -635,7 +635,6 @@ fn rig_cloud_revoke_on_batch_with(
     }
     _ => ()
   }
-  // Insertion sort by seq ascending (batch page <= 64).
   for i in 1..<entries.length() {
     let cur = entries[i]
     let mut j_idx = i - 1
@@ -665,34 +664,34 @@ fn rig_cloud_revoke_on_batch_with(
         retry_from = after
       }
     }
-    rig_cloud_revoke_schedule_sync_retry(state, retry_from, now_ms)
+    rig_cloud_revoke_schedule_sync_retry(state, retry_from, batch_is_full, now_ms)
     return
   }
   if more {
     if last_seq > rig_mod.grants.rev_seq() {
       if rig_mod.grants.advance_rev_seq(last_seq) is Err(_) {
-        rig_cloud_revoke_schedule_sync_retry(state, after, now_ms)
+        rig_cloud_revoke_schedule_sync_retry(state, after, batch_is_full, now_ms)
         return
       }
     }
-    if last_seq > after && matches_expected {
-      rig_cloud_revoke_send_sync_with(rigs, rig_mod, state, last_seq, now_ms, send_fn)
+    if matches_expected {
+      if last_seq > after {
+        rig_cloud_revoke_send_sync_with(rigs, rig_mod, state, last_seq, batch_is_full, now_ms, send_fn)
+      } else {
+        rig_cloud_revoke_schedule_sync_retry(state, after, batch_is_full, now_ms)
+      }
     }
     return
   }
   let target = if head_seq > last_seq { head_seq } else { last_seq }
   if target > rig_mod.grants.rev_seq() {
     if rig_mod.grants.advance_rev_seq(target) is Err(_) {
-      rig_cloud_revoke_schedule_sync_retry(state, after, now_ms)
+      rig_cloud_revoke_schedule_sync_retry(state, after, batch_is_full, now_ms)
       return
     }
   }
-  if matches_expected {
-    if state.full_sync_active {
-      state.full_sync_active = false
-      state.needs_full_sync = false
-    }
-    state.expected_sync_after = None
+  if batch_is_full {
+    state.needs_full_sync = false
   }
 }
 
@@ -719,15 +718,6 @@ fn handle_rig_cloud_revoke_event(
   }
 }
 
-fn rig_cloud_revoke_min_wait(best : Option[Int64], rem : Int64) -> Option[Int64] {
-  let clamped = if rem < 0L { 0L } else { rem }
-  match best {
-    None => Some(clamped)
-    Some(b) if clamped < b => Some(clamped)
-    _ => best
-  }
-}
-
 fn rig_cloud_revoke_next_wait_ms(state : RigCloudRevokeState, now_ms : Int64) -> Option[Int64] {
   if !state.cloud_ws_open { return None }
   let mut best : Option[Int64] = None
@@ -736,11 +726,11 @@ fn rig_cloud_revoke_next_wait_ms(state : RigCloudRevokeState, now_ms : Int64) ->
     None => ()
   }
   match state.sync_inflight {
-    Some((sent_at, _)) => { best = rig_cloud_revoke_min_wait(best, sent_at + RIG_CLOUD_REVOKE_ACK_TIMEOUT_MS - now_ms) }
+    Some((sent_at, _, _)) => { best = rig_cloud_revoke_min_wait(best, sent_at + RIG_CLOUD_REVOKE_ACK_TIMEOUT_MS - now_ms) }
     None => ()
   }
   match state.sync_retry {
-    Some((_, due, _)) => { best = rig_cloud_revoke_min_wait(best, due - now_ms) }
+    Some((_, due, _, _)) => { best = rig_cloud_revoke_min_wait(best, due - now_ms) }
     None => ()
   }
   for k in state.inflight.keys() {
@@ -766,13 +756,16 @@ fn rig_cloud_revoke_resync_with(
   now_ms : Int64,
   send_fn : (String) -> Bool,
 ) -> Unit {
-  let added = rig_cloud_revoke_sync_known_workspaces(rigs, state)
+  let added = rig_cloud_revoke_sync_known_workspaces(rigs, rig_mod.grants.rev_seq(), state)
   if added {
     state.rig_synced_on_conn = false
-    rig_cloud_revoke_send_sync_with(rigs, rig_mod, state, 0L, now_ms, send_fn)
+    rig_cloud_revoke_send_sync_with(rigs, rig_mod, state, 0L, state.needs_full_sync, now_ms, send_fn)
   } else if !state.rig_synced_on_conn && rigs.length() > 0 {
-    let after = if state.needs_full_sync { 0L } else { rig_mod.grants.rev_seq() }
-    rig_cloud_revoke_send_sync_with(rigs, rig_mod, state, after, now_ms, send_fn)
+    if state.needs_full_sync {
+      rig_cloud_revoke_send_sync_with(rigs, rig_mod, state, 0L, true, now_ms, send_fn)
+    } else {
+      rig_cloud_revoke_send_sync_with(rigs, rig_mod, state, rig_mod.grants.rev_seq(), false, now_ms, send_fn)
+    }
   }
 }
 

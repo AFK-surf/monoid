@@ -74,11 +74,11 @@ export class Rig {
   #cloudSyncedOnOpen = false;
   #knownRigWs = new Set<string>();
   #needsFullCloudSync = false;
-  #fullSyncActive = false;
-  #expectedSyncAfter: number | null = null;
+  #activeCloudSync: { after: number; full: boolean } | null = null;
+  #cloudSyncEpoch = 0;
   #unlistenCloudSync: (() => void) | null = null;
-  #cloudSyncRetry: { step: number; after: number; cancel: () => void } | null = null;
-  #cloudSyncTimeout: { after: number; cancel: () => void } | null = null;
+  #cloudSyncRetry: { step: number; after: number; full: boolean; cancel: () => void } | null = null;
+  #cloudSyncTimeout: { after: number; full: boolean; cancel: () => void } | null = null;
   #cloudRevokeChain: Promise<void> = Promise.resolve();
 
   constructor(deps: RigDeps) {
@@ -112,7 +112,7 @@ export class Rig {
       fibers: this.#fibers,
     });
     this.#unlistenChains = personChainsOf(cloud).listen((genesis) => this.#syncPersonChain(genesis));
-    for (const m of cloud.rigMemberships()) this.#knownRigWs.add(m.workspace);
+    this.#needsFullCloudSync = this.grants.revSeq() > 0;
     this.#unlistenCloudSync = cloud.listen(() => this.#onRigWorkspacesChanged());
     cloud.rigRevokeReceiver = {
       onOpen: (send) => this.#onCloudOpen(send),
@@ -127,6 +127,7 @@ export class Rig {
         .then(() => {
           if (!this.#closed) {
             this.#syncPersonChain();
+            if (this.grants.revSeq() > 0) this.#needsFullCloudSync = true;
             this.#maybeSyncCloudRevokes();
           }
         })
@@ -225,19 +226,31 @@ export class Rig {
     });
   }
 
-  #onRigWorkspacesChanged(): void {
-    if (this.#closed) return;
+  #syncKnownRigWorkspaces(): boolean {
     const nowRigWs = new Set(this.#d.cloud.rigMemberships().map((m) => m.workspace));
     let added = false;
     for (const ws of nowRigWs) {
       if (!this.#knownRigWs.has(ws)) added = true;
     }
     this.#knownRigWs = nowRigWs;
+    if (added && this.grants.revSeq() > 0) this.#needsFullCloudSync = true;
+    return added;
+  }
+
+  #fullCloudSyncPending(): boolean {
+    return (
+      (this.#activeCloudSync?.full === true && this.#cloudSyncTimeout !== null) ||
+      this.#cloudSyncRetry?.full === true
+    );
+  }
+
+  #onRigWorkspacesChanged(): void {
+    if (this.#closed) return;
+    const added = this.#syncKnownRigWorkspaces();
     if (added) {
-      this.#needsFullCloudSync = true;
       this.#cloudSyncedOnOpen = false;
-      this.#sendCloudSync(0);
-    } else if (nowRigWs.size > 0 && !this.#cloudSyncedOnOpen) {
+      this.#sendCloudSync(0, this.#needsFullCloudSync);
+    } else if (this.#knownRigWs.size > 0 && !this.#cloudSyncedOnOpen) {
       this.#maybeSyncCloudRevokes();
     }
   }
@@ -245,17 +258,18 @@ export class Rig {
   #onCloudOpen(send: (frame: Json) => boolean): void {
     this.#cloudSend = send;
     this.#cloudSyncedOnOpen = false;
-    this.#fullSyncActive = false;
-    this.#expectedSyncAfter = null;
+    this.#activeCloudSync = null;
+    this.#cloudSyncEpoch += 1;
     this.#clearCloudSyncTimers();
+    this.#syncKnownRigWorkspaces();
     this.#maybeSyncCloudRevokes();
   }
 
   #onCloudClose(): void {
     this.#cloudSend = null;
     this.#cloudSyncedOnOpen = false;
-    this.#fullSyncActive = false;
-    this.#expectedSyncAfter = null;
+    this.#activeCloudSync = null;
+    this.#cloudSyncEpoch += 1;
     this.#clearCloudSyncTimers();
   }
 
@@ -266,9 +280,14 @@ export class Rig {
     this.#cloudSyncTimeout = null;
   }
 
-  #scheduleCloudSyncRetry(after: number): void {
+  #scheduleCloudSyncRetry(after: number, full: boolean): void {
     if (this.#closed || this.#cloudSend === null || this.grants.held() || this.workspaces().length === 0) return;
-    const targetAfter = this.#needsFullCloudSync && !this.#fullSyncActive ? 0 : after;
+    if (this.#needsFullCloudSync && !full) {
+      if (this.#fullCloudSyncPending()) return;
+      after = 0;
+      full = true;
+    }
+    const targetAfter = Number.isSafeInteger(after) && after >= 0 ? after : 0;
     const prevStep = this.#cloudSyncRetry?.step ?? 0;
     this.#cloudSyncRetry?.cancel();
     const retryMs = [5_000, 10_000, 20_000, 40_000, 60_000] as const;
@@ -277,37 +296,46 @@ export class Rig {
     const entry = {
       step: nextStep,
       after: targetAfter,
+      full,
       // timer: retry cloud revocation mailbox sync with backoff after send/IO/timeout failure
       cancel: this.#fibers.after(delay, () => {
         if (this.#cloudSyncRetry !== entry) return;
         this.#cloudSyncRetry = null;
-        this.#sendCloudSync(targetAfter);
+        this.#sendCloudSync(targetAfter, full);
       }),
     };
     this.#cloudSyncRetry = entry;
   }
 
-  #sendCloudSync(after: number): void {
+  #sendCloudSync(after: number, full: boolean): void {
     if (this.#closed || this.#cloudSend === null || this.grants.held() || this.workspaces().length === 0) return;
+    if (this.#needsFullCloudSync && !full) {
+      if (this.#fullCloudSyncPending()) return;
+      after = 0;
+      full = true;
+    }
     this.#cloudSyncRetry?.cancel();
     this.#cloudSyncRetry = null;
     this.#cloudSyncTimeout?.cancel();
     this.#cloudSyncTimeout = null;
+    this.#cloudSyncEpoch += 1;
     const safeAfter = Number.isSafeInteger(after) && after >= 0 ? after : 0;
-    if (safeAfter === 0) this.#fullSyncActive = true;
-    this.#expectedSyncAfter = safeAfter;
     if (!this.#cloudSend({ type: "rig_revoke.sync", after: safeAfter })) {
-      this.#scheduleCloudSyncRetry(safeAfter);
+      this.#activeCloudSync = null;
+      this.#scheduleCloudSyncRetry(safeAfter, full);
       return;
     }
+    this.#activeCloudSync = { after: safeAfter, full };
     this.#cloudSyncedOnOpen = true;
     const timeoutEntry = {
       after: safeAfter,
+      full,
       // timer: retry rig_revoke.sync if no rig_revoke.batch arrives within 15s
       cancel: this.#fibers.after(15_000, () => {
         if (this.#cloudSyncTimeout !== timeoutEntry) return;
         this.#cloudSyncTimeout = null;
-        this.#scheduleCloudSyncRetry(safeAfter);
+        this.#activeCloudSync = null;
+        this.#scheduleCloudSyncRetry(safeAfter, full);
       }),
     };
     this.#cloudSyncTimeout = timeoutEntry;
@@ -315,7 +343,8 @@ export class Rig {
 
   #maybeSyncCloudRevokes(): void {
     if (this.#closed || this.#cloudSend === null || this.grants.held() || this.workspaces().length === 0) return;
-    this.#sendCloudSync(this.#needsFullCloudSync ? 0 : this.grants.revSeq());
+    if (this.#needsFullCloudSync) this.#sendCloudSync(0, true);
+    else this.#sendCloudSync(this.grants.revSeq(), false);
   }
 
   /// Resolves once all queued inbound cloud revocation frames have finished applying and persisting.
@@ -357,21 +386,21 @@ export class Rig {
       const applied = this.#applyCloudRevokeEntry(ws, frame.signed, frame.chain);
       if (applied === "unregistered") return;
       if (applied === "io_failed") {
-        this.#scheduleCloudSyncRetry(this.grants.revSeq());
+        this.#scheduleCloudSyncRetry(this.grants.revSeq(), false);
         return;
       }
       const saved = await this.grants.saveNow();
       if (!saved) {
-        this.#scheduleCloudSyncRetry(this.grants.revSeq());
+        this.#scheduleCloudSyncRetry(this.grants.revSeq(), false);
         return;
       }
       const cur = this.grants.revSeq();
       if (seq === cur + 1) {
         if (!(await this.grants.advanceRevSeq(seq))) {
-          this.#scheduleCloudSyncRetry(cur);
+          this.#scheduleCloudSyncRetry(cur, false);
         }
       } else if (seq > cur + 1) {
-        this.#sendCloudSync(cur);
+        this.#sendCloudSync(cur, false);
       }
       return;
     }
@@ -379,8 +408,12 @@ export class Rig {
       const after = typeof frame.after === "number" && Number.isSafeInteger(frame.after) && frame.after >= 0 ? frame.after : 0;
       const headSeq = typeof frame.head_seq === "number" && Number.isSafeInteger(frame.head_seq) && frame.head_seq >= 0 ? frame.head_seq : 0;
       const more = frame.more === true;
-      const matchesExpected = this.#expectedSyncAfter === null || this.#expectedSyncAfter === after;
+      const active = this.#activeCloudSync;
+      const matchesExpected = active !== null && active.after === after;
+      const batchIsFull = matchesExpected && active.full;
+      const epoch = this.#cloudSyncEpoch;
       if (matchesExpected) {
+        this.#activeCloudSync = null;
         this.#cloudSyncTimeout?.cancel();
         this.#cloudSyncTimeout = null;
         this.#cloudSyncRetry?.cancel();
@@ -405,41 +438,42 @@ export class Rig {
       }
       if (ioFailed) {
         const saved = appliedAny ? await this.grants.saveNow() : true;
-        if (saved && lastSeq > this.grants.revSeq()) {
-          await this.grants.advanceRevSeq(lastSeq);
+        let retryFrom = after;
+        if (saved) {
+          retryFrom = lastSeq;
+          if (lastSeq > this.grants.revSeq() && !(await this.grants.advanceRevSeq(lastSeq))) {
+            retryFrom = after;
+          }
         }
-        this.#scheduleCloudSyncRetry(saved ? lastSeq : after);
+        if (this.#cloudSyncEpoch === epoch) this.#scheduleCloudSyncRetry(retryFrom, batchIsFull);
         return;
       }
       if (appliedAny && !(await this.grants.saveNow())) {
-        this.#scheduleCloudSyncRetry(after);
+        if (this.#cloudSyncEpoch === epoch) this.#scheduleCloudSyncRetry(after, batchIsFull);
         return;
       }
       if (more) {
         if (lastSeq > this.grants.revSeq()) {
           if (!(await this.grants.advanceRevSeq(lastSeq))) {
-            this.#scheduleCloudSyncRetry(after);
+            if (this.#cloudSyncEpoch === epoch) this.#scheduleCloudSyncRetry(after, batchIsFull);
             return;
           }
         }
-        if (lastSeq > after && matchesExpected) {
-          this.#sendCloudSync(lastSeq);
+        if (matchesExpected && this.#cloudSyncEpoch === epoch) {
+          if (lastSeq > after) this.#sendCloudSync(lastSeq, batchIsFull);
+          else this.#scheduleCloudSyncRetry(after, batchIsFull);
         }
         return;
       }
       const target = Math.max(lastSeq, headSeq);
       if (target > this.grants.revSeq()) {
         if (!(await this.grants.advanceRevSeq(target))) {
-          this.#scheduleCloudSyncRetry(after);
+          if (this.#cloudSyncEpoch === epoch) this.#scheduleCloudSyncRetry(after, batchIsFull);
           return;
         }
       }
-      if (matchesExpected && this.#fullSyncActive) {
-        this.#fullSyncActive = false;
+      if (batchIsFull && this.#cloudSyncEpoch === epoch) {
         this.#needsFullCloudSync = false;
-        this.#expectedSyncAfter = null;
-      } else if (matchesExpected) {
-        this.#expectedSyncAfter = null;
       }
     }
   }

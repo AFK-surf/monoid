@@ -524,3 +524,296 @@ test("Rig cloud mailbox write failure does not advance revSeq or pull next page,
   await fibers.close();
   rmSync(dir, { recursive: true, force: true });
 });
+
+test("Rig full sync after:0 is not hijacked by gap live push or write failure during send=false retry or in-flight pagination", async () => {
+  const WS2 = "02WORKSPACE";
+  const dir = mkdtempSync(join(tmpdir(), "sf-rig-fullsync-guard-"));
+  const clock = testClock();
+  await clock.adjust(START);
+  const fibers = new Fibers("rig-cloud-fullsync-guard", clock.clock);
+  const owner = person("pat");
+
+  writeState(dir, {
+    origin: "https://relay.example",
+    station: RIG,
+    workspace: WS,
+    workspace_name: "Home",
+    name: "build-box",
+    relay_url: "https://relay.example",
+    relay_urls: ["https://relay.example"],
+    grant_keys: [],
+    peers: [],
+    revocations: [],
+    rig: { owner: "pat", owner_email: "pat@example.com", owner_name: "Pat", person: owner.genesis() },
+  });
+  const cloud = new Cloud(dir);
+  const bus = new PeerBus({ sleep: async () => {} });
+  const rig = new Rig({
+    data: dir,
+    cloud,
+    bus,
+    busy: () => false,
+    stop: () => {},
+    running: () => [],
+    fibers,
+  });
+
+  const nowSec = () => Math.floor(fibers.now() / 1000);
+  const mkGrant = (ws: string, req: string, sess: string): Signed<GrantBody> => {
+    const at = nowSec();
+    const timeout: Timeout = { kind: "fixed", seconds: 3600 };
+    return owner.says("grant", {
+      v: 1, sub: "pat", ws, rig: RIG, station: STATION, session: sess, chat: `CHAT/${sess}`,
+      request: req, title: sess, by: "lee@example.com", timeout, at, exp: latest(at, timeout),
+    });
+  };
+  const mkRev = (ws: string, req: string): Signed<RevokeBody> =>
+    owner.says("revoke", { v: 1, sub: "pat", ws, rig: RIG, request: req, at: nowSec() });
+
+  const sent: Json[] = [];
+  let allowSend = true;
+  const send = (frame: Json) => {
+    if (!allowSend) return false;
+    sent.push(frame);
+    return true;
+  };
+  cloud.rigRevokeReceiver!.onOpen(send);
+  cloud.rigRevokeReceiver!.onFrame({ type: "rig_revoke.batch", after: 0, head_seq: 100, more: false, entries: [] }, send);
+  await rig.cloudRevokeSettled();
+  assert.equal(rig.grants.revSeq(), 100);
+
+  // 1. Join WS2 while send() returns false -> arms full sync retry (after: 0, full: true).
+  sent.length = 0;
+  allowSend = false;
+  cloud.update((st) => {
+    st.joined = [
+      {
+        workspace: WS2,
+        workspace_name: "Second",
+        name: "build-box",
+        peers: [],
+        revocations: [],
+        rig: { owner: "pat", owner_email: "pat@example.com", owner_name: "Pat", person: owner.genesis() },
+      },
+    ];
+  });
+  rig.grants.grant(WS2, STATION, mkGrant(WS2, "rq-ws2-70", "s-ws2"), owner.chain);
+  assert.equal(sent.length, 0);
+
+  // During the send=false retry window, a gap live push AND a write failure must NOT hijack the pending after:0 retry to after:100.
+  allowSend = true;
+  const origSaveNow = rig.grants.saveNow.bind(rig.grants);
+  let failSave = true;
+  rig.grants.saveNow = () => (failSave ? Promise.resolve(false) : origSaveNow());
+  cloud.rigRevokeReceiver!.onFrame({ type: "rig_revoke", seq: 101, head_seq: 101, workspace: WS, signed: mkRev(WS, "rq-iofail"), chain: owner.chain }, send);
+  await rig.cloudRevokeSettled();
+  failSave = false;
+  cloud.rigRevokeReceiver!.onFrame({ type: "rig_revoke", seq: 105, head_seq: 105, workspace: WS, signed: mkRev(WS, "rq-gap1"), chain: owner.chain }, send);
+  await rig.cloudRevokeSettled();
+  assert.deepEqual(sent, [], "neither io failure nor gap push hijacked pending after:0 retry");
+
+  // Retry fires after 5s and MUST send after: 0.
+  await clock.adjust(5_000);
+  await settle(3);
+  assert.deepEqual(sent, [{ type: "rig_revoke.sync", after: 0 }]);
+
+  // 2. While after:0 is in flight, a gap live push, write failure, and stray batch(after:100, more:false) must NOT hijack or clear needs_full_sync.
+  sent.length = 0;
+  failSave = true;
+  cloud.rigRevokeReceiver!.onFrame({ type: "rig_revoke", seq: 106, head_seq: 106, workspace: WS, signed: mkRev(WS, "rq-iofail2"), chain: owner.chain }, send);
+  await rig.cloudRevokeSettled();
+  failSave = false;
+  cloud.rigRevokeReceiver!.onFrame({ type: "rig_revoke", seq: 107, head_seq: 107, workspace: WS, signed: mkRev(WS, "rq-gap2"), chain: owner.chain }, send);
+  await rig.cloudRevokeSettled();
+  cloud.rigRevokeReceiver!.onFrame({ type: "rig_revoke.batch", after: 100, head_seq: 107, more: false, entries: [] }, send);
+  await rig.cloudRevokeSettled();
+  assert.deepEqual(sent, [], "in-flight after:0 was not overwritten");
+
+  // Completing the real after:0 -> after:64 -> more:false chain revokes WS2 and clears needsFullCloudSync.
+  cloud.rigRevokeReceiver!.onFrame({
+    type: "rig_revoke.batch",
+    after: 0,
+    head_seq: 107,
+    more: true,
+    entries: [{ seq: 64, workspace: WS, signed: mkRev(WS, "rq-64"), chain: owner.chain }],
+  }, send);
+  await rig.cloudRevokeSettled();
+  assert.deepEqual(sent, [{ type: "rig_revoke.sync", after: 64 }]);
+
+  sent.length = 0;
+  cloud.rigRevokeReceiver!.onFrame({
+    type: "rig_revoke.batch",
+    after: 64,
+    head_seq: 107,
+    more: false,
+    entries: [{ seq: 70, workspace: WS2, signed: mkRev(WS2, "rq-ws2-70"), chain: owner.chain }],
+  }, send);
+  await rig.cloudRevokeSettled();
+  assert.notEqual(rig.grants.refusal(WS2, STATION, "s-ws2"), null);
+  assert.equal(rig.grants.revSeq(), 107);
+
+  // Reconnect in the same process with no new workspace now sends incremental after:107.
+  sent.length = 0;
+  cloud.rigRevokeReceiver!.onClose();
+  cloud.rigRevokeReceiver!.onOpen(send);
+  assert.deepEqual(sent, [{ type: "rig_revoke.sync", after: 107 }]);
+
+  await rig.close();
+  await fibers.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("Rig restart with persisted revSeq=100 and offline-joined WS2 sends after:0 on first open, then incremental on reconnect", async () => {
+  const WS2 = "02WORKSPACE";
+  const dir = mkdtempSync(join(tmpdir(), "sf-rig-restart-sync-"));
+  const clock = testClock();
+  await clock.adjust(START);
+  const fibers = new Fibers("rig-cloud-restart", clock.clock);
+  const owner = person("pat");
+
+  writeState(dir, {
+    origin: "https://relay.example",
+    station: RIG,
+    workspace: WS,
+    workspace_name: "Home",
+    name: "build-box",
+    relay_url: "https://relay.example",
+    relay_urls: ["https://relay.example"],
+    grant_keys: [],
+    peers: [],
+    revocations: [],
+    rig: { owner: "pat", owner_email: "pat@example.com", owner_name: "Pat", person: owner.genesis() },
+  });
+
+  const nowSec = () => Math.floor(fibers.now() / 1000);
+  const mkGrant = (ws: string, req: string, sess: string): Signed<GrantBody> => {
+    const at = nowSec();
+    const timeout: Timeout = { kind: "fixed", seconds: 3600 };
+    return owner.says("grant", {
+      v: 1, sub: "pat", ws, rig: RIG, station: STATION, session: sess, chat: `CHAT/${sess}`,
+      request: req, title: sess, by: "lee@example.com", timeout, at, exp: latest(at, timeout),
+    });
+  };
+  const mkRev = (ws: string, req: string): Signed<RevokeBody> =>
+    owner.says("revoke", { v: 1, sub: "pat", ws, rig: RIG, request: req, at: nowSec() });
+
+  // Process 1: advance revSeq to 100 and persist to grants.json, then shut down.
+  const cloud1 = new Cloud(dir);
+  const rig1 = new Rig({ data: dir, cloud: cloud1, bus: new PeerBus({ sleep: async () => {} }), busy: () => false, stop: () => {}, running: () => [], fibers });
+  assert.equal(await rig1.grants.advanceRevSeq(100), true);
+  await rig1.close();
+
+  // Offline join of WS2 persisted into cloud.json before process 2 starts.
+  writeState(dir, {
+    origin: "https://relay.example",
+    station: RIG,
+    workspace: WS,
+    workspace_name: "Home",
+    name: "build-box",
+    relay_url: "https://relay.example",
+    relay_urls: ["https://relay.example"],
+    grant_keys: [],
+    peers: [],
+    revocations: [],
+    rig: { owner: "pat", owner_email: "pat@example.com", owner_name: "Pat", person: owner.genesis() },
+    joined: [
+      {
+        workspace: WS2,
+        workspace_name: "Second",
+        name: "build-box",
+        peers: [],
+        revocations: [],
+        rig: { owner: "pat", owner_email: "pat@example.com", owner_name: "Pat", person: owner.genesis() },
+      },
+    ],
+  });
+
+  // Process 2: fresh Rig instance loads revSeq=100 from disk; first open MUST send after:0.
+  const cloud2 = new Cloud(dir);
+  const rig2 = new Rig({ data: dir, cloud: cloud2, bus: new PeerBus({ sleep: async () => {} }), busy: () => false, stop: () => {}, running: () => [], fibers });
+  assert.equal(rig2.grants.revSeq(), 100);
+  rig2.grants.grant(WS2, STATION, mkGrant(WS2, "rq-ws2-50", "s-ws2"), owner.chain);
+
+  const sent: Json[] = [];
+  const send = (frame: Json) => {
+    sent.push(frame);
+    return true;
+  };
+  cloud2.rigRevokeReceiver!.onOpen(send);
+  assert.deepEqual(sent, [{ type: "rig_revoke.sync", after: 0 }]);
+
+  // Batch delivers WS2's historical seq=50 revocation and completes full sync.
+  sent.length = 0;
+  cloud2.rigRevokeReceiver!.onFrame({
+    type: "rig_revoke.batch",
+    after: 0,
+    head_seq: 100,
+    more: false,
+    entries: [{ seq: 50, workspace: WS2, signed: mkRev(WS2, "rq-ws2-50"), chain: owner.chain }],
+  }, send);
+  await rig2.cloudRevokeSettled();
+  assert.notEqual(rig2.grants.refusal(WS2, STATION, "s-ws2"), null);
+  assert.equal(rig2.grants.revSeq(), 100);
+
+  // Same-process reconnect without new workspaces uses incremental after:100.
+  sent.length = 0;
+  cloud2.rigRevokeReceiver!.onClose();
+  cloud2.rigRevokeReceiver!.onOpen(send);
+  assert.deepEqual(sent, [{ type: "rig_revoke.sync", after: 100 }]);
+
+  await rig2.close();
+  await fibers.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("RigCloudRevokes arms only one retry timer when send() returns false across multiple queued rows, then drains all once open", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-rig-cloud-rev-single-timer-"));
+  const db = new DatabaseSync(join(dir, "station.db"));
+  const clock = testClock();
+  await clock.adjust(START);
+  const fibers = new Fibers("rig-cloud-rev-single-timer", clock.clock);
+  let timersArmed = 0;
+  const revokes = new RigCloudRevokes({
+    db,
+    after: (ms, f) => {
+      timersArmed++;
+      return fibers.after(ms, f);
+    },
+    now: () => fibers.now(),
+  });
+  const owner = person("pat");
+  const mkRev = (req: string): Signed<RevokeBody> =>
+    owner.says("revoke", { v: 1, sub: "pat", ws: WS, rig: RIG, request: req, at: Math.floor(fibers.now() / 1000) });
+
+  for (let i = 1; i <= 5; i++) revokes.queue(WS, RIG, `rq-${i}`, mkRev(`rq-${i}`), owner.chain);
+  assert.equal(revokes.pendingCount(), 5);
+
+  const sent: string[] = [];
+  let allowSend = false;
+  let sendAttempts = 0;
+  revokes.onOpen((frame) => {
+    sendAttempts++;
+    if (!allowSend) return false;
+    sent.push((frame as { id: string }).id);
+    return true;
+  });
+  assert.equal(sendAttempts, 1, "pump broke on first send()=false");
+  assert.equal(timersArmed, 1, "only 1 retry timer armed for 5 backlogged rows");
+
+  // Retry at 5s while still failing -> still 1 attempt and 1 new retry timer (total 2).
+  await clock.adjust(5_000);
+  await settle(2);
+  assert.equal(sendAttempts, 2);
+  assert.equal(timersArmed, 2);
+
+  // Socket recovers -> next retry at +10s drains all 5 rows in order in one pump.
+  allowSend = true;
+  await clock.adjust(10_000);
+  await settle(2);
+  assert.deepEqual(sent, ["rq-1", "rq-2", "rq-3", "rq-4", "rq-5"]);
+
+  revokes.close();
+  await fibers.close();
+  db.close();
+  rmSync(dir, { recursive: true, force: true });
+});

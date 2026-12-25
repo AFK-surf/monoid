@@ -164,7 +164,7 @@ export class RigCloudRevokes {
       });
       if (!sent) {
         this.#scheduleRetry(k);
-        continue;
+        break;
       }
       // timer: bound wait for `rig_revoke.put.ack` on an open socket before backing off
       const cancelTimeout = this.#after(ACK_TIMEOUT_MS, () => {
