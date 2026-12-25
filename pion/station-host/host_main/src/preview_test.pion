@@ -4,6 +4,7 @@ import "host_upkeep"
 
 extern "C" fn pipe(fds : Ptr) -> Int
 extern "C" fn close(fd : Int) -> Int
+extern "C" fn host_test_tcp_listen_ipv6_loopback(out_port : Ptr) -> Int
 
 test "preview upstream head strips Authorization, Proxy-Authorization, and X-Stillfail headers" {
   let headers = [
@@ -86,6 +87,90 @@ test "preview host_tcp_connect_cancellable aborts immediately on CancelToken and
   let _ = close(ca_r)
   let _ = close(ca_w)
   ptr_free(ca_fds)
+}
+
+test "preview host_tcp_connect_cancellable and proxy_one reach IPv6-only loopback servers" (w : World) {
+  // Bind a real IPv6-only loopback listener on [::1]:0 whose 127.0.0.1 side has no listener.
+  let mut v6_lfd = -1
+  let mut v6_port = 0
+  let pbuf = ptr_alloc(4L)
+  for _ in 0..<8 {
+    let lfd = host_test_tcp_listen_ipv6_loopback(pbuf)
+    if lfd == -2 {
+      // Skip gracefully only when IPv6 loopback is unavailable (EADDRNOTAVAIL / EAFNOSUPPORT).
+      ptr_free(pbuf)
+      return
+    }
+    debug_assert(lfd >= 0, "bind IPv6 loopback listener")
+    let port = ptr_read_i32(pbuf, 0L)
+    let v4_probe = tcp_connect(w, "127.0.0.1", port)
+    if v4_probe >= 0 {
+      let _ = tcp_close(w, v4_probe)
+      let _ = tcp_close(w, lfd)
+      continue
+    }
+    v6_lfd = lfd
+    v6_port = port
+    break
+  }
+  ptr_free(pbuf)
+  debug_assert(v6_lfd >= 0 && v6_port > 0, "bound IPv6-only loopback port")
+  let listen_fd = v6_lfd
+
+  // Serve two sequential connections on [::1]:v6_port:
+  // 1) direct host_tcp_connect_cancellable probe
+  // 2) full proxy_one HTTP request returning 200 OK with body
+  scope(w, fn(s) {
+    spawn(s, fn(w2 : World) -> Unit {
+      for i in 0..<2 {
+        let up_fd = tcp_accept(w2, listen_fd)
+        if up_fd < 0 { return }
+        if i == 1 {
+          let _ = tcp_read(w2, up_fd, 4096)
+          let _ = tcp_write(w2, up_fd, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 10\r\nConnection: close\r\n\r\nipv6-hello")
+        }
+        let _ = tcp_close(w2, up_fd)
+      }
+    })
+
+    // 1) Direct host_tcp_connect_cancellable must fall back to [::1] and succeed.
+    let direct_fd = host_tcp_connect_cancellable(v6_port, -1, 5000)
+    if direct_fd < 0 {
+      // Unblock the accept loop before panicking so scope exits cleanly.
+      for _ in 0..<2 {
+        let poke = host_tcp_connect_host("::1".as_cstr(), v6_port, -1, 1000)
+        if poke >= 0 { let _ = tcp_close(w, poke) }
+      }
+      panic("host_tcp_connect_cancellable failed to connect to IPv6-only loopback: " + direct_fd.to_string())
+    }
+    let _ = tcp_close(w, direct_fd)
+
+    // 2) Full proxy_one against [::1]:v6_port must return 200 OK with body (not 502 Bad Gateway).
+    let cl_lfd = tcp_listen(w, "127.0.0.1", 0)
+    debug_assert(cl_lfd >= 0, "client loopback listener")
+    let cl_port = tcp_local_port(w, cl_lfd)
+    let cl_read_fd = tcp_connect(w, "127.0.0.1", cl_port)
+    debug_assert(cl_read_fd >= 0, "client reader connected")
+    let cl_write_fd = tcp_accept(w, cl_lfd)
+    debug_assert(cl_write_fd >= 0, "client writer accepted")
+    let _ = tcp_close(w, cl_lfd)
+
+    let stop = host_runtime::CancelToken::new()
+    proxy_one(w, cl_write_fd, Bytes::new(0), stop, "", v6_port, "/check", "GET", [], 0L, false, "en")
+    let _ = tcp_close(w, cl_write_fd)
+
+    let sb = StringBuilder()
+    while true {
+      let chunk = tcp_read(w, cl_read_fd, 4096)
+      if chunk == "" { break }
+      sb.write_string(chunk)
+    }
+    let _ = tcp_close(w, cl_read_fd)
+    let resp = sb.to_string()
+    debug_assert(resp.starts_with("HTTP/1.1 200 OK\r\n"), "expected 200 OK from IPv6 preview upstream, got: " + resp)
+    debug_assert(resp.ends_with("\r\n\r\nipv6-hello"), "expected ipv6-hello body, got: " + resp)
+  })
+  let _ = tcp_close(w, v6_lfd)
 }
 
 test "search_cache_key isolates workspace and home flag across rapid switches" {

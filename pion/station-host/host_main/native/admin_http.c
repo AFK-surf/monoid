@@ -190,19 +190,17 @@ static int64_t host_mono_ms(void) {
   return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
 }
 
-// Non-blocking, cancel-aware loopback TCP connect (127.0.0.1:port).
-// Returns >=0 connected non-blocking fd, -2 if cancelled, -1 on failure/timeout.
-int host_tcp_connect_cancellable(int port, int cancel_fd, int timeout_ms) {
-  if (port <= 0 || port > 65535) return -1;
+static int host_tcp_dial_addr(const struct sockaddr *addr, socklen_t addrlen, int family,
+                              int cancel_fd, int timeout_ms, int64_t deadline) {
   if (cancel_fd >= 0) {
     struct pollfd cp = { .fd = cancel_fd, .events = POLLIN, .revents = 0 };
     if (poll(&cp, 1, 0) > 0 && (cp.revents & (POLLIN | POLLHUP | POLLERR))) return -2;
   }
 #if defined(SOCK_NONBLOCK) && defined(SOCK_CLOEXEC)
-  int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  int fd = socket(family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
   if (fd < 0) return -1;
 #else
-  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  int fd = socket(family, SOCK_STREAM, 0);
   if (fd < 0) return -1;
   if (fcntl(fd, F_SETFD, FD_CLOEXEC) != 0 || host_fd_set_nonblocking(fd) != 0) {
     close(fd);
@@ -213,23 +211,21 @@ int host_tcp_connect_cancellable(int port, int cancel_fd, int timeout_ms) {
   (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
 #endif
 #endif
-  struct sockaddr_in addr;
-  memset(&addr, 0, sizeof(addr));
-  addr.sin_family = AF_INET;
-  addr.sin_port = htons((uint16_t)port);
-  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+  int rc = connect(fd, addr, addrlen);
   if (rc == 0) return fd;
   if (errno != EINPROGRESS) {
     close(fd);
     return -1;
   }
-  int64_t deadline = host_mono_ms() + (timeout_ms > 0 ? (int64_t)timeout_ms : 0);
   for (;;) {
-    int rem = timeout_ms > 0 ? (int)(deadline - host_mono_ms()) : 0;
-    if (timeout_ms > 0 && rem <= 0) {
-      close(fd);
-      return -1;
+    int rem = 0;
+    if (timeout_ms > 0) {
+      int64_t left = deadline - host_mono_ms();
+      if (left <= 0) {
+        close(fd);
+        return -1;
+      }
+      rem = left > INT32_MAX ? INT32_MAX : (int)left;
     }
     struct pollfd pfs[2];
     pfs[0].fd = fd;
@@ -266,6 +262,29 @@ int host_tcp_connect_cancellable(int port, int cancel_fd, int timeout_ms) {
       return fd;
     }
   }
+}
+
+// Non-blocking, cancel-aware loopback TCP connect (127.0.0.1:port, falling back to [::1]:port).
+// Returns >=0 connected non-blocking fd, -2 if cancelled, -1 on failure/timeout.
+int host_tcp_connect_cancellable(int port, int cancel_fd, int timeout_ms) {
+  if (port <= 0 || port > 65535) return -1;
+  int64_t deadline = host_mono_ms() + (timeout_ms > 0 ? (int64_t)timeout_ms : 0);
+  struct sockaddr_in addr4;
+  memset(&addr4, 0, sizeof(addr4));
+  addr4.sin_family = AF_INET;
+  addr4.sin_port = htons((uint16_t)port);
+  addr4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  int fd = host_tcp_dial_addr((const struct sockaddr *)&addr4, (socklen_t)sizeof(addr4), AF_INET,
+                              cancel_fd, timeout_ms, deadline);
+  if (fd >= 0 || fd == -2) return fd;
+  if (timeout_ms > 0 && host_mono_ms() >= deadline) return -1;
+  struct sockaddr_in6 addr6;
+  memset(&addr6, 0, sizeof(addr6));
+  addr6.sin6_family = AF_INET6;
+  addr6.sin6_port = htons((uint16_t)port);
+  addr6.sin6_addr = in6addr_loopback;
+  return host_tcp_dial_addr((const struct sockaddr *)&addr6, (socklen_t)sizeof(addr6), AF_INET6,
+                            cancel_fd, timeout_ms, deadline);
 }
 
 // Non-blocking, cancel-aware write. Returns 0 on success, -3 if cancelled, -2 on timeout, -1 on error.
@@ -557,18 +576,27 @@ static int admin_dial(const struct sockaddr *to, int to_len, int family, int can
 
 static int admin_cancelled(int cancel_fd) { return cancel_fd >= 0 && admin_wait(-1, 0, cancel_fd, 0) == 2; }
 
-// Non-blocking, cancel-aware loopback TCP connect (127.0.0.1:port).
+// Non-blocking, cancel-aware loopback TCP connect (127.0.0.1:port, falling back to [::1]:port).
 // Returns >=0 connected non-blocking fd, -2 if cancelled, -1 on failure/timeout.
 int host_tcp_connect_cancellable(int port, int cancel_fd, int timeout_ms) {
   if (port <= 0 || port > 65535 || !admin_wsa()) return -1;
   if (admin_cancelled(cancel_fd)) return -2;
-  struct sockaddr_in addr;
-  memset(&addr, 0, sizeof(addr));
-  addr.sin_family = AF_INET;
-  addr.sin_port = htons((uint16_t)port);
-  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   int64_t deadline = host_mono_ms() + (timeout_ms > 0 ? (int64_t)timeout_ms : 0);
-  return admin_dial((struct sockaddr *)&addr, (int)sizeof addr, AF_INET, cancel_fd, deadline);
+  struct sockaddr_in addr4;
+  memset(&addr4, 0, sizeof(addr4));
+  addr4.sin_family = AF_INET;
+  addr4.sin_port = htons((uint16_t)port);
+  addr4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  int fd = admin_dial((const struct sockaddr *)&addr4, (int)sizeof addr4, AF_INET, cancel_fd, deadline);
+  if (fd >= 0 || fd == -2) return fd;
+  if (admin_cancelled(cancel_fd)) return -2;
+  if (timeout_ms > 0 && host_mono_ms() >= deadline) return -1;
+  struct sockaddr_in6 addr6;
+  memset(&addr6, 0, sizeof(addr6));
+  addr6.sin6_family = AF_INET6;
+  addr6.sin6_port = htons((uint16_t)port);
+  if (InetPtonA(AF_INET6, "::1", &addr6.sin6_addr) != 1) return -1;
+  return admin_dial((const struct sockaddr *)&addr6, (int)sizeof addr6, AF_INET6, cancel_fd, deadline);
 }
 
 // Non-blocking, cancel-aware write. Returns 0 on success, -3 if cancelled, -2 on timeout, -1 on error.
