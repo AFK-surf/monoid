@@ -130,6 +130,9 @@ fn cdt_make(c : CdtCase) -> (String, String, String) -> Result[base_codec::Json,
   }
 }
 
+// Long after anything a test writes, by the disk's clock.
+let CDT_LATE : Int64 = 9000000000000L
+
 fn cdt_prune(c : CdtCase, make : (String, String, String) -> Result[base_codec::Json, String], now : Int64 = 100000L) -> Result[Bool, String] {
   prune_kept(c.gate, c.data, c.root, RW3_HOME, CDT_ORIGIN, make, fn() -> Int64 { now }, fn(_ : Int64) -> Bool { true })
 }
@@ -311,7 +314,7 @@ test "deleted chats: a stop at any step leaves a copy that restores, and is take
     prunes.take_up(c.data, c.root)
     debug_assert(prunes.next([]) == Some(RW3_HOME + "\n" + CDT_ORIGIN), step + ": taken up")
     debug_assert(station_sys::read_dir(c.data + "/replica").unwrap_or([]).length() == 0, step + ": what was made is gone")
-    debug_assert(live_ok(cdt_prune(c, cdt_make(c))), step + ": something was left")
+    debug_assert(live_ok(cdt_prune(c, cdt_make(c), now=CDT_LATE)), step + ": something was left")
     debug_assert(!cdt_says(c, "chat:gone") && !cdt_says(c, "only gone has this"), step + ": nothing of it now")
     debug_assert(cdt_restored(c, "after") == CDT_LEFT, step + ": the rest whole")
     let again = CopyPrunes::new()
@@ -357,7 +360,7 @@ test "deleted chats: what no head names goes a few at a time under the writers' 
     gone.push(hash)
   }
   let there = fn() -> Int { let mut n = 0; for h in gone { if rw3_exists(cdt_dir(c) + "/files/" + h) { n += 1 } }; n }
-  let unnamed = live_ok(unnamed_of(c.root, RW3_HOME, CDT_ORIGIN, 100000L)).0
+  let unnamed = live_ok(unnamed_of(c.root, RW3_HOME, CDT_ORIGIN, CDT_LATE, Map::new())).0
   debug_assert(unnamed.length() == 200, "those and no other: " + unnamed.length().to_string())
   let mut holds = 0
   let mut left = 0
@@ -372,7 +375,7 @@ test "deleted chats: what no head names goes a few at a time under the writers' 
   }, pause)
   debug_assert(stopped is Err(_) && there() == 200 - 2 * UNNAMED_AT_ONCE, "no further")
   debug_assert(left == 2, "left to others between holds: " + left.to_string())
-  live_ok(unnamed_dropped(c.root, live_ok(unnamed_of(c.root, RW3_HOME, CDT_ORIGIN, 100000L)).0, fn(f : () -> Result[Unit, String]) -> Result[Unit, String] { f() }, fn(_ : Int64) -> Bool { true }))
+  live_ok(unnamed_dropped(c.root, live_ok(unnamed_of(c.root, RW3_HOME, CDT_ORIGIN, CDT_LATE, Map::new())).0, fn(f : () -> Result[Unit, String]) -> Result[Unit, String] { f() }, fn(_ : Int64) -> Bool { true }))
   debug_assert(there() == 0 && cdt_restored(c, "after") == CDT_ALL, "all of them, and nothing else")
   cdt_end(c)
 }
@@ -429,7 +432,7 @@ test "deleted chats: a copy handed here by a station that never heard of them lo
   debug_assert(live_ok(deleted_kept(c.root, RW3_HOME, CDT_ORIGIN)).due, "due again before it was put")
   put("head", "head.json", rw3_read_bytes(c.made + "/head.json"))
   debug_assert(h.prunes.next([]).is_some(), "looked at with the head")
-  debug_assert(live_ok(prune_kept(h.writes, c.data, c.root, RW3_HOME, CDT_ORIGIN, cdt_make(c), fn() -> Int64 { 200000L }, fn(_ : Int64) -> Bool { true })), "taken out again")
+  debug_assert(live_ok(prune_kept(h.writes, c.data, c.root, RW3_HOME, CDT_ORIGIN, cdt_make(c), fn() -> Int64 { CDT_LATE }, fn(_ : Int64) -> Bool { true })), "taken out again")
   debug_assert(!cdt_says(c, "chat:gone") && cdt_restored(c, "after") == CDT_LEFT, "gone for good")
   // (the list goes to the next: a third with the old copy, which it is told to write anew first)
   let third = CdtCase::{ ..c, data: c.base + "/third", root: c.base + "/third/replicas", gate: kept_write_gate_new() }

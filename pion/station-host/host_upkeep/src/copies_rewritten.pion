@@ -12,6 +12,9 @@ import "station_replica"
 
 // How long a station is left out for, unless it says hello before (`heard_on`): as one updated does.
 let HAND_SHUT_MS : Int64 = 86400000L
+// How long a station may say it has yet to write its copy anew before another is taken instead: three times as long as
+// one writing may take (`PRUNE_MS`).
+let HAND_SLOW_MS : Int64 = 3L * PRUNE_MS
 let HELD_APART : String = "a copy as new is held there that this one cannot take the place of"
 
 // What the lists of two copies of a station say, once each was told the other's.
@@ -24,8 +27,10 @@ enum Lists {
   Done
   // Not so yet: `true` where the station there is still to do it.
   Owing(Bool)
-  // The copy here cannot be written anew, and all of it was found there as it is before that station was told what to
-  // take out (`whole_there`): what it lacks since is what it took out.
+  // The copy here cannot be written anew; the one there was, without the same chats, and before that station was told of
+  // them it was found to hold all of the one here as it is (`whole_there`). What the head there no longer names is what
+  // was only the deleted chats': no head as new is put over another, one at the same point of the same run says the
+  // same, and a writing anew leaves out nothing else (builders_replica's `prune_copy`).
   Seen
   // One from before such lists; `true` where the copy here still has a chat it must not be handed.
   Before(Bool)
@@ -36,7 +41,7 @@ enum Lists {
 // next to do, rather than stay with a station that is leaving; never to one from before such lists, which would keep
 // what was deleted for good. While the copy here is still to be written anew the station there is told nothing before it
 // was seen to hold all of it (`tell`): once it has written its own anew the two no longer compare.
-fn CopiesHandle::deleted_shared(self : CopiesHandle, root : String, ws : String, origin : String, ask : (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed], tell~ : Bool = true) -> Result[Lists, Failed] {
+fn CopiesHandle::deleted_shared(self : CopiesHandle, root : String, ws : String, origin : String, ask : (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed], tell~ : Bool = true, peer~ : String = "") -> Result[Lists, Failed] {
   let failed = fn(why : String) -> Failed { Failed::{ refused: false, why: why, unreached: false } }
   let mine = match deleted_kept(root, ws, origin) { Ok(l) => l; Err(e) => return Err(failed(e)) }
   let theirs = deleted_there(ask, ws, origin, if tell || !mine.due { mine.sessions } else { [] }, known=mine.sessions)?
@@ -48,18 +53,31 @@ fn CopiesHandle::deleted_shared(self : CopiesHandle, root : String, ws : String,
   }
   Ok(match theirs {
     None => if mine.sessions.length() == 0 { Lists::Clean } else { Lists::Before(mine.due) }
-    Some(l) => if mine.sessions.length() == 0 { Lists::Clean } else if l.due || l.sessions.length() != mine.sessions.length() { Lists::Owing(l.due) } else if mine.due { Lists::Owing(false) } else { Lists::Done }
+    Some(l) => if mine.sessions.length() == 0 { Lists::Clean } else if l.due || l.sessions.length() != mine.sessions.length() { Lists::Owing(l.due) } else if !mine.due { Lists::Done } else if whole_there(root, ws, origin, peer) { Lists::Seen } else { Lists::Owing(false) }
   })
+}
+
+// Whether head `t`, as far or further on, is known to go on from head `g` (places.ts `goesOnFrom`): `t` names `g`'s last run, begun
+// where `g` says, and that run goes on in `t` at least as far as `g`. A run history cut short, or a head naming no run,
+// is no evidence.
+fn goes_on_from(t : station_replica::Head, g : station_replica::Head) -> Bool {
+  if g.runs.length() == 0 { return false }
+  let last = g.runs[g.runs.length() - 1]
+  let mut i = -1
+  for j in 0..<t.runs.length() { if t.runs[j].run == last.run { i = j; break } }
+  if i < 0 || t.runs[i].from != last.from { return false }
+  let end = if i + 1 < t.runs.length() { t.runs[i + 1].from - 1L } else { t.to }
+  last.from <= g.to && g.to <= end
 }
 
 // Whether head `th` says as much as `mh` whatever its batches are named.
 fn written_apart(mh : station_replica::Head, th : station_replica::Head, lists : Lists) -> Bool {
   let may = match lists { Done => true; Seen => !station_replica::same_batches(mh.batches, th.batches); _ => false }
-  may && !mh.partial && !th.partial && th.to >= mh.to
+  may && !mh.partial && !th.partial && th.to >= mh.to && goes_on_from(th, mh)
 }
 
 // The stations that held all of the copy here, as its heads are now, `<copy>/whole.json`: kept over a restart, as the
-// others it goes to may take days.
+// others it goes to may take days. One that does not read says none.
 fn whole_noted(root : String, ws : String, origin : String) -> Result[(String, Array[String]), String] {
   let heads = crypto::sha256_hex(heads_kept(root, ws, origin)?.to_bytes())
   match read_under(root, ws + "/" + origin + "/whole.json", HEAD_MOST)? {
@@ -83,18 +101,16 @@ fn whole_note(root : String, ws : String, origin : String, peer : String) -> Res
 }
 
 // A copy that cannot be written anew here, just found whole at `peer`: that noted, then `peer` told what to take out of
-// it. Where anything fails nothing is let go here, and it is gone on with from the note.
-fn CopiesHandle::seen_told(self : CopiesHandle, root : String, ws : String, origin : String, peer : String, ask : (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed]) -> Result[Lists, Failed] {
-  match whole_note(root, ws, origin, peer) { Ok(_) => (); Err(why) => return Err(Failed::{ refused: false, why: why, unreached: false }) }
-  let said = self.deleted_shared(root, ws, origin, ask)?
-  Ok(match said { Wait => Lists::Wait; Before(_) => said; _ => Lists::Seen })
+// it: the copy here goes only once a later look finds that done (`Lists::Seen`). Untold where it cannot be noted.
+fn CopiesHandle::seen_told(self : CopiesHandle, root : String, ws : String, origin : String, peer : String, ask : (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed]) -> Option[Failed] {
+  match whole_note(root, ws, origin, peer) { Ok(_) => (); Err(why) => return Some(Failed::{ refused: false, why: why, unreached: false }) }
+  match self.deleted_shared(root, ws, origin, ask, peer=peer) { Ok(_) => None; Err(f) => Some(f) }
 }
 
-// Of what a head there names, whether all that is kept here is there too.
-fn names_there(named : Map[String, Int64], mine : Map[String, Bool], theirs : HeldNames, by : Comparing) -> Bool {
-  let both : Array[String] = []
-  for f in named.keys() { if mine.contains(f) { both.push(f) } }
-  by.all_in(both, theirs.files)
+// Whether every file a head there names is there.
+fn named_there(th : station_replica::Head, theirs_tf : (station_replica::Head) -> Option[Map[String, Int64]], theirs : HeldNames, by : Comparing) -> Bool {
+  if !by.all_in(th.files.keys(), theirs.files) || !by.all_in(th.light().keys(), theirs.files) { return false }
+  match theirs_tf(th) { Some(chunks) => by.all_in(chunks.keys(), theirs.files); None => false }
 }
 
 // Whether a generation is held there that is as new as this one's in other batches and not known to be as good: no head
@@ -131,18 +147,36 @@ fn Copies::hand_keepers(self : Copies, ws : String, origin : String, roster : Ar
   keepers_for_origin(ws, origin, open)
 }
 
-// A handover to `peer` that failed for a copy held there apart: whether `peer` was left out for it, else that copy is
-// still to be written anew.
-fn Copies::hand_shut(self : Copies, ws : String, origin : String, peer : String, lists : Lists, now : Int64) -> Bool {
-  if lists is Owing(true) { return false }
+// A station asked again while a copy (`key`) is to be written anew there, or here: how long until the next time, twice as
+// long each up to RETRY_MOST_MS, and since when that is so. Not asked for a while, it begins again.
+fn CopyPrunes::slower(self : CopyPrunes, key : String, now : Int64) -> (Int64, Int64) {
+  self.waiting.with_lock(fn(q) {
+    let (since, tries) = match q.slow.get(key) { Some((since, last, tries)) if now - last <= 2L * RETRY_MOST_MS => (since, tries); _ => (now, 0) }
+    q.slow.set(key, (since, now, tries + 1))
+    let wait = RETRY_MS * (1L << (if tries > 7 { 7 } else { tries }))
+    (if wait > RETRY_MOST_MS { RETRY_MOST_MS } else { wait }, since)
+  })
+}
+
+// `peer` has yet to write its copy anew: how long until it is asked again; None where it was left out, having had long
+// enough.
+fn Copies::hand_slow(self : Copies, ws : String, origin : String, peer : String, now : Int64) -> Option[Int64] {
+  let (wait, since) = self.handle.prunes.slower(ws + "\n" + origin + "\n" + peer, now)
+  if now - since < HAND_SLOW_MS { return Some(wait) }
+  self.hand_shut(ws, origin, peer, Lists::Owing(true), now)
+  None
+}
+
+// A handover to `peer` that failed for a copy held there apart: `peer` is left out for a while.
+fn Copies::hand_shut(self : Copies, ws : String, origin : String, peer : String, lists : Lists, now : Int64) -> Unit {
   let why = match lists {
+    Owing(true) => "has not written its own anew without the chats deleted for " + (HAND_SLOW_MS / 60000L).to_string() + " minutes"
     Before(_) => "is from before chats deleted are told: update it"
     Owing(_) => "keeps one as new, and the one here could not be written anew without the chats deleted"
     _ => "keeps one as new that does not have all this one has"
   }
   self.handle.prunes.shut_out(ws + "\n" + origin + "\n" + peer, now + HAND_SHUT_MS,
     "WARN: copies: the copy of " + origin + " is not handed to station " + peer + ", which " + why + "; it stays here unless others take it")
-  true
 }
 
 fn CopyPrunes::is_shut(self : CopyPrunes, key : String, now : Int64) -> Bool {
@@ -150,7 +184,7 @@ fn CopyPrunes::is_shut(self : CopyPrunes, key : String, now : Int64) -> Bool {
 }
 
 fn CopyPrunes::shut_out(self : CopyPrunes, key : String, until : Int64, note : String) -> Unit {
-  self.waiting.with_lock(fn(q) { q.shut.set(key, until); q.notes.push(note) })
+  self.waiting.with_lock(fn(q) { let _ = q.slow.remove(key); q.shut.set(key, until); q.notes.push(note) })
   if self.woken.fetch_add(1) == 0 { let _ = self.wake.send(true) }
 }
 

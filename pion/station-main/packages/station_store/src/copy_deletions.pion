@@ -9,6 +9,11 @@
 // What was asked again for lateness alone (`again`) asks for no more when late itself, or two stations never up together
 // would have each other asked for good. So it ends: each station owed a deletion first can start one such round, and
 // `had` is said only by one that just took the chat out of its copy.
+//
+// What this holds to is one such handover, not two or more in a row: B hands the copy to C, then C back to B, each just
+// while this station is off or cannot reach the one it goes to, and no other station that keeps a copy knows of the
+// deletion. The second is then asked about no more, and the old copy stays with the chat in it. To hold to any number,
+// stations with no copy would have to remember every deletion for good.
 
 import "base_codec"
 import "sql_db"

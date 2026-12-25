@@ -37,20 +37,27 @@ fn deletion_signed(seed : Bytes, ws : String, origin : String, key : String, cre
   }
 }
 
-// Those of `list` that `origin` signed; one of `known` was looked at before.
-fn deletions_signed_by(origin : String, ws : String, list : Array[DeletedChat], known : Array[DeletedChat]) -> Array[DeletedChat] {
-  let id = match crypto::hex_to_bytes(origin) { Some(b) if b.length() == 32 => b; _ => return [] }
-  let before : Map[String, Bool] = Map::new()
-  for d in known { before.set(d.named(), true) }
+// Those of `list` that `origin` signed, each once, and whether all of it was; one of `known`, signature and all, was
+// looked at before.
+fn deletions_signed_by(origin : String, ws : String, list : Array[DeletedChat], known : Array[DeletedChat]) -> (Array[DeletedChat], Bool) {
+  let id = match crypto::hex_to_bytes(origin) { Some(b) if b.length() == 32 => b; _ => return ([], list.length() == 0) }
+  let before : Map[String, String] = Map::new()
+  for d in known { before.set(d.named(), d.sig) }
   let out : Array[DeletedChat] = []
+  let taken : Map[String, Bool] = Map::new()
+  let mut all = true
   for d in list {
-    let by_it = before.contains(d.named()) || match crypto::hex_to_bytes(d.sig) {
+    let by_it = before.get(d.named()) == Some(d.sig) || match crypto::hex_to_bytes(d.sig) {
       Some(sig) if sig.length() == 64 => crypto::ed25519_verify(id, deletion_bytes(ws, origin, d.key, d.created), sig)
       _ => false
     }
-    if by_it { out.push(d) }
+    if !by_it { all = false }
+    if by_it && !taken.contains(d.named()) {
+      taken.set(d.named(), true)
+      out.push(d)
+    }
   }
-  out
+  (out, all)
 }
 
 fn deleted_chats_of(j : base_codec::Json) -> Result[Array[DeletedChat], String] {
@@ -112,7 +119,7 @@ fn copy_kept(root : String, ws : String, origin : String) -> Result[Bool, String
 // of. How many were new; None where no copy is kept, which has nothing to remember them by.
 fn deleted_asked(gate : Mutex[Map[String, (Int, Int64, Int64)]], root : String, ws : String, origin : String, more : Array[DeletedChat]) -> Result[Option[Int], String] {
   if !copy_kept(root, ws, origin)? { return Ok(None) }
-  if deletions_signed_by(origin, ws, more, deleted_kept(root, ws, origin)?.sessions).length() != more.length() { return Err("a deletion its station did not sign") }
+  if !deletions_signed_by(origin, ws, more, deleted_kept(root, ws, origin)?.sessions).1 { return Err("a deletion its station did not sign") }
   deleted_add(gate, root, ws, origin, more)
 }
 

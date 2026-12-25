@@ -26,7 +26,7 @@ let PRUNE_TRIES : Int = 4
 let UNNAMED_AT_ONCE : Int = 64
 // How long the gate is left between two holds: one taken again at once is had by none of those waiting for it.
 let UNNAMED_PAUSE_MS : Int64 = 2L
-// How long after its last write a generation with no head yet is taken for one still being sent.
+// How long after the last write what no head names is taken for something still being sent.
 let ARRIVING_MS : Int64 = 86400000L
 // How long before a copy waiting for that alone is read again.
 let ARRIVING_LOOK_MS : Int64 = 3600000L
@@ -127,37 +127,46 @@ fn pruned_switch(root : String, ws : String, origin : String, p : Pruned, head :
   whole_sys(root, ws + "/" + origin + "/" + p.gen + "/head.json", head)
 }
 
-// Every batch no head names, and, where a head is there to say what is needed, every file none does. A generation with
-// no head is no copy to restore from, only the start of one: while it is still being sent (second: whether one is) its
-// batches stay, and every file, as what it needs is not said yet.
-fn unnamed_of(root : String, ws : String, origin : String, now : Int64) -> Result[(Array[String], Bool), String] {
+// What the heads of a copy name, by path.
+fn named_of(root : String, ws : String, origin : String) -> Result[Map[String, Bool], String] {
+  let base = ws + "/" + origin
+  let out : Map[String, Bool] = Map::new()
+  for gen in names_strict(root, base)? {
+    if !station_replica::is_gen(gen) { continue }
+    if let Some(h) = strict_head(root, ws, origin, gen)? { for b in h.batches { out.set(base + "/" + gen + "/log/" + b, true) } }
+  }
+  for f in kept_files_named(root, ws, origin, "")?.keys() { out.set(base + "/files/" + f, true) }
+  Ok(out)
+}
+
+// Every batch no head names, and, where a head is there to say what is needed, every file none does, that may go now:
+// what the heads just replaced named (`was`), and the rest once nothing of it was written for `ARRIVING_MS`. Files and
+// batches are sent before the head that names them, so till then it is taken for something still being sent (second:
+// whether any is); a stop between a head and the letting go leaves it to that too.
+fn unnamed_of(root : String, ws : String, origin : String, now : Int64, was : Map[String, Bool]) -> Result[(Array[String], Bool), String] {
   let base = ws + "/" + origin
   let written = fn(path : String) -> Int64 { stat(root + "/" + path).mtime }
   let mut heads = 0
   let out : Array[String] = []
-  let begun : Array[String] = []
+  let rest : Array[String] = []
+  let unnamed = fn(at : String) -> Unit { (if was.contains(at) { out } else { rest }).push(at) }
   for gen in names_strict(root, base)? {
     if !station_replica::is_gen(gen) { continue }
     let named : Map[String, Bool] = Map::new()
     let head = strict_head(root, ws, origin, gen)?
     if let Some(h) = head { heads += 1; for b in h.batches { named.set(b, true) } }
     for b in names_strict(root, base + "/" + gen + "/log")? {
-      if station_replica::is_batch(b) && !named.contains(b) { (if head.is_some() { out } else { begun }).push(base + "/" + gen + "/log/" + b) }
+      if station_replica::is_batch(b) && !named.contains(b) { unnamed(base + "/" + gen + "/log/" + b) }
     }
   }
-  let files : Array[String] = []
-  if heads > 0 || begun.length() > 0 {
+  if heads > 0 {
     let live = kept_files_named(root, ws, origin, "")?
-    for f in names_strict(root, base + "/files")? { if station_replica::is_hash(f) && !live.contains(f) { files.push(base + "/files/" + f) } }
+    for f in names_strict(root, base + "/files")? { if station_replica::is_hash(f) && !live.contains(f) { unnamed(base + "/files/" + f) } }
   }
-  if begun.length() > 0 {
-    let mut last = 0L
-    for at in begun { let t = written(at); if t > last { last = t } }
-    for at in files { let t = written(at); if t > last { last = t } }
-    if now - last < ARRIVING_MS { return Ok((out, true)) }
-    for at in begun { out.push(at) }
-  }
-  if heads > 0 { for f in files { out.push(f) } }
+  let mut last = 0L
+  for at in rest { let t = written(at); if t > last { last = t } }
+  if rest.length() > 0 && now - last < ARRIVING_MS { return Ok((out, true)) }
+  for at in rest { out.push(at) }
   Ok((out, false))
 }
 
@@ -246,6 +255,7 @@ fn prune_once(
     if !station_sys::mkdir_p(out) { return Err("cannot write " + work) }
     match pruned_of(gen, out, make(root + "/" + base + "/" + gen, out, asked)?) { Some(p) => made.push(p); None => () }
   }
+  let was = if made.length() > 0 { named_of(root, ws, origin)? } else { Map::new() }
   let key = ws + "\n" + origin
   if !kept_write_begin_from(gate, key, seq) { return Err(COPY_CHANGED) }
   let put = fn() -> Result[Unit, String] {
@@ -256,7 +266,7 @@ fn prune_once(
       alone(fn() -> Result[Unit, String] { pruned_switch(root, ws, origin, p, head) })?
       on_had()
     }
-    let (gone, arriving) = unnamed_of(root, ws, origin, now)?
+    let (gone, arriving) = unnamed_of(root, ws, origin, now, was)?
     if gone.length() > 0 { on_had() }
     unnamed_dropped(root, gone, alone, wait)?
     if arriving { return Err(COPY_ARRIVING) }
@@ -319,6 +329,8 @@ struct PruneAsks {
   stuck : Map[String, Bool]
   // Stations a copy is not handed to for now (`ws\norigin\nstation`: until when), and what is to be said of that.
   shut : Map[String, Int64]
+  // The stations asked again and again while they have a copy to write anew: since when, the last time, how often.
+  slow : Map[String, (Int64, Int64, Int)]
   mut notes : Array[String]
   mut closed : Bool
 }
@@ -330,7 +342,7 @@ pub struct CopyPrunes {
 }
 
 pub fn CopyPrunes::new() -> CopyPrunes {
-  CopyPrunes::{ waiting: Mutex::new(PruneAsks::{ order: [], asks: Map::new(), stuck: Map::new(), shut: Map::new(), notes: [], closed: false }), wake: Channel::new(1), woken: AtomicInt::new(0) }
+  CopyPrunes::{ waiting: Mutex::new(PruneAsks::{ order: [], asks: Map::new(), stuck: Map::new(), shut: Map::new(), slow: Map::new(), notes: [], closed: false }), wake: Channel::new(1), woken: AtomicInt::new(0) }
 }
 
 // A copy looked at soon: `req` answered once its chats are gone from it.
@@ -440,7 +452,7 @@ fn CopiesHandle::prune_copies(self : CopiesHandle, w : World, data : String, roo
       Ok(_) => { let _ = again.remove(key); let _ = waits.remove(key) }
       Err(why) if why == COPY_ARRIVING => {
         if !waiting {
-          io_eprintln(w, "copies: a newer copy of " + parts[1] + " is still being sent here: deleted chats are looked for in it once it is whole")
+          io_eprintln(w, "copies: more of the copy of " + parts[1] + " is still being sent here: deleted chats are looked for in it once it is whole")
           match prune_sees(root, parts[0], parts[1]) { Ok(seen) => waits.set(key, (clock_now_ms(w) + ARRIVING_LOOK_MS, seen)); Err(_) => () }
         }
         again.set(key, (0, match waits.get(key) { Some((until, _)) => until; None => clock_now_ms(w) + ARRIVING_LOOK_MS }))
@@ -514,7 +526,7 @@ fn deleted_there(ask : (base_codec::Json, Option[Bytes]) -> Result[host_mesh::Pe
       Err(f) => return Err(f)
     }
   }
-  Ok(Some(DeletedChats::{ due: last.due, sessions: deletions_signed_by(origin, ws, last.sessions, if mine.length() > 0 { mine } else { known }) }))
+  Ok(Some(DeletedChats::{ due: last.due, sessions: deletions_signed_by(origin, ws, last.sessions, if mine.length() > 0 { mine } else { known }).0 }))
 }
 
 // The chats of `origin` its keepers say were deleted, for a restore of it: a copy may be from before its station was

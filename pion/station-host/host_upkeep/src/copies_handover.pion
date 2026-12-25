@@ -167,19 +167,6 @@ fn unfinished_gen_covered(g : station_replica::Holding, theirs : HeldNames, by~ 
   by.all_in(th.batches, there) && by.all_in(g.batches, by.names(th.batches))
 }
 
-// Whether head `t`, further on, is known to go on from head `g` (places.ts `goesOnFrom`): `t` names `g`'s last run, begun
-// where `g` says, and that run goes on in `t` at least as far as `g`. A run history cut short, or a head naming no run,
-// is no evidence.
-fn goes_on_from(t : station_replica::Head, g : station_replica::Head) -> Bool {
-  if g.runs.length() == 0 { return false }
-  let last = g.runs[g.runs.length() - 1]
-  let mut i = -1
-  for j in 0..<t.runs.length() { if t.runs[j].run == last.run { i = j; break } }
-  if i < 0 || t.runs[i].from != last.from { return false }
-  let end = if i + 1 < t.runs.length() { t.runs[i + 1].from - 1L } else { t.to }
-  last.from <= g.to && g.to <= end
-}
-
 // A head's transcripts as inline only (a manifest not read: None), for `holds_all_kept_with` where no reader is at hand.
 fn inline_transcripts(h : station_replica::Head) -> Option[Map[String, Int64]] {
   match h.transcript_manifest { Some(_) => None; None => Some(h.transcript_files.unwrap_or(Map::new())) }
@@ -217,7 +204,7 @@ fn lists_held(mine : station_replica::Held, theirs : HeldNames, by : Comparing, 
     // places.ts `holdsAllLogical`, a manifest's transcripts read and taken with the inline ones)
     if !by.all_in(th.batches, there) { return false }
     if th.to > mh.to && !goes_on_from(th, mh) { return false }
-    if apart && !took && !is_subset_file_map(mh.files, th.files) { return false }
+    if apart && !took && th.to == mh.to && !is_subset_file_map(mh.files, th.files) { return false }
     if !apart && th.to == mh.to && (!station_replica::same_batches(mh.batches, th.batches) || !station_replica::same_file_map(mh.files, th.files)) { return false }
     heads.push((mh, th))
   }
@@ -238,13 +225,11 @@ fn holds_all_kept_with(
   if mine.has_unverified_head { return false }
   let heads : Array[(station_replica::Head, station_replica::Head)] = []
   if !copies_step("compare", fn() { lists_held(mine, theirs, by, heads, lists) }) { return false }
-  let here = if lists is Seen { by.names(mine.files) } else { Map::new() }
   for pair in heads {
     let (mh, th) = pair
     if by.over() { return false }
     if lists is Seen {
-      if !names_there(th.files, here, theirs, by) || !names_there(th.light(), here, theirs, by) { return false }
-      match theirs_tf(th) { Some(b) => if !names_there(b, here, theirs, by) { return false }; None => return false }
+      if !named_there(th, theirs_tf, theirs, by) { return false }
       if written_apart(mh, th, lists) { continue }
     }
     if th.to > mh.to {
@@ -605,6 +590,8 @@ fn Copies::hand_over_origin(
     for p in should { if self.old.contains(p) { waits_old = true } }
     let mut all = true
     let mut left = false
+    let mut broke = false
+    let mut slow = -1L
     // (one found off the local network before and let back in since asked first: found so again, it is left out at
     // once, before a keeper not answering holds this try for its dial's whole timeout)
     let ordered : Array[String] = []
@@ -618,17 +605,24 @@ fn Copies::hand_over_origin(
         self.lan_noted(peer, ask(ws, peer, r, b), now_ms())
       }
       // (the chats deleted since either copy was made: none is handed on, and the list goes with the copy)
-      let shared = self.handle.deleted_shared(root, ws, origin, peer_ask, tell=false)
-      // (one that cannot be written anew here is compared before the station there is told to write its own anew)
+      let shared = self.handle.deleted_shared(root, ws, origin, peer_ask, tell=false, peer=peer)
+      // (one that cannot be written anew here is compared before the station there is told to write its own anew, and
+      // goes once that is done)
       let as_is = match deleted_kept(root, ws, origin) { Ok(l) => l.due; Err(_) => false }
-      let lists = match shared { Ok(Owing(_)) if as_is && whole_there(root, ws, origin, peer) => Lists::Seen; Ok(l) => l; Err(_) => Lists::Clean }
-      if lists is Wait { return Some(self.hand_defer_quiet(key, prev_tries, should_key, RETRY_MS, now_ms())) }
+      let lists = shared.unwrap_or(Lists::Clean)
+      if lists is Wait { return Some(self.hand_defer_quiet(key, prev_tries, should_key, self.handle.prunes.slower(key, now_ms()).0, now_ms())) }
+      let mut told = false
       let (ok, uploaded, failed) = match shared {
         Err(f) => (false, false, Some(f))
         Ok(_) => match hand_over_one_kept_track(root, ws, origin, mine, peer_ask, stopped=stopped, lists=lists) {
-          (true, sent, _) if sent || as_is => match if as_is { self.handle.seen_told(root, ws, origin, peer, peer_ask) } else { self.handle.deleted_shared(root, ws, origin, peer_ask) } {
-            Ok(now_said) => (!(now_said is Wait), sent, None)
-            Err(f) => (false, sent, Some(f))
+          (true, sent, _) if as_is && (sent || !(lists is Seen)) => {
+            let failed = self.handle.seen_told(root, ws, origin, peer, peer_ask)
+            told = !(failed is Some(_))
+            (false, sent, failed)
+          }
+          (true, true, _) => match self.handle.deleted_shared(root, ws, origin, peer_ask) {
+            Ok(now_said) => (!(now_said is Wait), true, None)
+            Err(f) => (false, true, Some(f))
           }
           other => other
         }
@@ -637,16 +631,23 @@ fn Copies::hand_over_origin(
       if !ok && stopped() { return None }
       if uploaded { last_upload = step }
       if ok {
-        verified_at.set(peer, (step, if as_is { Lists::Seen } else { lists }))
+        verified_at.set(peer, (step, lists))
       } else {
         all = false
-        if let Some(f) = failed {
-          if f.why == HELD_APART {
-            if !self.hand_shut(ws, origin, peer, lists, now_ms()) { return Some(self.hand_defer_quiet(key, prev_tries, should_key, RETRY_MS, now_ms())) }
-            left = true
-            break
+        let apart = match failed { Some(f) => f.why == HELD_APART; None => false }
+        // (still writing its own anew: the others are gone on with meanwhile)
+        if told || apart && lists is Owing(true) {
+          match self.hand_slow(ws, origin, peer, now_ms()) {
+            Some(wait) => { if slow < 0L || wait < slow { slow = wait }; continue }
+            None => { left = true; break }
           }
         }
+        if apart {
+          self.hand_shut(ws, origin, peer, lists, now_ms())
+          left = true
+          break
+        }
+        broke = true
         let out = match failed { Some(f) => self.hand_out_of(roster, peer, f); None => false }
         if out {
           left = true
@@ -655,6 +656,7 @@ fn Copies::hand_over_origin(
       }
     }
     if left { continue }
+    if slow >= 0L && !broke { return Some(self.hand_defer_quiet(key, prev_tries, should_key, slow, now_ms())) }
     if waits_old {
       if !all { return Some(self.hand_defer_fail(key, prev_tries, should_key, now_ms())) }
       let _ = self.hand_backoff.remove(key)
