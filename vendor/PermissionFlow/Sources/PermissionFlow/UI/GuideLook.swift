@@ -2,11 +2,13 @@
 import AppKit
 import SwiftUI
 
-/// stillfail: how the 27.3 guide looks: on frosted glass, as the drag guide's panel, with Comma's type, measures and inks
-/// (AFK-surf/Cue), so that the two apps' guides are of one family: whoever changes a value here changes it there too
-/// (`PermissionGuidePanel.swift`). Every ink and measure is one of Comma's and named as it is there: its tokens
-/// (`clients/pion/packages/comma_tokens/src/tokens_made.pion`), its button, toast and checkbox
-/// (`comma_ui/src/{button,toast,check}.pion`). Which step a person is at is not decided here (GuideProgress.swift).
+/// stillfail: how the 27.3 guide looks: on frosted glass, with the type and measures of Comma (AFK-surf/Cue), whose own
+/// guide looks the same: whoever changes a value here changes it there too. There the inks are in
+/// `PermissionGuideStepRow.swift` (`PermissionGuideLook`), the ground and the edge in `PermissionGuidePanel.swift`.
+/// Measures and motion are those of Comma's tokens (`clients/pion/packages/comma_tokens/src/tokens_made.pion`) and of its
+/// button, toast and checkbox (`comma_ui/src/{button,toast,check}.pion`). The inks, the edge and the ground under the hand
+/// are chosen for the frosted ground, and not all of them are tokens. Which step a person is at is not decided here
+/// (GuideProgress.swift).
 @available(macOS 13.0, *)
 enum GuideLook {
     /// What is behind shows through, whether the panel has the focus or not.
