@@ -783,14 +783,23 @@ fn StationEvents::write_overview_as(
   raw : Option[String] = None,
   hold_readings : Bool = false,
 ) -> sql::SqlResult[Int] {
+  // (its text as told says another reset: not read where one is settled)
+  let (value, raw) = match (if edited.is_none() && prev_fields.is_none() { self.overview_resets_settled(b, value) } else { None }) { Some(v) => (v, None); None => (value, raw) }
   // (told whole as kept, or moving its readings alone: nothing written, `overview_write_fast.pion`; else written with
   // what it says as kept taken as the very values kept, so what is made of them is found where it is)
   let (shortcut, whole_diff, whole_ordered, value) = if edited.is_none() && prev_fields.is_none() { self.overview_whole_shortcut(b, value, overview_tag, raw, events) } else { (None, None, false, value) }
   match shortcut { Some(r) => return r; None => () }
+  // (accounts whose readings alone moved stay as the row says them, whatever else is written: `row_profiles_split`)
+  let split_of = if hold_readings { None } else { self.row_profiles_split(b, value) }
+  let (value, edited, whole_diff, raw, prev_fields, row_tag) = match split_of {
+    Some(s) => (s.value, s.edits_of(edited), s.edits_of(whole_diff), None, Some(s.kept), None)
+    None => (value, edited, whole_diff, raw, prev_fields, overview_tag)
+  }
   // (what it moved of what is kept: its text, its columns, its account fields, its fit and the pages' baselines)
   let (text_edits, moved_edits, page_edits, baselines_held) = self.whole_edits(b, edited, whole_diff, whole_ordered)
-  // (written whole, it says its readings as they are now: none held over it after; else held over it, `profiles_patch_held`)
-  if !hold_readings { self.readings_let_go(flushed=true) }
+  // (written whole, it says its readings as they are now but those accounts': these alone held over it after; else all
+  // held over it, `profiles_patch_held`)
+  if !hold_readings { self.readings_let_go(flushed=true, but=match split_of { Some(s) => Some(s.told); None => None }, writes=self.row_moves(b, value)) }
   let (before, chats_before) = self.read_part_revisions(b)
   let has_fit = b.db.verified_tables.contains("station_fit")
   let fit_kept = if has_fit { self.fit_row_kept(b.db) } else { None }
@@ -840,7 +849,7 @@ fn StationEvents::write_overview_as(
   }) {
     sql::SqlResult::Err(e) => { self.rd.kept_json = None; self.rd.kept_profiles_part = None; sql::SqlResult::Err(e) }
     sql::SqlResult::Ok(n) => {
-      match (match overview_tag { Some(_) => write_sync_tag_in_burst(b, self.station, "overview", overview_tag); None => self.overview_tag_let_go(b) }) {
+      match (match row_tag { Some(_) => write_sync_tag_in_burst(b, self.station, "overview", row_tag); None => self.overview_tag_let_go(b) }) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
@@ -868,12 +877,7 @@ fn StationEvents::write_overview_as(
         store::station_overview_row_preserved(b.db, st_gen_before, profiles_before=Some(profiles_gen), fields_before=Some(fields_gen))
         store::station_doc_val_preserved(b.db, st_gen_before)
         self.keep_overview_json(b.db, value, json_fields, json_index, json_profiles)
-        if edited.is_none() && store::row_cache_trusted(b.db) {
-          self.rd.kept = match value {
-            base_codec::Json::Obj(fs) => Some((b.db.id, store::station_overview_row_gen_sync(b.db, self.station), fs))
-            _ => None
-          }
-        }
+        if store::row_cache_trusted(b.db) { self.keep_overview_fields(b.db, value) }
         return sql::SqlResult::Ok(0)
       }
       if clear_mark && !skip_primary {
@@ -885,12 +889,7 @@ fn StationEvents::write_overview_as(
       store::station_brief_committed(b.db, self.station, value, st_gen_before)
       store::station_overview_row_written(b.db, self.station, st_gen_before, profiles_before=Some(profiles_gen), fields_before=Some(fields_gen), has_valid=if value is base_codec::Json::Obj(_) { Some(true) } else { None })
       self.keep_overview_json(b.db, value, json_fields, json_index, json_profiles)
-      if edited.is_none() {
-        self.rd.kept = match value {
-          base_codec::Json::Obj(fs) => Some((b.db.id, store::station_overview_row_gen_sync(b.db, self.station), fs))
-          _ => None
-        }
-      }
+      self.keep_overview_fields(b.db, value)
       let (after, chats_after) = if direct && store::station_part_row_gen_sync(b.db, self.station, false) == sp_gen_before && store::station_part_row_gen_sync(b.db, self.station, true) == spp_gen_before {
         (before, chats_before)
       } else {
@@ -1095,6 +1094,10 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
       }
     }
   }
+  match edits.get("profiles") {
+    Some(ps) => match profiles_resets_settled(base_codec::json_obj_get(kept, "profiles"), ps) { Some(settled) => edits.set("profiles", Some(settled)); None => () }
+    None => ()
+  }
   // (a station tells its machine's, disk's, processes' and copies' raw values in a patch where what it compares of them
   // moved: where they and the rest are as held, nothing is written nor told, `data.ts` `patchOverview`)
   match live_moves {
@@ -1132,17 +1135,14 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
   self.page_baselines_of(kept, readings)
   self.woke.overview_dirty_gen += 1
   match self.profiles_patch_held(b, kept, readings, edits, events) { Some(r) => return r; None => () }
-  // (written whole with the readings it says now: none held over it after)
+  // (written whole with the readings it says now, but the accounts' whose readings alone moved)
   let next = overview_with_edits(fields, edits)
   // The disk and copies held over the saved document are also being written now.
   for r in readings {
     if !edits.contains(r.0) { edits.set(r.0, Some(r.1)) }
   }
   let wrote = self.write_overview(b, base_codec::json_obj(next), events, edited=Some(edits), prev_fields=Some(fields))
-  match wrote {
-    sql::SqlResult::Ok(_) => self.rd.kept = Some((self.db.id, store::station_overview_row_gen_sync(self.db, self.station), overview_fields_settled(next)))
-    sql::SqlResult::Err(_) => self.rd.let_go_kept()
-  }
+  if wrote is sql::SqlResult::Err(_) { self.rd.let_go_kept() }
   wrote
 }
 

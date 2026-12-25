@@ -217,7 +217,12 @@ test "real SQLite: an overview told whole moving, adding and taking off profiles
   next.push(sab_profile(31, 3, "ok"))
   let fields = owi_fields(next, 1)
   owi_tell(core, fields)
-  owi_same(core, fields, "moved")
+  // (profile 9 moved its readings alone: held over the row, which keeps it as it was, in its new place)
+  let kept = next.copy()
+  kept[8] = ps[9]
+  owi_must(base_codec::json_stringify(base_codec::json_get(next[8], "id").unwrap_or(base_codec::Json::Null)) == "\"p-9\"", "moved: the ninth's place")
+  owi_same(core, owi_fields(kept, 1), "moved")
+  owi_must(base_codec::json_stringify(or_shown(core, "profiles")) == base_codec::json_stringify(base_codec::json_arr(next)), "moved: every profile shown as told")
   let after = owi_kept_profiles(core)
   owi_must(after.length() == 30, "moved: every profile kept")
   owi_must(physical_equal(after[0], before[1]) && physical_equal(after[1], before[0]), "moved: the swapped taken by their id")
@@ -225,7 +230,7 @@ test "real SQLite: an overview told whole moving, adding and taking off profiles
     let was = if i < 7 { i } else { i + 1 }
     let id = base_codec::json_stringify(base_codec::json_get(after[i], "id").unwrap_or(base_codec::Json::Null))
     owi_must(id == base_codec::json_stringify(base_codec::json_get(before[was], "id").unwrap_or(base_codec::Json::Null)), "moved: profile " + i.to_string() + " in its place")
-    owi_must(physical_equal(after[i], before[was]) == (was != 9), "moved: profile " + i.to_string() + " taken as kept only where unmoved")
+    owi_must(physical_equal(after[i], before[was]), "moved: profile " + i.to_string() + " taken as kept")
   }
   // (two of one id told: each written as told)
   let twice : Array[base_codec::Json] = [after[0], after[0]]

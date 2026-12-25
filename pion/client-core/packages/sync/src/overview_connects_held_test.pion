@@ -329,19 +329,23 @@ test "overview connects held: back to the sessions kept, a batch rolled back, an
   o.sh.dispose()
 }
 
-test "overview connects held: the pages' baselines let go of, an overview told whole as held is written whole" {
+test "overview connects held: the pages' baselines let go of, an overview told whole as held writes nothing and every page is told" {
   let o = occ_open("acct-occ-reset")
   let db = o.core.db
   occ_patch(o, [5, 1, 2])
   occ_must(occ_held(o.core), "held first")
   o.core.events.clear_overview_baselines()
   let gen = db.table_generation("station")
+  let _ = o.core.outbox.take()
   owf_whole(o.core, occ_fields(o.ps, occ_connects([5, 1, 2])))
-  occ_must(db.table_generation("station") != gen, "written whole as it fails open")
-  occ_must(occ_kept_connects(o.core) == base_codec::json_stringify(occ_connects([5, 1, 2])), "kept as told: " + occ_kept_connects(o.core))
-  occ_must(!occ_held(o.core), "none held")
+  let mut told = 0
+  for ev in o.core.outbox.take() { if ev is CoreEvent::OverviewChanged(_, _) { told += 1 } }
+  occ_must(told == 1, "every page told, though nothing held moved: " + told.to_string())
+  occ_must(db.table_generation("station") == gen, "nothing written")
+  occ_must(occ_held(o.core), "held still")
+  occ_must(o.core.events.last_page_fields.is_some(), "the baselines made again, so it fails open once")
   o.turns()
-  o.all_sessions(0, 5, "written whole")
+  o.all_sessions(0, 5, "told whole")
   o.sh.dispose()
 }
 
