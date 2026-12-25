@@ -123,7 +123,7 @@ test "overview updates held: a tag kept before stands beside a state held, and a
   or_upd_patch_on(core, ouh_updates("0.1.0", "0.2.0", "updating"))
   or_must(core.events.read_sync_tag("overview") == Some(("etag-idle", "scope")), "its tag still says the row")
   let at = sh.ran.length()
-  core.events.updates_unchanged()
+  core.events.overview_unchanged()
   or_must(oph_station_writes(sh, at) == 0, "nothing written")
   ouh_shows(core, idle, "the station's overview is as the row says: over")
   or_must(core.overview_readings.updates_of(core.db.id, OR_ST).is_none(), "nothing held")
@@ -229,7 +229,7 @@ test "overview updates held: a read unchanged tells the software of the row as i
   let updating = ouh_updates("0.1.0", "0.2.0", "updating")
   let unchanged = fn(core : ClientCore, row : base_codec::Json, why : String) -> Unit {
     let told = ouh_told(core)
-    core.events.updates_unchanged()
+    core.events.overview_unchanged()
     or_must(told.length() == 1 && protocol::json_equal(told[0], row), why + ": told " + base_codec::json_stringify(base_codec::json_arr(told)))
     ouh_shows(core, row, why)
   }
