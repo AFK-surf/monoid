@@ -295,6 +295,11 @@ test("closing an MCP card distinguishes closed/already/rejected, ignores stale d
     assert.equal(store.closeCardWithResult("owner@example.com", chat.id, staleN, "Refuse", "en", "decline"), "closed");
     assert.equal(store.closeCardWithResult("owner@example.com", chat.id, staleN, "Approve and apply", "en", "confirm"), "already");
 
+    // A scheduling policy's card is the Pion station's: closing it here would say confirmed with no policy written.
+    const [policyN] = store.insertMessage({ ...newMessage(chat.id, "1.3", "agent", "s1", "Use this policy?"), card: { type: "options", schedulingPolicy: { ask: "sp1" }, options: [{ label: "Use it", id: "confirm", action: "close" }, { label: "Keep", id: "decline", action: "close" }] } });
+    assert.equal(store.closeCardWithResult("owner@example.com", chat.id, policyN, "Use it", "en", "confirm"), "rejected");
+    assert.equal(store.closeCardWithResult("owner@example.com", chat.id, policyN, "Keep", "en", "decline"), "rejected");
+
     // 2. Route-level stale restore: mcp-asks.json still says "asked" while SQLite already closed the card.
     const asksFile = join(dir, "mcp-asks.json");
     writeFileSync(asksFile, JSON.stringify([{

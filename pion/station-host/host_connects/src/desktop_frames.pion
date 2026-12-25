@@ -565,13 +565,31 @@ fn write_helper_screen(w : World, reactor : host_runtime::Reactor[Int], fd : Int
   Ok(())
 }
 
+// Pion's `pion_tcp_read_nb` reads at most 16 KiB per syscall; coalesce up to 256 KiB per batch.
+// If EOF or an error arrives after `got > 0`, return the buffered bytes first and surface EOF/error on the next call.
+let HELPER_SCREEN_READ_MAX : Int = 262144
+
+fn read_helper_screen_nb(w : World, fd : Int) -> Result[Option[Bytes],String] {
+  let buf = StringBuilder()
+  let mut got = 0
+  while got < HELPER_SCREEN_READ_MAX {
+    let n = tcp_read_nb(w,fd,buf,HELPER_SCREEN_READ_MAX-got)
+    if n > 0 {
+      got += n
+    } else if n == net::IO_AGAIN {
+      return if got > 0 { Ok(Some(buf.to_string().to_bytes())) } else { Ok(None) }
+    } else if n == 0 {
+      return Ok(Some(if got > 0 { buf.to_string().to_bytes() } else { Bytes::new(0) }))
+    } else {
+      return if got > 0 { Ok(Some(buf.to_string().to_bytes())) } else { Err("cannot read still.fail Helper's desktop") }
+    }
+  }
+  Ok(Some(buf.to_string().to_bytes()))
+}
+
 fn read_helper_screen(w : World, reactor : host_runtime::Reactor[Int], fd : Int, wait : Int) -> Result[Option[Bytes],String] {
   if wait <= 0 {
-    let buf = StringBuilder()
-    let n = tcp_read_nb(w,fd,buf,32768)
-    if n >= 0 { return Ok(Some(buf.to_string().to_bytes())) }
-    if n == net::IO_AGAIN { return Ok(None) }
-    return Err("cannot read still.fail Helper's desktop")
+    return read_helper_screen_nb(w,fd)
   }
   if !reactor.interest(w,fd,true,false) { return Err("cannot watch still.fail Helper's desktop") }
   let until = clock_monotonic_us()+wait.to_int64()*1000L
@@ -580,10 +598,10 @@ fn read_helper_screen(w : World, reactor : host_runtime::Reactor[Int], fd : Int,
     for event in reactor.wait(w,left.to_int())? {
       match event {
         Source(_,_) => {
-          let buf = StringBuilder()
-          let n = tcp_read_nb(w,fd,buf,32768)
-          if n >= 0 { return Ok(Some(buf.to_string().to_bytes())) }
-          if n != net::IO_AGAIN { return Err("cannot read still.fail Helper's desktop") }
+          match read_helper_screen_nb(w,fd)? {
+            Some(bytes) => return Ok(Some(bytes))
+            None => ()
+          }
         }
         Cancelled => return Err("station stopping")
         Timeout => return Ok(None)

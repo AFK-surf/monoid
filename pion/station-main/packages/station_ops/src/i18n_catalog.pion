@@ -1227,6 +1227,11 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
   #|station.refused.rig.switchAgain这次批准签署得太久了，请重新切换这台 station這次核准簽署得太久了，請重新切換這台 stationThis approval was signed too long ago; switch the station againこの承認は署名されてから時間が経ちすぎています。もう一度 station を切り替えてください이 승인은 서명된 지 너무 오래되었습니다. station을 다시 전환하세요
   #|station.refused.rig.tasksOnly这台 station 只执行任务，请在完整的 station 上操作這台 station 只執行任務，請在完整的 station 上操作This station only runs tasks; do this on a full stationこの station はタスク専用です。通常の station で操作してください이 station은 작업 전용입니다. 전체 station에서 진행하세요
   #|station.refused.rig.tokenOtherWorkspace这个登记码属于另一个 workspace；请在要添加这台 station 的 workspace 中重新创建這個登記碼屬於另一個 workspace；請在要新增這台 station 的 workspace 中重新建立This enrollment token is for a different workspace; create one in the workspace you're adding this station toこの登録トークンは別のワークスペース用です。この station を追加するワークスペースで新しく作成してください이 등록 토큰은 다른 워크스페이스용입니다. 이 station을 추가할 워크스페이스에서 새로 만드세요
+  #|station.refused.scheduling.changed策略刚被别人改过，这张卡已作废，请让 agent 按最新的重新提一次策略剛被別人改過，這張卡已作廢，請讓 agent 按最新的重新提一次The policy was changed meanwhile, so this card is void. Ask the agent to propose it again from the latest oneその間にポリシーが変更されたため、このカードは無効です。最新のものをもとに、エージェントにもう一度提案するよう頼んでください그사이 정책이 바뀌어 이 카드는 무효가 되었습니다. 최신 정책을 기준으로 에이전트에게 다시 제안하도록 요청해 주세요
+  #|station.refused.scheduling.expired这张卡超过 24 小时，已作废，请让 agent 重新提一次這張卡超過 24 小時，已作廢，請讓 agent 重新提一次This card is more than 24 hours old and is void. Ask the agent to propose it againこのカードは24時間を過ぎたため無効です。エージェントにもう一度提案するよう頼んでください이 카드는 24시간이 지나 무효가 되었습니다. 에이전트에게 다시 제안하도록 요청해 주세요
+  #|station.refused.scheduling.gone这个提案已经失效，请让 agent 重新提一次這個提案已經失效，請讓 agent 重新提一次This proposal is no longer valid. Ask the agent to propose it againこの提案は無効になりました。エージェントにもう一度提案するよう頼んでください이 제안은 더 이상 유효하지 않습니다. 에이전트에게 다시 제안하도록 요청해 주세요
+  #|station.refused.scheduling.managersOnly只有工作区所有者或管理员能在 app 里确认调度策略的改动只有工作區擁有者或管理員能在 app 裡確認調度策略的改動Only workspace owners and admins can confirm a scheduling policy change, in the appスケジューリングポリシーの変更を確認できるのは、アプリ上のワークスペースのオーナーと管理者だけです스케줄링 정책 변경은 워크스페이스 소유자와 관리자만 앱에서 확인할 수 있습니다
+  #|station.refused.scheduling.notSaved没能保存，什么都没改，请再点一次沒能儲存，什麼都沒改，請再點一次It could not be saved and nothing was changed. Press it again保存できませんでした。何も変更していません。もう一度押してください저장하지 못했으며 아무것도 바뀌지 않았습니다. 다시 눌러 주세요
   #|station.refused.search.managersOnly只有 workspace 的所有者和管理员可以设置这台 station 的搜索范围，请联系他们只有 workspace 的擁有者和管理員可以設定這台 station 的搜尋範圍，請聯絡他們Only workspace owners and admins can choose what this station's search finds; ask one of themこの station の検索範囲を設定できるのはワークスペースのオーナーと管理者のみです。どちらかに依頼してください워크스페이스 소유자와 관리자만 이 station의 검색 범위를 설정할 수 있습니다. 둘 중 한 명에게 요청하세요
   #|station.refused.search.tooLong搜索内容最多 {limit} 个字符；请缩短后再搜索搜尋內容最多 {limit} 個字元；請縮短後再搜尋A search can be at most {limit} characters; shorten it and search again検索語は {limit} 文字以内で入力してください。短くしてもう一度検索してください검색어는 최대 {limit}자까지 입력할 수 있습니다. 줄여서 다시 검색하세요
   #|station.refused.session.hasPending这个对话还有消息没送到 agent；等送到后再重试這個對話還有訊息沒送到 agent；等送到後再重試This chat has messages not yet delivered to the agent; retry once they areこのチャットにはまだ agent に届いていないメッセージがあります。届いてから再試行してください이 대화에 아직 agent에게 전달되지 않은 메시지가 있습니다. 전달된 뒤 다시 시도하세요
@@ -1343,6 +1348,79 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
   #|station.runtime.disabled这台 Station 已停用 {runtime}，可以在 Station 设置的「软件与更新」里重新启用這台 Station 已停用 {runtime}，可以在 Station 設定的「軟體與更新」裡重新啟用{runtime} is turned off on this station. Turn it back on in Station settings under Software.この Station では {runtime} が無効になっています。Station 設定の「ソフトウェアと更新」から再度有効にできます이 Station에서 {runtime} 런타임이 꺼져 있습니다. Station 설정의 ‘소프트웨어 및 업데이트’에서 다시 켤 수 있습니다.
   #|station.runtimes.badSettingsruntime 开关参数不正确runtime 開關參數不正確Invalid runtime settingランタイム設定が無効です런타임 설정이 올바르지 않습니다
   #|station.runtimes.managersOnly只有 workspace 管理员能停用或启用运行时只有 workspace 管理員能停用或啟用執行環境Only workspace admins can turn runtimes off or back onランタイムの有効・無効を切り替えられるのはワークスペース管理者のみです워크스페이스 관리자만 런타임을 끄거나 다시 켤 수 있습니다
+  #|station.scheduling.card.about工作区所有者或管理员确认后立即生效，24 小时内有效。工作區擁有者或管理員確認後立即生效，24 小時內有效。It takes effect once a workspace owner or admin confirms it. This card is valid for 24 hours.ワークスペースのオーナーか管理者が確認すると、すぐに有効になります。このカードの期限は24時間です。워크스페이스 소유자나 관리자가 확인하면 바로 적용됩니다. 이 카드는 24시간 동안 유효합니다.
+  #|station.scheduling.card.aboutShadow试运行只记录它会怎么分配，不改变现在的分配。工作区所有者或管理员可以确认，24 小时内有效。試執行只記錄它會怎麼分配，不改變現在的分配。工作區擁有者或管理員可以確認，24 小時內有效。A trial only records what the policy would do. Nothing is placed differently. A workspace owner or admin can confirm it within 24 hours.試験運用では、ポリシーならどう割り当てるかを記録するだけで、今の割り当ては変わりません。ワークスペースのオーナーか管理者が24時間以内に確認できます。시험 운영은 이 정책이라면 어떻게 배정할지 기록만 하고 지금의 배정은 바꾸지 않습니다. 워크스페이스 소유자나 관리자가 24시간 안에 확인할 수 있습니다.
+  #|station.scheduling.card.account账号设置帳號設定account policyアカウントの設定계정 설정
+  #|station.scheduling.card.accountUnshown（上面的对比没有覆盖到这一项：其他机器上的账号要启用后才按它算）（上面的對比沒有涵蓋到這一項：其他機器上的帳號要啟用後才按它算） (the comparison above does not cover this: accounts on other stations follow it only once it is on)（上の比較には含まれていません。ほかのマシンのアカウントには有効にした後で反映されます） (위 비교에는 포함되지 않았습니다. 다른 기기의 계정에는 켠 뒤에 반영됩니다)
+  #|station.scheduling.card.added新增{what}：{value}新增{what}：{value}Added {what}: {value}追加：{what}：{value}추가: {what}: {value}
+  #|station.scheduling.card.anywhere任意机器任意機器any stationどのマシンでも모든 기기
+  #|station.scheduling.card.aside（{text}）（{text}） ({text})（{text}） ({text})
+  #|station.scheduling.card.changed修改{what}：{value}修改{what}：{value}Changed {what}: {value}変更：{what}：{value}변경: {what}: {value}
+  #|station.scheduling.card.changedFrom修改{what}：原来 {before}；改成 {after}修改{what}：原來 {before}；改成 {after}Changed {what}: was {before}; now {after}変更：{what}：変更前 {before}、変更後 {after}변경: {what}: 이전 {before}; 이후 {after}
+  #|station.scheduling.card.changes改了什么改了什麼What changes変更内容바뀌는 내용
+  #|station.scheduling.card.chat新对话（{what}）新對話（{what}）New chat ({what})新しいチャット（{what}）새 채팅({what})
+  #|station.scheduling.card.comma，，, 、, 
+  #|station.scheduling.card.condChannel频道为 {v}頻道為 {v}in channel {v}チャンネル {v} で채널 {v}의
+  #|station.scheduling.card.condConnect来自 {v}來自 {v}from {v}{v} から{v}에서 온
+  #|station.scheduling.card.condModel模型为 {v}模型為 {v}using {v}モデル {v} で모델 {v}의
+  #|station.scheduling.card.condPreset预设为 {v}預設為 {v}with preset {v}プリセット {v} で프리셋 {v}의
+  #|station.scheduling.card.condProject项目为 {v}專案為 {v}in project {v}プロジェクト {v} で프로젝트 {v}의
+  #|station.scheduling.card.condRequester发起人为 {v}發起人為 {v}by {v}依頼者 {v} から요청자 {v}의
+  #|station.scheduling.card.condRuntime运行时为 {v}執行環境為 {v}on {v}ランタイム {v} で런타임 {v}의
+  #|station.scheduling.card.condSource来源为 {v}來源為 {v}from source {v}ソース {v} から출처 {v}의
+  #|station.scheduling.card.condTime时间为 {v}（UTC）時間為 {v}（UTC）at {v} UTC{v}（UTC）に{v}(UTC)에
+  #|station.scheduling.card.confirm启用啟用Turn on有効にする켜기
+  #|station.scheduling.card.confirmOff恢复默认恢復預設Use the default既定に戻す기본으로 되돌리기
+  #|station.scheduling.card.confirmShadow开始试运行開始試執行Start the trial試験運用を始める시험 운영 시작
+  #|station.scheduling.card.cut要试的情况太多，只对比了一部分要試的情況太多，只對比了一部分There was too much to try, so only part of it was compared試すケースが多すぎるため、一部だけを比較しました확인할 경우가 너무 많아 일부만 비교했습니다
+  #|station.scheduling.card.decline先不改先不改Not now今は変更しない지금은 바꾸지 않기
+  #|station.scheduling.card.effects现在 → 改后現在 → 更改後Now → after今 → 変更後지금 → 변경 후
+  #|station.scheduling.card.goes{what}：{before} → {after}{what}：{before} → {after}{what}: {before} → {after}{what}：{before} → {after}{what}: {before} → {after}
+  #|station.scheduling.card.handoffLost{what}在账号用完后转不到别的机器，现在可以{what}在帳號用完後轉不到別的機器，現在可以These could no longer move to another station when their account runs out, though they can now: {what}アカウントの上限に達したとき、今は別のマシンへ移れますが、変更後は移れなくなります：{what}계정을 다 쓰면 지금은 다른 기기로 옮겨 갈 수 있지만 변경 후에는 옮겨 갈 수 없습니다: {what}
+  #|station.scheduling.card.kindAll所有分配所有分配Everythingすべての割り当て모든 배정
+  #|station.scheduling.card.kindChat新对话新對話New chats新しいチャット새 채팅
+  #|station.scheduling.card.kindHandoff对话换到别的机器對話換到別的機器Chats handed to another stationチャットの別マシンへの引き継ぎ채팅을 다른 기기로 넘기기
+  #|station.scheduling.card.kindRoute已有对话用的账号已有對話用的帳號Accounts for existing chats既存チャットのアカウント기존 채팅이 쓰는 계정
+  #|station.scheduling.card.lost{what}会没有地方去，现在有{what}會沒有地方去，現在有This would have nowhere to go, though it has a place now: {what}今は行き先がありますが、変更後はなくなります：{what}지금은 갈 곳이 있지만 변경 후에는 없어집니다: {what}
+  #|station.scheduling.card.more还有 {n} 处改动没有列出，可以让 agent 分几次改還有 {n} 處改動沒有列出，可以讓 agent 分幾次改{n} more changes are not listed. You can ask the agent to make them in smaller stepsほかに {n} 件の変更は表示していません。エージェントに分けて変更するよう頼めます표시하지 않은 변경이 {n}건 더 있습니다. 에이전트에게 나눠서 바꾸도록 요청할 수 있습니다
+  #|station.scheduling.card.moreCases另外还试了 {n} 种情况，没有列出另外還試了 {n} 種情況，沒有列出{n} more cases were tried and are not listedほかに {n} 件のケースも試しましたが、表示していません다른 {n}가지 경우도 확인했으며 표시하지 않았습니다
+  #|station.scheduling.card.needs要求 {v}要求 {v}requires {v}条件 {v}조건 {v}
+  #|station.scheduling.card.noMetered不用按量计费的账号不用按量計費的帳號no pay-as-you-go accounts従量課金のアカウントは使わない종량제 계정은 쓰지 않음
+  #|station.scheduling.card.noteagent 的说明agent 的說明The agent's noteエージェントの説明에이전트의 설명
+  #|station.scheduling.card.nowhere没有地方去沒有地方去nowhere行き先なし갈 곳 없음
+  #|station.scheduling.card.offlineGoes{station} 离线时去 {place}{station} 離線時去 {place}{place} when {station} is offline{station} がオフラインなら {place}{station}이(가) 오프라인이면 {place}
+  #|station.scheduling.card.offlineLost{station} 离线时，{what}没有地方去；现在的分配会换到别的机器{station} 離線時，{what}沒有地方去；現在的分配會換到別的機器When {station} is offline, this has nowhere to go: {what}. Today it would go to another station{station} がオフラインのとき、行き先がなくなります：{what}。今の割り当てなら別のマシンに移ります{station}이(가) 오프라인이면 갈 곳이 없습니다: {what}. 지금 배정이라면 다른 기기로 갑니다
+  #|station.scheduling.card.old这些机器版本太旧，收不到新策略：{stations}。更新后才会照它分配這些機器版本太舊，收不到新策略：{stations}。更新後才會照它分配These stations are too old to receive the policy: {stations}. They follow it once updated次のマシンは古いためポリシーを受け取れません：{stations}。更新すると反映されます다음 기기는 버전이 오래되어 정책을 받지 못합니다: {stations}. 업데이트하면 적용됩니다
+  #|station.scheduling.card.or或或 or または 또는 
+  #|station.scheduling.card.order规则顺序規則順序rule orderルールの順序규칙 순서
+  #|station.scheduling.card.pool机器池機器池poolプール풀
+  #|station.scheduling.card.poolEmpty没有机器沒有機器no stationsマシンなし기기 없음
+  #|station.scheduling.card.poolExpr满足 {v} 的机器符合 {v} 的機器stations where {v}{v} を満たすマシン{v}을(를) 만족하는 기기
+  #|station.scheduling.card.poolLabels标签为 {v} 的机器標籤為 {v} 的機器stations labelled {v}ラベルが {v} のマシン라벨이 {v}인 기기
+  #|station.scheduling.card.poolMembers只有 {v}只有 {v}only {v}{v} のみ{v}만
+  #|station.scheduling.card.removed去掉{what}：{value}移除{what}：{value}Removed {what}: {value}削除：{what}：{value}삭제: {what}: {value}
+  #|station.scheduling.card.route{station} 上已有的对话（{what}）{station} 上已有的對話（{what}）Chats already on {station} ({what}){station} にある既存のチャット（{what}）{station}에 있는 기존 채팅({what})
+  #|station.scheduling.card.routesSame已有的对话：都还有账号可用已有的對話：都還有帳號可用Existing chats: all still have an account to use既存のチャット：すべて使えるアカウントが残ります기존 채팅: 모두 쓸 수 있는 계정이 남아 있습니다
+  #|station.scheduling.card.rule规则規則ruleルール규칙
+  #|station.scheduling.card.same{what}：{place}，不变{what}：{place}，不變{what}: {place}, no change{what}：{place}、変更なし{what}: {place}, 변경 없음
+  #|station.scheduling.card.setting设置設定setting設定설정
+  #|station.scheduling.card.spillAny去不了去不了it cannot go there割り当てられない갈 수 없음
+  #|station.scheduling.card.spillCapacity满载滿載full満杯가득 참
+  #|station.scheduling.card.spillCircuit账号暂停使用帳號暫停使用accounts pausedアカウント一時停止계정 일시 중지
+  #|station.scheduling.card.spillNone没有可用的机器或账号沒有可用的機器或帳號nothing is available使えるものがない쓸 수 있는 것이 없음
+  #|station.scheduling.card.spillOffline离线離線offlineオフライン오프라인
+  #|station.scheduling.card.task计算任务計算任務Compute task計算タスク컴퓨팅 작업
+  #|station.scheduling.card.taskOf计算任务（{what}）計算任務（{what}）Compute task ({what})計算タスク（{what}）컴퓨팅 작업({what})
+  #|station.scheduling.card.then；{when}时去 {place}；{when}時去 {place}; if {when}, {place}。{when}の場合は {place}; {when}이면 {place}
+  #|station.scheduling.card.thenNever；不会自动换到 {place}；不會自動換到 {place}; never moves on to {place}。{place} へは自動で移りません; {place}(으)로는 자동으로 넘어가지 않음
+  #|station.scheduling.card.title请确认：改这个工作区的调度策略請確認：更改這個工作區的調度策略Please confirm: change this workspace's scheduling policy確認してください：このワークスペースのスケジューリングポリシーを変更します확인해 주세요: 이 워크스페이스의 스케줄링 정책을 바꿉니다
+  #|station.scheduling.card.titleOff请确认：停用自定义调度策略，恢复默认分配請確認：停用自訂調度策略，恢復預設分配Please confirm: turn off the custom scheduling policy and use the default確認してください：カスタムのスケジューリングポリシーを止め、既定に戻します확인해 주세요: 사용자 지정 스케줄링 정책을 끄고 기본 배정으로 돌아갑니다
+  #|station.scheduling.card.titleRevert请确认：恢复上一版调度策略請確認：恢復上一版調度策略Please confirm: go back to the previous scheduling policy確認してください：前のスケジューリングポリシーに戻します확인해 주세요: 이전 스케줄링 정책으로 되돌립니다
+  #|station.scheduling.card.titleShadow请确认：试运行一版调度策略請確認：試執行一版調度策略Please confirm: try out a scheduling policy確認してください：スケジューリングポリシーを試験運用します확인해 주세요: 스케줄링 정책을 시험 운영합니다
+  #|station.scheduling.card.unshown（上面的对比没有覆盖到这一项）（上面的對比沒有涵蓋到這一項） (the comparison above does not cover this)（上の比較には含まれていません） (위 비교에는 포함되지 않았습니다)
+  #|station.scheduling.card.wakes可以唤醒休眠的机器可以喚醒休眠的機器may wake sleeping stationsスリープ中のマシンを起こす잠든 기기를 깨울 수 있음
+  #|station.scheduling.card.watch注意注意Take note注意주의
+  #|station.scheduling.card.wouldBe现在 → 如果正式启用現在 → 如果正式啟用Now → if it were turned on今 → 正式に有効にした場合지금 → 정식으로 켤 경우
   #|station.screen.asking请在 Mac 弹出的窗口里允许 {app}，再重新打开。請在 Mac 彈出的視窗裡允許 {app}，再重新打開。Allow {app} in the window that opened there, then open the screen again.Mac に表示されたウィンドウで {app} を許可してから、開き直してください。Mac에 열린 창에서 {app}을(를) 허용한 뒤 다시 여세요.
   #|station.screen.badPlace这不是一个位置：请填纬度和经度這不是一個位置：請填緯度和經度That isn't a place: give a latitude and a longitude有効な位置情報ではありません：緯度と経度を入力してください올바른 위치가 아닙니다. 위도와 경도를 입력하세요
   #|station.screen.badUrl这不是一个链接這不是一個連結That isn't a link有効なリンクではありません올바른 링크가 아닙니다

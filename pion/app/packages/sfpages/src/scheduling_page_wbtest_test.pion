@@ -693,6 +693,9 @@ test "only a manager sees the way to turn the policy off, and only while there i
   if trial.find("停止对比，新对话和任务的分配方式不变。") is Option::None { panic("on trial: " + sc_drawn_all(trial)) }
   let member = setting_tester(.Scheduling, 390.0, platform=2, mode="settings-scheduling-member")
   if !sc_drawn(member, "已启用") || member.find("停用自定义策略") is Some(_) { panic("a member reads it alone: " + sc_drawn_all(member)) }
+  // (an owner whose station says it takes no change of it from them: an organization's own)
+  let managed = setting_tester(.Scheduling, 390.0, platform=2, mode="settings-scheduling-managed")
+  if !sc_drawn(managed, "已启用") || managed.find("停用自定义策略") is Some(_) { panic("no button the station would only refuse: " + sc_drawn_all(managed)) }
 }
 
 ///|

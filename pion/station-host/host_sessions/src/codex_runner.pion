@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_runtime"
+import "host_upkeep"
 import "net"
 import "proc"
 import "sql_db"
@@ -220,10 +221,10 @@ fn codex_spawned(w : World, data : String, account : AccountRunner, spec : stati
 }
 
 // The runner id a new app-server of `profile` starts under: its own, unless one of that id still runs (codex.ts
-// `runnerFor`).
+// `runnerFor`), or was ended and is not over yet.
 fn codex_runner_for(runners : String, profile : String, now : Int64) -> String {
   let base = station_drivers::runner_id(station_drivers::RuntimeKind::Codex, profile)
-  if station_sys::lstat_raw(runners + "/" + base + ".json").is_some() { base + "." + now.to_string() } else { base }
+  if station_sys::lstat_raw(runners + "/" + base + ".json").is_some() || host_upkeep::runner_unended(runners, base) { base + "." + now.to_string() } else { base }
 }
 
 // A runner name may contain a shortened profile key. Never infer the profile by slicing the name.
@@ -357,7 +358,7 @@ fn follow_codex_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, 
       _ => ()
     }
     if turns.length() == 0 || profile == "" {
-      if end_left_runner_hard(runners, id).is_ok() { owner.left_drop(id) }
+      if end_left_on_actor(runners, id).kept().is_none() { owner.left_drop(id) }
       continue
     }
     match follow_codex_host(w, s, db, owner, runners, id, profile, turns, prop(said, "turnIds"), stop_requested, switching, interrupt_pending) {

@@ -1,0 +1,80 @@
+// A login that came home from a move: the station it was at lets its copy go, in whichever order it hears of the end of
+// the share and of its hand-over being taken.
+
+import "base_codec"
+import "host_mesh"
+import "station_sys"
+
+let CH_A : String = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+let CH_B : String = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+fn ch_moved(mesh : ShareMesh, from : ShareNode, profile : String, to : String) -> Channel[Result[(String, String), String]] {
+  let ch : Channel[Result[(String, String), String]] = Channel::new(1)
+  from.sharing.move_host(mesh.w, profile, to, "w", ch, "")
+  mesh.pump()
+  ch
+}
+
+fn ch_there(ch : Channel[Result[(String, String), String]]) -> (String, String) {
+  match ch.try_recv() { Ok(Some(Ok(r))) => r; Ok(Some(Err(e))) => panic("not moved: " + e); _ => panic("no answer") }
+}
+
+// Account "deepseek" of A handed to B, which A then borrows it from: its id there and its share.
+fn ch_lent(w : World, tag : String) -> (ShareMesh, ShareNode, ShareNode, String, String) {
+  station_sys::set_world(w)
+  let mesh = ShareMesh::{ ..ShareMesh::new(), w: Some(w) }
+  mesh.rosters.set("w", [CH_A, CH_B])
+  let a = mesh.add_station(CH_A, "w", SA_KEY_JSON, false, tag)
+  let b = mesh.add_station(CH_B, "w", "[]", false, tag)
+  mesh.settle([CH_A, CH_B])
+  let (there, sid) = ch_there(ch_moved(mesh, a, "deepseek", CH_B))
+  debug_assert(sid != "" && sa_has_copy(a, sid) && !borrowed_profile(sa_prof(b.data, there)), "B hosts it, A borrows it")
+  (mesh, a, b, there, sid)
+}
+
+fn ch_home(a : ShareNode, b : ShareNode, sid : String) -> Unit {
+  let own = sa_prof(a.data, "deepseek")
+  debug_assert(!borrowed_profile(own) && jget(own, "share") is Null, "A has it alone, not shared")
+  debug_assert(!sa_has_copy(b, sid) && config_profiles_disk(b.data).length() == 0, "B let its copy go")
+  debug_assert(!b.sharing.state.borrowed.contains(sid) && b.sharing.retry_at < 0L, "nothing left for B to try again")
+}
+
+// Login `there` of B sent home to A, A's answer that it took it held back: the word that the share ended is with B by then.
+fn ch_answer_held(mesh : ShareMesh, a : ShareNode, b : ShareNode, there : String, sid : String) -> (Channel[Result[(String, String), String]], host_mesh::Reply, Result[host_mesh::PeerAnswer, String]) {
+  mesh.slow = "share.take"
+  let ch = ch_moved(mesh, b, there, CH_A)
+  debug_assert(mesh.late.length() == 1 && !borrowed_profile(sa_prof(b.data, there)) && a.sharing.state.hosted.contains(sid), "A took it; B does not know yet")
+  let mut told = false
+  for t in a.sharing.asks.keys() { match a.sharing.asks[t] { Tell(id, _, _) if id == sid => told = true; _ => () } }
+  debug_assert(told && a.sharing.retry_at < 0L, "A told B that the share ended, and B neither heard nor refused it yet")
+  let (reply, taken) = mesh.late[0]
+  (ch, reply, taken)
+}
+
+test "a login come home leaves no copy where it was, told the share ended after its hand-over was answered" (w : World) {
+  let (mesh, a, b, there, sid) = ch_lent(w, "home-after")
+  let _ = ch_there(ch_moved(mesh, b, there, CH_A))
+  ch_home(a, b, sid)
+  mesh.cleanup()
+}
+
+test "a login come home leaves no copy where it was, told the share ended before its hand-over was answered" (w : World) {
+  let (mesh, a, b, there, sid) = ch_lent(w, "home-before")
+  let (ch, reply, taken) = ch_answer_held(mesh, a, b, there, sid)
+  reply.tell(taken)
+  mesh.pump()
+  let _ = ch_there(ch)
+  ch_home(a, b, sid)
+  debug_assert(!a.sharing.state.hosted.contains(sid) && a.sharing.retry_at < 0L, "B heard the end of the share the first time")
+  mesh.cleanup()
+}
+
+test "a share said to have ended while its hand-over is not known to be taken is refused, and the login stays" (w : World) {
+  let (mesh, a, b, there, sid) = ch_lent(w, "home-lost")
+  let (ch, reply, _) = ch_answer_held(mesh, a, b, there, sid)
+  reply.tell_unreached("connection lost")
+  mesh.pump()
+  debug_assert(ch.try_recv() is Ok(Some(Err(_))), "the hand-over is not known to be done")
+  debug_assert(!borrowed_profile(sa_prof(b.data, there)) && a.sharing.state.hosted.contains(sid) && a.sharing.retry_at >= 0L, "B keeps the login; A tells it again later")
+  mesh.cleanup()
+}

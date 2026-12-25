@@ -1,0 +1,206 @@
+import "base_codec"
+
+// Every way a request can go differently under two scheduling policies, each by one request that goes it: the first rule
+// that matches decides, so what becomes of a request rests on the pair of rules it meets (before, after) and on what a
+// decision reads beside them: its runtime, model and speed. For each such pair that is not one rule over the same pools
+// and settings, a request is worked out that meets both, by the fields the two rules name and the hour of the day,
+// passing by every rule ahead of either. None is left out for number: a search past its bound says so, and the policy
+// is then not proposed (scheduling_compare.pion).
+
+let SCHED_CHAT_FIELDS : ImmArray[String] = ["source","connectId","presetId","project","channel","requester","model","speed"]
+let SCHED_TASK_FIELDS : ImmArray[String] = ["requester"]
+let SCHED_ROUTE_FIELDS : ImmArray[String] = ["model","speed"]
+
+// What `handoff_request` names of a chat that goes to another station: always whether it is a connect's.
+let SCHED_HANDOFF_FIELDS : ImmArray[String] = ["source","connectId","channel","model","speed"]
+let SCHED_HANDOFF_ALWAYS : ImmArray[(String,ImmArray[String])] = [("source",["chat","connect"])]
+
+let SCHED_DAY_MS : Int64 = 86400000L
+
+// Steps left to a search, one for each rule it looks at.
+struct SchedRoom {
+  mut left : Int
+}
+
+fn SchedRoom::take(self : SchedRoom) -> Bool { self.left -= 1; self.left >= 0 }
+
+// A rule as it matches (its lists that name something, its hours), and all a decision under it reads of the policy.
+struct SchedMeets {
+  id : String
+  lists : Array[(String,Array[String])]
+  window : Option[(Int,Int)]
+  reads : String
+}
+
+fn SchedMeets::list(self : SchedMeets, key : String) -> Option[Array[String]] {
+  for l in self.lists { if l.0 == key { return Some(l.1) } }
+  None
+}
+
+// Whether it holds at `minute` of the UTC day, as sched_core's `rule_matches` reads its hours.
+fn SchedMeets::at(self : SchedMeets, minute : Int) -> Bool {
+  match self.window {
+    Some((from,to)) => if from <= to { minute >= from && minute < to } else { minute >= from || minute < to }
+    None => true
+  }
+}
+
+// One request to ask of both policies: what it names beside its kind and runtime, and the minute of the day it is made
+// at where that is not now.
+struct SchedAsk {
+  runtime : String
+  named : Array[(String,String)]
+  minute : Option[Int]
+  // The rules it meets.
+  before : String
+  after : String
+}
+
+fn sched_minute(j : base_codec::Json, key : String, none : Int) -> Int { match prop(j,key) { Num(n,_) => n.to_int(); _ => none } }
+
+// The rules of `policy` a request of `kind` naming no more than `fields` can meet, in their order, and last the one
+// sched_core takes where none matches.
+fn sched_meets(policy : base_codec::Json, kind : String, fields : ImmArray[String]) -> Array[SchedMeets] {
+  let settings : Array[(String,base_codec::Json)] = []
+  match policy { Obj(fs) => { for kv in fs { if !["version","mode","rules","pools"].contains(kv.0) { settings.push(kv) } } }; _ => () }
+  let common = sched_text(base_codec::json_obj(settings))
+  let pools = sched_named(policy,"pools","name")
+  let out : Array[SchedMeets] = []
+  for r in values(prop(policy,"rules")) {
+    let lists : Array[(String,Array[String])] = []
+    let mut window : Option[(Int,Int)] = None
+    let mut met = true
+    match prop(r,"match") {
+      Obj(fs) => { for kv in fs {
+        if kv.0 == "timeWindow" { window = Some((sched_minute(kv.1,"fromMinute",0),sched_minute(kv.1,"toMinute",1440))); continue }
+        let given = match kv.1 { Str(v) => [v]; v => string_items(v) }
+        if given.length() == 0 { continue }
+        if kv.0 == "kind" { if !given.contains(kind) { met = false }; continue }
+        if kv.0 != "runtime" && !fields.contains(kv.0) { met = false }
+        lists.push((kv.0,given))
+      } }
+      _ => ()
+    }
+    if !met { continue }
+    let mut reads = common + sched_text(r)
+    for name in sched_rule_pools(r) { reads = reads + sched_text(sched_in(pools,name)) }
+    out.push(SchedMeets::{id:field(r,"id"),lists:lists,window:window,reads:reads})
+  }
+  out.push(SchedMeets::{id:"builtin:" + kind,lists:[],window:None,reads:common})
+  out
+}
+
+fn sched_varies(vars : Array[(String,Array[String])], key : String) -> Bool {
+  for v in vars { if v.0 == key { return true } }
+  false
+}
+
+// A value of each of `vars` that no rule of `ahead` matches with every one of them: `Ok(None)` where there is none.
+// (A field not of `vars` is not named by the request, so a rule that names one of those is passed by already.)
+fn sched_past(vars : Array[(String,Array[String])], k : Int, ahead : Array[SchedMeets], room : SchedRoom) -> Result[Option[Array[(String,String)]],Unit] {
+  if k == vars.length() { return Ok(if ahead.length() == 0 { Some([]) } else { None }) }
+  let (key,given) = vars[k]
+  for v in given {
+    let still : Array[SchedMeets] = []
+    for r in ahead {
+      if !room.take() { return Err(()) }
+      if match r.list(key) { Some(l) => l.contains(v); None => true } { still.push(r) }
+    }
+    match sched_past(vars,k + 1,still,room)? {
+      Some(rest) => { let out = [(key,v)]; for kv in rest { out.push(kv) }; return Ok(Some(out)) }
+      None => ()
+    }
+  }
+  Ok(None)
+}
+
+// Every request of `kind` to ask of both policies, for each of `runtimes`; None where that took more than `room`.
+// `always`: the fields every such request names, with the values there are.
+fn sched_cover(before : base_codec::Json, after : base_codec::Json, kind : String, fields : ImmArray[String], runtimes : Array[String], now_minute : Int, room : SchedRoom, always~ : ImmArray[(String,ImmArray[String])] = []) -> Option[Array[SchedAsk]] {
+  let out : Array[SchedAsk] = []
+  let was = sched_meets(before,kind,fields)
+  let now = sched_meets(after,kind,fields)
+  let minutes = [now_minute]
+  for side in [was,now] { for r in side { match r.window { Some((a,b)) => { for m in [a % 1440,b % 1440] { if !minutes.contains(m) { minutes.push(m) } } }; None => () } } }
+  let runs = fn(rules : Array[SchedMeets], runtime : String) -> Array[SchedMeets] {
+    let some : Array[SchedMeets] = []
+    for r in rules { if match r.list("runtime") { Some(l) => l.contains(runtime); None => true } { some.push(r) } }
+    some
+  }
+  for runtime in runtimes {
+    let bs = runs(was,runtime)
+    let xs = runs(now,runtime)
+    for i in 0..<bs.length() {
+      for k in 0..<xs.length() {
+        if !room.take() { return None }
+        let (b,a) = (bs[i],xs[k])
+        if b.reads == a.reads { continue }
+        // (what a request must name to match both)
+        let vars : Array[(String,Array[String])] = []
+        let mut meets = true
+        for l in b.lists {
+          if l.0 == "runtime" { continue }
+          let both : Array[String] = []
+          let other = a.list(l.0)
+          for v in l.1 { if match other { Some(o) => o.contains(v); None => true } { both.push(v) } }
+          if both.length() == 0 { meets = false; break }
+          vars.push((l.0,both))
+        }
+        if !meets { continue }
+        for l in a.lists { if l.0 != "runtime" && b.list(l.0) is None { vars.push(l) } }
+        for l in always {
+          let there : Array[String] = []
+          let mut named = false
+          for i in 0..<vars.length() {
+            if vars[i].0 != l.0 { continue }
+            named = true
+            for v in vars[i].1 { if l.1.contains(v) { there.push(v) } }
+            vars[i] = (l.0,there)
+          }
+          if !named { vars.push((l.0,l.1.to_array())) } else if there.length() == 0 { meets = false }
+        }
+        if !meets { continue }
+        // (each model and speed is a request of its own: a decision reads them)
+        let mut asked : Array[Array[(String,Array[String])]] = [[]]
+        for v in vars {
+          let next : Array[Array[(String,Array[String])]] = []
+          for q in asked {
+            if v.0 == "model" || v.0 == "speed" { for x in v.1 { let one = q.copy(); one.push((v.0,[x])); next.push(one) } } else { let one = q.copy(); one.push(v); next.push(one) }
+          }
+          asked = next
+        }
+        for q in asked {
+          for m in minutes {
+            if !b.at(m) || !a.at(m) { continue }
+            let ahead : Array[SchedMeets] = []
+            for part in [(bs,i),(xs,k)] {
+              for n in 0..<part.1 {
+                if !room.take() { return None }
+                let r = part.0[n]
+                let mut named = r.at(m)
+                for l in r.lists { if l.0 != "runtime" && !sched_varies(q,l.0) { named = false } }
+                if named { ahead.push(r) }
+              }
+            }
+            match sched_past(q,0,ahead,room) {
+              Err(_) => return None
+              Ok(Some(found)) => {
+                // (one of `always` that no rule here looks at says nothing of the request)
+                let named : Array[(String,String)] = []
+                for kv in found {
+                  let mut read = b.list(kv.0) is Some(_) || a.list(kv.0) is Some(_)
+                  for r in ahead { if r.list(kv.0) is Some(_) { read = true } }
+                  if read { named.push(kv) }
+                }
+                out.push(SchedAsk::{runtime:runtime,named:named,minute:if m == now_minute { None } else { Some(m) },before:b.id,after:a.id})
+                break
+              }
+              Ok(None) => ()
+            }
+          }
+        }
+      }
+    }
+  }
+  Some(out)
+}
