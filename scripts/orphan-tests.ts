@@ -31,8 +31,6 @@ const WITHOUT: Record<string, string> = {
   "pion/client-core/test/wasm-browser.test.mjs": "needs Chromium, esbuild and both wasm builds of the core in PION_CORE_WASM_DIR",
   "pion/client-core/test/wasm-worker-e2e.test.mjs": "needs Chromium, esbuild and both wasm builds of the core in PION_CORE_WASM_DIR",
   "pion/station-host/tests/e2e/mar-handover.test.ts": "needs the mar binary (STILLFAIL_MAR_BIN), which no workflow builds or passes",
-  "pion/station-host/tests/e2e/weixin-worker.test.ts": "fails: line 640 expects threads.home to hold the session key, which #12362 moved to thread_sessions for platform threads; fix and wire in a follow-up PR",
-  "pion/station-host/tests/e2e/x11-screen-lifecycle.test.ts": "fails before x11_lifecycle_fixture: device_registry.mjs:333-335 omits stillfail-lang and checks stale /state/ text; fix and wire into side.yml x11 in a follow-up PR",
   "pion/station-host/tests/peer_multistation_e2e.mjs": "being wired into scripts/side.sh station-pion in #16059; drop this entry once #16059 merges",
   "pion/station-host/tests/steady/handover.test.ts": "only in manual scripts/side.sh pion-steady (isolated Linux machine benchmark, not in side.yml matrix)",
   "pion/station-host/tests/steady/incoming.test.ts": "only in manual scripts/side.sh pion-steady (isolated Linux machine benchmark, not in side.yml matrix)",
