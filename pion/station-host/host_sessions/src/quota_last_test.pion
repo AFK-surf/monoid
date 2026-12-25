@@ -3,6 +3,7 @@ import "host_upkeep"
 import "sql_db"
 import "station_drivers"
 import "station_ops"
+import "station_sys"
 
 fn ql_must(ok : Bool, what : String) -> Unit { if !ok { panic(what) } }
 
@@ -64,4 +65,50 @@ test "Kimi not reached is unanswered: what was read stands for a while" {
   let q = check_kimi_quota_core(QL_T, "k", "http://127.0.0.1:1", words, fn(_m : String, _u : String, _h : Array[(String, String)], _b : String, _t : Int) -> Result[(Int, String), String] { Err("connect: refused") })
   ql_must(prop(q, "unanswered") is Bool(true) && prop(q, "unreachable") is Bool(true), base_codec::json_stringify(q))
   ql_must(quota_keep_standing(Some(ql_ok(QL_T + 3600000L)), false, true, QL_T + 60000L), "stands")
+}
+
+/// Whether profile `cc`, its allowance read once (`waiting`: not written yet), still shows it after `change` and a failed
+/// read; `failed_first`: one failed before the change too.
+fn ql_after(w : World, waiting : Bool, failed_first : Bool, change : (ProfileDoor, TurnOwner, (String) -> Unit) -> Unit) -> Bool {
+  station_sys::set_world(w)
+  let (dir, engine, db) = bpr_station("quota-login", [])
+  let owner = wt_test_owner(dir)
+  let (door, _) = br_make_door(dir)
+  wire_failover_profile_hooks(db, owner, door)
+  let cfg = "{\"profiles\":[{\"id\":\"cc\",\"name\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-old\"}}],\"connects\":[]}"
+  ql_must(station_sys::write_file_mode(dir + "/config.json", cfg.to_bytes(), 384, false), "config")
+  let ok = ql_ok(QL_T + 7200000L)
+  let read = fn(at : Int64) -> base_codec::Json {
+    let ticket = door.tokens.ticket()
+    door.tokens.quotas.set("cc", ticket)
+    door.apply_quota_checked(db, "cc", base_codec::json_stringify(ql_failed(at)), at, ticket, door.tokens.login_generation_of("cc"), None, None, aqt_words(station_ops::Lang::En), stands=false).1
+  }
+  keep_quota_at(db, "other", ok, QL_T)
+  if waiting { door.tokens.status_writes.queue("cc", None, Some((base_codec::json_stringify(ok), None)), 0L) } else { keep_quota_at(db, "cc", ok, QL_T) }
+  if failed_first { ql_must(ql_windows(read(QL_T + 30000L)) == 2, "kept while the login is the same") }
+  change(door, owner, fn(body : String) -> Unit {
+    let said = door.edit_profile_with(config_profile_local(dir, "cc"), fn(f) { ar_update_config_local(dir, f) }, "cc", ar_ask("PUT", "/profiles/cc", body, "owner"), fn() { OverviewBuild::Ready(base_codec::json_obj([])) })
+    match said { Some(r) => panic("edit " + body + ": " + r.body); None => () }
+  })
+  let shown = ql_windows(read(QL_T + 60000L)) == 2
+  ql_must(status_of(db, "other").1 is Some(q) && field(q, "state") == "ok", "another account's reading stands")
+  unwire_failover_profile_hooks(owner, door)
+  engine.close()
+  shown
+}
+
+test "another login is never shown what was read of the one before" (w : World) {
+  for failed_first in [false, true] {
+    ql_must(!ql_after(w, false, failed_first, fn(door, _, _) { door.after_sign_in_for("cc", None) }), "signed in anew")
+    ql_must(!ql_after(w, false, failed_first, fn(door, owner, _) { door.tokens.forget(owner, "cc") }), "a token given")
+    ql_must(!ql_after(w, false, failed_first, fn(_, _, edit) { edit("{\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-new\"}}") }), "another key")
+    ql_must(!ql_after(w, false, failed_first, fn(_, _, edit) { edit("{\"home\":\"homes/other\"}") }), "another home")
+  }
+  ql_must(!ql_after(w, true, false, fn(door, _, _) { door.after_sign_in_for("cc", None) }), "read, not written yet")
+}
+
+test "the same login keeps what was last read of it through an edit" (w : World) {
+  ql_must(ql_after(w, false, true, fn(_, _, edit) { edit("{\"name\":\"Work\"}") }), "renamed")
+  ql_must(ql_after(w, false, true, fn(_, _, edit) { edit("{\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-old\"},\"home\":\"homes/cc\"}") }), "the same key and home said again")
+  ql_must(ql_after(w, true, false, fn(_, _, _) { () }), "not written yet")
 }

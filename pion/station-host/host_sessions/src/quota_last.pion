@@ -44,3 +44,22 @@ fn with_last_reading(stored : Option[base_codec::Json], clean : base_codec::Json
   if scoped.length() > 0 { last.push(("scoped", base_codec::json_arr(scoped))) }
   with_key(clean, "last", base_codec::json_obj(last))
 }
+
+/// Profile `id`'s login is another now (`TokenQuotas::bump_login_generation`): what was read of the one before is let go
+/// of, kept or waiting to be written, so the new account is never shown it. One that says no numbers stands (not
+/// supported, blocked).
+fn ProfileDoor::forget_quota_read(self : ProfileDoor, db : sql_db::Db, id : String) -> Unit {
+  let writes = self.tokens.status_writes
+  match writes.rows.get(id) {
+    Some(row) if row.quota_json.is_some() =>
+    if row.check_json.is_none() { writes.drop(id) } else { writes.rows.set(id, PendingStatusRow::{ ..row, quota_json: None, quota_hour: None }) }
+    _ => ()
+  }
+  match status_of(db, id).1 {
+    Some(q) if field(q, "state") == "ok" || prop(q, "last") is Obj(_) => {
+      let _ = db.run_profile_status_profile("UPDATE profile_status SET quota_json=NULL WHERE profile=?1", [base_codec::json_str(id)], id)
+      account_summary_due()
+    }
+    _ => ()
+  }
+}

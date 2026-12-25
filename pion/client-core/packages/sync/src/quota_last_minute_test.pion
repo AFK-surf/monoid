@@ -1,0 +1,60 @@
+// What was last read of an allowance its station cannot read now (`last`), on a page left open: how long ago it was read
+// is said again each minute by the minute clock alone, and a window whose time to refill has come goes, in the accounts'
+// list (of what is kept, and of every station's part) and on the account's page, no station saying anything meanwhile.
+
+import "base_codec"
+import "effect"
+import "sql"
+
+let QLM_NOW : Int64 = 1800000000000L
+
+fn qlm_must(ok : Bool, what : String) -> Unit { if !ok { panic("quota last minute: " + what) } }
+
+/// An account that cannot be read now, last read 12 minutes before `QLM_NOW`: one window refills 3 minutes after it, one
+/// a day after.
+fn qlm_overview() -> String {
+  "{\"profiles\":[{\"id\":\"cc\",\"name\":\"Claude\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"env\":[],\"loginCommand\":\"claude\",\"email\":\"lin@example.com\",\"enabled\":true,\"serves\":true,\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"usedBy\":[]," +
+  "\"quota\":{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"no\",\"checkedAt\":" + QLM_NOW.to_string() + ",\"last\":{\"checkedAt\":" + (QLM_NOW - 720000L).to_string() +
+  ",\"windows\":[{\"label\":\"5h\",\"usedPercent\":38,\"minutes\":300,\"kind\":\"rolling\",\"resetsAt\":" + (QLM_NOW + 180000L).to_string() + "}," +
+  "{\"label\":\"w\",\"usedPercent\":81,\"minutes\":10080,\"kind\":\"weekly\",\"resetsAt\":" + (QLM_NOW + 86400000L).to_string() + "}]}}}],\"connects\":[]}"
+}
+
+/// Subscription 1 (`topic`) opened, then left open six minutes: what it said first and all it was told, a minute a text.
+fn qlm_open(core : ClientCore, rt : effect::Runtime, topic : String) -> Unit {
+  let began = rt.now()
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { QLM_NOW + rt.now() - began })
+  core.keep_time()
+  let first = b6e3_mk_wire(core, "{\"id\":1,\"subscribe\":" + topic + "}")
+  qlm_must(first.contains("12 分钟前") && first.contains("\"left\":62") && first.contains("\"left\":19"), topic + " first: " + first)
+  let _ = core.drain_pending_wire_events()
+  for i in 1..<7 {
+    // (to a little past the minute's tick; the last read of a whole number of minutes before, so each says one more)
+    rt.advance(if i == 1 { 61500 } else { 60000 })
+    let _ = rt.run_ready()
+    let said = mm_said(core, 1).join("\n")
+    qlm_must(said.contains((12 + i).to_string() + " 分钟前"), topic + " minute " + i.to_string() + ": " + said)
+    if i == 3 { qlm_must(!said.contains("\"left\":62") && said.contains("\"left\":19"), topic + ": the one refilled goes: " + said) }
+  }
+}
+
+test "the accounts' list and an account's page left open say what was last read of now, each minute" {
+  for topic in ["{\"topic\":\"profiles\",\"scope\":\"" + OPS_WS + "\"}", "{\"topic\":\"profileDetail\",\"scope\":\"" + OPS_WS + "\",\"station\":\"" + pcs_address(1) + "\",\"id\":\"cc\"}"] {
+    let rt = effect::Runtime::new()
+    let (core, _) = pcs_open(rt, 1)
+    match core.db.run("UPDATE station SET json = ? WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(qlm_overview()), base_codec::json_str(pcs_address(1))]) {
+      sql::SqlResult::Err(e) => panic(e.message)
+      _ => ()
+    }
+    core.pc_settle(OPS_WS)
+    pcs_turns(rt)
+    qlm_open(core, rt, topic)
+    core.stop()
+  }
+}
+
+test "the accounts' list made of every station's part says it of now each minute too" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  ch_overview(core, "st1", qlm_overview())
+  qlm_open(core, rt, "{\"topic\":\"profiles\",\"scope\":\"" + CH_WS + "\"}")
+}
