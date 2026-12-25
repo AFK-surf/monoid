@@ -171,7 +171,10 @@ export function padInput(p: PadRead): Record<string, number | string | boolean> 
   };
   let buttons = 0;
   for (let i = 0; i < Math.min(17, p.buttons.length); i++) if (p.buttons[i]!.pressed) buttons |= 1 << i;
-  const trigger = (i: number) => Math.max(0, Math.min(1, p.buttons[i]?.value ?? 0));
+  const trigger = (i: number) => {
+    const v = p.buttons[i]?.value ?? 0;
+    return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
+  };
   return { t: "gamepad", index: p.index, connected: true, buttons, lx: axis(0), ly: axis(1), rx: axis(2), ry: axis(3), lt: trigger(6), rt: trigger(7) };
 }
 
@@ -202,6 +205,7 @@ export class ScreenPeripherals {
   #padsSent = new Map<number, { view: string; input: string; at: number }>();
   #padLoop = 0;
   #keysLocked = false;
+  #keyGen = 0;
   #locked: string | null = null;
   /// the buttons #held sent down and not up yet, the view and place they went to: sent up as the lock ends
   #heldDown: { view: string; x: number; y: number; buttons: number } | null = null;
@@ -306,6 +310,7 @@ export class ScreenPeripherals {
       if (open.gone) return stopAll(open);
     }).catch(() => {
       if (this.#mic === open) this.#micOff();
+      else stopAll(open);
     });
   }
 
@@ -325,6 +330,7 @@ export class ScreenPeripherals {
   #lockPointer(view: string): void {
     const canvas = this.#reach.canvas();
     if (!canvas?.requestPointerLock || typeof document === "undefined") return;
+    if (this.#locked !== null && this.#locked !== view) this.#heldLetGo();
     this.#locked = view;
     if (document.pointerLockElement !== canvas) {
       try {
@@ -338,8 +344,15 @@ export class ScreenPeripherals {
 
   #unlockPointer(): void {
     this.#locked = null;
+    this.#heldLetGo();
     const canvas = this.#reach.canvas();
-    if (typeof document !== "undefined" && canvas && document.pointerLockElement === canvas) document.exitPointerLock();
+    if (typeof document !== "undefined" && canvas && document.pointerLockElement === canvas) {
+      try {
+        document.exitPointerLock();
+      } catch {
+        // already unlocked or not active
+      }
+    }
   }
 
   /// A pointer's event while the canvas holds the pointer for a view: that view's alone, as how far it moved (the app
@@ -388,11 +401,34 @@ export class ScreenPeripherals {
     const kb = (navigator as unknown as { keyboard?: { lock?(keys: string[]): Promise<void>; unlock?(): void } }).keyboard;
     const want = document.fullscreenElement != null && this.views.driven().length > 0;
     if (want && !this.#keysLocked) {
+      if (!kb?.lock) return;
       this.#keysLocked = true;
-      kb?.lock?.(["Escape", "Tab"])?.catch(() => undefined);
+      const gen = ++this.#keyGen;
+      try {
+        const p = kb.lock(["Escape", "Tab"]);
+        if (p && typeof p.then === "function") {
+          void p.then(
+            () => {
+              if (!this.#keysLocked) {
+                try {
+                  kb.unlock?.();
+                } catch {}
+              }
+            },
+            () => {
+              if (this.#keyGen === gen) this.#keysLocked = false;
+            },
+          );
+        }
+      } catch {
+        this.#keysLocked = false;
+      }
     } else if (!want && this.#keysLocked) {
       this.#keysLocked = false;
-      kb?.unlock?.();
+      this.#keyGen++;
+      try {
+        kb?.unlock?.();
+      } catch {}
     }
   }
 
@@ -427,7 +463,6 @@ export class ScreenPeripherals {
     const pads = padsNow();
     const there = new Set<number>();
     for (const p of pads) {
-      if (p.index > 3) continue;
       there.add(p.index);
       const input = padInput(p);
       const was = this.#padsSent.get(p.index);
@@ -480,10 +515,16 @@ export class ScreenPeripherals {
 /// The microphone open (or on its way) for a view's recording.
 type MicOpen = { stream: MediaStream | null; ctx: AudioContext | null; view: string; epoch: number; gone: boolean; chunker: PcmChunker };
 
-/// The controllers connected now.
+/// The controllers connected now (slots 0..3, matching the screen's four virtual controllers).
 function padsNow(): PadRead[] {
   if (typeof navigator === "undefined" || !navigator.getGamepads) return [];
-  return navigator.getGamepads().filter((p): p is Gamepad => p !== null && p.connected);
+  try {
+    return Array.from(navigator.getGamepads() ?? []).filter(
+      (p): p is Gamepad => p !== null && p.connected && p.index >= 0 && p.index <= 3,
+    );
+  } catch {
+    return [];
+  }
 }
 
 /// The microphone let go of at once: its tracks stopped (the browser's mark and the system's out), its context closed.
@@ -492,8 +533,22 @@ function stopAll(open: MicOpen): void {
   const { stream, ctx } = open;
   open.stream = null;
   open.ctx = null;
-  stream?.getTracks().forEach((t) => t.stop());
-  void ctx?.close().catch(() => undefined);
+  try {
+    for (const t of stream?.getTracks() ?? []) {
+      try {
+        t.stop();
+      } catch {
+        // continue stopping remaining tracks
+      }
+    }
+  } catch {
+    // stream tracks unavailable
+  }
+  try {
+    void ctx?.close().catch(() => undefined);
+  } catch {
+    // context already closed
+  }
 }
 
 /// Samples of `rate` as 48 kHz, or `to` (where the browser opened the context at its own rate): the nearest two weighed.
