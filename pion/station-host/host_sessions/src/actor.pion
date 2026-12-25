@@ -180,6 +180,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let _ = ready.send(ok)
     if let Some(rt) = ready_tok { host_runtime::cancel(rt) }
   }
+  let db_path = data + "/stillfail.db"
   set_active_read_cancel(Some(stop))
   // (what the station asks for itself goes through the proxy agentEnv names, told before any of it is asked)
   host_upkeep::set_agent_egress(agent_env_egress(disk_json(w,data + "/config.json").unwrap_or(base_codec::json_null())))
@@ -430,8 +431,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       })
       None => ()
     }
-    register_session_counts_sink(data + "/stillfail.db", box)
-    register_workspace_activity_sink(data + "/stillfail.db", box)
+    register_session_counts_sink(db_path, box)
+    register_workspace_activity_sink(db_path, box)
     let awaiting_workspace_activity : Map[String, Bool] = Map::new()
     let overview_for = fn(viewer : Option[host_mesh::Viewer]) -> OverviewBuild {
       let _ = profiles.flush_status_writes(db, owner.mono_ms())
@@ -603,7 +604,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         spawn(s, fn() -> Unit { host_upkeep::sessions_thread("trace_export", fn() -> Unit { run_trace_export_loop(w, data, trace_tx, stop, version) }) })
       }
       let lr = lengths.reader; spawn(s,fn() -> Unit { host_upkeep::sessions_thread("usage_counter", fn() -> Unit { counter.serve(w,data,started,stop) }) }); spawn(s,fn() -> Unit { host_upkeep::sessions_thread("transcript_lengths", fn() -> Unit { lr.serve(w,data,stop,box) }) })
-      spawn(s,fn() -> Unit { host_upkeep::sessions_thread("usage_cache", fn() -> Unit { run_usage_cache_fill(w,data + "/stillfail.db",stop,counter.cache_wake) }) })
+      spawn(s,fn() -> Unit { host_upkeep::sessions_thread("usage_cache", fn() -> Unit { run_usage_cache_fill(w,db_path,stop,counter.cache_wake) }) })
       let _ = comma_bridge.index_kept.fetch_add(1)
       let comma_lazy_pools = CommaLazyPools::new(s, plane, sessions_spawner, slot_comma_readers, slot_comma_builds, slot_comma_notices)
       sessions_spawner.retain()
@@ -783,8 +784,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           }
         }
       }) })
-      let legacy_edits = LegacyEditsCoordinator::start(s, data + "/stillfail.db", stop, handover_ready=false, on_ready=Some(prep_ready))
-      let post_blocks = PostBlockCoordinator::start(s, data + "/stillfail.db", stop, on_ready=Some(prep_ready))
+      let legacy_edits = LegacyEditsCoordinator::start(s, db_path, stop, handover_ready=false, on_ready=Some(prep_ready))
+      let post_blocks = PostBlockCoordinator::start(s, db_path, stop, on_ready=Some(prep_ready))
       let mut card_outcomes_ready = false
       let mut expire_next_at = -1L
       let expire_cursor = ExpireArchivedCursor::new()
@@ -937,7 +938,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if has_pending_platform_edits() {
           let _ = replay_pending_platform_edits(db, on_rows=events_rows_sink(remoting.events))
         }
-        if awaiting_workspace_activity.length() > 0 && take_undelivered_workspace_activity_ready(data + "/stillfail.db") {
+        if awaiting_workspace_activity.length() > 0 && take_undelivered_workspace_activity_ready(db_path) {
           let waiting_ws : Array[String] = []
           for ws in awaiting_workspace_activity.keys() { waiting_ws.push(ws) }
           for ws in waiting_ws { handle_workspace_back(w, s, engine, db, owner, connects, awaiting_workspace_activity, ws) }
@@ -990,7 +991,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         watch.at_sub(SUB_PROFILES_LENGTHS)
         lengths.tick(db, now_mono, w=Some(w))
         watch.at_sub(SUB_PROFILES_COUNTS)
-        let _ = consume_undelivered_session_counts(data + "/stillfail.db", profiles.pending_overviews, overview_for, publish)
+        let _ = consume_undelivered_session_counts(db_path, profiles.pending_overviews, overview_for, publish)
         profiles.pending_overviews.expire_local(now_mono)
         watch.at_sub(SUB_PROFILES_STATUS_FLUSH)
         let _ = profiles.flush_status_writes_due(db, now_mono)
@@ -1130,11 +1131,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let signins_wait = signins.delay(w,db,now_tick,box)
         if wait_ms < 0L || signins_wait < wait_ms { wait_ms = signins_wait }
         watch.at_phase(PHASE_TIMERS_CARDS)
-        let (next_outcomes, card_wait) = actor_card_tick(Some(s), db, data + "/stillfail.db", now_tick, serving, card_outcomes_ready, card_worker, stop, box)
+        let (next_outcomes, card_wait) = actor_card_tick(Some(s), db, db_path, now_tick, serving, card_outcomes_ready, card_worker, stop, box)
         card_outcomes_ready = next_outcomes
         if serving {
           set_legacy_edits_handover_ready(true)
-          release_active_read_index_handover(data + "/stillfail.db")
+          release_active_read_index_handover(db_path)
           if wait_ms < 0L || card_wait < wait_ms { wait_ms = card_wait }
         }
         watch.at_phase(PHASE_TIMERS_PROFILES)
@@ -1428,7 +1429,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               let ask = match admit_member_write(w, db, owner, ask) { Some(a) => a; None => { actor_read_done(owner.data, db, read_mark); continue } }
               let view = fn() -> OverviewBuild { overview_for(Some(ask.viewer)) }
               let _ = profiles.flush_status_writes(db, owner.mono_ms())
-              run_member_fg_guarded(data + "/stillfail.db", ask.method, fn() -> Unit {
+              run_member_fg_guarded(db_path, ask.method, fn() -> Unit {
                 match local_given_route(w, data, ask) {
                   Some((r, to)) => { if to.is_some() { local_to[0] = to }; ask.answer(r.status, "application/json", r.body); return }
                   None => ()
@@ -1624,7 +1625,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(Serving) => {
                 serving = true
                 set_legacy_edits_handover_ready(true)
-                release_active_read_index_handover(data + "/stillfail.db")
+                release_active_read_index_handover(db_path)
                 link_start_all(owner)
                 remoting.start(s)
                 lengths.reader.catch_up()
@@ -2194,7 +2195,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(WorkspaceBack(ws)) => { handle_workspace_back(w, s, engine, db, owner, connects, awaiting_workspace_activity, ws); workspace_connects_changed(owner, connects_reload) }
               Some(WorkspaceLeft(ws)) => { handle_workspace_left(w, db, owner, ws); workspace_connects_changed(owner, connects_reload) }
               Some(WorkspaceBinding(bound)) => handle_workspace_binding(w, s, engine, db, jobs, schedule, owner, connects_reload, bound)
-              Some(WorkspaceActivityReady) => handle_workspace_activity_ready(w, s, engine, db, owner, connects, awaiting_workspace_activity, data + "/stillfail.db")
+              Some(WorkspaceActivityReady) => handle_workspace_activity_ready(w, s, engine, db, owner, connects, awaiting_workspace_activity, db_path)
               Some(ArchivedSessionUpJobsDone(key, at, stopped_csv)) => {
                 let _ = finish_archived_session_job_stops(db, jobs, key, at, stopped_csv)
               }
@@ -2451,7 +2452,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       trace_tx.close()
       watch.at_sub(SUB_STOP_PROFILES_FLUSH)
       let _ = profiles.flush_status_writes(db, owner.mono_ms())
-      schedule.stop_pending_replies(); fail_pending_move_stops_stopping(pending_move_stops); drain_and_unregister_sessions_sinks(db, jobs, data + "/stillfail.db"); profiles.pending_overviews.drain(overview_for, "station stopping")
+      schedule.stop_pending_replies(); fail_pending_move_stops_stopping(pending_move_stops); drain_and_unregister_sessions_sinks(db, jobs, db_path); profiles.pending_overviews.drain(overview_for, "station stopping")
       for p in owner.rooms.drain_close_waiters_stopping() { p.answer(reply(503, "station stopping")) }
       for p in owner.rooms.drain_cascades_stopping() { p.answer(said(503, "station stopping")) }
       drain_pausing_stopping(pausing)

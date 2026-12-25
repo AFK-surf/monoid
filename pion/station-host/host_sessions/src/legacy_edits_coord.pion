@@ -41,6 +41,7 @@ struct LegacyEditsWaiter {
 }
 
 pub struct LegacyEditsCoordinator {
+  raw_db_path : String
   db_path : String
   waiters : Mutex[Array[LegacyEditsWaiter]]
   next_waiter_id : AtomicInt
@@ -92,20 +93,49 @@ fn canonical_db_path(p : String) -> String {
 }
 
 fn clear_active_legacy_edits_coordinator(db_path : String) -> Unit {
+  let need_canon = LEGACY_EDITS_COORD_SLOT.with_lock(fn(cur) {
+    if cur.length() == 0 {
+      false
+    } else if cur[0].db_path == db_path || cur[0].raw_db_path == db_path {
+      cur.clear()
+      false
+    } else {
+      true
+    }
+  })
+  if !need_canon { return }
   let want = canonical_db_path(db_path)
   LEGACY_EDITS_COORD_SLOT.with_lock(fn(cur) {
-    if cur.length() > 0 && canonical_db_path(cur[0].db_path) == want {
+    if cur.length() > 0 && (cur[0].db_path == want || cur[0].raw_db_path == db_path) {
       cur.clear()
     }
   })
 }
 
 fn active_legacy_edits_coordinator(db_path : String) -> Option[LegacyEditsCoordinator] {
+  let (hit, need_canon) = LEGACY_EDITS_COORD_SLOT.with_lock(fn(cur) {
+    if cur.length() == 0 {
+      (None, false)
+    } else {
+      let mut out : Option[LegacyEditsCoordinator] = None
+      for c in cur {
+        if c.db_path == db_path || c.raw_db_path == db_path {
+          out = Some(c)
+          break
+        }
+      }
+      match out {
+        Some(c) => (Some(c), false)
+        None => (None, true)
+      }
+    }
+  })
+  if !need_canon { return hit }
   let want = canonical_db_path(db_path)
   let out = LEGACY_EDITS_COORD_SLOT.with_lock(fn(cur) {
     let mut out : Option[LegacyEditsCoordinator] = None
     for c in cur {
-      if canonical_db_path(c.db_path) == want {
+      if c.db_path == want || c.raw_db_path == db_path {
         out = Some(c)
         break
       }
@@ -149,6 +179,7 @@ pub fn LegacyEditsCoordinator::new(
   on_ready : Option[Channel[Bool]] = None,
 ) -> LegacyEditsCoordinator {
   LegacyEditsCoordinator::{
+    raw_db_path: db_path,
     db_path: canonical_db_path(db_path),
     waiters: Mutex::new([]),
     next_waiter_id: AtomicInt::new(1),
