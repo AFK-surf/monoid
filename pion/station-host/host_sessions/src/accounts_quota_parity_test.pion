@@ -321,6 +321,21 @@ test "parity(accounts-quota): Claude OAuth RefreshLock inode takeover safety, Ki
   let agy_net_s = base_codec::json_stringify(agy_quota_of_output("", "dial tcp: connection refused", words_en, now))
   debug_assert(agy_net_s.contains("\"state\":\"unavailable\"") && agy_net_s.contains("\"unanswered\":true"), "agy network unanswered: " + agy_net_s)
 
+  // Google closing the account for its terms, where `/usage` says so: blocked saying it (agy-quota.ts).
+  let agy_closed_s = base_codec::json_stringify(agy_quota_of_output("", "This service has been disabled in this account for violation of Terms of Service.", words_en, now))
+  debug_assert(agy_closed_s.contains("\"state\":\"blocked\"") && agy_closed_s.contains("\"restricted\":true") && agy_closed_s.contains("violation of Terms of Service"), "agy closed blocked: " + agy_closed_s)
+  // A restricted Antigravity profile asked by hand is marked for its worker's short turn; a check that turn said Google
+  // still closes says so (`_restricted`, which the door blocks it with).
+  let agy_p = base_codec::json_obj([("id", base_codec::json_str("ag")), ("runtime", base_codec::json_str("agy")), ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))]))])
+  debug_assert(prop(restricted_before(agy_p, true), AGY_CLOSED_BEFORE) is Bool(true), "restricted agy profile marked")
+  debug_assert(prop(restricted_before(agy_p, false), AGY_CLOSED_BEFORE) is Null, "unrestricted agy profile not marked")
+  let claude_p = base_codec::json_obj([("id", base_codec::json_str("cc")), ("runtime", base_codec::json_str("claude"))])
+  debug_assert(prop(restricted_before(claude_p, true), AGY_CLOSED_BEFORE) is Null, "restricted claude profile not marked")
+  debug_assert(agy_still_closed(w, host_runtime::CancelToken::new(), root, agy_p).is_none(), "an unmarked profile runs no turn")
+  let ok_check = base_codec::json_obj([("state", base_codec::json_str("ok"))])
+  debug_assert(field(with_restricted(ok_check, Some("closed")), "_restricted") == "closed", "a check a turn says closed is restricted")
+  debug_assert(field(with_restricted(ok_check, None), "_restricted") == "", "a check no turn says closed is not")
+
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 

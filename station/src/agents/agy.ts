@@ -972,6 +972,17 @@ export function serviceDisabled(said: string): string[] | null {
   const rest = lines.slice(at);
   return rest.slice(1).every((line) => line.toLowerCase().startsWith(AGY_APPEAL)) ? rest : null;
 }
+/// That notice anywhere in what `agy` said (`agy -p`'s output, a turn's text), as one line with the appeal's link after
+/// it where it gives one; else null.
+export function agyClosedNotice(said: string): string | null {
+  const whole = serviceDisabled(said);
+  if (whole !== null) return whole.join(" ");
+  const lines = said.split("\n").map((line) => line.trim());
+  const at = lines.findIndex((line) => line.toLowerCase().includes(AGY_SERVICE_DISABLED.slice(2)));
+  if (at < 0) return null;
+  const appeal = lines.slice(at + 1).find((line) => line.toLowerCase().startsWith(AGY_APPEAL));
+  return appeal === undefined || lines[at]!.toLowerCase().includes(AGY_APPEAL) ? lines[at]! : `${lines[at]} ${appeal}`;
+}
 const AGY_INVALID_ARGUMENT = "⚠ invalid_argument (code 400):";
 const AGY_INVALID_ARGUMENT_VS16 = "⚠\ufe0f invalid_argument (code 400):";
 /// Antigravity CLI reporting a Gemini HTTP 400 INVALID_ARGUMENT response ("⚠ INVALID_ARGUMENT (code 400): …",

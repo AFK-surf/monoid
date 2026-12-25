@@ -868,13 +868,14 @@ pub fn credit_limit_phrases() -> Array[String] {
   ]
 }
 
-/// True when provider output says the account itself is restricted (Verification Portal / cannot receive replies).
-/// Mirrors `accountRestricted` in `station/src/agents/runtime.ts`.
+/// True when provider output says the account itself is restricted (Verification Portal / cannot receive replies, or
+/// Google closing an Antigravity account for its terms). Mirrors `accountRestricted` in `station/src/agents/runtime.ts`.
 pub fn account_restricted(text : String) -> Bool {
   let lower = station_common::ascii_lower(text)
   station_common::str_contains(lower, "can't receive replies") ||
   station_common::str_contains(lower, "cannot receive replies") ||
-  station_common::str_contains(lower, "verification portal")
+  station_common::str_contains(lower, "verification portal") ||
+  station_common::str_contains(lower, "disabled in this account for violation of terms of service")
 }
 
 /// True when provider output explicitly states the account or organization is restricted, on hold, disabled, or

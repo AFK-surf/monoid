@@ -20,8 +20,19 @@ const dump = process.env.FAKE_DUMP;
 const args = process.argv.slice(2);
 const promptAt = args.indexOf('-p');
 if (promptAt >= 0 && args[promptAt + 1] === '/usage') await printUsage();
+if (promptAt >= 0 && args[promptAt + 1] !== '/usage') turn();
 if (args[0] === 'models') renew();
 if (args[0] !== 'acp') await signIn();
+// `agy -p <prompt>`: its answer, or (FAKE_AGY_CLOSED) every turn's on an account Google closed for its terms.
+function turn() {
+  if (dump) appendFileSync(dump, JSON.stringify({ args, home: process.env.HOME ?? null, geminiDir: process.env.ANTIGRAVITY_GEMINI_DIR ?? null }) + '\n');
+  if (process.env.FAKE_AGY_CLOSED) {
+    process.stdout.write('⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.\n\nSubmit Appeal: https://antigravity.google.com/appeal\n');
+    process.exit(1);
+  }
+  process.stdout.write('OK\n');
+  process.exit(0);
+}
 // `agy models` on a sign-in that ran out: renewed in place, written back with its token and way of signing in alone (as
 // a renewal may leave the rest out).
 function renew() {

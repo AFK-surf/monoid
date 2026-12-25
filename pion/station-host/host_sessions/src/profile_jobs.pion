@@ -268,7 +268,12 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "", leaving~
     CheckAnyByPerson(id,profile_json,recheck,ticket,generation,prev_check_json,rediscover_decision) => self.run_check_any(w,id,profile_json,recheck,ticket,generation,prev_check_json,true,rediscover_decision=rediscover_decision,assets=assets)
     QuotaAny(id,profile_json,ticket,login_gen) => {
       let prof = match base_codec::json_parse(profile_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
-      self.told(QuotaChecked(self.ask,id,base_codec::json_stringify(check_quota_full(w,self.stop,self.data,prof)),ticket,login_gen))
+      // (one restricted asked by hand that a short turn says Google still closes says so alone: `agy_still_closed`)
+      let read = match agy_still_closed(w,self.stop,self.data,prof) {
+        Some(notice) => base_codec::json_obj([("_restricted", base_codec::json_str(notice))])
+        None => check_quota_full(w,self.stop,self.data,prof)
+      }
+      self.told(QuotaChecked(self.ask,id,base_codec::json_stringify(read),ticket,login_gen))
     }
     ResetQuota(id,profile_json,key,kind) => {
       let prof = match base_codec::json_parse(profile_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }

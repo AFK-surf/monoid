@@ -657,13 +657,15 @@ fn check_profile_into(
   if runtime == "agy" && checked && !is_borrowed(profile) {
     let subscription = field(prop(profile, "access"), "kind") == "subscription"
     let words = host_upkeep::config_lang(w, data)
+    // (one restricted asked by hand runs a short turn first, as only a turn says Google closed it: `agy_still_closed`)
+    let closed = if subscription { agy_still_closed(w, stop, data, profile) } else { None }
     match agy_catalog(w, stop, data, profile) {
-      Ok(c) if subscription => return agy_catalog_apply(check, c)
+      Ok(c) if subscription => return with_restricted(agy_catalog_apply(check, c), closed)
       Ok(c) => return agy_catalog_apply(check_result(w, "ok", words.tr("station.profile.works", [("n", c.models.length().to_string())]), None, None), c)
       Err(err) => {
         io_eprintln(w, "accounts: could not list Antigravity CLI models profile=" + field(profile, "id") + " error=" + err)
         let said = if subscription { check } else { check_result(w, "failed", words.tr("station.profile.agyFailed", [("error", err)]), None, None) }
-        return set_model_effort_error(said, "agy", err)
+        return with_restricted(set_model_effort_error(said, "agy", err), closed)
       }
     }
   }

@@ -8,7 +8,7 @@ import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { Accounts } from "../src/accounts/index.ts";
-import { agyAdminManagedQuota, agyAllowance, agyModelWindows, agyScopeForModel, agyVerify, clipKeepingLinks } from "../src/accounts/agy-quota.ts";
+import { agyAdminManagedQuota, agyAllowance, agyModelWindows, agyClosed, agyScopeForModel, agyVerify, clipKeepingLinks } from "../src/accounts/agy-quota.ts";
 import { checkConfig } from "../src/accounts/check.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { Store } from "../src/store/store.ts";
@@ -580,6 +580,14 @@ describe("allowances and renewing", { concurrency: true }, () => {
     assert.deepEqual([emptyExit0.state, emptyExit0.unanswered], ["unavailable", undefined]);
     const blockedQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: "Your account has been suspended (typeof check)" }, undefined, URLS, "zh");
     assert.deepEqual([blockedQ.state, blockedQ.unanswered], ["blocked", undefined]);
+    // Google closing the account for its terms: blocked saying so where `/usage` tells it, and a short turn tells it
+    // when `/usage` answers as ever (accounts/index.ts `agyStillClosed`).
+    const notice = "This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.";
+    const closedQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: notice }, undefined, URLS, "en");
+    assert.deepEqual([closedQ.state, closedQ.restricted, closedQ.unanswered], ["blocked", true, undefined]);
+    assert.match(closedQ.detail ?? "", /violation of Terms of Service/);
+    assert.equal(await agyClosed(home, { PATH: fakePath, FAKE_AGY_CLOSED: "1" }, URLS), `⚠ ${notice} Submit Appeal: https://antigravity.google.com/appeal`);
+    assert.equal(await agyClosed(home, { PATH: fakePath }, URLS), null);
     // Google holding the account until it is verified: blocked (the pool passes it over), with the page to verify it on,
     // which comes after the 300 characters other errors are cut to.
     const page = "https://accounts.google.com/v3/signin/continue?plt=AKgnsbvgpMGWUxHL-LdY6TaKwyqigcx13EZGzlKmZcGrDxrNDt57SPhlkbXKa1uIKydtd8wIqmUCw2x25ooo2v5G_JN2S8spn6C0rCAJWTFB47we5La_Ckx-UMLZpie3MBHPZkmLQIIq&continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini&sarp=1&scc=1&flowName=GlifWebSignIn&authuser";
