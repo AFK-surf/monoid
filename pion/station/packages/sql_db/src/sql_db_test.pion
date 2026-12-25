@@ -337,7 +337,7 @@ test "outflowChats tracks only writes outside the audited tables until commit" {
   for table in [
     // None read by outflowchats.pion. The only outgoing triggers maintain active_thread_tags,
     // archive_policy_lookup, legacy_decision_* and signin_save_lookup, all outside its inputs.
-    "ws_records", "inbox_state", "cloud_archives", "pending_cards",
+    "ws_records", "inbox_state", "account_emails", "cloud_archives", "pending_cards",
     "scheduling_policy", "sched_policies_before", "scheduling_proposals", "mesh_relay_registrations", "device_builds", "device_builds_since",
     "model_stars", "user_folders", "folder_migrations", "progress_prefs", "reply_suggest_prefs", "workspace_settings", "preset_projects",
     "archive_suggestions", "archive_policy", "archive_verdicts", "decision_checks",

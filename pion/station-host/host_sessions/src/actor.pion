@@ -456,6 +456,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let mut serving = false
     let identity_checked_viewers : Map[String, Bool] = Map::new()
     let identity_looks = IdentityLooks::new()
+    let account_emails = AccountEmails::new()
+    account_emails.take_seen(db, data)
     host_upkeep::sessions_threads().begin()
     scope(w,fn(s : Scope) -> Unit {
       owner.link.start = Some(fn(line : host_link::RoomLine) -> Unit { link_spawn(w, s, data, box, line) })
@@ -1356,6 +1358,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
                 _ => ()
               }
+              account_emails.came(db, data, ask.viewer, owner.wall_ms(w))
               if ask.viewer.workspace != "" && ask.viewer.email != "" {
                 let vk = ask.viewer.workspace + "\u{0}" + station_common::ascii_lower(ask.viewer.email.trim())
                 if !identity_checked_viewers.contains(vk) {
