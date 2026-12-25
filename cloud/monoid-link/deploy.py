@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import base64
 import hashlib
 import http.client
 import json
@@ -43,7 +44,9 @@ WRANGLER_BIN = CLOUD_DIR / "node_modules" / ".bin" / "wrangler"
 WORKER_NAME = "monoid-link-server"
 CUSTOM_DOMAIN = "link.monoid.build"
 COMPATIBILITY_DATE = "2026-09-08"
-COMPATIBILITY_FLAGS = ["nodejs_compat"]
+# `global_fetch_strictly_public`: the Worker reads the sign-in keys of `app.monoid.build`, a host of its own zone. Without
+# the flag Cloudflare sends such a fetch past the Worker that serves them, and nobody can sign in.
+COMPATIBILITY_FLAGS = ["nodejs_compat", "global_fetch_strictly_public"]
 
 EXPECTED_DO_BINDINGS = [
     {"name": "USERS", "class_name": "UserDO"},
@@ -774,6 +777,18 @@ class _PostDeployCheckFailedError(Exception):
     """Non-5xx status or payload mismatch from a reachable endpoint after deploy."""
 
 
+def _b64url(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+# Well-formed, signed by nobody: it can never sign anyone in.
+SIGN_IN_PROBE_TOKEN = ".".join((
+    _b64url(b'{"alg":"EdDSA","typ":"monoid-identity+jwt","kid":"deploy-check"}'),
+    _b64url(b"{}"),
+    _b64url(bytes(64)),
+))
+
+
 def _response_snippet(raw: bytes, limit: int = 160) -> str:
     text = re.sub(r"\s+", " ", raw.decode("utf-8", errors="replace")).strip()
     if len(text) > limit:
@@ -908,6 +923,22 @@ def check_link_monoid_build(
         if not isinstance(parsed, dict):
             raise _PostDeployCheckFailedError(f"HTTP 404 expected JSON object; body={snippet}")
 
+    def check_sign_in_keys() -> None:
+        # An invalid token with an unknown key is refused (401) only after the Worker has read the keys. Until it can,
+        # the answer is 503. The domain has answered before this check, so a 5xx here is not the domain's.
+        try:
+            status, _, raw = _probe_http(
+                f"{LINK_BASE_URL}/api/v1/auth/monoid",
+                method="POST",
+                headers={"content-type": "application/json"},
+                body=json.dumps({"identity_token": SIGN_IN_PROBE_TOKEN, "verifier": "A" * 43}).encode("utf-8"),
+                timeout=req_timeout(),
+            )
+        except _DomainNotReadyError as err:
+            raise _PostDeployCheckFailedError(f"{err}; the Worker cannot read {APP_JWKS_URL}") from err
+        if status != 401:
+            raise _PostDeployCheckFailedError(f"HTTP {status}, expected 401; body={_response_snippet(raw)}")
+
     _probe_with_propagation_retry(
         f"GET {LINK_BASE_URL}/healthz",
         check_healthz,
@@ -930,6 +961,15 @@ def check_link_monoid_build(
         max_attempts=max_attempts,
         check_max_attempts=check_max_attempts,
         interval_seconds=interval_seconds,
+        deadline=deadline,
+    )
+    _probe_with_propagation_retry(
+        f"POST {LINK_BASE_URL}/api/v1/auth/monoid",
+        check_sign_in_keys,
+        max_attempts=max_attempts,
+        check_max_attempts=check_max_attempts,
+        # The Worker does not read the keys again within 10 seconds of a failure.
+        interval_seconds=interval_seconds + 2.0,
         deadline=deadline,
     )
 

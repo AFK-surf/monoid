@@ -594,11 +594,55 @@ new_sqlite_classes = ["UserDO"]
             (200, "application/json", b'{"old":true}'),
             (403, "application/json", b'{"error":"password_auth_disabled"}'),
             (404, "application/json", b'{"error":"not_found"}'),
+            (401, "application/json", b'{"code":"unauthorized"}'),
         ])
         with mock.patch.object(deploy, "_http_request", side_effect=lambda *_a, **_kw: next(seq)), \
                 mock.patch.object(deploy.time, "sleep") as sleep_conv:
             deploy.check_link_monoid_build(interval_seconds=10.0)
         self.assertEqual(sleep_conv.call_args_list, [mock.call(10.0)])
+
+    def test_post_deploy_check_fails_when_the_worker_cannot_read_the_sign_in_keys(self):
+        self.assertIn("global_fetch_strictly_public", deploy.COMPATIBILITY_FLAGS)
+        sign_in = [503, 503, 503]
+        sent = []
+
+        def fake_http(url, method="GET", body=None, **_kwargs):
+            if url == f"{deploy.LINK_BASE_URL}/healthz":
+                return 200, "application/json", b'{"ok":true}'
+            if url == f"{deploy.LINK_BASE_URL}/api/v1/auth/register":
+                return 403, "application/json", b'{"error":"password_auth_disabled"}'
+            if url == f"{deploy.LINK_BASE_URL}/":
+                return 404, "application/json", b'{"error":"not_found"}'
+            if url == f"{deploy.LINK_BASE_URL}/api/v1/auth/monoid" and method == "POST":
+                sent.append(json.loads(body))
+                return sign_in.pop(0), "application/json", b'{"code":"unavailable"}'
+            raise AssertionError(f"unexpected {method} {url}")
+
+        stderr = io.StringIO()
+        with mock.patch.object(deploy, "_http_request", side_effect=fake_http), \
+                mock.patch.object(deploy.time, "sleep") as sleep, \
+                mock.patch("sys.stderr", stderr):
+            with self.assertRaises(SystemExit):
+                deploy.check_link_monoid_build(interval_seconds=10.0)
+        self.assertEqual(sleep.call_args_list, [mock.call(12.0), mock.call(12.0)])
+        msg = stderr.getvalue()
+        self.assertIn("部署后检查不通过：POST https://link.monoid.build/api/v1/auth/monoid", msg)
+        self.assertIn("HTTP 503", msg)
+        self.assertNotIn("尚未就绪", msg)
+        self.assertEqual(set(sent[0]), {"identity_token", "verifier"})
+        self.assertEqual([len(part) for part in sent[0]["identity_token"].split(".")][2], 86)
+
+        # Any answer but a refusal is wrong, a session above all. A refusal passes, also after a failed read.
+        sign_in[:] = [200, 200, 200]
+        with mock.patch.object(deploy, "_http_request", side_effect=fake_http), \
+                mock.patch.object(deploy.time, "sleep"), mock.patch("sys.stderr", io.StringIO()):
+            with self.assertRaises(SystemExit):
+                deploy.check_link_monoid_build(interval_seconds=10.0)
+        sign_in[:] = [503, 401]
+        with mock.patch.object(deploy, "_http_request", side_effect=fake_http), \
+                mock.patch.object(deploy.time, "sleep"):
+            deploy.check_link_monoid_build(interval_seconds=10.0)
+        self.assertEqual(sign_in, [])
 
 
 if __name__ == "__main__":
