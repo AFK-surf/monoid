@@ -164,7 +164,7 @@ fn net_start_again(
   }
   net_tell(w_opt, db, owner, key, run.turn, now_ms, notice~)
   engine.app.gen().counters.now = now_ms.to_double()
-  // (waiting, so its notice offers 取消 as a turn's does, and a 重试 makes it now: `retry_wait_now`; `network:` is
+  // (waiting; a person's 重试 makes it now, `retry_wait_now`; `network:` is
   // what waiting_timers.pion reads a wait of this kind by, a restart's too)
   let _ = engine.store("setWaitFor", [base_codec::json_str(run.turn), base_codec::json_str(net_words(w_opt, owner.data, "station.wait.network")), base_codec::json_bool(false)])
   engine.end_or_owe(key, run.turn, "failed", base_codec::json_str("network: " + error_msg), now_ms, declared=base_codec::json_str("waiting"), wait_seconds=base_codec::json_num(secs.to_double()))
@@ -289,12 +289,12 @@ fn net_redeliver_soon(owner : TurnOwner, runtime : String, except : String, now_
 }
 
 // Its waiting timer is due to try a model not reached again: false where another session of its runtime tries it now,
-// so this one waits on that (its timer armed again); else this one is that try.
-fn net_try_now(owner : TurnOwner, key : String, runtime : String, secs : Int64, now_mono_ms : Int64) -> Bool {
+// so this one waits on that (its timer armed again); else this one is that try, as one a person asked for always is.
+fn net_try_now(owner : TurnOwner, key : String, runtime : String, secs : Int64, now_mono_ms : Int64, asked~ : Bool = false) -> Bool {
   let mut other = ""
   match owner.retries.net_probes.get(runtime) {
     Some(k) => {
-      if k != "" && k != key && owner.active.contains(k) {
+      if !asked && k != "" && k != key && owner.active.contains(k) {
         other = k
       } else {
         owner.retries.net_probes.set(runtime, key)
@@ -313,28 +313,23 @@ fn net_try_now(owner : TurnOwner, key : String, runtime : String, secs : Int64, 
   false
 }
 
-// A person's 重试 on a turn the station tries again by itself (`last`, `is_retrying_wait`): that try is made now, by the
-// timer or the hold it waited for, so nothing is given twice; it takes its runtime's probe over, and waits for no
-// circuit. One whose timer is gone is armed anew.
-fn retry_wait_now(owner : TurnOwner, key : String, runtime : String, last : Map[String, base_codec::Json], now_mono_ms : Int64) -> Unit {
+// A person's 重试 on a turn the station tries again by itself (`is_retrying_wait`): that try is made now, by the timer or
+// the hold it waited for, so nothing is given twice. What is held for its chat goes with it, a borrowed login is asked
+// for anew, and it runs as what a person says does (`asked_now`). One whose timer is gone is armed anew.
+fn retry_wait_now(owner : TurnOwner, key : String, srow : Map[String, base_codec::Json], now_mono_ms : Int64) -> Unit {
+  let _ = owner.failover.held_said.remove(key)
+  borrow_clear_error(owner, lend_key(text_column(srow, "profile"), text_column(srow, "ws")))
   let state = owner.retries.entry_or_new(key)
-  match state.net_redeliver {
-    Some(r) => { state.net_redeliver = Some(NetRedeliver::{ ..r, due_mono_ms: now_mono_ms }); return }
-    None => ()
+  match (state.net_redeliver, state.borrow_redeliver) {
+    (Some(r), _) => state.net_redeliver = Some(NetRedeliver::{ ..r, due_mono_ms: now_mono_ms })
+    (_, Some(r)) => state.borrow_redeliver = Some(BorrowRetry::{ ..r, due_mono_ms: now_mono_ms })
+    _ => {
+      state.asked_now = true
+      clear_failed_input(owner, key)
+      let seconds = match owner.waiting.get(key) { Some(t) => t.seconds; None => 30L }
+      owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms, seconds })
+    }
   }
-  match state.borrow_redeliver {
-    Some(r) => { state.borrow_redeliver = Some(BorrowRetry::{ ..r, due_mono_ms: now_mono_ms }); return }
-    None => ()
-  }
-  state.asked_now = true
-  let seconds = match owner.waiting.get(key) {
-    Some(t) => t.seconds
-    None => { clear_failed_input(owner, key); 30L }
-  }
-  if text_column(last, "detail").starts_with("network:") && !is_silent_wait(owner, key) && net_model_waited_on(owner, runtime) {
-    owner.retries.net_probes.set(runtime, key)
-  }
-  owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms, seconds })
 }
 
 // The starts due to be made again now: their held messages let go of (`failed_input`), handed by the caller's

@@ -971,7 +971,7 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
   // (tried again by itself: a person's press makes that try now. A Hub card's press is settled by the turn it starts or
   // a login it waits for, neither of which this is: refused as before)
   if is_retrying_wait(last) && hub_action_key.is_none() {
-    retry_wait_now(owner, key, text_column(srow, "runtime"), last, owner.mono_ms())
+    retry_wait_now(owner, key, srow, owner.mono_ms())
     return Ok(RetryFailedOutcome::Waiting)
   }
   if !station_sessions::is_retryable_turn(outcome, declared, detail) && !auth_failed {

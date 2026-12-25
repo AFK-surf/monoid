@@ -43,7 +43,7 @@ struct SessionRetryState {
   mut silent_retries : Int
   mut silent_waiting : Bool
   mut net_starts : Int
-  // A person pressed 重试 during its wait: the wake it brings waits for no circuit (`retry_wait_now`).
+  // A person pressed 重试 during its wait (`retry_wait_now`): kept as long as that wait is, let go of with it.
   mut asked_now : Bool
   mut net_redeliver : Option[NetRedeliver]
   mut borrow_retries : Int
