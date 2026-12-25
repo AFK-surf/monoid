@@ -78,6 +78,92 @@ test "chat workbench layouts and all cards roundtrip at 160, 100 and 72 columns"
   }
 }
 
+// A title and its status share a Chat target. Read the text inside the hit itself.
+fn need_sidebar_hit(ui : Workbench, screen : cellbuf::ScreenBuf, y : Int, station : String, thread : Int64, text : String, bg : Int) -> Unit {
+  let detail = text + " at y=" + y.to_string() + " on " + screen.rows.to_string() + " rows"
+  let mut found = 0
+  for hit in ui.hits {
+    if let HitTarget::Chat(row) = hit.target {
+      if hit.area.y != y { continue }
+      need(hit.area.h == 1 && words(row, "station") == station && number(row, "thread") == thread, "wrong hit for " + detail)
+      let line = StringBuilder::new()
+      for x in hit.area.x..<hit.area.right() {
+        let cell = screen.cell(x, y)
+        line.write_string(cell.glyph)
+        if cell.width > 0 && cell.glyph != " " { need(cell.style.bg == bg, "wrong background for " + detail) }
+      }
+      let visible = line.to_string().trim()
+      need(visible == text || visible.ends_with(" " + text), "wrong text for " + detail + ": " + visible)
+      found = found + 1
+    }
+  }
+  need(found == 1, "expected one hit for " + detail)
+}
+
+test "sidebar keeps the highlighted chat visible when only one row fits" {
+  let ui = zh_demo()
+  let tall = cellbuf::ScreenBuf::new(80, 24)
+  ui.render(tall)
+  let _ = lead(ui, 98)
+  ui.render(tall)
+  let _ = key(ui, 106)
+  for height in [7, 6] {
+    let screen = cellbuf::ScreenBuf::new(80, height)
+    let _ = roundtrip(ui, screen, tuitest::Terminal::new(80, height))
+    need_sidebar_hit(ui, screen, 4, "team/maple", 61L, "Review search indexes", ui.theme.selection_bg)
+    if height == 7 { need_sidebar_hit(ui, screen, 5, "team/maple", 62L, "CI watchdog", ui.theme.panel) }
+  }
+  let _ = key(ui, 13)
+  let opened = match ui.target { Some(chat) => chat.station == "team/maple" && chat.thread == 61L; None => false }
+  need(opened, "Enter opens the highlighted second chat")
+}
+
+test "sidebar fits group headers and status lines before the focused chat" {
+  let ui = zh_demo()
+  let screen = cellbuf::ScreenBuf::new(80, 24)
+  ui.render(screen)
+  let _ = key(ui, 50, mods=2)
+  let _ = lead(ui, 98)
+  let _ = key(ui, 103)
+  let groups : Array[codec::Json] = []
+  for thread in [101L, 102L, 103L, 104L, 105L, 106L, 107L, 108L] {
+    let id = thread.to_string()
+    let row = object([("station", str("sandbox/oak")), ("thread", int(thread)), ("title", str("Chat-" + id)),
+      ("project", str("Project-" + id)), ("stateText", str("State-" + id))])
+    groups.push(object([("items", codec::Json::Array([row]))]))
+  }
+  let _ = ui.topic("chats", object(ui.chat_scope()), object([("groups", codec::Json::Array(groups))]))
+  ui.render(screen)
+  for _ in 0..<7 { let _ = key(ui, 106); ui.render(screen) }
+  for height in [32, 24] {
+    let frame = cellbuf::ScreenBuf::new(80, height)
+    let text = roundtrip(ui, frame, tuitest::Terminal::new(80, height))
+    let lines = text.split("\n")
+    need(ui.target is None && ui.list_at == 7, "focus the eighth chat without opening it")
+    let title_y = if height == 32 { 26 } else { 22 }
+    need_sidebar_hit(ui, frame, title_y, "sandbox/oak", 108L, "Chat-108", ui.theme.selection_bg)
+    // The last row at 24 lines can hold the focused title alone.
+    let preceding = if height == 32 { 7 } else { 6 }
+    for i in 0..<preceding {
+      let thread = 108L - preceding.to_int64() + i.to_int64()
+      let id = thread.to_string()
+      let y = 4 + 3 * i
+      need(lines[y].trim() == "Project-" + id, "group header for " + id)
+      need_sidebar_hit(ui, frame, y + 1, "sandbox/oak", thread, "Chat-" + id, ui.theme.panel)
+      need_sidebar_hit(ui, frame, y + 2, "sandbox/oak", thread, "State-" + id, ui.theme.panel)
+    }
+    if height == 32 {
+      need(lines[25].trim() == "Project-108", "keep the final group header")
+      need_sidebar_hit(ui, frame, 27, "sandbox/oak", 108L, "State-108", ui.theme.panel)
+    } else {
+      need(!text.contains("State-108"), "do not paint a status past the last title")
+    }
+  }
+  let _ = key(ui, 13)
+  let opened = match ui.target { Some(chat) => chat.station == "sandbox/oak" && chat.thread == 108L; None => false }
+  need(opened, "Enter opens the highlighted chat")
+}
+
 test "board, commands, and new-chat screens roundtrip" {
   let ui = zh_demo()
   let screen = cellbuf::ScreenBuf::new(100, 32)
