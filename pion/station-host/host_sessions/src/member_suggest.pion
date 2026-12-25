@@ -116,14 +116,14 @@ fn member_suggest_pref(data : String, pool : Option[WaitPool], ask : host_mesh::
     Some(g) => g
     None =>
     return Some(if is_put {
-      coded(409, "Garden is not connected for this workspace", "station.refused.garden.missing")
+      said(409, "Garden is not connected for this workspace")
     } else {
       reply(200, suggest_pref_reply(false, true))
     })
   }
   let write_enabled : Option[Bool] = if is_put {
     if ask.viewer.read_only() {
-      return Some(coded(403, "Read-only members cannot change preferences", "station.refused.read_only"))
+      return Some(coded(403, "Read-only members cannot change preferences", "station.refused.readOnly"))
     }
     if ask.viewer.email.trim() == "" {
       return Some(said(400, "missing viewer email"))
