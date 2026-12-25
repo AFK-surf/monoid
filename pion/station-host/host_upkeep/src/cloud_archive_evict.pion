@@ -493,7 +493,6 @@ fn CloudArchive::evict_checked(self : CloudArchive, db : sql_db::Db, candidates 
   if self.is_stopping() { return 0 }
   // (this round's check spent: what it seals waits for a later round's)
   if over { self.evict_ran_out = true }
-  self.evict_cut = over
   // (the rest go next round, from the first not looked at for it: never passed over until the cursor comes round)
   for anchor in candidates {
     if !looked.contains(anchor) { self.evict_cursor = before.get(anchor).unwrap_or(None); break }
@@ -503,5 +502,8 @@ fn CloudArchive::evict_checked(self : CloudArchive, db : sql_db::Db, candidates 
   // waits the same)
   let every = self.cfg.evict_every_ms
   let kept = if over && every > CLOUD_EVICT_CUT_EVERY_MS { now - every + CLOUD_EVICT_CUT_EVERY_MS } else { now }
-  self.evict_prepared(db, prepared, now, days, kept)
+  let gone = self.evict_prepared(db, prepared, now, days, kept)
+  // (of the round whose time is kept, as `last_evict_at`: one that let none go leaves both as they were)
+  if gone > 0 { self.evict_cut = over }
+  gone
 }

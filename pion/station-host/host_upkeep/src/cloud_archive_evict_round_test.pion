@@ -188,6 +188,34 @@ test "cloud archive: a check longer than a round has lets go what it checked, le
   ca_cleanup(rig.root)
 }
 
+test "cloud archive: a round that lets none go leaves the shorter wait after a round cut by its time" (w : World) {
+  station_sys::set_world(w)
+  let (rig, _) = ca_round_sealed(3)
+  cb_run(rig.db, "UPDATE cloud_archives SET bytes_transcripts = 900000000 WHERE conversation_key = 's1'")
+  let holder : Array[CloudArchive] = []
+  let mut slow = true
+  let cloud = rig.cloud(yield_asks=fn() -> Unit {
+    if slow && holder.length() > 0 && holder[0].active_anchor == "s1" && holder[0].check_until.is_some() { rig.now_ref[0] = rig.now_ref[0] + CLOUD_EVICT_CHECK_MS }
+  })
+  holder.push(cloud)
+  let at = rig.now_ref[0]
+  let round = fn(now : Int64) -> Int {
+    rig.now_ref[0] = now
+    match cloud.upkeep(rig.db, now) { Ok(v) => v.evicted; Err(e) => panic(e) }
+  }
+  ca_round_must(round(at) == 2 && !ca_round_thread_gone(rig, 1L), "s1 not checked in time")
+  slow = false
+  // The bucket is not reached: s1's check fails in time, and none is let go.
+  rig.bucket.fail_gets = true
+  let next = at + CLOUD_EVICT_CUT_EVERY_MS
+  ca_round_must(round(next) == 0 && !ca_round_thread_gone(rig, 1L), "not read, not let go")
+  ca_round_must(ca_round_last_evict(rig) == Some(at - CLOUD_EVICT_EVERY_MS + CLOUD_EVICT_CUT_EVERY_MS), "the cut round's time still the one kept")
+  rig.bucket.fail_gets = false
+  ca_round_must(round(next + 60000L) == 1 && ca_round_thread_gone(rig, 1L), "let go once it is read again, not two hours on")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
 test "cloud archive: a station started again after a round cut by its time lets the rest go as soon as that one would" (w : World) {
   station_sys::set_world(w)
   let (rig, _) = ca_round_sealed(3)
