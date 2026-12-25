@@ -199,12 +199,16 @@ fn invar_icon_of(name : String) -> Option[(String, Bool)] {
 /// Icon `name` as Invar draws it `size` across in `ink`, all of it or its part `part`; None where it is not Invar's.
 fn invar_icon_shapes(name : String, size : Double, ink : Int64, part? : Int) -> Option[Array[paint::Shape]] {
   guard invar_icon_of(name) is Some((of, solid)) else { return None }
+  Some(invar_shapes(of, solid, size, ink, part=part.unwrap_or(-1)))
+}
+
+///|
+/// Invar's drawing `of`, the solid one or the usual, `size` across in `ink`: all of it, or its part `part` (-1 all).
+fn invar_shapes(of : String, solid : Bool, size : Double, ink : Int64, part~ : Int) -> Array[paint::Shape] {
   let look = if solid { invar_icons::InvarLook::of(3, solid=true) } else { invar_icons::InvarLook::usual() }
-  Some(
-    invar_icons::invar_draw(
-      invar_icons::invar_id(of), size / 24.0, ink, invar_icons::invar_pen(invar_icon_pen, size), look,
-      optical=true, part=part.unwrap_or(-1),
-    ),
+  invar_icons::invar_draw(
+    invar_icons::invar_id(of), size / 24.0, ink, invar_icons::invar_pen(invar_icon_pen, size), look,
+    optical=true, part=part,
   )
 }
 
@@ -250,10 +254,16 @@ fn shapes_moved(shapes : Array[paint::Shape], off : (Double, Double), k : Double
 }
 
 ///|
-/// Those shapes as icon_data writes an icon (icon_shapes reads them back): 0 a line, 1 a closed one, 2 a fill's outline, the
-/// first of a fill with a width and its holes with none.
+/// An icon of Invar's as shapes_numbers writes it.
 fn invar_icon_numbers(name : String) -> Option[Array[Double]] {
   guard invar_icon_shapes(name, 24.0, 0x000000FFL) is Some(shapes) else { return None }
+  Some(shapes_numbers(shapes))
+}
+
+///|
+/// Shapes as icon_data writes an icon (icon_shapes reads them back): 0 a line, 1 a closed one, 2 a fill's outline, the
+/// first of a fill with a width and its holes with none.
+fn shapes_numbers(shapes : Array[paint::Shape]) -> Array[Double] {
   let out : Array[Double] = []
   for sh in shapes {
     for i, line in sh.outlines {
@@ -271,7 +281,7 @@ fn invar_icon_numbers(name : String) -> Option[Array[Double]] {
       }
     }
   }
-  Some(out)
+  out
 }
 
 ///|
