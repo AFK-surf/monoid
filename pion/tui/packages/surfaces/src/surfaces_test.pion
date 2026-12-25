@@ -880,6 +880,16 @@ test "the members page lists who joined, and those still to join for a manager a
   require(theirs.contains("Lin") && !theirs.contains("wei@example.com") && !theirs.contains("mia@example.com"), "a member saw who is still to join: " + theirs)
 }
 
+test "the account page keeps the Git identity used in every workspace" {
+  say(tui_words::Lang::En)
+  let page = Settings::new(Route::Me, test_context(140, 42).settings)
+  require(!scene_roundtrip(Surface::Configuration(page), 140, 42).contains("Git commit"), "asked for before the settings said it")
+  page.receive("settings", decode("{\"gitPersonal\":{\"gitName\":\"Lin\",\"gitEmail\":\"lin@example.com\",\"outdated\":[]}}")) |> ignore
+  let shown = scene_roundtrip(Surface::Configuration(page), 140, 42)
+  require(shown.contains("Git commit name (all workspaces)") && shown.contains("lin@example.com"), "lost the identity: " + shown)
+  require(page.form.submit is Some(kept) && kept.call == "gitIdentity.setPersonal", "saved by another call")
+}
+
 test "the scheduling page asks the policy of the stations up once listed, and says its mode, rules and pools" {
   say(tui_words::Lang::En)
   let ctx = test_context(140, 42).settings

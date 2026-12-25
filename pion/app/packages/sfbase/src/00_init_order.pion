@@ -7665,6 +7665,9 @@ let words_keys : String =
 "web-pages.service.nothingThere\u{1e}" +
 "web-pages.service.startsAgain\u{1e}" +
 "web-pages.service.unanswered\u{1e}" +
+"web-pages.settings.account.git.hint\u{1e}" +
+"web-pages.settings.account.git.title\u{1e}" +
+"web-pages.settings.account.git.unset\u{1e}" +
 "web-pages.settings.account.sso\u{1e}" +
 "web-pages.settings.garden.cancel\u{1e}" +
 "web-pages.settings.garden.codeLabel\u{1e}" +
@@ -8687,10 +8690,16 @@ let words_keys : String =
 "web-pages.workspace.gitIdentityClearTitle\u{1e}" +
 "web-pages.workspace.gitIdentityCleared\u{1e}" +
 "web-pages.workspace.gitIdentityEdit\u{1e}" +
+"web-pages.workspace.gitIdentityEditHere\u{1e}" +
 "web-pages.workspace.gitIdentityEmail\u{1e}" +
 "web-pages.workspace.gitIdentityEmailHint\u{1e}" +
 "web-pages.workspace.gitIdentityEmailInvalid\u{1e}" +
 "web-pages.workspace.gitIdentityEmailPh\u{1e}" +
+"web-pages.workspace.gitIdentityFollow\u{1e}" +
+"web-pages.workspace.gitIdentityFollowBody\u{1e}" +
+"web-pages.workspace.gitIdentityFollowTitle\u{1e}" +
+"web-pages.workspace.gitIdentityFollowed\u{1e}" +
+"web-pages.workspace.gitIdentityFollows\u{1e}" +
 "web-pages.workspace.gitIdentityName\u{1e}" +
 "web-pages.workspace.gitIdentityNameInvalid\u{1e}" +
 "web-pages.workspace.gitIdentityNamePh\u{1e}" +
@@ -13323,6 +13332,9 @@ let en_packed : String =
 "Port {port} of {station} didn’t respond\u{1e}" +
 "The page opens here once it’s running again\u{1e}" +
 "“{name}” isn’t responding\u{1e}" +
+"All your workspaces use this identity. It syncs to their stations (without changing ~/.gitconfig). To use another one in a workspace, change it on its Workspace page.\u{1e}" +
+"Git commit identity\u{1e}" +
+"Not set · uses each station's default git config\u{1e}" +
 "Single sign-on account\u{1e}" +
 "Cancel\u{1e}" +
 "Verification code\u{1e}" +
@@ -14341,14 +14353,20 @@ let en_packed : String =
 "A workspace is a group of people and the stations they share. You'll be its owner.\u{1e}" +
 "My Git commit identity\u{1e}" +
 "Clear\u{1e}" +
-"After clearing, your sessions in this workspace will fall back to each station's default git config.\u{1e}" +
+"After clearing, workspaces without their own identity will use each station's default git config.\u{1e}" +
 "Clear Git commit identity\u{1e}" +
 "Git commit identity cleared\u{1e}" +
 "Set my Git commit identity\u{1e}" +
+"Set the Git commit identity for this workspace\u{1e}" +
 "Git email (user.email)\u{1e}" +
-"Applies only to this workspace and syncs to all its stations (without changing ~/.gitconfig). Leave the email empty to set only the name.\u{1e}" +
+"Applies only to this workspace and syncs to all its stations (without changing ~/.gitconfig). A field left empty follows your personal one.\u{1e}" +
 "Enter an email like name@example.com\u{1e}" +
 "name@example.com\u{1e}" +
+"Follow personal\u{1e}" +
+"This workspace will use the Git commit identity on your Account page. Anything not set there comes from each station's default git config.\u{1e}" +
+"Follow personal\u{1e}" +
+"Following personal\u{1e}" +
+"Follows personal · {identity}\u{1e}" +
 "Git name (user.name)\u{1e}" +
 "Git name must be a single line of at most 256 characters\u{1e}" +
 "e.g. Lin\u{1e}" +
@@ -18969,6 +18987,9 @@ let ja_packed : String =
 "{station} のポート {port} が応答しませんでした\u{1e}" +
 "再び起動すると、ここにページが開きます\u{1e}" +
 "「{name}」が応答しません\u{1e}" +
+"すべてのワークスペースでこの署名を使い、それぞれの station に同期します（~/.gitconfig は変更しません）。別の署名を使うワークスペースでは、その「Workspace」ページで変更できます。\u{1e}" +
+"Git コミット署名\u{1e}" +
+"未設定 · 各 station のデフォルトの git 設定を使用\u{1e}" +
 "シングルサインオンのアカウント\u{1e}" +
 "キャンセル\u{1e}" +
 "確認コード\u{1e}" +
@@ -19987,14 +20008,20 @@ let ja_packed : String =
 "ワークスペースは、メンバーと共有する station の集まりです。あなたがオーナーになります。\u{1e}" +
 "自分の Git コミット署名\u{1e}" +
 "クリア\u{1e}" +
-"クリアすると、このワークスペースの各 station でのセッションはデフォルトの git 設定に戻ります。\u{1e}" +
+"クリアすると、個別の署名がないワークスペースは各 station のデフォルトの git 設定を使います。\u{1e}" +
 "Git コミット署名をクリア\u{1e}" +
 "Git コミット署名をクリアしました\u{1e}" +
 "自分の Git コミット署名を設定\u{1e}" +
+"このワークスペースの Git コミット署名を設定\u{1e}" +
 "Git メール (user.email)\u{1e}" +
-"このワークスペースだけに適用され、その station すべてに同期されます（~/.gitconfig は変更しません）。メールを空欄にすると名前だけを設定します。\u{1e}" +
+"このワークスペースだけに適用され、その station すべてに同期されます（~/.gitconfig は変更しません）。空欄の項目は個人設定に従います。\u{1e}" +
 "name@example.com の形式でメールアドレスを入力してください\u{1e}" +
 "name@example.com\u{1e}" +
+"個人設定に戻す\u{1e}" +
+"このワークスペースでは、「アカウント」で設定した Git コミット署名を使います。そこで未設定の項目は、各 station のデフォルトの git 設定を使います。\u{1e}" +
+"個人設定に戻す\u{1e}" +
+"個人設定に戻しました\u{1e}" +
+"個人設定に従う · {identity}\u{1e}" +
 "Git 名前 (user.name)\u{1e}" +
 "Git 名前は 256 文字以内の 1 行で入力してください\u{1e}" +
 "例: Lin\u{1e}" +
@@ -24615,6 +24642,9 @@ let ko_packed : String =
 "{station}의 포트 {port}이(가) 응답하지 않습니다\u{1e}" +
 "다시 실행되면 여기에 페이지가 열립니다\u{1e}" +
 "‘{name}’이(가) 응답하지 않습니다\u{1e}" +
+"모든 워크스페이스에서 이 서명을 사용하며 각 station에 동기화됩니다(~/.gitconfig는 수정하지 않음). 다른 서명을 쓸 워크스페이스는 해당 Workspace 페이지에서 바꿀 수 있습니다.\u{1e}" +
+"Git 커밋 서명\u{1e}" +
+"설정 안 됨 · 각 station의 기본 git 설정 사용\u{1e}" +
 "SSO 계정\u{1e}" +
 "취소\u{1e}" +
 "확인 코드\u{1e}" +
@@ -25633,14 +25663,20 @@ let ko_packed : String =
 "워크스페이스는 함께 일하는 멤버들과 공유하는 station의 모음입니다. 생성 시 소유자가 됩니다.\u{1e}" +
 "내 Git 커밋 서명\u{1e}" +
 "지우기\u{1e}" +
-"지우면 이 워크스페이스의 각 station 세션이 기본 git 설정으로 돌아갑니다.\u{1e}" +
+"지우면 따로 서명을 설정하지 않은 워크스페이스는 각 station의 기본 git 설정을 사용합니다.\u{1e}" +
 "Git 커밋 서명 지우기\u{1e}" +
 "Git 커밋 서명을 지웠습니다\u{1e}" +
 "내 Git 커밋 서명 설정\u{1e}" +
+"이 워크스페이스의 Git 커밋 서명 설정\u{1e}" +
 "Git 이메일 (user.email)\u{1e}" +
-"이 워크스페이스에만 적용되며 이 워크스페이스의 모든 station에 동기화됩니다(~/.gitconfig는 수정하지 않음). 이메일을 비워 두면 이름만 설정합니다.\u{1e}" +
+"이 워크스페이스에만 적용되며 모든 station에 동기화됩니다(~/.gitconfig는 수정하지 않음). 비워 둔 항목은 개인 설정을 따릅니다.\u{1e}" +
 "name@example.com 형식의 이메일을 입력하세요\u{1e}" +
 "name@example.com\u{1e}" +
+"개인 설정 따르기\u{1e}" +
+"이 워크스페이스는 \"계정\"에서 설정한 Git 커밋 서명을 사용합니다. 거기에 설정하지 않은 항목은 각 station의 기본 git 설정을 사용합니다.\u{1e}" +
+"개인 설정 따르기\u{1e}" +
+"개인 설정을 따릅니다\u{1e}" +
+"개인 설정 따름 · {identity}\u{1e}" +
 "Git 이름 (user.name)\u{1e}" +
 "Git 이름은 256자 이하의 한 줄이어야 합니다\u{1e}" +
 "예: Lin\u{1e}" +
@@ -30261,6 +30297,9 @@ let zh_packed : String =
 "{station} 的 {port} 端口没有响应\u{1e}" +
 "恢复运行后，页面会在这里自动打开\u{1e}" +
 "「{name}」没有响应\u{1e}" +
+"你的所有 workspace 都用这个署名，会同步到它们的 station（不修改 ~/.gitconfig）。某个 workspace 要用别的，可以在它的 Workspace 页单独改。\u{1e}" +
+"Git 提交署名\u{1e}" +
+"未设置 · 使用各 station 的默认 git 配置\u{1e}" +
 "单点登录账号\u{1e}" +
 "取消\u{1e}" +
 "核对码\u{1e}" +
@@ -31279,14 +31318,20 @@ let zh_packed : String =
 "workspace 是一组人和他们共用的 station。你会成为它的 owner。\u{1e}" +
 "我的 Git 提交署名\u{1e}" +
 "清除\u{1e}" +
-"清除后，你在这个 workspace 各 station 上的会话将回退使用各自默认 git 配置。\u{1e}" +
+"清除后，没有单独设置署名的 workspace 会用各 station 的默认 git 配置。\u{1e}" +
 "清除 Git 提交署名\u{1e}" +
 "已清除 Git 提交署名\u{1e}" +
 "设置我的 Git 提交署名\u{1e}" +
+"设置这个 workspace 的 Git 提交署名\u{1e}" +
 "Git 邮箱 (user.email)\u{1e}" +
-"只对当前 workspace 生效，会同步到这个 workspace 的所有 station（不修改 ~/.gitconfig）。邮箱留空时只设置姓名。\u{1e}" +
+"只对当前 workspace 生效，会同步到它的所有 station（不修改 ~/.gitconfig）。留空的一项跟随个人。\u{1e}" +
 "请填写 name@example.com 这样的邮箱\u{1e}" +
 "name@example.com\u{1e}" +
+"改回跟随个人\u{1e}" +
+"改回后，这个 workspace 用你在「账号」里填的 Git 提交署名；那里没填的，用各 station 的默认 git 配置。\u{1e}" +
+"改回跟随个人\u{1e}" +
+"已改回跟随个人\u{1e}" +
+"跟随个人 · {identity}\u{1e}" +
 "Git 姓名 (user.name)\u{1e}" +
 "Git 姓名需为单行，且不超过 256 个字符\u{1e}" +
 "例如 Lin\u{1e}" +
@@ -35907,6 +35952,9 @@ let zh_tw_packed : String =
 "{station} 的 {port} 連接埠沒有回應\u{1e}" +
 "恢復執行後，頁面會在這裡自動開啟\u{1e}" +
 "「{name}」沒有回應\u{1e}" +
+"你的所有 workspace 都用這個署名，會同步到它們的 station（不修改 ~/.gitconfig）。某個 workspace 要用別的，可以在它的 Workspace 頁單獨改。\u{1e}" +
+"Git 提交署名\u{1e}" +
+"未設定 · 使用各 station 的預設 git 設定\u{1e}" +
 "單一登入帳號\u{1e}" +
 "取消\u{1e}" +
 "核對碼\u{1e}" +
@@ -36925,14 +36973,20 @@ let zh_tw_packed : String =
 "workspace 是一組人和他們共用的 station。你會成為它的 owner。\u{1e}" +
 "我的 Git 提交署名\u{1e}" +
 "清除\u{1e}" +
-"清除後，你在這個 workspace 各 station 上的工作階段將回退使用各自預設 git 設定。\u{1e}" +
+"清除後，沒有單獨設定署名的 workspace 會用各 station 的預設 git 設定。\u{1e}" +
 "清除 Git 提交署名\u{1e}" +
 "已清除 Git 提交署名\u{1e}" +
 "設定我的 Git 提交署名\u{1e}" +
+"設定這個 workspace 的 Git 提交署名\u{1e}" +
 "Git 信箱 (user.email)\u{1e}" +
-"只對目前 workspace 生效，會同步到這個 workspace 的所有 station（不修改 ~/.gitconfig）。信箱留空時只設定姓名。\u{1e}" +
+"只對目前 workspace 生效，會同步到它的所有 station（不修改 ~/.gitconfig）。留空的一項跟隨個人。\u{1e}" +
 "請填寫 name@example.com 這樣的信箱\u{1e}" +
 "name@example.com\u{1e}" +
+"改回跟隨個人\u{1e}" +
+"改回後，這個 workspace 用你在「帳號」裡填的 Git 提交署名；那裡沒填的，用各 station 的預設 git 設定。\u{1e}" +
+"改回跟隨個人\u{1e}" +
+"已改回跟隨個人\u{1e}" +
+"跟隨個人 · {identity}\u{1e}" +
 "Git 姓名 (user.name)\u{1e}" +
 "Git 姓名需為單行，且不超過 256 個字元\u{1e}" +
 "例如 Lin\u{1e}" +

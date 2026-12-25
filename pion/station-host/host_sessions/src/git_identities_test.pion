@@ -204,3 +204,33 @@ test "parity(git-identity): two members commit in one repo via job_git_env witho
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
+
+test "/git-identities: a member's own for every workspace is theirs alone, the newer kept, told once, and the tool says what is used" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("git-identity-personal")
+  let db = git_store()
+  let told : Array[String] = []
+  let ask = fn(viewer : Option[host_mesh::Viewer], method : String, body : String) -> host_http::Reply {
+    match git_identities_route(data,viewer,Some("home-ws"),method,"/git-identities",body,body,5L,told=fn(ws : String, sub : String) { told.push(ws + " " + sub) }) { Some(r) => r; None => panic(method) }
+  }
+  let personal = fn(name : String, rev : Int) -> String { "{\"personal\":{\"gitName\":\"" + name + "\",\"gitEmail\":\"lin@users.example.com\",\"rev\":" + rev.to_string() + ",\"at\":1}}" }
+  let lin = member("lin@example.com","member")
+  // (none kept is said, so a client knows this station keeps one)
+  debug_assert(ask(Some(lin),"GET","").body.contains("\"personal\":null"),"none yet: " + ask(Some(lin),"GET","").body)
+  let first = ask(Some(lin),"PUT",personal("Lin",2))
+  debug_assert(first.status == 200 && first.body.contains("\"gitName\":\"Lin\""),first.body)
+  debug_assert(told == ["ws1 " + lin.sub],"told: " + told.join(";"))
+  let older = ask(Some(lin),"PUT",personal("Old",1))
+  debug_assert(older.status == 200 && older.body.contains("\"gitName\":\"Lin\"") && told.length() == 1,"the older one loses, nothing told: " + older.body)
+  debug_assert(ask(Some(member("eve@example.com","viewer")),"PUT",personal("Eve",3)).status == 403,"read-only")
+  debug_assert(ask(Some(lin),"PUT","{\"personal\":{\"gitName\":\"Lin\"}}").status == 400,"not whole")
+  let ann = member("ann@example.com","admin")
+  debug_assert(ask(Some(ann),"PUT",personal("Ann",3).replace("{\"personal\"","{\"email\":\"lin@example.com\",\"personal\"")).status == 400,"another's by name")
+  debug_assert(ask(Some(ann),"GET","").body.contains("\"personal\":null"),"nor written as the asker's own")
+  debug_assert(ask(Some(member("ann@example.com","admin")),"GET","").body.contains("\"personal\":null"),"nobody else's, a manager's neither")
+  match tool(data,db,"mine","{}") {
+    Ok(t) => debug_assert(t.contains("\"active\": true") && t.contains("\"personal\"") && t.contains("\"effective\"") && t.contains("lin@users.example.com"),t)
+    Err(e) => panic(e)
+  }
+  db.close()
+}

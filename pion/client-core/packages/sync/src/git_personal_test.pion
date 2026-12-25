@@ -1,0 +1,196 @@
+// `cc_git_personal.pion`: the Git identity a person uses in every workspace, set once and carried to each station over
+// the read `cc_git_identity.pion` makes (`git_identity_test.pion`'s core and stand-in stations): the newer of two kept,
+// a station from before named and written nothing, a workspace whose own says the same made to follow it only once every
+// station holds it, and a workspace's own never lost to one that is cleared.
+
+import "base_codec"
+import "effect"
+import "i18n"
+import "store"
+
+fn gpt_kept(core : ClientCore) -> String {
+  ch_pref(core, "gitPersonalPrefs")
+}
+
+fn gpt_set(core : ClientCore, id : Int, name : String, email : String) -> Unit {
+  let _ = ch_ok(core, id, "gitIdentity.setPersonal", "{\"workspace\":\"" + CH_WS + "\",\"gitName\":\"" + name + "\",\"gitEmail\":\"" + email + "\"}")
+}
+
+fn gpt_own(core : ClientCore, name : String, email : String) -> Unit {
+  let _ = store::put_workspace_pref(core.db, CH_WS, "gitIdentityPrefs", "{\"sub\":\"u-alice\",\"confirmed\":{\"gitName\":\"" + name + "\",\"gitEmail\":\"" + email + "\",\"updatedAt\":5000},\"pending\":null,\"owed\":[],\"met\":[\"st1\",\"st2\",\"st3\"],\"held\":[\"st1\",\"st2\",\"st3\"],\"outdated\":[]}")
+}
+
+/// `st` answers its read as one holding the workspace's own Lin and no person's, then takes what is written.
+fn gpt_carry(rt : effect::Runtime, st : ChStation) -> Unit {
+  let _ = rt.run_ready()
+  st.answer("GET", "/git-identities", 200, "{\"me\":{\"gitName\":\"Lin\",\"gitEmail\":\"lin@example.com\",\"updatedAt\":5000},\"personal\":null}")
+  let _ = rt.run_ready()
+  st.answer("PUT", "/git-identities", 200, st.body_of("PUT", "/git-identities"))
+  let _ = rt.run_ready()
+}
+
+let GPT_LIN : String = "{\"gitName\":\"Lin\",\"gitEmail\":\"lin@example.com\",\"rev\":1000000,\"at\":1000000}"
+
+test "gitIdentity.setPersonal: kept at once, brought to each station that lacks it by its one read, a station from before named and written nothing" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = gi_core(rt, st1, st2, gi_up(["st1", "st2"]))
+  gpt_set(core, 1, " Lin ", "lin@example.com")
+  ch_must(gpt_kept(core) == "{\"sub\":\"u-alice\",\"personal\":" + GPT_LIN + ",\"owed\":[\"st1\",\"st2\",\"st3\"],\"met\":[],\"old\":[],\"fold\":null}", "kept: " + gpt_kept(core))
+  ch_must(ch_text(core.gp_shown(CH_WS), ["gitName"]) == "Lin" && gi_now(core, "personalEmail") == "lin@example.com" && gi_now(core, "gitName") == "", "shown at once, the workspace's own still none")
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", "/git-identities") == 1 && st2.count("GET", "/git-identities") == 1, "each reached read once")
+  st1.answer("GET", "/git-identities", 200, "{\"me\":{},\"personal\":null}")
+  let _ = rt.run_ready()
+  ch_must(st1.body_of("PUT", "/git-identities") == "{\"personal\":" + GPT_LIN + "}", "brought: " + st1.body_of("PUT", "/git-identities"))
+  st1.answer("PUT", "/git-identities", 200, "{\"personal\":" + GPT_LIN + "}")
+  // Elm's answer names none at all: from before
+  st2.answer("GET", "/git-identities", 200, "{\"me\":{}}")
+  let _ = rt.run_ready()
+  ch_must(st2.count("PUT", "/git-identities") == 0, "nothing written to one from before")
+  ch_must(gpt_kept(core).contains("\"owed\":[\"st3\"],\"met\":[\"st1\"],\"old\":[\"st2\"]"), "where each stands: " + gpt_kept(core))
+  ch_must(ch_text(core.gp_shown(CH_WS), ["outdated"]) == "[\"Elm\"]", "Elm named: " + base_codec::json_stringify(core.gp_shown(CH_WS)))
+  // the same again: nothing moved, nothing asked
+  let gets = st1.count("GET", "/git-identities")
+  gpt_set(core, 2, "Lin", "lin@example.com")
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", "/git-identities") == gets && gpt_kept(core).contains("\"rev\":1000000"), "the same said again moves nothing")
+  // (set again within the same instant: still newer than what is kept)
+  gpt_set(core, 3, "Ash", "")
+  ch_must(gpt_kept(core).contains("\"gitName\":\"Ash\",\"gitEmail\":\"\",\"rev\":1000001"), "newer: " + gpt_kept(core))
+}
+
+test "gitIdentity.setPersonal: one word given alone (the terminal's form sends what changed) leaves the other as it is" {
+  let rt = effect::Runtime::new()
+  let core = gi_core(rt, ChStation::new(), ChStation::new(), gi_up([]))
+  let ws = "{\"workspace\":\"" + CH_WS + "\""
+  gpt_set(core, 1, "Lin", "lin@example.com")
+  let _ = ch_ok(core, 2, "gitIdentity.setPersonal", ws + ",\"gitName\":\"Ash\"}")
+  ch_must(gpt_kept(core).contains("\"gitName\":\"Ash\",\"gitEmail\":\"lin@example.com\""), "the name alone: " + gpt_kept(core))
+  let _ = ch_ok(core, 3, "gitIdentity.setPersonal", ws + ",\"gitEmail\":\"ash@example.com\"}")
+  ch_must(gpt_kept(core).contains("\"gitName\":\"Ash\",\"gitEmail\":\"ash@example.com\""), "the email alone: " + gpt_kept(core))
+  let _ = ch_ok(core, 4, "gitIdentity.setPersonal", ws + ",\"gitEmail\":\"\"}")
+  ch_must(gpt_kept(core).contains("\"gitName\":\"Ash\",\"gitEmail\":\"\""), "one given empty is emptied: " + gpt_kept(core))
+}
+
+test "a person's Git identity: changed before every station holds it, here or on another device, the workspace keeps its own" {
+  for elsewhere in [false, true] {
+    let rt = effect::Runtime::new()
+    let st1 = ChStation::new()
+    let st2 = ChStation::new()
+    let st3 = ChStation::new()
+    let up = gi_up(["st1", "st2"])
+    let core = gi_core(rt, st1, st2, up)
+    core.attach_station_transport(ch_st("st3"), st3.transport(), workspace=CH_WS)
+    gpt_own(core, "Lin", "lin@example.com")
+    gpt_set(core, 1, "Lin", "lin@example.com")
+    ch_must(gpt_kept(core).contains("\"fold\":[\"Lin\",\"lin@example.com\"]"), "to follow: " + gpt_kept(core))
+    gpt_carry(rt, st1)
+    gpt_carry(rt, st2)
+    let ash = "{\"gitName\":\"Ash\",\"gitEmail\":\"ash@example.com\",\"rev\":2000000,\"at\":7}"
+    if !elsewhere {
+      gpt_set(core, 2, "Ash", "ash@example.com")
+      gpt_carry(rt, st1)
+      gpt_carry(rt, st2)
+    }
+    up.set(ch_st("st3"), true)
+    core.station_stream_opened(ch_st("st3"))
+    let _ = rt.run_ready()
+    st3.answer("GET", "/git-identities", 200, "{\"me\":{\"gitName\":\"Lin\",\"gitEmail\":\"lin@example.com\",\"updatedAt\":5000},\"personal\":" + (if elsewhere { ash } else { "null" }) + "}")
+    let _ = rt.run_ready()
+    if elsewhere {
+      gpt_carry(rt, st1)
+      gpt_carry(rt, st2)
+    } else {
+      st3.answer("PUT", "/git-identities", 200, st3.body_of("PUT", "/git-identities"))
+      let _ = rt.run_ready()
+    }
+    ch_must(gpt_kept(core).contains("\"gitName\":\"Ash\"") && gpt_kept(core).contains("\"owed\":[]") && gpt_kept(core).contains("\"fold\":null"), "Ash on every station: " + gpt_kept(core))
+    ch_must(gi_kept(core).contains("\"confirmed\":{\"gitName\":\"Lin\"") && gi_kept(core).contains("\"pending\":null") && gi_now(core, "gitName") == "Lin", "the workspace's own stands: " + gi_kept(core))
+  }
+}
+
+test "a person's Git identity: a newer one a station holds is taken and carried on, an older one is brought up; who only reads writes nothing" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = gi_core(rt, st1, st2, gi_up(["st1", "st2"]))
+  let ash = "{\"gitName\":\"Ash\",\"gitEmail\":\"ash@example.com\",\"rev\":2000000,\"at\":7}"
+  gpt_set(core, 1, "Lin", "lin@example.com")
+  let _ = rt.run_ready()
+  st1.answer("GET", "/git-identities", 200, "{\"me\":{},\"personal\":" + ash + "}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("PUT", "/git-identities") == 0 && gpt_kept(core).contains("\"personal\":" + ash) && !gpt_kept(core).contains("\"owed\":[\"st1\""), "Maple's newer one taken: " + gpt_kept(core))
+  // Elm, read before that: brought the newer
+  st2.answer("GET", "/git-identities", 200, "{\"me\":{},\"personal\":" + GPT_LIN + "}")
+  let _ = rt.run_ready()
+  ch_must(st2.body_of("PUT", "/git-identities") == "{\"personal\":" + ash + "}", "brought up: " + st2.body_of("PUT", "/git-identities"))
+  st2.answer("PUT", "/git-identities", 200, "{\"personal\":" + ash + "}")
+  let _ = rt.run_ready()
+  // a viewer keeps their own here and writes no station
+  core.set_viewer("lin@example.com", sub="u-alice", role="viewer")
+  core.station_stream_opened(ch_st("st1"))
+  let _ = rt.run_ready()
+  let puts = st1.count("PUT", "/git-identities")
+  if st1.count("GET", "/git-identities") > 1 {
+    st1.answer("GET", "/git-identities", 200, "{\"me\":{},\"personal\":null}")
+    let _ = rt.run_ready()
+  }
+  ch_must(st1.count("PUT", "/git-identities") == puts, "a viewer writes nothing")
+}
+
+test "a person's Git identity: a workspace whose own says the same follows it, only once every station of it holds it" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let st3 = ChStation::new()
+  let up = gi_up(["st1", "st2"])
+  let core = gi_core(rt, st1, st2, up)
+  core.attach_station_transport(ch_st("st3"), st3.transport(), workspace=CH_WS)
+  gpt_own(core, "Lin", "lin@example.com")
+  // nothing set yet: the workspace's own is what to begin from
+  ch_must(ch_text(core.gp_shown(CH_WS), ["suggestEmail"]) == "lin@example.com", "to begin from: " + base_codec::json_stringify(core.gp_shown(CH_WS)))
+  gpt_set(core, 1, "Lin", "lin@example.com")
+  ch_must(gpt_kept(core).contains("\"fold\":[\"Lin\",\"lin@example.com\"]"), "to follow: " + gpt_kept(core))
+  gpt_carry(rt, st1)
+  gpt_carry(rt, st2)
+  ch_must(gi_kept(core).contains("\"confirmed\":{\"gitName\":\"Lin\"") && gi_kept(core).contains("\"pending\":null") && gi_now(core, "gitName") == "Lin", "Oak not reached: the workspace's own stands: " + gi_kept(core))
+  up.set(ch_st("st3"), true)
+  core.station_stream_opened(ch_st("st3"))
+  gpt_carry(rt, st3)
+  ch_must(gi_kept(core).contains("\"pending\":{\"kind\":\"clear\"") && gpt_kept(core).contains("\"fold\":null"), "every station holds it: the own cleared: " + gi_kept(core))
+  ch_must(gi_now(core, "gitName") == "" && gi_now(core, "personalName") == "Lin", "the page says it follows")
+}
+
+test "a person's Git identity: a workspace's own that differs stays, and one cleared again leaves every workspace its own" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = gi_core(rt, st1, st2, gi_up([]))
+  gpt_own(core, "Lin", "lin@work.example.com")
+  gpt_set(core, 1, "Lin", "lin@example.com")
+  ch_must(gpt_kept(core).contains("\"fold\":null") && gi_now(core, "gitEmail") == "lin@work.example.com" && gi_now(core, "personalEmail") == "lin@example.com", "its own stands: " + gpt_kept(core))
+  // cleared: kept as such, so an older one never comes back, and nothing is named or shown of it
+  gpt_set(core, 2, "", "")
+  ch_must(gpt_kept(core).contains("\"gitName\":\"\",\"gitEmail\":\"\",\"rev\":1000001"), "cleared: " + gpt_kept(core))
+  ch_must(ch_text(core.gp_shown(CH_WS), ["gitEmail"]) == "" && gi_now(core, "personalEmail") == "absent", "none shown")
+  // set as the workspace's own, then cleared before the stations were reached: nothing left to follow
+  gpt_set(core, 3, "Lin", "lin@work.example.com")
+  ch_must(gpt_kept(core).contains("\"fold\":[\"Lin\",\"lin@work.example.com\"]"), "to follow: " + gpt_kept(core))
+  gpt_set(core, 4, "", "")
+  ch_must(gpt_kept(core).contains("\"fold\":null") && gi_now(core, "gitEmail") == "lin@work.example.com", "its own never lost: " + gpt_kept(core))
+}
+
+test "gitIdentity.setPersonal: refusals said before anything is kept; a record that cannot be read is never written over" {
+  let rt = effect::Runtime::new()
+  let core = gi_core(rt, ChStation::new(), ChStation::new(), gi_up([]))
+  let ws = "{\"workspace\":\"" + CH_WS + "\""
+  let (_, m1) = ch_refused(core, 1, "gitIdentity.setPersonal", ws + ",\"gitEmail\":\"nobody\"}")
+  ch_must(m1 == i18n::tr("zh", "core-misc.gitIdentity.emailInvalid") && gpt_kept(core) == "none", "not an email: " + m1)
+  let (_, m2) = ch_refused(core, 2, "gitIdentity.setPersonal", "{\"gitName\":\"Lin\"}")
+  ch_must(m2.contains("workspace"), "no workspace: " + m2)
+  let _ = store::put_workspace_pref(core.db, CH_WS, "gitPersonalPrefs", "{broken")
+  let (c3, _) = ch_refused(core, 3, "gitIdentity.setPersonal", ws + ",\"gitName\":\"Lin\"}")
+  ch_must(c3 == "sql_error" && gpt_kept(core) == "{broken", "left as it is: " + c3)
+}

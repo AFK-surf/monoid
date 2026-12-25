@@ -121,6 +121,17 @@ test("blackbox HTTP: /git-identities CRUD, self vs manager RBAC, validation, wor
     assert.equal(w1List.status, 200, w1List.text);
     assert.deepEqual(w1List.json.members.map((m: any) => m.email), ["ana@example.com"]);
 
+    // A member's own for every workspace: said to them alone, the newer kept, never a viewer's.
+    assert.equal(init.json?.personal, null);
+    const personal = { gitName: "Ana", gitEmail: "ana@personal.example.com", rev: 2, at: 2 };
+    const setPersonal = await ask(member, "PUT", "/git-identities", { personal });
+    assert.equal(setPersonal.status, 200, setPersonal.text);
+    assert.deepEqual(setPersonal.json?.personal, personal);
+    const olderPersonal = await ask(member, "PUT", "/git-identities", { personal: { ...personal, gitName: "Old", rev: 1 } });
+    assert.deepEqual(olderPersonal.json?.personal, personal);
+    assert.equal((await ask(viewer, "PUT", "/git-identities", { personal })).status, 403);
+    assert.equal((await ask(owner, "GET", "/git-identities")).json?.personal, null);
+
     // 7. Restart station and verify both w1 and w2 identities persisted on disk.
     await Promise.all(eps.map((e) => e.close()));
     eps = [];
@@ -138,6 +149,7 @@ test("blackbox HTTP: /git-identities CRUD, self vs manager RBAC, validation, wor
     assert.equal(w1After.status, 200, w1After.text);
     assert.equal(w1After.json?.me?.gitName, "Ana Lin");
     assert.equal(w1After.json?.me?.gitEmail, "ana.lin@example.com");
+    assert.deepEqual(w1After.json?.personal, personal);
 
     const w2After = await ask(w2Owner2, "GET", "/git-identities");
     assert.equal(w2After.status, 200, w2After.text);

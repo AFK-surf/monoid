@@ -181,7 +181,8 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
     .Me => {
       let accounts : (String, collections::OrderedMap[String, codec::Json]) = ("workspaces", collections::ordered_map_new())
       OpenReads::{
-        asks: [accounts],
+        // (its Git identity is the settings': sfpages git_personal_node)
+        asks: [accounts, ("settings", scope_)],
         then: Some(fn(read) {
           for a in settings::items(read(accounts), "workspaces") {
             for w in settings::items(Some(a), "workspaces") {
@@ -197,7 +198,7 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
     .Fonts => reads_of([("fonts", collections::ordered_map_new())])
     // (how its members' devices reach its stations, by the workspace's id as its view says it: sfpages workspace_page)
     // (how its members' devices reach its stations, by the workspace's id as its view says it: sfpages workspace_page)
-    .Workspace | .Members => {
+    .Workspace => {
       let view : (String, collections::OrderedMap[String, codec::Json]) = ("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))
       OpenReads::{
         asks: [view],
@@ -209,6 +210,8 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
         }),
       }
     }
+    // (its people are in the workspace's view alone: how their devices reach its stations is the workspace page's to read)
+    .Members => reads_of([("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))])
     .SecurityOpen => reads_of(with_lock_live([("lockDraft", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))], of))
     .Vault => reads_of(with_lock_live([("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))], of))
     // (how each station up is reached, sampled, is asked by its card alone; the workspace's devices are listed under

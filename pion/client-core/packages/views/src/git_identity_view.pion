@@ -593,8 +593,9 @@ pub fn gi_first_show_wants(h : GiHeld, id : String, shown_before : Bool, failed 
 
 /// `shown`: what the workspace's settings page shows (`GitIdentityShown`): the edit's words while one waits, else what
 /// is confirmed; the names of the stations from before, once each, in the view's order; the first station's error;
-/// `seq`. `stations` the workspace's `(id, name)` as its view lists them, `error_of` a station's error by its id.
-pub fn gi_shown_json(h : Option[GiHeld], stations : Array[(String, String)], error_of : (String) -> String, seq : Int) -> base_codec::Json {
+/// `seq`; what the person uses in every workspace (`personal`), the stations from before it (`old`) named with the others
+/// from before. `stations` the workspace's `(id, name)` as its view lists them, `error_of` a station's error by its id.
+pub fn gi_shown_json(h : Option[GiHeld], stations : Array[(String, String)], error_of : (String) -> String, seq : Int, personal : Option[(String, String)] = None, old : Array[String] = []) -> base_codec::Json {
   let mut name = ""
   let mut email = ""
   let outdated : Array[base_codec::Json] = []
@@ -617,7 +618,7 @@ pub fn gi_shown_json(h : Option[GiHeld], stations : Array[(String, String)], err
       }
       let seen : Array[String] = []
       for s in stations {
-        if held.outdated.contains(s.0) && !seen.contains(s.1) {
+        if (held.outdated.contains(s.0) || old.contains(s.0)) && !seen.contains(s.1) {
           seen.push(s.1)
           outdated.push(base_codec::json_str(s.1))
         }
@@ -628,11 +629,19 @@ pub fn gi_shown_json(h : Option[GiHeld], stations : Array[(String, String)], err
     }
     None => ()
   }
-  base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("gitName", base_codec::json_str(name)),
     ("gitEmail", base_codec::json_str(email)),
     ("outdated", base_codec::json_arr(outdated)),
     ("error", base_codec::json_str(error)),
     ("seq", base_codec::json_int(seq)),
-  ])
+  ]
+  match personal {
+    Some((n, e)) => {
+      fields.push(("personalName", base_codec::json_str(n)))
+      fields.push(("personalEmail", base_codec::json_str(e)))
+    }
+    None => ()
+  }
+  base_codec::json_obj(fields)
 }

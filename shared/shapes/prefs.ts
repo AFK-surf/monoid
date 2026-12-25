@@ -359,6 +359,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["progressSeq", "i64", { client: "I54", default: true, doc: "Monotonic publication sequence of progress settings in this core generation." }],
     ["replySuggest", opt("bool"), { doc: "Whether reply suggestions are offered at the end of chats for this person (`replySuggest.set`); absent means on." }],
     ["replySuggestSeq", "i64", { client: "I54", default: true, doc: "Monotonic publication sequence of reply suggestion settings in this core generation." }],
+    ["gitPersonal", opt("GitPersonalShown"), { doc: "The Git commit identity the person uses in every workspace of theirs (`gitIdentity.setPersonal`)." }],
   ], { doc: "What the settings say of the workspace as a whole (the `settings` view), over its stations." }),
   WorkspaceMarksView: struct([
     ["workspaces", map("WorkspaceMark")],
@@ -378,7 +379,16 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["outdated", vec("String"), { doc: "The stations of the workspace too old to keep it, by name." }],
     ["error", "String", { doc: "The first of its stations' last failures carrying it; \"\" for none." }],
     ["seq", "u32", { doc: "How many times what it shows changed in this run of the core." }],
+    ["personalName", opt("String"), { doc: "The `user.name` the person uses in every workspace, used here where `gitName` is \"\". Absent where they set none." }],
+    ["personalEmail", opt("String"), { doc: "The `user.email`, as `personalName`." }],
   ], { doc: "A person's own Git commit identity in a workspace, as carried to its stations (`gitIdentity.setMine`)." }),
+  GitPersonalShown: struct([
+    ["gitName", "String", { doc: "Its `user.name`; \"\" for none." }],
+    ["gitEmail", "String", { doc: "Its `user.email`; \"\" for none." }],
+    ["outdated", vec("String"), { doc: "The stations of the person's workspaces too old to use it, by name." }],
+    ["suggestName", opt("String"), { doc: "Where none is set: the name of the workspace's own set last, to begin from." }],
+    ["suggestEmail", opt("String"), { doc: "Its email, as `suggestName`." }],
+  ], { doc: "The Git commit identity a person uses in every workspace of theirs, on their account page (the `settings` view)." }),
   WayRow: struct([
     ["id", "String", { doc: "A relay's URL, or the kind (lan, tailnet, direct): what `workspace.setWay` is given." }],
     ["kind", "String", { doc: "relay | lan | tailnet | direct" }],

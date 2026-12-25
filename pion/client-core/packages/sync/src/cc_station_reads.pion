@@ -922,8 +922,8 @@ fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : 
     match self.gi_who(ws) {
       Some(sub) => {
         let held = self.gi_held(ws, sub)
-        if (!held.outdated.contains(id) || held.owed.contains(id)) &&
-        views::gi_first_show_wants(held, id, true, self.git_identity.errors.get(st).is_some()) {
+        if ((!held.outdated.contains(id) || held.owed.contains(id)) &&
+          views::gi_first_show_wants(held, id, true, self.git_identity.errors.get(st).is_some())) || self.gp_wants(ws, sub, id) {
           self.gi_enqueue(st)
         }
       }
@@ -1056,6 +1056,11 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
   } else if name == "replySuggest" {
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
       self.reply_suggest_carry(st)
+    }
+  } else if name == "gitIdentity" {
+    // (the person's Git identity for every workspace changed there, from another device of theirs)
+    if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
+      self.gi_station_opened(st)
     }
   } else if name == "inboxState" {
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {

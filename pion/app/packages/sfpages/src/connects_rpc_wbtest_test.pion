@@ -479,11 +479,12 @@ test "RPC connect.hubMoveOut, hubDelete, and hubVerify preserve revision when pr
 
 test "RPC connect.hubResume sends workspace, id, station, and resume mode for finish and abort" {
   for mode in ["finish", "abort"] {
-    let label = sf::t(if mode == "finish" { "web-pages.connect.hub.finish" } else { "web-pages.connect.hub.abort" })
     let calls : Array[(String, codec::Json)] = []
     let t = rpc_tester(.Connect("ws1/st1", "k1"), "settings-connect-hub-pending-admin", calls, reply=fn(name, _) {
       if name == "connect.hubResume" { Some(Ok(rpc_parse("{\"id\":\"k1\"}"))) } else { Option::None }
     })
+    // (read once the tester has set the words: alone in its process, the test finds none set before)
+    let label = sf::t(if mode == "finish" { "web-pages.connect.hub.finish" } else { "web-pages.connect.hub.abort" })
     t.tap_text(label)
     t.run_for(ui::move_most_ms)
     t.click(.Button, label=label)
