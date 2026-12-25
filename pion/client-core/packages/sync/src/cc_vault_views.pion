@@ -7,6 +7,7 @@
 // to be keyed anew (`waits`).
 
 import "base_codec"
+import "core_bus"
 import "form"
 import "i18n"
 import "lock"
@@ -207,11 +208,18 @@ fn ClientCore::vault_device_text(self : ClientCore, ws : String, device : String
   self.lock_device_text(kind, label, false)
 }
 
+/// A use of a vault's item as kept (`said`), when (`at`, seconds), on which station, and in which other workspace.
+struct VaultUsed {
+  at : Int64
+  said : base_codec::Json
+  station : String
+  workspace : Option[(String, String)]
+}
+
 /// The uses of a vault's items (any station's), the latest first (`usesOf`); for a personal vault of this person's,
 /// those another workspace of theirs made of it beside them.
-fn ClientCore::vault_uses_of(self : ClientCore, ws : String, h : VaultHeldEdit, vault_id : String) -> Result[Array[base_codec::Json], protocol::CoreError] {
-  let rows : Array[(Int64, base_codec::Json)] = []
-  let clock = self.vault_clock()
+fn ClientCore::vault_uses_of(self : ClientCore, ws : String, h : VaultHeldEdit, vault_id : String) -> Result[Array[VaultUsed], protocol::CoreError] {
+  let rows : Array[VaultUsed] = []
   for f in h.map("uses") {
     let at = match f.0.index_of("/") {
       i if i >= 0 => i
@@ -222,8 +230,7 @@ fn ClientCore::vault_uses_of(self : ClientCore, ws : String, h : VaultHeldEdit, 
     }
     let station = f.0.slice(0, at)
     for u in vj_arr(Some(f.1)) {
-      let t = vj_num(u, "at")
-      rows.push((t, vault_core::vault_use_row(self.lang, u, station, present::present_stamp((t * 1000L).to_double(), clock), None)))
+      rows.push(VaultUsed::{ at: vj_num(u, "at"), said: u, station, workspace: None })
     }
   }
   let sub = self.membership.effective_sub()
@@ -238,8 +245,7 @@ fn ClientCore::vault_uses_of(self : ClientCore, ws : String, h : VaultHeldEdit, 
             for f in VaultHeldEdit::of(x).map("crossUses") {
               for u in vj_arr(Some(f.1)) {
                 if vj_field(u, "sourceWorkspace") == Some(ws) && vj_field(u, "sourceVault") == Some(vault_id) {
-                  let t = vj_num(u, "at")
-                  rows.push((t, vault_core::vault_use_row(self.lang, u, f.0, present::present_stamp((t * 1000L).to_double(), clock), Some((other, self.personal_workspace_name(other))))))
+                  rows.push(VaultUsed::{ at: vj_num(u, "at"), said: u, station: f.0, workspace: Some((other, self.personal_workspace_name(other))) })
                 }
               }
             }
@@ -255,44 +261,40 @@ fn ClientCore::vault_uses_of(self : ClientCore, ws : String, h : VaultHeldEdit, 
   for i in 1..<rows.length() {
     let cur = rows[i]
     let mut j = i - 1
-    while j >= 0 && rows[j].0 < cur.0 {
+    while j >= 0 && rows[j].at < cur.at {
       rows[j + 1] = rows[j]
       j -= 1
     }
     rows[j + 1] = cur
   }
-  let out : Array[base_codec::Json] = []
-  for r in rows {
-    out.push(r.1)
-  }
-  Ok(out)
+  Ok(rows)
 }
 
 /// The `vaultUses` topic (`usesView`). What is kept that cannot be read (the workspace's record, or another's its uses
 /// are read of) is the topic's error, as `vaultItems`', never an empty or partial list.
-fn ClientCore::vault_uses_view(self : ClientCore, ws : String, vault_id : String, item : String) -> Result[base_codec::Json, protocol::CoreError] {
+fn ClientCore::vault_uses_view(self : ClientCore, ws : String, vault_id : String, item : String) -> Result[core_bus::TypedVaultUsesView, protocol::CoreError] {
   let h = match self.vault_held(ws) {
     Ok(x) => VaultHeldEdit::of(x)
     Err(e) => return Err(e)
   }
-  let uses : Array[base_codec::Json] = []
+  let uses : Array[core_bus::TypedVaultUse] = []
   let used = match self.vault_uses_of(ws, h, vault_id) {
     Ok(xs) => xs
     Err(e) => return Err(e)
   }
   for u in used {
-    if vj_field(u, "item") == Some(item) {
-      uses.push(vault_core::vault_use_without_item(u))
+    if vj_field(u.said, "item") == Some(item) {
+      uses.push(vault_core::vault_use_row(self.lang, u.said, u.station, views::format_absolute_time(u.at * 1000L, self.utc_offset_min), u.workspace))
     }
   }
-  Ok(base_codec::json_obj([("item", base_codec::json_str(item)), ("uses", base_codec::json_arr(uses))]))
+  Ok(core_bus::TypedVaultUsesView::{ uses: core_bus::Rows::of(uses) })
 }
 
 /// The `vaultItems` topic (`itemsView`): a vault's items, their names once it is unlocked here, else the listing's;
 /// the plain library none (nothing is written to it again: `plainMode`). What is kept that cannot be read is the
 /// topic's error, never an empty list.
-fn ClientCore::vault_items_view(self : ClientCore, ws : String, id : String) -> Result[base_codec::Json, protocol::CoreError] {
-  let none = base_codec::json_obj([("vault", base_codec::json_str(id)), ("name", base_codec::json_str("")), ("open", base_codec::json_bool(false)), ("items", base_codec::json_arr([]))])
+fn ClientCore::vault_items_view(self : ClientCore, ws : String, id : String) -> Result[core_bus::TypedVaultItemsView, protocol::CoreError] {
+  let none = core_bus::TypedVaultItemsView::{ open: false, items: core_bus::Rows::of([]) }
   if id == VAULT_PLAIN {
     return Ok(none)
   }
@@ -318,20 +320,18 @@ fn ClientCore::vault_items_view(self : ClientCore, ws : String, id : String) -> 
   if !vault_members(v).contains(sub) {
     return Ok(none)
   }
-  let last : Array[(String, base_codec::Json)] = []
+  let last : Map[String, VaultUsed] = Map::new()
   let used = match self.vault_uses_of(ws, h, id) {
     Ok(xs) => xs
     Err(e) => return Err(e)
   }
   for u in used {
-    let item = vj_text(u, "item")
-    if !vj_true(u, "denied") && base_codec::json_obj_get(last, item).is_none() {
-      last.push((item, vault_core::vault_use_without_item(u)))
-    }
+    let item = vj_text(u.said, "item")
+    if !vj_true(u.said, "denied") && !last.contains(item) { last.set(item, u) }
   }
   let key = if self.device_sign_key.is_some() { self.vault_kept_key(ws, v) } else { None }
   let epoch = vj_num(v, "epoch")
-  let rows : Array[(String, String, base_codec::Json)] = []
+  let rows : Array[(String, String, core_bus::TypedVaultItem)] = []
   let all = match self.vault_items(ws, id) {
     Ok(xs) => xs
     Err(e) => return Err(e)
@@ -347,8 +347,9 @@ fn ClientCore::vault_items_view(self : ClientCore, ws : String, id : String) -> 
       Some(k) => if vj_num(i, "epoch") == epoch { self.vault_open_with(ws, id, i, k) } else { None }
       None => None
     }
-    let row = vault_core::vault_item_row(self.lang, i, plain, base_codec::json_obj_get(last, it.0), vj_field(v, "lasts"))
-    rows.push((match vj_field(row, "name") { Some(n) => n; None => "" }, it.0, row))
+    let last_use = match last.get(it.0) { Some(u) => Some((self.vault_ago(u.at), vj_field(u.said, "chatTitle"))); None => None }
+    let row = vault_core::vault_item_row(self.lang, i, plain, last_use, vj_field(v, "lasts"))
+    rows.push((row.name.unwrap_or(""), it.0, row))
   }
   for i in 1..<rows.length() {
     let cur = rows[i]
@@ -359,16 +360,9 @@ fn ClientCore::vault_items_view(self : ClientCore, ws : String, id : String) -> 
     }
     rows[j + 1] = cur
   }
-  let out : Array[base_codec::Json] = []
-  for r in rows {
-    out.push(r.2)
-  }
-  Ok(base_codec::json_obj([
-    ("vault", base_codec::json_str(id)),
-    ("name", base_codec::json_str(vj_text(v, "name"))),
-    ("open", base_codec::json_bool(key.is_some())),
-    ("items", base_codec::json_arr(out)),
-  ]))
+  let items : Array[core_bus::TypedVaultItem] = []
+  for r in rows { items.push(r.2) }
+  Ok(core_bus::TypedVaultItemsView::{ open: key.is_some(), items: core_bus::Rows::of(items) })
 }
 
 /// An item's plaintext opened with its vault's key, none where it does not open (its bytes wiped once read).

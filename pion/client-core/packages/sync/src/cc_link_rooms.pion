@@ -6,34 +6,22 @@
 // reached or not.
 
 import "base_codec"
+import "core_bus"
+import "json"
 import "present"
 import "protocol"
 import "views"
 
-/// What a chat's row and the whole value cost at most, as JSON: a change of one chat stays under 4 KB, the value under
-/// 32 KB. The latest chats are kept, and of a chat what waits for the person first.
+/// What a chat's row and the whole value cost at most, as JSON: the value stays under 32 KB. The latest chats are kept, and of a chat what waits for the person first.
 let LINK_ROOM_COST : Int = 3600
 
 let LINK_ROOMS_COST : Int = 30000
 
 let LINK_ROOM_TEXT_COST : Int = 600
 
-/// Where one chat stands, as a station says, and the session there of the person's AI ("": none to open).
-#derive(Eq)
-struct LinkRoomSaid {
-  channel : String
-  waiting : Array[String]
-  done : Array[String]
-  open : Array[String]
-  at : Int64
-  up_to : Int64
-  station : String
-  session : String
-}
-
 /// What a station said, and in which `authGen` of its workspace.
 struct LinkRoomsHeld {
-  rooms : Array[LinkRoomSaid]
+  rooms : Array[core_bus::TypedLinkRoom]
   gen : Int
 }
 
@@ -83,7 +71,7 @@ fn LinkRoomsStore::drop_station(self : LinkRoomsStore, st : String) -> Unit {
 }
 
 /// The texts of `key`, each cut to what a row can hold; `left` is what is left of the row.
-fn link_room_texts(status : base_codec::Json, key : String, left : Int) -> (Array[String], Int) {
+fn link_room_texts(status : base_codec::Json, key : String, left : Int) -> (core_bus::Rows[String], Int) {
   let out : Array[String] = []
   let mut left = left
   match base_codec::json_get(status, key) {
@@ -95,7 +83,7 @@ fn link_room_texts(status : base_codec::Json, key : String, left : Int) -> (Arra
             let text = if cut.length() < whole.length() { cut + "…" } else { whole }
             let cost = protocol::json_length(base_codec::json_str(text)) + 1
             if cost > left {
-              return (out, 0)
+              return (core_bus::Rows::of(out), 0)
             }
             left -= cost
             out.push(text)
@@ -106,14 +94,14 @@ fn link_room_texts(status : base_codec::Json, key : String, left : Int) -> (Arra
     }
     _ => ()
   }
-  (out, left)
+  (core_bus::Rows::of(out), left)
 }
 
 /// The answer of station `st` read: the chats it says something of, or has this person's own AI in. A chat not entered
 /// yet has no `channel`. A session is the person's own where the station gives back what they asked it by (`request`): a
 /// colleague's is told without. One that went to another station is none to open on this one.
-fn link_rooms_of(st : String, answer : base_codec::Json) -> Array[LinkRoomSaid] {
-  let out : Array[LinkRoomSaid] = []
+fn link_rooms_of(st : String, answer : base_codec::Json) -> Array[core_bus::TypedLinkRoom] {
+  let out : Array[core_bus::TypedLinkRoom] = []
   match base_codec::json_get(answer, "rooms") {
     Some(base_codec::Json::Arr(rows)) => {
       for row in rows {
@@ -135,9 +123,9 @@ fn link_rooms_of(st : String, answer : base_codec::Json) -> Array[LinkRoomSaid] 
         let (waiting, left) = link_room_texts(status, "waiting", LINK_ROOM_COST - 400 - protocol::json_length(base_codec::json_str(station)) - protocol::json_length(base_codec::json_str(session)))
         let (done, left) = link_room_texts(status, "done", left)
         let (open, _) = link_room_texts(status, "open", left)
-        let says = waiting.length() + done.length() + open.length() > 0
+        let says = waiting.items.length() + done.items.length() + open.items.length() > 0
         if says || session != "" {
-          out.push(LinkRoomSaid::{ channel, waiting, done, open, at: if says { whole("at") } else { 0L }, up_to: if says { whole("upTo") } else { 0L }, station, session })
+          out.push(core_bus::TypedLinkRoom::{ channel, waiting, done, open, at: if says { whole("at") } else { 0L }, up_to: if says { whole("upTo") } else { 0L }, station, session })
         }
       }
     }
@@ -147,22 +135,22 @@ fn link_rooms_of(st : String, answer : base_codec::Json) -> Array[LinkRoomSaid] 
 }
 
 /// The topic's value of what the stations said: a chat once, as the latest says it, the latest first.
-fn link_rooms_value(said : Array[LinkRoomSaid]) -> base_codec::Json {
-  let latest : Map[String, LinkRoomSaid] = Map::new()
+fn link_rooms_view(said : Array[core_bus::TypedLinkRoom]) -> core_bus::TypedLinkRoomsView {
+  let latest : Map[String, core_bus::TypedLinkRoom] = Map::new()
   for r in said {
     match latest.get(r.channel) {
       Some(was) if was.at >= r.at => ()
       _ => latest.set(r.channel, r)
     }
   }
-  let rows : Array[LinkRoomSaid] = []
+  let rows : Array[core_bus::TypedLinkRoom] = []
   for c in latest.keys() {
     match latest.get(c) {
       Some(r) => rows.push(r)
       None => ()
     }
   }
-  let rows = views::js_sort(rows, fn(a : LinkRoomSaid, b : LinkRoomSaid) -> Int {
+  let rows = views::js_sort(rows, fn(a : core_bus::TypedLinkRoom, b : core_bus::TypedLinkRoom) -> Int {
     if a.at != b.at {
       if a.at > b.at { -1 } else { 1 }
     } else if a.channel < b.channel {
@@ -171,34 +159,16 @@ fn link_rooms_value(said : Array[LinkRoomSaid]) -> base_codec::Json {
       1
     }
   })
-  let texts = fn(xs : Array[String]) -> base_codec::Json {
-    let out : Array[base_codec::Json] = []
-    for x in xs { out.push(base_codec::json_str(x)) }
-    base_codec::json_arr(out)
-  }
-  let items : Array[base_codec::Json] = []
+  let items : Array[core_bus::TypedLinkRoom] = []
   let mut left = LINK_ROOMS_COST
   for r in rows {
-    let fields = [
-      ("channel", base_codec::json_str(r.channel)),
-      ("waiting", texts(r.waiting)),
-      ("done", texts(r.done)),
-      ("open", texts(r.open)),
-      ("at", base_codec::json_int64(r.at)),
-      ("upTo", base_codec::json_int64(r.up_to)),
-    ]
-    if r.session != "" {
-      fields.push(("station", base_codec::json_str(r.station)))
-      fields.push(("session", base_codec::json_str(r.session)))
-    }
-    let item = base_codec::json_obj(fields)
-    left -= protocol::json_length(item) + 1
+    left -= json::to_string(r).length() + 1
     if left < 0 {
       break
     }
-    items.push(item)
+    items.push(r)
   }
-  base_codec::json_obj([("items", base_codec::json_arr(items))])
+  core_bus::TypedLinkRoomsView::{ items: core_bus::Rows::of(items) }
 }
 
 /// Whether a topic of `ws` is shown now.
@@ -264,7 +234,7 @@ fn ClientCore::read_link_rooms(self : ClientCore, name : String) -> Unit {
   }
 }
 
-fn ClientCore::hold_link_rooms(self : ClientCore, st : String, ws : String, rooms : Array[LinkRoomSaid]) -> Unit {
+fn ClientCore::hold_link_rooms(self : ClientCore, st : String, ws : String, rooms : Array[core_bus::TypedLinkRoom]) -> Unit {
   let gen = self.auth.workspace_auth_gen(ws)
   let same = match self.link_rooms.held.get(st) {
     Some(was) => was.gen == gen && was.rooms == rooms
@@ -328,12 +298,12 @@ fn ClientCore::evaluate_link_rooms_topic(self : ClientCore, id : Int64, topic : 
     return Some(protocol::CoreEvent::Waiting(id))
   }
   let gen = self.auth.workspace_auth_gen(ws)
-  let said : Array[LinkRoomSaid] = []
+  let said : Array[core_bus::TypedLinkRoom] = []
   for b in self.confirmed_station_briefs(ws) {
     match self.link_rooms.held.get(b.address) {
       Some(h) if h.gen == gen => { for r in h.rooms { said.push(r) } }
       _ => ()
     }
   }
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("LinkRoomsView", link_rooms_value(said)), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::LinkRooms(link_rooms_view(said))))
 }

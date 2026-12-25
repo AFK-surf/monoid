@@ -1,0 +1,60 @@
+import "codec"
+import "collections"
+import "core_bus"
+
+/// `read` of topic `topic` told as the struct `text` reads as is what it reads of the JSON, once told and never after.
+fn wtw_read[T : Eq](topic : String, text : String, read : (Option[codec::Json]) -> T) -> T {
+  let mark = codec::Json::String("view 1")
+  guard core_bus::view_read(topic, text) is Some(view) else { panic(topic + ": not its text") }
+  let plain = read(Some(tt_codec(text)))
+  if dl_marked(mark, view, fn() { read(Some(mark)) }) != plain { panic(topic + ": its struct") }
+  let none = read(Option::None)
+  if plain == none || read(Some(mark)) != none || read(Some(tt_codec("{}"))) != none { panic(topic + ": none") }
+  plain
+}
+
+test "the changelog told as a struct is read as its JSON is: loading, an error, its changes and more of them, the last said" {
+  let day = "{\"day\":20,\"label\":\"Today\",\"entries\":[{\"version\":12,\"versionName\":\"0.1.12\",\"lines\":[{\"label\":\"L\",\"text\":\"T\"}],\"has\":false,\"note\":\"\"}]}"
+  let text = "{\"build\":12,\"tabs\":[{\"part\":\"android\",\"label\":\"A\",\"days\":[" + day + "]}],\"more\":3,\"news\":{\"build\":\"0.1.12\",\"entries\":[{\"version\":12,\"text\":[\"T\"]}]}}"
+  guard wtw_read("changelog", text, changelog_of) is Some(c) else { panic("none") }
+  if c.build != Some(12L) || c.more != 3 || c.loading || c.tabs.items[0].days.items[0].entries.items[0].lines.items[0].kind != "" { panic("its fields") }
+  if !(wtw_read("changelog", "{\"build\":null,\"tabs\":[],\"loading\":true}", changelog_of) is Some(l) && l.loading && l.error is None) { panic("loading") }
+  if !(wtw_read("changelog", "{\"build\":null,\"tabs\":[],\"error\":\"E\"}", changelog_of) is Some(e) && e.error == Some("E")) { panic("an error") }
+  let mark = codec::Json::String("view 1")
+  guard core_bus::view_read("changelog", text) is Some(view) else { panic("no view") }
+  last_said_set([])
+  dl_marked(mark, view, fn() { last_put(made_source(), "changelog", collections::ordered_map_new(), "changelog", mark) })
+  if changelog_of(Some(mark)) != Some(c) { panic("the one last said") }
+  last_said_set([])
+}
+
+test "monoid.link's rooms told as a struct are read as their JSON is" {
+  let rooms = wtw_read("linkRooms", "{\"items\":[{\"channel\":\"c1\",\"waiting\":[\"a\"],\"done\":[],\"open\":[],\"at\":1796000000000,\"upTo\":7}]}", link_rooms_of)
+  if rooms.length() != 1 || rooms[0].waiting.items.length() != 1 || rooms[0].at != 1796000000000L || rooms[0].session != "" { panic("a room") }
+}
+
+test "a vault's items and an item's uses told as a struct are read as their JSON is, unlocked and locked" {
+  let row = "{\"id\":\"i\",\"listed\":false,\"modes\":[],\"hosts\":[],\"kindText\":\"K\",\"agentText\":\"\",\"lineText\":\"\",\"howText\":\"\",\"lastsText\":\"\",\"shut\":[]}"
+  for open in [true, false] {
+    let text = "{\"open\":" + open.to_string() + ",\"items\":[" + row + "]}"
+    if !(wtw_read("vaultItems", text, vault_items_view_of) is Some(v) && v.open == open) { panic("open") }
+    let items = wtw_read("vaultItems", text, vault_items_of)
+    if items.length() != 1 || items[0] != core_bus::TypedVaultItem::{ ..vault_empty_item(), id: "i", kind_text: "K" } { panic("an item") }
+  }
+  let uses = wtw_read("vaultUses", "{\"uses\":[{\"at\":{\"full\":\"now\"},\"session\":\"s\",\"mode\":\"env\",\"howText\":\"\"}]}", vault_uses_of)
+  if !(uses is Some(u) && u.length() == 1 && u[0].at.full == "now" && u[0].command is None) { panic("a use") }
+}
+
+test "a connect's candidates are those it came with, or read of its JSON" {
+  let text = "{\"candidates\":[{\"key\":\"b\",\"titleText\":\"B\",\"description\":\"d\",\"current\":true}]}"
+  guard core_bus::view_read("connectCandidates", text) is Some(view) && view is core_bus::TypedView::ConnectCandidates(snap) else { panic("made-up candidates") }
+  let mark = codec::Json::String("mark")
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, mark) { Some(view) } else { Option::None } }
+  let typed = connect_candidates_of(Some(mark))
+  let plain = connect_candidates_of(Some(tt_codec(text)))
+  chats_typed_lookup.v = was
+  if !physical_equal(typed, snap.candidates.items) || typed != plain || plain.length() != 1 { panic("typed and JSON differ") }
+  // (not answered, no such connect as an older recording says it, the Hub's models)
+  for v in [Option::None, Some(tt_codec("null")), Some(tt_codec("{\"hubModels\":[]}"))] { if connect_candidates_of(v).length() != 0 { panic("none") } }
+}

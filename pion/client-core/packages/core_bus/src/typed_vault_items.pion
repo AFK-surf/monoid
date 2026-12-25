@@ -1,68 +1,44 @@
-import "base_codec"
+// A vault's items (`vaultItems`), as the core makes them and the app reads them, whole (`view_pipe.pion`). The names are
+// `shared/shapes/vault.ts`' own, and so is what each field says.
 
-/// A field of an item not opened: what sfpages' `shut_field_node` shows (never `secret` / `mono`).
-#derive(Eq)
+import "json"
+
+/// A field of an item not opened.
+#derive(Eq, Json)
 pub struct TypedVaultField {
   pub key : String
   pub label : String
   pub value : String
 }
 
-/// An item as the vault's pages and its editor read it: `has_name` where `name` is there and not null (a name that is
-/// no string still names it), `name` only a string; `modes` and `hosts` their strings alone.
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedVaultItem {
   pub id : String
-  pub has_name : Bool
   pub name : Option[String]
+  #json(default = "")
   pub kind : String
+  #json(default = "")
   pub about : String
   pub listed : Bool
-  pub mine : Bool
+  pub modes : Rows[String]
+  pub hosts : Rows[String]
+  #json(default = "")
   pub env : String
+  #json(default = "")
   pub lasts : String
-  pub modes : ImmArray[String]
-  pub hosts : ImmArray[String]
+  #json(default = false)
+  pub mine : Bool
   pub kind_text : String
   pub agent_text : String
   pub line_text : String
   pub how_text : String
   pub lasts_text : String
-  pub shut : ImmArray[TypedVaultField]
+  pub shut : Rows[TypedVaultField]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedVaultItemsView {
-  pub items : ImmArray[TypedVaultItem]
-  pub head : BusJson
+  pub open : Bool
+  pub items : Rows[TypedVaultItem]
 }
-
-fn bstrings(v : Option[base_codec::Json], key : String) -> ImmArray[String] {
-  let out : Array[String] = []
-  for x in bitems(v, key) {
-    if x is base_codec::Json::Str(s) { out.push(s) }
-  }
-  out.take_imm()
-}
-
-pub fn typed_vault_items_from_base(j : base_codec::Json) -> TypedVaultItemsView {
-  let rows = bitems(Some(j), "items")
-  let items : Array[TypedVaultItem] = Array::with_capacity(rows.length())
-  for row in rows {
-    let v = Some(row)
-    let shut : Array[TypedVaultField] = []
-    for f in bitems(v, "shut") {
-      shut.push(TypedVaultField::{ key: btext(Some(f), "key"), label: btext(Some(f), "label"), value: btext(Some(f), "value") })
-    }
-    items.push(TypedVaultItem::{
-      id: btext(v, "id"), has_name: bfield(v, "name") is Some(n) && !(n is base_codec::Json::Null), name: bopt_text(v, "name"),
-      kind: btext(v, "kind"), about: btext(v, "about"), listed: bflag(v, "listed"), mine: bflag(v, "mine"),
-      env: btext(v, "env"), lasts: btext(v, "lasts"), modes: bstrings(v, "modes"), hosts: bstrings(v, "hosts"),
-      kind_text: btext(v, "kindText"), agent_text: btext(v, "agentText"), line_text: btext(v, "lineText"),
-      how_text: btext(v, "howText"), lasts_text: btext(v, "lastsText"), shut: shut.take_imm(),
-    })
-  }
-  TypedVaultItemsView::{ items: items.take_imm(), head: head_of_value(j, ["items"]) }
-}
-
-pub fn typed_vault_items_same(a : TypedVaultItemsView, b : TypedVaultItemsView) -> Bool { a == b }

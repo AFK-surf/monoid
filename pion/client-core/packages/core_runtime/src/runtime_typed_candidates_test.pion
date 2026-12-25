@@ -1,0 +1,59 @@
+import "base_codec"
+import "core_bus"
+import "protocol"
+
+fn rcl_candidates(titles : Array[String]) -> core_bus::TypedView {
+  let out : Array[core_bus::TypedConnectCandidate] = []
+  for t in titles { out.push(core_bus::TypedConnectCandidate::{ key: "k", title_text: t, description: "d", current: true }) }
+  core_bus::TypedView::ConnectCandidates(core_bus::TypedConnectCandidatesView::{ candidates: core_bus::Rows::of(out) })
+}
+
+/// What went of subscription `id` since the last clear: "view" (`now`, the struct itself), "hub" (JSON) or nothing.
+fn rcl_candidates_said(id : Int64, now : core_bus::TypedView, hub : base_codec::Json) -> String {
+  let out = StringBuilder::new()
+  for f in rtc_frames() {
+    if core_bus::frame_id(f) != id { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, v) => out.write_string(if core_bus::typed_view_same(v, now) { "view" } else { "another view" })
+      core_bus::CoreFrameKind::Value(_, v) => out.write_string(if core_bus::bus_json_equal(v, core_bus::from_base(hub)) { "hub" } else { "another value" })
+      _ => panic("unexpected frame " + emitted_text())
+    }
+  }
+  out.to_string()
+}
+
+test "runtime: a station's connect candidates go as their struct, the Hub's models as JSON" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 1)
+  let now = [rcl_candidates(["A"])]
+  let hub = base_codec::json_obj([("hubRuntimes", base_codec::json_arr([])), ("hubModels", base_codec::json_arr([]))])
+  sess.core.router.set_topic_evaluator(fn(id, topic) {
+    if topic.name != "connectCandidates" { return None }
+    Some(if topic.param("station") is Some(base_codec::Json::Str("hub")) { protocol::CoreEvent::Value(id, hub, None) } else { protocol::CoreEvent::View(id, now[0]) })
+  })
+  let ask = fn(id : Int, station : String) -> String {
+    pion_rt_test_emitted_clear()
+    send(h, sess, "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"connectCandidates\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"" + station + "\",\"id\":\"c\"},\"keyed\":true}")
+    let _ = drain_and_emit(sess)
+    rcl_candidates_said(id.to_int64(), now[0], hub)
+  }
+  let refresh = fn(titles : Array[String]) -> String {
+    now[0] = rcl_candidates(titles)
+    pion_rt_test_emitted_clear()
+    emit_topic_refresh(sess, "connectCandidates")
+    rcl_candidates_said(52L, now[0], hub)
+  }
+  let _ = core_bus::enable(typed=true)
+  if ask(53, "hub") != "hub" { panic("hub: " + emitted_text()) }
+  if ask(52, IT_WS1 + "/st") != "view" { panic("first value: " + emitted_text()) }
+  if refresh(["A"]) != "" { panic("unchanged") }
+  if refresh(["B"]) != "view" { panic("title") }
+  if refresh([]) != "view" { panic("no such connect") }
+  if refresh(["B"]) != "view" { panic("back") }
+  // (the same subscription asked again of the Hub, then of the station again: each said whole once more)
+  if ask(52, "hub") != "hub" { panic("to the hub: " + emitted_text()) }
+  if ask(52, IT_WS1 + "/st") != "view" { panic("from the hub: " + emitted_text()) }
+  core_bus::disable()
+  let _ = refresh(["E"])
+  if emitted("\"candidates\":[") != 1 || emitted("\"E\"") != 1 || emitted("\"view\":\"connectCandidates\"") != 1 { panic("as text: " + emitted_text()) }
+}

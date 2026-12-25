@@ -1453,7 +1453,7 @@ fn vaults_sample() -> codec::Json {
 /// A vault's items made up, for what is shown while they are read: their names, kinds and lines as long as theirs.
 fn vault_sample_items() -> Array[core_bus::TypedVaultItem] {
   collections::arr_mapi([(6, 14), (9, 11), (5, 16)], fn(i, n) {
-    core_bus::TypedVaultItem::{ ..sfbase::vault_empty_item(), id: "sample" + i.to_string(), has_name: true, name: Some(sf::sample_words(n.0)), kind_text: sf::sample_words(2), line_text: sf::sample_words(n.1), agent_text: sf::sample_words(n.1) }
+    core_bus::TypedVaultItem::{ ..sfbase::vault_empty_item(), id: "sample" + i.to_string(), name: Some(sf::sample_words(n.0)), kind_text: sf::sample_words(2), line_text: sf::sample_words(n.1), agent_text: sf::sample_words(n.1) }
   })
 }
 
@@ -2027,7 +2027,7 @@ fn vault_all_of(core : settings::Core, ws : () -> String, view : () -> Option[co
       let keyed = plain || settings::flag(rv, "keyed")
       let hidden : Array[core_bus::TypedVaultItem] = []
       for it in list {
-        if !it.has_name {
+        if it.name is None {
           hidden.push(it)
         } else if shows([it.name.unwrap_or(""), it.kind_text, it.line_text, it.how_text]) {
           out.push(("it/" + settings::text(rv, "id") + "/" + it.id, VaultRow::Secret(settings::text(rv, "id"), settings::text(rv, "name"), it, many, keyed)))

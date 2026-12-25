@@ -10,12 +10,14 @@
 //   shape   every value of a page with a shape put through it (`present::as_shaped`); one it does not fit fails, none is
 //           passed over
 //   share   each page's values one after another, as a subscription holds what it sent (`protocol::SharedValue::next`,
-//           `protocol::spec_for_topic`) and says what changed (`protocol::diff`)
+//           `protocol::spec_for_topic`) and says what changed (`protocol::diff`); none of a page whose views go whole
+//           (`core_bus::is_view_topic`), which the core never shares so
 //   present every page's values put through `present::present_times` and structural `protocol::json_equal` (the view
 //           decoration & made-clock equality path)
 //   none    nothing: what reading the pages made alone
 
 import "base_codec"
+import "core_bus"
 import "present"
 import "protocol"
 
@@ -101,6 +103,9 @@ pub fn main(world : World) -> Int {
     }
   } else if what == "share" {
     for p in pages {
+      if core_bus::is_view_topic(p.topic) {
+        continue
+      }
       let spec = protocol::spec_for_topic(p.topic)
       let mut held = protocol::SharedValue::{ source: p.values[0], value: p.values[0] }
       for i in 1..<p.values.length() {

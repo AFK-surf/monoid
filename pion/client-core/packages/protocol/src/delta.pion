@@ -108,27 +108,8 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
   if topic_name == "chatOutline" {
     return Some(spec_fields([("days", spec_items("date"))]))
   }
-  if topic_name == "changelog" {
-    let day_spec = KeyedSpec::{
-      key: ["day"],
-      item: Some(spec_fields([("entries", spec_items("version"))])),
-      fields: [],
-    }
-    let tab_spec = KeyedSpec::{
-      key: ["part"],
-      item: Some(spec_fields([("days", day_spec)])),
-      fields: [],
-    }
-    return Some(spec_fields([("tabs", tab_spec)]))
-  }
   if topic_name == "vaults" {
     return Some(spec_fields([("vaults", spec_items("id")), ("requests", spec_items("id"))]))
-  }
-  if topic_name == "vaultItems" {
-    return Some(spec_fields([("items", spec_items("id"))]))
-  }
-  if topic_name == "linkRooms" {
-    return Some(spec_fields([("items", spec_items("channel"))]))
   }
   if topic_name == "plugins" {
     return Some(spec_fields([("plugins", spec_items("id"))]))

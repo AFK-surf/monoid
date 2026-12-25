@@ -327,7 +327,7 @@ try {
     // (each vault's items as the topic says them, once they are as WORDS want: `!WORDS` in every vault, WORDS in one)
     const want = rest.join(" ");
     const v = await until({ topic: "vaults", workspace }, (v) => v);
-    const lines = (x: J) => (x.items as J[]).map((it: J) => `ITEM ${it.name ?? "?"} ${it.kind ?? "?"} listed=${it.listed}`);
+    const lines = (x: J) => (x.items as J[]).map((it: J) => `ITEM ${it.name ?? "?"} ${it.kind || "?"} listed=${it.listed}`);
     const each = (v.vaults ?? []).map((vault: J) => until({ topic: "vaultItems", workspace, vault: vault.id },
       (x) => x?.items && wanted(want, lines(x)) && lines(x)));
     const got: string[][] = want && !want.startsWith("!") ? [await Promise.any(each)] : await Promise.all(each);

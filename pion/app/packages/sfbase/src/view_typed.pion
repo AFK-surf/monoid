@@ -1,4 +1,5 @@
 import "codec"
+import "collections"
 import "core_bus"
 import "json"
 
@@ -183,4 +184,43 @@ pub fn notice_item_empty() -> core_bus::TypedNotice {
     id: "", kind: "", station: "", workspace: "", station_id: "", station_name: Option::None, session: "", thread: Option::None,
     seq: Option::None, title: "", body: "", tag: "", url: "", target: Option::None, at: 0L,
   }
+}
+
+/// What changed in still.fail, none while not answered.
+pub fn changelog_of(v : Option[codec::Json]) -> Option[core_bus::TypedChangelogView] {
+  match view_said("changelog", v) { Some(core_bus::TypedView::Changelog(x)) => Some(x); _ => Option::None }
+}
+
+/// Where this person's AIs say their monoid.link chats stand.
+fn link_rooms_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedLinkRoom] {
+  match view_said("linkRooms", v) { Some(core_bus::TypedView::LinkRooms(x)) => x.items.items; _ => ImmArray::new() }
+}
+
+/// What the topic says of the workspace in view, followed as it changes. Read only where the plugin's page is.
+pub fn link_rooms_shown(src : Source) -> ImmArray[core_bus::TypedLinkRoom] {
+  match workspace_in_view(src).0 {
+    Some(w) if w.id != "" => link_rooms_of(src.topic("linkRooms", collections::ordered_map_from_array([("workspace", codec::Json::String(w.id))])).get().value)
+    _ => ImmArray::new()
+  }
+}
+
+/// A vault's items and whether it is unlocked here, none while not answered.
+pub fn vault_items_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedVaultItemsView] {
+  match view_said("vaultItems", v) { Some(core_bus::TypedView::VaultItems(x)) => Some(x); _ => Option::None }
+}
+
+pub fn vault_items_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedVaultItem] {
+  match vault_items_view_of(v) { Some(x) => x.items.items; None => ImmArray::new() }
+}
+
+pub fn vault_empty_item() -> core_bus::TypedVaultItem {
+  core_bus::TypedVaultItem::{
+    id: "", name: Option::None, kind: "", about: "", listed: false, mine: false, env: "", lasts: "", modes: core_bus::Rows::of([]),
+    hosts: core_bus::Rows::of([]), kind_text: "", agent_text: "", line_text: "", how_text: "", lasts_text: "", shut: core_bus::Rows::of([]),
+  }
+}
+
+/// The uses of a vault's item, the latest first, none while not answered.
+pub fn vault_uses_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::TypedVaultUse]] {
+  match view_said("vaultUses", v) { Some(core_bus::TypedView::VaultUses(x)) => Some(x.uses.items); _ => Option::None }
 }

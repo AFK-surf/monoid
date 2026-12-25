@@ -72,7 +72,8 @@ pub fn changelog_node(v : view::View, core : settings::Core, on_back~ : () -> Un
   })
   let topic = fn() { read(shown()) }
   let value = fn() { topic().value }
-  let news_now = fn() { sfbase::changelog_news_of(value()) }
+  let now = fn() { sfbase::changelog_of(value()) }
+  let news_now = fn() { match now() { Some(x) => x.news; None => Option::None } }
   let mark_seen = fn(news : Option[core_bus::TypedChangelogNews]) {
     if news is Some(_) && news != changelog_seen.v {
       changelog_seen.v = news
@@ -93,7 +94,7 @@ pub fn changelog_node(v : view::View, core : settings::Core, on_back~ : () -> Un
     }
   })
   // (read once for each value: the typed view's own, or its JSON read once)
-  let tabs_now = signals::computed(fn(_) { sfbase::changelog_tabs_of(value()) }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/changelog_node.pion@stillfail")
+  let tabs_now = signals::computed(fn(_) { match now() { Some(x) => x.tabs.items; None => ImmArray::new() } }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/changelog_node.pion@stillfail")
   let tabs = fn() { tabs_now.get() }
   // (the tabs' parts and words, worked out once for each value and told on only as they change: a release come over
   // them tells the choice and the page's head nothing)
@@ -120,24 +121,23 @@ pub fn changelog_node(v : view::View, core : settings::Core, on_back~ : () -> Un
   let days = fn() -> ImmArray[core_bus::TypedChangelogDay] {
     let ts = tabs()
     let at = shown_at.get()
-    if at >= 0 && at < ts.length() { ts[at].days } else { [].take_imm() }
+    if at >= 0 && at < ts.length() { ts[at].days.items } else { [].take_imm() }
   }
   // (each day by which it is, the core's (`day`: where the device is, whatever else it lists or the list leaves off),
-  // each change by its version (a change the same change whatever is said of it); one made up by where it is. Worked
+  // each change by its version (a change the same change whatever is said of it). Worked
   // out once for each value: what each block of them is, and where on its day's card a change is)
   let listed : signals::Computed[(Array[String], collections::OrderedMap[String, ListedPart])] = signals::computed(fn(_) {
     let keys = []
     let parts : collections::OrderedMap[String, ListedPart] = collections::ordered_map_new()
     let ds = days()
-    for i in 0..<ds.length() {
-      let d = ds[i]
-      let dk = day_key(d, i)
+    for d in ds {
+      let dk = "d" + d.day.to_string()
       keys.push("day/" + dk)
       parts.set("day/" + dk, .DayHeading(d.label))
-      let entries = d.entries
+      let entries = d.entries.items
       for j in 0..<entries.length() {
         let e = entries[j]
-        let ck = "change/" + change_key(e, dk, j)
+        let ck = "change/v" + e.version.to_string()
         keys.push(ck)
         parts.set(ck, .DayChange(e, sf::card_piece_of(j, entries.length())))
       }
@@ -150,10 +150,10 @@ pub fn changelog_node(v : view::View, core : settings::Core, on_back~ : () -> Un
     if tab_parts.get().length() > 1 {
       out.push("tabs")
     }
-    let v = value()
-    if v is None || settings::flag(v, "loading") {
+    let v = now()
+    if !(v is Some(x) && !x.loading) {
       out.push("waiting")
-    } else if settings::has(v, "error") {
+    } else if v is Some(x) && x.error is Some(_) {
       out.push("error")
     } else if days().length() == 0 {
       out.push("empty")
@@ -164,17 +164,12 @@ pub fn changelog_node(v : view::View, core : settings::Core, on_back~ : () -> Un
     out
   }, loc="src/sfpages/changelog_node.pion@stillfail")
   let lead_now = signals::computed(fn(_) {
-    let v = value()
-    if settings::has(v, "build") && !(settings::field(v, "build") is Some(codec::Json::Null)) {
-      sf::t("web-pages.changelog.build", args=[("build", sfbase::count(v, "build").to_string())])
-    } else {
-      ""
-    }
+    if now() is Some(v) && v.build is Some(n) { sf::t("web-pages.changelog.build", args=[("build", n.to_string())]) } else { "" }
   }, loc="src/sfpages/changelog_node.pion@stillfail")
   let lead = fn() { lead_now.get() }
   // (near the last change it holds while the core has more of the tab: a page more of it asked, once for what shows,
   // as sfbase's chats_grow tells a chats' list its window once for the rows it holds)
-  let more_now = signals::computed(fn(_) { sfbase::count(value(), "more") > 0 }, loc="src/sfpages/changelog_node.pion@stillfail")
+  let more_now = signals::computed(fn(_) { now() is Some(v) && v.more > 0 }, loc="src/sfpages/changelog_node.pion@stillfail")
   let more = fn() { more_now.get() }
   let ask_more = fn() {
     let part = signals::untracked(fn() { changelog_part.get() })
@@ -219,7 +214,7 @@ pub fn changelog_node(v : view::View, core : settings::Core, on_back~ : () -> Un
             None => ""
           }
         }, loc="src/sfpages/changelog_node.pion@stillfail")
-        "error" => sf::page_said_node(b, fn() { settings::text(value(), "error") }, bad=true, loc="src/sfpages/changelog_node.pion@stillfail")
+        "error" => sf::page_said_node(b, fn() { match now() { Some(v) => v.error.unwrap_or(""); None => "" } }, bad=true, loc="src/sfpages/changelog_node.pion@stillfail")
         "empty" => sf::page_said_node(b, fn() { sf::t("web-pages.changelog.empty") }, loc="src/sfpages/changelog_node.pion@stillfail")
         _ => {
           // (what this block is as the list says it now, told only as that changes: a release come over it tells the
@@ -267,34 +262,14 @@ enum ListedPart {
 }
 
 ///|
-/// Which day `d` (the `i`th listed) is: the core's (`day`: which day it is where the device is, the same whatever else
-/// that day lists or the list leaves off; its label only says it); where it is where it has none (one made up).
-fn day_key(d : core_bus::TypedChangelogDay, i : Int) -> String {
-  match d.day {
-    Some(n) => "d" + n.to_string()
-    Option::None => "at" + i.to_string()
-  }
-}
-
-///|
-/// Which change `e` (the `j`th of day `dk`) is: its version (the core's: a change the same change whatever is said of
-/// it); where it is on its day where it has none (one made up).
-fn change_key(e : core_bus::TypedChangelogChange, dk : String, j : Int) -> String {
-  match e.version {
-    Some(n) => "v" + n.to_string()
-    Option::None => dk + "/at" + j.to_string()
-  }
-}
-
-///|
 /// The changes to come while they are read (two made-up days in their bones), as the list makes them: each day's
 /// heading, its changes the pieces of its card.
 fn changelog_sample_node(s : view::View) -> Unit {
   for d, lines in changelog_sample_lines {
     sf::day_heading_node(s, fn() { sf::sample_words(if d == 0 { 2 } else { 5 }) }, loc="src/sfpages/changelog_node.pion@stillfail")
     for i, n in lines {
-      let line = core_bus::TypedChangelogLine::{ label: sf::sample_words(2), text: sf::sample_words(n), fresh: false }
-      let e = core_bus::TypedChangelogChange::{ version: Option::None, version_name: sf::sample_words(5), lines: [line].take_imm(), has_false: false, note: "" }
+      let line = core_bus::TypedChangelogLine::{ label: sf::sample_words(2), text: sf::sample_words(n), kind: "" }
+      let e = core_bus::TypedChangelogChange::{ version: 0L, version_name: sf::sample_words(5), lines: core_bus::Rows::of([line]), has: Option::None, note: "" }
       let piece = sf::card_piece_of(i, lines.length())
       change_node(s, fn() { Some(e) }, fn() { piece })
     }
@@ -309,10 +284,10 @@ fn change_node(parent : view::View, e : () -> Option[core_bus::TypedChangelogCha
   let lines = signals::computed(fn(_) {
     let out : Array[sf::ChangeLine] = []
     if e() is Some(c) {
-      for l in c.lines { out.push(sf::ChangeLine::{ label: l.label, text: l.text, fresh: l.fresh }) }
+      for l in c.lines.items { out.push(sf::ChangeLine::{ label: l.label, text: l.text, fresh: l.kind == "new" }) }
     }
     out
   }, same=fn(a, b) { a == b }, loc="src/sfpages/changelog_node.pion@stillfail")
   let field = fn(f : (core_bus::TypedChangelogChange) -> String) { match e() { Some(c) => f(c); Option::None => "" } }
-  sf::day_change_node(parent, piece, fn() { lines.get() }, fn() { field(fn(c) { c.version_name }) }, fn() { field(fn(c) { c.note }) }, fn() { e() is Some(c) && c.has_false }, loc="src/sfpages/changelog_node.pion@stillfail")
+  sf::day_change_node(parent, piece, fn() { lines.get() }, fn() { field(fn(c) { c.version_name }) }, fn() { field(fn(c) { c.note }) }, fn() { e() is Some(c) && c.has == Some(false) }, loc="src/sfpages/changelog_node.pion@stillfail")
 }

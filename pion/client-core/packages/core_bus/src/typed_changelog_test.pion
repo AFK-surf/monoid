@@ -1,58 +1,42 @@
-fn tclog_text() -> String {
-  "{\"app\":\"android\",\"build\":7,\"more\":3,\"tabs\":[],\"tabs\":[" +
-  "{\"part\":\"android\",\"label\":\"A\",\"label\":\"Android\",\"days\":[" +
-  "{\"day\":20,\"label\":\"Today\",\"entries\":[" +
-  "{\"version\":12,\"versionName\":\"0.1.12\",\"lines\":[{\"kind\":\"fix\",\"label\":\"L\",\"text\":\"T\"},{\"kind\":\"new\",\"label\":\"N\",\"text\":\"U\",\"text\":5},7],\"has\":false,\"note\":\"soon\"}," +
-  "{\"version\":\"13\",\"versionName\":1,\"lines\":[{\"label\":\"x\"}],\"lines\":null,\"has\":true,\"note\":null}," +
-  "{\"version\":null,\"has\":null},null]}," +
-  "{\"day\":\"21\",\"label\":\"Old\",\"entries\":{}},3]},7,{\"part\":\"station\",\"days\":null}]," +
-  "\"news\":{\"build\":\"0.1.12\",\"entries\":[{\"version\":12,\"text\":[\"a\",3,\"b\"],\"mine\":true,\"note\":\"n\"},{\"text\":\"c\"},{\"version\":11,\"text\":[\"d\"]}]},\"loading\":false}"
+/// Where `text` is topic `topic`'s: what it reads as goes back as itself, each of `moved` tells another view, and one
+/// without a field of `needs` is none.
+fn tv_whole(topic : String, text : String, moved : Array[(String, String)], needs : Array[(String, String)]) -> TypedView {
+  guard is_view_topic(topic) && view_read(topic, text) is Some(a) else { panic(topic + " not read") }
+  if view_text(a) != (topic, text) { panic("text: " + view_text(a).1) }
+  guard view_read(topic, text) is Some(again) && typed_view_same(a, again) else { panic("not the same") }
+  for m in moved {
+    let other = text.replace(m.0, m.1)
+    guard other != text && view_read(topic, other) is Some(b) else { panic("not read: " + m.1) }
+    if typed_view_same(a, b) { panic("taken for the same: " + m.1) }
+  }
+  for n in needs {
+    let cut = text.replace(n.0, n.1)
+    if cut == text || view_read(topic, cut) is Some(_) { panic("read without " + n.0) }
+  }
+  a
 }
 
-test "the changelog reads every field its pages read, repeated keys by their last" {
-  let read = fn(t : String) { typed_changelog_from_base(vi_base(t)) }
-  let text = tclog_text()
-  let a = read(text)
-  if !bus_json_equal(a.head, from_base(vi_base("{\"app\":\"android\",\"build\":7,\"more\":3,\"loading\":false}"))) { panic("head") }
-  if a.tabs.length() != 3 || a.tabs[0].part != "android" || a.tabs[0].label != "Android" || a.tabs[1] != TypedChangelogTab::{ part: "", label: "", days: [].take_imm() } { panic("tabs") }
-  if a.tabs[2].part != "station" || a.tabs[2].days.length() != 0 { panic("odd tab") }
-  let ds = a.tabs[0].days
-  if ds.length() != 3 || ds[0].day != Some(20) || ds[0].label != "Today" || ds[1].day != None || ds[1].entries.length() != 0 || ds[2].label != "" { panic("days") }
-  let es = ds[0].entries
-  if es.length() != 4 { panic("entries") }
-  let e = es[0]
-  if e.version != Some(12) || e.version_name != "0.1.12" || !e.has_false || e.note != "soon" || e.lines.length() != 3 { panic("change") }
-  if e.lines[0] != TypedChangelogLine::{ label: "L", text: "T", fresh: false } || e.lines[1] != TypedChangelogLine::{ label: "N", text: "", fresh: true } || e.lines[2].label != "" { panic("lines") }
-  if es[1].version != None || es[1].version_name != "" || es[1].lines.length() != 0 || es[1].has_false || es[1].note != "" { panic("mismatched fields") }
-  if es[2].version != None || es[2].has_false || es[3].lines.length() != 0 { panic("null change") }
-  guard a.news is Some(n) else { panic("news") }
-  if n.build != Some("0.1.12") || n.versions != [Some(12), None, Some(11)].take_imm() || n.lines != ["a", "b", "d"].take_imm() { panic("news fields") }
-  for none in ["null", "3", "[]"] {
-    if read(text.replace("\"news\":{\"build\"", "\"news\":" + none + ",\"x\":{\"build\"")).news is Some(_) { panic("news " + none) }
-  }
-  if read("{\"tabs\":[]}").news is Some(_) || read("{\"news\":{}}").news != Some(TypedChangelogNews::{ build: None, versions: [].take_imm(), lines: [].take_imm() }) { panic("no news") }
-  guard read("{\"news\":{\"build\":\"\"}}").news is Some(m) && m.build == Some("") else { panic("empty build") }
-  // (what no page reads changes no frame; what one reads does)
-  for h in [("\"kind\":\"fix\"", "\"kind\":\"improve\""), ("\"has\":true", "\"has\":null"), ("\"mine\":true", "\"mine\":false"), ("\"note\":\"n\"", "\"note\":\"m\"")] {
-    let changed = text.replace(h.0, h.1)
-    if changed == text || !typed_changelog_same(a, read(changed)) { panic("hidden " + h.0) }
-  }
-  for v in [
-    ("\"kind\":\"new\"", "\"kind\":\"fix\""), ("\"has\":false", "\"has\":true"), ("\"version\":12,\"versionName\"", "\"version\":14,\"versionName\""),
-    ("\"day\":20", "\"day\":19"), ("\"label\":\"Today\"", "\"label\":\"Now\""), ("\"note\":\"soon\"", "\"note\":\"\""), ("\"text\":\"T\"", "\"text\":\"S\""),
-    ("\"build\":\"0.1.12\"", "\"build\":\"0.1.13\""), ("\"version\":11", "\"version\":10"), ("\"d\"]", "\"e\"]"), ("\"more\":3", "\"more\":4"),
-    ("\"part\":\"station\"", "\"part\":\"web\""),
-  ] {
-    let changed = text.replace(v.0, v.1)
-    if changed == text || typed_changelog_same(a, read(changed)) { panic("visible " + v.0) }
-  }
+test "the changelog is read as its text says, and tells a change of any of it" {
+  let text = "{\"build\":7,\"tabs\":[{\"part\":\"android\",\"label\":\"Android\",\"days\":[{\"day\":20,\"label\":\"Today\",\"entries\":[" +
+  "{\"version\":9007199254740991,\"versionName\":\"0.1.12\",\"lines\":[{\"kind\":\"fix\",\"label\":\"L\",\"text\":\"T\"}],\"has\":false,\"note\":\"soon\"}]}]}]," +
+  "\"more\":3,\"news\":{\"build\":\"0.1.11\",\"entries\":[{\"version\":11,\"text\":[\"a\",\"b\"]}]},\"loading\":false,\"error\":\"E\"}"
+  let v = tv_whole("changelog", text, [
+    ("\"build\":7", "\"build\":8"), ("android", "station"), ("Android", "A"), ("\"day\":20", "\"day\":21"), ("Today", "Now"), ("740991", "740990"), ("0.1.12", "0.1.13"),
+    ("fix", "new"), ("\"L\"", "\"M\""), ("\"T\"", "\"S\""), ("\"has\":false", "\"has\":true"), ("\"has\":false", "\"has\":null"), ("soon", ""), ("\"more\":3", "\"more\":4"),
+    ("0.1.11", "0.1.10"), ("\"version\":11", "\"version\":10"), ("\"b\"]", "\"c\"]"), ("\"loading\":false", "\"loading\":true"), ("\"E\"", "\"F\""),
+  ], [("\"part\":\"android\",", ""), ("\"versionName\":\"0.1.12\",", ""), (",\"note\":\"soon\"", "")])
+  guard v is TypedView::Changelog(c) && c.tabs.items[0].days.items[0].entries.items[0].version == 9007199254740991L else { panic("version") }
+  // (what an answer without them leaves out: nothing more, no news, no error)
+  guard view_read("changelog", "{\"build\":null,\"tabs\":[]}") is Some(TypedView::Changelog(n)) else { panic("the least") }
+  if n.build is Some(_) || n.more != 0 || n.news is Some(_) || n.loading || n.error is Some(_) { panic("defaults") }
+  if view_read("changelog", "{\"build\":1e400,\"tabs\":[]}") is Some(_) || view_read("changelog", "null") is Some(_) { panic("read of no changelog") }
 }
 
 test "a connect's candidates are one where every field is, and read back of their text" {
   let read = fn(t : String) { view_read("connectCandidates", t) }
   let text = "{\"candidates\":[{\"key\":\"a\",\"titleText\":\"B\",\"description\":\"d\",\"current\":true}]}"
   guard read(text) is Some(a) else { panic("not read") }
-  if view_text(a) != ("connectCandidates", text) || !typed_view_same(a, read(text).unwrap_or(TypedView::Changelog(typed_changelog_from_base(vi_base("{}"))))) { panic("text") }
+  if view_text(a) != ("connectCandidates", text) || !(read(text) is Some(b) && typed_view_same(a, b)) { panic("text") }
   for v in [("\"a\"", "\"c\""), ("\"B\"", "\"C\""), ("\"d\"", "\"e\""), ("true", "false")] {
     guard read(text.replace(v.0, v.1)) is Some(b) else { panic("not read " + v.1) }
     if typed_view_same(a, b) { panic("visible " + v.0) }
