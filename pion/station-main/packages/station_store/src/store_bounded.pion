@@ -175,6 +175,16 @@ pub fn ensure_usage_files_counter_columns(db : sql_db::Db) -> Result[Unit, sql_d
   Ok(())
 }
 
+/// Existing v13 stores opened on the fast path gain `handed_over.vault_owners` matching `core_ddl.pion`.
+pub fn ensure_handed_over_vault_owners_column(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if !db.has_schema("table", "handed_over")? { return Ok(()) }
+  match add_column_if_missing(db, "handed_over", "vault_owners", "TEXT") {
+    Ok(_) => Ok(())
+    Err(e) if e.message.contains("duplicate column name") => Ok(())
+    Err(e) => Err(e)
+  }
+}
+
 /// Existing v13 stores opened on the fast path gain `entries.from_bot` and a matching `merged`
 /// view (preserving `legacy_edit_meta` when `entries_edits` is absent). Read-only once current.
 pub fn ensure_entries_from_bot_column(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {

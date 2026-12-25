@@ -323,6 +323,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     if traces_enabled {
       owner.failover.spans.bind(fn(payload : base_codec::Json) -> Unit { host_mesh::record_trace_payload(Some(traces), payload) }, fn() -> Int64 { clock_now_ms(w) })
       engine.hooks.spans = Some(owner.failover.spans)
+      engine.owed.spans = engine.hooks.spans
     }
     let mcp_trace_done = host_http::TraceObserver::new(cap=256)
     let started = clock_now_ms(w)
@@ -509,6 +510,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         hub_actions_mark_dirty(owner.data, owner.wall_ms(w) + 500L)
       }
       // (before any turn still open is taken for one cut off; one not written now is left to its retry)
+      owner.failover.owed = engine.owed
       engine.owed.take_up(handed.owed_ends)
       settle_owed_ends(Some(w), engine, db, owner, owner.mono_ms(), slack_live~, lengths=Some(lengths))
       let turns_open = turns_left(db)
@@ -1405,7 +1407,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(HoldStopped(key,ch)) => handle_hold_stopped(db,jobs,owner,key,ch)
               Some(Moved(keys)) => {
                 garden_mark_moved_keys(garden_chat, keys)
-                handle_moved_keys(w,s,engine,db,data,owner,remoting,passwords,vault,keys,take_inbound)
+                handle_moved_keys(w,s,engine,db,data,owner,remoting,passwords,vault,keys,take_inbound,devices=devices)
               }
               Some(MoveShown) => {
                 let keys = actor_handle_move_shown(match owner.moves { Some(m) => Some(m.shown); None => None }, remoting.events, publish)
@@ -1565,15 +1567,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 )
               }
               Some(ConnectRouteChosen(route_key, cid, ch, tts, station, attempt)) => connect_route_chosen_in_actor(w, db, connect_pool, waits, route_key, cid, ch, tts, station, attempt, clock_now_ms(w))
-              Some(CrossStationHandoffDone(outcome)) => handle_cross_station_handoff_done(w, s, engine, db, owner, data, slack_live, outcome)
+              Some(CrossStationHandoffDone(outcome)) => handle_cross_station_handoff_done(w, s, engine, db, owner, data, slack_live, outcome, remoting=Some(remoting), passwords=passwords, devices=devices)
               Some(NativeChatHandoffPrepared(outcome)) => handle_native_chat_handoff_prepared(w, s, engine, db, owner, data, slack_live, outcome)
-              Some(HandoffChatActivateDone(sk, ws, hws, to, ta, tb, link, ok, pend, tok)) => handle_native_chat_activate_done(w, db, owner, remoting, data, sk, ws, hws, to, ta, tb, link, ok, pend, tok)
+              Some(HandoffChatActivateDone(sk, ws, hws, to, ta, tb, link, ok, pend, tok)) => handle_native_chat_activate_done(w, db, owner, remoting, data, sk, ws, hws, to, ta, tb, link, ok, pend, tok, passwords=passwords, devices=devices)
               Some(CancelHandoff(key)) => cancel_in_flight_handoff(owner, key)
               Some(HandoffLocalRouteCas(cid, ch, tts, station, expected, reply_ch)) => {
                 let here = field(remoting.cloud_state(), "station")
                 let _ = reply_ch.send(handoff_local_route_cas_db(db, here, cid, ch, tts, station, expected))
               }
-              Some(CrossStationHandoffRecovered(completed, aborted, remaining)) => handle_cross_station_handoff_recovered(w, s, engine, db, owner, completed, aborted, remaining, remoting=Some(remoting))
+              Some(CrossStationHandoffRecovered(completed, aborted, remaining)) => handle_cross_station_handoff_recovered(w, s, engine, db, owner, completed, aborted, remaining, remoting=Some(remoting), passwords=passwords, devices=devices)
               Some(HandoffPreparedVerified(session_key, all_on_here, none_on_here)) => handle_handoff_prepared_verified(w, s, engine, db, owner, data, session_key, all_on_here, none_on_here, remoting=Some(remoting))
               Some(HandoffActivateDone(sk, ok)) => {
                 let _ = owner.failover.handoff_active_jobs.remove(sk)

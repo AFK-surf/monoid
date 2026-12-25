@@ -350,14 +350,14 @@ test "an archived chat's restore failing says why under it, in red; tapped again
         _ => tp
       }
     })
-    t.tap_text("还原对话")
+    t.click(.Button, label="还原对话")
     let asked = named(calls, "chat.archive")
     if !(asked.length() == 1) { panic("assert_eq failed at composer_parts_wbtest.mbt:341") }
     if !(t.find("正在还原") is Some(_)) { panic("assertion failed at composer_parts_wbtest.mbt:342: expected true") }
     (asked[0].done)(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("offline")), ("message", codec::Json::String("station 没有回应"))]))))
     t.draw()
     if !(t.find("station 没有回应") is Some(_)) { panic("assertion failed at composer_parts_wbtest.mbt:345: expected true") }
-    t.tap_text("还原对话")
+    t.click(.Button, label="还原对话")
     if !(named(calls, "chat.archive").length() == 2) { panic("assert_eq failed at composer_parts_wbtest.mbt:347") }
     // tried again: what failed before is not said meanwhile
     if !(t.find("station 没有回应") is Option::None) { panic("assertion failed at composer_parts_wbtest.mbt:349: expected true") }

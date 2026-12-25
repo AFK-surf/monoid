@@ -936,6 +936,85 @@ for (const how of ["waits", "does not reach its model", "ends without a state"])
   }
 });
 
+/// A chat whose turn, given a message, was given up on and is over: that message held, and what it was given since.
+async function heldRead(r: Rig) {
+  const m = message({ text: "start task" });
+  await r.accept(m, "gpt");
+  await settle();
+  const key = sessionKey("gpt", m.channel, m.threadTs);
+  const first = r.codex.last();
+  await r.accept(message({ text: "add this too", threadTs: m.threadTs }), "gpt");
+  await settle();
+  assert.equal(first.steers.length, 1, "given into the turn");
+  first.end({ kind: "failed", reason: "other", message: "codex did not confirm that its turn stopped", unanswered: true });
+  first.events({ type: "closed", why: "codex did not confirm that its turn stopped" });
+  first.events({ type: "turnGone" });
+  await r.quiet();
+  const given = () => r.codex.sessions.filter((s) => s.options.route === first.options.route).flatMap((s) => [...s.prompts, ...s.steers]).slice(2);
+  return { key, given, times: (text: string) => given().join("\n").split(text).length - 1 };
+}
+
+test("never started: a job's turn queued for its account's place starts as a person presses 立即开始, what was said given too", async () => {
+  const r = new Rig({ maxNudges: 0 });
+  try {
+    r.edit((raw) => {
+      raw.profiles[1].access = { kind: "subscription" };
+      raw.profiles[1].maxConcurrentSessions = 1;
+    });
+    const { key, given, times } = await heldRead(r);
+    await r.accept(message({ text: "another task", ts: "7000.1", threadTs: "7000.1" }), "gpt");
+    await r.quiet();
+    const other = r.codex.last();
+    assert.ok(other.busyNow, "the one place is taken");
+    r.hub.notify(key, "the late job ended");
+    await r.quiet();
+    assert.deepEqual([r.store.lastTurn(key)!.detail, given().length], ["other: session_cap", 0], "waits for a place");
+    const about = r.store.lastTurn(key)!.about!;
+    await r.hub.retryFailed(key, about.thread, about.seq);
+    await r.quiet();
+    assert.ok(other.busyNow && given().length > 0, "started past the queue");
+    r.codex.last().complete();
+    await r.quiet();
+    assert.deepEqual([times("the late job ended"), times("add this too"), r.store.hasPending(key)], [1, 1, false], given().join("\n"));
+  } finally {
+    await r.close();
+  }
+});
+
+for (const how of ["waits", "is out of allowance"]) for (const over of ["while the chat is held", "after it is let go"]) test(`never started: a job's turn that ${how} goes on as that is over ${over}, what was said still held`, async () => {
+  const time = testClock();
+  const r = new Rig({ maxNudges: 0, clock: time.clock });
+  try {
+    const { key, given, times } = await heldRead(r);
+    r.hub.notify(key, "the late job ended");
+    await r.quiet();
+    assert.deepEqual([given().length, times("the late job ended")], [1, 1], given().join("\n"));
+    if (how === "waits") {
+      await r.call(key, "chat_state", { kind: "waiting", seconds: 600, for: "the build" });
+      r.codex.last().complete();
+    } else {
+      const spent = { quota: { state: "ok", checkedAt: time.clock.currentTimeMillisUnsafe(), windows: [{ label: "5 小时", minutes: 300, usedPercent: 100, resetsAt: time.clock.currentTimeMillisUnsafe() + 10 * MINUTE }] } };
+      r.hub.accounts.setHealth(() => spent as Json);
+      r.codex.last().end({ kind: "failed", reason: "rate_limit", message: "usage limit reached" });
+    }
+    await r.quiet();
+    await r.hub.holdChat(key, "it moves");
+    await time.adjust(over === "while the chat is held" ? 20 * MINUTE : MINUTE);
+    await r.quiet();
+    assert.equal(given().length, 1, "nothing starts in a chat that is held");
+    r.hub.releaseChat(key);
+    await r.quiet();
+    if (over === "after it is let go") {
+      assert.equal(given().length, 1, "not yet");
+      await time.adjust(19 * MINUTE);
+      await r.quiet();
+    }
+    assert.deepEqual([given().length, times("add this too"), r.store.hasPending(key)], [2, 0, true], given().join("\n"));
+  } finally {
+    await r.close();
+  }
+});
+
 // The hold is this process's alone: after a restart nothing says any more whether that turn is at work, so what was held
 // is handed as anything that waits is, once.
 test("never started: what is held is handed once by the next station after a restart", async () => {

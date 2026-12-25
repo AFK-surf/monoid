@@ -672,12 +672,27 @@ async function rowSettled(label: string, v: J, key: string, ok: (row: J) => bool
   return rowOf(got);
 }
 
+/// How many of module `m` of the page are there, of how many: read of its words, the page naming neither number alone.
+const tally = (m: J): { done: number; total: number } => {
+  const said = /^(\d+) \/ (\d+)$/.exec(String(m?.count));
+  if (said === null) throw new Error(`module ${brief(m?.id)}: its count is not "done / total": ${brief(m?.count)}`);
+  return { done: Number(said[1]), total: Number(said[2]) };
+};
+/// The same of page `v`'s module `id`: none of none where the page has no such module (it lists those with items).
+const tallyOf = (v: J, id: string) => {
+  const m = v.modules.find((x: J) => x.id === id);
+  return m === undefined ? { done: 0, total: 0 } : tally(m);
+};
+const tallyText = (m: J) => `${tally(m).done}/${tally(m).total}`;
+/// Page `v`'s modules in a line.
+const talliesText = (v: J) => v.modules.map((m: J) => `${m.id} ${tallyText(m)}`).join(", ");
+
 /// Each fault from a clean state: whatever of A is on B (the page counts it done) brought back first, all of it.
 async function reset(label: string): Promise<void> {
   const v = await atRest(label);
-  const there = (v?.modules ?? []).filter((m: J) => m.done > 0);
+  const there = (v?.modules ?? []).filter((m: J) => tally(m).done > 0);
   if (there.length === 0) return;
-  log(`  ${label}: bringing back first ${there.map((m: J) => `${m.id} ${m.done}`).join(", ")}`);
+  log(`  ${label}: bringing back first ${there.map((m: J) => `${m.id} ${tally(m).done}`).join(", ")}`);
   const t0 = Date.now();
   await a.call("move.back", { station: A, from: bId, all: true });
   log(`  ${outcome(await turnEnds("A", t0))}`);
@@ -853,14 +868,14 @@ try {
     limit("1", 300);
     await check("1: stationMove A→B lists the modules with true counts", async () => {
       const v = await a.until(moveT(bId), (v) => v?.modules?.length > 0 && v, 60_000);
-      const chats = v.modules.find((m: J) => m.id === "chats");
+      const chats = tallyOf(v, "chats");
       const sessions = sql("A", "select count(*) n from sessions where (ws is null or (ws not like 'handed:%' and ws not like 'coming:%'))")[0].n;
-      log(`  modules: ${v.modules.map((m: J) => `${m.id} ${m.done}/${m.total}`).join(", ")}; A's sessions ${sessions}, the job's processes ${jobsText(tag)}`);
-      if (chats?.total !== sessions) throw new Error(`chats total ${chats?.total}, A has ${sessions} sessions`);
+      log(`  modules: ${talliesText(v)}; A's sessions ${sessions}, the job's processes ${jobsText(tag)}`);
+      if (chats.total !== sessions) throw new Error(`chats total ${chats.total}, A has ${sessions} sessions`);
       const jobsM = v.modules.find((m: J) => m.id === "jobs");
-      if (jobs(tag).length > 0 && (jobsM?.total ?? 0) < 1) throw new Error(`a job is up and the jobs module says ${brief(jobsM)}`);
-      if ((v.modules.find((m: J) => m.id === "accounts")?.total ?? 0) < 1) throw new Error("no account to move, and A's chats run on one");
-      if ((v.modules.find((m: J) => m.id === "vault")?.total ?? 0) < 1) throw new Error("no vault item to move, and alice stored one");
+      if (jobs(tag).length > 0 && tallyOf(v, "jobs").total < 1) throw new Error(`a job is up and the jobs module says ${brief(jobsM)}`);
+      if (tallyOf(v, "accounts").total < 1) throw new Error("no account to move, and A's chats run on one");
+      if (tallyOf(v, "vault").total < 1) throw new Error("no vault item to move, and alice stored one");
     });
     await check("1: B is offered as a target; alice may move", async () => {
       const v = await a.until(moveT(bId), (v) => v?.targets?.some((t: J) => t.station === bId) && v, 60_000).catch(async () => {
@@ -1048,7 +1063,7 @@ try {
             const m = await a.until(moveT(bId), (v) => v?.modules && v, 60_000);
             const row = await rowSettled("2", m, k2, (r) => r?.state === "stopped");
             const chatsM = m.modules.find((x: J) => x.id === "chats");
-            log(`  A's page: the chat's row ${brief(row)}; note ${m.note}; its chats ${chatsM?.done}/${chatsM?.total}, the rows it shows ${brief((chatsM?.items ?? []).map((x: J) => `${x.id.slice(-8)} ${x.state}`), 400)}${chatsM?.more ? " and more" : ""}`);
+            log(`  A's page: the chat's row ${brief(row)}; note ${m.note}; its chats ${chatsM === undefined ? "none" : tallyText(chatsM)}, the rows it shows ${brief((chatsM?.items ?? []).map((x: J) => `${x.id.slice(-8)} ${x.state}`), 400)}${chatsM?.more ? " and more" : ""}`);
             await a.call("chat.send", { station: A, session: k2, text: `drill-recall:${nonce}` });
             if (k0 !== "") await a.call("chat.send", { station: A, session: k0, text: `drill-note:k0-${nonce}` });
             await whenChanged([DATA.A], () => sql("A", `select count(*) n from entries where text like ${lit(`%drill-recall:${nonce}%`)}`)[0].n > 0, 60_000, () => "the message is not in A's log");
@@ -1398,7 +1413,7 @@ try {
       await check("6: B's own move page does not list the retired row as a chat of B's", async () => {
         const v = await a.until({ topic: "stationMove", station: B, to: aId, module: "chats" }, (v) => v?.modules && v, 60_000);
         const chatsM = v.modules.find((m: J) => m.id === "chats");
-        log(`  B's page: chats ${chatsM?.done}/${chatsM?.total}: ${brief((chatsM?.items ?? []).map((x: J) => `${x.id.slice(-8)} ${x.state}`), 300)}`);
+        log(`  B's page: chats ${chatsM === undefined ? "none" : tallyText(chatsM)}: ${brief((chatsM?.items ?? []).map((x: J) => `${x.id.slice(-8)} ${x.state}`), 300)}`);
         if ((chatsM?.items ?? []).some((x: J) => x.id === k6)) throw new Error(`B's page lists ${k6} as a chat of B's`);
       });
       /// Chat `k6` moved (to B by A's page with its needs, or back by its 全部迁回), a message said in its hold; then
@@ -1755,7 +1770,7 @@ try {
           const t0 = Date.now();
           const page = await a.until({ topic: "stationMove", station: C, to: aId, module: "chats" }, (p) => p?.modules && p, 60_000);
           await a.answered(cId, "/move", t0, 10_000, true);
-          log(`  answered on C: ${v.slice(0, 120)}; C's move page: ${page.modules.map((m: J) => `${m.id} ${m.done}/${m.total}`).join(", ")}`);
+          log(`  answered on C: ${v.slice(0, 120)}; C's move page: ${talliesText(page)}`);
         });
       }
     } finally {
@@ -2008,7 +2023,7 @@ try {
       for (const k of archived) packed.set(k, digestOf(packedOf(k)!));
     });
     const plan0 = await a.until(moveT(bId), (v) => v?.modules?.length > 0 && v, 60_000).catch(() => null);
-    log(`  before: ${plan0?.modules?.map((m: J) => `${m.id} ${m.done}/${m.total}`).join(", ")}`);
+    log(`  before: ${plan0 === null ? "not read" : talliesText(plan0)}`);
     const allChats = () => sql("A", "select key from sessions where (ws is null or (ws not like 'handed:%' and ws not like 'coming:%'))").map((r) => r.key as string);
     const before = allChats();
     let moved = false;
@@ -2020,9 +2035,9 @@ try {
       log(`  ${outcome(l)}`);
       moved = true;
       const v = await atRest("4");
-      const short = v.modules.filter((m: J) => m.done !== m.total);
-      log(`  after: ${v.modules.map((m: J) => `${m.id} ${m.done}/${m.total}`).join(", ")}`);
-      if (short.length > 0) throw new Error(`not all there: ${short.map((m: J) => `${m.id} ${m.done}/${m.total}${(m.items ?? []).filter((x: J) => x.state !== "there").slice(0, 3).map((x: J) => ` [${x.label}: ${x.state} ${x.note}]`).join("")}`).join("; ")}`);
+      const short = v.modules.filter((m: J) => tally(m).done !== tally(m).total);
+      log(`  after: ${talliesText(v)}`);
+      if (short.length > 0) throw new Error(`not all there: ${short.map((m: J) => `${m.id} ${tallyText(m)}${(m.items ?? []).filter((x: J) => x.state !== "there").slice(0, 3).map((x: J) => ` [${x.label}: ${x.state} ${x.note}]`).join("")}`).join("; ")}`);
     });
     if (moved) {
       await check("4: each chat once on B (the device's list) and answering there", async () => {

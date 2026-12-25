@@ -1784,7 +1784,7 @@ fn cd_choose_dialog(core : settings::Core, here : settings::Here, station : Stri
     let out = [("new", sf::t("web-pages.connect.newSession"), sf::t("web-pages.connect.newSessionLead"))]
     // (the sessions it could go into: asked ahead by its page while 更换 shows (cd_run_node), here as it opens)
     let asked = settings::connect_candidates_asked(here, station, id)
-    for s in sfbase::connect_candidates_of((core.topic)("connectCandidates", asked).get().value).unwrap_or([].take_imm()) {
+    for s in sfbase::connect_candidates_of((core.topic)("connectCandidates", asked).get().value) {
       let named = if s.current { s.title_text + " · " + sf::t("web-pages.connect.current") } else { s.title_text }
       out.push((s.key, named, s.description))
     }

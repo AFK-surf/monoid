@@ -61,17 +61,28 @@ fn query_one_text(db : sqlite_ffi::Db, sql : String, p1 : String) -> Option[Stri
 }
 
 fn query_session_archived(db : sqlite_ffi::Db, sess : String) -> Bool {
-  let stmt = match db.prepare("SELECT archived_at FROM sessions WHERE key = ?1 LIMIT 1") {
+  let stmt = match db.prepare("SELECT archived_at, ws FROM sessions WHERE key = ?1 LIMIT 1") {
     Ok(s) => s
     Err(_) => return false
   }
   let _ = stmt.bind_text(1, sess)
-  let mut archived = false
+  let mut ended = false
   if stmt.step() == sqlite_ffi::SQLITE_ROW {
-    archived = stmt.column_type(0) != 5
+    let archived = stmt.column_type(0) != sqlite_ffi::COL_NULL
+    let ws = if stmt.column_type(1) == sqlite_ffi::COL_NULL { None } else { Some(stmt.column_text(1)) }
+    ended = !station_store::session_row_live_here(archived, ws)
   }
   stmt.finalize()
-  archived
+  if ended { return true }
+  match db.prepare("SELECT 1 FROM handed_over WHERE session = ?1 LIMIT 1") {
+    Ok(hs) => {
+      let _ = hs.bind_text(1, sess)
+      let handed = hs.step() == sqlite_ffi::SQLITE_ROW
+      hs.finalize()
+      handed
+    }
+    Err(_) => false
+  }
 }
 
 fn query_session_thread_chat(db : sqlite_ffi::Db, sess : String) -> Option[(Int64, String, String)] {

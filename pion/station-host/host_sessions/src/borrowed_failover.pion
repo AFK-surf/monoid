@@ -159,7 +159,7 @@ fn resume_deferred_failover(
   } else { err }
   match finish_with(w, engine, db, key, launch.turn, Some(user_err), now, ran=true, fail_kind=failure[0],
     comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()),
-    data=owner.data, s_opt=s, opener=owner.opener, remote_live=owner.remote_live, owner=Some(owner)) {
+    data=owner.data, s_opt=s, opener=owner.opener, remote_live=owner.remote_live, owner=Some(owner), owe=true) {
     Err(e) => match w { Some(world) => io_eprintln(world, e); None => () }
     _ => ()
   }

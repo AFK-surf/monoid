@@ -60,7 +60,8 @@ test "a new chat on a station none of whose profiles is shared with the workspac
     if !(t.find("Willow 尚无可用于此 workspace 的 Profile") is Some(_)) { panic("assertion failed at newchat_blocked_wbtest.mbt:50: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
     if !(t.find("请让 Willow 的所有者把 Profile 分享到星火工作室。") is Some(_)) { panic("assertion failed at newchat_blocked_wbtest.mbt:51: expected true") }
     if !(t.find("添加 Profile") is Option::None) { panic("assertion failed at newchat_blocked_wbtest.mbt:52: expected true") }
-    if !(t.find("查看 Profile") is Option::None) { panic("assertion failed at newchat_blocked_wbtest.mbt:53: expected true") }
+    // (what there is to look at, not to add: the profiles that station has)
+    if !(t.find("查看 Profile") is Some(_)) { panic("assertion failed at newchat_blocked_wbtest.mbt:53: 查看 Profile") }
   })
 }
 

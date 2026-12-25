@@ -109,9 +109,7 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
     Ok(_) => ()
     Err(why) => {
       if owe {
-        e.owed.by.set(key, OwedEnd::{ key, turn, status, detail, declared: sql_db::row_val(row,"declared"), wait_seconds: sql_db::row_val(row,"wait_seconds"), at: now_ms, error, notice: unsaid, opener: None, due_mono_ms: 0L, tries: 0 })
-        // (its span ends with it now, not as it is written: by then the span of the next turn may have taken its place)
-        match e.hooks.spans { Some(spans) => spans.turn_ended(turn, status, detail); None => () }
+        e.owed.owe(OwedEnd::{ key, turn, status, detail, declared: sql_db::row_val(row,"declared"), wait_seconds: sql_db::row_val(row,"wait_seconds"), at: now_ms, error, notice: match unsaid { Some((text, coded)) => Some(OwedNotice::Failed(text, coded)); None => None }, quiet: false, opener: None, due_mono_ms: 0L, tries: 0 })
       }
       return Err(why)
     }
