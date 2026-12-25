@@ -309,9 +309,11 @@ test("the installer a Windows release carries is the cloud's, its cloud the one 
   const script = windowsInstallScript("https://ember.test");
   // The release's hash, when the station gives it, checked before it is opened; its own installer handed it, once.
   assert.match(script, /if \(\$env:STILLFAIL_RELEASE_SHA256 -and \(Get-FileHash -Algorithm SHA256 \$zip\)\.Hash -ne \$env:STILLFAIL_RELEASE_SHA256\) \{ Fail/);
-  assert.ok(script.indexOf("STILLFAIL_RELEASE_SHA256 -and (Get-FileHash") < script.indexOf("Expand-Archive -Path $zip"));
+  const hashIdx = script.indexOf("STILLFAIL_RELEASE_SHA256 -and (Get-FileHash");
+  assert.ok(hashIdx < script.indexOf('Extract-ZipMember $zip "stillfail/bin/install.$lang.ps1"'));
+  assert.ok(hashIdx < script.indexOf("Expand-ZipFast $zip $tmp"));
   assert.ok(script.includes("-match '[\\\\/]stillfail-handed-[0-9a-f]+[\\\\/]stillfail\\.zip$'"));
-  assert.match(script, /if \(\$env:STILLFAIL_RELEASE_SHA256 -and -not \$env:STILLFAIL_INSTALLER_HANDED -and \(Test-Path -LiteralPath \$itsOwn\)\)/);
+  assert.match(script, /if \(\$env:STILLFAIL_RELEASE_SHA256 -and -not \$env:STILLFAIL_INSTALLER_HANDED -and \$lang -match '\\A\[A-Za-z0-9_-\]\+\\z'\) \{\s*\$itsOwn = Join-Path \$tmp 'install-handed\.ps1'\s*if \(Extract-ZipMember \$zip "stillfail\/bin\/install\.\$lang\.ps1" \$itsOwn\)/);
   // node.exe checked by its signed hash when there is one.
   assert.match(script, /if \(\$signedNode -and \(Get-FileHash -Algorithm SHA256 \(Join-Path \$part 'node\.exe'\)\)\.Hash -ne \$signedNode\) \{ Fail/);
 });
@@ -679,7 +681,7 @@ test("a Windows station updating itself asks first for its build's own archive, 
     assert.ok(script.includes('$own = "station/archive/$channel/$($env:STILLFAIL_RELEASE_BUILD)-$($env:STILLFAIL_RELEASE_SHA256.ToLowerInvariant())-$platform.zip"'));
     const own = script.indexOf('Download "$origin/releases/$own" $zip');
     const named = script.indexOf('Download "$origin/releases/$release" $zip');
-    assert.ok(own > 0 && own < named && named < script.indexOf("Expand-Archive -Path $zip"), "its own archive first, before anything is opened");
+    assert.ok(own > 0 && own < named && named < script.indexOf('Extract-ZipMember $zip "stillfail/bin/install.$lang.ps1"') && named < script.indexOf("Expand-ZipFast $zip $tmp"), "its own archive first, before anything is opened");
     // Its own archive not kept (404) falls back to the channel's name; anything else fails.
     assert.ok(/Download "\$origin\/releases\/\$own" \$zip\n\s*\} catch \{\n\s*\$status = \$null\n\s*try \{ \$status = \[int\]\$_\.Exception\.Response\.StatusCode \} catch \{\}\n\s*if \(\$status -ne 404\) \{ throw \}\n\s*Download "\$origin\/releases\/\$release" \$zip/.test(script), "404 alone falls back");
   }

@@ -70,3 +70,7 @@ test "same or unknown boot keeps following a recent update" (w : World) {
     close_follow_fixture(u)
   }
 }
+
+test "FOLLOW_LOOK_MS polls active updates at 200ms" {
+  debug_assert(FOLLOW_LOOK_MS == 200L, "FOLLOW_LOOK_MS")
+}

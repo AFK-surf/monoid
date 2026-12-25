@@ -846,29 +846,35 @@ fi
 # Gzipped or not (tar finds out as it reads): what a station made from a delta is the tar itself, under the same name,
 # and STILLFAIL_RELEASE_SHA256 then that tar's. Only an installer from this one on is handed one: the station that made
 # it runs the installer it carries, which hands it on to the new release's own, with the same hash.
+# On pass 1 of a self-update, extract only bin/install.<lang>.sh before handing off so we never unpack the full archive twice.
+lang="\${STILLFAIL_INSTALL_LANG:-__LANG__}"
+if [ -n "\${STILLFAIL_RELEASE_SHA256:-}" ] && [ -z "\${STILLFAIL_INSTALLER_HANDED:-}" ]; then
+  case "$lang" in
+    ''|*[!A-Za-z0-9_-]*) ;;
+    *)
+      tar -xf "$tmp/stillfail.tar.gz" -C "$tmp" "stillfail/bin/install.$lang.sh" 2>/dev/null || true
+      if [ -f "$tmp/stillfail/bin/install.$lang.sh" ]; then
+        # (here too: the installer handed on to may be one from before it looked)
+        stand_down
+        keep=$(mktemp -d "\${TMPDIR:-/tmp}/stillfail-handed.XXXXXX")
+        mv "$tmp/stillfail.tar.gz" "$keep/stillfail.tar.gz"
+        cp "$tmp/stillfail/bin/install.$lang.sh" "$keep/install.sh"
+        rm -rf "$tmp"
+        trap - EXIT
+        # (only to one that knows it: another would leave it to the station it starts)
+        if [ -n "$run_id" ] && grep -q STILLFAIL_UPDATE_RUN "$keep/install.sh"; then
+          export STILLFAIL_UPDATE_RUN="$run_id" STILLFAIL_UPDATE_BASE="$run_base"
+        fi
+        STILLFAIL_ARCHIVE="$keep/stillfail.tar.gz" STILLFAIL_INSTALLER_HANDED=1 exec sh "$keep/install.sh" "$@"
+      fi ;;
+  esac
+fi
 tar -xf "$tmp/stillfail.tar.gz" -C "$tmp"
 # Refuse to replace an existing station runtime with an incomplete archive (for example, a test stub missing
-# station/, NODE_VERSION, and node/bin/node) before handing off or swapping out the live app/.
+# station/, NODE_VERSION, and node/bin/node) before swapping out the live app/.
 if [ -d "$app/station" ] && [ ! -d "$tmp/stillfail/station" ] && [ ! -f "$tmp/stillfail/NODE_VERSION" ] && [ ! -x "$tmp/stillfail/node/bin/node" ]; then
   echo "Refusing to replace $app with an incomplete release (missing station/, NODE_VERSION, and node/bin/node)." >&2
   exit 1
-fi
-# The release checked so is installed by its own installer (bin/install.<lang>.sh in it, scripts/installers.ts): what
-# it does from here (its service, its handover) is the new release's, as the cloud's newest installer did it before.
-lang="\${STILLFAIL_INSTALL_LANG:-__LANG__}"
-if [ -n "\${STILLFAIL_RELEASE_SHA256:-}" ] && [ -z "\${STILLFAIL_INSTALLER_HANDED:-}" ] && [ -f "$tmp/stillfail/bin/install.$lang.sh" ]; then
-  # (here too: the installer handed on to may be one from before it looked)
-  stand_down
-  keep=$(mktemp -d "\${TMPDIR:-/tmp}/stillfail-handed.XXXXXX")
-  mv "$tmp/stillfail.tar.gz" "$keep/stillfail.tar.gz"
-  cp "$tmp/stillfail/bin/install.$lang.sh" "$keep/install.sh"
-  rm -rf "$tmp"
-  trap - EXIT
-  # (only to one that knows it: another would leave it to the station it starts)
-  if [ -n "$run_id" ] && grep -q STILLFAIL_UPDATE_RUN "$keep/install.sh"; then
-    export STILLFAIL_UPDATE_RUN="$run_id" STILLFAIL_UPDATE_BASE="$run_base"
-  fi
-  STILLFAIL_ARCHIVE="$keep/stillfail.tar.gz" STILLFAIL_INSTALLER_HANDED=1 exec sh "$keep/install.sh" "$@"
 fi
 # Which channel the release came from, for the station.
 printf '%s\n' "$channel" > "$tmp/stillfail/CHANNEL"
@@ -1679,9 +1685,22 @@ if [ -n "$pid" ] && [ -n "$(said handoff)" ] && [ -n "$(said renew)" ] && same_s
   echo "${say("cloud.install.handoff.start")}"
   is_our_station_pid "$pid" && kill -USR2 "$pid" || true
   # The new one's 60 s to be ready and 90 s to take over (launcher/src/lifecycle.rs Times), and some.
+  # Poll at 200 ms against wall-clock seconds so handover completes promptly without stretching or shortening the timeout.
   handoff_wait="\${STILLFAIL_HANDOFF_WAIT:-180}"
-  for _ in $(seq 1 "$handoff_wait"); do
-    sleep 1
+  case "$handoff_wait" in ''|*[!0-9]*) handoff_wait=180 ;; esac
+  handoff_now=$(date +%s 2>/dev/null || true)
+  case "$handoff_now" in ''|*[!0-9]*) handoff_now="" ;; esac
+  handoff_end=""
+  [ -z "$handoff_now" ] || handoff_end=$((handoff_now + handoff_wait))
+  handoff_ticks=0
+  handoff_max_ticks=$((handoff_wait * 5))
+  while [ "$handoff_wait" -gt 0 ]; do
+    if sleep 0.2 2>/dev/null; then
+      handoff_ticks=$((handoff_ticks + 1))
+    else
+      sleep 1
+      handoff_ticks=$((handoff_ticks + 5))
+    fi
     cur_started=$(said startedAt)
     cur_pid=$(said pid)
     if started_ready "$cur_started" && [ "$cur_started" != "$started" ] && [ -n "$cur_pid" ] && kill -0 "$cur_pid" 2>/dev/null; then
@@ -1689,6 +1708,15 @@ if [ -n "$pid" ] && [ -n "$(said handoff)" ] && [ -n "$(said renew)" ] && same_s
       break
     fi
     [ -f "$data/run/handoff-failed" ] && break
+    if [ -n "$handoff_end" ]; then
+      handoff_now=$(date +%s 2>/dev/null || true)
+      case "$handoff_now" in ''|*[!0-9]*) handoff_now="" ;; esac
+      if [ -n "$handoff_now" ]; then
+        [ "$handoff_now" -lt "$handoff_end" ] || break
+        continue
+      fi
+    fi
+    [ "$handoff_ticks" -lt "$handoff_max_ticks" ] || break
   done
   cur_started=$(said startedAt)
   cur_pid=$(said pid)

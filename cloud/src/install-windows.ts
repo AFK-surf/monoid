@@ -102,6 +102,89 @@ function Test-GitBash {
   }
   return $false
 }
+# Fast .NET ZipFile helpers compatible with PowerShell 5.1 (.NET Framework 4.x) and PowerShell 7+.
+# Avoids Expand-Archive's slow cmdlet loop and avoids .NET Core-only overloads (3-arg ExtractToDirectory, char EndsWith/Join).
+function Extract-ZipMember([string]$ZipPath, [string]$EntryPath, [string]$DestFile) {
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $want = $EntryPath.Replace('\\', '/').TrimStart('/')
+  $arc = [IO.Compression.ZipFile]::OpenRead($ZipPath)
+  try {
+    foreach ($entry in $arc.Entries) {
+      $name = $entry.FullName.Replace('\\', '/')
+      if (-not $entry.Name -or $name.EndsWith('/')) { continue }
+      if ([string]::Equals($name, $want, [StringComparison]::OrdinalIgnoreCase)) {
+        $parent = Split-Path -Parent $DestFile
+        if ($parent -and -not (Test-Path -LiteralPath $parent)) { [IO.Directory]::CreateDirectory($parent) | Out-Null }
+        $inStream = $entry.Open()
+        try {
+          $outStream = [IO.File]::Create($DestFile)
+          try {
+            $buf = New-Object byte[] 131072
+            while (($n = $inStream.Read($buf, 0, $buf.Length)) -gt 0) {
+              $outStream.Write($buf, 0, $n)
+            }
+          } finally { $outStream.Dispose() }
+        } finally { $inStream.Dispose() }
+        return $true
+      }
+    }
+    return $false
+  } finally { $arc.Dispose() }
+}
+function Expand-ZipFast([string]$ZipPath, [string]$DestDir) {
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $sep = [string][IO.Path]::DirectorySeparatorChar
+  $altSep = [string][IO.Path]::AltDirectorySeparatorChar
+  $destFull = [IO.Path]::GetFullPath($DestDir)
+  $destRoot = $destFull.TrimEnd([char[]]@([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar))
+  if (-not $destRoot) { $destRoot = $destFull }
+  $destRootWithSep = if ($destRoot.EndsWith($sep) -or $destRoot.EndsWith($altSep)) { $destRoot } else { $destRoot + $sep }
+  [IO.Directory]::CreateDirectory($destRoot) | Out-Null
+  $buf = New-Object byte[] 131072
+  $arc = [IO.Compression.ZipFile]::OpenRead($ZipPath)
+  try {
+    foreach ($entry in $arc.Entries) {
+      $raw = $entry.FullName
+      if ($raw.IndexOf([char]0) -ge 0) { throw ('refusing zip entry with NUL byte: ' + $raw) }
+      $norm = $raw.Replace('\\', '/')
+      if ($norm.StartsWith('/')) { throw ('refusing absolute zip entry: ' + $raw) }
+      if ($norm.Contains(':')) { throw ('refusing zip entry with drive or stream separator: ' + $raw) }
+      $isDir = $norm.EndsWith('/') -or -not $entry.Name
+      $cleanParts = New-Object 'System.Collections.Generic.List[string]'
+      foreach ($part in $norm.Split('/')) {
+        if ($part -eq '..') { throw ('refusing zip entry with parent traversal: ' + $raw) }
+        if ($part -and $part -ne '.') { $cleanParts.Add($part) }
+      }
+      $rel = $cleanParts -join $sep
+      if (-not $rel) {
+        if ($isDir) { continue }
+        throw ('refusing zip entry outside destination: ' + $raw)
+      }
+      $target = [IO.Path]::GetFullPath([IO.Path]::Combine($destRootWithSep, $rel))
+      if ($isDir) {
+        if (-not $target.Equals($destRoot, [StringComparison]::OrdinalIgnoreCase) -and -not $target.StartsWith($destRootWithSep, [StringComparison]::OrdinalIgnoreCase)) {
+          throw ('refusing zip directory outside destination: ' + $raw)
+        }
+        [IO.Directory]::CreateDirectory($target) | Out-Null
+        continue
+      }
+      if (-not $target.StartsWith($destRootWithSep, [StringComparison]::OrdinalIgnoreCase)) {
+        throw ('refusing zip entry outside destination: ' + $raw)
+      }
+      $parent = [IO.Path]::GetDirectoryName($target)
+      if ($parent) { [IO.Directory]::CreateDirectory($parent) | Out-Null }
+      $inStream = $entry.Open()
+      try {
+        $outStream = [IO.File]::Create($target)
+        try {
+          while (($n = $inStream.Read($buf, 0, $buf.Length)) -gt 0) {
+            $outStream.Write($buf, 0, $n)
+          }
+        } finally { $outStream.Dispose() }
+      } finally { $inStream.Dispose() }
+    }
+  } finally { $arc.Dispose() }
+}
 # Downloads $url to $file (none: its answer returned). For files on servers supporting HTTP byte ranges with a strong
 # ETag (app.still.fail's /releases/), files >= STILLFAIL_DOWNLOAD_MIN_PARALLEL (default 4 MiB) are fetched across
 # STILLFAIL_DOWNLOAD_JOBS (default 4) parallel range streams, each resuming with If-Range on disconnect without
@@ -599,7 +682,7 @@ Step 'download'
 $zip = Join-Path $tmp 'stillfail.zip'
 # Handed a release already downloaded (by the installer of the release before, below, or by the station, which made it
 # from a delta: station/src/updates/release.ts): taken, its directory removed. What a station made is the zip with every
-# entry stored, which Expand-Archive reads as it reads the deflated one, and STILLFAIL_RELEASE_SHA256 then its hash.
+# entry stored, which Expand-ZipFast reads as it reads the deflated one, and STILLFAIL_RELEASE_SHA256 then its hash.
 if ($env:STILLFAIL_ARCHIVE -and $env:STILLFAIL_ARCHIVE -match '[\\\\/]stillfail-handed-[0-9a-f]+[\\\\/]stillfail\\.zip$') {
   Move-Item -LiteralPath $env:STILLFAIL_ARCHIVE $zip
   Remove-Item -Recurse -Force (Split-Path -Parent $env:STILLFAIL_ARCHIVE) -ErrorAction SilentlyContinue
@@ -634,28 +717,31 @@ if ($env:STILLFAIL_ARCHIVE -and $env:STILLFAIL_ARCHIVE -match '[\\\\/]stillfail-
 # A station updating itself says what the release must hash to, as its signed words say (station/src/updates/signed.ts):
 # anything else is not installed.
 if ($env:STILLFAIL_RELEASE_SHA256 -and (Get-FileHash -Algorithm SHA256 $zip).Hash -ne $env:STILLFAIL_RELEASE_SHA256) { Fail (__SAY(cloud.install.release.mismatch)) }
-Expand-Archive -Path $zip -DestinationPath $tmp -Force
 $new = Join-Path $tmp 'stillfail'
 # The release checked so is installed by its own installer (bin\\install.<lang>.ps1 in it, scripts/installers.ts): what
 # it does from here (its task, its handover) is the new release's, as the cloud's newest installer did it before.
+# Extract only that installer file before handing off so pass 1 never unpacks the full archive twice.
 $lang = if ($env:STILLFAIL_INSTALL_LANG) { $env:STILLFAIL_INSTALL_LANG } else { '__LANG__' }
-$itsOwn = Join-Path $new "bin\\install.$lang.ps1"
-if ($env:STILLFAIL_RELEASE_SHA256 -and -not $env:STILLFAIL_INSTALLER_HANDED -and (Test-Path -LiteralPath $itsOwn)) {
-  # (here too: the installer handed on to may be one from before it looked)
-  StandDown
-  $keep = Join-Path ([IO.Path]::GetTempPath()) ('stillfail-handed-' + [guid]::NewGuid().ToString('N'))
-  New-Item -ItemType Directory -Force $keep | Out-Null
-  Move-Item -LiteralPath $zip (Join-Path $keep 'stillfail.zip')
-  Copy-Item -LiteralPath $itsOwn (Join-Path $keep 'install.ps1')
-  $env:STILLFAIL_ARCHIVE = Join-Path $keep 'stillfail.zip'
-  $env:STILLFAIL_INSTALLER_HANDED = '1'
-  if ($runId -and (Select-String -LiteralPath $itsOwn -Pattern 'STILLFAIL_UPDATE_RUN' -SimpleMatch -Quiet)) { $env:STILLFAIL_UPDATE_RUN = $runId; $env:STILLFAIL_UPDATE_BASE = $runBase }
-  if ($adminRun) { $env:STILLFAIL_ADMIN = '1' }
-  & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $keep 'install.ps1') @(if ($Token) { $Token })
-  $code = $LASTEXITCODE
-  Remove-Item -Recurse -Force $keep -ErrorAction SilentlyContinue
-  exit $code
+if ($env:STILLFAIL_RELEASE_SHA256 -and -not $env:STILLFAIL_INSTALLER_HANDED -and $lang -match '\\A[A-Za-z0-9_-]+\\z') {
+  $itsOwn = Join-Path $tmp 'install-handed.ps1'
+  if (Extract-ZipMember $zip "stillfail/bin/install.$lang.ps1" $itsOwn) {
+    # (here too: the installer handed on to may be one from before it looked)
+    StandDown
+    $keep = Join-Path ([IO.Path]::GetTempPath()) ('stillfail-handed-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force $keep | Out-Null
+    Move-Item -LiteralPath $zip (Join-Path $keep 'stillfail.zip')
+    Move-Item -LiteralPath $itsOwn (Join-Path $keep 'install.ps1')
+    $env:STILLFAIL_ARCHIVE = Join-Path $keep 'stillfail.zip'
+    $env:STILLFAIL_INSTALLER_HANDED = '1'
+    if ($runId -and (Select-String -LiteralPath (Join-Path $keep 'install.ps1') -Pattern 'STILLFAIL_UPDATE_RUN' -SimpleMatch -Quiet)) { $env:STILLFAIL_UPDATE_RUN = $runId; $env:STILLFAIL_UPDATE_BASE = $runBase }
+    if ($adminRun) { $env:STILLFAIL_ADMIN = '1' }
+    & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $keep 'install.ps1') @(if ($Token) { $Token })
+    $code = $LASTEXITCODE
+    Remove-Item -Recurse -Force $keep -ErrorAction SilentlyContinue
+    exit $code
+  }
 }
+Expand-ZipFast $zip $tmp
 Set-Content -Path (Join-Path $new 'CHANNEL') -Value $channel
 
 # Cross-installer mutual exclusion on this data directory: acquired BEFORE writing shared node cache (\`nodeDir.part\`)
@@ -714,7 +800,7 @@ if (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {
         $got = (Get-FileHash -Algorithm SHA256 (Join-Path $tmp $nodeFile)).Hash
         if (-not $want -or $want -ne $got) { Fail (__SAY(cloud.install.node.mismatch, version=$nodeVersion)) }
       }
-      Expand-Archive -Path (Join-Path $tmp $nodeFile) -DestinationPath (Join-Path $tmp 'node') -Force
+      Expand-ZipFast (Join-Path $tmp $nodeFile) (Join-Path $tmp 'node')
       Copy-Item (Join-Path $tmp "node\\node-v$nodeVersion-win-$nodeArch\\node.exe") (Join-Path $part 'node.exe')
       # Signed: node.exe itself (nodejs.org's zip, as the release was signed with it).
       if ($signedNode -and (Get-FileHash -Algorithm SHA256 (Join-Path $part 'node.exe')).Hash -ne $signedNode) { Fail (__SAY(cloud.install.node.mismatch, version=$nodeVersion)) }
@@ -967,7 +1053,7 @@ if (-not $joining -and $station -and $sameTask -and $said.handoff -eq 1 -and $sa
     $handoffWaitSec = if ($env:STILLFAIL_HANDOFF_WAIT_SEC) { [int]$env:STILLFAIL_HANDOFF_WAIT_SEC } else { 180 }
     $deadline = (Get-Date).AddSeconds($handoffWaitSec)
     while ((Get-Date) -lt $deadline) {
-      Start-Sleep 1
+      Start-Sleep -Milliseconds 200
       $now = Said
       if ((StartedReady $now) -and $now.startedAt -ne $started -and $now.pid -and (Get-Process -Id $now.pid -ErrorAction SilentlyContinue)) {
         # The same launcher, or the release's that took its place (renewedFrom: pion/launcher/launcher/src/renew_win.pion):
