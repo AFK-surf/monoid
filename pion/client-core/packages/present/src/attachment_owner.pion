@@ -29,3 +29,48 @@ fn managed_upload_owner(keys : () -> Array[String]) -> (String) -> Option[String
     by_tag.get(tag)
   }
 }
+
+let g_session_room_path : regex::Regex = ts_re(
+  #|[/\\]sessions[/\\]([^/\\]+)[/\\]([^/\\]+)[/\\]workspace[/\\]
+)
+
+/// Whose room (`<data>/sessions/<connect>/<name>/workspace`) a file is in, by the room's name alone: a chat moved to
+/// another station keeps its earlier files' paths as its old station had them, under none of its agents' workspaces now.
+fn session_room_owner(keys : () -> Array[String]) -> (String) -> Option[String] {
+  let mut owners : Option[Map[String, String]] = None
+  fn(path : String) -> Option[String] {
+    if !path.contains("sessions") { return None }
+    let found = g_session_room_path.captures(path)?
+    let by_name = match owners {
+      Some(by_name) => by_name
+      None => {
+        let by_name : Map[String, String] = Map::new()
+        for key in keys() {
+          // (named by its key, whole or each byte no file's name takes as `_`; a station's own chat, by its id alone)
+          by_name.set(key, key)
+          by_name.set(room_name(key), key)
+          if key.starts_with("chat:") { by_name.set("chat/" + key.slice(5, key.length()), key) }
+        }
+        owners = Some(by_name)
+        by_name
+      }
+    }
+    let connect = found.get(1)?.as_str()
+    let name = found.get(2)?.as_str()
+    match by_name.get(name) {
+      Some(key) => Some(key)
+      None => by_name.get(connect + "/" + name)
+    }
+  }
+}
+
+/// A session's key as its room's name (`builders_replica` `room_segment`): every byte but `[A-Za-z0-9._-]` is `_`.
+fn room_name(key : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<key.length() {
+    let c = key.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95 || c == 46
+    sb.write_byte((if ok { c } else { 95 }) as Byte)
+  }
+  sb.to_string()
+}

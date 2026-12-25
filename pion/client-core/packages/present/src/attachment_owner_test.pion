@@ -1,0 +1,35 @@
+import "base_codec"
+
+fn ao_agents(rows : Array[(String, String)]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for row in rows {
+    let (key, workspace) = row
+    out.push(base_codec::json_obj([("session", base_codec::json_obj([("key", base_codec::json_str(key)), ("workspace", base_codec::json_str(workspace))]))]))
+  }
+  out
+}
+
+fn ao_is(agents : Array[base_codec::Json], path : String, author : Option[String], want : String) -> Unit {
+  let got = attachment_owner(agents)(Some(path), author)
+  if got != Some(want) { panic(path + ": " + got.unwrap_or("none") + ", not " + want) }
+}
+
+test "attachment owner: a moved chat's files another chat's agent sent are its own" {
+  let agents = ao_agents([("chat:c-1", "/data/station/sessions/chat/chat_c-1/workspace")])
+  let leader = Some("chat:c-9")
+  // (the room as its old station named it: by the id alone, by the key, by the key as a file's name)
+  ao_is(agents, "/Users/u/.stillfail/sessions/chat/c-1/workspace/uploads/a.png", leader, "chat:c-1")
+  ao_is(agents, "/old/sessions/chat/chat:c-1/workspace/uploads/a.png", leader, "chat:c-1")
+  ao_is(agents, "/old/sessions/chat/chat_c-1/workspace/uploads/a.png", leader, "chat:c-1")
+  ao_is(agents, "C:\\old\\sessions\\chat\\c-1\\workspace\\uploads\\a.png", leader, "chat:c-1")
+}
+
+test "attachment owner: of several agents, the one whose room it is; none of theirs, its author" {
+  let agents = ao_agents([("slack:T1:C1:5.6:a", "/new/sessions/s1/slack_T1_C1_5.6_a/workspace"), ("chat:c-2", "/new/sessions/chat/c-2/workspace")])
+  ao_is(agents, "/old/sessions/chat/c-2/workspace/uploads/a.png", Some("slack:T1:C1:5.6:a"), "chat:c-2")
+  ao_is(agents, "/old/sessions/s1/slack_T1_C1_5.6_a/workspace/uploads/a.png", Some("chat:c-2"), "slack:T1:C1:5.6:a")
+  // (an id names a room of the station's own chats alone; an agent no longer in the chat keeps its own files)
+  ao_is(agents, "/old/sessions/s1/c-2/workspace/uploads/a.png", Some("chat:c-9"), "chat:c-9")
+  ao_is(agents, "/old/sessions/chat/c-9/workspace/uploads/a.png", Some("chat:c-9"), "chat:c-9")
+  ao_is(agents, "/old/project/uploads/a.png", None, "slack:T1:C1:5.6:a")
+}
