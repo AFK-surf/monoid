@@ -4,7 +4,6 @@
 // verifies short-lived, request-bound `monoid-hub-service+jwt` bearer tokens on
 // `/v1/hub/load` and `/v1/hub/wake`.
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
-import { readText } from "./auth";
 
 export const HUB_SERVICE_JWT_ALG = "ML-DSA-87";
 export const HUB_SERVICE_JWT_TYP = "monoid-hub-service+jwt";
@@ -102,13 +101,17 @@ export async function sha256B64Url(bytes: Uint8Array): Promise<string> {
   return b64urlEncode(new Uint8Array(digest));
 }
 
-export async function readRequestBytes(request: Request, maxBytes: number): Promise<Uint8Array> {
+export async function readRequestBytes(request: Request | Response, maxBytes: number): Promise<Uint8Array> {
   const lengthHeader = Number(request.headers.get("content-length"));
-  if (Number.isFinite(lengthHeader) && lengthHeader > maxBytes) throw new Error("body_too_large");
+  if (Number.isFinite(lengthHeader) && lengthHeader > maxBytes) {
+    await request.body?.cancel().catch(() => {});
+    throw new Error("body_too_large");
+  }
   if (!request.body) return new Uint8Array(0);
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  let cancelled = false;
   try {
     for (;;) {
       const { value, done } = await reader.read();
@@ -116,12 +119,16 @@ export async function readRequestBytes(request: Request, maxBytes: number): Prom
       if (value) {
         total += value.byteLength;
         if (total > maxBytes) {
-          void reader.cancel();
+          cancelled = true;
+          await reader.cancel().catch(() => {});
           throw new Error("body_too_large");
         }
         chunks.push(value);
       }
     }
+  } catch (error) {
+    if (!cancelled) await reader.cancel().catch(() => {});
+    throw error;
   } finally {
     reader.releaseLock();
   }
@@ -210,15 +217,16 @@ export async function fetchHubIdentityKeys(origin: string): Promise<Map<string, 
       signal,
     });
     if (response.status !== 200) {
-      void response.body?.cancel();
+      await response.body?.cancel().catch(() => {});
       return null;
     }
     const contentType = response.headers.get("content-type")?.split(";")[0]?.trim();
     if (!contentType || !/^application\/json$/i.test(contentType)) {
-      void response.body?.cancel();
+      await response.body?.cancel().catch(() => {});
       return null;
     }
-    const data: unknown = JSON.parse(await readText(response, MAX_IDENTITY_DOC_BYTES));
+    const rawBytes = await readRequestBytes(response, MAX_IDENTITY_DOC_BYTES);
+    const data: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(rawBytes));
     if (!data || typeof data !== "object" || Array.isArray(data)) return null;
     const rawKeys = (data as Record<string, unknown>).keys;
     if (!Array.isArray(rawKeys) || rawKeys.length === 0 || rawKeys.length > MAX_IDENTITY_KEYS) return null;
