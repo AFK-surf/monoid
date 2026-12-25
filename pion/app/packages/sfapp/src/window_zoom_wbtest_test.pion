@@ -381,3 +381,55 @@ test "window zoom: focused remote screen key catcher keeps ⌘-/=/0 and ⌘W ins
   if !(named(calls, "prefs.set").length() == 0) { panic("assert_eq failed at window_zoom_wbtest.mbt:365") }
   if !(named(calls, "screen.input").length() > 0) { panic("assertion failed at window_zoom_wbtest.mbt:366: expected true") }
 }
+
+///|
+/// Scroll the settings page `t` shows until `label` is in its middle.
+fn scroll_to_text(t : ui::Tester, label : String) -> Unit {
+  let (w, h) = t.ctx().window_size()
+  t.move_to(w / 2.0, h / 2.0)
+  for _ in 0..<12 {
+    match t.find(label) {
+      Some((_, y)) if y > 90.0 && y < h - 120.0 => break
+      Some((_, y)) if y <= 90.0 => t.wheel(w / 2.0, h / 2.0, -300.0)
+      _ => t.wheel(w / 2.0, h / 2.0, 300.0)
+    }
+    t.frame_at(t.time() + ui::move_most_ms)
+  }
+}
+
+///|
+test "window zoom: on a phone the appearance picker sizes every word over the system's" {
+  for platform in [1, 2] {
+    let t = settings_tester("appearance", platform=platform, w=390.0, h=844.0)
+    scroll_to_text(t, "文字大小")
+    // (the row says its title and its value: 文字大小, 100%)
+    let title_h = fn() { collections::opt_unwrap(collections::arr_iter(t.semantics()).find_first(fn(s) { s.label.starts_with("文字大小") })).rect.3 }
+    let row_h = title_h()
+    t.tap_text("100%")
+    t.frame_at(t.time() + ui::move_most_ms)
+    // (a phone's words under 80% are no use: its least)
+    let shown : Array[String] = []
+    for s in t.semantics() { if s.label.contains("%") { shown.push(s.label) } }
+    if !(!shown.contains("50%") && !shown.contains("75%") && shown.contains("80%")) { panic("assertion failed: \{platform}: the phone's sizes start at 80%: \{shown.join(" / ")}") }
+    t.tap_text("150%")
+    t.frame_at(t.time() + ui::move_most_ms)
+    t.frame_at(t.time() + ui::move_most_ms)
+    if !((ui::font_scale() - 1.5).abs() < 0.001) { panic("assertion failed: \{platform}: words at \{dmath::format_double_shortest(ui::font_scale())}, expected 1.5") }
+    if !(ui::window_zoom() == 1.0) { panic("assertion failed: \{platform}: the window itself is not zoomed") }
+    scroll_to_text(t, "文字大小")
+    if !(title_h() > row_h) { panic("assertion failed: \{platform}: the row's words grew: \{dmath::format_double_shortest(title_h())} after \{dmath::format_double_shortest(row_h)}") }
+    // the system's own size of words changed while the app's is kept: both, one over the other
+    t.set_font_scale(1.3)
+    t.frame()
+    t.frame()
+    if !((ui::font_scale() - 1.95).abs() < 0.001) { panic("assertion failed: \{platform}: words at \{dmath::format_double_shortest(ui::font_scale())}, expected 1.95") }
+    let faults = t.corner_faults()
+    if !(faults.is_empty()) { panic("assertion failed: \{platform}: \{repr_array(collections::arr_map(faults, fn(e) { utf16::debug_quote(e) }))}") }
+    t.tap_text("150%")
+    t.frame_at(t.time() + ui::move_most_ms)
+    t.tap_text("100%")
+    t.frame_at(t.time() + ui::move_most_ms)
+    t.frame()
+    if !((ui::font_scale() - 1.3).abs() < 0.001) { panic("assertion failed: \{platform}: back to the system's alone, \{dmath::format_double_shortest(ui::font_scale())}") }
+  }
+}

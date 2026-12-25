@@ -32,9 +32,8 @@ pub fn appearance_node(v : view::View, core : settings::Core, on_back~ : () -> U
       "display" => {
         // (no glass row in Comma's look: its frame is solid whatever the row says, so the row would change nothing)
         let k = if sf::comma_look() { ["fonts"] } else { ["fonts", "glass"] }
-        if ui::window_zoom_supported() {
-          k.push("zoom")
-        }
+        // (the window's zoom where the host can; elsewhere the words' size: sfdesk's words_zoom_follow)
+        k.push("zoom")
         // (not beside the system's bars, an iPhone Duo's: its places are the tab bar's, set in 下方栏)
         if wide() && !sf::native_on() {
           k.push("rail")
@@ -230,13 +229,20 @@ fn appearance_setting(v : view::View, core : settings::Core, key : String, me : 
     // the window's zoom, picked beside its button
     "zoom" => {
       let zoom = fn() { settings::pref(core, "windowZoom") }
-      sf::card_pick_node(v, fn() { sf::t("desktop.menu.zoom") }, fn() { if zoom() == "" { "100%" } else { zoom() + "%" } }, fn(at) {
-        sf::menu_drag_button(at, count=fn() { sfbase::window_zoom_levels.length() }) |> ignore
+      let words = !ui::window_zoom_supported()
+      let title = fn() { if words { sf::t("web-pages.appearance.textScale.title") } else { sf::t("desktop.menu.zoom") } }
+      let levels : Array[(String, Double)] = []
+      for i in sfbase::window_zoom_least()..<sfbase::window_zoom_levels.length() {
+        levels.push(sfbase::window_zoom_levels[i])
+      }
+      let note : Option[() -> String] = if words { Some(fn() { sf::t("web-pages.appearance.textScale.description") }) } else { None }
+      sf::card_pick_node(v, title, fn() { if zoom() == "" { "100%" } else { zoom() + "%" } }, note?=note, fn(at) {
+        sf::menu_drag_button(at, count=fn() { levels.length() }) |> ignore
         fn() {
-          let choices = collections::arr_map(sfbase::window_zoom_levels, fn(z) {
+          let choices = collections::arr_map(levels, fn(z) {
             sf::choice(z.0, (if z.0 == "" { "100" } else { z.0 }) + "%")
           })
-          sf::pick(sf::t("desktop.menu.zoom"), choices, signals::untracked(zoom), fn(value) {
+          sf::pick(title(), choices, signals::untracked(zoom), fn(value) {
             if page_active.v {
               settings::set_pref(core, "windowZoom", value)
             }
