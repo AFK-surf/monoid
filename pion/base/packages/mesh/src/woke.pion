@@ -571,6 +571,11 @@ fn Mesh::dial_hedged_k(
   let take = fn(link : Link) -> Unit {
     if st.cancelled || self.closed {
       link.close()
+      if !st.cancelled && !st.settled {
+        st.settled = true
+        let _ = abort.succeed(())
+        let _ = won.fail(failed("closed"))
+      }
     } else if won.succeed(link) {
       st.settled = true
       let _ = abort.succeed(())
@@ -657,6 +662,8 @@ fn Mesh::dial_hedged_k(
         let aborted = match ex {
           effect::Exit::Succeeded(b) => b
           effect::Exit::Interrupted => {
+            st.hedges_started = true
+            fail_if_done()
             fk(effect::Exit::Interrupted)
             return
           }
@@ -670,12 +677,39 @@ fn Mesh::dial_hedged_k(
           fk(effect::Exit::Succeeded(()))
           return
         }
+        let chosen_hedges = if tls_reset_triggered {
+          let reset_relays = self.endpoint_tls_reset_relays(self.endpoint)
+          if reset_relays.length() > 0 {
+            let first_rst = reset_relays[0]
+            let reset_suspect = Some(Suspect::{ host: Some(relay_hostname(first_rst)), relay: Some(first_rst) })
+            let repicked = self.pick_hedge_relays(place, 2, reset_suspect)
+            let filtered : Array[String] = []
+            for r in repicked {
+              let rk = relay_key(r)
+              let mut is_broken = false
+              for br in reset_relays {
+                if relay_key(br) == rk {
+                  is_broken = true
+                  break
+                }
+              }
+              if !is_broken {
+                filtered.push(r)
+              }
+            }
+            if filtered.length() > 0 { filtered } else { hedges }
+          } else {
+            hedges
+          }
+        } else {
+          hedges
+        }
         self.record("conn hedge", fn() -> String {
           let why = if tls_reset_triggered { "main tls_reset" } else { "main dial slow " + grace_ms.to_string() + "ms" }
-          peer_tag(place) + " " + why + ": hedged onto " + str_join(hedges, " ")
+          peer_tag(place) + " " + why + ": hedged onto " + str_join(chosen_hedges, " ")
         })
         let active_hedges : Array[String] = []
-        for r in hedges {
+        for r in chosen_hedges {
           if !self.is_off(place, r) {
             active_hedges.push(r)
           }

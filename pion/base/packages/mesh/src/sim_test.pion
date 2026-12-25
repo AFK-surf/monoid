@@ -21,6 +21,10 @@ struct SimWay {
   bps : Double
   mut down : Bool
   mut last_error_kind : Option[String]
+  mut tls_reset_count : Int64
+  mut other_event_seq : Int64
+  mut reset_retry_ms : Int
+  mut last_reset_tick : Int64
   owner : Option[String]
 }
 
@@ -293,13 +297,37 @@ fn SimNet::new() -> SimNet {
 }
 
 fn SimNet::relay(self : SimNet, url : String, ms : Int, bps : Double = 0.0) -> SimWay {
-  let w = SimWay::{ name: relay_key(url), relay: true, ms: ms, bps: bps, down: false, last_error_kind: None, owner: None }
+  let w = SimWay::{
+    name: relay_key(url),
+    relay: true,
+    ms: ms,
+    bps: bps,
+    down: false,
+    last_error_kind: None,
+    tls_reset_count: 0L,
+    other_event_seq: 0L,
+    reset_retry_ms: 200,
+    last_reset_tick: self.rt.now(),
+    owner: None,
+  }
   self.ways.set(w.name, w)
   w
 }
 
 fn SimNet::direct(self : SimNet, addr : String, owner : String, ms : Int, bps : Double = 0.0) -> SimWay {
-  let w = SimWay::{ name: addr, relay: false, ms: ms, bps: bps, down: false, last_error_kind: None, owner: Some(owner) }
+  let w = SimWay::{
+    name: addr,
+    relay: false,
+    ms: ms,
+    bps: bps,
+    down: false,
+    last_error_kind: None,
+    tls_reset_count: 0L,
+    other_event_seq: 0L,
+    reset_retry_ms: 0,
+    last_reset_tick: self.rt.now(),
+    owner: Some(owner),
+  }
   self.ways.set(addr, w)
   w
 }
@@ -526,13 +554,26 @@ fn SimNet::ask(self : SimNet, side : Int, op : String, args : base_codec::Json) 
         let arr : Array[base_codec::Json] = []
         for i in 0..<e.relays.length() {
           let r = e.relays[i]
-          let (up, err_kind) = match self.ways.get(r) {
-            Some(w) => (!w.down, if w.down { w.last_error_kind } else { None })
-            None => (false, None)
+          let (up, err_kind, rst_count, other_seq) = match self.ways.get(r) {
+            Some(w) => {
+              if w.down && is_tls_reset_kind(w.last_error_kind) && w.reset_retry_ms > 0 {
+                let now = self.rt.now()
+                let step = w.reset_retry_ms.to_int64()
+                if now >= w.last_reset_tick + step {
+                  let ticks = (now - w.last_reset_tick) / step
+                  w.tls_reset_count = w.tls_reset_count + ticks
+                  w.last_reset_tick = w.last_reset_tick + ticks * step
+                }
+              }
+              (!w.down, if w.down { w.last_error_kind } else { None }, w.tls_reset_count, w.other_event_seq)
+            }
+            None => (false, None, 0L, 0L)
           }
           let fields : Array[(String, base_codec::Json)] = [
             ("url", base_codec::json_str(r)),
             ("connected", base_codec::json_bool(up)),
+            ("tlsResetCount", base_codec::json_int64(rst_count)),
+            ("otherEventSeq", base_codec::json_int64(other_seq)),
           ]
           match err_kind {
             Some(k) => fields.push(("lastErrorKind", base_codec::json_str(k)))
@@ -1614,6 +1655,7 @@ fn sim_make_pair(
   extra_alpns : Array[String] = [],
   trace : Trace = Trace::none(),
   recorder : Recorder = Recorder::none(),
+  client_hot : Int = 0,
 ) -> (Mesh, Mesh, SimDoor, Map[String, Bytes]) {
   let (c_store, c_mem) = make_mem_store()
   let (s_store, _) = make_mem_store()
@@ -1635,7 +1677,7 @@ fn sim_make_pair(
     Mesh::make_k(
       net.shells[0],
       c_store,
-      Options::new(sim_alpn, client_relays),
+      Options::new(sim_alpn, client_relays, hot_relays=client_hot),
       k,
       trace=trace,
       recorder=recorder,

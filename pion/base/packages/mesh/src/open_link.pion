@@ -347,6 +347,7 @@ fn Mesh::open_in_k(
     },
     fn(rk : (effect::Exit[Link]) -> Unit) -> Unit {
       let onto_started_wall = (self.clock.now_ms)()
+      let fast_fail_tls_reset : Array[Option[String]] = [None]
       let after_onto = fn(oex : effect::Exit[Unit]) -> Unit {
         match oex {
           effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
@@ -361,7 +362,7 @@ fn Mesh::open_in_k(
             // Never come onto its relays in `onto_max_ms`: failed now, not `connect_timeout_ms` later, so a dead relay
             // is passed over before a caller's own 40 s wait on the dial gives up on it first (its relay never told).
             if ips.length() == 0 && !self.on_a_relay(endpoint) && st.conn.is_none() {
-              let tls_reset = self.endpoint_tls_reset_kind(endpoint)
+              let tls_reset = fast_fail_tls_reset[0]
               let onto_overshoot = (onto_max_ms + 3000).to_int64()
               let frozen = onto_ms > onto_max_ms + 3000 ||
               (self.clock.now_ms)() - onto_started_wall > onto_overshoot
@@ -393,7 +394,13 @@ fn Mesh::open_in_k(
       if ips.length() == 0 {
         // (a cold dial on the main endpoint of several relays waits briefly past the fallback relay alone: `#dialMain`)
         let fallback_relay = if on.is_none() && self.relays.length() > 1 { Some(self.relays[0]) } else { None }
-        self.wait_onto_relay_k(endpoint, 0, after_onto, fallback=fallback_relay)
+        self.wait_onto_relay_k(
+          endpoint,
+          0,
+          after_onto,
+          fallback=fallback_relay,
+          on_tls_reset=Some(fn(kind : String) -> Unit { fast_fail_tls_reset[0] = Some(kind) }),
+        )
       } else {
         after_onto(effect::Exit::Succeeded(()))
       }

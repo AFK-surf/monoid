@@ -2002,19 +2002,46 @@ fn iroh_relay_status_classifies_tls_reset_and_eof_without_leaking_addr() {
         }
     };
 
-    let (rst_item, rst_detect) = poll_kind(&native, ep_rst, "tls_reset");
+    let (rst_item, _rst_detect) = poll_kind(&native, ep_rst, "tls_reset");
     assert!(rst_hits.load(Ordering::Relaxed) >= 1, "fake relay must have received TLS ClientHello");
     assert_eq!(rst_item.get("connected").and_then(Value::as_bool), Some(false));
     assert!(rst_item.get("lastError").is_none(), "must not expose raw lastError text");
-    eprintln!("real-socket tls_reset detected in {} ms", rst_detect.as_millis());
+    let first_rst_count = rst_item
+        .get("tlsResetCount")
+        .and_then(Value::as_u64)
+        .expect("tlsResetCount must be reported");
+    assert!(first_rst_count >= 1, "expected tlsResetCount >= 1, got {first_rst_count}");
 
-    let (eof_item, eof_detect) = poll_kind(&native, ep_eof, "tls_eof");
+    // Verify tlsResetCount monotonically increases on subsequent real retries so callers can
+    // distinguish fresh resets during a wait from a stale pre-wait error in long backoff.
+    let count_deadline = Instant::now() + Duration::from_secs(5);
+    let mut later_rst_count = first_rst_count;
+    while Instant::now() < count_deadline {
+        let status = native.call_sync("iroh.relayStatus", json!({ "id": ep_rst })).unwrap();
+        if let Some(c) = status[0].get("tlsResetCount").and_then(Value::as_u64) {
+            later_rst_count = c;
+            if c > first_rst_count {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        later_rst_count > first_rst_count,
+        "expected tlsResetCount to increment across retries: first={first_rst_count}, later={later_rst_count}"
+    );
+
+    let (eof_item, _eof_detect) = poll_kind(&native, ep_eof, "tls_eof");
     assert!(eof_hits.load(Ordering::Relaxed) >= 1, "fake EOF relay must have received TLS ClientHello");
     assert_eq!(eof_item.get("connected").and_then(Value::as_bool), Some(false));
     assert!(eof_item.get("lastError").is_none(), "must not expose raw lastError text");
-    eprintln!("real-socket tls_eof detected in {} ms", eof_detect.as_millis());
+    assert!(
+        eof_item.get("tlsResetCount").and_then(Value::as_u64).unwrap_or(0) >= 1,
+        "expected tlsResetCount >= 1 on tls_eof: {eof_item:?}"
+    );
 
-    // TCP ConnectionRefused (non-TLS stage) must NOT be classified as tls_reset or tls_eof.
+    // TCP ConnectionRefused (non-TLS stage) must NOT be classified as tls_reset or tls_eof,
+    // and must NOT increment tlsResetCount.
     std::thread::sleep(Duration::from_millis(150));
     let refused_status = native
         .call_sync("iroh.relayStatus", json!({ "id": ep_refused }))
@@ -2025,40 +2052,18 @@ fn iroh_relay_status_classifies_tls_reset_and_eof_without_leaking_addr() {
         refused_item.get("lastErrorKind").is_none(),
         "TCP ConnectionRefused must not be classified as TLS reset/eof: {refused_item:?}"
     );
+    assert_eq!(
+        refused_item.get("tlsResetCount").and_then(Value::as_u64),
+        Some(0),
+        "TCP ConnectionRefused must not increment tlsResetCount: {refused_item:?}"
+    );
     assert!(refused_item.get("lastError").is_none(), "must not expose raw lastError text");
 
-    // End-to-end real-socket timing: sustain tls_reset for 1.5s, then switch to healthy loopback relay.
+    // Connected relay must NOT report lastErrorKind.
     let mut cfg = iroh_relay::server::ServerConfig::default();
     cfg.relay = Some(iroh_relay::server::RelayConfig::new((Ipv4Addr::LOCALHOST, 0)));
     let healthy_relay = runtime.block_on(iroh_relay::server::Server::spawn(cfg)).unwrap();
     let healthy_url = format!("http://{}/", healthy_relay.http_addr().unwrap());
-    let alpn = b"stillfail/tls-reset-switch";
-    let server = native
-        .call_bytes(
-            "iroh.bind",
-            json!({ "relayOnly": true, "relayUrls": [healthy_url], "alpns": [hex::encode(alpn)], "dht": false }),
-            &[0x94u8; 32],
-        )
-        .unwrap()
-        .0["id"]
-        .as_u64()
-        .unwrap();
-    native.call("iroh.online", json!({ "id": server })).unwrap();
-
-    let switch_started = Instant::now();
-    let mut reset_since: Option<Instant> = None;
-    loop {
-        let status = native.call_sync("iroh.relayStatus", json!({ "id": ep_rst })).unwrap();
-        let kind = status[0].get("lastErrorKind").and_then(Value::as_str);
-        if matches!(kind, Some("tls_reset" | "tls_eof")) {
-            let rs = *reset_since.get_or_insert_with(Instant::now);
-            if rs.elapsed() >= Duration::from_millis(1500) {
-                break;
-            }
-        }
-        assert!(switch_started.elapsed() < Duration::from_secs(5));
-        std::thread::sleep(Duration::from_millis(20));
-    }
     let ep_healthy = native
         .call_bytes(
             "iroh.bind",
@@ -2070,20 +2075,6 @@ fn iroh_relay_status_classifies_tls_reset_and_eof_without_leaking_addr() {
         .as_u64()
         .unwrap();
     native.call("iroh.online", json!({ "id": ep_healthy })).unwrap();
-    let server_key = SecretKey::from_bytes(&[0x94u8; 32]).public();
-    let addr = json!({ "id": hex::encode(server_key.as_bytes()), "relays": [healthy_url] });
-    let (s_conn, c_conn) = native.connect(server, ep_healthy, &addr, alpn);
-    let switch_elapsed = switch_started.elapsed();
-    eprintln!(
-        "real-socket switch from ClientHello-RST relay to healthy relay took {} ms (vs 30000 ms onto_max_ms)",
-        switch_elapsed.as_millis()
-    );
-    assert!(
-        switch_elapsed >= Duration::from_millis(1450) && switch_elapsed < Duration::from_secs(4),
-        "expected ~1.5-2.5s switch, got {:?}",
-        switch_elapsed
-    );
-
     let healthy_status = native
         .call_sync("iroh.relayStatus", json!({ "id": ep_healthy }))
         .unwrap();
@@ -2093,10 +2084,7 @@ fn iroh_relay_status_classifies_tls_reset_and_eof_without_leaking_addr() {
         "connected relay must not carry lastErrorKind"
     );
 
-    for conn in [s_conn, c_conn] {
-        native.call("conn.close", json!({ "id": conn, "forget": true })).unwrap();
-    }
-    for ep in [ep_rst, ep_eof, ep_refused, ep_healthy, server] {
+    for ep in [ep_rst, ep_eof, ep_refused, ep_healthy] {
         native.call("iroh.close", json!({ "id": ep, "forget": true })).unwrap();
     }
     rst_stop.store(true, Ordering::Relaxed);
