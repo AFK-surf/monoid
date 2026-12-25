@@ -700,6 +700,8 @@ fn apply_pool_egress_to_env_map(
         None => ()
       }
       for kv in arr { env_map.set(kv.0, kv.1) }
+      // (one the station's variables name for http:// would be another way out than the account's)
+      for name in ["HTTP_PROXY", "http_proxy"] { env_map.set(name, proxy_url) }
       if let Some(t) = tz { if t != "" { env_map.set("TZ", t) } }
       Ok(())
     }
@@ -718,6 +720,8 @@ fn apply_pool_egress_to_env_map(
         None => ()
       }
       for kv in arr { env_map.set(kv.0, kv.1) }
+      // (one the station's variables name for http:// would be another way out than the account's)
+      for name in ["HTTP_PROXY", "http_proxy"] { env_map.set(name, proxy_url) }
       if let Some(t) = tz { if t != "" { env_map.set("TZ", t) } }
       Ok(())
     }

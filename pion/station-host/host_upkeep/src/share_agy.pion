@@ -175,6 +175,8 @@ fn agy_renew_in(w : World, t : host_runtime::CancelToken, had : base_codec::Json
       args.push("-u"); args.push("all_proxy")
       args.push("HTTPS_PROXY=" + proxy_url)
       args.push("https_proxy=" + proxy_url)
+      args.push("HTTP_PROXY=" + proxy_url)
+      args.push("http_proxy=" + proxy_url)
       args.push("NO_PROXY=127.0.0.1,localhost,::1")
       args.push("no_proxy=127.0.0.1,localhost,::1")
     }
