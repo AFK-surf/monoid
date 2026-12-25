@@ -1,0 +1,257 @@
+/// What this station keeps of a monoid.link room one of its sessions is in: a file of its own for each session,
+/// `<data>/link/<sha256 of the session>.json`, 0600 in a 0700 directory. The room's thread alone writes it once the
+/// room is made. It holds the agent's keys, so it goes nowhere: no copy, no move to another station, no backup.
+
+import "base_codec"
+import "crypto"
+import "link_agent"
+import "link_core"
+import "station_sys"
+
+/// A room's file is read whole; one larger than this is none of ours.
+let SAVED_MOST : Int64 = 4194304L
+
+pub struct Saved {
+  pub session : String
+  /// The request that made it, and the member who asked: only they enter or cancel it.
+  pub request : String
+  pub person : String
+  pub workspace : String
+  /// Its owner's language, as their app asked: what the agent is told of the room is in it.
+  pub lang : String
+  pub task : String
+  /// The signed name of the member who made the room, "" for none: the log has only the other's.
+  pub inviter_name : String
+  /// The chat's title as this station gave it: a chat renamed since is its person's.
+  pub title : String
+  /// Whether its member made the room, as their app says. The signed log decides (`room.pion` `makers_task`).
+  pub inviter : Bool
+  /// It takes the place of an agent of its person that was here before, as their app says.
+  pub again : Bool
+  /// The name the agent goes by in the room.
+  pub label : String
+  pub made_at : Int64
+  pub agent_id : String
+  pub sign_seed : Bytes
+  pub box_secret : Bytes
+  /// The invite it goes in with, "" until one is given.
+  pub mut token : String
+  /// The server took the invite: from here on the room is kept up by itself.
+  pub mut entered : Bool
+  /// It was let in once: another invite no longer takes its place.
+  pub mut inside : Bool
+  pub mut known : Option[(Int64, Bytes)]
+  pub mut keys : Array[(Int64, Bytes)]
+  /// The last message the agent was given, and the last entry of the room's log.
+  pub mut read : Option[link_agent::Cursor]
+  pub mut events_read : Int64
+  pub mut sender_seq : Int64
+  /// A message whose sending is not settled: its id, number, words and time.
+  pub mut draft : Option[link_agent::Draft]
+  /// The server took no message before the other side came in: the draft goes out once their agent is there to read it,
+  /// or one of them spoke.
+  pub mut waits_for_peer : Bool
+  /// The agent was told its first word, once and for all: that the other side's came in, or that it takes a place.
+  pub mut opened : Bool
+  /// It asked for something while the room stood still: it is woken as the room goes on.
+  pub mut turned_away : Bool
+  /// Why it is out for good, "" while it is not. Nothing secret is kept from then on.
+  pub mut out : String
+  pub mut out_at : Int64
+}
+
+pub fn Saved::new(
+  session~ : String, request~ : String, person~ : String, workspace~ : String, lang~ : String, task~ : String, inviter_name~ : String, title~ : String, inviter~ : Bool, again~ : Bool,
+  label~ : String, now_ms~ : Int64, agent_id~ : String, sign_seed~ : Bytes, box_secret~ : Bytes,
+) -> Saved {
+  Saved::{
+    session, request, person, workspace, lang, task, inviter_name, title, inviter, again, label, made_at: now_ms, agent_id, sign_seed, box_secret,
+    token: "", entered: false, inside: false, known: None, keys: [], read: None, events_read: -1L, sender_seq: 0L,
+    draft: None, waits_for_peer: false, opened: false, turned_away: false, out: "", out_at: 0L,
+  }
+}
+
+pub fn link_dir(data : String) -> String { data + "/link" }
+
+pub fn saved_path(data : String, session : String) -> String {
+  link_dir(data) + "/" + crypto::sha256_hex(session.to_bytes()) + ".json"
+}
+
+/// Out for good, and nothing secret left in it.
+pub fn Saved::leave(self : Saved, why : String, now_ms : Int64) -> Saved {
+  Saved::{
+    ..self, sign_seed: Bytes::new(0), box_secret: Bytes::new(0), agent_id: "", token: "", known: None, keys: [],
+    read: None, draft: None, waits_for_peer: false, out: if why == "" { "gone" } else { why }, out_at: now_ms,
+  }
+}
+
+fn b64(b : Bytes) -> base_codec::Json { base_codec::json_str(link_core::b64url_encode(b)) }
+
+fn text_of(j : base_codec::Json, key : String) -> String {
+  match base_codec::json_get(j, key) { Some(Str(s)) => s; _ => "" }
+}
+
+fn whole_of(j : base_codec::Json, key : String, none : Int64) -> Int64 {
+  match base_codec::json_get(j, key) { Some(Num(n, _)) => n.to_int64(); _ => none }
+}
+
+fn flag_of(j : base_codec::Json, key : String) -> Bool {
+  match base_codec::json_get(j, key) { Some(Bool(b)) => b; _ => false }
+}
+
+fn bytes_of(j : base_codec::Json, key : String) -> Option[Bytes] {
+  match base_codec::json_get(j, key) {
+    Some(Str(s)) => match link_core::b64url_decode(s) { Ok(b) => Some(b); Err(_) => None }
+    _ => None
+  }
+}
+
+pub fn Saved::to_json(self : Saved) -> String {
+  let f : Array[(String, base_codec::Json)] = [
+    ("session", base_codec::json_str(self.session)),
+    ("request", base_codec::json_str(self.request)),
+    ("person", base_codec::json_str(self.person)),
+    ("workspace", base_codec::json_str(self.workspace)),
+    ("lang", base_codec::json_str(self.lang)),
+    ("task", base_codec::json_str(self.task)),
+    ("inviterName", base_codec::json_str(self.inviter_name)),
+    ("title", base_codec::json_str(self.title)),
+    ("inviter", base_codec::json_bool(self.inviter)),
+    ("again", base_codec::json_bool(self.again)),
+    ("madeAt", base_codec::json_int64(self.made_at)),
+  ]
+  if self.out != "" {
+    f.push(("out", base_codec::json_str(self.out)))
+    f.push(("outAt", base_codec::json_int64(self.out_at)))
+    return base_codec::json_stringify(base_codec::json_obj(f)) + "\n"
+  }
+  f.push(("label", base_codec::json_str(self.label)))
+  f.push(("agentId", base_codec::json_str(self.agent_id)))
+  f.push(("signSeed", b64(self.sign_seed)))
+  f.push(("boxSecret", b64(self.box_secret)))
+  f.push(("token", base_codec::json_str(self.token)))
+  f.push(("entered", base_codec::json_bool(self.entered)))
+  f.push(("inside", base_codec::json_bool(self.inside)))
+  f.push(("opened", base_codec::json_bool(self.opened)))
+  f.push(("waitsForPeer", base_codec::json_bool(self.waits_for_peer)))
+  f.push(("turnedAway", base_codec::json_bool(self.turned_away)))
+  f.push(("eventsRead", base_codec::json_int64(self.events_read)))
+  f.push(("senderSeq", base_codec::json_int64(self.sender_seq)))
+  match self.known {
+    Some(k) => f.push(("known", base_codec::json_obj([("seq", base_codec::json_int64(k.0)), ("head", b64(k.1))])))
+    None => ()
+  }
+  let keys : Array[base_codec::Json] = []
+  for k in self.keys {
+    keys.push(base_codec::json_obj([("epoch", base_codec::json_int64(k.0)), ("key", b64(k.1))]))
+  }
+  f.push(("keys", base_codec::json_arr(keys)))
+  match self.read {
+    Some(c) => f.push(("read", base_codec::json_obj([("seq", base_codec::json_int64(c.seq)), ("hash", b64(c.hash))])))
+    None => ()
+  }
+  match self.draft {
+    Some(d) => f.push(("draft", base_codec::json_obj([
+      ("id", base_codec::json_str(d.client_msg_id)),
+      ("seq", base_codec::json_int64(d.sender_seq)),
+      ("text", base_codec::json_str(d.text)),
+      ("at", base_codec::json_int64(d.created_at_ms)),
+    ])))
+    None => ()
+  }
+  base_codec::json_stringify(base_codec::json_obj(f)) + "\n"
+}
+
+/// None for what is no room of ours: another shape, or one in the room with its keys missing.
+pub fn Saved::from_json(text : String) -> Option[Saved] {
+  let j = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => return None }
+  let session = text_of(j, "session")
+  if session == "" { return None }
+  let out = text_of(j, "out")
+  let sign_seed = bytes_of(j, "signSeed").unwrap_or(Bytes::new(0))
+  let box_secret = bytes_of(j, "boxSecret").unwrap_or(Bytes::new(0))
+  if out == "" && (sign_seed.length() != 32 || box_secret.length() != 32) { return None }
+  let label = text_of(j, "label")
+  let known = match base_codec::json_get(j, "known") {
+    Some(k) => match bytes_of(k, "head") { Some(h) => Some((whole_of(k, "seq", 0L), h)); None => return None }
+    None => None
+  }
+  let keys : Array[(Int64, Bytes)] = []
+  match base_codec::json_get(j, "keys") {
+    Some(Arr(items)) => {
+      for k in items {
+        match bytes_of(k, "key") { Some(b) => keys.push((whole_of(k, "epoch", 0L), b)); None => return None }
+      }
+    }
+    _ => ()
+  }
+  let read = match base_codec::json_get(j, "read") {
+    Some(c) => match bytes_of(c, "hash") {
+      Some(h) => Some(link_agent::Cursor::{ seq: whole_of(c, "seq", 0L), hash: h })
+      None => return None
+    }
+    None => None
+  }
+  let draft = match base_codec::json_get(j, "draft") {
+    Some(d) => Some(link_agent::Draft::{
+      client_msg_id: text_of(d, "id"),
+      sender_seq: whole_of(d, "seq", 0L),
+      text: text_of(d, "text"),
+      label,
+      created_at_ms: whole_of(d, "at", 0L),
+    })
+    None => None
+  }
+  Some(Saved::{
+    session, request: text_of(j, "request"), person: text_of(j, "person"), workspace: text_of(j, "workspace"),
+    lang: text_of(j, "lang"), task: text_of(j, "task"), inviter_name: text_of(j, "inviterName"), title: text_of(j, "title"), inviter: flag_of(j, "inviter"), again: flag_of(j, "again"), label, made_at: whole_of(j, "madeAt", 0L),
+    agent_id: text_of(j, "agentId"), sign_seed, box_secret, token: text_of(j, "token"),
+    entered: flag_of(j, "entered"), inside: flag_of(j, "inside"), known, keys, read,
+    events_read: whole_of(j, "eventsRead", -1L), sender_seq: whole_of(j, "senderSeq", 0L), draft,
+    opened: flag_of(j, "opened"), turned_away: flag_of(j, "turnedAway"), waits_for_peer: flag_of(j, "waitsForPeer"), out, out_at: whole_of(j, "outAt", 0L),
+  })
+}
+
+/// Kept on disk before it is acted on. False: nothing may go on as if it were.
+pub fn Saved::keep(self : Saved, data : String) -> Bool {
+  let dir = link_dir(data)
+  match station_sys::mkdir_mode(dir, mode=448) { Ok | AlreadyExists => (); _ => return false }
+  station_sys::write_file_atomic(saved_path(data, self.session), self.to_json().to_bytes(), mode=384)
+}
+
+pub fn saved_of(data : String, session : String) -> Option[Saved] {
+  let raw = match station_sys::read_file_strict_capped(saved_path(data, session), SAVED_MOST) {
+    Ok(b) => b
+    Err(_) => return None
+  }
+  match Saved::from_json(raw.to_string()) { Some(s) if s.session == session => Some(s); _ => None }
+}
+
+/// Out for good, written by the actor once the room's thread is over or where it never ran.
+pub fn leave_saved(data : String, session : String, why : String, now_ms : Int64) -> Unit {
+  match saved_of(data, session) {
+    Some(s) if s.out == "" => if !s.leave(why, now_ms).keep(data) { forget_saved(data, session) }
+    _ => ()
+  }
+}
+
+pub fn forget_saved(data : String, session : String) -> Unit {
+  let _ = station_sys::unlink(saved_path(data, session))
+}
+
+/// Every room kept here. A file that is none is left as it is and not listed.
+pub fn all_saved(data : String) -> Array[Saved] {
+  let out : Array[Saved] = []
+  for name in station_sys::read_dir(link_dir(data)).unwrap_or([]) {
+    if !name.ends_with(".json") { continue }
+    let raw = match station_sys::read_file_strict_capped(link_dir(data) + "/" + name, SAVED_MOST) {
+      Ok(b) => b
+      Err(_) => continue
+    }
+    match Saved::from_json(raw.to_string()) {
+      Some(s) if saved_path(data, s.session) == link_dir(data) + "/" + name => out.push(s)
+      _ => ()
+    }
+  }
+  out
+}

@@ -103,6 +103,7 @@ fn request_name(req : Request) -> String {
     Request::WordsOut(_, _) => "WordsOut"
     Request::TurnGone(_, _) => "TurnGone"
     Request::WarmBackground(_, _, _) => "WarmBackground"
+    Request::LinkSaid(_, _) => "LinkSaid"
     Request::Read(_, _) => "Read"
     Request::SteerRejected(_, _) => "SteerRejected"
     Request::Ended(_, _, _, _) => "Ended"

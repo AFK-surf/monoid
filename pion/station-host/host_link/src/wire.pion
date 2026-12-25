@@ -1,0 +1,88 @@
+/// The room's server over the station's own network door: one signed request at a time, and the socket that says when
+/// to look again. Everything taken from an answer is checked by link_agent.
+
+import "crypto"
+import "host_connects"
+import "host_runtime"
+import "json"
+import "link_agent"
+import "link_core"
+import "station_sys"
+
+let ASK_MS : Int = 20000
+
+/// `STILLFAIL_LINK_URL` moves the server for a test, and only to a loopback address; any other value is ignored.
+pub fn link_server_of(moved : String) -> String {
+  let s = moved.trim()
+  for host in ["http://127.0.0.1:", "http://localhost:", "http://[::1]:"] {
+    if s.starts_with(host) {
+      let port = s.slice(host.length(), s.length())
+      let digits = port.to_bytes()
+      let mut plain = digits.length() > 0 && digits.length() <= 5
+      for i in 0..<digits.length() { if digits[i].to_int() < 48 || digits[i].to_int() > 57 { plain = false } }
+      if plain { return s }
+    }
+  }
+  link_core::DEFAULT_SERVER_URL
+}
+
+pub fn link_server() -> String { link_server_of(station_sys::env_get("STILLFAIL_LINK_URL").unwrap_or("")) }
+
+fn socket_url(server : String) -> String {
+  if server.starts_with("https://") { "wss://" + server.slice(8, server.length()) + "/v1/ws" }
+  else { "ws://" + server.slice(7, server.length()) + "/v1/ws" }
+}
+
+struct Wire {
+  w : World
+  server : String
+  stop : host_runtime::CancelToken
+}
+
+fn random(n : Int) -> Result[Bytes, link_agent::AgentError] {
+  match station_sys::random_bytes(n) {
+    Ok(b) if b.length() == n => Ok(b)
+    _ => Err(link_agent::AgentError::Again("no randomness"))
+  }
+}
+
+fn Wire::send(self : Wire, ask : link_agent::Ask) -> Result[(Int, String), String] {
+  match host_connects::http_request_cancel(self.w, self.stop, ask.verb, self.server + ask.target, ask.headers, ask.body.to_string(), ASK_MS) {
+    Ok((status, body, _)) => Ok((status, body))
+    Err(e) => Err(e)
+  }
+}
+
+/// A read of the room. What the server refuses is asked again later like a failure of the network: a page of someone's
+/// between here and there says 403 or 404 as well, and only 410 says this agent is out.
+fn Wire::read(self : Wire, invite : link_agent::Invite, keys : link_agent::AgentKeys, target : String) -> Result[json::Json, link_agent::AgentError] {
+  let ask = link_agent::signed_ask(invite.link_id, keys, "GET", target, Bytes::new(0), clock_now_ms(self.w), random(16)?)?
+  match self.send(ask) {
+    Ok((status, body)) => match link_agent::answer_of(status, body) {
+      Err(Refused(m)) => Err(link_agent::AgentError::Again(m))
+      other => other
+    }
+    Err(e) => Err(link_agent::AgentError::Again(e))
+  }
+}
+
+/// The box of `epoch`'s key made for this agent; None where the server has none.
+fn Wire::key_box(self : Wire, invite : link_agent::Invite, keys : link_agent::AgentKeys, epoch : Int64) -> Result[Option[json::Json], link_agent::AgentError] {
+  let ask = link_agent::signed_ask(invite.link_id, keys, "GET", link_agent::epoch_target(invite, epoch), Bytes::new(0), clock_now_ms(self.w), random(16)?)?
+  match self.send(ask) {
+    Ok((status, body)) => {
+      if status == 404 && (match json::parse(body) { Ok(j) => j.get_str("code") == Some("not_found"); Err(_) => false }) { return Ok(None) }
+      match link_agent::answer_of(status, body) {
+        Ok(j) => Ok(Some(j))
+        Err(Refused(m)) => Err(link_agent::AgentError::Again(m))
+        Err(e) => Err(e)
+      }
+    }
+    Err(e) => Err(link_agent::AgentError::Again(e))
+  }
+}
+
+fn Wire::post(self : Wire, invite : link_agent::Invite, keys : link_agent::AgentKeys, target : String, body : String) -> Result[(Int, String), link_agent::AgentError] {
+  let ask = link_agent::signed_ask(invite.link_id, keys, "POST", target, body.to_bytes(), clock_now_ms(self.w), random(16)?)?
+  match self.send(ask) { Ok(r) => Ok(r); Err(e) => Err(link_agent::AgentError::Again(e)) }
+}
