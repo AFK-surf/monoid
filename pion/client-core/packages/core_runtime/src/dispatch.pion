@@ -499,7 +499,10 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       // (hidden, the app may be stopped at any time: what is written commits now, not at its deadline)
       if !shown && !sess.core.db.is_closed() {
         sess.core.flush_notices_saves()
-        let _ = sess.core.db.flush_soon()
+        sess.core.flush_heard_deferred_all()
+        if sess.core.db.flush_soon() is sql::SqlResult::Err(_) {
+          sess.core.sync_soon_losses_all()
+        }
       }
       // (and its log checkpointed a little after, if it stays hidden: wal_checkpoint.pion)
       wal_focus_moved(sess, shown)

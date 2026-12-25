@@ -394,7 +394,15 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       match self.cursor.to_keep() {
         Some(id) if !b.is_open() && self.heard_commit_timer.is_some() => {
           // Consume the id even when skipping, so a later marks reply cannot write it over another mirror's position.
-          if !self.heard_can_skip() { deferred_heard[0] = Some(id) }
+          if self.heard_can_skip() {
+            staged.deferred_id = Some(id)
+          } else {
+            deferred_heard[0] = Some(id)
+          }
+        }
+        Some(id) if b.is_open() && self.heard_commit_timer.is_some() && self.heard_saved_within_minute() => {
+          // Throttle station_heard writes across burst writes too; kept in memory for stop/hidden/outbox flush.
+          staged.deferred_id = Some(id)
         }
         Some(id) => match self.heard_keep_in_burst(b, staged, id) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -440,7 +448,11 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       sql::SqlResult::Err(e)
     }
     sql::SqlResult::Ok(applied) => {
-      if staged.wrote_position { self.heard_saved_now() }
+      if staged.wrote_position {
+        self.heard_saved_now()
+      } else if let Some(id) = staged.deferred_id {
+        self.mirror.heard_unflushed = Some((self.cursor, id))
+      }
       for change in letter_changes { change.publish(self) }
       self.note_sse_burst_written(burst_wrote[0])
       let after_entry = self.db.table_generation("entry")

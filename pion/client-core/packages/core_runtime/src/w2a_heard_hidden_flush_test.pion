@@ -1,0 +1,87 @@
+// R4 Wave 2A end-to-end `core_runtime` tests:
+//   - `client.focus` (`visible: false, focused: false`) flushes 60s-throttled `station_heard` cursors
+//     both while idle (1 COMMIT, 0s replay on reopen) and inside an already-open `soon_tx` (same 1 COMMIT)
+//   - read-only DB under hide performs 0 writes and emits no error
+
+import "sql"
+import "store"
+import "wire"
+
+fn w2a_count_commits(s : sqlite_shell::SqliteShell, from : Int) -> Int {
+  pf_count(s, from, fn(q : String) -> Bool { q == "COMMIT" })
+}
+
+test "w2a core_runtime hide flushes throttled station_heard when idle, co-staged, and ignores read-only" {
+  let f = pf_open(1)
+  let st = pf_address(1)
+  let db = f.sess.core.db
+  let ev = match f.sess.core.station_events(st) {
+    Some(v) => v
+    None => panic("missing station_events for " + st)
+  }
+  let _ = db.flush_soon()
+
+  // Seed initial cursor at af.1 and commit it.
+  let _ = match ev.apply_sse_batch([wire::Event::{ id: Some("af.1"), name: "workload", data: "{}" }]) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => panic("seed heard: " + e.message)
+  }
+  wc_after(f, 5000)
+  pf_must(store::heard_read(db, IT_WS1, st) == Some("af.1"), "seed af.1 committed")
+
+  // Burst within 50s throttles station_heard at af.2 while keeping the session write durable after 4000ms.
+  let gen0 = db.table_generation("session")
+  let _ = match ev.apply_sse_batch([wire::Event::{ id: Some("af.2"), name: "session", data: "{\"key\":\"s-w2a\",\"process\":\"running\",\"turns\":1,\"pending\":0,\"lastActiveAt\":1000}" }]) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => panic("burst af.2: " + e.message)
+  }
+  pf_must(db.table_generation("session") > gen0, "burst af.2 opened a real DB write")
+  wc_after(f, 4000)
+  pf_must(!db.has_soon_open(), "4000ms batch committed")
+  pf_must(store::heard_read(db, IT_WS1, st) == Some("af.1"), "disk cursor still throttled at af.1")
+
+  // Idle hide persists af.2 in exactly 1 COMMIT (0s replay on reopen).
+  let idle_start = f.s.ran.length()
+  wc_hide(9501)
+  pf_must(w2a_count_commits(f.s, idle_start) == 1, "expected 1 COMMIT on idle hide, got " + w2a_count_commits(f.s, idle_start).to_string())
+  pf_must(store::heard_read(db, IT_WS1, st) == Some("af.2"), "idle hide persisted af.2")
+
+  // Second throttled burst at af.3 rides an already-open soon_tx pref write on hide (still 1 COMMIT).
+  wc_show(9502)
+  let _ = match ev.apply_sse_batch([wire::Event::{ id: Some("af.3"), name: "session", data: "{\"key\":\"s-w2a\",\"process\":\"running\",\"turns\":2,\"pending\":0,\"lastActiveAt\":2000}" }]) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => panic("burst af.3: " + e.message)
+  }
+  wc_after(f, 4000)
+  pf_must(store::heard_read(db, IT_WS1, st) == Some("af.2"), "af.3 throttled")
+  let schedule = fn(_cb : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  match store::pref_put_soon_staged(db, IT_WS1, "links", "[[\"w2a\",\"1\"]]", schedule) {
+    sql::SqlResult::Err(e) => panic("stage links: " + e.message)
+    _ => ()
+  }
+  pf_must(db.has_soon_open(), "soon_tx open before co-staged hide")
+  let co_start = f.s.ran.length()
+  wc_hide(9503)
+  pf_must(w2a_count_commits(f.s, co_start) == 1, "expected 1 COMMIT on co-staged hide, got " + w2a_count_commits(f.s, co_start).to_string())
+  pf_must(store::heard_read(db, IT_WS1, st) == Some("af.3"), "co-staged hide persisted af.3")
+
+  // Read-only hide writes 0 SQL and emits no error; subsequent writable hide persists af.4.
+  wc_show(9504)
+  let _ = match ev.apply_sse_batch([wire::Event::{ id: Some("af.4"), name: "session", data: "{\"key\":\"s-w2a\",\"process\":\"running\",\"turns\":3,\"pending\":0,\"lastActiveAt\":3000}" }]) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => panic("burst af.4: " + e.message)
+  }
+  wc_after(f, 4000)
+  pf_must(store::heard_read(db, IT_WS1, st) == Some("af.3"), "af.4 throttled")
+  db.set_read_only(true)
+  pion_rt_test_emitted_clear()
+  let ro_start = f.s.ran.length()
+  wc_hide(9505)
+  pf_must(w2a_count_commits(f.s, ro_start) == 0 && emitted("\"err\"") == 0, "read-only hide wrote 0 SQL and no err")
+  db.set_read_only(false)
+  wc_show(9506)
+  wc_hide(9507)
+  pf_must(store::heard_read(db, IT_WS1, st) == Some("af.4"), "writable hide persisted af.4")
+
+  pf_close(f, "w2a hidden flush")
+}

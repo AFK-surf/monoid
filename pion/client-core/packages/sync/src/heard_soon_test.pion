@@ -117,13 +117,13 @@ test "heard: thread data and position commit or roll back together" {
   let start = sh.ran.length()
   heard_event(ev, 1, "thread", "{\"id\":7,\"entries\":[{\"n\":1,\"kind\":\"msg\",\"text\":\"first\"}]}")
   heard_check(heard_count(sh, start, "COMMIT") == 0 && heard_count(sh, start, "BEGIN IMMEDIATE") == 1, "deferred in one shared transaction")
-  heard_elapsed(core, 2000)
+  heard_elapsed(core, 4000)
   heard_check(heard_count(sh, start, "COMMIT") == 1 && heard_count(sh, start, "BEGIN IMMEDIATE") == 1, "just one transaction")
-  heard_check(heard_reopen(sh, "heard-thread") == Some("af.1"), "position committed at 2000ms")
+  heard_check(heard_reopen(sh, "heard-thread") == Some("af.1"), "position committed at 4000ms")
   sh.fail_commits = 1
   let next = wire::Event::{ id: Some("af.2"), name: "thread", data: "{\"id\":7,\"entries\":[{\"n\":2,\"kind\":\"msg\",\"text\":\"second\"}]}" }
   heard_check(ev.apply_sse_batch([next]) is sql::SqlResult::Ok(_), "buffered before deferred commit")
-  heard_elapsed(core, 2000)
+  heard_elapsed(core, 4000)
   heard_check(store::history_entry_numbers(core.db, OR_ST, 7) == [1], "second entry rolled back")
   heard_check(ev.last_event_id == Some("af.1") && ev.cursor.since() == Some("af.1"), "stream position restored")
   heard_check(heard_reopen(sh, "heard-thread") == Some("af.1"), "durable position restored")
@@ -619,7 +619,7 @@ fn heard_measure_stream(dense : Bool) -> Unit {
     let id = "af." + seq.to_string()
     if (dense && i % 10 == 9) || (!dense && i % 5 >= 3) {
       entries[j] += 1
-      heard_event(ev, seq, "thread", "{\"id\":7,\"entries\":[{\"n\":" + entries[j].to_string() + ",\"kind\":\"message\",\"text\":\"test\"}]}")
+      hb_apply(ev, id, "thread", "{\"id\":7,\"entries\":[{\"n\":" + entries[j].to_string() + ",\"kind\":\"message\",\"text\":\"test\"}]}")
     } else if i % 5 == 1 && j == 0 {
       hb_apply(ev, id, "overview-patch", "{\"set\":{\"machine\":{\"cpu\":" + i.to_string() + "}}}")
     } else if i % 5 == 2 {
@@ -644,8 +644,9 @@ fn heard_measure_stream(dense : Bool) -> Unit {
     heard_check(store::history_entry_numbers(db, ev.station, 7).length() == (if dense { 18 } else { 40 }), "complete history")
     heard_check(ev.cursor.since() == Some("af." + last.to_string()), "stream reached last event")
     let persisted = hb_reopen(sh, "heard-mixed", ev.heard_address()).unwrap_or("")
-    let written = if dense { 174 + 3 * j } else { 100 }
-    heard_check(store::cursor_up_to("af." + written.to_string(), persisted) && store::cursor_up_to(persisted, "af." + last.to_string()), "last write covered")
+    // Under b.is_open() 60s throttling, disk trails memory by at most one minute (10 sparse events or 60 dense events per station).
+    let floor = if dense { 120 } else { 89 }
+    heard_check(store::cursor_up_to("af." + floor.to_string(), persisted) && store::cursor_up_to(persisted, "af." + last.to_string()), "last write covered: " + persisted)
   }
   sh.dispose()
   for suffix in ["", "-wal", "-shm", "-journal"] {
@@ -673,11 +674,14 @@ test "heard: cadence a restart replays the skipped position before the next dura
       reopened.events
     } else { core.events }
     let other = batch_ok(sql::Sql::open(sh.sh, "heard-replay"))
-    heard_event(ev, 3, "thread", heard_thread_one().data)
+    hb_apply(ev, "af.3", "thread", heard_thread_one().data)
     heard_check(store::heard_read(other, "ws", OR_ST) == Some("af.1") && store::history_entry_numbers(other, OR_ST, 88) == [], "nothing visible early")
     batch_ok(ev.db.flush_soon())
-    heard_check(store::heard_read(other, "ws", OR_ST) == Some("af.3") && store::history_entry_numbers(other, OR_ST, 88) == [1], "entry and position together")
+    let expected = if restart { Some("af.2") } else { Some("af.1") }
+    heard_check(store::heard_read(other, "ws", OR_ST) == expected && store::history_entry_numbers(other, OR_ST, 88) == [1], "entry committed while throttled cursor trails safely")
+    ev.db.close()
     other.close()
+    let _ = restart
     sh.dispose()
   }
 }
@@ -739,16 +743,24 @@ test "heard: cadence mixed stream WAL and commits" {
   heard_measure_stream(true)
 }
 
-test "heard: cadence a write restarts the minute and switching accounts resets it" {
+test "heard: cadence a burst write stays throttled below 50s, piggybacks at 50s+, and switching accounts resets it" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "heard-before")
+  heard_check(MIRROR_FLUSH_MS == 4000 && HISTORY_FLUSH_MS == 4000 && TRANSCRIPT_FLUSH_MS == 4000 && MIRROR_FLUSH_MS < HEARD_FLUSH_MS, "4000ms margin under 5000ms")
   heard_event(core.events, 1, "workload")
-  heard_elapsed(core, 59000)
-  heard_event(core.events, 2, "thread", heard_thread_one().data)
+  heard_elapsed(core, 45000)
+  hb_apply(core.events, "af.2", "thread", heard_thread_one().data)
+  heard_elapsed(core, 4000)
+  heard_check(heard_reopen(sh, "heard-before") == Some("af.1") && store::history_entry_numbers(core.db, OR_ST, 88) == [1], "burst below 50s throttled station_heard")
   heard_elapsed(core, 2000)
-  hb_apply(core.events, "af.3", "workload", "{}")
-  heard_check(!core.db.has_soon_open() && heard_reopen(sh, "heard-before") == Some("af.2"), "write restarted the minute")
+  hb_apply(core.events, "af.3", "thread", "{\"id\":88,\"entries\":[{\"n\":2,\"thread\":88,\"kind\":\"message\",\"text\":\"two\"}]}")
+  heard_elapsed(core, 4000)
+  heard_check(heard_reopen(sh, "heard-before") == Some("af.3"), "burst at 51s piggybacked station_heard to avoid standalone commit")
+  heard_elapsed(core, 9000)
+  hb_apply(core.events, "af.4", "workload", "{}")
+  heard_elapsed(core, 5000)
+  heard_check(heard_reopen(sh, "heard-before") == Some("af.3"), "piggyback restarted the minute")
   sh.seed_empty_account("heard-after")
   let db = batch_ok(store::open_account_db(sh.sh, "heard-after")).db
   core.events.switch_db(db)
@@ -756,4 +768,113 @@ test "heard: cadence a write restarts the minute and switching accounts resets i
   batch_ok(db.flush_soon())
   heard_check(heard_reopen(sh, "heard-after") == Some("af.4"), "first position on new database")
   sh.dispose()
+}
+
+test "heard: cadence burst throttle flushes on stop, outbox reconcile, clears on rollback, and guards second mirror" {
+  // 1) Idle stop flushes throttled burst cursor (0s replay on reopen).
+  let rt1 = effect::Runtime::new()
+  let sh1 = sqlite_shell::SqliteShell::new(rt1)
+  let c1 = or_core(rt1, sh1, "heard-stop-throttle")
+  heard_event(c1.events, 1, "workload")
+  heard_elapsed(c1, 5000)
+  hb_apply(c1.events, "af.2", "thread", heard_thread_one().data)
+  heard_elapsed(c1, 4000)
+  heard_check(!c1.db.has_soon_open() && heard_reopen(sh1, "heard-stop-throttle") == Some("af.1"), "still throttled while running")
+  let stop_start = sh1.ran.length()
+  c1.stop()
+  heard_check(heard_count(sh1, stop_start, "COMMIT") == 1 && heard_reopen(sh1, "heard-stop-throttle") == Some("af.2"), "idle stop flushes throttled cursor in 1 COMMIT")
+  sh1.dispose()
+
+  // 2) Local outbox reconciliation promotes throttled burst cursor into the same immediate COMMIT.
+  let rt2 = effect::Runtime::new()
+  let sh2 = sqlite_shell::SqliteShell::new(rt2)
+  let c2 = or_core(rt2, sh2, "heard-outbox-throttle")
+  c2.events.set_viewer_email("lin@example.com")
+  heard_event(c2.events, 1, "workload")
+  heard_elapsed(c2, 5000)
+  let _ = batch_ok(c2.local_outbox.send_message(rt2, 88, "ck-w2a", "lin@example.com", "hi", 2000L))
+  batch_ok(c2.db.flush_soon())
+  let ob_start = sh2.ran.length()
+  hb_apply(c2.events, "af.2", "thread", "{\"id\":88,\"entries\":[{\"n\":1,\"thread\":88,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"hi\",\"clientKey\":\"ck-w2a\",\"at\":2001}]}")
+  heard_check(heard_count(sh2, ob_start, "COMMIT") == 1 && heard_reopen(sh2, "heard-outbox-throttle") == Some("af.2"), "outbox reconcile promotes throttled cursor in 1 COMMIT")
+  sh2.dispose()
+
+  // 3) Deferred batch rollback clears heard_unflushed before stop so disk never passes rolled-back data.
+  let rt3 = effect::Runtime::new()
+  let sh3 = sqlite_shell::SqliteShell::new(rt3)
+  let c3 = or_core(rt3, sh3, "heard-rb-throttle")
+  heard_event(c3.events, 1, "workload")
+  heard_elapsed(c3, 5000)
+  hb_apply(c3.events, "af.2", "thread", heard_thread_one().data)
+  heard_check(c3.events.mirror.heard_unflushed.is_some(), "unflushed held while pending")
+  sh3.fail_commits = 1
+  heard_elapsed(c3, 4000)
+  c3.stop()
+  heard_check(heard_reopen(sh3, "heard-rb-throttle") == Some("af.1") && store::history_entry_numbers(c3.db, OR_ST, 88) == [], "rollback cleared unflushed cursor before stop")
+  sh3.dispose()
+
+  // 4) Second mirror advancing or clearing (heard_reading) blocks stale heard_unflushed flush.
+  for forget in [false, true] {
+    let rt4 = effect::Runtime::new()
+    let sh4 = sqlite_shell::SqliteShell::new(rt4)
+    sh4.seed_empty_account("heard-pair-throttle")
+    let db = batch_ok(store::open_account_db(sh4.sh, "heard-pair-throttle")).db
+    let st = ResumedStation::new()
+    let core = ClientCore::new("ws", "b", rt4, db, st.transport(), fn() -> Unit {})
+    core.attach_station_transport("ws/b", st.transport(), workspace="ws")
+    let a = core.events
+    let b = match core.extra_events.get("ws/b") { Some(ev) => ev; None => panic("missing mirror") }
+    hb_apply(a, "b.1", "workload", "{}")
+    batch_ok(db.flush_soon())
+    hb_apply(a, "b.2", "thread", heard_thread_one().data)
+    batch_ok(db.flush_soon())
+    heard_check(hb_reopen(sh4, "heard-pair-throttle", "ws/b") == Some("b.1"), "a throttled b.2")
+    if forget {
+      let _ = b.heard_reading()
+    } else {
+      hb_apply(b, "b.3", "workload", "{}")
+    }
+    core.stop()
+    let expected = if forget { None } else { Some("b.3") }
+    heard_check(hb_reopen(sh4, "heard-pair-throttle", "ws/b") == expected, "stale unflushed did not overwrite second mirror")
+    sh4.dispose()
+  }
+
+  // 5) history_in_tx outbox flush stages heard_unflushed into the same immediate COMMIT.
+  let rt5 = effect::Runtime::new()
+  let sh5 = sqlite_shell::SqliteShell::new(rt5)
+  let c5 = or_core(rt5, sh5, "heard-hist-outbox")
+  c5.events.set_viewer_email("lin@example.com")
+  prb_exec(c5.db, "INSERT INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES ('ws/a', 7, 1, 1000, 0, 0, 1000, 1000, 'chat', 's1', '{\"id\":7}')")
+  heard_event(c5.events, 1, "workload")
+  heard_elapsed(c5, 5000)
+  hb_apply(c5.events, "af.2", "thread", heard_thread_one().data)
+  heard_elapsed(c5, 4000)
+  let _ = batch_ok(c5.local_outbox.send_message(rt5, 7, "ck-hist-1", "lin@example.com", "out", 3000L))
+  batch_ok(c5.db.flush_soon())
+  let h_start = sh5.ran.length()
+  let page = base_codec::json_parse("{\"last\":1000,\"entries\":[{\"n\":2,\"thread\":7,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"out\",\"clientKey\":\"ck-hist-1\",\"at\":3001}]}")
+  match page {
+    base_codec::JsonParseResult::Ok(j) => { let _ = c5.history_apply(OR_ST, HistoryRead::Entries(7, TRead::Range(2, 2, false)), 200, j) }
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  heard_check(heard_count(sh5, h_start, "COMMIT") == 1 && heard_reopen(sh5, "heard-hist-outbox") == Some("af.2"), "history outbox flush committed throttled cursor in 1 COMMIT")
+  sh5.dispose()
+
+  // 6) Multi-station idle stop flushes all stations' throttled cursors in 1 COMMIT.
+  let rt6 = effect::Runtime::new()
+  let sh6 = sqlite_shell::SqliteShell::new(rt6)
+  let c6 = or_core(rt6, sh6, "heard-multi-stop")
+  c6.attach_station_transport("ws/b", SimStation::new(rt6).transport(), workspace="ws")
+  let b6 = match c6.extra_events.get("ws/b") { Some(ev) => ev; None => panic("missing ws/b") }
+  heard_event(c6.events, 1, "workload")
+  heard_event(b6, 1, "workload")
+  heard_elapsed(c6, 5000)
+  hb_apply(c6.events, "af.2", "thread", heard_thread_one().data)
+  hb_apply(b6, "af.2", "thread", heard_thread_one().data)
+  heard_elapsed(c6, 4000)
+  let ms_start = sh6.ran.length()
+  c6.stop()
+  heard_check(heard_count(sh6, ms_start, "COMMIT") == 1 && hb_reopen(sh6, "heard-multi-stop", OR_ST) == Some("af.2") && hb_reopen(sh6, "heard-multi-stop", "ws/b") == Some("af.2"), "multi-station idle stop flushed both in 1 COMMIT")
+  sh6.dispose()
 }

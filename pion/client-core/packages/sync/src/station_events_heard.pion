@@ -12,9 +12,10 @@ import "store"
 
 // data.ts HEARD_FLUSH_MS. A shorter account deadline takes precedence.
 let HEARD_FLUSH_MS : Int = 5000
-// A station's mirror writes share one commit at most this late: as `TRANSCRIPT_FLUSH_MS`, under `HEARD_FLUSH_MS` and the
-// shell's `DB_WAIT`. A local outbox entry reconciled, `Burst::in_tx`, a stop and the app hidden commit at once.
-let MIRROR_FLUSH_MS : Int = 2000
+// A station's mirror writes share one commit at most this late: as `TRANSCRIPT_FLUSH_MS` and `HISTORY_FLUSH_MS`,
+// strictly under `HEARD_FLUSH_MS` (5000 ms) and leaving 1000 ms under the shell's `DB_WAIT_MS` (5000 ms) busy timeout.
+// A local outbox entry reconciled, `Burst::in_tx`, a stop and the app hidden commit at once.
+let MIRROR_FLUSH_MS : Int = 4000
 
 struct MirrorSoon {
   mut soon_batch : Int64
@@ -24,6 +25,7 @@ struct MirrorSoon {
   mut soon_losses : Int64
   mut pending_commit : Bool
   mut heard_saved : Option[(store::EventCursor, Int64)]
+  mut heard_unflushed : Option[(store::EventCursor, String)]
   mut should_flush_soon : () -> Bool
   mut on_stream_sql_fail : Option[() -> Unit]
 }
@@ -37,6 +39,7 @@ fn MirrorSoon::new(db : sql::Sql) -> MirrorSoon {
     soon_losses: db.soon_rollback_count(),
     pending_commit: false,
     heard_saved: None,
+    heard_unflushed: None,
     should_flush_soon: fn() -> Bool { false },
     on_stream_sql_fail: None,
   }
@@ -101,6 +104,7 @@ fn StationEvents::mirror_sync_soon_losses(self : StationEvents) -> Bool {
   }
   self.mirror.soon_losses = losses
   self.mirror.heard_saved = None
+  self.mirror.heard_unflushed = None
   self.clear_overview_baselines(clear_disk=false)
   self.rd.let_go_kept()
   self.replay_reset_from_sqlite()
@@ -142,7 +146,7 @@ fn StationEvents::handle_deferred_commit_loss_if_any(self : StationEvents) -> Bo
   true
 }
 
-fn ClientCore::sync_soon_losses_all(self : ClientCore) -> Unit {
+pub fn ClientCore::sync_soon_losses_all(self : ClientCore) -> Unit {
   self.events.heard_sync_soon_losses()
   self.events.handle_deferred_commit_loss()
   for station in self.extra_events.keys() {
@@ -215,6 +219,7 @@ fn StationEvents::mirror_in_tx_held[T](
           if burst.committed() > 0 && self.db.has_soon_open() {
             self.mirror_note_pending()
             if (self.mirror.should_flush_soon)() {
+              let _ = self.stage_heard_deferred(false)
               match self.db.flush_soon() {
                 sql::SqlResult::Err(e) => {
                   let _ = self.handle_deferred_commit_loss_if_any()
@@ -238,10 +243,11 @@ struct HeardStaged {
   nested : Bool
   mut wrote_position : Bool
   mut id : Option[String]
+  mut deferred_id : Option[String]
 }
 
 fn HeardStaged::new(db : sql::Sql) -> HeardStaged {
-  HeardStaged::{ nested: db.in_savepoint(), wrote_position: false, id: None }
+  HeardStaged::{ nested: db.in_savepoint(), wrote_position: false, id: None, deferred_id: None }
 }
 
 /// The position a burst writes down with what its events changed: held (`staged`) where it can be, else written in
@@ -255,11 +261,29 @@ fn StationEvents::heard_keep_in_burst(self : StationEvents, b : sql::Burst, stag
 }
 
 /// What `mirror_in_tx` runs once the burst's savepoint is released: the position it held, held for the batch.
+/// When the batch is about to be flushed immediately (`should_flush_soon`, e.g. local outbox reconciliation),
+/// also promote a 60s-throttled position into the same commit so the disk cursor moves with the reconciled write.
 fn StationEvents::heard_released(self : StationEvents, staged : HeardStaged) -> () -> sql::SqlResult[Unit] {
   fn() -> sql::SqlResult[Unit] {
     match staged.id {
-      Some(id) => store::heard_stage_in_soon(self.db, self.workspace, self.heard_address(), id)
-      None => sql::SqlResult::Ok(())
+      Some(id) => {
+        self.mirror.heard_unflushed = None
+        store::heard_stage_in_soon(self.db, self.workspace, self.heard_address(), id)
+      }
+      None => match staged.deferred_id {
+        Some(id) if (self.mirror.should_flush_soon)() => {
+          match store::heard_stage_in_soon(self.db, self.workspace, self.heard_address(), id) {
+            sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => {
+              staged.wrote_position = true
+              staged.deferred_id = None
+              self.mirror.heard_unflushed = None
+              sql::SqlResult::Ok(())
+            }
+          }
+        }
+        _ => sql::SqlResult::Ok(())
+      }
     }
   }
 }
@@ -373,6 +397,7 @@ pub fn StationEvents::heard_reading(self : StationEvents) -> Int {
   self.heard_readings.clear()
   self.heard_pending_commit = false
   self.mirror.heard_saved = None
+  self.mirror.heard_unflushed = None
   self.cursor.reading()
   self.cursor.restored = false
   self.handoff.restored_shared_pending = false
@@ -463,23 +488,111 @@ fn StationEvents::heard_write(self : StationEvents, keep : Option[String]) -> Un
 
 fn StationEvents::heard_forget_kept(self : StationEvents) -> Unit {
   self.mirror.heard_saved = None
+  self.mirror.heard_unflushed = None
   self.cursor.forget_kept()
 }
 
 // A database switch replaces the cursor. Its first position must be saved even at the same clock tick.
-fn StationEvents::heard_can_skip(self : StationEvents) -> Bool {
-  if self.db.has_soon_open() { return false }
+// Empty bursts throttle for a full 60s; open write bursts piggyback in the last 10s (50s..60s) so an already-open
+// transaction refreshes the cursor instead of triggering a standalone workload commit seconds later.
+let HEARD_IDLE_THROTTLE_MS : Int64 = 60000L
+let HEARD_BURST_THROTTLE_MS : Int64 = 50000L
+
+fn StationEvents::heard_saved_within(self : StationEvents, window_ms : Int64) -> Bool {
   match self.mirror.heard_saved {
     Some((cursor, at)) if physical_equal(cursor, self.cursor) => {
       let elapsed = self.db.shell.rt.now() - at
-      elapsed >= 0L && elapsed < 60000L
+      elapsed >= 0L && elapsed < window_ms
     }
     _ => false
   }
 }
 
+fn StationEvents::heard_saved_within_minute(self : StationEvents) -> Bool {
+  self.heard_saved_within(HEARD_BURST_THROTTLE_MS)
+}
+
+fn StationEvents::heard_can_skip(self : StationEvents) -> Bool {
+  if self.db.has_soon_open() { return false }
+  self.heard_saved_within(HEARD_IDLE_THROTTLE_MS)
+}
+
 fn StationEvents::heard_saved_now(self : StationEvents) -> Unit {
   self.mirror.heard_saved = Some((self.cursor, self.db.shell.rt.now()))
+  self.mirror.heard_unflushed = None
+}
+
+/// Stage a 60s-throttled `station_heard` cursor into the open batch (or open one when `write_if_idle` is true)
+/// so app-hide, stop and outbox flushes persist the latest position with 0s replay on normal shutdown/backgrounding.
+fn StationEvents::stage_heard_deferred(self : StationEvents, write_if_idle : Bool) -> sql::SqlResult[Unit] {
+  if self.db.is_closed() || self.db.is_read_only() || self.heard_held() || self.cursor.busy() || self.cursor.has_owed() {
+    return sql::SqlResult::Ok(())
+  }
+  let id = match self.mirror.heard_unflushed {
+    Some((cursor, id)) if physical_equal(cursor, self.cursor) => id
+    Some(_) => {
+      self.mirror.heard_unflushed = None
+      return sql::SqlResult::Ok(())
+    }
+    None => return sql::SqlResult::Ok(())
+  }
+  let has_open = self.db.has_soon_open()
+  if !has_open && !write_if_idle {
+    return sql::SqlResult::Ok(())
+  }
+  // Never regress a newer cursor written by another mirror of the same address or resurrect one cleared by reading.
+  match store::heard_read(self.db, self.workspace, self.heard_address()) {
+    Some(existing) if store::cursor_up_to(id, existing) => {
+      self.mirror.heard_unflushed = None
+      return sql::SqlResult::Ok(())
+    }
+    None if self.mirror.heard_saved.is_some() => {
+      self.mirror.heard_unflushed = None
+      return sql::SqlResult::Ok(())
+    }
+    _ => ()
+  }
+  if has_open {
+    match store::heard_stage_in_soon(self.db, self.workspace, self.heard_address(), id) {
+      sql::SqlResult::Err(e) => {
+        self.heard_forget_kept()
+        sql::SqlResult::Err(e)
+      }
+      sql::SqlResult::Ok(_) => {
+        self.heard_soon_losses = self.db.soon_rollback_count()
+        self.heard_pending_commit = true
+        self.heard_saved_now()
+        sql::SqlResult::Ok(())
+      }
+    }
+  } else {
+    match self.heard_store(id) {
+      sql::SqlResult::Err(e) => {
+        self.heard_forget_kept()
+        sql::SqlResult::Err(e)
+      }
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    }
+  }
+}
+
+/// Stage every station's 60s-throttled `station_heard` cursor before an explicit `flush_soon()` (app hidden, stop, or
+/// outbox reconciliation). Syncs prior deferred rollback losses first so rolled-back batches can never advance disk.
+pub fn ClientCore::flush_heard_deferred_all(self : ClientCore, write_if_idle : Bool = true) -> Unit {
+  if self.db.is_closed() || self.db.is_read_only() {
+    return
+  }
+  self.sync_soon_losses_all()
+  if self.events.db.id == self.db.id {
+    let _ = self.events.stage_heard_deferred(write_if_idle)
+  }
+  for station in self.extra_events.keys() {
+    if let Some(ev) = self.extra_events.get(station) {
+      if ev.db.id == self.db.id {
+        let _ = ev.stage_heard_deferred(write_if_idle)
+      }
+    }
+  }
 }
 
 fn StationEvents::heard_store(self : StationEvents, id : String) -> sql::SqlResult[Unit] {

@@ -10,7 +10,7 @@ import "store"
 let ENTRY_SPAN_CACHE_LIMIT : Int = 32768
 // The account's background cache writes share its mirror's deadline (`MIRROR_FLUSH_MS`): the earliest deadline of a
 // shared deferred commit wins, so a shorter one here would commit every station's mirror writes as early.
-let HISTORY_FLUSH_MS : Int = 2000
+let HISTORY_FLUSH_MS : Int = 4000
 
 fn history_commit_timer(rt : effect::Runtime) -> ((() -> Unit) -> (() -> Unit)) {
   fn(mark_due : () -> Unit) -> (() -> Unit) {
@@ -95,8 +95,12 @@ fn ClientCore::history_in_tx[T](self : ClientCore, f : (sql::Burst) -> sql::SqlR
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(out) => {
       if self.local_outbox.has_staged_pending() {
+        self.flush_heard_deferred_all(write_if_idle=false)
         match self.db.flush_soon() {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Err(e) => {
+            self.sync_soon_losses_all()
+            return sql::SqlResult::Err(e)
+          }
           sql::SqlResult::Ok(_) => ()
         }
       }

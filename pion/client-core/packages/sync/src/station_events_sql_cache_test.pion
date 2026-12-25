@@ -139,7 +139,7 @@ fn sqc_wave(core : ClientCore, n : Int) -> Unit {
   }
 }
 
-test "real SQLite: mirror writes at 0, 500 and 1200ms share one COMMIT at 2000ms" {
+test "real SQLite: mirror writes at 0, 500 and 1200ms share one COMMIT at 4000ms" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = sqc_core(rt, sh, "sqc-mirror")
@@ -149,10 +149,10 @@ test "real SQLite: mirror writes at 0, 500 and 1200ms share one COMMIT at 2000ms
   sqc_wave(core, 2)
   heard_elapsed(core, 700)
   sqc_wave(core, 3)
-  heard_elapsed(core, 799)
-  sqc_must(sqc_count(sh, start, sqc_commit) == 0, "no COMMIT before 2000ms, got " + sqc_count(sh, start, sqc_commit).to_string())
+  heard_elapsed(core, 2799)
+  sqc_must(sqc_count(sh, start, sqc_commit) == 0, "no COMMIT before 4000ms, got " + sqc_count(sh, start, sqc_commit).to_string())
   heard_elapsed(core, 1)
-  sqc_must(sqc_count(sh, start, sqc_commit) == 1, "one COMMIT at 2000ms, got " + sqc_count(sh, start, sqc_commit).to_string())
+  sqc_must(sqc_count(sh, start, sqc_commit) == 1, "one COMMIT at 4000ms, got " + sqc_count(sh, start, sqc_commit).to_string())
   let other = prb_open(sh, "sqc-mirror")
   sqc_must(prb_count(other, "SELECT count(*) FROM entry WHERE station = 'ws/a' AND thread = 9") == 3, "all three waves durable")
   other.close()

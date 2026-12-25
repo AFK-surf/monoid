@@ -203,11 +203,12 @@ test "row watermark: the replay head confirms overlays while an overview after r
   ch_must(box.chat_overlays(st, None).length() == 0, "replay covers the overlay")
   ch_must(core.events.last_event_id == Some("abcdef.51") && core.events.cursor.since() == Some("abcdef.51"), "resume only from a received frame")
   let _ = batch_ok(core.db.flush_soon())
-  ch_must(store::heard_read(core.db, core.events.workspace, core.events.heard_address()) == Some("abcdef.51"), "durable resume position")
+  ch_must(store::heard_read(core.db, core.events.workspace, core.events.heard_address()) == Some("abcdef.50"), "throttled resume position kept within 60s")
   (next.on_chunk)("id: abcdef.55\nevent: overview\ndata: {}\n\n".to_bytes())
   let _ = rt.run_ready()
   ch_must(core.events.last_event_id == Some("abcdef.55") && core.events.cursor.since() == Some("abcdef.55"), "overview received")
   core.stop()
+  ch_must(store::heard_read(core.db, core.events.workspace, core.events.heard_address()) == Some("abcdef.55"), "durable resume position flushed on stop")
 }
 
 test "row watermark: a headerless unpin supersedes a watermarked pin before unrelated rows arrive" {
