@@ -7,6 +7,7 @@ import "words"
 // Strings here are UTF-8; where JavaScript counts UTF-16 units or code points, so do these.
 
 import "base_codec"
+import "core_bus"
 import "regex"
 import "views"
 
@@ -269,24 +270,58 @@ pub fn thing_words_of(message : base_codec::Json) -> String {
   if pts.length() > 120 { tg_points_slice(words, pts, 0, 120) + "…" } else { words }
 }
 
-/// A message's part in a thing: when it was said, by whom, the message.
-fn tg_said(m : base_codec::Json, seq : Double) -> Array[(String, base_codec::Json)] {
-  let by = match cj_get(cj_at(m, "by"), "name") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => match cj_get(m, "authorName") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
-  }
-  [
-    ("seq", base_codec::json_num(seq)),
-    ("createdAt", match cj_get(m, "createdAt") { Some(base_codec::Json::Num(n, r)) => base_codec::Json::Num(n, r); _ => base_codec::json_null() }),
-    ("by", base_codec::json_str(by)),
-  ]
+/// A thing as its chat keeps it: its row but for the words of the moment (`created_ago`, `updated_ago`), when its message
+/// was said, what that says, and when a pull request last changed (0 where not known).
+pub struct SaidThing {
+  row : core_bus::TypedChatThing
+  at : Option[Double]
+  words : String
+  updated : Double
 }
 
-fn tg_obj(fields : Array[(String, base_codec::Json)]) -> base_codec::Json {
-  base_codec::json_obj(fields)
+/// Finite number `k` of `v`, else 0 (JSON says no other).
+fn tg_num(v : base_codec::Json, k : String) -> Double {
+  match cj_num(v, k) { Some(n) if n.is_finite() => n; _ => 0.0 }
+}
+
+fn tg_text(v : base_codec::Json, k : String) -> String { cj_text(v, k).unwrap_or("") }
+
+/// Thing `key` as message `m` (its number `seq`) says it: by whom and when.
+fn tg_said(m : base_codec::Json, seq : Double, key : String, words : String) -> SaidThing {
+  let row = core_bus::TypedChatThing::{
+    key, seq, by: cj_string(cj_at(m, "by"), "name").unwrap_or(tg_text(m, "authorName")), url: "", site: "", title: "", repository: "",
+    number: 0, count: 0, state: "", checks_failed: 0, created_ago: "", updated_ago: "", file: None,
+  }
+  SaidThing::{ row, at: cj_num(m, "createdAt"), words, updated: 0.0 }
+}
+
+/// Attachment `f` as a thing's file.
+fn tg_file(f : base_codec::Json) -> core_bus::TypedThingFile {
+  core_bus::TypedThingFile::{
+    name: tg_text(f, "name"), path: tg_text(f, "path"), size: tg_num(f, "size"), width: tg_num(f, "width"), height: tg_num(f, "height"),
+    thumbhash: tg_text(f, "thumbhash"), owner: tg_text(f, "owner"), upload: tg_text(f, "upload"), duration: tg_num(f, "duration"),
+    frames: tg_num(f, "frames").to_int(), held: cj_true(f, "held"),
+  }
+}
+
+/// A link's or a pull request's address.
+pub fn SaidThing::url(self : SaidThing) -> String { self.row.url }
+
+/// A pull request with what its `card` (`linkPreview`) says of it.
+pub fn SaidThing::with_card(self : SaidThing, card : base_codec::Json) -> SaidThing {
+  if cj_text(card, "kind") != Some("github_pull_request") { return self }
+  let row = core_bus::TypedChatThing::{
+    ..self.row, title: tg_text(card, "title"), state: tg_text(card, "state"), checks_failed: tg_num(cj_at(card, "checks"), "failed").to_int(),
+  }
+  SaidThing::{ ..self, row, updated: tg_num(card, "updatedAt") }
+}
+
+/// Its row, its times in words by clock `c`.
+fn SaidThing::shown(self : SaidThing, c : PresentClock) -> core_bus::TypedChatThing {
+  let ago = fn(ms : Double) -> String {
+    if ms > 0.0 { views::format_relative_time(ms.floor().to_int64(), c.now, c.offset_min, c.lang) } else { "" }
+  }
+  core_bus::TypedChatThing::{ ..self.row, created_ago: ago(self.at.unwrap_or(0.0)), updated_ago: ago(self.updated) }
 }
 
 /// Latest mention first, one slot per distinct link. Repeating a link
@@ -294,7 +329,7 @@ fn tg_obj(fields : Array[(String, base_codec::Json)]) -> base_codec::Json {
 struct Mention {
   mut newer : Int
   mut older : Int
-  mut value : base_codec::Json
+  mut value : SaidThing
 }
 
 struct Mentions {
@@ -307,14 +342,14 @@ fn Mentions::new() -> Mentions {
   Mentions::{ by_key: Map::new(), slots: [], latest: -1 }
 }
 
-fn Mentions::get(self : Mentions, key : String) -> Option[base_codec::Json] {
+fn Mentions::get(self : Mentions, key : String) -> Option[core_bus::TypedChatThing] {
   match self.by_key.get(key) {
-    Some(i) => Some(self.slots[i].value)
+    Some(i) => Some(self.slots[i].value.row)
     None => None
   }
 }
 
-fn Mentions::put(self : Mentions, key : String, value : base_codec::Json) -> Unit {
+fn Mentions::put(self : Mentions, key : String, value : SaidThing) -> Unit {
   let i = match self.by_key.get(key) {
     Some(i) => {
       let slot = self.slots[i]
@@ -337,8 +372,8 @@ fn Mentions::put(self : Mentions, key : String, value : base_codec::Json) -> Uni
   self.latest = i
 }
 
-fn Mentions::values(self : Mentions) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
+fn Mentions::values(self : Mentions) -> Array[SaidThing] {
+  let out : Array[SaidThing] = []
   let mut i = self.latest
   while i >= 0 {
     out.push(self.slots[i].value)
@@ -347,18 +382,11 @@ fn Mentions::values(self : Mentions) -> Array[base_codec::Json] {
   out
 }
 
-/// A chat's things from its messages (oldest first, as its page draws them), each kind the latest first (`thingsOf`).
-pub fn things_of(messages : Array[base_codec::Json]) -> (Array[base_codec::Json], Array[base_codec::Json], Array[base_codec::Json], Array[base_codec::Json]) {
-  let all = Things::new()
-  all.append(messages)
-  all.values()
-}
-
 /// Only the owning chat appends. Values contain new arrays and immutable items,
 /// so a repeated link and a card update cannot change earlier pages.
 pub struct Things {
-  media : Array[base_codec::Json]
-  files : Array[base_codec::Json]
+  media : Array[SaidThing]
+  files : Array[SaidThing]
   links : Mentions
   pulls : Mentions
 }
@@ -367,193 +395,110 @@ pub fn Things::new() -> Things {
   Things::{ media: [], files: [], links: Mentions::new(), pulls: Mentions::new() }
 }
 
+/// Its things of `messages` (after those it has, the oldest first, as its page draws them) put with the others (`thingsOf`).
 pub fn Things::append(self : Things, messages : Array[base_codec::Json]) -> Unit {
-  let media = self.media
-  let files = self.files
-  let links = self.links
-  let pulls = self.pulls
   for m in messages {
-    let seq = match cj_get(m, "seq") {
-      Some(base_codec::Json::Num(n, _)) => n
-      _ => continue
-    }
+    let seq = match cj_num(m, "seq") { Some(n) => n; None => continue }
     let atts = cj_arr(m, "attachments")
     let words = if atts.length() > 0 { thing_words_of(m) } else { "" }
     for f in atts {
-      let name = match cj_get(f, "name") {
-        Some(base_codec::Json::Str(s)) => s
-        _ => continue
-      }
-      if !cj_is_obj(f) {
-        continue
-      }
-      let path = match cj_get(f, "path") {
-        Some(base_codec::Json::Str(s)) => s
-        _ => name
-      }
-      let fields = tg_said(m, seq)
-      fields.push(("key", base_codec::json_str(ch_num_text(seq) + "/" + path)))
-      fields.push(("file", f))
-      if words.length() > 0 {
-        fields.push(("words", base_codec::json_str(words)))
-      }
-      if is_media_name(name) { media.push(tg_obj(fields)) } else { files.push(tg_obj(fields)) }
+      let name = match cj_string(f, "name") { Some(s) => s; None => continue }
+      let said = tg_said(m, seq, ch_num_text(seq) + "/" + cj_string(f, "path").unwrap_or(name), words)
+      let kind = if is_media_name(name) { self.media } else { self.files }
+      kind.push(SaidThing::{ ..said, row: core_bus::TypedChatThing::{ ..said.row, file: Some(tg_file(f)) } })
     }
     for lw in links_of(m) {
       let (url, lwords) = lw
-      match pull_of(url) {
-        Some((repo, number)) => {
-          let key = mn_lower(repo) + "#" + number.to_string()
-          let count = match pulls.get(key) {
-            Some(was) => match cj_num(was, "count") { Some(c) => c; None => 0.0 }
-            None => 0.0
-          }
-          let fields = tg_said(m, seq)
-          fields.push(("key", base_codec::json_str(key)))
-          fields.push(("url", base_codec::json_str("https://github.com/" + repo + "/pull/" + number.to_string())))
-          fields.push(("repository", base_codec::json_str(repo)))
-          fields.push(("number", base_codec::json_int64(number)))
-          fields.push(("peek", base_codec::json_str("pull")))
-          fields.push(("count", base_codec::json_num(count + 1.0)))
-          pulls.put(key, tg_obj(fields))
-          continue
+      let pull = pull_of(url)
+      let key = match pull { Some(p) => mn_lower(p.0) + "#" + p.1.to_string(); None => link_key(url) }
+      let kind = if pull.is_some() { self.pulls } else { self.links }
+      let was = kind.get(key)
+      let count = (match was { Some(w) => w.count; None => 0 }) + 1
+      let said = tg_said(m, seq, key, "")
+      let row = match pull {
+        Some((repo, number)) => core_bus::TypedChatThing::{
+          ..said.row, url: "https://github.com/" + repo + "/pull/" + number.to_string(), repository: repo, number: number.to_int(), count,
         }
-        None => ()
-      }
-      let key = link_key(url)
-      let was = links.get(key)
-      let title = if lwords.length() > 0 && link_key(lwords) != key && lwords != url {
-        lwords
-      } else {
-        match was {
-          Some(w) => match cj_text(w, "title") { Some(t) => t; None => "" }
-          None => ""
+        None => {
+          let title = if lwords.length() > 0 && link_key(lwords) != key && lwords != url { lwords } else { match was { Some(w) => w.title; None => "" } }
+          core_bus::TypedChatThing::{ ..said.row, url, site: site_of(url), title, count }
         }
       }
-      let count = match was {
-        Some(w) => match cj_num(w, "count") { Some(c) => c; None => 0.0 }
-        None => 0.0
-      }
-      let fields = tg_said(m, seq)
-      fields.push(("key", base_codec::json_str(key)))
-      fields.push(("url", base_codec::json_str(url)))
-      fields.push(("site", base_codec::json_str(site_of(url))))
-      if title.length() > 0 {
-        fields.push(("title", base_codec::json_str(title)))
-      }
-      match views::link_to(url) {
-        Some(to) => match cj_get(to, "peek") {
-          Some(base_codec::Json::Str(p)) => if p.length() > 0 {
-            fields.push(("peek", base_codec::json_str(p)))
-          }
-          _ => ()
-        }
-        None => ()
-      }
-      fields.push(("count", base_codec::json_num(count + 1.0)))
-      links.put(key, tg_obj(fields))
+      kind.put(key, SaidThing::{ ..said, row })
     }
   }
 }
 
-pub fn Things::values(self : Things) -> (Array[base_codec::Json], Array[base_codec::Json], Array[base_codec::Json], Array[base_codec::Json]) {
-  let media = self.media
-  let files = self.files
-  let links = self.links
-  let pulls = self.pulls
-  let rev = fn(xs : Array[base_codec::Json]) -> Array[base_codec::Json] {
-    let out : Array[base_codec::Json] = []
-    let mut i = xs.length() - 1
-    while i >= 0 {
-      out.push(xs[i])
-      i -= 1
+/// Its pull requests, the latest first.
+pub fn Things::pulls(self : Things) -> Array[SaidThing] { self.pulls.values() }
+
+/// `things` that have every one of `words` (lower case) in what the page says of them (`thingsHaving`), each as `made`.
+fn things_having[T](things : Array[SaidThing], words : Array[String], made : (SaidThing) -> T) -> Array[T] {
+  let out : Array[T] = []
+  for t in things {
+    let r = t.row
+    let mut all = true
+    if words.length() > 0 {
+      let name = match r.file { Some(f) => f.name; None => "" }
+      let said = mn_lower(ph_join([name, t.words, r.title, r.url, r.repository, if r.repository != "" { "#" + r.number.to_string() } else { "" }], " "))
+      for w in words {
+        if !said.contains(w) {
+          all = false
+          break
+        }
+      }
     }
+    if all { out.push(made(t)) }
+  }
+  out
+}
+
+/// Pictures and videos (`media`, the latest first) by the day (its heading) and the message (its time) they were sent: a
+/// day for each run of them said on it, a message's in the order it has them (`mediaDays`).
+fn media_days(media : Array[SaidThing], c : PresentClock) -> core_bus::Rows[core_bus::TypedThingDay] {
+  let day = fn(t : SaidThing) -> String {
+    match t.at { Some(ms) => views::format_day_label(ms.floor().to_int64(), c.now, c.offset_min, c.lang); None => "" }
+  }
+  let out : Array[core_bus::TypedThingDay] = []
+  let mut i = 0
+  while i < media.length() {
+    let heading = day(media[i])
+    let groups : Array[core_bus::TypedThingGroup] = []
+    while i < media.length() && day(media[i]) == heading {
+      let first = media[i]
+      let items : Array[core_bus::TypedChatThing] = []
+      while i < media.length() && (items.length() == 0 || media[i].row.seq == first.row.seq) {
+        items.push(media[i].shown(c))
+        i += 1
+      }
+      items.reverse()
+      let clock = match first.at { Some(ms) => views::format_clock(ms.floor().to_int64(), c.offset_min); None => "" }
+      groups.push(core_bus::TypedThingGroup::{ clock, by: first.row.by, words: first.words, items: core_bus::Rows::of(items) })
+    }
+    out.push(core_bus::TypedThingDay::{ day: heading, groups: core_bus::Rows::of(groups) })
+  }
+  core_bus::Rows::of(out)
+}
+
+/// What was said in a chat besides words (`#chatThings`), each kind those that have every word of `q`; its pull requests
+/// `pulls`, as their cards say them (`SaidThing::with_card`).
+pub fn chat_things_view(whole : Bool, things : Things, pulls : Array[SaidThing], q : String, c : PresentClock) -> core_bus::TypedChatThingsView {
+  let words = search_terms(q)
+  let latest = fn(xs : Array[SaidThing]) -> Array[SaidThing] {
+    let out = xs.copy()
+    out.reverse()
     out
   }
-  (rev(media), rev(files), links.values(), pulls.values())
-}
-
-/// Those of `things` that have every one of `words` (lower case) in what the page says of them (`thingsHaving`).
-pub fn things_having(things : Array[base_codec::Json], words : Array[String]) -> Array[base_codec::Json] {
-  if words.length() == 0 {
-    return things
+  let rows = fn(xs : Array[SaidThing]) -> core_bus::Rows[core_bus::TypedChatThing] {
+    core_bus::Rows::of(things_having(xs, words, fn(t : SaidThing) -> core_bus::TypedChatThing { t.shown(c) }))
   }
-  let out : Array[base_codec::Json] = []
-  for t in things {
-    let parts : Array[String] = []
-    match cj_get(cj_at(t, "file"), "name") {
-      Some(base_codec::Json::Str(s)) => parts.push(s)
-      _ => ()
-    }
-    for k in ["words", "title", "url", "repository"] {
-      match cj_get(t, k) {
-        Some(base_codec::Json::Str(s)) => parts.push(s)
-        _ => ()
-      }
-    }
-    match cj_get(t, "number") {
-      Some(base_codec::Json::Num(n, _)) => parts.push("#" + ch_num_text(n))
-      _ => ()
-    }
-    let said = mn_lower(ph_join(parts, " "))
-    let mut all = true
-    for w in words {
-      if !said.contains(w) {
-        all = false
-        break
-      }
-    }
-    if all {
-      out.push(t)
-    }
+  let links = things.links.values()
+  core_bus::TypedChatThingsView::{
+    whole,
+    counts: core_bus::TypedThingCounts::{ media: things.media.length(), files: things.files.length(), links: links.length(), pulls: pulls.length() },
+    files: rows(latest(things.files)), links: rows(links), pulls: rows(pulls),
+    media_days: media_days(things_having(latest(things.media), words, fn(t : SaidThing) -> SaidThing { t }), c),
   }
-  out
-}
-
-/// Pictures and videos (`media`, the latest first) by the day (`day`: its heading) and the message (`clock`: its time)
-/// they were sent: a day for each run of them said on it, a message's in the order it has them (`mediaDays`).
-pub fn media_days(media : Array[base_codec::Json], day : (Double) -> String, clock : (Double) -> String) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
-  let mut cur_day = ""
-  let mut groups : Array[base_codec::Json] = []
-  let mut started = false
-  for t in media {
-    let at = cj_num(t, "createdAt")
-    let d = match at {
-      Some(ms) => day(ms)
-      None => ""
-    }
-    if !started || d != cur_day {
-      if started {
-        out.push(base_codec::json_obj([("day", base_codec::json_str(cur_day)), ("groups", base_codec::json_arr(groups))]))
-      }
-      cur_day = d
-      groups = []
-      started = true
-    }
-    let seq = cj_num(t, "seq")
-    let last = groups.length() - 1
-    if last >= 0 && cj_num(groups[last], "seq") == seq {
-      let items = cj_arr(groups[last], "items")
-      let next : Array[base_codec::Json] = [t]
-      for x in items {
-        next.push(x)
-      }
-      groups[last] = cj_with(groups[last], "items", base_codec::json_arr(next))
-    } else {
-      groups.push(base_codec::json_obj([
-        ("seq", cj_at(t, "seq")),
-        ("clock", base_codec::json_str(match at { Some(ms) => clock(ms); None => "" })),
-        ("by", base_codec::json_str(match cj_text(t, "by") { Some(s) => s; None => "" })),
-        ("words", base_codec::json_str(match cj_text(t, "words") { Some(s) => s; None => "" })),
-        ("items", base_codec::json_arr([t])),
-      ]))
-    }
-  }
-  if started {
-    out.push(base_codec::json_obj([("day", base_codec::json_str(cur_day)), ("groups", base_codec::json_arr(groups))]))
-  }
-  out
 }
 
 // ── placed.ts ──

@@ -953,7 +953,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::StationRecords(x), TypedView::StationRecords(y)) => x == y
     (TypedView::Notices(x), TypedView::Notices(y)) => x == y
     (TypedView::StationMove(x), TypedView::StationMove(y)) => x == y
-    (TypedView::ChatThings(x), TypedView::ChatThings(y)) => typed_chat_things_same(x, y)
+    (TypedView::ChatThings(x), TypedView::ChatThings(y)) => x == y
     (TypedView::ChatLetters(x), TypedView::ChatLetters(y)) => typed_chat_letters_same(x, y)
     (TypedView::Archive(x), TypedView::Archive(y)) => x == y
     (TypedView::History(x), TypedView::History(y)) => typed_history_same(x, y)

@@ -654,7 +654,7 @@ fn info_pull_row_node(k : view::View, src : sfbase::Source, r : sfbase::ChatRef,
     }, loc="src/sfapp/sheets.pion@stillfail")
     |> ignore
     sf::words_node(b, fn() { "#" + pull().unwrap_or(sfbase::chat_thing_empty()).number.to_string() }, fn() { info_meta }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
-    sfpages::web_peek_node(b, src, r.station, url, title, side=.Left, peek=fn() { pull().unwrap_or(sfbase::chat_thing_empty()).peek })
+    sfpages::web_peek_node(b, src, r.station, url, title, side=.Left)
   }, loc="src/sfapp/sheets.pion@stillfail")
   |> ignore
 }

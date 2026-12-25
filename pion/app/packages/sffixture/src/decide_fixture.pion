@@ -217,7 +217,7 @@ pub fn decide_fixture_topic(f : Fixture, name : String, params : collections::Or
     }
     // (nothing said in it besides words, no pull request)
     // (nothing said in it besides words, no pull request)
-    "chatThings" if f.mode == "chat-info-bare" => Some(Some(codec::Json::Object(collections::ordered_map_from_array([("counts", codec::Json::Object(collections::ordered_map_new())), ("pulls", codec::Json::Array([]))]))))
+    "chatThings" if f.mode == "chat-info-bare" => Some(Some(fix_no_things()))
     "chatLetters" =>
     if f.mode == "chat-letters-many" {
       Some(Some(fix_letters_many()))

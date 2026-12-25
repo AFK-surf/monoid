@@ -3486,42 +3486,38 @@ pub fn fix_relay_places() -> codec::Json {
 pub fn fixture_things(q : String, many? : Bool) -> codec::Json {
   let many = match many { Some(x) => x, None => true }
 
-  let thing = fn(key : String, seq : Int, by : String, when : String, more : collections::OrderedMap[String, codec::Json]) -> codec::Json {
-    let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("key", codec::Json::String(key)), ("seq", codec::Json::Number(seq.to_double(), Option::None)), ("createdAt", codec::Json::Number(seq.to_double(), Option::None)), ("by", codec::Json::String(by)), ("time", codec::Json::Object(collections::ordered_map_from_array([("createdAt", codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("ago", codec::Json::String(when)), ("full", codec::Json::String("10/19 0\{seq % 10}:12:00")), ("until", codec::Json::String("")), ("past", codec::Json::True)])))])))])
-    { let it = collections::ordered_map_iter_lazy(more); while true { match (it.next)() { Some((k, v)) => {
-      m.set(k, v)
-    }, None => break } } }
-    codec::Json::Object(m)
+  let thing = fn(key : String, seq : Int, by : String, when : String) -> core_bus::TypedChatThing {
+    core_bus::TypedChatThing::{ ..sfbase::chat_thing_empty(), key, seq: seq.to_double(), by, created_ago: when }
   }
-  // (each with what its message says and when, the core's `words`; a message's latest first, as the core lists them)
-  let said = fn(t : codec::Json, words : String) -> codec::Json {
-    match t {
-      codec::Json::Object(m) if words != "" => {
-        let m = m.copy()
-        m.set("words", codec::Json::String(words))
-        codec::Json::Object(m)
-      }
-      t => t
+  let filed = fn(seq : Int, by : String, when : String, name : String, w : Int, h : Int, size : Int) -> core_bus::TypedChatThing {
+    let file = core_bus::TypedThingFile::{
+      name, path: "work/s-c1/" + name, size: size.to_double(), width: w.to_double(), height: h.to_double(),
+      thumbhash: "", owner: "s-c1", upload: "", duration: 0.0, frames: 0, held: false,
     }
+    core_bus::TypedChatThing::{ ..thing("\{seq}/work/s-c1/" + name, seq, by, when), file: Some(file) }
   }
+  let film = filed(4, "Claude", "2 小时前", "演示录屏.mp4", 1920, 1080, 3200000)
+  let film = core_bus::TypedChatThing::{ ..film, file: match film.file { Some(f) => Some(core_bus::TypedThingFile::{ ..f, duration: 12000.0, frames: 360 }); None => None } }
+  // (each with what its message says, the core's `words`; a message's latest first, as the core lists them)
   let media = [
-    said(thing("9/work/s-c1/after.png", 9, "Claude", "10 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("file", file("after.png", 1170, 2532, 702000))]; collections::ordered_map_from_array(pairs) })), "列表高度改前改后"),
-    said(thing("9/work/s-c1/before.png", 9, "Claude", "10 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("file", file("before.png", 1170, 2532, 698000))]; collections::ordered_map_from_array(pairs) })), "列表高度改前改后"),
-    said(thing("4/work/s-c1/演示录屏.mp4", 4, "Claude", "2 小时前", ({ let pairs : Array[(String, codec::Json)] = [("file", film_file("演示录屏.mp4", 1920, 1080, 3200000, 12000, 360))]; collections::ordered_map_from_array(pairs) })), "录了一段滑动"),
-    thing("3/work/s-c1/插画参考.png", 3, "Ana", "昨天 22:40", ({ let pairs : Array[(String, codec::Json)] = [("file", file("插画参考.png", 1200, 800, 245760))]; collections::ordered_map_from_array(pairs) })),
+    (filed(9, "Claude", "10 分钟前", "after.png", 1170, 2532, 702000), "列表高度改前改后"),
+    (filed(9, "Claude", "10 分钟前", "before.png", 1170, 2532, 698000), "列表高度改前改后"),
+    (film, "录了一段滑动"),
+    (filed(3, "Ana", "昨天 22:40", "插画参考.png", 1200, 800, 245760), ""),
   ]
-  // (when each message was said, the day's heading and its time)
-  let when : collections::OrderedMap[Int, (String, String)] = collections::ordered_map_from_array([(9, ("今天", "19:20")), (4, ("今天", "17:05")), (3, ("昨天", "22:40"))])
-  let files = [
-    thing("5/work/s-c1/build.log", 5, "Claude", "1 小时前", ({ let pairs : Array[(String, codec::Json)] = [("file", file("build.log", 0, 0, 18432))]; collections::ordered_map_from_array(pairs) })),
-    thing("3/work/s-c1/性能报告.pdf", 3, "Claude", "2 小时前", ({ let pairs : Array[(String, codec::Json)] = [("file", file("性能报告.pdf", 0, 0, 1048576))]; collections::ordered_map_from_array(pairs) })),
-  ]
+  let files = [filed(5, "Claude", "1 小时前", "build.log", 0, 0, 18432), filed(3, "Claude", "2 小时前", "性能报告.pdf", 0, 0, 1048576)]
+  let link = fn(site : String, seq : Int, by : String, when : String, title : String, count : Int) -> core_bus::TypedChatThing {
+    core_bus::TypedChatThing::{ ..thing("https://" + site, seq, by, when), url: "https://" + site, site, title, count }
+  }
   let links = [
-    thing("https://example.com/bench/list", 6, "Claude", "40 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("url", codec::Json::String("https://example.com/bench/list")), ("site", codec::Json::String("example.com/bench/list")), ("title", codec::Json::String("列表滚动的性能数据")), ("count", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))]; collections::ordered_map_from_array(pairs) })),
-    thing("https://example.com/review/42", 4, "Ana", "2 小时前", ({ let pairs : Array[(String, codec::Json)] = [("url", codec::Json::String("https://example.com/review/42")), ("site", codec::Json::String("example.com/review/42")), ("count", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]; collections::ordered_map_from_array(pairs) })),
+    link("example.com/bench/list", 6, "Claude", "40 分钟前", "列表滚动的性能数据", 2),
+    link("example.com/review/42", 4, "Ana", "2 小时前", "", 1),
   ]
-  let pull = fn(n : Int, seq : Int, title : String, state : String, failed : Int, when : String) -> codec::Json {
-    thing("acme/shop#\{n}", seq, "Claude", when, ({ let pairs : Array[(String, codec::Json)] = [("url", codec::Json::String("https://github.com/acme/shop/pull/\{n}")), ("repository", codec::Json::String("acme/shop")), ("number", codec::Json::Number(n.to_double(), Option::None)), ("title", codec::Json::String(title)), ("state", codec::Json::String(state)), ("count", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("checks", codec::Json::Object(collections::ordered_map_from_array([("passed", codec::Json::Number(Double::from_bits(0x4022000000000000UL.reinterpret_as_int64()), Option::None)), ("failed", codec::Json::Number(failed.to_double(), Option::None)), ("pending", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))])))]; collections::ordered_map_from_array(pairs) }))
+  let pull = fn(n : Int, seq : Int, title : String, state : String, failed : Int, when : String) -> core_bus::TypedChatThing {
+    core_bus::TypedChatThing::{
+      ..thing("acme/shop#\{n}", seq, "Claude", when), url: "https://github.com/acme/shop/pull/\{n}", repository: "acme/shop",
+      number: n, title, state, count: 1, checks_failed: failed,
+    }
   }
   let pulls = [
     pull(131, 7, "列表里的图片按需解码", "open", 1, "10 分钟前"),
@@ -3531,49 +3527,48 @@ pub fn fixture_things(q : String, many? : Bool) -> codec::Json {
   ]
   let pulls = if many { pulls } else { collections::array_slice_clamp(pulls, 0, 1) }
   let words : Array[String] = (collections::arr_filter(collections::arr_map(utf16::to_lower(q).split(" "), fn(w) { w }), fn(w) { w != "" }))
-  let having = fn(list : Array[codec::Json]) -> codec::Json {
-    codec::Json::Array(collections::arr_filter(list, fn(t) {
-      let said = utf16::to_lower((settings::text(Some(t), "title") + " " + settings::text(settings::field(Some(t), "file"), "name") + " " + settings::text(Some(t), "words") + " " + settings::text(Some(t), "url")))
-      for w in words {
-        if !said.contains(w) {
-          return false
-        }
-      }
-      true
-    }))
+  let found = fn(t : core_bus::TypedChatThing, said : String) -> Bool {
+    let name = match t.file { Some(f) => f.name; None => "" }
+    let all = utf16::to_lower(t.title + " " + name + " " + said + " " + t.url)
+    collections::arr_iter(words).all(fn(w) { all.contains(w) })
   }
-  codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("聊天页虚拟列表")), ("whole", codec::Json::True), ("counts", codec::Json::Object(collections::ordered_map_from_array([("media", codec::Json::Number(media.length().to_double(), Option::None)), ("files", codec::Json::Number(files.length().to_double(), Option::None)), ("links", codec::Json::Number(links.length().to_double(), Option::None)), ("pulls", codec::Json::Number(pulls.length().to_double(), Option::None))]))), ("media", having(media)), ("files", having(files)), ("links", having(links)), ("pulls", having(pulls)), ("mediaDays", media_days(having(media), when))]))
+  let having = fn(list : Array[core_bus::TypedChatThing]) { core_bus::Rows::of(collections::arr_filter(list, fn(t) { found(t, "") })) }
+  fix_view_json(core_bus::TypedView::ChatThings(core_bus::TypedChatThingsView::{
+    whole: true,
+    counts: core_bus::TypedThingCounts::{ media: media.length(), files: files.length(), links: links.length(), pulls: pulls.length() },
+    files: having(files), links: having(links), pulls: having(pulls),
+    media_days: media_days(collections::arr_filter(media, fn(m) { found(m.0, m.1) })),
+  }))
 }
 
 ///|
-/// Pictures and videos (`media`, the latest first) by the day and the message they were sent with, as the core's
-/// `mediaDays` (things.ts): `when` each message's day and time.
-fn media_days(media : codec::Json, when : collections::OrderedMap[Int, (String, String)]) -> codec::Json {
-  let days : Array[(String, Array[(Int, Array[codec::Json])])] = []
-  let list = match media {
-    codec::Json::Array(a) => a
-    _ => []
-  }
-  for t in list {
-    let seq = settings::number(Some(t), "seq").to_int()
-    let (day, _) = when.get(seq).unwrap_or(("", ""))
-    if days.length() == 0 || days[days.length() - 1].0 != day {
-      days.push((day, []))
-    }
-    let groups = days[days.length() - 1].1
-    if groups.length() > 0 && groups[groups.length() - 1].0 == seq {
-      collections::arr_insert(groups[groups.length() - 1].1, 0, t)
-
-    } else {
-      groups.push((seq, [t]))
-    }
-  }
-  codec::Json::Array(collections::arr_map(days, fn(d) {
-    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("day", codec::Json::String(d.0)), ("groups", codec::Json::Array(collections::arr_map(d.1, fn(g) {
-      let first = Some(g.1[0])
-      codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("seq", codec::Json::Number(g.0.to_double(), Option::None)), ("clock", codec::Json::String(when.get(g.0).unwrap_or(("", "")).1)), ("by", codec::Json::String(settings::text(first, "by"))), ("words", codec::Json::String(settings::text(first, "words"))), ("items", codec::Json::Array(g.1))]; collections::ordered_map_from_array(entries) }))
-    })))]; collections::ordered_map_from_array(pairs) }))
+/// A chat with nothing said in it besides words, not all of it read (its `chatThings`).
+pub fn fix_no_things() -> codec::Json {
+  let none = core_bus::Rows::of([])
+  fix_view_json(core_bus::TypedView::ChatThings(core_bus::TypedChatThingsView::{
+    whole: false, counts: core_bus::TypedThingCounts::{ media: 0, files: 0, links: 0, pulls: 0 }, files: none, links: none, pulls: none,
+    media_days: core_bus::Rows::of([]),
   }))
+}
+
+///|
+/// Pictures and videos (`media`, the latest first, each with what its message says) by the day and the message they were
+/// sent with, as the core's `mediaDays`.
+fn media_days(media : Array[(core_bus::TypedChatThing, String)]) -> core_bus::Rows[core_bus::TypedThingDay] {
+  let days : Array[core_bus::TypedThingDay] = []
+  // (each message with pictures: its number, the day's heading and its time)
+  for w in [("今天", [(9.0, "19:20"), (4.0, "17:05")]), ("昨天", [(3.0, "22:40")])] {
+    let groups : Array[core_bus::TypedThingGroup] = []
+    for m in w.1 {
+      let sent = collections::arr_filter(media, fn(t) { t.0.seq == m.0 })
+      if sent.length() == 0 { continue }
+      let items = collections::arr_map(sent, fn(t) { t.0 })
+      items.reverse()
+      groups.push(core_bus::TypedThingGroup::{ clock: m.1, by: items[0].by, words: sent[0].1, items: core_bus::Rows::of(items) })
+    }
+    if groups.length() > 0 { days.push(core_bus::TypedThingDay::{ day: w.0, groups: core_bus::Rows::of(groups) }) }
+  }
+  core_bus::Rows::of(days)
 }
 
 ///|

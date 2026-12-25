@@ -298,7 +298,7 @@ test "runtime: a chat's outline, letters, things and images near one, of all it 
   rp_must(said.contains("\"id\":60,\"value\":{\"days\":[{\"date\":\"2026-") && said.contains("\"seqs\":[1]}],\"count\":1,\"others\":false,\"held\":3,\"of\":3,\"whole\":true"), "the outline: the viewer's one message: " + said)
   rp_must(said.contains("\"id\":61,\"value\":{\"title\":\"Lead\",\"chats\":[{\"key\":\"https://cloud.example/c/2\",\"title\":\"Other\"") && said.contains("\"way\":\"in\"") && said.contains("\"way\":\"out\"") && said.contains("\"whole\":true"), "the letters both ways, by the other chat: " + said)
   rp_must(said.contains("\"last\":\"agent：reply\""), "the last letter went out, said by this chat's agent: " + said)
-  rp_must(said.contains("\"id\":62,\"value\":{\"title\":\"Lead\",\"whole\":true,\"counts\":{\"media\":2,\"files\":0,\"links\":1,\"pulls\":0}"), "what was said besides words: " + said)
+  rp_must(said.contains("\"id\":62,") && said.contains("{\"whole\":true,\"counts\":{\"media\":2,\"files\":0,\"links\":1,\"pulls\":0}"), "what was said besides words: " + said)
   rp_must(said.contains("\"id\":63,\"value\":{\"after\":{\"name\":\"b.png\"") && said.contains("\"index\":0,\"count\":2"), "the image after the one shown, placed in its order: " + said)
   let work : Map[String, Int] = Map::new()
   sess.core.chat_page_reads.work = Some(work)

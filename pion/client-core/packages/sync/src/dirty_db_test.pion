@@ -8,6 +8,7 @@
 // account again as the app does after a restart and asks every page of it.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "protocol"
 import "sql"
@@ -185,6 +186,7 @@ fn dk_sweep(core : ClientCore) -> Map[String, String] {
   for t in dk_topics() {
     let said = match core.evaluate_view_topic(0L, t) {
       Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+      Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
       Some(protocol::CoreEvent::Err(_, e)) => "error " + e.code
       Some(protocol::CoreEvent::Waiting(_)) => "waiting"
       Some(_) => "other"
