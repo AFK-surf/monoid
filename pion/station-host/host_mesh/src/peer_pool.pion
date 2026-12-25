@@ -390,7 +390,7 @@ fn Plane::pool_dial_completed(self : Plane, d : host_shim::ShellDone, handle : I
     return true
   }
   let pc = self.pool_register_conn(dial, handle, now)
-  self.probe_peer_rtt(handle, dial.peer, now)
+  self.probe_peer_rtt(handle, dial.peer)
   for w in live { self.pool_open_on(pc, w, now) }
   true
 }
@@ -414,7 +414,7 @@ fn Plane::pool_active_on_conn(self : Plane, conn : Int64) -> Array[Exchange] {
 }
 
 fn Plane::pool_evict_maps(self : Plane, pc : PooledConn) -> Unit {
-  self.inbox.peer_rtts.on_conn_close(pc.conn)
+  self.inbox.peer_rtts.on_conn_close(pc.conn, pc.peer)
   match self.net.pool.conns.get(pc.key) {
     Some(cur) if cur.conn == pc.conn => { let _ = self.net.pool.conns.remove(pc.key) }
     _ => ()
