@@ -180,6 +180,10 @@ struct Updates {
   installed : String
   mut override_meta : Option[station_cli::OverrideMeta]
   items : Map[String, Item]
+  // What the process before read, shown until this one has read it (updates_known.pion).
+  known : UpdatesKnown
+  // What was asked of a runtime not read yet, until it is (`held_until_read`).
+  held_asks : Array[host_upkeep::UpdatesAsk]
   kinds : Array[String]
   mut checked_at : Option[Int64]
   mut last_check : Option[Int64]
@@ -384,7 +388,12 @@ fn Updates::progress_of(self : Updates, step : Option[String]) -> Option[host_up
 }
 
 /// What changed shown (the overview told once, `UpdatesDoor::show`).
-fn Updates::changed(self : Updates, w : World) -> Unit { self.door.show(self.lines(w)) }
+fn Updates::changed(self : Updates, w : World) -> Unit {
+  let read = self.lines(w)
+  let shown = self.shown_lines(w, read)
+  self.keep_known(shown)
+  self.door.show(read, shown=Some(shown))
+}
 
 fn Updates::set(self : Updates, w : World, kind : String, f : (Item) -> Unit) -> Unit {
   match self.items.get(kind) { Some(i) => f(i); None => () }
