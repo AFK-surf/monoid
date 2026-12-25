@@ -2164,3 +2164,63 @@ test "Comma wide pointer Menu -> Confirm closes menu and opens centered modal As
   t6.run_for(ui::move_most_ms)
   if !presenting() { panic("expected disabled guard to stay honored in fallback AsDialog") }
 }
+
+///|
+test "presenting_modal excludes AsPopover menus, short picks, and popover panels while counting AsSheet and AsDialog" {
+  // Desktop: Menu, short Pick, and anchored non-form Panel are AsPopover (false); Confirm, Ask, and form/unanchored Panel are AsDialog (true).
+  let t_menu = presenting_tester(desk, fn(from) {
+    menu([Some(menu_item_of("项目", fn() { }))], from=beside_of(from))
+  })
+  if presenting() || presenting_modal() { panic("expected false before open") }
+  open_it(t_menu)
+  if !(presenting() && !presenting_modal()) { panic("desktop Menu (AsPopover): presenting=\{presenting()}, modal=\{presenting_modal()}") }
+  close_presented()
+  t_menu.frame()
+  if presenting_modal() { panic("expected false on exit frame 0") }
+
+  let t_pick = presenting_tester(desk, fn(from) {
+    pick("选择", [choice("a", "甲")], "a", fn(_) { }, from=beside_of(from))
+  })
+  open_it(t_pick)
+  if !(presenting() && !presenting_modal()) { panic("desktop short Pick (AsPopover): presenting=\{presenting()}, modal=\{presenting_modal()}") }
+
+  let t_pop = presenting_tester(desk, fn(from) {
+    panel_nodes("浮层", from=from, popover=true, fn(v, _) {
+      words_node(v, fn() { "内容" }, fn() { paragraph }, loc="src/controls/presenters_wbtest_test.pion@ui") |> ignore
+    })
+  })
+  open_it(t_pop)
+  if !(presenting() && !presenting_modal()) { panic("desktop anchored Panel (AsPopover): presenting=\{presenting()}, modal=\{presenting_modal()}") }
+
+  let t_confirm = presenting_tester(desk, fn(_) { confirm("确认", "说明", "确定", fn() { }) })
+  open_it(t_confirm)
+  if !(presenting() && presenting_modal()) { panic("desktop Confirm (AsDialog): presenting=\{presenting()}, modal=\{presenting_modal()}") }
+
+  let t_ask = presenting_tester(desk, fn(_) { ask("输入", "保存", fn(_) { }) })
+  open_it(t_ask)
+  if !(presenting() && presenting_modal()) { panic("desktop Ask (AsDialog): presenting=\{presenting()}, modal=\{presenting_modal()}") }
+
+  let t_form = presenting_tester(desk, fn(from) {
+    panel_nodes("表单", from=from, form=true, fn(v, _) {
+      words_node(v, fn() { "表单内容" }, fn() { paragraph }, loc="src/controls/presenters_wbtest_test.pion@ui") |> ignore
+    })
+  })
+  open_it(t_form)
+  if !(presenting() && presenting_modal()) { panic("desktop form Panel (AsDialog): presenting=\{presenting()}, modal=\{presenting_modal()}") }
+
+  // Small phone: upper-half short Menu opens as AsPopover (false); lower-half Menu opens as AsSheet (true).
+  let t_small_pop = presenting_tester(phone, fn(from) {
+    menu([Some(menu_item_of("上菜单", fn() { }))], from=beside_of(from))
+  })
+  open_it(t_small_pop)
+  if !(presenting() && !presenting_modal()) { panic("Small upper-half Menu (AsPopover): presenting=\{presenting()}, modal=\{presenting_modal()}") }
+
+  let t_small_sheet = presenting_tester(phone, fn(_) {
+    menu([Some(menu_item_of("下抽屉", fn() { }))], from=Beside::At(100.0, 700.0, 40.0, 32.0))
+  })
+  open_it(t_small_sheet)
+  if !(presenting() && presenting_modal()) { panic("Small lower-half Menu (AsSheet): presenting=\{presenting()}, modal=\{presenting_modal()}") }
+  close_presented()
+  t_small_sheet.frame()
+  if presenting_modal() { panic("expected false immediately after closing AsSheet") }
+}

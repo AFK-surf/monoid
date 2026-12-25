@@ -481,7 +481,8 @@ pub fn presenters_reset() -> Unit {
   presented_last.v = 0
   presented_alone.v = false
   presented_how.clear()
-  presented_sheets.v = false
+  presented_sheets.set(false)
+  presented_sheets.dispose()
   presented_win_h.v = 0.0
   presented_held.v = false
   presented_sheet_rests.untracked().clear()
@@ -1394,6 +1395,18 @@ pub fn presenting() -> Bool {
 }
 
 ///|
+/// Whether any modal (non-popover) presenter is open in this window now: a bottom sheet (`AsSheet`) or centered
+/// dialog (`AsDialog`), including `over_sheet`, `Confirm`, `Ask`, and modal `Panel`. Open `AsPopover` menus, short
+/// picks, and popover panels return `false`.
+pub fn presenting_modal() -> Bool {
+  presented_read(false, fn() {
+    presented_said.v.get() |> ignore
+    let sheet = presented_sheets.get()
+    collections::arr_iter(presented_now.v).any(fn(p) { p.open && presented_how_of(p, sheet) != AsPopover })
+  })
+}
+
+///|
 /// Whether anything is presented, and open, over the presented `serial` (later in the window's stack than it).
 fn presented_over(serial : Int) -> Bool {
   presented_said.v.get() |> ignore
@@ -1970,7 +1983,7 @@ fn small_as_popover(shows : Shows, from : Anchor, held : Bool, win_h : Double) -
 /// each open one is drawn (presented_how); each closed unsaid let go of, once, once the event or frame that closed it is
 /// over; and what has gone let go (presented_left).
 fn presented_followed(sheet : Bool, win_h : Double) -> Unit {
-  presented_sheets.v = sheet
+  presented_sheets.set(sheet)
   presented_win_h.v = win_h
   presented_how.clear()
   for p in presented_now.v {
@@ -1989,7 +2002,7 @@ fn presented_followed(sheet : Bool, win_h : Double) -> Unit {
 /// never shown), and a sheet another sheet took the place of (taken_as_sheet), once nothing more comes in its place
 /// (`closed_now`, close_from): its levels let go, what led to it leading nowhere, what reads whether it is drawn told.
 fn presented_left() -> Unit {
-  let sheet = presented_sheets.v
+  let sheet = presented_sheets.untracked()
 
   let gone = collections::arr_map(collections::arr_filter(presented_now.v, fn(p) {
     !p.open &&
