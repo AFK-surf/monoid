@@ -1,12 +1,12 @@
-// Two-phase unlocked object staging and CAS commit merge for `live_publish`.
-// Phase 1A opens/snapshots the catalog under a short `with_catalog_write_lock` (falling back
-// to the locked legacy path when v1 heads are present). Phase 1B reads local files, compresses,
-// seals, and PUTs immutable CAS blobs, small bundles, and log objects outside the write lock
-// (so slow uploads and `s3_pace_sleep` never starve concurrent archive deletes/evicts/GC).
-// Phase 2 reacquires `with_catalog_write_lock`, checks per-fence mod/sweep epochs, reopens and
-// merges if another writer committed meanwhile (reusing Phase 1B uploads without re-uploading),
-// guards against `Catalog::sweep` retiring objects uploaded >12h ago or across a sweep, and
-// commits the head.
+// Three-phase unlocked planning, object staging, and CAS commit merge for `live_publish`.
+// Phase 1A (`op="live_publish_plan"`) acquires a short `with_catalog_write_lock` only to open
+// the initial catalog snapshot and record `(mod_seq, sweep_seq)`. Phase 1B (`live_publish_plan.pion`
+// and `live_run_stage` here) runs head checks, inventory (`LIST`/`HEAD`/`open_pack`), file reads,
+// compression, sealing, log checks, and immutable PUTs outside the write lock; rare v1 legacy heads
+// re-enter `op="live_publish_legacy"`. Phase 2 (`op="live_publish_commit"`) checks mod/sweep epochs,
+// skips leaf reads whose content-addressed page hash is unchanged, verifies contended dependencies
+// without bulk `LIST`/`HEAD`/`verify_small`, guards against `Catalog::sweep` and `cat.previous`,
+// and commits the head.
 import "crypto"
 import "host_runtime"
 import "station_replica"
@@ -65,6 +65,7 @@ struct LiveStagedPass {
   bundle_item_set : Map[String, Bool]
   logs_by_batch : Map[String, LiveStagedLog]
   resolved_logs : Map[String, String]
+  verified_logs : Map[String, Bool]
   uploaded_paths : Array[String]
   present : Map[String, Bool]
   meta : Map[String, station_replica::FileMeta]
@@ -94,6 +95,7 @@ fn LiveStagedPass::new(view : LiveView) -> Result[LiveStagedPass, String] {
     bundle_item_set: Map::new(),
     logs_by_batch: Map::new(),
     resolved_logs: Map::new(),
+    verified_logs: Map::new(),
     uploaded_paths: [],
     present: Map::new(),
     meta: Map::new(),
@@ -269,17 +271,37 @@ fn LiveStagedPass::pack_bundles(self : LiveStagedPass, carry : LiveCarry) -> Res
 fn LiveStagedPass::upload_logs(self : LiveStagedPass, level : S3Level, data : String,
   head : station_replica::Head, plan : LivePlan, carry : LiveCarry) -> Result[Unit, String] {
   let available : Map[String, Bool] = Map::new()
+  let retire_actual = plan.retire_planned && !plan.partial && !self.stepped && self.missing == 0
   if plan.base.is_none() {
-    if plan.log_check.length() > 1 {
-      for key in live_list(self.sink, self.base + "/objects/log/")? {
-        if plan.log_check.contains(key) { available.set(key, true) }
-      }
-    } else {
-      for key in plan.log_check.keys() {
-        if live_exists_sink(self.sink, key)? { available.set(key, true) }
+    let check : Map[String, Bool] = plan.log_check.copy()
+    let required : Map[String, Bool] = plan.log_required.copy()
+    if plan.retire_planned && !retire_actual {
+      for g in plan.heads.keys() {
+        if live_replaces(g, head.gen, false) { continue }
+        let h = plan.heads[g]
+        for batch in h.logs.keys() {
+          let key = h.logs[batch]
+          check.set(key, true)
+          required.set(key, true)
+        }
       }
     }
-    for key in plan.log_required.keys() {
+    if check.length() > 1 {
+      for key in live_list(self.sink, self.base + "/objects/log/")? {
+        if check.contains(key) {
+          available.set(key, true)
+          self.verified_logs.set(key, true)
+        }
+      }
+    } else {
+      for key in check.keys() {
+        if live_exists_sink(self.sink, key)? {
+          available.set(key, true)
+          self.verified_logs.set(key, true)
+        }
+      }
+    }
+    for key in required.keys() {
       if !available.contains(key) { return Err("Missing S3 copy batch") }
     }
   }
@@ -291,6 +313,7 @@ fn LiveStagedPass::upload_logs(self : LiveStagedPass, level : S3Level, data : St
     }
     match plan.old_logs.get(batch) {
       Some(key) if i < plan.log_prefix || available.contains(key) => {
+        if i < plan.log_prefix { self.verified_logs.set(key, true) }
         self.resolved_logs.set(batch, key)
         continue
       }
@@ -341,6 +364,13 @@ struct LivePlan {
   log_prefix : Int
   log_check : Map[String, Bool]
   log_required : Map[String, Bool]
+  verified_cas : Map[String, String]
+  verified_small : Map[String, String]
+  verified_c_pages : Map[String, String]
+  verified_b_pages : Map[String, String]
+  confirmed_broken_paths : Map[String, String]
+  confirmed_broken_locators : Map[String, String]
+  existing : Map[String, Bool]
   mod_seq : Int
   sweep_seq : Int
 }
@@ -482,20 +512,12 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
   Ok(stager)
 }
 
-fn live_small_ok(cat : Catalog, inv : LiveInventory, stored : String, prior : String, contended : Bool) -> Bool {
-  if !contended && inv.present.contains(stored) { return true }
-  if !contended && inv.broken.contains(stored) { return false }
-  cat.verify_small([prior]).is_ok()
-}
-
-fn live_cas_ok(cat : Catalog, inv : LiveInventory, stored : String, prior : String, contended : Bool) -> Result[Bool, String] {
-  if !contended && inv.present.contains(stored) { return Ok(true) }
-  if !contended && inv.broken.contains(stored) { return Ok(false) }
-  live_exists_sink(cat.sink, live_key(cat, "cas", prior)?)
-}
-
 fn live_adopt_cas(cat : Catalog, inv : LiveInventory, c : LiveStagedCas, contended : Bool,
-  swept : Bool, now_ms : Int64, carry : LiveCarry) -> Result[Bool, String] {
+  swept : Bool, now_ms : Int64, carry : LiveCarry, prev_set : Map[String, Bool]) -> Result[Bool, String] {
+  if prev_set.contains(c.path) {
+    let _ = carry.cas.remove(c.stored)
+    return Ok(false)
+  }
   if contended || swept || now_ms - c.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < c.uploaded_at_ms {
     if !live_sweep_check_object(cat, c.path, c.uploaded_at_ms, swept, now_ms)? {
       let _ = carry.cas.remove(c.stored)
@@ -504,14 +526,14 @@ fn live_adopt_cas(cat : Catalog, inv : LiveInventory, c : LiveStagedCas, contend
   }
   match cat.get("c:" + c.stored)? {
     Some(prior) if prior == "b:s:" + c.stored => {
-      if live_small_ok(cat, inv, c.stored, prior, contended) {
+      if live_small_prior_ok(cat, inv, c.stored, prior, contended, prev_set)? {
         inv.present.set(c.stored, true)
         return Ok(true)
       }
       cat.forget_small(c.stored)?
     }
     Some(prior) => {
-      if live_cas_ok(cat, inv, c.stored, prior, contended)? {
+      if !prev_set.contains(prior) && (inv.present.contains(c.stored) || live_cas_ok(cat, inv, c.stored, prior, contended)?) {
         inv.present.set(c.stored, true)
         return Ok(true)
       }
@@ -528,7 +550,11 @@ fn live_adopt_cas(cat : Catalog, inv : LiveInventory, c : LiveStagedCas, contend
 }
 
 fn live_adopt_bundle(cat : Catalog, inv : LiveInventory, b : LiveStagedBundle, contended : Bool,
-  swept : Bool, now_ms : Int64, carry : LiveCarry) -> Result[Bool, String] {
+  swept : Bool, now_ms : Int64, carry : LiveCarry, prev_set : Map[String, Bool]) -> Result[Bool, String] {
+  if prev_set.contains(b.path) {
+    live_drop_carry_bundle(carry, b)
+    return Ok(false)
+  }
   if contended || swept || now_ms - b.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < b.uploaded_at_ms {
     if !live_sweep_check_object(cat, b.path, b.uploaded_at_ms, swept, now_ms)? {
       live_drop_carry_bundle(carry, b)
@@ -539,12 +565,12 @@ fn live_adopt_bundle(cat : Catalog, inv : LiveInventory, b : LiveStagedBundle, c
   for stored in b.entries {
     match cat.get("c:" + stored)? {
       Some(prior) if prior == "b:s:" + stored => {
-        if live_small_ok(cat, inv, stored, prior, contended) { inv.present.set(stored, true); continue }
+        if live_small_prior_ok(cat, inv, stored, prior, contended, prev_set)? { inv.present.set(stored, true); continue }
         cat.forget_small(stored)?
         adopt.push(stored)
       }
       Some(prior) => {
-        if live_cas_ok(cat, inv, stored, prior, contended)? { inv.present.set(stored, true); continue }
+        if !prev_set.contains(prior) && (inv.present.contains(stored) || live_cas_ok(cat, inv, stored, prior, contended)?) { inv.present.set(stored, true); continue }
         cat.retire(prior)?
         cat.set("c:" + stored, None)?
         adopt.push(stored)
@@ -567,7 +593,7 @@ fn live_adopt_bundle(cat : Catalog, inv : LiveInventory, b : LiveStagedBundle, c
 enum LiveCommitOutcome {
   Committed(LivePass)
   Stepped
-  Retry
+  Retry(Bool)
 }
 
 fn live_commit_pass(
@@ -589,6 +615,10 @@ fn live_commit_pass(
   let mut single = plan.single
   let mut inv = plan.inv
   let mut meta = plan.meta
+  if swept && (plan.verified_cas.length() > 0 || plan.verified_small.length() > 0 || plan.existing.length() > 0 || stager.verified_logs.length() > 0) {
+    return Ok(Retry(true))
+  }
+  let mut prev_set : Map[String, Bool] = Map::new()
   if contended {
     cat = s3_step("catalog", open_catalog)?
     view = LiveView::new(level.client, ws, head.origin, cat)?
@@ -597,14 +627,13 @@ fn live_commit_pass(
     for g in heads.keys() {
       seen(g)
       let h = heads[g]
-      if h.legacy { return Ok(Retry) }
+      if h.legacy { return Ok(Retry(false)) }
       gens.push(station_replica::Holding::{ gen: g, head: Some(h.head), batches: [] })
     }
     let held = station_replica::Held::{ gens: gens, files: [], has_unverified_head: false, unverified_gens: [] }
     if behind(head, held) || cat.get("h:" + gen)? == Some("-") { return Err("S3 already holds a newer generation") }
     single = heads.length() == 0 || (heads.length() == 1 && heads.contains(gen) && !heads[gen].legacy)
     current = heads.get(gen)
-    let mut previous : Map[String, station_replica::FileMeta] = Map::new()
     match current {
       Some(h) => {
         if h.head.to > head.to { return Err("S3 already holds a newer generation") }
@@ -612,42 +641,20 @@ fn live_commit_pass(
           if h.head.batches != head.batches { return Err("Conflicting S3 copy head") }
           for hash in h.head.files.keys() { if h.head.files.get(hash) != head.files.get(hash) { return Err("Conflicting S3 copy head") } }
         }
-        previous = if originals { h.meta } else { h.meta.copy() }
       }
       None => ()
     }
-    if !originals {
-      for g in heads.keys() {
-        let p = heads[g]
-        if p.legacy || g == gen { continue }
-        for hash in p.meta.keys() {
-          if head.files.contains(hash) && !previous.contains(hash) { previous.set(hash, p.meta[hash]) }
-        }
+    prev_set = Map::new()
+    for p in cat.previous { prev_set.set(p, true) }
+    match live_verify_contended_deps(cat, view, heads, head, originals, light, tf, plan, stager.meta, prev_set, proven)? {
+      Some((checked_inv, checked_meta)) => {
+        inv = checked_inv
+        meta = checked_meta
       }
+      None => return Ok(Retry(false))
     }
-    let wanted : Map[String, Bool] = Map::new()
-    for hash in head.files.keys() {
-      match previous.get(hash) { Some(m) => wanted.set(m.stored_sha256, true); None => wanted.set(hash, true) }
-    }
-    for hash in tf.keys() { if !head.files.contains(hash) { wanted.set(hash, true) } }
-    let existing : Map[String, Bool] = Map::new()
-    if proven.length() > 0 {
-      for hash in view.refs(heads).stored.keys() { if proven.contains(hash) { existing.set(hash, true) } }
-    }
-    for hash in existing.keys() { let _ = wanted.remove(hash) }
-    inv = s3_step("inventory", fn() { view.inventory(wanted) })?
-    for hash in existing.keys() { inv.present.set(hash, true) }
-    meta = Map::new()
-    for hash in head.files.keys() {
-      if !originals && !light.contains(hash) && !tf.contains(hash) {
-        match previous.get(hash) { Some(m) if m.orig_size == head.files[hash] && inv.present.contains(m.stored_sha256) => meta.set(hash, m); _ => () }
-        continue
-      }
-      match previous.get(hash) {
-        Some(m) if m.orig_size == head.files[hash] && inv.present.contains(m.stored_sha256) => meta.set(hash, m)
-        _ => ()
-      }
-    }
+  } else {
+    for p in cat.previous { prev_set.set(p, true) }
   }
   if plan.hot && stager.missing > 0 {
     if stager.uploaded_paths.length() > 0 {
@@ -665,10 +672,10 @@ fn live_commit_pass(
   }
   let now_ms = cat.client.catalog_time()
   for c in stager.cas_order {
-    if !live_adopt_cas(cat, inv, c, contended, swept, now_ms, carry)? { return Ok(Retry) }
+    if !live_adopt_cas(cat, inv, c, contended, swept, now_ms, carry, prev_set)? { return Ok(Retry(false)) }
   }
   for b in stager.bundles {
-    if !live_adopt_bundle(cat, inv, b, contended, swept, now_ms, carry)? { return Ok(Retry) }
+    if !live_adopt_bundle(cat, inv, b, contended, swept, now_ms, carry, prev_set)? { return Ok(Retry(false)) }
   }
   for hash in stager.meta.keys() {
     let m = stager.meta[hash]
@@ -677,16 +684,16 @@ fn live_commit_pass(
   if contended {
     for hash in tf.keys() {
       if plan.inv.present.contains(hash) && !inv.present.contains(hash) {
-        return Ok(Retry)
+        return Ok(Retry(false))
       }
     }
     for hash in head.files.keys() {
       let must_back = originals || light.contains(hash) || tf.contains(hash)
       if must_back && plan.meta.contains(hash) && !meta.contains(hash) {
-        return Ok(Retry)
+        return Ok(Retry(false))
       }
       match stager.meta.get(hash) {
-        Some(m) if !inv.present.contains(m.stored_sha256) => return Ok(Retry)
+        Some(m) if !inv.present.contains(m.stored_sha256) => return Ok(Retry(false))
         _ => ()
       }
     }
@@ -708,18 +715,15 @@ fn live_commit_pass(
   let prior_objects = if contended { live_head_objects(heads)? } else { plan.prior_objects }
   let fresh_old_logs = match heads.get(gen) { Some(h) => h.logs; None => Map::new() }
   if contended || (plan.retire_planned && !retire_older) {
-    let required : Map[String, Bool] = Map::new()
     for g in heads.keys() {
       if live_replaces(g, gen, retire_older) { continue }
       let h = heads[g]
-      for batch in h.logs.keys() { required.set(h.logs[batch], true) }
-    }
-    if required.length() > 1 {
-      let present_logs : Map[String, Bool] = Map::new()
-      for k in live_list(cat.sink, cat.base + "/objects/log/")? { present_logs.set(k, true) }
-      for k in required.keys() { if !present_logs.contains(k) { return Err("Missing S3 copy batch") } }
-    } else {
-      for k in required.keys() { if !live_exists_sink(cat.sink, k)? { return Err("Missing S3 copy batch") } }
+      for batch in h.logs.keys() {
+        let k = h.logs[batch]
+        if !stager.verified_logs.contains(k) || prev_set.contains(k) {
+          return Ok(Retry(false))
+        }
+      }
     }
   }
   let logs : Map[String, String] = Map::new()
@@ -728,15 +732,23 @@ fn live_commit_pass(
     if contended {
       match fresh_old_logs.get(batch) {
         Some(k) => {
-          if live_exists_sink(cat.sink, k)? { logs.set(batch, k); continue }
+          if stager.verified_logs.contains(k) && !prev_set.contains(k) {
+            logs.set(batch, k)
+            continue
+          }
+          // If Phase 1B already observed this exact old log missing and uploaded a replacement, reuse it directly.
+          let replaced_missing = plan.old_logs.get(batch) == Some(k) &&
+          !stager.verified_logs.contains(k) &&
+          stager.logs_by_batch.contains(batch)
+          if !replaced_missing { return Ok(Retry(false)) }
         }
         None => ()
       }
       match stager.logs_by_batch.get(batch) {
         Some(l) => {
-          if !live_sweep_check_object(cat, l.path, l.uploaded_at_ms, swept, now_ms)? {
+          if prev_set.contains(l.path) || !live_sweep_check_object(cat, l.path, l.uploaded_at_ms, swept, now_ms)? {
             let _ = carry.logs.remove(batch)
-            return Ok(Retry)
+            return Ok(Retry(false))
           }
           if prior_objects.contains(l.path) { return Err("Duplicate S3 log key") }
           logs.set(batch, l.path)
@@ -744,21 +756,25 @@ fn live_commit_pass(
         }
         None => ()
       }
-      return Ok(Retry)
+      return Ok(Retry(false))
     }
     match stager.resolved_logs.get(batch) {
       Some(k) => logs.set(batch, k)
       None => match stager.logs_by_batch.get(batch) {
         Some(l) => {
+          if prev_set.contains(l.path) {
+            let _ = carry.logs.remove(batch)
+            return Ok(Retry(false))
+          }
           if swept || now_ms - l.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < l.uploaded_at_ms {
             if !live_sweep_check_object(cat, l.path, l.uploaded_at_ms, swept, now_ms)? {
               let _ = carry.logs.remove(batch)
-              return Ok(Retry)
+              return Ok(Retry(false))
             }
           }
           logs.set(batch, l.path)
         }
-        None => return Ok(Retry)
+        None => return Ok(Retry(false))
       }
     }
   }

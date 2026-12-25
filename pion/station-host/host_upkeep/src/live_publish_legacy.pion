@@ -1,7 +1,8 @@
-// Legacy v1 migration path for `live_publish`. Kept under `with_catalog_write_lock` because
+// Legacy v1 migration path for `live_publish`. Re-entered under `with_catalog_write_lock`
+// (`op="live_publish_legacy"`) when Phase 1B's unlocked `all_heads` finds v1 heads, because
 // `recover_attachment` reads legacy heads/inventories across pages and `verify_legacy_reuse`
 // verifies `c:`/`p:` proofs before retiring v1 heads. All v2 publications (`legacy.length() == 0`)
-// run unlocked in `live_publish_stage.pion`.
+// run unlocked planning in `live_publish_plan.pion` and unlocked staging in `live_publish_stage.pion`.
 import "crypto"
 import "host_runtime"
 import "station_replica"

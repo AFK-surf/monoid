@@ -390,3 +390,270 @@ test "live_publish retries when concurrent archive release deletes unreferenced 
   lpu_verify_all(plain_level.client, head)
   brd_rm_rf(rig.root)
 }
+
+fn lpu_key_from_url(bucket : String, url : String) -> String {
+  let prefix = "http://127.0.0.1:9000/" + bucket + "/"
+  let without_q = url.split("?")[0]
+  if without_q.starts_with(prefix) {
+    ca_unquote(without_q.slice(prefix.length(), without_q.length()))
+  } else {
+    ca_unquote(without_q)
+  }
+}
+
+test "live_publish releases catalog write lock during inventory LIST/HEAD and verify_small" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpu-inv-unlock")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+
+  // Seed 16 CAS objects so inventory issues LIST on /objects/cas/, plus 2 small chunks in a bundle
+  // so inventory issues HEAD and range GET (verify_small) on /objects/bundle/.
+  let seed_cat = lpu_open(plain_level.client)
+  let cas_files : Map[String, Int64] = Map::new()
+  for i in 0..<16 {
+    let payload = ("inv-cas-item-" + i.to_string()).to_bytes()
+    let hash = crypto::sha256_hex(payload)
+    let path = rig.root + "/" + hash
+    debug_assert(station_sys::write_file_atomic(path, payload), "write cas seed")
+    rig.paths.set(hash, path)
+    let key = seed_cat.allocate("cas")
+    live_ok(seed_cat.upload(key, live_ok(station_replica::sfb1_seal(seed_cat.key, seed_cat.ctx("cas/" + hash), payload, live_ok(ca_nonce())))))
+    live_ok(seed_cat.set("c:" + hash, Some(key)))
+    cas_files.set(hash, payload.length().to_int64())
+  }
+  live_ok(seed_cat.commit([], 1700000000000L))
+  let small_chunks = rig.parts("inv-small-chunk-", 2, small=true)
+  let seed_head = lps_head(2L, cas_files, small_chunks)
+  debug_assert(live_ok(lpu_publish(plain_level, rig, seed_head)) == 0, "seed head with cas + bundle")
+
+  let mut saw_list_cas = 0
+  let mut saw_head_bundle = 0
+  let mut saw_verify_small = 0
+  let mut lock_ok_all = true
+  let check_unlocked = fn() -> Bool {
+    if catalog_write_locks_held() != 0 { return false }
+    let r = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() { Ok(42) }, try_only=true, op="archive_delete")
+    r == Ok(42)
+  }
+  let level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    let decoded = ca_unquote(url)
+    if method == "GET" && url.contains("list-type=2") && decoded.contains("/objects/cas/") {
+      saw_list_cas += 1
+      if !check_unlocked() { lock_ok_all = false }
+    } else if method == "HEAD" && named.contains("/objects/bundle/") {
+      saw_head_bundle += 1
+      if !check_unlocked() { lock_ok_all = false }
+    } else if method == "GET" && !url.contains("list-type=2") && named.contains("/objects/bundle/") {
+      saw_verify_small += 1
+      if !check_unlocked() { lock_ok_all = false }
+    }
+    base_send(method, url, headers, body)
+  })
+  // Second publish (no receipt -> runs full inventory over the 16 CAS + 2 bundled chunks).
+  let next_head = lps_head(3L, cas_files, small_chunks)
+  debug_assert(live_ok(lpu_publish(level, rig, next_head)) == 0, "publish succeeds unlocked")
+  debug_assert(saw_list_cas >= 1, "expected LIST on /objects/cas/, got " + saw_list_cas.to_string())
+  debug_assert(saw_head_bundle >= 1, "expected HEAD on /objects/bundle/, got " + saw_head_bundle.to_string())
+  debug_assert(saw_verify_small >= 1, "expected verify_small GET on /objects/bundle/, got " + saw_verify_small.to_string())
+  debug_assert(lock_ok_all, "catalog write lock must not be held during inventory LIST/HEAD or verify_small")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  lpu_verify_all(plain_level.client, next_head)
+  brd_rm_rf(rig.root)
+}
+
+test "live_publish refreshes snapshot in-place when concurrent commit rotates catalog leaf during Phase 1B inventory" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpu-leaf-rot")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+  let seed_files = rig.parts("leaf-seed-", 1)
+  let seed_chunks = rig.parts("leaf-chunk-", 2, small=true)
+  let seed_head = lps_head(2L, seed_files, seed_chunks)
+  debug_assert(live_ok(lpu_publish(plain_level, rig, seed_head)) == 0, "seed catalog")
+
+  let marker_ids : Array[String] = [
+    "11111111111111111111111111111111",
+    "22222222222222222222222222222222",
+    "33333333333333333333333333333333",
+    "44444444444444444444444444444444",
+    "55555555555555555555555555555555",
+  ]
+  let marker_val = crypto::sha256_hex("live-leaf-rot".to_bytes())
+  let mut rotations = 0
+  let mut leaf_404s = 0
+  let mut cas_puts = 0
+  let mut fence_reads_unlocked = 0
+  let level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    // Intercept Phase 1B leaf reads (no catalog write lock held) and rotate/delete the leaf first so GET returns 404.
+    if method == "GET" && named.contains("/idx/") && catalog_write_locks_held() == 0 && rotations < 5 {
+      let id = marker_ids[rotations]
+      rotations += 1
+      let side = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let sc = lpu_open(station_replica::S3Client::new(target, fn() { 1700000000000L + rotations.to_int64() * 1000L }, base_send))
+        sc.set("x:" + id, Some(marker_val))?
+        sc.commit([], 1700000000000L + rotations.to_int64() * 1000L)
+      }, try_only=true, op="leaf_rotate")
+      debug_assert(side.is_ok(), "concurrent leaf rotation commit succeeded")
+      let resp = base_send(method, url, headers, body)
+      match resp { Ok(r) if r.status == 404 => leaf_404s += 1; _ => () }
+      return resp
+    }
+    if method == "PUT" && named.contains("/objects/cas/") { cas_puts += 1 }
+    if method == "GET" && url.ends_with("/fence.enc") && catalog_write_locks_held() == 0 { fence_reads_unlocked += 1 }
+    base_send(method, url, headers, body)
+  })
+  let next_files = rig.parts("leaf-new-", 1)
+  for h in seed_files.keys() { next_files.set(h, seed_files[h]) }
+  let next_head = lps_head(3L, next_files, seed_chunks)
+  debug_assert(live_ok(lpu_publish(level, rig, next_head)) == 0, "live_publish refreshes in place across 5 leaf 404s")
+  debug_assert(rotations == 5, "simulated 5 leaf rotations, got " + rotations.to_string())
+  debug_assert(leaf_404s == 5, "observed 5 real HTTP 404 leaf reads, got " + leaf_404s.to_string())
+  debug_assert(cas_puts == 1, "new CAS object uploaded once without restarting batch, got " + cas_puts.to_string())
+  debug_assert(fence_reads_unlocked == 0, "all catalog reopens stayed under short lock")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  let final_cat = lpu_open(plain_level.client)
+  for id in marker_ids {
+    debug_assert(live_ok(final_cat.get("x:" + id)) == Some(marker_val), "concurrent rotation entry preserved: " + id)
+  }
+  lpu_verify_all(plain_level.client, next_head)
+  brd_rm_rf(rig.root)
+}
+
+test "live_publish contended Phase 2 skips bulk S3 LIST/HEAD under lock and retries unlocked when concurrent delete removes a reused entry" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpu-contend-p2")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+
+  // Subcase (a): unrelated concurrent commit pushes mod_seq (contended == true).
+  // Phase 2 under lock must issue 0 bulk LIST (/objects/cas|bundle|log/), 0 verify_small GETs,
+  // and 0 HEADs on the reused CAS/bundle objects.
+  let seed_files = rig.parts("p2a-seed-", 1)
+  let seed_chunks = rig.parts("p2a-chunk-", 2, small=true)
+  let seed_head = lps_head(2L, seed_files, seed_chunks)
+  debug_assert(live_ok(lpu_publish(plain_level, rig, seed_head)) == 0, "seed subcase a")
+  let seed_cat = lpu_open(plain_level.client)
+  let mut seed_hash = ""
+  for h in seed_files.keys() { seed_hash = h }
+  let seed_cas_key = live_ok(seed_cat.get("c:" + seed_hash)).unwrap_or("")
+  let mut chunk_hash = ""
+  for h in seed_chunks.keys() { chunk_hash = h }
+  let seed_bundle_loc = live_ok(seed_cat.get("b:s:" + chunk_hash)).unwrap_or("")
+  let seed_bundle_key = live_ok(live_bundle_path(seed_cat, seed_bundle_loc))
+
+  let marker_id = "abcdef0123456789abcdef0123456789"
+  let marker_val = crypto::sha256_hex("unrelated-commit".to_bytes())
+  let mut contended_fired = false
+  let mut p2_bulk_list = 0
+  let mut p2_verify_small_get = 0
+  let mut p2_reused_head = 0
+  let level_a = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    let decoded = ca_unquote(url)
+    if contended_fired && catalog_write_locks_held() > 0 {
+      if method == "GET" && url.contains("list-type=2") &&
+      (decoded.contains("/objects/cas/") || decoded.contains("/objects/bundle/") || decoded.contains("/objects/log/")) {
+        p2_bulk_list += 1
+      }
+      if method == "GET" && !url.contains("list-type=2") && named.contains("/objects/bundle/") {
+        p2_verify_small_get += 1
+      }
+      if method == "HEAD" && (named == seed_cas_key || named == seed_bundle_key) {
+        p2_reused_head += 1
+      }
+    }
+    if method == "PUT" && named.contains("/objects/cas/") && !contended_fired {
+      contended_fired = true
+      let side = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let sc = lpu_open(station_replica::S3Client::new(target, fn() { 1700000001000L }, base_send))
+        sc.set("x:" + marker_id, Some(marker_val))?
+        sc.commit([], 1700000001000L)
+      }, try_only=true, op="unrelated_commit")
+      debug_assert(side.is_ok(), "unrelated concurrent commit succeeded")
+    }
+    base_send(method, url, headers, body)
+  })
+  let next_files_a = rig.parts("p2a-new-", 1)
+  for h in seed_files.keys() { next_files_a.set(h, seed_files[h]) }
+  let next_head_a = lps_head(3L, next_files_a, seed_chunks)
+  debug_assert(live_ok(lpu_publish(level_a, rig, next_head_a)) == 0, "subcase a commits cleanly")
+  debug_assert(contended_fired, "unrelated concurrent commit ran")
+  debug_assert(p2_bulk_list == 0, "Phase 2 under lock must issue 0 bulk LISTs, got " + p2_bulk_list.to_string())
+  debug_assert(p2_verify_small_get == 0, "Phase 2 under lock must issue 0 verify_small GETs, got " + p2_verify_small_get.to_string())
+  debug_assert(p2_reused_head == 0, "Phase 2 under lock must issue 0 HEADs on reused objects, got " + p2_reused_head.to_string())
+  debug_assert(live_ok(lpu_open(plain_level.client).get("x:" + marker_id)) == Some(marker_val), "unrelated marker preserved")
+  lpu_verify_all(plain_level.client, next_head_a)
+
+  // Subcase (b): concurrent release deletes a reused c:<stored> during Phase 1B.
+  // Phase 2 must return Retry (zero bulk LIST/verify_small under lock), Phase 1B re-uploads
+  // only the deleted object, and the unaffected new object is NOT re-uploaded.
+  let reused_files = rig.parts("p2b-reused-", 1)
+  let mut reused_hash = ""
+  for h in reused_files.keys() { reused_hash = h }
+  let reused_bytes = match s3_file_bytes(rig.paths[reused_hash], reused_hash) { Ok(Some(b)) => b; _ => Bytes::new(0) }
+  let seed_b = lpu_open(plain_level.client)
+  let reused_key = seed_b.allocate("cas")
+  live_ok(seed_b.upload(reused_key, live_ok(station_replica::sfb1_seal(seed_b.key, seed_b.ctx("cas/" + reused_hash), reused_bytes, live_ok(ca_nonce())))))
+  live_ok(seed_b.set("c:" + reused_hash, Some(reused_key)))
+  live_ok(seed_b.commit([], 1700000002000L))
+
+  let mut deleted_reused = false
+  let mut new_big_key = ""
+  let mut new_big_puts = 0
+  let mut reuploaded_cas_puts = 0
+  let mut p2b_bulk_list = 0
+  let mut p2b_verify_small_get = 0
+  let cas_puts_b : Map[String, Int] = Map::new()
+  let level_b = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    let decoded = ca_unquote(url)
+    if deleted_reused && catalog_write_locks_held() > 0 {
+      if method == "GET" && url.contains("list-type=2") &&
+      (decoded.contains("/objects/cas/") || decoded.contains("/objects/bundle/") || decoded.contains("/objects/log/")) {
+        p2b_bulk_list += 1
+      }
+      if method == "GET" && !url.contains("list-type=2") && named.contains("/objects/bundle/") {
+        p2b_verify_small_get += 1
+      }
+    }
+    if method == "PUT" && named.contains("/objects/cas/") {
+      cas_puts_b.set(named, cas_puts_b.get(named).unwrap_or(0) + 1)
+      if !deleted_reused {
+        deleted_reused = true
+        new_big_key = named
+        new_big_puts += 1
+        let objs = rig.bucket.objects_in(target.bucket)
+        let side = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+          let sc = lpu_open(station_replica::S3Client::new(target, fn() { 1700000003000L }, base_send))
+          sc.set("c:" + reused_hash, None)?
+          let _ = objs.remove(reused_key)
+          sc.commit([], 1700000003000L)
+        }, try_only=true, op="archive_release")
+        debug_assert(side.is_ok(), "concurrent archive_release succeeded")
+      } else if named == new_big_key {
+        new_big_puts += 1
+      } else {
+        reuploaded_cas_puts += 1
+      }
+    }
+    base_send(method, url, headers, body)
+  })
+  let files_b = rig.parts("p2b-new-big-", 1)
+  files_b.set(reused_hash, reused_files[reused_hash])
+  let head_b = lps_head(4L, files_b, seed_chunks)
+  debug_assert(live_ok(lpu_publish(level_b, rig, head_b)) == 0, "subcase b retries and commits")
+  debug_assert(deleted_reused, "concurrent delete ran")
+  debug_assert(p2b_bulk_list == 0, "subcase b Phase 2 issued 0 bulk LISTs, got " + p2b_bulk_list.to_string())
+  debug_assert(p2b_verify_small_get == 0, "subcase b Phase 2 issued 0 verify_small GETs, got " + p2b_verify_small_get.to_string())
+  debug_assert(new_big_puts == 1, "unaffected new CAS object must not be re-uploaded, got " + new_big_puts.to_string())
+  debug_assert(reuploaded_cas_puts == 1 && cas_puts_b.length() == 2, "deleted reused entry must be uploaded once on retry, reuploaded=" + reuploaded_cas_puts.to_string() + " distinct=" + cas_puts_b.length().to_string())
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  lpu_verify_all(plain_level.client, head_b)
+  brd_rm_rf(rig.root)
+}
