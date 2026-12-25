@@ -32,9 +32,18 @@ test "a file, a folder or a video a Feishu rich text says twice is one" {
     "{\"content\":[[{\"tag\":\"media\",\"file_key\":\"v1\"},{\"tag\":\"file\",\"file_key\":\"d1\"},{\"tag\":\"file\",\"file_key\":\"f1\"}]]," +
     "\"files\":[{\"file_key\":\"v1\",\"file_name\":\"clip.mp4\"},{\"file_key\":\"d1\",\"is_folder\":true},{\"file_key\":\"d1\",\"is_folder\":true}]}",
   )
-  let urls : Array[String] = []
-  for f in m.files { urls.push(f.url.unwrap_or("")) }
-  debug_assert(urls == ["feishu:file:om_1:v1", "feishu:file:om_1:f1"] && m.files_missed == 1, urls.join(",") + " missed " + m.files_missed.to_string())
+  debug_assert(fpf_names(m) == "clip.mp4=feishu:file:om_1:v1,f1=feishu:file:om_1:f1", fpf_names(m))
+  debug_assert(m.files_missed == 1, "missed " + m.files_missed.to_string())
+}
+
+test "a Feishu video uses the listed name only when the media element has none" {
+  let m = fpf_post(
+    "{\"zh_cn\":{\"content\":[[{\"tag\":\"text\",\"text\":\"watch\"},{\"tag\":\"media\",\"file_key\":\"v1\",\"file_name\":\"first.mp4\"}]," +
+    "[{\"tag\":\"media\",\"file_key\":\"v2\",\"image_key\":\"cover\"},{\"tag\":\"media\",\"file_key\":\"v3\"}]]}," +
+    "\"files\":[{\"file_key\":\"v2\",\"file_name\":\"second.mp4\"},{\"file_key\":\"v1\",\"file_name\":\"other.mp4\"}]}",
+  )
+  debug_assert(fpf_names(m) == "first.mp4=feishu:file:om_1:v1,second.mp4=feishu:file:om_1:v2,v3.mp4=feishu:file:om_1:v3", fpf_names(m))
+  debug_assert(m.text == "watch" && m.files[1].thumb_url == Some("feishu:image:om_1:cover"), m.text)
 }
 
 test "a rich text of files alone, or in a language level, has its files" {
