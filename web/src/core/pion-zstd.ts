@@ -10,12 +10,14 @@ const SKIPPABLE_MAGIC_BASE = 0x184d2a50;
 const MAX_BLOCK_SIZE = 131_072;
 const MAX_WINDOW_SIZE = 128 * 1024 * 1024;
 const DICT_ID_SIZES = [0, 1, 2, 4] as const;
+// fzstd buffers non-final frames until at least 18 bytes arrive before parsing the header.
+const FZSTD_MIN_HEADER_BUFFER = 18;
 
 type FrameState =
   | { kind: "magic" }
   | { kind: "skip"; remaining: number }
   | { kind: "header"; headerLen: number; checksum: boolean }
-  | { kind: "block"; checksum: boolean; decoder: Decompress };
+  | { kind: "block"; checksum: boolean; decoder: Decompress; sent: number; blocks: number };
 
 function concatBytes(chunks: Uint8Array[], total: number): Uint8Array<ArrayBuffer> {
   if (total === 0) return new Uint8Array(0);
@@ -153,7 +155,13 @@ export class ZstdStream {
           this.#pos += this.#state.headerLen;
           const decoder = new Decompress((chunk) => this.#onData?.(chunk));
           decoder.push(headerBytes, false);
-          this.#state = { kind: "block", checksum: this.#state.checksum, decoder };
+          this.#state = {
+            kind: "block",
+            checksum: this.#state.checksum,
+            decoder,
+            sent: headerBytes.byteLength,
+            blocks: 0,
+          };
           this.#whole = false;
         } else {
           if (this.#available() < 3) {
@@ -179,14 +187,26 @@ export class ZstdStream {
             this.#state = { kind: "magic" };
             this.#whole = true;
           } else {
+            this.#state.sent += slice.byteLength;
+            this.#state.blocks++;
             this.#whole = false;
           }
         }
+      }
+      // Flush complete leading blocks immediately using RFC 8878 empty Raw_Blocks (3 zero bytes
+      // each), which produce no output and leave the history window and repeat offsets unchanged.
+      if (this.#state.kind === "block" && this.#state.blocks > 0 && this.#state.sent < FZSTD_MIN_HEADER_BUFFER) {
+        const padLen = Math.ceil((FZSTD_MIN_HEADER_BUFFER - this.#state.sent) / 3) * 3;
+        this.#state.decoder.push(new Uint8Array(padLen), false);
+        this.#state.sent += padLen;
       }
       this.#compact();
       return { bytes: concatBytes(out, outLen), whole: this.#whole };
     } catch (error) {
       this.#failed = true;
+      this.#state = { kind: "magic" };
+      this.#pending = new Uint8Array(0);
+      this.#pos = 0;
       throw error;
     } finally {
       this.#onData = undefined;
