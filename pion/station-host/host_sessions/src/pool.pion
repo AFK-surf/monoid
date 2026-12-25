@@ -224,6 +224,8 @@ enum Job {
   Infer(InferJob)
   // What a member may say next, asked of the workspace's Garden (member_suggest.pion).
   Suggest(SuggestJob)
+  // Read or update a member's prompt suggestion opt-out in Garden (member_suggest.pion).
+  SuggestPref(SuggestPrefJob)
   // The one-step tidy's folder plan asked of a model (projects_organize_job.pion).
   Organize(OrganizeJob)
   McpList(McpListJob)
@@ -492,7 +494,7 @@ struct WaitPool {
 }
 
 // `threads` taking at most `most` calls at once (those past `threads` wait for one of them).
-fn WaitPool::new(threads : Int, most : Int, name~ : String = "wait_pool", assets~ : String = "", on_empty_done : Option[host_runtime::BoundedChan[String]] = None, forwards~ : PeerForwards = PeerForwards::new(), leaving~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> WaitPool { WaitPool::{name:name,queue:Channel::new(0),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),archive:Mutex::new(ArchiveProgress::{scan:None,step:None,cleared_after:None,cleared_age:0L,cleared_gen:0,cleared_reconciled_ms:-1L}),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),leaving:leaving,reads:IndexStop::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),forwards:forwards,tool_asks:ToolAsks::new(),pending_press:PendingSlackPress::new(),wake_on_free:Mutex::new(WakeFlag::{armed:false}),lazy:Mutex::new(WaitLazyState::{spawned:0,queued:0,in_flight:0,stopped:false,idle_exit_ms:30000L,spawner:None,spawn_slot:-1})} }
+fn WaitPool::new(threads : Int, most : Int, name~ : String = "wait_pool", assets~ : String = "", on_empty_done : Option[host_runtime::BoundedChan[String]] = None, forwards~ : PeerForwards = PeerForwards::new(), leaving~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> WaitPool { WaitPool::{name:name,queue:Channel::new(0),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),archive:Mutex::new(ArchiveProgress::{scan:None,step:None,cleared_after:None,cleared_age:0L,cleared_gen:0,cleared_reconciled_ms:-1L,moved:None}),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),leaving:leaving,reads:IndexStop::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),forwards:forwards,tool_asks:ToolAsks::new(),pending_press:PendingSlackPress::new(),wake_on_free:Mutex::new(WakeFlag::{armed:false}),lazy:Mutex::new(WaitLazyState::{spawned:0,queued:0,in_flight:0,stopped:false,idle_exit_ms:30000L,spawner:None,spawn_slot:-1})} }
 
 fn WaitPool::spawned_count(self : WaitPool) -> Int {
   self.lazy.with_lock(fn(st) { st.spawned })
@@ -529,6 +531,7 @@ fn WaitPool::try_submit_archive(self : WaitPool, owner : TurnOwner, now : Int64,
     stop: host_runtime::CancelToken::any(owner.stop, self.stop_tok),
     data: owner.data, box: owner.box, rooms: owner.rooms, now, age,
     inflight: self.empty_inflight, finished: self.empty_finished, progress: self.archive, on_done: self.on_empty_done,
+    coming: match owner.moves { Some(h) => Some(h.shown.coming); None => None },
   }
   if self.submit(Job::EmptyWorkspace(job)) { return true }
   self.empty_inflight.store(0)
@@ -607,9 +610,9 @@ fn WaitPool::run_worker(
       Some(RigDelegate(job)) => run_rig_delegate_job(job)
       Some(RigAdd(job)) => job.run()
       Some(RemoteMetaLookup(job)) => run_remote_meta_lookup_job(w, job, forwards)
-      Some(Tool(call)) => tool_asks.take(call,call.step(w,reads=reads))
-      Some(ToolAnswered(ask,got)) => tool_asks.take(ask.call,ask.next(got,reads~))
-      Some(ToolGathered(gather,got)) => tool_asks.take(gather.call,gather.next(got))
+      Some(Tool(call)) => if !tool_asks.answer_if_closing(call) { tool_asks.take(call,call.step(w,reads=reads)) }
+      Some(ToolAnswered(ask,got)) => if tool_asks.is_agents_closing() && is_readonly_peer_tool(ask.call.name) { ask.say_agents_closing(true) } else { tool_asks.take(ask.call,ask.next(got,reads~)) }
+      Some(ToolGathered(gather,got)) => if tool_asks.is_agents_closing() { gather.say_agents_closing(true) } else { tool_asks.take(gather.call,gather.next(got)) }
       Some(StationVersion(job)) => job.run(w)
       Some(Grant(job)) => match grants { Some(g) => g.run(w,job,forwards); None => job.refuse("vault unavailable") }
       Some(ConnectApi(job)) => run_connect_api_job(w, job, forwards=Some(forwards))
@@ -646,6 +649,7 @@ fn WaitPool::run_worker(
       Some(BoardCarried(job)) => job.run()
       Some(Infer(job)) => job.run(w)
       Some(Suggest(job)) => job.run(w, stop_tok, reads)
+      Some(SuggestPref(job)) => job.run(w, stop_tok)
       Some(Organize(job)) => job.run(w)
       Some(McpList(job)) => job.run(w)
       Some(McpCall(job)) => job.run(w, stop_tok)
@@ -914,6 +918,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     BoardCarried(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     Infer(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     Suggest(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    SuggestPref(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     Organize(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     McpList(j) => answer(j.rid, Err("station stopping"), j.done)
     McpCall(j) => answer(j.rid, Err("station stopping"), j.done)

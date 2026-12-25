@@ -439,6 +439,7 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
     Some(pending) => {
       link_took(owner, key, run.turn, pending, first)
       let left = commit_pending_input(db,owner.notices,key,pending,at,turn=run.turn)?
+      owner.failover.spans.sends.written(key, pending.deliveries)
       run.pending = None
       owner.cmft.confirm_deliveries(key, run.turn, pending.deliveries, db=Some(db))
       match left { Some(n) => told_session_pending(owner, key, n, running=true); None => () }
@@ -553,7 +554,10 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
     }
     if written { written_steers_read_in_tx(t, key, pending)? }
     station_store::mark_widget_models_told(t, key, pending.widgets, at)?
-    if pending.moved { station_store::mark_moved_note_told(t, key, at)? }
+    if pending.moved {
+      station_store::mark_moved_note_told(t, key, at)?
+      station_store::mark_left_files_told(t, key, at)?
+    }
     if pending.deliveries.length() > 0 { Ok(Some(station_store::count_pending_in_tx(t, key)?)) } else { Ok(None) }
   })? } else { None }
   // (the job runs they woke bound to the turn first, then let go of: a bind that fails leaves them waiting)
@@ -958,7 +962,9 @@ fn deliver_pending_with(
     if catch_up.on { cap_place_taken(db, owner, key) }
     // Keep incoming deliveries for the last sync. Commands too must not stop
     // a turn that is finishing here or start a compact turn on the source.
-    if station_moving_here(owner,key) { continue }
+    let held = fn(why : String) -> Unit { owner.failover.spans.sends.held(key, why) }
+    if station_moving_here(owner,key) { held("handoff"); continue }
+    held("other")
     // A thread's commands, before whatever holds the session's turns back: a `-stop` is for a session at work or held
     // (hub.ts `deliver`: done as it is delivered). Asked of the actor (`on_command`), which takes each as delivered as
     // it does it (`take_thread_command`): until then it waits, asked again each round; nothing else of the session is
@@ -970,7 +976,7 @@ fn deliver_pending_with(
       }
       continue
     }
-    if owner.failover.handoff_in_flight.contains(key) { continue }
+    if owner.failover.handoff_in_flight.contains(key) { held("handoff"); continue }
     // (what a turn given up on may have read stays: held_said.pion)
     let (batch, row) = match past_held_said(db, owner, key, batch, row) { Some(p) => p; None => continue }
     let newest = batch.newest()
@@ -983,10 +989,12 @@ fn deliver_pending_with(
       _ => ()
     }
     if owner.failed_input.get(key) == Some(newest) { if wakes_failed(db, owner, key) { clear_failed_input(owner, key) } else { continue } }
-    match on_files_kick { Some(kick) if !owner.active.contains(key) && kick(row) => continue; _ => () }
+    match on_files_kick { Some(kick) if !owner.active.contains(key) && kick(row) => { held("files"); continue }; _ => () }
     match on_stopped { Some(say) if batch.person.is_some() && owner.rooms.held(key) => say(key, batch.human_at); _ => () }
+    if owner.rooms.held(key) || has_suspended_turn(owner, key) { held("paused") } else if owner.failover.handoff_prepared.contains(key) { held("handoff") }
     if owner.rooms.held(key) || owner.tiers.holds(key) || has_suspended_turn(owner, key) || owner.failover.handoff_prepared.contains(key) || !on_cmft_ready(key) { continue }
     let running = owner.active.get(key)
+    if running.is_some() { held("busy") }
     // (a turn is steered only once its prompt was written: until then what it holds as given is its prompt's alone,
     // which a relaunch of it carries: `Running::relaunch_pending`)
     match running { Some(r) if !r.can_send_batch() => continue; _ => () }
@@ -1016,7 +1024,7 @@ fn deliver_pending_with(
     // (a turn to start on a local Claude login being read is not made: its messages wait for the login, given as it is
     // read, actor.pion `ClaudeHanded`; the login looked at here is the one its start is made with, deliver_pending)
     match (running, on_login) {
-      (None, Some(look)) => match look(row) { Some(LoginWaiting) => continue; _ => () }
+      (None, Some(look)) => match look(row) { Some(LoginWaiting) => { held("login"); continue }; _ => () }
       _ => ()
     }
     let keyarg = base_codec::json_str(key)
@@ -1082,7 +1090,12 @@ fn deliver_pending_with(
     if let Some(r) = running {
       for b in r.queue.written { if b.pending.moved { sent_moved = true } }
     }
-    let moved = if sent_moved { "" } else { match station_store::untold_moved_note(db, key) { Ok(Some(m)) => m; _ => "" } }
+    let moved = if sent_moved { "" } else {
+      let here = match station_store::untold_moved_note(db, key) { Ok(Some(m)) => m; _ => "" }
+      // (and what it left where it was: moved_rooms.pion)
+      let left = station_store::say_left_files(db, key, now_ms).unwrap_or("")
+      if here == "" || left == "" { here + left } else { here + "\n" + left }
+    }
     let moved_prefix = if moved == "" { "" } else if after_moved == "" { moved } else { moved + "\n\n" }
     let prompt = user_line(notes_prefix + tags_prefix + moved_prefix + after_moved)
     let pending = PendingInput::{ deliveries: batch.deliveries, notices_upto: batch.notices_upto, choices: told, widgets: widget_pairs, moved: moved != "", newest: newest }
@@ -1090,6 +1103,7 @@ fn deliver_pending_with(
       Some(r) => {
         cancel_waiting(owner, key)
         if r.send_batch(prompt, now_ms) {
+          owner.failover.spans.sends.given(key, r.turn, rt, batch.deliveries, true)
           r.clear_steer_written()
           r.pending = Some(pending)
           if batch.deliveries.length() > 0 { r.queue.said = true }
@@ -1100,7 +1114,7 @@ fn deliver_pending_with(
       }
       None => {
         let thawing = on_files_wait(row)
-        if thawing == Some("") { continue }
+        if thawing == Some("") { held("files"); continue }
         let start = on_start_turn(batch, row, key, keyarg, thawing, prompt, pending, newest)
         if start is Err(_) || owner.active.contains(key) { owner.unclaim(key) }
         if start? {
@@ -1129,6 +1143,8 @@ fn preturn_prepare_turn(
   trigger_thread~ : Option[Int64] = None,
   preloaded~ : Option[(base_codec::Json, Option[String])] = None,
 ) -> Bool {
+  // (what its messages wait for where no turn is made: send_spans.pion)
+  let wait_for = fn(why : String) -> Bool { owner.failover.spans.sends.held(key, why); false }
   let (cfg, home) = match preloaded {
     Some(pair) => pair
     None => (
@@ -1150,7 +1166,7 @@ fn preturn_prepare_turn(
       (rt_sub, prof_sub)
     } else {
       match try_submit_cross_station_handoff(w_opt, db, owner, key, "pre_turn_exhausted", "", now_ms, "", "", TurnFailKind::Other, None, subscription_only=true) {
-        Ok(_) => return false
+        Ok(_) => return wait_for("handoff")
         Err(e) => {
           log_handoff_refusal(w_opt, key, "pre_turn_exhausted_subscription_only", e)
           // (it cannot be handed off now: a billed-per-use key here runs it rather than none)
@@ -1162,7 +1178,7 @@ fn preturn_prepare_turn(
     let (rt_any, prof_any) = maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt_in, prof_in, pinned)
     if can_handoff && skip_mark != "skip" && handoff_is_locally_exhausted(w_opt, db, owner, cfg, home, now_ms, row, key, rt_any, prof_any, pinned) {
       match try_submit_cross_station_handoff(w_opt, db, owner, key, "pre_turn_exhausted", "", now_ms, "", "", TurnFailKind::Other, None) {
-        Ok(_) => return false
+        Ok(_) => return wait_for("handoff")
         Err(e) => log_handoff_refusal(w_opt, key, "pre_turn_exhausted", e)
       }
     }
@@ -1171,15 +1187,15 @@ fn preturn_prepare_turn(
   let (rt, prof_next) = leave_team_account(w_opt, db, owner, cfg, home, now_ms, row, key, rt, prof_next, pinned)
   // (only what a person says runs on a Gemini Team account whose limit stands: `mirror_external` is their word, but in
   // a Comma connect's chat, whose program sends it all under one name)
-  if (!mirror_external || key.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX)) && team_holds_input(w_opt, db, owner, key, prof_next, rt, text_column(row, "model"), now_ms) { return false }
-  let prof_id = match cap_check_and_enqueue(w_opt, db, owner, cfg, home, row, key, rt, prof_next, pinned, now_ms, mirror_external~, trigger_thread~) { Some(p) => p; None => return false }
+  if (!mirror_external || key.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX)) && team_holds_input(w_opt, db, owner, key, prof_next, rt, text_column(row, "model"), now_ms) { return wait_for("account") }
+  let prof_id = match cap_check_and_enqueue(w_opt, db, owner, cfg, home, row, key, rt, prof_next, pinned, now_ms, mirror_external~, trigger_thread~) { Some(p) => p; None => return wait_for("account") }
   match w_opt {
     Some(w) => {
       // (a chat its platform's user began waits a while for whose it is: starter_email.pion)
       if starter_email_waits(owner, db, row, now_ms) { return false }
-      if owner.borrow.waits_slot(w, owner, key, prof_id, pinned || cap_admitted(db, key) == prof_id, ws=text_column(row, "ws"), model=text_column(row, "model")) { return false }
-      if owner.borrow.waits(w, owner, prof_id, rt, text_column(row, "ws")) { return false }
-      if model_server_waits_for_turn(w, db, owner, cfg, key, rt, prof_id, optional(text_column(row, "model"))) { return false }
+      if owner.borrow.waits_slot(w, owner, key, prof_id, pinned || cap_admitted(db, key) == prof_id, ws=text_column(row, "ws"), model=text_column(row, "model")) { return wait_for("account") }
+      if owner.borrow.waits(w, owner, prof_id, rt, text_column(row, "ws")) { return wait_for("login") }
+      if model_server_waits_for_turn(w, db, owner, cfg, key, rt, prof_id, optional(text_column(row, "model"))) { return wait_for("server") }
     }
     None => ()
   }
@@ -1246,13 +1262,22 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       let _ = owner.nudging.remove(key); owner.failover.tools.reset_restarts(key); let _ = owner.failover.tools.cancel_retry(key)
       if owner.failed_input.contains(key) || net_count_of(BORROW_STARTS, owner, key) == 0 { abandon_waiting(owner, key) } else { disarm_waiting(owner, key) }
       e.start_turn_for(now.to_int64(), turn, keyarg, kind, by, quiet=true)?
+      owner.failover.spans.sends.given(key, turn, text_column(row, "runtime"), batch.deliveries, false, opening=owner.failover.spans.opens.contains(key))
       if thawing.is_some() { consume_restore_error(key) }
       let failure = [TurnFailKind::Other]
       match (match thawing { Some(why) => Err(why); None => start_runner(w, s, e, db, owner, row, key, turn, prompt, false, cmft_prepared=cmft_prep, login=looked.get(key), failure~) }) {
         Err(err) => {
           let tid_live = match batch.live_thread { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
-          if thawing.is_none() && handle_open_failure_failover(Some(w), Some(s), e, db, owner, row, key, turn, prompt, err, Some(pending), tid_live, batch.trigger_ts, owner.wall_ms(w), fail_kind=failure[0]) {
-            return pending_failover_started(e, keyarg)
+          if thawing.is_none() {
+            match handle_open_failure_failover_outcome(Some(w), Some(s), e, db, owner, row, key, turn, prompt, err, Some(pending), tid_live, batch.trigger_ts, owner.wall_ms(w), fail_kind=failure[0]) {
+              OpenFailoverOutcome::Launched => return pending_failover_started(e, keyarg)
+              OpenFailoverOutcome::DeferredWithoutPrompt => {
+                let _ = pending_failover_started(e, keyarg)
+                owner.unclaim(key)
+                return Ok(false)
+              }
+              OpenFailoverOutcome::NotHandled => ()
+            }
           }
           if thawing.is_none() && borrow_open_failed(Some(w), e, db, owner, key, turn, Some(pending), err, owner.wall_ms(w), owner.mono_ms()) { return Ok(false) }
           borrow_forget(owner, key)

@@ -30,6 +30,15 @@ fn moving_here(owner : TurnOwner, key : String) -> Bool {
   station_moving_here(owner, key)
 }
 
+// Whether chat `key` is being handed here, its files put in its room before its row says so.
+fn coming_here(owner : TurnOwner, key : String) -> Bool {
+  is_coming_in(match owner.moves { Some(h) => Some(h.shown.coming); None => None }, key)
+}
+
+fn is_coming_in(coming : Option[Mutex[host_upkeep::HandInIndex]], key : String) -> Bool {
+  match coming { Some(m) => m.with_lock(fn(idx) { let on = idx.is_coming(key); on }); None => false }
+}
+
 fn session_action(method : String, action : String) -> Bool {
   match method {
     "POST" => ["archive","stop","cancel-retry","reassign","warm","clear","evict","compact","retry","settings","title","handoff"].contains(action)
@@ -107,7 +116,12 @@ fn admit_member_write(db : sql_db::Db, owner : TurnOwner, raw : host_mesh::Membe
   if ask.method == "GET" || ask.method == "HEAD" { return Some(ask) }
   let targets = match write_targets(db,owner,ask,path) {
     Ok(ks) => ks
-    Err(e) => { ask.answer(503,"application/json",said_body(e.message),no_cache=true); return None }
+    Err(e) => {
+      let sends = owner.failover.spans.sends
+      sends.refused(ask, sends.taken_at, 503, "admit", send_store_error(e))
+      ask.answer(503,"application/json",said_body(e.message),no_cache=true)
+      return None
+    }
   }
   if targets.length() == 0 { return Some(ask) }
   let keys : Array[String] = []

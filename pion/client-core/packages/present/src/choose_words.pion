@@ -172,6 +172,24 @@ pub fn cj_with(v : base_codec::Json, k : String, x : base_codec::Json) -> base_c
   base_codec::json_obj(out)
 }
 
+/// `cj_with` of each of `set`, in one new object.
+pub fn cj_with_all(v : base_codec::Json, set : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  let put = Array::make(set.length(), false)
+  for f in cj_fields(v) {
+    let mut held = f
+    for i in 0..<set.length() {
+      if set[i].0 == f.0 {
+        held = set[i]
+        put[i] = true
+      }
+    }
+    out.push(held)
+  }
+  for i in 0..<set.length() { if !put[i] { out.push(set[i]) } }
+  base_codec::json_obj(out)
+}
+
 /// A fresh object without `k`.
 pub fn cj_without(v : base_codec::Json, k : String) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = []

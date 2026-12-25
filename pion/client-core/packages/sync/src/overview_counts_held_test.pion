@@ -137,6 +137,7 @@ fn OchCore::frames(self : OchCore, id : Int) -> Int {
 fn OchCore::value(self : OchCore, topic : protocol::Topic) -> base_codec::Json {
   match self.core.evaluate_view_topic(99L, topic) {
     Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(protocol::CoreEvent::View(_, v)) => bgs_json(core_bus::view_text(v).1)
     _ => panic("overview counts held: no value of " + topic.name)
   }
 }

@@ -637,16 +637,29 @@ final class SimulatorView: ScreenView {
     process.standardInput = input
     process.standardOutput = FileHandle.nullDevice
     process.standardError = FileHandle.nullDevice
+    let timer = DispatchWorkItem { if process.isRunning { process.terminate() } }
     return await withCheckedContinuation { done in
-      process.terminationHandler = { done.resume(returning: $0.terminationStatus == 0) }
+      process.terminationHandler = {
+        // (cancelled, the timer does nothing at its time; the queue still keeps it, and the process with it, until then. The
+        // handler is let go of here: it holds the timer, which holds the process)
+        timer.cancel()
+        $0.terminationHandler = nil
+        done.resume(returning: $0.terminationStatus == 0)
+      }
       do {
         try process.run()
-        input.fileHandleForWriting.write(Data(text.utf8))
-        try? input.fileHandleForWriting.close()
-        Deadlines.queue.asyncAfter(deadline: .now() + limit) { if process.isRunning { process.terminate() } }
       } catch {
         process.terminationHandler = nil
         done.resume(returning: false)
+        return
+      }
+      Deadlines.queue.asyncAfter(deadline: .now() + limit, execute: timer)
+      // In a thread of its own: more than the pipe holds waits until the program reads it, and here that would keep one of
+      // the few threads that every task shares (one a core), in the shared queue one of its own.
+      Thread.detachNewThread {
+        // (never `write(_:)`: to a program that is gone it throws an exception that Swift cannot catch, which ends this app)
+        try? input.fileHandleForWriting.write(contentsOf: Data(text.utf8))
+        try? input.fileHandleForWriting.close()
       }
     }
   }

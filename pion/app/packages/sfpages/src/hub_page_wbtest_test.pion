@@ -86,7 +86,7 @@ fn hub_test_open(w : Double, scale : Double, hub : Option[codec::Json], page : I
       "stations" => Some(codec::Json::Array(stations))
       "stationNet" => hub_test_net(settings::text(Some(codec::Json::Object(params)), "station"))
       "hub" => Some(hub.unwrap_or(codec::Json::Null))
-      "connects" => hub_test_json("{\"items\":[{\"station\":\"hub\",\"stationName\":\"Monoid Hub\",\"hubHosted\":true,\"connect\":{\"id\":\"c-slack\",\"name\":\"Slack 值班\",\"placeText\":\"Slack\"}}]}")
+      "connects" => hub_test_json("{\"items\":[{\"station\":\"hub\",\"stationName\":\"Monoid Hub\",\"hubHosted\":true,\"connect\":{\"id\":\"c-slack\",\"name\":\"Slack 值班\",\"kind\":\"slack\",\"mode\":\"multi-session\",\"statusText\":\"\",\"presence\":\"online\",\"modeText\":\"\",\"modeShort\":\"\",\"runtimeText\":\"\",\"placeText\":\"Slack\"}}]}")
       "workspace" => Some(hub_obj([("role", hub_str("owner"))]))
       "rigs" => Some(hub_obj([("rigs", codec::Json::Array([]))]))
       "devices" => Some(hub_obj([("devices", codec::Json::Array([]))]))

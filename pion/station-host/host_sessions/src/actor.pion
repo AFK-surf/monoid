@@ -1314,6 +1314,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
                 _ => { members_drained = true; break }
               }
+              owner.failover.spans.sends.took()
+              owner.failover.spans.sends.turned_away(remoting.members_in.take_refused())
               if !local_here[0] && ask.viewer.workspace == host_mesh::LOCAL_WORKSPACE {
                 local_here[0] = true
                 take_logins()
@@ -1419,6 +1421,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             match taken { Some(req) => watch.at_request(request_name(req)); None => () }
             match taken {
               Some(LeaseArchive(key, at, ws, room, ch)) => { let _ = ch.send(lease_archive(db, jobs, owner, key, at, ws, room, schedule.pending_starts)) }
+              Some(LeaseMoved(key, at, ws, room, age, look, ch)) => {
+                let _ = ch.send(match remoting.moved_next(key, at, ws, age, owner.wall_ms(w), look) {
+                  Leased(_, told) => match lease_archive(db, jobs, owner, key, at, ws, room, schedule.pending_starts) { Some(paths) => MovedNext::Leased(paths, told); None => MovedNext::Wait(false) }
+                  next => next
+                })
+              }
               Some(Lease(key,at,archived,ch)) => { let _ = ch.send(lease_room(db,jobs,owner,key,at,archived)) }
               Some(Hold(key,ch)) => {
                 let held = hold_for_move(db,jobs,owner,key) is MoveHoldResult::Held
@@ -1548,7 +1556,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(LeasePath(room_path,ch)) => { let _ = ch.send(lease_orphan_path(jobs,owner,room_path)) }
               Some(Release(key)) => handle_release(w,s,engine,db,jobs,owner,key,serving,connects,passwords,copies,devices=devices,remoting=Some(remoting))
               Some(ReleaseStopped(key)) => handle_release_stopped(w,s,engine,db,jobs,owner,key,serving,connects,passwords,copies,devices=devices,remoting=Some(remoting))
-              Some(AgentsClosing) => remoting.peer_calls.close()
+              Some(AgentsClosing) => { remoting.peer_calls.close(); waits.tool_asks.close_agents() }
               Some(Serving) => {
                 serving = true
                 set_legacy_edits_handover_ready(true)
@@ -2021,9 +2029,17 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
               }
               Some(Usage(key,turn,generation,info)) => {
+                let prev_q = usage_prev_quota(db, owner, profiles, key, turn)
                 match keep_usage_actor(w,db,owner,profiles,key,turn,generation,info,owner.mono_ms()) {
                   Err(err) => io_eprintln(w,err.message)
-                  Ok(Some((id,moved,changed,urgent))) => { if moved { profiles.status_moved(id) }; if changed { remoting.events.overviews.accounts_changed_or_bg(overview_now(), urgent) } }
+                  Ok(Some((id,moved,changed,urgent))) => {
+                    if moved { profiles.status_moved(id) }
+                    if changed {
+                      on_quota_updated(w, db, owner, id)
+                      profiles.wake_for_reading(w, db, owner, id, prev_q)
+                      remoting.events.overviews.accounts_changed_or_bg(overview_now(), urgent)
+                    }
+                  }
                   Ok(None) => ()
                 }
               }
@@ -2266,6 +2282,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       comma_lazy_pools.say_stop()
       // (nor waited on: the wait pool's reads of the store on connections of their own)
       waits.say_stop()
+      // (the messages no agent began on yet told while what sends traces still runs)
+      owner.failover.spans.sends.turned_away(remoting.members_in.take_refused())
+      owner.failover.spans.sends.handed_over()
+      traces.flush()
       // (the rooms' threads let go of, and what waits on them answered)
       link_stop(owner)
       // (what waits for the hooks is dropped and a hook under way woken: the stop waits on none of them)

@@ -1,25 +1,28 @@
-// The `connect` topic (`ConnectView` and shared `TypedConnect`) as it crosses typed (`TypedView::Connect`),
-// keeping scalar fields and all nested connect/session/pairing/auto/target/change structures on an immutable `Send`
-// struct while stripping heavy objects and arrays from `head`.
+// The `connect` topic as the core makes it and the app and the terminal read it, whole (`view_pipe.pion`): one connect's
+// page. Its JSON's names are `shared/shapes/connect.ts`' own. Below them, what reads a number, a flag or a list of a
+// JSON tree for the views still made of one.
 
 import "base_codec"
+import "json"
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedConnectBind {
+  #json(default = "")
   pub runtime : String
   pub model : Option[String]
   pub effort : Option[String]
-  pub profile : Option[String]
-  pub profiles : Option[ImmArray[String]]
 }
 
-#derive(Eq)
+/// A Slack connect's tokens, masked.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedSlackTokens {
   pub app_token : String
   pub bot_token : String
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedFeishuApp {
   pub app_id : String
   pub app_secret : String
@@ -29,100 +32,93 @@ pub struct TypedFeishuApp {
   pub console : Option[String]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedWeixinConnect {
   pub bot_id : Option[String]
-  pub base_url : Option[String]
-  pub bot_name : Option[String]
   pub user_id : Option[String]
-  pub has_token : Bool
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedTelegramUser {
   pub id : String
   pub name : String
   pub by : Option[String]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedTelegramConnect {
-  pub bot_id : String
   pub username : String
   pub bot_name : Option[String]
-  pub has_token : Bool
   pub link : String
-  pub users : ImmArray[TypedTelegramUser]
+  pub users : Rows[TypedTelegramUser]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedGroupConnect {
   pub server : String
-  pub relays : ImmArray[String]
-  pub bot_name : Option[String]
-  pub member_id : Option[String]
-  pub device : Option[String]
+  pub relays : Rows[String]
   pub joining : Bool
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedSlackIdentity {
-  pub team : String
-  pub team_id : String
   pub url : String
-  pub bot_user_id : String
-  pub bot_name : String
-  pub bot_image : Option[String]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedConnectState {
   pub state : String
-  pub bot_user_id : Option[String]
   pub last_error : Option[String]
   pub workspace : Option[TypedSlackIdentity]
   pub error : Option[String]
 }
 
-#derive(Eq)
+/// A person as the viewer knows them.
+#derive(Eq, Json)
 pub struct TypedPersonShown {
   pub name : String
-  pub display : String
   pub picture : Option[String]
   pub mine : Bool
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedConnectOwner {
   pub id : String
   pub name : String
   pub shown : Option[TypedPersonShown]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedModeWord {
   pub label : String
   pub description : String
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedModeWords {
-  pub multi : Option[TypedModeWord]
+  pub multi : TypedModeWord
   pub threads : Option[TypedModeWord]
-  pub single : Option[TypedModeWord]
+  pub single : TypedModeWord
   pub mention_on : String
   pub mention_off : String
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedConnect {
   pub id : String
   pub name : String
   pub team : Option[String]
   pub bot_image : Option[String]
+  #json(default = true)
   pub enabled : Bool
   pub kind : String
   pub mode : String
+  #json(default = true)
   pub require_mention : Bool
   pub bind : Option[TypedConnectBind]
   pub worker_bind_on : Option[Bool]
@@ -133,10 +129,11 @@ pub struct TypedConnect {
   pub group : Option[TypedGroupConnect]
   pub connection : Option[TypedConnectState]
   pub created_by : Option[TypedConnectOwner]
+  #json(default = 0L)
   pub sessions : Int64
   pub session : Option[String]
   pub starts_on : Option[String]
-  pub starts_on_stations : Option[ImmArray[String]]
+  pub starts_on_stations : Option[Rows[String]]
   pub starts_on_auto : Option[Bool]
   pub moves : Option[Bool]
   pub hub_transfer_pending : Option[Bool]
@@ -153,13 +150,28 @@ pub struct TypedConnect {
   pub place_text : String
 }
 
-#derive(Eq)
+/// A connect nothing is said of: what one is made on (`..TypedConnect::none()`).
+pub fn TypedConnect::none() -> TypedConnect {
+  TypedConnect::{
+    id: "", name: "", team: None, bot_image: None, enabled: true, kind: "", mode: "multi-session", require_mention: true,
+    bind: None, worker_bind_on: None, slack: None, feishu: None, weixin: None, telegram: None, group: None,
+    connection: None, created_by: None, sessions: 0L, session: None, starts_on: None, starts_on_stations: None,
+    starts_on_auto: None, moves: None, hub_transfer_pending: None, status_text: "", presence: "", mode_text: "",
+    mode_short: "", runtime_text: "", run_text: "", model_name: None, mode_words: None, mode_label: "",
+    mode_sentence: "", place_text: "",
+  }
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedConnectTarget {
   pub station : String
   pub station_name : String
 }
 
-#derive(Eq)
+/// A pairing code: its starter alone is told it.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedTelegramPairing {
   pub connect : String
   pub code : String
@@ -167,184 +179,112 @@ pub struct TypedTelegramPairing {
   pub expires_at : Int64
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedQrCode {
   pub size : Int
-  pub rows : ImmArray[String]
+  pub rows : Rows[String]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedConnectAutoModel {
   pub id : String
   pub name : String
 }
 
-#derive(Eq)
-pub struct TypedConnectTier {
-  pub key : String
-  pub value : String
+#derive(Eq, Json)
+pub struct TypedConnectTiers {
+  pub high : Option[String]
+  pub medium : Option[String]
+  pub low : Option[String]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedConnectAutoRun {
   pub decision_model : String
   pub decision_name : String
-  pub tiers : ImmArray[TypedConnectTier]
+  pub tiers : Option[TypedConnectTiers]
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedConnectAuto {
-  pub models : ImmArray[TypedConnectAutoModel]
+  pub models : Rows[TypedConnectAutoModel]
   pub run : Option[TypedConnectAutoRun]
   pub worker : Option[TypedConnectAutoRun]
 }
 
-#derive(Eq)
-pub struct TypedConnectCreator {
-  pub id : String
-  pub name : String
-  pub email : Option[String]
-  pub via : String
-  pub picture : Option[String]
-  pub shown : Option[TypedPersonShown]
-}
-
-#derive(Eq)
-pub struct TypedConnectTurnAbout {
-  pub thread : Int64
-  pub seq : Int64
-  pub ts : String
-}
-
-#derive(Eq)
-pub struct TypedConnectTurnSummary {
-  pub id : Option[String]
-  pub kind : String
-  pub ending : Option[String]
-  pub need : Option[String]
-  pub about : Option[TypedConnectTurnAbout]
-  pub detail : Option[String]
-}
-
-#derive(Eq)
-pub struct TypedConnectMaker {
-  pub id : String
-}
-
-#derive(Eq)
-pub struct TypedConnectStamp {
-  pub at : Double
+#derive(Eq, Json)
+pub struct TypedConnectAgo {
   pub ago : String
-  pub full : String
-  pub until : String
-  pub past : Bool
 }
 
-#derive(Eq)
-pub struct TypedConnectStampEntry {
-  pub key : String
-  pub stamp : TypedConnectStamp
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedConnectSessionTime {
+  pub last_active_at : Option[TypedConnectAgo]
 }
 
-#derive(Eq)
-pub struct TypedConnectWatching {
-  pub names : ImmArray[String]
-  pub since : Int64
-  pub at : Int64
-}
-
-#derive(Eq)
+/// A session as a connect's page lists it.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedConnectSession {
   pub key : String
-  pub conv : Option[String]
-  pub connect : Option[String]
-  pub session_scope : Option[String]
   pub title : Option[String]
-  pub created_by : Option[String]
-  pub creator : Option[TypedConnectCreator]
-  pub runtime : String
-  pub profile : Option[String]
-  pub profile_pinned : Option[Bool]
-  pub profiles : Option[ImmArray[String]]
-  pub model : Option[String]
-  pub effort : Option[String]
-  pub fast : Option[Bool]
-  pub tui : Option[Bool]
-  pub speed : Option[String]
-  pub afresh : Option[Bool]
-  pub context : Option[Int]
-  pub workspace : Option[String]
-  pub running : Option[Bool]
-  pub created_at : Option[Int64]
-  pub last_active_at : Option[Int64]
-  pub process : String
-  pub pending : Int64
-  pub last_turn : Option[TypedConnectTurnSummary]
+  pub title_text : String
   pub status_text : String
   pub status_lead : Option[String]
   pub status_rest : Option[String]
   pub tone : String
-  pub mark : Option[String]
-  pub badge_text : Option[String]
-  pub title_text : String
-  pub agent_text : String
-  pub model_name : Option[String]
-  pub model_short : Option[String]
-  pub maker : Option[TypedConnectMaker]
-  pub runtime_text : String
-  pub process_text : Option[String]
-  pub efforts : ImmArray[String]
-  pub can_compact : Option[Bool]
-  pub can_clear : Option[Bool]
-  pub can_afresh : Option[Bool]
-  pub compactions : Option[Int64]
-  pub time : ImmArray[TypedConnectStampEntry]
-  pub chat : Option[Int64]
-  pub description : Option[String]
-  pub current : Option[Bool]
-  pub watch : Option[TypedConnectWatching]
+  pub time : TypedConnectSessionTime
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedModeChange {
   pub mode : String
   pub require_mention : Bool
   pub threads : Option[Bool]
   pub changed : Bool
-  pub effects : ImmArray[String]
+  pub effects : Rows[String]
   pub action : String
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedConnectView {
   pub station : String
   pub station_name : String
-  pub connect : Option[TypedConnect]
+  pub connect : TypedConnect
   pub hub_hosted : Option[Bool]
-  pub lease_held : Option[Bool]
   pub revision : Option[Int64]
-  pub fingerprint : Option[String]
-  pub allowlist : Option[ImmArray[String]]
+  pub allowlist : Option[Rows[String]]
   pub auto_station : Option[Bool]
-  pub hub_connectors_available : Option[Bool]
   pub hub_can_manage : Option[Bool]
   pub hub_can_resume : Option[Bool]
   pub offline : Option[Bool]
   pub origin : Option[String]
   pub directory_id : Option[String]
-  pub epoch : Option[Int64]
   pub can_takeover : Option[Bool]
-  pub targets : Option[ImmArray[TypedConnectTarget]]
+  pub targets : Option[Rows[TypedConnectTarget]]
+  #json(default = true)
   pub runtime_changes : Bool
   pub telegram_pairing : Option[TypedTelegramPairing]
   pub telegram_pairing_qr : Option[TypedQrCode]
   pub auto : Option[TypedConnectAuto]
   pub default_visibility : Option[String]
-  pub sessions : ImmArray[TypedConnectSession]
+  pub sessions : Rows[TypedConnectSession]
   pub bound : Option[TypedConnectSession]
-  pub running : Int64
-  pub changes : ImmArray[TypedModeChange]
-  pub head : BusJson
+  pub changes : Rows[TypedModeChange]
+}
+
+/// `connect`'s page with nothing else said: what one is made on.
+pub fn TypedConnectView::of(station : String, station_name : String, connect : TypedConnect) -> TypedConnectView {
+  TypedConnectView::{
+    station, station_name, connect, hub_hosted: None, revision: None, allowlist: None, auto_station: None,
+    hub_can_manage: None, hub_can_resume: None, offline: None, origin: None, directory_id: None, can_takeover: None,
+    targets: None, runtime_changes: true, telegram_pairing: None, telegram_pairing_qr: None, auto: None,
+    default_visibility: None, sessions: Rows::of([]), bound: None, changes: Rows::of([]),
+  }
 }
 
 fn tc_finite_num(j : Option[base_codec::Json]) -> Option[Double] {
@@ -415,505 +355,4 @@ fn tc_opt_strings(v : Option[base_codec::Json], key : String) -> Option[ImmArray
     Some(j) if j is base_codec::Json::Arr(_) => Some(tc_strings_of(j))
     _ => None
   }
-}
-
-fn tc_bind_of(v : Option[base_codec::Json]) -> Option[TypedConnectBind] {
-  if !bis_obj(v) { return None }
-  Some(TypedConnectBind::{
-    runtime: btext(v, "runtime"),
-    model: bopt_text(v, "model"),
-    effort: bopt_text(v, "effort"),
-    profile: bopt_text(v, "profile"),
-    profiles: tc_opt_strings(v, "profiles"),
-  })
-}
-
-fn tc_slack_tokens_of(v : Option[base_codec::Json]) -> Option[TypedSlackTokens] {
-  if !bis_obj(v) { return None }
-  Some(TypedSlackTokens::{
-    app_token: btext(v, "appToken"),
-    bot_token: btext(v, "botToken"),
-  })
-}
-
-fn tc_feishu_of(v : Option[base_codec::Json]) -> Option[TypedFeishuApp] {
-  if !bis_obj(v) { return None }
-  Some(TypedFeishuApp::{
-    app_id: btext(v, "appId"),
-    app_secret: btext(v, "appSecret"),
-    domain: btext(v, "domain"),
-    threads: tc_opt_bool(v, "threads"),
-    direct_threads: tc_opt_bool(v, "directThreads"),
-    console: bopt_text(v, "console"),
-  })
-}
-
-fn tc_weixin_of(v : Option[base_codec::Json]) -> Option[TypedWeixinConnect] {
-  if !bis_obj(v) { return None }
-  Some(TypedWeixinConnect::{
-    bot_id: bopt_text(v, "botId"),
-    base_url: bopt_text(v, "baseUrl"),
-    bot_name: bopt_text(v, "botName"),
-    user_id: bopt_text(v, "userId"),
-    has_token: bflag(v, "hasToken"),
-  })
-}
-
-fn tc_telegram_of(v : Option[base_codec::Json]) -> Option[TypedTelegramConnect] {
-  if !bis_obj(v) { return None }
-  let rows = bitems(v, "users")
-  let users : Array[TypedTelegramUser] = Array::with_capacity(rows.length())
-  for row in rows {
-    let rv = Some(row)
-    users.push(TypedTelegramUser::{
-      id: btext(rv, "id"),
-      name: btext(rv, "name"),
-      by: bopt_text(rv, "by"),
-    })
-  }
-  Some(TypedTelegramConnect::{
-    bot_id: btext(v, "botId"),
-    username: btext(v, "username"),
-    bot_name: bopt_text(v, "botName"),
-    has_token: bflag(v, "hasToken"),
-    link: btext(v, "link"),
-    users: users.take_imm(),
-  })
-}
-
-fn tc_group_of(v : Option[base_codec::Json]) -> Option[TypedGroupConnect] {
-  if !bis_obj(v) { return None }
-  Some(TypedGroupConnect::{
-    server: btext(v, "server"),
-    relays: tc_strings(v, "relays"),
-    bot_name: bopt_text(v, "botName"),
-    member_id: bopt_text(v, "memberId"),
-    device: bopt_text(v, "device"),
-    joining: bflag(v, "joining"),
-  })
-}
-
-fn tc_slack_identity_of(v : Option[base_codec::Json]) -> Option[TypedSlackIdentity] {
-  if !bis_obj(v) { return None }
-  Some(TypedSlackIdentity::{
-    team: btext(v, "team"),
-    team_id: btext(v, "teamId"),
-    url: btext(v, "url"),
-    bot_user_id: btext(v, "botUserId"),
-    bot_name: btext(v, "botName"),
-    bot_image: bopt_text(v, "botImage"),
-  })
-}
-
-fn tc_state_of(v : Option[base_codec::Json]) -> Option[TypedConnectState] {
-  if !bis_obj(v) { return None }
-  Some(TypedConnectState::{
-    state: btext(v, "state"),
-    bot_user_id: bopt_text(v, "botUserId"),
-    last_error: bopt_text(v, "lastError"),
-    workspace: tc_slack_identity_of(bfield(v, "workspace")),
-    error: bopt_text(v, "error"),
-  })
-}
-
-fn tc_person_shown_of(v : Option[base_codec::Json]) -> Option[TypedPersonShown] {
-  if !bis_obj(v) { return None }
-  Some(TypedPersonShown::{
-    name: btext(v, "name"),
-    display: btext(v, "display"),
-    picture: bopt_text(v, "picture"),
-    mine: bflag(v, "mine"),
-  })
-}
-
-fn tc_owner_of(v : Option[base_codec::Json]) -> Option[TypedConnectOwner] {
-  if !bis_obj(v) { return None }
-  Some(TypedConnectOwner::{
-    id: btext(v, "id"),
-    name: btext(v, "name"),
-    shown: tc_person_shown_of(bfield(v, "shown")),
-  })
-}
-
-fn tc_mode_word_of(v : Option[base_codec::Json]) -> Option[TypedModeWord] {
-  if !bis_obj(v) { return None }
-  Some(TypedModeWord::{
-    label: btext(v, "label"),
-    description: btext(v, "description"),
-  })
-}
-
-fn tc_mode_words_of(v : Option[base_codec::Json]) -> Option[TypedModeWords] {
-  if !bis_obj(v) { return None }
-  Some(TypedModeWords::{
-    multi: tc_mode_word_of(bfield(v, "multi")),
-    threads: tc_mode_word_of(bfield(v, "threads")),
-    single: tc_mode_word_of(bfield(v, "single")),
-    mention_on: btext(v, "mentionOn"),
-    mention_off: btext(v, "mentionOff"),
-  })
-}
-
-fn tc_connect_of(v : Option[base_codec::Json]) -> Option[TypedConnect] {
-  if !bis_obj(v) { return None }
-  Some(TypedConnect::{
-    id: btext(v, "id"),
-    name: btext(v, "name"),
-    team: bopt_text(v, "team"),
-    bot_image: bopt_text(v, "botImage"),
-    enabled: bflag(v, "enabled"),
-    kind: btext(v, "kind"),
-    mode: btext(v, "mode"),
-    require_mention: bflag(v, "requireMention"),
-    bind: tc_bind_of(bfield(v, "bind")),
-    worker_bind_on: tc_opt_bool(v, "workerBindOn"),
-    slack: tc_slack_tokens_of(bfield(v, "slack")),
-    feishu: tc_feishu_of(bfield(v, "feishu")),
-    weixin: tc_weixin_of(bfield(v, "weixin")),
-    telegram: tc_telegram_of(bfield(v, "telegram")),
-    group: tc_group_of(bfield(v, "group")),
-    connection: tc_state_of(bfield(v, "connection")),
-    created_by: tc_owner_of(bfield(v, "createdBy")),
-    sessions: tc_i64(v, "sessions"),
-    session: bopt_text(v, "session"),
-    starts_on: bopt_text(v, "startsOn"),
-    starts_on_stations: tc_opt_strings(v, "startsOnStations"),
-    starts_on_auto: tc_opt_bool(v, "startsOnAuto"),
-    moves: tc_opt_bool(v, "moves"),
-    hub_transfer_pending: tc_opt_bool(v, "hubTransferPending"),
-    status_text: btext(v, "statusText"),
-    presence: btext(v, "presence"),
-    mode_text: btext(v, "modeText"),
-    mode_short: btext(v, "modeShort"),
-    runtime_text: btext(v, "runtimeText"),
-    run_text: btext(v, "runText"),
-    model_name: bopt_text(v, "modelName"),
-    mode_words: tc_mode_words_of(bfield(v, "modeWords")),
-    mode_label: btext(v, "modeLabel"),
-    mode_sentence: btext(v, "modeSentence"),
-    place_text: btext(v, "placeText"),
-  })
-}
-
-fn tc_targets_of(v : Option[base_codec::Json]) -> Option[ImmArray[TypedConnectTarget]] {
-  match bfield(v, "targets") {
-    Some(base_codec::Json::Arr(rows)) => {
-      let out : Array[TypedConnectTarget] = Array::with_capacity(rows.length())
-      for row in rows {
-        let rv = Some(row)
-        out.push(TypedConnectTarget::{
-          station: btext(rv, "station"),
-          station_name: btext(rv, "stationName"),
-        })
-      }
-      Some(out.take_imm())
-    }
-    _ => None
-  }
-}
-
-fn tc_telegram_pairing_of(v : Option[base_codec::Json]) -> Option[TypedTelegramPairing] {
-  if !bis_obj(v) { return None }
-  Some(TypedTelegramPairing::{
-    connect: btext(v, "connect"),
-    code: btext(v, "code"),
-    link: btext(v, "link"),
-    expires_at: tc_i64(v, "expiresAt"),
-  })
-}
-
-fn tc_qr_code_of(v : Option[base_codec::Json]) -> Option[TypedQrCode] {
-  if !bis_obj(v) { return None }
-  Some(TypedQrCode::{
-    size: tc_int(v, "size"),
-    rows: tc_strings(v, "rows"),
-  })
-}
-
-fn tc_auto_run_of(v : Option[base_codec::Json]) -> Option[TypedConnectAutoRun] {
-  if !bis_obj(v) { return None }
-  let tiers : Array[TypedConnectTier] = []
-  match bfield(v, "tiers") {
-    Some(base_codec::Json::Obj(fields)) => {
-      for f in fields {
-        match f.1 {
-          base_codec::Json::Str(s) => tiers.push(TypedConnectTier::{ key: f.0, value: s })
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  Some(TypedConnectAutoRun::{
-    decision_model: btext(v, "decisionModel"),
-    decision_name: btext(v, "decisionName"),
-    tiers: tiers.take_imm(),
-  })
-}
-
-fn tc_auto_of(v : Option[base_codec::Json]) -> Option[TypedConnectAuto] {
-  if !bis_obj(v) { return None }
-  let rows = bitems(v, "models")
-  let models : Array[TypedConnectAutoModel] = Array::with_capacity(rows.length())
-  for row in rows {
-    let rv = Some(row)
-    models.push(TypedConnectAutoModel::{
-      id: btext(rv, "id"),
-      name: btext(rv, "name"),
-    })
-  }
-  Some(TypedConnectAuto::{
-    models: models.take_imm(),
-    run: tc_auto_run_of(bfield(v, "run")),
-    worker: tc_auto_run_of(bfield(v, "worker")),
-  })
-}
-
-fn tc_creator_of(v : Option[base_codec::Json]) -> Option[TypedConnectCreator] {
-  if !bis_obj(v) { return None }
-  Some(TypedConnectCreator::{
-    id: btext(v, "id"),
-    name: btext(v, "name"),
-    email: bopt_text(v, "email"),
-    via: btext(v, "via"),
-    picture: bopt_text(v, "picture"),
-    shown: tc_person_shown_of(bfield(v, "shown")),
-  })
-}
-
-fn tc_turn_about_of(v : Option[base_codec::Json]) -> Option[TypedConnectTurnAbout] {
-  if !bis_obj(v) { return None }
-  Some(TypedConnectTurnAbout::{
-    thread: tc_i64(v, "thread"),
-    seq: tc_i64(v, "seq"),
-    ts: btext(v, "ts"),
-  })
-}
-
-fn tc_last_turn_of(v : Option[base_codec::Json]) -> Option[TypedConnectTurnSummary] {
-  if !bis_obj(v) { return None }
-  Some(TypedConnectTurnSummary::{
-    id: bopt_text(v, "id"),
-    kind: btext(v, "kind"),
-    ending: bopt_text(v, "ending"),
-    need: bopt_text(v, "need"),
-    about: tc_turn_about_of(bfield(v, "about")),
-    detail: bopt_text(v, "detail"),
-  })
-}
-
-fn tc_maker_of(v : Option[base_codec::Json]) -> Option[TypedConnectMaker] {
-  if !bis_obj(v) { return None }
-  Some(TypedConnectMaker::{ id: btext(v, "id") })
-}
-
-fn tc_stamp_of(v : Option[base_codec::Json]) -> Option[TypedConnectStamp] {
-  if !bis_obj(v) { return None }
-  Some(TypedConnectStamp::{
-    at: tc_num(v, "at"),
-    ago: btext(v, "ago"),
-    full: btext(v, "full"),
-    until: btext(v, "until"),
-    past: bflag(v, "past"),
-  })
-}
-
-fn tc_time_entries_of(v : Option[base_codec::Json]) -> ImmArray[TypedConnectStampEntry] {
-  match bfield(v, "time") {
-    Some(base_codec::Json::Obj(fields)) => {
-      let out : Array[TypedConnectStampEntry] = Array::with_capacity(fields.length())
-      for f in fields {
-        match tc_stamp_of(Some(f.1)) {
-          Some(st) => out.push(TypedConnectStampEntry::{ key: f.0, stamp: st })
-          None => ()
-        }
-      }
-      out.take_imm()
-    }
-    _ => [].take_imm()
-  }
-}
-
-fn tc_watch_of(v : Option[base_codec::Json]) -> Option[TypedConnectWatching] {
-  if !bis_obj(v) { return None }
-  Some(TypedConnectWatching::{
-    names: tc_strings(v, "names"),
-    since: tc_i64(v, "since"),
-    at: tc_i64(v, "at"),
-  })
-}
-
-fn tc_session_of(v : Option[base_codec::Json]) -> Option[TypedConnectSession] {
-  if !bis_obj(v) { return None }
-  Some(TypedConnectSession::{
-    key: btext(v, "key"),
-    conv: bopt_text(v, "conv"),
-    connect: bopt_text(v, "connect"),
-    session_scope: bopt_text(v, "scope"),
-    title: bopt_text(v, "title"),
-    created_by: bopt_text(v, "createdBy"),
-    creator: tc_creator_of(bfield(v, "creator")),
-    runtime: btext(v, "runtime"),
-    profile: bopt_text(v, "profile"),
-    profile_pinned: tc_opt_bool(v, "profilePinned"),
-    profiles: tc_opt_strings(v, "profiles"),
-    model: bopt_text(v, "model"),
-    effort: bopt_text(v, "effort"),
-    fast: tc_opt_bool(v, "fast"),
-    tui: tc_opt_bool(v, "tui"),
-    speed: bopt_text(v, "speed"),
-    afresh: tc_opt_bool(v, "afresh"),
-    context: tc_opt_int(v, "context"),
-    workspace: bopt_text(v, "workspace"),
-    running: tc_opt_bool(v, "running"),
-    created_at: tc_opt_i64(v, "createdAt"),
-    last_active_at: tc_opt_i64(v, "lastActiveAt"),
-    process: btext(v, "process"),
-    pending: tc_i64(v, "pending"),
-    last_turn: tc_last_turn_of(bfield(v, "lastTurn")),
-    status_text: btext(v, "statusText"),
-    status_lead: bopt_text(v, "statusLead"),
-    status_rest: bopt_text(v, "statusRest"),
-    tone: btext(v, "tone"),
-    mark: bopt_text(v, "mark"),
-    badge_text: bopt_text(v, "badgeText"),
-    title_text: btext(v, "titleText"),
-    agent_text: btext(v, "agentText"),
-    model_name: bopt_text(v, "modelName"),
-    model_short: bopt_text(v, "modelShort"),
-    maker: tc_maker_of(bfield(v, "maker")),
-    runtime_text: btext(v, "runtimeText"),
-    process_text: bopt_text(v, "processText"),
-    efforts: tc_strings(v, "efforts"),
-    can_compact: tc_opt_bool(v, "canCompact"),
-    can_clear: tc_opt_bool(v, "canClear"),
-    can_afresh: tc_opt_bool(v, "canAfresh"),
-    compactions: tc_opt_i64(v, "compactions"),
-    time: tc_time_entries_of(v),
-    chat: tc_opt_i64(v, "chat"),
-    description: bopt_text(v, "description"),
-    current: tc_opt_bool(v, "current"),
-    watch: tc_watch_of(bfield(v, "watch")),
-  })
-}
-
-fn tc_sessions_of(v : Option[base_codec::Json]) -> ImmArray[TypedConnectSession] {
-  let rows = bitems(v, "sessions")
-  let out : Array[TypedConnectSession] = Array::with_capacity(rows.length())
-  for row in rows {
-    match tc_session_of(Some(row)) {
-      Some(s) => out.push(s)
-      None => ()
-    }
-  }
-  out.take_imm()
-}
-
-fn tc_changes_of(v : Option[base_codec::Json]) -> ImmArray[TypedModeChange] {
-  let rows = bitems(v, "changes")
-  let out : Array[TypedModeChange] = Array::with_capacity(rows.length())
-  for row in rows {
-    let rv = Some(row)
-    out.push(TypedModeChange::{
-      mode: btext(rv, "mode"),
-      require_mention: bflag(rv, "requireMention"),
-      threads: tc_opt_bool(rv, "threads"),
-      changed: bflag(rv, "changed"),
-      effects: tc_strings(rv, "effects"),
-      action: btext(rv, "action"),
-    })
-  }
-  out.take_imm()
-}
-
-pub fn typed_connect_from_base(j : base_codec::Json) -> TypedConnectView {
-  let v = Some(j)
-  TypedConnectView::{
-    station: btext(v, "station"),
-    station_name: btext(v, "stationName"),
-    connect: tc_connect_of(bfield(v, "connect")),
-    hub_hosted: tc_opt_bool(v, "hubHosted"),
-    lease_held: tc_opt_bool(v, "leaseHeld"),
-    revision: tc_opt_i64(v, "revision"),
-    fingerprint: bopt_text(v, "fingerprint"),
-    allowlist: tc_opt_strings(v, "allowlist"),
-    auto_station: tc_opt_bool(v, "autoStation"),
-    hub_connectors_available: tc_opt_bool(v, "hubConnectorsAvailable"),
-    hub_can_manage: tc_opt_bool(v, "hubCanManage"),
-    hub_can_resume: tc_opt_bool(v, "hubCanResume"),
-    offline: tc_opt_bool(v, "offline"),
-    origin: bopt_text(v, "origin"),
-    directory_id: bopt_text(v, "directoryId"),
-    epoch: tc_opt_i64(v, "epoch"),
-    can_takeover: tc_opt_bool(v, "canTakeover"),
-    targets: tc_targets_of(v),
-    runtime_changes: bflag(v, "runtimeChanges"),
-    telegram_pairing: tc_telegram_pairing_of(bfield(v, "telegramPairing")),
-    telegram_pairing_qr: tc_qr_code_of(bfield(v, "telegramPairingQr")),
-    auto: tc_auto_of(bfield(v, "auto")),
-    default_visibility: bopt_text(v, "defaultVisibility"),
-    sessions: tc_sessions_of(v),
-    bound: tc_session_of(bfield(v, "bound")),
-    running: tc_i64(v, "running"),
-    changes: tc_changes_of(v),
-    head: head_of_value(j, ["connect", "allowlist", "targets", "telegramPairing", "telegramPairingQr", "auto", "sessions", "bound", "changes"]),
-  }
-}
-
-fn tc_stamp_same(a : TypedConnectStamp, b : TypedConnectStamp) -> Bool {
-  bdouble_eq(a.at, b.at) && a.ago == b.ago && a.full == b.full && a.until == b.until && a.past == b.past
-}
-
-fn tc_time_same(a : ImmArray[TypedConnectStampEntry], b : ImmArray[TypedConnectStampEntry]) -> Bool {
-  if a.length() != b.length() { return false }
-  for i in 0..<a.length() {
-    if a[i].key != b[i].key || !tc_stamp_same(a[i].stamp, b[i].stamp) { return false }
-  }
-  true
-}
-
-fn tc_session_same(a : TypedConnectSession, b : TypedConnectSession) -> Bool {
-  a.key == b.key && a.conv == b.conv && a.connect == b.connect && a.session_scope == b.session_scope &&
-  a.title == b.title && a.created_by == b.created_by && a.creator == b.creator &&
-  a.runtime == b.runtime && a.profile == b.profile && a.profile_pinned == b.profile_pinned &&
-  a.profiles == b.profiles && a.model == b.model && a.effort == b.effort && a.fast == b.fast &&
-  a.tui == b.tui && a.speed == b.speed && a.afresh == b.afresh && a.context == b.context &&
-  a.workspace == b.workspace && a.running == b.running && a.created_at == b.created_at &&
-  a.last_active_at == b.last_active_at && a.process == b.process && a.pending == b.pending &&
-  a.last_turn == b.last_turn && a.status_text == b.status_text && a.status_lead == b.status_lead &&
-  a.status_rest == b.status_rest && a.tone == b.tone && a.mark == b.mark &&
-  a.badge_text == b.badge_text && a.title_text == b.title_text && a.agent_text == b.agent_text &&
-  a.model_name == b.model_name && a.model_short == b.model_short && a.maker == b.maker &&
-  a.runtime_text == b.runtime_text && a.process_text == b.process_text && a.efforts == b.efforts &&
-  a.can_compact == b.can_compact && a.can_clear == b.can_clear && a.can_afresh == b.can_afresh &&
-  a.compactions == b.compactions && tc_time_same(a.time, b.time) && a.chat == b.chat &&
-  a.description == b.description && a.current == b.current && a.watch == b.watch
-}
-
-fn tc_opt_session_same(a : Option[TypedConnectSession], b : Option[TypedConnectSession]) -> Bool {
-  match (a, b) {
-    (None, None) => true
-    (Some(x), Some(y)) => tc_session_same(x, y)
-    _ => false
-  }
-}
-
-pub fn typed_connect_same(a : TypedConnectView, b : TypedConnectView) -> Bool {
-  if a.station != b.station || a.station_name != b.station_name || a.connect != b.connect ||
-  a.hub_hosted != b.hub_hosted || a.lease_held != b.lease_held || a.revision != b.revision ||
-  a.fingerprint != b.fingerprint || a.allowlist != b.allowlist || a.auto_station != b.auto_station ||
-  a.hub_connectors_available != b.hub_connectors_available || a.hub_can_manage != b.hub_can_manage ||
-  a.hub_can_resume != b.hub_can_resume || a.offline != b.offline || a.origin != b.origin ||
-  a.directory_id != b.directory_id || a.epoch != b.epoch || a.can_takeover != b.can_takeover ||
-  a.targets != b.targets || a.runtime_changes != b.runtime_changes ||
-  a.telegram_pairing != b.telegram_pairing || a.telegram_pairing_qr != b.telegram_pairing_qr ||
-  a.auto != b.auto || a.default_visibility != b.default_visibility ||
-  !tc_opt_session_same(a.bound, b.bound) || a.running != b.running || a.changes != b.changes ||
-  a.sessions.length() != b.sessions.length() {
-    return false
-  }
-  for i in 0..<a.sessions.length() {
-    if !tc_session_same(a.sessions[i], b.sessions[i]) { return false }
-  }
-  bus_json_equal(a.head, b.head)
 }

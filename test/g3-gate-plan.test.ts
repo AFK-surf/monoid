@@ -1642,11 +1642,15 @@ echo ${shellKey}
     assert.doesNotMatch(entry, /\.(py|sh|ts|mjs|js|json|toml|lock|yml|yaml)$/, `macos-pion-cache.yml cone-mode entry must be a directory: ${entry}`);
   }
   const coneTmp = mkdtempSync(join(tmpdir(), "mac-cone-"));
+  // (a git hook running this hands it GIT_DIR: kept, `git init` made this checkout's shared repository bare)
+  const hookDir = join(coneTmp, "hook.git");
+  const coneEnv = Object.fromEntries(Object.entries({ ...process.env, GIT_DIR: hookDir }).filter(([k]) => !k.startsWith("GIT_")));
   try {
-    assert.equal(spawnSync("git", ["init", "-q"], { cwd: coneTmp, encoding: "utf8" }).status, 0);
-    assert.equal(spawnSync("git", ["sparse-checkout", "init", "--cone"], { cwd: coneTmp, encoding: "utf8" }).status, 0);
-    const coneSet = spawnSync("git", ["sparse-checkout", "set", "--", ...warmerPaths], { cwd: coneTmp, encoding: "utf8" });
+    assert.equal(spawnSync("git", ["init", "-q"], { cwd: coneTmp, encoding: "utf8", env: coneEnv }).status, 0);
+    assert.equal(spawnSync("git", ["sparse-checkout", "init", "--cone"], { cwd: coneTmp, encoding: "utf8", env: coneEnv }).status, 0);
+    const coneSet = spawnSync("git", ["sparse-checkout", "set", "--", ...warmerPaths], { cwd: coneTmp, encoding: "utf8", env: coneEnv });
     assert.equal(coneSet.status, 0, `macos-pion-cache.yml &station-host-paths must be valid cone-mode directories: ${coneSet.stderr}`);
+    assert.ok(!existsSync(hookDir), "git is kept from the repository a hook names");
   } finally {
     rmSync(coneTmp, { recursive: true, force: true });
   }

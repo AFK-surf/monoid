@@ -306,6 +306,18 @@ let BACKUP_BUNDLE_NAME : String = "prev.bundle"
 
 let LSREGISTER : String = "/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister"
 
+/// Whether process `pid` runs from inside the bundle at `path` now. On macOS that is the kernel's path of its executable
+/// alone (`mac_pid_image_in_bundle`), which follows the file: `mac_pid_in_bundle` also takes the bundle LaunchServices
+/// started the process from, which a swap leaves at the target for a process of the build it replaced. Elsewhere no
+/// process is bound to a bundle, and one that is alive passes.
+fn pid_runs_from(pid : Int64, path : String) -> Bool {
+  if updater_sys::os_name() == "darwin" {
+    updater_sys::mac_pid_image_in_bundle(pid, path)
+  } else {
+    updater_sys::mac_pid_in_bundle(pid, path)
+  }
+}
+
 /// A bundle (or a directory holding one) the updater lets go: LaunchServices' records of any app in it dropped first
 /// (`lsregister -u`: the build a swap replaced was the app LaunchServices knew at the target, and an older helper kept
 /// it as `backup.app`, an app of its own to LaunchServices), then removed. Only on a Mac (where `lsregister` is).
@@ -1874,7 +1886,7 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
       match receipt_opt {
         Some(receipt) => {
           let pid_verified = if st.trial_pid < 0L {
-            receipt.pid > 0L && (skip_bundle_check || updater_sys::mac_pid_in_bundle(receipt.pid, st.target_path))
+            receipt.pid > 0L && (skip_bundle_check || pid_runs_from(receipt.pid, st.target_path))
           } else {
             true
           }
@@ -3006,7 +3018,7 @@ fn watch_slot_trial(
 /// answered for that launch (activated, its PID returned, no second instance started). It is only where all of these
 /// hold, so a process of the build replaced is never taken for the new one's health:
 /// - the trial is a macOS bundle's, and the caller says it runs from the trial's target (`--bundle-path`);
-/// - its executable lies inside the target now (`mac_pid_in_bundle`, never skipped here): the kernel's path of a
+/// - its executable lies inside the target now (`pid_runs_from`, never skipped here): the kernel's path of a
 ///   process's executable follows the file, and the swap moved the replaced build's files to the backup, so a process
 ///   of that build reports the backup, never the target (and the helper swaps only once none runs from the target);
 /// - it is the trial's process (`trial_pid`, the PID the launch answered) or none is known yet (`trial_pid <= 0`);
@@ -3033,7 +3045,7 @@ fn adopts_trial(st : UpdaterState, pid : Int64, bundle_path_opt : Option[String]
     }
     None => return false
   }
-  if !updater_sys::mac_pid_in_bundle(pid, st.target_path) {
+  if !pid_runs_from(pid, st.target_path) {
     return false
   }
   st.trial_pid <= 0L || st.trial_pid == pid
@@ -3095,7 +3107,7 @@ fn cmd_commit_health(args : Array[String]) -> Int {
           None => ()
         }
         let is_mac_bundle = updater_sys::exists(join_path(st.target_path, "Contents/Info.plist"))
-        if !skip_bundle_check && is_mac_bundle && !updater_sys::mac_pid_in_bundle(pid, st.target_path) {
+        if !skip_bundle_check && is_mac_bundle && !pid_runs_from(pid, st.target_path) {
           log_msg(state_dir, "commit-health: rejected receipt from pid=" + pid.to_string() + " outside target bundle " + st.target_path)
           updater_sys::write_stderr("commit-health: pid is not inside target bundle\n")
           return 1
@@ -3156,7 +3168,7 @@ fn cmd_commit_health(args : Array[String]) -> Int {
           if cur.phase == updater::UpdatePhase::Trial && cur.trial_build == build {
             let cur_is_bundle = cur.target_path.length() > 0 && updater_sys::exists(join_path(cur.target_path, "Contents/Info.plist"))
             let pid_ok = if cur.trial_pid <= 0L {
-              !cur_is_bundle || skip_bundle_check || updater_sys::mac_pid_in_bundle(receipt.pid, cur.target_path)
+              !cur_is_bundle || skip_bundle_check || pid_runs_from(receipt.pid, cur.target_path)
             } else {
               true
             }
@@ -3362,7 +3374,7 @@ fn cmd_recover(args : Array[String]) -> Int {
     None => false
   }
   let caller_in_target = caller_pid > 0L && st.target_path.length() > 0 &&
-  (skip_bundle_check || updater_sys::mac_pid_in_bundle(caller_pid, st.target_path))
+  (skip_bundle_check || pid_runs_from(caller_pid, st.target_path))
 
   let mut rc = 0
   match action {
@@ -3483,7 +3495,7 @@ fn cmd_recover(args : Array[String]) -> Int {
       match read_matching_health(state_dir, st.trial_build, st.trial_nonce, st.trial_pid) {
         Some(r) => {
           let pid_ok = if st.trial_pid <= 0L {
-            st.target_path.length() == 0 || skip_bundle_check || updater_sys::mac_pid_in_bundle(r.pid, st.target_path)
+            st.target_path.length() == 0 || skip_bundle_check || pid_runs_from(r.pid, st.target_path)
           } else {
             true
           }

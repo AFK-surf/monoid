@@ -436,7 +436,7 @@ test "real SQLite: the connects page reads every readable station's connects par
   let batch = "SELECT j.value, p.connects IS NOT NULL"
   let one = "SELECT connects IS NOT NULL, connects FROM station_part"
   let at = sh.ran.length()
-  steps.check(core.evaluate_connects_topic(1L, topic) is Some(protocol::CoreEvent::Value(_, _, _)), "the page answered")
+  steps.check(core.evaluate_connects_topic(1L, topic) is Some(protocol::CoreEvent::View(_, core_bus::TypedView::Connects(_))), "the page answered")
   steps.expect("its parts read in one statement", rpg_asked(sh, at, batch), 1)
   steps.expect("no part read alone", rpg_asked(sh, at, one), 0)
   let after = sh.ran.length()

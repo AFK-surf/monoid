@@ -271,8 +271,16 @@ fn handoff_check_native_chat_eligibility(
   Ok(NativeChatEligible::{ row, thread_row, ws, home_thread_id: tid, origin_message_count: msg_count, agent_led })
 }
 
-/// Checks whether session `key` has a native chat home thread (used to route between Phase 1 and Phase 2).
+/// Checks whether session `key` is a native client chat (used to route between Phase 1 and Phase 2).
+/// External connect sessions (e.g. Feishu/Slack) that also hold an auxiliary `chat`/`stillfail`/`ember`
+/// thread must stay on Phase 1, so we first verify `sessions.connect` is native (or legacy empty).
 fn handoff_session_is_native_chat(db : sql_db::Db, key : String) -> Bool {
+  let row = match db.first("SELECT connect FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => return false
+  }
+  let conn = text_column(row, "connect")
+  if conn != "" && !session_is_native_connect(row) { return false }
   match db.first(
     "SELECT 1 FROM threads WHERE home=?1 AND surface IN ('chat','stillfail','ember') LIMIT 1",
     [base_codec::json_str(key)],

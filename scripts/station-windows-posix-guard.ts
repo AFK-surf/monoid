@@ -105,6 +105,7 @@ const ALLOWLIST: Pair[] = [
   [HOST + "host_connects/src/pool_x11_browser.pion", "path"],
   [HOST + "host_devices/src/phone_adb_auth.pion", "path"],
   [HOST + "host_main/src/updates_runtimes.pion", "path"],
+  [HOST + "host_main/src/updates_side_install.pion", "path"],
   [HOST + "host_upkeep/src/machine_logins.pion", "path"],
   [HOST + "host_upkeep/src/own_node_path.pion", "path"],
   // POSIX temporary directories and Linux X11 sockets.

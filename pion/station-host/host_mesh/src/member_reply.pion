@@ -129,14 +129,15 @@ fn is_member_read(method : String, api : String) -> Bool {
 // Hands an admitted member request to the sessions actor sink and watches `istream.stopped` on reads so per-stream
 // resets (`stream.reset(0)`) cancel the in-flight read without closing the parent connection (serve.ts `answerRequest`).
 fn Plane::member_dispatch_ask(self : Plane, door : Door, sid : Int64, viewer : Viewer, method : String, api : String, headers : String, body : String, want_zstd : Bool, is_preview : Bool, want_wire_zstd : Bool, now : Int64) -> Unit {
-  let (queue, wake) = match self.members.sink { Some(s) => s; None => { self.member_reply(door, sid, 503, "application/json", "{\"error\":\"the station is starting; try again shortly\",\"errorCode\":{\"key\":\"station.refused.station.starting\"}}"); return } }
-  if queue.full() { self.warn_member_busy(self.conn_via(door.conn), api, queue); self.member_reply(door, sid, 503, "application/json", "{\"error\":\"the station is busy; try again shortly\"}"); return }
+  let came = MemberCame::now(self.conn_via(door.conn))
+  let (queue, wake) = match self.members.sink { Some(s) => s; None => { self.message_refused(method, api, headers, came, "starting"); self.member_reply(door, sid, 503, "application/json", "{\"error\":\"the station is starting; try again shortly\",\"errorCode\":{\"key\":\"station.refused.station.starting\"}}"); return } }
+  if queue.full() { self.message_refused(method, api, headers, came, "busy"); self.warn_member_busy(self.conn_via(door.conn), api, queue); self.member_reply(door, sid, 503, "application/json", "{\"error\":\"the station is busy; try again shortly\"}"); return }
   self.serial -= 1L
   let token = self.serial
   let cancel = host_runtime::CancelToken::new()
   let gone = AtomicInt::new(0)
   self.members.asked.set(token, MemberAsked::{ conn: door.conn, stream: sid, deadline: now + ASKED_MS, key: viewer_key(viewer), zstd: want_zstd, is_preview: is_preview, wire_zstd: want_wire_zstd, cancel: cancel, gone: gone })
-  let ask = MemberAsk::{ viewer: viewer, method: method, path: api, headers: headers, body: body, token: token, inbox: self.inbox, completion: None, once: None, cancel: cancel, gone: gone }
+  let ask = MemberAsk::{ viewer: viewer, method: method, path: api, headers: headers, body: body, token: token, inbox: self.inbox, completion: None, once: None, cancel: cancel, gone: gone, came }
   let note = MemberNote::Asked(ask)
   if queue.put(note) {
     if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
@@ -146,6 +147,7 @@ fn Plane::member_dispatch_ask(self : Plane, door : Door, sid : Int64, viewer : V
   } else {
     host_runtime::cancel(cancel)
     let _ = self.members.asked.remove(token)
+    self.message_refused(method, api, headers, came, "stopping")
     self.member_reply(door, sid, 503, "application/json", "{\"error\":\"the station is stopping\"}")
   }
 }

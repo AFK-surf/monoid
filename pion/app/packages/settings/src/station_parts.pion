@@ -387,15 +387,6 @@ pub fn connect_read(core : Core, here : Here, address : String, id : String) -> 
 }
 
 ///|
-/// Connect `id` of station `address` whole (connect_read), None while not known or where there is none.
-pub fn connect_of(core : Core, here : Here, address : String, id : String) -> Option[codec::Json] {
-  match connect_read(core, here, address, id).value {
-    c if (match c { Some(codec::Json::Object(_)) => true, _ => false }) => c
-    _ => Option::None
-  }
-}
-
-///|
 /// What `connectCandidates` is asked with for connect `id` of station `address` , for its choice of the session it delivers into and what
 /// holds it ahead of that choice.
 pub fn connect_candidates_asked(here : Here, address : String, id : String) -> collections::OrderedMap[String, codec::Json] {

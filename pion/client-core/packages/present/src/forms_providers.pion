@@ -4,6 +4,7 @@
 // the forms read (`usesText`, `signInOf`, `KIRO_SIGN_IN`, `installView`, `modeWords`, `slackSections`).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "views"
 
@@ -570,7 +571,7 @@ fn fm_u64(v : base_codec::Json) -> Option[Int64] {
 }
 
 /// A way's words of `modeWords` (`web-main.mode.<own>.<m>.label` / `.description`).
-fn fm_mode_way(own : Option[String], m : String, lang : String) -> base_codec::Json {
+fn fm_mode_way(own : Option[String], m : String, lang : String) -> core_bus::TypedModeWord {
   let (label, description) = match (own, m) {
     (Some("feishu"), "multi") => ("web-main.mode.feishu.multi.label", "web-main.mode.feishu.multi.description")
     (Some("feishu"), "threads") => ("web-main.mode.feishu.threads.label", "web-main.mode.feishu.threads.description")
@@ -584,11 +585,11 @@ fn fm_mode_way(own : Option[String], m : String, lang : String) -> base_codec::J
     (None, "multi") => ("web-main.mode.multi.label", "web-main.mode.multi.description")
     (None, _) => ("web-main.mode.single.label", "web-main.mode.single.description")
   }
-  base_codec::json_obj([("label", base_codec::json_str(i18n::tr(lang, label))), ("description", base_codec::json_str(i18n::tr(lang, description)))])
+  core_bus::TypedModeWord::{ label: i18n::tr(lang, label), description: i18n::tr(lang, description) }
 }
 
 /// `modeWords`: how a connect of `kind` says how its conversations become sessions.
-fn fm_mode_words(kind : Option[String], lang : String) -> base_codec::Json {
+fn fm_mode_words(kind : Option[String], lang : String) -> core_bus::TypedModeWords {
   let feishu = kind == Some("feishu")
   let own = if feishu || kind == Some("weixin") || kind == Some("telegram") || kind == Some("group") { kind } else { None }
   let (on, off) = match own {
@@ -598,13 +599,23 @@ fn fm_mode_words(kind : Option[String], lang : String) -> base_codec::Json {
     Some(_) => ("web-pages.connect.mentionOn.group", "web-pages.connect.mentionOff.group")
     None => ("web-pages.connect.mentionOn", "web-pages.connect.mentionOff")
   }
-  let fields : Array[(String, base_codec::Json)] = [("multi", fm_mode_way(own, "multi", lang))]
-  if feishu {
-    fields.push(("threads", fm_mode_way(own, "threads", lang)))
+  core_bus::TypedModeWords::{
+    multi: fm_mode_way(own, "multi", lang),
+    threads: if feishu { Some(fm_mode_way(own, "threads", lang)) } else { None },
+    single: fm_mode_way(own, "single", lang),
+    mention_on: i18n::tr(lang, on),
+    mention_off: i18n::tr(lang, off),
   }
-  fields.push(("single", fm_mode_way(own, "single", lang)))
-  fields.push(("mentionOn", base_codec::json_str(i18n::tr(lang, on))))
-  fields.push(("mentionOff", base_codec::json_str(i18n::tr(lang, off))))
+}
+
+/// `modeWords` as the views told as JSON say them.
+fn mode_words_json(w : core_bus::TypedModeWords) -> base_codec::Json {
+  let way = fn(x : core_bus::TypedModeWord) { base_codec::json_obj([("label", base_codec::json_str(x.label)), ("description", base_codec::json_str(x.description))]) }
+  let fields : Array[(String, base_codec::Json)] = [("multi", way(w.multi))]
+  match w.threads { Some(t) => fields.push(("threads", way(t))); None => () }
+  fields.push(("single", way(w.single)))
+  fields.push(("mentionOn", base_codec::json_str(w.mention_on)))
+  fields.push(("mentionOff", base_codec::json_str(w.mention_off)))
   base_codec::json_obj(fields)
 }
 

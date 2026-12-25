@@ -1,0 +1,463 @@
+import "base_codec"
+import "proc"
+import "station_tools"
+
+// Pure diagnostic formatting, redaction, and exit classification helpers for `claude auth status`.
+
+let CLAUDE_AUTH_STATUS_STDOUT_MAX : Int = 1048576
+let CLAUDE_AUTH_STATUS_ERR_MAX : Int = 240
+let CLAUDE_AUTH_STATUS_OUT_SNIP_MAX : Int = 160
+
+fn cas_is_alpha(b : Int) -> Bool {
+  (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+fn cas_is_digit(b : Int) -> Bool {
+  b >= 48 && b <= 57
+}
+
+fn cas_is_alnum(b : Int) -> Bool {
+  cas_is_alpha(b) || cas_is_digit(b)
+}
+
+fn cas_is_ident_char(b : Int) -> Bool {
+  cas_is_alnum(b) || b == 95 || b == 45
+}
+
+fn cas_is_token_char(b : Int) -> Bool {
+  cas_is_alnum(b) || b == 95 || b == 45 || b == 46
+}
+
+fn cas_is_email_local_char(b : Int) -> Bool {
+  cas_is_alnum(b) || b == 46 || b == 95 || b == 37 || b == 43 || b == 45
+}
+
+fn cas_is_domain_char(b : Int) -> Bool {
+  cas_is_alnum(b) || b == 46 || b == 45
+}
+
+fn cas_is_ws(b : Int) -> Bool {
+  b == 32 || b == 9 || b == 10 || b == 13
+}
+
+fn cas_is_value_stop(b : Int) -> Bool {
+  cas_is_ws(b) || b == 38 || b == 44 || b == 59 || b == 125 || b == 93 || b == 41 || b == 34 || b == 39
+}
+
+fn cas_is_header_stop(b : Int, stop_semi : Bool) -> Bool {
+  b == 44 || (stop_semi && b == 59) || b == 125 || b == 93 || b == 41 || b == 34 || b == 39
+}
+
+fn cas_to_lower(b : Int) -> Int {
+  if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+fn cas_match_ci_at(s : String, pos : Int, lit_lower : String) -> Bool {
+  let m = lit_lower.length()
+  if pos + m > s.length() { return false }
+  let mut j = 0
+  while j < m {
+    if cas_to_lower(s.code_unit_at(pos + j)) != lit_lower.code_unit_at(j) { return false }
+    j += 1
+  }
+  true
+}
+
+fn cas_match_exact_at(s : String, pos : Int, lit : String) -> Bool {
+  let m = lit.length()
+  if pos + m > s.length() { return false }
+  let mut j = 0
+  while j < m {
+    if s.code_unit_at(pos + j) != lit.code_unit_at(j) { return false }
+    j += 1
+  }
+  true
+}
+
+fn cas_lower_slice(s : String, start : Int, end : Int) -> String {
+  let sb = StringBuilder::new()
+  let mut i = start
+  while i < end {
+    sb.write_byte(cas_to_lower(s.code_unit_at(i)) as Byte)
+    i += 1
+  }
+  sb.to_string()
+}
+
+fn cas_is_sensitive_key(k : String) -> Bool {
+  if k == "authorization" || k == "proxy-authorization" || k == "x-api-key" || k == "cookie" || k == "set-cookie" {
+    return true
+  }
+  if k == "password" || k == "passwd" || k == "secret" || k == "token" || k == "api_key" || k == "api-key" {
+    return true
+  }
+  if k == "auth_key" || k == "auth-key" || k == "private_key" || k == "private-key" {
+    return true
+  }
+  if k == "accesstoken" || k == "refreshtoken" || k == "idtoken" || k == "authtoken" || k == "oauthtoken" || k == "sessiontoken" {
+    return true
+  }
+  if k == "apikey" || k == "clientsecret" || k == "authkey" || k == "privatekey" {
+    return true
+  }
+  if k.ends_with("_token") || k.ends_with("-token") || k.ends_with("accesstoken") || k.ends_with("refreshtoken") { return true }
+  if k.ends_with("_secret") || k.ends_with("-secret") || k.ends_with("clientsecret") { return true }
+  if k.ends_with("_password") || k.ends_with("-password") { return true }
+  if k.ends_with("_api_key") || k.ends_with("-api-key") || k.ends_with("apikey") { return true }
+  if k.ends_with("_auth_key") || k.ends_with("-auth-key") || k.ends_with("_private_key") || k.ends_with("-private-key") { return true }
+  false
+}
+
+fn cas_collapse_control_and_ws(raw : String) -> String {
+  let n = raw.length()
+  let sb = StringBuilder::new()
+  let mut i = 0
+  let mut pending_space = false
+  let mut wrote = false
+  while i < n {
+    let b = raw.code_unit_at(i)
+    let is_c1 = b == 0xC2 && i + 1 < n && raw.code_unit_at(i + 1) >= 0x80 && raw.code_unit_at(i + 1) <= 0x9F
+    if is_c1 {
+      if wrote { pending_space = true }
+      i += 2
+    } else if b < 32 || b == 127 || b == 32 {
+      if wrote { pending_space = true }
+      i += 1
+    } else {
+      if pending_space {
+        sb.write_byte(32 as Byte)
+        pending_space = false
+      }
+      sb.write_byte(b as Byte)
+      wrote = true
+      i += 1
+    }
+  }
+  sb.to_string()
+}
+
+fn cas_consume_value_end(s : String, start : Int, quote : Int, header_mode : Bool, stop_semi : Bool) -> Int {
+  let n = s.length()
+  let mut j = start
+  if quote != 0 {
+    while j < n {
+      let c = s.code_unit_at(j)
+      if c == 92 && j + 1 < n {
+        j += 2
+      } else if c == quote {
+        break
+      } else {
+        j += 1
+      }
+    }
+  } else if header_mode {
+    while j < n && !cas_is_header_stop(s.code_unit_at(j), stop_semi) { j += 1 }
+  } else {
+    while j < n && !cas_is_value_stop(s.code_unit_at(j)) { j += 1 }
+  }
+  j
+}
+
+fn cas_redact_kv_and_bearer(s : String) -> String {
+  let n = s.length()
+  let sb = StringBuilder::new()
+  let mut i = 0
+  while i < n {
+    let b = s.code_unit_at(i)
+    if (b == 66 || b == 98) && (i == 0 || !cas_is_alnum(s.code_unit_at(i - 1))) && cas_match_ci_at(s, i, "bearer") {
+      let after = i + 6
+      if after < n && cas_is_ws(s.code_unit_at(after)) {
+        sb.write_string(s.slice(i, after))
+        let mut j = after
+        while j < n && cas_is_ws(s.code_unit_at(j)) {
+          sb.write_byte(s.code_unit_at(j) as Byte)
+          j += 1
+        }
+        let mut q = 0
+        if j < n && (s.code_unit_at(j) == 34 || s.code_unit_at(j) == 39) {
+          q = s.code_unit_at(j)
+          sb.write_byte(q as Byte)
+          j += 1
+        }
+        let end = cas_consume_value_end(s, j, q, false, true)
+        if end > j {
+          sb.write_string("[REDACTED]")
+          i = end
+          continue
+        }
+      }
+    }
+    if b == 58 || b == 61 {
+      let mut key_end = i
+      while key_end > 0 && cas_is_ws(s.code_unit_at(key_end - 1)) {
+        key_end -= 1
+      }
+      if key_end > 0 && (s.code_unit_at(key_end - 1) == 34 || s.code_unit_at(key_end - 1) == 39) {
+        key_end -= 1
+      }
+      let mut key_start = key_end
+      while key_start > 0 && cas_is_ident_char(s.code_unit_at(key_start - 1)) {
+        key_start -= 1
+      }
+      if key_end > key_start {
+        let key_lower = cas_lower_slice(s, key_start, key_end)
+        if cas_is_sensitive_key(key_lower) {
+          sb.write_byte(b as Byte)
+          let mut j = i + 1
+          while j < n && cas_is_ws(s.code_unit_at(j)) {
+            sb.write_byte(s.code_unit_at(j) as Byte)
+            j += 1
+          }
+          let mut q = 0
+          if j < n && (s.code_unit_at(j) == 34 || s.code_unit_at(j) == 39) {
+            q = s.code_unit_at(j)
+            sb.write_byte(q as Byte)
+            j += 1
+          }
+          let is_auth = key_lower == "authorization" || key_lower == "proxy-authorization"
+          let is_cookie = key_lower == "cookie" || key_lower == "set-cookie"
+          let stop_semi = key_lower != "cookie"
+          if is_auth {
+            if cas_match_ci_at(s, j, "bearer ") {
+              sb.write_string(s.slice(j, j + 7))
+              j += 7
+              while j < n && cas_is_ws(s.code_unit_at(j)) {
+                sb.write_byte(s.code_unit_at(j) as Byte)
+                j += 1
+              }
+            } else if cas_match_ci_at(s, j, "basic ") {
+              sb.write_string(s.slice(j, j + 6))
+              j += 6
+              while j < n && cas_is_ws(s.code_unit_at(j)) {
+                sb.write_byte(s.code_unit_at(j) as Byte)
+                j += 1
+              }
+            }
+          }
+          let end = cas_consume_value_end(s, j, q, is_auth || is_cookie, stop_semi)
+          if end > j {
+            sb.write_string("[REDACTED]")
+            i = end
+            continue
+          }
+          i = j
+          continue
+        }
+      }
+    }
+    sb.write_byte(b as Byte)
+    i += 1
+  }
+  sb.to_string()
+}
+
+fn cas_token_prefix_len(s : String, pos : Int) -> Int {
+  let prefixes = ["sk-ant-", "xoxb-", "xoxp-", "xoxe-", "xoxa-", "xoxr-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "AIza", "ya29."]
+  for p in prefixes {
+    if cas_match_exact_at(s, pos, p) { return p.length() }
+  }
+  if cas_match_exact_at(s, pos, "sk-") {
+    let mut j = pos + 3
+    while j < s.length() && cas_is_token_char(s.code_unit_at(j)) { j += 1 }
+    if j - (pos + 3) >= 8 { return 3 }
+  }
+  0
+}
+
+fn cas_redact_token_prefixes(s : String) -> String {
+  let n = s.length()
+  let sb = StringBuilder::new()
+  let mut i = 0
+  while i < n {
+    let prev_ok = i == 0 || (!cas_is_alnum(s.code_unit_at(i - 1)) && s.code_unit_at(i - 1) != 95)
+    if prev_ok {
+      let plen = cas_token_prefix_len(s, i)
+      if plen > 0 {
+        let mut j = i + plen
+        while j < n && cas_is_token_char(s.code_unit_at(j)) { j += 1 }
+        if j > i + plen {
+          sb.write_string("[REDACTED]")
+          i = j
+          continue
+        }
+      }
+    }
+    sb.write_byte(s.code_unit_at(i) as Byte)
+    i += 1
+  }
+  sb.to_string()
+}
+
+fn cas_email_domain_end(s : String, start : Int) -> Int {
+  let n = s.length()
+  let mut j = start
+  while j < n && cas_is_domain_char(s.code_unit_at(j)) {
+    j += 1
+  }
+  while j > start && s.code_unit_at(j - 1) == 46 {
+    j -= 1
+  }
+  let mut last_dot = -1
+  let mut p = start
+  while p < j {
+    if s.code_unit_at(p) == 46 { last_dot = p }
+    p += 1
+  }
+  if last_dot <= start || last_dot + 2 >= j { return -1 }
+  if s.code_unit_at(start) == 46 || s.code_unit_at(start) == 45 { return -1 }
+  if s.code_unit_at(last_dot - 1) == 46 || s.code_unit_at(last_dot - 1) == 45 { return -1 }
+  let mut k = last_dot + 1
+  while k < j {
+    if !cas_is_alpha(s.code_unit_at(k)) { return -1 }
+    k += 1
+  }
+  if j - (last_dot + 1) < 2 { return -1 }
+  j
+}
+
+fn cas_redact_emails(s : String) -> String {
+  let n = s.length()
+  let sb = StringBuilder::new()
+  let mut emit_pos = 0
+  let mut i = 0
+  while i < n {
+    if s.code_unit_at(i) == 64 {
+      let mut local_start = i
+      while local_start > emit_pos && cas_is_email_local_char(s.code_unit_at(local_start - 1)) {
+        local_start -= 1
+      }
+      if local_start < i && s.code_unit_at(local_start) != 46 && s.code_unit_at(i - 1) != 46 {
+        let dom_end = cas_email_domain_end(s, i + 1)
+        if dom_end > i + 1 {
+          sb.write_string(s.slice(emit_pos, local_start))
+          sb.write_string("[EMAIL]")
+          emit_pos = dom_end
+          i = dom_end
+          continue
+        }
+      }
+    }
+    i += 1
+  }
+  if emit_pos < n { sb.write_string(s.slice(emit_pos, n)) }
+  sb.to_string()
+}
+
+fn cas_truncate_utf8(s : String, max_chars : Int) -> String {
+  if max_chars <= 0 || s == "" { return "" }
+  let n = s.length()
+  let mut count = 0
+  let mut i = 0
+  let mut cut_at = n
+  let keep = if max_chars > 1 { max_chars - 1 } else { 1 }
+  while i < n {
+    if (s.code_unit_at(i) & 0xC0) != 0x80 {
+      if count == keep && cut_at == n { cut_at = i }
+      count += 1
+      if count > max_chars {
+        if max_chars == 1 { return "…" }
+        return s.slice(0, cut_at) + "…"
+      }
+    }
+    i += 1
+  }
+  s
+}
+
+fn claude_auth_status_cut_bytes(s : String, max_bytes : Int) -> String {
+  if max_bytes <= 0 { return "" }
+  if s.length() <= max_bytes { return s }
+  let mut end = max_bytes
+  while end > 0 && (s.code_unit_at(end) & 0xC0) == 0x80 {
+    end -= 1
+  }
+  s.slice(0, end)
+}
+
+fn claude_auth_status_sanitize(raw : String, max_chars : Int) -> String {
+  let step1 = station_tools::redact_error_urls(raw)
+  let step2 = cas_collapse_control_and_ws(step1)
+  let step3 = cas_redact_kv_and_bearer(step2)
+  let step4 = cas_redact_token_prefixes(step3)
+  let step5 = cas_redact_emails(step4)
+  cas_truncate_utf8(step5, max_chars)
+}
+
+fn claude_auth_status_log_line(profile_id : String, detail : String) -> String {
+  let pid = if profile_id != "" { claude_auth_status_sanitize(profile_id, 80) } else { "-" }
+  "accounts: claude auth status failed profile=" + pid + " " + detail
+}
+
+fn claude_auth_status_spawn_error(err : String) -> (String, String) {
+  let clean = claude_auth_status_sanitize(err, 200)
+  let short_err = cas_truncate_utf8(if clean != "" { "spawn failed: " + clean } else { "spawn failed" }, CLAUDE_AUTH_STATUS_ERR_MAX)
+  let log_detail = if clean != "" { "error=spawn detail=" + clean } else { "error=spawn" }
+  (short_err, log_detail)
+}
+
+fn cas_trunc_flags(stdout_truncated : Bool, stderr_truncated : Bool) -> String {
+  let mut s = ""
+  if stdout_truncated { s = s + " stdout_truncated=true" }
+  if stderr_truncated { s = s + " stderr_truncated=true" }
+  s
+}
+
+fn cas_append_detail_kv(base : String, key : String, value : String) -> String {
+  if value == "" { base } else { base + " " + key + "=" + value }
+}
+
+fn cas_short_with_hint(prefix : String, err_snip : String, out_snip : String) -> String {
+  let hint = if err_snip != "" { err_snip } else { out_snip }
+  let text = if hint != "" { prefix + " (" + hint + ")" } else { prefix }
+  cas_truncate_utf8(text, CLAUDE_AUTH_STATUS_ERR_MAX)
+}
+
+fn claude_auth_status_classify(
+  cancelled : Bool,
+  timed_out : Bool,
+  status : Result[proc::ExitStatus, String],
+  stdout : String,
+  stdout_truncated : Bool,
+  stderr : String,
+  stderr_truncated : Bool,
+) -> Result[Option[(Bool, String, String, String)], (String, String)] {
+  if cancelled { return Ok(None) }
+  let err_snip = claude_auth_status_sanitize(stderr, 200)
+  let out_snip = claude_auth_status_sanitize(stdout, CLAUDE_AUTH_STATUS_OUT_SNIP_MAX)
+  let flags = cas_trunc_flags(stdout_truncated, stderr_truncated)
+  if timed_out {
+    let short_err = cas_short_with_hint("timed out after 30s", err_snip, out_snip)
+    let log_detail = cas_append_detail_kv(cas_append_detail_kv("error=timeout", "stderr", err_snip), "stdout", out_snip) + flags
+    return Err((short_err, log_detail))
+  }
+  let code = match status {
+    Err(e) => {
+      let clean_e = claude_auth_status_sanitize(e, 160)
+      let short_err = cas_short_with_hint(if clean_e != "" { "wait failed: " + clean_e } else { "wait failed" }, err_snip, "")
+      let log_detail = cas_append_detail_kv(cas_append_detail_kv(cas_append_detail_kv("error=wait", "detail", clean_e), "stderr", err_snip), "stdout", out_snip) + flags
+      return Err((short_err, log_detail))
+    }
+    Ok(proc::ExitStatus::Signaled(sig)) => {
+      let short_err = cas_short_with_hint("terminated by signal " + sig.to_string(), err_snip, out_snip)
+      let log_detail = cas_append_detail_kv(cas_append_detail_kv("error=signaled signal=" + sig.to_string(), "stderr", err_snip), "stdout", out_snip) + flags
+      return Err((short_err, log_detail))
+    }
+    Ok(proc::ExitStatus::Exited(c)) => c
+  }
+  let trimmed = stdout.trim()
+  let json_allowed = code == 0 || (code == 1 && trimmed.starts_with("{"))
+  if !json_allowed {
+    let short_err = cas_short_with_hint("exit " + code.to_string(), err_snip, out_snip)
+    let log_detail = cas_append_detail_kv(cas_append_detail_kv("exit=" + code.to_string(), "stderr", err_snip), "stdout", out_snip) + flags
+    return Err((short_err, log_detail))
+  }
+  match base_codec::json_parse(trimmed) {
+    Ok(j) => Ok(Some((prop(j, "loggedIn") is Bool(true), field(j, "email"), field(j, "subscriptionType"), field(j, "rateLimitTier"))))
+    Err(parse_err) => {
+      let clean_p = claude_auth_status_sanitize(parse_err, 80)
+      let short_err = cas_short_with_hint("invalid json exit " + code.to_string(), err_snip, out_snip)
+      let log_detail = cas_append_detail_kv(cas_append_detail_kv(cas_append_detail_kv("error=invalid_json exit=" + code.to_string(), "parse", clean_p), "stderr", err_snip), "stdout", out_snip) + flags
+      Err((short_err, log_detail))
+    }
+  }
+}

@@ -10,12 +10,13 @@ pub let OUTSIDE_METHODS : ImmArray[String] = [
 ]
 
 // What crosses between an account pool and its consumer across workspaces (share/pool.ts OUTSIDE_SHARE_METHODS:
-// POOL_HOST_TELLS and POOL_CONSUMER_ASKS), answered by the part serving `share.` (host_upkeep `share_pool.pion`).
+// POOL_HOST_TELLS, POOL_CONSUMER_ASKS, and share.poolTake), answered by the part serving `share.` (host_upkeep `share_pool.pion`).
 // Never `share.take`, `share.borrow`, `share.put` or `share.autoChats`.
 pub let OUTSIDE_SHARE_METHODS : ImmArray[String] = [
   "share.changed", "share.slots", "share.copilotInvalidate",
   "share.list", "share.version", "share.get", "share.lend", "share.status", "share.slotClaim", "share.slotRelease", "share.slotRenew",
   "share.copilotLease", "share.quotaReset",
+  "share.poolTake",
 ]
 
 // The stations of other workspaces this one may ask, each with the workspace it is asked in (`station\nworkspace`),
