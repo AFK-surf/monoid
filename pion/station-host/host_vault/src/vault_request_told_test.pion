@@ -74,10 +74,12 @@ test "vault-request goes to whom tells(r) says, never to the workspace whole" {
   let owner = ("owner", s("alice@example.com"))
   debug_assert(j([("vault", s("v1")), owner]) == TO_VAULT, "a locked use: its vault's members, its owner aside")
   debug_assert(j([("vault", s("plain")), owner]) == TO_ALICE, "the plain library: its owner")
-  debug_assert(j([("vault", s("v1")), ("save", base_codec::json_obj([])), owner]) == TO_ALICE, "a save: its owner")
+  let sub = ("ownerSub", s("sub_a"))
+  debug_assert(j([("vault", s("v1")), ("save", base_codec::json_obj([])), owner, sub]) == TO_SUB_A, "a save: its account")
+  debug_assert(j([("vault", s("v1")), ("save", base_codec::json_obj([])), owner]) == "none", "one that says an email alone (a station's from before): whoever has the email now may be another")
   debug_assert(j([("vault", s("v1")), ("save", base_codec::json_bool(false))]) == TO_VAULT, "save false is no save")
-  debug_assert(j([("vault", s("")), ("browse", base_codec::json_obj([])), owner]) == TO_ALICE, "a browse: its owner")
-  debug_assert(j([("vault", s("v1")), ("cross", base_codec::json_obj([])), owner]) == TO_ALICE, "a cross-workspace use: its owner")
+  debug_assert(j([("vault", s("")), ("browse", base_codec::json_obj([])), owner, sub]) == TO_SUB_A, "a browse: its account")
+  debug_assert(j([("vault", s("v1")), ("cross", base_codec::json_obj([])), owner, sub]) == TO_SUB_A, "a cross-workspace use: its account")
   debug_assert(j([("vault", s("plain"))]) == "none" && j([("vault", s("plain")), ("owner", s(""))]) == "none", "no owner: nobody")
   debug_assert(j([("vault", s(""))]) == "none" && j([]) == "none", "no vault: nobody")
 }
@@ -153,6 +155,7 @@ test "requests let go as the list is read, or as their chat ends, are told and t
 test "a browse asked, a request withdrawn and one expired are each told" (w : World) {
   let path = told_path("life")
   let db = told_db(path)
+  let _ = told_ok(db.exec("INSERT INTO session_creators(session_key,email_lower,sub) VALUES('s1','alice@example.com','sub_a')"), "whose chat it is")
   let door = told_door(path)
   let caller = Caller::{ token: "t1", workspace: "w" }
   let asked = match door.browse_with(caller, "w", base_codec::json_obj([("reason", base_codec::json_str("need it"))]), fn() -> Int64 { 1000000L }) {
@@ -160,7 +163,7 @@ test "a browse asked, a request withdrawn and one expired are each told" (w : Wo
     Err(e) => panic("browse: " + e)
   }
   let (s1, to1) = told_one(door, asked.request, "browse")
-  debug_assert(s1 == "pending" && to1 == TO_ALICE, "a browse asked: its owner: " + s1 + " " + to1)
+  debug_assert(s1 == "pending" && to1 == TO_SUB_A, "a browse asked: its account: " + s1 + " " + to1)
   told_seed(db, "r_c", [("vault", base_codec::json_str("v1")), ("at", base_codec::json_int(1))])
   debug_assert(door.cancel_request(w, caller, "w", "r_c").is_ok(), "withdrawn")
   let (s2, to2) = told_one(door, "r_c", "cancel")

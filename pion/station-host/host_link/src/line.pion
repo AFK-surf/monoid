@@ -7,7 +7,8 @@ pub enum RoomAsk {
   Enter(Int64, String)
   /// `link_read` and `link_send`, answered `Tool` under the same number.
   Read(Int64)
-  Send(Int64, String)
+  /// What it says, and its `status_said` for its own person: "" for none, but never for both.
+  Send(Int64, String, String)
   /// The agent's turn is over: what it read is its own from now on.
   TurnOver
   /// A wake with these words was let go of before the agent took it: the room stopped. It is said again as it goes on.
@@ -71,9 +72,12 @@ pub enum EnterFailed {
 }
 
 pub enum RoomWord {
-  Entered(Int64, Option[EnterFailed])
+  /// Entered, with the room's id, or why not.
+  Entered(Int64, Result[String, EnterFailed])
   Tool(Int64, String, Bool)
   Stands(Standing)
+  /// Where the chat is by now, for the agent's own person.
+  Status(RoomStatus)
   /// Wake the agent with these words, all of them this station's or its member's.
   Wake(String)
   /// No invite came in `PREPARED_MOST_MS`.

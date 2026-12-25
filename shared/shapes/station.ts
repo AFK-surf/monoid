@@ -777,6 +777,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["allBack", opt("String"), { said: true, doc: "What its ⋯'s move of everything back confirms: how many; none with nothing there or while a turn runs." }],
     ["modules", vec("MoveModule"), { doc: "Its modules that have items, in the order their needs make." }],
     ["nothing", "String", { said: true, doc: "Every module empty: the one line its card says then (none otherwise)." }],
+    ["fullOnly", "bool", { default: true, doc: "Its station is too old for a light move: a chat of it goes with its files or not at all." }],
     ["size", opt("MoveSize"), { doc: "What moving the chat asked (`item`) takes; none where its station does not say." }],
   ], { doc: "What of a station moves to another, module by module (the `stationMove` topic: move.ts, of the station's GET /move)." }),
   MoveSize: struct([

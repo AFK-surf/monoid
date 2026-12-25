@@ -114,6 +114,24 @@ test "client telemetry rejects invalid W3C parents and propagates the sampled bi
   core.stop()
 }
 
+test "client telemetry says a slow stream open by its time, its streams and a known word alone" {
+  let core = dp_core(effect::Runtime::new(), HeldStation::new())
+  core.init_client_reporting(base_codec::json_obj([]))
+  let _ = dl_call(core, 1, "client.reports", "{\"on\":true}")
+  let s = (core.client_mesh_trace().start_fn)("mesh.open", None)
+  (s.own_fn)("ms", mesh::SpanValue::Int(5000L))
+  (s.own_fn)("streams", mesh::SpanValue::Int(3L))
+  (s.own_fn)("outcome", mesh::SpanValue::Str("replaced"))
+  (s.own_fn)("outcome", mesh::SpanValue::Str("GET /private"))
+  (s.end_fn)()
+  let said = base_codec::json_stringify(core.take_client_spans()[0])
+  for part in ["stillfail.ms", "5000", "stillfail.streams", "stillfail.outcome", "replaced"] {
+    dl_must(said.contains(part), "said: " + part)
+  }
+  dl_must(!said.contains("private"), "no other word")
+  core.stop()
+}
+
 test "client telemetry demand dial inherits the request and reevaluates sampling before it writes" {
   for revoke in [false, true] {
     let relay = "https://relay.example.test/"

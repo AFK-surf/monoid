@@ -16,27 +16,6 @@ fn dec_profile_usable_health(prof : station_drivers::Profile, health : station_d
   !station_drivers::quota_unavailable(health) && station_drivers::quota_used_max(health.quota, now_ms) < 100
 }
 
-fn dec_profile_usable_with(db : sql_db::Db, prof : station_drivers::Profile, at : Option[String], home : Option[String], now_ms : Int64) -> Bool {
-  if !station_drivers::allowed_in(prof, at, home) { return false }
-  dec_profile_usable_health(prof, candidate_health(db, prof.id), at, home, now_ms)
-}
-
-fn dec_profile_usable_in(
-  cfg : base_codec::Json,
-  home : Option[String],
-  db : sql_db::Db,
-  data : String,
-  p : base_codec::Json,
-  ws : Option[Option[String]],
-  now : Int64,
-  positions~ : Option[Map[String, Int]] = None,
-) -> Bool {
-  let at = match ws { Some(a) => a; None => return true }
-  let id = field(p, "id")
-  let prof = match parse_profile_config(cfg, data, id, field(p, "runtime"), positions~) { Ok(x) => x; Err(_) => return false }
-  dec_profile_usable_with(db, prof, at, home, now)
-}
-
 // Keep the config, its index, and the preloaded status snapshot local to one enumeration.
 fn each_decision_profile(
   db : sql_db::Db,

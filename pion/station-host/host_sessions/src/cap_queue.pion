@@ -282,14 +282,6 @@ fn CapQueue::enqueue_and_notice(
   }
 }
 
-/// Checks SQLite to see if `key`'s latest turn is still `outcome='failed' AND detail='other: session_cap'`.
-fn is_session_cap_paused_in_db(db : sql_db::Db, key : String) -> Bool {
-  match db.first("SELECT outcome, detail FROM turns WHERE session_key=?1 AND kind!='title' ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
-    Ok(Some(r)) => station_sessions::is_cap_paused(optional(text_column(r, "outcome")), optional(text_column(r, "detail")))
-    _ => false
-  }
-}
-
 fn is_rate_cap_paused_in_db(db : sql_db::Db, key : String) -> Bool {
   match db.first("SELECT outcome, detail FROM turns WHERE session_key=?1 AND kind!='title' ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => text_column(r, "outcome") == "failed" && is_rate_cap_detail(text_column(r, "detail"))

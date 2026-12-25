@@ -128,10 +128,10 @@ test "stale station over 7 days shows detail in stationUpdates dialog with zero 
     core.v = Some(sfbase::settings_core(src, sfbase::Workspace::{ id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "lin@example.com" }))
   })
   t.run_for(ui::move_most_ms)
-  let read = fn() { sfpages::station_updates_now(collections::opt_unwrap(core.v), "ws1") }
+  let read = fn() { sfpages::station_updates_said(collections::opt_unwrap(core.v), "ws1") }
   ignore(read())
   t.frame()
-  let label = settings::text(read(), "labelText")
+  let label = read()
   if !(label.ends_with("台 station 需要更新")) { panic("assertion failed at stale_build_wbtest.mbt:134: " + label) }
   let key = t.query(.Button, label=label)
   if !(key is Some(_)) { panic("assertion failed at stale_build_wbtest.mbt:136: " + (label + ": " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|"))) }

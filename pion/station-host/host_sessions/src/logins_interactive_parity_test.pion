@@ -482,7 +482,7 @@ test "parity(logins): cross-station peer login notices, slack_page matrix, and l
   lip_assert(slack_login_card_display(Some(lg), here_id, "other-ws", "ws1", Some(orig_card_raw)).is_none(), "cross-workspace login card must never attach local page")
 
   // Valid GET + POST callback validation & one-shot replay refusal (409 on 2nd relay) through LoginsManager::check_callback.
-  let cb_mgr = station_devices::LoginsManager::new(None)
+  let cb_mgr = station_devices::LoginsManager::new()
   let cb_starter = station_devices::LoginStarter::{ by: station_devices::LoginPerson::{ email: "lin@example.com", name: "Lin" }, workspace: Some("ws1"), chat: None, chat_title: None }
   let cb_inws = station_devices::InWorkspace::{ workspace: "ws1", home: true }
   let gv = match cb_mgr.start("gh auth login", cb_starter, None, false, 1000L) { Ok(v) => v; Err(e) => panic(e.message) }

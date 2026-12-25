@@ -503,10 +503,6 @@ pub fn write_lock_reset_receipt_for(
   write_lock_reset_receipt_with_key(lock_file, at, fs, key)
 }
 
-pub fn rig_grants_path(data : String, sep : String = "/") -> String {
-  nodepath::join(sep, [nodepath::join(sep, [data, "rig"]), "grants.json"])
-}
-
 fn is_safe_ws_file_name(ws : String) -> Bool {
   let n = ws.length()
   if n < 1 || n > 64 {

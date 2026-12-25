@@ -10,11 +10,8 @@
 //   bounded process registry (`MAX_PROCESSES = 32`, `PROCESS_KEEP = 4 MiB`).
 
 import "station_common"
-import "crypto"
 
 pub let DEVICES_MAX : Int = 200
-pub let DEVICE_ADB_PORT : Int = 5037
-pub let DEVICE_BAUD_DEFAULT : Int = 115200
 pub enum DeviceKind {
   Adb
   Tcp
@@ -49,13 +46,6 @@ pub fn parse_device_kind(s : String) -> Option[DeviceKind] {
   }
 }
 
-/// Device access permission model: whole-station devices are open; rig devices and phones need owner approval.
-pub enum DeviceAccessPolicy {
-  WholeStationOpen
-  RigApprovalRequired
-  PhoneApprovalRequired
-}
-
 pub struct DeviceSpec {
   pub id : String
   pub name : String
@@ -65,15 +55,6 @@ pub struct DeviceSpec {
   pub model : Option[String]
   pub protocols : Option[Array[String]]
   pub paired : Option[Bool]
-}
-
-pub struct KeptDevice {
-  pub device : DeviceSpec
-  pub ws : String
-  pub owner_sub : String
-  pub owner_email : String
-  pub owner_name : String
-  pub at_secs : Int64
 }
 
 pub fn is_valid_device_id(id : String) -> Bool {
@@ -320,114 +301,6 @@ fn has_duplicate_str(arr : Array[String]) -> Bool {
 
 // ── DeviceRegistry (`station/src/devices/registry.ts`) ──
 
-pub struct DeviceRegistry {
-  mut devices : Array[KeptDevice]
-}
-
-pub fn DeviceRegistry::new() -> DeviceRegistry {
-  DeviceRegistry::{ devices: [] }
-}
-
-pub fn DeviceRegistry::of(self : DeviceRegistry, ws : String) -> Array[KeptDevice] {
-  let out : Array[KeptDevice] = []
-  let mut i = 0
-  while i < self.devices.length() && out.length() < DEVICES_MAX {
-    if self.devices[i].ws == ws {
-      out.push(self.devices[i])
-    }
-    i = i + 1
-  }
-  out
-}
-
-pub fn DeviceRegistry::get(self : DeviceRegistry, ws : String, id : String) -> Option[KeptDevice] {
-  for i in 0..<self.devices.length() {
-    if self.devices[i].ws == ws && self.devices[i].device.id == id {
-      return Some(self.devices[i])
-    }
-  }
-  None
-}
-
-pub fn DeviceRegistry::add(
-  self : DeviceRegistry,
-  ws : String,
-  owner_sub : String,
-  owner_email : String,
-  owner_name : String,
-  spec : DeviceSpec,
-  at_secs : Int64,
-) -> Result[KeptDevice, String] {
-  let normalized = DeviceSpec::{
-    id: spec.id,
-    name: station_common::trim_ascii(spec.name),
-    kind: spec.kind,
-    target: station_common::trim_ascii(spec.target),
-    baud: spec.baud,
-    model: match spec.model {
-      Some(m) => {
-        let t = station_common::trim_ascii(m)
-        if t == "" { None } else { Some(t) }
-      }
-      None => None
-    },
-    protocols: spec.protocols,
-    paired: spec.paired,
-  }
-  match device_refusal(normalized) {
-    Some(err) => return Err(err)
-    None => ()
-  }
-  // Reject duplicate device IDs globally across all workspaces to prevent cross-workspace credential overwrite/deletion.
-  for g in 0..<self.devices.length() {
-    if self.devices[g].device.id == normalized.id {
-      return Err("a device with id " + normalized.id + " already exists")
-    }
-  }
-  let all = self.of(ws)
-  if all.length() >= DEVICES_MAX {
-    return Err("a station holds " + DEVICES_MAX.to_string() + " devices at most")
-  }
-  let name_lo = station_common::ascii_lower(normalized.name)
-  for i in 0..<all.length() {
-    if station_common::ascii_lower(all[i].device.name) == name_lo {
-      return Err("a device named " + normalized.name + " is attached here already")
-    }
-  }
-  let kept = KeptDevice::{
-    device: normalized,
-    ws,
-    owner_sub,
-    owner_email: station_common::ascii_lower(owner_email),
-    owner_name,
-    at_secs,
-  }
-  self.devices.push(kept)
-  Ok(kept)
-}
-
-/// Generate a collision-free 16-hex device ID derived via SHA-256 from caller entropy + timestamp.
-pub fn DeviceRegistry::generate_id(self : DeviceRegistry, seed_text : String, at_secs : Int64) -> String {
-  for attempt in 0..<64 {
-    let material = seed_text + ":" + at_secs.to_string() + ":" + self.devices.length().to_string() + ":" + attempt.to_string()
-    let digest = crypto::sha256_hex(material.to_bytes())
-    let id = station_common::slice_bytes_str(digest.to_bytes(), 0, 16)
-    let mut exists = false
-    let mut i = 0
-    while i < self.devices.length() {
-      if self.devices[i].device.id == id {
-        exists = true
-        break
-      }
-      i = i + 1
-    }
-    if !exists {
-      return id
-    }
-  }
-  "0000000000000000"
-}
-
 // ── DeviceCredentialStore (`station/src/devices/credentials.ts`) ──
 // AES-256-GCM + HKDF-SHA256 (`info = "stillfail-device-credentials/v1"`, AAD = `<ws>\0<deviceId>`).
 
@@ -494,106 +367,10 @@ pub fn classify_android_tv_stream(first_bytes : Bytes, has_adb_protocol : Bool) 
 
 // ── Capabilities, Admin Error Mapping & Lookup (`station/src/devices/module.ts`) ──
 
-pub enum DeviceControlDispatch {
-  AirPlayAction(String)
-  AirPlayStreamAudio
-  AndroidTvAction(String)
-  AndroidTvScreenshot
-}
-
 // ── Streaming 4-byte Android TV Demuxer (`station/src/devices/connect.ts:92-219`) ──
-
-/// Incremental 4-byte transparent stream demuxer for `android_tv` tunnels:
-/// buffers up to 4 initial bytes, classifies `AdbRaw` (`^[0-9a-f]{4}$` when `has_adb`) vs
-/// `HttpControl`, and flushes all buffered bytes on decision or EOF.
-pub struct AndroidTvDemuxer {
-  has_adb : Bool
-  mut decided : Option[AndroidTvRoute]
-  mut head_buf : Bytes
-}
-
-pub fn AndroidTvDemuxer::new(has_adb : Bool) -> AndroidTvDemuxer {
-  AndroidTvDemuxer::{ has_adb, decided: None, head_buf: Bytes::new(0) }
-}
-
-pub fn AndroidTvDemuxer::route(self : AndroidTvDemuxer) -> Option[AndroidTvRoute] {
-  self.decided
-}
-
-pub fn AndroidTvDemuxer::finish(self : AndroidTvDemuxer) -> Option[(AndroidTvRoute, Bytes)] {
-  match self.decided {
-    Some(_) => None
-    None => {
-      if self.head_buf.length() > 0 {
-        let r = classify_android_tv_stream(self.head_buf, self.has_adb)
-        let data = self.head_buf
-        self.decided = Some(r)
-        self.head_buf = Bytes::new(0)
-        Some((r, data))
-      } else {
-        None
-      }
-    }
-  }
-}
 
 // ── In-Process HTTP Control Response & Minimal HTTP/1.1 Parser (`memory-socket.ts`) ──
 
-pub struct DeviceHttpResponse {
-  pub status : Int
-  pub content_type : String
-  pub headers : Array[(String, String)]
-  pub body : Bytes
-}
-
-pub struct ParsedDeviceHttpRequest {
-  pub method : String
-  pub path : String
-  pub headers : Array[(String, String)]
-  pub body : Bytes
-}
-
 // ── Streaming HTTP/1.1 Request Accumulator for Android TV Tunnels ──
 
-pub enum HttpAccumStep {
-  NeedMore
-  Ready(ParsedDeviceHttpRequest)
-  TooLarge
-  BadRequest(String)
-  AlreadyResponded
-}
-
-/// Incremental single-request HTTP/1.1 accumulator (`Connection: close`):
-/// - Buffers chunks until `\r\n\r\n` + full `Content-Length` body bytes arrive
-/// - Rejects headers or `Content-Length` / body exceeding `max_body_bytes` immediately with `TooLarge` (413)
-/// - Emits `Ready` at most once, then discards all trailing bytes (`AlreadyResponded`)
-pub struct AndroidTvHttpBuffer {
-  max_body_bytes : Int
-  mut buf : Bytes
-  mut header_end : Int
-  mut content_length : Int
-  mut responded : Bool
-}
-
-pub fn AndroidTvHttpBuffer::new(max_body_bytes : Int = ATV_MAX_JSON_BYTES) -> AndroidTvHttpBuffer {
-  AndroidTvHttpBuffer::{
-    max_body_bytes: if max_body_bytes > 0 { max_body_bytes } else { ATV_MAX_JSON_BYTES },
-    buf: Bytes::new(0),
-    header_end: -1,
-    content_length: -1,
-    responded: false,
-  }
-}
-
 // ── Unified Device Add / Rebind Commit Helpers (`android-tv/pairing.ts:340-459`) ──
-
-pub struct DeviceCredentialPort {
-  pub get : (String, String) -> Result[Option[String], String]
-  pub set : (String, String, String) -> Result[Unit, String]
-  pub delete : (String, String) -> Result[Unit, String]
-}
-
-pub enum DeviceCommitResult {
-  Ok(KeptDevice)
-  Err(Int, String)
-}

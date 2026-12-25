@@ -47,8 +47,8 @@ fn Served::answers_at(self : Served, path : String, answer : json::Json) -> Unit
   self.answers.update(fn(old : String) -> String { "{" + given + old.slice(1, old.length()).replace("\"" + path + "\"", "\"/was" + path + "\"") })
 }
 
-fn Station::sends(self : Station, id : Int64, text : String) -> String {
-  debug_assert(self.line.ask(RoomAsk::Send(id, text)), "asked")
+fn Station::sends(self : Station, id : Int64, text : String, status~ : String = "") -> String {
+  debug_assert(self.line.ask(RoomAsk::Send(id, text, status)), "asked")
   self.hears_either("tool " + id.to_string() + " ", "refused " + id.to_string() + " ")
 }
 

@@ -67,7 +67,6 @@ pub struct TraceSpan {
 enum TraceAttr {
   StrAttr(String)
   IntAttr(Int64)
-  DoubleAttr(Double)
   BoolAttr(Bool)
 }
 
@@ -207,7 +206,6 @@ fn otlp_attr(key : String, attr : TraceAttr) -> base_codec::Json {
   let v = match attr {
     BoolAttr(b) => base_codec::json_obj([("boolValue", base_codec::json_bool(b))])
     IntAttr(n) => base_codec::json_obj([("intValue", base_codec::json_str(n.to_string()))])
-    DoubleAttr(d) => base_codec::json_obj([("doubleValue", base_codec::json_num(d))])
     StrAttr(s) => base_codec::json_obj([("stringValue", base_codec::json_str(s))])
   }
   base_codec::json_obj([("key", base_codec::json_str(key)), ("value", v)])
@@ -306,10 +304,6 @@ pub fn Traces::start_root(self : Traces) -> Option[TraceSpan] {
     wall_ns: (self.wall_ms)() * 1000000L,
     started_ns: (self.mono_ns)(),
   })
-}
-
-fn trace_parent_header(span : TraceSpan) -> String {
-  "00-" + span.parent.trace + "-" + span.id + "-01"
 }
 
 /// Whether the head batch is currently backing off after a transient export failure.

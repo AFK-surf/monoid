@@ -197,7 +197,7 @@ fn ClientCore::keep_software_item(self : ClientCore, st : String, id : String, u
     Some(x) => x
     None => return
   }
-  let held = match self.overview_held(st) {
+  let held = match self.overview_held_now(st) {
     Some(o) => present::cj_arr(o, "updates")
     None => return
   }

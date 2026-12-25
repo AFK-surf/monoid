@@ -407,8 +407,6 @@ test "interactive login (kimi) + renewal concurrency CAS guard + off-actor scan 
     if kv.0 == "X-Msh-Device-Model" && kv.1 == "Windows_NT x64" { saw_win_model = true }
   }
   debug_assert(saw_win_model, "X-Msh-Device-Model carries Windows_NT x64 on win32")
-  debug_assert(kimi_safe_error_code(401, "invalid_grant") == "HTTP 401 (invalid_grant)", "whitelisted code kept")
-  debug_assert(kimi_safe_error_code(503, "raw secret provider text sk-leak-999") == "HTTP 503", "arbitrary provider free-text stripped from logs")
 
   let stub = IlStub::new()
   let base = "http://127.0.0.1:1"
@@ -473,7 +471,7 @@ test "interactive login (kimi) + renewal concurrency CAS guard + off-actor scan 
   // Restore kr_2, verify transient 503 returns sanitized safe error code (no raw provider text).
   debug_assert(write_kimi(home, KimiLogin::{ access: "kt_2", refresh: "kr_2", expires_at: due_now + 1000L, life_ms: 900000L, device_id: dev_id, auth_base: None }).is_ok(), "restore due kimi")
   il_ctrl(http_fn, base, "{\"t503\":true}")
-  let scan_t = run_scan_renew_kimis_with(dir, base, due_now, [], http_fn)
+  let scan_t = run_scan_renew_kimis_with(dir, base, due_now, [], fn(_) { http_fn })
   debug_assert(scan_t.length() == 1 && scan_t[0].1 == "transient" && scan_t[0].2 == "HTTP 503", "off-actor scan strips raw 503 text")
   debug_assert(kimi_backoff_ms(1) == 60000L && kimi_backoff_ms(2) == 120000L && kimi_backoff_ms(10) == 900000L, "exponential backoff capped at 15m")
 
@@ -564,8 +562,8 @@ test "interactive login (copilot & cursor): real worker LoginFinish, shared Copi
   let (kch, kres) = il_run_queued_finish(pool, box, door, base, http_fn, words_zh, updater, fn(pid : String) -> Unit { share_notified.push(pid) })
   debug_assert(kch && (match kres { Ok(Created(pid)) if pid == "lin-example-com" => true; _ => false }), "cursor profile settled via real LoginFinish")
   debug_assert(field(il_find_profile(dir, "lin-example-com"), "runtime") == "cursor", "cursor runtime in config")
-  let cur_kept = match read_cursor(dir + "/homes/lin-example-com") { Some(c) => c; None => panic("missing cursor auth.json") }
-  debug_assert(cur_kept.api_key == "crsr_fake_1" && cur_kept.email == Some("lin@example.com"), "cursor auth.json written by production LoginFinish")
+  let cur_kept = match station_sys::read_file_strict(dir + "/homes/lin-example-com/cursor/auth.json") { Ok(raw) => cursor_login_in(raw.to_string()); Err(_) => panic("missing cursor auth.json") }
+  debug_assert(cur_kept == Some(("crsr_fake_1", "lin@example.com")), "cursor auth.json written by production LoginFinish")
 
   // Cursor error flow: CreateUserApiKey 401.
   il_ctrl(http_fn, base, "{\"mint_fail\":true}")

@@ -648,7 +648,7 @@ test "B3 Wave2 Items 4 & 5 + Wave3 P2-1/P2-3: per-actor PendingSlackPress isolat
   for i in 0..<(PENDING_SLACK_PRESS_MAX + 2) {
     let _ = submit_slack_press_with_retry(pool_b, mk_job("ov_" + i.to_string()), None)
   }
-  debug_assert(pool_b.pending_press.dropped_count() == 2, "Wave2 Item 4: PendingSlackPress overflow increments dropped counter")
+  debug_assert(pool_b.pending_press.dropped.load() == 2, "Wave2 Item 4: PendingSlackPress overflow increments dropped counter")
 
   // Wave 3 P2-1: deterministic race-window test (worker frees slot BETWEEN submit failure and arm_wake_on_free)
   let race_pool = WaitPool::new(1, 2)

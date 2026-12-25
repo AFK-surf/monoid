@@ -11,8 +11,6 @@ pub let WEIXIN_ILINK_CLIENT_VERSION : String = "196608"
 pub let WEIXIN_BOT_TYPE : String = "3"
 pub let WEIXIN_CHUNK_LIMIT : Int = 3800
 pub let WEIXIN_MAX_MEDIA_BYTES : Int64 = 52428800L
-pub let WEIXIN_MAX_ENCRYPTED_MEDIA_BYTES : Int64 = 52428816L
-pub let WEIXIN_ERR_SESSION_EXPIRED : Int64 = -14L
 pub let WEIXIN_CHANNEL_VERSION : String = "3.0.0/stillfail"
 pub let WEIXIN_BOT_AGENT : String = "still.fail"
 pub let WEIXIN_CDN_SCHEME : String = "weixin-cdn://"
@@ -24,71 +22,13 @@ pub let WEIXIN_ITEM_FILE : Int64 = 4L
 pub let WEIXIN_ITEM_VIDEO : Int64 = 5L
 
 pub let WEIXIN_MSG_USER : Int64 = 1L
-pub let WEIXIN_MSG_BOT : Int64 = 2L
-pub let WEIXIN_STATE_FINISH : Int64 = 2L
-pub let WEIXIN_TYPING_START : Int64 = 1L
-pub let WEIXIN_TYPING_STOP : Int64 = 2L
 
 fn wx_is_id_char(c : Int) -> Bool {
   (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 46 || c == 95 || c == 45
 }
 
-fn wx_is_wxid_char(c : Int) -> Bool {
-  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 45
-}
-
-fn wx_is_label_char(c : Int) -> Bool {
-  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45
-}
-
 fn wx_is_lower_label_char(c : Int) -> Bool {
   (c >= 48 && c <= 57) || (c >= 97 && c <= 122) || c == 45
-}
-
-/// Validates a WeChat iLink user/bot ID:
-/// `^[A-Za-z0-9._-]+@im\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*$` or `^wxid_[A-Za-z0-9_-]+$`.
-pub fn is_weixin_user_id(s : String) -> Bool {
-  if station_common::str_has_prefix(s, "wxid_") {
-    let raw = s.to_bytes()
-    if raw.length() <= 5 {
-      return false
-    }
-    for i in 5..<raw.length() {
-      if !wx_is_wxid_char(raw[i].to_int() & 0xFF) {
-        return false
-      }
-    }
-    return true
-  }
-  let at = str_index_of(s, "@im.", 0)
-  if at <= 0 {
-    return false
-  }
-  let raw = s.to_bytes()
-  let domain_start = at + 4
-  if domain_start >= raw.length() {
-    return false
-  }
-  for i in 0..<at {
-    if !wx_is_id_char(raw[i].to_int() & 0xFF) {
-      return false
-    }
-  }
-  let mut label_len = 0
-  for i in domain_start..<raw.length() {
-    let c = raw[i].to_int() & 0xFF
-    if c == 46 {
-      if label_len == 0 {
-        return false
-      }
-      label_len = 0
-    } else if wx_is_label_char(c) {
-      label_len = label_len + 1
-    } else {
-      return false
-    }
-  }
-  label_len > 0
 }
 
 /// Validates a non-empty WeChat thread suffix (`^[A-Za-z0-9._-]+$`).
@@ -117,32 +57,6 @@ pub fn weixin_thread_binding_id(channel : String, thread_ts : String) -> Option[
     }
   }
   None
-}
-
-/// Parses a WeChat direct-chat thread address (`<user>/<user>`, `<user>/<user>.<bindingId>`, or `<user>/<safe_thread_ts>`).
-pub fn parse_weixin_thread(raw : String) -> Option[ThreadRef] {
-  let trimmed = station_common::trim_ascii(raw)
-  let slash = str_index_of(trimmed, "/", 0)
-  if slash <= 0 {
-    return None
-  }
-  let bytes = trimmed.to_bytes()
-  let channel = station_common::slice_bytes_str(bytes, 0, slash)
-  let thread_ts = station_common::slice_bytes_str(bytes, slash + 1, bytes.length())
-  if !is_weixin_user_id(channel) {
-    return None
-  }
-  if thread_ts == channel {
-    return Some(ThreadRef::new(channel, thread_ts))
-  }
-  if weixin_thread_binding_id(channel, thread_ts) is Some(_) {
-    return Some(ThreadRef::new(channel, thread_ts))
-  }
-  if !is_weixin_user_id(thread_ts) && is_weixin_thread_id(thread_ts) {
-    Some(ThreadRef::new(channel, thread_ts))
-  } else {
-    None
-  }
 }
 
 /// Returns `true` when `host` is a trusted Tencent WeChat iLink API host.
@@ -307,11 +221,6 @@ pub fn weixin_url_origin_key(raw : String, fallback : String) -> String {
     Ok((host, _)) => "https://" + host
     Err(_) => station_common::ascii_lower(wx_strip_trailing_slashes(candidate))
   }
-}
-
-/// Returns `true` when an iLink API response indicates an expired session (`-14`).
-pub fn is_weixin_session_expired(ret : Int64, errcode : Int64) -> Bool {
-  ret == WEIXIN_ERR_SESSION_EXPIRED || errcode == WEIXIN_ERR_SESSION_EXPIRED
 }
 
 /// Formats a sanitized WeChat API error without leaking raw provider response bodies.
@@ -511,29 +420,6 @@ pub fn filter_weixin_markdown(text : String) -> String {
 /// Splits plain-text-filtered WeChat text into chunks within `WEIXIN_CHUNK_LIMIT` (3800).
 pub fn weixin_split_text(text : String) -> Array[String] {
   split_for_slack(filter_weixin_markdown(text), WEIXIN_CHUNK_LIMIT)
-}
-
-/// Renders an options card into numbered plain text for WeChat direct chats.
-pub fn render_weixin_options_card(text : String, options : Array[String]) -> String {
-  let sb = StringBuilder::new()
-  let trimmed = station_common::trim_ascii(text)
-  if trimmed != "" {
-    sb.write_string(trimmed)
-  }
-  if options.length() > 0 {
-    if trimmed != "" {
-      sb.write_string("\n\n")
-    }
-    for i in 0..<options.length() {
-      if i > 0 {
-        sb.write_string("\n")
-      }
-      sb.write_string((i + 1).to_string())
-      sb.write_string(". ")
-      sb.write_string(options[i])
-    }
-  }
-  sb.to_string()
 }
 
 /// Renders an `options`, `text`, or `login` card as plain text for WeChat
@@ -901,75 +787,4 @@ pub fn weixin_base_info() -> base_codec::Json {
     ("channel_version", base_codec::json_str(WEIXIN_CHANNEL_VERSION)),
     ("bot_agent", base_codec::json_str(WEIXIN_BOT_AGENT)),
   ])
-}
-
-/// Builds the JSON payload for `POST /ilink/bot/sendmessage` with a text item.
-pub fn build_weixin_send_text_body(
-  to_user_id : String,
-  text : String,
-  context_token : Option[String],
-  client_id : String,
-) -> base_codec::Json {
-  let msg_fields : Array[(String, base_codec::Json)] = [
-    ("from_user_id", base_codec::json_str("")),
-    ("to_user_id", base_codec::json_str(to_user_id)),
-    ("client_id", base_codec::json_str(client_id)),
-    ("message_type", base_codec::json_int64(WEIXIN_MSG_BOT)),
-    ("message_state", base_codec::json_int64(WEIXIN_STATE_FINISH)),
-    (
-      "item_list",
-      base_codec::json_arr([
-        base_codec::json_obj([
-          ("type", base_codec::json_int64(WEIXIN_ITEM_TEXT)),
-          ("text_item", base_codec::json_obj([("text", base_codec::json_str(text))])),
-        ]),
-      ]),
-    ),
-  ]
-  match context_token {
-    Some(tok) if tok != "" => msg_fields.push(("context_token", base_codec::json_str(tok)))
-    _ => ()
-  }
-  base_codec::json_obj([
-    ("msg", base_codec::json_obj(msg_fields)),
-    ("base_info", weixin_base_info()),
-  ])
-}
-
-pub enum WeixinQrStatus {
-  Wait
-  Scanned
-  ScannedRedirect(String)
-  NeedVerify(String)
-  Confirmed(String, String, String, String)
-  Expired
-  Unknown(String)
-}
-
-/// Parses the response of `GET /ilink/bot/get_qrcode_status`.
-pub fn parse_weixin_qr_status(j : base_codec::Json) -> WeixinQrStatus {
-  let st = station_common::ascii_lower(station_common::trim_ascii(json_str_or(j, "status")))
-  if st == "" || st == "wait" {
-    return WeixinQrStatus::Wait
-  }
-  if st == "scaned" || st == "scanned" {
-    return WeixinQrStatus::Scanned
-  }
-  if st == "scaned_but_redirect" || st == "scanned_but_redirect" {
-    return WeixinQrStatus::ScannedRedirect(station_common::trim_ascii(json_str_or(j, "redirect_host")))
-  }
-  if station_common::str_contains(st, "need_verifycode") {
-    return WeixinQrStatus::NeedVerify(json_str_or(j, "verify_hint"))
-  }
-  if st == "confirmed" {
-    let token = station_common::trim_ascii(json_str_or(j, "bot_token"))
-    let bot_id = station_common::trim_ascii(json_str_or(j, "ilink_bot_id"))
-    let base_url = station_common::trim_ascii(json_str_or(j, "baseurl"))
-    let user_id = station_common::trim_ascii(json_str_or(j, "ilink_user_id"))
-    return WeixinQrStatus::Confirmed(token, bot_id, base_url, user_id)
-  }
-  if st == "expired" {
-    return WeixinQrStatus::Expired
-  }
-  WeixinQrStatus::Unknown(st)
 }

@@ -216,14 +216,14 @@ test "handle_lock_device_keys_request enforces endpoint_proof, 8 KiB cap, safe m
 
   let dumped = store.to_json_text()
   let reloaded = PreRegDeviceKeys::new()
-  reloaded.load_json_text(dumped)
+  debug_assert(reloaded.load_json_text_strict(dumped).is_ok(), "the kept file reloads")
   assert(reloaded.of(ws, "alice", now).length() == 1)
 
   let (st_del, _, m_del) = handle_lock_device_keys_request(reloaded, "DELETE", Bytes::new(0), ws, "alice", Some(endpoint), Some(base_hex), Some(ep_proof), false, false, now)
   assert(st_del == 200 && m_del && reloaded.of(ws, "alice", now).length() == 0)
   // Tombstone survives JSON reload and rejects a delayed PUT with `at <= revokedAt` returning code + revokedAt.
   let reloaded2 = PreRegDeviceKeys::new()
-  reloaded2.load_json_text(reloaded.to_json_text())
+  debug_assert(reloaded2.load_json_text_strict(reloaded.to_json_text()).is_ok(), "a reloaded store reloads")
   assert(reloaded2.revoked_of(ws, "alice", now).length() == 1)
   let (st_late, body_late, _) = handle_lock_device_keys_request(reloaded2, "PUT", body, ws, "alice", Some(endpoint), Some(base_hex), Some(ep_proof), false, false, now)
   assert(st_late == 409 && body_late.contains("\"prereg_revoked\"") && body_late.contains("\"revokedAt\""))

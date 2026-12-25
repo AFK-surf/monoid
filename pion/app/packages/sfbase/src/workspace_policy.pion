@@ -205,6 +205,7 @@ pub fn route_feature(r : settings::Route) -> String {
     .Connects(_) | .Connect(_, _) => "connects"
     .McpServers => "mcp"
     .Jobs => "jobs"
+    .Plugin("monoid-link") => ""
     .Plugins | .Plugin(_) | .WorkspacePluginView(_, _) => "plugins"
     .Presets => "presets"
     .Memories | .Memory(_) | .MemoryDoc(_, _, _) => "memory"

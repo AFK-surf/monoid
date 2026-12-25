@@ -13,14 +13,14 @@ function world() {
   const db = new DatabaseSync(":memory:");
   const vaults = new VaultStore(db);
   vaults.putVault({ ws: "w", id: "v", seq: 0, members: ["bob"] } as never);
-  const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w" } as never),
+  const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w", members: new Map() } as never),
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
     proxy: {} as never, vaults, plain: noPlain });
   db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w','r','s','pending',?)")
     .run(JSON.stringify({ ws: "w", id: "r", session: "s", vault: "v", at: 0, item: "i", mode: "env", status: "pending" }));
   const duplicate = () => db.prepare("UPDATE vaults SET body=? WHERE ws='w' AND id='v'")
     .run('{"ws":"w","id":"v","members":["bob"],"members":["alice"]}');
-  const pending = (sub: string) => secrets.pending("w", { ws: "w" } as never, { sub, email: `${sub}@example.test` }).map((r) => r.id);
+  const pending = (sub: string) => secrets.pending("w", { ws: "w", members: new Map() } as never, { sub, email: `${sub}@example.test` }).map((r) => r.id);
   return { db, secrets, duplicate, pending };
 }
 
@@ -73,7 +73,7 @@ test("an old completed index is checked in batches while another connection chan
   // Simulate the index written by the previous implementation, which used each body's first members field.
   db.prepare("INSERT INTO vault_member_backfill(ws,after_id,done) VALUES('w','d',1)").run();
   for (const id of ["a", "b", "c", "d"]) db.prepare("INSERT INTO vault_member_lookup VALUES('w','bob',?)").run(id);
-  const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w" } as never),
+  const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w", members: new Map() } as never),
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
     proxy: {} as never, vaults, plain: noPlain });
   try {
@@ -97,7 +97,7 @@ test("an old completed index is checked in batches while another connection chan
     for (const id of ["a", "aa", "b", "c", "d"]) request.run(`r-${id}`, JSON.stringify({ ws: "w", id: `r-${id}`,
       session: "s", vault: id, at: 0, item: "i", mode: "env", status: "pending" }));
     await secrets.preparePending("w", true);
-    const pending = () => secrets.pending("w", { ws: "w" } as never, { sub: "alice", email: "alice@example.test" }).map((r) => r.id);
+    const pending = () => secrets.pending("w", { ws: "w", members: new Map() } as never, { sub: "alice", email: "alice@example.test" }).map((r) => r.id);
     assert.deepEqual(pending(), ["r-a", "r-aa", "r-b", "r-d"]);
     for (const id of ["a", "aa", "d"]) write.run(normal(id, "alice"), id);
     assert.equal(hasInvalidVaultMembers(db, "w"), false);
@@ -128,14 +128,14 @@ test("an older connection's prepared write is checked after the audit is install
     ON CONFLICT(ws,id) DO UPDATE SET seq=excluded.seq,body=excluded.body`);
   write.run('{"ws":"w","id":"v","members":["bob"]}');
   const db = new DatabaseSync(path), vaults = new VaultStore(db);
-  const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w" } as never),
+  const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w", members: new Map() } as never),
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
     proxy: {} as never, vaults, plain: noPlain });
   try {
     db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w','r','s','pending',?)")
       .run(JSON.stringify({ ws: "w", id: "r", session: "s", vault: "v", at: 0, item: "i", mode: "env", status: "pending" }));
     await secrets.preparePending("w", true);
-    const pending = () => secrets.pending("w", { ws: "w" } as never, { sub: "alice", email: "alice@example.test" }).map((r) => r.id);
+    const pending = () => secrets.pending("w", { ws: "w", members: new Map() } as never, { sub: "alice", email: "alice@example.test" }).map((r) => r.id);
     assert.deepEqual(pending(), []);
     write.run('{"ws":"w","id":"v","members":["bob"],"members":["alice"]}');
     assert.deepEqual(pending(), ["r"]);
@@ -255,7 +255,7 @@ test("a file-backed list does not wait for its old member index audit", async ()
   }
   db.prepare("INSERT INTO vault_member_backfill VALUES('w','v127',1)").run();
   db.prepare("INSERT INTO vault_member_lookup SELECT ws,'bob',id FROM vaults WHERE ws='w'").run();
-  const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w" } as never),
+  const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w", members: new Map() } as never),
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
     proxy: {} as never, vaults, plain: noPlain });
   try {
@@ -264,6 +264,6 @@ test("a file-backed list does not wait for its old member index audit", async ()
     await secrets.preparePending("w", false);
     await secrets.preparePending("w", true);
     assert.equal(vaultMembersComplete(db, "w"), false);
-    assert.deepEqual(secrets.pending("w", { ws: "w" } as never, { sub: "alice", email: "alice@example.test" }).map((r) => r.id), ["r"]);
+    assert.deepEqual(secrets.pending("w", { ws: "w", members: new Map() } as never, { sub: "alice", email: "alice@example.test" }).map((r) => r.id), ["r"]);
   } finally { await secrets.close(); db.close(); rmSync(dir, { recursive: true, force: true }); }
 });

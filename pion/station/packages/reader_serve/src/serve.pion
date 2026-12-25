@@ -719,10 +719,6 @@ fn ServeRunner::replace_client_keys(self : ServeRunner, pairs : Array[base_codec
   replace_client_keys_map(self.client_keys, self.client_key_order, pairs)
 }
 
-fn ServeRunner::client_keys_json(self : ServeRunner) -> Array[base_codec::Json] {
-  client_keys_map_to_json(self.client_keys, self.client_key_order)
-}
-
 fn build_read_path_ask(
   op : String,
   args : base_codec::Json,

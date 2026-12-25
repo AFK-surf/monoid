@@ -1086,48 +1086,6 @@ fn commit_account_switch_tx(
   }
 }
 
-fn apply_account_switch(
-  db : sql_db::Db,
-  owner : TurnOwner,
-  key : String,
-  run : Running,
-  next : String,
-  now_ms : Int64,
-  next_runtime~ : Option[String] = None,
-) -> Option[(Map[String, base_codec::Json], String)] {
-  let (row, afresh_note) = match commit_account_switch_tx(db, owner, key, run.profile, next, now_ms, next_runtime=next_runtime) {
-    Some(pair) => pair
-    None => return None
-  }
-  let base_prompt = failover_prompt(run.prompt, station_drivers::GO_ON_AFTER_FAILOVER)
-  let next_prompt = match afresh_note { Some(note) => noted_prompt(base_prompt, note); None => base_prompt }
-  Some((row, next_prompt))
-}
-
-fn auth_failure_commit(
-  w : Option[World],
-  db : sql_db::Db,
-  owner : TurnOwner,
-  key : String,
-  failed_profile : String,
-  turn_kind : String,
-  error_msg : String,
-  now_ms : Int64,
-  tried~ : Array[String] = [],
-) -> Option[(String, Map[String, base_codec::Json], Option[String])] {
-  match auth_failure_outcome(w, db, owner, key, failed_profile, turn_kind, error_msg, now_ms, tried=tried) {
-    AuthSwitched(next_id, updated, afresh_note) => Some((next_id, updated, afresh_note))
-    _ => None
-  }
-}
-
-fn auth_failure_plan(w : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, failed_profile : String, turn_kind : String, error_msg : String, now_ms : Int64, tried~ : Array[String] = []) -> Option[String] {
-  match auth_failure_commit(w, db, owner, key, failed_profile, turn_kind, error_msg, now_ms, tried=tried) {
-    Some((next_id, _, _)) => Some(next_id)
-    None => None
-  }
-}
-
 fn handle_turn_ended_failover_with(
   w_opt : Option[World],
   group_opt : Option[Scope],
@@ -1151,7 +1109,8 @@ fn handle_turn_ended_failover_with(
   match fail_kind {
     TurnFailKind::OpenTimeout => return open_timed_out(w_opt, engine, db, owner, key, session_runtime_of(db, key), run, error_msg, now_ms, now_mono_ms)
     // (left for a person: codex_patience.pion)
-    TurnFailKind::Unanswered | TurnFailKind::Silent => { net_forget(owner, key); return false }
+    TurnFailKind::Unanswered => { net_forget(owner, key); return false }
+    TurnFailKind::Silent => return silent_failed(w_opt, engine, db, owner, key, session_runtime_of(db, key), run, error_msg, now_ms, now_mono_ms)
     _ => ()
   }
   // (what it said or did is in its conversation: it goes on from there, never from its message again)

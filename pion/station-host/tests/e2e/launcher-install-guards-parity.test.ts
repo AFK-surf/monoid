@@ -663,8 +663,8 @@ pub fn local_only() -> Unit {
 
     const updates = readFileSync(join(ROOT, "pion/station-host/host_main/src/updates_station.pion"), "utf8");
     assert.ok(updates.includes("host_upkeep::start_windows_installer("));
-    assert.ok(updates.includes("host_upkeep::windows_update_script("));
     const pionSrc = readFileSync(join(ROOT, "pion/station-host/host_upkeep/src/windows_installer.pion"), "utf8");
+    assert.ok(pionSrc.includes("write_file_atomic(ps1, windows_update_script(run_dir, given, task)"));
     assert.ok(pionSrc.includes("[Console]::OutputEncoding = [Text.Encoding]::UTF8"));
     assert.ok(pionSrc.includes("-RedirectStandardOutput $log -RedirectStandardError $err -NoNewWindow -PassThru"));
     assert.ok(pionSrc.includes("Get-Content -LiteralPath $err -Raw -Encoding UTF8"));

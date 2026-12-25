@@ -97,8 +97,13 @@ fn link_list(db : sql_db::Db, owner : TurnOwner, viewer : host_mesh::Viewer) -> 
       ("state", base_codec::json_str(host_link::standing_word(r.stands))),
       ("reason", base_codec::json_str(host_link::standing_reason(r.stands))),
       ("at", sql_db::int64_to_json(r.at)),
+      ("channel", base_codec::json_str(r.channel)),
     ]
-    if r.person == person { f.push(("request", base_codec::json_str(r.request))) }
+    // (what its agent tells its person is told to nobody else, a colleague who sees the chat neither)
+    if r.person == person {
+      f.push(("request", base_codec::json_str(r.request)))
+      match r.status { Some(s) => match s.to_json() { Some(j) => f.push(("status", j)); None => () }; None => () }
+    }
     out.push(base_codec::json_obj(f))
   }
   reply(200, base_codec::json_stringify(base_codec::json_obj([("rooms", base_codec::json_arr(out))])))
@@ -170,6 +175,7 @@ fn link_prepare(db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, 
   let room = link_room_of(saved, host_link::Standing::Prepared, now_ms, opening.queued)
   owner.link.rooms.set(key, room)
   let _ = owner.link.open_line(room, owner.stop)
+  told_link(owner, room)
   Some(link_room_reply(db, room))
 }
 

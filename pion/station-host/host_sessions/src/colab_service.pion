@@ -278,10 +278,6 @@ fn colab_callback_code(tab_url : Option[String], expected_state : String) -> Opt
   Some(code)
 }
 
-fn colab_share_refusal() -> String {
-  "a " + COLAB_SERVICE_ID + " service account stays on its host station and cannot be shared with other stations"
-}
-
 fn colab_parse_scopes(v : base_codec::Json) -> Array[String] {
   let out : Array[String] = []
   match v {
@@ -423,15 +419,6 @@ fn write_colab_auth_if_unchanged(
       if ok { Ok(None) } else { Err("failed to persist refreshed colab credentials") }
     }
   })
-}
-
-fn colab_http_ask(w : World, stop : host_runtime::CancelToken, most~ : Int = 16 * 1024 * 1024) -> (String, String, Array[(String, String)], String) -> Result[(Int, String), String] {
-  fn(method : String, target : String, hdrs : Array[(String, String)], body : String) -> Result[(Int, String), String] {
-    match host_connects::http_request_cancel_most(w, stop, method, target, hdrs, body, COLAB_FETCH_TIMEOUT_MS, most) {
-      Ok((st, b, _)) => Ok((st, b))
-      Err(e) => Err(e)
-    }
-  }
 }
 
 fn exchange_colab_code_with(
@@ -684,8 +671,10 @@ fn colab_check_with(
   urls : ColabUrls,
   words : host_upkeep::Words,
   now_ms : Int64,
+  data : String,
+  account : String,
 ) -> base_codec::Json {
-  colab_check_ask(home, urls, words, now_ms, colab_http_ask(w, stop))
+  colab_check_ask(home, urls, words, now_ms, account_http(w, stop, data, account, COLAB_FETCH_TIMEOUT_MS))
 }
 
 /// `pool`: this station's Colab pool (`host_upkeep::colab_pool`; "": not read), `account`: the profile's id there,
@@ -764,9 +753,9 @@ fn colab_quota_with(
     urls,
     words,
     now_ms,
-    colab_http_ask(w, stop),
+    account_http(w, stop, data, account, COLAB_FETCH_TIMEOUT_MS),
     pool=host_upkeep::colab_pool(data),
     account=account,
-    list_ask=Some(colab_http_ask(w, stop, most=COLAB_ASSIGNMENTS_MOST_BYTES)),
+    list_ask=Some(account_http(w, stop, data, account, COLAB_FETCH_TIMEOUT_MS, most=COLAB_ASSIGNMENTS_MOST_BYTES)),
   )
 }

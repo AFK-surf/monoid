@@ -655,12 +655,9 @@ pub fn build_codex_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String
 pub let AGY_NO_UPDATES_VAR : String = "AGY_CLI_DISABLE_AUTO_UPDATE"
 pub let AGY_NO_UPDATES_VALUE : String = "true"
 pub let AGY_SKILL_BUDGET : Int = 20000
-pub let AGY_TOOL_BUDGET : Int = 22000
-pub let AGY_TOOL_CEILING : Int = 31000
 pub let AGY_REPO_RULES_TOOLS : String = "run_command|read_file|write_file|edit_file|view_file|grep_search|find_by_name|list_dir"
 pub let AGY_HOOK_SECONDS : Int = 10
 pub let AGY_LENT_RENEW_MS : Int64 = 2400000L
-pub let AGY_LENT_LEAST_MS : Int64 = 600000L
 pub let AGY_LENT_EXPIRE_MARGIN_MS : Int64 = 300000L
 pub let AGY_LENT_MIN_RUN_MS : Int64 = 300000L
 
@@ -766,11 +763,6 @@ pub fn agy_token_path(home : String, sep : String) -> String {
 /// Path to the station-owned `0600` Unix domain socket serving `/mcp` (`<data_dir>/run/mcp.sock`).
 pub fn agy_mcp_socket_path(data_dir : String, sep : String) -> String {
   nodepath::join(sep, [data_dir, "run", "mcp.sock"])
-}
-
-/// Pure `unix://` MCP URL for `agy_mcp_socket_path`, used uniformly for `session/new`, `session/load`, and retries.
-pub fn agy_mcp_unix_url(data_dir : String, sep : String) -> String {
-  "unix://" + agy_mcp_socket_path(data_dir, sep)
 }
 
 fn is_ascii_digits(s : String) -> Bool {

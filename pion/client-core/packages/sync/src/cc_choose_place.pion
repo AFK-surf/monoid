@@ -258,6 +258,23 @@ fn ClientCore::choose_place_here(self : ClientCore, station : String, key : Stri
   })
 }
 
+/// Where a new chat of a preset binding model `pm` goes with no policy in force, if not to `station`: where `station`
+/// runs it but has no account that can now, to a station of the pool that has one. One that does not run it at all is
+/// left to say so where the chat is created. It carries what it runs on there, resolved by the preset itself: the pool's
+/// merged options name no account, so `preview` has lost those it allows.
+fn ClientCore::choose_place_bound(self : ClientCore, scope_ws : String, station : String, pm : base_codec::Json, picked : base_codec::Json, gen : Int) -> Option[ChoosePlacement] {
+  guard self.choose_auto_pool_active(scope_ws, station, allow_any=true, allow_bound=true) is Some(pool) else { return None }
+  let ready = fn(st : String) -> Bool { match self.choose_bound_state(st, pm) { present::BoundState::Ready => true; _ => false } }
+  if !self.choose_runs_bound(station, pm) || ready(station) { return None }
+  guard self.choose_pick_best(pool, scope_ws, Some(pm)) is Some(target) else { return None }
+  let there = row_text(target, "station")
+  if there == station || !ready(there) { return None }
+  match self.choose_ask_on(there, "new", None) {
+    Ok(ask) => Some(ChoosePlacement::{ station: there, policy: false, gen, carry: Some(j_set_field(ask, "picked", picked)) })
+    Err(_) => None
+  }
+}
+
 /// `decide`: `POST /scheduling/place` asked of the station shown, else of any of the workspace's up (an empty
 /// allowlist leaves the policy its say), and its answer read strictly.
 fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station : String, key : String, of_name : String, k : (Result[ChoosePlacement, protocol::CoreError]) -> Unit, ahead? : Bool) -> Unit {
@@ -314,7 +331,9 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
   // (where it was to be made, the allowlist checked there as before: `choose_assert_create_station`)
   let before = fn() -> Result[ChoosePlacement, protocol::CoreError] {
     if of_name == "new" && present::cj_text(preview, "model").is_some() {
-      if self.choose_auto_pool_active(scope_ws, station, allow_any=true) is Some(pool) {
+      if self.choose_bound(scope_ws) is Some((_, Some(pm), _)) {
+        if self.choose_place_bound(scope_ws, station, pm, picked, gen) is Some(moved) { return Ok(moved) }
+      } else if self.choose_auto_pool_active(scope_ws, station, allow_any=true) is Some(pool) {
         if !auto_pool_has(pool, station) || !self.choose_auto_station_ready(scope_ws, pool, station, preview) {
           let hits = self.choose_auto_matches(pool, preview)
           if hits.length() > 0 {

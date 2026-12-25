@@ -1,0 +1,269 @@
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "proc"
+import "station_common"
+import "station_drivers"
+import "station_sys"
+
+// The environment of every program started on an account's behalf apart from a chat's own launch (its allowance, its
+// check, its renewal, its sign-in, who is signed in on this machine), as ops/agent-env.ts `startEnv` gives one: the
+// station's own variables, config.json's `agentEnv` over them, the proxy the account's own variables name over that,
+// then what the caller sets, this machine kept out of any proxy. host_sessions `account_child_env` puts a pool's egress
+// over it all. A program started past it goes out as the station's process would, not as the account's chats do:
+// `host_static_guards` refuses one not listed.
+
+let PROXY_NAMES : Array[String] = ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY"]
+
+// A name a shell takes (`ENV_NAME`: `^[A-Za-z_][A-Za-z0-9_]*$`).
+pub fn env_name_ok(name : String) -> Bool {
+  let b = name.to_bytes()
+  if b.length() == 0 { return false }
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 255
+    let alpha = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+    if !alpha && !(i > 0 && c >= 48 && c <= 57) { return false }
+  }
+  true
+}
+
+fn env_pairs_in(j : base_codec::Json, name : String) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  match base_codec::json_get(j, name) {
+    Some(Obj(pairs)) => { for kv in pairs { match kv.1 { Str(v) if env_name_ok(kv.0) => out.push((kv.0, v)); _ => () } } }
+    _ => ()
+  }
+  out
+}
+
+/// config.json's `agentEnv`, those of a name a shell takes and a string value, in its order.
+pub fn agent_env_vars(cfg : base_codec::Json) -> Array[(String, String)] { env_pairs_in(cfg, "agentEnv") }
+
+/// The proxy variables, in either case, among a profile entry's own `env`.
+pub fn profile_proxy_vars(entry : base_codec::Json) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for kv in env_pairs_in(entry, "env") { if is_proxy_name(kv.0) { out.push(kv) } }
+  out
+}
+
+pub fn is_proxy_name(name : String) -> Bool { PROXY_NAMES.contains(station_drivers::ascii_upper(name)) }
+
+/// The station's own environment, as pairs.
+pub fn station_env_pairs() -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for entry in station_sys::env_all() {
+    let eq = entry.index_of("=")
+    if eq > 0 { out.push((entry.slice(0, eq), entry.slice(eq + 1, entry.length()))) }
+  }
+  out
+}
+
+fn env_same(a : String, b : String, ci : Bool) -> Bool {
+  if ci { station_common::ascii_lower(a) == station_common::ascii_lower(b) } else { a == b }
+}
+
+fn env_among(names : Array[String], name : String, ci : Bool) -> Bool {
+  for n in names { if env_same(n, name, ci) { return true } }
+  false
+}
+
+/// Puts what a child inherits short of the station's own variables into `set` and `unset` (its `proc::SpawnOptions`
+/// `env_set` and `env_unset`): `agent_env`, then `own_proxy` (`profile_proxy_vars`). What `set` holds already is the
+/// caller's and stays; what `unset` or `scrubbed` (the runtime's own logins, which would run the account as another)
+/// names is taken from every layer. A proxy a layer names in one case takes away the other case a lower one named, as
+/// programs differ in which they read first.
+pub fn account_env_over(
+  station_env : Array[(String, String)],
+  agent_env : Array[(String, String)],
+  own_proxy : Array[(String, String)],
+  set : Map[String, String],
+  unset : Array[String],
+  scrubbed~ : Array[String] = [],
+  case_insensitive~ : Bool = station_drivers::env_is_case_insensitive(station_sys::os_name()),
+) -> Unit {
+  let ci = case_insensitive
+  let given = set.keys()
+  for name in scrubbed { if !env_among(given, name, ci) && !env_among(unset, name, ci) { unset.push(name) } }
+  for kv in station_env {
+    if station_drivers::is_forbidden_driver_env_key(kv.0) && !env_among(unset, kv.0, ci) { unset.push(kv.0) }
+  }
+  let mut over : Array[(String, String)] = []
+  let mut under = station_env
+  let replaced : Array[String] = []
+  for layer in [agent_env, own_proxy] {
+    let taken : Array[(String, String)] = []
+    for kv in layer {
+      if !env_among(given, kv.0, ci) && !env_among(unset, kv.0, ci) && !station_drivers::is_forbidden_driver_env_key(kv.0) { taken.push(kv) }
+    }
+    for kv in taken {
+      if !is_proxy_name(kv.0) { continue }
+      for other in [station_drivers::ascii_upper(kv.0), station_common::ascii_lower(kv.0)] {
+        if other == kv.0 { continue }
+        over = station_drivers::env_delete(over, other)
+        under = station_drivers::env_delete(under, other)
+        if !replaced.contains(other) { replaced.push(other) }
+      }
+    }
+    for kv in taken { over = station_drivers::env_set(over, kv.0, kv.1, case_insensitive=ci) }
+  }
+  for kv in over { set.set(kv.0, kv.1) }
+  // This machine is kept out of whatever proxy it ends with, beside what the owners left out (`keep_local`).
+  let whole : Array[(String, String)] = []
+  for kv in under { if !env_among(unset, kv.0, ci) && !env_among(set.keys(), kv.0, ci) { whole.push(kv) } }
+  for k in set.keys() { whole.push((k, set[k])) }
+  let kept = station_drivers::keep_local(whole)
+  for name in ["NO_PROXY", "no_proxy"] {
+    match station_drivers::env_get(kept, name) {
+      Some(v) if station_drivers::env_get(whole, name) != Some(v) && !env_among(given, name, ci) => set.set(name, v)
+      _ => ()
+    }
+  }
+  // (Windows' names are one whatever their case: what is set there replaces the other by itself)
+  if !ci { for name in replaced { if !set.contains(name) && !unset.contains(name) { unset.push(name) } } }
+}
+
+/// The proxy `env` names for a request of the station's own: uppercase `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` before
+/// lowercase.
+pub fn env_egress(env : Array[(String, String)]) -> EgressProxy {
+  let either = fn(upper : String, lower : String) -> String {
+    for name in [upper, lower] {
+      match station_drivers::env_get(env, name) { Some(v) if v.trim() != "" => return v.trim(); _ => () }
+    }
+    ""
+  }
+  let p = either("HTTPS_PROXY", "https_proxy")
+  EgressProxy::{ proxy: if p != "" { p } else { either("ALL_PROXY", "all_proxy") }, no_proxy: either("NO_PROXY", "no_proxy") }
+}
+
+/// Where a request the station itself makes for the account of profile `entry` goes out, as the programs started for it
+/// (`account_env_over`): through its own proxy, else config.json `cfg`'s `agentEnv`'s. None named: as the environment
+/// says. A pool's way out goes over it, and is the caller's (host_sessions `profile_http_request`).
+pub fn account_egress(cfg : base_codec::Json, entry : base_codec::Json) -> EgressProxy {
+  let env : Map[String, String] = Map::new()
+  account_env_over([], agent_env_vars(cfg), profile_proxy_vars(entry), env, [])
+  let named : Array[(String, String)] = []
+  for k in env.keys() { named.push((k, env[k])) }
+  env_egress(named)
+}
+
+/// How a request to `url` for profile `id` goes out now (`egress_via`).
+pub fn account_egress_via(data : String, id : String, url : String) -> (Int, String) {
+  let cfg = account_config(data)
+  let mut entry = base_codec::json_null()
+  match base_codec::json_get(cfg, "profiles") {
+    Some(Arr(entries)) if id != "" => { for p in entries { if jstr(p, "id") == id { entry = p; break } } }
+    _ => ()
+  }
+  egress_via(account_egress(cfg, entry), url)
+}
+
+// config.json of the station at `data` as it stands, null where it cannot be read.
+fn account_config(data : String) -> base_codec::Json {
+  if data == "" { return base_codec::json_null() }
+  read_json_disk(data + "/config.json").unwrap_or(base_codec::json_null())
+}
+
+// The station's `agentEnv` as it stands.
+fn agent_env_at(data : String) -> Array[(String, String)] { agent_env_vars(account_config(data)) }
+
+// The proxy variables of profile `id`'s own.
+fn profile_proxy_at(data : String, id : String) -> Array[(String, String)] {
+  match base_codec::json_get(account_config(data), "profiles") {
+    Some(Arr(entries)) if id != "" => { for p in entries { if jstr(p, "id") == id { return profile_proxy_vars(p) } }; [] }
+    _ => []
+  }
+}
+
+// `env [-u NAME]... [NAME=VALUE]... program args...` taken apart: what it sets, what it takes away, what it runs.
+fn env_argv_parts(args : Array[String]) -> (Map[String, String], Array[String], Array[String]) {
+  let set : Map[String, String] = Map::new()
+  let unset : Array[String] = []
+  let mut i = if args.length() > 0 && args[0] == "env" { 1 } else { 0 }
+  while i > 0 && i < args.length() {
+    if args[i] == "-u" && i + 1 < args.length() { unset.push(args[i + 1]); i = i + 2; continue }
+    let eq = args[i].index_of("=")
+    if eq <= 0 { break }
+    set.set(args[i].slice(0, eq), args[i].slice(eq + 1, args[i].length()))
+    i = i + 1
+  }
+  let run : Array[String] = []
+  while i < args.length() { run.push(args[i]); i = i + 1 }
+  (set, unset, run)
+}
+
+// `command` for a program that asks a provider about an account, `args` written as env(1) takes them, on the environment
+// `account_env_over` makes. The variables are given to the program alone, never in arguments other users can list: a
+// proxy's password is among them. (Windows has no env program: `command` takes them apart itself, never on a command line)
+fn account_command(w : World, t : host_runtime::CancelToken, data : String, args : Array[String], timeout : Int, own_proxy~ : Array[(String, String)] = []) -> Result[String, String] {
+  let (set, unset, run) = env_argv_parts(args)
+  account_env_over(station_env_pairs(), agent_env_at(data), own_proxy, set, unset)
+  if run.length() == 0 { return Err("no command") }
+  if station_sys::os_name() == "win32" {
+    let argv = ["env"]
+    for name in unset { argv.push("-u"); argv.push(name) }
+    for k in set.keys() { argv.push(k + "=" + set[k]) }
+    for a in run { argv.push(a) }
+    return command(w, t, argv, timeout)
+  }
+  account_output(w, t, run, proc::SpawnOptions::{ ..proc::spawn_options(), env_set: set, env_unset: unset, new_process_group: true }, timeout)
+}
+
+// What `argv` writes to its standard output once it exits 0 within `timeout` ms (8 MiB at most), as `command` says it.
+fn account_output(w : World, t : host_runtime::CancelToken, argv : Array[String], opts : proc::SpawnOptions, timeout : Int) -> Result[String, String] {
+  let gone = argv[0] + " failed or was cancelled"
+  if host_runtime::cancelled(t) { return Err(gone) }
+  let child = match proc::child_spawn(w, argv, opts) {
+    Ok(c) => c
+    Err(e) => return Err(argv[0] + ": " + e.to_string())
+  }
+  proc::child_close_stdin(w, child)
+  let out = StringBuilder::new()
+  let size = [0]
+  let open = [true, true]
+  let deadline = clock_monotonic_us() / 1000L + timeout.to_int64()
+  let over = fn() -> Bool { host_runtime::cancelled(t) || clock_monotonic_us() / 1000L >= deadline || size[0] > 8388608 }
+  let parts : Array[Bytes] = []
+  while (open[0] || open[1]) && !over() {
+    if open[0] {
+      match proc::child_read_stdout_timeout(w, child, 65536, 50) { Ok(Data(b)) => { size[0] = size[0] + b.length(); parts.push(b) }; Ok(Timeout) => (); _ => open[0] = false }
+    }
+    if open[1] {
+      match proc::child_read_stderr_timeout(w, child, 65536, if open[0] { 0 } else { 50 }) { Ok(Data(_)) | Ok(Timeout) => (); _ => open[1] = false }
+    }
+  }
+  while !over() {
+    match proc::child_try_wait(w, child) {
+      Ok(Some(st)) => {
+        proc::child_close(w, child)
+        for b in parts { out.write_string(host_shim::decode_utf8_lossy_bytes(b)) }
+        return match st { Exited(0) => Ok(out.to_string()); Exited(c) => Err("exit " + c.to_string()); _ => Err(gone) }
+      }
+      Ok(None) => sleep_ms(w, 2) // timer: its exit after its output's end, until the deadline
+      Err(_) => break
+    }
+  }
+  end_tree(w, child)
+  Err(gone)
+}
+
+/// `text` a program said, with the user name and password of every URL in it left out (`scheme://…@host`): a proxy's
+/// are in what a program says of one it could not reach, and what it said is shown and logged.
+pub fn without_url_logins(text : String) -> String {
+  if !text.contains("://") || !text.contains("@") { return text }
+  let parts = text.split("://")
+  let out = StringBuilder::new()
+  out.write_string(parts[0])
+  for i in 1..<parts.length() {
+    let part = parts[i]
+    let b = part.to_bytes()
+    let mut at = -1
+    for k in 0..<b.length() {
+      let c = b[k].to_int() & 255
+      if c <= 32 || c == 34 || c == 39 || c == 47 || c == 60 || c == 62 || c == 63 || c == 35 { break }
+      if c == 64 { at = k }
+    }
+    out.write_string("://")
+    out.write_string(if at >= 0 { "…" + part.slice(at, part.length()) } else { part })
+  }
+  out.to_string()
+}

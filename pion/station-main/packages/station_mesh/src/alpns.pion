@@ -1,6 +1,5 @@
 // Station-level mesh ALPNs, settings (`settings.ts`), and decoupled workspace roster views.
 
-import "base_codec"
 import "station_common"
 import "mesh_wire"
 
@@ -11,28 +10,9 @@ pub let PEER_ALPN : String = "stillfail/station/1"
 pub let TOOLS_ALPN : String = "comma/tools/1"
 pub let ENROLLMENT_ALPN : String = "stillfail/mesh-enrollment/1"
 
-pub let STOPPING : String = "station stopping"
-pub let UNPROTECTED : String = "that station is not in the workspace lock"
 pub let NOT_GIVEN : String = "this station has not yet been given this workspace's settings by a trusted device: connect from a device of the workspace's owner, or wait for another of its stations to bring them"
 
 // ── Advanced network settings (mirrors `station/src/mesh/settings.ts`) ──
-
-pub enum Congestion {
-  Cubic
-  Bbr
-}
-
-pub fn congestion_of(raw : base_codec::Json) -> Congestion {
-  match base_codec::json_get(raw, "network") {
-    Some(net) => {
-      match base_codec::json_get(net, "congestion") {
-        Some(base_codec::Json::Str("cubic")) => Congestion::Cubic
-        _ => Congestion::Bbr
-      }
-    }
-    None => Congestion::Bbr
-  }
-}
 
 // ── Decoupled cloud/roster state view (no hard coupling to `station_cloud`) ──
 
@@ -128,94 +108,9 @@ pub fn CloudRoster::rig_in(self : CloudRoster, ws : String) -> Bool {
   }
 }
 
-pub fn CloudRoster::is_waiting(self : CloudRoster, ws : Option[String]) -> Bool {
-  let target = match ws {
-    Some(w) => w
-    None => {
-      match self.home() {
-        Some(h) => h
-        None => return false
-      }
-    }
-  }
-  match self.membership(target) {
-    Some(m) => m.waiting
-    None => false
-  }
-}
-
-pub fn CloudRoster::rig_of(self : CloudRoster, peer : String, ws : Option[String]) -> Option[RigInfo] {
-  if peer.length() == 0 || peer == self.station_id {
-    return None
-  }
-  match ws {
-    Some(w) => {
-      match self.membership(w) {
-        Some(m) => {
-          if m.is_rig_here {
-            return None
-          }
-          for i in 0..<m.rigs.length() {
-            if m.rigs[i].id == peer {
-              return Some(m.rigs[i])
-            }
-          }
-          None
-        }
-        None => None
-      }
-    }
-    None => {
-      for i in 0..<self.memberships.length() {
-        let m = self.memberships[i]
-        if m.is_rig_here {
-          continue
-        }
-        for j in 0..<m.rigs.length() {
-          if m.rigs[j].id == peer {
-            return Some(m.rigs[j])
-          }
-        }
-      }
-      None
-    }
-  }
-}
-
-/// Whether `peer` is a rig named by the control plane in `ws` (vouched or still waiting in security mode),
-/// excluding this station itself and any workspace where this station is a rig (`Cloud.rigsNamed`).
-pub fn CloudRoster::has_rig_named(self : CloudRoster, ws : String, peer : String) -> Bool {
-  if peer.length() == 0 || peer == self.station_id {
-    return false
-  }
-  match self.membership(ws) {
-    Some(m) => {
-      if m.is_rig_here {
-        return false
-      }
-      for i in 0..<m.rigs_named.length() {
-        if m.rigs_named[i].id == peer {
-          return true
-        }
-      }
-      false
-    }
-    None => false
-  }
-}
-
 pub fn CloudRoster::has_peer(m : WorkspaceMembership, peer : String) -> Bool {
   for i in 0..<m.peers.length() {
     if m.peers[i].id == peer {
-      return true
-    }
-  }
-  false
-}
-
-pub fn CloudRoster::has_unprotected(m : WorkspaceMembership, peer : String) -> Bool {
-  for i in 0..<m.unprotected.length() {
-    if m.unprotected[i].id == peer {
       return true
     }
   }

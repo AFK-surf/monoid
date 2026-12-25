@@ -101,22 +101,6 @@ pub fn KeptLog::compact_jsonl(self : KeptLog) -> String {
 
 // ── 2. LentLog (tracks lent account shares and the items each share was lent for) ──
 
-pub struct LentLog {
-  log : KeptLog
-  for_items : Map[String, Map[String, Bool]] // share -> set of item names
-  shares_of : Map[String, Map[String, Bool]] // item name -> set of shares
-  shares : Map[String, Bool]
-}
-
-pub fn LentLog::new() -> LentLog {
-  LentLog::{
-    log: KeptLog::new(),
-    for_items: Map::new(),
-    shares_of: Map::new(),
-    shares: Map::new(),
-  }
-}
-
 // ── 3. Told steps state machine (`move/told.ts`) ──
 
 // ── 4. Sizes ledger (`move/sizes.ts`) ──

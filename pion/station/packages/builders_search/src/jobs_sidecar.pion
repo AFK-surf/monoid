@@ -1702,26 +1702,3 @@ pub fn with_jobs_sidecar_candidates[T](
     Err(reason) => f(JobsSidecarLookup::Fallback(reason))
   }
 }
-
-pub fn query_jobs_sidecar_candidates(
-  main_db : sql_db::Db,
-  sidecar_db : sql_db::Db,
-  words : Array[String],
-  end_rowid : Int64,
-  read_epoch : (sql_db::Db) -> Result[Int64, String],
-  expected_main_file_id~ : Option[String] = None,
-  delta_cap~ : Int = JOBS_SIDECAR_DELTA_CAP,
-  candidate_cap~ : Int = JOBS_SIDECAR_CANDIDATE_CAP,
-) -> JobsSidecarLookup {
-  with_jobs_sidecar_candidates(
-    main_db,
-    sidecar_db,
-    words,
-    end_rowid,
-    read_epoch,
-    fn(r : JobsSidecarLookup) -> JobsSidecarLookup { r },
-    expected_main_file_id~,
-    delta_cap~,
-    candidate_cap~,
-  )
-}

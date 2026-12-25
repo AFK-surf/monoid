@@ -214,7 +214,7 @@ fn FsStation::read(self : FsStation, route : String, query : String) -> (Int, St
     reader_serve::Route::Read(op, args) => {
       let ask = base_codec::json_obj([("op", base_codec::json_str(op)), ("args", args)])
       for _ in 0..<16 {
-        match self.reader.read_text_for_serve(op, ask) {
+        match self.reader.read_text(op, ask, readops_core::ReadSignals::new()) {
           Ok(text) => return (200, text)
           Err(e) => {
             let why = fs_read_error(e)
@@ -229,6 +229,19 @@ fn FsStation::read(self : FsStation, route : String, query : String) -> (Int, St
     reader_serve::Route::Missing(why) => (404, "{\"error\":" + base_codec::json_stringify(base_codec::json_str(why)) + "}")
     reader_serve::Route::Refuse(status, why) => (status, "{\"error\":" + base_codec::json_stringify(base_codec::json_str(why)) + "}")
     reader_serve::Route::Not => (404, "{\"error\":\"no route\"}")
+  }
+}
+
+/// The member's read mark of `th`, kept as the host keeps it (host_sessions `member_marks.pion`): never back. Answers
+/// what is kept.
+fn FsStation::mark_read(self : FsStation, th : Int64, n : Int64) -> Result[Int64, sql_db::SqlError] {
+  let row = self.store.db.first(
+    "INSERT INTO reads(viewer,thread,n,at) VALUES(?1,?2,?3,?4) ON CONFLICT(viewer,thread) DO UPDATE SET n=MAX(n,excluded.n),at=excluded.at RETURNING n",
+    [base_codec::json_str(FS_ME), base_codec::json_int64(th), base_codec::json_int64(n), base_codec::json_int64(self.now)],
+  )?
+  match row {
+    Some(r) => Ok(fs_json_i64(sql_db::row_val(r, "n")))
+    None => Ok(n)
   }
 }
 
@@ -400,7 +413,7 @@ fn FsStation::answer(self : FsStation, method : String, path : String, body : By
     let th = fs_int(parts[4])
     let n = match station_store::member_read_n(json) { Some(n) => n; None => return fail(400, "invalid entry number") }
     self.tick(1L)
-    let kept = match self.store.set_read(FS_ME, th, n, self.now) {
+    let kept = match self.mark_read(th, n) {
       Ok(k) => k
       Err(_) => return fail(500, "cannot save read position")
     }

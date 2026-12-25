@@ -1257,6 +1257,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       settings::feature_from(p, "cmdQuote"),
       settings::feature_from(p, "commaLook"),
       settings::feature_from(p, "plugins"),
+      settings::feature_from(p, "monoidLink"),
       (settings::feature_from(p, "agentClickModel"), cm, p is Some(_) && !settings::flag(p, "newcomer")),
     )
   }, fn(_) {
@@ -1278,6 +1279,20 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   })
   // (the plugins' switch turned off: their pages left in each window's own stack)
   root.reacts(fn() { sfbase::plugins_feature.get() }, fn(on) { if !on { sfbase::plugin_pages_left() } })
+  // (the built-in monoid.link switch turned off: its page left in each window's own stack)
+  root.reacts(fn() { sfbase::monoid_link_feature.get() }, fn(on) { if !on { sfbase::monoid_link_pages_left() } })
+  // (forward Monoid account switches or sign-out ONLY while monoid.link is enabled)
+  host_reacts(root, wid, fn() {
+    if sfbase::monoid_link_available() {
+      sfbase::monoid_link_account_snapshot(src)
+    } else {
+      ("", "", "")
+    }
+  }, fn(snap) {
+    if sfbase::monoid_link_available() {
+      sfbase::monoid_link_account_changed(snap.0, snap.1, snap.2)
+    }
+  })
   // (the window's keys as the core's prefs keep them on this device, changed as they are: settings' keymap.mbt;
   // capture this window's id at tree build time so recording in another window never blanks this window's keymap)
   let tree_wid = ui::current_window_id()
@@ -1536,7 +1551,8 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     }
   }, on_copied=fn() { sfbase::toast_later(sf::t("common.copied")) }, loc="src/sfapp/app.pion@stillfail")
   // what a write said, over all of it, in every state and shell (sfbase's toasts_node)
-  sfbase::toasts_node(root, fn() { toast_bottom_now(root, src) }) |> ignore
+  let toast_tall = signals::signal(0.0)
+  sfbase::toasts_node(root, fn() { toast_bottom_now(root, src, toast_tall.get()) }, tall=toast_tall) |> ignore
   // what a finger hides as it drags a field's caret or what is picked, shown larger over all of it, signed in or not
   // (the library's loupe_node: a switch's knob held's glass)
   sf::loupe_node(root, fn() { true }, loc="src/sfapp/app.pion@stillfail")
@@ -2030,7 +2046,8 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
       }
     }, on_copied=fn() { sfbase::toast_later(sf::t("common.copied")) }, loc="src/sfapp/app.pion@stillfail")
     // (at the notification center's end no composer is under it: at the window's foot, clear of what the page offers)
-    sfbase::toasts_node(root, fn() { if sfdesk::window_center_covers(wid) { sf::toast_bottom } else { toast_bottom_now(root, src) } }) |> ignore
+    let toast_tall = signals::signal(0.0)
+    sfbase::toasts_node(root, fn() { if sfdesk::window_center_covers(wid) { sf::toast_bottom } else { toast_bottom_now(root, src, toast_tall.get()) } }, tall=toast_tall) |> ignore
     sf::loupe_node(root, fn() { true }, loc="src/sfapp/app.pion@stillfail")
     // (a station's screen's or a terminal's window: its dock 收入远程标签栏, as its bar's)
     sf::window_keys_node(root, line=fn() { .Bar }, dark=fn() {
@@ -2165,6 +2182,14 @@ pub fn go_place(at : Double, place : String, sets : Array[Array[String]], cur : 
 /// there (`kept`: sfbase's nav_root_kept), or let go and made anew (not `kept`: what a test compares a page kept with,
 /// bar_places_kept_test.mbt).
 pub fn go_place_by(at : Double, place : String, sets : Array[Array[String]], cur : Int, kept : Bool) -> Unit {
+  // (the built-in plugin's page takes the whole window, the bar gone with it: opened over the place shown, as a page is,
+  // so that the way back is under it and the swipe from the edge draws it off; at the root nothing would follow)
+  if place == "monoid-link" {
+    if sfbase::app.nav.top() != .Place(place) {
+      sfbase::open_page(.Place(place))
+    }
+    return
+  }
   let from = match place_of(sfbase::app.nav.top()) {
     Some(p) => p
     Option::None => ""
@@ -2241,8 +2266,9 @@ fn workspace_gate_node(q : view::View, src : sfbase::Source, core : settings::Co
 ///|
 /// How far over what the system's bars leave of the window's foot the toast is, for the window's tree's (toast's,
 /// followed): the wide frame's 24; the narrow one's over the bar's room, but for a settings page pushed with nothing at
-/// its foot (no bar, toolbar or composer there: a chat's, a new chat's or a web page's keep theirs), 24 too.
-fn toast_bottom_now(v : view::View, src : sfbase::Source) -> Double {
+/// its foot (no bar, toolbar or composer there: a chat's, a new chat's or a web page's keep theirs), 24 too. A toast
+/// `tall` high.
+fn toast_bottom_now(v : view::View, src : sfbase::Source, tall : Double) -> Double {
   let wide = !(sf::layout(v.window_w()) is sf::Layout::Small) || sf::native_able()
   // (over the system's bars at the window's foot: the toaster keeps clear of them itself, View::clear)
   let foot_free = if wide {
@@ -2264,8 +2290,14 @@ fn toast_bottom_now(v : view::View, src : sfbase::Source) -> Double {
   let offer = sfbase::viewer_offer_toast_bottom(v.tree_id())
   if offer > base {
     offer
-  } else {
+  } else if wide {
     base
+  } else {
+    // (over a card it would lie on with something to press, without pushing its top into the top safe area)
+    let (top_safe, _, foot_safe, _) = v.clear()
+    let foot = v.window_h() - foot_safe
+    let top_min = dmath::max(top_safe + ui::Space::px(.S2), 0.0)
+    foot - sfbase::toast_over_cards(v.tree_id(), foot - base, tall, top_min)
   }
 }
 

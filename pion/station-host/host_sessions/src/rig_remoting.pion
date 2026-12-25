@@ -294,7 +294,7 @@ fn Remoting::start_rig(self : Remoting, spool_gate : Option[host_mesh::SpoolGate
     let _ = station_sys::mkdir_p(self.root + "/" + name)
   }
   let _ = hosts.remote.start(self.root, fn(_ : Result[base_codec::Json, String]) -> Unit { () })
-  let _ = hosts.actors.call_raw("#remote", "attached", [], None, fn(_ : Result[base_codec::Json, String]) -> Unit { () })
+  let _ = hosts.actors.call_raw("#remote", "attached", [], fn(_ : Result[base_codec::Json, String]) -> Unit { () })
   match self.plane {
     None => ()
     Some(p) => {

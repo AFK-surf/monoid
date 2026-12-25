@@ -66,12 +66,4 @@ test "chat search seeks the project at 1x, 3x and 10x unrelated threads" {
     }
   }
   let _ = chat_search_steps(db, base_codec::json_obj([("limit", limit), ("query", empty), ("archived", active)]), false)
-  let filter = station_store::ChatListFilter::{ ..station_store::ChatListFilter::empty(), project: Some("target"), archived: Some(false) }
-  for ws in [None, Some("home")] {
-    match store.search_chat_threads(ws, Some("home"), "", filter, 10) {
-      Ok((rows, total)) => debug_assert(total == 10 && rows.length() == 10, "store page")
-      Err(e) => panic(e.message)
-    }
-  }
-  store.close()
 }

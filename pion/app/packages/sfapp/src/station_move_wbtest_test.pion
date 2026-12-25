@@ -414,14 +414,14 @@ test "全部迁移 at the first card's end, asked once naming the station and ho
   let asked = move_calls(calls, "move.start")
   if !(asked.length() == 1) { panic("assert_eq failed at station_move_wbtest.mbt:397") }
   if !((settings::text(Some(asked[0]), "station"), settings::text(Some(asked[0]), "to"), settings::flag(Some(asked[0]), "all")) == ("ws1/st1", "st2", true)) { panic("assert_eq failed at station_move_wbtest.mbt:398") }
-  // (its ⋯: 全部迁回 alone; choosing it steps into confirm inside the menu with a back button)
+  // (its ⋯: 全部迁回 alone; choosing it asks in a dialog naming both stations)
   t.click(.Button, label="更多")
   t.run_for(ui::move_most_ms)
   if !(move_said(t, "全部迁回")) { panic("assertion failed at station_move_wbtest.mbt:402: " + move_all_words(t)) }
   t.click(.MenuItem, label="全部迁回")
   t.run_for(ui::move_most_ms)
   move_audit(t, "all-back")
-  if !(move_said(t, "返回") && move_said(t, "Maple") && move_said(t, "Willow")) { panic("assertion failed at station_move_wbtest.mbt:406: " + move_all_words(t)) }
+  if !(t.query(.Dialog) is Some(_) && move_said(t, "取消") && move_said(t, "Maple") && move_said(t, "Willow")) { panic("assertion failed at station_move_wbtest.mbt:406: " + move_all_words(t)) }
   // (the fixture's mode puts it up too: what the sweeps see)
   let calls : Array[Made] = []
   let t = move_tester(calls, "settings-station-move-all")

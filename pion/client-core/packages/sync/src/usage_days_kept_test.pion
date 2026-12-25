@@ -138,7 +138,7 @@ test "daily usage: of two stations, one still owed blocks: totals show both, the
   let fleet_of = fn(cost : Int) -> String {
     udk_seed(core, OPS_WS + "/stB", udk_doc(core, now, cost), true)
     match core.evaluate_fleet_topic(4L, fleet) {
-      Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+      Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
       _ => panic("the fleet answers once every block came")
     }
   }

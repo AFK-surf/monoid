@@ -1,0 +1,51 @@
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "host_upkeep"
+import "station_ops"
+import "station_sys"
+
+// The requests the station itself makes for an account go out as the programs it starts for it do
+// (account_child_env_test.pion): through the account's own proxy, else agentEnv's, a pool's way over both. A fake proxy
+// that answers no CONNECT, and providers no name server knows.
+
+// What `asks` asks of the fake proxy: the first line of each connection to it.
+fn adp_asked(w : World, asks : (Int) -> Unit) -> Array[String] {
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen")
+  let port = tcp_local_port(w, lfd)
+  let asked : Mutex[String] = Mutex::new("")
+  scope(w, fn(s) {
+    spawn(s, fn(w2 : World) -> Unit { aqp_proxy(w2, lfd, asked) })
+    asks(port)
+    let _ = tcp_close(w, tcp_connect(w, "127.0.0.1", port))
+  })
+  let _ = tcp_close(w, lfd)
+  aqp_lines(asked)
+}
+
+fn adp_names(asked : Array[String], host : String) -> Bool {
+  for line in asked { if line.starts_with("CONNECT " + host + ":443 ") { return true } }
+  false
+}
+
+test "direct requests: every sign-in an account's check renews or reads goes through agentEnv's proxy" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  for name in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"] { let _ = unsetenv(name.as_cstr()) }
+  let origins = [("STILLFAIL_KIMI_AUTH_API", "https://kimi.invalid"), ("STILLFAIL_OPENCODE_CONSOLE_API", "https://console.invalid"), ("STILLFAIL_COLAB_ORIGIN", "https://colab.invalid")]
+  for kv in origins { let _ = setenv(kv.0.as_cstr(), kv.1.as_cstr(), 1) }
+  let root = ace_root("{}")
+  let stop = host_runtime::CancelToken::new()
+  let _ = write_kimi(root + "/homes/kimi", KimiLogin::{ access: "at", refresh: "rt", expires_at: 1L, life_ms: 900000L, device_id: "dev", auth_base: None })
+  let _ = write_console(root + "/homes/console", ConsoleLogin::{ access: "at", refresh: "rt", expires_at: 1L, org: None, email: None, workspace: None })
+  let _ = write_colab_auth(root + "/homes/colab", ColabAuth::{ token: "at", refresh_token: "rt", token_uri: "https://colab.invalid/token", client_id: "c", client_secret: "s", scopes: [], expiry: Some("2000-01-01T00:00:00Z"), email: None })
+  let profiles = "[{\"id\":\"kimi\",\"runtime\":\"claude\",\"home\":\"homes/kimi\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"kimi-code\",\"login\":true}},{\"id\":\"console\",\"runtime\":\"claude\",\"home\":\"homes/console\",\"access\":{\"kind\":\"opencode-go\",\"login\":true,\"key\":\"at\"}},{\"id\":\"colab\",\"home\":\"homes/colab\",\"access\":{\"kind\":\"service\",\"service\":\"colab\"}}]"
+  let asked = adp_asked(w, fn(port) {
+    let _ = station_sys::write_file_atomic(root + "/config.json", ("{\"agentEnv\":{\"HTTPS_PROXY\":\"http://127.0.0.1:" + port.to_string() + "\"},\"profiles\":" + profiles + "}").to_bytes())
+    for id in ["kimi", "console", "colab"] { let _ = check_profile_full(w, stop, root, profile_entry_json(w, root, id), false) }
+  })
+  for kv in origins { let _ = unsetenv(kv.0.as_cstr()) }
+  for host in ["kimi.invalid", "console.invalid", "colab.invalid"] { debug_assert(adp_names(asked, host), host + " asked through it: " + asked.join("; ")) }
+  ace_gone(root)
+}

@@ -159,13 +159,6 @@ pub fn RigState::apply_signed_grant(
   self.apply_signed_grant_with_keys(peer_station, signed, owner_keys, used_at, now_secs)
 }
 
-pub fn RigState::revoke_grant_id(self : RigState, request_id : String, exp : Int64) -> Unit {
-  self.revoked_grants.set(request_id, exp)
-  self.local_revoked_grants.set(request_id, exp)
-  let _ = self.verified_grants.remove(request_id)
-  self.rev = self.rev + 1L
-}
-
 pub struct ActiveRigTunnel {
   pub tunnel_id : Int64
   pub workspace : String

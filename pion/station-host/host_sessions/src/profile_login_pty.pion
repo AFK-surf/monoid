@@ -710,7 +710,7 @@ fn profile_login_exit_said(p : ProfileLogin) -> String {
     Some(h) if (h.too_old)(strip_ansi_full(p.raw_output)) => return ultra_too_old(h, p.words)
     _ => ()
   }
-  let said = station_common::tail_lines(strip_ansi_full(p.raw_output), 4, 600)
+  let said = host_upkeep::without_url_logins(station_common::tail_lines(strip_ansi_full(p.raw_output), 4, 600))
   if said != "" { return said }
   p.words.tr("station.login.exited", [("code", match p.exit_code { Some(c) => c.to_string(); None => "signal" })])
 }

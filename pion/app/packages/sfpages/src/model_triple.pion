@@ -565,8 +565,14 @@ fn can_confirm(v : Option[codec::Json], allow_unchanged : Bool = false) -> Bool 
   (allow_unchanged || settings::flag(v, "changed")) && (settings::text(v, "option") != "" || acp || mode_only)
 }
 
+/// Whether what is picked is used up or out of reach here while another station has it: which to run on is confirmed even
+/// where each pick is saved as it is made (`modelInstant`; the core's `canSave` is false for it).
+fn pick_stay_asks(v : Option[codec::Json]) -> Bool {
+  !(settings::field(v, "borrow") is Some(codec::Json::Object(_))) && settings::flag(settings::field(v, "stay"), "asks")
+}
+
 fn confirm_pick(src : sfbase::Source, station : String, of : String, contents : TriplePanel, saved : String, close : () -> Unit, allow_unchanged : Bool = false) -> Unit {
-  if (contents.instant_now)() || !pick_can_ask(src, station, of, contents) { return }
+  if ((contents.instant_now)() && !pick_stay_asks(contents.pick_now(src, station, of))) || !pick_can_ask(src, station, of, contents) { return }
   // (back to what runs now, it is asked all the same where another is on its way)
   if !can_confirm(contents.pick_now(src, station, of), allow_unchanged=allow_unchanged || sfbase::doing(pick_save_key(station, of))) { return }
   pick_ask(src, station, of, contents, sf::t("web-main.model.change"), "pick.save", pick_params(station, of), fn(result) {
@@ -3517,8 +3523,9 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
       }
     }, same=fn(a, b) { a == b }, loc="src/sfpages/model_triple.pion@stillfail")
     let is_borrow = fn() { action.get().0 }
-    let unchanged = fn() { !is_borrow() && ((contents.instant)() || (!settings::flag(v(), "changed") && !can_confirm(v()) && !sfbase::doing(dkey))) }
-    o.show(at_once=true, contents=true, fn() { sheet || is_borrow() || !(contents.instant)() }, fn(slot) {
+    let asks = fn() { (contents.instant)() && pick_stay_asks(v()) }
+    let unchanged = fn() { !is_borrow() && !asks() && ((contents.instant)() || (!settings::flag(v(), "changed") && !can_confirm(v()) && !sfbase::doing(dkey))) }
+    o.show(at_once=true, contents=true, fn() { sheet || is_borrow() || asks() || !(contents.instant)() }, fn(slot) {
       let main = fn(slot : view::View) { let button = sf::button_node(slot, fn() { action.get().1 }, fn() {
         if !is_borrow() { confirm_pick(src, station, of, contents, saved, close); return }
         if pick_move_refused(src, station, of, contents.chat) { return }

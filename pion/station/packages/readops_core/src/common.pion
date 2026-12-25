@@ -892,19 +892,6 @@ pub fn array_rev[T](xs : Array[T]) -> Array[T] {
   out
 }
 
-pub fn row_to_json(r : Map[String, base_codec::Json]) -> base_codec::Json {
-  let fields : Array[(String, base_codec::Json)] = []
-  let keys = stable_sort(r.keys(), by_bytes)
-  for i in 0..<keys.length() {
-    let k = keys[i]
-    match r.get(k) {
-      Some(v) => fields.push((k, v))
-      None => ()
-    }
-  }
-  base_codec::json_obj(fields)
-}
-
 pub fn row_to_json_cols(
   r : Map[String, base_codec::Json],
   cols : Array[String],

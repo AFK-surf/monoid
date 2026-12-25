@@ -211,7 +211,7 @@ struct PrepareDone {
 pub struct Read {
   query : UsesQuery
   cancel : host_runtime::CancelToken
-  result : ReplyTo
+  result : Channel[VaultReply]
 }
 
 enum TryReadOutcome {

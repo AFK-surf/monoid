@@ -6882,7 +6882,7 @@ let change_note_coming : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5,
 // origin: chat_list.mbt:521:5:31:31
 pub let mouse_found : Found = Found::{
   row_h: mouse_found_row_h,
-  two_h: 54.0,
+  two_h: 56.0,
   head_h: 32.0,
   quiet_h: 54.0,
   first_least: 0.0,
@@ -8421,11 +8421,25 @@ let dialog_small_corner : Double = paint::concentric(dialog_row_corner, corner_i
 // origin: tokens.mbt:247:1:44:44
 let dialog_corner_ladder : Array[Double] = [dialog_r, dialog_card_corner, dialog_row_corner, dialog_small_corner]
 
+/// How round a full-width capsule button is: half of its 44.
+pub let button_corner : Double = 22.0
+
+/// A card round a capsule button (a mobile card's or sheet's way on, its last row): concentric with it, `corner_inset`
+/// (8) out, outer corner = inner corner + gap, 22 + 8 = 30. A run of its own in the theme's ladders: nothing else steps to it.
+pub let button_card_corner : Double = paint::concentric_out(button_corner, corner_inset)
+
+/// How round a one-line field that is a capsule is: half of its 40.
+pub let round_field_corner : Double = 20.0
+
+/// A board with a capsule field in its corner (a chat of two halves, its field at the foot): concentric with it,
+/// `corner_inset` (8) out, outer corner = inner corner + gap, 20 + 8 = 28. A run of its own in the theme's ladders too.
+pub let field_board_corner : Double = paint::concentric_out(round_field_corner, corner_inset)
+
 // origin: tokens.mbt:252:1:43:43
-let theme_corner_ladder : Array[Double] = [pane_corner, card_corner, r_menu, row_corner, small_corner, dialog_r, dialog_card_corner, dialog_row_corner, dialog_small_corner]
+let theme_corner_ladder : Array[Double] = [pane_corner, card_corner, r_menu, row_corner, small_corner, dialog_r, dialog_card_corner, dialog_row_corner, dialog_small_corner, button_card_corner, button_corner, field_board_corner, round_field_corner]
 
 // Comma's own corner ladder (decreasing run appended to theme_corner_ladder: card 16 -> float 12 -> control 8 -> row 6).
-let comma_corner_ladder : Array[Double] = [pane_corner, card_corner, r_menu, row_corner, small_corner, dialog_r, dialog_card_corner, dialog_row_corner, dialog_small_corner, comma_composer_corner, comma_group_corner, comma_card_corner, comma_float_corner, comma_control_corner, comma_menu_row_corner]
+let comma_corner_ladder : Array[Double] = [pane_corner, card_corner, r_menu, row_corner, small_corner, dialog_r, dialog_card_corner, dialog_row_corner, dialog_small_corner, comma_composer_corner, comma_group_corner, comma_card_corner, comma_float_corner, comma_control_corner, comma_menu_row_corner, button_card_corner, button_corner, field_board_corner, round_field_corner]
 
 // origin: tokens.mbt:2752:5:36:36
 // origin-probes: mbt_div_probe=2753:42,2753:79,2754:61

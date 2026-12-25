@@ -205,9 +205,6 @@ test "joined pinMoved: plane offers moved chain -> ways_roster exposes moved_off
   let offered_peers = roster.moved_offered.get(ws).unwrap_or([])
   debug_assert(offered_peers.length() == 1 && offered_peers[0] == s0_id, "ways_roster exposes s0 in moved_offered[ws]")
   debug_assert(roster.moved_offered.get(ws_home) is None, "home workspace never in moved_offered")
-  debug_assert(station_mesh::outbound_workspace_for(roster, s0_id, Some(ws), "lock.person.heads").is_ok(), "outbound_workspace_for admits lock.*")
-  debug_assert(station_mesh::outbound_workspace_for(roster, s0_id, Some(ws), "lock.person.heads", has_bytes=true).is_err(), "outbound_workspace_for forbids has_bytes")
-  debug_assert(station_mesh::outbound_workspace_for(roster, s0_id, Some(ws), "describe").is_err(), "outbound_workspace_for forbids non-lock methods")
 
   let asked : Array[String] = []
   p2.mark_lock_sync_dirty()

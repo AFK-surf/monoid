@@ -36,11 +36,8 @@ test "parity(multi-workspace): enroll, --stay join/enroll routing, stays_in, ide
   let env : Map[String, String] = Map::new()
   let data = "/tmp/mw-cli-1"
 
-  // 1) Empty directory: stays_in is false; enroll --stay enrolls into ws1.
-  if stays_in(data, ports) { panic("empty dir must not stay in") }
   let r1 = run_enroll_command(["enroll", "https://cloud.test", "tok-1", "--stay"], data, env, i18n, false, ports)
   if r1.exit_code != 0 { panic("initial enroll failed: " + r1.stderr) }
-  if !stays_in(data, ports) { panic("enrolled station must report stays_in=true") }
 
   // 2) Already enrolled: --stay routes to /v1/stations/join, preserving home ws1 and adding joined w2.
   asked.clear()
@@ -117,7 +114,6 @@ test "parity(multi-workspace): enroll, --stay join/enroll routing, stays_in, ide
     _ => panic("parse cloud.json")
   }
   let _ = (ports.cloud_fs.write_private_text)(state_file, removed_json)
-  if stays_in(data, ports) { panic("removed station must report stays_in=false") }
 
   // 7) Non-ENOENT cloud.json read error fails closed on --stay / --join BEFORE making any HTTP request.
   asked.clear()

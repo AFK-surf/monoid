@@ -207,7 +207,7 @@ test "a member's stream coming back is told its viewer's overview as it is now; 
   ev.tell("chat-changed", to([("thread", base_codec::json_int(1))]), sees("thread", base_codec::json_int(1)), None)
   let (back, again) = ev.first_told_ready(joined, "zh", Some(at), true, of)
   debug_assert(again && back.contains("event: overview\ndata: {\"of\":\"w2\"}\n\n") && !back.contains("w1"), "coming back: told its own workspace's overview: " + back)
-  debug_assert(ev.told_overviews.get(overview_key(joined, "zh")) == Some("{\"of\":\"w2\"}"), "and taken as told it")
+  debug_assert(ev.told_overviews[overview_key(joined, "zh")].text() == "{\"of\":\"w2\"}", "and taken as told it")
   let (lost, gone_on) = ev.first_told_ready(home, "zh", Some("nope.1"), true, of)
   debug_assert(!gone_on && lost.contains("event: missed"), "from where the log no longer goes: told it missed something")
   db.close()
@@ -274,7 +274,7 @@ test "parity(event-log): MemberEvents idle linger clears EventLog after EVENTS_K
   let e1 = ev.log.append("thread", "{\"id\":1}", base_codec::json_str("all"), 1000L, None)
   let id1 = ev.log.run + "." + e1.n.to_string()
   ev.listened = 1000L
-  ev.set_told_overview("dev1", "{\"ok\":true}")
+  ev.set_told_overview("dev1", OverviewDoc::read("{\"ok\":true}"))
   // Before EVENTS_KEPT_MS: delay is remaining ms, tick keeps log intact.
   debug_assert(ev.delay(1000L + 5000L) == host_http::EVENTS_KEPT_MS - 5000L, "delay schedules linger expiry")
   ev.tick(1000L + host_http::EVENTS_KEPT_MS - 1L)
@@ -1049,14 +1049,14 @@ test "member events: the bytes of the overviews told follow each set, overwrite,
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
   debug_assert(ev.overviews.told_bytes == 0, "none at first")
-  ev.set_told_overview("a", "12345")
-  ev.set_told_overview("b", "123")
+  ev.set_told_overview("a", OverviewDoc::read("12345"))
+  ev.set_told_overview("b", OverviewDoc::read("123"))
   debug_assert(ev.overviews.told_bytes == 8, "set: " + ev.overviews.told_bytes.to_string())
-  ev.set_told_overview("a", "1234567890")
+  ev.set_told_overview("a", OverviewDoc::read("1234567890"))
   debug_assert(ev.overviews.told_bytes == 13, "longer over the same key: " + ev.overviews.told_bytes.to_string())
-  ev.set_told_overview("a", "1")
+  ev.set_told_overview("a", OverviewDoc::read("1"))
   debug_assert(ev.overviews.told_bytes == 4, "shorter over the same key: " + ev.overviews.told_bytes.to_string())
-  ev.set_told_overview("c", "\u{4E2D}\u{1F600}")
+  ev.set_told_overview("c", OverviewDoc::read("\u{4E2D}\u{1F600}"))
   debug_assert(ev.overviews.told_bytes == 4 + "\u{4E2D}\u{1F600}".length(), "other scripts counted as the payload's length")
   ev.remove_told_overview("c")
   ev.remove_told_overview("none")
@@ -1213,4 +1213,40 @@ test "shared slim live and replay keep the log full" (w : World) {
   ds_must(ev.log.after(at)[0].text.contains(base_codec::json_stringify(row)), "full log")
   ds_must(live.contains("\"openedCounts\":[1,0,0]") && live.contains("\"openedDigest\""), "projected live: " + live)
   ds_must(replay.contains(live), "same event and id on replay: " + replay)
+}
+
+test "link_rooms tells the person whose AI it is that the rooms are to be read again, and no other member" (w : World) {
+  let s = lk_station(w, "events")
+  let ev = open_member_events(s.dir, s.db, None)
+  s.owner.told = Some(fn(rows : Array[base_codec::Json]) -> Unit { ev.changed(rows) })
+  let of = fn(ws : String, sub : String, email : String) -> host_mesh::Viewer { host_mesh::Viewer::{ ..viewer_of(ws, ws == "w1", "member"), sub, email } }
+  let lin = of("w1", "u-lin", "lin@example.com")
+  let su = of("w1", "u-su", "su@example.com")
+  let none = fn(_ : host_mesh::Viewer) -> Option[String] { None }
+  // What each hears coming back after `act`, as a stream that stayed does.
+  let heard = fn(act : () -> Unit) -> String {
+    let at = ev.log.at()
+    act()
+    let mut out = ""
+    for v in [(lin, "lin "), (su, "su "), (of("w1", "u-new", ""), "new "), (of("w2", "u-lin", "lin@example.com"), "elsewhere ")] {
+      let (back, on) = ev.first_told_ready(v.0, "zh", Some(at), true, none)
+      debug_assert(on, "resumed")
+      if back.contains("link_rooms") { debug_assert(back.contains("\nevent: link_rooms\ndata: {}\n\n"), "it says nothing more: " + back); out = out + v.1 }
+    }
+    out
+  }
+  debug_assert(heard(fn() -> Unit { let _ = s.prepare(w, lk_body("req-000001", "guest")) }) == "lin ", "made")
+  let room = s.room("req-000001")
+  debug_assert(heard(fn() -> Unit { let _ = s.hear(room, host_link::RoomWord::Stands(host_link::Standing::Connected)) }) == "lin ", "how it stands")
+  let said = "{\"waiting\":[\"旧行留不留\"],\"done\":[],\"open\":[]}"
+  debug_assert(heard(fn() -> Unit { let _ = s.hear(room, host_link::RoomWord::Status(host_link::RoomStatus::{ said, at: 5L, up_to: 7L })) }) == "lin ", "a status")
+  // (what they read then)
+  let (mine, other) = (link_list(s.db, s.owner, lin).body, link_list(s.db, s.owner, su).body)
+  debug_assert(mine.contains("旧行留不留"), mine)
+  debug_assert(other.contains(room.session) && !other.contains("status") && !other.contains("旧行"), other)
+  debug_assert(heard(fn() -> Unit { link_dropped(s.owner, room.session, LK_NOW) }) == "lin ", "gone")
+  // A member with no email is known by their sub.
+  let row = base_codec::json_obj([("type", base_codec::json_str("linkRooms")), ("ws", base_codec::json_str("w1")), ("person", base_codec::json_str("u-new"))])
+  debug_assert(heard(fn() -> Unit { ev.changed([row]) }) == "new ", "by their sub")
+  s.over(w)
 }

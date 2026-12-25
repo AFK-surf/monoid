@@ -268,29 +268,14 @@ fn parse_decision_response(config : DecisionConfig, question : ChoiceQuestion, r
   Ok(ChoiceResult::{ probabilities: probs, selected: selected, model: model, source: source, retained_mass: mass })
 }
 
-fn choice_result_json(r : ChoiceResult) -> base_codec::Json {
-  let ps : Array[(String, base_codec::Json)] = []
-  let keys : Array[String] = []
-  for k in r.probabilities.keys() { keys.push(k) }
-  keys.sort()
-  for k in keys { ps.push((k, base_codec::json_num(r.probabilities.get(k).unwrap_or(0.0)))) }
-  base_codec::json_obj([
-    ("probabilities", base_codec::json_obj(ps)),
-    ("selected", base_codec::json_str(r.selected)),
-    ("model", base_codec::json_str(r.model)),
-    ("source", base_codec::json_str(r.source)),
-    ("retainedMass", base_codec::json_num(r.retained_mass)),
-  ])
-}
-
-fn decide_http(w : World, stop : host_runtime::CancelToken, config : DecisionConfig, question : ChoiceQuestion, state : base_codec::Json, timeout_ms : Int = 12000, data~ : String = "") -> Result[ChoiceResult, String] {
+fn decide_http(w : World, stop : host_runtime::CancelToken, config : DecisionConfig, question : ChoiceQuestion, state : base_codec::Json, timeout_ms : Int = 12000, data~ : String = "", profile_id~ : String = "") -> Result[ChoiceResult, String] {
   validate_decision_config(config)?
-  let raw = decision_post(w, stop, config, decision_request_json(config, question, state)?, timeout_ms, data=data)?
+  let raw = decision_post(w, stop, config, decision_request_json(config, question, state)?, timeout_ms, data=data, profile_id=profile_id)?
   parse_decision_response(config, question, raw)
 }
 
 /// One request to the provider (decision.ts `post`), its JSON answer read within bounds; never what it said back.
-fn decision_post(w : World, stop : host_runtime::CancelToken, config : DecisionConfig, req_json : base_codec::Json, timeout_ms : Int, data~ : String = "") -> Result[base_codec::Json, String] {
+fn decision_post(w : World, stop : host_runtime::CancelToken, config : DecisionConfig, req_json : base_codec::Json, timeout_ms : Int, data~ : String = "", profile_id~ : String = "") -> Result[base_codec::Json, String] {
   let body = base_codec::json_stringify(req_json)
   if body.to_bytes().length() > 96000 {
     return Err("decision context too large; no evidence was silently truncated")
@@ -298,7 +283,7 @@ fn decision_post(w : World, stop : host_runtime::CancelToken, config : DecisionC
   let hdrs : Array[(String, String)] = [("content-type", "application/json")]
   if config.api_key != "" { hdrs.push(("authorization", "Bearer " + config.api_key)) }
   if config.session_header { hdrs.push(("x-opencode-session", station_sys::random_hex(16).unwrap_or("0000000000000000"))) }
-  let (status, text, _) = match profile_http_request(w, stop, data, "POST", config.endpoint, hdrs, body, timeout_ms) {
+  let (status, text, _) = match profile_http_request(w, stop, data, "POST", config.endpoint, hdrs, body, timeout_ms, profile_id=profile_id) {
     Ok(v) => v
     Err(_) => return Err("decision request failed or timed out")
   }
@@ -464,10 +449,6 @@ fn decision_fingerprint_fs(data : String, entry : base_codec::Json) -> String {
   crypto::sha256_hex(base_codec::json_stringify(payload).to_bytes())
 }
 
-fn decision_fingerprint(_w : World, data : String, profile : base_codec::Json) -> String {
-  decision_fingerprint_fs(data, profile)
-}
-
 fn decision_priority(model : String) -> Int {
   let name = station_common::ascii_lower(model)
   let flash = name.contains("flash")
@@ -590,12 +571,12 @@ fn discover_decision_capability(w : World, stop : host_runtime::CancelToken, dat
     profile,
     check,
     fn(m, u, h, b, t) {
-      let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t)?
+      let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t, profile_id=field(profile, "id"))?
       Ok((st, body))
     },
     fn(cfg, q, ev) {
       if clock_now_ms(w) >= until || host_runtime::cancelled(stop) { return Err("deadline") }
-      decide_http(w, stop, cfg, q, ev, data=data)
+      decide_http(w, stop, cfg, q, ev, data=data, profile_id=field(profile, "id"))
     },
   )
 }
@@ -610,8 +591,4 @@ fn resolved_decision_model_fs(data : String, profile : base_codec::Json, check_j
   let ok = string_items(prop(cap, "models")).contains(chosen) || field(cap, "model") == chosen
   if !ok { return None }
   Some(decision_transport(conn, chosen))
-}
-
-fn resolved_decision_model(_w : World, data : String, profile : base_codec::Json, check_json : base_codec::Json, chosen : String) -> Option[DecisionConfig] {
-  resolved_decision_model_fs(data, profile, check_json, chosen)
 }

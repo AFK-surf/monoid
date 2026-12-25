@@ -273,6 +273,8 @@ pub struct Mesh {
   ways_of : Map[String, Ways]
   dead_relays : Map[String, Int64]
   dead_relay_strikes : Map[String, Int]
+  // when a link of each place was last taken for gone because no stream opened on it (`open_watch.pion`)
+  open_dropped_at : Map[String, Int64]
   mut dead_relay_timer : Option[effect::Fiber[Unit]]
   relay_timeouts : Map[String, Int]
   mut rtt_hint_ms : Int
@@ -480,6 +482,7 @@ pub fn Mesh::make_k(
                     ways_of: Map::new(),
                     dead_relays: Map::new(),
                     dead_relay_strikes: Map::new(),
+                    open_dropped_at: Map::new(),
                     dead_relay_timer: None,
                     relay_timeouts: Map::new(),
                     rtt_hint_ms: 0,

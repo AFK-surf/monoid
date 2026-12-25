@@ -722,7 +722,7 @@ test "durable inbox: SQLite cursor_advance refuses jumping past pending and fail
 
   // Part A: Inside SQLite tx itself, cursor_advance refuses moving to 12 while pending 10 exists (and keeps 10).
   let k10 = station_store::HubInboxScope::{ hub_id: hub_url, station_id: st, workspace_id: ws, seq: 10L, msg_id: "p02-m10" }
-  hid_must(station_store::hub_inbox_record_transient(biz, k10, "in_flight", 1000L).is_ok(), "record pending 10")
+  hid_must(station_store::hub_inbox_record_transient_if_unreceipted(biz, k10, "in_flight", 1000L).is_ok(), "record pending 10")
   hid_must(station_store::hub_inbox_cursor_advance(biz, hub_url, st, 1L, 7L, 1001L).is_ok(), "advance to 7 below pending 10")
   hid_must(station_store::hub_inbox_cursor_advance(biz, hub_url, st, 1L, 12L, 1002L).is_err(), "cursor_advance MUST refuse jumping from 7 to 12 past pending 10")
   let cur_after = match station_store::hub_inbox_cursor_load(biz, hub_url, st) {
@@ -936,10 +936,10 @@ test "durable inbox: clear_pending_tx clears named msg_id across seqs and unname
   let k11 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 11L, msg_id: "m-other" }
   let k12 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 12L, msg_id: "" }
   let k13 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 13L, msg_id: "" }
-  hid_must(station_store::hub_inbox_record_transient(db, k10, "in_flight", 100L).is_ok(), "seed 10")
-  hid_must(station_store::hub_inbox_record_transient(db, k11, "in_flight", 101L).is_ok(), "seed 11")
-  hid_must(station_store::hub_inbox_record_transient(db, k12, "in_flight", 102L).is_ok(), "seed 12")
-  hid_must(station_store::hub_inbox_record_transient(db, k13, "in_flight", 103L).is_ok(), "seed 13")
+  hid_must(station_store::hub_inbox_record_transient_if_unreceipted(db, k10, "in_flight", 100L).is_ok(), "seed 10")
+  hid_must(station_store::hub_inbox_record_transient_if_unreceipted(db, k11, "in_flight", 101L).is_ok(), "seed 11")
+  hid_must(station_store::hub_inbox_record_transient_if_unreceipted(db, k12, "in_flight", 102L).is_ok(), "seed 12")
+  hid_must(station_store::hub_inbox_record_transient_if_unreceipted(db, k13, "in_flight", 103L).is_ok(), "seed 13")
 
   // Resolving named msg_id="m-dup" under newer seq=20 clears old pending row seq=10, leaving 11/12/13.
   let k20 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 20L, msg_id: "m-dup" }

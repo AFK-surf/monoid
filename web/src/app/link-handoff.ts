@@ -50,7 +50,7 @@ export function appScheme(hostname: string, beta: boolean): string {
 }
 
 export function isAppLinkPath(pathname: string): boolean {
-  return pathname.startsWith("/o/") || pathname.startsWith("/w/") || pathname === "/invite";
+  return pathname.startsWith("/o/") || pathname.startsWith("/w/") || pathname === "/invite" || pathname === "/join";
 }
 
 /** What kind of page an app link opens, read from its path and query alone (client/core-ts/src/asks.ts `linkTarget`):
@@ -92,6 +92,33 @@ export function handoffTarget(pathname: string, search = ""): HandoffTarget {
     return "chat";
   }
   return "link";
+}
+
+export interface JoinPlan {
+  /** The link in the desktop app; null on a phone, whose app takes no link of this kind from a browser yet. */
+  readonly openUrl: string | null;
+  /** Where the desktop app is had. */
+  readonly downloadUrl: string | null;
+  /** On a phone, the whole link, to copy and open on a computer; null elsewhere. */
+  readonly copyUrl: string | null;
+}
+
+/** What the page of a monoid.link chat's link (`/join#<key>`) offers; null where `where` is none. The feature is the
+ *  test channel's alone, so on the stable host too it goes to that channel's app. The key stays after the "#": only the
+ *  app is given it. */
+export function planJoin(where: { readonly href: string; readonly hostname: string; readonly pathname: string; readonly hash: string }, userAgent: string, maxTouchPoints?: number): JoinPlan | null {
+  if (where.pathname !== "/join" || where.hash.length < 2) return null;
+  const phone = /Android|iPhone|iPad|iPod/i.test(userAgent) || (/Macintosh/i.test(userAgent) && (maxTouchPoints ?? 0) > 1);
+  if (phone) return { openUrl: null, downloadUrl: null, copyUrl: where.href };
+  const monoid = where.hostname.includes("monoid.");
+  const file = /Macintosh/i.test(userAgent) ? "mac-beta" : /Windows/i.test(userAgent) ? "win-beta" : null;
+  return {
+    openUrl: `${appScheme(where.hostname, true)}://join${where.hash}`,
+    downloadUrl: file === null
+      ? monoid ? "https://monoid.zone/" : "https://youdid.wtf/"
+      : `https://${monoid ? "app.monoid.build" : "app.still.fail"}/releases/latest/${file}`,
+    copyUrl: null,
+  };
 }
 
 export function planLinkHandoff(input: LinkHandoffInput): LinkHandoffResult {

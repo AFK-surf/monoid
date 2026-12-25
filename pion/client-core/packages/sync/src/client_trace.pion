@@ -347,6 +347,14 @@ fn client_allowed_mesh_cause(cause : String) -> Bool {
   }
 }
 
+/// How a slow stream open ended, as a `mesh.open` span may say it (`mesh`'s `open_watch.pion`).
+fn client_allowed_open_outcome(word : String) -> Bool {
+  match word {
+    "opened" | "replaced" | "lost" | "left" => true
+    _ => false
+  }
+}
+
 /// The bounded cause a failed opening says beside its `error.type` (`stillfail.cause` of `station.connect`,
 /// `station.reconnect`): `mesh`'s `connect_cause_of` of the first that failed, kept only where
 /// `client_allowed_mesh_cause` allows it; None of free text or anything else.
@@ -412,11 +420,14 @@ pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
             "hub_fallback_code" => if value is mesh::SpanValue::Str(code) {
               s.put("stillfail.hub_fallback_code", base_codec::json_str(code))
             }
+            "outcome" => if value is mesh::SpanValue::Str(word) && client_allowed_open_outcome(word) {
+              s.put("stillfail.outcome", base_codec::json_str(word))
+            }
             "cause" => if value is mesh::SpanValue::Str(code) && client_allowed_mesh_cause(code) {
               s.put("stillfail.cause", base_codec::json_str(code))
             }
             "from.score" | "from.missed" | "to.score" | "direct_held_ms" | "onto_ms" |
-            "dialled_ms" | "credential_ms" | "bytes" | "ms" | "bps" | "links_restarted" =>
+            "dialled_ms" | "credential_ms" | "bytes" | "ms" | "bps" | "links_restarted" | "streams" =>
             if value is mesh::SpanValue::Int(_) { s.put("stillfail." + key, mesh_trace_value(value)) }
             "current" | "rebound" | "hedged" | "cancelled" =>
             if value is mesh::SpanValue::Flag(_) { s.put("stillfail." + key, mesh_trace_value(value)) }
@@ -490,7 +501,7 @@ fn ClientCore::call_answered_now(self : ClientCore, id : Int64, answer : Option[
   match answer {
     Some(ev) =>
     match ev {
-      protocol::CoreEvent::Ok(_, _, _) | protocol::CoreEvent::Err(_, _) => self.finish_call(ev)
+      protocol::CoreEvent::Ok(_, _, _) | protocol::CoreEvent::Err(_, _) | protocol::CoreEvent::CodedErr(_, _, _, _) => self.finish_call(ev)
       _ => self.call_doing_said(id)
     }
     None => self.call_doing_said(id)

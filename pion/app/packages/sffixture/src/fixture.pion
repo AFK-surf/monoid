@@ -2620,6 +2620,9 @@ fn fixture_experimental(mode : String) -> collections::OrderedMap[String, Bool] 
   if fix_speech_plugins() {
     on.set("plugins", true)
   }
+  if ui::env("STILLFAIL_FILM_MONOID_LINK") == "1" {
+    on.set("monoidLink", true)
+  }
   on
 }
 
@@ -3360,6 +3363,9 @@ pub fn fixture(mode : String) -> sfbase::Source {
           ]))))
         }
         "session.handoff" => {
+          if f.mode == "chat-stuck-switching" {
+            return
+          }
           done(Ok(codec::Json::Object(collections::ordered_map_from_array([("ok", codec::Json::True)]))))
         }
         "session.unlockAuto" => {

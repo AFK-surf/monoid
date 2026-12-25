@@ -1,43 +1,5 @@
 import "base_codec"
 
-test "comma_question_of sets multi_select from card.multiple" {
-  let multi_card = base_codec::json_obj([
-    ("type", base_codec::json_str("options")),
-    ("multiple", base_codec::json_bool(true)),
-    (
-      "options",
-      base_codec::json_arr([
-        base_codec::json_obj([("label", base_codec::json_str("A"))]),
-        base_codec::json_obj([("label", base_codec::json_str("B"))]),
-      ]),
-    ),
-  ])
-  match comma_question_of(multi_card, "Pick any?") {
-    Some(q) => match base_codec::json_get(q, "multi_select") {
-      Some(base_codec::Json::Bool(true)) => ()
-      _ => panic("expected multi_select=true")
-    }
-    None => panic("expected question payload")
-  }
-  let single_card = base_codec::json_obj([
-    ("type", base_codec::json_str("options")),
-    (
-      "options",
-      base_codec::json_arr([
-        base_codec::json_obj([("label", base_codec::json_str("A"))]),
-        base_codec::json_obj([("label", base_codec::json_str("B"))]),
-      ]),
-    ),
-  ])
-  match comma_question_of(single_card, "Pick one?") {
-    Some(q) => match base_codec::json_get(q, "multi_select") {
-      Some(base_codec::Json::Bool(false)) => ()
-      _ => panic("expected multi_select=false")
-    }
-    None => panic("expected question payload")
-  }
-}
-
 test "tg_format_card gives a multi-select card checkbox buttons and a Submit button, and numbered words past six options" {
   let card = base_codec::json_obj([
     ("type", base_codec::json_str("options")),

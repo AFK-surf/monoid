@@ -48,6 +48,9 @@ struct StationOpeningTrace {
 fn ClientReports::begin_station_trace(r : ClientReports, st : String, reconnect : Bool) -> ClientSpan {
   let connect = r.start_span(if reconnect { "station.reconnect" } else { "station.connect" }, 1)
   connect.put("stillfail.station", base_codec::json_str(send_station_id(st)))
+  if reconnect {
+    r.put_down(st, connect)
+  }
   r.cancel_station_read(st)
   let trace = StationOpeningTrace::{ connect: Some(connect), read: None, read_epoch: None, pending: Map::new() }
   r.station_traces.set(st, trace)

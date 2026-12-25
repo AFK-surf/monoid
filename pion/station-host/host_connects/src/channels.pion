@@ -1,5 +1,4 @@
 import "base_codec"
-import "comma_proto"
 import "connects_proto"
 import "crypto"
 import "group_proto"
@@ -9,8 +8,6 @@ import "http"
 
 pub let INITIAL_BACKOFF_MS : Int64 = 1000L
 pub let MAX_BACKOFF_MS : Int64 = 60000L
-pub let COMMA_TASKS_VERSION : Int = 2
-pub let COMMA_TOOLS_PROTOCOL : String = "comma/tools/1"
 pub let GROUP_IM_ALPN : String = "im/2"
 
 pub enum SocketEvent {
@@ -57,18 +54,6 @@ pub fn next_backoff(attempts : Int) -> Int64 {
     i = i + 1
   }
   ms
-}
-
-fn kind_eq(a : connects_proto::ConnectKind, b : connects_proto::ConnectKind) -> Bool {
-  match (a, b) {
-    (Slack, Slack) => true
-    (Feishu, Feishu) => true
-    (Group, Group) => true
-    (Comma, Comma) => true
-    (Weixin, Weixin) => true
-    (Telegram, Telegram) => true
-    _ => false
-  }
 }
 
 // ── Strict URL Normalization & Slack Host Validation (station/src/slack/web.ts:124) ──
@@ -182,7 +167,6 @@ pub struct ChannelRecord {
   pub mut reconnect_attempts : Int
   pub mut next_backoff_ms : Option[Int64]
   pub mut stop_callback_fired : Bool
-  pub mut group_channel : Option[GroupChannel]
 }
 
 pub fn ChannelRecord::new(
@@ -215,24 +199,7 @@ pub fn ChannelRecord::new(
     reconnect_attempts: 0,
     next_backoff_ms: None,
     stop_callback_fired: false,
-    group_channel: None,
   }
-}
-
-pub fn ChannelRecord::set_group_device_seed(
-  self : ChannelRecord,
-  seed : Bytes,
-  member : String,
-) -> Result[Unit, String] {
-  if seed.length() != 32 {
-    return Err("group device signing key must be 32 bytes")
-  }
-  let gc = GroupChannel::new(self.id, seed)
-  gc.member = member
-  self.bot_user_id = member
-  self.has_tokens = true
-  self.group_channel = Some(gc)
-  Ok(())
 }
 
 pub fn ChannelRecord::mark_connected(self : ChannelRecord, bot_user_id : String) -> Unit {
@@ -302,10 +269,6 @@ pub fn ChannelRecord::on_socket_event(self : ChannelRecord, ev : SocketEvent, on
   }
 }
 
-pub fn ChannelRecord::should_reconnect(self : ChannelRecord) -> Bool {
-  self.enabled && self.has_tokens && !self.connected && !self.auth_stopped
-}
-
 pub fn ChannelRecord::overview(self : ChannelRecord) -> connects_proto::ConnectOverview {
   connects_proto::ConnectOverview::{
     id: self.id,
@@ -318,322 +281,6 @@ pub fn ChannelRecord::overview(self : ChannelRecord) -> connects_proto::ConnectO
     reconnect_attempts: self.reconnect_attempts,
     next_backoff_ms: self.next_backoff_ms,
   }
-}
-
-// ── Outbound Request Builders (dispatched strictly by registered ch.kind) ──
-
-pub fn build_outbound_request(
-  ch : ChannelRecord,
-  req : connects_proto::ConnectOutboundReq,
-) -> Result[connects_proto::ConnectOutboundBuilt, String] {
-  if !kind_eq(ch.kind, req.kind) {
-    return Err("connect kind mismatch with registered channel")
-  }
-  if ch.auth_stopped { return Err("connect stopped due to fatal auth error") }
-  if !ch.has_tokens { return Err("connect has no credentials") }
-  match ch.kind {
-    Slack => build_slack_outbound(ch, req)
-    Feishu => build_feishu_outbound(ch, req)
-    Group => build_group_outbound(ch, req)
-    Comma => build_comma_outbound(ch, req)
-    Weixin => build_weixin_outbound(ch, req)
-    Telegram => build_telegram_outbound(ch, req)
-  }
-}
-
-fn build_slack_outbound(
-  ch : ChannelRecord,
-  req : connects_proto::ConnectOutboundReq,
-) -> Result[connects_proto::ConnectOutboundBuilt, String] {
-  let base = if ch.base_url == "" { "https://slack.com/api" } else { ch.base_url }
-  let auth = "Bearer " + ch.bot_token
-  match req.action {
-    Edit => {
-      let ts = match req.message_ts { Some(v) if v != "" => v; _ => return Err("slack edit requires messageTs") }
-      let text = req.text.unwrap_or("")
-      let body = base_codec::json_stringify(base_codec::json_obj([
-        ("channel", base_codec::json_str(req.channel)),
-        ("ts", base_codec::json_str(ts)),
-        ("text", base_codec::json_str(text)),
-      ]))
-      Ok(connects_proto::ConnectOutboundBuilt::{
-        method: "POST",
-        url: base + "/chat.update",
-        auth_header: auth,
-        content_type: "application/json; charset=utf-8",
-        body: body,
-      })
-    }
-    CardEnded => {
-      let ts = match req.message_ts { Some(v) if v != "" => v; _ => return Err("slack card_ended requires messageTs") }
-      let reason = req.card_end_reason.unwrap_or("closed")
-      let text = req.text.unwrap_or("")
-      let body = base_codec::json_stringify(base_codec::json_obj([
-        ("channel", base_codec::json_str(req.channel)),
-        ("ts", base_codec::json_str(ts)),
-        ("text", base_codec::json_str(text)),
-        ("blocks", base_codec::json_arr([
-          base_codec::json_obj([
-            ("type", base_codec::json_str("context")),
-            ("elements", base_codec::json_arr([
-              base_codec::json_obj([
-                ("type", base_codec::json_str("mrkdwn")),
-                ("text", base_codec::json_str(reason)),
-              ]),
-            ])),
-          ]),
-        ])),
-      ]))
-      Ok(connects_proto::ConnectOutboundBuilt::{
-        method: "POST",
-        url: base + "/chat.update",
-        auth_header: auth,
-        content_type: "application/json; charset=utf-8",
-        body: body,
-      })
-    }
-    Download => {
-      let raw_url = match req.file_url { Some(v) if v != "" => v; _ => return Err("slack download requires fileUrl") }
-      let safe_url = validate_slack_download_url(raw_url, ch.base_url)?
-      Ok(connects_proto::ConnectOutboundBuilt::{
-        method: "GET",
-        url: safe_url,
-        auth_header: auth,
-        content_type: "",
-        body: "",
-      })
-    }
-    Post => {
-      let text = req.text.unwrap_or("")
-      let body = base_codec::json_stringify(base_codec::json_obj([
-        ("channel", base_codec::json_str(req.channel)),
-        ("thread_ts", base_codec::json_str(req.thread_ts)),
-        ("text", base_codec::json_str(text)),
-      ]))
-      Ok(connects_proto::ConnectOutboundBuilt::{
-        method: "POST",
-        url: base + "/chat.postMessage",
-        auth_header: auth,
-        content_type: "application/json; charset=utf-8",
-        body: body,
-      })
-    }
-  }
-}
-
-// Aligned with station/src/feishu/surface.ts:580,587 (`msg_type: "post"` on edit, card JSON on card_ended).
-fn build_feishu_outbound(
-  ch : ChannelRecord,
-  req : connects_proto::ConnectOutboundReq,
-) -> Result[connects_proto::ConnectOutboundBuilt, String] {
-  let base = if ch.base_url == "" { "https://open.feishu.cn/open-apis" } else { ch.base_url }
-  let auth = "Bearer " + ch.bot_token
-  match req.action {
-    Edit => {
-      let mid = match req.message_ts { Some(v) if v != "" => v; _ => return Err("feishu edit requires messageTs") }
-      let text = req.text.unwrap_or("")
-      let post_content = base_codec::json_stringify(base_codec::json_obj([
-        ("zh_cn", base_codec::json_obj([
-          ("content", base_codec::json_arr([
-            base_codec::json_arr([
-              base_codec::json_obj([
-                ("tag", base_codec::json_str("text")),
-                ("text", base_codec::json_str(text)),
-              ]),
-            ]),
-          ])),
-        ])),
-      ]))
-      let body = base_codec::json_stringify(base_codec::json_obj([
-        ("msg_type", base_codec::json_str("post")),
-        ("content", base_codec::json_str(post_content)),
-      ]))
-      Ok(connects_proto::ConnectOutboundBuilt::{
-        method: "PUT",
-        url: base + "/im/v1/messages/" + mid,
-        auth_header: auth,
-        content_type: "application/json; charset=utf-8",
-        body: body,
-      })
-    }
-    CardEnded => {
-      let mid = match req.message_ts { Some(v) if v != "" => v; _ => return Err("feishu card_ended requires messageTs") }
-      let reason = req.card_end_reason.unwrap_or("closed")
-      let said = req.text.unwrap_or("")
-      let card_json = base_codec::json_stringify(base_codec::json_obj([
-        ("schema", base_codec::json_str("2.0")),
-        ("config", base_codec::json_obj([
-          ("update_multi", base_codec::json_bool(true)),
-          ("enable_forward", base_codec::json_bool(true)),
-        ])),
-        ("header", base_codec::json_obj([
-          ("title", base_codec::json_obj([
-            ("tag", base_codec::json_str("plain_text")),
-            ("content", base_codec::json_str(reason)),
-          ])),
-          ("template", base_codec::json_str("grey")),
-        ])),
-        ("body", base_codec::json_obj([
-          ("elements", base_codec::json_arr([
-            base_codec::json_obj([
-              ("tag", base_codec::json_str("markdown")),
-              ("content", base_codec::json_str(said)),
-            ]),
-            base_codec::json_obj([
-              ("tag", base_codec::json_str("markdown")),
-              ("content", base_codec::json_str("_" + reason + "_")),
-            ]),
-          ])),
-        ])),
-      ]))
-      let body = base_codec::json_stringify(base_codec::json_obj([
-        ("content", base_codec::json_str(card_json)),
-      ]))
-      Ok(connects_proto::ConnectOutboundBuilt::{
-        method: "PATCH",
-        url: base + "/im/v1/messages/" + mid,
-        auth_header: auth,
-        content_type: "application/json; charset=utf-8",
-        body: body,
-      })
-    }
-    Download => {
-      let mid = match req.message_ts { Some(v) if v != "" => v; _ => return Err("feishu download requires messageTs") }
-      let fid = match req.file_id { Some(v) if v != "" => v; _ => return Err("feishu download requires fileId") }
-      Ok(connects_proto::ConnectOutboundBuilt::{
-        method: "GET",
-        url: base + "/im/v1/messages/" + mid + "/resources/" + fid + "?type=file",
-        auth_header: auth,
-        content_type: "",
-        body: "",
-      })
-    }
-    Post => {
-      let text = req.text.unwrap_or("")
-      let body = base_codec::json_stringify(base_codec::json_obj([
-        ("receive_id", base_codec::json_str(req.channel)),
-        ("msg_type", base_codec::json_str("text")),
-        ("content", base_codec::json_str(base_codec::json_stringify(base_codec::json_obj([
-          ("text", base_codec::json_str(text)),
-        ])))),
-      ]))
-      Ok(connects_proto::ConnectOutboundBuilt::{
-        method: "POST",
-        url: base + "/im/v1/messages?receive_id_type=chat_id",
-        auth_header: auth,
-        content_type: "application/json; charset=utf-8",
-        body: body,
-      })
-    }
-  }
-}
-
-// Aligned with station/src/group/surface.ts:299,582,599,791,888 & event.ts:
-// single signing implementation via configured 32-byte Ed25519 device key in `GroupChannel`.
-fn build_group_outbound(
-  ch : ChannelRecord,
-  req : connects_proto::ConnectOutboundReq,
-) -> Result[connects_proto::ConnectOutboundBuilt, String] {
-  let gc = match ch.group_channel {
-    Some(g) => g
-    None => return Err("group device signing key is not configured")
-  }
-  if gc.member == "" && ch.bot_user_id != "" {
-    gc.member = ch.bot_user_id
-  }
-  let text = req.text.unwrap_or("")
-  let (kind, body) = match req.action {
-    Post => ("msg.post", base_codec::json_obj([("text", base_codec::json_str(text))]))
-    Edit => {
-      let target = match req.message_ts {
-        Some(t) if t != "" => t
-        _ => return Err("group msg.edit requires target event id in messageTs")
-      }
-      (
-        "msg.edit",
-        base_codec::json_obj([
-          ("target", base_codec::json_str(target)),
-          ("text", base_codec::json_str(text)),
-        ]),
-      )
-    }
-    CardEnded => ("card_ended", base_codec::json_obj([("text", base_codec::json_str(text))]))
-    Download => ("download", base_codec::json_obj([("text", base_codec::json_str(text))]))
-  }
-  let next_seq = gc.space_dseq.get(req.channel).unwrap_or(0L) + 1L
-  let built = gc.build_signed_post_events(req.channel, req.thread_ts, kind, body, next_seq * 1000L, 0L)?
-  Ok(connects_proto::ConnectOutboundBuilt::{
-    method: built.method,
-    url: built.url,
-    auth_header: if ch.bot_token != "" { "Bearer " + ch.bot_token } else { "" },
-    content_type: built.content_type,
-    body: built.body,
-  })
-}
-
-// Aligned with station/src/comma/surface.ts:623: {id, type: "request", method, params}.
-fn build_comma_outbound(
-  ch : ChannelRecord,
-  req : connects_proto::ConnectOutboundReq,
-) -> Result[connects_proto::ConnectOutboundBuilt, String] {
-  let env = comma_proto::CommaWsEnvelope::{
-    id: req.message_ts.unwrap_or("req-1"),
-    msg_type: "request",
-    method: "task.post",
-    params: base_codec::json_obj([
-      ("task", base_codec::json_str(req.thread_ts)),
-      ("text", base_codec::json_str(req.text.unwrap_or(""))),
-    ]),
-  }
-  Ok(connects_proto::ConnectOutboundBuilt::{
-    method: "WS",
-    url: ch.base_url,
-    auth_header: "Bearer " + ch.bot_token,
-    content_type: "application/json",
-    body: env.to_json(),
-  })
-}
-
-fn build_weixin_outbound(
-  ch : ChannelRecord,
-  req : connects_proto::ConnectOutboundReq,
-) -> Result[connects_proto::ConnectOutboundBuilt, String] {
-  let base = if ch.base_url == "" { "https://ilinkai.weixin.qq.com" } else { ch.base_url }
-  let body = base_codec::json_stringify(base_codec::json_obj([
-    ("msg", base_codec::json_obj([
-      ("from_user_id", base_codec::json_str("")),
-      ("to_user_id", base_codec::json_str(req.channel)),
-      ("client_id", base_codec::json_str(req.message_ts.unwrap_or("sf-wx"))),
-      ("message_type", base_codec::json_int(2)),
-      ("message_state", base_codec::json_int(2)),
-      ("item_list", base_codec::json_arr([
-        base_codec::json_obj([
-          ("type", base_codec::json_int(1)),
-          ("text_item", base_codec::json_obj([("text", base_codec::json_str(req.text.unwrap_or("")))])),
-        ]),
-      ])),
-    ])),
-    ("base_info", base_codec::json_obj([
-      ("channel_version", base_codec::json_str("3.0.0/stillfail")),
-      ("channel_name", base_codec::json_str("still.fail")),
-    ])),
-  ]))
-  Ok(connects_proto::ConnectOutboundBuilt::{
-    method: "POST",
-    url: base + "/ilink/bot/sendmessage",
-    auth_header: "Bearer " + ch.bot_token,
-    content_type: "application/json",
-    body: body,
-  })
-}
-
-// A Telegram connect posts through `telegram_send.pion` alone: its bot token is in the URL path of every Bot API call, so
-// no request carrying it is built here, where a URL could be kept or logged.
-fn build_telegram_outbound(
-  _ch : ChannelRecord,
-  _req : connects_proto::ConnectOutboundReq,
-) -> Result[connects_proto::ConnectOutboundBuilt, String] {
-  Err("a Telegram connect posts through telegram_send")
 }
 
 // ── Group Canonical JSON & Ed25519 Signing (byte-for-byte with station/src/group/event.ts) ──

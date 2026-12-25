@@ -1,0 +1,74 @@
+// For the tests of the inbox's record: what is kept of it (a row an entry, or the document it was kept in before) said as
+// that document, and one written past every call as another program does.
+
+import "base_codec"
+import "present"
+import "sql"
+import "store"
+
+/// The document the record of `ws` was kept in before the rows, made of what is kept now: its stations in their ids'
+/// order. None where nothing is kept.
+fn irk_doc(db : sql::Sql, ws : String) -> Option[String] {
+  let former = dns_ok(store::get_workspace_pref(db, ws, store::INBOX_FORMER_PREF))
+  let rows = dns_ok(store::inbox_items_read(db, ws))
+  if rows.length() == 0 { return former }
+  if former is Some(_) { panic("inbox_rows_kit_test: rows and the former document both kept") }
+  match inbox_record_of_rows(rows, rows[0].sub) {
+    Ok((h, _)) => Some(irk_doc_of(rows[0].sub, h))
+    Err(e) => panic("inbox_rows_kit_test: " + e)
+  }
+}
+
+fn irk_sorted(ids : Array[String]) -> Array[String] {
+  let out = ids.copy()
+  out.sort()
+  out
+}
+
+fn irk_doc_of(sub : String, h : InboxHeld) -> String {
+  let fields = [("sub", base_codec::json_str(sub))]
+  if h.state is Some(s) { fields.push(("state", inbox_state_json(s))) }
+  fields.push(("owed", present::ch_str_arr(irk_sorted(h.owed))))
+  fields.push(("met", present::ch_str_arr(irk_sorted(h.met))))
+  if h.actor is Some(a) { fields.push(("actor", base_codec::json_str(a))) }
+  base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
+/// The record of `ws` written whole as `doc` says it, past every call.
+fn irk_put(db : sql::Sql, ws : String, doc : String) -> Unit {
+  let j = match base_codec::json_parse(doc) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("inbox_rows_kit_test: not JSON: " + doc)
+  }
+  let sub = j_str(j, "sub")
+  let next = match inbox_record_of(Some(doc), sub) {
+    Ok(h) => h
+    Err(e) => panic("inbox_rows_kit_test: " + e)
+  }
+  dns_ok(store::inbox_items_write(sql::Burst::in_step(db), ws, sub, inbox_moved(sub, inbox_held_none(), next).puts, [], true))
+}
+
+/// How many statements asked from `from` on wrote the inbox's rows.
+fn irk_writes(ran : Array[String], from : Int) -> Int {
+  let mut n = 0
+  for i in from..<ran.length() {
+    if ran[i].starts_with("INSERT INTO inbox_item ") || ran[i].starts_with("DELETE FROM inbox_item ") { n += 1 }
+  }
+  n
+}
+
+/// Each row kept of `ws` by its kind and key.
+fn irk_rows(db : sql::Sql, ws : String) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  for r in dns_ok(store::inbox_items_read(db, ws)) { out.set(r.kind + " " + r.key, base_codec::json_stringify(r.json)) }
+  out
+}
+
+/// The rows put, changed or let go of from `a` to `b`, in order.
+fn irk_moved(a : Map[String, String], b : Map[String, String]) -> Array[String] {
+  let out : Array[String] = []
+  for k in b.keys() { if a.get(k) != b.get(k) { out.push(k) } }
+  for k in a.keys() { if !b.contains(k) { out.push(k) } }
+  out.sort()
+  out
+}

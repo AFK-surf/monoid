@@ -637,22 +637,6 @@ fn CloudNotifier::take_due_batches(
   out
 }
 
-/// Flushes gathered notices once the 1-second window elapses and invokes `post_fn(workspace_opt, wire_notices)`.
-fn CloudNotifier::flush_due(
-  self : CloudNotifier,
-  db : sql_db::Db,
-  cloud : base_codec::Json,
-  now_ms : Int64,
-  post_fn : (Option[String], Array[base_codec::Json]) -> Result[Unit, String],
-) -> Int {
-  let batches = self.take_due_batches(db, cloud, now_ms)
-  let mut posted = 0
-  for item in batches {
-    if post_fn(item.0, item.1).is_ok() { posted += 1 }
-  }
-  posted
-}
-
 /// Applies live login-card deadlines and enqueues off-actor gathered notices back on the sessions actor.
 fn cloud_notify_apply_ready(
   w_opt : Option[World],
@@ -860,21 +844,6 @@ fn cloud_notify_billed_fallback_for(
     None => if owner.box.try_send(Request::TellLive("billed-fallback", base_codec::json_stringify(payload), base_codec::json_stringify(to))) {
       wake()
     }
-  }
-}
-
-/// Leave both the deadline and the head in place if the cloud file cannot be read.
-fn CloudNotifier::take_due_from_disk(
-  self : CloudNotifier,
-  w : Option[World],
-  data : String,
-  db : sql_db::Db,
-  now_ms : Int64,
-) -> Option[Result[Array[(Option[String], Array[base_codec::Json])], String]] {
-  match self.take_due_with_cloud(w, data, db, now_ms) {
-    Some(Ok((_, items))) => Some(Ok(items))
-    Some(Err(e)) => Some(Err(e))
-    None => None
   }
 }
 

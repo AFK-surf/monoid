@@ -303,7 +303,7 @@ fn run_status_cmd(
     return None
   }
   let code = match waited { Ok(Exited(c)) => c; _ => -1 }
-  Some((code, out, err))
+  Some((code, host_upkeep::without_url_logins(out), host_upkeep::without_url_logins(err)))
 }
 
 fn opencode_origin(w : World) -> String {
@@ -768,7 +768,7 @@ fn check_profile_checked(
     let svc = field(access, "service")
     if svc == "colab" {
       let urls = colab_urls_for(w)
-      return colab_check_with(w, stop, home, urls, words, clock_now_ms(w))
+      return colab_check_with(w, stop, home, urls, words, clock_now_ms(w), data, pid)
     }
     return check_result(w, "failed", words.tr("station.profile.unknownProvider", []), None, None, "config")
   }
@@ -796,7 +796,7 @@ fn check_profile_checked(
       None => return check_result(w, "failed", words.tr("station.profile.unknownProvider", []), None, None, "config")
     }
     let key = if is_login && (provider_id == "kimi-code" || provider_id == "kimi-code-global") {
-      let (k_tok, signed_out) = maybe_renew_kimi_before_check(w, stop, home, provider=provider_id)
+      let (k_tok, signed_out) = maybe_renew_kimi_before_check(w, stop, data, pid, home, provider=provider_id)
       if signed_out || k_tok == "" {
         return check_result(w, "login", words.tr("station.profile.kimiSignedOut", []), None, None)
       }
@@ -844,7 +844,7 @@ fn check_profile_checked(
       bridge_path,
       sdk_dir,
       api_ov,
-      station_environment(),
+      station_drivers::env_merge(station_environment(), agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null())), case_insensitive=station_drivers::env_is_case_insensitive(station_sys::os_name())),
       35000L,
       lend_opt,
       Some(runner_fn),
@@ -873,7 +873,7 @@ fn check_profile_checked(
         let env_set : Map[String, String] = Map::new()
         env_set.set("CODEX_HOME", codex_dir)
         let unset : Array[String] = ["OPENAI_API_KEY", "CODEX_API_KEY"]
-        match apply_pool_egress_to_env_map(w, data, pid, share_id, env_set, pool_borrowed=pool_borrowed, env_unset=Some(unset)) {
+        match account_child_env(w, data, pid, env_set, unset, scrubbed=station_drivers::codex_scrubbed(), share_id=share_id, pool_borrowed=pool_borrowed) {
           Ok(_) => ()
           Err(why) => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", why)]), None, None)
         }
@@ -901,7 +901,7 @@ fn check_profile_checked(
         if is_machine { env_set.set("GROK_AUTH_PATH", auth_file) }
         env_set.set("GROK_DISABLE_AUTOUPDATER", "1")
         let unset : Array[String] = []
-        match apply_pool_egress_to_env_map(w, data, pid, share_id, env_set, pool_borrowed=pool_borrowed, env_unset=Some(unset)) {
+        match account_child_env(w, data, pid, env_set, unset, scrubbed=station_drivers::grok_scrubbed(), share_id=share_id, pool_borrowed=pool_borrowed) {
           Ok(_) => ()
           Err(why) => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", why)]), None, None)
         }
@@ -936,7 +936,7 @@ fn check_profile_checked(
         let env_set : Map[String, String] = Map::new()
         env_set.set("XDG_DATA_HOME", home + "/devin/data")
         let unset : Array[String] = []
-        match apply_pool_egress_to_env_map(w, data, pid, share_id, env_set, pool_borrowed=pool_borrowed, env_unset=Some(unset)) {
+        match account_child_env(w, data, pid, env_set, unset, scrubbed=station_drivers::devin_scrubbed(), share_id=share_id, pool_borrowed=pool_borrowed) {
           Ok(_) => ()
           Err(why) => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", why)]), None, None)
         }
@@ -999,7 +999,7 @@ fn check_profile_checked(
         env_set.set("KIRO_NO_AUTO_UPDATE", "1")
         env_set.set("KIRO_DISABLE_TELEMETRY", "1")
         let unset : Array[String] = []
-        match apply_pool_egress_to_env_map(w, data, pid, share_id, env_set, pool_borrowed=pool_borrowed, env_unset=Some(unset)) {
+        match account_child_env(w, data, pid, env_set, unset, scrubbed=station_drivers::kiro_scrubbed(), share_id=share_id, pool_borrowed=pool_borrowed) {
           Ok(_) => ()
           Err(why) => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", why)]), None, None)
         }
@@ -1071,12 +1071,17 @@ fn fx_env_check(w : World, stop : host_runtime::CancelToken, data : String, prof
   for kv in station {
     if !kept.contains(kv.0) && !env_set.contains(kv.0) { unset.push(kv.0) }
   }
+  let agent = agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
+  let agent_kept = station_drivers::fx_scrubbed(agent)
+  for kv in agent {
+    if station_drivers::env_get(agent_kept, kv.0).is_none() && !env_set.contains(kv.0) && !unset.contains(kv.0) { unset.push(kv.0) }
+  }
   let p = station_drivers::Profile::default("", Some(station_drivers::RuntimeKind::Fx), home)
   match station_drivers::fx_provider(p, given) { Some(pv) => env_set.set("FX_PROVIDER", pv); None => () }
   env_set.set("FX_HOME", fx_home_abs(home))
   env_set.set("FX_DISABLE_KEYCHAIN", "1")
   env_set.set("FX_AUTO_UPGRADE", "0")
-  match apply_pool_egress_to_env_map(w, data, field(profile, "id"), field(prop(profile, "share"), "id"), env_set, pool_borrowed=Some(host_upkeep::is_pool_borrowed_profile(profile)), env_unset=Some(unset)) {
+  match account_child_env(w, data, field(profile, "id"), env_set, unset, share_id=field(prop(profile, "share"), "id"), pool_borrowed=Some(host_upkeep::is_pool_borrowed_profile(profile))) {
     Ok(_) => ()
     Err(why) => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", why)]), None, None)
   }

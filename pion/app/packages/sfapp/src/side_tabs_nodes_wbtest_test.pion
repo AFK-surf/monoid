@@ -30,7 +30,7 @@ import "view"
 /// The fixture's chat in `mode` open in window `win`, its side panel the one in use (on the tape, what shows of it at the
 /// window's right tapped till it comes over: from the sidebar the page, then the panel).
 fn side_tab_at(mode : String, win : (String, Double, Double, Int, String)) -> ui::Tester {
-  let t = screen_in(mode, win, "zh", loc="src/sfapp/side_tabs_nodes_wbtest.mbt:21:11-21:37@stillfail")
+  let t = screen_in(mode, win, "zh", keeps_sources=true, loc="src/sfapp/side_tabs_nodes_wbtest.mbt:21:11-21:37@stillfail")
   if sf::layout(win.1) is sf::Layout::Medium {
     for _ in 0..<2 {
       if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Panel {

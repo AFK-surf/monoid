@@ -31,11 +31,6 @@ struct CreditStrike {
   mut last_ms : Int64
 }
 
-struct UnsupportedMark {
-  marked_at : Int64
-  model : String
-}
-
 struct FailoverState {
   turn_ends : TurnEnds
   // The engine's own (owed_ends.pion), for an end written with no engine at hand: a suspended turn's.
@@ -159,6 +154,7 @@ struct FailoverState {
   pending_model_handoff : Map[String,PendingModelHandoff]
   model_probe : Map[String,(String,String)]
   handoff_in_flight : Map[String, Int64]
+  handoff_stages : Map[String, HandoffStage]
   handoff_cancels : Map[String, (Int64, host_runtime::CancelToken)]
   handoff_active_jobs : Map[String, Bool]
   handoff_prepared : Map[String, Bool]
@@ -279,6 +275,7 @@ fn FailoverState::new() -> FailoverState {
     pending_model_handoff: Map::new(),
     model_probe: Map::new(),
     handoff_in_flight: Map::new(),
+    handoff_stages: Map::new(),
     handoff_cancels: Map::new(),
     handoff_active_jobs: Map::new(),
     handoff_prepared: Map::new(),
@@ -814,14 +811,4 @@ fn first_line_trimmed(s : String) -> String {
     }
   }
   s.trim()
-}
-
-// Formats a coded failure notice (`station/src/sessions/actor.ts` `failureNoticeCoded`):
-// `model_unsupported` always formats as `station.notice.modelWhy` with the provider's first line, never auth expired.
-fn failure_notice_coded(words : host_upkeep::Words, reason : String, message : String) -> (String, base_codec::Json) {
-  // (a failure an account was left for: the model's or the account's sign-in, as a failed turn's chat is told it)
-  let kind = if reason == "auth" { TurnFailKind::Auth } else { TurnFailKind::Model }
-  let (text, entry) = failed_turn_notice_payload(if message.trim() == "" { reason } else { message }, words=Some(words), kind=kind)
-  let code = match entry.notice { Some(raw) => match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }; None => base_codec::json_null() }
-  (text, code)
 }

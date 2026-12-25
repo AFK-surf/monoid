@@ -18,7 +18,9 @@ import "station_sys"
 let PLAIN_ACCOUNTS_DDL : String =
 "CREATE TABLE IF NOT EXISTS vault_plain_owners (ws TEXT NOT NULL,owner TEXT NOT NULL,sub TEXT NOT NULL,email TEXT NOT NULL,why TEXT NOT NULL DEFAULT '',PRIMARY KEY(ws,owner));" +
 "CREATE UNIQUE INDEX IF NOT EXISTS vault_plain_owners_by_sub ON vault_plain_owners (ws,sub) WHERE sub<>'';" +
-"CREATE TABLE IF NOT EXISTS vault_plain_emails (ws TEXT NOT NULL,email TEXT NOT NULL,sub TEXT NOT NULL,PRIMARY KEY(ws,email,sub));"
+"CREATE TABLE IF NOT EXISTS vault_plain_emails (ws TEXT NOT NULL,email TEXT NOT NULL,sub TEXT NOT NULL,PRIMARY KEY(ws,email,sub));" +
+"CREATE INDEX IF NOT EXISTS vault_plain_emails_by_sub ON vault_plain_emails (ws,sub,email);" +
+REQUEST_EMAILS_DDL
 
 let PLAIN_BUSY : String = "the station's store is busy: try again in a moment"
 let SEEN_UNREAD : String = "this station could not read which accounts came to it: open the app again in a moment, then try again"
@@ -308,6 +310,15 @@ fn plain_library_of(db : sql_db::Db, data : String, ws : String, sub : String, e
 
 let WHOSE_UNKNOWN_NEXT : String = ", and this chat does not say which of them started it: start a new chat from the app and ask there."
 
+// The account that started `session` as `email` (lower case); "" where the station does not say which.
+fn chat_creator(db : sql_db::Db, session : String, email : String) -> Result[String, sql_db::SqlError] {
+  let sub = match row_or_none(db, "SELECT sub FROM session_creators WHERE session_key=?1 AND email_lower=?2", [text(session), text(email)])? {
+    Some(r) => row_text(r, "sub").trim()
+    None => ""
+  }
+  Ok(if sub.contains("@") { "" } else { sub })
+}
+
 // The name of the plain library a chat's asks for `owner` (`listing_owner`) go to. The account that started the chat
 // is its creator's; anyone else is known by their email alone, which must have been one account's only.
 fn plain_library_asked(db : sql_db::Db, ws : String, session : String, owner : String) -> Result[String, GrantError] {
@@ -315,11 +326,7 @@ fn plain_library_asked(db : sql_db::Db, ws : String, session : String, owner : S
   if owner_lc == "" || is_platform_starter(owner_lc) { return Ok(owner_lc) }
   let several = "More than one account has used " + owner_lc + " here"
   let found = fn() -> Result[Result[String, String], sql_db::SqlError] {
-    let creator = match row_or_none(db, "SELECT sub FROM session_creators WHERE session_key=?1 AND email_lower=?2", [text(session), text(owner_lc)])? {
-      Some(r) => row_text(r, "sub").trim()
-      None => ""
-    }
-    let from = if creator.contains("@") { "" } else { creator }
+    let from = chat_creator(db, session, owner_lc)?
     if from != "" { match account_library(db, ws, from)? { Some(has) => return Ok(Ok(has)); None => () } }
     let free = name_account(db, ws, owner_lc)?.is_none()
     // (what stands under an email no account has is settled by all the station knows, as for a member)

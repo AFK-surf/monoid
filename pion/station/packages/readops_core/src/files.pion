@@ -136,24 +136,3 @@ pub fn by_bytes(a : String, b : String) -> Int {
 pub fn truthy(v : Option[js_json::JValue]) -> Bool {
   js_json::jval_truthy(v)
 }
-
-pub fn entries_of(v : Option[js_json::JValue]) -> Array[(String, js_json::JValue)] {
-  match v {
-    Some(js_json::JValue::Obj(es)) => {
-      let out : Array[(String, js_json::JValue)] = []
-      for i in 0..<es.length() {
-        let (k, ev) = es[i]
-        out.push((js_json::sanitize_str(k), ev))
-      }
-      out
-    }
-    Some(js_json::JValue::Arr(xs)) => {
-      let out : Array[(String, js_json::JValue)] = []
-      for i in 0..<xs.length() {
-        out.push((i.to_string(), xs[i]))
-      }
-      out
-    }
-    _ => []
-  }
-}

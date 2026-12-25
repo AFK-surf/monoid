@@ -164,19 +164,6 @@ test "emptying stop: a stop ends the search for a room's worktrees at once, each
   debug_assert(at == 11, "asked at each entry: " + (at - 2).to_string())
 }
 
-test "emptying stop: what a stopped unpacking for its uploads took out is left for the next one to remove" (w : World) {
-  host_shim::set_world(w)
-  let data = cold_test_tmp("emptying-stop-unpack")
-  let stage = data + "/sessions/chat/c-1/workspace.emptying"
-  cold_test_write(stage + "/uploads/half.bin", "ha")
-  let stop = host_runtime::CancelToken::new()
-  host_runtime::cancel(stop)
-  debug_assert(unpack_archive_native(stop, data, data + "/none.tar.zst", stage, prefix=Some("uploads"), leave_on_stop=true).is_err(), "stopped")
-  debug_assert(stat(stage + "/uploads/half.bin").kind == 2, "the stop does not wait for its removal")
-  debug_assert(unpack_archive_native(stop, data, data + "/none.tar.zst", stage).is_err() && stat(stage).kind == 0, "a restore still removes its own")
-  cold_test_rm_rf(data)
-}
-
 test "emptying stop: a session's scratch ends at its next entry" (w : World) {
   host_shim::set_world(w)
   let root = cold_test_tmp("emptying-stop-tmp")

@@ -68,7 +68,7 @@ async function bootStation() {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();
   };
-  return { a, owner, member, viewer, joined, ask, close };
+  return { a, door: station.door, owner, member, viewer, joined, ask, close };
 }
 
 test("blackbox HTTP: sessions create validation, clientKey idempotency, archive/unarchive session & thread, DELETE session, viewer 403", { skip, timeout: 60000 }, async () => {
@@ -161,6 +161,13 @@ test("blackbox HTTP: session actions (/stop, /evict, /warm, /compact, /clear, /s
 
     // /settings validation: bad fast -> 400, context < 100_000 -> 400, valid context -> 200 + persisted + cleared, profile pin & repick.
     assert.equal((await s.ask(s.member, "POST", `/sessions/${encKey}/settings`, { fast: "yes" })).status, 400);
+    // (in the words of whoever asks, with their code: a member's device and this station's own door alike)
+    for (const [lang, error] of [["zh", "fast 必须是布尔值或 null"], ["en", "fast must be a boolean or null"]] as const) {
+      const refused = { error, errorCode: { key: "station.admin.badFast" } };
+      assert.deepEqual((await s.ask(s.member, "POST", `/sessions/${encKey}/settings`, { fast: "yes" }, { "stillfail-lang": lang })).json, refused);
+      const local = await fetch(`http://127.0.0.1:${s.door}/admin-api/sessions/${encKey}/settings`, { method: "POST", headers: { "content-type": "application/json", "stillfail-lang": lang }, body: JSON.stringify({ fast: "yes" }) });
+      assert.deepEqual([local.status, await local.json()], [400, refused]);
+    }
     assert.equal((await s.ask(s.member, "POST", `/sessions/${encKey}/settings`, { context: 5000 })).status, 400);
     assert.equal((await s.ask(s.member, "POST", `/sessions/${encKey}/settings`, { context: 300_000 })).status, 200);
     const g1 = await s.ask(s.member, "GET", `/sessions/${encKey}`);

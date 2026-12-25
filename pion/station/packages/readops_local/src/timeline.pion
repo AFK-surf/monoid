@@ -6,7 +6,6 @@ import "base_codec"
 import "builders_core"
 import "builders_search"
 import "js_json"
-import "locate"
 import "readops_core"
 import "sql_db"
 
@@ -506,15 +505,6 @@ fn enrich_timeline_identities(
     }
   }
   out
-}
-
-/// store.ts `runtimeSessionSources`: the runtime and profile of each transcript, the current one last.
-pub fn runtime_session_sources(
-  db : sql_db::Db,
-  key : base_codec::Json,
-  row : Map[String, base_codec::Json],
-) -> Result[Array[locate::Source], readops_core::ReadError] {
-  readops_core::runtime_session_sources(db, key, row)
 }
 
 /// sessions.ts `transcriptsOf`: a session's transcripts, those of the runtime sessions it ran in before first;

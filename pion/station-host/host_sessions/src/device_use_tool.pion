@@ -955,34 +955,3 @@ fn handle_device_use_mcp(
     None => Some(execute_device_use_sync(w, workers, stop, Some(connect_pool), db, owner.device_tunnels, owner.data, owner.assets, owner.poster(), Some(owner.box), owner_rows_sink(owner), svc, None, session, ws, args))
   }
 }
-
-// Checks whether `session` may invoke `device_control` on a rig-hosted device (`device_id`):
-// true when the rig/device is open or the session holds an active delivered grant (whole-rig or device-specific).
-fn rig_device_authorized_for_control(
-  w : World,
-  db : sql_db::Db,
-  devices : Option[host_devices::DevicesService],
-  plane : Option[host_mesh::PlaneInbox],
-  data : String,
-  ws : String,
-  session : String,
-  device_id : String,
-) -> Bool {
-  if db_has_delivered_rig_grant(db, ws, session, "", device_id) {
-    return true
-  }
-  match devices {
-    Some(svc) => match collect_workspace_devices(w, db, svc, plane, data, ws, session) {
-      Ok(ds) => {
-        for d in ds {
-          if d.via == "rig" && d.id == device_id {
-            return rig_device_may_use(db, ws, session, d)
-          }
-        }
-        false
-      }
-      Err(_) => false
-    }
-    None => false
-  }
-}

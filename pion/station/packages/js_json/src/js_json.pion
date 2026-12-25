@@ -264,34 +264,6 @@ pub fn utf16_slice(s : String, start : Int, end : Int) -> String {
   sanitize_str(slice)
 }
 
-/// Find the first occurrence of `needle` in `haystack` starting at UTF-16 code-unit index `from_units`
-/// (matching JS `String.prototype.indexOf`: empty needle clamps `from_units` to `[0, len]`).
-pub fn utf16_find_from(haystack : String, needle : String, from_units : Int) -> Option[Int] {
-  let h = utf16_units(haystack)
-  let nd = utf16_units(needle)
-  let start = if from_units < 0 { 0 } else { from_units }
-  if nd.length() == 0 {
-    return Some(if start > h.length() { h.length() } else { start })
-  }
-  if start + nd.length() > h.length() {
-    return None
-  }
-  let last = h.length() - nd.length()
-  for i in start..<(last + 1) {
-    let mut matched = true
-    for j in 0..<nd.length() {
-      if h[i + j] != nd[j] {
-        matched = false
-        break
-      }
-    }
-    if matched {
-      return Some(i)
-    }
-  }
-  None
-}
-
 /// Encode UTF-16 code units as UTF-16LE bytes (`Buffer.from(s, "utf16le")`).
 pub fn utf16le_bytes(units : Array[Int]) -> Bytes {
   let out = Bytes::new(units.length() * 2)
@@ -318,63 +290,6 @@ pub fn units_eq(a : Array[Int], b : Array[Int]) -> Bool {
     }
   }
   true
-}
-
-pub fn jvalue_eq(a : JValue, b : JValue) -> Bool {
-  match a {
-    JValue::Null =>
-    match b {
-      JValue::Null => true
-      _ => false
-    }
-    JValue::Bool(x) =>
-    match b {
-      JValue::Bool(y) => x == y
-      _ => false
-    }
-    JValue::Num(x) =>
-    match b {
-      JValue::Num(y) => (x != x && y != y) || x == y
-      _ => false
-    }
-    JValue::Str(xs) =>
-    match b {
-      JValue::Str(ys) => units_eq(xs, ys)
-      _ => false
-    }
-    JValue::Arr(xs) =>
-    match b {
-      JValue::Arr(ys) => {
-        if xs.length() != ys.length() {
-          return false
-        }
-        for i in 0..<xs.length() {
-          if !jvalue_eq(xs[i], ys[i]) {
-            return false
-          }
-        }
-        true
-      }
-      _ => false
-    }
-    JValue::Obj(xs) =>
-    match b {
-      JValue::Obj(ys) => {
-        if xs.length() != ys.length() {
-          return false
-        }
-        for i in 0..<xs.length() {
-          let (kx, vx) = xs[i]
-          let (ky, vy) = ys[i]
-          if !units_eq(kx, ky) || !jvalue_eq(vx, vy) {
-            return false
-          }
-        }
-        true
-      }
-      _ => false
-    }
-  }
 }
 
 /// Property lookup by UTF-16 code units.

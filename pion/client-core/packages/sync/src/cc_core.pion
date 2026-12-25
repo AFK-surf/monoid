@@ -100,6 +100,7 @@ pub struct ClientCore {
   // the calls under way on `doing` by id, and the idempotent asks on their way each with the calls waiting on it
   // (cc_call_doing.pion)
   doing_calls : Map[Int64, CallDoing]
+  asked_calls : Map[Int64, Bool]
   coalesced_asks : Map[String, CoalescedAsk]
   coalesced_calls : Map[Int64, CoalescedSlots]
   hub_connects : HubConnectState
@@ -135,6 +136,8 @@ pub struct ClientCore {
   rigs_devices : RigsDevicesStore
   // what each station said of its workspace's plugins (`plugins`, `plugin`, cc_plugins.pion)
   plugins : PluginsStore
+  // what each station said of this person's monoid.link chats (`linkRooms`, cc_link_rooms.pion)
+  link_rooms : LinkRoomsStore
   /// the third-party password manager (`cc_passwords.pion`)
   passwords : PasswordsState
   // what each station said of its logins and their terminals (`machineLogins`, cc_machine_logins.pion)
@@ -369,6 +372,7 @@ pub struct ClientCore {
   sidebar_lanes : Map[String, SidebarLane]
   folder_scopes : Map[String,Bool]
   folder_lanes : Map[String, SidebarLane]
+  board_lanes : Map[String, BoardLane]
   /// The files of board drafts going up now, by id: one at a time (`views/board-drafts.ts` `#going`).
   board_going : Map[String, Bool]
   /// Whether this device's push registration was given to the cloud (`attend.ts` `#pushing`): a notice then shows on a
@@ -723,6 +727,7 @@ pub fn ClientCore::new(
     membership: membership,
     doing: DoingTracker::new(),
     doing_calls: Map::new(),
+    asked_calls: Map::new(),
     coalesced_asks: Map::new(),
     coalesced_calls: Map::new(),
     hub_connects: HubConnectState::new(),
@@ -748,6 +753,7 @@ pub fn ClientCore::new(
     screens: ScreensStore::new(),
     rigs_devices: RigsDevicesStore::new(),
     plugins: PluginsStore::new(),
+    link_rooms: LinkRoomsStore::new(),
     passwords: passwords_state_new(),
     machine_logins: MachineLoginsStore::new(),
     cap_revs: CapRevs::new(),
@@ -900,6 +906,7 @@ pub fn ClientCore::new(
     sidebar_lanes: Map::new(),
     folder_scopes: Map::new(),
     folder_lanes: Map::new(),
+    board_lanes: Map::new(),
     board_going: Map::new(),
     push_pushing: false,
     push_gen: 0L,
@@ -1132,6 +1139,7 @@ pub fn ClientCore::new(
   ) -> Unit {
     core.composer_uploaded_k(st, files, true, k)
   }
+  core.local_outbox.on_sent = fn() -> Unit { core.inbox_carry_resume() }
   core.local_outbox.may_dispatch_first = fn(st : String) -> Bool { core.write_refused(st).is_none() }
   core.local_outbox.station_down = fn(st : String) -> Bool { core.station_down(st) }
   core.local_outbox.on_uploads_sent = fn(ids : Array[String]) -> Unit { core.composer_release(ids) }

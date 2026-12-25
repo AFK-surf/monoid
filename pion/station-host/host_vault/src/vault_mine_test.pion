@@ -210,7 +210,7 @@ fn vm_grant(w : VmWorld, id : String, seed : Bytes, lasts : String = "chat", tim
 }
 
 fn vm_approve(w : VmWorld, g : base_codec::Json, viewer : String = "alice") -> Result[Unit, GrantError] {
-  w.actor.approve_locked(VM_WS, VM_WS, viewer, station_vault::lock_view_of(w.lock_st), g, w.now, viewer_email=viewer + "@x.com")
+  w.actor.approve_locked(VM_WS, VM_WS, viewer, station_vault::lock_view_of(w.lock_st), g, w.now, roster=Some(w.lock_st))
 }
 
 fn vm_refused(r : Result[Unit, GrantError], why : String) -> Bool {

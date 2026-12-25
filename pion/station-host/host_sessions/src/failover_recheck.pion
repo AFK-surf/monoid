@@ -42,14 +42,6 @@ fn stored_is_restricted_blocked(stored : Option[base_codec::Json]) -> Bool {
   }
 }
 
-fn protect_restricted_quota(db : sql_db::Db, id : String, incoming : Option[base_codec::Json], stands : Bool) -> Option[base_codec::Json] {
-  if stands {
-    let (_, stored) = status_of(db, id)
-    if stored_is_restricted_blocked(stored) { return None }
-  }
-  incoming
-}
-
 fn quota_keep_standing(stored : Option[base_codec::Json], signed_out : Bool, unanswered : Bool, now : Int64, stands_ms~ : Int64 = QUOTA_STANDS_MS) -> Bool {
   match stored {
     Some(prev) if field(prev, "state") == "ok" && !signed_out && unanswered => {
@@ -393,6 +385,7 @@ fn handle_auth_failure_ended(
   now_ms : Int64,
   on_start : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]],
   fail_kind : TurnFailKind,
+  unsupported_from~ : Option[String] = None,
 ) -> Bool {
   let turn_kind = match db.first("SELECT kind FROM turns WHERE id=?", [base_codec::json_str(run.turn)]) { Ok(Some(r)) => text_column(r, "kind"); _ => "input" }
   let had_read_back = owner.read_back.get(key).unwrap_or(false)
@@ -401,7 +394,10 @@ fn handle_auth_failure_ended(
       let next_tried : Array[String] = []
       for t in run.tried { next_tried.push(t) }
       if !has_name(next_tried, run.profile) { next_tried.push(run.profile) }
-      let from_label = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(cfg) => profile_label_in_cfg(cfg, run.profile); Err(_) => run.profile }
+      let from_label = match unsupported_from {
+        Some(lbl) if lbl != "" => lbl
+        _ => match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(cfg) => profile_label_in_cfg(cfg, run.profile); Err(_) => run.profile }
+      }
       let launch = PendingFailover::{ ..failover_launch(row, run, next_tried, on_start, fallback=station_drivers::GO_ON_AFTER_AUTH), unsupported_from: Some(from_label) }
       if begin_failover(w_opt, group_opt, engine, db, owner, key, launch, now_ms) {
         return true

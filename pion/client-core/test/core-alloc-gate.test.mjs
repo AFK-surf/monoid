@@ -44,7 +44,7 @@ const TOPIC_SHAPE = {
   chatRow: "ChatItem", profiles: "ProfilesView", profile: "WorkspaceProfile", profileModels: "ProfileModels",
   newChat: "NewChatView", pick: "PickView", settings: "SettingsView", chat: "ChatView", chatJobs: "ChatJobsView",
   history: "HistoryView", agentCard: "AgentCardView",
-  agentRates: "AgentRatesView", fleet: "FleetView", stationUpdates: "StationUpdates", workspaceMarks: "WorkspaceMarksView",
+  agentRates: "AgentRatesView", workspaceMarks: "WorkspaceMarksView",
   longJobs: "LongJobsView", archive: "ArchiveView", search: "SearchView", chatSearch: "ChatSearchView",
   changelog: "ChangelogView", devices: "DevicesView", chatOutline: "ChatOutlineView", live: "Live", jobLog: "JobLogView",
   drive: "DriveFolder", driveBrowse: "DriveBrowseView", notices: "NoticesView", lock: "LockView", vaults: "VaultsView",

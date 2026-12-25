@@ -956,8 +956,8 @@ pub fn fix_pick() -> codec::Json {
   if n.runtimes_shown && result is codec::Json::Object(o) {
     o.set("showRuntime", codec::Json::True)
   }
-  if n.used_up && !n.gone && n.d_model == n.model && result is codec::Json::Object(o) {
-    o.set("stay", codec::Json::Object(collections::ordered_map_from_array([("station", fix_willow()), ("at", codec::Json::Array([fix_willow(), fix_maple(), fix_cedar()])), ("there", codec::Json::String("该模型在此 station 的额度已用完，可选择其他 station 继续使用。"))])))
+  if n.used_up && !n.gone && n.d_model == "claude-opus-5-5" && result is codec::Json::Object(o) {
+    o.set("stay", codec::Json::Object(collections::ordered_map_from_array([("station", fix_willow()), ("at", codec::Json::Array([fix_willow(), fix_maple(), fix_cedar()])), ("there", codec::Json::String("该模型在此 station 的额度已用完，可选择其他 station 继续使用。")), ("asks", if n.d_model == n.model { codec::Json::False } else { codec::Json::True })])))
   }
   if n.station_models && result is codec::Json::Object(o) {
     o.set("otherStations", (if n.other_stations { codec::Json::True } else { codec::Json::False }))
@@ -1041,7 +1041,7 @@ fn fix_pick_options(all : Array[codec::Json]) -> codec::Json {
         let m = m.copy()
         let model = settings::text(Some(o), "model")
         m.set("liked", (if n.liked.contains(model) { codec::Json::True } else { codec::Json::False }))
-        if n.used_up && model == n.model { m.set("spent", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("额度已用完，约 3 小时后恢复"))]))) }
+        if n.used_up && model == "claude-opus-5-5" { m.set("spent", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("额度已用完，约 3 小时后恢复"))]))) }
         let many = settings::items(Some(o), "runtimes").length() > 1
         let ran = if model == n.d_model { Some((n.d_runtime, n.d_effort)) } else { used.get(model) }
         match ran {
@@ -1540,7 +1540,8 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
         }
       }
       if name == "pick.set" && settings::flag(p, "canSave") {
-        let can_save = settings::field(Some(fix_pick()), "borrow") is Some(codec::Json::Null) && fix_pick_unsaved(p)
+        let pick = Some(fix_pick())
+        let can_save = settings::field(pick, "borrow") is Some(codec::Json::Null) && fix_pick_unsaved(p) && !settings::flag(settings::field(pick, "stay"), "asks")
         f.changed()
         return Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("canSave", if can_save { codec::Json::True } else { codec::Json::False })]))))
       }

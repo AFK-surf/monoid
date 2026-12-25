@@ -137,15 +137,6 @@ fn read_spend_speed(db : sql_db::Db, spend_from_hour : Option[Int64], speed_from
   Ok((spend, quarters))
 }
 
-/// `profile-hours.ts` `readCacheBuckets` (builders_usage `usage_cache_read`: what is kept, and the sessions still
-/// noted made in memory), each row as `cacheBucketOf` says it (none where the statistic is not there yet).
-pub fn read_cache_buckets(db : sql_db::Db, hours : Bool, from_quarter : Int64) -> Result[base_codec::Json, ReadError] {
-  match builders_usage::usage_cache_read_buckets(db, hours, from_quarter) {
-    Ok(rows) => Ok(cache_buckets_json(rows))
-    Err(e) => Err(ReadError::Sql(e))
-  }
-}
-
 /// The names `cacheBucketOf` gives builders_usage `UC_SUMMED`'s sums, in their order.
 let CACHE_BUCKET_NAMES : ImmArray[String] = ["calls", "totalIn", "cacheRead", "cont", "drop", "dropHot", "dropTtl", "dropSwitch", "expTok", "lostTok", "lost1h", "lost5m", "lostIn"]
 
@@ -230,16 +221,6 @@ fn int_arg_opt(args : base_codec::Json, key : String) -> Option[Int64] {
   match json_val(args, key) {
     Some(base_codec::Json::Num(d, _)) if d == d && d > -1.0e18 && d < 1.0e18 => Some(d.to_int64())
     _ => None
-  }
-}
-
-fn parse_windows_json(v : Option[base_codec::Json]) -> base_codec::Json {
-  match v {
-    Some(base_codec::Json::Str(s)) => match base_codec::json_parse(s) {
-      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => base_codec::json_arr(xs)
-      _ => base_codec::json_arr([])
-    }
-    _ => base_codec::json_arr([])
   }
 }
 

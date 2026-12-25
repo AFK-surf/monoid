@@ -408,6 +408,13 @@ fn side_tabs_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
     held.get()
   }
   let names = fn(tab : String) { side_tab_names(src, r, view(), tab, job_of=job_of) }
+  // (each agent tab's model, read as its tab comes and kept while the panel is open: in hand as the tab is pressed,
+  // never come into its head after it)
+  p.reacts(fn() {
+    for tab in tabs() {
+      if side_history_tab(tab) { src.topic("pick", side_pick_ask(r, tab)).get() |> ignore }
+    }
+  }, fn(_) { })
   // Window-root overlay menus can outlive `p` parking, so read/dispatch through outer `act` rather than `src`.
   let menu_shown = match action_src {
     Some(outer) => fn() { side_shown(outer, r) }

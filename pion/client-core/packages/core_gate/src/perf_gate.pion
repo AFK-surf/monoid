@@ -563,6 +563,24 @@ fn t_store_plans(g : PerfGate, world : World) -> Result[Unit, String] {
   ensure(live.contains("SEARCH ws_record USING INDEX sqlite_autoindex_ws_record_1 (ws=? AND kind=?)") && !live.contains("SCAN ws_record"), "ws_record live: " + live)?
   let any = plan_of(store::WS_RECORDS_HAS_ANY, [base_codec::json_str("ws")])?
   ensure(any.contains("INDEX sqlite_autoindex_ws_record_1 (ws=?)") && !any.contains("SCAN ws_record"), "ws_record any: " + any)?
+  // (made by a workspace's first inbox write: `inbox_items.pion` `inbox_items_write`; a workspace's rows by their key)
+  gs.exec(store::INBOX_ITEM_DDL)?
+  let ws = base_codec::json_str("ws")
+  let reads = [
+    (store::INBOX_ITEMS_OF_WS, [ws]), (store::PREF_MANY_WITH_INBOX, [base_codec::json_str("[\"inboxState\"]"), ws]),
+    (store::PREF_MANY_WORKSPACES_WITH_INBOX, [base_codec::json_str("{\"ws\":[\"inboxState\"]}")]), (store::INBOX_ITEMS_DROP_WS, [ws]),
+  ]
+  for read in reads {
+    let (q, params) = read
+    let p = plan_of(q, params)?
+    ensure(p.contains("USING INDEX sqlite_autoindex_inbox_item_1 (ws=?)") && !p.contains("SCAN inbox_item") && !p.contains("SCAN i ") && !p.contains("SCAN m"), "inbox_item: " + q + ": " + p)?
+  }
+  let one = plan_of(store::INBOX_ITEM_DROP, [ws, ws, ws, ws])?
+  ensure(one.contains("INDEX sqlite_autoindex_inbox_item_1 (ws=? AND sub=? AND kind=? AND key=?)"), "inbox_item drop: " + one)?
+  // (made as a notice is first kept: `notice_rows.pion`)
+  gs.exec(store::NOTICE_ITEM_DDL)?
+  let heard = plan_of(store::NOTICE_ITEMS_GET, [base_codec::json_str("ws")])?
+  ensure(heard.contains("SEARCH notice_item USING INDEX sqlite_autoindex_notice_item_1 (ws=?)") && !heard.contains("SCAN notice_item"), "notice_item: " + heard)?
   // Only present during the bounded copy. Check both ordered range plans against the real shadow.
   gs.exec("SAVEPOINT md_copy_plan")?
   // Both profile tables exist only while the open copies the old arrays.

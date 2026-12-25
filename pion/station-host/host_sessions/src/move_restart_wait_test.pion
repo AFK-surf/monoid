@@ -1,0 +1,91 @@
+// A long step of a move whose station restarts as it goes: the move's turn finds a station gone (move_ask.pion), the step
+// waits its restart out (move_asked.pion), and neither undoes the other.
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "station_sys"
+
+// Step `k` of a move asked of st-b in `turn`, asked again at once where it was told nothing.
+fn mrw_step(turn : host_mesh::PlaneInbox, file : Option[(host_mesh::PlaneInbox, host_runtime::CancelToken) -> Result[base_codec::Json, (String, Bool)]]) -> String {
+  match w7b_move_handle(hs_dir("move-restart")).ask_step(mgt_words(), turn, "ws1", "st-b", mgt_req("move.repo.drop"), "k", file=file, silent_ms=1L) {
+    Ok(_) => "ok"
+    Err(e) => e
+  }
+}
+
+test "move restart: a step the other station took up is asked for through its restart, though the move's turn would hold it gone" (w : World) {
+  // (how the station ends the asks, what is said, how often it was asked)
+  for t in [
+    ("under gone gone nolink late stopping under ok", "ok", 8), ("under gone gone refused", "no such chat", 4), ("under refused", "no such chat", 2),
+    ("gone under gone gone ok", "ok", 5), ("gone gone", MGT_GONE, 2), ("late", MGT_GONE, 1), ("nolink", MGT_UNANSWERED, 1), ("refused", "no such chat", 1),
+  ] {
+    let (ends, said, times) = t
+    mgt(w, ends, fn(c) {
+      let turn = c.plane.in_turn()
+      let got = mrw_step(turn, None)
+      debug_assert(got == said, ends + ": " + got)
+      let asks = c.asks()
+      debug_assert(asks.split(" ").length() == times, ends + ": asked " + asks)
+      if said == MGT_GONE {
+        debug_assert(mrw_step(turn, None) == MGT_GONE && c.asks() == "", ends + ": one gone before it took a step up is not waited for")
+      } else {
+        debug_assert(c.ask(turn, "handover.begin") == "ok", ends + ": the move's next step is asked of it")
+      }
+    })
+  }
+}
+
+test "move restart: a clone the other station began is asked for through its restart, though the move's turn would hold it gone" (w : World) {
+  for t in [
+    ("cloning gone gone late cloning ok", "there", 6), ("cloning gone gone refused", "no such chat", 4),
+    ("gone cloning nolink gone ok", "there", 5), ("gone gone", MGT_GONE, 2), ("refused", "no such chat", 1),
+  ] {
+    let (ends, said, times) = t
+    mgt(w, ends, fn(c) {
+      let asks = StepPlane::of(c.plane.in_turn())
+      let got = match clone_waited(Channel::new(1), host_runtime::CancelToken::new(), "stopping", "late", fn() -> Result[base_codec::Json, (String, Bool)] {
+        asks.ask(fn(plane : host_mesh::PlaneInbox) -> Result[base_codec::Json, (String, Bool)] { ask_station_said(mgt_words(), plane, "ws1", "st-b", mgt_req("move.repo.make")) })
+      }, again_ms=1L) { Ok(_) => "there"; Err(e) => e }
+      debug_assert(got == said, ends + ": " + got)
+      let sent = c.asks()
+      debug_assert(sent.split(" ").length() == times, ends + ": asked " + sent)
+    })
+  }
+}
+
+test "move restart: a repository's bundle goes whole with each ask, through the restart of the station that took it" (w : World) {
+  station_sys::set_world(w)
+  let path = hs_dir("move-restart-file") + "/repo.bundle"
+  debug_assert(station_sys::write_file_mode(path, "bundle".to_bytes()), "write")
+  for t in [("under gone gone late ok", "ok", 5), ("gone under nolink ok", "ok", 4), ("under gone refused", "no such chat", 3), ("gone gone", MGT_GONE, 2)] {
+    let (ends, said, times) = t
+    mgt(w, ends, fn(c) {
+      let send = fn(plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken) -> Result[base_codec::Json, (String, Bool)] {
+        send_repo_bundle(mgt_words(), plane, "ws1", "st-b", mgt_req("move.repo.bundle"), "https://example.com/r.git", path, stop)
+      }
+      let got = mrw_step(c.plane.in_turn(), Some(send))
+      debug_assert(got == said, ends + ": " + got)
+      let whole : Array[String] = []
+      for _ in 0..<times { whole.push("move.repo.bundle:bundle") }
+      let asks = c.asks()
+      debug_assert(asks == whole.join(" "), ends + ": sent " + asks)
+    })
+  }
+}
+
+test "move restart: a refusal is told from an ask that may have run, each in its own word" (w : World) {
+  // (how the asks end, whether the last was refused, whether it may run there)
+  for t in [
+    ("refused", true, false), ("stopping refused", true, true), ("late", false, true), ("gone gone", false, true),
+    ("nolink", false, false), ("stopped-here", false, true), ("cut", false, true),
+  ] {
+    let (ends, refused, may_run) = t
+    mgt(w, ends, fn(c) {
+      match ask_station_said(mgt_words(), c.plane.in_turn(), "ws1", "st-b", mgt_req("move.repo.make")) {
+        Err((_, r)) => debug_assert(r == refused, ends + ": refused " + r.to_string())
+        Ok(_) => panic(ends)
+      }
+    })
+    mgt(w, ends, fn(c) { debug_assert(c.start(c.plane.in_turn()).starts_with(if may_run { "may run: " } else { "not there: " }), ends + ": may run") })
+  }
+}

@@ -1,8 +1,6 @@
 # What the Node station does and the Pion station does not, and why each stands (scripts/pion-station-gaps.ts).
-# One a line in key order: `<gap> | <date> | <why it stands>`. It only falls: a line that is no gap any more is refused.
-hook limitAfter | 2026-12-24 | a failure that names no limit is not checked against the allowance: a gap of the 2026-12-24 audit, being closed
-hook stoppedNotice | 2026-12-24 | a chat stopped by a move does not say why: a gap of the 2026-12-24 audit, being closed
-hook toolStatus | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
+# One a line in key order: `<gap> | <date> | <why it stands>`. It only falls, but for what the tests alone need:
+# a line that is no gap any more is refused.
 request close_stdin | 2026-12-24 | the Node station has the call and nothing of it uses it
 setting bootstrapAutoChatsRevision | 2026-12-24 | a mark that a change of config.json was made once, read and written in one function
 setting hostOff | 2026-12-24 | what a host turned off stays off: apply_borrowed_pause reads and writes it in one function
@@ -48,28 +46,463 @@ suite station/test/vault-save.test.ts 1 | 2026-12-24 | partial in the ledger, wh
 suite station/test/vault.test.ts 2 | 2026-12-24 | partial in the ledger, which names the 2 assertions missing
 suite station/test/weixin.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
 suite station/test/workspace-connects.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+uncalled builders_core::LineQueue::storage_len | 2026-12-24 | reads the state tests check
+uncalled builders_core::Permit::is_holding | 2026-12-24 | reads the state tests check
+uncalled builders_core::ShellMux::has_queued_lines | 2026-12-24 | reads the state tests check
+uncalled builders_replica::Exporter::chunk_origins_capped_count | 2026-12-24 | reads the state tests check
+uncalled builders_replica::Exporter::chunk_origins_loaded | 2026-12-24 | reads the state tests check
+uncalled builders_replica::Exporter::known_digests_loaded_count | 2026-12-24 | reads the state tests check
+uncalled builders_replica::Exporter::manifests_listed_at | 2026-12-24 | reads the state tests check
+uncalled builders_replica::Exporter::sealed_tr_rows | 2026-12-24 | reads the state tests check
+uncalled builders_replica::Exporter::set_before_open | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled builders_replica::Exporter::set_dir_stamp_age_sec | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled builders_replica::Exporter::state_busy_timeout_ms | 2026-12-24 | reads the state tests check
+uncalled builders_replica::Exporter::sweep_tf_delete_count | 2026-12-24 | reads the state tests check
+uncalled builders_replica::Exporter::sweep_tf_load_count | 2026-12-24 | reads the state tests check
+uncalled builders_replica::Exporter::tr_runs_sealed | 2026-12-24 | reads the state tests check
+uncalled builders_search::BloomCache::new | 2026-12-24 | a cache that counts for itself alone, for tests; the station's is new_global
+uncalled builders_search::HistoriesStepper::runtime_sources_rows_read | 2026-12-24 | reads the state tests check
+uncalled builders_search::HistoriesStepper::snapshot_rows_read | 2026-12-24 | reads the state tests check
+uncalled builders_search::SidecarIndexBuilder::reset_metrics | 2026-12-24 | empties a cache between tests
 uncalled builders_search::block_filter_stats | 2026-12-24 | the tests of builders_search and host_sessions look with it at what is kept, as with history_prefilter_stats
-uncalled host_upkeep::build_otlp_logs_body | 2026-12-24 | a test writes with it the file an older station left
-words station.adb.serverDown | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.admin.badFast | 2026-12-24 | Fast is accepted where the runtime has none: a gap of the 2026-12-24 audit, being closed
-words station.cli.pair.unsupported | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.login.consoleUnreadable | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.login.kimiUnreadable | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.machine.unreadable | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.move.gone | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.move.noAnswer | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.move.previousStill | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.move.stoppedHeld | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.move.stoppedMidway | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.notice.cannotStart | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+uncalled builders_search::clear_history_prefilter_cache | 2026-12-24 | empties a cache between tests
+uncalled builders_search::clear_history_prefilter_warm_queue | 2026-12-24 | empties a cache between tests
+uncalled builders_search::clear_verified_sidecars_for_test | 2026-12-24 | empties a cache between tests
+uncalled builders_search::hist_prefilter_warm_file_with | 2026-12-24 | runs the live hist_prefilter_warm_file_with_outcome with what a test gives in place of the machine
+uncalled builders_search::history_prefilter_stats | 2026-12-24 | reads the state tests check
+uncalled builders_search::query_sidecar_candidates | 2026-12-24 | calls the live with_sidecar_candidates with the arguments its tests give
+uncalled builders_search::read_sidecar_meta_crc | 2026-12-24 | reads the state tests check
+uncalled builders_search::search_bounded_job_scan_sql | 2026-12-24 | the statement of the live search, which the tests read the query plan of
+uncalled builders_search::search_bounded_message_times_sql | 2026-12-24 | the statement of the live search, which the tests read the query plan of
+uncalled builders_search::search_bounded_messages_sql | 2026-12-24 | the statement of the live search, which the tests read the query plan of
+uncalled builders_search::search_candidates_sql | 2026-12-24 | the statement of the live search, which the tests read the query plan of
+uncalled builders_search::search_filter_args | 2026-12-24 | the statement of the live search, which the tests read the query plan of
+uncalled builders_search::search_first_message_times_sql | 2026-12-24 | the statement of the live search, which the tests read the query plan of
+uncalled builders_search::search_first_messages_sql | 2026-12-24 | the statement of the live search, which the tests read the query plan of
+uncalled builders_search::search_job_batch_next_sql | 2026-12-24 | the statement of the live search, which the tests read the query plan of
+uncalled builders_search::search_job_filter_sql | 2026-12-24 | the statement of the live search, which the tests read the query plan of
+uncalled builders_search::search_job_scan_next_where_sql | 2026-12-24 | the statement of the live search, which the tests read the query plan of
+uncalled builders_search::search_job_session_next_sql | 2026-12-24 | the statement of the live search, which the tests read the query plan of
+uncalled builders_search::search_next_message_times_sql | 2026-12-24 | the statement of the live search, which the tests read the query plan of
+uncalled builders_search::search_next_messages_sql | 2026-12-24 | the statement of the live search, which the tests read the query plan of
+uncalled builders_search::search_thread_candidates_sql | 2026-12-24 | the statement of the live search, which the tests read the query plan of
+uncalled builders_usage::Counter::last_finder_asked | 2026-12-24 | reads the state tests check
+uncalled builders_usage::USAGE_CACHE_HOURS_READ | 2026-12-24 | the Node station's statement, which profiles_stream_test holds the streamed read to
+uncalled builders_usage::USAGE_CACHE_QUARTERS_READ | 2026-12-24 | the Node station's statement, which profiles_stream_test holds the streamed read to
+uncalled builders_usage::usage_cache_read | 2026-12-24 | makes the noted sessions and reads the hours at one step, for the tests; the station does the two apart
+uncalled front::ForwardRunner::opening_len | 2026-12-24 | reads the state tests check
+uncalled front::MeshRunner::bind_lock_busy | 2026-12-24 | reads the state tests check
+uncalled front::MeshRunner::client_bound | 2026-12-24 | reads the state tests check
+uncalled front::MeshRunner::client_count | 2026-12-24 | reads the state tests check
+uncalled front::MeshRunner::client_gone | 2026-12-24 | reads the state tests check
+uncalled front_wire::accept_ask | 2026-12-24 | makes one ask of the mesh front's wire, which the tests hold to the golden file
+uncalled front_wire::add_addr_ask | 2026-12-24 | makes one ask of the mesh front's wire, which the tests hold to the golden file
+uncalled front_wire::all_op_names | 2026-12-24 | makes one ask of the mesh front's wire, which the tests hold to the golden file
+uncalled front_wire::bind_ask | 2026-12-24 | makes one ask of the mesh front's wire, which the tests hold to the golden file
+uncalled front_wire::conn_answers_ask | 2026-12-24 | makes one ask of the mesh front's wire, which the tests hold to the golden file
+uncalled front_wire::conn_close_int | 2026-12-24 | makes one ask of the mesh front's wire, which the tests hold to the golden file
+uncalled front_wire::conn_closed_ask | 2026-12-24 | makes one ask of the mesh front's wire, which the tests hold to the golden file
+uncalled front_wire::conn_seen_ask | 2026-12-24 | makes one ask of the mesh front's wire, which the tests hold to the golden file
+uncalled front_wire::connect_ask | 2026-12-24 | makes one ask of the mesh front's wire, which the tests hold to the golden file
+uncalled front_wire::encode_ask_line | 2026-12-24 | makes one ask of the mesh front's wire, which the tests hold to the golden file
+uncalled front_wire::give_up_ask | 2026-12-24 | makes one ask of the mesh front's wire, which the tests hold to the golden file
+uncalled front_wire::media_datagrams_ask | 2026-12-24 | makes one ask of the mesh front's wire, which the tests hold to the golden file
+uncalled front_wire::op_name | 2026-12-24 | makes one ask of the mesh front's wire, which the tests hold to the golden file
+uncalled front_wire::open_bi_ask | 2026-12-24 | makes one ask of the mesh front's wire, which the tests hold to the golden file
+uncalled front_wire::open_uni_ask | 2026-12-24 | makes one ask of the mesh front's wire, which the tests hold to the golden file
+uncalled front_wire::relay_status_ask | 2026-12-24 | makes one ask of the mesh front's wire, which the tests hold to the golden file
+uncalled front_wire::reset_ask | 2026-12-24 | makes one ask of the mesh front's wire, which the tests hold to the golden file
+uncalled front_wire::route_ask | 2026-12-24 | makes one ask of the mesh front's wire, which the tests hold to the golden file
+uncalled front_wire::shutdown_client | 2026-12-24 | makes one ask of the mesh front's wire, which the tests hold to the golden file
+uncalled front_wire::stopped_ask | 2026-12-24 | makes one ask of the mesh front's wire, which the tests hold to the golden file
+uncalled host_connects::CommaBridge::nudge_all | 2026-12-24 | calls the live nudge_index with the arguments its tests give
+uncalled host_connects::ConnectsHandle::close_login_page_and_wait | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_connects::ConnectsHandle::end_all_terminals | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_connects::ConnectsHandle::handle_browser | 2026-12-24 | the browser programs ask as a tool does, by the live command
+uncalled host_connects::ConnectsHandle::terminal_pending_in_bytes | 2026-12-24 | reads the state tests check
+uncalled host_connects::DesktopHelper::advance_test_now | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_connects::HelperFiles::new | 2026-12-24 | the files of a helper a test gives; the station's are made of its drive's own state
+uncalled host_connects::HelperFiles::set_mounts | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_connects::ScreenCapture::from_backend | 2026-12-24 | a capture over the frames a test gives
+uncalled host_connects::ScreenStreamStats::arm_wait_signal | 2026-12-24 | reads the state tests check
+uncalled host_connects::ScreenStreamStats::new | 2026-12-24 | the counts a test gives the live stream to fill in
+uncalled host_connects::ScreenViews::has_input_gate | 2026-12-24 | reads the state tests check
+uncalled host_connects::ScreenViews::input_gen | 2026-12-24 | reads the state tests check
+uncalled host_connects::TG_API_DEADLINE_MS | 2026-12-24 | the deadline as this package says it, for its tests
+uncalled host_connects::decode_simulator_screens | 2026-12-24 | calls the live parse_simulator_screens with the arguments its tests give
+uncalled host_connects::drive_op_remove_as | 2026-12-24 | calls the live drive_op_remove_with_prot with the arguments its tests give
+uncalled host_connects::feishu_begin_message | 2026-12-24 | the live feishu_begin_message_checked with its three failures told as one, for its tests
+uncalled host_connects::hc_helper_symlink | 2026-12-24 | the C function the live one is made of, asked by its test with given numbers
+uncalled host_connects::hc_lan_classify | 2026-12-24 | the C function the live one is made of, asked by its test with given numbers
+uncalled host_connects::hc_lan_interface | 2026-12-24 | the C function the live one is made of, asked by its test with given numbers
+uncalled host_connects::hc_lan_neighbour | 2026-12-24 | the C function the live one is made of, asked by its test with given numbers
+uncalled host_connects::host_win_cmdline_has_arg | 2026-12-24 | the live command-line reader, asked by its Windows test
+uncalled host_connects::inbound_taken_on | 2026-12-24 | calls the live inbound_wait_on with the arguments its tests give
+uncalled host_connects::protected_top_of | 2026-12-24 | calls the live protected_top_by_name with the arguments its tests give
+uncalled host_connects::screen_stream_loop | 2026-12-24 | calls the live run_screen_stream with the arguments its tests give
+uncalled host_connects::sim_png_decode | 2026-12-24 | reads the picture back which the live encoder wrote, for its tests
+uncalled host_connects::slack_api_call_with | 2026-12-24 | the live slack_api_call with the clock and the request a test gives
+uncalled host_connects::slack_clear_clock_offset | 2026-12-24 | empties a cache between tests
+uncalled host_connects::slack_event_backlog_probe | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_connects::slack_learn_person | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_connects::stream_planned_file_direct | 2026-12-24 | calls the live open_planned_file_direct with the arguments its tests give
+uncalled host_connects::telegram_react_state | 2026-12-24 | reads the state tests check
+uncalled host_connects::telegram_replied_count | 2026-12-24 | reads the state tests check
+uncalled host_connects::tg_send_file | 2026-12-24 | calls the live tg_send_multipart with the arguments its tests give
+uncalled host_connects::with_android_socket_capture | 2026-12-24 | gives a program the live capture over sockets, with a phone it makes up
+uncalled host_connects::with_helper_socket_frames | 2026-12-24 | runs the live with_helper_socket_wire with what a test gives in place of the machine
+uncalled host_connects::with_pool_egress_tcp_hub | 2026-12-24 | gives a test the live hub, ended with it
+uncalled host_connects::with_win_frames_exec | 2026-12-24 | runs the live with_win_frames_command with what a test gives in place of the machine
+uncalled host_devices::DevicesClock::new | 2026-12-24 | the clock a test gives the live devices service
+uncalled host_devices::DevicesService::active_rig_tunnel_count | 2026-12-24 | the device programs drive the live actor by it; members and agents ask by the phone and rig doors
+uncalled host_devices::DevicesService::ask_phone_grant | 2026-12-24 | the device programs drive the live actor by it; members and agents ask by the phone and rig doors
+uncalled host_devices::DevicesService::ask_station_use | 2026-12-24 | the device programs drive the live actor by it; members and agents ask by the phone and rig doors
+uncalled host_devices::DevicesService::attach_rig_device | 2026-12-24 | the device programs drive the live actor by it; members and agents ask by the phone and rig doors
+uncalled host_devices::DevicesService::attach_rig_device_ws | 2026-12-24 | the device programs drive the live actor by it; members and agents ask by the phone and rig doors
+uncalled host_devices::DevicesService::cancel_phone_send | 2026-12-24 | the device programs drive the live actor by it; members and agents ask by the phone and rig doors
+uncalled host_devices::DevicesService::decide_phone_grant | 2026-12-24 | the device programs drive the live actor by it; members and agents ask by the phone and rig doors
+uncalled host_devices::DevicesService::detach_rig_device | 2026-12-24 | the device programs drive the live actor by it; members and agents ask by the phone and rig doors
+uncalled host_devices::DevicesService::detach_rig_device_ws | 2026-12-24 | the device programs drive the live actor by it; members and agents ask by the phone and rig doors
+uncalled host_devices::DevicesService::list_phone_grants_json | 2026-12-24 | the device programs drive the live actor by it; members and agents ask by the phone and rig doors
+uncalled host_devices::DevicesService::list_phones_json | 2026-12-24 | the device programs drive the live actor by it; members and agents ask by the phone and rig doors
+uncalled host_devices::DevicesService::open_grant_door | 2026-12-24 | the device programs drive the live actor by it; members and agents ask by the phone and rig doors
+uncalled host_devices::DevicesService::open_phone_reverse_tunnel | 2026-12-24 | the device programs drive the live actor by it; members and agents ask by the phone and rig doors
+uncalled host_devices::DevicesService::open_rig_tunnel | 2026-12-24 | the device programs drive the live actor by it; members and agents ask by the phone and rig doors
+uncalled host_devices::DevicesService::push_phone_state | 2026-12-24 | the device programs drive the live actor by it; members and agents ask by the phone and rig doors
+uncalled host_devices::DevicesService::register_grant_server_pid | 2026-12-24 | the device programs drive the live actor by it; members and agents ask by the phone and rig doors
+uncalled host_devices::DevicesService::register_rig | 2026-12-24 | the device programs drive the live actor by it; members and agents ask by the phone and rig doors
+uncalled host_devices::DevicesService::reload_rig_grants | 2026-12-24 | the device programs drive the live actor by it; members and agents ask by the phone and rig doors
+uncalled host_devices::DevicesService::reload_rig_grants_ws | 2026-12-24 | the device programs drive the live actor by it; members and agents ask by the phone and rig doors
+uncalled host_devices::DevicesService::revoke_phone_grant | 2026-12-24 | the device programs drive the live actor by it; members and agents ask by the phone and rig doors
+uncalled host_devices::DevicesService::set_rig_held | 2026-12-24 | the device programs drive the live actor by it; members and agents ask by the phone and rig doors
+uncalled host_devices::DevicesService::set_rig_held_ws | 2026-12-24 | the device programs drive the live actor by it; members and agents ask by the phone and rig doors
+uncalled host_devices::DevicesService::set_rig_person_chain | 2026-12-24 | the device programs drive the live actor by it; members and agents ask by the phone and rig doors
+uncalled host_devices::DevicesService::share_phone | 2026-12-24 | the device programs drive the live actor by it; members and agents ask by the phone and rig doors
+uncalled host_devices::DevicesService::start_phone_send | 2026-12-24 | the device programs drive the live actor by it; members and agents ask by the phone and rig doors
+uncalled host_devices::DevicesService::unshare_phone | 2026-12-24 | the device programs drive the live actor by it; members and agents ask by the phone and rig doors
+uncalled host_devices::DevicesStore::decide_phone_request_atomic | 2026-12-24 | calls the live decide_pending_phone_in_tx with the arguments its tests give
+uncalled host_devices::DevicesStore::ensure_card_outbox | 2026-12-24 | calls the live ensure_card_outbox_in_tx with the arguments its tests give
+uncalled host_devices::DevicesStore::upsert_job | 2026-12-24 | a test writes a job's row by it; the station's jobs write their own
+uncalled host_devices::RigState::apply_signed_grant | 2026-12-24 | calls the live apply_signed_grant_with_keys with the arguments its tests give
+uncalled host_devices::TitleQueryStats::new | 2026-12-24 | the counts a test gives the live title query to fill in
+uncalled host_devices::adb_slow_latest_reads_count | 2026-12-24 | reads the state tests check
+uncalled host_devices::gate_check | 2026-12-24 | calls the live gate_check_kind with the arguments its tests give
+uncalled host_devices::os_count_open_fds | 2026-12-24 | counts descriptors: the programs check that a cut tunnel leaves none
+uncalled host_devices::os_self_pgid | 2026-12-24 | the programs' own process group, given as a chat's job
+uncalled host_devices::read_staged_part | 2026-12-24 | the tests read back the part the live receiver staged
+uncalled host_http::Pending::waiting_with_gone | 2026-12-24 | runs the live gone with what a test gives in place of the machine
+uncalled host_http::serve | 2026-12-24 | the stream programs serve one door by the live accept loop
+uncalled host_main::AdminPool::spawned_count | 2026-12-24 | reads the state tests check
+uncalled host_main::how_to_uninstall_with_home | 2026-12-24 | runs the live how_to_uninstall_for_os with what a test gives in place of the machine
+uncalled host_main::how_to_update_for_path | 2026-12-24 | calls the live how_to_update_for_os with the arguments its tests give
+uncalled host_main::mkdir | 2026-12-24 | a test beside the code makes and removes its directory by it
+uncalled host_main::open_schema_db | 2026-12-24 | calls the live open_schema_db_detail with the arguments its tests give
+uncalled host_main::refused | 2026-12-24 | words a refusal as the update routes do, for their tests
+uncalled host_main::rmdir | 2026-12-24 | a test beside the code makes and removes its directory by it
+uncalled host_main::unlink | 2026-12-24 | a test beside the code makes and removes its directory by it
+uncalled host_mesh::HubInboxStore::load_pending_seqs | 2026-12-24 | reads the state tests check
+uncalled host_mesh::HubInboxStore::set_path | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_mesh::HubInboxStore::set_required | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_mesh::HubPlaneDriver | 2026-12-24 | gives a test a Plane's hub alone, to drive the live hub code with no mesh under it
+uncalled host_mesh::MemberAsk::new | 2026-12-24 | a member's ask as a test makes it; the station fills its own from the mesh and the local door
+uncalled host_mesh::PeerRequest::with_hub_inbox_key | 2026-12-24 | runs the live hub_inbox_token_next with what a test gives in place of the machine
+uncalled host_mesh::Plane::lock_role | 2026-12-24 | calls the live lock_role_in with the arguments its tests give
+uncalled host_mesh::ReverseBiOpener::from_mock | 2026-12-24 | the opener of a stream whose other end a test holds
+uncalled host_mesh::SpoolBudget::total_reserved | 2026-12-24 | reads the state tests check
+uncalled host_mesh::SpoolBudget::with_probe | 2026-12-24 | the live spool budget with the free space a test gives
+uncalled host_mesh::SpoolGate::active_watches | 2026-12-24 | reads the state tests check
+uncalled host_mesh::announcement_take | 2026-12-24 | takes one announcement at once, which the tests hold the live batch to
+uncalled host_mesh::announcement_take_cached | 2026-12-24 | calls the live announcement_take_many_cached with the arguments its tests give
+uncalled host_mesh::clear_rig_adds_cache | 2026-12-24 | empties a cache between tests
+uncalled host_mesh::hub_valid_mark | 2026-12-24 | calls the live normalize_mark_record with the arguments its tests give
+uncalled host_mesh::make_signed_genesis | 2026-12-24 | tests sign a lock as a device does; the station signs none
+uncalled host_mesh::make_signed_moved | 2026-12-24 | tests sign a lock as a device does; the station signs none
+uncalled host_mesh::make_signed_station_add | 2026-12-24 | tests sign a lock as a device does; the station signs none
+uncalled host_mesh::open_member_duplex_channel | 2026-12-24 | opens a member's stream with no mesh under it, which the programs then serve by the live handlers
+uncalled host_mesh::rig_adds_cache_counts | 2026-12-24 | reads the state tests check
+uncalled host_mesh::rig_adds_cache_file_count | 2026-12-24 | reads the state tests check
+uncalled host_mesh::rig_adds_cache_ws_count | 2026-12-24 | reads the state tests check
+uncalled host_mesh::set_rig_adds_cache_off | 2026-12-24 | turns a cache off or lowers its bound, for tests
+uncalled host_passwords::PasswordKeeper::verify_deny | 2026-12-24 | the live check_deny and the box dropped after it, at one step for the tests
+uncalled host_passwords::classified_password_texts | 2026-12-24 | host_static_guards reads its text: every refusal of this package has a code
+uncalled host_plugins::ConnectDriver::pending_timers | 2026-12-24 | reads the state tests check
+uncalled host_plugins::keep_traps | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_plugins::load_plugin | 2026-12-24 | calls the live load_entry with the arguments its tests give
+uncalled host_plugins::plugin_states | 2026-12-24 | calls the live reckon with the arguments its tests give
+uncalled host_plugins::set_station_alpha_for_test | 2026-12-24 | turns the alpha on or off for a test
+uncalled host_runtime::WorkerPool::spawned_count | 2026-12-24 | reads the state tests check
+uncalled host_runtime::host_macos_pgrp_list_is_empty | 2026-12-24 | the C function the live one is made of, asked by its test with given numbers
+uncalled host_runtime::update_holds_count | 2026-12-24 | reads the state tests check
+uncalled host_runtime::with_worker_pool | 2026-12-24 | gives a program a pool that ends with it
+uncalled host_sessions::ActorClock::new | 2026-12-24 | the clock a test gives the live sessions actor
+uncalled host_sessions::ChatsCache::new | 2026-12-24 | the cache with no word of what changed, for tests; the station's is new_live
+uncalled host_sessions::CmftMcpConn::set_outcome | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_sessions::CommaReadCache::new | 2026-12-24 | the caches with no word of what changed, for tests; the station's are new_live
+uncalled host_sessions::ComputerViews::open_keys | 2026-12-24 | reads the state tests check
+uncalled host_sessions::HANDOFF_CHAT_ROW_TABLES | 2026-12-24 | the tables a handed chat takes along, which the tests hold the schema to
+uncalled host_sessions::IndexSync::new | 2026-12-24 | the live try_new where a test knows the index is there
+uncalled host_sessions::LegacyEditsCoordinator::runs_started | 2026-12-24 | reads the state tests check
+uncalled host_sessions::LegacyEditsCoordinator::waiter_count | 2026-12-24 | reads the state tests check
+uncalled host_sessions::MemberReadLane::hold_next | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_sessions::MemberReadLane::hold_next_in_sql | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_sessions::MemberReadLane::tell_when_closed | 2026-12-24 | reads the state tests check
+uncalled host_sessions::MemberReadLane::timeline_ends_taken | 2026-12-24 | reads the state tests check
+uncalled host_sessions::MoveHandle::new_inert | 2026-12-24 | a mover that moves nothing, for tests of its callers
+uncalled host_sessions::MoveHandle::peer_tool_with | 2026-12-24 | runs the live peer_tool_ask with what a test gives in place of the thread and the tool
+uncalled host_sessions::MoveHandle::retry_state | 2026-12-24 | reads the state tests check
+uncalled host_sessions::MoveHandle::set_move_on | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_sessions::PACE_CACHE_HOURS_SQL | 2026-12-24 | the whole statement, which the tests hold the pace's streamed read to
+uncalled host_sessions::PendingStationSaidTs::dropped_count | 2026-12-24 | reads the state tests check
+uncalled host_sessions::ProfileLogins::pool_said_now | 2026-12-24 | reads the state tests check
+uncalled host_sessions::ReadIndexBuilder::is_bg_busy | 2026-12-24 | reads the state tests check
+uncalled host_sessions::ReadIndexBuilder::prepare_archive_marks | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_sessions::ReadIndexBuilder::waiter_count | 2026-12-24 | reads the state tests check
+uncalled host_sessions::ReadIndexWorkerStats::new | 2026-12-24 | the counts a test gives the live index workers to fill in
+uncalled host_sessions::RoomUses::try_begin_close | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_sessions::SupScript::new | 2026-12-24 | the runner of a model server as a test scripts it, in place of the live one
+uncalled host_sessions::UsageCache::new | 2026-12-24 | the cache with no word of what changed, for tests; the station's is new_live
+uncalled host_sessions::WaitPool::is_wake_on_free_armed | 2026-12-24 | reads the state tests check
+uncalled host_sessions::WaitPool::spawned_count | 2026-12-24 | reads the state tests check
+uncalled host_sessions::WidgetSourcesScheduler::release_gate | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_sessions::answer_read_at_with_cancel_for_test | 2026-12-24 | runs the live answer_read_at_with_cancel with what a test gives in place of the machine
+uncalled host_sessions::autoarchive_pass_with_days | 2026-12-24 | runs the live archive_pin_index_ready with what a test gives in place of the machine
+uncalled host_sessions::away_told_count | 2026-12-24 | reads the state tests check
+uncalled host_sessions::bridge_outcome_to_result | 2026-12-24 | calls the live bridge_finish_outcome with the arguments its tests give
+uncalled host_sessions::cap_action_apply_core | 2026-12-24 | checks and applies a button at one step for the tests; the live path does the two apart, off the actor
+uncalled host_sessions::claim_title_for_test | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_sessions::claude_profile_plan_with | 2026-12-24 | the plan alone of the live claude_profile_live_with, for its tests
+uncalled host_sessions::clear_active_read_index_builder | 2026-12-24 | empties a cache between tests
+uncalled host_sessions::clear_client_keys_for | 2026-12-24 | empties a cache between tests
+uncalled host_sessions::clear_cut_off_detail_cache | 2026-12-24 | empties a cache between tests
+uncalled host_sessions::close_card_in_tx_db | 2026-12-24 | calls the live close_card_in_tx_db_matched with the arguments its tests give
+uncalled host_sessions::comma_apply_rows | 2026-12-24 | calls the live comma_apply_index_rows with the arguments its tests give
+uncalled host_sessions::comma_fetch_peers_parallel | 2026-12-24 | calls the live comma_fetch_with_pool with the arguments its tests give
+uncalled host_sessions::comma_models_build_count | 2026-12-24 | reads the state tests check
+uncalled host_sessions::comma_with_index | 2026-12-24 | runs the live comma_with_index_cached with what a test gives in place of the machine
+uncalled host_sessions::configure_here | 2026-12-24 | calls the live configure_here_with_effect with the arguments its tests give
+uncalled host_sessions::configure_settings_at | 2026-12-24 | calls the live configure_settings_db with the arguments its tests give
+uncalled host_sessions::cursor_bridge_exchange | 2026-12-24 | calls the live cursor_exchange_on with the arguments its tests give
+uncalled host_sessions::dispatch_chat_post_with | 2026-12-24 | the live chat_post with the sign-in check and the two ways out a test gives
+uncalled host_sessions::drive_bridge_events_json | 2026-12-24 | the hub_rig programs give a bridge's events to the live driver by it
+uncalled host_sessions::drive_claude_frame | 2026-12-24 | the hub_rig programs give one frame to the live Claude Code driver by it
+uncalled host_sessions::drive_claude_stream_result | 2026-12-24 | the hub_rig programs give one frame to the live Claude Code driver by it
+uncalled host_sessions::drive_codex_notification | 2026-12-24 | the hub_rig programs give one frame to the live Codex driver by it
+uncalled host_sessions::flush_session_counts_done | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_sessions::follow_latest_thread_requests | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_sessions::handoff_chat_commit_source_db | 2026-12-24 | calls the live handoff_chat_commit_source_db_deltas with the arguments its tests give
+uncalled host_sessions::has_undelivered_workspace_activity_ready | 2026-12-24 | reads the state tests check
+uncalled host_sessions::keep_check | 2026-12-24 | calls the live keep_profile_check_at with the arguments its tests give
+uncalled host_sessions::keep_usage_actor_at | 2026-12-24 | calls the live keep_usage_actor_classified with the arguments its tests give
+uncalled host_sessions::kimi_headers_with | 2026-12-24 | runs the live kimi_config_with with what a test gives in place of the machine
+uncalled host_sessions::machine_home_dir_of | 2026-12-24 | calls the live env_homedir_of with the arguments its tests give
+uncalled host_sessions::member_read_at | 2026-12-24 | calls the live member_read_view_at with the arguments its tests give
+uncalled host_sessions::merge_overview_patch_json | 2026-12-24 | calls the live merge_overview_patches with the arguments its tests give
+uncalled host_sessions::message_needs_card_posts_prep | 2026-12-24 | calls the live message_card_prep with the arguments its tests give
+uncalled host_sessions::pace_kept_clear | 2026-12-24 | empties a cache between tests
+uncalled host_sessions::pack_cloud_notify_batches | 2026-12-24 | calls the live pack_cloud_notify_posts with the arguments its tests give
+uncalled host_sessions::parse_said_pending_from_reply_body | 2026-12-24 | calls the live parse_said_pending_threads with the arguments its tests give
+uncalled host_sessions::pi_exchange | 2026-12-24 | calls the live pi_exchange_on with the arguments its tests give
+uncalled host_sessions::poll_weixin_registration_with | 2026-12-24 | runs the live poll_weixin_registration_with_clock with what a test gives in place of the machine
+uncalled host_sessions::profile_status_shared_count | 2026-12-24 | reads the state tests check
+uncalled host_sessions::profile_view | 2026-12-24 | calls the live profile_view_with with the arguments its tests give
+uncalled host_sessions::projects_live_kept_count | 2026-12-24 | reads the state tests check
+uncalled host_sessions::read_as_actor_did | 2026-12-24 | the read lane programs hold its answers to what the actor's own connection reads
+uncalled host_sessions::read_op_as_actor_did | 2026-12-24 | the read lane programs hold its answers to what the actor's own connection reads
+uncalled host_sessions::reap_left_runners_in_dir | 2026-12-24 | the hub_rig programs end the runners a killed station left
+uncalled host_sessions::route_intents_ensure | 2026-12-24 | makes the table for tests; the station makes it in the transaction that first writes it
+uncalled host_sessions::run_light_move_with | 2026-12-24 | runs the live run_light_move_outcome with what a test gives in place of the machine
+uncalled host_sessions::sched_said_account_policies | 2026-12-24 | calls the live sched_route_kept with the arguments its tests give
+uncalled host_sessions::sched_world_of | 2026-12-24 | calls the live sched_world_input with the arguments its tests give
+uncalled host_sessions::send_title_done | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_sessions::send_zero_file_handoff_to_actor | 2026-12-24 | calls the live send_zero_file_handoff_checked with the arguments its tests give
+uncalled host_sessions::set_read_lane_inline | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_sessions::skill_head_cache_reset_for_test | 2026-12-24 | empties a cache between tests
+uncalled host_sessions::skill_head_cache_stats_for_test | 2026-12-24 | reads the state tests check
+uncalled host_sessions::slack_post_by_id_count | 2026-12-24 | reads the state tests check
+uncalled host_sessions::slack_post_queue_count | 2026-12-24 | reads the state tests check
+uncalled host_sessions::slack_thread_serial_count | 2026-12-24 | reads the state tests check
+uncalled host_sessions::spend_profile_plan | 2026-12-24 | calls the live spend_profile_commit with the arguments its tests give
+uncalled host_sessions::sse_cache_parses | 2026-12-24 | reads the state tests check
+uncalled host_sessions::station_feature_in | 2026-12-24 | calls the live feature_on_channel with the arguments its tests give
+uncalled host_sessions::station_said_post | 2026-12-24 | calls the live station_said_post_entry with the arguments its tests give
+uncalled host_sessions::station_supports_runtime | 2026-12-24 | calls the live station_account_fit with the arguments its tests give
+uncalled host_sessions::stats_age_candidates | 2026-12-24 | calls the live stats_age_candidates_query with the arguments its tests give
+uncalled host_sessions::switch_unsupported_plan | 2026-12-24 | calls the live switch_unsupported_target with the arguments its tests give
+uncalled host_sessions::telegram_call_probe_for_test | 2026-12-24 | the Telegram programs make each live call through it, against their own Bot API
+uncalled host_sessions::tg_failing_count | 2026-12-24 | reads the state tests check
+uncalled host_sessions::unregister_workspace_activity_sink | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_sessions::verify_agy_cleanup_backlog_acyclic | 2026-12-24 | the hub_rig program checks that the clean-up worker lets go of what it took
+uncalled host_sessions::visit_archive | 2026-12-24 | calls the live visit_archive_classified with the arguments its tests give
+uncalled host_upkeep::ArchiveCadence::forget_busy_retry | 2026-12-24 | empties a cache between tests
+uncalled host_upkeep::ChatReads::flush_telemetry | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_upkeep::CloudArchive::evict_now | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_upkeep::CopiesHandle::advance_clock_ms | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_upkeep::CopiesOverviewBus::enqueue_look | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_upkeep::EgressLook::from_replies | 2026-12-24 | the live look at the egress address with the answers a test gives
+uncalled host_upkeep::FileSearchClock::new | 2026-12-24 | the clock a test gives the live file search
+uncalled host_upkeep::GpuSampleCache::seed_cached | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_upkeep::HandIns::dir_scans_count | 2026-12-24 | reads the state tests check
+uncalled host_upkeep::HandIns::disk_reads_count | 2026-12-24 | reads the state tests check
+uncalled host_upkeep::MachineLogins::runs_of | 2026-12-24 | reads the state tests check
+uncalled host_upkeep::MachineLogins::signed_in | 2026-12-24 | reads the state tests check
+uncalled host_upkeep::SearchFilesTask::mock | 2026-12-24 | the file search a test answers itself
+uncalled host_upkeep::UpkeepHandle::export_chat_usage | 2026-12-24 | the usage programs hand a chat's usage on by the live export_usage
+uncalled host_upkeep::UpkeepHandle::import_chat_usage | 2026-12-24 | the usage programs take a chat's usage in by the live import_usage_in_tx
+uncalled host_upkeep::accounts_of | 2026-12-24 | calls the live accounts_of_full with the arguments its tests give
+uncalled host_upkeep::awaiting_reread | 2026-12-24 | empties a cache between tests
+uncalled host_upkeep::catalog_write_locks_held | 2026-12-24 | reads the state tests check
+uncalled host_upkeep::check_release | 2026-12-24 | the updater's contract program reads a signed release by it
+uncalled host_upkeep::command_with_fd | 2026-12-24 | runs the live command_with_stdin_fd with what a test gives in place of the machine
+uncalled host_upkeep::file_search_preflight_native | 2026-12-24 | calls the live file_search_preflight_with with the arguments its tests give
+uncalled host_upkeep::follow_lock | 2026-12-24 | the watch contract program follows a lock by the live follow_lock_with_backoff with the station's waits
+uncalled host_upkeep::gc_monoid_meta | 2026-12-24 | calls the live gc_build_meta_line with the arguments its tests give
+uncalled host_upkeep::kept_leaf_reads | 2026-12-24 | reads the state tests check
+uncalled host_upkeep::local_search | 2026-12-24 | calls the live run_local_search with the arguments its tests give
+uncalled host_upkeep::pool_egress_unpublish | 2026-12-24 | a test sets the state or waits for the step it checks by it
+uncalled host_upkeep::resolve_machine_role_sys | 2026-12-24 | calls the live resolve_machine_role_with with the arguments its tests give
+uncalled host_upkeep::runner_name_sessions | 2026-12-24 | calls the live runner_name_lookup with the arguments its tests give
+uncalled host_upkeep::search_query | 2026-12-24 | calls the live search_query_with_meta with the arguments its tests give
+uncalled host_upkeep::unplace_carried_inner | 2026-12-24 | calls the live unplace_carried_with_git with a Git that does nothing
+uncalled host_upkeep::upkeep_darwin_available_bytes | 2026-12-24 | the C function the live one is made of, asked by its test with given numbers
+uncalled host_upkeep::upkeep_rm_rf_one_fs_checked | 2026-12-24 | the C function the live one is made of, asked by its test with given numbers
+uncalled host_upkeep::whose_of | 2026-12-24 | calls the live whose_seed with the arguments its tests give
+uncalled host_upkeep::worktree_remote | 2026-12-24 | calls the live worktree_info with the arguments its tests give
+uncalled host_vault::VaultActor::held_for_session | 2026-12-24 | reads the state tests check
+uncalled host_vault::VaultActor::holds_session | 2026-12-24 | reads the state tests check
+uncalled host_vault::VaultActor::rebox_pending_in | 2026-12-24 | makes every waiting box again by the live rebox_one_in, without the start's waits for a busy store
+uncalled host_vault::VaultDoor::member_with | 2026-12-24 | runs the live route_with with what a test gives in place of the machine
+uncalled host_vault::classified_texts | 2026-12-24 | host_static_guards reads its text: every refusal of this package has a code
+uncalled host_vault::ensure_rebox_index_schema | 2026-12-24 | calls the live rebox_schema with the arguments its tests give
+uncalled job_runs::schedule_fire_in_tx | 2026-12-24 | calls the live schedule_fire_or_advance_in_tx with the arguments its tests give
+uncalled job_runs::zone_known | 2026-12-24 | calls the live zone_of with the arguments its tests give
+uncalled job_runs::zone_offset_ms | 2026-12-24 | calls the live zone_of with the arguments its tests give
+uncalled packed::LoopState::pending_storage_len | 2026-12-24 | reads the state tests check
+uncalled reader_serve::ServeRunner::active_streams | 2026-12-24 | reads the state tests check
+uncalled reader_sessions::SessionsApp::dispatch_ref | 2026-12-24 | reads the state tests check
+uncalled reader_sessions::SessionsApp::has_stubs | 2026-12-24 | reads the state tests check
+uncalled reader_sessions::SessionsApp::jobs_ctx | 2026-12-24 | reads the state tests check
+uncalled reader_sessions::SessionsApp::live_ctx | 2026-12-24 | reads the state tests check
+uncalled reader_sessions::SessionsApp::remote_ctx | 2026-12-24 | reads the state tests check
+uncalled readops_chats::answers_cache_counts | 2026-12-24 | reads the state tests check
+uncalled readops_chats::clear_answers_cache | 2026-12-24 | empties a cache between tests
+uncalled readops_chats::clear_opened_view_cache | 2026-12-24 | empties a cache between tests
+uncalled readops_chats::clear_search_chats_cache | 2026-12-24 | empties a cache between tests
+uncalled readops_chats::member_mentions_scan_count | 2026-12-24 | reads the state tests check
+uncalled readops_chats::opened_view_cache_counts | 2026-12-24 | reads the state tests check
+uncalled readops_chats::opened_view_kept_files | 2026-12-24 | reads the state tests check
+uncalled readops_chats::search_chats_cache_counts | 2026-12-24 | reads the state tests check
+uncalled readops_chats::search_chats_kept_files | 2026-12-24 | reads the state tests check
+uncalled readops_chats::search_chats_waiter_count | 2026-12-24 | reads the state tests check
+uncalled readops_chats::set_answers_cache_off | 2026-12-24 | turns a cache off or lowers its bound, for tests
+uncalled readops_chats::set_opened_view_cache_off | 2026-12-24 | turns a cache off or lowers its bound, for tests
+uncalled readops_chats::test_corpus_entry | 2026-12-24 | makes a row of the search corpus for its tests
+uncalled readops_core::OPENED_OF_SQL | 2026-12-24 | the whole statement, which the tests read the query plan of
+uncalled readops_core::OPENERS_OF_SQL | 2026-12-24 | the whole statement, which the tests read the query plan of
+uncalled readops_core::canonical_std_with | 2026-12-24 | takes the number format, which the tests compare with the live one
+uncalled readops_core::canonical_with | 2026-12-24 | takes the number format, which the tests compare with the live one
+uncalled readops_core::cyrb53 | 2026-12-24 | the hash of a whole text, which the tests hold the hasher fed by parts to
+uncalled readops_core::digest_std_with | 2026-12-24 | takes the number format, which the tests compare with the live one
+uncalled readops_core::digest_with | 2026-12-24 | takes the number format, which the tests compare with the live one
+uncalled readops_local::clear_usage_groups_cache | 2026-12-24 | empties a cache between tests
+uncalled readops_local::memory | 2026-12-24 | reads the memory files with no cache, which the tests hold the live cached read to
+uncalled readops_local::set_usage_groups_cache_off | 2026-12-24 | turns a cache off or lowers its bound, for tests
+uncalled readops_local::set_usage_groups_cache_rows | 2026-12-24 | turns a cache off or lowers its bound, for tests
+uncalled readops_local::usage_15m_query_all | 2026-12-24 | calls the live usage_15m_query with the arguments its tests give
+uncalled readops_local::usage_groups_cache_counts | 2026-12-24 | reads the state tests check
+uncalled readops_local::usage_groups_cache_probes | 2026-12-24 | reads the state tests check
+uncalled readops_local::usage_groups_kept_entries | 2026-12-24 | reads the state tests check
+uncalled readops_local::usage_groups_kept_rows | 2026-12-24 | reads the state tests check
+uncalled readops_usage::clear_outflow_threads_cache | 2026-12-24 | empties a cache between tests
+uncalled readops_usage::outflow_threads_cache_counts | 2026-12-24 | reads the state tests check
+uncalled readops_usage::outflow_threads_cache_size | 2026-12-24 | reads the state tests check
+uncalled readops_usage::set_outflow_threads_cache_off | 2026-12-24 | turns a cache off or lowers its bound, for tests
+uncalled readops_views::SESSION_STATS_SQL | 2026-12-24 | the statement over every session, which the tests hold the bounded one to
+uncalled readops_views::cards_at_once | 2026-12-24 | reads the cards of many threads by the live cards_rows, for its tests
+uncalled sessions_actors::ActorRunHandlers::stub | 2026-12-24 | the turn handlers of the actor tests that run no turn
+uncalled sessions_actors::Actors::has_stubs | 2026-12-24 | reads the state tests check
+uncalled sessions_actors::StoreDb::new | 2026-12-24 | a store whose session writes are the ones a test gives; the station's is from_db
+uncalled sessions_agents::Agents::delta_timer_count | 2026-12-24 | reads the state tests check
+uncalled sessions_agents::Agents::pending_batch_count | 2026-12-24 | reads the state tests check
+uncalled sessions_agents::Agents::replay_count | 2026-12-24 | reads the state tests check
+uncalled sessions_agents::Agents::session_count | 2026-12-24 | reads the state tests check
+uncalled sessions_core::MemHostTransport | 2026-12-24 | a host in memory, by which the tests drive the sessions program
+uncalled sessions_core::SessionHost::for_test | 2026-12-24 | the live session host over a transport a test drives
+uncalled sessions_core::rhash_with | 2026-12-24 | takes the number format, which the tests compare with the live one
+uncalled sessions_jobs_live::JobsCtx::handle_call | 2026-12-24 | answers a call as the Node station's sessions program does; the tests ask by it, the station by jobs_called_k
+uncalled smoke::main | 2026-12-24 | the program's entry, called by the runtime
+uncalled station_cloud::CloudStore::lock_kept | 2026-12-24 | reads the entries kept, those aside too, for the lock tests to check
+uncalled station_cloud::home_workspace_gen | 2026-12-24 | reads the home workspace's generation the tests check a write moved
+uncalled station_connects::tg_album_runs | 2026-12-24 | the shape the shared Telegram vectors hold, made of the live parser's answer
+uncalled station_connects::tg_answered_edit_json | 2026-12-24 | the shape the shared Telegram vectors hold, made of the live parser's answer
+uncalled station_connects::tg_describe_step | 2026-12-24 | the shape the shared Telegram vectors hold, made of the live parser's answer
+uncalled station_connects::tg_parsed_json | 2026-12-24 | the shape the shared Telegram vectors hold, made of the live parser's answer
+uncalled station_connects::tg_replied_json | 2026-12-24 | the shape the shared Telegram vectors hold, made of the live parser's answer
+uncalled station_fs_ops::TEXT_MOST | 2026-12-24 | the limit itself; the station reads it through the cell a test lowers
+uncalled station_jobs::fence_test_io | 2026-12-24 | a stand-in of cgroup files for the job fence tests
+uncalled station_jobs::storage_entry | 2026-12-24 | finds one entry of the storage manifest for the tests that hold it
+uncalled station_mesh::HubInbox::handled | 2026-12-24 | takes one letter as answered at one step, for tests; the station takes it by note_msg_id, resolve_matched and record_done
+uncalled station_mesh::ProbeWatch::failure_count | 2026-12-24 | reads the state tests check
+uncalled station_ops::ops_append_whole | 2026-12-24 | what a file system in memory appends by, in the tests
+uncalled station_ops::ops_read_range_whole | 2026-12-24 | what a file system in memory reads a part by, in the tests
+uncalled station_replica::S3Fence::new | 2026-12-24 | the live from_sink over an S3 client, for its tests
+uncalled station_replica::head_with_file_meta | 2026-12-24 | makes the head whole, which the tests hold the streamed writer to
+uncalled station_replica::parse_fence_pin_header | 2026-12-24 | the tests' broker reads the header the live client writes
+uncalled station_replica::read_bundle_entry | 2026-12-24 | the tests read back the bundle the live writer made
+uncalled station_rig::MemLogFs | 2026-12-24 | log files in memory, for the rig's log tests
+uncalled station_rig::RigGrants::station_refusal | 2026-12-24 | the words alone of the live station_refusal_detail, for its tests
+uncalled station_rig::default_on_network | 2026-12-24 | the answer of a rig no part serves yet, which tests give a rig service
+uncalled station_rig::default_on_software | 2026-12-24 | the answer of a rig no part serves yet, which tests give a rig service
+uncalled station_rules_bridge::shell_verifier | 2026-12-24 | the vectors of the station and the rules are checked by it
+uncalled station_store::Store::ensure_thread | 2026-12-24 | a test writes by it in a transaction of its own; the station writes the same in the part's
+uncalled station_store::Store::get_session | 2026-12-24 | reads the state tests check
+uncalled station_store::Store::get_thread | 2026-12-24 | reads the state tests check
+uncalled station_store::Store::insert_message | 2026-12-24 | a test writes by it in a transaction of its own; the station writes the same in the part's
+uncalled station_store::Store::insert_session | 2026-12-24 | a test writes by it in a transaction of its own; the station writes the same in the part's
+uncalled station_store::Store::join_thread | 2026-12-24 | a test writes by it in a transaction of its own; the station writes the same in the part's
+uncalled station_store::Store::mark_delivered | 2026-12-24 | a test writes by it in a transaction of its own; the station writes the same in the part's
+uncalled station_store::Store::set_chat_hidden | 2026-12-24 | a test writes by it in a transaction of its own; the station writes the same in the part's
+uncalled station_store::Store::set_chat_kept | 2026-12-24 | a test writes by it in a transaction of its own; the station writes the same in the part's
+uncalled station_store::Store::set_pin | 2026-12-24 | a test writes by it in a transaction of its own; the station writes the same in the part's
+uncalled station_store::Store::update_thread_metadata | 2026-12-24 | a test writes by it in a transaction of its own; the station writes the same in the part's
+uncalled station_store::TimedTracker::take_stats | 2026-12-24 | reads the state tests check
+uncalled station_store::fresh_schema_kept_count | 2026-12-24 | reads the state tests check
+uncalled station_store::get_handed_over | 2026-12-24 | reads the state tests check
+uncalled station_store::hub_inbox_apply_tx | 2026-12-24 | a test writes by it in a transaction of its own; the station writes the same in the part's
+uncalled station_store::import_rows_tx | 2026-12-24 | a test writes by it in a transaction of its own; the station writes the same in the part's
+uncalled station_store::keep_fresh_schemas_in_tests | 2026-12-24 | has the tests keep a made schema instead of making it again
+uncalled station_store::list_process_jobs | 2026-12-24 | the read of a process's jobs whole, which the tests hold the paged one to
+uncalled station_store::member_frame_of | 2026-12-24 | the gate of the member-write schema: its test holds the table to the frames written
+uncalled station_store::member_write_drift | 2026-12-24 | the gate of the member-write schema: its test holds the table to the frames written
+uncalled station_store::record_handed_over | 2026-12-24 | a test writes by it in a transaction of its own; the station writes the same in the part's
+uncalled station_store::save_with_card_outcome | 2026-12-24 | the tests write a card and its outcome by it; the station writes both in the part's own transaction
+uncalled station_store::session_directories_ready | 2026-12-24 | reads the state tests check
+uncalled station_store::widget_sources_ready | 2026-12-24 | reads the state tests check
+uncalled station_sys::set_world | 2026-12-24 | gives a test its World; the program gives it through host_shim
+uncalled station_vault::TAG_ITEM | 2026-12-24 | the signed tag of an item, which the tests sign and check records with
+uncalled station_vault::VaultStore::box_cert | 2026-12-24 | reads the state tests check
+uncalled station_vault::VaultStore::put_ask | 2026-12-24 | test setup writes one row by it; the station takes whole signed records in
+uncalled station_vault::VaultStore::put_box | 2026-12-24 | test setup writes one row by it; the station takes whole signed records in
+uncalled station_vault::VaultStore::put_vault | 2026-12-24 | test setup writes one row by it; the station takes whole signed records in
+uncalled station_vault::sign_record_ed25519 | 2026-12-24 | tests sign as a device does; the station signs nothing for one
+unmade host_sessions::SupDeps::Script | 2026-12-24 | the runner of a model server as a test scripts it, in place of the live one
+words station.adb.serverDown | 2026-12-24 | no adb server is needed: the station speaks to the phone itself (host_devices phone_adb_proto.pion adb_wire_connect_probe, phone_adb_auth.pion run_adb_stls_fallback)
+words station.cli.pair.unsupported | 2026-12-24 | said by a station that takes no pairing code: this one takes them (host_main enroll_pair.pion)
+words station.login.consoleUnreadable | 2026-12-24 | no CLI's file is read back: the station signs in itself and accounts_console.pion write_console says station.login.homeFailed
+words station.login.kimiUnreadable | 2026-12-24 | no CLI's file is read back: the station signs in itself and accounts_kimi.pion write_kimi says station.login.homeFailed
+words station.machine.unreadable | 2026-12-24 | no other process reads the machine's login: profiles_pace.pion finish_adopt_machine_profile_id reads it itself and says what it found
+words station.move.previousStill | 2026-12-24 | never so: no actor starts before the process before is gone (host_main lifecycle.pion wait_for_owner)
+words station.move.running | 2026-12-25 | said as station.move.why.anotherRunning: host_sessions move.pion MoveHandle::start_turn (no move page hint)
+words station.move.stoppedHeld | 2026-12-24 | said as station.move.why.stopping: move_handover_hooks.pion hold_all_for_move_with, within host_upkeep handover_out.pion stayed
+words station.move.stoppedMidway | 2026-12-24 | said as station.move.why.stopping: move_ask.pion ask_station, within host_upkeep handover_out.pion stayed
+words station.notice.cannotStart | 2026-12-24 | said as station.notice.failedWhy with the reason: turn_notices.pion failed_turn_notice_payload
 words station.proposal.confirmId | 2026-12-24 | the Node station's project_manage, which says it, has no caller there either
 words station.proposal.confirmLink | 2026-12-24 | the Node station's project_manage, which says it, has no caller there either
 words station.proposal.note | 2026-12-24 | the Node station's project_manage, which says it, has no caller there either
 words station.proposal.refs | 2026-12-24 | the Node station's project_manage, which says it, has no caller there either
 words station.proposal.refsSep | 2026-12-24 | the Node station's project_manage, which says it, has no caller there either
 words station.proposal.title | 2026-12-24 | the Node station's project_manage, which says it, has no caller there either
-words station.retire.askGone | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.retire.card.declineDetail | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.retire.moving | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.retire.ownersOnly | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.updates.notFinished | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.retire.askGone | 2026-12-24 | retiring is switched off in the Node station (replica/module.ts RETIRE_STARTS), and here (retire_tool.pion)
+words station.retire.card.declineDetail | 2026-12-24 | retiring is switched off in the Node station (replica/module.ts RETIRE_STARTS), and here (retire_tool.pion)
+words station.retire.moving | 2026-12-24 | retiring is switched off in the Node station (replica/module.ts RETIRE_STARTS), and here (retire_tool.pion)
+words station.retire.ownersOnly | 2026-12-24 | retiring is switched off in the Node station (replica/module.ts RETIRE_STARTS), and here (retire_tool.pion)
+words station.updates.notFinished | 2026-12-24 | the Node station turns it into station.updates.timedOut before anyone reads it; said so by updates_runtimes.pion and updates_own_node.pion (host_main)

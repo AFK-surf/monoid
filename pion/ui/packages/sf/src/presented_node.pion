@@ -67,7 +67,7 @@ fn pick_menu_items(choices : Array[Choice], chosen : String, choose : (String) -
         items.insert(0, Some(menu_item_of(collections::arr_filter([title, sum()], fn(s) { s != "" }).join(" · "), fn() { }, heading=true)))
       }
       items.push(Option::None)
-      items.push(Some(menu_item_of(k.label, fn() { (k.turn)(!signals::untracked(k.on)) }, checked=on, stays_open=true)))
+      items.push(Some(menu_item_of(k.label, fn() { (k.turn)(!signals::untracked(k.on)) }, checked=on, stays_open=true, disabled=(k.fixed)())))
     }
     Option::None => ()
   }

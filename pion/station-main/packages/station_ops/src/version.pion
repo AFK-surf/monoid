@@ -56,14 +56,6 @@ pub fn parse_built_at(raw : String) -> Option[Int64] {
   }
 }
 
-/// Read `<app>/BUILT_AT` -> `Some(ms)` when positive Unix ms, else `None`.
-pub fn station_built_at(fs : OpsFs, app : String, sep : String = "/") -> Option[Int64] {
-  match fs.read_text(nodepath::join(sep, [app, "BUILT_AT"])) {
-    Ok(raw) => parse_built_at(raw)
-    Err(_) => None
-  }
-}
-
 /// Resolve station version from `--app` arg, else `default_app`, else `"0.1.0"`.
 pub fn resolve_version(
   fs : OpsFs,

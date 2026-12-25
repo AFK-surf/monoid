@@ -145,8 +145,8 @@
   `borrowed_failover.pion`) falls back to a valid `UserInput` continuation line so `noted_prompt`
   preserves read-back notes and ACP runtimes never receive an empty `session/prompt`.
 - A person's move of one chat is light by default (`files: "without"`, a `Go` with `light`): the hand-over's own zero-file
-  turn, never a second way. A full move (files, jobs, needs) is only what someone chose. `POST /move` that says no
-  `files` stays full, as apps from before mean it. What light cannot carry (a job running, linked chats) is refused
-  with the full move offered, and nothing ever turns a light move into a full one by itself.
+  turn. A `POST /move` with no `files` is full for older apps. What light cannot carry is refused with the full move
+  offered, never turned into one. Auto-move caps never refuse it (it queues there), nor another move (`move_queue.pion`);
+  a stop naming a chat stops no other.
 - Name every thread started in the sessions actor's scope (`host_upkeep::sessions_thread`), by what it is, never whom
   it serves. Why: a stop that hung on one said only `scope_join`.

@@ -248,4 +248,5 @@ export const PARAMS: Record<string, string> = {
   "account.removePicture": "",
   "account.referral": "",
   "account.claimReferral": "code:string",
+  "auth.identityToken": "audience:string nonce:string",
 };

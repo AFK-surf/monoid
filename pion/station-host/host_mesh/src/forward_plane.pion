@@ -63,7 +63,7 @@ struct Tunnel {
   rig_until : Int64
 }
 
-enum ServeStep { SAccept; SRead; SOpen; SAnswer; SEnd; SFinish; SDrain; SWait }
+enum ServeStep { SRead; SOpen; SAnswer; SEnd; SFinish; SDrain }
 
 // A forwarded connection another station opened to a port here.
 struct Served {
@@ -954,7 +954,6 @@ fn Plane::tunnel_step(self : Plane, t : Tunnel, d : host_shim::ShellDone, handle
 fn Plane::served_step(self : Plane, s : Served, d : host_shim::ShellDone, handle : Int64, secs : Int64) -> Unit {
   if s.gone { if handle>=0L { let _=self.issue(shell_op("tcp.close",id_arg(handle),None)) }; return }
   match s.stage {
-    SWait => { return }
     // Single-stream finish: flush outbound FIN, then ensure read-side EOF/reset so front_link reclaims the socket.
     SEnd => { s.stage=SFinish; self.fwd_issue(Serving(s),mesh_door::direct_istream_finish(s.stream)); return }
     SFinish => {
@@ -978,7 +977,6 @@ fn Plane::served_step(self : Plane, s : Served, d : host_shim::ShellDone, handle
   }
   if d.error!="" && !(s.stage is SOpen) { self.end_served(s); return }
   match s.stage {
-    SAccept => { s.stream=handle; s.stage=SRead; self.fwd_issue(Serving(s),mesh_door::direct_istream_read(s.stream)) }
     SRead => {
       match d.bytes {
         Some(b) => match s.frame.feed(b) { Err(_) => { self.end_served(s); return }; Ok(_) => () }

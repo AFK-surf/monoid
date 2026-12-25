@@ -109,11 +109,3 @@ pub fn session_platform_starter(db : sql_db::Db, session : String, created_by : 
   if cid == "" || cid == "chat" || cid == "ember" { return None }
   Some((cid, raw))
 }
-
-// The email a platform said of a chat's starter (`created_by` `slack:<connect>:<user>`), None where none is known here.
-pub fn platform_starter_email(created_by : String) -> Option[String] {
-  match parse_platform_starter(created_by) {
-    Some((connect, user)) => platform_email_get(connect, user)
-    None => None
-  }
-}

@@ -128,6 +128,7 @@ pub fn ClientCore::settle_client_reporting(self : ClientCore) -> Unit {
   if turned_off {
     self.clear_client_spans()
     r.cancel_station_traces()
+    self.forget_update_said()
   }
   if turned_off || off != r.settled_off { self.drop_write_stats() }
   r.settled_off = off
