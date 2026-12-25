@@ -1199,6 +1199,7 @@ fn preturn_prepare_turn(
       if starter_email_waits(owner, db, row, now_ms) { return false }
       if owner.borrow.waits_slot(w, owner, key, prof_id, pinned || cap_admitted(db, key) == prof_id, ws=text_column(row, "ws"), model=text_column(row, "model")) { return wait_for("account") }
       if owner.borrow.waits(w, owner, prof_id, rt, text_column(row, "ws")) { return wait_for("login") }
+      owner.failover.spans.sends.lent(key, owner.borrow.lent_waited.get(lend_key(prof_id, text_column(row, "ws"))))
       if model_server_waits_for_turn(w, db, owner, cfg, key, rt, prof_id, optional(text_column(row, "model"))) { return wait_for("server") }
     }
     None => ()
