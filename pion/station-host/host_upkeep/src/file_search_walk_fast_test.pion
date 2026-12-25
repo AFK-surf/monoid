@@ -197,8 +197,9 @@ test "file search walk fast: d_type, forced DT_UNKNOWN, special entries, mount b
   // POSIX special files: FIFO and Unix domain socket named with "plan".
   if station_sys::os_name() != "win32" {
     debug_assert(fswf_spawn_ok(w, ["mkfifo", root + "/fifo-plan.txt"]), "mkfifo")
-    let sock_code = "import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.close()"
-    debug_assert(fswf_spawn_ok(w, ["python3", "-c", sock_code, root + "/sock-plan.txt"]), "unix socket")
+    // (bound by its name from inside `root`: a socket's path holds some 100 bytes, a temporary directory's may be longer)
+    let sock_code = "import os,socket,sys; os.chdir(sys.argv[1]); s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[2]); s.close()"
+    debug_assert(fswf_spawn_ok(w, ["python3", "-c", sock_code, root, "sock-plan.txt"]), "unix socket")
   }
 
   let assert_same_walk = fn(label : String, a : WalkFilesResult, b : WalkFilesResult) -> Unit {
