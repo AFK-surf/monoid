@@ -849,6 +849,10 @@ fn try_submit_cross_station_handoff(
   if owner.failover.handoff_in_flight.contains(key) { return Err("handoff already in progress for this session") }
   if !move_turn && (station_moving_here(owner, key) || owner.rooms.is_exclusive(key)) { return Err("session is already moving") }
   if (reason == "manual" || (reason == "model_change" && !active_turn && !defer_transfer)) && owner.active.contains(key) { return Err("session is currently running a turn") }
+  if reason != "manual" && reason != "model_change" {
+    if owner.link.inside(key) { return Err("session is in a live room") }
+    if handoff_session_has_active_jobs(db, key) { return Err("active_jobs") }
+  }
   let pool = match owner.failover.handoff_pool { Some(p) => p; None => return Err("handoff pool unavailable") }
   let plane = match owner.failover.handoff_plane { Some(p) => p; None => return Err("mesh plane unavailable") }
   let cloud = match w_opt { Some(w) => read_cloud_doc(w, owner.data); None => base_codec::json_obj([]) }
@@ -1066,48 +1070,91 @@ fn handle_cross_station_handoff_done(
           match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) { Err(e) => io_eprintln(w, e); _ => () }
         }
       } else if outcome.reason == "pre_turn_exhausted" {
-        owner.failover.handoff_failed_at.set(outcome.key, now_ms)
-        owner.failover.handoff_skip_preturn.set(outcome.key, "skip")
-        if !outcome.retain_in_flight {
-          let has_pending = match station_store::has_pending_db(db, outcome.key) {
-            Ok(v) => v
-            Err(_) => true
-          }
-          if has_pending {
-            match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) {
-              Err(e) => io_eprintln(w, e)
-              _ => ()
-            }
-          } else if outcome.turn != "" && !owner.active.contains(outcome.key) {
-            // Non-pending open failure (`waiting_timers`, `outcome.turn != ""`) has no pending
-            // deliveries for `deliver_pending` to wake; post the failure notice directly so it
-            // does not stall silently. (Hub inbox retries have `outcome.turn == ""` and replay.)
-            match db.first("SELECT runtime, profile, ws, archived_at FROM sessions WHERE key=?1", [base_codec::json_str(outcome.key)]) {
-              Ok(Some(srow)) if sql_db::row_val(srow, "archived_at") is Null && !handoff_ws_is_inactive(text_column(srow, "ws")) => {
-                let _ = owner.failover.handoff_skip_preturn.remove(outcome.key)
-                let mut tid = if outcome.threads.length() > 0 && outcome.threads[0].thread_id > 0L { outcome.threads[0].thread_id } else { 0L }
-                if tid <= 0L {
-                  match db.first("SELECT thread FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(outcome.turn), base_codec::json_str(outcome.key)]) {
-                    Ok(Some(tr)) => tid = int_column(tr, "thread")
-                    _ => ()
-                  }
-                }
-                if tid > 0L {
-                  let user_err = if is_missing_or_disabled_profile_error(outcome.error_msg) {
-                    format_missing_profile_user_error(Some(w), data, outcome.key, text_column(srow, "runtime"), text_column(srow, "profile"), outcome.error_msg)
-                  } else if outcome.error_msg != "" {
-                    outcome.error_msg
-                  } else {
-                    outcome.error
-                  }
-                  let _ = post_retry_failure_notice_checked(w, db, outcome.key, tid, user_err, fail_kind=outcome.fail_kind, language=Some(host_upkeep::config_lang(w, data)), failed_turn=outcome.turn)
-                }
+        handle_pre_turn_exhausted_failed(w, s, engine, db, owner, data, outcome.key, outcome.turn, outcome.error_msg, outcome.error, outcome.fail_kind, outcome.threads, 0L, outcome.retain_in_flight, now_ms)
+      }
+    }
+  }
+}
+
+/// Shared settlement for failed `pre_turn_exhausted` handoffs across Phase 1 (external connects)
+/// and Phase 2 (native chats): records cooldown + one-shot `skip`, wakes `deliver_pending` when
+/// pending deliveries exist, or for non-pending `waiting_timers` wakes (`turn != ""`) tries local
+/// billed-per-use fallback first before posting a retryable failure notice and refreshing `lastTurn`.
+fn handle_pre_turn_exhausted_failed(
+  w : World,
+  s : Scope,
+  engine : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  data : String,
+  key : String,
+  turn : String,
+  error_msg : String,
+  fallback_error : String,
+  fail_kind : TurnFailKind,
+  threads : ImmArray[HandoffThreadSpec],
+  fallback_tid : Int64,
+  retain_in_flight : Bool,
+  now_ms : Int64,
+) -> Unit {
+  owner.failover.handoff_failed_at.set(key, now_ms)
+  owner.failover.handoff_skip_preturn.set(key, "skip")
+  if retain_in_flight { return }
+  let has_pending = match station_store::has_pending_db(db, key) {
+    Ok(v) => v
+    Err(_) => true
+  }
+  if has_pending {
+    match deliver_pending(w, s, engine, db, owner, only_keys=Some([key])) {
+      Err(e) => io_eprintln(w, e)
+      _ => ()
+    }
+    return
+  }
+  if turn == "" || owner.active.contains(key) { return }
+  match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(full_srow)) if sql_db::row_val(full_srow, "archived_at") is Null && !handoff_ws_is_inactive(text_column(full_srow, "ws")) => {
+      let _ = owner.failover.handoff_skip_preturn.remove(key)
+      let mut tid = if threads.length() > 0 && threads[0].thread_id > 0L {
+        threads[0].thread_id
+      } else if fallback_tid > 0L {
+        fallback_tid
+      } else {
+        0L
+      }
+      if tid <= 0L {
+        match db.first("SELECT thread FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)]) {
+          Ok(Some(tr)) => tid = int_column(tr, "thread")
+          _ => ()
+        }
+      }
+      if is_missing_or_disabled_profile_error(error_msg) {
+        match try_switch_missing_profile_locally(Some(w), db, owner, full_srow, key, now_ms, allow_cross_station=false) {
+          Some(updated) => {
+            if tid > 0L {
+              match resume_turn_checked(w, s, engine, db, owner, updated, key, tid, station_drivers::GO_ON_AFTER_FAILOVER, fail_on_plan_err=false) {
+                Ok(_) => ()
+                Err((_, e)) => io_eprintln(w, "sessions: waiting_timers local billed fallback resume failed (" + key + "): " + e)
               }
-              _ => ()
             }
+            return
           }
+          None => ()
+        }
+      }
+      if tid > 0L {
+        let user_err = if is_missing_or_disabled_profile_error(error_msg) {
+          format_missing_profile_user_error(Some(w), data, key, text_column(full_srow, "runtime"), text_column(full_srow, "profile"), error_msg)
+        } else if error_msg != "" {
+          error_msg
+        } else {
+          fallback_error
+        }
+        if post_retry_failure_notice_checked(w, db, key, tid, user_err, fail_kind=fail_kind, language=Some(host_upkeep::config_lang(w, data)), failed_turn=turn).is_ok() {
+          told_rows(owner, [comma_session_row(key)])
         }
       }
     }
+    _ => ()
   }
 }

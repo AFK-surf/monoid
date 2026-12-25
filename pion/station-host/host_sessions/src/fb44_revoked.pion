@@ -519,6 +519,7 @@ fn handle_open_failure_failover_outcome(
   if !has_name(tried, prof_id) { tried.push(prof_id) }
   if is_missing_or_disabled_profile_error(err) {
     let skip_mark = owner.failover.handoff_skip_preturn.get(key).unwrap_or("")
+    if skip_mark == "skip" { let _ = owner.failover.handoff_skip_preturn.remove(key) }
     let finish_local_switch = fn(updated : Map[String, base_codec::Json]) -> OpenFailoverOutcome {
       // Respect account concurrency caps when the rescued profile is currently full: enqueue on
       // `cap_queue` and settle the unstarted turn instead of bypassing the cap via `begin_failover`.

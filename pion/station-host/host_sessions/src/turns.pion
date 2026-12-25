@@ -823,21 +823,34 @@ fn post_retry_failure_notice_in_tx(t : sql_db::Db, key : String, thread : Int64,
   let profile = match t.first("SELECT profile FROM sessions WHERE key=?1", [base_codec::json_str(key)])? { Some(r) => optional(text_column(r, "profile")); None => None }
   let (text, notice) = failed_turn_notice_payload(err, words=language, kind=fail_kind, profile~)
   let tid = sql_db::int64_to_json(thread)
-  let latest = t.first("SELECT author_kind,text FROM entries WHERE thread=?1 ORDER BY n DESC LIMIT 1",[tid])?
-  match latest {
-    Some(r) if text_column(r,"author_kind") == "station" && text_column(r,"text") == text => return Ok(())
-    _ => ()
-  }
-  let duplicate = t.first("SELECT 1 FROM (SELECT outcome,about_thread,about_n FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL ORDER BY started_at DESC,rowid DESC LIMIT 1) p JOIN entries e ON e.thread=p.about_thread AND e.n=p.about_n WHERE p.outcome='failed' AND e.thread=?2 AND e.author_kind='station' AND e.text=?3 AND NOT EXISTS (SELECT 1 FROM entries newer WHERE newer.thread=e.thread AND newer.n>e.n AND newer.author_kind!='station')",[base_codec::json_str(key),tid,base_codec::json_str(text)])?
-  if duplicate.is_some() { return Ok(()) }
-  let (n, ts) = station_says_in_tx(t, key, thread, text, now, notice=Some(notice))?
-  if failed_turn != "" {
-    let detail = if err != "" && err != "other: session_cap" { err } else { "other: handoff_failed" }
-    let _ = t.run(
+  let bind_failed_turn = fn(n : Int64, ts : String) -> Result[Unit, sql_db::SqlError] {
+    if failed_turn == "" { return Ok(()) }
+    let detail = failure_detail(fail_kind, if err != "" && err != "other: session_cap" { err } else { "handoff_failed" }, ran=false)
+    let _ = t.run_outflow_session(
       "UPDATE turns SET outcome='failed', detail=?2, about_thread=?3, about_n=?4, about_ts=?5 WHERE id=?1 AND session_key=?6 AND outcome='aborted'",
       [base_codec::json_str(failed_turn), base_codec::json_str(detail), tid, sql_db::int64_to_json(n), base_codec::json_str(ts), base_codec::json_str(key)],
+      key,
     )?
+    Ok(())
   }
+  let latest = t.first("SELECT n,ts,author_kind,text FROM entries WHERE thread=?1 ORDER BY n DESC LIMIT 1",[tid])?
+  match latest {
+    Some(r) if text_column(r,"author_kind") == "station" && text_column(r,"text") == text => {
+      bind_failed_turn(int_column(r, "n"), text_column(r, "ts"))?
+      return Ok(())
+    }
+    _ => ()
+  }
+  let duplicate = t.first("SELECT e.n,e.ts FROM (SELECT outcome,about_thread,about_n FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL ORDER BY started_at DESC,rowid DESC LIMIT 1) p JOIN entries e ON e.thread=p.about_thread AND e.n=p.about_n WHERE p.outcome='failed' AND e.thread=?2 AND e.author_kind='station' AND e.text=?3 AND NOT EXISTS (SELECT 1 FROM entries newer WHERE newer.thread=e.thread AND newer.n>e.n AND newer.author_kind!='station')",[base_codec::json_str(key),tid,base_codec::json_str(text)])?
+  match duplicate {
+    Some(r) => {
+      bind_failed_turn(int_column(r, "n"), text_column(r, "ts"))?
+      return Ok(())
+    }
+    None => ()
+  }
+  let (n, ts) = station_says_in_tx(t, key, thread, text, now, notice=Some(notice))?
+  bind_failed_turn(n, ts)?
   Ok(())
 }
 

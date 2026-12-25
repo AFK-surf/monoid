@@ -359,7 +359,7 @@ fn handoff_connect_is_routed(
     }
     if removed_claim_routed == Some(true) { return true }
     let low = station_common::ascii_lower(cid)
-    low.starts_with("feishu") || low.starts_with("slack")
+    low.starts_with("feishu") || low.starts_with("slack") || low.starts_with("lark")
   }
   if !claim_removed {
     match local_connect_entry(data, cid) {
