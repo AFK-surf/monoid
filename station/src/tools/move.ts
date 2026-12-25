@@ -5,11 +5,12 @@
 // needs no card: it pauses for seconds and moving it back undoes it.
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Refused } from "../mesh/bus.ts";
 import { managesStation } from "../mesh/credential.ts";
 import { productName, stationLang, tr } from "../ops/i18n.ts";
+import { log } from "../ops/log.ts";
 import type { CardAt } from "../parts.ts";
 import type { Need } from "../move/module.ts";
 import type { Outcome, Plan, Scheduler, Selection } from "../move/scheduler.ts";
@@ -104,22 +105,40 @@ export const ANSWER_SOON_MS = 20_000;
 export class MoveAsks {
   readonly #d: MoveAsksDeps;
   #asks: Ask[];
-  #running: Promise<unknown> | null = null;
+  readonly #running = new Set<Promise<unknown>>();
   /// A chat's station_move answers still to be told it (`#soon`).
   readonly #later = new Set<Promise<unknown>>();
+  /// Serialized writes to `<data>/move/asks.json` so concurrent updates never overwrite newer state.
+  #saving: Promise<void> = Promise.resolve();
 
   constructor(d: MoveAsksDeps) {
     this.#d = d;
     try {
-      this.#asks = JSON.parse(readFileSync(join(d.data, "move", "asks.json"), "utf8")) as Ask[]; // sync: read once, before the station serves
+      const parsed: unknown = JSON.parse(readFileSync(join(d.data, "move", "asks.json"), "utf8")); // sync: read once, before the station serves
+      this.#asks = Array.isArray(parsed) ? (parsed as Ask[]) : [];
     } catch {
       this.#asks = [];
     }
   }
 
   async settle(): Promise<void> {
-    await this.#running?.catch(() => {});
-    await Promise.all([...this.#later]);
+    while (this.#running.size > 0 || this.#later.size > 0) {
+      await Promise.all([...this.#running, ...this.#later]);
+    }
+    await this.#saving.catch(() => {});
+  }
+
+  #notify(session: string, text: string): void {
+    try {
+      this.#d.notify(session, text);
+    } catch (error) {
+      log.warn("move", "failed to notify chat of move outcome", { session, error: (error as Error).message });
+    }
+  }
+
+  #trackRun(run: Promise<unknown>): void {
+    const tracked = run.finally(() => this.#running.delete(tracked));
+    this.#running.add(tracked);
   }
 
   /// `work`'s answer for chat `session` (null: another station asked) if it comes soon (`soon`), else that it is under
@@ -130,8 +149,8 @@ export class MoveAsks {
     const first = await this.#d.soon(run);
     if (first !== null) return first.value;
     const told = run.then(
-      (v) => this.#d.notify(session, `station_move ${what} ended: ${typeof v?.say === "string" ? v.say : JSON.stringify(v)}`),
-      (e) => this.#d.notify(session, `station_move ${what} did not go: ${(e as Error).message}`),
+      (v) => this.#notify(session, `station_move ${what} ended: ${typeof v?.say === "string" ? v.say : JSON.stringify(v)}`),
+      (e) => this.#notify(session, `station_move ${what} did not go: ${(e as Error).message}`),
     ).finally(() => this.#later.delete(told));
     this.#later.add(told);
     return { underWay: true, say: `station_move ${what} is still under way: its answer is told in this chat once it ends. Do not ask again; end your turn waiting (status shows where each item stands meanwhile).` };
@@ -349,15 +368,15 @@ export class MoveAsks {
     const confirmed = skipAccountsChoice || choiceConfirms(option, a.confirm ?? defaultConfirm, optionId);
     if (!confirmed) {
       a.state = "declined";
-      void this.#save();
-      this.#d.notify(a.session, `${viewer.email} chose ${option.trim()} on the card: nothing was moved.`);
+      this.#saveQuiet();
+      this.#notify(a.session, `${viewer.email} chose ${option.trim()} on the card: nothing was moved.`);
       return;
     }
     const skipModules = [...(a.skipModules ?? [])];
     if (skipAccountsChoice && !skipModules.includes("accounts")) skipModules.push("accounts");
     const follow = skipModules.includes("jobs") ? undefined : ["jobs"];
     a.state = "confirmed";
-    void this.#save();
+    this.#saveQuiet();
     if (isItem) {
       this.#d.setWait?.(a.wait !== false);
       const sel: Selection = {
@@ -367,24 +386,39 @@ export class MoveAsks {
       const verb = a.back ? "back here from" : "moved to";
       const label = a.back ? `moving account ${a.item} back from ${a.toName}` : `moving account ${a.item} to ${a.toName}`;
       const run = a.back ? this.#d.scheduler.back(a.ws, a.to, sel, viewer.email) : this.#d.scheduler.move(a.ws, a.to, sel, viewer.email);
-      this.#running = run.then(
-        (out) => this.#d.notify(a.session, `${viewer.email} confirmed ${label}. ${outcomeWords(out, verb, a.toName)}`),
-        (e) => this.#d.notify(a.session, `${viewer.email} confirmed ${label}, but it did not begin: ${(e as Error).message}`),
-      );
+      this.#trackRun(run.then(
+        (out) => this.#notify(a.session, `${viewer.email} confirmed ${label}. ${outcomeWords(out, verb, a.toName)}`),
+        (e) => this.#notify(a.session, `${viewer.email} confirmed ${label}, but it did not begin: ${(e as Error).message}`),
+      ));
       return;
     }
-    this.#running = this.#d.scheduler.move(a.ws, a.to, { all: true, ...(skipModules.length > 0 ? { skipModules } : {}), ...(follow !== undefined ? { follow } : {}), askHistory: true, ...(a.history !== undefined ? { history: a.history } : {}) }, viewer.email).then(
-      (out) => this.#d.notify(a.session, `${viewer.email} confirmed moving everything to ${a.toName}. ${outcomeWords(out, "moved to", a.toName)}`),
-      (e) => this.#d.notify(a.session, `${viewer.email} confirmed moving everything to ${a.toName}, but it did not begin: ${(e as Error).message}`),
-    );
+    this.#trackRun(this.#d.scheduler.move(a.ws, a.to, { all: true, ...(skipModules.length > 0 ? { skipModules } : {}), ...(follow !== undefined ? { follow } : {}), askHistory: true, ...(a.history !== undefined ? { history: a.history } : {}) }, viewer.email).then(
+      (out) => this.#notify(a.session, `${viewer.email} confirmed moving everything to ${a.toName}. ${outcomeWords(out, "moved to", a.toName)}`),
+      (e) => this.#notify(a.session, `${viewer.email} confirmed moving everything to ${a.toName}, but it did not begin: ${(e as Error).message}`),
+    ));
   }
 
-  async #save(): Promise<void> {
-    const path = join(this.#d.data, "move", "asks.json");
-    await mkdir(dirname(path), { recursive: true });
-    const tmp = `${path}.${randomBytes(4).toString("hex")}.tmp`;
-    await writeFile(tmp, JSON.stringify(this.#asks));
-    await rename(tmp, path);
+  #save(): Promise<void> {
+    const write = this.#saving.catch(() => {}).then(async () => {
+      const path = join(this.#d.data, "move", "asks.json");
+      await mkdir(dirname(path), { recursive: true });
+      const tmp = `${path}.${randomBytes(4).toString("hex")}.tmp`;
+      try {
+        await writeFile(tmp, JSON.stringify(this.#asks));
+        await rename(tmp, path);
+      } catch (error) {
+        await rm(tmp, { force: true }).catch(() => {});
+        throw error;
+      }
+    });
+    this.#saving = write;
+    return write;
+  }
+
+  #saveQuiet(): void {
+    void this.#save().catch((error) => {
+      log.warn("move", "failed to save move confirmation cards", { error: (error as Error).message });
+    });
   }
 }
 
