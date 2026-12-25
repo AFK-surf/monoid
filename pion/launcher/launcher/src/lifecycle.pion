@@ -87,6 +87,8 @@ struct State {
   mut heal_retry_delay : Int64
   // When a trial last held, `never` with a new release: what fails again soon after goes on from the wait it had.
   mut healed_at : Int64
+  // Which release that was (`release_name`).
+  mut healed_identity : String
   mut heal_installing : Bool
   mut heal_install_deadline : Int64
   mut heal_poll : Int64
@@ -134,7 +136,7 @@ fn publish(w : World, s : State) -> Unit {
   if can_publish(s) {
     let a = s.current
     a.taken = true
-    if a.heal_trial { clear_heal(s) } else { reset_heal(s) }
+    if a.heal_trial { clear_heal(s) } else { serve_again(s, a.engine, now()) }
     if a.trial && !a.heal_trial { resumed(w, s, a) }
     s.mesh_since = never
     s.mesh_ready = never

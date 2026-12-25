@@ -105,6 +105,91 @@ test "same-version trials keep the breaker through publication and back off inde
   forget(run + "launcher-events.jsonl")
 }
 
+test "a release that healed and crashes again keeps its wait, another release starts from the first" (w : World) {
+  let base = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/heal-again-" + pid().to_string()
+  let run = base + "/run/"
+  debug_assert(fs_mkdir_p(w, run), "mkdir")
+  let c = Config::{ app : base + "/app", data : base, run : run, raw : [], cache : [], latch : "", durable : false }
+  let e = Engine::{ program : "", kind : "pion", version : "0.1.16818", key : "bad" }
+  let serving = fn(s : State, e : Engine) -> Child {
+    let a = child(101, -1, e, now(), never)
+    a.ready = now()
+    a.admin = 1
+    a.mcp = 2
+    a.version = e.version
+    s.current = a
+    a
+  }
+  // (the first try held after two waits: the next one is four times the first)
+  let healed = fn() -> State {
+    let s = initial(c, fixture().ports, times(w), "", never)
+    s.heal_retry_delay = 240000L
+    let a = serving(s, e)
+    a.heal_trial = true
+    publish(w, s)
+    finish_heal_retry(w, s, a)
+    ended(w, s, a, now(), 1)
+    debug_assert(s.history.length() == 1 && s.current.id == 0 && s.restart != never, "one crash: started again")
+    s
+  }
+  let next_wait = fn(s : State) -> Int64 {
+    let t = now()
+    enter_self_heal(w, s, t)
+    s.heal_retry_at - t
+  }
+  let s = healed()
+  let since = s.healed_at
+  let _ = serving(s, e)
+  publish(w, s)
+  debug_assert(s.current.taken && s.healed_at == since && s.heal_retry_at == never && s.heal_at == never && s.heal_delay == 60000L, "the same release")
+  debug_assert(next_wait(s) == 240000L && s.heal_retry_delay == 480000L, "goes on from the wait it had")
+  let kept = healed()
+  let _ = serving(kept, Engine::{ program : "", kind : "pion-prev", version : "0.1.16817", key : "good" })
+  publish(w, kept)
+  debug_assert(next_wait(kept) == 240000L, "the last good one served between")
+  for other in [Engine::{ program : "", kind : "pion", version : "0.1.16819", key : "new" }, Engine::{ program : "", kind : "pion", version : "0.1.16818", key : "built again" }] {
+    let fresh = healed()
+    let _ = serving(fresh, other)
+    publish(w, fresh)
+    debug_assert(fresh.healed_at == never && fresh.healed_identity == "" && next_wait(fresh) == 60000L, "another release: " + release_name(other))
+  }
+  let held = healed()
+  held.healed_at = now() - heal_retry_cap(held)
+  let _ = serving(held, e)
+  publish(w, held)
+  debug_assert(held.healed_at == never && next_wait(held) == 60000L, "held for an hour")
+  for name in ["station.json", "launcher-events.jsonl"] { forget(run + name) }
+}
+
+// The release before is back, with no Pion this launcher can start and a launcher of its own.
+test "a release put back while the launcher waits is given to its own launcher" (w : World) {
+  let base = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/heal-back-" + pid().to_string()
+  let run = base + "/run/"
+  let c = Config::{ app : base + "/app", data : base, run : run, raw : [], cache : [], latch : "", durable : false }
+  let theirs = release_launcher(c)
+  debug_assert(fs_mkdir_p(w, run) && fs_mkdir_p(w, base + "/app/mesh/target/release"), "mkdir")
+  let waiting = fn() -> State {
+    let s = initial(c, fixture().ports, times(w), "this one", never)
+    launch(w, s, false)
+    debug_assert(s.heal_at != never && !s.stopping, "nothing to run")
+    s.heal_at = never
+    s
+  }
+  let s = waiting()
+  heal_tick(w, s, s.heal_retry_at)
+  debug_assert(!s.giving && !s.stopping && s.heal_retry_at != never, "no launcher there: it waits on")
+  debug_assert(put(theirs, "theirs"), "the release before")
+  heal_tick(w, s, s.heal_retry_at)
+  debug_assert(s.giving && s.stopping, "given back at the next try, with no signal")
+  let installed = waiting()
+  installed.heal_installing = true
+  debug_assert(put(run + "update.exit", "0\n"), "the installer ended")
+  heal_tick(w, installed, installed.heal_retry_at)
+  debug_assert(installed.giving && installed.stopping, "given back as the installer ends")
+  for name in ["update.exit", "station.json", "launcher-events.jsonl"] { forget(run + name) }
+  forget(theirs)
+}
+
 test "nothing to run: tried again after a minute, then after twice as long each time, an hour at most" (w : World) {
   let tm = times(w)
   let s = initial(fixture().c, fixture().ports, tm, "", never)

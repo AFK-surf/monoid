@@ -7,7 +7,7 @@
 // A crash is a SIGKILL to the station's process, once /proc says it is this launcher's child.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, truncateSync, watch, writeFileSync } from "node:fs";
+import { type FSWatcher, appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, truncateSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -77,7 +77,11 @@ class Machine {
 
   /// `f`'s answer once it has one, looked at again as the launcher says something or a file of its run directory changes.
   async when<T>(what: string, f: () => T | false | null | undefined | "" | 0): Promise<T> {
-    const seen = [this.run, join(this.run, "pion-last-good")].filter(existsSync).map((dir) => watch(dir, () => this.look()));
+    const seen = new Map<string, FSWatcher>();
+    // (a directory made meanwhile is watched before it is read, so nothing put in it is missed)
+    const follow = () => {
+      for (const dir of [this.run, join(this.run, "pion-last-good")]) if (!seen.has(dir) && existsSync(dir)) seen.set(dir, watch(dir, () => this.look()));
+    };
     try {
       return await new Promise<T>((resolve, reject) => {
         const give = (error: Error | null, value?: T) => {
@@ -86,6 +90,7 @@ class Machine {
           if (error) reject(error); else resolve(value!);
         };
         const check = () => {
+          follow();
           const value = f();
           if (value) give(null, value);
           else if (this.child?.exitCode !== null) give(new Error(`the launcher ended before: ${what}\n${this.tail()}`));
@@ -96,7 +101,7 @@ class Machine {
         check();
       });
     } finally {
-      for (const w of seen) w.close();
+      for (const w of seen.values()) w.close();
     }
   }
 

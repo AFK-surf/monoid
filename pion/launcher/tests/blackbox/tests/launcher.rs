@@ -712,6 +712,39 @@ fn an_idle_launcher_gives_a_release_without_a_pion_to_its_own_launcher() {
 }
 
 #[test]
+fn a_strict_idle_launcher_gives_a_release_without_a_pion_to_its_own_launcher() {
+    let mut station = Station::new_no_node("givestrict");
+    let latch = station.data.join("run/engine-circuit-breaker.json");
+    std::fs::create_dir_all(latch.parent().unwrap()).unwrap();
+    std::fs::write(&latch, r#"{"trippedAtMs":1,"reason":"test","pionVersion":"0.1.1","fallbackEngine":"none"}"#).unwrap();
+    let mut command = station.command("heal_backoff=3600000,heal_retry=3600000,heal_retry_max=3600000");
+    station.launcher = Some(spawn(command.env("STILLFAIL_STATION_ENGINE_STRICT", "1").args(station.run_args())));
+    waits_to_heal(&station, 1);
+    // (with nothing held any more, a strict launcher finds no engine at all, not `none`)
+    std::fs::remove_file(&latch).unwrap();
+    let ran = station.dir.join("ran");
+    release_launcher(&station, &format!("[ \"$1\" = handoff-version ] || echo \"$@\" >> '{}'\nexit 0\n", ran.display()));
+    station.signal(libc::SIGUSR2);
+    assert!(station.wait().success(), "it became the release's launcher, which ended");
+    assert_eq!(std::fs::read_to_string(&ran).unwrap(), station.run_args().join(" ") + "\n");
+    assert!(station.file("handoff-failed").is_none());
+}
+
+#[test]
+fn a_release_s_launcher_that_does_not_run_is_named() {
+    let mut station = Station::new_no_node("givenot");
+    station.start("heal_backoff=3600000,heal_retry=3600000,heal_retry_max=3600000");
+    waits_to_heal(&station, 1);
+    let release = station.app.join("mesh/target/release/stillfail-station");
+    std::fs::create_dir_all(release.parent().unwrap()).unwrap();
+    std::fs::write(&release, "not a program").unwrap();
+    station.signal(libc::SIGUSR2);
+    assert_eq!(station.wait().code(), Some(1));
+    let log = std::fs::read_to_string(station.dir.join("launcher.log")).unwrap();
+    assert!(log.contains(&format!("cannot execute {}", release.display())), "{log}");
+}
+
+#[test]
 #[ignore = "side: no gap on real ports while real processes hand over is a matter of real timing"]
 fn sigusr2_hands_over_to_a_new_node_with_no_gap_on_the_ports() {
     let mut station = Station::new("nogap");

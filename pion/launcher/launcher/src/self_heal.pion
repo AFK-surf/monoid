@@ -23,6 +23,20 @@ fn reset_heal(s : State) -> Unit {
   s.heal_retry_at = never
   s.heal_retry_delay = s.times.heal_retry
   s.healed_at = never
+  s.healed_identity = ""
+}
+
+fn release_name(e : Engine) -> String { e.version + ":" + e.key }
+
+// A station took over, not on trial. The release that healed a short time ago keeps the wait it had: it is the same one
+// started again after a crash, and each crash would else start the wait over. So does the last good one, which serves
+// only because that release crashed. Any other release starts from the first wait.
+fn serve_again(s : State, e : Engine, t : Int64) -> Unit {
+  if s.healed_at != never && t - s.healed_at < heal_retry_cap(s) && (e.kind == "pion-prev" || s.healed_identity == release_name(e)) {
+    clear_heal(s)
+    s.heal_retry_at = never
+    s.heal_delay = s.times.heal_backoff
+  } else { reset_heal(s) }
 }
 
 fn heal_retry_cap(s : State) -> Int64 {
@@ -68,7 +82,7 @@ fn replace_idle(w : World, s : State, upgrade : Bool) -> Bool {
   s.restart = never
   forget(s.c.run + "handoff-failed")
   let e = station(w, s.c, "run")
-  if e.kind == "none" && give_back(s) { return true }
+  if (e.kind == "" || e.kind == "none") && give_back(s) { return true }
   if e.kind == "" || e.kind == "none" {
     failure(w, s, "cannot run stillfail-station-pion after update")
     enter_self_heal(w, s, now())
@@ -86,6 +100,7 @@ fn finish_heal_retry(w : World, s : State, a : Child) -> Unit {
   reset_heal(s)
   s.heal_retry_delay = wait
   s.healed_at = now()
+  s.healed_identity = release_name(a.engine)
   info("Pion " + a.engine.version + " is stable after self-heal")
   event(w, s, "engine_self_heal_recovered", "\"pionVersion\":" + quote(a.engine.version))
 }
@@ -117,6 +132,8 @@ fn retry_self_heal(w : World, s : State, t : Int64) -> Unit {
   }
   match select_retry_pion(w, s.c) {
     Err(reason) => {
+      // (a release put back with no signal to say so)
+      if give_back(s) { return }
       report_retry_failure(w, s, t, normal.version, reason)
       if s.heal_at == never { enter_self_heal(w, s, t) }
     }
@@ -251,6 +268,7 @@ fn heal_tick(w : World, s : State, t : Int64) -> Unit {
       if read(w, exit_file).trim() == "0" {
         reset_heal(s)
         c.cache = []
+        if give_back(s) { return }
         launch(w, s, false)
       } else { heal_failed(w, s, "installer exited unsuccessfully") }
     } else if t >= s.heal_install_deadline {
