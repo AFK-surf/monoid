@@ -2579,9 +2579,6 @@ export class Accounts {
       this.deps.loginBack?.(id);
     }
     const profile = this.profile(id);
-    if (profile && localClaude(profile) && profile.machine !== true) {
-      void clearClaudeGroveDisabled(profile.home, this.urls.anthropic);
-    }
     // A completed Codex sign-in replaces the login which the provider refused. If the allowance service happens to be
     // unreachable now, keep the new sign-in's status; a new refusal will mark it again.
     if (profile?.runtime === "codex" && accessKind(profile) === "subscription") {
@@ -2612,6 +2609,9 @@ export class Accounts {
         } catch (e) {
           log.warn("accounts", "could not replace the codex app-server after sign-in", { profile: id, error: (e as Error).message });
         }
+      }
+      if (profile && localClaude(profile) && profile.machine !== true) {
+        await clearClaudeGroveDisabled(profile.home, this.urls.anthropic);
       }
       try {
         await this.check(id, stationLang(), false, false, false, false, true);
@@ -4056,9 +4056,15 @@ export class Accounts {
         this.claudeDue.delete(id);
         continue;
       }
-      if (at <= now && !this.quotaBusy.has(id) && !this.quotaBackedOff(id, now)) {
-        this.claudeDue.delete(id);
-        ready.push(id);
+      if (at <= now) {
+        if (this.quotaBusy.has(id)) {
+          this.claudeDue.delete(id);
+        } else if (this.quotaBackedOff(id, now)) {
+          this.claudeDue.set(id, this.quotaBackoff.get(id)!.retryAt);
+        } else {
+          this.claudeDue.delete(id);
+          ready.push(id);
+        }
       }
     }
     if (ready.length === 1 && now - expectedAt <= CLAUDE_WAKE_JUMP_MS) {

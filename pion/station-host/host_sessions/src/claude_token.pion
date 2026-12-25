@@ -322,6 +322,24 @@ fn claude_grove_is_skipped(key : String, now_mono_ms : Int64 = clock_monotonic_u
   skipped
 }
 
+// Checks whether a background check should skip `/api/oauth/account/settings`: preserves an existing in-memory cache
+// entry (permanent disabled or 10m 4xx backoff without upgrading backoff to permanent) and promotes a verified on-disk
+// marker to in-memory disabled.
+fn claude_grove_skip_background(
+  grove_key : String,
+  grove_home : String,
+  origin : String,
+  grove_fp : String,
+  now_mono_ms : Int64 = clock_monotonic_us() / 1000L,
+) -> Bool {
+  if claude_grove_is_skipped(grove_key, now_mono_ms) { return true }
+  if claude_grove_is_disabled_on_disk(grove_home, origin, grove_fp) {
+    claude_grove_record(grove_key, GroveDisabled, now_mono_ms)
+    return true
+  }
+  false
+}
+
 fn claude_grove_record(key : String, outcome : ClaudeGroveOutcome, now_mono_ms : Int64 = clock_monotonic_us() / 1000L) -> Unit {
   CLAUDE_GROVE_CACHE.with_lock(fn(m : Map[String, Int64]) -> Unit {
     match outcome {
@@ -931,8 +949,7 @@ fn claude_subscription_check(
     },
     live_profile=Some(fn(tok : String) -> (String, String, String) { claude_profile_live(w, stop, data, tok, claude_version=ver, profile_id=profile_id) }),
     ensure_privacy=fn(tok : String) -> Unit {
-      if skip_grove_if_known && (claude_grove_is_skipped(grove_key) || claude_grove_is_disabled_on_disk(grove_home, origin, grove_fp)) {
-        claude_grove_record(grove_key, GroveDisabled)
+      if skip_grove_if_known && claude_grove_skip_background(grove_key, grove_home, origin, grove_fp) {
         return
       }
       let outcome = ensure_claude_grove_disabled(w, stop, data, tok, claude_version=ver, profile_id=profile_id)

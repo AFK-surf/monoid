@@ -5,10 +5,15 @@ import { test, type TestContext } from "node:test";
 import { Accounts, type AccountsDeps } from "../src/accounts/index.ts";
 import { checkConfig } from "../src/accounts/check.ts";
 import {
+  CLAUDE_GROVE_BACKOFF_MS,
   claudeGroveAccountFingerprint,
+  claudeGroveCacheKey,
+  claudeGroveSkipBackground,
   clearClaudeGroveDisabled,
   isClaudeGroveDisabledOnDisk,
+  isClaudeGroveSkipped,
   markClaudeGroveDisabledOnDisk,
+  recordClaudeGroveOutcome,
 } from "../src/accounts/profiles.ts";
 import { parseQuotaRetryAfterMs } from "../src/accounts/quota.ts";
 import { ConfigFile } from "../src/ops/config.ts";
@@ -350,6 +355,15 @@ test("disableClaudeGrove marker is bound to account fingerprint, invalidates on 
   assert.equal(await isClaudeGroveDisabledOnDisk(home, origin, fpB), true);
   await clearClaudeGroveDisabled(home, origin);
   assert.equal(await isClaudeGroveDisabledOnDisk(home, origin, fpB), false, "cleared marker misses");
+
+  // Background check hitting a 10m 4xx backoff must preserve backoff TTL (never upgrade to permanent disabled).
+  const keyB = claudeGroveCacheKey(origin, home, fpB);
+  const t0 = 1_800_000_000_000;
+  recordClaudeGroveOutcome(keyB, "backoff", t0);
+  assert.equal(await claudeGroveSkipBackground(keyB, home, origin, fpB, t0 + 60_000), true, "skipped during 10m backoff");
+  assert.equal(isClaudeGroveSkipped(keyB, t0 + CLAUDE_GROVE_BACKOFF_MS - 1), true, "still backed off before 10m");
+  assert.equal(isClaudeGroveSkipped(keyB, t0 + CLAUDE_GROVE_BACKOFF_MS), false, "backoff expires at 10m (not permanent)");
+  assert.equal(await claudeGroveSkipBackground(keyB, home, origin, fpB, t0 + CLAUDE_GROVE_BACKOFF_MS), false, "retryable after 10m");
 });
 
 test("Claude standing TTL (2h) preserves ok reading on first 429/5xx at 45m, expires past 2h", async (t) => {

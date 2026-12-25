@@ -510,10 +510,7 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
       const groveHome = o.machine ? null : o.home;
       const fp = await claudeGroveAccountFingerprint(groveHome);
       const groveKey = claudeGroveCacheKey(urls.anthropic, groveHome, fp);
-      const skipKnown = o.background === true && (isClaudeGroveSkipped(groveKey) || (await isClaudeGroveDisabledOnDisk(groveHome, urls.anthropic, fp)));
-      if (skipKnown) {
-        recordClaudeGroveOutcome(groveKey, "disabled");
-      } else {
+      if (!(o.background === true && (await claudeGroveSkipBackground(groveKey, groveHome, urls.anthropic, fp)))) {
         const outcome = await disableClaudeGrove(urls, activeToken, claudeVersion, o.os);
         recordClaudeGroveOutcome(groveKey, outcome);
         if (outcome === "disabled") await markClaudeGroveDisabledOnDisk(groveHome, urls.anthropic, fp);
@@ -920,6 +917,24 @@ export function isClaudeGroveSkipped(key: string, now: number = wall.now()): boo
   if (until === undefined) return false;
   if (until === Infinity || now < until) return true;
   claudeGroveCache.delete(key);
+  return false;
+}
+
+/// Checks whether a background `check` should skip `/api/oauth/account/settings`: preserves an existing in-memory
+/// cache entry (permanent `disabled` or 10m 4xx `backoff` without upgrading backoff to permanent) and promotes a
+/// verified on-disk marker to in-memory `disabled`.
+export async function claudeGroveSkipBackground(
+  groveKey: string,
+  groveHome: string | null,
+  anthropicOrigin: string,
+  fp: string | null,
+  now: number = wall.now(),
+): Promise<boolean> {
+  if (isClaudeGroveSkipped(groveKey, now)) return true;
+  if (await isClaudeGroveDisabledOnDisk(groveHome, anthropicOrigin, fp)) {
+    recordClaudeGroveOutcome(groveKey, "disabled", now);
+    return true;
+  }
   return false;
 }
 

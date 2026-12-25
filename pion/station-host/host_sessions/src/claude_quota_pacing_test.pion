@@ -183,6 +183,14 @@ test "claude-pacing: grove disabled marker is bound to account fingerprint, inva
   claude_grove_clear_for_home(home)
   debug_assert(!claude_grove_is_skipped(key_b), "evicted from memory")
   debug_assert(!claude_grove_is_disabled_on_disk(home, origin, fp_b), "deleted from disk")
+
+  // Background check hitting a 10m 4xx backoff must preserve backoff TTL (never upgrade to permanent 0L).
+  let t0 = 1000000L
+  claude_grove_record(key_b, GroveBackoff, t0)
+  debug_assert(claude_grove_skip_background(key_b, home, origin, fp_b, t0 + 60000L), "skipped during 10m backoff")
+  debug_assert(claude_grove_is_skipped(key_b, t0 + CLAUDE_GROVE_BACKOFF_MS - 1L), "still backed off before 10m")
+  debug_assert(!claude_grove_is_skipped(key_b, t0 + CLAUDE_GROVE_BACKOFF_MS), "backoff expires at 10m (not permanent)")
+  debug_assert(!claude_grove_skip_background(key_b, home, origin, fp_b, t0 + CLAUDE_GROVE_BACKOFF_MS), "retryable after 10m")
 }
 
 test "claude-pacing: submit_quota deduplicates in-flight Claude and preserves claude_due when pool is full" (w : World) {
