@@ -299,16 +299,20 @@ const startScrubAndDropCase = (): Promise<void> =>
     profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }],
   });
   const membership = { workspace: "w1", workspace_name: "Home", name: "a", peers: [{ id: a.id, name: "a", ips: [] as string[] }], grant_keys: grantKeys, joined: [] };
-  // The control plane: the second batch it is sent refused (400), every other taken.
+  // The control plane: the first batch of the launcher's lines refused (400), every other taken. (Not the second it is
+  // sent: the station's own lines go when they are said, in as many batches as that takes.)
   const attempts: Array<{ status: number; json: any }> = [];
+  const isLauncherLine = (r: any) => /^n\d+$/.test(r.body.stringValue);
   const sockets = new Set<WebSocket>();
   const server = httpServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
       if (req.method === "POST" && req.url === "/v1/telemetry/logs") {
-        const status = attempts.length === 1 ? 400 : 200;
-        attempts.push({ status, json: JSON.parse(Buffer.concat(chunks).toString("utf8")) });
+        const json = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        const refuse = json.resourceLogs[0].scopeLogs[0].logRecords.some(isLauncherLine) && !attempts.some((x) => x.status === 400);
+        const status = refuse ? 400 : 200;
+        attempts.push({ status, json });
         res.writeHead(status, { "content-type": "application/json" }).end("{}");
         return;
       }
@@ -359,8 +363,9 @@ const startScrubAndDropCase = (): Promise<void> =>
     const bodies = (x: { json: any }) => records(x).map((r) => r.body.stringValue as string);
     // Every launcher warning that waited has gone (or was refused) once the fatal error after them is accepted.
     const lastIn = (x: { json: any }) => bodies(x).includes("previous process ended with fatal error");
-    await given("the burst sent after a refused batch", () => attempts.length >= 3 && attempts.some((x) => x.status === 200 && lastIn(x) && x !== attempts[1]), station.err, 40000);
-    assert.equal(attempts[1]!.status, 400);
+    await given("the burst sent after a refused batch", () => attempts.some((x) => x.status === 200 && lastIn(x)), station.err, 40000);
+    const refusedAt = attempts.findIndex((x) => x.status === 400);
+    assert.ok(refusedAt >= 0);
     // Why it was not sent is said on stderr as Node's describeError says a plain error: its own words.
     await given("the refusal said", () => station.said().includes("WARN telemetry: the station's log not sent error=still.fail cloud answered 400\n"), station.err);
     // Each batch at most 500 lines, and the count of those let go.
@@ -379,9 +384,9 @@ const startScrubAndDropCase = (): Promise<void> =>
     assert.match(station.said(), / INFO station: station up/);
     assert.ok(attempts.flatMap(bodies).includes("station up"), "its own line sent beside them");
     // A refused batch is not sent again.
-    const refused = new Set(bodies(attempts[1]!).filter((b) => /^n\d+$/.test(b)));
+    const refused = new Set(bodies(attempts[refusedAt]!).filter((b) => /^n\d+$/.test(b)));
     assert.ok(refused.size > 0);
-    for (const x of attempts.slice(2)) for (const b of bodies(x)) assert.ok(!refused.has(b), `${b} sent again after it was refused`);
+    for (const x of attempts.slice(refusedAt + 1)) for (const b of bodies(x)) assert.ok(!refused.has(b), `${b} sent again after it was refused`);
     // What leaves, as Node's record of the same line says it (scrubbed home, email, keys, quoted text; numbers as
     // integers; severity), and the fatal error's words as Node scrubs them.
     const attrs = (r: any) => Object.fromEntries(r.attributes.map((x: any) => [x.key, x.value]));
@@ -440,6 +445,6 @@ const startScrubAndDropCase = (): Promise<void> =>
     return run;
   })());
 
-test("blackbox HTTP: what leaves is scrubbed of home, email, keys and quoted text, as Node's record says; a refused batch is dropped; past what the disk keeps the oldest go first, counted, in batches of 500", { skip, timeout: 60000 }, async () => {
+test("blackbox HTTP: what leaves is scrubbed of home, email, keys and quoted text, as Node's record says; a refused batch is dropped; past what waits the oldest go first, counted, in batches of 500", { skip, timeout: 60000 }, async () => {
   await startScrubAndDropCase();
 });
