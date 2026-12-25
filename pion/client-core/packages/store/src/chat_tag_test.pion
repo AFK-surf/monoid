@@ -162,16 +162,15 @@ test "replace_chat_index_with skips DROP when missing and emits bare DROP INDEX 
   chat_tag_must(ran[0] == "DROP INDEX chat_marks", "bare DROP INDEX chat_marks")
   chat_tag_must(ran[2] == "DROP INDEX chat_marked", "bare DROP INDEX chat_marked")
 
-  // Branch 4: chat_at_work lets go of the retired indexes there, once made.
+  // Branch 4: chat_at_work lets go of the retired index there, once made.
   ran.clear()
   db.present_indexes.set("chat_listed", true)
-  db.present_indexes.set("chat_project_active", true)
   match replace_chat_index_with(s, exec_ok, "chat_at_work", "CREATE INDEX IF NOT EXISTS chat_at_work ON chat (station, state)") {
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(_) => chat_tag_must(false, "chat_at_work replace ok")
   }
-  chat_tag_must(ran.length() == 3 && ran[0].starts_with("CREATE INDEX IF NOT EXISTS chat_at_work"), "chat_at_work made first")
-  chat_tag_must(ran[1] == "DROP INDEX chat_listed" && ran[2] == "DROP INDEX chat_project_active", "the retired dropped after")
+  chat_tag_must(ran.length() == 2 && ran[0].starts_with("CREATE INDEX IF NOT EXISTS chat_at_work"), "chat_at_work made first")
+  chat_tag_must(ran[1] == "DROP INDEX chat_listed", "the retired dropped after")
 }
 
 /// A check kept in `--release` builds too.

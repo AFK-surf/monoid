@@ -189,7 +189,7 @@ pub fn sql_chat_window_groups_active() -> String {
   "SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL THEN json_array(station, id, last_active, CASE WHEN e THEN json_array() ELSE o END, pinned_at) WHEN e THEN json_array(station, id, last_active) ELSE json_array(station, id, last_active, o) END) FROM (\n" +
   "        SELECT k.station, k.id, k.pinned_at, k.last_active, CASE WHEN k.ord = CAST(k.ord AS INTEGER) AND abs(k.ord) <= 9007199254740991 THEN CAST(k.ord AS INTEGER) WHEN k.ord = CAST(printf('%!.17g', k.ord) AS REAL) THEN printf('%!.17g', k.ord) END AS o,\n" +
   "          k.ord = -k.last_active AND k.last_active <> 0 AS e\n" +
-  "        FROM chat AS k INDEXED BY chat_recent\n" +
+  "        FROM chat AS k INDEXED BY chat_project_active\n" +
   "        WHERE k.archived = 0 AND coalesce(k.led, 0) = 0\n" +
   "          AND (k.pinned_at IS NOT NULL OR k.state IS NOT NULL OR coalesce(k.asks, 0) = 1 OR (k.mine = 1 AND k.unread = 1))\n" +
   "          AND coalesce(k.project, '') = coalesce(g.value, '') AND (?3 = 0 OR k.mine = 1) AND (?4 = 2 OR coalesce(k.hidden, 0) = ?4) AND (?5 = 0 OR k.watched = 1)\n" +
@@ -203,7 +203,7 @@ pub fn sql_chat_window_groups_active() -> String {
   "      SELECT -1, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL THEN json_array(station, id, last_active, CASE WHEN e THEN json_array() ELSE o END, pinned_at) WHEN e THEN json_array(station, id, last_active) ELSE json_array(station, id, last_active, o) END) FROM (\n" +
   "        SELECT k.station, k.id, k.pinned_at, k.last_active, CASE WHEN k.ord = CAST(k.ord AS INTEGER) AND abs(k.ord) <= 9007199254740991 THEN CAST(k.ord AS INTEGER) WHEN k.ord = CAST(printf('%!.17g', k.ord) AS REAL) THEN printf('%!.17g', k.ord) END AS o,\n" +
   "          k.ord = -k.last_active AND k.last_active <> 0 AS e\n" +
-  "        FROM chat AS k INDEXED BY chat_recent\n" +
+  "        FROM chat AS k INDEXED BY chat_project_active\n" +
   "        WHERE k.archived = 0 AND coalesce(k.led, 0) = 0\n" +
   "          AND (k.pinned_at IS NOT NULL OR k.state IS NOT NULL OR coalesce(k.asks, 0) = 1 OR (k.mine = 1 AND k.unread = 1))\n" +
   "          AND coalesce(k.project, '') = coalesce(?10, '') AND (?3 = 0 OR k.mine = 1) AND (?4 = 2 OR coalesce(k.hidden, 0) = ?4) AND (?5 = 0 OR k.watched = 1)\n" +

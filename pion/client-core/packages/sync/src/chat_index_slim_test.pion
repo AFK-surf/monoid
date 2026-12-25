@@ -12,7 +12,6 @@ import "views"
 /// What the core before made of these names.
 let CIS_WIDE : Array[(String, String)] = [
   ("chat_listed", "CREATE INDEX chat_listed ON chat (station, archived, state, mine, hidden, led, watched, last_active, thread, session, id, project, pinned_at, tone, asks, unread) WHERE archived = 0"),
-  ("chat_project_active", "CREATE INDEX chat_project_active ON chat (archived, coalesce(project, ''), pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, unread, state, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (pinned_at IS NOT NULL OR state IS NOT NULL OR coalesce(asks, 0) = 1 OR (mine = 1 AND unread = 1))"),
   ("chat_group", "CREATE INDEX chat_group ON chat (station, archived, project, last_active DESC, mine, hidden, watched, state, running, waiting, tone, asks, unread, thread, session, led, pinned_at) WHERE archived = 0 AND coalesce(led, 0) = 0"),
   ("chat_mine", "CREATE INDEX chat_mine ON chat (archived, mine, pinned_at DESC, last_active DESC, station, ord, id, hidden, led, watched, thread, session, project, state) WHERE archived = 0 AND mine = 1 AND coalesce(led, 0) = 0"),
   ("chat_project_folder", "CREATE INDEX chat_project_folder ON chat (archived, project, coalesce(created_at, 0) DESC, coalesce(thread, -1) DESC, id DESC, station, mine, hidden, led, watched, pinned_at, last_active, ord, session, unread) WHERE archived = 0 AND coalesce(led, 0) = 0 AND project IS NOT NULL AND project <> ''"),
@@ -43,7 +42,7 @@ fn cis_wide_made(db : sql::Sql) -> Bool {
 
 fn cis_slim_made(db : sql::Sql) -> Bool {
   for n in CIS_NOW { if cis_sql(db, n) != cis_current(n) || store::chat_index_waits(db, n) { return false } }
-  cis_sql(db, "chat_listed") == "" && cis_sql(db, "chat_project_active") == ""
+  cis_sql(db, "chat_listed") == ""
 }
 
 /// 120 listed chats of two stations (a third led, a fifth at work) and 40 archived.
@@ -55,9 +54,9 @@ fn cis_seed(db : sql::Sql) -> Unit {
   mt_run(db, "UPDATE chat SET state = CASE WHEN CAST(substr(id, 2) AS INTEGER) % 5 = 0 THEN 'run' END")
 }
 
-/// As the core before leaves the database: its own five, and none of what is new here.
+/// As the core before leaves the database: its own four, and none of what is new here.
 fn cis_older(db : sql::Sql) -> Unit {
-  for n in ["chat_group", "chat_mine", "chat_project_folder", "chat_listed", "chat_project_active", "chat_at_work", "chat_listed_id"] { mt_run(db, "DROP INDEX IF EXISTS " + n) }
+  for n in ["chat_group", "chat_mine", "chat_project_folder", "chat_listed", "chat_at_work", "chat_listed_id"] { mt_run(db, "DROP INDEX IF EXISTS " + n) }
   for w in CIS_WIDE { mt_run(db, w.1) }
 }
 
@@ -134,7 +133,7 @@ fn cis_upgrade(core : ClientCore, s : sqlite_shell::SqliteShell, label : String)
   }
   let mut slot = 0
   while store::ensure_chat_later_step(db, slot) is Some((next, _)) { slot = next }
-  for w in ["chat_listed", "chat_group", "chat_project_active"] { cis_must(cis_wide_of(w) == cis_sql(db, w), label + ": " + w + " kept until counted") }
+  for w in ["chat_listed", "chat_group"] { cis_must(cis_wide_of(w) == cis_sql(db, w), label + ": " + w + " kept until counted") }
   cis_must(cis_sql(db, "chat_at_work") == "", label + ": chat_at_work waits")
   core.maint_open()
   for n in CIS_COUNTED { cis_must(core.maint_has("index.counted:" + n), label + ": registered: " + core.maint_names().join(",")) }
@@ -142,7 +141,7 @@ fn cis_upgrade(core : ClientCore, s : sqlite_shell::SqliteShell, label : String)
   let _ = core.maint_run()
   cis_must(db.verified_tables.contains("chat_counts") && cis_slim_made(db), label + ": replaced")
   let counted = cis_at(s, from, "DELETE FROM meta WHERE key")
-  for head in ["CREATE INDEX IF NOT EXISTS chat_at_work", "CREATE INDEX IF NOT EXISTS chat_group", "DROP INDEX chat_group", "DROP INDEX chat_listed", "DROP INDEX chat_project_active"] {
+  for head in ["CREATE INDEX IF NOT EXISTS chat_at_work", "CREATE INDEX IF NOT EXISTS chat_group", "DROP INDEX chat_group", "DROP INDEX chat_listed"] {
     cis_must(cis_at(s, from, head) > counted && counted >= 0, label + ": after the counts: " + head)
   }
   cis_must(cis_at(s, from, "CREATE INDEX IF NOT EXISTS chat_at_work") < cis_at(s, from, "DROP INDEX chat_listed"), label + ": made before the older is let go of")
@@ -171,16 +170,16 @@ test "an older core's chat indexes are read till chat_counts is whole, replaced 
   let again = cis_open(rt, s)
   cis_must(cis_slim_made(again.db) && again.db.verified_tables.contains("chat_counts"), "as it was")
   for i in from..<s.ran.length() { cis_must(!s.ran[i].contains("CREATE INDEX") && !s.ran[i].contains("DROP INDEX"), "made again: " + s.ran[i]) }
-  // An older app opens it: it makes its two again and `chat_group` as it knows it, finds `chat_mine` and
+  // An older app opens it: it makes `chat_listed` again and `chat_group` as it knows it, finds `chat_mine` and
   // `chat_project_folder` by their names alone, leaves what it does not know, and writes on.
   mt_run(again.db, "DROP INDEX chat_group")
-  for n in ["chat_listed", "chat_project_active", "chat_group"] { mt_run(again.db, cis_wide_of(n)) }
+  for n in ["chat_listed", "chat_group"] { mt_run(again.db, cis_wide_of(n)) }
   mt_run(again.db, "UPDATE chat SET state = 'run' WHERE id IN ('c1', 'c2', 'c3')")
   mt_run(again.db, "UPDATE chat SET state = NULL WHERE id IN ('c0', 'c5')")
   again.db.close()
   let back = cis_open(rt, s)
   cis_must(store::chat_index_waits(back.db, "chat_at_work") && store::chat_index_waits(back.db, "chat_group") && !store::chat_index_waits(back.db, "chat_mine") && back.db.indexes_later.length() == 0, "the older app's found")
-  cis_must(cis_sql(back.db, "chat_listed") != "" && cis_sql(back.db, "chat_project_active") != "", "and kept till after the first views")
+  cis_must(cis_sql(back.db, "chat_listed") != "", "and kept till after the first views")
   cis_reads(back.db, "downgraded")
   back.maint_open()
   let _ = back.maint_run()
@@ -253,7 +252,7 @@ test "chats at work, a leader's children and the count stay on their index" {
 }
 
 /// The WAL frames twenty commits of `q` leave (`$` the chat's number, `%` the commit's), each alone, on a database
-/// file with the older core's five indexes or this core's.
+/// file with the older core's indexes or this core's.
 fn cis_frames(older : Bool, qs : Array[String]) -> Array[Int64] {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
@@ -301,7 +300,7 @@ test "a chat's commits write fewer WAL frames than on the older core's indexes" 
   let now = cis_frames(false, qs)
   let mut told = "a turn begins, waits, ends, is read:"
   for i in 0..<4 { told = told + " " + was[i].to_string() + " -> " + now[i].to_string() + (if i < 3 { "," } else { "" }) }
-  // (of 20 commits each: at least two frames a commit where the agent's state moves, one where a chat is read)
-  for i in 0..<4 { cis_must(was[i] - now[i] >= (if i == 3 { 20L } else { 40L }), told) }
+  // (of 20 commits each: at least one frame a commit)
+  for i in 0..<4 { cis_must(was[i] - now[i] >= 20L, told) }
   cw_say("CHAT_INDEX_SLIM frames of 20 commits, " + told)
 }

@@ -55,7 +55,7 @@ fn old_chat_window_groups_tag_unread() -> String {
 fn old_chat_window_groups_active() -> String {
   "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g.key\n" +
   "      FROM json_each(?1) AS g JOIN chat AS c ON c.rowid IN (\n" +
-  "        SELECT k.rowid FROM chat AS k INDEXED BY chat_recent\n" +
+  "        SELECT k.rowid FROM chat AS k INDEXED BY chat_project_active\n" +
   "        WHERE k.archived = 0 AND coalesce(k.led, 0) = 0\n" +
   "          AND (k.pinned_at IS NOT NULL OR k.state IS NOT NULL OR coalesce(k.asks, 0) = 1 OR (k.mine = 1 AND k.unread = 1))\n" +
   "          AND coalesce(k.project, '') = coalesce(g.value, '') AND (?3 = 0 OR k.mine = 1) AND (?4 = 2 OR coalesce(k.hidden, 0) = ?4) AND (?5 = 0 OR k.watched = 1)\n" +
@@ -67,7 +67,7 @@ fn old_chat_window_groups_active() -> String {
   "      UNION ALL\n" +
   "      SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, -1\n" +
   "      FROM (SELECT 1 WHERE ?11 > 0) JOIN chat AS c ON c.rowid IN (\n" +
-  "        SELECT k.rowid FROM chat AS k INDEXED BY chat_recent\n" +
+  "        SELECT k.rowid FROM chat AS k INDEXED BY chat_project_active\n" +
   "        WHERE k.archived = 0 AND coalesce(k.led, 0) = 0\n" +
   "          AND (k.pinned_at IS NOT NULL OR k.state IS NOT NULL OR coalesce(k.asks, 0) = 1 OR (k.mine = 1 AND k.unread = 1))\n" +
   "          AND coalesce(k.project, '') = coalesce(?10, '') AND (?3 = 0 OR k.mine = 1) AND (?4 = 2 OR coalesce(k.hidden, 0) = ?4) AND (?5 = 0 OR k.watched = 1)\n" +
@@ -307,7 +307,7 @@ fn wg_indexed_expressions(db : sql::Sql) -> Bool {
   major > 3 || (major == 3 && minor >= 50)
 }
 
-test "grouped windows read no record of chat, but a folder's and the active groups' found by their index" {
+test "grouped windows read no record of chat, but a folder's found by their index" {
   let s = SqliteShell::new(effect::Runtime::new())
   s.seed_empty_account("plans")
   let db = wg_ok(store::open_account_db(s.sh, "plans")).db
@@ -344,7 +344,7 @@ test "grouped windows read no record of chat, but a folder's and the active grou
       wg_must(!d.starts_with("SEARCH c ") && !d.starts_with("SCAN c") && !d.starts_with("SEARCH r ") && !d.contains(" chat ") && !d.starts_with("SCAN k"), said)
       if d.starts_with("SEARCH k ") {
         searched += 1
-        wg_must(d.contains("COVERING INDEX") || c.0.starts_with("folder") || c.0 == "active" || (!exprs && c.0.ends_with("active")), said)
+        wg_must(d.contains("COVERING INDEX") || c.0.starts_with("folder") || (!exprs && c.0.ends_with("active")), said)
       }
     }
     wg_must(searched == (if c.0.contains("active") { 2 } else { 1 }), said)

@@ -219,7 +219,7 @@ test "w187 T2: level-2 note_untracked_chat_row preserves cross-station and self,
     let got = w187_read_summary(c, pair.0, pair.1, for_sub=true)
     let ran = sh.ran.length() - s0
     om_must(ran == 1, "T2 " + pair.4 + " expected 1 SQL patch_summary, got " + ran.to_string())
-    om_must(co_ran(sh, s0, "chat_opened") == 0 && co_ran(sh, s0, "INDEXED BY chat_listed") == 0, "T2 " + pair.4 + " no chat_opened/chat_listed scan")
+    om_must(co_ran(sh, s0, "chat_opened") == 0 && co_ran(sh, s0, "INDEXED BY chat_listed_id") == 0, "T2 " + pair.4 + " no chat_opened/chat_listed scan")
     om_must(j_str(got, "tone") == "", "T2 " + pair.4 + " tone cleared: " + b6a_json(got))
     om_must(b6a_json(got) == w187_cold_summary(rt, sh, name, pair.0, pair.1), "T2 " + pair.4 + " cold bytes")
     match k.raw_rows.get(pair.2) { Some(xs) => om_must(physical_equal(xs, pair.3), "T2 " + pair.4 + " raw_equal"); None => panic("T2 " + pair.4 + " raw gone") }

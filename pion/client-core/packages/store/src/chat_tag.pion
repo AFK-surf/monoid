@@ -456,7 +456,7 @@ let CHAT_LISTED_ID_INDEX : String = "CREATE INDEX IF NOT EXISTS chat_listed_id O
 
 /// Indexes no read names any more. An older app makes them again at its open, so an open that finds one makes
 /// `chat_at_work` again, whose step drops them (`replace_chat_index_with`).
-let CHAT_INDEXES_RETIRED : Array[String] = ["chat_listed", "chat_project_active"]
+let CHAT_INDEXES_RETIRED : Array[String] = ["chat_listed"]
 
 /// Whether the index waits for `chat_counts` (`maint_chat_index_task`): until that table is whole the list is counted
 /// of the wide indexes these replace.
@@ -480,6 +480,7 @@ pub fn sql_chat_tag_ddl() -> String {
   CHAT_PIN_FOLDER_INDEX + ";\n" +
   CHAT_PROJECT_FOLDER_INDEX + ";\n" +
   "CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_project_active ON chat (archived, coalesce(project, ''), pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, unread, state, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (pinned_at IS NOT NULL OR state IS NOT NULL OR coalesce(asks, 0) = 1 OR (mine = 1 AND unread = 1));\n" +
   "CREATE INDEX IF NOT EXISTS chat_unread ON chat (archived, unread, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1;\n" +
   "CREATE INDEX IF NOT EXISTS chat_watched ON chat (archived, watched, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, thread, session, project, state) WHERE archived = 0 AND watched = 1;\n" +
   "CREATE INDEX IF NOT EXISTS chat_hidden ON chat (archived, hidden, pinned_at DESC, last_active DESC, station, ord, id, mine, led, watched, thread, session, project, state) WHERE archived = 0 AND hidden = 1;\n" +
@@ -498,7 +499,6 @@ pub fn sql_chat_tag_ddl() -> String {
   CHAT_AT_WORK_INDEX + ";\n" +
   CHAT_LISTED_ID_INDEX + ";\n" +
   "DROP INDEX IF EXISTS chat_listed;\n" +
-  "DROP INDEX IF EXISTS chat_project_active;\n" +
   "DROP INDEX IF EXISTS chat_running;\n" +
   "DROP INDEX IF EXISTS chat_desk;\n" +
   "CREATE INDEX IF NOT EXISTS chat_session ON chat (station, session, archived, ord, id, title, thread, mine, archived_mark, creator);\n" +
@@ -578,6 +578,7 @@ pub fn chat_indexes() -> Array[(String, String, String)] {
     ("chat_tag_station", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_station ON chat_tag (station, archived, tag, hidden, led, mine, watched, thread, session, project, state, pinned_at, last_active, tone, asks, unread) WHERE archived = 0"),
     ("chat_tag_row", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_row ON chat_tag (station, archived, id)"),
     ("chat_tag_archive", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_archive ON chat_tag (station, archived, archived_mark, tag, coalesce(archived_at, 0) DESC, ord, id, project, thread, session) WHERE archived = 1"),
+    ("chat_project_active", "chat", "CREATE INDEX IF NOT EXISTS chat_project_active ON chat (archived, coalesce(project, ''), pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, unread, state, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (pinned_at IS NOT NULL OR state IS NOT NULL OR coalesce(asks, 0) = 1 OR (mine = 1 AND unread = 1))"),
     ("chat_tag_active", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_active ON chat_tag (archived, tag, coalesce(project, ''), pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, unread, state, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (pinned_at IS NOT NULL OR state IS NOT NULL OR coalesce(asks, 0) = 1 OR (mine = 1 AND unread = 1))"),
     ("chat_ws_group", "chat", CHAT_WS_INDEX),
     ("chat_archive_top", "chat", "CREATE INDEX IF NOT EXISTS chat_archive_top ON chat (archived, archived_mark, coalesce(archived_at, 0) DESC, station, ord, id, thread, session) WHERE archived = 1 AND archived_mark = 1 AND coalesce(led, 0) = 0"),
@@ -664,6 +665,7 @@ fn chat_index_current(name : String, ddl : String) -> Bool {
     "chat_group" => spaced(ddl) == sqlite_kept_ddl(CHAT_GROUP_INDEX)
     "chat_mine" => spaced(ddl) == sqlite_kept_ddl(CHAT_MINE_INDEX)
     "chat_project_folder" => spaced(ddl) == sqlite_kept_ddl(CHAT_PROJECT_FOLDER_INDEX)
+    "chat_project_active" => ddl.contains("mine = 1 AND unread = 1")
     "chat_tag_active" => ddl.contains("mine = 1 AND unread = 1")
     "chat_unmade" => spaced(ddl).ends_with("WHERE " + sql_chat_unmade())
     "chat_named_id" => chat_index_covers(Some(ddl), CHAT_SESSION_COVERS)
@@ -867,7 +869,7 @@ pub fn sql_chat_agent_refill() -> String {
 }
 
 fn chat_indexes_checked() -> Array[String] {
-  ["chat_pin_folder","chat_project_folder","chat_tag_active","chat_unread","chat_watched","chat_hidden","chat_mine","chat_visible","chat_ws_group","chat_group","chat_tag_unread","chat_station_active","chat_listed_id","chat_at_work","chat_archive","chat_station_archive","chat_station_archive_project","chat_tag_archive","chat_archive_top","chat_station_archive_top","chat_station_archive_project_top","chat_tag_archive_top","chat_archived_at","chat_unmade","chat_named_id","chat_session","chat_thread","chat_origin_thread","chat_summary_plain"]
+  ["chat_pin_folder","chat_project_folder","chat_project_active","chat_tag_active","chat_unread","chat_watched","chat_hidden","chat_mine","chat_visible","chat_ws_group","chat_group","chat_tag_unread","chat_station_active","chat_listed_id","chat_at_work","chat_archive","chat_station_archive","chat_station_archive_project","chat_tag_archive","chat_archive_top","chat_station_archive_top","chat_station_archive_project_top","chat_tag_archive_top","chat_archived_at","chat_unmade","chat_named_id","chat_session","chat_thread","chat_origin_thread","chat_summary_plain"]
 }
 
 /// The indexes of a schema from before that `client/core-ts` drops (schema.ts `ensureChatColumns`' `legacyIndexes`, but
@@ -928,7 +930,7 @@ fn sql_chat_schema_had(triggers : Array[(String, String)]) -> String {
 }
 
 /// The indexes whose statements `ensure_chat_tag` reads.
-let CHAT_INDEXES_READ : Array[String] = ["chat_pin_folder", "chat_project_folder", "chat_mine", "chat_group", "chat_tag_active", "chat_unmade", "chat_named_id", "chat_session", "chat_thread", "chat_archive", "chat_tag_archive", "chat_summary_plain"]
+let CHAT_INDEXES_READ : Array[String] = ["chat_pin_folder", "chat_project_folder", "chat_mine", "chat_group", "chat_project_active", "chat_tag_active", "chat_unmade", "chat_named_id", "chat_session", "chat_thread", "chat_archive", "chat_tag_archive", "chat_summary_plain"]
 
 /// What `sql_chat_schema_had` binds, in order: each object whose statement it reads, by name, as SQLite keeps the one
 /// this core makes (`IF NOT EXISTS` and the closing `;` aside): `triggers`, `CHAT_INDEXES_READ` and `chat_counts`.
@@ -1076,6 +1078,7 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
   for name in ["chat_group", "chat_mine", "chat_project_folder"] {
     if had.get(name) is Some(q) && !chat_index_current(name, q) { wide.push(name) }
   }
+  let proj_active_old = match had.get("chat_project_active") { Some(q) => !q.contains("mine = 1 AND unread = 1"); None => false }
   let tag_active_old = match had.get("chat_tag_active") { Some(q) => !q.contains("mine = 1 AND unread = 1"); None => false }
   let unmade_old = match had.get("chat_unmade") { Some(q) => !spaced(q).ends_with("WHERE " + sql_chat_unmade()); None => false }
   // (`chat_session` and `chat_thread` as the first schema made them, of their keys alone: made again covering what a
@@ -1106,7 +1109,7 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
       tags_changed = true
     }
   }
-  let mut idx_ok = !pin_folder_old && wide.length() == 0 && !tag_active_old && !unmade_old && !named_old && !session_old && !thread_old && !summary_old && !archive_old && !tag_archive_old
+  let mut idx_ok = !pin_folder_old && wide.length() == 0 && !proj_active_old && !tag_active_old && !unmade_old && !named_old && !session_old && !thread_old && !summary_old && !archive_old && !tag_archive_old
   for name in chat_indexes_checked() { if had.get(name).is_none() { idx_ok = false } }
   for name in chat_indexes_legacy() { if had.get(name).is_some() { idx_ok = false } }
   for name in CHAT_INDEXES_RETIRED { if had.get(name).is_some() { idx_ok = false } }
@@ -1207,6 +1210,9 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
       for name in wide {
         match b.exec("DROP INDEX " + name) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
       }
+      if proj_active_old {
+        match b.exec("DROP INDEX chat_project_active") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+      }
       if tag_active_old {
         match b.exec("DROP INDEX chat_tag_active") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
       }
@@ -1238,6 +1244,7 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
       if pin_folder_old { outdated.set("chat_pin_folder", true) }
       if tag_archive_old { outdated.set("chat_tag_archive", true) }
       for name in wide { outdated.set(name, true) }
+      if proj_active_old { outdated.set("chat_project_active", true) }
       if tag_active_old { outdated.set("chat_tag_active", true) }
       if named_old { outdated.set("chat_named_id", true) }
       if session_old { outdated.set("chat_session", true) }

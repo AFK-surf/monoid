@@ -15,7 +15,7 @@ let CTL_CHAT_HEAD : String = "SELECT name, CASE WHEN type <> 'index'"
 let CTL_LOG_HEAD : String = "SELECT type, name, CASE WHEN type = 'trigger' AND (name GLOB 'log_bytes_*'"
 
 /// The indexes whose statements an open reads of `chat` and `chat_tag`.
-let CTL_INDEXES : Array[String] = ["chat_pin_folder", "chat_project_folder", "chat_mine", "chat_group", "chat_tag_active", "chat_unmade", "chat_named_id", "chat_session", "chat_thread", "chat_archive", "chat_tag_archive", "chat_summary_plain"]
+let CTL_INDEXES : Array[String] = ["chat_pin_folder", "chat_project_folder", "chat_mine", "chat_group", "chat_project_active", "chat_tag_active", "chat_unmade", "chat_named_id", "chat_session", "chat_thread", "chat_archive", "chat_tag_archive", "chat_summary_plain"]
 
 /// What the shared read answered for each group at the last open: each name's answer ("" for none), its places, values and bytes.
 struct CtlRead {
@@ -60,7 +60,7 @@ fn ctl_note(read : CtlRead, stmt : String, args : base_codec::Json, res : shell:
   let names : Map[String, Bool] = Map::new()
   if group == "chat_" {
     for n in ctl_chat_names() { names.set(n, true) }
-    for n in ["chat_unread", "chat_watched", "chat_hidden", "chat_visible", "chat_listed_id", "chat_at_work", "chat_listed", "chat_project_active", "chat_ws_group", "chat_tag_unread", "chat_station_active", "chat_station_archive", "chat_station_archive_project", "chat_archive_top", "chat_station_archive_top", "chat_station_archive_project_top", "chat_tag_archive_top", "chat_archived_at", "chat_origin_thread", "chat_running", "chat_desk", "chat_counts_rebuild"] { names.set(n, true) }
+    for n in ["chat_unread", "chat_watched", "chat_hidden", "chat_visible", "chat_listed_id", "chat_at_work", "chat_listed", "chat_ws_group", "chat_tag_unread", "chat_station_active", "chat_station_archive", "chat_station_archive_project", "chat_archive_top", "chat_station_archive_top", "chat_station_archive_project_top", "chat_tag_archive_top", "chat_archived_at", "chat_origin_thread", "chat_running", "chat_desk", "chat_counts_rebuild"] { names.set(n, true) }
   }
   match res {
     shell::AskResult::Ok(base_codec::Json::Arr(rows)) => { for r in rows {
