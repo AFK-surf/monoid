@@ -204,6 +204,8 @@ struct TurnOwner {
   hooks : Option[ActorHooks]
   // Pending waiting-turn deadlines (waiting_timers.pion), by session key.
   waiting : Map[String,WaitingTimer]
+  // Actor-owned retry and backoff state (session_retries.pion), replacing the 12 global maps in net_retry/borrow_retry.
+  retries : SessionRetries
   // Sessions archived since the station last let go of what was theirs (forwards).
   archived : Array[String]
   // The logins other stations lend for profiles of theirs (borrow.pion).

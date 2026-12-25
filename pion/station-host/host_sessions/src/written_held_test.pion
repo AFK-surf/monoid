@@ -95,13 +95,13 @@ test "written held: what goes on by itself waits, armed, till the process is ove
     let engine = r2_test_engine(dir, next.events)
     let now = next.mono_ms()
     let retry = BorrowRetry::{ key: WS_KEY, host: "h", cache: "c", turn: "t", tid: 1L, due_mono_ms: now, scheduled_at: now }
-    let borrows = fn(queue : Mutex[Map[String, BorrowRetry]]) -> Unit { queue.with_lock(fn(m : Map[String, BorrowRetry]) -> Unit { m.set(next.slot_key(WS_KEY), retry) }) }
+    let borrows = fn(queue : BorrowQueueKind) -> Unit { next.retries.borrow_queue_set(queue, WS_KEY, retry) }
     let all : Array[(String, () -> Unit, () -> Bool)] = [
       ("a wait that is over", fn() -> Unit { next.waiting.set(WS_KEY, WaitingTimer::{ due_mono_ms: now, seconds: 30L }) }, fn() -> Bool { next.waiting.contains(WS_KEY) }),
       ("tools unheard", fn() -> Unit { next.failover.tools.retry_due.set(WS_KEY, PendingToolsRetry::{ key: WS_KEY, due_ms: now, thread_id: 1L, trigger_ts: "" }) }, fn() -> Bool { next.failover.tools.retry_due.contains(WS_KEY) }),
       ("a start made again", fn() -> Unit { net_redeliver_at(next, WS_KEY, "claude", now) }, fn() -> Bool { net_redeliver_held(next, WS_KEY) }),
-      ("a loan asked again", fn() -> Unit { borrows(BORROW_REDELIVER) }, fn() -> Bool { borrow_items(next, BORROW_REDELIVER).length() == 1 }),
-      ("a resume that waits for a loan", fn() -> Unit { borrows(BORROW_AUTO_RESUME_QUEUE) }, fn() -> Bool { borrow_items(next, BORROW_AUTO_RESUME_QUEUE).length() == 1 }),
+      ("a loan asked again", fn() -> Unit { borrows(BorrowQueueKind::Redeliver) }, fn() -> Bool { borrow_items(next, BorrowQueueKind::Redeliver).length() == 1 }),
+      ("a resume that waits for a loan", fn() -> Unit { borrows(BorrowQueueKind::AutoResume) }, fn() -> Bool { borrow_items(next, BorrowQueueKind::AutoResume).length() == 1 }),
     ]
     let wrong : Array[String] = []
     let mut before = turns()

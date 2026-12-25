@@ -57,6 +57,9 @@ struct MidTurnWait {
   busy_backoff_ms : Int64
 }
 
+// Intentionally cross-thread: runner threads slide active waits via `slide_mid_turn_wait_at(input.data_slot, input.key)`
+// at `runner.pion:369`, `runner.pion:410`, and `bridge_common.pion:212` without holding `TurnOwner`.
+// `forget_session_retries(owner, key)` and `retry_handover_snapshot(owner)` compose this with `TurnOwner.retries`.
 let MID_TURN_WAITS : Mutex[Map[String, MidTurnWait]] = Mutex::new(Map::new())
 
 fn arm_mid_turn_wait(owner : TurnOwner, key : String, turn : String, seconds : Int64, now_mono_ms : Int64, watch : Bool = false, decl_seq : Int64 = 0L) -> Unit {
@@ -668,7 +671,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   }
   if freed { match deliver_pending(w, s, e, db, owner) { Err(err) => io_eprintln(w, err); _ => () } }
   // (a start that failed for a while, made again with what waited on it: net_retry.pion)
-  for item in borrow_due(Some(w), db, owner, BORROW_AUTO_RESUME_QUEUE, now_mono_ms) {
+  for item in borrow_due(Some(w), db, owner, BorrowQueueKind::AutoResume, now_mono_ms) {
     launch_auto_resume_turn(w, s, e, db, owner, item.key, item.turn, item.tid)
   }
   let again = net_redeliver_due(owner, now_mono_ms)
