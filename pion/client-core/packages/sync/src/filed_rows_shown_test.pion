@@ -4,6 +4,7 @@
 // every filed chat whole (`filed_rows_chaos_test.pion`).
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "i18n"
 import "present"
@@ -184,7 +185,7 @@ fn fs_made(s : FcSide) -> (String, String, Int) {
   let work = ChatListWork::new(fn() -> Int64 { 0L })
   let topic = protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(OPS_WS)), ("groupBy", base_codec::json_str("arc"))] }
   match s.core.answer_chats_topic(0L, topic, s.core.own_topic_host(), window=Some(s.window), work=Some(work)) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => (base_codec::json_stringify(v), CHATS_PATHS[work.path], work.makes)
+    Some(protocol::CoreEvent::View(_, v)) => (core_bus::view_text(v).1, CHATS_PATHS[work.path], work.makes)
     _ => panic("no list")
   }
 }
@@ -241,7 +242,7 @@ test "filed rows: fifty rows shown of a hundred, the first hidden, are read once
     let params = [("scope", base_codec::json_str(OPS_WS)), ("groupBy", base_codec::json_str("arc"))]
     let work = ChatListWork::new(fn() -> Int64 { 0L })
     let out = match core.answer_chats_topic(0L, protocol::Topic::{ name: "chats", params }, core.own_topic_host(), window=Some(50), work=Some(work)) {
-      Some(protocol::CoreEvent::Value(_, v, _)) => (base_codec::json_stringify(v), CHATS_PATHS[work.path], work.makes, core.rows_memo.json_reads)
+      Some(protocol::CoreEvent::View(_, v)) => (core_bus::view_text(v).1, CHATS_PATHS[work.path], work.makes, core.rows_memo.json_reads)
       _ => panic("no list")
     }
     shell.dispose()

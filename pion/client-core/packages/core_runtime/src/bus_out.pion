@@ -149,10 +149,9 @@ fn install_bus_sinks(core : sync::ClientCore, state : RouterTyped) -> Unit {
   })
 }
 
-/// The router's topics whose values go typed (`chatLetters`, `search`, `chatSearch`).
+/// The router's topics whose values go typed (`chatLetters`).
 fn router_typed_topic(topic : protocol::Topic) -> Bool {
-  topic.name == "chatLetters" ||
-  topic.name == "search" || topic.name == "chatSearch"
+  topic.name == "chatLetters"
 }
 
 /// A value of a router's typed topic (`router_typed_topic`) said typed and whole, nothing where the page would show
@@ -168,8 +167,6 @@ fn bus_router_sub_said(state : RouterTyped, topic : protocol::Topic, ev : protoc
   let prev = state.views.get(id)
   let view = match topic.name {
     "chatLetters" => core_bus::TypedView::ChatLetters(core_bus::typed_chat_letters_from_base(v))
-    "search" => core_bus::TypedView::Search(match prev { Some((core_bus::TypedView::Search(p), was)) => core_bus::typed_search_from_base(v, prev=p, was=was); _ => core_bus::typed_search_from_base(v) })
-    "chatSearch" => core_bus::TypedView::ChatSearch(match prev { Some((core_bus::TypedView::ChatSearch(p), was)) => core_bus::typed_chat_search_from_base(v, prev=p, was=was); _ => core_bus::typed_chat_search_from_base(v) })
     _ => {
       state.forget(Some(id))
       return false
@@ -185,25 +182,42 @@ fn bus_router_sub_said(state : RouterTyped, topic : protocol::Topic, ev : protoc
   true
 }
 
-/// Whether runtime subscription `sub`'s values go to the app typed (`core_bus::Typed`): a `chats` list or a
-/// `chat` of the app's own while it asked for them so (`core_bus::typed_enabled`: never a browser's, a tape's or a printing
-/// app's).
+/// Whether runtime subscription `sub`'s `chats` view goes typed on the bus (native, bus on).
+fn typed_chats_bus_on(sub : RuntimeSub) -> Bool {
+  sub.topic.name == "chats" && bus_id(sub.id) && core_bus::typed_enabled() && core_bus::active_gen() > 0
+}
+
+/// Normalize a keyed, off-bus `CoreEvent::View` for a runtime subscription into `CoreEvent::Value`
+/// so wire clients (Web Wasm / TUI / `core_gate`) reuse `diff_keyed` + `CoreEvent::Delta`.
+fn runtime_wire_view(sub : RuntimeSub, ev : protocol::CoreEvent) -> protocol::CoreEvent {
+  match ev {
+    protocol::CoreEvent::View(vid, now) if !typed_chats_bus_on(sub) && protocol::wire_delta_view(sub.topic.name, sub.keyed) =>
+    match (sub.wire_from, sub.last_val) {
+      (Some(prev), Some(v)) if physical_equal(prev, now) => protocol::CoreEvent::Value(vid, v, None)
+      (prev, last) => {
+        let prev_pair = match (prev, last) { (Some(p), Some(v)) => Some((p, v)); _ => None }
+        sub.wire_from = Some(now)
+        protocol::CoreEvent::Value(vid, protocol::view_as_json_from(prev_pair, now), None)
+      }
+    }
+    other => other
+  }
+}
+
+/// Whether runtime subscription `sub`'s values go to the app typed (`core_bus::Typed`): a `chat`
+/// of the app's own while it asked for them so (`core_bus::typed_enabled`).
 fn typed_sub(sub : RuntimeSub) -> Bool {
-  (sub.topic.name == "chats" || sub.topic.name == "chat") && bus_id(sub.id) && core_bus::typed_enabled()
+  sub.topic.name == "chat" && bus_id(sub.id) && core_bus::typed_enabled()
 }
 
 /// What went typed last for `sub` forgotten: the app holds none of it now, and the next goes whole.
 fn typed_forget(sub : RuntimeSub) -> Unit {
-  sub.last_typed = None
   sub.last_typed_chat = None
 }
 
-/// Runtime subscription `sub`'s value `v` said whole, typed: a `chats` list (`core_bus::typed_chats_from_base`, its rows
-/// read again only where they changed: `sub.chats_memo`), a `chat` (`core_bus::typed_chat_from_base`, its messages
-/// read again only where they changed: `sub.chat_memo`). Where
-/// `changed` and the app holds what went last (`sub.last_typed`, `sub.last_typed_chat`) and it shows the same, nothing goes, as no keyed change goes for none
-/// (`topics.pion`). False where the bus went off since `typed_sub` read it: nothing said, nothing noted as said, for the
-/// caller to say it as JSON.
+/// Runtime subscription `sub`'s `chat` value `v` said whole, typed (`core_bus::typed_chat_from_base`, its messages
+/// read again only where they changed: `sub.chat_memo`). Where `changed` and the app holds what went last
+/// (`sub.last_typed_chat`) and it shows the same, nothing goes. False where the bus went off since `typed_sub` read it.
 fn emit_typed(sess : RuntimeSession, sub : RuntimeSub, v : base_codec::Json, changed : Bool = false) -> Bool {
   let bus = core_bus::active_gen()
   if bus <= 0 {
@@ -212,24 +226,14 @@ fn emit_typed(sess : RuntimeSession, sub : RuntimeSub, v : base_codec::Json, cha
     sess.chat_emit_cache.clear()
     return false
   }
-  let view = if sub.topic.name == "chat" {
-    let trees = sess.core.md_store.trees()
-    let snap = core_bus::typed_chat_from_base(v, sub.chat_memo, cache=Some(sess.chat_emit_cache), md_raw=Some(fn(text : String, md : base_codec::Json) -> Option[String] { trees.raw_of(text, md) }))
-    let same = changed && (match sub.last_typed_chat { Some(was) => core_bus::typed_chat_same(was, snap); None => false })
-    sub.last_typed_chat = Some(snap)
-    if same {
-      return true
-    }
-    core_bus::TypedView::Chat(snap)
-  } else {
-    let snap = core_bus::typed_chats_from_base(v, sub.chats_memo)
-    let same = changed && (match sub.last_typed { Some(was) => core_bus::typed_chats_same(was, snap); None => false })
-    sub.last_typed = Some(snap)
-    if same {
-      return true
-    }
-    core_bus::TypedView::Chats(snap)
+  let trees = sess.core.md_store.trees()
+  let snap = core_bus::typed_chat_from_base(v, sub.chat_memo, cache=Some(sess.chat_emit_cache), md_raw=Some(fn(text : String, md : base_codec::Json) -> Option[String] { trees.raw_of(text, md) }))
+  let same = changed && (match sub.last_typed_chat { Some(was) => core_bus::typed_chat_same(was, snap); None => false })
+  sub.last_typed_chat = Some(snap)
+  if same {
+    return true
   }
+  let view = core_bus::TypedView::Chat(snap)
   let g = sess.core.sub_wire_out_gen(sub.topic)
   let kind = core_bus::CoreFrameKind::Typed(sub.id, view)
   bus_send(bus, core_bus::CoreBusFrame::{ kind, conn: Some(g.conn), auth_gen: g.auth_gen, vault_gen: g.vault_gen }, None)

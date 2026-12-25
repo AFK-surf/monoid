@@ -69,7 +69,7 @@ fn ov_move(db : sql::Sql, station : String, session : String) -> Unit {
 fn ov_project(db : sql::Sql, rt : effect::Runtime, core : ClientCore, stations : Array[views::StationBrief], memo : views::RowsMemo, mine : Bool, groups : Bool, limit : Int, keys : Option[Array[(String, String)]]) -> base_codec::Json {
   let filter = views::ChatFilter::{ ..views::chat_filter_none(), group_by_project: groups }
   match views::project_chats(db, "ws", stations, rt.now(), memo, core.viewer_marks, window_limit=limit, mine_only=mine, filter~, changed_keys=keys) {
-    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Ok(j) => stv_chats_json(j)
     sql::SqlResult::Err(e) => panic("chat_list_overlays_test: " + e.message)
   }
 }

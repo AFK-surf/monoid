@@ -1285,8 +1285,8 @@ fn keep_group_on_focus(sess : RuntimeSession, pick : (protocol::Topic) -> Bool) 
   if readers.length() != 1 || !read_lists_ready(sess, readers) { return false }
   let sub = readers[0]
   if !runtime_current(sess, sub) || !pick(sub.topic) || sub.asked.is_some() { return false }
-  match sub.source {
-    Some(source) => sess.core.keep_focus_group(sub.topic, source, runtime_topic_host(sess))
-    None => false
+  match (match sub.last_view { Some(v) => Some(v); None => sub.wire_from }) {
+    Some(core_bus::TypedView::Chats(source)) => sess.core.keep_focus_group(sub.topic, source, runtime_topic_host(sess))
+    _ => false
   }
 }

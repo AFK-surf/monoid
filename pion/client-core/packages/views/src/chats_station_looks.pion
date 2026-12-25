@@ -4,6 +4,7 @@
 // Pure.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 
 /// `downWords`: a station taken for down, in words, as its link says why (`link.ts` `DownCause`).
@@ -51,18 +52,15 @@ pub fn row_words(online : Bool, name : String, link : base_codec::Json, lang : S
 /// now (`moving`, as a list says it: `moving_of` brief, else as a move of it asked here says it, `asked` of its session),
 /// or else the latest failed or refused move of its session (`moveFailed`) where one is not let be (`dismissed_at`);
 /// else the row as it is.
-pub fn move_failed_row(row : base_codec::Json, moves : base_codec::Json, named : (String) -> String, dismissed_at : (String) -> Double, lang : String = "en", offline : Bool = false, checking : Bool = false, asked : Option[(String) -> Option[base_codec::Json]] = None) -> base_codec::Json {
-  let session = match cl_str(row, "session") {
-    Some(s) => if s == "" { return row } else { s }
-    None => return row
-  }
-  match moving_of(cl_get(moves, "chats").unwrap_or(base_codec::Json::Null), [session], named, lang, offline=offline, brief=true, checking=checking) {
-    Some(m) => return cl_with(row, "moving", m)
+pub fn move_failed_row(row : core_bus::TypedChatItem, moves : base_codec::Json, named : (String) -> String, dismissed_at : (String) -> Double, lang : String = "en", offline : Bool = false, checking : Bool = false, asked : Option[(String) -> Option[core_bus::TypedChatMoving]] = None) -> core_bus::TypedChatItem {
+  if row.session == "" { return row }
+  match moving_of(cl_get(moves, "chats").unwrap_or(base_codec::Json::Null), [row.session], named, lang, offline=offline, brief=true, checking=checking) {
+    Some(m) => return core_bus::TypedChatItem::{ ..row, moving: Some(m) }
     None => ()
   }
   match asked {
-    Some(f) => match f(session) {
-      Some(m) => return cl_with(row, "moving", m)
+    Some(f) => match f(row.session) {
+      Some(m) => return core_bus::TypedChatItem::{ ..row, moving: Some(m) }
       None => ()
     }
     None => ()
@@ -71,8 +69,8 @@ pub fn move_failed_row(row : base_codec::Json, moves : base_codec::Json, named :
     Some(base_codec::Json::Arr(xs)) => if xs.length() == 0 { return row } else { base_codec::Json::Arr(xs) }
     _ => return row
   }
-  match move_failed_of(failed, [session], named, dismissed_at) {
-    Some(mf) => cl_with(row, "moveFailed", mf)
+  match move_failed_of(failed, [row.session], named, dismissed_at) {
+    Some(mf) => core_bus::TypedChatItem::{ ..row, move_failed: Some(mf) }
     None => row
   }
 }
@@ -104,14 +102,15 @@ pub fn StationTroubleIn::list_state(s : StationTroubleIn) -> String {
 }
 
 // A list with rows always has the same note, including during a title-only delta.
-let CHATS_NOTE_WITH_ROWS : base_codec::Json = base_codec::json_obj([
-  ("reading", base_codec::json_bool(false)),
-  ("failing", base_codec::json_arr([])),
-  ("empty", base_codec::json_bool(false)),
-])
+let CHATS_NOTE_WITH_ROWS : core_bus::TypedListNote = core_bus::TypedListNote::{
+  reading: false,
+  text: None,
+  failing: core_bus::Rows::of([]),
+  empty: false,
+}
 
 /// The chat list header and its empty-state text read the same station states as its trouble line.
-pub fn chats_header_status(stations : Array[StationTroubleIn], briefs : Array[StationBrief], working_stations : Array[String], any : Bool, lang : String, filtered : Bool = false) -> (base_codec::Json, base_codec::Json) {
+pub fn chats_header_status(stations : Array[StationTroubleIn], briefs : Array[StationBrief], working_stations : Array[String], any : Bool, lang : String, filtered : Bool = false) -> (core_bus::TypedStationsGlyph, core_bus::TypedListNote) {
   let connecting : Array[String] = []
   let mut online = 0
   let mut offline = 0
@@ -120,7 +119,7 @@ pub fn chats_header_status(stations : Array[StationTroubleIn], briefs : Array[St
   let mut network = 0
   let mut loading = false
   let mut any_read = false
-  let failing : Array[base_codec::Json] = []
+  let failing : Array[core_bus::TypedStationFailing] = []
   for i in 0..<stations.length() {
     let st = stations[i]
     let state = st.list_state()
@@ -147,11 +146,11 @@ pub fn chats_header_status(stations : Array[StationTroubleIn], briefs : Array[St
       else if cause == Some("updating") { "core-logic.looks.failing.updating" }
       else if cause == Some("update_late") { "core-logic.looks.failing.updateLate" }
       else { "core-logic.looks.failing.offline" }
-      failing.push(base_codec::json_obj([
-        ("station", base_codec::json_str(st.address)),
-        ("text", base_codec::json_str(i18n::tr(lang, key, if cause == Some("update_late") { [("name", st.name), ("n", link_late(st.link))] } else { [("name", st.name)] }))),
-        ("message", base_codec::json_get(st.link, "message").unwrap_or(base_codec::Json::Null)),
-      ]))
+      failing.push(core_bus::TypedStationFailing::{
+        station: st.address,
+        text: i18n::tr(lang, key, if cause == Some("update_late") { [("name", st.name), ("n", link_late(st.link))] } else { [("name", st.name)] }),
+        message: cl_str(st.link, "message"),
+      })
     }
   }
   let n = stations.length()
@@ -169,45 +168,40 @@ pub fn chats_header_status(stations : Array[StationTroubleIn], briefs : Array[St
   if connecting.length() > 0 { labels.push(count("core-logic.looks.connecting", connecting.length())) }
   if offline > 0 { labels.push(count("core-logic.looks.offline", offline)) }
   if errors > 0 { labels.push(count("core-logic.looks.failing", errors)) }
-  let glyph = base_codec::json_obj([
-    ("online", base_codec::json_int(online)), ("dim", base_codec::json_int(dim)),
-    ("connecting", base_codec::json_int(connecting.length())), ("failing", base_codec::json_int(errors)),
-    ("asleep", base_codec::json_bool(n > 0 && network == n)), ("working", base_codec::json_int(working)),
-    ("summary", base_codec::json_str(summary)), ("label", base_codec::json_str(labels.join(i18n::tr(lang, "core-logic.looks.sep")))),
-    ("running", base_codec::json_int(running)),
-    ("now", base_codec::json_str(if running > 0 { count("core-views.station.running_agents", running) } else { i18n::tr(lang, "core-logic.looks.none_running") })),
-    ("unit", base_codec::json_str(count("core-logic.looks.running_unit", running))),
-  ])
+  let glyph = core_bus::TypedStationsGlyph::{
+    online: online.to_int64(), dim: dim.to_int64(),
+    connecting: Some(connecting.length().to_int64()), failing: errors.to_int64(),
+    asleep: Some(n > 0 && network == n), working: working.to_int64(),
+    summary, label: labels.join(i18n::tr(lang, "core-logic.looks.sep")),
+    running: Some(running.to_int64()),
+    now: Some(if running > 0 { count("core-views.station.running_agents", running) } else { i18n::tr(lang, "core-logic.looks.none_running") }),
+    unit: Some(count("core-logic.looks.running_unit", running)),
+  }
   if any { return (glyph, CHATS_NOTE_WITH_ROWS) }
   // A filtered list (unread, mine, watching, hidden, project, tag) with 0 matching rows once at least one station's
   // chats have been read is empty: unreachable or retrying peer stations stay on `trouble` rather than turning the
   // empty filtered state into error pills and skeleton rows.
   if filtered && any_read {
-    return (glyph, base_codec::json_obj([
-      ("reading", base_codec::json_bool(false)),
-      ("failing", base_codec::json_arr([])),
-      ("empty", base_codec::json_bool(true)),
-      ("text", base_codec::json_str(i18n::tr(lang, "core-logic.looks.reading"))),
-    ]))
+    return (glyph, core_bus::TypedListNote::{
+      reading: false,
+      text: Some(i18n::tr(lang, "core-logic.looks.reading")),
+      failing: core_bus::Rows::of([]),
+      empty: true,
+    })
   }
   let reading = loading || connecting.length() > 0
   let shown_failures = if loading { [] } else { failing }
-  let fields : Array[(String, base_codec::Json)] = [
-    ("reading", base_codec::json_bool(reading)),
-    ("failing", base_codec::json_arr(shown_failures)),
-    ("empty", base_codec::json_bool(!reading && shown_failures.length() == 0)),
-  ]
   let words = if connecting.length() == 0 { i18n::tr(lang, "core-logic.looks.reading") }
   else if connecting.length() == 1 { i18n::tr(lang, "core-logic.looks.reading.connecting_one", [("name", connecting[0])]) }
   else { count("core-logic.looks.reading.connecting", connecting.length()) }
-  fields.push(("text", base_codec::json_str(words)))
-  (glyph, base_codec::json_obj(fields))
+  let empty = !reading && shown_failures.length() == 0
+  (glyph, core_bus::TypedListNote::{ reading, text: Some(words), failing: core_bus::Rows::of(shown_failures), empty })
 }
 
 /// `#chatsOf`'s `trouble`: the stations not working as they should, in a line, and the worst of it (`StationTrouble`);
 /// none while all are. One alone says its station; several say how many, or once what they all say (the device's
 /// network).
-pub fn chats_trouble(stations : Array[StationTroubleIn], lang : String, app_keys : Bool = true, unknown_runtimes : Array[String] = [], web : Bool = false) -> Option[base_codec::Json] {
+pub fn chats_trouble(stations : Array[StationTroubleIn], lang : String, app_keys : Bool = true, unknown_runtimes : Array[String] = [], web : Bool = false) -> Option[core_bus::TypedStationTrouble] {
   // (each: its state, its line, the words said once when every one says the same, its address)
   let troubles : Array[(String, String, Option[String], String)] = []
   let app_old = if app_keys {
@@ -243,15 +237,12 @@ pub fn chats_trouble(stations : Array[StationTroubleIn], lang : String, app_keys
   }
   if troubles.length() == 1 {
     let t = troubles[0]
-    let fs : Array[(String, base_codec::Json)] = [
-      ("text", base_codec::json_str(t.1)),
-      ("state", base_codec::json_str(t.0)),
-      ("retry", base_codec::json_bool(false)),
-    ]
-    if t.3 != "" {
-      fs.push(("station", base_codec::json_str(t.3)))
-    }
-    return Some(base_codec::json_obj(fs))
+    return Some(core_bus::TypedStationTrouble::{
+      text: t.1,
+      state: t.0,
+      retry: Some(false),
+      station: if t.3 != "" { Some(t.3) } else { None },
+    })
   }
   let mut worst = "offline"
   for w in ["error", "offline", "reconnecting", "incompatible", "unprotected"] {
@@ -281,5 +272,5 @@ pub fn chats_trouble(stations : Array[StationTroubleIn], lang : String, app_keys
     Some(o) => if same { o } else { i18n::tr(lang, "core-views.station.troubles", [("n", troubles.length().to_string())]) }
     None => i18n::tr(lang, "core-views.station.troubles", [("n", troubles.length().to_string())])
   }
-  Some(base_codec::json_obj([("text", base_codec::json_str(text)), ("state", base_codec::json_str(worst)), ("retry", base_codec::json_bool(false))]))
+  Some(core_bus::TypedStationTrouble::{ text, state: worst, retry: Some(false), station: None })
 }

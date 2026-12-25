@@ -20,14 +20,11 @@ import "view"
 /// What is wrong with the stations of the workspace in view, as the foot's band says it (lists_foot_node's): None
 /// where nothing is, or with the old bell in the rail (its panel says it); while 收件箱 is on always here (the inbox
 /// lists no station down).
-fn foot_trouble_of(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace]) -> Option[codec::Json] {
+fn foot_trouble_of(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace]) -> Option[(String, String)] {
   match workspace() {
     // (none where the workspace's org hid its stations from the person: nowhere for it to lead)
     Some(w) if (sfbase::inbox_on(src) || !rail_items(src, w.id).contains("attention")) && sfbase::workspace_feature_allowed(w.id, "stations") =>
-    match settings::field(sfbase::chats_topic(src, w.id).value, "trouble") {
-      t if (match t { Some(codec::Json::Object(_)) => true, _ => false }) => t
-      _ => Option::None
-    }
+    sfbase::chats_trouble_of(sfbase::chats_topic(src, w.id).value)
     _ => Option::None
   }
 }
@@ -204,7 +201,7 @@ fn lists_foot_node(o : view::View, src : sfbase::Source, workspace : () -> Optio
         .min_width(.Is(Some(0.0)), loc="src/sfdesk/lists.pion@stillfail")
         .lies_along(.By(fn() { if jobs() > 0 { view::Lies::End } else { view::Lies::Start } }), loc="src/sfdesk/lists.pion@stillfail")
         |> ignore
-        let words = fn() { settings::text(trouble(), "text") }
+        let words = fn() { match trouble() { Some((t, _)) => t; None => "" } }
         // (@sf.count_chip_node's Row: the stations' glyph and the words, red while one fails, the pointer's ground under
         // the hand)
         sf::count_chip_node(k, words, fn(_) { sfbase::go_place("stations", kept=true) |> ignore }, lead=fn(r) {
@@ -215,7 +212,7 @@ fn lists_foot_node(o : view::View, src : sfbase::Source, workspace : () -> Optio
             }
           }, foot_glyph, fn() { sf::theme().p.text }, fn() { sf::theme().p.red }, loc="src/sfdesk/lists.pion@stillfail")
           |> ignore
-        }, alarm=fn() { settings::text(trouble(), "state") == "error" }, look=sf::ChipLook::Row, hugs=fn() { jobs() > 0 }, loc="src/sfdesk/lists.pion@stillfail")
+        }, alarm=fn() { match trouble() { Some((_, st)) => st == "error"; None => false } }, look=sf::ChipLook::Row, hugs=fn() { jobs() > 0 }, loc="src/sfdesk/lists.pion@stillfail")
         |> ignore
       }, loc="src/sfdesk/lists.pion@stillfail")
     }, loc="src/sfdesk/lists.pion@stillfail")
