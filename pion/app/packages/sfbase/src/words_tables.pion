@@ -612,7 +612,7 @@ let words_keys : String =
 "common.login.confirmClaudeWarning\u{1e}" +
 "common.more\u{1e}" +
 "common.noMatch\u{1e}" +
-"common.notices.folded\u{1e}" +
+"common.notices.more\u{1e}" +
 "common.notices.newer\u{1e}" +
 "common.notices.older\u{1e}" +
 "common.opening\u{1e}" +
@@ -921,9 +921,10 @@ let words_keys : String =
 "web-main.chat.asks.dismiss\u{1e}" +
 "web-main.chat.asks.go\u{1e}" +
 "web-main.chat.away.network\u{1e}" +
-"web-main.chat.away.networkUncached\u{1e}" +
-"web-main.chat.away.text\u{1e}" +
-"web-main.chat.away.textUncached\u{1e}" +
+"web-main.chat.away.networkThen\u{1e}" +
+"web-main.chat.away.networkUnread\u{1e}" +
+"web-main.chat.away.then\u{1e}" +
+"web-main.chat.away.unread\u{1e}" +
 "web-main.chat.copyLink\u{1e}" +
 "web-main.chat.copyMessage\u{1e}" +
 "web-main.chat.copyMessageLink\u{1e}" +
@@ -942,7 +943,6 @@ let words_keys : String =
 "web-main.chat.markRead\u{1e}" +
 "web-main.chat.messageGone\u{1e}" +
 "web-main.chat.moveDone\u{1e}" +
-"web-main.chat.moveFailedDismiss\u{1e}" +
 "web-main.chat.moveFailedTitle\u{1e}" +
 "web-main.chat.moveFailedToast\u{1e}" +
 "web-main.chat.moveFull\u{1e}" +
@@ -988,13 +988,27 @@ let words_keys : String =
 "web-main.chat.shareExcerpt.title\u{1e}" +
 "web-main.chat.shareExcerpt.truncated\u{1e}" +
 "web-main.chat.sideAsk\u{1e}" +
+"web-main.chat.standing.backDays\u{1e}" +
+"web-main.chat.standing.backHours\u{1e}" +
+"web-main.chat.standing.backMinutes\u{1e}" +
+"web-main.chat.standing.goTo\u{1e}" +
+"web-main.chat.standing.jump\u{1e}" +
+"web-main.chat.standing.resumeDays\u{1e}" +
+"web-main.chat.standing.resumeHours\u{1e}" +
+"web-main.chat.standing.resumeMinutes\u{1e}" +
+"web-main.chat.standing.retryDue\u{1e}" +
+"web-main.chat.standing.retryMinutes\u{1e}" +
+"web-main.chat.standing.retrySeconds\u{1e}" +
+"web-main.chat.standing.room\u{1e}" +
+"web-main.chat.standing.stopRetry\u{1e}" +
+"web-main.chat.standing.stopWait\u{1e}" +
+"web-main.chat.standing.times\u{1e}" +
 "web-main.chat.suggest\u{1e}" +
 "web-main.chat.switchStation.activating\u{1e}" +
 "web-main.chat.switchStation.asking\u{1e}" +
 "web-main.chat.switchStation.auto\u{1e}" +
 "web-main.chat.switchStation.dismiss\u{1e}" +
 "web-main.chat.switchStation.elsewhere\u{1e}" +
-"web-main.chat.switchStation.found\u{1e}" +
 "web-main.chat.switchStation.go\u{1e}" +
 "web-main.chat.switchStation.menuSwitch\u{1e}" +
 "web-main.chat.switchStation.menuUnlock\u{1e}" +
@@ -1005,9 +1019,6 @@ let words_keys : String =
 "web-main.chat.switchStation.reason.no_usable_profile\u{1e}" +
 "web-main.chat.switchStation.reason.profile_disabled\u{1e}" +
 "web-main.chat.switchStation.reason.profile_unknown\u{1e}" +
-"web-main.chat.switchStation.refillDays\u{1e}" +
-"web-main.chat.switchStation.refillHours\u{1e}" +
-"web-main.chat.switchStation.refillMinutes\u{1e}" +
 "web-main.chat.switchStation.stage.contacting\u{1e}" +
 "web-main.chat.switchStation.stage.preparing\u{1e}" +
 "web-main.chat.switchStation.stage.transferring\u{1e}" +
@@ -6294,7 +6305,7 @@ let zh_packed : String =
 "注意：环境不合适或不确定时，请取消，切换到合适的环境后再登录。\u{1e}" +
 "更多\u{1e}" +
 "没有匹配的结果\u{1e}" +
-"{n} 条系统提醒\u{1e}" +
+"另有 {n} 条\u{1e}" +
 "显示较新的 {n} 条\u{1e}" +
 "显示更早的 {n} 条\u{1e}" +
 "正在打开\u{1e}" +
@@ -6602,10 +6613,11 @@ let zh_packed : String =
 "还原对话后才能发送\u{1e}" +
 "忽略\u{1e}" +
 "跳转到待决策的消息\u{1e}" +
-"本机网络不可用，发出的消息会在联网后送达\u{1e}" +
-"本机网络不可用，暂无法加载历史消息；发出的消息会在联网后送达\u{1e}" +
-"Station 离线，发出的消息会在它恢复连接后送达\u{1e}" +
-"Station 离线，暂无法加载历史消息；发出的消息会在它恢复连接后送达\u{1e}" +
+"本机没有网络\u{1e}" +
+"消息联网后送达\u{1e}" +
+"之前的消息也要联网后才能看\u{1e}" +
+"消息等它连上后送达\u{1e}" +
+"之前的消息也要等它连上才能看\u{1e}" +
 "复制链接\u{1e}" +
 "复制消息\u{1e}" +
 "复制消息链接\u{1e}" +
@@ -6624,9 +6636,8 @@ let zh_packed : String =
 "标为已读\u{1e}" +
 "找不到这条消息：它可能已被删除\u{1e}" +
 "已迁移到「{station}」\u{1e}" +
-"关闭迁移失败提示\u{1e}" +
-"未能迁移到「{station}」\u{1e}" +
-"未能迁移到「{station}」：{error}\u{1e}" +
+"没迁到「{station}」\u{1e}" +
+"没迁到「{station}」：{error}\u{1e}" +
 "全量迁移\u{1e}" +
 "轻量迁移\u{1e}" +
 "正在请求迁移\u{1e}" +
@@ -6670,26 +6681,37 @@ let zh_packed : String =
 "分享图\u{1e}" +
 "已按单图上限节选（{shown} / {total} 字）\u{1e}" +
 "侧边问\u{1e}" +
+"{d} 天 {h} 小时后恢复\u{1e}" +
+"{h} 小时 {m} 分钟后恢复\u{1e}" +
+"{m} 分钟后恢复\u{1e}" +
+"去 {station} 接着做\u{1e}" +
+"插队\u{1e}" +
+"{d} 天 {h} 小时后接着做\u{1e}" +
+"{h} 小时 {m} 分钟后接着做\u{1e}" +
+"{m} 分钟后接着做\u{1e}" +
+"等待重试\u{1e}" +
+"{n} 分钟后重试\u{1e}" +
+"{n} 秒后重试\u{1e}" +
+"{station} 还有 {left}% 额度，可以现在过去接着做\u{1e}" +
+"停止重试\u{1e}" +
+"停止等待\u{1e}" +
+"连续 {n} 次，{ago}\u{1e}" +
 "填入：{words}\u{1e}" +
 "正在切换到「{station}」…\u{1e}" +
 "正在查询额度…\u{1e}" +
 "以后账号用不了时，自动切换到其他 station\u{1e}" +
-"关闭提示\u{1e}" +
+"忽略\u{1e}" +
 "在其他 station 继续\u{1e}" +
-"「{station}」还有 {left}% 额度，可以切过去继续\u{1e}" +
 "切换并继续\u{1e}" +
 "切换到其他 station\u{1e}" +
 "允许自动交接\u{1e}" +
 "没有能用当前模型的账号\u{1e}" +
 "暂时没有可以切换的 station\u{1e}" +
-"账号登录已失效\u{1e}" +
-"额度已用完\u{1e}" +
-"没有可用的账号\u{1e}" +
-"账号已停用\u{1e}" +
-"账号不可用\u{1e}" +
-"额度将在 {d} 天 {h} 小时后恢复\u{1e}" +
-"额度将在 {h} 小时 {m} 分钟后恢复\u{1e}" +
-"额度将在 {m} 分钟后恢复\u{1e}" +
+"账号的登录失效了\u{1e}" +
+"额度用完了\u{1e}" +
+"没有能用的账号\u{1e}" +
+"账号停用了\u{1e}" +
+"账号用不了\u{1e}" +
 "正在联系「{station}」…\u{1e}" +
 "正在准备切换…\u{1e}" +
 "正在传输记录…\u{1e}" +
@@ -11976,7 +11998,7 @@ let zh_tw_packed : String =
 "注意：環境不合適或不確定時，請取消，切換到合適的環境後再登入。\u{1e}" +
 "更多\u{1e}" +
 "沒有符合的結果\u{1e}" +
-"{n} 則系統提醒\u{1e}" +
+"另有 {n} 則\u{1e}" +
 "顯示較新的 {n} 則\u{1e}" +
 "顯示更早的 {n} 則\u{1e}" +
 "正在開啟\u{1e}" +
@@ -12284,10 +12306,11 @@ let zh_tw_packed : String =
 "還原對話後才能傳送\u{1e}" +
 "忽略\u{1e}" +
 "前往待決策的訊息\u{1e}" +
-"本機網路無法使用，送出的訊息會在連上網路後送達\u{1e}" +
-"本機網路無法使用，暫無法載入歷史訊息；送出的訊息會在連上網路後送達\u{1e}" +
-"Station 離線，送出的訊息會在它恢復連線後送達\u{1e}" +
-"Station 離線，暫無法載入歷史訊息；送出的訊息會在它恢復連線後送達\u{1e}" +
+"本機沒有網路\u{1e}" +
+"訊息連上網路後送達\u{1e}" +
+"先前的訊息也要連上網路後才能看\u{1e}" +
+"訊息等它連上後送達\u{1e}" +
+"先前的訊息也要等它連上才能看\u{1e}" +
 "複製連結\u{1e}" +
 "複製訊息\u{1e}" +
 "複製訊息連結\u{1e}" +
@@ -12306,9 +12329,8 @@ let zh_tw_packed : String =
 "標為已讀\u{1e}" +
 "找不到這則訊息：它可能已被刪除\u{1e}" +
 "已遷移到「{station}」\u{1e}" +
-"關閉遷移失敗提示\u{1e}" +
-"未能遷移到「{station}」\u{1e}" +
-"未能遷移到「{station}」：{error}\u{1e}" +
+"沒遷到「{station}」\u{1e}" +
+"沒遷到「{station}」：{error}\u{1e}" +
 "全量遷移\u{1e}" +
 "輕量遷移\u{1e}" +
 "正在請求遷移\u{1e}" +
@@ -12352,26 +12374,37 @@ let zh_tw_packed : String =
 "分享圖\u{1e}" +
 "已按單圖上限節選（{shown} / {total} 字）\u{1e}" +
 "側邊問\u{1e}" +
+"{d} 天 {h} 小時後恢復\u{1e}" +
+"{h} 小時 {m} 分鐘後恢復\u{1e}" +
+"{m} 分鐘後恢復\u{1e}" +
+"去 {station} 接著做\u{1e}" +
+"插隊\u{1e}" +
+"{d} 天 {h} 小時後接著做\u{1e}" +
+"{h} 小時 {m} 分鐘後接著做\u{1e}" +
+"{m} 分鐘後接著做\u{1e}" +
+"等待重試\u{1e}" +
+"{n} 分鐘後重試\u{1e}" +
+"{n} 秒後重試\u{1e}" +
+"{station} 還有 {left}% 額度，可以現在過去接著做\u{1e}" +
+"停止重試\u{1e}" +
+"停止等待\u{1e}" +
+"連續 {n} 次，{ago}\u{1e}" +
 "填入：{words}\u{1e}" +
 "正在切換到「{station}」…\u{1e}" +
 "正在查詢額度…\u{1e}" +
 "以後帳號無法使用時，自動切換到其他 station\u{1e}" +
-"關閉提示\u{1e}" +
+"忽略\u{1e}" +
 "在其他 station 繼續\u{1e}" +
-"「{station}」還有 {left}% 額度，可以切過去繼續\u{1e}" +
 "切換並繼續\u{1e}" +
 "切換到其他 station\u{1e}" +
 "允許自動交接\u{1e}" +
 "沒有能用目前模型的帳號\u{1e}" +
 "暫時沒有可以切換的 station\u{1e}" +
-"帳號登入已失效\u{1e}" +
-"額度已用完\u{1e}" +
-"沒有可用的帳號\u{1e}" +
-"帳號已停用\u{1e}" +
-"帳號不可用\u{1e}" +
-"額度將在 {d} 天 {h} 小時後恢復\u{1e}" +
-"額度將在 {h} 小時 {m} 分鐘後恢復\u{1e}" +
-"額度將在 {m} 分鐘後恢復\u{1e}" +
+"帳號的登入失效了\u{1e}" +
+"額度用完了\u{1e}" +
+"沒有能用的帳號\u{1e}" +
+"帳號停用了\u{1e}" +
+"帳號用不了\u{1e}" +
 "正在聯繫「{station}」…\u{1e}" +
 "正在準備切換…\u{1e}" +
 "正在傳輸紀錄…\u{1e}" +
@@ -17658,7 +17691,7 @@ let en_packed : String =
 "Important: If the environment is unsuitable or you are unsure, cancel and switch to an appropriate environment before signing in.\u{1e}" +
 "More\u{1e}" +
 "No matches\u{1e}" +
-"{n} system notices\u{1e}" +
+"{n} more\u{1e}" +
 "Show {n} newer\u{1e}" +
 "Show {n} older\u{1e}" +
 "Opening\u{1e}" +
@@ -17966,10 +17999,11 @@ let en_packed : String =
 "Restore to send\u{1e}" +
 "Dismiss\u{1e}" +
 "Go to the message awaiting a decision\u{1e}" +
-"No network connection on this device. Messages you send are delivered once it is back online\u{1e}" +
-"No network connection on this device. Chat history couldn't be loaded; messages you send are delivered once it is back online\u{1e}" +
-"Station offline. Messages you send are delivered once it reconnects\u{1e}" +
-"Station offline. Chat history couldn't be loaded; messages you send are delivered once it reconnects\u{1e}" +
+"This device is offline\u{1e}" +
+"Messages go out once you're online\u{1e}" +
+"Earlier messages show once you're online\u{1e}" +
+"Messages wait until it's back\u{1e}" +
+"Earlier messages show once it's back\u{1e}" +
 "Copy link\u{1e}" +
 "Copy message\u{1e}" +
 "Copy message link\u{1e}" +
@@ -17988,9 +18022,8 @@ let en_packed : String =
 "Mark as read\u{1e}" +
 "This message can't be found: it may have been deleted\u{1e}" +
 "Moved to “{station}”\u{1e}" +
-"Dismiss migration failure\u{1e}" +
-"Failed to move to “{station}”\u{1e}" +
-"Failed to move to “{station}”: {error}\u{1e}" +
+"Couldn't move to “{station}”\u{1e}" +
+"Couldn't move to “{station}”: {error}\u{1e}" +
 "Full move\u{1e}" +
 "Light move\u{1e}" +
 "Requesting a move\u{1e}" +
@@ -18034,13 +18067,27 @@ let en_packed : String =
 "Share image\u{1e}" +
 "Excerpted to fit one card ({shown} / {total} chars)\u{1e}" +
 "Ask aside\u{1e}" +
+"Refills in {d}d {h}h\u{1e}" +
+"Refills in {h}h {m}m\u{1e}" +
+"Refills in {m}m\u{1e}" +
+"Continue on {station}\u{1e}" +
+"Skip the queue\u{1e}" +
+"Continues in {d}d {h}h\u{1e}" +
+"Continues in {h}h {m}m\u{1e}" +
+"Continues in {m}m\u{1e}" +
+"Waiting to retry\u{1e}" +
+"Retrying in {n}m\u{1e}" +
+"Retrying in {n}s\u{1e}" +
+"{station} has {left}% left and can take over now\u{1e}" +
+"Stop retrying\u{1e}" +
+"Stop waiting\u{1e}" +
+"{n} times in a row, {ago}\u{1e}" +
 "Fill in: {words}\u{1e}" +
 "Switching to “{station}”…\u{1e}" +
 "Checking quota…\u{1e}" +
 "Switch stations automatically when the account can’t be used\u{1e}" +
 "Dismiss\u{1e}" +
 "Use another station\u{1e}" +
-"“{station}” has {left}% left; switch there to go on\u{1e}" +
 "Switch and continue\u{1e}" +
 "Switch to another station\u{1e}" +
 "Allow auto-handoff\u{1e}" +
@@ -18051,9 +18098,6 @@ let en_packed : String =
 "No usable account\u{1e}" +
 "Account disabled\u{1e}" +
 "Account unavailable\u{1e}" +
-"Quota refills in {d}d {h}h\u{1e}" +
-"Quota refills in {h}h {m}m\u{1e}" +
-"Quota refills in {m}m\u{1e}" +
 "Contacting “{station}”…\u{1e}" +
 "Preparing switch…\u{1e}" +
 "Transferring chat…\u{1e}" +
@@ -23340,7 +23384,7 @@ let ja_packed : String =
 "注意：環境が適していない場合や不明な場合はキャンセルし、適切な環境に切り替えてからサインインしてください。\u{1e}" +
 "その他\u{1e}" +
 "一致する結果がありません\u{1e}" +
-"{n} 件のシステム通知\u{1e}" +
+"ほか {n} 件\u{1e}" +
 "新しい {n} 件を表示\u{1e}" +
 "さらに {n} 件を表示\u{1e}" +
 "開いています\u{1e}" +
@@ -23648,10 +23692,11 @@ let ja_packed : String =
 "送信するにはチャットを復元してください\u{1e}" +
 "非表示\u{1e}" +
 "判断待ちのメッセージへ移動\u{1e}" +
-"このデバイスはネットワークに接続されていません。送信したメッセージは接続が戻ると届きます\u{1e}" +
-"このデバイスはネットワークに接続されていないため履歴を読み込めません。送信したメッセージは接続が戻ると届きます\u{1e}" +
-"Station がオフラインです。送信したメッセージは再接続後に届きます\u{1e}" +
-"Station がオフラインのため履歴を読み込めません。送信したメッセージは再接続後に届きます\u{1e}" +
+"このデバイスはオフラインです\u{1e}" +
+"メッセージは接続後に届きます\u{1e}" +
+"以前のメッセージも接続後に表示されます\u{1e}" +
+"メッセージは再接続後に届きます\u{1e}" +
+"以前のメッセージも再接続後に表示されます\u{1e}" +
 "リンクをコピー\u{1e}" +
 "メッセージをコピー\u{1e}" +
 "メッセージリンクをコピー\u{1e}" +
@@ -23670,7 +23715,6 @@ let ja_packed : String =
 "既読にする\u{1e}" +
 "このメッセージが見つかりません：削除された可能性があります\u{1e}" +
 "「{station}」へ移行しました\u{1e}" +
-"移行失敗の通知を閉じる\u{1e}" +
 "「{station}」へ移行できませんでした\u{1e}" +
 "「{station}」へ移行できませんでした：{error}\u{1e}" +
 "完全移行\u{1e}" +
@@ -23716,13 +23760,27 @@ let ja_packed : String =
 "共有画像\u{1e}" +
 "1枚の上限に合わせて抜粋（{shown} / {total} 文字）\u{1e}" +
 "横で質問\u{1e}" +
+"{d} 日 {h} 時間後に回復\u{1e}" +
+"{h} 時間 {m} 分後に回復\u{1e}" +
+"{m} 分後に回復\u{1e}" +
+"{station} で続ける\u{1e}" +
+"順番を飛ばす\u{1e}" +
+"{d} 日 {h} 時間後に続行\u{1e}" +
+"{h} 時間 {m} 分後に続行\u{1e}" +
+"{m} 分後に続行\u{1e}" +
+"再試行を待っています\u{1e}" +
+"{n} 分後に再試行\u{1e}" +
+"{n} 秒後に再試行\u{1e}" +
+"{station} は残り {left}%。今すぐそちらで続けられます\u{1e}" +
+"再試行をやめる\u{1e}" +
+"待つのをやめる\u{1e}" +
+"{n} 回連続、{ago}\u{1e}" +
 "入力する：{words}\u{1e}" +
 "「{station}」に切り替え中…\u{1e}" +
 "残量を確認中…\u{1e}" +
 "今後アカウントが使えないときは自動で別の station に切り替える\u{1e}" +
-"閉じる\u{1e}" +
+"非表示\u{1e}" +
 "別の station で続行\u{1e}" +
-"「{station}」は残り {left}%。切り替えて続行できます\u{1e}" +
 "切り替えて続行\u{1e}" +
 "別の station に切り替え\u{1e}" +
 "自動引き継ぎを許可\u{1e}" +
@@ -23733,9 +23791,6 @@ let ja_packed : String =
 "利用できるアカウントがありません\u{1e}" +
 "アカウントは無効になっています\u{1e}" +
 "アカウントを利用できません\u{1e}" +
-"{d} 日 {h} 時間後に回復します\u{1e}" +
-"{h} 時間 {m} 分後に回復します\u{1e}" +
-"{m} 分後に回復します\u{1e}" +
 "「{station}」に接続中…\u{1e}" +
 "切り替えを準備中…\u{1e}" +
 "履歴を転送中…\u{1e}" +
@@ -29022,7 +29077,7 @@ let ko_packed : String =
 "주의: 환경이 적합하지 않거나 확실하지 않다면 취소한 뒤 적합한 환경으로 전환하여 로그인하세요.\u{1e}" +
 "더보기\u{1e}" +
 "일치하는 결과 없음\u{1e}" +
-"시스템 알림 {n}건\u{1e}" +
+"외 {n}건\u{1e}" +
 "최신 알림 {n}건 보기\u{1e}" +
 "이전 알림 {n}건 보기\u{1e}" +
 "여는 중\u{1e}" +
@@ -29330,10 +29385,11 @@ let ko_packed : String =
 "메시지를 보내려면 대화를 복원하세요\u{1e}" +
 "무시\u{1e}" +
 "결정이 필요한 메시지로 이동\u{1e}" +
-"이 기기가 네트워크에 연결되어 있지 않습니다. 보낸 메시지는 연결되면 전달됩니다\u{1e}" +
-"이 기기가 네트워크에 연결되어 있지 않아 대화 기록을 불러올 수 없습니다. 보낸 메시지는 연결되면 전달됩니다\u{1e}" +
-"Station이 오프라인입니다. 보낸 메시지는 다시 연결되면 전달됩니다\u{1e}" +
-"Station이 오프라인이라 대화 기록을 불러올 수 없습니다. 보낸 메시지는 다시 연결되면 전달됩니다\u{1e}" +
+"이 기기가 오프라인입니다\u{1e}" +
+"메시지는 연결되면 전달됩니다\u{1e}" +
+"이전 메시지도 연결되면 볼 수 있습니다\u{1e}" +
+"메시지는 다시 연결되면 전달됩니다\u{1e}" +
+"이전 메시지도 다시 연결되면 볼 수 있습니다\u{1e}" +
 "링크 복사\u{1e}" +
 "메시지 복사\u{1e}" +
 "메시지 링크 복사\u{1e}" +
@@ -29352,7 +29408,6 @@ let ko_packed : String =
 "읽음으로 표시\u{1e}" +
 "이 메시지를 찾을 수 없습니다. 삭제되었을 수 있습니다\u{1e}" +
 "“{station}”(으)로 이전했습니다\u{1e}" +
-"이전 실패 알림 닫기\u{1e}" +
 "“{station}”(으)로 이전하지 못했습니다\u{1e}" +
 "“{station}”(으)로 이전하지 못했습니다: {error}\u{1e}" +
 "전체 이전\u{1e}" +
@@ -29398,13 +29453,27 @@ let ko_packed : String =
 "공유 이미지\u{1e}" +
 "카드 한 장 분량으로 발췌됨 ({shown} / {total}자)\u{1e}" +
 "옆에서 묻기\u{1e}" +
+"{d}일 {h}시간 후 회복\u{1e}" +
+"{h}시간 {m}분 후 회복\u{1e}" +
+"{m}분 후 회복\u{1e}" +
+"{station}에서 계속\u{1e}" +
+"먼저 실행\u{1e}" +
+"{d}일 {h}시간 후 계속\u{1e}" +
+"{h}시간 {m}분 후 계속\u{1e}" +
+"{m}분 후 계속\u{1e}" +
+"재시도 대기 중\u{1e}" +
+"{n}분 후 재시도\u{1e}" +
+"{n}초 후 재시도\u{1e}" +
+"{station}에 {left}% 남아 있어 지금 거기서 계속할 수 있습니다\u{1e}" +
+"재시도 중지\u{1e}" +
+"그만 기다리기\u{1e}" +
+"{n}번 연속, {ago}\u{1e}" +
 "입력하기: {words}\u{1e}" +
 "“{station}”(으)로 전환 중…\u{1e}" +
 "한도 확인 중…\u{1e}" +
 "앞으로 계정을 쓸 수 없으면 다른 station으로 자동 전환\u{1e}" +
-"닫기\u{1e}" +
+"무시\u{1e}" +
 "다른 station에서 계속\u{1e}" +
-"「{station}」에 {left}% 남아 있어 전환하면 계속할 수 있습니다\u{1e}" +
 "전환하고 계속\u{1e}" +
 "다른 station으로 전환\u{1e}" +
 "자동 인계 허용\u{1e}" +
@@ -29415,9 +29484,6 @@ let ko_packed : String =
 "사용할 수 있는 계정이 없습니다\u{1e}" +
 "계정이 비활성화되었습니다\u{1e}" +
 "계정을 사용할 수 없습니다\u{1e}" +
-"{d}일 {h}시간 후 한도 회복\u{1e}" +
-"{h}시간 {m}분 후 한도 회복\u{1e}" +
-"{m}분 후 한도 회복\u{1e}" +
 "“{station}”에 연결 중…\u{1e}" +
 "전환 준비 중…\u{1e}" +
 "기록 전송 중…\u{1e}" +

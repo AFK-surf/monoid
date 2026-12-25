@@ -340,8 +340,8 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
       let base = kept_chat("rich/\{f.older}/\{f.mode}/\{f.step}/\{fix_away_cause.v}", fn() {
         let v = if outline_mode(f.mode) {
           outline_chat(f.mode, around=f.older > 0)
-        } else if f.mode == "chat-overload-before" || f.mode == "chat-overload-after" {
-          with_overload_notice(rich_chat(f.older), f.mode == "chat-overload-after", f.step > 0)
+        } else if f.mode == "chat-overload" {
+          with_overload_notice(rich_chat(f.older), f.step > 0)
         } else if f.mode == "chat-turn-failed" {
           with_failed_turn(rich_chat(f.older), f.step > 0)
         } else if f.mode == "chat-turn-network-wait" {
@@ -351,12 +351,12 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
           with_failed_turn(rich_chat(f.older), f.step == 1, repeated=if f.step >= 2 { 12 } else { 11 })
         } else if f.mode == "chat-turn-limit" {
           with_limit_turn(rich_chat(f.older), f.step > 0)
-        } else if f.mode == "chat-turn-quota-before" || f.mode == "chat-turn-quota" {
-          with_quota_turn(rich_chat(f.older), f.mode == "chat-turn-quota", f.step > 0)
+        } else if f.mode == "chat-turn-quota" {
+          with_quota_turn(rich_chat(f.older), f.step > 0)
         } else if f.mode == "chat-turn-unanswered" {
           with_unanswered_turn(rich_chat(f.older), f.step > 0)
-        } else if f.mode == "chat-model-limit-before" || f.mode == "chat-model-limit-after" {
-          with_model_limit(rich_chat(f.older), f.mode == "chat-model-limit-after")
+        } else if f.mode == "chat-model-limit" {
+          with_model_limit(rich_chat(f.older))
         } else if f.mode == "chat-run-change" {
           with_run_change(rich_chat(f.older))
         } else if f.mode.starts_with("triage-") {
@@ -404,7 +404,7 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
             codec::Json::Object(m) => {
               let o = m.copy()
               let late = fix_away_cause.v == "update_late"
-              o.set("offlineNote", codec::Json::String(if late { away_late_note } else if network { "本机网络不可用：当前显示的是之前读取的内容，发出的消息会在连上后送达「Willow」" } else { "暂时连不上「Willow」：当前显示的是之前读取的内容，发出的消息会在连上后送达" }))
+              o.set("offlineNote", codec::Json::String(if late { away_late_note } else if fix_away_cause.v == "lock" { away_held_note } else if network { "本机网络不可用：当前显示的是之前读取的内容，发出的消息会在连上后送达「Willow」" } else { "暂时连不上「Willow」：当前显示的是之前读取的内容，发出的消息会在连上后送达" }))
               o.set("link", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("offline")), ("cause", codec::Json::String(if fix_away_cause.v != "" { fix_away_cause.v } else if network { "network" } else { "unreached" }))])))
               codec::Json::Object(o)
             }
@@ -455,10 +455,10 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
           with_switch_station(rich_chat(f.older))
         } else if f.mode == "chat-stuck" {
           // (its account's quota spent, and two stations it can go on at; stopped or gone on: neither)
-          let quota = with_quota_turn(rich_chat(f.older), true, f.step > 0)
+          let quota = with_quota_turn(rich_chat(f.older), f.step > 0)
           if f.step > 0 { quota } else { with_switch_station(quota) }
         } else if f.mode == "chat-stuck-activating" {
-          let quota = with_quota_turn(rich_chat(f.older), true, false)
+          let quota = with_quota_turn(rich_chat(f.older), false)
           let en = sf::language() == "en"
           let mv = codec::Json::Object(collections::ordered_map_from_array([
             ("to", codec::Json::String("Maple")),
@@ -475,7 +475,7 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
             v => v
           }
         } else if f.mode == "chat-stuck-switching" {
-          let quota = with_quota_turn(rich_chat(f.older), true, false)
+          let quota = with_quota_turn(rich_chat(f.older), false)
           let stuck = with_switch_station(quota)
           if f.step == 1 {
             stuck
@@ -2054,7 +2054,7 @@ pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json
   let ask_end = f.mode == "chat-ask-end"
   let ask_text = f.mode == "chat-ask-text"
   let ask_multi = f.mode == "chat-ask-multi" || f.mode == "chat-ask-multi-busy" || f.mode == "chat-ask-multi-long" || f.mode == "chat-ask-multi-settled"
-  // (chat-notice-many: its login's notice said three times, folded as one, its words long enough to open on lines)
+  // (chat-notice-many: its login's notice said three times, folded as one, what follows its first words behind it)
   let notice_many = f.mode == "chat-notice-many"
   // (chat-file-alone: its last message a file of its agent's, no words with it)
   let file_alone = f.mode == "chat-file-alone"
@@ -2117,9 +2117,10 @@ pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json
         match x {
           codec::Json::Object(xm) if notice_many && seq == 9 => {
             let y = xm.copy()
-            let words = "Willow 上 codex 的登录已失效：请在设置里重新登录。登录之前，这个对话里交给 codex 的事都会停下等着，登录以后会自动接着做。"
-            y.set("text", codec::Json::String("⚠️ " + words))
-            y.set("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String(words)), ("count", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])))
+            let words = "Willow 上 codex 的登录已失效"
+            let after = "请在设置里重新登录。登录之前，这个对话里交给 codex 的事都会停下等着，登录以后会自动接着做。"
+            y.set("text", codec::Json::String("⚠️ " + words + "：" + after))
+            y.set("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String(words)), ("detail", codec::Json::String(after)), ("count", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])))
             all[i] = codec::Json::Object(y)
           }
           codec::Json::Object(xm) if file_alone && seq == 11 => {
@@ -2847,8 +2848,8 @@ fn with_run_change(v : codec::Json) -> codec::Json {
   match v {
     codec::Json::Object(m) => {
       let o = m.copy()
-      let notice = fn(words : String, short : String, was : String, now : String, sides : codec::Json) -> codec::Json {
-        codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::False), ("words", codec::Json::String(words)), ("short", codec::Json::String(short)), ("lines", codec::Json::Array([codec::Json::String(was), codec::Json::String(now)])), ("sides", sides)]))
+      let notice = fn(words : String, was : String, now : String, sides : codec::Json) -> codec::Json {
+        codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::False), ("words", codec::Json::String(words)), ("lines", codec::Json::Array([codec::Json::String(was), codec::Json::String(now)])), ("sides", sides)]))
       }
       let sides = fn(was : String, was_maker : String, was_runtime : String, now : String, now_maker : String, now_runtime : String) -> codec::Json {
         codec::Json::Object(collections::ordered_map_from_array([("was", codec::Json::String(was)), ("now", codec::Json::String(now)), ("to", codec::Json::String("换成")), ("wasMaker", codec::Json::String(was_maker)), ("wasRuntime", codec::Json::String(was_runtime)), ("nowMaker", codec::Json::String(now_maker)), ("nowRuntime", codec::Json::String(now_runtime))]))
@@ -2857,7 +2858,7 @@ fn with_run_change(v : codec::Json) -> codec::Json {
       let mid = "现在：Claude Code · Sonnet 5.5 · 中 · 自动 · lin@example.com"
       let now = "现在：Codex · GPT-6 Astra · 高 · Fast · 自动 · lin@example.com"
       let long = "Claude Code · Sonnet 5.5 · 中 · 标准 → Codex · GPT-6 Astra · 高 · Fast"
-      o.set("messages", codec::Json::Array([msg(1, "person", by_person("林"), "换个模型试试", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(2, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "已切换：Opus 5.5 · high → Sonnet 5.5 · medium", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("notice", notice("Opus 5.5 · 高 → Sonnet 5.5 · 中", "换成 Sonnet 5.5 · 中", was, mid, sides("Opus 5.5 · 高", "anthropic", "claude", "Sonnet 5.5 · 中", "anthropic", "claude")))]; collections::ordered_map_from_array(pairs) })), msg(3, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "已切换：" + long, "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("notice", notice(long, "换成 Codex · GPT-6 Astra · 高 · Fast", "之前：Claude Code · Sonnet 5.5 · 中 · 标准 · 自动 · lin@example.com", now, sides("Claude Code · Sonnet 5.5 · 中 · 标准", "anthropic", "claude", "Codex · GPT-6 Astra · 高 · Fast", "openai", "codex")))]; collections::ordered_map_from_array(pairs) }))]))
+      o.set("messages", codec::Json::Array([msg(1, "person", by_person("林"), "换个模型试试", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(2, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "已切换：Opus 5.5 · high → Sonnet 5.5 · medium", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("notice", notice("Opus 5.5 · 高 → Sonnet 5.5 · 中", was, mid, sides("Opus 5.5 · 高", "anthropic", "claude", "Sonnet 5.5 · 中", "anthropic", "claude")))]; collections::ordered_map_from_array(pairs) })), msg(3, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "已切换：" + long, "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("notice", notice(long, "之前：Claude Code · Sonnet 5.5 · 中 · 标准 · 自动 · lin@example.com", now, sides("Claude Code · Sonnet 5.5 · 中 · 标准", "anthropic", "claude", "Codex · GPT-6 Astra · 高 · Fast", "openai", "codex")))]; collections::ordered_map_from_array(pairs) }))]))
       o.set("asks", codec::Json::Array([]))
       o.set("askClear", codec::Json::False)
       o.set("more", codec::Json::False)
@@ -2868,23 +2869,40 @@ fn with_run_change(v : codec::Json) -> codec::Json {
 }
 
 ///|
-/// A model's own limit spent, as the station says it in the chat and the core in its agent's state, before #4365 (as
-/// though the account's quota were) and after (the model's, named).
-fn with_model_limit(v : codec::Json, after : Bool) -> codec::Json {
+/// Where the agent a notice is of stands, as the core says it (NoticeStanding): `state`, when that is over on the
+/// made-up core's clock (`at`; none: not known) and what comes then (`goes`).
+fn notice_standing(state : String, at? : Double, goes? : String) -> codec::Json {
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("session", codec::Json::String("s-c1")), ("state", codec::Json::String(state))])
+  match at {
+    Some(at) => o.set("at", codec::Json::Number(at, Option::None))
+    None => ()
+  }
+  match goes {
+    Some(goes) => o.set("then", codec::Json::String(goes))
+    None => ()
+  }
+  codec::Json::Object(o)
+}
+
+///|
+/// A model's own limit spent, not its account's quota: its agent waits for it, and may go on at once with another model.
+fn with_model_limit(v : codec::Json) -> codec::Json {
   match v {
     codec::Json::Object(m) => {
       let o = m.copy()
       let en = sf::language() == "en"
-      let (words, state) = if after && en {
-        ("Fable's limit is spent, not your quota; resumes on refill", "Failed: Fable's limit spent")
-      } else if after {
-        ("Fable 自身限额已用完（非账号额度），恢复后自动继续", "出错：Fable 自身限额已用完")
-      } else if en {
-        ("Out of quota; continues when it refills", "Failed: Out of quota")
-      } else {
-        ("额度已用完，恢复后自动继续", "出错：额度已用完")
-      }
-      o.set("messages", codec::Json::Array([msg(1, "person", by_person("林"), "请继续处理这个任务", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(2, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "⚠️ " + words, "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String(words))])))]; collections::ordered_map_from_array(pairs) }))]))
+      let words = if en { "Fable's own quota is used up" } else { "Fable 的专属额度用完了" }
+      let state = if en { "Failed: Fable's limit spent" } else { "出错：Fable 自身限额已用完" }
+      let notice : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+        ("failed", codec::Json::True),
+        ("words", codec::Json::String(words)),
+        ("note", codec::Json::String(if en { "Switch models to continue now" } else { "换个模型现在就能聊" })),
+        // (52 h 14 min on the made-up core's clock)
+        ("standing", notice_standing("refill", at=188040000.0, goes=if en { "Continues once it refills" } else { "恢复后接着做" })),
+        ("continueSession", codec::Json::String("s-c1")),
+        ("retrySession", codec::Json::String("s-c1")),
+      ])
+      o.set("messages", codec::Json::Array([msg(1, "person", by_person("林"), "请继续处理这个任务", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(2, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "⚠️ " + words, "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("notice", codec::Json::Object(notice))]; collections::ordered_map_from_array(pairs) }))]))
       o.set("agents", codec::Json::Array(collections::arr_map(settings::items(Some(v), "agents"), fn(a) {
         match (a, settings::field(Some(a), "session")) {
           (.Object(am), Some(.Object(session))) => {
@@ -2910,24 +2928,18 @@ fn with_model_limit(v : codec::Json, after : Bool) -> codec::Json {
 }
 
 ///|
-/// The same capacity notice before and after its retry can be cancelled from the chat.
-fn with_overload_notice(v : codec::Json, after : Bool, canceled : Bool) -> codec::Json {
+/// The chat `v` ending on a turn the model had no room for ("chat-overload"): its agent tries again by itself, 停止重试
+/// offered till it is pressed (`canceled`).
+fn with_overload_notice(v : codec::Json, canceled : Bool) -> codec::Json {
   match v {
     codec::Json::Object(m) => {
       let o = m.copy()
-      let words = if sf::language() == "en" {
-        if after {
-          "Model busy; retrying (not quota)"
-        } else {
-          "The model is at capacity right now; this is not your account's limit. Retrying automatically after a while. Stop to cancel"
-        }
-      } else if after {
-        "模型满载，自动重试，与额度无关"
-      } else {
-        "模型暂时满载，与账号额度无关；稍后自动重试，点停止可取消"
-      }
+      let en = sf::language() == "en"
+      let words = if en { "The model was at capacity" } else { "模型满载了" }
       let notice : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String(words))])
-      if after && !canceled {
+      if !canceled {
+        // (3 min on the made-up core's clock)
+        notice.set("standing", notice_standing("retry", at=180000.0, goes=if en { "Retries by itself soon" } else { "稍后自动重试" }))
         notice.set("retrySession", codec::Json::String("s-c1"))
       }
       let claude = by_agent("anthropic", "claude", "s-c1")
@@ -2944,29 +2956,24 @@ fn with_overload_notice(v : codec::Json, after : Bool, canceled : Bool) -> codec
 
 ///|
 /// The chat `v` ending on a turn that lost its connection to the model's service ("chat-turn-failed"): its notice offers
-/// 重试 till it is pressed (`retried`: its agent goes on, the notice says it no more). `repeated`
+/// 重试 till it is pressed (`retried`: its agent goes on, the notice a fact gone by). `repeated`
 /// ("chat-turn-failed-repeated"): so many of them one after another, folded by the core into one (views.ts
 /// foldNotices: ×11, the last's seq and failure in words).
 fn with_failed_turn(v : codec::Json, retried : Bool, repeated? : Int, waits? : Bool) -> codec::Json {
   let repeated = match repeated { Some(x) => x, None => 0 }
-  // ("chat-turn-network-wait": the station tries it again by itself, its notice offering 取消 till pressed)
+  // ("chat-turn-network-wait": the station tries it again by itself, its notice offering 停止重试 till pressed)
   let waits = match waits { Some(x) => x, None => false }
 
   match v {
     codec::Json::Object(m) => {
       let o = m.copy()
+      let en = sf::language() == "en"
       let words = if waits {
-        if retried {
-          if sf::language() == "en" { "Connection lost" } else { "与模型服务的连接中断" }
-        } else if sf::language() == "en" {
-          "Connection lost; retrying automatically"
-        } else {
-          "与模型服务的连接中断，正在自动重试"
-        }
-      } else if sf::language() == "en" {
-        "Connection lost; reply to retry"
+        if en { "Lost the connection to the model service" } else { "和模型服务的连接断了" }
+      } else if en {
+        "Lost the connection to the model service, so this turn stopped"
       } else {
-        "与模型服务的连接中断，回复即可重试"
+        "和模型服务的连接断了，这轮停下了"
       }
       let notice : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String(words))])
       if repeated > 1 {
@@ -2975,7 +2982,14 @@ fn with_failed_turn(v : codec::Json, retried : Bool, repeated? : Int, waits? : B
         notice.set("detail", codec::Json::String("API Error: Connection error (request req_011CVa\{repeated}: read ECONNRESET)"))
       }
       if !retried {
-        notice.set(if waits { "retrySession" } else { "againSession" }, codec::Json::String("s-c1"))
+        if waits {
+          // (30 s on the made-up core's clock)
+          notice.set("standing", notice_standing("retry", at=30000.0, goes=if en { "Retries by itself soon" } else { "稍后自动重试" }))
+          notice.set("retrySession", codec::Json::String("s-c1"))
+        } else {
+          notice.set("standing", notice_standing("stopped"))
+          notice.set("againSession", codec::Json::String("s-c1"))
+        }
       }
       let claude = by_agent("anthropic", "claude", "s-c1")
       // (a chat as long as its view and more, for what opens at its end to be seen held where it is)
@@ -2991,18 +3005,19 @@ fn with_failed_turn(v : codec::Json, retried : Bool, repeated? : Int, waits? : B
 
 ///|
 /// The chat `v` ending on a turn whose failure named no limit while its allowance, asked again, showed Fable's own week
-/// used up ("chat-turn-limit"): its notice offers 重新分配账号 till it is pressed (`moved`).
+/// used up ("chat-turn-limit"): its notice offers 换账号 till it is pressed (`moved`).
 fn with_limit_turn(v : codec::Json, moved : Bool) -> codec::Json {
   match v {
     codec::Json::Object(m) => {
       let o = m.copy()
       let words = if sf::language() == "en" {
-        "Fable limit reached"
+        "This account's Fable quota is used up"
       } else {
-        "这个账号的 Fable 额度已用完"
+        "这个账号的 Fable 额度用完了"
       }
-      let notice : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("failed", codec::Json::True), ("icon", codec::Json::String("quota")), ("words", codec::Json::String(words)), ("detail", codec::Json::String("You've hit your Fable limit · resets Nov 20 at 9am (Asia/Tokyo). Switch to another model to continue."))])
+      let notice : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String(words)), ("detail", codec::Json::String("You've hit your Fable limit · resets Nov 20 at 9am (Asia/Tokyo). Switch to another model to continue."))])
       if !moved {
+        notice.set("standing", notice_standing("stopped"))
         notice.set("reassignSession", codec::Json::String("s-c1"))
       }
       let claude = by_agent("anthropic", "claude", "s-c1")
@@ -3018,23 +3033,22 @@ fn with_limit_turn(v : codec::Json, moved : Bool) -> codec::Json {
 }
 
 ///|
-/// A quota-spent turn ("chat-turn-quota-before" / "chat-turn-quota"): before, the pill ended in · 上报; after, it ends
-/// in · 继续 · 停止 (resuming via `session.retry` or stopping auto-retry via `session.cancelRetry`) and never falls back to · 上报.
-fn with_quota_turn(v : codec::Json, after : Bool, resumed : Bool) -> codec::Json {
+/// The chat `v` ending on a turn its account had no quota for ("chat-turn-quota"): its agent goes on by itself once that
+/// is given again, 立即重试 and 停止等待 offered till one is pressed (`gone`: it went on, or stopped waiting).
+fn with_quota_turn(v : codec::Json, gone : Bool) -> codec::Json {
   match v {
     codec::Json::Object(m) => {
       let o = m.copy()
       let en = sf::language() == "en"
-      let words = if en { "Out of quota; continues when it refills" } else { "额度已用完，恢复后自动继续" }
+      let words = if en { "Out of quota" } else { "额度用完了" }
       let notice : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String(words)), ("detail", codec::Json::String("You've hit your weekly usage limit · resets Nov 30 at 9am (Asia/Tokyo)."))])
-      if after && !resumed {
+      if !gone {
+        // (2 h 14 min on the made-up core's clock)
+        notice.set("standing", notice_standing("refill", at=8040000.0, goes=if en { "Continues once it refills" } else { "恢复后接着做" }))
         notice.set("continueSession", codec::Json::String("s-c1"))
         notice.set("retrySession", codec::Json::String("s-c1"))
       }
       let extra : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("notice", codec::Json::Object(notice))])
-      if !after {
-        extra.set("reportable", codec::Json::True)
-      }
       let claude = by_agent("anthropic", "claude", "s-c1")
       o.set("messages", codec::Json::Array([msg(1, "person", by_person("林"), "把发布清单整理一下：签名、渠道包、更新日志、回滚预案，各自谁负责、到哪一步了。", "1 小时前", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(2, "agent", claude, "好。我先把四项列出来，逐项去查现在的状态：签名看证书和构建日志，渠道包看各平台的上传记录，更新日志看这周合进 main 的改动，回滚预案看上次发布留下的步骤。查完一项就在这里更新一次。", "1 小时前", collections::ordered_map_new()), msg(3, "person", by_person("林"), "渠道包那边昨天说华为的审核卡住了，顺便看一下。", "50 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(4, "agent", claude, "华为的审核是因为隐私政策的链接打不开，已经换成新的链接重新提交了，现在在排队。签名这项查完了：证书有效期到明年三月，这次的构建都用的新证书。", "40 分钟前", collections::ordered_map_new()), msg(5, "person", by_person("林"), "请继续处理这个任务", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("mine", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), msg(6, "ember", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))])), "⚠️ " + words, "刚刚", extra)]))
       o.set("asks", codec::Json::Array([]))
@@ -3047,19 +3061,20 @@ fn with_quota_turn(v : codec::Json, after : Bool, resumed : Bool) -> codec::Json
 }
 
 ///|
-/// The chat `v` ending on a turn the station stopped asking for a state ("chat-turn-unanswered"): its notice
-/// (回复即可继续) offers 重试 too till it is pressed (`retried`).
+/// The chat `v` ending on a turn the station stopped asking for a state ("chat-turn-unanswered"): its notice offers 重试
+/// till it is pressed (`retried`).
 fn with_unanswered_turn(v : codec::Json, retried : Bool) -> codec::Json {
   match v {
     codec::Json::Object(m) => {
       let o = m.copy()
       let words = if sf::language() == "en" {
-        "This turn stopped without a result; reply to continue"
+        "This turn stopped without a message"
       } else {
-        "本轮未产出结果即停止，回复即可继续"
+        "这轮没有发消息就停了"
       }
       let notice : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String(words))])
       if !retried {
+        notice.set("standing", notice_standing("stopped"))
         notice.set("againSession", codec::Json::String("s-c1"))
       }
       let claude = by_agent("anthropic", "claude", "s-c1")
@@ -3299,8 +3314,6 @@ pub fn with_switch_station(v : codec::Json) -> codec::Json {
         ("at", codec::Json::Number(Double::from_bits(0x4278BCFED0920000UL.reinterpret_as_int64()), Option::None)),
         ("targets", targets),
       ])))
-      // (2 h 14 min on the made-up core's clock)
-      o.set("refillsAt", codec::Json::Number(8040000.0, Option::None))
       codec::Json::Object(o)
     }
     _ => v

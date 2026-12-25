@@ -516,55 +516,46 @@ fn chat_entries(v : ChatView) -> (Array[Entry], Int) {
 }
 
 ///|
-/// Whether a system notice may fold into a consecutive-notice group: excludes new-chat-creation notices (`openedChat`)
-/// and notices carrying live or required user actions (`install`, `software`, retry/continue/reassign, `profileAction`,
-/// `asked`).
+/// Whether notice `m` still stands: it says how its agent stands now, what goes on from here, or offers what to do about
+/// it. It is drawn as its agent's own row (message_standing_node); any other is a fact, a plain line of the chat's.
+pub fn notice_stands(m : Message) -> Bool {
+  if !m.system {
+    return false
+  }
+  m.notice_standing is Some(_) || m.notice_note != "" || m.notice_said != "" || m.install is Some(_) || m.notice_software is Some(_) || (m.profile != "" && m.notice_profile_action != "") || m.notice_retry_session != "" || m.notice_again_session != "" || m.notice_continue_session != "" || m.notice_compact_session != "" || m.notice_reassign_session != ""
+}
+
+///|
+/// Whether a system notice may fold into a run with the ones beside it: a fact alone, but one that says a chat was
+/// opened (`openedChat`), whose link is what it is for, and what a person asked still.fail (`asked`).
 pub fn notice_group_foldable(m : Message) -> Bool {
-  if !m.system || m.notice_opened_chat || m.asked {
-    return false
-  }
-  if m.install is Some(i) && i.action != "" {
-    return false
-  }
-  if m.notice_software is Some(sw) && sw.action != "" {
-    return false
-  }
-  if m.notice_retry_session != "" || m.notice_again_session != "" || m.notice_continue_session != "" || m.notice_reassign_session != "" {
-    return false
-  }
-  if m.profile != "" && m.notice_profile_action != "" {
-    return false
-  }
-  true
+  m.system && !m.notice_opened_chat && !m.asked && !notice_stands(m)
 }
 
 ///|
 /// Raw-JSON counterpart of `notice_group_foldable` for keyed message lists (`chat_body_keyed`): inspects only the
-/// fields that govern grouping without decoding the full `Message`.
+/// fields that govern it without decoding the full `Message`.
 pub fn notice_group_foldable_raw(j : codec::Json) -> Bool {
   let s = Some(j)
   if !settings::flag(s, "system") || settings::flag(s, "asked") {
     return false
   }
   let n = settings::field(s, "notice")
-  if settings::flag(n, "openedChat") {
+  let object = fn(of : Option[codec::Json], key : String) -> Bool {
+    match settings::field(of, key) {
+      Some(codec::Json::Object(_)) => true
+      _ => false
+    }
+  }
+  if settings::flag(n, "openedChat") || object(n, "standing") || object(n, "software") || object(s, "install") {
     return false
   }
-  match settings::field(s, "install") {
-    Some(codec::Json::Object(_)) if settings::text(settings::field(s, "install"), "action") != "" => return false
-    _ => ()
+  for key in ["note", "said", "retrySession", "againSession", "continueSession", "compactSession", "reassignSession"] {
+    if settings::text(n, key) != "" {
+      return false
+    }
   }
-  match settings::field(n, "software") {
-    Some(codec::Json::Object(_)) if settings::text(settings::field(n, "software"), "action") != "" => return false
-    _ => ()
-  }
-  if settings::text(n, "retrySession") != "" || settings::text(n, "againSession") != "" || settings::text(n, "continueSession") != "" || settings::text(n, "reassignSession") != "" {
-    return false
-  }
-  if settings::text(s, "profile") != "" && settings::text(n, "profileAction") != "" {
-    return false
-  }
-  true
+  settings::text(s, "profile") == "" || settings::text(n, "profileAction") == ""
 }
 
 ///|
@@ -618,10 +609,10 @@ fn chat_entry_message(out : Array[Entry], m : Message, unread : Option[Double]) 
 fn switch_carried_within() -> Int { 20 }
 
 ///|
-/// Whether notice `m` is the one of the turn `sw` says is stuck (it offers something of that turn's session): it is
-/// drawn as a card, the switch to another station one of its ways on.
+/// Whether notice `m` is the one that says how the agent `sw` would move stands: the switch to another station is one of
+/// the ways on it offers.
 pub fn notice_carries_switch(m : Message, sw : ChatSwitchStation) -> Bool {
-  m.system && m.notice_failed && sw.session != "" && (m.notice_retry_session == sw.session || m.notice_continue_session == sw.session || m.notice_again_session == sw.session || m.notice_reassign_session == sw.session)
+  m.system && sw.session != "" && (match m.notice_standing { Some(st) => st.session == sw.session, Option::None => false })
 }
 
 ///|
@@ -640,10 +631,10 @@ pub fn switch_carried(sw : ChatSwitchStation, count : Int, at : (Int) -> Option[
 }
 
 ///|
-/// Whether a trailing failed retry notice already represents agent `a`'s indeterminate wait, so the duplicate working row
-/// right beneath it stays hidden until a newer message arrives (the notice pill renders the live elapsed clock).
-pub fn retry_notice_hides_working(m : Message, a : Agent) -> Bool {
-  m.system && m.notice_failed && m.notice_retry_session == a.key && a.wait is Some((_, Option::None, _))
+/// Whether the chat's last message already says how agent `a` stands (a notice's NoticeStanding): the row that would say
+/// it is at work stays away till something newer comes.
+pub fn standing_said(m : Message, a : Agent) -> Bool {
+  m.system && (match m.notice_standing { Some(st) => st.session == a.key, Option::None => false })
 }
 
 ///|
@@ -669,7 +660,7 @@ fn chat_entry_tail(out : Array[Entry], v : ChatView) -> Unit {
     for a in v.agents {
       if at_work(a) {
         match trailing {
-          Some(m) if retry_notice_hides_working(m, a) => continue
+          Some(m) if standing_said(m, a) => continue
           _ => out.push(.Working(a))
         }
       }
@@ -1825,6 +1816,13 @@ pub fn chat_hides_empty(v : ChatView) -> Bool {
 /// long, and what to look at. None of one away for anything else.
 pub fn chat_away_late(v : ChatView) -> Option[String] {
   if v.link_cause == Some("update_late") { v.offline_note } else { Option::None }
+}
+
+///|
+/// Why chat view `v`'s station is out of reach though it may be up: safe mode does not let this device in (the core's
+/// `link.cause` `lock`), in the core's words, which say what to do about it. None of one away for anything else.
+pub fn chat_away_held(v : ChatView) -> Option[String] {
+  if v.link_cause == Some("lock") { v.offline_note } else { Option::None }
 }
 
 ///|

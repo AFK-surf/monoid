@@ -106,7 +106,7 @@ pub fn run_change_fields(change : base_codec::Json, lang : String) -> Array[(Str
   let now_line = i18n::tr(lang, "core-logic.notice.run.now", [("run", run_text(after, lang))])
   let lines = base_codec::json_arr([base_codec::json_str(was_line), base_codec::json_str(now_line)])
   if changes.length() == 0 {
-    return [("words", base_codec::json_str(now_line)), ("short", base_codec::json_str(now_line)), ("lines", lines)]
+    return [("words", base_codec::json_str(now_line)), ("lines", lines)]
   }
   let was_parts : Array[String] = []
   let now_parts : Array[String] = []
@@ -123,10 +123,7 @@ pub fn run_change_fields(change : base_codec::Json, lang : String) -> Array[(Str
   let now = now_parts.join(" · ")
   let arrow = was + " → " + now
   let words = if changes.length() == 1 { run_change_named(changes[0].0, lang, arrow).unwrap_or(arrow) } else { arrow }
-  let short = if changes.length() == 1 {
-    run_change_named(changes[0].0, lang, now).unwrap_or(i18n::tr(lang, "core-logic.notice.run.to", [("now", now)]))
-  } else { i18n::tr(lang, "core-logic.notice.run.to", [("now", now)]) }
-  let fields : Array[(String, base_codec::Json)] = [("words", base_codec::json_str(words)), ("short", base_codec::json_str(short)), ("lines", lines)]
+  let fields : Array[(String, base_codec::Json)] = [("words", base_codec::json_str(words)), ("lines", lines)]
   if split {
     fields.push(("sides", base_codec::json_obj([
       ("was", base_codec::json_str(was)), ("now", base_codec::json_str(now)),

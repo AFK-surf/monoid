@@ -1,0 +1,542 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+
+// How an agent stands where its turn left it, as its row says it (message_standing_node, standing_row_node): what
+// happened and how it goes on, the one button where a person is needed, what else may be done, how each press is
+// answered, and the rows of a chat whose station is not reached.
+
+///|
+/// The fixture's software notice about codex: what it offers (`kind`, `action`), or how that stands (`title`, `percent`).
+fn st_software(kind : String, action : String, title~ : String = "", percent~ : Int = -1) -> codec::Json {
+  let of : Array[(String, codec::Json)] = [("runtime", settings::str("codex")), ("kind", settings::str(kind)), ("action", settings::str(action))]
+  if title != "" { of.push(("title", settings::str(title))) }
+  if percent >= 0 { of.push(("percent", nt_num(percent.to_double()))) }
+  settings::obj(of)
+}
+
+///|
+/// How codex's installing stands, where the station has none of it.
+fn st_install(state : String, title : String, action : String, percent~ : Int = -1, note~ : String = "", detail~ : String = "") -> codec::Json {
+  let of : Array[(String, codec::Json)] = [("runtime", settings::str("codex")), ("state", settings::str(state)), ("title", settings::str(title)), ("action", settings::str(action)), ("note", settings::str(note)), ("detail", settings::str(detail))]
+  if percent >= 0 { of.push(("percent", nt_num(percent.to_double()))) }
+  settings::obj(of)
+}
+
+///|
+/// Where the fixture's agent may go on: Maple with quota left there, and Birch too where `two`.
+fn st_switch(two~ : Bool = false) -> sfbase::ChatSwitchStation {
+  let maple = sfbase::ChatSwitchTarget::{ id: "ws1/st2", name: "Maple", fit: "ready", profile: "Maple 团队号", left: Some(84.0) }
+  let birch = sfbase::ChatSwitchTarget::{ id: "ws1/st3", name: "Birch", fit: "ready", profile: "Willow 个人号", left: Some(40.0) }
+  sfbase::ChatSwitchStation::{ session: "s-c1", reason: "limit", at: 9.0, targets: if two { [maple, birch] } else { [maple] } }
+}
+
+///|
+/// What a row says and offers, on a line: `ring: title, goes (clock) / note [main] others`.
+fn st_line(s : Standing) -> String {
+  let ring = match s.ring {
+    .NoRing => "none"
+    .Waits => "waits"
+    .Turns => "turns"
+    .Stopped => "stopped"
+  }
+  let clock = match s.clock {
+    .NoClock => ""
+    .Retries(at) => " (retries \{at.to_int()})"
+    .GoesOn(at) => " (goes on \{at.to_int()})"
+    .Refills(at) => " (refills \{at.to_int()})"
+  }
+  let goes = if s.goes == "" { "" } else { ", " + s.goes }
+  let note = if s.note == "" { "" } else { " / " + s.note.split("\n").join(" / ") }
+  let main = match s.main {
+    Some(a) => " [" + a.words() + "]"
+    Option::None => ""
+  }
+  ring + ": " + s.title + goes + clock + note + main + collections::arr_map(s.others, fn(a) { " " + a.words() }).join("")
+}
+
+///|
+/// Each notice as its agent's row says it, where the chat may go on (`sw`): one that goes on by itself has no button, one
+/// that waits for a person has one, the first thing that has it go on.
+fn st_table() -> Array[(sfbase::Message, Option[sfbase::ChatSwitchStation], String)] {
+  let quota = fn(state : String, at : Double, then : String) {
+    nt_msg(words="额度用完了", failed=true, state=state, at=at, then=then, retry=state == "refill", cont=true)
+  }
+  [
+    // (it goes on by itself: how soon, else what it waits for)
+    (nt_msg(words="连不上模型服务", failed=true, state="retry", at=42000.0, retry=true), Option::None, "waits: 连不上模型服务 (retries 42000) 停止重试"),
+    (nt_msg(words="连不上模型服务", failed=true, state="retry", then="连上后自动重试", retry=true, again=true), Option::None, "waits: 连不上模型服务, 连上后自动重试 立即重试 停止重试"),
+    (nt_msg(words="Willow 离线了", failed=true, state="host", then="连上后接着做", retry=true, reassign=true), Option::None, "waits: Willow 离线了, 连上后接着做 换账号 停止等待"),
+    (quota("refill", 7200000.0, ""), Option::None, "waits: 额度用完了 (goes on 7200000) 立即重试 停止等待"),
+    (quota("refill", 0.0, "恢复后接着做"), Option::None, "waits: 额度用完了, 恢复后接着做 立即重试 停止等待"),
+    (nt_msg(words="排队中：同一个账号有 2 个 agent 在工作", state="slot", then="空出来就开始", again=true, reassign=true), Option::None, "waits: 排队中：同一个账号有 2 个 agent 在工作, 空出来就开始 插队 换账号"),
+    (nt_msg(words="账号这一小时的调用次数用完了", failed=true, state="calls", then="过一会儿接着做", again=true), Option::None, "waits: 账号这一小时的调用次数用完了, 过一会儿接着做 立即重试"),
+    // (it stands still till a person has it go on)
+    (nt_msg(words="模型服务出错了", failed=true, state="stopped", again=true), Option::None, "stopped: 模型服务出错了 [重试]"),
+    (nt_msg(words="模型服务出错了", failed=true, state="stopped", again=true, reassign=true), Option::None, "stopped: 模型服务出错了 [重试] 换账号"),
+    (nt_msg(words="Station 重启，中断了这一轮", state="stopped", cont=true), Option::None, "stopped: Station 重启，中断了这一轮 [继续]"),
+    (nt_msg(words="上下文超出上限", failed=true, state="stopped", compact=true, note="先压缩，再接着做"), Option::None, "stopped: 上下文超出上限 / 先压缩，再接着做 [压缩上下文]"),
+    (nt_msg(words="Fable 的额度用完了", failed=true, state="stopped", at=9000000.0, reassign=true), Option::None, "stopped: Fable 的额度用完了 (refills 9000000) [换账号]"),
+    (nt_msg(words="Gemini-Pro 的登录失效了", failed=true, state="stopped", profile_action="重新登录", again=true), Option::None, "stopped: Gemini-Pro 的登录失效了 [重新登录] 重试"),
+    (nt_msg(words="没有能用的账号", failed=true, state="stopped", note="去设置里添加一个，再发一条消息"), Option::None, "stopped: 没有能用的账号 / 去设置里添加一个，再发一条消息"),
+    // (what its runtime lacks or needs mended first, its turn tried again once that is done)
+    (nt_msg(words="Willow 上没有 Codex", failed=true, state="stopped", install=st_install("missing", "Willow 上没有 Codex", "安装"), again=true), Option::None, "stopped: Willow 上没有 Codex [安装]"),
+    (nt_msg(words="Willow 上没有 Codex", failed=true, state="stopped", install=st_install("installing", "正在安装 Codex", "", percent=42), again=true), Option::None, "turns: 正在安装 Codex, 42%"),
+    (nt_msg(words="Willow 上没有 Codex", failed=true, state="stopped", install=st_install("failed", "Codex 没装上", "重试", detail="ETIMEDOUT"), again=true), Option::None, "stopped: Codex 没装上 [重试]"),
+    (nt_msg(words="Willow 上没有 Codex", failed=true, state="stopped", install=st_install("missing", "Willow 上没有 Codex", "", note="让管理员安装")), Option::None, "stopped: Willow 上没有 Codex / 让管理员安装"),
+    (nt_msg(words="Codex 缺少组件", failed=true, state="stopped", software=st_software("repair", "用 npm 修复"), again=true), Option::None, "stopped: Codex 缺少组件 [用 npm 修复]"),
+    (nt_msg(words="Codex 太旧了", failed=true, state="stopped", software=st_software("update", "更新"), cont=true, reassign=true), Option::None, "stopped: Codex 太旧了 [更新] 换账号"),
+    (nt_msg(words="Codex 太旧了", failed=true, state="stopped", software=st_software("updating", "", title="正在更新 Codex", percent=42), note="网络错误", again=true), Option::None, "turns: 正在更新 Codex, 42%"),
+    (nt_msg(words="Codex 太旧了", failed=true, state="stopped", software=st_software("update", "重试", title="Codex 没更新成功"), note="网络错误", again=true), Option::None, "stopped: Codex 没更新成功 / 网络错误 [重试]"),
+    (nt_msg(words="Codex 太旧了", failed=true, state="stopped", software=st_software("settings", "软件设置"), again=true), Option::None, "stopped: Codex 太旧了 [重试] 软件设置"),
+    (nt_msg(words="Codex 太旧了", failed=true, state="stopped", software=st_software("settings", "软件设置")), Option::None, "stopped: Codex 太旧了 [软件设置]"),
+    // (another station is the way on wherever there is one; 忽略 where nothing else puts it away)
+    (quota("refill", 7200000.0, ""), Some(st_switch()), "waits: 额度用完了 (goes on 7200000) / Maple 还有 84% 额度，可以现在过去接着做 [去 Maple 接着做] 立即重试 停止等待"),
+    (quota("stopped", 0.0, ""), Some(st_switch(two=true)), "stopped: 额度用完了 / Maple 还有 84% 额度，可以现在过去接着做 [在其他 station 继续] 继续 忽略"),
+    // (nobody stands there any more, something still to do about it)
+    (nt_msg(words="Codex 太旧了", failed=true, software=st_software("update", "更新")), Option::None, "stopped: Codex 太旧了 [更新]"),
+    (nt_msg(words="没有回复到对话里，只在后台写了这段：", said="四项都查完了。"), Option::None, "none: 没有回复到对话里，只在后台写了这段："),
+  ]
+}
+
+///|
+test "each notice's row says how its agent stands and offers one way on where a person is needed, the rest beside it" {
+  sf::set_words(sfbase::fill)
+  let wrong : Array[String] = []
+  for one in st_table() {
+    let (m, sw, expected) = one
+    let line = st_line(standing_of(Some(m), sw, nt_view()))
+    if line != expected { wrong.push("said     " + line + "\nexpected " + expected) }
+    if !sfbase::notice_stands(m) { wrong.push("a fact alone: " + expected) }
+  }
+  // (and a chat whose agent may go on elsewhere where no notice says why)
+  let alone = st_line(standing_of(Option::None, Some(st_switch()), nt_view()))
+  if alone != "stopped: 额度用完了 / Maple 还有 84% 额度，可以现在过去接着做 [去 Maple 接着做] 忽略" { wrong.push("alone: " + alone) }
+  if !wrong.is_empty() { panic(wrong.join("\n")) }
+}
+
+///|
+test "a row's title is its notice's words alone, a link in them its own words" {
+  for pair in [
+    ("没有链接", "没有链接"),
+    ("先看[设置](https://app.still.fail/s)再试", "先看设置再试"),
+    ("[一](a)和[二](b)", "一和二"),
+    ("f](x) 照原样", "f](x) 照原样"),
+    ("[没写完](https://", "[没写完](https://"),
+  ] {
+    let words = standing_title_words(pair.0)
+    if words != pair.1 { panic(pair.0 + " said as " + words) }
+  }
+}
+
+///|
+test "a row wears the mark of the runtime it is about, else its agent's, else its turn's, else the chat's only one's" {
+  let agent = nt_view().agents[0]
+  let codex = sfbase::Agent::{ ..agent, key: "s-c2", runtime: "codex", maker: "openai", about: Some(20.0) }
+  let two = sfbase::ChatView::{ ..nt_view(), agents: [agent, codex] }
+  let face = fn(m : Option[sfbase::Message], key : String, v : sfbase::ChatView) {
+    match standing_face(m, key, v) {
+      .Agent(maker, runtime) => maker + "/" + runtime
+      .Mark(icon) => icon
+    }
+  }
+  for one in [
+    (face(Some(nt_msg(install=st_install("missing", "", "安装"))), "s-c1", two), "/codex"),
+    (face(Some(nt_msg(software=st_software("update", "更新"))), "s-c1", two), "/codex"),
+    (face(Some(nt_msg(state="stopped")), "s-c2", two), "openai/codex"),
+    (face(Some(nt_msg(count=11, last=19, seq=9)), "", two), "anthropic/claude"),
+    (face(Some(nt_msg(count=2, last=20, seq=20)), "", two), "openai/codex"),
+    (face(Some(nt_msg(seq=30, last=30, count=2)), "", two), "/"),
+    (face(Some(nt_msg(seq=30, last=30, count=2)), "", nt_view()), "anthropic/claude"),
+    (face(Option::None, "s-c2", two), "openai/codex"),
+  ] {
+    if one.0 != one.1 { panic("wears " + one.0 + ", not " + one.1) }
+  }
+}
+
+///|
+test "a row's clock counts seconds to a retry, then minutes and hours, and says it waits its turn once it is there" {
+  sf::set_words(sfbase::fill)
+  let (second, minute, hour) = (1000.0, 60000.0, 3600000.0)
+  let now = 1700000000000.0
+  for one in [
+    (StandingClock::NoClock, "", ""),
+    (.Retries(now + 42.0 * second), "42 秒后重试", "Retrying in 42s"),
+    (.Retries(now + 200.0), "1 秒后重试", "Retrying in 1s"),
+    (.Retries(now + 59.5 * second), "1 分钟后重试", "Retrying in 1m"),
+    (.Retries(now + 61.0 * second), "2 分钟后重试", "Retrying in 2m"),
+    (.Retries(now + 90.0 * minute), "90 分钟后重试", "Retrying in 90m"),
+    (.Retries(now), "等待重试", "Waiting to retry"),
+    (.GoesOn(now + 30.0 * second), "1 分钟后接着做", "Continues in 1m"),
+    (.GoesOn(now + 3.0 * hour + 2.0 * minute), "3 小时 2 分钟后接着做", "Continues in 3h 2m"),
+    (.GoesOn(now + 26.0 * hour), "1 天 2 小时后接着做", "Continues in 1d 2h"),
+    (.GoesOn(now - second), "等待重试", "Waiting to retry"),
+    (.Refills(now + 59.0 * minute), "59 分钟后恢复", "Refills in 59m"),
+    (.Refills(now + 2.0 * hour + 14.0 * minute), "2 小时 14 分钟后恢复", "Refills in 2h 14m"),
+    (.Refills(now + 50.0 * hour), "2 天 2 小时后恢复", "Refills in 2d 2h"),
+    (.Refills(now - second), "", ""),
+  ] {
+    let zh = standing_clock_words(one.0, now)
+    sf::set_language(Some("en"))
+    let en = standing_clock_words(one.0, now)
+    sf::set_language(Option::None)
+    if zh != one.1 || en != one.2 { panic("said " + zh + " | " + en + ", not " + one.1 + " | " + one.2) }
+  }
+}
+
+///|
+/// How the button of `t` that says `label` stands: `on`, `busy` (at work, a spinner where its words were), `off` (seen,
+/// not to be pressed), or `none`.
+fn st_button(t : ui::Tester, label : String) -> String {
+  match t.query(.Button, label=label) {
+    Some(b) if !b.disabled => "on"
+    Some(_) => if nt_at_work(t, label) { "busy" } else { "off" }
+    Option::None => "none"
+  }
+}
+
+///|
+/// The buttons of `t` that say `labels`, each as st_button says it.
+fn st_buttons(t : ui::Tester, labels : Array[String]) -> String {
+  collections::arr_map(labels, fn(l) { st_button(t, l) }).join(" ")
+}
+
+///|
+test "each way on asks the station for it once, of its agent and its notice's last failure, at work till it is answered while the others wait" {
+  for one in [
+    (nt_msg(failed=true, state="retry", at=42000.0, retry=true, again=true), "停止重试", "session.cancelRetry", "立即重试"),
+    (nt_msg(failed=true, state="retry", at=42000.0, retry=true, again=true), "立即重试", "session.retry", "停止重试"),
+    (nt_msg(failed=true, state="host", retry=true, reassign=true), "停止等待", "session.cancelRetry", "换账号"),
+    (nt_msg(failed=true, state="refill", at=42000.0, retry=true, cont=true), "立即重试", "session.retry", "停止等待"),
+    (nt_msg(state="slot", again=true, reassign=true), "插队", "session.retry", "换账号"),
+    (nt_msg(state="slot", again=true, reassign=true), "换账号", "session.reassign", "插队"),
+    (nt_msg(failed=true, state="stopped", again=true, reassign=true), "重试", "session.retry", "换账号"),
+    (nt_msg(state="stopped", cont=true, reassign=true), "继续", "session.retry", "换账号"),
+    (nt_msg(failed=true, state="stopped", compact=true, reassign=true), "压缩上下文", "session.compact", "换账号"),
+  ] {
+    let (m, label, call, other) = one
+    let calls : Array[(String, codec::Json)] = []
+    let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None, same=fn(_, _) { false })
+    let folded = sfbase::Message::{ ..m, notice_count: 3, notice_last_seq: 19.0 }
+    let t = nt_new(760.0, nt_src(calls=calls, doing=fn() { doing.get() }), fn() { folded })
+    if st_buttons(t, [label, other]) != "on on" { panic(label + " and " + other + " at rest: " + st_buttons(t, [label, other])) }
+    nt_click(t, label)
+    nt_one_call(calls, call, seq=19.0)
+    doing.set(Some(nt_doing(call)))
+    t.run_for(ui::move_most_ms)
+    if st_buttons(t, [label, other]) != "busy off" { panic(label + " and " + other + " while it runs: " + st_buttons(t, [label, other])) }
+    let (x, y, w, h) = t.get(.Button, label=label).rect
+    t.tap(x + w / 2.0, y + h / 2.0)
+    nt_press(t, other)
+    if calls.length() != 1 { panic("asked again while " + label + " runs") }
+    let faults = nt_faults(t, 760.0)
+    if !faults.is_empty() { panic(label + " while it runs: " + faults.join("; ")) }
+    doing.set(Option::None)
+    t.run_for(ui::move_most_ms)
+    if st_buttons(t, [label, other]) != "on on" { panic(label + " and " + other + " once it is answered: " + st_buttons(t, [label, other])) }
+  }
+}
+
+///|
+test "a row's ways on are seen and not pressed read only, its station not reached or the chat going to another; a page they open is there whatever the station does" {
+  let off = nt_view(offline=true)
+  let moving = sfbase::ChatView::{ ..nt_view(), moving: Some(sfbase::ChatMoving::{ can_move: false, can_pause: false, paused: false, stopping: false, to: "Cedar", text: "", held: false, detail: "", progress: Option::None }) }
+  for one in [
+    (nt_msg(state="slot", again=true, reassign=true), ["插队", "换账号"], "off off", "off off"),
+    (nt_msg(failed=true, state="retry", at=42000.0, retry=true), ["停止重试"], "off", "off"),
+    (nt_msg(failed=true, state="stopped", install=st_install("missing", "没有 Codex", "安装")), ["安装"], "off", "off"),
+    (nt_msg(failed=true, state="stopped", software=st_software("repair", "用 npm 修复")), ["用 npm 修复"], "off", "off"),
+    (nt_msg(failed=true, state="stopped", profile_action="重新登录", again=true), ["重新登录", "重试"], "off off", "on off"),
+    (nt_msg(failed=true, state="stopped", software=st_software("settings", "软件设置"), again=true), ["软件设置", "重试"], "off off", "on off"),
+  ] {
+    let (m, labels, read, away) = one
+    for how in [("read only", nt_view(), true, read), ("not reached", off, false, away), ("moving", moving, false, away)] {
+      let (at, view, read_only, expected) = how
+      let calls : Array[(String, codec::Json)] = []
+      let t = nt_new(390.0, nt_src(calls=calls, read_only=read_only), fn() { m }, view=fn() { view }, platform=2)
+      if st_buttons(t, labels) != expected { panic(labels.join(" ") + ", " + at + ": " + st_buttons(t, labels)) }
+      for label in labels {
+        if st_button(t, label) == "off" { nt_press(t, label) }
+      }
+      if calls.length() != 0 { panic(at + ", " + calls[0].0 + " asked") }
+      let said = match m.install { Some(i) => i.title, Option::None => m.notice_words }
+      if !nt_says(t, said) { panic(at + ", what happened not said: " + nt_drawn(t)) }
+    }
+  }
+}
+
+///|
+test "a press begun before the chat goes to another station asks nothing, and its ways on are there again once it did not" {
+  let moving = sfbase::ChatView::{ ..nt_view(), moving: Some(sfbase::ChatMoving::{ can_move: false, can_pause: false, paused: false, stopping: false, to: "Cedar", text: "", held: false, detail: "", progress: Option::None }) }
+  for one in [("插队", "session.retry"), ("换账号", "session.reassign")] {
+    let calls : Array[(String, codec::Json)] = []
+    let view = signals::signal(nt_view(), same=fn(_, _) { false })
+    let t = nt_new(390.0, nt_src(calls=calls), fn() { nt_msg(state="slot", again=true, reassign=true) }, view=fn() { view.get() }, platform=2)
+    let (x, y, w, h) = t.get(.Button, label=one.0).rect
+    t.press_at(x + w / 2.0, y + h / 2.0)
+    view.set(moving)
+    t.release(x + w / 2.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+    if calls.length() != 0 { panic("asked for " + calls[0].0 + " of a chat on its way") }
+    if st_buttons(t, ["插队", "换账号"]) != "off off" { panic("on its way: " + st_buttons(t, ["插队", "换账号"])) }
+    view.set(nt_view())
+    t.run_for(ui::move_most_ms)
+    nt_click(t, one.0)
+    nt_one_call(calls, one.1)
+  }
+}
+
+///|
+test "a press of what is offered no more asks nothing; one still offered acts on the last failure said" {
+  for keep in [true, false] {
+    let calls : Array[(String, codec::Json)] = []
+    let changed = signals::signal(false)
+    let t = nt_new(390.0, nt_src(calls=calls), fn() {
+      nt_msg(failed=true, state="stopped", again=true, reassign=keep || !changed.get(), count=2, last=if changed.get() { 12 } else { 11 })
+    }, platform=2)
+    let (x, y, w, h) = t.get(.Button, label="换账号").rect
+    t.press_at(x + w / 2.0, y + h / 2.0)
+    changed.set(true)
+    t.frame()
+    t.release(x + w / 2.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+    if keep {
+      nt_one_call(calls, "session.reassign", seq=12.0)
+    } else if calls.length() != 0 || st_button(t, "换账号") != "none" {
+      panic("a way on withdrawn: " + st_button(t, "换账号") + ", \{calls.length()} asked")
+    }
+  }
+}
+
+///|
+test "a runtime the station lacks is installed from its row, one that needs it mended or updated; how that goes stands in its place" {
+  let going = signals::signal(false)
+  for one in [
+    (fn() { nt_msg(words="没有 Codex", failed=true, state="stopped", install=if going.get() { st_install("installing", "正在安装 Codex", "", percent=42) } else { st_install("missing", "Willow 上没有 Codex", "安装") }, detail=nt_failed_said, again=true) }, "安装", false, "正在安装 Codex"),
+    (fn() { nt_msg(words="Codex 缺少组件", failed=true, state="stopped", software=if going.get() { st_software("updating", "", title="正在修复 Codex", percent=42) } else { st_software("repair", "用 npm 修复") }, detail=nt_failed_said, again=true) }, "用 npm 修复", true, "正在修复 Codex"),
+    (fn() { nt_msg(words="Codex 太旧了", failed=true, state="stopped", software=if going.get() { st_software("updating", "", title="正在更新 Codex", percent=42) } else { st_software("update", "更新") }, detail=nt_failed_said, again=true) }, "更新", false, "正在更新 Codex"),
+  ] {
+    let (m, label, repair, at_it) = one
+    going.set(false)
+    let calls : Array[(String, codec::Json)] = []
+    let t = nt_new(760.0, nt_src(calls=calls), m)
+    if st_buttons(t, [label, "重试", "详情"]) != "on none on" { panic(label + ": " + st_buttons(t, [label, "重试", "详情"])) }
+    nt_click(t, label)
+    if calls.length() != 1 || calls[0].0 != "software.update" { panic(label + " asked otherwise") }
+    let p = Some(calls[0].1)
+    if settings::text(p, "station") != "ws1/st1" || settings::text(p, "id") != "codex" || settings::flag(p, "repair") != repair { panic(label + " asked of another") }
+    going.set(true)
+    t.run_for(ui::move_most_ms)
+    if !nt_says(t, at_it) || !nt_says(t, "42%") { panic("under way: " + nt_drawn(t)) }
+    if t.all(.Button).length() != 0 { panic("something to press while it goes: " + nt_drawn(t)) }
+    going.set(false)
+    let asked = nt_new(760.0, nt_src(doing=fn() { Some(nt_doing("software.update")) }), m)
+    if st_button(asked, label) != "busy" { panic(label + " asked, " + st_button(asked, label)) }
+  }
+}
+
+///|
+test "重新登录 opens its account's page and 软件设置 its station's, asking the station for nothing" {
+  let calls : Array[(String, codec::Json)] = []
+  let auth = nt_new(760.0, nt_src(calls=calls), fn() { nt_msg(words="Gemini-Pro 的登录失效了", failed=true, state="stopped", profile_action="重新登录", profile="p-row", again=true) })
+  auth.click(.Button, label="重新登录")
+  auth.frame()
+  if sfbase::app.nav.top() != sfbase::Page::Setting(settings::Route::Profile("ws1/st1", "p-row")) { panic("its account's page not opened") }
+  let old = nt_new(760.0, nt_src(calls=calls), fn() { nt_msg(words="Codex 太旧了", failed=true, state="stopped", software=st_software("settings", "软件设置"), again=true) })
+  old.click(.Button, label="软件设置")
+  old.frame()
+  if sfbase::app.nav.top() != sfbase::Page::Setting(settings::Route::Station("ws1/st1")) { panic("its station's page not opened") }
+  if calls.length() != 0 { panic("asked for " + calls[0].0) }
+}
+
+///|
+test "停止等待 of a wait that may go on elsewhere lets that offer go with it; 忽略 lets it go alone" {
+  let view = sfbase::ChatView::{ ..nt_view(), switch_station: Some(st_switch()) }
+  let dismissed = fn(calls : Array[(String, codec::Json)]) {
+    let of = collections::arr_filter(calls, fn(c) { c.0 == "chat.dismissSwitchStation" })
+    if of.length() != 1 { panic("the offer let go of \{of.length()} times") }
+    let p = Some(of[0].1)
+    if settings::text(p, "station") != "ws1/st1" || settings::text(p, "session") != "s-c1" || settings::number(p, "at") != 9.0 { panic("another offer let go of") }
+  }
+  let calls : Array[(String, codec::Json)] = []
+  let waits = nt_new(760.0, nt_src(calls=calls), fn() { nt_msg(words="额度用完了", failed=true, state="refill", at=42000.0, retry=true, cont=true) }, view=fn() { view })
+  if st_buttons(waits, ["去 Maple 接着做", "立即重试", "停止等待", "忽略"]) != "on on on none" { panic("a wait offers: " + nt_drawn(waits)) }
+  nt_click(waits, "停止等待")
+  if calls.length() != 2 || calls[0].0 != "session.cancelRetry" { panic("the wait not stopped first") }
+  dismissed(calls)
+  let stood : Array[(String, codec::Json)] = []
+  let stopped = nt_new(760.0, nt_src(calls=stood), fn() { nt_msg(words="额度用完了", failed=true, state="stopped", cont=true) }, view=fn() { view })
+  if st_buttons(stopped, ["去 Maple 接着做", "继续", "忽略"]) != "on on on" { panic("stopped, it offers: " + nt_drawn(stopped)) }
+  nt_click(stopped, "忽略")
+  if stood.length() != 1 { panic("more than the offer let go of") }
+  dismissed(stood)
+  // (not offered of a chat put away, or whose station is not reached)
+  for held in [sfbase::ChatView::{ ..view, archived: true }, sfbase::ChatView::{ ..view, offline: true }] {
+    let t = nt_new(760.0, nt_src(), fn() { nt_msg(words="额度用完了", failed=true, state="stopped", cont=true) }, view=fn() { held })
+    if st_button(t, "去 Maple 接着做") != "none" || nt_says(t, "Maple 还有 84% 额度，可以现在过去接着做") { panic("offered all the same: " + nt_drawn(t)) }
+  }
+}
+
+///|
+test "what failed folds under 详情 as it was said, copied there and reported; nothing to unfold, 上报 stands beside" {
+  let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+  let t = nt_new(390.0, nt_src(), fn() { nt_msg(words="模型服务出错了", failed=true, state="stopped", again=true, detail=nt_failed_said, reportable=true) }, opened=opened, platform=2)
+  let first = "Error: request timed out after 600s"
+  if nt_says(t, first) || st_buttons(t, ["重试", "详情", "上报", "复制"]) != "on on none none" { panic("folded: " + nt_drawn(t)) }
+  nt_click(t, "详情")
+  if opened.get("ts9") != Some(true) { panic("not kept open by its message") }
+  if !nt_says(t, first) || st_buttons(t, ["重试", "详情", "上报", "复制"]) != "on on on on" { panic("open: " + nt_drawn(t)) }
+  t.click(.Button, label="复制")
+  t.frame()
+  if t.clipboard() != nt_failed_said { panic("copied: " + t.clipboard()) }
+  nt_click(t, "详情")
+  if nt_says(t, first) { panic("folded again: " + nt_drawn(t)) }
+  let bare = nt_new(390.0, nt_src(), fn() { nt_msg(words="模型服务出错了", failed=true, state="stopped", again=true, reportable=true) }, platform=2)
+  if st_buttons(bare, ["重试", "详情", "上报"]) != "on none on" { panic("nothing to unfold: " + nt_drawn(bare)) }
+}
+
+///|
+test "how soon it tries again counts down on the page's clock, and says it waits its turn once it is there" {
+  let begun = 1700000000000.0
+  let now = signals::signal(begun)
+  let t = nt_new(390.0, nt_src(now=fn() { now.get() }), fn() { nt_msg(words="连不上模型服务", failed=true, state="retry", at=begun + 42000.0, retry=true) }, platform=2)
+  let after = fn(ms : Double, words : String) {
+    now.set(begun + ms)
+    t.run_for(1100.0)
+    if !nt_says(t, words) { panic("after \{ms}: " + nt_drawn(t)) }
+  }
+  if !nt_says(t, "42 秒后重试") { panic("begun: " + nt_drawn(t)) }
+  after(1000.0, "41 秒后重试")
+  after(2000.0, "40 秒后重试")
+  after(43000.0, "等待重试")
+  if nt_says(t, "1 分钟前") { panic("when it was, beside how soon it goes on: " + nt_drawn(t)) }
+}
+
+///|
+test "a row stopped says when it was, and how many times in a row it came to that" {
+  let once = nt_new(760.0, nt_src(), fn() { nt_msg(words="模型服务出错了", failed=true, state="stopped", again=true) })
+  if nt_drawn(once) != "模型服务出错了 | 1 分钟前 | 重试" { panic("once: " + nt_drawn(once)) }
+  let often = nt_new(760.0, nt_src(), fn() { nt_msg(words="模型服务出错了", failed=true, state="stopped", again=true, count=11, last=19) })
+  if nt_drawn(often) != "模型服务出错了 | 连续 11 次，1 分钟前 | 重试" { panic("often: " + nt_drawn(often)) }
+}
+
+///|
+test "when it was stands beside what happened on its line, and under all of its lines where it takes two, in words that break anywhere" {
+  let words = "Codex 更新后仍然不支持这个模型，换一个模型，或者换个运行时再试一次"
+  let at = fn(w : Double, scale : Double) {
+    let t = nt_new(w, nt_src(), fn() { nt_msg(words=words, failed=true, state="stopped", again=true) }, platform=if w < 700.0 { 2 } else { 0 })
+    t.set_font_scale(scale)
+    t.run_for(ui::move_most_ms)
+    (t.rect_of(words).unwrap_or((0.0, 0.0, 0.0, 0.0)), t.rect_of("1 分钟前").unwrap_or((0.0, 0.0, 0.0, 0.0)))
+  }
+  let (title, ago) = at(760.0, 1.0)
+  if ago.0 < title.0 + title.2 || ago.1 > title.1 + title.3 || ago.1 < title.1 { panic("wide, not beside it: \{title.0} \{title.1} \{title.2} \{title.3}, \{ago.0} \{ago.1}") }
+  for narrow in [(390.0, 1.0), (390.0, 1.3), (320.0, 1.0), (320.0, 1.3)] {
+    let (title, ago) = at(narrow.0, narrow.1)
+    if title.3 < 1.5 * ago.3 { panic("at \{narrow.0}, \{narrow.1} on one line: \{title.3} high") }
+    if ago.1 < title.1 + title.3 - 0.5 || (ago.0 - title.0).abs() > 0.5 { panic("at \{narrow.0}, \{narrow.1} not under it: \{title.0} \{title.1} \{title.2} \{title.3}, \{ago.0} \{ago.1}") }
+  }
+}
+
+///|
+test "what may be done follows what happened on its line where there is the room, and stands under it where there is not" {
+  let m = nt_msg(words="连不上模型服务", failed=true, state="retry", then="连上后自动重试", retry=true, again=true, detail=nt_failed_said)
+  let tops = fn(w : Double) {
+    let t = nt_new(w, nt_src(), fn() { m }, platform=if w < 700.0 { 2 } else { 0 })
+    collections::arr_map(["连不上模型服务", "立即重试", "停止重试", "详情"], fn(s) {
+      let (_, y, _, h) = t.rect_of(s).unwrap_or((0.0, 0.0, 0.0, 0.0))
+      y + h / 2.0
+    })
+  }
+  let wide = tops(760.0)
+  for y in wide {
+    if (y - wide[0]).abs() > 3.0 { panic("wide, not on its line: \{y} beside \{wide[0]}") }
+  }
+  let narrow = tops(320.0)
+  if narrow[1] < narrow[0] + 12.0 || (narrow[2] - narrow[1]).abs() > 1.0 || (narrow[3] - narrow[1]).abs() > 1.0 { panic("narrow, not together under it: " + collections::arr_map(narrow, fn(y) { y.to_int().to_string() }).join(" ")) }
+}
+
+///|
+test "a row gives way to a quiet line as its agent goes on, and its ways on with it" {
+  let stands = signals::signal(true)
+  let calls : Array[(String, codec::Json)] = []
+  let words = "模型服务出错了"
+  let t = nt_new(390.0, nt_src(calls=calls), fn() { nt_msg(words=words, failed=true, state=if stands.get() { "stopped" } else { "" }, again=stands.get()) }, platform=2)
+  if st_button(t, "重试") != "on" { panic("stopped: " + nt_drawn(t)) }
+  let left = t.rect_of(words).unwrap_or((0.0, 0.0, 0.0, 0.0)).0
+  stands.set(false)
+  t.run_for(ui::move_most_ms)
+  if nt_drawn(t) != words || st_button(t, "重试") != "none" { panic("gone on: " + nt_drawn(t)) }
+  let (x, _, w, _) = t.rect_of(words).unwrap_or((0.0, 0.0, 0.0, 0.0))
+  if (x + w / 2.0 - 195.0).abs() > 1.0 || x == left { panic("not in the chat's middle: from \{x}, \{w} wide") }
+}
+
+///|
+test "every row is drawn with nothing wrong, folded and open, at rest and at work, at every width and size of words" {
+  let cases : Array[(String, sfbase::Message, Option[codec::Json], Bool)] = []
+  let folds = fn(m : sfbase::Message) { sfbase::Message::{ ..m, notice_detail: nt_failed_said, reportable: true } }
+  for one in st_table() {
+    let (m, _, expected) = one
+    cases.push((expected, m, Option::None, false))
+  }
+  let stopped = nt_msg(words="Codex 更新后仍然不支持这个模型，换一个模型，或者换个运行时再试一次", failed=true, state="stopped", again=true, reassign=true, note="去设置里添加一个，再发一条消息")
+  let waits = nt_msg(words="连不上模型服务", failed=true, state="retry", at=42000.0, retry=true, again=true)
+  cases.push(("folded, a long one", folds(stopped), Option::None, false))
+  cases.push(("open, a long one", folds(stopped), Option::None, true))
+  cases.push(("open, one that goes on", folds(waits), Option::None, true))
+  cases.push(("to be reported", sfbase::Message::{ ..stopped, reportable: true }, Option::None, false))
+  cases.push(("eleven in a row", sfbase::Message::{ ..folds(stopped), notice_count: 11, notice_last_seq: 19.0 }, Option::None, false))
+  cases.push(("trying again", stopped, Some(nt_doing("session.retry")), false))
+  cases.push(("changing its account", stopped, Some(nt_doing("session.reassign")), false))
+  cases.push(("stopping", waits, Some(nt_doing("session.cancelRetry")), false))
+  cases.push(("its last words", nt_msg(words="没有回复到对话里，只在后台写了这段：", said="四项都查完了：签名、渠道包、更新日志、回滚预案，等你确认上线时间。", state="stopped", cont=true, note="让它继续，它会把回复发出来"), Option::None, false))
+  nt_sweep(cases)
+}
+
+///|
+test "a row offered another station is drawn with nothing wrong at every width and size of words, in Chinese and English" {
+  let wrong : Array[String] = []
+  for lang in ["zh", "en"] {
+    for two in [false, true] {
+      let view = sfbase::ChatView::{ ..nt_view(), switch_station: Some(st_switch(two=two)) }
+      for room in nt_rooms() {
+        let (w, scale, comma) = room
+        sf::set_language(Some(lang))
+        let m = nt_msg(words=if lang == "en" { "Out of quota" } else { "额度用完了" }, failed=true, state="refill", at=9000000.0, retry=true, cont=true, detail=nt_failed_said)
+        let t = nt_new(w, nt_src(now=fn() { 1000.0 }), fn() { m }, view=fn() { view }, platform=if w < 700.0 { 2 } else { 0 }, comma=comma)
+        t.set_font_scale(scale)
+        t.run_for(ui::move_most_ms)
+        let faults = nt_faults(t, w)
+        sf::set_language(Option::None)
+        if !faults.is_empty() { wrong.push(lang + ", two \{two}, at \{w}, \{scale}, comma \{comma}: " + faults.join("; ")) }
+      }
+    }
+  }
+  if !wrong.is_empty() { panic(wrong.join("\n")) }
+}
+
+///|
+test "a chat whose station is not reached says why and what becomes of what is sent, once each, and the way on where there is one" {
+  sf::set_words(sfbase::fill)
+  let away = nt_view(offline=true)
+  let read = sfbase::ChatView::{ ..away, thread: Some(7.0) }
+  let at_work = sfbase::ChatView::{ ..read, agents: [sfbase::Agent::{ ..read.agents[0], status: "running" }] }
+  for one in [
+    (chat_away_standing(read, true), "waits: Station 离线, 消息等它连上后送达 在其他 station 接着做"),
+    (chat_away_standing(read, false), "waits: Station 离线, 消息等它连上后送达"),
+    // (its earlier messages never read here)
+    (chat_away_standing(away, false), "waits: Station 离线, 消息等它连上后送达 / 之前的消息也要等它连上才能看"),
+    // (said on the working row above it)
+    (chat_away_standing(at_work, true), "waits: 消息等它连上后送达 在其他 station 接着做"),
+    (chat_away_standing(sfbase::ChatView::{ ..away, link_cause: Some("network") }, false), "waits: 本机没有网络, 消息联网后送达 / 之前的消息也要联网后才能看"),
+    (chat_away_standing(sfbase::ChatView::{ ..read, link_cause: Some("update_late"), offline_note: Some("更新后 12 分钟还没连上") }, true), "waits: Station 离线, 消息等它连上后送达 / 更新后 12 分钟还没连上 在其他 station 接着做"),
+    // (safe mode's own words are the reason: not said offline too)
+    (chat_away_standing(sfbase::ChatView::{ ..read, link_cause: Some("lock"), offline_note: Some("安全模式还没放行这台设备，用受信任设备批准") }, true), "waits: 安全模式还没放行这台设备，用受信任设备批准 / 消息等它连上后送达 在其他 station 接着做"),
+  ] {
+    if st_line(one.0) != one.1 { panic("said     " + st_line(one.0) + "\nexpected " + one.1) }
+  }
+}

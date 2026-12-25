@@ -106,10 +106,26 @@ test "a chat with no agent in it: its station's tag in the bar opens the station
 }
 
 ///|
+/// Where the chat's agent stands, as the core says it of a turn that stopped.
+fn stopped_standing() -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::String("s-c1")), ("state", codec::Json::String("stopped"))]))
+}
+
+///|
+/// `words` in the middle of 小屏's chat, scrolled there as a hand does.
+fn words_to_middle(t : ui::Tester, words : String) -> Unit {
+  match t.find(words) {
+    Some((_, y)) => t.wheel(195.0, 400.0, y - 400.0)
+    None => panic("not in the chat: " + words)
+  }
+  t.run_for(ui::move_most_ms)
+}
+
+///|
 fn report_tester(calls : Array[Made], epoch : signals::Signal[Int]) -> ui::Tester {
   let t = edited_core(calls, "chat", fn(name, v) {
     if name == "chat" {
-      let chat = with_chat_message(v, 9.0, [("text", codec::Json::String("⚠️ 这一轮没跑完。")), ("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String("这一轮没跑完"))]))), ("reportable", codec::Json::True)])
+      let chat = with_chat_message(v, 9.0, [("text", codec::Json::String("⚠️ 这一轮没跑完。")), ("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String("这一轮没跑完")), ("standing", stopped_standing())]))), ("reportable", codec::Json::True)])
       if epoch.get() == 1 {
         with_fields(chat, [("moving", codec::Json::Object(collections::ordered_map_from_array([("to", codec::Json::String("Cedar")), ("held", codec::Json::False)])))])
       } else {
@@ -187,7 +203,7 @@ test "a failure the viewer may report: 上报 asks first, then reports it and sa
 }
 
 ///|
-test "an overload notice offers to cancel its retry at the notice" {
+test "an overload notice offers to stop its retries at the notice" {
   both_pages(fn() {
     let calls : Array[Made] = []
     let retrying = signals::ref_new(true)
@@ -195,9 +211,10 @@ test "an overload notice offers to cancel its retry at the notice" {
     let t = edited_core(calls, "chat", fn(name, v) {
       if name == "chat" {
         let notice : codec::Json = if retrying.v {
-          codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String("模型满载，自动重试，与额度无关")), ("retrySession", codec::Json::String("agent-a"))]))
+          let standing = codec::Json::Object(collections::ordered_map_from_array([("session", codec::Json::String("agent-a")), ("state", codec::Json::String("retry")), ("then", codec::Json::String("稍后自动重试"))]))
+          codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String("模型满载了")), ("standing", standing), ("retrySession", codec::Json::String("agent-a"))]))
         } else {
-          codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String("模型满载，自动重试，与额度无关"))]))
+          codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String("模型满载了"))]))
         }
         with_chat_message(v, 9.0, [("notice", notice), ("reportable", codec::Json::False)])
       } else {
@@ -205,12 +222,13 @@ test "an overload notice offers to cancel its retry at the notice" {
       }
     }, epoch=epoch)
     for _ in 0..<6 {
-      if t.find("模型满载") is Some(_) {
+      if t.find("模型满载了") is Some(_) {
         break
       }
       t.wheel(195.0, 400.0, -300.0)
     }
-    t.tap_text("取消")
+    if !(t.find("稍后自动重试") is Some(_)) { panic("what comes next is not said") }
+    t.tap_text("停止重试")
     let sent = named(calls, "session.cancelRetry")
     if !(sent.length() == 1) { panic("assert_eq failed at chat_parity_wbtest.mbt:189") }
     if !(settings::text(Some(sent[0].params), "station") == "ws1/st1") { panic("assert_eq failed at chat_parity_wbtest.mbt:190") }
@@ -221,7 +239,7 @@ test "an overload notice offers to cancel its retry at the notice" {
     epoch.set(epoch.get() + 1)
     t.frame()
     t.run_for(ui::row_size_ms)
-    if !(t.find("取消") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:198: the action leaves once the retry is over") }
+    if !(t.find("停止重试") is Option::None && t.find("模型满载了") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:198: the action leaves once the retry is over") }
   })
 }
 
@@ -231,17 +249,18 @@ test "a notice that a runtime is missing: its word installs it (software.update)
     let calls : Array[Made] = []
     let t = edited_core(calls, "chat", fn(name, v) {
       if name == "chat" {
-        with_chat_message(v, 9.0, [("text", codec::Json::String("Willow 上没有 codex。")), ("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::False), ("words", codec::Json::String("Willow 上没有 codex"))]))), ("install", codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("state", codec::Json::String("missing")), ("title", codec::Json::String("codex")), ("action", codec::Json::String("安装"))])))])
+        with_chat_message(v, 9.0, [("text", codec::Json::String("Willow 上没有 codex。")), ("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::False), ("words", codec::Json::String("这台 station 还没装 Codex")), ("standing", stopped_standing())]))), ("install", codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("state", codec::Json::String("missing")), ("title", codec::Json::String("这台 station 还没装 Codex")), ("action", codec::Json::String("安装"))])))])
       } else {
         v
       }
     })
     for _ in 0..<6 {
-      if t.find("Willow 上没有 codex") is Some(_) {
+      if t.find("这台 station 还没装 Codex") is Some(_) {
         break
       }
       t.wheel(195.0, 400.0, -300.0)
     }
+    words_to_middle(t, "这台 station 还没装 Codex")
     t.tap_text("安装")
     let sent = named(calls, "software.update")
     if !(sent.length() == 1) { panic("assert_eq failed at chat_parity_wbtest.mbt:225") }
@@ -550,12 +569,12 @@ fn dump_number(s : String) -> Double {
 }
 
 ///|
-/// A failure the viewer may report, its words `words`: how wide its 上报 and the dot before it are drawn.
-fn report_drawn(words : String) -> (Double, Double) {
+/// A failure the viewer may report, its words `words`: how many lines they take and how wide its 上报 is drawn.
+fn report_drawn(words : String) -> (Int, Double) {
   let calls : Array[Made] = []
   let t = edited_core(calls, "chat", fn(name, v) {
     if name == "chat" {
-      with_chat_message(v, 9.0, [("text", codec::Json::String("⚠️ " + words)), ("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String(words))]))), ("reportable", codec::Json::True)])
+      with_chat_message(v, 9.0, [("text", codec::Json::String("⚠️ " + words)), ("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String(words)), ("standing", stopped_standing())]))), ("reportable", codec::Json::True)])
     } else {
       v
     }
@@ -566,24 +585,21 @@ fn report_drawn(words : String) -> (Double, Double) {
     }
     t.wheel(195.0, 400.0, -300.0)
   }
-  let w = fn(s : String) -> Double {
-    let found = collections::arr_filter(t.words(), fn(x) { x.0 == s })
-    if found.length() > 0 {
-      found[0].3
-    } else {
-      -1.0
-    }
+  let lines = t.lines_of(words)
+  if lines.join("") != words { panic("not whole: " + lines.join(" / ")) }
+  match collections::arr_iter(t.words()).find_first(fn(x) { x.0 == "上报" }) {
+    Some(w) => (lines.length(), w.3)
+    None => panic("no 上报")
   }
-  (w("上报"), w("·"))
 }
 
 ///|
-test "a failure the viewer may report, its words too long for the line: they are cut short before 上报, which is whole" {
+test "a failure the viewer may report, its words too long for a line: they are whole on as many as they take, 上报 as wide as beside a short one" {
   both_pages(fn() {
     let short = report_drawn("这一轮没跑完")
     let long = report_drawn("本轮 agent 未在对话中回复，以下是它最后输出的文字，由 station 代为转发（并非它发出的消息），请留意")
-    if !(short.0 > 0.0 && short.1 > 0.0) { panic("assertion failed at chat_parity_wbtest.mbt:636: \{repr_tuple([dmath::format_double_shortest(short.0), dmath::format_double_shortest(short.1)])}") }
-    if !(long == short) { panic("assert_eq failed at chat_parity_wbtest.mbt:637") }
+    if !(short.0 == 1 && long.0 >= 2) { panic("on \{short.0} and \{long.0} lines") }
+    if !(short.1 > 0.0 && long.1 == short.1) { panic("上报 \{short.1} and \{long.1} wide") }
   })
 }
 

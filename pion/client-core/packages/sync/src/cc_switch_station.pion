@@ -111,9 +111,9 @@ fn switch_gone_on(row : base_codec::Json) -> Bool {
   session_state::raw_session(row).at_work()
 }
 
-/// `ChatView.refillsAt`: when the quota a chat's one agent is stuck on is given again. Its own account's, or, left to the
+/// A chat's one agent stuck on a quota (its session) and when that is given again: its own account's, or, left to the
 /// station, the first of those it may go on on. None (and nothing read) for a chat not stuck on its quota, or gone on.
-fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : core_bus::TypedChatView, row_agents : Array[base_codec::Json], now_ms : Double) -> Option[Double] {
+fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : core_bus::TypedChatView, row_agents : Array[base_codec::Json], now_ms : Double) -> Option[(String, Double)] {
   if out.archived {
     return None
   }
@@ -162,8 +162,9 @@ fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : core_
     }
   }
   let pinned = (match sess_opt { Some(s) => s.profile_pinned == Some(true); None => false }) || present::cj_true(row, "profilePinned")
-  if at.is_none() || pinned {
-    return at
+  let own_at = match at { Some(a) => a; None => return None }
+  if pinned {
+    return Some((sess_key, own_at))
   }
   let kept = match sess_opt {
     Some(s) => match s.profiles { Some(ps) => ps.items.to_array(); None => [] }
@@ -179,7 +180,28 @@ fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : core_
       _ => ()
     }
   }
-  at
+  Some((sess_key, at.unwrap_or(own_at)))
+}
+
+/// The chat page `out`, the notice the agent `session` is stuck at saying when its quota is given again
+/// (`TypedNoticeStanding.at`).
+fn with_refill_at(out : core_bus::TypedChatView, session : String, at : Int64) -> core_bus::TypedChatView {
+  let msgs = out.messages.items
+  let mut i = msgs.length()
+  while i > 0 {
+    i -= 1
+    let notice = match msgs[i].notice { Some(n) => n; None => continue }
+    match notice.standing {
+      Some(standing) if standing.session == session => {
+        let next = msgs.to_array()
+        let said = core_bus::TypedNoticeStanding::{ ..standing, at: Some(at) }
+        next[i] = core_bus::TypedChatMessage::{ ..msgs[i], notice: Some(core_bus::TypedNoticeShown::{ ..notice, standing: Some(said) }) }
+        return core_bus::TypedChatView::{ ..out, messages: core_bus::Rows::of(next) }
+      }
+      _ => ()
+    }
+  }
+  out
 }
 
 fn switch_find_row_agent(row_agents : Array[base_codec::Json], key : String) -> Option[base_codec::Json] {
@@ -229,15 +251,16 @@ fn without_station_auto(out : core_bus::TypedChatView) -> core_bus::TypedChatVie
   core_bus::TypedChatView::{ ..out, agents: core_bus::Rows::of(kept) }
 }
 
-/// Attach `againSession` (retry) and/or `reassignSession` (switch account) to the matching failed
-/// `auth:` notice in `out.messages` when the current station already has a usable account, so
-/// suppressing `switchStation` never leaves the notice without an actionable button.
+/// The chat page `out`, the notice of an agent whose account's sign-in failed offering what its station can do of it now:
+/// to try again where that account works again (`own_ok`: nothing left to sign in), else to go on with another
+/// (`other_ok`: what to do after signing in is not what to do now).
 fn mark_auth_local_notice(
   out : core_bus::TypedChatView,
   sess_key : String,
   about : base_codec::Json,
   own_ok : Bool,
   other_ok : Bool,
+  lang : String,
 ) -> core_bus::TypedChatView {
   if !own_ok && !other_ok {
     return out
@@ -269,6 +292,8 @@ fn mark_auth_local_notice(
           if hit {
             let n2 = core_bus::TypedNoticeShown::{
               ..notice,
+              note: if own_ok { Some(i18n::tr(lang, "core-views.notice.authBackNote")) } else { None },
+              profile_action: if own_ok { None } else { notice.profile_action },
               again_session: if own_ok { Some(sess_key) } else { notice.again_session },
               reassign_session: if other_ok { Some(sess_key) } else { notice.reassign_session },
             }
@@ -615,7 +640,7 @@ fn ClientCore::switch_station_apply(
       let usable = account_rules::local_usable_accounts(local_profiles, own_profile, profile_pinned, kept, runtime, model, ws, reason, last_turn_at, now_ms, present::profile_quota, present::team_refuses)
       if usable.own_ok || usable.other_ok {
         let next_out = if reason == "auth" && auth_actions {
-          mark_auth_local_notice(out, sess_key, last_turn_about, usable.own_ok, usable.other_ok)
+          mark_auth_local_notice(out, sess_key, last_turn_about, usable.own_ok, usable.other_ok, self.lang)
         } else {
           out
         }
