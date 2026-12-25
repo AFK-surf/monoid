@@ -1,0 +1,103 @@
+// `linkRoom.ask` (cc_calls_link.pion): a room asked for on the station a new chat goes to, with a new chat's settings,
+// and everything after it on that same station. The stations are cc_choose_place_test.pion's, the people made up.
+
+import "base_codec"
+import "effect"
+
+fn lk_ask(core : ClientCore, id : Int, action : String, more : String = "") -> Option[base_codec::Json] {
+  ch_call(core, id, "linkRoom.ask", "{\"workspace\":\"" + CH_WS + "\",\"action\":\"" + action + "\",\"request\":\"req-0001\"" + more + "}")
+}
+
+let LK_ROOM : String = ",\"role\":\"inviter\",\"task\":\"Plan the trip\",\"inviterName\":\"Lin\""
+
+/// A room prepared on `st`, where the scheduler, which has no say, leaves it; the station answers `status` `body`.
+fn lk_prepared(rt : effect::Runtime, core : ClientCore, st : ChStation, id : Int, status : Int, body : String) -> String {
+  ch_must(lk_ask(core, id, "prepare", more=LK_ROOM).is_none(), "asked")
+  let _ = rt.run_ready()
+  st.answer("POST", "/scheduling/place", 200, CP_OFF)
+  let _ = rt.run_ready()
+  st.answer("POST", "/link/rooms", status, body)
+  let _ = rt.run_ready()
+  base_codec::json_stringify(ch_later(core, id))
+}
+
+fn lk_none(id : Int, ai : String) -> String {
+  "{\"id\":" + id.to_string() + ",\"ok\":{\"status\":0,\"body\":null,\"ai\":\"" + ai + "\"}}"
+}
+
+test "a room is asked for where a new chat goes, as a new chat is made, and entered and let go of there" {
+  let rt = effect::Runtime::new()
+  let (core, elm, oak) = cp_core(rt, ChStation::new())
+  let said = lk_prepared(rt, core, oak, 1, 200, "{\"request\":\"req-0001\",\"session\":\"s1\",\"queued\":false}")
+  ch_must(said == "{\"id\":1,\"ok\":{\"status\":200,\"body\":{\"request\":\"req-0001\",\"session\":\"s1\",\"queued\":false},\"ai\":\"Claude Code\"}}" , "what the station said: " + said)
+  let asked = cp_j(cp_last_body(oak, "POST", "/link/rooms"))
+  let session = base_codec::json_get(asked, "session").unwrap_or(base_codec::Json::Null)
+  ch_must(ch_s(asked, "request") == "req-0001" && ch_s(asked, "role") == "inviter" && ch_s(asked, "task") == "Plan the trip" && ch_s(asked, "inviterName") == "Lin" && base_codec::json_get(asked, "again").is_none(), "whose it is and what for")
+  ch_must(ch_s(session, "runtime") == "claude" && ch_s(session, "model") == "claude-opus-5-5" && base_codec::json_get(session, "autoProject") is Some(base_codec::Json::Bool(false)), "a new chat's settings: " + base_codec::json_stringify(session))
+  // (another station picked meanwhile changes nothing of it)
+  let _ = ch_call(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st2\"}")
+  ch_must(lk_ask(core, 3, "enter", more=",\"token\":\"invite-1\"").is_none(), "entering is asked")
+  let _ = rt.run_ready()
+  ch_must(cp_last_body(oak, "POST", "/link/rooms/enter") == "{\"request\":\"req-0001\",\"token\":\"invite-1\"}", "its invite, there")
+  oak.answer("POST", "/link/rooms/enter", 410, "{\"error\":\"used\",\"errorCode\":{\"key\":\"station.refused.link.invite\"}}")
+  let _ = rt.run_ready()
+  let refused = base_codec::json_stringify(ch_later(core, 3))
+  ch_must(refused.contains("\"status\":410") && refused.contains("station.refused.link.invite"), "a refusal goes back as it is: " + refused)
+  ch_must(lk_ask(core, 4, "cancel").is_none(), "letting go is asked")
+  let _ = rt.run_ready()
+  oak.answer("POST", "/link/rooms/cancel", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(base_codec::json_stringify(ch_later(core, 4)).contains("\"status\":200"), "let go of")
+  ch_must(elm.count("POST", "/link/rooms/enter") + elm.count("POST", "/link/rooms/cancel") == 0, "the other station is asked nothing")
+}
+
+test "one with no answer is asked again in the same words on the same station, and one let go of is not asked for" {
+  let rt = effect::Runtime::new()
+  let (core, _, oak) = cp_core(rt, ChStation::new())
+  ch_must(lk_ask(core, 1, "prepare", more=LK_ROOM).is_none(), "asked")
+  let _ = rt.run_ready()
+  oak.answer("POST", "/scheduling/place", 200, CP_OFF)
+  let _ = rt.run_ready()
+  let first = cp_last_body(oak, "POST", "/link/rooms")
+  for i in 0..<oak.asked.length() {
+    let (_, p, _, k) = oak.asked[i]
+    if p == "/link/rooms" && !oak.answered[i] {
+      oak.answered[i] = true
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    }
+  }
+  let _ = rt.run_ready()
+  let lost = base_codec::json_stringify(ch_later(core, 1))
+  ch_must(lost == lk_none(1, "Claude Code"), "no answer is no refusal: " + lost)
+  ch_must(lk_ask(core, 2, "prepare", more=LK_ROOM).is_none(), "asked again")
+  let _ = rt.run_ready()
+  ch_must(oak.count("POST", "/scheduling/place") == 1 && oak.count("POST", "/link/rooms") == 2 && cp_last_body(oak, "POST", "/link/rooms") == first, "the same, there, not placed again")
+  oak.answer("POST", "/link/rooms", 200, "{}")
+  let _ = rt.run_ready()
+  let _ = lk_ask(core, 3, "cancel")
+  let _ = rt.run_ready()
+  // (let go of: nothing to enter)
+  let gone = match lk_ask(core, 4, "enter", more=",\"token\":\"invite-1\"") { Some(f) => base_codec::json_stringify(f); None => "asked" }
+  ch_must(gone == lk_none(4, ""), "none to enter: " + gone)
+  // (let go of while the scheduler is asked: never asked for)
+  ch_must(lk_ask(core, 5, "prepare", more=LK_ROOM).is_none(), "asked anew")
+  let _ = rt.run_ready()
+  let _ = lk_ask(core, 6, "cancel")
+  oak.answer("POST", "/scheduling/place", 200, CP_OFF)
+  let _ = rt.run_ready()
+  ch_must(base_codec::json_stringify(ch_later(core, 5)) == lk_none(5, "") && oak.count("POST", "/link/rooms") == 2, "not asked for")
+}
+
+test "a workspace not held, an action unknown and an invite left out are refused, nothing asked" {
+  let rt = effect::Runtime::new()
+  let (core, _, oak) = cp_core(rt, ChStation::new())
+  let _ = ch_refused(core, 1, "linkRoom.ask", "{\"workspace\":\"01BX5ZZKBKACTAV9WEVGEMMVRZ\",\"action\":\"prepare\",\"request\":\"req-0001\"}")
+  let _ = ch_refused(core, 2, "linkRoom.ask", "{\"workspace\":\"" + CH_WS + "\",\"action\":\"other\",\"request\":\"req-0001\"}")
+  let _ = ch_refused(core, 3, "linkRoom.ask", "{\"workspace\":\"" + CH_WS + "\",\"action\":\"enter\",\"request\":\"req-0001\"}")
+  let _ = rt.run_ready()
+  ch_must(oak.asked.length() == 0, "nothing asked")
+  match call_doing_policy("linkRoom.ask", base_codec::json_obj([])) {
+    CallDoingPolicy::Silent => ()
+    _ => ch_must(false, "the plugin shows it under way itself")
+  }
+}

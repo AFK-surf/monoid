@@ -1,0 +1,190 @@
+// `linkRoom.ask`: what the monoid.link plugin has asked of the station an AI of the person's is to run on. `prepare`
+// opens a chat there that waits, on the station and with the settings a new chat of the workspace would be made with now
+// (cc_choose_place.pion, `choose_create`); `enter` gives it its invite; `cancel` lets go of it. One room is asked under
+// one `request`, and all of it goes to the one station that was asked first, even as another is picked meanwhile.
+// Nothing here is held to be sent once a station comes back: an invite can be used once, so the person must see now
+// whether it was. What the station said goes back as it said it (`status`, `body`), with the name of the AI asked for;
+// `status` 0 is no answer, after which the station may have done it all the same: the plugin asks again under the same
+// `request`, or cancels. The invite is in the one request that carries it, never kept, logged or said again.
+
+import "base_codec"
+import "i18n"
+import "present"
+import "protocol"
+
+/// How many rooms are remembered at most: each is asked for within minutes.
+let LINK_ASKS_MOST : Int = 64
+
+/// Where the room of a request is asked for, and with what.
+struct LinkAsked {
+  ws : String
+  /// Empty until the scheduler said which.
+  station : String
+  /// What it was first asked with: the same words however often it is asked.
+  body : base_codec::Json
+  ai : String
+  turn : Int64
+}
+
+fn link_answer(status : Int, body : base_codec::Json, ai : String) -> base_codec::Json {
+  base_codec::json_obj([("status", base_codec::json_int(status)), ("body", body), ("ai", base_codec::json_str(ai))])
+}
+
+/// `linkRoom.ask {workspace, action, request, role, task, inviterName, again, token}`.
+fn ClientCore::call_link_room(self : ClientCore, id : Int64, raw : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let refused = fn(e : protocol::CoreError) -> Option[protocol::CoreEvent] { Some(protocol::CoreEvent::Err(id, e)) }
+  if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
+    return refused(self.gate_err())
+  }
+  let params = if present::cj_is_obj(raw) { raw } else { base_codec::json_obj([]) }
+  for f in ["workspace", "action", "request"] {
+    if present::cj_text(params, f).is_none() {
+      return refused(invalid_params(i18n::tr(self.lang, "core-misc.params.missing", [("field", f)])))
+    }
+  }
+  let ws = j_str(params, "workspace")
+  if !self.choose_ws_held(ws) {
+    return refused(self.gate_err())
+  }
+  if self.workspace_cloud_confirm_pending(ws) {
+    return refused(ClientCore::pending_confirm_err())
+  }
+  let request = j_str(params, "request")
+  // (answered in this turn where nothing had to be asked)
+  let now : Array[protocol::CoreEvent] = []
+  let later = [false]
+  let answer = fn(ev : protocol::CoreEvent) -> Unit { if later[0] { self.reply_later(ev) } else { now.push(ev) } }
+  let done = fn(got : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    answer(match got { Ok(v) => protocol::CoreEvent::Ok(id, v, None); Err(e) => protocol::CoreEvent::Err(id, e) })
+  }
+  match j_str(params, "action") {
+    "prepare" => self.link_prepare(ws, request, params, done)
+    "enter" => {
+      let token = j_str(params, "token")
+      if token == "" {
+        return refused(invalid_params(i18n::tr(self.lang, "core-misc.params.missing", [("field", "token")])))
+      }
+      self.link_ask(ws, request, "/link/rooms/enter", fn(_) -> base_codec::Json {
+        base_codec::json_obj([("request", base_codec::json_str(request)), ("token", base_codec::json_str(token))])
+      }, done)
+    }
+    "cancel" => {
+      let asks = self.link_rooms.asks
+      self.link_ask(ws, request, "/link/rooms/cancel", fn(_) -> base_codec::Json { base_codec::json_obj([("request", base_codec::json_str(request))]) }, done)
+      // (let go of here whatever the station says: one still being placed is asked for no more)
+      asks.remove(request)
+    }
+    _ => return refused(invalid_params("action"))
+  }
+  later[0] = true
+  if now.length() > 0 { Some(now[0]) } else { None }
+}
+
+fn ClientCore::link_prepare(self : ClientCore, ws : String, request : String, params : base_codec::Json, done : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let store = self.link_rooms
+  let send = fn() -> Unit { self.link_ask(ws, request, "/link/rooms", fn(a : LinkAsked) -> base_codec::Json { a.body }, done) }
+  match store.asks.get(request) {
+    Some(a) if a.ws == ws && a.station != "" => {
+      send()
+      return
+    }
+    _ => ()
+  }
+  store.turns += 1L
+  let turn = store.turns
+  let role = if j_str(params, "role") == "inviter" { "inviter" } else { "guest" }
+  let begun = LinkAsked::{ ws, station: "", body: base_codec::Json::Null, ai: "", turn }
+  store.keep_ask(request, begun)
+  let stands = fn() -> Bool { match store.asks.get(request) { Some(a) => a.turn == turn; None => false } }
+  let fail = fn(e : protocol::CoreError) -> Unit {
+    if stands() { store.asks.remove(request) }
+    done(Err(e))
+  }
+  let shown = row_text(present::cj_at(self.choose_new_chat(ws), "station"), "station")
+  let key = "link:" + request
+  self.choose_place_new(ws, shown, key, "new", fn(got : Result[Option[(String, Option[String])], protocol::CoreError]) -> Unit {
+    let at = match got {
+      Ok(Some((x, _))) => x
+      Ok(None) => shown
+      Err(e) => {
+        fail(e)
+        return
+      }
+    }
+    let placed = self.choose_placed_taken(key, at, self.auth.workspace_auth_gen(ws))
+    // (cancelled, or the account gone, while the scheduler was asked)
+    if !stands() {
+      done(Ok(link_answer(0, base_codec::Json::Null, "")))
+      return
+    }
+    match self.write_refused(at) {
+      Some(e) => {
+        fail(e)
+        return
+      }
+      None => ()
+    }
+    match self.choose_assert_create_station(at, "new", placed) {
+      Ok(_) => ()
+      Err(e) => {
+        fail(e)
+        return
+      }
+    }
+    let carry = match placed { Some(p) => p.carry; None => None }
+    let picked = match self.choose_create(at, "new", carry) {
+      Ok(p) => p
+      Err(e) => {
+        fail(e)
+        return
+      }
+    }
+    let fields : Array[(String, base_codec::Json)] = [
+      ("request", base_codec::json_str(request)),
+      ("role", base_codec::json_str(role)),
+      ("task", base_codec::json_str(j_str(params, "task"))),
+      ("inviterName", base_codec::json_str(j_str(params, "inviterName"))),
+      ("session", j_set_field(picked, "autoProject", base_codec::json_bool(false))),
+    ]
+    if present::cj_true(params, "again") { fields.push(("again", base_codec::json_bool(true))) }
+    store.keep_ask(request, LinkAsked::{ ..begun, station: at, body: base_codec::json_obj(fields), ai: present::runtime_label(j_str(picked, "runtime")) })
+    send()
+  })
+}
+
+/// Asks the station of `request`. One there is none of is no answer, and so is one not reached.
+fn ClientCore::link_ask(self : ClientCore, ws : String, request : String, path : String, body : (LinkAsked) -> base_codec::Json, done : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let none = fn(ai : String) -> Unit { done(Ok(link_answer(0, base_codec::Json::Null, ai))) }
+  let a = match self.link_rooms.asks.get(request) {
+    Some(a) if a.ws == ws && a.station != "" => a
+    _ => {
+      none("")
+      return
+    }
+  }
+  let sent = self.station_send_reply_k(a.station, "POST", path, body(a), "link-room", fn(got : StationReply) -> Unit {
+    match got {
+      StationReply::Answered(status, said) => done(Ok(link_answer(status, said, a.ai)))
+      StationReply::Refused(e) => done(Err(e))
+      StationReply::NotAnswered(_) => none(a.ai)
+    }
+  }, on_drop=fn() -> Unit { none(a.ai) })
+  if !sent { none(a.ai) }
+}
+
+/// Remembers one, the first asked of those let go of past `LINK_ASKS_MOST`.
+fn LinkRoomsStore::keep_ask(self : LinkRoomsStore, request : String, a : LinkAsked) -> Unit {
+  self.asks.set(request, a)
+  if self.asks.length() <= LINK_ASKS_MOST {
+    return
+  }
+  let mut first : Option[(String, Int64)] = None
+  for k in self.asks.keys() {
+    match (self.asks.get(k), first) {
+      (Some(x), Some((_, t))) if x.turn >= t => ()
+      (Some(x), _) => first = Some((k, x.turn))
+      _ => ()
+    }
+  }
+  match first { Some((k, _)) => self.asks.remove(k); None => () }
+}

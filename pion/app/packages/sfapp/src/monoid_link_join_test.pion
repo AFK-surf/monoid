@@ -1,0 +1,25 @@
+// A chat's link opens in the plugin's page, given to the plugin once, from whichever way it came; with the plugin off
+// it is no link of the app's, and no other link of the cloud's is one.
+
+import "sfbase"
+
+fn mlj_must(ok : Bool, msg : String) -> Unit {
+  if !ok { panic("monoid.link join link test failed: " + msg) }
+}
+
+test "a chat's link is the plugin's alone, given to it once" {
+  let link = "https://app.monoid.build/join#made-up-key"
+  sfbase::monoid_link_feature.set(false)
+  mlj_must(!sfbase::monoid_link_opens(link) && sfbase::monoid_link_waiting_take() is None, "off: left alone")
+  sfbase::monoid_link_feature.set(true)
+  for other in ["https://app.monoid.build/join", "https://app.monoid.build/join#", "https://app.monoid.build/invite#t", "https://example.com/join#k", "https://app.monoid.build.example.com/join#k", "http://app.monoid.build/join#k"] {
+    mlj_must(!sfbase::monoid_link_opens(other), "no chat's link: " + other)
+  }
+  for way in [link, "https://app.still.fail/join#made-up-key", sfbase::app_link("monoid://join#made-up-key"), sfbase::app_link("monoid-beta://join#made-up-key")] {
+    mlj_must(sfbase::monoid_link_opens(way), "opens: " + way)
+    mlj_must(sfbase::app.nav.top() == .Place("monoid-link"), "on the plugin's page")
+    mlj_must(sfbase::monoid_link_waiting_take() == Some(link), "given as the plugin reads one")
+    mlj_must(sfbase::monoid_link_waiting_take() is None, "given once")
+  }
+  sfbase::monoid_link_feature.set(false)
+}
