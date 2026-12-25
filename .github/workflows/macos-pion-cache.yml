@@ -663,11 +663,11 @@ jobs:
           if [ "$stem" = station-host-sessions ]; then
             keep=true
             [ "$GITHUB_RUN_ATTEMPT" = 1 ] || keep=false
-            for out in "$RUNNER_TEMP/station-host-sessions-said.out" "$RUNNER_TEMP/station-host-sessions-guards.out"; do
-              # (the guards' is there only where they ran)
-              case $out in *-guards.out) [ -f "$out" ] || continue ;; esac
-              python3 -B pion/app/scripts/ci_core_reach.py check "$reach_out" "$out" || keep=false
-            done
+            python3 -B pion/app/scripts/ci_core_reach.py check "$reach_out" "$RUNNER_TEMP/station-host-sessions-said.out" || keep=false
+            guards_out="$RUNNER_TEMP/station-host-sessions-guards.out"  # (there only where they ran)
+            if [ -f "$guards_out" ]; then
+              python3 -B pion/app/scripts/ci_core_reach.py check --filtered "$reach_out" "$guards_out" || keep=false
+            fi
             if [ "$keep" != true ]; then
               echo "::warning title=${stem} reach snapshot not kept::the run was attempted again, or not every test passed the first time"
               echo "ok=false" >> "$GITHUB_OUTPUT"

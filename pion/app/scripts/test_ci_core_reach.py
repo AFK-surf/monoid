@@ -262,36 +262,85 @@ class CoreReachTest(unittest.TestCase):
     def test_check_reads_the_json_line(self):
         self.dest.write_text(json.dumps(GOOD))
         out = self.dest.with_name("said")
-        good = {"ok": True, "total": 2, "passed": 2, "failed": 0, "deps_skipped": 0,
-                "packages": ["p"], "selection": {}, "timings": {},
-                "tests": [{"pkg": "p", "name": n, "ok": True, "duration_us": 1, "duration_ms": 0} for n in "ab"]}
+        # Trimmed from real hosted macos-26 outputs of run 51716276476 (main `--affected-from` run and `--filter` guards).
+        good = {
+            "ok": True, "total": 1, "passed": 1, "failed": 0, "deps_skipped": 0, "packages": ["host_sessions"],
+            "tests": [{"pkg": "host_sessions",
+                       "name": "renewals of a Codex login left as its app-server goes are told once, under way or not yet taken",
+                       "ok": True, "duration_us": 392, "duration_ms": 0}],
+            "timings": {"build_ms": 34697, "run_ms": 159, "tests_us": 392,
+                        "packages": [{"package": "host_sessions", "tests": 1, "tests_us": 392}]},
+            "selection": {"mode": "affected", "rules": "affected-v1", "hash_mode": "noline-v1",
+                          "baseline": "/Users/runner/work/_temp/queue-reach.json",
+                          "packages": [{"package": "host_sessions", "fallback_reason": None, "candidates": 5006,
+                                        "selected": 1, "skipped": 5005, "reasons": {"changed": 0, "added": 1, "fallback": 0}}]},
+        }
+        guards = {
+            "ok": True, "total": 2, "passed": 2, "failed": 0, "deps_skipped": 0, "packages": ["host_sessions"],
+            "tests": [
+                {"pkg": "host_sessions", "name": "pty_descendant_pids finds grandchild process on linux and darwin and leaves no orphans",
+                 "ok": True, "duration_us": 8484, "duration_ms": 8},
+                {"pkg": "host_sessions", "name": "B7 F-19: real machine_stats_json populates swapUsedBytes per platform contract in host_json_of",
+                 "ok": True, "duration_us": 308, "duration_ms": 0},
+            ],
+            "timings": {"build_ms": 1829, "run_ms": 314, "tests_us": 8792,
+                        "packages": [{"package": "host_sessions", "tests": 2, "tests_us": 8792}]},
+            "filtered_out": 5004,
+        }
 
-        def said(**change):
-            return json.dumps({**good, **change}, separators=(",", ":"))
+        def said(base=good, **change):
+            return json.dumps({**base, **change}, separators=(",", ":"))
 
-        def check(text):
+        def check(text, *flags):
             out.write_text(text)
             printed = io.StringIO()
             with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(printed):
-                return ci_core_reach.main(["check", str(self.dest), str(out)]), printed.getvalue()
+                return ci_core_reach.main(["check", *flags, str(self.dest), str(out)]), printed.getvalue()
 
+        one = good["tests"][0]
         self.assertEqual(check(f"building\n{said()}\n"), (0, ""))
         self.assertEqual(check(said(total=0, passed=0, tests=[])), (0, ""))
-        one = good["tests"][0]
-        for text in (said(ok=False), said(failed=1), said(passed=1), said(deps_skipped=1), said(isolated_reruns=1),
-                     said(tests=[one, {**one, "isolated_rerun": True}]), said(tests=[one, {**one, "ok": False}]), said(tests=[one]),
-                     said(total=None), said(total=True, passed=True, tests=[one]), said()[:-1],
-                     f"{said()}\n{said()}\n", f"{said()}\ntest result: ok. 2 passed; 0 failed\n"):
+        self.assertEqual(check(said(isolated_reruns=0, tests=[{**one, "isolated_rerun": False}],
+                                    reach_snapshot={"written": True})), (0, ""))
+        for text in (said(ok=False), said(failed=1), said(passed=0), said(deps_skipped=1), said(isolated_reruns=1),
+                     said(isolated_reruns=False), said(tests=[{**one, "isolated_rerun": True}]),
+                     said(tests=[{**one, "isolated_rerun": 0}]), said(tests=[{**one, "ok": False}]),
+                     said(tests=[one, one]), said(total=None), said(total=True, passed=True, tests=[one]),
+                     said(reach_snapshot={"written": False, "error": "disk full"}),
+                     said(reach_snapshot={"written": 1}), said(reach_snapshot={"written": True, "extra": 1}),
+                     said()[:-1], f"{said()}\n{said()}\n", f"{said()}\ntest result: ok. 1 passed; 0 failed\n"):
             with self.subTest(text):
                 self.assertEqual(check(text), (1, ""))
         # What it does not know may tell of a test run again: no snapshot, and a warning that names it.
-        for text, names in ((said(retried=0), "retried"), (said(tests=[one, {**one, "attempts": 1}]), "tests[].attempts"),
+        # In particular, the main run never filters tests out (`filtered_out` is rejected without `--filtered`).
+        for text, names in ((said(retried=0), "retried"), (said(tests=[{**one, "attempts": 1}]), "tests[].attempts"),
+                            (said(filtered_out=0), "filtered_out"), (said(guards), "filtered_out"),
                             (said(tests={}, total=0, passed=0), "tests"), (said(tests=[1, 2]), "tests"), (said(tests=None), "tests"),
                             ('{"ok":true}', "tests")):
             with self.subTest(text):
                 code, printed = check(text)
                 self.assertEqual(code, 1)
                 self.assertRegex(printed, r"^::warning title=.*" + re.escape(names))
+
+        # `--filtered` is for a narrowed run beside the snapshot's (the 18 Darwin guards): it requires a non-negative
+        # int `filtered_out` while still refusing reruns, text-only output, and unknown keys.
+        self.assertEqual(check(said(guards), "--filtered"), (0, ""))
+        self.assertEqual(check(said(guards, filtered_out=0, isolated_reruns=0), "--filtered"), (0, ""))
+        for text in (said(good), said(guards, filtered_out=-1), said(guards, filtered_out=True),
+                     said(guards, filtered_out=False), said(guards, filtered_out="5004"), said(guards, filtered_out=None),
+                     said(guards, isolated_reruns=1),
+                     said(guards, tests=[guards["tests"][0], {**guards["tests"][1], "isolated_rerun": True}]),
+                     "test result: ok. 18 passed; 0 failed\n"):
+            with self.subTest(("filtered", text)):
+                self.assertEqual(check(text, "--filtered"), (1, ""))
+        for text, names in ((said(guards, retried=0), "retried"),
+                            (said(guards, tests=[guards["tests"][0], {**guards["tests"][1], "attempts": 1}]), "tests[].attempts")):
+            with self.subTest(("filtered-unknown", text)):
+                code, printed = check(text, "--filtered")
+                self.assertEqual(code, 1)
+                self.assertRegex(printed, r"^::warning title=.*" + re.escape(names))
+        with self.assertRaises(SystemExit):
+            ci_core_reach.main(["check", "--filtered", str(self.dest)])
 
     def test_picks_the_nearer_snapshot(self):
         queue, main = self.dest.with_name("queue.json"), self.dest

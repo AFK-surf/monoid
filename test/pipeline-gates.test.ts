@@ -473,7 +473,7 @@ test("pipeline: the Mac's host_sessions leaves a snapshot only from a queue run'
   assert.equal(steps.find((s) => s.id === "queue-reach")!.if, "runner.environment != 'self-hosted'");
   const chooses = /\n(reach_args=\(\)\nuse_aff=0\n[\s\S]*?\nfi\n)source /.exec(run)?.[1];
   assert.ok(chooses, "the part that chooses a snapshot");
-  const keeps = /\n(said=\([\s\S]*?keep_reach=\$keep" >> "\$GITHUB_OUTPUT")/.exec(run)?.[1];
+  const keeps = /\n(keep=true\n[\s\S]*?keep_reach=\$keep" >> "\$GITHUB_OUTPUT")/.exec(run)?.[1];
   assert.ok(keeps, "the part that says whether the snapshot is kept");
   const dir = mkdtempSync(join(tmpdir(), "mac-reach-"));
   const bash = (script: string, env: Record<string, string>) => {
@@ -511,7 +511,6 @@ test("pipeline: the Mac's host_sessions leaves a snapshot only from a queue run'
       assert.equal(chosen(event, { ...mains, "main/commit": "", ...queues, "queue-reach.commits": "" }), "1 --affected-from /queue-reach.json --write-reach /out.json");
       // A run attempted again tests everything, and so does a self-hosted Mac, which has none of the queue's files.
       assert.equal(chosen(event, { ...mains, ...queues }, { GITHUB_RUN_ATTEMPT: "2" }), "0 --write-reach /out.json");
-      rmSync(join(dir, "host-sessions-made-with"));
       assert.equal(chosen(event, { ...mains, ...queues }, { RUNNER_ENVIRONMENT: "self-hosted" }), "0");
     }
     // A run by hand (main's among them) tests everything, whatever snapshot is there.
@@ -551,17 +550,20 @@ test("pipeline: the Mac's host_sessions leaves a snapshot only from a queue run'
     }
 
     const line = (more: object) => `${JSON.stringify({ ok: true, total: 1, passed: 1, failed: 0, deps_skipped: 0, tests: [{ name: "a", ok: true }], ...more })}\n`;
-    const kept = (guards: boolean, left = 60, first = line({})) => {
+    const kept = (guards: boolean, left = 60, first = line({}), guardOut = line({ filtered_out: 4987 })) => {
       put({ "out.json": JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [{}] }), "hs.out": first,
-        "guards.out": line({ isolated_reruns: 1 }), output: "" });
+        "guards.out": guardOut, output: "" });
       bash(`reach_out=${dir}/out.json hs_out=${dir}/hs.out guards_out=${dir}/${guards ? "guards" : "no-guards"}.out JOB_END=$(( $(date +%s) + ${left} ))\n${keeps}`,
         { GITHUB_OUTPUT: join(dir, "output") });
       return readFileSync(join(dir, "output"), "utf8").trim();
     };
     assert.equal(kept(false), "keep_reach=true");
+    assert.equal(kept(true), "keep_reach=true", "clean filtered guards keep the snapshot");
     assert.equal(kept(false, 3), "keep_reach=false");
     assert.equal(kept(false, 60, line({ isolated_reruns: 1 })), "keep_reach=false");
-    assert.equal(kept(true), "keep_reach=false", "a guard that passed only by itself");
+    assert.equal(kept(false, 60, line({ filtered_out: 1 })), "keep_reach=false", "the main run never filters tests out");
+    assert.equal(kept(true, 60, line({}), line({ filtered_out: 4987, isolated_reruns: 1 })), "keep_reach=false", "a guard that passed only by itself");
+    assert.equal(kept(true, 60, line({}), line({})), "keep_reach=false", "guards without filtered_out");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

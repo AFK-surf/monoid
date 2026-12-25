@@ -8,8 +8,10 @@ input changed since that commit, builds every test without running one (the queu
 the snapshot as its own. The Mac job of the station's `host_sessions` (`pipeline.yml`) keeps and takes its own the same way,
 under a name that says all a snapshot does not: the platform, the compiler, the SDK and what its tests read.
 
-  ci_core_reach.py check FILE [OUT]   exit 1 unless FILE is a verified snapshot and OUT, what the `pionc test` that
-                                wrote it said, tells of no test that passed only when run again by itself
+  ci_core_reach.py check [--filtered] FILE [OUT]   exit 1 unless FILE is a verified snapshot and OUT, what the `pionc test`
+                                that wrote it said, tells of no test that passed only when run again by itself. With
+                                `--filtered`, OUT is of a run beside it that a `--filter` narrowed: the one that wrote a
+                                snapshot leaves no test out
   ci_core_reach.py take FILE [NAME]   put the queue's snapshot of the nearest commit at FILE, and the commits from this one to
                                 that at FILE's name with `.commits` for its suffix; without one, or on any error, make no
                                 FILE (the tests then take main's cached one). NAME is the host_sessions snapshot's
@@ -54,39 +56,51 @@ def check(raw: bytes) -> None:
         raise ValueError("the snapshot has no packages")
 
 
-# All that `pionc test --json --timings` says of a run whose every test passed the first time.
-RESULT_KEYS = {"ok", "total", "passed", "failed", "deps_skipped", "packages", "tests", "selection", "timings"}
-TEST_KEYS = {"pkg", "name", "ok", "duration_us", "duration_ms"}
+# All that `pionc test --json --timings` says of a run whose every test passed the first time (`isolated_reruns` only
+# where it is none; `reach_snapshot` from the pionc after 3ce68b25c3 on).
+RESULT_KEYS = {"ok", "total", "passed", "failed", "isolated_reruns", "deps_skipped", "packages", "tests", "selection",
+               "timings", "reach_snapshot"}
+TEST_KEYS = {"pkg", "name", "ok", "isolated_rerun", "duration_us", "duration_ms"}
 
 
 class UnknownWords(ValueError):
     """pionc says what this script does not know: until it does, no snapshot is kept, and every run is slower."""
 
 
-def _check_json(result: dict) -> None:
+def _check_json(result: dict, filtered: bool) -> None:
     tests = result.get("tests")
     if not isinstance(tests, list) or not all(isinstance(t, dict) for t in tests):
         raise UnknownWords("`tests` is not a list of tests")
-    if result.get("isolated_reruns", 0) != 0 or any(t.get("isolated_rerun", False) is not False for t in tests):
+    reruns = result.get("isolated_reruns", 0)
+    if type(reruns) is not int or reruns != 0 or any(t.get("isolated_rerun", False) is not False for t in tests):
         raise ValueError("a test passed only when run again by itself")
     counts = [result.get(k) for k in ("total", "passed", "failed", "deps_skipped")]
     if (result.get("ok") is not True or any(type(n) is not int for n in counts) or counts != [len(tests), len(tests), 0, 0]
             or any(t.get("ok") is not True for t in tests)):
         raise ValueError(f"not every test passed: ok, total, passed, failed, deps_skipped = {result.get('ok')}, {counts}")
+    rs = result.get("reach_snapshot")
+    if rs is not None and (not isinstance(rs, dict) or set(rs) != {"written"} or rs.get("written") is not True):
+        raise ValueError("pionc did not write the snapshot")
+    known = RESULT_KEYS
+    if filtered:
+        left_out = result.get("filtered_out")
+        if type(left_out) is not int or left_out < 0:
+            raise ValueError(f"not a run narrowed by a filter: filtered_out = {left_out!r}")
+        known = RESULT_KEYS | {"filtered_out"}
     # (a word this script does not know may tell of a test run again, under another name)
-    if unknown := sorted(set(result) - RESULT_KEYS | {f"tests[].{k}" for t in tests for k in set(t) - TEST_KEYS}):
+    if unknown := sorted(set(result) - known | {f"tests[].{k}" for t in tests for k in set(t) - TEST_KEYS}):
         raise UnknownWords(f"unknown keys: {', '.join(unknown)}")
 
 
-def check_said(said: str) -> None:
+def check_said(said: str, *, filtered: bool = False) -> None:
     """pionc runs a test that failed among others once more by itself, and passes it if it passes then. Its snapshot
     holds that test as passed and says nothing of it: only the last line does (`; 1 isolated rerun`), or with `--json`
     that line's `isolated_reruns`."""
     results = [line for line in said.splitlines() if line.startswith(("test result: ", '{"ok":'))]
     if len(results) == 1 and results[0].startswith("{"):
-        _check_json(json.loads(results[0]))
+        _check_json(json.loads(results[0]), filtered)
         return
-    if len(results) != 1 or not re.fullmatch(r"test result: ok\. [0-9]+ passed; 0 failed", results[0]):
+    if filtered or len(results) != 1 or not re.fullmatch(r"test result: ok\. [0-9]+ passed; 0 failed", results[0]):
         raise ValueError(f"not one result with every test passed the first time: {results}")
 
 
@@ -168,12 +182,20 @@ def _start(event: str, sha: str) -> str:
 
 
 def main(argv: list[str]) -> int:
-    command, path, *said = argv
+    if argv[:2] == ["check", "--filtered"]:
+        if len(argv) != 4:
+            raise SystemExit(__doc__)
+        filtered, command, path, said = True, "check", argv[2], [argv[3]]
+    elif len(argv) >= 2:
+        filtered = False
+        command, path, *said = argv
+    else:
+        raise SystemExit(__doc__)
     if command == "check" and len(said) < 2:
         try:
             check(Path(path).read_bytes())
             for out in said:
-                check_said(Path(out).read_text(errors="replace"))
+                check_said(Path(out).read_text(errors="replace"), filtered=filtered)
         except UnknownWords as e:
             print(f"::warning title=No test snapshot is kept until ci_core_reach.py knows what pionc says::{e}")
             return 1

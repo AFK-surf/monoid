@@ -4112,13 +4112,15 @@ jobs:
             if [ "$grc" -ne 0 ]; then exit "$grc"; fi
           fi
           # A snapshot holds a test that failed and passed only when run again by itself as passed: such a run leaves none.
-          said=("$hs_out")
-          if [ -f "$guards_out" ]; then said+=("$guards_out"); fi
           keep=true
-          [ -s "$reach_out" ] || { said=(); keep=false; }
-          for out in ${said[@]+"${said[@]}"}; do
-            python3 -B pion/app/scripts/ci_core_reach.py check "$reach_out" "$out" || keep=false
-          done
+          if [ ! -s "$reach_out" ]; then
+            keep=false
+          else
+            python3 -B pion/app/scripts/ci_core_reach.py check "$reach_out" "$hs_out" || keep=false
+            if [ -f "$guards_out" ]; then
+              python3 -B pion/app/scripts/ci_core_reach.py check --filtered "$reach_out" "$guards_out" || keep=false
+            fi
+          fi
           [ $((JOB_END - $(date +%s))) -ge 8 ] || keep=false
           echo "keep_reach=$keep" >> "$GITHUB_OUTPUT"
       - name: Keep the host_sessions reach snapshot for later runs (merge_group)

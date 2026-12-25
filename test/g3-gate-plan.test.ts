@@ -1623,8 +1623,8 @@ echo ${shellKey}
   assert.match(warmerSessionsBlock, /if \[ "\$GITHUB_RUN_ATTEMPT" = 1 \]; then\n\s+select_reach_args "host_sessions" [^\n]+\n\s+fi\n/);
   const keepStep = warmer.split("\n      - ").find((step) => step.includes("\n        id: reach-budget\n"))!;
   assert.match(keepStep, /\[ "\$GITHUB_RUN_ATTEMPT" = 1 \] \|\| keep=false/);
-  assert.match(keepStep, /for out in "\$RUNNER_TEMP\/station-host-sessions-said\.out" "\$RUNNER_TEMP\/station-host-sessions-guards\.out"; do/);
-  assert.match(keepStep, /ci_core_reach\.py check "\$reach_out" "\$out" \|\| keep=false/);
+  assert.match(keepStep, /ci_core_reach\.py check "\$reach_out" "\$RUNNER_TEMP\/station-host-sessions-said\.out" \|\| keep=false/);
+  assert.match(keepStep, /ci_core_reach\.py check --filtered "\$reach_out" "\$guards_out" \|\| keep=false/);
   assert.match(keepStep, /if \[ "\$keep" != true \]; then\n[\s\S]*?ok=false[\s\S]*?exit 0\n\s+fi\n/);
   // Both jobs check out what their snapshots are taken and checked with.
   for (const [what, src] of [["pipeline.yml", pipeline], ["macos-pion-cache.yml", warmer]] as const) {
