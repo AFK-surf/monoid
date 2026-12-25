@@ -9,6 +9,13 @@ import "station_jobs"
 import "station_mesh"
 import "station_sys"
 
+// A sender of files none of whose failures is to be sent again (`SendFail`), of one that says only why.
+fn sent_plain(send : (base_codec::Json, station_sys::ReadOnlyFile) -> Result[base_codec::Json, String]) -> ((base_codec::Json, station_sys::ReadOnlyFile) -> Result[base_codec::Json, host_upkeep::SendFail]) {
+  fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, host_upkeep::SendFail] {
+    match send(req, f) { Ok(a) => Ok(a); Err(e) => Err(host_upkeep::send_failed(e)) }
+  }
+}
+
 test "multi-bot same-workspace thread does not shadow migrated connect thread, while new bot still shares" (w : World) {
   host_shim::set_world(w)
   let dir_b = rc_test_dir("hhp-multibot-b")
@@ -202,9 +209,9 @@ test "cross-workspace import of same Slack thread isolates threads and keeps inb
         ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), bytes, flushing=Some(hhp_noop_flush))
       }
     },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), None, spool=hhp_spooled(dir_b, f), flushing=Some(hhp_noop_flush))
-    },
+    }),
   )
   ins.release_all_update_holds()
   match res {
@@ -595,9 +602,9 @@ test "roundtrip A -> B -> A reuses original slack:T1 thread on A instead of dupl
           ins.answer_from(w, src_st, "w1", base_codec::json_stringify(req), bytes, flushing=Some(hhp_noop_flush))
         }
       },
-      fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+      sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
         ins.answer_from(w, src_st, "w1", base_codec::json_stringify(req), None, spool=hhp_spooled(dst_dir, f), flushing=Some(hhp_noop_flush))
-      },
+      }),
     )
     ins.release_all_update_holds()
     match res {

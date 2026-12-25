@@ -828,7 +828,7 @@ fn MoveHandle::hand(self : MoveHandle, w : World, data : String, plane : host_me
         let answer = ask_station(lang,plane,ws,to,with_key(req,"described",base_codec::json_arr(connects_to_carry)),bytes)?
         check_connects_handover_caps(connects_to_carry,answer)?
         Ok(answer)
-      },fn(req : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
+      },fn(req : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[base_codec::Json,host_upkeep::SendFail] {
         ask_station_file(lang,plane,ws,to,req,file)
       },routes=Some(hub_handover_routes(plane)),kept_sends=Some(self.kept_sends_fn()),hold_all=ha,pause_check=Some(fn(final_pass : Bool) -> Result[Unit,String] { self.pause_check(o.id,lang,final_pass) }),told=Some(self.told_for(o.id)))
     },
@@ -920,6 +920,9 @@ fn MoveHandle::told_for(self : MoveHandle, id : String) -> host_upkeep::Handover
 }
 
 fn MoveHandle::settle_all(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], only : String) -> Unit {
+  // (a turn waits for this one, so its asks end as a turn's do: a station found gone holds it up once, not once for
+  // each hand-over owed it; the turn after begins with none found gone, as Node's)
+  let plane = plane.in_turn()
   // (one that went and is not shown there yet, as a process before left it too: said moving till it is)
   settle(w,data,plane,box,only,kept_sends=Some(self.kept_sends_fn()),told=Some(host_upkeep::OutsTold::{
     unshown: fn(id : String, ws : String, to : String, to_name : String, keys : Array[String]) -> Unit { self.shown.unshown(id,ws,to,to_name,keys) },

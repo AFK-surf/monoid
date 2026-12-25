@@ -469,9 +469,9 @@ test "B7 F-06: Wave 3 mixed-platform chat via real hand_over -> HandIns admits S
     }
     ins.answer_from(w, src_id, "ws1", base_codec::json_stringify(send_req), raw)
   }
-  let ask_file0 = fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+  let ask_file0 = sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
     ins.answer_from(w, src_id, "ws1", base_codec::json_stringify(req), None, spool=hpt_spooled(dst_dir, f))
-  }
+  })
   let hooks = HandoverHooks::{
     hold: fn(_k) { true },
     release: fn(_k) { () },

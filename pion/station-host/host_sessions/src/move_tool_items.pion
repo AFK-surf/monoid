@@ -59,20 +59,9 @@ fn MoveHandle::move_single_repo(self : MoveHandle, w : World, data : String, pla
   let bundle = data + "/move/" + host_upkeep::random_hex(4) + ".bundle"
   let made_bundle = match host_upkeep::repo_git(w, repo_dir, ["bundle", "create", "-q", bundle, "--branches", "--tags", "--not", "--remotes"]) { Ok(_) => true; Err(_) => false }
   if made_bundle {
-    match station_sys::file_open_ro(bundle) {
-      Ok(f) => {
-        if f.size > 0L {
-          let req = base_codec::json_obj([("method", base_codec::json_str("move.repo.bundle")), ("workspace", base_codec::json_str(ws)), ("url", base_codec::json_str(url))])
-          let sent = ask_station_file(lang, plane, ws, to, req, f)
-          let _ = station_sys::unlink(bundle)
-          match sent { Err(e) => return failed_item("repos", item, e); Ok(_) => () }
-        } else {
-          let _ = f.close()
-          let _ = station_sys::unlink(bundle)
-        }
-      }
-      Err(_) => { let _ = station_sys::unlink(bundle) }
-    }
+    let sent = send_repo_bundle(lang, plane, ws, to, url, bundle)
+    let _ = station_sys::unlink(bundle)
+    match sent { Err(e) => return failed_item("repos", item, e); Ok(_) => () }
   } else {
     let _ = station_sys::unlink(bundle)
   }
@@ -114,7 +103,7 @@ fn MoveHandle::move_single_job_with(
   jobs_up_of : (String) -> Result[Array[base_codec::Json], String],
   stop_job : (String) -> Result[Unit, String],
   start_job : (base_codec::Json) -> Unit,
-  // (a refusal there says `true`: the job is not there, and goes on here; with no answer it may run there)
+  // (its failure, and whether the job may run there: where it cannot, it goes on here)
   ask_start : (base_codec::Json) -> Result[Unit, (String, Bool)],
   ensure_vaults : (String) -> Result[Unit, String],
   lend_one : (String) -> Result[host_upkeep::ChatLend, String],
@@ -228,13 +217,13 @@ fn MoveHandle::move_single_job_with(
   }
   let sending = if lease != "" { with_schedule_lease(carried, lease) } else { carried }
   match ask_start(sending) {
-    Err((e, refused)) => {
-      // (refused there: it goes on here as it was; asked with no answer, it may run there: kept here stopped, a move
-      // asked again finding it there as it is, never run on both)
-      if refused {
-        if was_up { start_job(carried) }
-      } else {
+    Err((e, may_run)) => {
+      // (it cannot run there: it goes on here as it was; where it may, it is kept here stopped, a move asked again
+      // finding it there as it is, never run on both)
+      if may_run {
         let _ = host_upkeep::move_jobs_set_kept(data, item, sending)
+      } else if was_up {
+        start_job(carried)
       }
       return failed_item("jobs", item, e)
     }

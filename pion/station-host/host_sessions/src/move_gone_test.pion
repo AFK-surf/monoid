@@ -2,32 +2,47 @@
 // gone in a move").
 import "base_codec"
 import "host_mesh"
+import "host_runtime"
 import "host_upkeep"
 import "station_ops"
 import "station_sys"
 
-// The mesh of st-a, whose `st-b` ends the asks in turn as `said` says (words by spaces) and answers the others.
+// The mesh of st-a, whose `st-b` ends the asks in turn as `said` says (words by spaces) and answers the others. A file
+// is read whole, whatever comes of it, and kept in `asked` as `<method>:<its bytes>`.
 fn mgt_mesh(s : Scope, plane : host_mesh::PlaneInbox, asked : Channel[String], said : String) -> Unit {
   spawn(s, fn() -> Unit {
     let ends = said.split(" ")
-    let ok = fn(raw : String) -> Result[host_mesh::PeerAnswer, String] {
-      Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }, None))
-    }
+    let json = fn(raw : String) -> base_codec::Json { match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) } }
+    let ok = fn(raw : String) -> Result[host_mesh::PeerAnswer, String] { Ok(host_mesh::PeerAnswer::of(json(raw), None)) }
     let mut n = 0
+    let end = fn(to : host_mesh::Reply) -> Unit {
+      match if n < ends.length() { ends[n] } else { "ok" } {
+        "gone" => to.tell_unreached("connection was gone", stopped=true)
+        "stopping" => to.tell_unreached("stopping", stopped=true, stopping=true)
+        // (peer.ts `lateWords`: written whole, and no answer in time)
+        "late" => to.tell_unreached("peer request timed out; execution may have happened", stopped=true)
+        // (peer.ts `NoLink`: no connection came, nothing was sent)
+        "nolink" => to.tell_unreached("the other station did not answer: its connection timed out")
+        "refused" => to.tell_refused("no such chat")
+        _ => to.tell(ok("{\"done\":true}"))
+      }
+      n += 1
+    }
     while true {
       match plane.input.recv() {
         None => break
         Some(host_mesh::PlaneMessage::Rosters(to)) => to.tell(ok("{\"current\":true,\"station\":\"st-a\",\"home\":\"ws1\"}"))
         Some(host_mesh::PlaneMessage::Roster(_, to)) => to.tell(ok("{\"stations\":[{\"id\":\"st-a\",\"name\":\"Here\"},{\"id\":\"st-b\",\"name\":\"There\"}]}"))
         Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, to)) => {
-          let _ = asked.send(field(match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }, "method"))
-          match if n < ends.length() { ends[n] } else { "ok" } {
-            "gone" => to.tell_unreached("connection was gone", stopped=true)
-            "stopping" => to.tell_unreached("stopping", stopped=true, stopping=true)
-            "refused" => to.tell_refused("no such chat")
-            _ => to.tell(ok("{\"done\":true}"))
-          }
-          n += 1
+          let _ = asked.send(field(json(raw), "method"))
+          end(to)
+        }
+        Some(host_mesh::PlaneMessage::AskFile(_, _, raw, handle, size, _, _, to)) => {
+          let f = station_sys::ReadOnlyFile::{ handle: handle, size: size }
+          let bytes = match f.pread(0L, size) { Ok(b) => b.to_string(); Err(rc) => "unread " + rc.to_string() }
+          let _ = f.close()
+          let _ = asked.send(field(json(raw), "method") + ":" + bytes)
+          end(to)
         }
         _ => ()
       }
@@ -40,9 +55,20 @@ struct MgtCase {
   asked : Channel[String]
 }
 
+fn mgt_words() -> host_upkeep::Words { host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() } }
+
+fn mgt_req(method : String) -> base_codec::Json { base_codec::json_obj([("method", base_codec::json_str(method))]) }
+
 fn MgtCase::ask(self : MgtCase, plane : host_mesh::PlaneInbox, method : String) -> String {
-  let lang = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
-  match ask_station(lang, plane, "ws1", "st-b", base_codec::json_obj([("method", base_codec::json_str(method))]), None) { Ok(_) => "ok"; Err(e) => e }
+  match ask_station(mgt_words(), plane, "ws1", "st-b", mgt_req(method), None) { Ok(_) => "ok"; Err(e) => e }
+}
+
+// What `ask_station_said` says of a job asked to start there: its words, and whether it may run there.
+fn MgtCase::start(self : MgtCase, plane : host_mesh::PlaneInbox) -> String {
+  match ask_station_said(mgt_words(), plane, "ws1", "st-b", mgt_req("move.job.start")) {
+    Ok(_) => "ok"
+    Err((e, may_run)) => (if may_run { "may run: " } else { "not there: " }) + e
+  }
 }
 
 fn MgtCase::asks(self : MgtCase) -> String {
@@ -62,6 +88,8 @@ fn mgt(w : World, said : String, body : (MgtCase) -> Unit) -> Unit {
 }
 
 let MGT_GONE : String = "There does not answer: nothing more is asked of it in this move. Move again once it is up."
+let MGT_UNANSWERED : String = "the other station did not answer: try again once it answers"
+let MGT_NO_ANSWER : String = "There did not answer this step: its connection was gone; the next step dials it anew."
 
 test "move-gone: a station whose connection is gone twice in a turn is asked nothing more until the turn ends, and is said so by name" (w : World) {
   mgt(w, "gone gone", fn(c) {
@@ -90,8 +118,132 @@ test "move-gone: a request whose connection was gone once is sent again and the 
 
 test "move-gone: out of a turn a request is asked once and the next one goes out as ever" (w : World) {
   mgt(w, "gone", fn(c) {
-    debug_assert(c.ask(c.plane, "move.open") == "the other station did not answer: try again once it answers", "said so")
+    debug_assert(c.ask(c.plane, "move.open") == MGT_UNANSWERED, "said so")
     debug_assert(c.ask(c.plane, "move.open") == "ok", "asked again")
     debug_assert(c.asks() == "move.open move.open", "one ask each")
+  })
+}
+
+test "move-gone: no answer in time says the station gone at once, never waited for a second time" (w : World) {
+  mgt(w, "late", fn(c) {
+    let turn = c.plane.in_turn()
+    debug_assert(c.ask(turn, "handover.begin") == MGT_GONE, "its request written, no answer came")
+    debug_assert(c.asks() == "handover.begin", "asked once")
+    debug_assert(c.ask(turn, "handover.begin") == MGT_GONE && c.asks() == "", "and nothing more")
+  })
+}
+
+test "move-gone: a station no connection came for is not asked again, and is gone only where it left a request unanswered before" (w : World) {
+  mgt(w, "nolink ok gone nolink", fn(c) {
+    let turn = c.plane.in_turn()
+    debug_assert(c.ask(turn, "handover.begin") == MGT_UNANSWERED, "said as it is")
+    debug_assert(c.asks() == "handover.begin", "asked once")
+    debug_assert(c.ask(turn, "handover.begin") == "ok" && c.asks() == "handover.begin", "the next request goes out")
+    debug_assert(c.ask(turn, "handover.rows") == MGT_GONE, "its connection gone, then none came")
+    debug_assert(c.asks() == "handover.rows handover.rows", "sent again once")
+    debug_assert(c.ask(turn, "handover.begin") == MGT_GONE && c.asks() == "", "gone for the turn")
+  })
+}
+
+test "move-gone: a job whose first ask met its process stopping may run there, though the second was refused" (w : World) {
+  mgt(w, "stopping refused refused gone ok gone late", fn(c) {
+    let turn = c.plane.in_turn()
+    let said = c.start(turn)
+    debug_assert(said == "may run: no such chat", said)
+    debug_assert(c.asks() == "move.job.start move.job.start", "asked twice")
+    debug_assert(c.start(turn) == "not there: no such chat" && c.asks() == "move.job.start", "refused at once: it is not there")
+    debug_assert(c.start(turn) == "ok" && c.asks() == "move.job.start move.job.start", "its connection gone, sent again")
+    // (the turn's one more is spent)
+    debug_assert(c.start(turn) == "may run: " + MGT_GONE && c.asks() == "move.job.start", "gone with it under way")
+    debug_assert(c.start(turn) == "not there: " + MGT_GONE && c.asks() == "", "never asked: it is not there")
+    debug_assert(c.start(c.plane.in_turn()) == "may run: " + MGT_GONE && c.asks() == "move.job.start", "no answer in time")
+  })
+}
+
+test "move-gone: a job that may run there is kept here stopped, and one refused at once goes on here" (w : World) {
+  mgt(w, "stopping refused refused", fn(c) {
+    let dir = hs_dir("move-gone-job")
+    let db = hs_store(dir).db
+    debug_assert(db.run("INSERT OR REPLACE INTO handed_over (session, station, at, ws) VALUES ('chat:j', 'st-b', 500, 'ws1')", []).is_ok(), "its chat is there")
+    let live = base_codec::json_obj([("id", base_codec::json_str("job_1")), ("session", base_codec::json_str("chat:j")), ("name", base_codec::json_str("build")), ("command", base_codec::json_str("make"))])
+    let item = job_item_of("chat:j", live)
+    // (one move of it: how it ended, and what was started here again)
+    let move_it = fn() -> (String, Int) {
+      let mut again = 0
+      let turn = c.plane.in_turn()
+      let res = w7b_move_handle(dir).move_single_job_with(
+        dir, "ws1", mgt_words(), "st-b", "ws1", item, false, [], [], [],
+        fn(_s : String) -> Result[Array[base_codec::Json], String] { Ok([live]) },
+        fn(_id : String) -> Result[Unit, String] { Ok(()) },
+        fn(_j : base_codec::Json) -> Unit { again += 1 },
+        fn(_j : base_codec::Json) -> Result[Unit, (String, Bool)] { match ask_station_said(mgt_words(), turn, "ws1", "st-b", mgt_req("move.job.start")) { Ok(_) => Ok(()); Err(e) => Err(e) } },
+        fn(_k : String) -> Result[Unit, String] { Ok(()) },
+        fn(_k : String) -> Result[host_upkeep::ChatLend, String] { Err("unused") },
+        fn(_k : String, _l : host_upkeep::ChatLend) -> Unit {},
+        fn(_ks : Array[String], _sf : String, _nh : Bool) -> Result[Unit, String] { Ok(()) },
+        fn(_k : String) -> host_upkeep::HandEnd { host_upkeep::HandEnd::NotGone },
+        fn(_e : String) -> Unit {},
+        fn(_k : String) -> Unit {},
+      )
+      (field(res, "error"), again)
+    }
+    let first = move_it()
+    debug_assert(first == ("no such chat", 0), "not run on both: " + first.0 + " " + first.1.to_string())
+    debug_assert(c.asks() == "move.job.start move.job.start", "asked twice")
+    match host_upkeep::move_jobs_get(dir, item) { Some(e) => debug_assert(prop(e, "kept") is Obj(_), "kept for the move asked again"); None => panic("not kept") }
+    let second = move_it()
+    debug_assert(second == ("no such chat", 1), "it goes on here: " + second.0 + " " + second.1.to_string())
+    debug_assert(c.asks() == "move.job.start", "asked once")
+    db.close()
+  })
+}
+
+test "move-gone: a file whose connection was gone, or whose station was stopping, is opened anew and sent whole again" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("move-gone-file")
+  let path = dir + "/repo.bundle"
+  debug_assert(station_sys::write_file_mode(path, "bundle".to_bytes()), "write")
+  let sent = "move.repo.bundle:bundle"
+  // (how the station ends the asks, what is said, how often it was sent whole)
+  for t in [
+    ("gone ok", "ok", 2), ("stopping ok", "ok", 2), ("ok", "ok", 1), ("refused", "no such chat", 1),
+    ("gone gone", MGT_GONE, 2), ("gone nolink", MGT_GONE, 2), ("late", MGT_GONE, 1), ("stopping stopping", MGT_NO_ANSWER, 2),
+    ("nolink", "the other station did not answer while its files were being sent: move it again once it answers", 1),
+  ] {
+    let (ends, said, times) = t
+    mgt(w, ends, fn(c) {
+      let turn = c.plane.in_turn()
+      let send = fn() -> String { match send_repo_bundle(mgt_words(), turn, "ws1", "st-b", "https://example.com/r.git", path) { Ok(_) => "ok"; Err(e) => e } }
+      let got = send()
+      debug_assert(got == said, ends + ": " + got)
+      let whole : Array[String] = []
+      for _ in 0..<times { whole.push(sent) }
+      let asks = c.asks()
+      debug_assert(asks == whole.join(" "), ends + ": sent " + asks)
+      if said == MGT_GONE {
+        debug_assert(send() == MGT_GONE && c.asks() == "", ends + ": once gone, no file is sent there")
+      }
+    })
+  }
+}
+
+test "move-gone: what is owed a station that does not answer holds a turn up once, not once for each hand-over" (w : World) {
+  mgt(w, "late late late late late late", fn(c) {
+    let dir = hs_dir("move-gone-owed")
+    hs_config(dir, false, false)
+    hs_store(dir).db.close()
+    let out = host_upkeep::handover_dir(dir) + "/out"
+    debug_assert(station_sys::mkdir_p(out), "mkdir")
+    for i in 0..<4 {
+      let id = "ho-owed-" + i.to_string()
+      let meta = "{\"v\":1,\"id\":\"" + id + "\",\"to\":\"st-b\",\"toName\":\"There\",\"ws\":\"ws1\",\"keys\":[\"chat:o" + i.to_string() + "\"],\"step\":\"files\"}"
+      debug_assert(station_sys::write_file_atomic(out + "/" + id + ".json", meta.to_bytes()), "owed")
+    }
+    let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
+    let box = match made { Ok(b) => b; Err(e) => panic(e) }
+    w7b_move_handle(dir).settle_all(w, dir, c.plane, box, "")
+    // (what undoes a hand-over there is asked once more of one found gone)
+    let asks = c.asks()
+    debug_assert(asks.split("handover.drop").length() - 1 == 2, asks)
   })
 }

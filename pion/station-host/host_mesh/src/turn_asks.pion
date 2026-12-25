@@ -6,6 +6,8 @@ struct TurnAskState {
   gone : Map[String, String]
   // Those a request was sent to again, once a turn a station.
   again : Map[String, Bool]
+  // Those that met a request with no answer and have answered none since: one more failure and they are gone.
+  suspect : Map[String, Bool]
   // Those found gone and asked to drop a hand-over all the same, once a turn a station.
   dropped : Map[String, Bool]
 }
@@ -15,7 +17,7 @@ pub struct TurnAsks {
 }
 
 pub fn TurnAsks::new() -> TurnAsks {
-  TurnAsks::{ state: Mutex::new(TurnAskState::{ gone: Map::new(), again: Map::new(), dropped: Map::new() }) }
+  TurnAsks::{ state: Mutex::new(TurnAskState::{ gone: Map::new(), again: Map::new(), suspect: Map::new(), dropped: Map::new() }) }
 }
 
 // This inbox for one turn's asks: a station found gone in it is asked nothing more until the turn ends.
@@ -35,16 +37,45 @@ pub fn TurnAsks::gone_for(self : TurnAsks, peer : String, method : String) -> Op
   out
 }
 
-// Whether a request that found no connection to `peer` may be sent again: once a turn a station.
+// Whether a request that found the connection to `peer` gone may be sent again: once a turn a station, suspect from then.
 pub fn TurnAsks::send_again(self : TurnAsks, peer : String) -> Bool {
   let mut first = false
   self.state.with_lock(fn(s) {
     first = !s.again.contains(peer)
-    s.again.set(peer, true)
+    if first { s.again.set(peer, true); s.suspect.set(peer, true) }
   })
   first
 }
 
+pub fn TurnAsks::suspects(self : TurnAsks, peer : String) -> Bool {
+  let mut out = false
+  self.state.with_lock(fn(s) { out = s.suspect.contains(peer) })
+  out
+}
+
+// `peer` answered, a refusal too: it is there.
+pub fn TurnAsks::answered(self : TurnAsks, peer : String) -> Unit {
+  self.state.with_lock(fn(s) { let _ = s.suspect.remove(peer) })
+}
+
 pub fn TurnAsks::found_gone(self : TurnAsks, peer : String, name : String) -> Unit {
   self.state.with_lock(fn(s) { s.gone.set(peer, name) })
+}
+
+// How an ask failed, as a move's turn tells them apart (move/station.ts `#asked`).
+
+// No answer in time (peer.ts `lateWords`, `peer_late_words`: each begins so, whatever it says to do), said there too.
+pub fn PeerReply::timed_out(self : PeerReply) -> Bool {
+  match self.result { Err(e) => e.starts_with("peer request timed out"); Ok(_) => false }
+}
+
+// Its connection gone, or closed with no answer (peer.ts `PeerGone`, "answered nothing"). One no connection came for
+// (`NoLink`: its dial failed or timed out, nothing sent) is not that.
+pub fn PeerReply::gone(self : PeerReply) -> Bool {
+  match self.result { Err(e) => self.unreached && !self.timed_out() && (self.stopped || e == PEER_GONE_ERR); Ok(_) => false }
+}
+
+// This station's own mesh stopped, or it is stopping: nothing said of the other.
+pub fn PeerReply::stopped_here(self : PeerReply) -> Bool {
+  match self.result { Err(e) => !self.refused && (e == "station mesh stopped" || e == ASK_STOPPED); Ok(_) => false }
 }

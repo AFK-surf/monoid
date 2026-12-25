@@ -35,14 +35,14 @@ let HEADROOM : Double = 1073741824.0
 let WENT : String = "a file went as it was sent: gathered again"
 let CHANGED : String = "a file changed as it was sent: gathered again"
 
-pub fn send_files(w : World, data : String, id : String, ws : String, keys : Array[String], begun : base_codec::Json, lang : Words, to_name : String, held : Bool, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], ask_file : (base_codec::Json,station_sys::ReadOnlyFile) -> Result[base_codec::Json,String], history : Bool = true, told : Option[HandoverTold] = None) -> Result[String,String] {
+pub fn send_files(w : World, data : String, id : String, ws : String, keys : Array[String], begun : base_codec::Json, lang : Words, to_name : String, held : Bool, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], ask_file : (base_codec::Json,station_sys::ReadOnlyFile) -> Result[base_codec::Json,SendFail], history : Bool = true, told : Option[HandoverTold] = None) -> Result[String,String] {
   let _ = w
   send_files_inner(data, id, ws, keys, begun, lang, to_name, held, ask, ask_file, history=history, told=told)
 }
 
 // The first pass says how far it went through what was gathered (bytes of the files looked up there and sent when
 // lacking, of all of them: handover.ts `progress`); the second, held, only its stage.
-fn send_files_inner(data : String, id : String, ws : String, keys : Array[String], begun : base_codec::Json, lang : Words, to_name : String, held : Bool, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], ask_file : (base_codec::Json,station_sys::ReadOnlyFile) -> Result[base_codec::Json,String], history : Bool = true, told : Option[HandoverTold] = None) -> Result[String,String] {
+fn send_files_inner(data : String, id : String, ws : String, keys : Array[String], begun : base_codec::Json, lang : Words, to_name : String, held : Bool, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], ask_file : (base_codec::Json,station_sys::ReadOnlyFile) -> Result[base_codec::Json,SendFail], history : Bool = true, told : Option[HandoverTold] = None) -> Result[String,String] {
   let tell = fn(stage : String, done : Int64, total : Int64) -> Unit { match told { Some(t) => (t.stage)(stage,done,total); None => () } }
   tell("gather",0L,0L)
   let scratch = scratch_of(data,id)
@@ -129,7 +129,6 @@ fn send_files_inner(data : String, id : String, ws : String, keys : Array[String
     // Keep the legacy wire shape when the peer did not advertise packs. Both paths count
     // only data files, never the lists, index or bundles.
     let use_pack = jstr(begun,"pack") == PACK_ENCODING
-    let unans = why_in(lang,"carryUnanswered",[])
     let batch = fn(entries : Array[PackEntry]) -> Result[Unit,String] {
       if entries.length() == 0 { return Ok(()) }
       tell("lacking",gone,total)
@@ -137,7 +136,7 @@ fn send_files_inner(data : String, id : String, ws : String, keys : Array[String
         gone = gone + bytes
         tell(stage,gone,total)
       }
-      let _ = send_pack_batch(scratch,entries,held,ask,ask_file,unans,allow_pack=use_pack,progress=if told is Some(_) { Some(advance) } else { None })?
+      let _ = send_pack_batch(scratch,entries,held,ask,ask_file,allow_pack=use_pack,progress=if told is Some(_) { Some(advance) } else { None })?
       Ok(())
     }
     for s in sessions {

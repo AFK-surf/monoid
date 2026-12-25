@@ -86,10 +86,10 @@ test "parity(move-sizes): send_files asks handover.lacking first on tight disk, 
       if m == "handover.put" { no_put_calls += 1 }
       Ok(base_codec::json_obj([]))
     },
-    fn(_req : base_codec::Json, _f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(_req : base_codec::Json, _f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       no_put_calls += 1
       Ok(base_codec::json_obj([]))
-    },
+    }),
   )
   match res_no {
     Err(msg) => debug_assert(msg.contains("kept free there") || msg.contains("1.0 GB"), "expected noRoom error, got: " + msg)
@@ -112,9 +112,9 @@ test "parity(move-sizes): send_files asks handover.lacking first on tight disk, 
       }
       Ok(base_codec::json_obj([]))
     },
-    fn(_req : base_codec::Json, _f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(_req : base_codec::Json, _f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       Ok(base_codec::json_obj([]))
-    },
+    }),
   )
   match res_yes {
     Ok(h) => debug_assert(h.length() == 64, "tight disk with destination copy succeeds with index hash")
@@ -136,9 +136,9 @@ test "parity(move-sizes): send_files asks handover.lacking first on tight disk, 
       }
       Ok(base_codec::json_obj([]))
     },
-    fn(_req : base_codec::Json, _f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(_req : base_codec::Json, _f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       Ok(base_codec::json_obj([]))
-    },
+    }),
   )
   debug_assert(res_ample.is_ok(), "ample disk succeeds")
   debug_assert(ample_lacking_calls > 0 && tight_lacking_calls > ample_lacking_calls, "tight disk asks lacking more times than ample: tight=" + tight_lacking_calls.to_string() + " ample=" + ample_lacking_calls.to_string())
@@ -161,9 +161,9 @@ test "parity(move-sizes): send_files asks handover.lacking first on tight disk, 
       }
       Ok(base_codec::json_obj([]))
     },
-    fn(_req : base_codec::Json, _f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(_req : base_codec::Json, _f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       Ok(base_codec::json_obj([]))
-    },
+    }),
   )
   debug_assert(res_pack_no.is_err() && pack_lacking_calls >= 1, "pack:zstd tight disk asks lacking and refuses noRoom")
   let res_pack_yes = send_files_inner(
@@ -174,9 +174,9 @@ test "parity(move-sizes): send_files asks handover.lacking first on tight disk, 
       }
       Ok(base_codec::json_obj([]))
     },
-    fn(_req : base_codec::Json, _f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(_req : base_codec::Json, _f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       Ok(base_codec::json_obj([]))
-    },
+    }),
   )
   debug_assert(res_pack_yes.is_ok(), "pack:zstd tight disk succeeds when destination already holds copy")
   d6_cleanup(d_pack)
