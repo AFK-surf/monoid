@@ -171,14 +171,7 @@ fn Mesh::relay_status(self : Mesh, endpoint : base_codec::Json) -> String {
       Some(url) =>
       match json_get_bool(r, "connected") {
         Some(true) => parts.push(url + " up")
-        _ => {
-          let kind = json_get_str(r, "lastErrorKind")
-          if is_tls_reset_kind(kind) {
-            parts.push(url + " down(" + kind.unwrap_or("") + ")")
-          } else {
-            parts.push(url + " down")
-          }
-        }
+        _ => parts.push(url + " down")
       }
       None => parts.push("? down")
     }

@@ -101,22 +101,12 @@ pub fn mesh_error_of(e : effect::EffectError) -> Option[MeshError] {
 /// Internal opening timeout error encoding: whether the connection was already established, whether the wait
 /// overshot so far that the process was frozen meanwhile (`mesh.ts` `OpeningTimeout.connected` / `.frozen`): a frozen
 /// one says nothing of the way it waited on, and whether it was given up on before coming onto any relay (`onto`).
-fn opening_timeout_err(
-  connected : Bool,
-  frozen : Bool = false,
-  onto : Bool = false,
-  tls_reset : Option[String] = None,
-) -> effect::EffectError {
+fn opening_timeout_err(connected : Bool, frozen : Bool = false, onto : Bool = false) -> effect::EffectError {
   let sb = StringBuilder::new()
   sb.write_byte(1 as Byte)
   sb.write_string(if connected { "timeout:1" } else { "timeout:0" })
   if onto {
     sb.write_string(":o")
-  }
-  match tls_reset {
-    Some("tls_reset") => sb.write_string(":r")
-    Some("tls_eof") => sb.write_string(":e")
-    _ => ()
   }
   if frozen {
     sb.write_string(":f")
@@ -129,7 +119,7 @@ fn opening_timeout_full(e : effect::EffectError) -> Option[(Bool, Bool, Bool)] {
   match e {
     effect::EffectError::Custom(raw) => {
       let n = raw.length()
-      if n < 10 || n > 16 || raw.code_unit_at(0) != 1 || raw.slice(1, 9) != "timeout:" {
+      if n < 10 || n > 14 || raw.code_unit_at(0) != 1 || raw.slice(1, 9) != "timeout:" {
         return None
       }
       let rest = raw.slice(10, n)
@@ -137,14 +127,10 @@ fn opening_timeout_full(e : effect::EffectError) -> Option[(Bool, Bool, Bool)] {
         (false, false)
       } else if rest == ":f" {
         (false, true)
-      } else if rest == ":o" || rest == ":o:r" || rest == ":o:e" {
+      } else if rest == ":o" {
         (true, false)
-      } else if rest == ":o:f" || rest == ":o:r:f" || rest == ":o:e:f" {
+      } else if rest == ":o:f" {
         (true, true)
-      } else if rest == ":r" || rest == ":e" {
-        (false, false)
-      } else if rest == ":r:f" || rest == ":e:f" {
-        (false, true)
       } else {
         return None
       }
@@ -161,26 +147,6 @@ fn opening_timeout_full(e : effect::EffectError) -> Option[(Bool, Bool, Bool)] {
   }
 }
 
-/// Normalized TLS reset kind carried by an opening timeout (`"tls_reset"` or `"tls_eof"`), if any.
-fn opening_timeout_tls_reset(e : effect::EffectError) -> Option[String] {
-  match e {
-    effect::EffectError::Custom(raw) => {
-      if opening_timeout_full(e).is_none() {
-        return None
-      }
-      let rest = raw.slice(10, raw.length())
-      if rest == ":o:r" || rest == ":o:r:f" || rest == ":r" || rest == ":r:f" {
-        Some("tls_reset")
-      } else if rest == ":o:e" || rest == ":o:e:f" || rest == ":e" || rest == ":e:f" {
-        Some("tls_eof")
-      } else {
-        None
-      }
-    }
-    _ => None
-  }
-}
-
 /// An opening timeout's `(connected, frozen)`; None of any other error.
 fn opening_timeout_info(e : effect::EffectError) -> Option[(Bool, Bool)] {
   match opening_timeout_full(e) {
@@ -189,26 +155,14 @@ fn opening_timeout_info(e : effect::EffectError) -> Option[(Bool, Bool)] {
   }
 }
 
-/// The bounded word for where an opening timed out (a span's `cause`): frozen with the process before all, then TLS
-/// handshake reset/EOF, then never onto a relay, then the handshake on a connection up, else the dial itself; None of
-/// any other error.
+/// The bounded word for where an opening timed out (a span's `cause`): frozen with the process before all, then never
+/// onto a relay, then the handshake on a connection up, else the dial itself; None of any other error.
 fn opening_timeout_cause(e : effect::EffectError) -> Option[String] {
   match opening_timeout_full(e) {
     Some((_, true, _)) => Some("timeout_frozen")
-    Some((_, false, onto)) =>
-    match opening_timeout_tls_reset(e) {
-      Some(kind) => Some(kind)
-      None =>
-      if onto {
-        Some("timeout_onto")
-      } else {
-        match opening_timeout_info(e) {
-          Some((true, false)) => Some("timeout_hello")
-          Some((false, false)) => Some("timeout_dial")
-          _ => None
-        }
-      }
-    }
+    Some((_, false, true)) => Some("timeout_onto")
+    Some((true, false, false)) => Some("timeout_hello")
+    Some((false, false, false)) => Some("timeout_dial")
     None => None
   }
 }
@@ -233,8 +187,7 @@ fn timed_out_said(e : effect::EffectError) -> effect::EffectError {
 /// another dial may put right by itself, since a refusal, a cut or a close is an answer.
 pub fn unanswered(e : effect::EffectError) -> Bool {
   match mesh_error_of(e) {
-    Some(me) =>
-    me.code == "mesh" && ["timeout_frozen", "timeout_onto", "timeout_hello", "timeout_dial", "tls_reset", "tls_eof"].contains(me.cause)
+    Some(me) => me.code == "mesh" && ["timeout_frozen", "timeout_onto", "timeout_hello", "timeout_dial"].contains(me.cause)
     None => false
   }
 }

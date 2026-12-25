@@ -799,7 +799,9 @@ fn Mesh::advance_tls_reset_track(
 
 /// Wait until the endpoint is on a relay, `onto_max_ms` at most (`mesh.ts` `onARelay`): looked at soon, then less
 /// often; on already, at once. Where `fallback` is given, that relay alone connected is waited past for
-/// `fallback_onto_grace_ms` while another may still come up.
+/// `fallback_onto_grace_ms` while another may still come up. Where `on_tls_reset` is given, sustained TLS resets
+/// emit a one-shot signal without cutting the wait short (the caller may hedge in parallel while this wait keeps
+/// running until connected or `onto_max_ms`).
 fn Mesh::wait_onto_relay_k(
   self : Mesh,
   endpoint : base_codec::Json,
@@ -814,8 +816,12 @@ fn Mesh::wait_onto_relay_k(
   }
   let now = self.sh.rt.now()
   let deadline = now + (onto_max_ms - waited).to_int64()
-  let track = self.snapshot_tls_reset_track(endpoint)
-  self.wait_onto_relay_loop_k(endpoint, deadline, onto_first_recheck_ms, fallback, None, track, on_tls_reset, k)
+  let track = if on_tls_reset.is_some() {
+    Some(self.snapshot_tls_reset_track(endpoint))
+  } else {
+    None
+  }
+  self.wait_onto_relay_loop_k(endpoint, deadline, onto_first_recheck_ms, fallback, None, track, on_tls_reset, false, k)
 }
 
 fn Mesh::wait_onto_relay_loop_k(
@@ -825,8 +831,9 @@ fn Mesh::wait_onto_relay_loop_k(
   delay : Int,
   fallback : Option[String],
   fallback_since : Option[Int64],
-  track : TlsResetTrack,
+  track_opt : Option[TlsResetTrack],
   on_tls_reset : Option[(String) -> Unit],
+  tls_reset_fired : Bool,
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
   let rem = deadline - self.sh.rt.now()
@@ -848,36 +855,46 @@ fn Mesh::wait_onto_relay_loop_k(
     }
     None => ()
   }
-  match track.wake_at {
-    Some(wa) => {
-      let left = wa - self.sh.rt.now()
-      if left > 0L && left < step.to_int64() {
-        step = left.to_int()
+  if !tls_reset_fired {
+    match track_opt {
+      Some(track) =>
+      match track.wake_at {
+        Some(wa) => {
+          let left = wa - self.sh.rt.now()
+          if left > 0L && left < step.to_int64() {
+            step = left.to_int()
+          }
+          if step < 1 {
+            step = 1
+          }
+        }
+        None => ()
       }
-      if step < 1 {
-        step = 1
-      }
+      None => ()
     }
-    None => ()
   }
   let next = if delay * 2 < onto_recheck_ms { delay * 2 } else { onto_recheck_ms }
   effect::sleep_k(step, fn(ex : effect::Exit[Unit]) -> Unit {
     match ex {
       effect::Exit::Succeeded(_) => {
         if !self.on_a_relay(endpoint) {
-          let now = self.sh.rt.now()
-          match self.advance_tls_reset_track(endpoint, track, now) {
-            Some(kind) => {
-              match on_tls_reset {
-                Some(cb) => cb(kind)
-                None => ()
+          let mut fired = tls_reset_fired
+          if !fired {
+            match (track_opt, on_tls_reset) {
+              (Some(track), Some(cb)) => {
+                let now = self.sh.rt.now()
+                match self.advance_tls_reset_track(endpoint, track, now) {
+                  Some(kind) => {
+                    fired = true
+                    cb(kind)
+                  }
+                  None => ()
+                }
               }
-              k(effect::Exit::Succeeded(()))
-              return
+              _ => ()
             }
-            None => ()
           }
-          self.wait_onto_relay_loop_k(endpoint, deadline, next, fallback, fallback_since, track, on_tls_reset, k)
+          self.wait_onto_relay_loop_k(endpoint, deadline, next, fallback, fallback_since, track_opt, on_tls_reset, fired, k)
           return
         }
         if !self.only_fallback_connected(endpoint, fallback) {
@@ -891,7 +908,7 @@ fn Mesh::wait_onto_relay_loop_k(
         }
         if now - fs < fallback_onto_grace_ms.to_int64() && now < deadline {
           let grace_next = if next < fallback_grace_recheck_ms { next } else { fallback_grace_recheck_ms }
-          self.wait_onto_relay_loop_k(endpoint, deadline, grace_next, fallback, Some(fs), track, on_tls_reset, k)
+          self.wait_onto_relay_loop_k(endpoint, deadline, grace_next, fallback, Some(fs), track_opt, on_tls_reset, tls_reset_fired, k)
         } else {
           k(effect::Exit::Succeeded(()))
         }

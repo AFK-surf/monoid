@@ -301,6 +301,15 @@ fn Mesh::dial_pinned_k(
           finish(effect::Exit::Failed(failed("closed")))
           return
         }
+        let on_pinned_reset : Option[(String) -> Unit] = if is_single_relay(way) {
+          Some(fn(_kind : String) -> Unit {
+            if self.network_generation == generation && self.has_other_connected_relay(key) && !self.is_relay_connected_on_main(key) {
+              self.mark_relay_dead(key)
+            }
+          })
+        } else {
+          None
+        }
         self.open_k(place, credentials, fresh, fn(ex : effect::Exit[Link]) -> Unit {
           if is_single_relay(way) && self.network_generation == generation {
             match ex {
@@ -312,13 +321,7 @@ fn Mesh::dial_pinned_k(
               effect::Exit::Failed(e) => match opening_timeout_info(e) {
                 Some((false, false)) =>
                 if !self.on_a_relay(endpoint) {
-                  if opening_timeout_tls_reset(e).is_some() {
-                    if self.has_other_connected_relay(key) && !self.is_relay_connected_on_main(key) {
-                      self.mark_relay_dead(key)
-                    }
-                  } else {
-                    self.mark_relay_dead(key)
-                  }
+                  self.mark_relay_dead(key)
                 } else if count_online_fail {
                   let failures = self.relay_timeouts.get(key).unwrap_or(0) + 1
                   if failures >= 2 {
@@ -331,7 +334,7 @@ fn Mesh::dial_pinned_k(
             }
           }
           finish(ex)
-        }, on=Some((way, endpoint)), traceparent=traceparent, round=round, on_relay_ready=on_relay_ready)
+        }, on=Some((way, endpoint)), traceparent=traceparent, round=round, on_relay_ready=on_relay_ready, on_tls_reset=on_pinned_reset)
       }
     }
   })
@@ -829,18 +832,14 @@ fn Mesh::dial_all_ended(
 /// and the ways that may answer dialled again beside them, at most `dial_all_max_extra_retries` times and never past
 /// the round's own end, so a dead relay never holds a reconnect for 40 s (`mesh.ts` `#dialAll`).
 fn Mesh::dial_all_retry(self : Mesh, run : DialAllRun, entry : DialEntry, e : effect::EffectError) -> Unit {
-  let live_timeout = if opening_timeout_tls_reset(e).is_some() {
-    false
-  } else {
-    match opening_timeout_info(e) {
-      Some((_, false)) =>
-      match entry.kind {
-        DialKind::Main => true
-        DialKind::Pinned => entry.on_relay
-        DialKind::At => false
-      }
-      _ => false
+  let live_timeout = match opening_timeout_info(e) {
+    Some((_, false)) =>
+    match entry.kind {
+      DialKind::Main => true
+      DialKind::Pinned => entry.on_relay
+      DialKind::At => false
     }
+    _ => false
   }
   if !live_timeout || run.won.is_done() || self.closed || self.network_generation != run.network_gen ||
   run.extra_retries >= dial_all_max_extra_retries || self.now_ms() - run.started >= onto_max_ms.to_int64() ||
@@ -1003,26 +1002,8 @@ fn Mesh::dial_all_k(
             None
           }
         }
-        let picked = self.pick_hedge_relays(place, 2, hedge_suspect)
-        let hedges = if rst.length() > 0 {
-          let filtered : Array[String] = []
-          for r in picked {
-            let rk = relay_key(r)
-            let mut is_broken = false
-            for br in rst {
-              if relay_key(br) == rk {
-                is_broken = true
-                break
-              }
-            }
-            if !is_broken {
-              filtered.push(r)
-            }
-          }
-          if filtered.length() > 0 { filtered } else { picked }
-        } else {
-          picked
-        }
+        let picked = self.pick_hedge_relays(place, 2, hedge_suspect, exclude=rst)
+        let hedges = if picked.length() > 0 { picked } else { self.pick_hedge_relays(place, 2, hedge_suspect) }
         if hedges.length() > 0 {
           let base = if self.wake_dial(wake) { wake_hedge_dial_ms } else { hedge_dial_ms }
           let rtt = self.observed_high_rtt_ms()
