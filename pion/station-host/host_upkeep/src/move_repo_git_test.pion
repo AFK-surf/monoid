@@ -1,0 +1,260 @@
+import "host_runtime"
+import "proc"
+import "station_sys"
+
+extern "C" fn setenv(name : Ptr, value : Ptr, overwrite : Int) -> Int
+extern "C" fn unsetenv(name : Ptr) -> Int
+
+fn mrg_restore_env(name : String, prev : Option[String]) -> Unit {
+  match prev {
+    Some(v) => { let _ = setenv(name.as_cstr(), v.as_cstr(), 1) }
+    None => { let _ = unsetenv(name.as_cstr()) }
+  }
+}
+
+fn mrg_git(w : World, dir : String, args : Array[String]) -> String {
+  let all = ["-c", "user.name=Test", "-c", "user.email=test@example.com"]
+  for a in args { all.push(a) }
+  match repo_git(w, dir, all) {
+    Ok(o) => o.trim()
+    Err(e) => panic(args[0] + ": " + e)
+  }
+}
+
+fn mrg_write_exec(path : String, body : String) -> Unit {
+  debug_assert(station_sys::write_file_atomic(path, body.to_bytes(), mode=493), "write exec " + path)
+}
+
+fn mrg_mkfifo(w : World, paths : Array[String]) -> Unit {
+  let argv = ["/bin/sh", "-c", "for p in \"$@\"; do mkfifo \"$p\"; done", "_"]
+  for p in paths { argv.push(p) }
+  let res = match proc::output(w, argv, proc::spawn_options(), proc::output_options()) {
+    Ok(o) => o
+    Err(e) => panic("mkfifo spawn: " + e.to_string())
+  }
+  debug_assert(res.status.success(), "mkfifo failed: " + res.stderr.to_string())
+}
+
+test "move repo git: spawn spec invokes git directly with GIT_* unset and prompts off" {
+  let (argv, opts) = repo_git_spawn_spec("/tmp/example-repo", ["status", "--short"])
+  debug_assert(argv == ["git", "-C", "/tmp/example-repo", "status", "--short"], "argv should start with git: " + argv.join(" "))
+  debug_assert(opts.new_process_group, "new_process_group must stay enabled")
+  debug_assert(opts.env_set.get("GIT_TERMINAL_PROMPT") == Some("0"), "GIT_TERMINAL_PROMPT must be 0")
+  let want_unset = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  ]
+  debug_assert(opts.env_unset.length() == want_unset.length(), "exact GIT_* unset count")
+  for k in want_unset {
+    debug_assert(opts.env_unset.contains(k), "missing env_unset entry: " + k)
+  }
+}
+
+test "move repo git: runs without env on PATH and strips inherited GIT_* variables" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let real_git = match proc::look_path(w, "git") {
+    Ok(p) => p
+    Err(e) => panic("look_path git: " + e.to_string())
+  }
+  let (parent, dir) = cp3_tmp_dir("mrg-no-env")
+  let repo = dir + "/repo"
+  let git_only = dir + "/git-only"
+  let probe_bin = dir + "/probe-bin"
+  let _ = station_sys::mkdir_p(repo)
+  let _ = station_sys::mkdir_p(git_only)
+  let _ = station_sys::mkdir_p(probe_bin)
+  let _ = mrg_git(w, dir, ["init", "-q", "-b", "main", repo])
+  debug_assert(station_sys::symlink(real_git, git_only + "/git"), "symlink git")
+  mrg_write_exec(
+    probe_bin + "/git",
+    "#!/bin/sh\n" +
+    "printf 'GIT_DIR=%s\\n' \"${GIT_DIR-UNSET}\"\n" +
+    "printf 'GIT_WORK_TREE=%s\\n' \"${GIT_WORK_TREE-UNSET}\"\n" +
+    "printf 'GIT_COMMON_DIR=%s\\n' \"${GIT_COMMON_DIR-UNSET}\"\n" +
+    "printf 'GIT_INDEX_FILE=%s\\n' \"${GIT_INDEX_FILE-UNSET}\"\n" +
+    "printf 'GIT_OBJECT_DIRECTORY=%s\\n' \"${GIT_OBJECT_DIRECTORY-UNSET}\"\n" +
+    "printf 'GIT_ALTERNATE_OBJECT_DIRECTORIES=%s\\n' \"${GIT_ALTERNATE_OBJECT_DIRECTORIES-UNSET}\"\n" +
+    "printf 'GIT_TERMINAL_PROMPT=%s\\n' \"${GIT_TERMINAL_PROMPT-UNSET}\"\n",
+  )
+
+  let vars = [
+    "PATH",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_TERMINAL_PROMPT",
+  ]
+  let saved : Array[(String, Option[String])] = []
+  for name in vars { saved.push((name, station_sys::env_get(name))) }
+
+  let _ = setenv("PATH".as_cstr(), git_only.as_cstr(), 1)
+  let _ = setenv("GIT_DIR".as_cstr(), (dir + "/bogus-git-dir").as_cstr(), 1)
+  let _ = setenv("GIT_WORK_TREE".as_cstr(), (dir + "/bogus-work").as_cstr(), 1)
+  let _ = setenv("GIT_COMMON_DIR".as_cstr(), (dir + "/bogus-common").as_cstr(), 1)
+  let _ = setenv("GIT_INDEX_FILE".as_cstr(), (dir + "/bogus-index").as_cstr(), 1)
+  let _ = setenv("GIT_OBJECT_DIRECTORY".as_cstr(), (dir + "/bogus-obj").as_cstr(), 1)
+  let _ = setenv("GIT_ALTERNATE_OBJECT_DIRECTORIES".as_cstr(), (dir + "/bogus-alt").as_cstr(), 1)
+  let _ = setenv("GIT_TERMINAL_PROMPT".as_cstr(), "1".as_cstr(), 1)
+  let live_top = repo_git(w, repo, ["rev-parse", "--show-toplevel"])
+
+  let _ = setenv("PATH".as_cstr(), probe_bin.as_cstr(), 1)
+  let probe_out = repo_git(w, repo, ["--probe"])
+
+  for pair in saved { mrg_restore_env(pair.0, pair.1) }
+
+  let top = match live_top {
+    Ok(o) => o.trim()
+    Err(e) => panic("repo_git failed without env on PATH: " + e)
+  }
+  debug_assert(
+    station_sys::realpath(top).unwrap_or(top) == station_sys::realpath(repo).unwrap_or(repo),
+    "rev-parse should use -C repo despite inherited GIT_DIR: got " + top,
+  )
+  let probed = match probe_out {
+    Ok(o) => o
+    Err(e) => panic("probe git failed without env on PATH: " + e)
+  }
+  debug_assert(probed.contains("GIT_DIR=UNSET\n"), "GIT_DIR must be unset: " + probed)
+  debug_assert(probed.contains("GIT_WORK_TREE=UNSET\n"), "GIT_WORK_TREE must be unset: " + probed)
+  debug_assert(probed.contains("GIT_COMMON_DIR=UNSET\n"), "GIT_COMMON_DIR must be unset: " + probed)
+  debug_assert(probed.contains("GIT_INDEX_FILE=UNSET\n"), "GIT_INDEX_FILE must be unset: " + probed)
+  debug_assert(probed.contains("GIT_OBJECT_DIRECTORY=UNSET\n"), "GIT_OBJECT_DIRECTORY must be unset: " + probed)
+  debug_assert(
+    probed.contains("GIT_ALTERNATE_OBJECT_DIRECTORIES=UNSET\n"),
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES must be unset: " + probed,
+  )
+  debug_assert(probed.contains("GIT_TERMINAL_PROMPT=0\n"), "GIT_TERMINAL_PROMPT must be 0: " + probed)
+  let _ = remove_tree_under_root(parent, dir)
+}
+
+test "move repo git: large update-ref stdin succeeds and failing large stdin keeps git stderr" (w : World) {
+  station_sys::set_world(w)
+  let (parent, dir) = cp3_tmp_dir("mrg-big-stdin")
+  let repo = dir + "/repo"
+  let _ = station_sys::mkdir_p(repo)
+  let _ = mrg_git(w, dir, ["init", "-q", "-b", "main", repo])
+  let _ = mrg_git(w, repo, ["commit", "-q", "--allow-empty", "-m", "one"])
+  let head = mrg_git(w, repo, ["rev-parse", "HEAD"])
+
+  let valid = StringBuilder::new()
+  for i in 0..<2400 {
+    valid.write_string("update refs/heads/bulk-" + i.to_string() + " " + head + "\n")
+  }
+  let valid_input = valid.to_string()
+  debug_assert(valid_input.length() > 131072, "valid input must exceed 128 KiB")
+  match repo_git(w, repo, ["update-ref", "--stdin"], input=valid_input) {
+    Ok(_) => ()
+    Err(e) => panic("large valid update-ref failed: " + e)
+  }
+  debug_assert(mrg_git(w, repo, ["rev-parse", "refs/heads/bulk-0"]) == head, "first bulk ref updated")
+  debug_assert(mrg_git(w, repo, ["rev-parse", "refs/heads/bulk-2399"]) == head, "last bulk ref updated")
+
+  let bad = StringBuilder::new()
+  bad.write_string("bogus-command\n")
+  for i in 0..<4000 {
+    bad.write_string("update refs/heads/never-" + i.to_string() + " " + head + "\n")
+  }
+  let bad_input = bad.to_string()
+  debug_assert(bad_input.length() > 262144, "failing input must exceed 256 KiB")
+  match repo_git(w, repo, ["update-ref", "--stdin"], input=bad_input) {
+    Ok(_) => panic("invalid update-ref command must fail")
+    Err(e) => debug_assert(e.contains("bogus-command"), "git stderr should survive broken pipe: " + e)
+  }
+  let _ = remove_tree_under_root(parent, dir)
+}
+
+test "move repo git: bidirectional large pipe I/O does not deadlock and stop cancels a blocked stdin writer" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let (parent, dir) = cp3_tmp_dir("mrg-pipe-deadlock")
+  let bin = dir + "/bin"
+  let _ = station_sys::mkdir_p(bin)
+  let ready_fifo = dir + "/ready.fifo"
+  let hold_fifo = dir + "/hold.fifo"
+  mrg_mkfifo(w, [ready_fifo, hold_fifo])
+
+  // Fake git handles two test modes:
+  //   bi:   writes >192 KiB to stderr and >192 KiB to stdout BEFORE reading stdin.
+  //   hang: announces readiness on ready.fifo and blocks on hold.fifo without reading stdin.
+  mrg_write_exec(
+    bin + "/git",
+    "#!/bin/sh\n" +
+    "mode=\"$3\"\n" +
+    "if [ \"$mode\" = \"bi\" ]; then\n" +
+    "  chunk='0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'\n" +
+    "  line=\"$chunk$chunk$chunk$chunk\"\n" +
+    "  i=0\n" +
+    "  while [ \"$i\" -lt 800 ]; do\n" +
+    "    printf '%s\\n' \"$line\" >&2\n" +
+    "    printf '%s\\n' \"$line\"\n" +
+    "    i=$((i + 1))\n" +
+    "  done\n" +
+    "  printf 'STDERR_TAIL_OK\\n' >&2\n" +
+    "  bytes=$(/bin/cat | /usr/bin/wc -c | /usr/bin/tr -d ' ')\n" +
+    "  printf 'STDIN_BYTES=%s\\n' \"$bytes\"\n" +
+    "  exit 0\n" +
+    "fi\n" +
+    "if [ \"$mode\" = \"hang\" ]; then\n" +
+    "  printf 'ready\\n' > \"$4\"\n" +
+    "  exec /bin/cat < \"$5\"\n" +
+    "fi\n" +
+    "exit 2\n",
+  )
+
+  let big_sb = StringBuilder::new()
+  for _ in 0..<4096 { big_sb.write_string("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde\n") }
+  let big_input = big_sb.to_string()
+  debug_assert(big_input.length() == 262144, "256 KiB payload")
+
+  let old_path = station_sys::env_get("PATH")
+  let test_path = match old_path { Some(p) => bin + ":" + p; None => bin + ":/usr/bin:/bin" }
+  let _ = setenv("PATH".as_cstr(), test_path.as_cstr(), 1)
+
+  let bi_res = repo_git(w, dir, ["bi"], ms=5000, input=big_input)
+
+  let stop = host_runtime::CancelToken::new()
+  let said : Channel[String] = Channel::new(1)
+  let mut ready_seen = false
+  let mut stop_result = ""
+  scope(w, fn(s : Scope) -> Unit {
+    let reader = match proc::child_spawn(w, ["/bin/cat", ready_fifo], proc::spawn_options()) {
+      Ok(c) => c
+      Err(e) => panic("spawn fifo reader: " + e.to_string())
+    }
+    spawn(s, fn() -> Unit {
+      let msg = match repo_git(w, dir, ["hang", ready_fifo, hold_fifo], ms=5000, stop=stop, input=big_input) {
+        Ok(_) => "ok"
+        Err(e) => e
+      }
+      let _ = said.send(msg)
+    })
+    match proc::child_read_stdout_timeout(w, reader, 64, 5000) {
+      Ok(Data(b)) if b.to_string().contains("ready") => ready_seen = true
+      _ => ()
+    }
+    host_runtime::cancel(stop)
+    stop_result = said.recv().unwrap_or("")
+    let _ = proc::child_kill_tree(w, reader)
+    let _ = proc::child_wait(w, reader)
+    proc::child_close(w, reader)
+  })
+
+  mrg_restore_env("PATH", old_path)
+
+  let bi_out = match bi_res {
+    Ok(o) => o
+    Err(e) => panic("bidirectional large pipe I/O failed: " + e)
+  }
+  debug_assert(bi_out.contains("STDIN_BYTES=262144"), "all 256 KiB stdin delivered while draining pipes: " + bi_out.slice(if bi_out.length() > 128 { bi_out.length() - 128 } else { 0 }, bi_out.length()))
+  debug_assert(ready_seen, "blocked child announced readiness")
+  debug_assert(stop_result == REPO_GIT_STOPPED, "stop should cancel blocked stdin writer promptly: " + stop_result)
+  let _ = remove_tree_under_root(parent, dir)
+}

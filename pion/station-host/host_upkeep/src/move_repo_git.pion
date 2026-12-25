@@ -9,39 +9,118 @@ import "station_sys"
 
 pub let REPO_GIT_STOPPED : String = "the station is stopping"
 
+let REPO_GIT_ENV_UNSET : Array[String] = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+]
+
+fn repo_git_spawn_spec(dir : String, args : Array[String]) -> (Array[String], proc::SpawnOptions) {
+  let argv = ["git", "-C", dir]
+  for a in args { argv.push(a) }
+  let env_set : Map[String, String] = Map::new()
+  env_set.set("GIT_TERMINAL_PROMPT", "0")
+  let options = proc::SpawnOptions::{
+    ..proc::spawn_options(),
+    env_set: env_set,
+    env_unset: REPO_GIT_ENV_UNSET.copy(),
+    new_process_group: true,
+  }
+  (argv, options)
+}
+
+fn repo_git_write_stdin(w : World, child : proc::Child, input : String) -> Unit {
+  let given = input.to_bytes()
+  let mut at = 0
+  while at < given.length() {
+    let end = if at + 65536 < given.length() { at + 65536 } else { given.length() }
+    match proc::child_write_stdin(w, child, given.slice(at, end)) {
+      Ok(n) if n > 0 => at += n
+      _ => break
+    }
+  }
+  proc::child_close_stdin(w, child)
+}
+
+fn repo_git_collect(
+  w : World,
+  child : proc::Child,
+  started : Int64,
+  ms : Int,
+  stop : host_runtime::CancelToken,
+  out : Array[Bytes],
+  err : Array[Bytes],
+) -> Result[Int, String] {
+  let mut out_done = false
+  let mut err_done = false
+  while !(out_done && err_done) {
+    if host_runtime::cancelled(stop) { return Err(REPO_GIT_STOPPED) }
+    let elapsed = clock_monotonic_us() / 1000L - started
+    if elapsed > ms.to_int64() { return Err("git took too long") }
+    let rem = ms.to_int64() - elapsed
+    let wait_ms = if rem <= 0L { 0 } else if rem < 100L { rem.to_int() } else { 100 }
+    let mut progressed = false
+    if !err_done {
+      match proc::child_read_stderr_timeout(w, child, 65536, if out_done { wait_ms } else { 0 })? {
+        Data(c) => { err.push(c); progressed = true }
+        Timeout => ()
+        Eof => { err_done = true; progressed = true }
+      }
+    }
+    if !out_done {
+      match proc::child_read_stdout_timeout(w, child, 65536, if progressed { 0 } else { wait_ms })? {
+        Data(c) => out.push(c)
+        Timeout => ()
+        Eof => out_done = true
+      }
+    }
+  }
+  let mut waited : Option[proc::ExitStatus] = None
+  while waited is None {
+    if host_runtime::cancelled(stop) { return Err(REPO_GIT_STOPPED) }
+    let elapsed = clock_monotonic_us() / 1000L - started
+    if elapsed > ms.to_int64() { return Err("git took too long") }
+    let rem = ms.to_int64() - elapsed
+    let wait_ms = if rem <= 0L { 0 } else if rem < 100L { rem.to_int() } else { 100 }
+    waited = proc::child_wait_timeout(w, child, wait_ms)?
+  }
+  match waited {
+    Some(Exited(c)) => Ok(c)
+    _ => Ok(-1)
+  }
+}
+
 // `git` in `dir` as the station runs it (no prompt; the environment's repository left out), its output, or what it
 // said as it failed. `stop` ends it and all it started, within a look (`REPO_GIT_STOPPED`). `input`: what it reads.
 pub fn repo_git(w : World, dir : String, args : Array[String], ms : Int = 60000, stop : host_runtime::CancelToken = host_runtime::CancelToken::new(), input : String = "") -> Result[String, String] {
   if host_runtime::cancelled(stop) { return Err(REPO_GIT_STOPPED) }
-  let argv = ["env", "-u", "GIT_DIR", "-u", "GIT_WORK_TREE", "-u", "GIT_COMMON_DIR", "-u", "GIT_INDEX_FILE", "-u", "GIT_OBJECT_DIRECTORY", "-u", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_TERMINAL_PROMPT=0", "git", "-C", dir]
-  for a in args { argv.push(a) }
+  let (argv, options) = repo_git_spawn_spec(dir, args)
   let out : Array[Bytes] = []
   let err : Array[Bytes] = []
   let started = clock_monotonic_us() / 1000L
   let code : Mutex[Map[String, Int]] = Mutex::new(Map::new())
-  let options = proc::SpawnOptions::{ ..proc::spawn_options(), new_process_group: true }
   let ran = host_runtime::with_child(w, argv, options, fn(child : proc::Child) -> Result[Unit, String] {
-    let given = input.to_bytes()
-    let mut at = 0
-    while at < given.length() { at += proc::child_write_stdin(w, child, given.slice(at, given.length()))? }
-    proc::child_close_stdin(w, child)
-    let mut out_done = false
-    let mut err_done = false
-    while !(out_done && err_done) {
-      if host_runtime::cancelled(stop) { return Err(REPO_GIT_STOPPED) }
-      if clock_monotonic_us() / 1000L - started > ms.to_int64() { return Err("git took too long") }
-      if !err_done {
-        match proc::child_read_stderr_timeout(w, child, 65536, if out_done { 100 } else { 0 })? { Data(c) => err.push(c); Timeout => (); Eof => err_done = true }
-      }
-      if !out_done {
-        match proc::child_read_stdout_timeout(w, child, 65536, 100)? { Data(c) => out.push(c); Timeout => (); Eof => out_done = true }
-      }
+    let mut collected : Result[Int, String] = Ok(-1)
+    if input == "" {
+      proc::child_close_stdin(w, child)
+      collected = repo_git_collect(w, child, started, ms, stop, out, err)
+    } else {
+      scope(w, fn(s : Scope) -> Unit {
+        spawn(s, fn() -> Unit { repo_git_write_stdin(w, child, input) })
+        collected = repo_git_collect(w, child, started, ms, stop, out, err)
+        proc::child_close_stdin(w, child)
+      })
     }
-    match proc::child_wait(w, child)? {
-      Exited(c) => { code.with_lock(fn(m) { m.set("code", c) }) }
-      _ => { code.with_lock(fn(m) { m.set("code", -1) }) }
+    match collected {
+      Ok(c) => {
+        code.with_lock(fn(m) { m.set("code", c) })
+        Ok(())
+      }
+      Err(e) => Err(e)
     }
-    Ok(())
   })
   let said = station_common::bytes_concat_all(err).to_string()
   match ran { Err(e) => return Err(if e != REPO_GIT_STOPPED && said.trim() != "" { said.trim() } else { e }); Ok(_) => () }
