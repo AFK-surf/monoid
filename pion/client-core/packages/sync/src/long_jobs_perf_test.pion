@@ -14,7 +14,7 @@ test "longJobs SQLite: running ranges cover the query and agree with key probes"
   for row in mt_rows_p(db, "EXPLAIN QUERY PLAN " + store::sql_chat_running_listed(), [base_codec::json_str("[\"a\"]"), base_codec::json_int(9)]) {
     plan = plan + sql::col_text(row, 3)
   }
-  ts_must(plan.contains("SEARCH c USING COVERING INDEX chat_listed (station=? AND archived=? AND state=?)") && !plan.contains("sqlite_autoindex_chat_1") && !plan.contains("SCAN c"), plan)
+  ts_must(plan.contains("SEARCH c USING COVERING INDEX chat_at_work (station=? AND state=?)") && !plan.contains("sqlite_autoindex_chat_1") && !plan.contains("SCAN c"), plan)
   mt_run(db, "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<199) INSERT INTO chat(station,id,archived,ord,state,json,made) SELECT s.value,cast(i AS TEXT),0,i,CASE WHEN s.value='a' OR i%2=0 THEN 'run' ELSE 'idle' END,'{}',8 FROM n CROSS JOIN json_each('[\"a\",\"b\"]') s")
   mt_run(db, "INSERT INTO chat(station,id,archived,ord,state,json,made) VALUES('a','old',1,0,'run','{}',8)")
   let at = sh.ran.length()
@@ -38,9 +38,9 @@ test "longJobs SQLite: running ranges cover the query and agree with key probes"
   let start = sh.ran.length()
   let capped = pcb_ok(store::chat_running_of(db, dense))
   ts_must(sh.ran.length() == start + 2 && sh.ran[start] == store::sql_chat_running_listed() && sh.ran_steps[start] == sh.ran_steps[limited] && sh.ran[start + 1] == store::sql_chat_running_of(), "stop at row nine and retry by key")
-  db.indexes_later.set("chat_listed", true)
+  db.indexes_later.set("chat_at_work", true)
   let direct = pcb_ok(store::chat_running_of(db, dense))
-  db.indexes_later.remove("chat_listed")
+  db.indexes_later.remove("chat_at_work")
   ts_must(capped.length() == 3 && direct.length() == 3, "dense result")
   for key in direct.keys() { ts_must(capped.contains(key), "all keys after overflow") }
   mt_run(db, "INSERT INTO chat(station,id,archived,ord,state,json,made) SELECT 'small',id,0,ord,'run','{}',8 FROM chat WHERE station='a' AND archived=0 AND ord<8")
@@ -51,10 +51,10 @@ test "longJobs SQLite: running ranges cover the query and agree with key probes"
     let found = pcb_ok(store::chat_running_of(db, targets))
     let statement = if n < 4 { store::sql_chat_running_of() } else { store::sql_chat_running_listed() }
     ts_must(sh.ran.length() == probe + 1 && sh.ran[probe] == statement, "one point probe or one covering range query")
-    db.indexes_later.set("chat_listed", true)
+    db.indexes_later.set("chat_at_work", true)
     let before = sh.ran.length()
     let fallback = pcb_ok(store::chat_running_of(db, targets))
-    db.indexes_later.remove("chat_listed")
+    db.indexes_later.remove("chat_at_work")
     ts_must(sh.ran[before] == store::sql_chat_running_of() && found.length() == fallback.length(), "deferred index")
     let mut count = 0
     for i in 0..<n {
@@ -160,6 +160,9 @@ test "longJobs SQLite: keep the other eighteen visible stations and read the rem
   for i in 2..<20 { rest.push(cf_brief(ch_st("st" + i.to_string()), "S")) }
   ts_must(core.chat_station_parts(rest).length() == 18, "visible")
   let start = rt.now() - 2L * LJF_HR
+  // (the viewer's Slack identities are read as a job's chat one of Slack's began is met)
+  ljs_chat(core, core.station, "c", 1, true, LJC_SLACK_LIN)
+  ljs_chat(core, ch_st("st1"), "far", 1, true, LJC_SLACK_LIN)
   ljf_jobs(core, core.station, [ljf_job("local", "c", start), ljf_job("remote", "remote:" + CH_WS + ":st1:far", start)])
   let memo = core.overview_cache.station_rows
   let at = sh.ran.length()

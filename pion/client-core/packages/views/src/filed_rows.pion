@@ -166,8 +166,8 @@ fn RowsMemo::filed_for(self : RowsMemo, db : sql::Sql, filed : Option[FiledAsk],
 }
 
 /// The choice for `ask` with `over` laid over its rows. A row is made whole where its columns leave open how it shows,
-/// a mark or a change of this device names it, it is the chat open, it runs while folders are ordered by state (which
-/// tells one that waits from one at work), or it can be among the rows shown (`FiledChoice::page`).
+/// a mark or a change of this device names it, it is the chat open, it can be among the rows shown (`FiledChoice::page`),
+/// or folders are ordered by state and its columns do not say which (`filed_state_open`).
 fn RowsMemo::filed_pick(self : RowsMemo, db : sql::Sql, ask : FiledAsk, pg : GroupPaging, marks : ViewerMarks, over : FiledOver) -> sql::SqlResult[FiledPick] {
   let kept = self.filed
   let plain = marks.pins.length() == 0 && over.none()
@@ -190,7 +190,7 @@ fn RowsMemo::filed_pick(self : RowsMemo, db : sql::Sql, ask : FiledAsk, pg : Gro
     // (one of a folder gone is the time list's, made whole; one the list leaves out, hidden or led, is read of its
     // columns by the same test and takes no place among those shown)
     if !shown || !store::arc_overlaid_keeps(r, ask.keeps) { continue }
-    if r.whole || (by_state && r.run != 0) || filed_opens(r, pg) || (!plain && filed_changed(r, marks, over)) {
+    if r.whole || (by_state && filed_state_open(r, pg)) || filed_opens(r, pg) || (!plain && filed_changed(r, marks, over)) {
       continue
     }
     match choice.by.get(r.folder) { Some(at) => at.push(i); None => choice.by.set(r.folder, [i]) }
@@ -207,6 +207,13 @@ fn RowsMemo::filed_pick(self : RowsMemo, db : sql::Sql, ask : FiledAsk, pg : Gro
     kept.picked = Some(picked)
   }
   sql::SqlResult::Ok(picked)
+}
+
+/// Whether only the record of `r` says its state as folders are ordered by it (`folder_row_status`): at work or waiting; with
+/// no mark of its own, whether it is watching, waiting, done with or none of these. One in a folder folded takes no
+/// place by the latter.
+fn filed_state_open(r : store::ArcApartRow, pg : GroupPaging) -> Bool {
+  r.run != 0 || (!(r.unread && r.mine) && !pg.collapsed("folder:" + r.folder))
 }
 
 /// Whether filed row `r` is the chat open (`GroupPaging::is_open`).

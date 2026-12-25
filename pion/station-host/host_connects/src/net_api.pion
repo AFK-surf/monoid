@@ -83,6 +83,25 @@ extern "C" fn hc_http_request_head(
   out_head : Ptr,
   out_head_cap : Int,
 ) -> Ptr
+extern "C" fn hc_http_request_head_most_err(
+  method : Ptr,
+  url : Ptr,
+  headers_nl : Ptr,
+  body : Ptr,
+  body_len : Int,
+  timeout_ms : Int,
+  cancel_fd : Int,
+  max_bytes : Int,
+  out_status : Ptr,
+  out_len : Ptr,
+  out_head : Ptr,
+  out_head_cap : Int,
+  out_err : Ptr,
+  out_err_cap : Int,
+) -> Ptr
+
+pub let CONNECT_DOWNLOAD_MAX_BYTES : Int = 52428800
+pub let CONNECT_DOWNLOAD_TIMEOUT_MS : Int = 120000
 
 extern "C" fn hc_http_multipart_upload(
   url : Ptr,
@@ -633,15 +652,42 @@ fn http_multipart_upload(
   Ok((status, text))
 }
 
-fn cstr_to_string(p : Ptr) -> String {
-  if ptr_is_null(p) { return "" }
-  let bs = bytes_from_ptr(p, 255)
+fn cstr_to_string_cap(p : Ptr, cap : Int) -> String {
+  if ptr_is_null(p) || cap <= 1 { return "" }
+  let bs = bytes_from_ptr(p, cap - 1)
   let mut n = 0
   while n < bs.length() {
     if (bs[n] as Int) == 0 { break }
     n = n + 1
   }
   if n == 0 { "" } else { bytes_from_ptr(p, n).to_string() }
+}
+
+fn cstr_to_string(p : Ptr) -> String {
+  cstr_to_string_cap(p, 256)
+}
+
+pub fn format_http_error(raw_err : String, max_bytes : Int, timeout_ms : Int) -> String {
+  let e = raw_err.trim()
+  let eff_max = if max_bytes > 0 { max_bytes } else { 16 * 1024 * 1024 }
+  let eff_timeout = if timeout_ms > 0 { timeout_ms } else { 30000 }
+  if e == "the answer is too large" {
+    if eff_max >= 1048576 && eff_max % 1048576 == 0 {
+      "file exceeds " + (eff_max / 1048576).to_string() + " MiB limit"
+    } else {
+      "file exceeds " + eff_max.to_string() + " bytes limit"
+    }
+  } else if e == "timed out" {
+    if eff_timeout >= 1000 && eff_timeout % 1000 == 0 {
+      "timed out after " + (eff_timeout / 1000).to_string() + "s"
+    } else {
+      "timed out after " + eff_timeout.to_string() + "ms"
+    }
+  } else if e != "" {
+    e
+  } else {
+    "HTTP request failed"
+  }
 }
 
 pub fn url_encode_form_part(s : String) -> String {
@@ -846,23 +892,26 @@ pub fn slack_api_call(
   Ok(resp)
 }
 
-pub fn slack_download_private(
+fn slack_download_private_bounded(
   w : World,
   data : String,
   connect_id : String,
   want_ws : String,
   home_ws : String,
   raw_url : String,
+  max_bytes : Int,
+  timeout_ms : Int,
 ) -> Result[String, String] {
   let cfg = find_connect_cfg(w, data, "slack", connect_id, want_ws, home_ws)?
   if cfg.slack_bot_token == "" { return Err("Slack connect has no bot token") }
   let safe_url = validate_slack_download_url(raw_url, slack_base_url(w))?
-  let (status, body, _) = match http_request(
+  let (status, body, _) = match http_request_head_most_err(
     "GET",
     safe_url,
     [("Authorization", "Bearer " + cfg.slack_bot_token)],
     "",
-    30000,
+    timeout_ms,
+    max_bytes,
   ) {
     Ok(r) => r
     Err(e) => return Err("Slack download failed: " + e)
@@ -871,6 +920,26 @@ pub fn slack_download_private(
     return Err("Slack download returned HTTP " + status.to_string())
   }
   Ok(body)
+}
+
+pub fn slack_download_private(
+  w : World,
+  data : String,
+  connect_id : String,
+  want_ws : String,
+  home_ws : String,
+  raw_url : String,
+) -> Result[String, String] {
+  slack_download_private_bounded(
+    w,
+    data,
+    connect_id,
+    want_ws,
+    home_ws,
+    raw_url,
+    CONNECT_DOWNLOAD_MAX_BYTES,
+    CONNECT_DOWNLOAD_TIMEOUT_MS,
+  )
 }
 
 pub fn slack_post_message(
@@ -983,6 +1052,63 @@ pub fn feishu_tenant_token_cancel(
     payload,
     15000,
   ))
+}
+
+pub fn http_request_head_most_err(
+  method : String,
+  url : String,
+  headers : Array[(String, String)],
+  body : String,
+  timeout_ms : Int,
+  max_bytes : Int,
+) -> Result[(Int, String, String), String] {
+  let sb = StringBuilder()
+  for h in headers {
+    if h.0.contains("\r") || h.0.contains("\n") || h.1.contains("\r") || h.1.contains("\n") { return Err("invalid HTTP header") }
+    sb.write_string(h.0 + ": " + h.1 + "\n")
+  }
+  let st_ptr = ptr_alloc(4L)
+  let len_ptr = ptr_alloc(4L)
+  let head_cap = 16384
+  let head_ptr = ptr_alloc(head_cap.to_int64())
+  let err_cap = 512
+  let err_ptr = ptr_alloc(err_cap.to_int64())
+  ptr_write_i32(st_ptr, 0L, 0)
+  ptr_write_i32(len_ptr, 0L, 0)
+  ptr_write_u8(head_ptr, 0L, 0)
+  ptr_write_u8(err_ptr, 0L, 0)
+  let hdrs_str = sb.to_string()
+  let body_len = body.to_bytes().length()
+  let raw = hc_http_request_head_most_err(
+    method.as_cstr(),
+    url.as_cstr(),
+    hdrs_str.as_cstr(),
+    body.as_cstr(),
+    body_len,
+    timeout_ms,
+    -1,
+    max_bytes,
+    st_ptr,
+    len_ptr,
+    head_ptr,
+    head_cap,
+    err_ptr,
+    err_cap,
+  )
+  let status = ptr_read_i32(st_ptr, 0L)
+  let rlen = ptr_read_i32(len_ptr, 0L)
+  let head = cstr_to_string_cap(head_ptr, head_cap)
+  let raw_err = cstr_to_string_cap(err_ptr, err_cap)
+  ptr_free(st_ptr)
+  ptr_free(len_ptr)
+  ptr_free(head_ptr)
+  ptr_free(err_ptr)
+  if ptr_is_null(raw) {
+    return Err(format_http_error(raw_err, max_bytes, timeout_ms))
+  }
+  let text = if rlen > 0 { bytes_from_ptr(raw, rlen).to_string() } else { "" }
+  ptr_free(raw)
+  Ok((status, text, head))
 }
 
 pub fn http_request_head(

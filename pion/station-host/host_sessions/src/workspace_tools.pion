@@ -237,6 +237,8 @@ fn recover_cut_off(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db
     Ok(None) => ()
     Err(e) => { io_eprintln(w, "workspace backIn endCutOff (" + key + "): " + e); return false }
   }
+  // (the turn it was in is ended all the same: what is held begins the next, written_held.pion)
+  if begins_held(owner, key) { return false }
   let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=key)", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     _ => return false
@@ -264,6 +266,7 @@ fn handle_workspace_back(
   ws : String,
 ) -> Unit {
   let kicked_keys : Array[String] = []
+  written_held_back(owner, fn(key : String) -> Bool { session_in_a_workspace(w, db, owner.data, key) })
   let now_ms = clock_now_ms(w)
   let check_online = rejoin_connect_online_checker(owner.data, ws, connects)
   let res = back_in_workspace_with(

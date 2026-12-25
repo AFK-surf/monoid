@@ -159,6 +159,48 @@ char *hc_http_request_head(const char *method, const char *url, const char *head
   return answer(&rs, ok, out_status, out_len);
 }
 
+// A request with configurable size limit, optional response headers (`out_head`) and transport error detail (`out_err`).
+// Strictly keeps `.follow = 0` so redirects are never followed.
+char *hc_http_request_head_most_err(const char *method, const char *url, const char *headers_nl, const char *body,
+                                    int32_t body_len, int32_t timeout_ms, int32_t cancel_fd, int32_t max_bytes,
+                                    int32_t *out_status, int32_t *out_len, char *out_head, int32_t out_head_cap,
+                                    char *out_err, int32_t out_err_cap) {
+  if (out_status) *out_status = 0;
+  if (out_len) *out_len = 0;
+  if (out_head && out_head_cap > 0) out_head[0] = '\0';
+  if (out_err && out_err_cap > 0) out_err[0] = '\0';
+  if (!url || !url[0]) {
+    if (out_err && out_err_cap > 1) snprintf(out_err, (size_t)out_err_cap, "%s", "empty URL");
+    return NULL;
+  }
+  hn_request rq = {
+    .method = method && method[0] ? method : "GET",
+    .url = url,
+    .headers = headers_nl,
+    .body = body,
+    .body_len = body && body_len > 0 ? (size_t)body_len : 0,
+    .timeout_ms = timeout_ms > 0 ? timeout_ms : 30000,
+    .wake = cancel_fd,
+    .most = max_bytes > 0 ? (int64_t)max_bytes : 16 * 1024 * 1024,
+    .follow = 0,
+  };
+  hn_response rs;
+  int ok = hn_http(&rq, &rs);
+  if (!ok) {
+    if (out_err && out_err_cap > 1 && rs.error && rs.error[0]) {
+      snprintf(out_err, (size_t)out_err_cap, "%s", rs.error);
+    }
+    hn_response_free(&rs);
+    return NULL;
+  }
+  if (out_head && out_head_cap > 1 && rs.head) {
+    size_t n = rs.head_len < (size_t)out_head_cap - 1 ? rs.head_len : (size_t)out_head_cap - 1;
+    memcpy(out_head, rs.head, n);
+    out_head[n] = '\0';
+  }
+  return answer(&rs, ok, out_status, out_len);
+}
+
 typedef struct {
   hn_response *rs;
   hn_buf body;

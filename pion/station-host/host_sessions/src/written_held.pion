@@ -6,13 +6,14 @@ import "sql_db"
 import "station_drivers"
 import "station_sys"
 
-// The messages a process holds unread whose turn is over here while the process itself is not seen to be (its socket's
-// file is gone, it does not answer): given again now, both it and the next turn would act on them. They stay waiting,
-// as a person sees them, with their rows in `written_steers`, which no batch takes (`written_steers_with`); the
-// process is ended off the actor, at once and then with a backoff, and they are given again as such a try sees it to be
-// over. Till then nothing begins for its session, archived or not: that process is neither taken up nor put out of the way
-// of a new one (warm.pion `resolve_left_runner_from`, `TurnOwner::end_left_one`). Only a person's stop or a deletion lets
-// go of them before. The next station finds the same rows and does the same (`written_steers_left`).
+// The messages a process holds unread whose turn is over here while the process itself is not seen to be (the connection
+// to it broke, its socket's file is gone, it does not answer): given again now, both it and the next turn would act on
+// them. They stay waiting, as a person sees them, with their rows in `written_steers`, which no batch takes
+// (`written_steers_with`); the process is ended off the actor, at once and then with a backoff, and they are given again
+// as such a try sees it to be over. Till then nothing begins for its session, archived or not: that process is neither
+// taken up nor put out of the way of a new one (warm.pion `resolve_left_runner_from`, `TurnOwner::end_left_one`). Only a
+// person's stop or a deletion lets go of them before. The next station finds the same rows and does the same
+// (`written_steers_left`).
 
 let HELD_FIRST_MS : Int64 = 1000L
 let HELD_MOST_MS : Int64 = 30000L
@@ -26,6 +27,9 @@ struct HeldRunner {
   mut due : Int64
   mut wait : Int64
   mut asked : Bool
+  // The station left its workspace as the turn ended, or since: its process is not ended, nor anything given, till that is
+  // back (`written_held_back`), or the next station starts.
+  mut away : Bool
 }
 
 fn HeldRunner::later(self : HeldRunner, now : Int64) -> Unit {
@@ -81,10 +85,10 @@ fn HeldEndJob::run(self : HeldEndJob) -> Unit {
 }
 
 // How the process that held `key`'s messages stands: whether it is over, ended here where it can be without waiting for
-// one no station can reach. One started later under its id began only once it was over (`runner_start_clear`). One that
-// is not stays this station's, so that no sweep ends it either.
+// one no station can reach. One started later under its id began only once it was over (`runner_start_clear`); a slot
+// that closes may be the very one. One that is not stays this station's, so that no sweep ends it either.
 fn written_holder_over(owner : TurnOwner, key : String, id : String) -> Bool {
-  match owner.warm.get(key) { Some(r) if r.id == id => return true; _ => () }
+  match owner.warm.get(key) { Some(r) if r.id == id && !host_runtime::cancelled(r.stop) => return true; _ => () }
   let runners = station_drivers::runners_dir(owner.data, "/")
   if end_left_on_actor(runners, id) is Ended { owner.left_drop(id); return true }
   owner.keep_left(id, owner.mono_ms())
@@ -93,8 +97,53 @@ fn written_holder_over(owner : TurnOwner, key : String, id : String) -> Bool {
   false
 }
 
-fn written_hold(owner : TurnOwner, key : String, id : String, who : Option[(Int, Int64)]) -> Unit {
-  owner.failover.held_runners.set(key, HeldRunner::{ id, who, at: host_shim::wall_ms(), due: owner.mono_ms(), wait: HELD_FIRST_MS, asked: false })
+fn written_hold(owner : TurnOwner, key : String, id : String, who : Option[(Int, Int64)], away~ : Bool = false) -> Unit {
+  owner.failover.held_runners.set(key, HeldRunner::{ id, who, at: host_shim::wall_ms(), due: owner.mono_ms(), wait: HELD_FIRST_MS, asked: false, away })
+}
+
+// The runner of `key`'s slot `stamp` noted with its turn as not seen to be over (`SteerQueue::lost`). Busy with that turn,
+// it is taken up for no later one, whatever it holds.
+fn runner_lost(owner : TurnOwner, key : String, turn : String, stamp : String) -> Unit {
+  let id = match owner.warm.get(key) { Some(r) if r.stamp == stamp => r.id; _ => return }
+  mark_who_stale(station_drivers::runners_dir(owner.data, "/"), id)
+  match owner.active.get(key) { Some(run) if run.turn == turn => run.queue.lost = id; _ => () }
+}
+
+// Whether a slot was told to close, its runner with it (as the station hands over, the runner is let go instead).
+fn slot_closes(r : WarmRunner) -> Bool { host_runtime::cancelled(r.stop) && !host_runtime::cancelled(r.leave) }
+
+// The runner of `key`'s slot where that closes and its process is not over ("" none): it was told to once its turn's end
+// was on its way, which so does not say how the process stands.
+fn closing_runner(owner : TurnOwner, key : String) -> String {
+  let id = match owner.warm.get(key) { Some(r) if slot_closes(r) => r.id; _ => return "" }
+  let runners = station_drivers::runners_dir(owner.data, "/")
+  match host_upkeep::runner_named(runners, id) { Some((pid, _)) if !host_upkeep::runner_pid_over(runners, id, pid) => id; _ => "" }
+}
+
+// A turn is over: what it wrote and nobody said read is given again. Where its process is not seen to be over
+// (`SteerQueue::lost`, `closing_runner`), only once it is, ended here where it can be, by itself: nothing failed but the
+// connection. Answers whether it is so. As the station leaves its workspace its process is let be, and nothing begins here.
+fn written_steers_ended(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, log_err : (String) -> Unit) -> Bool {
+  let id = if run.queue.lost != "" { run.queue.lost } else { closing_runner(owner, key) }
+  let lost = id != "" && written_steers_kept(db).unwrap_or(false) && !(db.first("SELECT 1 FROM written_steers WHERE session=?1 AND turn=?2 LIMIT 1", [base_codec::json_str(key), base_codec::json_str(run.turn)]) is Ok(None))
+  let mut held = false
+  if lost {
+    let away = owner.suspending.get(key) == Some(run.turn)
+    let who = host_upkeep::runner_named(station_drivers::runners_dir(owner.data, "/"), id)
+    held = away || !written_holder_over(owner, key, id)
+    if held { written_hold(owner, key, id, who, away~) }
+  }
+  match written_steers_back(db, key, run.turn, held~) { Ok(_) => (); Err(e) => log_err("messages not read not given back: " + e.message) }
+  lost
+}
+
+// A workspace is back: the end of each process held for a session of it (`here`) is asked now, and what that held given
+// as it is over.
+fn written_held_back(owner : TurnOwner, here : (String) -> Bool) -> Unit {
+  for key in owner.failover.held_runners.keys() {
+    let h = owner.failover.held_runners[key]
+    if h.away && here(key) { h.away = false; h.due = owner.mono_ms() }
+  }
 }
 
 // Whether nothing may begin by itself for `key` yet: its room is held, or a process may still act on messages of its.
@@ -138,6 +187,7 @@ fn written_held_tick(db : sql_db::Db, owner : TurnOwner, ask : (HeldEndJob) -> B
   let mut next = -1L
   for key in held.keys() {
     let h = held[key]
+    if h.away { continue }
     if !h.asked && h.due <= now {
       if !written_held_waits(db, owner, key) {
         match written_given(db, owner, key) { Ok(_) => continue; Err(e) => { log_err("messages held not let go of: " + e.message); h.later(now) } }

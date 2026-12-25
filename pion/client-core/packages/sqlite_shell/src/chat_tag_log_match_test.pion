@@ -15,7 +15,7 @@ let CTL_CHAT_HEAD : String = "SELECT name, CASE WHEN type <> 'index'"
 let CTL_LOG_HEAD : String = "SELECT type, name, CASE WHEN type = 'trigger' AND (name GLOB 'log_bytes_*'"
 
 /// The indexes whose statements an open reads of `chat` and `chat_tag`.
-let CTL_INDEXES : Array[String] = ["chat_pin_folder", "chat_listed", "chat_group", "chat_project_active", "chat_tag_active", "chat_unmade", "chat_named_id", "chat_session", "chat_thread", "chat_archive", "chat_tag_archive", "chat_summary_plain"]
+let CTL_INDEXES : Array[String] = ["chat_pin_folder", "chat_project_folder", "chat_mine", "chat_group", "chat_project_active", "chat_tag_active", "chat_unmade", "chat_named_id", "chat_session", "chat_thread", "chat_archive", "chat_tag_archive", "chat_summary_plain"]
 
 /// What the shared read answered for each group at the last open: each name's answer ("" for none), its places, values and bytes.
 struct CtlRead {
@@ -60,7 +60,7 @@ fn ctl_note(read : CtlRead, stmt : String, args : base_codec::Json, res : shell:
   let names : Map[String, Bool] = Map::new()
   if group == "chat_" {
     for n in ctl_chat_names() { names.set(n, true) }
-    for n in ["chat_project_folder", "chat_unread", "chat_watched", "chat_hidden", "chat_mine", "chat_visible", "chat_ws_group", "chat_tag_unread", "chat_station_active", "chat_station_archive", "chat_station_archive_project", "chat_archive_top", "chat_station_archive_top", "chat_station_archive_project_top", "chat_tag_archive_top", "chat_archived_at", "chat_origin_thread", "chat_running", "chat_desk", "chat_counts_rebuild"] { names.set(n, true) }
+    for n in ["chat_unread", "chat_watched", "chat_hidden", "chat_visible", "chat_listed_id", "chat_at_work", "chat_listed", "chat_ws_group", "chat_tag_unread", "chat_station_active", "chat_station_archive", "chat_station_archive_project", "chat_archive_top", "chat_station_archive_top", "chat_station_archive_project_top", "chat_tag_archive_top", "chat_archived_at", "chat_origin_thread", "chat_running", "chat_desk", "chat_counts_rebuild"] { names.set(n, true) }
   }
   match res {
     shell::AskResult::Ok(base_codec::Json::Arr(rows)) => { for r in rows {
@@ -212,7 +212,7 @@ test "a statement differing in white space alone is answered as it is kept and m
   let asked = ctl_asked()
   let db = ctl_open_kept(s, "ctl-spaced", asked)
   let wide : Array[(String, String, String)] = []
-  for item in [("TRIGGER", "chat_made_set", "\n      BEGIN", "\n\t  BEGIN"), ("TRIGGER", "chat_tag_set", " ON chat\n", "  ON chat \n"), ("INDEX", "chat_unmade", " WHERE ", "\n  WHERE  "), ("INDEX", "chat_listed", " ON chat ", "  ON  chat "), ("TABLE", "chat_counts", "\n  PRIMARY KEY", "\n\tPRIMARY  KEY"), ("TRIGGER", "log_bytes_transcript_put", "\n      BEGIN", "  \n BEGIN"), ("TRIGGER", "entry_preview_set", " BEGIN ", "\n\tBEGIN  "), ("TRIGGER", "log_bytes_md_kept_drop", "\n      END", "\n  END")] {
+  for item in [("TRIGGER", "chat_made_set", "\n      BEGIN", "\n\t  BEGIN"), ("TRIGGER", "chat_tag_set", " ON chat\n", "  ON chat \n"), ("INDEX", "chat_unmade", " WHERE ", "\n  WHERE  "), ("INDEX", "chat_group", " ON chat ", "  ON  chat "), ("TABLE", "chat_counts", "\n  PRIMARY KEY", "\n\tPRIMARY  KEY"), ("TRIGGER", "log_bytes_transcript_put", "\n      BEGIN", "  \n BEGIN"), ("TRIGGER", "entry_preview_set", " BEGIN ", "\n\tBEGIN  "), ("TRIGGER", "log_bytes_md_kept_drop", "\n      END", "\n  END")] {
     let (kind, name, from, to) = item
     let was = ctl_sql(db, name)
     ctl_must(was.contains(from), name + " made as this core makes it")
@@ -250,12 +250,12 @@ test "a changed chat trigger, an index from before or a changed log trigger is t
   let asked = ctl_asked()
   let db = ctl_open_kept(s, "ctl-drift", asked)
   let tag_set = ctl_sql(db, "chat_tag_set")
-  let listed = ctl_sql(db, "chat_listed")
+  let group = ctl_sql(db, "chat_group")
   let log_set = ctl_sql(db, "log_bytes_entry_set")
   let preview = ctl_sql(db, "entry_preview_drop")
-  ctl_must(tag_set.contains("\n      BEGIN\n") && listed != "" && log_set.contains("\n      BEGIN\n") && preview.contains(" BEGIN "), "made")
+  ctl_must(tag_set.contains("\n      BEGIN\n") && group != "" && log_set.contains("\n      BEGIN\n") && preview.contains(" BEGIN "), "made")
   ctl_replace(db, "TRIGGER", "chat_tag_set", tag_set.replace("\n      BEGIN\n", "\n      BEGIN\n        SELECT 1;\n"))
-  ctl_replace(db, "INDEX", "chat_listed", "CREATE INDEX chat_listed ON chat (station, archived, project, state, mine, hidden, watched, last_active) WHERE archived = 0")
+  ctl_replace(db, "INDEX", "chat_group", "CREATE INDEX chat_group ON chat (station, archived, project, state, mine, hidden, watched, last_active) WHERE archived = 0")
   ctl_replace(db, "TRIGGER", "log_bytes_entry_set", log_set.replace("\n      BEGIN\n", "\n      BEGIN\n        SELECT 1;\n"))
   ctl_replace(db, "TRIGGER", "entry_preview_drop", preview.replace(" BEGIN ", " BEGIN SELECT 1; "))
   // (a trigger of `CHAT_MADE` 5: told by its statement, so `chat_trigger_same_rows` reads it, and made again)
@@ -276,13 +276,13 @@ test "a changed chat trigger, an index from before or a changed log trigger is t
   ctl_must(asked.chat.answers.get(v5_name) == Some(v5), v5_name + " told by its statement")
   ctl_must(ctl_ran(s, at, "DROP TRIGGER " + v5_name) == 1 && ctl_sql(again, v5_name) == v5_now, v5_name + " made again")
   ctl_must(asked.chat.answers.get("chat_tag_set").unwrap_or("").contains("SELECT 1;"), "chat_tag_set told by its statement")
-  ctl_must(asked.chat.answers.get("chat_listed").unwrap_or("").contains("(station, archived, project"), "chat_listed told by its statement")
+  ctl_must(asked.chat.answers.get("chat_group").unwrap_or("").contains("(station, archived, project"), "chat_group told by its statement")
   ctl_must(asked.log.answers.get("log_bytes_entry_set").unwrap_or("").contains("SELECT 1;"), "log_bytes_entry_set told by its statement")
   ctl_must(asked.log.answers.get("entry_preview_drop").unwrap_or("").contains("SELECT 1;"), "entry_preview_drop told by its statement")
   ctl_must(ctl_ran(s, at, "DROP TRIGGER chat_tag_set") == 1, "chat_tag_set made again")
-  ctl_must(ctl_ran(s, at, "DROP INDEX chat_listed") == 1, "chat_listed made again")
+  ctl_must(ctl_ran(s, at, "DROP INDEX chat_group") == 1, "chat_group made again")
   ctl_must(ctl_ran(s, at, "DROP TRIGGER log_bytes_entry_set") == 1 && ctl_ran(s, at, "DROP TRIGGER entry_preview_drop") == 1, "log triggers made again")
-  ctl_must(ctl_sql(again, "chat_tag_set") == tag_set && ctl_sql(again, "chat_listed") == listed, "chat's made as this core makes them")
+  ctl_must(ctl_sql(again, "chat_tag_set") == tag_set && ctl_sql(again, "chat_group") == group, "chat's made as this core makes them")
   ctl_must(ctl_sql(again, "log_bytes_entry_set") == log_set && ctl_sql(again, "entry_preview_drop") == preview, "the logs' made as this core makes them")
   let (third, at3) = ctl_reopen(s, again, "ctl-drift", asked)
   for n in ctl_chat_names() {

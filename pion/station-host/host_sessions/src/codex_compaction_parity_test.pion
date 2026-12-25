@@ -17,7 +17,7 @@ test "parity(codex-compaction): codex_handle_notification learns turn_id from tu
   let stop1 = host_runtime::CancelToken::new()
   let input1 = RunnerInput::{
     compact: true,
-    data: "", data_slot: data_slot_of(""),
+    data: "", mid_turn_waits: None,
     profile_home: "",
     mcp_url: "",
     credential: "",

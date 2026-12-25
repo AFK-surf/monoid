@@ -241,6 +241,6 @@ fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner
   cmft_turn_started(w,db,owner,key,row,cmft_prepared,turn_id=turn)
   owner.borrow.sync_local_active(owner)
   told_session(owner,key)
-  let input = RunnerInput::{compact:false,data:owner.data,data_slot:owner.data_slot,profile_home:"",mcp_url:"",credential:"",model:text_column(row,"model"),effort:text_column(row,"effort"),instructions:"",skills_dir:None,ws:text_column(row,"ws"),share:owner.borrow.share,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
+  let input = RunnerInput::{compact:false,data:owner.data,mid_turn_waits:Some(owner.retries.mid_waits),profile_home:"",mcp_url:"",credential:"",model:text_column(row,"model"),effort:text_column(row,"effort"),instructions:"",skills_dir:None,ws:text_column(row,"ws"),share:owner.borrow.share,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
   Some(WarmTurn::{mar:None,input:input,prompt:"",warm_only:false})
 }

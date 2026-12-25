@@ -37,7 +37,7 @@ test "background work: those who follow the chat see what runs, for how long, it
   let none = shown()
   debug_assert(none.contains("\"type\":\"work\"") && none.contains("\"tasks\":[]"), "over: " + none)
   // (the checklist a runtime says whole, as its bridge or ACP hands it on)
-  let input = RunnerInput::{ ..warm_input(""), data: dir, data_slot: owner.data_slot, key, turn: "t1", sessions: owner.box, events: owner.events }
+  let input = RunnerInput::{ ..warm_input(""), data: dir, mid_turn_waits: Some(owner.retries.mid_waits), key, turn: "t1", sessions: owner.box, events: owner.events }
   bridge_emit_live(input, "{\"kind\":\"plan\",\"plan\":[{\"text\":\"read the log\",\"status\":\"active\"}]}", [])
   match owner.box.try_recv() { Ok(Some(LiveEvent(k, payload))) => remoting.tell_step(k, payload); _ => panic("no step told") }
   let list = shown()

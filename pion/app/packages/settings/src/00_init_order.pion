@@ -844,7 +844,7 @@ let new_profiles : collections::OrderedMap[String, NewProfile] = collections::or
 pub let profile_forms : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: rigs_fixture.mbt:29:1:29:29
-let fx_rigs : RigsFixture = RigsFixture::{ open: false, revoked: false, answered: false, vouched: false, removed: false, outside: false, mode_doing: false, made: false, fleet_paused: [], fleet_updating: [], sw_auto: false, sw_updating: false, sw_checked_at: 1734480000000.0, dht: true }
+let fx_rigs : RigsFixture = RigsFixture::{ open: false, offline: false, revoked: false, answered: false, vouched: false, removed: false, outside: false, mode_doing: false, made: false, fleet_paused: [], fleet_updating: [], sw_auto: false, sw_updating: false, sw_checked_at: 1734480000000.0, dht: true }
 
 // origin: run_more.mbt:10:1:59:74
 let machine_sessions : sf::LiveMap[String, Array[codec::Json]] = sf::LiveMap::new()
@@ -3123,6 +3123,8 @@ let words_keys : String =
 "web-pages.rigs.mode.org\u{1e}" +
 "web-pages.rigs.mode.tasks\u{1e}" +
 "web-pages.rigs.mode.tasksNote\u{1e}" +
+"web-pages.rigs.offline\u{1e}" +
+"web-pages.rigs.offlineNote\u{1e}" +
 "web-pages.rigs.open\u{1e}" +
 "web-pages.rigs.openNote\u{1e}" +
 "web-pages.rigs.openOn\u{1e}" +
@@ -5389,6 +5391,8 @@ let en_packed : String =
 "One-way org access\u{1e}" +
 "Tasks only\u{1e}" +
 "It runs no agents and keeps no chats; it only runs tasks that agents in chats send it.\u{1e}" +
+"Offline LAN mode\u{1e}" +
+"Keep approved grants working while offline; revocations take effect once reconnected.\u{1e}" +
 "No approval needed\u{1e}" +
 "When on, every chat of this workspace can use it directly, with no approval and no time limit.\u{1e}" +
 "No approval needed: every chat of the workspace may use it\u{1e}" +
@@ -7643,6 +7647,8 @@ let ja_packed : String =
 "組織の一方向認可\u{1e}" +
 "タスク専用\u{1e}" +
 "agent の実行やチャットの保存は行わず、チャット内の agent から送られたタスクのみを実行します。\u{1e}" +
+"オフライン LAN モード\u{1e}" +
+"オフライン時も承認済みの許可を維持します。取り消しは再接続後に反映されます。\u{1e}" +
 "承認不要\u{1e}" +
 "オンにすると、このワークスペースのすべてのチャットが個別の承認や時間制限なしに直接使用できます。\u{1e}" +
 "承認不要：ワークスペースのすべてのチャットが使用可能\u{1e}" +
@@ -9897,6 +9903,8 @@ let ko_packed : String =
 "조직 단방향 권한\u{1e}" +
 "작업 전용\u{1e}" +
 "agent를 실행하거나 대화를 저장하지 않고, 대화 속 agent가 보낸 작업만 실행합니다.\u{1e}" +
+"오프라인 LAN 모드\u{1e}" +
+"오프라인 상태에서도 승인된 권한을 유지합니다. 권한 철회는 다시 연결된 뒤 적용됩니다.\u{1e}" +
 "승인 없이 허용\u{1e}" +
 "켜면 이 워크스페이스의 모든 대화가 개별 승인이나 시간 제한 없이 바로 사용할 수 있습니다.\u{1e}" +
 "승인 없이 허용: 워크스페이스의 모든 대화가 사용할 수 있습니다\u{1e}" +
@@ -12151,6 +12159,8 @@ let zh_packed : String =
 "组织单向授权\u{1e}" +
 "只执行任务\u{1e}" +
 "不运行 agent，也不保存对话，只执行对话里的 agent 发来的任务。\u{1e}" +
+"离线局域网模式\u{1e}" +
+"断网时继续允许已批准的授权运行；撤销需等重新连上才生效。\u{1e}" +
 "免批准\u{1e}" +
 "开启后，这个 workspace 的所有对话都能直接使用它，不用逐个批准，也没有时限。\u{1e}" +
 "免批准：workspace 的所有对话都可以使用\u{1e}" +
@@ -14405,6 +14415,8 @@ let zh_tw_packed : String =
 "組織單向授權\u{1e}" +
 "只執行任務\u{1e}" +
 "不執行 agent，也不儲存對話，只執行對話裡的 agent 發來的任務。\u{1e}" +
+"離線區域網路模式\u{1e}" +
+"斷網時繼續允許已核准的授權運作；撤銷需等重新連上才會生效。\u{1e}" +
 "免核准\u{1e}" +
 "開啟後，這個 workspace 的所有對話都能直接使用它，不用逐一核准，也沒有時限。\u{1e}" +
 "免核准：workspace 的所有對話都可以使用\u{1e}" +

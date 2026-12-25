@@ -133,11 +133,11 @@ test "bounded steps: what held the thread is said by its own time, a part inside
   let st = CoreSteps::new()
   // a frame of 10 ms, 7 of them a topic it said again
   st.note_part("frame", "", 0L, 10000L)
-  st.note_part("refresh", "chats", 2000L, 9000L)
+  st.note_part("refresh", "chats:event", 2000L, 9000L)
   st.taken_at = 12000L
   match st.longest_before(12L) {
     Some((name, us)) => {
-      rbs_must(name == "refresh:chats", "the topic said again, not the frame: " + name)
+      rbs_must(name == "refresh:chats:event", "the topic said again, not the frame: " + name)
       rbs_must(us == 7000L, "its 7 ms: " + us.to_string())
     }
     None => rbs_must(false, "a step held it")

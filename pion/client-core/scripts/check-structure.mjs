@@ -357,25 +357,25 @@ const R21_WIDE_WITHOUT_ROWID = new Set([
 ]);
 // Rule 22: the topics that go on the core bus as untyped JSON, no `core_bus::TypedView` of theirs, which only fall.
 const R22_UNTYPED_TOPICS = new Set([
-  "accounts", "adbCard", "adbShare", "agentCard", "agentEnvForm", "agentRates", "archivedRows",
+  "accounts", "adbCard", "adbShare", "agentCard", "agentEnvForm", "agentRates",
   "boardDrafts", "chatFeedback", "chatGpus", "chatJobs", "chatOutline", "chatPeek", "chatRow",
-  "chatRows", "chatSubchats", "chatWatch", "composer",
+  "chatSubchats", "chatWatch", "composer",
   "connectFlow", "connection", "devices", "draft", "driveBrowse", "drivePlace",
   "driveTransfers", "filePeek", "filesTabs", "folder", "folders", "fonts", "host",
-  "hubNet", "imageNear", "job", "jobs", "joinable", "letters", "link", "linkPreview", "live", "lock", "lockDraft",
+  "imageNear", "job", "jobs", "joinable", "letters", "link", "linkPreview", "live", "lock", "lockDraft",
   "lockLive", "lockPrompts", "loginSessions", "longJobs", "machineLogin", "machineLoginScreen", "machineLogins",
   "memberships", "memory", "messagePeek", "net", "newChat", "notify",
   "overview", "passwords", "pick", "plugin", "plugins", "prefs", "previewLoad", "profile",
-  "profileDetail", "profileFlow", "profileModels", "profilePace", "profilePlaces", "profiles",
+  "profileDetail", "profileFlow", "profileModels", "profilePlaces", "profiles",
   "project", "projects", "releases", "resources", "rigs", "screenCard", "screens", "session", "sessions",
   "settings", "shareIn", "slackApp", "slackTokens",
-  "stationRates", "stationResources", "stationSearch", "stationUsage",
-  "stationWorkload", "stations", "status", "sttSession", "tags", "terminalCard", "terminals", "thread", "threads",
+  "stationRates", "stationResources", "stationSearch",
+  "stations", "status", "sttSession", "tags", "terminalCard", "terminals", "thread",
   "vaultGrants", "vaults", "way", "workspace", "workspaceMarks", "workspaceWays",
   "workspaces",
 ]);
 // How many those are, held exactly: a topic added there fails, and one made typed lowers it.
-const R22_UNTYPED_MOST = 102;
+const R22_UNTYPED_MOST = 95;
 const BUS_OUT_SRC = "packages/core_runtime/src/bus_out.pion";
 const VIEW_PIPE_SRC = "packages/core_bus/src/view_pipe.pion";
 // Rule 23: how many times each production file calls `.table_generation(` by hand, which only falls.

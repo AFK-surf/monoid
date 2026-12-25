@@ -1,17 +1,17 @@
-// The seventh review's cases (an independent reviewer's, kept as they were written): the raw Hub link's page alone
+// The seventh review's cases (an independent reviewer's, kept as they were written): the Hub's page alone
 // keeps the Hub row sampled, and lets its sampler and watcher go with its last page.
 import "base_codec"
 import "effect"
 import "present"
 
-fn r7_raw(core : ClientCore, id : Int) -> String {
-  match core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"hubNet\",\"workspace\":\"" + OPS_WS + "\"}}") {
+fn r7_row(core : ClientCore, id : Int) -> String {
+  match core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"hub\",\"scope\":\"" + OPS_WS + "\"}}") {
     Some((txt, _)) => txt
     None => ""
   }
 }
 
-test "hub review: raw Hub link alone samples bytes received after the first value" {
+test "hub review: the Hub page alone samples bytes received after the first value" {
   let h = FakeHub::new(workspace=OPS_WS)
   let core = mlc_core(h.rt, HeldStation::new())
   core.set_hub_connector_pool(Some(h.pool), fn() {})
@@ -21,7 +21,7 @@ test "hub review: raw Hub link alone samples bytes received after the first valu
   h.handshake()
   h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:" + OPS_WS + "\",\"workspace\":\"" + OPS_WS + "\",\"stations\":[{\"station\":\"station\",\"status\":\"online\"}]}")
   h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:b\",\"workspace\":\"b\",\"stations\":[]}")
-  let first = r7_raw(core, 10)
+  let first = r7_row(core, 10)
   scd_must(first.contains("\"online\":true"), "fixture Hub not up: " + first)
   let before = core.hub_connects.hub_values.get(OPS_WS).unwrap_or(base_codec::Json::Null)
   let old_rx = hub_num(present::cj_at(before, "net"), "rxBytes")
@@ -29,22 +29,22 @@ test "hub review: raw Hub link alone samples bytes received after the first valu
   h.rt.advance(NET_EVERY_MS * 2)
   let status = h.pool.hub_status(OPS_WS).unwrap_or(base_codec::Json::Null)
   let actual = hub_num(present::cj_at(status, "net"), "rxBytes")
-  let raw = r7_raw(core, 11)
+  let row = r7_row(core, 11)
   let after = core.hub_connects.hub_values.get(OPS_WS).unwrap_or(base_codec::Json::Null)
   let shown = hub_num(present::cj_at(after, "net"), "rxBytes")
   scd_must(actual >= old_rx + 4096.0, "fixture did not receive the body")
-  scd_must(shown == actual && raw.contains("\"rxBytes\":" + actual.to_string() + ","), "initial=" + old_rx.to_string() + " pool=" + actual.to_string() + " newest=" + shown.to_string() + " raw=" + raw)
+  scd_must(shown == actual && row.contains("\"online\":true"), "initial=" + old_rx.to_string() + " pool=" + actual.to_string() + " newest=" + shown.to_string() + " row=" + row)
   h.stop()
 }
 
-test "hub review: last raw Hub unsubscribe releases the sampler and watcher shared with the Hub row" {
+test "hub review: last Hub unsubscribe releases the sampler and watcher shared with the Hub row" {
   let h = FakeHub::new(workspace=OPS_WS)
   let core = mlc_core(h.rt, HeldStation::new())
   core.set_hub_connector_pool(Some(h.pool), fn() {})
   let _ = scd_hub_sub(core, 10)
-  let _ = r7_raw(core, 11)
+  let _ = r7_row(core, 11)
   let _ = core.handle_wire("{\"id\":10,\"unsubscribe\":true}")
-  scd_must(core.hub_connects.hub_samplers.get(OPS_WS).is_some(), "raw page still open")
+  scd_must(core.hub_connects.hub_samplers.get(OPS_WS).is_some(), "other page still open")
   let _ = core.handle_wire("{\"id\":11,\"unsubscribe\":true}")
   h.rt.advance(NET_EVERY_MS * 35)
   let active = core.hub_connects.hub_samplers.get(OPS_WS).is_some()

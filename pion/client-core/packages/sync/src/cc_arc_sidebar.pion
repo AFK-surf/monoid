@@ -59,7 +59,7 @@ fn ClientCore::chats_project(
   // (a list made again says its stations at work anew, never beside those of the making it takes the place of)
   working.clear()
   self.rows_memo.lap_project()
-  views::project_chats(
+  let made = views::project_chats(
     self.db,
     a.ws,
     a.briefs,
@@ -80,7 +80,10 @@ fn ClientCore::chats_project(
     lang=a.host.lang,
     syncing=self.history_syncing(brief_addresses(a.briefs)),
     filter=filter,
-    row_openers=Some(fn(rows : Array[base_codec::Json]) -> Array[base_codec::Json] { self.chat_list_openers(self.chat_list_models(rows, a.host.lang), a.host.lang) }),
+    row_openers=Some(fn(rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
+      let named = self.chat_list_models(rows, a.host.lang)
+      if self.rows_memo.stops() { named } else { self.chat_list_openers(named, a.host.lang) }
+    }),
     failed_sends=self.local_outbox.failed_chat_sends(),
     going_firsts=self.local_outbox.going_firsts(),
     made_here=self.local_outbox.made_here,
@@ -103,6 +106,8 @@ fn ClientCore::chats_project(
     out_personal_loose~,
     filed~,
   )
+  if made is sql::SqlResult::Ok(_) { self.rows_memo.list_whole() }
+  made
 }
 
 /// A `chats` topic's list (`#chatsOf`): the Arc sidebar's with its pinned apart and put among its folders; any other
@@ -128,11 +133,13 @@ fn ClientCore::chats_project_arc(
     pg.folders = Some(shared_field(self.folder_doc(a.ws),"folders"))
     pg.arc = true
     let made = self.personal_arc_list(a, filter, changed_keys, header_only, working, pg, window, self.chats_windows.filed_whole)
+    if self.rows_memo.stops() { return self.rows_memo.stopped() }
     if made is sql::SqlResult::Ok(_) && self.chats_windows.arc_made.stub {
       // (a chat listed by its columns came among those shown, which only columns not their records' do: the list is made
       // again of every row whole, and so is each after it while the account is open)
       self.chats_windows.filed_whole = true
-      return self.personal_arc_list(a, filter, None, false, working, pg, window, true)
+      let whole = self.personal_arc_list(a, filter, None, false, working, pg, window, true)
+      return if self.rows_memo.stops() { self.rows_memo.stopped() } else { whole }
     }
     return made
   }
@@ -242,7 +249,7 @@ fn ClientCore::personal_arc_list(
     let pin_f = views::ChatFilter::{ ..flat, unread: flat.unread || a.unread_only }.to_store()
     let pin_cache = self.chats_windows.arc_pinned
     let pinned_rows = match pin_f.tag {
-      Some(_) => match store::query_chat_window_pinned(self.db, pin_q, pin_f) {
+      Some(_) => match self.rows_memo.reading(self.db, fn() { store::query_chat_window_pinned(self.db, pin_q, pin_f) }) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(rows) => rows
       }
@@ -261,7 +268,7 @@ fn ClientCore::personal_arc_list(
         ]))
         match pin_cache.hit(self.db, pin_ck) {
           Some(rows) => rows
-          None => match store::query_chat_window_pinned(self.db, pin_q, pin_f) {
+          None => match self.rows_memo.reading(self.db, fn() { store::query_chat_window_pinned(self.db, pin_q, pin_f) }) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(rows) => { if pin_cache.is_current(self.db) { pin_cache.put(pin_ck, rows) }; rows }
           }
@@ -289,7 +296,7 @@ fn ClientCore::personal_arc_list(
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(body) => {
           let loose_sum = if loose_out.length() > 0 { Some(loose_out[0]) } else { None }
-          let made = views::personal_arc_kept(self.chats_windows.arc_made,body,doc,pg,a.host.lang,empty,window,created,read,loose_summary=loose_sum,active~)
+          let made = views::personal_arc_kept(self.chats_windows.arc_made,body,doc,pg,a.host.lang,empty,window,created,read,loose_summary=loose_sum,active~,lists=Some(self.rows_memo))
           if views::personal_arc_has_top(made) || !views::personal_loose_has_rest(loose_sum) {
             return sql::SqlResult::Ok(made)
           }
@@ -299,7 +306,7 @@ fn ClientCore::personal_arc_list(
   }
   return match self.chats_project(a,flat,window,paging,changed_keys,header_only,working,None,arc_apart=(threads,sessions),arc_pre=pre,filed=ask) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(body) => sql::SqlResult::Ok(views::personal_arc_kept(self.chats_windows.arc_made,body,doc,pg,a.host.lang,!a.mine_only && !filter.unread && filter.tag.is_none() && filter.project.is_none(),window,created,read,active~))
+    sql::SqlResult::Ok(body) => sql::SqlResult::Ok(views::personal_arc_kept(self.chats_windows.arc_made,body,doc,pg,a.host.lang,!a.mine_only && !filter.unread && filter.tag.is_none() && filter.project.is_none(),window,created,read,active~,lists=Some(self.rows_memo)))
   }
 }
 
@@ -869,7 +876,7 @@ fn ClientCore::arc_folder_rows(self : ClientCore, stations : Array[String], judg
     }
   }
   if missing.length() > 0 {
-    match store::query_personal_folder_rows(self.db, missing, judged~) {
+    match self.rows_memo.reading(self.db, fn() { store::query_personal_folder_rows(self.db, missing, judged~) }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rows) => { for r in rows { if by.get(r.station) is Some(part) { part.push(r) } } }
     }

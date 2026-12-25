@@ -2307,18 +2307,11 @@ fn toast_bottom_now(v : view::View, src : sfbase::Source, tall : Double) -> Doub
   } else {
     bar_room_for(v.window_w())
   }
-  let offer = sfbase::viewer_offer_toast_bottom(v.tree_id())
-  if offer > base {
-    offer
-  } else if wide {
-    base
-  } else {
-    // (over a card it would lie on with something to press, without pushing its top into the top safe area)
-    let (top_safe, _, foot_safe, _) = v.clear()
-    let foot = v.window_h() - foot_safe
-    let top_min = dmath::max(top_safe + ui::Space::px(.S2), 0.0)
-    foot - sfbase::toast_over_cards(v.tree_id(), foot - base, tall, top_min)
-  }
+  // (over a card or bottom offer it would lie on with something to press, without pushing its top into the top safe area)
+  let (top_safe, _, foot_safe, _) = v.clear()
+  let foot = v.window_h() - foot_safe
+  let top_min = dmath::max(top_safe + ui::Space::px(.S2), 0.0)
+  foot - sfbase::toast_over_cards(v.tree_id(), foot - base, tall, top_min)
 }
 
 ///|

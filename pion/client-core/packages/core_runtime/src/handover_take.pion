@@ -244,6 +244,7 @@ fn handover_answer_came(sess : RuntimeSession, id : Int64, text : String) -> Uni
     let ended = match answer.end {
       sync::HandoverEnd::Refused => "refused"
       sync::HandoverEnd::Fallback => "fallback"
+      sync::HandoverEnd::TooManySessions => "too_many_sessions"
       _ => ""
     }
     if ended != "" {

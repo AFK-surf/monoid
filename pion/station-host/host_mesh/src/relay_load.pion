@@ -155,6 +155,20 @@ fn Plane::all_ours_off(self : Plane, secs : Int64) -> Bool {
   true
 }
 
+fn relay_status_partition(rows : Array[station_mesh::RelayStatusRow]) -> (Array[String], Array[String]) {
+  let connected : Array[String] = []
+  let disconnected : Array[String] = []
+  for row in rows {
+    if row.url == "" { continue }
+    if row.connected {
+      connected.push(row.url)
+    } else {
+      disconnected.push(row.url)
+    }
+  }
+  (connected, disconnected)
+}
+
 /// Runs one 30 s relay rank + end-to-end probe tick wired into `Plane` (`relays.ts` `keepRelays`).
 fn Plane::relay_watch_check(
   self : Plane,
@@ -170,6 +184,7 @@ fn Plane::relay_watch_check(
   let home = if relay.home != "" { Some(relay.home) } else if ours.length() > 0 { Some(ours[0]) } else { None }
   let all_off = self.all_ours_off(secs)
   let ep = self.net.endpoint
+  let (connected_relays, disconnected_relays) = relay_status_partition(relay.last_status)
   let outcome = relay.ranker.check_tick(
     now_ms,
     ours,
@@ -186,14 +201,25 @@ fn Plane::relay_watch_check(
       })
       true
     },
+    connected_relays=connected_relays,
+    disconnected_relays=disconnected_relays,
   )
+  let mut load_changed = false
   match outcome.pinged {
     Some((r, ms)) => {
       relay.ping_relay = r
       relay.round_trip = ms
-      self.publish_relay_load()
+      load_changed = true
     }
     None => ()
+  }
+  let next_home = relay.ranker.pick_connected_home(relay.last_status)
+  if next_home != relay.home {
+    relay.home = next_home
+    load_changed = true
+  }
+  if load_changed {
+    self.publish_relay_load()
   }
   if relay.probe != 0L { return }
   match relay.watch.begin_tick(now_ms, outcome.up, outcome.reachable, outcome.rest, ours, relay.last_status, relay.last_relay_reach_at) {
@@ -215,7 +241,14 @@ fn Plane::relay_watch_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
   // timer: 30 s relay ranker and end-to-end probe watch tick
   relay.next_watch = now + 30000L
   let ours = self.bind_relays(secs)
-  if ours.length() == 0 {
+  let (connected_relays, disconnected_relays) = relay_status_partition(relay.last_status)
+  if !relay.ranker.needs_http_ping(
+    now,
+    ours,
+    true,
+    connected_relays=connected_relays,
+    disconnected_relays=disconnected_relays,
+  ) {
     self.relay_watch_check(
       now,
       secs,
@@ -339,7 +372,6 @@ fn Plane::relay_sample_done(self : Plane, result : host_shim::ShellDone, now : I
     if result.error != "" { return true }
     let value = decoded(result.json)
     let rows = match value { Arr(a) => a; _ => match base_codec::json_get(value, "value") { Some(Arr(a)) => a; _ => [] } }
-    relay.home = ""
     let mut conflict = false
     let parsed_rows : Array[station_mesh::RelayStatusRow] = []
     for row in rows {
@@ -350,9 +382,9 @@ fn Plane::relay_sample_done(self : Plane, result : host_shim::ShellDone, now : I
         parsed_rows.push(station_mesh::RelayStatusRow::{ url: url, connected: conn, conflict: conf })
       }
       if conf { conflict = true }
-      if relay.home == "" && conn { relay.home = url }
     }
     relay.last_status = parsed_rows
+    relay.home = relay.ranker.pick_connected_home(parsed_rows)
     self.inbox.relay_conflict.store(if conflict { 1 } else { 0 })
     self.publish_relay_load()
     if relay.home != "" && (relay.probed_home != relay.home || relay.next_probe <= now) {
@@ -374,12 +406,14 @@ fn Plane::relay_sample_done(self : Plane, result : host_shim::ShellDone, now : I
     relay.probe_url = ""
     let pres = parse_probe_result(result)
     if pres is Ok && probed_url != "" {
-      relay.ping_relay = probed_url
-      relay.round_trip = now - relay.probe_at
-      if probed_url == relay.home {
-        relay.next_probe = now + RELAY_LOAD_PROBE_MS
+      if relay.home == "" || station_mesh::same_url(probed_url) == station_mesh::same_url(relay.home) {
+        relay.ping_relay = probed_url
+        relay.round_trip = now - relay.probe_at
+        if probed_url == relay.home {
+          relay.next_probe = now + RELAY_LOAD_PROBE_MS
+        }
+        self.publish_relay_load()
       }
-      self.publish_relay_load()
     } else if probed_url == relay.home {
       relay.next_probe = now + RELAY_LOAD_PROBE_RETRY_MS
     }

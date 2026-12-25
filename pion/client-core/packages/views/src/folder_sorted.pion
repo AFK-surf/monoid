@@ -1,15 +1,20 @@
 import "base_codec"
 import "store"
 
-/// The status a chat's row shows (`store::folder_sort_statuses`), as the app draws it (`sfbase::row_tone`): at work but
-/// only waiting on something is `waiting`, nothing to say `idle`.
+/// The status a chat's row shows (`store::folder_sort_statuses`), as the app draws it (`sfbase::row_tone`, else what its
+/// line leads with, `sfbase::row_lead`): at work but only waiting on something is `waiting`, nothing to say `idle`.
 fn folder_row_status(row : base_codec::Json) -> String {
   match j_str(row, "tone") {
     "busy" => if j_str(row, "stateLead") == "wait" { "waiting" } else { "busy" }
     "alert" => "alert"
     "done" => "done"
     "wait" => "wait"
-    _ => "idle"
+    _ => match j_str(row, "stateLead") {
+      "need" => "wait"
+      "wait" => "waiting"
+      "watch" => "watch"
+      _ => if j_bool(row, "settled") { "settled" } else { "idle" }
+    }
   }
 }
 

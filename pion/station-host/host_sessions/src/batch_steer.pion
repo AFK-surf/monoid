@@ -23,12 +23,15 @@ struct SteerQueue {
   mut written : Array[WrittenInput]
   // The tool calls the turn waits on, which a new message moves to the background (message_first.pion).
   mut calls : Array[HeldCall]
+  // The runner whose connection broke under the turn, or that was not seen to end with it ("" none): it may read what it
+  // was written still (written_held.pion `written_steers_ended`).
+  mut lost : String
 }
 
 fn steer_queue(runtime : String = "") -> SteerQueue {
   let enabled = runtime == "claude" || runtime == "codex" || runtime == "mar" || runtime == "vibe"
   let numbered = enabled || runtime == "devin" || runtime == "grok" || is_bridge_wire_runtime(runtime)
-  SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", seq: 0, said: false, read: 0, declared_read: 0, echoes: Map::new(), text: "", written: [], calls: [] }
+  SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", seq: 0, said: false, read: 0, declared_read: 0, echoes: Map::new(), text: "", written: [], calls: [], lost: "" }
 }
 
 fn Running::refresh_unread(self : Running) -> Unit {

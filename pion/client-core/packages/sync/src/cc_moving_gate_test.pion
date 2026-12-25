@@ -373,3 +373,27 @@ test "chat move: a light one goes only to a station that says it knows one, and 
     _ => panic("move.start is a station write")
   }
 }
+
+test "whole-station move: skipModules goes only to a station that says moveSkipModules, and is refused elsewhere" {
+  let rt = effect::Runtime::new()
+  let st = ChStation::new()
+  let core = ch_core(rt, st)
+  let addr = ch_st("st1")
+  let skip = b6b_params(addr, fields=",\"to\":\"st2\",\"all\":true,\"skipModules\":[\"accounts\"]")
+  let empty_skip = b6b_params(addr, fields=",\"to\":\"st2\",\"all\":true,\"skipModules\":[]")
+  let no_skip = b6b_params(addr, fields=",\"to\":\"st2\",\"all\":true")
+  let unread = b6b_params(ch_st("st2"), fields=",\"to\":\"st1\",\"all\":true,\"skipModules\":[\"accounts\"]")
+  match core.skip_modules_gate(1L, "move.start", lmg_params(unread)) {
+    Some(protocol::CoreEvent::Err(_, e)) => ch_must(e.code == "offline", "unread station is offline: " + e.code)
+    _ => panic("unread station: expected offline")
+  }
+  ch_overview(core, "st1", "{\"features\":[\"stationMove\"],\"move\":{\"offered\":true}}")
+  let _ = rt.run_ready()
+  let (code, words) = ch_refused(core, 1, "move.start", skip)
+  ch_must(code == "skip_modules_unknown" && words == i18n::tr(core.lang, "core-logic.looks.moving.skipUnknown", []), "old station refused: " + code + " " + words)
+  ch_must(core.skip_modules_gate(2L, "move.start", lmg_params(empty_skip)).is_none(), "empty skipModules allowed")
+  ch_must(core.skip_modules_gate(3L, "move.start", lmg_params(no_skip)).is_none(), "omitted skipModules allowed")
+  ch_overview(core, "st1", "{\"features\":[\"stationMove\",\"moveSkipModules\"],\"move\":{\"offered\":true}}")
+  let _ = rt.run_ready()
+  ch_must(core.skip_modules_gate(4L, "move.start", lmg_params(skip)).is_none(), "moveSkipModules station allowed")
+}

@@ -180,7 +180,7 @@ fn worktree_remote(dir : String) -> Option[(String, String)] {
 }
 
 // Linked worktree `(item_id, canonical_repo_dir, label)` entries under workspace `wd` (root + immediate subdirs).
-fn workspace_repo_entries(wd : String) -> Array[(String, String, String)] {
+pub fn workspace_repo_entries(wd : String) -> Array[(String, String, String)] {
   let out : Array[(String, String, String)] = []
   let seen : Array[String] = []
   if wd == "" { return out }

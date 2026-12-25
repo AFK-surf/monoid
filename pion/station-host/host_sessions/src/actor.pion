@@ -247,7 +247,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let group_bridge = host_connects::GroupBridge::new()
     let group_shell = host_connects::GroupShellTransport::new()
     let group_router = GroupShellRouter::new()
-    let owner = TurnOwner::{runners_stop: host_runtime::CancelToken::new(),signin_values:Map::new(),memory:memory,moves:moves,mcp:match mcp { Some(m) => Some(McpServers::new(w, m, data=data, plugins=plugins)); None => None },rooms:rooms,inbox_changed:false,assets:assets,site_instructions:site_instructions,status_procs:status_procs,failed_input:Map::new(),notices:remoting.notices,quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,data_slot:data_slot_of(data),port:port,nudging:Map::new(),said_turns:Map::new(), asked_to_name: Map::new(),stopping:Map::new(),clearing:Map::new(),switching:Map::new(),waited:Map::new(),suspending:Map::new(),progress_reminded:Map::new(),active_progress:Map::new(),interrupted:Map::new(),read_back: Map::new(), afresh_pending: Map::new(),long_chat_pending:Map::new(),hooks:hooks,waiting:Map::new(),retries:SessionRetries::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:match moves { Some(m) => m.once; None => host_mesh::OnceBook::new(data=data) },names:remoting.events.shared.names,opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) }),remote_live:None,cmft:CmftState::new(carry=cmft_carry.unwrap_or(CmftCarry::new()), handover_flag=handover_flag),tiers:TierWaits::new(),told:Some(fn(rows : Array[base_codec::Json]) -> Unit { remoting.events.changed(rows) }),connect_bots:Map::new(),people:match connects { Some(c) => Some(c.people); None => None },tags_told:Map::new(),failover:FailoverState::new(),chat_made:Some(fn(key : String, at : Int64) -> Unit { engine.hooks.made(key,at) }),sayer:None,model_servers:ModelServersHub::new(),device_tunnels:LocalDeviceTunnels::new(), link: LinkRooms::new()}
+    let owner = TurnOwner::{runners_stop: host_runtime::CancelToken::new(),signin_values:Map::new(),memory:memory,moves:moves,mcp:match mcp { Some(m) => Some(McpServers::new(w, m, data=data, plugins=plugins)); None => None },rooms:rooms,inbox_changed:false,assets:assets,site_instructions:site_instructions,status_procs:status_procs,failed_input:Map::new(),notices:remoting.notices,quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(),said_turns:Map::new(), asked_to_name: Map::new(),stopping:Map::new(),clearing:Map::new(),switching:Map::new(),waited:Map::new(),suspending:Map::new(),progress_reminded:Map::new(),active_progress:Map::new(),interrupted:Map::new(),read_back: Map::new(), afresh_pending: Map::new(),long_chat_pending:Map::new(),hooks:hooks,waiting:Map::new(),retries:SessionRetries::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:match moves { Some(m) => m.once; None => host_mesh::OnceBook::new(data=data) },names:remoting.events.shared.names,opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) }),remote_live:None,cmft:CmftState::new(carry=cmft_carry.unwrap_or(CmftCarry::new()), handover_flag=handover_flag),tiers:TierWaits::new(),told:Some(fn(rows : Array[base_codec::Json]) -> Unit { remoting.events.changed(rows) }),connect_bots:Map::new(),people:match connects { Some(c) => Some(c.people); None => None },tags_told:Map::new(),failover:FailoverState::new(),chat_made:Some(fn(key : String, at : Int64) -> Unit { engine.hooks.made(key,at) }),sayer:None,model_servers:ModelServersHub::new(),device_tunnels:LocalDeviceTunnels::new(), link: LinkRooms::new()}
     // (the plugins' schedule signals, read by the account pick on this actor from memory alone)
     owner.failover.sched_signals = match plugins { Some(p) => Some(p.signals); None => None }
     report_starting_phase(w, control_fd, "sessions_open")
@@ -2052,7 +2052,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(WarmClosed(key,stamp,retry_left)) => { wake_lost_background(db,owner,key,stamp,owner.mono_ms()); handle_warm_closed(owner,key,stamp,retry_left) }
               Some(ModelServerEvent(ev)) => handle_model_server_event(w,s,engine,db,owner,ev,publish)
               // (taken as the turn's `Ended`, its slot let go with it: `followed_taken`)
-              Some(FollowedEnded(_,_,_,_,_,_)) => ()
+              Some(FollowedEnded(_,_,_,_,_,_)) | Some(LostEnded(_,_,_,_,_)) => ()
               Some(AccountClosed(id, slot)) => {
                 match owner.accounts.get(id) {
                   Some(a) if slot == 0 || a.slot == slot => { a.box.release(w); owner.account_drop(id) }
@@ -2608,7 +2608,7 @@ fn actor_handle_ended_with(
   owner.active_drop(key)
   owner.unclaim(key)
   // (before anything reads what waits for the chat)
-  written_steers_ended(db, key, turn, fn(why : String) -> Unit { match w_opt { Some(w) => io_eprintln(w, why); None => () } })
+  let gives_again = written_steers_ended(db, owner, key, run, fn(why : String) -> Unit { match w_opt { Some(w) => io_eprintln(w, why); None => () } })
   sync_owner_read_procs(owner)
   wake_turn_waiters(owner, key)
   working_over(db, owner, key, run)
@@ -2750,7 +2750,7 @@ fn actor_handle_ended_with(
     owner.failover.note_turn_succeeded(run.profile, key=key, account_key=succeeded_acc, now_ms=now_ms, turn_started_at=turn_started, group~)
     refused_over(owner, key)
     team_recovered(w_opt, db, owner)
-  } else if !is_compact && !(fail_kind is TurnFailKind::RuntimeMissing(_)) && !error.unwrap_or("").starts_with("limit:") && handle_turn_ended_failover_with(w_opt, s_opt, engine, db, owner, key, run, error.unwrap_or(""), now_ms, now_mono_ms, on_start=on_start, fail_kind=fail_kind) {
+  } else if !is_compact && !owner.failover.held_runners.contains(key) && !(fail_kind is TurnFailKind::RuntimeMissing(_)) && !error.unwrap_or("").starts_with("limit:") && handle_turn_ended_failover_with(w_opt, s_opt, engine, db, owner, key, run, error.unwrap_or(""), now_ms, now_mono_ms, on_start=on_start, fail_kind=fail_kind) {
     if owner.active.contains(key) {
       owner.active[key].pending = run.relaunch_pending()
       owner.active[key].thread_id = run.thread_id
@@ -2760,7 +2760,7 @@ fn actor_handle_ended_with(
     }
     return true
   }
-  if !is_compact && error.is_some() { fail_unread(w_opt, db, owner, key, run, all=fail_kind is TurnFailKind::Unanswered) }
+  if !is_compact && error.is_some() && !gives_again { fail_unread(w_opt, db, owner, key, run, all=fail_kind is TurnFailKind::Unanswered) }
   if error.is_some() {
     cancel_model_switch(owner,key,turn~)
     let _ = owner.nudging.remove(key)

@@ -66,18 +66,14 @@ test "mono-clock unification: warm/left runners, TierJob, mid-turn slide, and ov
   }
   debug_assert(job_lo.remaining_ms() == TIER_DECISION_MS.to_int64(), "TierJob::remaining_ms does not prematurely expire when virtual mono < OS uptime")
 
-  // 6. Mid-turn wait armed via arm_mid_turn_wait slides via slide_mid_turn_wait_at(slot, key) using ActorClock (runner.pion/bridge_common path).
+  // 6. Mid-turn wait armed via arm_mid_turn_wait slides via owner.retries.mid_waits using ActorClock (runner.pion/bridge_common path).
   let mt_key = "mid-turn-clock-k1"
   let mt_start = owner.mono_ms()
   arm_mid_turn_wait(owner, mt_key, "t1", 30L, mt_start)
   clock.advance(10000L)
-  debug_assert(slide_mid_turn_wait_at(owner.data_slot, mt_key), "slide_mid_turn_wait_at slides armed wait")
-  let sk = owner.slot_key(mt_key)
-  let slid_due = [0L]
-  MID_TURN_WAITS.with_lock(fn(m : Map[String, MidTurnWait]) -> Unit {
-    match m.get(sk) { Some(mw) => slid_due[0] = mw.due_mono_ms; None => () }
-  })
-  debug_assert(slid_due[0] == mt_start + 10000L + 30000L, "mid-turn slide due uses ActorClock: " + slid_due[0].to_string())
+  debug_assert(owner.retries.mid_waits.slide(mt_key), "mid_waits.slide slides armed wait")
+  let slid_due = owner.retries.mid_waits.due_mono_ms(mt_key).unwrap_or(0L)
+  debug_assert(slid_due == mt_start + 10000L + 30000L, "mid-turn slide due uses ActorClock: " + slid_due.to_string())
   cancel_mid_turn_wait(owner, mt_key)
 
   // 7. PendingOverviews::park_local + local_delay_ms + expire_local consistent on base_mono

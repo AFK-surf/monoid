@@ -62,7 +62,7 @@ test "a move card declined tells its agent as tools/move.ts does, as a station n
   let handled = move_card_chosen(
     dir, en, posted[0], "owner@example.com", "Not now", 1L, "ts-move", Some("cancel"),
     fn(sess : String, text : String) -> Unit { let _ = tell_agent(db, owner, sess, text) },
-    fn(_ws, _to, _nm, _sess, _by, _wait) { panic("declined: nothing moves") },
+    fn(_ws, _to, _nm, _sess, _by, _wait, _skip) { panic("declined: nothing moves") },
   )
   debug_assert(handled, "the card's choice taken")
   debug_assert(an_told(owner, "s1") == ["owner@example.com chose Not now on the card: nothing was moved."], "told: " + an_told(owner, "s1").join("|"))

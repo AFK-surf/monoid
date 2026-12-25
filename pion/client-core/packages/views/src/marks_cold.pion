@@ -1,5 +1,5 @@
-// A partial index enumerates only marked chats. SQLite otherwise favors chat_listed,
-// which includes every live chat, even when only one has a mark.
+// A partial index enumerates only marked chats. SQLite otherwise favors an index
+// of every live chat, even when only one has a mark.
 import "sql"
 import "store"
 import "base_codec"

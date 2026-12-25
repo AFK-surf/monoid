@@ -1014,6 +1014,17 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
       sql::SqlResult::Ok(rows) if rows.length() == 0 => db.indexes_later.set("chat_recent", true)
       _ => ()
     }
+    // (an older core's database has none of these till it is opened to write)
+    match db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('chat_at_work','chat_listed_id')") {
+      sql::SqlResult::Ok(rows) => {
+        let has : Map[String, Bool] = Map::new()
+        for r in rows { has.set(sql::col_text(r, 0), true) }
+        for idx in ["chat_at_work", "chat_listed_id"] {
+          if !has.contains(idx) { db.indexes_later.set(idx, true) }
+        }
+      }
+      _ => ()
+    }
     // (a thread's members read by `thread_member_thread` (`THREAD_MEMBERS`) go without it where a newer core's database lacks it)
     match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'thread_member_thread'") {
       sql::SqlResult::Ok(rows) if rows.length() > 0 => ()

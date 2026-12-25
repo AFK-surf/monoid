@@ -165,6 +165,8 @@ pub struct RowsMemo {
   pub mut listed_prefix_builds : Int
   /// Where the lists being made spend their time, while they are timed.
   pub mut laps : Option[ListLaps]
+  /// While a refresh that may give way is made: what it gives way to (`chat_list_pause.pion`).
+  mut pause : Option[ListPause]
 }
 
 let memo_max_entries : Int = 1024
@@ -186,6 +188,7 @@ pub fn RowsMemo::new() -> RowsMemo {
     json_reads: 0,
     listed_prefix_builds: 0,
     laps: None,
+    pause: None,
   }
 }
 
@@ -647,8 +650,10 @@ pub fn project_chats(
   // (the Arc list's reads its own: a list by time of the same filter, beside it, shows another window of them, and
   // each made after the other would let go of what the other read)
   let body_key = list_body_key(whole_sig,stations,filter,mine_only,hidden_mode,watching_only,local_day_index(now_ms,tz_offset_ms)) + (match reader { Some(pg) if pg.arc => if personal_collapsed { "\u{3}arc\u{3}closed" } else { "\u{3}arc" }; _ => arc_apart_sig(arc_apart) })
+  if memo.stops() { return memo.stopped() }
   let list = if tag_changes.length() == 0 || filter.tag.is_none() { memo.list_for(body_key) } else { ListReads::new() }
   if reader is Some(pg) { pg.reads = Some(list) }
+  memo.making(list)
   if list.db_id != db.id {
     list.drop_reads()
     list.db_id = db.id
@@ -669,6 +674,7 @@ pub fn project_chats(
   let slack_changed = list.note_slack_users(station_addrs, marks.slack_by_station)
   // (its filed chats made whole and those listed by their columns alone, chosen again below with what is changing: `filed_rows.pion`)
   let mut pick = match memo.filed_for(db, filed, reader, marks, FiledOver::{ made: made_here, failed: failed_sends, by_id: Map::new(), by_thread: Map::new(), moved: Map::new() }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(p) => p }
+  if memo.stops() { return memo.stopped() }
   // A list without a tag filter can reuse its window and counts. Its finished body includes the displayed tags.
   if tag_changes.length() == 0 && list.filed_holds(pick) && list.same_arc_apart(arc_apart) && list.query.is_some() && list.count_gen == gen && list.tag_gen == tag_gen && !slack_changed && protocol::json_equal(list.moves, moves) && (list.expires == 0L || now_ms < list.expires) && list.body.is_some() &&
   (changed_keys.is_some() || (outbox_empty && reuse_trusted(db))) && list.open_holds(if list.open_extra { reader } else { open_reader }, db, station_addrs) && list.asks_hold(answered, answered_ahead) {
@@ -693,6 +699,7 @@ pub fn project_chats(
       _ => ()
     }
   }
+  if memo.stops() { return memo.stopped() }
   // (what this read is made of, held with what it makes: `chat_list_reuse.pion`)
   let trusted = reuse_trusted(db)
   let row_gen = if trusted { gen } else { -1L }
@@ -730,10 +737,12 @@ pub fn project_chats(
 
   // (only moves with a listed row left on their origin are read apart: `chat_list_overlays.pion`)
   list.group_window = None
+  if memo.stops() { return memo.stopped() }
   let (sides, changing_parsed) = match read_list_overlays_parsed(memo.overlays, db, station_addrs, trusted) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(o) => o
   }
+  if memo.stops() { return memo.stopped() }
   for pair in sides.moved { moved_set.set(memo_key(pair.0, pair.1), true) }
   for k in sides.apart { apart_sessions.push(k) }
   list.reconcile_moved(db, station_addrs, moved_set, if made_gens.length() > 3 { made_gens[3] } else { -1L })
@@ -776,6 +785,7 @@ pub fn project_chats(
   }
   arc_apart_in(arc_apart, station_addrs, apart_threads, apart_sessions, changed_sessions)
   pick = match memo.filed_for(db, filed, reader, marks, FiledOver::{ made: made_here, failed: failed_sends, by_id: changing_id_map, by_thread: changing_th_map, moved: moved_set }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(p) => p }
+  if memo.stops() { return memo.stopped() }
   let (arc_threads, arc_sessions) = arc_apart_sets(arc_apart)
 
   let dirty_set : Map[String, Bool] = Map::new()
@@ -812,21 +822,25 @@ pub fn project_chats(
   let need_totals = filter.group_by_project || personal_collapsed
   let groups_first = need_totals && !db.verified_tables.contains("chat_counts")
   if groups_first {
-    match list.group_totals(db, wq, store_filter, 0, totals) {
+    match memo.reading(db, fn() { list.group_totals(db, wq, store_filter, 0, totals) }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
   }
-  let mut total = match list.count(db, wq, store_filter, pre=arc_prefetched) {
+  if memo.stops() { return memo.stopped() }
+  let mut total = match memo.reading(db, fn() { list.count(db, wq, store_filter, pre=arc_prefetched) }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(n) => n
   }
+  if memo.stops() { return memo.stopped() }
   if need_totals && !groups_first {
-    match list.group_totals(db, wq, store_filter, total, totals) {
+    let all = total
+    match memo.reading(db, fn() { list.group_totals(db, wq, store_filter, all, totals) }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
   }
+  if memo.stops() { return memo.stopped() }
   let loose_sum = if personal_collapsed { Some(personal_loose_from_totals(totals)) } else { None }
   // (opening a group costs the groups after it none of the window: its share is added, and said for `sync` to keep)
   let first = match paging {
@@ -849,7 +863,8 @@ pub fn project_chats(
       None => {
         let fetched : Array[(store::ChatWindowRow, Bool)] = []
         let next = GroupWindow::new(gen, moved_gen, apart_threads, apart_sessions)
-        match read_grouped_window_rows(db, wq, store_filter, totals, pg, arc_read(pg, arc_pins, first), fetched, next_groups, next) {
+        let held = next_groups
+        match memo.reading(db, fn() { read_grouped_window_rows(db, wq, store_filter, totals, pg, arc_read(pg, arc_pins, first), fetched, held, next) }) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => {
             if cacheable { mark_exhausted_groups(next, totals); next_groups = Some(next) }
@@ -868,8 +883,9 @@ pub fn project_chats(
       list.window = Some([])
       if gen >= 0L { list.window_gen = gen }
     } else {
-      match list.window_rows(db, wq, store_filter, total,
-        if shrink.is_some() { shrink } else if outbox_empty && pending_shown == 0 && changing_by_station.length() == 0 && sides.apart.length() == 0 { prefix } else { None }) {
+      let all = total
+      let from = if shrink.is_some() { shrink } else if outbox_empty && pending_shown == 0 && changing_by_station.length() == 0 && sides.apart.length() == 0 { prefix } else { None }
+      match memo.reading(db, fn() { list.window_rows(db, wq, store_filter, all, from) }) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(rs) => {
           for i in 0..<rs.length() {
@@ -879,6 +895,7 @@ pub fn project_chats(
       }
     }
   }
+  if memo.stops() { return memo.stopped() }
   // (the chat open, kept alive in its group: read apart from the window, `ListReads::open_cand`)
   match open_reader { Some(pg) => match list.open_cand(db, wq, store_filter, pg, station_addrs, cands) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }; None => list.open_extra = false }
   match store::query_chat_overlaid_with(arc_prefetched, db, store::ChatWindowQuery::{
@@ -898,6 +915,7 @@ pub fn project_chats(
     }
   }
 
+  if memo.stops() { return memo.stopped() }
   let projected : Array[ProjectedItem] = []
   let seen_client_keys : Map[String, Bool] = Map::new()
 
@@ -912,6 +930,7 @@ pub fn project_chats(
   // (the rows kept made that ask: made again only where what they ask was answered since, read together)
   let kept_asking : Array[(store::ChatWindowRow, Int, Int, Bool)] = []
   for cand in cands {
+    if memo.stops() { return memo.stopped() }
     let (wr, apart) = cand
     let dk = memo_key(wr.station, wr.id)
     if seen_rows.get(dk).is_some() {
@@ -975,13 +994,14 @@ pub fn project_chats(
   let mut need = read_rows
   if read_rows.length() > 0 && db.verified_tables.contains("chat_row") {
     let overlaid_ids = resolve_overlaid_kept_ids(db, read_rows, changing_id_map, changing_th_map)
-    match kept_listed_payloads(db, read_rows, listed_prefixes, overlaid_ids) {
+    match memo.reading(db, fn() { kept_listed_payloads(db, read_rows, listed_prefixes, overlaid_ids) }) {
       sql::SqlResult::Err(_) => ()
       sql::SqlResult::Ok(rows) => {
         let by_owner : Map[String, KeptListedRow] = Map::new()
         for r in rows { by_owner.set(memo_key(r.station, r.id), r) }
         need = []
         for wr in read_rows {
+          if memo.stops() { return memo.stopped() }
           let dk = memo_key(wr.station, wr.id)
           let r = match by_owner.get(dk) { Some(v) => v; None => { need.push(wr); continue } }
           match r.raw_json {
@@ -1021,7 +1041,9 @@ pub fn project_chats(
     }
   }
   kept_answered_since(kept_asking, kept_entries, need, answered, answered_ahead, payloads, fresh_rows, db, trusted, row_gen, memo)
-  match store::query_chat_window_payloads(db, need) {
+  if memo.stops() { return memo.stopped() }
+  let wanted = need
+  match memo.reading(db, fn() { store::query_chat_window_payloads(db, wanted) }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       memo.json_reads += rows.length()
@@ -1034,10 +1056,12 @@ pub fn project_chats(
     }
   }
   // (what the rows read of their records ask, read together before each is made: `answered_here.pion`)
+  if memo.stops() { return memo.stopped() }
   let parsed = listed_ahead(selected, kept_entries, payloads, memo, workspace, answered, answered_ahead)
   memo.lap(ListLap::Read)
   let apart_group_rows : Array[(store::ChatWindowRow, base_codec::Json, Int64)] = []
   for item in selected {
+    if memo.stops() { return memo.stopped() }
     let (wr, apart, idx_fp) = item
     let st_brief = match station_map.get(wr.station) {
       Some(b) => b
@@ -1069,6 +1093,8 @@ pub fn project_chats(
           Some(_) => base_codec::Json::Null
           None => match parsed.get(memo_key(wr.station, wr.id)) { Some(j) => j; None => parse_json_or_null(raw_json_str) }
         }
+        // (let go of with its row: every record at once, as the list ends, is a stretch nothing can stop in)
+        parsed.remove(memo_key(wr.station, wr.id))
         let session = match held { Some(p) => p.session; None => j_opt_str(raw, "session").unwrap_or(wr.id) }
         if moved_set.get(wr.station + "\u{01}" + session).is_some() {
           continue
@@ -1326,6 +1352,7 @@ pub fn project_chats(
   }
 
   memo.lap(ListLap::Build)
+  if memo.stops() { return memo.stopped() }
   sort_chat_rows(projected, item_before)
   // (the window's first rows of what it read, in the list's order; how many more it has, of the counts: `firstRows`)
   if paging.is_none() && !personal_collapsed && window_limit >= 0 && (projected.length() > window_limit + extra_shown || changing_by_station.length() > 0) {
@@ -1334,6 +1361,7 @@ pub fn project_chats(
   }
   let mut more = total - projected.length()
   chat_rows_failed_sends(projected, failed_sends, lang)
+  if memo.stops() { return memo.stopped() }
   list.opener_keys.clear()
   let mut opener_in : Array[base_codec::Json] = []
   let mut opener_out : Array[base_codec::Json] = []
@@ -1344,6 +1372,7 @@ pub fn project_chats(
       opener_in = rows.copy()
       let linked = resolve(rows)
       opener_out = linked
+      if memo.stops() { return memo.stopped() }
       for i in 0..<projected.length() {
         let linked_row = linked[i]
         projected[i] = ProjectedItem::{ ..projected[i], row: linked_row }
@@ -1362,68 +1391,8 @@ pub fn project_chats(
     None => ()
   }
 
-  // Bucket into `days: [{ daysAgo, label, items }]` (`daysAgo: -1` for pinned).
-  let today = local_day_index(now_ms, tz_offset_ms)
-  let bucket_keys : Array[Int64] = []
-  let bucket_items : Map[Int64, Array[ProjectedItem]] = Map::new()
-  for i in 0..<projected.length() {
-    let it = projected[i]
-    // (by its own local day: a day ahead of today, its station's clock ahead, is a day of its own, `#days`)
-    let d_ago = match it.pinned_at {
-      Some(_) => PINNED_BUCKET
-      None => {
-        let offset_ms = match utc_offset_at {
-          Some(offset_at) => offset_at(it.last_active).to_int64() * 60000L
-          None => tz_offset_ms
-        }
-        today - local_day_index(it.last_active, offset_ms)
-      }
-    }
-    match bucket_items.get(d_ago) {
-      Some(xs) => xs.push(it)
-      None => {
-        bucket_keys.push(d_ago)
-        bucket_items.set(d_ago, [it])
-      }
-    }
-  }
-  // Sort bucket keys ascending (the pinned first, then a day ahead, 0 today, 1 yesterday, ...).
-  for i in 1..<bucket_keys.length() {
-    let cur = bucket_keys[i]
-    let mut j = i - 1
-    while j >= 0 && bucket_keys[j] > cur {
-      bucket_keys[j + 1] = bucket_keys[j]
-      j -= 1
-    }
-    bucket_keys[j + 1] = cur
-  }
-  let days_json : Array[base_codec::Json] = []
-  let day_rows : Array[DayRow] = []
-  for i in 0..<bucket_keys.length() {
-    let k = bucket_keys[i]
-    let xs = match bucket_items.get(k) {
-      Some(a) => a
-      None => []
-    }
-    // Use the civil days already computed above. The label never needs a second time-zone lookup.
-    let label = if k == PINNED_BUCKET {
-      i18n::tr(lang, "core-views.pinned")
-    } else {
-      day_bucket_label_at(k, (today - k) * 86400000L, today * 86400000L, 0, lang)
-    }
-    let rows : Array[base_codec::Json] = []
-    for j in 0..<xs.length() {
-      rows.push(xs[j].row)
-      day_rows.push(DayRow::{ label, row: xs[j].row, created_at: xs[j].created_at, last_active: xs[j].last_active })
-    }
-    let day_fields : Array[(String, base_codec::Json)] = [
-      ("daysAgo", base_codec::json_int64(if k == PINNED_BUCKET { -1L } else { k })),
-      ("label", base_codec::json_str(label)),
-    ]
-    // (`#days`' `pinned` and `at` are the core's own: `ChatDay` sends neither, `shapes/chat.ts`)
-    day_fields.push(("items", base_codec::json_arr(rows)))
-    days_json.push(base_codec::json_obj(day_fields))
-  }
+  let (days_json, day_rows) = bucket_days(projected, now_ms, tz_offset_ms, utc_offset_at, lang)
+  if memo.stops() { return memo.stopped() }
 
   // (grouped by project: no days, its window's rows in their groups, `#chatsMade`)
   let view_fields : Array[(String, base_codec::Json)] = [
@@ -1456,6 +1425,7 @@ pub fn project_chats(
   if more > 0 {
     view_fields.push(("more", base_codec::json_int(more)))
   }
+  if memo.stops() { return memo.stopped() }
   let raw = base_codec::json_obj(view_fields)
   let body = match prepare_body { Some(prepare) => prepare(raw); None => raw }
   list.group_window = next_groups

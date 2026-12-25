@@ -6,8 +6,10 @@ typedef void (*mb_core_message_fn)(const char *, size_t, const uint8_t *, size_t
 typedef int (*mb_core_media_fn)(uint64_t, int, int, uint64_t, uint64_t, const uint8_t *, size_t);
 #define PION_CORE_TEST_HOST
 #define mb_core_emit queue_driver_emit
+#define mb_core_open_waiting queue_open_waiting
 #include "../../core_abi/native/core_pion.c"
 #undef mb_core_emit
+#undef mb_core_open_waiting
 #undef PION_CORE_TEST_HOST
 
 extern int64_t pion_core_runtime_on_wake(void);

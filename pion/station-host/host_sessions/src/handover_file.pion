@@ -1166,7 +1166,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
         Some(l) => { let _ = l.apply_read(db, key, ver, n, owner.mono_ms()) }
         None => ()
       }
-      // Apply committed off-actor state writes before `hand_over()` snapshots `MID_TURN_WAITS`
+      // Apply committed off-actor state writes before `hand_over()` snapshots `owner.retries.mid_waits`
       // so an acknowledged mid-turn `waiting` timer is captured in `handover.json`.
       Some(StateWriteDone(key, turn_id, kind, wait_secs, is_watch, set_progress, posted, decl_seq, progress_seq, held_id, done_opt)) => {
         apply_state_write_post_commit(owner, key, turn_id, kind, wait_secs, is_watch, owner.mono_ms(), set_progress, kind == "", decl_seq=decl_seq, progress_seq=progress_seq, db=Some(db))
@@ -1233,6 +1233,9 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
       }
       None => { host_runtime::cancel(run.stop); (Some("station stopped"), TurnFailKind::Other) }
     }
+    // (over here: what its process was not said to have read waits again, a turn taken up having had it as delivered, its
+    // rows left for the next station, which gives it once that process is over: written_steers.pion `written_steers_left`)
+    match written_steers_back(db, key, run.turn, held=true) { Ok(_) => (); Err(err) => log_err("handover: messages not read not given back: " + err.message) }
     if owner.stopping.get(key) == Some(run.turn) {
       host_runtime::cancel(run.stop)
       let _ = told.remove(key)

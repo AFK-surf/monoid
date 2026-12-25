@@ -271,9 +271,7 @@ test "b6c1b pace: subscribe, use v2 revisions, refetch a foreign base and reread
   let cold = ClientCore::new(CH_WS, st, rt, core.db, cold_net.transport(), fn() -> Unit {})
   let _ = cold.set_db_account_sub("u-alice")
   cold.set_viewer("lin@example.com", sub="u-alice", role="owner")
-  let cached = ch_wire(cold, "{\"id\":2,\"subscribe\":{\"topic\":\"profilePace\",\"station\":\"" + st + "\"}}")
-  let cached = match cached { Some(frame) => Some(frame); None => Some(ch_later(cold, 2)) }
-  let value = b6b_wire_value(cached, "value")
+  let value = cold.profile_pace_value(st)
   ch_must(j_int(value, "nowAt") == 50 && base_codec::json_stringify(value).contains("\"weight\":2"), "a fresh core exposes the saved history before the station replies")
   let overview = ch_topic(cold, 3, "{\"topic\":\"profilesOverview\",\"scope\":\"" + CH_WS + "\"}")
   let shown = base_codec::json_stringify(overview)

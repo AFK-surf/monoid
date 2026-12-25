@@ -323,6 +323,7 @@ fn desk_shell_kept() -> Unit {
   // (the frame's other state of its own: what the board and the rail's pops came from, the tape's chats and bars)
   sfbase::shell_kept_ref(board_frame_src, fn() { Option::None })
   sfbase::shell_kept_ref(attention_shown, fn() { 0 })
+  sfbase::shell_kept_ref(attention_opening, fn() { Option::None })
   sfbase::shell_kept_ref(attention_from, fn() { Option::None })
   sfbase::shell_kept_ref(attention_beside, fn() { Option::None })
   sfbase::shell_kept_ref(transfers_from, fn() { Option::None })

@@ -38,10 +38,11 @@ test "session retries: two TurnOwner instances sharing the same data dir and key
 
   srt_populate_all(owner1, key, "agy", mono)
 
-  // owner2 sees zero retry/probe/queue state from owner1 even with the exact same data dir and session key.
-  // Note: `MID_TURN_WAITS` remains a cross-thread global keyed by `owner.slot_key(key)` until Wave 1B-2.
+  // owner2 sees zero retry/probe/queue/mid_waits state from owner1 even with the exact same data dir and session key.
   debug_assert(owner2.retries.sessions.is_empty(), "owner2 sessions map empty")
   debug_assert(owner2.retries.net_probes.is_empty(), "owner2 net_probes empty")
+  debug_assert(owner2.retries.mid_waits.is_empty(), "owner2 mid_waits empty")
+  debug_assert(owner2.retries.mid_waits.snapshot(mono).is_empty(), "owner2 mid_waits snapshot empty")
   debug_assert(net_failures_of(owner2, key) == 0, "owner2 net_retries == 0")
   debug_assert(silent_retries_of(owner2, key) == 0, "owner2 silent_retries == 0")
   debug_assert(!is_silent_wait(owner2, key), "owner2 silent_waiting == false")
@@ -239,7 +240,7 @@ test "session retries: delete 503 keeps net_redeliver and releases failed_input 
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "session retries: delete 503 keeps MID_TURN_WAITS and still wakes active turn when due" (w : World) {
+test "session retries: delete 503 keeps mid_waits and still wakes active turn when due" (w : World) {
   station_sys::set_world(w)
   let (dir, db, owner, engine) = nr_setup("retries-del-mid")
   let jobs = parity_jobs(dir)
@@ -260,7 +261,7 @@ test "session retries: delete 503 keeps MID_TURN_WAITS and still wakes active tu
     Some(r) => debug_assert(r.status == 503, "expected 503 when WaitPool is full")
     None => panic("expected immediate 503 reply")
   }
-  debug_assert(mid_turn_wait_left(owner, key, "t-mid", mono + 1000L).is_some(), "503 delete must keep MID_TURN_WAITS")
+  debug_assert(mid_turn_wait_left(owner, key, "t-mid", mono + 1000L).is_some(), "503 delete must keep mid_waits")
   let woken = poll_mid_turn_waits(db, owner, mono + 60_000L, now_wall_ms=61_500L)
   debug_assert(woken == 1, "active mid-turn wait still wakes after 503 delete")
 
@@ -324,5 +325,169 @@ test "session retries: archive abandons redeliver timers before unarchive while 
 
   engine.close()
   db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "session retries: two TurnOwner instances sharing the same data dir isolate mid_waits" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/session-retries-mid-iso-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let clock1 = ActorClock::new(1_000_000L, 10_000L)
+  let clock2 = ActorClock::new(1_000_000L, 10_000L)
+  let owner1 = TurnOwner::{ ..wt_test_owner(dir), hooks: Some(ActorHooks::{ clock: Some(clock1), runner_launches: None, suppress_host_daemons: false }) }
+  let owner2 = TurnOwner::{ ..wt_test_owner(dir), hooks: Some(ActorHooks::{ clock: Some(clock2), runner_launches: None, suppress_host_daemons: false }) }
+  let key = "shared-mid-key"
+
+  arm_mid_turn_wait(owner1, key, "t-1", 60L, 10_000L, decl_seq=1L)
+  arm_mid_turn_wait(owner2, key, "t-2", 90L, 10_000L, decl_seq=2L)
+
+  // Slide owner1 via RunnerInput while leaving owner2 untouched.
+  clock1.advance(15_000L)
+  let in1 = RunnerInput::{ ..warm_input(""), key, turn: "t-1", data: dir, mid_turn_waits: Some(owner1.retries.mid_waits), sessions: owner1.box, events: owner1.events }
+  debug_assert(slide_mid_turn_wait_input(in1), "slide owner1 via RunnerInput")
+  debug_assert(owner1.retries.mid_waits.due_mono_ms(key) == Some(85_000L), "owner1 due slid to 85s")
+  debug_assert(owner2.retries.mid_waits.due_mono_ms(key) == Some(100_000L), "owner2 due untouched at 100s")
+
+  let snap1 = owner1.retries.mid_waits.snapshot(25_000L)
+  let snap2 = owner2.retries.mid_waits.snapshot(25_000L)
+  debug_assert(snap1.get(key) == Some((60_000L, 60L, 1L)), "owner1 snapshot isolated")
+  debug_assert(snap2.get(key) == Some((75_000L, 90L, 2L)), "owner2 snapshot isolated")
+
+  // Cancel owner1 must not touch owner2.
+  cancel_mid_turn_wait(owner1, key)
+  debug_assert(owner1.retries.mid_waits.snapshot(25_000L).is_empty(), "owner1 cleared")
+  debug_assert(owner2.retries.mid_waits.snapshot(25_000L).get(key) == Some((75_000L, 90L, 2L)), "owner2 preserved after owner1 cancel")
+
+  cancel_mid_turn_wait(owner2, key)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "session retries: cross-thread bridge_emit_live slides mid_waits and None returns false" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/session-retries-mid-xthread-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let clock = ActorClock::new(2_000_000L, 20_000L)
+  let owner = TurnOwner::{ ..wt_test_owner(dir), hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: None, suppress_host_daemons: false }) }
+  let key = "xthread-mid-key"
+  arm_mid_turn_wait(owner, key, "t-xt", 30L, 20_000L, decl_seq=3L)
+  debug_assert(owner.retries.mid_waits.due_mono_ms(key) == Some(50_000L), "initial due 50s")
+
+  let none_in = RunnerInput::{ ..warm_input(""), key, turn: "t-xt", data: dir, mid_turn_waits: None }
+  debug_assert(!slide_mid_turn_wait_input(none_in), "None mid_turn_waits safely returns false")
+  debug_assert(owner.retries.mid_waits.due_mono_ms(key) == Some(50_000L), "due unchanged on None slide")
+
+  // Advance clock and emit a live event from a separate OS thread holding only RunnerInput.
+  clock.advance(12_000L)
+  let worker_in = RunnerInput::{ ..warm_input(""), key, turn: "t-xt", data: dir, mid_turn_waits: Some(owner.retries.mid_waits), sessions: owner.box, events: owner.events }
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      bridge_emit_live(worker_in, "{\"kind\":\"delta\",\"text\":\"hi\"}", [])
+    })
+  })
+  debug_assert(owner.retries.mid_waits.due_mono_ms(key) == Some(62_000L), "cross-thread bridge_emit_live slid due to 62s")
+
+  // Drain the live event posted by bridge_emit_live.
+  while owner.box.recv_timeout(0L) is Ok(Some(_)) { () }
+  cancel_mid_turn_wait(owner, key)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "session retries: handoff connect retire and recovered chat finalize clear retries and mid_waits" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("retries-handoff-retire")
+  csh_write_config(dir, true)
+  let init_db = csh_test_db(dir)
+  init_db.close()
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = match attach(dir, admin) { Ok(e) => e; Err(e) => panic("attach: " + e) }
+  let db = match engine.app.gen().resources.db { Some(d) => d; None => panic("missing db") }
+  let owner = wt_test_owner(dir)
+  let mono = 80_000L
+
+  // 1. Connect handoff retirement clears retries, probes, borrow queues, mid_waits, and redeliver-held failed_input.
+  let k_conn = "s-ho-conn"
+  let _ = chr_seed_live(db, owner, k_conn, "om_ho_conn")
+  srt_populate_all(owner, k_conn, "agy", mono)
+  owner.failed_input.set(k_conn, "newest-sig")
+  owner.inbox_changed = false
+  handoff_connect_retire_in_actor(db, owner, k_conn, "ws-1", 1_700_000_000_000L, w_opt=Some(w))
+  debug_assert(!owner.retries.sessions.contains(k_conn), "connect retire clears sessions retry entry")
+  debug_assert(net_failures_of(owner, k_conn) == 0, "connect retire clears net_retries")
+  debug_assert(owner.retries.count_of(RetryCountKind::BorrowRetries, k_conn) == 0, "connect retire clears borrow_retries")
+  debug_assert(owner.retries.net_probes.get("agy") == Some(""), "connect retire releases net_probes holder")
+  debug_assert(owner.retries.mid_waits.is_empty(), "connect retire clears mid_waits")
+  debug_assert(owner.failed_input.get(k_conn) == None, "connect retire releases redeliver-held failed_input")
+  debug_assert(owner.inbox_changed, "connect retire marks inbox_changed when releasing failed_input")
+
+  // 1b. Connect handoff retirement with ONLY net_redeliver (no borrow queue): abandon_waiting cannot clear failed_input,
+  // so this directly verifies abandon_session_retries releases net-redeliver-held failed_input.
+  let k_conn_net = "s-ho-conn-net"
+  let _ = chr_seed_live(db, owner, k_conn_net, "om_ho_conn_net")
+  fail_input(owner, k_conn_net, "m-net")
+  net_redeliver_at(owner, k_conn_net, "agy", mono + 30_000L)
+  owner.inbox_changed = false
+  handoff_connect_retire_in_actor(db, owner, k_conn_net, "ws-1", 1_700_000_000_000L, w_opt=Some(w))
+  debug_assert(owner.failed_input.get(k_conn_net) == None, "connect retire releases net-only redeliver failed_input")
+  debug_assert(owner.inbox_changed, "connect retire marks inbox_changed for net-only redeliver failed_input")
+
+  // 2. Recovered native chat finalization clears retries, probes, borrow queues, mid_waits, and redeliver-held failed_input.
+  let k_chat = "s-ho-chat"
+  fo_seed_session(db, k_chat, "agy", "cc1", 0, "'ws-1'", "gemini-4-neon")
+  debug_assert(
+    db.run(
+      "INSERT INTO handed_over(session, station, ws, thread, there, at) VALUES(?1, 'station-b', 'ws-1', 1, 2, 1700000000000)",
+      [base_codec::json_str(k_chat)],
+    ).is_ok(),
+    "seed handed_over",
+  )
+  srt_populate_all(owner, k_chat, "claude", mono)
+  owner.failed_input.set(k_chat, "newest-sig")
+  owner.inbox_changed = false
+  handoff_finalize_recovered_chat_in_actor(db, owner, None, "ws-1", k_chat, 1_700_000_000_000L)
+  debug_assert(!owner.retries.sessions.contains(k_chat), "recovered chat finalize clears sessions retry entry")
+  debug_assert(net_failures_of(owner, k_chat) == 0, "recovered chat finalize clears net_retries")
+  debug_assert(owner.retries.count_of(RetryCountKind::BorrowRetries, k_chat) == 0, "recovered chat finalize clears borrow_retries")
+  debug_assert(owner.retries.net_probes.get("claude") == Some(""), "recovered chat finalize releases net_probes holder")
+  debug_assert(owner.retries.mid_waits.is_empty(), "recovered chat finalize clears mid_waits")
+  debug_assert(owner.failed_input.get(k_chat) == None, "recovered chat finalize releases redeliver-held failed_input")
+  debug_assert(owner.inbox_changed, "recovered chat finalize marks inbox_changed when releasing failed_input")
+
+  // 2b. Recovered chat finalization with ONLY net_redeliver (no borrow queue).
+  let k_chat_net = "s-ho-chat-net"
+  fo_seed_session(db, k_chat_net, "agy", "cc1b", 0, "'ws-1'", "gemini-4-neon")
+  debug_assert(
+    db.run(
+      "INSERT INTO handed_over(session, station, ws, thread, there, at) VALUES(?1, 'station-b', 'ws-1', 1, 22, 1700000000000)",
+      [base_codec::json_str(k_chat_net)],
+    ).is_ok(),
+    "seed handed_over for net-only",
+  )
+  fail_input(owner, k_chat_net, "m-net")
+  net_redeliver_at(owner, k_chat_net, "agy", mono + 30_000L)
+  owner.inbox_changed = false
+  handoff_finalize_recovered_chat_in_actor(db, owner, None, "ws-1", k_chat_net, 1_700_000_000_000L)
+  debug_assert(owner.failed_input.get(k_chat_net) == None, "recovered chat finalize releases net-only redeliver failed_input")
+  debug_assert(owner.inbox_changed, "recovered chat finalize marks inbox_changed for net-only redeliver failed_input")
+
+  // 3. Without a redeliver timer, unrelated failed_input and failover.given_up must stay preserved.
+  let k_given_up = "s-ho-given-up"
+  fo_seed_session(db, k_given_up, "agy", "cc2", 0, "'ws-1'", "gemini-4-neon")
+  debug_assert(
+    db.run(
+      "INSERT INTO handed_over(session, station, ws, thread, there, at) VALUES(?1, 'station-b', 'ws-1', 1, 3, 1700000000000)",
+      [base_codec::json_str(k_given_up)],
+    ).is_ok(),
+    "seed handed_over for given_up",
+  )
+  fail_input(owner, k_given_up, "given-up-sig")
+  owner.failover.given_up.set(k_given_up, "given-up-sig")
+  owner.inbox_changed = false
+  handoff_finalize_recovered_chat_in_actor(db, owner, None, "ws-1", k_given_up, 1_700_000_000_000L)
+  debug_assert(owner.failed_input.get(k_given_up) == Some("given-up-sig"), "unrelated failed_input preserved without redeliver timer")
+  debug_assert(owner.failover.given_up.get(k_given_up) == Some("given-up-sig"), "failover.given_up preserved without redeliver timer")
+  debug_assert(!owner.inbox_changed, "inbox_changed stays false when no redeliver timer held failed_input")
+
+  engine.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

@@ -74,6 +74,7 @@ fn handle_workspace_binding(w : World, s : Scope, engine : SessionEngine, db : s
 }
 
 fn handle_in_workspace_again(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner) -> Unit {
+  written_held_back(owner, fn(key : String) -> Bool { session_in_a_workspace(w, db, owner.data, key) })
   // (a turn kept as the station began, first: it goes on as itself, not as one cut off again)
   let kept = owner.failover.unbound_resumes.keys()
   for key in kept {

@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
 
 const script = fileURLToPath(import.meta.url);
 const digest = text => createHash("sha256").update(text).digest("hex");
+const unpasted = prompt => prompt.replace(/^\n*<pasted_content id="([^"\n>]+)"(?: [^>\n]*)?>\n([\s\S]*)\n<\/pasted_content(?: id="\1")?>\n*$/, "$2");
+const normalizePasted = text => text.replace(/<\\?(\/?pasted_content\b)/gi, "<$1");
 const frame = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 
 async function hook() {
@@ -19,8 +21,7 @@ async function hook() {
   // Tool inputs, pasted messages and the last assistant response can be large. Never send them to the runner.
   const event = { key: process.env.STILLFAIL_TUI_KEY, event: h.hook_event_name };
   if (event.event === "UserPromptSubmit") {
-    const prompt = String(h.prompt ?? "").replace(/^<pasted_content id="[^"]+">\n([\s\S]*)\n<\/pasted_content>$/, "$1");
-    event.prompt = digest(prompt);
+    event.prompt = digest(normalizePasted(unpasted(String(h.prompt ?? ""))));
   } else if (event.event === "StopFailure") {
     event.error = String(h.error_details || h.last_assistant_message || h.error || "Claude API error").slice(0, 1500);
   }
@@ -139,7 +140,7 @@ async function run([node, runner, claude, ...args]) {
     // person's text must never become keystrokes, even if they include a bracketed-paste terminator.
     const literal = pending.replace(/\r\n/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
     const text = compact ? "/compact" : "<station_message>\n" + literal + "\n</station_message>";
-    expectedPrompt = digest(text);
+    expectedPrompt = digest(normalizePasted(text));
     terminal.stdin.write("\x1b[200~" + text + "\x1b[201~\r");
     submitted = true;
     expectHook("Claude TUI did not acknowledge the submitted message. Check the profile's interactive Claude setup and hooks.");

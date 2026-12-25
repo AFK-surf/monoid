@@ -17,6 +17,11 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
   (below), never on a cold start; a read naming it by `INDEXED BY` runs without it till then. `chat_agent` and
   `chat_tag` made again whole wait the same way, marked in `meta` (`CHAT_REMAKE`) in the transaction that changed their
   triggers, so an app stopped first does it at its next open.
+- An index of `chat` holds only columns its reads ask, since each commit that moves one writes it (`state`,
+  `last_active` and `unread` move every turn). One no read names any more goes in `CHAT_INDEXES_RETIRED`: an older app
+  makes it again after a downgrade. One made of fewer columns is replaced by a task, its reads on the wider one till
+  then (`chat_index_wider`, never `indexes_later`); one the list is counted of till `chat_counts` is whole, after
+  `chat.counts` (`index.counted`).
 - Indexed columns are made on write (`chat_tag.pion` `chat_columns`; `state`, `watched`, `waiting`). `chat_unmade` is a
   partial index `WHERE made IS NULL`, never rebuilt on a `CHAT_MADE` bump; unmade rows are filled a page a step
   (`chat.derive`, at most one page before the first views).

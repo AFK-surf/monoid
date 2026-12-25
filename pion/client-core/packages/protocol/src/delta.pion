@@ -104,7 +104,7 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
     }
     return Some(spec_fields([("days", day_spec)]))
   }
-  if topic_name == "chatRows" || topic_name == "archivedRows" || topic_name == "threads" || topic_name == "jobs" {
+  if topic_name == "jobs" {
     return Some(spec_items("id"))
   }
   if topic_name == "sessions" {

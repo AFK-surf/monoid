@@ -976,6 +976,7 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
           ("history", s_str_enum(["with", "without"], "")),
           ("files", s_str_enum(["with", "without"], "")),
           ("all", s_bool("")),
+          ("skipModules", s_str_arr("")),
           ("station", s_str("")),
           ("wait", s_bool("")),
           ("after", s_str("")),

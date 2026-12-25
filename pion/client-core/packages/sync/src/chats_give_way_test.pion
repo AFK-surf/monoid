@@ -1,0 +1,249 @@
+// A chat list that gives way part way through (`chats_may_give_way`, `views::RowsMemo.pause`) against one that never
+// does, on the rig of `filed_rows_chaos_test.pion`: wherever a making stops (at each place it asks, and in each
+// statement it runs under a budget), the list made after it must be byte for byte the one never stopped, whatever was
+// written, told or asked in between, and nothing may be left open or marked in the database.
+
+import "base_codec"
+import "prop"
+import "protocol"
+import "sql"
+import "views"
+
+fn cgw_must(cond : Bool, msg : String) -> Unit { if !cond { panic("chats give way: " + msg) } }
+
+/// The app's messages waiting, as the shell's own word says it.
+fn FcSide::wait_word(self : FcSide, on : Bool) -> Unit {
+  let _ = self.core.db.shell.ask("sql.meter", base_codec::json_obj([("waiting", base_codec::json_bool(on))]))
+}
+
+fn FcSide::list(self : FcSide, keys : Option[Array[(String, String)]]) -> String {
+  let params = [("scope", base_codec::json_str(OPS_WS)), ("groupBy", base_codec::json_str("arc"))]
+  match self.core.answer_chats_topic(0L, protocol::Topic::{ name: "chats", params }, self.core.own_topic_host(), window=Some(self.window), changed_keys=keys) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    Some(protocol::CoreEvent::Err(_, e)) => "error: " + e.message
+    _ => "no list"
+  }
+}
+
+/// The list asked while something comes to wait at its `n`th look (from 1): it stops there, or (`in_sql`) in the
+/// statement it runs next under a budget. Its answer where it was made whole all the same, else none; the rows it is
+/// to be made again for are `keys` beside those it took.
+fn FcSide::tried(self : FcSide, n : Int, in_sql : Bool, keys : Option[Array[(String, String)]]) -> (Option[String], Option[Array[(String, String)]]) {
+  let looks = [0]
+  let db = self.core.db
+  // (none is given up while a commit waits: `Sql::read_budget`)
+  if in_sql { let _ = db.flush_soon() }
+  let marked = self.core.pending_dirty_rows.copy()
+  let stations = self.core.pending_dirty_stations.keys()
+  let turn = self.core.chats_may_give_way(fn() -> Bool {
+    looks[0] += 1
+    if looks[0] < n { return false }
+    if in_sql { if looks[0] == n { self.wait_word(true) }; return false }
+    true
+  })
+  let said = self.list(keys)
+  self.wait_word(false)
+  let owed = self.core.chats_gave_way(turn)
+  cgw_must(!self.core.rows_memo.stops(), "the pause outlived its list")
+  cgw_must(match db.all("SELECT 1") { sql::SqlResult::Ok(r) => r.length() == 1; _ => false }, "the connection reads on")
+  if owed is Some(o) {
+    // (every mark it took is put back, and owed)
+    for row in marked { cgw_must(self.core.pending_dirty_rows.contains(row) && o.rows.contains(row), "a row's mark was lost") }
+    for st in stations { cgw_must(self.core.pending_dirty_stations.contains(st) && o.all, "a station's mark was lost") }
+    if marked.length() > 0 { CGW_STATS[2] += 1 }
+    if stations.length() > 0 { CGW_STATS[3] += 1 }
+  }
+  match owed {
+    None => (Some(said), keys)
+    Some(o) => (None, match keys {
+      Some(k) if !o.all => { let all = k.copy(); for r in o.rows { all.push(r) }; Some(all) }
+      _ => None
+    })
+  }
+}
+
+/// One step of both, then where each making of the list stops before one is let finish; `hold`: it is not made yet,
+/// the next step comes while it is given up.
+struct CgwStep {
+  cmd : FcCmd
+  /// How its row is said to have changed, where it is of one: named to the list (0), marked (1), or its station (2).
+  how : Int
+  stops : Array[(Int, Bool)]
+  hold : Bool
+}
+
+fn cgw_show(s : CgwStep) -> String {
+  let stops : Array[String] = []
+  for p in s.stops { stops.push("(" + p.0.to_string() + ", " + p.1.to_string() + ")") }
+  "CgwStep::{ cmd: " + fc_show(s.cmd) + ", how: " + s.how.to_string() + ", stops: [" + stops.join(", ") + "], hold: " + s.hold.to_string() + " }"
+}
+
+fn cgw_simpler(s : CgwStep) -> Array[CgwStep] {
+  let out : Array[CgwStep] = []
+  if s.stops.length() > 0 { out.push(CgwStep::{ ..s, stops: [] }) }
+  if s.stops.length() > 1 { out.push(CgwStep::{ ..s, stops: [s.stops[0]] }) }
+  if s.how != 0 { out.push(CgwStep::{ ..s, how: 0 }) }
+  if s.hold { out.push(CgwStep::{ ..s, hold: false }) }
+  for c in fc_simpler(s.cmd) { out.push(CgwStep::{ ..s, cmd: c }) }
+  out
+}
+
+fn cgw_steps(rng : prop::Rng, steps : Int) -> Array[CgwStep] {
+  let out : Array[CgwStep] = []
+  for cmd in fc_cmds(rng, steps) {
+    let stops : Array[(Int, Bool)] = []
+    for _i in 0..<rng.below(4) { stops.push((1 + (if rng.chance(0.5) { rng.below(12) } else { rng.below(160) }), rng.chance(0.4))) }
+    out.push(CgwStep::{ cmd, how: rng.below(3), stops, hold: rng.chance(0.3) })
+  }
+  out
+}
+
+/// `step`'s row marked as it says, on `side`; the rows then named to its list.
+fn FcSide::says(self : FcSide, step : CgwStep) -> Option[Array[(String, String)]] {
+  let keys = cgw_keys(step.cmd)
+  match keys {
+    Some(rows) if step.how > 0 => {
+      for row in rows {
+        if step.how == 1 { self.core.mark_row_dirty(row.0, row.1) } else {
+          self.core.rows_memo.invalidate_station(row.0)
+          self.core.pending_dirty_stations.set(row.0, true)
+        }
+      }
+      Some([])
+    }
+    _ => keys
+  }
+}
+
+/// The rows a runtime names for a step (`changed_keys`), where it names any.
+fn cgw_keys(c : FcCmd) -> Option[Array[(String, String)]] {
+  match c {
+    FcCmd::Row(k, i, _, _, _, _) => Some([(pa_station(k), fc_id(k, i))])
+    FcCmd::Gone(k, i, _) => Some([(pa_station(k), fc_id(k, i))])
+    _ => None
+  }
+}
+
+/// How often a list gave way, and how often a statement of it did; how often rows were marked then, and stations.
+let CGW_STATS : Array[Int] = [0, 0, 0, 0]
+
+fn cgw_replay(steps : Array[CgwStep]) -> Option[prop::PropFailure] {
+  // (the shell made last is the one whose word the statements look at: the one that gives way)
+  let b = fc_side(false)
+  let a = fc_side(false)
+  let mut failed : Option[prop::PropFailure] = None
+  // (what is owed of the steps not made a list of yet: none said is every row)
+  let mut owed : Option[Array[(String, String)]] = Some([])
+  let mut theirs : Option[Array[(String, String)]] = Some([])
+  let add = fn(to : Option[Array[(String, String)]], more : Option[Array[(String, String)]]) -> Option[Array[(String, String)]] {
+    match (to, more) { (Some(x), Some(y)) => { let all = x.copy(); for k in y { all.push(k) }; Some(all) }; _ => None }
+  }
+  for at in 0..<steps.length() {
+    let s = steps[at]
+    a.step(s.cmd)
+    b.step(s.cmd)
+    owed = add(owed, a.says(s))
+    theirs = add(theirs, b.says(s))
+    let mut made : Option[String] = None
+    for stop in s.stops {
+      let (said, keys) = a.tried(stop.0, stop.1, owed)
+      match said {
+        Some(v) => { made = Some(v); break }
+        None => { owed = keys; CGW_STATS[if stop.1 { 1 } else { 0 }] += 1 }
+      }
+    }
+    // (a write nobody is told of is read at once: what is said of the next step alone stands on the list before it, and
+    // the one that gave way let go of that)
+    let untold = match s.cmd { FcCmd::Key(_, _, _) | FcCmd::Raw(_, _, _) | FcCmd::Moved(_, _, _) | FcCmd::Lost(_, _) | FcCmd::Older(_, _, _) => true; _ => false }
+    if s.hold && !untold && made.is_none() && at < steps.length() - 1 { continue }
+    let va = match made { Some(v) => v; None => a.list(owed) }
+    let vb = b.list(theirs)
+    owed = Some([])
+    theirs = Some([])
+    if va != vb { failed = Some(prop::failure("list_the_same", fc_differ(va, vb), step_index=at)); break }
+    let (ta, tb) = (a.drained(), b.drained())
+    if ta != tb { failed = Some(prop::failure("told_the_same", fc_differ(ta, tb), step_index=at)); break }
+    if at % 6 == 5 || at == steps.length() - 1 {
+      let kept = a.core.rows_memo
+      a.core.rows_memo = views::RowsMemo::new()
+      a.core.chats_windows.forget_made()
+      let fresh = a.list(None)
+      a.core.rows_memo = kept
+      if va != fresh { failed = Some(prop::failure("same_as_made_anew", fc_differ(va, fresh), step_index=at)); break }
+    }
+  }
+  a.shell.dispose()
+  b.shell.dispose()
+  failed
+}
+
+fn cgw_seeds(first : Int) -> Unit {
+  CGW_STATS[0] = 0
+  CGW_STATS[1] = 0
+  CGW_STATS[2] = 0
+  CGW_STATS[3] = 0
+  prop::check_commands("chats give way", prop::config(15, max_shrink_steps=200, first_seed=first), fn(rng : prop::Rng) -> Array[CgwStep] { cgw_steps(rng, 25) }, cgw_replay, cgw_show, simplify=Some(cgw_simpler))
+  cgw_must(CGW_STATS[0] > 40 && CGW_STATS[1] > 20, "lists gave way too seldom: " + CGW_STATS[0].to_string() + " and " + CGW_STATS[1].to_string())
+  cgw_must(CGW_STATS[2] > 0 && CGW_STATS[3] > 0, "too few gave way with rows marked: " + CGW_STATS[2].to_string() + ", stations " + CGW_STATS[3].to_string())
+}
+
+test "chats give way: over random steps, the list is the one never stopped (seeds 1..15)" { cgw_seeds(1) }
+
+test "chats give way: over random steps, the list is the one never stopped (seeds 16..30)" { cgw_seeds(16) }
+
+test "chats give way: over random steps, the list is the one never stopped (seeds 31..45)" { cgw_seeds(31) }
+
+/// Every place a making of the list after `then` stops at, one after another, each on a core as it was before it: what is
+/// made after is the list never stopped. How many places there were.
+fn cgw_every(name : String, before : Array[FcCmd], then : FcCmd, in_sql : Bool, cold : Bool) -> Int {
+  let ready = fn() -> FcSide {
+    let s = fc_side(false)
+    for c in before { s.step(c) }
+    let _ = s.list(None)
+    let _ = s.drained()
+    s.step(then)
+    if cold { s.core.rows_memo = views::RowsMemo::new(); s.core.chats_windows.forget_made() }
+    s
+  }
+  let whole = ready()
+  let want = whole.list(cgw_keys(then))
+  whole.shell.dispose()
+  let mut n = 1
+  let mut gave = 0
+  while true {
+    let s = ready()
+    let (said, keys) = s.tried(n, in_sql, cgw_keys(then))
+    let got = match said { Some(v) => v; None => { gave += 1; s.list(keys) } }
+    s.shell.dispose()
+    if got != want { panic(name + ", stopped at look " + n.to_string() + ": " + fc_differ(got, want)) }
+    // (none left: it was made whole)
+    if said.is_some() && !in_sql { break }
+    if in_sql && n > (if cold { 300 } else { 40 }) { break }
+    n += if in_sql && cold { 7 } else { 1 }
+  }
+  gave
+}
+
+test "chats give way: stopped at each place it looks, a row told" {
+  let nplaces = cgw_every("a row told", [FcCmd::Window(8)], FcCmd::Row(0, 2, 1, 1, 1, 0), false, false)
+  cgw_must(nplaces > 0, "places: " + nplaces.to_string())
+}
+
+test "chats give way: stopped at each place it looks, a pin that reads its counts again" {
+  let nplaces = cgw_every("a pin", [FcCmd::Window(8), FcCmd::Fold(8)], FcCmd::Act(1, 6, 1), false, false)
+  cgw_must(nplaces > 10, "places: " + nplaces.to_string())
+}
+
+test "chats give way: stopped at each place it looks, nothing held" {
+  let nplaces = cgw_every("nothing held", [FcCmd::Window(12), FcCmd::Open(0, 18)], FcCmd::Row(1, 3, 2, 0, 3, 0), false, true)
+  cgw_must(nplaces > 40, "places: " + nplaces.to_string())
+}
+
+test "chats give way: given up in its statements" {
+  let nstatements = cgw_every("nothing held", [FcCmd::Window(12)], FcCmd::Row(1, 3, 2, 0, 3, 0), true, true)
+  cgw_must(nstatements > 3, "statements: " + nstatements.to_string())
+  for c in [FcCmd::Raw(0, 2, 0), FcCmd::Moved(0, 2, 1), FcCmd::Lost(0, 2)] {
+    let nheld = cgw_every("held", [FcCmd::Window(12)], c, true, false)
+    cgw_must(nheld > 0, fc_show(c) + ", statements: " + nheld.to_string())
+  }
+}

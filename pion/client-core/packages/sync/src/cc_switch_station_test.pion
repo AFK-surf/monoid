@@ -2,6 +2,7 @@
 // local dismissal (`chat.dismissSwitchStation`), and ops wiring (`session.handoff`, `session.unlockAuto`,
 // `session.handoffBatch`, `station.switchableChats`).
 
+import "account_rules"
 import "base_codec"
 import "effect"
 import "i18n"
@@ -254,20 +255,23 @@ test "switch_station: healthy peer ranks ahead of blocked and quota-exhausted pe
     base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
     _ => panic("bad singular_rt")
   }
-  sws_must(profile_list_fit(p_blocked, "claude", "claude-sonnet-4-6", now_ms).is_none(), "blocked excluded")
-  sws_must(profile_list_fit(p_spent, "claude", "claude-sonnet-4-6", now_ms).is_none(), "100% future reset excluded")
-  sws_must(profile_list_fit(p_trouble, "claude", "claude-sonnet-4-6", now_ms).is_none(), "trouble excluded")
-  sws_must(sws_fit(profile_list_fit(p_reset, "claude", "claude-sonnet-4-6", now_ms)) == Some((0, "ready")), "past reset ready")
-  sws_must(match profile_list_fit(p_reset, "claude", "claude-sonnet-4-6", now_ms) { Some(f) => f.profile == "pr" && f.left == Some(100.0); None => false }, "its account named, whole again")
-  sws_must(profile_list_fit(p_other_rt, "claude", "claude-sonnet-4-6", now_ms).is_none(), "unrelated runtime excluded")
-  sws_must(profile_list_fit(p_other_model, "claude", "claude-sonnet-4-6", now_ms).is_none(), "same runtime without requested model excluded")
-  sws_must(sws_fit(profile_list_fit(p_cross_rt, "claude", "claude-sonnet-4-6", now_ms)) == Some((1, "compatible")), "cross-runtime supporting model is compatible")
-  sws_must(profile_list_fit(p_cross_rt, "acp", "claude-sonnet-4-6", now_ms).is_none(), "acp does not cross-runtime match")
-  sws_must(profile_list_fit(p_disabled_model, "claude", "claude-sonnet-4-6", now_ms).is_none(), "disabledModels excluded")
-  sws_must(profile_list_fit(p_other_ws, "claude", "claude-sonnet-4-6", now_ms, ws="ws-here").is_none(), "other workspace profile excluded")
-  sws_must(sws_fit(profile_list_fit(p_other_ws, "claude", "claude-sonnet-4-6", now_ms, ws="ws-other")) == Some((0, "ready")), "matching workspace profile ready")
-  sws_must(sws_fit(profile_list_fit(p_singular_rt, "agy", "gemini-4-neon", now_ms)) == Some((0, "ready")), "singular runtime + check.models ready")
-  sws_must(profile_list_fit(p_singular_rt, "claude", "claude-sonnet-4-6", now_ms).is_none(), "singular runtime mismatch excluded")
+  let fit_of = fn(ps : Array[base_codec::Json], rt : String, md : String, now : Double, ws : String) -> Option[account_rules::SwitchFit] {
+    account_rules::profile_list_fit(ps, rt, md, now, present::profile_quota, present::team_refuses, ws~)
+  }
+  sws_must(fit_of(p_blocked, "claude", "claude-sonnet-4-6", now_ms, "").is_none(), "blocked excluded")
+  sws_must(fit_of(p_spent, "claude", "claude-sonnet-4-6", now_ms, "").is_none(), "100% future reset excluded")
+  sws_must(fit_of(p_trouble, "claude", "claude-sonnet-4-6", now_ms, "").is_none(), "trouble excluded")
+  sws_must(sws_fit(fit_of(p_reset, "claude", "claude-sonnet-4-6", now_ms, "")) == Some((0, "ready")), "past reset ready")
+  sws_must(match fit_of(p_reset, "claude", "claude-sonnet-4-6", now_ms, "") { Some(f) => f.profile == "pr" && f.left == Some(100.0); None => false }, "its account named, whole again")
+  sws_must(fit_of(p_other_rt, "claude", "claude-sonnet-4-6", now_ms, "").is_none(), "unrelated runtime excluded")
+  sws_must(fit_of(p_other_model, "claude", "claude-sonnet-4-6", now_ms, "").is_none(), "same runtime without requested model excluded")
+  sws_must(sws_fit(fit_of(p_cross_rt, "claude", "claude-sonnet-4-6", now_ms, "")) == Some((1, "compatible")), "cross-runtime supporting model is compatible")
+  sws_must(fit_of(p_cross_rt, "acp", "claude-sonnet-4-6", now_ms, "").is_none(), "acp does not cross-runtime match")
+  sws_must(fit_of(p_disabled_model, "claude", "claude-sonnet-4-6", now_ms, "").is_none(), "disabledModels excluded")
+  sws_must(fit_of(p_other_ws, "claude", "claude-sonnet-4-6", now_ms, "ws-here").is_none(), "other workspace profile excluded")
+  sws_must(sws_fit(fit_of(p_other_ws, "claude", "claude-sonnet-4-6", now_ms, "ws-other")) == Some((0, "ready")), "matching workspace profile ready")
+  sws_must(sws_fit(fit_of(p_singular_rt, "agy", "gemini-4-neon", now_ms, "")) == Some((0, "ready")), "singular runtime + check.models ready")
+  sws_must(fit_of(p_singular_rt, "claude", "claude-sonnet-4-6", now_ms, "").is_none(), "singular runtime mismatch excluded")
   // End-to-end target filtering & ordering: st2 (Alpha, exhausted) excluded, st4 (Cedar, unloaded profiles) excluded, st5 (Delta, unrelated runtime) excluded, st6 (Echo, cross-runtime compatible) behind st3 (Beta, ready).
   let rt = effect::Runtime::new()
   let st = FileStation::new()
@@ -336,7 +340,7 @@ test "switch_station: a Node station neither offers the switch nor is offered as
   sws_must(to_node.contains("\"stationAuto\":false") && !to_node.contains("\"switchStation\""), "a Node peer is no target: " + to_node)
 }
 
-fn sws_fit(fit : Option[SwitchFit]) -> Option[(Int, String)] {
+fn sws_fit(fit : Option[account_rules::SwitchFit]) -> Option[(Int, String)] {
   match fit { Some(f) => Some((f.rank, f.fit)); None => None }
 }
 

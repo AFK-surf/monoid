@@ -159,12 +159,12 @@ test "stream wants: scopes, changing membership, passive host readings and Hub s
   let _ = c.membership.bind_station(CH_WS_B, "bare")
   ch_must(!c.station_wants_rates("bare"), "quarantined")
   let hub = protocol::Topic::{ name: "hub", params: [("scope", base_codec::json_str(CH_WS))] }
-  let raw = protocol::Topic::{ name: "hubNet", params: [("scope", base_codec::json_str(CH_WS)), ("workspace", base_codec::json_str(CH_WS_B))] }
+  let raw = protocol::Topic::{ name: "hub", params: [("scope", base_codec::json_str(CH_WS_B))] }
   let _ = c.router.handle(lifetime_sub(9L, raw))
   c.runtime_chat_held(8L, Some(hub))
   c.runtime_chat_held(7L, Some(raw))
   c.hub_samplers_again()
-  ch_must(c.hub_wanted(CH_WS) && !c.hub_wanted(CH_WS_B), "only the row")
+  ch_must(c.hub_wanted(CH_WS) && c.hub_wanted(CH_WS_B), "both rows")
   let entries = c.hub_connects.hub_samplers
   ch_must(entries.get(CH_WS_B).unwrap_or(-1L) < entries.get(CH_WS).unwrap_or(-1L) && entries.length() == 2, "router before runtime")
   c.hub_samplers_again()
