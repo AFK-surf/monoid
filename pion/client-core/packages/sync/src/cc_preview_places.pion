@@ -1,0 +1,135 @@
+// How many previews of one station go at once (`station.preview`), the rest waiting here in the order they were asked.
+// Every request to a station, a message's too, shares one connection that takes 100 at a time: a page asking for
+// hundreds of files at once left none for the others. A station takes 32 previews at a time from everyone and refuses
+// more as busy, so this stays under it: one it is still letting go of never has the next refused.
+//
+// As on the station, an answer that stays open (an event stream, a page's hot reload over one) keeps its place until it
+// ends. A preview's WebSocket (`preview.socket`) takes none, here or there.
+
+import "effect"
+
+/// How many of a station's previews go at once.
+let PREVIEW_AT_ONCE : Int = 24
+
+/// How long one waits for a place before it is answered as timed out.
+let PREVIEW_WAIT_MS : Int = 30000
+
+/// The previews of one station: how many go, and those that wait, oldest first.
+struct PreviewPlaces {
+  mut going : Int
+  /// Places are being handed on: one given back meanwhile is handed on by that loop, never from inside it.
+  mut handing : Bool
+  mut waiting : Array[PreviewPlace]
+}
+
+/// One preview's place: waiting, then held, then let go of, each once.
+struct PreviewPlace {
+  /// What begins it, forgotten once it did or will not (it reaches back to its place).
+  mut begin : Option[() -> Unit]
+  mut held : Bool
+  mut over : Bool
+  /// Its deadline while it waits.
+  mut timer : Option[effect::Fiber[Unit]]
+}
+
+/// Takes a place for a preview of station `st`: `begin` is called once it has one, at once where there is room, or
+/// `late` after `PREVIEW_WAIT_MS` without. It is given back by `preview_place_end`, however the preview ends.
+fn ClientCore::preview_place(self : ClientCore, st : String, begin : () -> Unit, late : () -> Unit) -> PreviewPlace {
+  let places = match self.station_cards.preview_places.get(st) {
+    Some(p) => p
+    None => {
+      let p = PreviewPlaces::{ going: 0, handing: false, waiting: [] }
+      self.station_cards.preview_places.set(st, p)
+      p
+    }
+  }
+  let place = PreviewPlace::{ begin: None, held: false, over: false, timer: None }
+  if places.going < PREVIEW_AT_ONCE && places.waiting.length() == 0 {
+    places.going += 1
+    place.held = true
+    begin()
+    return place
+  }
+  place.begin = Some(begin)
+  places.waiting.push(place)
+  place.timer = Some(self.rt.fork_quiet_named("preview place:" + st, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    effect::sleep_k(PREVIEW_WAIT_MS, fn(ex : effect::Exit[Unit]) -> Unit {
+      if ex is effect::Exit::Succeeded(_) && !place.held && !place.over {
+        place.timer = None
+        self.preview_place_end(st, place)
+        late()
+      }
+      k(ex)
+    })
+  }))
+  place
+}
+
+/// Gives a place back, or stops waiting for one: the oldest that waits takes it.
+fn ClientCore::preview_place_end(self : ClientCore, st : String, place : PreviewPlace) -> Unit {
+  if place.over {
+    return
+  }
+  place.over = true
+  place.begin = None
+  place.stop_timer()
+  guard self.station_cards.preview_places.get(st) is Some(places) else { return }
+  if !place.held {
+    let kept : Array[PreviewPlace] = []
+    for w in places.waiting {
+      if !w.over { kept.push(w) }
+    }
+    places.waiting = kept
+    return
+  }
+  places.going -= 1
+  if places.handing { return }
+  // (one begun may end at once, its link gone: a loop, so that a long queue never nests)
+  places.handing = true
+  while places.going < PREVIEW_AT_ONCE && places.waiting.length() > 0 {
+    let next = places.waiting[0]
+    let _ = places.waiting.remove(0)
+    places.going += 1
+    next.held = true
+    next.stop_timer()
+    match next.begin {
+      Some(begin) => {
+        next.begin = None
+        begin()
+      }
+      None => ()
+    }
+  }
+  places.handing = false
+  if places.going == 0 { self.station_cards.preview_places.remove(st) }
+}
+
+/// As the session stops: every one that waits is let go of, nothing begun and nothing said.
+fn ClientCore::preview_places_let_go(self : ClientCore) -> Unit {
+  let waiting : Array[PreviewPlace] = []
+  for st in self.station_cards.preview_places.keys() {
+    match self.station_cards.preview_places.get(st) {
+      Some(places) => {
+        for w in places.waiting { waiting.push(w) }
+        places.waiting = []
+      }
+      None => ()
+    }
+  }
+  self.station_cards.preview_places.clear()
+  for w in waiting {
+    w.over = true
+    w.begin = None
+    w.stop_timer()
+  }
+}
+
+fn PreviewPlace::stop_timer(self : PreviewPlace) -> Unit {
+  match self.timer {
+    Some(f) => {
+      self.timer = None
+      f.interrupt()
+    }
+    None => ()
+  }
+}
