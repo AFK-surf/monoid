@@ -67,6 +67,7 @@ pub fn storage_manifest() -> Array[StorageEntry] {
     manifest_entry("app", StorageClass::Authoritative, "the station's release"),
     manifest_entry("app.before-replace", StorageClass::BoundedEphemeral, "official release backup kept before local replacement", reclaim=Some("removed on official update or stillfail replace --revert")),
     manifest_entry("bundled", StorageClass::Authoritative, "the station's release the desktop app carries, unpacked, where the app runs the station itself"),
+    manifest_entry("service", StorageClass::Authoritative, "what launchd starts, named as macOS is to show it"),
     manifest_entry("node", StorageClass::Authoritative, "the station's Node", max_age_ms=Some(NODE_PART_MS), reclaim=Some("Upkeep staleNodeParts")),
     manifest_entry("bin", StorageClass::Authoritative, "commands installed for the station"),
     manifest_entry("ca", StorageClass::Authoritative, "certificates the station trusts"),

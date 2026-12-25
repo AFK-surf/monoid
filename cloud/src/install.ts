@@ -255,6 +255,11 @@ product=stillfail reverse=fail.still product_name=still.fail
 case "$origin" in
 __PRODUCTS__
 esac
+# What macOS calls the station's service in 登录项与扩展 and its notice: the name of the file it starts. The product's, of the
+# cloud it is, a station gone on with from another's too; none for the first product, whose file is named so already.
+# (The rescue daemon is signed: macOS shows its maker, and a new name could cost it what a person allowed it.)
+launch_name=""
+[ "$product" = stillfail ] || launch_name=$product
 # Whether a product's own home ($1 its id, the rest its services' names) is, or was, a station's: what the desktop app
 # looks for (pion/app/native/station_home.h, local_dir_has_station of its hosts), so the two never pick different homes.
 has_station() {
@@ -405,6 +410,7 @@ rescue_plist="$HOME/Library/LaunchAgents/$rescue_label.plist"
 rescue_unit="$product-rescue.service"
 rescue_dir="$data/rescue"
 rescue_bin="$rescue_dir/bin/current/stillfail-rescue"
+launch_dir="$data/service"
 # Every directory the install writes in is checked before anything is downloaded or joined: one a sudo made root's
 # (~/.config after a \`sudo\` command made it, mkdir's "Permission denied" at the service once the machine had joined,
 # 2026-11-17) stops it here with the command that gives it back. Not run as root instead: the station is the user's,
@@ -943,16 +949,30 @@ prune_node() {
 # the station (whose PATH is this), it would otherwise grow with every update.
 # In WSL, none of Windows' (a Windows npm's \`claude\` there would run Windows' Node).
 agent_path=$(printf '%s' "$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH:/usr/bin:/bin" | tr ':' '\n' | awk -v wsl="$wsl" 'NF && !(wsl && index($0, "/mnt/") == 1) && !seen[$0]++' | paste -sd: -)
-# The service's definition, as this release has it: written below, and compared with the one running now.
-if use_launchd; then
-  service_file="$plist"
-  cat > "$tmp/service" <<PLIST
+# Whether the station's service is to start by the product's name (the file $launch_dir/$launch_name) rather than the
+# release's own command: a new one, one that does already, and one allowed in 登录项与扩展 (1, macOS's word). macOS keeps
+# a new record, allowed, for a new name, so one a person turned off there keeps the name it has, running or not: this
+# never turns it on again.
+named_launch() {
+  [ -n "$launch_name" ] && { [ ! -f "$plist" ] || grep -qF "<string>$(xml "$launch_dir/$launch_name")</string>" "$plist" || [ "$(osascript -l JavaScript -e 'function run(a) { ObjC.import("ServiceManagement"); return $.SMAppService.statusForLegacyURL($.NSURL.fileURLWithPath(a[0])) }' "$plist" 2>/dev/null)" = 1 ]; }
+}
+# A plist put in place whole, or the one before left as it is (a full disk, the power gone).
+put_plist() {
+  # (one kept elsewhere, a link: written where it is)
+  if [ -L "$2" ]; then cat "$1" > "$2"; return; fi
+  pp_part="$(dirname "$2")/.$(basename "$2").$$"
+  if cp "$1" "$pp_part" 2>/dev/null && cmp -s "$1" "$pp_part" && { sync || true; } && mv -f "$pp_part" "$2"; then return 0; fi
+  rm -f "$pp_part"
+  return 1
+}
+station_plist() {
+  cat <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
     <key>Label</key><string>$label</string>
-    <key>ProgramArguments</key><array><string>$(xml "$app/bin/stillfail")</string><string>start</string></array>
+    <key>ProgramArguments</key><array><string>$(xml "$1")</string><string>start</string></array>
     <key>EnvironmentVariables</key><dict><key>PATH</key><string>$(xml "$agent_path")</string><key>STILLFAIL_DATA</key><string>$(xml "$data")</string></dict>
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><true/>
@@ -961,6 +981,48 @@ if use_launchd; then
 </dict>
 </plist>
 PLIST
+}
+# The script the station's service starts by the product's name, there and able to run before any plist says it. It
+# becomes the release's command (exec: the same process, arguments and environment), found from where it is itself.
+put_launcher() {
+  pl_part="$launch_dir/.$launch_name.$$"
+  cat > "$tmp/launcher" <<'LAUNCHER' || return 1
+#!/bin/sh
+# Started by launchd: macOS shows the service by this file's name.
+service=\${0%/*}
+exec "\${service%/*}/app/bin/stillfail" "$@"
+LAUNCHER
+  [ ! -x "$station_program" ] || ! cmp -s "$tmp/launcher" "$station_program" || return 0
+  if mkdir -p "$launch_dir" 2>/dev/null && cp "$tmp/launcher" "$pl_part" 2>/dev/null && chmod 755 "$pl_part" && cmp -s "$tmp/launcher" "$pl_part" && [ -x "$pl_part" ] && { sync || true; } && mv -f "$pl_part" "$station_program"; then return 0; fi
+  rm -f "$pl_part"
+  return 1
+}
+# With no such script, the service starts the release's own command as before; the next update tries again.
+ready_launcher() {
+  [ "$station_program" != "$app/bin/stillfail" ] || return 0
+  put_launcher && return 0
+  station_program="$app/bin/stillfail"
+  cp "$tmp/service.unnamed" "$tmp/service"
+}
+# A station that goes on running (handed over, or on this release already) has its service named in its plist alone:
+# launchd reads it at the next start, macOS shows the name at once. Its PATH stays the one it has.
+name_station() {
+  use_launchd && [ -f "$plist" ] || return 0
+  ready_launcher || return 0
+  [ "$station_program" != "$app/bin/stillfail" ] || return 0
+  NS_OLD="<string>$(xml "$app/bin/stillfail")</string>" NS_NEW="<string>$(xml "$station_program")</string>" awk '
+    BEGIN { old = ENVIRON["NS_OLD"]; new = ENVIRON["NS_NEW"] }
+    !done && (at = index($0, old)) { $0 = substr($0, 1, at - 1) new substr($0, at + length(old)); done = 1 }
+    { print }' "$plist" > "$tmp/service.named" || return 0
+  cmp -s "$tmp/service.named" "$plist" || put_plist "$tmp/service.named" "$plist" || true
+}
+# The service's definition, as this release has it: written below, and compared with the one running now.
+if use_launchd; then
+  service_file="$plist"
+  station_program="$app/bin/stillfail"
+  if named_launch; then station_program="$launch_dir/$launch_name"; fi
+  station_plist "$station_program" > "$tmp/service"
+  station_plist "$app/bin/stillfail" > "$tmp/service.unnamed"
 elif user_systemd; then
   service_file="$unit_dir/$unit"
   # KillMode=process: stopping the service stops the station, not the jobs it runs (the next one takes them up).
@@ -1171,8 +1233,10 @@ if [ -f "$station_json" ]; then
 fi
 # The service's definition, less its PATH and the name it is shown by: what makes a service "changed".
 without_path() { sed -e 's#<key>PATH</key><string>[^<]*</string>##' -e '/^Environment=PATH=/d' -e '/^Description=/d' "$1"; }
+same_definition() { [ -f "$1" ] && [ "$(without_path "$1")" = "$(without_path "$service_file")" ]; }
+# (one that differs in the name it starts by alone is not changed: name_station)
 # (another product's service beside it for the same data is a change too: taken away by a restart)
-same_service() { [ -z "$dup_products" ] && { [ -z "$service_file" ] || { [ -f "$service_file" ] && [ "$(without_path "$tmp/service")" = "$(without_path "$service_file")" ]; }; }; }
+same_service() { [ -z "$dup_products" ] && { [ -z "$service_file" ] || { [ -f "$service_file" ] && { same_definition "$tmp/service" || { [ -n "$launch_name" ] && same_definition "$tmp/service.unnamed"; }; }; }; }; }
 # Whether this runs inside the station: the station among the processes it comes from (an agent's turn, a job).
 inside_station() {
   p=$$
@@ -1583,6 +1647,7 @@ fi
 
 # Already on this release, and running as its service would: nothing to do (unless locally replaced).
 if [ -n "$pid" ] && started_ready "$(said startedAt)" && [ ! -f "$app/OVERRIDE" ] && [ -f "$app/VERSION" ] && cmp -s "$tmp/stillfail/VERSION" "$app/VERSION" && same_service; then
+  name_station
   ensure_rescue
   cp "$tmp/stillfail/CHANNEL" "$app/CHANNEL" 2>/dev/null || true
   echo "${say("cloud.install.upToDate", { version: '$(cut -c1-7 "$app/VERSION")' })}"
@@ -1801,7 +1866,7 @@ rollback_restart() {
     rb_start_ok=yes
     if use_launchd; then
       if [ -n "$had_prev_service" ] && [ -f "$tmp/service.old" ]; then
-        cp "$tmp/service.old" "$plist" || rb_start_ok=""
+        put_plist "$tmp/service.old" "$plist" || rb_start_ok=""
         launchctl enable "gui/$(id -u)/$label" 2>/dev/null || true
         rb_boot=""
         for _ in 1 2 3 4 5; do launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null && { rb_boot=yes; break; }; sleep 1; done
@@ -1973,10 +2038,11 @@ wait_station_ready() {
 }
 
 if [ -n "$handed" ]; then
+  name_station
   ensure_rescue
 elif use_launchd; then
   mkdir -p "$(dirname "$plist")" || rollback_restart "failed to create LaunchAgents directory"
-  if ! cp "$tmp/service" "$plist"; then
+  if ! ready_launcher || ! put_plist "$tmp/service" "$plist"; then
     rollback_restart "failed to write LaunchAgent plist"
   fi
   service_written=yes

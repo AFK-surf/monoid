@@ -215,6 +215,7 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   { name: "app", class: "authoritative", what: "the station's release" },
   { name: "app.before-replace", class: "bounded-ephemeral", what: "official release backup kept before local replacement (stillfail replace)", reclaim: "removed on official update or stillfail replace --revert" },
   { name: "bundled", class: "authoritative", what: "the station's release the desktop app carries, unpacked, where the app runs the station itself (the ones before it removed as it unpacks)" },
+  { name: "service", class: "authoritative", what: "what launchd starts, named as macOS is to show it (cloud/src/install.ts put_launcher)" },
   { name: "node", class: "authoritative", what: "the station's Node (its half-done downloads, .part-*, held by Upkeep)", maxAgeMs: NODE_PART_MS, reclaim: "Upkeep staleNodeParts" },
   { name: "bin", class: "authoritative", what: "commands installed for the station" },
   { name: "ca", class: "authoritative", what: "certificates the station trusts" },
