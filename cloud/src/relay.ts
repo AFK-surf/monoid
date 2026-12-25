@@ -125,6 +125,9 @@ export class RelayBudget extends DurableObject<Env> {
       q.bytes += counters.bytes - seen.bytes;
       q.frames = (q.frames ?? 0) + counters.frames - seen.frames;
       q.seen = counters;
+    } else if (result.status === "stopped") {
+      // A stopped container has no live process; when it starts again, its counters start at zero.
+      q.seen = { bytes: 0, frames: 0, accepts: 0, disconnects: 0 };
     }
     return result;
   }
@@ -159,6 +162,9 @@ export class RelayBudget extends DurableObject<Env> {
       // Dropping every connection keeps reconnects from spending past the budget; admit() refuses them until tomorrow.
       this.pending = [];
       await this.env.RELAY.getByName("primary").destroy();
+      const after = this.load();
+      after.seen = { bytes: 0, frames: 0, accepts: 0, disconnects: 0 };
+      this.ctx.storage.kv.put("quota", after);
       return;
     }
     if (read.status === "ok") {

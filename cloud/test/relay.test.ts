@@ -412,3 +412,118 @@ test("a genuinely stopped or idle container clears the budget alarm instead of l
     await h.close();
   }
 });
+
+test("cold-start traffic from a stopped relay container is counted on the first poll", async () => {
+  const h = await harness({ noGoogle: true });
+  try {
+    const relays: any = await h.mf.getDurableObjectNamespace("RELAY", "relay");
+    const budgets: any = await h.mf.getDurableObjectNamespace("RELAY_BUDGET", "relay");
+    const relay = relays.get(relays.idFromName("primary"));
+    const budget = budgets.get(budgets.idFromName("primary"));
+    const mib = 1024 ** 2;
+
+    // Container starts stopped before any read has populated q.seen.
+    await relay.stopProcess();
+    const response = await h.fetch("/relay", { headers: upgrade });
+    assert.equal(response.status, 101);
+    response.webSocket!.accept();
+
+    await relay.carried(100 * mib, 500);
+    await budget.poll();
+    const stats = await budget.statistics();
+    assert.equal(stats.bytes, 100 * mib);
+    assert.equal(stats.frames, 500);
+    response.webSocket!.close();
+  } finally {
+    await h.close();
+  }
+});
+
+test("traffic after a stopped relay container restarts is counted in full even past the prior baseline", async () => {
+  const h = await harness({ noGoogle: true });
+  try {
+    const relays: any = await h.mf.getDurableObjectNamespace("RELAY", "relay");
+    const budgets: any = await h.mf.getDurableObjectNamespace("RELAY_BUDGET", "relay");
+    const relay = relays.get(relays.idFromName("primary"));
+    const budget = budgets.get(budgets.idFromName("primary"));
+    const mib = 1024 ** 2;
+
+    const first = await h.fetch("/relay", { headers: upgrade });
+    assert.equal(first.status, 101);
+    first.webSocket!.accept();
+    await relay.carried(200 * mib, 1000);
+    await budget.poll();
+    assert.equal((await budget.statistics()).bytes, 200 * mib);
+    assert.equal((await budget.statistics()).frames, 1000);
+
+    // Container sleeps or restarts cleanly, resetting in-memory counters to zero.
+    await relay.stopProcess();
+
+    // Next connection observes the stopped container via admit(), then boots a fresh process starting at zero.
+    const second = await h.fetch("/relay", { headers: upgrade });
+    assert.equal(second.status, 101);
+    second.webSocket!.accept();
+
+    // New process carries more than the dead process's last seen counters before the next poll.
+    await relay.carried(300 * mib, 2000);
+    await budget.poll();
+    const stats = await budget.statistics();
+    assert.equal(stats.bytes, 500 * mib);
+    assert.equal(stats.frames, 3000);
+    second.webSocket!.close();
+  } finally {
+    await h.close();
+  }
+});
+
+test("a stopped relay container clears stale open-connection baseline so later read errors do not loop alarms", async () => {
+  const h = await harness({ noGoogle: true });
+  try {
+    const relays: any = await h.mf.getDurableObjectNamespace("RELAY", "relay");
+    const budgets: any = await h.mf.getDurableObjectNamespace("RELAY_BUDGET", "relay");
+    const relay = relays.get(relays.idFromName("primary"));
+    const budget = budgets.get(budgets.idFromName("primary"));
+
+    const first = await h.fetch("/relay", { headers: upgrade });
+    assert.equal(first.status, 101);
+    first.webSocket!.accept();
+    await budget.poll();
+    assert.notEqual(await budget.alarmAt(), null);
+
+    // Container stops with an open connection still recorded in q.seen; poll sees stopped and clears alarm + baseline.
+    await relay.stopProcess();
+    await budget.poll();
+    assert.equal(await budget.alarmAt(), null);
+
+    // Even if the container wakes idle (e.g. /ping) and a scrape fails, dead process accepts must not reschedule alarms.
+    await relay.startIdle();
+    await relay.failReads(1);
+    await budget.poll();
+    assert.equal(await budget.alarmAt(), null);
+    assert.deepEqual((await budget.statistics()).seen, { bytes: 0, frames: 0, accepts: 0, disconnects: 0 });
+  } finally {
+    await h.close();
+  }
+});
+
+test("exhausting the budget resets the seen counter baseline after destroying the relay container", async () => {
+  const h = await harness({ noGoogle: true });
+  try {
+    const relays: any = await h.mf.getDurableObjectNamespace("RELAY", "relay");
+    const budgets: any = await h.mf.getDurableObjectNamespace("RELAY_BUDGET", "relay");
+    const relay = relays.get(relays.idFromName("primary"));
+    const budget = budgets.get(budgets.idFromName("primary"));
+
+    const response = await h.fetch("/relay", { headers: upgrade });
+    assert.equal(response.status, 101);
+    response.webSocket!.accept();
+    await budget.poll();
+
+    await relay.carried(LIMITS.bytesPerDay, 1000);
+    await budget.poll();
+    assert.equal(await relay.destroyCount(), 1);
+    assert.deepEqual((await budget.statistics()).seen, { bytes: 0, frames: 0, accepts: 0, disconnects: 0 });
+  } finally {
+    await h.close();
+  }
+});
