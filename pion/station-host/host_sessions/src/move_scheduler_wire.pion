@@ -467,6 +467,70 @@ fn MoveHandle::resolve_scheduled_chat_keys(
   }
 }
 
+// Local dependency check for whole-station `skipModules` (connects, repos, vault), matching Node `chats.ts:145-161`.
+fn chat_skip_reason_local(
+  data : String,
+  home : String,
+  ws : String,
+  to : String,
+  lang : host_upkeep::Words,
+  db : sql_db::Db,
+  keys : Array[String],
+  skip_connects : Bool,
+  skip_repos : Bool,
+  skip_vault : Bool,
+  moved_repos : Array[String],
+  moved_vaults : Array[String],
+) -> Option[String] {
+  if skip_connects {
+    for k in keys {
+      match db.first("SELECT COALESCE(connect,'') AS connect FROM sessions WHERE key=?1", [base_codec::json_str(k)]) {
+        Ok(Some(r)) => {
+          let c = text_column(r, "connect")
+          if c != "" && c != "ember" && c != "chat" && local_non_routed_connect_in_ws(data, home, ws, c) {
+            return Some(lang.tr("station.move.why.moduleSkipped", [("need", lang.tr("station.move.module.connects", []))]))
+          }
+        }
+        Ok(None) => ()
+        Err(e) => return Some(e.message)
+      }
+    }
+  }
+  if skip_repos {
+    let prefix = ws + "\n" + to + "\n"
+    for k in keys {
+      match db.first("SELECT COALESCE(workspace,'') AS workspace FROM sessions WHERE key=?1", [base_codec::json_str(k)]) {
+        Ok(Some(r)) => {
+          let wd = text_column(r, "workspace")
+          for entry in host_upkeep::workspace_repo_entries(wd) {
+            let (repo_id, _, _) = entry
+            if !(to != "" && moved_repos.contains(prefix + repo_id)) {
+              return Some(lang.tr("station.move.why.moduleSkipped", [("need", lang.tr("station.move.module.repos", []))]))
+            }
+          }
+        }
+        Ok(None) => ()
+        Err(e) => return Some(e.message)
+      }
+    }
+  }
+  if skip_vault {
+    for k in keys {
+      match host_upkeep::chat_needs(db, ws, k) {
+        Ok(needs) => {
+          for v in needs {
+            if !moved_vaults.contains(v) {
+              return Some(lang.tr("station.move.why.moduleSkipped", [("need", lang.tr("station.move.module.vault", []))]))
+            }
+          }
+        }
+        Err(e) => return Some(e)
+      }
+    }
+  }
+  None
+}
+
 fn MoveHandle::build_scheduled_move_modules(
   self : MoveHandle,
   w : World,
@@ -496,6 +560,8 @@ fn MoveHandle::build_scheduled_move_modules(
   extra_stopped : Array[base_codec::Json],
   extra_failures : Array[base_codec::Json],
   moved_connects~ : Array[String] = [],
+  skip_connects~ : Bool = false,
+  skip_repos~ : Bool = false,
   skip_vault~ : Bool = false,
   skip_jobs~ : Bool = false,
   skip_accounts~ : Bool = false,
@@ -564,8 +630,18 @@ fn MoveHandle::build_scheduled_move_modules(
     noop_move_module("chats", ["accounts"],
       fn(_ws : String, _to : String) -> Result[Array[station_replica::MoveItem], String] {
         let items = build_chat_move_items(data, home, ws, lang, chat_keys, peer_accounts, peer_accounts_err, here=here_id, w=Some(w))?
-        if whole && (skip_accounts || skip_vault) {
+        if whole && (skip_accounts || skip_connects || skip_repos || skip_vault) {
           let out : Array[station_replica::MoveItem] = []
+          let moved_repos = if skip_repos { host_upkeep::move_repos_moved_load(data) } else { [] }
+          let moved_vaults = if skip_vault { host_upkeep::move_vault_moved_load(data) } else { [] }
+          let local_db : Result[sql_db::Db, String] = if skip_connects || skip_repos || skip_vault {
+            match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+              Ok(db) => Ok(db)
+              Err(e) => Err(e.message)
+            }
+          } else {
+            Err("")
+          }
           for it in items {
             if it.cannot is Some(_) {
               out.push(it)
@@ -588,30 +664,10 @@ fn MoveHandle::build_scheduled_move_modules(
                 }
               }
             }
-            if skip_why is None && skip_vault {
-              let moved_vaults = host_upkeep::move_vault_moved_load(data)
-              match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
-                Ok(db) => {
-                  for k in keys {
-                    match host_upkeep::chat_needs(db, ws, k) {
-                      Ok(needs) => {
-                        for v in needs {
-                          if !moved_vaults.contains(v) {
-                            skip_why = Some(lang.tr("station.move.why.moduleSkipped", [("need", lang.tr("station.move.module.vault", []))]))
-                            break
-                          }
-                        }
-                      }
-                      Err(e) => {
-                        skip_why = Some(e)
-                        break
-                      }
-                    }
-                    if skip_why is Some(_) { break }
-                  }
-                  db.close()
-                }
-                Err(e) => skip_why = Some(e.message)
+            if skip_why is None && (skip_connects || skip_repos || skip_vault) {
+              skip_why = match local_db {
+                Ok(db) => chat_skip_reason_local(data, home, ws, to, lang, db, keys, skip_connects, skip_repos, skip_vault, moved_repos, moved_vaults)
+                Err(e) => Some(e)
               }
             }
             match skip_why {
@@ -619,6 +675,7 @@ fn MoveHandle::build_scheduled_move_modules(
               None => out.push(it)
             }
           }
+          match local_db { Ok(db) => db.close(); Err(_) => () }
           Ok(out)
         } else {
           Ok(items)
@@ -798,6 +855,7 @@ fn MoveHandle::run_scheduled_go(
   let skip_accounts = whole && skip_modules.contains("accounts")
   let skip_connects = whole && skip_modules.contains("connects")
   let skip_chats = whole && skip_modules.contains("chats")
+  let skip_repos = whole && skip_modules.contains("repos")
   let skip_jobs = whole && skip_modules.contains("jobs")
   let skip_vault = whole && skip_modules.contains("vault")
   let eff_mod = if whole { "" } else if module == "" { "chats" } else { module }
@@ -856,6 +914,8 @@ fn MoveHandle::run_scheduled_go(
     eff_with_needs, arrive_stopped, ask_history, history, wait_busy,
     peer_accounts, peer_accounts_err, chat_keys, moved_state, lent, extra_done, extra_stopped, extra_failures,
     moved_connects=moved_non_routed,
+    skip_connects=skip_connects,
+    skip_repos=skip_repos,
     skip_vault=skip_vault,
     skip_jobs=skip_jobs,
     skip_accounts=skip_accounts,

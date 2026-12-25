@@ -753,7 +753,7 @@ fn count_move_summary_items(res : base_codec::Json, skip_modules : Array[String]
       for pair in entries {
         let (mid, m) = pair
         if skip_modules.contains(mid) { continue }
-        for k in ["here", "moving", "stopped", "failed", "cannot"] {
+        for k in ["here", "moving", "stopped", "failed"] {
           match base_codec::json_get(m, k) {
             Some(Num(n, _)) => total = total + n.to_int()
             _ => ()
