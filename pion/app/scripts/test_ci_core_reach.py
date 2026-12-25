@@ -784,7 +784,10 @@ class InputsTest(unittest.TestCase):
         self.assertNotIn("hunter2", json.dumps(self.told()))
 
     def test_tells_nothing_where_one_cannot_be_told(self):
-        for env in ({"PIONC": None}, {"PIONC": "/missing"}, {"CC": None}, {"ImageVersion": None}, {"ImageOS": ""}):
+        # (beside the missing compiler stand its backend and its library, which are not to pass for it)
+        with self.assertRaisesRegex(ValueError, "no compiler at"):
+            self.told(PIONC=str(self.home / "tc/bin/missing"))
+        for env in ({"PIONC": None}, {"CC": None}, {"ImageVersion": None}, {"ImageOS": ""}):
             with self.subTest(env), self.assertRaises(Exception):
                 self.told(**env)
         for part in ("lib", "share"):

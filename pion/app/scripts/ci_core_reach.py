@@ -196,9 +196,13 @@ def inputs(env, home: Path) -> dict[str, dict[str, str]]:
         return hashlib.sha256(path.read_bytes()).hexdigest()
 
     tools = {"cc": digest(Path(shlex.split(env["CC"])[0]))}
-    # (the compiler, its backend, the runtime it links and the standard library it compiles)
+    # (the compiler, its backend, the runtime it links and the standard library it compiles. A path that names no compiler
+    # is refused before what stands beside it is read: beside a wrong one may be the whole of the machine's `/lib`)
+    pionc = Path(env["PIONC"])
+    if not pionc.is_file():
+        raise ValueError(f"no compiler at {pionc}")
     for part in ("bin", "lib", "share"):
-        root = Path(env["PIONC"]).parent.parent / part
+        root = pionc.parent.parent / part
         files = {str(p.relative_to(root)): digest(p) for p in sorted(root.rglob("*")) if p.is_file()}
         if not files:
             raise ValueError(f"no file in {root}")
