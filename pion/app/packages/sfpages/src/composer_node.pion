@@ -793,12 +793,29 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
         }
       })
     }
+    // (hidden under the field's menu, and while its draft is heard: the recording grows over where it stands)
+    let field_menu_hides = fn() { (ui::field_menu_now() is Some(_) && composer_field_focused(w.field)) || sfbase::speech_holds(w.key) }
+    // (the snow that reaches up past the box's edge, drawn under what stands over the box while that is shown whole)
+    let snow_behind = if over_anchor is Some(_) {
+      Some(sfnoel::SnowBehind::new(fn() {
+        match made {
+          // (a new chat's box is not seen while it is away: nor its snow)
+          Some(m) => !(m.away)()
+          Option::None =>
+          !field_menu_hides() && (match over_in {
+            // (told at the fade's two ends alone, never each frame of it)
+            Some(way) => way.target() >= 1.0 && !way.goes(foot)
+            Option::None => true
+          })
+        }
+      }))
+    } else {
+      Option::None
+    }
     match made {
       Option::None =>
       match over_it {
         Some(f) => {
-          // (hidden under the field's menu, and while its draft is heard: the recording grows over where it stands)
-          let field_menu_hides = fn() { (ui::field_menu_now() is Some(_) && composer_field_focused(w.field)) || sfbase::speech_holds(w.key) }
           foot.box(fn(o) {
             watch_over(o)
             o.lends(composer_badge_layer, foot) |> ignore
@@ -826,7 +843,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
               _ => ()
             }
             // (the snow on its box that reaches up between what stands over it: before it, under it)
-            sfnoel::snow_ledge_under(o, "composer:" + node_key, sf::composer_box_corner(stand.place().corner), shown=fn() { !sfbase::speech_holds(w.key) }, tapped=fn() { w.field.focus() })
+            sfnoel::snow_ledge_under(o, "composer:" + node_key, sf::composer_box_corner(stand.place().corner), shown=fn() { !sfbase::speech_holds(w.key) }, tapped=fn() { w.field.focus() }, behind?=snow_behind)
             f(o)
           }, loc="src/sfpages/composer_node.pion@stillfail")
           |> ignore
@@ -839,7 +856,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
         .width(view::Live::By(fn() { Some(stand.at(stand.composer_w)) }), loc="src/sfpages/composer_node.pion@stillfail")
         .offset(view::Live::By(fn() { (0.0, over_drawn(o)) }), loc="src/sfpages/composer_node.pion@stillfail")
         |> ignore
-        sfnoel::snow_ledge_under(o, "composer:" + node_key, sf::composer_box_corner(stand.place().corner), shown=fn() { !sfbase::speech_holds(w.key) }, tapped=fn() { w.field.focus() })
+        sfnoel::snow_ledge_under(o, "composer:" + node_key, sf::composer_box_corner(stand.place().corner), shown=fn() { !sfbase::speech_holds(w.key) }, tapped=fn() { w.field.focus() }, behind?=snow_behind)
         f(o)
       }, loc="src/sfpages/composer_node.pion@stillfail"), _ => panic("unreachable") }
       Some(_) => ()
@@ -856,7 +873,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
     composer_box_node(foot, src, r, station_at, w, tips, head, note, locked, stand, foot_shift, fn(f) {
       drawn_top.v = f
       drawn_top_said.set(drawn_top_said.untracked() + 1)
-    }, fn() { stand.at(fn() { if roomy() { room.width() } else { (stand.composer_w)() } }) }, from_at=from_at, own=made, before_take_in=before_take_in, over_in=over_in, over_anchor?=over_anchor, shared=shared)
+    }, fn() { stand.at(fn() { if roomy() { room.width() } else { (stand.composer_w)() } }) }, from_at=from_at, own=made, before_take_in=before_take_in, over_in=over_in, over_anchor?=over_anchor, shared=shared, snow_behind?=snow_behind)
     // (what went wrong, under it)
     foot.show(at_once=true, fn() { composer_wrong(w) != "" && !moving_now() }, fn(e) {
       sf::style_node(e, fn() { error_box() }, loc="src/sfpages/composer_node.pion@stillfail")
@@ -1055,7 +1072,7 @@ fn new_hat_fits(w : Double) -> Bool {
 ///|
 /// The composer's box in `foot`, `width()` wide: its capsule or its box, its field, ＋, what it says before send, send;
 /// a chat's, or as `spec` says, or a new chat's (`own`) as that says.
-fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, station_at : () -> String, w : sfbase::Writing, tips : sf::TipLayer, head : () -> Option[sfbase::ChatView], note : () -> Array[(String, String)], no_files : () -> Bool, stand : Stand, foot_shift : motion::NodeWay, drawn_top : ((view::View) -> Double) -> Unit, width : () -> Double, spec? : BoxSpec, from_at? : Option[(Double, Double, Double, Double)], own? : Option[ComposerNodeFor], before_take_in? : signals::Ref[() -> Unit], over_in? : Option[motion::NodeWay], over_anchor? : () -> Option[view::View], shared? : ChatBoxShared) -> Unit {
+fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, station_at : () -> String, w : sfbase::Writing, tips : sf::TipLayer, head : () -> Option[sfbase::ChatView], note : () -> Array[(String, String)], no_files : () -> Bool, stand : Stand, foot_shift : motion::NodeWay, drawn_top : ((view::View) -> Double) -> Unit, width : () -> Double, spec? : BoxSpec, from_at? : Option[(Double, Double, Double, Double)], own? : Option[ComposerNodeFor], before_take_in? : signals::Ref[() -> Unit], over_in? : Option[motion::NodeWay], over_anchor? : () -> Option[view::View], shared? : ChatBoxShared, snow_behind? : sfnoel::SnowBehind) -> Unit {
   let spec = match spec { Some(v2) => v2, None => chat_box_spec() }
   let from_at = match from_at { Some(v2) => v2, None => Option::None }
   let own = match own { Some(v2) => v2, None => Option::None }
@@ -1851,7 +1868,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
         Some(f) => f() is Some(_)
         Option::None => false
       }
-    })
+    }, behind?=snow_behind)
     // (a press on it that nothing it holds takes, its padding round its words' row too, is its field's, the cursor put in
     // it, and never the messages' under it (a drag from its edge picked their words); one on what waits to go over that
     // row is that one's. Taken by what lies under all it holds, not the box itself: what is drawn small in it (send)

@@ -518,7 +518,7 @@ fn CloudArchive::seal_groups(self : CloudArchive,db : sql_db::Db,anchors : Array
       groups[ws].push(anchor)
     }
     for ws in groups.keys() {
-      // Batch after batch until the group is sealed (each committed once it reaches CLOUD_SEAL_BATCH_BYTES, cloud-archive.ts
+      // Batch after batch until the group is sealed (each committed where CLOUD_SEAL_BATCH_BYTES says, cloud-archive.ts
       // `#sealGroups`): one that fails leaves the rest of the group for the next round, as the whole group was.
       let mut rest = groups[ws]
       while rest.length() > 0 && !self.is_stopping() {

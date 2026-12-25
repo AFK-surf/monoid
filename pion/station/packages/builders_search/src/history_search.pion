@@ -494,16 +494,20 @@ fn HistoriesStepper::collect_session_entries_with(
   let latest : Array[HistStep] = []
   let mut oldest = 0
   let mut entry_idx = 0
-  let allow_raw_prefilter = driver.standard_parse_line && words_allow_collect_raw_prefilter(self.words)
-  let query_pats : Array[AsciiCiPattern] = []
-  let word_flags : Array[Int] = []
-  if allow_raw_prefilter {
+  // The words whose raw miss rules a line out (`word_allows_collect_raw_prefilter`): `has`
+  // needs every word, so one of them missing is enough whatever the other words are.
+  let eligible_pats : Array[AsciiCiPattern] = []
+  let eligible_flags : Array[Int] = []
+  if driver.standard_parse_line {
     for wi in 0..<self.words.length() {
-      let pat = compile_ascii_ci_pattern(self.words[wi])
-      query_pats.push(pat)
-      word_flags.push(word_prefilter_flags(pat))
+      if word_allows_collect_raw_prefilter(self.words[wi]) {
+        let pat = compile_ascii_ci_pattern(self.words[wi])
+        eligible_pats.push(pat)
+        eligible_flags.push(word_prefilter_flags(pat))
+      }
     }
   }
+  let allow_raw_prefilter = eligible_pats.length() > 0
   let fast_stack : Array[Int] = []
   for pi in 0..<paths.length() {
     let (fpath, runtime) = paths[pi]
@@ -540,9 +544,9 @@ fn HistoriesStepper::collect_session_entries_with(
                   if allow_raw_prefilter {
                     let mut miss_idx = -1
                     let mut miss_flags = 99
-                    for wi in 0..<query_pats.length() {
-                      if !contains_ascii_ci_bmh_range(text, line_start, line_end, query_pats[wi]) {
-                        let flags = word_flags[wi]
+                    for wi in 0..<eligible_pats.length() {
+                      if !contains_ascii_ci_bmh_range(text, line_start, line_end, eligible_pats[wi]) {
+                        let flags = eligible_flags[wi]
                         if flags < miss_flags {
                           miss_idx = wi
                           miss_flags = flags

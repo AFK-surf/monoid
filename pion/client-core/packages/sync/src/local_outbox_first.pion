@@ -324,7 +324,7 @@ fn LocalOutbox::dispatch_first_sends(self : LocalOutbox, rt : effect::Runtime, f
             }
           }
           (Some(current), effect::Exit::Failed(_)) | (Some(current), effect::Exit::Interrupted) =>
-          self.first_sends_failed(current, network_error_hint(st))
+          self.first_sends_failed(current, "network_error")
           _ => ()
         }
       }
@@ -395,7 +395,7 @@ fn LocalOutbox::first_thread_made(self : LocalOutbox, rt : effect::Runtime, firs
     }
   }) {
     sql::SqlResult::Err(e) => {
-      self.first_sends_failed(first, e.to_string())
+      self.first_sends_failed(first, OUTBOX_STORAGE + e.to_string())
       return
     }
     sql::SqlResult::Ok(_) => self.set_first(first_sends_key(station, first.session), Some(bound))
@@ -422,7 +422,7 @@ fn LocalOutbox::promote_first_sends(self : LocalOutbox, rt : effect::Runtime, fi
   match committed {
     sql::SqlResult::Err(e) => {
       for slot in added { self.drop_message(slot) }
-      self.first_sends_failed(first, e.to_string())
+      self.first_sends_failed(first, OUTBOX_STORAGE + e.to_string())
     }
     sql::SqlResult::Ok(_) => {
       self.publish_first_sends(FirstChatSends::{ ..first, queue: [], making: false, failed: None, failed_code: None })

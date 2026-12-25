@@ -105,23 +105,26 @@ test "w3 replica-low-disk: startup probe_disk and live serve_replica refusal pre
   debug_assert(!c.accepting(), "Copies::accepting() is false when disk_low == 1")
 
   // 2. Live serve_replica under low disk:
+  let accept_data = base + "/accept-data"
+  debug_assert(station_sys::mkdir_p(accept_data), "mkdir accept-data")
+  debug_assert(station_sys::write_file_atomic(accept_data + "/config.json", "{\"backup\":{\"stations\":\"auto\",\"acceptOthers\":true}}".to_bytes()), "enable acceptOthers")
   //    (a) replica.hello answers acceptCopies: false
   let hello_req = host_mesh::PeerRequest::local("ws1", RW3_ORIGIN, "{\"method\":\"replica.hello\",\"workspace\":\"ws1\",\"formerly\":[],\"acceptCopies\":true}", inbox)
-  serve_replica(missing_data, root, hello_req, h, fn() -> Int64 { 1000L })
+  serve_replica_with(accept_data, missing_data, root, hello_req, h, fn() -> Int64 { 1000L })
   match rw3_recv_answer(inbox) {
     Ok(ans) => debug_assert(!jtrue(ans.json(), "acceptCopies"), "replica.hello announces acceptCopies: false")
     Err(e) => panic("hello failed: " + e)
   }
   //    (b) replica.put is explicitly refused with DISK_LOW_REFUSAL
   let put_req = host_mesh::PeerRequest::local("ws1", RW3_ORIGIN, "{\"method\":\"replica.put\",\"workspace\":\"ws1\",\"origin\":\"" + RW3_ORIGIN + "\",\"kind\":\"file\",\"name\":\"" + h1 + "\"}", inbox)
-  serve_replica(missing_data, root, put_req, h, fn() -> Int64 { 1000L })
+  serve_replica_with(accept_data, missing_data, root, put_req, h, fn() -> Int64 { 1000L })
   match rw3_recv_answer(inbox) {
     Err(e) => debug_assert(e == DISK_LOW_REFUSAL, "replica.put refused with exact DISK_LOW_REFUSAL, got: " + e)
     Ok(_) => panic("expected replica.put to be refused under low disk")
   }
   //    (c) Existing copy in `root` remains completely intact (replica.held still reports gen + head + file)
   let held_req = host_mesh::PeerRequest::local("ws1", RW3_ORIGIN, "{\"method\":\"replica.held\",\"workspace\":\"ws1\",\"origin\":\"" + RW3_ORIGIN + "\"}", inbox)
-  serve_replica(missing_data, root, held_req, h, fn() -> Int64 { 1000L })
+  serve_replica_with(accept_data, missing_data, root, held_req, h, fn() -> Int64 { 1000L })
   match rw3_recv_answer(inbox) {
     Ok(ans) => {
       let body = match ans.bytes() { Some(b) => b.to_string(); None => "" }

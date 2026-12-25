@@ -1313,3 +1313,62 @@ test "lock resolve dialog uses turn-off-all wording when multiple sources are al
     }
   }
 }
+
+///|
+test "first_station_steps_node with has_cloud folds local command on web until expanded and defers station.pair" {
+  sf::presenters_reset()
+  sf::set_words(pw_ask_words)
+  let here = Here::{ workspace: "ws-web", name: "Web WS", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
+  let empty_read = signals::computed(fn(_) { Read::{ value: Some(codec::Json::Array([])), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let ws_read = signals::computed(fn(_) { Read::{ value: Some(obj([("role", str("owner"))])), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let pairing = signals::signal(obj([("stage", str("waiting")), ("install", str("curl https://still.fail/i | sh -s K7M-4X2")), ("installWindows", str("")), ("installDocker", str(""))]))
+  let join_read = signals::computed(fn(_) {
+    Read::{ value: Some(obj([("offered", codec::Json::True), ("items", codec::Json::Array([obj([("station", str("ws2/st1")), ("id", str("st1")), ("name", str("Willow")), ("online", codec::Json::True)])])), ("pairing", pairing.get())])), error: Option::None, version: 1 }
+  }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  for spec in [(6, false), (0, true)] {
+    let (keys, expect_relay_card) = spec
+    let pair_calls : Array[String] = []
+    let base = pw_ask_test_core(signals::signal(codec::Json::Null), [])
+    let core = Core::{
+      ..base,
+      topic: fn(name, _) {
+        match name {
+          "workspace" => ws_read
+          "joinable" => join_read
+          _ => empty_read
+        }
+      },
+      call: fn(name, _, done) {
+        if name == "station.pair" { pair_calls.push(name) }
+        done(Ok(obj([])))
+      },
+    }
+    let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+      first_station_steps_node(root, core, here, has_cloud=true)
+    }, w=1280.0, h=800.0, platform=4, keys=keys, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+    t.run_for(ui::move_most_ms)
+    if !pair_calls.is_empty() {
+      panic("web has_cloud must not call station.pair before expanding (keys=" + keys.to_string() + ")")
+    }
+    if t.find(tr("android-settings.station.addOwn")) is None {
+      panic("missing addOwn button on web has_cloud")
+    }
+    if t.find(tr("web-pages.settings.stations.firstExisting")) is None {
+      panic("missing firstExisting button on web has_cloud when offered")
+    }
+    if t.find("curl https://still.fail/i | sh -s K7M-4X2") is Some(_) {
+      panic("pairing command must stay folded initially")
+    }
+    t.click(.Button, label=tr("android-settings.station.addOwn"))
+    t.run_for(ui::move_most_ms)
+    if pair_calls.length() != 1 {
+      panic("expanding addOwn must call station.pair once, got " + pair_calls.length().to_string())
+    }
+    if t.find("curl https://still.fail/i | sh -s K7M-4X2") is None {
+      panic("pairing command did not appear after expanding addOwn")
+    }
+    if expect_relay_card && t.find(tr("android-settings.station.webAppTitle")) is None {
+      panic("relay == 2 must show relay_card_node when expanded")
+    }
+  }
+}

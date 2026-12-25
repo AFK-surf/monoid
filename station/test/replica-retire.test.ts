@@ -170,6 +170,7 @@ class Mesh {
       runner: node.runner,
       fibers: node.fibers,
       changed: () => {},
+      backup: () => ({ mode: "auto", stations: [], acceptOthers: true, s3: [] }),
       restart: async () => {
         node.restores++;
         return null;

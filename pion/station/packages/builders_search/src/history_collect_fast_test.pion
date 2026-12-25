@@ -1,5 +1,5 @@
 // Pure-Pion unit tests for Wave P3c zero-copy line iteration, raw-line prefiltering
-// (`words_allow_collect_raw_prefilter`, `contains_ascii_ci_bmh_range`), `mar` skip support,
+// (`word_allows_collect_raw_prefilter`, `contains_ascii_ci_bmh_range`), `mar` skip support,
 // and zero-allocation streaming entry counting (`try_count_line_entries_fast`).
 // Full real `timeline_of` / `hist_step_prod` differential tests live in
 // `pion/station-host/host_upkeep/src/search_p3c_collect_fast_test.pion`.
@@ -50,12 +50,25 @@ fn cf_check_expect(
   }
 }
 
-test "words_allow_collect_raw_prefilter enforces zero-false-negative safety rules" {
-  cf_expect(words_allow_collect_raw_prefilter(["needle"]), "normal word")
-  cf_expect(words_allow_collect_raw_prefilter(["collect_ms", "p3c", "timeout", "error", "station"]), "multi normal words")
-  cf_expect(words_allow_collect_raw_prefilter(["_edge", "edge_", "foo-bar", "v2beta"]), "single edge underscore allowed globally")
-  cf_expect(words_allow_collect_raw_prefilter(["a,b", "foo:"]), "normal punctuation words stay prefilterable")
-  cf_expect(words_allow_collect_raw_prefilter(["中文", "部署", "性能优化", "SQLite索引", "デプロイ", "배포", "中文！", "_索引", "索引_"]), "safe non-ASCII and mixed words allowed")
+/// Whether the raw prefilter can use every word of `words` (each by `word_allows_collect_raw_prefilter`).
+fn cf_all_words_allow(words : Array[String]) -> Bool {
+  if words.length() == 0 {
+    return false
+  }
+  for w in words {
+    if !word_allows_collect_raw_prefilter(w) {
+      return false
+    }
+  }
+  true
+}
+
+test "word_allows_collect_raw_prefilter enforces zero-false-negative safety rules" {
+  cf_expect(cf_all_words_allow(["needle"]), "normal word")
+  cf_expect(cf_all_words_allow(["collect_ms", "p3c", "timeout", "error", "station"]), "multi normal words")
+  cf_expect(cf_all_words_allow(["_edge", "edge_", "foo-bar", "v2beta"]), "single edge underscore allowed globally")
+  cf_expect(cf_all_words_allow(["a,b", "foo:"]), "normal punctuation words stay prefilterable")
+  cf_expect(cf_all_words_allow(["中文", "部署", "性能优化", "SQLite索引", "デプロイ", "배포", "中文！", "_索引", "索引_"]), "safe non-ASCII and mixed words allowed")
 
   let blocked = [
     "",
@@ -125,11 +138,11 @@ test "words_allow_collect_raw_prefilter enforces zero-false-negative safety rule
     "[1,2]",
     ":1}",
   ]
-  cf_expect(!words_allow_collect_raw_prefilter([]), "empty word list rejected")
+  cf_expect(!cf_all_words_allow([]), "empty word list rejected")
   for i in 0..<blocked.length() {
-    cf_expect(!words_allow_collect_raw_prefilter([blocked[i]]), "blocked word accepted: " + blocked[i])
+    cf_expect(!cf_all_words_allow([blocked[i]]), "blocked word accepted: " + blocked[i])
   }
-  cf_expect(!words_allow_collect_raw_prefilter(["needle", "more"]), "one blocked word rejects query")
+  cf_expect(!cf_all_words_allow(["needle", "more"]), "one blocked word rejects query")
 }
 
 test "contains_ascii_ci_bmh_range respects exact slice bounds and word_prefilter_flags" {

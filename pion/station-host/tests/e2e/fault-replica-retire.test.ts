@@ -76,7 +76,7 @@ function restoreFrom(keeper: string, origin: string, name: string, from: string,
 
 test("a station's chats copied to the other as it keeps them, their files with them; the keeper away while a chat is said to, one made and one deleted; back, its copy caught up by its coming back alone, the deleted chat and its file gone from it", { skip, timeout: 240_000 }, async () => {
   const profiles = [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-copies-test" }, models: ["claude-opus-5-5"] }];
-  const config = { language: "en", updateChannel: "beta", profiles, maxNudges: 0 };
+  const config = { language: "en", updateChannel: "beta", profiles, maxNudges: 0, backup: { stations: "auto", acceptOthers: true } };
   const { a, b, stations, start, store } = await pair(["alpha", "beta"], [config, config]);
   let [alpha, beta] = stations;
   const both = () => `alpha: ${alpha.err()}\nbeta: ${beta.err()}`;

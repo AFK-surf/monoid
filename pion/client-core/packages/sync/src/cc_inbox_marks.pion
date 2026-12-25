@@ -1013,7 +1013,7 @@ fn ClientCore::inbox_pending_created_items(
     }
     let title = views::chat_title_or_new(named, self.lang)
     let what = match op.failed {
-      Some(w) if w.length() > 0 => w
+      Some(w) if w.length() > 0 => views::outbox_why(w, self.lang)
       _ => ""
     }
     let at = if op.created_at > 0L { op.created_at } else { now }

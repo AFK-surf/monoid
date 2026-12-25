@@ -2369,6 +2369,23 @@ test("replica.level of an S3 place says its reason and error type alone, never i
   }
 });
 
+test("peer backup defaults to off and supports explicit opt-in", () => {
+  for (const raw of [{}, { backup: {} }, { backup: { stations: null, acceptOthers: null } }, { backup: { stations: "bogus" } }]) {
+    const cfg = readBackupConfig(raw);
+    assert.equal(cfg.mode, "manual");
+    assert.deepEqual(cfg.stations, []);
+    assert.equal(cfg.acceptOthers, false);
+  }
+  const auto = readBackupConfig({ backup: { stations: "auto", acceptOthers: true } });
+  assert.equal(auto.mode, "auto");
+  assert.deepEqual(auto.stations, []);
+  assert.equal(auto.acceptOthers, true);
+  const manual = readBackupConfig({ backup: { stations: [sid("b")] } });
+  assert.equal(manual.mode, "manual");
+  assert.deepEqual(manual.stations, [sid("b")]);
+  assert.equal(manual.acceptOthers, false);
+});
+
 test("keeper content settings persist across partial edits and reject non-booleans", () => {
   const config = applyBackupUpdate({}, { includeAttachments: false, includeTranscripts: true }, HOME, HOME);
   const next = readBackupConfig(applyBackupUpdate(config, { acceptOthers: false }, HOME, HOME));

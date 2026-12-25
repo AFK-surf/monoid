@@ -130,7 +130,7 @@ struct WsBallRig {
 ///|
 /// A control 600 pt wide with snow on it, its top edge at `top`, its layer over a window of 800 x `h`; `over`: what
 /// stands right over it, 36 pt high.
-fn ws_ball_rig(key : String, top~ : Double = 400.0, h~ : Double = 500.0, over? : (view::View, () -> Unit) -> Unit, chat~ : signals::Signal[Int] = signals::signal(0), same_key~ : Bool = true) -> WsBallRig {
+fn ws_ball_rig(key : String, top~ : Double = 400.0, h~ : Double = 500.0, over? : (view::View, () -> Unit) -> Unit, behind? : SnowBehind, chat~ : signals::Signal[Int] = signals::signal(0), same_key~ : Bool = true) -> WsBallRig {
   sfbase::christmas_recap_feature.set(true)
   recap_reset()
   let spy = WsGpuSpy::new()
@@ -155,7 +155,7 @@ fn ws_ball_rig(key : String, top~ : Double = 400.0, h~ : Double = 500.0, over? :
         b.width(.Is(Some(600.0)), loc=ws_loc).height(.Is(Some(64.0)), loc=ws_loc).margin(.Is((100.0, above, 0.0, 0.0)), loc=ws_loc) |> ignore
         b.pick(fn() { chat.get() }, at_once=true, fn(c, n) {
           c.width(.Is(Some(600.0)), loc=ws_loc).height(.Is(Some(64.0)), loc=ws_loc) |> ignore
-          snow_ledge(c, if same_key { key } else { key + n.to_string() }, radius=32.0, tapped=tap, under=fn() { over is Some(_) })
+          snow_ledge(c, if same_key { key } else { key + n.to_string() }, radius=32.0, tapped=tap, under=fn() { over is Some(_) }, behind?=behind)
         }, loc=ws_loc)
       }, loc=ws_loc)
       |> ignore
@@ -366,6 +366,40 @@ test "winter_snow_ball_what_stands_over_the_snow_keeps_its_presses" {
   rig.t.frame()
   ws_check(rig.tapped.v == taps + 1, "a click there is the control's own press")
   rig.done(base_sh, base_tgt, "ball-under")
+}
+
+test "winter_snow_past_the_edge_is_drawn_under_what_stands_over_it" {
+  let base_sh = ui::shader_live_count()
+  let base_tgt = ui::shader_target_live_count()
+  let whole = signals::signal(true)
+  let behind = SnowBehind::new(fn() { whole.get() })
+  let rig = ws_ball_rig("ball-behind", behind~, over=fn(o, tap) {
+    snow_ledge_under(o, "ball-behind", 24.0, tapped=tap, behind~)
+    o.box(fn(c) {
+      c.width(.Is(Some(120.0)), loc=ws_loc).height(.Is(Some(30.0)), loc=ws_loc).ground(.Is(0x123456FFL), loc=ws_loc) |> ignore
+    }, loc=ws_loc)
+    |> ignore
+  })
+  // (one picture, cut at the control's edge: its top drawn before the capsule, the rest after it; both where the whole
+  // of it would be)
+  let drawn = fn() -> (Array[Int], Int) {
+    let strips : Array[Int] = []
+    let mut capsule = -1
+    for k, i in rig.t.drawn_instances() {
+      if (i[3] - ws_strip_up - ws_strip_down).abs() < 0.01 {
+        strips.push(k)
+        ws_check((i[0] - 100.0 + ws_strip_side).abs() < 0.01 && (i[1] - 400.0 + ws_strip_up).abs() < 0.01 && (i[2] - 600.0 - 2.0 * ws_strip_side).abs() < 0.01, "in its place: \{i[0]},\{i[1]} \{i[2]}")
+      }
+      if (i[2] - 120.0).abs() < 0.01 && (i[3] - 30.0).abs() < 0.01 { capsule = k }
+    }
+    (strips, capsule)
+  }
+  let (two, capsule) = drawn()
+  ws_check(two.length() == 2 && two[0] < capsule && capsule < two[1], "one under the capsule, one over the control: \{two.length()} \{capsule}")
+  whole.set(false)
+  rig.t.run_for(50.0)
+  ws_check(drawn().0.length() == 1, "undivided while what stands over it is not shown whole")
+  rig.done(base_sh, base_tgt, "ball-behind")
 }
 
 test "winter_snow_ball_bigger_than_its_window_it_still_grows_and_says_how_it_got_away" {

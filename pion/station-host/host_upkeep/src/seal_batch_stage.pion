@@ -677,6 +677,7 @@ fn seal_run_stage(
   last_cat : Array[Option[Catalog]],
 ) -> Result[SealStagedPass, String] {
   let stager = SealStagedPass::new(plan, db, t, ws, arch.cfg.origin, wait_ms, last_cat)?
+  let step_ends = clock_monotonic_us() + arch.cfg.seal_step_ms * 1000L
   let mut bytes = 0L
   let mut took = anchors.length()
   let mut i = 0
@@ -691,7 +692,12 @@ fn seal_run_stage(
     let item = result?
     stager.staged_archives.push(item)
     bytes += item.receipt.bytes_transcripts + item.receipt.bytes_uploads + item.receipt.bytes_chat
-    if bytes >= CLOUD_SEAL_BATCH_BYTES { took = i; break }
+    let mut small = 0L
+    for b in stager.bundle_items { small += b.raw_size.to_int64() }
+    if bytes >= CLOUD_SEAL_BATCH_MOST || small >= LIVE_STEP_STAGED || (bytes >= CLOUD_SEAL_BATCH_BYTES && clock_monotonic_us() >= step_ends) {
+      took = i
+      break
+    }
   }
   stager.took = took
   if stager.staged_archives.length() == 0 { return Ok(stager) }

@@ -631,6 +631,7 @@ test("E2E (MoonBit reader + Mock S3 + PeerPlace): chunk dedup, includeTranscript
     fibers: fibersB,
     changed: () => {},
     restart: async () => null,
+    backup: () => ({ mode: "auto", stations: [], acceptOthers: true, s3: [] }),
   });
   closing.push(async () => {
     await copiesA.close();
@@ -1748,7 +1749,7 @@ async function runLongSyncGraceRegression(mode: "ts" | "mb") {
   // Set up a PeerPlace whose putFile pauses on `oldTail` before `stat(source)` runs.
   const peerDir = dataDir(`tr-grace-peer-${mode}`);
   const peerFolder = new FolderPlace(join(peerDir, "replicas"));
-  const peerHandler = serve({ place: peerFolder, inWorkspace: () => true, hello: () => [] });
+  const peerHandler = serve({ place: peerFolder, inWorkspace: () => true, acceptOthers: () => true, hello: () => [] });
   let hitOldTail!: () => void;
   const oldTailReached = new Promise<void>((r) => {
     hitOldTail = r;

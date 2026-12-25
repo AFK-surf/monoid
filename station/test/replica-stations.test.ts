@@ -84,7 +84,7 @@ class Mesh {
   /// Stations asked through the station transport itself (mesh/peer.ts `peerCall`), as the test sets it up.
   readonly through = new Map<string, (ws: string | null, request: Json) => Promise<Json>>();
 
-  add(id: string, workspaces: string[], made?: { data: string; store: Store }, busOpts?: { relayDailyBytes?: number; sleep?: (ms: number) => Promise<void>; traces?: () => Traces | null; backup?: () => NormalizedBackupConfig }): Node {
+  add(id: string, workspaces: string[], made?: { data: string; store: Store }, busOpts?: { relayDailyBytes?: number; sleep?: (ms: number) => Promise<void>; traces?: () => Traces | null; backup?: (() => NormalizedBackupConfig) | null }): Node {
     const data = made?.data ?? dataDir(id.slice(0, 4));
     const store = made?.store ?? Store.open(join(data, "stillfail.db"), join(data, "archive"));
     const bus = new PeerBus({ sleep: busOpts?.sleep ?? (async () => {}) });
@@ -135,7 +135,7 @@ class Mesh {
       restart: async () => null,
       ...(busOpts?.traces ? { traces: busOpts.traces } : {}),
       relayDailyBytes: busOpts?.relayDailyBytes,
-      ...(busOpts?.backup ? { backup: busOpts.backup } : {}),
+      backup: busOpts?.backup === null ? undefined : (busOpts?.backup ?? (() => ({ mode: "auto", stations: [], acceptOthers: true, s3: [] }))),
     });
     (node as Json).runner = runner;
     bus.on("replica.", node.copies.answers());
@@ -3081,6 +3081,26 @@ test("a handover's backoff stays through a change of the workspace's stations th
   } finally {
     hearLines(null);
   }
+});
+
+test("default backup leaves peer backup off and refuses incoming copies", async () => {
+  const mesh = new Mesh();
+  const [A, B] = [id("a"), id("b")];
+  mesh.rosters.set(HOME, [A, B]);
+  const a = mesh.add(A, [HOME], station(), { backup: null });
+  const b = mesh.add(B, [HOME], undefined, { backup: null });
+  for (const n of mesh.nodes.values()) await n.copies.start();
+  await mesh.settle();
+  assert.deepEqual(holders(mesh, HOME, A), []);
+  const ov = a.copies.overview(HOME, true) as Json;
+  assert.equal(ov.backup.mode, "manual");
+  assert.deepEqual(ov.backup.stations, []);
+  assert.equal(ov.backup.acceptOthers, false);
+  await assert.rejects(
+    () => a.bus.ask(B, withBytes({ method: "replica.put", workspace: HOME, origin: A, gen: "lz5x0-0123abcd", kind: "head", name: "head.json" }, (async function* () { yield Buffer.from("{}"); })())),
+    (e: unknown) => e instanceof Refused && e.message.includes("not accepting copies"),
+  );
+  assert.equal((b.copies.overview(HOME, true) as Json).backup.acceptOthers, false);
 });
 
 test("with acceptOthers off and every other station off the local network or refusing copies, the copy waits here saying nothing", async () => {

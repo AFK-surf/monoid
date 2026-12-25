@@ -284,7 +284,7 @@ test "parity(replica-low-disk): direct DISK_LOW_REFUSAL marks peer non-accepting
     data: base, real: base, plane: inbox, handle: h, stop: h.stop, exports: host_runtime::BoundedChan::new(1),
     here: RW3_ORIGIN, home: "ws1", known_rosters: true, settled: "", of: of_map, workspaces: ["ws1"],
     placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
-    backup: station_replica::read_backup_config(base_codec::json_null()),
+    backup: station_replica::read_backup_config(base_codec::json_obj([("backup", base_codec::json_obj([("stations", base_codec::json_str("auto")), ("acceptOthers", base_codec::json_bool(true))]))])),
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
     want_transcripts: false, transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,exported:false,has_full_transcripts_at:false,sweeping:false,gather_at: -1L,last_pass_at: -1L,last_transcript_pass_at: -1L,transcript_passing: false, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),

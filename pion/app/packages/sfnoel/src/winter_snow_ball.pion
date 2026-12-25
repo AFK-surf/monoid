@@ -638,19 +638,27 @@ fn ws_grab_node(
 ///|
 /// The snow of the control registered as `key` (`snow_ledge`) that lies under what stands right over it: made in `v`,
 /// the box of that, before what it holds, so a press on one of those is its own and one beside them the snow's. `v`'s
-/// foot is the control's top edge. `hat`, `shown`, `tapped`: as the ledge's.
-pub fn snow_ledge_under(v : view::View, key : String, radius : Double, hat? : () -> Bool, shown? : () -> Bool, tapped? : () -> Unit) -> Unit {
+/// foot is the control's top edge. `hat`, `shown`, `tapped`, `behind`: as the ledge's.
+pub fn snow_ledge_under(v : view::View, key : String, radius : Double, hat? : () -> Bool, shown? : () -> Bool, tapped? : () -> Unit, behind? : SnowBehind) -> Unit {
   let hatted = hat.unwrap_or(fn() { false })
   let is_shown = shown.unwrap_or(fn() { true })
-  ws_grab_node(
-    v,
-    key,
-    fn() { (Some(if hatted() { ws_hat_covers.max(radius) } else { radius }), None, Some(radius), Some(ws_grab_up_least)) },
-    fn() { ws_grab_up - ws_grab_up_least },
-    fn() { (0.0, 0.0) },
-    fn() { ws_on_tracked() && is_shown() },
-    tapped.unwrap_or(fn() { }),
-  )
+  let tapped = tapped.unwrap_or(fn() { })
+  v.show(fn() { ws_on_tracked() && is_shown() }, at_once=true, fn(h) {
+    h.over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc=ws_loc) |> ignore
+    match behind {
+      Some(b) => ws_behind_node(h, b)
+      None => ()
+    }
+    ws_grab_node(
+      h,
+      key,
+      fn() { (Some(if hatted() { ws_hat_covers.max(radius) } else { radius }), None, Some(radius), Some(ws_grab_up_least)) },
+      fn() { ws_grab_up - ws_grab_up_least },
+      fn() { (0.0, 0.0) },
+      fn() { true },
+      tapped,
+    )
+  }, loc=ws_loc)
 }
 
 ///|

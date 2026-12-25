@@ -281,11 +281,12 @@ export function checkBackupConfig(raw: unknown): void {
 export function readBackupConfig(rawConfig: unknown, home: string | null = null): NormalizedBackupConfig {
   const b = isObject(rawConfig) && isObject(rawConfig.backup) ? rawConfig.backup : {};
   const own = workspaceBackupsOf(rawConfig);
-  const isManual = Array.isArray(b.stations);
-  const stations = isManual
+  const isAuto = b.stations === "auto";
+  const isManual = !isAuto;
+  const stations = Array.isArray(b.stations)
     ? [...new Set((b.stations as unknown[]).filter((s): s is string => typeof s === "string" && STATION.test(s)))]
     : [];
-  const acceptOthers = b.acceptOthers !== false;
+  const acceptOthers = b.acceptOthers === true;
   const s3: NormalizedS3Target[] = [];
   const seen = new Set<string>();
   const read = (list: unknown, whose: (id: string) => string | null, legacy: boolean): KeptTarget[] => {

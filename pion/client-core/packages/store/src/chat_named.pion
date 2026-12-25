@@ -1155,8 +1155,24 @@ fn summary_record_sql(db : sql::Sql) -> String {
   "CASE " + held + "WHEN " + summary_plain("c.") + " THEN NULL ELSE c.json END"
 }
 
+/// The index a scan of the listed chats goes by: `chat_listed_id`, or while that one is still to be made the older
+/// core's `chat_listed`, if the open found it on disk (it goes with `chat_at_work`'s step). "" for neither.
+fn listed_scan_index(db : sql::Sql) -> String {
+  if !db.indexes_later.contains("chat_listed_id") { return "chat_listed_id" }
+  if db.verified_tables.contains("chat_listed") { "chat_listed" } else { "" }
+}
+
+/// A scanned child's `ord`, which `chat_listed` lacks: taken of an index, so that no row is read for it alone. Without
+/// `chat_summary_plain` each row is read for its record anyway.
+fn scan_ord_sql(db : sql::Sql, index : String) -> String {
+  if index == "chat_listed" && chat_summary_plain_ready(db) && !db.indexes_later.contains("chat_named_id") {
+    "(SELECT o.ord FROM chat AS o INDEXED BY chat_named_id WHERE o.station = c.station AND o.archived = 0 AND o.id = c.id)"
+  } else { "c.ord" }
+}
+
 fn listed_query_spec(db : sql::Sql, unique : Array[(String, String)], with_summary : Bool) -> sql::SqlResult[(String, Array[sql::SqlParam], Bool)] {
-  if unique.length() >= 32 && db.verified_tables.contains("chat_creator") && !db.indexes_later.contains("chat_listed_id") {
+  let index = listed_scan_index(db)
+  if unique.length() >= 32 && db.verified_tables.contains("chat_creator") && index != "" {
     let seen : Map[String, Bool] = Map::new()
     let stations : Array[base_codec::Json] = []
     for t in unique {
@@ -1183,8 +1199,8 @@ fn listed_query_spec(db : sql::Sql, unique : Array[(String, String)], with_summa
         distinct.set(t.1, true)
         names.push(base_codec::json_str(t.1))
       }
-      let cols = if with_summary { "c.station, c.id, c.session, c.ord, " + summary_record_sql(db) } else { "c.station, c.id, c.session" }
-      let stmt = "WITH wanted(v) AS MATERIALIZED (SELECT value FROM json_each(?2)) SELECT " + cols + " FROM json_each(?1) AS s CROSS JOIN chat AS c INDEXED BY chat_listed_id WHERE c.station = s.value AND c.archived = 0 AND (c.id IN (SELECT v FROM wanted) OR (c.session <> c.id AND c.session IN (SELECT v FROM wanted)))"
+      let cols = if with_summary { "c.station, c.id, c.session, " + scan_ord_sql(db, index) + ", " + summary_record_sql(db) } else { "c.station, c.id, c.session" }
+      let stmt = "WITH wanted(v) AS MATERIALIZED (SELECT value FROM json_each(?2)) SELECT " + cols + " FROM json_each(?1) AS s CROSS JOIN chat AS c INDEXED BY " + index + " WHERE c.station = s.value AND c.archived = 0 AND (c.id IN (SELECT v FROM wanted) OR (c.session <> c.id AND c.session IN (SELECT v FROM wanted)))"
       return sql::SqlResult::Ok((stmt, [sql::SqlParam::Text(station_keys), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(names)))], true))
     }
   }

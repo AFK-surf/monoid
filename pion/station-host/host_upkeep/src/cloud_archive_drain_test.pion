@@ -1,5 +1,5 @@
 // A backlog of archived conversations drained (`station/test/cloud-archive.test.ts`, cloud-archive.ts `kick`,
-// `#sealGroups`, `#scanStatus`): every conversation of a round sealed, a batch committed once it reaches 8 MiB, none due
+// `#sealGroups`, `#scanStatus`): every conversation of a round sealed, a batch past 8 MiB committed once its step is over, none due
 // passed over for the round's bound, those done passed over uncounted after a restart, rounds run while each moves
 // something, an Antigravity conversation in the home of a profile removed since sealed and let go (never through a link
 // in it), and a conversation let go or brought back told the copies, its chats quiet.
@@ -46,31 +46,60 @@ fn drain_evicted(rig : CaRig, tid : Int64) -> Bool {
   cb_count(rig.db, "SELECT COUNT(*) AS c FROM threads WHERE id = " + tid.to_string() + " AND cloud_evicted_at IS NOT NULL") == 1
 }
 
-test "drain: one round seals every conversation it looked at, a batch committed once it reaches 8 MiB and the next begun, never leaving the rest for a pass of the cursor" (w : World) {
+test "drain: one round seals every conversation it looked at, a batch past 8 MiB committed once its step is over and the next begun, never leaving the rest for a pass of the cursor" (w : World) {
+  station_sys::set_world(w)
+  // (the step over at once: a commit at 8 MiB; not over: all three go in one, which costs what a small one does)
+  for step in [(0L, 2), (3600000L, 1)] {
+    let rig = CaRig::new()
+    let cloud = rig.cloud(seal_step_ms=step.0)
+    // (one sealed first by the same archive: the fence there and its target probed, each commit after one conditional
+    // write of the fence)
+    let _ = rig.add_archived("s0", 9L, 1000L, "rt-big-0")
+    rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+    let primed = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+    debug_assert(primed.sealed == 1, "primed")
+    for i in 1..<4 {
+      let rt = "rt-big-" + i.to_string()
+      let _ = rig.add_archived("s" + i.to_string(), i.to_int64(), 1000L + i.to_int64(), rt)
+      // (a subagent's transcript beside its own, 5 MiB: two of them past a batch's 8 MiB)
+      let sub = rig.home_dir + "/projects/x/" + rt + "/subagents"
+      debug_assert(station_sys::mkdir_p(sub), "mkdir subagents")
+      debug_assert(station_sys::write_file_atomic(sub + "/agent-a.jsonl", drain_incompressible(5242880)), "write subagent")
+    }
+    rig.now_ref[0] = 1003L + 2L * CLOUD_DAY_MS
+    let before = rig.bucket.conditional_puts
+    let r = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+    debug_assert(r.sealed == 3, "all sealed in the round, a batch past 8 MiB committed and the next begun: " + r.sealed.to_string())
+    debug_assert(cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_archives") == 4, "four receipts")
+    let commits = rig.bucket.conditional_puts - before
+    debug_assert(commits == step.1, "commits, " + step.1.to_string() + " due: " + commits.to_string())
+    rig.db.close()
+    ca_cleanup(rig.root)
+  }
+}
+
+test "drain: small files, sent only as a batch commits, end it long before its step is over" (w : World) {
   station_sys::set_world(w)
   let rig = CaRig::new()
-  let cloud = rig.cloud()
-  // (one sealed first by the same archive: the fence there and its target probed, each commit after one conditional
-  // write of the fence)
-  let _ = rig.add_archived("s0", 9L, 1000L, "rt-big-0")
+  let cloud = rig.cloud(seal_step_ms=3600000L)
+  let _ = rig.add_archived("s0", 9L, 1000L, "rt-small-0")
   rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
   let primed = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(primed.sealed == 1, "primed")
-  for i in 1..<4 {
-    let rt = "rt-big-" + i.to_string()
-    let _ = rig.add_archived("s" + i.to_string(), i.to_int64(), 1000L + i.to_int64(), rt)
-    // (a subagent's transcript beside its own, 5 MiB: two of them past a batch's 8 MiB)
-    let sub = rig.home_dir + "/projects/x/" + rt + "/subagents"
-    debug_assert(station_sys::mkdir_p(sub), "mkdir subagents")
-    debug_assert(station_sys::write_file_atomic(sub + "/agent-a.jsonl", drain_incompressible(5242880)), "write subagent")
+  for i in 1..<4 { let _ = rig.add_archived("s" + i.to_string(), i.to_int64(), 1000L + i.to_int64(), "rt-small-" + i.to_string()) }
+  // (each under what goes in a bundle, together past `LIVE_STEP_STAGED`: s1's alone fill a batch)
+  let sub = rig.home_dir + "/projects/x/rt-small-1/subagents"
+  debug_assert(station_sys::mkdir_p(sub), "mkdir subagents")
+  let body = drain_incompressible(409600)
+  for k in 0..<42 {
+    body[0] = k.to_byte()
+    debug_assert(station_sys::write_file_atomic(sub + "/agent-" + k.to_string() + ".jsonl", body), "write subagent")
   }
   rig.now_ref[0] = 1003L + 2L * CLOUD_DAY_MS
   let before = rig.bucket.conditional_puts
   let r = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(r.sealed == 3, "all sealed in the round, a batch past 8 MiB committed and the next begun: " + r.sealed.to_string())
-  debug_assert(cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_archives") == 4, "four receipts")
   let commits = rig.bucket.conditional_puts - before
-  debug_assert(commits == 2, "two commits, the first once it reached 8 MiB: " + commits.to_string())
+  debug_assert(r.sealed == 3 && commits == 2, "all sealed, in two commits: " + r.sealed.to_string() + " in " + commits.to_string())
   rig.db.close()
   ca_cleanup(rig.root)
 }

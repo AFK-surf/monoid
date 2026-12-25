@@ -222,7 +222,7 @@ const count = (xs: string[], x: string) => xs.filter((y) => y === x).length;
 test("a whole station: the plane's models read at once, config.json and cloud.json told on the event streams, health.json's relayConflict, the readers counted and trimmed, an owner's secrets planned to move", { skip }, async () => {
   const plane = await controlPlane();
   const peer = "b".repeat(64);
-  const { data, app, id } = station(plane.origin, { updateChannel: "stable", language: "en" });
+  const { data, app, id } = station(plane.origin, { updateChannel: "stable", language: "en", backup: { stations: "auto" } });
   // (another station of the workspace, for what it asks of the moves)
   const cloudFile = join(data, "mesh", "cloud.json");
   plane.peers.push({ id, name: "mac" }, { id: peer, name: "other" });
@@ -282,7 +282,7 @@ test("a whole station: the plane's models read at once, config.json and cloud.js
   const overviews = () => stream.text().match(/^event: overview(?:-patch)?\n/gm)?.length ?? 0;
   const seen = { n: overviews() + 1 };
   // config.json edited by another program: a connect added (the overview's `connects`)
-  writeFileSync(join(data, "config.json"), `${JSON.stringify({ updateChannel: "stable", language: "en", connects: [{ id: "s9", kind: "slack", enabled: false, bind: { runtime: "claude" }, slack: { appToken: "xapp-9", botToken: "xoxb-9" } }] })}\n`);
+  writeFileSync(join(data, "config.json"), `${JSON.stringify({ updateChannel: "stable", language: "en", backup: { stations: "auto" }, connects: [{ id: "s9", kind: "slack", enabled: false, bind: { runtime: "claude" }, slack: { appToken: "xapp-9", botToken: "xoxb-9" } }] })}\n`);
   await given("the overview told as config.json changed", () => overviews() >= seen.n && stream.text().includes('"s9"'), () => `${stream.text().slice(-2000)}; ${a.err()}`);
   // cloud.json as the plane's state frame changes it: the workspace's name
   const before = overviews();

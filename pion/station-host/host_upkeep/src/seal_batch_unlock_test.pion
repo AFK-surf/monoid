@@ -74,6 +74,7 @@ fn sbu_custom_cloud(
     seal_most: CLOUD_SEAL_MOST,
     seal_wait_ms: seal_wait_ms,
     evict_most: CLOUD_EVICT_MOST,
+    seal_step_ms: 0L,
     evict_every_ms: CLOUD_EVICT_EVERY_MS,
     disk_low: fn() -> Bool { false },
     disk_low_evict_most: CLOUD_DISK_LOW_EVICT_MOST,

@@ -89,6 +89,7 @@ class Mesh {
       fibers,
       changed: () => {},
       restart: async () => null,
+      backup: () => ({ mode: "auto", stations: [], acceptOthers: true, s3: [] }),
       chatBinary: binary ?? undefined,
     });
     bus.on("replica.", node.copies.answers());
