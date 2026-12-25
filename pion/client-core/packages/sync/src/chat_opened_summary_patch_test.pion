@@ -1,0 +1,379 @@
+// A held opened summary taken over a move, a list told again or changed: always what a summary made whole would say and
+// depend on, and only the children that changed read.
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn osp_child(session : String, led : Bool, title : String = "", station : String = "") -> base_codec::Json {
+  let fields = [("session", base_codec::json_str(session)), ("title", base_codec::json_str(title)), ("led", base_codec::json_bool(led))]
+  if station != "" { fields.push(("station", base_codec::json_str(station))) }
+  base_codec::json_obj(fields)
+}
+
+fn osp_sub(i : Int) -> base_codec::Json { osp_child("sub-" + i.to_string(), i % 3 != 2) }
+
+fn osp_subs(n : Int) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<n { out.push(osp_sub(i)) }
+  out
+}
+
+fn osp_split(id : String = "parent-0") -> base_codec::Json { b6a_q("{'id':'" + id + "','session':'" + id + "','~opened':[1,0,0]}") }
+
+fn osp_sorted(keys : Array[String]) -> String {
+  let out = keys.copy()
+  out.sort()
+  out.join("|")
+}
+
+fn osp_flags(m : Map[String, Bool]) -> String {
+  let out : Array[String] = []
+  for k in m.keys() { out.push(k + "=" + m.get(k).unwrap_or(false).to_string()) }
+  osp_sorted(out)
+}
+
+fn osp_words(m : Map[String, String]) -> String {
+  let out : Array[String] = []
+  for k in m.keys() { out.push(k + "=" + m.get(k).unwrap_or("")) }
+  osp_sorted(out)
+}
+
+/// All a summary holds, its maps in one order.
+fn osp_text(h : OpenedSummaryHeld) -> String {
+  let names : Map[String, String] = Map::new()
+  for k in h.id_to_reqs.keys() { names.set(k, osp_sorted(h.id_to_reqs.get(k).unwrap_or([]))) }
+  let pairs : Array[String] = []
+  for k in h.req_pairs.keys() { if h.req_pairs.get(k) is Some(p) { pairs.push(k + "=" + p.0 + "," + p.1) } }
+  let from : Array[String] = []
+  for o in h.origins { from.push(o.0 + "," + o.1) }
+  [h.result.0.to_string() + "/" + h.result.1.to_string() + "/" + h.result.2, "pairs " + osp_sorted(pairs),
+    "tones " + osp_words(h.active_tones), "reqs " + osp_words(h.req_id), "names " + osp_words(names),
+    "deps " + osp_flags(h.deps), "stations " + osp_flags(h.stations), "auth " + osp_flags(h.auth),
+    "items " + osp_sorted(h.item_toned.keys()), "from " + from.join("|"), "at " + h.ats.join("|")].join("\n")
+}
+
+fn osp_inline(row : base_codec::Json) -> Option[Array[base_codec::Json]] {
+  match base_codec::json_get(row, "opened") { Some(base_codec::Json::Arr(xs)) => Some(xs); _ => None }
+}
+
+/// A summary made whole as `c`'s database stands, of nothing held.
+fn osp_whole(c : ClientCore, row : base_codec::Json) -> OpenedSummaryHeld {
+  let inline = osp_inline(row)
+  c.opened_kept.raw_rows.clear()
+  let h = OpenedSummaryHeld::{ db_guard: store::DbGuard::new([]), station: CO_ST, parent_key: "", inline, split_raw: "",
+    opened_gen: 0L, chat_gen: 0L, moved_gen: 0L, origins: [], ats: [], item_toned: Map::new(), whole: true,
+    auth: Map::new(), deps: Map::new(), stations: Map::new(), result: (0, 0, ""), req_pairs: Map::new(), active_tones: Map::new(),
+    id_to_reqs: Map::new(), req_id: Map::new(), dirty_reqs: Map::new() }
+  let failed = [false]
+  h.result = c.chat_opened_summary(CO_ST, row, c.lang, inline, h, None, failed)
+  om_must(!failed[0] && h.whole, "made whole")
+  h
+}
+
+fn osp_count(c : ClientCore, how : String) -> Int64 { c.spent_counts().get(SUMMARY_COUNTED + how).unwrap_or(0L) }
+
+/// Read the summary: held or taken over, it is what one made whole says and depends on. Answers the statements that
+/// read children, those that read the list, and how it was counted.
+fn osp_read(c : ClientCore, sh : sqlite_shell::SqliteShell, row : base_codec::Json, tag : String) -> (Int, Int, String) {
+  let _ = pcb_ok(c.db.flush_soon())
+  let was = c.spent_counts()
+  let start = sh.ran.length()
+  let draw = DrawReads::new()
+  let got = summary_bytes(c.with_opened_summary(base_codec::json_obj([]), CO_ST, row, c.lang, Some(draw)))
+  let end = sh.ran.length()
+  let mut children = 0
+  let mut lists = 0
+  for i in start..<end {
+    if sh.ran[i].contains("chat AS c") || sh.ran[i].contains("chat_counts") { children += 1 }
+    if sh.ran[i].contains("FROM chat_opened") { lists += 1 }
+  }
+  let how : Array[String] = []
+  let now = c.spent_counts()
+  for k in now.keys() {
+    if k.starts_with(SUMMARY_COUNTED) && now.get(k) != was.get(k) { how.push(k.slice(SUMMARY_COUNTED.length(), k.length())) }
+  }
+  om_must(how.length() == 1, tag + " counted once: " + how.join(","))
+  let h = summary_held(c, row)
+  let whole = osp_whole(c, row)
+  om_must(osp_text(h) == osp_text(whole), tag + " held\n" + osp_text(h) + "\nwhole\n" + osp_text(whole))
+  om_must(osp_flags(draw.opened_summary) == osp_flags(whole.deps) && osp_flags(draw.opened_summary_stations) == osp_flags(whole.stations), tag + " drawn deps")
+  om_must(h.dirty_reqs.length() == 0 && j_str(b6a_q(got), "tone") == whole.result.2 && j_int(b6a_q(got), "count") == whole.result.0 && j_int(b6a_q(got), "ledCount") == whole.result.1, tag + " view " + got)
+  (children, lists, how[0])
+}
+
+fn osp_is(got : (Int, Int, String), children : Int, lists : Int, how : String, tag : String) -> Unit {
+  om_must(got.0 == children && got.1 <= lists && got.2 == how, tag + ": children " + got.0.to_string() + " lists " + got.1.to_string() + " " + got.2)
+}
+
+fn osp_open(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  let c = co_open(rt, sh, name, 0)
+  om_run(c.db, "DELETE FROM chat WHERE station='ws/a' AND id LIKE 'sub-%'")
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<80 { rows.push(summary_child("sub-" + i.to_string(), "sub-" + i.to_string(), if i == 0 { "run" } else { "" }, false)) }
+  rows.push(summary_child("two", "alias", "run", false))
+  let _ = pcb_ok(c.events.apply_snapshot(base_codec::json_arr(rows)))
+  c
+}
+
+fn osp_list(c : ClientCore, xs : Array[base_codec::Json]) -> Unit { carry_sse(c, co_parent("parent-0", 7, xs)) }
+
+fn osp_move(c : ClientCore, session : String, to : Option[String]) -> Unit {
+  let _ = pcb_ok(store::put_moved(c.db, CO_ST, session, match to {
+    Some(st) => Some(store::MovedTo::{ station: st, thread: None, there: None, at: Some(1L), came: false })
+    None => None
+  }))
+}
+
+test "opened summary patch: moves keep what stands" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = osp_open(rt, sh, "osp-moves")
+  let p = osp_split()
+  // Children named `far-` are listed and not kept here, so a move of one writes `moved` alone.
+  let xs = osp_subs(60)
+  for i in 0..<20 { xs.push(osp_child("far-" + i.to_string(), true)) }
+  osp_list(c, xs)
+  let first = osp_read(c, sh, p, "first")
+  om_must(first.0 > 0 && first.2 == "first", "first read")
+  osp_is(osp_read(c, sh, p, "again"), 0, 0, "hit", "again")
+  osp_move(c, "elsewhere", Some("ws/b"))
+  osp_is(osp_read(c, sh, p, "unrelated move"), 0, 0, "hit", "unrelated move")
+  // Told by its station, as a move comes.
+  b6b_event(c, "chat-moved", b6b_moved_row("elsewhere-too", "b", 9, 42))
+  osp_is(osp_read(c, sh, p, "unrelated move told"), 0, 0, "hit", "unrelated move told")
+  b6b_event(c, "chat-moved", b6b_moved_row("far-0", "b", 9, 42))
+  osp_is(osp_read(c, sh, p, "one child moved"), 1, 0, "patched", "one child moved")
+  om_must(summary_held(c, p).deps.contains("ws/b\u{1}far-0") && !summary_held(c, p).deps.contains(CO_ST + "\u{1}far-0"), "looked for where it is")
+  osp_move(c, "far-0", None)
+  osp_is(osp_read(c, sh, p, "moved back"), 1, 0, "patched", "moved back")
+  // A child told of while a move waits is read too.
+  osp_move(c, "elsewhere", None)
+  carry_sse(c, summary_child("sub-1", "sub-1", "fail", false))
+  osp_is(osp_read(c, sh, p, "move and child"), 1, 0, "patched", "move and child")
+  om_must(summary_held(c, p).result.2 == "fail", "the child as told")
+  // A move that takes the child's row off its origin writes `chat` with no row named: read whole.
+  b6b_event(c, "chat-moved", b6b_moved_row("sub-1", "b", 9, 43))
+  let gone = osp_read(c, sh, p, "a kept child moved")
+  om_must(gone.0 > 0 && gone.2 == "other" && summary_held(c, p).result.2 == "run", "a kept child moved " + gone.2)
+  for i in 0..<16 { osp_move(c, "far-" + i.to_string(), Some("ws/b")) }
+  osp_is(osp_read(c, sh, p, "sixteen moved"), 1, 0, "patched", "sixteen moved")
+  for i in 0..<17 { osp_move(c, "far-" + i.to_string(), Some("ws/c")) }
+  let many = osp_read(c, sh, p, "many moved")
+  om_must(many.0 > 0 && many.2 == "moved", "many moved " + many.2)
+  sh.dispose()
+}
+
+test "opened summary patch: a changed list reads the changed children" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = osp_open(rt, sh, "osp-lists")
+  let p = osp_split()
+  let xs = osp_subs(60)
+  osp_list(c, xs)
+  let _ = osp_read(c, sh, p, "first")
+  osp_list(c, osp_subs(60))
+  osp_is(osp_read(c, sh, p, "told again"), 0, 1, "patched", "told again")
+  let step = fn(tag : String, children : Int) -> Unit {
+    osp_list(c, xs)
+    osp_is(osp_read(c, sh, p, tag), children, 1, "patched", tag)
+  }
+  xs.push(osp_child("sub-70", false)); step("not led added", 0)
+  let _ = xs.pop(); step("not led removed", 0)
+  xs.push(osp_child("sub-70", true)); step("led added", 1)
+  xs[70 - 70] = osp_child("sub-0", false); step("led let go of", 0)
+  om_must(summary_held(c, p).result.2 == "", "no running child led")
+  xs[0] = osp_child("sub-0", true); step("led again", 1)
+  om_must(summary_held(c, p).result.2 == "run", "running child led")
+  xs[1] = osp_child("sub-1", true, title="Another"); step("title alone", 0)
+  xs[3] = osp_child("sub-3", true, station="b"); step("on another station", 1)
+  xs.push(osp_child("missing", true)); step("no such chat", 1)
+  xs.push(b6a_q("{'title':'no session','led':true}")); step("no session", 0)
+  let first = xs[4]; xs[4] = xs[5]; xs[5] = first; step("another order", 0)
+  for i in 60..<76 { if i != 70 { xs.push(osp_child("sub-" + i.to_string(), true)) } }
+  xs.push(osp_child("sub-76", true)); step("sixteen added", 1)
+  let base = osp_subs(20)
+  osp_list(c, base)
+  let _ = osp_read(c, sh, p, "shorter")
+  for i in 20..<60 { base.push(osp_child("sub-" + i.to_string(), true)) }
+  osp_list(c, base)
+  let many = osp_read(c, sh, p, "forty added")
+  om_must(many.0 > 0 && many.2 == "list_changed", "forty added " + many.2)
+  sh.dispose()
+}
+
+test "opened summary patch: two names of one chat are let go of apart" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = osp_open(rt, sh, "osp-alias")
+  let p = osp_split()
+  let xs = osp_subs(30)
+  xs[0] = osp_child("two", true)
+  xs.push(osp_child("alias", true))
+  osp_list(c, xs)
+  let _ = osp_read(c, sh, p, "both names")
+  om_must(summary_held(c, p).id_to_reqs.contains(CO_ST + "\u{1}two"), "named by session")
+  let id = xs[0]
+  xs[0] = osp_child("two", false)
+  osp_list(c, xs)
+  osp_is(osp_read(c, sh, p, "id gone"), 0, 1, "patched", "id gone")
+  om_must(summary_held(c, p).deps.contains(CO_ST + "\u{1}two") && summary_held(c, p).result.2 == "run", "the chat is still named")
+  carry_sse(c, summary_child("two", "alias", "fail", false))
+  osp_is(osp_read(c, sh, p, "told by id"), 1, 0, "patched", "told by id")
+  xs[0] = id
+  let _ = xs.pop()
+  osp_list(c, xs)
+  osp_is(osp_read(c, sh, p, "session gone"), 1, 1, "patched", "session gone")
+  xs[0] = osp_child("two", false)
+  osp_list(c, xs)
+  osp_is(osp_read(c, sh, p, "both gone"), 0, 1, "patched", "both gone")
+  om_must(!summary_held(c, p).deps.contains(CO_ST + "\u{1}two"), "no name left")
+  sh.dispose()
+}
+
+test "opened summary patch: a tone made of the list's item follows that item" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = osp_open(rt, sh, "osp-item")
+  let p = osp_split()
+  carry_sse(c, summary_child("sub-3", "sub-3", "malformed", false))
+  carry_sse(c, summary_child("sub-0", "sub-0", "", false))
+  let xs = osp_subs(30)
+  osp_list(c, xs)
+  let _ = osp_read(c, sh, p, "first")
+  om_must(summary_held(c, p).item_toned.length() == 1, "shaped of its item")
+  xs[1] = osp_child("sub-1", false)
+  osp_list(c, xs)
+  osp_is(osp_read(c, sh, p, "another item"), 0, 1, "patched", "another item")
+  xs[3] = present::cj_with(xs[3], "active", base_codec::json_bool(true))
+  osp_list(c, xs)
+  osp_is(osp_read(c, sh, p, "its item"), 1, 1, "patched", "its item")
+  // Told of alone, it is read from the source, whole.
+  carry_sse(c, summary_child("sub-3", "sub-3", "malformed", false))
+  om_run(c.db, "UPDATE chat SET json=json_set(json,'$.title','again') WHERE id='sub-3'")
+  let whole = osp_read(c, sh, p, "its row")
+  om_must(whole.0 > 0 && whole.2 == "other", "its row " + whole.2)
+  sh.dispose()
+}
+
+test "opened summary patch: a short list read again costs nothing" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = osp_open(rt, sh, "osp-inline")
+  let _ = osp_read(c, sh, co_parent("short", 9, osp_subs(12)), "first")
+  osp_is(osp_read(c, sh, co_parent("short", 9, osp_subs(12)), "read again"), 0, 0, "patched", "read again")
+  osp_is(osp_read(c, sh, co_parent("short", 9, osp_subs(13)), "one more"), 1, 0, "patched", "one more")
+  osp_is(osp_read(c, sh, co_parent("short", 9, osp_subs(5)), "fewer"), 0, 0, "patched", "fewer")
+  // The list grows past what a row holds, and comes back.
+  let split = osp_split(id="short")
+  carry_sse(c, co_parent("short", 9, osp_subs(40)))
+  let grown = osp_read(c, sh, split, "split")
+  om_must(grown.2 == "list_changed", "split " + grown.2)
+  osp_is(osp_read(c, sh, co_parent("short", 9, osp_subs(12)), "inline again"), 0, 0, "patched", "inline again")
+  sh.dispose()
+}
+
+test "opened summary patch: a list just fetched is not read again" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = osp_open(rt, sh, "osp-fetch")
+  let p = osp_split()
+  let xs = osp_subs(60)
+  osp_list(c, xs)
+  let _ = osp_read(c, sh, p, "first")
+  for told in [false, true] {
+    xs[1] = osp_child("sub-1", told)
+    let digest = protocol::digest(base_codec::json_arr(xs))
+    let slim = j_set_field(j_without_keys(co_parent("parent-0", 7, []), ["opened"]), "openedCounts", b6a_q("[60,0,0]"))
+    carry_sse(c, j_set_field(slim, "openedDigest", base_codec::json_str(digest)))
+    osp_is(osp_read(c, sh, p, "digest alone"), 0, 0, "hit", "digest alone")
+    let read = OpenedFetch::{ st: CO_ST, id: "parent-0", key: opened_raw_key(CO_ST, "parent-0", 0), session: "parent-0", th: Some(7), path: "",
+      expected: digest, fence: "", stream: 0, gen: 0, auto_healed: false, settled_target: false, retry_after_ms: 0L }
+    om_must(c.keep_opened_reply(read, xs.copy(), digest), "kept")
+    osp_is(osp_read(c, sh, p, "fetched"), if told { 1 } else { 0 }, 0, "patched", "fetched")
+  }
+  sh.dispose()
+}
+
+test "opened summary patch: why a summary was made whole" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = osp_open(rt, sh, "osp-why")
+  let p = osp_split()
+  osp_list(c, osp_subs(60))
+  om_must(osp_read(c, sh, p, "first").2 == "first", "first")
+  for i in 0..<30 { carry_sse(c, summary_child("sub-" + i.to_string(), "sub-" + i.to_string(), "fail", false)) }
+  let over = osp_read(c, sh, p, "overflow")
+  om_must(over.2 == "dirty_overflow", "overflow " + over.2)
+  om_run(c.db, "UPDATE chat SET unread=1 WHERE id='sub-70'")
+  om_must(osp_read(c, sh, p, "untracked").2 == "other", "untracked")
+  for i in 0..<64 { let _ = summary_read(c, co_parent("lru-" + i.to_string(), 9, [osp_sub(3)])) }
+  om_must(osp_read(c, sh, p, "evicted").2 == "evicted", "evicted")
+  c.opened_kept.clear()
+  om_must(osp_read(c, sh, p, "cleared").2 == "first" && osp_count(c, "first") >= 2L, "cleared")
+  sh.dispose()
+}
+
+test "opened summary patch: a failed read is neither held nor taken over" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = osp_open(rt, sh, "osp-fail")
+  let short = fn(n : Int) -> base_codec::Json { co_parent("short", 9, osp_subs(n)) }
+  let _ = osp_read(c, sh, short(12), "first")
+  sh.refuse.set("sql.all", "refused")
+  let _ = summary_read(c, short(13))
+  sh.refuse.remove("sql.all")
+  om_must(!c.opened_kept.summaries.contains(c.opened_parent_keys(CO_ST, short(13), c.lang).3), "not held")
+  om_must(osp_read(c, sh, short(13), "after").0 > 0, "read again")
+  sh.dispose()
+}
+
+test "opened summary patch: any run of changes is what a summary made whole says" {
+  for seed in 1..<13 {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let c = osp_open(rt, sh, "osp-run-" + seed.to_string())
+    let p = osp_split()
+    let x = [(seed * 7919).to_int64()]
+    let names : Array[String] = []
+    for i in 0..<34 { names.push("sub-" + i.to_string()) }
+    names.push("two"); names.push("alias"); names.push("missing")
+    let led : Map[String, Bool] = Map::new()
+    let pick = fn(n : Int) -> Int { x[0] = (x[0] * 1103515245L + 12345L) % 2147483648L; ((x[0] / 65536L) % n.to_int64()).to_int() }
+    let list = fn() -> Array[base_codec::Json] {
+      let out : Array[base_codec::Json] = []
+      for n in names { out.push(osp_child(n, led.get(n).unwrap_or(true), station=if n == "sub-9" { "b" } else { "" })) }
+      out
+    }
+    let last = [list()]
+    osp_list(c, last[0])
+    let seen : Map[String, Int] = Map::new()
+    for step in 0..<40 {
+      let mut said = ""
+      for _ in 0..<(1 + pick(3)) {
+        let act = pick(6)
+        said = said + " " + act.to_string()
+        match act {
+          0 => { let n = names[pick(names.length())]; led.set(n, !led.get(n).unwrap_or(true)); last[0] = list(); osp_list(c, last[0]) }
+          1 => {
+            let i = pick(80)
+            let n = "sub-" + i.to_string()
+            if names.contains(n) { if names.length() > 30 { remove_opened_key(names, n) } } else { names.push(n) }
+            last[0] = list(); osp_list(c, last[0])
+          }
+          2 => osp_move(c, names[pick(names.length())], if pick(3) == 0 { None } else { Some("ws/b") })
+          3 => { let n = "sub-" + pick(80).to_string(); carry_sse(c, summary_child(n, n, ["run", "fail", "malformed", ""][pick(4)], false)) }
+          4 => carry_sse(c, summary_child("two", ["alias", "missing", "two"][pick(3)], ["run", "fail", ""][pick(3)], false))
+          _ => osp_list(c, last[0])
+        }
+      }
+      let got = osp_read(c, sh, p, "seed " + seed.to_string() + " step " + step.to_string() + said)
+      seen.set(got.2, seen.get(got.2).unwrap_or(0) + 1)
+    }
+    om_must(seen.get("patched").unwrap_or(0) > 10, "patches seen " + seen.get("patched").unwrap_or(0).to_string())
+    sh.dispose()
+  }
+}

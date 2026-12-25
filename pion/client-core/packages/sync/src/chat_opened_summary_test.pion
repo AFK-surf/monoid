@@ -215,7 +215,7 @@ test "opened summary: page reuse follows aliases, access, moves and direct write
   let first_split = opened_table_gen(c.db)
   om_run(c.db, "UPDATE chat_opened SET json='[{\"session\":\"sub-2\",\"led\":true}]' WHERE id='split'")
   c.advance_opened_table(CO_ST, [opened_raw_key(CO_ST, "split", 0)], first_split, opened_table_gen(c.db))
-  om_must(!c.opened_kept.summaries.contains(c.opened_parent_keys(CO_ST, split, c.lang).3) && read(split) == "", "tracked split replacement")
+  om_must(read(split) == "" && summary_held(c, split).req_pairs.contains(CO_ST + "\u{1}sub-2"), "tracked split replacement")
   om_run(c.db, "UPDATE chat_opened SET json='[{\"session\":\"sub-3\",\"led\":true}]' WHERE id='split'")
   om_must(read(split) == "run", "direct split replacement")
   om_run(c.db, "UPDATE chat_opened SET json='[]' WHERE id='split'")
