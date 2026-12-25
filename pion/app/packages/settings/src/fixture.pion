@@ -1369,8 +1369,11 @@ pub fn fixture_page(mode : String) -> String {
       }
     }
     // (station backup off, as a station begins, -s3 with Cloudflare R2 beside it; -declined: on, Maple taking none)
-    "settings-backup-off" | "settings-backup-off-s3" | "settings-backup-declined" | "settings-backup-station-off" | "settings-backup-station-off-s3" | "settings-backup-station-declined" => {
-      fx.copies = Some(fixture_copies_unkept("st2", "Maple", auto=m.ends_with("-declined"), s3=m.ends_with("-s3")))
+    "settings-backup-off" | "settings-backup-off-s3" | "settings-backup-declined" | "settings-backup-declined-two" | "settings-backup-station-off" | "settings-backup-station-off-s3" | "settings-backup-station-declined" | "settings-backup-station-declined-two" => {
+      // (-two: Cedar takes none either, and is away)
+      let two = m.ends_with("-two")
+      if two { fx.os_icons = 1 }
+      fx.copies = Some(fixture_copies_unkept("st2", "Maple", auto=m.contains("-declined"), s3=m.ends_with("-s3"), away=if two { [("st3", "Cedar")] } else { [] }))
       fx.mba_online = true
     }
     "settings-backup-station-light" => {
@@ -2095,14 +2098,14 @@ pub fn fixture_page(mode : String) -> String {
     "settings" => "home"
     _ if moves && (m == "settings-station-move-section" || m == "settings-station-move-offered") => "station:ws1/st1"
     _ if moves => "move:ws1/st1"
-    "settings-backup" | "settings-backup-off" | "settings-backup-off-s3" | "settings-backup-declined" | "settings-backup-joined" | "settings-backup-moved" | "settings-backup-held" => "backup"
+    "settings-backup" | "settings-backup-off" | "settings-backup-off-s3" | "settings-backup-declined" | "settings-backup-declined-two" | "settings-backup-joined" | "settings-backup-moved" | "settings-backup-held" => "backup"
     // (the workspace's plugins as a member sees them, with their registry no owner signed, with Willow away and
     // more than a page of them: sffixture's plugins_fixture.pion; one of them quarantined on Willow, as an owner, as a
     // member and with Willow away)
     "settings-ws-plugins-member" | "settings-ws-plugins-resign" | "settings-ws-plugins-offline" | "settings-ws-plugins-many" => "ws-plugins"
     "settings-plugins-off" => "plugins"
     "settings-plugin-quarantined" | "settings-plugin-member" | "settings-plugin-offline" => "plugin:st1#dev.example.audit-hook"
-    "settings-backup-station" | "settings-backup-station-off" | "settings-backup-station-off-s3" | "settings-backup-station-declined" | "settings-backup-station-joined" | "settings-backup-station-moved" | "settings-backup-station-moved-short" | "settings-backup-station-held" | "settings-backup-station-light" | "settings-backup-compact" | "settings-backup-s3-form" | "settings-backup-s3-form-partial" | "settings-backup-restore-s3" => "backup:ws1/st1"
+    "settings-backup-station" | "settings-backup-station-off" | "settings-backup-station-off-s3" | "settings-backup-station-declined" | "settings-backup-station-declined-two" | "settings-backup-station-joined" | "settings-backup-station-moved" | "settings-backup-station-moved-short" | "settings-backup-station-held" | "settings-backup-station-light" | "settings-backup-compact" | "settings-backup-s3-form" | "settings-backup-s3-form-partial" | "settings-backup-restore-s3" => "backup:ws1/st1"
     "settings-station-mark" | "settings-station-gpu" | "settings-station-gpu-many" | "settings-station-env" | "settings-station-processes" | "settings-station-lower" | "settings-station-versions" | "settings-station-update-failed" | "settings-station-updated" | "settings-station-back" | "settings-station-back-held" | "settings-station-override" | "settings-station-network" | "settings-station-away" | "settings-station-away-overview" | "settings-station-away-relays" | "settings-station-away-network" | "settings-station-legacy" | "settings-station-copies" | "settings-station-copies-alone" | "settings-station-copies-config" | "settings-station-copies-s3-form" | "settings-station-restore" | "settings-station-restore-offer" | "settings-station-restore-confirm" | "settings-station-restore-confirm-long" | "settings-station-restore-s3" | "settings-station-restored" | "settings-station-retire" | "settings-station-retire-panel" | "settings-station-retire-panel-pick" | "settings-station-retire-panel-none" | "settings-station-retire-panel-joined" | "settings-station-retire-panel-long" | "settings-station-retire-sending" | "settings-station-retire-sent" | "settings-station-retire-sent-failed" | "settings-station-retire-quiet" | "settings-station-retire-failed" | "settings-station-retire-accounts" | "settings-station-retire-done" | "settings-station-retire-done-left" | "settings-station-taking" | "settings-station-terminals" =>
     "station:ws1/st1"
     "settings-stations-add" | "settings-stations-add-ways" | "settings-stations-add-arrived" | "settings-stations-add-asking" | "settings-stations-add-joined" | "settings-stations-add-linux" | "settings-stations-add-over" | "settings-stations-add-wrong" | "settings-stations-existing" | "settings-stations-command" | "settings-first-station" | "settings-first-station-l4es-bound" | "settings-first-station-l4es-starting" | "settings-first-station-l4es-failed" | "settings-first-station-hub" =>
@@ -3295,7 +3298,7 @@ fn fx_station(address : String) -> codec::Json {
 
   } else {
     // (Maple online for Profile's ＋; it, and Cedar besides, to take Willow's chats as it is retired)
-    let up = fx.mba_online || fx.retire_others >= 2 || (fx.retire_others == 1 && id == "st2")
+    let up = !fixture_copies_away(id) && (fx.mba_online || fx.retire_others >= 2 || (fx.retire_others == 1 && id == "st2"))
     obj(({ let out : Array[(String, codec::Json)] = []; out.push(("station", str(address))); out.push(("id", str(id))); out.push(("name", str(renamed.unwrap_or(if id == "st3" && (fx.retire_others >= 2 || fx.os_icons > 0) { "Cedar" } else { "Maple" })))); out.push(("icon", str(fx_mark(id, "glyph:laptop:teal", if id == "st3" { "windows" } else { "macos" })))); out.push(("osIcon", (if fx_os_icon(id) { codec::Json::True } else { codec::Json::False }))); out.push(("summary", str(if up { "Apple M3 · 空闲" } else if fx_maple_updating.v { "正在更新" } else { "离线 · 2 天前" }))); out.push(("face", str(if up { "idle" } else { "offline" }))); out.push(("online", (if up { codec::Json::True } else { codec::Json::False }))); out.push(("acceptAutoChats", codec::Json::True)); out.push(("link", obj([("state", str(if up { "online" } else { "offline" }))]))); out.push(// (away, as Willow away says it)
       ("stateText", str(if up { "空闲" } else if fx_maple_updating.v { "正在更新" } else { "2 天前在线" }))); out.push(("problems", if up { codec::Json::Array([]) } else if fx_maple_updating.v { codec::Json::Array([obj([("key", str("updating")), ("level", str("amber")), ("text", str("正在更新，马上回来"))])]) } else { codec::Json::Array([obj([("key", str("away")), ("level", str("red")), ("text", str("离线：在该机器上打开 still.fail 即可重新连接"))])]) })); let src : Array[(String, codec::Json)] = if up {
       [("host", obj([("identity", str(if id == "st3" { "Intel i7 · 32 GB · Windows 11" } else { "Apple M3 · 24 GB · macOS 26" })), ("meters", codec::Json::Array([meter("CPU", 88, "ok", "空闲 88%", "88", "%", "CPU 空闲率", "负载 0.4", title_short="CPU 空闲"), meter("内存", 67, "ok", "剩 16 G", "16", "GB", "可用内存", "总内存 24 GB", total_short="总 24 GB"), meter("磁盘", 64, "ok", "剩 640 G", "640", "GB", "可用磁盘", "总磁盘 1 TB", total_short="总 1 TB")]))])), ("net", obj([("path", str("直连")), ("via", str("direct")), ("rtt", obj([("text", str("18 ms")), ("level", str("ok"))]))]))]
@@ -3305,7 +3308,7 @@ fn fx_station(address : String) -> codec::Json {
       // (an account moved here from Willow: fixture_profile_move.pion)
       obj(({ let o : Array[(String, codec::Json)] = [("connects", codec::Json::Array([])), ("profiles", codec::Json::Array(profile_move_fixture_maple())), ("logins", codec::Json::Array([])), ("sharing", codec::Json::True), ("shareAllowAuto", codec::Json::True), ("shareSelector", codec::Json::True), ("machineLogins", codec::Json::Array([]))]; if fx.copies is Some(_) { o.push(("copies", fixture_copies_maple())) }; o }))
     } else if up && fx.copies is Some(_) {
-      let maple = if fixture_copies_unkept_on() { fixture_copies_unkept("st1", "Willow", auto=false, s3=false) } else { fixture_copies_maple() }
+      let maple = if fixture_copies_unkept_on() { fixture_copies_unkept("st1", "Willow", auto=false, s3=false, away=[]) } else { fixture_copies_maple() }
       let kept = field(field(fx.copies, "backup"), "canEditS3") == Some(codec::Json::False)
       obj([("copies", if kept { fixture_copies_targets_kept(maple) } else { maple })])
     } else if fx_station_console_tiers.v && (id == "st2" || id == "st3") {
@@ -6534,13 +6537,21 @@ fn fixture_copies_unkept_on() -> Bool {
 }
 
 ///|
+/// Whether Willow's copies say station `id` takes none and is away.
+fn fixture_copies_away(id : String) -> Bool {
+  fixture_copies_unkept_on() && collections::arr_iter(items(field(fx.copies, "backup"), "peers")).any(fn(p) { text(Some(p), "station") == id && !flag(Some(p), "online") })
+}
+
+///|
 /// The copies of a station no other keeps backups of: station backup off, as one begins, or on (`auto`) while `name`, the
-/// only other, takes none; `s3`: Cloudflare R2 up to date beside it. The lines are what the core says of each.
-fn fixture_copies_unkept(peer : String, name : String, auto~ : Bool, s3~ : Bool) -> codec::Json {
+/// only other but for those `away`, takes none; `s3`: Cloudflare R2 up to date beside it. The lines are what the core says of each.
+fn fixture_copies_unkept(peer : String, name : String, auto~ : Bool, s3~ : Bool, away~ : Array[(String, String)]) -> codec::Json {
+  let taker = fn(id : String, called : String, up : Bool) { obj([("station", str(id)), ("name", str(called)), ("acceptOthers", codec::Json::False), ("online", if up { codec::Json::True } else { codec::Json::False })]) }
+  let peers = collections::arr_concat([taker(peer, name, true)], collections::arr_map(away, fn(p) { taker(p.0, p.1, false) }))
   let targets = if s3 { items(field(Some(fixture_copies_config()), "backup"), "s3") } else { [] }
-  let line = if s3 { "已备份到 Cloudflare R2 · 1 分钟前" } else if auto { "其他 Station 都没开启接收备份" } else { "没有备份到其他 Station" }
+  let line = if s3 { "已备份到 Cloudflare R2 · 1 分钟前" } else if auto { "其他 Station 现在都不接收备份" } else { "没有备份到其他 Station" }
   let summary = (if auto { "自动互备（没有 Station 接收）" } else { "未开启互备" }) + (if s3 { " · Cloudflare R2" } else { "" }) + " · 不接收他人备份"
-  obj([("line", str(line)), ("level", str(if s3 { "ok" } else { "amber" })), ("keepers", codec::Json::Array([])), ("offers", codec::Json::Array([])), ("canRestore", codec::Json::True), ("formerly", codec::Json::Array([])), ("backup", obj([("includeAttachments", codec::Json::True), ("includeTranscripts", codec::Json::False), ("mode", str(if auto { "auto" } else { "manual" })), ("stations", codec::Json::Array([])), ("acceptOthers", codec::Json::False), ("uploadMbps", codec::Json::Number(8.0, Option::None)), ("evictArchivedAfterDays", codec::Json::Number(7.0, Option::None)), ("settingsSummary", str(summary)), ("peers", codec::Json::Array([obj([("station", str(peer)), ("name", str(name)), ("acceptOthers", codec::Json::False), ("online", codec::Json::True)])])), ("s3", codec::Json::Array(targets))]))])
+  obj([("line", str(line)), ("level", str(if s3 { "ok" } else { "amber" })), ("keepers", codec::Json::Array([])), ("offers", codec::Json::Array([])), ("canRestore", codec::Json::True), ("formerly", codec::Json::Array([])), ("backup", obj([("includeAttachments", codec::Json::True), ("includeTranscripts", codec::Json::False), ("mode", str(if auto { "auto" } else { "manual" })), ("stations", codec::Json::Array([])), ("acceptOthers", codec::Json::False), ("uploadMbps", codec::Json::Number(8.0, Option::None)), ("evictArchivedAfterDays", codec::Json::Number(7.0, Option::None)), ("settingsSummary", str(summary)), ("peers", codec::Json::Array(peers)), ("s3", codec::Json::Array(targets))]))])
 }
 
 ///|

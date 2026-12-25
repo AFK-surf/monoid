@@ -269,7 +269,7 @@ test "copies: no station takes backups only where each said so" {
   // (one not heard from: a station says `true` of it, and one that says nothing is no refusal either)
   let unheard = "{\"station\":\"c\",\"name\":\"Birch\",\"acceptOthers\":true,\"online\":false}"
   let unsaid = "{\"station\":\"d\",\"name\":\"Elm\",\"online\":true}"
-  let none_takes = "其他 Station 都没开启接收备份"
+  let none_takes = "其他 Station 现在都不接收备份"
   for row in [
     (declines, none_takes, "自动互备（没有 Station 接收）"),
     (declines + "," + away, none_takes, "自动互备（没有 Station 接收）"),
@@ -282,4 +282,38 @@ test "copies: no station takes backups only where each said so" {
     b6e2a_copies_field(cj_at(shown, "backup"), "settingsSummary", row.2 + " · 接收互备")
   }
   b6e2a_copies_field(b6e2a_backup("\"mode\":\"manual\",\"stations\":[],\"acceptOthers\":false", declines, ""), "line", "没有备份到其他 Station")
+}
+
+test "copies: no station taking backups never speaks over R2, a stop, a restore or a station chosen by hand" {
+  let declines = "\"acceptOthers\":false,\"peers\":[{\"station\":\"a\",\"name\":\"Cedar\",\"acceptOthers\":false,\"online\":true},{\"station\":\"b\",\"name\":\"Aspen\",\"acceptOthers\":false,\"online\":false}]"
+  let auto = "\"mode\":\"auto\",\"stations\":[]," + declines
+  let off = "\"mode\":\"manual\",\"stations\":[]," + declines
+  let shown = fn(beside : String, settings : String, s3 : String) { b6e2a_copies("{\"to\":7," + beside + "\"backup\":{" + settings + ",\"s3\":[" + s3 + "]}}") }
+  let r2 = "{\"id\":\"r2\",\"name\":\"Cloudflare R2\",\"to\":7,\"at\":480000}"
+  let r2_failed = "{\"id\":\"r2\",\"name\":\"Cloudflare R2\",\"to\":0,\"error\":\"AccessDenied\",\"reason\":\"error\"}"
+  let stopped = "\"stopped\":{\"error\":\"SQLITE_FULL\",\"tries\":3,\"reason\":\"full\"},"
+  let restored = "\"restored\":{\"origin\":\"old\",\"name\":\"Old Mac\",\"at\":480000,\"rows\":{\"threads\":128}},"
+  for pair in [(auto, "自动互备（没有 Station 接收）"), (off, "未开启互备")] {
+    let (settings, summary) = pair
+    for row in [
+      ("", r2, "已备份到 Cloudflare R2 · 2 分钟前", "ok"),
+      ("", r2_failed, "还没备份好 · Cloudflare R2 出错了", "amber"),
+      (stopped, "", "备份停了：磁盘满了，会自己再试", "red"),
+      (restored, "", "已恢复 Old Mac 的 128 个聊天 · 2 分钟前", "amber"),
+      (stopped + restored, "", "备份停了：磁盘满了，会自己再试", "red"),
+    ] {
+      let v = shown(row.0, settings, row.1)
+      b6e2a_copies_field(v, "line", row.2)
+      b6e2a_copies_field(v, "level", row.3)
+      b6e2a_copies_field(cj_at(v, "backup"), "settingsSummary", summary + (if row.1 == "" { "" } else { " · Cloudflare R2" }) + " · 不接收他人备份")
+    }
+  }
+  // Cedar chosen by hand takes none: that station is the one not kept up with, whatever the others say.
+  let by_hand = "\"mode\":\"manual\",\"stations\":[\"a\"]," + declines
+  for row in [("", "还没备份好"), ("\"keepers\":[{\"station\":\"a\",\"name\":\"Cedar\",\"to\":0,\"error\":\"not accepting copies\",\"reason\":\"error\"}],", "还没备份好 · Cedar 出错了")] {
+    let v = shown(row.0, by_hand, "")
+    b6e2a_copies_field(v, "line", row.1)
+    b6e2a_copies_field(v, "level", "amber")
+    b6e2a_copies_field(cj_at(v, "backup"), "settingsSummary", "手动互备：Cedar · 不接收他人备份")
+  }
 }

@@ -158,7 +158,8 @@ fn pcp_s3_target(s : base_codec::Json, station_to : Double, c : PresentClock) ->
   }
 }
 
-/// Whether every other station said it keeps no backups for others. One not heard from yet counts as taking them (the
+/// Whether every other station said it takes no backups now: turned off there, or paused while its disk is low (the wire
+/// tells no difference, so neither do the words). One not heard from yet counts as taking them (the
 /// station says `true` for it), so this is never said of a workspace partly unheard.
 fn pcp_all_declined(peers : core_bus::Rows[core_bus::TypedCopyPeerChoice]) -> Bool {
   for p in peers.items {
