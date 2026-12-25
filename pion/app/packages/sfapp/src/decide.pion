@@ -13,7 +13,8 @@ import "sfbase"
 /// What this slice keeps while the app runs.
 struct Decide {
   gone : collections::OrderedMap[String, Bool]
-  letters_held : collections::OrderedMap[String, Double]
+  letters_held : collections::OrderedMap[String, (String, Double)]
+  history_held : collections::OrderedMap[String, String]
   mut job_tab : Int
   opened : sf::LiveMap[String, Bool]
 }
@@ -26,11 +27,30 @@ struct Decide {
 fn decide_reset() -> Unit {
   dui.gone.clear()
   dui.letters_held.clear()
+  dui.history_held.clear()
   dui.job_tab = 0
   history_tab.set(0)
   dui.opened.clear(loc="src/sfapp/decide.pion@stillfail")
   history_placed.clear()
   history_short.clear()
+}
+
+///|
+/// Resolve and remember the station owning agent `key`'s history while its page is open (only once the chat view has loaded).
+fn history_station_of(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> String {
+  let k = r.station + "\u{1}" + key
+  match collections::ordered_map_get_mapkey(dui.history_held, k) {
+    Some(st) => st
+    Option::None =>
+    match signals::untracked(fn() { sfbase::chat_view_now(src, r) }) {
+      Some(v) => {
+        let st = sfbase::chat_thread_station(r, v)
+        dui.history_held.set(k, st)
+        st
+      }
+      Option::None => r.station
+    }
+  }
 }
 
 ///|

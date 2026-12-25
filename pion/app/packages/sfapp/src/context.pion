@@ -60,9 +60,14 @@ fn context_entry_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef,
 fn open_context(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Unit {
   sf::panel_nodes(sfbase::tr("web-pages.chat.context"), from=.Unanchored, fn(v, close) {
     let s = fn() { settings::field(sfbase::agent_json(src.topic("chat", sfbase::chat_params(r)).get().value, key), "session") }
-    let params = fn() -> codec::Json { codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("key", codec::Json::String(key))])) }
+    let params = fn() -> codec::Json {
+      let st = sfbase::chat_live_station(src, r)
+      codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(st)), ("key", codec::Json::String(key))]))
+    }
+    let th_st = v.memo(fn() { sfbase::chat_station_now(src, r) })
     let compacted = fn() {
-      let card = src.topic("agentCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) })).get().value
+      let st = th_st()
+      let card = src.topic("agentCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(st)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) })).get().value
       settings::text(settings::field(card, "context"), "compacted")
     }
     // (quiet, at the rows' words' start: none of them, and no press)

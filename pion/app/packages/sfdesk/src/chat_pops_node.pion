@@ -74,7 +74,7 @@ fn chat_jobs_pop_node(host : view::View, src : sfbase::Source, r : sfbase::ChatR
   }
   chat_pop_node(host, own_.jobs_open, own, jobs_pop_w, fn() { pops_.jobs }, fn(s) { pops_.jobs = s }, side=if own is Some(_) { view::Side::Top } else { .Bottom }, fn(v) {
     // (a service's own tab is not here yet: it opens in 任务 too)
-    jobs_pop_node(v, src, r.station, fn() { src.topic("chatJobs", sfbase::chat_params(r)).get().value }, fn() { jobs_summary(src, r) }, open, open, services_only=true)
+    jobs_pop_node(v, src, sfbase::chat_live_station(src, r), fn() { src.topic("chatJobs", sfbase::chat_params(r)).get().value }, fn() { jobs_summary(src, r) }, open, open, services_only=true)
   })
 }
 

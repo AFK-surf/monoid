@@ -51,7 +51,7 @@ let pace_splits_known : collections::OrderedMap[String, Array[Int]] = collection
   // machineSessions.list; gone with what a page reads said as it is made
   "wide-answer-reply", [7]), (// 7 fps: step 2 `端到端测试` still at (180, 105) instead of strict's (180, 144) at 1138.56 ms
   "wide-send", [7]), (// 3: sub {"query":…,"scope":…,"topic":"shareIn","source":…} | strict sub {"topic":"notify"}
-  "share", [7]), ("share-files", [7]), ("share-new-chat", [7]), (// 7 fps: step 2 `icon:folder` not drawn yet at 1205.29 ms when the recorded press arrives
+  "share", [7]), ("share-files", [7]), (// 7 fps: step 2 `icon:folder` not drawn yet at 1205.29 ms when the recorded press arrives
   "bar-glass", [7]), (// 1: sub {"mine":false,"scope":…,"topic":"connects"} | strict call notify.permission {"state":"unknown"}
   // (both: notify.permission is sent once notify's values are in (sfbase notices.pion:192), connects as 设置's list is built
   // (sfpages settings_list.pion:84): 668 and 1014 ms in settings-device-pages' run, its frames 16.7 ms apart; at 7 a

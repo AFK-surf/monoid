@@ -617,3 +617,485 @@ fn cp_bound_speed(claude_only : Bool, same_model : Bool = false) -> Unit {
     }
   }
 }
+
+fn cp_sub_value(core : ClientCore, id : Int, topic : String) -> base_codec::Json {
+  match core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":" + topic + "}") {
+    Some((txt, _)) => cp_j(txt)
+    None => base_codec::Json::Null
+  }
+}
+
+fn cp_answer_session(st : ChStation, session : String, thread : Int) -> Unit {
+  st.answer("POST", "/sessions", 200, "{\"key\":\"" + session + "\",\"thread\":{\"id\":" + thread.to_string() + "}}")
+}
+
+fn cp_handle_uploads(st : ChStation, went : Array[String], name : String, size : Int, body : String) -> Unit {
+  // Answer any pending `/uploads/parts` probe/upload requests recorded in `st.asked`.
+  for i in 0..<st.asked.length() {
+    if st.answered[i] { continue }
+    let (m, p, _, k) = st.asked[i]
+    if m == "POST" && p.starts_with("/uploads/parts?") {
+      st.answered[i] = true
+      if p.contains("sha256=") {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"have\":0}".to_bytes() }))
+      } else {
+        went.push(name + " " + bytes_to_str(body.to_bytes()))
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: ("{\"have\":" + size.to_string() + ",\"file\":{\"name\":\"a.txt\",\"size\":" + size.to_string() + ",\"path\":\"/u/a.txt\"}}").to_bytes() }))
+      }
+    }
+  }
+}
+
+test "async place: newChat.create with place:true returns Ok synchronously, rotates next key, and dispatches same-station" {
+  let rt = effect::Runtime::new()
+  let (core, _, oak) = cp_core(rt, ChStation::new())
+  let page1 = ch_new_chat(core, 1)
+  let k1 = ch_s(page1, "next")
+  ch_must(ch_text(page1, ["station", "id"]) == "st3" && k1.starts_with("new:"), "shown Oak + next key")
+  let made = ch_ok_whole(core, 2, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"" + k1 + "\",\"place\":true}")
+  ch_must(ch_text(made, ["ok", "station"]) == ch_st("st3") && ch_text(made, ["ok", "key"]) == k1, "sync Ok before /scheduling/place replies")
+  let k2 = ch_s(ch_new_chat(core, 3), "next")
+  ch_must(k2 != k1 && k2.starts_with("new:"), "next key rotated immediately: " + k1 + " -> " + k2)
+  let _ = rt.run_ready()
+  ch_must(oak.count("POST", "/scheduling/place") == 1 && oak.count("POST", "/sessions") == 0, "place asked, session held until settled")
+  let _ = ch_ok(core, 4, "chat.send", "{\"station\":\"" + ch_st("st3") + "\",\"session\":\"" + k1 + "\",\"text\":\"hello same\"}")
+  oak.answer("POST", "/scheduling/place", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st3\",\"accountId\":\"q2\"}}"))
+  let _ = rt.run_ready()
+  ch_must(oak.count("POST", "/sessions") == 1, "POST /sessions sent to st3 after placement")
+  cp_answer_session(oak, "s-same", 11)
+  let _ = rt.run_ready()
+  ch_must(oak.count("POST", "/threads/11/messages") == 1, "queued message sent to st3")
+  ch_must(oak.body_of("POST", "/threads/11/messages").contains("hello same"), "queued text preserved")
+}
+
+test "async place: cross-station rebind writes moved, routes chat/chatRow/chat.send, survives reconcile, and uploads attachment once to target" {
+  let rt = effect::Runtime::new()
+  let maple = ChStation::new()
+  let (core, _, oak) = cp_core(rt, maple)
+  let page = ch_new_chat(core, 1)
+  let k1 = ch_s(page, "next")
+  let new_draft = "new:" + CH_WS
+  let _ = ch_ok(core, 10, "composer.text", "{\"key\":\"" + new_draft + "\",\"text\":\"看附件\"}")
+  let _ = core.handle_wire("{\"id\":11,\"call\":\"composer.add\",\"params\":{\"key\":\"" + new_draft + "\",\"station\":\"" + ch_st("st3") + "\",\"files\":[{\"id\":\"f-async\",\"name\":\"a.txt\",\"size\":3,\"blob\":{\"hostBytes\":[0,3]}}]}}", bytes=Some("abc".to_bytes()))
+  let taken = ch_ok(core, 12, "composer.take", "{\"key\":\"" + new_draft + "\",\"station\":\"\"}")
+  let up_arr = present::cj_arr(taken, "uploads")
+  ch_must(up_arr.length() == 1, "taken deferred upload: " + base_codec::json_stringify(taken))
+  let made = ch_ok_whole(core, 2, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"" + k1 + "\",\"place\":true}")
+  ch_must(ch_text(made, ["ok", "station"]) == ch_st("st3"), "sync Ok on shown station")
+  let _ = ch_ok(core, 13, "chat.send", "{\"station\":\"" + ch_st("st3") + "\",\"session\":\"" + k1 + "\",\"text\":\"看附件\",\"uploads\":" + base_codec::json_stringify(base_codec::json_arr(up_arr)) + "}")
+  // Open chat + chatRow subscriptions on original station st3 with new:k1.
+  let _ = ch_ok(core, 14, "composer.text", "{\"key\":\"" + ch_st("st3") + ":" + k1 + "\",\"text\":\"草稿随迁移\"}")
+  let _ = cp_sub_value(core, 15, "{\"topic\":\"chat\",\"station\":\"" + ch_st("st3") + "\",\"session\":\"" + k1 + "\"}")
+  let _ = cp_sub_value(core, 16, "{\"topic\":\"chatRow\",\"station\":\"" + ch_st("st3") + "\",\"session\":\"" + k1 + "\"}")
+  let _ = rt.run_ready()
+  ch_must(oak.count("POST", "/scheduling/place") == 1 && maple.count("POST", "/sessions") == 0 && oak.count("POST", "/sessions") == 0, "waiting for scheduler")
+  // Scheduler places onto st1 (Maple).
+  oak.answer("POST", "/scheduling/place", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\"}}"))
+  let _ = rt.run_ready()
+  match store::get_moved(core.db, ch_st("st3"), k1) {
+    sql::SqlResult::Ok(Some(mv)) => ch_must(mv.station == ch_st("st1") && mv.came, "moved row written with came=1")
+    _ => panic("expected moved row st3 -> st1 for " + k1)
+  }
+  ch_must(match core.local_outbox.pending_of(k1) { Some(op) => op.station == ch_st("st1"); None => false }, "pending rebound to st1")
+  ch_must(oak.count("POST", "/sessions") == 0 && maple.count("POST", "/sessions") == 1, "POST /sessions sent only to st1")
+  ch_must(core.local_outbox.pending_thread(ch_st("st3"), k1) == Some(None), "pending_thread follows moved from st3 to st1")
+  ch_must(core.composers.value(ch_st("st1") + ":" + k1) |> fn(v : base_codec::Json) { present::cj_text(v, "text").unwrap_or("") == "草稿随迁移" }, "draft moved to st1")
+  // Reconcile chat moves with server_complete=true on st3 must NOT drop our local pending moved row.
+  core.reconcile_chat_moves(ch_st("st3"), ChatMoveRead::{ rows: Map::new(), newer: Map::new() }, true)
+  ch_must(store::get_moved(core.db, ch_st("st3"), k1) is sql::SqlResult::Ok(Some(_)), "reconcile keeps came pending moved row")
+  // Follow-up send via old station st3 follows moved to st1.
+  let _ = ch_ok(core, 17, "chat.send", "{\"station\":\"" + ch_st("st3") + "\",\"session\":\"" + k1 + "\",\"text\":\"补充一条\"}")
+  // Complete session creation on st1 and verify attachment uploads ONLY to st1 once.
+  cp_answer_session(maple, "s-maple-1", 21)
+  let _ = rt.run_ready()
+  let went : Array[String] = []
+  cp_handle_uploads(oak, went, "oak", 3, "abc")
+  cp_handle_uploads(maple, went, "maple", 3, "abc")
+  let _ = rt.run_ready()
+  cp_handle_uploads(oak, went, "oak", 3, "abc")
+  cp_handle_uploads(maple, went, "maple", 3, "abc")
+  let _ = rt.run_ready()
+  ch_must(went == ["maple abc"], "attachment uploaded only to st1 once, got: " + went.join(" | "))
+  ch_must(core.local_outbox.pending_thread(ch_st("st3"), k1) == Some(Some(21)), "pending_thread resolves made thread on st1 from st3")
+  let row_after = cp_sub_value(core, 18, "{\"topic\":\"chatRow\",\"station\":\"" + ch_st("st3") + "\",\"session\":\"" + k1 + "\"}")
+  ch_must(!base_codec::json_stringify(row_after).contains("\"error\":"), "chatRow via st3 follows moved cleanly: " + base_codec::json_stringify(row_after))
+  let _ = ch_ok(core, 19, "chat.send", "{\"station\":\"" + ch_st("st3") + "\",\"session\":\"" + k1 + "\",\"text\":\"创建后再发\"}")
+  let _ = rt.run_ready()
+  ch_must(maple.count("POST", "/threads/21/messages") >= 1 && oak.count("POST", "/threads/21/messages") == 0, "messages sent strictly to st1")
+}
+
+test "async place: refusal keeps place_ask and chat.retry reruns placement to success" {
+  let rt = effect::Runtime::new()
+  let maple = ChStation::new()
+  let (core, _, oak) = cp_core(rt, maple)
+  let k1 = ch_s(ch_new_chat(core, 1), "next")
+  let _ = ch_ok_whole(core, 2, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"" + k1 + "\",\"place\":true}")
+  let _ = ch_ok(core, 3, "chat.send", "{\"station\":\"" + ch_st("st3") + "\",\"session\":\"" + k1 + "\",\"text\":\"retry me\"}")
+  let _ = rt.run_ready()
+  oak.answer("POST", "/scheduling/place", 200, cp_enforce("{\"action\":\"reject\",\"selected\":null,\"candidates\":[],\"why\":\"capacity\"}"))
+  let _ = rt.run_ready()
+  match core.local_outbox.pending_of(k1) {
+    Some(op) => {
+      ch_must(op.failed.is_some() && !op.unsent && !op.making, "policy reject marks non-auto failed")
+      ch_must(op.place_ask.is_some(), "place_ask preserved for retry")
+    }
+    None => panic("expected pending op")
+  }
+  let _ = ch_ok(core, 4, "chat.retry", "{\"station\":\"" + ch_st("st3") + "\",\"session\":\"" + k1 + "\",\"id\":\"ignored\"}")
+  let _ = rt.run_ready()
+  ch_must(oak.count("POST", "/scheduling/place") == 2, "chat.retry reran placement")
+  oak.answer("POST", "/scheduling/place", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\"}}"))
+  let _ = rt.run_ready()
+  ch_must(maple.count("POST", "/sessions") == 1, "retried placement created session on st1")
+}
+
+test "async place: switching preset while placement is in flight does not pollute snapshotted preset or model" {
+  let rt = effect::Runtime::new()
+  let maple = ChStation::new()
+  let (core, elm, oak) = cp_core(rt, maple)
+  let accounts = fn(ids : Array[String], more : String) -> Array[String] {
+    let out = [bs_account("g", more, runtime="codex", model="gpt-6-astra")]
+    for id in ids { out.push(bs_account(id, more, runtime="claude")) }
+    out
+  }
+  ch_overview(core, "st1", bs_station(0, accounts(["b", "c"], bs_spent(29))))
+  ch_overview(core, "st2", bs_station(6, accounts(["b", "c", "d"], BS_OK)))
+  ch_overview(core, "st3", "{\"profiles\":[]}")
+  let record = fn(id : String, model : String) -> String {
+    "\"" + id + "\":{\"id\":\"" + id + "\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"" + id + "\",\"instructions\":\"\",\"dirs\":[],\"model\":{" + model + "},\"autoStation\":true}"
+  }
+  let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", "{\"records\":{" + record("p1", BS_OPUS) + "," + record("p2", "\"model\":\"gpt-6-astra\",\"runtime\":\"codex\",\"profile\":\"g\"") + "},\"before\":[]}")
+  let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"p1\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let k1 = ch_s(ch_new_chat(core, 2), "next")
+  let _ = ch_ok_whole(core, 3, "newChat.create", "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"" + k1 + "\",\"place\":true}")
+  let _ = rt.run_ready()
+  // Switch preset before placement answers.
+  let _ = ch_ok(core, 4, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"p2\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  maple.answer("POST", "/scheduling/place", 200, CP_OFF)
+  let _ = rt.run_ready()
+  let ask = cp_j(elm.body_of("POST", "/sessions"))
+  ch_must(ch_s(ask, "model") == "claude-opus-5-6" && ch_text(ask, ["presetCopy", "id"]) == "p1" && ch_s(ask, "profile") == "absent", "snapshotted p1 preserved: " + base_codec::json_stringify(ask))
+  ch_must(oak.count("POST", "/sessions") == 0, "not sent to Oak")
+}
+
+test "async place: persisted place_ask reloads after restart and completes placement" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let maple1 = ChStation::new()
+  let core1 = ch_core(rt, maple1, backing=Some(sim))
+  ch_overview(core1, "st2", CP_BUSY)
+  ch_overview(core1, "st3", CP_IDLE)
+  let elm1 = ChStation::new()
+  let oak1 = ChStation::new()
+  core1.attach_station_transport(ch_st("st2"), elm1.transport(), workspace=CH_WS)
+  core1.attach_station_transport(ch_st("st3"), oak1.transport(), workspace=CH_WS)
+  let k1 = ch_s(ch_new_chat(core1, 1), "next")
+  let _ = ch_ok_whole(core1, 2, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"" + k1 + "\",\"place\":true}")
+  core1.stop()
+  // Reopen a fresh core on the same DB while online -> place_ask must reload and run placement.
+  let maple2 = ChStation::new()
+  let core2 = ch_core(rt, maple2, backing=Some(sim))
+  ch_overview(core2, "st2", CP_BUSY)
+  ch_overview(core2, "st3", CP_IDLE)
+  let elm2 = ChStation::new()
+  let oak2 = ChStation::new()
+  core2.attach_station_transport(ch_st("st2"), elm2.transport(), workspace=CH_WS)
+  core2.attach_station_transport(ch_st("st3"), oak2.transport(), workspace=CH_WS)
+  core2.local_outbox.set_online(true)
+  match core2.local_outbox.pending_of(k1) {
+    Some(op) => {
+      ch_must(op.place_ask.is_some(), "place_ask reloaded from SQLite")
+      core2.local_outbox.dispatch_pending_chat(rt, op)
+    }
+    None => panic("expected pending op reloaded after restart")
+  }
+  let _ = rt.run_ready()
+  ch_must(oak2.count("POST", "/scheduling/place") == 1, "placement resumed after restart")
+  oak2.answer("POST", "/scheduling/place", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\"}}"))
+  let _ = rt.run_ready()
+  ch_must(maple2.count("POST", "/sessions") == 1, "resumed placement created session on st1")
+}
+
+test "composer_uploaded_k re-uploads from held source when existing upload targets a different station" {
+  let rt = effect::Runtime::new()
+  let maple = ChStation::new()
+  let (core, _, oak) = cp_core(rt, maple)
+  let src = UploadSource::{
+    size: 3,
+    beside: false,
+    read_k: fn(start : Int, end : Int, k : (Result[Bytes, String]) -> Unit) -> Unit {
+      k(Ok("xyz".to_bytes().slice(start, end)))
+    },
+    hash_k: None,
+    release: fn() -> Unit {},
+  }
+  core.composer_uploads.sources.set("f-move", ComposerSource::{ station: "", name: "m.txt", size: 3L, source: src })
+  core.composer_uploads.uploads.set("f-move", ComposerUpload::{ station: ch_st("st3"), name: "m.txt", size: 3L, source: Some(src), turn: 1, done: Some(cp_j("{\"path\":\"/old/m.txt\"}")), error: None, waiters: [] })
+  let got_path : Array[String] = []
+  core.composer_uploaded_k(ch_st("st1"), [("f-move", "m.txt")], false, fn(r : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
+    match r {
+      Ok(arr) => got_path.push(present::cj_text(arr[0], "path").unwrap_or(""))
+      Err(e) => panic(e.message)
+    }
+  })
+  let _ = rt.run_ready()
+  let went : Array[String] = []
+  cp_handle_uploads(oak, went, "oak", 3, "xyz")
+  cp_handle_uploads(maple, went, "maple", 3, "xyz")
+  let _ = rt.run_ready()
+  cp_handle_uploads(oak, went, "oak", 3, "xyz")
+  cp_handle_uploads(maple, went, "maple", 3, "xyz")
+  let _ = rt.run_ready()
+  ch_must(went == ["maple xyz"] && got_path == ["/u/a.txt"], "re-uploaded from source to st1: " + went.join(" | "))
+}
+
+fn cp_fail_req(st : ChStation, method : String, path : String, why : String) -> Unit {
+  for i in 0..<st.asked.length() {
+    let (m, p, _, k) = st.asked[i]
+    if !st.answered[i] && m == method && p == path {
+      st.answered[i] = true
+      k(effect::Exit::Failed(effect::EffectError::Custom(why)))
+      return
+    }
+  }
+  ch_must(false, "nothing pending to fail as " + method + " " + path)
+}
+
+test "async place: A/B same thread #21 collision routes chat, send, stop, read, decision, relay, publish, cc, outline and survives empty reconcile" {
+  let rt = effect::Runtime::new()
+  let st_b = ChStation::new()
+  let (core, _, st_a) = cp_core(rt, st_b)
+  let a = ch_st("st3")
+  let b = ch_st("st1")
+  // Seed an unrelated chat on A (st3) occupying thread 21 with its own decision card.
+  flow_decision_row(core, a, "{\"id\":\"chat-a-21\",\"session\":\"chat-a-21\",\"thread\":21,\"title\":\"A21\",\"decision\":{\"seq\":4,\"options\":[{\"label\":\"Yes\"},{\"label\":\"Hold\"}],\"message\":{\"seq\":4,\"ts\":\"9.000004\",\"text\":\"A question?\",\"authorName\":\"A\"},\"before\":[]}}")
+  let k1 = ch_s(ch_new_chat(core, 1), "next")
+  let _ = ch_ok_whole(core, 2, "newChat.create", "{\"station\":\"" + a + "\",\"key\":\"" + k1 + "\",\"place\":true}")
+  let _ = rt.run_ready()
+  // Placement moves the new chat from A (st3) to B (st1).
+  st_a.answer("POST", "/scheduling/place", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\"}}"))
+  let _ = rt.run_ready()
+  ch_must(st_b.count("POST", "/sessions") == 1 && st_a.count("POST", "/sessions") == 0, "POST /sessions only on B")
+  // B creates the chat with the SAME thread id 21!
+  cp_answer_session(st_b, "chat-b-21", 21)
+  let _ = rt.run_ready()
+  // Seed B's chat-b-21 row with a decision card at seq 4 as well.
+  flow_decision_row(core, b, "{\"id\":\"chat-b-21\",\"session\":\"chat-b-21\",\"thread\":21,\"title\":\"B21\",\"clientKey\":\"" + k1 + "\",\"decision\":{\"seq\":4,\"options\":[{\"label\":\"Yes\"},{\"label\":\"Hold\"}],\"message\":{\"seq\":4,\"ts\":\"9.000004\",\"text\":\"B question?\",\"authorName\":\"B\"},\"before\":[]}}")
+  // chat(A, new:k1) must report threadMoved: true, threadStation: B, and key: "chat-b-21".
+  let view = cp_sub_value(core, 3, "{\"topic\":\"chat\",\"station\":\"" + a + "\",\"session\":\"" + k1 + "\"}")
+  ch_must(ch_text(view, ["value", "key"]) == "chat-b-21", "chat key is chat-b-21: " + base_codec::json_stringify(view))
+  ch_must(present::cj_true(present::cj_at(view, "value"), "threadMoved"), "chat view has threadMoved:true: " + base_codec::json_stringify(view))
+  let th_st = ch_text(view, ["value", "threadStation"])
+  ch_must(th_st == b, "chat view has threadStation == B: " + base_codec::json_stringify(view))
+  // Verify moved rows exist on A for BOTH client_key and made_key with there=21.
+  match store::get_moved(core.db, a, k1) {
+    sql::SqlResult::Ok(Some(mv)) => ch_must(mv.station == b && mv.there == Some(21) && mv.came, "moved(A, new:k1) has there=21")
+    _ => panic("missing moved(A, new:k1)")
+  }
+  match store::get_moved(core.db, a, "chat-b-21") {
+    sql::SqlResult::Ok(Some(mv)) => ch_must(mv.station == b && mv.there == Some(21) && mv.came, "moved(A, chat-b-21) has there=21")
+    _ => panic("missing moved(A, chat-b-21)")
+  }
+  // Follow-up chat.send(A, new:k1) hits ONLY B thread 21.
+  let _ = ch_ok(core, 4, "chat.send", "{\"station\":\"" + a + "\",\"session\":\"" + k1 + "\",\"text\":\"to B\"}")
+  let _ = rt.run_ready()
+  ch_must(st_b.count("POST", "/threads/21/messages") == 1 && st_a.count("POST", "/threads/21/messages") == 0, "follow-up send only to B thread 21")
+  st_b.answer("POST", "/threads/21/messages", 200, "{\"n\":1}")
+  let _ = rt.run_ready()
+  // session.stop(A, chat-b-21) hits ONLY B.
+  let _ = ch_call(core, 5, "session.stop", "{\"station\":\"" + a + "\",\"key\":\"chat-b-21\"}")
+  let _ = rt.run_ready()
+  ch_must(st_b.count("POST", "/sessions/chat-b-21/stop") == 1 && st_a.count("POST", "/sessions/chat-b-21/stop") == 0, "stop only to B")
+  st_b.answer("POST", "/sessions/chat-b-21/stop", 200, "{\"stopped\":true}")
+  let _ = rt.run_ready()
+  // chat.read with {station: threadStation (B), thread: 21} hits ONLY B thread 21.
+  let _ = ch_call(core, 6, "chat.read", "{\"station\":\"" + th_st + "\",\"thread\":21,\"seq\":4}")
+  let _ = rt.run_ready()
+  ch_must(st_b.count("PUT", "/threads/21/read") == 1 && st_a.count("PUT", "/threads/21/read") == 0, "read only to B thread 21")
+  // decision.answer with {station: threadStation (B), thread: 21} hits ONLY B thread 21.
+  let _ = ch_ok(core, 7, "decision.answer", "{\"station\":\"" + th_st + "\",\"thread\":21,\"seq\":4,\"option\":\"Hold\"}")
+  let _ = rt.run_ready()
+  ch_must(st_b.count("POST", "/threads/21/messages") == 2 && st_a.count("POST", "/threads/21/messages") == 0, "decision answer only to B thread 21")
+  // chat.relayPlaces, chat.publishPreview, chat.cc, and chatOutline with {station: threadStation (B), thread: 21} stay on B and never touch A.
+  let _ = ch_call(core, 9, "chat.relayPlaces", "{\"station\":\"" + th_st + "\",\"thread\":21}")
+  let _ = ch_call(core, 10, "chat.publishPreview", "{\"station\":\"" + th_st + "\",\"thread\":21}")
+  let _ = ch_call(core, 11, "chat.cc", "{\"station\":\"" + th_st + "\",\"thread\":21,\"to\":99,\"on\":true}")
+  let outline_v = cp_sub_value(core, 12, "{\"topic\":\"chatOutline\",\"station\":\"" + th_st + "\",\"thread\":21}")
+  let _ = rt.run_ready()
+  ch_must(st_a.count("GET", "/threads/21/relay-places") == 0 && st_a.count("GET", "/threads/21/publish-preview") == 0 && st_a.count("PUT", "/threads/21/cc") == 0 && st_a.count("POST", "/threads/21/cc") == 0, "relay/publish/cc never touch A thread 21")
+  ch_must(base_codec::json_get(outline_v, "error").is_none(), "chatOutline on B thread 21 succeeds: " + base_codec::json_stringify(outline_v))
+  ch_must(st_a.asked.length() == 1, "only initial /scheduling/place touched A: " + st_a.asked.length().to_string())
+  // Complete empty reconcile_chat_moves on A must keep BOTH moved rows.
+  core.reconcile_chat_moves(a, ChatMoveRead::{ rows: Map::new(), newer: Map::new() }, true)
+  ch_must(store::get_moved(core.db, a, k1) is sql::SqlResult::Ok(Some(_)), "reconcile keeps (A, new:k1)")
+  ch_must(store::get_moved(core.db, a, "chat-b-21") is sql::SqlResult::Ok(Some(_)), "reconcile keeps (A, chat-b-21)")
+  let _ = ch_call(core, 8, "session.stop", "{\"station\":\"" + a + "\",\"key\":\"chat-b-21\"}")
+  let _ = rt.run_ready()
+  ch_must(st_b.count("POST", "/sessions/chat-b-21/stop") == 2 && st_a.count("POST", "/sessions/chat-b-21/stop") == 0, "stop after reconcile still only to B")
+}
+
+test "async place: real disconnect on A retries automatically when B calls flush_station_offline" {
+  let rt = effect::Runtime::new()
+  let st_b = ChStation::new()
+  let (core, _, st_a) = cp_core(rt, st_b)
+  let a = ch_st("st3")
+  let b = ch_st("st1")
+  let k1 = ch_s(ch_new_chat(core, 1), "next")
+  let _ = ch_ok_whole(core, 2, "newChat.create", "{\"station\":\"" + a + "\",\"key\":\"" + k1 + "\",\"place\":true}")
+  let _ = rt.run_ready()
+  // Real transport disconnect -> StationReply::NotAnswered -> pending_failed(..., again=true).
+  cp_fail_req(st_a, "POST", "/scheduling/place", "offline")
+  let _ = rt.run_ready()
+  match core.local_outbox.pending_of(k1) {
+    Some(op) => ch_must(op.unsent && !op.making && op.place_ask.is_some() && op.failed.is_some(), "real disconnect marks unsent retryable with place_ask")
+    None => panic("expected pending op")
+  }
+  // B comes online: flush_station_offline(B) must retry A's pending placement for the same workspace.
+  core.local_outbox.flush_station_offline(rt, b)
+  let _ = rt.run_ready()
+  ch_must(st_a.count("POST", "/scheduling/place") == 2, "B coming online retried placement")
+  st_a.answer("POST", "/scheduling/place", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\"}}"))
+  let _ = rt.run_ready()
+  ch_must(st_b.count("POST", "/sessions") == 1, "retried placement created session on B")
+}
+
+test "async place: in-flight placement interrupted by restart resumes on B via flush_station_offline while A stays offline" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let maple1 = ChStation::new()
+  let core1 = ch_core(rt, maple1, backing=Some(sim))
+  ch_overview(core1, "st2", CP_BUSY)
+  ch_overview(core1, "st3", CP_IDLE)
+  let elm1 = ChStation::new()
+  let oak1 = ChStation::new()
+  let a = ch_st("st3")
+  let b = ch_st("st1")
+  core1.attach_station_transport(ch_st("st2"), elm1.transport(), workspace=CH_WS)
+  core1.attach_station_transport(a, oak1.transport(), workspace=CH_WS)
+  let k1 = ch_s(ch_new_chat(core1, 1), "next")
+  let _ = ch_ok_whole(core1, 2, "newChat.create", "{\"station\":\"" + a + "\",\"key\":\"" + k1 + "\",\"place\":true}")
+  let _ = rt.run_ready()
+  ch_must(oak1.count("POST", "/scheduling/place") == 1, "initial placement sent on A before restart")
+  // Kill core1 while /scheduling/place is still in flight (making=true, unsent=false, failed=None).
+  core1.stop()
+  // Reopen core2 on the same SQLite DB; A stays offline (no transport, choose_host says only B is up), only B is online.
+  let maple2 = ChStation::new()
+  let db2 = match sql::Sql::open(sim.sh, "acct-choose") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let core2 = ClientCore::new(CH_WS, b, rt, db2, maple2.transport(), fn() -> Unit {})
+  let _ = core2.set_db_account_sub("u-alice")
+  let _ = core2.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(CH_WS, "Core", "owner")]), req_seq=1L)
+  core2.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  core2.set_choose_host(fn(addr : String) -> Bool { addr == b }, fn() -> Int64 { 1000000L })
+  ch_overview(core2, "st2", CP_BUSY)
+  ch_overview(core2, "st3", CP_IDLE)
+  match core2.local_outbox.pending_of(k1) {
+    Some(op) => ch_must(op.making && !op.unsent && op.failed.is_none() && op.place_ask.is_some(), "reloaded op is making=" + op.making.to_string() + ", unsent=" + op.unsent.to_string() + ", failed=" + op.failed.unwrap_or("None") + ", place=" + op.place_ask.is_some().to_string())
+    None => panic("expected pending op reloaded after restart")
+  }
+  core2.local_outbox.set_online(true)
+  core2.local_outbox.flush_station_offline(rt, b)
+  let _ = rt.run_ready()
+  ch_must(maple2.count("POST", "/scheduling/place") == 1, "B resumed in-flight placement after restart while A stayed offline")
+  maple2.answer("POST", "/scheduling/place", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\"}}"))
+  let _ = rt.run_ready()
+  ch_must(maple2.count("POST", "/sessions") == 1, "resumed placement created session on B")
+}
+
+test "async place: /scheduling/place deadline timeout clears in_flight_pending, marks retryable, and ignores late reply" {
+  let rt = effect::Runtime::new()
+  let st_b = ChStation::new()
+  let (core, _, st_a) = cp_core(rt, st_b)
+  let a = ch_st("st3")
+  let k1 = ch_s(ch_new_chat(core, 1), "next")
+  let _ = ch_ok_whole(core, 2, "newChat.create", "{\"station\":\"" + a + "\",\"key\":\"" + k1 + "\",\"place\":true}")
+  let _ = rt.run_ready()
+  ch_must(st_a.count("POST", "/scheduling/place") == 1, "first place request sent")
+  let pk = station_item_key(a, k1)
+  ch_must(core.local_outbox.in_flight_pending.get(pk).is_some(), "in_flight_pending held before timeout")
+  let deadline = HUB_WAKE_MS + HUB_REQ_TIMEOUT_MS + 5000
+  rt.advance(deadline - 1)
+  let _ = rt.run_ready()
+  ch_must(core.local_outbox.in_flight_pending.get(pk).is_some(), "in_flight_pending still held before full deadline")
+  rt.advance(1)
+  let _ = rt.run_ready()
+  ch_must(core.local_outbox.in_flight_pending.get(pk).is_none(), "in_flight_pending cleared at deadline timeout")
+  match core.local_outbox.pending_of(k1) {
+    Some(op) => ch_must(op.unsent && !op.making && op.place_ask.is_some() && op.failed.is_some(), "timed-out op marked unsent retryable with place_ask")
+    None => panic("expected pending op after timeout")
+  }
+  // Late response to the timed-out first request must be ignored.
+  st_a.answer("POST", "/scheduling/place", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st2\"}}"))
+  let _ = rt.run_ready()
+  ch_must(st_b.count("POST", "/sessions") == 0 && st_a.count("POST", "/sessions") == 0, "late reply ignored")
+  // Manual retry reruns placement and succeeds.
+  let _ = ch_ok(core, 3, "chat.retry", "{\"station\":\"" + a + "\",\"session\":\"" + k1 + "\",\"id\":\"ignored\"}")
+  let _ = rt.run_ready()
+  ch_must(st_a.count("POST", "/scheduling/place") == 2, "retry sent second place request")
+  st_a.answer("POST", "/scheduling/place", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\"}}"))
+  let _ = rt.run_ready()
+  ch_must(st_b.count("POST", "/sessions") == 1, "second placement created session on B")
+}
+
+test "async place: workspace cloud confirm pending marks retryable and resumes on confirm release" {
+  let rt = effect::Runtime::new()
+  let st_b = ChStation::new()
+  let (core, _, st_a) = cp_core(rt, st_b)
+  let a = ch_st("st3")
+  let k1 = ch_s(ch_new_chat(core, 1), "next")
+  // Persist the pending chat before cloud confirmation goes pending (offline at create time).
+  core.local_outbox.set_online(false)
+  let _ = ch_ok_whole(core, 2, "newChat.create", "{\"station\":\"" + a + "\",\"key\":\"" + k1 + "\",\"place\":true}")
+  // Move auth epoch so cloud confirmation is pending while workspace remains held.
+  core.lock_auth_moved(CH_WS, false, true, true, true, false, [])
+  ch_must(core.workspace_cloud_confirm_pending(CH_WS), "cloud confirm pending active")
+  core.local_outbox.set_online(true)
+  match core.local_outbox.pending_of(k1) {
+    Some(op) => core.local_outbox.dispatch_pending_chat(rt, op)
+    None => panic("expected pending op before dispatch")
+  }
+  let _ = rt.run_ready()
+  match core.local_outbox.pending_of(k1) {
+    Some(op) => ch_must(op.unsent && !op.making && op.place_ask.is_some(), "confirm-pending op marked again=true retryable")
+    None => panic("expected pending op")
+  }
+  ch_must(st_a.count("POST", "/scheduling/place") == 0, "placement held while cloud confirm pending")
+  // Confirm stations at the new epoch, then cloud -> workspace_confirm_released automatically retries placement.
+  let b = ch_st("st1")
+  pcu_station_confirms(core, a)
+  pcu_station_confirms(core, b)
+  pcu_cloud_read(core, "owner")
+  let _ = rt.run_ready()
+  ch_must(st_a.count("POST", "/scheduling/place") == 1, "workspace_confirm_released retried placement")
+  st_a.answer("POST", "/scheduling/place", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\"}}"))
+  let _ = rt.run_ready()
+  ch_must(st_b.count("POST", "/sessions") == 1, "resumed placement created session on B")
+}
+
+test "async place: stickyStation, avoidStation, and stationOrder use send-time snapshot even if live state changes before dispatch" {
+  let rt = effect::Runtime::new()
+  let (core, _, oak) = cp_core(rt, ChStation::new())
+  let gib = 1073741824.0
+  core.station_host.readings.set(ch_st("st1"), base_codec::json_obj([("cpus", base_codec::json_int(4)), ("memory", base_codec::json_obj([("totalBytes", base_codec::json_num(16.0 * gib)), ("usedBytes", base_codec::json_num(8.0 * gib))]))]))
+  core.station_host.readings.set(ch_st("st2"), base_codec::json_obj([("cpus", base_codec::json_int(18)), ("memory", base_codec::json_obj([("totalBytes", base_codec::json_num(64.0 * gib)), ("usedBytes", base_codec::json_num(15.0 * gib))]))]))
+  core.station_host.readings.set(ch_st("st3"), base_codec::json_obj([("cpus", base_codec::json_int(18)), ("memory", base_codec::json_obj([("totalBytes", base_codec::json_num(64.0 * gib)), ("usedBytes", base_codec::json_num(15.0 * gib))]))]))
+  let page = ch_new_chat(core, 1)
+  let k1 = ch_s(page, "next")
+  core.choose.auto_shown.set(CH_WS, "st3")
+  core.choose_note_recent(CH_WS, "st2")
+  let snap_order = core.choose_station_order(CH_WS)
+  let snap_order_json = base_codec::json_stringify(present::ch_str_arr(snap_order))
+  let _ = ch_ok_whole(core, 2, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"" + k1 + "\",\"place\":true}")
+  // Mutate auto_shown, auto_recent, and readings before the deferred placement request executes.
+  core.choose.auto_shown.set(CH_WS, "st1")
+  core.choose_note_recent(CH_WS, "st3")
+  ch_must(base_codec::json_stringify(present::ch_str_arr(core.choose_station_order(CH_WS))) != snap_order_json, "live stationOrder changed after send")
+  let _ = rt.run_ready()
+  ch_must(oak.count("POST", "/scheduling/place") == 1, "placement request sent")
+  let asked = oak.asked[0].2
+  ch_must(asked.contains("\"stickyStation\":\"st3\""), "stickyStation kept send-time snapshot: " + asked)
+  ch_must(asked.contains("\"avoidStation\":\"st2\""), "avoidStation kept send-time snapshot: " + asked)
+  ch_must(asked.contains("\"stationOrder\":" + snap_order_json), "stationOrder kept send-time snapshot " + snap_order_json + ": " + asked)
+}

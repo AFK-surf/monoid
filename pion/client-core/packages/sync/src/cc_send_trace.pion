@@ -294,6 +294,16 @@ fn LocalOutbox::pending_trace_target(self : LocalOutbox, st : String, key : Stri
   }
 }
 
+fn LocalOutbox::rebind_pending_trace(self : LocalOutbox, old_st : String, new_st : String, key : String) -> Unit {
+  let r = match self.send_reports { Some(reports) => reports; None => return }
+  let session = if key.starts_with(PENDING_PREFIX) { key } else { PENDING_PREFIX + key }
+  let id = match r.send_targets.get(old_st + "\ns:" + session) { Some(i) => i; None => return }
+  match r.sends.get(id) {
+    Some(trace) => r.move_send(id, trace, new_st, Some(session), None, r.clock.now())
+    None => ()
+  }
+}
+
 fn LocalOutbox::retarget_send(self : LocalOutbox, id : Option[Int], target : store::ChatLocation) -> Unit {
   let r = match self.send_reports { Some(reports) => reports; None => return }
   match id {

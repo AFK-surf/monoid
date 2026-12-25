@@ -19,20 +19,28 @@ import "view"
 // Slack user's name offers 这是我 or 不是我 (`slack.identity`); a place is a way there.
 
 ///|
-fn history_params(r : sfbase::ChatRef, key : String) -> collections::OrderedMap[String, codec::Json] {
-  ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) })
+fn history_params(station : String, key : String) -> collections::OrderedMap[String, codec::Json] {
+  ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) })
 }
 
 ///|
 /// The history's page left: what it followed let go.
 fn history_left(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Unit {
-  (src.leave)("history", history_params(r, key), sfbase::TopicLeave::Legacy)
+  let k = r.station + "\u{1}" + key
+  let st = match collections::ordered_map_get_mapkey(dui.history_held, k) {
+    Some(s) => {
+      dui.history_held.remove(k)
+      s
+    }
+    Option::None => r.station
+  }
+  (src.leave)("history", history_params(st, key), sfbase::TopicLeave::Legacy)
   // the station's figures its details read
-  sfbase::let_go(src, sfbase::history_scope(r.station, key))
+  sfbase::let_go(src, sfbase::history_scope(st, key))
   // (what 详情 pressed handed its details and they did not read: let go)
-  sfbase::shown_read(sfpages::history_details_at(r.station, key))
-  history_placed.remove("history/" + r.station + "/" + key)
-  history_short.remove("history/" + r.station + "/" + key)
+  sfbase::shown_read(sfpages::history_details_at(st, key))
+  history_placed.remove("history/" + st + "/" + key)
+  history_short.remove("history/" + st + "/" + key)
 }
 
 ///|
@@ -77,16 +85,17 @@ fn history_summary_node(v : view::View, a : () -> Option[codec::Json], tips : sf
 /// stands and its figures as its card has them, how it runs in a line (its model's panel opened from it), what it runs
 /// on and has done, what it used, the station.
 fn history_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, a : () -> Option[codec::Json], tips : sf::TipLayer) -> Unit {
+  let th_st = history_station_of(src, r, key)
   let s = fn() { settings::field(a(), "session") }
-  let (card_topic, card_params) = sfpages::agent_card_ask(r.station, key)
+  let (card_topic, card_params) = sfpages::agent_card_ask(th_st, key)
   // (what 详情 pressed asked, handed to it till it has read it: sfbase's shown_read, said as the last of what it asked
   // is read, the stations' rows its station is named from, as the details are built: said as its card was read, the
   // rows handed over were let go at that frame's end before the station's row read them, and asked again)
-  let at = sfpages::history_details_at(r.station, key)
+  let at = sfpages::history_details_at(th_st, key)
   let card = fn() { src.topic(card_topic, card_params).get().value }
-  let usage = fn() { sfpages::history_usage(src, r.station, key) }
-  let (host_topic, host_params) = sfpages::history_host_ask(r.station)
-  let host_held = sfbase::hold(src, sfbase::history_scope(r.station, key), host_topic, host_params)
+  let usage = fn() { sfpages::history_usage(src, th_st, key) }
+  let (host_topic, host_params) = sfpages::history_host_ask(th_st)
+  let host_held = sfbase::hold(src, sfbase::history_scope(th_st, key), host_topic, host_params)
   let host = fn() { host_held.get().value }
   // (its facts' labels, each list's the same, so their labels' column is as wide in each: @sf.facts_list_node's, 76
   // at least; a figure's label the core's, in that column too)
@@ -128,7 +137,7 @@ fn history_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
     held.box(fn(gap) { gap.height(.Is(Some(6.0)), loc="src/sfapp/history.pion@stillfail") |> ignore }, loc="src/sfapp/history.pion@stillfail") |> ignore
     // How it runs is picked in the same panel as elsewhere in the app.
     run_row_node(held, a, fn(from) {
-      sfpages::open_triple_panel(src, r.station, "session:" + key, from, saved=sf::t("web-pages.chat.pickSaved"), chat=r)
+      sfpages::open_triple_panel(src, th_st, "session:" + key, from, saved=sf::t("web-pages.chat.pickSaved"), chat=r)
     })
     facts(held, 12.0, fn(b) {
       sf::fact_row_node(b, labels[0], said(fn() { settings::text(s(), "runtimeText") }), loc="src/sfapp/history.pion@stillfail")
@@ -144,7 +153,7 @@ fn history_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
           .min_width(.Is(Some(0.0)), loc="src/sfapp/history.pion@stillfail")
           .fit_whole(.Is(true), loc="src/sfapp/history.pion@stillfail")
           |> ignore
-          sfpages::work_mark_node(t, src, r.station, key, details_turns_mark, details_turns_link, link=details_turns_link, lead=" · ", smallest=true)
+          sfpages::work_mark_node(t, src, th_st, key, details_turns_mark, details_turns_link, link=details_turns_link, lead=" · ", smallest=true)
         }, loc="src/sfapp/history.pion@stillfail")
         |> ignore
       }, show=fn() { settings::text(card(), "work") != "" }, loc="src/sfapp/history.pion@stillfail")
@@ -180,7 +189,7 @@ fn history_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
     group(held, fn() { "Station" })
     facts(held, 6.0, fn(b) {
       sf::fact_row_node(b, labels[3], said(fn() {
-        let name = sfpages::history_station_name(src, r.station, r.station_name)
+        let name = sfpages::history_station_name(src, th_st, r.station_name)
         sfbase::shown_read(at)
         name
       }), loc="src/sfapp/history.pion@stillfail")

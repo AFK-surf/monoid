@@ -183,7 +183,13 @@ fn ClientCore::call_draft_get(self : ClientCore, req : protocol::CoreRequest, id
     raw_st
   } else {
     let canon = self.membership.canonicalize(raw_st, fallback_ws=self.workspace)
-    if canon.length() > 0 { canon } else { raw_st }
+    let base = if canon.length() > 0 { canon } else { raw_st }
+    if chat.starts_with("new:") {
+      match self.resolve_pending_station(base, chat) {
+        Some(s) => s
+        None => return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+      }
+    } else { base }
   }
   return match self.composers.try_read_draft(target_st, chat) {
     Some(d) => Some(protocol::CoreEvent::Ok(id, d, None))
@@ -223,7 +229,13 @@ fn ClientCore::call_draft_put(self : ClientCore, req : protocol::CoreRequest, id
     raw_st
   } else {
     let canon = self.membership.canonicalize(raw_st, fallback_ws=self.workspace)
-    if canon.length() > 0 { canon } else { raw_st }
+    let base = if canon.length() > 0 { canon } else { raw_st }
+    if chat.starts_with("new:") {
+      match self.resolve_pending_station(base, chat) {
+        Some(s) => s
+        None => return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+      }
+    } else { base }
   }
   let (draft_val, defer) = match base_codec::json_get(params, "value") {
     Some(v) => (v, None)

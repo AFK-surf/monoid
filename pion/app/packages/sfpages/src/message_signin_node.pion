@@ -135,7 +135,8 @@ fn signin_card_node(v : view::View, here : MessageNodeHere, core : Option[settin
                 st == "denying" || st == "sending"
               }
               signin_cancel_node(s, here.tips, busy, disabled, fn() {
-                signin_deny(core, here.station, signals::untracked(ask))
+                let th_st = match signals::untracked(here.view).thread_station { Some(st) if st != "" => st; _ => here.station }
+                signin_deny(core, th_st, signals::untracked(ask))
               }, comma=comma)
             }
             Option::None => ()
@@ -165,7 +166,10 @@ fn signin_card_node(v : view::View, here : MessageNodeHere, core : Option[settin
           |> ignore
           foot.pick(answers, fn(p, yes) {
             match (yes, core) {
-              (true, Some(core)) => signin_foot_node(p, core, here.station, here.session, ask, still, answers, comma=comma)
+              (true, Some(core)) => {
+                let th_st = match signals::untracked(here.view).thread_station { Some(st) if st != "" => st; _ => here.station }
+                signin_foot_node(p, core, th_st, here.session, ask, still, answers, comma=comma)
+              }
               _ =>
               if comma {
                 // (its words where the card's are: 8pt in from the tray's own)

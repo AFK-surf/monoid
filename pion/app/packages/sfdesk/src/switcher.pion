@@ -285,7 +285,7 @@ pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame 
       match view {
         Some(v) => {
           if sfbase::chat_has_remote(v) && remote_ok {
-            offer(action_offered("chat.screen", "monitor", fn() { sfbase::chat_remote_first(r, v.screens, v.can_terminal(), src=Some(src)) }))
+            offer(action_offered("chat.screen", "monitor", fn() { sfbase::chat_remote_first(sfbase::chat_remote_ref(r, v), v.screens, v.can_terminal(), src=Some(src)) }))
           }
           if v.can_terminal() && sfpages::terminals_here() && (src.asks_terminals)() && remote_ok {
             all.push(sfpages::Offered::{
@@ -298,10 +298,11 @@ pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame 
               typed: true,
               version: "",
               station: "",
-              run: fn() { sfbase::chat_remote_first(r, [], true, src=Some(src)) },
+              run: fn() { sfbase::chat_remote_first(sfbase::chat_remote_ref(r, v), [], true, src=Some(src)) },
             })
           }
           if v.can_browser() && remote_ok {
+            let th_st = sfbase::chat_thread_station(r, v)
             all.push(sfpages::Offered::{
               id: "chat.browser",
               group: "chat",
@@ -318,20 +319,20 @@ pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame 
                     return
                   }
                   let cur_listed = sfbase::confirmed_user_browser_ids(sr)
-                  match settings::browser_tab_to_open(r.station, cur_listed) {
-                    Some(to) => sfbase::open_screen(r.station, to, Option::None)
+                  match settings::browser_tab_to_open(th_st, cur_listed) {
+                    Some(to) => sfbase::open_screen(th_st, to, Option::None)
                     Option::None =>
                     if settings::flag(sr.value, "browser") && settings::flag(sr.value, "control") {
-                      sfbase::open_remote_browser(src, r.station, cur_listed)
+                      sfbase::open_remote_browser(src, th_st, cur_listed)
                     }
                   }
                 }
-                let sr = signals::untracked(fn() { src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(pairs) })).get() })
+                let sr = signals::untracked(fn() { src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(th_st))]; collections::ordered_map_from_array(pairs) })).get() })
                 if sfbase::cap_settled(sr) {
                   go(sr)
                 } else {
-                  let scope_ = "chat-switcher-browser/" + r.station
-                  let ssub = sfbase::hold(src, scope_, "screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(pairs) }))
+                  let scope_ = "chat-switcher-browser/" + th_st
+                  let ssub = sfbase::hold(src, scope_, "screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(th_st))]; collections::ordered_map_from_array(pairs) }))
                   sfbase::press_wait(fn() { sfbase::cap_settled(ssub.get()) }, fn() {
                     let cur = ssub.untracked()
                     sfbase::let_go(src, scope_)
@@ -361,14 +362,15 @@ pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame 
           }
           match v.thread {
             Some(th) if open && v.agents.length() > 0 =>
-            offer(action_offered("chat.relay", "arrow-up-right", fn() { sfpages::open_relay(src, r, th, from=sf::Anchor::Unanchored) }))
+            offer(action_offered("chat.relay", "arrow-up-right", fn() { sfpages::open_relay(src, sfbase::chat_thread_ref(r, v), th, from=sf::Anchor::Unanchored) }))
             _ => ()
           }
           let notice = v.station_update
-          let on = [("station", r.station), ("id", "station")]
+          let upd_st = sfbase::chat_thread_station(r, v)
+          let on = [("station", upd_st), ("id", "station")]
           if settings::flag(notice, "canUpdate") && !sfbase::core_doing(src, ["software.update"], on) {
             offer(action_offered("update.station", "update", station=settings::text(notice, "station"), fn() {
-              sfbase::act(src, sf::t("web-main.stationUpdate.updateAction"), "", "software.update", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("id", codec::Json::String("station"))])))
+              sfbase::act(src, sf::t("web-main.stationUpdate.updateAction"), "", "software.update", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(upd_st)), ("id", codec::Json::String("station"))])))
             }))
           }
         }

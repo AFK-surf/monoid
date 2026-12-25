@@ -3136,7 +3136,7 @@ fn page_opens_by(src : sfbase::Source, w : sfbase::Workspace, p : sfbase::Page, 
   match p {
     .Chat(r) => sfbase::chat_opens(r, ask, whole=whole)
     .History(r, key, _) => {
-      let t = ask("history", history_params(r, key))
+      let t = ask("history", history_params(history_station_of(src, r, key), key))
       sfbase::chat_opens(r, ask) && (t.value is Some(_) || t.error is Some(_))
     }
     sfbase::Page::Home => if cold { home_cold_opens(src, w.id, ask) } else { home_opens(src, w.id, ask) }

@@ -89,8 +89,16 @@ fn outline_item(j : codec::Json, found : Bool) -> OutlineItem {
 
 ///|
 /// The params of chat `r`'s outline (its thread `thread`).
-pub fn outline_params(r : sfbase::ChatRef, thread : Double) -> collections::OrderedMap[String, codec::Json] {
-  ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(thread, Option::None))]; collections::ordered_map_from_array(pairs) })
+pub fn outline_params(r : sfbase::ChatRef, thread : Double, station~ : String = "") -> collections::OrderedMap[String, codec::Json] {
+  let st = if station != "" { station } else { r.station }
+  ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(st)), ("thread", codec::Json::Number(thread, Option::None))]; collections::ordered_map_from_array(pairs) })
+}
+
+fn outline_station(src : sfbase::Source, r : sfbase::ChatRef) -> String {
+  match signals::untracked(fn() { sfbase::chat_view_now(src, r) }) {
+    Some(v) => sfbase::chat_thread_station(r, v)
+    Option::None => r.station
+  }
 }
 
 ///|
@@ -250,7 +258,7 @@ pub fn open_outline(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, 
   at.field.set(typed)
   // (what is not on the device yet read onto it: the outline fills in as it comes)
   if !src.read_only {
-    (src.call)("chat.bring", codec::Json::Object(outline_params(r, thread)), sfbase::answer_unread)
+    (src.call)("chat.bring", codec::Json::Object(outline_params(r, thread, station=outline_station(src, r))), sfbase::answer_unread)
   }
   sf::panel_nodes(sf::t("web-main.outline.title"), fn(v, close) { outline_body(v, src, r, thread, at, close, stint, keys) }, from=from, side=side, along=along, w=sf::confirm_w, tall=outline_tall, hugs=true, hugs_wide=true)
 }
@@ -276,7 +284,7 @@ fn open_outline_hover_body(v : view::View, src : sfbase::Source, r : sfbase::Cha
     absent_ext: collections::ordered_map_new(),
   }
   if !src.read_only {
-    (src.call)("chat.bring", codec::Json::Object(outline_params(r, thread)), sfbase::answer_unread)
+    (src.call)("chat.bring", codec::Json::Object(outline_params(r, thread, station=outline_station(src, r))), sfbase::answer_unread)
   }
   outline_body(v, src, r, thread, at, close, stint, false, auto_focus=false, follow=follow, follow_active=follow_active, on_held=on_held)
 }
@@ -400,8 +408,13 @@ fn outline_rows_put(key : String, rows : collections::OrderedMap[Double, Outline
 fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, thread : Double, at : OutlineAt, close : () -> Unit, stint : Int, keyed : Bool, auto_focus? : Bool, follow? : () -> Double, follow_active? : () -> Bool, on_held? : (() -> Bool) -> Unit) -> Unit {
   let auto_focus = match auto_focus { Some(v2) => v2, None => true }
 
-  let params = outline_params(r, thread)
-  let value = fn() { src.topic("chatOutline", params).get().value }
+  let value = fn() {
+    let st = match sfbase::chat_view_now(src, r) {
+      Some(cv) => sfbase::chat_thread_station(r, cv)
+      Option::None => r.station
+    }
+    src.topic("chatOutline", outline_params(r, thread, station=st)).get().value
+  }
   let searching = fn() { at.query.get() != "" }
   // (in a chat of more than one person: a face before the rows of those other than the viewer, a face's room before
   // the viewer's)
@@ -503,7 +516,7 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
     }
     guard wanted else { return }
     at.asking.set(i, true)
-    let asked = params.copy()
+    let asked = outline_params(r, thread, station=outline_station(src, r))
     asked.set("seqs", codec::Json::Array(collections::arr_map(chunk, fn(q) { codec::Json::Number(q, Option::None) })))
     (src.call)("chat.outline.rows", codec::Json::Object(asked), fn(res) {
       at.asking.remove(i) |> ignore
@@ -553,7 +566,7 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
     }
     guard wanted else { return }
     at.asking_ext.set(i, true)
-    let asked = params.copy()
+    let asked = outline_params(r, thread, station=outline_station(src, r))
     asked.set("keys", codec::Json::Array(collections::arr_map(chunk, fn(ek) { codec::Json::String(ek) })))
     (src.call)("chat.outline.rows", codec::Json::Object(asked), fn(res) {
       at.asking_ext.remove(i) |> ignore
@@ -619,7 +632,7 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
     at.query.set(words)
     at.found.set(Option::None)
     at.bringing.set(false)
-    ask_bringing(src, "chat.outline.find", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(thread, Option::None)), ("query", codec::Json::String(words))]; collections::ordered_map_from_array(pairs) }), fn() { at.asked == n }, fn(j, bring) {
+    ask_bringing(src, "chat.outline.find", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(outline_station(src, r))), ("thread", codec::Json::Number(thread, Option::None)), ("query", codec::Json::String(words))]; collections::ordered_map_from_array(pairs) }), fn() { at.asked == n }, fn(j, bring) {
       at.found.set(Some(j))
       if bring || settings::flag(Some(j), "whole") {
         at.bringing.set(false)
@@ -932,7 +945,7 @@ fn said_now(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView, rai
 
   match (railed, v.thread) {
     (true, Some(th)) =>
-    { let subject = (src.topic("chatOutline", outline_params(r, th)).get().value); match subject {
+    { let subject = (src.topic("chatOutline", outline_params(r, th, station=sfbase::chat_thread_station(r, v))).get().value); match subject {
       Option::Some(_) => { let o = subject; outline_seqs(o) }
       Option::None => said_in_view(v)
     } }

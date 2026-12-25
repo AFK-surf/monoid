@@ -418,6 +418,12 @@ fn notice_card_lead_of(m : sfbase::Message) -> (String, Int) {
 fn notice_card_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double], width : () -> Double, hidden_retry_ts? : () -> String) -> Unit {
   let loc = "src/sfpages/message_notice_node.pion@stillfail"
   let row = chat_row_view(v, here)
+  let th_st = v.memo(fn() {
+    match (here.view)().thread_station {
+      Some(s) if s != "" => s
+      _ => here.station
+    }
+  })
   let comma = sf::comma_look_now()
   let pad_x = if comma { 12.0 } else { sf::notice_card_inset() }
   let pad_y = if comma { 10.0 } else { sf::notice_card_inset() }
@@ -543,24 +549,24 @@ fn notice_card_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
     match which {
       Install => {
         let i = fn() { m().install.unwrap_or(mine_installed) }
-        let busy = fn() { install_busy(src, here.station, i()) }
+        let busy = fn() { install_busy(src, th_st(), i()) }
         let disabled = fn() { src.read_only || (row.offline)() || (row.moving)() }
         let primary = make_btn(fn() { i().action }, fn() {
           guard !here_moving_refused(here) && !signals::untracked(busy) && !signals::untracked(disabled) else { return }
-          install_runtime(src, here.station, signals::untracked(i))
+          install_runtime(src, signals::untracked(th_st), signals::untracked(i))
         }, .Ink, busy, disabled)
         draw(at, primary, [])
       }
       Software => {
         let sw = fn() { m().notice_software.unwrap_or(no_notice_software) }
         let is_settings = fn() { sw().kind == "settings" }
-        let busy = fn() { !is_settings() && software_notice_busy(src, (row.offline)(), here.station, sw()) }
+        let busy = fn() { !is_settings() && software_notice_busy(src, (row.offline)(), th_st(), sw()) }
         let disabled = fn() { src.read_only || (!is_settings() && ((row.offline)() || (row.moving)())) }
         let primary = make_btn(fn() { sw().action }, fn() {
           if !signals::untracked(is_settings) {
             guard !here_moving_refused(here) && !signals::untracked(busy) && !signals::untracked(disabled) else { return }
           }
-          software_notice_act(src, (row.offline)(), here.station, signals::untracked(sw))
+          software_notice_act(src, (row.offline)(), signals::untracked(th_st), signals::untracked(sw))
         }, .Ink, busy, disabled)
         draw(at, primary, [])
       }
@@ -569,7 +575,7 @@ fn notice_card_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         let has_two = action.second_call != ""
         let key_of = fn(call : String, sess : String) { "notice/" + here.station + "/" + sess + "/" + call }
         let btn_busy = fn(call : String, sess : String) {
-          sfbase::doing(key_of(call, sess)) || sfbase::core_doing(src, [call], [("station", here.station), ("key", sess)])
+          sfbase::doing(key_of(call, sess)) || sfbase::core_doing(src, [call], [("station", th_st()), ("key", sess)])
         }
         let any_busy = fn() {
           btn_busy(action.call, session) || (has_two && btn_busy(action.second_call, action.second_session))
@@ -577,7 +583,7 @@ fn notice_card_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         let base_disabled = fn() { src.read_only || (row.offline)() || (row.moving)() }
         let run = fn(label : String, call : String, sess : String) {
           if signals::untracked(end) == which && !here_moving_refused(here) && !signals::untracked(any_busy) && !signals::untracked(base_disabled) {
-            sfbase::act(src, label, key_of(call, sess), call, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("key", codec::Json::String(sess)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(seq, Option::None))])))
+            sfbase::act(src, label, key_of(call, sess), call, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(signals::untracked(th_st))), ("key", codec::Json::String(sess)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(seq, Option::None))])))
           }
         }
         let primary_busy = fn() { btn_busy(action.call, session) }
@@ -596,7 +602,7 @@ fn notice_card_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
       ProfileAction => {
         let primary = make_btn(fn() { m().notice_profile_action }, fn() {
           guard !here_moving_refused(here) else { return }
-          sfbase::open_page(.Setting(settings::Route::Profile(here.station, signals::untracked(m).profile)))
+          sfbase::open_page(.Setting(settings::Route::Profile(signals::untracked(th_st), signals::untracked(m).profile)))
         }, .Ink, fn() { false }, fn() { false })
         draw(at, primary, [])
       }
@@ -604,7 +610,7 @@ fn notice_card_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         let action = fn() { sf::t("common.report.action") }
         let on = fn() {
           let now = m()
-          [("station", here.station), ("thread", now.thread.to_int().to_string()), ("seq", now.notice_last_seq.to_int().to_string())]
+          [("station", th_st()), ("thread", now.thread.to_int().to_string()), ("seq", now.notice_last_seq.to_int().to_string())]
         }
         let busy = fn() { sfbase::core_doing(src, ["chat.report"], on()) }
         let disabled = fn() { (row.moving)() }
@@ -614,7 +620,7 @@ fn notice_card_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
           let said = signals::untracked(action)
           sf::confirm(sf::t("common.report.title"), sf::t("common.report.lead") + "\n\n" + sf::t("common.report.sends"), said, fn() {
             guard !here_moving_refused(here) else { return }
-            sfbase::act(src, said, "", "chat.report", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(now.thread, Option::None)), ("seq", codec::Json::Number(now.notice_last_seq, Option::None))])), ok=fn(v) {
+            sfbase::act(src, said, "", "chat.report", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(signals::untracked(th_st))), ("thread", codec::Json::Number(now.thread, Option::None)), ("seq", codec::Json::Number(now.notice_last_seq, Option::None))])), ok=fn(v) {
               ui::haptic(.Confirm)
               let number = match settings::field(Some(v), "number") {
                 Some(codec::Json::Number(n, _)) => n.to_int().to_string()
@@ -713,7 +719,7 @@ fn notice_card_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
                   .ink(.By(fn() { ui::style_ink(title_look) }), loc=loc)
                   |> ignore
                   ui::runs_links(w, runs, fn(_) {
-                    sfbase::open_page(.Setting(settings::Route::Profile(here.station, signals::untracked(m).profile)))
+                    sfbase::open_page(.Setting(settings::Route::Profile(signals::untracked(th_st), signals::untracked(m).profile)))
                   })
                   |> ignore
                 }, loc=loc)
@@ -923,16 +929,22 @@ fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
       })
     }, fn(room) { room.pick(fn() { notice_words_of(m(), open()) }, fn(w, how) { notice_words_node(w, src, here, m, ink, open, how) }, loc="src/sfpages/message_notice_node.pion@stillfail") }, md_led=fn() { notice_words_of(m(), false) is NoticeWords::Md }, end_below=below, end=fn(line, strut) {
       line.pick(end, fn(e, which) {
+        let th_st = fn() {
+          match (here.view)().thread_station {
+            Some(s) if s != "" => s
+            _ => here.station
+          }
+        }
         match which {
           Install => {
             let i = fn() { m().install.unwrap_or(mine_installed) }
-            notice_action_node(e, fn() { i().action }, ink, fn() { install_busy(src, here.station, i()) }, strut=strut, fn() {
-              install_runtime(src, here.station, signals::untracked(i))
+            notice_action_node(e, fn() { i().action }, ink, fn() { install_busy(src, th_st(), i()) }, strut=strut, fn() {
+              install_runtime(src, signals::untracked(th_st), signals::untracked(i))
             })
           }
           Software => {
             let sw = fn() { m().notice_software.unwrap_or(no_notice_software) }
-            notice_action_node(e, fn() { sw().action }, ink, fn() { software_notice_busy(src, (row.offline)(), here.station, sw()) }, strut=strut, fn() { software_notice_act(src, (row.offline)(), here.station, signals::untracked(sw)) })
+            notice_action_node(e, fn() { sw().action }, ink, fn() { software_notice_busy(src, (row.offline)(), th_st(), sw()) }, strut=strut, fn() { software_notice_act(src, (row.offline)(), signals::untracked(th_st), signals::untracked(sw)) })
           }
           Act(action, thread, seq, layout) => {
             sfbase::toast_keeps_off(e, chat=Some((here.station, here.session)))
@@ -941,13 +953,14 @@ fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
             let key = "notice/" + here.station + "/" + session
             let calls = if has_second { [action.call, action.second_call] } else { [action.call] }
             let busy = fn() {
-              src.read_only || (row.offline)() || (row.moving)() || sfbase::doing(key) || sfbase::core_doing(src, calls, [("station", here.station), ("key", session)]) || (has_second && action.second_session != session && sfbase::core_doing(src, [action.second_call], [("station", here.station), ("key", action.second_session)]))
+              let st = th_st()
+              src.read_only || (row.offline)() || (row.moving)() || sfbase::doing(key) || sfbase::core_doing(src, calls, [("station", st), ("key", session)]) || (has_second && action.second_session != session && sfbase::core_doing(src, [action.second_call], [("station", st), ("key", action.second_session)]))
             }
             let button = fn(label : String, call : String, sess : String, dot : Bool) {
               sf::notice_end_action_node(e, fn() { label }, failed, busy, strut=strut, dot=dot, wrap=layout == .Stacked, feedback=has_second, fn() {
                 // A press begun before a fold or a change of offer cannot act on the next turn.
                 if signals::untracked(end) == which && !here_moving_refused(here) && !signals::untracked(busy) {
-                  sfbase::act(src, label, key, call, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("key", codec::Json::String(sess)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(seq, Option::None))])))
+                  sfbase::act(src, label, key, call, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(signals::untracked(th_st))), ("key", codec::Json::String(sess)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(seq, Option::None))])))
                 }
               }, loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
             }
@@ -965,7 +978,7 @@ fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
           }
           ProfileAction =>
           notice_action_node(e, fn() { m().notice_profile_action }, ink, fn() { false }, strut=strut, fn() {
-            sfbase::open_page(.Setting(settings::Route::Profile(here.station, signals::untracked(m).profile)))
+            sfbase::open_page(.Setting(settings::Route::Profile(signals::untracked(th_st), signals::untracked(m).profile)))
           })
           Report => notice_report_node(e, src, here, m, ink, strut=strut)
           NoEnd => ()
@@ -1074,7 +1087,8 @@ fn notice_words_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
         .allow_ellipsis(.By(fn() { !open() }), loc="src/sfpages/message_notice_node.pion@stillfail")
         |> ignore
         ui::runs_links(w, runs, fn(_) {
-          sfbase::open_page(.Setting(settings::Route::Profile(here.station, signals::untracked(m).profile)))
+          let th_st_now = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
+          sfbase::open_page(.Setting(settings::Route::Profile(th_st_now, signals::untracked(m).profile)))
         })
         |> ignore
       }, loc="src/sfpages/message_notice_node.pion@stillfail")
@@ -1146,7 +1160,8 @@ fn notice_report_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
   let action = fn() { sf::t("common.report.action") }
   let on = fn() {
     let now = m()
-    [("station", here.station), ("thread", now.thread.to_int().to_string()), ("seq", now.notice_last_seq.to_int().to_string())]
+    let th_st = match (here.view)().thread_station { Some(s) if s != "" => s; _ => here.station }
+    [("station", th_st), ("thread", now.thread.to_int().to_string()), ("seq", now.notice_last_seq.to_int().to_string())]
   }
   notice_action_node(v, action, fn() { .Muted }, fn() { (row.moving)() || sfbase::core_doing(src, ["chat.report"], on()) }, strut=strut, dot=false, fn() {
     guard !here_moving_refused(here) else { return }
@@ -1154,7 +1169,9 @@ fn notice_report_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
     let said = signals::untracked(action)
     sf::confirm(sf::t("common.report.title"), sf::t("common.report.lead") + "\n\n" + sf::t("common.report.sends"), said, fn() {
       guard !here_moving_refused(here) else { return }
-      sfbase::act(src, said, "", "chat.report", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(now.thread, Option::None)), ("seq", codec::Json::Number(now.notice_last_seq, Option::None))])), ok=fn(v) {
+      let th_st = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
+      let report_p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(th_st)), ("thread", codec::Json::Number(now.thread, Option::None)), ("seq", codec::Json::Number(now.notice_last_seq, Option::None))])
+      sfbase::act(src, said, "", "chat.report", codec::Json::Object(report_p), ok=fn(v) {
         ui::haptic(.Confirm)
         let number = match settings::field(Some(v), "number") {
           Some(codec::Json::Number(n, _)) => n.to_int().to_string()

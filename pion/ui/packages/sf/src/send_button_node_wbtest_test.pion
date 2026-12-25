@@ -136,3 +136,27 @@ test "send that cannot go: its ground told apart from its arrow (2.1 to 1 and mo
   }
   set_dark(Option::None)
 }
+
+///|
+test "send: disabled cursor is Arrow and ready cursor is pressed_shape in both default and comma looks" {
+  for comma in [false, true] {
+    set_comma_look(comma)
+    let ready = signals::signal(false, same=fn(a, b) { a == b })
+    let starting = signals::signal(false, same=fn(a, b) { a == b })
+    let t = send_tester(ready, starting, signals::ref_new(0))
+    let rect = match t.query(.Button, label="发送") { Some(b) => b.rect; None => panic("no send") }
+    let (cx, cy) = (rect.0 + rect.2 / 2.0, rect.1 + rect.3 / 2.0)
+    t.move_to(cx, cy)
+    if t.cursor() != view::Cursor::Arrow {
+      panic("comma=\{comma}: disabled send cursor expected Arrow, got \{t.cursor().to_string()}")
+    }
+    ready.set(true)
+    t.run_for(dur_ms + 30.0)
+    t.move_to(cx, cy)
+    let want = match ui::view_tree() { Some(tree) => tree.pressed_shape(); None => view::Cursor::Hand }
+    if t.cursor() != want {
+      panic("comma=\{comma}: ready send cursor expected pressed_shape, got \{t.cursor().to_string()}")
+    }
+  }
+  set_comma_look(false)
+}

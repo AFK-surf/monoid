@@ -45,7 +45,11 @@ pub fn chat_suggested(r : ChatRef, me : String) -> signals::Signal[(Double, Arra
 pub fn suggest_ask(src : Source, r : ChatRef, thread : Double, end : Double, into : signals::Signal[(Double, Array[String])]) -> Unit {
   guard into.untracked().0 != end else { return }
   into.set((end, []))
-  (src.call)("chat.suggest", settings::obj([("station", settings::str(r.station)), ("thread", codec::Json::Number(thread, Option::None))]), fn(res) {
+  let station = match signals::untracked(fn() { chat_view_now(src, r) }) {
+    Some(v) => chat_thread_station(r, v)
+    Option::None => r.station
+  }
+  (src.call)("chat.suggest", settings::obj([("station", settings::str(station)), ("thread", codec::Json::Number(thread, Option::None))]), fn(res) {
     guard into.untracked().0 == end && res is Ok(v) else { return }
     let items = suggested_items(v)
     if !items.is_empty() { into.set((end, items)) }

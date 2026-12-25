@@ -466,7 +466,11 @@ pub fn things_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, th
   let side = fn() { if beside { things_side() } else { sf::panel_words_in_node(v) } }
   let sides = if beside { things_side_w } else { sf::panel_words_at_node(v) }
   let value = fn() {
-    src.topic("chatThings", things_params(r.station, thread, q=at.field.text())).get().value
+    let st = match sfbase::chat_view_now(src, r) {
+      Some(cv) => sfbase::chat_thread_station(r, cv)
+      Option::None => r.station
+    }
+    src.topic("chatThings", things_params(st, thread, q=at.field.text())).get().value
   }
   // (the kind chosen, as it is kept for the chat's page: told as another is chosen, here or by things_choose)
   let chosen = at.kind
@@ -583,16 +587,24 @@ fn things_list_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, t
         }
         Some(.RowTiles(tiles, high)) => {
           sf::style_node(row, fn() { things_grid_line().then(side()) }, loc="src/sfpages/things.pion@stillfail")
+          let th_r = match signals::untracked(fn() { sfbase::chat_view_now(src, r) }) {
+            Some(cv) => sfbase::chat_thread_ref(r, cv)
+            Option::None => r
+          }
           row.box(fn(line) {
             sf::style_node(line, fn() { things_grid_row() }, loc="src/sfpages/things.pion@stillfail")
             for t in tiles {
-              media_tile_node(line, src, r, thread, t, media_aspect(t) * high, high, away)
+              media_tile_node(line, src, th_r, thread, t, media_aspect(t) * high, high, away)
             }
           }, loc="src/sfpages/things.pion@stillfail")
           |> ignore
         }
         Some(.RowThing(k, t)) => {
           sf::style_node(row, fn() { things_line().then(side()) }, loc="src/sfpages/things.pion@stillfail")
+          let th_r = match signals::untracked(fn() { sfbase::chat_view_now(src, r) }) {
+            Some(cv) => sfbase::chat_thread_ref(r, cv)
+            Option::None => r
+          }
           // (as the core has it now: a pull request's card read, its title)
           let tv = fn() {
             match collections::ordered_map_get_mapkey(table.get().1, name) {
@@ -600,7 +612,7 @@ fn things_list_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, t
               _ => t
             }
           }
-          thing_row_node(row, src, r, k, tv, away)
+          thing_row_node(row, src, th_r, k, tv, away)
         }
         Some(.RowMore) => {
           sf::style_node(row, fn() { things_more() }, loc="src/sfpages/things.pion@stillfail")
@@ -638,7 +650,11 @@ fn things_list_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, t
         Some(kind_idx) if kind_idx >= 0 && kind_idx < thing_kinds.length() => {
           let k = thing_kinds[kind_idx]
           sf::style_node(row, fn() { things_line().then(side()) }, loc="src/sfpages/things.pion@stillfail")
-          thing_row_node(row, src, r, k, fn() {
+          let th_r = match signals::untracked(fn() { sfbase::chat_view_now(src, r) }) {
+            Some(cv) => sfbase::chat_thread_ref(r, cv)
+            Option::None => r
+          }
+          thing_row_node(row, src, th_r, k, fn() {
             match now() {
               Some(.RowThing(_, t)) => t
               _ => sfbase::chat_thing_empty()

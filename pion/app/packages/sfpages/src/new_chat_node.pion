@@ -1524,7 +1524,7 @@ fn new_send_node(on : NewOn, station : String, name : String, d : sfbase::Writin
     sfbase::toast_later(sfbase::read_only_words)
     return
   }
-  if signals::untracked(fn() { fresh.starting.get() }) || sends.placing {
+  if signals::untracked(fn() { fresh.starting.get() }) {
     return
   }
   let v = signals::untracked(on.view)
@@ -1542,57 +1542,16 @@ fn new_send_node(on : NewOn, station : String, name : String, d : sfbase::Writin
     sends.made_name = ""
     made = ""
   }
-  // (by automatic assignment, a chat not made yet: where the workspace's scheduler puts it asked first, before anything
-  // of it goes anywhere, so its files, the chat and its first words all go to the one station it answers
-  // (`newChat.place`); its composer held meanwhile; refused, nothing went and the words stay where they are; answered
-  // after the page was let go of, nothing)
+  // Under automatic assignment, enter the chat on the same frame and ask the core to place asynchronously
+  // (`newChat.create { place: true }`); attachments stay deferred (`composer.take { station: "" }`) until settled.
   let key = settings::text(v, "next")
-  if settings::flag(v, "autoStation") && made == "" && key != "" {
-    sends.placing = true
-    sends.place_seq += 1
-    let seq = sends.place_seq
-    fresh.starting.set(true)
-    sfbase::writing_starting(src, d, true)
-    let let_go = fn() {
-      fresh.starting.set(false)
-      sfbase::writing_starting(src, d, false)
-    }
-    let asked : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(on.w.id)), ("station", codec::Json::String(station)), ("key", codec::Json::String(key))])
-    (src.call)("newChat.place", codec::Json::Object(asked), fn(res) {
-      // (asked for a new chat let go of since: its composer's hold let go of, and its own hold unless a newer send's
-      // asking holds it now: never left holding what nothing will let go of)
-      if sends.place_seq != seq {
-        sfbase::writing_starting(src, d, false)
-        if !sends.placing {
-          fresh.starting.set(false)
-        }
-        return
-      }
-      sends.placing = false
-      let_go()
-      if !on.page.alive() || signals::untracked(fn() { (on.going)() }) {
-        return
-      }
-      match res {
-        Ok(at) => {
-          let there = settings::text(Some(at), "station")
-          let there_name = settings::text(Some(at), "name")
-          new_send_at(on, if there == "" { station } else { there }, if there == "" || there == station || there_name == "" { name } else { there_name }, d)
-        }
-        Err(e) => {
-          ui::haptic(.Reject)
-          sfbase::toast_later(sf::t("web-main.draft.notSent", args=[("error", settings::text(Some(e), "message"))]))
-        }
-      }
-    })
-    return
-  }
-  new_send_at(on, station, name, d)
+  let auto_place = settings::flag(v, "autoStation") && made == "" && key != ""
+  new_send_at(on, station, name, d, auto_place=auto_place)
 }
 
 ///|
 /// `new_send_node`'s, once where the chat goes is known: to `station` (its name `name`).
-fn new_send_at(on : NewOn, station : String, name : String, d : sfbase::Writing) -> Unit {
+fn new_send_at(on : NewOn, station : String, name : String, d : sfbase::Writing, auto_place~ : Bool = false) -> Unit {
   let src = on.src
   let fresh = new_frame_fresh(on.frame)
   if signals::untracked(fn() { fresh.starting.get() }) {
@@ -1649,7 +1608,7 @@ fn new_send_at(on : NewOn, station : String, name : String, d : sfbase::Writing)
   }
   // (its scene leaving as the page does, as it becomes the chat (chat_page_made's show); the chat not made, reverse
   // choreography smoothly back from current mid-flight values (or arm anew if page remounts via fresh_back))
-  new_send_go(src, on.frame.sent, v, station, key, make, d, rk, row, r, fn() { }, fn() { }, stays=on.frame.stays, fn() {
+  new_send_go(src, on.frame.sent, v, station, key, make, d, rk, row, r, fn() { }, fn() { }, stays=on.frame.stays, auto_place=auto_place, fn() {
     guard !stays else { return }
     sfbase::fresh_choreo_reverse(on.page.cause_at())
     if on.page.alive() {

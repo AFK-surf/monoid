@@ -440,6 +440,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["projects", opt("bool"), { doc: "True when this chat's host station advertises the `projects` feature." }],
     ["projectsWritable", opt("bool"), { doc: "True when this chat's host station is online, advertises `projects`, and the viewer is not a read-only member." }],
     ["threadMoved", opt("bool"), { doc: "The chat has moved from the requested station. Use its session for message writes because the thread belongs to the destination." }],
+    ["threadStation", opt("String"), { doc: "Destination station owning `thread` when `threadMoved` is true. Absent when the thread is on the requested station." }],
     ["pinFolder", opt("String")],
     ["pinFolderAt", opt("i64"), { client: opt("I54") }],
     ["folders", opt("bool"), { doc: "This chat’s station supports personal pin folders." }],

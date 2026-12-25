@@ -78,8 +78,9 @@ fn tab_let_go(src : sfbase::Source, r : sfbase::ChatRef, tab : String, closing_t
   sfbase::tab_viewer_let_go(tabs_key(r), tab)
   match tab_job(tab) {
     Some(job) => {
-      sfbase::service_left(src, r.station, job)
-      jobs_handed.remove(sfbase::service_key(r.station, job))
+      let st = service_station_of(src, r, job)
+      sfbase::service_left(src, st, job)
+      jobs_handed.remove(sfbase::service_key(st, job))
     }
     Option::None => ()
   }
@@ -90,8 +91,29 @@ fn tab_kept(r : sfbase::ChatRef, tab : String) -> Unit {
   tab_closing.remove(tab_hold_key(r, tab), loc="src/sfdesk/service_tab.pion@stillfail")
   sfbase::tab_viewer_kept(tabs_key(r), tab)
   match tab_job(tab) {
-    Some(job) => sfbase::service_left_called_off(r.station, job)
+    Some(job) => sfbase::service_left_called_off(service_station_kept(r, job), job)
     Option::None => ()
+  }
+}
+
+///|
+fn service_station_kept(r : sfbase::ChatRef, job : String) -> String {
+  match collections::ordered_map_get_mapkey(jobs_handed, sfbase::service_key(r.station, "\u{1}st:" + job)) {
+    Some(codec::Json::String(st)) if st != "" => st
+    _ => r.station
+  }
+}
+
+///|
+fn service_station_of(src : sfbase::Source, r : sfbase::ChatRef, job : String) -> String {
+  let held_key = sfbase::service_key(r.station, "\u{1}st:" + job)
+  match collections::ordered_map_get_mapkey(jobs_handed, held_key) {
+    Some(codec::Json::String(st)) if st != "" => st
+    _ =>
+    match sfbase::chat_kept_from(src, r) {
+      Some(v) => sfbase::chat_thread_station(r, v)
+      Option::None => r.station
+    }
   }
 }
 
@@ -142,7 +164,9 @@ fn service_tab_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, j
   let beside = match beside { Some(v) => v, None => Option::None }
   let bar = match bar { Some(v) => v, None => Option::None }
 
-  let now = fn() { job_now(src, r.station, job) }
+  let th_st = sfbase::chat_live_station(src, r)
+  jobs_handed.set(sfbase::service_key(r.station, "\u{1}st:" + job), codec::Json::String(th_st))
+  let now = fn() { job_now(src, th_st, job) }
   // (a window of its own's bar over what is said while the page is not up: `bar`; up, its page's own bar the window's,
   // its 移到侧边 `beside`)
   let barred = fn(b : view::View) {
@@ -180,7 +204,7 @@ fn service_tab_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, j
         barred(b)
       }
       2 => {
-        sfpages::service_view_node(b, src, r.station, job, fn() {
+        sfpages::service_view_node(b, src, th_st, job, fn() {
           let j = now().0
           sfpages::ServiceNow::{
             port: settings::number(j, "port").to_int(),
@@ -192,7 +216,7 @@ fn service_tab_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, j
         }, fn() { b.window_w() }, close=close, full=full, round=round, tips=tips, beside=beside, loc="src/sfdesk/service_tab.pion@stillfail")
       }
       _ => {
-        sfbase::service_stopped(r.station, job)
+        sfbase::service_stopped(th_st, job)
         sfpages::service_down_node(b, fn() {
           sf::t(if settings::text(now().0, "state") == "failed" { "web-pages.chat.serviceFailed" } else { "web-pages.chat.serviceStopped" }, args=[("name", name())])
         }, fn() { sf::t("web-pages.service.startsAgain") }, name, Some(r), fn() {
@@ -215,7 +239,7 @@ fn file_tab_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, sess
   let beside = match beside { Some(v) => v, None => Option::None }
   let bar = match bar { Some(v) => v, None => Option::None }
 
-  sfpages::file_view_node(q, src, r.station, session, path, name, Option::None, full=full, tips=tips, beside=beside, bar=bar)
+  sfpages::file_view_node(q, src, sfbase::chat_live_station(src, r), session, path, name, Option::None, full=full, tips=tips, beside=beside, bar=bar)
 }
 
 ///|
@@ -278,7 +302,7 @@ fn beside_follow(v : view::View, src : sfbase::Source) -> Unit {
       Some((.History(r, key, entry), _, now, _)) => {
         sfbase::app.nav.replace(sfbase::Page::Chat(r))
         match entry {
-          Some(e) => sfpages::history_focus(r.station, key, e)
+          Some(e) => sfpages::history_focus(sfbase::chat_live_station(src, r), key, e)
           Option::None => ()
         }
         side_change_from(src, r, "open", Some(key), now)
@@ -332,10 +356,11 @@ fn tab_beside(src : sfbase::Source, station : String, session : String, tab : St
     return
   }
   // (over the whole window and not live in the panel: over it alone, lone, the panel's tabs never told of it)
+  let svc_st = match tab_job(tab) { Some(job) => service_station_of(src, r, job); Option::None => "" }
   let in_panel = now.0.contains(tab) && tab_is_live(r, tab)
   if full && !in_panel {
     tab_kept(r, tab)
-    sfbase::tab_full_open(r, tab, lone=true)
+    sfbase::tab_full_open(r, tab, lone=true, station=svc_st)
     return
   }
   // (asked in the panel, ⌘ held, while over the whole window: the layer put away, the tab opened beside the chat)
@@ -344,7 +369,7 @@ fn tab_beside(src : sfbase::Source, station : String, session : String, tab : St
   }
   side_change_from(src, r, "open", Some(tab), now)
   if full {
-    sfbase::tab_full_open(r, tab, lone=false)
+    sfbase::tab_full_open(r, tab, lone=false, station=svc_st)
   }
 }
 

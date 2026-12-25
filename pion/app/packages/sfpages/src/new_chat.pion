@@ -68,6 +68,11 @@ pub fn new_chat_sends_reset(s : NewChatSends) -> Unit {
 }
 
 ///|
+pub fn new_chat_sends_reset_page() -> Unit {
+  new_chat_sends_reset(new_chat_state.sends)
+}
+
+///|
 /// What a new chat's draft begins with, its workspace's id after it: one of its own in each workspace.
 // moved to 00_init_order.pion: new_chat_drafts
 
@@ -75,7 +80,7 @@ pub fn new_chat_sends_reset(s : NewChatSends) -> Unit {
 // moved to 00_init_order.pion: new_chat_state
 
 ///|
-fn new_chat_reset() -> Unit {
+pub fn new_chat_reset() -> Unit {
   new_chat_state.asked = ""
   new_chat_sends_reset(new_chat_state.sends)
   new_chat_asked_seq.set(0)
@@ -153,7 +158,7 @@ fn take_asked(what : String) -> Bool {
 /// saying why; the message not taken in: back in the chat's composer. A page that stays where it is (`stays`: a side
 /// chat's) keeps what it keeps of the chat apart from the page's (NewChatStays' `fresh`), and its frame shows the new
 /// chat again (its `failed`) where the chat was not made or its words not taken.
-fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Option[codec::Json], station : String, key : String, make : Bool, d : sfbase::Writing, rk : String, row : String, r : sfbase::ChatRef, carries : () -> Unit, leaves : () -> Unit, stays~ : Option[NewChatStays], back : () -> Unit) -> Unit {
+fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Option[codec::Json], station : String, key : String, make : Bool, d : sfbase::Writing, rk : String, row : String, r : sfbase::ChatRef, carries : () -> Unit, leaves : () -> Unit, stays~ : Option[NewChatStays], auto_place~ : Bool = false, back : () -> Unit) -> Unit {
   let fresh = match stays {
     Some(s) => s.fresh
     Option::None => sfbase::fresh
@@ -187,6 +192,13 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
     }
   })
   sfbase::writing_starting(src, d, true)
+  let starting_released = signals::ref_new(false)
+  let release_starting = fn() {
+    if !starting_released.v {
+      starting_released.v = true
+      sfbase::writing_starting(src, d, false)
+    }
+  }
   // what the core does, in order: the words taken, the chat made, what is written meanwhile on into its draft; then
   // the message sent into it, once both are
   let taken : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
@@ -217,10 +229,10 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
     sending.v = false
     if ours() {
       fresh.starting.set(false)
+      release_starting()
     }
     sent_refuse(rk, row)
     sfbase::flight_carry_gone(draft)
-    sfbase::writing_starting(src, d, false)
     let kept_taken = d.taken
     d.taken = Option::None
     // (what was taken went with the words into the chat's draft: composer.carry; nothing taken, nothing to put back)
@@ -290,9 +302,9 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
               ui::haptic(ui::Haptic::Reject)
               if ours() {
                 fresh.starting.set(false)
+                release_starting()
               }
               sfbase::flight_carry_gone(draft)
-              sfbase::writing_starting(src, d, false)
               sfbase::sent_local_gone(rk, row)
               // (never put back: what it took of the draft, its files' bytes, let go of as one taken)
               sfbase::writing_committed(d)
@@ -305,8 +317,8 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
             .SentTaken => {
               if ours() {
                 fresh.starting.set(false)
+                release_starting()
               }
-              sfbase::writing_starting(src, d, false)
               sfbase::writing_committed(d)
               match stays {
                 Some(s) => (s.committed)()
@@ -319,16 +331,21 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
       _ => ()
     }
   }
+  let taken_local = signals::untracked(fn() { (d.text.get(), d.quotes.get(), d.files.get()) })
   let take_err : signals::Ref[String] = signals::ref_new("")
   let take_failed = signals::ref_new(false)
-  sfbase::writing_take(src, d, station=station, on_error=fn(err) { take_err.v = err }, fn(t) {
+  sfbase::writing_take(src, d, station=(if auto_place { "" } else { station }), on_error=fn(err) { take_err.v = err }, fn(t) {
     match t {
       Some(_) => {
         taken.v = t
+        if navigated.v && ours() {
+          if stays is Option::None {
+            fresh.starting.set(false)
+          }
+          release_starting()
+        }
         send()
       }
-      // (nothing taken: writing_take already restored local draft in `d`; return to NewChat so the
-      // restored draft stays visible instead of stranding the user on an empty Chat page)
       // (nothing taken: writing_take already restored local draft in `d`; return to NewChat so the
       // restored draft stays visible instead of stranding the user on an empty Chat page)
       Option::None => {
@@ -362,6 +379,9 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
   }
   if make {
     let made_params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])
+    if auto_place {
+      made_params.set("place", codec::Json::True)
+    }
     // (opened from a folder's +: the chat made in it, the folder let go of once it is)
     let folder_ws = settings::workspace_of(station)
     if stays is Option::None {
@@ -389,16 +409,25 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
           sending.v = false
           sent_refuse(rk, row)
           sfbase::flight_carry_gone(draft)
-          sfbase::writing_carry(src, draft, d.key)
-          sfbase::writing_starting(src, d, false)
           let why = sf::t("web-main.draft.notSent", args=[("error", settings::text(Some(e), "message"))])
-          return_to_new_chat(true)
-          if take_failed.v {
-            // `composer.take` already failed and restored `d` locally (and toasted if it had an error).
+          if ours() {
+            sfbase::writing_carry(src, draft, d.key)
+            release_starting()
+            return_to_new_chat(true)
+            if take_failed.v {
+              // `composer.take` already failed and restored `d` locally (and toasted if it had an error).
+              toast_once(why)
+            } else {
+              // (what was taken comes back with what is written meanwhile: composer.carry; keep d.taken for local fallback)
+              sfbase::writing_back_or_said(src, d, why)
+            }
+          } else if take_failed.v {
             toast_once(why)
+          } else if sfbase::writing_is_empty(d) {
+            sfbase::writing_carry(src, draft, d.key)
+            sfbase::writing_restore_if_empty(src, d, taken_local, why)
           } else {
-            // (what was taken comes back with what is written meanwhile: composer.carry; keep d.taken for local fallback)
-            sfbase::writing_back_or_said(src, d, why)
+            toast_once(why)
           }
         }
       }
@@ -407,6 +436,14 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
   // what is written meanwhile goes on in the chat's draft
   sfbase::writing_carry(src, d.key, draft)
   navigated.v = true
+  // Release `w.starting` as soon as the draft is taken and carried so `new:<ws>` is never locked
+  // behind `newChat.create` / `chat.send` network latency.
+  if taken.v is Some(_) {
+    if stays is Option::None {
+      fresh.starting.set(false)
+    }
+    release_starting()
+  }
   view::transition(fn() {
     // (staying where it is: the chat shown where the frame shows it, nothing of the new chat page's begun anew)
     if stays is Some(_) {

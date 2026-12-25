@@ -36924,6 +36924,9 @@ let sync_out_ms : Double = 400.0
 // origin: tab_full.mbt:22:5:48:55
 pub let tab_full : ShellSignal[Option[TabFull]] = ShellSignal::new(signals::signal(Option::None))
 
+/// Target station for the active full-window tab when different from `chat.station` (tab_full.pion).
+pub let tab_full_station : ShellSignal[Option[(TabFull, String)]] = ShellSignal::new(signals::signal(Option::None))
+
 // origin: tab_full.mbt:28:1:29:41
 let full_lone : signals::Ref[Bool] = signals::ref_new(false)
 
@@ -39903,6 +39906,7 @@ let init_window_shell : Unit = {
   shell_kept_signal(review, fn() { signals::signal_ref(Option::None) })
   // (the tab over the whole window each shell's own: tab_full.pion; one shell's layer never closes another's)
   shell_kept_signal(tab_full, fn() { signals::signal(Option::None) })
+  shell_kept_signal(tab_full_station, fn() { signals::signal(Option::None) })
   shell_kept_ref(full_lone, fn() { false })
   // A chat window shares navigation with its opener but has its own full-window viewer.
   preview_state.keep_signal(viz_full, fn() { signals::signal(Option::None) })

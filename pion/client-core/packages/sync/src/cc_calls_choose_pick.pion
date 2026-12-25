@@ -1092,10 +1092,16 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
         Ok(_) => ()
         Err(e) => return err(e)
       }
+      let project = cj_string(params, "project")
+      let folder = cj_string(params, "folder")
+      let cwd = cj_string(params, "cwd")
+      if of_name == "new" && present::cj_true(params, "place") && placed.is_none() && self.choose_auto_mode(choose_scope_of(station)) {
+        return Some(self.choose_create_async_place(id, station, of_name, key, project=project, folder=folder, cwd=cwd))
+      }
       let made = fn(at : Option[ChoosePlacement]) -> protocol::CoreEvent {
         let carry = match at { Some(p) => p.carry; None => None }
         match self.choose_create(station, of_name, carry) {
-          Ok(ask) => self.choose_create_made(id, station, of_name, key, ask, project=cj_string(params, "project"),folder=cj_string(params,"folder"),cwd=cj_string(params, "cwd"))
+          Ok(ask) => self.choose_create_made(id, station, of_name, key, ask, project=project, folder=folder, cwd=cwd)
           Err(e) => protocol::CoreEvent::Err(id, e)
         }
       }
@@ -1274,36 +1280,61 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
   }
 }
 
+fn ClientCore::choose_create_async_place(
+  self : ClientCore,
+  id : Int64,
+  station : String,
+  of_name : String,
+  key : String,
+  project~ : Option[String] = None,
+  folder~ : Option[String] = None,
+  cwd~ : Option[String] = None,
+) -> protocol::CoreEvent {
+  let ws = choose_scope_of(station)
+  let preview = match self.choose_ask_on(station, of_name, None, preview=true) {
+    Ok(a) => a
+    Err(e) => return protocol::CoreEvent::Err(id, e)
+  }
+  let auto_flag = !(present::cj_get(preview, "presetCopy").is_some() && present::cj_get(preview, "stations").is_none())
+  let tentative_ask = match self.choose_finalize_ask(ws, preview, project=project, folder=folder, cwd=cwd, auto_station=auto_flag) {
+    Ok(a) => a
+    Err(e) => return protocol::CoreEvent::Err(id, e)
+  }
+  match self.write_refused(station) {
+    Some(e) => return protocol::CoreEvent::Err(id, e)
+    None => ()
+  }
+  let picked = self.choose_picked_json(ws)
+  let made_key = if key.length() > 0 { key } else { self.pending_key_made() }
+  let pa = self.place_pending_snapshot(ws, station, of_name, made_key, "", preview, picked, project=project, folder=folder, cwd=cwd)
+  match self.local_outbox.ask_new_chat(self.rt, made_key, tentative_ask, self.rt.now(), station, place_ask=Some(pa), dispatch=false) {
+    Ok(_) => ()
+    Err(e) => return protocol::CoreEvent::Err(id, invalid_params(e))
+  }
+  self.choose_used(station, tentative_ask, Some(key), record_auto_recent=false)
+  if self.local_outbox.online {
+    match self.local_outbox.pending_of(made_key) {
+      Some(op) => self.local_outbox.dispatch_pending_chat(self.rt, op)
+      None => ()
+    }
+  }
+  protocol::CoreEvent::Ok(id, base_codec::json_obj([
+    ("station", base_codec::json_str(station)),
+    ("key", base_codec::json_str(made_key)),
+    ("runtime", present::cj_at(tentative_ask, "runtime")),
+    ("model", present::cj_at(tentative_ask, "model")),
+    ("effort", present::cj_at(tentative_ask, "effort")),
+  ]), None)
+}
+
 /// `newChat.create` once its station stands (cc_choose_place.pion): asked of `station` with `ask` by `key` (the topic's
 /// `next`, else one made now), looked at again where it waited (`write_refused`).
 fn ClientCore::choose_create_made(self : ClientCore, id : Int64, station : String, of_name : String, key : String, picked : base_codec::Json, project~ : Option[String] = None, folder~ : Option[String] = None, cwd~ : Option[String] = None) -> protocol::CoreEvent {
   let ws = choose_scope_of(station)
-  let pid = j_str(shared_field(picked, "presetCopy"), "id")
-  let personal = self.folder_scopes.contains(ws) || folder.is_some()
-  let ask = if personal {
-    let base = j_set_field(picked, "autoProject", base_codec::json_bool(false))
-    let target = match folder {
-      Some(fid) => fid
-      None if pid != "" => match self.choose_preset_binding(ws, pid) {
-        Some(pref) => j_str(pref, "folder")
-        None => ""
-      }
-      _ => ""
-    }
-    if target != "" && live_folder(self.folder_doc(ws), target) {
-      j_set_field(base, "folder", base_codec::json_str(target))
-    } else if folder.is_some() && target != "" {
-      return protocol::CoreEvent::Err(id, invalid_params("folder"))
-    } else { base }
-  } else {
-    // Keep clients that have not yet subscribed to personal folders working during migration.
-    match project {
-      Some(p) if p.trim() != "" => j_set_field(picked, "project", base_codec::json_str(p.trim()))
-      _ => j_set_field(picked, "autoProject", base_codec::json_bool(false))
-    }
+  let ask = match self.choose_finalize_ask(ws, picked, project=project, folder=folder, cwd=cwd) {
+    Ok(a) => a
+    Err(e) => return protocol::CoreEvent::Err(id, e)
   }
-  // (this machine's own chats alone: the folder of it one works in, `cwd`)
-  let ask = match cwd { Some(dir) if dir != "" && ws == LOCAL_WORKSPACE => j_set_field(ask, "cwd", base_codec::json_str(dir)); _ => ask }
   match self.write_refused(station) {
     Some(e) => return protocol::CoreEvent::Err(id, e)
     None => ()

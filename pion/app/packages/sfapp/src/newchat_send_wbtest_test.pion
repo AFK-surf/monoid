@@ -1036,9 +1036,11 @@ test "a new chat's station picked again automatically while the input method com
     tap_send(t)
     t.run_for(ui::move_most_ms)
     let placed = asked_stations(asked, "newChat.place")
-    if !(placed == ["ws1/st2"]) { panic("assert_eq failed at newchat_send_wbtest.mbt:1031: \{repr_array(placed)}") }
+    if !(placed == []) { panic("assert_eq failed at newchat_send_wbtest.mbt:1031: \{repr_array(placed)}") }
     let made = asked_stations(asked, "newChat.create")
     if !(made == ["ws1/st2"]) { panic("assert_eq failed at newchat_send_wbtest.mbt:1033: \{repr_array(made)}") }
+    let made_place = collections::arr_filter(asked, fn(a) { a.0 == "newChat.create" && settings::flag(Some(a.1), "place") })
+    if !(made_place.length() == 1) { panic("expected place:true on autoStation newChat.create") }
   })
 }
 

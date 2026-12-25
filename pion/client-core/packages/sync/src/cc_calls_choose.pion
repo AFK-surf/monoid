@@ -881,7 +881,7 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
 
 /// `used`: a new chat made by the core: its key let go of (one made of an older key leaves the current alone), its
 /// configuration counted among those used most, its preset's use, what its model runs with.
-fn ClientCore::choose_used(self : ClientCore, station : String, choice : base_codec::Json, accepted_key : Option[String]) -> Unit {
+fn ClientCore::choose_used(self : ClientCore, station : String, choice : base_codec::Json, accepted_key : Option[String], record_auto_recent~ : Bool = true) -> Unit {
   let scope_ws = choose_scope_of(station)
   match accepted_key {
     Some(k) => {
@@ -895,11 +895,13 @@ fn ClientCore::choose_used(self : ClientCore, station : String, choice : base_co
     }
     None => ()
   }
-  match self.choose_online(scope_ws) {
-    Ok((up, _)) => if self.choose_is_auto_mode(scope_ws, up, self.choose_picked_one(scope_ws)) {
-      self.choose_note_recent(scope_ws, present::choose_station_id(station))
+  if record_auto_recent {
+    match self.choose_online(scope_ws) {
+      Ok((up, _)) => if self.choose_is_auto_mode(scope_ws, up, self.choose_picked_one(scope_ws)) {
+        self.choose_note_recent(scope_ws, present::choose_station_id(station))
+      }
+      Err(_) => ()
     }
-    Err(_) => ()
   }
   let key = "ws:" + scope_ws + ":frequent"
   let history = match self.choose_record(key) {

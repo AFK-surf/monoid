@@ -3,6 +3,7 @@ import "collections"
 import "core_bus"
 import "settings"
 import "sf"
+import "signals"
 import "utf16"
 
 // A chat as its page shows it, read from the core's `chat` view (client/core-ts src/shapes/schema.ts: ChatView,
@@ -1276,11 +1277,58 @@ fn chat_handoff_stage_of(v : Option[codec::Json]) -> Option[ChatHandoffStage] {
 }
 
 ///|
+/// The station owning `v.thread` (the destination station when `thread_moved`, else `r.station`).
+pub fn chat_thread_station(r : ChatRef, v : ChatView) -> String {
+  match v.thread_station {
+    Some(st) if st != "" => st
+    _ => r.station
+  }
+}
+
+///|
+/// A `ChatRef` targeting `chat_thread_station(r, v)` for `(station, thread)` RPCs/topics.
+pub fn chat_thread_ref(r : ChatRef, v : ChatView) -> ChatRef {
+  match v.thread_station {
+    Some(st) if st != "" && st != r.station => ChatRef::{ ..r, station: st }
+    _ => r
+  }
+}
+
+///|
+/// The station owning a raw chat JSON's `thread` (`threadStation` when present and non-empty, else `fallback`).
+pub fn chat_station_of_json(fallback : String, chat : Option[codec::Json]) -> String {
+  match settings::opt_text(chat, "threadStation") {
+    Some(st) if st != "" => st
+    _ => fallback
+  }
+}
+
+///|
+/// The station owning `r`'s thread, read without tracking (for click/action callbacks).
+pub fn chat_live_station(src : Source, r : ChatRef) -> String {
+  match signals::untracked(fn() { chat_view_now(src, r) }) {
+    Some(v) => chat_thread_station(r, v)
+    Option::None => r.station
+  }
+}
+
+///|
+/// The station owning `r`'s thread, read reactively (for topics/views).
+pub fn chat_station_now(src : Source, r : ChatRef) -> String {
+  match chat_view_now(src, r) {
+    Some(v) => chat_thread_station(r, v)
+    Option::None => r.station
+  }
+}
+
+///|
 #derive(Eq)
 pub struct ChatView {
   pub title : String
   /// The thread belongs to a different station from the one the page opened on.
   pub thread_moved : Bool
+  /// Destination station owning `thread` when `thread_moved` is true (none when on the page's original station).
+  pub thread_station : Option[String]
   pub thread : Option[Double]
   pub unread : Double
   pub people : Array[Person]
@@ -1451,6 +1499,10 @@ fn chat_view_of(v : codec::Json, messages : Array[Message], was : Option[(codec:
     title: settings::text(s, "title"),
     thread: opt_number(thread, "id"),
     thread_moved: settings::flag(s, "threadMoved"),
+    thread_station: match settings::opt_text(s, "threadStation") {
+      Some(st) if st != "" => Some(st)
+      _ => Option::None
+    },
     unread: settings::number(thread, "unread"),
     people: chat_part(v, was, "people", fn(w) { w.people }, fn() { collections::arr_map(settings::items(s, "people"), person_of) }),
     agents: chat_part(v, was, "agents", fn(w) { w.agents }, fn() { collections::arr_map(settings::items(s, "agents"), agent_of) }),
@@ -1850,6 +1902,11 @@ fn chat_opening(station : String, session : String, v : codec::Json) -> Opening 
     }
   }
   let s = Some(v)
+  let ask_st = chat_station_of_json(station, s)
+  let before = match before {
+    Some(o) if chat_station_of_json(station, Some(o.raw)) == ask_st => Some(o)
+    _ => Option::None
+  }
   let faces = collections::arr_map(settings::items(s, "people"), fn(p) { person_of(p).picture })
   let asks : Array[OpeningAsk] = []
   let posts : Array[PostOpening] = []
@@ -1938,7 +1995,7 @@ fn chat_opening(station : String, session : String, v : codec::Json) -> Opening 
     }
     let p = match post {
       Some(p) => p
-      Option::None => post_opening(station, m)
+      Option::None => post_opening(ask_st, m)
     }
     match p.face {
       Some(f) => faces.push(f)
@@ -1971,6 +2028,7 @@ fn opening_kept(at : Int, o : Opening) -> Opening {
 /// chat_opening of a chat handed typed (`snap`, its value `v`, its people's faces `faces`): each post as it was read
 /// where it is the very message read before (`before`'s), else of what the core read of it (post_opening_typed).
 fn chat_opening_typed(station : String, session : String, v : codec::Json, snap : core_bus::TypedChatView, before : Option[Opening], faces : Array[String]) -> Opening {
+  let ask_st = chat_station_of_json(station, Some(v))
   let (was, was_posts) = match before {
     Some(o) => (o.typed, o.posts)
     Option::None => ([], [])
@@ -1988,7 +2046,7 @@ fn chat_opening_typed(station : String, session : String, v : codec::Json, snap 
     } else if i - shift >= 0 && i - shift < was.length() && physical_equal(was[i - shift], m) {
       was_posts[i - shift]
     } else {
-      post_opening_typed(station, m)
+      post_opening_typed(ask_st, m)
     }
     match p.face {
       Some(f) => faces.push(f)

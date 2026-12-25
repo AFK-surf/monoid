@@ -31,7 +31,7 @@ fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
   let fly = match fly { Some(v) => v, None => sent_fly_alone }
   let part = match part { Some(v) => v, None => "" }
 
-  let station = fn() { (place.station)() }
+  let station = fn() { file_station_of(place) }
   let owner = fn() { owner_of(place.here(), a()) }
   let going_up = fn() { a().upload != "" && a().path == sfbase::upload_path(a().upload) }
   let letterbox = fn() { image_box(a(), video_least).2 }
@@ -124,9 +124,10 @@ fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
           items.push(x)
         }
       }
-      if sfbase::video_copy_offered(here.station, owner, name, a) {
+      let st = file_station(here)
+      if sfbase::video_copy_offered(st, owner, name, a) {
         items.push(Some(sf::menu_item_of(sf::t("web-main.preview.copyVideo"), fn() {
-          sfbase::copy_video(src, here.station, owner, name, a, download_from(here, a))
+          sfbase::copy_video(src, st, owner, name, a, download_from(here, a))
         }, icon="copy")))
       }
       with_reveal(src, here, a, owner, fn(reveal) {
@@ -134,11 +135,12 @@ fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
           items.push(reveal)
         }
         // (being downloaded to be saved, or going up: nothing to load or stop here)
-        if !going_up() && !sfbase::downloading(sfbase::download_of(src, here.station, owner, name)) {
-          { let subject = (sfbase::keeping_of(src, here.station, owner, name)); match subject {
+        if !going_up() && !sfbase::downloading(sfbase::download_of(src, st, owner, name)) {
+          { let subject = (sfbase::keeping_of(src, st, owner, name)); match subject {
             Option::Some(brought) => items.push(Some(sf::menu_item_of(sf::t("web-main.file.stopLoading"), fn() { sfbase::keeping_stop(src, brought.id) }, icon="stop")))
             Option::None => {
-              let (station, size) = (here.station, a.size)
+              let station = st
+              let size = a.size
               let from : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("session", codec::Json::String(here.session)), ("file", sfbase::attachment_json(a, a.owner))])
               match here.view.thread {
                 Some(n) => from.set("thread", codec::Json::Number(n, Option::None))

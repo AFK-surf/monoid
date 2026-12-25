@@ -1168,6 +1168,16 @@ pub fn writing_error(src : Source, w : Writing, error : String) -> Unit {
   })
 }
 
+/// Clear local `starting` on cached drafts matching `key` (and tell the core when it was true).
+pub fn writing_clear_starting(key : String) -> Unit {
+  if key == "" { return }
+  for cached in writing_cache.v {
+    if cached.key == key && signals::untracked(fn() { cached.value.state.starting.get() }) {
+      writing_starting(cached.source, cached.value, false)
+    }
+  }
+}
+
 ///|
 /// A new chat being made for the message, or no longer (`composer.starting`).
 pub fn writing_starting(src : Source, w : Writing, on : Bool) -> Unit {
@@ -1201,6 +1211,28 @@ fn set_core_sync_for_key(w : Writing, next : CoreSync, kept? : (String, Array[co
 /// Restores a taken draft snapshot locally when nothing new has been written in `w` (syncing every
 /// cached `Writing` handle for `w.key` across wrapped `Source` instances).
 /// Returns true if the local draft was restored.
+///|
+/// Whether `w`'s local draft currently has no text, quotes, or files.
+pub fn writing_is_empty(w : Writing) -> Bool {
+  words::js_space_trim(w.state.text.untracked()) == "" &&
+  w.state.files.untracked().is_empty() &&
+  w.state.quotes.untracked().is_empty()
+}
+
+///|
+/// Restore `kept` into `w` only if `w` is currently empty (without touching `w.taken`), and always toast `why`.
+pub fn writing_restore_if_empty(src : Source, w : Writing, kept : (String, Array[codec::Json], Array[codec::Json]), why : String) -> Unit {
+  guard writing_is_empty(w) else {
+    toast_later(why)
+    return
+  }
+  let _ = writing_restore_local(w, Some(kept))
+  toast_later(why)
+  writing_act(src, w, "restore", collections::ordered_map_from_array([("error", codec::Json::String(why)), ("unlessWritten", codec::Json::True)]), done=fn(_) { () })
+}
+
+///|
+/// Restore the draft once sending fails or stops before reaching the core (`writing_back_or_said`).
 fn writing_restore_local(w : Writing, kept : Option[(String, Array[codec::Json], Array[codec::Json])]) -> Bool {
   guard kept is Some((words, quotes, files)) else { return false }
   let apply_if_empty = fn(t : Writing) -> Bool {

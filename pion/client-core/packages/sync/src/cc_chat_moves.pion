@@ -151,6 +151,8 @@ fn ClientCore::reconcile_chat_moves(self : ClientCore, st : String, read : ChatM
         continue
       }
       match store::get_moved(self.db, st, session) {
+        // Local async-placed pending keys never appear in the origin station's `/moved` list.
+        sql::SqlResult::Ok(Some(dest)) if dest.came && session.starts_with(PENDING_PREFIX) => continue
         // The receiving station still supplies this direction through its shared row.
         sql::SqlResult::Ok(Some(dest)) if dest.came =>
         if self.chat_move_still_named(st, dest.station, session) { continue }
@@ -245,9 +247,15 @@ fn ClientCore::made_chat_named(self : ClientCore, name : String, params : base_c
   if st == "" { return params }
   for field in fields {
     match cj_string(params, field) {
-      Some(s) if s.starts_with("new:") => match self.resolve_made_pending_session(st, s) {
-        Some((made, _)) => return j_set_field(params, field, base_codec::json_str(made))
-        None => ()
+      Some(s) if s.starts_with("new:") => {
+        let eff_st = match self.resolve_pending_station(st, s) { Some(x) => x; None => return params }
+        match self.resolve_made_pending_session(eff_st, s) {
+          Some((made, _)) => {
+            let next = j_set_field(params, field, base_codec::json_str(made))
+            return if eff_st != st { j_set_field(next, "station", base_codec::json_str(eff_st)) } else { next }
+          }
+          None => ()
+        }
       }
       _ => ()
     }
@@ -488,14 +496,25 @@ fn ClientCore::chat_move_still_named(self : ClientCore, st : String, dest : Stri
     _ => ()
   }
   let origin = short_station_id(st)
-  match store::session_summary(self.db, dest, session) {
-    Some(summary) if j_str(summary, "from") == origin => return true
+  let pending_came_from = fn(ck : String) -> Bool {
+    if !ck.starts_with(PENDING_PREFIX) { return false }
+    match store::get_moved(self.db, st, ck) {
+      sql::SqlResult::Ok(Some(mv)) => mv.came && mv.station == dest
+      _ => false
+    }
+  }
+  match self.local_outbox.unlisted_made_pending.get(station_item_key(dest, session)) {
+    Some(ck) if pending_came_from(ck) => return true
     _ => ()
   }
-  match store::get_chat_by_session(self.db, dest, session) {
+  match store::session_summary(self.db, dest, session) {
+    Some(summary) if j_str(summary, "from") == origin || pending_came_from(j_str(summary, "clientKey")) => return true
+    _ => ()
+  }
+  match store::get_chat_by_session_any(self.db, dest, session) {
     sql::SqlResult::Ok(Some(row)) => {
       match base_codec::json_parse(row.json) {
-        base_codec::JsonParseResult::Ok(value) => j_str(value, "from") == origin
+        base_codec::JsonParseResult::Ok(value) => j_str(value, "from") == origin || pending_came_from(j_str(value, "clientKey"))
         _ => false
       }
     }

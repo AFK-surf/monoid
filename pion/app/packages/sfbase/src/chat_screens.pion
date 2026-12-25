@@ -397,10 +397,22 @@ pub fn chat_screens_open(r : ChatRef, screens : Array[ChatScreen], from~ : sf::B
 }
 
 ///|
+/// A `ChatRef` targeting `chat_thread_station(r, v)` and (when moved) the destination session key for remote/terminal calls.
+pub fn chat_remote_ref(r : ChatRef, v : ChatView) -> ChatRef {
+  let th_r = chat_thread_ref(r, v)
+  if v.thread_moved && v.key != "" {
+    ChatRef::{ ..th_r, session: v.key }
+  } else {
+    th_r
+  }
+}
+
+///|
 /// Open the chat's unified remote menu (screens, agent pages, browser, chat-workspace terminal and running terminals),
 /// reading `terminals` via `press_wait` when terminals are enabled so the menu opens whole in one frame.
 pub fn chat_remote_open(src : Source, r : ChatRef, v : ChatView, from~ : sf::Beside, along? : view::Along) -> Unit {
   let along = match along { Some(x) => x, None => .Start }
+  let r = chat_remote_ref(r, v)
 
   let term_ok = v.can_terminal() && (terminals_capable_fn.v)() && signals::untracked(fn() { (src.asks_terminals)() })
   let scope_ = "chat-remote/" + r.station

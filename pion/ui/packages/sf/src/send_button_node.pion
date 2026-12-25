@@ -48,7 +48,10 @@ pub fn send_button_node(parent : view::View, label : () -> String, ready : () ->
       height=side, radius=side / 2.0, hold=hold_cfg, primary=fn() { send_colors().1 }, primary_hover=fn() { send_colors().2 },
       disabled_bg=fn() { send_colors().3 }, active_ink=fn() { send_colors().4 }, disabled_ink=fn() { send_colors().5 },
       focus_ring=false, cursor=false, made_for=loc, loc="src/controls/send_button_node.pion@ui", fn(v, _b, ink) {
-        v.focus_ring_theme(loc="src/controls/send_button_node.pion@ui") |> ignore
+        v
+        .focus_ring_theme(loc="src/controls/send_button_node.pion@ui")
+        .cursor(.By(fn() { Some(if ready() { v.tree.pressed_shape() } else { view::Cursor::Arrow }) }), loc="src/controls/send_button_node.pion@ui")
+        |> ignore
         content(v, ink)
     })
   }
@@ -63,6 +66,7 @@ pub fn send_button_node(parent : view::View, label : () -> String, ready : () ->
     })
     v
     .focus_ring_theme(loc="src/controls/send_button_node.pion@ui")
+    .cursor(.By(fn() { Some(if ready() { v.tree.pressed_shape() } else { view::Cursor::Arrow }) }), loc="src/controls/send_button_node.pion@ui")
     .width(.Is(Some(side)), loc="src/controls/send_button_node.pion@ui")
     .height(.Is(Some(side)), loc="src/controls/send_button_node.pion@ui")
     .min_width(.Is(Some(side)), loc="src/controls/send_button_node.pion@ui")

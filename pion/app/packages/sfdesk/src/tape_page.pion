@@ -31,7 +31,7 @@ fn tape_page_pane(v : view::View, src : sfbase::Source) -> Unit {
   v.clips(.Is(true), loc="src/sfdesk/tape_page.pion@stillfail") |> ignore
   // (the page on top switched, as the stack is told it: before any page of it is built; a passage picked while the page
   // is not in use, as it is picked: tape_pick_said)
-  page_switch_said(v, fn() { sfbase::workspace_in_view(src).0 is Some(_) })
+  page_switch_said(v, fn() { sfbase::workspace_in_view(src).0 is Some(_) }, ws=fn() { match sfbase::workspace_in_view(src).0 { Some(w) => w.id; Option::None => sfbase::shell_workspace_now() } })
   tape_pick_said(v, src)
   v.box(fn(panel) {
     let page_ground_c = signals::computed(fn(_) { tape_page_ground(panel) }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_page.pion@stillfail")

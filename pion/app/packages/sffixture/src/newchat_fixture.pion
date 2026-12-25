@@ -1613,16 +1613,26 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
     "newChat.create" => {
       n.made += 1
       // (under the key the page had for it, `next`)
-      let key = match params {
+      let (key, station) = match params {
         codec::Json::Object(p) =>
-        match collections::ordered_map_get_mapkey(p, "key") {
-          Some(codec::Json::String(k)) => k
-          _ => "new:\{n.made}"
-        }
-        _ => "new:\{n.made}"
+        (
+          match collections::ordered_map_get_mapkey(p, "key") {
+            Some(codec::Json::String(k)) => k
+            _ => "new:\{n.made}"
+          },
+          match collections::ordered_map_get_mapkey(p, "station") {
+            Some(codec::Json::String(s)) => s
+            _ => ""
+          },
+        )
+        _ => ("new:\{n.made}", "")
       }
       f.changed()
-      Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(key))]))))
+      let out : Array[(String, codec::Json)] = [("key", codec::Json::String(key))]
+      if station != "" {
+        out.push(("station", codec::Json::String(station)))
+      }
+      Some(Ok(codec::Json::Object(collections::ordered_map_from_array(out))))
     }
     _ => Option::None
   }

@@ -28,7 +28,7 @@ import "view"
 pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, tips : sf::TipLayer, from : () -> Option[view::View], close? : () -> Unit, open_history? : () -> Unit) -> () -> Bool {
   let close = match close { Some(f) => f, None => fn() { } }
 
-  let station = r.station
+  let station = sfbase::chat_live_station(src, r)
   let chat = src.topic("chat", sfbase::chat_params(r))
   let card_topic = src.topic("agentCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
   let a = fn() { sfbase::agent_json(chat.get().value, key) }
@@ -208,7 +208,7 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
       foot.box(fn(rows) {
         rows.margin(.Is((-agent_card_head_out, 0.0, -agent_card_head_out, -agent_card_head_out)), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
         // (its jobs at work, to the chat's jobs: what they are cut short at the row's end, its name kept whole)
-        rows.show(fn() { sfbase::jobs_allowed_at(r.station) && settings::text(card(), "jobs") != "" }, fn(j) {
+        rows.show(fn() { sfbase::jobs_allowed_at(station) && settings::text(card(), "jobs") != "" }, fn(j) {
           sf::panel_row_node(j, fn() { sf::t("web-pages.jobs.title") }, fn() {
             close()
             (sfbase::chat_jobs_open.v)(src, r, j.window_w())
@@ -369,10 +369,11 @@ fn agent_card_mark_node(p : view::View, a : () -> Option[codec::Json], s : () ->
 pub fn open_session_model_picker(src : sfbase::Source, r : sfbase::ChatRef, key : String, at : sf::Anchor, side? : view::Side, opener? : sf::Anchor) -> Unit {
   let side = match side { Some(v) => v, None => .Bottom }
   let of = "session:" + key
+  let station = sfbase::chat_live_station(src, r)
   if (src.swr_views)() && !src.read_only {
-    open_triple_whole(src, r.station, of, at, sf::t("web-pages.chat.pickSaved"), side=side, chat=r, opener?=opener)
+    open_triple_whole(src, station, of, at, sf::t("web-pages.chat.pickSaved"), side=side, chat=r, opener?=opener)
   } else {
-    open_triple_panel(src, r.station, of, at, saved=sf::t("web-pages.chat.pickSaved"), side=side, chat=r, opener?=opener)
+    open_triple_panel(src, station, of, at, saved=sf::t("web-pages.chat.pickSaved"), side=side, chat=r, opener?=opener)
   }
 }
 
@@ -420,7 +421,8 @@ pub fn agent_stop_key(r : sfbase::ChatRef, key : String) -> String {
 pub fn agent_stop(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Unit {
   let skey = agent_stop_key(r, key)
   if !sfbase::doing(skey) && !sfbase::chat_moving_refused(src, r) {
-    sfbase::act(src, sf::t("web-pages.chat.stop"), skey, "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("key", codec::Json::String(key))])), done=sf::t("web-pages.chat.stopAsked"))
+    let station = sfbase::chat_live_station(src, r)
+    sfbase::act(src, sf::t("web-pages.chat.stop"), skey, "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])), done=sf::t("web-pages.chat.stopAsked"))
   }
 }
 

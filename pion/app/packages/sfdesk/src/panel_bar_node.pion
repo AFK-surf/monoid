@@ -268,7 +268,8 @@ fn side_mark_node(n : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
       SideMark::Dot(job) =>
       m.box(fn(d) {
         sf::style_node(d, fn() { side_tab_mark() }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
-        let job_held = sfbase::topic_value_held(src, "job", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(pairs) }))
+        let st = sfbase::chat_live_station(src, r)
+        let job_held = sfbase::topic_value_held(src, "job", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(st)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(pairs) }))
         jobs_pop_dot(d, fn() { settings::text(job_held.get(), "tone") })
       }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
       |> ignore
@@ -400,7 +401,8 @@ fn side_tabs_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
     let held = match collections::ordered_map_get_mapkey(jobs_held, job) {
       Some(c) => c
       Option::None => {
-        let c = sfbase::topic_value_held(src, "job", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(pairs) }))
+        let st = sfbase::chat_live_station(src, r)
+        let c = sfbase::topic_value_held(src, "job", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(st)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(pairs) }))
         jobs_held.set(job, c)
         c
       }
@@ -411,8 +413,12 @@ fn side_tabs_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
   // (each agent tab's model, read as its tab comes and kept while the panel is open: in hand as the tab is pressed,
   // never come into its head after it)
   p.reacts(fn() {
+    let st = match view() {
+      Some(v) => sfbase::chat_thread_station(r, v)
+      Option::None => r.station
+    }
     for tab in tabs() {
-      if side_history_tab(tab) { src.topic("pick", side_pick_ask(r, tab)).get() |> ignore }
+      if side_history_tab(tab) { src.topic("pick", side_pick_ask(st, tab)).get() |> ignore }
     }
   }, fn(_) { })
   // Window-root overlay menus can outlive `p` parking, so read/dispatch through outer `act` rather than `src`.
@@ -432,7 +438,8 @@ fn side_tabs_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
         let held = match collections::ordered_map_get_mapkey(menu_jobs_held, job) {
           Some(c) => c
           Option::None => {
-            let c = sfbase::topic_value_held(outer, "job", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(pairs) }))
+            let st = sfbase::chat_live_station(outer, r)
+            let c = sfbase::topic_value_held(outer, "job", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(st)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(pairs) }))
             menu_jobs_held.set(job, c)
             c
           }
@@ -574,6 +581,7 @@ fn side_mode_menu_open(src : sfbase::Source, r : sfbase::ChatRef, view : () -> O
           }
         }
         // Group 3: Remote (Terminal, Browser, active Screens)
+        let th_st = sfbase::chat_thread_station(r, cv)
         let can_term = cv.can_terminal() && (sfbase::terminals_capable_fn.v)()
         let can_browser = cv.can_browser()
         if can_term || can_browser || !cv.screens.is_empty() {
@@ -581,7 +589,7 @@ fn side_mode_menu_open(src : sfbase::Source, r : sfbase::ChatRef, view : () -> O
           out.push((Some(sf::menu_item_of(sf::t("web-pages.remote.title"), heading=true, fn() { })), ""))
           if can_term {
             out.push((Some(sf::menu_item_of(sf::t("web-pages.remote.openChatTerminal"), icon="terminal", fn() {
-              station_page_beside(src, r, sfbase::Page::Terminal(sfbase::TerminalAt::{ station: r.station, terminal: "new", watch: false, cwd: "" }))
+              station_page_beside(src, r, sfbase::Page::Terminal(sfbase::TerminalAt::{ station: th_st, terminal: "new", watch: false, cwd: "" }))
               |> ignore
             }),), ""))
           }
@@ -590,16 +598,16 @@ fn side_mode_menu_open(src : sfbase::Source, r : sfbase::ChatRef, view : () -> O
             let user_browser_ids = collections::arr_map(collections::arr_filter(cv.screens, fn(s) { s.id.starts_with("browser:u_") }), fn(s) { s.id })
 
             out.push((Some(sf::menu_item_of(sf::t("web-pages.screen.openBrowserRow"), icon="web", fn() {
-              sfbase::open_remote_browser(src, r.station, user_browser_ids)
+              sfbase::open_remote_browser(src, th_st, user_browser_ids)
             }),), ""))
           }
           for s in cv.screens {
             let sid = s.id
             let title = s.title
-            let stab = station_tab_key("screen", r.station, screen=sid)
+            let stab = station_tab_key("screen", th_st, screen=sid)
             let is_open = open_tabs.contains(stab)
             out.push((Some(sf::menu_item_of(sfbase::chat_screen_label(s), icon=sfbase::chat_screen_icon(s), fn() {
-              station_page_beside(src, r, sfbase::Page::Screen(sfbase::ScreenAt::{ station: r.station, screen: sid, title: title, until_gone: false }))
+              station_page_beside(src, r, sfbase::Page::Screen(sfbase::ScreenAt::{ station: th_st, screen: sid, title: title, until_gone: false }))
               |> ignore
             }),), if is_open { open_hint } else { "" }))
           }

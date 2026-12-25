@@ -202,7 +202,8 @@ fn rig_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings::
         },
       }
     }, same=fn(a, b) { a == b }, loc="src/sfpages/message_cards_node.pion@stillfail")
-    settings::rig_card_node(r, core, here.station, fn() { card.get() }, lock=fn() {
+    let th_st = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
+    settings::rig_card_node(r, core, th_st, fn() { card.get() }, lock=fn() {
       match core {
         Some(c) => security_from_card(c, here, "rig", ask().request, ask().name)
         None => ()
@@ -254,22 +255,24 @@ fn phone_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
         ended: if a.status != "" { Some((a.status, a.scope_, a.why)) } else { Option::None },
       }
     }, same=fn(a, b) { a == b }, loc="src/sfpages/message_cards_node.pion@stillfail")
-    settings::phone_card_node(r, core, here.station, fn() { card.get() }, how=fn() {
+    let th_st = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
+    settings::phone_card_node(r, core, th_st, fn() { card.get() }, how=fn() {
       match core {
         Some(c) => security_from_card(c, here, "phone", ask().request, sf::t("android-misc.adb.title"))
         None => ()
       }
     })
   }, fn(p) {
+    let th_st = fn() { match (here.view)().thread_station { Some(s) if s != "" => s; _ => here.station } }
     // (on the phone, granted to the viewer: what is left to do on it, as its host and the core say it now)
     let mine_granted = fn() { core is Some(_) && ask().status == "granted" && mine_to_node(here, assignee()) }
     let step = fn() -> Option[settings::AdbStep] {
       match core {
-        Some(core) if mine_granted() => settings::adb_step_of(core, here.station, settings::adb_phone_now())
+        Some(core) if mine_granted() => settings::adb_step_of(core, th_st(), settings::adb_phone_now())
         _ => Option::None
       }
     }
-    settings::phone_outcome_node(p, fn() { ask().status }, fn() { ask().scope_ }, fn() { ask().why }, fn() { settings::phone_link(core, here.station, ask().link) }, fn() { message_inline(here) }, history=card_history_in(here, fn(from) {
+    settings::phone_outcome_node(p, fn() { ask().status }, fn() { ask().scope_ }, fn() { ask().why }, fn() { settings::phone_link(core, th_st(), ask().link) }, fn() { message_inline(here) }, history=card_history_in(here, fn(from) {
       card_history_node(from, fn(b) {
         sf::ask_words_node(b, fn() { sf::t("android-misc.adb.ask.chat.title") }, fn() { ask().reason }, loc="src/sfpages/message_cards_node.pion@stillfail") |> ignore
       })
@@ -280,7 +283,7 @@ fn phone_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
       s.show(fn() { step() is Some(_) }, fn(k) {
         sfbase::step_card_node(k, fn() { collections::opt_map(step(), fn(a) { a.title }).unwrap_or("") }, fn() { collections::opt_map(step(), fn(a) { a.sub }).unwrap_or("") }, fn() {
           match (core, step()) {
-            (Some(core), Some(a)) if a.act != "" => Some(fn() { settings::adb_do(core, a.act, station=here.station) })
+            (Some(core), Some(a)) if a.act != "" => Some(fn() { settings::adb_do(core, a.act, station=signals::untracked(th_st)) })
             _ => Option::None
           }
         }, loc="src/sfpages/message_cards_node.pion@stillfail")
@@ -470,12 +473,13 @@ fn plugin_ask_node(v : view::View, here : MessageNodeHere, core : Option[setting
       Option::Some(c) => c.plugin
       Option::None => Option::None
     }
-    let station = match utf16::find(here.station, "/") {
-      Some(i) => utf16::substr(here.station, start=i + 1, end=utf16::len(here.station))
-      Option::None => here.station
+    let th_st = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
+    let station = match utf16::find(th_st, "/") {
+      Some(i) => utf16::substr(th_st, start=i + 1, end=utf16::len(th_st))
+      Option::None => th_st
     }
     match a {
-      Some(a) => settings::PluginCard::{ request: a.request, ws: if a.ws != "" { a.ws } else { settings::workspace_of(here.station) }, station, kind: a.kind, plugin_id: a.plugin_id, version: a.version, name: a.name, wasm_size: a.wasm_size, status: a.status }
+      Some(a) => settings::PluginCard::{ request: a.request, ws: if a.ws != "" { a.ws } else { settings::workspace_of(th_st) }, station, kind: a.kind, plugin_id: a.plugin_id, version: a.version, name: a.name, wasm_size: a.wasm_size, status: a.status }
       Option::None => settings::PluginCard::{ request: "", ws: "", station, kind: "", plugin_id: "", version: "", name: "", wasm_size: 0, status: "" }
     }
   }
@@ -534,7 +538,8 @@ fn enroll_ask_node(v : view::View, here : MessageNodeHere, core : Option[setting
   let ask = fn() { asking.get() }
   ask_in_place_node(v, fn() { ask().status != "" }, m, ask_room_under, fn(r, open_m) {
     let open_asking = signals::computed(fn(_) { ask_of(open_m()) }, same=fn(a, b) { a == b }, loc="src/sfpages/message_cards_node.pion@stillfail")
-    settings::enroll_card_node(r, core, here.station, fn() { open_asking.get() }, lock=fn() {
+    let th_st = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
+    settings::enroll_card_node(r, core, th_st, fn() { open_asking.get() }, lock=fn() {
       match core {
         Some(c) => security_from_card(c, here, "enroll", open_asking.get().request, open_asking.get().name)
         Option::None => ()
@@ -601,7 +606,8 @@ fn folder_organize_ask_node(v : view::View, here : MessageNodeHere, core : Optio
   let ask = fn() { asking.get() }
   ask_in_place_node(v, fn() { ask().status != "" }, m, ask_room_under, fn(r, open_m) {
     let open_asking = signals::computed(fn(_) { ask_of(open_m()) }, same=fn(a, b) { a == b }, loc="src/sfpages/message_cards_node.pion@stillfail")
-    settings::folder_organize_card_node(r, core, here.station, fn() { open_asking.get() })
+    let th_st = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
+    settings::folder_organize_card_node(r, core, th_st, fn() { open_asking.get() })
   }, fn(p) {
     settings::folder_organize_outcome_node(p, fn() { ask().status }, fn() { ask().by }, fn() { message_inline(here) }, history=card_history_in(here, fn(from) {
       card_history_node(from, fn(b) { settings::folder_organize_ask_details_node(b, ask) })
@@ -610,11 +616,12 @@ fn folder_organize_ask_node(v : view::View, here : MessageNodeHere, core : Optio
 }
 
 fn security_from_card(core : settings::Core, here : MessageNodeHere, kind : String, request : String, title : String) -> Unit {
-  let ws = settings::workspace_of(here.station)
+  let th_st = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
+  let ws = settings::workspace_of(th_st)
   let account = signals::untracked(fn() { settings::here_of(core, ws, "") })
   let chat = sfbase::ChatRef::{ station: here.station, session: here.session, title: signals::untracked(here.view).title, station_name: "" }
   sfbase::security_return.set(Some(sfbase::SecurityReturn::{
-    kind, chat, request, title: if title == "" { chat.title } else { title }, station: here.station, ws, sub: account.sub,
+    kind, chat, request, title: if title == "" { chat.title } else { title }, station: th_st, ws, sub: account.sub,
   }))
   sfbase::open_page(.Setting(.Security))
 }

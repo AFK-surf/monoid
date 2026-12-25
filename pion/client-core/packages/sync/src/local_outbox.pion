@@ -51,7 +51,11 @@ pub struct PendingChatOp {
   pub title : String
   pub created_at : Int64
   // What `POST /sessions` is sent (`chat.create`, `views/local.ts` `Pending.ask`); None for a title-only chat.
-  pub ask : Option[base_codec::Json]
+  pub mut ask : Option[base_codec::Json]
+  /// Placement snapshot persisted under `"place"` until async `POST /scheduling/place` settles.
+  pub mut place_ask : Option[base_codec::Json]
+  /// Original station when async placement rebound this pending chat across stations (`"fromStation"`).
+  pub mut from_station : Option[String]
   // Its session and thread once its station made it, why it could not be made the last time it was tried, and whether
   // it is to be asked for (again) when its station is reached.
   pub mut made : Option[(String, Int)]
@@ -190,6 +194,7 @@ pub struct LocalOutbox {
   pub mut on_uploads_sent : (Array[String]) -> Unit
   pub mut on_archive_changed : (String) -> Unit
   pub mut on_pending_made : (String, String) -> Unit
+  pub mut on_place_pending : (PendingChatOp, base_codec::Json) -> Unit
   /// The language its person reads in and the cloud's origin (`ClientCore.lang`, `cloud_origin`, set with them): what a
   /// station's refusal is said in, and whose name it says (`parse_station_error`).
   pub mut lang : String
@@ -316,6 +321,7 @@ pub fn LocalOutbox::new(
     send_reports: None,
     on_archive_changed: fn(_st : String) -> Unit {},
     on_pending_made: fn(_st : String, _ckey : String) -> Unit {},
+    on_place_pending: fn(_op : PendingChatOp, _pa : base_codec::Json) -> Unit {},
     lang: "zh",
     origin: "https://app.still.fail",
     on_overlay_changed: fn(_st : String) -> Unit {},
@@ -1424,6 +1430,7 @@ pub fn LocalOutbox::flush_station_offline(self : LocalOutbox, rt : effect::Runti
   for i in 0..<pends.length() {
     self.pending_back(rt, pends[i])
   }
+  self.flush_place_pending_for_workspace(rt, choose_scope_of(station), skip_station=station)
   self.release_held(Some(station))
   let ovs = self.overlays_at.values(station)
   for i in 0..<ovs.length() {

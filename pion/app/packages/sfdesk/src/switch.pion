@@ -30,7 +30,7 @@ fn page_switch_reset() -> Unit {
 /// The page on top become `top` (as the stack is told it: page_switch_said, before any page of it is built): a new
 /// chat come to from another page begins with nothing made for it yet. Once for each page come on top, none for the
 /// one it was already.
-fn page_switch_to(top : sfbase::Page) -> Unit {
+fn page_switch_to(top : sfbase::Page, ws~ : String = "") -> Unit {
   let was = page_switch.was
   // (wide sidebar NewChat <-> Chat switch: record the departing composer's box for bidirectional container morph)
   if !ui::reduced_motion() {
@@ -52,8 +52,13 @@ fn page_switch_to(top : sfbase::Page) -> Unit {
     // (come back to after its words did not go: the chat made for it kept, sent again there)
     let kept = sfbase::fresh_kept_back.v
     sfbase::fresh_kept_back.v = ""
+    let ws = if ws != "" { ws } else { sfbase::shell_workspace_now() }
+    if ws != "" {
+      sfbase::writing_clear_starting(sfpages::new_chat_drafts + ws)
+    }
     if kept == "" || signals::untracked(fn() { sfbase::fresh.made.get() }) != kept {
       sfbase::fresh_reset()
+      sfpages::new_chat_sends_reset_page()
     }
   }
   // (a page that draws no composer: the composer built after it is laid out where it is, not flown from the page
@@ -71,10 +76,10 @@ fn page_switch_to(top : sfbase::Page) -> Unit {
 /// The page on top followed in node `v` (the wide frame's page's panel, its pane) while `holds` says (the workspace in
 /// view, not waiting in its safe mode): each page come on top told page_switch_to as the stack is told it; none while
 /// it does not hold, the page on top as it holds again told then.
-fn page_switch_said(v : view::View, holds : () -> Bool) -> Unit {
+fn page_switch_said(v : view::View, holds : () -> Bool, ws~ : () -> String = fn() { sfbase::shell_workspace_now() }) -> Unit {
   v.reacts(fn() { if holds() { Some(sfbase::app.nav.top()) } else { None } }, fn(top) {
     match top {
-      Some(p) => page_switch_to(p)
+      Some(p) => page_switch_to(p, ws=signals::untracked(ws))
       None => ()
     }
   })

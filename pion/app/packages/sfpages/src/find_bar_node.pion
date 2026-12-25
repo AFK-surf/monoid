@@ -89,7 +89,13 @@ pub fn find_bar_node(parent : view::View, src : sfbase::Source, r : sfbase::Chat
         // (closed meanwhile: nothing asked)
         guard finding.chat.untracked() == key else { return }
         match signals::untracked(thread) {
-          Some(th) => find_ask(finding, src, r.station, th, key, list, typed)
+          Some(th) => {
+            let st = match signals::untracked(fn() { sfbase::chat_view_now(src, r) }) {
+              Some(cv) => sfbase::chat_thread_station(r, cv)
+              Option::None => r.station
+            }
+            find_ask(finding, src, st, th, key, list, typed)
+          }
           Option::None => ()
         }
       }

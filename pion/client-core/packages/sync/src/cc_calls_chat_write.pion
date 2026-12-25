@@ -610,13 +610,23 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
 fn ClientCore::archive_local_chat(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[Option[protocol::CoreEvent]] {
   let key = proto_str(params, "session").unwrap_or("")
   if !key.starts_with(PENDING_PREFIX) { return None }
-  let st = match self.call_station_param(params) {
+  let src_st = match self.call_station_param(params) {
     Ok(station) => station
     Err(e) => return Some(Some(protocol::CoreEvent::Err(id, e)))
   }
-  match self.write_refused(st) {
+  match self.write_refused(src_st) {
     Some(e) => return Some(Some(protocol::CoreEvent::Err(id, e)))
     None => ()
+  }
+  let st = match self.resolve_pending_station(src_st, key) {
+    Some(s) => s
+    None => return Some(Some(protocol::CoreEvent::Err(id, self.gate_err())))
+  }
+  if st != src_st {
+    match self.write_refused(st) {
+      Some(e) => return Some(Some(protocol::CoreEvent::Err(id, e)))
+      None => ()
+    }
   }
   let archived = j_bool(params, "archived")
   let pending = self.local_outbox.pending_of(key)

@@ -418,10 +418,11 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
         // page of them all
         k.show(fn() { holds.get().files }, fn(m) {
           info_more_row_node(m, "folder", fn() { sfbase::tr("web-pages.chat.files") }, fn() { "" }, fn() {
+            let th_st = sfbase::chat_live_station(src, r)
             let here = signals::untracked(fn() {
-              let sts = sfbase::dv_stations(src, settings::workspace_of(r.station)).0.unwrap_or([])
+              let sts = sfbase::dv_stations(src, settings::workspace_of(th_st)).0.unwrap_or([])
               for i in 0..<sts.length() {
-                if sts[i].station == r.station && sts[i].drive {
+                if sts[i].station == th_st && sts[i].drive {
                   return true
                 }
               }
@@ -429,7 +430,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
             })
             close()
             if here {
-              sfbase::open_page(.Drive(sfbase::DriveAt::{ station: r.station, root: Option::None, path: "" }))
+              sfbase::open_page(.Drive(sfbase::DriveAt::{ station: th_st, root: Option::None, path: "" }))
             } else {
               sfbase::open_page(.Files)
             }
@@ -821,7 +822,11 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
   let agent = signals::computed(fn(_) { sfbase::agent_json(chat(), key) }, loc="src/sfapp/sheets.pion@stillfail")
   let a = fn() { agent.get() }
   let s = fn() { settings::field(a(), "session") }
-  let card = fn() { src.topic("agentCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) })).get().value }
+  let th_st = v.memo(fn() { sfbase::chat_station_now(src, r) })
+  let card = fn() {
+    let st = th_st()
+    src.topic("agentCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(st)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) })).get().value
+  }
   let entry = context_entry_node(v, src, r, key, s, close)
   // (one column, its parts as close as they are laid out: not the panel's own gap between them)
   v.box(fn(col) {
@@ -852,9 +857,10 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
       t.box(fn(g) { g.height(.Is(Some(sf::panel_card_in)), loc="src/sfapp/sheets.pion@stillfail") |> ignore }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
     }, loc="src/sfapp/sheets.pion@stillfail")
     let station = fn() {
-      let marks = sfbase::station_marks(src, settings::workspace_of(r.station))
+      let st = th_st()
+      let marks = sfbase::station_marks(src, settings::workspace_of(st))
       for i in 0..<marks.length() {
-        if marks[i].address == r.station {
+        if marks[i].address == st {
           return Some(marks[i])
         }
       }
@@ -934,7 +940,7 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
         }, press=fn() {
           // the station's card in place of this one
           close()
-          settings::open_station_peek(r.station, from=.Unanchored, offline_note=offline_note)
+          settings::open_station_peek(signals::untracked(th_st), from=.Unanchored, offline_note=offline_note)
         }, loc="src/sfapp/sheets.pion@stillfail")
         |> ignore
       }, loc="src/sfapp/sheets.pion@stillfail")
@@ -975,7 +981,7 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
           }
         }, label_w, fn() {
           close()
-          sfpages::open_triple_panel(src, r.station, "session:" + key, .Unanchored, saved=sf::t("web-pages.chat.pickSaved"), chat=r)
+          sfpages::open_triple_panel(src, sfbase::chat_live_station(src, r), "session:" + key, .Unanchored, saved=sf::t("web-pages.chat.pickSaved"), chat=r)
         })
         |> ignore
       }, loc="src/sfapp/sheets.pion@stillfail")
@@ -991,7 +997,7 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
         }
       }, label_w, tag=plan, under=fn(w) { allowance_node(w, fn() { settings::field(account(), "quota") }) }, said=fn() { settings::join([plan(), sfbase::quota_chips_said(sfbase::profile_quota_of(settings::field(account(), "quota")))], " ") }, fn() {
         close()
-        sfpages::open_triple_panel(src, r.station, "session:" + key, .Unanchored, saved=sf::t("web-pages.chat.pickSaved"), accounts=true, chat=r)
+        sfpages::open_triple_panel(src, sfbase::chat_live_station(src, r), "session:" + key, .Unanchored, saved=sf::t("web-pages.chat.pickSaved"), accounts=true, chat=r)
       })
       |> ignore
       let history_compaction = fn() {
@@ -1064,8 +1070,9 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
       let ws_open = list.memo(fn() -> Option[String] {
         let ws = settings::text(s(), "workspace")
         guard ws != "" else { return Option::None }
-        let ok = match sfbase::dv_stations(src, settings::workspace_of(r.station)).0 {
-          Some(all) => collections::arr_any(all, fn(st) { st.station == r.station && st.anywhere })
+        let st_now = th_st()
+        let ok = match sfbase::dv_stations(src, settings::workspace_of(st_now)).0 {
+          Some(all) => collections::arr_any(all, fn(st) { st.station == st_now && st.anywhere })
           Option::None => false
         }
         if ok { Some(ws) } else { Option::None }
@@ -1075,7 +1082,7 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
           let ws = signals::untracked(fn() { ws_open().unwrap_or("") })
           close()
           if ws != "" {
-            sfbase::open_page(.Drive(sfbase::DriveAt::{ station: r.station, root: Some(ws), path: "" }))
+            sfbase::open_page(.Drive(sfbase::DriveAt::{ station: signals::untracked(th_st), root: Some(ws), path: "" }))
           }
         })
         |> ignore
@@ -1296,12 +1303,12 @@ fn swap_part_node(parent : view::View, second : () -> Bool, first : (view::View)
 /// Stopping its turn, while it works (stop_button's, as a node) in `v`: compact red pill on its tint, a spinner while
 /// it is asked.
 fn stop_button_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Unit {
-  let station = r.station
-  let skey = "stop/" + station + "/" + key
+  let skey = "stop/" + r.station + "/" + key
   v.box(fn(b) {
     sf::style_node(b, fn() { agent_stop().then(ui::style(bg=.Data(sf::alpha(sf::theme().p.red, agent_stop_ink)))) }, loc="src/sfapp/sheets.pion@stillfail")
     sf::rippled_node(b, fn() {
       if !sfbase::doing(skey) && !sfbase::chat_moving_refused(src, r) {
+        let station = sfbase::chat_live_station(src, r)
         sfbase::act(src, sfbase::tr("android-chat.agent.stop"), skey, "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])), done=sfbase::tr("android-chat.history.stopped"))
       }
     }, sf::word_key_corner(agent_stop_h), fn() { sfbase::tr("android-chat.agent.stop") }, loc="src/sfapp/sheets.pion@stillfail")
@@ -1665,10 +1672,11 @@ fn job_press(src : sfbase::Source, r : sfbase::ChatRef, j : Option[codec::Json],
   let id = settings::text(j, "id")
   let tone = settings::text(j, "tone")
   if settings::flag(j, "service") && (tone == "up" || tone == "restart") {
+    let st = sfbase::chat_live_station(src, r)
     close()
     sfbase::history_act(fn() {
-      promote_notice_sheet_if_open(sfbase::Page::Service(r.station, id))
-      sfbase::app.nav.push(sfbase::Page::Service(r.station, id))
+      promote_notice_sheet_if_open(sfbase::Page::Service(st, id))
+      sfbase::app.nav.push(sfbase::Page::Service(st, id))
     })
   } else {
     dui.job_tab = if settings::flag(j, "service") { 1 } else { 0 }
@@ -2719,7 +2727,8 @@ fn job_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id : Stri
 /// as it is now. In its panel (open_job, `close` closing it to go where a run said it), on its words' line (the wide
 /// frame's 任务 tab has its own: sfdesk's jobs_tab_node).
 fn job_detail_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id : String, j : () -> Option[codec::Json], close~ : () -> Unit = fn() {}) -> Unit {
-  let station = fn() { if j() is Some(_) { sfpages::job_exec_station(j(), r.station) } else { "" } }
+  let th_st = v.memo(fn() { sfbase::chat_station_now(src, r) })
+  let station = fn() { if j() is Some(_) { sfpages::job_exec_station(j(), th_st()) } else { "" } }
   let kind = fn() { sfpages::job_kind_of(j()) }
   let runs_first = fn() { sfpages::job_runs_first(kind()) }
   let has_runs = fn() { settings::items(j(), "runs").length() > 0 }
@@ -2941,7 +2950,8 @@ fn job_output_node(v : view::View, src : sfbase::Source, station : String, id : 
 /// half the row: pressed, the core asked (`job.trigger`, `job.pause`, `job.resume`), a spinner in its mark's place while
 /// it is (act's).
 fn job_schedule_keys_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id : String, j : () -> Option[codec::Json], paused : () -> Bool) -> Unit {
-  let station = fn() { sfpages::job_exec_station(j(), r.station) }
+  let th_st = v.memo(fn() { sfbase::chat_station_now(src, r) })
+  let station = fn() { sfpages::job_exec_station(j(), th_st()) }
   sf::style_node(v, fn() { job_schedule_keys() }, loc="src/sfapp/sheets.pion@stillfail")
   let key = fn(call : () -> String, icon : () -> String, words : () -> String, what : () -> String) {
     let busy = fn() { sfbase::doing("job-" + call() + "/" + station() + "/" + id) }
@@ -2971,7 +2981,8 @@ fn job_schedule_keys_node(v : view::View, src : sfbase::Source, r : sfbase::Chat
 /// Stopping a running job (job_detail's 停止, as a node) in `v`: a pale red capsule across, its stop mark (a spinner
 /// while it is asked) and its words; pressed, the core asked to stop it, said so (act's).
 fn job_stop_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id : String, j : () -> Option[codec::Json]) -> Unit {
-  let station = fn() { sfpages::job_exec_station(j(), r.station) }
+  let th_st = v.memo(fn() { sfbase::chat_station_now(src, r) })
+  let station = fn() { sfpages::job_exec_station(j(), th_st()) }
   let skey = fn() { "job-stop/" + station() + "/" + id }
   let busy = fn() { sfbase::doing(skey()) }
   sf::action_box_node(v, fn() { sfbase::tr("android-misc.jobs.stop") }, fn(_) {
@@ -3101,7 +3112,8 @@ fn open_job(src : sfbase::Source, r : sfbase::ChatRef, id : String) -> Unit {
 /// core's `chatLetters`) until the chat is left.
 fn open_letters(src : sfbase::Source, r : sfbase::ChatRef, thread : Double) -> Unit {
   sfdesk::letters_to_list(r)
-  dui.letters_held.set(r.station + "\u{1}" + r.session, thread)
+  let st = sfbase::chat_live_station(src, r)
+  dui.letters_held.set(r.station + "\u{1}" + r.session, (st, thread))
   sf::panel_nodes(sfbase::tr("web-main.letters.title"), from=.Unanchored, tall=0.8, hugs=true, grows=true, fn(v, _) {
     letters_node(v, src, r, thread)
   })
@@ -3147,8 +3159,8 @@ fn open_things(src : sfbase::Source, r : sfbase::ChatRef, thread : Double) -> Un
 
 ///|
 /// The params of a chat's letters (the core's `chatLetters` view).
-fn letters_params(r : sfbase::ChatRef, thread : Double) -> collections::OrderedMap[String, codec::Json] {
-  ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(thread, Option::None))]; collections::ordered_map_from_array(pairs) })
+fn letters_params(station : String, thread : Double) -> collections::OrderedMap[String, codec::Json] {
+  ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("thread", codec::Json::Number(thread, Option::None))]; collections::ordered_map_from_array(pairs) })
 }
 
 ///|

@@ -150,9 +150,13 @@ pub fn ClientCore::chat_topic_matches_focus_targets(
       _ => None
     }
   }
+  let eff_tst = match t_sess {
+    Some(s) if s.starts_with("new:") => match self.resolve_pending_station(tst, s) { Some(x) => x; None => return false }
+    _ => tst
+  }
   for item in targets {
     let (ist, ith, isess) = item
-    if ist != tst {
+    if ist != tst && ist != eff_tst {
       continue
     }
     match (t_th, ith) {
@@ -167,14 +171,15 @@ pub fn ClientCore::chat_topic_matches_focus_targets(
       (Some(s), Some(b)) =>
       if s.starts_with("new:") {
         match self.local_outbox.pending_of(s) {
-          Some(op) => match op.made {
+          Some(op) if self.membership.canonicalize(op.station, fallback_ws=self.workspace) == self.membership.canonicalize(eff_tst, fallback_ws=self.workspace) => match op.made {
             Some((_, mth)) => if mth == b { return true }
             None => ()
           }
-          None => match self.resolve_made_pending_session(tst, s) {
+          None => match self.resolve_made_pending_session(eff_tst, s) {
             Some((_, mth)) => if mth == b { return true }
             None => ()
           }
+          _ => ()
         }
       } else if self.focus_binding(tst, s) == Some(b) {
         return true

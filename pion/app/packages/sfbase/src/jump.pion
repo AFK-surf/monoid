@@ -65,7 +65,11 @@ pub fn go_to_quoted(src : Source, r : ChatRef, thread : Option[Double], shown : 
   }
   let gone = fn() { toast_later(sf::t("web-main.quote.gone")) }
   guard thread is Some(th) && ts != "" else { return gone() }
-  act(src, sf::t("web-main.quote.jump"), "", "chat.around", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(th, Option::None)), ("ts", codec::Json::String(ts))])), ok=fn(v) {
+  let station = match signals::untracked(fn() { chat_view_now(src, r) }) {
+    Some(v) => chat_thread_station(r, v)
+    Option::None => r.station
+  }
+  act(src, sf::t("web-main.quote.jump"), "", "chat.around", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("thread", codec::Json::Number(th, Option::None)), ("ts", codec::Json::String(ts))])), ok=fn(v) {
     match v {
       codec::Json::Object(o) if collections::ordered_map_get_mapkey(o, "seq") is Some(codec::Json::Number(seq, _)) => {
         go_to_around.set(r.station + "\u{1}" + r.session, seq)
