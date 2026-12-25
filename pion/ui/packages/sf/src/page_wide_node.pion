@@ -639,6 +639,19 @@ fn section_heading_node_impl(parent : view::View, title : () -> String, title_af
 }
 
 ///|
+/// Top/bottom padding of a wide list card inside a pane: keeps words 24pt in when `card_pad_now()` allows,
+/// and never shrinks below `pad` so nested rows stay concentric with the card's corners in Comma's tighter `card_pad_now()`.
+fn wide_pane_ends_now(pad : Double) -> Double {
+  dmax(pad, card_pad_now() - wide_row_over)
+}
+
+///|
+/// Vertical reach of a link or choice row's highlight inside a pane's wide list card.
+fn link_pane_out_now() -> Double {
+  dmax(0.0, card_pad_now() - wide_row_over - corner_inset)
+}
+
+///|
 /// Rows together on a wide page (group's, wide): at the column's edges, a list card (desk_list: its rows `list_pad` in,
 /// 2 apart, its corner the list card's: what is made on it a list's rows, part_of) or, a `card` of words, desk_card
 /// (20 in, 14 apart, Xl3); standing as a section does where it is in none (wide_alone: 28 under it), where it says so (`alone`).
@@ -673,7 +686,7 @@ fn wide_group_node(parent : view::View, at : PartAt, rows : (view::View) -> Unit
         let (pad, corner) = list_card_in(k)
         // (in a panel's card its words 24 in from its edges, over and under too: desk_list_pane; never less than `pad`
         // so rows stay concentric with the card's corners in Comma's tighter card_pad_now)
-        let ends = if in_pane_node(k) { dmax(pad, card_pad_now() - wide_row_over) } else { pad }
+        let ends = if in_pane_node(k) { wide_pane_ends_now(pad) } else { pad }
         k.padding(.Is((pad, ends, pad, ends)), loc="src/controls/page_wide_node.pion@ui").gap(.Is(desk_list_gap), loc="src/controls/page_wide_node.pion@ui").radius(.Is(page_list_corner(k, corner)), loc="src/controls/page_wide_node.pion@ui")
         |> ignore
         corner_card_node(k, fn() { page_list_corner(k, corner) }, inset=fn() { pad })
@@ -758,7 +771,7 @@ fn wide_link_row_node(parent : view::View, title : () -> String, press : (view::
   list_row_rule_node(parent)
   parent.box(made_for=loc, fn(o) {
     if reach {
-      let out_y = dmax(0.0, card_pad_now() - wide_row_over - corner_inset)
+      let out_y = link_pane_out_now()
       o
       .margin(.Is((0.0, -out_y, 0.0, -out_y)), loc="src/controls/page_wide_node.pion@ui")
       .padding(.Is((0.0, out_y, 0.0, out_y)), loc="src/controls/page_wide_node.pion@ui")

@@ -312,7 +312,7 @@ fn l4es_card_shell() -> ui::Style {
 
 ///|
 fn l4es_connect_wide() -> ui::Style {
-  css_kept("row w=Full px=S5 py=S4 justify=JBetween align=ACenter gap=S4")
+  css_kept("row w=Full px=S4 py=S4 justify=JBetween align=ACenter gap=S4")
 }
 
 ///|
@@ -322,22 +322,12 @@ fn l4es_connect_narrow() -> ui::Style {
 
 ///|
 fn l4es_lead_row() -> ui::Style {
-  css_kept("row align=AStart gap=S3")
-}
-
-///|
-fn l4es_row_head_wide() -> ui::Style {
-  css_kept("row w=Full px=S5 py=S3_5 justify=JBetween align=ACenter gap=S3")
-}
-
-///|
-fn l4es_row_head_narrow() -> ui::Style {
-  css_kept("row w=Full px=S4 py=S3_5 justify=JBetween align=ACenter gap=S3")
+  css_kept("row align=AStart gap=S2_5")
 }
 
 ///|
 fn l4es_prop_row_wide() -> ui::Style {
-  css_kept("row w=Full px=S5 py=S3 justify=JBetween align=ACenter gap=S3")
+  css_kept("row w=Full px=S4 py=S3 justify=JBetween align=ACenter gap=S3")
 }
 
 ///|
@@ -347,7 +337,7 @@ fn l4es_prop_row_narrow() -> ui::Style {
 
 ///|
 fn l4es_foot_wide() -> ui::Style {
-  css_kept("row w=Full px=S5 py=S3_5 justify=JBetween align=ACenter gap=S3")
+  css_kept("row w=Full px=S4 py=S3_5 justify=JBetween align=ACenter gap=S3")
 }
 
 ///|
@@ -357,7 +347,7 @@ fn l4es_foot_narrow() -> ui::Style {
 
 ///|
 fn l4es_pending_item_wide() -> ui::Style {
-  css_kept("w=Full px=S5 py=S3_5 gap=S1_5")
+  css_kept("w=Full px=S4 py=S3_5 gap=S1_5")
 }
 
 ///|
@@ -421,26 +411,34 @@ fn l4es_create_card_node(v : view::View, core : settings::Core, here : () -> set
     sf::style_node(c, fn() { l4es_card_shell() }, loc="src/sfpages/workspace_l4es.pion@stillfail")
     c.clips(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
     sf::settings_rows_rule_node(c, 0.0)
-    // 1. Header row: server icon + title/org + quiet Manage L4ES action
-    c.box(fn(head) {
-      sf::style_node(head, fn() { if narrow { l4es_row_head_narrow() } else { l4es_row_head_wide() } }, loc="src/sfpages/workspace_l4es.pion@stillfail")
-      head.wraps(.Is(Some(8.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-      head.box(fn(lead) {
-        sf::style_node(lead, fn() { l4es_lead_row() }, loc="src/sfpages/workspace_l4es.pion@stillfail")
-        lead.grow(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-        l4es_icon_first_line_node(lead, 18.0, fn(ic) {
-          sf::icon_node(ic, "server", 18.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-        })
-        lead.box(fn(words) {
-          words.grow(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail").gap(.Is(ui::Space::px(.S0_5)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-          sf::words_node(words, fn() { sf::t("web-pages.settings.serverless.add") }, fn() { l4es_card_title }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-          sf::words_node(words, fn() { sf::t("web-pages.settings.serverless.orgNote", args=[("org", org())]) }, fn() { l4es_card_note }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+    // 1. Header section: single-row icon + title ↔ quiet Manage L4ES, with full-width org note below
+    c.box(fn(head_sec) {
+      sf::style_node(head_sec, fn() { if narrow { l4es_pending_item_narrow() } else { l4es_pending_item_wide() } }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+      head_sec.gap(.Is(ui::Space::px(.S0_5)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      head_sec.box(fn(head) {
+        head.row(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").lies_along(.Is(.Between), loc="src/sfpages/workspace_l4es.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/workspace_l4es.pion@stillfail").gap(.Is(ui::Space::px(if narrow { .S2 } else { .S3 })), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+        head.box(fn(lead) {
+          sf::style_node(lead, fn() { l4es_lead_row() }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+          lead.grow(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+          l4es_icon_first_line_node(lead, 16.0, fn(ic) {
+            sf::icon_node(ic, "server", 16.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+          })
+          lead.box(fn(words) {
+            words.grow(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+            sf::words_node(words, fn() { sf::t("web-pages.settings.serverless.createTitle") }, fn() { l4es_card_title }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+          }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+        }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+        head.box(fn(slot) {
+          slot.shrink(.Is(0.0), loc="src/sfpages/workspace_l4es.pion@stillfail").margin(.Is((0.0, 0.0, -6.0, 0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+          sf::button_node(slot, fn() { sf::t("web-pages.settings.l4es.manage") }, fn() {
+            ws_l4es_panel(core, signals::untracked(here), .Node(slot))
+          }, tone=.Ghost, compact=true, pad_x=6.0, min_width=0.0, wrap=false, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
         }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
       }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-      head.box(fn(slot) {
-        sf::button_node(slot, fn() { sf::t("web-pages.settings.l4es.manage") }, fn() {
-          ws_l4es_panel(core, signals::untracked(here), .Node(slot))
-        }, tone=.Ghost, compact=true, pad_x=6.0, min_width=0.0, wrap=true, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      let org_in = 16.0 + ui::Space::px(.S2_5)
+      head_sec.box(fn(w) {
+        w.width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").padding(.Is((org_in, 0.0, 0.0, 0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+        sf::words_node(w, fn() { sf::t("web-pages.settings.serverless.orgNote", args=[("org", org())]) }, fn() { l4es_card_note }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
       }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
     }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
     // 2. System property row
@@ -521,8 +519,8 @@ pub fn first_station_l4es_node(v : view::View, core : settings::Core, here : () 
             inner.box(fn(lead) {
               sf::style_node(lead, fn() { l4es_lead_row() }, loc="src/sfpages/workspace_l4es.pion@stillfail")
               lead.grow(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-              l4es_icon_first_line_node(lead, 18.0, fn(ic) {
-                sf::icon_node(ic, "server", 18.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+              l4es_icon_first_line_node(lead, 16.0, fn(ic) {
+                sf::icon_node(ic, "server", 16.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
               })
               lead.box(fn(words) {
                 words.grow(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail").gap(.Is(ui::Space::px(.S0_5)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
@@ -551,7 +549,7 @@ pub fn first_station_l4es_node(v : view::View, core : settings::Core, here : () 
               head.box(fn(lead) {
                 sf::style_node(lead, fn() { l4es_pending_lead() }, loc="src/sfpages/workspace_l4es.pion@stillfail")
                 lead.grow(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-                l4es_icon_first_line_node(lead, 18.0, fn(ic) {
+                l4es_icon_first_line_node(lead, 16.0, fn(ic) {
                   if failed {
                     sf::icon_node(ic, "exclamation-triangle", 16.0, .By(fn() { sf::theme().p.red }), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
                   } else {
@@ -561,29 +559,12 @@ pub fn first_station_l4es_node(v : view::View, core : settings::Core, here : () 
                 lead.box(fn(info) {
                   info.grow(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail").gap(.Is(ui::Space::px(.S0_5)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
                   if failed {
-                    // Compact single-line header for failed state: name + failed status + spec (baseline-aligned)
+                    // Compact single-line header for failed state: name + failed status + spec (native baseline alignment)
                     info.box(fn(title_row) {
-                      title_row.row(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").gap(.Is(ui::Space::px(.S2)), loc="src/sfpages/workspace_l4es.pion@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/workspace_l4es.pion@stillfail").wraps(.Is(Some(2.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+                      title_row.row(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").gap(.Is(ui::Space::px(.S2)), loc="src/sfpages/workspace_l4es.pion@stillfail").lines_up_baseline(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail").wraps(.Is(Some(2.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
                       sf::words_node(title_row, fn() { settings::text(Some(m), "name") }, fn() { l4es_card_title_inline }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-                      let base_shift = fn(node : view::View) {
-                        node.padding(.By(fn() {
-                          let th = ui::tree_theme()
-                          let ui_sz = th.text_size(.Ui)
-                          let meta_sz = th.text_size(.Meta)
-                          let big = ui::line_baseline(sf::node_sp(node, ui_sz.1), size=sf::node_sp(node, ui_sz.0), weight=600)
-                          let small = ui::line_baseline(sf::node_sp(node, meta_sz.1), size=sf::node_sp(node, meta_sz.0), weight=500)
-                          let dy = if big > small { big - small } else { 0.0 }
-                          (0.0, dy, 0.0, 0.0)
-                        }), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-                      }
-                      title_row.box(fn(st) {
-                        base_shift(st)
-                        sf::words_node(st, fn() { sf::t("web-pages.settings.serverless.failedTitle") }, fn() { l4es_card_danger_inline }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-                      }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-                      title_row.box(fn(sp) {
-                        base_shift(sp)
-                        sf::words_node(sp, fn() { l4es_spec_label(m) }, fn() { l4es_card_meta_inline }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-                      }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+                      sf::words_node(title_row, fn() { sf::t("web-pages.settings.serverless.failedTitle") }, fn() { l4es_card_danger_inline }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+                      sf::words_node(title_row, fn() { l4es_spec_label(m) }, fn() { l4es_card_meta_inline }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
                     }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
                   } else {
                     sf::words_node(info, fn() { settings::text(Some(m), "name") }, fn() { l4es_card_title }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
@@ -592,14 +573,15 @@ pub fn first_station_l4es_node(v : view::View, core : settings::Core, here : () 
                 }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
               }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
               head.show(manager, fn(act) {
+                act.shrink(.Is(0.0), loc="src/sfpages/workspace_l4es.pion@stillfail").margin(.Is((0.0, -4.0, -6.0, 0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
                 let deleting = fn() { serverless_deleting(core, here(), m) }
                 sf::button_node(act, fn() { sf::t("common.delete") }, fn() {
                   serverless_delete_ask(core, signals::untracked(here), m)
-                }, tone=.GhostDanger, busy=deleting, disabled=deleting, compact=true, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+                }, tone=.GhostDanger, busy=deleting, disabled=deleting, compact=true, pad_x=6.0, min_width=0.0, wrap=false, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
               }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
             }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-            // Full-width status/error detail below head, aligned to the title's left edge (18pt icon + S2_5 gap)
-            let detail_in = 18.0 + ui::Space::px(.S2_5)
+            // Full-width status/error detail below head, aligned to the title's left edge (16pt icon + S2_5 gap)
+            let detail_in = 16.0 + ui::Space::px(.S2_5)
             if failed {
               item.show(fn() { serverless_why(m) != "" }, fn(w) {
                 w.width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").padding(.Is((detail_in, 0.0, 0.0, 0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore

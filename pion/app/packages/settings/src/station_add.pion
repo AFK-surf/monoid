@@ -616,14 +616,14 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here, has_cl
           }, loc="src/sfapp/settings/station_add.pion@stillfail")
         } else if relay == 1 {
           sf::group_node(h, fn(g) {
+            sf::link_row_node(g, fn() { tr("android-settings.station.byCommand") }, fn() {
+              flow.others.set(!flow.others.untracked())
+            }, lead=.LeadIcon("terminal"), folds=fn() { flow.others.get() }, said_role=view::Role::Button, loc="src/sfapp/settings/station_add.pion@stillfail")
             g.show(now.offered, fn(r) {
               sf::link_row_node(r, fn() { tr("web-pages.settings.stations.firstExisting") }, fn() {
                 open_add_station(core, here, [], existing=true)
               }, lead=.LeadIcon("server"), chevron=true, said_role=view::Role::Button, loc="src/sfapp/settings/station_add.pion@stillfail")
             }, loc="src/sfapp/settings/station_add.pion@stillfail")
-            sf::link_row_node(g, fn() { tr("android-settings.station.byCommand") }, fn() {
-              flow.others.set(!flow.others.untracked())
-            }, lead=.LeadIcon("terminal"), folds=fn() { flow.others.get() }, said_role=view::Role::Button, loc="src/sfapp/settings/station_add.pion@stillfail")
             sf::link_row_node(g, fn() { tr("android-settings.station.phoneDesktopRow") }, fn() {
               ui::clipboard_set_then(app_download_url(), fn(ok : Bool) { (core.say)(sf::t(if ok { "common.link.copied" } else { "common.copyFailed" })) })
             }, lead=.LeadIcon("laptop"), note=fn() { op_host_of(app_download_url()) }, chevron=false, title_cut=false, tail=fn(t) {
