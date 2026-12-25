@@ -2,6 +2,7 @@
 // station says, else the one last given only until an overview has shown it, never a code the station let go of.
 
 import "base_codec"
+import "core_bus"
 
 fn ft_parse(text : String) -> base_codec::Json {
   match base_codec::json_parse(text) {
@@ -10,31 +11,28 @@ fn ft_parse(text : String) -> base_codec::Json {
   }
 }
 
-fn ft_code(p : base_codec::Json) -> String {
-  match cj_string(p, "code") {
-    Some(c) => c
-    None => "none"
-  }
+fn ft_code(p : Option[core_bus::TypedTelegramPairing]) -> String {
+  match p { Some(x) => x.code; None => "none" }
 }
 
 test "telegram wizard: a code the overview let go of is not shown again, one just asked for is until an overview shows it" {
-  let said = ft_parse("{\"telegramPairings\":[{\"connect\":\"mybot\",\"code\":\"SECOND22\"}]}")
+  let said = ft_parse("{\"telegramPairings\":[{\"connect\":\"other\",\"code\":\"OTHER222\"},{\"connect\":\"mybot\",\"code\":\"SECOND22\"}]}")
   let none = ft_parse("{\"telegramPairings\":[]}")
-  let given = ft_parse("{\"connect\":\"mybot\",\"pairing\":{\"connect\":\"mybot\",\"code\":\"K7Q2M9XA\"},\"pairingSeen\":false}")
-  let seen = ft_parse("{\"connect\":\"mybot\",\"pairing\":{\"connect\":\"mybot\",\"code\":\"K7Q2M9XA\"},\"pairingSeen\":true}")
-  if ft_code(fm_telegram_pairing_of(none, given)) != "K7Q2M9XA" {
+  let bot = Some("mybot")
+  let given = fm_pairing_of(ft_parse("{\"connect\":\"mybot\",\"code\":\"K7Q2M9XA\"}"))
+  if ft_code(fm_telegram_pairing_of(none, bot, given, false)) != "K7Q2M9XA" {
     panic("before any overview has it: the code as it was given")
   }
-  if ft_code(fm_telegram_pairing_of(said, given)) != "SECOND22" || ft_code(fm_telegram_pairing_of(said, seen)) != "SECOND22" {
+  if ft_code(fm_telegram_pairing_of(said, bot, given, false)) != "SECOND22" || ft_code(fm_telegram_pairing_of(said, bot, given, true)) != "SECOND22" {
     panic("the station's code is the code")
   }
-  if !cj_none(fm_telegram_pairing_of(none, seen)) {
+  if ft_code(fm_telegram_pairing_of(none, bot, given, true)) != "none" {
     panic("a code the station let go of is not shown again")
   }
-  if !cj_none(fm_telegram_pairing_of(said, ft_parse("{\"pairing\":{\"code\":\"X\"}}"))) {
+  if ft_code(fm_telegram_pairing_of(said, None, given, false)) != "none" {
     panic("no connect, no code")
   }
-  if cj_true(fm_telegram_blank(), "pairingSeen") || cj_none(cj_at(fm_telegram_blank(), "pairingSeen")) {
+  if fm_flow_new(1, base_codec::Json::Null, "still.fail").pairing_seen {
     panic("a blank wizard has seen none")
   }
 }
@@ -45,25 +43,26 @@ test "telegram wizard: a pairing code's link is a QR code, none where it has no 
   if want.is_none() {
     panic("a link has a QR code")
   }
-  let got = telegram_pairing_qr(ft_parse("{\"connect\":\"mybot\",\"code\":\"K7Q2M9XA\",\"link\":\"" + link + "\"}"), qr_code)
+  let got = telegram_pairing_qr(ft_parse("{\"connect\":\"mybot\",\"code\":\"K7Q2M9XA\",\"link\":\"" + link + "\"}"))
   match (got, want) {
     (Some(a), Some(b)) => if !base_codec::json_eq(a, b) {
       panic("the code's QR code is the link's")
     }
     _ => panic("a pairing with a link has a QR code")
   }
-  if telegram_pairing_qr(ft_parse("{\"connect\":\"mybot\",\"link\":\"\"}"), qr_code).is_some() {
+  if telegram_pairing_qr(ft_parse("{\"connect\":\"mybot\",\"link\":\"\"}")).is_some() {
     panic("an empty link has none")
   }
-  if telegram_pairing_qr(ft_parse("{\"connect\":\"mybot\"}"), qr_code).is_some() || telegram_pairing_qr(base_codec::Json::Null, qr_code).is_some() {
+  if telegram_pairing_qr(ft_parse("{\"connect\":\"mybot\"}")).is_some() || telegram_pairing_qr(base_codec::Json::Null).is_some() {
     panic("no link, no QR code")
   }
-  let view = fm_telegram_view(ft_parse("{\"connect\":\"mybot\",\"token\":\"\"}"), ft_parse("{\"telegramPairings\":[{\"connect\":\"mybot\",\"code\":\"K7Q2M9XA\",\"link\":\"" + link + "\"}]}"), false, qr_code, "en")
-  if cj_none(cj_at(view, "qr")) {
+  let d = fm_flow_new(1, base_codec::Json::Null, "still.fail")
+  d.value = { ..d.value, telegram: { ..d.value.telegram, connect: Some("mybot") } }
+  let view = fm_telegram_view(d, ft_parse("{\"telegramPairings\":[{\"connect\":\"mybot\",\"code\":\"K7Q2M9XA\",\"link\":\"" + link + "\"}]}"), qr_code_of, "en")
+  if view.qr is None {
     panic("the wizard's view carries the QR code")
   }
-  let bare = fm_telegram_view(ft_parse("{\"connect\":\"mybot\",\"token\":\"\"}"), ft_parse("{\"telegramPairings\":[]}"), false, qr_code, "en")
-  if base_codec::json_get(bare, "qr").is_some() {
+  if fm_telegram_view(d, ft_parse("{\"telegramPairings\":[]}"), qr_code_of, "en").qr is Some(_) {
     panic("no code, no QR code")
   }
 }

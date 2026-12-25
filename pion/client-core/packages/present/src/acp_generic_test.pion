@@ -15,12 +15,12 @@ test "acp runtime labels and acp-custom tile gating" {
   let ov_no = base_codec::json_obj([
     ("updates", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("acp")), ("installed", base_codec::json_bool(true))])])),
   ])
-  let gs_no = fm_groups_of(ov_no, "en")
+  let gs_no = fm_groups(fm_offers(ov_no), "en")
   acp_must(fm_find_tile(gs_no, "acp-custom").is_none(), "hidden without canManageAcp")
   acp_must(fm_find_tile(gs_no, "env-acp").is_none(), "no duplicate env-acp")
 
   let ov_yes = cj_with(ov_no, "canManageAcp", base_codec::json_bool(true))
-  let gs_yes = fm_groups_of(ov_yes, "en")
+  let gs_yes = fm_groups(fm_offers(ov_yes), "en")
   acp_must(fm_find_tile(gs_yes, "acp-custom").is_some(), "shown with canManageAcp")
   acp_must(fm_find_tile(gs_yes, "env-acp").is_none(), "no duplicate env-acp with canManageAcp")
 }
@@ -30,11 +30,11 @@ test "acp-custom profile flow validates command and emits profile.add payload" {
     ("canManageAcp", base_codec::json_bool(true)),
     ("updates", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("acp")), ("installed", base_codec::json_bool(true))])])),
   ])
-  let d = FormProfile::{ value: fm_profile_blank(), pending: false, rev: 1 }
+  let d = fm_profile_new()
   let _ = fm_profile_edit(d, ov, base_codec::json_obj([("provider", base_codec::json_str("acp-custom"))]), "en")
-  let v0 = fm_profile_view("ws1/st1", d.value, ov, true, d.rev, "en")
-  acp_must(cj_true(v0, "showAcp"), "showAcp true")
-  acp_must(!cj_true(v0, "canSubmit"), "empty command cannot submit")
+  let v0 = fm_profile_view(d, ov, true, "en")
+  acp_must(v0.show_acp, "showAcp true")
+  acp_must(!v0.can_submit, "empty command cannot submit")
 
   let _ = fm_profile_edit(d, ov, base_codec::json_obj([
     ("acpName", base_codec::json_str("  Custom ACP  ")),
@@ -42,16 +42,16 @@ test "acp-custom profile flow validates command and emits profile.add payload" {
     ("acpArgs", base_codec::json_str(" --stdio \n\n --fast \r\n")),
     ("acpEnv", base_codec::json_str("INVALID_LINE\n")),
   ]), "en")
-  let v_bad = fm_profile_view("ws1/st1", d.value, ov, true, d.rev, "en")
-  acp_must(!cj_true(v_bad, "canSubmit"), "invalid acpEnv blocks submit")
-  acp_must(cj_string(v_bad, "error").is_some(), "invalid acpEnv reports error")
+  let v_bad = fm_profile_view(d, ov, true, "en")
+  acp_must(!v_bad.can_submit, "invalid acpEnv blocks submit")
+  acp_must(v_bad.error is Some(_), "invalid acpEnv reports error")
 
   let _ = fm_profile_edit(d, ov, base_codec::json_obj([
     ("acpEnv", base_codec::json_str("\n# comment\nACP_API_KEY=sk-test-1\nexport ACP_REGION=\"us-east\"\n")),
   ]), "en")
-  let v1 = fm_profile_view("ws1/st1", d.value, ov, true, d.rev, "en")
-  acp_must(cj_true(v1, "canSubmit"), "valid command + env can submit")
-  match fm_profile_begin(d, "ws1/st1", ov, "en") {
+  let v1 = fm_profile_view(d, ov, true, "en")
+  acp_must(v1.can_submit, "valid command + env can submit")
+  match fm_profile_begin(d, ov, "en") {
     Ok(payload) => {
       acp_must(cj_string(payload, "runtime") == Some("acp"), "payload runtime")
       acp_must(cj_string(payload, "name") == Some("Custom ACP"), "payload name")
@@ -182,7 +182,7 @@ test "option_of prefers matching runtime when codex and acp expose the same mode
 }
 
 test "fm_profile_edit rejects oversized ACP draft fields before mutating draft" {
-  let d = FormProfile::{ value: fm_profile_blank(), pending: false, rev: 1 }
+  let d = fm_profile_new()
   let ov = base_codec::json_obj([
     ("canManageAcp", base_codec::json_bool(true)),
     ("updates", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("acp")), ("installed", base_codec::json_bool(true))])])),
@@ -199,12 +199,12 @@ test "fm_profile_edit rejects oversized ACP draft fields before mutating draft" 
   let mut big = "A="
   for _i in 0..<32768 { big = big + "x" }
   acp_must(fm_profile_edit(d, ov, base_codec::json_obj([("acpEnv", base_codec::json_str(big))]), "en").is_err(), "32KB acpEnv rejected")
-  acp_must(cj_string(d.value, "acpEnv") == Some("A=1"), "draft acpEnv unchanged")
+  acp_must(d.value.acp_env == "A=1", "draft acpEnv unchanged")
   // Multi-byte UTF-8: 86 * 3 = 258 bytes > 256 byte limit, 85 * 3 = 255 bytes <= 256
   let mut cjk86 = ""
   for _i in 0..<86 { cjk86 = cjk86 + "中" }
   acp_must(fm_profile_edit(d, ov, base_codec::json_obj([("acpName", base_codec::json_str(cjk86))]), "en").is_err(), "258-byte CJK acpName rejected")
-  acp_must(cj_string(d.value, "acpName") == Some("Internal ACP"), "draft acpName unchanged")
+  acp_must(d.value.acp_name == "Internal ACP", "draft acpName unchanged")
   let mut cjk85 = ""
   for _i in 0..<85 { cjk85 = cjk85 + "中" }
   acp_must(fm_profile_edit(d, ov, base_codec::json_obj([("acpName", base_codec::json_str(cjk85))]), "en").is_ok(), "255-byte CJK acpName accepted")
@@ -222,34 +222,33 @@ test "Qoder editions install separately and bind a new chat to the selected acco
       ("updates", base_codec::json_arr([software("acp", true), software(edition, false)])),
     ])
     let joined = cj_with(missing, "canManageAcp", base_codec::json_bool(false))
-    acp_must(fm_find_tile(fm_groups_of(joined, "en"), "qoder").is_none(), "an older station requires a home manager")
+    acp_must(fm_find_tile(fm_groups(fm_offers(joined), "en"), "qoder").is_none(), "an older station requires a home manager")
     let modern = cj_with(joined, "qoderProfiles", base_codec::json_bool(true))
-    let groups = fm_groups_of(modern, "en")
+    let groups = fm_groups(fm_offers(modern), "en")
     acp_must(fm_find_tile(groups, "qoder").is_some() && fm_find_tile(groups, "acp-custom").is_none(), "joined workspace can add only the built-in harness")
-    let draft = FormProfile::{ value: fm_profile_blank(), pending: false, rev: 1 }
+    let draft = fm_profile_new()
     let _ = fm_profile_edit(draft, missing, base_codec::json_obj([("provider", base_codec::json_str("qoder"))]), "en")
-    let view = fm_profile_view("ws/st", draft.value, missing, true, draft.rev, "en")
-    acp_must(cj_string(view, "region") == Some(edition) && cj_arr(view, "regions").length() == 1, "use the edition this station offers")
-    acp_must(cj_string(cj_at(view, "install"), "runtime") == Some(edition) && !cj_true(view, "canSubmit"), "install the selected edition first")
+    let view = fm_profile_view(draft, missing, true, "en")
+    acp_must(view.region == Some(edition) && view.regions.items.length() == 1, "use the edition this station offers")
+    acp_must(view.install is Some(on) && on.runtime == edition && !view.can_submit, "install the selected edition first")
     let other = if edition == "qoder" { "qodercn" } else { "qoder" }
     let mixed = cj_with(missing, "updates", base_codec::json_arr([software("acp", true), software(other, true), software(edition, false)]))
-    let initial = fm_profile_view("ws/st", draft.value, mixed, true, draft.rev, "en")
-    acp_must(cj_string(initial, "region") == Some(other) && cj_true(initial, "canSubmit"), "prefer the installed edition")
-    let selected = cj_with(draft.value, "region", base_codec::json_str(edition))
-    let to_install = fm_profile_view("ws/st", selected, mixed, true, draft.rev, "en")
-    acp_must(cj_string(cj_at(to_install, "install"), "runtime") == Some(edition) && !cj_true(to_install, "canSubmit"), "install only the selected region")
+    let initial = fm_profile_view(draft, mixed, true, "en")
+    acp_must(initial.region == Some(other) && initial.can_submit, "prefer the installed edition")
+    let legacy = FormProfile::{ value: { ..draft.value, region: edition }, pending: false, rev: 1 }
+    let to_install = fm_profile_view(legacy, mixed, true, "en")
+    acp_must(to_install.install is Some(on) && on.runtime == edition && !to_install.can_submit, "install only the selected region")
     let both = base_codec::json_arr([software("acp", true), software("qoder", true), software("qodercn", true)])
     let installed = cj_with(modern, "updates", both)
-    let legacy = FormProfile::{ value: selected, pending: false, rev: 1 }
-    let old = match fm_profile_begin(legacy, "ws/st", cj_with(missing, "updates", both), "en") { Ok(v) => v; Err(_) => panic("older station") }
+    let old = match fm_profile_begin(legacy, cj_with(missing, "updates", both), "en") { Ok(v) => v; Err(_) => panic("older station") }
     acp_must(cj_string(cj_at(old, "acp"), "command") == Some(command) && qoder_profile_edition(old) == Some(edition), "home manager can still add on an older station")
-    acp_must(fm_find_tile(fm_groups_of(installed, "en"), "qodercn").is_none(), "only one Qoder tile for both editions")
+    acp_must(fm_find_tile(fm_groups(fm_offers(installed), "en"), "qodercn").is_none(), "only one Qoder tile for both editions")
     let patch = base_codec::json_obj([("region", base_codec::json_str(edition))])
     acp_must(fm_profile_edit(draft, installed, patch, "en").is_ok(), "switch region")
-    let switched = fm_profile_view("ws/st", draft.value, installed, true, draft.rev, "en")
-    acp_must(cj_arr(switched, "regions").length() == 2 && cj_string(switched, "region") == Some(edition), "active region")
-    acp_must(fm_str(switched, "hint").contains(command + " login") && fm_str(switched, "usesLine").contains(runtime_label(edition)), "region-specific login and account use")
-    let payload = match fm_profile_begin(draft, "ws/st", installed, "en") { Ok(v) => v; Err(_) => panic("Qoder account not ready") }
+    let switched = fm_profile_view(draft, installed, true, "en")
+    acp_must(switched.regions.items.length() == 2 && switched.region == Some(edition), "active region")
+    acp_must(switched.hint.contains(command + " login") && switched.uses_line.contains(runtime_label(edition)), "region-specific login and account use")
+    let payload = match fm_profile_begin(draft, installed, "en") { Ok(v) => v; Err(_) => panic("Qoder account not ready") }
     acp_must(cj_string(payload, "runtime") == Some("acp") && qoder_profile_edition(payload) == Some(edition), "built-in ACP account")
     acp_must(cj_string(cj_at(payload, "acp"), "builtin") == Some(edition) && base_codec::json_get(cj_at(payload, "acp"), "command").is_none(), "station selects the executable")
     acp_must(cj_string(payload, "name") == Some(runtime_label(edition)), "name the saved account by edition")

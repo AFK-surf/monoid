@@ -137,16 +137,21 @@ pub fn connect_bind_of(b : base_codec::Json) -> core_bus::TypedConnectBind {
   core_bus::TypedConnectBind::{ runtime: cj_string(b, "runtime").unwrap_or("claude"), model: cj_string(b, "model"), effort: cj_string(b, "effort") }
 }
 
-fn pc_telegram_of(t : base_codec::Json) -> core_bus::TypedTelegramConnect {
+/// Who is paired with Telegram connect `t`.
+fn fm_telegram_users(t : base_codec::Json) -> core_bus::Rows[core_bus::TypedTelegramUser] {
   let users : Array[core_bus::TypedTelegramUser] = []
   for u in cj_arr(t, "users") {
     users.push(core_bus::TypedTelegramUser::{ id: cj_string(u, "id").unwrap_or(""), name: cj_string(u, "name").unwrap_or(""), by: cj_string(u, "by") })
   }
+  core_bus::Rows::of(users)
+}
+
+fn pc_telegram_of(t : base_codec::Json) -> core_bus::TypedTelegramConnect {
   core_bus::TypedTelegramConnect::{
     username: cj_string(t, "username").unwrap_or(""),
     bot_name: cj_string(t, "botName"),
     link: cj_string(t, "link").unwrap_or(""),
-    users: core_bus::Rows::of(users),
+    users: fm_telegram_users(t),
   }
 }
 

@@ -4410,23 +4410,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       }
       Some(obj(({ let out : Array[(String, codec::Json)] = []; out.push(("manages", codec::Json::True)); out.push(("loading", codec::Json::False)); out.push(("canJoin", (if (!is_rig) { codec::Json::True } else { codec::Json::False }))); out.push(("workspaces", ws_items)); let src : Array[(String, codec::Json)] = station_ws_items; for item in src { out.push(item) }; out })),)
     }
-    "profileFlow" if mode == "settings-new-profile-acp" => Some(fx_profile_flow_acp())
-    "profileFlow" if fx_colab_login.v => Some(fx_profile_flow_colab_login())
-    "profileFlow" if mode == "settings-new-profile-google-colab-ways" => Some(fx_profile_flow_google_colab_ways())
-    "profileFlow" if mode == "settings-new-profile-google-vertex-ways" => Some(fx_profile_flow_google_vertex_ways())
-    "profileFlow" if mode == "settings-new-profile-google-vertex-key" => Some(fx_profile_flow_google_vertex_key())
-    "profileFlow" if fx_google.v != "" => Some(fx_profile_flow_google(fx_google.v))
-    "profileFlow" if mode == "settings-new-profile-anthropic-ways" || mode == "settings-new-profile-anthropic-ways-token" =>
-    Some(fx_profile_flow_anthropic_ways(fx.claude_token))
-    "profileFlow" if mode == "settings-new-profile-mistral" =>
-    Some(fx_profile_flow_mistral())
-    "profileFlow" if mode == "settings-new-profile-mistral-ways" =>
-    Some(fx_profile_flow_mistral_ways())
-    "profileFlow" if mode == "settings-new-profile-mistral-login" =>
-    Some(fx_profile_flow_mistral_login())
-    "profileFlow" if fx.new_login => Some(fx_profile_flow_plan())
-    "profileFlow" if fx.new_key => Some(fx_profile_flow_key())
-    "profileFlow" => Some(fx_profile_flow(hermes=mode == "settings-new-profile-hermes", colab=mode == "settings-new-profile-colab", acp=mode == "settings-new-profile-acp-pick"))
+    "profileFlow" => Some(profile_flow_said(fx_profile_flow(mode)))
     "pick" if text(Some(codec::Json::Object(params)), "of").starts_with("session:") => Some(fx_session_pick())
     "connectFlow" if fx_connect_step.v == "commaBind" => Some(fx_comma_flow())
     "connectFlow" if fx_connect_step.v == "platformTelegram" || fx_connect_step.v == "telegramToken" || fx_connect_step.v == "telegramPair" || fx_connect_step.v == "telegramPairExpired" =>
@@ -4464,7 +4448,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       Some(obj([("build", codec::Json::Number(1300.0, Option::None)), ("tabs", codec::Json::Array([obj([("part", str("app")), ("label", str("此 app")), ("days", if asked == "app" { codec::Json::Array(days) } else { codec::Json::Array([]) })]), obj([("part", str("station")), ("label", str("Station")), ("days", codec::Json::Array([]))])]))]),)
     }
     "agentEnvForm" =>
-    Some(obj([("text", str("HTTPS_PROXY=http://127.0.0.1:7890\nNO_PROXY=localhost,.internal\nBAD LINE")), ("lines", codec::Json::Array([obj([("parts", codec::Json::Array([])), ("error", codec::Json::False)]), obj([("parts", codec::Json::Array([])), ("error", codec::Json::False)]), obj([("parts", codec::Json::Array([])), ("error", codec::Json::True), ("problem", str("缺少「=」"))])])), ("errors", codec::Json::Number(1.0, Option::None)), ("dirty", codec::Json::True), ("pending", codec::Json::False)]),)
+    Some(obj([("text", str("HTTPS_PROXY=http://127.0.0.1:7890\nNO_PROXY=localhost,.internal\nBAD LINE")), ("lines", codec::Json::Array([obj([("error", codec::Json::False)]), obj([("error", codec::Json::False)]), obj([("error", codec::Json::True), ("problem", str("缺少「=」"))])])), ("errors", codec::Json::Number(1.0, Option::None)), ("dirty", codec::Json::True), ("pending", codec::Json::False)]),)
     "connects" if mode == "settings-connect-hub-pending-admin" || mode == "settings-connect-hub-pending-member" =>
     fixture_hub_pending(fixture_topic("settings-connects", name, params), mode == "settings-connect-hub-pending-admin")
     "connects" if mode == "settings-connects-offline" || mode == "settings-connect-offline" =>
@@ -6157,171 +6141,9 @@ fn fx_login_job(profile : String, state : String) -> codec::Json {
 }
 
 ///|
-/// A new profile's draft at Anthropic's access ways (`profileFlow`, settings-new-profile-anthropic-ways…): 连接 Anthropic.
-fn fx_profile_flow_anthropic_ways(token : Bool) -> codec::Json {
-  let plan_hint = if token {
-    "Claude Pro / Max，用于运行 Claude Code。可在浏览器中登录，或粘贴 claude setup-token 令牌。"
-  } else {
-    "Claude Pro / Max，用于运行 Claude Code。在浏览器中登录一次。"
-  }
-  obj([("step", str("method")), ("station", str("ws1/st1")), ("title", str("连接 Anthropic")), ("hint", str("")), ("method", codec::Json::Null), ("tile", obj([("id", str("anthropic")), ("name", str("Anthropic")), ("kind", str("anthropic-api")), ("runtime", str("claude")), ("mark", str("anthropic")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True)])), ("signIn", codec::Json::Null), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([obj([("id", str("plan")), ("title", str("订阅 · Claude")), ("hint", str(plan_hint))]), obj([("id", str("key")), ("title", str("API key")), ("hint", str("使用 Anthropic 的 API key，按量计费"))])])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("")), ("usesLine", str(""))])
-}
-
-///|
-/// A new profile's provider picker with Mistral included (settings-new-profile-mistral).
-fn fx_profile_flow_mistral() -> codec::Json {
-  guard fx_profile_flow() is codec::Json::Object(m) else { return fx_profile_flow() }
-  let mistral = obj([("id", str("mistral")), ("name", str("Mistral")), ("group", str("labs")), ("kind", str("api-provider")), ("runtime", str("vibe")), ("mark", str("mistral")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True)])
-  let groups = match m.get("groups") {
-    Some(codec::Json::Array(gs)) =>
-    collections::arr_mapi(gs, fn(i, g) {
-      match g {
-        .Object(o) if i == 0 =>
-        match o.get("providers") {
-          Some(.Array(ps)) => {
-            let o2 = o.copy()
-            let next = ps.copy()
-            next.push(mistral)
-            o2.set("providers", codec::Json::Array(next))
-            codec::Json::Object(o2)
-          }
-          _ => g
-        }
-        _ => g
-      }
-    })
-    _ => []
-  }
-  let m2 = m.copy()
-  m2.set("groups", codec::Json::Array(groups))
-  codec::Json::Object(m2)
-}
-
-///|
-/// A new profile's draft at Mistral's access ways (`profileFlow`, settings-new-profile-mistral-ways): 连接 Mistral.
-fn fx_profile_flow_mistral_ways() -> codec::Json {
-  obj([("step", str("method")), ("station", str("ws1/st1")), ("title", str("连接 Mistral")), ("hint", str("")), ("method", codec::Json::Null), ("tile", obj([("id", str("mistral")), ("name", str("Mistral")), ("kind", str("api-provider")), ("runtime", str("vibe")), ("mark", str("mistral")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True)])), ("signIn", codec::Json::Null), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([obj([("id", str("plan")), ("title", str("订阅 · Mistral")), ("hint", str("Mistral 账号，用于运行 Mistral Vibe。用设备码登录一次。"))]), obj([("id", str("key")), ("title", str("API key")), ("hint", str("使用 Mistral 的 API key，按量计费"))])])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("")), ("usesLine", str(""))])
-}
-
-///|
-/// A new profile's draft at Mistral's sign-in in progress (`profileFlow`, settings-new-profile-mistral-login): 连接 Mistral.
-fn fx_profile_flow_mistral_login() -> codec::Json {
-  obj([("step", str("connect")), ("station", str("ws1/st1")), ("title", str("连接 Mistral")), ("hint", str("")), ("method", str("plan")), ("tile", obj([("id", str("mistral")), ("name", str("Mistral")), ("kind", str("api-provider")), ("runtime", str("vibe")), ("mark", str("mistral")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True)])), ("signIn", obj([("runtime", str("vibe")), ("provider", str("Mistral")), ("access", str("")), ("kind", str("mistral"))])), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("")), ("usesLine", str("添加后可用于：Mistral Vibe"))])
-}
-
-///|
-/// A new profile's draft at an Anthropic plan's sign-in (`profileFlow`, settings-new-profile-login…): 连接 Anthropic.
-fn fx_profile_flow_plan() -> codec::Json {
-  obj([("step", str("connect")), ("station", str("ws1/st1")), ("title", str("连接 Anthropic")), ("hint", str("")), ("method", str("plan")), ("tile", obj([("id", str("anthropic")), ("name", str("Anthropic")), ("kind", str("subscription")), ("runtime", str("claude")), ("mark", str("anthropic"))])), ("signIn", obj([("runtime", str("claude")), ("provider", str("Claude")), ("access", str("")), ("kind", str("claude"))])), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("")), ("usesLine", str(""))])
-}
-
-///|
 /// Google's sign-in under way in `state` (settings-new-profile-google…): its page at accounts.google.com.
 fn fx_google_job(state : String) -> codec::Json {
   obj([("profile", str("login-new")), ("runtime", str("agy")), ("state", str(state)), ("url", str("https://accounts.google.com/o/oauth2/auth")), ("startedAt", codec::Json::Number(0.0, Option::None)), ("expiresAt", codec::Json::Number(0.0, Option::None))])
-}
-
-///|
-/// A new profile's draft for Google at `at` (fx_google): the providers with Google among them, its ways (a person's
-/// plan, a company's, a key) as the core says them, or the way chosen: a plan's sign-in, or the key's form.
-fn fx_profile_flow_google(at : String) -> codec::Json {
-  if at == "pick" {
-    guard fx_profile_flow() is codec::Json::Object(m) else { return fx_profile_flow() }
-    let google = obj([("id", str("google")), ("name", str("Google Gemini")), ("group", str("labs")), ("kind", str("api-provider")), ("runtime", str("agy")), ("mark", str("gemini")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True)])
-    let groups = match m.get("groups") {
-      Some(codec::Json::Array(gs)) =>
-      collections::arr_mapi(gs, fn(i, g) {
-        match g {
-          .Object(o) if i == 0 =>
-          match o.get("providers") {
-            Some(.Array(ps)) => {
-              let o2 = o.copy()
-              o2.set("providers", codec::Json::Array(({ let out : Array[codec::Json] = []; let src : Array[codec::Json] = ps; for x in src { out.push(x) }; out.push(google); out })))
-              codec::Json::Object(o2)
-            }
-            _ => g
-          }
-          _ => g
-        }
-      })
-      _ => []
-    }
-    let m2 = m.copy()
-    m2.set("groups", codec::Json::Array(groups))
-    return codec::Json::Object(m2)
-  }
-  let choice = fn(id : String, title : String, hint : String) { obj([("id", str(id)), ("title", str(title)), ("hint", str(hint))]) }
-  let way = if at == "method" { "" } else { at }
-  let fields : Array[(String, codec::Json)] = [("step", str(if at == "method" { "method" } else { "connect" })), ("station", str("ws1/st1")), ("title", str("连接 Google Gemini")), ("hint", str("")), ("method", str(way)), ("tile", obj([("id", str("google")), ("name", str("Google Gemini")), ("kind", str("api-provider")), ("runtime", str("agy")), ("mark", str("gemini")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True)])), ("groups", codec::Json::Array([])), ("choices", if at == "method" {
-    codec::Json::Array([choice("plan", "订阅 · Google AI", "Google AI Pro / Ultra、Gemini Team 或免费账号，运行 Antigravity CLI"), choice("enterprise", "企业版 · Gemini Enterprise", "Google Workspace / Cloud 公司账号，运行 Antigravity CLI"), choice("key", "API key", "使用 Google Gemini 的 API key，按量计费")])
-  } else {
-    codec::Json::Array([])
-  }), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", (if (at == "key") { codec::Json::True } else { codec::Json::False })), ("key", str("")), ("keyLabel", str(if at == "key" { "API key" } else { "" })), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str(if at == "key" { "验证并添加" } else { "" })), ("usesLine", str(if at == "method" { "" } else { "添加后可用于：Antigravity CLI" }))]
-  if at == "plan" || at == "enterprise" {
-    fields.push(("signIn", obj([("runtime", str("agy")), ("provider", str("Google")), ("access", str(if at == "enterprise" { "agy-enterprise" } else { "" })), ("kind", str("google"))])))
-  }
-  obj(fields)
-}
-
-///|
-/// A new profile's draft at a key's form (`profileFlow`, settings-new-profile-key): Kimi's, a region and a protocol to
-/// choose, the key not typed yet.
-fn fx_profile_flow_key() -> codec::Json {
-  let pair = fn(id : String, label : String) { obj([("id", str(id)), ("label", str(label))]) }
-  obj([("step", str("connect")), ("station", str("ws1/st1")), ("title", str("连接 Kimi")), ("hint", str("")), ("method", str("key")), ("tile", obj([("id", str("kimi")), ("name", str("Kimi")), ("kind", str("api-provider")), ("runtime", str("")), ("mark", str("kimi"))])), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("regions", codec::Json::Array([pair("cn", "中国"), pair("global", "国际")])), ("region", str("cn")), ("protocols", codec::Json::Array([pair("openai", "OpenAI 兼容"), pair("anthropic", "Anthropic 兼容")])), ("protocol", str("openai")), ("showKey", codec::Json::True), ("key", str("")), ("keyLabel", str("API key")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("验证并添加")), ("usesLine", str(""))])
-}
-
-///|
-/// A new profile's draft at Google's 4-way method picker (`profileFlow`, settings-new-profile-google-colab-ways).
-fn fx_profile_flow_google_colab_ways() -> codec::Json {
-  let choice = fn(id : String, title : String, hint : String) { obj([("id", str(id)), ("title", str(title)), ("hint", str(hint))]) }
-  obj([("step", str("method")), ("station", str("ws1/st1")), ("title", str("连接 Google")), ("hint", str("")), ("method", str("")), ("tile", obj([("id", str("google")), ("name", str("Google")), ("kind", str("api-provider")), ("runtime", str("agy")), ("service", str("colab")), ("mark", str("gemini")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True)])), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([choice("plan", "订阅 · Google AI", "Google AI Pro / Ultra、Gemini Team 或免费账号，运行 Antigravity CLI"), choice("enterprise", "企业版 · Gemini Enterprise", "Google Workspace / Cloud 公司账号，运行 Antigravity CLI"), choice("colab", "Google Colab", "Google Colab / AI Ultra 账号，用于 GPU 算力任务"), choice("key", "API key", "使用 Google Gemini 的 API key，按量计费")])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("")), ("usesLine", str(""))])
-}
-
-///|
-/// A new profile's draft at Google's 5-way method picker with Vertex AI (`profileFlow`, settings-new-profile-google-vertex-ways).
-fn fx_profile_flow_google_vertex_ways() -> codec::Json {
-  let choice = fn(id : String, title : String, hint : String) { obj([("id", str(id)), ("title", str(title)), ("hint", str(hint))]) }
-  obj([("step", str("method")), ("station", str("ws1/st1")), ("title", str("连接 Google")), ("hint", str("")), ("method", str("")), ("tile", obj([("id", str("google")), ("name", str("Google")), ("kind", str("api-provider")), ("runtime", str("agy")), ("service", str("colab")), ("mark", str("gemini")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True), ("hasVertex", codec::Json::True)])), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([choice("plan", "订阅 · Google AI", "Google AI Pro / Ultra、Gemini Team 或免费账号，运行 Antigravity CLI"), choice("enterprise", "企业版 · Gemini Enterprise", "Google Workspace / Cloud 公司账号，运行 Antigravity CLI"), choice("vertex", "Vertex AI", "Google Cloud 项目的服务账号密钥，运行 Antigravity CLI，按量计费"), choice("colab", "Google Colab", "Google Colab / AI Ultra 账号，用于 GPU 算力任务"), choice("key", "API key", "使用 Google Gemini 的 API key，按量计费")])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("")), ("usesLine", str(""))])
-}
-
-///|
-/// A new profile's draft at Google Vertex AI's key form with an error under it (`profileFlow`, settings-new-profile-google-vertex-key).
-fn fx_profile_flow_google_vertex_key() -> codec::Json {
-  obj([("step", str("connect")), ("station", str("ws1/st1")), ("title", str("连接 Google")), ("hint", str("")), ("method", str("vertex")), ("tile", obj([("id", str("google")), ("name", str("Google")), ("kind", str("api-provider")), ("runtime", str("agy")), ("mark", str("gemini")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True), ("hasVertex", codec::Json::True)])), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::True), ("key", str("")), ("keyLabel", str("服务账号密钥（JSON）")), ("keyHint", str("粘贴服务账号 JSON 密钥的全部内容，仅保存在此 station 上")), ("error", str("验证没通过：请粘贴有效的 Google Cloud 服务账号 JSON 密钥（需包含 type、project_id、client_email 和 private_key）")), ("canSubmit", codec::Json::True), ("pending", codec::Json::False), ("submitLabel", str("添加")), ("usesLine", str("添加后可用于：Antigravity CLI"))])
-}
-
-///|
-/// A new profile's draft at a Google Colab OAuth sign-in (`profileFlow`, settings-new-profile-colab-login).
-fn fx_profile_flow_colab_login() -> codec::Json {
-  obj([("step", str("connect")), ("station", str("ws1/st1")), ("title", str("连接 Google Colab")), ("hint", str("")), ("method", str("colab")), ("tile", obj([("id", str("google")), ("name", str("Google")), ("kind", str("api-provider")), ("runtime", str("agy")), ("service", str("colab")), ("mark", str("gemini"))])), ("signIn", obj([("service", str("colab")), ("provider", str("Google Colab")), ("kind", str("colab"))])), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("")), ("usesLine", str("添加后可用于 Google Colab GPU 算力任务"))])
-}
-
-fn fx_profile_flow_acp() -> codec::Json {
-  obj([("step", str("connect")), ("station", str("ws1/st1")), ("title", str("连接 自定义 ACP Harness")), ("hint", str("")), ("method", str("key")), ("tile", obj([("id", str("acp-custom")), ("name", str("自定义 ACP Harness")), ("group", str("local")), ("kind", str("env")), ("runtime", str("acp")), ("mark", str("acp"))])), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("showAcp", codec::Json::True), ("acpName", str("Internal ACP")), ("acpCommand", str("/usr/local/bin/custom-acp")), ("acpArgs", str("--acp\n--stdio")), ("acpEnv", str("ACP_API_KEY=sk-example-1234\nACP_ENDPOINT=https://acp.example.com")), ("acpHint", str("直接按参数数组启动（不经 Shell），仅本站主工作区管理员可配置。")), ("canSubmit", codec::Json::True), ("pending", codec::Json::False), ("submitLabel", str("验证并添加")), ("usesLine", str("添加后可用于：ACP"))])
-}
-
-///|
-/// A new profile's draft at its first step (`profileFlow`): the providers by group.
-fn fx_profile_flow(hermes? : Bool, colab? : Bool, acp? : Bool) -> codec::Json {
-  let hermes = match hermes { Some(v) => v, None => false }
-  let colab = match colab { Some(v) => v, None => false }
-  let acp = match acp { Some(v) => v, None => false }
-
-  let provider = fn(id : String, name : String, group : String, runtime : String, mark : String) {
-    obj([("id", str(id)), ("name", str(name)), ("group", str(group)), ("kind", str("api-provider")), ("runtime", str(runtime)), ("mark", str(mark))])
-  }
-  let labs_providers : Array[codec::Json] = [provider("openai", "OpenAI", "labs", "codex", "openai"), provider("anthropic", "Anthropic", "labs", "claude", "anthropic"), provider("deepseek", "DeepSeek", "labs", "", "deepseek"), provider("kimi", "Kimi", "labs", "", "kimi")]
-  if colab {
-    labs_providers.push(obj([("id", str("google")), ("name", str("Google")), ("group", str("labs")), ("kind", str("api-provider")), ("runtime", str("agy")), ("service", str("colab")), ("mark", str("gemini")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True)]))
-  }
-  let groups : Array[codec::Json] = [obj([("id", str("labs")), ("title", str("模型厂商")), ("providers", codec::Json::Array(labs_providers))]), obj([("id", str("gateways")), ("title", str("中转站")), ("providers", codec::Json::Array([provider("openrouter", "OpenRouter", "gateways", "", "openrouter"), provider("command-code", "Command Code", "gateways", "", "command-code"), provider("open-design", "Open Design", "gateways", "", "open-design")]))])]
-  if hermes {
-    groups.push(obj([("id", str("local")), ("title", str("自定义变量")), ("providers", codec::Json::Array([obj([("id", str("env-hermes")), ("name", str("Hermes Agent")), ("group", str("local")), ("kind", str("env")), ("runtime", str("hermes"))])]))]))
-  } else if acp {
-    groups.push(obj([("id", str("local")), ("title", str("本地")), ("providers", codec::Json::Array([obj([("id", str("acp-custom")), ("name", str("自定义 ACP Harness")), ("group", str("local")), ("kind", str("env")), ("runtime", str("acp")), ("mark", str("acp"))])]))]))
-  }
-  obj([("step", str("pick")), ("station", str("ws1/st1")), ("title", str("选择服务商")), ("hint", str("订阅和 API key 都在这里添加，选择服务商开始")), ("groups", codec::Json::Array(groups)), ("choices", codec::Json::Array([])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("")), ("usesLine", str(""))])
 }
 
 ///|

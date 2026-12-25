@@ -1,0 +1,145 @@
+import "codec"
+import "core_bus"
+
+// The made-up core's drafts of a new profile (`profileFlow`, settings-new-profile…), each said as the core says it.
+
+///|
+/// A made-up draft as its topic is said.
+pub fn profile_flow_said(v : core_bus::TypedProfileFlow) -> codec::Json {
+  match codec::parse_json(core_bus::view_text(core_bus::TypedView::ProfileFlow(v)).1) { Ok(j) => j; Err(_) => codec::Json::Null }
+}
+
+///|
+/// A provider of the picker; `runtime`, `mark`: "" none.
+pub fn profile_flow_tile(id : String, name : String, runtime : String, mark : String, kind? : String) -> core_bus::TypedProvider {
+  let some = fn(s : String) -> Option[String] { if s == "" { Option::None } else { Some(s) } }
+  core_bus::TypedProvider::{ id, name, mark: some(mark), kind: kind.unwrap_or("api-provider"), runtime: some(runtime) }
+}
+
+///|
+/// A draft at a way chosen of `tile`'s, connecting it.
+pub fn profile_flow_connect(tile : core_bus::TypedProvider, meth : String) -> core_bus::TypedProfileFlow {
+  { ..core_bus::TypedProfileFlow::blank(), step: "connect", title: "连接 " + tile.name, tile: Some(tile), method: Some(meth) }
+}
+
+///|
+fn fx_flow_google() -> core_bus::TypedProvider { profile_flow_tile("google", "Google", "agy", "gemini") }
+
+///|
+fn fx_flow_mistral() -> core_bus::TypedProvider { profile_flow_tile("mistral", "Mistral", "vibe", "mistral") }
+
+///|
+/// A draft asking which of `ways` (each its id, title and hint) `tile` is connected by.
+fn fx_flow_ways(tile : core_bus::TypedProvider, ways : Array[(String, String, String)]) -> core_bus::TypedProfileFlow {
+  let choices : Array[core_bus::TypedFlowChoice] = []
+  for w in ways { choices.push(core_bus::TypedFlowChoice::{ id: w.0, title: w.1, hint: w.2 }) }
+  { ..profile_flow_connect(tile, ""), step: "method", method: Option::None, choices: core_bus::Rows::of(choices) }
+}
+
+///|
+/// A draft at a sign-in `runtime`'s, to `provider`.
+fn fx_flow_sign_in(tile : core_bus::TypedProvider, runtime : String, provider : String, kind : String) -> core_bus::TypedProfileFlow {
+  let sign_in = core_bus::TypedFlowSignIn::{ runtime: Some(runtime), service: Option::None, access: Option::None, plan: Option::None, provider, kind }
+  { ..profile_flow_connect(tile, "plan"), sign_in: Some(sign_in) }
+}
+
+///|
+/// A draft at its first step: the providers by group, `lab` among the labs' and `own` a group of its own under them.
+fn fx_flow_pick(lab? : core_bus::TypedProvider, own? : (String, core_bus::TypedProvider)) -> core_bus::TypedProfileFlow {
+  let group = fn(id : String, title : String, providers : Array[core_bus::TypedProvider]) { core_bus::TypedProviderGroup::{ id, title, providers: core_bus::Rows::of(providers) } }
+  let labs = [profile_flow_tile("openai", "OpenAI", "codex", "openai"), profile_flow_tile("anthropic", "Anthropic", "claude", "anthropic"), profile_flow_tile("deepseek", "DeepSeek", "", "deepseek"), profile_flow_tile("kimi", "Kimi", "", "kimi")]
+  match lab { Some(t) => labs.push(t); Option::None => () }
+  let gateways = [profile_flow_tile("openrouter", "OpenRouter", "", "openrouter"), profile_flow_tile("command-code", "Command Code", "", "command-code"), profile_flow_tile("open-design", "Open Design", "", "open-design")]
+  let groups = [group("labs", "模型厂商", labs), group("gateways", "中转站", gateways)]
+  match own { Some((title, t)) => groups.push(group("local", title, [t])); Option::None => () }
+  { ..core_bus::TypedProfileFlow::blank(), step: "pick", title: "选择服务商", hint: "订阅和 API key 都在这里添加，选择服务商开始", groups: core_bus::Rows::of(groups) }
+}
+
+///|
+/// The draft the run's `mode` shows.
+fn fx_profile_flow(mode : String) -> core_bus::TypedProfileFlow {
+  let acp = profile_flow_tile("acp-custom", "自定义 ACP Harness", "acp", "acp", kind="env")
+  let plan = ("plan", "订阅 · Google AI", "Google AI Pro / Ultra、Gemini Team 或免费账号，运行 Antigravity CLI")
+  let company = ("enterprise", "企业版 · Gemini Enterprise", "Google Workspace / Cloud 公司账号，运行 Antigravity CLI")
+  let vertex = ("vertex", "Vertex AI", "Google Cloud 项目的服务账号密钥，运行 Antigravity CLI，按量计费")
+  let colab = ("colab", "Google Colab", "Google Colab / AI Ultra 账号，用于 GPU 算力任务")
+  let key = ("key", "API key", "使用 Google Gemini 的 API key，按量计费")
+  match mode {
+    "settings-new-profile-acp" =>
+    {
+      ..profile_flow_connect(acp, "key"),
+      show_acp: true,
+      acp_name: "Internal ACP",
+      acp_command: "/usr/local/bin/custom-acp",
+      acp_args: "--acp\n--stdio",
+      acp_env: "ACP_API_KEY=sk-example-1234\nACP_ENDPOINT=https://acp.example.com",
+      acp_hint: Some("直接按参数数组启动（不经 Shell），仅本站主工作区管理员可配置。"),
+      can_submit: true,
+      submit_label: "验证并添加",
+      uses_line: "添加后可用于：ACP",
+    }
+    _ if fx_colab_login.v => {
+      let sign_in = core_bus::TypedFlowSignIn::{ runtime: Option::None, service: Some("colab"), access: Option::None, plan: Option::None, provider: "Google Colab", kind: "colab" }
+      { ..profile_flow_connect(fx_flow_google(), "colab"), title: "连接 Google Colab", sign_in: Some(sign_in), uses_line: "添加后可用于 Google Colab GPU 算力任务" }
+    }
+    "settings-new-profile-google-colab-ways" => fx_flow_ways(fx_flow_google(), [plan, company, colab, key])
+    "settings-new-profile-google-vertex-ways" => fx_flow_ways(fx_flow_google(), [plan, company, vertex, colab, key])
+    "settings-new-profile-google-vertex-key" =>
+    {
+      ..profile_flow_connect(fx_flow_google(), "vertex"),
+      show_key: true,
+      key_label: "服务账号密钥（JSON）",
+      key_hint: Some("粘贴服务账号 JSON 密钥的全部内容，仅保存在此 station 上"),
+      error: Some("验证没通过：请粘贴有效的 Google Cloud 服务账号 JSON 密钥（需包含 type、project_id、client_email 和 private_key）"),
+      can_submit: true,
+      submit_label: "添加",
+      uses_line: "添加后可用于：Antigravity CLI",
+    }
+    _ if fx_google.v != "" => {
+      let gemini = { ..fx_flow_google(), name: "Google Gemini" }
+      let uses_line = "添加后可用于：Antigravity CLI"
+      let signed = { ..fx_flow_sign_in(gemini, "agy", "Google", "google"), uses_line }
+      match fx_google.v {
+        "pick" => fx_flow_pick(lab=gemini)
+        "method" => fx_flow_ways(gemini, [plan, company, key])
+        "plan" => signed
+        "enterprise" => { ..signed, method: Some("enterprise"), sign_in: match signed.sign_in { Some(s) => Some({ ..s, access: Some("agy-enterprise") }); Option::None => Option::None } }
+        way => { ..profile_flow_connect(gemini, way), show_key: true, key_label: "API key", submit_label: "验证并添加", uses_line }
+      }
+    }
+    "settings-new-profile-anthropic-ways" | "settings-new-profile-anthropic-ways-token" =>
+    fx_flow_ways(profile_flow_tile("anthropic", "Anthropic", "claude", "anthropic", kind="anthropic-api"), [
+      ("plan", "订阅 · Claude", if fx.claude_token {
+        "Claude Pro / Max，用于运行 Claude Code。可在浏览器中登录，或粘贴 claude setup-token 令牌。"
+      } else {
+        "Claude Pro / Max，用于运行 Claude Code。在浏览器中登录一次。"
+      }),
+      ("key", "API key", "使用 Anthropic 的 API key，按量计费"),
+    ])
+    "settings-new-profile-mistral" => fx_flow_pick(lab=fx_flow_mistral())
+    "settings-new-profile-mistral-ways" =>
+    fx_flow_ways(fx_flow_mistral(), [("plan", "订阅 · Mistral", "Mistral 账号，用于运行 Mistral Vibe。用设备码登录一次。"), ("key", "API key", "使用 Mistral 的 API key，按量计费")])
+    "settings-new-profile-mistral-login" => { ..fx_flow_sign_in(fx_flow_mistral(), "vibe", "Mistral", "mistral"), uses_line: "添加后可用于：Mistral Vibe" }
+    _ if fx.new_login => fx_flow_sign_in(profile_flow_tile("anthropic", "Anthropic", "claude", "anthropic", kind="subscription"), "claude", "Claude", "claude")
+    // (Kimi's, a region and a protocol to choose, the key not typed yet)
+    _ if fx.new_key => {
+      let two = fn(a : String, a_label : String, b : String, b_label : String) {
+        core_bus::Rows::of([core_bus::TypedFlowOption::{ id: a, label: a_label }, core_bus::TypedFlowOption::{ id: b, label: b_label }])
+      }
+      {
+        ..profile_flow_connect(profile_flow_tile("kimi", "Kimi", "", "kimi"), "key"),
+        regions: two("cn", "中国", "global", "国际"),
+        region: Some("cn"),
+        protocols: two("openai", "OpenAI 兼容", "anthropic", "Anthropic 兼容"),
+        protocol: Some("openai"),
+        show_key: true,
+        key_label: "API key",
+        submit_label: "验证并添加",
+      }
+    }
+    "settings-new-profile-hermes" => fx_flow_pick(own=("自定义变量", profile_flow_tile("env-hermes", "Hermes Agent", "hermes", "", kind="env")))
+    "settings-new-profile-colab" => fx_flow_pick(lab=fx_flow_google())
+    "settings-new-profile-acp-pick" => fx_flow_pick(own=("本地", acp))
+    _ => fx_flow_pick()
+  }
+}

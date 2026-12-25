@@ -749,7 +749,7 @@ test "Real new_profile_form_node: protocol A -> B -> A does not swallow second A
   ui::set_view_app(fn(root) {
     let d = fn() {
       let (name, params) = new_profile_flow_ask("ws1/st1", np.form)
-      (core.topic)(name, params).get().value
+      sfbase::profile_flow_of((core.topic)(name, params).get().value)
     }
     new_profile_form_node(root, core, "ws1/st1", np, d, fn(_) { () })
   }, theme=sf::ui_theme_now)

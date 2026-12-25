@@ -1859,7 +1859,7 @@ fn station_env_form(core : settings::Core, address : String) -> String {
 fn station_env_editor_node(k : view::View, core : settings::Core, address : String, field_ : ui::Field, in_row? : Bool) -> Unit {
   let in_row = in_row.unwrap_or(false)
   let form = station_env_form(core, address)
-  let d = fn() { station_part_read(core, address, station_env_form_ask(address, form)).value }
+  let d = fn() { sfbase::agent_env_of(station_part_read(core, address, station_env_form_ask(address, form)).value) }
   let draft = match collections::ordered_map_get_mapkey(env_drafts, address) {
     Some(draft) => draft
     Option::None => {
@@ -1871,7 +1871,7 @@ fn station_env_editor_node(k : view::View, core : settings::Core, address : Stri
   // (the core's words as it says them, while it is not saving)
   let said = fn() {
     match d() {
-      v if (match v { Some(codec::Json::Object(_)) => (!settings::flag(v, "pending")), _ => false }) => Some(settings::text(v, "text"))
+      Some(v) if !v.pending => Some(v.text)
       _ => Option::None
     }
   }
@@ -1908,7 +1908,7 @@ fn station_env_editor_node(k : view::View, core : settings::Core, address : Stri
   // an older acknowledgement never clears or resends a newer value.
   k.reacts(fn() { (draft.pending.get(), d()) }, fn(now) {
     match now {
-      (Some(words), v) if (match v { Some(.Object(_)) => (!settings::flag(v, "pending") && settings::text(v, "text") != words && draft.sent != Some(words)), _ => false }) => {
+      (Some(words), Some(v)) if !v.pending && v.text != words && draft.sent != Some(words) => {
         draft.sent = Some(words)
         station_env_edit(core, address, form, words)
       }
@@ -1922,7 +1922,7 @@ fn station_env_editor_node(k : view::View, core : settings::Core, address : Stri
     let known = signals::untracked(source)
     if known != Some(typed) {
       draft.pending.set(Some(typed))
-      if known is Option::None || settings::flag(signals::untracked(d), "pending") {
+      if known is Option::None || (signals::untracked(d) is Some(v) && v.pending) {
         draft.sent = Option::None
       } else {
         draft.sent = Some(typed)
@@ -1931,7 +1931,6 @@ fn station_env_editor_node(k : view::View, core : settings::Core, address : Stri
     }
   }
   let saving = fn() { settings::is_doing(core, ["agentEnv.form.save"], [("station", address), ("form", form)]) }
-  let read = fn() { d() is Some(codec::Json::Object(_)) && settings::text(d(), "text") == field_.text() }
   k.box(fn(e) {
     sf::style_node(e, fn() { st_editor() }, loc="src/sfpages/station_node.pion@stillfail")
     // (first in its card, a block in its corners: `corner_inset` in, a row's corner, its words on the card's line:
@@ -1943,14 +1942,10 @@ fn station_env_editor_node(k : view::View, core : settings::Core, address : Stri
     |> ignore
     // what is wrong, a line each
     let problems = fn() {
-      if !read() {
-        return []
-      }
       let out : Array[(Int, String, Bool)] = []
-      for i, l in settings::items(d(), "lines") {
-        let lv = Some(l)
-        if settings::text(lv, "problem") != "" {
-          out.push((i + 1, settings::text(lv, "problem"), settings::flag(lv, "error")))
+      if d() is Some(v) && v.text == field_.text() {
+        for i, l in v.lines.items {
+          match l.problem { Some(p) => out.push((i + 1, p, l.error)); Option::None => () }
         }
       }
       out
@@ -1967,7 +1962,7 @@ fn station_env_editor_node(k : view::View, core : settings::Core, address : Stri
     // (its buttons at its foot's end, reaching its foot corners: card_foot's at_end)
     e.box(fn(a) {
       sf::style_node(a, fn() { if in_row { st_env_foot() } else { st_env_foot().then(sf::foot_across(sf::button_height())) } }, loc="src/sfpages/station_node.pion@stillfail")
-      a.show(fn() { settings::flag(d(), "dirty") }, fn(c) {
+      a.show(fn() { d() is Some(v) && v.dirty }, fn(c) {
         sf::button_node(c, fn() { sf::t("common.cancel") }, fn() {
           signals::start_batch()
           draft.pending.set(Option::None)
@@ -1978,10 +1973,7 @@ fn station_env_editor_node(k : view::View, core : settings::Core, address : Stri
         }, tone=.Ghost, loc="src/sfpages/station_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/station_node.pion@stillfail")
-      let can = fn() {
-        let v = d()
-        v is Some(.Object(_)) && settings::flag(v, "dirty") && !settings::flag(v, "pending") && !saving() && read() && sfbase::count(v, "errors") == 0
-      }
+      let can = fn() { d() is Some(v) && v.dirty && !v.pending && !saving() && v.text == field_.text() && v.errors == 0 }
       sf::button_node(a, fn() { sf::t("common.save") }, fn() {
         settings::act(core, sf::t("web-pages.stations.agentEnvSave"), "agentEnv.form.save", settings::obj([("station", settings::str(address)), ("form", settings::str(form))]), done=sf::t("web-pages.profiles.saved"))
       }, tone=.Primary, busy=saving, disabled=fn() { !can() }, loc="src/sfpages/station_node.pion@stillfail")

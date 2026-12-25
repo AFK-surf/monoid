@@ -58,6 +58,10 @@ pub enum TypedView {
   Hub(TypedHubView)
   Doing(TypedDoingView)
   Downloads(TypedDownloadsView)
+  ConnectFlow(TypedConnectFlow)
+  ProfileFlow(TypedProfileFlow)
+  SlackTokens(TypedTokenForm)
+  AgentEnvForm(TypedAgentEnvForm)
   Station(TypedStationView)
   StationPart(TypedStationPartView)
   Handover(TypedHandoverView)
@@ -971,6 +975,10 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Hub(x), TypedView::Hub(y)) => x == y
     (TypedView::Doing(x), TypedView::Doing(y)) => x == y
     (TypedView::Downloads(x), TypedView::Downloads(y)) => x == y
+    (TypedView::ConnectFlow(x), TypedView::ConnectFlow(y)) => x == y
+    (TypedView::ProfileFlow(x), TypedView::ProfileFlow(y)) => x == y
+    (TypedView::SlackTokens(x), TypedView::SlackTokens(y)) => x == y
+    (TypedView::AgentEnvForm(x), TypedView::AgentEnvForm(y)) => x == y
     (TypedView::Station(x), TypedView::Station(y)) => typed_station_same(x, y)
     (TypedView::StationPart(x), TypedView::StationPart(y)) => typed_station_part_same(x, y)
     (TypedView::Handover(x), TypedView::Handover(y)) => typed_handover_same(x, y)

@@ -133,6 +133,7 @@ export const TOPIC_SHAPES: Record<string, Ty> = {
   releases: "ReleasesView",
   connectFlow: "ConnectFlowView",
   slackTokens: "SlackTokensView",
+  profileFlow: { opt: "ProfileFlowView" },
   doing: "DoingView",
   adbShare: "AdbShareView",
   workspaceMarks: "WorkspaceMarksView",

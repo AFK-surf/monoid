@@ -19,9 +19,8 @@ test "Kimi Code lists MAR on supporting stations while Claude subscriptions neve
     ("apiProviders",base_codec::json_arr([item("moonshotai"),item("kimi-code")])),
   ])
   for provider in ["moonshotai","anthropic"] {
-    let draft = base_codec::json_obj([("provider",base_codec::json_str(provider)),("method",base_codec::json_str("plan"))])
-    let view = fm_profile_view("ws/st",draft,overview,false,1,"zh")
-    let uses = cj_string(view,"usesLine").unwrap_or("")
+    let draft = FormProfile::{ value: { ..fm_profile_blank(), provider, method: "plan" }, pending: false, rev: 1 }
+    let uses = fm_profile_view(draft, overview, false, "zh").uses_line
     if !uses.contains("Claude Code") || uses.contains("Monoid Agent Runtime") != (provider == "moonshotai") { panic(provider + uses) }
   }
 }
@@ -33,8 +32,8 @@ test "a key's form says what the station can run now, its own MAR where nothing 
       ("updates",base_codec::json_arr([item("claude",claude),item("codex",false),item("pi",false),item("mar",mar)])),
       ("apiProviders",base_codec::json_arr([item("anthropic",true)])),
     ])
-    let draft = base_codec::json_obj([("provider",base_codec::json_str("anthropic")),("method",base_codec::json_str("key"))])
-    cj_string(fm_profile_view("ws/st",draft,overview,true,1,"en"),"usesLine").unwrap_or("")
+    let draft = FormProfile::{ value: { ..fm_profile_blank(), provider: "anthropic", method: "key" }, pending: false, rev: 1 }
+    fm_profile_view(draft, overview, true, "en").uses_line
   }
   if !said(false,true).contains("Monoid Agent Runtime") || said(false,true).contains("Claude Code") { panic(said(false,true)) }
   if !said(true,true).contains("Claude Code") || said(true,true).contains("Pi") { panic(said(true,true)) }

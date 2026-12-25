@@ -1,27 +1,11 @@
-// The Telegram path of the connection wizard, 1:1 with `client/core-ts/src/forms.ts` (`telegramBlank`, `TELEGRAM_TOKEN`,
-// `telegramPairingOf`, `telegramPairingIn`, `telegramPairingQr`, `telegramView`): its blank, the token's shape, the pairing code as the station says it and the
-// path as drawn. The wizard (`forms_connect.pion`) calls them; nothing here moves it between steps.
+// The Telegram path of the connection wizard, 1:1 with `client/core-ts/src/forms.ts` (`TELEGRAM_TOKEN`,
+// `telegramPairingOf`, `telegramPairingIn`, `telegramPairingQr`, `telegramView`): the token's shape, the pairing code as
+// the station says it and the path as drawn. The wizard (`forms_connect.pion`) calls them; nothing here moves it between
+// steps.
 
 import "base_codec"
 import "core_bus"
 import "i18n"
-
-/// `telegramBlank`.
-fn fm_telegram_blank() -> base_codec::Json {
-  base_codec::json_obj([
-    ("token", base_codec::json_str("")),
-    ("checked", base_codec::Json::Null),
-    ("identity", base_codec::Json::Null),
-    ("webhook", base_codec::Json::Null),
-    ("takeOver", base_codec::json_bool(false)),
-    ("errors", base_codec::json_arr([])),
-    ("creating", base_codec::json_bool(false)),
-    ("error", base_codec::Json::Null),
-    ("connect", base_codec::Json::Null),
-    ("pairing", base_codec::Json::Null),
-    ("pairingSeen", base_codec::json_bool(false)),
-  ])
-}
 
 /// `TELEGRAM_TOKEN`: `/^[0-9]{5,20}:[A-Za-z0-9_-]{30,64}$/`, what BotFather hands out.
 fn fm_telegram_token_ok(s : String) -> Bool {
@@ -39,93 +23,79 @@ fn fm_telegram_token_ok(s : String) -> Bool {
   rest.length() >= 30 && rest.length() <= 64 && fm_token_chars(rest)
 }
 
-/// `telegramPairingOf`: a Telegram connect's pairing code as the station says it (the overview), else as it was last
-/// given: only until an overview has shown that code once (`pairingSeen`, set as the flow hears of an overview), for a
-/// code the station let go of (used, cancelled, replaced) is not one to show again.
-fn fm_telegram_pairing_of(overview : base_codec::Json, tg : base_codec::Json) -> base_codec::Json {
-  let said = fm_telegram_pairing_in(overview, tg)
-  if !cj_none(said) {
-    return said
+/// `pairingOf`: a pairing code as the station says it, none where `p` has no code of a connect.
+fn fm_pairing_of(p : base_codec::Json) -> Option[core_bus::TypedTelegramPairing] {
+  match (cj_string(p, "connect"), cj_string(p, "code")) {
+    (Some(connect), Some(code)) => Some(core_bus::TypedTelegramPairing::{ connect, code, link: fm_str(p, "link"), expires_at: fm_u64(cj_at(p, "expiresAt")).unwrap_or(0L) })
+    _ => None
   }
-  if cj_string(tg, "connect").is_some() && !cj_true(tg, "pairingSeen") {
-    return cj_at(tg, "pairing")
-  }
-  base_codec::Json::Null
 }
 
-/// `telegramPairingIn`: the code the overview has for the connect.
-pub fn fm_telegram_pairing_in(overview : base_codec::Json, tg : base_codec::Json) -> base_codec::Json {
-  let id = match cj_string(tg, "connect") {
-    Some(i) => i
-    None => return base_codec::Json::Null
+/// `telegramPairingIn`: the code the overview has for connect `id`.
+pub fn fm_telegram_pairing_in(overview : base_codec::Json, id : Option[String]) -> Option[core_bus::TypedTelegramPairing] {
+  guard id is Some(_) else { return None }
+  for p in cj_arr(overview, "telegramPairings") {
+    if cj_string(p, "connect") == id { return fm_pairing_of(p) }
   }
-  let ps = cj_arr(overview, "telegramPairings")
-  for i in 0..<ps.length() {
-    if cj_string(ps[i], "connect") == Some(id) {
-      return ps[i]
-    }
+  None
+}
+
+/// `telegramPairingOf`: a Telegram connect's pairing code as the station says it (the overview), else as it was last
+/// `given`: only until an overview has shown that code once (`seen`, set as the flow hears of an overview), for a code
+/// the station let go of (used, cancelled, replaced) is not one to show again.
+fn fm_telegram_pairing_of(overview : base_codec::Json, id : Option[String], given : Option[core_bus::TypedTelegramPairing], seen : Bool) -> Option[core_bus::TypedTelegramPairing] {
+  match fm_telegram_pairing_in(overview, id) {
+    None if id is Some(_) && !seen => given
+    said => said
   }
-  base_codec::Json::Null
+}
+
+/// `ConnectFlows.#heldBy`: whether the overview held now already has the code the station just gave for the connect (it
+/// came while the call was out, when the flow heard of none): then the code is the station's from the start, and one it
+/// lets go of is not shown again.
+fn fm_pairing_held(overview : base_codec::Json, id : Option[String], given : Option[core_bus::TypedTelegramPairing]) -> Bool {
+  match (given, fm_telegram_pairing_in(overview, id)) {
+    (Some(a), Some(b)) => a.code == b.code
+    _ => false
+  }
 }
 
 /// The pairing code the overview has for connect `id`, with its link as a QR code (none where it has no link).
 pub fn connect_pairing(overview : base_codec::Json, id : String) -> Option[(core_bus::TypedTelegramPairing, Option[core_bus::TypedQrCode])] {
-  let p = fm_telegram_pairing_in(overview, base_codec::json_obj([("connect", base_codec::json_str(id))]))
-  if !cj_is_obj(p) { return None }
-  let link = cj_string(p, "link").unwrap_or("")
-  let pairing = core_bus::TypedTelegramPairing::{ connect: id, code: cj_string(p, "code").unwrap_or(""), link, expires_at: fm_u64(cj_at(p, "expiresAt")).unwrap_or(0L) }
-  Some((pairing, if link != "" { qr_code_of(link) } else { None }))
+  guard fm_telegram_pairing_in(overview, Some(id)) is Some(p) else { return None }
+  Some((p, if p.link != "" { qr_code_of(p.link) } else { None }))
 }
 
-/// `telegramPairingQr`: a pairing code's link as a QR code (`qr`, `qr_code` or its memo), none where it has no link.
-pub fn telegram_pairing_qr(pairing : base_codec::Json, qr : (String) -> Option[base_codec::Json]) -> Option[base_codec::Json] {
-  match cj_string(pairing, "link") {
-    Some(link) => if link.length() > 0 { qr(link) } else { None }
-    None => None
-  }
+/// `telegramPairingQr`: a pairing code's link as a QR code, none where it has no link.
+pub fn telegram_pairing_qr(pairing : base_codec::Json) -> Option[base_codec::Json] {
+  let link = fm_str(pairing, "link")
+  if link != "" { qr_code(link) } else { None }
 }
 
 /// `telegramView`: the Telegram path as drawn (`qr`: the pairing code's link as a QR code).
-fn fm_telegram_view(w : base_codec::Json, overview : base_codec::Json, pending : Bool, qr : (String) -> Option[base_codec::Json], lang : String) -> base_codec::Json {
-  let token = fm_str(w, "token")
-  let trimmed = fm_trim(token)
+fn fm_telegram_view(d : FormFlow, overview : base_codec::Json, qr : (String) -> Option[core_bus::TypedQrCode], lang : String) -> core_bus::TypedTelegramFlow {
+  let t = d.value.telegram
+  let trimmed = fm_trim(t.token)
   let shaped = fm_telegram_token_ok(trimmed)
-  let checked = cj_string(w, "checked") == Some(trimmed) && shaped
-  let made = cj_string(w, "connect").is_some()
-  let errors = if checked { cj_arr(w, "errors") } else { [] }
-  let mut users : Array[base_codec::Json] = []
+  let checked = shaped && d.telegram_checked == Some(trimmed)
+  let made = t.connect is Some(_)
+  let mut users = t.users
   if made {
-    let cs = cj_arr(overview, "connects")
-    for i in 0..<cs.length() {
-      if cj_eq(cj_at(cs[i], "id"), cj_at(w, "connect")) {
-        users = cj_arr(cj_at(cs[i], "telegram"), "users")
-        break
-      }
+    for c in cj_arr(overview, "connects") {
+      if cj_string(c, "id") == t.connect { users = fm_telegram_users(cj_at(c, "telegram")) }
     }
   }
-  let out : Array[(String, base_codec::Json)] = [
-    ("token", base_codec::json_str(token)),
-    ("canVerify", base_codec::json_bool(!pending && shaped)),
-    ("tokenError", if trimmed.length() > 0 && !shaped { base_codec::json_str(i18n::tr(lang, "core-misc.connect.telegram.badToken")) } else { base_codec::Json::Null }),
-    ("verified", base_codec::json_bool(checked && !cj_none(cj_at(w, "identity")) && errors.length() == 0)),
-    ("webhook", if checked { cj_at(w, "webhook") } else { base_codec::Json::Null }),
-    ("takeOver", base_codec::json_bool(cj_true(w, "takeOver"))),
-    ("errors", base_codec::json_arr(errors)),
-    ("creating", base_codec::json_bool(cj_true(w, "creating"))),
-    ("error", cj_at(w, "error")),
-    ("connect", cj_at(w, "connect")),
-    ("users", base_codec::json_arr(users)),
-  ]
-  if (checked || made) && !cj_none(cj_at(w, "identity")) {
-    out.push(("identity", cj_at(w, "identity")))
+  let pairing = fm_telegram_pairing_of(overview, t.connect, t.pairing, d.pairing_seen)
+  {
+    ..t,
+    can_verify: !d.pending && shaped,
+    token_error: if trimmed != "" && !shaped { Some(i18n::tr(lang, "core-misc.connect.telegram.badToken")) } else { None },
+    verified: checked && t.identity is Some(_) && t.errors.items.length() == 0,
+    identity: if checked || made { t.identity } else { None },
+    webhook: if checked { t.webhook } else { None },
+    errors: if checked { t.errors } else { core_bus::Rows::of([]) },
+    pairing,
+    qr: match pairing { Some(p) if p.link != "" => qr(p.link); _ => None },
+    users,
   }
-  let pairing = fm_telegram_pairing_of(overview, w)
-  if !cj_none(pairing) {
-    out.push(("pairing", pairing))
-  }
-  match telegram_pairing_qr(pairing, qr) {
-    Some(code) => out.push(("qr", code))
-    None => ()
-  }
-  base_codec::json_obj(out)
 }

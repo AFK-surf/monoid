@@ -1,0 +1,319 @@
+// The `connectFlow` topic as the core holds it and makes it and the app and the terminal read it, whole
+// (`view_pipe.pion`): one connect being added, its draft and where its wizard stands. Its JSON's names are
+// `shared/shapes/connect.ts`' own. It carries what a person typed (tokens too), so nothing keeps it.
+
+import "json"
+
+/// The groups of permissions a Slack app is made with, each on or not, in their order.
+#derive(Eq)
+pub struct TypedSlackGroups {
+  pub items : ImmArray[(String, Bool)]
+}
+
+pub impl json::WriteJson for TypedSlackGroups {
+  fn write_json(self : TypedSlackGroups, sb : StringBuilder) -> Unit {
+    sb.write_char('{')
+    for i in 0..<self.items.length() {
+      if i > 0 { sb.write_char(',') }
+      json::write_json_string(sb, self.items[i].0)
+      sb.write_string(if self.items[i].1 { ":true" } else { ":false" })
+    }
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedSlackGroups {
+  fn read_json(r : json::Reader) -> Result[TypedSlackGroups, json::DecodeError] {
+    r.begin_object()?
+    let items : Array[(String, Bool)] = []
+    while r.next_key()? {
+      let k = r.key()
+      items.push((k, json::at_key(r.read_bool(), k)?))
+    }
+    Ok(TypedSlackGroups::{ items: items.take_imm() })
+  }
+}
+
+/// A Slack app's look and permissions.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedSlackAppSettings {
+  #json(default = "")
+  pub name : String
+  #json(default = "")
+  pub display_name : String
+  #json(default = "")
+  pub description : String
+  #json(default = "")
+  pub long_description : String
+  #json(default = "")
+  pub background_color : String
+  #json(default = TypedSlackGroups::{ items: ImmArray::new() })
+  pub groups : TypedSlackGroups
+}
+
+/// `name`'s app with nothing said of it.
+pub fn TypedSlackAppSettings::of(name : String) -> TypedSlackAppSettings {
+  TypedSlackAppSettings::{ name, display_name: name, description: "", long_description: "", background_color: "", groups: TypedSlackGroups::{ items: ImmArray::new() } }
+}
+
+/// A group of a Slack app's permissions as its form shows it; `admin`: what Slack's admins must allow.
+#derive(Eq, Json)
+pub struct TypedSlackGroupWord {
+  pub id : String
+  pub label : String
+  pub tip : String
+  pub fixed : Bool
+  pub admin : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedSlackSection {
+  pub title : String
+  pub groups : Rows[TypedSlackGroupWord]
+}
+
+/// Whose configuration token a Slack workspace's is.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedSlackTokenOwner {
+  pub team_domain : Option[String]
+  pub team_icon : Option[String]
+  pub user : String
+  pub email : Option[String]
+  pub image : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedSlackTeam {
+  pub team_id : String
+  pub name : String
+  pub owner : Option[TypedSlackTokenOwner]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedSlackLinks {
+  pub install : String
+  pub app_token : String
+  pub oauth : String
+}
+
+/// The Slack app this wizard made: `install`, the link that installs it through Slack's OAuth.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedFlowSlackApp {
+  pub team : Option[String]
+  pub links : TypedSlackLinks
+  pub install : Option[String]
+  pub state : Option[String]
+  pub installed : Bool
+  pub installed_team : Option[String]
+}
+
+/// A bot being made by scanning `url`; its `state` as its station follows it.
+#derive(Eq, Json)
+pub struct TypedFlowScan {
+  pub url : String
+  pub state : String
+}
+
+#derive(Eq, Json)
+pub struct TypedBotTenant {
+  pub name : String
+}
+
+/// Whose bot a verified app or token is.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedBotIdentity {
+  pub bot_name : Option[String]
+  pub username : Option[String]
+  pub tenant : Option[TypedBotTenant]
+}
+
+/// `connect`: the connect made, once it is.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedFeishuFlow {
+  pub way : String
+  pub app_id : String
+  pub app_secret : String
+  pub lark : Bool
+  pub can_verify : Bool
+  pub verified : Bool
+  pub identity : Option[TypedBotIdentity]
+  pub errors : Rows[String]
+  pub registration : Option[TypedFlowScan]
+  pub qr : Option[TypedQrCode]
+  pub state_text : Option[String]
+  pub failed : Bool
+  pub creating : Bool
+  pub error : Option[String]
+  pub connect : Option[String]
+}
+
+/// `rebind`: the connect whose WeChat is bound again.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedWeixinFlow {
+  pub rebind : Option[String]
+  pub code : String
+  pub needs_verify : Bool
+  pub can_verify : Bool
+  pub registration : Option[TypedFlowScan]
+  pub qr : Option[TypedQrCode]
+  pub state_text : Option[String]
+  pub failed : Bool
+  pub creating : Bool
+  pub error : Option[String]
+  pub connect : Option[String]
+}
+
+/// `webhook`: what the bot sends to now, removed as `take_over` allows it.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedTelegramFlow {
+  pub token : String
+  pub can_verify : Bool
+  pub token_error : Option[String]
+  pub verified : Bool
+  pub identity : Option[TypedBotIdentity]
+  pub webhook : Option[String]
+  pub take_over : Bool
+  pub errors : Rows[String]
+  pub creating : Bool
+  pub error : Option[String]
+  pub connect : Option[String]
+  pub pairing : Option[TypedTelegramPairing]
+  pub qr : Option[TypedQrCode]
+  pub users : Rows[TypedTelegramUser]
+}
+
+#derive(Eq, Json)
+pub struct TypedCommaFlow {
+  pub line : String
+  pub ready : Bool
+  pub error : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedGroupFlow {
+  pub server : String
+  pub relays : String
+  pub code : String
+  pub bot_name : String
+  pub server_error : Option[String]
+  pub relays_error : Option[String]
+  pub code_error : Option[String]
+  pub ready : Bool
+  pub error : Option[String]
+}
+
+/// One connect being added. `no_models`: its station has no model to run it on; `both_runtimes`: the model picked runs
+/// on more than one.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedConnectFlow {
+  #json(default = "")
+  pub step : String
+  #json(default = "")
+  pub title : String
+  #json(default = "")
+  pub back : String
+  #json(default = 0)
+  pub number : Int
+  #json(default = 0)
+  pub total : Int
+  #json(default = false)
+  pub adding : Bool
+  #json(default = false)
+  pub getting_token : Bool
+  #json(default = TypedSlackAppSettings::of(""))
+  pub settings : TypedSlackAppSettings
+  pub icon_error : Option[String]
+  #json(default = "")
+  pub config : String
+  #json(default = false)
+  pub config_ready : Bool
+  pub config_error : Option[String]
+  #json(default = "multi-session")
+  pub mode : String
+  #json(default = true)
+  pub require_mention : Bool
+  #json(default = false)
+  pub threads : Bool
+  #json(default = false)
+  pub can_make : Bool
+  #json(default = false)
+  pub can_create : Bool
+  #json(default = false)
+  pub no_models : Bool
+  #json(default = false)
+  pub both_runtimes : Bool
+  pub team : Option[String]
+  #json(default = Rows::of([]))
+  pub teams : Rows[TypedSlackTeam]
+  pub chosen : Option[TypedSlackTeam]
+  pub made : Option[TypedFlowSlackApp]
+  pub platform : Option[String]
+  #json(default = Rows::of([]))
+  pub platforms : Rows[String]
+  #json(default = TypedFeishuFlow::blank())
+  pub feishu : TypedFeishuFlow
+  #json(default = TypedWeixinFlow::blank())
+  pub weixin : TypedWeixinFlow
+  #json(default = TypedTelegramFlow::blank())
+  pub telegram : TypedTelegramFlow
+  #json(default = TypedCommaFlow::{ line: "", ready: false, error: None })
+  pub comma : TypedCommaFlow
+  #json(default = TypedGroupFlow::blank())
+  pub group : TypedGroupFlow
+  pub mode_words : Option[TypedModeWords]
+  #json(default = Rows::of([]))
+  pub sections : Rows[TypedSlackSection]
+}
+
+pub fn TypedFeishuFlow::blank() -> TypedFeishuFlow {
+  TypedFeishuFlow::{
+    way: "scan", app_id: "", app_secret: "", lark: false, can_verify: false, verified: false, identity: None,
+    errors: Rows::of([]), registration: None, qr: None, state_text: None, failed: false, creating: false, error: None,
+    connect: None,
+  }
+}
+
+pub fn TypedWeixinFlow::blank() -> TypedWeixinFlow {
+  TypedWeixinFlow::{
+    rebind: None, code: "", needs_verify: false, can_verify: false, registration: None, qr: None, state_text: None,
+    failed: false, creating: false, error: None, connect: None,
+  }
+}
+
+pub fn TypedTelegramFlow::blank() -> TypedTelegramFlow {
+  TypedTelegramFlow::{
+    token: "", can_verify: false, token_error: None, verified: false, identity: None, webhook: None, take_over: false,
+    errors: Rows::of([]), creating: false, error: None, connect: None, pairing: None, qr: None, users: Rows::of([]),
+  }
+}
+
+pub fn TypedGroupFlow::blank() -> TypedGroupFlow {
+  TypedGroupFlow::{
+    server: "", relays: "", code: "", bot_name: "", server_error: None, relays_error: None, code_error: None,
+    ready: false, error: None,
+  }
+}
+
+/// A wizard on no step yet, nothing typed.
+pub fn TypedConnectFlow::blank() -> TypedConnectFlow {
+  TypedConnectFlow::{
+    step: "", title: "", back: "", number: 0, total: 0, adding: false, getting_token: false,
+    settings: TypedSlackAppSettings::of(""), icon_error: None, config: "", config_ready: false, config_error: None,
+    mode: "multi-session", require_mention: true, threads: false, can_make: false, can_create: false, no_models: false,
+    both_runtimes: false, team: None, teams: Rows::of([]), chosen: None, made: None, platform: None,
+    platforms: Rows::of([]), feishu: TypedFeishuFlow::blank(), weixin: TypedWeixinFlow::blank(),
+    telegram: TypedTelegramFlow::blank(), comma: TypedCommaFlow::{ line: "", ready: false, error: None },
+    group: TypedGroupFlow::blank(), mode_words: None, sections: Rows::of([]),
+  }
+}

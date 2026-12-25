@@ -88,6 +88,10 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::Hub(_)) => "hub;" + head.stringify()
     Some(core_bus::TypedView::Doing(_)) => "doing;" + head.stringify()
     Some(core_bus::TypedView::Downloads(_)) => "downloads;" + head.stringify()
+    Some(core_bus::TypedView::ConnectFlow(_)) => "connectFlow;" + head.stringify()
+    Some(core_bus::TypedView::ProfileFlow(_)) => "profileFlow;" + head.stringify()
+    Some(core_bus::TypedView::SlackTokens(_)) => "slackTokens;" + head.stringify()
+    Some(core_bus::TypedView::AgentEnvForm(_)) => "agentEnvForm;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }

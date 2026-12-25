@@ -478,88 +478,31 @@ fn fm_sign_in_of(runtime : String, access : String, service : String, plan : Str
 }
 
 /// `installView`: a runtime the station does not have, installing it there as its updates say it stands, and whether
-/// the viewer may (`manages`); none from a station older than its updates.
-fn fm_install_view(runtime : String, updates : Array[base_codec::Json], manages : Bool, lang : String) -> Option[base_codec::Json] {
-  let mut found : Option[base_codec::Json] = None
-  for i in 0..<updates.length() {
-    if cj_string(updates[i], "id") == Some(runtime) {
-      found = Some(updates[i])
-      break
-    }
+/// the viewer may (`manages`); none where it is there, or its station is older than its updates.
+fn fm_install_view(runtime : String, updates : Array[base_codec::Json], manages : Bool, lang : String) -> Option[core_bus::TypedInstall] {
+  let mut found = base_codec::Json::Null
+  for u in updates {
+    if cj_string(u, "id") == Some(runtime) { found = u; break }
   }
-  let v = match found {
-    Some(x) => x
-    None => return None
+  let v = found
+  let state = cj_string(v, "state")
+  if cj_none(v) || (state != Some("updating") && cj_true(v, "installed")) { return None }
+  let name = cj_text(v, "name").unwrap_or(runtime_label(runtime))
+  let said = fn(state : String, title : String) {
+    core_bus::TypedInstall::{ runtime, state, title, detail: None, note: None, action: None, percent: None }
   }
-  let name = match cj_text(v, "name") {
-    Some(n) => n
-    None => runtime_label(runtime)
-  }
-  if cj_string(v, "state") == Some("updating") {
-    let percent = fm_u64(cj_at(v, "percent"))
-    let fields : Array[(String, base_codec::Json)] = [
-      ("runtime", base_codec::json_str(runtime)),
-      ("state", base_codec::json_str("installing")),
-      ("title", base_codec::json_str(i18n::tr(lang, "core-views.install.installing", [("name", name)]))),
-    ]
-    match percent {
-      Some(p) => {
-        match cj_text(v, "progress") {
-          Some(step) => fields.push(("note", base_codec::json_str(step)))
-          None => ()
-        }
-        fields.push(("percent", base_codec::json_int64(p)))
-      }
-      None => ()
-    }
-    return Some(base_codec::json_obj(fields))
-  }
-  if cj_true(v, "installed") {
-    return Some(base_codec::json_obj([
-      ("runtime", base_codec::json_str(runtime)),
-      ("state", base_codec::json_str("installed")),
-      ("title", base_codec::json_str(i18n::tr(lang, "core-views.install.installed", [("name", name)]))),
-    ]))
+  if state == Some("updating") {
+    let percent = match fm_u64(cj_at(v, "percent")) { Some(p) => Some(p.to_double()); None => None }
+    return Some({ ..said("installing", i18n::tr(lang, "core-views.install.installing", [("name", name)])), note: if percent is Some(_) { cj_text(v, "progress") } else { None }, percent })
   }
   let can = manages && cj_true(v, "updatable")
-  if cj_string(v, "state") == Some("failed") {
-    let fields : Array[(String, base_codec::Json)] = [
-      ("runtime", base_codec::json_str(runtime)),
-      ("state", base_codec::json_str("failed")),
-      ("title", base_codec::json_str(i18n::tr(lang, "core-views.install.failed", [("name", name)]))),
-    ]
-    match cj_text(v, "message") {
-      Some(why) => fields.push(("detail", base_codec::json_str(why)))
-      None => ()
-    }
-    if can {
-      fields.push(("action", base_codec::json_str(i18n::tr(lang, "core-views.install.retry"))))
-    }
-    return Some(base_codec::json_obj(fields))
+  if state == Some("failed") {
+    return Some({ ..said("failed", i18n::tr(lang, "core-views.install.failed", [("name", name)])), detail: cj_text(v, "message"), action: if can { Some(i18n::tr(lang, "core-views.install.retry")) } else { None } })
   }
-  let title = i18n::tr(lang, "core-views.install.missing", [("name", name)])
-  if can {
-    return Some(base_codec::json_obj([
-      ("runtime", base_codec::json_str(runtime)),
-      ("state", base_codec::json_str("missing")),
-      ("title", base_codec::json_str(title)),
-      ("action", base_codec::json_str(i18n::tr(lang, "core-views.install.action"))),
-    ]))
-  }
-  let why = match cj_text(v, "note") {
-    Some(n) => Some(n)
-    None => if manages { None } else { Some(i18n::tr(lang, "core-views.install.managers_only")) }
-  }
-  let fields : Array[(String, base_codec::Json)] = [
-    ("runtime", base_codec::json_str(runtime)),
-    ("state", base_codec::json_str("missing")),
-    ("title", base_codec::json_str(title)),
-  ]
-  match why {
-    Some(w) => fields.push(("note", base_codec::json_str(w)))
-    None => ()
-  }
-  Some(base_codec::json_obj(fields))
+  let missing = said("missing", i18n::tr(lang, "core-views.install.missing", [("name", name)]))
+  if can { return Some({ ..missing, action: Some(i18n::tr(lang, "core-views.install.action")) }) }
+  let why = cj_text(v, "note")
+  Some({ ..missing, note: if why is Some(_) || manages { why } else { Some(i18n::tr(lang, "core-views.install.managers_only")) } })
 }
 
 /// `u64`: a whole number not below zero.
@@ -653,7 +596,7 @@ fn fm_slack_group_words(g : String, lang : String) -> (String, String, Option[St
 }
 
 /// `slackSections`: a Slack app's permissions as its form shows them, in sections.
-fn fm_slack_sections(lang : String) -> base_codec::Json {
+fn fm_slack_sections(lang : String) -> core_bus::Rows[core_bus::TypedSlackSection] {
   let sections : Array[(String, Array[String])] = [
     ("messages", ["base", "public", "dm", "customize", "reactions"]),
     ("channels", ["channels", "topics", "connect"]),
@@ -661,27 +604,15 @@ fn fm_slack_sections(lang : String) -> base_codec::Json {
     ("people", ["people", "usergroups", "search"]),
     ("other", ["extras", "more"]),
   ]
-  let out : Array[base_codec::Json] = []
-  for i in 0..<sections.length() {
-    let (section, groups) = sections[i]
-    let gs : Array[base_codec::Json] = []
-    for j in 0..<groups.length() {
-      let g = groups[j]
-      let (label, description, admin) = fm_slack_group_words(g, lang)
-      let tip = match admin {
-        Some(a) => description + " " + a
-        None => description
-      }
-      gs.push(base_codec::json_obj([
-        ("id", base_codec::json_str(g)),
-        ("label", base_codec::json_str(label)),
-        ("description", base_codec::json_str(description)),
-        ("admin", cj_opt_str(admin)),
-        ("tip", base_codec::json_str(tip)),
-        ("fixed", base_codec::json_bool(g == "base")),
-      ]))
+  let out : Array[core_bus::TypedSlackSection] = []
+  for section in sections {
+    let groups : Array[core_bus::TypedSlackGroupWord] = []
+    for id in section.1 {
+      let (label, description, admin) = fm_slack_group_words(id, lang)
+      let tip = match admin { Some(a) => description + " " + a; None => description }
+      groups.push(core_bus::TypedSlackGroupWord::{ id, label, tip, fixed: id == "base", admin })
     }
-    out.push(base_codec::json_obj([("title", base_codec::json_str(fm_slack_section_title(section, lang))), ("groups", base_codec::json_arr(gs))]))
+    out.push(core_bus::TypedSlackSection::{ title: fm_slack_section_title(section.0, lang), groups: core_bus::Rows::of(groups) })
   }
-  base_codec::json_arr(out)
+  core_bus::Rows::of(out)
 }
