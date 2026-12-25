@@ -205,9 +205,10 @@ fn runtime_wire_view(sub : RuntimeSub, ev : protocol::CoreEvent) -> protocol::Co
     protocol::CoreEvent::View(vid, now) if !typed_chats_bus_on(sub) && protocol::wire_delta_view(sub.topic.name, sub.keyed) =>
     match (sub.wire_from, sub.last_val) {
       (Some(prev), Some(v)) if physical_equal(prev, now) => protocol::CoreEvent::Value(vid, v, None)
-      _ => {
+      (prev, last) => {
+        let prev_pair = match (prev, last) { (Some(p), Some(v)) => Some((p, v)); _ => None }
         sub.wire_from = Some(now)
-        protocol::CoreEvent::Value(vid, protocol::view_as_json(now), None)
+        protocol::CoreEvent::Value(vid, protocol::view_as_json_from(prev_pair, now), None)
       }
     }
     other => other
