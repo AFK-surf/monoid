@@ -29,6 +29,8 @@ const RESULT_CHARS = 64 * 1024
 const LEAVE_MS = 1000
 /// The most of a transcript's first line read (the session's id and directory).
 const HEAD_BYTES = 64 * 1024
+/// SQLite's code for a lock another process has.
+const SQLITE_BUSY = 5
 
 /// A model as the station names one, `id` or `id[param=value,…]` (Cursor's own way of writing a variant), as the SDK
 /// takes it.
@@ -109,6 +111,7 @@ async function main() {
   /// however the process ends.
   let lock = null
   let lockFile = null
+  let unlockable = false
   /// Whether the process is ending: a turn it cancels then was cut by that, not stopped by a person, so its end is not
   /// said or kept.
   let leaving = false
@@ -145,7 +148,9 @@ async function main() {
     write({ ev: 'message', message: out })
   }
 
-  /// Whether no other process has this agent: the lock on it held here, or taken now.
+  /// Whether no other process has this agent: the lock on it held here, or taken now. False too where there is no lock
+  /// to take, which is no other process's doing: why is said on stderr, once. (Node's own SQLite, 22.13 on: the SDK
+  /// keeps its store with it and opens no agent without it.)
   const alone = async () => {
     if (lock !== null) return true
     let db = null
@@ -155,10 +160,14 @@ async function main() {
       db.exec('PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE')
       lock = db
       return true
-    } catch {
+    } catch (error) {
       try {
         db?.close()
       } catch {}
+      if ((error?.errcode & 0xff) !== SQLITE_BUSY && !unlockable) {
+        unlockable = true
+        process.stderr.write(`cursor-bridge: no lock on the session, so a run left by a killed process stays: ${String(error?.message ?? error).split('\n', 1)[0]}\n`)
+      }
       return false
     }
   }
@@ -267,6 +276,8 @@ async function main() {
   // The station closing stdin or ending the process: its run is cancelled first, so the SDK's store has none under way.
   const leave = async (code) => {
     if (leaving) return
+    // (what the turn said so far is kept)
+    flush()
     leaving = true
     // timer: a deadline (the SDK's cancel is not waited for past it)
     const late = new Promise((done) => setTimeout(done, LEAVE_MS))

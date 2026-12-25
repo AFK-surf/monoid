@@ -39,12 +39,15 @@ function place() {
 type Place = ReturnType<typeof place>;
 
 /// A bridge process: `ask` its answer to a request, `said` the first line it says that `is` holds of, gone or to come.
-function bridgeOn(at: Place) {
-  const child = spawn(process.execPath, [bridge], {
-    stdio: ["pipe", "pipe", "ignore"],
+function bridgeOn(at: Place, o: { flags?: string[] } = {}) {
+  const child = spawn(process.execPath, [...(o.flags ?? []), bridge], {
+    stdio: ["pipe", "pipe", "pipe"],
     env: { ...process.env, CURSOR_API_KEY: "k", FAKE_DUMP: at.dump, STILLFAIL_CURSOR_SDK: join(here, "fake", "cursor-sdk"), STILLFAIL_CURSOR_HOME: join(at.sessions, "home"), STILLFAIL_MCP_TOKEN: "t" },
   });
   children.push(child);
+  let err = "";
+  child.stderr!.on("data", (d) => (err += d));
+  const closed = once(child, "close");
   const lines: any[] = [];
   const waiting = new Set<() => void>();
   let over = false;
@@ -81,12 +84,17 @@ function bridgeOn(at: Place) {
   const open = (more: object = {}) => ask("open", { cwd: at.cwd, mcpUrl: "http://127.0.0.1:1/mcp", rules: at.root, sessions: at.sessions, ...more });
   const text = (t: string) => said((m) => m.message?.type === "assistant" && m.message.message.content[0].text === t);
   const exited = once(child, "exit") as Promise<[number | null, string | null]>;
-  return { child, lines, ask, open, said, text, exited, end: () => said((m) => m.ev === "end") };
+  /// What it said on stderr of its lock, once it is gone.
+  const lockWords = async () => {
+    await closed;
+    return err.split("\n").filter((l) => l.startsWith("cursor-bridge:"));
+  };
+  return { child, lines, ask, open, said, text, exited, lockWords, end: () => said((m) => m.ev === "end") };
 }
 
 /// A turn under way (`prompt`) in a session of its own, its first words said.
-async function working(at: Place, prompt = "hold") {
-  const b = bridgeOn(at);
+async function working(at: Place, prompt = "hold", o: Parameters<typeof bridgeOn>[1] = {}) {
+  const b = bridgeOn(at, o);
   const { session } = await b.open();
   await b.ask("prompt", { text: prompt });
   await b.text("ing");
@@ -124,17 +132,35 @@ describe("the Cursor program between two processes of one agent", { concurrency:
     await b.exited;
     assert.equal((await other.ask("prompt", { text: "say:mine" })).error, undefined);
     assert.equal((await other.end()).status, "finished");
+    other.child.stdin!.end();
+    assert.deepEqual(await other.lockWords(), [], "a lock another process has is nothing to tell of");
+  });
+
+  test("with no lock to take (a Node with no SQLite), a run left is never replaced, and why is said once", async () => {
+    const at = place();
+    const { b, session } = await working(at, "hold", { flags: ["--no-experimental-sqlite"] });
+    b.child.kill("SIGKILL");
+    await b.exited;
+    const next = bridgeOn(at, { flags: ["--no-experimental-sqlite"] });
+    await next.open({ resume: session });
+    for (let i = 0; i < 2; i++) assert.match((await next.ask("prompt", { text: "say:back" })).error, /already has active run/);
+    assert.ok(!at.dumped().some((l) => l.local?.force === true), "never put aside");
+    next.child.stdin!.end();
+    const words = await next.lockWords();
+    assert.equal(words.length, 1, words.join("\n"));
+    assert.match(words[0]!, /no lock on the session.*node:sqlite/);
   });
 
   for (const how of ["its stdin closed", "SIGTERM"] as const) {
-    test(`told to end during a turn (${how}): the run is cancelled in the SDK's store, no end of the turn said or kept`, { skip: how === "SIGTERM" && process.platform === "win32" ? "no SIGTERM to a process on Windows" : false }, async () => {
+    test(`told to end during a turn (${how}): the run is cancelled in the SDK's store, what it said kept, no end of the turn said or kept`, { skip: how === "SIGTERM" && process.platform === "win32" ? "no SIGTERM to a process on Windows" : false }, async () => {
       const at = place();
       const { b, session } = await working(at);
       if (how === "SIGTERM") b.child.kill("SIGTERM");
       else b.child.stdin!.end();
       assert.deepEqual(await b.exited, [how === "SIGTERM" ? 143 : 0, null]);
       assert.ok(!b.lines.some((m) => m.ev === "end"), "a turn cut is not one a person stopped");
-      assert.ok(!readFileSync(join(at.sessions, `${session}.jsonl`), "utf8").includes('"type":"end"'));
+      const kept = readFileSync(join(at.sessions, `${session}.jsonl`), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+      assert.deepEqual(kept.map((l) => [l.type, l.text]), [["session", undefined], ["user", "hold"], ["assistant", "waiting"]]);
       const next = bridgeOn(at);
       await next.open({ resume: session });
       assert.equal((await next.ask("prompt", { text: "say:back" })).error, undefined);
