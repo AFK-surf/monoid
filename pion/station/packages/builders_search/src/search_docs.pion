@@ -185,6 +185,9 @@ pub struct ReadingStepper {
   first_jobs : SearchFilter
   next_jobs : SearchFilter
   mut window_revision : Option[(Int64, Int64)]
+  // `PRAGMA data_version` and `total_changes` as last read in this `step()`: a check outside a savepoint takes them
+  // again only once the connection wrote, a pin in a savepoint reads its own and sets them.
+  mut step_dv : Option[(Int64, Int64)]
   mut batch_messages : Bool
   mut said_index : Bool
   // The store has `entries_letters` (as a search of messages or chats began): each window asks whether it holds a
@@ -329,6 +332,7 @@ pub fn ReadingStepper::new(
     first_jobs: job_scan(job_words, true),
     next_jobs: job_scan(job_words, false),
     window_revision: None,
+    step_dv: None,
     batch_messages: false,
     said_index: false,
     letters_index: false,
@@ -604,6 +608,13 @@ fn ReadingStepper::take_thread(
 }
 
 /// What streaming one message batch of a thread found: rows read, the last row's `n`, and the matching messages.
+/// Candidate blocks a P1 step scans of one thread. A thread with no more than these, and no chat hit to time, has them
+/// scanned in its window's read (`read_thread_window`), in the snapshot the window was read in.
+let SIDECAR_STEP_BLOCKS : Int = 4
+
+/// Matched messages a thread's candidate blocks may hold before it is scanned whole instead.
+let SIDECAR_BUF_MOST : Int = 1024
+
 struct BatchScan {
   mut count : Int
   mut last_n : base_codec::Json
@@ -890,6 +901,11 @@ fn pin_snapshot_rev(tx : sql_db::Db, sc : SidecarActiveState, before : SidecarGe
 /// it is still in use.
 fn ReadingStepper::take_pin(self : ReadingStepper, prev_dv : Int64, pin : SidecarPin, cur : Option[ThreadMsgState]) -> Bool {
   match pin {
+    SidecarPin::Held(v, tc, _) => self.step_dv = Some((v, tc))
+    SidecarPin::Refreshed(v, tc, _) => self.step_dv = Some((v, tc))
+    SidecarPin::Drifted => ()
+  }
+  match pin {
     SidecarPin::Held(v, tc, window_ok) => {
       if v != prev_dv {
         match self.window_revision {
@@ -1003,7 +1019,23 @@ fn ReadingStepper::sidecar_hold(self : ReadingStepper, db : sql_db::Db, cur : Op
 
 fn ReadingStepper::sidecar_fresh(self : ReadingStepper, db : sql_db::Db) -> Bool {
   if self.sidecar_state.is_none() { return false }
-  self.sidecar_fresh_with(db, db.data_version(), db.total_changes())
+  self.sidecar_fresh_with(db, self.step_data_version(db), db.total_changes())
+}
+
+/// `PRAGMA data_version` for a check outside a savepoint, read once a step while the connection writes nothing
+/// (`step_dv`). What changed since is seen by the next pin or step.
+fn ReadingStepper::step_data_version(self : ReadingStepper, db : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
+  let tc = db.total_changes()
+  match self.step_dv {
+    Some((v, c)) if c == tc => return Ok(v)
+    _ => ()
+  }
+  let dv = db.data_version()
+  match dv {
+    Ok(v) => self.step_dv = Some((v, tc))
+    Err(_) => ()
+  }
+  dv
 }
 
 fn ReadingStepper::drop_sidecar_on_drift(self : ReadingStepper) -> Unit {
@@ -1132,7 +1164,7 @@ fn ReadingStepper::init_jobs_sidecar_candidates(self : ReadingStepper, db : sql_
   )
 }
 
-/// Scans up to 4 sidecar candidate blocks per P1 step inside a snapshot-pinned savepoint.
+/// Scans up to `SIDECAR_STEP_BLOCKS` sidecar candidate blocks per P1 step inside a snapshot-pinned savepoint.
 /// Buffers matched messages on `st.sidecar_buf` until all candidate blocks finish without
 /// snapshot drift so any mid-thread fallback leaves `self.pages` completely duplicate-free.
 fn ReadingStepper::step_thread_sidecar_blocks(
@@ -1163,10 +1195,11 @@ fn ReadingStepper::step_thread_sidecar_blocks(
   }
   let mut drifted = false
   let mut fallback_thread = false
-  let words = self.words
-  let max_buf = 1024
-  let max_i64 = 9223372036854775807L
-  let end_bi = if st.sidecar_block_idx + 4 < bs.length() { st.sidecar_block_idx + 4 } else { bs.length() }
+  let end_bi = if st.sidecar_block_idx + SIDECAR_STEP_BLOCKS < bs.length() {
+    st.sidecar_block_idx + SIDECAR_STEP_BLOCKS
+  } else {
+    bs.length()
+  }
   let was_auto = db.autocommit()
   db.savepoint_swallow_err(
     "search_sidecar_blocks",
@@ -1182,75 +1215,9 @@ fn ReadingStepper::step_thread_sidecar_blocks(
         fallback_thread = true
         return Ok(())
       }
-      let mut bi = st.sidecar_block_idx
-      while bi < end_bi {
-        let b = bs[bi]
-        if b < 0L || b > max_i64 / SIDECAR_BLOCK_SIZE {
-          fallback_thread = true
-          break
-        }
-        let lo = b * SIDECAR_BLOCK_SIZE
-        if lo > end_n {
-          bi = bi + 1
-          continue
-        }
-        let hi_raw = if max_i64 - lo < SIDECAR_BLOCK_SIZE - 1L { max_i64 } else { lo + (SIDECAR_BLOCK_SIZE - 1L) }
-        let hi = if hi_raw > end_n { end_n } else { hi_raw }
-        let lo_arg = if self.bounded { lo } else { lo - 1L }
-        let edits_index = edited && self.edits_index
-        let scan_sql = thread_message_scan(
-          words,
-          edited,
-          !self.bounded,
-          desc=self.bounded,
-          letters~,
-          low=true,
-          edits_index~,
-          require_filter=false,
-        )
-        let params : Array[base_codec::Json] = [
-          st.id,
-          sql_db::int64_to_json(lo_arg),
-          sql_db::int64_to_json(hi),
-          base_codec::json_int(SEARCH_BATCH),
-        ]
-        for arg in scan_sql.args { params.push(arg) }
-        let scan = BatchScan::{ count: 0, last_n: base_codec::json_null(), matched: [] }
-        let on_row = fn(c : sql_db::RowCursor) -> Unit {
-          scan.count = scan.count + 1
-          scan.last_n = c.json(0)
-          match_message(c, words, scan.matched)
-        }
-        match tx.each_row(scan_sql.sql, params, on_row) {
-          Ok(_) => ()
-          Err(e) => {
-            if !self.edits_index_gone(edits_index, scan.count, e) { return Err(e.message) }
-            let merged = thread_message_scan(
-              words,
-              edited,
-              !self.bounded,
-              desc=self.bounded,
-              letters~,
-              low=true,
-              edits_index=false,
-              require_filter=false,
-            )
-            match tx.each_row(merged.sql, params, on_row) {
-              Ok(_) => ()
-              Err(e2) => return Err(e2.message)
-            }
-          }
-        }
-        if scan.count >= SEARCH_BATCH {
-          fallback_thread = true
-          break
-        }
-        for m in scan.matched { st.sidecar_buf.push(m) }
-        if st.sidecar_buf.length() > max_buf {
-          fallback_thread = true
-          break
-        }
-        bi = bi + 1
+      let (bi, fell) = self.scan_sidecar_blocks(tx, st, bs, st.sidecar_block_idx, end_bi, end_n, edited, letters, st.sidecar_buf)?
+      if fell {
+        fallback_thread = true
       }
       st.sidecar_block_idx = bi
       Ok(())
@@ -1279,6 +1246,97 @@ fn ReadingStepper::step_thread_sidecar_blocks(
   st.sidecar_blocks = None
   self.finish_thread(st)
   Ok(false)
+}
+
+/// Scans candidate blocks `bs[from_bi..to_bi)` of `st` up to `end_n` in `tx`'s snapshot, matched messages pushed on
+/// `buf` (nothing added to the pages). Returns the next block and whether the thread is to be scanned whole instead
+/// (a block holding a full batch, a buffer past `SIDECAR_BUF_MOST`, a block out of range).
+fn ReadingStepper::scan_sidecar_blocks(
+  self : ReadingStepper,
+  tx : sql_db::Db,
+  st : ThreadMsgState,
+  bs : Array[Int64],
+  from_bi : Int,
+  to_bi : Int,
+  end_n : Int64,
+  edited : Bool,
+  letters : Bool,
+  buf : Array[MatchedMessage],
+) -> Result[(Int, Bool), String] {
+  let words = self.words
+  let max_i64 = 9223372036854775807L
+  let mut bi = from_bi
+  let mut fell = false
+  while bi < to_bi {
+    let b = bs[bi]
+    if b < 0L || b > max_i64 / SIDECAR_BLOCK_SIZE {
+      fell = true
+      break
+    }
+    let lo = b * SIDECAR_BLOCK_SIZE
+    if lo > end_n {
+      bi = bi + 1
+      continue
+    }
+    let hi_raw = if max_i64 - lo < SIDECAR_BLOCK_SIZE - 1L { max_i64 } else { lo + (SIDECAR_BLOCK_SIZE - 1L) }
+    let hi = if hi_raw > end_n { end_n } else { hi_raw }
+    let lo_arg = if self.bounded { lo } else { lo - 1L }
+    let edits_index = edited && self.edits_index
+    let scan_sql = thread_message_scan(
+      words,
+      edited,
+      !self.bounded,
+      desc=self.bounded,
+      letters~,
+      low=true,
+      edits_index~,
+      require_filter=false,
+    )
+    let params : Array[base_codec::Json] = [
+      st.id,
+      sql_db::int64_to_json(lo_arg),
+      sql_db::int64_to_json(hi),
+      base_codec::json_int(SEARCH_BATCH),
+    ]
+    for arg in scan_sql.args { params.push(arg) }
+    let scan = BatchScan::{ count: 0, last_n: base_codec::json_null(), matched: [] }
+    let on_row = fn(c : sql_db::RowCursor) -> Unit {
+      scan.count = scan.count + 1
+      scan.last_n = c.json(0)
+      match_message(c, words, scan.matched)
+    }
+    match tx.each_row(scan_sql.sql, params, on_row) {
+      Ok(_) => ()
+      Err(e) => {
+        if !self.edits_index_gone(edits_index, scan.count, e) { return Err(e.message) }
+        let merged = thread_message_scan(
+          words,
+          edited,
+          !self.bounded,
+          desc=self.bounded,
+          letters~,
+          low=true,
+          edits_index=false,
+          require_filter=false,
+        )
+        match tx.each_row(merged.sql, params, on_row) {
+          Ok(_) => ()
+          Err(e2) => return Err(e2.message)
+        }
+      }
+    }
+    if scan.count >= SEARCH_BATCH {
+      fell = true
+      break
+    }
+    for m in scan.matched { buf.push(m) }
+    if buf.length() > SIDECAR_BUF_MOST {
+      fell = true
+      break
+    }
+    bi = bi + 1
+  }
+  Ok((bi, fell))
 }
 
 /// Process ONE message batch of a thread; returns `Ok(true)` if paused at P1, `Ok(false)` if thread finished.
@@ -1626,6 +1684,7 @@ pub fn ReadingStepper::step(
   db : sql_db::Db,
   client : builders_core::ShellClient,
 ) -> ReadStepResult {
+  self.step_dv = None
   while true {
     let bucket = match self.phase {
       ReadingPhase::ThreadsInThread(_, _, _, _, _, _) => 1
@@ -1868,7 +1927,7 @@ fn ReadingStepper::step_one(
       // Later threads can see edits made during P1, even if the edit is past their original end.
       match self.window_revision {
         Some(_) => {
-          let dv = db.data_version()
+          let dv = self.step_data_version(db)
           let tc = db.total_changes()
           if need_sc {
             rev_checked_sc = true
