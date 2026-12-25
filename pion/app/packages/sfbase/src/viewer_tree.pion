@@ -1869,36 +1869,7 @@ fn image_bar(h : view::View, src : Source, vw : Viewer, stage : () -> (Double, D
 /// 查看原图 in `h`, over viewer `vw`'s stage, in the middle of its foot `foot` clear of what is there (the system's bar):
 /// the image itself read in its preview's place once it is pressed (Viewer::want_whole), never before; as far in as
 /// `shown` says the viewer is, taking no press while it goes (pv_leaving); the picture's presses its own elsewhere.
-let whole_offer_rooms : Array[(Int, Int, () -> Double)] = []
-let whole_offer_next : signals::Ref[Int] = signals::ref_new(0)
-let whole_offer_told : signals::Signal[Int] = signals::signal(0)
-
-fn viewer_offer_toast_reset() -> Unit {
-  if whole_offer_rooms.length() > 0 {
-    whole_offer_rooms.clear()
-    whole_offer_told.set(whole_offer_told.untracked() + 1)
-  }
-}
-
 pub fn whole_offer_node(h : view::View, vw : Viewer, foot : () -> Double, shown : () -> Double) -> Unit {
-  let tree = h.tree_id()
-  whole_offer_next.v += 1
-  let tok = whole_offer_next.v
-  whole_offer_rooms.push((tok, tree, foot))
-  whole_offer_told.set(whole_offer_told.untracked() + 1)
-  h.owns_while(fn() {
-    let kept : Array[(Int, Int, () -> Double)] = []
-    for entry in whole_offer_rooms {
-      if entry.0 != tok {
-        kept.push(entry)
-      }
-    }
-    whole_offer_rooms.clear()
-    for entry in kept {
-      whole_offer_rooms.push(entry)
-    }
-    whole_offer_told.set(whole_offer_told.untracked() + 1)
-  }) |> ignore
   h
   .over(.Is(true))
   .lines_up(.Is(Some(.Middle)))
@@ -1913,32 +1884,15 @@ pub fn whole_offer_node(h : view::View, vw : Viewer, foot : () -> Double, shown 
   |> ignore
   h.box(fn(g) { g.grow(.Is(1.0)) |> ignore }) |> ignore
   h.pick(fn() { vw.thumb_only.get() }, fn(slot, only) {
-    if only {
+    // Register the rendered pill/button itself so toasts clear its real box (not the full-screen overlay `h`).
+    let offer = if only {
       sf::pill_node(slot, fn() { pv("android-chat.file.image.thumbOnly") }, loc="src/sfbase/viewer_tree.pion@stillfail")
       .ground(.By(fn() { sf::theme().p.raised }), loc="src/sfbase/viewer_tree.pion@stillfail")
-      |> ignore
     } else {
-      sf::button_node(slot, fn() { whole_words(vw.file.size) }, fn() { vw.want_whole() }) |> ignore
+      sf::button_node(slot, fn() { whole_words(vw.file.size) }, fn() { vw.want_whole() })
     }
+    toast_keeps_off(offer)
   }, loc="src/sfbase/viewer_tree.pion@stillfail")
-}
-
-///|
-/// Bottom clearance for global toasts in view tree `tree` while any mounted `whole_offer_node` in
-/// that tree displays the bottom `查看原图` button, preventing visual overlap and pointer interception
-/// across modal viewers, maximized tabs, workspace windows, and detached windows alike.
-pub fn viewer_offer_toast_bottom(tree : Int) -> Double {
-  whole_offer_told.get() |> ignore
-  let mut best = 0.0
-  for entry in whole_offer_rooms {
-    if entry.1 == tree {
-      let room = (entry.2)() + ui::Space::px(.S6) + 52.0
-      if room > best {
-        best = room
-      }
-    }
-  }
-  best
 }
 
 ///|
