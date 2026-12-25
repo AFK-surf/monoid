@@ -22,28 +22,38 @@ function endpoint(value: unknown): URL {
 }
 
 type Provider = { issuer: string; authorization: URL; token: URL; keys: ReturnType<typeof createRemoteJWKSet> };
-let cached: { provider: Provider; expires: number } | undefined;
+let cached: { provider: Provider; at: number; expires: number } | undefined;
 
-let unavailable: { issuer: string; until: number } | undefined;
+let unavailable: { issuer: string; at: number; until: number } | undefined;
 
 export async function afkProvider(env: Env): Promise<Provider> {
   const config = afkConfig(env);
   if (!config) throw new Error("afk_not_configured");
   const { issuer } = config;
-  if (cached?.provider.issuer === issuer && cached.expires > clock.now()) return cached.provider;
-  if (unavailable?.issuer === issuer && unavailable.until > clock.now()) throw new Error("afk_discovery_failed");
+  const now = clock.now();
+  if (cached?.provider.issuer === issuer && now >= cached.at && now < cached.expires) return cached.provider;
+  if (unavailable?.issuer === issuer && now >= unavailable.at && now < unavailable.until) throw new Error("afk_discovery_failed");
   try {
     endpoint(issuer);
     const response = await fetch(`${issuer}/.well-known/openid-configuration`, { redirect: "manual", signal: AbortSignal.timeout(10_000) });
-    if (!response.ok) throw new Error("afk_discovery_failed");
-    const doc = await response.json() as Record<string, unknown>;
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error("afk_discovery_failed");
+    }
+    const raw = await response.json();
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("invalid_afk_issuer");
+    const doc = raw as Record<string, unknown>;
     if (doc.issuer !== issuer) throw new Error("invalid_afk_issuer");
     const provider = { issuer, authorization: endpoint(doc.authorization_endpoint), token: endpoint(doc.token_endpoint),
       keys: createRemoteJWKSet(endpoint(doc.jwks_uri), { cacheMaxAge: 600_000 }) };
-    cached = { provider, expires: clock.now() + 600_000 };
+    const at = clock.now();
+    cached = { provider, at, expires: at + 600_000 };
+    unavailable = undefined;
     return provider;
   } catch (error) {
-    unavailable = { issuer, until: clock.now() + 30_000 };
+    const at = clock.now();
+    if (cached?.provider.issuer === issuer) cached = undefined;
+    unavailable = { issuer, at, until: at + 30_000 };
     throw error;
   }
 }
@@ -62,9 +72,13 @@ export async function afkIdentity(env: Env, code: string, verifier: string, nonc
   const response = await fetch(provider.token, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(10_000),
     body: new URLSearchParams({ code, grant_type: "authorization_code", code_verifier: verifier, client_id: client,
       client_secret: secret, redirect_uri: `${origin}/v1/auth/afk/callback` }) });
-  if (!response.ok) throw new Error("afk_exchange_failed");
-  const { id_token } = await response.json() as { id_token?: unknown };
-  if (typeof id_token !== "string") throw new Error("afk_token_missing");
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error("afk_exchange_failed");
+  }
+  const tokens = await response.json();
+  const id_token = tokens && typeof tokens === "object" && !Array.isArray(tokens) ? (tokens as { id_token?: unknown }).id_token : undefined;
+  if (typeof id_token !== "string" || !id_token) throw new Error("afk_token_missing");
   const { protectedHeader, payload } = await jwtVerify(id_token, provider.keys, { issuer: provider.issuer, audience: client,
     algorithms: ["RS256"], requiredClaims: ["sub", "iat", "exp", "nonce", "email", "email_verified"], currentDate: new Date(clock.now()) }).catch(error => {
       if (cached?.provider === provider) cached = undefined;
