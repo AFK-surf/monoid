@@ -167,3 +167,21 @@ test "slack-markdown: fixMarkdownEmphasis and parseInlineToRichText parity" {
     "snake_case and multiplication untouched exact",
   )
 }
+
+test "slack-markdown: rich list links drop Markdown escapes from the destination" {
+  let md = "2. [docs](https://example.com/wiki/Foo_\\(bar\\)) and [more](https://example.com/a\\)b?q=1\\&v=%28)."
+  smd_assert_json_eq(
+    base_codec::json_arr(slack_markdown_blocks(md)),
+    "[{\"type\":\"rich_text\",\"elements\":[{\"type\":\"rich_text_list\",\"style\":\"ordered\",\"indent\":0,\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[" +
+    "{\"type\":\"link\",\"url\":\"https://example.com/wiki/Foo_(bar)\",\"text\":\"docs\"}," +
+    "{\"type\":\"text\",\"text\":\" and \"}," +
+    "{\"type\":\"link\",\"url\":\"https://example.com/a)b?q=1&v=%28\",\"text\":\"more\"}," +
+    "{\"type\":\"text\",\"text\":\".\"}]}],\"offset\":1}]}]",
+    "escaped parentheses and query punctuation in list links",
+  )
+  smd_assert_json_eq(
+    base_codec::json_arr(smd_parse_inline("[path](https://example.com/a\\b\\\\c)")),
+    "[{\"type\":\"link\",\"url\":\"https://example.com/a\\\\b\\\\c\",\"text\":\"path\"}]",
+    "a backslash before a letter stays literal and a doubled backslash yields one",
+  )
+}

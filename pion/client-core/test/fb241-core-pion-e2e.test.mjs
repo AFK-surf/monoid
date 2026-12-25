@@ -32,7 +32,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { canonical, entryHash, signedBytes as lockBytes } from "../../../shared/lock.ts";
-import { TAG, boxPublic, signedBytes, vaultResetHash } from "../../../station/src/vault/crypto.ts";
+import { TAG, boxPublic, signedBytes, vaultResetHash } from "../../../station/test/support/vault/crypto.ts";
 
 const execFileAsync = promisify(execFile);
 const testDir = path.dirname(fileURLToPath(import.meta.url));

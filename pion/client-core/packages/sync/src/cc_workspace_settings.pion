@@ -54,6 +54,39 @@ pub fn ClientCore::agy_file_input(self : ClientCore, ws : String) -> Bool {
   self.workspace_settings_shown(ws).0
 }
 
+/// What `ws`'s managers said of feature `id` for everyone in it: on or off, none where they said nothing.
+pub fn ClientCore::workspace_feature(self : ClientCore, ws : String, id : String) -> Option[Bool] {
+  match self.ws_settings_held(ws) {
+    Some(h) => views::workspace_feature_said(h.settings, id)
+    None => None
+  }
+}
+
+/// The `workspaces` topic's value with what each workspace's managers turned on or off for everyone in it (`features`,
+/// `{id: on}`, only where they said any).
+fn ClientCore::ws_features_list(self : ClientCore, value : base_codec::Json) -> base_codec::Json {
+  let entries : Array[base_codec::Json] = []
+  for entry in present::cj_arr_of(value) {
+    let wss : Array[base_codec::Json] = []
+    let mut any = false
+    for w in present::cj_arr(entry, "workspaces") {
+      let said = match self.ws_settings_held(present::cj_text(w, "id").unwrap_or("")) {
+        Some(h) => views::workspace_features_json(h.settings)
+        None => None
+      }
+      match said {
+        Some(fs) => {
+          any = true
+          wss.push(present::cj_with(w, "features", fs))
+        }
+        None => wss.push(w)
+      }
+    }
+    entries.push(if any { present::cj_with(entry, "workspaces", base_codec::json_arr(wss)) } else { entry })
+  }
+  base_codec::json_arr(entries)
+}
+
 fn ClientCore::ws_settings_write(self : ClientCore, ws : String, held : views::WorkspaceSettingsHeld) -> Unit {
   let _ = self.put_workspace_pref_soon_staged(ws, WS_SETTINGS_PREF, base_codec::json_stringify(views::workspace_settings_held_json(held)))
 }
@@ -98,17 +131,25 @@ fn ClientCore::ws_settings_take(self : ClientCore, ws : String, given : views::W
     Some(h) => h
     None => return
   }
-  match held.settings {
-    Some(was) => if views::workspace_settings_same(views::newer_workspace_settings(was, given), was) { return }
-    None => ()
+  // (what was kept and what is given put together: neither's word on one setting drops the other's on another)
+  let now = match held.settings {
+    Some(was) => {
+      let next = views::newer_workspace_settings(was, given)
+      if views::workspace_settings_same(next, was) { return }
+      next
+    }
+    None => given
   }
+  let features_moved = !views::workspace_features_same(held.settings, now)
   self.ws_settings_seq += 1
   // (the workspace's ways page says whether its Antigravity messages go as files)
   self.ways.touched = true
   let reached : Array[String] = []
   let owed = held.owed.copy()
   if self.ws_settings_manager(ws) { self.carry_stations(ws, besides, owed, reached) }
-  self.ws_settings_write(ws, views::WorkspaceSettingsHeld::{ sub: held.sub, settings: Some(given), owed, met: held.met })
+  self.ws_settings_write(ws, views::WorkspaceSettingsHeld::{ sub: held.sub, settings: Some(now), owed, met: held.met })
+  // (what is on for everyone is said on the workspace's own row, which every window reads)
+  if features_moved { self.refresh_topic_out("workspaces") }
   for address in reached { self.carry_workspace_settings(address) }
 }
 
@@ -225,7 +266,8 @@ fn ClientCore::call_workspace_settings_set(self : ClientCore, id : Int64, params
 
 /// `set`: the account must hold `ws` (`signedOut`), its permissions confirmed (not while they are confirmed again),
 /// and be one of its managers (403); the record checked as any other (`params.invalid`), and taken only where it
-/// changes the switch.
+/// changes something: the switch (`agyFileInput`), or what is on for everyone (`features: {id: on}`, each a feature its
+/// workspace decides).
 fn ClientCore::ws_settings_set(self : ClientCore, ws : String, params : base_codec::Json) -> Result[Int, protocol::CoreError] {
   let held = match self.ws_settings_held(ws) {
     Some(h) => h
@@ -237,28 +279,40 @@ fn ClientCore::ws_settings_set(self : ClientCore, ws : String, params : base_cod
   if !self.ws_settings_manager(ws) {
     return Err(protocol::CoreError::{ code: "http_403", message: i18n::tr(self.lang, "core-misc.cloud.forbidden") })
   }
-  let was_agy = match held.settings {
-    Some(s) => s.agy_file_input
-    None => false
-  }
-  let was_rev = match held.settings {
-    Some(s) => s.rev
-    None => 0L
-  }
+  let wrong = fn(why : String) -> protocol::CoreError { invalid_params(i18n::tr(self.lang, "core-misc.params.invalid", [("error", why)])) }
   // (the wall clock, as the host's `nowMs`)
   let at = self.choose_now()
-  let rev = if was_rev + 1L > at { was_rev + 1L } else { at }
-  let asked = match base_codec::json_get(params, "agyFileInput") {
-    None | Some(base_codec::Json::Null) => base_codec::json_bool(was_agy)
-    Some(v) => v
+  let mut next = held.settings
+  match base_codec::json_get(params, "agyFileInput") {
+    None | Some(base_codec::Json::Null) => ()
+    Some(base_codec::Json::Bool(on)) => {
+      let (was_agy, was_rev, features) = match next {
+        Some(s) => (s.agy_file_input, s.rev, s.features)
+        None => (false, 0L, [])
+      }
+      if on != was_agy {
+        next = Some(views::WorkspaceSettings::{ agy_file_input: on, rev: if was_rev + 1L > at { was_rev + 1L } else { at }, at, features })
+      }
+    }
+    Some(_) => return Err(wrong("workspaceSettings: agyFileInput is a boolean"))
   }
-  let now = match views::workspace_settings_of(base_codec::json_obj([("agyFileInput", asked), ("rev", base_codec::json_int64(rev)), ("at", base_codec::json_int64(at))])) {
-    Ok(s) => s
-    Err(why) => return Err(invalid_params(i18n::tr(self.lang, "core-misc.params.invalid", [("error", why)])))
+  match base_codec::json_get(params, "features") {
+    None | Some(base_codec::Json::Null) => ()
+    Some(base_codec::Json::Obj(fs)) => {
+      for f in fs {
+        match f.1 {
+          base_codec::Json::Bool(on) if store::is_workspace_feature(f.0) => {
+            if views::workspace_feature_said(next, f.0) != Some(on) { next = Some(views::workspace_feature_set(next, f.0, on, at)) }
+          }
+          _ => return Err(wrong("workspaceSettings: features"))
+        }
+      }
+    }
+    Some(_) => return Err(wrong("workspaceSettings: features"))
   }
-  if now.agy_file_input == was_agy {
-    return Ok(self.ws_settings_seq)
+  match next {
+    Some(now) => self.ws_settings_take(ws, now, None)
+    None => ()
   }
-  self.ws_settings_take(ws, now, None)
   Ok(self.ws_settings_seq)
 }

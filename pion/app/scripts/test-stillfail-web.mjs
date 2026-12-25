@@ -28,6 +28,7 @@ const host = {
   frameRequests: 0,
   stops: 0,
   faces: [],
+  said: new Set(),
   logs: [],
   frame: null,
   outside: null,
@@ -97,6 +98,7 @@ const H = {
   },
   // one cluster a UTF-16 unit: [index, units, advance, glyph key]
   shape(text, size, _weight, _style, out) {
+    host.said.add(String(text));
     const cap = out.length / 4;
     let k = 0;
     for (let i = 0; i < text.length && k < cap; i++, k++) {
@@ -211,7 +213,7 @@ const { attachMbcoreBridge, tabWorkspaceRead, tabWorkspaceWrite, tabWorkspaceFor
   console.log(`imports: ${imports.length} (${coreImports.length} core/link: ${coreImports.map((i) => i.name).join(", ")})`);
   check(unresolved.length === 0, `0 unresolved Wasm imports${unresolved.length ? ": " + unresolved.map((i) => i.name).join(", ") : ""}`);
   check(native.length === 0, "0 native pion_mbc_* imports");
-  check(coreImports.length === 13, "all 13 mb_core_web_*/mb_stillfail_web_* imports present");
+  check(coreImports.length === 16, "all 16 mb_core_web_*/mb_stillfail_web_* imports present");
   check(
     ["mb_stillfail_web_tab_workspace", "mb_stillfail_web_tab_workspace_set", "mb_stillfail_web_tab_workspace_forget_stale"].every((n) => coreImports.some((i) => i.name === n)),
     "the tab's workspace imports present",
@@ -224,7 +226,16 @@ const { attachMbcoreBridge, tabWorkspaceRead, tabWorkspaceWrite, tabWorkspaceFor
 const { bootStillfail } = await import(pathToFileURL(join(bundle, "stillfail_web.mjs")).href);
 const printed = [];
 let lastBoot = null;
-const boot = async () => (lastBoot = await bootStillfail({ wasmBytes, print: (s) => printed.push(String(s)), eprint: (s) => printed.push(String(s)) }));
+// (the page's words files, as the server gives them: each address asked noted, `wordsDown` a network that is not there)
+const wordsAsked = [];
+let wordsDown = false;
+const wordsFetch = async (url) => {
+  const name = new URL(url).pathname.split("/").at(-1);
+  wordsAsked.push(name);
+  if (wordsDown) throw new TypeError("offline");
+  return new Response(readFileSync(join(bundle, name)));
+};
+const boot = async (wordsLang = "zh") => (lastBoot = await bootStillfail({ wasmBytes, wordsLang, wordsUrl: (l) => `https://app.example/mbui/words-${l}.txt`, fetchImpl: wordsFetch, print: (s) => printed.push(String(s)), eprint: (s) => printed.push(String(s)) }));
 delete globalThis.__mbcore;
 await boot();
 await drawFrames(2);
@@ -611,6 +622,94 @@ check(host.faces.filter((f) => f.face === 3).length === 1, "the code face given 
     H.a11yTree = prevA11yTree;
     globalThis.__mbcore = prevCore;
     console.error = prevConsoleError;
+  }
+}
+
+// ---- 11. the words: only the language it opens in is fetched and said from the first frame; another chosen is said
+// once its file came, all at once, what was said standing meanwhile, and a network that is not there told ----
+{
+  // (the words expected are the bundle's own, held to the catalog by gen-carried.mjs --check: the jobs that run this
+  // have no catalog)
+  const wordOf = (lang, key) => {
+    const [keys, said] = readFileSync(join(bundle, `words-${lang}.txt`), "utf8").split("\u{1d}").map((part) => part.split("\u{1e}"));
+    const at = keys.indexOf(key);
+    if (at < 0) throw new Error(`words-${lang}.txt: no ${key}`);
+    return said[at];
+  };
+  const button = (lang) => wordOf(lang, "android-misc.signIn.google");
+  const newChat = wordOf("ja", "core-views.new_chat");
+  const failed = wordOf("en", "web-pages.appearance.language.failed").replace("{language}", "日本語");
+  const heard = new Set();
+  const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const online = (is) => {
+    wordsDown = !is;
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: { onLine: is, language: "en-GB" } });
+    if (is) for (const f of [...heard]) f();
+  };
+  globalThis.addEventListener = (name, f) => { if (name === "online") heard.add(f); };
+  globalThis.removeEventListener = (_name, f) => heard.delete(f);
+  const words = new Map();
+  globalThis.localStorage = { getItem: (k) => words.get(k) ?? null, setItem: (k, v) => words.set(k, String(v)), removeItem: (k) => words.delete(k) };
+  // (what is drawn from here on: a word changed is shaped again)
+  const drawn = async (n) => {
+    host.said.clear();
+    await drawFrames(n);
+    return [...host.said].join("\n");
+  };
+  const rawKeys = () => [...host.said].filter((s) => /^(web|core|desktop|android|common|share)[\w-]*\.[\w-]+(\.[\w-]+)*$/.test(s));
+  try {
+    online(true);
+    resetHost();
+    tabStore.clear();
+    setAddress("/", "");
+    host.said.clear();
+    wordsAsked.length = 0;
+    const from = core.sends.length;
+    lastBoot = await bootStillfail({ wasmBytes, wordsUrl: (l) => `https://app.example/mbui/words-${l}.txt`, fetchImpl: wordsFetch, print: (s) => printed.push(String(s)), eprint: (s) => printed.push(String(s)) });
+    check(wordsAsked.join() === "words-en.txt", `words: a browser in British English fetches English alone (${wordsAsked})`);
+    const subOf = (topic) => core.sends.slice(from).find((s) => s.msg.subscribe?.topic === topic);
+    await drawFrames(1);
+    coreSays({ id: subOf("accounts").msg.id, value: [] });
+    await settle();
+    await drawFrames(4);
+    check([...host.said].join("\n").includes(button("en")), `words: the sign-in page in English before the core says a language (${button("en")})`);
+    check(rawKeys().length === 0, `words: no key drawn for words (${rawKeys().slice(0, 5)})`);
+    // (signed in, where a language is chosen: the workspace's own page)
+    const account = { sub: "u1", email: "lin@example.com", name: "Lin" };
+    const prefsId = subOf("prefs").msg.id;
+    const speaks = (lang) => coreSays({ id: prefsId, value: { workspace: "ws-a", lang, language: lang } });
+    coreSays({ id: subOf("accounts").msg.id, value: [account] });
+    coreSays({ id: subOf("workspaces").msg.id, value: [{ account, workspaces: [{ id: "ws-a", name: "A", stations: 1, members: 1 }], invitations: [], loaded: true }] });
+    speaks("en");
+    await settle();
+    await drawFrames(12);
+    online(false);
+    speaks("ja");
+    await settle();
+    const down = await drawn(12);
+    check(wordsAsked.join() === "words-en.txt,words-ja.txt", `words: Japanese chosen, its file asked once (${wordsAsked})`);
+    check(!/[\u3040-\u30ff]/.test(down.replaceAll("日本語", "")) && rawKeys().length === 0, "words: offline, the page stays in English");
+    check(down.replace(/\s+/g, " ").includes(failed.slice(0, 24)), `words: offline, the person is told (${JSON.stringify(down.slice(0, 200))})`);
+    check(!words.has("stillfail.words"), "words: a language that has not come is not what the next start opens in");
+    online(true);
+    for (let i = 0; i < 5; i++) await settle();
+    const up = await drawn(12);
+    check(up.includes(newChat), "words: online again, the page in Japanese by itself");
+    check(rawKeys().length === 0, `words: no key drawn for words in Japanese (${rawKeys().slice(0, 5)})`);
+    check(words.get("stillfail.words") === "ja", "words: the next start opens in Japanese");
+    const asked = wordsAsked.length;
+    speaks("en");
+    await settle();
+    await drawn(12);
+    check(wordsAsked.length === asked && words.get("stillfail.words") === "en", "words: back to English, nothing fetched again");
+    check(![...host.said].some((w) => /[\u3040-\u30ff]/.test(w)), "words: back to English, nothing new drawn in Japanese");
+    check(host.stops === 0, `words: the instance stayed alive (host.stops=${host.stops})`);
+  } finally {
+    if (prevNavigator) Object.defineProperty(globalThis, "navigator", prevNavigator);
+    else delete globalThis.navigator;
+    delete globalThis.addEventListener;
+    delete globalThis.removeEventListener;
+    delete globalThis.localStorage;
   }
 }
 

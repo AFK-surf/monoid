@@ -1267,16 +1267,24 @@ fn ReadingStepper::read_thread_window(
   let want_edits = !self.legacy && self.edits_index && (full || self.batch_messages || self.wants("message"))
   let want_letters = !self.legacy && self.letters_index && (self.batch_messages || self.wants("message") || self.wants("chat"))
   let track_rev = self.batch_messages || want_edits || want_letters || self.sidecar_state.is_some()
+  let was_auto = db.autocommit()
   let read = fn(tx : sql_db::Db) -> Result[Unit, String] {
     let mut active_sc = self.sidecar_state
     let mut pinned_rev : Option[(Int64, Int64)] = None
     match active_sc {
       Some(sc) => {
-        match pin_snapshot_rev(tx, sc) {
-          Ok(Some(rev)) => pinned_rev = Some(rev)
-          Ok(None) => {
-            self.drop_sidecar_on_drift()
-            active_sc = None
+        let prev_dv = sc.snap_dv
+        match pin_snapshot_rev(tx, sc, SidecarGens::before(was_auto)) {
+          Ok(pin) => {
+            match pin {
+              SidecarPin::Held(v, tc, _) => pinned_rev = Some((v, tc))
+              SidecarPin::Refreshed(v, tc, _) => pinned_rev = Some((v, tc))
+              SidecarPin::Drifted => ()
+            }
+            // The window is read below with the candidates as they now stand: none taken from it yet.
+            if !self.take_pin(prev_dv, pin, None) {
+              active_sc = None
+            }
           }
           Err(e) => return window_broken(win, end_keys, e)
         }

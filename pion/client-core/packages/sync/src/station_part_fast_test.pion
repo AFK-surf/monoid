@@ -27,7 +27,10 @@ fn spf_expected(core : ClientCore, part : String, now : Int64) -> String {
   } else {
     present::overview_shown(core.station_overview_read(st).unwrap_or(base_codec::Json::Null), clock, st)
   }
-  base_codec::json_stringify(present::station_part_from_shown(shown, part, clock))
+  match present::station_part_from_shown_view(shown, part, clock, conform=true) {
+    Some(sp) => core_bus::view_text(core_bus::TypedView::StationPart(sp)).1
+    None => "null"
+  }
 }
 
 test "station part fast: either profiled field fixes the first moment, with language and offset in the cache key" {
@@ -66,8 +69,15 @@ test "station part fast: missing, empty, null and duplicate runtime keys use the
   for p in [duplicate, subscription, dk_parse("{\"runtime\":\"\",\"machine\":true}")] {
     let o = present::cj_with(raw,"profiles",base_codec::json_arr([p]))
     for v in [o, present::cj_without(o,"machineLogins"), present::cj_with(o,"machineLogins",base_codec::Json::Null), present::cj_with(o,"machineLogins",base_codec::json_arr([]))] {
-      let want = present::station_part_from_shown(present::decorate_overview(v,c,None),"machineLogins",c)
-      ch_must(base_codec::json_stringify(want) == base_codec::json_stringify(present::readable_station_part(v,"machineLogins",c)), "offered logins")
+      let want = match present::station_part_from_shown_view(present::decorate_overview(v, c, None), "machineLogins", c, conform=true) {
+        Some(sp) => core_bus::view_text(core_bus::TypedView::StationPart(sp)).1
+        None => "null"
+      }
+      let got = match present::readable_station_part_view(v, "machineLogins", c) {
+        Some(sp) => core_bus::view_text(core_bus::TypedView::StationPart(sp)).1
+        None => "null"
+      }
+      ch_must(want == got, "offered logins")
     }
   }
 }
@@ -181,10 +191,10 @@ test "station part fast: profiled fields expire with their least recently used e
   let c = core.station_clock()
   let raw = dk_parse("{\"profiles\":[]}")
   for i in 0..<FULL_SHOWN_MOST {
-    let _ = core.profiled_overview_part(i.to_string(), raw,"profiles",c)
+    let _ = core.profiled_overview_part_view(i.to_string(), raw,"profiles",c)
   }
-  let _ = core.profiled_overview_part("0",raw,"machineLogins",c)
-  let _ = core.profiled_overview_part("new",raw,"profiles",c)
+  let _ = core.profiled_overview_part_view("0",raw,"machineLogins",c)
+  let _ = core.profiled_overview_part_view("new",raw,"profiles",c)
   let entries = core.overview_cache.profiled_shown
   ch_must(entries.length() == FULL_SHOWN_MOST && entries.contains("0") && !entries.contains("1"),"bounded")
   core.overview_cache.drop_station("0")

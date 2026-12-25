@@ -172,8 +172,13 @@ fn ClientCore::stt_device_ports(self : ClientCore) -> Array[Int] {
   out
 }
 
-/// Whether 实验性功能's `plugins` is on (`prefs.experimental.plugins`): a provider's alpha API taken.
-fn ClientCore::stt_device_alpha(self : ClientCore) -> Bool {
+/// Whether workspace `ws` has plugins on: as its managers said for everyone in it, else as this person chose before they
+/// could (`prefs.experimental.plugins`): a provider's alpha API taken.
+fn ClientCore::stt_device_alpha(self : ClientCore, ws : String) -> Bool {
+  match self.workspace_feature(ws, "plugins") {
+    Some(on) => return on
+    None => ()
+  }
   match self.effective_experimental_view() {
     Some(exp_view) => base_codec::json_get(exp_view, "plugins") is Some(base_codec::Json::Bool(true))
     None =>
@@ -363,7 +368,7 @@ fn ClientCore::call_plugin_stt_device(self : ClientCore, id : Int64, name : Stri
       locale,
       hints,
       ports: self.stt_device_ports(),
-      alpha: self.stt_device_alpha(),
+      alpha: self.stt_device_alpha(ws),
       builtin,
       config,
     }

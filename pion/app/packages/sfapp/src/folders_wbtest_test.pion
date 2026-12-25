@@ -2526,3 +2526,136 @@ test "folders: expanded bare unclassified keeps hairline without hover pill and 
     t.dispose()
   }
 }
+
+///|
+test "folders: folder-pinned chat shows Remove from folder without clipping or misalignment across en/zh, desktop and 390x844 at 1.0x and 1.3x" {
+  let cases : Array[(String, Double, Double, Int, Double, Bool)] = [
+    ("en", 1280.0, 800.0, 0, 1.0, false),
+    ("en", 1280.0, 800.0, 0, 1.0, true),
+    ("en", 1280.0, 800.0, 0, 1.3, false),
+    ("zh", 1280.0, 800.0, 0, 1.0, false),
+    ("zh", 1280.0, 800.0, 0, 1.3, true),
+    ("en", 390.0, 844.0, 2, 1.0, false),
+    ("en", 390.0, 844.0, 2, 1.0, true),
+    ("en", 390.0, 844.0, 2, 1.3, false),
+    ("zh", 390.0, 844.0, 2, 1.0, false),
+    ("zh", 390.0, 844.0, 2, 1.3, true),
+  ]
+  for c in cases {
+    let (lang, w, h, platform, font_scale, dark) = c
+    let tag = "\{lang} \{w.to_int()}x\{h.to_int()} fs=\{font_scale} dark=\{dark}"
+    new_run()
+    let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+    let made = fn() {
+      match kept.v {
+        Some(s) => s
+        Option::None => {
+          let s = fixture_app("projects-arc")
+          kept.v = Some(s)
+          s
+        }
+      }
+    }
+    let env : Array[(String, String)] = [("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", lang)]
+    if dark { env.push(("STILLFAIL_DARK", "1")) }
+    let t = ui::Tester::new(
+      fn(cx) { view(cx, made()) },
+      tree=fn(root) { app_tree(made())(root) },
+      w=w,
+      h=h,
+      platform=platform,
+      dark=dark,
+      scale=2.0,
+      corners_held=false,
+      env=env,
+      loc="src/sfapp/folders_wbtest_test.pion:moveout@stillfail",
+    )
+    t.set_font_scale(font_scale)
+    t.run_for(first_page_ms + ui::move_most_ms)
+    let move_out = sf::t("web-pages.remote.folders.moveOut")
+    let unpin = sf::t("web-main.chat.unpin")
+    let archive = sf::t("web-main.chat.archive")
+    let organize = sf::t("web-main.chat.organize")
+    let move_to = sf::t("web-main.folders.move_to")
+    let open_row_menu = fn(title : String) {
+      let (x, y) = collections::opt_unwrap(t.find(title))
+      if platform == 2 {
+        t.press_at(x, y)
+        t.run_for(ui::tap_indication_ms + sfpages::hold_ms + 100.0)
+        t.release(x, y)
+      } else {
+        t.right_click(x, y)
+      }
+      t.run_for(ui::move_most_ms)
+    }
+    let has_icon = fn(icon_name : String) -> Bool {
+      let tree = collections::opt_unwrap(ui::view_tree())
+      collections::arr_iter(tree.drawn()).any(fn(d) { d.alpha > 0.5 && tree.drawn_name(d.id) == "/icon/" + icon_name + "/" })
+    }
+    let action_rect = fn(label : String) -> (Double, Double, Double, Double) {
+      match t.query(.MenuItem, label=label) {
+        Some(n) => n.rect
+        None => t.get(.Button, label=label).rect
+      }
+    }
+    // 1. Folder-pinned chat ("首页的列表改成按天分组" in folder "board")
+    open_row_menu("首页的列表改成按天分组")
+    if t.find(move_out) is None { panic("\{tag}: missing \{move_out} on folder-pinned chat") }
+    if t.find(unpin) is Some(_) { panic("\{tag}: folder-pinned chat must not show \{unpin}") }
+    if !has_icon("folder-minus") { panic("\{tag}: missing folder-minus icon on folder-pinned chat") }
+    let r_move = action_rect(move_out)
+    let r_arch = action_rect(archive)
+    let r_org = action_rect(organize)
+    for pair in [(move_out, r_move), (archive, r_arch)] {
+      let (word, box) = pair
+      let run_ok = collections::arr_iter(t.text_runs()).any(fn(r) {
+        r.text == word && r.x0 >= 0.0 && r.x1 <= w && r.x0 >= box.0 - 0.5 && r.x1 <= box.0 + box.2 + 0.5
+      })
+      if !run_ok { panic("\{tag}: clipped or truncated label \{word}") }
+    }
+    // Folder removal stays a full-width aligned menu row (never cramped inside a quick-bar tile).
+    if (r_move.0 - r_arch.0).abs() > 1.0 || (r_move.2 - r_arch.2).abs() > 2.0 || (r_arch.2 - r_org.2).abs() > 2.0 {
+      panic("\{tag}: folder menu rows misaligned: move=\{r_move.2} arch=\{r_arch.2} org=\{r_org.2}")
+    }
+    if !(r_move.1 + r_move.3 <= r_arch.1 + 1.0 && r_arch.1 + r_arch.3 <= r_org.1 + 1.0) {
+      panic("\{tag}: folder menu rows overlap")
+    }
+    let faults = collections::arr_filter(t.corner_faults(), fn(x) { !x.starts_with("「预设 ") })
+    if !faults.is_empty() { panic("\{tag}: corner faults: \{faults.join("; ")}") }
+    // Verify Organize -> Move to folder... picker on folder-pinned chat (desktop 1.0x and phone 1.0x).
+    if font_scale == 1.0 && !dark {
+      t.tap_text(organize)
+      t.run_for(ui::move_most_ms)
+      t.tap_text(move_to)
+      t.run_for(ui::move_most_ms)
+      if t.find(move_out) is None { panic("\{tag}: pin_picker missing \{move_out} for folder-pinned chat") }
+      if t.find(unpin) is Some(_) { panic("\{tag}: pin_picker must not show \{unpin} for folder-pinned chat") }
+      if !has_icon("folder-minus") { panic("\{tag}: pin_picker missing folder-minus icon") }
+      t.key(ui::key_escape)
+      t.run_for(ui::move_most_ms)
+    } else {
+      t.key(ui::key_escape)
+      t.run_for(ui::move_most_ms)
+    }
+    // 2. Top-level pinned chat ("盯着 CI，绿了告诉我", no folder): still shows Unpin + pin-off.
+    if font_scale == 1.0 && !dark {
+      open_row_menu("盯着 CI，绿了告诉我")
+      if t.find(unpin) is None { panic("\{tag}: top-level pin missing \{unpin}") }
+      if t.find(move_out) is Some(_) { panic("\{tag}: top-level pin must not show \{move_out}") }
+      if !has_icon("pin-off") { panic("\{tag}: top-level pin missing pin-off icon") }
+      t.tap_text(organize)
+      t.run_for(ui::move_most_ms)
+      t.tap_text(move_to)
+      t.run_for(ui::move_most_ms)
+      if t.find(unpin) is None { panic("\{tag}: pin_picker missing \{unpin} for top-level pin") }
+      if t.find(move_out) is Some(_) { panic("\{tag}: pin_picker must not show \{move_out} for top-level pin") }
+      if !has_icon("pin-off") { panic("\{tag}: pin_picker missing pin-off icon for top-level pin") }
+      t.key(ui::key_escape)
+      t.run_for(ui::move_most_ms)
+    }
+    sf::set_comma_look(false)
+    sf::set_language(Option::None)
+    sf::set_dark(Option::None)
+    t.dispose()
+  }
+}

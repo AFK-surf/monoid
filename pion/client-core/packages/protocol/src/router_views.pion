@@ -33,7 +33,10 @@ fn Slice1Router::first_view(self : Slice1Router, sub : ActiveSub, now : core_bus
 /// What `sub`, let go of, was told last, kept to be asked with again: its token, none where it was told nothing.
 fn Slice1Router::keep_sent(self : Slice1Router, sub : ActiveSub, ag : Int64, vg : Int64) -> Option[String] {
   match (sub.last_view, sub.last_value) {
-    (Some(v), _) => Some(self.kept.remember_view(sub.topic, v, ag, vg))
+    (Some(v), _) => {
+      let tok = self.kept.remember_view(sub.topic, v, ag, vg)
+      if tok == "" { None } else { Some(tok) }
+    }
     (None, Some(v)) => Some(self.kept.remember(sub.topic, v, ag, vg, sub.kept_token))
     (None, None) => None
   }

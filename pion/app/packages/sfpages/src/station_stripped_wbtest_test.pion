@@ -40,7 +40,15 @@ fn StrippedSaid::strip(self : StrippedSaid, topic : String, part : String, v : c
   let view = if topic == "station" {
     if v is codec::Json::Object(_) { Some(core_bus::TypedView::Station(core_bus::typed_station_from_base(base))) } else { Option::None }
   } else {
-    collections::opt_map(core_bus::typed_station_part_from_base(part, base), fn(p) { core_bus::TypedView::StationPart(p) })
+    match part {
+      "archiving" => collections::opt_map(core_bus::archiving_of(base), fn(a) { core_bus::TypedView::StationPart(core_bus::TypedStationPart::Archiving(a)) })
+      "profiles" => Some(core_bus::TypedView::StationPart(core_bus::TypedStationPart::Profiles(core_bus::profiles_of(base))))
+      "machineLogins" => Some(core_bus::TypedView::StationPart(core_bus::TypedStationPart::MachineLogins(core_bus::machine_logins_of(base))))
+      "logins" => Some(core_bus::TypedView::StationPart(core_bus::TypedStationPart::Logins(core_bus::pending_logins_of(base))))
+      "updates" => Some(core_bus::TypedView::StationPart(core_bus::TypedStationPart::Updates(core_bus::software_versions_of(base))))
+      "copies" => collections::opt_map(core_bus::copies_of(base), fn(c) { core_bus::TypedView::StationPart(core_bus::TypedStationPart::Copies(c)) })
+      _ => Option::None
+    }
   }
   let head = match view {
     Some(tv) => {

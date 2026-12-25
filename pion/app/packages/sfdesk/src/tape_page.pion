@@ -437,7 +437,7 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     // under its own kind)
     // (a plugin's view: full-width main_page in the main pane, or sidebar applet with its plugin's settings page beside it;
     // dispatched reactively via `p.pick` so cold-start / late-arriving `plugins` topic never leaves a main_page stuck on Settings)
-    sfbase::Page::Place(name) if name.starts_with("plugin:") && !sfbase::plugins_feature.get() => Option::None
+    sfbase::Page::Place(name) if name.starts_with("plugin:") && !sfbase::plugins_on_in_view(src) => Option::None
     sfbase::Page::Place(name) if name.starts_with("plugin:") =>
     match (sfbase::plugin_place_of(name), signals::untracked(fn() { sfbase::workspace_in_view(src).0 })) {
       (Some((id, view)), Some(w)) =>
@@ -652,6 +652,11 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     made("members", fn(p, core, here, stint, told, _acts) {
       context_node(p)
       sfpages::members_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, stint=stint, said=told, width=width, tips=tips)
+    })
+    .Setting(.WsPlugins) =>
+    made("ws-plugins", fn(p, core, here, _stint, told, _acts) {
+      context_node(p)
+      sfpages::ws_plugins_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips)
     })
     .Setting(.VaultItems) =>
     made("vault-items", fn(p, core, here, _stint, told, acts) {

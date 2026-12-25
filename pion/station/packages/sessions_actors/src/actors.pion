@@ -51,6 +51,8 @@ pub struct QueuedRetry {
   /// A person's 重试 of a turn given up on: had before what waited with that turn, which follows it in the same turn
   /// (`start_kept_retry_k`). Any other gives way to what came since.
   pub held : Bool
+  /// This retry is resuming a runtime-outage `net_waiting` turn, never a silent-timeout retry.
+  pub net_wait_resume : Bool
 }
 
 pub struct DeferredEnd {
@@ -202,8 +204,8 @@ pub struct Actor {
   pub mut silent_retries : Int
   /// It waits to try such a turn again: woken sooner once another turn on its runtime reached its model.
   pub mut net_waiting : Bool
-  /// GO_ON_AFTER_NETWORK's words, once asked: a turn of them tries again one that could not reach its model, about
-  /// what that one was about (as one of GO_ON_AFTER_OVERLOADED's), however it came to start.
+  /// GO_ON_AFTER_NETWORK's words, once asked: used only to inherit `last.about` on a network or silent retry
+  /// (as GO_ON_AFTER_OVERLOADED does), never to infer runtime-outage `net_waiting` state.
   pub mut net_words : String
   /// Startups in a row that timed out, each tried again by itself (`after_open_timeout`).
   pub mut open_retries : Int

@@ -136,6 +136,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.pc.made.remove(ws)
   self.search_stamps.clear()
   self.workspace_marks.forget_workspace(ws, stations)
+  self.inbox_drop_workspace(ws, stations)
   // Invalidate before stopping streams. Their final callbacks may still hold the contact or batch.
   let of_ws = fn(st : String) -> Bool { station_set.contains(st) || choose_scope_of(st) == ws }
   for st in self.station_contacts.keys() {

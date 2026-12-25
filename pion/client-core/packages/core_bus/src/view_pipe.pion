@@ -23,7 +23,7 @@ pub fn is_view_topic(name : String) -> Bool {
   name == "profileFlow" || name == "slackTokens" || name == "agentEnvForm" ||
   name == "notices" || name == "archive" ||
   name == "changelog" || name == "linkRooms" || name == "vaultItems" || name == "vaultUses" ||
-  name == "drive" || name == "handover" || name == "chatThings" || name == "jobLog"
+  name == "drive" || name == "handover" || name == "chatThings" || name == "jobLog" || name == "stationPart"
 }
 
 /// Whether `a` and `b` show the same, or neither is one.
@@ -35,7 +35,8 @@ pub fn same_view(a : Option[TypedView], b : Option[TypedView]) -> Bool {
   }
 }
 
-/// `view`'s name (its topic, but `stationRecords`, the `wsRecords` of the stations' folders) and its JSON text; "" and "" for one that is told as JSON.
+/// `view`'s name (its topic, but `stationRecords`, the `wsRecords` of the stations' folders, and a `stationPart`'s, its
+/// part after it) and its JSON text; "" and "" for one that is told as JSON.
 pub fn view_text(view : TypedView) -> (String, String) {
   match view {
     TypedView::UsageWorkload(v) => ("usageWorkload", json::to_string(v))
@@ -73,6 +74,7 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::Handover(v) => ("handover", json::to_string(v))
     TypedView::ChatThings(v) => ("chatThings", json::to_string(v))
     TypedView::JobLog(v) => ("jobLog", json::to_string(v))
+    TypedView::StationPart(v) => station_part_text(v)
     _ => ("", "")
   }
 }
@@ -121,12 +123,28 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "handover" => read_as(text, fn(v : TypedHandoverView) -> TypedView { TypedView::Handover(v) }, unread)
     "chatThings" => read_as(text, fn(v : TypedChatThingsView) -> TypedView { TypedView::ChatThings(v) }, unread)
     "jobLog" => read_as(text, fn(v : TypedJobLogView) -> TypedView { TypedView::JobLog(v) }, unread)
+    "stationPart archiving" => read_as(text, fn(v : TypedArchivingView) -> TypedView { TypedView::StationPart(TypedStationPart::Archiving(v)) }, unread)
+    "stationPart profiles" => rows_as(text, fn(v : Rows[TypedProfile]) -> TypedView { TypedView::StationPart(TypedStationPart::Profiles(v)) }, unread)
+    "stationPart machineLogins" => rows_as(text, fn(v : Rows[TypedMachineLogin]) -> TypedView { TypedView::StationPart(TypedStationPart::MachineLogins(v)) }, unread)
+    "stationPart logins" => rows_as(text, fn(v : Rows[TypedPendingLogin]) -> TypedView { TypedView::StationPart(TypedStationPart::Logins(v)) }, unread)
+    "stationPart updates" => rows_as(text, fn(v : Rows[TypedSoftwareVersion]) -> TypedView { TypedView::StationPart(TypedStationPart::Updates(v)) }, unread)
+    "stationPart copies" => read_as(text, fn(v : TypedStationCopies) -> TypedView { TypedView::StationPart(TypedStationPart::Copies(v)) }, unread)
     _ => None
   }
 }
 
 fn read_as[T : json::FromJson](text : String, view : (T) -> TypedView, unread : (String) -> Unit) -> Option[TypedView] {
   let got : Result[T, json::DecodeError] = json::from_str(text)
+  read_said(got, view, unread)
+}
+
+/// `read_as` of a list alone.
+fn rows_as[T : json::FromJson](text : String, view : (Rows[T]) -> TypedView, unread : (String) -> Unit) -> Option[TypedView] {
+  let got : Result[Array[T], json::DecodeError] = json::array_from_str(text)
+  read_said(got, fn(items : Array[T]) -> TypedView { view(Rows::of(items)) }, unread)
+}
+
+fn read_said[T](got : Result[T, json::DecodeError], view : (T) -> TypedView, unread : (String) -> Unit) -> Option[TypedView] {
   match got {
     Ok(v) => Some(view(v))
     Err(e) => {

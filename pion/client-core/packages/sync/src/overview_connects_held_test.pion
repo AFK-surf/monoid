@@ -111,13 +111,13 @@ fn OchCore::connects_shown(self : OchCore) -> Array[String] {
   let at = fn(j : base_codec::Json, k : String) -> String { s(base_codec::json_get(j, k).unwrap_or(base_codec::Json::Null)) }
   [
     at(self.value(och_topic("overview", [("station", st)])), "connects"),
-    s(self.value(och_topic("stationPart", [("station", st), ("part", "connects")]))),
+    s(base_codec::json_get(self.core.overview_raw_cached(st).unwrap_or(base_codec::Json::Null), "connects").unwrap_or(base_codec::Json::Null)),
     s(base_codec::json_arr(self.core.overview_connects_of(st))),
     s(self.value(och_topic("connects", [("scope", CH_WS)]))),
     s(self.value(och_topic("connect", [("scope", CH_WS), ("station", st), ("id", "c0")]))),
     at(self.value(och_topic("profileDetail", [("scope", CH_WS), ("station", st), ("id", "p-0")])), "station"),
-    s(self.value(och_topic("stationPart", [("station", st), ("part", "part")]))),
-    s(self.value(och_topic("stationPart", [("station", st), ("part", "alerts")]))),
+    s(self.core.overview_part(st, "part").unwrap_or(base_codec::Json::Null)),
+    s(self.core.overview_part(st, "alerts").unwrap_or(base_codec::Json::Null)),
   ]
 }
 
@@ -132,7 +132,7 @@ fn OchCore::sessions_of(self : OchCore, i : Int) -> Array[String] {
   }
   [
     of(base_codec::json_get(self.value(och_topic("overview", [("station", st)])), "connects").unwrap_or(base_codec::Json::Null)),
-    of(self.value(och_topic("stationPart", [("station", st), ("part", "connects")]))),
+    of(base_codec::json_get(self.core.overview_raw_cached(st).unwrap_or(base_codec::Json::Null), "connects").unwrap_or(base_codec::Json::Null)),
     of(base_codec::json_arr(self.core.overview_connects_of(st))),
   ]
 }

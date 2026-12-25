@@ -98,6 +98,8 @@ test("core.wasm and the app's bridge .mjs files serve precompressed Brotli copie
     ["/mbui/pion_host_bridge.mjs?b=abc", "text/javascript", new TextEncoder().encode("export const host = 1;")],
     ["/mbui/pion_mbcore_bridge.mjs?b=abc", "text/javascript", new TextEncoder().encode("export const mbcore = 1;")],
     ["/mbui/pdf_provider.mjs?b=abc", "text/javascript", new TextEncoder().encode("export const pdf = 1;")],
+    ["/mbui/words.mjs?b=abc", "text/javascript", new TextEncoder().encode("export const LANGS = [];")],
+    ["/mbui/words-zh-TW.txt?b=abc", "text/plain; charset=utf-8", new TextEncoder().encode("k\u{1e}\u{1d}字\u{1e}\u{1d}\u{1d}")],
   ];
   for (const [path, contentType, bytes] of cases) {
     const seen: string[] = [];

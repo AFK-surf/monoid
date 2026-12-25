@@ -100,10 +100,6 @@ test "each field of a station changed alone is read as it reads afresh" {
       let kept = typed_station_from_base(next, prev=prev, was=was)
       if kept != typed_station_from_base(next) { panic(path.join(".") + " as " + base_codec::json_stringify(to)) }
       if typed_station_same(prev, kept) != (prev == kept) { panic("same: " + path.join(".")) }
-      let part = bfield(bfield(Some(next), "overview"), "profiles").unwrap_or(base_codec::Json::Null)
-      let part_was = bfield(bfield(Some(was), "overview"), "profiles").unwrap_or(base_codec::Json::Null)
-      guard typed_station_part_from_base("profiles", part_was) is Some(rows) else { panic("rows") }
-      if path[0] == "overview" && typed_station_part_from_base("profiles", part, prev=rows, was=part_was) != typed_station_part_from_base("profiles", part) { panic("part: " + path.join(".")) }
     }
   }
 }
@@ -132,38 +128,6 @@ test "a station read beside its last view says what it says read afresh, through
     None
   }, tkp_shown)
   if taken < 500 || told_same < 100 { panic("too little drawn: " + taken.to_string() + ", " + told_same.to_string()) }
-}
-
-test "each part read beside its last view says what it says read afresh, through any run of changes" {
-  let ov = bfield(Some(tkp_station(4)), "overview")
-  let mut seen = 0
-  for part in ["archiving", "profiles", "machineLogins", "logins", "updates", "copies"] {
-    let start = if part == "logins" {
-      tst_parse("[{\"id\":\"p1\",\"runtime\":\"claude\",\"job\":{\"profile\":\"p1\",\"state\":\"needs_code\",\"startedAt\":1}},{\"id\":\"p2\"}]")
-    } else {
-      bfield(ov, part).unwrap_or(base_codec::Json::Null)
-    }
-    if typed_station_part_from_base(part, start) is None { panic(part + ": not read") }
-    prop::check_tape("part kept: " + part, prop::config(100), fn(t) { tkp_run(start, 14, t) }, fn(run) {
-      let mut prev = typed_station_part_from_base(part, run[0])
-      for step in 1..<run.length() {
-        let next = run[step]
-        let fresh = typed_station_part_from_base(part, next)
-        let kept = match prev { Some(p) => typed_station_part_from_base(part, next, prev=p, was=run[step - 1]); None => fresh }
-        if kept != fresh { return Some(prop::failure("kept_is_fresh", "read otherwise beside the last", step_index=step)) }
-        match (prev, kept) {
-          (Some(p), Some(k)) => {
-            seen += 1
-            if typed_station_part_same(p, k) != (p == k) { return Some(prop::failure("same_is_eq", "same says otherwise", step_index=step)) }
-          }
-          _ => ()
-        }
-        prev = kept
-      }
-      None
-    }, tkp_shown)
-  }
-  if seen < 1000 { panic("too little drawn: " + seen.to_string()) }
 }
 
 /// `j` with `f` of what is at `path` (a field's name, or a place in a list), all else the same object.

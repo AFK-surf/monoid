@@ -4,8 +4,8 @@
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import wsPkg from "../../../../station/node_modules/ws/index.js";
-import { DATA as FEISHU_DATA, decode as decodeFeishuFrame, encode as encodeFeishuFrame } from "../../../../station/src/feishu/frame.ts";
-import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
+import { DATA as FEISHU_DATA, decode as decodeFeishuFrame, encode as encodeFeishuFrame } from "../../../../station/test/support/feishu/frame.ts";
+import { loadAddon, type Connection } from "../../../../station/test/support/mesh/endpoint.ts";
 import { Cloud } from "../../../../station/src/cloud/state.ts";
 import { PEER_ALPN, PEER_BYTES_ALPN, servePeer } from "../../../../station/src/mesh/peer.ts";
 const { WebSocketServer } = wsPkg;

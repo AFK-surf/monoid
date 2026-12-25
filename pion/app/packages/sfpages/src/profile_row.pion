@@ -133,7 +133,7 @@ pub fn profile_rows_of(value : Option[codec::Json], was : signals::Ref[Array[Pro
 /// workspace's and by which stations are `up`.
 fn profile_row_of_station(station : String, p : core_bus::TypedProfile, states : Option[ImmArray[core_bus::TypedProfileStateEntry]], s : Option[codec::Json], ws : String, up : (String) -> Bool) -> ProfileRow {
   let kind = collections::opt_map(p.access, fn(a) { a.kind }).unwrap_or("")
-  let on = ProfileOn::{ id: p.id, enabled: p.enabled, serves: p.serves, workspaces: p.workspaces, share: p.share, kind, check_text: p.check_text, check_tone: p.check_tone, trouble: p.trouble }
+  let on = ProfileOn::{ id: p.id, enabled: p.enabled, serves: p.serves, workspaces: p.workspaces.items, share: p.share, kind, check_text: p.check_text, check_tone: p.check_tone, trouble: p.trouble }
   let usable = on.runs(online=s is None || settings::flag(s, "online"), joined=settings::flag(s, "joined"), ws, up)
   ProfileRow::{
     ..no_profile_row,

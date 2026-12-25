@@ -111,14 +111,26 @@ pub enum ThreadCandidate {
 
 pub struct SidecarCandidates {
   pub threads : Map[Int64, ThreadCandidate]
-  pub cand_threads : Int
-  pub cand_blocks : Int
-  pub all_block_threads : Int
-  pub delta_rows : Int
+  pub mut cand_threads : Int
+  pub mut cand_blocks : Int
+  pub mut all_block_threads : Int
+  pub mut delta_rows : Int
   pub query_grams : Int
   pub used_grams : Int
   pub schema_sv_stale : Bool
   pub snap_epoch : Int64
+  // How far the candidates are exact (`refresh_sidecar_candidates_delta`): the last `entries` rowid and
+  // `attachment_changes` revision read (the sidecar's own watermarks where no delta row was read), the delta rows read
+  // of each, whether `attachment_changes` was there, the main store's `schema_version` they were read at, and the
+  // sidecar's anchor the main store was checked against.
+  mut covered_rowid : Int64
+  mut has_covered_rowid : Bool
+  mut covered_att_rev : Int64
+  mut entry_delta_rows : Int
+  mut att_delta_rows : Int
+  has_att_table : Bool
+  snap_schema_version : Int64
+  anchor : SidecarMeta
 }
 
 pub enum SidecarLookup {
@@ -1304,7 +1316,7 @@ fn choose_intersect_grams(per_word : Array[Array[Int]], sizes : Map[Int, Int64])
 
 // ── Metadata, anchors, and integrity verification ──
 
-struct SidecarMeta {
+pub struct SidecarMeta {
   format_version : String
   main_file_id : String
   main_schema_version : String
@@ -3672,11 +3684,18 @@ fn add_candidate_block(cands : Map[Int64, ThreadCandidate], cand_keys : Array[In
 fn finalize_candidates(
   cands : Map[Int64, ThreadCandidate],
   cand_keys : Array[Int64],
-  delta_rows : Int,
+  entry_delta_rows : Int,
+  att_delta_rows : Int,
   query_grams : Int,
   used_grams : Int,
   schema_sv_stale : Bool,
   snap_epoch : Int64,
+  covered_rowid : Int64,
+  has_covered_rowid : Bool,
+  covered_att_rev : Int64,
+  has_att_table : Bool,
+  snap_schema_version : Int64,
+  anchor : SidecarMeta,
 ) -> SidecarCandidates {
   let mut cand_blocks = 0
   let mut all_block_threads = 0
@@ -3698,12 +3717,58 @@ fn finalize_candidates(
     cand_threads: cands.length(),
     cand_blocks,
     all_block_threads,
-    delta_rows,
+    delta_rows: entry_delta_rows + att_delta_rows,
     query_grams,
     used_grams,
     schema_sv_stale,
     snap_epoch,
+    covered_rowid,
+    has_covered_rowid,
+    covered_att_rev,
+    entry_delta_rows,
+    att_delta_rows,
+    has_att_table,
+    snap_schema_version,
+    anchor,
   }
+}
+
+/// What one `entries` row past the sidecar's watermark (`rowid, thread, n, kind, target`) adds to a candidate set:
+/// its message's block and its edit's target block (`on_block`), or every block of its thread (`on_all`) where a key
+/// is not a block's. `""` when taken, else why no candidate set can be exact.
+fn take_delta_entry(
+  cur : sql_db::RowCursor,
+  on_block : (Int64, Int64) -> Unit,
+  on_all : (Int64) -> Unit,
+) -> String {
+  if cur.raw_i64(0) == SIDECAR_INT64_MAX {
+    return "rowid_at_int64_max"
+  }
+  let thread = match cur.strict_i64(1) {
+    Some(t) => t
+    None => return "non_int_thread"
+  }
+  let kind = cur.str(3)
+  let target_is_null = cur.is_null(4)
+  if kind != "message" && target_is_null {
+    if kind == "edit" {
+      on_all(thread)
+    }
+    return ""
+  }
+  if !target_is_null {
+    match cur.strict_i64(4) {
+      Some(tgt) if tgt >= 0L => on_block(thread, tgt / SIDECAR_BLOCK_SIZE)
+      _ => on_all(thread)
+    }
+  }
+  if kind == "message" {
+    match cur.strict_i64(2) {
+      Some(n) if n >= 0L => on_block(thread, n / SIDECAR_BLOCK_SIZE)
+      _ => on_all(thread)
+    }
+  }
+  ""
 }
 
 struct SidecarPhase1 {
@@ -3990,10 +4055,11 @@ pub fn with_sidecar_candidates[T](
         Ok(false) => ()
         Err(e) => return Err("legacy_check_error:" + e)
       }
-      let main_sv = match main_db.schema_version_i64() {
-        Ok(v) => v.to_string()
+      let main_sv_i64 = match main_db.schema_version_i64() {
+        Ok(v) => v
         Err(e) => return Err("schema_check_error:" + e.message)
       }
+      let main_sv = main_sv_i64.to_string()
       let mut schema_sv_stale = false
       if main_sv != p1.meta.main_schema_version {
         let cur_sig = match compute_sidecar_main_schema_sig(main_db) {
@@ -4027,47 +4093,23 @@ pub fn with_sidecar_candidates[T](
       let cand_keys = p1.cand_keys
       let mut delta_rows = 0
       let mut delta_overflow = false
-      let mut delta_at_max = false
-      let mut delta_non_int_thread = false
+      let mut delta_refused = ""
+      let mut max_rowid_seen : Option[Int64] = None
       let eff_delta_cap = if delta_cap < 0 { 0 } else { delta_cap }
       let delta_limit_arg = (eff_delta_cap + 1).to_int64()
+      let on_block = fn(thread : Int64, block : Int64) -> Unit { add_candidate_block(cands, cand_keys, thread, block) }
+      let on_all = fn(thread : Int64) -> Unit { add_candidate_all(cands, cand_keys, thread) }
       let on_delta_row = fn(cur : sql_db::RowCursor) -> Bool {
         delta_rows = delta_rows + 1
         if delta_rows > eff_delta_cap {
           delta_overflow = true
           return false
         }
-        if cur.raw_i64(0) == SIDECAR_INT64_MAX {
-          delta_at_max = true
+        delta_refused = take_delta_entry(cur, on_block, on_all)
+        if delta_refused != "" {
           return false
         }
-        let thread = match cur.strict_i64(1) {
-          Some(t) => t
-          None => {
-            delta_non_int_thread = true
-            return false
-          }
-        }
-        let kind = cur.str(3)
-        let target_is_null = cur.is_null(4)
-        if kind != "message" && target_is_null {
-          if kind == "edit" {
-            add_candidate_all(cands, cand_keys, thread)
-          }
-          return true
-        }
-        if !target_is_null {
-          match cur.strict_i64(4) {
-            Some(tgt) if tgt >= 0L => add_candidate_block(cands, cand_keys, thread, tgt / SIDECAR_BLOCK_SIZE)
-            _ => add_candidate_all(cands, cand_keys, thread)
-          }
-        }
-        if kind == "message" {
-          match cur.strict_i64(2) {
-            Some(n) if n >= 0L => add_candidate_block(cands, cand_keys, thread, n / SIDECAR_BLOCK_SIZE)
-            _ => add_candidate_all(cands, cand_keys, thread)
-          }
-        }
+        max_rowid_seen = Some(cur.raw_i64(0))
         true
       }
       let delta_sql_res = if p1.meta.has_last_rowid {
@@ -4090,15 +4132,13 @@ pub fn with_sidecar_candidates[T](
       if delta_overflow {
         return Err("delta_too_large")
       }
-      if delta_at_max {
-        return Err("rowid_at_int64_max")
-      }
-      if delta_non_int_thread {
-        return Err("non_int_thread")
+      if delta_refused != "" {
+        return Err(delta_refused)
       }
 
+      let mut att_rows = 0
+      let mut max_att_rev = p1.meta.last_att_rev
       if has_att_table {
-        let mut att_rows = 0
         let mut att_overflow = false
         let mut att_non_int_thread = false
         let eff_att_cap = if att_delta_cap < 0 { 0 } else { att_delta_cap }
@@ -4119,6 +4159,8 @@ pub fn with_sidecar_candidates[T](
                 return false
               }
             }
+            let rev = cur.raw_i64(0)
+            if rev > max_att_rev { max_att_rev = rev }
             true
           },
         ) {
@@ -4131,14 +4173,32 @@ pub fn with_sidecar_candidates[T](
         if att_non_int_thread {
           return Err("non_int_thread")
         }
-        delta_rows = delta_rows + att_rows
       }
 
       match verify_db_file_id(main_db, Some(p1.meta.main_file_id), "main_file_drifted") {
         Ok(_) => ()
         Err(r) => return Err(r)
       }
-      let final_cands = finalize_candidates(cands, cand_keys, delta_rows, unique_grams.length(), p1.used_grams, schema_sv_stale, snap_epoch_i64)
+      let (covered_rowid, has_covered_rowid) = match max_rowid_seen {
+        Some(r) => (r, true)
+        None => (p1.meta.last_rowid, p1.meta.has_last_rowid)
+      }
+      let final_cands = finalize_candidates(
+        cands,
+        cand_keys,
+        delta_rows,
+        att_rows,
+        unique_grams.length(),
+        p1.used_grams,
+        schema_sv_stale,
+        snap_epoch_i64,
+        covered_rowid,
+        has_covered_rowid,
+        max_att_rev,
+        has_att_table,
+        main_sv_i64,
+        p1.meta,
+      )
       invoked_res = Some(f(SidecarLookup::Candidates(final_cands)))
       Ok(())
     },
@@ -4150,6 +4210,182 @@ pub fn with_sidecar_candidates[T](
     }
     Err(reason) => f(SidecarLookup::Fallback(reason))
   }
+}
+
+/// One `entries` row or `attachment_changes` revision past what `cands` covers, read whole before any is taken.
+enum SidecarDeltaRow {
+  Block(Int64, Int64)
+  All(Int64)
+}
+
+fn SidecarCandidates::take_block(self : SidecarCandidates, thread : Int64, block : Int64) -> Unit {
+  match self.threads.get(thread) {
+    Some(ThreadCandidate::AllBlocks) => ()
+    Some(ThreadCandidate::Blocks(xs)) => {
+      for b in xs {
+        if b == block { return }
+      }
+      xs.push(block)
+      sort_i64s(xs)
+      self.cand_blocks = self.cand_blocks + 1
+    }
+    None => {
+      self.threads.set(thread, ThreadCandidate::Blocks([block]))
+      self.cand_threads = self.cand_threads + 1
+      self.cand_blocks = self.cand_blocks + 1
+    }
+  }
+}
+
+fn SidecarCandidates::take_all(self : SidecarCandidates, thread : Int64) -> Unit {
+  match self.threads.get(thread) {
+    Some(ThreadCandidate::AllBlocks) => return
+    Some(ThreadCandidate::Blocks(xs)) => self.cand_blocks = self.cand_blocks - xs.length()
+    None => self.cand_threads = self.cand_threads + 1
+  }
+  self.threads.set(thread, ThreadCandidate::AllBlocks)
+  self.all_block_threads = self.all_block_threads + 1
+}
+
+/// Brings `cands` (made by `with_sidecar_candidates`) up to the snapshot the caller's read savepoint holds on
+/// `main_db`: once nothing they cover changed (the same file and `schema_version`, the same `search_sidecar_epoch`, so
+/// no `entries` row updated or cut from the tail, and the same anchor), the `entries` rows past `covered_rowid` and the `attachment_changes` revisions past
+/// `covered_att_rev` add what they would have added then, within the delta caps counted with what was read before.
+/// `Ok(Some(threads))` names each thread any of those rows is of, once (a row may fall in a block already a candidate,
+/// which a scan of that thread under way may have passed); `Ok(None)` where they cannot be made exact (the
+/// caller falls back without them), `cands` then left as it was.
+pub fn refresh_sidecar_candidates_delta(
+  main_db : sql_db::Db,
+  cands : SidecarCandidates,
+  read_epoch : (sql_db::Db) -> Result[Int64, String],
+  delta_cap~ : Int = SIDECAR_DELTA_CAP,
+  att_delta_cap~ : Int = SIDECAR_ATT_DELTA_CAP,
+) -> Result[Option[Array[Int64]], String] {
+  // The same file at the same schema: a file put in its place, a trigger dropped or made again, or a `VACUUM` that
+  // could give rowids at or below `covered_rowid` again all move one of them.
+  match verify_db_file_id(main_db, Some(cands.anchor.main_file_id), "main_file_drifted") {
+    Ok(_) => ()
+    Err(_) => return Ok(None)
+  }
+  match main_db.schema_version_i64() {
+    Ok(v) if v == cands.snap_schema_version => ()
+    _ => return Ok(None)
+  }
+  match read_epoch(main_db) {
+    Ok(ep) if ep == cands.snap_epoch => ()
+    _ => return Ok(None)
+  }
+  match main_db.has_schema("table", "attachment_changes") {
+    Ok(v) if v == cands.has_att_table => ()
+    _ => return Ok(None)
+  }
+  match check_main_anchor(main_db, cands.anchor) {
+    Ok(None) => ()
+    _ => return Ok(None)
+  }
+  let rows : Array[SidecarDeltaRow] = []
+  let left = (if delta_cap < 0 { 0 } else { delta_cap }) - cands.entry_delta_rows
+  if left < 0 {
+    return Ok(None)
+  }
+  let mut read = 0
+  let mut refused = ""
+  let mut covered = cands.covered_rowid
+  let mut has_covered = cands.has_covered_rowid
+  let on_block = fn(thread : Int64, block : Int64) -> Unit { rows.push(SidecarDeltaRow::Block(thread, block)) }
+  let on_all = fn(thread : Int64) -> Unit { rows.push(SidecarDeltaRow::All(thread)) }
+  let on_row = fn(cur : sql_db::RowCursor) -> Bool {
+    read = read + 1
+    if read > left {
+      refused = "delta_too_large"
+      return false
+    }
+    refused = take_delta_entry(cur, on_block, on_all)
+    if refused != "" {
+      return false
+    }
+    covered = cur.raw_i64(0)
+    has_covered = true
+    true
+  }
+  let limit = sql_db::SqlArg::I64((left + 1).to_int64())
+  let res = if cands.has_covered_rowid {
+    main_db.each_row_args_while(
+      "SELECT rowid, thread, n, kind, target FROM entries WHERE rowid > ?1 ORDER BY rowid ASC LIMIT ?2",
+      [sql_db::SqlArg::I64(cands.covered_rowid), limit],
+      on_row,
+    )
+  } else {
+    main_db.each_row_args_while("SELECT rowid, thread, n, kind, target FROM entries ORDER BY rowid ASC LIMIT ?1", [limit], on_row)
+  }
+  match res {
+    Ok(_) => ()
+    Err(_) => return Ok(None)
+  }
+  if refused != "" {
+    return Ok(None)
+  }
+  let mut att_read = 0
+  let mut att_rev = cands.covered_att_rev
+  if cands.has_att_table {
+    let att_left = (if att_delta_cap < 0 { 0 } else { att_delta_cap }) - cands.att_delta_rows
+    if att_left < 0 {
+      return Ok(None)
+    }
+    match main_db.each_row_args_while(
+      "SELECT rev, thread, n FROM attachment_changes WHERE letter = 0 AND rev > ?1 ORDER BY rev ASC LIMIT ?2",
+      [sql_db::SqlArg::I64(cands.covered_att_rev), sql_db::SqlArg::I64((att_left + 1).to_int64())],
+      fn(cur : sql_db::RowCursor) -> Bool {
+        att_read = att_read + 1
+        if att_read > att_left {
+          refused = "att_delta_too_large"
+          return false
+        }
+        match cur.strict_i64(1) {
+          Some(t) => rows.push(SidecarDeltaRow::All(t))
+          None => {
+            refused = "non_int_thread"
+            return false
+          }
+        }
+        att_rev = cur.raw_i64(0)
+        true
+      },
+    ) {
+      Ok(_) => ()
+      Err(_) => return Ok(None)
+    }
+    if refused != "" {
+      return Ok(None)
+    }
+  }
+  let seen : Map[Int64, Bool] = Map::new()
+  let out : Array[Int64] = []
+  let touch = fn(t : Int64) -> Unit {
+    if !seen.contains(t) {
+      seen.set(t, true)
+      out.push(t)
+    }
+  }
+  for r in rows {
+    match r {
+      SidecarDeltaRow::Block(t, b) => {
+        cands.take_block(t, b)
+        touch(t)
+      }
+      SidecarDeltaRow::All(t) => {
+        cands.take_all(t)
+        touch(t)
+      }
+    }
+  }
+  cands.covered_rowid = covered
+  cands.has_covered_rowid = has_covered
+  cands.covered_att_rev = att_rev
+  cands.entry_delta_rows = cands.entry_delta_rows + read
+  cands.att_delta_rows = cands.att_delta_rows + att_read
+  cands.delta_rows = cands.entry_delta_rows + cands.att_delta_rows
+  Ok(Some(out))
 }
 
 /// Convenience wrapper returning only the lookup result.

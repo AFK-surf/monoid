@@ -21,12 +21,15 @@ export interface FeatureSpec {
   readonly station?: boolean;
   /// An `experimental` feature on until the device turns it off (`prefs.experimental` keeps that `false`).
   readonly defaultOn?: boolean;
+  /// An `experimental` feature a workspace's managers turn on for everyone in it (`workspaceSettings.set` `features`),
+  /// with no switch in 实验性功能; what a device chose before that was so stands where the workspace said nothing.
+  readonly workspace?: boolean;
 }
 
 export const FEATURES = {
   board: { stage: "experimental" },
   cmdQuote: { stage: "experimental" },
-  plugins: { stage: "experimental" },
+  plugins: { stage: "experimental", workspace: true },
   commaLook: { stage: "experimental", defaultOn: true },
   winTextPolish: { stage: "experimental" },
   telegram: { stage: "experimental" },
@@ -92,7 +95,7 @@ export function experimentalItemsOf(prefs: unknown, testChannel: boolean, regist
   const out: { id: string; enabled: boolean }[] = [];
   for (const id of Object.keys(registry)) {
     const spec = registry[id]!;
-    if (spec.stage === "experimental" && (spec.betaOnly !== true || testChannel)) out.push({ id, enabled: featureEnabled(id as FeatureId, prefs, testChannel, registry) });
+    if (spec.stage === "experimental" && spec.workspace !== true && (spec.betaOnly !== true || testChannel)) out.push({ id, enabled: featureEnabled(id as FeatureId, prefs, testChannel, registry) });
   }
   return out;
 }

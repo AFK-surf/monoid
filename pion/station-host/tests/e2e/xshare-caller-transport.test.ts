@@ -15,7 +15,7 @@ import { request } from "node:http";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { loadAddon, type Endpoint } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon, type Endpoint } from "../../../../station/test/support/mesh/endpoint.ts";
 import { Store } from "../../../../station/src/store/store.ts";
 import { adminRaw, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { binOf, chat, closers, fresh, given, launch, plane, readJson, rows, setupRetireHarness, skip, stationDir, type Launched } from "./fault-replica-retire-harness.ts";

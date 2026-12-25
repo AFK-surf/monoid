@@ -1,0 +1,267 @@
+///| Regression tests for `excludedTargets` across `chat_placement`, `session_handoff`, and `compute_task`:
+///| selection exclusion, plugin hook isolation, and spillover refusal attribution.
+import "form"
+
+fn et_saw_target(batch : HookBatch, target_id : String) -> Bool {
+  for t in batch.targets() {
+    if jstr(t, "id", "") == target_id {
+      return true
+    }
+  }
+  false
+}
+
+fn et_no_excluded_hooks(excluded_id : String) -> PluginHooks {
+  plugin_hooks(
+    Some(fn(batch : HookBatch) -> Array[Option[String]] {
+      sched_must(!et_saw_target(batch, excluded_id), "plugin filter saw excluded target " + excluded_id)
+      let out : Array[Option[String]] = []
+      let mut i = 0
+      while i < batch.pairs().length() {
+        out.push(None)
+        i = i + 1
+      }
+      out
+    }),
+    Some(fn(batch : HookBatch) -> Array[Array[(String, Double)]] {
+      sched_must(!et_saw_target(batch, excluded_id), "plugin scorer saw excluded target " + excluded_id)
+      let out : Array[Array[(String, Double)]] = []
+      let mut i = 0
+      while i < batch.pairs().length() {
+        out.push([])
+        i = i + 1
+      }
+      out
+    }),
+  )
+}
+
+test "chat_placement honors excludedTargets under stationOnly, shared accounts, and explicitStation" {
+  let station_only_policy = "{\"version\":1,\"rules\":[{\"id\":\"r\",\"match\":{\"kind\":[\"chat_placement\"]},\"stationOnly\":true,\"tiers\":[{\"name\":\"t0\"}]}]}"
+  let world_station_only = "{\"targets\":[{\"id\":\"edge-a\",\"runtimes\":[\"claude\"],\"usage\":{\"turns\":0}},{\"id\":\"edge-b\",\"runtimes\":[\"claude\"],\"usage\":{\"turns\":8}}],\"accounts\":[]}"
+  let base_req = "{\"kind\":\"chat_placement\",\"runtime\":\"claude\"}"
+  let picked_base = decide_json(parse("{\"policy\":" + station_only_policy + ",\"world\":" + world_station_only + ",\"request\":" + base_req + ",\"nowMs\":1000}"))
+  sched_must(path_str(picked_base, "decision.selected.targetId") == "edge-a", "baseline picks edge-a: " + form::json_stringify(picked_base))
+
+  let excl_req = "{\"kind\":\"chat_placement\",\"runtime\":\"claude\",\"excludedTargets\":[\"edge-a\"]}"
+  let picked_excl = decide_json_with_hooks(
+    parse("{\"policy\":" + station_only_policy + ",\"world\":" + world_station_only + ",\"request\":" + excl_req + ",\"nowMs\":1000}"),
+    et_no_excluded_hooks("edge-a"),
+  )
+  sched_must(path_str(picked_excl, "decision.action") == "admit_now" && path_str(picked_excl, "decision.selected.targetId") == "edge-b", "stationOnly skips excluded edge-a: " + form::json_stringify(picked_excl))
+
+  let both_req = "{\"kind\":\"chat_placement\",\"runtime\":\"claude\",\"excludedTargets\":[\"edge-a\",\"edge-b\"]}"
+  let picked_none = decide_json_with_hooks(
+    parse("{\"policy\":" + station_only_policy + ",\"world\":" + world_station_only + ",\"request\":" + both_req + ",\"nowMs\":1000}"),
+    et_no_excluded_hooks("edge-a"),
+  )
+  sched_must(path_str(picked_none, "decision.action") == "reject" && path_str(picked_none, "trace.filteredOut") == "[]", "stationOnly rejects when all excluded: " + form::json_stringify(picked_none))
+
+  // Shared healthy account on edge-b (`shareScope: all`) while edge-a's own account has circuit open and edge-a is excluded.
+  let shared_world = "{\"targets\":[{\"id\":\"edge-a\",\"labels\":{\"role\":\"primary\"},\"runtimes\":[\"claude\"],\"usage\":{\"turns\":0}},{\"id\":\"edge-b\",\"labels\":{\"role\":\"standby\"},\"runtimes\":[\"claude\"],\"usage\":{\"turns\":8}}],\"accounts\":[{\"id\":\"acct-a\",\"runtime\":\"claude\",\"hostStationId\":\"edge-a\",\"health\":{\"circuit\":\"open\"}},{\"id\":\"acct-b\",\"runtime\":\"claude\",\"hostStationId\":\"edge-b\",\"shareScope\":{\"all\":true}}]}"
+  let same_tier_policy = "{\"version\":1,\"rules\":[{\"id\":\"r\",\"match\":{\"kind\":[\"chat_placement\"]},\"tiers\":[{\"name\":\"t0\"}]}]}"
+  let shared_same = decide_json_with_hooks(
+    parse("{\"policy\":" + same_tier_policy + ",\"world\":" + shared_world + ",\"request\":" + excl_req + ",\"nowMs\":1000}"),
+    et_no_excluded_hooks("edge-a"),
+  )
+  sched_must(
+    path_str(shared_same, "decision.action") == "admit_now" &&
+    path_str(shared_same, "decision.selected.targetId") == "edge-b" &&
+    path_str(shared_same, "decision.selected.accountId") == "acct-b",
+    "shared account skips excluded edge-a: " + form::json_stringify(shared_same),
+  )
+
+  // Two tiers with spilloverOn: ["circuit_open"] and a shared healthy account on standby edge-b.
+  let two_tier_policy = "{\"version\":1,\"pools\":[{\"name\":\"primary\",\"labels\":{\"role\":\"primary\"}},{\"name\":\"standby\",\"labels\":{\"role\":\"standby\"}}],\"rules\":[{\"id\":\"r\",\"match\":{\"kind\":[\"chat_placement\"]},\"spilloverOn\":[\"circuit_open\"],\"tiers\":[{\"name\":\"t0\",\"pool\":\"primary\"},{\"name\":\"t1\",\"pool\":\"standby\"}]}]}"
+  let shared_spill = decide_json_with_hooks(
+    parse("{\"policy\":" + two_tier_policy + ",\"world\":" + shared_world + ",\"request\":" + excl_req + ",\"nowMs\":1000}"),
+    et_no_excluded_hooks("edge-a"),
+  )
+  sched_must(
+    path_str(shared_spill, "decision.action") == "admit_now" &&
+    path_str(shared_spill, "decision.selected.targetId") == "edge-b" &&
+    path_str(shared_spill, "trace.evaluatedTiers.0.spilloverReason") == "circuit_open",
+    "two-tier shared account spills on circuit_open: " + form::json_stringify(shared_spill),
+  )
+
+  // explicitStation that is also excluded must be rejected.
+  let explicit_excl = "{\"kind\":\"chat_placement\",\"runtime\":\"claude\",\"explicitStation\":\"edge-a\",\"excludedTargets\":[\"edge-a\"]}"
+  let explicit_out = decide_json_with_hooks(
+    parse("{\"policy\":" + station_only_policy + ",\"world\":" + world_station_only + ",\"request\":" + explicit_excl + ",\"nowMs\":1000}"),
+    et_no_excluded_hooks("edge-a"),
+  )
+  sched_must(path_str(explicit_out, "decision.action") == "reject", "excluded explicitStation rejects: " + form::json_stringify(explicit_out))
+}
+
+test "excluded Tier-0 peers preserve capacity, offline, and circuit_open spillover in handoff and placement" {
+  for kind in ["session_handoff", "chat_placement"] {
+    let want_action = if kind == "session_handoff" { "handoff" } else { "admit_now" }
+    let req_extra = if kind == "session_handoff" {
+      ",\"stationId\":\"edge-origin\",\"event\":\"turn\",\"session\":{\"id\":\"s1\"}"
+    } else {
+      ""
+    }
+    let req = "{\"kind\":\"" + kind + "\",\"runtime\":\"claude\",\"excludedTargets\":[\"edge-b\"]" + req_extra + "}"
+    let make_policy = fn(spill : String) -> String {
+      "{\"version\":1,\"pools\":[{\"name\":\"primary\",\"labels\":{\"role\":\"primary\"}},{\"name\":\"standby\",\"labels\":{\"role\":\"standby\"}}],\"rules\":[{\"id\":\"r\",\"match\":{\"kind\":[\"" +
+      kind +
+      "\"]},\"spilloverOn\":[\"" +
+      spill +
+      "\"],\"tiers\":[{\"name\":\"t0\",\"pool\":\"primary\"},{\"name\":\"t1\",\"pool\":\"standby\"}]}]}"
+    }
+
+    // In session_handoff, leaving station edge-origin is in the primary pool with an open-circuit account to verify it never pollutes Tier-0 spillover.
+    let origin_role = if kind == "session_handoff" { "primary" } else { "origin" }
+
+    // 1. Excluded Tier-0 peer marked full -> spills on "capacity" to Tier-1 edge-c.
+    let full_world = "{\"targets\":[{\"id\":\"edge-origin\",\"labels\":{\"role\":\"" + origin_role + "\"},\"runtimes\":[\"claude\"]},{\"id\":\"edge-b\",\"labels\":{\"role\":\"primary\"},\"runtimes\":[\"claude\"],\"capacity\":{\"maxSessions\":2},\"usage\":{\"activeSessions\":2}},{\"id\":\"edge-c\",\"labels\":{\"role\":\"standby\"},\"runtimes\":[\"claude\"]}],\"accounts\":[{\"id\":\"acct-origin\",\"runtime\":\"claude\",\"hostStationId\":\"edge-origin\",\"health\":{\"circuit\":\"open\"}},{\"id\":\"acct-b\",\"runtime\":\"claude\",\"hostStationId\":\"edge-b\"},{\"id\":\"acct-c\",\"runtime\":\"claude\",\"hostStationId\":\"edge-c\"}]}"
+    let full_out = decide_json_with_hooks(
+      parse("{\"policy\":" + make_policy("capacity") + ",\"world\":" + full_world + ",\"request\":" + req + ",\"nowMs\":1000}"),
+      et_no_excluded_hooks("edge-b"),
+    )
+    sched_must(
+      path_str(full_out, "decision.action") == want_action &&
+      path_str(full_out, "decision.selected.targetId") == "edge-c" &&
+      path_str(full_out, "trace.evaluatedTiers.0.spilloverReason") == "capacity",
+      kind + " capacity spill: " + form::json_stringify(full_out),
+    )
+
+    // 2. Excluded Tier-0 peer marked offline -> spills on "offline" to Tier-1 edge-c.
+    let offline_world = "{\"targets\":[{\"id\":\"edge-origin\",\"labels\":{\"role\":\"" + origin_role + "\"},\"runtimes\":[\"claude\"]},{\"id\":\"edge-b\",\"labels\":{\"role\":\"primary\"},\"wakeState\":\"offline\",\"runtimes\":[\"claude\"]},{\"id\":\"edge-c\",\"labels\":{\"role\":\"standby\"},\"runtimes\":[\"claude\"]}],\"accounts\":[{\"id\":\"acct-origin\",\"runtime\":\"claude\",\"hostStationId\":\"edge-origin\",\"health\":{\"circuit\":\"open\"}},{\"id\":\"acct-b\",\"runtime\":\"claude\",\"hostStationId\":\"edge-b\"},{\"id\":\"acct-c\",\"runtime\":\"claude\",\"hostStationId\":\"edge-c\"}]}"
+    let offline_out = decide_json_with_hooks(
+      parse("{\"policy\":" + make_policy("offline") + ",\"world\":" + offline_world + ",\"request\":" + req + ",\"nowMs\":1000}"),
+      et_no_excluded_hooks("edge-b"),
+    )
+    sched_must(
+      path_str(offline_out, "decision.action") == want_action &&
+      path_str(offline_out, "decision.selected.targetId") == "edge-c" &&
+      path_str(offline_out, "trace.evaluatedTiers.0.spilloverReason") == "offline",
+      kind + " offline spill: " + form::json_stringify(offline_out),
+    )
+
+    // 3. Excluded Tier-0 peer with circuit open -> spills on "circuit_open" to Tier-1 edge-c.
+    let circuit_world = "{\"targets\":[{\"id\":\"edge-origin\",\"labels\":{\"role\":\"" + origin_role + "\"},\"runtimes\":[\"claude\"]},{\"id\":\"edge-b\",\"labels\":{\"role\":\"primary\"},\"runtimes\":[\"claude\"]},{\"id\":\"edge-c\",\"labels\":{\"role\":\"standby\"},\"runtimes\":[\"claude\"]}],\"accounts\":[{\"id\":\"acct-origin\",\"runtime\":\"claude\",\"hostStationId\":\"edge-origin\",\"health\":{\"circuit\":\"open\"}},{\"id\":\"acct-b\",\"runtime\":\"claude\",\"hostStationId\":\"edge-b\",\"health\":{\"circuit\":\"open\"}},{\"id\":\"acct-c\",\"runtime\":\"claude\",\"hostStationId\":\"edge-c\"}]}"
+    let circuit_out = decide_json_with_hooks(
+      parse("{\"policy\":" + make_policy("circuit_open") + ",\"world\":" + circuit_world + ",\"request\":" + req + ",\"nowMs\":1000}"),
+      et_no_excluded_hooks("edge-b"),
+    )
+    sched_must(
+      path_str(circuit_out, "decision.action") == want_action &&
+      path_str(circuit_out, "decision.selected.targetId") == "edge-c" &&
+      path_str(circuit_out, "trace.evaluatedTiers.0.spilloverReason") == "circuit_open",
+      kind + " circuit_open spill: " + form::json_stringify(circuit_out),
+    )
+
+    // 4. Healthy excluded Tier-0 peer emits zero refusals and does not trigger strict capacity/offline/circuit spillover.
+    let healthy_world = "{\"targets\":[{\"id\":\"edge-origin\",\"labels\":{\"role\":\"" + origin_role + "\"},\"runtimes\":[\"claude\"]},{\"id\":\"edge-b\",\"labels\":{\"role\":\"primary\"},\"runtimes\":[\"claude\"]},{\"id\":\"edge-c\",\"labels\":{\"role\":\"standby\"},\"runtimes\":[\"claude\"]}],\"accounts\":[{\"id\":\"acct-origin\",\"runtime\":\"claude\",\"hostStationId\":\"edge-origin\",\"health\":{\"circuit\":\"open\"}},{\"id\":\"acct-b\",\"runtime\":\"claude\",\"hostStationId\":\"edge-b\"},{\"id\":\"acct-c\",\"runtime\":\"claude\",\"hostStationId\":\"edge-c\"}]}"
+    for strict_spill in ["capacity", "offline", "circuit_open"] {
+      let healthy_out = decide_json_with_hooks(
+        parse("{\"policy\":" + make_policy(strict_spill) + ",\"world\":" + healthy_world + ",\"request\":" + req + ",\"nowMs\":1000}"),
+        et_no_excluded_hooks("edge-b"),
+      )
+      sched_must(
+        path_str(healthy_out, "decision.action") == "reject" &&
+        path_str(healthy_out, "trace.evaluatedTiers.0.spilloverReason") == "no_candidate" &&
+        path_str(healthy_out, "trace.filteredOut") == "[]",
+        kind + " healthy excluded must not spill on " + strict_spill + ": " + form::json_stringify(healthy_out),
+      )
+    }
+  }
+}
+
+test "excluded peer accounts do not mask NO_ACCOUNT or break offline spillover" {
+  let policy = "{\"version\":1,\"pools\":[{\"name\":\"primary\",\"labels\":{\"role\":\"primary\"}},{\"name\":\"standby\",\"labels\":{\"role\":\"standby\"}}],\"rules\":[{\"id\":\"r\",\"match\":{\"kind\":[\"chat_placement\"]},\"spilloverOn\":[\"offline\"],\"tiers\":[{\"name\":\"t0\",\"pool\":\"primary\"},{\"name\":\"t1\",\"pool\":\"standby\"}]}]}"
+  let req = "{\"kind\":\"chat_placement\",\"runtime\":\"claude\",\"excludedTargets\":[\"edge-b\"]}"
+
+  // Tier 0 has excluded healthy edge-b (with host-only acct-b), selectable online edge-d (no accounts), and offline edge-e.
+  // Because selectable edge-d is online with no account, Tier 0 must emit NO_ACCOUNT and must not spill as "offline".
+  let masked_world = "{\"targets\":[{\"id\":\"edge-b\",\"labels\":{\"role\":\"primary\"},\"runtimes\":[\"claude\"]},{\"id\":\"edge-d\",\"labels\":{\"role\":\"primary\"},\"runtimes\":[\"claude\"]},{\"id\":\"edge-e\",\"labels\":{\"role\":\"primary\"},\"wakeState\":\"offline\",\"runtimes\":[\"claude\"]},{\"id\":\"edge-c\",\"labels\":{\"role\":\"standby\"},\"runtimes\":[\"claude\"]}],\"accounts\":[{\"id\":\"acct-b\",\"runtime\":\"claude\",\"hostStationId\":\"edge-b\"},{\"id\":\"acct-c\",\"runtime\":\"claude\",\"hostStationId\":\"edge-c\"}]}"
+  let masked_out = decide_json(parse("{\"policy\":" + policy + ",\"world\":" + masked_world + ",\"request\":" + req + ",\"nowMs\":1000}"))
+  sched_must(
+    path_str(masked_out, "decision.action") == "reject" &&
+    path_str(masked_out, "trace.evaluatedTiers.0.spilloverReason") == "no_candidate",
+    "online selectable peer without account must not spill as offline: " + form::json_stringify(masked_out),
+  )
+
+  // Tier 0 has excluded healthy edge-b (no accounts) and offline selectable edge-e.
+  // Because no selectable target is live in Tier 0, Tier 0 must not emit spurious NO_ACCOUNT and must spill on "offline".
+  let offline_world = "{\"targets\":[{\"id\":\"edge-b\",\"labels\":{\"role\":\"primary\"},\"runtimes\":[\"claude\"]},{\"id\":\"edge-e\",\"labels\":{\"role\":\"primary\"},\"wakeState\":\"offline\",\"runtimes\":[\"claude\"]},{\"id\":\"edge-c\",\"labels\":{\"role\":\"standby\"},\"runtimes\":[\"claude\"]}],\"accounts\":[{\"id\":\"acct-c\",\"runtime\":\"claude\",\"hostStationId\":\"edge-c\"}]}"
+  let offline_out = decide_json(parse("{\"policy\":" + policy + ",\"world\":" + offline_world + ",\"request\":" + req + ",\"nowMs\":1000}"))
+  sched_must(
+    path_str(offline_out, "decision.action") == "admit_now" &&
+    path_str(offline_out, "decision.selected.targetId") == "edge-c" &&
+    path_str(offline_out, "trace.evaluatedTiers.0.spilloverReason") == "offline",
+    "offline selectable peer with excluded empty peer spills on offline: " + form::json_stringify(offline_out),
+  )
+}
+
+test "compute_task honors excludedTargets, avoids backfill/queue on excluded targets, and preserves spillover" {
+  // 1. Same tier: excludes preferred edge-a and picks edge-b; plugin hooks never see edge-a.
+  let same_policy = "{\"version\":1,\"rules\":[{\"id\":\"t\",\"match\":{\"kind\":[\"compute_task\"]},\"tiers\":[{\"name\":\"t0\"}]}]}"
+  let same_world = "{\"targets\":[{\"id\":\"edge-a\",\"kind\":\"station\",\"cpus\":8,\"usage\":{\"freeCpuSlots\":8,\"load5m\":0}},{\"id\":\"edge-b\",\"kind\":\"station\",\"cpus\":8,\"usage\":{\"freeCpuSlots\":4,\"load5m\":4}}],\"accounts\":[]}"
+  let task_req = "{\"kind\":\"compute_task\",\"require\":{\"cpus\":2},\"excludedTargets\":[\"edge-a\"]}"
+  let same_out = decide_json_with_hooks(
+    parse("{\"policy\":" + same_policy + ",\"world\":" + same_world + ",\"request\":" + task_req + ",\"nowMs\":1000}"),
+    et_no_excluded_hooks("edge-a"),
+  )
+  sched_must(
+    path_str(same_out, "decision.action") == "admit_now" &&
+    path_str(same_out, "decision.selected.targetId") == "edge-b",
+    "compute_task skips excluded edge-a: " + form::json_stringify(same_out),
+  )
+
+  // 2. Backfill / queue must never pick excluded edge-a, while queue_head on edge-a still attributes capacity spillover.
+  let two_tier_cap = "{\"version\":1,\"pools\":[{\"name\":\"primary\",\"labels\":{\"role\":\"primary\"}},{\"name\":\"standby\",\"labels\":{\"role\":\"standby\"}}],\"rules\":[{\"id\":\"t\",\"match\":{\"kind\":[\"compute_task\"]},\"spilloverOn\":[\"capacity\"],\"tiers\":[{\"name\":\"t0\",\"pool\":\"primary\",\"allowBackfill\":true},{\"name\":\"t1\",\"pool\":\"standby\",\"allowBackfill\":false}]}]}"
+  let queue_head_world = "{\"targets\":[{\"id\":\"edge-a\",\"kind\":\"station\",\"labels\":{\"role\":\"primary\"},\"cpus\":8,\"usage\":{\"freeCpuSlots\":4,\"queuedTasks\":1}},{\"id\":\"edge-b\",\"kind\":\"station\",\"labels\":{\"role\":\"standby\"},\"cpus\":8,\"usage\":{\"freeCpuSlots\":0}}],\"accounts\":[]}"
+  let short_req = "{\"kind\":\"compute_task\",\"taskClass\":\"small\",\"require\":{\"cpus\":1},\"excludedTargets\":[\"edge-a\"]}"
+  let queue_out = decide_json_with_hooks(
+    parse("{\"policy\":" + two_tier_cap + ",\"world\":" + queue_head_world + ",\"request\":" + short_req + ",\"nowMs\":1000}"),
+    et_no_excluded_hooks("edge-a"),
+  )
+  sched_must(
+    path_str(queue_out, "decision.action") == "queue" &&
+    path_str(queue_out, "decision.selected.targetId") == "edge-b" &&
+    path_str(queue_out, "trace.evaluatedTiers.0.spilloverReason") == "capacity",
+    "compute_task never backfills or queues on excluded edge-a: " + form::json_stringify(queue_out),
+  )
+
+  // 3. Offline excluded Tier-0 target spills on "offline" to Tier-1 edge-b.
+  let two_tier_off = "{\"version\":1,\"pools\":[{\"name\":\"primary\",\"labels\":{\"role\":\"primary\"}},{\"name\":\"standby\",\"labels\":{\"role\":\"standby\"}}],\"rules\":[{\"id\":\"t\",\"match\":{\"kind\":[\"compute_task\"]},\"spilloverOn\":[\"offline\"],\"tiers\":[{\"name\":\"t0\",\"pool\":\"primary\"},{\"name\":\"t1\",\"pool\":\"standby\"}]}]}"
+  let off_world = "{\"targets\":[{\"id\":\"edge-a\",\"kind\":\"station\",\"labels\":{\"role\":\"primary\"},\"wakeState\":\"offline\",\"cpus\":8,\"usage\":{\"freeCpuSlots\":8}},{\"id\":\"edge-b\",\"kind\":\"station\",\"labels\":{\"role\":\"standby\"},\"cpus\":8,\"usage\":{\"freeCpuSlots\":8}}],\"accounts\":[]}"
+  let off_out = decide_json_with_hooks(
+    parse("{\"policy\":" + two_tier_off + ",\"world\":" + off_world + ",\"request\":" + task_req + ",\"nowMs\":1000}"),
+    et_no_excluded_hooks("edge-a"),
+  )
+  sched_must(
+    path_str(off_out, "decision.action") == "admit_now" &&
+    path_str(off_out, "decision.selected.targetId") == "edge-b" &&
+    path_str(off_out, "trace.evaluatedTiers.0.spilloverReason") == "offline",
+    "compute_task offline excluded spills to edge-b: " + form::json_stringify(off_out),
+  )
+
+  // 4. Full excluded Tier-0 target (freeCpuSlots: 0) spills on "capacity" to Tier-1 edge-b.
+  let full_world = "{\"targets\":[{\"id\":\"edge-a\",\"kind\":\"station\",\"labels\":{\"role\":\"primary\"},\"cpus\":8,\"usage\":{\"freeCpuSlots\":0}},{\"id\":\"edge-b\",\"kind\":\"station\",\"labels\":{\"role\":\"standby\"},\"cpus\":8,\"usage\":{\"freeCpuSlots\":8}}],\"accounts\":[]}"
+  let full_out = decide_json_with_hooks(
+    parse("{\"policy\":" + two_tier_cap + ",\"world\":" + full_world + ",\"request\":" + task_req + ",\"nowMs\":1000}"),
+    et_no_excluded_hooks("edge-a"),
+  )
+  sched_must(
+    path_str(full_out, "decision.action") == "admit_now" &&
+    path_str(full_out, "decision.selected.targetId") == "edge-b" &&
+    path_str(full_out, "trace.evaluatedTiers.0.spilloverReason") == "capacity",
+    "compute_task full excluded spills to edge-b: " + form::json_stringify(full_out),
+  )
+
+  // 5. Healthy excluded Tier-0 target emits zero refusals and does not spuriously spill on strict "capacity".
+  let healthy_world = "{\"targets\":[{\"id\":\"edge-a\",\"kind\":\"station\",\"labels\":{\"role\":\"primary\"},\"cpus\":8,\"usage\":{\"freeCpuSlots\":8}},{\"id\":\"edge-b\",\"kind\":\"station\",\"labels\":{\"role\":\"standby\"},\"cpus\":8,\"usage\":{\"freeCpuSlots\":8}}],\"accounts\":[]}"
+  let healthy_out = decide_json_with_hooks(
+    parse("{\"policy\":" + two_tier_cap + ",\"world\":" + healthy_world + ",\"request\":" + task_req + ",\"nowMs\":1000}"),
+    et_no_excluded_hooks("edge-a"),
+  )
+  sched_must(
+    path_str(healthy_out, "decision.action") == "reject" &&
+    path_str(healthy_out, "trace.evaluatedTiers.0.spilloverReason") == "no_candidate" &&
+    path_str(healthy_out, "trace.filteredOut") == "[]",
+    "compute_task healthy excluded does not spill on capacity: " + form::json_stringify(healthy_out),
+  )
+}

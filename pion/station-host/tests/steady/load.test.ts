@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { setInterval } from "node:timers/promises";
-import { loadAddon, type Connection, type Endpoint } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon, type Connection, type Endpoint } from "../../../../station/test/support/mesh/endpoint.ts";
 import { given, setupRetireHarness } from "../e2e/fault-replica-retire-harness.ts";
 import { adminCall, LineReader, openAdminConn, writeLine } from "../e2e/member-door.ts";
 import { scaledPair } from "./scale.ts";

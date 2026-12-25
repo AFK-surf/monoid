@@ -1,7 +1,7 @@
 # Working in `pion/app/packages/sfbase` (for agents)
 
 - A workspace plugin's view runs only at the `views.sidebar_applet` or `views.main_page` API this app speaks
-  (`plugin_view_api`, through `plugin_proto`'s `check_surface_api`; its alpha only while 实验性功能's `plugins` is on),
+  (`plugin_view_api`, through `plugin_proto`'s `check_surface_api`; its alpha only while the workspace's plugins are on, `plugins_on`),
   checked before its module is audited or compiled: one of another version stops in place with its words, no memory
   held, and its module is not asked for again while it is the one named. `OP_UI_INIT` says `hostApi` (the newest of
   the view's major this app speaks) and `capabilities`, fields a view built before may ignore.
@@ -24,7 +24,7 @@
 - A view is its account's as well as its workspace's (`plugin_view_of`'s key): what it shows may be one person's own, so
   it goes as they sign out or the workspace becomes another account's.
 - Voice input (`speech_input.pion`) is off until a way of hearing is turned on in 设置 › 插件 (the built-in 系统听写, a
-  speech-to-text provider the app carries built in, or a workspace's speech-to-text plugin's own page): no microphone is
+  speech-to-text provider the app carries built in, or a workspace's speech-to-text plugin's own page, under Workspace › 插件): no microphone is
   offered before, and its settings live there alone, never
   in 通用. It is one at a time, heard as the prefs' `speechMode` says: the system's dictation
   or the microphone's 16 kHz PCM through the native host's `speech.*` calls and `speech` channel, a plugin's session

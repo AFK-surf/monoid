@@ -460,6 +460,68 @@ test "search emits the real topic and opens the matching message" {
   }
 }
 
+fn history_page(entries : Array[Int], older : String = "") -> codec::Json {
+  let items = []
+  for n in entries {
+    items.push(obj([("key", str("e" + n.to_string())), ("entries", codec::Json::Array([num(n), num(n)])),
+      ("body", decode("{\"kind\":\"text\",\"content\":{\"text\":\"release\"}}"))]))
+  }
+  obj([("items", codec::Json::Array(items)), ("loaded", yes(true)), ("more", yes(entries[0] > 0)), ("older", str(older))])
+}
+
+test "history search follows the matching entry across older pages" {
+  say(tui_words::Lang::En)
+  let station = "example/station-a"
+  let search = Search::new(SearchScope::Workspace("example"), [station])
+  search.handle(press(114), 140, 42) |> ignore
+  search.receive(station, decode("{\"groups\":[{\"kind\":\"history\",\"hits\":[{\"chat\":\"agent\",\"index\":12,\"text\":\"release\"}]}]}"))
+  let history = match search.handle(press(13), 140, 42)[0] {
+    SurfaceEffect::Navigate("History", target) => match bind_page(Page::History, target, test_context(140, 42)) {
+      PageBinding::Professional(Surface::Timeline(view)) => view
+      _ => panic("missing history")
+    }
+    _ => panic("search did not open history")
+  }
+  require(history.receive(decode("{\"loaded\":false,\"items\":[]}")).is_empty(), "paged before the first load")
+  for entries in [[410], [210, 410]] {
+    let page = history_page(entries)
+    let effects = history.receive(page)
+    require(effects.length() == 1, "search did not request the page before #" + entries[0].to_string())
+    match effects[0] {
+      SurfaceEffect::Call("history.older", args) => require(field(args, "station") == station && field(args, "key") == "agent", "wrong transcript")
+      _ => panic("expected history.older")
+    }
+    require(history.receive(history_page(entries, older="reading")).is_empty(), "duplicate read while paging")
+    require(history.receive(page).is_empty(), "repeated a page request without progress")
+  }
+  require(history.receive(history_page([10, 12, 210, 410])).is_empty(), "read past the match")
+  require(scene_roundtrip(Surface::Timeline(history), 100, 24).contains("› #12 "), "old selection overrode the search hit")
+}
+
+test "history search respects a failed page and later user navigation" {
+  say(tui_words::Lang::En)
+  let history = History::new("example/station-a", "agent", entry=12L)
+  require(history.receive(history_page([210, 211], older="reading")).is_empty(), "raced a read in progress")
+  require(history.receive(history_page([210, 211], older="failed")).is_empty(), "retried a failed page")
+  let older = history.handle(press(111), 24)
+  require(older.length() == 1 && older[0] is SurfaceEffect::Call("history.older", _), "search swallowed the older key")
+  history.handle(press(106), 24) |> ignore
+  history.receive(history_page([10, 12, 210, 211])) |> ignore
+  require(scene_roundtrip(Surface::Timeline(history), 100, 24).contains("› #211 "), "late search stole the selection")
+}
+
+test "history search leaves manual jumps to the reader during live updates" {
+  say(tui_words::Lang::En)
+  let history = History::new("example/station-a", "agent")
+  history.receive(history_page([0, 1, 12])) |> ignore
+  history.handle(press(35), 24) |> ignore
+  history.handle(press(49), 24) |> ignore
+  history.receive(history_page([0, 1, 12, 13])) |> ignore
+  history.handle(press(50), 24) |> ignore
+  history.handle(press(13), 24) |> ignore
+  require(scene_roundtrip(Surface::Timeline(history), 100, 24).contains("› #12 "), "refresh submitted a partially typed jump")
+}
+
 // Both sides of every breakpoint of the surfaces and the workbench: 42, 60, 64, 68, 85, 130.
 fn widths_matrix() -> Array[(Int, Int)] {
   [(40, 16), (59, 24), (60, 24), (64, 16), (80, 24), (84, 24), (85, 24), (129, 42), (130, 42), (140, 42)]
@@ -570,7 +632,7 @@ fn settings_samples(settings : Settings) -> Unit {
   }
 }
 
-test "all 59 settings routes and 19 page bindings match the manifest at both sizes in every language" {
+test "all 60 settings routes and 19 page bindings match the manifest at both sizes in every language" {
   problems.clear()
   for lang in all_langs() {
     say(lang)
@@ -627,7 +689,7 @@ test "all 59 settings routes and 19 page bindings match the manifest at both siz
         }
       }
     }
-    require(pages == 19 && route_count == 59, "manifest size changed: update the surfaces binding and route list")
+    require(pages == 19 && route_count == 60, "manifest size changed: update the surfaces binding and route list")
   }
   report()
 }
@@ -730,6 +792,26 @@ test "the add-profile pages, tokens and variables draw and ask what the core say
   let tokens = { ..core_bus::TypedTokenForm::blank(), app_token: "private-value-A", bot_token: "private-value-B", ready: true }
   let manual = { ..core_bus::TypedConnectFlow::blank(), step: "manual", can_create: true }
   draws("tokens", shown(Route::Connect("example/station-a", ""), [("connectFlow", core_bus::TypedView::ConnectFlow(manual)), ("slackTokens", core_bus::TypedView::SlackTokens(tokens))]), ["Bot token", "App token"])
+}
+
+test "the ACP profile form keeps pasted arguments on separate lines" {
+  say(tui_words::Lang::En)
+  let settings = Settings::new(Route::NewProfile("example/station-a"), test_context(120, 42).settings)
+  let flow = { ..core_bus::TypedProfileFlow::blank(), step: "connect", show_acp: true, acp_command: "agent" }
+  settings.receive("profileFlow", decode(core_bus::view_text(core_bus::TypedView::ProfileFlow(flow)).1)) |> ignore
+  for code in [9, 9, 13] { settings.handle(press(code), 120, 42) |> ignore }
+  let events = []
+  input::Parser::new().feed("\x1b[200~--stdio\n--config\r\nMy File.json\r--fast\x1b[201~".to_bytes(), events)
+  for event in events { settings.handle(event, 120, 42) |> ignore }
+  let edit = settings.handle(press(13), 120, 42)
+  require(edit.length() == 1, "expected one ACP edit")
+  match edit[0] {
+    SurfaceEffect::Call("profile.flow.edit", args) => {
+      let pasted = field(get(args, "input"), "acpArgs")
+      require(pasted == "--stdio\n--config\nMy File.json\n--fast", "wrong argument lines: " + pasted)
+    }
+    _ => panic("wrong profile edit operation")
+  }
 }
 
 test "PNG graphics preserve 4096 byte chunk boundaries and clipboard text stays encoded" {
@@ -1107,4 +1189,76 @@ test "a connect's page and the connects draw of what the core says, every field 
   let shown = scene_roundtrip(Surface::Configuration(page), 140, 42)
   for word in ["still.fail", "在线", "slack", "multi-session", "Beta channel", "Reconnect"] { require(shown.contains(word), "a connect's page lost " + word) }
   require(!shown.contains("null"), "a field left empty is drawn")
+}
+
+// `stationPart` is made by the core as a struct (`core_bus::TypedStationPart`) and read here as its JSON wire text.
+test "stationPart archiving, copies, profiles and updates render from the core's typed wire text" {
+  say(tui_words::Lang::En)
+  let ctx = test_context(120, 42).settings
+  let show_part = fn(route : Route, sp : core_bus::TypedStationPart) -> String {
+    let settings = Settings::new(route, ctx)
+    let (_, text) = core_bus::view_text(core_bus::TypedView::StationPart(sp))
+    settings.receive("stationPart", decode(text)) |> ignore
+    scene_roundtrip(Surface::Configuration(settings), 120, 42)
+  }
+  let arch = core_bus::TypedStationPart::Archiving(core_bus::TypedArchivingView::{
+    days: 7.0,
+    slack_days: 3.0,
+    can_edit: true,
+    mode: "idle",
+    days_offered: core_bus::Rows::of([1.0, 7.0]),
+    slack_days_offered: core_bus::Rows::of([0.0, 3.0]),
+    days_offered_text: core_bus::Rows::of(["1d", "7d"]),
+    slack_days_offered_text: core_bus::Rows::of(["off", "3d"]),
+    line_text: "Idle 7d",
+    modes: core_bus::Rows::of([]),
+    mode_note: "Archives idle chats",
+  })
+  let drawn_arch = show_part(Route::StationArchiving("example/station-a"), arch)
+  require(drawn_arch.contains("7") && drawn_arch.contains("3") && !drawn_arch.contains("null"), "archiving: " + drawn_arch)
+  let copies = core_bus::TypedStationPart::Copies(core_bus::TypedStationCopies::{
+    light_only: Some(false),
+    line: "Copies healthy",
+    level: "ok",
+    keepers: core_bus::Rows::of([]),
+    offers: core_bus::Rows::of([]),
+    can_restore: true,
+    formerly: core_bus::Rows::of([]),
+    can_retire: false,
+    retire: None,
+    taking: core_bus::Rows::of([]),
+    backup: Some(core_bus::TypedCopyBackup::{
+      include_attachments: Some(true),
+      include_transcripts: Some(false),
+      mode: "auto",
+      stations: core_bus::Rows::of(["station-b"]),
+      accept_others: true,
+      upload_mbps: Some(25.0),
+      evict_archived_after_days: None,
+      can_compact: Some(false),
+      can_edit_s3: Some(true),
+      s3_stopped: None,
+      s3_returning: None,
+      s3_version: None,
+      peers: core_bus::Rows::of([]),
+      s3: core_bus::Rows::of([]),
+      settings_summary: "auto",
+    }),
+  })
+  let drawn_copies = show_part(Route::StationBackup("example/station-a"), copies)
+  require(drawn_copies.contains("Auto") && drawn_copies.contains("station-b") && drawn_copies.contains("25") && drawn_copies.contains("Copies healthy") && !drawn_copies.contains("null"), "copies: " + drawn_copies)
+  let prof_raw = "[{\"labels\":null,\"id\":\"p1\",\"name\":\"Lin Work\",\"email\":null,\"account\":null,\"runtime\":\"claude\",\"service\":null,\"runtimes\":[\"claude\"],\"access\":{\"kind\":\"subscription\",\"key\":\"\",\"provider\":null,\"service\":null,\"endpoint\":null,\"protocol\":null,\"login\":false},\"acp\":null,\"home\":\"/h\",\"homeExists\":true,\"model\":null,\"models\":[\"claude-opus-5-5\"],\"named\":[],\"disabledModels\":[],\"modelsSaving\":null,\"env\":[],\"usedBy\":[],\"loginCommand\":\"claude /login\",\"machine\":false,\"backgroundOnMessage\":null,\"claudeArtifacts\":null,\"maxConcurrentSessions\":null,\"contextDefault\":null,\"newAccountProtection\":null,\"priority\":null,\"directQuota\":null,\"enabled\":null,\"fast\":null,\"check\":null,\"login\":null,\"quota\":null,\"teamLimit\":null,\"checkText\":\"Ready\",\"checkTone\":\"green\",\"trouble\":null,\"group\":\"claude\",\"groupTitle\":\"Claude\",\"makers\":{},\"names\":{},\"series\":[],\"modelsText\":\"1 model\",\"available\":[],\"added\":[],\"modelsReading\":false,\"uses\":[\"claude\"],\"usesText\":\"\",\"providerName\":null,\"providerMark\":null,\"canAddModel\":false,\"decisionOnly\":false,\"decisionModels\":[],\"decisionText\":null,\"share\":null,\"shareable\":null,\"workspaces\":[],\"withheld\":[],\"serves\":null,\"kindText\":\"Sub\",\"planText\":\"Max 20x\",\"signInProvider\":\"Claude\",\"signInKind\":\"claude\",\"checkLine\":\"\",\"reauthAt\":null,\"reauthText\":null,\"reauthShort\":null}]"
+  guard core_bus::view_read("stationPart profiles", prof_raw) is Some(core_bus::TypedView::StationPart(profs)) else { panic("profiles view_read") }
+  let prof_settings = Settings::new(Route::ProfilesManage("example/station-a"), ctx)
+  let (_, prof_text) = core_bus::view_text(core_bus::TypedView::StationPart(profs))
+  prof_settings.receive("stationPart", decode(prof_text)) |> ignore
+  prof_settings.handle(press(106), 120, 42) |> ignore
+  let drawn_profs = scene_roundtrip(Surface::Configuration(prof_settings), 120, 42)
+  require(drawn_profs.contains("Lin Work") && drawn_profs.contains("Max 20x") && drawn_profs.contains("Ready") && !drawn_profs.contains("null"), "profiles: " + drawn_profs)
+  let up_raw = "[{\"id\":\"station\",\"name\":\"Station\",\"installed\":true,\"latest\":\"2.0\",\"newer\":true,\"downgrade\":false,\"earlier\":[],\"channel\":null,\"auto\":null,\"autoAfter\":null,\"overridden\":null,\"overrideBase\":null,\"overrideKind\":null,\"overrideNote\":null,\"autoWhen\":[],\"autoHeld\":null,\"idleOnly\":null,\"updatable\":true,\"uninstallable\":false,\"repairable\":false,\"note\":null,\"state\":\"idle\",\"percent\":null,\"done\":null,\"message\":null,\"checkedAt\":null,\"shownText\":\"1.9\",\"tipText\":\"\",\"updatingText\":\"\",\"failedText\":\"\"}]"
+  guard core_bus::view_read("stationPart updates", up_raw) is Some(core_bus::TypedView::StationPart(ups)) else { panic("updates view_read") }
+  let (_, up_text) = core_bus::view_text(core_bus::TypedView::StationPart(ups))
+  let up_settings = Settings::new(Route::Station("example/station-a"), ctx)
+  up_settings.receive("stationPart", decode(up_text)) |> ignore
+  require(up_text.contains("\"shownText\":\"1.9\"") && up_text.contains("\"latest\":\"2.0\""), "updates wire: " + up_text)
 }

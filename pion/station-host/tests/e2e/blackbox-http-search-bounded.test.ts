@@ -14,7 +14,7 @@ import { test } from "node:test";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { SEARCH_NEXT_MESSAGES } from "../../../../station/test/reference/search-sources.ts";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip, binary } from "./fault-replica-retire-harness.ts";
 
