@@ -402,6 +402,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.route.localStation" => "本机 Station"
       "tui.ui.route.mcpServers" => "MCP 服务"
       "tui.ui.route.me" => "账号"
+      "tui.ui.route.members" => "成员"
       "tui.ui.route.memories" => "Station 记忆"
       "tui.ui.route.memory" => "记忆与技能"
       "tui.ui.route.memoryDoc" => "记忆文档"
@@ -621,6 +622,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.settings.lists.noHub" => "没有 Monoid Hub"
       "tui.ui.settings.lists.noHubNote" => "此工作区当前没有 Monoid Hub：它已关闭，或安全模式让所有 Station 直连。"
       "tui.ui.settings.lists.noStationOnline" => "没有 Station 在线"
+      "tui.ui.settings.lists.notJoined" => "待加入"
       "tui.ui.settings.lists.off" => "关"
       "tui.ui.settings.lists.offline" => "离线"
       "tui.ui.settings.lists.on" => "开"
@@ -647,6 +649,10 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.settings.lists.refreshQuota" => "刷新额度"
       "tui.ui.settings.lists.remoteTasks" => "远程任务"
       "tui.ui.settings.lists.reset" => "重置"
+      "tui.ui.settings.lists.roleAdmin" => "管理员"
+      "tui.ui.settings.lists.roleMember" => "成员"
+      "tui.ui.settings.lists.roleOwner" => "Owner"
+      "tui.ui.settings.lists.roleViewer" => "只读"
       "tui.ui.settings.lists.roundTrip" => "往返延迟"
       "tui.ui.settings.lists.runtime" => "运行时"
       "tui.ui.settings.lists.safeMode" => "安全模式"
@@ -1113,6 +1119,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.route.localStation" => "本機 Station"
       "tui.ui.route.mcpServers" => "MCP 服務"
       "tui.ui.route.me" => "帳號"
+      "tui.ui.route.members" => "成員"
       "tui.ui.route.memories" => "Station 記憶"
       "tui.ui.route.memory" => "記憶與技能"
       "tui.ui.route.memoryDoc" => "記憶文件"
@@ -1332,6 +1339,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.settings.lists.noHub" => "沒有 Monoid Hub"
       "tui.ui.settings.lists.noHubNote" => "此工作區目前沒有 Monoid Hub：已關閉，或安全模式讓所有 Station 直接連線。"
       "tui.ui.settings.lists.noStationOnline" => "沒有 Station 在線"
+      "tui.ui.settings.lists.notJoined" => "待加入"
       "tui.ui.settings.lists.off" => "關"
       "tui.ui.settings.lists.offline" => "離線"
       "tui.ui.settings.lists.on" => "開"
@@ -1358,6 +1366,10 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.settings.lists.refreshQuota" => "重新整理額度"
       "tui.ui.settings.lists.remoteTasks" => "遠端工作"
       "tui.ui.settings.lists.reset" => "重設"
+      "tui.ui.settings.lists.roleAdmin" => "管理員"
+      "tui.ui.settings.lists.roleMember" => "成員"
+      "tui.ui.settings.lists.roleOwner" => "Owner"
+      "tui.ui.settings.lists.roleViewer" => "唯讀"
       "tui.ui.settings.lists.roundTrip" => "往返延遲"
       "tui.ui.settings.lists.runtime" => "執行階段"
       "tui.ui.settings.lists.safeMode" => "安全模式"
@@ -1824,6 +1836,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.route.localStation" => "ローカル Station"
       "tui.ui.route.mcpServers" => "MCP サーバー"
       "tui.ui.route.me" => "アカウント"
+      "tui.ui.route.members" => "メンバー"
       "tui.ui.route.memories" => "Station のメモリー"
       "tui.ui.route.memory" => "メモリーとスキル"
       "tui.ui.route.memoryDoc" => "メモリー文書"
@@ -2043,6 +2056,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.settings.lists.noHub" => "Monoid Hub がありません"
       "tui.ui.settings.lists.noHubNote" => "このワークスペースには現在 Monoid Hub がありません。オフになっているか、セキュリティモードですべての Station が直接接続されています。"
       "tui.ui.settings.lists.noStationOnline" => "オンラインの Station がありません"
+      "tui.ui.settings.lists.notJoined" => "参加待ち"
       "tui.ui.settings.lists.off" => "オフ"
       "tui.ui.settings.lists.offline" => "オフライン"
       "tui.ui.settings.lists.on" => "オン"
@@ -2069,6 +2083,10 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.settings.lists.refreshQuota" => "クォータを更新"
       "tui.ui.settings.lists.remoteTasks" => "リモートタスク"
       "tui.ui.settings.lists.reset" => "リセット"
+      "tui.ui.settings.lists.roleAdmin" => "管理者"
+      "tui.ui.settings.lists.roleMember" => "メンバー"
+      "tui.ui.settings.lists.roleOwner" => "オーナー"
+      "tui.ui.settings.lists.roleViewer" => "閲覧者"
       "tui.ui.settings.lists.roundTrip" => "往復時間"
       "tui.ui.settings.lists.runtime" => "ランタイム"
       "tui.ui.settings.lists.safeMode" => "セキュリティモード"
@@ -2535,6 +2553,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.route.localStation" => "로컬 Station"
       "tui.ui.route.mcpServers" => "MCP 서버"
       "tui.ui.route.me" => "계정"
+      "tui.ui.route.members" => "멤버"
       "tui.ui.route.memories" => "Station 메모리"
       "tui.ui.route.memory" => "메모리 및 스킬"
       "tui.ui.route.memoryDoc" => "메모리 문서"
@@ -2754,6 +2773,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.settings.lists.noHub" => "Monoid Hub 없음"
       "tui.ui.settings.lists.noHubNote" => "이 워크스페이스에는 현재 Monoid Hub가 없습니다. 꺼져 있거나 보안 모드로 모든 Station이 직접 연결됩니다."
       "tui.ui.settings.lists.noStationOnline" => "온라인 Station이 없습니다"
+      "tui.ui.settings.lists.notJoined" => "대기 중"
       "tui.ui.settings.lists.off" => "꺼짐"
       "tui.ui.settings.lists.offline" => "오프라인"
       "tui.ui.settings.lists.on" => "켜짐"
@@ -2780,6 +2800,10 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.settings.lists.refreshQuota" => "할당량 새로고침"
       "tui.ui.settings.lists.remoteTasks" => "원격 작업"
       "tui.ui.settings.lists.reset" => "초기화"
+      "tui.ui.settings.lists.roleAdmin" => "관리자"
+      "tui.ui.settings.lists.roleMember" => "멤버"
+      "tui.ui.settings.lists.roleOwner" => "소유자"
+      "tui.ui.settings.lists.roleViewer" => "뷰어"
       "tui.ui.settings.lists.roundTrip" => "왕복 시간"
       "tui.ui.settings.lists.runtime" => "런타임"
       "tui.ui.settings.lists.safeMode" => "보안 모드"
@@ -3246,6 +3270,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.route.localStation" => "Local station"
       "tui.ui.route.mcpServers" => "MCP servers"
       "tui.ui.route.me" => "Account"
+      "tui.ui.route.members" => "Members"
       "tui.ui.route.memories" => "Station memory"
       "tui.ui.route.memory" => "Memory and skills"
       "tui.ui.route.memoryDoc" => "Memory document"
@@ -3465,6 +3490,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.settings.lists.noHub" => "No Monoid Hub"
       "tui.ui.settings.lists.noHubNote" => "This workspace has no Monoid Hub now: it is off, or security mode keeps every station direct."
       "tui.ui.settings.lists.noStationOnline" => "No station is online"
+      "tui.ui.settings.lists.notJoined" => "Pending"
       "tui.ui.settings.lists.off" => "Off"
       "tui.ui.settings.lists.offline" => "Offline"
       "tui.ui.settings.lists.on" => "On"
@@ -3491,6 +3517,10 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.settings.lists.refreshQuota" => "Refresh quota"
       "tui.ui.settings.lists.remoteTasks" => "Remote tasks"
       "tui.ui.settings.lists.reset" => "Reset"
+      "tui.ui.settings.lists.roleAdmin" => "Admin"
+      "tui.ui.settings.lists.roleMember" => "Member"
+      "tui.ui.settings.lists.roleOwner" => "Owner"
+      "tui.ui.settings.lists.roleViewer" => "Viewer"
       "tui.ui.settings.lists.roundTrip" => "Round trip"
       "tui.ui.settings.lists.runtime" => "Runtime"
       "tui.ui.settings.lists.safeMode" => "Security mode"
@@ -3962,6 +3992,7 @@ fn all_keys() -> Array[String] {
     "tui.ui.route.localStation",
     "tui.ui.route.mcpServers",
     "tui.ui.route.me",
+    "tui.ui.route.members",
     "tui.ui.route.memories",
     "tui.ui.route.memory",
     "tui.ui.route.memoryDoc",
@@ -4181,6 +4212,7 @@ fn all_keys() -> Array[String] {
     "tui.ui.settings.lists.noHub",
     "tui.ui.settings.lists.noHubNote",
     "tui.ui.settings.lists.noStationOnline",
+    "tui.ui.settings.lists.notJoined",
     "tui.ui.settings.lists.off",
     "tui.ui.settings.lists.offline",
     "tui.ui.settings.lists.on",
@@ -4207,6 +4239,10 @@ fn all_keys() -> Array[String] {
     "tui.ui.settings.lists.refreshQuota",
     "tui.ui.settings.lists.remoteTasks",
     "tui.ui.settings.lists.reset",
+    "tui.ui.settings.lists.roleAdmin",
+    "tui.ui.settings.lists.roleMember",
+    "tui.ui.settings.lists.roleOwner",
+    "tui.ui.settings.lists.roleViewer",
     "tui.ui.settings.lists.roundTrip",
     "tui.ui.settings.lists.runtime",
     "tui.ui.settings.lists.safeMode",

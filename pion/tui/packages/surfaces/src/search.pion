@@ -109,7 +109,7 @@ fn search_result(item : codec::Json, kind : String, station : String) -> DetailR
     "service" => Some(SurfaceEffect::Navigate("Service", target))
     "task" => Some(SurfaceEffect::Navigate("JobLog", target))
     "station" => Some(SurfaceEffect::Navigate("Station", target))
-    "members" => Some(SurfaceEffect::Navigate("Workspace", target))
+    "members" => Some(preference("Members", []))
     "files" => Some(SurfaceEffect::Navigate(match field(target, "how") {
       "read" => "DriveRead"
       "play" => "DrivePlay"
