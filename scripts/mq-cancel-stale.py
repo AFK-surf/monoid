@@ -22,8 +22,9 @@ Safety invariants (fail-safe):
       rechecked once after waiting up to the remaining grace period when
       wall-clock budget allows).
 - If the GraphQL merge-queue query errors, returns `mergeQueue: null`, is
-  truncated (`hasNextPage: true`), or contains any non-`QUEUED` entry with a
-  missing/invalid `headCommit.oid`, absence-based cancellation is disabled
+  truncated (`hasNextPage: true`), or contains an entry with a missing/invalid
+  `headCommit.oid` that is neither `QUEUED` (no group yet) nor `UNMERGEABLE`
+  (its group cannot merge), absence-based cancellation is disabled
   (`live_shas = None`).
 - Bounded to a 30-second wall-clock budget; transient API errors warn and
   exit 0 so infrastructure blips do not create red-workflow noise.
@@ -202,8 +203,8 @@ def fetch_live_merge_queue_shas(
         oid = hc.get("oid") if isinstance(hc, dict) else None
         if isinstance(oid, str) and SHA_RE.fullmatch(oid):
             shas.add(oid.lower())
-        elif state != "QUEUED":
-            _log(f"warning: non-QUEUED mergeQueue entry (state={state!r}) missing valid headCommit.oid; disabling absence cancellation")
+        elif state not in ("QUEUED", "UNMERGEABLE"):
+            _log(f"warning: active mergeQueue entry (state={state!r}) missing valid headCommit.oid; disabling absence cancellation")
             return None
     return shas
 
