@@ -138,9 +138,12 @@ test "archive retention: a pack's programs run at low priority, and still run" (
     match command(w, host_runtime::CancelToken::new(), argv, 20000) { Ok(out) => out.trim(); Err(e) => panic(e) }
   }
   let low = if stat("/usr/bin/nice").kind != 0 { 10 } else { 0 }
-  let mine = run(["sh", "-c", "nice"]).to_int().unwrap_or(-1)
-  let want = if mine + low > 19 { 19 } else { mine + low }
-  debug_assert(run(background_argv(["sh", "-c", "nice"])).to_int().unwrap_or(-1) == want, "niceness")
+  // (macOS's `nice` does not say the niceness when it is given no program)
+  let own = ["sh", "-c", "ps -o nice= -p $$"]
+  let mine = run(own).to_int().unwrap_or(-1)
+  let top = if station_sys::os_name() == "darwin" { 20 } else { 19 }
+  let want = if mine + low > top { top } else { mine + low }
+  debug_assert(run(background_argv(own)).to_int().unwrap_or(-1) == want, "niceness")
   if station_sys::os_name() == "linux" && stat("/usr/bin/ionice").kind != 0 {
     debug_assert(run(background_argv(["/usr/bin/ionice"])) == "idle", "disk class")
   }
