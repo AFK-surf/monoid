@@ -208,7 +208,15 @@ fn seen_row_said(r : base_codec::Json) -> String {
     }
     _ => ()
   }
-  base_codec::json_stringify(base_codec::json_obj(views::js_sort(fields, fn(a, b) { if a.0 < b.0 { -1 } else { 1 } })))
+  base_codec::json_stringify(base_codec::json_obj(views::js_sort(fields, fn(a, b) { if a.0 < b.0 { -1 } else if a.0 > b.0 { 1 } else { 0 } })))
+}
+
+/// When a row says its device came last, as a page reads it (`lock_device_uses`): None, shown as never used, is no time.
+fn seen_last_at(r : base_codec::Json) -> Option[Double] {
+  match base_codec::json_get(r, "last_seen") {
+    Some(base_codec::Json::Num(n, _)) if n.is_finite() => Some(n)
+    _ => None
+  }
 }
 
 /// Whether `a` and `b` say the same devices, each saying the same but for when it came, which `near` tells apart.
@@ -225,11 +233,17 @@ fn seen_rows_alike(a : Array[base_codec::Json], b : Array[base_codec::Json], nea
     return false
   }
   for r in b {
-    match had.get(seen_row_key(r)) {
-      Some(was) => if seen_row_said(was) != seen_row_said(r) || !near(json_num_or(was, "last_seen", 0.0), json_num_or(r, "last_seen", 0.0)) {
-        return false
-      }
-      None => return false
+    let k = seen_row_key(r)
+    let was = match had.get(k) { Some(row) => row; None => return false }
+    // (each row once: two of one device here are not two devices there)
+    had.remove(k)
+    let same_time = match (seen_last_at(was), seen_last_at(r)) {
+      (None, None) => true
+      (Some(x), Some(y)) => near(x, y)
+      _ => false
+    }
+    if !same_time || seen_row_said(was) != seen_row_said(r) {
+      return false
     }
   }
   true
@@ -256,19 +270,20 @@ fn seen_shows_as(cur : Array[base_codec::Json], next : Array[base_codec::Json], 
   seen_rows_alike(cur, next, fn(was, at) { days(was) == days(at) }) && seen_order(cur) == seen_order(next)
 }
 
-/// Each person's devices, the latest that came first.
+/// Each person's devices, the latest that came first, one never used last.
 fn seen_order(rows : Array[base_codec::Json]) -> Array[String] {
   let by = views::js_sort(rows, fn(a, b) {
     let (p, q) = (j_str(a, "sub"), j_str(b, "sub"))
-    let (x, y) = (json_num_or(a, "last_seen", 0.0), json_num_or(b, "last_seen", 0.0))
+    let (x, y) = (seen_last_at(a).unwrap_or(-1.0), seen_last_at(b).unwrap_or(-1.0))
+    let (j, k) = (seen_row_key(a), seen_row_key(b))
     if p != q {
       if p < q { -1 } else { 1 }
     } else if x != y {
       if x > y { -1 } else { 1 }
-    } else if seen_row_key(a) < seen_row_key(b) {
-      -1
+    } else if j != k {
+      if j < k { -1 } else { 1 }
     } else {
-      1
+      0
     }
   })
   let out : Array[String] = []

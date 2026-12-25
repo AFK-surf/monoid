@@ -225,6 +225,7 @@ fn ClientCore::load_lock_slot_from_db(self : ClientCore, target_ws : String) -> 
   let slot = empty_lock_slot()
   let mark_corrupt = fn(detail : String) -> Unit {
     slot.lock_corrupt = true
+    self.lock_writes.note_seen_put(target_ws, None)
     self.outbox.tell(CoreEvent::LockRejected(target_ws, "corrupt persisted lock state; refusing TOFU reset (" + detail + ")"))
   }
   self.lock_writes.note_seen_put(target_ws, None)

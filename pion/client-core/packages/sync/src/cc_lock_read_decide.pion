@@ -612,7 +612,11 @@ fn ClientCore::keep_lock_seen(self : ClientCore, ws : String, seen : Array[base_
       None => ()
     }
   }
-  if seen_shows_as(vj_arr(cur), seen, self.rt.now().to_double() / 1000.0) { SeenKept::Unchanged } else { SeenKept::Changed }
+  // (the first word of who came is news even where nobody did: a page says 未使用 only once it is known)
+  match cur {
+    Some(base_codec::Json::Arr(rows)) if seen_shows_as(rows, seen, self.rt.now().to_double() / 1000.0) => SeenKept::Unchanged
+    _ => SeenKept::Changed
+  }
 }
 
 /// What keeping the devices that came did (`keep_lock_seen`), written to disk or not: kept, a page showing something

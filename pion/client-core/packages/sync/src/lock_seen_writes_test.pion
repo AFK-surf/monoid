@@ -54,6 +54,13 @@ fn LswWorld::end(self : LswWorld) -> Unit {
   irt_wal_end(self.sh, self.path)
 }
 
+fn lsw_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+}
+
 fn lsw_row(base : String, device : String, at : Int, label : String) -> String {
   "{\"workspace\":\"" + LW_WS + "\",\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"device\":\"" + device + "\",\"base\":" +
   (if base == "" { "null" } else { "\"" + base + "\"" }) + ",\"kind\":\"app\",\"label\":\"" + label + "\",\"first_seen\":" + LSW_AT.to_string() +
@@ -149,6 +156,59 @@ test "lock seen writes: how many days ago a device came is told as it moves, whe
   w.end()
 }
 
+test "lock seen writes: the first word that no device came is told and written, the same said again is neither" {
+  for held in [true, false] {
+    let w = lsw_open(held)
+    lsw_must(w.held() == "" && w.disk() == "", "nothing known yet")
+    lsw_must(w.says([]) && w.held() == "[]" && w.disk() == "[]", "none came: news, though it lists nobody")
+    lsw_must(!w.says([]), "said again")
+    w.end()
+  }
+}
+
+test "lock seen writes: a device never used is not one used long ago, nor sorted as one" {
+  for used in [0, 1000] {
+    let w = lsw_open(true)
+    let at = lsw_row("b1", "e1", used, "Mac")
+    let said = ",\"last_seen\":" + used.to_string()
+    let never = at.replace(said, "")
+    let null = at.replace(said, ",\"last_seen\":null")
+    lsw_must(never != at && null != at, "the rows differ")
+    let _ = w.says([never])
+    lsw_must(!w.says([null]), "none said, or null: the same")
+    lsw_must(w.says([at]) && w.seen_at(used) == (true, true), "used at " + used.to_string() + ": told and written")
+    lsw_must(w.says([never]) && w.seen_at(used) == (false, false), "never used again: told and written")
+    // (one never used comes after one used at any time)
+    let other = lsw_parse(lsw_row("b0", "e0", LSW_AT, "Phone").replace(",\"last_seen\":" + LSW_AT.to_string(), ""))
+    lsw_must(seen_order([other, lsw_parse(at)])[0].contains("b1"), "the one used first")
+    w.end()
+  }
+}
+
+test "lock seen writes: two rows of one device are never two devices, whichever side says them" {
+  let (r1, r2) = (lsw_parse(lsw_row("b1", "e1", LSW_AT, "Mac")), lsw_parse(lsw_row("b2", "e2", LSW_AT, "Mac")))
+  let same = fn(x : Double, y : Double) -> Bool { x == y }
+  lsw_must(!seen_rows_alike([r1, r2], [r1, r1], same) && !seen_rows_alike([r1, r1], [r1, r2], same), "one said twice")
+  lsw_must(seen_rows_alike([r1, r2], [r2, r1], same), "both, in either order")
+}
+
+test "lock seen writes: a record whose lock does not hold leaves nothing known of what the disk says" {
+  let w = lsw_open(true)
+  let _ = w.says([lsw_row("b1", "e1", LSW_AT, "Mac")])
+  let c = w.core
+  lsw_must(c.persist_lock_state_for_workspace(LW_WS, c.lock_state, c.lock_root, c.lock_kept_entries, c.lock_kept_aside, c.lock_seen).is_ok(), "the record written")
+  let raw = match store::get_workspace_pref(w.db, LW_WS, "lock") {
+    sql::SqlResult::Ok(Some(s)) => s
+    _ => panic("no record")
+  }
+  let broken = raw.replace("\"genesis\":\"", "\"genesis\":\"0")
+  lsw_must(broken != raw, "the record broken")
+  batch_ok(store::put_workspace_pref(w.db, LW_WS, "lock", broken))
+  c.restore_lock_state()
+  lsw_must(c.is_lock_corrupt() && !c.lock_writes.seen_put.contains(LW_WS), "known of a record that does not hold")
+  w.end()
+}
+
 test "lock seen writes: the record written for the lock takes what is held with it, and counts from it" {
   let w = lsw_open(true)
   let _ = w.says([lsw_row("b1", "e1", LSW_AT, "Mac")])
@@ -197,12 +257,7 @@ test "lock seen writes: a database that takes no writes is never taken as writte
 }
 
 test "lock seen writes: one row a device by its base key, the latest endpoint's; an older client's stay a row an endpoint" {
-  let parse = fn(s : String) -> base_codec::Json {
-    match base_codec::json_parse(s) {
-      base_codec::JsonParseResult::Ok(j) => j
-      base_codec::JsonParseResult::Err(e) => panic(e)
-    }
-  }
+  let parse = lsw_parse
   let early = parse("{\"sub\":\"u\",\"device\":\"e1\",\"base\":\"b\",\"kind\":\"app\",\"label\":\"Mac\",\"first_seen\":5,\"last_seen\":10}")
   let late = parse("{\"sub\":\"u\",\"device\":\"e2\",\"base\":\"b\",\"kind\":null,\"label\":\"\",\"first_seen\":7,\"last_seen\":20}")
   let old1 = parse("{\"sub\":\"u\",\"device\":\"e3\",\"base\":null,\"first_seen\":1,\"last_seen\":2}")
