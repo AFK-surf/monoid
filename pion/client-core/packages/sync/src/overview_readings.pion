@@ -1018,15 +1018,37 @@ fn StationEvents::readings_batch_begun(self : StationEvents) -> Unit {
 
 /// Its readings let go of: by a write of the overview whole (`flushed`: said by that write), else by an overview told
 /// as it is kept (said apart). `but`: the profiles held over the row written (`row_profiles_split`), said apart where
-/// they moved, as that write says nothing of them.
-fn StationEvents::readings_let_go(self : StationEvents, flushed : Bool = false, but : Option[base_codec::Json] = None) -> Unit {
+/// they moved, as that write says nothing of them. `writes` (`row_moves`): which of the others it moves in the row; one
+/// it does not, back as the row says it, that write says nothing of either.
+fn StationEvents::readings_let_go(self : StationEvents, flushed : Bool = false, but : Option[base_codec::Json] = None, writes : (String) -> Bool = fn(_k : String) -> Bool { false }) -> Unit {
   let held = self.rd.held.of(self.db.id, self.station)
   if held.length() == 0 && but.is_none() {
     return
   }
-  let apart = match but { Some(ps) => !opt_json_equal(readings_key(held, "profiles"), Some(ps)); None => false }
+  let mut apart = match but { Some(ps) => !opt_json_equal(readings_key(held, "profiles"), Some(ps)); None => false }
+  if flushed && !apart {
+    for r in held {
+      if !(r.0 == "profiles" && but.is_some()) && !writes(r.0) { apart = true; break }
+    }
+  }
   self.rd.held.put(self.db.id, self.station, match but { Some(ps) => [("profiles", ps)]; None => [] })
-  self.rd.told = if flushed && !apart { 1 } else { 2 }
+  // (what an event before it in the batch said apart stays so)
+  self.rd.told = if flushed && !apart && self.rd.told != 2 { 1 } else { 2 }
+}
+
+/// Whether an overview written (`value`) says a field otherwise than this station's row, asked before it is written: read
+/// against the row, never off a patch's fields, which may name one as the row has it. Not where the row is not known.
+fn StationEvents::row_moves(self : StationEvents, b : sql::Burst, value : base_codec::Json) -> (String) -> Bool {
+  fn(k : String) -> Bool {
+    match self.overview_kept_fields(b) {
+      sql::SqlResult::Ok(Some(row)) => match (base_codec::json_obj_get(row, k), base_codec::json_get(value, k)) {
+        (Some(was), Some(now)) => !(physical_equal(was, now) || protocol::json_equal(was, now))
+        (None, None) => false
+        _ => true
+      }
+      _ => false
+    }
+  }
 }
 
 /// That transaction ends: rolled back (`committed` false), its readings as they were before it, whatever it moved of

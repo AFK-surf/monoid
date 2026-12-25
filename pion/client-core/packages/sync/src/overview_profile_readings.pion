@@ -26,8 +26,9 @@ fn pr_finite_pos_num(v : Option[base_codec::Json]) -> Bool {
 }
 
 /// Whether display `left` rounds to `0` (`present_times.pion` `pt_left_level` / `choose_words.pion` `ch_round`),
-/// guarding `refillShort` emission across the `99.4 <-> 99.6` boundary.
+/// guarding `refillShort` emission across the `99.4 <-> 99.6` boundary. Not of a number that is not finite.
 fn pr_left_zero(used : Double) -> Bool {
+  if !(used == used && used - used == 0.0) { return false }
   let rest = 100.0 - used
   if rest <= 0.0 { true } else { (rest + 0.5).floor().to_int64() <= 0L }
 }
@@ -38,7 +39,8 @@ fn pr_left_zero(used : Double) -> Bool {
 let QUOTA_RESET_JITTER_MS : Double = 5000.0
 
 /// `windows` (or `scoped`) told with each spent window's `resetsAt` as the row's says it where they are the same reset:
-/// none where that changes nothing.
+/// none where that changes nothing. A window is the row's in its place only where all else it says is the same (its
+/// label, its minutes): told in another order, each keeps its own reset.
 fn pr_spent_windows(was : Option[base_codec::Json], told : Option[base_codec::Json]) -> Option[base_codec::Json] {
   let (ws, ns) = match (was, told) {
     (Some(base_codec::Json::Arr(ws)), Some(base_codec::Json::Arr(ns))) if ws.length() == ns.length() => (ws, ns)
@@ -46,11 +48,14 @@ fn pr_spent_windows(was : Option[base_codec::Json], told : Option[base_codec::Js
   }
   let mut out : Option[Array[base_codec::Json]] = None
   for i in 0..<ns.length() {
-    match (base_codec::json_get(ns[i], "usedPercent"), base_codec::json_get(ws[i], "resetsAt"), base_codec::json_get(ns[i], "resetsAt")) {
-      (Some(base_codec::Json::Num(u, _)), Some(base_codec::Json::Num(x, at)), Some(base_codec::Json::Num(y, _))) if (u >= 100.0 || pr_left_zero(u)) &&
+    let (was_at, told_at) = (base_codec::json_get(ws[i], "resetsAt"), base_codec::json_get(ns[i], "resetsAt"))
+    if !pr_finite_num(was_at) || !pr_finite_num(told_at) { continue }
+    match (base_codec::json_get(ns[i], "usedPercent"), was_at, told_at) {
+      (Some(base_codec::Json::Num(u, _)), Some(base_codec::Json::Num(x, at)), Some(base_codec::Json::Num(y, _))) if pr_left_zero(u) &&
       x != y &&
       x - y <= QUOTA_RESET_JITTER_MS &&
-      y - x <= QUOTA_RESET_JITTER_MS => {
+      y - x <= QUOTA_RESET_JITTER_MS &&
+      pr_same_window(ws[i], ns[i]) => {
         let xs = match out { Some(xs) => xs; None => ns.copy() }
         xs[i] = present::cj_with(ns[i], "resetsAt", base_codec::Json::Num(x, at))
         out = Some(xs)
@@ -59,6 +64,14 @@ fn pr_spent_windows(was : Option[base_codec::Json], told : Option[base_codec::Js
     }
   }
   match out { Some(xs) => Some(base_codec::Json::Arr(xs)); None => None }
+}
+
+/// Whether two windows are one, whatever is used of it and whenever it is given back.
+fn pr_same_window(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  match (a, b) {
+    (base_codec::Json::Obj(af), base_codec::Json::Obj(bf)) => pr_obj_same_except(af, bf, ["usedPercent", "resetsAt"])
+    _ => false
+  }
 }
 
 /// The profiles told with each spent window's reset as the row (`was`) says it (`pr_spent_windows`), so what is kept, held,

@@ -126,6 +126,169 @@ test "overview main held: any other field moved writes the row and no account's 
   o.sh.dispose()
 }
 
+/// The frames sent since the last clear for subscription `id`, whole.
+fn omh_sent(o : OchCore, id : Int) -> String {
+  let head = "{\"id\":" + id.to_string() + ","
+  let out : Array[String] = []
+  for j in o.sent { if j.starts_with(head) { out.push(j) } }
+  out.join("\n")
+}
+
+/// Whether a frame sent to subscription `id` says `key` as `n`: in a value, or in a change set at its path.
+fn omh_says(o : OchCore, id : Int, key : String, n : Int) -> Bool {
+  let sent = omh_sent(o, id)
+  let ends = fn(head : String) -> Bool { sent.contains(head + n.to_string() + ",") || sent.contains(head + n.to_string() + "}") }
+  ends("\"" + key + "\":") || ends("\"" + key + "\"],\"set\":")
+}
+
+/// The ways a station tells `set` over what it said (`fs`, its overview whole): whole, patched, read whole, and whole
+/// with the pages' baselines let go of.
+fn omh_tell(o : OchCore, way : Int, fs : Array[(String, base_codec::Json)], set : Array[(String, base_codec::Json)]) -> Unit {
+  match way {
+    0 => owf_whole(o.core, fs)
+    1 => omh_patch(o, set)
+    2 => o.core.events.finish_overview_read(fs, overview_tag=Some(("\"omh\"", o.core.events.overview_sync_scope())))
+    _ => {
+      o.core.events.clear_overview_baselines()
+      owf_whole(o.core, fs)
+    }
+  }
+}
+
+test "overview main held: accounts back as their row says beside a write are told to the pages showing them" {
+  let at = OTG_AT + 60000L
+  for way in 0..<4 {
+    let why = "way " + way.to_string()
+    let (o, told) = opr_open("acct-omh-back-" + way.to_string(), 40)
+    o.subscribe_pages()
+    o.subscribe(20, "{\"topic\":\"profiles\",\"scope\":\"" + CH_WS + "\"}")
+    o.subscribe(21, "{\"topic\":\"profileDetail\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + och_st() + "\",\"id\":\"p-7\"}")
+    o.turns()
+    // (one account's reading held; then as its row says, or with another account moved for good beside it)
+    for durable in [false, true] {
+      let held = o.ps.copy()
+      held[7] = opr_profile(7, 42, at, at)
+      owf_event(o.core, "overview-patch", ops_patch_many([held[7]]))
+      o.turns()
+      omh_must(omh_says(o, 20, "left", 58) && omh_says(o, 21, "left", 58), why + ": held, told")
+      o.sent.clear()
+      told.clear()
+      let row = o.ps.copy()
+      if durable { row[9] = opr_profile(9, 10, OTG_AT, OTG_AT, borrowed=true, detail="renewed") }
+      let cap = ("contextCaps", base_codec::json_obj([("m", base_codec::json_int(if durable { 2 } else { 1 }))]))
+      let fs = och_fields(row, och_counts(3, 1, 0))
+      fs.push(cap)
+      let _ = omh_from(o)
+      omh_tell(o, way, fs, [cap, ("profiles", base_codec::json_arr(row))])
+      omh_must(omh_slots(o) == (if durable { 1 } else { 0 }), why + ": the slots written")
+      o.turns()
+      for id in [20, 21] { omh_must(omh_says(o, id, "left", 92), why + (if durable { ", another renewed" } else { "" }) + ": page " + id.to_string() + " told as the row says: " + omh_sent(o, id)) }
+      opr_check_all_views(o, "p-7", 8, OTG_AT, why)
+      // Said again as it is, beside another write: nobody told of the accounts again.
+      told.clear()
+      o.sent.clear()
+      let cap2 = ("contextCaps", base_codec::json_obj([("m", base_codec::json_int(9))]))
+      let fs2 = och_fields(row, och_counts(3, 1, 0))
+      fs2.push(cap2)
+      omh_tell(o, way, fs2, [cap2, ("profiles", base_codec::json_arr(row))])
+      o.turns()
+      omh_must(told.length() == 0, why + ": as they were: not said again")
+    }
+    o.sh.dispose()
+  }
+}
+
+test "overview main held: counts back as the row says beside a write are told to the pages counting them, the accounts held not" {
+  let at = OTG_AT + 60000L
+  for way in 0..<4 {
+    let why = "way " + way.to_string()
+    let (o, told) = opr_open("acct-omh-counts-" + way.to_string(), 40)
+    o.subscribe_pages()
+    let ps = omh_quotas(o.ps, 40, at)
+    omh_patch(o, [("counts", och_counts(3, 6, 0)), ("profiles", base_codec::json_arr(ps))])
+    o.turns()
+    for id in [1, 2] { omh_must(omh_says(o, id, "running", 6), why + ": held, told") }
+    let _ = och_refreshes(o.core)
+    o.sent.clear()
+    told.clear()
+    let cap = ("contextCaps", base_codec::json_obj([("m", base_codec::json_int(1))]))
+    let fs = och_fields(ps, och_counts(3, 1, 0))
+    fs.push(cap)
+    let from = omh_from(o)
+    omh_tell(o, way, fs, [cap, ("counts", och_counts(3, 1, 0))])
+    omh_must(omh_slots(o) == 0 && ops_station_writes(o.sh, from) == 1, why + ": the row alone written")
+    o.turns()
+    for id in [1, 2] { omh_must(omh_says(o, id, "running", 1), why + ": page " + id.to_string() + " told: " + omh_sent(o, id)) }
+    // (the runtime's own `chats` pages count it in their head)
+    let heads = och_refreshes(o.core)
+    omh_must(heads.contains("chats head"), why + ": the chats' head told: " + heads.join(","))
+    omh_must(told.length() == 0, why + ": the accounts held as they were: not said")
+    o.all_running(1, why)
+    opr_check_all_views(o, "p-7", 42, at, why)
+    o.sh.dispose()
+  }
+}
+
+test "overview main held: what one event of a batch let go of is told though a later one writes beside what is held" {
+  let at = OTG_AT + 60000L
+  let (o, told) = opr_open("acct-omh-batch", 40)
+  o.subscribe_pages()
+  let ps = omh_quotas(o.ps, 40, at)
+  omh_patch(o, [("counts", och_counts(3, 6, 0)), ("profiles", base_codec::json_arr(ps))])
+  o.turns()
+  let _ = och_refreshes(o.core)
+  o.sent.clear()
+  told.clear()
+  // (a patch after an overview whole is not made one with it: two writes, one batch)
+  let cap = fn(n : Int) -> (String, base_codec::Json) { ("contextCaps", base_codec::json_obj([("m", base_codec::json_int(n))])) }
+  let fs = och_fields(ps, och_counts(3, 1, 0))
+  fs.push(cap(1))
+  let evs = [
+    wire::Event::{ id: Some("af.901"), name: "overview", data: base_codec::json_stringify(base_codec::json_obj(fs)) },
+    wire::Event::{ id: Some("af.902"), name: "overview-patch", data: base_codec::json_stringify(base_codec::json_obj([("set", base_codec::json_obj([cap(2)]))])) },
+  ]
+  let from = omh_from(o)
+  match o.core.events.apply_sse_batch(evs) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic("overview main held: " + e.message) }
+  omh_must(ops_station_writes(o.sh, from) == 2, "a batch: two writes: " + ops_station_writes(o.sh, from).to_string())
+  o.turns()
+  omh_must(omh_says(o, 1, "running", 1), "a batch: the stations told")
+  let heads = och_refreshes(o.core)
+  omh_must(heads.contains("chats head"), "a batch: the chats' head told: " + heads.join(","))
+  omh_must(told.length() == 0, "a batch: the accounts held as they were")
+  o.sh.dispose()
+}
+
+test "overview main held: a spent window's reset is taken of the same window alone, and none is spent of a number that is none" {
+  let win = fn(label : String, used : Double, at : Double) -> base_codec::Json {
+    base_codec::json_obj([("label", base_codec::json_str(label)), ("usedPercent", base_codec::json_num(used)), ("resetsAt", base_codec::json_num(at))])
+  }
+  let base = 1797300000000.0
+  let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
+  let settle = fn(was : Array[base_codec::Json], told : Array[base_codec::Json]) -> Option[base_codec::Json] { pr_spent_windows(Some(base_codec::json_arr(was)), Some(base_codec::json_arr(told))) }
+  let was = [win("Opus", 100.0, base), win("Sonnet", 100.0, base + 3000.0)]
+  omh_must(settle(was, [win("Sonnet", 100.0, base + 3000.0), win("Opus", 100.0, base)]).is_none(), "told in another order: each keeps its own")
+  match settle(was, [win("Opus", 100.0, base + 400.0), win("Sonnet", 100.0, base + 2500.0)]) {
+    Some(v) => omh_must(base_codec::json_stringify(v) == base_codec::json_stringify(base_codec::json_arr(was)), "in its order: the row's")
+    None => panic("overview main held: in its order: settled")
+  }
+  for used in [nan, inf, 0.0 - inf] {
+    omh_must(!pr_left_zero(used), "no number: not spent")
+    omh_must(settle([win("Opus", 100.0, base)], [win("Opus", used, base + 400.0)]).is_none(), "no number: its reset as told")
+  }
+  for at in [nan, inf] {
+    omh_must(settle([win("Opus", 100.0, base)], [win("Opus", 100.0, at)]).is_none() && settle([win("Opus", 100.0, at)], [win("Opus", 100.0, base)]).is_none(), "no time: as told")
+  }
+  // Whole: an account's two windows told in another order are kept each with its own reset.
+  let (o, _) = opr_open("acct-omh-order", 4)
+  let two = fn(a : base_codec::Json, b : base_codec::Json) -> base_codec::Json { opr_profile(1, 20, OTG_AT, OTG_AT, scoped=Some(base_codec::json_arr([a, b]))) }
+  owf_event(o.core, "overview-patch", ops_patch_many([two(was[0], was[1])]))
+  let next = two(was[1], was[0])
+  owf_event(o.core, "overview-patch", ops_patch_many([next]))
+  omh_must(opr_slot(o.core, 1) == base_codec::json_stringify(next), "written as told: " + opr_slot(o.core, 1))
+  o.sh.dispose()
+}
+
 test "overview main held: the pages' baselines let go of, counts and quotas told whole write nothing and tell every page" {
   let at = OTG_AT + 60000L
   let (o, _) = opr_open("acct-omh-w0", 40)

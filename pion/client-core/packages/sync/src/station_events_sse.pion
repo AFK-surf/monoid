@@ -799,7 +799,7 @@ fn StationEvents::write_overview_as(
   let (text_edits, moved_edits, page_edits, baselines_held) = self.whole_edits(b, edited, whole_diff, whole_ordered)
   // (written whole, it says its readings as they are now but those accounts': these alone held over it after; else all
   // held over it, `profiles_patch_held`)
-  if !hold_readings { self.readings_let_go(flushed=true, but=match split_of { Some(s) => Some(s.told); None => None }) }
+  if !hold_readings { self.readings_let_go(flushed=true, but=match split_of { Some(s) => Some(s.told); None => None }, writes=self.row_moves(b, value)) }
   let (before, chats_before) = self.read_part_revisions(b)
   let has_fit = b.db.verified_tables.contains("station_fit")
   let fit_kept = if has_fit { self.fit_row_kept(b.db) } else { None }
