@@ -771,9 +771,8 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
       |> ignore
     })
   }
-  sf::page_node(v, fn() { sf::t("web-pages.backup.title") }, on_back=on_back, frame=frame, said?=said, width?=width, fn() { ["about", "stations", "s3"] }, fn(b, key) {
+  sf::page_node(v, fn() { sf::t("web-pages.backup.title") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.backup.description") }, fn() { ["stations", "s3"] }, fn(b, key) {
     match key {
-      "about" => sf::page_note_node(b, fn() { sf::t("web-pages.backup.description") }, loc="src/sfpages/station_copies_node.pion@stillfail")
       "stations" =>
       sf::section_node(b, fn() { sf::t("web-pages.backup.stations.title") }, about=fn() { sf::t("web-pages.backup.stations.description") }, ends=fn(e) {
         e.show(fn() { manager() && online_targets().length() >= 2 }, fn(slot) {
