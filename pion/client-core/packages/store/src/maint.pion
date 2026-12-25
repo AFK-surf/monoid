@@ -323,6 +323,10 @@ pub fn maint_stepped_of[T](w : sql::Within[T], more : (T) -> Bool) -> MaintStepp
 
 /// One index of `chat_indexes` made (account.ts `#indexStep`): its reads go by it from now on (`indexes_later`).
 pub fn maint_chat_index(db : sql::Sql, b : Option[sql::Budget], name : String) -> MaintStepped {
+  // (`chat.counts` let go of this run: the index stays left to later, the wide one it replaces on disk)
+  if chat_index_after_counts(name) && !db.verified_tables.contains("chat_counts") {
+    return MaintStepped::More(false)
+  }
   let mut stmt = ""
   for c in chat_indexes() {
     if c.0 == name {
@@ -461,9 +465,15 @@ pub fn maint_is_small_index(name : String) -> Bool {
 }
 
 /// The task that makes an index of `chat_indexes`: `index:<name>`, forced as `index` is, but `log.index:<name>`, never
-/// forced, for the one no list waits for (`chat_summary_plain`: its reads are right without it, only slower).
+/// forced, for the one no list waits for (`chat_summary_plain`: its reads are right without it, only slower), and
+/// `index.counted:<name>`, after `chat.counts`, for those that replace what the list is counted of until then.
 pub fn maint_chat_index_task(name : String) -> String {
-  (if name == "chat_summary_plain" { "log.index:" } else { "index:" }) + name
+  let family = if name == "chat_summary_plain" {
+    "log.index:"
+  } else if chat_index_after_counts(name) {
+    "index.counted:"
+  } else { "index:" }
+  family + name
 }
 
 /// The large tables' indexes an open left to after the first views (`ensure_log_numbers_on_open` made only those of

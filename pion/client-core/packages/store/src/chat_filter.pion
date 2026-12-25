@@ -2,7 +2,7 @@
 // `windowUnclassified`, `windowTag`, `windowUnread`, `windowTagUnread`, `overlaid`, `counts`, `countsProject`,
 // `countsTag`, `countsUnread`, `countsTagUnread`, `groupSummary`, `groupSummaryTag`, `groupSummaryUnread`,
 // `groupSummaryTagUnread`, `groupLatest`) and the window `client/core-ts/src/views/views.ts` `#window` makes of them: each walks an
-// index (`chat_project`, `chat_unread`, `chat_tag_window`, `chat_tag_unread`; a station's counts of `chat_listed` or
+// index (`chat_project`, `chat_unread`, `chat_tag_window`, `chat_tag_unread`; a station's counts of `chat_group` or
 // `chat_tag_station`), never `chat` whole.
 //
 // Counts use `chat_counts` when ready and `chat_tag_station` for tags. A project group's header says how many run. A
@@ -261,7 +261,7 @@ pub fn sql_chat_overlaid() -> String {
   "        AND (?4 = 0 OR c.mine = 1) AND (?5 = 2 OR coalesce(c.hidden, 0) = ?5) AND coalesce(c.led, 0) = 0 AND (?6 = 0 OR c.watched = 1)"
 }
 
-let counts_head : String = "SELECT count(*),sum(c.state IS 'run')\n      FROM chat AS c INDEXED BY chat_listed\n"
+let counts_head : String = "SELECT count(*),sum(c.state IS 'run')\n      FROM chat AS c INDEXED BY chat_group\n"
 
 let counts_tag_head : String = "SELECT count(*),sum(t.state IS 'run')\n      FROM chat_tag AS t INDEXED BY chat_tag_station\n"
 

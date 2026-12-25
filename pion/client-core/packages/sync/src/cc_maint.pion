@@ -226,7 +226,7 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
     return
   }
   for c in store::chat_indexes() {
-    if db.indexes_later.contains(c.0) && (c.0 != "chat_summary_plain" || self.maint_plain_due()) {
+    if store::chat_index_waits(db, c.0) && (c.0 != "chat_summary_plain" || self.maint_plain_due()) {
       self.maint_add(maint_task(store::maint_chat_index_task(c.0), MaintJob::ChatIndex(c.0)))
     }
   }
