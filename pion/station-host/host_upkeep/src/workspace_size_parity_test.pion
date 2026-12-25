@@ -369,7 +369,7 @@ test "workspace-size parity: top-level patrol_sessions invokes real measure call
     stop,
     data,
     owner,
-    3600000L,
+    fn() -> Option[Int64] { Some(3600000L) },
     fn(_d : sql_db::Db, _now : Int64) -> Result[Unit, String] {
       calls[0] = calls[0] + 1
       host_runtime::cancel(stop)

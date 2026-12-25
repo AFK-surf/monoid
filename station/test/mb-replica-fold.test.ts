@@ -405,7 +405,7 @@ test("a fold whole by a pass with nothing to say goes to the keepers, another ke
   const serveCopy = serve({ place: folder, inWorkspace: () => true, hello: () => [] });
   const peer = new PeerPlace("b".repeat(64), async (_, req) => serveCopy(ORIGIN, req, HOME));
   const bucket = new Bucket();
-  const backup = () => readBackupConfig(targetConfig());
+  const backup = () => readBackupConfig(targetConfig(), HOME);
   const client = bucket.s3Client(backup().s3[0]!);
   const open = () => Catalog.open(client, HOME, ORIGIN, catalogAccess(s, backup().s3[0]!, HOME, ORIGIN, ORIGIN, [], backup));
   let known: Known | null = null;

@@ -236,9 +236,10 @@ for (const first of ["entries", "usageWorkload"]) test(`a single gap and a bulk 
 for (const [kind, page] of [
   ["range", { from: "201", to: "250", aroundTs: "001.0200" }],
   ["gap", { aroundTs: "message-7", after: "1", limit: "50" }],
+  ["one merged message", { from: "4", to: "4", merged: "1" }],
 ] as const) {
   for (const shape of ["object", "pairs"]) for (const first of ["entries", "usageWorkload"]) {
-    test(`aroundTs ${kind} as ${shape} starts beside a slow aggregate with ${first} first`, async (t) => {
+    test(`${kind === "one merged message" ? kind : `aroundTs ${kind}`} as ${shape} starts beside a slow aggregate with ${first} first`, async (t) => {
       const { readers, starts, drain } = moved(t);
       const args = { thread: 7, params: shape === "pairs" ? Object.entries(page) : { ...page } };
       const original = structuredClone(args);
@@ -276,7 +277,8 @@ test("aroundTs cannot promote letters, background reads or a page without a boun
   const bulk = [
     { ...range, aroundTs: "" }, { ...range, aroundTs: 1 }, { ...range, aroundTs: null },
     { ...range, to: "501" }, { ...range, from: "01" }, { ...range, limit: "1" },
-    { from: "1", to: "50", unknown: "t" }, { after: "1", aroundTs: "t" },
+    { from: "1", to: "50", unknown: "t" }, { from: "4", to: "4", merged: "0" }, { from: "4", to: "4", merged: 1 },
+    [["from", "4"], ["to", "4"], ["merged", "1"], ["merged", "1"]], { after: "1", aroundTs: "t" },
     { after: "1", limit: "501", aroundTs: "t" }, { after: "1", limit: 50, aroundTs: "t" },
     [["from", "1"], ["to", "50"], ["aroundTs", "t"], ["aroundTs", "u"]],
     [["after", "1"], ["aroundTs", "t"], ["aroundTs", "u"]],

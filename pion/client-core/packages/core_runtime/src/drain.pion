@@ -1114,14 +1114,9 @@ fn drain_slot_frame(
       }
     }
   }
-  // a station's cloud moved: the lock's `monoidHint` (`cc_lock_brands.pion`)
-  let lock_brands_any = sess.core.take_lock_brands_touched()
-  if lock_brands_any {
-    refresh_later(sess, "lock")
-  }
   let full_any = sess.db.take_full_changed()
   if full_any { refresh_later(sess, "status") }
-  let lock_any = lock_draft_any || pair_prompts || pair_lock || lock_brands_any
+  let lock_any = lock_draft_any || pair_prompts || pair_lock
   let told_any = choose_told.length() + recaused.length() + changelog_told.length() + host_told.length() + touched_told.length() + (if grouped_or_windows { 1 } else { 0 }) + (if adb_any { 1 } else { 0 })
   let mut clean_send = false
   if call is Some(c) {

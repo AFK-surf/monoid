@@ -110,7 +110,7 @@ pub fn choice_row_node(parent : view::View, label : () -> String, chosen : () ->
         signals::untracked(fn() { ui::tree_theme().corner(.Xl2) })
       }
       // (as it is drawn: its ground's corner and its press's alike)
-      let drawn = if !narrow && radio && !card && in_panel is Some(_) { if comma_look_now() { look_corner(corner) } else { look_concentric(dialog_r, at.sides - out) } } else if narrow && card { corner } else { look_corner(corner) }
+      let drawn = if !narrow && (radio || parent.lent(foot_choices_lent) is Some(true)) && !card && in_panel is Some(_) { if comma_look_now() { look_corner(corner) } else { look_concentric(dialog_r, at.sides - out) } } else if narrow && card { corner } else { look_corner(corner) }
       r
       .row(.Is(true), loc="src/controls/choice_row_node.pion@ui")
       .gap(.Is(if compact { panel_row_gap } else { 12.0 }), loc="src/controls/choice_row_node.pion@ui")

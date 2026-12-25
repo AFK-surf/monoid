@@ -8,7 +8,7 @@ import { wall } from "../ops/fibers.ts";
 import { openVerifiedFile } from "./verified-file.ts";
 import { oneBytes } from "../mesh/files.ts";
 import { type Pace, SLICE } from "./pace.ts";
-import type { NormalizedS3Target } from "./backup-config.ts";
+import type { S3Connection } from "./backup-config.ts";
 import {
   FRAME_PLAIN_MAX,
   SFB1_FRAME_HEADER_LEN,
@@ -104,7 +104,7 @@ export function extractAllXmlTags(xml: string, tag: string): string[] {
 
 export type S3ClientOptions = {
   signal?: AbortSignal;
-  collectCas?: (target: NormalizedS3Target, ws: string, origin: string, candidates: string[]) => Promise<void>;
+  collectCas?: (target: S3Connection, ws: string, origin: string, candidates: string[]) => Promise<void>;
   now?: () => number;
   multipartThreshold?: number;
   multipartPartSize?: number;
@@ -205,14 +205,14 @@ export function isS3Conflict(error: unknown): boolean {
 }
 
 export class S3Client {
-  readonly target: NormalizedS3Target;
+  readonly target: S3Connection;
   readonly #signal: AbortSignal | undefined;
   readonly #now: () => number;
   readonly #multipartThreshold: number;
   readonly #multipartPartSize: number;
   readonly #pace: Pace | null;
 
-  constructor(target: NormalizedS3Target, opts: S3ClientOptions = {}) {
+  constructor(target: S3Connection, opts: S3ClientOptions = {}) {
     this.target = target;
     this.#signal = opts.signal;
     this.#now = opts.now ?? (() => wall.now());
@@ -743,7 +743,7 @@ async function* oneChunk(bytes: Buffer): AsyncIterable<Buffer> {
 
 /// End-to-end encrypted S3/R2 place implementing `Place` + discovery (`origins`) and streaming restore (`read`).
 export class S3Place implements Place {
-  readonly target: NormalizedS3Target;
+  readonly target: S3Connection;
   readonly client: S3Client;
   readonly #key: Buffer;
   /// Cached present `fileTag`s per `${ws}\n${origin}` from the last `held()` listing.
@@ -795,7 +795,7 @@ export class S3Place implements Place {
     return roots;
   }
 
-  constructor(target: NormalizedS3Target, opts: S3ClientOptions = {}, client?: S3Client) {
+  constructor(target: S3Connection, opts: S3ClientOptions = {}, client?: S3Client) {
     this.target = target;
     this.#collect = opts.collectCas;
     this.client = client ?? new S3Client(target, opts);

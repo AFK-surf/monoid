@@ -1,0 +1,32 @@
+import "host_runtime"
+
+// The actor's connection between its commands: what is looked at then, and when it rests. The actor wakes every
+// second for its phones and grants, and a statement run each time would keep the connection's parsed schema for good.
+struct StoreIdle {
+  // The store's count of rows written, as it was when the card outcomes were last looked at.
+  mut written : Int64
+  // Some were left for the sessions actor (or could not be replayed): looked at until none is.
+  mut heads_left : Bool
+  // When the connection was last used by a command or a write, or last rested.
+  mut used_ms : Int64
+}
+
+fn StoreIdle::new(now_ms : Int64) -> StoreIdle { StoreIdle::{ written: -1L, heads_left: true, used_ms: now_ms } }
+
+// One step of the actor over. `used`: it ran a command, or a door is open, whose grant is read each step. The outcomes
+// another actor leaves are told by that actor, so only this connection's own writes ask for a look.
+fn StoreIdle::step(self : StoreIdle, store : DevicesStore, used : Bool, event_subs : Array[DeviceEventsQueue], now_ms : Int64) -> Unit {
+  let written = store.db.total_changes()
+  let wrote = written != self.written
+  if self.heads_left || wrote {
+    self.heads_left = store.card_outcome_heads_count().unwrap_or(1) > 0
+    if self.heads_left { store.flush_card_outbox(event_subs, now_ms) }
+    self.written = store.db.total_changes()
+  }
+  if used || wrote || self.heads_left || now_ms < self.used_ms { self.used_ms = now_ms; return }
+  if now_ms - self.used_ms < host_runtime::IDLE_TRIM_WAIT_MS { return }
+  // (again only as long after: what a phone's link reads between commands is let go of too, a rest with nothing kept
+  // costs nothing)
+  let _ = store.db.rest()
+  self.used_ms = now_ms
+}

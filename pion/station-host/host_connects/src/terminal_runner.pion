@@ -402,12 +402,12 @@ fn spawn_term_runner_inner(
   }
   let plain = proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd, env_unset: internal_unset }
   let (socket_path, runner_pid, pty_pgid) = match scoped {
-    None => read_term_runner_ready(w, argv, plain)?.0
+    None => read_term_runner_ready(w, runners_dir, id, argv, plain)?.0
     Some(sc) => {
       let env : Map[String, String] = Map::new()
       for kv in sc.env_add { env.set(kv.0, kv.1) }
       let in_scope = proc::SpawnOptions::{ ..plain, env_set: env }
-      let tried = read_term_runner_ready(w, sc.argv, in_scope)
+      let tried = read_term_runner_ready(w, runners_dir, id, sc.argv, in_scope)
       let missing = host_upkeep::agent_scope_marker_missing(sc.marker)
       host_upkeep::agent_scope_marker_drop(sc.marker)
       // (started again only while its view still wants it: asked last, right before the spawn)
@@ -415,11 +415,11 @@ fn spawn_term_runner_inner(
       match tried {
         Ok(((sock, _, _), eof)) if sock == "" && eof && again => {
           host_upkeep::agent_scope_fell_back(w, "terminal " + id, "runner closed before ready")
-          read_term_runner_ready(w, argv, plain)?.0
+          read_term_runner_ready(w, runners_dir, id, argv, plain)?.0
         }
         Err(e) if again => {
           host_upkeep::agent_scope_fell_back(w, "terminal " + id, e)
-          read_term_runner_ready(w, argv, plain)?.0
+          read_term_runner_ready(w, runners_dir, id, argv, plain)?.0
         }
         Ok(r) => r.0
         Err(e) => return Err(e)
@@ -437,8 +437,8 @@ fn spawn_term_runner_inner(
 
 // Spawns a terminal's runner and reads its ready line (its socket, its pid, its pty's group; "" where it gave none)
 // until TERM_RUNNER_READY_MS; whether its stdout ended first. The child is let go of either way: one not ready is
-// ended.
-fn read_term_runner_ready(w : World, argv : Array[String], options : proc::SpawnOptions) -> Result[((String, Int, Int), Bool), String] {
+// ended, the runner that left it too (host_upkeep runner_end.pion).
+fn read_term_runner_ready(w : World, runners_dir : String, id : String, argv : Array[String], options : proc::SpawnOptions) -> Result[((String, Int, Int), Bool), String] {
   let child = match proc::child_spawn(w, move argv, move options) {
     Ok(c) => c
     Err(e) => return Err("cannot spawn stillfail-runner: " + e.to_string())
@@ -476,7 +476,8 @@ fn read_term_runner_ready(w : World, argv : Array[String], options : proc::Spawn
     }
   }
   if socket_path == "" {
-    let _ = proc::child_kill_tree(w, child)
+    let ended = if eof { proc::child_kill_tree(w, child).is_ok() } else { host_upkeep::end_unready_runner(w, child, runners_dir, id).is_ok() }
+    if !ended && !eof { io_eprintln(w, "terminal " + id + ": its runner did not get ready and has not exited yet") }
   }
   let _ = proc::child_wait(w, child)
   proc::child_close(w, child)

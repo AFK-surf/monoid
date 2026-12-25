@@ -71,7 +71,7 @@ struct EnrollRunJob {
 }
 
 fn EnrollRunJob::refuse(self : EnrollRunJob, why : String) -> Unit {
-  release_room(self.box, self.rooms, self.session)
+  release_room(self.box, self.rooms, self.session, "enroll_run")
   answer(self.rid, Err(why), self.done)
 }
 
@@ -81,7 +81,7 @@ fn EnrollRunJob::run(self : EnrollRunJob, w : World, pool_stop : host_runtime::C
   } else {
     enroll_run_now(w, self.session, self.ws, self.grant_id, self.command, self.cwd, self.seconds, self.req_stop)
   }
-  release_room(self.box, self.rooms, self.session)
+  release_room(self.box, self.rooms, self.session, "enroll_run")
   answer(self.rid, res, self.done)
 }
 
@@ -180,9 +180,8 @@ fn enroll_session_starter(db : sql_db::Db, session : String) -> String {
 }
 
 fn enroll_session_archived(db : sql_db::Db, session : String) -> Bool {
-  match db.first("SELECT archived_at FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(session)]) {
-    Ok(Some(r)) => !(sql_db::row_val(r, "archived_at") is Null)
-    Ok(None) => true
+  match station_store::session_is_live_here(db, session) {
+    Ok(live) => !live
     Err(_) => false
   }
 }
@@ -1137,7 +1136,10 @@ fn enroll_mcp_tool(
     if command.trim() == "" {
       return Some(text_result("command is required when running with an enrollment grant", true))
     }
-    let row = match db.first("SELECT workspace FROM sessions WHERE key = ?1 AND archived_at IS NULL", [base_codec::json_str(session)]) {
+    if enroll_session_archived(db, session) {
+      return Some(text_result("unknown or archived session", true))
+    }
+    let row = match db.first("SELECT workspace FROM sessions WHERE key = ?1 AND archived_at IS NULL AND " + station_store::SESSION_WS_LIVE_UNQUAL_SQL, [base_codec::json_str(session)]) {
       Ok(Some(r)) => r
       _ => return Some(text_result("unknown or archived session", true))
     }
@@ -1162,7 +1164,7 @@ fn enroll_mcp_tool(
     if enroll_get_grant(run_id, session, ws, now_ms).is_none() {
       return Some(text_result("no active enrollment grant \"" + run_id + "\" for this chat (it may have expired, been revoked, or the station restarted)", true))
     }
-    if !owner.rooms.start(session, false) {
+    if !owner.rooms.start(session, false, what="enroll_run") {
       return Some(text_result("workspace maintenance in progress", true))
     }
     let job = EnrollRunJob::{
@@ -1179,7 +1181,7 @@ fn enroll_mcp_tool(
       done: done,
     }
     if !grants.submit(Job::EnrollRun(job)) {
-      owner.rooms.end(session)
+      owner.rooms.end_shared(session, "enroll_run")
       return Some(text_result("the station is busy with grant commands; ask again shortly", true))
     }
     return None

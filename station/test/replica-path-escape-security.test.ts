@@ -527,7 +527,7 @@ test("Node Copies peer restore + openVerifiedFile + level() enforce SHA-256, O_N
           if (req.method === "replica.get") return withBytes({}, oneBytes(readFn(req.gen ?? null, req.name)));
           return { ok: true };
         },
-        peers: () => [], roster: () => [], home: () => HOME, restart: async () => null, backup: () => ({ mode: "auto", stations: [], acceptOthers: true, s3: [] }), changed: () => {},
+        peers: () => [], roster: () => [], places: () => ({ home: HOME, workspaces: [{ workspace: HOME, name: "o" }] }), restart: async () => null, backup: () => ({ mode: "auto", stations: [], acceptOthers: true, s3: [] }), changed: () => {},
         fibers: { now: () => NOW, sleep: async () => {}, after: () => () => {}, fork: () => ({ interrupt: async () => {} }) } as any,
       } as any),
     };

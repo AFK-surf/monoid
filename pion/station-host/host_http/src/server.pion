@@ -110,6 +110,8 @@ struct Server {
   now : () -> Int64
   // How long an answer may send nothing before its client is dropped; 0: the client's one deadline holds throughout.
   write_idle_us : Int64
+  // When the status was last asked for, none since `on_idle` last ran.
+  mut status_at_us : Option[Int64]
 }
 
 fn Server::detach_client(self : Server, w : World, fd : Int) -> Unit {
@@ -135,7 +137,7 @@ fn Server::answer(self : Server, w : World, workers : Scope, fd : Int, c : Clien
   let route = match self.routes.lookup_method(target.path, req.method) {
     Missing => { reply(c,"404 Not Found","unknown path\n"); return false }
     WrongMethod => { reply(c,"405 Method Not Allowed",""); return false }
-    Matched(r, template) => { c.route = template; c.asked_us = (self.now)(); r }
+    Matched(r, template) => { c.routed(template, (self.now)()); r }
   }
   match route {
     Handle(f) => begin_body(c,req,f(target))
@@ -374,10 +376,15 @@ fn Server::answered(self : Server, w : World) -> Unit {
   }
 }
 
-fn Server::run(self : Server, w : World, workers : Scope, listener : Int, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool]) -> Result[Unit, String] {
+fn Server::run(self : Server, w : World, workers : Scope, listener : Int, inbox : host_runtime::Mailbox[Publication], status : () -> String, on_idle : () -> Unit, ready : Channel[Bool]) -> Result[Unit, String] {
   if !tcp_set_nonblock(w, listener, true) || !self.reactor.add(w, listener, Listen, net::EV_READ) || !self.reactor.add(w, inbox.fd, Inbox, net::EV_READ) || !self.reactor.add(w, self.answers.fd, Answers, net::EV_READ) { let _ = ready.send(false); return Err("cannot start HTTP actor") }
   let _ = ready.send(true)
   while true {
+    // (the wait below never lasts past 30 s, so this needs none of its own)
+    match self.status_at_us {
+      Some(at) if (self.now)() - at >= host_runtime::IDLE_TRIM_WAIT_MS * 1000L => { self.status_at_us = None; on_idle() }
+      _ => ()
+    }
     let mut timeout = -1
     if self.status_dirty {
       let left = ((self.status_due_us - clock_monotonic_us()) / 1000L).to_int()
@@ -565,7 +572,8 @@ pub fn serve(w : World, carry : Option[String], token : host_runtime::CancelToke
 // `unix_socket`: when true, `listener` is a station-owned `0600` AF_UNIX socket (such as `<data>/run/mcp.sock`) so
 // TCP loopback port checks are skipped and only the caller's explicitly registered routes are served.
 // `on_left`: told, on this thread, what a stop had waited its whole grace for (never called where nothing was left).
-pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::CancelToken, listener : Int, door : Door, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool], routes : Routes, shown : Int = -1, unix_socket : Bool = false, drain_ms : Int64 = 0L, drain_deadlines : Option[Mutex[(Int64, Int64)]] = None, clock : () -> Int64 = fn() -> Int64 { clock_monotonic_us() }, write_carry : (String, Bytes) -> Result[Unit, String] = fn(path : String, bytes : Bytes) -> Result[Unit, String] { fs_write_atomic_bytes(path, bytes) }, on_left : (ImmArray[DrainLeft]) -> Unit = fn(_left : ImmArray[DrainLeft]) -> Unit { () }) -> Result[Unit, String] {
+// `on_idle`: run once on this thread when `status` was not asked for `IDLE_TRIM_WAIT_MS`, for what it reads with to rest.
+pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::CancelToken, listener : Int, door : Door, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool], routes : Routes, shown : Int = -1, unix_socket : Bool = false, drain_ms : Int64 = 0L, drain_deadlines : Option[Mutex[(Int64, Int64)]] = None, clock : () -> Int64 = fn() -> Int64 { clock_monotonic_us() }, write_carry : (String, Bytes) -> Result[Unit, String] = fn(path : String, bytes : Bytes) -> Result[Unit, String] { fs_write_atomic_bytes(path, bytes) }, on_left : (ImmArray[DrainLeft]) -> Unit = fn(_left : ImmArray[DrainLeft]) -> Unit { () }, on_idle : () -> Unit = fn() -> Unit { () }) -> Result[Unit, String] {
   let history = match carry {
     Some(path) => if fs_exists(w,path) {
       let loaded = match fs_read(w,path) { Ok(text) => from_snapshot(text); Err(_) => Err("cannot read event snapshot") }
@@ -603,8 +611,9 @@ pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::Can
   let answers = match opened_answers { Ok(b) => b; Err(e) => { reactor.close(w); let _ = ready.send(false); return Err(e) } }
   let mut result : Result[Unit, String] = Ok(())
   scope(w, fn(workers : Scope) -> Unit {
-    let s = Server::{ reactor: reactor, answers: answers, serial: 0L, clients: Map::new(), routes: routes, history: history, port: port, shown: shown, token: token, active_hijacks: AtomicInt::new(0), last_overview: None, status_dirty: false, status_due_us: 0L, last_status_sent: "", closing: false, close_on_eof: door is Agents, now: clock, write_idle_us: client_idle_us }
-    result = s.run(w, workers, listener, inbox, status, ready)
+    let s = Server::{ reactor: reactor, answers: answers, serial: 0L, clients: Map::new(), routes: routes, history: history, port: port, shown: shown, token: token, active_hijacks: AtomicInt::new(0), last_overview: None, status_dirty: false, status_due_us: 0L, last_status_sent: "", closing: false, close_on_eof: door is Agents, now: clock, write_idle_us: client_idle_us, status_at_us: None }
+    let said = fn() -> String { s.status_at_us = Some(clock()); status() }
+    result = s.run(w, workers, listener, inbox, said, on_idle, ready)
     let (grace_us, hard_us) = match drain_deadlines {
       Some(cell) => {
         let pair = cell.lock()
@@ -619,7 +628,7 @@ pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::Can
         (0L, 0L)
       }
     }
-    if grace_us > 0L || hard_us > 0L { s.drain(w, workers, status, grace_us, hard_us, on_left) }
+    if grace_us > 0L || hard_us > 0L { s.drain(w, workers, said, grace_us, hard_us, on_left) }
     for fd in s.clients.keys() { s.drop_client(w, fd) }
     answers.stop()
     host_runtime::cancel(token)

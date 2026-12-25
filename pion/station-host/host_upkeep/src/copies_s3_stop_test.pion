@@ -18,7 +18,7 @@ fn sst_rig(w : World) -> SstRig {
   station_sys::set_world(w)
   let rig = CaRig::new()
   let config = "{\"backup\":{\"s3\":[{\"id\":\"r2\",\"name\":\"R2\",\"endpoint\":\"http://127.0.0.1:9000\",\"bucket\":\"kept\",\"prefix\":\"stillfail-backup\"," +
-  "\"accessKeyId\":\"ak\",\"secretAccessKey\":\"sk\",\"encryptionKey\":\"" + CB_KEY_HEX + "\",\"includeTranscripts\":false}]}}"
+  "\"accessKeyId\":\"ak\",\"secretAccessKey\":\"sk\",\"encryptionKey\":\"" + CB_KEY_HEX + "\",\"includeTranscripts\":false}]},\"workspaceBackups\":{\"owners\":{\"r2\":\"ws\"}}}"
   ca_round_must(station_sys::write_file_atomic(rig.root + "/config.json", config.to_bytes()), "config")
   let backup = station_replica::read_backup_config(json_of(config))
   let head = station_replica::Head::{ ..test_head(1L, [], Map::new()), workspace: "ws", origin: CA_ORIGIN, chats: 0, messages: 0 }

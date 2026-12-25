@@ -1041,6 +1041,8 @@ fn attend_hidden_body(kind : String, lang : String) -> String {
     "core-misc.notice.hidden.message"
   } else if kind == "billed" {
     "core-misc.notice.hidden.billed"
+  } else if kind == "backup_stopped" {
+    "core-misc.notice.hidden.backupStopped"
   } else {
     "core-misc.notice.hidden.done"
   }

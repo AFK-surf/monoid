@@ -184,7 +184,7 @@ test "R2-E3: system share files-only to a migrating chat surfaces refusal toast 
   if sfbase::writing(src, "ws1/st1:s-c1").files.get().length() != 0 {
     panic("migrating chat must not attach shared file")
   }
-  if sfbase::toast_words() != "正在迁移至 Studio B，暂不能发送文件" {
+  if sfbase::toast_words() != "迁移完成前只能浏览" {
     panic("expected migrating refusal toast for .Shared files, got: " + sfbase::toast_words())
   }
 }

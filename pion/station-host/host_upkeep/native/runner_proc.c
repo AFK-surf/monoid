@@ -1,0 +1,409 @@
+// The runner processes of one id, found by what they were started with (`stillfail-runner --dir <dir> --id <id> … --
+// <program>`) and ended with their agents. A runner detaches from the launcher the station started and writes its
+// `<id>.json` only once the disk lets it, so neither the launcher's pid nor that file says whether one runs: its
+// command line does, from its first moment to its last, whatever release started it.
+#define _GNU_SOURCE
+#include <stdint.h>
+
+#ifdef _WIN32
+// (a runner there never leaves the process the station started, and is served on a named pipe, no file: runner_win.c)
+int hu_runner_count(const char *dir, const char *id) { (void)dir; (void)id; return -1; }
+int hu_runner_is(int pid, const char *dir, const char *id) { (void)pid; (void)dir; (void)id; return 0; }
+uint64_t hu_proc_start(int pid) { (void)pid; return 0; }
+int hu_runner_end(const char *dir, const char *id, int launcher, uint64_t since, int wait_ms) {
+    (void)dir; (void)id; (void)launcher; (void)since; (void)wait_ms;
+    return -1;
+}
+#else
+#include <errno.h>
+#include <limits.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <time.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <libproc.h>
+#include <sys/proc.h>
+#include <sys/proc_info.h>
+#include <sys/socket.h>
+#include <sys/socketvar.h>
+#else
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#endif
+
+extern int host_proc_said(int pid, int what, char *buf, int cap);
+
+enum { ARGS_CAP = 1 << 20, RUNNERS_MOST = 32, KIN_MOST = 4096 };
+
+typedef struct {
+    int pid, ppid, pgid, sid;
+    // Its state as Linux says it ('T' stopped, 'D' in the kernel, 'Z' over).
+    char state;
+    // When it started, in the system's own unit: a pid with another start is another process.
+    uint64_t start;
+    // The name of the program's file, its first 15 bytes (both systems keep no more).
+    char name[16];
+} Proc;
+
+static const char RUNNER[] = "stillfail-runner";
+
+// 0: `pid` read. -1: gone, or not readable.
+static int look(int pid, Proc *p) {
+#ifdef __APPLE__
+    struct proc_bsdinfo b;
+    // (1: one that is over and not reaped yet is told too)
+    if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 1, &b, (int)sizeof b) != (int)sizeof b) return -1;
+    p->pid = pid;
+    snprintf(p->name, sizeof p->name, "%.*s", (int)sizeof b.pbi_comm, b.pbi_comm);
+    p->ppid = (int)b.pbi_ppid;
+    p->pgid = (int)b.pbi_pgid;
+    p->sid = (int)getsid(pid);
+    p->state = b.pbi_status == SZOMB ? 'Z' : b.pbi_status == SSTOP ? 'T' : 'R';
+    p->start = b.pbi_start_tvsec * 1000000u + b.pbi_start_tvusec;
+    return 0;
+#else
+    char path[64], buf[4096];
+    snprintf(path, sizeof path, "/proc/%d/stat", pid);
+    FILE *f = fopen(path, "re");
+    if (!f) return -1;
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    char *open = strchr(buf, '('), *s = strrchr(buf, ')');
+    unsigned long long start = 0;
+    if (!open || !s || sscanf(s + 1, " %c %d %d %d %*d %*d %*u %*u %*u %*u %*u %*u %*u %*d %*d %*d %*d %*d %*d %llu",
+                     &p->state, &p->ppid, &p->pgid, &p->sid, &start) != 5) return -1;
+    p->pid = pid;
+    p->start = start;
+    *s = '\0';
+    snprintf(p->name, sizeof p->name, "%s", open + 1);
+    return 0;
+#endif
+}
+
+// When `pid` started, in the unit of `Proc.start`, over and not reaped too. 0: not known.
+uint64_t hu_proc_start(int pid) {
+    Proc p;
+    return pid > 1 && look(pid, &p) == 0 ? p.start : 0;
+}
+
+static int over(const Proc *was) {
+    Proc now;
+    return look(was->pid, &now) != 0 || now.start != was->start || now.state == 'Z' || now.state == 'X';
+}
+
+// This user's processes. NULL: the system does not list them.
+static int *pids_of_user(int *count) {
+    int cap = 1024, n = 0;
+    int *out = malloc((size_t)cap * sizeof *out);
+    if (!out) return NULL;
+#ifdef __APPLE__
+    for (;;) {
+        int got = proc_listpids(PROC_UID_ONLY, (uint32_t)geteuid(), out, cap * (int)sizeof *out);
+        if (got <= 0) { free(out); return NULL; }
+        n = got / (int)sizeof *out;
+        if (n < cap) break;
+        cap *= 2;
+        int *more = realloc(out, (size_t)cap * sizeof *out);
+        if (!more) { free(out); return NULL; }
+        out = more;
+    }
+#else
+    DIR *d = opendir("/proc");
+    if (!d) { free(out); return NULL; }
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        char *end;
+        long pid = strtol(e->d_name, &end, 10);
+        struct stat st;
+        if (*end || pid <= 1 || pid > INT_MAX || fstatat(dirfd(d), e->d_name, &st, 0) || st.st_uid != geteuid()) continue;
+        if (n == cap) {
+            cap *= 2;
+            int *more = realloc(out, (size_t)cap * sizeof *out);
+            if (!more) { free(out); closedir(d); return NULL; }
+            out = more;
+        }
+        out[n++] = (int)pid;
+    }
+    closedir(d);
+#endif
+    *count = n;
+    return out;
+}
+
+static int same_dir(const char *said, const char *dir, const char *real) {
+    char a[PATH_MAX];
+    return !strcmp(said, dir) || (real && realpath(said, a) && !strcmp(a, real));
+}
+
+// What `pid` was started with, NUL-ended each, into `args` (ARGS_CAP + 1 bytes, a NUL after them): how many bytes, as
+// many as fit. -1: not readable.
+static int args_of(int pid, char *args) {
+#ifdef __APPLE__
+    int n = host_proc_said(pid, 2, args, ARGS_CAP);
+#else
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%d/cmdline", pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC), n = 0;
+    if (fd < 0) return -1;
+    while (n < ARGS_CAP) {
+        ssize_t got = read(fd, args + n, (size_t)(ARGS_CAP - n));
+        if (got < 0 && errno == EINTR) continue;
+        if (got < 0) n = -1;
+        if (got <= 0) break;
+        n += (int)got;
+    }
+    close(fd);
+#endif
+    if (n >= 0) args[n] = '\0';
+    return n;
+}
+
+// Whether `p` was started as the runner `id` of `dir`: 1 yes, 0 no, -1 not known (a runner by its name, and what it was
+// started with is not readable, or cut short before its `--` with no other id or directory said). No other process is asked what it was started with: that may
+// have to come from the disk. `args`: ARGS_CAP + 1 bytes to read into.
+static int is_runner(const Proc *p, const char *dir, const char *real, const char *id, char *args) {
+    if (strncmp(p->name, RUNNER, sizeof p->name - 1)) return 0;
+    int n = args_of(p->pid, args);
+    // (none, or another name than its own: it is exiting, or wrote over them)
+    if (n <= 0 || !*args) return -1;
+    int whole = args[n - 1] == '\0' && n < ARGS_CAP;
+    int at = (int)strlen(args) + 1;
+    if (at > n) return -1;
+    const char *base = strrchr(args, '/');
+    if (strncmp(base ? base + 1 : args, RUNNER, sizeof RUNNER - 1)) return -1;
+    const char *id_said = NULL, *dir_said = NULL;
+    // (as cli.pion reads them: each with its value, up to `--`)
+    while (at < n && strcmp(args + at, "--")) {
+        const char *key = args + at;
+        at += (int)strlen(key) + 1;
+        if (at >= n) break;
+        const char *value = args + at;
+        at += (int)strlen(value) + 1;
+        if (!strcmp(key, "--id")) id_said = value;
+        else if (!strcmp(key, "--dir")) dir_said = value;
+    }
+    // (cut short: the last word read is perhaps the start of a longer one)
+    if (whole ? at >= n : at + 2 >= n) {
+        if (whole || (id_said && id_said + strlen(id_said) + 1 < args + n && strcmp(id_said, id))) return 0;
+        return dir_said && dir_said + strlen(dir_said) + 1 < args + n && !same_dir(dir_said, dir, real) ? 0 : -1;
+    }
+    return id_said && dir_said && !strcmp(id_said, id) && same_dir(dir_said, dir, real);
+}
+
+static int held(int pid);
+
+// The runners `id` of `dir` running now, the launcher of one too until it is let go. With a `launcher`, those alone that
+// come of the start whose launcher is, or was, that process, begun at `since`: itself, its child, or one begun since
+// that left it and that no station is connected to (not known, where that is not readable). One of the same id from before is another start's, its turn perhaps
+// under way. -1: not known.
+static int find_once(const char *dir, const char *id, int launcher, uint64_t since, Proc *out) {
+    if (!dir || !*dir || !id || !*id) return -1;
+    char realbuf[PATH_MAX];
+    const char *real = realpath(dir, realbuf);
+    int all = 0, n = 0, unknown = 0;
+    int *pids = pids_of_user(&all);
+    char *args = malloc(ARGS_CAP + 1);
+    if (!pids || !args) { free(pids); free(args); return -1; }
+    for (int i = 0; i < all && n >= 0; i++) {
+        Proc p, again;
+        if (pids[i] <= 1 || pids[i] == getpid() || look(pids[i], &p) || strchr("ZX", p.state)) continue;
+        // (the launcher and its child are that start's whatever the clock says: it may have been set back between them)
+        int left = launcher > 1 && p.pid != launcher && p.ppid != launcher;
+        if (left && p.start < since) continue;
+        int is = is_runner(&p, dir, real, id, args);
+        if (!is) continue;
+        int other = left ? held(p.pid) : 0;
+        if (other > 0) continue;
+        if (other < 0) is = -1;
+        if (look(pids[i], &again) || again.start != p.start || strchr("ZX", again.state)) continue;
+        if (is < 0) unknown = 1;
+        else if (n == RUNNERS_MOST) n = -1;
+        else out[n++] = again;
+    }
+    free(pids);
+    free(args);
+    return unknown ? -1 : n;
+}
+
+static int64_t now_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static void pause_ms(int ms) {
+    struct timespec t = { ms / 1000, (long)(ms % 1000) * 1000000L };
+    nanosleep(&t, NULL);
+}
+
+// `find_once`, again until `until` while it is not known: one exiting says no more what it was started with, and is over
+// in a moment.
+static int find(const char *dir, const char *id, int launcher, uint64_t since, Proc *out, int64_t until) {
+    for (;;) {
+        int n = find_once(dir, id, launcher, since, out);
+        if (n >= 0 || now_ms() >= until) return n;
+        pause_ms(5);
+    }
+}
+
+int hu_runner_count(const char *dir, const char *id) {
+    Proc found[RUNNERS_MOST];
+    return find(dir, id, 0, 0, found, now_ms() + 500);
+}
+
+// Whether `pid` was started as the runner `id` of `dir`: 1 yes, 0 no (or gone), -1 not known.
+int hu_runner_is(int pid, const char *dir, const char *id) {
+    Proc p;
+    if (pid <= 1 || !dir || !id || look(pid, &p) || strchr("ZX", p.state)) return 0;
+    char realbuf[PATH_MAX];
+    char *args = malloc(ARGS_CAP + 1);
+    if (!args) return -1;
+    int is = is_runner(&p, dir, realpath(dir, realbuf), id, args);
+    free(args);
+    // (one just over is asked nothing more)
+    return is < 0 && over(&p) ? 0 : is;
+}
+
+// Whether a station is connected to the runner `pid`: 1 yes, 0 no, -1 not known. Its socket's file says nothing of it:
+// a connection made before the file went goes on, with a turn on it.
+static int held(int pid) {
+#ifdef __APPLE__
+    int size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, NULL, 0);
+    if (size <= 0) return -1;
+    size += 32 * (int)sizeof(struct proc_fdinfo);
+    struct proc_fdinfo *fds = malloc((size_t)size);
+    if (!fds) return -1;
+    int got = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds, size);
+    int is = got <= 0 ? -1 : 0;
+    for (int i = 0; i < got / (int)sizeof *fds && is == 0; i++) {
+        if (fds[i].proc_fdtype != PROX_FDTYPE_SOCKET) continue;
+        struct socket_fdinfo s;
+        if (proc_pidfdinfo(pid, fds[i].proc_fd, PROC_PIDFDSOCKETINFO, &s, (int)sizeof s) != (int)sizeof s) is = -1;
+        else if (s.psi.soi_family == AF_UNIX && (s.psi.soi_state & SOI_S_ISCONNECTED)) is = 1;
+    }
+    free(fds);
+    return is;
+#else
+    char path[64], line[4096];
+    unsigned long inodes[256];
+    int n = 0, is = 0;
+    snprintf(path, sizeof path, "/proc/%d/fd", pid);
+    DIR *d = opendir(path);
+    if (!d) return -1;
+    struct dirent *e;
+    errno = 0;
+    while (is == 0 && (e = readdir(d))) {
+        char to[128];
+        if (e->d_name[0] == '.') continue;
+        ssize_t len = readlinkat(dirfd(d), e->d_name, to, sizeof to - 1);
+        if (len < 0) { is = -1; break; }
+        to[len] = '\0';
+        unsigned long inode;
+        if (sscanf(to, "socket:[%lu]", &inode) != 1) continue;
+        if (n == 256) is = -1;
+        else inodes[n++] = inode;
+    }
+    closedir(d);
+    if (is || n == 0) return is;
+    snprintf(path, sizeof path, "/proc/%d/net/unix", pid);
+    FILE *f = fopen(path, "re");
+    if (!f) return -1;
+    while (is == 0 && fgets(line, sizeof line, f)) {
+        unsigned state;
+        unsigned long inode;
+        // (Num: RefCount Protocol Flags Type St Inode Path; 03: connected)
+        if (sscanf(line, "%*s %*s %*s %*s %*s %x %lu", &state, &inode) != 2 || state != 3) continue;
+        for (int i = 0; i < n; i++) if (inodes[i] == inode) is = 1;
+    }
+    if (ferror(f)) is = -1;
+    fclose(f);
+    return is;
+#endif
+}
+
+static int among(const Proc *ps, int n, int pid) {
+    for (int i = 0; i < n; i++) if (ps[i].pid == pid) return 1;
+    return 0;
+}
+
+static void signal_all(const Proc *ps, int n, int sig) {
+    for (int i = 0; i < n; i++) if (!over(&ps[i])) kill(ps[i].pid, sig);
+}
+
+// Waits until each of `ps` is over. 0: one was not by `until`.
+static int all_over(const Proc *ps, int n, int64_t until) {
+    for (int i = 0; i < n; i++)
+        while (!over(&ps[i])) {
+            if (now_ms() >= until) return 0;
+            pause_ms(5);
+        }
+    return 1;
+}
+
+// Ends every runner `id` of `dir` with its agent, and waits until all of them are over; with a `launcher` begun at
+// `since`, those of its start alone (`of_start`). How many there were; -1: not known; -2: one is not over yet (killed,
+// but still in a call of the kernel's, a disk's); -3: a station is connected to one, or whether it is could not be read,
+// and none was ended (never said with a `launcher`).
+int hu_runner_end(const char *dir, const char *id, int launcher, uint64_t since, int wait_ms) {
+    if (launcher > 1 && !since) return -1;
+    int64_t until = now_ms() + wait_ms;
+    int ended = 0;
+    // (again until none is found: a launcher seen may have let its runner go just before it was stopped)
+    for (int round = 0; round < 8; round++) {
+        Proc rs[RUNNERS_MOST];
+        int n = find(dir, id, launcher, since, rs, until);
+        if (n <= 0) return n < 0 ? -1 : ended;
+        if (launcher <= 1)
+            for (int i = 0; i < n; i++) if (held(rs[i].pid) != 0) return -3;
+        // Stopped first, so that it starts no agent once its agents were looked for. One in the kernel stops as it
+        // comes back from there.
+        signal_all(rs, n, SIGSTOP);
+        int64_t stop_by = now_ms() + 1000;
+        for (int i = 0; i < n; i++) {
+            Proc p;
+            while (!look(rs[i].pid, &p) && p.start == rs[i].start && !strchr("TtDZX", p.state) && now_ms() < stop_by)
+                pause_ms(1);
+        }
+        if (launcher <= 1)
+            for (int i = 0; i < n; i++)
+                if (!over(&rs[i]) && held(rs[i].pid) != 0) { signal_all(rs, n, SIGCONT); return -3; }
+        // Its agent (a child of its own) and what runs in the agent's group: of the runner's session, or of a terminal's
+        // the agent leads.
+        int all = 0, kin_n = 0, full = 0;
+        int *pids = pids_of_user(&all);
+        Proc *kin = malloc(KIN_MOST * sizeof *kin);
+        if (!pids || !kin) {
+            free(pids);
+            free(kin);
+            signal_all(rs, n, SIGCONT);
+            return -1;
+        }
+        for (int i = 0; i < all; i++) {
+            Proc p;
+            if (pids[i] <= 1 || pids[i] == getpid() || among(rs, n, pids[i]) || look(pids[i], &p)) continue;
+            if (!among(rs, n, p.ppid) && !among(rs, n, p.sid)) continue;
+            if (kin_n == KIN_MOST) { full = 1; break; }
+            kin[kin_n++] = p;
+        }
+        free(pids);
+        for (int i = 0; i < kin_n; i++) {
+            if (over(&kin[i])) continue;
+            if (kin[i].pgid > 1 && kin[i].pgid != getpgrp() && !among(rs, n, kin[i].pgid) &&
+                (kin[i].pgid == kin[i].pid || among(rs, n, kin[i].sid))) kill(-kin[i].pgid, SIGKILL);
+            kill(kin[i].pid, SIGKILL);
+        }
+        signal_all(rs, n, SIGKILL);
+        int done = all_over(rs, n, until) && all_over(kin, kin_n, until);
+        free(kin);
+        if (!done || full) return -2;
+        ended += n;
+    }
+    return -2;
+}
+#endif

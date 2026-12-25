@@ -19,7 +19,7 @@ import { Fibers } from "../src/ops/fibers.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { checkConfig } from "../src/accounts/check.ts";
 import { Copies, S3_LEVEL_MIN_MS, historyFile, keptDir } from "../src/replica/copies.ts";
-import { catalogAccess, deleteRoutes } from "../src/replica/catalog-access.ts";
+import { catalogAccess, deleteRoutes, deleteTargetScope } from "../src/replica/catalog-access.ts";
 import { CloudArchive } from "../src/replica/cloud-archive.ts";
 import { cloudDeletes } from "../src/replica/cloud-deletes.ts";
 import { ProgramRunner } from "../src/replica/runner.ts";
@@ -29,9 +29,11 @@ import {
   type NormalizedBackupConfig,
   type NormalizedS3Target,
   applyBackupUpdate,
+  buildBackupView,
   checkBackupConfig,
   keyFingerprint,
   readBackupConfig,
+  targetsMoved,
 } from "../src/replica/backup-config.ts";
 import { parseEncryptionKey, sfb1Open, sfb1OpenStream, sfb1Seal, sfb1SealStream } from "../src/replica/crypto.ts";
 import { S3Fence } from "../src/replica/s3-fence.ts";
@@ -41,8 +43,8 @@ import { takeBack } from "./reference/replica-restore.ts";
 import { InlineRunner } from "./reference/replica-work.ts";
 import { Store } from "../src/store/store.ts";
 import type { Traces } from "../src/mesh/traces.ts";
-import { markRetireOldGensInTx } from "../src/store/cloud-archive.ts";
-import { HOME, attach, chat, dataDir, rowsOf, station } from "./replica-fakes.ts";
+import { cloudPinnedWs, markRetireOldGensInTx } from "../src/store/cloud-archive.ts";
+import { HOME, OTHER, attach, chat, dataDir, rowsOf, station } from "./replica-fakes.ts";
 import { retryGateFile, s3RetryFingerprint } from "../src/replica/retry-gate.ts";
 
 type Json = any;
@@ -124,6 +126,8 @@ class MockS3Server {
 
   target(overrides: Partial<NormalizedS3Target> = {}): NormalizedS3Target {
     return {
+      ws: HOME,
+      legacy: true,
       id: "r2main",
       name: "Cloudflare R2",
       endpoint: this.endpoint,
@@ -775,13 +779,13 @@ test("HTTP routes: /copies/settings secret redaction, key generation, secret pre
     fibers,
     changed: () => {},
     restart: async () => null,
-    backup: () => readBackupConfig(config.raw()),
+    backup: () => readBackupConfig(config.raw(), HOME),
   });
   closing.push(async () => await copies.close());
   await copies.start();
 
-  const routeList = copiesRoutes({ copies, retire: {} as any, starts: false, config, changed: () => {} });
-  const call = async (method: string, path: string, bodyObj: unknown, role: "owner" | "member" = "owner", home?: false) => {
+  const routeList = copiesRoutes({ copies, retire: {} as any, starts: false, config, home: () => HOME, changed: () => {} });
+  const call = async (method: string, path: string, bodyObj: unknown, role: "owner" | "member" = "owner", workspace = HOME) => {
     const r = routeList.find((x) => x.method === method && x.pattern.test(path));
     assert.ok(r, `route ${method} ${path} should exist`);
     const m = path.match(r.pattern)!;
@@ -791,7 +795,7 @@ test("HTTP routes: /copies/settings secret redaction, key generation, secret pre
       query: new URLSearchParams(),
       headers: {},
       body: Buffer.from(bodyObj === undefined ? "" : JSON.stringify(bodyObj), "utf8"),
-      viewer: { workspace: HOME, email: "u@example.com", role, device: "dev1", ...(home === false ? { home } : {}) } as any,
+      viewer: { workspace, email: "u@example.com", role, device: "dev1", home: workspace === HOME } as any,
       lang: "en",
     } as any, m);
   };
@@ -849,30 +853,34 @@ test("HTTP routes: /copies/settings secret redaction, key generation, secret pre
   assert.ok(!get1Text.includes(genKey));
   assert.equal(settings.canEditS3, true);
 
-  // A joined workspace's owner: the switches are theirs, the S3 targets the home workspace's. Refused whole, nothing saved.
+  // Another workspace's owner sees and changes the targets of their own alone, and nothing of this one's: not that it is
+  // there, not by its id, and not what it signs with.
   const joined = async (method: string, path: string, body?: unknown) => {
-    const r = await call(method, path, body, "owner", false);
-    return { status: r.status, json: JSON.parse(r.body.toString("utf8")) };
+    const r = await call(method, path, body, "owner", OTHER);
+    return { status: r.status, text: r.body.toString("utf8"), json: JSON.parse(r.body.toString("utf8")) };
   };
-  const homeOnly = { status: 403, key: "station.refused.copies.s3HomeOnly" };
-  const answer = (r: { status: number; json: Json }) => ({ status: r.status, key: r.json.errorCode?.key });
-  assert.equal((await joined("GET", "/copies/settings")).json.canEditS3, false);
-  const given = settings.s3.map((t: Json) => ({ ...t }));
-  const same = await joined("PUT", "/copies/settings", { acceptOthers: true, s3: given });
-  assert.equal(same.status, 200, JSON.stringify(same.json));
-  assert.equal(same.json.acceptOthers, true);
-  assert.equal(same.json.s3Version, settings.s3Version);
-  const kept = JSON.stringify(config.raw());
-  const other = { name: "Other", endpoint: s3.endpoint, bucket: "other", accessKeyId: "k", secretAccessKey: "s" };
-  for (const body of [
-    { s3: [...given, other], acceptOthers: false },
-    { s3: [], acceptOthers: false },
-    { s3: [{ ...given[0], name: "Renamed" }], acceptOthers: false },
-    { forceRemovePending: true, acceptOthers: false },
-  ]) assert.deepEqual(answer(await joined("PUT", "/copies/settings", body)), homeOnly, JSON.stringify(body));
-  assert.deepEqual(answer(await joined("POST", "/copies/s3/test", { id: targetId })), homeOnly);
-  assert.equal(JSON.stringify(config.raw()), kept);
-  assert.equal((await call("PUT", "/copies/settings", { acceptOthers: false })).status, 200);
+  const theirs = (await joined("GET", "/copies/settings"));
+  assert.equal(theirs.json.canEditS3, true);
+  assert.deepEqual(theirs.json.s3, []);
+  assert.ok(!theirs.text.includes(targetId) && !theirs.text.includes(s3.bucket));
+  assert.notEqual(theirs.json.s3Version, settings.s3Version);
+  const ours = () => JSON.stringify(readBackupConfig(config.raw(), HOME).s3.filter((t) => t.ws === HOME));
+  const kept = ours();
+  assert.equal((await joined("POST", "/copies/s3/test", { id: targetId })).status, 400);
+  assert.equal((await joined("PUT", "/copies/settings", { s3: [{ id: targetId, name: "Taken", endpoint: s3.endpoint, bucket: s3.bucket }] })).status, 400);
+  const made = await joined("PUT", "/copies/settings", { acceptOthers: true,
+    s3: [{ name: "Other", endpoint: s3.endpoint, bucket: "other", accessKeyId: "k", secretAccessKey: "s" }] });
+  assert.equal(made.status, 200, made.text);
+  assert.equal(made.json.s3.length, 1);
+  assert.equal(made.json.acceptOthers, true);
+  assert.equal(ours(), kept);
+  assert.deepEqual(JSON.parse((await call("GET", "/copies/settings", undefined)).body.toString("utf8")).s3, settings.s3);
+  // (what a target signs with goes to its own endpoint alone)
+  const away = { id: made.json.s3[0].id, name: "Other", endpoint: "https://elsewhere.example.test", bucket: "other" };
+  assert.equal((await joined("PUT", "/copies/settings", { s3: [away] })).status, 400);
+  assert.equal((await joined("POST", "/copies/s3/test", away)).status, 400);
+  assert.equal((await joined("PUT", "/copies/settings", { s3: [], acceptOthers: false })).status, 200);
+  assert.equal(ours(), kept);
 
   // PUT /copies/settings: update name & prefix while omitting accessKeyId, secretAccessKey & encryptionKey -> preserves all 3!
   const put2 = await call("PUT", "/copies/settings", {
@@ -891,7 +899,7 @@ test("HTTP routes: /copies/settings secret redaction, key generation, secret pre
   assert.deepEqual(put2Body.generatedKeys, {});
   assert.equal(put2Body.s3[0].name, "Renamed R2");
   assert.equal(put2Body.s3[0].keyFingerprint, keyFingerprint(genKey));
-  const persisted = readBackupConfig(config.raw());
+  const persisted = readBackupConfig(config.raw(), HOME);
   assert.equal(persisted.s3[0]!.accessKeyId, s3.accessKeyId);
   assert.equal(persisted.s3[0]!.secretAccessKey, s3.secretAccessKey);
   assert.equal(persisted.s3[0]!.encryptionKey, genKey);
@@ -916,7 +924,7 @@ test("HTTP routes: /copies/settings secret redaction, key generation, secret pre
     400,
   );
   assert.throws(() => checkBackupConfig({ s3: [{ id: "a", name: "x", endpoint: s3.endpoint, bucket: "bkt", accessKeyId: "ak", secretAccessKey: "sk", encryptionKey: TEST_KEY }, { id: "a", name: "y", endpoint: s3.endpoint, bucket: "bkt", accessKeyId: "ak", secretAccessKey: "sk", encryptionKey: TEST_KEY }] }));
-  assert.throws(() => applyBackupUpdate({}, "not-an-object"));
+  assert.throws(() => applyBackupUpdate({}, "not-an-object", HOME, HOME));
 
   assert.equal(s3.puts.length, 0);
   // POST /copies/s3/test: success with saved id (including empty accessKeyId/secretAccessKey fallback), failure with bad secret
@@ -971,7 +979,9 @@ test("HTTP routes: /copies/settings secret redaction, key generation, secret pre
 
   // Verify config.json was written cleanly with backup field
   const rawOnDisk = JSON.parse(readFileSync(config.path, "utf8"));
-  assert.equal(rawOnDisk.backup.s3[0].name, "Renamed R2");
+  // (a new target goes with its workspace's own, where a station from before does not read it)
+  assert.equal(rawOnDisk.workspaceBackups.s3[HOME][0].name, "Renamed R2");
+  assert.deepEqual(rawOnDisk.backup.s3, []);
 
   assert.equal(persisted.evictArchivedAfterDays, 7);
   for (const days of [15, 0, 30, 7]) {
@@ -984,7 +994,7 @@ test("HTTP routes: /copies/settings secret redaction, key generation, secret pre
   }
 
   // Refuse removal of the only cloud archive and leave the config unchanged.
-  const held = copiesRoutes({ copies, retire: {} as any, starts: false, config, changed: () => {}, cloudStranded: ({ before, after }) => (before.some(([id]) => id === targetId) && !after.length ? 2 : 0) });
+  const held = copiesRoutes({ copies, retire: {} as any, starts: false, config, home: () => HOME, changed: () => {}, cloudStranded: ({ before, after }, not) => (not === undefined && before.some(([id]) => id === targetId) && !after.length ? 2 : 0) });
   const put = held.find((x) => x.method === "PUT" && x.pattern.test("/copies/settings"))!;
   const refused = await put.handle({ method: "PUT", path: "/copies/settings", query: new URLSearchParams(), headers: {}, body: Buffer.from(JSON.stringify({ s3: [] })), viewer: { workspace: HOME, email: "u@example.com", role: "owner", device: "dev1" }, lang: "en" } as any, null as any);
   assert.equal(refused.status, 409);
@@ -992,6 +1002,39 @@ test("HTTP routes: /copies/settings secret redaction, key generation, secret pre
   assert.match(refusedBody.error, /^2 archived conversation\(s\) are kept only in the cloud archive/);
   assert.deepEqual(refusedBody.errorCode, { key: "station.refused.copies.archiveHeld", args: { n: 2 } });
   assert.equal(readBackupConfig(config.raw()).s3.length, 1, "refused: the target stays");
+});
+
+test("Backup settings: a target this build does not read keeps its keys through every save, and is neither used, shown nor refused", () => {
+  const broker = { id: "brk1", name: "Cloud Broker", kind: "broker", endpoint: "https://broker.example.test", brokerDomain: "org-alpha.prod", brokerToken: "synthetic-token", bucket: "", accessKeyId: "", secretAccessKey: "", encryptionKey: TEST_KEY, prefix: "p" };
+  const s3 = { id: "r2", name: "R2", endpoint: "https://s3.example.test", bucket: "kept", accessKeyId: "ak", secretAccessKey: "sk", encryptionKey: TEST_KEY };
+  // (one half written by hand: a save must not take its key either)
+  const partial = { id: "half", name: "Half", encryptionKey: TEST_KEY };
+  const raw = { backup: { s3: [broker, s3, partial] } };
+
+  const read = readBackupConfig(raw, HOME);
+  assert.deepEqual(read.s3.map((t) => t.id), ["r2"]);
+  const shown = JSON.stringify(buildBackupView(read, [], () => ({ to: 0, at: null, error: null, reason: null }), HOME));
+  assert.ok(!shown.includes("brk1") && !shown.includes("synthetic-token"));
+
+  // A switch, the targets given back as shown, and the last target it reads taken out: each keeps both as they were.
+  for (const change of [{ acceptOthers: false }, { s3: [{ id: "r2", name: "Renamed", endpoint: s3.endpoint, bucket: s3.bucket }] }, { s3: [] }]) {
+    const saved = JSON.parse(JSON.stringify(applyBackupUpdate(raw, change, HOME, HOME).backup));
+    const ids = saved.s3.map((t: Json) => t.id);
+    assert.deepEqual(saved.s3.find((t: Json) => t.id === "brk1"), broker, JSON.stringify(change));
+    assert.deepEqual(saved.s3.find((t: Json) => t.id === "half"), partial, JSON.stringify(change));
+    assert.equal(ids.length, new Set(ids).size);
+    assert.deepEqual(targetsMoved(read, readBackupConfig({ backup: saved })), change.s3?.length === 0 ? ["r2"] : []);
+    // Saved again from there, still the same.
+    assert.deepEqual(JSON.parse(JSON.stringify(applyBackupUpdate({ backup: saved }, {}, HOME, HOME).backup)).s3, saved.s3);
+  }
+  // Its id is not given to another target, which would leave two of one id.
+  assert.throws(() => applyBackupUpdate(raw, { s3: [{ ...s3, id: "brk1" }] }, HOME, HOME), /duplicate s3 target id: brk1/);
+
+  checkBackupConfig({ s3: [broker, s3] });
+  assert.throws(() => checkBackupConfig({ s3: [partial] }), /endpoint is required/);
+  // Another kind is no error to the config's own check either (config.json is refused whole where it is).
+  checkConfig({ backup: { s3: [broker, s3] } }, "/data");
+  assert.throws(() => checkConfig({ backup: { s3: [partial] } }, "/data"), /endpoint is required/);
 });
 
 // ── 6. Persistent backup history & GET /copies/history route ──
@@ -1601,7 +1644,7 @@ test("cloud deletions stop at once on a process handover: what is unacknowledged
   assert.equal(await Promise.race([closed, turned]), "closed");
 });
 
-function shutdownCopies(t: TestContext, targets: NormalizedS3Target[], clock: Clock.Clock = testClock()) {
+function shutdownCopies(t: TestContext, targets: NormalizedS3Target[], clock: Clock.Clock = testClock(), leftCleared?: () => void, within?: () => readonly string[]) {
   const backup: NormalizedBackupConfig = { mode: "manual", stations: [], acceptOthers: true, s3: targets };
   const origin = sid("a"), data = dataDir("s3-close"), db = join(data, "stillfail.db");
   const store = Store.open(db, join(data, "archive"));
@@ -1614,6 +1657,7 @@ function shutdownCopies(t: TestContext, targets: NormalizedS3Target[], clock: Cl
     restart: async () => null,
     retireOldGensNeeded: (ws, id) => store.retireOldGensNeeded(ws, id),
     clearRetireOldGens: (ws, id, mark) => store.clearRetireOldGens(ws, id, mark),
+    leftCleared, within,
   });
   t.after(async () => {
     await copies.close();
@@ -1660,6 +1704,47 @@ for (const includeAttachments of [false, true]) test(`a partial S3 head keeps re
   assert.equal(next.to, first.to);
   assert.ok(!next.partial);
   assert.equal(store.retireOldGensNeeded(HOME, target.id), 0);
+});
+
+test("a Live copy left in the target of a workspace this station left is let go, with nothing deleted here, and only then", async t => {
+  const s3 = new MockS3Server();
+  await s3.start();
+  const target = s3.target();
+  let cleared = 0;
+  let within = [HOME];
+  const { backup, origin, data, store, copies, archive } = shutdownCopies(t, [target], testClock(), () => { cleared++; }, () => within);
+  chat(store, data, "chat:stay", null, 1);
+  await copies.start();
+  await copies.settle();
+  const scope = deleteTargetScope(target);
+  const held = async () => (await liveHeld(new S3Place(target), HOME, origin)).gens.length;
+  const pinned = () => cloudPinnedWs(store.db, scope);
+  assert.equal(await held(), 1);
+  // Its own yet, or another's that is still here: it stays.
+  copies.clearLeft();
+  await copies.levelsSettled();
+  assert.deepEqual([await held(), pinned(), cleared], [1, [HOME], 0]);
+  store.setArchived("chat:stay", true, "p@x");
+  await archive.seal("chat:stay", target.id);
+  backup.s3[0] = { ...target, ws: "left" };
+  // (its archive there goes first)
+  copies.clearLeft();
+  await copies.levelsSettled();
+  assert.deepEqual([await held(), pinned(), cleared], [1, [HOME], 0]);
+  store.deleteSession("chat:stay");
+  assert.equal(await archive.drainDeleteQueue(), 1);
+  // Still in it, though it takes no members of it now (`places` is without it), or not known to be in any: it stays.
+  for (within of [[HOME, "left"], []]) {
+    copies.clearLeft();
+    await copies.levelsSettled();
+    assert.deepEqual([await held(), pinned(), cleared], [1, [HOME], 0]);
+  }
+  within = [HOME];
+  copies.clearLeft();
+  await copies.levelsSettled();
+  assert.deepEqual([pinned(), cleared], [[], 1]);
+  backup.s3[0] = target;
+  assert.equal(await held(), 0);
 });
 
 test("a failing S3 target with old generations to retire keeps its backoff: ordinary exports never cut it short", async t => {
@@ -2234,12 +2319,12 @@ test("replica.level of an S3 place says its reason and error type alone, never i
 });
 
 test("keeper content settings persist across partial edits and reject non-booleans", () => {
-  const config = applyBackupUpdate({}, { includeAttachments: false, includeTranscripts: true });
-  const next = readBackupConfig(applyBackupUpdate(config, { acceptOthers: false }));
+  const config = applyBackupUpdate({}, { includeAttachments: false, includeTranscripts: true }, HOME, HOME);
+  const next = readBackupConfig(applyBackupUpdate(config, { acceptOthers: false }, HOME, HOME));
   assert.equal(next.includeAttachments, false);
   assert.equal(next.includeTranscripts, true);
   for (const key of ["includeAttachments", "includeTranscripts"]) {
-    assert.throws(() => applyBackupUpdate({}, { [key]: 1 }), /boolean/);
+    assert.throws(() => applyBackupUpdate({}, { [key]: 1 }, HOME, HOME), /boolean/);
   }
 });
 

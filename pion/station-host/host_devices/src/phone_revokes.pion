@@ -585,8 +585,8 @@ fn grant_invalidation_reason(
     _ => return Some(("ended", None))
   }
   let target_sess = if session_key != "" { session_key } else { rec.session }
-  match store.get_session_info(target_sess) {
-    Ok(Some(si)) if si.archived_at == None => ()
+  match store.session_is_live_here(target_sess) {
+    Ok(true) => ()
     _ => return Some(("archived", Some(rec)))
   }
   if !is_phone_grant_live(rec, now_ms) {

@@ -72,7 +72,7 @@ fn CloudArchive::usable_receipt(
   anchor : String,
   conv : station_store::CloudConversation,
 ) -> Result[Option[(station_store::CloudReceipt, station_replica::NormalizedS3Target)], String] {
-  let targets = self.targets(true)
+  let targets = station_replica::own_targets(self.targets(true), self.ws_of(conv))
   let receipts = match station_store::cloud_receipts(db, anchor) { Ok(rs) => rs; Err(e) => return Err(e.message) }
   for r in receipts {
     for t in targets {
@@ -282,7 +282,7 @@ fn CloudArchive::commit_evict(self : CloudArchive, db : sql_db::Db, prep : Prepa
   (self.cfg.config_held)(fn() -> Result[Bool, String] {
     let mut still_same = false
     for t in self.targets(true) {
-      if t.id == prep.target.id && station_replica::cloud_target_scope(t) == prep.target_scope && t.encryption_key == prep.target.encryption_key {
+      if t.id == prep.target.id && t.ws == prep.target.ws && station_replica::cloud_target_scope(t) == prep.target_scope && t.encryption_key == prep.target.encryption_key {
         still_same = true
       }
     }

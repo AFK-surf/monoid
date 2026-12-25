@@ -52,6 +52,20 @@ fn chat_needs_batch(db : sql_db::Db, ws : String, keys : Array[String]) -> Resul
     let list = out.get(sk).unwrap_or([])
     if !list.contains(need) { list.push(need); out.set(sk, list) }
   }
+  let handed = match station_store::handed_over_vault_owners_batch(db, keys) { Ok(m) => m; Err(e) => return Err(e.message) }
+  for sk in handed.keys() {
+    match handed.get(sk) {
+      Some(owners) => {
+        let list = out.get(sk).unwrap_or([])
+        for owner in owners {
+          let need = "vault:" + owner + "@" + ws
+          if owner != "" && !list.contains(need) { list.push(need) }
+        }
+        if list.length() > 0 { out.set(sk, list) }
+      }
+      None => ()
+    }
+  }
   Ok(out)
 }
 
@@ -471,6 +485,11 @@ pub fn chat_needs(db : sql_db::Db, ws : String, key : String) -> Result[Array[St
       Str(b) => match base_codec::json_parse(b) { Ok(j) => jstr(jget(j, "request"), "owner"); Err(_) => "" }
       _ => ""
     }
+    let need = "vault:" + owner + "@" + ws
+    if owner != "" && !out.contains(need) { out.push(need) }
+  }
+  let handed_owners = match station_store::handed_over_vault_owners(db, key) { Ok(v) => v; Err(e) => return Err(e.message) }
+  for owner in handed_owners {
     let need = "vault:" + owner + "@" + ws
     if owner != "" && !out.contains(need) { out.push(need) }
   }

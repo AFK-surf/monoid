@@ -20,7 +20,7 @@ function scheduler(t: TestContext, wakeCleanup?: () => void, beforeRead?: (id: s
   const store = Store.open(join(dataDir, "stillfail.db"));
   t.after(() => { store.close(); rmSync(dataDir, { recursive: true, force: true }); });
   const bucket = new Bucket();
-  const backup = readBackupConfig(targetConfig({ prefix: "b:team A/中文" }));
+  const backup = readBackupConfig(targetConfig({ prefix: "b:team A/中文" }), "ws");
   const target = backup.s3[0]!;
   let now = 3 * DAY_MS;
   let clients = 0;
@@ -247,7 +247,7 @@ test("manual cleanup after deletion survives a blocked bucket, a restart and inc
     if (blocked) { pending.resolve(); await release.promise; }
   });
   const { store, cloud, bucket, target } = s;
-  const cfg = readBackupConfig(targetConfig());
+  const cfg = readBackupConfig(targetConfig(), "ws");
   cfg.s3 = [target];
   store.cloudDeleteRoutes = () => deleteRoutes(cfg, ORIGIN, [], "ws");
   const [a, b] = [s.add(1), s.add(2)];
@@ -336,27 +336,27 @@ test("automatic cleanup at twenty hours still reaches a second bucket when the f
 });
 
 function backupView(config: ReturnType<typeof readBackupConfig>) {
-  return buildBackupView(config, [], () => ({ to: 0, at: null, error: null, reason: null }));
+  return buildBackupView(config, [], () => ({ to: 0, at: null, error: null, reason: null }), "ws");
 }
 
 function removal(t: TestContext) {
   const s = scheduler(t);
   const { store, target } = s;
   const raw = { backup: s.backup };
-  const backup = () => readBackupConfig(raw);
+  const backup = () => readBackupConfig(raw, "ws");
   const view = () => backupView(backup());
   store.cloudDeleteRoutes = () => deleteRoutes(backup(), ORIGIN, [], "ws");
   const path = "/copies/settings";
   let concurrent: (() => void) | undefined;
   const beforeWrite = (edit: () => void) => { concurrent = edit; };
   const route = routes({
-    copies: { configChanged() {}, backupView: view } as any, retire: {} as any, starts: false,
+    copies: { configChanged() {}, backupView: view } as any, retire: {} as any, starts: false, home: () => "ws",
     config: { raw: () => raw, updateSoon: async (apply: (r: typeof raw) => void) => {
       concurrent?.();
       concurrent = undefined;
       apply(raw);
     } } as any,
-    cloudStranded: change => store.cloudStranded(change),
+    cloudStranded: (change, not) => store.cloudStranded(change, not),
     cloudDeletePending: ids => store.cloudDeletePending(ids),
     cloudDeleteUnverified: ids => store.cloudDeleteUnverified(ids),
     pendingLegacy: scope => upkeep.pendingLegacy(store.db, scope),
@@ -412,7 +412,7 @@ test("force removal covers only the targets in the warning", async t => {
   for (const token of [undefined, ""]) assert.deepEqual(await s.save([], true, token), pending(1, 0, 0));
   assert.deepEqual(await s.request([], true, "wrong"), stale);
   assert.deepEqual(await s.save([], false, first.forceToken), pending(1, 0, 0));
-  const c = { ...s.target, id: "c", bucket: "another" };
+  const c = { ...s.target, id: "c", bucket: "another", legacy: false };
   assert.equal((await s.save([s.target, c])).status, 200);
   assert.deepEqual(await s.request([], true, first.forceToken), stale);
   assert.deepEqual(s.current().s3, [s.target, c]);
@@ -446,6 +446,7 @@ test("the backup view uses the same S3 versions as Pion", t => {
   const target = {
     id: "r2", name: "R2", endpoint: "https://r2.example", region: "auto", bucket: "bkt", prefix: "pfx",
     forcePathStyle: true, includeTranscripts: true, accessKeyId: "AK", secretAccessKey: "SK", encryptionKey: "1".repeat(64),
+    ws: "ws", legacy: true,
   };
   for (const [s3, version] of [
     [[], "bf04031818c9d8a9161a8d7d9e3db79c20cbb2ada4abae260f95fd9c5783d725"],
@@ -453,7 +454,7 @@ test("the backup view uses the same S3 versions as Pion", t => {
     [[{ ...target, encryptionKey: "2".repeat(64) }], "03872e4c501908809cfccf4fa66cb9c74177d85143af77a9b69dc7eb0cdc77e7"],
   ] as const) {
     assert.equal(s3ConfigVersion(s3), version);
-    const view = backupView(readBackupConfig({ backup: { s3 } }));
+    const view = backupView(readBackupConfig({ backup: { s3 } }, "ws"));
     assert.equal(view.s3Version, version);
     for (const item of view.s3) {
       for (const field of ["accessKeyId", "secretAccessKey", "encryptionKey"]) assert.ok(!(field in item));
@@ -499,7 +500,7 @@ for (const queued of [false, true]) {
 
 test("a new key under the same target id prevents removal from an old list", async t => {
   const s = removal(t);
-  const c = { ...s.target, id: "c", bucket: "another" };
+  const c = { ...s.target, id: "c", bucket: "another", legacy: false };
   assert.equal((await s.save([s.target, c])).status, 200);
   const expectedS3Version = s.view().s3Version;
   const changed = { ...s.target, encryptionKey: "2".repeat(64) };
@@ -538,7 +539,7 @@ test("an invalid version fails and older clients can still add, edit and remove 
   }
   assert.deepEqual(await s.put({ expectedS3Version: "", s3: [] }), outdated);
   assert.deepEqual(s.current().s3, [s.target]);
-  const c = { ...s.target, id: "c", bucket: "another" };
+  const c = { ...s.target, id: "c", bucket: "another", legacy: false };
   const edited = { ...c, name: "edited" };
   for (const s3 of [[s.target, c], [s.target, edited], [edited]]) {
     assert.equal((await s.save(s3)).status, 200);

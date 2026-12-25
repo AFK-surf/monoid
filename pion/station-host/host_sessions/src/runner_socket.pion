@@ -16,7 +16,7 @@ struct RunnerSocket {
   pid : Int
   exit_handle : Int
   fd : Int
-  reactor : host_runtime::Reactor[Int]
+  mut reactor : host_runtime::Reactor[Int]
   parts : pieces::Pieces
   queue : station_common::FifoQueue[AgentOutput]
   // Where its stdout stood as it was first handed on (-1: none yet), and how much of it was taken in since, whole lines
@@ -150,11 +150,13 @@ enum AttachOutcome {
   TimedOut(String)
 }
 
-fn runner_attach_ex(w : World, child : proc::Child, stop : host_runtime::CancelToken) -> AttachOutcome {
+// `TimedOut`: it may live, ready or not (`runner_spawn_attach` ends it). `NaturalEof`: none does, its stdout being closed
+// by all that held it. `give_up`: its time is over before the clock says so (a test's).
+fn runner_attach_ex(w : World, child : proc::Child, stop : host_runtime::CancelToken, give_up~ : Option[() -> Bool] = None) -> AttachOutcome {
   let parts = pieces::Pieces::new()
   let mut until = clock_monotonic_us() + 30000000L
   let mut draining_cancel = false
-  while clock_monotonic_us() < until {
+  while clock_monotonic_us() < until && !(match give_up { Some(f) => f(); None => false }) {
     if !draining_cancel && host_runtime::cancelled(stop) {
       // Do NOT kill a handshaking parent before it emits `ready` or exits naturally:
       // stillfail-runner forks+setsid first, so killing the parent mid-handshake can leave a detached daemon.
@@ -270,6 +272,16 @@ fn RunnerSocket::read(self : RunnerSocket, w : World) -> Result[AgentOutput,Stri
     }
   }
   match self.queue.pop() { Some(first) => Ok(first); None => Ok(Idle) }
+}
+
+// Read on until `stop` is cancelled, in place of what it was opened with.
+fn RunnerSocket::read_under(self : RunnerSocket, w : World, stop : host_runtime::CancelToken) -> Bool {
+  let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
+  let reactor = match opened { Ok(r) => r; Err(_) => return false }
+  if !reactor.add(w,self.fd,1,net::EV_READ) { reactor.close(w); return false }
+  self.reactor.close(w)
+  self.reactor = reactor
+  true
 }
 
 // Let go of the runner, its agent left running (the station stops: the next process takes it up).

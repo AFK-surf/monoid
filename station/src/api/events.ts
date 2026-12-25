@@ -1005,7 +1005,7 @@ export const isFor = (to: To, { viewer, lang }: { viewer: Viewer; lang: Lang }, 
   (to.sees === undefined || ("ws" in to.sees ? sees(viewer, to.sees.ws) : (whose.seen?.(viewer, to.sees) ?? true)));
 
 // Keep this in sync with member_events_shared.pion. Bump it when a new reader changes existing rows.
-const SHARED_ROW_VERSION = 5;
+const SHARED_ROW_VERSION = 6;
 
 /// What goes over to the next process (`eventsHandoverFile`), by whom (`pid`) and when it was written: what the log
 /// keeps, what each device's streams were told last of their overview, by `overviewKey`, who followed last, and the shared

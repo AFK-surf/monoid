@@ -109,7 +109,16 @@ fn ToolAsk::for_worker(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String
 
 // Asked and waited for on the calling thread: where no `ToolAsks` runs.
 fn ToolAsk::wait(self : ToolAsk) -> ToolStep {
-  self.next(self.plane.ask_cancel(self.call.stop,self.ws,self.station,tool_json(self.request),None))
+  let r = self.plane.ask_cancel_reply(self.call.stop,self.ws,self.station,tool_json(self.request),None)
+  self.unheard(r.unheard()).next(r.result)
+}
+
+// As it went out: `lost`, with no answer heard, so its station may have done what was asked.
+fn ToolAsk::unheard(self : ToolAsk, lost : Bool) -> ToolAsk {
+  match self.answer {
+    AnswerSent(to,key,sending) if lost => ToolAsk::{..self,answer:AnswerSent(to,key,XshareSending::{..sending,unheard:true})}
+    _ => self
+  }
 }
 
 fn ToolAsk::say(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String]) -> Unit {
@@ -245,7 +254,8 @@ fn ToolAsks::run(self : ToolAsks, pool : WaitPool) -> Unit {
         match ask {
           None => ()
           // (its caller went: nobody to tell, nothing more to fetch)
-          Some(ask) => if ask.keeps() || !ask.call.done.is_gone() {
+          Some(asked) => if asked.keeps() || !asked.call.done.is_gone() {
+            let ask = asked.unheard(r.unheard())
             if !ask.for_worker(r.result) { ask.say(r.result) }
             else if !pool.submit(Job::ToolAnswered(ask,r.result),again=true) { ask.say_stopping(r.result) }
           }
@@ -267,6 +277,6 @@ fn ToolAsks::run(self : ToolAsks, pool : WaitPool) -> Unit {
     h.gathers.clear()
     (left.to_imm(),gathers.to_imm())
   })
-  for ask in left { ask.say_stopping(Err(READ_STOPPED)) }
+  for ask in left { ask.unheard(true).say_stopping(Err(READ_STOPPED)) }
   for g in gathers { answer(g.call.id,Err(READ_STOPPED),g.call.done) }
 }

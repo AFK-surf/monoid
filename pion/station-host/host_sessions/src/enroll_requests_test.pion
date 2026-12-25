@@ -411,3 +411,18 @@ test "ensure_enroll_schema skips DDL when present and rebuilds after external in
   db.close()
   lw_rm(dir)
 }
+
+test "enroll treats handed-over chats as ended, keeps failed moves live, and restores liveness when returned" {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, wait_ms=1).is_ok(), "schema")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s-en','chat','s-en','claude','p1','/w','tok',1,1,'ws-1')", []).is_ok(), "seed")
+  debug_assert(!enroll_session_archived(db, "s-en"), "live / failed-move chat remains live")
+  debug_assert(db.run("INSERT INTO handed_over(session,station,ws,at) VALUES('s-en','st-b','ws-1',10)", []).is_ok(), "commit handed_over")
+  debug_assert(enroll_session_archived(db, "s-en"), "handed_over chat treated as ended")
+  debug_assert(db.run("DELETE FROM handed_over WHERE session='s-en'", []).is_ok(), "del handed_over")
+  debug_assert(db.run("UPDATE sessions SET ws='handed:ws-1' WHERE key='s-en'", []).is_ok(), "handed ws")
+  debug_assert(enroll_session_archived(db, "s-en"), "handed:ws-1 chat treated as ended")
+  debug_assert(db.run("UPDATE sessions SET ws='ws-1' WHERE key='s-en'", []).is_ok(), "restore live ws")
+  debug_assert(!enroll_session_archived(db, "s-en"), "returned chat live again")
+  db.close()
+}

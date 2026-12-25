@@ -725,7 +725,7 @@ test("reader export, Live and Archive share the full transcript chunk and restor
     store.setArchived(key, true, "p@x");
 
     const bucket = new Bucket();
-    const backup = () => readBackupConfig(targetConfig());
+    const backup = () => readBackupConfig(targetConfig(), HOME);
     const target = backup().s3[0]!;
     const client = bucket.s3Client(target);
     const domain = { ws: HOME, origin: ORIGIN };

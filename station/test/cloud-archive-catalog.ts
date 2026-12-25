@@ -7,7 +7,7 @@ import type { CloudReceipt } from "../src/store/cloud-archive.ts";
 import { type Bucket, targetConfig } from "./cloud-archive-fakes.ts";
 
 export function archiveCatalog(bucket: Bucket, receipt: Pick<CloudReceipt, "ws" | "origin">,
-  target: NormalizedS3Target = readBackupConfig(targetConfig()).s3[0]!) {
+  target: NormalizedS3Target = readBackupConfig(targetConfig(), "ws").s3[0]!) {
   return Catalog.open(bucket.s3Client(target), receipt.ws, receipt.origin, null);
 }
 
