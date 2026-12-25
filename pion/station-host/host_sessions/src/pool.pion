@@ -610,9 +610,9 @@ fn WaitPool::run_worker(
       Some(RigDelegate(job)) => run_rig_delegate_job(job)
       Some(RigAdd(job)) => job.run()
       Some(RemoteMetaLookup(job)) => run_remote_meta_lookup_job(w, job, forwards)
-      Some(Tool(call)) => tool_asks.take(call,call.step(w,reads=reads))
-      Some(ToolAnswered(ask,got)) => tool_asks.take(ask.call,ask.next(got,reads~))
-      Some(ToolGathered(gather,got)) => tool_asks.take(gather.call,gather.next(got))
+      Some(Tool(call)) => if !tool_asks.answer_if_closing(call) { tool_asks.take(call,call.step(w,reads=reads)) }
+      Some(ToolAnswered(ask,got)) => if tool_asks.is_agents_closing() && is_readonly_peer_tool(ask.call.name) { ask.say_agents_closing(true) } else { tool_asks.take(ask.call,ask.next(got,reads~)) }
+      Some(ToolGathered(gather,got)) => if tool_asks.is_agents_closing() { gather.say_agents_closing(true) } else { tool_asks.take(gather.call,gather.next(got)) }
       Some(StationVersion(job)) => job.run(w)
       Some(Grant(job)) => match grants { Some(g) => g.run(w,job,forwards); None => job.refuse("vault unavailable") }
       Some(ConnectApi(job)) => run_connect_api_job(w, job, forwards=Some(forwards))
