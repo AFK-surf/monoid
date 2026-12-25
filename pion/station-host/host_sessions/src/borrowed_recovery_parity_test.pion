@@ -214,7 +214,7 @@ test "parity(fb68 & HostSaid): same-dedup, offline models preservation, older-ho
   }
 
   // 4. Local restriction survives older host ok@15000 on background HostSaid, and clears on explicit recovery.
-  write_restricted_quota_status(db, "sh-diana", "Anthropic Verification Portal", 13000L)
+  write_restricted_quota_status(db, host_upkeep::words_for("en"), "sh-diana", "Anthropic Verification Portal", 13000L)
   let _ = door.apply_host_said_core(db, 0L, "sh-diana", false, br_ok_status_json("sh-diana", 15000L), "", false, "", 15000L)
   let (_, q_still) = status_of(db, "sh-diana")
   debug_assert(stored_is_restricted_blocked(q_still), "older host ok@15000 must NOT clear local restriction")

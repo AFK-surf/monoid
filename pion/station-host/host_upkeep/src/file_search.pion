@@ -127,6 +127,42 @@ struct WalkQueueItem {
   depth : Int
 }
 
+// Whether all `words` are in a file's name (`lower_name`), a newline and its content, ASCII letters in lower case, without
+// a copy of the content: the same answer as `contains_all_words` on `ascii_lower` of the three put together.
+fn file_search_matches_entry_and_bytes(lower_name : String, bytes : Bytes, words : Array[String]) -> Bool {
+  let blen = bytes.length()
+  let bptr = bytes_data_ptr(bytes)
+  for w in words {
+    if w == "" { continue }
+    if lower_name.contains(w) { continue }
+    let wlen = w.length()
+    if blen >= wlen && upkeep_ascii_folded_contains(bptr, blen.to_int64(), w.as_cstr(), wlen.to_int64()) != 0 {
+      continue
+    }
+    if !w.contains("\n") { return false }
+    let mut boundary_ok = false
+    for k in 0..<wlen {
+      if w.code_unit_at(k) != 10 { continue }
+      let prefix = w.slice(0, k)
+      let slen = wlen - k - 1
+      if !lower_name.ends_with(prefix) { continue }
+      if slen == 0 {
+        boundary_ok = true
+        break
+      }
+      if blen >= slen {
+        let suffix = w.slice(k + 1, wlen)
+        if upkeep_ascii_folded_contains(bptr, slen.to_int64(), suffix.as_cstr(), slen.to_int64()) != 0 {
+          boundary_ok = true
+          break
+        }
+      }
+    }
+    if !boundary_ok { return false }
+  }
+  true
+}
+
 /// Bounded breadth-first walk (station/src/search/files.ts `walk`): nearest the top first, same filesystem,
 /// no symlinks followed, with lossless `enough_named` early stop finishing the current depth level.
 fn walk_files(
@@ -141,6 +177,7 @@ fn walk_files(
   kept : Option[(String) -> Bool] = None,
   stat_of : Option[(String) -> Stat] = None,
   resolve : (String) -> Option[String] = real,
+  read_dir_of : Option[(String) -> Option[Array[(String, Int)]]] = None,
 ) -> WalkFilesResult {
   let deadline = now() + ms
   let paths : Array[String] = []
@@ -218,9 +255,22 @@ fn walk_files(
     // to this directory with nofollow. The final listable check still resolves each hit.
     let dir = match resolve(item.dir) { Some(p) => p; None => continue }
     if under_protected_root(dir, skip) { continue }
-    let entries = match station_sys::read_dir(dir) { Some(xs) => xs; None => [] }
-    entries.sort()
-    for entry in entries {
+    let entries : Array[(String, Int)] = match read_dir_of {
+      Some(f) => match f(dir) { Some(xs) => xs; None => [] }
+      None => match stat_of {
+        Some(_) => {
+          let names = match station_sys::read_dir(dir) { Some(xs) => xs; None => [] }
+          names.sort()
+          let out : Array[(String, Int)] = []
+          for n in names { out.push((n, 0)) }
+          out
+        }
+        None => match station_sys::read_dir_kinds(dir) { Some(xs) => xs; None => [] }
+      }
+    }
+    for pair in entries {
+      let entry = pair.0
+      let dkind = pair.1
       if paths.length() >= most || visited >= 200000 {
         truncated = true
         if visited >= 200000 { hit_visit_cap = true }
@@ -237,7 +287,15 @@ fn walk_files(
       let path = item.dir + "/" + entry
       let canonical = dir + "/" + entry
       if under_protected_root(path, skip) || (canonical != path && under_protected_root(canonical, skip)) { continue }
-      let st = match stat_of { Some(f) => f(path); None => stat(canonical) }
+      let st = match stat_of {
+        Some(f) => f(path)
+        None => match dkind {
+          2 => Stat::{ kind: 2, dev: 0L, mtime: 0L }
+          1 => stat(canonical)
+          0 => stat(canonical)
+          _ => Stat::{ kind: 3, dev: -1L, mtime: 0L }
+        }
+      }
       let lower_name = station_common::ascii_lower(entry)
       if st.kind == 1 {
         if contains_all_words(lower_name, words) {
@@ -265,7 +323,7 @@ fn walk_files(
           Some((bytes, n)) => {
             read_bytes += bytes.length().to_int64()
             if n <= 262144L {
-              if contains_all_words(station_common::ascii_lower(entry + "\n" + bytes.to_string()), words) {
+              if file_search_matches_entry_and_bytes(lower_name, bytes, words) {
                 paths.push(path)
               }
             }

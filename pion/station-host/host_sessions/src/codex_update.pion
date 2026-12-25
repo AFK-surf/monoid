@@ -110,7 +110,7 @@ fn codex_update_failed(w_opt : Option[World], s_opt : Option[Scope], engine : Se
   let _ = finish_with(
     w_opt, engine, db, wt.key, wt.run.turn, Some(wt.error_msg), now_ms, ran=true,
     comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()),
-    data=owner.data, s_opt=s_opt, opener=owner.opener, remote_live=owner.remote_live, fail_kind=wt.fail_kind, owner=Some(owner),
+    data=owner.data, s_opt=s_opt, opener=owner.opener, remote_live=owner.remote_live, fail_kind=wt.fail_kind, owner=Some(owner), owe=true,
     said=Some((text, station_store::EntryNotice::coded(coded))),
   )
   surface_asked(db, owner, wt.key)

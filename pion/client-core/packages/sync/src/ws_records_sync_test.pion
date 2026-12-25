@@ -15,7 +15,7 @@ fn wsr_value(core : ClientCore, id : Int) -> base_codec::Json {
 
 fn wsr_ids(v : base_codec::Json) -> String {
   let out : Array[String] = []
-  match base_codec::json_get(v, "rows") {
+  match base_codec::json_get(v, "folders") {
     Some(base_codec::Json::Arr(rows)) => { for r in rows { out.push(j_str(r, "id")) } }
     _ => ()
   }
@@ -37,7 +37,7 @@ test "wsRecords: read as the link opens, then from where it was read as the stat
   station.answer("GET", "/ws-records", 200, WSR_ROWS)
   let _ = rt.run_ready()
   let v = wsr_value(core, 100)
-  ch_must(j_str(v, "viewer") == "ana@x" && wsr_ids(v) == "f1,t1", "kept and shown in order: " + base_codec::json_stringify(v))
+  ch_must(wsr_ids(v) == "f1,t1", "kept and shown in order: " + base_codec::json_stringify(v))
   b6b_event(core, "wsRecords", "{\"workspace\":\"" + CH_WS + "\",\"rev\":3}")
   station.answer("GET", "/ws-records?sinceRev=2", 200, "{\"rev\":3,\"viewer\":\"ana@x\",\"rows\":[{\"kind\":\"remote_folder\",\"scope\":\"personal\",\"owner\":\"ana@x\",\"id\":\"f1\",\"rank\":\"\",\"body\":{},\"updatedAt\":9,\"updatedBy\":\"st1\",\"deletedAt\":9}]}")
   let _ = rt.run_ready()
@@ -88,12 +88,8 @@ test "remote.organizePlan: a station from before (404) leaves the plan to the sa
 
 fn wsr_names(v : base_codec::Json) -> String {
   let out : Array[String] = []
-  match base_codec::json_get(v, "rows") {
-    Some(base_codec::Json::Arr(rows)) => {
-      for r in rows {
-        out.push(j_str(base_codec::json_get(r, "body").unwrap_or(base_codec::json_null()), "name"))
-      }
-    }
+  match base_codec::json_get(v, "folders") {
+    Some(base_codec::Json::Arr(rows)) => { for r in rows { out.push(j_str(r, "name")) } }
     _ => ()
   }
   out.join(",")
@@ -135,7 +131,7 @@ fn wsr_page(from : Int, n : Int, rev : Int) -> String {
 }
 
 fn wsr_count(v : base_codec::Json) -> Int {
-  match base_codec::json_get(v, "rows") { Some(base_codec::Json::Arr(rows)) => rows.length(); _ => 0 }
+  match base_codec::json_get(v, "folders") { Some(base_codec::Json::Arr(rows)) => rows.length(); _ => 0 }
 }
 
 test "wsRecords: a first read cut at the limit keeps no rev and is read on from the first change, a page at a time, never cut" {
@@ -414,4 +410,38 @@ test "wsRecords retries only explicit old-version refusals on the next full stat
   wsr_retry_case(201, 400, "badBody", "")
   wsr_retry_case(201, 500, "badKind", "")
   wsr_retry_case(201, 0, "", "")
+}
+
+test "wsRecords: the stations' folders where only their kinds are asked, in any order or alone, else 远程's kinds alone" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let stream = SimStation::new(rt)
+  let core = ch_core(rt, station)
+  core.attach_station_transport(ch_st("st1"), b6b_sim_with_http(stream, station))
+  core.start()
+  rt.advance(10)
+  station.answer("GET", "/ws-records", 200, "{\"rev\":1,\"viewer\":\"ana@x\",\"rows\":[" +
+    "{\"kind\":\"station_folder\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"sf1\",\"rank\":\"V\",\"body\":{\"name\":\"GPU\"},\"updatedAt\":5,\"updatedBy\":\"st1\"}," +
+    "{\"kind\":\"station_item\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"st1\",\"rank\":\"V\",\"body\":{\"folderId\":\"sf1\",\"station\":\"st1\"},\"updatedAt\":6,\"updatedBy\":\"st1\"}," +
+    "{\"kind\":\"remote_folder\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"rf1\",\"rank\":\"V\",\"body\":{\"name\":\"Ops\"},\"updatedAt\":7,\"updatedBy\":\"st1\"}]}")
+  let _ = rt.run_ready()
+  let told = fn(id : Int, kinds : String) {
+    let wire = base_codec::json_stringify(b6b_required(ch_wire(core, "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"wsRecords\",\"workspace\":\"" + CH_WS + "\",\"kinds\":\"" + kinds + "\"}}")))
+    let mut out = if wire.contains("\"view\":\"stationRecords\"") { "stations" } else if wire.contains("\"view\":\"wsRecords\"") { "remote" } else { wire }
+    for id in ["sf1", "rf1"] { if wire.contains("\"id\":\"" + id + "\"") { out += " " + id } }
+    if wire.contains("\"station\":\"st1\"") { out += " st1" }
+    out
+  }
+  let cases = [
+    ("station_folder,station_item", "stations sf1 st1"), ("station_item,station_folder", "stations sf1 st1"), ("station_folder", "stations sf1"),
+    ("remote_folder,remote_item", "remote rf1"), ("", "remote rf1"), ("station_folder,remote_folder", "remote rf1"),
+    // (kinds no page knows: a list of nothing)
+    ("other_kind", "remote"), ("Not a kind", "remote"),
+  ]
+  for i in 0..<cases.length() {
+    let (kinds, want) = cases[i]
+    let got = told(201 + i, kinds)
+    ch_must(got == want, "kinds=" + kinds + ": " + got)
+  }
+  core.stop()
 }

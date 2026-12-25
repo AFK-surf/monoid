@@ -1,0 +1,108 @@
+// When a chat is told that its account goes on by spending credits (overage_notice.pion).
+
+import "base_codec"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+let OVN_NOW : Int64 = 1_800_000_000_000L
+let OVN_HOUR : Int64 = 3_600_000L
+
+// An allowance read: `used` percent of one window that resets at `resets` (0: it says no time), and credits left.
+fn ovn_read(db : sql_db::Db, id : String, account : String, used : Int, resets : Int64) -> Unit {
+  let window = "{\"label\":\"5h\",\"usedPercent\":" + used.to_string() + (if resets > 0L { ",\"minutes\":300,\"resetsAt\":" + resets.to_string() } else { "" }) + "}"
+  fo_set_status(db, id, "{\"state\":\"ok\",\"account\":\"" + account + "\",\"checkedAt\":1}", "{\"state\":\"ok\",\"checkedAt\":1,\"windows\":[" + window + "],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"42.5\"}}")
+}
+
+fn ovn_station(name : String, ids : Array[String]) -> (String, SessionEngine, sql_db::Db) {
+  let ps : Array[String] = []
+  for id in ids { ps.push("{\"id\":\"" + id + "\",\"name\":\"" + id + "@example.com\",\"runtime\":\"claude\",\"home\":\"homes/" + id + "\",\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"}}") }
+  rpf_station(name, "{\"language\":\"zh\",\"profiles\":[" + ps.join(",") + "]}")
+}
+
+// How often chat `key` was told of credits being spent.
+fn ovn_told(db : sql_db::Db, key : String) -> Int {
+  let mut n = 0
+  for e in fo_notices(db, key) { if e.0.contains("已开始使用积分，当前剩余 42.5 积分") { n += 1 } }
+  n
+}
+
+test "a turn that begins on an account past its allowance says once that it spends credits" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = ovn_station("overage-turn", ["a"])
+  rpf_insert_session(db, dir, "chat", 1L, "a", 0)
+  ovn_read(db, "a", "acct", 100, OVN_NOW + OVN_HOUR)
+  let launches : Channel[ActorRunnerRequest] = Channel::new(4)
+  let launched : Channel[String] = Channel::new(4)
+  let hooks = Some(ActorHooks::{ clock: Some(ActorClock::new(OVN_NOW, 200L)), runner_launches: Some(launches), suppress_host_daemons: false })
+  let mut owner = TurnOwner::{ ..wt_test_owner(dir), port: 39999, hooks }
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, launched)
+    for round in [1, 2, 3] {
+      // (the last one on a station started anew, which knows only what the chat holds)
+      if round == 3 { owner = TurnOwner::{ ..wt_test_owner(dir), port: 39999, hooks } }
+      debug_assert(db.exec("INSERT OR REPLACE INTO deliveries(thread,n,session) VALUES(1,1,'chat')").is_ok(), "a message")
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && bpr_launched(launched).length() == 1, "its turn begins")
+      debug_assert(ovn_told(db, "chat") == 1, "told once by turn " + round.to_string() + ": " + ovn_told(db, "chat").to_string())
+      owner.active_drop("chat")
+    }
+    launches.close()
+  })
+  engine.close()
+}
+
+test "an allowance read on another profile of the account is told in the chats at work on it" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = ovn_station("overage-sibling", ["a", "b", "other"])
+  let owner = wt_test_owner(dir)
+  for c in [("on-a", "a", 1L), ("on-other", "other", 2L)] {
+    rpf_insert_session(db, dir, c.0, c.2, c.1, 0)
+    owner.active.set(c.0, nac_fake_running(c.1, c.0, c.2))
+  }
+  ovn_read(db, "a", "acct", 40, OVN_NOW + OVN_HOUR)
+  ovn_read(db, "other", "acct-2", 40, OVN_NOW + OVN_HOUR)
+  ovn_read(db, "b", "acct", 100, OVN_NOW + OVN_HOUR)
+  on_quota_updated_at(Some(w), db, owner, "b", OVN_NOW)
+  debug_assert(ovn_told(db, "on-a") == 1 && ovn_told(db, "on-other") == 0, "the account's chat alone")
+  let said = fo_notices(db, "on-a")
+  debug_assert(said[said.length() - 1].0.contains("a@example.com"), "by the account it runs on: " + said[said.length() - 1].0)
+  engine.close()
+}
+
+test "an account past its allowance again after it refilled is told of again, whatever its window says" (w : World) {
+  station_sys::set_world(w)
+  for timed in [true, false] {
+    let (dir, engine, db) = ovn_station("overage-again-" + timed.to_string(), ["a"])
+    let owner = wt_test_owner(dir)
+    rpf_insert_session(db, dir, "chat", 1L, "a", 0)
+    owner.active.set("chat", nac_fake_running("a", "chat", 1L))
+    let mut at = OVN_NOW
+    let read = fn(used : Int) -> Unit {
+      ovn_read(db, "a", "acct", used, if timed { at + OVN_HOUR } else { 0L })
+      on_quota_updated_at(Some(w), db, owner, "a", at)
+    }
+    read(100)
+    on_quota_updated_at(Some(w), db, owner, "a", at + 1L)
+    debug_assert(ovn_told(db, "chat") == 1, "once for one window")
+    at += 25L * OVN_HOUR
+    read(10)
+    debug_assert(ovn_told(db, "chat") == 1, "nothing as it refilled")
+    at += OVN_HOUR
+    read(100)
+    debug_assert(ovn_told(db, "chat") == 2, "told again, its window " + (if timed { "with" } else { "without" }) + " a time: " + ovn_told(db, "chat").to_string())
+    engine.close()
+  }
+}
+
+test "a chat the Node station told is not told again as this one takes over" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = ovn_station("overage-node", ["a", "b"])
+  let owner = wt_test_owner(dir)
+  rpf_insert_session(db, dir, "chat", 1L, "a", 0)
+  owner.active.set("chat", nac_fake_running("a", "chat", 1L))
+  for id in ["a", "b"] { ovn_read(db, id, "acct", 100, OVN_NOW + OVN_HOUR) }
+  debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,notice,profile,at) VALUES(1,2,'message','2.1','station','','x','{\"key\":\"station.notice.overageCredits\"}','b',?1)", [sql_db::int64_to_json(OVN_NOW - 1000L)]).is_ok(), "Node's")
+  on_quota_updated_at(Some(w), db, owner, "a", OVN_NOW)
+  debug_assert(ovn_told(db, "chat") == 0, "told already, as its other profile")
+  engine.close()
+}

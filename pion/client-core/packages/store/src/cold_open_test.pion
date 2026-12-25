@@ -362,6 +362,7 @@ fn msg(
     notice: notice,
     files: files,
     letter: false,
+    edits: 0,
   }
 }
 
@@ -387,6 +388,7 @@ test "entry_min_rows and first_shown_window match TypeScript topics.ts" {
       notice: None,
       files: 0,
       letter: false,
+      edits: 0,
     })
   }
   let (f1, t1) = first_shown_window(entries, 30)
@@ -404,6 +406,7 @@ test "entry_min_rows and first_shown_window match TypeScript topics.ts" {
     notice: None,
     files: 0,
     letter: true,
+    edits: 0,
   }
   let (f4, t4) = first_shown_window(entries, 30)
   cold_open_must(f4 == 33 && t4 == 40, "letter included, not counted")

@@ -1,0 +1,169 @@
+// What changed of a station's sessions since the rows held of it (`POST /changed/sessions`): the digest of each listed
+// row is sent (`held`), and the station answers the list's `order` with the rows whose digest differs. The whole list
+// is made of those and of the rows held, then kept as a whole one is (`keep_session_list`).
+//
+// Nothing held, an offer past what a station reads, a station without the route, or an answer that does not add up: the
+// whole list is asked instead (`GET /sessions`).
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "store"
+
+/// A listed row as its digest was made of it: its text, to tell whether it was written since, the older text its row
+/// held under one kept in memory alone, and its value.
+struct SessionHeldRow {
+  raw : String
+  under : Option[String]
+  row : base_codec::Json
+}
+
+/// The rows of a station offered in one read, let go of as it ends, and the database they were read of with the
+/// deferred writes it had lost by then.
+struct SessionOffer {
+  db : Int
+  losses : Int64
+  texts : Array[(String, String, Option[String])]
+  rows : Map[String, SessionHeldRow]
+  sums : Array[(String, base_codec::Json)]
+}
+
+/// What a station without the route, or one that takes no such body, says of `POST /changed/sessions`. Any other
+/// refusal is the read's own, as it would be of the whole list.
+fn session_changes_not_taken(status : Int) -> Bool {
+  status == 400 || status == 404 || status == 405 || status == 413
+}
+
+fn ClientCore::session_offer(self : ClientCore, st : String) -> Option[SessionOffer] {
+  if self.db.is_closed() { return None }
+  match self.transcripts.sessions_rows.texts(self.db, st) {
+    sql::SqlResult::Ok(texts) if texts.length() > 0 => Some(SessionOffer::{ db: self.db.id, losses: self.db.soon_rollback_count(), texts, rows: Map::new(), sums: [] })
+    _ => None
+  }
+}
+
+fn SessionOffer::body(self : SessionOffer) -> Option[Bytes] {
+  if self.sums.length() == 0 { None } else { held_digests_body(self.sums) }
+}
+
+/// The row a listed text says, None where it is not of its key.
+fn session_row_of(key : String, raw : String) -> Option[base_codec::Json] {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(row) => if base_codec::json_get(row, "key") is Some(base_codec::Json::Str(k)) && k == key {
+      Some(row)
+    } else {
+      None
+    }
+    _ => None
+  }
+}
+
+/// Digest the rows offered, a slice a turn. A row too long to digest in one turn, or past the most a read offers, is
+/// not offered, so it comes whole. Only a slice's first row may be longer than the slice.
+fn ClientCore::session_digests_k(
+  self : ClientCore,
+  offer : SessionOffer,
+  start : Int,
+  valid : () -> Bool,
+  done : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  if !valid() {
+    done(effect::Exit::Succeeded(()))
+    return
+  }
+  let mut at = start
+  let mut bytes = 0
+  let last = if offer.sums.length() >= THREAD_HELD_MAX { start } else { offer.texts.length() }
+  while at < last && at - start < THREAD_DIGEST_SLICE_ROWS && bytes < THREAD_DIGEST_SLICE_BYTES {
+    let (key, raw, under) = offer.texts[at]
+    if bytes > 0 && raw.length() <= THREAD_DIGEST_BYTES && bytes + raw.length() > THREAD_DIGEST_SLICE_BYTES { break }
+    at += 1
+    if raw.length() > THREAD_DIGEST_BYTES { continue }
+    bytes += raw.length()
+    match session_row_of(key, raw) {
+      Some(row) => {
+        offer.rows.set(key, SessionHeldRow::{ raw, under, row })
+        offer.sums.push((key, base_codec::json_str(protocol::digest(row))))
+      }
+      None => ()
+    }
+  }
+  if at >= last {
+    done(effect::Exit::Succeeded(()))
+    return
+  }
+  effect::pause_k(fn(ex : effect::Exit[Unit]) -> Unit {
+    if ex is effect::Exit::Succeeded(_) {
+      self.session_digests_k(offer, at, valid, done)
+    } else {
+      done(ex)
+    }
+  })
+}
+
+/// The whole list an answer says: each row sent, else the one held as it is now (an event since the offer is newer than
+/// what was offered). None where the answer does not add up, a row it takes as held is listed no more, or what was
+/// offered may be lost: what was held in memory alone is gone and its older row shows again, or a write was taken back.
+fn ClientCore::session_list_of_changes(
+  self : ClientCore,
+  st : String,
+  offer : SessionOffer,
+  answer : base_codec::Json,
+) -> Option[Array[base_codec::Json]] {
+  if self.db.is_closed() || self.db.id != offer.db || self.db.soon_rollback_count() != offer.losses { return None }
+  let (order, rows) = match (base_codec::json_get(answer, "order"), base_codec::json_get(answer, "rows")) {
+    (Some(base_codec::Json::Arr(o)), Some(base_codec::Json::Arr(r))) => (o, r)
+    _ => return None
+  }
+  let sent : Map[String, base_codec::Json] = Map::new()
+  for row in rows {
+    match base_codec::json_get(row, "key") {
+      Some(base_codec::Json::Str(k)) if !sent.contains(k) => sent.set(k, row)
+      _ => return None
+    }
+  }
+  let now : Map[String, String] = Map::new()
+  match self.transcripts.sessions_rows.texts(self.db, st) {
+    sql::SqlResult::Ok(texts) => { for t in texts { now.set(t.0, t.1) } }
+    sql::SqlResult::Err(_) => return None
+  }
+  let list : Array[base_codec::Json] = []
+  let named : Map[String, Bool] = Map::new()
+  let mut taken = 0
+  for k in order {
+    let key = match k {
+      base_codec::Json::Str(s) if !named.contains(s) => s
+      _ => return None
+    }
+    named.set(key, true)
+    match sent.get(key) {
+      Some(row) => {
+        taken += 1
+        list.push(row)
+      }
+      None => match (offer.rows.get(key), now.get(key)) {
+        (Some(held), Some(raw)) => if raw == held.raw {
+          list.push(held.row)
+        } else if held.under == Some(raw) {
+          return None
+        } else {
+          match session_row_of(key, raw) {
+            Some(row) => list.push(row)
+            None => return None
+          }
+        }
+        _ => return None
+      }
+    }
+  }
+  if taken == sent.length() { Some(list) } else { None }
+}
+
+/// The reads `ask` begins counted in the background batch `bg` of the station's reconnect, as those begun in its turn are.
+fn ClientCore::in_reconnect_bg(self : ClientCore, bg : Option[ReconnectBgScope], ask : () -> Unit) -> Unit {
+  let prev = self.active_reconnect_bg
+  self.active_reconnect_bg = bg
+  ask()
+  self.active_reconnect_bg = prev
+}

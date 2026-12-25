@@ -28,13 +28,21 @@ fn chat_move_params(station : String, session~ : String = "") -> collections::Or
 // What moving the chat takes as the core has it now (`read`, its `size`): the whole of it where `full`, else light; ""
 // where its station says none.
 fn chat_move_size(read : sfbase::TopicState, full : Bool) -> String {
-  settings::text(settings::field(read.value, "size"), if full { "full" } else { "light" })
+  match collections::opt_bind(sfbase::station_move_of(read.value), fn(v) { v.size }) {
+    Some(size) => if full { size.full } else { size.light }
+    None => ""
+  }
 }
 
 fn chat_move_size_said(read : sfbase::TopicState, full : Bool) -> String {
-  if settings::flag(settings::field(read.value, "size"), "measuring") { return sf::t("web-pages.stations.move.measuring") }
+  if sfbase::station_move_of(read.value) is Some(v) && v.size is Some(size) && size.measuring { return sf::t("web-pages.stations.move.measuring") }
   let size = chat_move_size(read, full)
   if size == "" { "" } else { sfbase::fill("web-pages.stations.move.thisSize", [("size", size)]) }
+}
+
+/// The stations its things may go to.
+fn move_targets_of(v : Option[core_bus::TypedStationMoveView]) -> ImmArray[core_bus::TypedMoveTarget] {
+  match v { Some(x) => x.targets.items; None => ImmArray::new() }
 }
 
 // `full`: whether 全量迁移 under them is ticked, of the menu these are in: unticked in each menu opened anew.
@@ -48,7 +56,7 @@ fn chat_move_submenu_items(src : sfbase::Source, item : sfbase::ChatItem, full :
     Some(e) => return [Some(sf::menu_item_of(sfbase::error_words(e), fn() { }, disabled=true))]
     Option::None => ()
   }
-  let targets = sfbase::move_targets_of(read.value)
+  let targets = move_targets_of(sfbase::station_move_of(read.value))
   if targets.length() == 0 {
     return [Some(sf::menu_item_of(sf::t("web-pages.stations.move.none"), fn() { }, disabled=true))]
   }
@@ -189,7 +197,7 @@ fn open_chat_move(src : sfbase::Source, item : sfbase::ChatItem, from~ : sf::Bes
       }
       Option::None => ()
     }
-    let targets = sfbase::move_targets_of(read.value)
+    let targets = move_targets_of(sfbase::station_move_of(read.value))
     if targets.length() > 0 {
       match from {
         sf::Beside::Node(v) if !v.alive() => return

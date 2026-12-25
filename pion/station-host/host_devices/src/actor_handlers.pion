@@ -666,7 +666,7 @@ fn handle_decide_phone_grant(
     let _ = reply.send(Err("only the owner may decide this request"))
     return
   }
-  if dec.grant_scope.is_some() && sess.archived_at.is_some() {
+  if dec.grant_scope.is_some() && (!sess.is_live_here() || store.is_session_handed_over(existing.session).unwrap_or(true)) {
     let _ = reply.send(Err("the chat is archived"))
     return
   }

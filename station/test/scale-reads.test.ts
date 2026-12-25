@@ -212,8 +212,9 @@ function outOf(text: string): number {
   return Buffer.byteLength(text);
 }
 
-// The same entries read with a reference attached to a gap. Its whole ask is charged once by the original
-// entries journey at this size. Only the parameters and request number may differ. Gate all SQL and pages anew.
+// The same entries read with a reference attached to a gap, or one message with its latest edit. Its whole ask is
+// charged once by the original entries journey at this size. Only the parameters and request number may differ. Gate all
+// SQL and pages anew.
 async function around(readers: Readers, name: string, text: Map<string, string>, original: Ask, bytes: number, answer: string) {
   const page = JSON.parse(answer);
   assert.deepEqual(original.args.params, {});
@@ -224,8 +225,12 @@ async function around(readers: Readers, name: string, text: Map<string, string>,
   assert.equal(target.n, 5);
   assert.ok(typeof target.ts === "string" && target.ts.length > 0);
   const runs: Record<string, Run & { pages: number }> = {};
-  for (const [label, ts, seq] of [["entries around hit", target.ts, 5], ["entries around miss", "missing", null]] as const) {
-    const params = [["from", "1"], ["to", "2"], ["aroundTs", ts]];
+  const last = page.last;
+  for (const [label, params, expected] of [
+    ["entries around hit", [["from", "1"], ["to", "2"], ["aroundTs", target.ts]], { last, entries: page.entries, seq: 5 }],
+    ["entries around miss", [["from", "1"], ["to", "2"], ["aroundTs", "missing"]], { last, entries: [], seq: null }],
+    ["entry merged", [["from", "5"], ["to", "5"], ["merged", "1"]], { last, entries: [target] }],
+  ] as const) {
     const given: Ask[] = [];
     await readers.meterAll({ take: true, cold: true });
     readers.onGive = (ask) => void given.push(ask);
@@ -234,7 +239,7 @@ async function around(readers: Readers, name: string, text: Map<string, string>,
     const what = `${name} ${label}`;
     const { sql, pages } = summed(await readers.meterAll({ take: true }), text, what);
     assert.ok(Object.keys(sql).length > 0, what);
-    assert.deepEqual(JSON.parse(reply), { last: page.last, entries: seq === null ? [] : page.entries, seq }, what);
+    assert.deepEqual(JSON.parse(reply), expected, what);
     assert.equal(given.length, 1, what);
     const ask = given[0]!;
     assert.deepEqual({ ...ask, catalog: undefined }, { ...original, catalog: undefined, id: ask.id, args: { ...original.args, params } }, what);

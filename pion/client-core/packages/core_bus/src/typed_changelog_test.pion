@@ -48,19 +48,16 @@ test "the changelog reads every field its pages read, repeated keys by their las
   }
 }
 
-test "a connect's candidates keep the head's null and hide what is not read" {
-  let read = fn(t : String) { typed_connect_candidates_from_base(vi_base(t)) }
-  let text = "{\"candidates\":[{\"key\":\"a\",\"key\":\"b\",\"titleText\":\"B\",\"description\":\"d\",\"current\":true,\"at\":1},7,{\"titleText\":3,\"current\":\"yes\"}],\"x\":1}"
-  let a = read(text)
-  if !bus_json_equal(a.head, from_base(vi_base("{\"x\":1}"))) || a.candidates.length() != 3 { panic("head") }
-  if a.candidates[0] != TypedConnectCandidate::{ key: "b", title_text: "B", description: "d", current: true } { panic("candidate") }
-  if a.candidates[1] != TypedConnectCandidate::{ key: "", title_text: "", description: "", current: false } || a.candidates[2].title_text != "" || a.candidates[2].current { panic("odd candidates") }
-  let none = read("null")
-  if none.candidates.length() != 0 || !bus_json_equal(none.head, from_base(vi_base("null"))) { panic("null") }
-  if read("{\"candidates\":null}").candidates.length() != 0 || !(read("{}").head is BusJson::Obj(_)) { panic("empty") }
-  if !typed_connect_candidates_same(a, read(text.replace("\"at\":1", "\"at\":2"))) { panic("hidden") }
-  for v in [("\"B\"", "\"C\""), ("\"d\"", "\"e\""), ("\"current\":true", "\"current\":false"), ("\"key\":\"b\"", "\"key\":\"c\""), ("\"x\":1", "\"x\":2")] {
-    if typed_connect_candidates_same(a, read(text.replace(v.0, v.1))) { panic("visible " + v.0) }
+test "a connect's candidates are one where every field is, and read back of their text" {
+  let read = fn(t : String) { view_read("connectCandidates", t) }
+  let text = "{\"candidates\":[{\"key\":\"a\",\"titleText\":\"B\",\"description\":\"d\",\"current\":true}]}"
+  guard read(text) is Some(a) else { panic("not read") }
+  if view_text(a) != ("connectCandidates", text) || !typed_view_same(a, read(text).unwrap_or(TypedView::Changelog(typed_changelog_from_base(vi_base("{}"))))) { panic("text") }
+  for v in [("\"a\"", "\"c\""), ("\"B\"", "\"C\""), ("\"d\"", "\"e\""), ("true", "false")] {
+    guard read(text.replace(v.0, v.1)) is Some(b) else { panic("not read " + v.1) }
+    if typed_view_same(a, b) { panic("visible " + v.0) }
   }
-  if typed_view_same(TypedView::ConnectCandidates(a), TypedView::Changelog(typed_changelog_from_base(vi_base("{}")))) { panic("kinds") }
+  guard read("{\"candidates\":[]}") is Some(TypedView::ConnectCandidates(none)) && none.candidates.items.length() == 0 else { panic("none") }
+  // (no such connect as an older recording says it, the Hub's models, a candidate cut short: no view)
+  for t in ["null", "{\"hubModels\":[]}", "{\"candidates\":[{\"key\":\"a\"}]}"] { if read(t) is Some(_) { panic("read of " + t) } }
 }

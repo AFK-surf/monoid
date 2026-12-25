@@ -29,6 +29,7 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
     return
   }
   if method == "share.changed" {
+    if self.said_while_moving(id,req) { return }
     match self.heard(w,req.peer,req.workspace,id,request) { Ok(v) => answer_json(req,v); Err(e) => req.answer(Err(e)) }
     return
   }

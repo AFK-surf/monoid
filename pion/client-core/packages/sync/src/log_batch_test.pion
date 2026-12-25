@@ -75,7 +75,7 @@ test "one SSE read distinguishes unchanged rows, replacements and new entries" {
   cr_thread(core, 5, [rows[0], rows[1], rows[2], quote_test_row(4, "old"), quote_test_row(5, "old")])
   let _ = core.outbox.take()
   let written : Array[Int] = []
-  core.events.on_entry_written = fn(_, n) { written.push(n) }
+  core.events.on_entry_written = fn(_, n, _) { written.push(n) }
   let ev = wire::Event::{ id: Some("abcdef.1"), name: "thread", data: "{\"id\":7,\"last\":10,\"entries\":[" + rows.join(",") + "]}" }
   let start = sh.ran.length()
   ch_must(core.events.apply_sse_batch([ev]) is sql::SqlResult::Ok(_), "SSE")

@@ -323,7 +323,7 @@ fn station_view_node(p : view::View, core : settings::Core, src : sfbase::Source
     if moving_shown_now.get() {
       out.push("moving")
       out.push("parts")
-    } else if online_of() && (core.move_on)() && settings::move_shown(core, address) {
+    } else if online_of() && (core.move_on)() && station_move_shown(core, address) {
       out.push("move")
       out.push("parts")
     } else {

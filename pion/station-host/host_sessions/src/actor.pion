@@ -323,6 +323,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     if traces_enabled {
       owner.failover.spans.bind(fn(payload : base_codec::Json) -> Unit { host_mesh::record_trace_payload(Some(traces), payload) }, fn() -> Int64 { clock_now_ms(w) })
       engine.hooks.spans = Some(owner.failover.spans)
+      engine.owed.spans = engine.hooks.spans
     }
     let mcp_trace_done = host_http::TraceObserver::new(cap=256)
     let started = clock_now_ms(w)
@@ -508,10 +509,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       if !stop_intents_ok {
         hub_actions_mark_dirty(owner.data, owner.wall_ms(w) + 500L)
       }
+      // (before any turn still open is taken for one cut off; one not written now is left to its retry)
+      owner.failover.owed = engine.owed
+      engine.owed.take_up(handed.owed_ends)
+      settle_owed_ends(Some(w), engine, db, owner, owner.mono_ms(), slack_live~, lengths=Some(lengths))
       let turns_open = turns_left(db)
       adopt_left_turns(w,s,engine,db,owner,handed.turns,auto_resume_cut_off=eff_auto_resume,crash_resume=eff_crash_resume,stop_requested=merged_stop_requested,has_snapshot=handed.has_snapshot,switching=handed.switching,interrupt_pending=handed.interrupt_pending,afresh=handed.afresh,mid_waiting=handed.mid_waiting,compacting=handed.compacting,reopen=handed.reopen)
       starting.to(SUB_START_WAITS)
-      settle_and_restore_handed(db,owner,handed,owner.wall_ms(w),owner.mono_ms())
+      settle_and_restore_handed(db,owner,handed,owner.wall_ms(w),owner.mono_ms(),owed=Some(engine.owed))
       starting.to(SUB_START_INBOX)
       say_handover(w,db,owner,handed,turns_open)
       // Slots may already be free after a restart, with no future release to wake the queue.
@@ -910,6 +915,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             None => ()
           }
         }
+        settle_owed_ends(Some(w), engine, db, owner, owner.mono_ms(), slack_live~, lengths=Some(lengths))
         if serving {
           for rkey in owner.cmft.take_reopen() { cmft_reopen(owner, rkey) }
           if cmft_freed { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
@@ -1096,6 +1102,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if starter_ms >= 0L && (wait_ms < 0L || starter_ms < wait_ms) { wait_ms = starter_ms }
         let local_ov_ms = profiles.pending_overviews.local_delay_ms(owner.mono_ms())
         if local_ov_ms >= 0L && (wait_ms < 0L || local_ov_ms < wait_ms) { wait_ms = local_ov_ms }
+        // timer: a retry with a backoff (owed_ends.pion)
+        let owed_ms = engine.owed.delay(owner.mono_ms())
+        if owed_ms >= 0L && (wait_ms < 0L || owed_ms < wait_ms) { wait_ms = owed_ms }
         let cmft_wait_ms = owner.cmft.delay(owner.mono_ms())
         if cmft_wait_ms >= 0L && (wait_ms < 0L || cmft_wait_ms < wait_ms) { wait_ms = cmft_wait_ms }
         // (a deadline: the soonest a session's servers idle past their grace are let go, cmft_idle.pion)
@@ -1398,7 +1407,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(HoldStopped(key,ch)) => handle_hold_stopped(db,jobs,owner,key,ch)
               Some(Moved(keys)) => {
                 garden_mark_moved_keys(garden_chat, keys)
-                handle_moved_keys(w,s,engine,db,data,owner,remoting,passwords,vault,keys,take_inbound)
+                handle_moved_keys(w,s,engine,db,data,owner,remoting,passwords,vault,keys,take_inbound,devices=devices)
               }
               Some(MoveShown) => {
                 let keys = actor_handle_move_shown(match owner.moves { Some(m) => Some(m.shown); None => None }, remoting.events, publish)
@@ -1558,15 +1567,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 )
               }
               Some(ConnectRouteChosen(route_key, cid, ch, tts, station, attempt)) => connect_route_chosen_in_actor(w, db, connect_pool, waits, route_key, cid, ch, tts, station, attempt, clock_now_ms(w))
-              Some(CrossStationHandoffDone(outcome)) => handle_cross_station_handoff_done(w, s, engine, db, owner, data, slack_live, outcome)
+              Some(CrossStationHandoffDone(outcome)) => handle_cross_station_handoff_done(w, s, engine, db, owner, data, slack_live, outcome, remoting=Some(remoting), passwords=passwords, devices=devices)
               Some(NativeChatHandoffPrepared(outcome)) => handle_native_chat_handoff_prepared(w, s, engine, db, owner, data, slack_live, outcome)
-              Some(HandoffChatActivateDone(sk, ws, hws, to, ta, tb, link, ok, pend, tok)) => handle_native_chat_activate_done(w, db, owner, remoting, data, sk, ws, hws, to, ta, tb, link, ok, pend, tok)
+              Some(HandoffChatActivateDone(sk, ws, hws, to, ta, tb, link, ok, pend, tok)) => handle_native_chat_activate_done(w, db, owner, remoting, data, sk, ws, hws, to, ta, tb, link, ok, pend, tok, passwords=passwords, devices=devices)
               Some(CancelHandoff(key)) => cancel_in_flight_handoff(owner, key)
               Some(HandoffLocalRouteCas(cid, ch, tts, station, expected, reply_ch)) => {
                 let here = field(remoting.cloud_state(), "station")
                 let _ = reply_ch.send(handoff_local_route_cas_db(db, here, cid, ch, tts, station, expected))
               }
-              Some(CrossStationHandoffRecovered(completed, aborted, remaining)) => handle_cross_station_handoff_recovered(w, s, engine, db, owner, completed, aborted, remaining, remoting=Some(remoting))
+              Some(CrossStationHandoffRecovered(completed, aborted, remaining)) => handle_cross_station_handoff_recovered(w, s, engine, db, owner, completed, aborted, remaining, remoting=Some(remoting), passwords=passwords, devices=devices)
               Some(HandoffPreparedVerified(session_key, all_on_here, none_on_here)) => handle_handoff_prepared_verified(w, s, engine, db, owner, data, session_key, all_on_here, none_on_here, remoting=Some(remoting))
               Some(HandoffActivateDone(sk, ok)) => {
                 let _ = owner.failover.handoff_active_jobs.remove(sk)
@@ -2222,7 +2231,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       watch.at_sub(SUB_STOP_HANDOVER_ONCE)
       owner.once.stopping()
       match owner.mcp { Some(m) => m.drain_writes(w, db, data); None => () }
-      let handed_leases = hand_over(w,data,db,owner,left_turns,told,watch=Some(watch),handing_over=match handover_flag { Some(f) => f.load() != 0; None => false })
+      let handed_leases = hand_over(w,data,db,owner,left_turns,told,owed_ends=engine.owed.hand_on(),watch=Some(watch),handing_over=match handover_flag { Some(f) => f.load() != 0; None => false })
       let _ = host_upkeep::stop_step(w, "sessions handover", lengths_done)
       watch.at_sub(SUB_STOP_POOLS)
       watch.at_sub(SUB_STOP_POOLS_LOGINS)
@@ -2456,6 +2465,8 @@ fn actor_handle_ended_with(
   match w_opt { Some(w) => run.input.release(w); None => () }
   owner.active_drop(key)
   owner.unclaim(key)
+  // (before anything reads what waits for the chat)
+  written_steers_ended(db, key, turn, fn(why : String) -> Unit { match w_opt { Some(w) => io_eprintln(w, why); None => () } })
   sync_owner_read_procs(owner)
   wake_turn_waiters(owner, key)
   working_over(db, owner, key, run)
@@ -2628,8 +2639,15 @@ fn actor_handle_ended_with(
     return false
   }
   let kept = if error.is_none() { keep_ask(db, owner, key, run) } else { None }
-  match finish_with(w_opt, engine, db, key, turn, error, now_ms, lengths~, ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener=opener_of_end(owner, key, turn, kept.is_some()), remote_live=owner.remote_live, fail_kind=fail_kind, slack_live=slack_live, owner=Some(owner), unread=words_unread(owner, key, run)) {
-    Err(e) => match w_opt { Some(w) => io_eprintln(w, e); None => () }
+  let opener = opener_of_end(owner, key, turn, kept.is_some())
+  match finish_with(w_opt, engine, db, key, turn, error, now_ms, lengths~, ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener~, remote_live=owner.remote_live, fail_kind=fail_kind, slack_live=slack_live, owner=Some(owner), unread=words_unread(owner, key, run), owe=true) {
+    Err(e) => {
+      match engine.owed.by.get(key) {
+        Some(o) if o.turn == turn => { o.opener = Some(opener); o.put_off(now_mono_ms); owed_end_log(w_opt, key, turn, e) }
+        // (its row was not even read, so nothing is owed: closed as the next turn or the next start finds it open)
+        _ => match w_opt { Some(w) => io_eprintln(w, "the end of turn " + turn + " of " + key + " is not written, and its row not read: " + e); None => () }
+      }
+    }
     _ => ()
   }
   surface_asked(db, owner, key); cloud_notify_turn_ended(w_opt, db, data, owner, key, now_ms)

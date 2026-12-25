@@ -248,6 +248,38 @@ pub fn DevicesStore::get_session_info(self : DevicesStore, session_key : String)
   Ok(Some(SessionInfo::{ key: session_key, workspace_dir: workspace_dir, ws: ws, archived_at: archived_at }))
 }
 
+pub fn SessionInfo::is_live_here(self : SessionInfo) -> Bool {
+  station_store::session_row_live_here(self.archived_at.is_some(), self.ws)
+}
+
+pub fn DevicesStore::is_session_handed_over(self : DevicesStore, session_key : String) -> Result[Bool, String] {
+  let stmt = match self.db.prepare("SELECT 1 FROM handed_over WHERE session = ?1 LIMIT 1") {
+    Ok(s) => s
+    Err(e) => {
+      let msg = sql_err(e)
+      if msg.contains("no such table") { return Ok(false) }
+      return Err(msg)
+    }
+  }
+  let _ = stmt.bind_text(1, session_key)
+  let rc = stmt.step()
+  let _ = stmt.finalize()
+  if rc == sqlite_ffi::SQLITE_ROW {
+    Ok(true)
+  } else if rc == sqlite_ffi::SQLITE_DONE {
+    Ok(false)
+  } else {
+    Err("is_session_handed_over step failed: " + self.db.errmsg())
+  }
+}
+
+pub fn DevicesStore::session_is_live_here(self : DevicesStore, session_key : String) -> Result[Bool, String] {
+  match self.get_session_info(session_key)? {
+    Some(si) if si.is_live_here() => Ok(!self.is_session_handed_over(session_key)?)
+    _ => Ok(false)
+  }
+}
+
 // Uses the real stillfail.db schema columns `jobs(session_key, pgid)`. Strictly fail-closed.
 pub fn DevicesStore::load_running_jobs(self : DevicesStore) -> Result[Array[RunningJob], String] {
   let stmt = match self.db.prepare("SELECT session_key, pgid FROM jobs WHERE state = 'running' AND pgid IS NOT NULL") {

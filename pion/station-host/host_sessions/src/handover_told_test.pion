@@ -19,7 +19,7 @@ test "a start says each turn left open once: taken up, cut off, gone on again, e
   let running = fn(key : String) -> Option[String] { match owner.active.get(key) { Some(run) => Some(run.turn); None => None } }
   let taken = match left.taken(db, running) { Ok(t) => t; Err(e) => panic(e.message) }
   let said = base_codec::json_stringify(base_codec::json_obj(handover_told_fields(true, 4, left, taken)))
-  debug_assert(said == "{\"handoverFile\":true,\"handedTurns\":4,\"openTurns\":5,\"takenUp\":1,\"cutOff\":2,\"cutOffResumed\":1,\"endedOtherwise\":1,\"openUnowned\":1}", said)
+  debug_assert(said == "{\"handoverFile\":true,\"handedTurns\":4,\"openTurns\":5,\"takenUp\":1,\"cutOff\":2,\"cutOffResumed\":1,\"endedOtherwise\":1,\"openUnowned\":1,\"unowned\":[{\"session\":\"nobody\",\"startedAt\":10}]}", said)
   for key in ["s", "again"] { owner.active[key].input.release(w) }
   engine.close()
   st.close()

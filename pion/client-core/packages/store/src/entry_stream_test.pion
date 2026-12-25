@@ -58,6 +58,7 @@ fn es_ref_of_json(n : Int, json : base_codec::Json) -> Entry {
     notice: notice,
     files: files,
     letter: letter,
+    edits: 0,
   }
 }
 
@@ -516,12 +517,12 @@ test "entry_min_rows' ASCII path counts as the UTF-16 path: ASCII, CJK, surrogat
   for i in 0..<texts.length() {
     for files in [0, 1] {
       for ak in ["agent", "person", "station"] {
-        let e = Entry::{ n: i, kind: "message", author_kind: ak, author: "", text: texts[i], notice: None, files, letter: false }
+        let e = Entry::{ n: i, kind: "message", author_kind: ak, author: "", text: texts[i], notice: None, files, letter: false, edits: 0 }
         es_must(entry_min_rows(e) == es_ref_min_rows(e), "text " + i.to_string())
       }
     }
   }
-  let notice = Entry::{ n: 0, kind: "message", author_kind: "agent", author: "", text: "a\nb\nc", notice: Some(""), files: 0, letter: false }
+  let notice = Entry::{ n: 0, kind: "message", author_kind: "agent", author: "", text: "a\nb\nc", notice: Some(""), files: 0, letter: false, edits: 0 }
   es_must(entry_min_rows(notice) == 1, "a notice is one row")
 }
 

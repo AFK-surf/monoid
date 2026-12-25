@@ -24,6 +24,8 @@ struct ChaRig {
   gets : Array[String]
   /// The chat's latest entry at its station.
   last : Array[Int]
+  /// Its entries that are not a plain message (`cha_entry`), by number.
+  said : Map[Int, String]
 }
 
 /// One chat as a test finds it: 1..`held` kept of `last`, read to `read`, left at `place`, in a weighted window or not.
@@ -41,9 +43,14 @@ fn cha_entry(n : Int) -> String {
   "{\"n\":" + n + ",\"thread\":7,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"agent-1\",\"authorName\":\"Agent\",\"text\":\"msg-" + n + "\",\"at\":1700000000000}"
 }
 
-fn cha_entries(from : Int, to : Int, last : Int) -> String {
+/// Entry `n`, message `target` made to say `text`.
+fn cha_edit(n : Int, target : Int, text : String) -> String {
+  "{\"n\":" + n.to_string() + ",\"thread\":7,\"kind\":\"edit\",\"target\":" + target.to_string() + ",\"authorKind\":\"agent\",\"author\":\"agent-1\",\"authorName\":\"Agent\",\"text\":\"" + text + "\",\"at\":1700000005000}"
+}
+
+fn cha_entries(from : Int, to : Int, last : Int, said : Map[Int, String] = Map::new()) -> String {
   let rows : Array[String] = []
-  for n in from..<(to + 1) { rows.push(cha_entry(n)) }
+  for n in from..<(to + 1) { rows.push(said.get(n).unwrap_or(cha_entry(n))) }
   "{\"entries\":[" + rows.join(",") + "],\"last\":" + last.to_string() + "}"
 }
 
@@ -58,7 +65,7 @@ fn cha_param(path : String, name : String) -> Option[Int] {
   Some(n)
 }
 
-fn cha_transport(gets : Array[String], last : Array[Int], read : Int, tag : String) -> sync::StationTransport {
+fn cha_transport(gets : Array[String], last : Array[Int], read : Int, tag : String, said : Map[Int, String] = Map::new()) -> sync::StationTransport {
   let ok = fn(k : (effect::Exit[sync::HttpReply]) -> Unit, status : Int, body : String) -> Unit {
     k(effect::Exit::Succeeded(sync::HttpReply::{ status, headers: [("content-type", "application/json")], body: body.to_bytes() }))
   }
@@ -73,7 +80,7 @@ fn cha_transport(gets : Array[String], last : Array[Int], read : Int, tag : Stri
           (_, Some(n)) => (n, cha_param(path, "to").unwrap_or(top))
           _ => (top - 49, top)
         }
-        ok(k, 200, cha_entries(if from < 1 { 1 } else { from }, if to > top { top } else { to }, top))
+        ok(k, 200, cha_entries(if from < 1 { 1 } else { from }, if to > top { top } else { to }, top, said~))
         return
       }
       if path == "/changed/shared" || path == "/batch" { ok(k, 404, "{\"error\":\"no route POST\"}"); return }
@@ -89,7 +96,7 @@ fn cha_summary(last : Int, read : Int) -> String {
   "{\"id\":7,\"title\":\"Thread 7\",\"surface\":\"chat\",\"last\":" + last.to_string() + ",\"read\":" + read.to_string() + ",\"unread\":" + (last - read).to_string() + ",\"createdAt\":1700000000000,\"updatedAt\":1700000010000,\"people\":[],\"lastMessage\":null}"
 }
 
-fn cha_rig(c : ChaCase) -> ChaRig {
+fn cha_rig(c : ChaCase, said : Map[Int, String] = Map::new()) -> ChaRig {
   let base = Harness::new()
   let sqlite = sqlite_shell::SqliteShell::new(base.rt,
     asks=Some(fn(op, args) { base.sh.ask(op, args) }),
@@ -104,13 +111,13 @@ fn cha_rig(c : ChaCase) -> ChaRig {
   queue_fill(sess, 9)
   let gets : Array[String] = []
   let last = [c.last]
-  sess.core.attach_station_transport(CHA_ST, cha_transport(gets, last, c.read, ""), workspace=IT_WS1)
+  sess.core.attach_station_transport(CHA_ST, cha_transport(gets, last, c.read, "", said~), workspace=IT_WS1)
   sess.live_sync_enabled = true
   sess.core.note_station_link(CHA_ST, sync::ConnectionState::Connected)
-  let r = ChaRig::{ h, sess, sqlite, gets, last }
+  let r = ChaRig::{ h, sess, sqlite, gets, last, said }
   r.settle()
   if c.held > 0 {
-    let _ = r.events().apply_thread_entries(7, rh_json(cha_entries(1, c.held, c.held)), quiet=true)
+    let _ = r.events().apply_thread_entries(7, rh_json(cha_entries(1, c.held, c.held, said~)), quiet=true)
   }
   let _ = r.events().put_threads_listed([rh_json(cha_summary(c.last, c.read))])
   if c.place > 0 { send(h, sess, "{\"id\":60,\"call\":\"chat.place\",\"params\":{\"station\":\"" + CHA_ST + "\",\"thread\":7,\"seq\":" + c.place.to_string() + "}}") }
