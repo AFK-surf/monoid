@@ -92,6 +92,7 @@ test "an account's chats from before its email changed are its own under the new
     if was != now { differ.push("\n  " + what + ": once the email was another's, {" + was + "} is {" + now + "}") }
   }
   db.close()
+  host_native::release_shell()
   if differ.length() > 0 { panic("an account's chats do not follow it:" + differ.join("")) }
 }
 
@@ -136,6 +137,7 @@ test "who wrote what with an email two accounts had is said by when each had it,
   debug_assert(now() == mine + " unclaimed:lin@example.test=lin@example.test " + raw + " by unclaimed:lin@example.test/-/lin@example.test", now())
   debug_assert(am_said(db, "SELECT DISTINCT author AS x FROM entries UNION SELECT created_by FROM threads") == old, "the rows are as they were written")
   db.close()
+  host_native::release_shell()
 }
 
 test "an account whose email another took is neither who has it now nor who had it, till it comes with one of its own" (w : World) {
@@ -202,5 +204,6 @@ test "an account whose email another took is neither who has it now nor who had 
   db.set_query_observer(None)
   if reads[0] > 2 { wrong.push("\n  " + reads[0].to_string() + " reads of who began which, in two searches") }
   db.close()
+  host_native::release_shell()
   if wrong.length() > 0 { panic("whose is what:" + wrong.join("")) }
 }
