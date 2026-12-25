@@ -854,7 +854,7 @@ fn StationEvents::write_overview_as(
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
-      let mode = if edited.is_some() { "P" } else if overview_tag.is_some() { "T" } else if self.last_page_fields.is_none() { "W0" } else { "W" }
+      let mode = if edited.is_some() { if self.rd.whole_from == "" { "P" } else { self.rd.whole_from } } else if overview_tag.is_some() { "T" } else if self.last_page_fields.is_none() { "W0" } else { "W" }
       self.rd.held.sync_db(b.db.id)
       if !b.db.write_stats {
         ()
@@ -1199,14 +1199,8 @@ fn overview_edits_same(held : Array[(String, base_codec::Json)], edits : Map[Str
 
 fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, attempt : Int, force_whole : Bool = false) -> Unit {
   let want_scope = self.overview_sync_scope()
-  let held_tag = if !force_whole && read.whole.is_none() && read.edits.length() == 0 && read.profile_edits.length() == 0 && !read.profile_patch_failed && self.has_overview_doc() {
-    match self.read_sync_tag("overview") {
-      Some((etag, tag_scope)) if tag_scope == want_scope => Some(etag)
-      _ => None
-    }
-  } else {
-    None
-  }
+  let asked_tag = if !force_whole && read.whole.is_none() && read.edits.length() == 0 && read.profile_edits.length() == 0 && !read.profile_patch_failed && self.has_overview_doc() { self.overview_tag_asked() } else { None }
+  let held_tag = match asked_tag { Some((etag, _)) => Some(etag); None => None }
   let start_dirty = self.woke.overview_dirty_gen
   let start_inline = self.woke.overview_kept_inline
   let hdrs : Array[(String, String)] = [("accept", "application/json")]
@@ -1225,16 +1219,7 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
         read.profile_edits.length() > 0 ||
         read.profile_patch_failed ||
         !self.has_overview_doc() ||
-        match self.read_sync_tag("overview") {
-          Some((cur_etag, cur_scope)) => {
-            let etag_mismatch = match held_tag {
-              Some(ht) => cur_etag != ht
-              None => true
-            }
-            etag_mismatch || cur_scope != want_scope
-          }
-          None => true
-        }
+        self.overview_tag_asked() != asked_tag
         if concurrent {
           let needs = self.needs_overview_confirmation
           if read.whole.is_some() && needs(self.station, read.seq) {
@@ -1262,7 +1247,9 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
         }
         self.overview_fetch = None
         self.overview_refused = None
-        self.updates_unchanged()
+        // (by the tag kept, the row says all of it; by the one held, the row and what is held over it do)
+        if asked_tag is Some((_, false)) { self.overview_unchanged() }
+        self.rd.held.heard_whole(self.db.id, self.station)
         self.overview_answered(read.seq)
         self.read_overview_unread()
       }
@@ -1365,6 +1352,7 @@ fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String,
   }) {
     sql::SqlResult::Ok(n) => {
       self.woke.overview_commit_gen += 1
+      self.rd.held.heard_whole(self.db.id, self.station)
       match applied {
         Some(seq) if clean && seq > self.overview_read_done => self.overview_read_done = seq
         _ => ()

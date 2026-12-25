@@ -446,12 +446,7 @@ fn StationEvents::accept_rates(self : StationEvents, path : String, headers : Ar
 fn StationEvents::subscription_path(self : StationEvents, since : Option[String]) -> String {
   let open = if self.wants_rates && self.legacy_rates { None } else { self.wants_open }
   let has_ov = self.has_overview_doc()
-  let ov_tag = if has_ov {
-    match self.read_sync_tag("overview") {
-      Some((etag, tag_scope)) if etag.length() > 0 && tag_scope == self.overview_sync_scope() => Some(etag)
-      _ => None
-    }
-  } else { None }
+  let ov_tag = if has_ov { self.overview_tag_standing() } else { None }
   events_path(self.wants_host, open, since, logins=self.wants_logins, logs=self.wants_logs, rates=self.wants_rates, overview_resume_patch=has_ov, overview_tag=ov_tag)
 }
 

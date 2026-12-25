@@ -271,6 +271,15 @@ fn ClientCore::chat_gpus_station(self : ClientCore, station : String, preloaded 
   }
 }
 
+/// When the quota machine `m` of station `station` is told of was read: as held over its row where it moved in memory
+/// alone (`overview_profile_readings.pion`: the machines themselves are the row's), else as the row says.
+fn ClientCore::chat_gpus_checked_at(self : ClientCore, station : String, m : ChatGpusMachine) -> Option[Double] {
+  match self.overview_readings.profile_of(self.db.id, station, m.profile) {
+    Some(held) => present::cj_num(present::cj_at(held, "quota"), "checkedAt")
+    None => m.checked_at
+  }
+}
+
 fn ClientCore::chat_gpus_empty(id : Int64, lang : String) -> Option[protocol::CoreEvent] {
   Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatGpusView", present::present_chat_gpus([], lang)), None))
 }
@@ -418,7 +427,7 @@ fn ClientCore::evaluate_chat_gpus_topic(self : ClientCore, id : Int64, topic : p
       account: m.account,
       is_cross_station: station_now(s_addr) != target_station,
       machine: m.machine,
-      checked_at: m.checked_at,
+      checked_at: self.chat_gpus_checked_at(s_addr, m),
     })
   }
   Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatGpusView", present::present_chat_gpus(entries, self.lang)), None))

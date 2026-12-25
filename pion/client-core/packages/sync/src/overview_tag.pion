@@ -1,0 +1,119 @@
+// The tag (`ETag`) a station's overview was read under, where part of what it said is held in memory alone
+// (`overview_readings.pion`).
+//
+// - The tag kept (`sync_tag`) is always the row's: written with a row that says all the tag was given for, let go of by
+//   the write that moves the row otherwise, and left as it is by readings held over it, which write nothing.
+// - The tag held here is of the row and the readings held over it as they stood when it was read. It is taken only
+//   while both stand (the row's generation, the readings themselves), so nothing has to let go of it: a write, a
+//   rollback, a lost commit, a patch or readings let go of each move one.
+// - Read again (`GET /overview`), the one held is asked by, else the one kept: unchanged by the one kept, the station
+//   is back at its row, so what is held over it is over (`overview_unchanged`).
+// - An app stopped meanwhile opens on the row and its tag, and reads its overview once (`whole_heard`): its stream may go
+//   on past what was held.
+
+import "base_codec"
+import "sql"
+import "store"
+
+/// The tag an overview was read under, its scope, and what it was given for: the row's generation then and the readings
+/// held over it.
+struct OverviewTagHeld {
+  gen : Int64
+  etag : String
+  of : String
+  readings : Array[(String, base_codec::Json)]
+}
+
+/// Whether a tag says the reading `key`: all but the machine's, which a station leaves out of it.
+fn overview_tag_says(key : String) -> Bool {
+  key != "machine"
+}
+
+/// Whether `readings` held over a row keep it from saying all that a tag given for both does.
+fn overview_tag_held_apart(readings : Array[(String, base_codec::Json)]) -> Bool {
+  for r in readings {
+    if overview_tag_says(r.0) { return true }
+  }
+  false
+}
+
+fn overview_tag_readings(readings : Array[(String, base_codec::Json)]) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = []
+  for r in readings {
+    if overview_tag_says(r.0) { out.push(r) }
+  }
+  out
+}
+
+/// `station` told its whole overview this run, whatever of it was written.
+fn OverviewReadings::heard_whole(self : OverviewReadings, db_id : Int, station : String) -> Unit {
+  self.sync_db(db_id)
+  self.whole_heard.set(station, true)
+}
+
+fn OverviewReadings::whole_heard_of(self : OverviewReadings, db_id : Int, station : String) -> Bool {
+  self.db_id == db_id && self.whole_heard.contains(station)
+}
+
+/// The overview just written or held was read under `tag`.
+fn StationEvents::hold_overview_tag(self : StationEvents, db : sql::Sql, tag : (String, String)) -> Unit {
+  let readings = overview_tag_readings(self.rd.held.of(db.id, self.station))
+  if !store::row_cache_trusted(db) {
+    self.rd.held.tags.remove(self.station)
+    return
+  }
+  self.rd.held.tags.set(self.station, OverviewTagHeld::{ gen: store::station_overview_row_gen_sync(db, self.station), etag: tag.0, of: tag.1, readings })
+}
+
+/// The tag held, where the row and the readings over it stand as it was given for them.
+fn StationEvents::overview_tag_now(self : StationEvents) -> Option[String] {
+  let readings = self.rd.held.of(self.db.id, self.station)
+  match self.rd.held.tags.get(self.station) {
+    Some(t) if store::row_cache_trusted(self.db) &&
+    t.etag.length() > 0 &&
+    t.of == self.overview_sync_scope() &&
+    t.gen == store::station_overview_row_gen_sync(self.db, self.station) &&
+    readings_text_same(t.readings, overview_tag_readings(readings)) => Some(t.etag)
+    _ => None
+  }
+}
+
+fn StationEvents::overview_tag_kept(self : StationEvents) -> Option[String] {
+  match self.read_sync_tag("overview") {
+    Some((etag, of)) if etag.length() > 0 && of == self.overview_sync_scope() => Some(etag)
+    _ => None
+  }
+}
+
+/// The tag to read the overview again by, and whether it is the one held (else the row's).
+fn StationEvents::overview_tag_asked(self : StationEvents) -> Option[(String, Bool)] {
+  match self.overview_tag_now() {
+    Some(etag) => Some((etag, true))
+    None => match self.overview_tag_kept() { Some(etag) => Some((etag, false)); None => None }
+  }
+}
+
+/// The tag a stream opens by: only one that says what is shown, as a station whose overview it still is tells nothing.
+fn StationEvents::overview_tag_standing(self : StationEvents) -> Option[String] {
+  match self.overview_tag_now() {
+    Some(etag) => Some(etag)
+    None => if overview_tag_held_apart(self.rd.held.of(self.db.id, self.station)) { None } else { self.overview_tag_kept() }
+  }
+}
+
+/// The overview read again is as its row keeps it (`304` by the row's tag): the readings held over it that the tag says
+/// are over.
+fn StationEvents::overview_unchanged(self : StationEvents) -> Unit {
+  let held = self.rd.held.of(self.db.id, self.station)
+  if !overview_tag_held_apart(held) { return }
+  let next : Array[(String, base_codec::Json)] = []
+  for r in held {
+    if !overview_tag_says(r.0) { next.push(r) }
+  }
+  let passing = match self.rd.held.updates_station_of(self.db.id, self.station) { Some(item) => updates_item_passing(item); None => false }
+  self.readings_batch_begun()
+  self.rd.held.put(self.db.id, self.station, next)
+  self.rd.told = 2
+  self.readings_batch_ended(true)
+  self.tell_readings(false, updates=if passing { self.overview_updates_kept() } else { [] })
+}

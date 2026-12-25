@@ -1,7 +1,7 @@
 // Volatile profile quota, `check.checkedAt`, and `share.reachable` readings held in `OverviewReadings` (`overview_readings.pion`).
 // Keeps 100% lossless 1% quota, exact `checkedAt`, and live `share.reachable` visibility across every UI view while
 // avoiding SQLite `station_profile` writes, `profile_item`/`profile_row` trigger deletes, and `pc_dirty` rebuilds when
-// no structural, boundary, or GPU-machine field moved.
+// no structural or boundary field moved (an account's GPU machines themselves among them).
 
 import "base_codec"
 import "present"
@@ -30,15 +30,6 @@ fn pr_finite_pos_num(v : Option[base_codec::Json]) -> Bool {
 fn pr_left_zero(used : Double) -> Bool {
   let rest = 100.0 - used
   if rest <= 0.0 { true } else { (rest + 0.5).floor().to_int64() <= 0L }
-}
-
-/// Whether `quota.machines` is absent, null, or an empty array (GPU machines stay durable for `chatGpus` SQL index).
-fn pr_machines_absent_or_empty(v : Option[base_codec::Json]) -> Bool {
-  match v {
-    None | Some(base_codec::Json::Null) => true
-    Some(base_codec::Json::Arr(xs)) => xs.length() == 0
-    _ => false
-  }
 }
 
 /// Build a key map for an object, returning `None` if any duplicate key is present.
@@ -164,16 +155,8 @@ fn profile_slot_quota_only(old_p : base_codec::Json, new_p : base_codec::Json) -
     !pr_finite_pos_num(base_codec::json_obj_get(ncf, "checkedAt")) {
       return false
     }
-    // Profiles in login/reauth alert expose `check.checkedAt` as `station_part.alerts[].at` (`station_parts.pion`).
-    let login_state = match base_codec::json_obj_get(ocf, "state") {
-      Some(base_codec::Json::Str("login")) => true
-      _ => false
-    }
-    if login_state ||
-    base_codec::json_obj_get(ocf, "reauthAt") is Some(base_codec::Json::Num(_, _)) ||
-    base_codec::json_obj_get(wf, "reauthAt") is Some(base_codec::Json::Num(_, _)) {
-      return false
-    }
+    // (one signed out too: its `station_part.alerts[].at` stays that of its row's check, read by its login notice alone,
+    // which says it once however often it is checked: `record_alert_edge_notices`)
   }
   let old_s = base_codec::json_obj_get(wf, "share")
   let new_s = base_codec::json_obj_get(nf, "share")
@@ -198,10 +181,6 @@ fn profile_slot_quota_only(old_p : base_codec::Json, new_p : base_codec::Json) -
       _ => return false
     }
     if !pr_obj_same_except(oqf, nqf, ["checkedAt", "seenAt", "windows", "scoped"]) {
-      return false
-    }
-    if !pr_machines_absent_or_empty(base_codec::json_obj_get(oqf, "machines")) ||
-    !pr_machines_absent_or_empty(base_codec::json_obj_get(nqf, "machines")) {
       return false
     }
     for ts_key in ["checkedAt", "seenAt"] {
@@ -322,6 +301,8 @@ pub fn OverviewReadings::clear_all(self : OverviewReadings) -> Unit {
   self.build_writes.clear()
   self.profile_diffs.clear()
   self.reachable_dirty.clear()
+  self.tags.clear()
+  self.whole_heard.clear()
   if self.profile_slots.length() > 0 || self.station_profiles_rev.length() > 0 {
     self.profile_slots.clear()
     self.station_profiles_rev.clear()
@@ -833,6 +814,7 @@ pub fn ClientCore::overview_profile_readings_changed(self : ClientCore, st : Str
   self.pc.whole.remove(ws)
   if ws.length() > 0 { self.pc.whole.remove("") }
   self.chat_accounts_touched(st)
+  let gpus = match self.chat_gpus_kept.stations.get(st) { Some(e) => e.machines.length() > 0; None => false }
   let scope_matches = fn(t : protocol::Topic) -> Bool {
     let t_ws = topic_scope(self, t)
     if t_ws.length() == 0 {
@@ -852,7 +834,8 @@ pub fn ClientCore::overview_profile_readings_changed(self : ClientCore, st : Str
       let part = topic_text(t, "part")
       return part.length() == 0 || part == "profiles"
     }
-    if t.name == "profileDetail" || t.name == "profilePlaces" {
+    // (its machines' time is said to when its quota was read: `chat_gpus_checked_at`)
+    if t.name == "profileDetail" || t.name == "profilePlaces" || (gpus && t.name == "chatGpus") {
       return scope_matches(t)
     }
     if t.name == "profiles" || t.name == "profile" || t.name == "profilesOverview" || t.name == "newChat" || t.name == "usage" || t.name == "fleet" {
