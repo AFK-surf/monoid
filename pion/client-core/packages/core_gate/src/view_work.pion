@@ -195,22 +195,10 @@ let VW_OVER_SHOWN_CEIL : Array[(String, Array[Int])] = [
 ]
 
 let VW_OVER_HELD : Array[(String, Array[String])] = [
-  ("minute", ["rows", "bytes"]),
   // With folders first, the held 3x window reads 48 more bytes from the rows it contains.
   ("renamed", ["rows", "bytes"]),
-  ("file", ["rows", "bytes"]),
-  ("device", ["rows", "bytes"]),
   ("approved", ["rows", "bytes"]),
-  ("used", ["rows", "bytes"]),
-  ("member", ["rows", "bytes"]),
   ("session", ["rows", "bytes"]),
-  ("decided", ["rows", "bytes"]),
-  ("updating", ["rows", "bytes"]),
-  ("machine", ["rows", "bytes"]),
-  ("login", ["rows", "bytes"]),
-  ("archiving", ["rows", "bytes"]),
-  ("off", ["rows", "bytes"]),
-  ("rates", ["rows", "bytes"]),
   // Reusing list.body_again cuts both 1x (-12.1 KB) and 3x (-4.0 KB) on thread events, leaving 15 B more in 3x.
   ("message", ["rows", "bytes"]),
   ("thing", ["rows", "bytes"]),
@@ -366,8 +354,8 @@ fn vw_compare(all : Array[base_codec::Json]) -> Result[Unit, String] {
   for shown in [a, b] {
     let minute = j_get(shown, "minute")
     let rates = j_get(shown, "rates")
-    ensure(j_i(minute, "bytes") <= 736637 && j_i(minute, "chatJsonRows") <= 30, "minute archive reads")?
-    ensure(j_i(rates, "rows") <= 426 && j_i(rates, "bytes") <= 335935 && j_i(rates, "chatJsonRows") <= 18, "rates archive reads")?
+    ensure(j_i(minute, "bytes") <= 203227 && j_i(minute, "chatJsonRows") <= 30, "minute archive reads")?
+    ensure(j_i(rates, "rows") <= 220 && j_i(rates, "bytes") <= 120559 && j_i(rates, "chatJsonRows") <= 18, "rates archive reads")?
   }
   for ceil in VW_OVER_SHOWN_CEIL {
     let parts = ceil.0.split(" ")

@@ -217,10 +217,10 @@ fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : pro
   }
   if choices {
     let c = self.station_clock()
-    return candidates(present::connect_candidates(connect, connects, store::sessions_listed(self.db, st), shown_of(c), c))
+    return candidates(present::connect_candidates(connect, connects, self.transcripts.sessions_rows.list(self.db, st), shown_of(c), c))
   }
   let rows = store::connect_page_rows(self.db, st, cid, cj_string(connect, "session"))
-  let sessions = match rows { Some(_) => []; None => store::sessions_listed(self.db, st) }
+  let sessions = match rows { Some(_) => []; None => self.transcripts.sessions_rows.list(self.db, st) }
   let me = if self.viewer_marks.me == "" { None } else { Some(self.viewer_marks.me) }
   let members = self.live_members_index(ws)
   let hub_flags = self.hub_connect_flags(ws)
