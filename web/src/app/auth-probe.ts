@@ -34,13 +34,14 @@ function isStored(a: unknown): boolean {
  *  core's `Accounts.isUnloaded()` takes it. */
 export function parseStoredAccounts(raw: unknown): AuthProbeState {
   if (raw === null || raw === undefined) return "signed-out";
-  let bytes: Uint8Array;
-  if (raw instanceof Uint8Array) bytes = raw;
-  else if (raw instanceof ArrayBuffer) bytes = new Uint8Array(raw);
-  else if (typeof raw === "object" && typeof (raw as { length?: unknown }).length === "number") bytes = new Uint8Array(raw as ArrayLike<number>);
-  else return "unknown";
   let list: unknown;
   try {
+    let bytes: Uint8Array;
+    if (raw instanceof Uint8Array) bytes = raw;
+    else if (ArrayBuffer.isView(raw)) bytes = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+    else if (raw instanceof ArrayBuffer) bytes = new Uint8Array(raw);
+    else if (typeof raw === "object" && typeof (raw as { length?: unknown }).length === "number") bytes = new Uint8Array(raw as ArrayLike<number>);
+    else return "unknown";
     list = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   } catch {
     return "unknown";
@@ -67,10 +68,33 @@ function probeDatabase(idb: IdbFactory, timeoutMs: number): Promise<AuthProbeSta
   return new Promise((resolve) => {
     let settled = false;
     let deadline: ReturnType<typeof setTimeout> | undefined;
+    let openDb: IDBDatabase | null = null;
+    let activeTx: IDBTransaction | null = null;
+    const closeOpen = () => {
+      const tx = activeTx;
+      activeTx = null;
+      if (tx) {
+        try {
+          tx.abort?.();
+        } catch {
+          // (finished or aborted already)
+        }
+      }
+      const db = openDb;
+      openDb = null;
+      if (db) {
+        try {
+          db.close();
+        } catch {
+          // (closed already)
+        }
+      }
+    };
     const settle = (state: AuthProbeState) => {
       if (settled) return;
       settled = true;
       clearTimeout(deadline);
+      closeOpen();
       resolve(state);
     };
     // timer: a deadline (a database that does not answer: the app loads anyway)
@@ -99,24 +123,31 @@ function probeDatabase(idb: IdbFactory, timeoutMs: number): Promise<AuthProbeSta
       event.preventDefault?.();
       settle(absent ? "signed-out" : "unknown");
     };
-    request.onblocked = () => settle("unknown");
+    request.onblocked = (event) => {
+      event?.preventDefault?.();
+      settle("unknown");
+    };
     request.onsuccess = () => {
       const db = request.result;
-      db.onversionchange = () => db.close();
       if (settled) {
-        db.close();
+        try {
+          db.close();
+        } catch {
+          // (closed already)
+        }
         return;
       }
+      openDb = db;
+      db.onversionchange = () => settle("unknown");
       try {
         if (!db.objectStoreNames.contains(STORE)) {
-          db.close();
           settle("signed-out");
           return;
         }
         const tx = db.transaction(STORE, "readonly");
+        activeTx = tx;
         const fail = (event: Event) => {
-          event.preventDefault?.();
-          db.close();
+          event?.preventDefault?.();
           settle("unknown");
         };
         // (a transaction aborted or failed, its get never answering: at once, not at the deadline)
@@ -124,12 +155,17 @@ function probeDatabase(idb: IdbFactory, timeoutMs: number): Promise<AuthProbeSta
         tx.onerror = fail;
         const get = tx.objectStore(STORE).get(ACCOUNTS);
         get.onsuccess = () => {
-          db.close();
-          settle(parseStoredAccounts(get.result));
+          activeTx = null;
+          let state: AuthProbeState = "unknown";
+          try {
+            state = parseStoredAccounts(get.result);
+          } catch {
+            state = "unknown";
+          }
+          settle(state);
         };
         get.onerror = fail;
       } catch {
-        db.close();
         settle("unknown");
       }
     };
