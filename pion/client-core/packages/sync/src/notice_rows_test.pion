@@ -191,6 +191,80 @@ test "notice rows: what is not of its shape is never written over" {
   }
 }
 
+test "notice rows: a document an older app wrote after they were read here is taken in, never let go of unread" {
+  // (read while it could not be written, then while it could)
+  for ro in [true, false] {
+    let r = nrt_open("nrt-late")
+    nrt_push(r.c, "a", None)
+    nrt_save(r.c)
+    let r = r.again()
+    let db = r.c.db
+    db.set_read_only(ro)
+    wpk_must(nrt_ids(r.c) == "a", "read first")
+    nrt_push(r.c, "b", None)
+    db.set_read_only(false)
+    // (it holds one the rows hold too)
+    wpk_ok(store::put_workspace_pref(db, CH_WS, store::NOTICES_FORMER_PREF, nrt_doc(["a", "x", "y"])), "older app")
+    db.set_read_only(ro)
+    if ro { wpk_must(nrt_ids(r.c) == "a,x,y,b", "read again while it is not written: " + nrt_ids(r.c)) }
+    db.set_read_only(false)
+    nrt_push(r.c, "c", None)
+    nrt_save(r.c)
+    wpk_must(nrt_rows(db) == "0:a,1:x,2:y,3:b,4:c" && nrt_former(db).is_none(), "all kept: " + nrt_rows(db))
+    wpk_must(nrt_ids(r.c) == "a,x,y,b,c", "all shown: " + nrt_ids(r.c))
+    r.done()
+  }
+}
+
+test "notice rows: a document or a row that spoils after they were read is not written over" {
+  for bad in ["{\"not\":1}", "[{\"id\":\"x\"}]", "[1"] {
+    let r = nrt_open("nrt-spoilt-doc")
+    let db = r.c.db
+    nrt_push(r.c, "a", None)
+    nrt_save(r.c)
+    mt_exec(db, "INSERT INTO workspace_pref (workspace, key, json) VALUES ('" + CH_WS + "', 'noticesHistory', '" + bad + "')")
+    nrt_push(r.c, "b", None)
+    nrt_save(r.c)
+    wpk_must(nrt_former(db) == Some(bad) && nrt_rows(db) == "0:a" && r.c.notices.dirty_ws.contains(CH_WS), "the document left as it was: " + bad)
+    wpk_must(nrt_ids(r.c) == "a,b", "what is heard is still shown")
+    r.done()
+  }
+  // (not a notice; not JSON; a notice in a place not its own; a place below the first)
+  for bad in ["7, 7, '{\"not\":\"notice\"}'", "7, 7, '{'", "7, 8, '{\"id\":\"z\",\"kind\":\"done\"}'", "-7, -7, '{\"id\":\"z\",\"kind\":\"done\"}'"] {
+    let r = nrt_open("nrt-spoilt-row")
+    let db = r.c.db
+    nrt_push(r.c, "a", None)
+    nrt_save(r.c)
+    mt_exec(db, "INSERT INTO notice_item (ws, slot, n, json) VALUES ('" + CH_WS + "', " + bad + ")")
+    nrt_push(r.c, "b", None)
+    nrt_save(r.c)
+    wpk_must(sql::col_int64(mt_rows(db, "SELECT count(*) FROM notice_item")[0], 0) == 2L && r.c.notices.dirty_ws.contains(CH_WS), "the rows left as they were: " + bad)
+    r.done()
+  }
+}
+
+test "notice rows: that the table stands is asked once, never held of a transaction not committed" {
+  let r = nrt_open("nrt-verified")
+  let db = r.c.db
+  let known = fn() -> Bool { db.verified_tables.contains(store::NOTICE_ITEM_TABLE) }
+  wpk_ok(db.exec("BEGIN IMMEDIATE"), "begin")
+  mt_exec(db, store::NOTICE_ITEM_DDL)
+  wpk_must(wpk_ok(store::notice_items_made(db), "made") && !known(), "stands, not yet committed")
+  wpk_ok(db.exec("ROLLBACK"), "rollback")
+  wpk_must(!wpk_ok(store::notice_items_made(db), "made") && !known(), "gone back")
+  nrt_push(r.c, "a", None)
+  nrt_save(r.c)
+  wpk_must(wpk_ok(store::notice_items_made(db), "made") && known(), "committed")
+  // (an older app's document taken in where the table stands: the other tables' caches hold)
+  wpk_ok(store::put_workspace_pref(db, CH_WS, store::NOTICES_FORMER_PREF, nrt_doc(["x"])), "older app")
+  let gen = db.table_generation("chat")
+  nrt_push(r.c, "b", None)
+  nrt_save(r.c)
+  wpk_must(nrt_rows(db) == "0:a,1:x,2:b" && nrt_former(db).is_none(), "taken in: " + nrt_rows(db))
+  wpk_must(db.table_generation("chat") == gen, "no other table's reads let go of")
+  r.done()
+}
+
 test "notice rows: a read-only database is read, rows and document, and never written" {
   let r = nrt_open("nrt-ro")
   nrt_push(r.c, "a", None)
@@ -248,11 +322,17 @@ test "notice rows: a workspace dropped takes its rows, another's stay, and it st
 }
 
 test "notice rows: the plan leaves the rows as the list is, whatever they held" {
-  // (every way 4 kept ids and a new one may stand in a list, against rows with a hole)
-  let ids : Map[String, (Int64, Bool)] = Map::new()
-  ids.set("a", (3L, false)); ids.set("b", (4L, true)); ids.set("c", (6L, false)); ids.set("d", (52L, false))
-  let held = store::NoticesHeld::{ ids, last: 52L }
+  // (every way 4 kept ids and a new one may stand in a list, against rows with a hole and with a gap past all places)
+  for at in [[3L, 4L, 6L, 52L], [1L, 2L, 3L, 52L], [0L, 1L, 2L, 3L], [1L, 48L, 49L, 50L]] {
+    nrt_plan_every_list(at)
+  }
+}
+
+fn nrt_plan_every_list(at : Array[Int64]) -> Unit {
   let names = ["a", "b", "c", "d", "e"]
+  let ids : Map[String, (Int64, Bool)] = Map::new()
+  for i in 0..<4 { ids.set(names[i], (at[i], i == 1)) }
+  let held = store::NoticesHeld::{ ids, last: at[3] }
   for code in 0..<3125 {
     let list : Array[(String, Bool)] = []
     let seen : Map[String, Bool] = Map::new()

@@ -23,9 +23,7 @@ pub let NOTICES_FORMER_PREF : String = "noticesHistory"
 pub let NOTICE_ITEMS_MADE : String = "SELECT 1 FROM pragma_table_info('notice_item') LIMIT 1"
 
 /// In no order asked of SQLite, which would sort them apart: `notice_items_kept` puts its few rows in order.
-pub let NOTICE_ITEMS_GET : String = "SELECT n, json FROM notice_item WHERE ws = ?"
-
-pub let NOTICE_ITEMS_HELD : String = "SELECT n, json_extract(json, '$.id'), json_type(json, '$.stationName') IS NOT NULL FROM notice_item WHERE ws = ?"
+pub let NOTICE_ITEMS_GET : String = "SELECT slot, n, json FROM notice_item WHERE ws = ?"
 
 let NOTICE_ITEMS_DROP : String = "DELETE FROM notice_item WHERE ws = ?"
 
@@ -44,11 +42,16 @@ pub struct NoticesPlan {
   pub held : NoticesHeld
 }
 
-/// Whether the table stands, asked of SQLite each time: a rolled-back step may have taken it back with it.
+/// Whether the table stands, asked of SQLite till it is seen outside any transaction: one that made it may yet go back.
 pub fn notice_items_made(db : sql::Sql) -> sql::SqlResult[Bool] {
+  if db.verified_tables.contains(NOTICE_ITEM_TABLE) { return sql::SqlResult::Ok(true) }
   match db.all(NOTICE_ITEMS_MADE) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(!rows.is_empty())
+    sql::SqlResult::Ok(rows) => {
+      if rows.is_empty() { return sql::SqlResult::Ok(false) }
+      if db.confirmed_autocommit() { db.verified_tables.set(NOTICE_ITEM_TABLE, true) }
+      sql::SqlResult::Ok(true)
+    }
   }
 }
 
@@ -65,9 +68,9 @@ pub fn notice_items_kept(db : sql::Sql, ws : String) -> sql::SqlResult[Array[bas
       sql::SqlResult::Ok(rows) => {
         let placed : Array[(Int64, base_codec::Json)] = []
         for r in rows {
-          match base_codec::json_parse(sql::col_text(r, 1)) {
+          match base_codec::json_parse(sql::col_text(r, 2)) {
             base_codec::JsonParseResult::Ok(j) if ntr_whole(j) => {
-              let n = sql::col_int64(r, 0)
+              let n = sql::col_int64(r, 1)
               let mut at = placed.length()
               while at > 0 && placed[at - 1].0 > n { at -= 1 }
               placed.insert(at, (n, j))
@@ -96,8 +99,12 @@ pub fn notice_items_kept(db : sql::Sql, ws : String) -> sql::SqlResult[Array[bas
   sql::SqlResult::Ok(out)
 }
 
+fn ntr_not_of_shape(what : String) -> shell::ShellError {
+  shell::ShellError::{ message: "notice_item: " + what + " is not of its shape" }
+}
+
 fn ntr_bad(what : String) -> sql::SqlResult[Array[base_codec::Json]] {
-  sql::SqlResult::Err(shell::ShellError::{ message: "notice_item: " + what + " is not of its shape" })
+  sql::SqlResult::Err(ntr_not_of_shape(what))
 }
 
 fn ntr_whole(j : base_codec::Json) -> Bool {
@@ -107,23 +114,33 @@ fn ntr_whole(j : base_codec::Json) -> Bool {
   word("id") && word("kind")
 }
 
-/// Whether a row read of another database (an account's made again) is one this table holds.
-pub fn notice_row_fits(ws : String, slot : Int64, n : Int64, json : String) -> Bool {
-  ws.length() > 0 && n >= 0L && slot == n % NOTICE_SLOTS &&
-  (match base_codec::json_parse(json) { base_codec::JsonParseResult::Ok(j) => ntr_whole(j); _ => false })
+fn ntr_placed(slot : Int64, n : Int64, json : String) -> Option[base_codec::Json] {
+  if n < 0L || slot != n % NOTICE_SLOTS { return None }
+  match base_codec::json_parse(json) { base_codec::JsonParseResult::Ok(j) if ntr_whole(j) => Some(j); _ => None }
 }
 
-/// What the rows of `ws` hold, without their words (`made`: whether the table stands).
+/// Whether a row read of another database (an account's made again) is one this table holds.
+pub fn notice_row_fits(ws : String, slot : Int64, n : Int64, json : String) -> Bool {
+  ws.length() > 0 && ntr_placed(slot, n, json).is_some()
+}
+
+/// What the rows of `ws` hold, without their words (`made`: whether the table stands). `Err` where one is not of its
+/// shape or place: what is written by this may drop any row, and that one is not known.
 pub fn notice_items_held(db : sql::Sql, ws : String, made : Bool) -> sql::SqlResult[NoticesHeld] {
   let ids : Map[String, (Int64, Bool)] = Map::new()
   let mut last = -1L
   if made {
-    match db.all(NOTICE_ITEMS_HELD, params=[base_codec::json_str(ws)]) {
+    match db.all(NOTICE_ITEMS_GET, params=[base_codec::json_str(ws)]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rows) => {
         for r in rows {
-          let n = sql::col_int64(r, 0)
-          ids.set(sql::col_text(r, 1), (n, sql::col_int64(r, 2) != 0L))
+          let n = sql::col_int64(r, 1)
+          let j = match ntr_placed(sql::col_int64(r, 0), n, sql::col_text(r, 2)) {
+            Some(x) => x
+            None => return sql::SqlResult::Err(ntr_not_of_shape("a row"))
+          }
+          let word = fn(k : String) -> String { match base_codec::json_get(j, k) { Some(base_codec::Json::Str(s)) => s; _ => "" } }
+          ids.set(word("id"), (n, word("stationName").length() > 0))
           if n > last { last = n }
         }
       }
@@ -163,9 +180,12 @@ pub fn notice_items_plan(held : NoticesHeld, items : Array[(String, Bool)]) -> N
     ids.set(id, (n, named))
   }
   if items.length() > 0 && last - first >= NOTICE_SLOTS { fits = false }
+  // (one the list let go of is gone only where a row is written over it)
+  let over : Map[Int64, Bool] = Map::new()
+  for r in rows { over.set(r.1 % NOTICE_SLOTS, true) }
   for id in held.ids.keys() {
     let (n, _) = held.ids.get(id).unwrap_or((-1L, false))
-    if !ids.contains(id) && n > last - NOTICE_SLOTS { fits = false }
+    if !ids.contains(id) && !over.contains(n % NOTICE_SLOTS) { fits = false }
   }
   if fits { return NoticesPlan::{ anew: false, rows, held: NoticesHeld::{ ids, last } } }
   let all : Array[(Int, Int64)] = []
@@ -202,10 +222,13 @@ pub fn notice_items_put(b : sql::Burst, ws : String, plan : NoticesPlan, text : 
   sql::SqlResult::Ok(wrote)
 }
 
-/// The first keeping of `ws` in rows, whole in `b`'s transaction: the table made where it is not, `plan` written (of a
-/// list that took in what `notice_items_kept` said), the document from before let go of.
-pub fn notice_items_take_in(b : sql::Burst, ws : String, plan : NoticesPlan, text : (Int) -> String) -> sql::SqlResult[Unit] {
-  match b.exec(NOTICE_ITEM_DDL) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(_) => () }
+/// The document from before kept in rows, whole in `b`'s transaction: the table made where it is not (`made`: making it
+/// again would let go of what is read of every other), `plan` written (of a list that took in what `notice_items_kept`
+/// said), the document let go of.
+pub fn notice_items_take_in(b : sql::Burst, ws : String, made : Bool, plan : NoticesPlan, text : (Int) -> String) -> sql::SqlResult[Unit] {
+  if !made {
+    match b.exec(NOTICE_ITEM_DDL) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(_) => () }
+  }
   match notice_items_put(b, ws, plan, text) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(_) => () }
   delete_workspace_pref_in_burst(b, ws, NOTICES_FORMER_PREF)
 }

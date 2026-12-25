@@ -148,13 +148,20 @@ fn nc_item_from_json(j : base_codec::Json) -> Option[views::NoticeItemInput] {
 }
 
 /// What `ws` keeps of its notices put before those heard since; whether it stands so. What cannot be read is never taken
-/// as none: asked again the next time, and nothing written over it meanwhile (`notices_save_ws`).
+/// as none: asked again the next time, and nothing written over it meanwhile (`notices_save_ws`). So is a database this
+/// core may only read, which another app writes.
 fn ClientCore::notices_hydrate_ws(self : ClientCore, ws : String) -> Bool {
   if ws.length() == 0 || self.notices.hydrated.contains(ws) {
     return true
   }
+  let ok = self.notices_take_kept(ws) is Ok(_)
+  if ok && !self.db.is_read_only() { self.notices.hydrated.set(ws, true) }
+  ok
+}
+
+fn ClientCore::notices_take_kept(self : ClientCore, ws : String) -> Result[Unit, shell::ShellError] {
   match store::notice_items_kept(self.db, ws) {
-    sql::SqlResult::Err(_) => false
+    sql::SqlResult::Err(e) => Err(e)
     sql::SqlResult::Ok(kept) => {
       let out : Array[views::NoticeItemInput] = []
       for x in kept {
@@ -164,8 +171,7 @@ fn ClientCore::notices_hydrate_ws(self : ClientCore, ws : String) -> Bool {
         }
       }
       self.notices.heard.hydrate(ws, out)
-      self.notices.hydrated.set(ws, true)
-      true
+      Ok(())
     }
   }
 }
@@ -227,6 +233,8 @@ fn nc_read[T](r : sql::SqlResult[T]) -> Result[T, shell::ShellError] {
 fn ClientCore::notices_write_rows(self : ClientCore, ws : String) -> Result[Unit, shell::ShellError] {
   let made = nc_read(store::notice_items_made(self.db))?
   let former = nc_read(store::get_workspace_pref(self.db, ws, store::NOTICES_FORMER_PREF))?
+  // (one an older app wrote since `ws` was hydrated is not in what is heard yet; one not of its shape stops here)
+  if former.is_some() { self.notices_take_kept(ws)? }
   let held = nc_read(self.notices.rows_held.get_or_try(self.db, ws, fn() { store::notice_items_held(self.db, ws, made) }))?
   let items = self.notices.heard.value(Some(ws), fn(_w : String) -> Bool { true })
   let stand : Array[(String, Bool)] = []
@@ -240,7 +248,7 @@ fn ClientCore::notices_write_rows(self : ClientCore, ws : String) -> Result[Unit
       return Err(shell::ShellError::{ message: "notice_item: not made under a savepoint" })
     }
     nc_read(self.db.flush_soon())?
-    return nc_read(sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { store::notice_items_take_in(b, ws, plan, text) }))
+    return nc_read(sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { store::notice_items_take_in(b, ws, made, plan, text) }))
   }
   if !plan.anew && plan.rows.is_empty() {
     return Ok(())
@@ -646,7 +654,7 @@ pub fn ClientCore::notices_items(self : ClientCore, workspace : Option[String]) 
     None => if !self.notices.hydrated_all {
       let mut all = true
       for w in self.progress_workspaces() { all = self.notices_hydrate_ws(w) && all }
-      self.notices.hydrated_all = all
+      self.notices.hydrated_all = all && !self.db.is_read_only()
     }
   }
   self.notices.heard.value(workspace, fn(w : String) -> Bool { self.can_read_workspace(w) })
