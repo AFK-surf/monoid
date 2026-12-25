@@ -476,7 +476,7 @@ fn after_session_configured_with(
           deliver(key)
           return
         }
-        if on_resume is Some(resume) && resume(srow, item.tid, station_drivers::RESUME_AFTER_RESTART) { return }
+        if on_resume is Some(resume) && resume(srow, item.tid, cut_off_words(db, key)) { return }
         manual_resume_notice(w_opt, db, owner, key, item.turn, now_ms)
         return
       }
@@ -498,6 +498,7 @@ fn after_session_configured_with(
   } else {
     station_drivers::GO_ON_AFTER_SPENT
   }
+  let words = with_unread_words(words, detail.ends_with(WORDS_UNREAD))
   if has_pending_delivery(db, key, notices=Some(owner.notices)) {
     cancel_waiting(owner, key)
     net_forget(owner, key)

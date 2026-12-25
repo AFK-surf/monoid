@@ -1073,6 +1073,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
         }
         _ => ()
       }
+      Some(WordsOut(key, turn)) => match handle_words_out(db, owner, key, turn, wall_now()) { Err(err) => log_err(err.message); _ => () }
       Some(Read(key, turn)) => match handle_turn_read(db, owner, key, turn, at_ms=wall_now()) {
         Err(err) => log_err(err.message)
         _ => ()

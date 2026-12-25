@@ -145,7 +145,7 @@ fn codex_auth(w : Option[World], file : String) -> (base_codec::Json,Int64) {
 fn Sharing::renew_once(self : Sharing, w : Option[World], id : String, rejected : String = "") -> Bool {
   if self.lending.renewing.contains(id) { return true }
   match self.sessions {
-    Some((queue,_,wake)) => {
+    Some((queue,wake)) => {
       let item = if rejected != "" { id + "\n" + rejected } else { id }
       if !queue.send(item) { return false }
       if wake != 0L { sth_push_sys(wake,ptr_null(),0L) }

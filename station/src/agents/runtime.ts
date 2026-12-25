@@ -34,8 +34,8 @@ export class ModelUnsupportedError extends Error {
 export type FailureReason = "auth" | "refused" | "blocked" | "denied" | "rate_limit" | "overloaded" | "network" | "context" | "model" | "exited" | "other";
 
 /// `silent` marks a timeout. Do not retry it as a network failure. `unanswered`: its runtime never said whether it began, so
-/// what it was given is not given again by the station.
-export type TurnOutcome = { kind: "completed" } | { kind: "aborted" } | { kind: "failed"; reason: FailureReason; message: string; silent?: boolean; unanswered?: boolean };
+/// what it was given is not given again by the station; of one stopped, never whether it did.
+export type TurnOutcome = { kind: "completed" } | { kind: "aborted"; unanswered?: boolean } | { kind: "failed"; reason: FailureReason; message: string; silent?: boolean; unanswered?: boolean };
 
 /// A turn's steps as they happen (runtime/mod.rs `LiveEvent`, the same JSON).
 export type LiveEvent =
@@ -58,6 +58,8 @@ export type RuntimeEvent =
   | { type: "turnEnded"; outcome: TurnOutcome }
   /// The runtime process (or its shared host) went away; the session is unusable.
   | { type: "closed"; why: string }
+  /// Its turn that ended `unanswered` is known to be at work no more: it ended, or its process did. (May come after `closed`.)
+  | { type: "turnGone" }
   /// The station's tools (its MCP endpoint) failed it as unreachable: what it says through them reaches nobody until its
   /// process starts again.
   | { type: "toolsLost"; why: string }

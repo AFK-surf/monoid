@@ -1005,7 +1005,7 @@ fn ClientCore::inbox_take(self : ClientCore, ws : String, sub : String, given : 
     self.inbox_carry_wanted.set(ws + "/" + id, self.inbox_carry_seq)
   }
   for address in reached {
-    self.inbox_carry(address)
+    if besides is None { self.inbox_carry_edit(ws, sub, address) } else { self.inbox_carry(address) }
   }
   Ok(())
 }

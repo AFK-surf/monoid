@@ -450,7 +450,8 @@ const answer = (m) => {
   else if (m.method === "tools/call") {
     if (m.params.name === "grow") { grown = true; say({ jsonrpc: "2.0", method: "notifications/tools/list_changed" }); }
     const a = m.params.arguments ?? {};
-    say({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: kind === "wide" ? "found:" + a.q : kind + ":" + m.params.name + ":" + (a.msg ?? "") } ] } });
+    if (kind === "wide" && !a.q) say({ jsonrpc: "2.0", id: m.id, result: { isError: true, content: [{ type: "text", text: "q is required" }, { type: "text", text: "more" }] } });
+    else say({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: kind === "wide" ? "found:" + a.q : kind + ":" + m.params.name + ":" + (a.msg ?? "") } ] } });
   }
 };
 let buf = "";
@@ -617,6 +618,11 @@ const startAcrossStationsMcp = (): Promise<void> =>
     assert.ok((await chatA.names()).includes("wide__search"), "a Claude chat lists it");
     const indirect = await agyChat.call("tools/call", { name: "station_tool", arguments: { name: "wide__search", arguments: { q: "mcp" } } });
     assert.equal(indirect.result?.content?.[0]?.text, "found:mcp", JSON.stringify(indirect));
+    // (refused there, it says what it takes, never declared to that chat; called by its name it does not)
+    const lacking = await agyChat.call("tools/call", { name: "station_tool", arguments: { name: "wide__search", arguments: {} } });
+    assert.deepEqual([lacking.result?.isError, lacking.result?.content?.map((c: any) => c.text)], [true, ['q is required\n\nwide__search takes: {"type":"object","properties":{"q":{"type":"string"}}}', "more"]]);
+    const plainly = await chatA.call("tools/call", { name: "wide__search", arguments: {} });
+    assert.equal(plainly.result?.content?.[0]?.text, "q is required", JSON.stringify(plainly));
 
     // 6. An agent's proposal (mcp_servers): listed at once; refused before any card when invalid; a card otherwise,
     //    its secret masked, nothing changed until an owner confirms; a member cannot; declined, nothing changes; the

@@ -134,6 +134,8 @@ if (process.argv[2] === "--batch") {
     fileMs.set(rel, (fileMs.get(rel) ?? 0) + ms);
   };
   const stream = run({ files: runFiles, isolation: "none", concurrency: false, timeout: 600000 });
+  // (what runs, said where it hangs: the module `--import` loaded)
+  (await import("./setup-env.mjs")).hearTests(stream);
   stream.on("test:pass", record);
   stream.on("test:fail", (event) => { record(event); process.exitCode = 1; });
   stream.on("error", (error) => { console.error(error); process.exitCode = 1; });

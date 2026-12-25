@@ -289,7 +289,10 @@ fn fetch_npm_builds(w : World, s : Scope, stop : host_runtime::CancelToken, door
   }) })
   let mut failed = ""
   for i in 0..<tarballs.length() {
-    match host_upkeep::fetch_file(w, stop, tarballs[i], "", files[i], NPM_BUILD_MOST, "", NPM_FETCH_MS) {
+    let got = fetch_unstalled(w, stop, files[i], fn(until : host_runtime::CancelToken) -> Result[Unit, String] {
+      host_upkeep::fetch_file(w, until, tarballs[i], "", files[i], NPM_BUILD_MOST, "", NPM_FETCH_MS)
+    })
+    match got {
       Ok(_) => ()
       Err(why) => { failed = why; break }
     }

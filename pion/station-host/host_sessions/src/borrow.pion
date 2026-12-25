@@ -36,8 +36,6 @@ struct Borrowing {
   lent_at : Map[String,Int64]
   // Codex logins of this station's the share actor asked to have renewed by the Codex running on each.
   renewals : Channel[String]
-  // Word from the share actor that it made a profile home here (its transcripts are linked to the shared place).
-  homes : Channel[Bool]
   // A host without a status snapshot sends an empty string.
   statuses : host_runtime::BoundedChan[host_upkeep::PlacedStatus]
   mut pending_status : Option[host_upkeep::PlacedStatus]
@@ -76,8 +74,8 @@ struct Borrowing {
 let SLOT_CAPPED_TTL_MS : Int64 = 30000L
 
 fn Borrowing::new(share : Option[host_upkeep::ShareHandle]) -> Borrowing {
-  let b = Borrowing::{share:share,replies:host_mesh::ReplyQueue::new(64),asked:Map::new(),topping:Map::new(),next:0L,lent:Map::new(),lent_expiry:Map::new(),lent_given:Map::new(),unlent:Map::new(),lent_at:Map::new(),renewals:Channel::new(16),homes:Channel::new(64),statuses:host_runtime::BoundedChan::new(64),pending_status:None,profile_door:None,publish_placed:false,share_events:host_upkeep::ShareEventQueue::new(),copilot_asking:Map::new(),slot_asking:Map::new(),slot_ready:Map::new(),slot_held:Map::new(),slot_capped:Map::new(),adopting:[],kept_places:Map::new(),handing:Map::new(),logins:Map::new(),login_gens:Map::new(),parked:[],unread:Map::new()}
-  match share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Sessions(b.renewals,b.homes,MESH_WAKE)); let _ = sh.send(host_upkeep::ShareMsg::Statuses(b.statuses)); let _ = sh.send(host_upkeep::ShareMsg::Events(b.share_events)) }; None => () }
+  let b = Borrowing::{share:share,replies:host_mesh::ReplyQueue::new(64),asked:Map::new(),topping:Map::new(),next:0L,lent:Map::new(),lent_expiry:Map::new(),lent_given:Map::new(),unlent:Map::new(),lent_at:Map::new(),renewals:Channel::new(16),statuses:host_runtime::BoundedChan::new(64),pending_status:None,profile_door:None,publish_placed:false,share_events:host_upkeep::ShareEventQueue::new(),copilot_asking:Map::new(),slot_asking:Map::new(),slot_ready:Map::new(),slot_held:Map::new(),slot_capped:Map::new(),adopting:[],kept_places:Map::new(),handing:Map::new(),logins:Map::new(),login_gens:Map::new(),parked:[],unread:Map::new()}
+  match share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Sessions(b.renewals,MESH_WAKE)); let _ = sh.send(host_upkeep::ShareMsg::Statuses(b.statuses)); let _ = sh.send(host_upkeep::ShareMsg::Events(b.share_events)) }; None => () }
   b
 }
 
@@ -718,15 +716,6 @@ fn Borrowing::renew(self : Borrowing, w : World, s : Scope, data : String, owner
       _ => break
     }
   }
-}
-
-// Profile homes the share actor made here: every home's transcripts linked to the shared place again
-// (agenthome/module.ts, at each change of the config).
-fn Borrowing::homes_made(self : Borrowing, w : World, data : String) -> Bool {
-  let mut any = false
-  while true { match self.homes.try_recv() { Ok(Some(_)) => any = true; _ => break } }
-  if any { link_transcripts(data,host_native::station_text(w, data + "/config.json").unwrap_or(""),fn(said : String) -> Unit { io_eprintln(w,said) }) }
-  any
 }
 
 // A refresh without a snapshot must not erase one that arrived in the same batch.

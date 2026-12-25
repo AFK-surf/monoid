@@ -848,7 +848,12 @@ pub fn run_usage_cache_fill(w : World, db_path : String, token : host_runtime::C
           failures = 0
           // timer: what grew past 9 days let go of again in an hour (usage-cache.ts CACHE_PRUNE_EVERY_MS) unless calls
           // counted wake it sooner
-          match wake.ch.recv_timeout(3600000L) {
+          match host_runtime::recv_rest_idle(
+            3600000L,
+            fn() -> Option[Bool] { wake.ch.recv() },
+            fn(ms : Int64) -> Result[Option[Bool], Unit] { wake.ch.recv_timeout(ms) },
+            fn() -> Unit { db.rest() },
+          ) {
             Ok(Some(_)) => {
               // timer: burst debouncing, the calls counted together made once (usage-cache.ts CACHE_WAKE_AFTER_MS)
               sleep_watch_ms(w, token, 10000)

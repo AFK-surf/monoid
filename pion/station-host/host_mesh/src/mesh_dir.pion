@@ -294,9 +294,14 @@ pub fn MeshDirHandle::start(w : World, s : Scope, data : String, seed_hex : Stri
     while true {
       let batch = h.hydrate.take_pending()
       if batch.length() == 0 {
-        match h.hydrate.wake.recv() {
-          None => break
-          Some(_) => continue
+        match host_runtime::recv_rest_idle(
+          -1L,
+          fn() -> Option[Bool] { h.hydrate.wake.recv() },
+          fn(ms : Int64) -> Result[Option[Bool], Unit] { h.hydrate.wake.recv_timeout(ms) },
+          fn() -> Unit { hdb.rest() },
+        ) {
+          Ok(None) => break
+          _ => continue
         }
       }
       for item in batch {
@@ -394,7 +399,8 @@ fn MeshDir::run(self : MeshDir, w : World, h : MeshDirHandle) -> Unit {
     let got = h.inbox.input.recv_timeout(poll_wait)
     match got {
       Ok(None) => break
-      Err(_) => ()
+      // (nothing came the whole step)
+      Err(_) => if poll_wait == 30000L { self.db.rest() }
       Ok(Some(Peer(req))) => self.serve(req, now)
       Ok(Some(Heard(r))) if r.token == MESH_SCOPES_TOKEN => self.scopes_said(r.result)
       Ok(Some(Heard(r))) => match self.asks.get(r.token) {

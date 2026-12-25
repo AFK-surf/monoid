@@ -74,8 +74,7 @@ fn context_problem(v : base_codec::Json, runtime : String, model : String, windo
 
 fn context_asked(v : base_codec::Json, runtime : String, model : String, window : Option[Int], refusals~ : Array[OpenLocalErr] = []) -> Result[Unit,sql_db::SqlError] {
   if context_problem(v,runtime,model,window) is Some(e) {
-    refusals.push(e)
-    return Err(reject(station_ops::tr(station_ops::Lang::En,e.key,e.args)))
+    return Err(refuse_change(refusals,e))
   }
   Ok(())
 }

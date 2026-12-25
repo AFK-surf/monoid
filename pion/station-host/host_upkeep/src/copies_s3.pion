@@ -49,7 +49,10 @@ fn S3Backup::start(w : World, owners : Scope, data : String, exports : host_runt
     kept.clear()
     kept.push(h)
   })
-  spawn(owners, fn() -> Unit { host_mesh::owner_thread("copies_s3", fn() -> Unit { h.run(w, data, real, exports, fn(after : Int64) -> Unit { refresh.request(after) }, traces=traces, overview=overview) }) })
+  spawn(owners, fn() -> Unit { host_mesh::owner_thread("copies_s3", fn() -> Unit {
+    h.run(w, data, real, exports, fn(after : Int64) -> Unit { refresh.request(after) }, traces=traces, overview=overview)
+    COPIES_S3_STEPS.say()
+  }) })
   h
 }
 
@@ -267,16 +270,16 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
       None => ()
     }
     let head_text = if head_raw == "" { base_codec::json_null() } else {
-      match base_codec::json_parse(head_raw) { Ok(j) => j; Err(_) => base_codec::json_null() }
+      s3_step("parse", fn() { match base_codec::json_parse(head_raw) { Ok(j) => j; Err(_) => base_codec::json_null() } })
     }
-    let config = station_replica::read_backup_config(match read_json(w,data + "/config.json") { Ok(j) => j; Err(_) => base_codec::json_null() })
+    let config = s3_step("config", fn() { station_replica::read_backup_config(match read_json(w,data + "/config.json") { Ok(j) => j; Err(_) => base_codec::json_null() }) })
     let active : Map[String,Bool] = Map::new()
     again = -1L
     let stamps = jget(head_text,"stamps")
     match jget(head_text,"heads") {
       Obj(fields) => { for entry in fields {
         let (ws, j) = entry
-        let head = match station_replica::as_head(j) { Some(h) if h.workspace == ws => h; _ => continue }
+        let head = match s3_step("parse", fn() { station_replica::as_head(j) }) { Some(h) if h.workspace == ws => h; _ => continue }
         for target in config.s3 {
           let slot = ws + "\n" + target.id
           let binding = jstr(stamps,"scope\n"+slot)
@@ -294,7 +297,7 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
             Some(s) if s.identity == identity => s
             other => {
               // (set anew: tried at once, its backoff with what it was)
-              if other is Some(_) { self.retry_gate.clear(ws + "\ns3:" + target.id, clock_now_ms(w)) }
+              if other is Some(_) { s3_step("record", fn() { self.retry_gate.clear(ws + "\ns3:" + target.id, clock_now_ms(w)) }) }
               let s = s3_keeping_new(self.retry_gate, ws, target, identity, clock_now_ms(w), clock_monotonic_us() / 1000L)
               let _ = synced.remove(slot)
               targets.set(slot,s)
@@ -309,7 +312,7 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
             if due >= 0L {
               again = earliest(again, due)
             } else {
-              self.sync(Some(w), real, exports, stop, head, target, state, slot, config.upload_mbps, pace, stamp=stamp,refresh=refresh,on_trace=on_trace,overview=overview)
+              s3_step("sync", fn() { self.sync(Some(w), real, exports, stop, head, target, state, slot, config.upload_mbps, pace, stamp=stamp,refresh=refresh,on_trace=on_trace,overview=overview) })
               host_runtime::trim_thread_if_due()
               if state.done == head_said(head) { synced.set(slot, clock_monotonic_us() / 1000L) }
               again = earliest(again, state.again)
@@ -325,7 +328,7 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
       let parts = slot.split("\n")
       let mut kept = false
       for t in config.s3 { if t.id == parts[1] { kept = true } }
-      if !kept { self.retry_gate.clear(parts[0] + "\ns3:" + parts[1], clock_now_ms(w)) }
+      if !kept { s3_step("record", fn() { self.retry_gate.clear(parts[0] + "\ns3:" + parts[1], clock_now_ms(w)) }) }
       let _ = synced.remove(slot)
       let _ = targets.remove(slot)
       self.status.with_lock(fn(statuses) {
@@ -346,6 +349,12 @@ fn s3_retired_old_gens(real : String, ws : String, target_id : String, at : Int6
   db.close()
 }
 
+// The target told to drop a cut upload's parts: with the rest of the stop's cleanup, no longer than it (`store.late`).
+fn s3_sync_abort(w : World, store : Option[CloudStoreStop], method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+  let late = match store { Some(s) => s.late; None => host_runtime::CancelToken::new() }
+  s3_step("abort", fn() { s3_send_abort(w, method, url, headers, body, late=late) })
+}
+
 fn S3Backup::sync(
   self : S3Backup, w : Option[World], real : String, exports : host_runtime::BoundedChan[ExportAsk], stop : host_runtime::CancelToken,
   head : station_replica::Head, target : station_replica::NormalizedS3Target, state : S3Keeping,
@@ -363,10 +372,13 @@ fn S3Backup::sync(
   let send_fn = fn(method : String, url : String, headers : Map[String,String], body : Bytes) -> Result[station_replica::S3HttpResponse,String] {
     match send {
       Some(f) => f(method, url, headers, body)
-      None => match w { Some(ww) => s3_send(ww, stop, method, url, headers, body); None => Err("no world for s3_send") }
+      None => match w { Some(ww) => s3_step("request", fn() { s3_send(ww, stop, method, url, headers, body) }); None => Err("no world for s3_send") }
     }
   }
-  let pace_cfg = s3_pace(w, stop, pace, mbps, fn() -> Array[station_replica::RttSample] { self.sample_rtts() })
+  let paced = s3_pace(w, stop, pace, mbps, fn() -> Array[station_replica::RttSample] { self.sample_rtts() })
+  let pace_cfg = station_replica::S3Pace::{ ..paced, sleep: fn(ms : Double) -> Bool { s3_step("pace", fn() { (paced.sleep)(ms) }) } }
+  // (as long as the sync runs: what cuts what it does of the store, and its own cleanup, short)
+  let mut stopper : Option[CloudStoreStop] = None
   let client = station_replica::S3Client::new(
     target,
     now_ms,
@@ -375,7 +387,10 @@ fn S3Backup::sync(
     abort_send=Some(fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
       match send {
         Some(f) => f(method, url, headers, body)
-        None => match w { Some(ww) => s3_send_abort(ww, method, url, headers, body); None => Err("no world for s3_send_abort") }
+        None => match w {
+          Some(ww) => s3_sync_abort(ww, stopper, method, url, headers, body)
+          None => Err("no world for s3_send_abort")
+        }
       }
     }),
   )
@@ -394,13 +409,13 @@ fn S3Backup::sync(
       Err(e) => return Err(s3_failed(e))
     }
     let level = S3Level::{client:client,key:key,base:base,stop:stop,sink:Some(sink)}
-    match w {
-      Some(world) => return live_sync(world,real,level,head,stamp,exports,fn(to : Int64) -> Unit {
+    match (w, stopper) {
+      (Some(world), Some(store)) => return live_sync(world,real,level,head,stamp,exports,fn(to : Int64) -> Unit {
         state.to = to
         state.at = Some(now_ms())
         self.record(slot,state,None,overview=overview)
-      },refresh,prior,fn(r : LiveReceipt) -> Unit { state.live = Some(r) })
-      None => if target.kind == "broker" {
+      },refresh,prior,fn(r : LiveReceipt) -> Unit { state.live = Some(r) },store)
+      _ => if target.kind == "broker" {
         return Err(s3_failed("Cloud Broker targets require live catalog sync"))
       }
     }
@@ -498,7 +513,14 @@ fn S3Backup::sync(
     Ok(missing)
   }
   let result = if cas_enter(target.id) {
-    let r = publish()
+    let mut r : Result[Int,S3Failure] = Err(s3_failed(S3_STOPPED))
+    match w {
+      Some(ww) => with_store_stop(ww, stop, fn(store) {
+        stopper = Some(store)
+        r = publish()
+      })
+      None => r = publish()
+    }
     cas_leave(target.id)
     r
   } else { Err(s3_failed("CAS publication in progress")) }
@@ -506,12 +528,12 @@ fn S3Backup::sync(
   match result {
     Ok(missing) => {
       if missing > 0 { log_err("copies: S3 " + target.id + " skipped " + missing.to_string() + " unavailable attachments") }
-      if !self.history.record(head.workspace,now_ms(),"sync","s3",target.id,if target.name != "" { target.name } else { station_replica::target_namespace(target) },true,(head.chats,head.messages,head.batches.length(),head.bytes),"",None) { log_err("copies: backup history not saved") }
+      if !s3_step("record", fn() { self.history.record(head.workspace,now_ms(),"sync","s3",target.id,if target.name != "" { target.name } else { station_replica::target_namespace(target) },true,(head.chats,head.messages,head.batches.length(),head.bytes),"",None) }) { log_err("copies: backup history not saved") }
       state.done = head_said(head)
       state.tries = 0
       state.again = -1L
       state.reason = ""
-      self.retry_gate.note_success(head.workspace + "\ns3:" + target.id, now_ms())
+      s3_step("record", fn() { self.retry_gate.note_success(head.workspace + "\ns3:" + target.id, now_ms()) })
       replica_level_s3_ok(on_trace, start_ms, now_ms(), missing)
     }
     Err(e) if e.reason == "refresh" => {
@@ -530,13 +552,13 @@ fn S3Backup::sync(
       if state.tries == 0 || state.reason == "" { log_err("copies: S3 " + target.id + " failed: " + e.why) }
       // (noted as it begins to fail, or fails for another reason: copies.ts `wasError === null || reason !== prevReason`)
       if state.tries == 0 || state.reason != e.reason {
-        if !self.history.record(head.workspace,now_ms(),"sync","s3",target.id,if target.name != "" { target.name } else { station_replica::target_namespace(target) },false,(0,0,0,0L),e.reason,Some(e.why)) { log_err("copies: backup history not saved") }
+        if !s3_step("record", fn() { self.history.record(head.workspace,now_ms(),"sync","s3",target.id,if target.name != "" { target.name } else { station_replica::target_namespace(target) },false,(0,0,0,0L),e.reason,Some(e.why)) }) { log_err("copies: backup history not saved") }
       }
       state.reason = e.reason
       self.record(slot,state,Some(e),overview=overview)
       // (the backoff kept across restarts: a station handed over again and again goes on waiting where it was)
       let at = now_ms()
-      let (tries, next) = self.retry_gate.note_failure(head.workspace + "\ns3:" + target.id, s3_retry_fingerprint(target), at)
+      let (tries, next) = s3_step("record", fn() { self.retry_gate.note_failure(head.workspace + "\ns3:" + target.id, s3_retry_fingerprint(target), at) })
       state.tries = tries
       state.again = clock_monotonic_us() / 1000L + (if next - at > 1L { next - at } else { 1L })
     }

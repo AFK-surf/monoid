@@ -2,7 +2,7 @@
 // and segment framing for automatic Monoid Garden chat syncing.
 // 1:1 parity with `monoid-garden-spec.pion` and `pion/station-host/host_upkeep/src/garden_chat_records.pion`.
 import { createHash } from "node:crypto";
-import type { ChatFileObject, PlaceChatFile } from "./chat-files.ts";
+import { chatFileUri } from "./chat-files.ts";
 
 export const SEGMENT_TARGET_BYTES = 2 * 1024 * 1024;
 export const MAX_RECORD_BYTES = 12 * 1024 * 1024;
@@ -317,21 +317,17 @@ function parseJsonObject(raw: unknown): Record<string, unknown> | null {
   }
 }
 
-function parseAttachments(raw: unknown, place?: PlaceChatFile): Array<{ name: string; size: number; uri: string; object?: ChatFileObject }> | null {
+function parseAttachments(raw: unknown): Array<{ name: string; size: number; uri: string }> | null {
   if (typeof raw !== "string" || raw === "") return null;
   try {
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return null;
     return parsed.map((item) => {
       const o = item !== null && typeof item === "object" ? (item as Record<string, unknown>) : {};
-      const name = typeof o.name === "string" ? o.name : "";
-      const path = typeof o.path === "string" ? o.path : "";
-      const object = path !== "" ? (place?.(path, name) ?? null) : null;
       return {
-        name,
+        name: typeof o.name === "string" ? o.name : "",
         size: typeof o.size === "number" && Number.isFinite(o.size) ? Math.trunc(o.size) : 0,
-        uri: `file://${path}`,
-        ...(object !== null ? { object } : {}),
+        uri: chatFileUri(typeof o.path === "string" ? o.path : ""),
       };
     });
   } catch {
@@ -352,7 +348,7 @@ function safeNum(v: unknown): number {
 }
 
 /** Encodes one `entries` row as 1 or 2 `garden.chat.v1` JSONL lines. */
-export function monoidEntry(row: EntryLike, session: SessionRef, place?: PlaceChatFile): string[] {
+export function monoidEntry(row: EntryLike, session: SessionRef): string[] {
   const out: string[] = [];
   const isEdit = row.kind === "edit";
   const kind = cleanOr(row.author_kind, "station");
@@ -366,11 +362,11 @@ export function monoidEntry(row: EntryLike, session: SessionRef, place?: PlaceCh
     rec.target = String(safeNum(row.target));
     rec.text = typeof row.text === "string" ? row.text : null;
     // A platform's file fetched after its message was recorded comes as an edit; one with no files says nothing of them.
-    const att = parseAttachments(row.attachments, place);
+    const att = parseAttachments(row.attachments);
     if (att !== null && att.length > 0) rec.attachments = att;
   } else {
     rec.text = typeof row.text === "string" ? row.text : "";
-    const att = parseAttachments(row.attachments, place);
+    const att = parseAttachments(row.attachments);
     if (att !== null) rec.attachments = att;
     const card = parseJsonObject(row.card);
     if (card !== null && Array.isArray(card.options)) rec.options = card.options;
@@ -385,7 +381,7 @@ export function monoidEntry(row: EntryLike, session: SessionRef, place?: PlaceCh
 }
 
 /** Encodes one `letters` row as a `garden.chat.v1` JSONL line (or empty string if malformed). */
-export function monoidLetter(row: LetterLike, session: SessionRef, peer: string, place?: PlaceChatFile): string {
+export function monoidLetter(row: LetterLike, session: SessionRef, peer: string): string {
   const letter = parseJsonObject(row.letter);
   if (letter === null) return "";
   const way = letter.way === "in" ? "in" : "out";
@@ -403,7 +399,7 @@ export function monoidLetter(row: LetterLike, session: SessionRef, peer: string,
     text: typeof row.text === "string" ? row.text : "",
     via: { kind: "letter", way, peer: peerObj },
   };
-  const att = parseAttachments(row.attachments, place);
+  const att = parseAttachments(row.attachments);
   if (att !== null) rec.attachments = att;
   const sess = sessionObject(session);
   if (sess !== undefined) rec.session = sess;

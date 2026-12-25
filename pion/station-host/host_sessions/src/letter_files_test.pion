@@ -124,12 +124,13 @@ test "a letter's files are copied whole into the uploads, named as Node names th
   match letter_paths(base_codec::json_obj([("files",base_codec::json_arr([base_codec::json_int(1)]))])) { Err(_) => (); Ok(_) => panic("a number for a path") }
 }
 
-test "a letter with files is kept with them for its chat and the sender's, in its workspace alone" {
+test "a letter with files is kept with them for its chat and the sender's, in its workspace alone" (w : World) {
+  station_sys::set_world(w)
   let db = letter_store()
   let files = "[{\"name\":\"report.txt\",\"path\":\"/rooms/b/uploads/x-report.txt\",\"size\":5}]"
   match letter_here(db,"a","b","  see the report  ",10L,base_codec::json_str(files)) { Ok(said) => debug_assert(said == "Sent to b.",said); Err(e) => panic(e.message) }
   debug_assert(db.first("SELECT 1 FROM letters l JOIN letter_deliveries d ON d.thread=l.thread AND d.n=l.n AND d.session='b' WHERE l.thread=2 AND l.attachments=?1",[base_codec::json_str(files)]) is Ok(Some(_)),"in its chat, for its agent, with the files")
-  debug_assert(db.first("SELECT 1 FROM letters WHERE thread=1 AND text='see the report' AND attachments=?1",[base_codec::json_str(files)]) is Ok(Some(_)),"kept as sent")
+  debug_assert(db.first("SELECT 1 FROM letters WHERE thread=1 AND text LIKE '%\n\nsee the report' AND attachments=?1",[base_codec::json_str(files)]) is Ok(Some(_)),"kept as sent")
   debug_assert(db.first("SELECT 1 FROM entries",[]) is Ok(None),"nothing posted beside it")
   match letter_here(db,"a","c","hi",10L,base_codec::json_null()) { Err(e) => debug_assert(e.message == "unknown chat",e.message); Ok(_) => panic("another workspace's chat") }
   match letter_here(db,"a","a","hi",10L,base_codec::json_null()) { Err(_) => (); Ok(_) => panic("its own chat") }

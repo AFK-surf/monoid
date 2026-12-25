@@ -224,7 +224,7 @@ fn send_letter_files(db : sql_db::Db, waits : WaitPool, data : String, box : hos
 fn letter_filed(w : World, db : sql_db::Db, filed : LetterFiled, data : String = "", on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> Unit {
   if filed.why != "" { answer(filed.rid,Err(filed.why),filed.done); return }
   let made = filed.made
-  match letter_here(db,filed.sender,filed.to,filed.text,clock_now_ms(w),base_codec::json_str(made),caller_ws=filed.caller_ws,target_ws=filed.target_ws,home_ws=filed.home_ws,on_rows~) {
+  match letter_here(db,filed.sender,filed.to,filed.text,clock_now_ms(w),base_codec::json_str(made),caller_ws=filed.caller_ws,target_ws=filed.target_ws,home_ws=filed.home_ws,on_rows~,data~) {
     Ok(said) => answer(filed.rid,Ok(said),filed.done)
     Err(e) => {
       let_copies_go(made, data=data)

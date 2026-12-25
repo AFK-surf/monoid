@@ -420,11 +420,16 @@ fn input_mark_json(item : InputMark) -> base_codec::Json {
 }
 
 fn InputBatch::newest(self : InputBatch) -> String {
+  self.newest_said() + base_codec::json_stringify(base_codec::json_int64(self.notices_upto)) + "]"
+}
+
+// `newest` up to its notices: what was said alone.
+fn InputBatch::newest_said(self : InputBatch) -> String {
   let items : Array[base_codec::Json] = []
   for item in self.deliveries {
     items.push(input_mark_json(item))
   }
-  base_codec::json_stringify(base_codec::json_arr([base_codec::json_arr(items), base_codec::json_int64(self.notices_upto)]))
+  "[" + base_codec::json_stringify(base_codec::json_arr(items)) + ","
 }
 
 fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, at : Int64) -> Result[Unit,sql_db::SqlError] {
@@ -464,8 +469,10 @@ fn handle_turn_written(db : sql_db::Db, owner : TurnOwner, key : String, turn : 
       }
       r.clear_steer_written()
       acknowledge(db, owner, key, r, at_ms)?
+      owner.failover.spans.opened(key)
       borrow_forget(owner, key)
-      clear_failed_input(owner, key)
+      // (a compaction hands nothing on)
+      if !(r.compact && owner.failover.given_up.contains(key)) { clear_failed_input(owner, key) }
       if owner.long_chat_pending.get(key) == Some(turn) { let _ = owner.long_chat_pending.remove(key) }
       background_told(owner, key, turn)
       Ok(should_deliver_after_turn_ack(db, owner, key, r))
@@ -950,6 +957,14 @@ fn deliver_pending_with(
     }
     if owner.failover.handoff_in_flight.contains(key) { continue }
     let newest = batch.newest()
+    // (a notice come since joins what is held with a turn given up on, as long as that one may be at work: `turn_gone`)
+    match owner.failover.given_up.get(key) {
+      Some(held) if held != newest && held.starts_with(batch.newest_said()) && owner.failover.strays.contains(key) => {
+        hold_unanswered(owner, key, newest)
+        owner.failover.held_late.set(key, true)
+      }
+      _ => ()
+    }
     if owner.failed_input.get(key) == Some(newest) { if wakes_failed(db, owner, key) { clear_failed_input(owner, key) } else { continue } }
     match on_files_kick { Some(kick) if !owner.active.contains(key) && kick(row) => continue; _ => () }
     match on_stopped { Some(say) if batch.person.is_some() && owner.rooms.held(key) => say(key, batch.human_at); _ => () }

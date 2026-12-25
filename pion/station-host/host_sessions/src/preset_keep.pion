@@ -1,0 +1,195 @@
+// What a chat is opened with, of a preset (sessions/presets.ts `keepFor`, `keepCopy`, `presetCopyInput`; opened.ts
+// `presetStations`, `copyFor`): its folders on this station made the chat's own, as a runtime opened in them would have
+// them (neither runtime reads them where it does not run): their instruction files kept with the copy (told with the
+// station's instructions, launch_preset.pion), their skills linked into the chat's workspace under both runtimes' skill
+// directories. A folder on another station is said to be there.
+
+import "base_codec"
+import "js_json"
+import "nodepath"
+import "sql_db"
+import "station_sessions"
+import "station_sys"
+
+let PRESET_COPY_FILE : String = ".stillfail-preset.json"
+// The files a folder's instructions for agents are in, as Claude Code and Codex read them in their own directory.
+let PRESET_GUIDES : ImmArray[String] = ["AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md"]
+// What of a folder's instruction file the chat is told at most (the rest is read there).
+let PRESET_GUIDE_MOST : Int = 16 * 1024
+let PRESET_SKILL_HOMES : ImmArray[String] = [".claude/skills", ".agents/skills"]
+
+fn station_id_of(address : String) -> String {
+  let parts = address.split("/")
+  parts[parts.length() - 1]
+}
+
+/// Keeps `copy` as what the chat in `workspace` is opened with, its folders here told and linked.
+fn preset_keep(workspace : String, copy : base_codec::Json) -> Bool {
+  if workspace == "" { return false }
+  let linked : Map[String, Bool] = Map::new()
+  let dirs : Array[base_codec::Json] = []
+  // (one folder after another: a skill's name taken by an earlier folder is this one's under its folder's name)
+  for d in values(prop(copy, "dirs")) {
+    if field(d, "elsewhere") != "" { dirs.push(d); continue }
+    let path = field(d, "path")
+    let kept : Array[(String, base_codec::Json)] = []
+    match d { Obj(fs) => { for kv in fs { if kv.0 != "guides" && kv.0 != "skills" { kept.push(kv) } } }; _ => continue }
+    let guides : Array[base_codec::Json] = []
+    for file in PRESET_GUIDES {
+      match preset_guide_of(path + "/" + file) {
+        Some((text, whole)) => guides.push(base_codec::json_obj([("file", base_codec::json_str(file)), ("text", base_codec::json_str(text)), ("whole", base_codec::json_bool(whole))]))
+        None => ()
+      }
+    }
+    if guides.length() > 0 { kept.push(("guides", base_codec::json_arr(guides))) }
+    let skills = preset_skills_linked(workspace, path, linked)
+    if skills.length() > 0 { kept.push(("skills", base_codec::json_arr(skills))) }
+    dirs.push(base_codec::json_obj(kept))
+  }
+  let fields : Array[(String, base_codec::Json)] = match copy { Obj(fs) => fs.copy(); _ => return false }
+  base_codec::json_obj_set(fields, "dirs", base_codec::json_arr(dirs))
+  station_sys::write_file_atomic(workspace + "/" + PRESET_COPY_FILE, (js_json::stringify_pretty(js_json::jval_from_json(base_codec::json_obj(fields))) + "\n").to_bytes())
+}
+
+fn preset_skills_linked(workspace : String, dir : String, linked : Map[String, Bool]) -> Array[base_codec::Json] {
+  let skills : Array[base_codec::Json] = []
+  for home in PRESET_SKILL_HOMES {
+    let names = station_sys::read_dir(dir + "/" + home).unwrap_or([])
+    names.sort()
+    for n in names {
+      let from = dir + "/" + home + "/" + n
+      if station_sys::stat_raw_err(from + "/SKILL.md").is_err() { continue }
+      let name = if linked.contains(n) { nodepath::basename(path_sep(station_sys::os_name()), dir) + "-" + n } else { n }
+      if linked.contains(name) { continue }
+      linked.set(name, true)
+      skills.push(base_codec::json_str(name))
+      for to in PRESET_SKILL_HOMES {
+        let _ = station_sys::mkdir_p(workspace + "/" + to)
+        let _ = station_sys::symlink(from, workspace + "/" + to + "/" + name, is_dir=true)
+      }
+    }
+  }
+  skills
+}
+
+/// A folder's instruction file as a chat is told it: its first PRESET_GUIDE_MOST bytes, and whether that is all of it.
+fn preset_guide_of(path : String) -> Option[(String, Bool)] {
+  // (one byte more read, to tell whether that is all)
+  let raw = match read_file_head(path, (PRESET_GUIDE_MOST + 1).to_int64()) { Ok(b) => b; Err(_) => return None }
+  if raw.length() <= PRESET_GUIDE_MOST { return Some((raw.to_string().trim(), true)) }
+  // (never cut inside a character)
+  let mut cut = PRESET_GUIDE_MOST
+  while cut > 0 && (raw[cut].to_int() & 0xC0) == 0x80 { cut = cut - 1 }
+  Some((raw.slice(0, cut).to_string().trim(), false))
+}
+
+/// The stations (ids) preset `p` opens its chats on; none: any.
+fn preset_stations_bound(p : base_codec::Json) -> Array[String] {
+  let one = field(p, "station").trim()
+  let out : Array[String] = []
+  for s in if one != "" { [one] } else { string_items(prop(p, "stations")) } {
+    let t = s.trim()
+    if t != "" { out.push(station_id_of(t)) }
+  }
+  out
+}
+
+/// Why a chat of preset `p` is not opened on station `target`, by an agent's chat_create.
+fn preset_station_refusal(p : base_codec::Json, target : String) -> Option[String] {
+  let bound = preset_stations_bound(p)
+  if bound.length() == 0 || target == "" || bound.contains(target) { return None }
+  Some("the preset " + field(p, "name") + " opens its chats only on station" + (if bound.length() > 1 { "s" } else { "" }) + " " + bound.join(", ") + ": name one of them as station")
+}
+
+/// chat_create's arguments with the one station its preset opens its chats on, where they name none.
+fn with_preset_station(args : base_codec::Json, find_preset : (String) -> Option[base_codec::Json]) -> base_codec::Json {
+  let named = field(args, "preset").trim()
+  if named == "" || field(args, "station").trim() != "" { return args }
+  let bound = match find_preset(named) { Some(p) => preset_stations_bound(p); None => return args }
+  if bound.length() != 1 { return args }
+  let fields : Array[(String, base_codec::Json)] = match args { Obj(fs) => fs.copy(); _ => return args }
+  base_codec::json_obj_set(fields, "station", base_codec::json_str(bound[0]))
+  base_codec::json_obj(fields)
+}
+
+/// Preset `p` of this station (`here`, its id) as a chat on another station `there` is opened with: each folder said to
+/// be where it is, unless that is `there`, and what it binds the chat to with it. `name_of`: a station as this one knows it.
+fn preset_copy_for(p : base_codec::Json, here : String, there : String, name_of : (String) -> String) -> base_codec::Json {
+  let dirs : Array[base_codec::Json] = []
+  for d in values(prop(p, "dirs")) {
+    let path = field(d, "path")
+    if path == "" { continue }
+    let at = station_id_of(field(d, "station"))
+    let elsewhere = if field(d, "elsewhere") != "" { field(d, "elsewhere") }
+    else if at == "" || at == here { here }
+    else if at == there { "" }
+    else { preset_dir_station_name(d, name_of) }
+    let out : Array[(String, base_codec::Json)] = [("path", base_codec::json_str(path)), ("repo", nullable_text(field(d, "repo")))]
+    if elsewhere != "" { out.push(("elsewhere", base_codec::json_str(elsewhere))) }
+    dirs.push(base_codec::json_obj(out))
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(field(p, "id"))), ("name", prop(p, "name")), ("dirs", base_codec::json_arr(dirs)),
+    ("instructions", base_codec::json_str(field(p, "instructions"))),
+  ]
+  if prop(p, "model") is Obj(_) { fields.push(("model", prop(p, "model"))) }
+  let bound = preset_stations_bound(p)
+  if bound.length() > 0 {
+    let ids : Array[base_codec::Json] = []
+    for s in bound { ids.push(base_codec::json_str(s)) }
+    fields.push(("stations", base_codec::json_arr(ids)))
+  }
+  base_codec::json_obj(fields)
+}
+
+/// The name a folder's station is told by: as this station knows it, else as an app from before said it, else its id.
+fn preset_dir_station_name(d : base_codec::Json, name_of : (String) -> String) -> String {
+  let id = station_id_of(field(d, "station"))
+  let known = name_of(id)
+  if known != "" && known != id { return known }
+  match field(d, "stationName").trim() { "" => id; said => said }
+}
+
+/// Preset `p` of this station, each folder's station named as `preset_dir_station_name` names it.
+fn preset_dirs_named(p : base_codec::Json, name_of : (String) -> String) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = match p { Obj(fs) => fs.copy(); _ => return p }
+  let dirs : Array[base_codec::Json] = []
+  for d in values(prop(p, "dirs")) {
+    match d {
+      Obj(fs) if field(d, "station") != "" => {
+        let named = fs.copy()
+        base_codec::json_obj_set(named, "stationName", base_codec::json_str(preset_dir_station_name(d, name_of)))
+        dirs.push(base_codec::json_obj(named))
+      }
+      _ => dirs.push(d)
+    }
+  }
+  base_codec::json_obj_set(fields, "dirs", base_codec::json_arr(dirs))
+  base_codec::json_obj(fields)
+}
+
+/// The accounts a preset's model configuration `pm` keeps its chats to (its `profiles`, else the one it names).
+fn preset_accounts(pm : base_codec::Json) -> Array[String] {
+  let many = string_items(prop(pm, "profiles"))
+  if many.length() > 0 { return many }
+  match field(pm, "profile") { "" => []; one => [one] }
+}
+
+/// The accounts chat `key` keeps to, kept with it (lifecycle.ts `createSession` `profiles`).
+fn keep_preset_accounts(t : sql_db::Db, key : String, pm : base_codec::Json) -> Result[Unit, sql_db::SqlError] {
+  let ids : Array[base_codec::Json] = []
+  for id in preset_accounts(pm) { ids.push(base_codec::json_str(id)) }
+  if ids.length() == 0 { return Ok(()) }
+  let _ = t.run("UPDATE sessions SET profiles=?2 WHERE key=?1", [base_codec::json_str(key), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids)))])?
+  Ok(())
+}
+
+/// The runtime a preset naming `model` and none runs (opened.ts `boundHere`): the first of workspace `ws` here that runs
+/// the model. `usual`: where this station has no account to tell by.
+fn preset_model_runtime(cfg : base_codec::Json, statuses : Map[String, (base_codec::Json, base_codec::Json)], name : String, model : String, ws : String, home : String, usual : String) -> Result[String, sql_db::SqlError] {
+  if model == "" || values(prop(cfg, "profiles")).length() == 0 { return Ok(usual) }
+  for c in model_candidates(cfg, optional(ws), optional(home), statuses, None) {
+    if c.model is Some(m) && station_sessions::same_model(m, model) { return Ok(c.runtime) }
+  }
+  Err(reject("the preset " + name + " runs " + model + ", which no account on the station it is opened on runs"))
+}

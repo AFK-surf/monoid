@@ -101,13 +101,19 @@ test "owed_ends: a failed turn keeps its error, and its chat is told of it once"
 test "owed_ends: a turn that begins meanwhile waits for nothing and ends the one before it as it ended" (w : World) {
   station_sys::set_world(w)
   let r = owe_rig("owed-next")
+  let clock = [61000L]
+  let heard = spans_heard(r.owner, r.engine, clock)
+  r.owner.failover.spans.turn_started("s", "t", "claude", "", 1000L)
   r.ends(None, 61000L)
+  clock[0] = 70000L
   debug_assert(r.engine.start_turn_for(70000L, "t2", base_codec::json_str("s"), "input", base_codec::json_null()).is_ok())
   debug_assert(r.turn("t") == "completed/all_done/61000", "not cut off: " + r.turn("t"))
   debug_assert(r.turn("t2") == "//open", "the new one runs: " + r.turn("t2"))
+  r.owner.failover.spans.turn_started("s", "t2", "claude", "", 70000L)
   settle_owed_ends(None, r.engine, r.db, r.owner, 20000L)
   settle_owed_ends(None, r.engine, r.db, r.owner, 90000L)
   debug_assert(r.told.join(",") == "t:all_done", "told once: " + r.told.join(","))
+  debug_assert(heard.length() == 1 && num_of(heard[0], "endMs") == 61000L, "its span, once, as long as it was: " + base_codec::json_stringify(base_codec::json_arr(heard)))
   debug_assert(r.turn("t2") == "//open" && ot_said(r.db, "SELECT CAST(running AS TEXT) AS said FROM sessions WHERE key='s'") == "1", "nothing ends the new one")
   r.close()
 }

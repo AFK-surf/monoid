@@ -29,7 +29,7 @@ fn overloaded_wait(
   let _ = engine.store("setWaitFor", [base_codec::json_str(run.turn), base_codec::json_str(net_words(w_opt, owner.data, "station.wait.overloaded")), base_codec::json_bool(false)])
   owner.release_slot(key)
   let tag = if error_msg != "" { "overloaded: " + error_msg } else { "overloaded: server_overloaded" }
-  let _ = schedule_overloaded_wait(engine, owner, key, run.turn, now_ms, now_mono_ms, secs, tag)
+  let _ = schedule_overloaded_wait(engine, owner, key, run.turn, now_ms, now_mono_ms, secs, unread_detail(owner, key, run, tag))
   // (messages it never read are held until that wait is over, then given again: `fire_due_waiting`)
   fail_unread(w_opt, db, owner, key, run)
   keep_start(db, owner, key, run)

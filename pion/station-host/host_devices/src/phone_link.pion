@@ -228,7 +228,6 @@ fn push_phone_state_locked(
   let ev = adb_proto::AdbStateEvent::{ serial: ph.serial, adb: adb_state, message: message, screens: ph.state.screens }
   ph.state = ev
   ph.link.version = ph.link.version + 1L
-  tell_phones_changed(event_subs, ph.workspace)
   if !ph.link.state_wake_released {
     ph.state_queue.with_lock(fn(q) {
       q.push(own_str(ev.to_json()))
@@ -327,7 +326,6 @@ fn tick_phone_links(
         if !ph.link.state_wake_released { ph.state_wake.stop(); retired_phones.set(ph.offer_id, ph) }
         let _ = phones.remove(k)
         notify_phone_link_change(store, event_subs, ph.owner_email, ph.workspace, "off", now_ms)
-        tell_phones_changed(event_subs, ph.workspace)
       }
       None => ()
     }
@@ -441,7 +439,6 @@ fn teardown_workspace_phones(
         if !ph.link.state_wake_released { ph.state_wake.stop(); retired_phones.set(ph.offer_id, ph) }
         let _ = phones.remove(k)
         notify_phone_link_change(store, event_subs, ph.owner_email, ph.workspace, "off", now_ms)
-        tell_phones_changed(event_subs, ph.workspace)
       }
       None => ()
     }
@@ -758,8 +755,6 @@ fn handle_share_phone_reverse(
     run_phone_share_connection(w, conn_fd, is_share, saw_fin, spawn_init_json, state_wake, state_queue, share_token, online_ch, alive, actor_mailbox, spawn_key, offer_id)
   })
   if online_ch.recv() == Some(true) {
-    // (lent: the members' list shows it now, whatever becomes of its link, adb/module.ts `stated`)
-    tell_phones_changed(event_subs, workspace)
     if should_spawn_probe {
       spawn_phone_connect_probe(w, s, actor_mailbox, tcp_asked, product, entry)
     }

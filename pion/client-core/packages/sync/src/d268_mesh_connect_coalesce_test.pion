@@ -35,7 +35,7 @@ fn mc_fixture(held : Bool, lock : Bool = false) -> (LfNet, MeshStationTransport,
       MeshLockCarry::{
         entries: [],
         person: None,
-        ordinary_lock: Some(MeshLockRetry::{ root: "", live: true, moved: false, approved: false }),
+        ordinary_lock: Some(MeshLockRetry::{ root: "", live: true, off: false, moved: false, approved: false }),
         cloud_origin: "",
         refusal_context: None,
       }
