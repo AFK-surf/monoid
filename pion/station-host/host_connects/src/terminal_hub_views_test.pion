@@ -1,3 +1,8 @@
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "station_sys"
+
 test "a view is behind by what it holds apart from the screen it was last given" {
   let max = HUB_TEST_VIEW_BOUND
   // no screen given: past the bound is behind
@@ -180,4 +185,159 @@ test "a looking view not taking its frames is let go at its first frame once pas
   debug_assert(given == HUB_TEST_VIEW_BOUND / frame.length() + 1, "given up to the first frame past 1 MiB")
   send_view_nb(t, v, frame)
   debug_assert(host_runtime::cancelled(v.evict_tok) && !v.lagging, "let go, not kept behind")
+}
+
+fn hub_test_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("terminal_hub_views_test: " + msg)
+  }
+}
+
+fn hub_test_live_count(cmds : Channel[HubCmd]) -> Int {
+  let ch : Channel[Int] = Channel::new(1)
+  hub_test_must(cmds.send(HubCmd::LiveCount(ch)), "send LiveCount")
+  ch.recv().unwrap_or(-1)
+}
+
+fn hub_test_reserve(cmds : Channel[HubCmd]) -> Result[String, (Int, String)] {
+  let ch : Channel[Result[String, (Int, String)]] = Channel::new(1)
+  hub_test_must(cmds.send(HubCmd::ReserveNew(ch)), "send ReserveNew")
+  match ch.recv() {
+    Some(r) => r
+    None => panic("ReserveNew channel closed")
+  }
+}
+
+fn hub_test_commit_one(
+  cmds : Channel[HubCmd],
+  id : String,
+  peers : Array[Int],
+  boxes : Array[host_runtime::Mailbox[String]],
+) -> Unit {
+  let (hub_fd, peer_fd) = match host_mesh::open_duplex_socketpair() {
+    Ok(p) => p
+    Err(e) => panic("socketpair: " + e)
+  }
+  peers.push(peer_fd)
+  let out_res : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(TERM_VIEW_MAILBOX_CAP)
+  let out_box = match out_res {
+    Ok(b) => b
+    Err(e) => panic("mailbox: " + e)
+  }
+  boxes.push(out_box)
+  let ch : Channel[Result[(Int, String, Mutex[TermInCredit]), (Int, String)]] = Channel::new(1)
+  let cmd = HubCmd::CommitNew(
+    own_str(id),
+    "ws-test",
+    "alice",
+    "",
+    "/tmp",
+    None,
+    80,
+    24,
+    true,
+    false,
+    hub_fd,
+    0,
+    0,
+    out_box,
+    AtomicInt::new(0),
+    AtomicInt::new(0),
+    host_runtime::CancelToken::new(),
+    ch,
+  )
+  hub_test_must(cmds.send(cmd), "send CommitNew")
+  match ch.recv() {
+    Some(Ok(_)) => ()
+    Some(Err((code, msg))) => panic("CommitNew failed " + code.to_string() + ": " + msg)
+    None => panic("CommitNew channel closed")
+  }
+}
+
+test "count_live_terminals excludes detached and ended terminals" {
+  let terms : Map[String, ManagedTerminal] = Map::new()
+  let t_live = hub_test_terminal([hub_test_view(1, false)], 1)
+  let t_ended = hub_test_terminal([hub_test_view(2, false)], 2)
+  t_ended.ended = true
+  let t_detached = hub_test_terminal([hub_test_view(3, false)], 3)
+  t_detached.detached = true
+  terms.set("term-live", t_live)
+  terms.set("term-ended", t_ended)
+  terms.set("term-detached", t_detached)
+  hub_test_must(count_live_terminals(terms) == 1, "only non-ended, non-detached terminal counts as live")
+  t_live.detached = true
+  hub_test_must(count_live_terminals(terms) == 0, "detaching the last live terminal leaves count 0")
+}
+
+test "detached terminal with an attached view drops out of LiveCount, open_terminals, and TERM_MOST" (w : World) {
+  station_sys::set_world(w)
+  let data_dir = station_sys::tmpdir() + "/term-hub-detach-" + getpid().to_string() + "-" + station_sys::random_hex(4).unwrap_or("0") + "-" + clock_monotonic_us().to_string()
+  hub_test_must(station_sys::mkdir_p(data_dir), "mkdir data_dir")
+  let hub_cmds : Channel[HubCmd] = Channel::new(64)
+  let hub_ready : Channel[Unit] = Channel::new(1)
+  let open_terminals = AtomicInt::new(0)
+  let peers : Array[Int] = []
+  let boxes : Array[host_runtime::Mailbox[String]] = []
+  scope(w, fn(s : Scope) -> Unit {
+    let pump_cmds = hub_cmds
+    let pump_dir = own_str(data_dir)
+    spawn(s, fn() -> Unit {
+      run_terminals_hub_pump(w, pump_cmds, pump_dir, hub_ready, open_terminals)
+    })
+    let _ = hub_ready.recv()
+    hub_test_must(open_terminals.load() == 0 && hub_test_live_count(hub_cmds) == 0, "starts at zero live terminals")
+
+    // 1. Single terminal detaches while its view is still attached.
+    let first_id = match hub_test_reserve(hub_cmds) {
+      Ok(id) => id
+      Err((c, m)) => panic("reserve first: " + c.to_string() + ": " + m)
+    }
+    hub_test_commit_one(hub_cmds, first_id, peers, boxes)
+    hub_test_must(open_terminals.load() == 1 && hub_test_live_count(hub_cmds) == 1, "one live terminal after commit")
+
+    let dack : Channel[Unit] = Channel::new(1)
+    hub_test_must(hub_cmds.send(HubCmd::RunnerDetached(own_str(first_id), dack)), "send RunnerDetached")
+    let _ = dack.recv()
+    hub_test_must(hub_test_live_count(hub_cmds) == 0, "detached terminal excluded from LiveCount while view stays attached")
+    hub_test_must(open_terminals.load() == 0, "open_terminals drops to 0 immediately on RunnerDetached")
+
+    let kch : Channel[Int] = Channel::new(1)
+    hub_test_must(hub_cmds.send(HubCmd::KillAll(kch)), "send KillAll")
+    hub_test_must(kch.recv().unwrap_or(-1) == 0, "KillAll skips detached terminal")
+
+    // 2. Fill all TERM_MOST slots with live terminals (first_id is still detached in terms with an attached view).
+    let live_ids : Array[String] = []
+    for _ in 0..<TERM_MOST {
+      let id = match hub_test_reserve(hub_cmds) {
+        Ok(id) => id
+        Err((c, m)) => panic("reserve within TERM_MOST failed: " + c.to_string() + ": " + m)
+      }
+      hub_test_commit_one(hub_cmds, id, peers, boxes)
+      live_ids.push(id)
+    }
+    hub_test_must(open_terminals.load() == TERM_MOST && hub_test_live_count(hub_cmds) == TERM_MOST, "all TERM_MOST slots filled")
+    match hub_test_reserve(hub_cmds) {
+      Err((429, _)) => ()
+      _ => panic("expected 429 at TERM_MOST")
+    }
+
+    // Detaching one live terminal frees a TERM_MOST slot immediately even while its view remains attached.
+    let dack2 : Channel[Unit] = Channel::new(1)
+    hub_test_must(hub_cmds.send(HubCmd::RunnerDetached(own_str(live_ids[0]), dack2)), "detach one of TERM_MOST")
+    let _ = dack2.recv()
+    hub_test_must(hub_test_live_count(hub_cmds) == TERM_MOST - 1 && open_terminals.load() == TERM_MOST - 1, "count drops by 1 after detach")
+    let extra_id = match hub_test_reserve(hub_cmds) {
+      Ok(id) => id
+      Err((c, m)) => panic("reserve after detach should succeed: " + c.to_string() + ": " + m)
+    }
+    let _ = hub_cmds.send(HubCmd::CancelReserve(extra_id))
+
+    hub_cmds.close()
+    for pfd in peers { let _ = hc_terminal_close(pfd) }
+  })
+  for b in boxes {
+    b.stop()
+    b.release(w)
+  }
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), data_dir)
 }
