@@ -191,7 +191,7 @@ pub fn ManagedMcp::start(w : World, s : Scope, data : String, plane : Option[hos
       spawn(s, fn() -> Unit { host_mesh::owner_thread("managed_mcp_rosters", fn() -> Unit {
         while m.roster_latch.wait() {
           if m.running.load() == 0 { break }
-          let _ = m.input.send(McpTold::PeersSync)
+          if !m.input.send(McpTold::PeersSync) { break }
         }
       }) })
     }
@@ -219,7 +219,8 @@ pub fn ManagedMcp::stop(self : ManagedMcp) -> Unit {
   host_runtime::cancel(self.stop)
   match self.refresh { Some(pool) => pool.cancel_all(); None => () }
   self.roster_latch.close()
-  let _ = self.input.send(McpTold::Halt)
+  // Close the bounded inbox instead of sending Halt so stop never blocks when full and exiting workers unblock.
+  self.input.close()
   self.peers.close()
 }
 
@@ -301,9 +302,10 @@ pub fn ManagedMcp::reload(self : ManagedMcp, w : World, name : String) -> Unit {
 
 fn ManagedMcp::run(self : ManagedMcp, w : World, workers : Scope) -> Unit {
   let mut seen = ""
-  while true {
+  while self.running.load() != 0 {
     let wait = self.next_retry(clock_now_ms(w))
     let got = if wait < 0L { match self.input.recv() { Some(m) => Ok(Some(m)); None => Ok(None) } } else { self.input.recv_timeout(wait) }
+    if self.running.load() == 0 { break }
     match got {
       Ok(None) | Ok(Some(Halt)) => break
       Err(_) => ()
@@ -358,9 +360,12 @@ fn ManagedMcp::run(self : ManagedMcp, w : World, workers : Scope) -> Unit {
       Ok(Some(Exited(name, gen, why))) => self.failed(w, name, gen, why)
       Ok(Some(Wake)) => ()
     }
+    if self.running.load() == 0 { break }
     self.retry_due(w, workers)
     seen = self.mark_view(seen)
   }
+  self.running.store(0)
+  self.input.close()
   let closing : Array[HttpMcp] = []
   self.slots.with_lock(fn(held) {
     for name in held.keys() { match held.get(name) { Some(slot) => { let _ = self.teardown(slot, closing) }; None => () } }

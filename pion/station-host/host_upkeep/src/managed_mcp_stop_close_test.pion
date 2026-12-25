@@ -1,0 +1,203 @@
+import "base_codec"
+import "station_tools"
+
+fn stop_close_slot(name : String, asks : Channel[StdioAsk]) -> Slot {
+  Slot::{
+    name: name,
+    cfg_raw: "{\"type\":\"stdio\",\"command\":\"/usr/bin/env\"}",
+    workspace: None,
+    enabled: true,
+    shared: false,
+    key: "k-" + name,
+    status: "ready",
+    tools_raw: "[]",
+    tools_truncated: false,
+    error: None,
+    failures: 0,
+    connected_at: 0L,
+    gen: 1,
+    retry_at: 0L,
+    stdio: Some(asks),
+    http: None,
+    sse: None,
+  }
+}
+
+fn stop_close_dyn_cfg() -> station_tools::ManagedServerConfig {
+  station_tools::ManagedServerConfig::{
+    transport: station_tools::ManagedTransport::Http,
+    command: "",
+    args: [],
+    env: [],
+    url: "https://example.invalid/mcp",
+    headers: [],
+    enabled: true,
+    shared: false,
+    managed: false,
+    auth: "",
+    auth_scope: "",
+  }
+}
+
+test "managed MCP: stop closes bounded input so >16 exiting workers finish scope join" (w : World) {
+  let m = snap_manager("")
+  let worker_count = 20
+  let started : Channel[Bool] = Channel::new(worker_count)
+  let finished : Channel[Bool] = Channel::new(1)
+  let mut completed = false
+
+  scope(w, fn(outer : Scope) -> Unit {
+    spawn(outer, fn() -> Unit {
+      scope(w, fn(workers : Scope) -> Unit {
+        let mut i = 0
+        while i < worker_count {
+          let name = "srv-" + i.to_string()
+          let asks : Channel[StdioAsk] = Channel::new(0)
+          m.slots.with_lock(fn(held) { held.set(name, stop_close_slot(name, asks)) })
+          let told = m.input
+          spawn(workers, fn() -> Unit {
+            let _ = started.send(true)
+            let _ = asks.recv()
+            let _ = told.send(McpTold::Exited(name, 1, "closed"))
+          })
+          i += 1
+        }
+        m.run(w, workers)
+      })
+      let _ = finished.send(true)
+    })
+
+    let mut seen = 0
+    while seen < worker_count {
+      debug_assert(started.recv() == Some(true), "worker started")
+      seen += 1
+    }
+
+    m.stop()
+    completed = finished.recv_timeout(2000L) is Ok(Some(true))
+    if !completed {
+      m.input.close()
+      let _ = finished.recv_timeout(2000L)
+    }
+  })
+
+  debug_assert(completed, "stop must close self.input so >16 exiting workers do not deadlock scope join")
+  debug_assert(m.input.try_send(McpTold::Wake) is Ok(false), "self.input stays closed after stop")
+}
+
+test "managed MCP: direct Halt closes bounded input before teardown so >16 exiting workers finish scope join" (w : World) {
+  let m = snap_manager("")
+  let worker_count = 20
+  let started : Channel[Bool] = Channel::new(worker_count)
+  let finished : Channel[Bool] = Channel::new(1)
+  let mut completed = false
+
+  scope(w, fn(outer : Scope) -> Unit {
+    spawn(outer, fn() -> Unit {
+      scope(w, fn(workers : Scope) -> Unit {
+        let mut i = 0
+        while i < worker_count {
+          let name = "halt-srv-" + i.to_string()
+          let asks : Channel[StdioAsk] = Channel::new(0)
+          m.slots.with_lock(fn(held) { held.set(name, stop_close_slot(name, asks)) })
+          let told = m.input
+          spawn(workers, fn() -> Unit {
+            let _ = started.send(true)
+            let _ = asks.recv()
+            let _ = told.send(McpTold::Exited(name, 1, "closed"))
+          })
+          i += 1
+        }
+        m.run(w, workers)
+      })
+      let _ = finished.send(true)
+    })
+
+    let mut seen = 0
+    while seen < worker_count {
+      debug_assert(started.recv() == Some(true), "worker started")
+      seen += 1
+    }
+
+    debug_assert(m.input.send(McpTold::Halt), "send Halt")
+    completed = finished.recv_timeout(2000L) is Ok(Some(true))
+    if !completed {
+      m.input.close()
+      let _ = finished.recv_timeout(2000L)
+    }
+  })
+
+  debug_assert(completed, "run must close self.input before teardown when halting directly")
+  debug_assert(m.running.load() == 0, "running flag cleared on Halt exit")
+  debug_assert(m.input.try_send(McpTold::Wake) is Ok(false), "self.input stays closed after Halt exit")
+}
+
+test "managed MCP: stop on a full input queue returns without blocking and skips stale buffered messages" (w : World) {
+  let m = snap_manager("")
+  let asks : Channel[StdioAsk] = Channel::new(0)
+  m.slots.with_lock(fn(held) { held.set("stale", stop_close_slot("stale", asks)) })
+  let stale_tools = "[{\"name\":\"ping\",\"description\":\"p\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]"
+  let mut filled = 0
+  while filled < 16 {
+    debug_assert(m.input.try_send(McpTold::Ready("stale", 1, stale_tools, false)) is Ok(true), "fill bounded input slot " + filled.to_string())
+    filled += 1
+  }
+  debug_assert(m.input.try_send(McpTold::Sync) is Err(()), "bounded input is full at 16")
+
+  let stop_done : Channel[Bool] = Channel::new(1)
+  let mut stop_ok = false
+  scope(w, fn(outer : Scope) -> Unit {
+    spawn(outer, fn() -> Unit {
+      m.stop()
+      let _ = stop_done.send(true)
+    })
+    stop_ok = stop_done.recv_timeout(2000L) is Ok(Some(true))
+    if !stop_ok {
+      m.input.close()
+      let _ = stop_done.recv_timeout(2000L)
+    }
+  })
+  debug_assert(stop_ok, "stop must not block when self.input is already full")
+
+  // Idempotent second stop, plus `run` seeing a closed full inbox exits immediately without draining stale messages.
+  m.stop()
+  let run_done : Channel[Bool] = Channel::new(1)
+  let mut run_ok = false
+  scope(w, fn(outer : Scope) -> Unit {
+    spawn(outer, fn() -> Unit {
+      scope(w, fn(workers : Scope) -> Unit { m.run(w, workers) })
+      let _ = run_done.send(true)
+    })
+    run_ok = run_done.recv_timeout(2000L) is Ok(Some(true))
+  })
+  debug_assert(run_ok, "run exits immediately when stopped even with buffered items")
+  let had_snapshot = m.local_snapshots.with_lock(fn(snaps) { snaps.contains("stale") })
+  debug_assert(!had_snapshot, "stale buffered Ready messages must not be processed after stop")
+}
+
+test "managed MCP: post-stop callers return without blocking after stop" (w : World) {
+  let mut callers_ok = false
+  scope(w, fn(s : Scope) -> Unit {
+    let m = ManagedMcp::start(w, s, "", None)
+    m.stop()
+    let callers_done : Channel[Bool] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      let mut i = 0
+      while i < 20 {
+        let key = "src-" + i.to_string()
+        m.config_changed()
+        m.set_dynamic(key, "dyn-" + i.to_string(), Some("ws-1"), stop_close_dyn_cfg())
+        m.clear_dynamic(key)
+        m.reload_with(Ok(base_codec::json_obj([])), "")
+        i += 1
+      }
+      let _ = callers_done.send(true)
+    })
+    callers_ok = callers_done.recv_timeout(2000L) is Ok(Some(true))
+    if !callers_ok {
+      m.input.close()
+      let _ = callers_done.recv_timeout(2000L)
+    }
+  })
+  debug_assert(callers_ok, "post-stop config_changed, set_dynamic, clear_dynamic, and reload_with must not block")
+}
