@@ -2728,14 +2728,23 @@ fn software_end_node(e : view::View, end : String, v : () -> Option[core_bus::Ty
 ///|
 /// What a piece of software's line ends in to do (update, install, repair, try again, go back): words in the accent's
 /// ink, as checking again under the list is, never a filled button that crowds the line's end beside its switch; a
-/// ring before its words while what it asked is on its way (`doing`), not pressed again while any of the station's
-/// software is (`busy`).
+/// spinner where its words were while what it asked is on its way (`doing`), quiet and not pressed while any other of the
+/// station's software is (`busy`).
 fn software_action_node(e : view::View, label : () -> String, press : () -> Unit, busy : () -> Bool, doing : () -> Bool) -> Unit {
   // (no room of its own round its words, as checking again has: its words end where the switches under and beside it do)
   sf::action_box_node(e, label, disabled=busy, fn(_) { press() }, fn(k) {
     sf::style_node(k, fn() { sw_switch_line() }, loc="src/sfpages/station_node.pion@stillfail")
-    k.show(doing, fn(s) { sf::spinner_node(s, size=sf::spinner_inline, loc="src/sfpages/station_node.pion@stillfail") |> ignore }, loc="src/sfpages/station_node.pion@stillfail")
-    sf::words_node(k, label, fn() { if sf::lit_node(k) && !busy() { sw_check_lit } else { sw_check_words } }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
+    let style = fn() {
+      if busy() && !doing() {
+        sw_check_words.then(ui::text_style(color=.Data(sf::off_ink())))
+      } else if sf::lit_node(k) && !doing() {
+        sw_check_lit
+      } else {
+        sw_check_words
+      }
+    }
+    let words = sf::words_node(k, label, style, loc="src/sfpages/station_node.pion@stillfail")
+    sf::words_at_work_node(k, words, doing, style, loc="src/sfpages/station_node.pion@stillfail")
   }, loc="src/sfpages/station_node.pion@stillfail")
   |> ignore
 }

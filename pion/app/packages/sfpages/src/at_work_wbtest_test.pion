@@ -1,0 +1,93 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// What is pressed on the pages, once asked: it turns where its words were, and what is beside it stays where it was; one
+// whose words say how it goes keeps them.
+
+///|
+/// What `make` makes in a phone's window, at rest.
+fn aw_case(make : (view::View) -> Unit) -> ui::Tester {
+  settings::reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let t = ui::Tester::new(fn(_c) { }, w=390.0, h=300.0, platform=2, loc="src/sfpages/at_work_wbtest_test.pion:20@stillfail")
+  t.check_looks(false)
+  ui::set_view_app(make, theme=sf::ui_theme_now)
+  t.draw()
+  t
+}
+
+///|
+/// `press` puts what says `label` in `t` to work: on every frame after it `places` as they were; then a spinner in the
+/// middle of where its words were, and none of them shown.
+fn aw_turns(t : ui::Tester, label : String, places : () -> Array[(Double, Double, Double, Double)], press : () -> Unit) -> Unit {
+  let at = places()
+  let (x, y, w, h) = collections::opt_unwrap(t.rect_of(label))
+  press()
+  let end = t.time() + ui::move_most_ms
+  while t.time() < end {
+    t.frame()
+    if places() != at { panic("\{label}: something moved as it was asked") }
+  }
+  let in_words = fn(px : Double, py : Double) { px > x && px < x + w && py > y && py < y + h }
+  if collections::arr_any(t.glyphs_shown(), fn(g) { in_words((g.0 + g.2) / 2.0, (g.1 + g.3) / 2.0) }) { panic("\{label}: at work, its words still show") }
+  if !collections::arr_any(t.drawn_arcs(), fn(a) { (a.6 & 0xFFL) > 0L && (a.0 - x - w / 2.0).abs() <= 0.5 && (a.1 - y - h / 2.0).abs() <= 0.5 }) { panic("\{label}: no spinner where its words were") }
+}
+
+///|
+test "what a piece of software's line does, asked: a spinner where its words were, all of both lines where they were; the other line's quiet, pressed by nothing" {
+  let asked = signals::signal("")
+  let calls : Array[String] = []
+  let lines = [("更新", "0.2.0"), ("安装", "0.3.0")]
+  let t = aw_case(fn(root) {
+    for line in lines {
+      let (label, version) = line
+      root.box(fn(row) {
+        row.row(.Is(true), loc="src/sfpages/at_work_wbtest_test.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/at_work_wbtest_test.pion@stillfail") |> ignore
+        software_action_node(row, fn() { label }, fn() { calls.push(label); asked.set(label) }, fn() { asked.get() != "" }, fn() { asked.get() == label })
+        sf::words_node(row, fn() { version }, fn() { sw_newer }, loc="src/sfpages/at_work_wbtest_test.pion@stillfail") |> ignore
+      }, loc="src/sfpages/at_work_wbtest_test.pion@stillfail")
+      |> ignore
+    }
+  })
+  let places = fn() { collections::arr_concat(collections::arr_map(lines, fn(l) { t.get(.Button, label=l.0).rect }), collections::arr_map(lines, fn(l) { collections::opt_unwrap(t.rect_of(l.1)) })) }
+  aw_turns(t, "更新", places, fn() { t.click(.Button, label="更新") })
+  let (_, y, _, _) = t.get(.Button, label="安装").rect
+  if !(collections::arr_iter(t.drawn_glyphs()).find_first(fn(g) { g.1 >= y }) is Some((_, _, ink)) && ink == sf::off_ink()) { panic("the other line's words not quiet") }
+  t.click(.Button, label="安装")
+  t.click(.Button, label="更新")
+  if calls != ["更新"] { panic("asked: " + calls.join("|")) }
+}
+
+///|
+test "停止 of a move says 正在停止… from its press on, its spinner before the words; asked once" {
+  let asked = signals::signal("")
+  let calls : Array[String] = []
+  let no = fn() { false }
+  let t = aw_case(fn(root) { move_controls(root, fn() { true }, no, no, no, fn(op) { calls.push(op); asked.set(op) }, fn(op) { asked.get() == op }) })
+  t.click(.Button, label="停止")
+  t.run_for(ui::move_most_ms)
+  let (bx, _, _, _) = t.get(.Button, label="正在停止…").rect
+  let (x, y, _, h) = collections::opt_unwrap(t.rect_of("正在停止…"))
+  if !collections::arr_any(t.drawn_arcs(), fn(a) { a.0 > bx && a.0 < x && (a.1 - y - h / 2.0).abs() <= 0.5 }) { panic("no spinner before its words") }
+  t.click(.Button, label="正在停止…")
+  if calls != ["move.stop"] { panic("asked: " + calls.join("|")) }
+}
+
+///|
+test "取消 of a sign-in being filled in, in Comma's look, asked: a spinner where its words were, 正在登录 beside it with its words where it was" {
+  let filling = signin_post_with(more=collections::ordered_map_from_array([("status", codec::Json::String("filling"))]))
+  let t = card_new(760.0, signin_src(), fn() { filling }, begun=fn() {
+    (signin_host(.NoManager))()
+    sf::set_comma_look(true)
+  })
+  t.run_for(ui::move_most_ms)
+  aw_turns(t, "取消", fn() { [t.get(.Button, label="取消").rect, t.get(.Button, label="正在登录").rect, collections::opt_unwrap(t.rect_of("正在登录"))] }, fn() { t.click(.Button, label="取消") })
+  sf::set_comma_look(false)
+}

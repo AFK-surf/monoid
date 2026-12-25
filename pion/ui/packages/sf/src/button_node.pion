@@ -8,20 +8,26 @@ import "ui"
 import "view"
 
 // The library's button (button's) as a node of the window's tree, made once: its ground the tone's, a step towards the
-// page or the hover's where the hand is on it (dur_ms, eased out, from the moment that changed); faded while it cannot
-// be pressed; at work, a spinner's room opening before its words (a Move as far as that room) and the spinner turning
-// in it, coming in as it opens; its words changed, its ground and its words going together to where they are laid out
-// (moves_for: the same cause, one length). All of that is its look, over Invar's headless button (@headless.button),
-// whose it is that it is read out a button, pressed where it is laid out and by the keyboard, and when it is neither.
+// page or the hover's where the hand is on it (dur_ms, eased out, from the moment that changed); its words quiet while it
+// cannot be pressed, a solid ground gone flat and pale with them; at work, a spinner turning where its words were, the
+// button as wide and as high as it was (words_at_work_node), or in its icon's place, or, where its words say how the work
+// goes, in a room opened before them (a Move as far as that room); its words changed, its ground and its words going
+// together to where they are laid out (moves_for: the same cause, one length). All of that is its look, over Invar's
+// headless button (@headless.button), whose it is that it is read out a button, pressed where it is laid out and by the
+// keyboard, and when it is neither.
 
 ///|
-/// The button in `parent`: `label` its words, `tone` its look, `busy` while what it does is under way (not pressed
-/// again, a spinner before its words), `disabled` while it cannot be pressed (faded), `across` as wide as what holds it
-/// gives (its words in its middle); `press` done as it is pressed. `done`: what it did is done (发布 → 发布中 → 已发布):
-/// a tick drawn by its stroke where the spinner turned, while it says so. With an `icon`, at work and done in the icon's
-/// own place, its words not moved (the icon giving way to the spinner, the spinner to the tick); without, in a room
-/// opened before its words as at work, kept open from at work to done, closed once neither. Pressed, its ground a step
-/// deeper than under the hand and the whole of it sunk a little, springing back as it is let go (@motion.press_feel):
+/// The button in `parent`: `label` its words, `tone` its look, `across` as wide as what holds it gives (its words in its
+/// middle); `press` done as it is pressed. `busy` while what it does is under way (not pressed again): a spinner in its
+/// words' ink where they were, the button as wide and as high as it was, so nothing beside it moves; with an `icon`, the
+/// spinner in the icon's own place and its words left as they are. `busy_words`: its words say how the work goes
+/// (正在安装, 42%), so they stay, the spinner in a room opened before them. `disabled` while it cannot be pressed: its
+/// words quiet whatever its tone (off_ink) and a solid ground the flat neutral fill, never the whole of it faded; at work
+/// it is not that, whatever `disabled` says. `done`: what it did is done (发布 → 发布中 → 已发布): a tick drawn by its
+/// stroke, while it says so, where its spinner was: in the icon's place, or with none in the room before its words, which
+/// stay at work too then.
+/// Pressed, its ground a step deeper than under the hand and the whole of it sunk a little, springing back as it is let
+/// go (@motion.press_feel):
 /// at rest and under the hand alone drawn exactly as it was. In a panel coming in its surface first, all of it
 /// (its ground, its icon, its spinner, its words) with the rest of what the panel holds: the panel's content's. Its
 /// words changing go to their place for that cause. `card_words`: in a card's foot corner, its words where the card's
@@ -37,19 +43,17 @@ import "view"
 /// (compact_button_height), a finger's as ever; a Ghost one's words quiet till the hand is on it.
 /// The node.
 
-pub fn button_node(parent : view::View, label : () -> String, press : () -> Unit, tone? : Tone, busy? : () -> Bool, disabled? : () -> Bool, across? : Bool, icon? : String, card_words? : Bool, default_on? : () -> Bool, on_night? : Bool, done? : () -> Bool, pad_x? : Double, min_width? : Double, wrap? : Bool, compact? : Bool, corner? : Double, loc~ : String = "") -> view::View {
+pub fn button_node(parent : view::View, label : () -> String, press : () -> Unit, tone? : Tone, busy? : () -> Bool, busy_words? : Bool, disabled? : () -> Bool, across? : Bool, icon? : String, card_words? : Bool, default_on? : () -> Bool, on_night? : Bool, done? : () -> Bool, pad_x? : Double, min_width? : Double, wrap? : Bool, compact? : Bool, corner? : Double, loc~ : String = "") -> view::View {
   let tone = match tone { Some(v) => v, None => Tone::Plain }
-  let busy = match busy { Some(v) => v, None => fn() { false } }
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
   let across = match across { Some(v) => v, None => false }
   let icon = match icon { Some(v) => v, None => "" }
   let card_words = match card_words { Some(v) => v, None => false }
   let on_night = match on_night { Some(v) => v, None => false }
-  let done = match done { Some(v) => v, None => fn() { false } }
   let wrap = match wrap { Some(v) => v, None => false }
   let compact = match compact { Some(v) => v, None => false }
 
-  button_by(loc=loc, parent, label, fn(_) { press() }, tone, busy, disabled, across, icon, card_words, default_on=default_on, on_night=on_night, done=done, pad_x?=pad_x, min_width?=min_width, wrap=wrap, compact=compact, corner?=corner)
+  button_by(loc=loc, parent, label, fn(_) { press() }, tone, disabled, across, icon, card_words, default_on=default_on, busy?=busy, busy_words?=busy_words, on_night=on_night, done?=done, pad_x?=pad_x, min_width?=min_width, wrap=wrap, compact=compact, corner?=corner)
 }
 
 ///|
@@ -60,13 +64,17 @@ pub fn button_opens_node(parent : view::View, label : () -> String, open : (view
   let tone = match tone { Some(v) => v, None => Tone::Plain }
   let icon = match icon { Some(v) => v, None => "" }
 
-  button_by(loc=loc, parent, label, open, tone, fn() { false }, fn() { false }, false, icon, false, default_on=Option::None)
+  button_by(loc=loc, parent, label, open, tone, fn() { false }, false, icon, false, default_on=Option::None)
 }
 
 ///|
 /// button_node's button, `press` given the button itself as it is pressed.
 
-fn button_by(parent : view::View, label : () -> String, press : (view::View) -> Unit, tone : Tone, busy : () -> Bool, disabled : () -> Bool, across : Bool, icon : String, card_words : Bool, default_on~ : Option[() -> Bool], on_night? : Bool, done? : () -> Bool, pad_x? : Double, min_width? : Double, wrap? : Bool, compact? : Bool, corner? : Double, loc~ : String = "") -> view::View {
+fn button_by(parent : view::View, label : () -> String, press : (view::View) -> Unit, tone : Tone, disabled : () -> Bool, across : Bool, icon : String, card_words : Bool, default_on~ : Option[() -> Bool], busy? : () -> Bool, busy_words? : Bool, on_night? : Bool, done? : () -> Bool, pad_x? : Double, min_width? : Double, wrap? : Bool, compact? : Bool, corner? : Double, loc~ : String = "") -> view::View {
+  // (one never at work, or never done, has nothing made for its spinner or its tick)
+  let (works, ticks) = (busy is Some(_), done is Some(_))
+  let busy = match busy { Some(x) => x, None => fn() { false } }
+  let busy_words = match busy_words { Some(x) => x, None => false }
   // (a stage in Comma's look is Comma's dialog, not the night: stage_comma_node)
   let on_night = match on_night { Some(x) => x && !comma_look_now(), None => false }
   let done = match done { Some(x) => x, None => fn() { false } }
@@ -74,6 +82,9 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
   let compact = match compact { Some(x) => x, None => false }
 
   let live = fn() { !disabled() && !busy() }
+  // (off: it cannot be pressed, and it is not at work, which its spinner says by itself: a caller holding every button
+  // of a row while one of them works holds that one too)
+  let off = fn() { disabled() && !busy() }
   let solid = tone == Tone::Primary || tone == .DangerSolid || tone == .Ink
   // (a primary button its layer's default where none is said: Enter in a dialog, a sheet or a panel (a modal layer's
   // alone, @view.Tree::default_of) that nothing with the focus takes presses it,
@@ -202,7 +213,7 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
       }
     }
   }
-  let looks = fn() {
+  let able_looks = fn() {
     // (its press's way followed whether or not it deepens: what deepens it is told as it goes down)
     let pressed_now = pressed()
     let pr = if deeper.v { pressed_now } else { 0.0 }
@@ -216,11 +227,30 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
       (over(g, deeper), if e == 0L { 0L } else { over(e, deeper) }, ink)
     }
   }
+  // (off, its words quiet whatever its tone; a solid one's ground gives way to the neutral fill, flat, thinned over what
+  // it stands on, where its words are read still; a quiet one's stays its own. A solid one's edge goes first: left over
+  // a ground already paler, it would ring it)
+  let offed = motion::NodeWay::new(if signals::untracked(off) { 1.0 } else { 0.0 })
+  let looks = fn() {
+    let (g, e, ink) = able_looks()
+    let k = offed.shown(parent)
+    if k <= 0.0 {
+      (g, e, ink)
+    } else {
+      let (fill, quiet) = if on_night { (stage_plain, alpha(share_ink, control_off_alpha)) } else { (theme().p.neutral_bg, off_ink()) }
+      let ink = mix_seen(quiet, k, ink)
+      if solid {
+        (mix_seen(fill, k, g), mix_seen(0L, dmin(1.0, k * 3.0), e), ink)
+      } else {
+        (g, e, ink)
+      }
+    }
+  }
   let body = fn(v : view::View, b : headless::Button) {
     v.focus_ring_theme(loc="src/controls/button_node.pion@ui") |> ignore
     // (the hand on it (the keyboard's focus shown on it, a pointer over it: which of the button's states light it is
     // this look's): how far its ground has gone towards its lit one; at work, how far its spinner is in and how far its
-    // room is open; done, how far its tick is drawn; how faded it is)
+    // room is open; done, how far its tick is drawn; how far it has gone to what it is while off)
     // (pressed, it is lit as under the hand (its ground eased there as ever), and sunk a little, springing back as it is
     // let go (@motion.press_feel); pressed where it was lit already (a mouse's click under the pointer, the keys'
     // focus on it), a step deeper too, where the hand's step alone had nothing left to show)
@@ -233,20 +263,23 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
       hand.put(if signals::untracked(lit) { 1.0 } else { 0.0 })
     }
     track_button_press(v, b, hand, deeper, fn() { if chrome { first_press.set(true) } })
+    // (at work with neither an icon, words of the work's own nor a tick to come after, its spinner where its words were:
+    // words_at_work_node; else before them)
+    let in_words = works && icon == "" && !busy_words && !ticks
+    let before = works && !in_words
     let turning = motion::NodeWay::new(if signals::untracked(busy) { 1.0 } else { 0.0 })
-    let marked = fn() { busy() || done() }
+    let marked = fn() { (before && busy()) || done() }
     let open = motion::NodeWay::new(if signals::untracked(marked) { 1.0 } else { 0.0 })
     // (its tick drawn by its stroke as it comes to be done; whole at once where it is done as it is made)
     let tick = motion::NodeWay::new(if signals::untracked(done) { 1.0 } else { 0.0 })
-    let seen = motion::NodeWay::new(if signals::untracked(disabled) { 0.45 } else { 1.0 })
     v.reacts(lit, fn(on) { hand.go_ms(v, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/button_node.pion@ui") })
     v.reacts(busy, fn(on) { turning.go_ms(v, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/button_node.pion@ui") })
     v.reacts(marked, fn(on) { if icon == "" { open.go(v, if on { 1.0 } else { 0.0 }, button_reshape, loc="src/controls/button_node.pion@ui") } else { open.go_ms(v, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/button_node.pion@ui") } })
     v.reacts(done, fn(on) { if on { tick.go_from(v, 0.0, 1.0, button_tick_in, loc="src/controls/button_node.pion@ui") } else { tick.go_ms(v, 0.0, dur_ms, loc="src/controls/button_node.pion@ui") } })
-    v.reacts(disabled, fn(off) { seen.go_ms(v, if off { 0.45 } else { 1.0 }, dur_ms, loc="src/controls/button_node.pion@ui") })
+    v.reacts(off, fn(on) { offed.go_ms(v, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/button_node.pion@ui") })
     // (pressed while it cannot be (not at work: a press then is on its way already), shaken where it is drawn: told
     // from a press that missed it, refused_shake)
-    refused_shake(v, fn() { disabled() && !busy() }, loc="src/controls/button_node.pion@ui")
+    refused_shake(v, off, loc="src/controls/button_node.pion@ui")
     let gap = fn() { if theme().touch { 8.0 } else { 6.0 } }
     let padx = match pad_x {
       Some(x) => x
@@ -257,7 +290,6 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     .row(.Is(true), loc="src/controls/button_node.pion@ui")
     .min_height(.Is(Some(height)), loc="src/controls/button_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/button_node.pion@ui")
-    .alpha(.By(fn() { seen.shown(v) }), loc="src/controls/button_node.pion@ui")
     |> ignore
     if !chrome {
       let own_r = match corner { Some(r) => r, None => if wrap { row_corner } else { height / 2.0 } }
@@ -313,25 +345,18 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     } else {
       v.lies_along(.Is(.Middle), loc="src/controls/button_node.pion@ui") |> ignore
     }
-    // (the spinner's ink and its ring, and the tick's: the words' where it is solid, the accent's where not)
-    let mark_ink = fn() {
-      let (_, _, ink) = looks()
-      if solid { ink } else { theme().p.accent }
-    }
-    let ring_ink = fn() {
-      let (_, _, ink) = looks()
-      if solid { alpha(ink, 0.3) } else { theme().p.line_strong }
-    }
-    // (a spinner in `room`, as far in as `shown` says: faded and grown from `about`, gone as the tick comes)
+    // (its words, its icon, its spinner and its tick in one ink; the spinner as big as its words)
+    let ink = fn() { looks().2 }
+    let words_size = signals::untracked(theme).t.ui
+    // (a spinner in the middle of `room`'s height, as far in as `shown` says: faded and grown from `about`, gone as the
+    // tick comes)
     let spinner_in = fn(room : view::View, shown : () -> Double, about : view::Pivot) {
-      spinner_shown_node(room, ring_ink, mark_ink, fn() { turning.shown(v) * (1.0 - tick.shown(v)) }, shown, about) |> ignore
+      spinner_shown_node(room, fn() { words_size }, ink, fn() { turning.shown(v) * (1.0 - tick.shown(v)) }, shown, about) |> ignore
     }
-    // (the tick in `room`, drawn by its stroke as far as its way has it)
+    // (the tick there, drawn by its stroke as far as its way has it)
     let tick_in = fn(room : view::View) {
-      room
-      .width(.Is(Some(button_icon)), loc="src/controls/button_node.pion@ui")
-      .height(.Is(Some(button_icon)), loc="src/controls/button_node.pion@ui")
-      .lines(.By(fn() { [paint::line(button_tick_points, width=button_tick_w, color=mark_ink(), upto=dmax(0.0, tick.shown(v)))] }), loc="src/controls/button_node.pion@ui")
+      mark_square_node(room)
+      .lines(.By(fn() { [paint::line(button_tick_points, width=button_tick_w, color=ink(), upto=dmax(0.0, tick.shown(v)))] }), loc="src/controls/button_node.pion@ui")
       |> ignore
     }
     // (its words changed: its ground from the shape it had, its leading mark and its words from where they were,
@@ -346,20 +371,26 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
         lv.keeps_held(.Is(true), loc="src/controls/button_node.pion@ui") |> ignore
       }
       if icon == "" {
-        // (the spinner's room before its words, while it is at work or done and till its room has closed after: as wide
-        // as it is open, the spinner growing from its start as it opens, the tick drawn where it turned; none of it, and
-        // nothing turning, at rest)
-        lv.show(fn() { marked() || open.shown(v) > 0.0 }, fn(room) {
-          spin_room_node(room, gap, fn() { open.shown(v) })
-          room.show(fn() { busy() || turning.shown(v) > 0.0 }, at_once=true, fn(o) {
-            o.over(.Is(true), loc="src/controls/button_node.pion@ui") |> ignore
-            spinner_in(o, fn() { open.shown(v) }, view::Pivot::At(0.0, 0.5))
+        // (a room before its words, while its words say how the work goes or it is done and till it has closed after: as
+        // wide as it is open, the spinner growing from its start as it opens, the tick drawn where it turned; none of
+        // it, and nothing turning, at rest)
+        if before || ticks {
+          lv.show(fn() { marked() || open.shown(v) > 0.0 }, fn(room) {
+            spin_room_node(room, fn() { theme().t.ui_line }, gap, fn() { open.shown(v) })
+            if before {
+              room.show(fn() { busy() || turning.shown(v) > 0.0 }, at_once=true, fn(o) {
+                o.over(.Is(true), loc="src/controls/button_node.pion@ui") |> ignore
+                spinner_in(o, fn() { open.shown(v) }, view::Pivot::At(0.0, 0.5))
+              }, loc="src/controls/button_node.pion@ui")
+            }
+            if ticks {
+              room.show(fn() { done() || tick.shown(v) > 0.0 }, at_once=true, fn(o) {
+                o.over(.Is(true), loc="src/controls/button_node.pion@ui") |> ignore
+                tick_in(o)
+              }, loc="src/controls/button_node.pion@ui")
+            }
           }, loc="src/controls/button_node.pion@ui")
-          room.show(fn() { done() || tick.shown(v) > 0.0 }, at_once=true, fn(o) {
-            o.over(.Is(true), loc="src/controls/button_node.pion@ui") |> ignore
-            tick_in(o)
-          }, loc="src/controls/button_node.pion@ui")
-        }, loc="src/controls/button_node.pion@ui")
+        }
       } else {
         // (its icon before its words: button's `icon`. At work the spinner takes its place, done the tick: in its own
         // room, the icon going as the spinner comes, never the two side by side (the user, 2026-11-14: 「这个怪怪的」, a
@@ -373,37 +404,44 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
           if wrap {
             room.height(.By(fn() { Some(ui::sp_at(room.words_scale(), theme().t.ui_line)) }), loc="src/controls/button_node.pion@ui") |> ignore
           }
-          icon_node(room, icon, button_icon, .By(fn() { looks().2 }), loc="src/controls/button_node.pion@ui")
+          icon_node(room, icon, button_icon, .By(ink), loc="src/controls/button_node.pion@ui")
           .margin(.Is((-ink_l, 0.0, -ink_r, 0.0)), loc="src/controls/button_node.pion@ui")
           .alpha(.By(fn() { seen_at(rest()) }), loc="src/controls/button_node.pion@ui")
           .scale(.By(rest), about=view::Pivot::At(0.5, 0.5), loc="src/controls/button_node.pion@ui")
           |> ignore
           room.box(fn(g) { g.width(.By(fn() { Some(gap()) }), loc="src/controls/button_node.pion@ui") |> ignore }, loc="src/controls/button_node.pion@ui") |> ignore
           // (over the icon's own square: the spinner and the tick, made while they show)
-          room.show(fn() { busy() || turning.shown(v) > 0.0 }, at_once=true, fn(o) {
-            o.over(.Is(true), loc="src/controls/button_node.pion@ui").margin(.Is((-ink_l, 0.0, 0.0, 0.0)), loc="src/controls/button_node.pion@ui") |> ignore
-            spinner_in(o, fn() { 1.0 - rest() }, view::Pivot::At(0.5, 0.5))
-          }, loc="src/controls/button_node.pion@ui")
-          room.show(fn() { done() || tick.shown(v) > 0.0 }, at_once=true, fn(o) {
-            o.over(.Is(true), loc="src/controls/button_node.pion@ui").margin(.Is((-ink_l, 0.0, 0.0, 0.0)), loc="src/controls/button_node.pion@ui") |> ignore
-            tick_in(o)
-          }, loc="src/controls/button_node.pion@ui")
+          if before {
+            room.show(fn() { busy() || turning.shown(v) > 0.0 }, at_once=true, fn(o) {
+              o.over(.Is(true), loc="src/controls/button_node.pion@ui").margin(.Is((-ink_l, 0.0, 0.0, 0.0)), loc="src/controls/button_node.pion@ui") |> ignore
+              spinner_in(o, fn() { 1.0 - rest() }, view::Pivot::At(0.5, 0.5))
+            }, loc="src/controls/button_node.pion@ui")
+          }
+          if ticks {
+            room.show(fn() { done() || tick.shown(v) > 0.0 }, at_once=true, fn(o) {
+              o.over(.Is(true), loc="src/controls/button_node.pion@ui").margin(.Is((-ink_l, 0.0, 0.0, 0.0)), loc="src/controls/button_node.pion@ui") |> ignore
+              tick_in(o)
+            }, loc="src/controls/button_node.pion@ui")
+          }
         }, loc="src/controls/button_node.pion@ui")
       }
-      let _ = lv.box(fn(w) {
+      let words = lv.box(fn(w) {
         let th = signals::untracked(theme)
         if wrap {
           w.shrink(.Is(1.0), loc="src/controls/button_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/button_node.pion@ui") |> ignore
         }
         w
-        .words(.By(label), look=view::WordsLook::{ size: th.t.ui, weight: if th.touch { 600 } else { 500 }, line: th.t.ui_line, wrap: wrap, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }, loc="src/controls/button_node.pion@ui")
-        .ink(.By(fn() { looks().2 }), loc="src/controls/button_node.pion@ui")
+        .words(.By(label), look=view::WordsLook::{ size: words_size, weight: if th.touch { 600 } else { 500 }, line: th.t.ui_line, wrap: wrap, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }, loc="src/controls/button_node.pion@ui")
+        .ink(.By(ink), loc="src/controls/button_node.pion@ui")
         |> ignore
         if !wrap {
           // (one line: centred by its glyphs' own ink, paint only)
           w.words_optical_ink(.Is(true), loc="src/controls/button_node.pion@ui") |> ignore
         }
       }, loc="src/controls/button_node.pion@ui")
+      if in_words {
+        words_give_way_node(lv, words, busy, fn() { words_size }, ink, loc="src/controls/button_node.pion@ui")
+      }
     }, loc="src/controls/button_node.pion@ui")
     if ends_give {
       v.box(side, loc="src/controls/button_node.pion@ui") |> ignore
@@ -428,17 +466,30 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
 // moved to 00_init_order.pion: ends_give_lent
 
 ///|
-/// A spinner's room before a button's words (button_node's, way_in_button_node's): as wide as the spinner and `gap`
-/// after it as far as `open` says it is open, as tall as the spinner.
-fn spin_room_node(room : view::View, gap : () -> Double, open : () -> Double) -> Unit {
-  room.width(.By(fn() { Some((button_icon + gap()) * dmax(open(), 0.0)) }), loc="src/controls/button_node.pion@ui").height(.Is(Some(button_icon)), loc="src/controls/button_node.pion@ui") |> ignore
+/// A mark's room before a button's words (button_node's, way_in_button_node's): as wide as an icon's square and `gap`
+/// after it as far as `open` says it is open, as tall as a `line` of the words (the theme's points), so a mark in its
+/// middle is in the middle of their first line.
+fn spin_room_node(room : view::View, line : () -> Double, gap : () -> Double, open : () -> Double) -> Unit {
+  room.width(.By(fn() { Some((button_icon + gap()) * dmax(open(), 0.0)) }), loc="src/controls/button_node.pion@ui").height(.By(fn() { Some(ui::sp_at(room.words_scale(), line())) }), loc="src/controls/button_node.pion@ui") |> ignore
 }
 
 ///|
-/// A button's spinner in `room` (button_node's, way_in_button_node's), its ring and arc in those inks: as far in as
-/// `shown` says, faded by it and by how far it turns (`turning`), grown from `about`. The spinner's node.
-fn spinner_shown_node(room : view::View, ring : () -> Int64, arc : () -> Int64, turning : () -> Double, shown : () -> Double, about : view::Pivot) -> view::View {
-  spinner_node(room, size=button_icon, ring=ring, arc=arc, loc="src/controls/button_node.pion@ui").alpha(.By(fn() { turning() * seen_at(shown()) }), loc="src/controls/button_node.pion@ui").scale(.By(fn() { dmax(shown(), 0.0) }), about=about, loc="src/controls/button_node.pion@ui")
+/// An icon's square in the middle of `room`'s height, at its start: where a button's spinner and tick are. The node.
+fn mark_square_node(room : view::View) -> view::View {
+  room.lies_along(.Is(.Middle), loc="src/controls/button_node.pion@ui").lines_up(.Is(Some(.Start)), loc="src/controls/button_node.pion@ui") |> ignore
+  room.box(fn(s) {
+    s.fixed(button_icon, button_icon, loc="src/controls/button_node.pion@ui").center(loc="src/controls/button_node.pion@ui") |> ignore
+  }, loc="src/controls/button_node.pion@ui")
+}
+
+///|
+/// A button's spinner in `room` (button_node's, way_in_button_node's), of its words' `size` and `ink`, in the middle of
+/// an icon's square and never over it: as far in as `shown` says, faded by it and by how far it turns (`turning`), grown
+/// from `about`. Its square's node.
+fn spinner_shown_node(room : view::View, size : () -> Double, ink : () -> Int64, turning : () -> Double, shown : () -> Double, about : view::Pivot) -> view::View {
+  let square = mark_square_node(room).scale(.By(fn() { dmax(shown(), 0.0) }), about=about, loc="src/controls/button_node.pion@ui")
+  words_spinner_node(square, size, ink, most=button_icon, loc="src/controls/button_node.pion@ui").alpha(.By(fn() { turning() * seen_at(shown()) }), loc="src/controls/button_node.pion@ui") |> ignore
+  square
 }
 
 ///|
