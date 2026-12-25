@@ -28,9 +28,9 @@ fn spawn_rig_work(s : Scope, mailbox : host_runtime::Mailbox[DeviceCommand], bri
   })
 }
 
-fn install_async_rig_release(s : Scope, mailbox : host_runtime::Mailbox[DeviceCommand], store : DevicesStore, rig_reqs : RigReqHostState) -> Unit {
+fn install_async_rig_release(s : Scope, mailbox : host_runtime::Mailbox[DeviceCommand], store : DevicesStore, rig_reqs : RigReqHostState, now_ms_fn : () -> Int64) -> Unit {
   rig_reqs.outbox.async_flush = Some(fn(ws : String, rig : String) -> Unit {
-    dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig, spawn_rig_outbox_dispatch(s, mailbox))
+    let _ = dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig, now_ms_fn(), spawn_rig_outbox_dispatch(s, mailbox))
   })
 }
 
@@ -81,8 +81,8 @@ fn handle_rig_outbox_enqueue_async_with(
     Some(waiters) => waiters.push(reply)
     None => outbox.flush_waiters.set(k, [reply])
   }
-  dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, dispatch_fn)
-  if !outbox.in_flight.contains(k) { finish_rig_flush(store, outbox, k, Ok(true)) }
+  let ok = dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, now_ms, dispatch_fn)
+  if !outbox.in_flight.contains(k) { finish_rig_flush(store, outbox, k, Ok(ok)) }
 }
 
 fn spawn_rig_describe_dispatch(s : Scope, mailbox : host_runtime::Mailbox[DeviceCommand]) -> (String, String, Channel[RigHostOp]) -> Unit {
@@ -116,7 +116,7 @@ fn handle_rig_workspace_snapshot_async_with(
         Some(e) if e.over => { let _ = outbox.carry.remove(k) }
         _ => ()
       }
-      dispatch_rig_outbox_async_with(store, rig_reqs, ws, rid, dispatch_fn)
+      let _ = dispatch_rig_outbox_async_with(store, rig_reqs, ws, rid, now_ms, dispatch_fn)
     }
     out.push((rid, rig_snapshot_item(store, rig_reqs, outbox, ws, rid)))
   }
@@ -147,7 +147,7 @@ fn handle_rig_describe_done_with(
         _ => ()
       }
       push_rig_device_event(event_subs, ws, "rig.changed", now_ms)
-      dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, dispatch_fn)
+      let _ = dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, now_ms, dispatch_fn)
     }
     Err(_) => {
       // A hello may have arrived while the worker waited for the peer.

@@ -232,3 +232,89 @@ test "station_use done for cross-station child: unreachable queues delegate.rele
   })
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
+
+test "rig.delegate.release RPC rejects >128-byte rig/request ids and maps child persistence failure to transient station busy" (w : World) {
+  station_sys::set_world(w)
+  let root = rsd_tmp("g2f-rpc-entry")
+  let db_path = root + "/stillfail.db"
+  let db = ucp_open(db_path)
+  let setup = "CREATE TABLE IF NOT EXISTS rig_requests (id TEXT PRIMARY KEY, ws TEXT NOT NULL, session TEXT NOT NULL, rig TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);" +
+  "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,archived_at,title,created_by) VALUES ('child-s','c','s','claude','p','/w','t1',1,1,'ws-g2',NULL,'Child','a@example.com');" +
+  "INSERT INTO opened_chats(child_station, child, parent_station, parent, key, title, link, led, created_at) VALUES ('','child-s','" + G2F_PARENT + "','parent-s','k1','Child','',1,1);" +
+  "CREATE TRIGGER fail_rr BEFORE INSERT ON rig_requests BEGIN SELECT RAISE(ABORT, 'disk full'); END;"
+  match db.exec(setup) { Ok(_) => (); Err(e) => panic("setup: " + e.message) }
+
+  scope(w, fn(s : Scope) -> Unit {
+    let stop = host_runtime::CancelToken::new()
+    let svc = match host_devices::DevicesService::start(
+      w,
+      s,
+      host_devices::DevicesConfig::{ db_path: db_path, home_workspace: "ws-g2", self_pid: 0 },
+      stop,
+    ) {
+      Ok(v) => v
+      Err(e) => panic(e)
+    }
+    let plane = host_mesh::PlaneInbox::new()
+    let waits = WaitPool::new(1, 4)
+
+    let sb = StringBuilder()
+    for _i in 0..<140 { sb.write_byte(97.to_byte()) }
+    let long_s = sb.to_string()
+
+    // 1. Entry check at rig_delegate.pion:242 (>128 rig id) returns permanent "invalid rig id".
+    let bad_rig_j = base_codec::json_obj([
+      ("method", base_codec::json_str("rig.delegate.release")),
+      ("session", base_codec::json_str("child-s")),
+      ("rig", base_codec::json_str(long_s)),
+      ("request", base_codec::json_str("rq-ok")),
+    ])
+    let bad_rig_req = host_mesh::PeerRequest::local("ws-g2", G2F_PARENT, base_codec::json_stringify(bad_rig_j), plane)
+    debug_assert(handle_rig_delegate_peer_rpc(db, Some(svc), waits, "ws-g2", bad_rig_req, bad_rig_j), "handled >128 rig id")
+    match plane.recv_next(50L) {
+      Ok(Some(host_mesh::PlaneMessage::Answered(_, Err(e), _))) => {
+        debug_assert(e == "invalid rig id" && !host_devices::is_transient_rig_rpc_err(e), "expected permanent invalid rig id, got: " + e)
+      }
+      _ => panic("expected PeerReply Err for >128 rig id")
+    }
+
+    // 2. Entry check at rig_delegate.pion:245 (>128 request id) returns permanent "invalid request id".
+    let bad_req_j = base_codec::json_obj([
+      ("method", base_codec::json_str("rig.delegate.release")),
+      ("session", base_codec::json_str("child-s")),
+      ("rig", base_codec::json_str(G2F_RIG)),
+      ("request", base_codec::json_str(long_s)),
+    ])
+    let bad_req_req = host_mesh::PeerRequest::local("ws-g2", G2F_PARENT, base_codec::json_stringify(bad_req_j), plane)
+    debug_assert(handle_rig_delegate_peer_rpc(db, Some(svc), waits, "ws-g2", bad_req_req, bad_req_j), "handled >128 request id")
+    match plane.recv_next(50L) {
+      Ok(Some(host_mesh::PlaneMessage::Answered(_, Err(e), _))) => {
+        debug_assert(e == "invalid request id" && !host_devices::is_transient_rig_rpc_err(e), "expected permanent invalid request id, got: " + e)
+      }
+      _ => panic("expected PeerReply Err for >128 request id")
+    }
+
+    // 3. Real child SQLite write failure inside run_rig_delegate_job maps to transient "station busy".
+    let persist_fail_req = host_mesh::PeerRequest::local("ws-g2", G2F_PARENT, "{\"method\":\"rig.delegate.release\"}", plane)
+    run_rig_delegate_job(RigDelegateJob::{
+      kind: "release",
+      svc: svc.clone(),
+      workspace: "ws-g2",
+      raw_request: "",
+      child_session: "child-s",
+      rig_opt: Some(G2F_RIG),
+      request_id_opt: Some("rq-tomb-fail"),
+      req: persist_fail_req,
+    })
+    match plane.recv_next(50L) {
+      Ok(Some(host_mesh::PlaneMessage::Answered(_, Err(e), _))) => {
+        debug_assert(e == "station busy" && host_devices::is_transient_rig_rpc_err(e), "child persist failure must map to transient station busy, got: " + e)
+      }
+      _ => panic("expected transient PeerReply Err on child tombstone write failure")
+    }
+
+    svc.stop()
+  })
+  let _ = db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

@@ -172,7 +172,7 @@ fn RigRequests::live(self : RigRequests, r : RigRequest) -> Bool {
   match r.status {
     RequestStatus::Pending => {
       if now - r.at >= rig_request_pending_secs {
-        self.end_req(r, rig_ended("unattended"), false, true, None)
+        let _ = self.end_req(r, rig_ended("unattended"), false, true, None)
         return false
       }
       true
@@ -181,7 +181,7 @@ fn RigRequests::live(self : RigRequests, r : RigRequest) -> Bool {
       match r.signed {
         Some(s) => {
           if s.body.exp <= now {
-            self.end_req(r, rig_ended("expired"), false, true, None)
+            let _ = self.end_req(r, rig_ended("expired"), false, true, None)
             return false
           }
         }
@@ -200,7 +200,7 @@ pub fn RigRequests::expire_due(self : RigRequests, id : String, quiet~ : Bool = 
   match self.get(id) {
     Some(r) if r.status is RequestStatus::Pending && quiet => {
       if self.secs() - r.at < rig_request_pending_secs { return false }
-      self.end_req(r, rig_ended("unattended"), false, false, None)
+      let _ = self.end_req(r, rig_ended("unattended"), false, false, None)
       true
     }
     Some(r) if r.status is RequestStatus::Pending => !self.live(r)

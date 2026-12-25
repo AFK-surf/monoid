@@ -72,13 +72,13 @@ test "parity(rig-bootstrap-admission): rig_outbox RIG_ADD_NEEDS_PIN invokes Drop
     dispatched.push(rows.length())
   }
   let rep1 : Channel[Result[Bool, String]] = Channel::new(1)
-  handle_rig_outbox_enqueue_recovery_with(store, state, ws, rig_id, pinned_body, fake_dispatch, Some(rep1))
+  handle_rig_outbox_enqueue_recovery_with(store, state, ws, rig_id, pinned_body, 1700000000000L, fake_dispatch, Some(rep1))
   debug_assert(rep1.recv() == Some(Ok(true)), "first recovery enqueue returns Ok(true)")
   debug_assert(dispatched.length() == 1 && dispatched[0] == 1, "first recovery enqueue dispatches outbox")
   debug_assert(rig_outbox_has_added(store.db, ws, rig_id), "rig_outbox_has_added is true after enqueue")
 
   let rep2 : Channel[Result[Bool, String]] = Channel::new(1)
-  handle_rig_outbox_enqueue_recovery_with(store, state, ws, rig_id, pinned_body, fake_dispatch, Some(rep2))
+  handle_rig_outbox_enqueue_recovery_with(store, state, ws, rig_id, pinned_body, 1700000000000L, fake_dispatch, Some(rep2))
   debug_assert(rep2.recv() == Some(Ok(false)), "second recovery enqueue is idempotent Ok(false)")
   debug_assert(dispatched.length() == 1, "second recovery enqueue does not re-dispatch")
 

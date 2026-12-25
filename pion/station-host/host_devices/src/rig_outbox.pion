@@ -88,13 +88,8 @@ fn rig_snapshot_order_accept(outbox : RigOutboxState, ws : String, rig_id : Stri
   }
 }
 
-fn rig_pair_key(ws : String, rig : String) -> String {
-  ws + "\u{0000}" + rig
-}
-
-fn ensure_rig_outbox_schema(db : sqlite_ffi::Db) -> Unit {
-  let _ = db.exec(RIG_OUTBOX_DDL)
-}
+fn rig_pair_key(ws : String, rig : String) -> String { ws + "\u{0000}" + rig }
+fn ensure_rig_outbox_schema(db : sqlite_ffi::Db) -> Unit { let _ = db.exec(RIG_OUTBOX_DDL) }
 
 fn carry_backoff_ms(step : Int) -> Int64 {
   match step {
@@ -131,10 +126,7 @@ fn rig_outbox_rows_checked(db : sqlite_ffi::Db, ws : String, rig : String) -> Re
 }
 
 fn rig_outbox_rows(db : sqlite_ffi::Db, ws : String, rig : String) -> Array[(Int64, String, String)] {
-  match rig_outbox_rows_checked(db, ws, rig) {
-    Ok(rows) => rows
-    Err(_) => []
-  }
+  match rig_outbox_rows_checked(db, ws, rig) { Ok(rows) => rows; Err(_) => [] }
 }
 
 fn rig_carry_schedule_startup(outbox : RigOutboxState, ws : String, rig : String, now_ms : Int64) -> Unit {
@@ -196,10 +188,7 @@ fn rig_carry_due_pairs(outbox : RigOutboxState, now_ms : Int64) -> Array[(String
   let out : Array[(String, String)] = []
   for k in outbox.carry.keys() {
     if outbox.in_flight.contains(k) { continue }
-    match outbox.carry.get(k) {
-      Some(e) if !e.over && e.due_ms <= now_ms => out.push((e.ws, e.rig))
-      _ => ()
-    }
+    match outbox.carry.get(k) { Some(e) if !e.over && e.due_ms <= now_ms => out.push((e.ws, e.rig)); _ => () }
   }
   out
 }
@@ -345,37 +334,43 @@ fn dispatch_rig_outbox_async_with(
   rig_reqs : RigReqHostState,
   ws : String,
   rig_id : String,
+  now_ms : Int64,
   dispatch_fn : (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit,
-) -> Unit {
+) -> Bool {
   let k = rig_pair_key(ws, rig_id)
   if rig_reqs.outbox.in_flight.contains(k) {
     rig_reqs.outbox.rescan.set(k, true)
-    return
+    return true
   }
   let bridge = match store.rig_host_bridge {
     Some(b) => b
-    None => return
+    None => return false
   }
   let rows = match rig_outbox_rows_checked(store.db, ws, rig_id) {
     Ok(rs) => {
       if rs.length() == 0 { rig_outbox_peer_clear(store, ws, rig_id) }
       rs.to_imm()
     }
-    Err(_) => return
+    Err(_) => {
+      rig_carry_schedule_later(rig_reqs.outbox, ws, rig_id, now_ms)
+      return false
+    }
   }
   let grants = snapshot_undelivered_grants(rig_reqs, ws, rig_id)
   if rows.length() == 0 && grants.length() == 0 {
     rig_carry_clear(rig_reqs.outbox, ws, rig_id)
-    return
+    return true
   }
   rig_reqs.outbox.in_flight.set(k, true)
   dispatch_fn(own_str(ws), own_str(rig_id), rows, grants, bridge)
+  true
 }
 
 fn handle_session_archived_with(
   store : DevicesStore,
   rig_reqs : RigReqHostState,
   session : String,
+  now_ms : Int64,
   dispatch_fn : (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit,
 ) -> Unit {
   rig_reqs.defer_release_flush[0] = true
@@ -387,7 +382,7 @@ fn handle_session_archived_with(
     let k = rig_pair_key(r.ws, dest)
     if !seen.contains(k) {
       seen.set(k, true)
-      dispatch_rig_outbox_async_with(store, rig_reqs, r.ws, dest, dispatch_fn)
+      let _ = dispatch_rig_outbox_async_with(store, rig_reqs, r.ws, dest, now_ms, dispatch_fn)
     }
   }
 }
@@ -423,7 +418,7 @@ fn handle_rig_heard_async_with(
     Some(e) if e.over => { let _ = outbox.carry.remove(k) }
     _ => ()
   }
-  dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, dispatch_fn)
+  let _ = dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, now_ms, dispatch_fn)
 }
 
 fn handle_rig_carry_tick_with(
@@ -434,7 +429,7 @@ fn handle_rig_carry_tick_with(
 ) -> Unit {
   if rig_reqs.outbox.carry.length() == 0 { return }
   for pair in rig_carry_due_pairs(rig_reqs.outbox, now_ms) {
-    dispatch_rig_outbox_async_with(store, rig_reqs, pair.0, pair.1, dispatch_fn)
+    let _ = dispatch_rig_outbox_async_with(store, rig_reqs, pair.0, pair.1, now_ms, dispatch_fn)
   }
 }
 
@@ -471,10 +466,11 @@ fn handle_rig_outbox_async_done_with(
       }
     }
   }
+  let mut failed = had_transient
   if had_transient {
     rig_carry_schedule_later(rig_reqs.outbox, ws, rig_id, now_ms)
     if needs_rescan {
-      dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, dispatch_fn)
+      let _ = dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, now_ms, dispatch_fn)
     }
   } else {
     match rig_outbox_rows_checked(store.db, ws, rig_id) {
@@ -482,7 +478,9 @@ fn handle_rig_outbox_async_done_with(
         if rem.length() == 0 { rig_outbox_peer_clear(store, ws, rig_id) }
         let rem_grants = rig_reqs.reqs.undelivered(ws, rig_id)
         if rem.length() > 0 || rem_grants.length() > 0 {
-          dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, dispatch_fn)
+          if !dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, now_ms, dispatch_fn) {
+            failed = true
+          }
         } else {
           rig_carry_clear(rig_reqs.outbox, ws, rig_id)
         }
@@ -490,20 +488,17 @@ fn handle_rig_outbox_async_done_with(
       Err(_) => {
         // Keep peer index & schedule retry on SQLite read failure rather than dropping queued items.
         rig_carry_schedule_later(rig_reqs.outbox, ws, rig_id, now_ms)
+        failed = true
       }
     }
   }
   // A rescan can pick up rows queued after this batch took its snapshot.
   if !rig_reqs.outbox.in_flight.contains(k) {
-    finish_rig_flush(store, rig_reqs.outbox, k, Ok(!had_transient))
+    finish_rig_flush(store, rig_reqs.outbox, k, Ok(!failed))
   }
 }
 
-fn rig_outbox_drain_rows(
-  store : DevicesStore,
-  ws : String,
-  rig_id : String,
-) -> Bool {
+fn rig_outbox_drain_rows(store : DevicesStore, ws : String, rig_id : String) -> Bool {
   rig_outbox_drain_rows_with(store, ws, rig_id, fn(w : String, r : String, fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, RigRpcError] {
     forward_rig_rpc_raw(store.rig_host_bridge, w, r, fields)
   })

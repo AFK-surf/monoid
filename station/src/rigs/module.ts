@@ -63,6 +63,35 @@ export function verifyDelegateParent(
   return null;
 }
 
+/// Execute a verified `rig.delegate.release` RPC on the child station: validates `request`/`rig` id lengths and
+/// maps local persistence/SQLite failures to the transient `"station busy"` refusal so the parent outbox retains the row.
+export function handleDelegateReleaseRpc(
+  requests: Pick<RigRequests, "releaseById" | "recordReleasedTombstone" | "release">,
+  ws: string,
+  childSession: string,
+  request: { request?: unknown; rig?: unknown } | null | undefined,
+): { released: number } {
+  const reqId = typeof request?.request === "string" && request.request !== "" ? request.request : null;
+  const rigId = typeof request?.rig === "string" && request.rig !== "" ? request.rig : null;
+  if (reqId !== null && reqId.length > 128) throw new PeerRefused("invalid request id");
+  if (rigId !== null && rigId.length > 128) throw new PeerRefused("invalid rig id");
+  try {
+    if (reqId !== null) {
+      const one = requests.releaseById(childSession, reqId);
+      if (one === null && rigId !== null) {
+        requests.recordReleasedTombstone(ws, childSession, rigId, reqId);
+      }
+      return { released: one === null ? 0 : 1 };
+    }
+    const ended = requests.release(childSession, rigId, undefined);
+    return { released: ended.length };
+  } catch (error) {
+    if (error instanceof PeerRefused) throw error;
+    log.warn("rigs", "delegate release failed to persist on child station", { ws, childSession, error: (error as Error).message });
+    throw new PeerRefused("station busy");
+  }
+}
+
 /// Find the owner's personal lock chain kept on this station that actually contains `sigKey`, preferring the
 /// workspace-bound genesis when it matches and falling back across all of `owner`'s kept personal logs.
 export function chainForRigAdd(chains: PersonChains, owner: string, sigKey: string, boundGenesis?: string): unknown[] | null {
@@ -852,19 +881,7 @@ export const RigsLive = Layer.effectDiscard(
       const ws = workspace ?? "";
       const childSession = typeof request?.session === "string" ? request.session : "";
       assertParentPeer(peer, ws, childSession, true);
-      const reqId = typeof request?.request === "string" && request.request !== "" ? request.request : null;
-      const rigId = typeof request?.rig === "string" && request.rig !== "" ? request.rig : null;
-      if (reqId !== null && reqId.length > 128) throw new PeerRefused("invalid request id");
-      if (rigId !== null && rigId.length > 128) throw new PeerRefused("invalid rig id");
-      if (reqId !== null) {
-        const one = requests.releaseById(childSession, reqId);
-        if (one === null && rigId !== null) {
-          requests.recordReleasedTombstone(ws, childSession, rigId, reqId);
-        }
-        return { released: one === null ? 0 : 1 };
-      }
-      const ended = requests.release(childSession, rigId, undefined);
-      return { released: ended.length };
+      return handleDelegateReleaseRpc(requests, ws, childSession, request);
     });
 
     // What a member's app asks of the rigs (the admin API: a read-only member reads, and changes nothing).

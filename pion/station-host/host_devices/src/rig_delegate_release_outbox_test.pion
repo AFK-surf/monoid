@@ -1,6 +1,8 @@
 // Tests for cross-station `delegate.release` outbox persistence, `rig_unsent` exclusion,
 // peer wakeup index (`rig_outbox_peers`), durable child tombstones, and permanent `adopt` refusal.
 import "base_codec"
+import "host_runtime"
+import "station_ops"
 import "station_rig"
 import "station_sys"
 
@@ -188,6 +190,24 @@ test "outbox retains delegate.release on non-refused transport/mesh errors even 
     fn(_w, _r, _s) { () },
   )
   debug_assert(!had_transient_perm && deleted_perm.length() == 1, "permanent peer refusal deletes row")
+
+  // Transient child-station refusal (refused=true with "station busy", as mapped from child persistence failures) retains row.
+  let (deleted_busy, _, had_transient_busy) = run_rig_outbox_worker_batch_with(
+    "ws-g2",
+    G2O_CHILD,
+    rows.to_imm(),
+    [].to_imm(),
+    fn(_w, _r, _fs) { Err(RigRpcError::{ message: "station busy", refused: true }) },
+    fn(_w, _r, _s) { () },
+  )
+  debug_assert(had_transient_busy && deleted_busy.length() == 0, "async worker retains row on transient refused=true")
+  let drained_busy = rig_outbox_drain_rows_with(
+    store,
+    "ws-g2",
+    G2O_CHILD,
+    fn(_w, _r, _fs) { Err(RigRpcError::{ message: "station busy", refused: true }) },
+  )
+  debug_assert(!drained_busy && rig_outbox_rows(store.db, "ws-g2", G2O_CHILD).length() == 1, "sync drain retains row on transient refused=true")
   store.close()
 }
 
@@ -237,7 +257,7 @@ test "outbox write failure and tombstone write failure propagate Err without set
   }
   debug_assert(cstate.reqs.get("rq-tomb-fail") is None, "unpersisted tombstone must be rolled back from memory")
 
-  // 3. Overlong request id rejected with permanent refusal.
+  // 3. Overlong request id and overlong rig id rejected with permanent refusals.
   let long_id = StringBuilder()
   for _i in 0..<140 { long_id.write_byte(97.to_byte()) }
   let lreply : Channel[Result[String, String]] = Channel::new(1)
@@ -246,31 +266,99 @@ test "outbox write failure and tombstone write failure propagate Err without set
     Some(Err(e)) => debug_assert(e == "invalid request id", "expected invalid request id, got: " + e)
     _ => panic("expected invalid request id error")
   }
+  let rreply : Channel[Result[String, String]] = Channel::new(1)
+  handle_release_station_use_mcp(cstore, cstate, "child-s", Some(long_id.to_string()), None, None, Some("rq-ok"), Some("ws-g2"), true, rreply)
+  match rreply.recv() {
+    Some(Err(e)) => debug_assert(e == "invalid rig id", "expected invalid rig id, got: " + e)
+    _ => panic("expected invalid rig id error")
+  }
   cstore.close()
 }
 
-test "rig_outbox_rows_checked SQLite error never clears rig_outbox_peers" {
+test "rig_outbox_rows_checked SQLite error schedules carry backoff, never clears rig_outbox_peers, and never reports Ok(true)" {
   let store = match DevicesStore::open(":memory:", "ws-g2", station_id=G2O_PARENT) { Ok(v) => v; Err(e) => panic(e) }
   let state = build_host_rig_requests(store, fn() -> Int64 { 1700000000000L }, [0L])
-  debug_assert(rig_change_queue(store, "ws-g2", G2O_CHILD, "delegate.release", "{\"session\":\"child-s\",\"request\":\"rq-err\"}"), "queue row")
   let peer_key = rig_pair_key("ws-g2", G2O_CHILD)
-  debug_assert(store.rig_outbox_peers.with_lock(fn(m) { m.contains(peer_key) }), "peer initially marked")
 
-  // Break rig_outbox schema so SELECT n, kind, body returns a real SQLite prepare error.
-  match store.db.exec("DROP TABLE rig_outbox; CREATE TABLE rig_outbox (bad INT);") {
+  // Schema where INSERT (ws, rig, kind, body) succeeds but SELECT n, kind, body fails with SQLite error.
+  match store.db.exec("DROP TABLE rig_outbox; CREATE TABLE rig_outbox (ws TEXT NOT NULL, rig TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL);") {
     Ok(_) => ()
     Err(e) => panic(e.message)
   }
-  debug_assert(rig_outbox_rows_checked(store.db, "ws-g2", G2O_CHILD).is_err(), "checked read reports SQLite error")
   let bridge : Channel[RigHostOp] = Channel::new(1)
   store.rig_host_bridge = Some(bridge)
   let dummy_dispatch = fn(_w : String, _r : String, _rows : ImmArray[(Int64, String, String)], _g : ImmArray[RigPendingGrant], _b : Channel[RigHostOp]) -> Unit { () }
-  dispatch_rig_outbox_async_with(store, state, "ws-g2", G2O_CHILD, dummy_dispatch)
-  debug_assert(store.rig_outbox_peers.with_lock(fn(m) { m.contains(peer_key) }), "dispatch error must NOT clear rig_outbox_peers")
-  handle_rig_outbox_async_done_with(store, state, "ws-g2", G2O_CHILD, [].to_imm(), [].to_imm(), false, 1700000001000L, dummy_dispatch)
+
+  // 1. handle_rig_outbox_enqueue_async_with: queues row, hits read error -> returns Ok(false), schedules carry, keeps peer mark.
+  let enq_reply : Channel[Result[Bool, String]] = Channel::new(1)
+  handle_rig_outbox_enqueue_async_with(store, state, "ws-g2", G2O_CHILD, "delegate.release", "{\"session\":\"child-s\",\"request\":\"rq-err\"}", 1700000000500L, enq_reply, dummy_dispatch)
+  debug_assert(enq_reply.recv() == Some(Ok(false)), "enqueue read error must NOT return Ok(true)")
+  debug_assert(store.rig_outbox_peers.with_lock(fn(m) { m.contains(peer_key) }), "enqueue read error must NOT clear rig_outbox_peers")
+  let due1 = match state.outbox.carry.get(peer_key) {
+    Some(e) => e.due_ms
+    None => panic("enqueue read error must schedule carry entry")
+  }
+  debug_assert(due1 > 1700000000500L, "carry entry due_ms must be in the future")
+
+  // 2. Carry tick at due1 hitting read error again must advance due_ms (no hot-spin) and return false.
+  handle_rig_carry_tick_with(store, state, due1, dummy_dispatch)
+  let due2 = match state.outbox.carry.get(peer_key) {
+    Some(e) => e.due_ms
+    None => panic("carry tick read error must preserve carry entry")
+  }
+  debug_assert(due2 > due1, "carry tick read error must back off due_ms")
+
+  // 3. handle_rig_bring_with hitting read error must NOT report Ok(true) to flush_waiters and must schedule carry.
+  let _ = state.outbox.carry.remove(peer_key)
+  let bring_waiter : Channel[Result[Bool, String]] = Channel::new(1)
+  state.outbox.flush_waiters.set(peer_key, [bring_waiter])
+  handle_rig_bring_with(store, state, "ws-g2", G2O_CHILD, 1L, 1700000020000L, dummy_dispatch)
+  debug_assert(bring_waiter.recv() == Some(Ok(false)), "handle_rig_bring_with read error must NOT return Ok(true)")
+  debug_assert(state.outbox.carry.contains(peer_key), "handle_rig_bring_with read error must schedule carry")
+
+  // 4. handle_rig_outbox_async_done_with hitting read error must NOT report Ok(true), must schedule carry, and keep peer mark.
+  let _ = state.outbox.carry.remove(peer_key)
+  let done_waiter : Channel[Result[Bool, String]] = Channel::new(1)
+  state.outbox.flush_waiters.set(peer_key, [done_waiter])
+  handle_rig_outbox_async_done_with(store, state, "ws-g2", G2O_CHILD, [].to_imm(), [].to_imm(), false, 1700000030000L, dummy_dispatch)
+  debug_assert(done_waiter.recv() == Some(Ok(false)), "async_done read error must NOT return Ok(true)")
+  debug_assert(state.outbox.carry.contains(peer_key), "async_done read error must schedule carry")
   debug_assert(store.rig_outbox_peers.with_lock(fn(m) { m.contains(peer_key) }), "async_done read error must NOT clear rig_outbox_peers")
+
+  // 5. Sync drain also returns false and preserves peer mark.
   let drained = rig_outbox_drain_rows_with(store, "ws-g2", G2O_CHILD, fn(_w, _r, _fs) { Ok(base_codec::json_obj([])) })
   debug_assert(!drained, "sync drain returns false on SQLite error")
   debug_assert(store.rig_outbox_peers.with_lock(fn(m) { m.contains(peer_key) }), "sync drain read error must NOT clear rig_outbox_peers")
   store.close()
+}
+
+test "kick_all_rig_outbox_peers enqueues empty RigHeard for every tracked peer" (w : World) {
+  let opened : Result[host_runtime::Mailbox[DeviceCommand], String] = host_runtime::Mailbox::new(8)
+  let mailbox = match opened { Ok(m) => m; Err(e) => panic(e) }
+  let peers : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
+  peers.with_lock(fn(m) {
+    m.set(rig_pair_key("ws-a", G2O_CHILD), true)
+    m.set(rig_pair_key("ws-b", G2O_RIG), true)
+  })
+  let svc = DevicesService::{
+    mailbox: mailbox,
+    token: host_runtime::CancelToken::new(),
+    whole_streams: Mutex::new(Map::new()),
+    product: station_ops::stillfail_product(),
+    rig_unsent: host_runtime::RigUnsent::new(),
+    rig_outbox_peers: peers,
+  }
+  svc.kick_all_rig_outbox_peers()
+  let mut saw_a = false
+  let mut saw_b = false
+  while true {
+    match mailbox.receive() {
+      None => break
+      Some(DeviceCommand::RigHeard("ws-a", peer, "")) if peer == G2O_CHILD => saw_a = true
+      Some(DeviceCommand::RigHeard("ws-b", peer, "")) if peer == G2O_RIG => saw_b = true
+      Some(_) => panic("unexpected command from kick_all_rig_outbox_peers")
+    }
+  }
+  debug_assert(saw_a && saw_b, "kick_all_rig_outbox_peers must dispatch empty RigHeard for every tracked pair")
+  mailbox.release(w)
 }

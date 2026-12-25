@@ -265,14 +265,15 @@ fn spawn_rig_host_bridge(
   let dev_bring = devices.clone()
   spawn(s, fn() -> Unit { host_mesh::owner_thread("rig_unsent", fn() -> Unit { carry_rig_notes(move dev_bring, plane) }) })
   let roster_latch = host_mesh::RosterLatch::new()
-  let _ = plane.watch_rosters_latch(roster_latch)
-  let dev_roster = devices.clone()
-  spawn(s, fn() -> Unit { host_mesh::owner_thread("rig_outbox_roster", fn() -> Unit {
-    let dev = move dev_roster
-    while roster_latch.wait() {
-      dev.kick_all_rig_outbox_peers()
-    }
-  }) })
+  if plane.watch_rosters_latch(roster_latch) {
+    let dev_roster = devices.clone()
+    spawn(s, fn() -> Unit { host_mesh::owner_thread("rig_outbox_roster", fn() -> Unit {
+      let dev = move dev_roster
+      while roster_latch.wait() {
+        dev.kick_all_rig_outbox_peers()
+      }
+    }) })
+  }
   let permits : Channel[Unit] = Channel::new(MEET_CONCURRENCY)
   for _i in 0..<MEET_CONCURRENCY { let _ = permits.send(()) }
   let dev_heal = devices.clone()

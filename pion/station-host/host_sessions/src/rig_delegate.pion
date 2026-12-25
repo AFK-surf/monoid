@@ -25,6 +25,10 @@ pub struct RigDelegateJob {
   pub req : host_mesh::PeerRequest
 }
 
+fn map_delegate_release_rpc_err(e : String) -> String {
+  if e == "invalid request id" || e == "invalid rig id" { e } else { "station busy" }
+}
+
 fn run_rig_delegate_job(job : RigDelegateJob) -> Unit {
   if job.kind == "grant" {
     match job.svc.adopt_delegated_rig_grant(job.workspace, job.raw_request) {
@@ -41,7 +45,7 @@ fn run_rig_delegate_job(job : RigDelegateJob) -> Unit {
       Ok(j) => job.req.answer(Ok(host_mesh::PeerAnswer::of(j, None)))
       Err(_) => job.req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("released", base_codec::json_int(0))]), None)))
     }
-    Err(e) => job.req.answer(Err(e))
+    Err(e) => job.req.answer(Err(map_delegate_release_rpc_err(e)))
   }
 }
 

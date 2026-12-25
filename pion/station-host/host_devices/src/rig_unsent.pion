@@ -70,6 +70,7 @@ fn handle_rig_bring_with(
   ws : String,
   rig : String,
   asked : Int64,
+  now_ms : Int64,
   dispatch_fn : (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit,
 ) -> Unit {
   let outbox = rig_reqs.outbox
@@ -79,6 +80,6 @@ fn handle_rig_bring_with(
     _ => ()
   }
   outbox.bring_asked.set(k, (ws, rig, asked))
-  dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig, dispatch_fn)
-  if !outbox.in_flight.contains(k) { finish_rig_flush(store, outbox, k, Ok(true)) }
+  let ok = dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig, now_ms, dispatch_fn)
+  if !outbox.in_flight.contains(k) { finish_rig_flush(store, outbox, k, Ok(ok)) }
 }

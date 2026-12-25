@@ -81,7 +81,7 @@ fn rig_carry_settle(
   ws : String,
   rig : String,
   now : Int64,
-  rpc : (String, String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String],
+  rpc : (String, String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, RigRpcError],
   sent : Array[(ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant])],
 ) -> Bool {
   let mut whole = true
@@ -102,10 +102,10 @@ fn rig_carry_flush(
   ws : String,
   rig : String,
   now : Int64,
-  rpc : (String, String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String],
+  rpc : (String, String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, RigRpcError],
 ) -> Bool {
   let sent : Array[(ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant])] = []
-  dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig, fn(_ws : String, _rig : String, rows : ImmArray[(Int64, String, String)], grants : ImmArray[RigPendingGrant], _bridge : Channel[RigHostOp]) -> Unit { sent.push((rows, grants)) })
+  let _ = dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig, now, fn(_ws : String, _rig : String, rows : ImmArray[(Int64, String, String)], grants : ImmArray[RigPendingGrant], _bridge : Channel[RigHostOp]) -> Unit { sent.push((rows, grants)) })
   rig_carry_settle(store, rig_reqs, ws, rig, now, rpc, sent)
 }
 

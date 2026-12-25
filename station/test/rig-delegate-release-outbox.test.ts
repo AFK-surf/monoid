@@ -12,6 +12,7 @@ import { type GrantBody, type Timeout, latest, signedBytes } from "../../shared/
 import { Refused as PeerRefused } from "../src/mesh/bus.ts";
 import { Fibers } from "../src/ops/fibers.ts";
 import { RigOutbox, carrying, isTransientRigRefusal } from "../src/rigs/carry.ts";
+import { handleDelegateReleaseRpc } from "../src/rigs/module.ts";
 import { Refused, type RigRequest, RigRequests } from "../src/rigs/requests.ts";
 import { STILLFAIL_SURFACE, type Json } from "../src/store/store.ts";
 import { settle, testClock } from "./hub-fakes.ts";
@@ -279,4 +280,57 @@ test("cross-station done fallback: transient error queues delegate.release while
   assert.equal(outbox.hasEnd(WS, CHILD), false);
   assert.deepEqual(outbox.workspacesFor(CHILD), [WS]);
   db.close();
+});
+
+test("handleDelegateReleaseRpc rejects >128 ids permanently and maps child persistence failures to transient PeerRefused so parent outbox retains row", async () => {
+  const childDb = new DatabaseSync(":memory:");
+  const childReqs = new RigRequests({
+    db: childDb,
+    hub: makeHub(new Map([["child-s", { ws: WS }]]), [], []),
+    home: () => WS,
+    self: () => CHILD,
+    title: () => "child",
+    now: () => 1_800_000_000_000,
+    bring: async () => ({ until: 1_800_003_600 }),
+    release: () => {},
+  });
+  const longId = "a".repeat(129);
+  assert.throws(
+    () => handleDelegateReleaseRpc(childReqs, WS, "child-s", { request: longId, rig: RIG.id }),
+    (err: unknown) => err instanceof PeerRefused && err.message === "invalid request id" && !isTransientRigRefusal(err.message),
+  );
+  assert.throws(
+    () => handleDelegateReleaseRpc(childReqs, WS, "child-s", { request: "rq-ok", rig: longId }),
+    (err: unknown) => err instanceof PeerRefused && err.message === "invalid rig id" && !isTransientRigRefusal(err.message),
+  );
+
+  // Trigger a real SQLite persistence error on the child station during tombstone insert.
+  childDb.exec("CREATE TRIGGER fail_rr BEFORE INSERT ON rig_requests BEGIN SELECT RAISE(ABORT, 'disk full'); END;");
+  let childErr: unknown = null;
+  try {
+    handleDelegateReleaseRpc(childReqs, WS, "child-s", { request: "rq-disk-full", rig: RIG.id });
+  } catch (e) {
+    childErr = e;
+  }
+  assert.ok(childErr instanceof PeerRefused, "persistence error mapped to PeerRefused");
+  assert.equal(childErr.message, "station busy");
+  assert.equal(isTransientRigRefusal(childErr.message), true);
+
+  // Feed that exact child PeerRefused to parent RigOutbox.flush -> row MUST be retained and carry scheduled.
+  const parentDb = new DatabaseSync(":memory:");
+  const failed: [string, string][] = [];
+  const parentOutbox = new RigOutbox(
+    parentDb,
+    async () => { throw childErr; },
+    (ws, rig) => void failed.push([ws, rig]),
+  );
+  parentOutbox.queue(WS, CHILD, "delegate.release", { session: "child-s", rig: RIG.id, request: "rq-disk-full" } as unknown as Json);
+  const ok = await parentOutbox.flush(WS, CHILD);
+  assert.equal(ok, false);
+  assert.equal(parentOutbox.has(WS, CHILD), true, "parent outbox must retain delegate.release row on child persistence failure");
+  assert.deepEqual(failed, [[WS, CHILD]]);
+
+  await childReqs.close();
+  childDb.close();
+  parentDb.close();
 });

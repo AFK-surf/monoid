@@ -63,7 +63,7 @@ fn handle_command(
     DeviceCommand::ThreadChanged(tid) => { notify_phone_title_changes(store, event_subs, tid) }
     DeviceCommand::SessionArchived(session, ws_opt) => {
       end_session_phone_grants_on_archive(store, doors, phones, Some(phone_displays), Some(grant_servers), event_subs, session, now_ms, workspace=ws_opt)
-      handle_session_archived_with(store, rig_reqs, session, spawn_rig_outbox_dispatch(s, actor_mailbox))
+      handle_session_archived_with(store, rig_reqs, session, now_ms, spawn_rig_outbox_dispatch(s, actor_mailbox))
     }
     DeviceCommand::ExpirePending(kind, id, quiet) => handle_expire_pending(store, rig_reqs, event_subs, kind, id, now_ms, quiet=quiet)
     DeviceCommand::ReleaseDoorTunnel(gid, tok) => {
@@ -332,7 +332,7 @@ fn handle_command(
       rig_unsent_load(store)
       install_rig_host_bridge(rig_mod, bridge)
     }
-    DeviceCommand::RigBring(ws, rig, asked) => handle_rig_bring_with(store, rig_reqs, ws, rig, asked, spawn_rig_outbox_dispatch(s, actor_mailbox))
+    DeviceCommand::RigBring(ws, rig, asked) => handle_rig_bring_with(store, rig_reqs, ws, rig, asked, now_ms, spawn_rig_outbox_dispatch(s, actor_mailbox))
     DeviceCommand::NotifyRigChanged(ws) => {
       push_rig_device_event(event_subs, ws, "rig.changed", now_ms)
     }
@@ -343,7 +343,7 @@ fn handle_command(
       handle_rig_outbox_enqueue_async_with(store, rig_reqs, ws, rig_id, kind, body_json, now_ms, reply, spawn_rig_outbox_dispatch(s, actor_mailbox))
     }
     DeviceCommand::RigOutboxEnqueueRecovery(ws, rig_id, body_json, reply) => {
-      handle_rig_outbox_enqueue_recovery_with(store, rig_reqs, ws, rig_id, body_json, spawn_rig_outbox_dispatch(s, actor_mailbox), reply)
+      handle_rig_outbox_enqueue_recovery_with(store, rig_reqs, ws, rig_id, body_json, now_ms, spawn_rig_outbox_dispatch(s, actor_mailbox), reply)
     }
     DeviceCommand::RigOutboxAsyncDone(ws, rig_id, deleted, grant_outcomes, had_transient) => {
       handle_rig_outbox_async_done_with(store, rig_reqs, ws, rig_id, deleted, grant_outcomes, had_transient, now_ms, spawn_rig_outbox_dispatch(s, actor_mailbox))

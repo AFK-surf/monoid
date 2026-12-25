@@ -152,6 +152,7 @@ fn handle_rig_outbox_enqueue_recovery_with(
   ws : String,
   rig_id : String,
   body_json : String,
+  now_ms : Int64,
   dispatch_fn : (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit,
   reply : Option[Channel[Result[Bool, String]]],
 ) -> Unit {
@@ -163,7 +164,7 @@ fn handle_rig_outbox_enqueue_recovery_with(
     match reply { Some(ch) => { let _ = ch.send(Err("failed to persist rig_outbox recovery item")) }; None => () }
     return
   }
-  dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, dispatch_fn)
+  let _ = dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, now_ms, dispatch_fn)
   match reply { Some(ch) => { let _ = ch.send(Ok(true)) }; None => () }
 }
 

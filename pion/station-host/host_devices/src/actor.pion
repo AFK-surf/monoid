@@ -675,7 +675,7 @@ fn run_devices_actor(
   if store.card_outcome_heads_count().unwrap_or(0) > 0 { store.flush_card_outbox(event_subs, now_ms_fn()) }
   let _ = ready.send(Ok(()))
   scope(w, fn(s : Scope) -> Unit {
-    install_async_rig_release(s, mailbox, store, rig_reqs)
+    install_async_rig_release(s, mailbox, store, rig_reqs, now_ms_fn)
     let phone_displays = make_actor_phone_displays(w, s, cfg, store, event_subs, mailbox, token)
     let mut has_active_tunnels = false
     let live = DevicesLive::new()
