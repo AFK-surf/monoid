@@ -1088,14 +1088,25 @@ test "async place: stickyStation, avoidStation, and stationOrder use send-time s
   let snap_order = core.choose_station_order(CH_WS)
   let snap_order_json = base_codec::json_stringify(present::ch_str_arr(snap_order))
   let _ = ch_ok_whole(core, 2, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"" + k1 + "\",\"place\":true}")
-  // Mutate auto_shown, auto_recent, and readings before the deferred placement request executes.
+  let _ = rt.run_ready()
+  ch_must(oak.count("POST", "/scheduling/place") == 1, "initial placement request sent")
+  let asked0 = oak.asked[0].2
+  ch_must(oak.asked[0].1 == "/scheduling/place", "first request is /scheduling/place: " + oak.asked[0].1)
+  ch_must(asked0.contains("\"stickyStation\":\"st3\""), "initial stickyStation kept send-time snapshot: " + asked0)
+  ch_must(asked0.contains("\"avoidStation\":\"st2\""), "initial avoidStation kept send-time snapshot: " + asked0)
+  ch_must(asked0.contains("\"stationOrder\":" + snap_order_json), "initial stationOrder kept send-time snapshot " + snap_order_json + ": " + asked0)
+  oak.answer("POST", "/scheduling/place", 200, cp_enforce("{\"action\":\"reject\",\"selected\":null,\"candidates\":[],\"why\":\"capacity\"}"))
+  let _ = rt.run_ready()
+  // Mutate auto_shown and auto_recent after rejection, before retrying placement.
   core.choose.auto_shown.set(CH_WS, "st1")
   core.choose_note_recent(CH_WS, "st3")
   ch_must(base_codec::json_stringify(present::ch_str_arr(core.choose_station_order(CH_WS))) != snap_order_json, "live stationOrder changed after send")
+  let _ = ch_ok(core, 3, "chat.retry", "{\"station\":\"" + ch_st("st3") + "\",\"session\":\"" + k1 + "\",\"id\":\"ignored\"}")
   let _ = rt.run_ready()
-  ch_must(oak.count("POST", "/scheduling/place") == 1, "placement request sent")
-  let asked = oak.asked[0].2
-  ch_must(asked.contains("\"stickyStation\":\"st3\""), "stickyStation kept send-time snapshot: " + asked)
-  ch_must(asked.contains("\"avoidStation\":\"st2\""), "avoidStation kept send-time snapshot: " + asked)
-  ch_must(asked.contains("\"stationOrder\":" + snap_order_json), "stationOrder kept send-time snapshot " + snap_order_json + ": " + asked)
+  ch_must(oak.count("POST", "/scheduling/place") == 2, "chat.retry resent placement request")
+  ch_must(oak.asked[1].1 == "/scheduling/place", "second request is /scheduling/place: " + oak.asked[1].1)
+  let asked1 = oak.asked[1].2
+  ch_must(asked1.contains("\"stickyStation\":\"st3\""), "retry stickyStation kept send-time snapshot: " + asked1)
+  ch_must(asked1.contains("\"avoidStation\":\"st2\""), "retry avoidStation kept send-time snapshot: " + asked1)
+  ch_must(asked1.contains("\"stationOrder\":" + snap_order_json), "retry stationOrder kept send-time snapshot " + snap_order_json + ": " + asked1)
 }
