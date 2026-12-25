@@ -460,6 +460,68 @@ test "search emits the real topic and opens the matching message" {
   }
 }
 
+fn history_page(entries : Array[Int], older : String = "") -> codec::Json {
+  let items = []
+  for n in entries {
+    items.push(obj([("key", str("e" + n.to_string())), ("entries", codec::Json::Array([num(n), num(n)])),
+      ("body", decode("{\"kind\":\"text\",\"content\":{\"text\":\"release\"}}"))]))
+  }
+  obj([("items", codec::Json::Array(items)), ("loaded", yes(true)), ("more", yes(entries[0] > 0)), ("older", str(older))])
+}
+
+test "history search follows the matching entry across older pages" {
+  say(tui_words::Lang::En)
+  let station = "example/station-a"
+  let search = Search::new(SearchScope::Workspace("example"), [station])
+  search.handle(press(114), 140, 42) |> ignore
+  search.receive(station, decode("{\"groups\":[{\"kind\":\"history\",\"hits\":[{\"chat\":\"agent\",\"index\":12,\"text\":\"release\"}]}]}"))
+  let history = match search.handle(press(13), 140, 42)[0] {
+    SurfaceEffect::Navigate("History", target) => match bind_page(Page::History, target, test_context(140, 42)) {
+      PageBinding::Professional(Surface::Timeline(view)) => view
+      _ => panic("missing history")
+    }
+    _ => panic("search did not open history")
+  }
+  require(history.receive(decode("{\"loaded\":false,\"items\":[]}")).is_empty(), "paged before the first load")
+  for entries in [[410], [210, 410]] {
+    let page = history_page(entries)
+    let effects = history.receive(page)
+    require(effects.length() == 1, "search did not request the page before #" + entries[0].to_string())
+    match effects[0] {
+      SurfaceEffect::Call("history.older", args) => require(field(args, "station") == station && field(args, "key") == "agent", "wrong transcript")
+      _ => panic("expected history.older")
+    }
+    require(history.receive(history_page(entries, older="reading")).is_empty(), "duplicate read while paging")
+    require(history.receive(page).is_empty(), "repeated a page request without progress")
+  }
+  require(history.receive(history_page([10, 12, 210, 410])).is_empty(), "read past the match")
+  require(scene_roundtrip(Surface::Timeline(history), 100, 24).contains("› #12 "), "old selection overrode the search hit")
+}
+
+test "history search respects a failed page and later user navigation" {
+  say(tui_words::Lang::En)
+  let history = History::new("example/station-a", "agent", entry=12L)
+  require(history.receive(history_page([210, 211], older="reading")).is_empty(), "raced a read in progress")
+  require(history.receive(history_page([210, 211], older="failed")).is_empty(), "retried a failed page")
+  let older = history.handle(press(111), 24)
+  require(older.length() == 1 && older[0] is SurfaceEffect::Call("history.older", _), "search swallowed the older key")
+  history.handle(press(106), 24) |> ignore
+  history.receive(history_page([10, 12, 210, 211])) |> ignore
+  require(scene_roundtrip(Surface::Timeline(history), 100, 24).contains("› #211 "), "late search stole the selection")
+}
+
+test "history search leaves manual jumps to the reader during live updates" {
+  say(tui_words::Lang::En)
+  let history = History::new("example/station-a", "agent")
+  history.receive(history_page([0, 1, 12])) |> ignore
+  history.handle(press(35), 24) |> ignore
+  history.handle(press(49), 24) |> ignore
+  history.receive(history_page([0, 1, 12, 13])) |> ignore
+  history.handle(press(50), 24) |> ignore
+  history.handle(press(13), 24) |> ignore
+  require(scene_roundtrip(Surface::Timeline(history), 100, 24).contains("› #12 "), "refresh submitted a partially typed jump")
+}
+
 // Both sides of every breakpoint of the surfaces and the workbench: 42, 60, 64, 68, 85, 130.
 fn widths_matrix() -> Array[(Int, Int)] {
   [(40, 16), (59, 24), (60, 24), (64, 16), (80, 24), (84, 24), (85, 24), (129, 42), (130, 42), (140, 42)]
