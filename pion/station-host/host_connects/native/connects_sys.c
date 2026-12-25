@@ -353,6 +353,33 @@ int hc_terminal_close(int fd) {
   return 0;
 }
 
+static BOOL hc_overlapped_pipe(HANDLE *parent, HANDLE *console, BOOL input) {
+  char *nonce = hc_random_hex(16, NULL);
+  if (!nonce) return FALSE;
+  wchar_t name[120];
+  swprintf(name, sizeof(name) / sizeof(*name), L"\\\\.\\pipe\\stillfail-conpty-%hs", nonce);
+  free(nonce);
+  DWORD access = input ? PIPE_ACCESS_OUTBOUND : PIPE_ACCESS_INBOUND;
+  HANDLE a = CreateNamedPipeW(name, access | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+      PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS, 1, 16384, 16384, 0, NULL);
+  if (a == INVALID_HANDLE_VALUE) return FALSE;
+  HANDLE b = CreateFileW(name, input ? GENERIC_READ : GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+  if (b == INVALID_HANDLE_VALUE) { CloseHandle(a); return FALSE; }
+  // The local client may connect before ConnectNamedPipe runs.
+  OVERLAPPED io = { 0 };
+  if (!ConnectNamedPipe(a, &io) && GetLastError() != ERROR_PIPE_CONNECTED) {
+    CancelIoEx(a, &io);
+    DWORD ignored;
+    GetOverlappedResult(a, &io, &ignored, TRUE);
+    CloseHandle(b);
+    CloseHandle(a);
+    return FALSE;
+  }
+  *parent = a;
+  *console = b;
+  return TRUE;
+}
+
 static wchar_t *hc_runner_command_line(const char *const *argv, int32_t argc) {
   // CreateProcessW and the CRT share the 32,767 UTF-16 unit command line limit.
   const size_t cap = 32767;
