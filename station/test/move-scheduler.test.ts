@@ -638,3 +638,35 @@ test("skipModules accounts refuses bound connects and skipModules chats refuses 
   assert.equal(out2.refused[0].item.id, "tg-chats@st-a");
   assert.equal(out2.refused[0].why, tr(stationLang(), "station.move.why.moduleSkipped", { need: tr(stationLang(), "station.move.module.chats") }));
 });
+
+test("connects skipReason reads own(plan?.ws) instead of leaking another workspace's plan call", async () => {
+  const seenWs: string[] = [];
+  const mod = connectsModule({
+    own: (ws) => {
+      seenWs.push(ws);
+      return ws === "ws-a"
+        ? [{ id: "sl-a", name: "Slack A", kind: "slack", mode: "routed", boundProfiles: ["p1"] }]
+        : [{ id: "sl-b", name: "Slack B", kind: "slack", mode: "routed", boundProfiles: [] }];
+    },
+    chatsOf: async () => [],
+    keysOf: async () => [],
+    runsOn: () => null,
+    move: async () => {},
+    ask: async () => ({}),
+    here: () => "st-a",
+  });
+  await mod.plan("ws-a", "st-b");
+  const whyB = await mod.skipReason!(
+    { module: "connects", id: "sl-b@st-a", label: "Slack B", needs: [] },
+    new Set(["accounts"]),
+    { ws: "ws-b", to: "st-b", items: [], byKey: new Map(), of: new Map(), need: new Map() } as any,
+  );
+  assert.equal(whyB, null);
+  const whyA = await mod.skipReason!(
+    { module: "connects", id: "sl-a@st-a", label: "Slack A", needs: [] },
+    new Set(["accounts"]),
+    { ws: "ws-a", to: "st-b", items: [], byKey: new Map(), of: new Map(), need: new Map() } as any,
+  );
+  assert.equal(whyA, tr(stationLang(), "station.move.why.accountsSkipped"));
+  assert.deepEqual(seenWs, ["ws-a", "ws-b", "ws-a"]);
+});

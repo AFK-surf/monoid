@@ -427,7 +427,7 @@ test "全部迁移 at the first card's end, asked once naming the station and ho
   let t = move_tester(calls, "settings-station-move-all")
   move_audit(t, "")
   if !(move_said(t, "全部迁移") && move_said(t, "Maple") && move_said(t, "9 项 · 1 项无法迁移")) { panic("assertion failed at station_move_wbtest.mbt:411: " + move_all_words(t)) }
-  if !move_said(t, "含 Anthropic 账号时，跨地区 IP 变化可能触发风控。") { panic("missing Anthropic warning: " + move_all_words(t)) }
+  if !move_said(t, "含 Anthropic 账号时，跨地区 IP 变化可能触发风控。取消勾选后，用到这些账号的聊天（除非目标站已能用同一账号）及绑定的连接会留在原站。") { panic("missing Anthropic warning: " + move_all_words(t)) }
   if t.query(.Checkbox, label="密钥库") is Some(_) {
     panic("already-moved module 密钥库 must not appear as movable checkbox")
   }

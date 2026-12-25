@@ -43,13 +43,11 @@ export function connectsModule(d: ConnectsDeps): Module {
   /// The station the plan was made for: a connect is there only where it runs on that one (one moved to a third
   /// station is neither here nor there for this move).
   let target = "";
-  let lastWs = "";
   return {
     id: "connects",
     needs: ["chats"],
     async plan(ws, to, reads) {
       target = to;
-      lastWs = ws;
       const here = d.here();
       const items: Item[] = [];
       let probeTarget: Promise<{ consoleOnly: boolean; failed: unknown | null }> | null = null;
@@ -97,9 +95,9 @@ export function connectsModule(d: ConnectsDeps): Module {
       }
       return items;
     },
-    async skipReason(item, skip) {
+    async skipReason(item, skip, plan) {
       const local = localOf(item.id, d.here());
-      const entry = d.own(lastWs).find((c) => c.id === local);
+      const entry = d.own(plan?.ws ?? "").find((c) => c.id === local);
       if (skip.has("accounts")) {
         const bound = entry?.boundProfiles !== undefined ? entry.boundProfiles : (d.boundProfiles?.(local) ?? []);
         if (bound.length > 0) return tr(stationLang(), "station.move.why.accountsSkipped");

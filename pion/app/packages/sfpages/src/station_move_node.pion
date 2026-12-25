@@ -560,21 +560,22 @@ pub fn station_move_all_confirm(core : settings::Core, address : String, v : Opt
   for m in v.modules.items {
     if m.action == "move" { movable.push(m) }
   }
+  let can_skip = !back && v.can_skip_modules && !movable.is_empty()
   sf::confirm(action, summary, action, fn() {
     if back {
       settings::act(core, sf::t("web-pages.stations.move.allBack"), "move.back", settings::obj([("station", settings::str(address)), ("from", settings::str(to)), ("all", codec::Json::True)]))
     } else {
-      let skip = signals::untracked(fn() { skipped.get() })
-      if !movable.is_empty() && skip.length() >= movable.length() { return }
+      let skip = if can_skip { signals::untracked(fn() { skipped.get() }) } else { [] }
+      if can_skip && skip.length() >= movable.length() { return }
       let params : Array[(String, codec::Json)] = [("station", settings::str(address)), ("to", settings::str(to)), ("all", codec::Json::True)]
       if !skip.is_empty() {
         params.push(("skipModules", codec::Json::Array(collections::arr_map(skip, fn(id) { settings::str(id) }))))
       }
       settings::act(core, sf::t("web-pages.stations.move.all"), "move.start", settings::obj(params))
     }
-  }, facts=facts, disabled=fn() { !back && !movable.is_empty() && skipped.get().length() >= movable.length() }, body=fn(w) {
+  }, facts=facts, disabled=fn() { can_skip && skipped.get().length() >= movable.length() }, body=fn(w) {
     station_info_card_node(w, stations, inset_out=false, loc="src/sfpages/station_move_node.pion@stillfail")
-    if !back && !movable.is_empty() {
+    if can_skip {
       w.box(fn(sec) {
         sec
         .margin(.Is((0.0, ui::Space::S3.px(), 0.0, 0.0)), loc="src/sfpages/station_move_node.pion@stillfail")
@@ -598,6 +599,7 @@ pub fn station_move_all_confirm(core : settings::Core, address : String, v : Opt
                 skipped.set(next)
               },
               note=fn() { if is_accounts { sf::t("web-pages.stations.move.anthropicWarn") } else { "" } },
+              note_warn=is_accounts,
               loc="src/sfpages/station_move_node.pion@stillfail",
             )
           }

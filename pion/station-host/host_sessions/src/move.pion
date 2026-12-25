@@ -630,10 +630,17 @@ fn MoveHandle::tool_in(self : MoveHandle, w : World, lang : host_upkeep::Words, 
       let skip_modules = parse_skip_modules(args, action == "move" && field(args,"module").trim() == "")?
       let wait_busy = !(base_codec::json_get(args,"wait") is Some(Bool(false)))
       let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
-      let item_count = match chats_in(db, home, eff_ws) {
-        Ok(xs) => if skip_modules.contains("chats") { 0 } else { xs.length() }
+      let mine = fn(j : base_codec::Json) -> base_codec::Json { if field(j,"ws") == eff_ws { j } else { base_codec::json_null() } }
+      let sname = fn(id : String) -> String { match station_of(plane,eff_ws,id) { Some(p) => p.1; None => id.slice(0,12) } }
+      let moving = self.moving_flags(mine(self.get("moving")))
+      let (peer_settings,peer_settings_err) = fetch_peer_settings(w,data,plane,eff_ws,tid)
+      let (peer_accounts,peer_accounts_err) = fetch_peer_accounts(w,data,plane,here,eff_ws,tid)
+      let there_disk = room_there(lang,plane,eff_ws,tid)
+      let item_count = match host_upkeep::move_summary(w,data,db,lang,here,home,tid,tname,false,eff_ws,moving,mine(self.get("last:" + eff_ws)),sname,peer_settings=peer_settings,peer_settings_err=peer_settings_err,sizes=Some(self.sizes),there_disk=there_disk,peer_accounts=peer_accounts,peer_accounts_err=peer_accounts_err) {
+        Ok(sum) => count_move_summary_items(sum, skip_modules)
         Err(e) => { db.close(); return Err(e) }
       }
+      self.wake_sizes()
       let posted = ask_move_all_card(data, lang, session, eff_ws, tid, tname, item_count, fn(s : String, text : String, card : base_codec::Json) -> Result[Option[(Int, String)], String] {
         post_mcp_card(w, db, s, text, card, box~)
       }, wait_busy=wait_busy, skip_modules=skip_modules)
@@ -703,6 +710,7 @@ fn MoveHandle::tool_in(self : MoveHandle, w : World, lang : host_upkeep::Words, 
     return self.stop_tool(lang,eff_ws,session)
   }
   if action != "plan" && action != "status" { return Err("action is plan, status, move, back, pause, resume or stop") }
+  let _ = parse_skip_modules(args, false)?
   if action == "plan" || to != "" {
     if to == "" { return Err("to: name the other station (station_list lists them)") }
     match station_of(plane,eff_ws,to) {
@@ -735,6 +743,27 @@ fn MoveHandle::tool_in(self : MoveHandle, w : World, lang : host_upkeep::Words, 
   db.close()
   self.wake_sizes()
   match sum { Ok(j) => Ok(base_codec::json_stringify(j)); Err(e) => Err(e) }
+}
+
+fn count_move_summary_items(res : base_codec::Json, skip_modules : Array[String]) -> Int {
+  let summary = base_codec::json_get(res, "summary").unwrap_or(res)
+  let mut total = 0
+  match base_codec::json_get(summary, "modules") {
+    Some(Obj(entries)) => {
+      for pair in entries {
+        let (mid, m) = pair
+        if skip_modules.contains(mid) { continue }
+        for k in ["here", "moving", "stopped", "failed", "cannot"] {
+          match base_codec::json_get(m, k) {
+            Some(Num(n, _)) => total = total + n.to_int()
+            _ => ()
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  total
 }
 
 fn MoveHandle::page(self : MoveHandle, w : World, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, asked : String, q : String) -> host_http::Reply {

@@ -3,7 +3,7 @@ fn tsm_text() -> String {
   "\"moving\":{\"module\":\"chats\",\"line\":\"L\",\"paused\":false,\"held\":true,\"stopping\":false},\"active\":true,\"title\":\"T\",\"count\":\"1 / 2\",\"note\":\"\"," +
   "\"allThere\":false,\"allMove\":\"1 item\",\"allBack\":null,\"modules\":[{\"id\":\"chats\",\"needs\":[\"accounts\"],\"count\":\"1 / 2\",\"opens\":true,\"action\":\"\"," +
   "\"items\":[{\"id\":\"a\",\"label\":\"A\",\"state\":\"moving\",\"stateText\":\"S\",\"note\":\"\",\"progress\":{\"done\":1.0,\"total\":4.0,\"text\":\"P\"},\"action\":\"\"}],\"more\":false}]," +
-  "\"nothing\":\"\",\"fullOnly\":false,\"size\":null}"
+  "\"nothing\":\"\",\"fullOnly\":false,\"canSkipModules\":false,\"size\":null}"
 }
 
 test "a station's move is read of the text it is written as, whole" {
@@ -21,7 +21,7 @@ test "a station's move cut inside is not read, one of an older recording without
     let short = tsm_text().replace(cut, "")
     if short == tsm_text() || view_read("stationMove", short) is Some(_) { panic("read without " + cut) }
   }
-  for cut in [",\"size\":null", ",\"light\":\"spent\"", "\"allBack\":null,", "\"paused\":false,\"held\":true,", "\"fullOnly\":false,"] {
+  for cut in [",\"size\":null", ",\"light\":\"spent\"", "\"allBack\":null,", "\"paused\":false,\"held\":true,", "\"fullOnly\":false,", "\"canSkipModules\":false,"] {
     let short = tsm_text().replace(cut, "")
     if short == tsm_text() || view_read("stationMove", short) is None { panic("unread without " + cut) }
   }
