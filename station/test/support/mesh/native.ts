@@ -4,6 +4,8 @@
 import { fileURLToPath } from "node:url";
 import { type Endpoints, loadAddon } from "./endpoint.ts";
 
+export type { Addr, Connection, Endpoint, Stream, Traffic } from "./endpoint.ts";
+
 let loaded: Endpoints | undefined;
 
 /// Loaded once a process.
