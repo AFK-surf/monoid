@@ -7,7 +7,10 @@ import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { makeTree } from "../../scripts/delta.ts";
 import { type Build, keyId } from "../../shared/release-signed.ts";
-import { platform } from "../src/updates/versions.ts";
+
+/// This machine as a release names its builds (`darwin-arm64`…); null where it has none.
+const platform = (): string | null =>
+  ["darwin", "linux", "win32"].includes(process.platform) && ["arm64", "x64"].includes(process.arch) ? `${process.platform}-${process.arch}` : null;
 
 const pair = () => {
   const { privateKey } = generateKeyPairSync("ed25519");

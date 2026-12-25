@@ -16,7 +16,7 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { installArchiveMarkIndex } from "../../../../station/src/store/archive-mark-index.ts";
+import { installArchiveMarkIndex } from "../../../../station/test/support/store/archive-mark-index.ts";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 
