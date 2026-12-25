@@ -614,6 +614,167 @@ fn ns_many_open(calls : Array[String], platform~ : Int, w~ : Double, h~ : Double
 }
 
 ///|
+test "many stations: how a station is reached is bones till it is told, never said as not connected, and no row moves as it comes" {
+  // (`told`: 0 nothing yet, 1 as the core says it (one of them not connected), 2 that there is no connection, 3 that it
+  // could not be read)
+  let shown = fn(t : ui::Tester, s : String) { collections::arr_iter(t.words()).any(fn(w) { w.0 == s && w.5 > 0.0 }) }
+  let away = "未连接"
+  let dashes = fn(t : ui::Tester) { collections::arr_filter(t.words(), fn(w) { w.0 == "—" && w.5 > 0.0 }).length() }
+  for comma in [false, true] {
+    for phone in [false, true] {
+      let at = "comma \{comma} phone \{phone}"
+      let first = if phone { "直连 38ms" } else { "38 ms" }
+      for then in [1, 2, 3, 0] {
+        new_run()
+        sf::presenters_reset()
+        sf::set_comma_look(comma)
+        let told = signals::signal(0)
+        let base = sffixture::fixture("newchat-station-many")
+        let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+          if name == "stationNet" {
+            match told.get() {
+              0 => return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+              2 => return sfbase::Topic::{ value: Some(codec::Json::Null), error: Option::None, version: 2 }
+              3 => return sfbase::Topic::{ value: Option::None, error: Some(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("station_offline"))]))), version: 3 }
+              _ => ()
+            }
+          }
+          base.topic(name, params).get().snapshot()
+        } }
+        let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=if phone { 390.0 } else { 1280.0 }, h=if phone { 844.0 } else { 800.0 }, platform=if phone { 2 } else { 0 }, env=if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }, loc="src/sfapp/newchat_wbtest.mbt:563:11-563:89@stillfail")
+        open_mode("newchat-station-many")
+        t.draw()
+        presented_rested(t)
+        t.run_for(ui::move_most_ms)
+        if shown(t, away) { panic("\{at}: said as not connected before it is told") }
+        if t.bones_drawn() == 0 { panic("\{at}: no bones") }
+        if t.audit() != [] || t.corner_faults() != [] { panic("\{at}: " + t.audit().join(" | ") + t.corner_faults().join(" | ")) }
+        let rows = fn() { collections::arr_map(collections::arr_filter(t.semantics(), fn(n) { n.role == .Button && n.check is Some(_) && !n.hidden }), fn(n) { (n.label, n.rect) }) }
+        let before = rows()
+        let unread = dashes(t)
+        if then == 0 {
+          // (never answered: "—" after its wait, not before; what comes after it is shown)
+          t.run_for(8000.0)
+          if t.bones_drawn() == 0 { panic("\{at}: given up too soon") }
+          t.run_for(3000.0)
+          if t.bones_drawn() != 0 { panic("\{at}: bones that never end") }
+          if shown(t, away) || dashes(t) <= unread { panic("\{at}: never told, said as something else") }
+          told.set(1)
+          t.frame()
+          if !shown(t, first) { panic("\{at}: told late, not shown") }
+        } else {
+          told.set(then)
+          t.frame()
+          if t.bones_drawn() != 0 { panic("\{at} told \{then}: bones left") }
+          if shown(t, first) != (then == 1) || shown(t, away) != (then != 3) { panic("\{at} told \{then}: says something else: " + collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ")) }
+          if then == 3 && dashes(t) <= unread { panic("\{at}: not read, not said") }
+        }
+        if rows() != before { panic("\{at} told \{then}: a row moved") }
+      }
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "many stations: the longest way named is whole beside a round trip of four figures, and one longer still is cut, never its figure" {
+  let mut figure = 0.0
+  for comma in [false, true] {
+    for way in ["法兰克福中继", "北京转香港中继", "Cloudflare relay", "Frankfurt relay", "中继 relay-07.eu-central.example.com"] {
+      new_run()
+      sf::presenters_reset()
+      sf::set_comma_look(comma)
+      let base = sffixture::fixture("newchat-station-many")
+      let text = fn(s : String) { codec::Json::String(s) }
+      let object = fn(fields : Array[(String, codec::Json)]) { codec::Json::Object(collections::ordered_map_from_array(fields)) }
+      let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+        if name == "stationNet" {
+          return sfbase::Topic::{ value: Some(object([("via", text("relay")), ("path", text(way)), ("rtt", object([("text", text("9999 ms")), ("level", text("red"))]))])), error: Option::None, version: 1 }
+        }
+        base.topic(name, params).get().snapshot()
+      } }
+      let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, env=if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }, loc="src/sfapp/newchat_wbtest.mbt:563:11-563:89@stillfail")
+      open_mode("newchat-station-many")
+      t.draw()
+      presented_rested(t)
+      t.run_for(ui::move_most_ms)
+      let drawn = fn(s : String) { collections::arr_filter(t.words(), fn(w) { w.0 == s && w.5 > 0.0 })[0] }
+      let (named, rtt) = (drawn(way), drawn("9999 ms"))
+      if figure == 0.0 { figure = rtt.3 }
+      if (rtt.3 - figure).abs() > 0.01 || rtt.3 < 30.0 { panic("\{comma} \{way}: the figure cut: \{rtt.3} of \{figure}") }
+      // (its column 156, 4 of them at its end; as wide as what is left, a name is cut)
+      let across = rtt.1 + rtt.3 - named.1
+      if across > 152.01 { panic("\{comma} \{way}: out of its column: \{across}") }
+      if (across < 151.9) == way.contains("example.com") { panic("\{comma} \{way}: \{across} of 152") }
+      if (named.2 - rtt.2).abs() > 0.01 { panic("\{comma} \{way}: its two parts not on one line") }
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "sixty stations: the picker asks how it reaches those its rows show alone, and nothing once it is closed" {
+  for phone in [false, true] {
+    new_run()
+    sf::presenters_reset()
+    let base = sffixture::fixture("newchat-station-many")
+    let object = fn(fields : Array[(String, codec::Json)]) { codec::Json::Object(collections::ordered_map_from_array(fields)) }
+    // (`asked`: the stations read since it was emptied; what is held reads again as `again` moves)
+    let asked : collections::OrderedMap[String, Bool] = collections::OrderedMap::new()
+    let again = signals::signal(0)
+    let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "stationNet" {
+        let _ = again.get()
+        asked.set(settings::text(Some(codec::Json::Object(params)), "station"), true)
+        return sfbase::Topic::{ value: Some(object([("via", codec::Json::String("direct")), ("path", codec::Json::String("直连")), ("rtt", object([("text", codec::Json::String("38 ms")), ("level", codec::Json::String("ok"))]))])), error: Option::None, version: 1 }
+      }
+      let said = base.topic(name, params).get().snapshot()
+      match said.value {
+        Some(codec::Json::Object(fields)) if settings::items(said.value, "stations").length() == 12 => {
+          let first = settings::items(said.value, "stations")[0]
+          let many = codec::Json::Array(collections::arr_map(collections::arr_makei(60, fn(i : Int) { i }), fn(i) {
+            match first {
+              codec::Json::Object(o) if i > 0 => {
+                let one = o.copy()
+                one.set("id", codec::Json::String("many\{i}"))
+                one.set("station", codec::Json::String("ws1/many\{i}"))
+                one.set("name", codec::Json::String("many-\{i}"))
+                codec::Json::Object(one)
+              }
+              _ => first
+            }
+          }))
+          let whole = fields.copy()
+          whole.set("stations", many)
+          sfbase::Topic::{ ..said, value: Some(codec::Json::Object(whole)) }
+        }
+        _ => said
+      }
+    } }
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=if phone { 390.0 } else { 1280.0 }, h=if phone { 844.0 } else { 800.0 }, platform=if phone { 2 } else { 0 }, loc="src/sfapp/newchat_wbtest.mbt:563:11-563:89@stillfail")
+    open_mode("newchat-station-many")
+    t.draw()
+    presented_rested(t)
+    t.run_for(ui::move_most_ms)
+    if !(t.find("many-3") is Some(_)) { panic("phone \{phone}: not sixty stations") }
+    let opened = asked.length()
+    let rows = collections::arr_filter(t.semantics(), fn(n) { n.role == .Button && n.check is Some(_) && n.label.starts_with("many-") }).length()
+    if opened != rows + 1 || opened > 12 { panic("phone \{phone}: \{opened} asked as it opened, \{rows} rows") }
+    let held = fn() {
+      asked.clear()
+      again.set(signals::untracked(fn() { again.get() }) + 1)
+      t.frame()
+      asked.length()
+    }
+    let open = held()
+    if open > opened { panic("phone \{phone}: \{open} held while open, \{opened} asked") }
+    while sf::presenter_visible() { t.key(ui::key_escape); presented_rested(t); t.run_for(ui::move_most_ms) }
+    let shut = held()
+    if shut != 0 { panic("phone \{phone}: \{shut} held once closed, of \{open}") }
+  }
+}
+
+///|
 /// The names of the many stations' table's rows in `t`, first to last, and those of them made at its end: its rows are
 /// made as they are scrolled to (its body is at most `sp_table_body_max_h` high), so read at its top, then at its end.
 /// No name is made twice at once, and what is made at the end begins among what was at the top: none passed over.
