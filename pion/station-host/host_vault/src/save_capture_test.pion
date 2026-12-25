@@ -1,0 +1,198 @@
+import "base_codec"
+import "sql_db"
+
+fn sc_db() -> sql_db::Db {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec(
+    "CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, token TEXT, created_by TEXT, workspace TEXT, archived_at INTEGER);" +
+    "CREATE TABLE threads (id INTEGER PRIMARY KEY, surface TEXT);" +
+    "CREATE TABLE thread_sessions (thread INTEGER, session TEXT);" +
+    "CREATE TABLE entries (thread INTEGER, n INTEGER, ts TEXT, kind TEXT, author_kind TEXT, author TEXT, text TEXT, card TEXT, at INTEGER, target INTEGER, PRIMARY KEY(thread, n));" +
+    "CREATE TABLE vault_plain (ws TEXT, id TEXT, owner TEXT, body TEXT);" +
+    "CREATE TABLE vault_plain_accounts (ws TEXT, owner TEXT, sub TEXT, PRIMARY KEY(ws, owner));",
+  )
+  match db.exec(schema()) { Ok(_) => (); Err(e) => panic(e.message) }
+  let _ = db.run("INSERT INTO sessions(key,ws,token,created_by,workspace,archived_at) VALUES('s1','w1','tok1','alice@example.com','',NULL)", [])
+  db
+}
+
+fn sc_must_err(r : Result[MutationCard, GrantError], needle : String, label : String) -> Unit {
+  match r {
+    Err(e) => {
+      let msg = grant_error(e)
+      debug_assert(msg.contains(needle), label + ": expected '" + needle + "', got: " + msg)
+    }
+    Ok(_) => panic(label + ": expected Err containing '" + needle + "'")
+  }
+}
+
+test "secret_save path expansion, basename, and pre-capture validation parity" {
+  debug_assert(expand_save_path_command("./cert.pem") == "cat -- './cert.pem'", "relative path")
+  debug_assert(expand_save_path_command("~/keys/ca.pem") == "cat -- \"$HOME\"/'keys/ca.pem'", "tilde path")
+  debug_assert(expand_save_path_command("a'b/c.pem") == "cat -- 'a'\\''b/c.pem'", "single-quote escape")
+
+  debug_assert(save_path_basename("/etc/ssl/cert.pem") == "cert.pem", "posix basename")
+  debug_assert(save_path_basename("~/keys/ca.crt") == "ca.crt", "tilde basename")
+  debug_assert(save_path_basename("/foo/bar/") == "bar", "trailing slash stripped")
+  debug_assert(save_path_basename("/") == "", "root basename empty")
+  debug_assert(save_path_basename("C:\\keys\\ca.pem") == "ca.pem", "windows separator basename")
+
+  let db = sc_db()
+  let caller = Caller::{ token: "tok1", workspace: "w1" }
+  let unsaved : Mutex[Map[String, String]] = Mutex::new(Map::new())
+  let base = fn(more : Array[(String, base_codec::Json)]) -> base_codec::Json {
+    let f : Array[(String, base_codec::Json)] = [
+      ("name", text("Deploy Key")),
+      ("about", text("SSH key for deploy host")),
+      ("reason", text("needed for deploys")),
+    ]
+    for kv in more { f.push(kv) }
+    base_codec::json_obj(f)
+  }
+
+  // Invalid kind
+  sc_must_err(request_save_in_db(db, caller, "w1", base([("kind", text("bogus"))]), 1700000000000L, true, Some(unsaved)), "kind must be", "invalid kind")
+  // path with non-file kind
+  sc_must_err(request_save_in_db(db, caller, "w1", base([("kind", text("ssh_key")), ("path", text("~/.ssh/id_ed25519"))]), 1700000000001L, true, Some(unsaved)), "give kind file", "path on ssh_key")
+  sc_must_err(request_save_in_db(db, caller, "w1", base([("kind", text("token")), ("path", text("./tok"))]), 1700000000002L, true, Some(unsaved)), "give kind file", "path on token")
+  // path combined with command or value
+  sc_must_err(request_save_in_db(db, caller, "w1", base([("kind", text("file")), ("path", text("./a")), ("command", text("cat ./a"))]), 1700000000003L, true, Some(unsaved)), "one of them", "path + command")
+  sc_must_err(request_save_in_db(db, caller, "w1", base([("kind", text("file")), ("path", text("./a")), ("value", text("hi"))]), 1700000000004L, true, Some(unsaved)), "one of them", "path + value")
+  // value + command together
+  sc_must_err(request_save_in_db(db, caller, "w1", base([("kind", text("token")), ("value", text("v")), ("command", text("echo v"))]), 1700000000005L, true, Some(unsaved)), "not both", "value + command")
+  // Fail closed when command or path reaches request_save_in_db without CapturedSave (never silently typed:true!)
+  sc_must_err(request_save_in_db(db, caller, "w1", base([("kind", text("ssh_key")), ("command", text("cat ~/.ssh/id_ed25519"))]), 1700000000006L, true, Some(unsaved)), "must be captured", "uncaptured command fails closed")
+  sc_must_err(request_save_in_db(db, caller, "w1", base([("kind", text("file")), ("path", text("./cert.pem"))]), 1700000000007L, true, Some(unsaved)), "must be captured", "uncaptured path fails closed")
+  // Invalid filename from path "." or explicit "../x"
+  sc_must_err(request_save_in_db(db, caller, "w1", base([("kind", text("file")), ("path", text("."))]), 1700000000008L, true, Some(unsaved)), "not a path", "dot path filename")
+  sc_must_err(request_save_in_db(db, caller, "w1", base([("kind", text("file")), ("filename", text("../x")), ("value", text("hi"))]), 1700000000009L, true, Some(unsaved)), "not a path", "traversal filename")
+  // Bad env name
+  sc_must_err(request_save_in_db(db, caller, "w1", base([("kind", text("token")), ("env", text("1BAD")), ("value", text("v"))]), 1700000000010L, true, Some(unsaved)), "environment variable", "bad env")
+  db.close()
+}
+
+test "secret_save kind=file encoding, 64KB limit, and CapturedSave command/filename propagation" {
+  let db = sc_db()
+  let caller = Caller::{ token: "tok1", workspace: "w1" }
+  let unsaved : Mutex[Map[String, String]] = Mutex::new(Map::new())
+
+  // 1) Direct UTF-8 value on kind=file is base64-encoded ONCE (not raw text, not double-encoded).
+  let direct_args = base_codec::json_obj([
+    ("kind", text("file")),
+    ("name", text("CA Cert")),
+    ("about", text("TLS root cert")),
+    ("reason", text("TLS verify")),
+    ("filename", text("ca.pem")),
+    ("value", text("hello\n")),
+  ])
+  let c1 = match request_save_in_db(db, caller, "w1", direct_args, 1700000001000L, true, Some(unsaved)) {
+    Ok(c) => c
+    Err(e) => panic("direct file save failed: " + grant_error(e))
+  }
+  debug_assert(!c1.card_json.contains("\"typed\":true"), "direct file save must not be typed: " + c1.card_json)
+  let staged1 = match unsaved_get(Some(unsaved), "w1", c1.request_id) {
+    Some(s) => s
+    None => panic("expected staged direct file")
+  }
+  let j1 = match base_codec::json_parse(staged1) { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(field(j1, "content") == "aGVsbG8K", "direct UTF-8 file encoded once to base64: " + staged1)
+  debug_assert(field(j1, "filename") == "ca.pem", "filename preserved")
+
+  // 2) Direct UTF-8 value > 64 KB is rejected.
+  let big_buf = StringBuilder::new()
+  for _ in 0..<65537 { big_buf.write_string("A") }
+  let big_args = base_codec::json_obj([
+    ("kind", text("file")),
+    ("name", text("Huge")),
+    ("about", text("too big")),
+    ("reason", text("test")),
+    ("value", text(big_buf.to_string())),
+  ])
+  sc_must_err(request_save_in_db(db, caller, "w1", big_args, 1700000001100L, true, Some(unsaved)), "more than 64 KB", "direct file >64KB")
+
+  // 3) CapturedSave on kind=file keeps raw base64 WITHOUT double-base64, sets filename and command on DB body & card.vault.
+  let raw_bytes = Bytes::new(4)
+  raw_bytes[0] = b'\x00'
+  raw_bytes[1] = b'\xff'
+  raw_bytes[2] = b'O'
+  raw_bytes[3] = b'K'
+  let raw_b64 = base_codec::base64_encode(raw_bytes)
+  let cap_file = CapturedSave::{
+    secret: raw_b64,
+    command: "cat -- './bin.key'",
+    filename: "bin.key",
+    run_on: None,
+  }
+  let file_args = base_codec::json_obj([
+    ("kind", text("file")),
+    ("name", text("Bin Key")),
+    ("about", text("binary keyfile")),
+    ("reason", text("signing")),
+    ("path", text("./bin.key")),
+  ])
+  let c2 = match request_save_in_db(db, caller, "w1", file_args, 1700000001200L, true, Some(unsaved), captured=Some(cap_file)) {
+    Ok(c) => c
+    Err(e) => panic("captured file save failed: " + grant_error(e))
+  }
+  debug_assert(!c2.card_json.contains("\"typed\":true"), "captured file must not be typed: " + c2.card_json)
+  debug_assert(c2.card_json.contains("\"command\":\"cat -- './bin.key'\""), "card.vault.command populated: " + c2.card_json)
+  debug_assert(c2.card_json.contains("\"filename\":\"bin.key\""), "card.vault.save.filename defaulted from path: " + c2.card_json)
+  let row2 = match db.first("SELECT body FROM vault_requests WHERE ws='w1' AND id=?", [text(c2.request_id)]) {
+    Ok(Some(r)) => row_text(r, "body")
+    _ => panic("missing vault_requests row 2")
+  }
+  debug_assert(row2.contains("\"command\":\"cat -- './bin.key'\""), "vault_requests.body.command populated: " + row2)
+  debug_assert(!row2.contains(raw_b64), "captured file bytes must never leak into SQLite")
+  let staged2 = match unsaved_get(Some(unsaved), "w1", c2.request_id) {
+    Some(s) => s
+    None => panic("expected staged captured file")
+  }
+  let j2 = match base_codec::json_parse(staged2) { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(field(j2, "content") == raw_b64, "captured file base64 must NOT be double-encoded: " + staged2)
+  debug_assert(field(j2, "filename") == "bin.key", "captured file filename set")
+
+  // 4) CapturedSave on kind=ssh_key stores private_key in unsaved (never SQLite), propagates command & public_key, NOT typed:true.
+  let fake_key = "-----BEGIN OPENSSH PRIVATE KEY-----\nTEST_ONLY_KEY\n-----END OPENSSH PRIVATE KEY-----"
+  let cap_ssh = CapturedSave::{
+    secret: fake_key,
+    command: "cat ~/.ssh/id_ed25519",
+    filename: "",
+    run_on: None,
+  }
+  let ssh_args = base_codec::json_obj([
+    ("kind", text("ssh_key")),
+    ("name", text("Prod SSH")),
+    ("about", text("SSH login key")),
+    ("reason", text("deploy")),
+    ("command", text("cat ~/.ssh/id_ed25519")),
+    ("public_key", text("ssh-ed25519 AAAATEST")),
+  ])
+  let c3 = match request_save_in_db(db, caller, "w1", ssh_args, 1700000001300L, true, Some(unsaved), captured=Some(cap_ssh)) {
+    Ok(c) => c
+    Err(e) => panic("captured ssh save failed: " + grant_error(e))
+  }
+  debug_assert(!c3.card_json.contains("\"typed\":true"), "captured ssh_key must not be typed: " + c3.card_json)
+  debug_assert(c3.card_json.contains("\"command\":\"cat ~/.ssh/id_ed25519\""), "ssh card.vault.command: " + c3.card_json)
+  let row3 = match db.first("SELECT body FROM vault_requests WHERE ws='w1' AND id=?", [text(c3.request_id)]) {
+    Ok(Some(r)) => row_text(r, "body")
+    _ => panic("missing vault_requests row 3")
+  }
+  debug_assert(row3.contains("\"command\":\"cat ~/.ssh/id_ed25519\""), "ssh request body command: " + row3)
+  debug_assert(row3.contains("\"public_key\":\"ssh-ed25519 AAAATEST\""), "ssh public_key kept")
+  debug_assert(!row3.contains("TEST_ONLY_KEY"), "private key must never leak into SQLite")
+  let staged3 = match unsaved_get(Some(unsaved), "w1", c3.request_id) {
+    Some(s) => s
+    None => panic("expected staged ssh key")
+  }
+  let j3 = match base_codec::json_parse(staged3) { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(field(j3, "private_key") == fake_key, "private_key stored in unsaved")
+  debug_assert(field(j3, "public_key") == "ssh-ed25519 AAAATEST", "public_key stored in unsaved")
+
+  // 5) CapturedSave with >64KB file or empty secret fails closed.
+  let huge_bytes = Bytes::new(65537)
+  let cap_huge = CapturedSave::{ secret: base_codec::base64_encode(huge_bytes), command: "cat big", filename: "big", run_on: None }
+  sc_must_err(request_save_in_db(db, caller, "w1", file_args, 1700000001400L, true, Some(unsaved), captured=Some(cap_huge)), "more than 64 KB", "captured file >64KB")
+  let cap_empty = CapturedSave::{ secret: "", command: "true", filename: "", run_on: None }
+  sc_must_err(request_save_in_db(db, caller, "w1", ssh_args, 1700000001500L, true, Some(unsaved), captured=Some(cap_empty)), "empty", "captured empty secret")
+  db.close()
+}
