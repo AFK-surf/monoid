@@ -60,7 +60,9 @@ test("a preview screenshot boxes only the part still inside the scroller", async
   const { pick, marks } = await preview();
   const button = pick();
   button.parentElement = { parentElement: panel };
-  for (const [x, left, width] of [[-39, 60, 1], [20, 60, 60], [160, 160, 40]] as const) {
+  for (const [x, left, width] of [
+    [-39.625, 60, 0.375], [-39, 60, 1], [20, 60, 60], [160, 160, 40], [199.625, 199.625, 0.375],
+  ] as const) {
     button.rect.x = x;
     assert.deepEqual(JSON.parse(marks.place(1, false)).rect, { x: left, y: 40, width, height: 30 });
   }

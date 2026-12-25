@@ -565,8 +565,8 @@
       left = Math.max(left, start);
       right = Math.min(right, start + el.clientWidth * scale);
     }
-    const x = Math.round(left), width = Math.round(right) - x;
-    if (width > 0 && r.height > 0) return { ...box(r), x, width };
+    // A fraction of a CSS pixel can still cover a pixel in the screenshot.
+    if (right > left && r.height > 0) return { ...box(r), x: left, width: right - left };
   };
   window.__stillfailMarks = {
     on(value) { on = value; wake(); },
