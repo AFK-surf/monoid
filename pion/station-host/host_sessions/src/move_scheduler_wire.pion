@@ -496,6 +496,9 @@ fn MoveHandle::build_scheduled_move_modules(
   extra_stopped : Array[base_codec::Json],
   extra_failures : Array[base_codec::Json],
   moved_connects~ : Array[String] = [],
+  skip_vault~ : Bool = false,
+  skip_jobs~ : Bool = false,
+  skip_accounts~ : Bool = false,
 ) -> Array[station_replica::MoveModule] {
   let state_of = fn(it : station_replica::MoveItem) -> station_replica::MoveItemStateKind {
     if moved_state.get(it.module_id + " " + it.id) == Some(true) { station_replica::MoveItemStateKind::There } else { station_replica::MoveItemStateKind::Here }
@@ -564,9 +567,9 @@ fn MoveHandle::build_scheduled_move_modules(
       },
       fn(it : station_replica::MoveItem, dst : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
         self.move_chat_group_with(
-          data, home, ws, it.id, lang, ask_history, history, host_upkeep::HISTORY_ASK_BYTES, eff_with_needs, moved_state, lent,
-          fn(k : String) -> Result[Unit, String] { self.ensure_chat_vaults(w, data, plane, dst, ws, k, eff_with_needs, extra_done) },
-          fn(k : String) -> Result[host_upkeep::ChatLend, String] { self.lend_needs(w, data, plane, home, ws, dst, k, defer_unshared=whole) },
+          data, home, ws, it.id, lang, ask_history, history, host_upkeep::HISTORY_ASK_BYTES, eff_with_needs && !skip_accounts, moved_state, lent,
+          fn(k : String) -> Result[Unit, String] { self.ensure_chat_vaults(w, data, plane, dst, ws, k, eff_with_needs && !skip_vault, extra_done) },
+          fn(k : String) -> Result[host_upkeep::ChatLend, String] { self.lend_needs(w, data, plane, home, ws, dst, k, defer_unshared=whole && !skip_accounts) },
           fn(k : String, l : host_upkeep::ChatLend) -> Unit { self.lent_undo(w, data, plane, ws, k, l) },
           fn(k : String) -> Result[String, String] { self.waits_there(w, data, plane, home, ws, dst, k, arrive_stopped || whole) },
           fn(ks : Array[String], sf : String, no_hist : Bool) -> Result[Unit, String] {
@@ -575,7 +578,7 @@ fn MoveHandle::build_scheduled_move_modules(
           fn(k : String) -> host_upkeep::HandEnd { self.hand_end(data, k, dst) },
           fn(e : String) -> Unit { io_eprintln(w, "move: " + it.id + " went, not all of it answered yet: " + e) },
           fn(k : String) -> Unit { self.told_unused(w, data, plane, ws, k) },
-          fn(ks : Array[String]) -> Unit { self.follow_jobs_out(w, data, plane, box, dst, name, ws, ks, extra_done, lent, extra_failures) },
+          fn(ks : Array[String]) -> Unit { if !skip_jobs { self.follow_jobs_out(w, data, plane, box, dst, name, ws, ks, extra_done, lent, extra_failures) } },
           peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, here=here_id, w_opt=Some(w),
         )
       },
@@ -729,9 +732,15 @@ fn MoveHandle::run_scheduled_go(
   wait_busy : Bool = true,
   peer_accounts~ : Option[base_codec::Json] = None,
   peer_accounts_err~ : String = "",
+  skip_modules~ : Array[String] = [],
 ) -> Unit {
   let (here_id, home) = here_of(plane)
   let whole = item == ""
+  let skip_accounts = whole && skip_modules.contains("accounts")
+  let skip_connects = whole && skip_modules.contains("connects")
+  let skip_chats = whole && skip_modules.contains("chats")
+  let skip_jobs = whole && skip_modules.contains("jobs")
+  let skip_vault = whole && skip_modules.contains("vault")
   let eff_mod = if whole { "" } else if module == "" { "chats" } else { module }
   // Clear prior single-chat failure immediately when retrying that chat (Node `scheduler.ts:403`).
   if !whole && eff_mod == "chats" {
@@ -746,13 +755,13 @@ fn MoveHandle::run_scheduled_go(
   let eff_with_needs = with_needs || whole
 
   // Whole-move preflights before pausing connects or scheduling any item.
-  let mut preflight_err = if whole { whole_refusal(w, data, plane, ws) } else { base_codec::json_null() }
-  if whole && (preflight_err is Null) { preflight_err = self.whole_room_refusal(w, data, lang, plane, home, ws, to, name) }
+  let mut preflight_err = if whole && !skip_connects { whole_refusal(w, data, plane, ws) } else { base_codec::json_null() }
+  if whole && !skip_chats && (preflight_err is Null) { preflight_err = self.whole_room_refusal(w, data, lang, plane, home, ws, to, name) }
   let paused_connects = match preflight_err {
-    Null if whole => match self.pause_connects(w, data, plane, box, ws) { Ok(ids) => ids; Err(e) => { preflight_err = e; Map::new() } }
+    Null if whole && !skip_connects => match self.pause_connects(w, data, plane, box, ws) { Ok(ids) => ids; Err(e) => { preflight_err = e; Map::new() } }
     _ => Map::new()
   }
-  if whole && (preflight_err is Null) { preflight_err = platform_refusal(w, data, here_of(plane).0, home, ws, to) }
+  if whole && !skip_chats && (preflight_err is Null) { preflight_err = platform_refusal(w, data, here_of(plane).0, home, ws, to) }
   if !(preflight_err is Null) {
     if paused_connects.length() > 0 && box.send(Request::ConnectsResume) { wake() }
     self.ended(w, data, ws, "move", to, by, item, [], preflight_err, lent, wait_done=wait_done, asked_module=if eff_mod == "" { "chats" } else { eff_mod })
@@ -760,16 +769,20 @@ fn MoveHandle::run_scheduled_go(
   }
 
   // Enumerate chats BEFORE moving any connect so DB attach/paging errors abort cleanly before mutation.
-  let chat_keys = match self.resolve_scheduled_chat_keys(w, data, box, home, ws, to, by, whole, eff_mod, item, paused_connects, lent, wait_done) {
-    Some(ks) => ks
-    None => return
+  let chat_keys = if whole && skip_chats {
+    []
+  } else {
+    match self.resolve_scheduled_chat_keys(w, data, box, home, ws, to, by, whole, eff_mod, item, paused_connects, lent, wait_done) {
+      Some(ks) => ks
+      None => return
+    }
   }
 
   let handled_non_routed : Array[String] = []
   let moved_non_routed : Array[String] = []
   let mut nr_accounts_done = false
-  if whole && !self.stopping() {
-    let (nr_err, acct_done) = self.move_non_routed_connects(w, data, plane, box, to, ws, paused_connects, extra_done, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, refused=extra_refused, handled_connects=handled_non_routed, moved_connects=moved_non_routed)
+  if whole && !skip_connects && !self.stopping() {
+    let (nr_err, acct_done) = self.move_non_routed_connects(w, data, plane, box, to, ws, paused_connects, extra_done, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, refused=extra_refused, handled_connects=handled_non_routed, moved_connects=moved_non_routed, with_accounts=!skip_accounts)
     nr_accounts_done = acct_done
     if !(nr_err is Null) {
       if paused_connects.length() > 0 && box.send(Request::ConnectsResume) { wake() }
@@ -784,6 +797,9 @@ fn MoveHandle::run_scheduled_go(
     eff_with_needs, arrive_stopped, ask_history, history, wait_busy,
     peer_accounts, peer_accounts_err, chat_keys, moved_state, lent, extra_done, extra_stopped, extra_failures,
     moved_connects=moved_non_routed,
+    skip_vault=skip_vault,
+    skip_jobs=skip_jobs,
+    skip_accounts=skip_accounts,
   )
 
   let (done, refused, stopped, resumed, failures, failed0) = if whole && chat_keys.length() == 0 {
@@ -825,8 +841,8 @@ fn MoveHandle::run_scheduled_go(
     failures.push(f)
     if failed is Null { failed = f }
   }
-  if whole && !self.stopping() && (failed is Null) {
-    failed = self.move_rest(w, data, plane, box, to, ws, paused_connects, done, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, refused=refused, skip_accounts=nr_accounts_done, skip_connects=handled_non_routed)
+  if whole && (!skip_accounts || !skip_connects) && !self.stopping() && (failed is Null) {
+    failed = self.move_rest(w, data, plane, box, to, ws, paused_connects, done, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, refused=refused, skip_accounts=nr_accounts_done, skip_connects=handled_non_routed, with_accounts=!skip_accounts, skip_all_connects=skip_connects)
   }
   if paused_connects.length() > 0 && box.send(Request::ConnectsResume) { wake() }
   // Persist single-chat failure in `<data>/move/chat-failures.json` (batch `all: true` moves are ignored).

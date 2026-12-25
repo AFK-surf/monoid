@@ -41,9 +41,10 @@ test "move-tool-bounded parity: multilingual option-id confirmation card survive
   debug_assert(posted_cards.length() == 1, "1 card posted")
   let card1 = posted_cards[0]
   let opts1 = match base_codec::json_get(card1, "options") { Some(Arr(xs)) => xs; _ => panic("missing options") }
-  debug_assert(opts1.length() == 2, "2 options")
+  debug_assert(opts1.length() == 3, "3 options")
   debug_assert(field(opts1[0], "id") == "confirm" && field(opts1[0], "label") == "全部迁走", "confirm option id+zh label")
-  debug_assert(field(opts1[1], "id") == "decline" && field(opts1[1], "label") == "先不迁", "decline option id+zh label")
+  debug_assert(field(opts1[1], "id") == "confirm-no-accounts" && field(opts1[1], "label") == "迁走（不含账号）", "confirm-no-accounts option id+zh label")
+  debug_assert(field(opts1[2], "id") == "decline" && field(opts1[2], "label") == "先不迁", "decline option id+zh label")
 
   // Authorization: non-owner/admin and wrong workspace are refused; owner in ws1 is allowed.
   debug_assert(move_card_may(dir, en, card1, "member", Some("ws1"), 42L, "ts-1").is_some(), "member refused")
@@ -57,7 +58,7 @@ test "move-tool-bounded parity: multilingual option-id confirmation card survive
   let handled1 = move_card_chosen(
     dir, zh, card1, "alice@example.com", "全部迁走", 42L, "ts-1", Some("decline"),
     fn(_s, msg) { notes.push(msg) },
-    fn(_ws, _to, _nm, _sess, _by, _wait) { confirmed_count = confirmed_count + 1; Ok(()) },
+    fn(_ws, _to, _nm, _sess, _by, _wait, _skip) { confirmed_count = confirmed_count + 1; Ok(()) },
   )
   debug_assert(handled1, "card1 handled")
   debug_assert(confirmed_count == 0, "option_id=decline overrides confirm label")
@@ -75,7 +76,7 @@ test "move-tool-bounded parity: multilingual option-id confirmation card survive
   let handled2 = move_card_chosen(
     dir, en, posted2[0], "bob@example.com", "全部迁走", 43L, "ts-2", None,
     fn(_s, msg) { notes.push(msg) },
-    fn(ws_id, to_id, to_nm, sess, by, wait_busy) {
+    fn(ws_id, to_id, to_nm, sess, by, wait_busy, _skip) {
       debug_assert(ws_id == "ws1" && to_id == "st-b" && to_nm == "B" && sess == "chat:c-2" && by == "bob@example.com" && wait_busy, "confirm callback receives exact move args")
       confirmed_count = confirmed_count + 1
       Ok(())
@@ -93,10 +94,32 @@ test "move-tool-bounded parity: multilingual option-id confirmation card survive
   let handled3 = move_card_chosen(
     dir, en, posted3[0], "carol@example.com", "anything", 44L, "ts-3", Some("confirm"),
     fn(_s, msg) { notes.push(msg) },
-    fn(_ws, _to, _nm, _sess, _by, _wait) { confirmed_count = confirmed_count + 1; Err("station is stopping") },
+    fn(_ws, _to, _nm, _sess, _by, _wait, _skip) { confirmed_count = confirmed_count + 1; Err("station is stopping") },
   )
   debug_assert(handled3 && confirmed_count == 2, "option_id=confirm confirms regardless of label")
   debug_assert(notes[notes.length() - 1].contains("station is stopping"), "on_confirm error surfaced to session")
+  // 5. Choosing confirm-no-accounts forwards ["accounts"]; pre-skipped accounts omits that option.
+  let posted4 : Array[base_codec::Json] = []
+  let _ = match ask_move_all_card(
+    dir, zh, "chat:c-4", "ws1", "st-b", "B", 2,
+    fn(_s, _title, card) { posted4.push(card); Ok(Some((45, "ts-4"))) },
+    skip_modules=["repos"],
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  let mut got_skip : Array[String] = []
+  let handled4 = move_card_chosen(
+    dir, en, posted4[0], "dana@example.com", "any", 45L, "ts-4", Some("confirm-no-accounts"),
+    fn(_s, msg) { notes.push(msg) },
+    fn(_ws, _to, _nm, _sess, _by, _wait, skip) { got_skip = skip; Ok(()) },
+  )
+  debug_assert(handled4 && got_skip.length() == 2 && got_skip.contains("repos") && got_skip.contains("accounts"), "confirm-no-accounts merges accounts into skipModules")
+  let posted5 : Array[base_codec::Json] = []
+  let _ = match ask_move_all_card(
+    dir, zh, "chat:c-5", "ws1", "st-b", "B", 2,
+    fn(_s, _title, card) { posted5.push(card); Ok(Some((46, "ts-5"))) },
+    skip_modules=["accounts"],
+  ) { Ok(j) => j; Err(e) => panic(e) }
+  let opts5 = match base_codec::json_get(posted5[0], "options") { Some(Arr(xs)) => xs; _ => panic("missing opts5") }
+  debug_assert(opts5.length() == 2 && field(opts5[0], "id") == "confirm" && field(opts5[1], "id") == "decline", "confirm-no-accounts omitted when accounts already skipped")
   let _ = station_sys::unlink(dir + "/move/asks.json")
   let _ = station_sys::rmdir(dir + "/move")
   let _ = station_sys::rmdir(dir)

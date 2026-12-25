@@ -40,8 +40,8 @@ pub enum MoveAsk {
   // POST /move/stop: workspace, who asked, and the chat whose move is to stop ("": the turn under way, whatever it moves).
   Stop(String,String,String,host_http::Pending)
   Pause(Bool,String,String,host_http::Pending)
-  // Confirmed `station_move { action: "move", to, all: true }` card: ws, to_id, to_name, session, viewer, wait.
-  ConfirmWhole(String,String,String,String,String,Bool)
+  // Confirmed `station_move { action: "move", to, all: true }` card: ws, to_id, to_name, session, viewer, wait, skip_modules.
+  ConfirmWhole(String,String,String,String,String,Bool,ImmArray[String])
   // Confirmed `station_move { action: "move" | "back", to, module: "accounts", item }` card:
   // ws, to_name, session, viewer, back, json_body.
   ConfirmItem(String,String,String,String,Bool,String)
@@ -53,7 +53,7 @@ pub enum MoveTurn {
   // whether one goes ahead without it (`arriveStopped`), optional completion channel for remote `move.tool`,
   // history gating (`askHistory`, `history`: "" | "with" | "without"), whether a chat in a turn is waited for (`wait`),
   // and whether the one chat goes light (`files`: "without", move_zero_file.pion).
-  Go(String,String,String,String,String,String,Bool,Bool,Option[Channel[String]],Bool,String,Bool,Bool)
+  Go(String,String,String,String,String,String,Bool,Bool,Option[Channel[String]],Bool,String,Bool,Bool,ImmArray[String])
   // Ask a station to hand an item back: it, what it is called, the workspace, the module, the item id, who asked,
   // withNeeds, optional completion channel, and history gating (`askHistory`, `history`).
   Back(String,String,String,String,String,String,Bool,Option[Channel[String]],Bool,String)
@@ -194,8 +194,28 @@ pub fn MoveHandle::start_later(self : MoveHandle, ws : String, back : Bool, body
   if !self.asks.send(Start(back,ws,body,by,done)) { let _ = done.send(move_error(503,"station is stopping")) }
 }
 
-fn MoveHandle::confirm_whole_later(self : MoveHandle, ws : String, to_id : String, to_name : String, session : String, by : String, wait_busy : Bool = true) -> Result[Unit, String] {
-  if self.asks.send(MoveAsk::ConfirmWhole(ws, to_id, to_name, session, by, wait_busy)) { Ok(()) } else { Err("station is stopping") }
+fn is_known_move_module(m : String) -> Bool {
+  m == "accounts" || m == "connects" || m == "repos" || m == "vault" || m == "settings" || m == "chats" || m == "jobs"
+}
+
+fn parse_skip_modules(b : base_codec::Json, allow : Bool) -> Result[Array[String], String] {
+  let raw = match base_codec::json_get(b, "skipModules") {
+    None | Some(Null) => return Ok([])
+    Some(Arr(xs)) => xs
+    _ => return Err("skipModules must be an array of module ids")
+  }
+  let out : Array[String] = []
+  for x in raw {
+    let s = match x { Str(v) => v.trim(); _ => return Err("skipModules entries must be strings") }
+    if !is_known_move_module(s) { return Err("unknown module in skipModules: " + s) }
+    if !out.contains(s) { out.push(s) }
+  }
+  if out.length() > 0 && !allow { return Err("skipModules only applies to whole-station moves (all: true)") }
+  Ok(out)
+}
+
+fn MoveHandle::confirm_whole_later(self : MoveHandle, ws : String, to_id : String, to_name : String, session : String, by : String, wait_busy : Bool = true, skip_modules~ : Array[String] = []) -> Result[Unit, String] {
+  if self.asks.send(MoveAsk::ConfirmWhole(ws, to_id, to_name, session, by, wait_busy, ImmArray::from_array(skip_modules))) { Ok(()) } else { Err("station is stopping") }
 }
 
 fn MoveHandle::confirm_item_later(self : MoveHandle, ws : String, to_name : String, session : String, by : String, back : Bool, body : String) -> Result[Unit, String] {
@@ -471,8 +491,14 @@ fn MoveHandle::front(self : MoveHandle, w : World, s : Scope, data : String, pla
         let eff_ws = if ws == "" { home } else { ws }
         let _ = done.send(self.stop_reply(lang,eff_ws,by,item~))
       }
-      Some(MoveAsk::ConfirmWhole(ws,to_id,to_name,session,by,wait_busy)) => {
-        let body = base_codec::json_stringify(base_codec::json_obj([("to",base_codec::json_str(to_id)),("all",base_codec::json_bool(true)),("wait",base_codec::json_bool(wait_busy))]))
+      Some(MoveAsk::ConfirmWhole(ws,to_id,to_name,session,by,wait_busy,skip_modules)) => {
+        let bfields : Array[(String,base_codec::Json)] = [("to",base_codec::json_str(to_id)),("all",base_codec::json_bool(true)),("wait",base_codec::json_bool(wait_busy))]
+        if skip_modules.length() > 0 {
+          let sxs : Array[base_codec::Json] = []
+          for m in skip_modules.to_array() { sxs.push(base_codec::json_str(m)) }
+          bfields.push(("skipModules",base_codec::json_arr(sxs)))
+        }
+        let body = base_codec::json_stringify(base_codec::json_obj(bfields))
         let rep = self.begin(w,data,lang,plane,ws,false,body,by)
         let msg = if rep.status >= 200 && rep.status < 300 {
           by + " confirmed moving everything to " + to_name + "."
@@ -601,18 +627,20 @@ fn MoveHandle::tool_in(self : MoveHandle, w : World, lang : host_upkeep::Words, 
         Some((id, _)) if id == here => return Err("that is this station: name another")
         Some(p) => p
       }
+      let skip_modules = parse_skip_modules(args, action == "move" && field(args,"module").trim() == "")?
       let wait_busy = !(base_codec::json_get(args,"wait") is Some(Bool(false)))
       let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
       let item_count = match chats_in(db, home, eff_ws) {
-        Ok(xs) => xs.length()
+        Ok(xs) => if skip_modules.contains("chats") { 0 } else { xs.length() }
         Err(e) => { db.close(); return Err(e) }
       }
       let posted = ask_move_all_card(data, lang, session, eff_ws, tid, tname, item_count, fn(s : String, text : String, card : base_codec::Json) -> Result[Option[(Int, String)], String] {
         post_mcp_card(w, db, s, text, card, box~)
-      }, wait_busy=wait_busy)
+      }, wait_busy=wait_busy, skip_modules=skip_modules)
       db.close()
       return match posted { Ok(v) => Ok(base_codec::json_stringify(v)); Err(e) => Err(e) }
     }
+    let _ = parse_skip_modules(args, false)?
     let mod_name = if field(args,"module").trim() == "" { "chats" } else { field(args,"module").trim() }
     let item_id = field(args,"item").trim()
     let wait_busy = !(base_codec::json_get(args,"wait") is Some(Bool(false)))
@@ -769,6 +797,7 @@ fn MoveHandle::begin(self : MoveHandle, w : World, data : String, lang : host_up
   let item = field(b,"item").trim()
   // (a whole station: every chat, then its connects and the logins they run on)
   let all = match base_codec::json_get(b,"all") { Some(Bool(true)) => !back; _ => false }
+  let skip_modules = match parse_skip_modules(b, all && !back && module == "") { Ok(xs) => xs; Err(e) => return move_error(400, e) }
   if !all && (module == "" || item == "") { return move_error(400,move_words(lang,"station.move.pick",[])) }
   if !all && module != "chats" && module != "accounts" && module != "connects" && module != "repos" && module != "jobs" && module != "settings" && module != "vault" {
     return move_error(400,"module " + module + " cannot be moved one item at a time on this station (supported: chats, accounts, connects, repos, jobs, settings, vault)")
@@ -818,7 +847,7 @@ fn MoveHandle::begin(self : MoveHandle, w : World, data : String, lang : host_up
   // (a move back brings an item stopped where what it needs stays there by itself: routes.ts)
   let arrive_stopped = match base_codec::json_get(b,"arriveStopped") { Some(Bool(true)) => true; _ => false }
   let turn = if back { Back(to,name,home,module,item,by,with_needs,wait_done,ask_history,history) } else {
-    Go(to,name,home,if all { "" } else { module },if all { "" } else { item },by,with_needs,arrive_stopped,wait_done,ask_history,history,wait_busy,light)
+    Go(to,name,home,if all { "" } else { module },if all { "" } else { item },by,with_needs,arrive_stopped,wait_done,ask_history,history,wait_busy,light,ImmArray::from_array(skip_modules))
   }
   // (one chat asked to move: said moving from now on, with every session going with it, while what it needs goes first
   // or the move under way ends)
@@ -1161,14 +1190,14 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
     match next { Some(Pending) => (); _ => { wait = 60000L; settle_at = clock_now_ms(w) + wait } }
     let lang = host_upkeep::config_lang(w,data)
     match next {
-      Some(Go(to,_,_,_,_,_,_,_,_,_,_,_,_)) | Some(Back(to,_,_,_,_,_,_,_,_,_)) => self.settle_all(w,data,plane,box,to,order=order)
+      Some(Go(to,_,_,_,_,_,_,_,_,_,_,_,_,_)) | Some(Back(to,_,_,_,_,_,_,_,_,_)) => self.settle_all(w,data,plane,box,to,order=order)
       Some(Asked(req)) => self.settle_all(w,data,plane,box,req.peer,order=order)
       Some(Pending) | None => ()
     }
     let plane = match next { None | Some(Pending) => plane; _ => plane.in_turn() }
     match next {
       None => break
-      Some(Go(to,name,ws,module,item,by,with_needs,arrive_stopped,wait_done,ask_history,history,wait_busy,light)) => {
+      Some(Go(to,name,ws,module,item,by,with_needs,arrive_stopped,wait_done,ask_history,history,wait_busy,light,skip_modules)) => {
         let update_hold = host_runtime::UpdateHold::acquire()
         if light {
           self.run_light_go(w,data,lang,plane,box,to,name,ws,item,by,wait_done,wait_busy)
@@ -1189,7 +1218,7 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
           }
           Err(_) => ()
         }
-        self.run_scheduled_go(w,data,lang,plane,box,to,name,ws,module,item,by,with_needs,arrive_stopped,wait_done,ask_history=ask_history,history=history,wait_busy=wait_busy,peer_accounts=go_peer_accounts,peer_accounts_err=go_peer_accounts_err)
+        self.run_scheduled_go(w,data,lang,plane,box,to,name,ws,module,item,by,with_needs,arrive_stopped,wait_done,ask_history=ask_history,history=history,wait_busy=wait_busy,peer_accounts=go_peer_accounts,peer_accounts_err=go_peer_accounts_err,skip_modules=skip_modules.to_array())
         self.sizes.set_quiet(false)
         update_hold.release()
       }

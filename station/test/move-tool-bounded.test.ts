@@ -120,7 +120,7 @@ test("moving all is confirmed by its card's option id, or (a card from before id
     let asks = made();
     // (its confirming label with the decline's id: declined)
     let { card, at } = await ask(asks);
-    assert.deepEqual(card.options.map((o: { id: string; label: string }) => [o.id, o.label]), [["confirm", "全部迁走"], ["decline", "先不迁"]]);
+    assert.deepEqual(card.options.map((o: { id: string; label: string }) => [o.id, o.label]), [["confirm", "全部迁走"], ["confirm-no-accounts", "迁走（不含账号）"], ["decline", "先不迁"]]);
     asks.chosen(owner, card, "全部迁走", at, "decline");
     assert.match(told.at(-1)!, /nothing was moved/);
     // Asked again in Chinese; the station then speaks English and starts again: the label it was posted with confirms.

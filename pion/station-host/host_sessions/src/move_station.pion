@@ -208,6 +208,8 @@ fn MoveHandle::move_rest(
   peer_ask~ : Option[(base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail]] = None,
   skip_accounts~ : Bool = false,
   skip_connects~ : Array[String] = [],
+  with_accounts~ : Bool = true,
+  skip_all_connects~ : Bool = false,
 ) -> base_codec::Json {
   let (here,home) = here_of(plane)
   let lang = host_upkeep::config_lang(w,data)
@@ -216,7 +218,7 @@ fn MoveHandle::move_rest(
     None => fn(req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] { ask_peer(lang, plane, ws, to, req) }
   }
   let cfg_obj = base_codec::json_obj(read_config_obj(w, data))
-  let (eff_pa, eff_pa_err) = if host_upkeep::config_has_bound_connect_in_ws(cfg_obj, home, ws) {
+  let (eff_pa, eff_pa_err) = if with_accounts && host_upkeep::config_has_bound_connect_in_ws(cfg_obj, home, ws) {
     ensure_connect_peer_accounts(ws, peer_accounts, peer_accounts_err, ask_fn)
   } else {
     (peer_accounts, peer_accounts_err)
@@ -225,14 +227,16 @@ fn MoveHandle::move_rest(
   for rf in refused {
     if field(prop(rf, "item"), "module") == "chats" { has_refused_chats = true; break }
   }
-  let accounts_moved = if skip_accounts {
+  let accounts_moved = if !with_accounts {
+    false
+  } else if skip_accounts {
     move_rest_should_move_accounts(eff_pa, eff_pa_err)
   } else {
     let (am, a_err) = self.move_whole_accounts(w, data, lang, plane, here, home, to, ws, eff_pa, eff_pa_err, done, refused, share_send=share_send)
     if !(a_err is Null) { return a_err }
     am
   }
-  if self.stopping() { return base_codec::json_null() }
+  if self.stopping() || skip_all_connects { return base_codec::json_null() }
   let there : Map[String, String] = if accounts_moved {
     let m = match host_upkeep::mapped_of(w, data, ws, to) { Ok(m) => m; Err(e) => return failed_item("connects", ws, e) }
     // (and the logins its connects are bound to that are copies of the station it goes to: as that station names them)
@@ -270,9 +274,10 @@ fn MoveHandle::move_rest(
         Some(entry) => host_upkeep::connect_has_binding(entry)
       }
       if is_bound {
+        let why = if !with_accounts { lang.tr("station.move.why.accountsSkipped", []) } else { connect_refusal_words(eff_pa_err, lang) }
         refused.push(base_codec::json_obj([
           ("item", base_codec::json_obj([("module", base_codec::json_str("connects")), ("id", base_codec::json_str(item))])),
-          ("why", base_codec::json_str(connect_refusal_words(eff_pa_err, lang))),
+          ("why", base_codec::json_str(why)),
         ]))
         continue
       }
@@ -327,6 +332,7 @@ fn MoveHandle::move_non_routed_connects(
   share_send~ : Option[(host_upkeep::ShareMsg) -> Bool] = None,
   handled_connects~ : Array[String] = [],
   moved_connects~ : Array[String] = [],
+  with_accounts~ : Bool = true,
 ) -> (base_codec::Json, Bool) {
   let (here, home) = here_of(plane)
   let lang = host_upkeep::config_lang(w, data)
@@ -340,8 +346,12 @@ fn MoveHandle::move_non_routed_connects(
     if !(prop(c, "routed") is Bool(true)) { non_routed.push(c) }
   }
   if non_routed.length() == 0 { return (base_codec::json_null(), false) }
-  let (eff_pa, eff_pa_err) = ensure_connect_peer_accounts(ws, peer_accounts, peer_accounts_err, ask_fn)
-  let (accounts_moved, acct_err) = self.move_whole_accounts(w, data, lang, plane, here, home, to, ws, eff_pa, eff_pa_err, done, refused, share_send=share_send)
+  let (eff_pa, eff_pa_err) = if with_accounts { ensure_connect_peer_accounts(ws, peer_accounts, peer_accounts_err, ask_fn) } else { (peer_accounts, peer_accounts_err) }
+  let (accounts_moved, acct_err) = if with_accounts {
+    self.move_whole_accounts(w, data, lang, plane, here, home, to, ws, eff_pa, eff_pa_err, done, refused, share_send=share_send)
+  } else {
+    (false, base_codec::json_null())
+  }
   if !(acct_err is Null) { return (acct_err, true) }
   if self.stopping() { return (base_codec::json_null(), true) }
   let there : Map[String, String] = if accounts_moved {
@@ -364,9 +374,10 @@ fn MoveHandle::move_non_routed_connects(
         Some(entry) => host_upkeep::connect_has_binding(entry)
       }
       if is_bound {
+        let why = if !with_accounts { lang.tr("station.move.why.accountsSkipped", []) } else { connect_refusal_words(eff_pa_err, lang) }
         refused.push(base_codec::json_obj([
           ("item", base_codec::json_obj([("module", base_codec::json_str("connects")), ("id", base_codec::json_str(item))])),
-          ("why", base_codec::json_str(connect_refusal_words(eff_pa_err, lang))),
+          ("why", base_codec::json_str(why)),
         ]))
         if !handled_connects.contains(id) { handled_connects.push(id) }
         continue

@@ -427,6 +427,15 @@ test "全部迁移 at the first card's end, asked once naming the station and ho
   let t = move_tester(calls, "settings-station-move-all")
   move_audit(t, "")
   if !(move_said(t, "全部迁移") && move_said(t, "Maple") && move_said(t, "9 项 · 1 项无法迁移")) { panic("assertion failed at station_move_wbtest.mbt:411: " + move_all_words(t)) }
+  if !move_said(t, "含 Anthropic 账号时，跨地区 IP 变化可能触发风控。") { panic("missing Anthropic warning: " + move_all_words(t)) }
+  t.click(.Checkbox, label="账号")
+  t.click(.Checkbox, label="仓库缓存")
+  t.run_for(ui::move_most_ms)
+  move_pick(t, "全部迁移")
+  let skipped_asked = move_calls(calls, "move.start")
+  if !(skipped_asked.length() == 1) { panic("expected 1 move.start call with skipModules") }
+  let skip_json = match settings::field(Some(skipped_asked[0]), "skipModules") { Some(j) => j.stringify(); None => "" }
+  if !(skip_json == "[\"accounts\",\"repos\"]") { panic("unexpected skipModules: " + skip_json) }
   // all of it there: 移出 workspace, asked as the station's ⋯ asks it
   let calls : Array[Made] = []
   let t = move_tester(calls, "settings-station-move")

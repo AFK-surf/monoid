@@ -25,6 +25,8 @@ pub fn check_row_node(parent : view::View, label : () -> String, on : () -> Bool
       if card_words {
         let x = if comma_look_set.untracked() { 8.0 } else { card_foot_words_in(button_height()) }
         base.then(ui::style(pl=room(x), pr=room(x), radius=look_radius(small_radius)))
+      } else if parent.lent(panel_in_lent) is Some(p) && !p.small {
+        base.then(ui::style(radius=rounded(look_corner(look_concentric(dialog_card_corner, corner_inset)))))
       } else {
         base
       }

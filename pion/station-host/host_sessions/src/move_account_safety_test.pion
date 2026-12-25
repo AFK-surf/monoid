@@ -31,10 +31,26 @@ test "account move and back confirmation cards persist metadata, enforce owner/a
   let h1 = move_card_chosen(
     dir, en, posted[0], "lin@example.com", "Not now", 7L, "ts-1", Some("decline"),
     fn(_s, msg) { notes.push(msg) },
-    fn(_ws, _to, _tn, _s, _by, _wb) { panic("must not call whole confirm") },
+    fn(_ws, _to, _tn, _s, _by, _wb, _skip) { panic("must not call whole confirm") },
     on_confirm_item=fn(_ws, _tn, _s, _by, _back, _body) { panic("must not confirm on decline") },
   )
   debug_assert(h1 && confirmed.length() == 0 && notes[0].contains("nothing was moved"), "decline handled cleanly")
+
+  // Fresh account-item card ignores whole-move `confirm-no-accounts` option id.
+  let _ = match ask_move_account_card(
+    dir, en, "chat:s1", "ws-1", "st-b", "Beta", "own:claude@st-a", "Claude Work", false, false, false, "",
+    fn(_s, title, card) { titles.push(title); posted.push(card); Ok(Some((7, "ts-1b"))) },
+  ) {
+    Ok(v) => v
+    Err(e) => panic("ask_move_account_card h1b failed: " + e)
+  }
+  let h1b = move_card_chosen(
+    dir, en, posted[posted.length() - 1], "lin@example.com", "Move without accounts", 7L, "ts-1b", Some("confirm-no-accounts"),
+    fn(_s, msg) { notes.push(msg) },
+    fn(_ws, _to, _tn, _s, _by, _wb, _skip) { panic("must not call whole confirm") },
+    on_confirm_item=fn(_ws, _tn, _s, _by, _back, _body) { panic("must not confirm account card via confirm-no-accounts") },
+  )
+  debug_assert(h1b && confirmed.length() == 0, "confirm-no-accounts must not confirm account card")
 
   // Back card confirms and builds `{from, module: "accounts", item, ...}` body.
   let _ = match ask_move_account_card(
@@ -45,9 +61,9 @@ test "account move and back confirmation cards persist metadata, enforce owner/a
     Err(e) => panic("ask_move_account_card back failed: " + e)
   }
   let h2 = move_card_chosen(
-    dir, en, posted[1], "lin@example.com", "Move account back", 7L, "ts-2", Some("confirm"),
+    dir, en, posted[2], "lin@example.com", "Move account back", 7L, "ts-2", Some("confirm"),
     fn(_s, msg) { notes.push(msg) },
-    fn(_ws, _to, _tn, _s, _by, _wb) { panic("must not call whole confirm") },
+    fn(_ws, _to, _tn, _s, _by, _wb, _skip) { panic("must not call whole confirm") },
     on_confirm_item=fn(ws, to_name, sess, by, back, body) {
       confirmed.push((ws, to_name, sess, by, back, body))
       Ok(())

@@ -564,3 +564,39 @@ test("chatFailures keeps per-chat failures across other moves and restarts, clea
   assert.deepEqual(out.done, [{ module: "chats", id: "c1" }]);
   assert.deepEqual(s2.chatFailures("ws"), []);
 });
+
+test("all with skipModules leaves skipped lendable accounts untouched and refuses dependent chats with moduleSkipped", async () => {
+  const log: string[] = [];
+  const accounts: Module = {
+    ...fake("accounts", [], [{ id: "acc-lend", label: "lendable", needs: [] }], log),
+    canLend: (item) => item.id === "acc-lend",
+    async lend(item) {
+      log.push(`lend accounts/${item.id}`);
+    },
+  };
+  const repos = fake("repos", [], [{ id: "r1", label: "r1", needs: [] }], log, { usable: () => true });
+  const chats = fake("chats", ["accounts", "repos"], [
+    { id: "c1", label: "chat needing acc", needs: [{ module: "accounts", id: "acc-lend" }] },
+    { id: "c2", label: "chat needing repo", needs: [{ module: "repos", id: "r1" }] },
+  ], log);
+  const s1 = new Scheduler({ data: mkdtempSync(join(process.env.STILLFAIL_TEST_TMP ?? tmpdir(), "move-")), modules: [accounts, repos, chats] });
+  const out1 = await s1.move("ws", "B", { all: true, skipModules: ["accounts"] });
+  assert.equal(out1.failed, null);
+  assert.deepEqual(log, ["move repos/r1", "move chats/c2"]);
+  assert.deepEqual(out1.done, [{ module: "repos", id: "r1" }, { module: "chats", id: "c2" }]);
+  assert.equal(out1.refused.length, 1);
+  assert.deepEqual(out1.refused[0].item, { module: "chats", id: "c1" });
+  assert.equal(out1.refused[0].why, tr(stationLang(), "station.move.why.moduleSkipped", { need: tr(stationLang(), "station.move.module.accounts") }));
+
+  const log2: string[] = [];
+  const repos2 = fake("repos", [], [{ id: "r2", label: "r2", needs: [] }], log2, { usable: () => true });
+  const chats2 = fake("chats", ["repos"], [{ id: "c3", label: "chat needing r2", needs: [{ module: "repos", id: "r2" }] }], log2);
+  const s2 = new Scheduler({ data: mkdtempSync(join(process.env.STILLFAIL_TEST_TMP ?? tmpdir(), "move-")), modules: [repos2, chats2] });
+  const out2 = await s2.move("ws", "B", { all: true, skipModules: ["repos"] });
+  assert.equal(out2.failed, null);
+  assert.deepEqual(log2, []);
+  assert.deepEqual(out2.done, []);
+  assert.equal(out2.refused.length, 1);
+  assert.deepEqual(out2.refused[0].item, { module: "chats", id: "c3" });
+  assert.equal(out2.refused[0].why, tr(stationLang(), "station.move.why.moduleSkipped", { need: tr(stationLang(), "station.move.module.repos") }));
+});

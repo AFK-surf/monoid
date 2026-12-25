@@ -932,7 +932,7 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
   }
   if op == "move.start" {
     let to = match op_str(params, "to") { Ok(v) => v; Err(e) => return OpResult::Invalid(e) }
-    let body = p_pick_into([("to", base_codec::json_str(to))], params, ["module", "item", "all", "withNeeds", "files"])
+    let body = p_pick_into([("to", base_codec::json_str(to))], params, ["module", "item", "all", "withNeeds", "files", "skipModules"])
     return make_station_op(params, "POST", "/move", Some(body), OpEffect::Move)
   }
   if op == "move.back" {

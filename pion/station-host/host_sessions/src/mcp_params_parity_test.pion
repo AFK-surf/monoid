@@ -211,7 +211,7 @@ test "mcp parity: station_move wait enforces workspace isolation and persists th
   let handled = move_card_chosen(
     dir, en, posted[0], "owner@example.com", "confirm", 55L, "ts-wait", Some("confirm"),
     fn(_s, _m) {},
-    fn(ws_id, _to, _nm, _sess, _by, wait_busy) {
+    fn(ws_id, _to, _nm, _sess, _by, wait_busy, _skip) {
       seen_wait.push(wait_busy)
       if !wait_busy && busy_chat_in_turn(db, "w1", ws_id, true, "").is_some() {
         return Err("in turn")
