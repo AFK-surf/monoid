@@ -166,7 +166,7 @@ fn Works::take(self : Works) -> Array[Work] {
 
 /// The actor's state.
 struct Updates {
-  // Where what only reads runs, which a stop may leave (loose.pion); none in a test, which joins it with the rest.
+  // Where what loses nothing if ended runs, which a stop may leave (loose.pion); none in a test, which joins it with the rest.
   mut loose : Option[Scope]
   logins : host_upkeep::MachineLogins
   data : String

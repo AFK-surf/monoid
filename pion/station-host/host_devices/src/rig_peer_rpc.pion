@@ -23,6 +23,7 @@ pub enum RigHostOp {
   DropRigAddIfMatches(String, String, String, Channel[Result[Bool, String]])
   HealMissingProof(String, String, String)
   ForwardRigGrant(String, String, String, Channel[Result[String, RigRpcError]])
+  SendCloudFrame(String)
 }
 
 fn push_rig_device_event(event_subs : Array[DeviceEventsQueue], workspace : String, name : String, now_ms : Int64) -> Unit {
@@ -756,25 +757,11 @@ pub fn DevicesService::check_rig_session_access(
   reply.recv().unwrap_or(Err("devices actor stopped"))
 }
 
-pub fn DevicesService::record_rig_command(
-  self : DevicesService,
-  workspace : String,
-  station : String,
-  session : String,
-  key : String,
-  name : String,
-  command : String,
-  secret : Bool = false,
-) -> Unit {
+pub fn DevicesService::record_rig_command(self : DevicesService, workspace : String, station : String, session : String, key : String, name : String, command : String, secret : Bool = false) -> Unit {
   let _ = self.mailbox.send(DeviceCommand::RecordRigCommand(workspace, station, session, key, name, command, secret))
 }
 
-pub fn DevicesService::on_rig_heard(
-  self : DevicesService,
-  workspace : String,
-  rig_id : String,
-  describe_json : String,
-) -> Unit {
+pub fn DevicesService::on_rig_heard(self : DevicesService, workspace : String, rig_id : String, describe_json : String) -> Unit {
   let _ = self.mailbox.send(DeviceCommand::RigHeard(workspace, rig_id, describe_json))
 }
 

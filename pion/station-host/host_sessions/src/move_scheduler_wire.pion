@@ -183,7 +183,24 @@ fn MoveHandle::move_chat_group_with(
   if eff_with_needs {
     for k in keys {
       match lend_one(k) {
-        Ok(l) => lends.push((k, l))
+        Ok(l) => if l.deferred {
+          match waits_one(k) {
+            Ok(sf) => if sf != "" {
+              if stopped_for == "" {
+                stopped_for = sf
+              } else if !same_stopped_for(stopped_for, sf) {
+                undo_lends_reverse(lends, undo_lend)
+                return Err("conversation members wait for different accounts; move their accounts first or pass withNeeds: true")
+              }
+            }
+            Err(e) => {
+              undo_lends_reverse(lends, undo_lend)
+              return Err(e)
+            }
+          }
+        } else {
+          lends.push((k, l))
+        }
         Err(e) => {
           undo_lends_reverse(lends, undo_lend)
           return Err(e)
@@ -549,9 +566,9 @@ fn MoveHandle::build_scheduled_move_modules(
         self.move_chat_group_with(
           data, home, ws, it.id, lang, ask_history, history, host_upkeep::HISTORY_ASK_BYTES, eff_with_needs, moved_state, lent,
           fn(k : String) -> Result[Unit, String] { self.ensure_chat_vaults(w, data, plane, dst, ws, k, eff_with_needs, extra_done) },
-          fn(k : String) -> Result[host_upkeep::ChatLend, String] { self.lend_needs(w, data, plane, home, ws, dst, k) },
+          fn(k : String) -> Result[host_upkeep::ChatLend, String] { self.lend_needs(w, data, plane, home, ws, dst, k, defer_unshared=whole) },
           fn(k : String, l : host_upkeep::ChatLend) -> Unit { self.lent_undo(w, data, plane, ws, k, l) },
-          fn(k : String) -> Result[String, String] { self.waits_there(w, data, plane, home, ws, dst, k, arrive_stopped) },
+          fn(k : String) -> Result[String, String] { self.waits_there(w, data, plane, home, ws, dst, k, arrive_stopped || whole) },
           fn(ks : Array[String], sf : String, no_hist : Bool) -> Result[Unit, String] {
             self.hand(w, data, plane, box, dst, name, ws, it.id, stopped_for=sf, no_history=no_hist, keys_override=Some(ks), wait_turn=wait_busy, moved_connects=moved_connects)
           },

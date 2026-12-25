@@ -345,7 +345,7 @@ fn profile_signs_in(r : sfpages::ProfileRow) -> Bool {
 /// windows, then each model's pool of more than one window) has one with nothing left, so none of it can be used till
 /// one refills. A model's single window (Fable) holds back only that model and is no pool.
 fn profile_spent(r : sfpages::ProfileRow) -> Bool {
-  if !r.usable || profile_signs_in(r) || !sfbase::has_quota(r.quota) {
+  if !r.usable || profile_signs_in(r) || !sfbase::quota_is_now(r.quota) {
     return false
   }
   let windows = sfbase::quota_windows(r.quota)
@@ -932,8 +932,13 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
   let quota = fn() { quota_c.get() }
   let windows_c = signals::computed(fn(_) { sfbase::has_quota(quota()) }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let windows = fn() { windows_c.get() }
+  // (its allowance's chips, none where it was turned off, by hand or where it is lent from: its windows are no use
+  // there; one only away for now, a station offline, keeps them)
+  let turned_off_c = signals::computed(fn(_) { now().manual || now().state.kind == Some("host") }, loc="src/sfdesk/places_side_node.pion@stillfail")
+  let show_foot = fn() { windows() && !turned_off_c.get() && !(sf::comma_look() && !usable()) }
   let sub_line = held(fn() {
-    if windows() { return "" }
+    // (chips read a while ago: how long ago)
+    if windows() { return if show_foot() { sfbase::quota_age(quota()) } else { "" } }
     let credits = collections::opt_bind(quota(), fn(q) { q.credits_text }).unwrap_or("")
     if quota() is Some(q) && q.state == "ok" && credits != "" { return credits }
     if !usable() || trouble() != "" || ["key", "local"].contains(now().group) { return "" }
@@ -992,10 +997,6 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
       sf::CardTone::Plain
     }
   }
-  // (its allowance's chips, none where it was turned off, by hand or where it is lent from: its windows are no use
-  // there; one only away for now, a station offline, keeps them)
-  let turned_off_c = signals::computed(fn(_) { now().manual || now().state.kind == Some("host") }, loc="src/sfdesk/places_side_node.pion@stillfail")
-  let show_foot = fn() { windows() && !turned_off_c.get() && !(sf::comma_look() && !usable()) }
   if !is_key_shape {
     // Non-key rows (subscriptions / services): zero sort wrappers or signals so initial-open budgets stay untouched.
     sf::nav_item_node(line, list_at, fn() { lit(picked_as()) }, name, fn(_) { press_open() }, fn(m) { sfbase::provider_mark_node(m, fn() { logo_c.get() }, sf::nav_mark_side, loc="src/sfdesk/places_side_node.pion@stillfail") }, fn(t) {

@@ -63,8 +63,12 @@ pub fn AuthCallbackBook::register[F](self : AuthCallbackBook[F], sub : String, c
   req_id
 }
 
-pub fn AuthCallbackBook::clear[F](self : AuthCallbackBook[F]) -> Unit {
+/// Every callback waiting, let go of.
+pub fn AuthCallbackBook::take_all[F](self : AuthCallbackBook[F]) -> Array[F] {
+  let left : Array[F] = []
+  for e in self.entries.to_array() { left.push(e.1.1) }
   self.entries.clear()
+  left
 }
 
 pub fn AuthCallbackBook::has_matching[F](self : AuthCallbackBook[F], req_id : Int, current_sub : String) -> Bool {
@@ -77,23 +81,19 @@ pub fn AuthCallbackBook::has_matching[F](self : AuthCallbackBook[F], req_id : In
   }
 }
 
-/// Remove `req_id` and return its callback ONLY if the plugin is enabled, `expected_sub` is non-empty,
-/// `current_sub == expected_sub`, and the callback was registered for `expected_sub`.
-pub fn AuthCallbackBook::take_if_matching[F](
+/// Removes `req_id` and returns its callback, and whether it may be told the answer asked as `expected_sub`: only if the
+/// plugin is enabled, `expected_sub` is non-empty and still the account here, and the callback was registered for it.
+pub fn AuthCallbackBook::take[F](
   self : AuthCallbackBook[F],
   req_id : Int,
   enabled : Bool,
   current_sub : String,
   expected_sub : String,
-) -> Option[F] {
+) -> Option[(F, Bool)] {
   match self.entries.get(req_id) {
     Some((entry_sub, cb)) => {
       let _ = self.entries.remove(req_id)
-      if enabled && expected_sub != "" && current_sub == expected_sub && entry_sub == expected_sub {
-        Some(cb)
-      } else {
-        None
-      }
+      Some((cb, enabled && expected_sub != "" && current_sub == expected_sub && entry_sub == expected_sub))
     }
     None => None
   }

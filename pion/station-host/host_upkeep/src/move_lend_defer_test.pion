@@ -1,0 +1,88 @@
+// Unit tests for `lend_for_chat(..., defer_unshared=...)`.
+
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "station_sys"
+
+fn mld_dir(tag : String) -> String {
+  let d = station_sys::tmpdir() + "/mld-" + tag + "-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(d), "mkdir " + d)
+  d
+}
+
+fn mld_seed(dir : String, profile_json : String) -> sql_db::Db {
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  let cfg = "{\"language\":\"en\",\"profiles\":[" + profile_json + "]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write config")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(
+    db.exec(
+      "CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, profile TEXT, runtime TEXT, profiles TEXT, profile_pinned INTEGER DEFAULT 0, title TEXT, archived_at INTEGER, came_from TEXT); " +
+      "CREATE TABLE runtime_sessions (session_key TEXT, id TEXT, runtime TEXT, profile TEXT, PRIMARY KEY (session_key, id)); " +
+      "INSERT INTO sessions VALUES ('chat:c1','w1','p1','claude',NULL,0,'t',NULL,NULL);",
+    ).is_ok(),
+    "seed mld db",
+  )
+  db
+}
+
+fn mld_ask_empty(_req : base_codec::Json) -> Result[base_codec::Json, String] {
+  Ok(base_codec::json_obj([("here", base_codec::json_obj([]))]))
+}
+
+test "lend_for_chat defer_unshared defers unshared, restricted, allowAuto, and share_refusal profiles without touching share state while keeping borrowed refusal" (w : World) {
+  station_sys::set_world(w)
+  let dir = mld_dir("cases")
+  let unshared = "{\"id\":\"p1\",\"name\":\"One\",\"runtime\":\"claude\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-fixture\"}}"
+  let db1 = mld_seed(dir + "/1", unshared)
+  let lang = config_lang(w, dir + "/1")
+  let no_lend = fn(_pid : String) -> Result[LentShare, String] { panic("must not call lend") }
+  let no_unlend = fn(_l : LentShare) -> Bool { true }
+
+  let r_strict = lend_for_chat(w, dir + "/1", db1, "A", "w1", "w1", "B", "chat:c1", mld_ask_empty, no_lend, no_unlend, lang=Some(lang))
+  debug_assert(r_strict.is_err(), "defer_unshared=false must refuse unshared profile")
+  match lend_for_chat(w, dir + "/1", db1, "A", "w1", "w1", "B", "chat:c1", mld_ask_empty, no_lend, no_unlend, lang=Some(lang), defer_unshared=true) {
+    Ok(l) => debug_assert(l.deferred && l.names.length() == 0 && l.fresh.length() == 0 && l.added.length() == 0, "expected deferred for unshared")
+    Err(e) => panic("expected deferred Ok for unshared, got Err: " + e)
+  }
+  match lent_load(w, dir + "/1") { Ok(lg) => debug_assert(lg.shares().length() == 0, "deferred unshared must have empty lent log"); Err(e) => panic("lent_load failed: " + e) }
+  db1.close()
+
+  // allow excludes B
+  let restricted = "{\"id\":\"p1\",\"name\":\"One\",\"runtime\":\"claude\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-fixture\"},\"share\":{\"id\":\"sh-1\",\"allow\":[\"A\",\"C\"]}}"
+  let db2 = mld_seed(dir + "/2", restricted)
+  debug_assert(lend_for_chat(w, dir + "/2", db2, "A", "w1", "w1", "B", "chat:c1", mld_ask_empty, no_lend, no_unlend, lang=Some(lang)).is_err(), "strict must refuse allow excluding B")
+  match lend_for_chat(w, dir + "/2", db2, "A", "w1", "w1", "B", "chat:c1", mld_ask_empty, no_lend, no_unlend, lang=Some(lang), defer_unshared=true) {
+    Ok(l) => debug_assert(l.deferred && l.names.length() == 0, "expected deferred for restricted allow")
+    Err(e) => panic("expected deferred Ok for restricted allow, got Err: " + e)
+  }
+  db2.close()
+
+  // allowAuto where lend() refuses with accountNeedsShare
+  let allow_auto = "{\"id\":\"p1\",\"name\":\"One\",\"runtime\":\"claude\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-fixture\"},\"share\":{\"id\":\"sh-2\",\"allowAuto\":true,\"allow\":[\"A\"]}}"
+  let db3 = mld_seed(dir + "/3", allow_auto)
+  let needs_share = lang.tr("station.move.why.accountNeedsShare", [])
+  let refuse_auto = fn(_pid : String) -> Result[LentShare, String] { Err(needs_share) }
+  match lend_for_chat(w, dir + "/3", db3, "A", "w1", "w1", "B", "chat:c1", mld_ask_empty, refuse_auto, no_unlend, lang=Some(lang), defer_unshared=true) {
+    Ok(l) => debug_assert(l.deferred && l.names.length() == 0, "expected deferred for allowAuto refusal")
+    Err(e) => panic("expected deferred Ok for allowAuto refusal, got Err: " + e)
+  }
+  db3.close()
+
+  // borrowed_profile must still refuse even when defer_unshared=true
+  let borrowed = "{\"id\":\"p1\",\"name\":\"One\",\"runtime\":\"claude\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-fixture\"},\"share\":{\"id\":\"sh-3\",\"borrowed\":true,\"host\":\"C\"}}"
+  let db4 = mld_seed(dir + "/4", borrowed)
+  debug_assert(lend_for_chat(w, dir + "/4", db4, "A", "w1", "w1", "B", "chat:c1", mld_ask_empty, no_lend, no_unlend, lang=Some(lang), defer_unshared=true).is_err(), "borrowed must still refuse with defer_unshared=true")
+  db4.close()
+
+  // share_refusal (service share_refusal) defers when defer_unshared=true, refuses otherwise
+  let machine = "{\"id\":\"p1\",\"name\":\"One\",\"runtime\":\"claude\",\"access\":{\"kind\":\"service\",\"service\":\"colab\"}}"
+  let db5 = mld_seed(dir + "/5", machine)
+  debug_assert(lend_for_chat(w, dir + "/5", db5, "A", "w1", "w1", "B", "chat:c1", mld_ask_empty, no_lend, no_unlend, lang=Some(lang)).is_err(), "strict must refuse service share_refusal")
+  match lend_for_chat(w, dir + "/5", db5, "A", "w1", "w1", "B", "chat:c1", mld_ask_empty, no_lend, no_unlend, lang=Some(lang), defer_unshared=true) {
+    Ok(l) => debug_assert(l.deferred && l.names.length() == 0, "expected deferred for service share_refusal")
+    Err(e) => panic("expected deferred Ok for service share_refusal, got Err: " + e)
+  }
+  db5.close()
+}

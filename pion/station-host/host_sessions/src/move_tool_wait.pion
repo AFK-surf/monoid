@@ -73,13 +73,16 @@ fn MoveHandle::move_tool_asked(self : MoveHandle, w : World, lang : host_upkeep:
   let rest = match base_codec::json_parse(rest_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
   probe_remote_zero_file_cap(lang, plane, eff_ws, at_id, at_name, rest, stop=stop)?
   if !may_ask(asked, stop) { return Err(move_words(lang, "station.move.why.stopping", [])) }
+  let caller = { let t = session.trim(); if t.length() > 120 { t.slice(0, 120) } else { t } }
   let ans = if action == "move" || action == "back" {
     let told = "tool:" + action + ":" + host_upkeep::random_hex(6)
-    let req = base_codec::json_obj([("method", base_codec::json_str("move.tool")), ("workspace", base_codec::json_str(eff_ws)), ("args", rest), ("told", base_codec::json_str(told)), ("wake", base_codec::json_bool(true))])
-    self.ask_step(lang, plane, eff_ws, at_id, req, told, stop=stop)?
+    let rfs : Array[(String, base_codec::Json)] = [("method", base_codec::json_str("move.tool")), ("workspace", base_codec::json_str(eff_ws)), ("args", rest), ("told", base_codec::json_str(told)), ("wake", base_codec::json_bool(true))]
+    if caller != "" { rfs.push(("by", base_codec::json_str(caller))) }
+    self.ask_step(lang, plane, eff_ws, at_id, base_codec::json_obj(rfs), told, stop=stop)?
   } else {
-    let req = base_codec::json_obj([("method", base_codec::json_str("move.tool")), ("workspace", base_codec::json_str(eff_ws)), ("args", rest), ("wake", base_codec::json_bool(true))])
-    ask_station(lang, plane, eff_ws, at_id, req, None, stop=stop)?
+    let rfs : Array[(String, base_codec::Json)] = [("method", base_codec::json_str("move.tool")), ("workspace", base_codec::json_str(eff_ws)), ("args", rest), ("wake", base_codec::json_bool(true))]
+    if caller != "" { rfs.push(("by", base_codec::json_str(caller))) }
+    ask_station(lang, plane, eff_ws, at_id, base_codec::json_obj(rfs), None, stop=stop)?
   }
   Ok(base_codec::json_stringify(ans))
 }

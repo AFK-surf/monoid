@@ -71,6 +71,8 @@ type Kept = {
   deviceSettingsFloors: Record<string, Record<string, Record<string, number>>>;
   /// Monotonic anti-replay `at` floor per `(ws, person, device)` for removed devices.
   deviceFloors: Record<string, Record<string, Record<string, number>>>;
+  /// Monotonic cursor of the highest cloud revocation mailbox `seq` synced by this rig (`rig_revoke.sync`).
+  revSeq: number;
 };
 
 function emptyKept(): Kept {
@@ -90,6 +92,7 @@ function emptyKept(): Kept {
     settingsFloors: {},
     deviceSettingsFloors: {},
     deviceFloors: {},
+    revSeq: 0,
   };
 }
 
@@ -162,6 +165,10 @@ export class RigGrants {
   #closed = false;
   /// Monotonic state revision for this process; stations ignore older snapshots that arrive out of order.
   #rev = 0;
+  /// Highest `revSeq` confirmed written to disk (used to roll back in-memory `revSeq` if an async save fails).
+  #persistedRevSeq = 0;
+  /// Monotonic generation for `advanceRevSeq` attempts so concurrent failed writes only roll back the latest attempt.
+  #revSeqGen = 0;
   /// Memoized active personal-lock keys by `(person, owner)` validated against `(chain.length, tipHash)`.
   readonly #keysCache = new Map<string, { len: number; tip: string; keys: Set<string> }>();
 
@@ -183,10 +190,12 @@ export class RigGrants {
   /// The record as `text` says (none: nothing kept).
   #take(text: string | null): void {
     this.#kept = emptyKept();
+    this.#persistedRevSeq = 0;
     this.#keysCache.clear();
     if (text === null) return;
     try {
       this.#kept = parseKept(JSON.parse(text));
+      this.#persistedRevSeq = this.#kept.revSeq;
     } catch (error) {
       log.warn("rig", "the rig's grants could not be read; none holds until they are signed again", { error: (error as Error).message });
     }
@@ -200,6 +209,32 @@ export class RigGrants {
   /// Current state revision of this rig process.
   rev(): number {
     return this.#rev;
+  }
+
+  /// Highest cloud revocation mailbox sequence persisted by this rig.
+  revSeq(): number {
+    return this.#kept.revSeq;
+  }
+
+  /// Flush the current in-memory state to `grants.json` and report whether disk persistence succeeded.
+  saveNow(): Promise<boolean> {
+    return this.#save();
+  }
+
+  /// Monotonically advance and persist `revSeq` (no-op when `seq <= current` or while `held`).
+  /// Resolves `true` only once written to disk; rolls back to the last durably persisted `revSeq` on write failure.
+  async advanceRevSeq(seq: number): Promise<boolean> {
+    if (this.#held || !Number.isSafeInteger(seq)) return false;
+    if (seq <= this.#kept.revSeq) {
+      return this.#kept.revSeq <= this.#persistedRevSeq ? true : this.#save();
+    }
+    const gen = ++this.#revSeqGen;
+    this.#kept.revSeq = seq;
+    const ok = await this.#save();
+    if (!ok && this.#revSeqGen === gen) {
+      this.#kept.revSeq = this.#persistedRevSeq;
+    }
+    return ok;
   }
 
   /// The record read again, as the process before this one left it once it is gone (a grant taken back, 免批准 turned
@@ -223,9 +258,9 @@ export class RigGrants {
     return Math.floor(this.#fibers.now() / 1000);
   }
 
-  #save(): void {
+  #save(): Promise<boolean> {
     // (held, the record is the process before's to write: one read before its last change is never written over it)
-    if (this.#held) return;
+    if (this.#held) return Promise.resolve(true);
     // Rebuild flat compatibility projections from authoritative workspace-scoped maps before writing.
     const flatGrants: Record<string, Live> = {};
     for (const bucket of Object.values(this.#kept.scopedGrants)) {
@@ -240,7 +275,17 @@ export class RigGrants {
     this.#kept.grants = flatGrants;
     this.#kept.revoked = flatRevoked;
     this.#rev += 1;
-    void this.#file.write(JSON.stringify(this.#kept)).catch((error) => log.warn("rig", "the rig's grants were not written", { error: (error as Error).message }));
+    const savedRevSeq = this.#kept.revSeq;
+    return this.#file.write(JSON.stringify(this.#kept)).then(
+      () => {
+        if (savedRevSeq > this.#persistedRevSeq) this.#persistedRevSeq = savedRevSeq;
+        return true;
+      },
+      (error) => {
+        log.warn("rig", "the rig's grants were not written", { error: (error as Error).message });
+        return false;
+      },
+    );
   }
 
   written(): Promise<void> {
@@ -1115,6 +1160,7 @@ function parseKept(raw: any): Kept {
   const settingsFloors = parseTwoLevelFloors(raw?.settingsFloors);
   const deviceSettingsFloors = parseThreeLevelFloors(raw?.deviceSettingsFloors);
   const deviceFloors = parseThreeLevelFloors(raw?.deviceFloors);
+  const revSeq = typeof raw?.revSeq === "number" && Number.isSafeInteger(raw.revSeq) && raw.revSeq >= 0 ? raw.revSeq : 0;
 
   return {
     chains,
@@ -1132,6 +1178,7 @@ function parseKept(raw: any): Kept {
     settingsFloors,
     deviceSettingsFloors,
     deviceFloors,
+    revSeq,
   };
 }
 

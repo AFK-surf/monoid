@@ -1,0 +1,152 @@
+import "host_runtime"
+import "host_upkeep"
+import "station_sys"
+
+// What a process ended in the middle of a runtime's install leaves on the disk (loose.pion: a stop waits a second for
+// those), and that the next one takes it away, but nothing in use.
+
+fn ul_there(path : String) -> Bool { station_sys::lstat_raw(path).is_some() }
+
+// A repair's directory under `data`, a Codex in it.
+fn ul_repair(data : String, name : String) -> String {
+  let prefix = data + "/runtimes/codex/npm-" + name
+  cs_program(prefix + "/bin/codex", name)
+  prefix
+}
+
+test "updates left: a repair of Codex ended half way is taken away by the next process, one switched to or not known stays" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let data = oc_dir("left")
+  let bin = data + "/home/bin"
+  // Ended as npm put it there.
+  let half = ul_repair(data, "half")
+  cs_program(bin + "/half/codex", "old")
+  note_codex_repair(data, half, bin + "/half/codex")
+  // Ended right before the exchange: the link to it is beside the command, still the old one.
+  let made = ul_repair(data, "made")
+  let backup = bin + "/made/codex.stillfail-backup-1"
+  cs_program(bin + "/made/codex", "old")
+  debug_assert(station_sys::symlink(made + "/bin/codex", backup), "its link")
+  note_codex_repair(data, made, bin + "/made/codex")
+  // Ended right after it: the command is the new one, the old one kept.
+  let switched = ul_repair(data, "switched")
+  cs_program(bin + "/switched/codex.stillfail-backup-2", "old")
+  debug_assert(station_sys::symlink(switched + "/bin/codex", bin + "/switched/codex"), "the command")
+  note_codex_repair(data, switched, bin + "/switched/codex")
+  // One of a station from before, with no note: a command somewhere may lead to it.
+  let before = ul_repair(data, "before")
+
+  // The next process, stopped as soon as it started.
+  let door = host_upkeep::UpdatesDoor::new()
+  door.stop()
+  let stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop)
+  scope(w, fn(s : Scope) -> Unit { run_updates(w, s, s, data, data + "/app", door, stop, host_upkeep::MachineLogins::new()) })
+
+  debug_assert(!ul_there(half) && !ul_there(half + CODEX_REPAIR_NOTE), "the half one is gone, its note too")
+  debug_assert(cs_said(bin + "/half/codex") == "old", "the command as it was")
+  debug_assert(!ul_there(made) && !ul_there(backup), "one not exchanged is gone, no link left leading nowhere")
+  debug_assert(cs_said(bin + "/made/codex") == "old", "the command as it was there too")
+  debug_assert(cs_said(bin + "/switched/codex") == "switched" && !ul_there(switched + CODEX_REPAIR_NOTE), "the command goes on running from the one switched to")
+  debug_assert(cs_said(bin + "/switched/codex.stillfail-backup-2") == "old", "with the old one beside it")
+  debug_assert(cs_said(before + "/bin/codex") == "before", "one with no note is left")
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), data)
+}
+
+test "updates left: a repair of Codex is known again where the data directory is given in other words" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let dir = oc_dir("words")
+  let real = dir + "/real"
+  let link = dir + "/link"
+  debug_assert(station_sys::mkdir_p(real) && station_sys::symlink(real, link), "a link to the data directory")
+  let words = [(real, link), (link, real), (real + "/", real), (real, real + "/"), (link + "/", link + "//")]
+  for i in 0..<words.length() {
+    let (was, now) = words[i]
+    let at = was + " then " + now + ": "
+    let bin = dir + "/bin" + i.to_string()
+    let half = ul_repair(was, "half")
+    cs_program(bin + "/half/codex", "old")
+    note_codex_repair(was, half, bin + "/half/codex")
+    let made = ul_repair(was, "made")
+    let backup = bin + "/made/codex.stillfail-backup-1"
+    cs_program(bin + "/made/codex", "old")
+    debug_assert(station_sys::symlink(made + "/bin/codex", backup), "its link")
+    note_codex_repair(was, made, bin + "/made/codex")
+    let switched = ul_repair(was, "switched")
+    debug_assert(station_sys::mkdir_p(bin + "/switched") && station_sys::symlink(switched + "/bin/codex", bin + "/switched/codex"), "the command")
+    note_codex_repair(was, switched, bin + "/switched/codex")
+
+    for prefix in codex_repairs_left(now) { drop_codex_repair(now, prefix) }
+
+    debug_assert(cs_said(bin + "/switched/codex") == "switched", at + "the command goes on running")
+    debug_assert(!ul_there(switched + CODEX_REPAIR_NOTE), at + "its note is gone")
+    debug_assert(!ul_there(half) && !ul_there(half + CODEX_REPAIR_NOTE), at + "the half one is gone")
+    debug_assert(!ul_there(made) && !ul_there(made + CODEX_REPAIR_NOTE) && !ul_there(backup), at + "one not exchanged is gone, its link too")
+    debug_assert(cs_said(bin + "/half/codex") == "old" && cs_said(bin + "/made/codex") == "old", at + "their commands as they were")
+    // (a repair of this process, which failed: named in the words it was given)
+    let failed = ul_repair(now, "failed")
+    note_codex_repair(now, failed, bin + "/half/codex")
+    drop_codex_repair(now, failed)
+    debug_assert(!ul_there(failed) && !ul_there(failed + CODEX_REPAIR_NOTE), at + "one that failed is gone")
+  }
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "updates left: a repair of Codex has its note from before npm begins, gone with what it left" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let data = oc_dir("noted")
+  let on_path = data + "/home/bin/codex"
+  cs_program(on_path, "old")
+  let prefix = data + "/runtimes/codex/npm-1"
+  let installer = data + "/installer"
+  cs_program(installer, "#!/bin/sh\ncat '" + prefix + CODEX_REPAIR_NOTE + "' > '" + data + "/noted'\nmkdir -p '" + prefix + "/bin'\nexit 1\n")
+  let u = oc_updates(data, "0.90.0")
+  scope(w, fn(s : Scope) -> Unit {
+    let (gen, stop, prev, done) = u.begin_runtime_task("codex")
+    u.run_codex_repair(w, s, gen, stop, prev, done, Found::{ on_path, real: on_path }, How::{ program: installer, args: ["--global"].to_imm(), node: None, no_update: None }, prefix)
+  })
+  debug_assert(cs_said(data + "/noted") == on_path, "said there as npm ran: " + cs_said(data + "/noted"))
+  debug_assert(!ul_there(prefix) && !ul_there(prefix + CODEX_REPAIR_NOTE), "nothing left of one that failed")
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), data)
+}
+
+test "updates left: the builds a process ended by force was fetching are taken away once none can still use them" (w : World) {
+  station_sys::set_world(w)
+  let tmp = oc_dir("builds")
+  let left = tmp + "/" + NPM_BUILDS + "0a1b"
+  cs_program(left + "/0.tgz", "a build")
+  cs_program(tmp + "/theirs/0.tgz", "someone's")
+  // (on Windows a link needs a right a test may not have)
+  let links = station_sys::os_name() != "win32"
+  if links { debug_assert(station_sys::symlink(tmp + "/theirs", tmp + "/" + NPM_BUILDS + "link"), "a link") }
+  sweep_npm_builds(w, tmp, SIDE_LEFT_MS)
+  debug_assert(ul_there(left + "/0.tgz"), "one just written may still be used")
+  sweep_npm_builds(w, tmp, 0L)
+  debug_assert(!ul_there(left), "an old one is gone")
+  debug_assert(cs_said(tmp + "/theirs/0.tgz") == "someone's" && (!links || ul_there(tmp + "/" + NPM_BUILDS + "link")), "nothing else is touched")
+  for end in if links { ["/", "//"] } else { ["/", "\\"] } {
+    cs_program(left + "/0.tgz", "a build")
+    sweep_npm_builds(w, tmp + end, 0L)
+    debug_assert(!ul_there(left), "gone too where the directory is given with " + end + " at its end")
+  }
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), tmp)
+}
+
+test "updates left: each look of the updates takes old builds away" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let data = oc_dir("look")
+  let left = station_sys::tmpdir() + "/" + NPM_BUILDS + "test-" + host_upkeep::random_hex(8)
+  cs_program(left + "/0.tgz", "a build")
+  let (aged, out, _) = run_lines(w, host_runtime::CancelToken::new(), How::{ program: "touch", args: ["-t", "202001010000", left].to_imm(), node: None, no_update: None }, "/usr/bin:/bin", [], 20000L, fn(_line : String) -> Unit { () })
+  debug_assert(aged, "made old: " + out)
+  let u = oc_updates(data, "0.90.0")
+  // (a station in no workspace has no feed to read)
+  host_runtime::cancel(u.stop)
+  scope(w, fn(s : Scope) -> Unit { u.check(w, s, true, false, None) })
+  debug_assert(!ul_there(left), "gone")
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), data)
+}

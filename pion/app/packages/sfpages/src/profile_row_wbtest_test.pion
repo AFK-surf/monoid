@@ -215,3 +215,18 @@ fn row_test_manual(p : codec::Json, state : Option[codec::Json]) -> Bool {
   })
   profile_row_of_station("ws1/st1", typed_profile_from(p), states, None, "ws1", fn(_) { false }).manual
 }
+
+///|
+test "an allowance that cannot be read shows what was last read, grey and with its age, and tells nothing of now" {
+  sf::set_words(sfbase::fill)
+  let of = fn(quota : String) { profile_row_of(pool_test_json("{\"key\":\"k\",\"usable\":true,\"profile\":{\"id\":\"k\",\"quota\":" + quota + "}}")) }
+  let old = of("{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"no\",\"last\":{\"ago\":\"12 分钟前\",\"windows\":[{\"mark\":\"5H\",\"left\":0,\"level\":\"red\",\"refillShort\":\"3h\"},{\"mark\":\"W\",\"left\":40,\"level\":\"ok\"}]}}").quota
+  if !sfbase::has_quota(old) || sfbase::quota_is_now(old) { panic("shown, but not of now") }
+  if sfbase::quota_chips_said(old) != "5h 0% W 40% · 12 分钟前" { panic("said: " + sfbase::quota_chips_said(old)) }
+  for w in sfbase::quota_windows(old) { if sfbase::quota_level(Some(w)) != "old" || sfbase::quota_is_refill(Some(w)) { panic("grey, no countdown") } }
+  let now = of("{\"state\":\"ok\",\"windows\":[{\"mark\":\"W\",\"left\":40,\"level\":\"ok\"}],\"last\":{\"ago\":\"1\",\"windows\":[{\"mark\":\"W\",\"left\":1,\"level\":\"red\"}]}}").quota
+  if sfbase::quota_age(now) != "" || sfbase::quota_chips_said(now) != "W 40%" { panic("known now: " + sfbase::quota_chips_said(now)) }
+  // (a core or a station that says no `last`: as it was)
+  let none = of("{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"no\"}").quota
+  if sfbase::has_quota(none) || sfbase::quota_age(none) != "" { panic("nothing to show") }
+}

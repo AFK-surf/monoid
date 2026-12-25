@@ -1355,6 +1355,10 @@ export class Station extends ProductionStation {
       ws.serializeAttachment(rest);
     }
   }
+  /** Batch-calls the real `rigRevokePut` in one DO RPC so cap tests do not pay 512 serial Miniflare RPC roundtrips. */
+  seedRigRevokes(entries: Parameters<ProductionStation["rigRevokePut"]>[0][]) {
+    return entries.map((e) => this.rigRevokePut(e));
+  }
 }
 
 export class Account extends ProductionAccount {

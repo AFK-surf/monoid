@@ -823,7 +823,18 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     }
   } else if !retrying && defer_if_active_watch(db, owner, key, last, secs, now_mono_ms) { return true }
   let borrowing = retrying && text_column(last, "detail").starts_with("borrow_not_lent:")
-  if borrowing { borrow_retry_wait_ready(owner, srow, int_column(last, "ended_at")) }
+  if borrowing {
+    if secs < BORROW_UNREACHABLE_SECS {
+      match borrow_target(Some(w), db, owner, key) {
+        Some((bhost, _)) if owner.borrow.is_host_unreachable(bhost) => {
+          owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + BORROW_UNREACHABLE_MS, seconds: BORROW_UNREACHABLE_SECS })
+          return true
+        }
+        _ => ()
+      }
+    }
+    borrow_retry_wait_ready(owner, srow, int_column(last, "ended_at"))
+  }
   if retrying && text_column(last, "detail").starts_with("network:") && !is_silent_wait(owner, key) && !net_try_now(owner, key, text_column(srow, "runtime"), secs, now_mono_ms) { return true }
   let _ = refill_failover(Some(w), db, owner, cfg, home, now_ms, srow, key, pinned)
   let pinned_now = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
