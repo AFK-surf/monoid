@@ -364,8 +364,8 @@ fn room_statuses_of(rooms : ImmArray[core_bus::TypedLinkRoom]) -> ImmArray[(Stri
   let out : Array[(String, link_ui::ChatStatus)] = Array::with_capacity(rooms.length())
   for r in rooms {
     // (one with its AI's session alone: nothing is told of where it stands)
-    if r.waiting.length() + r.done.length() + r.open.length() == 0 { continue }
-    out.push((r.channel, link_ui::ChatStatus::{ waiting: r.waiting, done: r.done, open: r.open, at_ms: r.at, up_to: r.up_to }))
+    if r.waiting.items.length() + r.done.items.length() + r.open.items.length() == 0 { continue }
+    out.push((r.channel, link_ui::ChatStatus::{ waiting: r.waiting.items, done: r.done.items, open: r.open.items, at_ms: r.at, up_to: r.up_to }))
   }
   out.take_imm()
 }

@@ -20,9 +20,39 @@ fn rtn_archive(title : String) -> core_bus::TypedView {
   })
 }
 
+fn rtn_changelog(label : String) -> core_bus::TypedView {
+  let change = core_bus::TypedChangelogChange::{
+    version: 12L, version_name: "0.1.12", lines: core_bus::Rows::of([core_bus::TypedChangelogLine::{ kind: "fix", label, text: "T" }]), has: None, note: "",
+  }
+  let day = core_bus::TypedChangelogDay::{ day: 20L, label: "Today", entries: core_bus::Rows::of([change]) }
+  core_bus::TypedView::Changelog(core_bus::TypedChangelogView::{
+    build: Some(12L), tabs: core_bus::Rows::of([core_bus::TypedChangelogTab::{ part: "android", label: "Android", days: core_bus::Rows::of([day]) }]), more: 3, news: None,
+    loading: false, error: None,
+  })
+}
+
+fn rtn_link_rooms(channel : String) -> core_bus::TypedView {
+  core_bus::TypedView::LinkRooms(core_bus::TypedLinkRoomsView::{ items: core_bus::Rows::of([core_bus::TypedLinkRoom::{
+    channel, waiting: core_bus::Rows::of([]), done: core_bus::Rows::of([]), open: core_bus::Rows::of([]), at: 1L, up_to: 1L, station: "", session: "",
+  }]) })
+}
+
+fn rtn_vault_items(name : String) -> core_bus::TypedView {
+  core_bus::TypedView::VaultItems(core_bus::TypedVaultItemsView::{ open: true, items: core_bus::Rows::of([core_bus::TypedVaultItem::{
+    id: "i", name: Some(name), kind: "token", about: "", listed: true, mine: false, env: "", lasts: "", modes: core_bus::Rows::of([]), hosts: core_bus::Rows::of([]), kind_text: "",
+    agent_text: "", line_text: "", how_text: "", lasts_text: "", shut: core_bus::Rows::of([]),
+  }]) })
+}
+
+fn rtn_vault_uses(session : String) -> core_bus::TypedView {
+  core_bus::TypedView::VaultUses(core_bus::TypedVaultUsesView::{ uses: core_bus::Rows::of([core_bus::TypedVaultUse::{
+    at: core_bus::TypedVaultUseAt::{ full: "now" }, session, station: "", chat_title: "", mode: "env", command: None, denied: false, workspace: "", workspace_name: "", how_text: "",
+  }]) })
+}
+
 /// A topic whose views `of` makes crosses the bus as the struct it was made as, said again only as it changes, and as
 /// its text with the bus off.
-fn rtn_whole_topic(topic : String, of : (String) -> core_bus::TypedView) -> Unit {
+fn rtn_whole_topic(topic : String, of : (String) -> core_bus::TypedView, named : String = "") -> Unit {
   let h = Harness::new()
   let sess = rtc_session(h, 1)
   let now = [of("a")]
@@ -40,7 +70,7 @@ fn rtn_whole_topic(topic : String, of : (String) -> core_bus::TypedView) -> Unit
   }
   let ask = fn() -> String {
     pion_rt_test_emitted_clear()
-    send(h, sess, "{\"id\":47,\"subscribe\":{\"topic\":\"" + topic + "\",\"scope\":\"" + IT_WS1 + "\"},\"keyed\":true}")
+    send(h, sess, "{\"id\":47,\"subscribe\":{\"topic\":\"" + topic + "\",\"" + (if named == "" { "scope" } else { "workspace" }) + "\":\"" + IT_WS1 + "\"" + named + "},\"keyed\":true}")
     let _ = drain_and_emit(sess)
     said()
   }
@@ -70,3 +100,14 @@ fn rtn_whole_topic(topic : String, of : (String) -> core_bus::TypedView) -> Unit
 test "runtime: notices cross the bus as the struct they were made as, said again only as they change" { rtn_whole_topic("notices", rtn_notices) }
 
 test "runtime: the archive crosses the bus as the struct it was made as, said again only as it changes" { rtn_whole_topic("archive", rtn_archive) }
+
+test "runtime: the changelog crosses the bus as the struct it was made as, said again only as it changes" { rtn_whole_topic("changelog", rtn_changelog) }
+
+test "runtime: monoid.link's rooms cross the bus as the struct they were made as, said again only as they change" {
+  rtn_whole_topic("linkRooms", rtn_link_rooms, named=",\"limit\":1")
+}
+
+test "runtime: a vault's items and an item's uses cross the bus as the struct they were made as, said again only as they change" {
+  rtn_whole_topic("vaultItems", rtn_vault_items, named=",\"vault\":\"v\"")
+  rtn_whole_topic("vaultUses", rtn_vault_uses, named=",\"vault\":\"v\",\"item\":\"i\"")
+}

@@ -1,20 +1,9 @@
-import "base_codec"
-
-test "monoid.link rows keep their texts in order, and tell a change of any of them" {
-  let base = fn(text : String) -> base_codec::Json {
-    match base_codec::json_parse(text) {
-      base_codec::JsonParseResult::Ok(j) => j
-      _ => panic("invalid fixture")
-    }
-  }
-  let of = fn(row : String) -> TypedLinkRoomsView { typed_link_rooms_from_base(base("{\"items\":[" + row + "]}")) }
-  let row = "{\"channel\":\"c\",\"waiting\":[\"a\",\"b\"],\"done\":[\"d\"],\"open\":[],\"at\":5,\"upTo\":6,\"station\":\"w/s\",\"session\":\"k\"}"
-  let snap = of(row)
-  let r = snap.items[0]
-  if r.channel != "c" || r.waiting.length() != 2 || r.waiting[0] != "a" || r.done[0] != "d" || r.open.length() != 0 || r.at != 5L || r.up_to != 6L || r.station != "w/s" || r.session != "k" { panic("row") }
-  if !bus_json_equal(snap.head, from_base(base("{}"))) { panic("head") }
-  if !typed_view_same(TypedView::LinkRooms(snap), TypedView::LinkRooms(of(row))) { panic("same") }
-  for other in ["{\"channel\":\"c\",\"waiting\":[\"a\",\"b\"],\"done\":[\"d\"],\"open\":[],\"at\":5,\"upTo\":6,\"station\":\"w/s\",\"session\":\"other\"}", "{\"channel\":\"c\",\"waiting\":[\"b\",\"a\"],\"done\":[\"d\"],\"at\":5,\"upTo\":6}", "{\"channel\":\"c\",\"waiting\":[\"a\",\"b\"],\"done\":[\"d\"],\"at\":6,\"upTo\":6}", row + "," + row] {
-    if typed_view_same(TypedView::LinkRooms(snap), TypedView::LinkRooms(of(other))) { panic("taken for the same: " + other) }
-  }
+test "monoid.link rooms are read as their text says, and tell a change of any of it" {
+  let row = "{\"channel\":\"c\",\"waiting\":[\"a\",\"b\"],\"done\":[\"d\"],\"open\":[\"o\"],\"at\":1796000000000,\"upTo\":6,\"station\":\"w/s\",\"session\":\"k\"}"
+  let _ = tv_whole("linkRooms", "{\"items\":[" + row + "]}", [
+    ("\"c\"", "\"e\""), ("\"a\",\"b\"", "\"b\",\"a\""), ("[\"d\"]", "[]"), ("\"o\"", "\"p\""), ("1796", "1797"), ("\"upTo\":6", "\"upTo\":7"), ("w/s", "w/t"), ("\"k\"", "\"\""),
+    (row, row + "," + row), (row, ""),
+  ], [("\"channel\":\"c\",", ""), ("\"at\":1796000000000,", ""), ("\"open\":[\"o\"],", "")])
+  guard view_read("linkRooms", "{\"items\":[" + row.replace(",\"station\":\"w/s\",\"session\":\"k\"", "") + "]}") is Some(TypedView::LinkRooms(v)) else { panic("no session") }
+  if v.items.items[0].station != "" || v.items.items[0].session != "" { panic("defaults") }
 }

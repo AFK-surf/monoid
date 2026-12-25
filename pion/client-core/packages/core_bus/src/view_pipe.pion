@@ -21,7 +21,8 @@ pub fn is_view_topic(name : String) -> Bool {
   name == "stationNet" || name == "stationDiag" || name == "hub" ||
   name == "doing" || name == "downloads" || name == "connectFlow" ||
   name == "profileFlow" || name == "slackTokens" || name == "agentEnvForm" ||
-  name == "notices" || name == "archive"
+  name == "notices" || name == "archive" ||
+  name == "changelog" || name == "linkRooms" || name == "vaultItems" || name == "vaultUses"
 }
 
 /// Whether `a` and `b` show the same, or neither is one.
@@ -63,6 +64,10 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::AgentEnvForm(v) => ("agentEnvForm", json::to_string(v))
     TypedView::Notices(v) => ("notices", json::to_string(v))
     TypedView::Archive(v) => ("archive", json::to_string(v))
+    TypedView::Changelog(v) => ("changelog", json::to_string(v))
+    TypedView::LinkRooms(v) => ("linkRooms", json::to_string(v))
+    TypedView::VaultItems(v) => ("vaultItems", json::to_string(v))
+    TypedView::VaultUses(v) => ("vaultUses", json::to_string(v))
     _ => ("", "")
   }
 }
@@ -103,6 +108,10 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "agentEnvForm" => read_as(text, fn(v : TypedAgentEnvForm) -> TypedView { TypedView::AgentEnvForm(v) }, unread)
     "notices" => read_as(text, fn(v : TypedNoticesView) -> TypedView { TypedView::Notices(v) }, unread)
     "archive" => read_as(text, fn(v : TypedArchiveView) -> TypedView { TypedView::Archive(v) }, unread)
+    "changelog" => read_as(text, fn(v : TypedChangelogView) -> TypedView { TypedView::Changelog(v) }, unread)
+    "linkRooms" => read_as(text, fn(v : TypedLinkRoomsView) -> TypedView { TypedView::LinkRooms(v) }, unread)
+    "vaultItems" => read_as(text, fn(v : TypedVaultItemsView) -> TypedView { TypedView::VaultItems(v) }, unread)
+    "vaultUses" => read_as(text, fn(v : TypedVaultUsesView) -> TypedView { TypedView::VaultUses(v) }, unread)
     _ => None
   }
 }

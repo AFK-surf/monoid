@@ -4,6 +4,7 @@
 // stamp or `ago`): no clock here.
 
 import "base_codec"
+import "core_bus"
 
 fn sj(j : base_codec::Json, k : String) -> Option[String] {
   match base_codec::json_get(j, k) {
@@ -80,137 +81,48 @@ pub fn vault_opened_words(lang : String, plain : base_codec::Json) -> (base_code
   (fields_json(vault_shown_fields(lang, kind, fields)), vault_kind_text(lang, kind))
 }
 
-/// A use of an item as its page shows it (`usesOf`'s row): when (`at`, its stamp), how in a line, whose chat; the
+/// A use of an item as its page shows it (`usesOf`'s row): when (`full`, in words), how in a line, whose chat; the
 /// workspace whose agents used it where another's.
-pub fn vault_use_row(lang : String, u : base_codec::Json, station : String, at : base_codec::Json, workspace : Option[(String, String)]) -> base_codec::Json {
-  let mode = match sj(u, "mode") {
-    Some(m) => m
-    None => ""
-  }
-  let hosts = sj_strings(base_codec::json_get(u, "hosts"))
+pub fn vault_use_row(lang : String, u : base_codec::Json, station : String, full : String, workspace : Option[(String, String)]) -> core_bus::TypedVaultUse {
+  let mode = sj(u, "mode").unwrap_or("")
   let command = sj(u, "command")
-  let how = match command {
-    Some(c) => if c != "" { c + " · " + vault_mode_text(lang, mode) } else { vault_how_text(lang, mode, hosts) }
-    None => vault_how_text(lang, mode, hosts)
+  let how_text = match command {
+    Some(c) if c != "" => c + " · " + vault_mode_text(lang, mode)
+    _ => vault_how_text(lang, mode, sj_strings(base_codec::json_get(u, "hosts")))
   }
-  let out : Array[(String, base_codec::Json)] = [
-    ("item", s_or_null(sj(u, "item"))),
-    ("at", at),
-    ("session", s_or_null(sj(u, "session"))),
-    ("station", base_codec::json_str(station)),
-    ("chatTitle", s_or_null(sj(u, "chatTitle"))),
-    ("mode", base_codec::json_str(mode)),
-    ("command", s_or_null(command)),
-    ("hosts", s_arr(hosts)),
-    ("howText", base_codec::json_str(how)),
-  ]
-  match base_codec::json_get(u, "denied") {
-    Some(base_codec::Json::Bool(true)) => out.push(("denied", base_codec::json_bool(true)))
-    _ => ()
+  let (workspace, workspace_name) = workspace.unwrap_or(("", ""))
+  core_bus::TypedVaultUse::{
+    at: core_bus::TypedVaultUseAt::{ full }, session: sj(u, "session").unwrap_or(""), station, chat_title: sj(u, "chatTitle").unwrap_or(""),
+    mode, command, denied: base_codec::json_get(u, "denied") is Some(base_codec::Json::Bool(true)), workspace, workspace_name, how_text,
   }
-  match workspace {
-    Some((w, name)) => {
-      out.push(("workspace", base_codec::json_str(w)))
-      out.push(("workspaceName", base_codec::json_str(name)))
-    }
-    None => ()
-  }
-  base_codec::json_obj(out)
 }
 
-/// A use's row without its `item` (`usesView`, an item's `lastUse`).
-pub fn vault_use_without_item(row : base_codec::Json) -> base_codec::Json {
-  let out : Array[(String, base_codec::Json)] = []
-  match row {
-    base_codec::Json::Obj(fs) => {
-      for f in fs {
-        if f.0 != "item" {
-          out.push(f)
-        }
-      }
-    }
-    _ => ()
-  }
-  base_codec::json_obj(out)
-}
-
-/// An item's row (`itemsView`'s, with `itemWords`): its name and kind once opened (`plain`), else its listing's.
-pub fn vault_item_row(lang : String, i : base_codec::Json, plain : Option[base_codec::Json], last_use : Option[base_codec::Json], vault_lasts : Option[String]) -> base_codec::Json {
+/// An item's row (`itemsView`'s, with `itemWords`): its name and kind once opened (`plain`), else its listing's;
+/// `last_use`: when an agent last used it, in words, and in which chat.
+pub fn vault_item_row(lang : String, i : base_codec::Json, plain : Option[base_codec::Json], last_use : Option[(String, Option[String])], vault_lasts : Option[String]) -> core_bus::TypedVaultItem {
   let listing = base_codec::json_get(i, "listing")
-  let from_listing = fn(k : String) -> Option[String] {
-    match listing {
-      Some(l) => sj(l, k)
-      None => None
-    }
-  }
-  let from_plain = fn(k : String) -> Option[String] {
-    match plain {
-      Some(p) => sj(p, k)
-      None => None
-    }
-  }
-  let name = match from_plain("name") {
-    Some(n) => Some(n)
-    None => from_listing("name")
-  }
-  let kind = match from_plain("kind") {
-    Some(k) => Some(k)
-    None => from_listing("kind")
-  }
-  let about = match from_plain("notes") {
-    Some(n) => if n != "" { Some(n) } else { from_listing("about") }
-    None => from_listing("about")
+  let of = fn(j : Option[base_codec::Json], k : String) -> Option[String] { match j { Some(x) => sj(x, k); None => None } }
+  let opened_else = fn(k : String) -> Option[String] { match of(plain, k) { Some(x) => Some(x); None => of(listing, k) } }
+  let strings = fn(k : String) -> Array[String] { match listing { Some(l) => sj_strings(base_codec::json_get(l, k)); None => [] } }
+  let kind = opened_else("kind")
+  let about = match of(plain, "notes") {
+    Some(n) if n != "" => n
+    _ => of(listing, "about").unwrap_or("")
   }
   let listed = listing.is_some()
-  let modes = match listing {
-    Some(l) => sj_strings(base_codec::json_get(l, "modes"))
-    None => []
+  let modes = strings("modes")
+  let hosts = strings("hosts")
+  let env = of(listing, "env")
+  let lasts = of(listing, "lasts")
+  let w = vault_item_words(lang, VaultItemRow::{ kind, listed, modes, hosts, env, lasts, last_use }, vault_lasts)
+  let shut : Array[core_bus::TypedVaultField] = []
+  for f in w.shut { shut.push(core_bus::TypedVaultField::{ key: f.key, label: f.label, value: f.value }) }
+  core_bus::TypedVaultItem::{
+    id: sj(i, "id").unwrap_or(""), name: opened_else("name"), kind: kind.unwrap_or(""), about, listed,
+    mine: listing is Some(l) && base_codec::json_get(l, "mine") is Some(base_codec::Json::Bool(true)),
+    env: env.unwrap_or(""), lasts: lasts.unwrap_or(""), modes: core_bus::Rows::of(modes), hosts: core_bus::Rows::of(hosts),
+    kind_text: w.kind_text, agent_text: w.agent_text, line_text: w.line_text, how_text: w.how_text, lasts_text: w.lasts_text, shut: core_bus::Rows::of(shut),
   }
-  let hosts = match listing {
-    Some(l) => sj_strings(base_codec::json_get(l, "hosts"))
-    None => []
-  }
-  let env = from_listing("env")
-  let lasts = from_listing("lasts")
-  let out : Array[(String, base_codec::Json)] = [
-    ("id", s_or_null(sj(i, "id"))),
-    ("version", match base_codec::json_get(i, "version") { Some(v) => v; None => base_codec::json_int(0) }),
-    ("at", match base_codec::json_get(i, "at") { Some(v) => v; None => base_codec::json_int(0) }),
-    ("name", s_or_null(name)),
-    ("kind", s_or_null(kind)),
-  ]
-  match about {
-    Some(a) => if a != "" { out.push(("about", base_codec::json_str(a))) }
-    None => ()
-  }
-  out.push(("listed", base_codec::json_bool(listed)))
-  out.push(("modes", s_arr(modes)))
-  out.push(("hosts", s_arr(hosts)))
-  out.push(("env", s_or_null(env)))
-  out.push(("lasts", s_or_null(lasts)))
-  match listing {
-    Some(l) => match base_codec::json_get(l, "mine") { Some(base_codec::Json::Bool(true)) => out.push(("mine", base_codec::json_bool(true))); _ => () }
-    None => ()
-  }
-  let use_words = match last_use {
-    Some(u) => {
-      out.push(("lastUse", u))
-      let when = match base_codec::json_get(u, "at") {
-        Some(a) => match sj(a, "ago") { Some(x) => x; None => "" }
-        None => ""
-      }
-      Some((when, sj(u, "chatTitle")))
-    }
-    None => None
-  }
-  let w = vault_item_words(lang, VaultItemRow::{ kind, listed, modes, hosts, env, lasts, last_use: use_words }, vault_lasts)
-  out.push(("kindText", base_codec::json_str(w.kind_text)))
-  out.push(("agentText", base_codec::json_str(w.agent_text)))
-  out.push(("lineText", base_codec::json_str(w.line_text)))
-  out.push(("howText", base_codec::json_str(w.how_text)))
-  out.push(("lastsText", base_codec::json_str(w.lasts_text)))
-  out.push(("shut", fields_json(w.shut)))
-  base_codec::json_obj(out)
 }
 
 /// A device's row (`deviceRow`).

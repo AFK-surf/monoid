@@ -591,7 +591,7 @@ test "changelog: read as the core starts, kept on the device, read again with it
   core.changelog_start()
   ak_must(core.take_changelog_touched(), "told")
   let v = ak_changelog(core, 3, "")
-  ak_must(ak_s(v, "app") == "web" && ak_s(v, "build") == "1250" && base_codec::json_stringify(v).contains("\"versionName\":\"0.1.1300\""), "shown: " + base_codec::json_stringify(v))
+  ak_must(ak_s(v, "build") == "1250" && base_codec::json_stringify(v).contains("\"versionName\":\"0.1.1300\""), "shown: " + base_codec::json_stringify(v))
   let kept = match h.storage.get(CHANGELOG_KEY) { Some(b) => vault_core::utf8_text(b); None => "" }
   ak_must(kept.contains("\"etag\":{\"etag\":\"\\\"v1\\\"\",\"origin\":\"" + AK_ORIGIN + "\",\"channel\":\"\"}") && kept.contains("\"seen\":1250"), "kept: " + kept)
   // the events socket opened again: asked with its ETag, a 304 writes nothing
@@ -613,13 +613,13 @@ test "changelog: what this app got since last shown, until changelog.seen; the n
   let core = ak_core(h)
   let _ = ak_ok(core, 1, "client.device", "{\"app\":\"web\",\"build\":\"0.1.1200\"}")
   core.changelog_start()
-  ak_must(ak_s(ak_changelog(core, 2, ",\"news\":true"), "news") == "", "nothing new yet")
+  ak_must(ak_s(ak_changelog(core, 2, ",\"news\":true"), "news") == "null", "nothing new yet")
   // updated to 1300: what it got since 1200
   let _ = ak_ok(core, 3, "client.device", "{\"app\":\"web\",\"build\":\"0.1.1300\"}")
   let news = ak_changelog(core, 4, ",\"news\":true")
-  ak_must(base_codec::json_stringify(news).contains("\"build\":\"0.1.1300\"") && base_codec::json_stringify(news).contains("0.1.1250") && ak_s(news, "tabs") == "[]", "news: " + base_codec::json_stringify(news))
+  ak_must(base_codec::json_stringify(news).contains("\"build\":\"0.1.1300\"") && base_codec::json_stringify(news).contains("\"version\":1250") && ak_s(news, "tabs") == "[]", "news: " + base_codec::json_stringify(news))
   let _ = ak_ok(core, 5, "changelog.seen", "{}")
-  ak_must(ak_s(ak_changelog(core, 6, ",\"news\":true"), "news") == "", "seen")
+  ak_must(ak_s(ak_changelog(core, 6, ",\"news\":true"), "news") == "null", "seen")
   // a page of one, and how many more
   let paged = ak_changelog(core, 7, ",\"limit\":1")
   ak_must(ak_s(paged, "more") == "1", "more: " + base_codec::json_stringify(paged))

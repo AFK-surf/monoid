@@ -1,39 +1,10 @@
-import "base_codec"
-
-fn vu_base(text : String) -> base_codec::Json {
-  match base_codec::json_parse(text) {
-    base_codec::JsonParseResult::Ok(j) => j
-    _ => panic("invalid fixture")
-  }
-}
-
-test "vault uses keep the last field and distinguish an empty command from no command" {
-  let text = "{\"item\":\"i\",\"extra\":true,\"uses\":[],\"uses\":[{\"chatTitle\":\"old\",\"chatTitle\":\"title\",\"session\":\"s\",\"station\":\"st\",\"workspace\":\"w\",\"workspaceName\":\"name\",\"denied\":false,\"denied\":true,\"howText\":\"how\",\"command\":0,\"command\":\"\",\"at\":{\"full\":\"now\",\"ago\":\"then\"}},{\"session\":\"s2\",\"at\":{\"ago\":\"ago\"}},{\"command\":1,\"denied\":false},{\"command\":\"x\"},{\"command\":null}]}"
-  let snap = typed_vault_uses_from_base(vu_base(text))
-  let expected = TypedVaultUse::{ chat_title: "title", session: "s", station: "st", workspace: "w", workspace_name: "name", denied: true, how_text: "how", has_command: true, at_full: "now", at_ago: "then" }
-  let rows = snap.uses
-  if rows.length() != 5 || rows[0] != expected { panic("first use") }
-  if rows[1].has_command || rows[2].has_command || !rows[3].has_command || rows[4].has_command { panic("command") }
-  if rows[1].at_full != "" || rows[1].at_ago != "ago" { panic("time") }
-  if !bus_json_equal(snap.head, from_base(vu_base("{\"item\":\"i\",\"extra\":true}"))) { panic("head") }
-  if !typed_vault_uses_same(snap, typed_vault_uses_from_base(vu_base(text))) { panic("same") }
-  let changed = TypedVaultUsesView::{ ..snap, head: from_base(base_codec::json_str("other")) }
-  if typed_vault_uses_same(snap, changed) { panic("head changed") }
-  if typed_vault_uses_same(snap, TypedVaultUsesView::{ ..snap, uses: ImmArray::from_array([]) }) { panic("length changed") }
-  if typed_vault_uses_same(snap, TypedVaultUsesView::{ ..snap, uses: ImmArray::from_array([rows[1], rows[0], rows[2], rows[3], rows[4]]) }) { panic("order changed") }
-  let gen = enable(typed=true)
-  let mark = send(gen, CoreBusFrame::{ kind: CoreFrameKind::Typed(9L, TypedView::VaultUses(snap)), conn: Some(1L), auth_gen: None, vault_gen: None })
-  let seq = match parse_marker(mark) { Some(m) => m.1; None => panic("marker") }
-  match take(gen, seq) {
-    Some(f) =>
-    match f.kind {
-      CoreFrameKind::Typed(9L, TypedView::VaultUses(s)) => if !physical_equal(s, snap) { panic("another view") }
-      _ => panic("kind")
-    }
-    None => panic("not taken")
-  }
-  release_view(TypedView::VaultUses(snap))
-  if released() != 1 { panic("not released") }
-  drain_trash()
-  disable()
+test "a vault item's uses are read as their text says, and tell a change of any of it" {
+  let row = "{\"at\":{\"full\":\"now\"},\"session\":\"s\",\"station\":\"st\",\"chatTitle\":\"C\",\"mode\":\"env\",\"command\":\"x\",\"denied\":true,\"workspace\":\"w\",\"workspaceName\":\"N\",\"howText\":\"how\"}"
+  let _ = tv_whole("vaultUses", "{\"uses\":[" + row + "]}", [
+    ("now", "then"), ("\"s\"", "\"r\""), ("\"st\"", "\"su\""), ("\"C\"", "\"D\""), ("\"env\"", "\"proxy\""), ("\"x\"", "\"\""), ("\"x\"", "null"), ("true", "false"), ("\"w\"", "\"v\""),
+    ("\"N\"", "\"M\""), ("\"how\"", "\"why\""), (row, row + "," + row), (row, ""),
+  ], [("{\"full\":\"now\"}", "{}"), ("\"session\":\"s\",", ""), (",\"howText\":\"how\"", "")])
+  guard view_read("vaultUses", "{\"uses\":[{\"at\":{\"full\":\"now\"},\"session\":\"\",\"mode\":\"env\",\"howText\":\"\"}]}") is Some(TypedView::VaultUses(v)) else { panic("the least") }
+  let u = v.uses.items[0]
+  if u.station != "" || u.chat_title != "" || u.command is Some(_) || u.denied || u.workspace != "" || u.workspace_name != "" { panic("defaults") }
 }

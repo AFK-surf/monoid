@@ -1,0 +1,65 @@
+// What changed (`changelog`), monoid.link's rooms (`linkRooms`), a vault's items and an item's uses (`vaultItems`,
+// `vaultUses`) as sent are what `shared/shapes/` declares: nothing said, plain and whole, and read back as they were.
+
+import "base_codec"
+import "core_bus"
+import "present"
+import "vault_core"
+
+/// The changelog of `feed` on an Android app at build `build`, as `present` makes it.
+fn wts_changelog(build : String, feed : Option[String], failed : Bool, news : Bool, limit : Int) -> core_bus::TypedView {
+  core_bus::TypedView::Changelog(present::cl_view(
+    Some(cst_parse("{\"app\":\"android\",\"build\":" + build + "}")), Some(cst_parse("1")), match feed { Some(f) => Some(cst_parse(f)); None => None }, failed,
+    present::ChangelogAsk::{ news, part: None, limit }, 1791277200000L, 480, "en",
+  ))
+}
+
+test "the changelog as sent is ChangelogView: not read, failed, its news alone, its tabs" {
+  let sent = fn(v : core_bus::TypedView, what : String, full : Bool) { ans_is("ChangelogView", "changelog", v, what, full=full) }
+  sent(wts_changelog("12", None, false, false, 30), "loading", false)
+  sent(wts_changelog("12", None, true, false, 30), "failed", false)
+  let entry = fn(v : String) { "{\"version\":" + v + ",\"at\":1791277080,\"parts\":[\"android\"],\"text\":[\"a\",\"b\"]}" }
+  let feed = "{\"released\":{\"android\":12},\"entries\":[" + entry("13") + "," + entry("12") + "," + entry("11") + "]}"
+  sent(wts_changelog("12", Some(feed), false, true, 0), "news", false)
+  sent(wts_changelog("12", Some(feed), false, false, 1), "a page of it", false)
+  // (a build no number says is none, as JavaScript's `null`)
+  for odd in ["1e400", "null", "\"12\""] {
+    guard wts_changelog(odd, Some(feed), false, false, 30) is core_bus::TypedView::Changelog(v) && v.build is None else { panic("a build of " + odd) }
+  }
+  let change = core_bus::TypedChangelogChange::{
+    version: 9007199254740991L, version_name: "0.1.12", lines: core_bus::Rows::of([core_bus::TypedChangelogLine::{ kind: "fix", label: "L", text: "a \"b\"\n中文😀" }]), has: Some(false), note: "n", // non-ui: letters of any kind
+  }
+  let day = core_bus::TypedChangelogDay::{ day: 20L, label: "Today", entries: core_bus::Rows::of([change]) }
+  sent(core_bus::TypedView::Changelog(core_bus::TypedChangelogView::{
+    build: Some(12L), tabs: core_bus::Rows::of([core_bus::TypedChangelogTab::{ part: "android", label: "Android", days: core_bus::Rows::of([day]) }]), more: 3,
+    news: Some(core_bus::TypedChangelogNews::{ build: "0.1.12", entries: core_bus::Rows::of([core_bus::TypedChangelogGot::{ version: 12L, text: core_bus::Rows::of(["a"]) }]) }),
+    loading: true, error: Some("e"),
+  }), "whole", true)
+}
+
+test "monoid.link's rooms as sent are LinkRoomsView: none, one said and where" {
+  let sent = fn(rows : Array[core_bus::TypedLinkRoom], what : String) { ans_is("LinkRoomsView", "linkRooms", core_bus::TypedView::LinkRooms(link_rooms_view(rows)), what, full=true) }
+  sent([], "none")
+  sent(link_rooms_of("ws/s", cst_parse("{\"rooms\":[{\"channel\":\"c1\",\"status\":{\"waiting\":[\"w\"],\"done\":[\"d\"],\"open\":[\"o\"],\"at\":1796000000000,\"upTo\":3}},{\"channel\":\"c2\",\"session\":\"s\",\"request\":\"r\"}]}")), "rows")
+}
+
+test "a vault's items and an item's uses as sent are VaultItemsView and VaultUsesView: none, the least of a row, everything" {
+  let items = fn(rows : Array[core_bus::TypedVaultItem], what : String, full : Bool) {
+    ans_is("VaultItemsView", "vaultItems", core_bus::TypedView::VaultItems(core_bus::TypedVaultItemsView::{ open: rows.length() > 0, items: core_bus::Rows::of(rows) }), what, full=full)
+  }
+  items([], "no items", false)
+  let least = vault_core::vault_item_row("en", cst_parse("{\"id\":\"i\"}"), None, None, None)
+  if least.name is Some(_) || least.listed { panic("an item not listed") }
+  let listing = "{\"name\":\"N\",\"kind\":\"login\",\"about\":\"a\",\"modes\":[\"proxy\"],\"hosts\":[\"h\"],\"env\":\"E\",\"lasts\":\"hour\",\"mine\":true}"
+  let whole = vault_core::vault_item_row("en", cst_parse("{\"id\":\"i\",\"listing\":" + listing + "}"), None, Some(("1 h", Some("Chat"))), Some("day"))
+  if whole.shut.items.length() == 0 || !whole.mine || whole.lasts != "hour" { panic("an item listed") }
+  items([least], "an item not listed", false)
+  items([whole], "an item listed", true)
+  let uses = fn(rows : Array[core_bus::TypedVaultUse], what : String, full : Bool) {
+    ans_is("VaultUsesView", "vaultUses", core_bus::TypedView::VaultUses(core_bus::TypedVaultUsesView::{ uses: core_bus::Rows::of(rows) }), what, full=full)
+  }
+  uses([], "no uses", false)
+  uses([vault_core::vault_use_row("en", base_codec::json_obj([]), "", "now", None)], "the least use", false)
+  let said = cst_parse("{\"session\":\"s\",\"chatTitle\":\"C\",\"mode\":\"env\",\"command\":\"gh run\",\"denied\":true,\"hosts\":[\"h\"]}")
+  uses([vault_core::vault_use_row("en", said, "ws/s", "now", Some(("w", "W")))], "a use whole", true)
+}

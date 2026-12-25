@@ -942,9 +942,9 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Chats(x), TypedView::Chats(y)) => typed_chats_same(x, y)
     (TypedView::Chat(x), TypedView::Chat(y)) => typed_chat_same(x, y)
     (TypedView::JobLog(x), TypedView::JobLog(y)) => typed_job_log_same(x, y)
-    (TypedView::VaultUses(x), TypedView::VaultUses(y)) => typed_vault_uses_same(x, y)
-    (TypedView::LinkRooms(x), TypedView::LinkRooms(y)) => typed_link_rooms_same(x, y)
-    (TypedView::VaultItems(x), TypedView::VaultItems(y)) => typed_vault_items_same(x, y)
+    (TypedView::VaultUses(x), TypedView::VaultUses(y)) => x == y
+    (TypedView::LinkRooms(x), TypedView::LinkRooms(y)) => x == y
+    (TypedView::VaultItems(x), TypedView::VaultItems(y)) => x == y
     (TypedView::Drive(x), TypedView::Drive(y)) => typed_drive_same(x, y)
     (TypedView::UsageWorkload(x), TypedView::UsageWorkload(y)) => x == y
     (TypedView::UsageRecap(x), TypedView::UsageRecap(y)) => x == y
@@ -959,7 +959,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::History(x), TypedView::History(y)) => typed_history_same(x, y)
     (TypedView::Search(x), TypedView::Search(y)) => typed_search_same(x, y)
     (TypedView::ChatSearch(x), TypedView::ChatSearch(y)) => typed_chat_search_same(x, y)
-    (TypedView::Changelog(x), TypedView::Changelog(y)) => typed_changelog_same(x, y)
+    (TypedView::Changelog(x), TypedView::Changelog(y)) => x == y
     (TypedView::ConnectCandidates(x), TypedView::ConnectCandidates(y)) => x == y
     (TypedView::Connects(x), TypedView::Connects(y)) => x == y
     (TypedView::Connect(x), TypedView::Connect(y)) => x == y

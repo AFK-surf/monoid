@@ -69,8 +69,9 @@ pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> setti
   v.reacts(active, fn(on) { if !on { settings::vault_instance_invalidate(inst_id) } }, at_start=false)
   v.reacts(fn() { (account(), ws(), stay()) }, fn(_) { settings::vault_instance_sync_scope(inst_id, signals::untracked(scope_now)) }, at_start=false)
   let view = fn() { (core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value }
-  let list = fn() { (core.topic)("vaultItems", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws())), ("vault", settings::str(vault))]; collections::ordered_map_from_array(pairs) })).get().value }
+  let list_now = fn() { (core.topic)("vaultItems", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws())), ("vault", settings::str(vault))]; collections::ordered_map_from_array(pairs) })).get().value }
   let uses = fn() { (core.topic)("vaultUses", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws())), ("vault", settings::str(vault)), ("item", settings::str(item))]; collections::ordered_map_from_array(pairs) })).get().value }
+  let list = fn() { sfbase::vault_items_view_of(list_now()) }
   // (its vault as its page shows it: not how many items it keeps, which changes with each one added; worked out once for
   // each change of the library, read by all that shows it)
   let vault_now = signals::computed(fn(_) {
@@ -81,7 +82,7 @@ pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> setti
   // (its item, read once for each change of its vault's items and told on only as it changes; none's fields where it
   // has none)
   let rv_now = signals::computed(fn(_) -> Option[core_bus::TypedVaultItem] {
-    for x in sfbase::vault_items_of(list()) {
+    for x in sfbase::vault_items_of(list_now()) {
       if x.id == item { return Some(x) }
     }
     Option::None
@@ -93,7 +94,7 @@ pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> setti
     let has_v = vv() is Option::Some(_)
     let has_l = list() is Some(_)
     let has = has_v && rv() is Some(_)
-    (has_v, settings::flag(vv(), "open"), has_l, settings::flag(list(), "open"), has, plain())
+    (has_v, settings::flag(vv(), "open"), has_l, list() is Some(l) && l.open, has, plain())
   }
   let prev_lock : signals::Ref[(Bool, Bool, Bool, Bool, Bool, Bool)] = signals::ref_new(signals::untracked(lock_state))
   v.reacts(lock_state, fn(now) {
@@ -211,7 +212,7 @@ pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> setti
     if !settings::bitwarden_save_kind_supported(kind) {
       return
     }
-    let hosts = r.hosts
+    let hosts = r.hosts.items
     let initial_uri = if hosts.length() > 0 { settings::bitwarden_initial_uri(hosts[0]) } else { "" }
     let initial_notes = r.about
     close_own_dialog()
@@ -260,12 +261,7 @@ pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> setti
         }, loc="src/sfpages/vault_item.pion@stillfail")
       }, loc="src/sfpages/vault_item.pion@stillfail")
       "empty" => sf::page_note_node(b, fn() { sf::t("web-pages.vault.empty") }, loc="src/sfpages/vault_item.pion@stillfail")
-      k => item_block_node(b, core, ws, inst_id, vv, rv, fn() {
-        match uses() {
-          Option::None => Option::None
-          Some(v) => Some(sfbase::vault_uses_of(Some(v)))
-        }
-      }, open, k, save_to_bw=save_to_bw, bw_unlocked=bw_unlocked)
+      k => item_block_node(b, core, ws, inst_id, vv, rv, fn() { sfbase::vault_uses_of(uses()) }, open, k, save_to_bw=save_to_bw, bw_unlocked=bw_unlocked)
     }
   })
 }
@@ -328,7 +324,7 @@ fn item_block_node(b : view::View, core : settings::Core, ws : () -> String, ins
               secret_field_node(row, inst_id, fk, fv)
             }, loc="src/sfpages/vault_item.pion@stillfail")
           } else {
-            let by_key = p.keyed_by(fn() { rv().shut.to_array() }, fn(f) { f.key })
+            let by_key = p.keyed_by(fn() { rv().shut.items.to_array() }, fn(f) { f.key })
             p.each(fn() { by_key.keys() }, fn(k) { k }, fn(row, fk) {
               let fk = fk.untracked()
               let fv = fn() { by_key.get(fk) }
@@ -507,11 +503,8 @@ fn item_uses_node(b : view::View, core : settings::Core, ws : () -> String, uses
           |> ignore
         }, loc="src/sfpages/vault_item.pion@stillfail")
         n.show(fn() { uv().denied }, fn(d) { sf::pill_node(d, fn() { sf::t("web-pages.vault.uses.denied") }, tone=.Red, loc="src/sfpages/vault_item.pion@stillfail") |> ignore }, loc="src/sfpages/vault_item.pion@stillfail")
-      }, fn(t) { sf::record_how_node(t, fn() { uv().how_text }, fn() { uv().has_command }, loc="src/sfpages/vault_item.pion@stillfail") }, fn() {
-        match uv().at_full {
-          "" => uv().at_ago
-          x => x
-        }
+      }, fn(t) { sf::record_how_node(t, fn() { uv().how_text }, fn() { uv().command is Some(_) }, loc="src/sfpages/vault_item.pion@stillfail") }, fn() {
+        uv().at.full
       }, loc="src/sfpages/vault_item.pion@stillfail")
     }, loc="src/sfpages/vault_item.pion@stillfail")
   }, loc="src/sfpages/vault_item.pion@stillfail")
@@ -522,18 +515,18 @@ fn item_uses_node(b : view::View, core : settings::Core, ws : () -> String, uses
 /// it, two uses.
 fn item_sample() -> core_bus::TypedVaultItem {
   let w = fn(n : Int) { sf::sample_words(n) }
-  core_bus::TypedVaultItem::{ ..sfbase::vault_empty_item(), listed: true, how_text: w(8), lasts_text: w(6), shut: ImmArray::from_array([core_bus::TypedVaultField::{ key: "a", label: w(3), value: w(12) }, core_bus::TypedVaultField::{ key: "b", label: w(4), value: w(16) }]) }
+  core_bus::TypedVaultItem::{ ..sfbase::vault_empty_item(), listed: true, how_text: w(8), lasts_text: w(6), shut: core_bus::Rows::of([core_bus::TypedVaultField::{ key: "a", label: w(3), value: w(12) }, core_bus::TypedVaultField::{ key: "b", label: w(4), value: w(16) }]) }
 }
 
 ///|
 fn empty_use() -> core_bus::TypedVaultUse {
-  core_bus::TypedVaultUse::{ chat_title: "", session: "", station: "", workspace: "", workspace_name: "", denied: false, how_text: "", has_command: false, at_full: "", at_ago: "" }
+  core_bus::TypedVaultUse::{ chat_title: "", session: "", station: "", workspace: "", workspace_name: "", denied: false, how_text: "", mode: "", command: Option::None, at: core_bus::TypedVaultUseAt::{ full: "" } }
 }
 
 ///|
 fn uses_sample() -> ImmArray[core_bus::TypedVaultUse] {
   collections::arr_map([10, 7], fn(n) {
-    core_bus::TypedVaultUse::{ ..empty_use(), chat_title: sf::sample_words(n), how_text: sf::sample_words(14), at_full: sf::sample_words(5) }
+    core_bus::TypedVaultUse::{ ..empty_use(), chat_title: sf::sample_words(n), how_text: sf::sample_words(14), at: core_bus::TypedVaultUseAt::{ full: sf::sample_words(5) } }
   }).take_imm()
 }
 

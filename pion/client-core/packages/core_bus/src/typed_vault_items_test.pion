@@ -7,42 +7,17 @@ fn vi_base(text : String) -> base_codec::Json {
   }
 }
 
-let vi_text : String = "{\"vault\":\"v\",\"name\":\"N\",\"open\":false,\"items\":[],\"items\":[{\"id\":\"a\",\"version\":1,\"at\":5,\"name\":\"old\",\"name\":\"A\",\"kind\":\"login\",\"about\":\"ab\",\"listed\":true,\"mine\":true,\"env\":\"E\",\"lasts\":\"hour\",\"modes\":[\"proxy\",1,\"env\"],\"hosts\":[\"h\"],\"kindText\":\"K\",\"agentText\":\"G\",\"lineText\":\"L\",\"howText\":\"H\",\"lastsText\":\"T\",\"lastUse\":{\"at\":1},\"shut\":[{\"key\":\"u\",\"label\":\"U\",\"value\":\"*\",\"secret\":false,\"mono\":false},7,{\"key\":\"p\",\"label\":\"P\",\"value\":\"**\",\"secret\":true,\"mono\":true}]},{\"id\":\"b\"},{\"id\":\"c\",\"name\":null},{\"id\":\"d\",\"name\":\"\"},{\"id\":\"e\",\"name\":1,\"listed\":1},3]}"
-
-test "vault items read as the pages read them: named, locked, null, empty and non-string names, shut fields, odd rows" {
-  let a = typed_vault_items_from_base(vi_base(vi_text))
-  let r = a.items
-  if r.length() != 6 { panic("rows") }
-  let x = r[0]
-  if x.id != "a" || !x.has_name || x.name != Some("A") || x.kind != "login" || x.about != "ab" || !x.listed || !x.mine ||
-  x.env != "E" || x.lasts != "hour" || x.modes.length() != 2 || x.modes[1] != "env" || x.hosts.length() != 1 ||
-  x.kind_text != "K" || x.agent_text != "G" || x.line_text != "L" || x.how_text != "H" || x.lasts_text != "T" { panic("row") }
-  if x.shut.length() != 3 || x.shut[0] != TypedVaultField::{ key: "u", label: "U", value: "*" } || x.shut[1] != TypedVaultField::{ key: "", label: "", value: "" } || x.shut[2].value != "**" { panic("shut") }
-  if r[1].has_name || r[1].name != None || r[2].has_name || r[2].name != None { panic("locked") }
-  if !r[3].has_name || r[3].name != Some("") || !r[4].has_name || r[4].name != None || r[4].listed { panic("names") }
-  if r[5].id != "" || r[5].has_name || r[5].shut.length() != 0 { panic("not an object") }
-  if !bus_json_equal(a.head, from_base(vi_base("{\"vault\":\"v\",\"name\":\"N\",\"open\":false}"))) { panic("head") }
-  let read = fn(t : String) { typed_vault_items_from_base(vi_base(t)) }
-  for hidden in [("\"version\":1", "\"version\":2"), ("\"at\":5", "\"at\":6"), ("\"lastUse\":{\"at\":1}", "\"lastUse\":{\"at\":2}"), ("\"secret\":true", "\"secret\":false"), ("\"mono\":false", "\"mono\":true")] {
-    if !typed_vault_items_same(a, read(vi_text.replace(hidden.0, hidden.1))) { panic("hidden " + hidden.0) }
-  }
-  for shown in [("\"A\"", "\"B\""), ("\"L\"", "\"M\""), ("\"**\"", "\"***\""), ("\"open\":false", "\"open\":true"), ("\"hour\"", "\"day\""), ("\"h\"]", "\"i\"]"), ("\"mine\":true", "\"mine\":false"), ("\"T\"", "\"U2\"")] {
-    if typed_vault_items_same(a, read(vi_text.replace(shown.0, shown.1))) { panic("shown " + shown.0) }
-  }
-  if typed_vault_items_same(a, TypedVaultItemsView::{ ..a, items: ImmArray::from_array([r[1], r[0], r[2], r[3], r[4], r[5]]) }) { panic("order") }
-  let gen = enable(typed=true)
-  let mark = send(gen, CoreBusFrame::{ kind: CoreFrameKind::Typed(9L, TypedView::VaultItems(a)), conn: Some(1L), auth_gen: None, vault_gen: None })
-  let seq = match parse_marker(mark) { Some(m) => m.1; None => panic("marker") }
-  match take(gen, seq) {
-    Some(f) =>
-    match f.kind {
-      CoreFrameKind::Typed(9L, TypedView::VaultItems(s)) => if !physical_equal(s, a) { panic("another view") }
-      _ => panic("kind")
-    }
-    None => panic("not taken")
-  }
-  release_view(TypedView::VaultItems(a))
-  if released() != 1 { panic("not released") }
-  drain_trash()
-  disable()
+test "a vault's items are read as their text says, and tell a change of any of it" {
+  let texts = "\"kindText\":\"K\",\"agentText\":\"G\",\"lineText\":\"L\",\"howText\":\"H\",\"lastsText\":\"T\""
+  let shut = "\"shut\":[{\"key\":\"u\",\"label\":\"U\",\"value\":\"**\"}]"
+  let row = "{\"id\":\"a\",\"name\":\"A\",\"kind\":\"login\",\"about\":\"ab\",\"listed\":true,\"modes\":[\"proxy\",\"env\"],\"hosts\":[\"h\"],\"env\":\"E\",\"lasts\":\"hour\",\"mine\":true," + texts + "," + shut + "}"
+  let _ = tv_whole("vaultItems", "{\"open\":false,\"items\":[" + row + "]}", [
+    ("\"open\":false", "\"open\":true"), ("\"id\":\"a\"", "\"id\":\"b\""), ("\"A\"", "\"\""), ("\"A\"", "null"), ("login", "token"), ("\"ab\"", "\"\""), ("\"listed\":true", "\"listed\":false"),
+    ("\"mine\":true", "\"mine\":false"), ("\"E\"", "\"F\""), ("hour", "day"), ("\"proxy\",\"env\"", "\"env\",\"proxy\""), ("[\"h\"]", "[]"), ("\"K\"", "\"k\""), ("\"G\"", "\"g\""), ("\"L\"", "\"l\""),
+    ("\"H\"", "\"h\""), ("\"T\"", "\"t\""), ("\"u\"", "\"v\""), ("\"U\"", "\"V\""), ("**", "*"), (row, row + "," + row),
+  ], [("\"open\":false,", ""), ("\"listed\":true,", ""), ("," + shut, "")])
+  // (as a locked vault says one: no name to read, nothing it may leave out)
+  guard view_read("vaultItems", "{\"open\":false,\"items\":[{\"id\":\"b\",\"listed\":false,\"modes\":[],\"hosts\":[]," + texts + ",\"shut\":[]}]}") is Some(TypedView::VaultItems(v)) else { panic("locked") }
+  let x = v.items.items[0]
+  if x.name is Some(_) || x.kind != "" || x.about != "" || x.mine || x.env != "" || x.lasts != "" { panic("defaults") }
 }

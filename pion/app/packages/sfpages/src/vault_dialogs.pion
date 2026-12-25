@@ -165,7 +165,7 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
   let k = fn() { settings::vault_item_kinds[chosen_kind.get()] }
   let item = row.unwrap_or(sfbase::vault_empty_item())
   let agent : signals::Signal[Bool] = signals::signal(item.listed)
-  let mode : signals::Signal[String] = signals::signal(match collections::arr_iter(item.modes.to_array()).find_first(fn(m) { m == "proxy" || m == "env" }) {
+  let mode : signals::Signal[String] = signals::signal(match collections::arr_iter(item.modes.items.to_array()).find_first(fn(m) { m == "proxy" || m == "env" }) {
     Some(m) => m
     None => "proxy"
   })
@@ -182,7 +182,7 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
     let value = match part {
       "name" => settings::text(was, "name")
       "about" => settings::text(was, "notes")
-      "hosts" => settings::join(item.hosts.to_array(), ", ")
+      "hosts" => settings::join(item.hosts.items.to_array(), ", ")
       "env" => item.env
       _ => settings::text(settings::field(was, "fields"), part)
     }
@@ -521,10 +521,10 @@ pub fn vault_about_dialog(core : settings::Core, ws : String, vault : String, ro
       }, None => break } } } }
       _ => ()
     }
-    words.set("hosts", settings::join(row.hosts.to_array(), " "))
+    words.set("hosts", settings::join(row.hosts.items.to_array(), " "))
     words.set("env", row.env)
     words.set("about", typed.text())
-    let mode = if row.modes.contains("env") { "env" } else { "proxy" }
+    let mode = if row.modes.items.contains("env") { "env" } else { "proxy" }
     let lasts = if row.lasts == "" { "default" } else { row.lasts }
     // (its own approval shared as it was, where the viewer may change it)
     let mine = if vd_mine_editable(core, ws, vault) { Some(row.mine) } else { Option::None }

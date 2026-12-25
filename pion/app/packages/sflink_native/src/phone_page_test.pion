@@ -425,10 +425,10 @@ test "monoid.link: what no page sets right is words alone" {
 }
 
 test "monoid.link: a chat with its AI's session alone has a way there, and nothing told of where it stands" {
-  let room = fn(channel : String, waiting : ImmArray[String], session : String) -> core_bus::TypedLinkRoom {
-    core_bus::TypedLinkRoom::{ channel, waiting, done: ImmArray::new(), open: ImmArray::new(), at: 5L, up_to: 1L, station: if session == "" { "" } else { "ws1/st1" }, session }
+  let room = fn(channel : String, waiting : Array[String], session : String) -> core_bus::TypedLinkRoom {
+    core_bus::TypedLinkRoom::{ channel, waiting: core_bus::Rows::of(waiting), done: core_bus::Rows::of([]), open: core_bus::Rows::of([]), at: 5L, up_to: 1L, station: if session == "" { "" } else { "ws1/st1" }, session }
   }
-  let rooms = [room("c1", ["one"].to_imm(), "s-1"), room("c2", ImmArray::new(), "s-2"), room("c3", ["three"].to_imm(), "")].to_imm()
+  let rooms = [room("c1", ["one"], "s-1"), room("c2", [], "s-2"), room("c3", ["three"], "")].to_imm()
   let told : Array[String] = []
   for s in room_statuses_of(rooms) { told.push(s.0) }
   let ways : Array[String] = []

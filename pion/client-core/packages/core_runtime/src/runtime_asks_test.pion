@@ -79,7 +79,7 @@ test "runtime: changelog read as it starts, told to its subscriber, kept in the 
   sess.core.set_cloud_origin(IT_ORIGIN)
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":70,\"subscribe\":{\"topic\":\"changelog\",\"news\":true}}")
-  rat_must(emitted("\"id\":70,\"value\":{\"app\":\"\"") == 1, "before anything: " + emitted_text().replace("\n", " | "))
+  rat_must(emitted("\"id\":70,\"value\":{\"build\":null,\"tabs\":[]") == 1, "before anything: " + emitted_text().replace("\n", " | "))
   send(h, sess, "{\"id\":71,\"call\":\"client.device\",\"params\":{\"app\":\"android\",\"build\":\"0.1.1250\"}}")
   rat_storage(h, kept)
   sess.core.changelog_start()
@@ -89,7 +89,7 @@ test "runtime: changelog read as it starts, told to its subscriber, kept in the 
   rat_reply(h, IT_ORIGIN + "/v1/changelog", 200, [("etag", "\"e1\"")], RAT_FEED.to_bytes())
   rat_storage(h, kept)
   let _ = drain_and_emit(sess)
-  rat_must(emitted("\"id\":70,\"delta\":[{\"path\":[\"app\"],\"set\":\"android\"},{\"path\":[\"build\"],\"set\":1250}") == 1, "told as read: " + emitted_text().replace("\n", " | "))
+  rat_must(emitted("\"id\":70,\"value\":{\"build\":1250,\"tabs\":[]") == 1, "told as read: " + emitted_text().replace("\n", " | "))
   rat_must(match kept.get(sync::CHANGELOG_KEY) { Some(b) => b.length() > 100; None => false }, "kept on the device")
   // a newer build: what it brings, then the person saw it
   send(h, sess, "{\"id\":72,\"call\":\"app.update\",\"params\":{\"platform\":\"android\",\"versionCode\":1250}}")

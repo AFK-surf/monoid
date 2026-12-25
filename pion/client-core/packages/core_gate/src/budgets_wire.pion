@@ -129,7 +129,7 @@ fn ba_changes(v : base_codec::Json) -> Int {
   }
   0
 }
-/// a second changelog page appends thirty entries by key within 32 KiB
+/// a changelog of two pages is said whole within 32 KiB
 fn budget_changelog_page(g : Budgets, world : World) -> Result[Unit, String] {
   let d = g.shared
   let entries : Array[base_codec::Json] = []
@@ -144,15 +144,9 @@ fn budget_changelog_page(g : Budgets, world : World) -> Result[Unit, String] {
   ba_changelog(d,record)
   let first = d.value(41,jobj([("topic", js("changelog")), ("limit", ji(30))]),keyed=true)?
   let more = d.ask(jobj([("id", ji(42)), ("subscribe", jobj([("topic", js("changelog")), ("limit", ji(60))])), ("keyed", jb(true)), ("from", ji(41))]))?
-  ensure(j_i(more,"from") == 41,"changelog base")?
-  let ops = ba_arr(more,"delta")
-  for op in ops {
-    let path = get_arr(op,"path")
-    ensure(!has(op,"set") || path.length() == 0 || as_text(path[0]) != "tabs","replaced tabs")?
-  }
-  let applied = protocol::apply_keyed(first,ops)
-  ensure(ba_changes(first) == 30 && ba_changes(applied) == 60,"changelog count")?
-  ba_eq(applied,d.value(43,jobj([("topic", js("changelog")), ("limit", ji(60))]),keyed=true)?,"changelog")?
+  let whole = ba_get(more,"value")
+  ensure(ba_changes(first) == 30 && ba_changes(whole) == 60,"changelog count")?
+  ba_eq(whole,d.value(43,jobj([("topic", js("changelog")), ("limit", ji(60))]),keyed=true)?,"changelog")?
   ba_bar(g,world,"changelog.pageMore",more,32768)?
   Ok(())
 }

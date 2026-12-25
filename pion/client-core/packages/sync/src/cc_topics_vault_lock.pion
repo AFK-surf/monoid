@@ -1,6 +1,7 @@
 // Lock, vault and status view topics. The vault is always encrypted: no topic reads a plain secret.
 
 import "base_codec"
+import "core_bus"
 import "present"
 import "protocol"
 import "sql"
@@ -100,12 +101,12 @@ fn ClientCore::evaluate_vault_items_topic(self : ClientCore, id : Int64, topic :
       _ => ""
     }
     return match self.vault_uses_view(ws, vault_id, item_id) {
-      Ok(j) => self.vault_shaped(id, "VaultUsesView", j)
+      Ok(v) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::VaultUses(v)))
       Err(e) => Some(protocol::CoreEvent::Err(id, e))
     }
   }
   match self.vault_items_view(ws, vault_id) {
-    Ok(j) => self.vault_shaped(id, "VaultItemsView", j)
+    Ok(v) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::VaultItems(v)))
     Err(e) => Some(protocol::CoreEvent::Err(id, e))
   }
 }
