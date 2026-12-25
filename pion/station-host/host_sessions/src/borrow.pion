@@ -342,10 +342,22 @@ fn Borrowing::take(self : Borrowing, owner : TurnOwner, profile : String, runtim
   }
   match self.lent.get(key) {
     Some(said) => {
-      let _ = self.lent.remove(key)
-      match said { Ok(token) => self.lent_given.set(key,(token,self.lent_expiry.get(key).unwrap_or(0L))); Err(_) => () }
-      let _ = self.lent_expiry.remove(key); let _ = self.lent_at.remove(key)
-      match said { Ok(token) => Ok(if token == "" { None } else { Some(token) }); Err(e) => Err(e) }
+      match said {
+        Ok(token) => {
+          let _ = self.lent.remove(key)
+          self.lent_given.set(key,(token,self.lent_expiry.get(key).unwrap_or(0L)))
+          let _ = self.lent_expiry.remove(key); let _ = self.lent_at.remove(key)
+          Ok(if token == "" { None } else { Some(token) })
+        }
+        Err(e) => {
+          // Keep transient not-lent answers until LENT_KEPT_MS, retry due, or host recovery clears them so
+          // sibling waiters sharing (profile, ws) consume the failure instead of triggering another 30s lend.
+          if !is_transient_borrow_not_lent_error(e) {
+            let _ = self.lent.remove(key); let _ = self.lent_expiry.remove(key); let _ = self.lent_at.remove(key)
+          }
+          Err(e)
+        }
+      }
     }
     None => if borrowed { Err("borrowed session needs an account lease") } else { Ok(None) }
   }
