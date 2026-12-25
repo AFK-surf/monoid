@@ -1,6 +1,6 @@
 import { CAP_ORG_ONEWAY, hasCap } from "../station-caps";
-import { ulid } from "ulid";
-import { b64url, digest, nowSeconds, pastedSecret } from "../auth";
+import { monotonicFactory, ulid } from "ulid";
+import { b64url, clock, digest, nowSeconds, pastedSecret } from "../auth";
 import { publicOrigins } from "../compat";
 import { langOf, type Lang } from "../i18n.ts";
 import { showsOf, type Shows } from "../noticeText";
@@ -23,6 +23,7 @@ const PROVISION_COLUMNS = "k.id, k.workspace, k.name, k.prefix, k.created_by, k.
 export class DirectoryStations {
   #db: DirectoryDb;
   #host: DirectoryHost;
+  #nextPushId: ReturnType<typeof monotonicFactory> | null = null;
 
   constructor(db: DirectoryDb, host: DirectoryHost) {
     this.#db = db;
@@ -635,18 +636,35 @@ export class DirectoryStations {
    */
   registerPush(sub: string, sid: string, device: PushDevice, lang: Lang = "zh", shows: Shows | null = null, product: string | null = null): void {
     const [column, value] = device.kind === "web" ? ["endpoint", device.endpoint] : ["token", device.token];
-    const app = device.kind === "web" ? null : ((this.#db.one("SELECT app FROM push WHERE sub = ? AND token = ?", sub, device.token)?.app as string | null | undefined) ?? null);
-    this.#db.run(`DELETE FROM push WHERE sub = ? AND ${column} = ?`, sub, value);
+    const id = (this.#nextPushId ??= monotonicFactory())(clock.now());
+    const now = nowSeconds();
     const said = shows ? JSON.stringify(shows) : null;
-    if (device.kind === "web") {
-      this.#db.run("INSERT INTO push (id, sub, sid, kind, endpoint, p256dh, auth, created, lang, shows, product) VALUES (?, ?, ?, 'web', ?, ?, ?, ?, ?, ?, ?)", ulid(), sub, sid, device.endpoint, device.p256dh, device.auth, nowSeconds(), lang, said, product);
-    } else if (device.kind === "apns") {
-      this.#db.run("INSERT INTO push (id, sub, sid, kind, token, sandbox, created, lang, shows, app, product) VALUES (?, ?, ?, 'apns', ?, ?, ?, ?, ?, ?, ?)", ulid(), sub, sid, device.token, device.sandbox ? 1 : 0, nowSeconds(), lang, said, app, product);
-    } else {
-      this.#db.run("INSERT INTO push (id, sub, sid, kind, token, created, lang, shows, app, product) VALUES (?, ?, ?, 'fcm', ?, ?, ?, ?, ?, ?)", ulid(), sub, sid, device.token, nowSeconds(), lang, said, app, product);
-    }
-    // An account's oldest go past a few dozen devices.
-    this.#db.run("DELETE FROM push WHERE sub = ? AND id NOT IN (SELECT id FROM push WHERE sub = ? ORDER BY id DESC LIMIT ?)", sub, sub, LIMITS.pushPerUser);
+    this.#db.ctx.storage.transactionSync(() => {
+      const app = device.kind === "web"
+        ? null
+        : device.kind === "apns"
+          ? ((this.#db.one(
+              "SELECT app FROM push WHERE sub = ? AND token = ? AND kind = 'apns' AND sandbox = ? AND product IS ?",
+              sub, device.token, device.sandbox ? 1 : 0, product,
+            )?.app as string | null | undefined) ?? null)
+          : ((this.#db.one(
+              "SELECT app FROM push WHERE sub = ? AND token = ? AND kind = 'fcm' AND product IS ?",
+              sub, device.token, product,
+            )?.app as string | null | undefined) ?? null);
+      this.#db.run(`DELETE FROM push WHERE sub = ? AND ${column} = ?`, sub, value);
+      if (device.kind === "web") {
+        this.#db.run("INSERT INTO push (id, sub, sid, kind, endpoint, p256dh, auth, created, lang, shows, product) VALUES (?, ?, ?, 'web', ?, ?, ?, ?, ?, ?, ?)", id, sub, sid, device.endpoint, device.p256dh, device.auth, now, lang, said, product);
+      } else if (device.kind === "apns") {
+        this.#db.run("INSERT INTO push (id, sub, sid, kind, token, sandbox, created, lang, shows, app, product) VALUES (?, ?, ?, 'apns', ?, ?, ?, ?, ?, ?, ?)", id, sub, sid, device.token, device.sandbox ? 1 : 0, now, lang, said, app, product);
+      } else {
+        this.#db.run("INSERT INTO push (id, sub, sid, kind, token, created, lang, shows, app, product) VALUES (?, ?, ?, 'fcm', ?, ?, ?, ?, ?, ?)", id, sub, sid, device.token, now, lang, said, app, product);
+      }
+      // An account's oldest go past a few dozen devices; pin the newly inserted row so a backward clock jump never evicts it.
+      this.#db.run(
+        "DELETE FROM push WHERE sub = ? AND id != ? AND id NOT IN (SELECT id FROM push WHERE sub = ? AND id != ? ORDER BY id DESC LIMIT ?)",
+        sub, id, sub, id, Math.max(0, LIMITS.pushPerUser - 1),
+      );
+    });
   }
 
   /** Takes a device's registration off an account (another account's is left alone). */
@@ -664,7 +682,8 @@ export class DirectoryStations {
   dropPush(devices: PushDevice[]): void {
     for (const device of devices) {
       if (device.kind === "web") this.#db.run("DELETE FROM push WHERE endpoint = ?", device.endpoint);
-      else this.#db.run("DELETE FROM push WHERE token = ?", device.token);
+      else if (device.kind === "apns") this.#db.run("DELETE FROM push WHERE kind = 'apns' AND token = ? AND sandbox = ?", device.token, device.sandbox ? 1 : 0);
+      else this.#db.run("DELETE FROM push WHERE kind = 'fcm' AND token = ?", device.token);
     }
   }
 
@@ -683,14 +702,14 @@ export class DirectoryStations {
     for (const email of new Set(emails.map((e) => e.toLowerCase()))) {
       devices[email] = this.#db.rows(
         `SELECT ${PUSH_COLUMNS} FROM push p JOIN users u ON u.sub = p.sub JOIN members m ON m.sub = p.sub AND m.workspace = ?
-         WHERE u.email_lower = ? ORDER BY p.id LIMIT ?`,
+         WHERE u.email_lower = ? ORDER BY p.id DESC LIMIT ?`,
         workspace, email, LIMITS.pushPerUser,
       ).map(registration);
     }
     const managers = includeManagers
       ? this.#db.rows(
           `SELECT ${PUSH_COLUMNS} FROM push p JOIN members m ON m.sub = p.sub AND m.workspace = ?
-           WHERE m.role IN ('owner', 'admin') ORDER BY p.id LIMIT ?`,
+           WHERE m.role IN ('owner', 'admin') ORDER BY p.id DESC LIMIT ?`,
           workspace, 200,
         ).map(registration)
       : undefined;
