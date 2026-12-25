@@ -3,7 +3,9 @@
 // before ended too, and none that is not surely that.
 // The slow disk is a gate: the runner is started with a `rename` of its own (`RS_GATE_C`) that waits on a FIFO before it
 // gives `<id>.json` its name, so it stands exactly there, detached, listening and its agent started, until it is told; or
-// (`SF_TEST_GATE_READ`) with an `open` that waits before it reads the `<id>.json` of one before.
+// (`SF_TEST_GATE_READ`) with an `open` that waits before it reads the `<id>.json` of one before. The runner alone has it,
+// never its agent: a Mac with System Integrity Protection off (GitHub's) gives it to `/bin/sh` too, which is arm64e and
+// ends at once over a library that is arm64.
 
 import "base_codec"
 import "host_runtime"
@@ -17,7 +19,7 @@ import "station_jobs"
 import "station_store"
 import "station_sys"
 
-let RS_GATE_C : String = "#define _GNU_SOURCE\n#include <fcntl.h>\n#include <stdarg.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\nstatic void gate(const char *of, const char *to) {\n  const char *g = getenv(of);\n  size_t n = strlen(to);\n  if (!g || n < 5 || strcmp(to + n - 5, \".json\")) return;\n  char at[4096];\n  snprintf(at, sizeof at, \"%s.at\", g);\n  int f = openat(AT_FDCWD, at, O_CREAT | O_WRONLY, 0600);\n  if (f >= 0) close(f);\n  f = openat(AT_FDCWD, g, O_RDONLY);\n  if (f >= 0) close(f);\n}\nstatic int opens(const char *p, int flags, int mode) {\n  if ((flags & O_ACCMODE) == O_RDONLY) gate(\"SF_TEST_GATE_READ\", p);\n  return openat(AT_FDCWD, p, flags, mode);\n}\n#define OPEN(name) int name(const char *p, int flags, ...) { va_list a; va_start(a, flags); int mode = flags & O_CREAT ? va_arg(a, int) : 0; va_end(a); return opens(p, flags, mode); }\n#ifdef __APPLE__\nstatic OPEN(gated_open)\n__attribute__((used, section(\"__DATA,__interpose\"))) static struct { const void *by, *of; } swap_open = { (const void *)gated_open, (const void *)open };\nstatic int gated(const char *a, const char *b) { gate(\"SF_TEST_GATE\", b); return renameat(AT_FDCWD, a, AT_FDCWD, b); }\n__attribute__((used, section(\"__DATA,__interpose\"))) static struct { const void *by, *of; } swap = { (const void *)gated, (const void *)rename };\n#else\nOPEN(open)\nOPEN(open64)\nint rename(const char *a, const char *b) { gate(\"SF_TEST_GATE\", b); return renameat(AT_FDCWD, a, AT_FDCWD, b); }\n#endif\n"
+let RS_GATE_C : String = "#define _GNU_SOURCE\n#include <fcntl.h>\n#include <stdarg.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\n__attribute__((constructor)) static void alone(void) { unsetenv(\"DYLD_INSERT_LIBRARIES\"); unsetenv(\"LD_PRELOAD\"); }\nstatic void gate(const char *of, const char *to) {\n  const char *g = getenv(of);\n  size_t n = strlen(to);\n  if (!g || n < 5 || strcmp(to + n - 5, \".json\")) return;\n  char at[4096];\n  snprintf(at, sizeof at, \"%s.at\", g);\n  int f = openat(AT_FDCWD, at, O_CREAT | O_WRONLY, 0600);\n  if (f >= 0) close(f);\n  f = openat(AT_FDCWD, g, O_RDONLY);\n  if (f >= 0) close(f);\n}\nstatic int opens(const char *p, int flags, int mode) {\n  if ((flags & O_ACCMODE) == O_RDONLY) gate(\"SF_TEST_GATE_READ\", p);\n  return openat(AT_FDCWD, p, flags, mode);\n}\n#define OPEN(name) int name(const char *p, int flags, ...) { va_list a; va_start(a, flags); int mode = flags & O_CREAT ? va_arg(a, int) : 0; va_end(a); return opens(p, flags, mode); }\n#ifdef __APPLE__\nstatic OPEN(gated_open)\n__attribute__((used, section(\"__DATA,__interpose\"))) static struct { const void *by, *of; } swap_open = { (const void *)gated_open, (const void *)open };\nstatic int gated(const char *a, const char *b) { gate(\"SF_TEST_GATE\", b); return renameat(AT_FDCWD, a, AT_FDCWD, b); }\n__attribute__((used, section(\"__DATA,__interpose\"))) static struct { const void *by, *of; } swap = { (const void *)gated, (const void *)rename };\n#else\nOPEN(open)\nOPEN(open64)\nint rename(const char *a, const char *b) { gate(\"SF_TEST_GATE\", b); return renameat(AT_FDCWD, a, AT_FDCWD, b); }\n#endif\n"
 
 struct Stuck {
   bin : String
@@ -105,7 +107,7 @@ fn Stuck::gone(self : Stuck, agents : (Int, Int), when : String) -> Unit {
   debug_assert(self.running() == 0, when + ": no runner lives")
   debug_assert(!rs_lives(agents.0), when + ": its agent is over")
   debug_assert(!rs_lives(agents.1), when + ": what its agent ran is over")
-  debug_assert(self.files() == [], when + ": no file is left: " + self.files().join(" "))
+  debug_assert(self.files() == [] && !rs_there(self.sock()), when + ": no file is left: " + self.files().join(" "))
 }
 
 // What a test that failed on its way leaves is ended by the next `rs_end` of its directory alone.
@@ -156,9 +158,13 @@ fn Stuck::left_doc(self : Stuck) -> String {
   match station_sys::read_file_strict(self.runners + "/" + self.id + ".json") { Ok(b) => b.to_string(); Err(_) => panic("no .json") }
 }
 
-// Its socket, wherever that is (a long path has a short one of its own).
+// Its socket, wherever that is (a long path has a short one of its own), whether it said so yet or not.
 fn Stuck::sock(self : Stuck) -> String {
-  match base_codec::json_parse(self.left_doc()) { Ok(j) => field(j, "socket"); Err(e) => panic(e) }
+  let real = station_sys::realpath(self.runners).unwrap_or(self.runners)
+  match station_drivers::derive_short_runner_socket(self.runners, real, self.id, station_sys::geteuid(), "/") {
+    Some((_, short)) => short
+    None => self.runners + "/" + self.id + ".sock"
+  }
 }
 
 fn Stuck::write_doc(self : Stuck, text : String) -> Unit {
@@ -208,7 +214,7 @@ test "a runner whose .json did not come in time is ended with its agent, and its
 test "a detached runner with no .json is never taken for none: found by what it was started with, ended before its files go" (w : World) {
   let s = match rs_new(w, "stuck-left") { Some(s) => s; None => return }
   let agents = s.left_at_gate(w)
-  let sock = s.runners + "/" + s.id + ".sock"
+  let sock = s.sock()
   debug_assert(rs_there(sock) && !rs_there(s.runners + "/" + s.id + ".json"), "listening, with no .json")
   // (the sweep, long after: a runner lives on these)
   debug_assert(host_upkeep::sweep_runners(s.data, host_shim::wall_ms() + 3600000L) == [] && rs_there(sock), "the sweep leaves a live runner's files")
@@ -231,7 +237,7 @@ test "a detached runner with no .json is never taken for none: found by what it 
 test "a runner whose socket's file a station removed and whose .json came late is ended, and its chat goes on" (w : World) {
   let s = match rs_new(w, "stuck-lost") { Some(s) => s; None => return }
   let agents = s.left_at_gate(w)
-  debug_assert(station_sys::unlink(s.runners + "/" + s.id + ".sock"), "the socket's file removed, as stations did")
+  debug_assert(station_sys::unlink(s.sock()), "the socket's file removed, as stations did")
   s.open_gate(w)
   rs_wait("the late .json", fn() -> Bool { rs_there(s.runners + "/" + s.id + ".json") })
   let ended = s.end_hard()
@@ -242,7 +248,7 @@ test "a runner whose socket's file a station removed and whose .json came late i
   let _ = station_sys::unlink(s.gate + ".at")
   let _ = station_sys::unlink(s.data + "/agent")
   let before = s.left_at_gate(w)
-  debug_assert(station_sys::unlink(s.runners + "/" + s.id + ".sock"), "its socket's file removed too")
+  debug_assert(station_sys::unlink(s.sock()), "its socket's file removed too")
   s.open_gate(w)
   rs_wait("its late .json", fn() -> Bool { rs_there(s.runners + "/" + s.id + ".json") })
   debug_assert(end_left_on_actor(s.runners, s.id) is OutOfReach && s.running() == 1, "the actor leaves it, and says so")
@@ -397,7 +403,7 @@ test "a runner with no socket's file is kept wherever it is not surely one no st
   let link = s.ready(w)
   let runner = link.pid
   let agents = s.agents()
-  let sock = s.runners + "/" + s.id + ".sock"
+  let sock = s.sock()
   let doc = s.left_doc()
   let kept = fn(why : String) -> Unit {
     debug_assert(s.end_hard().is_err(), why + ": refused")
@@ -457,7 +463,7 @@ test "a .json cut short is no dead end: its runner is found and ended, or its fi
   let agents = s.agents()
   let doc = s.left_doc()
   s.write_doc(doc.slice(0, doc.length() / 2))
-  debug_assert(s.end_hard().is_err() && rs_lives(agents.0) && rs_there(s.runners + "/" + s.id + ".sock"), "a connected one is kept")
+  debug_assert(s.end_hard().is_err() && rs_lives(agents.0) && rs_there(s.sock()), "a connected one is kept")
   link.leave(w)
   rs_wait("it is let go of", fn() -> Bool { s.end_hard().is_ok() })
   s.gone(agents, "a cut .json of a live runner")
