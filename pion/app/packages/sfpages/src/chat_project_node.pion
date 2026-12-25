@@ -211,9 +211,9 @@ pub fn chat_bar_tags_node(row : view::View, src : sfbase::Source, r : sfbase::Ch
         Option::None => false
       }
     }
-    attrs.reacts(fn() { (collections::opt_bind(view(), fn(cv) { cv.thread }), tags_now()) }, fn(st) {
+    attrs.reacts(fn() { (collections::opt_bind(view(), fn(cv) { collections::opt_map(cv.thread, fn(th) { (sfbase::chat_thread_station(r, cv), th) }) }), tags_now()) }, fn(st) {
       match st.0 {
-        Some(th) => sfbase::classify_reconcile_tags(r.station, th, st.1)
+        Some((th_st, th)) => sfbase::classify_reconcile_tags(th_st, th, st.1)
         None => ()
       }
     })
@@ -276,6 +276,7 @@ pub fn chat_bar_tags_node(row : view::View, src : sfbase::Source, r : sfbase::Ch
 pub struct ChatClassOf {
   tags : () -> Array[String]
   thread : () -> Option[Double]
+  thread_station : () -> String
   can_edit : () -> Bool
 }
 
@@ -285,6 +286,7 @@ fn class_of_view(src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[
   ChatClassOf::{
     tags: fn() { collections::opt_map(view(), fn(cv) { cv.tags }).unwrap_or([]) },
     thread: fn() { collections::opt_bind(view(), fn(cv) { cv.thread }) },
+    thread_station: fn() { match view() { Some(cv) => sfbase::chat_thread_station(r, cv); Option::None => r.station } },
     can_edit: fn() { chat_tags_shown(r.station) && !sfbase::chat_move_asked(r.station, r.session) && collections::opt_map(view(), fn(cv) { chat_tags_can_edit(src, cv) }).unwrap_or(false) },
   }
 }
@@ -297,6 +299,7 @@ fn class_of_row(src : sfbase::Source, item : sfbase::ChatItem) -> ChatClassOf {
   ChatClassOf::{
     tags: fn() { now().tags },
     thread: fn() { now().thread },
+    thread_station: fn() { now().station },
     can_edit: fn() {
       let it = now()
       !src.read_only && !row_moving(it) && it.offline is None && it.thread is Some(_) && chat_tags_shown(it.station) && sfbase::workspace_projects_writable(src, settings::workspace_of(it.station))
@@ -380,7 +383,7 @@ fn tag_picker_body(body : view::View, _close : () -> Unit, src : sfbase::Source,
       }
       Ok(tag) => {
         err.set("")
-        sfbase::chat_toggle_tag(src, r.station, th, signals::untracked(cur_tags), tag, chat=r, on_done=fn(res) {
+        sfbase::chat_toggle_tag(src, signals::untracked(of.thread_station), th, signals::untracked(cur_tags), tag, chat=r, on_done=fn(res) {
           if !res.ok {
             err.set(res.error)
             sfbase::toast_later(res.error)
@@ -396,7 +399,7 @@ fn tag_picker_body(body : view::View, _close : () -> Unit, src : sfbase::Source,
     }
     let th = match signals::untracked(of.thread) { Some(v) => v, Option::None => { return } }
     err.set("")
-    sfbase::chat_remove_tag(src, r.station, th, signals::untracked(cur_tags), target, chat=r, on_done=fn(res) {
+    sfbase::chat_remove_tag(src, signals::untracked(of.thread_station), th, signals::untracked(cur_tags), target, chat=r, on_done=fn(res) {
       if !res.ok {
         err.set(res.error)
         sfbase::toast_later(res.error)
@@ -524,16 +527,22 @@ pub fn chat_info_tags_node(parent : view::View, src : sfbase::Source, r : sfbase
         Option::None => false
       }
     }
-    sec.reacts(fn() { (collections::opt_bind(view(), fn(cv) { cv.thread }), tags_now()) }, fn(st) {
+    sec.reacts(fn() { (collections::opt_bind(view(), fn(cv) { collections::opt_map(cv.thread, fn(th) { (sfbase::chat_thread_station(r, cv), th) }) }), tags_now()) }, fn(st) {
       match st.0 {
-        Some(th) => sfbase::classify_reconcile_tags(r.station, th, st.1)
+        Some((th_st, th)) => sfbase::classify_reconcile_tags(th_st, th, st.1)
         None => ()
       }
     })
     let remove_tag = fn(target : String) {
       guard signals::untracked(can_edit) else { return }
-      let th = match (match signals::untracked(view) { Option::Some(pos) => match pos.thread { Some(th) => Option::Some(th), _ => Option::None }, _ => Option::None }) { Option::Some(v) => v, Option::None => { return } }
-      sfbase::chat_remove_tag(src, r.station, th, signals::untracked(tags_now), target, chat=r, on_done=fn(res) {
+      let (th_st, th) = match signals::untracked(view) {
+        Option::Some(cv) => match cv.thread {
+          Some(th) => (sfbase::chat_thread_station(r, cv), th)
+          _ => return
+        }
+        _ => return
+      }
+      sfbase::chat_remove_tag(src, th_st, th, signals::untracked(tags_now), target, chat=r, on_done=fn(res) {
         if !res.ok {
           sfbase::toast_later(res.error)
         }

@@ -35,7 +35,7 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
   let corner = match corner { Some(v2) => v2, None => sf::message_file_corner }
   let flies = match flies { Some(v2) => v2, None => Option::None }
 
-  let station = fn() { (place.station)() }
+  let station = fn() { file_station_of(place) }
   let owner = fn() { owner_of(place.here(), a()) }
   let name = fn() { stored_name(a().path) }
   let id = fn() { sfbase::file_image_id(station(), owner(), name()) }
@@ -259,7 +259,7 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
 fn image_coming_node(parent : view::View, src : sfbase::Source, place : MessageFilesAt, a : () -> sfbase::Attachment, id : () -> String, asked : () -> Bool, corner : Double) -> Unit {
   let downloading = fn() {
     let a = a()
-    sfbase::download_of(src, (place.station)(), owner_of(place.here(), a), stored_name(a.path))
+    sfbase::download_of(src, file_station_of(place), owner_of(place.here(), a), stored_name(a.path))
   }
   let loading = fn() { sfbase::downloading(downloading()) }
   // what is on its way: its download (1), its picture asked of its station (2), nothing (0)
@@ -368,7 +368,7 @@ fn image_coming_node(parent : view::View, src : sfbase::Source, place : MessageF
 fn download_key(place : MessageFilesAt, a : () -> sfbase::Attachment) -> String {
   signals::untracked(fn() {
     let a = a()
-    "download\u{1}" + sfbase::file_image_id((place.station)(), owner_of(place.here(), a), stored_name(a.path))
+    "download\u{1}" + sfbase::file_image_id(file_station_of(place), owner_of(place.here(), a), stored_name(a.path))
   })
 }
 

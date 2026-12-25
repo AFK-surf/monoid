@@ -281,22 +281,59 @@ fn ClientCore::choose_place_bound(self : ClientCore, scope_ws : String, station 
 /// allowlist leaves the policy its say), and its answer read strictly.
 fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station : String, key : String, of_name : String, k : (Result[ChoosePlacement, protocol::CoreError]) -> Unit, ahead? : Bool) -> Unit {
   let ahead = ahead.unwrap_or(false)
-  let lang = self.lang
-  // (asked of the station shown where it says the policy is in force, else of one up that says so, else of the one
-  // shown, else of any up; what is picked read as on the station shown)
   let shown = if station.length() == 0 { None } else { self.choose_up_in(scope_ws, Some(present::choose_station_id(station))) }
+  let asked = self.choose_place_candidate(scope_ws, shown)
+  let at = match asked { Some(s) => cj_string(s, "station").unwrap_or(""); None => "" }
+  let read_on = match shown { Some(s) => cj_string(s, "station").unwrap_or(at); None => at }
+  let preview = match self.choose_ask_on(read_on, of_name, None, preview=true) { Ok(a) => a; Err(_) => base_codec::Json::Null }
+  let picked = self.choose_picked_json(scope_ws)
+  let bound_model = match choose_picked_of(picked) { Some((p, _)) => present::preset_binds(p).0; None => None }
+  let sticky = self.choose.auto_shown.get(scope_ws)
+  let avoid = self.choose_last_recent(scope_ws)
+  let station_order = self.choose_station_order(scope_ws)
+  self.choose_place_decide_with_snapshot(scope_ws, station, key, of_name, preview, picked, bound_model, sticky, avoid, station_order, fn(got : Result[ChoosePlacement, (protocol::CoreError, Bool, Option[base_codec::Json])]) -> Unit {
+    match got {
+      Ok(p) => k(Ok(p))
+      Err((e, _, _)) => k(Err(e))
+    }
+  }, ahead=ahead)
+}
+
+fn ClientCore::choose_place_candidate(self : ClientCore, scope_ws : String, shown : Option[base_codec::Json]) -> Option[base_codec::Json] {
   let shown_enforcing = match shown { Some(s) => if self.choose_enforcing(s) { Some(s) } else { None }; None => None }
-  let candidate = match shown_enforcing {
+  match shown_enforcing {
     Some(s) => Some(s)
     None => match self.choose_up_in(scope_ws, None, enforcing=true) {
       Some(s) => Some(s)
       None => match shown { Some(s) => Some(s); None => self.choose_up_in(scope_ws, None) }
     }
   }
-  let asked = match candidate {
+}
+
+fn ClientCore::choose_place_decide_with_snapshot(
+  self : ClientCore,
+  scope_ws : String,
+  station : String,
+  key : String,
+  of_name : String,
+  preview : base_codec::Json,
+  picked : base_codec::Json,
+  bound_model : Option[base_codec::Json],
+  sticky : Option[String],
+  avoid : Option[String],
+  station_order : Array[String],
+  k : (Result[ChoosePlacement, (protocol::CoreError, Bool, Option[base_codec::Json])]) -> Unit,
+  ahead? : Bool,
+) -> Unit {
+  let ahead = ahead.unwrap_or(false)
+  let lang = self.lang
+  // (asked of the station shown where it says the policy is in force, else of one up that says so, else of the one
+  // shown, else of any up; what is picked read as on the station shown)
+  let shown = if station.length() == 0 { None } else { self.choose_up_in(scope_ws, Some(present::choose_station_id(station))) }
+  let asked = match self.choose_place_candidate(scope_ws, shown) {
     Some(s) => s
     None => {
-      k(Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.auto_empty"))))
+      k(Err((invalid_params(i18n::tr(lang, "core-logic.choose.error.auto_empty")), true, None)))
       return
     }
   }
@@ -305,16 +342,12 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
   // (asked ahead only to learn the route: of a station whose route is not known on its stream nor asked ahead on it,
   // never of one saying the policy is in force, whose placement holds room for a chat not sent)
   if ahead && (route.route.is_some() || route.ahead || self.choose_enforcing(asked)) {
-    k(Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.auto_empty"))))
+    k(Err((invalid_params(i18n::tr(lang, "core-logic.choose.error.auto_empty")), false, None)))
     return
   }
   if ahead {
     self.choose.place_routes.set(at, ChooseRoute::{ ..route, ahead: true })
   }
-  let read_on = match shown { Some(s) => match cj_string(s, "station") { Some(x) => x; None => at }; None => at }
-  let preview = match self.choose_ask_on(read_on, of_name, None, preview=true) { Ok(a) => a; Err(_) => base_codec::Json::Null }
-  let picked = self.choose_picked_json(scope_ws)
-  let bound_model = match choose_picked_of(picked) { Some((p, _)) => present::preset_binds(p).0; None => None }
   let fields : Array[(String, base_codec::Json)] = [("kind", base_codec::json_str("chat")), ("workspace", base_codec::json_str(scope_ws))]
   if key.length() > 0 {
     fields.push(("key", base_codec::json_str(key)))
@@ -327,21 +360,20 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
     None => present::cj_text(present::cj_at(preview, "presetCopy"), "id")
   }
   match preset { Some(p) => fields.push(("presetId", base_codec::json_str(p))); None => () }
-  match self.choose.auto_shown.get(scope_ws) {
+  match sticky {
     Some(s) => {
       let bare = present::choose_station_id(s)
       if bare.length() > 0 { fields.push(("stickyStation", base_codec::json_str(bare))) }
     }
     None => ()
   }
-  match self.choose_last_recent(scope_ws) {
+  match avoid {
     Some(s) => {
       let bare = present::choose_station_id(s)
       if bare.length() > 0 { fields.push(("avoidStation", base_codec::json_str(bare))) }
     }
     None => ()
   }
-  let station_order = self.choose_station_order(scope_ws)
   if station_order.length() > 0 {
     fields.push(("stationOrder", present::ch_str_arr(station_order)))
   }
@@ -375,10 +407,16 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
       Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.auto_empty")))
     }
   }
+  let lift = fn(r : Result[ChoosePlacement, protocol::CoreError]) -> Result[ChoosePlacement, (protocol::CoreError, Bool, Option[base_codec::Json])] {
+    match r {
+      Ok(p) => Ok(p)
+      Err(e) => Err((e, false, None))
+    }
+  }
   // (a station from before on its stream now: where it was to be made, nothing asked, as its 404 would say below;
   // never one saying the policy is in force, whatever it said before)
   if !ahead && route.route == Some(false) && station.length() > 0 && !self.choose_enforcing(asked) {
-    k(before())
+    k(lift(before()))
     return
   }
   let sent = self.station_send_reply_k(at, "POST", "/scheduling/place", base_codec::json_obj([("request", base_codec::json_obj(fields))]), "scheduling-place", fn(got : StationReply) -> Unit {
@@ -393,26 +431,30 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
       StationReply::Refused(_) | StationReply::NotAnswered(_) => ()
     }
     match got {
-      StationReply::Refused(ce) => k(Err(ce))
-      StationReply::NotAnswered(why) => k(Err(failed(why)))
+      StationReply::Refused(ce) => k(Err((ce, false, None)))
+      StationReply::NotAnswered(why) => k(Err((failed(why), true, None)))
       StationReply::Answered(status, said) =>
       if status == 404 || status == 405 || status == 501 {
-        k(before())
+        k(lift(before()))
       } else if status < 200 || status >= 300 {
-        k(Err(failed(match valid_error_code(said) {
+        let raw_code = match valid_error_code(said) {
+          Some(_) => base_codec::json_get(said, "errorCode")
+          None => None
+        }
+        k(Err((failed(match valid_error_code(said) {
           Some(coded) => i18n::code_said(coded, lang, self.cloud_origin)
           None => match present::cj_text(said, "error") { Some(e) => away_said(e, lang, status).unwrap_or(e); None => status.to_string() }
-        })))
+        }), false, raw_code)))
       } else {
-        k(self.choose_placed(scope_ws, station, said, preview, before, unread, gen, picked))
+        k(lift(self.choose_placed(scope_ws, station, said, preview, before, unread, gen, picked)))
       }
     }
   }, on_drop=fn() -> Unit {
     // (what it was asked under gone meanwhile: its answer dropped, nothing made)
-    k(Err(protocol::CoreError::{ code: "auth_stale", message: i18n::tr(lang, "core-misc.auth.stale") }))
+    k(Err((protocol::CoreError::{ code: "auth_stale", message: i18n::tr(lang, "core-misc.auth.stale") }, true, None)))
   })
   if !sent {
-    k(Err(failed(i18n::tr(lang, "core-views.station.offline", [("name", self.station_display_name(at))]))))
+    k(Err((failed(i18n::tr(lang, "core-views.station.offline", [("name", self.station_display_name(at))])), true, None)))
   }
 }
 
@@ -465,4 +507,390 @@ fn ClientCore::choose_placed(
     None => ()
   }
   Ok(ChoosePlacement::{ station: there, policy: true, gen: gen, carry: Some(base_codec::json_obj(carry)) })
+}
+
+/// Effective station for a `new:` key: follows `moved` hops only when both origin and destination are readable.
+/// Returns `None` when the key moved to or from a station this account cannot read.
+fn ClientCore::resolve_pending_station(self : ClientCore, st : String, key : String) -> Option[String] {
+  if !key.starts_with("new:") || st.length() == 0 {
+    return Some(st)
+  }
+  let canon = self.membership.canonicalize(st, fallback_ws=self.workspace)
+  let src = if canon.length() > 0 { canon } else { st }
+  match store::resolve_chat_now(self.db, src, key) {
+    sql::SqlResult::Ok(Some(to)) if to.station.length() > 0 =>
+    if self.can_read_station(src) && self.can_read_station(to.station) {
+      Some(to.station)
+    } else {
+      None
+    }
+    _ => Some(src)
+  }
+}
+
+/// Resolve a `new:` key's `pending` station and notify its open subscriptions across both origin and destination.
+fn ClientCore::notify_pending_key_subs(self : ClientCore, st : String, want_sess : String) -> Unit {
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+    (t.name == "chat" || t.name == "chatRow" || t.name == "chatWatch" || t.name == "chatPeek" || t.name == "chatFeedback" || t.name == "chatJobs" || t.name == "chatGpus" || t.name == "chatSubchats") &&
+    topic_text(t, "session") == want_sess &&
+    (topic_text(t, "station") == st || self.resolve_pending_station(topic_text(t, "station"), want_sess) == Some(st))
+  })
+}
+
+/// Apply folder/project/cwd and optional `autoStation` flags to a new chat's `POST /sessions` body.
+fn ClientCore::choose_finalize_ask(
+  self : ClientCore,
+  ws : String,
+  picked : base_codec::Json,
+  project~ : Option[String] = None,
+  folder~ : Option[String] = None,
+  cwd~ : Option[String] = None,
+  auto_station~ : Bool = false,
+) -> Result[base_codec::Json, protocol::CoreError] {
+  let pid = j_str(shared_field(picked, "presetCopy"), "id")
+  let personal = self.folder_scopes.contains(ws) || folder.is_some()
+  let ask = if personal {
+    let base = j_set_field(picked, "autoProject", base_codec::json_bool(false))
+    let target = match folder {
+      Some(fid) => fid
+      None if pid != "" => match self.choose_preset_binding(ws, pid) {
+        Some(pref) => j_str(pref, "folder")
+        None => ""
+      }
+      _ => ""
+    }
+    if target != "" && live_folder(self.folder_doc(ws), target) {
+      j_set_field(base, "folder", base_codec::json_str(target))
+    } else if folder.is_some() && target != "" {
+      return Err(invalid_params("folder"))
+    } else { base }
+  } else {
+    match project {
+      Some(p) if p.trim() != "" => j_set_field(picked, "project", base_codec::json_str(p.trim()))
+      _ => j_set_field(picked, "autoProject", base_codec::json_bool(false))
+    }
+  }
+  let ask = match cwd { Some(dir) if dir != "" && ws == LOCAL_WORKSPACE => j_set_field(ask, "cwd", base_codec::json_str(dir)); _ => ask }
+  Ok(if auto_station { j_set_field(ask, "autoStation", base_codec::json_bool(true)) } else { ask })
+}
+
+/// Snapshot all inputs needed to run `POST /scheduling/place` asynchronously without reading live preset picks later.
+fn ClientCore::place_pending_snapshot(
+  self : ClientCore,
+  scope_ws : String,
+  station : String,
+  of_name : String,
+  key : String,
+  title : String,
+  preview : base_codec::Json,
+  picked : base_codec::Json,
+  project~ : Option[String] = None,
+  folder~ : Option[String] = None,
+  cwd~ : Option[String] = None,
+) -> base_codec::Json {
+  let bound_model = match choose_picked_of(picked) { Some((p, _)) => present::preset_binds(p).0; None => None }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("scope", base_codec::json_str(scope_ws)),
+    ("station", base_codec::json_str(station)),
+    ("shown", base_codec::json_str(station)),
+    ("of", base_codec::json_str(of_name)),
+    ("key", base_codec::json_str(key)),
+    ("picked", picked),
+    ("preview", preview),
+    ("autoMode", base_codec::json_bool(true)),
+  ]
+  match bound_model { Some(bm) => fields.push(("boundModel", bm)); None => () }
+  match project { Some(p) => fields.push(("project", base_codec::json_str(p))); None => () }
+  match folder { Some(f) => fields.push(("folder", base_codec::json_str(f))); None => () }
+  match cwd { Some(d) => fields.push(("cwd", base_codec::json_str(d))); None => () }
+  match self.choose.auto_shown.get(scope_ws) {
+    Some(s) => {
+      let bare = present::choose_station_id(s)
+      if bare.length() > 0 { fields.push(("stickyStation", base_codec::json_str(bare))) }
+    }
+    None => ()
+  }
+  match self.choose_last_recent(scope_ws) {
+    Some(s) => {
+      let bare = present::choose_station_id(s)
+      if bare.length() > 0 { fields.push(("avoidStation", base_codec::json_str(bare))) }
+    }
+    None => ()
+  }
+  let station_order = self.choose_station_order(scope_ws)
+  if station_order.length() > 0 {
+    fields.push(("stationOrder", present::ch_str_arr(station_order)))
+  }
+  base_codec::json_obj(fields)
+}
+
+fn choose_carry_from_preview(preview : base_codec::Json, picked : base_codec::Json) -> base_codec::Json {
+  let carry : Array[(String, base_codec::Json)] = [("picked", picked)]
+  for f in CHOOSE_CARRIED {
+    match present::cj_get(preview, f) { Some(base_codec::Json::Null) | None => (); Some(v) => carry.push((f, v)) }
+  }
+  for f in ["profile", "profiles"] {
+    match present::cj_get(preview, f) { Some(base_codec::Json::Null) | None => (); Some(v) => carry.push((f, v)) }
+  }
+  base_codec::json_obj(carry)
+}
+
+fn pending_made_json(v : base_codec::Json, moved : Bool, thread_station : String) -> base_codec::Json {
+  if moved { j_set_field(j_set_field(v, "threadMoved", base_codec::json_bool(true)), "threadStation", base_codec::json_str(thread_station)) } else { v }
+}
+
+fn pending_chat_with_moved(ev : Option[protocol::CoreEvent], moved : Bool, thread_station : String) -> Option[protocol::CoreEvent] {
+  if !moved { return ev }
+  match ev {
+    Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, pending_made_json(v, true, thread_station), extra))
+    other => other
+  }
+}
+
+fn write_pending_moved_in_burst(b : sql::Burst, origin : String, dest : String, client_key : String, made_sess : String, th : Int, now : Int64) -> sql::SqlResult[Unit] {
+  let at = if now > 0L { base_codec::json_int64(now) } else { base_codec::json_null() }
+  let put = fn(sess : String) -> sql::SqlResult[Unit] {
+    match b.run(store::sql_moved_put(), params=[base_codec::json_str(origin), base_codec::json_str(sess), base_codec::json_str(dest), base_codec::json_null(), base_codec::json_int(th), at, base_codec::json_int(1)]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    }
+  }
+  match put(client_key) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  if made_sess.length() > 0 && made_sess != client_key { put(made_sess) } else { sql::SqlResult::Ok(()) }
+}
+
+fn write_pending_moved_tx(db : sql::Sql, origin : String, dest : String, client_key : String, made_sess : String, th : Int, now : Int64) -> sql::SqlResult[Unit] {
+  sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    write_pending_moved_in_burst(b, origin, dest, client_key, made_sess, th, now)
+  })
+}
+
+fn ClientCore::notify_pending_from_station(self : ClientCore, st : String, want_sess : String, made_sess : String, origin : String) -> Unit {
+  if origin.length() == 0 || origin == st { return }
+  self.note_chat_move_came(origin, want_sess)
+  if made_sess.length() > 0 { self.note_chat_move_came(origin, made_sess) }
+  self.refresh_chat_moves(origin, destinations=[st])
+  self.notify_pending_key_subs(origin, want_sess)
+  self.chat_page_reads.deps.changed(page_session(self.page_station(origin), want_sess), whole=true)
+}
+
+pub fn LocalOutbox::flush_place_pending_for_workspace(self : LocalOutbox, rt : effect::Runtime, ws : String, skip_station~ : String = "") -> Unit {
+  let ops = self.queued_pending.values()
+  for i in 0..<ops.length() {
+    let op = ops[i]
+    if op.place_ask.is_some() && op.made.is_none() && !(op.failed.is_some() && !op.unsent) && op.station != skip_station && choose_scope_of(op.station) == ws {
+      self.pending_back(rt, op)
+    }
+  }
+}
+
+/// Atomically move an unmade `PendingChatOp` from `op.station` to `there` and record `moved` (`came = 1`).
+fn ClientCore::rebind_pending_station(self : ClientCore, op : PendingChatOp, there : String, final_ask : base_codec::Json) -> Result[PendingChatOp, protocol::CoreError] {
+  let old_st = op.station
+  let key = op.client_key
+  let next_op = PendingChatOp::{
+    station: there,
+    client_key: key,
+    title: op.title,
+    created_at: op.created_at,
+    ask: Some(final_ask),
+    place_ask: None,
+    from_station: Some(op.from_station.unwrap_or(old_st)),
+    made: op.made,
+    failed: None,
+    failed_code: None,
+    listed: op.listed,
+    making: true,
+    unsent: false,
+    queue: op.queue,
+    inbox_done: op.inbox_done,
+  }
+  let now = self.rt.now()
+  let row_json = pending_row_json(next_op)
+  let burst = sql::Burst::new(self.db)
+  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match b.run_typed(sql_pending_delete(), params=[sql::SqlParam::Text(key), sql::SqlParam::Text(old_st)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    match b.run_typed(sql_pending_put(), params=[sql::SqlParam::Text(key), sql::SqlParam::Text(there), sql::SqlParam::Text(row_json)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    match b.run(store::sql_moved_put(), params=[
+      base_codec::json_str(old_st),
+      base_codec::json_str(key),
+      base_codec::json_str(there),
+      base_codec::json_null(),
+      base_codec::json_null(),
+      base_codec::json_int64(now),
+      base_codec::json_int(1),
+    ]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    }
+  }) {
+    sql::SqlResult::Err(e) => return Err(protocol::CoreError::{ code: "sql_error", message: e.to_string() })
+    sql::SqlResult::Ok(_) => ()
+  }
+  let _ = self.local_outbox.remove_queued_pending(old_st, key)
+  self.local_outbox.queue_pending(next_op)
+  self.local_outbox.rebind_pending_trace(old_st, there, key)
+  let _ = self.composers.move_draft(old_st, there, key)
+  self.folder_order_station_moved(old_st, there, key)
+  self.rows_memo.invalidate_station(old_st, keep_row_span=true, archived=false)
+  self.rows_memo.invalidate_station(there, keep_row_span=true, archived=false)
+  self.note_chat_move_came(old_st, key)
+  self.chat_page_reads.deps.changed(page_session(self.page_station(old_st), key), whole=true)
+  self.refresh_chat_moves(old_st, destinations=[there])
+  self.notify_pending_key_subs(there, key)
+  self.local_outbox.outbox.tell(CoreEvent::OverlayApplied(old_st, key, "pending_chat"))
+  self.local_outbox.outbox.tell(CoreEvent::OverlayApplied(there, key, "pending_chat"))
+  Ok(next_op)
+}
+
+/// Run async placement for a persisted `PendingChatOp` using only the snapshot captured when the chat was sent.
+fn ClientCore::place_pending_chat(self : ClientCore, op : PendingChatOp, pa : base_codec::Json) -> Unit {
+  let old_st = op.station
+  let pk = station_item_key(old_st, op.client_key)
+  let send_epoch = self.local_outbox.station_epoch(old_st)
+  let scope_ws = match present::cj_text(pa, "scope") { Some(s) if s.length() > 0 => s; _ => choose_scope_of(old_st) }
+  let shown_st = match present::cj_text(pa, "shown") { Some(s) if s.length() > 0 => s; _ => old_st }
+  let of_name = match present::cj_text(pa, "of") { Some(s) if s.length() > 0 => s; _ => "new" }
+  let preview = present::cj_at(pa, "preview")
+  let picked = present::cj_at(pa, "picked")
+  let bound_model = match present::cj_get(pa, "boundModel") { Some(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs)); _ => None }
+  let sticky = present::cj_text(pa, "stickyStation")
+  let avoid = present::cj_text(pa, "avoidStation")
+  let station_order : Array[String] = []
+  for item in present::cj_arr(pa, "stationOrder") {
+    match item { base_codec::Json::Str(s) if s.length() > 0 => station_order.push(s); _ => () }
+  }
+  let project = present::cj_text(pa, "project")
+  let folder = present::cj_text(pa, "folder")
+  let cwd = present::cj_text(pa, "cwd")
+  let auto_mode = present::cj_true(pa, "autoMode")
+  let still_current = fn() -> Bool {
+    if self.local_outbox.station_epoch(old_st) != send_epoch { return false }
+    match self.local_outbox.pending_of(op.client_key) {
+      Some(cur) => physical_equal(cur, op) && cur.made.is_none() && cur.place_ask.is_some()
+      None => false
+    }
+  }
+  let settled = [false]
+  let fail = fn(e : protocol::CoreError, again : Bool, code : Option[base_codec::Json]) -> Unit {
+    if settled[0] { return }
+    settled[0] = true
+    self.local_outbox.in_flight_pending.remove(pk)
+    if !still_current() { return }
+    op.place_ask = Some(pa)
+    self.local_outbox.pending_failed(op, e.message, again, code=code)
+  }
+  if !self.choose_ws_held(scope_ws) {
+    fail(self.gate_err(), false, None)
+    return
+  }
+  if self.workspace_cloud_confirm_pending(scope_ws) {
+    fail(ClientCore::pending_confirm_err(lang=self.lang), true, None)
+    return
+  }
+  // timer: deadline for async /scheduling/place RPC
+  self.rt.after(HUB_WAKE_MS + HUB_REQ_TIMEOUT_MS + 5000, fn() -> Unit { // timer: deadline for async /scheduling/place RPC
+    fail(protocol::CoreError::{ code: "timeout", message: network_error_hint(old_st) }, true, None)
+  })
+  self.choose_place_decide_with_snapshot(scope_ws, shown_st, op.client_key, of_name, preview, picked, bound_model, sticky, avoid, station_order, fn(got : Result[ChoosePlacement, (protocol::CoreError, Bool, Option[base_codec::Json])]) -> Unit {
+    if settled[0] { return }
+    settled[0] = true
+    self.local_outbox.in_flight_pending.remove(pk)
+    if !still_current() { return }
+    let placement = match got {
+      Ok(p) => p
+      Err((e, again, code)) => {
+        op.place_ask = Some(pa)
+        self.local_outbox.pending_failed(op, e.message, again, code=code)
+        return
+      }
+    }
+    let there = placement.station
+    match self.write_refused(there) {
+      Some(e) => {
+        op.place_ask = Some(pa)
+        self.local_outbox.pending_failed(op, e.message, e.code == "auth_confirm_pending")
+        return
+      }
+      None => ()
+    }
+    match self.choose_assert_create_station(there, of_name, Some(placement)) {
+      Ok(_) => ()
+      Err(e) => {
+        op.place_ask = Some(pa)
+        self.local_outbox.pending_failed(op, e.message, false)
+        return
+      }
+    }
+    let carry = match placement.carry {
+      Some(c) => Some(c)
+      None => Some(choose_carry_from_preview(preview, picked))
+    }
+    let picked_ask = match self.choose_ask_on(there, of_name, carry) {
+      Ok(a) => a
+      Err(e) => {
+        op.place_ask = Some(pa)
+        self.local_outbox.pending_failed(op, e.message, false)
+        return
+      }
+    }
+    let ws_there = choose_scope_of(there)
+    let auto_flag = of_name == "new" && auto_mode && !(present::cj_get(picked_ask, "presetCopy").is_some() && present::cj_get(picked_ask, "stations").is_none())
+    let final_ask = match self.choose_finalize_ask(ws_there, picked_ask, project=project, folder=folder, cwd=cwd, auto_station=auto_flag) {
+      Ok(a) => a
+      Err(e) => {
+        op.place_ask = Some(pa)
+        self.local_outbox.pending_failed(op, e.message, false)
+        return
+      }
+    }
+    if of_name == "new" && auto_mode {
+      self.choose_note_recent(ws_there, present::choose_station_id(there))
+    }
+    if there == old_st {
+      let (was_ask, was_place, was_failed, was_code, was_unsent) = (op.ask, op.place_ask, op.failed, op.failed_code, op.unsent)
+      op.ask = Some(final_ask)
+      op.place_ask = None
+      op.failed = None
+      op.failed_code = None
+      op.making = true
+      op.unsent = false
+      match self.local_outbox.keep_pending(op) {
+        sql::SqlResult::Err(e) => {
+          op.ask = was_ask
+          op.place_ask = was_place
+          op.failed = was_failed
+          op.failed_code = was_code
+          op.unsent = was_unsent
+          self.local_outbox.pending_failed(op, e.to_string(), false)
+          return
+        }
+        sql::SqlResult::Ok(_) => ()
+      }
+      if self.local_outbox.online {
+        self.local_outbox.dispatch_pending_chat(self.rt, op)
+      }
+    } else {
+      let rebound = match self.rebind_pending_station(op, there, final_ask) {
+        Ok(next_op) => next_op
+        Err(e) => {
+          op.place_ask = Some(pa)
+          self.local_outbox.pending_failed(op, e.message, false)
+          return
+        }
+      }
+      if self.local_outbox.online {
+        self.local_outbox.dispatch_pending_chat(self.rt, rebound)
+      }
+    }
+  })
 }

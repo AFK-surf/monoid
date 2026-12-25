@@ -107,6 +107,10 @@ fn chat_left(src : sfbase::Source, r : sfbase::ChatRef, saved? : Option[sfbase::
   // what holds the chat's thread at the core with it (its jobs in the bar and their sheets, the images beside one
   // opened from it): while any is held the core keeps the thread's window as first read, and the chat opened again
   // where it was first opened, not where it was left (views.ts: chatJobs and imageNear are of the chat's topic)
+  let th_st = match kept {
+    Some(v) => sfbase::chat_thread_station(r, v)
+    Option::None => r.station
+  }
   sfbase::chat_inputs_left_from(src, r)
   (src.leave)("chat", sfbase::chat_params(r), sfbase::TopicLeave::Legacy)
   (src.leave)("chatJobs", sfbase::chat_params(r), sfbase::TopicLeave::Legacy)
@@ -119,13 +123,16 @@ fn chat_left(src : sfbase::Source, r : sfbase::ChatRef, saved? : Option[sfbase::
   sfbase::let_go(src, sfbase::jobs_scope(r.station))
   // what its agents and other chats' wrote each other, read for its sheet: let go if it was (held only once opened)
   match collections::ordered_map_get_mapkey(dui.letters_held, k) {
-    Some(th) => {
-      (src.leave)("chatLetters", letters_params(r, th), sfbase::TopicLeave::Legacy)
+    Some((st, th)) => {
+      (src.leave)("chatLetters", letters_params(st, th), sfbase::TopicLeave::Legacy)
       dui.letters_held.remove(k)
     }
     Option::None => ()
   }
   sfbase::near_left(src, r.station)
+  if th_st != r.station {
+    sfbase::near_left(src, th_st)
+  }
 }
 
 ///|

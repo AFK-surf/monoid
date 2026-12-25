@@ -1578,10 +1578,10 @@ fn tape_side_node(pane : view::View, src : sfbase::Source) -> Unit {
         // (alone on the tape: its bar the panel's, its × closing the panel, in the panel's corners)
         let round = Some(beside_column(tape_pane_corners(TapePane::Panel, true), tape_room_now().under))
         let alone = signals::untracked(fn() { shown().0.length() == 1 && !column_short.get() })
-        service_tab_node(s, src, r, job, if alone { Some(fn() { side_change(src, r, "clear", Option::None) }) } else { Option::None }, full_of(r, agent), round, tips)
+        service_tab_node(s, src, r, job, if alone { Some(fn() { side_change(src, r, "clear", Option::None) }) } else { Option::None }, full_of(r, agent, station=fn() { service_station_of(src, r, job) }), round, tips)
       } else if tab_file(agent) is Some((session, path, name)) {
         tab_held_beside(s, r, agent)
-        file_tab_node(s, src, r, session, path, name, full_of(r, agent), tips)
+        file_tab_node(s, src, r, session, path, name, full_of(r, agent, station=fn() { sfbase::chat_live_station(src, r) }), tips)
       } else if side_screen_tab(agent) is Some(_) {
         side_screen_node(s, src, r, agent, fn() { shown().0 }, true)
       } else if side_adb_tab(agent) is Some(station) {

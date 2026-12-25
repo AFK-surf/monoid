@@ -142,9 +142,15 @@ fn chat_stuck_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
     }
   }
   let detail_open = fn() { opened.get(ts()).unwrap_or(false) }
+  let th_st = fn() {
+    match (here.view)().thread_station {
+      Some(s) if s != "" => s
+      _ => here.station
+    }
+  }
   let act_key = fn(call : String, session : String) { "notice/" + here.station + "/" + session + "/" + call }
   let act_busy = fn(call : String, session : String) {
-    sfbase::doing(act_key(call, session)) || sfbase::core_doing(src, [call], [("station", here.station), ("key", session)])
+    sfbase::doing(act_key(call, session)) || sfbase::core_doing(src, [call], [("station", th_st()), ("key", session)])
   }
   let any_busy = fn() {
     match after() {
@@ -155,7 +161,7 @@ fn chat_stuck_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
   let dismiss = fn() {
     guard signals::untracked(sw_of) is Some(sw) else { return }
     (src.call)("chat.dismissSwitchStation", settings::obj([
-      ("station", settings::str(here.station)),
+      ("station", settings::str(signals::untracked(th_st))),
       ("session", settings::str(sw.session)),
       ("at", codec::Json::Number(sw.at, Option::None)),
     ]), sfbase::answer_unread)
@@ -164,7 +170,7 @@ fn chat_stuck_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
     guard !signals::untracked(any_busy) && !here_moving_refused(here) else { return }
     guard signals::untracked(m) is Some(n) else { return }
     sfbase::act(src, label, act_key(call, session), call, settings::obj([
-      ("station", settings::str(here.station)),
+      ("station", settings::str(signals::untracked(th_st))),
       ("key", settings::str(session)),
       ("thread", codec::Json::Number(n.thread, Option::None)),
       ("seq", codec::Json::Number(n.notice_last_seq, Option::None)),
@@ -396,8 +402,9 @@ fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : sfb
     refused.set("")
     last_stage.set(Option::None)
     running.set(true)
+    let th_st = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
     (src.call)("session.handoff", settings::obj([
-      ("station", settings::str(here.station)),
+      ("station", settings::str(th_st)),
       ("key", settings::str(sw.session)),
       ("to", settings::str(to)),
       ("unlockAuto", if signals::untracked(fn() { auto_on.get() }) { codec::Json::True } else { codec::Json::False }),

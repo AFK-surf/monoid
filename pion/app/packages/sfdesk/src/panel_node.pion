@@ -577,10 +577,10 @@ fn side_tab_body_node(q : view::View, src : sfbase::Source, q_src : sfbase::Sour
     side_view_node(q, src, r, agent, whole, full_of(r, agent))
   } else if tab_service(agent) is Some(job) {
     tab_held_beside(q, r, agent)
-    service_tab_node(q, src, r, job, Option::None, full_of(r, agent), Option::None, tips)
+    service_tab_node(q, src, r, job, Option::None, full_of(r, agent, station=fn() { service_station_of(src, r, job) }), Option::None, tips)
   } else if tab_file(agent) is Some((session, path, name)) {
     tab_held_beside(q, r, agent)
-    file_tab_node(q, src, r, session, path, name, full_of(r, agent), tips)
+    file_tab_node(q, src, r, session, path, name, full_of(r, agent, station=fn() { sfbase::chat_live_station(src, r) }), tips)
   } else if side_screen_tab(agent) is Some(_) {
     side_screen_node(q, src, r, agent, tabs, false, shows=shows)
   } else if side_adb_tab(agent) is Some(station) {
@@ -619,9 +619,13 @@ fn history_in_front(src : sfbase::Source, r : sfbase::ChatRef) -> String {
 fn side_history_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, agent : String, tips : sf::TipLayer) -> Unit {
   context_node(q)
   history_head_node(q, src, r, agent, tips)
+  let th_st = q.memo(fn() { sfbase::chat_station_now(src, r) })
   q.box(fn(s) {
     s.grow(.Is(1.0), loc="src/sfdesk/panel_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/panel_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/panel_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/panel_node.pion@stillfail") |> ignore
-    sfpages::history_steps_node(s, src, r.station, agent, tips)
+    s.pick(at_once=true, th_st, fn(body, st) {
+      body.grow(.Is(1.0), loc="src/sfdesk/panel_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/panel_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/panel_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/panel_node.pion@stillfail") |> ignore
+      sfpages::history_steps_node(body, src, st, agent, tips)
+    }, loc="src/sfdesk/panel_node.pion@stillfail")
   }, loc="src/sfdesk/panel_node.pion@stillfail")
   |> ignore
   // (what its press asked, taken over by what it read as it was made: side_front_pressed)
@@ -704,7 +708,11 @@ fn side_adb_node(q : view::View, src : sfbase::Source, station : String) -> Unit
 ///|
 /// A station terminal tab in chat `r`'s side panel, rendered as a pure node (`sfpages.terminal_node`).
 fn side_terminal_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> Unit {
-  guard station_terminal_at(r, tab) is Some(at) else { return }
+  let th_r = match signals::untracked(fn() { sfbase::chat_view_now(src, r) }) {
+    Some(cv) => sfbase::chat_remote_ref(r, cv)
+    Option::None => r
+  }
+  guard station_terminal_at(r, tab, chat_ref=th_r) is Some(at) else { return }
   let cur_tab = signals::ref_new(tab)
   q.box(fn(s) {
     s.grow(.Is(1.0), loc="src/sfdesk/panel_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/panel_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/panel_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/panel_node.pion@stillfail").clips(.Is(true), loc="src/sfdesk/panel_node.pion@stillfail") |> ignore
@@ -841,14 +849,15 @@ fn side_own_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, tab 
           return
         }
         let in_panel = side_now(src, r).0.contains(tab_key) && tab_is_live(r, tab_key)
+        let st = sfbase::chat_live_station(src, r)
         if full && !in_panel {
           tab_kept(r, tab_key)
-          sfbase::tab_full_open(r, tab_key, lone=true)
+          sfbase::tab_full_open(r, tab_key, lone=true, station=st)
           return
         }
         side_tab_open(src, r, tab_key)
         if full {
-          sfbase::tab_full_open(r, tab_key, lone=false)
+          sfbase::tab_full_open(r, tab_key, lone=false, station=st)
         }
       })
       // (what its press asked, taken over by what it read as it was made: side_front_pressed)
@@ -897,7 +906,7 @@ fn side_files_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, st
       guard id is Some(ws) else { return }
       p.grow(.Is(1.0), loc="src/sfdesk/panel_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/panel_node.pion@stillfail") |> ignore
       if station == "" {
-        files_tab_node(p, src, ws, tabs_key(r), r.station, foot, tips, action_src?=action_src)
+        files_tab_node(p, src, ws, tabs_key(r), sfbase::chat_live_station(src, r), foot, tips, action_src?=action_src)
       } else {
         files_tab_node(p, src, ws, tabs_key(r), station, foot, tips, only_station=true, scope_=station_files_scope(r, station), action_src?=action_src)
       }

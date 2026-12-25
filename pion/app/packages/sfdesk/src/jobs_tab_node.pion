@@ -56,7 +56,7 @@ impl collections::MapKey for JobsTabRow {
 /// opens its own tab (`service`, by its job's id). Its tips in `tips`.
 fn jobs_tab_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer, foot_card : () -> ui::Style, service : (String) -> Unit) -> Unit {
   let own = jobs_own_here()
-  let station = r.station
+  let station = sfbase::chat_live_station(src, r)
   let view = fn() { src.topic("chatJobs", sfbase::chat_params(r)).get().value }
   let jobs = fn() { settings::items(view(), "jobs") }
   let job_of = fn(id : String) { collections::arr_iter(jobs()).find_first(fn(j) { settings::text(Some(j), "id") == id }) }
@@ -146,6 +146,7 @@ fn jobs_tab_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips
               jobs_tab_row(row, job, fn() { if opens() { "arrow-right" } else { "" } }, opens, fn() {
                 // (its tab opens on the job as this row has it: job_now)
                 let id = id()
+                jobs_handed.set(sfbase::service_key(r.station, "\u{1}st:" + id), codec::Json::String(station))
                 job_handed(station, id, job())
                 service(id)
               })
@@ -234,7 +235,8 @@ fn jobs_tab_row(row : view::View, job : () -> Option[codec::Json], end : () -> S
 /// under them; its second its command and output. A task's first is its output, its command over it; its second, where
 /// it said anything, its progress. A service has its output alone. A hairline under the head.
 fn job_detail_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id : String, job : () -> Option[codec::Json], tips : sf::TipLayer, foot_card : () -> ui::Style, own : JobsOwn) -> Unit {
-  let station = fn() { if job() is Some(_) { sfpages::job_exec_station(job(), r.station) } else { "" } }
+  let th_st = v.memo(fn() { sfbase::chat_station_now(src, r) })
+  let station = fn() { if job() is Some(_) { sfpages::job_exec_station(job(), th_st()) } else { "" } }
   let running = fn() { settings::text(job(), "state") == "running" }
   // (a job on its own schedule, and one of those paused)
   let scheduled = fn() { settings::text(job(), "kind") == "schedule" }
@@ -291,7 +293,7 @@ fn job_detail_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id
         // in its place while asked)
         h.show(fn() { scheduled() && (running() || paused()) }, fn(keys) {
           sf::style_node(keys, fn() { job_detail_keys() }, in_row=true, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
-          sfpages::job_schedule_keys_node(keys, src, job, fn() { Some(sfbase::job_chat(job()).unwrap_or(r)) }, tips, job_detail_key, fallback=r.station)
+          sfpages::job_schedule_keys_node(keys, src, job, fn() { Some(sfbase::job_chat(job()).unwrap_or(r)) }, tips, job_detail_key, fallback=th_st())
         }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
         h.show(fn() { running() || (scheduled() && paused()) }, fn(s) {
           s.shrink(.Is(0.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore

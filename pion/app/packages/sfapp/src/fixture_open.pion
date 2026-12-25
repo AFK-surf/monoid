@@ -121,7 +121,7 @@ pub fn open_fixture(mode : String) -> Unit {
     // (what is beside it: the made-up core keeps it so, fixture.mbt fixture_chat_tabs)
     "chat-letters-side" => {
       sfdesk::letters_to_list(r)
-      dui.letters_held.set(r.station + "\u{1}" + r.session, 7.0)
+      dui.letters_held.set(r.station + "\u{1}" + r.session, (r.station, 7.0))
     }
     // (a schedule's 配置与日志 beside the chat)
     "chat-jobs-schedule-config-side" => sfdesk::show_job_config()

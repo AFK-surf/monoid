@@ -267,7 +267,8 @@ fn stop_agents(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView) 
   guard !sfbase::chat_moving_refused(src, r) else { return }
   for a in v.agents {
     if agent_stops(a) {
-      sfbase::act(src, sf::t("web-pages.chat.stop"), "", "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("key", codec::Json::String(a.key))])), done=sf::t("web-pages.chat.stopAsked"))
+      let st = sfbase::chat_thread_station(r, v)
+      sfbase::act(src, sf::t("web-pages.chat.stop"), "", "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(st)), ("key", codec::Json::String(a.key))])), done=sf::t("web-pages.chat.stopAsked"))
     }
   }
 }
@@ -332,8 +333,8 @@ fn archive(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef, v :
   leave_archived_chat(src, w, r, beside_attention)
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("session", codec::Json::String(r.session)), ("archived", codec::Json::True)])
   match v.thread {
-    Some(th) => p.set("thread", codec::Json::Number(th, Option::None))
-    Option::None => ()
+    Some(th) if !v.thread_moved => p.set("thread", codec::Json::Number(th, Option::None))
+    _ => ()
   }
   // said at once, by its title (the core's list has it gone); why not, when not
   let undo = sfbase::archive_undo(src, p)

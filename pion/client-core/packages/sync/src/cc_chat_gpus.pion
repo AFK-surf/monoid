@@ -298,8 +298,13 @@ fn ClientCore::evaluate_chat_gpus_topic(self : ClientCore, id : Int64, topic : p
     Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
     _ => None
   }
+  let mut st = st
   match sess {
     Some(key) if key.starts_with("new:") => {
+      st = match self.resolve_pending_station(st, key) {
+        Some(s) => s
+        None => return ClientCore::chat_gpus_empty(id, self.lang)
+      }
       match self.resolve_made_pending_session(st, key) {
         Some((made, made_th)) => {
           sess = Some(made)

@@ -69,14 +69,14 @@ fn chat_body_nodes(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, ti
     true
   })
   .on_action("chat.jobs", fn(_) {
-    guard chat_view() is Some(_) && sfbase::jobs_allowed_at(r.station) else { return false }
+    guard chat_view() is Some(cv) && sfbase::jobs_allowed_at(sfbase::chat_thread_station(r, cv)) else { return false }
     jobs_pressed(src, r)
     true
   })
   .on_action("chat.screen", fn(_) {
     // (none where the chat's workspace's org hid 远程 from the person)
-    guard chat_view() is Some(cv) && sfbase::remote_allowed_at(r.station) else { return false }
-    sfbase::chat_remote_first(r, cv.screens, cv.can_terminal(), src=Some(src))
+    guard chat_view() is Some(cv) && sfbase::remote_allowed_at(sfbase::chat_thread_station(r, cv)) else { return false }
+    sfbase::chat_remote_first(sfbase::chat_remote_ref(r, cv), cv.screens, cv.can_terminal(), src=Some(src))
     true
   })
   .key_context("Chat")

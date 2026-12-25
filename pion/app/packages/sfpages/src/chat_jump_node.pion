@@ -705,7 +705,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
               let gen = jump.around_gen
               (src.call)(
                 "chat.around",
-                codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(th, Option::None)), ("seq", codec::Json::Number(next, Option::None))])),
+                codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(sfbase::chat_thread_station(r, cv))), ("thread", codec::Json::Number(th, Option::None)), ("seq", codec::Json::Number(next, Option::None))])),
                 fn(_) {
                   if jump.around == next && jump.around_gen == gen {
                     jump.around_in_flight = false
@@ -831,7 +831,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
             let gen = jump.around_gen
             (src.call)(
               "chat.around",
-              codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(th, Option::None)), ("seq", codec::Json::Number(target, Option::None))])),
+              codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(sfbase::chat_thread_station(r, cv))), ("thread", codec::Json::Number(th, Option::None)), ("seq", codec::Json::Number(target, Option::None))])),
               fn(res) {
                 guard collections::ordered_map_get_mapkey(sfbase::go_tos, chat) == Some(target) && jump.around == target && jump.around_gen == gen else { return }
                 jump.around_in_flight = false
@@ -978,7 +978,7 @@ fn chat_latest_coming(src : sfbase::Source, r : sfbase::ChatRef, jump : ChatJump
   (
     jump.latest_asked.get() ||
     (match cv.thread {
-      Some(th) => sfbase::core_doing(src, ["chat.latest"], [("station", r.station), ("thread", th.to_int().to_string())])
+      Some(th) => sfbase::core_doing(src, ["chat.latest"], [("station", sfbase::chat_thread_station(r, cv)), ("thread", th.to_int().to_string())])
       Option::None => false
     })
   )
@@ -1403,7 +1403,7 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
     guard (src.asks_outline)() && rail_fits(width()) else { return None }
     match view().thread {
       Some(th) => {
-        let outline = src.topic("chatOutline", outline_params(r, th))
+        let outline = src.topic("chatOutline", outline_params(r, th, station=sfbase::chat_thread_station(r, view())))
         let t = outline.get()
         // (asked again, as a page taken back from the stack's kept left reads it: what it last said till the core's
         // first answer, never the rail let go of and made again; sfbase's asked_again.mbt)
@@ -1773,7 +1773,7 @@ fn chat_beyond_ask(src : sfbase::Source, r : sfbase::ChatRef, jump : ChatJump, c
   jump.beyond_asked = target
   (src.call)(
     "chat.latest",
-    codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(th, Option::None))])),
+    codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(sfbase::chat_thread_station(r, cv))), ("thread", codec::Json::Number(th, Option::None))])),
     fn(_) { () },
   )
 }

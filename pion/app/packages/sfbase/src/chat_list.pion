@@ -1716,7 +1716,7 @@ pub fn chat_latest_now(src : Source, r : ChatRef, v : ChatView, what : String, o
   guard v.newer && v.thread is Some(th) else { return false }
   let rd = reading_of(r.station + "\u{1}" + r.session)
   rd.latest_asked = true
-  chat_latest_act(src, r.station, th, what, rd, ok=ok, failed=failed)
+  chat_latest_act(src, chat_thread_station(r, v), th, what, rd, ok=ok, failed=failed)
   true
 }
 
@@ -1740,8 +1740,8 @@ fn chat_latest_act(src : Source, station : String, th : Double, what : String, r
 pub fn focus_chat(r : ChatRef, v : ChatView, end : Option[Bool]) -> codec::Json {
   let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("session", codec::Json::String(r.session))])
   match v.thread {
-    Some(th) => o.set("thread", codec::Json::Number(th, Option::None))
-    Option::None => ()
+    Some(th) if !v.thread_moved => o.set("thread", codec::Json::Number(th, Option::None))
+    _ => ()
   }
   match end {
     Some(e) => o.set("end", (if e { codec::Json::True } else { codec::Json::False }))
@@ -1778,7 +1778,7 @@ pub fn tell_place(src : Source, r : ChatRef, v : ChatView, rd : Reading, exact? 
   }
   guard v.thread is Some(th) && !src.read_only else { return }
   let scale = rd.scale
-  let place : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(th, Option::None))])
+  let place : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(chat_thread_station(r, v))), ("thread", codec::Json::Number(th, Option::None))])
   if !rd.at_end && rd.top_seq >= 0.0 {
     place.set("seq", codec::Json::Number(rd.top_seq, Option::None))
     place.set("offset", codec::Json::Number(dmath::round_half_up((rd.top_off * scale)), Option::None))

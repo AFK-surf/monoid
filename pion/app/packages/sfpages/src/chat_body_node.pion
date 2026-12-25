@@ -2907,7 +2907,9 @@ fn chat_body_node_ask_older(asked_from : signals::Signal[Option[Double]], here :
     |> ignore
     older_fails.v += 1
   }
-  (src.call)("chat.older", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None)), ("rows", codec::Json::Number(sfbase::chat_grow_rows.to_double(), Option::None))])), fn(res) {
+  let older_st = match now.thread_station { Some(s) if s != "" => s; _ => here.station }
+  let older_p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(older_st)), ("thread", codec::Json::Number(thread, Option::None)), ("rows", codec::Json::Number(sfbase::chat_grow_rows.to_double(), Option::None))])
+  (src.call)("chat.older", codec::Json::Object(older_p), fn(res) {
     if older_gen.v != gen {
       return
     }
@@ -2970,7 +2972,8 @@ fn chat_body_node_ask_newer(asked_after : signals::Ref[Option[Double]], here : M
     |> ignore
     newer_fails.v += 1
   }
-  (src.call)("chat.newer", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None))])), fn(res) {
+  let newer_st = match now.thread_station { Some(s) if s != "" => s; _ => here.station }
+  (src.call)("chat.newer", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(newer_st)), ("thread", codec::Json::Number(thread, Option::None))])), fn(res) {
     if newer_gen.v != gen {
       return
     }

@@ -234,11 +234,17 @@ fn decision_login_node(v : view::View, src : sfbase::Source, here : MessageNodeH
     }
   }
   // (on the chat's station, or another of its workspace: the card's)
+  let th_st = v.memo(fn() {
+    match (here.view)().thread_station {
+      Some(s) if s != "" => s
+      _ => here.station
+    }
+  })
   let login = fn() {
     let card = m().card
     let id = collections::opt_map(card, fn(c) { c.login }).unwrap_or("")
     let other = collections::opt_map(card, fn(c) { c.station }).unwrap_or("")
-    (sfbase::card_login_station(here.station, other), id)
+    (sfbase::card_login_station(th_st(), other), id)
   }
   v.box(fn(b) {
     sf::style_node(b, fn() { decision_box() }, loc="src/sfpages/message_decision_node.pion@stillfail")
@@ -420,8 +426,9 @@ fn decision_options_node(v : view::View, src : sfbase::Source, here : MessageNod
   // the one on its way (the core's doing: its option)
   let busy = fn() -> Option[Int] {
     guard decision_thread(here) is Some(thread) && !settled() else { return Option::None }
+    let th_st = match (here.view)().thread_station { Some(s) if s != "" => s; _ => here.station }
     let on = [
-      ("station", here.station),
+      ("station", th_st),
       ("thread", thread.to_int().to_string()),
       ("seq", m().seq.to_int().to_string()),
     ]
@@ -444,7 +451,9 @@ fn decision_options_node(v : view::View, src : sfbase::Source, here : MessageNod
       guard !here_moving_refused(here) else { return }
       // picked, felt as something done (a no as something refused: act)
       ui::haptic(.Confirm)
-      sfbase::act(src, sf::t("web-main.decisions.answerWhat", args=[("option", o.label)]), "", "decision.answer", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(now.seq, Option::None)), ("option", codec::Json::String(o.label)), ("serialized", codec::Json::True)])))
+      let th_st = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
+      let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(th_st)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(now.seq, Option::None)), ("option", codec::Json::String(o.label)), ("serialized", codec::Json::True)])
+      sfbase::act(src, sf::t("web-main.decisions.answerWhat", args=[("option", o.label)]), "", "decision.answer", codec::Json::Object(p))
       // (its answer said in the chat, sent from here: the list goes to its end, as for words sent; one that closes
       // the card says nothing there)
       if !o.closes {
@@ -512,8 +521,9 @@ fn decision_picks_node(v : view::View, src : sfbase::Source, here : MessageNodeH
   let busy = fn() -> Bool {
     if sfbase::doing(doing_key) { return true }
     guard decision_thread(here) is Some(thread) && !settled() else { return false }
+    let th_st = match (here.view)().thread_station { Some(s) if s != "" => s; _ => here.station }
     let on = [
-      ("station", here.station),
+      ("station", th_st),
       ("thread", thread.to_int().to_string()),
       ("seq", m().seq.to_int().to_string()),
     ]
@@ -555,18 +565,20 @@ fn decision_picks_node(v : view::View, src : sfbase::Source, here : MessageNodeH
       guard !here_moving_refused(here) else { return }
       ui::haptic(.Confirm)
       let options_json = codec::Json::Array(collections::arr_map(labels, fn(s) { codec::Json::String(s) }))
+      let th_st = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
+      let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+        ("station", codec::Json::String(th_st)),
+        ("thread", codec::Json::Number(thread, Option::None)),
+        ("seq", codec::Json::Number(now.seq, Option::None)),
+        ("options", options_json),
+        ("serialized", codec::Json::True),
+      ])
       sfbase::act(
         src,
         sf::t("web-main.decisions.answerSome", args=[("n", labels.length().to_string())]),
         doing_key,
         "decision.answer",
-        codec::Json::Object(collections::ordered_map_from_array([
-          ("station", codec::Json::String(here.station)),
-          ("thread", codec::Json::Number(thread, Option::None)),
-          ("seq", codec::Json::Number(now.seq, Option::None)),
-          ("options", options_json),
-          ("serialized", codec::Json::True),
-        ])),
+        codec::Json::Object(p),
       )
       sfbase::sent_here_told(here.station + "\u{1}" + here.session, flies=false)
     })
@@ -676,7 +688,9 @@ fn decision_reply_card_node(v : view::View, src : sfbase::Source, here : Message
       guard !here_moving_refused(here) else { return }
       // sent, felt as something done (a no as something refused: act)
       ui::haptic(.Confirm)
-      sfbase::act(src, sf::t("web-main.decisions.reply"), doing, "decision.reply", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(now.seq, Option::None)), ("text", codec::Json::String(words)), ("serialized", codec::Json::True)])))
+      let th_st = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
+      let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(th_st)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(now.seq, Option::None)), ("text", codec::Json::String(words)), ("serialized", codec::Json::True)])
+      sfbase::act(src, sf::t("web-main.decisions.reply"), doing, "decision.reply", codec::Json::Object(p))
       // (its answer said in the chat, sent from here: the list goes to its end, as for words sent)
       sfbase::sent_here_told(here.station + "\u{1}" + here.session, flies=false)
     })
@@ -793,7 +807,9 @@ fn let_go(src : sfbase::Source, here : MessageNodeHere, seq : Double) -> Unit {
   let k = sfbase::seq_key(here.station, thread, seq)
   dismissed.add(k)
   ui::haptic(.Confirm)
-  sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "decision.dismiss", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(seq, Option::None))])), failed=fn() { dismissed.remove(k) })
+  let th_st = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(th_st)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(seq, Option::None))])
+  sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "decision.dismiss", codec::Json::Object(p), failed=fn() { dismissed.remove(k) })
 }
 
 ///|
@@ -886,7 +902,10 @@ fn chat_cache_cold_node(v : view::View, src : sfbase::Source, here : MessageNode
   let key = here.station + ":" + here.session
   let doing = fn() {
     match cold() {
-      Some((session, _, _, _)) => "session.settings/" + here.station + "/" + session
+      Some((session, _, _, _)) => {
+        let th_st = match (here.view)().thread_station { Some(s) if s != "" => s; _ => here.station }
+        "session.settings/" + th_st + "/" + session
+      }
       Option::None => ""
     }
   }
@@ -970,7 +989,8 @@ fn chat_cache_cold_node(v : view::View, src : sfbase::Source, here : MessageNode
           let next = value == "afresh"
           if next != afresh {
             let words = if next { "web-main.chat.afresh" } else { "web-main.chat.goOn" }
-            let params : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("key", codec::Json::String(session)), ("afresh", (if next { codec::Json::True } else { codec::Json::False }))]))
+            let th_st = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
+            let params : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(th_st)), ("key", codec::Json::String(session)), ("afresh", (if next { codec::Json::True } else { codec::Json::False }))]))
             sfbase::act(src, sf::t(words), doing(), "session.settings", params)
           }
         }, side=view::Side::Top, disabled=held, on_open=fn(on) {

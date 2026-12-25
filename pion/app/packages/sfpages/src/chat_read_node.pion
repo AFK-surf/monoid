@@ -566,7 +566,8 @@ fn chat_read_focus(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVi
     let read = "read \{dmath::format_double_shortest(a.whole)}"
     guard !src.read_only && a.whole >= 0.0 && a.told_focus != read && v.thread is Some(thread) else { return }
     a.told_focus = read
-    (src.call)("chat.read", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(a.whole, Option::None))])), sfbase::answer_unread)
+    let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(sfbase::chat_thread_station(r, v))), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(a.whole, Option::None))])
+    (src.call)("chat.read", codec::Json::Object(p), sfbase::answer_unread)
     return
   }
   let said = "\{end} \{dmath::format_double_shortest(end_seq)} \{dmath::format_double_shortest(a.whole)}"
@@ -619,7 +620,7 @@ fn chat_read_place(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVi
     Option::None => ()
   }
   guard v.thread is Some(th) && !src.read_only else { return }
-  let place : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(th, Option::None))])
+  let place : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(sfbase::chat_thread_station(r, v))), ("thread", codec::Json::Number(th, Option::None))])
   let mut at = ""
   match a.top {
     Some(top) if !end => {

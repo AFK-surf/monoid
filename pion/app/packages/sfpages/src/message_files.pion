@@ -30,14 +30,33 @@ fn stored_name(path : String) -> String {
 }
 
 ///|
+/// The station owning a message's files (`threadStation` when the chat moved across stations, else `here.station`).
+fn file_station(here : MessageHere) -> String {
+  match here.view.thread_station {
+    Some(s) if s != "" => s
+    _ => here.station
+  }
+}
+
+///|
+/// The reactive station owning a `MessageFilesAt`'s media and downloads (`threadStation` when moved, else `place.station`).
+fn file_station_of(place : MessageFilesAt) -> String {
+  match (place.view)().thread_station {
+    Some(s) if s != "" => s
+    _ => (place.station)()
+  }
+}
+
+///|
 /// A message's file opened in the preview (FilePreview): an image steps through the chat's. `beside`: asked beside the
 /// chat (its menu's 在侧边打开); else as the press asks (open_preview's).
 fn open_file(here : MessageHere, a : sfbase::Attachment, at? : String, beside? : Bool) -> Unit {
   let at = match at { Some(v) => v, None => "" }
+  let st = file_station(here)
 
   match beside {
-    Some(b) => sfbase::open_preview(here.station, owner_of(here, a), a, steps=.InChat(here.view.thread, here.session), at=at, beside=b)
-    Option::None => sfbase::open_preview(here.station, owner_of(here, a), a, steps=.InChat(here.view.thread, here.session), at=at)
+    Some(b) => sfbase::open_preview(st, owner_of(here, a), a, steps=.InChat(here.view.thread, here.session), at=at, beside=b)
+    Option::None => sfbase::open_preview(st, owner_of(here, a), a, steps=.InChat(here.view.thread, here.session), at=at)
   }
 }
 
@@ -158,7 +177,7 @@ fn image_attachment_with_natural(a : sfbase::Attachment, key_of : () -> String) 
 /// and tables): checks `sent_picture_told` / `src.images.key_told` without initiating a network fetch.
 fn image_attachment_known(src : sfbase::Source, place : MessageFilesAt, a : sfbase::Attachment) -> sfbase::Attachment {
   image_attachment_with_natural(a, fn() {
-    let station = (place.station)()
+    let station = file_station_of(place)
     match sfbase::sent_picture_told(station, a) {
       Some(k) => k
       Option::None => {
@@ -236,7 +255,8 @@ fn quote_of(here : MessageHere, a : sfbase::Attachment, owner : String, by : Opt
 ///|
 /// Download this attachment through the core, with the chat and original attachment so the transfer leads back here.
 fn download_option(src : sfbase::Source, here : MessageHere, a : sfbase::Attachment, owner : String) -> Option[sf::MenuItem] {
-  let (station, name, size) = (here.station, stored_name(a.path), a.size)
+  let st = file_station(here)
+  let (station, name, size) = (st, stored_name(a.path), a.size)
   let going_up = a.upload != "" && a.path == sfbase::upload_path(a.upload)
   let active = sfbase::downloading(sfbase::download_of(src, station, owner, name))
   let from = download_from(here, a)
@@ -248,7 +268,8 @@ fn download_option(src : sfbase::Source, here : MessageHere, a : sfbase::Attachm
 fn share_option(src : sfbase::Source, here : MessageHere, a : sfbase::Attachment, owner : String) -> Option[sf::MenuItem] {
   // Windows (3) and Linux (5) hosts do not implement native file sharing (`ui::share` returns false).
   guard ui::platform() != 3 && ui::platform() != 5 else { return Option::None }
-  let (station, name, size) = (here.station, stored_name(a.path), a.size)
+  let st = file_station(here)
+  let (station, name, size) = (st, stored_name(a.path), a.size)
   let going_up = a.upload != "" && a.path == sfbase::upload_path(a.upload)
   let active = sfbase::downloading(sfbase::download_of(src, station, owner, name))
   let from = download_from(here, a)
@@ -273,7 +294,8 @@ fn download_from(here : MessageHere, a : sfbase::Attachment) -> codec::Json {
 /// system's browser (@sfbase.opens_in_browser): the file here, downloaded here first where it is not.
 fn browser_option(src : sfbase::Source, here : MessageHere, a : sfbase::Attachment, owner : String) -> Option[sf::MenuItem] {
   guard sfbase::opens_in_browser() && sfbase::preview_kind(a.name).0 == Some(sfbase::KHtml) else { return Option::None }
-  let (station, name) = (here.station, stored_name(a.path))
+  let st = file_station(here)
+  let (station, name) = (st, stored_name(a.path))
   let going_up = a.upload != "" && a.path == sfbase::upload_path(a.upload)
   let from = download_from(here, a)
   Some(sf::menu_item_of(sf::t("web-main.preview.openInBrowser"), fn() { sfbase::open_in_browser(src, station, owner, name, a.size, a.path, a.name, from=from) }, icon="external", disabled=going_up || name == ""))
@@ -319,7 +341,7 @@ fn with_reveal(src : sfbase::Source, here : MessageHere, a : sfbase::Attachment,
     Some(sf::menu_item_of(sfbase::reveal_words(), fn() { sfbase::reveal_here(at, a.name) }, icon="folder"))
   }
   let said : signals::Signal[Option[String]] = signals::signal(Option::None)
-  sfbase::file_here(src, here.station, owner, stored_name(a.path), a.size, a.path, fn(at) { said.set(Some(at)) })
+  sfbase::file_here(src, file_station(here), owner, stored_name(a.path), a.size, a.path, fn(at) { said.set(Some(at)) })
   sfbase::press_wait(fn() { said.get() is Some(_) }, fn() { open(item(signals::untracked(fn() { said.get() }).unwrap_or(""))) }, most=sf::open_hold_ms)
   |> ignore
 }
@@ -381,9 +403,10 @@ struct CardComing {
 ///|
 fn card_coming(src : sfbase::Source, here : MessageHere, a : sfbase::Attachment) -> Option[CardComing] {
   let (owner, name) = (owner_of(here, a), stored_name(a.path))
-  let dl = sfbase::download_of(src, here.station, owner, name)
+  let st = file_station(here)
+  let dl = sfbase::download_of(src, st, owner, name)
   // opened and let go, being brought after everything else (fill.ts): how far in its size's place, ✕ stops it
-  if !sfbase::downloading(dl) && sfbase::keeping_of(src, here.station, owner, name) is Some(k) {
+  if !sfbase::downloading(dl) && sfbase::keeping_of(src, st, owner, name) is Some(k) {
     return Some(CardComing::{ id: k.id, kept: true, active: true, failed: false, said: k.status_text })
   }
   collections::opt_map(dl, fn(d) { CardComing::{ id: d.id, kept: false, active: d.active, failed: d.state == "failed" && !d.active, said: d.status_text } })

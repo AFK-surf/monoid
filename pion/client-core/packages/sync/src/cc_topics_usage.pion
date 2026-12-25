@@ -1082,7 +1082,7 @@ fn ClientCore::chat_jobs_changed(self : ClientCore, owners : JobOwners) -> (prot
 
 /// The `chatJobs` topic.
 fn ClientCore::evaluate_chat_jobs_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let st = match topic.param("station") {
+  let mut st = match topic.param("station") {
     Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
     _ => self.station
   }
@@ -1109,36 +1109,43 @@ fn ClientCore::evaluate_chat_jobs_topic(self : ClientCore, id : Int64, topic : p
       if !self.can_read_station(st) {
         return Some(protocol::CoreEvent::Waiting(id))
       }
+      let eff_st = match self.resolve_pending_station(st, key) {
+        Some(s) => s
+        None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "http_404", message: i18n::tr(self.lang, "core-views.error.no_chat") }))
+      }
       match self.local_outbox.pending_of(key) {
         Some(o) => {
-          if self.membership.canonicalize(o.station, fallback_ws=self.workspace) != self.membership.canonicalize(st, fallback_ws=self.workspace) {
+          if self.membership.canonicalize(o.station, fallback_ws=self.workspace) != self.membership.canonicalize(eff_st, fallback_ws=self.workspace) {
             return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "http_404", message: i18n::tr(self.lang, "core-views.error.no_chat") }))
           }
           match o.made {
             Some((made_sess, made_th)) => {
+              st = eff_st
               th_opt = Some(made_th)
               sess_opt = Some(made_sess)
             }
             None => {
-              match self.resolve_made_pending_session(st, key) {
+              match self.resolve_made_pending_session(eff_st, key) {
                 Some((made_sess, made_th)) => {
+                  st = eff_st
                   if made_th > 0 { th_opt = Some(made_th) }
                   sess_opt = Some(made_sess)
                 }
                 None => {
-                  if !self.can_read_station_key(st, "chats:" + st) {
-                    self.ensure_confirmed_station_refresh(st, "chats:" + st)
+                  if !self.can_read_station_key(eff_st, "chats:" + eff_st) {
+                    self.ensure_confirmed_station_refresh(eff_st, "chats:" + eff_st)
                     return Some(protocol::CoreEvent::Waiting(id))
                   }
-                  return Some(self.answer_collected_chat_jobs(id, st, -1, [], Some(key), true, summary_flag))
+                  return Some(self.answer_collected_chat_jobs(id, eff_st, -1, [], Some(key), true, summary_flag))
                 }
               }
             }
           }
         }
         None =>
-        match self.resolve_made_pending_session(st, key) {
+        match self.resolve_made_pending_session(eff_st, key) {
           Some((made_sess, made_th)) => {
+            st = eff_st
             if made_th > 0 { th_opt = Some(made_th) }
             sess_opt = Some(made_sess)
           }

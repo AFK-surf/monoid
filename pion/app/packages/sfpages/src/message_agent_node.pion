@@ -341,17 +341,17 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
     match signals::untracked(fn() { placed(sf::file_name_of(h)) }) {
       Some(a) if is_viz(a.name) && a.path == "" => ()
       Some(a) if is_viz(a.name) && !sfbase::is_widget_viz(a.name) =>
-      sfbase::viz_open(a.name, here.station, owner_of(old_here, a), a.path, here.session, linked=true, origin=origin(now, a.name))
+      sfbase::viz_open(a.name, file_station(old_here), owner_of(old_here, a), a.path, here.session, linked=true, origin=origin(now, a.name))
       Some(a) if is_viz(a.name) => open_file(old_here, a, at=origin(now, a.name))
       Some(a) => open_file(old_here, a, at=signals::untracked(at))
       Option::None =>
-      open_agent_link(src, here.station, now.by.agent, h, chat=sfbase::chat_ref(here.station, here.session))
+      open_agent_link(src, file_station(old_here), now.by.agent, h, chat=sfbase::chat_ref(here.station, here.session))
     }
   }
   let on_hold = fn(href : String, rect : (Double, Double, Double, Double)) {
     match (signals::untracked(fn() { placed(sf::file_name_of(href)) }), sf::path_of_link(href)) {
       (Some(a), _) => message_file_held(src, place.here(), a, signals::untracked(at), rect)
-      (None, Some((path, _))) => message_path_held(src, here.station, signals::untracked(m).by.agent, path, rect)
+      (None, Some((path, _))) => message_path_held(src, signals::untracked(fn() { file_station_of(place) }), signals::untracked(m).by.agent, path, rect)
       (None, None) => {
         let now = signals::untracked(m)
         message_link_held_for(href, rect, link_to_in(now)(href), src=src, chat_title=chat_link_title_of(now, href), chat=sfbase::chat_ref(here.station, here.session))
@@ -368,7 +368,7 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
     }
     sf::markdown_node(w, fn() { m().text }, tree=fn() { m().md }, size=fn() { body_size }, ink=fn() { sf::theme().p.text }, typography=fn() {
       sf::MdTypography::{ ..sf::md_typography_default, prose_scale: sfbase::prose_text_scale(), code_scale: sfbase::code_text_scale(), line_scale: sfbase::prose_line_scale() }
-    }, found=found, found_at=found_at, lit=lit, bleed=fn() { if here.picture is Some(_) { 0.0 } else { row_side((here.width)()) } }, bleed_end=fn() { if here.picture is Some(_) { 0.0 } else { chat_table_bleed_end(src, (here.width)()) } }, copy=here.picture is Option::None, fit_tables=(match here.picture { Option::Some(pos) if (pos.taking == true) => true, _ => false }), on_link=on_link, on_link_hold=Some(on_hold), on_link_shown?=shown, link_cards=(here.tips, message_link_card(src, here.station, fn() { m().by.agent }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, chat_agents=fn(h) { linked_agents_of(m())(h) }, station_mark=fn(st) { sfbase::station_mark_for(src, st) }, paths=signals::untracked(m).by.agent != "", files=fn(name) {
+    }, found=found, found_at=found_at, lit=lit, bleed=fn() { if here.picture is Some(_) { 0.0 } else { row_side((here.width)()) } }, bleed_end=fn() { if here.picture is Some(_) { 0.0 } else { chat_table_bleed_end(src, (here.width)()) } }, copy=here.picture is Option::None, fit_tables=(match here.picture { Option::Some(pos) if (pos.taking == true) => true, _ => false }), on_link=on_link, on_link_hold=Some(on_hold), on_link_shown?=shown, link_cards=(here.tips, message_link_card(src, signals::untracked(fn() { file_station_of(place) }), fn() { m().by.agent }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, chat_agents=fn(h) { linked_agents_of(m())(h) }, station_mark=fn(st) { sfbase::station_mark_for(src, st) }, paths=signals::untracked(m).by.agent != "", files=fn(name) {
       // (what it places as it is now: a file sent from here told its size, its upload taken over by the core's row,
       // the same nodes reading it; as it was made where it is placed no more)
       let current = fn(a : sfbase::Attachment) { fn() { placed(name).unwrap_or(a) } }
@@ -416,7 +416,7 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
                 })
                 d.pick(at_once=true, fn() { binding.get() }, fn(parent, item) {
                   guard item is Some((owner, stamp, _, source)) && signals::untracked(current_file) is Some((_, _, file, _, _)) else { return }
-                  message_viz_node(parent, src, here.tips, here.station, here.session, owner, stamp, file, card(file), origin=source, slot=d, version=fn() { match placed(name) { Some(now) => m().preview_version(now), None => "" } })
+                  message_viz_node(parent, src, here.tips, signals::untracked(fn() { file_station_of(place) }), here.session, owner, stamp, file, card(file), origin=source, slot=d, version=fn() { match placed(name) { Some(now) => m().preview_version(now), None => "" } })
                 }, loc="src/sfpages/message_agent_node.pion@stillfail")
               }
             }

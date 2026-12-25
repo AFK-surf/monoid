@@ -1001,7 +1001,9 @@ fn share_menu(shared : Array[Option[sf::MenuItem]], share_from : () -> sf::Besid
 /// What the chat's page's menu has beyond the list's own (`chat`, the core's view of it): as a row's (share_items), from
 /// its page's view.
 pub fn chat_extra_items(src : sfbase::Source, r : sfbase::ChatRef, chat : Option[codec::Json]) -> Array[Option[sf::MenuItem]] {
-  share_items(src, r, sfbase::opt_number(settings::field(chat, "thread"), "id"), may_share=settings::flag(settings::field(chat, "xshare"), "may"), may_publish=settings::flag(settings::field(chat, "publish"), "may"), slack_url=settings::text(chat, "slackUrl"), slack_app=settings::text(chat, "slackApp"), feishu_url=settings::text(chat, "feishuUrl"), comma_url=settings::text(chat, "commaUrl"), comma_app=settings::text(chat, "commaApp"))
+  let th_st = sfbase::chat_station_of_json(r.station, chat)
+  let th_r = if th_st != r.station { sfbase::ChatRef::{ ..r, station: th_st } } else { r }
+  share_items(src, th_r, sfbase::opt_number(settings::field(chat, "thread"), "id"), may_share=settings::flag(settings::field(chat, "xshare"), "may"), may_publish=settings::flag(settings::field(chat, "publish"), "may"), slack_url=settings::text(chat, "slackUrl"), slack_app=settings::text(chat, "slackApp"), feishu_url=settings::text(chat, "feishuUrl"), comma_url=settings::text(chat, "commaUrl"), comma_app=settings::text(chat, "commaApp"))
 }
 
 ///|

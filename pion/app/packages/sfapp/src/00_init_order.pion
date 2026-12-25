@@ -546,6 +546,7 @@ let core_pictures_bytes : Int = 32 * 1024 * 1024
 let dui : Decide = Decide::{
   gone: collections::ordered_map_new(),
   letters_held: collections::ordered_map_new(),
+  history_held: collections::ordered_map_new(),
   job_tab: 0,
   opened: sf::LiveMap::new(),
 }

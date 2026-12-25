@@ -56,7 +56,7 @@ fn history_reset() -> Unit {
 fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, tips : sf::TipLayer) -> Unit {
   let (src, v_park) = src.owned_by_parkable(v)
   v.on_rest(fn() { v_park(true) }, wake=fn() { v_park(false) }) |> ignore
-  let station = r.station
+  let station = sfbase::chat_live_station(src, r)
   let chat_held = sfbase::chat_head_json_held(src, r)
   let a = fn() { sfbase::agent_json(chat_held.get(), key) }
   v.box(fn(top) {
@@ -182,7 +182,7 @@ fn wh_details_asks(station : String, key : String) -> Array[(String, collections
 /// a station older than the card's figures, its history's line), then a line each: what runs it (ending it while it is
 /// kept warm; its account's page), the station it runs on (what runs low on it), its context, its transcript.
 fn wh_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, a : () -> Option[codec::Json], tips : sf::TipLayer) -> Unit {
-  let station = r.station
+  let station = sfbase::chat_live_station(src, r)
   let s = fn() { settings::field(a(), "session") }
   let on = [("station", station), ("key", key)]
   let (card_topic, card_params) = sfpages::agent_card_ask(station, key)
@@ -339,7 +339,7 @@ fn wh_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, ke
 /// Its idle process, kept warm for the next message, ended now (Evict) in `v`: its link, a turning ring while it is
 /// under way, a red mark a few seconds once it failed.
 fn wh_evict_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, tips : sf::TipLayer) -> Unit {
-  let station = r.station
+  let station = sfbase::chat_live_station(src, r)
   let on = [("station", station), ("key", key)]
   let evicting = fn() { sfbase::core_doing(src, ["session.evict"], on) }
   sf::link_node(v, fn() { sf::t("web-pages.chat.evict") }, fn() {
@@ -378,7 +378,7 @@ fn history_side_open(src : sfbase::Source, r : sfbase::ChatRef, key : String, op
     open()
     return
   }
-  let path = wh_transcript(src, r.station, key)
+  let path = wh_transcript(src, sfbase::chat_live_station(src, r), key)
   let w = sfbase::press_wait(fn() { path.get() is Some(_) }, fn() {
     history_own.opening.remove(chat)
     open()

@@ -3,6 +3,7 @@ import "collections"
 import "settings"
 import "sf"
 import "sfbase"
+import "signals"
 import "utf16"
 
 // Station destinations beside the current chat. The shell chooses this placement;
@@ -45,7 +46,7 @@ fn station_tab(tab : String) -> Option[(String, String, String)] {
 }
 
 ///|
-fn station_terminal_at(r : sfbase::ChatRef, tab : String) -> Option[sfbase::TerminalAt] {
+fn station_terminal_at(r : sfbase::ChatRef, tab : String, chat_ref? : sfbase::ChatRef) -> Option[sfbase::TerminalAt] {
   guard station_tab(tab) is Some(("terminal", station, terminal)) else { return Option::None }
   if collections::ordered_map_get_mapkey(panel_terminal_pages, tabs_key(r) + "/" + tab) is Some(kept) {
     return Some(kept)
@@ -57,7 +58,8 @@ fn station_terminal_at(r : sfbase::ChatRef, tab : String) -> Option[sfbase::Term
       cwd = c
     }
   }
-  let chat = if station == r.station && sfbase::terminal_is_new(terminal) && cwd == "" { r.session } else { "" }
+  let th_r = chat_ref.unwrap_or(r)
+  let chat = if station == th_r.station && sfbase::terminal_is_new(terminal) && cwd == "" { th_r.session } else { "" }
   Some(sfbase::TerminalAt::{ station: station, terminal: sfbase::terminal_with_chat(terminal, chat), watch: false, cwd: cwd })
 }
 
@@ -94,10 +96,14 @@ pub fn station_page_beside(src : sfbase::Source, r : sfbase::ChatRef, p : sfbase
           tab = station_tab_key("terminal", at.station, screen=term_id, cwd=at.cwd)
         }
       }
+      let th_r = match signals::untracked(fn() { sfbase::chat_view_now(src, r) }) {
+        Some(cv) => sfbase::chat_remote_ref(r, cv)
+        Option::None => r
+      }
       let chat = if sfbase::terminal_open_chat(at.terminal) != "" {
         sfbase::terminal_open_chat(at.terminal)
-      } else if at.station == r.station && sfbase::terminal_is_new(term_id) && at.cwd == "" {
-        r.session
+      } else if at.station == th_r.station && sfbase::terminal_is_new(term_id) && at.cwd == "" {
+        th_r.session
       } else {
         ""
       }

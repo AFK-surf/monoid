@@ -76,7 +76,8 @@ pub fn confirm_afresh_context(src : sfbase::Source, r : sfbase::ChatRef, key : S
   let doing_key = match doing_key { Some(v) => v, None => "" }
   let haptic = match haptic { Some(v) => v, None => false }
   guard !sfbase::chat_moving_refused(src, r) else { return }
-  let params : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("key", codec::Json::String(key)), ("readBack", codec::Json::True)]))
+  let station = sfbase::chat_live_station(src, r)
+  let params : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key)), ("readBack", codec::Json::True)]))
   sf::confirm(sf::t("web-pages.chat.afreshConfirm"), sf::t("web-pages.chat.afreshBody"), sf::t("web-main.chat.afresh"), danger=false, fn() {
     guard !sfbase::chat_moving_refused(src, r) else { return }
     if haptic { ui::haptic(.Confirm) }
@@ -90,7 +91,7 @@ pub fn confirm_afresh_context(src : sfbase::Source, r : sfbase::ChatRef, key : S
 /// too) and 清空上下文 (in red, `canClear`) asked first; neither while one is under way.
 pub fn open_context_actions(src : sfbase::Source, r : sfbase::ChatRef, key : String, s : Option[codec::Json], from : sf::Beside) -> Unit {
   guard !sfbase::chat_moving_refused(src, r) else { return }
-  let station = r.station
+  let station = sfbase::chat_live_station(src, r)
   let run = fn(what : String, call : String, params : codec::Json) {
     if !sfbase::chat_moving_refused(src, r) { sfbase::act(src, what, "", call, params) }
   }

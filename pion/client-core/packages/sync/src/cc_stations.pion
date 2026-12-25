@@ -1094,6 +1094,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.local_outbox.on_summary_needed = fn(_st : String, _th : Int) -> Unit {}
   self.local_outbox.on_thread_outbox = fn(_st : String, _th : Int) -> Unit {}
   self.local_outbox.on_pending_made = fn(_st : String, _ckey : String) -> Unit { () }
+  self.local_outbox.on_place_pending = fn(_op : PendingChatOp, _pa : base_codec::Json) -> Unit { () }
   self.local_outbox.on_overlay_changed = fn(_st : String) -> Unit { () }
   self.local_outbox.on_held_refused = fn(_st : String, _session : String, _why : String) -> Unit { () }
   self.local_outbox.on_restore_done = fn(_st : String, _op_id : Int) -> Unit { () }

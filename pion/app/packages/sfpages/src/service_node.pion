@@ -1330,7 +1330,8 @@ fn service_layer(wid : Int, key : String) -> Option[sfbase::SurfaceLayer] {
   if detached_page(wid) { return Some(.FullPage) }
   if page_covered() { return None }
   if sfbase::tab_full.untracked() is Some(full) {
-    guard tab_job(full.tab) is Some(job) && key == sfbase::service_key(full.chat.station, job) else { return None }
+    let st = sfbase::tab_full_station_of(full)
+    guard tab_job(full.tab) is Some(job) && (key == sfbase::service_key(st, job) || key == sfbase::service_key(full.chat.station, job)) else { return None }
     return Some(.FullTab)
   }
   if wid != sfbase::window_shell_of(wid) { return Some(.SidePanel) }

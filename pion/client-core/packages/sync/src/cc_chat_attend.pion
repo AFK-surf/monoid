@@ -243,18 +243,22 @@ fn ClientCore::focus_window_matches_chat(
   match f.chat {
     Some(c) => {
       let c_canon = self.membership.canonicalize(c.station, fallback_ws=self.workspace)
-      if c.station == station || c_canon == canon {
-        if present::attend_is(c, c.station, Some(thread.to_int64()), session) {
+      let eff_canon = match c.session {
+        Some(cs) if cs.starts_with("new:") => match self.resolve_pending_station(c_canon, cs) { Some(s) => s; None => return false }
+        _ => c_canon
+      }
+      if c.station == station || eff_canon == canon {
+        if present::attend_is(c, c.station, Some(thread.to_int64()), session) || (eff_canon == canon && c.session == session && c.session.is_some()) {
           return true
         }
         match c.session {
           Some(cs) if cs.starts_with("new:") => {
             match self.local_outbox.pending_of(cs) {
               Some(op) => match op.made {
-                Some((_, mth)) => mth == thread
+                Some((_, mth)) => mth == thread && self.membership.canonicalize(op.station, fallback_ws=self.workspace) == eff_canon
                 None => false
               }
-              None => match self.resolve_made_pending_session(c_canon, cs) {
+              None => match self.resolve_made_pending_session(eff_canon, cs) {
                 Some((_, mth)) => mth == thread
                 None => false
               }
@@ -376,13 +380,18 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
     Some(base_codec::Json::Null) | None => ()
     Some(c) => match nc_chat_of(c) {
       Some(ac) => {
-        let st_c = self.membership.canonicalize(ac.station, fallback_ws=self.workspace)
+        let raw_st_c = self.membership.canonicalize(ac.station, fallback_ws=self.workspace)
+        let st_c = match ac.session {
+          Some(sk) if sk.starts_with("new:") => match self.resolve_pending_station(raw_st_c, sk) { Some(s) => s; None => return }
+          _ => raw_st_c
+        }
         let resolved_th : Option[Int] = match ac.thread {
           Some(th_i64) => Some(th_i64.to_int())
           None => match ac.session {
             Some(sk) if sk.starts_with("new:") => match self.local_outbox.pending_of(sk) {
-              Some(op) => match op.made { Some((_, mth)) => Some(mth); None => None }
+              Some(op) if self.membership.canonicalize(op.station, fallback_ws=self.workspace) == st_c => match op.made { Some((_, mth)) => Some(mth); None => None }
               None => match self.resolve_made_pending_session(st_c, sk) { Some((_, mth)) => Some(mth); None => None }
+              _ => None
             }
             Some(sk) if sk.length() > 0 => self.lookup_thread_for_session_cached(session_threads, st_c, sk)
             _ => None
@@ -515,13 +524,18 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
   let front_chats = self.focus_front_chats()
   for i in 0..<front_chats.length() {
     let ac = front_chats[i]
-    let st_c = self.membership.canonicalize(ac.station, fallback_ws=self.workspace)
+    let raw_st_c = self.membership.canonicalize(ac.station, fallback_ws=self.workspace)
+    let st_c = match ac.session {
+      Some(sk) if sk.starts_with("new:") => match self.resolve_pending_station(raw_st_c, sk) { Some(s) => s; None => continue }
+      _ => raw_st_c
+    }
     let resolved_th : Option[Int] = match ac.thread {
       Some(th_i64) => Some(th_i64.to_int())
       None => match ac.session {
         Some(sk) if sk.starts_with("new:") => match self.local_outbox.pending_of(sk) {
-          Some(op) => match op.made { Some((_, mth)) => Some(mth); None => None }
+          Some(op) if self.membership.canonicalize(op.station, fallback_ws=self.workspace) == st_c => match op.made { Some((_, mth)) => Some(mth); None => None }
           None => match self.resolve_made_pending_session(st_c, sk) { Some((_, mth)) => Some(mth); None => None }
+          _ => None
         }
         Some(sk) if sk.length() > 0 => self.lookup_thread_for_session_cached(session_threads, st_c, sk)
         _ => None

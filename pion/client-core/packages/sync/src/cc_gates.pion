@@ -87,6 +87,7 @@ fn ClientCore::station_confirm_released(self : ClientCore, st : String) -> Unit 
   }
   self.history_stream_opened(st)
   self.recheck_active_opened(st)
+  self.local_outbox.flush_place_pending_for_workspace(self.rt, choose_scope_of(st))
 }
 
 /// The cloud confirmed workspace `ws` anew: each of its attached stations already let in and confirmed goes on.
@@ -104,6 +105,7 @@ fn ClientCore::workspace_confirm_released(self : ClientCore, ws : String) -> Uni
       None => ()
     }
   }
+  self.local_outbox.flush_place_pending_for_workspace(self.rt, ws)
 }
 
 fn ClientCore::pending_confirm_err(lang : String = "en") -> protocol::CoreError {

@@ -1029,7 +1029,10 @@ fn ClientCore::composer_uploaded_at(
   }
   match held {
     Some(u) => if u.station != st {
-      self.composer_from_kept_k(st, id, name, got)
+      match self.composer_uploads.sources.get(id) {
+        Some(src) => composer_wait(self.composer_upload(st, id, src.name, src.source), got)
+        None => self.composer_from_kept_k(st, id, name, got)
+      }
     } else if retry && u.done.is_none() && u.error.is_some() && u.source.is_some() {
       match u.source {
         Some(b) => composer_wait(self.composer_upload(st, id, name, b), got)

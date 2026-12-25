@@ -33,9 +33,12 @@ fn full_offered(tab : String) -> Bool {
 
 ///|
 /// What puts tab `tab` of chat `r`'s panel over the whole window, where it goes there (its bar's 全屏).
-fn full_of(r : sfbase::ChatRef, tab : String) -> Option[() -> Unit] {
+fn full_of(r : sfbase::ChatRef, tab : String, station? : () -> String) -> Option[() -> Unit] {
   if full_offered(tab) {
-    Some(fn() { sfbase::tab_full_open(r, tab) })
+    Some(fn() {
+      let st = match station { Some(f) => f(); Option::None => "" }
+      sfbase::tab_full_open(r, tab, station=st)
+    })
   } else {
     Option::None
   }

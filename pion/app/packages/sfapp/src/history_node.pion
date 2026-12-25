@@ -21,6 +21,7 @@ import "view"
 /// else at its newest; under the status bar and over the navigation bar as `frame` says.
 fn history_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, entry : Option[Int], frame : () -> sf::PageFrame, _serial : Int) -> Unit {
   let src = src.owned_by(v)
+  let th_st = history_station_of(src, r, key)
   let chat = fn() { src.topic("chat", sfbase::chat_params(r)).get() }
   let agent = fn() { sfbase::agent_json(chat().value, key) }
   v
@@ -32,7 +33,7 @@ fn history_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key :
   // its bar: back, its title, its link copied at its end (where the chat has one)
   let title = fn() { settings::text(chat().value, "title") }
   let link = fn() {
-    match sfbase::chat_link(r.station, key) {
+    match sfbase::chat_link(th_st, key) {
       "" => ""
       l => l + "?history=" + codec::encode_uri_component(key)
     }
@@ -61,7 +62,7 @@ fn history_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key :
   let held : signals::Ref[Option[sfbase::TopicLease]] = signals::ref_new(Option::None)
   v.reacts(fn() { agent() is Some(_) }, fn(known) {
     if known && held.v is Option::None {
-      held.v = Some(src.lease_topic("history", history_params(r, key)))
+      held.v = Some(src.lease_topic("history", history_params(th_st, key)))
     }
   })
   // under it, what is worth a look (its quota's chips), as tall as it is; on the details' tab its details under it,
@@ -70,7 +71,7 @@ fn history_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key :
   let tips = sf::TipLayer::new(fn() { Some(v) })
   v.show(at_once=true, fn() { agent() is Option::None }, fn(w) {
     w.grow(.Is(1.0), loc="src/sfapp/history_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/history_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/history_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/history_node.pion@stillfail") |> ignore
-    sf::waiting_node(w, fn(s) { sfpages::steps_sample_node(s, r.station, key, tips) }, error=fn() {
+    sf::waiting_node(w, fn(s) { sfpages::steps_sample_node(s, th_st, key, tips) }, error=fn() {
       match chat().error {
         Some(e) => sfbase::error_words(e)
         None => ""
@@ -86,15 +87,15 @@ fn history_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key :
       if tab.untracked() == 1 {
         history_details_node(slot, src, r, key, agent, tips)
       } else {
-        let lkey = "history/" + r.station + "/" + key
+        let lkey = "history/" + th_st + "/" + key
         match entry {
           Some(e) if !collections::ordered_map_contains_mapkey(history_placed, lkey) => {
             history_placed.set(lkey, true)
-            sfpages::history_focus(r.station, key, e)
+            sfpages::history_focus(th_st, key, e)
           }
           _ => ()
         }
-        sfpages::history_steps_node(slot, src, r.station, key, tips)
+        sfpages::history_steps_node(slot, src, th_st, key, tips)
       }
     }, loc="src/sfapp/history_node.pion@stillfail")
     |> ignore
@@ -129,7 +130,8 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         return
       }
       pressed.set(Some(i))
-      waiting.v = Some(sfpages::history_details_open(src, sfpages::history_details_asks(r.station, key), sfpages::history_details_at(r.station, key), fn() {
+      let th_st = history_station_of(src, r, key)
+      waiting.v = Some(sfpages::history_details_open(src, sfpages::history_details_asks(th_st, key), sfpages::history_details_at(th_st, key), fn() {
         history_tab.set(i)
         pressed.set(Option::None)
       }, let_go=fn() { pressed.set(Option::None) }),)
@@ -184,7 +186,8 @@ fn history_actions_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
         sf::disc_key_node(o, fn() { done }, fn() {
           let dkey = signals::untracked(dkey)
           if !sfbase::doing(dkey) && !sfbase::chat_moving_refused(src, r) {
-            sfbase::act(src, done, dkey, call, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("key", codec::Json::String(key()))])), done=done)
+            let st = sfbase::chat_live_station(src, r)
+            sfbase::act(src, done, dkey, call, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(st)), ("key", codec::Json::String(key()))])), done=done)
           }
         }, side=28.0, ground=fn() { sf::theme().p.chip }, fn(k) {
           k.pick(at_once=true, fn() { sfbase::doing(dkey()) }, fn(i, busy) {

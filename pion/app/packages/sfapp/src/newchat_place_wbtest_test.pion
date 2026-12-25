@@ -1,22 +1,23 @@
 import "codec"
 import "collections"
 import "settings"
+import "sf"
 import "sfbase"
+import "sfdesk"
 import "sffixture"
 import "sfpages"
+import "signals"
 import "ui"
+import "view"
 
-// A new chat by automatic assignment (new_chat_node.pion new_send_node): where the workspace's scheduler puts it is
-// asked first (`newChat.place`), and its words, the chat and its first message all go to the one station it answers,
-// never a word of it to the station shown first; refused, nothing goes anywhere and the words stay; sent again after
-// its words did not go, to the station it was made on; answered after the page was let go of, nothing. Asked ahead
-// (`newChat.place` `ahead`) once as its first words are put in, of the station shown and the key it is sent under, so
-// the core answers the send at once (cc_choose_place.pion). Made-up stations.
+// A new chat by automatic assignment (new_chat_node.pion new_send_node): sending enters the chat on the same frame
+// with `newChat.create { place: true }` and `composer.take { station: "" }` so the core runs placement asynchronously
+// and defers attachment uploads until the destination station settles. Made-up stations.
 
 ///|
 /// The made-up home, its new chats by automatic assignment, each call's name and the station it named, in order, in
 /// `seen`; a call `hook` answers (true) never reaching the made-up core.
-fn placing_core(seen : Array[String], hook : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Bool, wide? : Bool, aheads? : Array[String]) -> ui::Tester {
+fn placing_core(seen : Array[String], hook : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Bool, wide? : Bool, aheads? : Array[String]) -> (ui::Tester, sfbase::Source) {
   let wide = wide.unwrap_or(false)
   let aheads = aheads.unwrap_or([])
   new_run()
@@ -29,23 +30,18 @@ fn placing_core(seen : Array[String], hook : (String, codec::Json, (Result[codec
       return
     }
     if name == "newChat.place" || name == "composer.take" || name == "newChat.create" || name == "chat.send" {
-      seen.push(name + " " + settings::text(Some(params), "station"))
+      let tag = if name == "newChat.create" && settings::flag(Some(params), "place") { " place" } else { "" }
+      seen.push(name + " " + settings::text(Some(params), "station") + tag)
     }
     if !hook(name, params, done) { (base.call)(name, params, done) }
   } }
   (src.call)("newChat.pick", codec::Json::Object(collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("autoStation", codec::Json::True)])), fn(_) { })
-  if wide {
+  let t = if wide {
     ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/newchat_place_wbtest.mbt:30:5-30:99@stillfail")
   } else {
     ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/newchat_place_wbtest.mbt:32:5-32:99@stillfail")
   }
-}
-
-///|
-fn placed_on_maple(name : String, done : (Result[codec::Json, codec::Json]) -> Unit) -> Bool {
-  if name != "newChat.place" { return false }
-  done(Ok(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st2")), ("name", codec::Json::String("Maple"))]))))
-  true
+  (t, src)
 }
 
 ///|
@@ -68,74 +64,9 @@ fn placing_all_to(seen : Array[String], from : Int, station : String) -> Unit {
 }
 
 ///|
-test "automatic assignment: one send asks where first, then takes, makes and sends on the station the scheduler put it on" {
-  let seen : Array[String] = []
-  let t = placing_core(seen, fn(name, _, done) { placed_on_maple(name, done) })
-  placing_sent(t, "把发布说明写一下")
-  if !(seen.length() >= 4 && seen[0] == "newChat.place ws1/st1") { panic("asked first, of the station shown: " + seen.join(" | ")) }
-  placing_all_to(seen, 1, "ws1/st2")
-  if !(sfbase::app.nav.top() is .Chat(r) && r.station == "ws1/st2") { panic("the page became the chat on Maple") }
-}
-
-///|
-test "automatic assignment refused: nothing taken, made or sent, the words where they were" {
-  let seen : Array[String] = []
-  let t = placing_core(seen, fn(name, _, done) {
-    if name != "newChat.place" { return false }
-    done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("invalid_params")), ("message", codec::Json::String("no station for this new chat (capacity)"))]))))
-    true
-  })
-  placing_sent(t, "把发布说明写一下")
-  if !(seen == ["newChat.place ws1/st1"]) { panic("nothing but asked: " + seen.join(" | ")) }
-  if sfbase::app.nav.top() is .Chat(_) { panic("still the new chat") }
-  let (_, field, _, _) = t.ime()
-  if !(field == "把发布说明写一下") { panic("the words where they were: " + field) }
-}
-
-///|
-test "automatic assignment: the chat made on Maple, its words not taken the first time, sent again to Maple, not the station shown" {
-  let seen : Array[String] = []
-  let takes : Array[Int] = [0]
-  let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
-  // (the first taking answered only once the chat is made, and refused)
-  let t = placing_core(seen, placing_take_once_refused(takes, held))
-  placing_sent(t, "把发布说明写一下")
-  if !(seen.contains("newChat.create ws1/st2")) { panic("made on Maple: " + seen.join(" | ")) }
-  placing_take_refused(held)
-  t.run_for(ui::move_most_ms)
-  let before = seen.length()
-  tap_send(t)
-  t.run_for(ui::move_most_ms)
-  if !(seen.length() > before) { panic("sent again: " + seen.join(" | ")) }
-  for i in before..<seen.length() {
-    if seen[i].starts_with("newChat.place") { panic("not asked again: " + seen.join(" | ")) }
-  }
-  placing_all_to(seen, before, "ws1/st2")
-}
-
-///|
-test "automatic assignment answered after the page was let go of: nothing taken, made or sent" {
-  let seen : Array[String] = []
-  let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
-  let t = placing_core(seen, fn(name, _, done) {
-    if name != "newChat.place" { return false }
-    held.push(done)
-    true
-  })
-  placing_sent(t, "把发布说明写一下")
-  if !(seen == ["newChat.place ws1/st1"] && held.length() == 1) { panic("asked, not answered yet: " + seen.join(" | ")) }
-  sfpages::reset()
-  held[0](Ok(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st2")), ("name", codec::Json::String("Maple"))]))))
-  t.run_for(ui::move_most_ms)
-  if !(seen == ["newChat.place ws1/st1"]) { panic("nothing after: " + seen.join(" | ")) }
-  if sfbase::app.nav.top() is .Chat(_) { panic("the page not become a chat") }
-}
-
-///|
 /// The first taking of the draft held till the chat is made, then refused; every other answered by the made-up core.
 fn placing_take_once_refused(takes : Array[Int], held : Array[(Result[codec::Json, codec::Json]) -> Unit]) -> (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Bool {
   fn(name, _, done) {
-    if placed_on_maple(name, done) { return true }
     if name != "composer.take" { return false }
     takes[0] += 1
     if takes[0] == 1 { held.push(done); return true }
@@ -149,14 +80,137 @@ fn placing_take_refused(held : Array[(Result[codec::Json, codec::Json]) -> Unit]
 }
 
 ///|
-test "automatic assignment, wide: the chat made on Maple, its words not taken the first time, sent again to Maple, not the station shown" {
+test "automatic assignment: send enters chat immediately with place:true and defers upload station" {
+  let seen : Array[String] = []
+  let (t, _) = placing_core(seen, fn(_, _, _) { false })
+  placing_sent(t, "把发布说明写一下")
+  if collections::arr_iter(seen).any(fn(s) { s.starts_with("newChat.place") }) {
+    panic("must not block on newChat.place during send: " + seen.join(" | "))
+  }
+  if !(seen.contains("composer.take ") && seen.contains("newChat.create ws1/st1 place") && seen.contains("chat.send ws1/st1")) {
+    panic("expected deferred take, async create, and send: " + seen.join(" | "))
+  }
+  if !(sfbase::app.nav.top() is .Chat(r) && r.station == "ws1/st1") { panic("the page became the chat immediately") }
+}
+
+///|
+test "automatic assignment: second new chat sends immediately while first create is still in flight" {
+  let seen : Array[String] = []
+  let held_creates : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let create_keys : Array[String] = []
+  let (t, src) = placing_core(seen, fn(name, params, done) {
+    if name != "newChat.create" { return false }
+    create_keys.push(settings::text(Some(params), "key"))
+    held_creates.push(done)
+    true
+  })
+  let w = sfbase::writing(src, "new:ws1")
+  placing_sent(t, "第一条消息")
+  if !(sfbase::app.nav.top() is .Chat(_)) { panic("first send navigated immediately") }
+  if w.starting.get() { panic("new:ws1 draft must not stay locked while newChat.create is in flight") }
+  if !(held_creates.length() == 1) { panic("first create held: " + seen.join(" | ")) }
+  // Switch back to Home and tap `+` (real NewChat entry calling fresh_reset) while #1's create is still in flight.
+  sfbase::app.nav.pop()
+  t.run_for(ui::move_most_ms)
+  let (_, ny) = bar_places_at()
+  t.tap(bar_action_x, ny)
+  t.run_for(ui::move_most_ms)
+  if sfbase::fresh.starting.get() || w.starting.get() { panic("returning to NewChat must clear starting") }
+  t.tap_text("做任何事")
+  t.type_text("第二条消息")
+  t.draw()
+  tap_send(t)
+  t.run_for(ui::move_most_ms)
+  if !(held_creates.length() == 2) { panic("second send must not be blocked by first in-flight create: " + seen.join(" | ")) }
+  let second_top = sfbase::app.nav.top()
+  if !(second_top is .Chat(_)) { panic("second send navigated immediately") }
+  // Late failure of #1 must not clobber #2's active chat or draft.
+  held_creates[0](Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("unavailable")), ("message", codec::Json::String("first failed"))]))))
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.top() != second_top { panic("late failure of #1 must not bounce #2 back to NewChat") }
+  held_creates[1](Ok(codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(create_keys[1])), ("station", codec::Json::String("ws1/st1"))]))))
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+test "automatic assignment: late create failure with !ours restores first draft only when new:<ws> is empty" {
+  // Case 1: user reopened NewChat (fresh_reset -> !ours()) with empty new:<ws> -> late failure of #1 restores #1's text without hijacking.
+  let seen1 : Array[String] = []
+  let held1 : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let (t1, src1) = placing_core(seen1, fn(name, _, done) {
+    if name != "newChat.create" { return false }
+    held1.push(done)
+    true
+  })
+  let w1 = sfbase::writing(src1, "new:ws1")
+  placing_sent(t1, "第一条待恢复")
+  if !(sfbase::app.nav.top() is .Chat(_)) { panic("first send navigated") }
+  // Return to Home then open NewChat (runs fresh_reset so !ours()), then open another chat while new:ws1 is empty.
+  sfbase::app.nav.pop()
+  t1.run_for(ui::move_most_ms)
+  let (_, ny1) = bar_places_at()
+  t1.tap(bar_action_x, ny1)
+  t1.run_for(ui::move_most_ms)
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "其他对话", station_name: "Willow" })
+  t1.run_for(ui::move_most_ms)
+  let other_top = sfbase::app.nav.top()
+  held1[0](Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("unavailable")), ("message", codec::Json::String("boom"))]))))
+  t1.run_for(ui::move_most_ms)
+  if sfbase::app.nav.top() != other_top { panic("late failure with !ours must not hijack active page") }
+  if w1.text.get() != "第一条待恢复" { panic("empty new:<ws> must restore first draft, got: " + w1.text.get()) }
+  if sfbase::toast_words() != "发送失败：boom" { panic("Case 1 empty restore must toast boom, got: " + sfbase::toast_words()) }
+  // Case 2: user reopened NewChat (!ours()) and wrote a second draft -> late failure of #1 must NOT overwrite it.
+  let seen2 : Array[String] = []
+  let held2 : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let (t2, src2) = placing_core(seen2, fn(name, _, done) {
+    if name != "newChat.create" { return false }
+    held2.push(done)
+    true
+  })
+  let w2 = sfbase::writing(src2, "new:ws1")
+  placing_sent(t2, "第一条旧消息")
+  sfbase::app.nav.pop()
+  t2.run_for(ui::move_most_ms)
+  let (_, ny2) = bar_places_at()
+  t2.tap(bar_action_x, ny2)
+  t2.run_for(ui::move_most_ms)
+  sfbase::writing_text(src2, w2, "第二条新草稿")
+  t2.run_for(ui::move_most_ms)
+  held2[0](Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("unavailable")), ("message", codec::Json::String("boom"))]))))
+  t2.run_for(ui::move_most_ms)
+  if w2.text.get() != "第二条新草稿" { panic("non-empty new:<ws> must not be overwritten, got: " + w2.text.get()) }
+  if sfbase::toast_words() != "发送失败：boom" { panic("Case 2 non-empty draft must still toast boom, got: " + sfbase::toast_words()) }
+}
+
+///|
+test "automatic assignment: the chat made, its words not taken the first time, sent again without recreating" {
   let seen : Array[String] = []
   let takes : Array[Int] = [0]
   let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
-  let t = placing_core(seen, placing_take_once_refused(takes, held), wide=true)
+  let (t, _) = placing_core(seen, placing_take_once_refused(takes, held))
+  placing_sent(t, "把发布说明写一下")
+  if !(seen.contains("newChat.create ws1/st1 place")) { panic("made on ws1/st1: " + seen.join(" | ")) }
+  placing_take_refused(held)
+  t.run_for(ui::move_most_ms)
+  let before = seen.length()
+  tap_send(t)
+  t.run_for(ui::move_most_ms)
+  if !(seen.length() > before) { panic("sent again: " + seen.join(" | ")) }
+  for i in before..<seen.length() {
+    if seen[i].starts_with("newChat.place") || seen[i].starts_with("newChat.create") { panic("not placed or made again: " + seen.join(" | ")) }
+  }
+  if !seen.contains("chat.send ws1/st1") { panic("sent to made station: " + seen.join(" | ")) }
+}
+
+///|
+test "automatic assignment, wide: the chat made, its words not taken the first time, sent again without recreating" {
+  let seen : Array[String] = []
+  let takes : Array[Int] = [0]
+  let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let (t, _) = placing_core(seen, placing_take_once_refused(takes, held), wide=true)
   t.drive("timeout 20000\nuntil 新建对话\ntap 新建对话\nuntil 做任何事\ntap 做任何事\ntype 把发布说明写一下\ntap icon:arrow-up\n") |> ignore
   t.run_for(ui::move_most_ms)
-  if !(seen.contains("newChat.create ws1/st2")) { panic("made on Maple: " + seen.join(" | ")) }
+  if !(seen.contains("newChat.create ws1/st1 place")) { panic("made on ws1/st1: " + seen.join(" | ")) }
   placing_take_refused(held)
   t.run_for(sfbase::flight_desk_ms)
   let before = seen.length()
@@ -170,44 +224,120 @@ test "automatic assignment, wide: the chat made on Maple, its words not taken th
   for i in before..<seen.length() {
     if seen[i].starts_with("newChat.place") || seen[i].starts_with("newChat.create") { panic("not placed or made again: " + seen.join(" | ")) }
   }
-  placing_all_to(seen, before, "ws1/st2")
+  placing_all_to(seen, before, "ws1/st1")
 }
 
 ///|
-test "automatic assignment answered after the page was left for another: nothing taken, made or sent; come back, it sends" {
+test "automatic assignment: synchronous composer.take failure clears starting and stays on NewChat" {
   let seen : Array[String] = []
-  let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
-  let t = placing_core(seen, fn(name, _, done) {
-    if name != "newChat.place" { return false }
-    if held.length() == 0 { held.push(done); return true }
-    placed_on_maple(name, done)
+  let (t, src) = placing_core(seen, fn(name, _, done) {
+    if name != "composer.take" { return false }
+    done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("io")), ("message", codec::Json::String("disk error"))]))))
+    true
   })
+  let w = sfbase::writing(src, "new:ws1")
   placing_sent(t, "把发布说明写一下")
-  if !(seen == ["newChat.place ws1/st1"] && held.length() == 1) { panic("asked, not answered yet: " + seen.join(" | ")) }
-  // (left for another page, as a person goes)
-  sfbase::app.nav.pop() |> ignore
-  t.run_for(ui::move_most_ms)
-  held[0](Ok(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st2")), ("name", codec::Json::String("Maple"))]))))
-  t.run_for(ui::move_most_ms)
-  if !(seen == ["newChat.place ws1/st1"]) { panic("nothing after: " + seen.join(" | ")) }
-  // (come back: the page's composer free, the words sent where they go)
-  let (_, y) = bar_places_at()
-  t.tap(bar_action_x, y)
-  t.run_for(ui::move_most_ms)
-  tap_send(t)
-  t.run_for(ui::move_most_ms)
-  if !(seen.length() >= 5 && seen[1] == "newChat.place ws1/st1") { panic("sent once come back: " + seen.join(" | ")) }
-  placing_all_to(seen, 2, "ws1/st2")
+  if sfbase::app.nav.top() is .Chat(_) { panic("must remain on NewChat") }
+  if sfbase::fresh.starting.get() || w.starting.get() { panic("starting flags must be cleared") }
+  if collections::arr_iter(seen).any(fn(s) { s.starts_with("newChat.create") }) {
+    panic("must not create orphan chat when take fails: " + seen.join(" | "))
+  }
 }
 
 ///|
-test "automatic assignment: asked ahead once as the first words are put in, of the station shown and the key it is sent under; the send asks as before" {
+test "page_switch_to NewChat clears stale w.starting and btn_starting reflects w.starting" {
+  let seen : Array[String] = []
+  let (t, src) = placing_core(seen, fn(_, _, _) { false }, wide=true)
+  t.drive("timeout 20000\nuntil 新建对话\ntap 新建对话\n") |> ignore
+  t.run_for(ui::move_most_ms)
+  let w = sfbase::writing(src, "new:ws1")
+  // Simulate w.starting true while fresh.starting is false: button must show spinner (never gray shaking arrow).
+  sfbase::fresh.starting.set(false)
+  sfbase::writing_starting(src, w, true)
+  t.draw()
+  let btn = match t.query(.Button, label="发送") { Some(b) => b; None => panic("no send button") }
+  let (bx, by, bw, bh) = btn.rect
+  let made = t.sources_at(bx + bw / 2.0, by + bh / 2.0)
+  if !made.contains("waiting.pion") {
+    panic("expected spinner when w.starting is true even if fresh.starting is false, got: " + made)
+  }
+  // Navigating away and back to NewChat must clear stale w.starting.
+  sfbase::app.nav.become(sfbase::Page::Home)
+  t.run_for(ui::move_most_ms)
+  sfbase::app.nav.become(sfbase::Page::NewChat)
+  t.run_for(ui::move_most_ms)
+  if w.starting.get() { panic("page_switch_to(.NewChat) must clear stale w.starting (ws=" + sfbase::shell_workspace_now() + ", top=" + (if sfbase::app.nav.top() == sfbase::Page::NewChat { "NewChat" } else { "other" }) + ")") }
+}
+
+///|
+test "disabled send button: Arrow cursor, no click-through selection change, and refused_shake fires" {
+  let seen : Array[String] = []
+  let (t, src) = placing_core(seen, fn(_, _, _) { false }, wide=true)
+  t.drive("timeout 20000\nuntil 新建对话\ntap 新建对话\nuntil 做任何事\ntap 做任何事\ntype 甲乙丙丁戊己\n") |> ignore
+  t.draw()
+  let w = sfbase::writing(src, "new:ws1")
+  // Place caret inside the text and fail an attachment so send button stays disabled gray arrow while text exists.
+  match t.query(.TextField) {
+    Some(f) => {
+      let (fx, fy, fw, fh) = f.rect
+      if fw > 0.0 && fh > 0.0 {
+        t.tap(fx + 20.0, fy + fh / 2.0)
+        t.draw()
+      }
+    }
+    None => panic("no composer TextField")
+  }
+  let failed_file = codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("f-bad")),
+    ("name", codec::Json::String("bad.png")),
+    ("size", codec::Json::Number(12.0, Option::None)),
+    ("error", codec::Json::String("upload failed")),
+  ]))
+  sffixture::fix_composers.set("new:ws1", [failed_file])
+  (src.call)("composer.error", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("new:ws1")), ("error", codec::Json::String(""))])), fn(_) { })
+  t.run_for(50.0)
+  t.draw()
+  let _ = w
+  let btn = match t.query(.Button, label="发送") { Some(b) => b; None => panic("no send button") }
+  if !btn.disabled { panic("expected disabled send button when attachment failed") }
+  let (bx, by, bw, bh) = btn.rect
+  let (cx, cy) = (bx + bw / 2.0, by + bh / 2.0)
+  t.move_to(cx, cy)
+  if t.cursor() != view::Cursor::Arrow {
+    panic("disabled send button cursor expected Arrow, got " + t.cursor().to_string())
+  }
+  let ime_before = t.ime()
+  // Single, double, and triple clicks must not jump caret or select text in the composer field underneath.
+  t.tap(cx, cy)
+  t.run_for(30.0)
+  let mut shook = false
+  match t.query(.Button, label="发送") {
+    Some(moved) => if (moved.rect.0 - bx).abs() > 0.1 { shook = true }
+    None => ()
+  }
+  if !shook {
+    t.run_for(40.0)
+    match t.query(.Button, label="发送") {
+      Some(moved) => if (moved.rect.0 - bx).abs() > 0.1 { shook = true }
+      None => ()
+    }
+  }
+  if !shook { panic("expected refused_shake on disabled send button press") }
+  if t.ime() != ime_before { panic("single click on disabled send must not alter field caret/selection") }
+  t.tap(cx, cy)
+  t.tap(cx, cy)
+  t.run_for(50.0)
+  if t.ime() != ime_before { panic("double/triple click on disabled send must not alter field caret/selection") }
+}
+
+///|
+test "automatic assignment: asked ahead once as the first words are put in, of the station shown and the key it is sent under; create uses that key with place:true" {
   let seen : Array[String] = []
   let aheads : Array[String] = []
   let keys : Array[String] = []
-  let t = placing_core(seen, fn(name, params, done) {
-    if name == "newChat.place" { keys.push(settings::text(Some(params), "key")) }
-    placed_on_maple(name, done)
+  let (t, _) = placing_core(seen, fn(name, params, _) {
+    if name == "newChat.create" { keys.push(settings::text(Some(params), "key")) }
+    false
   }, aheads~)
   let (_, y) = bar_places_at()
   t.tap(bar_action_x, y)
@@ -222,7 +352,1004 @@ test "automatic assignment: asked ahead once as the first words are put in, of t
   tap_send(t)
   t.run_for(ui::move_most_ms)
   if !(aheads.length() == 1) { panic("not asked ahead again as it is sent: " + aheads.join(" | ")) }
-  if !(keys.length() == 1 && aheads[0] == "ws1/st1 " + keys[0]) { panic("the send under the key asked ahead: " + aheads.join(" | ") + " / " + keys.join(" | ")) }
-  if !(seen.length() >= 4 && seen[0] == "newChat.place ws1/st1") { panic("the send asks as before: " + seen.join(" | ")) }
-  placing_all_to(seen, 1, "ws1/st2")
+  if !(keys.length() == 1 && aheads[0] == "ws1/st1 " + keys[0]) { panic("create under the key asked ahead: " + aheads.join(" | ") + " / " + keys.join(" | ")) }
+  if !(seen.contains("newChat.create ws1/st1 place")) { panic("create carries place:true: " + seen.join(" | ")) }
+}
+
+///|
+test "newchat instant send, switch clear, and disabled send button hold across 60/120/24/7 FPS" {
+  for fps in [60.0, 120.0, 24.0, 7.0] {
+    let seen : Array[String] = []
+    let (t, _) = placing_core(seen, fn(_, _, _) { false })
+    t.set_frame_period(1000.0 / fps)
+    placing_sent(t, "帧率验证")
+    if collections::arr_iter(seen).any(fn(s) { s.starts_with("newChat.place") }) {
+      panic("fps=\{fps}: must not block on newChat.place")
+    }
+    if !(seen.contains("composer.take ") && seen.contains("newChat.create ws1/st1 place") && seen.contains("chat.send ws1/st1")) {
+      panic("fps=\{fps}: missing async send sequence: " + seen.join(" | "))
+    }
+    let seen_w : Array[String] = []
+    let (tw, src_w) = placing_core(seen_w, fn(_, _, _) { false }, wide=true)
+    tw.set_frame_period(1000.0 / fps)
+    tw.drive("timeout 20000\nuntil 新建对话\ntap 新建对话\nuntil 做任何事\ntap 做任何事\ntype 帧率甲乙\n") |> ignore
+    tw.draw()
+    let ww = sfbase::writing(src_w, "new:ws1")
+    sfbase::fresh.starting.set(false)
+    sfbase::writing_starting(src_w, ww, true)
+    tw.draw()
+    sfbase::app.nav.become(sfbase::Page::Home)
+    tw.run_for(ui::move_most_ms)
+    sfbase::app.nav.become(sfbase::Page::NewChat)
+    tw.run_for(ui::move_most_ms)
+    if ww.starting.get() { panic("fps=\{fps}: page_switch_to(.NewChat) must clear stale w.starting") }
+    let failed_file = codec::Json::Object(collections::ordered_map_from_array([
+      ("id", codec::Json::String("f-bad-fps")),
+      ("name", codec::Json::String("bad.png")),
+      ("size", codec::Json::Number(12.0, Option::None)),
+      ("error", codec::Json::String("upload failed")),
+    ]))
+    sffixture::fix_composers.set("new:ws1", [failed_file])
+    (src_w.call)("composer.error", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("new:ws1")), ("error", codec::Json::String(""))])), fn(_) { })
+    tw.run_for(50.0)
+    tw.draw()
+    let btn = match tw.query(.Button, label="发送") { Some(b) => b; None => panic("fps=\{fps}: no send button") }
+    if !btn.disabled { panic("fps=\{fps}: expected disabled send button") }
+    tw.move_to(btn.rect.0 + btn.rect.2 / 2.0, btn.rect.1 + btn.rect.3 / 2.0)
+    if tw.cursor() != view::Cursor::Arrow {
+      panic("fps=\{fps}: disabled cursor expected Arrow, got " + tw.cursor().to_string())
+    }
+  }
+}
+
+///|
+test "cross-station threadMoved chat: composer send uses {station, session} without thread, stop uses {threadStation, key}, and thread RPCs/topics use threadStation" {
+  let calls : Array[Made] = []
+  let src_ref : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let outline_stations : Array[String] = []
+  let t = fake_core(calls, made=src_ref, over=fn(name, topic) {
+    if name == "prefs" && topic.value is Some(codec::Json::Object(raw)) {
+      let prefs = raw.copy()
+      prefs.set("classic", codec::Json::Object(collections::ordered_map_from_array([("stopOnEmpty", codec::Json::True)])))
+      return sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(prefs)) }
+    }
+    guard name == "chat" && topic.value is Some(codec::Json::Object(raw)) else { return topic }
+    let chat = raw.copy()
+    chat.set("key", codec::Json::String("chat-b-21"))
+    chat.set("threadMoved", codec::Json::True)
+    chat.set("threadStation", codec::Json::String("ws1/st2"))
+    chat.set("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(21.0, Option::None))])))
+    chat.set("cc", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([
+      ("thread", codec::Json::Number(99.0, Option::None)),
+      ("place", codec::Json::String("#still-fail")),
+      ("via", codec::Json::String("slack")),
+      ("on", codec::Json::False),
+    ]))]))
+    chat.set("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([
+      ("session", codec::Json::Object(collections::ordered_map_from_array([
+        ("key", codec::Json::String("chat-b-21")),
+        ("runtime", codec::Json::String("claude")),
+        ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic")), ("name", codec::Json::String("Anthropic"))]))),
+        ("agentText", codec::Json::String("Claude")),
+        ("statusText", codec::Json::String("正在运行")),
+        ("tone", codec::Json::String("info")),
+      ]))),
+      ("status", codec::Json::String("running")),
+    ]))]))
+    sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(chat)) }
+  })
+  // Enable stopOnEmpty via prefs.set so the empty composer shows the stop button.
+  let raw_src = match src_ref.v {
+    Some(s) => s
+    Option::None => panic("no source")
+  }
+  let wrap_src = sfbase::Source::{ ..raw_src, topic_read: fn(name, params) {
+    if name == "chatOutline" {
+      outline_stations.push(settings::text(Some(codec::Json::Object(params)), "station"))
+    }
+    raw_src.topic(name, params).get().snapshot()
+  } }
+  (raw_src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("classic", codec::Json::Object(collections::ordered_map_from_array([("stopOnEmpty", codec::Json::True)])))])), fn(_) { })
+  t.run_for(ui::move_most_ms)
+  // Follow-up send through real composer must carry original station + session and NO thread field.
+  t.tap_text("发消息")
+  t.type_text("follow up after move")
+  t.draw()
+  // Trigger chat.cc via real composer 抄送 button -> must target threadStation ws1/st2.
+  match t.query(.Button, label="抄送") {
+    Some(cc_btn) => {
+      t.tap(cc_btn.rect.0 + cc_btn.rect.2 / 2.0, cc_btn.rect.1 + cc_btn.rect.3 / 2.0)
+      t.run_for(ui::move_most_ms)
+      t.tap_text("#still-fail")
+      t.run_for(ui::move_most_ms)
+    }
+    Option::None => panic("expected 抄送 button in composer")
+  }
+  let ccs = named(calls, "chat.cc")
+  if ccs.length() != 1 || settings::text(Some(ccs[0].params), "station") != "ws1/st2" {
+    panic("chat.cc must target ws1/st2: " + collections::arr_map(ccs, fn(c) { c.params.stringify() }).join(", "))
+  }
+  // Trigger relay, publish preview, and outline topic through real entrypoints with ORIGINAL r (ws1/st1).
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let cv = match signals::untracked(fn() { sfbase::chat_view_now(raw_src, r) }) {
+    Some(v) => v
+    Option::None => panic("expected chat view")
+  }
+  let chat_json = signals::untracked(fn() { raw_src.topic("chat", sfbase::chat_params(r)).get().value })
+  let chat_with_share = match chat_json {
+    Some(codec::Json::Object(raw)) => {
+      let m = raw.copy()
+      m.set("publish", codec::Json::Object(collections::ordered_map_from_array([("may", codec::Json::True)])))
+      Some(codec::Json::Object(m))
+    }
+    other => other
+  }
+  let extra = sfpages::chat_extra_items(raw_src, r, chat_with_share)
+  let mut shared_img = false
+  for it in extra {
+    if it is Some(item) && item.label == sf::t("web-pages.chat.shareImage") {
+      (item.select)()
+      shared_img = true
+    }
+  }
+  if !shared_img { panic("expected shareImage item from chat_extra_items") }
+  t.run_for(ui::move_most_ms)
+  let pubs = named(calls, "chat.publishPreview")
+  if pubs.length() != 1 || settings::text(Some(pubs[0].params), "station") != "ws1/st2" {
+    panic("chat.publishPreview must target ws1/st2: " + collections::arr_map(pubs, fn(c) { c.params.stringify() }).join(", "))
+  }
+  let ws = sfbase::Workspace::{ id: "ws1", name: "WS1", emoji: "", icon: "", email: "lin@example.com" }
+  let offered = sfdesk::switcher_offered(raw_src, ws, true)
+  let mut ran_relay = false
+  for o in offered {
+    if o.id == "chat.relay" {
+      (o.run)()
+      ran_relay = true
+    }
+  }
+  if !ran_relay { panic("expected chat.relay from switcher_offered") }
+  t.run_for(ui::move_most_ms)
+  let relays = named(calls, "chat.relayPlaces")
+  if relays.length() != 1 || settings::text(Some(relays[0].params), "station") != "ws1/st2" {
+    panic("chat.relayPlaces must target ws1/st2: " + collections::arr_map(relays, fn(c) { c.params.stringify() }).join(", "))
+  }
+  let _ = wrap_src.topic("chatOutline", sfpages::outline_params(r, 21.0, station=sfbase::chat_thread_station(r, cv))).get()
+  if !outline_stations.contains("ws1/st2") || outline_stations.contains("ws1/st1") {
+    panic("chatOutline must read ws1/st2 only: " + outline_stations.join(", "))
+  }
+  // Dismiss overlays before tapping send.
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  tap_send(t)
+  t.run_for(ui::move_most_ms)
+  let sends = named(calls, "chat.send")
+  if sends.length() != 1 { panic("expected 1 chat.send, got " + sends.length().to_string()) }
+  let sp = Some(sends[0].params)
+  if settings::text(sp, "station") != "ws1/st1" || settings::text(sp, "session") != "s-c1" || settings::field(sp, "thread") is Some(_) {
+    panic("chat.send must use {station, session} without thread: " + sends[0].params.stringify())
+  }
+  // Empty composer shows stop button; clicking it sends session.stop with {threadStation, key: made_key}.
+  t.draw()
+  let stop_btn = match t.query(.Button, label=sf::t("web-pages.chat.stopTurn")) {
+    Some(b) => b
+    Option::None => panic("expected stop button when stopOnEmpty is on and agent is running")
+  }
+  let _ = stop_btn
+  match t.try_click(.Button, label=sf::t("web-pages.chat.stopTurn")) {
+    Ok(_) => ()
+    Err(e) => panic("stop click failed: " + e)
+  }
+  t.run_for(ui::move_most_ms)
+  let stops = named(calls, "session.stop")
+  if stops.length() != 1 { panic("expected 1 session.stop, got " + stops.length().to_string()) }
+  let stp = Some(stops[0].params)
+  if settings::text(stp, "station") != "ws1/st2" || settings::text(stp, "key") != "chat-b-21" {
+    panic("session.stop must carry threadStation and made key: " + stops[0].params.stringify())
+  }
+}
+
+///|
+test "cross-station threadMoved: image thumb_id matches viewer, file card reads destination download progress, leave releases threadStation, and second agent actions route to threadStation" {
+  new_run()
+  let calls : Array[(String, codec::Json)] = []
+  let leaves : Array[(String, String, Double)] = []
+  let base = sffixture::fixture("chat")
+  let dl_entry = codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("dl-b-1")),
+    ("station", codec::Json::String("ws1/st2")),
+    ("key", codec::Json::String("agent-b-2")),
+    ("name", codec::Json::String("notes.pdf")),
+    ("title", codec::Json::String("notes.pdf")),
+    ("size", codec::Json::Number(2048.0, Option::None)),
+    ("loaded", codec::Json::Number(860.0, Option::None)),
+    ("state", codec::Json::String("going")),
+    ("active", codec::Json::True),
+    ("progress", codec::Json::Number(0.42, Option::None)),
+    ("statusText", codec::Json::String("正在下载 42%")),
+    ("startedAt", codec::Json::Number(1.0, Option::None)),
+  ]))
+  let second_session = codec::Json::Object(collections::ordered_map_from_array([
+    ("key", codec::Json::String("agent-b-2")),
+    ("runtime", codec::Json::String("claude")),
+    ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic")), ("name", codec::Json::String("Anthropic"))]))),
+    ("agentText", codec::Json::String("Helper")),
+    ("statusText", codec::Json::String("正在运行")),
+    ("tone", codec::Json::String("info")),
+    ("canCompact", codec::Json::True),
+    ("canAfresh", codec::Json::True),
+  ]))
+  let img_att = codec::Json::Object(collections::ordered_map_from_array([
+    ("name", codec::Json::String("shot.png")),
+    ("path", codec::Json::String("shot.png")),
+    ("size", codec::Json::Number(1024.0, Option::None)),
+    ("width", codec::Json::Number(800.0, Option::None)),
+    ("height", codec::Json::Number(600.0, Option::None)),
+    ("owner", codec::Json::String("agent-b-2")),
+  ]))
+  let file_att = codec::Json::Object(collections::ordered_map_from_array([
+    ("name", codec::Json::String("notes.pdf")),
+    ("path", codec::Json::String("notes.pdf")),
+    ("size", codec::Json::Number(2048.0, Option::None)),
+    ("owner", codec::Json::String("agent-b-2")),
+  ]))
+  let media_msg = codec::Json::Object(collections::ordered_map_from_array([
+    ("seq", codec::Json::Number(12.0, Option::None)),
+    ("role", codec::Json::String("agent")),
+    ("by", codec::Json::Object(collections::ordered_map_from_array([
+      ("kind", codec::Json::String("agent")),
+      ("session", codec::Json::String("agent-b-2")),
+      ("agent", codec::Json::String("Helper")),
+    ]))),
+    ("text", codec::Json::String("附件来了")),
+    ("attachments", codec::Json::Array([img_att, file_att])),
+  ]))
+  let over = fn(name : String, topic : sfbase::Topic) -> sfbase::Topic {
+    if name == "downloads" {
+      let d = collections::ordered_map_from_array([("downloads", codec::Json::Array([dl_entry])), ("keeping", codec::Json::Array([]))])
+      return sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(d)) }
+    }
+    if name == "prefs" && topic.value is Some(codec::Json::Object(raw)) {
+      let prefs = raw.copy()
+      prefs.set("classic", codec::Json::Object(collections::ordered_map_from_array([("workingStop", codec::Json::True)])))
+      return sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(prefs)) }
+    }
+    guard name == "chat" && topic.value is Some(codec::Json::Object(raw)) else { return topic }
+    let chat = raw.copy()
+    chat.set("key", codec::Json::String("chat-b-21"))
+    chat.set("threadMoved", codec::Json::True)
+    chat.set("threadStation", codec::Json::String("ws1/st2"))
+    chat.set("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(21.0, Option::None))])))
+    chat.set("cacheCold", codec::Json::Object(collections::ordered_map_from_array([
+      ("session", codec::Json::String("agent-b-2")),
+      ("status", codec::Json::String("缓存已失效")),
+      ("detail", codec::Json::String("请选择")),
+      ("afresh", codec::Json::False),
+    ])))
+    let agents = [
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("session", codec::Json::Object(collections::ordered_map_from_array([
+          ("key", codec::Json::String("chat-b-21")),
+          ("runtime", codec::Json::String("claude")),
+          ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic")), ("name", codec::Json::String("Anthropic"))]))),
+          ("agentText", codec::Json::String("Claude")),
+          ("statusText", codec::Json::String("空闲")),
+          ("tone", codec::Json::String("idle")),
+        ]))),
+        ("status", codec::Json::String("idle")),
+      ])),
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("session", second_session),
+        ("status", codec::Json::String("running")),
+      ])),
+    ]
+    chat.set("agents", codec::Json::Array(agents))
+    let msgs = settings::items(Some(codec::Json::Object(raw)), "messages").copy()
+    msgs.push(media_msg)
+    chat.set("messages", codec::Json::Array(msgs))
+    sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(chat)) }
+  }
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    call: fn(name, params, done) {
+      calls.push((name, params))
+      if name == "draft.get" || name == "session.warm" || name == "client.focus" || name == "chat.place" {
+        done(Ok(codec::Json::Object(collections::ordered_map_new())))
+      } else {
+        (base.call)(name, params, done)
+      }
+    },
+    topic_read: fn(name, params) {
+      over(name, base.topic(name, params).get().snapshot())
+    },
+    leave: fn(name, params, kind) {
+      leaves.push((name, settings::text(Some(codec::Json::Object(params)), "station"), settings::number(Some(codec::Json::Object(params)), "thread")))
+      (base.leave)(name, params, kind)
+    },
+  }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "跨站验证", station_name: "Willow" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/newchat_place_wbtest_test.pion@r4")
+  t.run_for(ui::move_most_ms)
+  // P1+P2-1: file card reads download progress from destination station ws1/st2.
+  if t.find("正在下载 42%") is Option::None {
+    panic("expected file card download progress from ws1/st2")
+  }
+  // P1: clicking image opens viewer on ws1/st2 with matching thumb_id (shared flight starts).
+  let img_label = sf::t("web-main.file.view", args=[("name", "shot.png")])
+  match t.try_click(.Button, label=img_label) {
+    Ok(_) => ()
+    Err(e) => panic("click image attachment failed: " + e)
+  }
+  let vw = match sfbase::viewer.get() {
+    Some(v) => v
+    Option::None => panic("expected viewer open after tapping shot.png")
+  }
+  if vw.station != "ws1/st2" { panic("viewer.station expected ws1/st2, got " + vw.station) }
+  if !vw.thumb_id().contains("ws1/st2/agent-b-2/shot.png") {
+    panic("viewer.thumb_id expected ws1/st2/agent-b-2/shot.png, got " + vw.thumb_id())
+  }
+  if t.flight_of(vw.thumb_id()) is Option::None {
+    panic("expected shared flight from matching message thumbnail id: " + vw.thumb_id())
+  }
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  // P2-4: second agent actions (agent_stop, switcher chat.stop, open_context_actions compact, cacheCold session.settings) all hit ws1/st2.
+  sfpages::agent_stop(src, r, "agent-b-2")
+  t.run_for(ui::move_most_ms)
+  let ws = sfbase::Workspace::{ id: "ws1", name: "WS1", emoji: "", icon: "", email: "lin@example.com" }
+  for o in sfdesk::switcher_offered(src, ws, true) {
+    if o.id == "chat.stop" {
+      (o.run)()
+    }
+  }
+  t.run_for(ui::move_most_ms)
+  sfpages::open_context_actions(src, r, "agent-b-2", Some(second_session), .At(100.0, 100.0, 40.0, 24.0))
+  t.run_for(ui::move_most_ms)
+  t.tap_text(sf::t("web-pages.chat.compact"))
+  t.run_for(ui::move_most_ms)
+  // Trigger cacheCold session.settings -> ws1/st2.
+  t.tap_text(sf::t("web-main.chat.goOn"))
+  t.run_for(ui::move_most_ms)
+  t.tap_text(sf::t("web-main.chat.afresh"))
+  t.run_for(ui::move_most_ms)
+  let mut stop_st2 = 0
+  let mut compact_st2 = 0
+  let mut settings_st2 = 0
+  for item in calls {
+    let (cname, cparams) = item
+    let cp = Some(cparams)
+    if cname == "session.stop" && settings::text(cp, "key") == "agent-b-2" {
+      if settings::text(cp, "station") != "ws1/st2" { panic("session.stop for agent-b-2 must target ws1/st2: " + cparams.stringify()) }
+      stop_st2 += 1
+    } else if cname == "session.compact" && settings::text(cp, "key") == "agent-b-2" {
+      if settings::text(cp, "station") != "ws1/st2" { panic("session.compact for agent-b-2 must target ws1/st2: " + cparams.stringify()) }
+      compact_st2 += 1
+    } else if cname == "session.settings" && settings::text(cp, "key") == "agent-b-2" {
+      if settings::text(cp, "station") != "ws1/st2" { panic("session.settings for agent-b-2 must target ws1/st2: " + cparams.stringify()) }
+      settings_st2 += 1
+    }
+  }
+  if stop_st2 < 2 { panic("expected >=2 session.stop calls for agent-b-2 on ws1/st2, got " + stop_st2.to_string()) }
+  if compact_st2 != 1 { panic("expected 1 session.compact call for agent-b-2 on ws1/st2, got " + compact_st2.to_string()) }
+  if settings_st2 != 1 { panic("expected 1 session.settings call for agent-b-2 on ws1/st2, got " + settings_st2.to_string()) }
+  // P2-2: open chatLetters + verify imageNear recorded on ws1/st2, then leave chat and verify both leave on ws1/st2.
+  open_letters(src, r, 21.0)
+  t.run_for(ui::move_most_ms)
+  chat_left(src, r)
+  let mut left_letters_st2 = false
+  let mut left_near_st2 = false
+  for item in leaves {
+    let (lname, lst, lth) = item
+    if lname == "chatLetters" && lst == "ws1/st2" && lth == 21.0 { left_letters_st2 = true }
+    if lname == "imageNear" && lst == "ws1/st2" { left_near_st2 = true }
+  }
+  if !left_letters_st2 { panic("chat_left must leave chatLetters on ws1/st2") }
+  if !left_near_st2 { panic("chat_left must leave imageNear on ws1/st2") }
+}
+
+///|
+test "cross-station threadMoved: live progress and desktop/phone history subscribe to and release threadStation" {
+  let live_for = fn(st : String) -> Option[codec::Json] {
+    if st == "ws1/st2" {
+      Some(codec::Json::Object(collections::ordered_map_from_array([
+        ("activity", codec::Json::Object(collections::ordered_map_from_array([
+          ("now", codec::Json::Object(collections::ordered_map_from_array([
+            ("key", codec::Json::String("step-b")),
+            ("text", codec::Json::String("正在运行目标机步骤-B")),
+            ("important", codec::Json::False),
+          ]))),
+        ]))),
+      ])))
+    } else {
+      Some(codec::Json::Object(collections::ordered_map_new()))
+    }
+  }
+  let history_for = fn(st : String) -> Option[codec::Json] {
+    if st == "ws1/st2" {
+      let item = codec::Json::Object(collections::ordered_map_from_array([
+        ("key", codec::Json::String("hb-1")),
+        ("entries", codec::Json::Array([codec::Json::Number(1.0, Option::None), codec::Json::Number(2.0, Option::None)])),
+        ("body", codec::Json::Object(collections::ordered_map_from_array([
+          ("kind", codec::Json::String("text")),
+          ("content", codec::Json::Object(collections::ordered_map_from_array([
+            ("text", codec::Json::String("目标机器历史步骤-B")),
+            ("line", codec::Json::String("目标机器历史步骤-B")),
+            ("subagent", codec::Json::False),
+          ]))),
+        ]))),
+      ]))
+      Some(codec::Json::Object(collections::ordered_map_from_array([
+        ("items", codec::Json::Array([item])),
+        ("live", codec::Json::Array([])),
+        ("usage", codec::Json::Array([])),
+        ("edge", codec::Json::String("")),
+        ("empty", codec::Json::False),
+        ("loaded", codec::Json::True),
+        ("more", codec::Json::False),
+      ])))
+    } else {
+      Some(codec::Json::Object(collections::ordered_map_from_array([
+        ("items", codec::Json::Array([])),
+        ("live", codec::Json::Array([])),
+        ("usage", codec::Json::Array([])),
+        ("edge", codec::Json::String("")),
+        ("empty", codec::Json::True),
+        ("loaded", codec::Json::True),
+        ("more", codec::Json::False),
+      ])))
+    }
+  }
+  let make_src = fn(live_stations : Array[String], history_stations : Array[String], history_leaves : Array[String], tabs_open : signals::Signal[Bool]) -> sfbase::Source {
+    let base = sffixture::fixture("chat")
+    sfbase::Source::{
+      ..base,
+      call: fn(name, params, done) {
+        if name == "chat.tabs.open" {
+          if settings::text(Some(params), "tab") == "agent-b-2" {
+            tabs_open.set(true)
+          }
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        } else if name == "draft.get" || name == "session.warm" || name == "client.focus" || name == "chat.place" {
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        } else {
+          (base.call)(name, params, done)
+        }
+      },
+      topic_read: fn(name, params) {
+        let st = settings::text(Some(codec::Json::Object(params)), "station")
+        if name == "live" {
+          live_stations.push(st)
+          return sfbase::Topic::{ value: live_for(st), error: Option::None, version: 1 }
+        }
+        if name == "history" {
+          history_stations.push(st)
+          return sfbase::Topic::{ value: history_for(st), error: Option::None, version: 1 }
+        }
+        let snap = base.topic(name, params).get().snapshot()
+        guard name == "chat" && snap.value is Some(codec::Json::Object(raw)) else { return snap }
+        let chat = raw.copy()
+        chat.set("key", codec::Json::String("chat-b-21"))
+        chat.set("threadMoved", codec::Json::True)
+        chat.set("threadStation", codec::Json::String("ws1/st2"))
+        chat.set("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(21.0, Option::None))])))
+        if tabs_open.get() {
+          chat.set("tabs", codec::Json::Object(collections::ordered_map_from_array([
+            ("open", codec::Json::Array([codec::Json::String("agent-b-2")])),
+            ("shown", codec::Json::String("agent-b-2")),
+          ])))
+        }
+        chat.set("agents", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("session", codec::Json::Object(collections::ordered_map_from_array([
+              ("key", codec::Json::String("agent-b-2")),
+              ("runtime", codec::Json::String("claude")),
+              ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic")), ("name", codec::Json::String("Anthropic"))]))),
+              ("agentText", codec::Json::String("Helper")),
+              ("statusText", codec::Json::String("正在运行")),
+              ("tone", codec::Json::String("info")),
+            ]))),
+            ("status", codec::Json::String("running")),
+          ])),
+        ]))
+        sfbase::Topic::{ ..snap, value: Some(codec::Json::Object(chat)) }
+      },
+      leave: fn(name, params, kind) {
+        if name == "history" {
+          history_leaves.push(settings::text(Some(codec::Json::Object(params)), "station"))
+        }
+        (base.leave)(name, params, kind)
+      },
+    }
+  }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "跨站进度与历史", station_name: "Willow" }
+  // Part 1 & 2: Wide desktop live working row + desktop side panel history.
+  new_run()
+  let live_st_w : Array[String] = []
+  let hist_st_w : Array[String] = []
+  let hist_lv_w : Array[String] = []
+  let tabs_w = signals::signal(false)
+  let src_w = make_src(live_st_w, hist_st_w, hist_lv_w, tabs_w)
+  sfbase::open_chat(r)
+  let tw = ui::Tester::new(fn(c) { view(c, src_w) }, tree=app_tree(src_w), w=1280.0, h=800.0, platform=0, loc="src/sfapp/newchat_place_wbtest_test.pion@r5-wide")
+  tw.run_for(ui::move_most_ms)
+  if tw.find("正在运行目标机步骤-B") is Option::None {
+    panic("working row must show live step from ws1/st2; live_stations=" + live_st_w.join(","))
+  }
+  if !live_st_w.contains("ws1/st2") || live_st_w.contains("ws1/st1") {
+    panic("live must subscribe to ws1/st2 only, got: " + live_st_w.join(","))
+  }
+  sfbase::open_page(.History(r, "agent-b-2", Option::None))
+  tw.run_for(ui::move_most_ms)
+  if tw.find("目标机器历史步骤-B") is Option::None {
+    panic("desktop side history must show step from ws1/st2; history_stations=" + hist_st_w.join(","))
+  }
+  if !hist_st_w.contains("ws1/st2") || hist_st_w.contains("ws1/st1") {
+    panic("desktop history must subscribe to ws1/st2 only, got: " + hist_st_w.join(","))
+  }
+  // Part 3: Phone history page subscribe + release.
+  new_run()
+  let live_st_m : Array[String] = []
+  let hist_st_m : Array[String] = []
+  let hist_lv_m : Array[String] = []
+  let tabs_m = signals::signal(false)
+  let src_m = make_src(live_st_m, hist_st_m, hist_lv_m, tabs_m)
+  sfbase::open_chat(r)
+  let tm = ui::Tester::new(fn(c) { view(c, src_m) }, tree=app_tree(src_m), w=390.0, h=844.0, platform=2, loc="src/sfapp/newchat_place_wbtest_test.pion@r5-phone")
+  tm.run_for(ui::move_most_ms)
+  sfbase::open_page(.History(r, "agent-b-2", Option::None))
+  tm.run_for(ui::move_most_ms)
+  if tm.find("目标机器历史步骤-B") is Option::None {
+    panic("phone history page must show step from ws1/st2; history_stations=" + hist_st_m.join(","))
+  }
+  if !hist_st_m.contains("ws1/st2") || hist_st_m.contains("ws1/st1") {
+    panic("phone history must subscribe to ws1/st2 only, got: " + hist_st_m.join(","))
+  }
+  history_left(src_m, r, "agent-b-2")
+  if !hist_lv_m.contains("ws1/st2") || hist_lv_m.contains("ws1/st1") {
+    panic("history_left must release ws1/st2 only, got: " + hist_lv_m.join(","))
+  }
+}
+
+///|
+test "cross-station threadMoved: strict trap source rejects any unwhitelisted ws1/st1 topic/call/leave across desktop and phone flows" {
+  let trap_check = fn(kind : String, name : String, params : codec::Json) -> Unit {
+    let p = Some(params)
+    let st = settings::text(p, "station")
+    if st != "ws1/st1" { return }
+    let sess = settings::text(p, "session")
+    let chat_k = settings::text(p, "chat")
+    let key = settings::text(p, "key")
+    let is_chat_ref = sess == "s-c1" || chat_k == "ws1/st1:s-c1" || key == "s-c1"
+    let allowed = match kind {
+      "topic_read" =>
+      match name {
+        "chat" | "chatRow" | "chatJobs" | "chatFeedback" | "chatWatch" | "chatGpus" | "chatSubchats" => is_chat_ref
+        "draft" | "composer" => true
+        "prefs" | "workspaces" | "stations" | "downloads" | "profiles" | "accounts" | "features" | "me" | "attention" | "updates" | "changelog" | "folders" | "chats" | "shortcuts" | "settings" | "hub" | "rigs" | "phones" | "plugins" | "vault" | "secrets" | "skills" | "usage" | "quota" | "notices" | "recent" | "search" | "drive" => true
+        _ => false
+      }
+      "leave" =>
+      match name {
+        "chat" | "chatRow" | "chatJobs" | "chatFeedback" | "chatWatch" | "chatGpus" | "chatSubchats" => is_chat_ref
+        "imageNear" => true
+        "draft" | "composer" => true
+        "prefs" | "workspaces" | "stations" | "downloads" | "profiles" | "accounts" | "features" | "me" | "attention" | "updates" | "changelog" | "folders" | "chats" | "shortcuts" | "settings" | "hub" | "rigs" | "phones" | "plugins" | "vault" | "secrets" | "skills" | "usage" | "quota" | "notices" | "recent" | "search" | "drive" => true
+        _ => false
+      }
+      "call" =>
+      if name.starts_with("draft.") || name.starts_with("composer.") || name.starts_with("chat.tabs.") || name == "client.focus" || name == "session.warm" {
+        true
+      } else if (name == "chat.send" || name == "chat.archive" || name == "chat.rename") && sess == "s-c1" && settings::field(p, "thread") is Option::None {
+        true
+      } else {
+        false
+      }
+      _ => false
+    }
+    if !allowed {
+      panic("unexpected ws1/st1 request: " + kind + " " + name + " " + params.stringify())
+    }
+  }
+  let make_trap_src = fn(chat_loaded : signals::Signal[Bool], tabs_state : signals::Signal[(Array[String], String)], st2_calls : Array[(String, String)], st2_topics : Array[(String, String)], st2_leaves : Array[(String, String)]) -> sfbase::Source {
+    let base = sffixture::fixture("chat")
+    let job_web = sffixture::fix_job("j-web")
+    let job_ci = sffixture::fix_job("j-ci")
+    let jobs_json = codec::Json::Object(collections::ordered_map_from_array([
+      ("jobs", codec::Json::Array([job_web, job_ci])),
+      ("servicesNote", codec::Json::String("1 个在线")),
+      ("jobsNote", codec::Json::String("1 个在盯着")),
+      ("allText", codec::Json::String("全部 2 个")),
+    ]))
+    let rig_msg = codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(12.0, Option::None)),
+      ("role", codec::Json::String("agent")),
+      ("text", codec::Json::String("申请设备")),
+      ("card", codec::Json::Object(collections::ordered_map_from_array([
+        ("type", codec::Json::String("rig")),
+        ("assignee", codec::Json::String("lin@example.com")),
+        ("rigAsk", codec::Json::Object(collections::ordered_map_from_array([
+          ("request", codec::Json::String("rig-r1")),
+          ("rig", codec::Json::String("rig-1")),
+          ("name", codec::Json::String("测试机")),
+          ("reason", codec::Json::String("跑验证")),
+          ("session", codec::Json::String("chat-b-21")),
+          ("chat", codec::Json::String("ws1/st2:chat-b-21")),
+          ("station", codec::Json::String("ws1/st2")),
+        ]))),
+      ]))),
+    ]))
+    let phone_msg = codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(13.0, Option::None)),
+      ("role", codec::Json::String("agent")),
+      ("text", codec::Json::String("申请手机")),
+      ("card", codec::Json::Object(collections::ordered_map_from_array([
+        ("type", codec::Json::String("phone")),
+        ("assignee", codec::Json::String("lin@example.com")),
+        ("phoneAsk", codec::Json::Object(collections::ordered_map_from_array([
+          ("request", codec::Json::String("ph-r1")),
+          ("reason", codec::Json::String("连手机")),
+          ("lasts", codec::Json::String("1 小时")),
+        ]))),
+      ]))),
+    ]))
+    let enroll_msg = codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(14.0, Option::None)),
+      ("role", codec::Json::String("agent")),
+      ("text", codec::Json::String("申请接入机器")),
+      ("card", codec::Json::Object(collections::ordered_map_from_array([
+        ("type", codec::Json::String("enroll")),
+        ("assignee", codec::Json::String("lin@example.com")),
+        ("enrollAsk", codec::Json::Object(collections::ordered_map_from_array([
+          ("request", codec::Json::String("en-r1")),
+          ("ws", codec::Json::String("ws1")),
+          ("name", codec::Json::String("NewBox")),
+          ("mode", codec::Json::String("full")),
+          ("reason", codec::Json::String("扩容")),
+        ]))),
+      ]))),
+    ]))
+    let signin_msg = codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(15.0, Option::None)),
+      ("role", codec::Json::String("agent")),
+      ("text", codec::Json::String("要登录 github.com")),
+      ("card", codec::Json::Object(collections::ordered_map_from_array([
+        ("type", codec::Json::String("options")),
+        ("assignee", codec::Json::String("lin@example.com")),
+        ("signinAsk", codec::Json::Object(collections::ordered_map_from_array([
+          ("id", codec::Json::String("g-trap-1")),
+          ("site", codec::Json::String("github.com")),
+          ("reason", codec::Json::String("登录查看日志")),
+          ("screen", codec::Json::String("browser:T1")),
+          ("status", codec::Json::String("code")),
+        ]))),
+      ]))),
+    ]))
+    let notice_msg = codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(16.0, Option::None)),
+      ("thread", codec::Json::Number(21.0, Option::None)),
+      ("ts", codec::Json::String("ts-notice-16")),
+      ("authorKind", codec::Json::String("ember")),
+      ("system", codec::Json::True),
+      ("text", codec::Json::String("需要更新 Claude CLI")),
+      ("notice", codec::Json::Object(collections::ordered_map_from_array([
+        ("failed", codec::Json::False),
+        ("words", codec::Json::String("需要更新 Claude CLI")),
+        ("software", codec::Json::Object(collections::ordered_map_from_array([
+          ("runtime", codec::Json::String("claude")),
+          ("kind", codec::Json::String("update")),
+          ("action", codec::Json::String("更新运行时")),
+        ]))),
+      ]))),
+    ]))
+    sfbase::Source::{
+      ..base,
+      call: fn(name, params, done) {
+        trap_check("call", name, params)
+        let st = settings::text(Some(params), "station")
+        if st == "ws1/st2" { st2_calls.push((name, st)) }
+        if name == "chat.tabs.open" {
+          let t = settings::text(Some(params), "tab")
+          let (cur, _) = tabs_state.untracked()
+          let next = cur.copy()
+          if !next.contains(t) { next.push(t) }
+          tabs_state.set((next, t))
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        } else if name == "chat.tabs.close" {
+          let t = settings::text(Some(params), "tab")
+          let (cur, front) = tabs_state.untracked()
+          let next = collections::arr_filter(cur, fn(x) { x != t })
+          let nf = if front == t { collections::arr_get(next, 0).unwrap_or("") } else { front }
+          tabs_state.set((next, nf))
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        } else if name == "draft.get" || name == "session.warm" || name == "client.focus" || name == "chat.place" || name == "job.stop" || name == "rig.decide" || name == "adb.decide" || name == "station.decideEnroll" || name == "signin.fill" || name == "signin.deny" || name == "software.update" {
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        } else {
+          (base.call)(name, params, done)
+        }
+      },
+      topic_read: fn(name, params) {
+        let pjson = codec::Json::Object(params)
+        trap_check("topic_read", name, pjson)
+        let st = settings::text(Some(pjson), "station")
+        if st == "ws1/st2" { st2_topics.push((name, st)) }
+        if name == "chatJobs" {
+          return sfbase::Topic::{ value: Some(jobs_json), error: Option::None, version: 1 }
+        }
+        if name == "job" {
+          let id = settings::text(Some(pjson), "id")
+          return sfbase::Topic::{ value: Some(if id == "j-web" { job_web } else { job_ci }), error: Option::None, version: 1 }
+        }
+        if name == "screens" {
+          return sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([
+            ("screens", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([
+              ("id", codec::Json::String("display:0")),
+              ("title", codec::Json::String("Display")),
+              ("kind", codec::Json::String("display")),
+            ]))])),
+            ("browser", codec::Json::True),
+            ("control", codec::Json::True),
+          ]))), error: Option::None, version: 1 }
+        }
+        if name == "terminals" {
+          return sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([
+            ("open", codec::Json::True),
+            ("terminals", codec::Json::Array([])),
+          ]))), error: Option::None, version: 1 }
+        }
+        if name == "stations" {
+          return sfbase::Topic::{ value: Some(codec::Json::Array([
+            codec::Json::Object(collections::ordered_map_from_array([
+              ("station", codec::Json::String("ws1/st2")),
+              ("name", codec::Json::String("Oak")),
+              ("online", codec::Json::True),
+              ("overview", codec::Json::Object(collections::ordered_map_from_array([
+                ("drive", codec::Json::Object(collections::ordered_map_from_array([
+                  ("anywhere", codec::Json::True),
+                  ("roots", codec::Json::Array([])),
+                ]))),
+              ]))),
+            ])),
+          ])), error: Option::None, version: 1 }
+        }
+        if name == "live" {
+          return sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([
+            ("activity", codec::Json::Object(collections::ordered_map_from_array([
+              ("now", codec::Json::Object(collections::ordered_map_from_array([
+                ("key", codec::Json::String("k-b")),
+                ("text", codec::Json::String("Trap步骤-B")),
+              ]))),
+            ]))),
+          ]))), error: Option::None, version: 1 }
+        }
+        if name == "history" {
+          return sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([
+            ("items", codec::Json::Array([])),
+            ("live", codec::Json::Array([])),
+            ("usage", codec::Json::Array([])),
+            ("edge", codec::Json::String("")),
+            ("empty", codec::Json::True),
+            ("loaded", codec::Json::True),
+            ("more", codec::Json::False),
+          ]))), error: Option::None, version: 1 }
+        }
+        let snap = base.topic(name, params).get().snapshot()
+        guard name == "chat" else { return snap }
+        if !chat_loaded.get() {
+          return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+        }
+        guard snap.value is Some(codec::Json::Object(raw)) else { return snap }
+        let chat = raw.copy()
+        chat.set("key", codec::Json::String("chat-b-21"))
+        chat.set("threadMoved", codec::Json::True)
+        chat.set("threadStation", codec::Json::String("ws1/st2"))
+        chat.set("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(21.0, Option::None))])))
+        chat.set("canTerminal", codec::Json::True)
+        chat.set("canBrowser", codec::Json::True)
+        chat.set("screens", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([
+          ("id", codec::Json::String("display:0")),
+          ("title", codec::Json::String("Display")),
+          ("kind", codec::Json::String("display")),
+        ]))]))
+        let (open_tabs, front_tab) = tabs_state.get()
+        if !open_tabs.is_empty() {
+          chat.set("tabs", codec::Json::Object(collections::ordered_map_from_array([
+            ("open", codec::Json::Array(collections::arr_map(open_tabs, fn(s) { codec::Json::String(s) }))),
+            ("shown", codec::Json::String(front_tab)),
+          ])))
+        }
+        chat.set("agents", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("session", codec::Json::Object(collections::ordered_map_from_array([
+              ("key", codec::Json::String("chat-b-21")),
+              ("runtime", codec::Json::String("claude")),
+              ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic")), ("name", codec::Json::String("Anthropic"))]))),
+              ("agentText", codec::Json::String("Claude")),
+              ("statusText", codec::Json::String("正在运行")),
+              ("tone", codec::Json::String("info")),
+              ("workspace", codec::Json::String("/work")),
+            ]))),
+            ("status", codec::Json::String("running")),
+          ])),
+        ]))
+        let msgs = settings::items(Some(codec::Json::Object(raw)), "messages").copy()
+        msgs.push(rig_msg)
+        msgs.push(phone_msg)
+        msgs.push(enroll_msg)
+        msgs.push(signin_msg)
+        msgs.push(notice_msg)
+        chat.set("messages", codec::Json::Array(msgs))
+        sfbase::Topic::{ ..snap, value: Some(codec::Json::Object(chat)) }
+      },
+      leave: fn(name, params, kind) {
+        let pjson = codec::Json::Object(params)
+        trap_check("leave", name, pjson)
+        let st = settings::text(Some(pjson), "station")
+        if st == "ws1/st2" { st2_leaves.push((name, st)) }
+        (base.leave)(name, params, kind)
+      },
+    }
+  }
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Trap测试", station_name: "Willow" }
+  let ws = sfbase::Workspace::{ id: "ws1", name: "WS1", emoji: "", icon: "", email: "lin@example.com" }
+  // Desktop flow under strict trap source.
+  new_run()
+  let d_loaded = signals::signal(true)
+  let d_tabs : signals::Signal[(Array[String], String)] = signals::signal(([], ""))
+  let d_calls : Array[(String, String)] = []
+  let d_topics : Array[(String, String)] = []
+  let d_leaves : Array[(String, String)] = []
+  let d_src = make_trap_src(d_loaded, d_tabs, d_calls, d_topics, d_leaves)
+  sfbase::open_chat(r)
+  let td = ui::Tester::new(fn(c) { view(c, d_src) }, tree=app_tree(d_src), w=1280.0, h=960.0, platform=0, loc="src/sfapp/newchat_place_wbtest_test.pion@r6-desk")
+  td.run_for(ui::move_most_ms)
+  // Desktop actionable notice card (`notice_card_node`): software update button must target ws1/st2.
+  match td.try_click(.Button, label="更新运行时") {
+    Ok(_) => ()
+    Err(e) => panic("notice_card_node software update button not found/clickable: " + e)
+  }
+  td.run_for(ui::move_most_ms)
+  if !collections::arr_iter(d_calls).any(fn(x) { x.0 == "software.update" && x.1 == "ws1/st2" }) {
+    panic("desktop notice_card_node software.update must target ws1/st2; d_calls=" + collections::arr_map(d_calls, fn(x) { x.0 + "@" + x.1 }).join(","))
+  }
+  // Desktop signin card: fill code + submit -> signin.fill on ws1/st2, then scroll up slightly and cancel -> signin.deny on ws1/st2.
+  let code_ph = sf::t("android-misc.signin.codeField")
+  match td.find_last(code_ph) {
+    Some((x, y)) => td.tap(x, y)
+    Option::None => panic("signin codeField not found: " + code_ph)
+  }
+  td.type_text("123456")
+  td.run_for(ui::move_most_ms)
+  let send_label = sf::t("android-misc.signin.codeSend")
+  match td.query(.Button, label=send_label) {
+    Some(b) if b.disabled => panic("signin submit button still disabled after typing; ime=" + td.ime().1)
+    Some(_) => ()
+    Option::None => panic("signin submit button not found: " + send_label)
+  }
+  match td.try_click(.Button, label=send_label) {
+    Ok(_) => ()
+    Err(e) => panic("signin submit button not found/clickable: " + e)
+  }
+  td.run_for(ui::move_most_ms)
+  if !collections::arr_iter(d_calls).any(fn(x) { x.0 == "signin.fill" && x.1 == "ws1/st2" }) {
+    panic("desktop signin.fill must target ws1/st2; d_calls=" + collections::arr_map(d_calls, fn(x) { x.0 + "@" + x.1 }).join(","))
+  }
+  let cancel_label = if sf::comma_look_now() { sf::t("common.cancel") } else { sf::t("android-misc.signin.cancel") }
+  match td.try_click(.Button, label=cancel_label) {
+    Ok(_) => ()
+    Err(e) => panic("signin cancel button not found/clickable: " + e)
+  }
+  td.run_for(ui::move_most_ms)
+  if !collections::arr_iter(d_calls).any(fn(x) { x.0 == "signin.deny" && x.1 == "ws1/st2" }) {
+    panic("desktop signin.deny must target ws1/st2; d_calls=" + collections::arr_map(d_calls, fn(x) { x.0 + "@" + x.1 }).join(","))
+  }
+  // Desktop jobs & service tab open/fullscreen/close.
+  sfdesk::side_tab_open(d_src, r, "jobs")
+  td.run_for(ui::move_most_ms)
+  sfdesk::side_tab_open(d_src, r, "service:j-web")
+  td.run_for(ui::move_most_ms)
+  if !collections::arr_iter(d_topics).any(fn(x) { x.0 == "job" && x.1 == "ws1/st2" }) {
+    panic("desktop service tab must read job topic on ws1/st2")
+  }
+  sfbase::tab_full_open(r, "service:j-web", station="ws1/st2")
+  td.run_for(ui::move_most_ms)
+  match sfbase::tab_full.untracked() {
+    Some(full) => if sfbase::tab_full_station_of(full) != "ws1/st2" { panic("tab_full_station_of expected ws1/st2") }
+    Option::None => panic("expected tab_full open for service:j-web")
+  }
+  sfbase::tab_full_close()
+  td.run_for(ui::move_most_ms)
+  sfdesk::side_change(d_src, r, "close", Some("service:j-web"))
+  td.run_for(ui::move_most_ms)
+  // Desktop switcher & remote entrypoints.
+  let offered = sfdesk::switcher_offered(d_src, ws, true)
+  for o in offered {
+    if o.id == "chat.screen" || o.id == "chat.terminal" || o.id == "chat.browser" || o.id == "chat.relay" {
+      (o.run)()
+      td.run_for(ui::move_most_ms)
+    }
+  }
+  if let Some(cv) = signals::untracked(fn() { sfbase::chat_view_now(d_src, r) }) {
+    sfbase::chat_remote_first(sfbase::chat_remote_ref(r, cv), cv.screens, cv.can_terminal(), src=Some(d_src))
+    td.run_for(ui::move_most_ms)
+    sfbase::chat_remote_open(d_src, r, cv, from=.At(100.0, 100.0, 40.0, 24.0))
+    td.run_for(ui::move_most_ms)
+    sfbase::chat_screens_open(sfbase::chat_remote_ref(r, cv), cv.screens, from=.At(100.0, 100.0, 40.0, 24.0))
+    td.run_for(ui::move_most_ms)
+  }
+  // Phone flow under strict trap source (including P2-1 history_station_of None -> Some).
+  new_run()
+  let m_loaded = signals::signal(false)
+  let m_tabs : signals::Signal[(Array[String], String)] = signals::signal(([], ""))
+  let m_calls : Array[(String, String)] = []
+  let m_topics : Array[(String, String)] = []
+  let m_leaves : Array[(String, String)] = []
+  let m_src = make_trap_src(m_loaded, m_tabs, m_calls, m_topics, m_leaves)
+  // P2-1: while chat view is None, history_station_of must return r.station WITHOUT caching.
+  let before_st = history_station_of(m_src, r, "chat-b-21")
+  if before_st != "ws1/st1" { panic("history_station_of before load expected ws1/st1, got " + before_st) }
+  m_loaded.set(true)
+  sfbase::open_chat(r)
+  let tm = ui::Tester::new(fn(c) { view(c, m_src) }, tree=app_tree(m_src), w=390.0, h=844.0, platform=2, loc="src/sfapp/newchat_place_wbtest_test.pion@r6-phone")
+  tm.run_for(ui::move_most_ms)
+  let after_st = history_station_of(m_src, r, "chat-b-21")
+  if after_st != "ws1/st2" { panic("history_station_of after load must resolve ws1/st2 (not cached ws1/st1), got " + after_st) }
+  // Phone jobs + service push + job detail + stop.
+  let job_web_json = sffixture::fix_job("j-web")
+  job_press(m_src, r, Some(job_web_json), fn() { })
+  tm.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    sfbase::Page::Service(st, id) => if st != "ws1/st2" || id != "j-web" { panic("job_press must push Service(ws1/st2, j-web), got " + st + "/" + id) }
+    _ => panic("job_press must push Page::Service")
+  }
+  sfbase::app.nav.pop()
+  tm.run_for(ui::move_most_ms)
+  open_job(m_src, r, "j-ci")
+  tm.run_for(ui::move_most_ms)
+  match tm.try_click(.Button, label=sfbase::tr("android-misc.jobs.stop")) {
+    Ok(_) => ()
+    Err(e) => panic("open_job stop button not found/clickable: " + e)
+  }
+  tm.run_for(ui::move_most_ms)
+  if !collections::arr_iter(m_calls).any(fn(x) { x.0 == "job.stop" && x.1 == "ws1/st2" }) {
+    panic("phone job.stop must target ws1/st2")
+  }
+  // Phone info sheet + files row click must push Drive(ws1/st2).
+  open_info(m_src, r)
+  tm.run_for(ui::move_most_ms)
+  match tm.try_click(.Button, label=sfbase::tr("web-pages.chat.files")) {
+    Ok(_) => {
+      tm.run_for(ui::move_most_ms)
+      match sfbase::app.nav.top() {
+        sfbase::Page::Drive(d) => if d.station != "ws1/st2" { panic("info files must open Drive on ws1/st2, got " + d.station) }
+        _ => panic("info files must push Page::Drive")
+      }
+      sfbase::app.nav.pop()
+      tm.run_for(ui::move_most_ms)
+    }
+    Err(e) => panic("open_info files row not found/clickable: " + e)
+  }
+  tm.key(ui::key_escape)
+  tm.run_for(ui::move_most_ms)
+  // Phone agent sheet + workspace dir row click must push Drive(ws1/st2, /work).
+  open_agent(m_src, r, "chat-b-21")
+  tm.run_for(ui::move_most_ms)
+  match tm.try_click(.Button, label=sfbase::tr("web-main.skillMenu.source.session") + " /work") {
+    Ok(_) => {
+      tm.run_for(ui::move_most_ms)
+      match sfbase::app.nav.top() {
+        sfbase::Page::Drive(d) => if d.station != "ws1/st2" || d.root != Some("/work") { panic("agent workspace must open Drive on ws1/st2 /work, got " + d.station) }
+        _ => panic("agent workspace must push Page::Drive")
+      }
+      sfbase::app.nav.pop()
+      tm.run_for(ui::move_most_ms)
+    }
+    Err(e) => panic("open_agent workspace row not found/clickable: " + e)
+  }
+  tm.key(ui::key_escape)
+  tm.run_for(ui::move_most_ms)
+  // Clean leave.
+  chat_left(m_src, r)
 }

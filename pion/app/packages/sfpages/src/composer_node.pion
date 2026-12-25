@@ -1835,11 +1835,12 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
         (pad + extra, pad, pad + extra, pad)
       }
     }), loc="src/sfpages/composer_node.pion@stillfail")
-    // (the I-beam over it; a new chat's locked, none)
-    // (none while its draft is heard: the recording stands in its place)
-    .cursor(match own {
-      Some(m) => .By(fn() { if (m.locked)() || sfbase::speech_holds(w.key) { Option::None } else { Some(.IBeam) } })
-      Option::None => .By(fn() { if sfbase::speech_holds(w.key) { Option::None } else { Some(.IBeam) } })
+    // (`under`'s `field_backdrop` sets IBeam everywhere except the send button; `box` itself stays Arrow and absorbs
+    // clicks that fall through the disabled send button without adding an extra node or binding.)
+    .cursor(match (spec.tools, own) {
+      (Option::None, _) => .Is(Some(.Arrow))
+      (Some(_), Some(m)) => .By(fn() { if (m.locked)() || sfbase::speech_holds(w.key) { Option::None } else { Some(.IBeam) } })
+      (Some(_), Option::None) => .By(fn() { if sfbase::speech_holds(w.key) { Option::None } else { Some(.IBeam) } })
     }, loc="src/sfpages/composer_node.pion@stillfail")
     |> ignore
     // (its solid edge in Comma's look, where its glass is drawn solid: a layer of its own under all it holds, so what
@@ -1878,24 +1879,22 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     // (with what stands between ＋ and send (a station choice, as tall as a row's press room, past the row's foot):
     // the box's own, under all it holds, as nothing it holds overlaps it; none while it is locked)
     if spec.tools is Option::None {
+      box.on_press(fn() { }).as_ground() |> ignore
       box.box(fn(under) {
         under
         .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail")
         .takes(fn(w, h, _) {
           let dy = morph_dy(under)
-          if dy <= 0.0 {
-            [(0.0, 0.0, w, h)]
-          } else if dy < h {
-            [(0.0, dy, w, h - dy)]
-          } else {
-            []
-          }
+          composer_takes_except_btn(under, send_btn_ref, dy, w, h)
         })
         |> ignore
         ui::field_backdrop(under, w.field, enabled=fn() { !locked() && !sfbase::speech_holds(w.key) })
       }, loc="src/sfpages/composer_node.pion@stillfail")
       |> ignore
     } else {
+      box.takes(fn(w, h, _) {
+        composer_takes_except_btn(box, send_btn_ref, 0.0, w, h)
+      }) |> ignore
       ui::field_backdrop(box, w.field, enabled=fn() { !locked() && !sfbase::speech_holds(w.key) })
     }
     // (what waits to go over its words: its quotes, its files)
@@ -2026,7 +2025,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
           } else {
             words.drawn_while(fn(t) { t < away_until.v }) < away_until.v
           }
-        }, spec, submit, fn(_) { }, regrow, placeholder?=chat_placeholder, status_hint=status_hint, locked=locked, no_files=no_files, on_skill_edit=mount_skills, recall?=recall_thread, quiet_focus=fn(f) {
+        }, spec, submit, fn(_) { }, regrow, placeholder?=chat_placeholder, status_hint=status_hint, locked=locked, no_files=no_files, on_skill_edit=mount_skills, recall?=recall_thread, recall_station=fn() { match signals::untracked(head) { Some(h) => sfbase::chat_thread_station(r, h); Option::None => station_at() } }, quiet_focus=fn(f) {
           shape_state.quiet_focus(focused, false, f)
         }, focus_rev=fn() { shape_state.focus_wait_rev.get() }, on_mounted=fn(m) {
           shape_state.field_mounted = m
@@ -2187,7 +2186,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
         let btn_starting = fn() {
           let agents = stoppable_agents()
           if agents.is_empty() {
-            starting()
+            starting() || (own is Some(_) && w.starting.get())
           } else {
             collections::arr_iter(agents).all(fn(a) { sfbase::doing(agent_stop_key(r, a.key)) })
           }
@@ -2474,7 +2473,7 @@ fn cc_shown(h : Option[sfbase::ChatView]) -> Bool {
 /// focused the key that brings the cursor back; typed, told to the core (its agent warmed once a minute); Enter sends
 /// (⌘Enter where chosen), ⇧Enter a new line; with nothing typed ↑ / ↓ go to the chat above or below. What it says while
 /// empty shows as far as `hint_in()` says.
-fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::ChatRef, station_at : () -> String, w : sfbase::Writing, scale : () -> Double, hint_in : () -> Double, away : () -> Bool, spec : BoxSpec, submit : () -> Unit, focus_told : (Bool) -> Unit, regrow : (Double) -> Unit, placeholder? : () -> String, status_hint? : () -> Bool, locked? : () -> Bool, no_files? : () -> Bool, on_skill_edit? : () -> Unit, quiet_focus? : (() -> Unit) -> Unit, focus_rev? : () -> Int, on_mounted? : (Bool) -> Unit, on_focus_wait_done? : () -> Unit, recall? : () -> Option[Double]) -> Unit {
+fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::ChatRef, station_at : () -> String, w : sfbase::Writing, scale : () -> Double, hint_in : () -> Double, away : () -> Bool, spec : BoxSpec, submit : () -> Unit, focus_told : (Bool) -> Unit, regrow : (Double) -> Unit, placeholder? : () -> String, status_hint? : () -> Bool, locked? : () -> Bool, no_files? : () -> Bool, on_skill_edit? : () -> Unit, quiet_focus? : (() -> Unit) -> Unit, focus_rev? : () -> Int, on_mounted? : (Bool) -> Unit, on_focus_wait_done? : () -> Unit, recall? : () -> Option[Double], recall_station? : () -> String) -> Unit {
   let cn = composing_node.untracked()
   let node_key = composer_node_key(words, w.key)
   let quiet_focus = match quiet_focus { Some(f) => f, None => fn(f) { f() } }
@@ -2699,7 +2698,7 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
   match recall {
     Some(thread) => {
       typed
-      .on_action("composer.recall.older", fn(a) { recall_older(src, station_at(), thread, w, a.at) })
+      .on_action("composer.recall.older", fn(a) { recall_older(src, (match recall_station { Some(f) => f(); Option::None => station_at() }), thread, w, a.at) })
       .on_action("composer.recall.newer", fn(_) { recall_newer(w) })
       .on_action("frame.escape", fn(_) { recall_escape(w) })
       |> ignore
@@ -2841,9 +2840,10 @@ fn cc_chooser_node(parent : view::View, src : sfbase::Source, r : sfbase::ChatRe
     collections::arr_map(cc, fn(o) {
       Some(sf::menu_item_of(o.place, chosen=o.on, fn() {
         guard !sfbase::chat_moving_refused(src, r) else { return }
+        let cc_st = match signals::untracked(head) { Some(h) => sfbase::chat_thread_station(r, h); Option::None => r.station }
         (src.call)(
           "chat.cc",
-          codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(th, Option::None)), ("to", codec::Json::Number(o.thread, Option::None)), ("on", (if (!o.on) { codec::Json::True } else { codec::Json::False }))])),
+          codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(cc_st)), ("thread", codec::Json::Number(th, Option::None)), ("to", codec::Json::Number(o.thread, Option::None)), ("on", (if (!o.on) { codec::Json::True } else { codec::Json::False }))])),
           sfbase::answer_unread,
         )
       }),)
@@ -3735,9 +3735,12 @@ fn notice_restore(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Un
   composing.restoring.put(key, true)
   composing.restore_errors.remove(key, loc="src/sfpages/composer_node.pion@stillfail")
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("session", codec::Json::String(r.session)), ("archived", codec::Json::False)])
-  match collections::opt_bind(sfbase::chat_view_now(src, r), fn(h) { h.thread }) {
-    Some(th) => p.set("thread", codec::Json::Number(th, Option::None))
-    None => ()
+  match sfbase::chat_view_now(src, r) {
+    Some(h) if !h.thread_moved => match h.thread {
+      Some(th) => p.set("thread", codec::Json::Number(th, Option::None))
+      None => ()
+    }
+    _ => ()
   }
   ui::haptic(.Confirm)
   let acted = sfbase::acted_here_archive(r, false)
@@ -4771,4 +4774,39 @@ fn open_btw_new_chat(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbas
   sfbase::refs_put(d.key, d.field, "")
   sfbase::writing_text(src, d, "")
   side_ask(src, r, v, question, Option::None, w, send=question != "")
+}
+
+///|
+/// Hit-test rectangles for `host` covering `[0..w, y0..h]` minus the send button's placed rectangle,
+/// so clicks/hovers falling through the disabled send button never trigger `ui::field_backdrop` (zero extra nodes).
+fn composer_takes_except_btn(host : view::View, btn_ref : signals::Ref[Option[view::View]], y0 : Double, w : Double, h : Double) -> Array[(Double, Double, Double, Double)] {
+  if y0 >= h {
+    return []
+  }
+  let top = if y0 < 0.0 { 0.0 } else { y0 }
+  guard btn_ref.v is Some(btn) && btn.alive() else { return [(0.0, top, w, h)] }
+  let (hx, hy, hw, hh) = host.rect()
+  let (bx, by, bw, bh) = btn.rect()
+  if hw <= 0.0 || hh <= 0.0 || bw <= 0.0 || bh <= 0.0 {
+    return [(0.0, top, w, h)]
+  }
+  let sx = w / hw
+  let sy = h / hh
+  let hx0 = (bx - hx) * sx
+  let hy0 = (by - hy) * sy
+  let hx1 = (bx + bw - hx) * sx
+  let hy1 = (by + bh - hy) * sy
+  if hx1 <= 0.0 || hy1 <= top || hx0 >= w || hy0 >= h {
+    return [(0.0, top, w, h)]
+  }
+  let cx0 = if hx0 < 0.0 { 0.0 } else { hx0 }
+  let cy0 = if hy0 < top { top } else { hy0 }
+  let cx1 = if hx1 > w { w } else { hx1 }
+  let cy1 = if hy1 > h { h } else { hy1 }
+  let out : Array[(Double, Double, Double, Double)] = []
+  if cy0 > top { out.push((0.0, top, w, cy0)) }
+  if cy1 < h { out.push((0.0, cy1, w, h)) }
+  if cx0 > 0.0 { out.push((0.0, cy0, cx0, cy1)) }
+  if cx1 < w { out.push((cx1, cy0, w, cy1)) }
+  out
 }

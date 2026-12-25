@@ -82,6 +82,8 @@ test "r2: reconciled pending reply does not resurrect SQLite ghost row" {
     title: "hi",
     created_at: 100L,
     ask: Some(base_codec::json_obj([])),
+    place_ask: None,
+    from_station: None,
     made: None,
     failed: None,
     failed_code: None,

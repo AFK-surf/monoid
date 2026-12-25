@@ -628,7 +628,7 @@ fn ClientCore::answer_chat_view(
         ChatOlder::Ready(_) => final_view
       }
       // The page still names the original station. Its thread is local to the destination.
-      let shown = if final_st != st { j_set_field(shown, "threadMoved", base_codec::json_bool(true)) } else { shown }
+      let shown = if final_st != st { j_set_field(j_set_field(shown, "threadMoved", base_codec::json_bool(true)), "threadStation", base_codec::json_str(final_st)) } else { shown }
       if projection.for_sub && eff_th is Some(th) { self.set_chat_answer_flags(page, final_st, row, shown, match held.last_thread() { Some(tr) => tr.rec; None => None }, compact); projection.page = Some((page, final_st, th)) }
       return Some(protocol::CoreEvent::Value(id, shown, None))
     }
@@ -864,26 +864,28 @@ fn ClientCore::answer_pending_chat_topic(
   projection : ChatProjection,
 ) -> Option[protocol::CoreEvent] {
   if !self.page_station_open(st, None) { return Some(protocol::CoreEvent::Waiting(id)) }
-  // (one asked for on another station is no chat of this one's)
+  let eff_st = match self.resolve_pending_station(st, key) {
+    Some(s) => s
+    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "http_404", message: i18n::tr(host.lang, "core-views.error.no_chat") }))
+  }
+  if eff_st != st && !self.page_station_open(eff_st, None) { return Some(protocol::CoreEvent::Waiting(id)) }
   let made_topic = fn(th : Int) -> protocol::Topic {
-    let params = [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(th))]
+    let params = [("station", base_codec::json_str(eff_st)), ("thread", base_codec::json_int(th))]
     if topic.param("openedSummary") is Some(base_codec::Json::Bool(true)) { params.push(("openedSummary", base_codec::json_bool(true))) }
-    if topic.param("compact") is Some(base_codec::Json::Bool(true)) && !self.chat_tabs_has_service(st + ":" + key) { params.push(("compact", base_codec::json_bool(true))) }
+    if topic.param("compact") is Some(base_codec::Json::Bool(true)) && !self.chat_tabs_has_service(eff_st + ":" + key) { params.push(("compact", base_codec::json_bool(true))) }
     protocol::Topic::{ name: "chat", params }
   }
   let op = match self.local_outbox.pending_of(key) {
     Some(o) =>
-    if self.membership.canonicalize(o.station, fallback_ws=self.workspace) == self.membership.canonicalize(st, fallback_ws=self.workspace) {
-      o
-    } else {
+    if self.membership.canonicalize(o.station, fallback_ws=self.workspace) == self.membership.canonicalize(eff_st, fallback_ws=self.workspace) { o } else {
       return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "http_404", message: i18n::tr(host.lang, "core-views.error.no_chat") }))
     }
     None =>
-    match self.resolve_made_pending_session(st, key) {
+    match self.resolve_made_pending_session(eff_st, key) {
       Some((made_key, th)) if th > 0 => {
-        self.page_read_target(st, Some(th), Some(made_key))
+        self.page_read_target(eff_st, Some(th), Some(made_key))
         return match self.answer_chat_view(id, made_topic(th), host, projection=projection, attend_session=Some(key)) {
-          Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, views::chat_made_as(v, made_key), extra))
+          Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, pending_made_json(views::chat_made_as(v, made_key), eff_st != st, eff_st), extra))
           other => other
         }
       }
@@ -892,17 +894,17 @@ fn ClientCore::answer_pending_chat_topic(
   }
   match op.made {
     Some((made_key, th)) => {
-      self.page_read_target(st, Some(th), Some(made_key))
+      self.page_read_target(eff_st, Some(th), Some(made_key))
       match self.answer_chat_view(id, made_topic(th), host, projection=projection, attend_session=Some(key)) {
-        Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, views::chat_made_as(v, made_key), extra))
+        Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, pending_made_json(views::chat_made_as(v, made_key), eff_st != st, eff_st), extra))
         Some(protocol::CoreEvent::Err(i, e)) => Some(protocol::CoreEvent::Err(i, e))
-        _ => self.answer_made_pending_chat_fallback(id, st, made_key, th, op, host)
+        _ => pending_chat_with_moved(self.answer_made_pending_chat_fallback(id, eff_st, made_key, th, op, host), eff_st != st, eff_st)
       }
     }
     None => {
-      if !self.page_chat_confirmed(st, None) { return Some(protocol::CoreEvent::Waiting(id)) }
-      self.note_pending_chat_shown(st, key)
-      self.emit_pending_chat_view(id, st, key, op.queue, op, false, host)
+      if !self.page_chat_confirmed(eff_st, None) { return Some(protocol::CoreEvent::Waiting(id)) }
+      self.note_pending_chat_shown(eff_st, key)
+      pending_chat_with_moved(self.emit_pending_chat_view(id, eff_st, key, op.queue, op, false, host), eff_st != st, eff_st)
     }
   }
 }
@@ -1128,25 +1130,19 @@ fn ClientCore::evaluate_draft_topic(self : ClientCore, id : Int64, topic : proto
 
 pub fn ClientCore::resolve_made_pending_session(self : ClientCore, st : String, sess : String) -> Option[(String, Int)] {
   if sess.starts_with("new:") {
-    let canon_st = self.membership.canonicalize(st, fallback_ws=self.workspace)
+    let eff_st = match self.resolve_pending_station(st, sess) { Some(s) => s; None => return None }
+    let canon_st = self.membership.canonicalize(eff_st, fallback_ws=self.workspace)
     match self.local_outbox.pending_of(sess) {
-      Some(op) =>
-      if self.membership.canonicalize(op.station, fallback_ws=self.workspace) == canon_st {
+      Some(op) => if self.membership.canonicalize(op.station, fallback_ws=self.workspace) == canon_st {
         match op.made { Some(m) => return Some(m); None => () }
-      } else {
-        return None
-      }
+      } else { return None }
       None => ()
     }
     match self.local_outbox.chat_of_client_key(canon_st, sess) { Some(m) => return Some(m); None => () }
     match self.local_outbox.made_here_target(canon_st, sess) { Some(m) => return Some(m); None => () }
-    if canon_st != st {
-      match self.local_outbox.chat_of_client_key(st, sess) { Some(m) => return Some(m); None => () }
-    }
+    if canon_st != eff_st { match self.local_outbox.chat_of_client_key(eff_st, sess) { Some(m) => return Some(m); None => () } }
     match self.local_outbox.pending_made_from_db(canon_st, sess) { Some(m) => return Some(m); None => () }
-    if canon_st != st {
-      return self.local_outbox.pending_made_from_db(st, sess)
-    }
+    if canon_st != eff_st { return self.local_outbox.pending_made_from_db(eff_st, sess) }
   }
   None
 }
@@ -1154,15 +1150,18 @@ pub fn ClientCore::resolve_made_pending_session(self : ClientCore, st : String, 
 /// The `chatRow` topic.
 fn ClientCore::evaluate_chat_row_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   self.holders.rows.targets.remove(row_target_key(topic))
-  let st = match topic.param("station") {
+  let raw_st = match topic.param("station") {
     Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
     _ => self.station
   }
-  let mut sess = match topic.param("session") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
+  let mut st = raw_st
+  let mut sess = match topic.param("session") { Some(base_codec::Json::Str(s)) => s; _ => "" }
   if sess.starts_with("new:") {
+    st = match self.resolve_pending_station(raw_st, sess) {
+      Some(s) => s
+      None => { self.chat_row_dest_ws.remove(id); return Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None)) }
+    }
+    if !self.can_read_station(raw_st) { self.chat_row_dest_ws.remove(id); return Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None)) }
     match self.resolve_made_pending_session(st, sess) {
       Some((made_sess, _)) => sess = made_sess
       None => return Some(self.pending_chat_row_event(id, st, sess))
@@ -1314,18 +1313,16 @@ fn ClientCore::chat_item_shown(self : ClientCore, row : base_codec::Json, raw : 
 
 /// The `chatPeek` topic.
 fn ClientCore::evaluate_chat_peek_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let st = match topic.param("station") {
+  let raw_st = match topic.param("station") {
     Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
     _ => self.station
   }
-  let mut sess = match topic.param("session") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
-  if sess.length() == 0 {
-    return Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
-  }
+  let mut st = raw_st
+  let mut sess = match topic.param("session") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+  if sess.length() == 0 { return Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None)) }
   if sess.starts_with("new:") {
+    st = match self.resolve_pending_station(raw_st, sess) { Some(s) => s; None => return Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None)) }
+    if !self.can_read_station(raw_st) { return Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None)) }
     match self.resolve_made_pending_session(st, sess) {
       Some((made_sess, _)) => sess = made_sess
       None => return Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))

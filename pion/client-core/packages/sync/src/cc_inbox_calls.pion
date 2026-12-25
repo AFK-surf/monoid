@@ -382,6 +382,10 @@ fn ClientCore::inbox_resolve_pending_key(self : ClientCore, ws : String, key : S
     return (key, None)
   }
   if named.starts_with(PENDING_PREFIX) {
+    let eff_st = match self.resolve_pending_station(eff_st, named) {
+      Some(s) => s
+      None => return (key, None)
+    }
     match self.local_outbox.pending_of(named) {
       Some(op) => {
         let op_eff_st = {

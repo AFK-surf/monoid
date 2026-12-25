@@ -25,7 +25,7 @@ fn chat_handoff_item(src : sfbase::Source, r : sfbase::ChatRef, from~ : () -> sf
   // (not while it goes to another station, or that is asked: the move is what becomes of it, not a copy elsewhere)
   guard !sfbase::chat_moving(src, r) else { return Option::None }
   guard cv.thread is Some(thread) else { return Option::None }
-  let others = handoff_stations(src, r)
+  let others = handoff_stations_at(src, handoff_target_of(r, cv).station)
   guard !others.is_empty() else { return Option::None }
   Some(sf::menu_item_of(sf::t("web-pages.chat.handoff.menu"), icon="move", further=true, fn() {
     open_chat_handoff(src, r, thread, from=from())
@@ -33,9 +33,38 @@ fn chat_handoff_item(src : sfbase::Source, r : sfbase::ChatRef, from~ : () -> sf
 }
 
 ///|
-/// The stations of chat `r`'s workspace other than its own, as its marks have them (each with how it is reached).
+/// The target chat reference for handoff operations: when `cv` lives on another station, routes to the destination
+/// station/session and clears `station_name` so copy never names the origin station.
+fn handoff_target_of(r : sfbase::ChatRef, cv : sfbase::ChatView) -> sfbase::ChatRef {
+  if cv.thread_moved || sfbase::chat_thread_station(r, cv) != r.station {
+    sfbase::ChatRef::{ ..sfbase::chat_remote_ref(r, cv), station_name: "" }
+  } else {
+    r
+  }
+}
+
+///|
+fn handoff_target(src : sfbase::Source, r : sfbase::ChatRef) -> sfbase::ChatRef {
+  match signals::untracked(fn() { sfbase::chat_view_now(src, r) }) {
+    Some(cv) => handoff_target_of(r, cv)
+    Option::None => r
+  }
+}
+
+///|
+fn handoff_stations_at(src : sfbase::Source, station : String) -> Array[sfbase::Station] {
+  collections::arr_filter(sfbase::station_marks(src, settings::workspace_of(station)), fn(s) { s.address != station })
+}
+
+///|
+/// The stations of chat `r`'s workspace other than its thread's current station, as its marks have them (each with how
+/// it is reached).
 fn handoff_stations(src : sfbase::Source, r : sfbase::ChatRef) -> Array[sfbase::Station] {
-  collections::arr_filter(sfbase::station_marks(src, settings::workspace_of(r.station)), fn(s) { s.address != r.station })
+  let st = match sfbase::chat_view_now(src, r) {
+    Some(cv) => handoff_target_of(r, cv).station
+    Option::None => r.station
+  }
+  handoff_stations_at(src, st)
 }
 
 ///|
@@ -44,8 +73,9 @@ fn handoff_stations(src : sfbase::Source, r : sfbase::ChatRef) -> Array[sfbase::
 /// picked asked about in handoff_confirm.
 fn open_chat_handoff(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, from~ : sf::Beside, side? : view::Side, before_pick? : () -> Unit, on_open? : () -> Unit) -> Unit {
   guard !sfbase::chat_moving_refused(src, r) else { return }
-  let scope_ = "chat-handoff/" + r.station
-  let params = chat_move_params(r.station, session=r.session)
+  let target = handoff_target(src, r)
+  let scope_ = "chat-handoff/" + target.station
+  let params = chat_move_params(target.station, session=target.session)
   params.set("noSize", codec::Json::True)
   params.set("handoff", codec::Json::True)
   let sub = sfbase::hold(src, scope_, "stationMove", params)
@@ -57,13 +87,13 @@ fn open_chat_handoff(src : sfbase::Source, r : sfbase::ChatRef, thread : Double,
       _ => ()
     }
     // (not read: nothing is said of any, and the station picked says it itself)
-    chat_handoff_pick(src, r, thread, move_targets_of(sfbase::station_move_of(read.value)), from, side, before_pick, on_open)
+    chat_handoff_pick(src, r, target, thread, move_targets_of(sfbase::station_move_of(read.value)), from, side, before_pick, on_open)
   }, let_go=fn() { sfbase::let_go(src, scope_) })
   |> ignore
 }
 
-fn chat_handoff_pick(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, targets : ImmArray[core_bus::TypedMoveTarget], from : sf::Beside, side : Option[view::Side], before_pick : Option[() -> Unit], on_open : Option[() -> Unit]) -> Unit {
-  let others = handoff_stations(src, r)
+fn chat_handoff_pick(src : sfbase::Source, orig : sfbase::ChatRef, target : sfbase::ChatRef, thread : Double, targets : ImmArray[core_bus::TypedMoveTarget], from : sf::Beside, side : Option[view::Side], before_pick : Option[() -> Unit], on_open : Option[() -> Unit]) -> Unit {
+  let others = handoff_stations_at(src, target.station)
   let choices = collections::arr_map(others, fn(s) {
     // (one gone for its update is away too, said so: it comes back by itself)
     let note = match s.via {
@@ -85,7 +115,7 @@ fn chat_handoff_pick(src : sfbase::Source, r : sfbase::ChatRef, thread : Double,
   }
   sf::pick(sf::t("web-pages.chat.handoff.pick"), choices, "", fn(address) {
     match collections::arr_iter(others).find_first(fn(s) { s.address == address }) {
-      Some(to) => if !sfbase::chat_moving_refused(src, r) { handoff_confirm(src, r, thread, to) }
+      Some(to) => if !sfbase::chat_moving_refused(src, orig) { handoff_confirm(src, orig, target, thread, to) }
       None => ()
     }
   }, from=from, side?=side, search=false)
@@ -101,12 +131,12 @@ fn chat_handoff_pick(src : sfbase::Source, r : sfbase::ChatRef, thread : Double,
 /// station gives the chat it opened for it, never a second), busy while it runs. Answered, the dialog shuts and the
 /// new chat opens; the dialog shut meanwhile, a toast says it is there with 打开. Refused, the station's words under
 /// the dialog's, or a toast where it is shut. `asked`: 接着做 pressed as it opens (a fixture's step).
-fn handoff_confirm(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, to : sfbase::Station, asked? : Bool) -> Unit {
+fn handoff_confirm(src : sfbase::Source, orig : sfbase::ChatRef, target : sfbase::ChatRef, thread : Double, to : sfbase::Station, asked? : Bool) -> Unit {
   let asked = match asked { Some(x) => x, None => false }
 
-  let from = if r.station_name != "" { r.station_name } else { settings::station_name(r.station) }
+  let from = if target.station_name != "" { target.station_name } else { settings::station_name(target.station) }
   // (the source's time of day as the dialog opens: a key of its own after the app starts again, too)
-  let key = "handoff-" + r.session + "-" + settings::station_name(to.address) + "-" + (src.now)().to_int64().to_string()
+  let key = "handoff-" + target.session + "-" + settings::station_name(to.address) + "-" + (src.now)().to_int64().to_string()
   let running : signals::Signal[Bool] = signals::signal(false)
   let refused : signals::Signal[String] = signals::signal("")
   let refusal_words = st_problem_bad.then(ui::text_style(dark=ui::text_patch(color=.Over(.Danger, .A(.Fg, .O25)))))
@@ -122,20 +152,20 @@ fn handoff_confirm(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, t
       return
     }
     // (gone to another station since it opened: shut, nothing asked of `to`)
-    if sfbase::chat_moving_refused(src, r) {
+    if sfbase::chat_moving_refused(src, orig) {
       shown.v = false
       (shut_by.v)()
       return
     }
     running.set(true)
     refused.set("")
-    let params = settings::obj([("station", settings::str(to.address)), ("origin", settings::str(settings::station_name(r.station))), ("thread", codec::Json::Number(thread, Option::None)), ("key", settings::str(key))])
+    let params = settings::obj([("station", settings::str(to.address)), ("origin", settings::str(settings::station_name(target.station))), ("thread", codec::Json::Number(thread, Option::None)), ("key", settings::str(key))])
     (src.call)("copies.handoff", params, fn(res) {
       match res {
         Ok(v) => {
           ui::haptic(.Confirm)
           let title = match settings::text(Some(v), "title") {
-            "" => r.title
+            "" => orig.title
             t => t
           }
           let made : sfbase::ChatRef = sfbase::ChatRef::{ station: to.address, session: settings::text(Some(v), "session"), title: title, station_name: to.name }
@@ -165,7 +195,7 @@ fn handoff_confirm(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, t
   open_dialog_nodes(sf::t("web-pages.chat.handoff.title"), fn(v, _) {
     station_info_card_node(v, [// Source station resource capacity is irrelevant when moving work to another station; omit live meters so
       // the card stays concise and height-stable.
-      station_info_from_source(src, r.station, from, role=sf::t("common.confirmFact.sourceStation"), show=StationInfoShow::{
+      station_info_from_source(src, target.station, from, role=sf::t("common.confirmFact.sourceStation"), show=StationInfoShow::{
         ..StationInfoShow::compact(),
         meters: false,
       }), station_info_from_source(src, to.address, to.name, role=sf::t("common.confirmFact.targetStation"), show=StationInfoShow::target())], loc="src/sfpages/chat_handoff.pion@stillfail")
@@ -204,13 +234,14 @@ fn handoff_confirm(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, t
 /// `to` means; "asked" that with 接着做 pressed.
 pub fn open_chat_handoff_step(src : sfbase::Source, r : sfbase::ChatRef, step : String, to : String, from~ : sf::Beside) -> Unit {
   guard sfbase::chat_view_now(src, r) is Some(cv) && cv.thread is Some(thread) else { return }
+  let target = handoff_target_of(r, cv)
   match step {
     "pick" => open_chat_handoff(src, r, thread, from=from)
     _ => {
-      let sts = handoff_stations(src, r)
+      let sts = handoff_stations_at(src, target.station)
       for let mut i = 0; i < sts.length(); i = i + 1 {
         if sts[i].address == to {
-          handoff_confirm(src, r, thread, sts[i], asked=step == "asked")
+          handoff_confirm(src, r, target, thread, sts[i], asked=step == "asked")
           break
         }
       }
@@ -228,7 +259,10 @@ fn chat_away_node(v : view::View, src : sfbase::Source, here : MessageNodeHere) 
   let network = fn() { sfbase::chat_away_network((here.view)()) }
   // (another station of its workspace to go on with it on: the way on offered here, where the wait is said, not only
   // in its "…")
-  let others = fn() { !src.read_only && !here_moving(here) && !network() && (here.view)().thread is Some(_) && !handoff_stations(src, r).is_empty() }
+  let others = fn() {
+    let cv = (here.view)()
+    !src.read_only && !here_moving(here) && !network() && cv.thread is Some(_) && !handoff_stations_at(src, handoff_target_of(r, cv).station).is_empty()
+  }
   let pressed : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let meta_line = fn(b : view::View) { ui::sp_at(b.words_scale(), sf::theme().t.meta_line) }
   let line_h = fn(b : view::View) { sf::dmax(meta_line(b), sf::theme().items.mark) }

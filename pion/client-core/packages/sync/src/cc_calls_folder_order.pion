@@ -232,6 +232,18 @@ fn ClientCore::folder_order_key_moved(self : ClientCore, station : String, from 
   }
 }
 
+/// Move a pending chat's manual folder placement when async placement rebinds it from `old_st` to `new_st`.
+fn ClientCore::folder_order_station_moved(self : ClientCore, old_st : String, new_st : String, key : String) -> Unit {
+  let ws = station_workspace_prefix(old_st)
+  if ws.length() == 0 || old_st == new_st { return }
+  match self.folder_orders_for_write(ws) {
+    Ok(kept) => {
+      let _ = self.keep_folder_order(ws, views::folder_order_promote(kept, old_st + "/" + key, new_st + "/" + key))
+    }
+    Err(_) => ()
+  }
+}
+
 /// A chat's rows of `changing` read for one call (`folderOrderLiveIn`'s), by station and thread: each its thread,
 /// whether it archives (None: says not), and the folder it puts it in (None: says none).
 struct FolderLiveRows {

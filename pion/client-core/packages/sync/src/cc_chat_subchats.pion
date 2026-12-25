@@ -18,7 +18,8 @@ import "store"
 /// session its station made it under (`SESSION_FOLLOWS_KEY`, `views.ts` `pendingThread`): its station, thread and
 /// session, none while it is not made, does not resolve or either station may not be read.
 fn ClientCore::subchats_parent(self : ClientCore, topic : protocol::Topic) -> Option[(String, Option[Int], Option[String])] {
-  let st = topic_text(topic, "station")
+  let raw_st = topic_text(topic, "station")
+  let mut st = raw_st
   let mut th : Option[Int] = match topic.param("thread") {
     Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
     _ => None
@@ -29,6 +30,10 @@ fn ClientCore::subchats_parent(self : ClientCore, topic : protocol::Topic) -> Op
   }
   match sess {
     Some(key) => if key.starts_with("new:") {
+      st = match self.resolve_pending_station(raw_st, key) {
+        Some(s) => s
+        None => return None
+      }
       match self.local_outbox.pending_of(key) {
         Some(op) => if self.membership.canonicalize(op.station, fallback_ws=self.workspace) != self.membership.canonicalize(st, fallback_ws=self.workspace) {
           return None
@@ -51,7 +56,7 @@ fn ClientCore::subchats_parent(self : ClientCore, topic : protocol::Topic) -> Op
     Ok(t) => t
     Err(_) => return None
   }
-  if !self.can_read_station(st) || !self.can_read_station(fst) {
+  if !self.can_read_station(raw_st) || !self.can_read_station(st) || !self.can_read_station(fst) {
     return None
   }
   Some((fst, fth, fsess))
@@ -463,16 +468,21 @@ fn ClientCore::feedback_record(self : ClientCore, ws : String, key : String) -> 
 /// The `chatFeedback` topic (`FeedbackReplies.compute`): of a chat asked for here by `new:…`, its made session's once
 /// its station made it; said only of a workspace this account may read.
 fn ClientCore::evaluate_chat_feedback_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let st = topic_text(topic, "station")
+  let raw_st = topic_text(topic, "station")
+  let mut st = raw_st
   let mut session = topic_text(topic, "session")
   if session.starts_with("new:") {
+    st = match self.resolve_pending_station(raw_st, session) {
+      Some(s) => s
+      None => return Some(protocol::CoreEvent::Waiting(id))
+    }
     match self.resolve_made_pending_session(st, session) {
       Some((made, _)) => session = made
       None => ()
     }
   }
   let ws = present::choose_scope_of(st)
-  if !self.can_read_workspace(ws) || !self.can_read_station(st) {
+  if !self.can_read_workspace(ws) || !self.can_read_station(raw_st) || !self.can_read_station(st) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
   let v = present::chat_feedback(
