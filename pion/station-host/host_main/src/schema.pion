@@ -349,6 +349,14 @@ fn open_schema_db_detail(
             return Err("open " + e.message)
           }
         }
+        match station_store::ensure_open_proposals_triggers(db) {
+          Ok(_) => ()
+          Err(e) =>
+          if !sql_db::is_busy(e) {
+            db.close()
+            return Err("open open_proposals triggers: " + e.message)
+          }
+        }
       }
       let _ = station_store::ensure_job_runs(db)
       let _ = station_store::add_card_outcomes_nonblocking(db)

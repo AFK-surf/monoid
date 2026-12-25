@@ -1,0 +1,163 @@
+// `open_proposals_entries_ai` must skip rows already resolved in `proposal_outcomes` when
+// archived entries are restored via `cloud_restore_rows`, both on fresh stores and on existing
+// v13 stores upgraded in place by `open_schema_db`.
+
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+let V13OP_OLD_ENTRIES_AI : String = "DROP TRIGGER IF EXISTS open_proposals_entries_ai; CREATE TRIGGER open_proposals_entries_ai AFTER INSERT ON entries WHEN NEW.proposal IS NOT NULL AND json_valid(NEW.proposal) AND json_extract(NEW.proposal, '$.status') = 'pending' BEGIN INSERT OR IGNORE INTO open_proposals (thread, proposer, name, n) VALUES (NEW.thread, COALESCE(NULLIF(json_extract(NEW.proposal, '$.proposer'), ''), NEW.author), COALESCE(json_extract(NEW.proposal, '$.name'), ''), NEW.n); END; DELETE FROM _project_index_meta WHERE key = 'open_proposals_v3'; INSERT OR REPLACE INTO _project_index_meta (key, val) VALUES ('open_proposals_v2', '1');"
+
+fn v13op_cleanup(path : String) -> Unit {
+  let _ = station_sys::unlink(path)
+  let _ = station_sys::unlink(path + "-wal")
+  let _ = station_sys::unlink(path + "-shm")
+}
+
+fn v13op_count(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> Int64 {
+  match db.first(sql, params) {
+    Ok(Some(r)) => match sql_db::row_val(r, "c") { Num(v, _) => v.to_int64(); _ => -1L }
+    Ok(None) => -1L
+    Err(e) => panic("count query failed: " + e.message)
+  }
+}
+
+fn v13op_entry_row(tid : Int64, n : Int64, proposal : String, at : Int64) -> base_codec::Json {
+  base_codec::json_obj([
+    ("thread", sql_db::int64_to_json(tid)),
+    ("n", sql_db::int64_to_json(n)),
+    ("kind", base_codec::json_str("message")),
+    ("author_kind", base_codec::json_str("agent")),
+    ("author", base_codec::json_str("agent:a1")),
+    ("text", base_codec::json_str("proposal " + n.to_string())),
+    ("at", sql_db::int64_to_json(at)),
+    ("proposal", base_codec::json_str(proposal)),
+  ])
+}
+
+fn v13op_seed_thread_and_entries(db : sql_db::Db, tid : Int64, t0 : Int64) -> (String, String) {
+  let p1 = "{\"status\":\"pending\",\"proposer\":\"chat:s1\",\"name\":\"prop-resolved\"}"
+  let p2 = "{\"status\":\"pending\",\"proposer\":\"chat:s1\",\"name\":\"prop-still-open\"}"
+  debug_assert(
+    db.run("INSERT INTO threads (id, surface, channel, thread_ts, title, created_at) VALUES (?1, 'web', 'CHAT', ?3, 't', ?2)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(t0), base_codec::json_str("ts-" + tid.to_string())]).is_ok(),
+    "insert thread",
+  )
+  debug_assert(
+    db.run("INSERT INTO entries (thread, n, kind, author_kind, author, text, at, proposal) VALUES (?1, 1, 'message', 'agent', 'agent:a1', 'p1', ?2, ?3)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(t0 + 1L), base_codec::json_str(p1)]).is_ok(),
+    "insert resolved proposal entry",
+  )
+  debug_assert(
+    db.run("INSERT INTO entries (thread, n, kind, author_kind, author, text, at, proposal) VALUES (?1, 2, 'message', 'agent', 'agent:a1', 'p2', ?2, ?3)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(t0 + 2L), base_codec::json_str(p2)]).is_ok(),
+    "insert open proposal entry",
+  )
+  debug_assert(
+    db.run("INSERT INTO entries (thread, n, kind, author_kind, author, text, at) VALUES (?1, 3, 'message', 'person', 'u@example.com', 'tail', ?2)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(t0 + 3L)]).is_ok(),
+    "insert tail entry",
+  )
+  debug_assert(
+    db.run("INSERT INTO proposal_outcomes (thread, n, status, project, resolved_by, resolved_at) VALUES (?1, 1, 'approved', 'proj-1', 'u@example.com', ?2)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(t0 + 10L)]).is_ok(),
+    "insert proposal_outcomes for n=1",
+  )
+  (p1, p2)
+}
+
+test "v13-open-proposals: cloud_restore_rows never resurrects resolved inline proposals on fresh DB" (w : World) {
+  station_sys::set_world(w)
+  let ts = host_shim::wall_ms().to_string() + "-" + clock_monotonic_us().to_string()
+  let path = station_sys::tmpdir() + "/sf-v13-op-fresh-" + ts + ".sqlite"
+  let t0 = 1795860000000L
+  v13op_cleanup(path)
+
+  debug_assert(open_schema_db(path, t0).is_ok(), "open fresh db")
+  let db = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  let tid = 101L
+  let (p1, p2) = v13op_seed_thread_and_entries(db, tid, t0)
+  debug_assert(v13op_count(db, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread = ?1", [sql_db::int64_to_json(tid)]) == 1L, "only unresolved n=2 in open_proposals before evict")
+
+  // Cloud eviction deletes entries n < 3 while keeping proposal_outcomes.
+  debug_assert(db.run("DELETE FROM entries WHERE thread = ?1 AND n < 3", [sql_db::int64_to_json(tid)]).is_ok(), "evict entries")
+  debug_assert(v13op_count(db, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread = ?1", [sql_db::int64_to_json(tid)]) == 0L, "open_proposals empty after evict")
+
+  let rows : Array[(String, base_codec::Json)] = [
+    ("entries", v13op_entry_row(tid, 1L, p1, t0 + 1L)),
+    ("entries", v13op_entry_row(tid, 2L, p2, t0 + 2L)),
+  ]
+  match station_store::cloud_restore_rows(db, [tid], rows) {
+    Ok(put) => debug_assert(put == 2, "restored 2 entries")
+    Err(e) => panic("cloud_restore_rows failed: " + e.message)
+  }
+  let resolved_count = v13op_count(db, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread = ?1 AND n = 1", [sql_db::int64_to_json(tid)])
+  let open_count = v13op_count(db, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread = ?1 AND n = 2", [sql_db::int64_to_json(tid)])
+  db.close()
+  v13op_cleanup(path)
+  debug_assert(resolved_count == 0L, "resolved proposal n=1 must not resurrect into open_proposals")
+  debug_assert(open_count == 1L, "unresolved proposal n=2 must be restored into open_proposals")
+}
+
+test "v13-open-proposals: open_schema_db upgrades existing v2 trigger, purges zombie rows, skips DDL on reopen, and never blocks hot handover" (w : World) {
+  station_sys::set_world(w)
+  let ts = host_shim::wall_ms().to_string() + "-" + clock_monotonic_us().to_string()
+  let t0 = 1795860000000L
+
+  // Case 1: existing v2 DB with old unguarded trigger and an already-resurrected zombie open_proposals row.
+  let path1 = station_sys::tmpdir() + "/sf-v13-op-upgrade-" + ts + ".sqlite"
+  v13op_cleanup(path1)
+  debug_assert(open_schema_db(path1, t0).is_ok(), "create baseline db")
+  let seed = match sql_db::Db::attach(path1, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(seed.exec(V13OP_OLD_ENTRIES_AI).is_ok(), "downgrade trigger to v2")
+  let tid = 202L
+  let (p1, _p2) = v13op_seed_thread_and_entries(seed, tid, t0)
+  // Simulate prior buggy cloud restore leaving a zombie row for resolved n=1.
+  debug_assert(seed.run("INSERT OR IGNORE INTO open_proposals (thread, proposer, name, n) VALUES (?1, 'chat:s1', 'prop-resolved', 1)", [sql_db::int64_to_json(tid)]).is_ok(), "seed zombie row")
+  debug_assert(v13op_count(seed, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread = ?1 AND n = 1", [sql_db::int64_to_json(tid)]) == 1L, "zombie row present before upgrade")
+  seed.close()
+
+  debug_assert(open_schema_db(path1, t0 + 100L).is_ok(), "open_schema_db upgrades existing v2 db")
+  let db1 = match sql_db::Db::attach(path1, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  let zombie_after = v13op_count(db1, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread = ?1 AND n = 1", [sql_db::int64_to_json(tid)])
+  debug_assert(zombie_after == 0L, "upgrade must purge already-resurrected resolved proposal rows")
+  let still_open = v13op_count(db1, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread = ?1 AND n = 2", [sql_db::int64_to_json(tid)])
+  debug_assert(still_open == 1L, "upgrade must preserve genuinely open proposal n=2")
+  // Evict and restore resolved n=1 -> must stay out of open_proposals.
+  debug_assert(db1.run("DELETE FROM entries WHERE thread = ?1 AND n = 1", [sql_db::int64_to_json(tid)]).is_ok(), "evict n=1")
+  match station_store::cloud_restore_rows(db1, [tid], [("entries", v13op_entry_row(tid, 1L, p1, t0 + 1L))]) {
+    Ok(put) => debug_assert(put == 1, "restored n=1")
+    Err(e) => panic("cloud_restore_rows after upgrade failed: " + e.message)
+  }
+  let after_restore = v13op_count(db1, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread = ?1 AND n = 1", [sql_db::int64_to_json(tid)])
+  debug_assert(after_restore == 0L, "upgraded trigger must block resurrection of resolved n=1 on restore")
+  db1.close()
+
+  // Reopen on upgraded v3 DB runs zero open_proposals DDL.
+  let _ = sql_db::take_meter_top(most=128)
+  match open_schema_db_detail(path1, t0 + 200L) {
+    Ok((_, fresh)) => debug_assert(!fresh, "reopen stays on v13 fast path")
+    Err(e) => panic("reopen failed: " + e)
+  }
+  for line in sql_db::take_meter_top(most=128) {
+    debug_assert(!line.contains("open_proposals_entries_ai"), "unexpected trigger DDL on reopen: " + line)
+  }
+  v13op_cleanup(path1)
+
+  // Case 2: hot handover write lock held during open -> never blocks/fails, upgrades once unlocked.
+  let path2 = station_sys::tmpdir() + "/sf-v13-op-hot-" + ts + ".sqlite"
+  v13op_cleanup(path2)
+  debug_assert(open_schema_db(path2, t0).is_ok(), "create hot-handover db")
+  let lock2 = match sql_db::Db::attach(path2, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(lock2.exec(V13OP_OLD_ENTRIES_AI).is_ok(), "downgrade hot db trigger to v2")
+  debug_assert(lock2.exec("BEGIN IMMEDIATE").is_ok(), "hold write lock")
+  debug_assert(open_schema_db(path2, t0, nonfatal_busy_ms=V13_LOCKED_BUSY_MS).is_ok(), "open_schema_db skips busy trigger upgrade without failing")
+  let _ = lock2.exec("ROLLBACK")
+  lock2.close()
+  debug_assert(open_schema_db(path2, t0 + 300L).is_ok(), "open_schema_db upgrades once unlocked")
+  let db2 = match sql_db::Db::attach(path2, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  let trig_sql = match db2.first("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'open_proposals_entries_ai'", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "sql") { Str(s) => s; _ => "" }
+    _ => ""
+  }
+  db2.close()
+  v13op_cleanup(path2)
+  debug_assert(trig_sql.contains("NOT EXISTS (SELECT 1 FROM proposal_outcomes"), "upgraded trigger SQL includes outcome guard: " + trig_sql)
+}
