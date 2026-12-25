@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "halt"
 import "motion"
@@ -680,15 +681,19 @@ test "丢包率's words: to a tenth, its level by the share; the most of the sta
   if !(loss_pct_of_words("丢包 12.5%") == Some(12.5)) { panic("assert_eq failed at screen_panel_wbtest.mbt:691") }
   if !(loss_pct_of_words("12.5% loss") == Some(12.5)) { panic("assert_eq failed at screen_panel_wbtest.mbt:692") }
   if !(loss_pct_of_words("丢包") == Option::None) { panic("assert_eq failed at screen_panel_wbtest.mbt:693") }
-  let net : Option[codec::Json] = Some(codec::Json::Object(collections::ordered_map_from_array([("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("57 ms")), ("level", codec::Json::String("ok"))]))), ("loss", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("丢包 2.0%")), ("level", codec::Json::String("amber"))])))])))
+  let figure = fn(text : String, level : String) { Some(core_bus::TypedNetFigure::{ text, level }) }
+  let link = fn(rtt : Option[core_bus::TypedNetFigure], loss : Option[core_bus::TypedNetFigure]) {
+    Some(core_bus::TypedNetP2p::{ standby: Option::None, path: "", via: Option::None, rtt, loss })
+  }
+  let net = link(figure("57 ms", "ok"), figure("丢包 2.0%", "amber"))
   if !(screen_loss(Some(codec::Json::Object(collections::ordered_map_from_array([("loss", codec::Json::Number(Double::from_bits(0x403C99999999999AUL.reinterpret_as_int64()), Option::None))]))), net) == ("28.6%", "red")) { panic("assert_eq failed at screen_panel_wbtest.mbt:695") }
   if !(screen_loss(Some(codec::Json::Object(collections::ordered_map_from_array([("loss", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), net) == ("2.0%", "amber")) { panic("assert_eq failed at screen_panel_wbtest.mbt:696") }
-  if !(screen_loss(Option::None, Some(codec::Json::Object(collections::ordered_map_from_array([("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("57 ms")), ("level", codec::Json::String("ok"))])))])))) == ("0%", "")) { panic("assert_eq failed at screen_panel_wbtest.mbt:697") }
+  if !(screen_loss(Option::None, link(figure("57 ms", "ok"), Option::None)) == ("0%", "")) { panic("assert_eq failed at screen_panel_wbtest.mbt:697") }
   if !(screen_loss(Option::None, Option::None) == ("—", "")) { panic("assert_eq failed at screen_panel_wbtest.mbt:698") }
   // what was lost only makes it worse: before the round trip is known, none
   if !(screen_link_level(Some(codec::Json::Object(collections::ordered_map_from_array([("loss", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), Option::None) == "") { panic("assert_eq failed at screen_panel_wbtest.mbt:700") }
   if !(screen_link_level(Some(codec::Json::Object(collections::ordered_map_from_array([("loss", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), net) == "amber") { panic("assert_eq failed at screen_panel_wbtest.mbt:701") }
-  if !(screen_link_level(Some(codec::Json::Object(collections::ordered_map_from_array([("loss", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), Some(codec::Json::Object(collections::ordered_map_from_array([("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("400 ms")), ("level", codec::Json::String("red"))])))])))) == "red") { panic("assert_eq failed at screen_panel_wbtest.mbt:702") }
+  if !(screen_link_level(Some(codec::Json::Object(collections::ordered_map_from_array([("loss", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), link(figure("400 ms", "red"), Option::None)) == "red") { panic("assert_eq failed at screen_panel_wbtest.mbt:702") }
 }
 
 ///|
