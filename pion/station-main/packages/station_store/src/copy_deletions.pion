@@ -18,11 +18,6 @@
 import "base_codec"
 import "sql_db"
 
-// (a row's id is never given again: an answer names by it what was asked)
-let COPY_DELETIONS_DDL : String = "CREATE TABLE copy_deletions (id INTEGER PRIMARY KEY AUTOINCREMENT, ws TEXT NOT NULL, " +
-"station TEXT NOT NULL DEFAULT '', session_key TEXT NOT NULL, session_created_at INTEGER NOT NULL, " +
-"again INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '')"
-
 pub struct CopyDeletion {
   pub id : Int64
   pub key : String
@@ -32,6 +27,7 @@ pub struct CopyDeletion {
 // Whatever the cloud archive has or was asked: a station without any backup may have an old copy about. A chat on its
 // way to or from another station, or put out of sight as its workspace was left, is not one deleted here.
 fn enqueue_copy_deletion_in_tx(t : sql_db::Db, key : String, home : String) -> Result[Unit, sql_db::SqlError] {
+  // (made as the store opens: here it would have every answer the process keeps read whole again)
   if !t.has_schema("table", "copy_deletions")? { t.exec(COPY_DELETIONS_DDL)? }
   let kept = if t.has_schema("table", "station_home_ws")? { "(SELECT NULLIF(home,'') FROM station_home_ws WHERE id=1)" } else { "NULL" }
   let _ = t.run(

@@ -49,6 +49,10 @@ pub let SESSION_READ_BACK_DDL : String = "CREATE TABLE IF NOT EXISTS session_rea
 // or more. A chat with no row stays on the station it is on unless a person moves it.
 pub let SESSION_STATIONS_DDL : String = "CREATE TABLE IF NOT EXISTS session_stations (session TEXT PRIMARY KEY, auto INTEGER NOT NULL DEFAULT 0, stations TEXT) WITHOUT ROWID;"
 
+// The deletions other stations are owed (`copy_deletions.pion`). A row's id is never given again: an answer names by it
+// what was asked.
+pub let COPY_DELETIONS_DDL : String = "CREATE TABLE IF NOT EXISTS copy_deletions (id INTEGER PRIMARY KEY AUTOINCREMENT, ws TEXT NOT NULL, station TEXT NOT NULL DEFAULT '', session_key TEXT NOT NULL, session_created_at INTEGER NOT NULL, again INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '');"
+
 // Unread @-mention marks per lowercased viewer email and thread; cleared on read (n <= read_n) or thread delete.
 pub let THREAD_MENTIONS_DDL : String = "CREATE TABLE IF NOT EXISTS thread_mentions (viewer TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (viewer, thread));"
 
@@ -365,6 +369,7 @@ pub fn core_schema_ddl() -> String {
   ");" +
   "CREATE INDEX IF NOT EXISTS rig_outbox_by_rig ON rig_outbox (ws, rig, n);" +
   STATION_HOME_WS_DDL +
+  COPY_DELETIONS_DDL +
   TURN_SYNC_SEQ_DDL
 }
 
