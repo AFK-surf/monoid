@@ -141,7 +141,7 @@ fn slack_429_wait_step(tries : Int, head : String, wait_fn : (Int) -> Bool) -> R
 }
 
 // A call as Slack answers it (its status and JSON), 429s waited out using `Retry-After` (web.ts `send`).
-fn slack_send(w : World, method : String, token : String, params : Array[(String,String)], stop : Option[host_runtime::CancelToken] = None, deadline_us~ : Int64 = 0L, cancel~ : Option[host_runtime::CancelToken] = None) -> Result[(Int,base_codec::Json),String] {
+fn slack_send(w : World, method : String, token : String, params : Array[(String,String)], stop : Option[host_runtime::CancelToken] = None, deadline_us~ : Int64 = 0L, cancel~ : Option[host_runtime::CancelToken] = None, now_us~ : () -> Int64 = fn() -> Int64 { clock_monotonic_us() }) -> Result[(Int,base_codec::Json),String] {
   let parts : Array[String] = []
   for p in params { parts.push(host_connects::url_encode_form_part(p.0) + "=" + host_connects::url_encode_form_part(p.1)) }
   let headers : Array[(String,String)] = [("Content-Type","application/x-www-form-urlencoded")]
@@ -153,7 +153,7 @@ fn slack_send(w : World, method : String, token : String, params : Array[(String
   while true {
     match eff_cancel { Some(tok) if host_runtime::cancelled(tok) => return Err("HTTP request cancelled"); _ => () }
     let req_timeout = if deadline_us > 0L {
-      let rem = (deadline_us - clock_monotonic_us() + 999L) / 1000L
+      let rem = (deadline_us - now_us() + 999L) / 1000L
       if rem <= 0L { return Err("slack " + method + ": timed out") }
       if rem > 30000L { 30000 } else { rem.to_int() }
     } else {
@@ -171,7 +171,7 @@ fn slack_send(w : World, method : String, token : String, params : Array[(String
       if deadline_us > 0L {
         if tries < SLACK_TRIES {
           let wait_ms = slack_retry_after_ms(head)
-          if !slack_429_deadline_ok(wait_ms, clock_monotonic_us(), deadline_us) {
+          if !slack_429_deadline_ok(wait_ms, now_us(), deadline_us) {
             return Err("slack " + method + ": rate limited past deadline")
           }
           if !slack_sleep_cancellable(w, eff_cancel, wait_ms) { return Err("HTTP request cancelled") }
