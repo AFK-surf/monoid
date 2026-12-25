@@ -191,3 +191,53 @@ test("moveImport resets cached relay, lock and presence state and arms Directory
     await into.close();
   }
 });
+
+test("move/import rejects null, array, and non-object payloads with 400 without wiping Directory", async () => {
+  const h = await harness();
+  try {
+    const aliceTokens = await h.login("alice");
+    const alice = h.as(aliceTokens);
+    assert.equal((await alice("POST", "/v1/workspaces", { name: "Kept" })).status, 200);
+    await h.setMoving(true);
+
+    const headers = { authorization: `Bearer ${h.adminToken}`, "content-type": "application/json" };
+    const before = await (await h.fetch("/v1/admin/move/export", { method: "POST", headers })).json() as {
+      directory: { users: unknown[]; workspaces: unknown[] };
+      accounts: Record<string, unknown>;
+    };
+    assert.equal(before.directory.users.length, 1);
+    assert.equal(before.directory.workspaces.length, 1);
+
+    const invalidPayloads: unknown[] = [
+      { directory: { users: [] }, accounts: null },
+      { directory: { users: [] }, accounts: { [aliceTokens.subject]: null } },
+      { directory: { users: [] }, accounts: { [aliceTokens.subject]: [] } },
+      { directory: { users: [] }, accounts: { "": {} } },
+      { directory: null, accounts: {} },
+      { directory: [], accounts: [] },
+      { directory: { users: "not-an-array" }, accounts: {} },
+      { directory: { users: [null] }, accounts: {} },
+      null,
+      [],
+    ];
+    for (const payload of invalidPayloads) {
+      const response = await h.fetch("/v1/admin/move/import", {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+      });
+      assert.equal(response.status, 400, JSON.stringify(payload));
+      assert.deepEqual(await response.json(), { error: "invalid_request" });
+    }
+
+    const after = await (await h.fetch("/v1/admin/move/export", { method: "POST", headers })).json() as {
+      directory: { users: unknown[]; workspaces: unknown[] };
+      accounts: Record<string, unknown>;
+    };
+    assert.deepEqual(after.directory.users, before.directory.users, "Directory users must survive malformed move/import");
+    assert.deepEqual(after.directory.workspaces, before.directory.workspaces, "Directory workspaces must survive malformed move/import");
+    assert.deepEqual(after.accounts, before.accounts, "Account data must survive malformed move/import");
+  } finally {
+    await h.close();
+  }
+});
