@@ -72,9 +72,14 @@ struct FailoverState {
   overage_notified : Map[String, String]
   // session_key -> its last turn that said or did something (`Request::Worked`)
   worked : Map[String, String]
-  // session_key -> the newest of what is held as its turn was given up on (`failed_input`, beside its own newest): held
+  // session_key -> the newest of what is held as its turn was given up on (`failed_input`, beside its own newest; `NOTHING_WAITED`: none yet): held
   // until a person says more or presses 重试, whatever ends meanwhile that did not hand it on
   given_up : Map[String, String]
+  // session_key -> its turns given up on that may be at work still, until `Request::TurnGone` says each is over. While
+  // there is one, a notice that comes joins what is held; after it, one starts a turn as ever (`turn_gone`).
+  strays : Map[String, Array[String]]
+  // session_key -> a notice came since and was held for that alone
+  held_late : Map[String, Bool]
   // session_key -> its last turn whose agent went with its words unanswered (unread_words.pion)
   words_out : Map[String, String]
   // Production/test callback to trigger async model refresh for a profile
@@ -213,6 +218,8 @@ fn FailoverState::new() -> FailoverState {
     overage_notified: Map::new(),
     worked: Map::new(),
     given_up: Map::new(),
+    strays: Map::new(),
+    held_late: Map::new(),
     words_out: Map::new(),
     on_refresh_models: None,
     on_recheck_profile: None,

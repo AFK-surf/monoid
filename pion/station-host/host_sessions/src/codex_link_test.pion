@@ -144,6 +144,14 @@ struct ClkEnd {
   end : Option[(String, TurnFailKind)]
   given : Bool
   handed : Array[(String, String, String, Bool)]
+  state : CodexState
+}
+
+// How often `turn` was said to be over since (`Request::TurnGone`).
+fn clk_gone(state : CodexState, turn : String) -> Int {
+  let mut n = 0
+  for q in rdl_drain_requests(state.sessions) { match q { TurnGone(_, t) if t == turn => n = n + 1; _ => () } }
+  n
 }
 
 // An app-server's loop on `r` with turn t-1 at work on it, until it loses the runner or is let go. `before`: what comes
@@ -161,12 +169,13 @@ fn clk_hosted(w : World, r : ClkRunner, before : (AccountRunner, host_runtime::M
   for q in rdl_drain_requests(input.sessions) {
     match q {
       Written(_, turn) if turn == "t-1" => given = end.is_none()
+      TurnGone(_, turn) => panic(turn + " may be at work")
       Ended(_, turn, why, kind) if turn == "t-1" => { debug_assert(end.is_none(), "ended once"); end = Some((why.unwrap_or(""), kind)) }
       _ => ()
     }
   }
   let said = match account.handed.recv_timeout(10L) { Ok(Some(s)) => s; _ => "" }
-  ClkEnd::{ end, given, handed: codex_handed_of(said) }
+  ClkEnd::{ end, given, handed: codex_handed_of(said), state }
 }
 
 fn clk_more(inbox : host_runtime::Mailbox[String]) -> Unit {
@@ -236,7 +245,16 @@ test "link: another station taking the runner over leaves it to that station, an
   debug_assert(r.alive(), "its runner goes on")
   rl_send(taker[0], clk_line("still here"))
   debug_assert(clk_said(taker[0], "still here").contains("still here"), "its agent works for the one that took it")
-  let _ = close(taker[0])
+  // What the turn holds here waits for the runner's end, whoever has it.
+  let stop = host_runtime::CancelToken::new()
+  let state = got.state
+  scope(w, fn(s : Scope) -> Unit {
+    let fd = taker[0]
+    let pid = r.ready.runner
+    spawn(s, fn() -> Unit { let _ = station_sys::proc_kill(pid, station_sys::SIG_KILL, false); let _ = close(fd) })
+    codex_strays_wait(w, state, stop)
+  })
+  debug_assert(clk_gone(state, "t-1") == 1, "over as its runner ended, once")
   r.over()
 }
 
@@ -342,7 +360,10 @@ test "link: turns go on by themselves once their app-server is known to be gone,
     debug_assert(clk_told(asked).0.join(",") == "out," + end, how + ": its prompt is never given again")
     debug_assert(clk_told(working).0.join(",") == end, how + ": the turn at work")
     debug_assert(clk_told(steered).0.join(",") == "unanswered", how + ": what it may have read is not said again by itself")
-    let _ = link.close(w)
+    codex_strays_end(state, link.pid, link_ended(w, link))
+    // (what is held with a turn left for a person waits no longer than it can be at work)
+    debug_assert(clk_gone(state, "t-3") == (if how == "unproved" { 0 } else { 1 }), how + ": over with its app-server")
+    debug_assert(state.waits.stray_turns.length() == (if how == "unproved" { 3 } else { 0 }), how + ": the rest may be at work")
     if how == "unproved" {
       let path = r.runners + "/" + r.id + ".json"
       let info = match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => panic("its metadata") }
@@ -350,4 +371,38 @@ test "link: turns go on by themselves once their app-server is known to be gone,
     }
     r.over()
   }
+}
+
+test "link: a turn given up on is not over as what started its app-server ends, only as the app-server does" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let bin = match rl_runner_bin() { Some(b) => b; None => return }
+  let data = rl_temp_dir("codex-launcher")
+  let runners = station_drivers::runners_dir(data, "/")
+  debug_assert(station_sys::mkdir_p(runners), "mkdir runners")
+  let stuck = data + "/stuck"
+  debug_assert(mkfifo(stuck.as_cstr(), 384) == 0, "mkfifo")
+  // (asked its first thing, it holds its runner still, which then takes no word to end, and says so)
+  let script = "read x; kill -STOP $PPID; : > '" + stuck + "'; exec /bin/sleep 600"
+  let spec = station_drivers::DriverLaunchSpec::{ ..warm_spec(station_drivers::RuntimeKind::Codex), program: "/bin/sh", args: ["-c", script], env: [("PATH", "/usr/bin:/bin")], cwd: data }
+  let input = warm_input("thr-1")
+  let account = arh_account()
+  let state = arh_codex_state(input)
+  state.waits.stray_turns.set("thr-9", ("chat:held", "t-9"))
+  scope(w, fn(s : Scope) -> Unit {
+    let let_go = account.stop
+    spawn(s, fn() -> Unit { let f = fopen(stuck.as_cstr(), "r".as_cstr()); host_runtime::cancel(let_go); let _ = fclose(f) })
+    let _ = codex_spawned(w, data, account, spec, state, handover_codex_request(input), bin, runners, account.id, "")
+  })
+  let pid = state.waits.unended
+  debug_assert(pid > 1 && station_sys::proc_kill(pid, station_sys::SIG_PROBE, false) == 0, "its runner is there still")
+  debug_assert(clk_gone(state, "t-9") == 0, "what started it has ended, which says nothing of it")
+  let stop = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    // (going on, it takes the word to end that it was given)
+    spawn(s, fn() -> Unit { let _ = station_sys::proc_kill(pid, CLK_CONT, false) })
+    codex_strays_wait(w, state, stop)
+  })
+  debug_assert(clk_gone(state, "t-9") == 1, "over as its runner ended, once")
+  rl_rm_tree(data)
 }

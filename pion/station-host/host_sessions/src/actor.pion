@@ -788,8 +788,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             let _ = try_compact_to_cap(w,s,engine,db,owner,key)
             match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
           }
-          if switched { switched_go_on(w,s,engine,db,owner,key,run.thread_id) }
-          if afreshed && rotated { afresh_go_on(w,s,engine,db,owner,key,run.thread_id) }
+          if switched { switched_go_on(w,s,engine,db,owner,key,run.thread_id,unread=words_unread(owner,key,run)) }
+          if afreshed && rotated { afresh_go_on(w,s,engine,db,owner,key,run.thread_id,unread=words_unread(owner,key,run)) }
         },on_finished=fn() -> Unit {
           let usage_gen = counter.changed_seq(key)
           comma_bridge.nudge_index(false)
@@ -2130,6 +2130,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 Ok(true) => remoting.notified=true
                 Ok(false) => ()
               }
+              Some(TurnGone(key,turn)) => if turn_gone(owner,key,turn) { remoting.notified=true }
               Some(Read(key,turn)) => match handle_turn_read(db,owner,key,turn,at_ms=clock_now_ms(w)) {
                 Err(err) => io_eprintln(w,err.message)
                 Ok(true) => remoting.notified=true
@@ -2463,9 +2464,11 @@ fn actor_handle_ended_with(
   }
   let error = if afresh_said { None } else { error }
   let fail_kind = if afresh_said { TurnFailKind::Other } else { fail_kind }
-  // (one stopped to go on at once, on another run or afresh, that its Codex did not say it stopped may be at work still:
-  // given up on, what waits held, never two at work in one chat. The change stands for the turn that takes it up.)
-  let unheard = !is_compact && fail_kind is TurnFailKind::Unanswered && owner.stopping.get(key) == Some(turn) && owner.suspending.get(key) != Some(turn) && (afresh_end == "continue" || (owner.switching.get(key) == Some(turn) && !owner.clearing.contains(key)))
+  // (one stopped to go on by itself, at once on another run or afresh, or once its account's hour allows, that its Codex
+  // did not say it stopped may be at work still: given up on, what waits held, never two at work in one chat. The change
+  // stands for the turn that takes it up.)
+  let capped = match owner.failover.rate_cap_stops.get(key) { Some((t, _, _, _)) => t == turn; None => false }
+  let unheard = !is_compact && fail_kind is TurnFailKind::Unanswered && owner.stopping.get(key) == Some(turn) && owner.suspending.get(key) != Some(turn) && (afresh_end == "continue" || ((owner.switching.get(key) == Some(turn) || capped) && !owner.clearing.contains(key)))
   if unheard {
     let _ = owner.stopping.remove(key)
     let _ = owner.switching.remove(key)
@@ -2619,7 +2622,7 @@ fn actor_handle_ended_with(
     return false
   }
   let kept = if error.is_none() { keep_ask(db, owner, key, run) } else { None }
-  match finish_with(w_opt, engine, db, key, turn, error, now_ms, lengths~, ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener=opener_of_end(owner, key, turn, kept.is_some()), remote_live=owner.remote_live, fail_kind=fail_kind, slack_live=slack_live, owner=Some(owner)) {
+  match finish_with(w_opt, engine, db, key, turn, error, now_ms, lengths~, ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener=opener_of_end(owner, key, turn, kept.is_some()), remote_live=owner.remote_live, fail_kind=fail_kind, slack_live=slack_live, owner=Some(owner), unread=words_unread(owner, key, run)) {
     Err(e) => match w_opt { Some(w) => io_eprintln(w, e); None => () }
     _ => ()
   }
@@ -2687,7 +2690,8 @@ fn runtime_changed(db : sql_db::Db, owner : TurnOwner, kind : String, installed 
     if !(db.first("SELECT 1 FROM sessions WHERE key=?1 AND runtime=?2 AND archived_at IS NULL", [base_codec::json_str(key), base_codec::json_str(runtime)]) is Ok(Some(_))) { continue }
     // (hub.ts `runtimeUpdated`: a process still running the old one ends now, one under a turn before its next)
     if reopens { cmft_replace(owner, key) }
-    if owner.failed_input.contains(key) { owner.failed_drop(key); cleared.push(key) }
+    // (nor what is held with a turn given up on, perhaps at work still: a person's word alone lets it go)
+    if owner.failed_input.contains(key) && !held_unanswered(owner, key) { owner.failed_drop(key); cleared.push(key) }
   }
   sync_owner_read_procs(owner)
   cleared

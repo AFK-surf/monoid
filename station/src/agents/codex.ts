@@ -150,6 +150,8 @@ type Sink = (notice: Notice) => void;
 // unused, interrupted once its id comes. With no other turn on it the app-server is ended (`CodexDriver.unanswered`), and
 // with it that turn, so the station goes on as its failure says (another account, a retry). Kept for the turns beside it,
 // that turn may be at work still: `unanswered`, whatever it was given up on for, so nothing goes on by itself beside it.
+// Once it is heard to end, or its app-server has ended, its session says `turnGone`: until then what comes by itself is
+// held too, after it a notice starts a turn as ever.
 // One that left a turn waiting so, others being on it, is asked for a sign of life (`Host.probe`): with none in
 // `ANSWER_MS` it is ended with all of them.
 const ANSWER_MS = 120_000;
@@ -277,6 +279,8 @@ class Host {
   private readonly late = new Map<number, (answer: Json | null) => void>();
   /// Threads whose turn was given up on and not heard to end, with its id once known: none takes another turn here.
   readonly strays = new Map<string, string | null>();
+  /// Told as each of those is over: ended, never begun, or gone with this process.
+  private readonly strayGone = new Map<string, () => void>();
   /// Its driver's, set as it is started or taken up (`CodexDriver.kept`).
   patience!: Patience;
   unanswered: () => void = () => {};
@@ -611,7 +615,7 @@ class Host {
     this.stopOrphans();
     const reason = `codex app-server exited (${said})${stderr === "" ? "" : `: ${stderr}`}`;
     this.dropPending(reason);
-    this.strays.clear();
+    for (const thread of [...this.strays.keys()]) this.strayOver(thread);
     const threads = [...this.threads.values()];
     this.dropAll();
     this.owners.clear();
@@ -695,8 +699,9 @@ class Host {
 
   /// The turn of `thread` was given up on and not heard to end (`turnId`, null not known): interrupted once its id comes,
   /// its thread let go of once it ends.
-  stray(thread: string, turnId: string | null) {
+  stray(thread: string, turnId: string | null, gone: () => void) {
     this.strays.set(thread, turnId);
+    this.strayGone.set(thread, gone);
     if (!this.threads.has(thread)) return;
     this.route(thread, null);
     this.threads.set(thread, (notice) => {
@@ -704,12 +709,19 @@ class Host {
       for (const e of notice.events) {
         if (e?.type === "turnStarted" && typeof e.turnId === "string") this.strayFound(thread, e.turnId);
         else if (e?.type === "turnEnded") {
-          this.strays.delete(thread);
+          this.strayOver(thread);
           this.dropThread(thread);
           void this.request("thread/unsubscribe", { threadId: thread }).catch(() => {});
         }
       }
     });
+  }
+
+  strayOver(thread: string) {
+    const gone = this.strayGone.get(thread);
+    this.strays.delete(thread);
+    this.strayGone.delete(thread);
+    gone?.();
   }
 
   strayFound(thread: string, turnId: string) {
@@ -2144,7 +2156,7 @@ export class CodexSession implements AgentSession {
 
   /// Its turn not heard to end: it ends here with `outcome`, and its thread takes no other while that one may be at work.
   private leave(outcome: TurnOutcome) {
-    this.host.stray(this.threadId, this.state.turnId);
+    this.host.stray(this.threadId, this.state.turnId, () => this.events({ type: "turnGone" }));
     // (kept for a turn beside it, or a session being opened on it, as `drain` keeps it)
     const kept = this.host.opening > 0 || [...this.host.turns].some((thread) => thread !== this.threadId);
     if (outcome.kind === "failed" && kept) outcome = { kind: "failed", reason: "other", message: outcome.message, unanswered: true };
@@ -2471,7 +2483,7 @@ export class CodexSession implements AgentSession {
       const { host, threadId } = this;
       const started = await host.request("turn/start", params, (late) => {
         if (typeof late?.turn?.id === "string") host.strayFound(threadId, late.turn.id);
-        else host.strays.delete(threadId);
+        else host.strayOver(threadId);
       });
       this.silence?.again();
       const id = started?.turn?.id;
