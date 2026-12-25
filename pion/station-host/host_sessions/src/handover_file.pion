@@ -1047,11 +1047,16 @@ fn claim_handover_file(run : String) -> (ClaimedHandover, Option[String]) {
 fn is_aborted_recovery_open(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, error : Option[String]) -> Bool {
   if !run.opening || error != Some("station stopped") || run.pending.is_some() { return false }
   if has_pending_delivery(db, key, notices=Some(owner.notices)) { return false }
+  turn_can_be_left_open(db, key, run.turn)
+}
+
+// Whether turn `turn` of `key` can be left under way for the next process: open yet, in a chat not archived.
+fn turn_can_be_left_open(db : sql_db::Db, key : String, turn : String) -> Bool {
   match db.first("SELECT archived_at FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
     Ok(Some(s)) if sql_db::row_val(s, "archived_at") is Null => ()
     _ => return false
   }
-  match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
+  match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(turn), base_codec::json_str(key)]) {
     Ok(Some(_)) => true
     _ => false
   }
@@ -1116,13 +1121,15 @@ fn finish_remaining_active_stopping(w : World, e : SessionEngine, db : sql_db::D
 // gives none twice). A turn under way on a runner left is handed over (returned, key to turn id) for the next
 // process to follow; every other turn under way is ended here, the runner's process ending with it (one not begun yet on
 // words still undelivered without a word: handover_unstarted.pion), except a non-input
-// open aborted before `Written`, which preserves `running=1` and its open turn for the next station.
+// open aborted before `Written` and a turn whose agent went as the station stopped (stop_window.pion), which preserve
+// `running=1` and their open turn for the next station.
 fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, owner : TurnOwner, box : host_runtime::Mailbox[Request], wall_now : () -> Int64, wait_ms~ : Int64 = SETTLE_RUNNERS_MS, lengths~ : Option[TranscriptLengthsGatherer] = None) -> (Map[String, String], Map[String, String]) {
   let log_err = fn(msg : String) -> Unit { match w_opt { Some(w) => io_eprintln(w, msg); None => () } }
   let ended : Map[String, (Option[String], TurnFailKind)] = Map::new()
   // (an end that still waits for its account's allowance: as it failed, limit_after.pion. Never sent through `box`,
   // which this very thread empties: a full one would hold the stop for good)
   for item in limit_checks_left(owner) { ended.set(item.0, (item.2, item.3)) }
+  for item in stop_kept_left(owner) { ended.set(item.0, (item.1, item.2)) }
   let (left, told) = settle_runner_reports(owner, box, wait_ms, fn(req : Request) -> Unit {
     match followed_taken(owner, Some(req)) {
       Some(SteerReceipt(key, turn, seq, receipt)) => match batch_receipt(db, owner, key, turn, seq, receipt, wall_now()) {
@@ -1190,10 +1197,15 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
     let ran = ended.contains(key)
     let switched = owner.switching.get(key) == Some(run.turn)
     let clearing = match owner.clearing.get(key) { Some((t, _)) => t == run.turn; None => false }
+    // (its agent went as the station stopped: cut by the stop, never a crash of its own, stop_window.pion)
+    let mut cut = false
     let (error, fail_kind) = match ended.get(key) {
       Some(pair) => {
         settle_completed_switch(db, owner, key, run.turn, pair.0)
-        pair
+        let (gone, said, kind) = settled_end(db, owner, key, run, pair)
+        cut = gone
+        if cut { match cut_words_out(db, owner, key, run, pair.0, wall_now()) { Err(err) => log_err(err.message); _ => () } }
+        (said, kind)
       }
       None if left.contains(key) && !clearing && (!switched || codex_left_runner(told.get(key).unwrap_or("")) != "") => {
         if (run.has_steer_written() || run.queue.written.length() > 0) && !run.direct_in_flight() {
@@ -1253,12 +1265,13 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
       }
       continue
     }
-    if is_aborted_recovery_open(db, owner, key, run, error) {
+    if is_aborted_recovery_open(db, owner, key, run, error) || (cut && !is_unstarted_input(db, owner, key, run, error) && turn_can_be_left_open(db, key, run.turn)) {
       owner.active_drop(key)
       sync_owner_read_procs(owner)
       wake_turn_waiters(owner, key)
       match w_opt { Some(w) => run.input.release(w); None => () }
       let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(true)])
+      match leave_to_next(db, key, run.turn, words_unread(owner, key, run)) { Err(err) => log_err(err.message); _ => () }
       continue
     }
     if is_unstarted_input(db, owner, key, run, error) {

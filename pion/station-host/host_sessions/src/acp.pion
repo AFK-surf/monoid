@@ -359,7 +359,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           }
           if asked_stop >= 0L || host_runtime::cancelled(stop) { return Err("agent stopped") }
           if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Exited }
-          return Err(if detail != "" { "ACP agent exited (" + detail + ")" } else { "ACP agent exited" })
+          return Err(if detail != "" { ACP_EXITED + " (" + detail + ")" } else { ACP_EXITED })
         }
         Closed => {
           if spec.runtime is Agy && o.stage < 4 {
@@ -371,7 +371,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
               None => ()
             }
           }
-          return Err("ACP agent disconnected")
+          return Err(ACP_LINE_LOST)
         }
       }
     }

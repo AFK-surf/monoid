@@ -28,7 +28,7 @@ fn codex_times(owner : TurnOwner, key : String, run : Running) -> Bool {
 
 // One held for its account's login to be read, or whose end waits already, has no process to wait for.
 fn open_waits_for_process(owner : TurnOwner, key : String, run : Running) -> Bool {
-  run.opening && !owner.failover.login_starts.contains(key) && !owner.failover.login_holds.contains(key) && !owner.failover.turn_ends.limit_checks.contains(key) && owner.stopping.get(key) != Some(run.turn) && !host_runtime::cancelled(run.stop) && !codex_times(owner, key, run)
+  run.opening && !owner.failover.login_starts.contains(key) && !owner.failover.login_holds.contains(key) && !owner.failover.turn_ends.limit_checks.contains(key) && !owner.failover.turn_ends.stop_kept.contains(key) && owner.stopping.get(key) != Some(run.turn) && !host_runtime::cancelled(run.stop) && !codex_times(owner, key, run)
 }
 
 fn opens_under_way(owner : TurnOwner, now_mono_ms : Int64) -> Map[String, OpenDeadline] {
