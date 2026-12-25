@@ -1377,6 +1377,109 @@ test("a workspace made with operator provisioning sends the switch, and one with
   await store.settledForTests();
 });
 
+test("a report keeps its logs and shows the status from the list if the detail refresh fails", async (t) => {
+  const { idb } = browser();
+  const { store, api } = await signedIn(idb, [account()]);
+  const held = holding();
+  const list = to("/v1/admin/feedback"), one = to("/v1/admin/feedback/FB-1");
+  const report = { id: "F1", number: 1, title: "t", status: "new", updated_at: 100, logs: "original logs" };
+  const topic = { topic: "adminItem", account: "op", list: "feedback", id: "FB-1" };
+  const check = (status: string) => {
+    const f = store.viewOf<{ id: string; status: string; logs: string }>(topic).value!;
+    assert.deepEqual([f.id, f.status, f.logs], [report.id, status, report.logs]);
+  };
+  answer = (c) => list(c) ? json({ feedback: [report] }) : json({ item: report });
+  const stops = store.listsOf(topic).map((key) => store.show("op", key));
+  t.after(() => { for (const stop of stops) stop(); });
+  await store.settledForTests();
+  check("new");
+
+  // Change it back within the same second. Neither list response carries the logs.
+  answer = (c) => c.method === "POST" ? json({ ok: true }) : held.answer(c);
+  for (const status of ["fixed", "new"] as const) {
+    const write = api.admin.feedbackStatus("op", report.id, status);
+    const release = await held.take(one);
+    (await held.take(list))(json({ feedback: [{ ...report, status, updated_at: 101, logs: null, has_logs: true }] }));
+    await write;
+    check(status);
+    release(json({ error: "http_503" }, 503));
+    await store.settledForTests();
+    check(status);
+  }
+  assert.deepEqual(calls.filter((c) => c.method === "POST").map((c) => c.body), [{ status: "fixed" }, { status: "new" }]);
+});
+
+test("a report opened from the list keeps a change made before the first detail arrives", async (t) => {
+  const { idb } = browser();
+  const { store, api } = await signedIn(idb, [account()]);
+  const held = holding();
+  const report = { id: "F1", number: 1, title: "t", status: "new", updated_at: 100 };
+  const topic = { topic: "adminItem", account: "op", list: "feedback", id: report.id };
+  const detail = to("/v1/admin/feedback/F1");
+  let status = "new";
+  answer = (c) => {
+    if (c.method === "POST") { status = "triaged"; return json({ ok: true }); }
+    if (detail(c)) return held.answer(c);
+    return json({ feedback: [{ ...report, status, has_logs: true }] });
+  };
+  const stopList = store.show("op", "feedback");
+  await store.settledForTests();
+  const stopReport = store.show("op", "feedback/F1");
+  t.after(() => { stopReport(); stopList(); });
+  const old = await held.take(detail);
+  const read = () => store.viewOf<{ status: string; logs: string }>(topic).value!;
+  assert.equal(read().status, "new");
+  await api.admin.feedbackStatus("op", report.id, "triaged");
+  assert.equal(read().status, "triaged");
+  old(json({ item: { ...report, logs: "full logs" } }));
+  const next = await held.take(detail);
+  const beforeFailure = read().status;
+  next(json({ error: "http_503" }, 503));
+  await store.settledForTests();
+  assert.deepEqual([beforeFailure, read().status, read().logs], ["triaged", "triaged", "full logs"]);
+});
+
+test("a report uses the later read for changes in the same second, even when it finishes first", async () => {
+  const { idb } = browser();
+  const { store } = await signedIn(idb, [account()]);
+  const held = holding();
+  const report = { id: "F1", number: 1, title: "t", status: "new", updated_at: 101, logs: "original logs" };
+  const topic = { topic: "adminItem", account: "op", list: "feedback", id: "FB-1" };
+  const check = (status: string) => {
+    const f = store.viewOf<{ status: string; logs: string }>(topic).value!;
+    assert.deepEqual([f.status, f.logs], [status, report.logs]);
+  };
+  const list = "feedback", detail = "feedback/FB-1";
+  answer = () => json({ item: report });
+  await store.read("op", detail);
+  check("new");
+  answer = held.answer;
+  const rows = (status: string) => json({ feedback: [{ ...report, status, logs: null, has_logs: true }] });
+  const item = (status: string) => json({ item: { ...report, status } });
+  const read = async (key: string) => {
+    const done = store.read("op", key);
+    const release = await held.take(to("/v1/admin/" + key));
+    return (response: Response) => { release(response); return done; };
+  };
+  const firstDetail = await read(detail);
+  await (await read(list))(rows("triaged"));
+  check("triaged");
+  await firstDetail(item("fixed"));
+  check("triaged");
+
+  const firstList = await read(list);
+  await (await read(detail))(item("fixed"));
+  await firstList(rows("triaged"));
+  check("fixed");
+  await (await read(list))(json({ feedback: [{ ...report, updated_at: 100 }] }));
+  check("fixed");
+
+  // The list no longer includes this report. A read by internal id also updates its FB-number page.
+  await (await read(list))(json({ feedback: [] }));
+  await (await read("feedback/F1"))(item("new"));
+  check("new");
+});
+
 test("a write answers once a read begun after it is done, not the one under way as it was told", async () => {
   const { idb } = browser();
   const { store, api } = await signedIn(idb, [account()]);

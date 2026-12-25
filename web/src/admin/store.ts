@@ -19,6 +19,7 @@
 // Whose console it is: `/v1/admin/me`, which the cloud answers 404 to anyone else, and to a token it did not take, a
 // call it limited or an account not let into the test channel too (cloud/src/api.ts): a 404 is asked of `/v1/me`
 // before it is believed, which refreshes a token the cloud no longer takes and fails as what it is otherwise.
+import type { AdminFeedback } from "../../../cloud/src/types.ts";
 import { getAdminEnterprise } from "./enterprise.ts";
 import { useEffect, useMemo, useSyncExternalStore } from "preact/compat";
 import { admin as adminView, sources, type Topic, type Value } from "./views/admin.ts";
@@ -92,6 +93,8 @@ type Entry = {
   readingEpoch: number;
   /** The read begun last, by `begun` (a socket opening reads again what was begun before it). */
   begun: number;
+  /** The read that supplied a report's status, including a read of the list. */
+  statusRead?: number;
   /** A list's pages: how many rows are shown, and whether the next read reads on from the last page (more asked). */
   want: number;
   extend: boolean;
@@ -239,6 +242,53 @@ function settle(e: Entry, epoch: number, all = false): void {
   e.waits = left;
 }
 
+/** A report can be open by id or by number. Share its status across those copies and keep
+ * each copy's logs. For changes in the same second, prefer the read that started later. */
+function keepReportStatus(source: Entry, value: unknown): unknown {
+  const { feedback, item } = value as { feedback?: AdminFeedback[]; item?: AdminFeedback };
+  const latest = new Map<string, { row: AdminFeedback; read: number }>();
+  function consider(row: AdminFeedback | undefined, read: number) {
+    if (!row?.id || typeof row.status !== "string" || !Number.isFinite(row.updated_at)) return;
+    const last = latest.get(row.id);
+    if (!last || row.updated_at > last.row.updated_at ||
+        (row.updated_at === last.row.updated_at && read > last.read)) latest.set(row.id, { row, read });
+  }
+
+  if (source.list === "feedback") {
+    if (!Array.isArray(feedback)) return value;
+    source.statusRead = source.begun;
+    for (const row of feedback) consider(row, source.begun);
+  } else {
+    if (!item?.id) return value;
+    consider(item, source.begun);
+    // A status can change from the list before the first full report arrives.
+    const list = entries.get(keyOf(source.instance, "feedback"));
+    const rows = (list?.value as { feedback?: AdminFeedback[] } | undefined)?.feedback;
+    if (Array.isArray(rows)) consider(rows.find((row) => row?.id === item.id), list?.statusRead ?? 0);
+  }
+
+  const copies = new Map<Entry, AdminFeedback>();
+  for (const e of entries.values()) {
+    if (e.instance !== source.instance || !e.list.startsWith("feedback/")) continue;
+    const cached = (e.value as { item?: AdminFeedback } | undefined)?.item;
+    if (!cached || !latest.has(cached.id)) continue;
+    consider(cached, e.statusRead ?? 0);
+    copies.set(e, cached);
+  }
+  if (item) copies.set(source, item);
+  for (const [e, copy] of copies) {
+    const status = latest.get(copy.id);
+    if (!status) continue;
+    e.statusRead = status.read;
+    const { status: next, updated_at } = status.row;
+    if (copy.status === next && copy.updated_at === updated_at) continue;
+    const updated = { item: { ...copy, status: next, updated_at } };
+    if (e === source) value = updated;
+    else e.value = updated;
+  }
+  return value;
+}
+
 /** Reads `list` as `sub`: once at a time; asked again meanwhile, once more after. */
 export function read(sub: string, list: string): Promise<void> {
   const e = entry(sub, list);
@@ -276,7 +326,7 @@ export function read(sub: string, list: string): Promise<void> {
         if (serves(e)) throw new ApiError("invalid_response", "invalid_response");
         return seenBefore(e, value === NOT_PAGES ? "pages" : "overview");
       }
-      e.value = value;
+      e.value = list === "feedback" || list.startsWith("feedback/") ? keepReportStatus(e, value) : value;
       e.error = null;
       e.readAt = Date.now();
       if (!extend) e.fullEpoch = epoch;
