@@ -187,3 +187,61 @@ test "wake recovery (h): station.back records accurate stillfail.back.end_state 
   }
   wrs_must(saw_quiet_reconnecting, "station.back recorded end_state=reconnecting on quiet expiry")
 }
+
+fn wrs_back(core : ClientCore) -> base_codec::Json {
+  let mut found : Option[base_codec::Json] = None
+  for span in core.take_client_spans() {
+    if j_str(span, "name") == "station.back" {
+      wrs_must(found.is_none(), "one station.back")
+      found = Some(span_attrs(span))
+    }
+  }
+  match found { Some(a) => a; None => panic("wake recovery: no station.back") }
+}
+
+test "wake recovery: station.back says why its stream was opened again, the first reason of several" {
+  let rt = effect::Runtime::new()
+  let core = dp_core(rt, HeldStation::new())
+  core.init_client_reporting(base_codec::json_obj([]))
+  let _ = dl_call(core, 1, "client.reports", "{\"on\":true}")
+  let st = "ws/st-why"
+  let ev = StationEvents::new("ws", st, core.db, core.outbox, ChStation::new().transport())
+  // replaced, then a try that failed to open, then opened: the first is why
+  core.start_station_back(st, ev, 60000L, false, false)
+  rt.advance(700)
+  ev.handoff.why = opening_why(false, false, Some(("replaced", 5000L)))
+  ev.back_reopening(rt.now(), ev.handoff.why)
+  rt.advance(300)
+  ev.handoff.why = opening_why(false, false, Some(("open_failed", 0L)))
+  ev.back_reopening(rt.now(), ev.handoff.why)
+  rt.advance(500)
+  ev.back_opened(rt.now(), true, false)
+  ev.back_event(rt.now())
+  let a = wrs_back(core)
+  wrs_must(j_str(a, "stillfail.back.reason") == "replaced", "the first reason: " + j_str(a, "stillfail.back.reason"))
+  wrs_must(present::hw_num(a, "stillfail.back.reopen_ms") == Some(700.0) && present::hw_num(a, "stillfail.back.opened_ms") == Some(1500.0), "when it began and opened")
+  // a try already on its way as the app came back
+  ev.handoff.why = "idle"
+  core.start_station_back(st, ev, 60000L, false, false)
+  ev.back_opened(rt.now(), true, false)
+  ev.back_event(rt.now())
+  let b = wrs_back(core)
+  wrs_must(j_str(b, "stillfail.back.reason") == "idle" && present::hw_num(b, "stillfail.back.reopen_ms").is_none(), "that try's reason")
+  // never opened again: none said
+  core.start_station_back(st, ev, 60000L, false, false)
+  ev.back_event(rt.now())
+  wrs_must(j_str(wrs_back(core), "stillfail.back.reason") == "", "no reopening, no reason")
+  core.stop()
+}
+
+test "wake recovery: every opening has a reason" {
+  wrs_must(opening_why(true, true, Some(("replaced", 1L))) == "handover", "taken over from")
+  wrs_must(opening_why(false, true, None) == "wants", "what it is wanted for changed")
+  wrs_must(opening_why(false, false, None) == "started", "none before it")
+  for ended in [ENDED_PLAIN, ENDED_IDLE, ENDED_IDLE_FROZEN, ENDED_REPLACED, ENDED_AUTH_ROTATED] {
+    for failed in [false, true] {
+      let why = opening_why(false, false, Some((ended_code(ended, failed), 1L)))
+      wrs_must(why != "" && why != "started", "ended " + ended.to_string())
+    }
+  }
+}

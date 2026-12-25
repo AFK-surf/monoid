@@ -147,6 +147,10 @@ struct Race {
   mut wake_upgrade_seq : Int
   mut upgrade : Option[effect::Fiber[Unit]]
   probe_head_start_ms : Int
+  // whether it told the relays to be reconnected (`race_reconnect`), said of it as it ends either way
+  mut reconnected : Bool
+  // what the old link's path had sent and lost as a wake's race began (`replaced_heed.pion`)
+  sent_before : Option[LinkNet]
   span : Span
 }
 
@@ -210,6 +214,7 @@ fn Mesh::begin_race(
   wake_target : String = "",
   upgrade_seq : Int = 0,
 ) -> Unit {
+  self.unheed_replaced(place.map_key(), "left")
   let race = Race::{
     old: link,
     fiber: None,
@@ -226,6 +231,8 @@ fn Mesh::begin_race(
     wake_upgrade_seq: upgrade_seq,
     upgrade: None,
     probe_head_start_ms: probe_head_start_ms,
+    reconnected: false,
+    sent_before: if wake { Some(link.net()) } else { None },
     span: self.span("mesh.race", place.peer),
   }
   self.racing.set(place.map_key(), race)
@@ -353,6 +360,9 @@ fn Mesh::race_k(
     own("pinned", SpanValue::Flag(pinned))
     own("main_timed_out", SpanValue::Flag(main_timed_out[0]))
     own("wake", SpanValue::Flag(race.wake))
+    own("reconnect_relays", SpanValue::Flag(race.reconnected))
+    let traced = race.span.traceparent_at_send
+    let parent = traced()
     end()
     match won {
       Won::Old => race.let_go()
@@ -369,6 +379,9 @@ fn Mesh::race_k(
       Won::New(next) => {
         race.next = None
         self.switch(place, opening, old, next)
+        if race.wake && self.is_current(next) {
+          self.heed_replaced(place, race, before, parent)
+        }
       }
     }
     // (once the old link is let go of or replaced, as `mesh.ts` marks it after `#dropIf` / `#switch`: still open, it
@@ -627,8 +640,9 @@ fn Mesh::race_reconnect(self : Mesh, race : Race, why : String) -> Unit {
     return
   }
   self.woke.note_reconnected(race.wake_target, seq)
+  race.reconnected = true
   let own = race.span.own_fn
-  own("reconnect_relays", SpanValue::Flag(true))
+  own("reconnect_ms", SpanValue::Int(self.now_ms() - race.started_at))
   self.tell_network_change(why, reconnect=true, target=race.wake_target)
 }
 

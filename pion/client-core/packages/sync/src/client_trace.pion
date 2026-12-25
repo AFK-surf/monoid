@@ -356,6 +356,15 @@ fn client_allowed_open_outcome(word : String) -> Bool {
   }
 }
 
+/// Which link a race kept (`mesh.race`), and what became of the one a wake's race replaced (`mesh.replaced`).
+fn client_allowed_race_word(key : String, word : String) -> Bool {
+  match word {
+    "old" | "new" | "neither" => key == "race"
+    "answered" | "silent" | "closed" | "left" => key == "replaced"
+    _ => false
+  }
+}
+
 /// The bounded cause a failed opening says beside its `error.type` (`stillfail.cause` of `station.connect`,
 /// `station.reconnect`): `mesh`'s `connect_cause_of` of the first that failed, kept only where
 /// `client_allowed_mesh_cause` allows it; None of free text or anything else.
@@ -424,13 +433,18 @@ pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
             "outcome" => if value is mesh::SpanValue::Str(word) && client_allowed_open_outcome(word) {
               s.put("stillfail.outcome", base_codec::json_str(word))
             }
+            "race" | "replaced" => if value is mesh::SpanValue::Str(word) && client_allowed_race_word(key, word) {
+              s.put("stillfail." + key, base_codec::json_str(word))
+            }
             "cause" => if value is mesh::SpanValue::Str(code) && client_allowed_mesh_cause(code) {
               s.put("stillfail.cause", base_codec::json_str(code))
             }
             "from.score" | "from.missed" | "to.score" | "direct_held_ms" | "onto_ms" |
-            "dialled_ms" | "credential_ms" | "bytes" | "ms" | "bps" | "links_restarted" | "streams" =>
+            "dialled_ms" | "credential_ms" | "bytes" | "ms" | "bps" | "links_restarted" | "streams" |
+            "reconnect_ms" | "answered_ms" | "away_ms" | "links_open" | "links_raced" =>
             if value is mesh::SpanValue::Int(_) { s.put("stillfail." + key, mesh_trace_value(value)) }
-            "current" | "rebound" | "hedged" | "cancelled" =>
+            "current" | "rebound" | "hedged" | "cancelled" | "wake" | "pinned" | "main_timed_out" | "reconnect_relays" |
+            "network" | "retry" | "relayed" | "lost" =>
             if value is mesh::SpanValue::Flag(_) { s.put("stillfail." + key, mesh_trace_value(value)) }
             _ => ()
           }
