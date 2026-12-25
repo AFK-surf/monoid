@@ -132,14 +132,20 @@ fn admit_member_write(w : World, db : sql_db::Db, owner : TurnOwner, raw : host_
     ask.answer(r.status, "application/json", r.body)
     return None
   }
+  let unread = fn(e : sql_db::SqlError) -> Unit {
+    let sends = owner.failover.spans.sends
+    sends.refused(ask, sends.taken_at, 503, "admit", send_store_error(e))
+    ask.answer(503,"application/json",said_body(e.message),no_cache=true)
+  }
+  // (a message in the store under its key is answered as it was first, before its files, cards or chat are looked at)
+  match ask.sent_before(db, once_compat_project) {
+    Ok(true) => return None
+    Ok(false) => ()
+    Err(e) => { unread(e); return None }
+  }
   let targets = match write_targets(db,owner,ask,path) {
     Ok(ks) => ks
-    Err(e) => {
-      let sends = owner.failover.spans.sends
-      sends.refused(ask, sends.taken_at, 503, "admit", send_store_error(e))
-      ask.answer(503,"application/json",said_body(e.message),no_cache=true)
-      return None
-    }
+    Err(e) => { unread(e); return None }
   }
   if targets.length() == 0 { return Some(ask) }
   let keys : Array[String] = []

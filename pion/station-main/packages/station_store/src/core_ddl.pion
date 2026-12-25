@@ -1,8 +1,8 @@
 // Core SQLite table and index DDL extracted from `schema.pion`.
 
 // A member's keyed message's answer, kept with the message (host_mesh member_once_store.pion), read by both stations as
-// they take a station up: the same text as store/schema.ts `SCHEMA`'s, made too where a store has none.
-pub let KEPT_SENDS_DDL : String = "CREATE TABLE IF NOT EXISTS kept_sends (viewer TEXT NOT NULL, workspace TEXT NOT NULL, thread INTEGER NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, status INTEGER NOT NULL, headers TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (viewer, workspace, thread, key));CREATE INDEX IF NOT EXISTS kept_sends_at ON kept_sends(at);"
+// they take a station up and before they write a keyed message, gone with its thread: the same text as store/schema.ts `SCHEMA`'s, made too where a store has none.
+pub let KEPT_SENDS_DDL : String = "CREATE TABLE IF NOT EXISTS kept_sends (viewer TEXT NOT NULL, workspace TEXT NOT NULL, thread INTEGER NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, status INTEGER NOT NULL, headers TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (viewer, workspace, thread, key));CREATE INDEX IF NOT EXISTS kept_sends_at ON kept_sends(at);CREATE INDEX IF NOT EXISTS kept_sends_thread ON kept_sends(thread, at);"
 
 // Members' keyed writes done once across processes (host_mesh member_writes_store.pion), written and read by both
 // stations: the same text as store/schema.ts `SCHEMA`'s, made too where a store has none.

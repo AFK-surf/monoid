@@ -452,6 +452,7 @@ fn delete_orphan_thread_in_tx(t : sql_db::Db, tid : Int64, attachments : Option[
     ("open_proposals", "DELETE FROM open_proposals WHERE thread = ?1"),
     ("pending_proposals", "DELETE FROM pending_proposals WHERE thread = ?1"),
     ("card_choices", "DELETE FROM card_choices WHERE thread = ?1"),
+    ("kept_sends", "DELETE FROM kept_sends WHERE thread = ?1"),
   ]
   match delete_thread_viewer_marks_in_tx(t, tid_j) {
     Ok(_) => ()

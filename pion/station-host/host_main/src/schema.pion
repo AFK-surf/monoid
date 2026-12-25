@@ -318,7 +318,7 @@ fn open_schema_db_detail(
         ("table", "moved_in_sessions"), ("table", "cut_off_let_be"), ("table", "cap_admitted"),
         ("table", "profile_spent"), ("index", "profile_spent_until"),
         ("table", "inbox_state"), ("table", "sidebar_orders"),
-        ("table", "kept_sends"), ("index", "kept_sends_at"),
+        ("table", "kept_sends"), ("index", "kept_sends_at"), ("index", "kept_sends_thread"),
         ("table", "kept_writes"), ("index", "kept_writes_at"),
         ("table", "session_read_back"), ("table", "session_stations"),
         ("table", "station_home_ws"), ("table", "turn_sync_seq"),
@@ -421,7 +421,7 @@ fn open_schema_db_detail(
         let _ = db.exec(station_store::SIDEBAR_ORDERS_DDL)
       }
       // (members' keyed sends' answers (station_store core_ddl, host_mesh `member_once_store`): on a store from before it)
-      if !existing.contains("kept_sends") || !existing.contains("kept_sends_at") {
+      if !existing.contains("kept_sends") || !existing.contains("kept_sends_at") || !existing.contains("kept_sends_thread") {
         let _ = db.exec(station_store::KEPT_SENDS_DDL)
       }
       // (members' keyed writes done once across processes (host_mesh `member_writes_store`): on a store from before it)
