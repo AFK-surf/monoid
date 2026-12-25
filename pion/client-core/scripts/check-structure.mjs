@@ -506,7 +506,6 @@ const R24_UNGUARDED_UPSERT_MOST = {
   "packages/store/src/count_fill.pion#chat_tag_counts": 1,
   "packages/store/src/entry_span.pion#entry_span": 5,
   "packages/store/src/maint_gen.pion#chat_counts": 4,
-  "packages/store/src/maint_gen.pion#chat_ws_counts": 4,
   "packages/store/src/maint_gen.pion#md_kept_v2": 2,
   "packages/store/src/md_kept_bytes.pion#log_bytes": 4,
   "packages/store/src/schema.pion#*": 1,

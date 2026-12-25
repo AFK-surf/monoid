@@ -141,8 +141,6 @@ test "chats_list_carry_w162 optimistic reads, filters, isolation and confirmatio
   for mode in ["flat", "groups", "unread", "other"] {
     let batches : Array[String] = []
     let (c, s) = carry_list_core(batches=batches)
-    // Exercise the per-station summaries even on a fully upgraded database.
-    if mode == "groups" { c.db.verified_tables.remove("chat_ws_counts") }
     let before = carry_list_read(c, c.rows_memo, mode)
     carry_focus(c)
     batches.clear()

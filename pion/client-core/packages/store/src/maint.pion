@@ -678,7 +678,7 @@ pub fn maint_slack_identity(db : sql::Sql, b : Option[sql::Budget], n : Int) -> 
 
 // The transaction commits the buckets and removes the marker together. Publish readiness only after commit.
 fn rebuild_chat_counts(db : sql::Sql) -> sql::SqlResult[Unit] {
-  for stmt in remake_counted(db, "chat_counts", "chat_ws_counts", workspace_count_defs, CHAT_COUNTS_REFILL) {
+  for stmt in ["DELETE FROM chat_counts", CHAT_COUNTS_REFILL] {
     match db.exec(stmt) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
