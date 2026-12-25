@@ -286,6 +286,12 @@ fn csl_live(w : World) -> Int64 {
   cs_live(w)
 }
 
+fn st_own(s : String) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(s)
+  sb.to_string()
+}
+
 test "comma-index-settled: what a build holds does not grow with the rows unchanged, nor what is kept with their keys" (w : World) {
   station_sys::set_world(w)
   let (given, body_bytes, db, _) = cs_big()
@@ -303,9 +309,13 @@ test "comma-index-settled: what a build holds does not grow with the rows unchan
   let at = csl_live(w)
   let s = BuildSettled::new(cache)
   let held : Array[(String, String, String)] = []
-  for r in given { if !s.stats.take(cache.stats, r.0, r.2) { held.push(r) } }
+  // (each row a text of its own, as an answer's are made: one kept anywhere is counted)
+  for r in given {
+    let row = (st_own(r.0), r.1, st_own(r.2))
+    if !s.stats.take(cache.stats, row.0, row.2) { held.push(row) }
+  }
   let grown = csl_live(w) - at
-  debug_assert(held.length() == 0 && s.stats.keys.length() == given.length(), "all settled")
   debug_assert(grown < body_bytes / 6L, "a build held " + grown.to_string() + " for " + body_bytes.to_string() + " bytes of unchanged bodies")
+  debug_assert(held.length() == 0 && s.stats.keys.length() == given.length(), "all settled")
   db.close()
 }
