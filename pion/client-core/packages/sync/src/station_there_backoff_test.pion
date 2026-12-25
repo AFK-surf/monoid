@@ -1,0 +1,116 @@
+// A station that is there, though its `/events` stream does not open, is never waited for `OFFLINE_RETRY_MS`
+// (`StationEvents::station_there`): one that admitted this device since the try, whose P2P link stands, or whose Hub is
+// heard keeps the short backoff however many misses, and one waiting is tried as it admits this device on a link anyone
+// asked for (`note_link_admitted`). One not there, asleep or answering no waits as before.
+
+import "base_codec"
+import "effect"
+
+fn there_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("station there: " + msg)
+  }
+}
+
+/// `LONG_MISSES` failed opens and a few more, each wait run out, `before` run as each is under way; the last wait.
+fn there_misses(env : D284Env, before : () -> Unit) -> Int {
+  for _ in 0..<(LONG_MISSES + 3) {
+    before()
+    d284_fail_last(env)
+    let d = d284_wait(env)
+    there_must(d > 0, "waits after a failure")
+    if d == OFFLINE_RETRY_MS {
+      return d
+    }
+    let n = env.streams.length()
+    env.rt.advance(d)
+    there_must(env.streams.length() == n + 1, "tried again as its wait ran out")
+  }
+  before()
+  d284_fail_last(env)
+  d284_wait(env)
+}
+
+test "station there: a link that stands, one admitted in the try, or a Hub heard keeps the short backoff" {
+  for which in [0, 1, 2] {
+    let env = d284_env(true)
+    match which {
+      0 => env.ev.set_serving_link_getter(Some(fn() -> (Int, Int64) { (7, 1L) }))
+      1 => ()
+      _ => env.ev.hub_alive = Some(fn() -> Bool { true })
+    }
+    let last = there_misses(env, fn() -> Unit { if which == 1 { env.ev.note_link_admitted(env.rt.now()) } })
+    there_must(env.ev.attempts > LONG_MISSES, "missed past LONG_MISSES: " + env.ev.attempts.to_string())
+    there_must(last == 60000, "case " + which.to_string() + " waits a minute at most: " + last.to_string())
+    there_must(!env.ev.woke.waiting_offline, "not taken for offline")
+  }
+}
+
+test "station there: one the cloud says is offline, its link standing, keeps the short backoff" {
+  let env = d284_env(false, cloud_offline=true)
+  env.ev.set_serving_link_getter(Some(fn() -> (Int, Int64) { (7, 1L) }))
+  d284_fail_last(env)
+  let d = d284_wait(env)
+  there_must(d > 0 && d <= 60000, "its link says otherwise: " + d.to_string())
+}
+
+test "station there: admitted while waiting OFFLINE_RETRY_MS, its stream is tried at once, then seldom again with no more word" {
+  let env = d284_env(true)
+  d284_drive_offline(env)
+  let n = env.streams.length()
+  env.rt.advance(1000)
+  env.ev.note_link_admitted(env.rt.now())
+  let _ = env.rt.run_ready()
+  there_must(env.streams.length() == n + 1, "tried as it is admitted")
+  // (that link gone again: one short wait, as it was admitted in this try, then seldom, as one not there)
+  env.rt.advance(1000)
+  d284_fail_last(env)
+  let d = d284_wait(env)
+  there_must(d == 60000, "admitted in the try: a minute: " + d.to_string())
+  env.rt.advance(d)
+  there_must(env.streams.length() == n + 2, "tried again after it")
+  d284_fail_last(env)
+  there_must(d284_wait(env) == OFFLINE_RETRY_MS, "no link and no word since: waits long again")
+}
+
+test "station there: a short wait is left be by an admission" {
+  let env = d284_env(true)
+  d284_fail_last(env)
+  let n = env.streams.length()
+  env.ev.note_link_admitted(env.rt.now())
+  let _ = env.rt.run_ready()
+  there_must(env.streams.length() == n, "its backoff is not cut short")
+}
+
+test "station there: one asleep or answering no waits as before" {
+  let asleep = d284_env(false)
+  asleep.ev.set_serving_link_getter(Some(fn() -> (Int, Int64) { (7, 1L) }))
+  d292_fail(asleep, "station_sleeping")
+  there_must(d284_wait(asleep) == OFFLINE_RETRY_MS, "asleep")
+  asleep.ev.note_link_admitted(asleep.rt.now())
+  let _ = asleep.rt.run_ready()
+  there_must(asleep.streams.length() == 1, "a link up wakes none asleep")
+  let refused = d284_env(true)
+  refused.ev.set_serving_link_getter(Some(fn() -> (Int, Int64) { (7, 1L) }))
+  let mut last = 0
+  // (the first ends a stream that was open, no miss)
+  for _ in 0..<(LONG_MISSES + 1) {
+    let f = refused.streams[refused.streams.length() - 1]
+    f(effect::Exit::Failed(effect::EffectError::Custom("events stream status 426: station_too_old")))
+    let _ = refused.rt.run_ready()
+    last = d284_wait(refused)
+    if last < OFFLINE_RETRY_MS { refused.rt.advance(last) }
+  }
+  there_must(last == OFFLINE_RETRY_MS, "one answering no is asked seldom: " + last.to_string())
+}
+
+test "station there: only an admission is told the stream, never a refusal" {
+  let r = HsRig::new()
+  let st = "a/station"
+  let adm = fn(said : Array[(String, base_codec::Json)]) -> MeshAdmission { parse_mesh_admission(base_codec::json_obj(said)) }
+  r.core.station_link_admitted(st, adm([("code", base_codec::json_str("lock_unconfirmed"))]))
+  r.core.station_link_admitted(st, adm([("error", base_codec::json_str("no")), ("code", base_codec::json_str("credential_refused"))]))
+  there_must(r.core.events.link.admitted_at.is_none(), "a refusal is no admission")
+  r.core.station_link_admitted(st, adm([]))
+  there_must(r.core.events.link.admitted_at.is_some(), "an admission told")
+}

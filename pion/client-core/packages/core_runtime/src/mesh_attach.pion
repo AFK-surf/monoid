@@ -99,6 +99,7 @@ fn runtime_mesh_admitted(sess : RuntimeSession, target_ws : String, target_st : 
   if sess.core.absorb_mesh_admission_lock(target_ws, adm, station=st_id) {
     emit_topic_refresh(sess, "lock")
   }
+  sess.core.station_link_admitted(target_st, adm)
   let _ = drain_and_emit(sess)
 }
 
