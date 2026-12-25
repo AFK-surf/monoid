@@ -6923,6 +6923,7 @@ jobs:
                 case "$name" in
                   core_open_sample_test.c) flags=(-ffunction-sections "$native/core_runtime_bridge.c" -Wl,--gc-sections,--wrap=getrusage) ;;
                   core_runtime_offcpu_test.c) flags=(-std=c11 -fsanitize=address,undefined -no-pie) ;;
+                  core_turn_watch_test.c) flags=(-std=gnu11 -fno-omit-frame-pointer -fsanitize=address,undefined) ;;
                   core_runtime_log_test.c) flags=(-std=gnu11) ;;
                   # Each of these runs elsewhere (test file -> workflow, job or step):
                   # core_app_calls_test.c      -> pion-ui.yml, pion-ui-check, sans() sanitizer runs
