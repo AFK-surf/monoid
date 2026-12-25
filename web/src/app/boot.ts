@@ -32,6 +32,13 @@ const channels: Partial<Record<BootChannel, ChannelProgress>> = {};
 
 const boot = (): HTMLElement | null => document.getElementById("boot");
 
+// The canvas's input field is transparent but still takes Tab and appears as a text box to screen readers.
+// Keep it out of the way on pages shown in place of the app.
+function hideIme(hidden: boolean): void {
+  const ime = document.getElementById("ime");
+  if (ime) ime.hidden = hidden;
+}
+
 function removeProgress(): void {
   const b = boot();
   if (typeof b?.querySelector === "function") b.querySelector(".progress")?.remove();
@@ -417,6 +424,7 @@ export function bootFailed(opts?: { force?: boolean }): void {
   clearWait();
   terminalFailed = true;
   ensureBootElement();
+  hideIme(true);
   offerReload(true);
 }
 
@@ -424,18 +432,25 @@ export function bootFailed(opts?: { force?: boolean }): void {
  *  in the page to come back (bootShow) should the person go on to the app. */
 export function bootHide(): void {
   clearWait();
+  hideIme(true);
   const b = boot();
   if (b) b.hidden = true;
 }
 
 /** Back in sight, as the app is loaded after all. */
 export function bootShow(): void {
+  hideIme(false);
   const b = boot();
   if (b) b.hidden = false;
 }
 
 /** Taken away from the page at once (the guide put up in the app's place). */
 export function bootGone(): void {
+  hideIme(true);
+  removeBoot();
+}
+
+function removeBoot(): void {
   clearWait();
   boot()?.remove();
 }
@@ -645,7 +660,7 @@ export function bootGoesWithFirstFrame(host: Presents | undefined, onPresented?:
     return;
   }
   if (!host || typeof host.present !== "function") {
-    bootGone();
+    removeBoot();
     return;
   }
   const present = host.present;

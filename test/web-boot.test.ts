@@ -1308,6 +1308,7 @@ async function bootOverlay(t: TestContext, sizes?: Record<string, number>) {
   const api = await import("../web/src/app/boot.ts");
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
   const body = new BootElement(), root = new BootElement(), mark = new BootElement();
+  const ime = { hidden: false };
   mark.className = "mark";
   body.append(root);
   root.append(mark);
@@ -1320,7 +1321,7 @@ async function bootOverlay(t: TestContext, sizes?: Record<string, number>) {
   }
   const globals = {
     document: {
-      getElementById: () => body.children.includes(root) ? root : null,
+      getElementById: (id: string) => id === "ime" ? ime : id === "boot" && body.children.includes(root) ? root : null,
       createElement: () => new BootElement(),
       documentElement: { hasAttribute: () => false },
       visibilityState: "visible",
@@ -1351,8 +1352,21 @@ async function bootOverlay(t: TestContext, sizes?: Record<string, number>) {
     assert.ok(active?.onmessage);
     active.onmessage({ data });
   };
-  return { ...api, root, mark, progress, track, label, value, tick, broadcast, setTimer };
+  return { ...api, root, mark, ime, progress, track, label, value, tick, broadcast, setTimer };
 }
+
+test("web boot keeps the invisible IME field out of focus on the handoff, reload and guide pages", async (t) => {
+  const page = await bootOverlay(t);
+  page.bootHide();
+  assert.equal(page.ime.hidden, true, "Tab should reach the handoff button");
+  page.bootShow();
+  assert.equal(page.ime.hidden, false, "continuing in the browser needs the input field again");
+  page.bootFailed();
+  assert.equal(page.ime.hidden, true, "Tab should reach Reload");
+  page.bootShow();
+  page.bootGone();
+  assert.equal(page.ime.hidden, true, "Tab should reach the guide's controls");
+});
 
 const wasmSizes = { "stillfail_web.wasm": 600, "core.wasm": 400 };
 
