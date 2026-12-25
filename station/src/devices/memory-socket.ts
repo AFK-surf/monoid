@@ -1,4 +1,6 @@
 // Shared zero-port in-memory Duplex socket pair and HTTP JSON helpers for in-process device control servers.
+import { createWriteStream } from "node:fs";
+import { unlink } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Duplex } from "node:stream";
 
@@ -104,32 +106,154 @@ export function readJsonBody(
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
+    let done = false;
+    const finish = (err?: Error, value?: Record<string, unknown>) => {
+      if (done) return;
+      done = true;
+      if (err) reject(err);
+      else resolve(value!);
+    };
+    if (req.aborted || (req.destroyed && !req.complete)) {
+      finish(new Error("request aborted"));
+      return;
+    }
     req.on("data", (chunk: Buffer) => {
+      if (done) return;
       total += chunk.length;
       if (total > maxBytes) {
-        reject(tooLarge());
+        finish(tooLarge());
         req.destroy();
         return;
       }
       chunks.push(chunk);
     });
-    req.on("error", reject);
+    req.on("error", (err) => finish(err));
+    req.on("aborted", () => finish(new Error("request aborted")));
+    req.on("close", () => {
+      if (!req.complete) finish(new Error("request aborted"));
+    });
     req.on("end", () => {
+      if (done) return;
       const text = Buffer.concat(chunks).toString("utf8").trim();
       if (!text) {
-        resolve({});
+        finish(undefined, {});
         return;
       }
       try {
         const parsed = JSON.parse(text);
         if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-          reject(invalid("JSON body must be an object"));
+          finish(invalid("JSON body must be an object"));
           return;
         }
-        resolve(parsed as Record<string, unknown>);
+        finish(undefined, parsed as Record<string, unknown>);
       } catch {
-        reject(invalid("invalid JSON body"));
+        finish(invalid("invalid JSON body"));
       }
+    });
+  });
+}
+
+export function readIncomingText(res: IncomingMessage, abortMessage = "response aborted"): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let done = false;
+    const finish = (err?: Error, value?: string) => {
+      if (done) return;
+      done = true;
+      if (err) reject(err);
+      else resolve(value!);
+    };
+    if (res.aborted || (res.destroyed && !res.complete)) {
+      finish(new Error(abortMessage));
+      return;
+    }
+    res.on("data", (chunk: Buffer) => {
+      if (!done) chunks.push(chunk);
+    });
+    res.on("error", (err) => finish(err));
+    res.on("aborted", () => finish(new Error(abortMessage)));
+    res.on("close", () => {
+      if (!res.complete) finish(new Error(abortMessage));
+    });
+    res.on("end", () => {
+      finish(undefined, Buffer.concat(chunks).toString("utf8"));
+    });
+  });
+}
+
+export function streamIncomingToFile(
+  src: IncomingMessage,
+  destPath: string,
+  opts: {
+    maxBytes: number;
+    onTooLarge: () => Error;
+    abortMessage: string;
+  },
+): Promise<number> {
+  return new Promise((resolve, reject) => {
+    if (src.aborted || (src.destroyed && !src.complete)) {
+      reject(new Error(opts.abortMessage));
+      return;
+    }
+    const out = createWriteStream(destPath, { mode: 0o600 });
+    let bytes = 0;
+    let settled = false;
+    let failing = false;
+    let finished = false;
+    let srcEnded = false;
+    const fail = (err: Error) => {
+      if (settled || failing) return;
+      failing = true;
+      const cleanup = () => {
+        if (settled) return;
+        settled = true;
+        void unlink(destPath).catch(() => {}).finally(() => reject(err));
+      };
+      if (out.closed) {
+        cleanup();
+      } else {
+        out.once("close", cleanup);
+        out.destroy();
+      }
+    };
+    src.on("data", (chunk: Buffer) => {
+      if (settled || failing) return;
+      bytes += chunk.length;
+      if (bytes > opts.maxBytes) {
+        fail(opts.onTooLarge());
+        src.destroy();
+        return;
+      }
+      if (!out.write(chunk)) {
+        src.pause();
+        out.once("drain", () => {
+          if (!settled && !failing) src.resume();
+        });
+      }
+    });
+    src.on("error", fail);
+    src.on("aborted", () => fail(new Error(opts.abortMessage)));
+    src.on("close", () => {
+      if (!src.complete && !srcEnded) fail(new Error(opts.abortMessage));
+    });
+    out.on("error", fail);
+    out.on("close", () => {
+      if (!settled && !failing && !finished) fail(new Error(opts.abortMessage));
+    });
+    src.on("end", () => {
+      srcEnded = true;
+      if (!settled && !failing) out.end();
+    });
+    out.on("finish", () => {
+      if (settled || failing) return;
+      finished = true;
+      const done = () => {
+        if (settled || failing) return;
+        settled = true;
+        resolve(bytes);
+      };
+      if (out.closed) done();
+      else out.once("close", done);
     });
   });
 }

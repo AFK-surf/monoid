@@ -3,13 +3,20 @@
 // with an un-bound `http.Server` (`server.emit("connection", serverEnd)`), so it
 // occupies zero TCP ports and works transparently over `Forwards` and `mesh/peer-http.ts`.
 import { randomBytes } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream } from "node:fs";
 import { stat, unlink } from "node:fs/promises";
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
 import { Duplex } from "node:stream";
-import { createSocketPair, type MemorySocket, readJsonBody, sendJson } from "../memory-socket.ts";
+import {
+  createSocketPair,
+  type MemorySocket,
+  readIncomingText,
+  readJsonBody,
+  sendJson,
+  streamIncomingToFile,
+} from "../memory-socket.ts";
 import type { AirPlayCredentialStore } from "./credentials.ts";
 import {
   AIRPLAY_CONTROL_ACTIONS,
@@ -67,9 +74,9 @@ export class AirPlayControlServer {
       void this.#handle(d, req, res).catch((err: unknown) => {
         const code = err instanceof AirPlayError ? err.code : "internal_error";
         const message = err instanceof Error ? err.message : String(err);
-        if (!res.headersSent) {
+        if (!res.headersSent && !res.destroyed && !res.writableEnded) {
           sendJson(res, statusForError(err), { ok: false, error: { code, message } });
-        } else {
+        } else if (!res.destroyed) {
           res.destroy();
         }
       });
@@ -139,36 +146,10 @@ export class AirPlayControlServer {
       const tmpPath = join(tmpdir(), `stillfail-airplay-${randomBytes(8).toString("hex")}${safeExt}`);
       let result: unknown;
       try {
-        await new Promise<void>((resolve, reject) => {
-          const out = createWriteStream(tmpPath, { mode: 0o600 });
-          let total = 0;
-          let failed = false;
-          const fail = (err: Error) => {
-            if (failed) return;
-            failed = true;
-            out.destroy();
-            reject(err);
-          };
-          req.on("data", (chunk: Buffer) => {
-            total += chunk.length;
-            if (total > MAX_AUDIO_BYTES) {
-              fail(new AirPlayError("payload_too_large", "audio file exceeds 100 MB limit"));
-              req.destroy();
-              return;
-            }
-            if (!out.write(chunk)) {
-              req.pause();
-              out.once("drain", () => { if (!failed) req.resume(); });
-            }
-          });
-          req.on("error", fail);
-          out.on("error", fail);
-          req.on("end", () => {
-            if (!failed) out.end();
-          });
-          out.on("finish", () => {
-            if (!failed) resolve();
-          });
+        await streamIncomingToFile(req, tmpPath, {
+          maxBytes: MAX_AUDIO_BYTES,
+          onTooLarge: () => new AirPlayError("payload_too_large", "audio file exceeds 100 MB limit"),
+          abortMessage: "audio upload aborted",
         });
         const credentials = (await this.#credentials.get(d.ws, d.id)) ?? undefined;
         result = await this.#adapter.control({
@@ -217,6 +198,15 @@ export function sendAirPlayAction(
 ): Promise<unknown> {
   const payload = JSON.stringify({ action, ...(args ? { args } : {}) });
   return new Promise((resolve, reject) => {
+    let settled = false;
+    let gotResponse = false;
+    let activeRes: IncomingMessage | null = null;
+    let reqErr: Error | null = null;
+    const fail = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
     const req = httpRequest(
       {
         host: "127.0.0.1",
@@ -230,19 +220,33 @@ export function sendAirPlayAction(
         signal,
       },
       (res) => {
-        const chunks: Buffer[] = [];
-        res.on("data", (c: Buffer) => chunks.push(c));
-        res.on("error", reject);
-        res.on("end", () => {
-          try {
-            resolve(parseTunnelReply(res.statusCode ?? 500, Buffer.concat(chunks).toString("utf8")));
-          } catch (err) {
-            reject(err);
-          }
-        });
+        gotResponse = true;
+        activeRes = res;
+        void readIncomingText(res, "AirPlay response aborted").then(
+          (raw) => {
+            if (settled) return;
+            settled = true;
+            try {
+              resolve(parseTunnelReply(res.statusCode ?? 500, raw));
+            } catch (err) {
+              reject(err);
+            }
+          },
+          (err) => fail(reqErr ?? err),
+        );
       },
     );
-    req.on("error", reject);
+    req.on("error", (err) => {
+      reqErr = err;
+      if (gotResponse) {
+        if (activeRes !== null && !activeRes.destroyed) activeRes.destroy(err);
+        return;
+      }
+      fail(err);
+    });
+    req.on("close", () => {
+      if (!gotResponse) fail(reqErr ?? new Error("AirPlay connection closed before response"));
+    });
     req.end(payload);
   });
 }
@@ -257,6 +261,10 @@ export async function sendAirPlayAudio(
   if (!info.isFile()) throw new AirPlayError("invalid_params", `not a regular file: ${audioPath}`);
   if (info.size > MAX_AUDIO_BYTES) throw new AirPlayError("payload_too_large", "audio file exceeds 100 MB limit");
   return new Promise((resolve, reject) => {
+    let settled = false;
+    let gotResponse = false;
+    let activeRes: IncomingMessage | null = null;
+    let reqErr: Error | null = null;
     const req = httpRequest(
       {
         host: "127.0.0.1",
@@ -271,23 +279,58 @@ export async function sendAirPlayAudio(
         signal,
       },
       (res) => {
-        const chunks: Buffer[] = [];
-        res.on("data", (c: Buffer) => chunks.push(c));
-        res.on("error", reject);
-        res.on("end", () => {
-          try {
-            resolve(parseTunnelReply(res.statusCode ?? 500, Buffer.concat(chunks).toString("utf8")));
-          } catch (err) {
-            reject(err);
-          }
-        });
+        gotResponse = true;
+        activeRes = res;
+        void readIncomingText(res, "AirPlay audio response aborted").then(
+          (raw) => {
+            try {
+              finishOk(parseTunnelReply(res.statusCode ?? 500, raw));
+            } catch (err) {
+              finishErr(err);
+            }
+          },
+          (err) => finishErr(reqErr ?? err),
+        );
       },
     );
-    req.on("error", reject);
     const stream = createReadStream(audioPath);
+    const closeStream = (done: () => void) => {
+      stream.unpipe(req);
+      if (stream.closed) {
+        done();
+      } else {
+        stream.once("close", done);
+        if (!stream.destroyed) stream.destroy();
+      }
+    };
+    const finishOk = (value: unknown) => {
+      if (settled) return;
+      settled = true;
+      closeStream(() => resolve(value));
+    };
+    const finishErr = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      closeStream(() => reject(err));
+    };
+    req.on("error", (err) => {
+      reqErr = err;
+      stream.unpipe(req);
+      if (!stream.destroyed) stream.destroy();
+      if (gotResponse) {
+        if (activeRes !== null && !activeRes.destroyed) activeRes.destroy(err);
+        return;
+      }
+      finishErr(err);
+    });
+    req.on("close", () => {
+      stream.unpipe(req);
+      if (!stream.destroyed) stream.destroy();
+      if (!gotResponse) finishErr(reqErr ?? new Error("AirPlay audio connection closed before response"));
+    });
     stream.on("error", (err) => {
       req.destroy(err);
-      reject(err);
+      finishErr(err);
     });
     stream.pipe(req);
   });

@@ -3,13 +3,19 @@
 // - GET /status
 // - POST /action
 // - POST /screenshot (returns raw image/png + x-image-width / x-image-height headers)
-import { createWriteStream } from "node:fs";
-import { mkdir, unlink } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { dirname } from "node:path";
 import type { Duplex } from "node:stream";
 import type { DeviceCredentialStore } from "../credentials.ts";
-import { createSocketPair, type MemorySocket, readJsonBody, sendJson } from "../memory-socket.ts";
+import {
+  createSocketPair,
+  type MemorySocket,
+  readIncomingText,
+  readJsonBody,
+  sendJson,
+  streamIncomingToFile,
+} from "../memory-socket.ts";
 import {
   ANDROID_TV_CONTROL_ACTIONS,
   AndroidTvError,
@@ -84,9 +90,9 @@ export class AndroidTvControlServer {
       void this.#handle(d, req, res).catch((err: unknown) => {
         const code = err instanceof AndroidTvError ? err.code : "internal_error";
         const message = err instanceof Error ? err.message : String(err);
-        if (!res.headersSent) {
+        if (!res.headersSent && !res.destroyed && !res.writableEnded) {
           sendJson(res, statusForError(err), { ok: false, error: { code, message } });
-        } else {
+        } else if (!res.destroyed) {
           res.destroy();
         }
       });
@@ -202,6 +208,15 @@ export function sendAndroidTvAction(
 ): Promise<unknown> {
   const payload = JSON.stringify({ action, ...(args ? { args } : {}) });
   return new Promise((resolve, reject) => {
+    let settled = false;
+    let gotResponse = false;
+    let activeRes: IncomingMessage | null = null;
+    let reqErr: Error | null = null;
+    const fail = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
     const req = httpRequest(
       {
         host: "127.0.0.1",
@@ -215,19 +230,33 @@ export function sendAndroidTvAction(
         signal,
       },
       (res) => {
-        const chunks: Buffer[] = [];
-        res.on("data", (c: Buffer) => chunks.push(c));
-        res.on("error", reject);
-        res.on("end", () => {
-          try {
-            resolve(parseTunnelReply(res.statusCode ?? 500, Buffer.concat(chunks).toString("utf8")));
-          } catch (err) {
-            reject(err);
-          }
-        });
+        gotResponse = true;
+        activeRes = res;
+        void readIncomingText(res, "Android TV response aborted").then(
+          (raw) => {
+            if (settled) return;
+            settled = true;
+            try {
+              resolve(parseTunnelReply(res.statusCode ?? 500, raw));
+            } catch (err) {
+              reject(err);
+            }
+          },
+          (err) => fail(reqErr ?? err),
+        );
       },
     );
-    req.on("error", reject);
+    req.on("error", (err) => {
+      reqErr = err;
+      if (gotResponse) {
+        if (activeRes !== null && !activeRes.destroyed) activeRes.destroy(err);
+        return;
+      }
+      fail(err);
+    });
+    req.on("close", () => {
+      if (!gotResponse) fail(reqErr ?? new Error("Android TV connection closed before response"));
+    });
     req.end(payload);
   });
 }
@@ -240,6 +269,15 @@ export async function fetchAndroidTvScreenshot(
 ): Promise<{ ok: true; path: string; bytes: number; width: number; height: number }> {
   await mkdir(dirname(destPath), { recursive: true });
   return new Promise((resolve, reject) => {
+    let settled = false;
+    let gotResponse = false;
+    let activeRes: IncomingMessage | null = null;
+    let reqErr: Error | null = null;
+    const fail = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
     const req = httpRequest(
       {
         host: "127.0.0.1",
@@ -250,57 +288,51 @@ export async function fetchAndroidTvScreenshot(
         signal,
       },
       (res) => {
+        gotResponse = true;
+        activeRes = res;
         const status = res.statusCode ?? 500;
         const ctype = String(res.headers["content-type"] ?? "");
         if (status < 200 || status >= 300 || !ctype.startsWith("image/png")) {
-          const chunks: Buffer[] = [];
-          res.on("data", (c: Buffer) => chunks.push(c));
-          res.on("error", reject);
-          res.on("end", () => {
-            try {
-              parseTunnelReply(status, Buffer.concat(chunks).toString("utf8"));
-              reject(new AndroidTvError("invalid_screenshot", `unexpected response (HTTP ${status})`));
-            } catch (err) {
-              reject(err);
-            }
-          });
+          void readIncomingText(res, "Android TV screenshot error response aborted").then(
+            (raw) => {
+              try {
+                parseTunnelReply(status, raw);
+                fail(new AndroidTvError("invalid_screenshot", `unexpected response (HTTP ${status})`));
+              } catch (err) {
+                fail(err);
+              }
+            },
+            (err) => fail(reqErr ?? err),
+          );
           return;
         }
         const width = Number(res.headers["x-image-width"] ?? 0);
         const height = Number(res.headers["x-image-height"] ?? 0);
-        const out = createWriteStream(destPath, { mode: 0o600 });
-        let bytes = 0;
-        let failed = false;
-        const fail = (err: Error) => {
-          if (failed) return;
-          failed = true;
-          out.destroy();
-          void unlink(destPath).catch(() => {});
-          reject(err);
-        };
-        res.on("data", (chunk: Buffer) => {
-          bytes += chunk.length;
-          if (bytes > MAX_SCREENSHOT_BYTES) {
-            fail(new AndroidTvError("payload_too_large", "screenshot exceeds 32 MB limit"));
-            res.destroy();
-            return;
-          }
-          if (!out.write(chunk)) {
-            res.pause();
-            out.once("drain", () => { if (!failed) res.resume(); });
-          }
-        });
-        res.on("error", fail);
-        out.on("error", fail);
-        res.on("end", () => {
-          if (!failed) out.end();
-        });
-        out.on("finish", () => {
-          if (!failed) resolve({ ok: true, path: destPath, bytes, width, height });
-        });
+        void streamIncomingToFile(res, destPath, {
+          maxBytes: MAX_SCREENSHOT_BYTES,
+          onTooLarge: () => new AndroidTvError("payload_too_large", "screenshot exceeds 32 MB limit"),
+          abortMessage: "Android TV screenshot stream aborted",
+        }).then(
+          (bytes) => {
+            if (settled) return;
+            settled = true;
+            resolve({ ok: true, path: destPath, bytes, width, height });
+          },
+          (err) => fail(reqErr ?? err),
+        );
       },
     );
-    req.on("error", reject);
+    req.on("error", (err) => {
+      reqErr = err;
+      if (gotResponse) {
+        if (activeRes !== null && !activeRes.destroyed) activeRes.destroy(err);
+        return;
+      }
+      fail(err);
+    });
+    req.on("close", () => {
+      if (!gotResponse) fail(reqErr ?? new Error("Android TV screenshot connection closed before response"));
+    });
     req.end();
   });
 }
