@@ -2002,7 +2002,7 @@ export function moveOf(now: number, asked: { to: string; module: string; limit?:
     return {
       ...quiet, to: "", toName: "", moving: null, active: step > 0, allMove: null, allBack: null, allThere: false, note: "",
       count: `${step} / ${quiet.modules.reduce((n: number, m: J) => n + m.total, 0)}`,
-      modules: quiet.modules.map((m: J) => ({ ...m, done: done(m), count: m.total === 0 ? m.count : `${done(m)} / ${m.total}`, mark: "", markText: "", opens: false, action: "" })),
+      modules: quiet.modules.map((m: J) => ({ ...m, count: m.total === 0 ? m.count : `${done(m)} / ${m.total}`, opens: false, action: "" })),
     };
   }
   const item = (id: string, label: string, state: string, more: J = {}) => ({ id, label, state, needs: [], ...more });

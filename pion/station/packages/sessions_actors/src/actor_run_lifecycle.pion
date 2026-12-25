@@ -914,6 +914,13 @@ pub fn ActorsGen::recover_k(
   )
 }
 
+/// Whether `a` starts by itself later: a startup that failed at its own retry, one at its account's cap in its place.
+/// A wait over by then is not gone on with before it, which would start it at once. A refill is held back by that retry
+/// alone: one waiting for a place at the cap is itself what goes on without that place (`refills_at_k`).
+fn starts_later(a : Actor) -> Bool {
+  a.open_retry_at > 0.0 || a.paused_cap
+}
+
 /// Re-arm a recorded wait timer on startup (`actor_run.mbt:772-790`).
 pub fn ActorsGen::take_wait_k(
   self : ActorsGen,
@@ -921,6 +928,10 @@ pub fn ActorsGen::take_wait_k(
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
   if is_some(a.waiting) || is_some(a.turn) {
+    // (one that ran out while its chat was held, `fire_wait_now_k`: gone on with now)
+    if !is_some(a.turn) && a.waiting_until <= self.gen.counters.now && !starts_later(a) {
+      self.wait_ms(a, a.waiting_seconds, 0.0)
+    }
     k(effect::Exit::Succeeded(()))
     return
   }
@@ -998,7 +1009,7 @@ pub fn ActorsGen::release_k(
   self.enqueue_k(
     a,
     fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
-      if is_some(a.waiting) && a.waiting_until <= self.gen.counters.now {
+      if is_some(a.waiting) && a.waiting_until <= self.gen.counters.now && !starts_later(a) {
         self.wait_ms(a, a.waiting_seconds, 0.0)
       }
       if is_some(a.mid_waiting) && a.mid_waiting_until <= self.gen.counters.now {
@@ -1013,7 +1024,7 @@ pub fn ActorsGen::release_k(
           None => ()
         }
       }
-      if is_some(a.refill) && a.refill_at <= self.gen.counters.now {
+      if is_some(a.refill) && a.refill_at <= self.gen.counters.now && a.open_retry_at <= 0.0 {
         self.await_refill(a, self.gen.counters.now)
       }
       // (waiting for its account's concurrency cap: woken in its place in `cap_wait_queue`, never ahead of it)
@@ -3311,6 +3322,9 @@ pub fn ActorsGen::called_k(
                               self.start_kept_retry_k(a, r, tk)
                               return
                             }
+                            // (a person asks for it: what is held with a turn given up on is given too, as 重试 does)
+                            a.held_handed = None
+                            a.held_read = false
                             if has_p {
                               self.pump_k(a, -1, tk)
                               return
@@ -3610,6 +3624,10 @@ pub fn ActorsGen::called_k(
       a,
       fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
         if is_some(a.refill) || is_some(a.turn) {
+          // (one that came while its chat was held: gone on with now)
+          if !is_some(a.turn) && a.refill_at <= self.gen.counters.now && a.open_retry_at <= 0.0 {
+            self.await_refill(a, self.gen.counters.now)
+          }
           tk(effect::Exit::Succeeded(()))
           return
         }

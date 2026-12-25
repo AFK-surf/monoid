@@ -563,12 +563,11 @@ fn person_for(db : sql_db::Db, session : String, person : String) -> Result[Stri
   Err(person + " has not written in this chat: name one of " + who + "; or leave person out for whoever started it.")
 }
 
-/// P2-2: Distinguish `Ok(true)` (archived/deleted) from `Err` (SQLite error) so a transient
+/// P2-2: Distinguish `Ok(true)` (archived/moved/deleted) from `Err` (SQLite error) so a transient
 /// read failure refuses only the current call instead of archiving and revoking the session.
 fn session_is_ended(db : sql_db::Db, session : String) -> Result[Bool, String] {
-  match db.first("SELECT 1 FROM sessions WHERE key = ?1 AND archived_at IS NULL", [base_codec::json_str(session)]) {
-    Ok(Some(_)) => Ok(false)
-    Ok(None) => Ok(true)
+  match station_store::session_is_live_here(db, session) {
+    Ok(live) => Ok(!live)
     Err(e) => Err(e.message)
   }
 }

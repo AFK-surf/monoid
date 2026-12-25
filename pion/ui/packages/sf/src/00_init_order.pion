@@ -3490,6 +3490,10 @@ let panel_field_lent : view::Lent[signals::Ref[Option[PanelField]]] = view::Lent
 // origin: panel_parts_node.mbt:363:1:49:49
 let foot_rows_lent : view::Lent[() -> Double] = view::Lent::new()
 
+///|
+/// Whether a list of choices stands at a dialog's foot (dialog_foot_choices_node lends it: choice_row_node's corner there).
+let foot_choices_lent : view::Lent[Bool] = view::Lent::new()
+
 // origin: panel_parts_node.mbt:593:1:31:31
 let panel_row_line : Double = 20.0
 

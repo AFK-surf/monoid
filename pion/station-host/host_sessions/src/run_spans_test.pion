@@ -4,6 +4,7 @@ fn spans_heard(owner : TurnOwner, engine : SessionEngine, clock : Array[Int64]) 
   let heard : Array[base_codec::Json] = []
   owner.failover.spans.bind(fn(p : base_codec::Json) -> Unit { heard.push(p) }, fn() -> Int64 { clock[0] })
   engine.hooks.spans = Some(owner.failover.spans)
+  engine.owed.spans = engine.hooks.spans
   heard
 }
 

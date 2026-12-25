@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_runtime"
+import "host_upkeep"
 import "net"
 import "proc"
 import "sql_db"
@@ -35,6 +36,8 @@ struct CodexRun {
   prompted : Map[String,Bool]
   // By station turn id. An absent entry means any cancellation is new to this process.
   interrupts : Map[String,FollowedInterrupt]
+  // Its output's lines, one cut short by the end of the loop too (codex_renewal_kept.pion).
+  scanner : BoundedLineScanner
   // Taken up as being replaced (not running as its profile would now, runner_identity.pion, or beside another of its
   // profile's): no turn given it, ended once the turns it was left with end.
   mut stale : Bool
@@ -42,8 +45,10 @@ struct CodexRun {
 
 let FROM_BEFORE : Int64 = -2L
 
+fn codex_line_scanner() -> BoundedLineScanner { BoundedLineScanner::new(CODEX_FRAME_MAX_BYTES,drop_prefixes=CODEX_DROP_PREFIXES) }
+
 fn CodexRun::none() -> CodexRun {
-  CodexRun::{ at: fn() -> Int64 { -1L }, keep: fn(_ : Int64) -> Unit { () }, before: fn() -> Int64 { -1L }, taken: false, followed: [], from: Map::new(), prompted: Map::new(), interrupts: Map::new(), stale: false }
+  CodexRun::{ at: fn() -> Int64 { -1L }, keep: fn(_ : Int64) -> Unit { () }, before: fn() -> Int64 { -1L }, taken: false, followed: [], from: Map::new(), prompted: Map::new(), interrupts: Map::new(), scanner: codex_line_scanner(), stale: false }
 }
 
 // The run of an app-server on runner `link`: `followed` the turns the process before left under way on it.
@@ -57,6 +62,7 @@ fn CodexRun::on(link : RunnerSocket, followed : Array[(CodexTurn,String)], stale
     from: Map::new(),
     prompted: Map::new(),
     interrupts: interrupts,
+    scanner: codex_line_scanner(),
     stale: stale,
   }
 }
@@ -130,21 +136,24 @@ fn codex_hand_over(account : AccountRunner, state : CodexState, run : CodexRun, 
 }
 
 // The app-server on `link` the profile's until it ends or is let go: left running where a turn goes on in it, else ended.
-fn codex_hosted(w : World, account : AccountRunner, state : CodexState, first : Option[CodexTurn], link : RunnerSocket, run : CodexRun, runners : String) -> (Result[Unit,String], Bool) {
+fn codex_hosted(w : World, account : AccountRunner, state : CodexState, first : Option[CodexTurn], link : RunnerSocket, run : CodexRun, runners : String, leaving~ : RenewalStop = STATION_RENEWALS) -> (Result[Unit,String], Bool) {
   // (read now: what says it is removed as the runner ends)
   let agent = runner_agent(runners, account.id, link.pid)
   let watch = CodexLink::{ lost: false, closed: false }
   let io = watch.over(link_io(w, link), link)
   let on_log = fn(msg : String) -> Unit { io_eprintln(w, msg) }
-  let result = codex_actor_loop_on(io, account, state, first, run, on_log~)
+  let result = codex_actor_loop_on(io, account, state, first, run, on_log~, renewals=leaving)
   // (its connection lost as it was let go: its turns go on in it for the next process all the same)
   let lost = watch.lost && result.is_err() && !host_runtime::cancelled(account.leave)
   let result = if lost { codex_link_lost(w, account, state, run, link, watch, runners, result) } else { result }
   let handed = if lost { [] } else { codex_hand_over(account, state, run, io.write, on_log~) }
   // (an idle one is ended: the next station would end one no turn is on as nobody's, hub.ts `endOrphans`)
   let left = handed.length() > 0
+  let told = !left && !lost && codex_renewal_kept(w, account, state, run, result, fn(w : World, t : host_runtime::CancelToken) -> Option[AgentIo] {
+    if link.read_under(w, t) { Some(watch.over(link_io(w, link), link)) } else { None }
+  }, leaving~)
   let over = if left { link.leave(w); false } else { link_ended(w, link, agent) }
-  codex_actor_cleanup(account, state, handed=handed, result=result)
+  if !told { codex_actor_cleanup(account, state, handed=handed, result=result) }
   if !left { codex_strays_end(state, link.pid, agent, over) }
   (result, left)
 }
@@ -212,10 +221,10 @@ fn codex_spawned(w : World, data : String, account : AccountRunner, spec : stati
 }
 
 // The runner id a new app-server of `profile` starts under: its own, unless one of that id still runs (codex.ts
-// `runnerFor`).
+// `runnerFor`), or was ended and is not over yet.
 fn codex_runner_for(runners : String, profile : String, now : Int64) -> String {
   let base = station_drivers::runner_id(station_drivers::RuntimeKind::Codex, profile)
-  if station_sys::lstat_raw(runners + "/" + base + ".json").is_some() { base + "." + now.to_string() } else { base }
+  if station_sys::lstat_raw(runners + "/" + base + ".json").is_some() || host_upkeep::runner_unended(runners, base) { base + "." + now.to_string() } else { base }
 }
 
 // A runner name may contain a shortened profile key. Never infer the profile by slicing the name.
@@ -349,7 +358,7 @@ fn follow_codex_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, 
       _ => ()
     }
     if turns.length() == 0 || profile == "" {
-      if end_left_runner_hard(runners, id).is_ok() { owner.left_drop(id) }
+      if end_left_on_actor(runners, id).kept().is_none() { owner.left_drop(id) }
       continue
     }
     match follow_codex_host(w, s, db, owner, runners, id, profile, turns, prop(said, "turnIds"), stop_requested, switching, interrupt_pending) {

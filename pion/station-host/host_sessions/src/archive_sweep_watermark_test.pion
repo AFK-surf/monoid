@@ -360,7 +360,7 @@ test "T4 watermark invalidation, policy reset, and 6h anchored full reconciliati
   // Disabling expiry (age <= 0) via expire_archived_step clears watermark.
   let owner5 = wt_test_owner(data)
   let cursor = ExpireArchivedCursor::new()
-  let disabled = expire_archived_step(Some(w), db, jobs, owner5, t3 + 1000L, cursor, waits, fn() -> Double { 0.0 })
+  let disabled = expire_archived_step(Some(w), db, jobs, owner5, t3 + 1000L, cursor, waits, fn() -> Option[Int64] { Some(0L) })
   debug_assert(disabled.is_none(), "disabled returns None")
   waits.archive.with_lock(fn(p) {
     debug_assert(p.cleared_after.is_none() && p.cleared_reconciled_ms == -1L, "age <= 0 clears watermark")

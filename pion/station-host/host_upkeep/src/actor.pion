@@ -347,6 +347,7 @@ pub fn UpkeepHandle::run_forewarn_patrol(
   stop : Option[host_runtime::CancelToken] = None,
   wal_cap : Int64 = station_jobs::WAL_CAP,
   end_live_orphan : Option[(String, String, Int64, Int64) -> Bool] = None,
+  is_live_orphan : Option[(String, Int64, Int64) -> Bool] = None,
   is_owned : Option[(String) -> Bool] = None,
 ) -> Unit {
   let token = match stop { Some(t) => t; None => self.token }
@@ -366,7 +367,7 @@ pub fn UpkeepHandle::run_forewarn_patrol(
     let now = clock_now_ms(w)
     let _ = wal_checkpoint_patrol_step(database, data, wal_cap, on_warn)
     let _ = forewarn_patrol_tick(forewarn, data, relay_conflict, now, on_warn)
-    let _ = patrol_runner_sweep(data, now, token, end_live_orphan=end_live_orphan, is_owned=is_owned)
+    let _ = patrol_runner_sweep(data, now, token, end_live_orphan=end_live_orphan, is_live_orphan=is_live_orphan, is_owned=is_owned)
     pion_rt_trim_thread()
   }
   poll.close(w)

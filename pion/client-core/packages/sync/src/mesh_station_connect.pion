@@ -2,7 +2,7 @@
 // `link`: every asker joins the mesh's one dial): the dial, its admission and what is noted of them run in a fiber of
 // the transport's own, each asker waiting on its one outcome; an asker stopping leaves it to the rest, the last
 // stopping puts it out, and a link let go of or the transport closed tells every asker at once
-// (`cancel_pending_connect`). Split from `mesh_station_transport.pion` to stay within the 1500-line file limit.
+// (`cancel_pending_connect`). A request that joined one nothing answered asks once more within its own time. Split from `mesh_station_transport.pion` to stay within the 1500-line file limit.
 
 import "base_codec"
 import "effect"
@@ -20,6 +20,9 @@ struct PendingConnect {
 /// Dial or reuse the authenticated `mesh::Link` for this station, awaiting control-stream admission
 /// (`Link::admitted_k`) and surfacing `lock_unconfirmed` / station metadata. One asking while a dial is under way joins
 /// it (never queued behind it to dial again once it fails); `asker` names the first's ask on its `mesh.connect` span.
+/// One that joined a dial nothing answered is not ended by that dial's older deadline, but asks once more for what is left
+/// of a wait of its own (`redial_joined_k`), unless `own_time` is false: only for what no one waits on or what opens again
+/// by itself, each saying why where it asks.
 pub fn MeshStationTransport::connect_k(
   self : MeshStationTransport,
   k : (effect::Exit[mesh::Link]) -> Unit,
@@ -27,6 +30,7 @@ pub fn MeshStationTransport::connect_k(
   trace_fence : Option[(String) -> String] = None,
   said : Array[(String, String)] = [],
   asker : String = "",
+  own_time : Bool = true,
 ) -> Unit {
   if self.closed {
     k(effect::Exit::Failed(effect::EffectError::Custom("mesh transport closed")))
@@ -43,9 +47,12 @@ pub fn MeshStationTransport::connect_k(
     }
     None => ()
   }
+  // (when it joined a dial begun before it asked; None of the one that begins it, whose dial's time is its own)
+  let mut joined : Option[Int64] = None
   let p = match self.pending_connect {
     Some(p) if !p.cancelled && !p.done.is_done() => {
       p.waiters += 1
+      joined = Some(self.sh.rt.now())
       p
     }
     _ => {
@@ -76,14 +83,62 @@ pub fn MeshStationTransport::connect_k(
       p
     }
   }
+  let since = if own_time { joined } else { None }
   p.done.wait_k(fn(ex : effect::Exit[effect::Exit[mesh::Link]]) -> Unit {
     match ex {
-      effect::Exit::Succeeded(outcome) => k(outcome)
+      effect::Exit::Succeeded(outcome) =>
+      match (outcome, since) {
+        (effect::Exit::Failed(e), Some(asked)) if mesh::unanswered(e) => self.redial_joined_k(e, asked, k, traceparent, trace_fence, said, asker)
+        _ => k(outcome)
+      }
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
       effect::Exit::Interrupted => {
         self.leave_pending_connect(p)
         k(effect::Exit::Interrupted)
       }
+    }
+  })
+}
+
+/// The least time left to ask again for: a dial to a station that is there takes a few round trips, more through a
+/// relay, so one with less cannot come up, and beginning it may still have the mesh bind the endpoint every station
+/// shares anew (`Mesh::link_held_k`).
+let REDIAL_LEAST_MS : Int64 = 1000L
+
+/// One who joined a dial at `asked` that nothing answered (`unanswered`) asks once more, as the mesh lets one who joined
+/// an opening (`Mesh::link_held_k`), but for no longer than a dial of its own begun at `asked` would have been waited
+/// for: told `unanswered` then, whoever still waits keeping the dial. Those who ask again together share the one dial, and
+/// one more that fails is told as it ended, never dialled again. With less than `REDIAL_LEAST_MS` left (it asked just
+/// after that dial began) it is told that dial's end at once.
+fn MeshStationTransport::redial_joined_k(
+  self : MeshStationTransport,
+  unanswered : effect::EffectError,
+  asked : Int64,
+  k : (effect::Exit[mesh::Link]) -> Unit,
+  traceparent : String,
+  trace_fence : Option[(String) -> String],
+  said : Array[(String, String)],
+  asker : String,
+) -> Unit {
+  let whole = match self.mesh_inst {
+    Some(m) => m.effective_connect_timeout_ms()
+    None => 0
+  }
+  let left = asked + whole.to_int64() - self.sh.rt.now()
+  if left < REDIAL_LEAST_MS {
+    k(effect::Exit::Failed(unanswered))
+    return
+  }
+  // timer: the deadline of a wait for a connection, counted from when it was asked for
+  effect::timeout_k(left.to_int(), fn(done : (effect::Exit[mesh::Link]) -> Unit) -> Unit {
+    // (asked again already: how this dial ends is told, never a third)
+    self.connect_k(done, traceparent=traceparent, trace_fence=trace_fence, said=said, asker=asker, own_time=false)
+  }, fn(ex : effect::Exit[Option[mesh::Link]]) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(Some(link)) => k(effect::Exit::Succeeded(link))
+      effect::Exit::Succeeded(None) => k(effect::Exit::Failed(unanswered))
+      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
     }
   })
 }

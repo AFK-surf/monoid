@@ -646,9 +646,14 @@ fn stop_remote_connect_sessions(
   Ok(())
 }
 
+fn say_turn_stopped(db : sql_db::Db, key : String, said : String, at : Int64) -> Result[Bool,sql_db::SqlError] {
+  db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] { post_session_notice_in_tx(t,said,key,"station.notice.stopped",false,at) })
+}
+
 // A turn the person stopped, ended (the actor's `stop_requested`): not a failure, nothing nudged or waited on after it,
 // the session idle and its chat told it stopped (`say`: not one their change of its run stopped, which goes on).
-fn finish_stopped_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, data : String, key : String, turn : String, now_ms : Int64, say~ : Bool = true, lengths~ : Option[TranscriptLengthsGatherer] = None) -> Result[Unit,String] {
+// `owe`: what the store does not take is owed (owed_ends.pion); not where the turn is handed on as one to stop.
+fn finish_stopped_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, data : String, key : String, turn : String, now_ms : Int64, say~ : Bool = true, lengths~ : Option[TranscriptLengthsGatherer] = None, owe~ : Bool = true) -> Result[Unit,String] {
   let id = base_codec::json_str(turn)
   let has_open_turn = match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[id,base_codec::json_str(key)]) {
     Ok(Some(_)) => true
@@ -661,13 +666,19 @@ fn finish_stopped_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db
       Some(w) => host_upkeep::config_lang(w,data).tr("station.notice.stopped",[])
       None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }.tr("station.notice.stopped",[])
     }
-    match db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
-      post_session_notice_in_tx(t,said,key,"station.notice.stopped",false,now_ms)
-    }) { Err(err) => return Err(err.message); Ok(_) => () }
+    match say_turn_stopped(db,key,said,now_ms) {
+      Err(err) => {
+        if owe && has_open_turn { e.owed.owe_quiet(key,turn,"aborted",base_codec::json_str("other: stopped"),now_ms,notice=Some(OwedNotice::Stopped(said))) }
+        return Err(err.message)
+      }
+      Ok(_) => ()
+    }
   }
   if has_open_turn {
     e.app.gen().counters.now = now_ms.to_double()
-    finish_with_length(lengths,db,key,clock_monotonic_us()/1000L,w_opt,fn() -> Result[Unit,String] { e.end_turn(turn, "aborted", base_codec::json_str("other: stopped"), base_codec::json_null(), base_codec::json_null(), stop_key=Some(key)) })
+    let ended = finish_with_length(lengths,db,key,clock_monotonic_us()/1000L,w_opt,fn() -> Result[Unit,String] { e.end_turn(turn, "aborted", base_codec::json_str("other: stopped"), base_codec::json_null(), base_codec::json_null(), stop_key=Some(key)) })
+    if owe && ended.is_err() { e.owed.owe_quiet(key,turn,"aborted",base_codec::json_str("other: stopped"),now_ms) }
+    ended
   } else {
     finish_with_length(lengths,db,key,clock_monotonic_us()/1000L,w_opt,fn() -> Result[Unit,String] { e.store("setRunning",[base_codec::json_str(key),base_codec::json_bool(false)]) })
   }

@@ -712,7 +712,7 @@ fn codex_now_us() -> Int64 {
 
 // Its app-server's lines read and answered while it is the profile's: a new one asked `initialize` first, one the process
 // before left (`run.taken`) ready already, the turns it left under way followed (codex_runner.pion).
-fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState, first : Option[CodexTurn], run : CodexRun, on_log~ : (String) -> Unit = codex_diag_noop, now_ms~ : () -> Int64 = codex_diag_now_ms, now_us~ : () -> Int64 = codex_now_us) -> Result[Unit,String] {
+fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState, first : Option[CodexTurn], run : CodexRun, on_log~ : (String) -> Unit = codex_diag_noop, now_ms~ : () -> Int64 = codex_diag_now_ms, now_us~ : () -> Int64 = codex_now_us, renewals~ : RenewalStop = STATION_RENEWALS) -> Result[Unit,String] {
   if run.taken {
     state.ready = true
     for pair in run.followed { codex_follow(state, run, pair.0, pair.1, now_ms~) }
@@ -720,7 +720,7 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
     let init = base_codec::json_obj([("clientInfo",base_codec::json_obj([("name",base_codec::json_str("stillfail")),("version",base_codec::json_str("1"))])),("capabilities",base_codec::json_obj([("experimentalApi",base_codec::json_bool(true))]))])
     (io.write)(CodexRequest::{id:Some(1),method:"initialize",params:init}.to_json()+"\n")?
   }
-  let scanner = BoundedLineScanner::new(CODEX_FRAME_MAX_BYTES,drop_prefixes=CODEX_DROP_PREFIXES)
+  let scanner = run.scanner
   let mut first_turn = first
   let held : Map[String,CodexHeldTurn] = Map::new()
   let clock = state.waits.clock
@@ -748,7 +748,9 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
         // answered with it, its `Renewed` telling whoever waits)
         Ok(Some(_)) => {
           account.renew_asked.store(0)
-          if !codex_renewing(state) { codex_send(io.write,state,"account/read",base_codec::json_obj([("refreshToken",base_codec::json_bool(true))]),Answer::Renew)? }
+          // (none begins once the station's stop began: renewal_stop.pion)
+          if host_runtime::cancelled(renewals.began) { if state.sessions.send(Request::Renewed(state.profile,"the station is stopping")) { wake() } }
+          else if !codex_renewing(state) { codex_send(io.write,state,"account/read",base_codec::json_obj([("refreshToken",base_codec::json_bool(true))]),Answer::Renew)? }
         }
         _ => ()
       }
@@ -964,11 +966,14 @@ fn codex_actor_with_spawn(
   state : CodexState,
   first : CodexTurn,
   on_log~ : (String) -> Unit = codex_diag_noop,
+  run~ : CodexRun = CodexRun::none(),
+  told~ : () -> Bool = fn() -> Bool { false },
 ) -> Result[Unit, String] {
   let result = spawn_fn(fn(io : AgentIo) -> Result[Unit, String] {
-    codex_actor_loop(io, account, state, first, on_log~)
+    codex_actor_loop(io, account, state, first, run~, on_log~)
   })
-  codex_actor_cleanup(account, state, result=result)
+  // (`told`: said already, before its login's renewal was waited for)
+  if !told() { codex_actor_cleanup(account, state, result=result) }
   result
 }
 
@@ -983,16 +988,22 @@ fn codex_actor(w : World, account : AccountRunner, spec : station_drivers::Drive
     let (k, v) = pair
     env.set(k, v)
   }
+  let kept = CodexRun::none()
+  let mut told = false
   let ended = codex_actor_with_spawn(
     fn(run : (AgentIo) -> Result[Unit, String]) -> Result[Unit, String] {
       host_runtime::with_child(w, argv, proc::SpawnOptions::{ ..proc::spawn_options(), cwd: spec.cwd, env_set: env, clear_env: true }, fn(child : proc::Child) -> Result[Unit, String] {
-        run(child_io(w, child, 50, account.stop))
+        let result = run(child_io(w, child, 50, account.stop))
+        told = codex_renewal_kept(w, account, state, kept, result, fn(w : World, t : host_runtime::CancelToken) -> Option[AgentIo] { Some(child_io(w, child, 50, t)) })
+        result
       })
     },
     account,
     state,
     first,
     on_log=fn(msg : String) -> Unit { io_eprintln(w, msg) },
+    run=kept,
+    told=fn() -> Bool { told },
   )
   codex_strays_over(state)
   ended
