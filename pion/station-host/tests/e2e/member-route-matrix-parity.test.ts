@@ -448,6 +448,9 @@ async function fixture(s: Station) {
     db.prepare(`INSERT INTO jobs (id, session_key, name, command, cwd, token, state, started_at, log, kind, schedule_json, next_run_at)
       VALUES ('j', ?, 'job', 'true', ?, 'fixture', 'running', ?, ?, 'schedule', ?, ?)`)
       .run(made.json.key, s.data, Date.now(), s.data + "/job.log", JSON.stringify({ type: "once", atMs }), atMs);
+    // Idle for longer than an agent is told of a job someone stopped (jobs.ts AWAKE_MS). Told, it runs a turn beside the
+    // requests, and what a later one is answered (a clear) follows how fast that turn went on each station.
+    db.prepare("UPDATE sessions SET last_active_at = ? WHERE key = ?").run(Date.now() - 10 * 60_000, made.json.key);
   } finally {
     db.close();
   }
