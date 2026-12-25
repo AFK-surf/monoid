@@ -168,7 +168,7 @@ test "fair share: a task placed beside a policy in shadow keeps where the fair s
     let box = match box_r { Ok(b) => b; Err(e) => panic(e) }
     let call = task_call("")
     let shadow = sched_kept(fs_policy(share).replace("\"enforce\"", "\"shadow\"")).policy()
-    let job = SchedTaskJob::{ box: box, plugins: None, ws: "w1", session: "chat:c1", rid: "7", args: base_codec::json_stringify(call), policy: base_codec::json_stringify(default_policy()), source: "builtin", input: base_codec::json_stringify(input), request: base_codec::json_stringify(sched_task_request(call, "chat:c1", FS_LIN)), now_ms: FS_NOW, done: host_http::Pending::waiting(Channel::new(1)), shadow_policy: base_codec::json_stringify(shadow), shadow_mark: mark, shadow: book }
+    let job = SchedTaskJob::{ box: box, plugins: None, ws: "w1", session: "chat:c1", rid: "7", args: base_codec::json_stringify(call), policy: base_codec::json_stringify(default_policy()), source: "builtin", input: base_codec::json_stringify(input), request: base_codec::json_stringify(sched_task_request(call, "chat:c1", FS_LIN)), now_ms: FS_NOW, done: host_http::Pending::waiting(Channel::new(1)), call: 0L, shadow_policy: base_codec::json_stringify(shadow), shadow_mark: mark, shadow: book }
     job.run_with(None)
     match box.try_recv() { Ok(Some(TaskPlaced(p))) => match p.placed { Ok(t) => field(sched_j(t), "station"); Err(t) => panic("refused: " + t) }; _ => panic("no placement") }
   }

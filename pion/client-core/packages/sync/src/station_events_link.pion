@@ -201,6 +201,14 @@ pub fn StreamLink::held_for_lock(self : StreamLink, err : Option[effect::EffectE
   self.put("offline", why, true)
 }
 
+/// Whether it already says that it is down for its lock with `err`'s words, no wake trying it again.
+fn StreamLink::says_refusal(self : StreamLink, err : effect::EffectError) -> Bool {
+  self.said && self.lock && !self.retrying && self.state == "offline" && (match self.why {
+    LinkWhy::Failed(e) => effect_error_text(e) == effect_error_text(err)
+    _ => false
+  })
+}
+
 /// A wake took it out of its wait (`#retrying`): one down tried again, still down (`retrying`), with what it said;
 /// one answered no coming back.
 pub fn StreamLink::woken(self : StreamLink) -> Unit {
@@ -362,6 +370,27 @@ pub fn StreamLink::too_old(self : StreamLink) -> Option[String] {
 /// The link as it was last said, where its stream said anything (none: nothing yet, or let go of).
 pub fn StationEvents::link_said(self : StationEvents) -> Option[StreamLink] {
   if self.link.said { Some(self.link) } else { None }
+}
+
+/// The refusal its stream waits out, said: never up, whatever the stream before it left (one opened again at once ends
+/// with its state still `Connected`), coming back where a retry is due in `wait_ms`, else held till the lock moves, as
+/// one awaiting admission is. Nothing where that refusal and state are what it says already.
+fn StationEvents::refused_for_lock(self : StationEvents, err : effect::EffectError, wait_ms : Option[Int]) -> Unit {
+  // (no stream is up for the next to take over from, or to open again quietly in the place of)
+  self.clear_handover()
+  let same = match (self.state, wait_ms) {
+    (ConnectionState::Reconnecting(was), Some(ms)) => was == ms
+    (ConnectionState::Disconnected("awaiting_admission"), None) => true
+    _ => false
+  }
+  if same && self.link.says_refusal(err) {
+    return
+  }
+  self.link.held_for_lock(Some(err))
+  self.set_state(match wait_ms {
+    Some(ms) => ConnectionState::Reconnecting(ms)
+    None => ConnectionState::Disconnected("awaiting_admission")
+  })
 }
 
 /// A stream over the Hub is established (its first event): the Hub's backoff of handing streams back to it begins anew
