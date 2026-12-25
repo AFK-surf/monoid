@@ -265,7 +265,7 @@ test "parity(cold-archive): host_native tar.unpack restore fails closed on trunc
       room,
       [room],
       fn(arch : String, stg : String) -> Result[Array[(String, String)], String] {
-        unpack_archive_native(ct, root, arch, stg)
+        unpack_archive_native(w, ct, root, arch, stg)
       },
       fn(from : String, to : String) -> Bool { station_sys::rename(from, to) },
       fn(r : String, target : String) -> Result[Unit, String] { remove_tree_under_root(r, target) },
@@ -358,7 +358,7 @@ test "parity(cold-archive): host_native tar.unpack restore fails closed on trunc
     room,
     [room],
     fn(arch : String, stg : String) -> Result[Array[(String, String)], String] {
-      let native_refused = unpack_archive_native(tok, root, arch, stg)?
+      let native_refused = unpack_archive_native(w, tok, root, arch, stg)?
       debug_assert(native_refused.length() == 0, "no-link archive has 0 native refused items")
       Ok([(stg + "/z-lib", "project"), (stg + "/entry", "project/main.rs"), (stg + "/dangling", "no/such/target")])
     },

@@ -1,5 +1,5 @@
 //! Zstd compression/decompression, directory-sync blob packing, transcript segmenting/checking, and tar archive
-//! dispatch (`zstd.*`, `pack.*`, `tar.*`).
+//! dispatch (`zstd.*`, `pack.*`, `tar.*`), and the work those may be told to stop (`work.*`, mod work).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use crate::storage::{own_file, read_up_to};
 #[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
 use crate::tar;
+use crate::work::{Running, While};
 use crate::{Answer, Done, Handle, Inner, err, id_of, str_of};
 
 /// A zstd stream being taken apart, a piece at a time as the core is given them: libzstd's streaming decoder (frames
@@ -286,7 +287,13 @@ impl Checked<'_> {
 }
 
 /// `zstd.check`'s work.
-fn check_frames(path: &std::path::Path, frames: Option<&[(u64, u64, u64)]>, into: Option<&std::path::Path>, same: Option<&std::path::Path>) -> Result<Value, String> {
+fn check_frames(
+    path: &std::path::Path,
+    frames: Option<&[(u64, u64, u64)]>,
+    into: Option<&std::path::Path>,
+    same: Option<&std::path::Path>,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Value, String> {
     use sha2::Digest;
     use std::io::{Read, Seek, SeekFrom};
     let mut checked = Checked {
@@ -297,7 +304,7 @@ fn check_frames(path: &std::path::Path, frames: Option<&[(u64, u64, u64)]>, into
         path,
     };
     let differs = match frames {
-        None => checked.drain(unzstd_whole(path)?)?,
+        None => checked.drain(While { from: unzstd_whole(path)?, stopped })?,
         Some(frames) => {
             let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
             let mut differs = None;
@@ -307,7 +314,7 @@ fn check_frames(path: &std::path::Path, frames: Option<&[(u64, u64, u64)]>, into
                 // (each frame alone, as a reader of a page decompresses it: one that ends early is cut, one with bytes
                 // after its end is not one frame)
                 let mut decoder = zstd::stream::read::Decoder::new((&mut file).take(packed)).map_err(err)?.single_frame();
-                differs = checked.drain(&mut decoder)?;
+                differs = checked.drain(While { from: &mut decoder, stopped })?;
                 if differs.is_some() {
                     break;
                 }
@@ -339,6 +346,13 @@ fn check_frames(path: &std::path::Path, frames: Option<&[(u64, u64, u64)]>, into
 }
 
 impl Inner {
+    /// The work a call says it is of (`work`: a `work.open`'s id), begun; none where it says none.
+    fn begin_work(&self, a: &Value) -> Result<Option<Running>, String> {
+        let Some(id) = a.get("work").and_then(Value::as_u64) else { return Ok(None) };
+        let Handle::Work(work) = self.handle(id)? else { return Err("not work".into()) };
+        work.begin().map(Some)
+    }
+
     pub(crate) async fn run_zstd(&self, op: &str, a: &Value, bytes: Option<Vec<u8>>) -> Done {
         match op {
             // `bytes` compressed whole at `level` with a window of 2^`window` (station/mesh/compress.ts's: what a station's
@@ -476,7 +490,7 @@ impl Inner {
             // size]…], a put-away transcript's table), each on its own, holding `size` bytes. What they hold written to
             // `into` (made anew, 0600, on disk before this answers) where it says, compared byte for byte with the file
             // at `same` where it says ({differs: "shortened" | "changed"} where that file is not it, to its end). {size,
-            // sha256} of what they hold.
+            // sha256} of what they hold. With `work` (a `work.open`'s id) it ends at its next piece once that is told to stop.
             "zstd.check" => {
                 let path = PathBuf::from(str_of(a, "path")?);
                 let frames = match a.get("frames") {
@@ -492,7 +506,13 @@ impl Inner {
                 };
                 let into = a.get("into").and_then(Value::as_str).map(PathBuf::from);
                 let same = a.get("same").and_then(Value::as_str).map(PathBuf::from);
-                let value = tokio::task::spawn_blocking(move || check_frames(&path, frames.as_deref(), into.as_deref(), same.as_deref())).await.map_err(err)??;
+                let running = self.begin_work(a)?;
+                let value = tokio::task::spawn_blocking(move || {
+                    let stopped = || running.as_ref().is_some_and(Running::stopped);
+                    check_frames(&path, frames.as_deref(), into.as_deref(), same.as_deref(), &stopped)
+                })
+                .await
+                .map_err(err)??;
                 Ok(Answer::json(value))
             }
             // A workspace put away as a GNU tar in zstd (mod tar; station/mb src/packed for sessions/archive.ts), each off
@@ -507,13 +527,20 @@ impl Inner {
             }
             // `tar.unpack` {path, dest, prefix?}: the archive at `path` made in `dest` (only what is under `prefix`, its
             // files and directories, where given), read to its zstd checksum; {refused: [[path, target]…]}, the links the
-            // machine refused (Windows without the privilege).
+            // machine refused (Windows without the privilege). With `work` it ends as `zstd.check` does, `dest` left as far
+            // as it came.
             #[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
             "tar.unpack" => {
                 let path = PathBuf::from(str_of(a, "path")?);
                 let dest = PathBuf::from(str_of(a, "dest")?);
                 let prefix = a.get("prefix").and_then(Value::as_str).map(str::to_string);
-                let value = tokio::task::spawn_blocking(move || tar::unpack(&path, &dest, prefix.as_deref())).await.map_err(err)??;
+                let running = self.begin_work(a)?;
+                let value = tokio::task::spawn_blocking(move || {
+                    let stopped = || running.as_ref().is_some_and(Running::stopped);
+                    tar::unpack(&path, &dest, prefix.as_deref(), &stopped)
+                })
+                .await
+                .map_err(err)??;
                 Ok(Answer::json(value))
             }
             // `tar.file` {path, wanted, out}: the file named `wanted` (its path's components) in the archive at `path`
@@ -531,6 +558,14 @@ impl Inner {
                     .collect::<Result<Vec<_>, _>>()?;
                 let value = tokio::task::spawn_blocking(move || tar::file(&path, &wanted, &out)).await.map_err(err)??;
                 Ok(Answer::json(value))
+            }
+            // Work a call may be of, and may be told to stop: `work.open` {} → {id}; `work.stop` {id} answers once nothing
+            // of it runs, and what is asked of it after is refused; `work.close` lets it go.
+            "work.open" => Ok(Answer::json(json!({ "id": self.keep(Handle::Work(Arc::default())) }))),
+            "work.stop" => {
+                let Handle::Work(work) = self.handle(id_of(a)?)? else { return Err("not work".into()) };
+                tokio::task::spawn_blocking(move || work.stop()).await.map_err(err)?;
+                Ok(Answer::json(json!({})))
             }
             other => Err(format!("no operation {other}")),
         }

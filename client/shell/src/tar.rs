@@ -7,6 +7,7 @@
 
 use crate::err;
 use crate::storage::{own_file, read_up_to};
+use crate::work::{STOPPED, While};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
@@ -651,8 +652,9 @@ fn symlink(target: &[u8], path: &Path) -> Result<bool, String> {
 /// nothing written through a link out of `dest`; directories made last, deepest first, with their modes; files with
 /// their modes and modification times. With `prefix`, only the files and directories under that first name. The
 /// links refused, by their path and target.
-pub(crate) fn unpack(path: &Path, dest: &Path, prefix: Option<&str>) -> Result<Value, String> {
-    let mut stream = unzstd(path)?;
+pub(crate) fn unpack(path: &Path, dest: &Path, prefix: Option<&str>, stopped: &dyn Fn() -> bool) -> Result<Value, String> {
+    let mut stream = While { from: unzstd(path)?, stopped };
+    let going = || if stopped() { Err(STOPPED.to_string()) } else { Ok(()) };
     let root = fs::canonicalize(dest).map_err(|e| at(dest, e))?;
     let inside = |dir: &Path| -> Result<(), String> {
         let real = fs::canonicalize(dir).map_err(|e| at(dir, e))?;
@@ -666,6 +668,7 @@ pub(crate) fn unpack(path: &Path, dest: &Path, prefix: Option<&str>) -> Result<V
     let mut links: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     let mut entries = Entries::new(&mut stream);
     while let Some(entry) = entries.next()? {
+        going()?;
         if let Some(prefix) = prefix
             && (entry.absolute || entry.parts.first().map(Vec::as_slice) != Some(prefix.as_bytes()) || !matches!(entry.kind, Kind::File | Kind::Dir))
         {
@@ -750,6 +753,7 @@ pub(crate) fn unpack(path: &Path, dest: &Path, prefix: Option<&str>) -> Result<V
     // Every directory there first, then the links held back (Windows'), then the directories' modes: a read-only one
     // written into no more after.
     for (path, key, _) in &dirs {
+        going()?;
         match fs::symlink_metadata(path) {
             Ok(there) if !there.is_dir() => {
                 return Err(format!("{} is not a directory in the archive's tree", String::from_utf8_lossy(key)));
@@ -764,12 +768,14 @@ pub(crate) fn unpack(path: &Path, dest: &Path, prefix: Option<&str>) -> Result<V
         }
     }
     for (path, link) in links {
+        going()?;
         inside(path.parent().unwrap_or(dest))?;
         if !symlink(&link, &path)? {
             refused.push(json!([path.to_string_lossy(), String::from_utf8_lossy(&link)]));
         }
     }
     for (path, _, mode) in &dirs {
+        going()?;
         set_mode(path, *mode)?;
     }
     Ok(json!({ "refused": refused }))
@@ -798,6 +804,10 @@ pub(crate) fn file(path: &Path, wanted: &[String], out: &Path) -> Result<Value, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn unpack(path: &Path, dest: &Path, prefix: Option<&str>) -> Result<Value, String> {
+        super::unpack(path, dest, prefix, &|| false)
+    }
 
     fn temp(what: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("sf-tar-{what}-{}", std::process::id()));
@@ -1034,6 +1044,36 @@ mod tests {
         assert_eq!(fs::read_to_string(dest.join("sub/b.txt")).unwrap(), "kept too");
         assert!(fs::symlink_metadata(dest.join("node-3.sock")).is_err());
         assert!(fs::symlink_metadata(dest.join("sub/n.sock")).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_unpacking_told_to_stop_ends_at_its_next_look_and_never_answers_as_done() {
+        let root = temp("stop");
+        let path = root.join("w.tar.zst");
+        let big: Vec<u8> = (0..900_000u32).map(|n| (n.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+        archive_of(&path, &[entry(b"d", b'5', b"", None), entry(b"big", b'0', &big, None), entry(b"z", b'0', b"last", None)]);
+        // (stopped at each look in turn: before the first byte, within a file, between two, at the archive's end, and as
+        // the directories are given their modes)
+        let mut at = 0;
+        loop {
+            let dest = root.join(format!("dest-{at}"));
+            fs::create_dir(&dest).unwrap();
+            let looks = std::cell::Cell::new(0);
+            let done = super::unpack(&path, &dest, None, &|| {
+                looks.set(looks.get() + 1);
+                looks.get() > at
+            });
+            if done.is_ok() {
+                assert_eq!(looks.get(), at);
+                assert_eq!(fs::read(dest.join("big")).unwrap(), big);
+                break;
+            }
+            assert_eq!(done.unwrap_err(), STOPPED);
+            assert_eq!(looks.get(), at + 1, "it went on after the stop");
+            at += 1;
+        }
+        assert!(at > 8, "within the file too: {at}");
         fs::remove_dir_all(&root).unwrap();
     }
 }
