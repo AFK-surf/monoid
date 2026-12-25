@@ -89,7 +89,7 @@ fn takeover_targets(item : Option[core_bus::TypedConnectView]) -> Array[(String,
     Some(v) =>
     match v.targets {
       Some(rows) => {
-        for row in rows {
+        for row in rows.items {
           if row.station != "" {
             out.push((row.station, row.station_name))
           }

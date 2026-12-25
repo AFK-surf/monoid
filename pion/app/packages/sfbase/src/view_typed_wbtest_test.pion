@@ -30,3 +30,22 @@ test "a topic made as a struct is read of the struct its value came with, else o
   last_said.v = last
   if kept != 5L { panic("the one last said") }
 }
+
+test "a list let go of and read again draws what it was last said, and lets go of it as the list is dropped" {
+  let mark = codec::Json::String("view 1")
+  let view = core_bus::view_read("connects", "{\"items\":[]}")
+  let was = chats_typed_lookup.v
+  let _ = core_bus::enable()
+  last_said_set([])
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, mark) { view } else { Option::None } }
+  last_put(made_source(), "connects", collections::ordered_map_new(), "connects", mark)
+  chats_typed_lookup.v = was
+  let kept = connects_view_of(Some(mark))
+  if kept is Option::None || !same_held(kept, connects_view_of(Some(mark))) { panic("not kept") }
+  last_said_set([])
+  if core_bus::released() != 1 || connects_view_of(Some(mark)) is Some(_) { panic("not let go of") }
+  core_bus::drain_trash()
+  core_bus::disable()
+  // (no such connect is none, whatever was there)
+  if connect_view_of(Some(codec::Json::Null)) is Some(_) { panic("a connect that is not there") }
+}

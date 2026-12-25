@@ -3,6 +3,7 @@
 // path as drawn. The wizard (`forms_connect.pion`) calls them; nothing here moves it between steps.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 
 /// `telegramBlank`.
@@ -65,6 +66,15 @@ pub fn fm_telegram_pairing_in(overview : base_codec::Json, tg : base_codec::Json
     }
   }
   base_codec::Json::Null
+}
+
+/// The pairing code the overview has for connect `id`, with its link as a QR code (none where it has no link).
+pub fn connect_pairing(overview : base_codec::Json, id : String) -> Option[(core_bus::TypedTelegramPairing, Option[core_bus::TypedQrCode])] {
+  let p = fm_telegram_pairing_in(overview, base_codec::json_obj([("connect", base_codec::json_str(id))]))
+  if !cj_is_obj(p) { return None }
+  let link = cj_string(p, "link").unwrap_or("")
+  let pairing = core_bus::TypedTelegramPairing::{ connect: id, code: cj_string(p, "code").unwrap_or(""), link, expires_at: fm_u64(cj_at(p, "expiresAt")).unwrap_or(0L) }
+  Some((pairing, if link != "" { qr_code_of(link) } else { None }))
 }
 
 /// `telegramPairingQr`: a pairing code's link as a QR code (`qr`, `qr_code` or its memo), none where it has no link.
