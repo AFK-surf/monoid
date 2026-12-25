@@ -347,6 +347,40 @@ test "choose move: used up here with some left elsewhere, it stays till a statio
   }
 }
 
+test "choose move: a pick saved as it is made waits to be confirmed where it is used up here and another station has some left" {
+  let head = "{\"features\":[\"scheduling\",\"chatModelHandoff\"],\"sharing\":true,\"profiles\":["
+  let account = fn(id : String, runtime : String, model : String, used : Int) -> String {
+    "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtimes\":[\"" + runtime + "\"],\"models\":[\"" + model + "\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":" + used.to_string() + "}]}}"
+  }
+  let core = cm_core(effect::Runtime::new(), ChStation::new())
+  cm_session(core, "")
+  let _ = store::session_detail_put(core.db, ch_st("st1"), "s-1", pk_json("{\"session\":{\"key\":\"s-1\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"profile\":\"c0\"}}"))
+  let opus = account("c0", "claude", "claude-opus-5-5", 10)
+  ch_overview(core, "st1", head + opus + "," + account("g0", "agy", "gemini-4-neon", 100) + "]}")
+  ch_overview(core, "st2", head + account("g1", "agy", "gemini-4-neon", 10) + "]}")
+  ch_overview(core, "st3", head + account("g2", "agy", "gemini-4-neon", 100) + "]}")
+  let of = "session:s-1"
+  let pick = fn(id : Int, more : String) -> String { ch_s(ch_ok(core, id, "pick.set", cm_of(of, more + ",\"canSave\":true")), "canSave") }
+  let asks = fn(id : Int) -> String { ch_text(ch_pick(core, id, ch_st("st1"), of), ["stay", "asks"]) }
+  let _ = ch_ok(core, 1, "pick.set", cm_of(of, ",\"open\":true"))
+  let gemini = ",\"model\":\"gemini-4-neon\",\"runtime\":\"agy\""
+  ch_must(pick(2, gemini) == "false" && asks(3) == "true", "waits: " + base_codec::json_stringify(ch_at(ch_pick(core, 4, ch_st("st1"), of), ["stay"])))
+  // (put back on this station: the choice is made by confirming it)
+  let _ = ch_ok(core, 5, "pick.set", cm_of(of, ",\"elsewhere\":\"" + ch_st("st2") + "\""))
+  let _ = ch_ok(core, 6, "pick.set", cm_of(of, ",\"elsewhere\":\"" + ch_st("st1") + "\""))
+  ch_must(asks(7) == "true", "still")
+  ch_must(pick(8, ",\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\",\"effort\":\"low\"") == "true", "one with some left is saved at once")
+  // (nowhere with any left: nothing to choose, saved at once)
+  ch_overview(core, "st2", head + account("g1", "agy", "gemini-4-neon", 100) + "]}")
+  ch_must(pick(9, gemini) == "true" && ch_s(ch_pick(core, 10, ch_st("st1"), of), "stay") == "absent", "none elsewhere")
+  // (used up on what it runs already: how it runs is saved at once)
+  ch_overview(core, "st1", head + account("c0", "claude", "claude-opus-5-5", 100) + "]}")
+  ch_overview(core, "st2", head + opus + "]}")
+  ch_must(pick(11, ",\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\",\"effort\":\"high\"") == "true", "its effort alone")
+  let p = ch_pick(core, 12, ch_st("st1"), of)
+  ch_must(ch_text(p, ["stay", "station", "station"]) == ch_st("st1") && ch_text(p, ["stay", "asks"]) == "absent", "offered, not asked: " + base_codec::json_stringify(ch_at(p, ["stay"])))
+}
+
 test "choose move: a new chat begins on another station's ACP agent, on its account; no chat is handed over to one" {
   let core = cm_core(effect::Runtime::new(), ChStation::new())
   cm_session(core, "")

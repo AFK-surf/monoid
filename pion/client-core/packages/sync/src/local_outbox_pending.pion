@@ -802,7 +802,7 @@ fn LocalOutbox::dispatch_pending_chat(self : LocalOutbox, rt : effect::Runtime, 
     }
   }
   self.in_flight_pending.set(pk, 0)
-  let req_fn = transport.request_k
+  let req_fn = self.sending(transport.request_k)
   let send_epoch = self.station_epoch(op.station)
   let body_json = match op.ask {
     Some(ask) => j_set_field(ask, "clientKey", base_codec::json_str(op.client_key))

@@ -89,10 +89,13 @@ fn handoff_unmoved(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db
 
 fn unmoved_refused(error : String) -> host_http::Reply {
   match unmoved_code(error) {
-    Some(key) => coded(409,error,key,args=if key == "station.refused.busy" { [("status",base_codec::json_str("409"))] } else { [] })
+    Some(key) => coded(409,error,key,args=if unmoved_says_status(key) { [("status",base_codec::json_str("409"))] } else { [] })
     None => said(409,error)
   }
 }
+
+/// Whether the words of `key` say the status they came with.
+fn unmoved_says_status(key : String) -> Bool { key == "station.refused.busy" || key == "station.refused.conflict" || key == "station.refused.failed" }
 
 /// The code of the words a hand-over is refused in, here or by the station asked; None for what a person cannot act on.
 fn unmoved_code(error : String) -> Option[String] {
@@ -107,8 +110,13 @@ fn unmoved_code(error : String) -> Option[String] {
     "multi-session or linked native chat cannot use zero-file handoff" | "native chat has an in-flight relay and cannot use zero-file handoff" | "native chat has active relayed external thread(s) and cannot use zero-file handoff" => Some("station.refused.chat.linkedFull")
     "cloud-archived session cannot use zero-file handoff" => Some("station.refused.chat.cloudArchived")
     "handoff pool unavailable" | "mesh plane unavailable" | "station identity unavailable" => Some("station.refused.station.starting")
-    "station connect pool is full; retry shortly" => Some("station.refused.busy")
-    _ => if error == NO_ACCOUNT_THERE || error == NO_SUBSCRIPTION_THERE { Some("station.refused.chat.noAccountThere") } else { None }
+    "station connect pool is full; retry shortly" | "the station is busy or stopping; try again shortly" => Some("station.refused.busy")
+    "scheduling policy changed during model selection" => Some("station.refused.conflict")
+    "move stopped" | "station is stopping" => Some("station.refused.station.stopping")
+    // (asked and not answered: it may have gone, so none of these says it stayed)
+    "station is stopping while handoff outcome is still unknown" | "move stopped while handoff outcome is still unknown" => Some("station.refused.station.stoppingUnsure")
+    "timed out waiting for zero-file handoff; outcome is still unknown" => Some("station.refused.chat.moveUnsure")
+    _ => if error.starts_with(NOT_LIVE_HERE) { Some("station.refused.chat.gone") } else if error.starts_with(POLICY_UNREAD) { Some("station.refused.failed") } else if error == NO_ACCOUNT_THERE || error == NO_SUBSCRIPTION_THERE { Some("station.refused.chat.noAccountThere") } else { None }
   }
 }
 
@@ -117,7 +125,7 @@ fn unmoved_code(error : String) -> Option[String] {
 fn unmoved_words(lang : host_upkeep::Words, error : String) -> String {
   match unmoved_code(error) {
     Some(key) => {
-      let words = lang.tr(key, if key == "station.refused.busy" { [("status","409")] } else { [] })
+      let words = lang.tr(key, if unmoved_says_status(key) { [("status","409")] } else { [] })
       let stop = "。" // non-ui: the full stop taken off words the catalog said
       if words.ends_with(stop) { words.slice(0,words.length() - stop.length()) } else if words.ends_with(".") { words.slice(0,words.length() - 1) } else { words }
     }

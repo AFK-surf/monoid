@@ -832,7 +832,7 @@ fn ClientCore::lock_join_station_k(self : ClientCore, fence : LockFence, station
               Some(h) => match lock_head_of(h) {
                 Some((_, _, g)) => match self.held_lock_of(ws) {
                   Some((hg, _, _, _)) => if g != hg {
-                    let nm = if name.length() > 0 { name } else if station.length() > 8 { station.slice(0, 8) } else { station }
+                    let nm = if name.length() > 0 { name } else { present::unlisted_station_told(station, self.lang) }
                     k(Err(lock_err("lock_other", i18n::tr_branded(self.lang, "core-misc.lock.otherLock", self.cloud_origin, [("name", nm)]))))
                     return
                   }

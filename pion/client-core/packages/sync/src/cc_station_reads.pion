@@ -279,7 +279,7 @@ fn ClientCore::station_read_reply_k(
   // (waited on until it is answered: what is brought after everything else yields to it)
   let method = if held.is_some() { "POST" } else { "GET" }
   let payload = match held { Some(body) => body; None => Bytes::new(0) }
-  let waiting = self.status_begin(st, method, path)
+  let waiting = self.status_begin(st, method, path, asked=wake || read_parent.is_some())
   let base_headers = [("accept", "application/json")]
   if held.is_some() {
     base_headers.push(("content-type", "application/json"))
@@ -847,7 +847,10 @@ fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : 
   if !resumed || restored || self.inbox_owed_to(st) {
     self.inbox_carry(st, unread=!resumed || restored, over=true)
   }
-  if !resumed || self.board_owed_to(st) {
+  // (one still out over the stream before may never be answered: this one takes its place)
+  let board_out = self.board_lanes.get(st) is Some(lane) && lane.busy
+  self.board_lanes.remove(st)
+  if !resumed || board_out || self.board_owed_to(st) {
     self.board_carry(st)
   }
   // (what it holds of the vault read again: `vault.ts` `install`'s `read`; followed by the person's own lock read

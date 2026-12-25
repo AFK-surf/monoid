@@ -208,12 +208,12 @@ fn run_light_move_outcome(
   stopping~ : () -> Bool = fn() -> Bool { false },
 ) -> LightMoveOutcome {
   match check() { Err(e) => return LightMoveOutcome::Failed(e); Ok(_) => () }
-  if stopping() { return LightMoveOutcome::Failed("move stopped") }
+  if stopping() { return LightMoveOutcome::Failed(light_failed(lang, "move stopped")) }
   match hold() { Err(e) => return LightMoveOutcome::Failed(e); Ok(_) => () }
   held()
   if stopping() {
     release()
-    return LightMoveOutcome::Failed("move stopped")
+    return LightMoveOutcome::Failed(light_failed(lang, "move stopped"))
   }
   let sent = send()
   let out = match sent {
@@ -222,7 +222,7 @@ fn run_light_move_outcome(
       None => LightMoveOutcome::Moved
     }
     Failed(e) => if left() { LightMoveOutcome::Moved } else { LightMoveOutcome::Failed(light_failed(lang, e)) }
-    Unknown(e) => if left() { LightMoveOutcome::Moved } else { LightMoveOutcome::Unknown(e) }
+    Unknown(e) => if left() { LightMoveOutcome::Moved } else { LightMoveOutcome::Unknown(unmoved_words(lang, e)) }
   }
   release()
   out

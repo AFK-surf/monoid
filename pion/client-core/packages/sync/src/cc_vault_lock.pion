@@ -602,8 +602,8 @@ fn ClientCore::vault_to_change(self : ClientCore, ws : String, lock : vault::Loc
   }
 }
 
-/// The name of the station vault `id` waits on to be keyed anew, the one it lives on (`waitsOn`): its id's first
-/// characters where the workspace names none.
+/// The name of the station vault `id` waits on to be keyed anew, the one it lives on (`waitsOn`): another, by
+/// `unlisted_station_told`, where the workspace names none.
 fn ClientCore::vault_waits_on(self : ClientCore, ws : String, id : String) -> String {
   let at = self.vault_host_of(ws, id)
   let stations = match self.vault_ws_view(ws) {
@@ -618,7 +618,7 @@ fn ClientCore::vault_waits_on(self : ClientCore, ws : String, id : String) -> St
       }
     }
   }
-  if at.length() > 8 { at.slice(0, 8) } else { at }
+  present::unlisted_station_told(at, self.lang)
 }
 
 /// A vault's version signed with this app's key through the host (`sign(…, TAG.vault, signer)`): the host's signature

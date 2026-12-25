@@ -218,6 +218,49 @@ test "B1a board.drafts: kept at once (a change more, deletions), carried to the 
   bp_must(st.body_of("PUT /board/drafts").contains("\"gone\":true"), "deletions carried: " + st.body_of("PUT /board/drafts"))
 }
 
+test "board.drafts: carried one at a time a station, once more for all asked meanwhile; a stream opened again takes the place of one never answered" {
+  let rt = effect::Runtime::new()
+  let st = CarryStation::new()
+  let core = bp_core(rt, st)
+  let at = OPS_WS + "/st1"
+  let reads = fn() -> Int {
+    let mut n = 0
+    for x in st.seen { if x == "GET /board/drafts" { n += 1 } }
+    n
+  }
+  let put = fn(id : Int, title : String) -> Unit {
+    let _ = bp_call(core, id, "board.drafts", "{\"workspace\":\"" + OPS_WS + "\",\"drafts\":[{\"id\":\"d1\",\"title\":\"" + title + "\",\"station\":\"" + at + "\"}]}")
+    let _ = rt.run_ready()
+  }
+  let none = "{\"drafts\":[],\"files\":[]}"
+  put(1, "one")
+  core.board_carry(at)
+  put(2, "two")
+  bp_must(reads() == 1, "one out: " + st.seen.join(" | "))
+  st.answer("GET /board/drafts", 200, none)
+  let _ = rt.run_ready()
+  core.board_carry(at)
+  bp_must(reads() == 1 && st.body_of("PUT /board/drafts").contains("two"), "its write out: " + st.seen.join(" | "))
+  st.answer("PUT /board/drafts", 200, none)
+  let _ = rt.run_ready()
+  bp_must(reads() == 2, "once more for all of them: " + st.seen.join(" | "))
+  st.drop_link("GET /board/drafts")
+  let _ = rt.run_ready()
+  bp_must(reads() == 2 && core.board_owed_to(at), "not answered: owed, not asked again by itself")
+  // (one never answered, its stream opened again with nothing missed)
+  core.board_carry(at)
+  let _ = rt.run_ready()
+  bp_must(reads() == 3, "asked: " + st.seen.join(" | "))
+  let late = st.held[st.held.length() - 1].1
+  core.run_reconnect_bg_block(at, true)
+  let _ = rt.run_ready()
+  bp_must(reads() == 4, "in its place: " + st.seen.join(" | "))
+  let writes = st.seen.length()
+  late(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: none.to_bytes() }))
+  let _ = rt.run_ready()
+  bp_must(st.seen.length() == writes, "the first, answered late, brings nothing: " + st.seen.join(" | "))
+}
+
 test "B1a board.drafts: what the prefs kept taken in once as the person's; a station from before owed nothing" {
   let rt = effect::Runtime::new()
   let st = CarryStation::new()
