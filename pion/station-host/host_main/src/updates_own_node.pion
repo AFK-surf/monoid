@@ -290,7 +290,7 @@ fn fetch_unstalled(w : World, stop : host_runtime::CancelToken, dest : String, f
   let stalled = AtomicInt::new(0)
   let mut res : Result[Unit, String] = Err(DOWNLOAD_STALLED)
   scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn() -> Unit { host_mesh::owner_thread("updates_node_stall", fn() -> Unit {
+    spawn(s, fn() -> Unit {
       let mut last = -1L
       let mut since = clock_monotonic_us() / 1000L
       while !host_runtime::cancelled(until) && !host_runtime::cancelled(over) {
@@ -301,7 +301,7 @@ fn fetch_unstalled(w : World, stop : host_runtime::CancelToken, dest : String, f
         // timer: a sample of this machine (the file the download's native thread writes, which says nothing as it goes)
         sleep_ms(w, 100)
       }
-    }) })
+    })
     res = fetch(until)
     host_runtime::cancel(over)
   })

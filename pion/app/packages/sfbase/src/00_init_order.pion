@@ -582,9 +582,6 @@ pub let suggests_on : signals::Ref[Bool] = signals::ref_new(true)
 // monoid-process-global: keyed by the viewer, the workspace's sign-in and the chat, the same in every window
 let suggested_kept : collections::OrderedMap[String, signals::Signal[(Double, Array[String])]] = collections::ordered_map_new()
 
-// monoid-process-global: per-viewer per-workspace prompt suggestion preference fetched from Garden via station
-let suggest_pref_kept : collections::OrderedMap[String, signals::Signal[SuggestPref]] = collections::ordered_map_new()
-
 let suggested_most : Int = 64
 
 // origin: compose_given.mbt:25:1:49:68
@@ -2423,6 +2420,9 @@ fn quota_absent_slot() -> ui::Style {
 // origin: quota_node.mbt:1115:1:41:41
 let quota_absent_mark : ui::TextStyle = ui::text_style(size=.Caption, weight=.Normal, leading=.L4, wrap=false, color=.Muted, narrow=ui::text_patch(size=.Xs))
 
+/// How long ago chips were read, after them.
+let quota_age_words : ui::TextStyle = ui::text_style(size=.Caption, weight=.Normal, leading=.L4, wrap=false, color=.Muted, tabular=true)
+
 // origin: quota_node.mbt:1126:1:37:37
 fn quota_compact_row() -> ui::Style {
   css_kept("row w=Full gap=S1_5 align=ACenter")
@@ -3705,6 +3705,8 @@ let words_keys : String =
 "core-misc.connect.feishu.failed\u{1e}" +
 "core-misc.connect.feishu.made\u{1e}" +
 "core-misc.connect.feishu.waiting\u{1e}" +
+"core-misc.host.failed\u{1e}" +
+"core-misc.host.network\u{1e}" +
 "core-misc.vault.words.count\u{1e}" +
 "core-views.chat.unavailable\u{1e}" +
 "core-views.choose.acp_default\u{1e}" +
@@ -6390,6 +6392,7 @@ let words_keys : String =
 "web-pages.experimental.monoidLink.ask.title\u{1e}" +
 "web-pages.experimental.monoidLink.ask.words\u{1e}" +
 "web-pages.experimental.monoidLink.needsBeta\u{1e}" +
+"web-pages.experimental.monoidLink.refused\u{1e}" +
 "web-pages.files.addFavorite\u{1e}" +
 "web-pages.files.alreadyFavorite\u{1e}" +
 "web-pages.files.applyAll\u{1e}" +
@@ -9307,6 +9310,8 @@ let en_packed : String =
 "Couldn't create the bot\u{1e}" +
 "Bot created, adding the connect\u{1e}" +
 "Scan the QR code with Feishu and follow the steps to create the bot\u{1e}" +
+"Something went wrong on this device\u{1e}" +
+"Network connection failed\u{1e}" +
 "The recovery words are 24, and there are {n} here: check for a missing or extra word\u{1e}" +
 "Chat unavailable\u{1e}" +
 "Default model\u{1e}" +
@@ -11992,6 +11997,7 @@ let en_packed : String =
 "Open this chat with monoid.link?\u{1e}" +
 "Someone invited you and your AI to a chat. This feature is still in beta.\u{1e}" +
 "You need the Monoid beta to open this\u{1e}" +
+"Code: {code}\u{1e}" +
 "Add to favorites\u{1e}" +
 "Already in favorites\u{1e}" +
 "Do this for the other {n}\u{1f}Do this for the other {n}\u{1e}" +
@@ -14897,6 +14903,8 @@ let ja_packed : String =
 "ボットを作成できませんでした\u{1e}" +
 "ボットを作成しました。接続を追加しています\u{1e}" +
 "Feishu で QR コードをスキャンし、画面の案内に従ってボットを作成してください\u{1e}" +
+"このデバイスで問題が発生しました\u{1e}" +
+"ネットワーク接続に失敗しました\u{1e}" +
 "復元コードは 24 語ですが、現在 {n} 語です。抜けや余分な単語がないか確認してください\u{1e}" +
 "チャットを読み込めません\u{1e}" +
 "デフォルトモデル\u{1e}" +
@@ -17582,6 +17590,7 @@ let ja_packed : String =
 "monoid.link でこのチャットを開きますか？\u{1e}" +
 "あなたとあなたの AI がチャットに招待されています。この機能はまだベータ版です。\u{1e}" +
 "開くには Monoid のベータ版が必要です\u{1e}" +
+"コード: {code}\u{1e}" +
 "お気に入りに追加\u{1e}" +
 "お気に入りに追加済み\u{1e}" +
 "残り {n} 項目にも同じ操作を適用\u{1f}残り {n} 項目にも同じ操作を適用\u{1e}" +
@@ -20487,6 +20496,8 @@ let ko_packed : String =
 "봇을 만들 수 없습니다\u{1e}" +
 "봇이 생성되었습니다. 연결을 추가하는 중\u{1e}" +
 "Feishu로 QR 코드를 스캔하고 안내에 따라 봇을 만드세요\u{1e}" +
+"이 기기에서 작업을 처리하지 못했습니다\u{1e}" +
+"네트워크 연결 실패\u{1e}" +
 "복구 코드는 24개 단어인데 지금은 {n}개입니다. 빠지거나 더 들어간 단어가 없는지 확인하세요\u{1e}" +
 "대화를 불러올 수 없음\u{1e}" +
 "기본 모델\u{1e}" +
@@ -23172,6 +23183,7 @@ let ko_packed : String =
 "monoid.link로 이 채팅을 열까요?\u{1e}" +
 "누군가 당신과 당신의 AI를 채팅에 초대했습니다. 이 기능은 아직 베타입니다.\u{1e}" +
 "열려면 Monoid 베타가 필요합니다\u{1e}" +
+"코드: {code}\u{1e}" +
 "즐겨찾기에 추가\u{1e}" +
 "이미 즐겨찾기에 있음\u{1e}" +
 "나머지 {n}개 항목에도 동일하게 적용\u{1f}나머지 {n}개 항목에도 동일하게 적용\u{1e}" +
@@ -26077,6 +26089,8 @@ let zh_packed : String =
 "无法创建机器人\u{1e}" +
 "机器人已创建，正在添加连接\u{1e}" +
 "使用飞书扫描二维码，按提示创建机器人\u{1e}" +
+"此设备上的操作失败\u{1e}" +
+"网络连接失败\u{1e}" +
 "恢复码是 24 个单词，现在是 {n} 个：请检查有没有漏掉或多出的单词\u{1e}" +
 "暂无法加载对话\u{1e}" +
 "默认模型\u{1e}" +
@@ -28762,6 +28776,7 @@ let zh_packed : String =
 "用 monoid.link 打开这个聊天？\u{1e}" +
 "有人请你和你的 AI 一起聊。这个功能还在测试。\u{1e}" +
 "要用 Monoid 测试版才能打开\u{1e}" +
+"代码：{code}\u{1e}" +
 "添加到收藏\u{1e}" +
 "已收藏\u{1e}" +
 "对其余 {n} 项都这样做\u{1f}对其余 {n} 项都这样做\u{1e}" +
@@ -31667,6 +31682,8 @@ let zh_tw_packed : String =
 "無法建立機器人\u{1e}" +
 "機器人已建立，正在新增連接\u{1e}" +
 "使用飛書掃描 QR Code，按提示建立機器人\u{1e}" +
+"此裝置上的操作失敗\u{1e}" +
+"網路連線失敗\u{1e}" +
 "復原碼是 24 個單字，現在是 {n} 個：請檢查有沒有漏掉或多出的單字\u{1e}" +
 "暫無法載入對話\u{1e}" +
 "預設模型\u{1e}" +
@@ -34352,6 +34369,7 @@ let zh_tw_packed : String =
 "用 monoid.link 開啟這個聊天？\u{1e}" +
 "有人請你和你的 AI 一起聊。這個功能還在測試。\u{1e}" +
 "要用 Monoid 測試版才能開啟\u{1e}" +
+"代碼：{code}\u{1e}" +
 "加入個人收藏\u{1e}" +
 "已收藏\u{1e}" +
 "對其餘 {n} 項都這樣做\u{1f}對其餘 {n} 項都這樣做\u{1e}" +

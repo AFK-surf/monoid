@@ -413,3 +413,34 @@ test "working clock clamps stale progress timestamps to the current turn start" 
   let (w3, s3) = working_turn_clock(now - 100.0 * m, Option::None, Some(now - 465.0 * m), false, now)
   if !s3 || w3 != sf::t("web-main.activity.stuck", args=[("minutes", "100")]) { panic("clamped stuck minutes: " + w3) }
 }
+
+///|
+test "working_said_node keeps indeterminate wait calm past 5 minutes instead of marking stuck" {
+  let m = 60000.0
+  let wait_obj = codec::Json::Object(collections::ordered_map_from_array([
+    ("since", codec::Json::Number(work_now - 10.0 * m, Option::None)),
+    ("seconds", codec::Json::Null),
+    ("text", codec::Json::String("等待：office-mac-01 重连")),
+  ]))
+  let view = work_view([work_agent_json(wait=Some(wait_obj))])
+  let live_now = codec::Json::Object(collections::ordered_map_from_array([
+    ("activity", codec::Json::Object(collections::ordered_map_from_array([
+      ("now", codec::Json::Object(collections::ordered_map_from_array([
+        ("text", codec::Json::String("读 chat_rows.mbt")),
+        ("key", codec::Json::String("read")),
+        ("since", codec::Json::Number(work_now - 10.0 * m, Option::None)),
+        ("lastProgressAt", codec::Json::Number(work_now - 10.0 * m, Option::None)),
+        ("mono", codec::Json::False),
+      ]))),
+    ]))),
+  ]))
+  let live = signals::signal(Some(live_now))
+  let t = work_new(390.0, work_src(live, []), fn() { view })
+  t.run_for(ui::move_most_ms)
+  let drawn = head_drawn(t)
+  let expected = sfbase::elapsed(10.0 * m)
+  if !drawn.contains(expected) { panic("expected calm elapsed clock " + expected + ", got: " + drawn) }
+  let stuck_words = sf::t("web-main.activity.stuck", args=[("minutes", "10")])
+  if drawn.contains(stuck_words) { panic("indeterminate wait must not show stuck warning: " + drawn) }
+  if t.audit() != [] { panic("indeterminate wait audit failed: " + t.audit().join(" | ")) }
+}

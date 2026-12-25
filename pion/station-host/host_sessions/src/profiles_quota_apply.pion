@@ -430,7 +430,7 @@ fn ProfileDoor::apply_quota_checked(
   } else {
     self.tokens.clear_quota_backoff(id)
   }
-  let clean_quota = strip_quota_internal(quota)
+  let clean_quota = with_last_reading(stored, strip_quota_internal(quota), signed_out, now)
   // (accounts/index.ts `check` `planAtStart`: a list asked before this is of the plan it was asked under)
   let plan_was = tier_of_plan(match stored { Some(q) => field(q, "plan"); None => "" })
   if self.tokens.checks.contains(id) && !self.tokens.plan_at_start.contains(id) && plan_was != tier_of_plan(field(clean_quota, "plan")) { self.tokens.plan_at_start.set(id, plan_was) }

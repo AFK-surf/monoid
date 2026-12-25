@@ -788,9 +788,9 @@ fn ProfileDoor::apply_interactive_login_finished_with(
   self.logins.sync_update_hold()
   match settled_opt {
     Some((pid, notify_share)) => {
+      let _ = self.tokens.bump_login_generation(pid)
       self.login_cooldown.clear(pid)
       let _ = self.kimi_backoff.remove(pid)
-      self.tokens.clear_quota_backoff(pid)
       if notify_share { notify_share_fn(pid) }
       let _ = self.submit_check_any(pid, "", false, "", "", from="profiles_member:564")
     }

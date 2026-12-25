@@ -384,6 +384,9 @@ export class RigRequests {
       if (existing.ws !== input.ws || existing.session !== input.session || existing.rig !== input.rig) {
         throw new Refused("grant id belongs to another request");
       }
+      if (existing.status === "ended" || existing.status === "denied") {
+        throw new Refused("the grant was already released");
+      }
       if (existing.status === "granted" && existing.delivered !== true) {
         await this.deliver(existing);
         return this.get(existing.id) ?? existing;
@@ -613,6 +616,20 @@ export class RigRequests {
     if (r === null || r.session !== session || (r.targetStation ?? "") !== wantStation || !this.#live(r)) return null;
     this.#end(r, endedWhy("released"), tell, false);
     return r;
+  }
+
+  /// Record a released tombstone when `rig.delegate.release` arrives before `rig.delegate.grant` so a delayed
+  /// grant adoption for the same request id is permanently refused (surviving restarts).
+  recordReleasedTombstone(ws: string, session: string, rig: string, id: string): boolean {
+    if (ws === "" || session === "" || rig === "" || id === "") return false;
+    if (this.get(id) !== null) return false;
+    const r: RigRequest = {
+      id, ws, session, chat: session, rig, rigName: rig, owner: "", ownerEmail: "",
+      reason: "", timeout: TIMEOUT_DEFAULT, at: this.#secs(), status: "ended",
+      why: endedWhy("released"), title: "", by: "", delivered: false,
+    };
+    this.#save(r);
+    return true;
   }
 
   /// All open requests of `session` for `rig` (or all rigs when `rig === null`) scoped to `targetStation`.

@@ -91,12 +91,15 @@ fn drop_side(prefix : String, dir : String) -> Unit {
   let _ = host_upkeep::remove_tree_under_root(side_modules(prefix), dir)
 }
 
+/// Whether what is at `at` last changed `age` ago or more.
+fn older_than(w : World, at : String, age : Int64) -> Bool {
+  let facts = station_sys::lstat_raw(at).unwrap_or("").split("|")
+  facts.length() > 3 && clock_now_ms(w) - sql_db::parse_int64_strict(facts[3]).unwrap_or(clock_now_ms(w)) >= age
+}
+
 /// What stops left in `prefix`, older than `age`, taken away.
 fn sweep_sides(w : World, prefix : String, age : Int64) -> Unit {
-  let old = fn(at : String) -> Bool {
-    let facts = station_sys::lstat_raw(at).unwrap_or("").split("|")
-    facts.length() > 3 && clock_now_ms(w) - sql_db::parse_int64_strict(facts[3]).unwrap_or(clock_now_ms(w)) >= age
-  }
+  let old = fn(at : String) -> Bool { older_than(w, at, age) }
   let modules = side_modules(prefix)
   for name in station_sys::read_dir(modules).unwrap_or([]) {
     if (name.starts_with(SIDE_NEW) || name.starts_with(SIDE_PUT)) && old(modules + "/" + name) { drop_side(prefix, modules + "/" + name) }

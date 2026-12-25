@@ -110,8 +110,8 @@
   each: nothing but `usage_totals` tells of one recorded and not said, and no later pass names it. So a stop begins no
   other session's, and the first pass of a process, or the one after a failed pass or save, says those left
   (`unsaved_sessions`).
-- `sqlite_ffi` looks handles up with no lock: a connection and its statements are used and closed only by the thread
-  holding its `sql_db::Db` (head of `station_sqlite.c`). Never hand a raw handle to another thread.
+- `sqlite_ffi` looks handles up with no lock: only the thread holding its `sql_db::Db` uses and closes a connection and
+  its statements (head of `station_sqlite.c`). Only `attach_brief` hands one to another thread.
 - A member's keyed message keeps its answer in `kept_sends` in the message's own transaction (`message`, host_mesh
   `member_once_store.pion`): a keep that fails rolls it back. The actor reads the table before any member is served and
   takes no message's key while it cannot; Node's `kept-sends.json` is written once as it hands over, before

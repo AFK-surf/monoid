@@ -213,7 +213,7 @@ fn ProfileDoor::apply_local_recheck(
   }
   let unanswered = has_quota && (prop(quota_j, "unanswered") is Bool(true))
   let signed_out = has_quota && (prop(quota_j, "signedOut") is Bool(true))
-  let clean_quota = strip_quota_internal(quota_j)
+  let clean_quota = with_last_reading(stored_q, strip_quota_internal(quota_j), signed_out, now_ms)
   if has_quota {
     let keep_standing = quota_keep_standing(stored_q, signed_out, unanswered, now_ms)
     if !keep_standing {

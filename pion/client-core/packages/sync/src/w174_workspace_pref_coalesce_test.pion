@@ -151,7 +151,7 @@ test "w174 heard cursors survive lazy and nested savepoint rollback and commit" 
       }, op)
       wpk_must(store::heard_pending_count(db) == 0, "displaced " + op)
       let restored = fn() -> Bool {
-        store::heard_pending_get(db, "ws", key) == Some("\"42\"") && store::pref_pending_get(db, "ws", "other") == Some("1")
+        store::heard_pending_get(db, "ws", key) == Some("42") && store::pref_pending_get(db, "ws", "other") == Some("1")
       }
       if mode == "release outer" || mode == "commit both" {
         if mode == "release outer" {
@@ -169,7 +169,7 @@ test "w174 heard cursors survive lazy and nested savepoint rollback and commit" 
         wpk_must(restored(), "restored " + op)
         wpk_ok(db.flush_soon(), "commit")
       }
-      let expected = if mode != "commit both" { Some("\"42\"") } else if op == "put" { Some("\"43\"") } else { None }
+      let expected = if mode != "commit both" { Some(store::HEARD_MARK) } else if op == "put" { Some("\"43\"") } else { None }
       wpk_must(wpk_ok(store::get_workspace_pref(db, "ws", key), "persisted heard") == expected &&
         wpk_ok(store::get_workspace_pref(db, "ws", "other"), "persisted other") == Some("1"), "persisted " + mode + op)
       db.close()

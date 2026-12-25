@@ -319,7 +319,9 @@ fn worker_archive(
     data: data,
     origin: origin,
     home: fn() -> Option[String] { cloud_home_ws(w, data) },
-    joined: fn() -> Option[Array[String]] { station_workspaces(data) },
+    // (those it takes members of now: one it is in still but whose lock is not pinned here has nothing written for it, nor
+    // has any while which it is in is not known)
+    joined: fn() -> Option[Array[String]] { Some(full_workspaces(w, data)) },
     formerly: fn() -> Array[String] { formerly_of(data) },
     backup: fn() -> station_replica::NormalizedBackupConfig {
       backup_config(w, data)

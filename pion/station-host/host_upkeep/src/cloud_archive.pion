@@ -209,6 +209,9 @@ struct CloudArchive {
   /// first round that holds rounds apart (`last_evict_loaded`), so a station started again keeps the time between them.
   mut last_evict_at : Option[Int64]
   mut last_evict_loaded : Bool
+  /// Whether the last round was held back from letting any go (passing over what was due), so the first round that
+  /// may again starts its look from the first archive.
+  mut last_evict_held : Bool
   /// When this round's check of archives ends (`CLOUD_EVICT_CHECK_MS`); none outside a round.
   mut check_until : Option[Int64]
   /// What ends its statements as the station stops (`cloud_stop.pion`), and the thread it runs on, by the names a stop
@@ -231,6 +234,7 @@ fn CloudArchive::new(cfg : CloudArchiveConfig, recover_most : Int = CLOUD_RECOVE
     recovering: false,
     last_evict_at: None,
     last_evict_loaded: false,
+    last_evict_held: false,
     check_until: None,
     store_stop: None,
     threads: None,
@@ -252,7 +256,7 @@ fn CloudArchive::check_over(self : CloudArchive) -> Bool {
   match self.check_until { Some(at) => (self.cfg.now)() >= at; None => false }
 }
 
-// `complete_only`: those conversations are sealed into and let go to, whole and of a workspace this station is in (each
+// `complete_only`: those conversations are sealed into and let go to, whole and of a workspace this station takes members of (each
 // takes that workspace's alone, `takes_ws`). Else every one kept, which older archives are read from.
 fn CloudArchive::targets(self : CloudArchive, complete_only : Bool) -> Array[station_replica::NormalizedS3Target] {
   let every = (self.cfg.backup)().s3

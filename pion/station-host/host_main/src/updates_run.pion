@@ -13,7 +13,7 @@ import "station_sys"
 // retry due, how an update went shown a while) the wait between.
 
 /// Starts the updates in `s` (a release out, as the plane tells it, read at once); what is given back is closed as the
-/// station stops. What only reads runs in `loose`, which a stop may leave.
+/// station stops. What loses nothing by it runs in `loose`, which a stop may leave.
 fn start_updates(w : World, s : Scope, loose : Scope, data : String, app : String, door : host_upkeep::UpdatesDoor, plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, logins : host_upkeep::MachineLogins, station_only~ : Bool = false) -> host_mesh::PlaneSaidLatch {
   spawn(s, fn() -> Unit { host_mesh::owner_thread("updates", fn() -> Unit { run_updates(w, s, loose, data, app, door, stop, logins, station_only=station_only) }) })
   let latch = host_mesh::PlaneSaidLatch::new()
@@ -89,6 +89,7 @@ fn run_updates(w : World, s : Scope, loose : Scope, data : String, app : String,
   let u = Updates::new(w, data, app, door, stop, logins, station_only=station_only)
   u.loose = Some(loose)
   u.last_setting = u.setting(w)
+  if !station_only { u.drop_codex_repairs_left(s) }
   // (an update that restarted the station taken up first: shown at once as still going on, never as over in between)
   u.follow_started(w)
   let _ = u.reconcile_override_wait(w)
@@ -120,6 +121,14 @@ fn run_updates(w : World, s : Scope, loose : Scope, data : String, app : String,
   for c in u.waiters { let _ = c.send(Err((503, "station stopping", None))) }
   for c in u.waiters_again { let _ = c.send(Err((503, "station stopping", None))) }
   match u.planning { Some(c) => { let _ = c.send(Err((503, "station stopping", None))) }; None => () }
+}
+
+/// What repairs of Codex the process before was ended in left here, taken away beside the rest.
+fn Updates::drop_codex_repairs_left(self : Updates, s : Scope) -> Unit {
+  let data = self.data
+  let left = codex_repairs_left(data).to_imm()
+  if left.length() == 0 { return }
+  spawn(self.reads_in(s), fn() -> Unit { host_mesh::loose_thread("updates_repairs_left", fn() -> Unit { for prefix in left { drop_codex_repair(data, prefix) } }) })
 }
 
 fn Updates::next_due(self : Updates) -> Int64 {
@@ -262,6 +271,7 @@ fn Updates::check(self : Updates, w : World, s : Scope, station : Bool, runtimes
   let first = self.checked_at is None
   spawn(self.reads_in(s), fn() -> Unit { host_mesh::loose_thread("updates_check", fn() -> Unit {
     let kinds_here = move kinds
+    sweep_npm_builds(w, station_sys::tmpdir(), SIDE_LEFT_MS)
     scope(w, fn(inner : Scope) -> Unit {
       if station { spawn(inner, fn() -> Unit { works.put(door, read_station(w, stop, data, app, channel, wants_included)) }) }
       if runtimes { spawn(inner, fn() -> Unit { works.put(door, Work::MarRead(probe_mar(w, stop, app))) }) }

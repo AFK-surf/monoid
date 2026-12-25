@@ -106,3 +106,28 @@ test "strict stored accounts recheck releases the staged handle before recovery"
   rap_must(!sess.startup_sync_pending && !sess.accounts_dir_sync_needed && sess.core.db_account_sub == Some("u-z"), "repaired account mounted")
   rap_must(h.opened_count("account-u-z") == 2 && h.closed_count("account-u-z") == 1, "only the first handle released")
 }
+
+test "an identity asked before the accounts are read is refused as if signed out; asked again once they are, it goes to the cloud" {
+  let h = Harness::new()
+  let sess = pending_accounts_session(h, [])
+  so_set_disk("u-z", "s-z", "ref-z")
+  let ask = fn(id : Int) -> Unit {
+    send(h, sess, "{\"id\":" + id.to_string() + ",\"call\":\"auth.identityToken\",\"params\":{\"account\":\"u-z\",\"audience\":\"monoid.link\",\"nonce\":\"nonce-1\"}}")
+  }
+  let url = IT_ORIGIN + "/v1/auth/identity-token"
+  pion_rt_test_emitted_clear()
+  let traced = sess.core.client_trace_generation()
+  ask(71)
+  rap_must(emitted("\"code\":\"signed_out\"") == 1 && h.fetches_of(url) == 0, "refused here: " + emitted_text())
+  h.rt.advance(100)
+  rgn_settle(h, sess)
+  reply_storage(h, sync::host_pending_purges_key_for_sub("u-z"), None)
+  reply_storage(h, sync::HOST_PENDING_PURGES_KEY, None)
+  reply_storage(h, sync::person_lock_storage_key("u-z"), None)
+  rgn_settle(h, sess)
+  rap_must(!sess.startup_sync_pending && sess.core.db_account_sub == Some("u-z"), "the account mounted")
+  // (why no trace tells of the refusal)
+  rap_must(sess.core.client_trace_generation() != traced, "the spans from before are let go of")
+  ask(72)
+  rap_must(h.fetches_of(url) == 1, "asked of the cloud")
+}

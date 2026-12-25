@@ -15,7 +15,7 @@ import "wire"
 
 let HB_STATIONS : Int = 30
 let HB_WAVES : Int = 10
-let HB_PREF_PUT : String = "INSERT INTO workspace_pref (workspace, key, json) VALUES"
+let HB_HEARD_PUT : String = "INSERT INTO station_heard (ws, station, id) VALUES"
 
 fn hb_must(ok : Bool, why : String) -> Unit {
   if !ok { panic("heard batch: " + why) }
@@ -99,15 +99,15 @@ fn hb_group(writes : Bool) -> Unit {
     }
     hb_must(sh.ran.length() == reads, "positions read back with no statement")
   }
-  hb_must(hb_count(sh, start, HB_PREF_PUT) == 0, "no position written before the commit")
+  hb_must(hb_count(sh, start, HB_HEARD_PUT) == 0, "no position written before the commit")
   hb_must(hb_count(sh, start, "COMMIT") == 0 && hb_count(sh, start, "BEGIN IMMEDIATE") == 1, "one open batch")
   hb_must(store::heard_pending_count(core.db) == HB_STATIONS, "one held a station")
   hb_must(store::vault_pref_gen(core.db) == vault_gen && store::choice_usual_pref_gen(core.db) == usual_gen, "held: vault and usual-choice generations stand")
   let commit = sh.ran.length()
   hb_ok(core.db.flush_soon(), "flush")
   let batches = (HB_STATIONS + store::HEARD_BATCH_ROWS - 1) / store::HEARD_BATCH_ROWS
-  hb_must(hb_count(sh, commit, HB_PREF_PUT) == batches, "positions written in " + batches.to_string() + " statement(s), not " + (HB_STATIONS * HB_WAVES).to_string())
-  hb_must(hb_count(sh, start, HB_PREF_PUT) == batches, "and none else")
+  hb_must(hb_count(sh, commit, HB_HEARD_PUT) == batches, "positions written in " + batches.to_string() + " statement(s), not " + (HB_STATIONS * HB_WAVES).to_string())
+  hb_must(hb_count(sh, start, HB_HEARD_PUT) == batches, "and none else")
   hb_must(hb_count(sh, commit, "COMMIT") == 1 && sh.ran[sh.ran.length() - 1] == "COMMIT", "written just before the one commit")
   hb_must(store::heard_pending_count(core.db) == 0, "none held after it")
   hb_must(store::vault_pref_gen(core.db) == vault_gen && store::choice_usual_pref_gen(core.db) == usual_gen, "written: vault and usual-choice generations stand")
@@ -177,28 +177,22 @@ test "heard batch: a burst rolled back holds nothing, one committed at once writ
   let start = sh.ran.length()
   hb_apply(events[0], hb_id(2, 0), "thread", "{\"id\":1,\"entries\":[{\"n\":3,\"kind\":\"msg\",\"text\":\"t3\"}]}")
   hb_must(!core.db.has_soon_open() && hb_count(sh, start, "COMMIT") == 1, "committed at once")
-  hb_must(hb_count(sh, start, HB_PREF_PUT) == 1, "its position written once, in it")
+  hb_must(hb_count(sh, start, HB_HEARD_PUT) == 1, "its position written once, in it")
   hb_must(hb_reopen(sh, "heard-batch-burst", events[0].heard_address()) == Some(hb_id(2, 0)), "durable with the burst")
   sh.dispose()
 }
 
-test "heard batch: a lost commit leaves nothing held, and a read of the preferences whole sees what is held" {
+test "heard batch: a lost commit leaves nothing held, and a read of the preferences whole writes none of them" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "heard-batch-lost")
   let _ = core.db.flush_soon()
   let events = hb_stations(core, rt, 4)
   hb_wave(events, 0, false)
-  // (the preferences read whole see every position held, written into the batch first)
-  let prefs = hb_ok(store::list_workspace_prefs(core.db, "ws"), "list")
-  let mut seen = 0
-  for p in prefs {
-    for j in 0..<4 {
-      if p.key == store::heard_pref_key(events[j].heard_address()) && p.json == "\"" + hb_id(0, j) + "\"" { seen += 1 }
-    }
-  }
-  hb_must(seen == 4, "the whole read saw all four held: " + seen.to_string())
-  hb_must(core.db.has_soon_open() && store::heard_pending_count(core.db) == 0, "written into the open batch")
+  // (the preferences read whole name no position, so none held is written for them; each is read as held)
+  for p in hb_ok(store::list_workspace_prefs(core.db, "ws"), "list") { hb_must(!p.key.starts_with("heard:"), "no position among them: " + p.key) }
+  for j in 0..<4 { hb_must(store::heard_read(core.db, "ws", events[j].heard_address()) == Some(hb_id(0, j)), "read as held " + j.to_string()) }
+  hb_must(core.db.has_soon_open() && store::heard_pending_count(core.db) == 4, "held still")
   hb_wave(events, 1, false)
   let losses = core.db.soon_rollback_count()
   sh.fail_commits = 1

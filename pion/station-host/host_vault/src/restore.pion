@@ -228,7 +228,7 @@ fn restore_plain(w : World, db : sql_db::Db, stop : host_runtime::CancelToken) -
 // vault_rebox_lookup in bounded batches for subsequent restarts.
 fn recover_grants(w : World, actor : VaultActor, stop : host_runtime::CancelToken) -> Unit {
   if !actor.wait_previous_gone(stop) { return }
-  match if sql_db::file_id_of(actor.path).is_some() { sql_db::Db::attach(actor.path, wait_ms=250) } else { sql_db::Db::create(actor.path, wait_ms=250) } {
+  match if sql_db::file_id_of(actor.path).is_some() { sql_db::Db::attach_brief(actor.path, wait_ms=250) } else { sql_db::Db::create(actor.path, wait_ms=250) } {
     Err(e) => io_eprintln(w, "vault grant recovery: " + e.message)
     Ok(db) => {
       match restore_plain(w, db, stop) { Err(e) => io_eprintln(w, "vault grant recovery: " + e.message); Ok(_) => () }

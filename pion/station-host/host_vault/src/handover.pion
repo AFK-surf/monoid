@@ -1270,7 +1270,7 @@ pub fn VaultDoor::carry_handover(self : VaultDoor, w : World, carried : base_cod
 /// grant claims and reconciling carried unsaved saves against current device box certificates.
 pub fn VaultDoor::finish_handover(self : VaultDoor, w : World, boot : String = "", carried : Bool = false) -> Unit {
   refresh_handover_chains(self.actor.handover, self.data, host_native::cloud_files(w))
-  let opened = sql_db::Db::attach(self.actor.path, wait_ms=2000)
+  let opened = sql_db::Db::attach_brief(self.actor.path, wait_ms=2000)
   match opened {
     Ok(db) => match self.actor.handover.try_legacy_copy(db, true) {
       Err(e) => io_eprintln(w, "vault migration: " + e.message)

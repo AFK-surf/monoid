@@ -293,6 +293,10 @@ fn real_size_given_here(mode : String, way : String, measured : collections::Ord
     mode == "home" || (!collections::ordered_map_contains_mapkey(home, way) && !collections::ordered_map_contains_mapkey(measured, way))
   } else if real_size_chat_ways.contains(way) {
     real_size_chat_modes.contains(mode)
+  } else if way == "settings" {
+    // `settings-progress` reads `settings`, and chat pages mount `chat_suggest_node` (replySuggest). Sweep `settings`
+    // on `settings-progress` and `real_size_chat_modes` rather than under every sheet and panel over a chat.
+    mode == "settings-progress" || real_size_chat_modes.contains(mode)
   } else if way == "newChat" {
     mode.starts_with("newchat")
   } else {

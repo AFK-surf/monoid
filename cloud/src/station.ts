@@ -11,6 +11,16 @@ import { personLockReplyFrame, personLockRetryFrame, readPersonalLockWithRetry }
 import type { Env } from "./env";
 import { RELAY_TOKEN_TTL_SEC, relayTokenFrame } from "./grants";
 import { giveMembership, membershipDue, type MemberGiven, type MemberWant } from "./membership";
+import {
+  RIG_REVOKE_MAILBOX_MAX,
+  RIG_REVOKE_SYNC_PAGE,
+  handleRigRevokePut,
+  rigRevokeBatchFrame,
+  rigRevokePushFrame,
+  type RigRevokeMailboxEntry,
+  type RigRevokePutStorageResult,
+  type RigRevokeSyncResult,
+} from "./rig-revoke";
 
 /** How long a station's socket opening is taken as noted (`fetch`): one replacing it meanwhile, same version, only reads its state. */
 const STATION_SEEN_WINDOW_SEC = 300;
@@ -75,6 +85,7 @@ export class Station extends DurableObject<Env> {
   #lastVersion: string | null = null;
   #lastConnectedAt: number | null = null;
   #pendingRpcs = new Map<string, PendingRpc>();
+  #revokeSchemaReady = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -89,6 +100,126 @@ export class Station extends DurableObject<Env> {
 
   #directory() {
     return this.env.DIRECTORY.getByName("primary");
+  }
+
+  #ensureRevokeMailbox(): void {
+    if (this.#revokeSchemaReady) return;
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS rig_revokes (
+        seq INTEGER PRIMARY KEY,
+        ws TEXT NOT NULL,
+        request_id TEXT NOT NULL,
+        body TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        UNIQUE(ws, request_id)
+      );
+      CREATE INDEX IF NOT EXISTS rig_revokes_expires ON rig_revokes (expires_at);
+      CREATE TABLE IF NOT EXISTS rig_revoke_meta (
+        k TEXT PRIMARY KEY,
+        v INTEGER NOT NULL
+      );
+    `);
+  }
+
+  /**
+   * Stores a verified revocation in this rig Station DO's mailbox and live-pushes it to any open presence socket.
+   * Prunes only expired rows (`expires_at <= now`); rejects with `mailbox_full` rather than evicting unexpired rows.
+   */
+  rigRevokePut(input: {
+    ws: string;
+    requestId: string;
+    bodyJson: string;
+    expiresAt: number;
+    now?: number;
+  }): RigRevokePutStorageResult {
+    const ts = input.now ?? nowSeconds();
+    const res = this.ctx.storage.transactionSync<RigRevokePutStorageResult>(() => {
+      this.#ensureRevokeMailbox();
+      this.ctx.storage.sql.exec("DELETE FROM rig_revokes WHERE expires_at <= ?", ts);
+      const existing = this.ctx.storage.sql
+        .exec("SELECT seq FROM rig_revokes WHERE ws = ? AND request_id = ? LIMIT 1", input.ws, input.requestId)
+        .toArray()[0];
+      const headRow = this.ctx.storage.sql
+        .exec("SELECT v FROM rig_revoke_meta WHERE k = 'head_seq' LIMIT 1")
+        .toArray()[0];
+      const headSeq = typeof headRow?.v === "number" ? headRow.v : 0;
+      if (existing && typeof existing.seq === "number") {
+        return { ok: true, seq: existing.seq, head_seq: headSeq, stored: false };
+      }
+      const countRow = this.ctx.storage.sql.exec("SELECT COUNT(*) AS n FROM rig_revokes").toArray()[0];
+      const count = typeof countRow?.n === "number" ? countRow.n : 0;
+      if (count >= RIG_REVOKE_MAILBOX_MAX) {
+        return { ok: false, error: "mailbox_full", retryable: true };
+      }
+      const nextSeq = headSeq + 1;
+      this.ctx.storage.sql.exec(
+        "INSERT INTO rig_revoke_meta (k, v) VALUES ('head_seq', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+        nextSeq,
+      );
+      this.ctx.storage.sql.exec(
+        "INSERT INTO rig_revokes (seq, ws, request_id, body, expires_at) VALUES (?, ?, ?, ?, ?)",
+        nextSeq,
+        input.ws,
+        input.requestId,
+        input.bodyJson,
+        input.expiresAt,
+      );
+      return { ok: true, seq: nextSeq, head_seq: nextSeq, stored: true };
+    });
+    this.#revokeSchemaReady = true;
+    if (res.ok && res.stored) {
+      try {
+        const parsed = JSON.parse(input.bodyJson) as { signed: RigRevokeMailboxEntry["signed"]; chain?: unknown[] | null };
+        this.#send(rigRevokePushFrame(res.seq, res.head_seq, input.ws, parsed.signed, parsed.chain ?? null));
+      } catch {
+        // Stored durably; rig will catch up via `rig_revoke.sync`.
+      }
+    }
+    return res;
+  }
+
+  /**
+   * Returns a page of unexpired revocations with `seq > after`, plus the monotonic `head_seq` so the rig can advance
+   * its cursor past expired rows safely (see expiry invariant in `rig-revoke.ts`).
+   */
+  rigRevokeSync(after: number, now?: number): RigRevokeSyncResult {
+    const safeAfter = Number.isSafeInteger(after) && after >= 0 ? after : 0;
+    const ts = now ?? nowSeconds();
+    const res = this.ctx.storage.transactionSync<RigRevokeSyncResult>(() => {
+      this.#ensureRevokeMailbox();
+      this.ctx.storage.sql.exec("DELETE FROM rig_revokes WHERE expires_at <= ?", ts);
+      const headRow = this.ctx.storage.sql
+        .exec("SELECT v FROM rig_revoke_meta WHERE k = 'head_seq' LIMIT 1")
+        .toArray()[0];
+      const headSeq = typeof headRow?.v === "number" ? headRow.v : 0;
+      const rows = this.ctx.storage.sql
+        .exec(
+          "SELECT seq, ws, body FROM rig_revokes WHERE seq > ? ORDER BY seq ASC LIMIT ?",
+          safeAfter,
+          RIG_REVOKE_SYNC_PAGE + 1,
+        )
+        .toArray();
+      const more = rows.length > RIG_REVOKE_SYNC_PAGE;
+      const page = more ? rows.slice(0, RIG_REVOKE_SYNC_PAGE) : rows;
+      const entries: RigRevokeMailboxEntry[] = [];
+      for (const row of page) {
+        if (typeof row.seq !== "number" || typeof row.ws !== "string" || typeof row.body !== "string") continue;
+        try {
+          const parsed = JSON.parse(row.body) as { signed: RigRevokeMailboxEntry["signed"]; chain?: unknown[] | null };
+          entries.push({
+            seq: row.seq,
+            workspace: row.ws,
+            signed: parsed.signed,
+            ...(Array.isArray(parsed.chain) && parsed.chain.length > 0 ? { chain: parsed.chain } : {}),
+          });
+        } catch {
+          // Skip malformed stored row.
+        }
+      }
+      return { after: safeAfter, head_seq: headSeq, entries, more };
+    });
+    this.#revokeSchemaReady = true;
+    return res;
   }
 
   /** Whether the station is enrolled (in some workspace): asked of the Directory once, kept until it is let go. */
@@ -366,6 +497,36 @@ export class Station extends DurableObject<Env> {
     }
     if (parsed !== null && typeof parsed === "object" && parsed.type === "org_rpc_reply") {
       this.#handleRpcReply(ws, message, parsed);
+      return;
+    }
+    if (parsed !== null && typeof parsed === "object" && parsed.type === "rig_revoke.put") {
+      const ack = await handleRigRevokePut({
+        env: this.env,
+        sender: station,
+        rawBytesLength: new TextEncoder().encode(message).length,
+        parsed: parsed as Record<string, unknown>,
+        authorize: (sender, workspace, rig, sub) => this.#directory().rigRevokeAuthorize(sender, workspace, rig, sub),
+      });
+      if (ws.readyState === WebSocket.OPEN && !(ws.deserializeAttachment() as Attachment).dropped) {
+        try {
+          ws.send(ack);
+        } catch {
+          // Closing already; station retries on reconnect.
+        }
+      }
+      return;
+    }
+    if (parsed !== null && typeof parsed === "object" && parsed.type === "rig_revoke.sync") {
+      const rawAfter = (parsed as { after?: unknown }).after;
+      const after = typeof rawAfter === "number" && Number.isSafeInteger(rawAfter) && rawAfter >= 0 ? rawAfter : 0;
+      const batch = this.rigRevokeSync(after);
+      if (ws.readyState === WebSocket.OPEN && !(ws.deserializeAttachment() as Attachment).dropped) {
+        try {
+          ws.send(rigRevokeBatchFrame(batch));
+        } catch {
+          // Closing already; rig syncs on reconnect.
+        }
+      }
       return;
     }
     const isPersonLockGet = parsed !== null && typeof parsed === "object" && parsed.type === "person_lock.get";
