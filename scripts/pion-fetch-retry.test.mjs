@@ -3,7 +3,7 @@
 // returns. No network, no long waits (retry delays of 0 s).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -61,18 +61,56 @@ echo "fetched ok"
   assert.match(r.stderr, /failed \(exit 128\), attempt 1; retrying in 0s/);
 });
 
-test("first-try hang is killed by timeout and succeeds on retry", (t) => {
+function makeTimeoutShim(dir) {
+  const binDir = join(dir, "bin");
+  const timeoutLog = join(dir, "timeout-calls");
+  const shim = join(binDir, "timeout");
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(shim, `#!/bin/sh
+printf '%s\\n' "$*" >> "${timeoutLog}"
+if [ "\${1:-}" = "-k" ]; then
+  shift 3
+fi
+exec "$@"
+`);
+  chmodSync(shim, 0o755);
+  return { binDir, timeoutLog };
+}
+
+test("first-try hang (exit 124) is retried with timeout flags and succeeds on retry", (t) => {
   const f = makeFakePionc(t, `
 if [ "$n" -le 1 ]; then
-  sleep 10
+  exit 124
 fi
 echo "recovered"
 `);
-  const r = run(f.pionc, ["pion/app"], { PION_FETCH_TIMEOUT_SEC: "1" });
+  const shim = makeTimeoutShim(f.dir);
+  const r = run(f.pionc, ["pion/app"], {
+    PION_FETCH_TIMEOUT_SEC: "1",
+    PATH: `${shim.binDir}:${process.env.PATH ?? ""}`,
+  });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout.trim(), "recovered");
   assert.deepEqual(readLines(f.log), ["fetch pion/app", "fetch pion/app"]);
+  assert.deepEqual(readLines(shim.timeoutLog), [
+    `-k 5 1 ${f.pionc} fetch pion/app`,
+    `-k 5 1 ${f.pionc} fetch pion/app`,
+  ]);
   assert.match(r.stderr, /failed \(exit 124\), attempt 1; retrying in 0s/);
+});
+
+test("real timeout kills a hung fetch attempt", (t) => {
+  if (spawnSync("sh", ["-c", "command -v timeout >/dev/null 2>&1"]).status !== 0) {
+    t.skip("timeout command not installed on this host");
+    return;
+  }
+  const f = makeFakePionc(t, `exec sleep 60`);
+  const r = run(f.pionc, ["pion/app"], {
+    PION_FETCH_TIMEOUT_SEC: "1",
+    PION_FETCH_RETRY_DELAYS: " ",
+  });
+  assert.equal(r.status, 124, r.stderr);
+  assert.match(r.stderr, /failed \(exit 124\) after 1 attempts/);
 });
 
 test("a clean first try runs pionc once and writes nothing to stderr", (t) => {
