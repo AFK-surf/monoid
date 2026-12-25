@@ -148,6 +148,7 @@ test "agy_quota_probe preserves previous quota and backoff on timeout and empty 
   let slow_s = base_codec::json_stringify(slow_q)
   debug_assert(prop(slow_q, "unanswered") is Bool(true), "slow agy must be unanswered: " + slow_s)
   debug_assert(field(slow_q, "detail") == words_zh.tr("station.quota.unreachable", []), "slow agy must report unreachable: " + slow_s)
+  debug_assert(prop(slow_q, "unreachable") is Bool(true), "no answer in time is not reached: " + slow_s)
   let (t1, _) = door.tokens.begin_quota("ag")
   let (changed1, out1, _) = door.apply_quota_checked(db, "ag", slow_s, now, t1, 1L, Some(prof), None, words_zh)
   debug_assert(!changed1, "timeout must not overwrite standing valid quota")
@@ -161,6 +162,7 @@ test "agy_quota_probe preserves previous quota and backoff on timeout and empty 
   let empty_err_s = base_codec::json_stringify(empty_err_q)
   debug_assert(prop(empty_err_q, "unanswered") is Bool(true), "empty nonzero exit must be unanswered: " + empty_err_s)
   debug_assert(field(empty_err_q, "detail") == words_zh.tr("station.quota.unreachable", []), "empty nonzero exit must report unreachable: " + empty_err_s)
+  debug_assert(!(prop(empty_err_q, "unreachable") is Bool(true)), "a CLI that ended saying nothing may have failed of anything: " + empty_err_s)
   let (t2, _) = door.tokens.begin_quota("ag")
   let (changed2, out2, _) = door.apply_quota_checked(db, "ag", empty_err_s, now + 1000L, t2, 1L, Some(prof), None, words_zh)
   debug_assert(!changed2 && field(out2, "state") == "ok", "empty nonzero exit preserves standing quota")
@@ -174,6 +176,7 @@ test "agy_quota_probe preserves previous quota and backoff on timeout and empty 
   aqt_write_script(auth_cmd, "#!/bin/sh\nprintf 'Authentication required. Please visit the URL to log in:\\n'\nexec sleep 5\n")
   let auth_q = agy_quota_probe(w, host_runtime::CancelToken::new(), root, home, false, words_zh, now + 2000L, cmd=auth_cmd, deadline_ms=5000L)
   debug_assert(prop(auth_q, "signedOut") is Bool(true), "stop_when auth prompt must return signedOut: " + base_codec::json_stringify(auth_q))
+  debug_assert(!(prop(auth_q, "unreachable") is Bool(true)), "a sign-in that is over was reached")
 
   // 4. Direct agy_quota_of_output("", "") compatibility preserved.
   let raw_empty = agy_quota_of_output("", "", words_zh, now)
