@@ -1,0 +1,109 @@
+// Numbers and hours packed (`pace_pack.pion`) come back to their last bit, and a text cut or spoilt is never read.
+
+import "prop"
+
+fn ppk_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("pace pack: " + what) }
+}
+
+fn ppk_snap(s : OvSnap) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(s.at.to_string())
+  for w in s.windows {
+    let n = fn(x : Option[Double]) -> String { match x { Some(v) => v.to_string(); None => "-" } }
+    sb.write_string("|" + w.label + "," + w.sco + "," + w.used.to_string() + "," + n(w.resets_at) + "," + n(w.minutes) + "," + w.mark + "," + w.raw_kind + "," + w.long.to_string())
+  }
+  sb.to_string()
+}
+
+fn ppk_round(xs : Array[Option[Double]]) -> Unit {
+  let sb = StringBuilder::new()
+  let mut was : Option[Double] = None
+  for x in xs {
+    pack_num(sb, was, x)
+    was = x
+  }
+  let c = PackCursor::{ s: sb.to_string(), pos: 0, ok: true }
+  was = None
+  for i, x in xs {
+    let y = c.num(was)
+    let same = match (x, y) { (Some(a), Some(b)) => a.to_bits() == b.to_bits(); (None, None) => true; _ => false }
+    ppk_must(same && c.ok, "number " + i.to_string() + ": " + (match x { Some(a) => a.to_string(); None => "none" }))
+    was = y
+  }
+  ppk_must(c.pos == c.s.length(), "all read")
+}
+
+test "pace pack: every number comes back to its last bit, whatever stood before it" {
+  let some : Array[Option[Double]] = [
+    None, None, Some(0.0), Some(-0.0), Some(0.0), Some(10.5), Some(10.5), None, Some(1798188096715.0), Some(1798191696715.0), Some(-1.0),
+    Some(0.333333), Some(0.1 + 0.2), Some(5.0e-6), Some(1.0e-7), Some(9007199254740991.0), Some(-9007199254740991.0), Some(9007199254740992.0),
+    Some(1.0e300), Some(-1.0e-300), Some(99.99), Some(100.0), Some(-0.5), Some(3.0), Some(1.0 / 3.0), Some(1.7976931348623157e308), Some(5.0e-324),
+  ]
+  ppk_round(some)
+  for a in some {
+    for b in some { ppk_round([a, b]) }
+  }
+  // (doubles of every kind, from a fixed seed)
+  let r = prop::Rng::new(7)
+  let xs : Array[Option[Double]] = []
+  for i in 0..<4000 {
+    let bits = (r.next() << 32) ^ r.next()
+    let any = Double::from_bits(bits)
+    let small = r.between(-1000000000, 1000000000).to_double()
+    xs.push(match i % 5 {
+      0 => if any.is_finite() { Some(any) } else { None }
+      1 => Some(small / 1000000.0)
+      2 => Some(small / 100.0)
+      3 => Some(small * 1000.0)
+      _ => None
+    })
+  }
+  ppk_round(xs)
+}
+
+let PPK_BODY : String = "{\"compact\":1,\"fromHour\":-3,\"profiles\":{\"a\":[[[-3,-9000000,[[10.5,576000000,10080,null,\"每周\",\"weekly\"],[7,null,null,\"Fable\"]]],[-2,-5400000,[[11,576000000,10080,null,\"每周\",\"weekly\"]]],[-1,-1800000,[]]],[[-3,\"\",0.333333],[-3,\"Fable\",1.5],[-2,\"\",2],[-2,\"\",0.1],[-1,\"\",0]]],\"b\":[[],[]]},\"speedHours\":[[-3,\"claude-opus-4\",1000,20000],[-2,\"x\",1,1]],\"speedQuarters\":[],\"cacheHours\":[],\"cacheQuarters\":[]}"
+
+test "pace pack: a body packed says each account's hours and speeds, and none of a text cut short is taken" {
+  let raw = match pace_raw(PPK_BODY) { Some(r) => r; None => panic("pace pack: body") }
+  let text = match pace_pack(raw, "s") { Some(t) => t; None => panic("pace pack: packed") }
+  let back = match pace_packed_raw(text) { Some(r) => r; None => panic("pace pack: read") }
+  ppk_must(back.is_packed() && !raw.is_packed() && pace_pack(back, "s").is_none(), "packed once")
+  for pid in ["a", "b", "none"] {
+    ppk_must(raw.prepare(pid, None) && back.prepare(pid, None), pid + " read")
+    let same = match (raw.parsed.get(pid), back.parsed.get(pid)) {
+      (Some((s0, p0)), Some((s1, p1))) => {
+        ppk_must(p0.keys() == p1.keys(), pid + " scopes")
+        for k in p0.keys() {
+          match (p0.get(k), p1.get(k)) {
+            (Some(x), Some(y)) => {
+              ppk_must(x.keys == y.keys, pid + " hours of " + k)
+              for h in x.keys { ppk_must(x.by.get(ov_key(h)) == y.by.get(ov_key(h)), pid + " weight of " + k) }
+            }
+            _ => ppk_must(false, pid + " scope " + k)
+          }
+        }
+        ppk_must(s0.length() == s1.length(), pid + " snaps")
+        for i, x in s0 { ppk_must(ppk_snap(x) == ppk_snap(s1[i]), pid + " snap " + i.to_string()) }
+        true
+      }
+      (None, None) => pid == "none"
+      _ => false
+    }
+    ppk_must(same, pid + " the same")
+  }
+  match (raw.speeds("s", None), back.speeds("s", None)) {
+    (Some(x), Some(y)) => {
+      ppk_must(x.q.length() == 0 && y.q.length() == 0 && x.h.length() == 1 && y.h.length() == 1 && x.h[0].0 == y.h[0].0, "pools")
+      ppk_must(x.h[0].1.by.get(ov_key(-3.0)) == Some((1000.0, 20000.0)) && y.h[0].1.by.get(ov_key(-3.0)) == Some((1000.0, 20000.0)), "speeds")
+    }
+    _ => ppk_must(false, "speeds read")
+  }
+  // (cut anywhere, some list of it is refused, never read as less)
+  for n in 0..<text.length() {
+    match pace_packed_raw(text.slice(0, n)) {
+      Some(cut) => ppk_must(!(cut.prepare("a", None) && cut.prepare("b", None) && cut.speeds("s", None).is_some()), "cut at " + n.to_string())
+      None => ()
+    }
+  }
+}

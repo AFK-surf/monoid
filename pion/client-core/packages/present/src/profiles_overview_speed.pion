@@ -170,6 +170,11 @@ fn PaceCursor::speeds(self : PaceCursor, agg : Bool, memo : OvPaceMemo) -> Array
 
 fn PaceRaw::speeds(self : PaceRaw, st : String, memo : Option[OvPaceMemo]) -> Option[OvSpeedInput] {
   match self.input { Some(v) if v.st == st => return Some(v); _ => () }
+  if self.packed.is_some() {
+    let (q, h) = match self.unpack_speeds() { Some(v) => v; None => return None }
+    self.input = Some(OvSpeedInput::{ st, compact: true, quarters: self.token, hours: self.token, q, h })
+    return self.input
+  }
   let pm = match memo { Some(m) => m; None => OvPaceMemo::new() }
   let r = pace_cursor(self.text, pos=self.speed)
   let agg = self.split >= 2

@@ -198,7 +198,7 @@ fn ov_scope_of_label(label : String) -> String {
   }
 }
 
-/// `normScope`: a window's scope as one name whoever said it.
+/// `normScope`: a window's scope as one name whoever said it (kept packed: `PACE_PACK_HEAD` moves with what it says).
 pub fn ov_norm_scope(sco : String, label : String) -> String {
   if sco == "" {
     return ov_scope_of_label(label)
@@ -1215,7 +1215,7 @@ fn ov_hours_by(pace : (String) -> base_codec::Json, memo : Option[OvPaceMemo] = 
 
 // ── how fast their models wrote ──
 
-/// `speedPool`: the pool a model's speed counts in, by its name.
+/// `speedPool`: the pool a model's speed counts in, by its name (kept packed: `PACE_PACK_HEAD` moves with what it says).
 pub fn ov_speed_pool(model : String) -> Option[String] {
   let raw = ov_lower(model.trim())
   let heads = raw.split("[")

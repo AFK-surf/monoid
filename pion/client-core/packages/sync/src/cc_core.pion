@@ -253,6 +253,8 @@ pub struct ClientCore {
   archive_slot_token : Map[String, Int64]
   mut archive_slot_seq : Int64
   pace_write_due : Array[(String, Int64)]
+  /// Stations whose kept pace the overview read whole, left to be packed for it (`cc_pace_overview.pion`).
+  pace_ov_due : Map[String, Bool]
   /// Workspaces whose legacy pace rows of stations in `profile_pace` are swept this run (`false` while due).
   pace_legacy_swept : Map[String, Bool]
   profiles_overview : present::ProfilesOverviewMemo
@@ -825,6 +827,7 @@ pub fn ClientCore::new(
     archive_slot_token: Map::new(),
     archive_slot_seq: 0L,
     pace_write_due: [],
+    pace_ov_due: Map::new(),
     pace_legacy_swept: Map::new(),
     profiles_overview: present::ProfilesOverviewMemo::new(),
     profiles_yield_now: None, profiles_yielded: false,

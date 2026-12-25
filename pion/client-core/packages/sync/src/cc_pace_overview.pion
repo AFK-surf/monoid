@@ -1,0 +1,152 @@
+// What the accounts' overview reads of each station's kept pace (`present`'s `pace_pack.pion`), kept beside it
+// (`store`'s `ov` rows): made in the write that keeps the pace, read in the one statement the page's first open makes,
+// and, for a pace kept without it (an older core's write), made in a turn after the page was answered. The kept body,
+// tens of times its size, is then read only as a station's own read or page needs it (`pace_pending_row`).
+
+import "base_codec"
+import "present"
+import "sql"
+import "store"
+
+/// What a write of a station's pace does of its `ov`.
+enum PaceOvWrite {
+  /// Its texts are those the kept one was made of: only the head it is of is written.
+  Same(Option[Array[String]])
+  /// Made anew, of these texts.
+  Text(String, Option[Array[String]])
+  /// It cannot be made: the kept one is left, of a head that is gone.
+  Leave
+}
+
+fn PaceOvWrite::sig(self : PaceOvWrite) -> Option[Array[String]] {
+  match self { Same(sig) => sig; Text(_, sig) => sig; Leave => None }
+}
+
+fn pace_ov_of_docs(st : String, held : PaceHeld, docs : PaceDocs) -> PaceOvWrite {
+  if held.etag == "" { return PaceOvWrite::Leave }
+  match present::pace_raw(docs.body) {
+    Some(raw) => match present::pace_pack(raw, st) { Some(text) => PaceOvWrite::Text(text, docs.ov_sig); None => PaceOvWrite::Leave }
+    None => PaceOvWrite::Leave
+  }
+}
+
+fn pace_ov_of_held(st : String, held : PaceHeld) -> PaceOvWrite {
+  match pace_compact_of(held) { Some(c) => pace_ov_of_docs(st, held, pace_documents_signed(c, held.text_slices)); None => PaceOvWrite::Leave }
+}
+
+fn pace_put_ov(b : sql::Burst, st : String, held : PaceHeld, ov : PaceOvWrite) -> sql::SqlResult[Unit] {
+  let text = match ov { PaceOvWrite::Same(_) => None; PaceOvWrite::Text(t, _) => Some(t); PaceOvWrite::Leave => return sql::SqlResult::Ok(()) }
+  store::put_profile_pace_ov_in_burst(b, st, held.etag, held.rev, held.from_hour, held.max_hour, held.max_quarter, text)
+}
+
+/// Station `st` held of its kept row, read no further than `raw`.
+fn ClientCore::hold_pace_row(self : ClientCore, st : String, row : store::ProfilePaceRow, raw : present::PaceRaw, read_gen : Int64) -> Unit {
+  let h = pace_held_of(base_codec::Json::Null, self.station_gen(st), etag=row.etag, rev=row.rev)
+  h.lazy = true
+  h.from_hour = row.from_hour
+  h.max_hour = row.max_hour
+  h.max_quarter = row.max_quarter
+  h.pending = Some((self.db, st, row, read_gen))
+  h.raw = Some(raw)
+  if raw.is_packed() || raw.split % 2 == 1 {
+    match self.pace_held_now(st) { Some(old) => h.cache_text = old.cache_text; None => () }
+  }
+  self.profile_pace.set(st, h)
+}
+
+/// Those of `stations` kept packed, held so: the rest, whose body is to be read.
+fn ClientCore::pace_preload_packed(self : ClientCore, ws : String, stations : Array[String]) -> Array[String] {
+  let read_gen = pace_gens(self.db).0
+  let kept = match store::get_profile_pace_ovs_for(self.db, stations) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(_) => return stations
+  }
+  if kept.length() > 0 { self.schedule_legacy_pace_sweep(ws) }
+  let rest : Array[String] = []
+  for st in stations {
+    match kept.get(st) {
+      Some((row, text)) => match present::pace_packed_raw(text) {
+        Some(raw) => self.hold_pace_row(st, row, raw, read_gen)
+        None => rest.push(st)
+      }
+      None => rest.push(st)
+    }
+  }
+  rest
+}
+
+/// What `pending` was held of, its body with it: one held packed is read by key now, as it stands now.
+fn pace_pending_row(pending : (sql::Sql, String, store::ProfilePaceRow, Int64)) -> Option[(sql::Sql, String, store::ProfilePaceRow, Int64)] {
+  let (db, st, row, _) = pending
+  if row.body != "" { return Some(pending) }
+  let read_gen = pace_gens(db).0
+  match store::get_profile_pace_head(db, st) {
+    sql::SqlResult::Ok(Some(now)) => Some((db, st, now, read_gen))
+    _ => None
+  }
+}
+
+/// The caches of those of `stations` held packed whose caches stand in the body: their bodies read for them alone.
+fn ClientCore::pace_packed_caches(self : ClientCore, stations : Array[String]) -> Unit {
+  let packed : Array[String] = []
+  for st in stations {
+    match self.pace_held_now(st) {
+      Some(h) if h.cache_text.is_none() && h.raw is Some(raw) && raw.is_packed() => packed.push(st)
+      _ => ()
+    }
+  }
+  if packed.length() == 0 { return }
+  let rows = match store::get_profile_paces_for(self.db, packed) { sql::SqlResult::Ok(m) => m; sql::SqlResult::Err(_) => return }
+  for st in packed {
+    match (self.pace_held_now(st), rows.get(st)) {
+      (Some(h), Some(row)) => match present::pace_raw(row.body) {
+        Some(raw) if raw.split % 2 == 0 => h.cache_text = Some(present::pace_cache_text(raw))
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+}
+
+/// Station `st`'s pace, read whole for the overview, left to be packed for it in a later turn.
+fn ClientCore::schedule_pace_ov(self : ClientCore, st : String, row : store::ProfilePaceRow) -> Unit {
+  if row.etag == "" || self.db.is_read_only() { return }
+  self.pace_ov_due.set(st, true)
+  // timer: wake the next core turn to pack a kept pace, after the page's answer
+  self.rt.after(0, fn() { () })
+}
+
+/// One station's kept pace packed (`schedule_pace_ov`), a station a turn. One being read of its station waits for the
+/// answer, which writes it packed itself where it moved (the turn that ends the read looks again).
+fn ClientCore::fill_pace_ov(self : ClientCore) -> Unit {
+  if self.pace_ov_due.length() == 0 || self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || self.db.is_closed() {
+    return
+  }
+  let db = self.db
+  for st in self.pace_ov_due.keys() {
+    if self.profile_pace_reads.contains(st) { continue }
+    self.pace_ov_due.remove(st)
+    let held = match self.pace_held_now(st) { Some(h) if self.station_read_open(st) && !self.observations_fenced(st) => h; _ => continue }
+    match (held.pending, held.raw) {
+      (Some((from, _, row, _)), Some(raw)) if physical_equal(from, db) => match present::pace_pack(raw, st) {
+        Some(text) => {
+          let before = pace_gens(db)
+          let _ = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+            store::put_profile_pace_ov_in_burst(b, st, row.etag, row.rev, row.from_hour, row.max_hour, row.max_quarter, Some(text))
+          })
+          self.pace_disks_moved(st, before)
+          break
+        }
+        None => ()
+      }
+      _ => ()
+    }
+  }
+  for st in self.pace_ov_due.keys() {
+    if !self.profile_pace_reads.contains(st) {
+      // timer: yield between paces packed so app messages run between them
+      self.rt.after(0, fn() { () })
+      return
+    }
+  }
+}
