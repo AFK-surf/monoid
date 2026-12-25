@@ -278,7 +278,7 @@ fn title_completion(ip : InferProfile, model : Option[String], session : String)
   if !(base.starts_with("https://") || local) || base.contains("@") || base.contains("?") || base.contains("#") { return None }
   let mut end = base.length()
   while end > 0 && base.code_unit_at(end-1) == 47 { end -= 1 }
-  Some(Completion::{endpoint:base.slice(0,end) + "/chat/completions",key:if key == "none" { "" } else { key },model:m,headers:station_drivers::expand_route(headers,session),profile:ip.p.id})
+  Some(Completion::{endpoint:base.slice(0,end) + "/chat/completions",key:if key == "none" { "" } else { key },model:m,headers:station_drivers::expand_route(headers,session),profile:ip.p.id}) // cap: drops only the slashes that end the base URL
 }
 
 fn model_pool(ip : InferProfile) -> Array[String] {
