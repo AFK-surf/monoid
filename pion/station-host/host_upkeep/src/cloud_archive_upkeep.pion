@@ -710,36 +710,6 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
   Ok(done)
 }
 
-fn CloudArchive::evict_round(self : CloudArchive, db : sql_db::Db, candidates : Array[String],
-  before : Map[String, Option[station_store::CloudCursor]], now : Int64, days : Int, evict_most : Int) -> Int {
-  // Letting go is in two steps (cloud-archive.ts `upkeep`): first what is slow, read only (each archive opened and
-  // verified, each local file hashed), then all still as they were checked let go in one run (`evict_prepared`), the
-  // copies told once: they fold their generation once for the round, not once as the first goes and again for the rest.
-  let prepared : Array[PreparedEvict] = []
-  for anchor in candidates {
-    if self.is_stopping() { break }
-    // (the rest go next round, from the first not looked at for it: never passed over until the cursor comes round)
-    if prepared.length()>=evict_most {
-      self.cursor = match before.get(anchor) { Some(c) => c; None => None }
-      break
-    }
-    match self.prepare_evict_if_due(db,anchor,now,days) {
-      Ok(Some(p)) => prepared.push(p)
-      Ok(None) => ()
-      Err(e) => {
-        if self.is_stopping() || e == s3_error_text(station_replica::S3ErrorKind::Cancelled) {
-          (self.cfg.log_info)("Archive eviction cancelled")
-        } else {
-          (self.cfg.log_warn)("Archive eviction deferred: "+e)
-        }
-      }
-    }
-  }
-  // (a stop while archives were checked: none let go, no round's time kept)
-  if self.is_stopping() || prepared.length() == 0 { return 0 }
-  self.evict_prepared(db, prepared, now, days)
-}
-
 // The authenticated fence fixes the catalog, manifest and preview version. Keep
 // only the pin and a digest of the local inputs alongside the one decoded image.
 struct ArchiveDisplay {
