@@ -299,11 +299,11 @@ fn notice_comma_ink(failed : Bool) -> Option[Int64] {
 /// Strip a trailing "reply to retry" clause from card titles when the card itself displays a Retry button.
 fn notice_strip_reply_to_retry(s : String) -> String {
   for suffix in [
-    "，回复即可重试",
-    "，回覆即可重試",
+    "，回复即可重试", // non-ui: input matcher for station retry-hint suffixes
+    "，回覆即可重試", // non-ui: input matcher for station retry-hint suffixes
     "; reply to retry",
-    "。返信すると再試行します",
-    ". 답장하면 다시 시도합니다",
+    "。返信すると再試行します", // non-ui: input matcher for station retry-hint suffixes
+    ". 답장하면 다시 시도합니다", // non-ui: input matcher for station retry-hint suffixes
   ] {
     if s.ends_with(suffix) {
       return utf16::substr(s, start=0, end=utf16::len(s) - utf16::len(suffix)).trim()

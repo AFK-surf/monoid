@@ -1476,7 +1476,8 @@ test "chat_stuck_node preserves parent row left and right padding" {
   let view = nt_view()
   let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
   let copied : sf::LiveMap[String, Double] = sf::LiveMap::new()
-  let pad_side = 24.0
+  let pad_left = 24.0
+  let pad_right = 72.0
   let w = 390.0
   sf::set_words(sfbase::fill)
   sfbase::absolute_times.set(false)
@@ -1497,20 +1498,20 @@ test "chat_stuck_node preserves parent row left and right padding" {
       picture: Option::None,
     }
     root.box(fn(f) {
-      f.fills_across(.Is(true), loc="src/sfpages/message_notice_node_wbtest_test.pion@stillfail").padding(.Is((pad_side, 0.0, pad_side, 0.0)), loc="src/sfpages/message_notice_node_wbtest_test.pion@stillfail") |> ignore
-      chat_stuck_node(f, src, here, fn() { Some(m) }, fn() { Option::None }, opened, copied, width=fn() { w - pad_side * 2.0 })
+      f.fills_across(.Is(true), loc="src/sfpages/message_notice_node_wbtest_test.pion@stillfail").padding(.Is((pad_left, 0.0, pad_right, 0.0)), loc="src/sfpages/message_notice_node_wbtest_test.pion@stillfail") |> ignore
+      chat_stuck_node(f, src, here, fn() { Some(m) }, fn() { Option::None }, opened, copied, width=fn() { w - pad_left - pad_right })
     }, loc="src/sfpages/message_notice_node_wbtest_test.pion@stillfail")
     |> ignore
     sf::presented_nodes(root, loc="src/sfpages/message_notice_node_wbtest_test.pion@stillfail")
   }, w=w, h=420.0, platform=2, loc="src/sfpages/message_notice_node_wbtest_test.pion@stillfail")
   t.run_for(ui::move_most_ms)
   let btn_r = t.get(.Button, label=sf::t("common.continue")).rect
-  if btn_r.0 + btn_r.2 > w - pad_side + 0.5 {
-    panic("chat_stuck_node cleared parent right padding: btn_right=\{btn_r.0 + btn_r.2} max=\{w - pad_side}")
+  if btn_r.0 + btn_r.2 > w - pad_right + 0.5 {
+    panic("chat_stuck_node cleared parent right padding: btn_right=\{btn_r.0 + btn_r.2} max=\{w - pad_right}")
   }
   let title_r = collections::opt_unwrap(t.rect_of("这个账号的额度已用完"))
-  if title_r.0 < pad_side - 0.5 {
-    panic("chat_stuck_node cleared parent left padding: title_left=\{title_r.0} min=\{pad_side}")
+  if title_r.0 < pad_left - 0.5 {
+    panic("chat_stuck_node cleared parent left padding: title_left=\{title_r.0} min=\{pad_left}")
   }
 }
 
