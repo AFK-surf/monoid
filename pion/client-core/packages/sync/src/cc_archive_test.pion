@@ -173,7 +173,7 @@ test "archive review: language and device offset invalidate the retained first r
   let _ = rt.run_ready()
   let frames = ops_frames(core)
   let updated = frame_of(frames, 1)
-  archive_test_assert(match updated { Some(frame) => present::cj_get(frame, "delta").is_some(); None => false }, "existing subscriber sees the changed language")
+  archive_test_assert(match updated { Some(frame) => base_codec::json_stringify(frame).contains("Auto-archived when idle"); None => false }, "existing subscriber sees the changed language")
   db.ran.clear()
   core.set_utc_offset(60)
   let _ = archive_test_value(core, 3, ws=OPS_WS)

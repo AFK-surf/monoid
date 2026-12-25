@@ -111,12 +111,12 @@ test "archive subchats: default hides led subchats, subchats=true includes them,
   let counts : Map[String, Int] = Map::new()
   // Default: hides led subchat
   let v_top = match views::project_archive(db, "ws", briefs, 9000L, counts=counts, search_cache=Some(search_cache), filters_cache=Some(filters_cache)) {
-    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Ok(j) => ao_json(j)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   asub_must(asub_ids(v_top) == ["main1"], "default hides led subchat")
   asub_must(asub_int(v_top, "total") == 1, "top total = 1")
-  asub_must(base_codec::json_get(v_top, "subchatsHidden").is_none(), "no subchatsHidden when non-empty")
+  asub_must(asub_int(v_top, "subchatsHidden") == 0, "no subchatsHidden when non-empty")
   // Filters version matches project_archive_filters(include_subchats=false)
   let f_top = match views::project_archive_filters(db, briefs, filters_cache=Some(filters_cache), include_subchats=false) {
     sql::SqlResult::Ok(j) => j
@@ -126,7 +126,7 @@ test "archive subchats: default hides led subchats, subchats=true includes them,
   asub_must(asub_int(f_top, "total") == 2, "top filters has Alpha + bug")
   // subchats=true: includes led subchat
   let v_all = match views::project_archive(db, "ws", briefs, 9000L, counts=counts, search_cache=Some(search_cache), filters_cache=Some(filters_cache), include_subchats=true) {
-    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Ok(j) => ao_json(j)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   asub_must(asub_ids(v_all) == ["sub1", "main1"], "subchats=true includes led subchat")
@@ -139,18 +139,18 @@ test "archive subchats: default hides led subchats, subchats=true includes them,
   asub_must(asub_int(f_all, "total") == 4, "all filters has Alpha, SubOnly, bug, subtag")
   // Search cache isolation: searching "alpha" in default then subchats=true must not reuse s:0 cache
   let s_top = match views::project_archive(db, "ws", briefs, 9000L, counts=counts, search_cache=Some(search_cache), filters_cache=Some(filters_cache), query="alpha", include_subchats=false) {
-    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Ok(j) => ao_json(j)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   asub_must(asub_ids(s_top) == ["main1"], "search default excludes subchat")
   let s_all = match views::project_archive(db, "ws", briefs, 9000L, counts=counts, search_cache=Some(search_cache), filters_cache=Some(filters_cache), query="alpha", include_subchats=true) {
-    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Ok(j) => ao_json(j)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   asub_must(asub_ids(s_all) == ["sub1", "main1"], "search subchats=true includes subchat")
   // Restoring a led subchat must not subtract from top-level total
   let v_restore = match views::project_archive(db, "ws", briefs, 9000L, counts=counts, filters_cache=Some(filters_cache), restoring_of=fn(_) { ([2], ["sub1"]) }, include_subchats=false) {
-    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Ok(j) => ao_json(j)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   asub_must(asub_int(v_restore, "total") == 1, "restoring led subchat does not reduce top total")
@@ -163,29 +163,29 @@ test "archive subchats: empty top-level with hidden subchats emits subchatsHidde
   asub_put(db, st, "sub1", 6000L, 1, "Sub task 1", Some("SubProj"), ["t1"], true)
   asub_put(db, st, "sub2", 5000L, 2, "Sub task 2", None, [], true)
   let v_empty = match views::project_archive(db, "ws", briefs, 9000L, lang="en") {
-    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Ok(j) => ao_json(j)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   asub_must(asub_ids(v_empty).length() == 0, "empty days")
   asub_must(asub_int(v_empty, "subchatsHidden") == 2, "subchatsHidden = 2")
   asub_must(asub_str(v_empty, "note").contains("2 sub-chats hidden"), "empty note: " + asub_str(v_empty, "note"))
   let v_search = match views::project_archive(db, "ws", briefs, 9000L, query="task", lang="en") {
-    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Ok(j) => ao_json(j)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   asub_must(asub_str(v_search, "note").contains("No matching archived chats (sub-chats hidden"), "search note: " + asub_str(v_search, "note"))
   let v_filter = match views::project_archive(db, "ws", briefs, 9000L, project=Some("SubProj"), lang="en") {
-    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Ok(j) => ao_json(j)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   asub_must(asub_int(v_filter, "subchatsHidden") == 1, "SubProj subchatsHidden = 1")
   asub_must(asub_str(v_filter, "note").contains("No archived chats match this filter (sub-chats hidden"), "filter note: " + asub_str(v_filter, "note"))
   // Filter on a project with 0 subchats -> NO subchatsHidden and normal no_match_filter
   let v_other = match views::project_archive(db, "ws", briefs, 9000L, project=Some("OtherProj"), lang="en") {
-    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Ok(j) => ao_json(j)
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  asub_must(base_codec::json_get(v_other, "subchatsHidden").is_none(), "OtherProj must omit subchatsHidden")
+  asub_must(asub_int(v_other, "subchatsHidden") == 0, "OtherProj has no subchatsHidden")
   asub_must(asub_str(v_other, "note") == "No archived chats under this filter", "OtherProj normal note: " + asub_str(v_other, "note"))
 }
 
@@ -196,23 +196,23 @@ test "archive subchats: main-only workspace with 0 subchats emits normal no_matc
   asub_put(db, st, "m1", 6000L, 1, "Release checklist", Some("Alpha"), ["ops"], false)
   // Search miss with 0 subchats -> no subchatsHidden, normal no_match
   let v_s = match views::project_archive(db, "ws", briefs, 9000L, query="nonexistent", lang="en") {
-    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Ok(j) => ao_json(j)
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  asub_must(base_codec::json_get(v_s, "subchatsHidden").is_none(), "main-only search miss omits subchatsHidden")
+  asub_must(asub_int(v_s, "subchatsHidden") == 0, "main-only search miss has no subchatsHidden")
   asub_must(!asub_str(v_s, "note").contains("sub-chats hidden"), "main-only search miss normal note: " + asub_str(v_s, "note"))
   // Filter miss with 0 subchats -> no subchatsHidden, normal no_match_filter
   let v_f = match views::project_archive(db, "ws", briefs, 9000L, project=Some("MissingProj"), lang="en") {
-    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Ok(j) => ao_json(j)
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  asub_must(base_codec::json_get(v_f, "subchatsHidden").is_none(), "main-only filter miss omits subchatsHidden")
+  asub_must(asub_int(v_f, "subchatsHidden") == 0, "main-only filter miss has no subchatsHidden")
   asub_must(asub_str(v_f, "note") == "No archived chats under this filter", "main-only filter miss normal note: " + asub_str(v_f, "note"))
   // Single hidden subchat uses singular English ("1 sub-chat hidden")
   let db1 = asub_db("archive-subchats-singular")
   asub_put(db1, st, "sub-one", 6000L, 2, "Only subchat", None, [], true)
   let v1 = match views::project_archive(db1, "ws", briefs, 9000L, lang="en") {
-    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Ok(j) => ao_json(j)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   asub_must(asub_int(v1, "subchatsHidden") == 1, "singular subchatsHidden = 1")

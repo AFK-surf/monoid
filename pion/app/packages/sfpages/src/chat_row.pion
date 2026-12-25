@@ -564,13 +564,8 @@ fn delete_row(src : sfbase::Source, item : sfbase::ChatItem, leave : () -> Unit)
   let key = "delete/" + item.station + "/" + item.session
   let blocked = fn() { sfbase::doing(key) || sfbase::chat_moving_refused(src, row_ref(item)) }
   if blocked() { return }
-  let row = settings::obj([
-    ("station", settings::str(item.station)),
-    ("session", settings::str(item.session)),
-    ("title", settings::str(item.title)),
-    ("hasOpened", if item.has_opened { codec::Json::True } else { codec::Json::False }),
-  ])
-  sfbase::archive_delete_confirm(row, sf::t("web-main.chat.deletePermanently"), sf::t("web-pages.archive.deleteText"), src.call, fn(params) {
+  let row = core_bus::TypedArchiveItem::{ ..sfbase::archive_empty_item(), station: item.station, session: item.session, title: item.title, has_opened: item.has_opened }
+  sfbase::archive_delete_confirm_item(row, sf::t("web-main.chat.deletePermanently"), sf::t("web-pages.archive.deleteText"), src.call, fn(params) {
     if blocked() { return }
     sfbase::act(src, sf::t("common.delete"), key, "session.delete", params, done=sf::t("web-pages.archive.deleted"), ok=fn(_) {
       leave()

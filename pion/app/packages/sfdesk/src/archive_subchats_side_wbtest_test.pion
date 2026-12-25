@@ -23,10 +23,10 @@ test "desktop archive funnel panel shows includeSubchats switch with 0 projects/
       asked.push(params)
       let subs = collections::ordered_map_get_mapkey(params, "subchats") == Some(codec::Json::True)
       let items : Array[codec::Json] = [
-        obj([("station", codec::Json::String("ws-a/st1")), ("id", codec::Json::String("m1")), ("session", codec::Json::String("s-m1")), ("thread", codec::Json::Null), ("title", codec::Json::String("主对话归档")), ("last", codec::Json::String("")), ("clock", codec::Json::String("11:00")), ("how", codec::Json::String("手动归档")), ("deletable", codec::Json::True)]),
+        obj([("station", codec::Json::String("ws-a/st1")), ("id", codec::Json::String("m1")), ("session", codec::Json::String("s-m1")), ("thread", codec::Json::Null), ("title", codec::Json::String("主对话归档")), ("last", codec::Json::String("")), ("at", codec::Json::Number(0.0, Option::None)), ("clock", codec::Json::String("11:00")), ("how", codec::Json::String("手动归档")), ("deletable", codec::Json::True)]),
       ]
       if subs {
-        items.push(obj([("station", codec::Json::String("ws-a/st1")), ("id", codec::Json::String("s1")), ("session", codec::Json::String("s-s1")), ("thread", codec::Json::Null), ("title", codec::Json::String("子会话归档")), ("last", codec::Json::String("")), ("clock", codec::Json::String("10:00")), ("how", codec::Json::String("手动归档")), ("deletable", codec::Json::True)]))
+        items.push(obj([("station", codec::Json::String("ws-a/st1")), ("id", codec::Json::String("s1")), ("session", codec::Json::String("s-s1")), ("thread", codec::Json::Null), ("title", codec::Json::String("子会话归档")), ("last", codec::Json::String("")), ("at", codec::Json::Number(0.0, Option::None)), ("clock", codec::Json::String("10:00")), ("how", codec::Json::String("手动归档")), ("deletable", codec::Json::True)]))
       }
       Some(obj([
         ("days", codec::Json::Array([obj([("label", codec::Json::String("今天")), ("items", codec::Json::Array(items))])])),

@@ -5,6 +5,7 @@
 // 4. `ClientCore` W28a runtime topic projectors (`status`, `lockPrompts`, `notices`, `notify`, `doing`, `lock` `lock_corrupt`, `chat` `compact`/`session`, `auth.complete {query}`)
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "protocol"
 import "sql"
@@ -137,7 +138,9 @@ test "W27e: ClientCore W28a runtime topics, lock_corrupt, compact chat & auth.co
   core.doing.end(did)
 
   // `status`, `lockPrompts`, `notices`, `notify` all evaluate through real W28a projectors
-  let tnames = ["status", "lockPrompts", "notices", "notify"]
+  w27e_must(core.handle_request(protocol::CoreRequest::Subscribe(9L, protocol::Topic::{ name: "notices", params: [] }, false, None, None, protocol::SubGen::none())) is
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Notices(_))), "expected real projector value for notices")
+  let tnames = ["status", "lockPrompts", "notify"]
   for i in 0..<tnames.length() {
     match core.handle_request(protocol::CoreRequest::Subscribe((10 + i).to_int64(), protocol::Topic::{ name: tnames[i], params: [] }, false, None, None, protocol::SubGen::none())) {
       Some(protocol::CoreEvent::Value(_, _, _)) => ()

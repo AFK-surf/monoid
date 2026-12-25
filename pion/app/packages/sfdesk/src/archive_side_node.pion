@@ -37,7 +37,7 @@ enum ArchiveLine {
 
 ///|
 /// Latest reactive `archive` topic value for workspace `ws` held by the desktop archive sidebar.
-fn archive_side_view(ws : String) -> Option[codec::Json] {
+fn archive_side_view(ws : String) -> Option[core_bus::TypedArchiveView] {
   archive_side.last_ver.get() |> ignore
   if archive_side.last_ws == ws {
     archive_side.last
@@ -84,7 +84,6 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
       archive_side.include_subchats.set(false)
       archive_side.limit.set(archive_side_page)
       archive_side.last = Option::None
-      archive_side.last_days = (Option::None, [])
       archive_side.last_ws = ""
       archive_side.last_ver.set(archive_side.last_ver.untracked() + 1)
       archive_side.note.set("")
@@ -107,14 +106,12 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
   }
   let topic = fn() { src.topic("archive", asked()).get() }
   // (what the core last answered: shown while what is asked now (other words, a page more) has not come)
-  // (the core's value, a new JSON each time it changes: told by its object)
+  // (the core's value, another each time it changes: told by its object)
   // (another workspace's last answer is none of this one's)
   let kept = if archive_side.last_ws == signals::untracked(ws) { archive_side.last } else { None }
-  let last : signals::Signal[Option[codec::Json]] = signals::signal_by(kept, same=fn(a, b) { physical_equal(a, b) })
-  let last_days = signals::ref_new(archive_side.last_days)
+  let last : signals::Signal[Option[core_bus::TypedArchiveView]] = signals::signal_by(kept, same=fn(a, b) { physical_equal(a, b) })
   l.reacts(ws, fn(cur) {
     if sync_ws(cur) {
-      last_days.v = (Option::None, [])
       last.set(Option::None)
     }
   }, at_start=false)
@@ -124,19 +121,17 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
   let watched = signals::ref_new(false)
   let seen : signals::Ref[Option[(String, String)]] = signals::ref_new(Option::None)
   l.reacts(topic, fn(t) {
-    { let subject = (t.value); match subject {
-      Option::Some(_) => { let now = subject; {
+    { let subject = sfbase::archive_view_of(t.value); match subject {
+      Option::Some(v) => { let now = subject; {
         let here = (signals::untracked(ws), archive_side.q.untracked() + "\u{1}" + filter_said())
         watched.v = seen.v == Some(here) && !view::answering_now()
         seen.v = Some(here)
-        sfbase::archive_days_held(last_days, now) |> ignore
         last.set(now)
         // (for ⌥↑ ⌥↓ and the newest opened beside it: what is shown, read as they are done, keys.mbt neighbour)
         archive_side.last = now
-        archive_side.last_days = last_days.v
         archive_side.last_ws = here.0
         archive_side.last_ver.set(archive_side.last_ver.untracked() + 1)
-        archive_side.note.set(settings::text(now, "note"))
+        archive_side.note.set(v.note.unwrap_or(""))
       } }
       None => ()
     } }
@@ -160,17 +155,17 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
         Some(e) => put("failing/0", ArchiveLine::Failing(settings::text(Some(e), "message")))
         None => put("wait", ArchiveLine::Waiting)
       }
-      Option::Some(_) => { let v = subject; {
-        let days = sfbase::archive_days_held(last_days, v)
-        for i, e in settings::items(v, "errors") {
-          put("failing/" + i.to_string(), ArchiveLine::Failing(settings::text(Some(e), "text")))
+      Option::Some(v) => { {
+        for i in 0..<v.errors.items.length() {
+          put("failing/" + i.to_string(), ArchiveLine::Failing(v.errors.items[i].text))
         }
-        if days.length() == 0 && settings::text(v, "note") != "" {
-          put("said", ArchiveLine::Said(settings::text(v, "note")))
+        let note = v.note.unwrap_or("")
+        if v.days.items.length() == 0 && note != "" {
+          put("said", ArchiveLine::Said(note))
         }
-        for d in days {
+        for d in v.days.items {
           put("h/" + d.label, ArchiveLine::Day(d.label))
-          let list = d.items
+          let list = d.items.items
           for j, it in list {
             // (another row under it: the room between them)
             put("r/" + it.station + "/" + it.session, ArchiveLine::Row(it, j + 1 < list.length()))
@@ -191,11 +186,11 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
     guard ready && !archive_side.landed else { return }
     let v = signals::untracked(view)
     archive_side.landed = true
-    let days = sfbase::archive_days_held(last_days, v)
-    if days.length() > 0 && days[0].items.length() > 0 { archive_open(days[0].items[0]) }
+    let days = sfbase::archive_days_of(v)
+    if days.length() > 0 && days[0].items.items.length() > 0 { archive_open(days[0].items.items[0]) }
   })
   // (near its end while the core has more: a page more, once for what it answered)
-  let more = fn() { settings::flag(view(), "more") && topic().value is Some(_) }
+  let more = fn() { view() is Some(v) && v.more && topic().value is Some(_) }
   let scroll = view::Scroll::list()
   l.grow(.Is(1.0), loc="src/sfdesk/archive_side_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/archive_side_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/archive_side_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
   // (its bar along its right, clear of what is over its top and at its foot: the band, the foot's band)
@@ -377,8 +372,8 @@ fn archive_row_side_node(parent : view::View, src : sfbase::Source, tips : sf::T
       |> ignore
       // where it was, by its station's mark
       h.pick(fn() {
-        if sf::has_station_mark(it().station_emoji, it().station_icon) {
-          Some(sfpages::kind_mark_of(it().station_icon))
+        if sf::has_station_mark(it().station_emoji.unwrap_or(""), it().station_icon.unwrap_or("")) {
+          Some(sfpages::kind_mark_of(it().station_icon.unwrap_or("")))
         } else {
           None
         }
@@ -389,9 +384,9 @@ fn archive_row_side_node(parent : view::View, src : sfbase::Source, tips : sf::T
         }
         sf::style_node(k, fn() { sfpages::kind_slot }, in_row=true, loc="src/sfdesk/archive_side_node.pion@stillfail")
         k.gone_empty(.Is(true), loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
-        k.says(.By(fn() { Some(view::said(.Image, label=it().place)) }), loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
-        sf::station_mark_node(k, fn() { it().station_emoji }, fn() { it().station_icon }, size, fn() { t().p.muted }, stint, visible_only=true, loc="src/sfdesk/archive_side_node.pion@stillfail")
-        sf::tip_node(tips, k, fn() { it().place }, within=true) |> ignore
+        k.says(.By(fn() { Some(view::said(.Image, label=it().place.unwrap_or(""))) }), loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
+        sf::station_mark_node(k, fn() { it().station_emoji.unwrap_or("") }, fn() { it().station_icon.unwrap_or("") }, size, fn() { t().p.muted }, stint, visible_only=true, loc="src/sfdesk/archive_side_node.pion@stillfail")
+        sf::tip_node(tips, k, fn() { it().place.unwrap_or("") }, within=true) |> ignore
       }, loc="src/sfdesk/archive_side_node.pion@stillfail")
     }, fn(u) {
       sf::list_row_line_node(u, fn(m) {

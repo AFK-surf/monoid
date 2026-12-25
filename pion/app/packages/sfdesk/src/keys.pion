@@ -229,7 +229,7 @@ pub fn neighbour(src : sfbase::Source, w : sfbase::Workspace, way : Int) -> Unit
   let place = side_place()
   if place == "archive" {
     let rows : Array[core_bus::TypedArchiveItem] = []
-    for day in archive_side.last_days.1 { rows.extend(day.items.to_array()) }
+    for day in sfbase::archive_days_of(archive_side.last) { rows.extend(day.items.items.to_array()) }
     let mut at : Option[Int] = Option::None
     for i, item in rows {
       if item.station == open.station && (item.session == open.session || item.id == open.session) {

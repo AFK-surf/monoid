@@ -110,7 +110,7 @@ fn split_archive(steps : Int) -> String {
   let pages : Array[String] = []
   for q in ["", "Chat"] {
     let out = match views::project_archive(core.db, "ws", [cf_brief(TS_ST, "Station")], 1797200000000L, query=q) {
-      sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+      sql::SqlResult::Ok(v) => base_codec::json_stringify(ao_json(v))
       sql::SqlResult::Err(e) => panic(e.message)
     }
     oct_must(out.contains("Chat 1") && out.contains("Chat 2") && out.contains("\"hasOpened\":true"), "archive " + out)

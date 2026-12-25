@@ -96,14 +96,6 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
       ("opened", opened_spec),
     ]))
   }
-  if topic_name == "archive" {
-    let day_spec = KeyedSpec::{
-      key: ["label"],
-      item: Some(spec_fields([("items", spec_rows())])),
-      fields: [],
-    }
-    return Some(spec_fields([("days", day_spec)]))
-  }
   if topic_name == "jobs" {
     return Some(spec_items("id"))
   }

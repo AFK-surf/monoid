@@ -155,3 +155,32 @@ pub fn remote_records_of(v : Option[codec::Json]) -> (ImmArray[core_bus::TypedRe
 pub fn station_records_of(v : Option[codec::Json]) -> (ImmArray[core_bus::TypedStationFolder], ImmArray[core_bus::TypedStationItem]) {
   match view_said("stationRecords", v) { Some(core_bus::TypedView::StationRecords(x)) => (x.folders.items, x.items.items); _ => (ImmArray::new(), ImmArray::new()) }
 }
+
+/// A workspace's archive, none while not answered.
+pub fn archive_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedArchiveView] {
+  match view_said("archive", v) { Some(core_bus::TypedView::Archive(x)) => Some(x); _ => Option::None }
+}
+
+/// The days of an archive, none while not answered.
+pub fn archive_days_of(v : Option[core_bus::TypedArchiveView]) -> ImmArray[core_bus::TypedArchiveDay] {
+  match v { Some(x) => x.days.items; None => ImmArray::new() }
+}
+
+pub fn archive_empty_item() -> core_bus::TypedArchiveItem {
+  core_bus::TypedArchiveItem::{
+    station: "", id: "", session: "", thread: Option::None, title: "", last: "", at: 0L, clock: "", how: "",
+    deletable: false, has_opened: false, place: Option::None, station_emoji: Option::None, station_icon: Option::None,
+  }
+}
+
+/// What a person heard about, oldest first, none while not answered.
+pub fn notices_items_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedNotice] {
+  match view_said("notices", v) { Some(core_bus::TypedView::Notices(x)) => x.items.items; _ => ImmArray::new() }
+}
+
+pub fn notice_item_empty() -> core_bus::TypedNotice {
+  core_bus::TypedNotice::{
+    id: "", kind: "", station: "", workspace: "", station_id: "", station_name: Option::None, session: "", thread: Option::None,
+    seq: Option::None, title: "", body: "", tag: "", url: "", target: Option::None, at: 0L,
+  }
+}
