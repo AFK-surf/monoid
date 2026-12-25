@@ -195,6 +195,9 @@ export class Pair {
   readonly slacks = new Map<Station, FakeSlack>();
   /// Each station's time as each event began on it: what its times are said by.
   readonly marks = new Map<Station, [string, number][]>();
+  /// Each station's ordered credential `iat` claims issued by the harness (`<cred_iat#1>`, ...).
+  private readonly credBase = new Map<Station, number>();
+  private readonly credIats = new Map<Station, number[]>();
   /// The test's chats on each station: a name for each, its session's key there.
   readonly roles = new Map<Station, Map<string, string>>();
   /// Each difference, by the event after which it came first (for the report: what is held is what differs at the end).
@@ -246,7 +249,7 @@ export class Pair {
       prepared.push({ kind, s, extraEnv });
     }
     await Promise.all(prepared.map(async ({ kind, s, extraEnv }) => {
-      await this.twins.launch(s, extraEnv);
+      await this.twins.launch(s, extraEnv, this.nextCredIat(s));
       if (slack) {
         const fake = this.slacks.get(s)!;
         await fake.until(`${kind}: Socket Mode open`, () => fake.sockets.length > 0);
@@ -260,6 +263,18 @@ export class Pair {
 
   mark(s: Station, event: string) {
     this.marks.set(s, [...(this.marks.get(s) ?? []), [event, Date.now()]]);
+  }
+
+  private nextCredIat(s: Station): number {
+    // Keep per-station issued `iat` values strictly increasing and in the past so two connects in the same wall-clock
+    // second still receive distinct ordinals and remain valid for `exp = now + 3600`.
+    const base = this.credBase.get(s) ?? Math.floor(Date.now() / 1000) - 60;
+    this.credBase.set(s, base);
+    const list = this.credIats.get(s) ?? [];
+    const iat = base + list.length;
+    list.push(iat);
+    this.credIats.set(s, list);
+    return iat;
   }
 
   role(s: Station, name: string, key: string) {
@@ -336,7 +351,7 @@ export class Pair {
     await until(`${s.kind} → ${to}: the process before gone`, () => !alive(before), s.tail, 30_000, s.exited);
     await until(`${s.kind} → ${to}: mesh listening`, () => s.meshPorts()[seenMesh], s.tail, 30_000, s.exited);
     if (to === "pion") await until(`${s.kind} → ${to}: member door serving`, () => s.memberDoorServing() > seenServing, s.tail, 30_000, s.exited);
-    await this.twins.connect(s);
+    await this.twins.connect(s, "owner", "w1", undefined, this.nextCredIat(s));
     if (slack) {
       await slack.until(`${s.kind} → ${to}: Socket Mode open again`, () => slack.sockets.length > sockets);
       slack.send({ type: "hello" });
@@ -357,7 +372,7 @@ export class Pair {
       ...(this.slacks.has(s) ? [[new URL(this.slacks.get(s)!.base).host, "<slack>"] as [string, string]] : []),
       ...s.meshPorts().map((p): [string, string] => [`127.0.0.1:${p}`, "<mesh>"]),
     ];
-    const run = (s: Station): Run => ({ dirs: [[s.data, "<data>"], [s.app, "<app>"], [s.out, "<out>"], [s.bin, "<bin>"]], addrs: addrs(s), marks: this.marks.get(s)! });
+    const run = (s: Station): Run => ({ dirs: [[s.data, "<data>"], [s.app, "<app>"], [s.out, "<out>"], [s.bin, "<bin>"]], addrs: addrs(s), marks: this.marks.get(s)!, credIats: this.credIats.get(s) });
     const namers = { node: new Namer(run(node)), pion: new Namer(run(pion)) };
     const db = (s: Station) => this.snapshots.get(s) ?? join(s.data, "stillfail.db");
     const dumps = { node: normalize(dump(db(node)), run(node), namers.node), pion: normalize(dump(db(pion)), run(pion), namers.pion) };

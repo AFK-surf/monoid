@@ -449,3 +449,32 @@ test("turnClosed requires zero open turns and sessions.running === 0", () => {
     assert.equal(turnClosed(s, "s1"), true, "open=0 && running=0 -> true");
   });
 });
+
+test("integer-second timestamps align with whole-second marks and account_emails.cred_iat matches issued ordinals", () => {
+  const emailDump = (credIat: number): Dump => ({
+    account_emails: {
+      cols: ["ws", "sub", "email", "cred_iat"],
+      pk: ["ws", "sub", "email"],
+      rows: [{ ws: "w1", sub: "u1", email: "lin@example.com", cred_iat: credIat }],
+    },
+  });
+  // Without credIats, a mark recorded later in the same second as an integer-second epoch still buckets into `@start`.
+  const noCredNode = normalize(emailDump(1_800_000_000), { dirs: [], marks: [["start", 1_800_000_000_900]] });
+  const noCredPion = normalize(emailDump(1_800_000_001), { dirs: [], marks: [["start", 1_800_000_000_900]] });
+  assert.equal(noCredNode.account_emails!.rows[0]!.cred_iat, "<t:@start>");
+  assert.deepEqual(compare(noCredNode, noCredPion), []);
+
+  // With credIats, same-second marks (`start` and `moved`) never flip `account_emails.cred_iat`, while `0` or a stale
+  // credential ordinal still fails parity.
+  const runA = { dirs: [] as [string, string][], marks: [["start", 1_800_000_000_200], ["moved", 1_800_000_000_820]] as [string, number][], credIats: [1_800_000_000, 1_800_000_001] };
+  const runB = { dirs: [] as [string, string][], marks: [["start", 1_800_000_050_900], ["moved", 1_800_000_052_100]] as [string, number][], credIats: [1_800_000_050, 1_800_000_051] };
+  assert.deepEqual(compare(normalize(emailDump(1_800_000_001), runA), normalize(emailDump(1_800_000_051), runB)), []);
+  assert.deepEqual(
+    compare(normalize(emailDump(1_800_000_001), runA), normalize(emailDump(1_800_000_050), runB)).map((d) => d.key),
+    ["account_emails.cred_iat: differs"],
+  );
+  assert.deepEqual(
+    compare(normalize(emailDump(1_800_000_001), runA), normalize(emailDump(0), runB)).map((d) => d.key),
+    ["account_emails.cred_iat: differs"],
+  );
+});

@@ -56,7 +56,7 @@ export function dumpSnapshot(path: string, afterMaster?: () => void): Dump {
 /// addresses the test gave it (`host:port`, each said as its name: its control plane, its Slack, its mesh), and when each
 /// event began on it (ms since the epoch, in order): a time is said as the event it came during. An address the run did
 /// not give is said as it is.
-export type Run = { dirs: [string, string][]; addrs?: [string, string][]; ids?: [string, string][]; marks: [string, number][] };
+export type Run = { dirs: [string, string][]; addrs?: [string, string][]; ids?: [string, string][]; marks: [string, number][]; credIats?: number[] };
 
 /// Columns no two runs can agree on (a machine's sample, how long something took, bytes of a transcript), each with why:
 /// compared by whether they are null alone. Never a whole table.
@@ -130,10 +130,12 @@ const isEpochS = (v: unknown) => typeof v === "number" && Number.isInteger(v) &&
 export class Namer {
   private ids = new Map<string, string>();
   private counts = new Map<string, number>();
+  private credIats = new Map<number, string>();
   private run: Run;
   constructor(run: Run) {
     this.run = run;
     for (const [raw, name] of run.ids ?? []) if (raw !== "") this.ids.set(raw, name);
+    for (const [i, sec] of (run.credIats ?? []).entries()) this.credIats.set(sec, `<cred_iat#${i + 1}>`);
   }
 
   private inWindow(ms: number): boolean {
@@ -160,6 +162,16 @@ export class Namer {
 
   time(ms: number): string {
     return during(ms, this.run.marks);
+  }
+
+  // Whole-second epoch columns compare against whole-second marks so a mark recorded later in the same second as an
+  // integer-second timestamp never buckets it as `<t:before>`.
+  timeSec(sec: number): string {
+    return during(sec, this.run.marks.map(([label, from]) => [label, Math.floor(from / 1000)]));
+  }
+
+  credIat(sec: number): string | undefined {
+    return this.credIats.get(sec);
   }
 
   text(s: string, where: string): string {
@@ -243,7 +255,8 @@ export function normalize(d: Dump, run: Run, namer: Namer = new Namer(run)): Dum
           else if (name === "entries" && c === "text" && typeof v === "string" && isPersonAuthor(r.author_kind)) o[c] = v;
           else if (typeof v === "string") o[c] = namer.text(v, where);
           else if (isEpochMs(v)) o[c] = namer.time(v as number);
-          else if (isEpochS(v) && /(_at|at|time|ts)$/i.test(c)) o[c] = namer.time((v as number) * 1000);
+          else if (where === "account_emails.cred_iat" && typeof v === "number" && namer.credIat(v) !== undefined) o[c] = namer.credIat(v);
+          else if (isEpochS(v) && /(_at|at|time|ts)$/i.test(c)) o[c] = namer.timeSec(v as number);
           else if (typeof v === "bigint") o[c] = String(v);
           else if (v instanceof Uint8Array) o[c] = `<blob ${v.length}>`;
           else o[c] = v ?? null;
