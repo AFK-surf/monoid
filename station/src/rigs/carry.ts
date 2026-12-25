@@ -8,7 +8,7 @@ import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { NOT_GIVEN } from "../cloud/state.ts";
 import { NoLink, Refused as PeerRefused } from "../mesh/bus.ts";
 import { RIG_BRING_MS, RIG_NOT_BROUGHT, type RigWait } from "../mesh/rig-gate.ts";
-import { type Fibers, within } from "../ops/fibers.ts";
+import { type Fibers, wall, within } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import type { Json } from "../store/store.ts";
 import type { RigRequests } from "./requests.ts";
@@ -185,7 +185,7 @@ export class RigOutbox {
     ask: (rig: string, request: Json) => Promise<Json>,
     failed: (ws: string, rig: string) => void,
     onRefused?: (ws: string, rig: string, kind: string, body: Json, error: string) => void,
-    now: () => number = () => Date.now(),
+    now: () => number = () => wall.now(),
     carryTtlMs = CARRY_FOR_MS,
   ) {
     this.#db = db;
