@@ -1,0 +1,149 @@
+// The `linkRooms` topic through the wire (`handle_wire`) against stations made up here: when each is read, what is said of
+// what it answers, and what a value may cost.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+
+fn lrt_open(rt : effect::Runtime, name : String, st : LwStation) -> ClientCore {
+  let core = pgt_open_core(rt, name, "member", st)
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str("{\"id\":\"" + LW_WS + "\",\"stations\":[{\"id\":\"" + LW_ST + "\"}]}"), base_codec::json_int64(1L)])
+  core
+}
+
+fn lrt_show(core : ClientCore, id : Int) -> Unit {
+  match core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"linkRooms\",\"workspace\":\"" + LW_WS + "\"}}") {
+    Some((txt, _)) => LW_NOW.push(txt)
+    None => ()
+  }
+}
+
+/// The topic's value now, as text.
+fn lrt_now(core : ClientCore) -> String {
+  match core.evaluate_link_rooms_topic(9L, protocol::Topic::{ name: "linkRooms", params: [("workspace", base_codec::json_str(LW_WS))] }) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => rg_s(rg_at(v, "items"))
+    Some(protocol::CoreEvent::Waiting(_)) => "waits"
+    Some(protocol::CoreEvent::Err(_, e)) => e.code
+    _ => "?"
+  }
+}
+
+fn lrt_room(channel : String, waiting : String, at : Int) -> String {
+  "{\"room\":\"r\",\"channel\":\"" + channel + "\",\"status\":{\"waiting\":[\"" + waiting + "\"],\"done\":[],\"open\":[],\"at\":" + at.to_string() + ",\"upTo\":3}}"
+}
+
+fn lrt_rooms(rows : Array[String]) -> String {
+  "{\"ok\":true,\"rooms\":[" + rows.join(",") + "]}"
+}
+
+fn lrt_item(channel : String, waiting : String, at : Int) -> String {
+  "{\"channel\":\"" + channel + "\",\"waiting\":[\"" + waiting + "\"],\"done\":[],\"open\":[],\"at\":" + at.to_string() + ",\"upTo\":3}"
+}
+
+let LRT_ST : String = LW_WS + "/" + LW_ST
+
+test "monoid.link chats: read as they are shown, again as the station tells of a change, and only while they show" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = lrt_open(rt, "lrt-shown", st)
+  let asks = fn() -> Int { let _ = rt.run_ready(); rg_held(st, "GET /link/rooms") }
+  let told = fn() -> Unit { core.station_memory_told(LRT_ST, "link_rooms", base_codec::json_obj([])) }
+  told()
+  rg_must(asks() == 0, "nothing shows them: not read")
+  lrt_show(core, 1)
+  rg_must(asks() == 1 && lrt_now(core) == "[]", "read as shown, nothing said meanwhile")
+  // (told twice while the read is out: read once more after it, not beside it)
+  told()
+  told()
+  rg_must(asks() == 1, "one read at a time")
+  let _ = rg_answer(st, "GET /link/rooms", 200, lrt_rooms([lrt_room("c1", "one", 5), "{\"room\":\"r2\",\"channel\":\"\",\"status\":{\"waiting\":[\"x\"],\"at\":1,\"upTo\":1}}", "{\"room\":\"r3\",\"channel\":\"c3\"}"]))
+  rg_must(lrt_now(core) == "[" + lrt_item("c1", "one", 5) + "]", "one entered and spoken of: " + lrt_now(core))
+  rg_must(asks() == 1, "and read again for what was told")
+  let _ = lw_frames(core)
+  let _ = rg_answer(st, "GET /link/rooms", 200, lrt_rooms([lrt_room("c1", "one", 5), lrt_room("c4", "four", 9)]))
+  let mut said = ""
+  for f in lw_frames(core) { said = said + rg_s(f) }
+  rg_must(said.contains(lrt_item("c4", "four", 9) + "," + lrt_item("c1", "one", 5)), "the page is told, the latest first: " + said)
+  // (a second page: held and told of nothing since, so not asked)
+  lrt_show(core, 2)
+  rg_must(asks() == 0, "not read again")
+  // (its stream opened: what was told meanwhile was missed)
+  core.link_rooms_moved(LRT_ST)
+  rg_must(asks() == 1, "read as its stream opens")
+  let _ = rg_answer(st, "GET /link/rooms", 500, "{}")
+  rg_must(lrt_now(core).contains("c4"), "a failure takes nothing back")
+  // (no page left: told, it waits for the next one)
+  for id in [1, 2] {
+    let _ = core.handle_wire("{\"id\":" + id.to_string() + ",\"unsubscribe\":true}")
+  }
+  told()
+  rg_must(asks() == 0, "not read while nothing shows them")
+  lrt_show(core, 3)
+  rg_must(asks() == 1, "read as they are shown again")
+  let _ = rg_answer(st, "GET /link/rooms", 200, lrt_rooms([]))
+  rg_must(lrt_now(core) == "[]", "nothing said any longer")
+  core.stop()
+}
+
+test "monoid.link chats: a station from before, one that refuses, and access that moved say nothing of any chat" {
+  for row in [(404, true), (403, false)] {
+    let rt = effect::Runtime::new()
+    let st = LwStation::new(rt)
+    let core = lrt_open(rt, "lrt-" + row.0.to_string(), st)
+    lrt_show(core, 1)
+    let _ = rt.run_ready()
+    let _ = rg_answer(st, "GET /link/rooms", 200, lrt_rooms([lrt_room("c1", "one", 5)]))
+    core.link_rooms_moved(LRT_ST)
+    let _ = rt.run_ready()
+    let _ = rg_answer(st, "GET /link/rooms", row.0, "{}")
+    rg_must(lrt_now(core) == "[]", row.0.to_string() + ": " + lrt_now(core))
+    // (one without the route is not asked by every page)
+    lrt_show(core, 2)
+    let _ = rt.run_ready()
+    rg_must((rg_held(st, "GET /link/rooms") == 0) == row.1, row.0.to_string() + ": asked again")
+    core.stop()
+  }
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = lrt_open(rt, "lrt-moved", st)
+  lrt_show(core, 1)
+  let _ = rt.run_ready()
+  let _ = rg_answer(st, "GET /link/rooms", 200, lrt_rooms([lrt_room("c1", "one", 5)]))
+  let _ = core.auth.bump_workspace(LW_WS)
+  rg_must(!lrt_now(core).contains("c1"), "said under another authorization: " + lrt_now(core))
+  // (the station let go of: nothing of it is kept, and a late answer is nobody's)
+  core.link_rooms.held.set(LRT_ST, LinkRoomsHeld::{ rooms: [], gen: 0 })
+  core.read_link_rooms(LRT_ST)
+  let _ = rt.run_ready()
+  core.link_rooms.drop_station(LRT_ST)
+  let _ = rg_answer(st, "GET /link/rooms", 200, lrt_rooms([lrt_room("c1", "one", 5)]))
+  rg_must(core.link_rooms.held.get(LRT_ST).is_none() && core.link_rooms.reading.length() == 0, "nothing of it")
+  core.stop()
+}
+
+test "monoid.link chats: one row a chat, the latest any station says, and never more than a value may cost" {
+  let read = fn(text : String) -> Array[LinkRoomSaid] { link_rooms_of(rg_json(text)) }
+  let both = read(lrt_rooms([lrt_room("c1", "old", 5)]))
+  for r in read(lrt_rooms([lrt_room("c1", "new", 6), lrt_room("c2", "two", 1)])) { both.push(r) }
+  rg_must(rg_s(rg_at(link_rooms_value(both), "items")) == "[" + lrt_item("c1", "new", 6) + "," + lrt_item("c2", "two", 1) + "]", "the latest of each")
+  let mut long = ""
+  for _ in 0..<700 { long = long + "长\\n" }
+  let mut texts = ""
+  for i in 0..<30 { texts = texts + (if i > 0 { "," } else { "" }) + "\"" + i.to_string() + long + "\"" }
+  let rows : Array[String] = []
+  for i in 0..<60 { rows.push("{\"channel\":\"c" + i.to_string() + "\",\"status\":{\"waiting\":[" + texts + "],\"done\":[" + texts + "],\"open\":[\"o\"],\"at\":" + i.to_string() + ",\"upTo\":1}}") }
+  let v = link_rooms_value(read(lrt_rooms(rows)))
+  let cost = rg_s(v).length()
+  rg_must(cost < 32768 && cost > 24000, "the value: " + cost.to_string())
+  match rg_at(v, "items") {
+    base_codec::Json::Arr(items) => {
+      rg_must(rg_str(items[0], "channel") == "c59", "the latest are kept")
+      for it in items {
+        rg_must(rg_s(it).length() < 4096 - 200, "a row: " + rg_s(it).length().to_string())
+        rg_must(rg_s(it).contains("…"), "a text cut short says so")
+      }
+    }
+    _ => panic("no items")
+  }
+}

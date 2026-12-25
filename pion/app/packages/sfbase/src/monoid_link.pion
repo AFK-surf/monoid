@@ -1,0 +1,236 @@
+// Built-in `monoid.link` native client plugin hook registry and reactive account helpers.
+// `stillfail_host` installs `sflink_native` hooks at startup without spawning threads, opening sockets,
+// touching disk, or loading the keystore; `stillfail_web` leaves hooks unset (`ui::platform() == 4`).
+
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "signals"
+import "ui"
+import "view"
+
+/// Native host callbacks registered by `sflink_native::install`.
+/// Every callback must be a cheap no-op when no `monoid.link` runtime is currently active.
+pub struct MonoidLinkHostHooks {
+  pub mount : (view::View, Source, MonoidLinkFrame) -> Unit
+  pub account_changed : (String, String, String) -> Unit
+  pub shutdown : () -> Unit
+  pub system_wake : () -> Unit
+  pub active_runtimes : () -> Int
+}
+
+// monoid-process-global: installed once by `stillfail_host` (or `sffilm`) before `run_app`.
+let monoid_link_hooks : signals::Ref[Option[MonoidLinkHostHooks]] = signals::ref_new(Option::None)
+
+/// Whether the built-in `monoid.link` plugin is active on this device (beta native only, never web).
+pub fn monoid_link_available() -> Bool {
+  monoid_link_feature.get() && ui::platform() != 4
+}
+
+/// Register native `monoid.link` host hooks (does not start any runtime or touch disk/network).
+pub fn monoid_link_set_hooks(h : MonoidLinkHostHooks) -> Unit {
+  monoid_link_hooks.v = Some(h)
+}
+
+/// Clear installed hooks (tests).
+pub fn monoid_link_clear_hooks() -> Unit {
+  monoid_link_hooks.v = Option::None
+}
+
+/// Whether hooks have been registered (tests).
+pub fn monoid_link_has_hooks() -> Bool {
+  monoid_link_hooks.v is Some(_)
+}
+
+/// How a mount of the plugin takes back. Both say the same of it: `can_go_back` what `back` would answer.
+pub struct MonoidLinkBack {
+  /// Back one step in the plugin; false where it did nothing with it.
+  pub back : () -> Bool
+  /// Whether `back` would do something now, told as it changes. It changes nothing.
+  pub can_go_back : () -> Bool
+}
+
+/// What the page holding the plugin gives it. On a phone the plugin has the whole page: it draws the only top bar and
+/// keeps clear of the status bar and the home indicator itself, so the page adds neither a bar nor room of its own.
+pub struct MonoidLinkFrame {
+  /// The phone's layout.
+  pub is_mobile : Bool
+  /// The status bar's height, for what stands in until the plugin is up.
+  pub top : () -> Double
+  /// Leaves the plugin's page (its own bar's back at its first page).
+  pub on_exit : () -> Unit
+  /// One registration of the plugin's back, for one mount of it: called with what takes back as the plugin comes up,
+  /// with none as it goes. A mount gone never clears the one that took its place.
+  pub back_hook : () -> ((Option[MonoidLinkBack]) -> Unit)
+}
+
+/// Mount the embedded `monoid.link` view into `parent` (`is_mobile`: phone/narrow layout, under a status bar `top`
+/// high). While the plugin has something to go back to, back and the swipe from the edge are its; while it has nothing,
+/// they are the app's stack's, the page following the finger as any other does.
+pub fn monoid_link_mount_node(parent : view::View, src : Source, is_mobile : Bool, top? : () -> Double) -> Unit {
+  let frame = monoid_link_frame(parent, is_mobile, match top { Some(f) => f, None => fn() { 0.0 } })
+  match monoid_link_hooks.v {
+    Some(h) => (h.mount)(parent, src, frame)
+    Option::None => {
+      parent.grow(.Is(1.0), loc="src/sfbase/monoid_link.pion@stillfail").shrink(.Is(1.0), loc="src/sfbase/monoid_link.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfbase/monoid_link.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/monoid_link.pion@stillfail") |> ignore
+      monoid_link_waiting_node(parent, frame)
+    }
+  }
+}
+
+/// The page's frame in `parent`, its back held (hold_back) while a mount of the plugin says it would take it.
+fn monoid_link_frame(parent : view::View, is_mobile : Bool, top : () -> Double) -> MonoidLinkFrame {
+  let taker : signals::Ref[Option[(Int, MonoidLinkBack)]] = signals::ref_new(Option::None)
+  let turns = signals::ref_new(0)
+  // (told as `taker` changes: whose it is, 0 for none)
+  let taking = signals::signal(0, same=fn(a, b) { a == b })
+  if is_mobile {
+    let on_top = fn() { app.nav.top() == Page::Place("monoid-link") }
+    let would = fn() {
+      taking.get() |> ignore
+      match taker.v {
+        Some((_, plugin)) => (plugin.can_go_back)()
+        Option::None => false
+      }
+    }
+    hold_back(parent, fn() { on_top() && would() }, fn(_go) {
+      match taker.v {
+        Some((_, plugin)) if signals::untracked(on_top) => (plugin.back)()
+        _ => false
+      }
+    })
+  }
+  MonoidLinkFrame::{
+    is_mobile: is_mobile,
+    top: top,
+    on_exit: monoid_link_leave,
+    back_hook: fn() {
+      turns.v += 1
+      let turn = turns.v
+      fn(said : Option[MonoidLinkBack]) {
+        match said {
+          Some(plugin) => {
+            taker.v = Some((turn, plugin))
+            taking.set(turn)
+          }
+          Option::None =>
+          if taker.v is Some((t, _)) && t == turn {
+            taker.v = Option::None
+            taking.set(0)
+          }
+        }
+      }
+    },
+  }
+}
+
+/// The plugin's page left, not asking the plugin (it asked for this itself): the page under it, or the chats.
+fn monoid_link_leave() -> Unit {
+  match (shell.v.back)() {
+    Some(f) => f()
+    Option::None => go_place("chats", kept=true) |> ignore
+  }
+}
+
+/// What the page says until the plugin is up; on a phone under a bar to leave by, as the plugin's own is not there yet.
+pub fn monoid_link_waiting_node(parent : view::View, frame : MonoidLinkFrame) -> Unit {
+  if frame.is_mobile {
+    sf::nav_bar_node(parent, fn() { sf::t("common.back") }, fn() { sf::t("web-pages.plugins.monoidLink.name") }, frame.on_exit, top=frame.top, loc="src/sfbase/monoid_link.pion@stillfail")
+  }
+  parent.box(fn(box) {
+    box.padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/sfbase/monoid_link.pion@stillfail") |> ignore
+    sf::words_node(box, fn() { sf::t("web-pages.plugins.monoidLink.summary") }, fn() { ui::text_style(size=.Body, color=.Subtle, leading=.L5, wrap=true) }, loc="src/sfbase/monoid_link.pion@stillfail") |> ignore
+  }, loc="src/sfbase/monoid_link.pion@stillfail")
+  |> ignore
+}
+
+/// Forward a Monoid account change or sign-out (`sub == ""`) to the native plugin runtime if active.
+pub fn monoid_link_account_changed(sub : String, label : String, name : String) -> Unit {
+  match monoid_link_hooks.v {
+    Some(h) => (h.account_changed)(sub, label, name)
+    Option::None => ()
+  }
+}
+
+/// Shut down any active native `monoid.link` runtime (preserves local identity and keystore files).
+pub fn monoid_link_shutdown() -> Unit {
+  match monoid_link_hooks.v {
+    Some(h) => (h.shutdown)()
+    Option::None => ()
+  }
+}
+
+/// Notify any active native `monoid.link` runtime that the device woke or network changed.
+pub fn monoid_link_system_wake() -> Unit {
+  match monoid_link_hooks.v {
+    Some(h) => (h.system_wake)()
+    Option::None => ()
+  }
+}
+
+/// Number of currently active native `monoid.link` runtimes (0 when disabled or uninstalled).
+pub fn monoid_link_active_runtimes() -> Int {
+  match monoid_link_hooks.v {
+    Some(h) => (h.active_runtimes)()
+    Option::None => 0
+  }
+}
+
+/// Pick `(sub, label, name)` for `principal` from the raw `accounts` topic value.
+/// When `principal != ""` and no row matches, returns `("", "", "")` (never falls back to another account).
+/// When `principal == ""`, uses the sole row only when `rows.length() == 1`.
+pub fn monoid_link_pick_account(raw : Option[codec::Json], principal : String) -> (String, String, String) {
+  match raw {
+    Some(codec::Json::Array(rows)) => {
+      let mut picked : Option[codec::Json] = Option::None
+      if principal != "" {
+        for row in rows {
+          if settings::text(Some(row), "sub") == principal {
+            picked = Some(row)
+            break
+          }
+        }
+      } else if rows.length() == 1 {
+        picked = Some(rows[0])
+      }
+      match picked {
+        Some(row) => {
+          let sub = settings::text(Some(row), "sub")
+          if sub == "" {
+            return ("", "", "")
+          }
+          let name = settings::text(Some(row), "name")
+          let email = settings::text(Some(row), "email")
+          let label = if name != "" { name } else { email }
+          (sub, label, name)
+        }
+        Option::None => ("", "", "")
+      }
+    }
+    _ => ("", "", "")
+  }
+}
+
+/// Read `(sub, label, name)` of the active Monoid account from the `accounts` topic,
+/// tracking both `accounts` and `account_principal_sig` so active-account switches re-run callers.
+pub fn monoid_link_account_snapshot(src : Source) -> (String, String, String) {
+  let raw = src.topic("accounts", collections::ordered_map_new()).get().value
+  let principal = account_principal_sig.get()
+  monoid_link_pick_account(raw, principal)
+}
+
+/// Remove any open `Place("monoid-link")` pages when the experimental switch turns off.
+pub fn monoid_link_pages_left() -> Unit {
+  let pages = app.nav.pages()
+  let rest = collections::arr_filter(pages, fn(p) { p != Page::Place("monoid-link") })
+  if rest.length() == pages.length() {
+    return
+  }
+  let root_gone = pages[0] == Page::Place("monoid-link")
+  if root_gone {
+    app.nav.replace_above(0, collections::arr_concat([Page::Home], rest))
+  } else {
+    app.nav.replace_above(1, collections::arr_drop(rest, 1))
+  }
+}

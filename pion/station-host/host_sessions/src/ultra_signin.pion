@@ -185,7 +185,7 @@ fn ultra_check(
   for kv in fx_env_abs(station_drivers::ultra_env(h, home)) { env_set.set(kv.0, kv.1) }
   let unset : Array[String] = []
   for name in h.scrub { if !env_set.contains(name) { unset.push(name) } }
-  match apply_pool_egress_to_env_map(w, data, profile_id, share_id, env_set, pool_borrowed=pool_borrowed, env_unset=Some(unset)) {
+  match account_child_env(w, data, profile_id, env_set, unset, share_id=share_id, pool_borrowed=pool_borrowed) {
     Ok(_) => ()
     Err(why) => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", why)]), None, None)
   }

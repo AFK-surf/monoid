@@ -612,6 +612,7 @@ fn LocalOutbox::dispatch_uploads(self : LocalOutbox, rt : effect::Runtime, msg :
           self.mark_message_transient_failed(msg, "network_error", network_error_hint(msg.station), SendFailure::UploadFailed)
         } else if e.code == "auth_stale" {
           self.send_failed(msg.station, Some(msg.thread), None, msg.client_key, SendFailure::UploadFailed)
+          self.late_end(msg.client_key, "")
           let _ = self.remove_queued_message_in_thread(msg.station, msg.thread, msg.client_key)
           let burst = sql::Burst::new(self.db)
           let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, msg.station, msg.thread) })
@@ -621,6 +622,7 @@ fn LocalOutbox::dispatch_uploads(self : LocalOutbox, rt : effect::Runtime, msg :
         } else {
           // Keep the failed message in the outbox with `state = "failed"` and its upload source intact so
           // `chat.retry` re-uploads before delivery (`views/calls.ts:343`, `composer.test.ts:862, 921`).
+          self.late_end(msg.client_key, "refused")
           self.send_failed(msg.station, Some(msg.thread), None, msg.client_key, SendFailure::UploadFailed)
           self.set_message_state(msg, "failed")
           msg.unreached = false

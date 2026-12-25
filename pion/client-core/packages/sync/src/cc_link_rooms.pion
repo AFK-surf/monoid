@@ -1,0 +1,304 @@
+// What this person's AIs say of their monoid.link chats (`linkRooms { workspace }`): what waits for the person, what is
+// done and what is not, as the station of each AI keeps it (`GET /link/rooms`), for that person alone. Held in memory
+// only. Each station is read as the topic is shown and as its stream opens while it is, and again as it tells that its
+// chats changed (`link_rooms`, which says nothing itself); told while nothing shows it, it is read once something does.
+// A station from before has none (404). What was said shows until the station says otherwise, reached or not.
+
+import "base_codec"
+import "present"
+import "protocol"
+import "views"
+
+/// What a chat's row and the whole value cost at most, as JSON: a change of one chat stays under 4 KB, the value under
+/// 32 KB. The latest chats are kept, and of a chat what waits for the person first.
+let LINK_ROOM_COST : Int = 3600
+
+let LINK_ROOMS_COST : Int = 30000
+
+let LINK_ROOM_TEXT_COST : Int = 600
+
+/// Where one chat stands, as a station says.
+#derive(Eq)
+struct LinkRoomSaid {
+  channel : String
+  waiting : Array[String]
+  done : Array[String]
+  open : Array[String]
+  at : Int64
+  up_to : Int64
+}
+
+/// What a station said, and in which `authGen` of its workspace.
+struct LinkRoomsHeld {
+  rooms : Array[LinkRoomSaid]
+  gen : Int
+}
+
+/// What the stations said, by address.
+struct LinkRoomsStore {
+  held : Map[String, LinkRoomsHeld]
+  /// Those whose word is the latest there is: read on their link, nothing told since.
+  fresh : Map[String, Bool]
+  /// The reads under way, each by its number, and those asked while one was (one after it).
+  reading : Map[String, Int64]
+  again : Map[String, Bool]
+  mut reads : Int64
+}
+
+fn LinkRoomsStore::new() -> LinkRoomsStore {
+  LinkRoomsStore::{ held: Map::new(), fresh: Map::new(), reading: Map::new(), again: Map::new(), reads: 0L }
+}
+
+fn LinkRoomsStore::clear(self : LinkRoomsStore) -> Unit {
+  self.held.clear()
+  self.fresh.clear()
+  self.reading.clear()
+  self.again.clear()
+}
+
+/// A station's link let go of: what it said shows on, and is read again on the next.
+fn LinkRoomsStore::let_go_link(self : LinkRoomsStore, st : String) -> Unit {
+  self.fresh.remove(st)
+  self.reading.remove(st)
+  self.again.remove(st)
+}
+
+fn LinkRoomsStore::drop_station(self : LinkRoomsStore, st : String) -> Unit {
+  self.held.remove(st)
+  self.let_go_link(st)
+}
+
+/// The texts of `key`, each cut to what a row can hold; `left` is what is left of the row.
+fn link_room_texts(status : base_codec::Json, key : String, left : Int) -> (Array[String], Int) {
+  let out : Array[String] = []
+  let mut left = left
+  match base_codec::json_get(status, key) {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        match x {
+          base_codec::Json::Str(whole) if whole.length() > 0 => {
+            let cut = plugins_cut(whole, LINK_ROOM_TEXT_COST)
+            let text = if cut.length() < whole.length() { cut + "…" } else { whole }
+            let cost = protocol::json_length(base_codec::json_str(text)) + 1
+            if cost > left {
+              return (out, 0)
+            }
+            left -= cost
+            out.push(text)
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  (out, left)
+}
+
+/// A station's answer read: the chats it says something of. A chat not entered yet has no `channel`.
+fn link_rooms_of(answer : base_codec::Json) -> Array[LinkRoomSaid] {
+  let out : Array[LinkRoomSaid] = []
+  match base_codec::json_get(answer, "rooms") {
+    Some(base_codec::Json::Arr(rows)) => {
+      for row in rows {
+        let channel = present::cj_text(row, "channel").unwrap_or("")
+        let status = present::cj_at(row, "status")
+        let whole = fn(key : String) -> Int64 {
+          match present::cj_num(status, key) {
+            Some(n) if n >= 0.0 && n <= 9007199254740991.0 => n.to_int64()
+            _ => 0L
+          }
+        }
+        if channel.length() == 0 || channel.length() > 128 {
+          continue
+        }
+        let (waiting, left) = link_room_texts(status, "waiting", LINK_ROOM_COST - 400)
+        let (done, left) = link_room_texts(status, "done", left)
+        let (open, _) = link_room_texts(status, "open", left)
+        if waiting.length() + done.length() + open.length() > 0 {
+          out.push(LinkRoomSaid::{ channel, waiting, done, open, at: whole("at"), up_to: whole("upTo") })
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// The topic's value of what the stations said: a chat once, as the latest says it, the latest first.
+fn link_rooms_value(said : Array[LinkRoomSaid]) -> base_codec::Json {
+  let latest : Map[String, LinkRoomSaid] = Map::new()
+  for r in said {
+    match latest.get(r.channel) {
+      Some(was) if was.at >= r.at => ()
+      _ => latest.set(r.channel, r)
+    }
+  }
+  let rows : Array[LinkRoomSaid] = []
+  for c in latest.keys() {
+    match latest.get(c) {
+      Some(r) => rows.push(r)
+      None => ()
+    }
+  }
+  let rows = views::js_sort(rows, fn(a : LinkRoomSaid, b : LinkRoomSaid) -> Int {
+    if a.at != b.at {
+      if a.at > b.at { -1 } else { 1 }
+    } else if a.channel < b.channel {
+      -1
+    } else {
+      1
+    }
+  })
+  let texts = fn(xs : Array[String]) -> base_codec::Json {
+    let out : Array[base_codec::Json] = []
+    for x in xs { out.push(base_codec::json_str(x)) }
+    base_codec::json_arr(out)
+  }
+  let items : Array[base_codec::Json] = []
+  let mut left = LINK_ROOMS_COST
+  for r in rows {
+    let item = base_codec::json_obj([
+      ("channel", base_codec::json_str(r.channel)),
+      ("waiting", texts(r.waiting)),
+      ("done", texts(r.done)),
+      ("open", texts(r.open)),
+      ("at", base_codec::json_int64(r.at)),
+      ("upTo", base_codec::json_int64(r.up_to)),
+    ])
+    left -= protocol::json_length(item) + 1
+    if left < 0 {
+      break
+    }
+    items.push(item)
+  }
+  base_codec::json_obj([("items", base_codec::json_arr(items))])
+}
+
+/// Whether a topic of `ws` is shown now.
+fn ClientCore::link_rooms_in_use(self : ClientCore, ws : String) -> Bool {
+  for t in self.all_active_topics() {
+    if t.name == "linkRooms" && topic_text(t, "workspace") == ws {
+      return true
+    }
+  }
+  false
+}
+
+fn ClientCore::push_link_rooms(self : ClientCore, ws : String) -> Unit {
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "linkRooms" && topic_text(t, "workspace") == ws })
+}
+
+/// A station's chats read: one read at a time, one asked meanwhile after it. `name` is what its link goes by (a station
+/// of this machine's may be linked under its id alone): asked by that, held by its whole address.
+fn ClientCore::read_link_rooms(self : ClientCore, name : String) -> Unit {
+  let store = self.link_rooms
+  let st = self.membership.canonicalize(name, fallback_ws=self.workspace)
+  if store.reading.get(st).is_some() {
+    store.again.set(st, true)
+    return
+  }
+  let ws = match rd_parts(st) {
+    Some((w, _)) => w
+    None => return
+  }
+  store.reads += 1L
+  let read = store.reads
+  // (the account, the station or its link let go of meanwhile: the read is nobody's)
+  let stands = fn() -> Bool { store.reading.get(st) == Some(read) }
+  let landed = fn() -> Unit {
+    if !stands() {
+      return
+    }
+    store.reading.remove(st)
+    if store.again.contains(st) {
+      store.again.remove(st)
+      self.link_rooms_moved(name)
+    }
+  }
+  store.reading.set(st, read)
+  let sent = self.station_get_k(name, "/link/rooms", "link rooms", fn(got : StationGot) -> Unit {
+    match got {
+      StationGot::Answered(status, answer) =>
+      if stands() {
+        if (status >= 200 && status < 300) || status == 404 {
+          store.fresh.set(st, true)
+          self.hold_link_rooms(st, ws, if status == 404 { [] } else { link_rooms_of(answer) })
+        } else if status == 401 || status == 403 {
+          self.hold_link_rooms(st, ws, [])
+        }
+      }
+      StationGot::NotAnswered(_) => ()
+    }
+    landed()
+  }, on_drop=landed)
+  if !sent {
+    store.reading.remove(st)
+    store.again.remove(st)
+  }
+}
+
+fn ClientCore::hold_link_rooms(self : ClientCore, st : String, ws : String, rooms : Array[LinkRoomSaid]) -> Unit {
+  let gen = self.auth.workspace_auth_gen(ws)
+  let same = match self.link_rooms.held.get(st) {
+    Some(was) => was.gen == gen && was.rooms == rooms
+    None => rooms.length() == 0
+  }
+  self.link_rooms.held.set(st, LinkRoomsHeld::{ rooms, gen })
+  if !same {
+    self.push_link_rooms(ws)
+  }
+}
+
+/// The topic shown: each station of the workspace that is reached and has not said it all is read. A station's link may
+/// be up before the workspace's list names it, so those linked are asked, not those listed.
+fn ClientCore::link_rooms_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
+  let ws = topic_text(topic, "workspace")
+  if ws.length() == 0 || !self.can_read_workspace(ws) {
+    return
+  }
+  let gen = self.auth.workspace_auth_gen(ws)
+  let linked = self.local_outbox.station_transports.keys()
+  linked.push(self.station)
+  for name in linked {
+    let st = self.membership.canonicalize(name, fallback_ws=self.workspace)
+    if !(rd_parts(st) is Some((of, _)) && of == ws) || !self.can_read_station_key(st, "chats:" + st) {
+      continue
+    }
+    let said = self.link_rooms.fresh.contains(st) && self.link_rooms.held.get(st) is Some(h) && h.gen == gen
+    if !said && self.link_rooms.reading.get(st).is_none() && self.station_transport_of(name).is_some() {
+      self.read_link_rooms(name)
+    }
+  }
+}
+
+/// What a station said may be old: its stream opened, or it told that its chats changed. Read where it shows, else as
+/// something shows it.
+fn ClientCore::link_rooms_moved(self : ClientCore, name : String) -> Unit {
+  let st = self.membership.canonicalize(name, fallback_ws=self.workspace)
+  self.link_rooms.fresh.remove(st)
+  match rd_parts(st) {
+    Some((ws, _)) if self.link_rooms_in_use(ws) => self.read_link_rooms(name)
+    _ => ()
+  }
+}
+
+/// The `linkRooms` topic: what every station of the workspace said in its authorization now.
+fn ClientCore::evaluate_link_rooms_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let ws = topic_text(topic, "workspace")
+  if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || ws.length() == 0 || !self.can_read_workspace(ws) {
+    return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  }
+  if !self.can_read_confirmed_key(ws, "workspace:" + ws) {
+    return Some(protocol::CoreEvent::Waiting(id))
+  }
+  let gen = self.auth.workspace_auth_gen(ws)
+  let said : Array[LinkRoomSaid] = []
+  for b in self.confirmed_station_briefs(ws) {
+    match self.link_rooms.held.get(b.address) {
+      Some(h) if h.gen == gen => { for r in h.rooms { said.push(r) } }
+      _ => ()
+    }
+  }
+  Some(protocol::CoreEvent::Value(id, present::as_shaped("LinkRoomsView", link_rooms_value(said)), None))
+}

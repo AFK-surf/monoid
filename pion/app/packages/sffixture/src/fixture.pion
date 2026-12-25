@@ -2620,6 +2620,9 @@ fn fixture_experimental(mode : String) -> collections::OrderedMap[String, Bool] 
   if fix_speech_plugins() {
     on.set("plugins", true)
   }
+  if ui::env("STILLFAIL_FILM_MONOID_LINK") == "1" {
+    on.set("monoidLink", true)
+  }
   on
 }
 

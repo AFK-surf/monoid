@@ -432,14 +432,15 @@ fn MachineLogins::probe_detail(self : MachineLogins, w : World, runtime : String
       if keyed || terminal_key(w,t,runtime).is_some() { keyed_login(runtime,label,["env"]) } else { as_is }
     }
     let args : Array[String] = ["env","-u","CLAUDE_CONFIG_DIR","-u","ANTHROPIC_API_KEY","-u","ANTHROPIC_AUTH_TOKEN","-u","CLAUDE_CODE_OAUTH_TOKEN","PATH=" + path]
+    let agent_env = agent_env_at(self.data)
     for kv in station_drivers::claude_privacy_env() {
-      if env_of(w, kv.0).is_none() { args.push(kv.0 + "=" + kv.1) }
+      if env_of(w, kv.0).is_none() && station_drivers::env_get(agent_env, kv.0).is_none() { args.push(kv.0 + "=" + kv.1) }
     }
     args.push(desktop.unwrap_or("claude"))
     args.push("auth")
     args.push("status")
     // (signed out, it exits 1, still saying so)
-    match command_said(w,t,args,CLI_MS) {
+    match account_command(w,t,self.data,args,CLI_MS,any_exit=true) {
       Ok(text) => match base_codec::json_parse(text) {
         Ok(j) => {
           if !jtrue(j,"loggedIn") { return or_key((false, machine_login_json(runtime, true, false, None, None, false, words.tr("station.machine.signedOut",[("name",label)])))) }
@@ -468,7 +469,7 @@ fn MachineLogins::probe_detail(self : MachineLogins, w : World, runtime : String
     let keyed = terminal_key(w,t,runtime).is_some()
     let args : Array[String] = ["env","-u","OPENAI_API_KEY","-u","CODEX_API_KEY","CODEX_HOME=" + codex,"PATH=" + path]
     for a in codex_status_argv(desktop,windows()) { args.push(a) }
-    match command(w,t,args,CLI_MS) {
+    match account_command(w,t,self.data,args,CLI_MS) {
       Ok(text) => {
         let said = station_common::ascii_lower(text)
         // (one of a key, "Logged in using an API key" in an older one, is no sign-in: the terminal's key says it)

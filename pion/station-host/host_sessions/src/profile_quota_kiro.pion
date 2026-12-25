@@ -267,7 +267,7 @@ fn refresh_via_kiro_cli(
   env_set.set("KIRO_NO_AUTO_UPDATE", "1")
   env_set.set("KIRO_DISABLE_TELEMETRY", "1")
   let unset : Array[String] = []
-  match apply_pool_egress_to_env_map(w, data, profile_id, share_id, env_set, pool_borrowed=pool_borrowed, env_unset=Some(unset)) {
+  match account_child_env(w, data, profile_id, env_set, unset, scrubbed=station_drivers::kiro_scrubbed(), share_id=share_id, pool_borrowed=pool_borrowed) {
     Ok(_) => ()
     Err(_) => return (false, false)
   }

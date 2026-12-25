@@ -472,6 +472,12 @@ pub fn unlisted_station_name(id : String, lang : String) -> String {
   if id == "" { "" } else { i18n::tr(lang, "core-logic.activity.remote.another") }
 }
 
+/// `unlisted_station_name` where one of several is decided on (trusted, let go of, given a password): with the start of its
+/// id, which tells it from another as unnamed.
+pub fn unlisted_station_told(id : String, lang : String) -> String {
+  if id == "" { "" } else { unlisted_station_name(id, lang) + " (" + (if id.length() > 6 { id.slice(0, 6) } else { id }) + ")" }
+}
+
 /// The station a copy's host is, by name, else as another station, never by its id ("": not a copy).
 fn ps_copy_host(p : base_codec::Json, by_id : Array[StationInfo], lang : String) -> String {
   let host = match cj_string(cj_at(p, "share"), "host") { Some(h) => h; None => return "" }

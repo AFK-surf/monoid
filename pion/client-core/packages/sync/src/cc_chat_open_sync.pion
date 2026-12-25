@@ -420,6 +420,7 @@ pub fn ClientCore::close_chat_open_slot(self : ClientCore, station : String, thr
     Some(s) => {
       s.cancel_all()
       self.sync_page_waiting_hook(station)
+      self.inbox_carry_resume()
     }
     None => ()
   }
@@ -871,6 +872,7 @@ fn ClientCore::schedule_chat_open_cold(self : ClientCore, st : String, th : Int,
     // NEVER leave `cold_req` deadlocked on `Waiting` (`P1-1`).
     cur.cold_req = 0L
     cur.cold_cancel = None
+    self.inbox_carry_resume()
     let auth_still_same = self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st)
     if ok && auth_still_same {
       cur.cancel_retry()
