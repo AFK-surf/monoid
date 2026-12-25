@@ -242,15 +242,40 @@ fn chat_stuck_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
           settings::decision_foot_node(f, act, own)
         }, loc=loc)
       }
+      let lead = fn(l : view::View) {
+        l.pick(fn() {
+          let is_quota_wait = match m() {
+            Some(n) => n.notice_continue_session != "" && n.notice_retry_session != ""
+            Option::None => false
+          }
+          match sw_of() {
+            Some(sw) if sw.reason == "auth" => ("key", 2)
+            Some(sw) if sw.reason == "rate_limit" || sw.reason == "limit" => ("quota", 1)
+            _ => if is_quota_wait || refills() is Some(_) { ("quota", 1) } else { ("exclamation-triangle", 3) }
+          }
+        }, fn(slot, spec) {
+          let (icon, tone) = spec
+          let tint = fn() {
+            if tone == 1 {
+              sf::theme().p.warn_ink
+            } else if tone == 3 {
+              sf::theme().p.red
+            } else {
+              sf::theme().p.muted
+            }
+          }
+          pb_invar_icon_node(slot, icon, 15.0, .By(tint)) |> ignore
+        }, loc=loc)
+      }
       let note = fn() { if long() { outlook.get() } else { detail() } }
       if dismisses {
-        settings::decision_card_node(room, title, note, acts_shown, foot, more=more, dismiss=(fn() { sf::t("web-main.chat.switchStation.dismiss") }, fn() { false }, fn() { false }, fn() {
+        settings::decision_card_node(room, title, note, acts_shown, foot, lead=lead, more=more, dismiss=(fn() { sf::t("web-main.chat.switchStation.dismiss") }, fn() { false }, fn() { false }, fn() {
           if !here_moving_refused(here) {
             dismiss()
           }
         }))
       } else {
-        settings::decision_card_node(room, title, note, acts_shown, foot, more=more)
+        settings::decision_card_node(room, title, note, acts_shown, foot, lead=lead, more=more)
       }
     }, loc=loc)
     |> ignore

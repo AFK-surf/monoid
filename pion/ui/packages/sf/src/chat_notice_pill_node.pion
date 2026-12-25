@@ -197,7 +197,7 @@ pub fn notice_pill_node(parent : view::View, label : () -> String, open : () -> 
 
   // (made in Comma's look: comma_ui's notice pill, its ground, corner, pad, outline while open, cursor and ring its own)
   let comma = comma_look_set.untracked()
-  let ink = fn() -> ui::Color { if failed() { ui::Color::Danger } else if comma_look() { .Muted } else { .Fg } }
+  let ink = fn() -> ui::Color { if comma_look() { .Muted } else { .Fg } }
   let column = fn() { open() || below() }
   let body = fn(p : view::View) {
     // (at a chat's list's foot, what it opens to seen as it opens, the list following its foot, never left under the

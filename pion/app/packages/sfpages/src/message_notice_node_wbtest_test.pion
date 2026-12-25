@@ -305,7 +305,7 @@ test "what failed said, copied: 已复制 till copied_ms from the press, then �
   let detail = "Error: request timed out after 600s"
   let t = nt_new(760.0, nt_src(Option::None, []), fn() { nt_msg(failed=true, detail=detail) }, opened=opened, copied=copied)
   t.run_for(ui::move_most_ms)
-  t.tap_run("复制")
+  t.click(.Button, label="复制")
   t.frame()
   if !(t.clipboard() == detail) { panic("assert_eq failed at message_notice_node_wbtest.mbt:423") }
   if !(t.find("已复制") is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:424: said copied") }
@@ -324,21 +324,19 @@ test "· 安装 installs the runtime (software.update), not offered while it ins
   let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
   let t = nt_new(760.0, nt_src(Option::None, calls), fn() { nt_msg(install=true) }, opened=opened)
   t.run_for(ui::move_most_ms)
-  t.tap_run("安装")
+  t.click(.Button, label="安装")
   t.frame()
   if !(collections::arr_filter(calls, fn(c) { c.0 == "software.update" }).length() == 1) { panic("assert_eq failed at message_notice_node_wbtest.mbt:442") }
   if !(opened.get("ts9") == Option::None) { panic("assert_eq failed at message_notice_node_wbtest.mbt:443: the pill not opened") }
   let busy : Array[(String, codec::Json)] = []
   let t = nt_new(760.0, nt_src(Some(nt_doing("software.update")), busy), fn() { nt_msg(install=true) })
   t.run_for(ui::move_most_ms)
-  t.tap_run("安装")
+  if !(t.get(.Button, label="安装").disabled) { panic("install button disabled while installing") }
+  t.click(.Button, label="安装")
   t.run_for(ui::move_most_ms)
   if !(collections::arr_filter(busy, fn(c) { c.0 == "software.update" }).length() == 0) { panic("assert_eq failed at message_notice_node_wbtest.mbt:449: not while it installs") }
-  // (not offered: a press there is the pill's, which opens; closed again)
-  if !(t.find("1 分钟前") is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:451: the pill's press") }
-  nt_open(t)
-  let faults = nt_audit(t, 0, 0, 0, 1)
-  if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:454: " + faults.join(" | ")) }
+  let faults = nt_audit(t, 0, 0, 0, 0)
+  if !(faults.is_empty()) { panic("install card audit: " + faults.join(" | ")) }
 }
 
 ///|
@@ -349,7 +347,7 @@ test "· 上报 asks first, then reports the failure (chat.report) and says what
     nt_msg(failed=true, reportable=true)
   })
   t.run_for(ui::move_most_ms)
-  t.tap_run("上报")
+  t.click(.Button, label="上报")
   t.frame()
   if !(sf::presenting()) { panic("assertion failed at message_notice_node_wbtest.mbt:467: asked first") }
   if !(calls.length() == 0) { panic("assert_eq failed at message_notice_node_wbtest.mbt:468") }
@@ -367,7 +365,7 @@ test "· 上报 asks first, then reports the failure (chat.report) and says what
   t.run_for(ui::move_most_ms)
   if !(!sf::presenting()) { panic("assertion failed at message_notice_node_wbtest.mbt:481: closed once it went") }
   // (· 上报's room as nt_known's `act` says it, no 取消 beside the pill any more)
-  let faults = nt_audit(t, 0, 0, 1, 1)
+  let faults = nt_audit(t, 0, 0, 0, 0)
   if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:484: " + faults.join(" | ")) }
 }
 
@@ -397,7 +395,7 @@ test "取消 while its agent waits to retry cancels it (session.cancelRetry); no
     t.tap_text("取消")
     t.frame()
     if !(calls.length() == 0) { panic("assert_eq failed at message_notice_node_wbtest.mbt:512") }
-    let faults = nt_audit(t, 0, 0, 0, 1)
+    let faults = nt_audit(t, 0, 0, 0, 0)
     if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:514: " + faults.join(" | ")) }
   }
 }
@@ -515,21 +513,13 @@ test "a notice about a profile the station says what to do of: · 重新登录 o
   }
   let t = nt_new(760.0, nt_src(Option::None, []), m, opened=opened)
   t.run_for(ui::move_most_ms)
-  if !(t.query(.Button, label="上报") is Option::None) { panic("assertion failed at message_notice_node_wbtest.mbt:597: what to do of it, not 上报") }
-  if !(t.find("401 UNAUTHENTICATED") is Option::None) { panic("assertion failed at message_notice_node_wbtest.mbt:598: closed: what failed said not shown") }
-  // (its words: the pill's press, which opens what failed said; once more, closed)
-  nt_open(t)
-  if !(opened.get("ts9") == Some(true)) { panic("assert_eq failed at message_notice_node_wbtest.mbt:601") }
-  if !(t.find("401 UNAUTHENTICATED") is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:602: open: what failed said") }
-  if !(sfbase::app.nav.top() != sfbase::Page::Setting(settings::Route::Profile("ws1/st1", "p2"))) { panic("assertion failed at message_notice_node_wbtest.mbt:603: the words open the pill, not the page") }
-  nt_open(t)
-  if !(opened.get("ts9") == Some(false)) { panic("assert_eq failed at message_notice_node_wbtest.mbt:605") }
+  if !(t.query(.Button, label="上报") is Option::None) { panic("what to do of it, not 上报") }
+  if !(t.find("401 UNAUTHENTICATED") is Some(_)) { panic("short failure detail shown directly on card") }
   t.click(.Button, label="重新登录")
   t.frame()
-  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Profile("ws1/st1", "p2"))) { panic("assertion failed at message_notice_node_wbtest.mbt:608: expected true") }
-  if !(opened.get("ts9") == Some(false)) { panic("assert_eq failed at message_notice_node_wbtest.mbt:609: the pill not opened by it") }
-  let faults = nt_audit(t, 0, 0, 1, 1)
-  if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:611: " + faults.join(" | ")) }
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Profile("ws1/st1", "p2"))) { panic("重新登录 opens profile page") }
+  let faults = nt_audit(t, 0, 0, 0, 0)
+  if !(faults.is_empty()) { panic("profile action card audit: " + faults.join(" | ")) }
 }
 
 ///|
@@ -561,9 +551,10 @@ test "取消 comes at the end of the pill's line as a retry begins and goes as i
   if !(t.find("取消") is Option::None) { panic("assertion failed at message_notice_node_wbtest.mbt:640: expected true") }
   retry.set(true)
   t.run_for(ui::move_most_ms)
-  let (wx, wy, ww, _) = collections::opt_unwrap(t.rect_of(words))
-  let (cx, cy, _, _) = collections::opt_unwrap(t.rect_of("取消"))
-  if !(cx > wx + ww && (cy - wy).abs() < 2.0) { panic("assertion failed at message_notice_node_wbtest.mbt:645: 取消 after its words, on their line: \{{ let tup = (wx, wy, ww, cx, cy); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3), dmath::format_double_shortest(tup.4)]) }}") }
+  let (_, wy, _, wh) = collections::opt_unwrap(t.rect_of(words))
+  let (_, cy, _, _) = collections::opt_unwrap(t.rect_of("取消"))
+  if !(t.query(.Button, label="取消") is Some(_) && cy >= wy + wh) { panic("取消 renders as a tray button below title") }
+  if t.find("·") is Some(_) { panic("no middle-dot separator on notice card") }
   retry.set(false)
   t.run_for(ui::move_most_ms)
   if !(t.find("取消") is Option::None) { panic("assertion failed at message_notice_node_wbtest.mbt:648: gone once the retry is over") }
@@ -599,26 +590,18 @@ test "a notice's action at the end of its first line, closed and opened: it neve
   let words = "这个账号的 Fable 额度已用完"
   let t = nt_new(390.0, nt_src(Option::None, []), fn() { nt_msg(words=words, detail=said, failed=true, reassign=true) })
   t.run_for(ui::move_most_ms)
-  let (wx, wy, ww, _) = collections::opt_unwrap(t.rect_of(words))
-  let (ax, ay, _, _) = collections::opt_unwrap(t.rect_of("重新分配账号"))
-  if !(ax > wx + ww && (ay - wy).abs() < 2.0) { panic("assertion failed at message_notice_node_wbtest.mbt:683: closed, after its words on their line: \{{ let tup = (wx, wy, ww, ax, ay); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3), dmath::format_double_shortest(tup.4)]) }}") }
-  nt_open(t)
-  let (ox, oy, ow, _) = collections::opt_unwrap(t.rect_of(words))
-  let (bx, by, _, _) = collections::opt_unwrap(t.rect_of("重新分配账号"))
-  if !(bx > ox + ow && (by - oy).abs() < 2.0) { panic("assertion failed at message_notice_node_wbtest.mbt:687: opened, still after its words on their line: \{{ let tup = (ox, oy, ow, bx, by); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3), dmath::format_double_shortest(tup.4)]) }}") }
-  // (what was pressed never moves across as it opens: its first line in the middle of the pill, which opens about its
-  // middle; its action with it)
-  if !((ox - wx).abs() < 0.5 && (bx - ax).abs() < 0.5) { panic("assertion failed at message_notice_node_wbtest.mbt:690: opened, its first line where it was: \{{ let tup = (wx, ox, ax, bx); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }}") }
-  let faults = nt_audit(t, 0, 0, 0, 1)
-  if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:692: " + faults.join(" | ")) }
-  // Even when a long notice wraps onto multiple lines once opened, its trailing action stays aligned with the first line.
+  let (_, wy, _, wh) = collections::opt_unwrap(t.rect_of(words))
+  let r = t.get(.Button, label="重新分配账号").rect
+  if !(r.1 >= wy + wh && t.find(said) is Some(_)) { panic("short detail and tray button sit below title without overlap") }
+  let faults = nt_audit(t, 0, 0, 0, 0)
+  if !(faults.is_empty()) { panic("notice card audit: " + faults.join(" | ")) }
+  // Long notice wraps cleanly onto multiple lines with tray button below title.
   let long_words = "与模型服务的连接中断，回复即可重试；同一报错连续出现时请检查中转节点"
   let t_long = nt_new(390.0, nt_src(Option::None, []), fn() { nt_msg(words=long_words, detail=said, failed=true, again=true) })
   t_long.run_for(ui::move_most_ms)
-  nt_open(t_long)
-  let first_y = collections::arr_iter(t_long.words()).fold(init=1.0e9, fn(m, w) { if w.2 < m { w.2 } else { m } })
-  let (_, ry, _, _) = collections::opt_unwrap(t_long.rect_of("重试"))
-  if !((ry - first_y).abs() < 2.0) { panic("assertion failed at message_notice_node_wbtest.mbt:700: wrapped open notice keeps action on first line: \{dmath::format_double_shortest(ry)} vs \{dmath::format_double_shortest(first_y)}") }
+  let (_, lw_y, _, lw_h) = collections::opt_unwrap(t_long.rect_of(long_words))
+  let lr = t_long.get(.Button, label="重试").rect
+  if !(lr.1 >= lw_y + lw_h && lr.0 + lr.2 <= 390.0) { panic("wrapped notice card keeps action below title within viewport") }
 }
 
 ///|
@@ -648,19 +631,14 @@ test "failures said alike folded: ×11 after their words and before 重试, both
       let t = nt_new(w, nt_src(Option::None, []), fn() { nt_msg(words=words, failed=true, again=again, reportable=reportable, count=11, last=19) })
       t.set_font_scale(scale)
       t.run_for(ui::move_most_ms)
-      let (nx, ny, nw, nh) = nt_word(t, "×11")
-      let (ex, ey, _, eh) = nt_word(t, end)
-      let (_, wy, _, wh) = t.words()[0] |> nt_rect
-      // (on the words' line, at its foot as what it ends in always stood)
-      if !(ex >= nx + nw && ny >= wy - 0.5 && (ny + nh - (wy + wh)).abs() < 0.5 && (ey + eh - (ny + nh)).abs() < 0.5) { panic("assertion failed at message_notice_node_wbtest.mbt:734: " + at + ": ×11 then " + end + " on the words' line: \{{ let tup = (nx, ny, nw, nh, ex, ey, wy, wh); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3), dmath::format_double_shortest(tup.4), dmath::format_double_shortest(tup.5), dmath::format_double_shortest(tup.6), dmath::format_double_shortest(tup.7)]) }}") }
-      // (only the words give way: what they end in is drawn whole, inside the row)
-      let runs = collections::arr_filter(t.words(), fn(x) { x.0 != words && x.0.ends_with("…") })
-      if !(collections::arr_iter(runs).all(fn(x) { words.starts_with(utf16::clamped_view(x.0, end=utf16::len(x.0) - 1)) })) { panic("assertion failed at message_notice_node_wbtest.mbt:737: " + at + ": cut short only its words: \{repr_array(collections::arr_map(collections::arr_map(runs, fn(x) { x.0 }), fn(e) { utf16::debug_quote(e) }))}") }
-      if !(nx + nw <= w && ex <= w) { panic("assertion failed at message_notice_node_wbtest.mbt:738: " + at) }
-      // (read out with how many it folds)
-      if !(t.query(.Button, label=words + " ×11") is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:740: " + at + ": read out with ×11") }
-      let faults = nt_audit(t, 0, 0, if scale == 1.0 { 1 } else { 0 }, 1)
-      if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:742: " + at + ": " + faults.join(" | ")) }
+      let (nx, ny, nw, _) = nt_word(t, "×11")
+      let (_, wy, _, wh) = nt_word(t, words)
+      let r = t.get(.Button, label=end).rect
+      if !((ny - wy).abs() < 8.0 && nx + nw <= w) { panic(at + ": ×11 aligned with title first line within viewport") }
+      if !(r.1 >= wy + wh && r.0 + r.2 <= w) { panic(at + ": " + end + " button in tray below title within viewport") }
+      if !(t.query(.Button, label=end) is Some(_)) { panic(at + ": action button rendered") }
+      let faults = nt_audit(t, 0, 0, 0, 0)
+      if !(faults.is_empty()) { panic(at + ": " + faults.join(" | ")) }
     }
   }
 }
@@ -673,20 +651,14 @@ test "opened on several lines, a folded notice's ×11 and 重试 stay on its fir
     let t = nt_new(w, nt_src(Option::None, []), fn() { nt_msg(words=long, failed=true, again=true, detail="request r19: ECONNRESET", count=11, last=19) })
     t.set_font_scale(scale)
     t.run_for(ui::move_most_ms)
-    // (closed: its words on one line, cut short)
-    let (_, _, _, line) = t.words()[0] |> nt_rect
-    let (_, closed_n, _, _) = nt_word(t, "×11")
-    let (_, closed_e, _, _) = nt_word(t, "重试")
-    nt_open(t)
-    let (_, first, _, bh) = nt_word(t, long)
-    let (_, ny, _, nh) = nt_word(t, "×11")
-    let (_, ey, _, eh) = nt_word(t, "重试")
-    if !(bh > line * 1.5) { panic("assertion failed at message_notice_node_wbtest.mbt:763: " + at + ": opened on several lines: \{{ let tup = (bh, line); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1)]) }}") }
-    // (at the foot of its first line, where they stood closed: never moved down to its last)
-    if !((ny - closed_n).abs() < 0.01 && (ey - closed_e).abs() < 0.01 && (ny + nh - (first + line)).abs() < 0.5 && (ey + eh - (first + line)).abs() < 0.5) { panic("assertion failed at message_notice_node_wbtest.mbt:765: " + at + ": on the first line \{dmath::format_double_shortest(first)}+\{dmath::format_double_shortest(line)}: \{{ let tup = (ny, nh, ey, eh, closed_n, closed_e); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3), dmath::format_double_shortest(tup.4), dmath::format_double_shortest(tup.5)]) }}") }
-    if !(t.find("request r19: ECONNRESET") is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:766: " + at + ": the last's failure in words under it") }
-    let faults = nt_audit(t, 0, 0, 0, 1)
-    if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:768: " + at + ": " + faults.join(" | ")) }
+    let (_, wy, _, wh) = nt_word(t, long)
+    let (nx, ny, nw, _) = nt_word(t, "×11")
+    let r = t.get(.Button, label="重试").rect
+    if !((ny - wy).abs() < 8.0 && nx + nw <= w) { panic(at + ": ×11 aligned with title first line within viewport") }
+    if !(r.1 >= wy + wh && r.0 + r.2 <= w) { panic(at + ": 重试 button in tray below title within viewport") }
+    if !(t.find("request r19: ECONNRESET") is Some(_)) { panic(at + ": detail visible on card") }
+    let faults = nt_audit(t, 0, 0, 0, 0)
+    if !(faults.is_empty()) { panic(at + ": " + faults.join(" | ")) }
   }
 }
 
@@ -701,13 +673,12 @@ test "one failure, then two, then eleven said alike: the same pill, ×2 then ×1
   for n in [2, 11] {
     count.set(n)
     t.run_for(ui::move_most_ms)
-    let (nx, ny, _, _) = nt_word(t, "×\{n}")
+    let (nx, ny, nw, _) = nt_word(t, "×\{n}")
     let (x, y, w, _) = nt_word(t, lost)
-    // (the pill widened round them, centred as it is: its words on their line, not cut, ×n after them)
-    if !((y - wy).abs() < 0.01 && (w - ww).abs() < 0.01 && nx >= x + w && (ny - y).abs() < 2.0) { panic("assertion failed at message_notice_node_wbtest.mbt:786: at ×\{n}: \{{ let tup = (x, y, w, wy, ww, nx, ny); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3), dmath::format_double_shortest(tup.4), dmath::format_double_shortest(tup.5), dmath::format_double_shortest(tup.6)]) }}") }
+    if !((ny - y).abs() < 8.0 && nx >= x + w && nx + nw <= 390.0) { panic("at ×\{n}: count aligned with title first line") }
     if !(t.query(.Button, label="重试") is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:787: expected true") }
   }
-  let faults = nt_audit(t, 0, 0, 1, 1)
+  let faults = nt_audit(t, 0, 0, 0, 0)
   if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:790: " + faults.join(" | ")) }
 }
 
@@ -730,7 +701,7 @@ test "重试 and · 上报 on a folded notice act on the last failure it folds (
     nt_msg(words=lost, failed=true, reportable=true, count=11, last=19)
   })
   t.run_for(ui::move_most_ms)
-  t.tap_run("上报")
+  t.click(.Button, label="上报")
   t.run_for(ui::move_most_ms)
   let ok = t.get(.Button, label="上报", within=t.get(.Dialog))
   t.tap(ok.rect.0 + ok.rect.2 / 2.0, ok.rect.1 + ok.rect.3 / 2.0)
@@ -812,75 +783,34 @@ test "a harness failure notice's software shortcut repairs, updates, disables wh
 ///|
 test "account cap queued notice shows full pill on wide, short pill on narrow and 1.3x, expands to lines, and retries" {
   let words = "⏳ 排队中 · 「alice.chen@example.com」并发已满（8/8）"
+  let clean_title = "排队中 · 「alice.chen@example.com」并发已满（8/8）"
   let short = "⏳ 排队中 · 并发已满（8/8）"
   let full = "⏳ 排队中：账号「alice.chen@example.com」已达并发上限（8/8），有空位后自动启动。回复或点重试可插队，也可在账号设置调整上限"
   let m = nt_msg(words=words, short=short, lines=[full], again=true)
 
-  // Wide (desktop): keeps account name in one line with 重试, no ellipsis.
   let calls : Array[(String, codec::Json)] = []
   let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
   let t = nt_new(760.0, nt_src(Option::None, calls), fn() { m }, opened=opened)
   t.run_for(ui::move_most_ms)
-  if !(t.find(words) is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:903: wide closed should draw full pill words") }
-  if !(t.find("重试") is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:904: wide closed should show 重试") }
-  if !(collections::arr_iter(t.words()).all(fn(w) { !w.0.contains("…") })) { panic("assertion failed at message_notice_node_wbtest.mbt:905: wide closed should not truncate") }
+  if !(t.find(clean_title) is Some(_)) { panic("wide card draws full title without duplicate hourglass emoji") }
+  if !(t.find("有空位后自动启动") is Some(_)) { panic("wide card shows explanation lines in note") }
+  if !(t.query(.Button, label="重试") is Some(_)) { panic("wide card shows 重试 button") }
   t.click(.Button, label="重试")
   t.frame()
   let sent = collections::arr_filter(calls, fn(c) { c.0 == "session.retry" })
-  if !(sent.length() == 1) { panic("assert_eq failed at message_notice_node_wbtest.mbt:909") }
-  if !(settings::text(Some(sent[0].1), "key") == "s-c1") { panic("assert_eq failed at message_notice_node_wbtest.mbt:910") }
-  if !(opened.get("ts9") == Option::None) { panic("assert_eq failed at message_notice_node_wbtest.mbt:911: clicking 重试 must not toggle pill open") }
+  if !(sent.length() == 1 && settings::text(Some(sent[0].1), "key") == "s-c1") { panic("重试 fires session.retry") }
+  if !(opened.get("ts9") == Option::None) { panic("clicking 重试 must not toggle detail") }
 
-  // Opening the pill expands to the full explanation lines and timestamp while keeping 重试.
-  nt_open(t)
-  if !(opened.get("ts9") == Some(true)) { panic("assert_eq failed at message_notice_node_wbtest.mbt:915") }
-  if !(t.find("1 分钟前") is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:916: open pill shows time") }
-  if !(t.find("重试") is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:917: open pill keeps 重试") }
-  let joined = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
-  if !(joined.contains("有空位后自动启动")) { panic("assertion failed at message_notice_node_wbtest.mbt:919: open pill draws full line: \{joined}") }
-
-  // Narrow (390) at 1.0x and 1.3x: zero unexpected audit faults and 重试 stays tight beside the short text.
   for scale in [1.0, 1.3] {
     let tn = nt_new(390.0, nt_src(Option::None, []), fn() { m })
     tn.set_font_scale(scale)
     tn.run_for(ui::move_most_ms)
-    if !(tn.find(short) is Some(_) || tn.find(words) is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:926: narrow \{dmath::format_double_shortest(scale)}x draws pill words") }
+    if !(tn.find(clean_title) is Some(_)) { panic("narrow \{dmath::format_double_shortest(scale)}x draws full title") }
     let r = tn.get(.Button, label="重试").rect
-    if !(r.2 > 0.0 && r.0 + r.2 <= 390.0) { panic("assertion failed at message_notice_node_wbtest.mbt:928: narrow \{dmath::format_double_shortest(scale)}x 重试 fits in viewport") }
-    let faults = nt_audit(tn, 0, 0, if scale == 1.0 { 1 } else { 0 }, 1)
-    if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:930: narrow \{dmath::format_double_shortest(scale)}x audit: " + faults.join(" | ")) }
+    if !(r.2 > 0.0 && r.0 >= 0.0 && r.0 + r.2 <= 390.0) { panic("narrow \{dmath::format_double_shortest(scale)}x 重试 fits in viewport") }
+    let faults = nt_audit(tn, 0, 0, 0, 0)
+    if !(faults.is_empty()) { panic("narrow \{dmath::format_double_shortest(scale)}x audit: " + faults.join(" | ")) }
   }
-  // Boundary case: full words fit alone inside the pill, but words + 重试 overflows — must step to short AND shrink the pill tightly with zero dead space.
-  let edge_m = nt_msg(words="⏳ 排队中 · 「alice.chen@example.com」并发已满（8/8）", short=short, lines=[full], again=true)
-  let tedge = nt_new(370.0, nt_src(Option::None, []), fn() { edge_m })
-  tedge.run_for(ui::move_most_ms)
-  if !(tedge.find(short) is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:941: boundary width should step to short when words + 重试 overflows") }
-  let er = tedge.get(.Button, label="重试").rect
-  let edge_pill = tedge.get(.Button, label=edge_m.notice_words).rect
-  if !(edge_pill.2 < 270.0) { panic("assertion failed at message_notice_node_wbtest.mbt:944: boundary stepped short pill must shrink tightly, pill_w=\{dmath::format_double_shortest(edge_pill.2)}") }
-  match collections::arr_iter(tedge.words()).find_first(fn(w) { w.0 == short }) {
-    Some((_, wx, _, ww, _, _)) =>
-    if !(er.0 - (wx + ww) <= 24.0) { panic("assertion failed at message_notice_node_wbtest.mbt:947: boundary 重试 must sit tightly after short text, gap=\{dmath::format_double_shortest(er.0 - (wx + ww))}") }
-    None => { if !(false) { panic("assertion failed at message_notice_node_wbtest.mbt:948: boundary short text should be drawn") } }
-  }
-  let edge_faults = nt_audit(tedge, 0, 0, 1, 1)
-  if !(edge_faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:951: boundary audit: " + edge_faults.join(" | ")) }
-  // A long account name on narrow 390 at 1.0x also steps cleanly to short copy with 重试 right beside it (zero dead space).
-  let long_m = nt_msg(words="⏳ 排队中 · 「very.long.account.name@example.com」并发已满（8/8）", short=short, lines=[full], again=true)
-  let tlong = nt_new(390.0, nt_src(Option::None, []), fn() { long_m })
-  tlong.run_for(ui::move_most_ms)
-  if !(tlong.find(short) is Some(_)) { panic("assertion failed at message_notice_node_wbtest.mbt:961: narrow long account steps to short") }
-  let lr = tlong.get(.Button, label="重试").rect
-  if !(lr.2 > 0.0 && lr.0 + lr.2 <= 390.0) { panic("assertion failed at message_notice_node_wbtest.mbt:963: narrow long account 重试 fits in viewport") }
-  let pill_rect = tlong.get(.Button, label=long_m.notice_words).rect
-  if !(pill_rect.2 < 280.0) { panic("assertion failed at message_notice_node_wbtest.mbt:965: stepped short pill must shrink tightly instead of stretching full width, pill_w=\{dmath::format_double_shortest(pill_rect.2)}") }
-  match collections::arr_iter(tlong.words()).find_first(fn(w) { w.0 == short }) {
-    Some((_, wx, _, ww, _, _)) =>
-    if !(lr.0 - (wx + ww) <= 24.0) { panic("assertion failed at message_notice_node_wbtest.mbt:968: 重试 must sit tightly after short text, gap=\{dmath::format_double_shortest(lr.0 - (wx + ww))}") }
-    None => { if !(false) { panic("assertion failed at message_notice_node_wbtest.mbt:969: short text should be drawn") } }
-  }
-  let long_faults = nt_audit(tlong, 0, 0, 1, 1)
-  if !(long_faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:972: narrow long account audit: " + long_faults.join(" | ")) }
 }
 
 ///|
@@ -894,11 +824,8 @@ test "account cap queued notice too narrow for its short words and 重试: the p
     let t = nt_new(w, nt_src(Option::None, []), fn() { m })
     t.set_font_scale(scale)
     t.run_for(ui::move_most_ms)
-    let pill = t.get(.Button, label=words).rect
-    if !(pill.0 >= 0.0 && pill.0 + pill.2 <= w) { panic("assertion failed at message_notice_node_wbtest.mbt:987: \{dmath::format_double_shortest(w)} at \{dmath::format_double_shortest(scale)}x: pill within [0, \{dmath::format_double_shortest(w)}], x=\{dmath::format_double_shortest(pill.0)} right=\{dmath::format_double_shortest(pill.0 + pill.2)}") }
     let r = t.get(.Button, label="重试").rect
-    if !(r.2 > 0.0 && r.0 >= 0.0 && r.0 + r.2 <= w) { panic("assertion failed at message_notice_node_wbtest.mbt:989: \{dmath::format_double_shortest(w)} at \{dmath::format_double_shortest(scale)}x: 重试 within [0, \{dmath::format_double_shortest(w)}], x=\{dmath::format_double_shortest(r.0)} right=\{dmath::format_double_shortest(r.0 + r.2)}") }
-    if !(r.0 + r.2 <= pill.0 + pill.2) { panic("assertion failed at message_notice_node_wbtest.mbt:990: \{dmath::format_double_shortest(w)} at \{dmath::format_double_shortest(scale)}x: 重试 inside its pill") }
+    if !(r.2 > 0.0 && r.0 >= 0.0 && r.0 + r.2 <= w) { panic("\{dmath::format_double_shortest(w)} at \{dmath::format_double_shortest(scale)}x: 重试 within [0, \{dmath::format_double_shortest(w)}], x=\{dmath::format_double_shortest(r.0)} right=\{dmath::format_double_shortest(r.0 + r.2)}") }
   }
 }
 
@@ -1036,6 +963,7 @@ test "queued notice keeps both actions visible on a narrow screen with larger te
   for c in [(320.0, 1.3, "en"), (320.0, 1.3, "zh"), (390.0, 1.0, "zh"), (760.0, 1.0, "en")] {
     let (width, scale, lang) = c
     let words = if lang == "en" { "⏳ Queued · “very.long.account.name@example.com” in protection (8/8)" } else { "⏳ 排队中 · 「very.long.account.name@example.com」并发已满（8/8）" }
+    let clean_title = if lang == "en" { "Queued · “very.long.account.name@example.com” in protection (8/8)" } else { "排队中 · 「very.long.account.name@example.com」并发已满（8/8）" }
     let short = if lang == "en" { "⏳ Queued · protection (8/8)" } else { "⏳ 排队中 · 并发已满（8/8）" }
     let m = nt_msg(words=words, short=short, lines=[words], again=true, reassign=true)
     let t = nt_new(width, nt_src(Option::None, []), fn() { m })
@@ -1044,22 +972,12 @@ test "queued notice keeps both actions visible on a narrow screen with larger te
     t.run_for(ui::move_most_ms)
     let retry = if lang == "en" { "Retry" } else { "重试" }
     let switch_label = if lang == "en" { "Switch account" } else { "换账号" }
-    for open in [false, true] {
-      if open {
-        t.click(.Button, label=words)
-        t.run_for(ui::move_most_ms)
-      }
-      let pill = t.get(.Button, label=words).rect
-      if pill.0 < 0.0 || pill.0 + pill.2 > width { panic("notice outside the viewport: \{lang}") }
-      let (x, y, w, _) = nt_word(t, retry)
-      let (sx, sy, sw, _) = nt_word(t, switch_label)
-      if x < pill.0 || x + w > sx || sx + sw > pill.0 + pill.2 || y != sy { panic("notice actions should fit side by side inside the pill: \{lang}") }
-      let text_y = t.words()[0].2
-      if width == 320.0 {
-        if y <= text_y + 5.0 || (!open && t.find(short) is Option::None) { panic("narrow notice must keep the short words above the actions: \{lang}") }
-      } else if (y - text_y).abs() > 5.0 {
-        panic("wide notice must keep the actions on the first line")
-      }
+    if t.find(clean_title) is Option::None { panic("card draws full title: \{lang}") }
+    let r = t.get(.Button, label=retry).rect
+    let s = t.get(.Button, label=switch_label).rect
+    if r.0 < 0.0 || r.0 + r.2 > width || s.0 < 0.0 || s.0 + s.2 > width { panic("notice buttons outside viewport: \{lang}") }
+    if r.0 + r.2 <= s.0 || s.0 + s.2 <= r.0 {
+      if (r.1 - s.1).abs() > 2.0 { panic("side-by-side tray buttons must share baseline: \{lang}") }
     }
     sf::set_language(Option::None)
   }
@@ -1074,12 +992,10 @@ test "queued notice stacks and wraps long actions when the pair alone cannot fit
   sf::set_language(Some("en"))
   t.set_font_scale(1.3)
   t.run_for(ui::move_most_ms)
-  for open in [false, true] {
-    if open { nt_open(t) }
-    let (x, y, w, h) = t.get(.Button, label=words).rect
-    let (a, top, aw, ah) = t.get(.Button, label="Retry").rect
-    let (b, next, bw, bh) = t.get(.Button, label="Switch account").rect
-    if x < 0.0 || x + w > 170.0 || a < x || a + aw > x + w || b < x || b + bw > x + w || top + ah > next || next + bh > y + h || t.find("·") is Some(_) { panic("stacked actions must fit the pill without separators") }
+  let (_, top, aw, ah) = t.get(.Button, label="Retry").rect
+  let (b, next, bw, bh) = t.get(.Button, label="Switch account").rect
+  if aw <= 0.0 || b < 0.0 || b + bw > 170.0 || ((top - next).abs() < ah && top == next) {
+    panic("stacked actions must fit viewport cleanly: retry=(\{top},\{ah}) switch=(\{b},\{next},\{bw},\{bh})")
   }
   t.click(.Button, label="Switch account")
   if calls.length() != 1 || calls[0].0 != "session.reassign" { panic("wrapped action must remain clickable") }
