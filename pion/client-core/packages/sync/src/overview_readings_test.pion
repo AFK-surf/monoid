@@ -659,7 +659,7 @@ test "overview readings write telemetry T3: non-reading overview-patch records s
     ("contextCaps", base_codec::json_obj([("c", base_codec::json_int(2))])),
   ])
   let got = core.take_overview_writes()
-  or_must(got == "P:contextCaps+modelMakers+profiles=1", "T3: got " + got)
+  or_must(got == "P:contextCaps+modelMakers=1", "T3: got " + got)
   or_must(core.take_overview_writes() == "", "T3: second take must be empty")
   sh.dispose()
 }

@@ -386,6 +386,14 @@ fn StationEvents::promote_overview_base(self : StationEvents, db : sql::Sql, gen
   }
 }
 
+/// The overview's fields as this station's row now says them.
+fn StationEvents::keep_overview_fields(self : StationEvents, db : sql::Sql, value : base_codec::Json) -> Unit {
+  self.rd.kept = match value {
+    base_codec::Json::Obj(fs) => Some((db.id, store::station_overview_row_gen_sync(db, self.station), fs))
+    _ => None
+  }
+}
+
 /// Seed `profiles_split_proven` and `kept_json` from a cold split-overview load only when the store proved the
 /// companion rows and the stored bytes match canonical serialization byte for byte.
 fn StationEvents::seed_cold_overview_split(
@@ -499,10 +507,9 @@ fn StationEvents::overview_whole_shortcut(
     return (None, Some(diff), true, taken)
   }
   let companion = diff.contains("profiles") || (store::has_overview_fields(b.db) && edits_touch_any(diff, store::OVERVIEW_OVERLAY_FIELDS))
-  // (told, the pages' baselines let go of, `reset_state`: counts or connects moved are written whole, told as it fails open)
-  if overview_tag.is_none() && self.last_page_fields.is_none() && (diff.contains("counts") || diff.contains("connects")) {
-    return (None, Some(diff), true, taken)
-  }
+  // (told, the pages' baselines let go of, `reset_state`: with counts or connects moved every page is told, as it fails
+  // open; its readings are held all the same)
+  let fail_open = overview_tag.is_none() && self.last_page_fields.is_none() && (diff.contains("counts") || diff.contains("connects"))
   match overview_readings_of(prev_fs, diff) {
     Some(moved) => {
       if overview_tag.is_some() && !overview_tag_held_apart(moved) {
@@ -515,11 +522,16 @@ fn StationEvents::overview_whole_shortcut(
         self.rd.held.put(b.db.id, self.station, moved)
         self.rd.told = 2
       }
+      if fail_open {
+        self.page_baselines_of(prev_fs, moved)
+        self.pending_overview_delta = None
+        events.push(CoreEvent::OverviewChanged(self.station, []))
+      }
       (Some(sql::SqlResult::Ok(0)), None, true, value)
     }
     None => {
       // (only companions moved beside its readings: written as a patch of them is)
-      if companion {
+      if companion && !fail_open {
         self.page_baselines_of(prev_fs, held)
         match self.profiles_patch_held(b, prev_fs, held, diff, events, whole=true, overview_tag=overview_tag) {
           Some(r) => return (Some(r), None, true, value)
@@ -862,7 +874,6 @@ fn StationEvents::profiles_patch_held(
   self.rd.whole_from = ""
   match wrote {
     sql::SqlResult::Ok(_) => {
-      self.rd.kept = Some((self.db.id, store::station_overview_row_gen_sync(self.db, self.station), disk))
       if !readings_text_same(readings, next) {
         self.rd.held.put(self.db.id, self.station, next)
         self.rd.told = 2

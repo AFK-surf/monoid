@@ -219,7 +219,7 @@ test "overview cold split: Scenario C GET /overview with overview_tag pure profi
   c2_row[31] = c2_was[1]
   ocs_must(ocs_overview_json(cold.db) == base_codec::json_stringify(base_codec::json_obj(ocs_fields(c2_row, "station-c", 1, 140))), "C2: stored overview is the row's own")
 
-  // C3: overview_tag with profiles length change (40 -> 41) -> fail-closed full write, sync_tag updated.
+  // C3: overview_tag with profiles length change (40 -> 41) -> the row and the new slot written, the two quotas held still.
   let cold_c3 = ocs_reopen(rt, sh, name, cold)
   let ps_c3 = ps.copy()
   ps_c3.push(ocs_profile(40, 12, "ok"))
@@ -228,12 +228,16 @@ test "overview cold split: Scenario C GET /overview with overview_tag pure profi
   let _ = pcb_ok(sql::Burst::new(cold_c3.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     cold_c3.events.write_overview(b, c3_val, [], overview_tag=Some(("\"etag-c3\"", "scope-c")))
   }))
-  ocs_must(ocs_station_writes(sh, at3) == 1, "C3: fail-closed full write on profiles length 40->41")
-  ocs_must(cold_c3.events.read_sync_tag("overview") == Some(("\"etag-c3\"", "scope-c")), "C3: sync_tag updated")
+  ocs_must(ocs_station_writes(sh, at3) == 1, "C3: the row written on profiles length 40->41")
+  ocs_must(ocs_profile_updates(sh, at3) == 0 && ocs_profile_puts(sh, at3) <= 41, "C3: no slot written again")
+  ocs_must(cold_c3.events.read_sync_tag("overview").is_none(), "C3: no sync_tag beside a row that does not say all of it")
   ocs_must(oph_row(cold_c3).contains("\"profiles\":41") && pcs_int(cold_c3, "SELECT count(*) FROM station_profile WHERE address='ws/a'") == 41, "C3: count=41")
-  ocs_must(ocs_overview_json(cold_c3.db) == base_codec::json_stringify(c3_val), "C3: stored overview exact")
+  let c3_row = ps_c3.copy()
+  c3_row[2] = c2_was[0]
+  c3_row[31] = c2_was[1]
+  ocs_must(ocs_overview_json(cold_c3.db) == base_codec::json_stringify(base_codec::json_obj(ocs_fields(c3_row, "station-c", 6, 140))), "C3: stored overview is the row's own")
 
-  // C4: overview_tag with top-level key order change -> fail-closed full write, sync_tag updated.
+  // C4: overview_tag with top-level key order change -> the row written in the new order, the two quotas held still.
   let cold_c4 = ocs_reopen(rt, sh, name, cold_c3)
   let c4_fields = ocs_fields(ps_c3, "station-c", 6, 140)
   let first_f = c4_fields[0]
@@ -245,9 +249,17 @@ test "overview cold split: Scenario C GET /overview with overview_tag pure profi
   let _ = pcb_ok(sql::Burst::new(cold_c4.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     cold_c4.events.write_overview(b, c4_val, [], overview_tag=Some(("\"etag-c4\"", "scope-c")))
   }))
-  ocs_must(ocs_station_writes(sh, at4) == 1, "C4: fail-closed full write on top-level key reorder")
-  ocs_must(cold_c4.events.read_sync_tag("overview") == Some(("\"etag-c4\"", "scope-c")), "C4: sync_tag updated")
-  ocs_must(ocs_overview_json(cold_c4.db) == base_codec::json_stringify(c4_val), "C4: stored overview preserves new key order")
+  ocs_must(ocs_station_writes(sh, at4) == 1, "C4: the row written on top-level key reorder")
+  ocs_must(ocs_profile_updates(sh, at4) == 0, "C4: no slot written again")
+  ocs_must(cold_c4.events.read_sync_tag("overview").is_none(), "C4: no sync_tag beside a row that does not say all of it")
+  let c4_row : Array[(String, base_codec::Json)] = []
+  match c4_val {
+    base_codec::Json::Obj(fs) => {
+      for f in fs { c4_row.push(if f.0 == "profiles" { ("profiles", base_codec::json_arr(c3_row)) } else { f }) }
+    }
+    _ => ()
+  }
+  ocs_must(ocs_overview_json(cold_c4.db) == base_codec::json_stringify(base_codec::json_obj(c4_row)), "C4: stored overview preserves new key order")
   sh.dispose()
 }
 

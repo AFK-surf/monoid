@@ -647,7 +647,7 @@ test "overview profile split: cold start mixed patch (1 volatile + 1 structural)
   cold.sh.dispose()
 }
 
-test "overview profile split bench: 50 slots (39 volatile + 1 structural) unsplit vs split" {
+test "overview profile split bench: 50 slots (39 volatile + 1 structural) told whole in another order, and as a patch, write one" {
   let vol_ts = 1797228600000L
   let build_mixed = fn(base_ps : Array[base_codec::Json]) -> Array[base_codec::Json] {
     let ps = base_ps.copy()
@@ -657,7 +657,7 @@ test "overview profile split bench: 50 slots (39 volatile + 1 structural) unspli
     ps[7] = opr_profile(7, 31, vol_ts, vol_ts, borrowed=false, detail="bench-struct")
     ps
   }
-  // Arm A: unsplit full-array flush (same 39 volatile + 1 structural payload, its keys in another order).
+  // Arm A: told whole, its keys in another order: the row written, and of the slots the one that moved.
   let meter_a = [0, 0]
   let oa = ops_open_metered("acct-ops-bench-a", 50, meter_a)
   let fs_a = och_fields(build_mixed(oa.ps), och_counts(3, 1, 0))
@@ -693,10 +693,10 @@ test "overview profile split bench: 50 slots (39 volatile + 1 structural) unspli
   let b_station_writes = ops_station_writes(ob.sh, st_b)
   ob.sh.dispose()
 
-  ops_must(a_updates == 40, "bench unsplit UPDATE station_profile = 40, got " + a_updates.to_string())
+  ops_must(a_updates == 1, "bench whole UPDATE station_profile = 1, got " + a_updates.to_string())
   ops_must(b_updates == 1, "bench split UPDATE station_profile = 1, got " + b_updates.to_string())
   ops_must(b_station_writes == 0, "bench split station primary writes = 0")
-  ops_must(b_sql_bytes < a_sql_bytes, "bench split SQL bytes strictly lower")
+  ops_must(b_sql_bytes == a_sql_bytes, "bench: the same slot written either way")
   ops_must(b_wal < a_wal, "bench split WAL dirty bytes strictly lower")
   cw_say(
     "overview-profile-split-bench profiles=50 volatile=39 structural=1" +

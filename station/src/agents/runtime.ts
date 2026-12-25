@@ -205,8 +205,9 @@ export const stationTool = (name: string) => TOOL_SERVERS.some((s) => name.start
 export type FailureWords = { authCodes?: string[]; auth?: string[]; limitCodes?: string[]; limit?: string[] };
 
 /// What a provider says when an account itself is restricted (for example Anthropic's Verification Portal), even while
-/// its OAuth token still answers `/v1/models` and `/api/oauth/usage` (FB-68).
-const ACCOUNT_RESTRICTED = ["can't receive replies", "cannot receive replies", "verification portal"];
+/// its OAuth token still answers `/v1/models` and `/api/oauth/usage` (FB-68); or Google's closing of an Antigravity
+/// account for its terms (agy.ts `serviceDisabled`), whose models and `/usage` still answer as ever.
+const ACCOUNT_RESTRICTED = ["can't receive replies", "cannot receive replies", "verification portal", "disabled in this account for violation of terms of service"];
 export function accountRestricted(text: string): boolean {
   const lower = text.toLowerCase();
   return ACCOUNT_RESTRICTED.some((s) => lower.includes(s));

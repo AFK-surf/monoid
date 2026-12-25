@@ -607,7 +607,7 @@ test "chat_gpus kept: a station whose stream holds its row parsed is made of it,
       2 => cgk_overview_of(2, [dup, cgk_plain_profile(2, 1), plain2])
       4 => cgk_overview_of(4, [plain4, cgk_plain_profile(4, 1), dup4])
       6 => cgk_overview_of(6, [none6, cgk_plain_profile(6, 1)])
-      _ => cgk_overview(i, 29, "1797107600000")
+      _ => cgk_overview(i, 29, "1797107500000")
     }
     cgk_tell(r, r.addrs[i - 1], ov)
   }

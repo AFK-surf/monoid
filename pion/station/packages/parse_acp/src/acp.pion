@@ -653,6 +653,32 @@ pub fn service_disabled(said : String) -> Option[Array[String]] {
   Some(rest)
 }
 
+/// agy.ts `agyClosedNotice`: that notice anywhere in what `agy` said (`agy -p`'s output, a turn's text), as one line
+/// with the appeal's link after it where it gives one; else None.
+pub fn agy_closed_notice(said : String) -> Option[String] {
+  match service_disabled(said) {
+    Some(lines) => return Some(lines.join(" "))
+    None => ()
+  }
+  let lines : Array[String] = []
+  for line in said.split("\n") {
+    lines.push(line.trim())
+  }
+  let mut at = -1
+  for i in 0..<lines.length() {
+    if jscase::lower(lines[i]).contains("this service has been disabled in this account") {
+      at = i
+      break
+    }
+  }
+  if at < 0 { return None }
+  if jscase::lower(lines[at]).contains("submit appeal:") { return Some(lines[at]) }
+  for i in (at + 1)..<lines.length() {
+    if jscase::lower(lines[i]).starts_with("submit appeal:") { return Some(lines[at] + " " + lines[i]) }
+  }
+  Some(lines[at])
+}
+
 /// agy.ts `invalidArgument`: Antigravity CLI reporting a Gemini HTTP 400 INVALID_ARGUMENT response
 /// ("⚠ INVALID_ARGUMENT (code 400): …", optionally followed by `* …` field-violation bullet lines).
 pub fn invalid_argument(said : String) -> Option[Array[String]] {
