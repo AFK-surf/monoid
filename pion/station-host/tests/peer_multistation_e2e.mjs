@@ -671,11 +671,16 @@ test("workspace-activity & workspace-up-jobs-reader E2E: real ReadIndexBuilder b
     assert.deepEqual(await proc.ended, [0, null]);
     proc = null;
 
-    // 4. Closing an unfinished ReadIndexBuilder under an active write lock settles and exits cleanly with 0.
+    // 4. Closing an unfinished ReadIndexBuilder under an active write lock settles and exits cleanly with 0,
+    //    even when startup has both a dead running job and non-empty seen-devices.json attempting SQLite writes.
     const reset = new DatabaseSync(join(dir, "stillfail.db"), { timeout: 5000 });
     try {
       reset.exec("DELETE FROM workspace_activity; UPDATE workspace_activity_meta SET cursor=NULL, complete=0 WHERE id=1");
     } finally { reset.close(); }
+    await mkdir(join(dir, "mesh"), { recursive: true });
+    await writeFile(join(dir, "mesh/seen-devices.json"), JSON.stringify([
+      { workspace: "team", sub: "acct-lin", email: "lin@example.com", device: "d1", last_seen: Math.floor(Date.now() / 1000) },
+    ]));
     locker = new DatabaseSync(join(dir, "stillfail.db"), { timeout: 5000 });
     locker.exec("BEGIN IMMEDIATE");
     proc = spawnHost();
