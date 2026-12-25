@@ -167,9 +167,16 @@ jobs:
             elif [ "$GITHUB_EVENT_NAME" = schedule ]; then
               # A round of this very commit ended without all of it out: make-up runs what is left of that one. Built
               # again here, the packages it did put would have other bytes under the same build's names, which
-              # scripts/release-put.sh refuses. The oldest: any after it only asked for it again.
-              make_up=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pipeline.yml/runs?branch=main&head_sha=$GITHUB_SHA&status=completed&per_page=100" \
-                --jq '[.workflow_runs[] | select(.conclusion != "success") | .id] | min // empty')
+              # scripts/release-put.sh refuses. One whose plan did not end put nothing, and one that only asked for
+              # another's jobs again (make-up) has none of its own: neither is run again, or two would ask for each other.
+              make_up=
+              ended=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pipeline.yml/runs?branch=main&head_sha=$GITHUB_SHA&status=completed&per_page=100" \
+                --jq '[.workflow_runs[] | select(.conclusion != "success") | .id] | sort | .[]')
+              for run in $ended; do
+                jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --paginate \
+                  --jq '.jobs[] | select((.name == "plan" and .conclusion == "success") or (.name == "make-up" and .conclusion != "skipped")) | .name')
+                if [ "$jobs" = plan ]; then make_up=$run; break; fi
+              done
               if [ -n "$make_up" ]; then
                 base=$GITHUB_SHA
                 { echo "idle=true"; echo "make_up=$make_up"; } >> "$GITHUB_OUTPUT"
@@ -262,12 +269,10 @@ jobs:
           RUN: ${{ needs.plan.outputs.make_up }}
         run: |
           runs="repos/$GITHUB_REPOSITORY/actions/runs"
-          # (cut before its plan ended, it built nothing: the whole of it again)
-          planned=$(gh api "$runs/$RUN/jobs?per_page=100" --paginate --jq '.jobs[] | select(.name == "plan" and .conclusion == "success") | .id')
-          if [ -n "$planned" ]; then gh api -X POST "$runs/$RUN/rerun-failed-jobs"; else gh api -X POST "$runs/$RUN/rerun"; fi
+          gh api -X POST "$runs/$RUN/rerun-failed-jobs"
           echo "::notice::releasing what run $RUN left"
           gh api -X POST "$runs/$GITHUB_RUN_ID/cancel"
-          sleep 60
+          sleep 60; exit 1 # (never a success, however late the cancel comes)
 
   # Native artifacts remain private to the branch run. Main publishes by source key.
   # Linux x64 jobs wait only for host builds and any readers they need.

@@ -933,7 +933,10 @@ test("a half-hourly run releases what is after its marker, and nothing when all 
     writeFileSync(join(dir, "scripts/deployed-marker.py"), 'import os; print(os.environ["MARKER"])\n');
     writeFileSync(join(dir, "scripts/plan.sh"), 'echo "range=$range"; echo "files=$(tr "\\n" " ")"\n');
     mkdirSync(join(dir, "bin"));
-    writeFileSync(join(dir, "bin/gh"), `#!/bin/sh\ncase $2 in *"head_sha=$GITHUB_SHA&"*) echo "$LEFT" ;; *) exit 1 ;; esac\n`, { mode: 0o755 });
+    writeFileSync(join(dir, "bin/gh"), `#!/bin/sh
+# (runs 1x: cut before their plan ended; 2x: only asked for another's jobs again; 7x: planned, then failed)
+case $2 in *"head_sha=$GITHUB_SHA&"*) echo "$LEFT" ;; */runs/1?/jobs*) ;; */runs/2?/jobs*) printf 'plan\\nmake-up\\n' ;; */runs/7?/jobs*) echo plan ;; *) exit 1 ;; esac
+`, { mode: 0o755 });
     for (const [workflow, name] of [[pipeline, "pipeline"], [betaStation, "beta-station"]] as const) {
       const script = jobBlock(workflow, "plan").match(/      - id: plan\n[\s\S]*?        run: \|\n((?:          .*\n|\n)+)/)![1]!
         .replace(/^ {10}/gm, "").replaceAll("${{ github.event.merge_group.base_sha }}", "");
@@ -960,6 +963,11 @@ test("a half-hourly run releases what is after its marker, and nothing when all 
       // The same commit again after its round failed: that round's failed jobs, nothing built anew. By hand, as asked.
       if (name === "pipeline") {
         assert.match(planned(released, failed, "schedule", "77"), /^idle=true\nmake_up=77\n[\s\S]*^files= $/m);
+        assert.match(planned(released, failed, "schedule", "11 21 77 78"), /^make_up=77$/m);
+        // None that put anything: this round builds.
+        const fresh = planned(released, failed, "schedule", "11 21");
+        assert.doesNotMatch(fresh, /idle=|make_up=/);
+        assert.match(fresh, /files=two\.txt \n/);
         assert.doesNotMatch(planned(released, failed, "workflow_dispatch", "77"), /idle=|make_up=/);
         assert.doesNotMatch(planned(failed, failed, "schedule", "77"), /make_up=/);
       }
