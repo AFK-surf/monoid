@@ -103,6 +103,13 @@ fn rs_fill(db : sql::Sql, size : RsSize) -> Unit {
     must(left < 1000, "the entries' spans filled")
     let _ = store::maint_entry_span(db, None, 2048)
   }
+  // (the triggers that keep a log's size write nothing for a log not counted yet: an app in use has counted them)
+  while store::count_logs_step(db) {
+    left += 1
+    must(left < 10000, "the logs counted")
+  }
+  let sizes = ok(db.all("SELECT tbl FROM log_bytes_done WHERE station = '' AND tbl IN ('entry', 'transcript')"))
+  must(sizes.length() == 2, "the logs' sizes are kept as they are written")
 }
 
 fn rs_costs(size : RsSize) -> Array[RsCost] {
