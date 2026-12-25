@@ -1,0 +1,117 @@
+// A login with time enough for a turn lent with no wait, its renewal behind (share_lend.pion), those lent lately kept
+// across a restart (share_lent_kept.pion), and how many are renewed ahead at once (share_pre_renew.pion).
+
+import "base_codec"
+import "host_runtime"
+import "station_sys"
+
+// Station A started again on the same data: nothing lent in memory.
+fn lk_next(old : Sharing) -> Sharing { Sharing::{ ..old, lending: Lending::new() } }
+
+test "a login that lasts a turn is lent at once and renewed behind once; one just refused, or under its line, waits" (w : World) {
+  station_sys::set_world(w)
+  for one in [("agy", AGY_MIN_MS), ("codex", CODEX_MIN_MS), ("claude", CLAUDE_READY_MS)] {
+    let (rt, line) = one
+    let expires = pr_secs(sh_now(None) + line + 120000L)
+    let pw = pr_world(rt, expires, "ready-" + rt)
+    debug_assert(pr_lent_until(pr_lend(pw), rt) == expires, rt + ": the login it has")
+    debug_assert(!pr_asked(pw, rt) && pw.a.sharing.lending.waiting.length() == 0, rt + ": the lend waits for nothing")
+    let now = sh_now(None)
+    pw.a.sharing.lends_due(None, now)
+    debug_assert(pr_asked(pw, rt), rt + ": renewed behind")
+    let _ = pr_lent_until(pr_lend(pw), rt + " while it is renewed")
+    pw.a.sharing.renewed(None, "p1", "503 unavailable")
+    let _ = pr_lent_until(pr_lend(pw), rt + " after it failed")
+    pw.a.sharing.lends_due(None, sh_now(None))
+    debug_assert(!pr_asked(pw, rt), rt + ": a lend ends no backoff")
+    pr_write(rt, pw.home, "tok-low", pr_secs(sh_now(None) + line - 60000L))
+    let ch = pr_lend(pw)
+    debug_assert(pr_asked(pw, rt) && ch.try_recv().is_err(), rt + ": one under its line waits for its renewal")
+    pw.mesh.cleanup()
+  }
+  let pw = pr_world("claude", pr_secs(sh_now(None) + 2400000L), "ready-refused")
+  let ch = lrb_ask_lend(pw.mesh, pw.b, pw.sid, rejected="tok-1")
+  debug_assert(ch.try_recv().is_err() && pw.a.sharing.lending.waiting.length() == 1, "a login just refused is not lent again")
+  debug_assert(!pw.a.sharing.lending.waiting[0].bounded, "nor once the wait runs out")
+  pw.mesh.cleanup()
+}
+
+test "a station started again renews ahead what it lent lately, before any lend; one lent long ago is let go" (w : World) {
+  station_sys::set_world(w)
+  let t0 = sh_now(None)
+  let pw = pr_world("agy", pr_secs(t0 + 55L * 60000L), "kept")
+  let _ = pr_lent_until(pr_lend(pw), "lend")
+  let old = pw.a.sharing
+  old.save_lent_active(None, lag=LENT_KEPT_LAG_MS)
+  let said = match station_sys::read_file_strict(lent_kept_path(old.data)) { Ok(b) => b.to_string(); Err(_) => panic("no file as a login joins") }
+  debug_assert(said.contains("\"p1\"") && !said.contains("tok-1"), "the id alone, no credential")
+  let last = old.lending.lent_active["p1"]
+
+  // Lends soon after write nothing; one LENT_KEPT_LAG_MS on does, and so does the stop.
+  old.lending.lent_active.set("p1", last + LENT_KEPT_LAG_MS - 1L)
+  debug_assert(!old.lending.lent_unsaid(LENT_KEPT_LAG_MS) && old.lending.lent_unsaid(0L), "said again as it stops alone")
+  old.lending.lent_active.set("p1", last + LENT_KEPT_LAG_MS)
+  debug_assert(old.lending.lent_unsaid(LENT_KEPT_LAG_MS), "said again once far enough behind")
+  old.lending.lent_active.set("p1", last)
+
+  // Started again with 45 minutes left: due, asked with no lend.
+  pr_write("agy", pw.home, "tok-1", pr_secs(t0 + 45L * 60000L))
+  let next = lk_next(old)
+  let now = sh_now(None)
+  next.load_lent_active(now)
+  debug_assert(next.lending.delay(now) == 0L, "looked at at once")
+  next.lends_due(None, now)
+  debug_assert(pr_asked(pw, "agy"), "renewed ahead")
+
+  let late = lk_next(old)
+  late.load_lent_active(last + PRE_RENEW_ACTIVE_MS + 1L)
+  debug_assert(late.lending.lent_active.is_empty() && late.lending.pre_renew_due == -1L, "one not lent for long wakes nothing")
+  late.save_lent_active(None, lag=LENT_KEPT_LAG_MS)
+  let after = lk_next(old)
+  after.load_lent_active(now)
+  debug_assert(after.lending.lent_active.is_empty(), "and leaves the file")
+
+  // A file that cannot be read keeps none, and the station goes on.
+  debug_assert(station_sys::write_file_atomic(lent_kept_path(old.data), "{\"lent\":".to_bytes()), "torn")
+  let torn = lk_next(old)
+  torn.load_lent_active(now)
+  debug_assert(torn.lending.lent_active.is_empty(), "a torn file keeps none")
+  pw.mesh.cleanup()
+}
+
+test "of many due at once PRE_RENEW_MOST are renewed at a time, the next as one ends; one stuck holds back no other for long" (w : World) {
+  station_sys::set_world(w)
+  let mesh = ShareMesh::new()
+  mesh.rosters.set("w", [PR_A, PR_B])
+  let ids = ["p1", "p2", "p3", "p4"]
+  let profs : Array[String] = []
+  for id in ids { profs.push("{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/" + id + "\",\"env\":{}}") }
+  let node = mesh.add_station(PR_A, "w", "[" + profs.join(",") + "]", false, "lk-most")
+  let a = Sharing::{ ..node.sharing, agy: AgyRenewer::{ asks: Channel::new(8), stopping: host_runtime::CancelToken::new() } }
+  let t0 = sh_now(None)
+  let expires = pr_secs(t0 + 45L * 60000L)
+  for id in ids {
+    pr_write("agy", node.data + "/homes/" + id, "tok-" + id, expires)
+    debug_assert(a.share_profile(None, id, "{\"on\":true,\"allow\":null}", "lin@example.com").status == 200, "share " + id)
+    a.note_lent_active(id, "agy", expires, t0)
+  }
+  let asked = fn() -> Array[String] {
+    let got : Array[String] = []
+    while true { match a.agy.asks.try_recv() { Ok(Some(ask)) => got.push(ask.0); _ => break } }
+    got
+  }
+  let now = sh_now(None)
+  a.lends_due(None, now)
+  let first = asked()
+  debug_assert(first.length() == PRE_RENEW_MOST, "two at a time")
+  debug_assert(a.lending.delay(now) > 0L, "the others wait for an end, never spinning")
+  a.renewed(None, first[0], "Command failed: agy models")
+  a.lends_due(None, sh_now(None))
+  let second = asked()
+  debug_assert(second.length() == 1 && !first.contains(second[0]), "the next as one ends")
+  // The two under way never end: the last is asked all the same.
+  a.lends_due(None, sh_now(None) + PRE_RENEW_STUCK_MS)
+  let third = asked()
+  debug_assert(third.length() == 1 && !first.contains(third[0]) && third[0] != second[0], "none stuck holds it back for long")
+  mesh.cleanup()
+}

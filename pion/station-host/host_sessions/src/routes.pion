@@ -616,7 +616,7 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     match xshare {
       Some(x) => {
         // (the station's own door is its owner's, of its home workspace: api/routes/xshare.ts)
-        let own = XViewer::{ email: "", role: "owner", workspace: "", home: true }
+        let own = XViewer::{ sub: "", email: "", role: "owner", workspace: "", home: true }
         routes.pattern("PUT","/admin-api/sessions/:key/xshare",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
           let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
           host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {

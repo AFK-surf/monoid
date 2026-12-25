@@ -522,6 +522,7 @@ fn wire_slot_identity(slot : RuntimeSession) -> Unit {
   if e2e_mode == 0 {
     wire_lock_signer_recovery(slot.core, identity, secure_past_k, fn() -> Unit { tell_unless_reading(slot, identity) })
     slot.core.set_personal_host(runtime_personal_host(slot, identity))
+    slot.core.handover_host = Some(runtime_handover_host(slot, identity))
     slot.core.set_vault_peek_pub_key(Some(secure_peek_pub_key))
     slot.core.set_vault_host(runtime_vault_host(slot), on_box_read=fn() {})
     slot.core.set_passwords_host(runtime_passwords_host(slot))
@@ -822,7 +823,7 @@ fn mount_staged_slot_account(slot : RuntimeSession, a : AccountInfo, staged : St
   let _ = reconcile_station_autodial(slot)
   // (the person's own lock read as the account is known, `adb.ts` `accountsKnown`; nothing of the generations
   // moved, the others' pages as they were: a slot new to the account held nothing before it)
-  if !slot.core.push_only { slot.core.personal_read_soon(None) }
+  if slot.core.handover_sync_blocked { handover_shut_start(slot) } else if !slot.core.push_only { slot.core.personal_read_soon(None) }
   replay_device_calls(slot)
   Ok(())
 }

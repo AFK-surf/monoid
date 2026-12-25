@@ -51,6 +51,9 @@ let told_dark : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
 pub let cached_theme_pref : signals::Ref[String] = signals::ref_new("system")
 
 // origin: app_frame.mbt:98:5:52:69
+/// Whether the host asks that the build of this version code not be fetched by itself yet: macOS would not open it, the
+/// updater put the old one back, and fetching it at once again would only repeat that (`pion/updater`'s holds).
+pub let update_held : signals::Ref[Option[(Int) -> Bool]] = signals::ref_new(Option::None) // monoid-process-global: the host's updater holds a build for the whole app
 pub let on_theme_pref : signals::Ref[Option[(String) -> Unit]] = signals::ref_new(Option::None)
 
 // origin: app_frame.mbt:101:1:38:57
@@ -1709,6 +1712,9 @@ pub let notice_state : NoticeState = NoticeState::{
 // monoid-process-global: the system answers a link opened for the app, not for a window. The ways to monoid not tried yet.
 let monoid_ways : signals::Ref[MonoidWays] = signals::ref_new(monoid_ways_none())
 
+// monoid-process-global: the host hands the account over for the app, not for a window (handover.pion).
+let handover_run : HandoverRun = HandoverRun::new()
+
 // origin: open_links.mbt:73:1:36:48
 let link_workspace : signals::Ref[String] = signals::ref_new("")
 
@@ -3021,6 +3027,8 @@ let init_app_frame : Unit = {
   ui::on_message("local_folder", fn(path, _) { if path != "" { local_folder_pick(path) } })
   // what the microphone and the system's dictation hear, as the host posts it (speech_input.pion)
   ui::on_message("speech", speech_heard)
+  // what the host carried of the other app's, going on in monoid with still.fail's account (handover.pion)
+  ui::on_message("handover", fn(json, _) { handover_said(json) })
 }
 
 // origin: source_owner.mbt:32:1:61:73
@@ -4566,9 +4574,30 @@ let words_keys : String =
 "web-main.model.unstarModel\u{1e}" +
 "web-main.model.unstarred\u{1e}" +
 "web-main.monoidHint.body\u{1e}" +
+"web-main.monoidHint.bodyCarry\u{1e}" +
+"web-main.monoidHint.carryContinue\u{1e}" +
+"web-main.monoidHint.carryOther\u{1e}" +
+"web-main.monoidHint.carryTitle\u{1e}" +
 "web-main.monoidHint.dismiss\u{1e}" +
+"web-main.monoidHint.done\u{1e}" +
+"web-main.monoidHint.halfBody\u{1e}" +
+"web-main.monoidHint.halfLater\u{1e}" +
+"web-main.monoidHint.halfTitle\u{1e}" +
+"web-main.monoidHint.movedBody\u{1e}" +
+"web-main.monoidHint.movedOpen\u{1e}" +
+"web-main.monoidHint.movedStay\u{1e}" +
+"web-main.monoidHint.movedTitle\u{1e}" +
+"web-main.monoidHint.noAnswer\u{1e}" +
 "web-main.monoidHint.now\u{1e}" +
+"web-main.monoidHint.once\u{1e}" +
+"web-main.monoidHint.refusedBody\u{1e}" +
+"web-main.monoidHint.refusedOpen\u{1e}" +
+"web-main.monoidHint.refusedTitle\u{1e}" +
 "web-main.monoidHint.title\u{1e}" +
+"web-main.monoidHint.unkeptBody\u{1e}" +
+"web-main.monoidHint.unkeptOut\u{1e}" +
+"web-main.monoidHint.unkeptRetry\u{1e}" +
+"web-main.monoidHint.unkeptTitle\u{1e}" +
 "web-main.newChat.addProfile\u{1e}" +
 "web-main.newChat.addProfileFor\u{1e}" +
 "web-main.newChat.autoEmptyTitle\u{1e}" +
@@ -10172,9 +10201,30 @@ let en_packed : String =
 "Unstar {model}\u{1e}" +
 "Unstarred\u{1e}" +
 "Your chats are all there. Just sign in once.\u{1e}" +
+"Your chats are all there. No need to sign in again.\u{1e}" +
+"Continue\u{1e}" +
+"Use another account\u{1e}" +
+"Keep using your {legacy} account?\u{1e}" +
 "Don’t show again\u{1e}" +
+"You’re all set\u{1e}" +
+"Accept in {legacy}, then type the 6-digit code it shows here.\u{1e}" +
+"Not now\u{1e}" +
+"Signed in, one step left\u{1e}" +
+"Everything here is still here.\u{1e}" +
+"Open monoid\u{1e}" +
+"Keep using {legacy}\u{1e}" +
+"You’ve switched to monoid\u{1e}" +
+"Couldn’t reach {legacy}. Open it and try again.\u{1e}" +
 "Switch now\u{1e}" +
+"Just sign in once. Your chats are all there.\u{1e}" +
+"Go back to {legacy} and press “Switch now” again.\u{1e}" +
+"Open {legacy}\u{1e}" +
+"That didn’t work\u{1e}" +
 "Switch to monoid\u{1e}" +
+"Just try again. Your chats are all there.\u{1e}" +
+"Sign out\u{1e}" +
+"Try again\u{1e}" +
+"One step wasn’t saved\u{1e}" +
 "Add profile\u{1e}" +
 "Add a profile for {name}\u{1e}" +
 "No online station in automatic assignment allowlist\u{1e}" +
@@ -15766,9 +15816,30 @@ let ja_packed : String =
 "{model} のスターを外す\u{1e}" +
 "スターを外しました\u{1e}" +
 "チャットはそのまま。ログインは一度だけです。\u{1e}" +
+"チャットはそのまま、再ログインも不要です。\u{1e}" +
+"続ける\u{1e}" +
+"別のアカウントでログイン\u{1e}" +
+"{legacy} のアカウントを引き続き使いますか？\u{1e}" +
 "今後表示しない\u{1e}" +
+"切り替えました\u{1e}" +
+"{legacy} で承認して、表示された 6 桁のコードをここに入力してください。\u{1e}" +
+"あとで\u{1e}" +
+"ログイン済み、あと 1 ステップです\u{1e}" +
+"ここの内容はそのまま残っています。\u{1e}" +
+"monoid を開く\u{1e}" +
+"{legacy} を使い続ける\u{1e}" +
+"monoid に切り替え済みです\u{1e}" +
+"{legacy} につながりません。開いてからもう一度試してください。\u{1e}" +
 "今すぐ切り替える\u{1e}" +
+"ログインは一度だけです。チャットはそのままです。\u{1e}" +
+"{legacy} に戻って、もう一度「今すぐ切り替える」を押してください。\u{1e}" +
+"{legacy} を開く\u{1e}" +
+"切り替えできませんでした\u{1e}" +
 "monoid に切り替える\u{1e}" +
+"もう一度試してください。チャットはそのままです。\u{1e}" +
+"ログアウト\u{1e}" +
+"もう一度試す\u{1e}" +
+"最後の 1 ステップを保存できませんでした\u{1e}" +
 "Profile を追加\u{1e}" +
 "{name} に Profile を追加\u{1e}" +
 "自動割り当ての許可リストにオンラインの station がありません\u{1e}" +
@@ -21360,9 +21431,30 @@ let ko_packed : String =
 "{model} 별표 해제\u{1e}" +
 "별표를 해제했습니다\u{1e}" +
 "채팅은 그대로예요. 로그인만 한 번 하면 돼요.\u{1e}" +
+"채팅은 그대로예요. 다시 로그인하지 않아도 돼요.\u{1e}" +
+"계속\u{1e}" +
+"다른 계정으로 로그인\u{1e}" +
+"{legacy} 계정을 계속 사용할까요?\u{1e}" +
 "다시 보지 않기\u{1e}" +
+"바꿨어요\u{1e}" +
+"{legacy}에서 수락하고, 거기 나온 6자리 코드를 여기에 입력하세요.\u{1e}" +
+"나중에\u{1e}" +
+"로그인했어요. 한 단계 남았어요\u{1e}" +
+"여기 있는 내용은 그대로예요.\u{1e}" +
+"monoid 열기\u{1e}" +
+"{legacy} 계속 사용\u{1e}" +
+"monoid로 바꿨어요\u{1e}" +
+"{legacy}에 연결하지 못했어요. 앱을 열고 다시 시도해 주세요.\u{1e}" +
 "지금 바꾸기\u{1e}" +
+"로그인만 한 번 하면 돼요. 채팅은 그대로예요.\u{1e}" +
+"{legacy}(으)로 돌아가 ‘지금 바꾸기’를 다시 눌러 주세요.\u{1e}" +
+"{legacy} 열기\u{1e}" +
+"바꾸지 못했어요\u{1e}" +
 "monoid로 바꾸기\u{1e}" +
+"다시 시도하면 돼요. 채팅은 그대로예요.\u{1e}" +
+"로그아웃\u{1e}" +
+"다시 시도\u{1e}" +
+"마지막 단계를 저장하지 못했어요\u{1e}" +
 "Profile 추가\u{1e}" +
 "{name}에 Profile 추가\u{1e}" +
 "자동 배정 허용 목록에 온라인 상태인 station이 없습니다\u{1e}" +
@@ -26954,9 +27046,30 @@ let zh_packed : String =
 "取消收藏 {model}\u{1e}" +
 "已取消收藏\u{1e}" +
 "聊天都在，登录一次就好。\u{1e}" +
+"聊天都在，不用重新登录。\u{1e}" +
+"继续\u{1e}" +
+"用别的账号登录\u{1e}" +
+"接着用 {legacy} 的账号？\u{1e}" +
 "不再提示\u{1e}" +
+"换好了\u{1e}" +
+"在 {legacy} 上点接受，把那里显示的 6 位码填到这里。\u{1e}" +
+"以后再说\u{1e}" +
+"已经登录，还差一步\u{1e}" +
+"这里的东西都还在。\u{1e}" +
+"打开 monoid\u{1e}" +
+"继续用 {legacy}\u{1e}" +
+"你已经换到 monoid\u{1e}" +
+"没连上 {legacy}，打开它再试一次。\u{1e}" +
 "现在换\u{1e}" +
+"登录一次就好，聊天都在。\u{1e}" +
+"回 {legacy} 再点一次「现在换」。\u{1e}" +
+"打开 {legacy}\u{1e}" +
+"没换成\u{1e}" +
 "换到 monoid\u{1e}" +
+"再试一次就好，聊天都在。\u{1e}" +
+"退出登录\u{1e}" +
+"再试一次\u{1e}" +
+"还差一步没存好\u{1e}" +
 "添加 Profile\u{1e}" +
 "为 {name} 添加 Profile\u{1e}" +
 "自动分配白名单中暂无在线 station\u{1e}" +
@@ -32548,9 +32661,30 @@ let zh_tw_packed : String =
 "取消收藏 {model}\u{1e}" +
 "已取消收藏\u{1e}" +
 "聊天都在，登入一次就好。\u{1e}" +
+"聊天都在，不用重新登入。\u{1e}" +
+"繼續\u{1e}" +
+"用別的帳號登入\u{1e}" +
+"接著用 {legacy} 的帳號？\u{1e}" +
 "不再提示\u{1e}" +
+"換好了\u{1e}" +
+"在 {legacy} 上點接受，把那裡顯示的 6 位數代碼填到這裡。\u{1e}" +
+"以後再說\u{1e}" +
+"已經登入，還差一步\u{1e}" +
+"這裡的東西都還在。\u{1e}" +
+"打開 monoid\u{1e}" +
+"繼續用 {legacy}\u{1e}" +
+"你已經換到 monoid\u{1e}" +
+"沒連上 {legacy}，打開它再試一次。\u{1e}" +
 "現在換\u{1e}" +
+"登入一次就好，聊天都在。\u{1e}" +
+"回 {legacy} 再點一次「現在換」。\u{1e}" +
+"打開 {legacy}\u{1e}" +
+"沒換成\u{1e}" +
 "換到 monoid\u{1e}" +
+"再試一次就好，聊天都在。\u{1e}" +
+"登出\u{1e}" +
+"再試一次\u{1e}" +
+"還差一步沒存好\u{1e}" +
 "新增 Profile\u{1e}" +
 "為 {name} 新增 Profile\u{1e}" +
 "自動分配白名單中尚無線上 station\u{1e}" +

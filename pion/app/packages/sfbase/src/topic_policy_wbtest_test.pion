@@ -42,8 +42,8 @@ test "topic_policy_gen matches lasting, home_lasting, views_kept, chat, and q/qu
     if topic_shown_kept(name) { panic("assertion failed at topic_policy_wbtest.mbt:54: expected false") }
   }
 
-  let expected_sensitive : Array[String] = ["accounts", "lock", "lockDraft", "lockPrompts", "loginSessions", "machineLogins", "machineLogin", "machineLoginScreen", "slackTokens", "vaults", "vaultItems", "vaultUses", "rigs", "devices", "memberships", "joinable"]
-  if !(expected_sensitive.length() == 16) { panic("assert_eq failed at topic_policy_wbtest.mbt:62") }
+  let expected_sensitive : Array[String] = ["accounts", "handover", "lock", "lockDraft", "lockPrompts", "loginSessions", "machineLogins", "machineLogin", "machineLoginScreen", "slackTokens", "vaults", "vaultItems", "vaultUses", "rigs", "devices", "memberships", "joinable"]
+  if !(expected_sensitive.length() == 17) { panic("assert_eq failed at topic_policy_wbtest.mbt:62") }
   for name in expected_sensitive {
     if !(topic_policy_sensitive(name, empty)) { panic("assertion failed at topic_policy_wbtest.mbt:64: expected true") }
     for policy in [true, false] {

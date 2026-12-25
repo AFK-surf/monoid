@@ -779,69 +779,69 @@ pub fn exchange_auth_code_k(
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
       effect::Exit::Succeeded(resp) => {
-        if resp.status < 200 || resp.status >= 300 {
-          k(effect::Exit::Succeeded(Err(parse_cloud_http_error(resp.status, resp.body, headers=resp.headers))))
-          return
-        }
-        let body_str = bytes_to_str(resp.body)
-        let j = match base_codec::json_parse(body_str) {
-          base_codec::JsonParseResult::Ok(v) => v
-          base_codec::JsonParseResult::Err(e) => {
-            k(effect::Exit::Succeeded(Err(CloudHttpError::{ status: resp.status, code: "login_expired", message: "malformed auth token json: " + e, retry_after_ms: None })))
-            return
-          }
-        }
-        let access_token = match j_opt_str(j, "access_token") {
-          Some(s) => if s.length() > 0 { s } else { "" }
-          None => ""
-        }
-        let refresh_token = match j_opt_str(j, "refresh_token") {
-          Some(s) => if s.length() > 0 { s } else { "" }
-          None => ""
-        }
-        let subject = match j_opt_str(j, "subject") {
-          Some(s) => if s.length() > 0 { s } else { "" }
-          None => ""
-        }
-        let email = match j_opt_str(j, "email") {
-          Some(s) => if s.length() > 0 { s } else { "" }
-          None => ""
-        }
-        let expires_at = match j_opt_int64(j, "expires_at") {
-          Some(v) => v
-          None => {
-            k(effect::Exit::Succeeded(Err(CloudHttpError::{ status: resp.status, code: "login_expired", message: "auth token missing expires_at", retry_after_ms: None })))
-            return
-          }
-        }
-        if access_token.length() == 0 || refresh_token.length() == 0 || subject.length() == 0 || email.length() == 0 {
-          k(effect::Exit::Succeeded(Err(CloudHttpError::{ status: resp.status, code: "login_expired", message: "auth token response missing required fields", retry_after_ms: None })))
-          return
-        }
-        let name = match base_codec::json_get(j, "name") {
-          None | Some(base_codec::Json::Null) => ""
-          Some(base_codec::Json::Str(s)) => s
-          _ => {
-            k(effect::Exit::Succeeded(Err(CloudHttpError::{ status: resp.status, code: "login_expired", message: "auth token name must be string", retry_after_ms: None })))
-            return
-          }
-        }
-        let picture = match base_codec::json_get(j, "picture") {
-          None | Some(base_codec::Json::Null) => ""
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
-        k(effect::Exit::Succeeded(Ok(AuthTokenExchange::{
-          access_token: access_token,
-          refresh_token: refresh_token,
-          subject: subject,
-          email: email,
-          name: name,
-          picture: picture,
-          expires_at: expires_at,
-        })))
+        k(effect::Exit::Succeeded(auth_tokens_answered(resp)))
       }
     }
+  })
+}
+
+/// The tokens a sign-in was answered with, or why there are none.
+fn auth_tokens_answered(resp : shell::FetchResponse) -> Result[AuthTokenExchange, CloudHttpError] {
+  if resp.status < 200 || resp.status >= 300 {
+    return Err(parse_cloud_http_error(resp.status, resp.body, headers=resp.headers))
+  }
+  let body_str = bytes_to_str(resp.body)
+  let j = match base_codec::json_parse(body_str) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(e) => {
+      return Err(CloudHttpError::{ status: resp.status, code: "login_expired", message: "malformed auth token json: " + e, retry_after_ms: None })
+    }
+  }
+  let access_token = match j_opt_str(j, "access_token") {
+    Some(s) => if s.length() > 0 { s } else { "" }
+    None => ""
+  }
+  let refresh_token = match j_opt_str(j, "refresh_token") {
+    Some(s) => if s.length() > 0 { s } else { "" }
+    None => ""
+  }
+  let subject = match j_opt_str(j, "subject") {
+    Some(s) => if s.length() > 0 { s } else { "" }
+    None => ""
+  }
+  let email = match j_opt_str(j, "email") {
+    Some(s) => if s.length() > 0 { s } else { "" }
+    None => ""
+  }
+  let expires_at = match j_opt_int64(j, "expires_at") {
+    Some(v) => v
+    None => {
+      return Err(CloudHttpError::{ status: resp.status, code: "login_expired", message: "auth token missing expires_at", retry_after_ms: None })
+    }
+  }
+  if access_token.length() == 0 || refresh_token.length() == 0 || subject.length() == 0 || email.length() == 0 {
+    return Err(CloudHttpError::{ status: resp.status, code: "login_expired", message: "auth token response missing required fields", retry_after_ms: None })
+  }
+  let name = match base_codec::json_get(j, "name") {
+    None | Some(base_codec::Json::Null) => ""
+    Some(base_codec::Json::Str(s)) => s
+    _ => {
+      return Err(CloudHttpError::{ status: resp.status, code: "login_expired", message: "auth token name must be string", retry_after_ms: None })
+    }
+  }
+  let picture = match base_codec::json_get(j, "picture") {
+    None | Some(base_codec::Json::Null) => ""
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  Ok(AuthTokenExchange::{
+    access_token: access_token,
+    refresh_token: refresh_token,
+    subject: subject,
+    email: email,
+    name: name,
+    picture: picture,
+    expires_at: expires_at,
   })
 }
 

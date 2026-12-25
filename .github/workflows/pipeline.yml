@@ -2063,6 +2063,9 @@ jobs:
           fi
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Full check (station, core)
+        env:
+          # check-base sparse-checks out pion/ without *_test.pion; scripts/check.sh runs --only-pion-unit inline in plan / check-linux.
+          STILLFAIL_TEST_SLEEPS_WITHOUT_PION_UNIT: "1"
         run: |
           range='${{ steps.base-inputs.outputs.range }}'
           test -n "$range"
@@ -2300,6 +2303,12 @@ jobs:
           if touches '^pion/app/packages/stillfail_host/native/stillfail_browser_mac(_test)?\.m$'; then
             if clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined -framework Foundation -framework AppKit pion/app/packages/stillfail_host/native/stillfail_browser_mac_test.m -o "$RUNNER_TEMP/stillfail_browser_mac_test" > "$RUNNER_TEMP/apple-browser.log" 2>&1 && "$RUNNER_TEMP/stillfail_browser_mac_test" >> "$RUNNER_TEMP/apple-browser.log" 2>&1; then echo "· macOS browser choice test … ok"
             else echo "· macOS browser choice test … FAILED"; sed 's/^/    /' "$RUNNER_TEMP/apple-browser.log"; status=1; fi
+          fi
+          # (still.fail and monoid on one Mac, between processes signed each as the case has it: Cocoa+Security + ASan/UBSan, no app opened)
+          if touches '^pion/app/packages/stillfail_host/native/(stillfail_handover_(apple|mac_test)\.m|handover_(local|calls_utf8)\.h)$'; then
+            if { clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined -Ipion/app/native -framework Cocoa -framework Security pion/app/packages/stillfail_host/native/stillfail_handover_mac_test.m -o "$RUNNER_TEMP/stillfail_handover_mac_test" &&
+                 "$RUNNER_TEMP/stillfail_handover_mac_test"; } > "$RUNNER_TEMP/apple-handover.log" 2>&1; then echo "· macOS handover test … ok"
+            else echo "· macOS handover test … FAILED"; sed 's/^/    /' "$RUNNER_TEMP/apple-handover.log"; status=1; fi
           fi
           exit $status
 

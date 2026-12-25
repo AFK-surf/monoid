@@ -22,7 +22,7 @@ fn rw3_make_handle(data : String) -> CopiesHandle {
   let s3 = S3Backup::{
     drained: Channel::new(1),
     pending: Mutex::new([]), running: Mutex::new([host_runtime::CancelToken::new()]),
-    status: Mutex::new(Map::new()), rtts: Mutex::new(Map::new()), plane: None, wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history, retry_gate: RetryGate::load(data, 0L),
+    status: Mutex::new(Map::new()), plane: None, wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history, retry_gate: RetryGate::load(data, 0L),
   }
   // This fixture starts no S3 worker. Its queue is already drained when Copies stops.
   let _ = s3.drained.send(true)

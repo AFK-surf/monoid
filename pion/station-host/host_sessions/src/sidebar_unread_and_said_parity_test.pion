@@ -281,7 +281,7 @@ test "parity(sidebar-said-reader): job title skip, handover sharing, short-chat 
 
   // 1) Job chat title lookup (skip_said=true) does not prepare unread boundary.
   let (_, db1, tids1) = make_fixture("job-titles", [150])
-  let known1 = readops_core::Known::of(builders_core::ShellClient::new(), dir, "/", su_ask([]))
+  let known1 = readops_core::Known::of(db1, builders_core::ShellClient::new(), dir, "/", su_ask([]))
   let names_rows = match readops_chats::shared_rows(db1, known1, None, false, skip_said=true) {
     Ok(rs) => rs
     Err(e) => panic("shared_rows(skip_said=true) failed: " + readops_core::read_error_message(e))

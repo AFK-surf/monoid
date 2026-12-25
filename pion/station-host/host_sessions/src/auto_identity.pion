@@ -66,6 +66,7 @@ fn valid_member_email(raw : String) -> String {
 fn valid_platform_user_id(raw : String) -> String {
   let u = raw.trim()
   if u == "" || u.contains("@") || u == "local" || u == "system:auto" { return "" }
+  if u.starts_with(PARKED) || u.starts_with(readops_core::UNCLAIMED) { return "" }
   if u.starts_with("plugin:") || u.starts_with("channel:") { return "" }
   u
 }
@@ -151,6 +152,25 @@ fn identity_optout_has(data : String, viewer_email : String, slack_user : String
       None => false
     }
   }
+}
+
+// The other emails of the account that has `email` now (`account_emails`), and whether another account had it before.
+fn account_other_emails(db : sql_db::Db, email : String) -> Result[(Array[String], Bool), sql_db::SqlError] {
+  let pairs = account_pairs(db)?
+  let sub = pairs.holder(email)
+  let out : Array[String] = []
+  if sub != "" { for p in pairs.all { if p.sub == sub && p.email != email { out.push(p.email) } } }
+  Ok((out, pairs.of(email).length() > 1))
+}
+
+/// Whether platform user `user` is not to be bound to `email` by itself: the person refused it, with this email or one
+/// their account had before; or the email was another account's, and the platform user is bound to someone already, so
+/// the platform may still name the one who had it.
+fn identity_refused(db : sql_db::Db, data : String, email : String, user : String) -> Bool {
+  if identity_optout_has(data, email, user) { return true }
+  let (others, shared) = match account_other_emails(db, email) { Ok(o) => o; Err(_) => return true }
+  for e in others { if identity_optout_has(data, e, user) { return true } }
+  shared && !(db.first("SELECT 1 FROM identities WHERE slack_user=?1 LIMIT 1", [base_codec::json_str(user)]) is Ok(None))
 }
 
 fn identity_optout_add(data : String, viewer_email : String, slack_user : String) -> Result[Unit, String] {
@@ -336,7 +356,7 @@ fn auto_bind_platform_identity_with(
     Some(e) => e
     None => return None
   }
-  if identity_optout_has(data, norm_email, norm_user) { return None }
+  if identity_refused(db, data, norm_email, norm_user) { return None }
   match db.first("SELECT 1 FROM identities WHERE lower(viewer) = ?1 AND slack_user = ?2 LIMIT 1", [base_codec::json_str(norm_email), base_codec::json_str(norm_user)]) {
     Ok(Some(_)) => return None
     Ok(None) => ()
@@ -380,6 +400,22 @@ fn auto_bind_platform_identity_silent(
   auto_bind_platform_identity_with(db, data, eff_ws, user, email, host_native::cloud_files(w), now_ms, live)
 }
 
+// Which chats are `email`'s changed: its devices read the list again.
+// `email` alone, or `EVERYONE`: who rows are by changed, so the shared list is read again whole.
+fn tell_chats_changed(events : MemberEvents, email : String) -> Unit {
+  if email == EVERYONE {
+    events.tell("chat-changed", base_codec::json_obj([]), base_codec::json_obj([]), Some("accounts"))
+    events.queue_shared_dirty([], [], true)
+    return
+  }
+  events.tell(
+    "chat-changed",
+    base_codec::json_obj([]),
+    base_codec::json_obj([("email", base_codec::json_str(email))]),
+    Some("identities:" + station_common::ascii_lower(email)),
+  )
+}
+
 // Actor-side handler for a resolved platform user email: binds in `identities` and pushes live overview +
 // chat-changed notifications so connected clients immediately see the chats under "My Chats".
 fn auto_bind_platform_identity(
@@ -397,12 +433,7 @@ fn auto_bind_platform_identity(
   match auto_bind_platform_identity_silent(w, db, data, events, ws, user, email, now_ms, extra_live_emails=extra_live_emails) {
     Some(bound_email) => {
       publish()
-      events.tell(
-        "chat-changed",
-        base_codec::json_obj([]),
-        base_codec::json_obj([("email", base_codec::json_str(bound_email))]),
-        Some("identities:" + station_common::ascii_lower(bound_email)),
-      )
+      tell_chats_changed(events, bound_email)
       true
     }
     None => false
@@ -683,12 +714,7 @@ fn bind_platform_users(
   if bound_emails.length() > 0 {
     publish()
     for em in bound_emails {
-      events.tell(
-        "chat-changed",
-        base_codec::json_obj([]),
-        base_codec::json_obj([("email", base_codec::json_str(em))]),
-        Some("identities:" + station_common::ascii_lower(em)),
-      )
+      tell_chats_changed(events, em)
     }
   }
   queued_or_bound

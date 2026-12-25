@@ -670,6 +670,7 @@ fn credential_member(line : base_codec::Json, accepted : station_cloud::Accepted
   if named != "owner" && named != "admin" && named != "member" && named != "viewer" { return Err(("not a member's credential","credential_refused")) }
   let proof = base_codec::json_get(line,"lock").unwrap_or(base_codec::json_null())
   let base = match station_common::json_str_field(proof,"device") { Some(d) if d.length() == 64 => Some(d); _ => station_common::json_str_field(proof,"base") }
+  note_credential_issued(ws,text("sub"),text("email"),iat)
   Ok((Viewer::{ managed_by_org: false, org_mode: "",sub:text("sub"),email:text("email"),name:text("name"),role:named,workspace:ws,device:device,home:home,lock_base:base,lock_proof:station_common::json_str_field(proof,"proof")},named,exp,iat,sid))
 }
 

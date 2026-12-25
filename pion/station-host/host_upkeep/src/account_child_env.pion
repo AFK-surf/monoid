@@ -122,29 +122,64 @@ pub fn account_env_over(
   if !ci { for name in replaced { if !set.contains(name) && !unset.contains(name) { unset.push(name) } } }
 }
 
-/// The proxy `env` names for a request of the station's own: uppercase `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` before
-/// lowercase.
-pub fn env_egress(env : Array[(String, String)]) -> EgressProxy {
-  let either = fn(upper : String, lower : String) -> String {
-    for name in [upper, lower] {
-      match station_drivers::env_get(env, name) { Some(v) if v.trim() != "" => return v.trim(); _ => () }
-    }
-    ""
-  }
-  let p = either("HTTPS_PROXY", "https_proxy")
-  EgressProxy::{ proxy: if p != "" { p } else { either("ALL_PROXY", "all_proxy") }, no_proxy: either("NO_PROXY", "no_proxy") }
+/// The whole environment of a program given `set` and `unset` (`account_env_over`) over `station_env`.
+pub fn env_completed(
+  station_env : Array[(String, String)],
+  set : Map[String, String],
+  unset : Array[String],
+  case_insensitive~ : Bool = station_drivers::env_is_case_insensitive(station_sys::os_name()),
+) -> Array[(String, String)] {
+  let ci = case_insensitive
+  let mut env = station_env
+  for name in unset { env = station_drivers::env_delete(env, name, case_insensitive=ci) }
+  for name in set.keys() { env = station_drivers::env_set(env, name, set[name], case_insensitive=ci) }
+  env
 }
 
-/// Where a request the station itself makes for the account of profile `entry` goes out, as the programs started for it
-/// (`account_env_over`): through its own proxy, else config.json `cfg`'s `agentEnv`'s. None named: as the environment
-/// says. A pool's way out goes over it (`account_egress_via`).
-pub fn account_egress(cfg : base_codec::Json, entry : base_codec::Json) -> EgressProxy {
-  let env : Map[String, String] = Map::new()
-  account_env_over([], agent_env_vars(cfg), profile_proxy_vars(entry), env, [])
-  let named : Array[(String, String)] = []
-  for k in env.keys() { named.push((k, env[k])) }
-  env_egress(named)
+// The first of `names` that `env` gives a value, trimmed, "" for none.
+fn env_first(env : Array[(String, String)], names : Array[String]) -> String {
+  for name in names {
+    match station_drivers::env_get(env, name) { Some(v) if v.trim() != "" => return v.trim(); _ => () }
+  }
+  ""
 }
+
+/// Where a request the station itself makes for the account of profile `entry` (null: none's) goes out: as the programs
+/// started for it do, by the environment `account_env_over` makes for them of the station's own, config.json `cfg`'s
+/// `agentEnv` and the account's own proxy, uppercase names before lowercase. Neither of the two naming a proxy variable:
+/// as the environment says. A pool's way out goes over it (`account_egress_via`).
+pub fn account_egress(cfg : base_codec::Json, entry : base_codec::Json, station_env~ : Array[(String, String)] = station_env_pairs()) -> EgressProxy {
+  let agent = agent_env_vars(cfg)
+  let own = profile_proxy_vars(entry)
+  let mut named = own.length() > 0
+  for kv in agent { if is_proxy_name(kv.0) { named = true } }
+  if !named { return EgressProxy::none() }
+  let set : Map[String, String] = Map::new()
+  let unset : Array[String] = []
+  account_env_over(station_env, agent, own, set, unset)
+  let env = env_completed(station_env, set, unset)
+  let proxy = env_first(env, ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"])
+  EgressProxy::{ proxy, no_proxy: env_first(env, ["NO_PROXY", "no_proxy"]), direct: proxy == "" }
+}
+
+/// `account_egress` for `url` (`egress_via`). Err, in words: the proxy it comes to, the environment's too, is a `socks`
+/// one, which the shell's HTTP client has no support for.
+pub fn account_request_via(data : String, cfg : base_codec::Json, entry : base_codec::Json, url : String, station_env~ : Array[(String, String)] = station_env_pairs()) -> Result[(Int, String), String] {
+  let via = egress_via(account_egress(cfg, entry, station_env~), url)
+  let proxy = if via.0 == 0 {
+    // (in host_native `env_proxy`'s order)
+    let env = EgressProxy::{ proxy: env_first(station_env, ["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"]), no_proxy: env_first(station_env, ["no_proxy", "NO_PROXY"]), direct: false }
+    egress_via(env, url).1
+  } else {
+    via.1
+  }
+  if station_common::ascii_lower(proxy).starts_with("socks") { return Err(words_at(data).tr("station.egress.socksProxy", [])) }
+  Ok(via)
+}
+
+/// Why no request of the station's own goes out for an account bound to a cgroup alone: only a program started for the
+/// account can be put in it, this process being every account's. In words.
+pub fn egress_cgroup_refusal(data : String) -> String { words_at(data).tr("station.egress.cgroupOnly", []) }
 
 /// How a request to `url` for profile `id` goes out now (`egress_via`): by the pool's way out where the account is bound
 /// to one, which goes over every proxy. Err: it may not go out at all, and must not be sent. The hosts a binding names are
@@ -162,12 +197,11 @@ pub fn account_egress_via(w : World, data : String, id : String, url : String) -
     PoolEgressRoute::EgressBind(source_ip, _, hosts) => if pool_egress_url_matches_hosts(url, hosts) {
       return Ok((1, pool_egress_ensure_bind_proxy(source_ip, hosts)?))
     }
-    // (only a program started for the account can be put in it: this process is every account's)
-    PoolEgressRoute::EgressCgroup(_) => return Err("this account's way out is a cgroup, which the station's own requests cannot take: give it a proxy_url or a source_ip")
+    PoolEgressRoute::EgressCgroup(_) => return Err(egress_cgroup_refusal(data))
     PoolEgressRoute::EgressRefused(why) => return Err(why)
     PoolEgressRoute::EgressDefault => ()
   }
-  Ok(egress_via(account_egress(cfg, entry), url))
+  account_request_via(data, cfg, entry, url)
 }
 
 // config.json of the station at `data` as it stands, null where it cannot be read.

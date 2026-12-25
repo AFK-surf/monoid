@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { extractClientMetrics, mergeMetrics, emptyMetrics, type ClientMetricsDelta } from "../src/client-metrics.ts";
+import { ERRORS, extractClientMetrics, mergeMetrics, emptyMetrics, type ClientMetricsDelta } from "../src/client-metrics.ts";
 import { CLIENT_KEEP, CLIENT_SLOT, clientMetricsView, slotOf, type ClientMetricsView } from "../src/client-metrics-view.ts";
 import { HUB_METRICS, type HubLoad } from "../src/hub-load.ts";
 import { hubSlot } from "../src/hub-load-view.ts";
@@ -164,6 +164,7 @@ test("extraction allowlists dimensions, takes only the Worker's carrier, and dro
     span("mesh.speed", { via: "lin@example.com", bps: 70_000 }),
     span("client.error", { source: "native_crash", message: "example-message" }),
     span("client.error", { source: "core_pion_fallback", message: "{\"reason\":\"crash\",\"build\":\"0.1.14400\"}" }),
+    span("client.error", { source: "update_open", message: "outcome=gave_up build=17699" }),
     span("client.error", { source: "example-secret" }),
   ], fields);
   const delta = extractClientMetrics(data, { country: "CN", asOrganization: "Example Mobile", city: "Example City", region: "Example Region" })!;
@@ -174,8 +175,8 @@ test("extraction allowlists dimensions, takes only the Worker's carrier, and dro
   const rows = Object.fromEntries(delta.dims.map(({ kind, dim, samples }) => [`${kind}:${dim}`, samples]));
   assert.deepEqual(rows, {
     "via:direct": 1, "via:relay-a.example.com": 1, "via:unknown": 1,
-    "network:CN · Example Mobile": 3, "platform:windows": 6, "version:unknown": 6,
-    "error_source:native_crash": 1, "error_source:core_pion_fallback": 1, "error_source:other": 1,
+    "network:CN · Example Mobile": 3, "platform:windows": 7, "version:unknown": 7,
+    "error_source:native_crash": 1, "error_source:core_pion_fallback": 1, "error_source:update_open": 1, "error_source:other": 1,
   });
   assert.match(JSON.stringify(extractClientMetrics(data, undefined)), /"dim":"unknown"/);
   assert.deepEqual(extractClientMetrics(data, undefined)!.dims.filter((row) => row.kind === "network").map((row) => row.dim), ["unknown"]);
@@ -229,6 +230,15 @@ async function later(h: Harness, seconds: number): Promise<number> {
   assert.equal(response.status, 200);
   return (await response.json() as { now: number }).now;
 }
+
+test("every error source the apps name is shown apart, however many come at once", async (t) => {
+  const h = await harness();
+  t.after(() => h.close());
+  const db = await object(h);
+  await db.recordClientMetrics(extractClientMetrics(resources([...ERRORS].map((source) => span("client.error", { source }))), null)!);
+  const shown = (await db.clientMetricsView()).day.dims.error_source!.map((row) => row.name);
+  assert.deepEqual(shown.sort(), [...ERRORS].sort());
+});
 
 test("SQLite merges histograms, caps dimensions on read, and prunes idle data after eight days", async (t) => {
   const h = await harness();

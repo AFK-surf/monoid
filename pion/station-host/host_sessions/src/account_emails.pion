@@ -5,7 +5,8 @@ import "jscase"
 import "sql_db"
 
 // The emails each account came with here (`account_emails`, station `store/account-emails.ts`): kept though the
-// account's email changes, so what is kept by an email alone can be told whose it was. Only kept: nothing reads it yet.
+// account's email changes, so what is kept by an email alone can be told whose it was: a row's author as it is read
+// (readops_core `accounts.pion`), a person's own marks as it is first kept (`account_marks.pion`).
 // The vault's `vault_plain_emails` is another record: there an email not seen before is what takes an account's library
 // along, so noting one as a member merely connects would leave the library behind; nor does it say when.
 
@@ -15,8 +16,8 @@ let ACCOUNT_EMAIL_AGAIN_MS : Int64 = 3600000L
 let ACCOUNT_EMAIL_RETRY_MS : Int64 = 60000L
 
 struct AccountEmails {
-  // When each (workspace, account, email) is written next.
-  next : Map[String, Int64]
+  // When each (workspace, account, email) is written next, and the newest credential it was written with.
+  next : Map[String, (Int64, Int64)]
   // Whether what the mesh saw before (`seen-devices.json`, which lets go of a device after a month) was taken.
   mut taken : Bool
 }
@@ -24,11 +25,13 @@ struct AccountEmails {
 fn AccountEmails::new() -> AccountEmails { AccountEmails::{ next: Map::new(), taken: false } }
 
 // (a time of 0 is one not known, as the mesh keeps an email an account had before: it takes the place of none)
-fn keep_account_email(db : sql_db::Db, ws : String, sub : String, email : String, at : Int64) -> Result[Unit, sql_db::SqlError] {
-  let n = base_codec::json_int64(at)
+// `iat`: when its credential was issued, unix seconds (0: not said). `settled`: whether the marks kept by it are dealt with.
+// `shown`: the email in the case the credential says it. `live`: it is a use of `at`, not only a word that there was one.
+fn keep_account_email(db : sql_db::Db, ws : String, sub : String, email : String, at : Int64, iat~ : Int64 = 0L, settled~ : Bool = false, shown~ : String = "", live~ : Bool = false) -> Result[Unit, sql_db::SqlError] {
+  let flag = fn(b : Bool) -> base_codec::Json { base_codec::json_int(if b { 1 } else { 0 }) }
   let _ = db.run(
-    "INSERT INTO account_emails(ws,sub,email,first_at,last_at) VALUES(?1,?2,?3,?4,?4) ON CONFLICT(ws,sub,email) DO UPDATE SET first_at=CASE WHEN first_at=0 OR excluded.first_at=0 THEN first_at ELSE MIN(first_at,excluded.first_at) END,last_at=MAX(last_at,excluded.last_at)",
-    [base_codec::json_str(ws), base_codec::json_str(sub), base_codec::json_str(email), n],
+    "INSERT INTO account_emails(ws,sub,email,first_at,last_at,cred_iat,settled,shown) VALUES(?1,?2,?3,?4,?4,?5,?6,?7) ON CONFLICT(ws,sub,email) DO UPDATE SET first_at=CASE WHEN first_at=0 OR excluded.first_at=0 THEN first_at ELSE MIN(first_at,excluded.first_at) END,last_at=CASE WHEN ?8 OR last_at=0 THEN MAX(last_at,excluded.last_at) ELSE last_at END,shown=CASE WHEN excluded.shown<>'' AND (shown='' OR excluded.cred_iat>=cred_iat) THEN excluded.shown ELSE shown END,cred_iat=MAX(cred_iat,excluded.cred_iat),settled=MAX(settled,excluded.settled)",
+    [base_codec::json_str(ws), base_codec::json_str(sub), base_codec::json_str(email), base_codec::json_int64(at), base_codec::json_int64(iat), flag(settled), base_codec::json_str(shown), flag(live)],
   )?
   Ok(())
 }
@@ -39,26 +42,38 @@ fn names_account(ws : String, sub : String, email : String) -> Bool {
 }
 
 // Takes what the mesh saw before, once a process; a file or store that cannot be read or written now is tried again as
-// a member comes with an email not kept yet.
+// a member comes with an email not kept yet. A device is seen though its credential is from before a change: an email kept
+// already keeps its last time.
 fn AccountEmails::take_seen(self : AccountEmails, db : sql_db::Db, data : String) -> Unit {
   if self.taken { return () }
   let seen = match host_vault::seen_accounts(data) { Ok(s) => s; Err(_) => return () }
+  // (one account on several devices: seen first and last by any)
+  let newest : Map[String, Int64] = Map::new()
+  let of = fn(r : host_vault::SeenAccount) -> String { r.ws + "\u{0}" + r.sub + "\u{0}" + r.email }
+  for r in seen.rows { if r.at > newest.get(of(r)).unwrap_or(-1L) { newest.set(of(r), r.at) } }
   let kept = db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for r in seen.rows {
-      if names_account(r.ws, r.sub, r.email) { keep_account_email(tx, r.ws, r.sub, r.email, r.at * 1000L)? }
+    for first in [false, true] {
+      for r in seen.rows {
+        if (r.at == newest[of(r)]) != first && names_account(r.ws, r.sub, r.email) { keep_account_email(tx, r.ws, r.sub, r.email, r.at * 1000L)? }
+      }
     }
     Ok(())
   })
   self.taken = kept.is_ok()
 }
 
-// Member `viewer` asks something, by a way whose credential was checked (straight or through a hub).
-fn AccountEmails::came(self : AccountEmails, db : sql_db::Db, data : String, viewer : host_mesh::Viewer, now : Int64) -> Unit {
+// Member `viewer` asks something, by a way whose credential was checked (straight or through a hub), the newest of theirs
+// issued at `iat`. Whom to tell now that it is written: the emails
+// whose marks changed by it, `EVERYONE` where who rows are by did. `home`: the home workspace.
+fn AccountEmails::came(self : AccountEmails, db : sql_db::Db, data : String, viewer : host_mesh::Viewer, now : Int64, iat~ : Int64 = 0L, home~ : () -> String = fn() { "" }) -> Array[String] {
   let email = jscase::lower(viewer.email.trim())
-  if !names_account(viewer.workspace, viewer.sub, email) { return () }
+  if !names_account(viewer.workspace, viewer.sub, email) { return [] }
   let key = viewer.workspace + "\u{0}" + viewer.sub + "\u{0}" + email
-  match self.next.get(key) { Some(at) if now < at => return (); _ => () }
+  match self.next.get(key) { Some((at, with)) if now < at && iat <= with => return []; _ => () }
   self.take_seen(db, data)
-  let kept = keep_account_email(db, viewer.workspace, viewer.sub, email, now).is_ok()
-  self.next.set(key, now + (if kept { ACCOUNT_EMAIL_AGAIN_MS } else { ACCOUNT_EMAIL_RETRY_MS }))
+  let home_ws = home()
+  let refused = match identity_optout_read(data) { Ok(m) => Some(m); Err(_) => None }
+  let told = db.tx(fn(tx : sql_db::Db) -> Result[Array[String], sql_db::SqlError] { settle_account(tx, viewer.workspace, viewer.sub, viewer.email.trim(), email, now, iat, home_ws, refused) })
+  self.next.set(key, (now + (if told.is_ok() { ACCOUNT_EMAIL_AGAIN_MS } else { ACCOUNT_EMAIL_RETRY_MS }), iat))
+  told.unwrap_or([])
 }

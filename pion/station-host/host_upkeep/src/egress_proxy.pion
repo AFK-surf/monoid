@@ -6,13 +6,15 @@ import "jscase"
 // `agent_env_egress`); what it makes of a URL is here, for every request so made (a title, a check, a managed MCP
 // server's).
 
-// The proxy agentEnv names (`HTTPS_PROXY`, else `ALL_PROXY`) and its `NO_PROXY`, "" where none.
+// The proxy named (`HTTPS_PROXY`, else `ALL_PROXY`) and the `NO_PROXY` beside it, "" where none. `direct`: with no
+// proxy, whether the environment's was taken away (agentEnv names an empty one), so it is not to be used either.
 pub struct EgressProxy {
   pub proxy : String
   pub no_proxy : String
+  pub direct : Bool
 }
 
-pub fn EgressProxy::none() -> EgressProxy { EgressProxy::{ proxy: "", no_proxy: "" } }
+pub fn EgressProxy::none() -> EgressProxy { EgressProxy::{ proxy: "", no_proxy: "", direct: false } }
 
 // The station's agentEnv proxy as it stands, told by the sessions actor (host_sessions `agent_env_egress`) as it
 // starts and as config.json's agentEnv changes, before anything here asks through it: the egress look and the managed
@@ -40,9 +42,9 @@ pub fn egress_now(egress : Mutex[EgressProxy], url : String) -> (Int, String) {
 // How `url` goes out (host_native's `proxy_mode`): 0 as the environment says (no agentEnv proxy, or not https), 1 through
 // the proxy (its URL), 2 straight (this machine, or a host `NO_PROXY` names: never the environment's proxy then).
 pub fn egress_via(e : EgressProxy, url : String) -> (Int, String) {
-  if e.proxy == "" { return (0, "") }
   let (host, port) = https_url_host_port(url)
   if host == "" { return (0, "") }
+  if e.proxy == "" { return (if e.direct { 2 } else { 0 }, "") }
   if host == "127.0.0.1" || host == "localhost" || host == "::1" { return (2, "") }
   if no_proxy_matches(e.no_proxy, host, port) { return (2, "") }
   (1, e.proxy)
@@ -86,8 +88,9 @@ fn url_host_port_of(rest : String) -> String {
   rest.slice(at + 1, end)
 }
 
-// Node `NO_PROXY` matching: `*` matches all; optional `:port` matches port; leading `.` or `*.` matches subdomains
-// (and `.example.com` also matches `example.com`); plain hostname matches exact host only.
+// `NO_PROXY` as the programs a station starts read it (curl, Go, reqwest) and as host_native's `env_proxy` does: `*`
+// matches all; an optional `:port` matches the port; a name, or one led by `.`, matches the host and its subdomains;
+// `*.` its subdomains alone.
 pub fn no_proxy_matches(no_proxy : String, host : String, port : String) -> Bool {
   if no_proxy == "" || host == "" { return false }
   for raw in no_proxy.split(",") {
@@ -116,7 +119,7 @@ pub fn no_proxy_matches(no_proxy : String, host : String, port : String) -> Bool
     } else if pattern.starts_with(".") {
       let clean = pattern.slice(1, pattern.length())
       if host == clean || host.ends_with(pattern) { return true }
-    } else if host == pattern {
+    } else if pattern != "" && (host == pattern || host.ends_with("." + pattern)) {
       return true
     }
   }

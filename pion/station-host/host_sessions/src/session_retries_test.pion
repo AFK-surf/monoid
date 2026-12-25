@@ -1,0 +1,328 @@
+// Unit tests for `SessionRetries` (`session_retries.pion`): per-owner isolation across identical
+// data directories/session keys, single-shot `forget_session_retries` cleanup, and typed handover round-trip.
+
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_drivers"
+import "station_store"
+import "station_sys"
+
+fn srt_populate_all(owner : TurnOwner, key : String, runtime : String, mono : Int64) -> Unit {
+  owner.retries.set_count(RetryCountKind::NetRetries, key, 2)
+  owner.retries.set_count(RetryCountKind::SilentRetries, key, 1)
+  owner.retries.set_silent_waiting(key, true)
+  owner.retries.set_count(RetryCountKind::NetStarts, key, 3)
+  net_redeliver_at(owner, key, runtime, mono + 30_000L)
+  owner.retries.net_probes.set(runtime, key)
+  owner.retries.set_count(RetryCountKind::BorrowRetries, key, 1)
+  owner.retries.set_count(RetryCountKind::BorrowStarts, key, 2)
+  owner.retries.set_count(RetryCountKind::BorrowAutoResumes, key, 1)
+  let _ = borrow_resume_tried(owner, key, "prof-a")
+  let item = BorrowRetry::{ key, host: "host-a", cache: "prof-a\nws1", turn: "t-1", tid: 7L, due_mono_ms: mono + 15_000L, scheduled_at: 1000L }
+  owner.retries.borrow_queue_set(BorrowQueueKind::Redeliver, key, item)
+  owner.retries.borrow_queue_set(BorrowQueueKind::AutoResume, key, item)
+  arm_mid_turn_wait(owner, key, "t-1", 60L, mono, decl_seq=4L)
+}
+
+test "session retries: two TurnOwner instances sharing the same data dir and key do not interfere" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/session-retries-iso-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let owner1 = wt_test_owner(dir)
+  let owner2 = wt_test_owner(dir)
+  let key = "shared-key"
+  let mono = 50_000L
+
+  srt_populate_all(owner1, key, "agy", mono)
+
+  // owner2 sees zero retry/probe/queue state from owner1 even with the exact same data dir and session key.
+  // Note: `MID_TURN_WAITS` remains a cross-thread global keyed by `owner.slot_key(key)` until Wave 1B-2.
+  debug_assert(owner2.retries.sessions.is_empty(), "owner2 sessions map empty")
+  debug_assert(owner2.retries.net_probes.is_empty(), "owner2 net_probes empty")
+  debug_assert(net_failures_of(owner2, key) == 0, "owner2 net_retries == 0")
+  debug_assert(silent_retries_of(owner2, key) == 0, "owner2 silent_retries == 0")
+  debug_assert(!is_silent_wait(owner2, key), "owner2 silent_waiting == false")
+  debug_assert(owner2.retries.count_of(RetryCountKind::NetStarts, key) == 0, "owner2 net_starts == 0")
+  debug_assert(!net_redeliver_held(owner2, key), "owner2 net_redeliver empty")
+  debug_assert(!net_model_waited_on(owner2, "agy"), "owner2 net_probes does not contain agy")
+  debug_assert(owner2.retries.count_of(RetryCountKind::BorrowRetries, key) == 0, "owner2 borrow_retries == 0")
+  debug_assert(owner2.retries.count_of(RetryCountKind::BorrowStarts, key) == 0, "owner2 borrow_starts == 0")
+  debug_assert(owner2.retries.count_of(RetryCountKind::BorrowAutoResumes, key) == 0, "owner2 borrow_auto_resumes == 0")
+  debug_assert(borrow_items(owner2, BorrowQueueKind::Redeliver).length() == 0, "owner2 borrow redeliver empty")
+  debug_assert(borrow_items(owner2, BorrowQueueKind::AutoResume).length() == 0, "owner2 borrow auto_resume empty")
+
+  // Mutating and forgetting on owner2 leaves owner1 completely intact.
+  owner2.retries.set_count(RetryCountKind::NetRetries, key, 5)
+  owner2.retries.net_probes.set("agy", "other-key")
+  owner2.retries.forget_session(key)
+  debug_assert(net_failures_of(owner1, key) == 2, "owner1 net_retries untouched")
+  debug_assert(owner1.retries.net_probes.get("agy") == Some(key), "owner1 probe holder untouched")
+  debug_assert(borrow_items(owner1, BorrowQueueKind::Redeliver).length() == 1, "owner1 borrow redeliver untouched")
+  debug_assert(borrow_items(owner1, BorrowQueueKind::AutoResume).length() == 1, "owner1 borrow auto_resume untouched")
+
+  forget_session_retries(owner1, key)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "session retries: forget_session_retries clears every field and prunes empty entries with zero residue" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/session-retries-forget-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let owner = wt_test_owner(dir)
+  let key = "s-forget"
+  let other = "s-keep"
+  let mono = 100_000L
+
+  srt_populate_all(owner, key, "agy", mono)
+  owner.retries.set_count(RetryCountKind::NetRetries, other, 1)
+  owner.retries.net_probes.set("claude", other)
+
+  forget_session_retries(owner, key)
+
+  debug_assert(!owner.retries.sessions.contains(key), "session entry removed completely")
+  debug_assert(net_failures_of(owner, key) == 0, "net_retries cleared")
+  debug_assert(silent_retries_of(owner, key) == 0, "silent_retries cleared")
+  debug_assert(!is_silent_wait(owner, key), "silent_waiting cleared")
+  debug_assert(owner.retries.count_of(RetryCountKind::NetStarts, key) == 0, "net_starts cleared")
+  debug_assert(!net_redeliver_held(owner, key), "net_redeliver cleared")
+  debug_assert(owner.retries.net_probes.get("agy") == Some(""), "held runtime probe released to empty string")
+  debug_assert(owner.retries.count_of(RetryCountKind::BorrowRetries, key) == 0, "borrow_retries cleared")
+  debug_assert(owner.retries.count_of(RetryCountKind::BorrowStarts, key) == 0, "borrow_starts cleared")
+  debug_assert(owner.retries.count_of(RetryCountKind::BorrowAutoResumes, key) == 0, "borrow_auto_resumes cleared")
+  debug_assert(borrow_items(owner, BorrowQueueKind::Redeliver).length() == 0, "borrow_redeliver cleared")
+  debug_assert(borrow_items(owner, BorrowQueueKind::AutoResume).length() == 0, "borrow_auto_resume cleared")
+  debug_assert(mid_turn_wait_left(owner, key, "t-1", mono).is_none(), "mid_turn_wait cleared")
+
+  // Unrelated session and runtime probe are preserved.
+  debug_assert(net_failures_of(owner, other) == 1, "other session preserved")
+  debug_assert(owner.retries.net_probes.get("claude") == Some(other), "other runtime probe preserved")
+
+  // Auto-prune removes empty shell when individual fields are cleared back to zero/false/None.
+  owner.retries.set_count(RetryCountKind::NetRetries, other, 0)
+  debug_assert(!owner.retries.sessions.contains(other), "empty entry auto-pruned")
+
+  forget_session_retries(owner, other)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "session retries: handover snapshot round-trips silent, net, and mid_turn_wait with unchanged JSON format" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, base_owner, engine) = nr_setup("retries-ho")
+  let run_dir = dir + "/run"
+  let runners_dir = run_dir + "/runners"
+  debug_assert(station_sys::mkdir_p(runners_dir), "mkdir runners")
+  let now : Int64 = 1_800_000_000_000L
+  let mono : Int64 = 50_000L
+  let clock = ActorClock::new(now, mono)
+  let owner = TurnOwner::{ ..base_owner, hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: None, suppress_host_daemons: false }) }
+
+  // s_sil: waiting silent retry (silentRetries=1, netWaiting=false).
+  fo_seed_session(db, "s_sil", "agy", "cc1", 0, "NULL", "gemini-4-neon")
+  r2_seed_turn(db, "s_sil", "t_sil", "cc1", "message", now)
+  debug_assert(db.run("UPDATE turns SET ended_at=?1,outcome='failed',declared='waiting',wait_seconds=30,detail='network: silent' WHERE id='t_sil'", [base_codec::json_num(now.to_double())]).is_ok(), "seed silent turn")
+  owner.waiting.set("s_sil", WaitingTimer::{ due_mono_ms: mono + 30_000L, seconds: 30L })
+  owner.retries.set_count(RetryCountKind::SilentRetries, "s_sil", 1)
+  owner.retries.set_silent_waiting("s_sil", true)
+
+  // s_net: waiting network retry (netRetries=2 -> netWaiting=true).
+  fo_seed_session(db, "s_net", "agy", "cc1", 0, "NULL", "gemini-4-neon")
+  r2_seed_turn(db, "s_net", "t_net", "cc1", "message", now)
+  debug_assert(db.run("UPDATE turns SET ended_at=?1,outcome='failed',declared='waiting',wait_seconds=60,detail='network: EAI_AGAIN' WHERE id='t_net'", [base_codec::json_num(now.to_double())]).is_ok(), "seed net turn")
+  owner.waiting.set("s_net", WaitingTimer::{ due_mono_ms: mono + 60_000L, seconds: 60L })
+  owner.retries.set_count(RetryCountKind::NetRetries, "s_net", 2)
+
+  // s_mid: running turn with an active mid-turn wait (midWaitLeftMs / midWaitSecs / midWaitDeclSeq).
+  fo_seed_session(db, "s_mid", "agy", "cc1", 1, "NULL", "gemini-4-neon")
+  r2_seed_turn(db, "s_mid", "t_mid", "cc1", "resume", now)
+  debug_assert(db.run("UPDATE turns SET declared='waiting',wait_seconds=90,state_seq=5 WHERE id='t_mid'", []).is_ok(), "seed mid wait turn")
+  let agy_runner = station_drivers::runner_id(station_drivers::RuntimeKind::Agy, "s_mid")
+  let me = "{\"runner\":" + host_shim::pid().to_string() + "}"
+  debug_assert(station_sys::write_file_mode(runners_dir + "/" + agy_runner + ".json", me.to_bytes(), 384, false), "write agy runner")
+  owner.active.set("s_mid", r2_make_run("cc1", "t_mid", ["cc1"]))
+  arm_mid_turn_wait(owner, "s_mid", "t_mid", 90L, mono, decl_seq=5L)
+
+  // Verify typed snapshot carries all four maps before serializing.
+  let snap = retry_handover_snapshot(owner)
+  debug_assert(snap.silent_retries.get("s_sil") == Some(1), "snapshot has silent_retries")
+  debug_assert(snap.silent_waiting.get("s_sil") == Some(true), "snapshot has silent_waiting")
+  debug_assert(snap.net_retries.get("s_net") == Some(2), "snapshot has net_retries")
+  debug_assert(snap.mid_waiting.get("s_mid") == Some((90_000L, 90L, 5L)), "snapshot has mid_waiting")
+
+  // Emit handover JSON via real `handover_sessions` (using `retry_handover_snapshot` internally).
+  let handed_turns : Map[String, String] = Map::new()
+  handed_turns.set("s_mid", "t_mid")
+  owner.left.set(agy_runner, LeftRunner::{ due: mono + 30_000L, key: "s_mid", agent: "" })
+  let snaps = handover_sessions(db, dir, owner, handed_turns, Map::new(), now + 1000L)
+  let mut saw_sil = false
+  let mut saw_net = false
+  let mut saw_mid = false
+  for j in snaps {
+    let k = field(j, "key")
+    if k == "s_sil" {
+      saw_sil = true
+      debug_assert(base_codec::json_stringify(prop(j, "silentRetries")) == "1", "JSON silentRetries=1")
+      debug_assert(prop(j, "netWaiting") is Bool(false), "JSON netWaiting=false for silent")
+    } else if k == "s_net" {
+      saw_net = true
+      debug_assert(prop(j, "netWaiting") is Bool(true), "JSON netWaiting=true for network")
+    } else if k == "s_mid" {
+      saw_mid = true
+      debug_assert(base_codec::json_stringify(prop(j, "midWaitingSeconds")) == "90", "JSON midWaitingSeconds=90")
+      debug_assert(base_codec::json_stringify(prop(j, "midWaitingDeclSeq")) == "5", "JSON midWaitingDeclSeq=5")
+      match prop(j, "midWaitingMs") {
+        Num(n, _) => debug_assert(n.to_int64() > 0L && n.to_int64() <= 90_000L, "JSON midWaitingMs in range")
+        _ => panic("missing midWaitingMs")
+      }
+    }
+  }
+  debug_assert(saw_sil && saw_net && saw_mid, "all three sessions emitted in handover JSON")
+  debug_assert(write_handover_file(run_dir, snaps).is_ok(), "write handover.json")
+
+  // Clear owner state and restore into a brand-new TurnOwner.
+  forget_session_retries(owner, "s_sil")
+  forget_session_retries(owner, "s_net")
+  forget_session_retries(owner, "s_mid")
+  let (base_next, engine2) = sr_make_owner(dir)
+  let next = TurnOwner::{ ..base_next, hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: None, suppress_host_daemons: false }) }
+  let (claimed, err) = claim_handover_file(run_dir)
+  debug_assert(err.is_none() && claimed.has_snapshot, "claim handover.json")
+  reconcile_claimed_handover(db, claimed)
+  next.active.set("s_mid", r2_make_run("cc1", "t_mid", ["cc1"]))
+  settle_and_restore_handed(db, next, claimed, now + 1000L, mono + 1000L)
+
+  debug_assert(silent_retries_of(next, "s_sil") == 1 && is_silent_wait(next, "s_sil"), "silent retry restored")
+  debug_assert(net_failures_of(next, "s_net") >= 1 && !is_silent_wait(next, "s_net"), "s_net restored as network wait")
+  debug_assert(net_model_waited_on(next, "agy"), "s_net restore populates runtime probe gate")
+  debug_assert(mid_turn_wait_left(next, "s_mid", "t_mid", mono + 1000L).is_some(), "mid_turn_wait restored")
+
+  forget_session_retries(next, "s_sil")
+  forget_session_retries(next, "s_net")
+  forget_session_retries(next, "s_mid")
+  engine2.close()
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "session retries: delete 503 keeps net_redeliver and releases failed_input when due" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = nr_setup("retries-del-net")
+  let jobs = parity_jobs(dir)
+  let key = "s-del-net"
+  let ws = lw_mk_room(dir, "del-net")
+  lw_insert_session(db, key, "agy", ws, ws, "sid-del-net")
+  let mono : Int64 = 40_000L
+  fail_input(owner, key, "m-net")
+  net_redeliver_at(owner, key, "agy", mono + 5_000L)
+
+  // Full WaitPool (`most=0`) forces delete_session_deferred_at to return 503 before DB deletion commits.
+  let pool = WaitPool::new(1, 0)
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  let reply = delete_session_deferred_at(Some(w), 1000L, db, jobs, owner, key, None, None, None, CloseWaiter::Local(host_http::Pending::waiting(ch)), waits=Some(pool))
+  match reply {
+    Some(r) => debug_assert(r.status == 503, "expected 503 when WaitPool is full")
+    None => panic("expected immediate 503 reply")
+  }
+  debug_assert(net_redeliver_held(owner, key), "503 delete must keep net_redeliver")
+  debug_assert(owner.failed_input.contains(key), "503 delete must keep failed_input until redeliver fires")
+
+  let due = net_redeliver_due(owner, mono + 5_000L)
+  debug_assert(due == [key], "net_redeliver still fires when due after 503")
+  debug_assert(!owner.failed_input.contains(key), "failed_input released when net_redeliver fires")
+
+  forget_session_retries(owner, key)
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "session retries: delete 503 keeps MID_TURN_WAITS and still wakes active turn when due" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = nr_setup("retries-del-mid")
+  let jobs = parity_jobs(dir)
+  let key = "s-del-mid"
+  let ws = lw_mk_room(dir, "del-mid")
+  lw_insert_session(db, key, "claude", ws, ws, "sid-del-mid")
+  r2_seed_turn(db, key, "t-mid", "cc1", "message", 1000L)
+  debug_assert(db.run("UPDATE turns SET declared='waiting',wait_seconds=60,state_seq=2 WHERE id='t-mid'", []).is_ok(), "mark waiting")
+  let mono : Int64 = 50_000L
+  let run = Running::{ ..r2_make_run("cc1", "t-mid", ["cc1"]), steerable: true }
+  owner.active.set(key, run)
+  arm_mid_turn_wait(owner, key, "t-mid", 60L, mono, decl_seq=2L)
+
+  let pool = WaitPool::new(1, 0)
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  let reply = delete_session_deferred_at(Some(w), 1500L, db, jobs, owner, key, None, None, None, CloseWaiter::Local(host_http::Pending::waiting(ch)), waits=Some(pool))
+  match reply {
+    Some(r) => debug_assert(r.status == 503, "expected 503 when WaitPool is full")
+    None => panic("expected immediate 503 reply")
+  }
+  debug_assert(mid_turn_wait_left(owner, key, "t-mid", mono + 1000L).is_some(), "503 delete must keep MID_TURN_WAITS")
+  let woken = poll_mid_turn_waits(db, owner, mono + 60_000L, now_wall_ms=61_500L)
+  debug_assert(woken == 1, "active mid-turn wait still wakes after 503 delete")
+
+  forget_session_retries(owner, key)
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "session retries: archive abandons redeliver timers before unarchive while preserving unrelated failed_input" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = nr_setup("retries-archive")
+  let jobs = parity_jobs(dir)
+  let events = mk_test_member_events(dir, db)
+  let remoting = open_remoting(w, engine, dir, dir, 8080, db, jobs, owner.notices, None, owner.box, owner.events, None)
+  let mono : Int64 = 70_000L
+
+  // Case 1: net_redeliver holds failed_input -> archive releases it before drain_archived & unarchive.
+  let k_net = "s-arch-net"
+  let ws_net = lw_mk_room(dir, "arch-net")
+  lw_insert_session(db, k_net, "agy", ws_net, ws_net, "sid-arch-net")
+  fail_input(owner, k_net, "m-net")
+  net_redeliver_at(owner, k_net, "agy", mono + 30_000L)
+  owner.inbox_changed = false
+  debug_assert(archive_chat_at(db, jobs, owner, None, k_net, 2000L).is_ok(), "archive net session")
+  debug_assert(!net_redeliver_held(owner, k_net), "net_redeliver cleared on archive")
+  debug_assert(!owner.failed_input.contains(k_net), "net failed_input released on archive")
+  debug_assert(owner.inbox_changed, "inbox_changed flagged on net release")
+  drain_archived(w, db, owner, remoting, None, None)
+  debug_assert(show_again_at(db, owner, events, k_net, 2100L).is_ok(), "unarchive net session")
+  debug_assert(!owner.failed_input.contains(k_net), "net failed_input stays released after unarchive")
+
+  // Case 2: borrow_redeliver holds failed_input -> archive releases it before drain_archived & unarchive.
+  let k_bor = "s-arch-bor"
+  let ws_bor = lw_mk_room(dir, "arch-bor")
+  lw_insert_session(db, k_bor, "claude", ws_bor, ws_bor, "sid-arch-bor")
+  fail_input(owner, k_bor, "m-bor")
+  let item = BorrowRetry::{ key: k_bor, host: "host-a", cache: "prof-a\nws1", turn: "t-bor", tid: 1L, due_mono_ms: mono + 15_000L, scheduled_at: 2000L }
+  owner.retries.borrow_queue_set(BorrowQueueKind::Redeliver, k_bor, item)
+  owner.inbox_changed = false
+  debug_assert(archive_chat_at(db, jobs, owner, None, k_bor, 2200L).is_ok(), "archive borrow session")
+  debug_assert(!owner.retries.borrow_queue_contains(BorrowQueueKind::Redeliver, k_bor), "borrow_redeliver cleared on archive")
+  debug_assert(!owner.failed_input.contains(k_bor), "borrow failed_input released on archive")
+  debug_assert(owner.inbox_changed, "inbox_changed flagged on borrow release")
+  drain_archived(w, db, owner, remoting, None, None)
+  debug_assert(show_again_at(db, owner, events, k_bor, 2300L).is_ok(), "unarchive borrow session")
+  debug_assert(!owner.failed_input.contains(k_bor), "borrow failed_input stays released after unarchive")
+
+  // Case 3: failed_input held for an unrelated reason (given_up, no redeliver timer) must NOT be cleared on archive.
+  let k_gu = "s-arch-gu"
+  let ws_gu = lw_mk_room(dir, "arch-gu")
+  lw_insert_session(db, k_gu, "claude", ws_gu, ws_gu, "sid-arch-gu")
+  fail_input(owner, k_gu, "m-gu")
+  owner.failover.given_up.set(k_gu, "m-gu")
+  owner.inbox_changed = false
+  debug_assert(archive_chat_at(db, jobs, owner, None, k_gu, 2400L).is_ok(), "archive given_up session")
+  debug_assert(owner.failed_input.contains(k_gu), "given_up failed_input preserved on archive")
+  debug_assert(owner.failover.given_up.get(k_gu) == Some("m-gu"), "given_up entry preserved on archive")
+  debug_assert(!owner.inbox_changed, "inbox_changed not flagged when no redeliver timer existed")
+  drain_archived(w, db, owner, remoting, None, None)
+
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

@@ -1276,7 +1276,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       // (what the station alone tells it, its background work's end: Node's `job`, whose end may keep an ask, kept_ask.pion)
       let kind = if batch.person.is_some() { "message" } else if batch.deliveries.length() == 0 { "job" } else { "input" }
       let _ = owner.nudging.remove(key); owner.failover.tools.reset_restarts(key); let _ = owner.failover.tools.cancel_retry(key)
-      if owner.failed_input.contains(key) || net_count_of(BORROW_STARTS, owner, key) == 0 { abandon_waiting(owner, key) } else { disarm_waiting(owner, key) }
+      if owner.failed_input.contains(key) || owner.retries.count_of(RetryCountKind::BorrowStarts, key) == 0 { abandon_waiting(owner, key) } else { disarm_waiting(owner, key) }
       e.start_turn_for(now.to_int64(), turn, keyarg, kind, by, quiet=true)?
       owner.failover.spans.sends.given(key, turn, text_column(row, "runtime"), batch.deliveries, false, opening=owner.failover.spans.opens.contains(key))
       if thawing.is_some() { consume_restore_error(key) }

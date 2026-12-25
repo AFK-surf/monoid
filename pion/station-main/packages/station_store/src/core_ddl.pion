@@ -19,7 +19,16 @@ pub let INBOX_STATE_DDL : String = "CREATE TABLE IF NOT EXISTS inbox_state (ws T
 
 // The emails each account came with here (host_sessions `account_emails.pion`, station `store/account-emails.ts`), kept
 // though the account's email changes. `first_at`, `last_at`: when seen with it, unix ms; 0: before the station kept when.
-pub let ACCOUNT_EMAILS_DDL : String = "CREATE TABLE IF NOT EXISTS account_emails (ws TEXT NOT NULL, sub TEXT NOT NULL, email TEXT NOT NULL, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, PRIMARY KEY (ws, sub, email)) WITHOUT ROWID;"
+pub let ACCOUNT_EMAILS_DDL : String = "CREATE TABLE IF NOT EXISTS account_emails (ws TEXT NOT NULL, sub TEXT NOT NULL, email TEXT NOT NULL, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, cred_iat INTEGER NOT NULL DEFAULT 0, settled INTEGER NOT NULL DEFAULT 0, shown TEXT NOT NULL DEFAULT '', PRIMARY KEY (ws, sub, email)) WITHOUT ROWID;"
+
+/// The table where there is none, else the columns one made before them lacks.
+pub fn ensure_account_emails(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if !db.has_schema("table", "account_emails")? { return db.exec(ACCOUNT_EMAILS_DDL) }
+  for column in ["cred_iat INTEGER NOT NULL DEFAULT 0", "settled INTEGER NOT NULL DEFAULT 0", "shown TEXT NOT NULL DEFAULT ''"] {
+    if !db.has_column("account_emails", column.slice(0, column.index_of(" ")))? { let _ = db.exec("ALTER TABLE account_emails ADD COLUMN " + column)? }
+  }
+  Ok(())
+}
 
 pub let SIDEBAR_ORDERS_DDL : String = "CREATE TABLE IF NOT EXISTS sidebar_orders (ws TEXT NOT NULL, sub TEXT NOT NULL, orders TEXT NOT NULL, PRIMARY KEY (ws, sub));"
 

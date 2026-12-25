@@ -9,18 +9,8 @@ fn wp_used_windows(ws : Array[base_codec::Json], scoped : Array[base_codec::Json
   let all = ws.copy()
   for w in scoped { all.push(w) }
   let marks = views::window_marks_for(all, lang)
-  let order : Array[Int] = []
-  for i in 0..<all.length() {
-    order.push(i)
-    let mut j = i
-    while j > 0 && marks[order[j - 1]].1 > marks[i].1 {
-      order[j] = order[j - 1]
-      j -= 1
-    }
-    order[j] = i
-  }
   let out : Array[base_codec::Json] = Array::with_capacity(all.length())
-  for i in order {
+  for i in views::window_order(marks) {
     let w = all[i]
     let (left, level) = pt_left_level(cj_num(w, "usedPercent").unwrap_or(0.0))
     let fields : Array[(String, base_codec::Json)] = Array::with_capacity(8)

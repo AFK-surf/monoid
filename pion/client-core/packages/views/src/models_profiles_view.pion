@@ -183,8 +183,14 @@ fn conform_quota_mpv(raw : base_codec::Json, lang : String, times : Bool) -> bas
           wins.push(w)
         }
       }
+      // (windows as a station said them, none marked yet, are marked and in their order as `present_times` draws them)
+      let mut marked = false
+      for w in wins { if base_codec::json_get(w, "mark").is_some() { marked = true; break } }
+      let marks : Array[(String, Int)] = if !marked && said(wins) { window_marks_for(wins, lang) } else { [] }
+      let order = window_order(marks)
+      if marks.length() == 0 { for i in 0..<wins.length() { order.push(i) } }
       let w_out : Array[base_codec::Json] = []
-      for i in 0..<wins.length() {
+      for i in order {
         let w = wins[i]
         // (named by what its station says it is and whose, else by its label: `present.ts` `windows`)
         let lbl = window_name_for(w, lang)
@@ -201,7 +207,7 @@ fn conform_quota_mpv(raw : base_codec::Json, lang : String, times : Bool) -> bas
         }
         let mark_s = match j_opt_str(w, "mark") {
           Some(m) => m
-          None => left_i.to_string() + "%"
+          None => if marks.length() > 0 { marks[i].0 } else { left_i.to_string() + "%" }
         }
         let lvl_raw = j_str(w, "level")
         let lvl_s = if lvl_raw == "ok" || lvl_raw == "amber" || lvl_raw == "red" {

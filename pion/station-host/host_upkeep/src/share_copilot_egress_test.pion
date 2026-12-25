@@ -61,7 +61,7 @@ test "copilot: a bound account's token is exchanged by its pool's way out, or no
   debug_assert(lines.length() == 2, "only the two with a way out asked: " + lines.join("; "))
   for l in lines { debug_assert(l.starts_with("CONNECT api.github.com:443 "), l) }
   for x in said {
-    let why = match x.0 { "cgroup" => "cgroup"; "refused" => "egress_strict"; _ => "exchange failed" }
+    let why = match x.0 { "cgroup" => words_at(root).tr("station.egress.cgroupOnly", []); "refused" => "egress_strict"; _ => "exchange failed" }
     debug_assert(x.1.contains(why), x.0 + ": " + x.1)
   }
 }

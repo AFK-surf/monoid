@@ -67,7 +67,7 @@ test "pace_slow_word: a minute at the floor is said once, in numbers alone" {
   debug_assert(pace_slow_word(watch, pace, ceiling, 0.0).is_none(), "the minute starts")
   debug_assert(pace_slow_word(watch, pace, ceiling, 59999.0).is_none(), "under a minute")
   debug_assert(pace_slow_word(watch, pace, ceiling, 60000.0) ==
-    Some("WARN: backup upload pace throttled effective_bps=32768 ceiling_bps=1000000 delay_ms=120 samples=1"),
+    Some("WARN: backup upload pace throttled effective_bps=32768 ceiling_bps=1000000 delay_ms=120 max_delay_ms=120 samples=1"),
     "said with its numbers")
   debug_assert(pace_slow_word(watch, pace, ceiling, 120000.0).is_none(), "at most every five minutes")
   let quiet = station_replica::PaceSlowWatch::new()

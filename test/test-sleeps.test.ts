@@ -1,7 +1,8 @@
 // scripts/test-sleeps.ts: real waits in the tests are counted by file and held to a list that only falls.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { SCOPE, baseCounts, judge, parseDiffBaseMap, sideFiles, waits } from "../scripts/test-sleeps.ts";
+import { SCOPE, baseCounts, judge, matchesFilter, parseCliArgs, parseDiffBaseMap, sideFiles, waits } from "../scripts/test-sleeps.ts";
 
 test("each way of waiting on the wall is counted, a comment's and a test clock's not", () => {
   assert.equal(waits("await new Promise((r) => setTimeout(r, 50));"), 1);
@@ -121,4 +122,57 @@ test("parseDiffBaseMap follows renames (R) to their old path and keeps copies (C
   const plusOne = judge(new Map([["pion/x/tests/moved.rs", 2]]), { "pion/x/tests/moved.rs": 2 }, base);
   assert.deepEqual(plusOne.off, []);
   assert.deepEqual(plusOne.raised, [{ file: "pion/x/tests/moved.rs", now: 2, was: 1 }]);
+});
+
+test("pion unit *_test.pion files are in scope and checked inline via check.sh without parser gate", () => {
+  const unitFiles = [
+    "pion/station-host/host_sessions/src/foo_test.pion",
+    "pion/app/packages/sfpages/src/bar_wbtest_test.pion",
+    "pion/client-core/packages/sync/src/baz_test.pion",
+  ];
+  for (const f of unitFiles) {
+    assert.ok(SCOPE.test(f), `SCOPE must cover ${f}`);
+    assert.equal(waits("let _ = usleep(1000)", f), 1);
+    assert.equal(waits("sleep_ms(w, 10)", f), 1);
+    assert.equal(waits("sleep(1)", f), 1);
+    assert.equal(waits("x.sleep(1)\n// sleep(1)\nsleep(1) // test-clock: fake clock", f), 0);
+    assert.equal(waits('extern "C" fn usleep(usec : Int) -> Int\nfn Fake::until(self : Fake) -> Unit {}', f), 0);
+    assert.equal(waits("fn until(&self, what: &str) {}", "client/shell/src/tests.rs"), 0);
+    const raised = judge(new Map([[f, 1]]), { [f]: 1 }, new Map([[f, 0]])).raised;
+    assert.deepEqual(raised, [{ file: f, now: 1, was: 0 }]);
+  }
+  assert.ok(!SCOPE.test("pion/station-host/host_sessions/src/foo.pion"));
+  assert.ok(!SCOPE.test("pion/app/packages/sfpages/src/bar_test.pion.bak"));
+
+  const checkSh = readFileSync(new URL("../scripts/check.sh", import.meta.url), "utf8");
+  const mainMatch = checkSh.match(/sleeps_main='([^']+)'/);
+  assert.ok(mainMatch, "scripts/check.sh must define sleeps_main for parser_gates");
+  const mainTrigger = new RegExp(mainMatch[1]!);
+  for (const f of unitFiles) {
+    assert.equal(mainTrigger.test(f), false, `sleeps_main must not send ${f} to parsed()`);
+  }
+  assert.equal(mainTrigger.test("pion/station-host/tests/e2e/c.test.ts"), true);
+  assert.equal(mainTrigger.test("client/shell/src/tests.rs"), true);
+  assert.match(checkSh, /step --inline "the tests' real waits only fall \(pion unit tests\)" node scripts\/test-sleeps\.ts --only-pion-unit \$sleeps_base/);
+});
+
+test("CLI filter flags (--without-pion-unit, --only-pion-unit) partition scope and reject --write", () => {
+  const pionOnly = parseCliArgs(["--only-pion-unit"]);
+  assert.equal(pionOnly.onlyPionUnit, true);
+  assert.equal(pionOnly.withoutPionUnit, false);
+  assert.equal(matchesFilter("pion/app/packages/sfpages/src/bar_test.pion", pionOnly), true);
+  assert.equal(matchesFilter("pion/station-host/host_sessions/src/foo_test.pion", pionOnly), true);
+  assert.equal(matchesFilter("pion/app/tests/e2e/foo.ts", pionOnly), false);
+  assert.equal(matchesFilter("station/test/a.test.ts", pionOnly), false);
+
+  const base = parseCliArgs(["--without-pion-unit"]);
+  assert.equal(matchesFilter("pion/app/packages/sfpages/src/bar_test.pion", base), false);
+  assert.equal(matchesFilter("pion/station-host/tests/e2e/foo.test.ts", base), true);
+  assert.equal(matchesFilter("station/test/a.test.ts", base), true);
+
+  assert.throws(() => parseCliArgs(["--without-pion-unit", "--only-pion-unit"]), /cannot be combined/);
+  assert.throws(() => parseCliArgs(["--write", "--without-pion-unit"]), /cannot be combined/);
+  assert.throws(() => parseCliArgs(["--write", "--only-pion-unit"]), /cannot be combined/);
+  assert.throws(() => parseCliArgs(["--base"]), /requires a git ref/);
+  assert.throws(() => parseCliArgs(["--bogus"]), /unknown argument/);
 });

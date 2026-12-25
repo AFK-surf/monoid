@@ -521,6 +521,7 @@ fn Catalog::split_page(self : Catalog, prefix : String, rows : Map[String,String
 }
 
 fn Catalog::sweep(self : Catalog, now : Int64) -> Result[Map[String,Bool],String] {
+  catalog_note_sweep(self.client.target, self.ws, self.origin)
   let held : Map[String,Bool] = Map::new()
   for p in self.pages.keys() { held.set(self.path(self.pages.get(p).unwrap_or("")),true) }
   match self.state { Some(s) => match s.root { Some(id) => held.set(self.path(id),true); None => () }; None => () }
@@ -640,6 +641,7 @@ fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone],
     if pending.legacy || pending.compaction { (self.sync_pending)(state.pin,pending,true)? }
     // A failed fence request can have published these keys.
     self.unpublished = None
+    catalog_note_mod(self.client.target, self.ws, self.origin)
     let next = catalog_s3(self.fence.commit(state,a.owner,root,events))?
     (self.stage_pending)(pending)
     (a.save)(next.pin,false)?

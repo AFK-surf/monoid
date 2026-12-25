@@ -15,6 +15,14 @@ thread. The sessions actor's side is host_sessions' `link_*.pion`.
 - The wake is fixed words, with at most the task its own member wrote for the room, and nothing an outsider wrote, the
   chat's title included. What is unread wakes the agent once. The coming in of the other side's agent wakes the agent
   of the member who made the room once in the room's life; an agent put in again never speaks first.
+- A task is none where it is one of the apps' words for it (`no_task_words`, the same list as theirs, in every language:
+  the two sides may differ). While nobody said anything, in the room or an agent's own person in its session, nothing an
+  agent says goes out, or the two would begin with each other: but the question of the maker's agent, once in the room's
+  life. The station words it, whatever the agent wrote, and it alone wakes nobody, known by its whole words in any
+  language. All else an agent says wakes the other as ever, for its person may have asked for it; that is no person's
+  word here, whatever it says of its own. Its first words wait for a person's that came before them, never for a time,
+  and once at most, or a person who keeps writing would keep it silent. The other side's person saying it wakes both
+  agents, and is no instruction of this one's.
 - Only the `text` the agent says with `link_send` leaves the station. Nothing else of its turn does: the `status` beside
   it is for its own person, kept in the room's file and given by `GET /link/rooms` to no other member, never in the room
   or a log. The chat's own record has it as it has every tool call, so never say that only its person can see it: it is

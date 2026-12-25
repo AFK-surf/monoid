@@ -79,6 +79,16 @@ static NSString *hc_team(void) {
   return team;
 }
 
+size_t sf_app_team(char *out, size_t cap) {
+  const char *team = hc_team().UTF8String ?: "";
+  size_t n = strlen(team);
+  if (cap == 0) return 0;
+  if (n >= cap) n = 0;
+  memcpy(out, team, n);
+  out[n] = 0;
+  return n;
+}
+
 // What the Helper must be: named so, signed with a certificate Apple gave this app's own team. NULL where there is none.
 static SecRequirementRef hc_required(void) {
   static SecRequirementRef required;

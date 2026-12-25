@@ -1115,7 +1115,7 @@ pub fn chat_marks(
       ]),
     )
   }
-  let known = readops_core::Known::of(client, data, sep, ask)
+  let known = readops_core::Known::of(db, client, data, sep, ask)
   let connects = match known.config() {
     Ok(c) => c
     Err(e) => return Err(e)
@@ -1381,13 +1381,18 @@ pub fn chat_marks(
     Err(e) => return Err(e)
   }
   let answered : Map[String, Array[base_codec::Json]] = Map::new()
+  // (whose the emails are is read only where there is one to tell)
+  let mine_email = if answers.length() > 0 { known.accounts()?.viewer(viewer) } else { "" }
+  let mine_selves = if answers.length() == 0 || mine_email == email { selves } else {
+    match readops_core::viewer_slack_users_as(db, mine_email) { Ok(v) => v; Err(e) => return Err(readops_core::ReadError::Sql(e)) }
+  }
   for i in 0..<answers.length() {
     let a = answers[i]
-    let creator = match known.creator(a.by) {
+    let creator = match known.creator_at(a.by, a.at) {
       Ok(c) => c
       Err(e) => return Err(e)
     }
-    if !readops_core::is_mine(email, selves, creator) {
+    if !readops_core::is_mine(mine_email, mine_selves, creator) {
       continue
     }
     let k = readops_core::js_text(readops_core::json_val_or_null(a.question, "thread"))

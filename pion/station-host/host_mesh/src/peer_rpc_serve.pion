@@ -341,7 +341,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
   match q.stage {
     Connect => {
       let _ = self.net.pool.sync_offline_until.remove(q.peer)
-      self.probe_peer_rtt(q.connection, q.peer)
+      self.probe_peer_rtt(q.connection, q.peer, now)
       let alpn = self.conn_value(q.connection, "alpn")
       if (q.body.is_some() || q.source.is_some()) && is_v1_peer_alpn(alpn) {
         self.end_no_bytes(q, "that station takes files only in chunks (it is not updated yet)")
@@ -737,7 +737,7 @@ fn Reply::tell_no_bytes_checked(self : Reply, why : String) -> Bool {
 pub fn Reply::tell_no_bytes(self : Reply, why : String) -> Unit { let _ = self.tell_no_bytes_checked(why) }
 
 fn Plane::end_no_bytes(self : Plane, q : Exchange, why : String) -> Unit {
-  if q.connection >= 0L { self.inbox.peer_rtts.on_conn_close(q.connection, q.peer) }
+  if q.connection >= 0L { self.inbox.peer_rtts.on_conn_close(q.connection) }
   let delivered = match q.answer {
     Some(reply) => {
       q.answer = None

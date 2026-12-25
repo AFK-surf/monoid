@@ -180,7 +180,7 @@ struct Copies {
   accepts : Map[String,Bool]
   old : Map[String,Bool]
   online : Map[String,Bool]
-  hellos : Map[Int64,(String,String,Int64)]
+  hellos : Map[Int64,(String,String)]
   // The last `replica.hello` token asked before each station's last refusal of copies: an answer to one asked by then
   // says nothing newer than that refusal, so it never takes the station for accepting again.
   refused_at : Map[String,Int64]
@@ -834,7 +834,7 @@ fn Copies::run(self : Copies, w : World) -> Unit {
     for r in answered {
       if r.token == 0L { copies_step("places", fn() { self.rosters_changed(w) }); continue }
       match self.hellos.get(r.token) {
-        Some(asked) => { let _ = self.hellos.remove(r.token); let (ws,peer,sent_ms) = asked; copies_step("hello", fn() { self.hello_answered(w,ws,peer,sent_ms,r) }) }
+        Some(asked) => { let _ = self.hellos.remove(r.token); let (ws,peer) = asked; copies_step("hello", fn() { self.hello_answered(w,ws,peer,r) }) }
         None => ()
       }
     }
@@ -1094,7 +1094,7 @@ fn Copies::hello(self : Copies, w : World) -> Unit {
       if self.stop.load() != 0 { return }
       if peer == self.here { continue }
       self.next += 1L
-      self.hellos.set(self.next,(ws,peer,clock_monotonic_us()/1000L))
+      self.hellos.set(self.next,(ws,peer))
       let _ = self.plane.ask_to(Some(ws),peer,self.hello_request(w,ws),None,host_mesh::Reply::{queue:self.handle.answers,token:self.next,wake:0L})
     }
   }
@@ -1117,13 +1117,11 @@ fn Copies::hello_request(self : Copies, _w : World, ws : String, probe~ : Bool =
 
 // What a station answered to this one being up (copies.ts `#sayHello`): one that takes no copies any more has the next
 // station hold them.
-fn Copies::hello_answered(self : Copies, w : World, ws : String, peer : String, sent_ms : Int64, r : host_mesh::PeerReply) -> Unit {
+fn Copies::hello_answered(self : Copies, w : World, ws : String, peer : String, r : host_mesh::PeerReply) -> Unit {
   match r.result {
     Ok(a) => {
       let _ = self.old.remove(peer)
       self.online.set(peer,true)
-      let elapsed = (clock_monotonic_us() / 1000L) - sent_ms
-      self.handle.s3.record_peer_rtt(peer, (if elapsed > 0L { elapsed } else { 1L }).to_double())
       let accepts = match base_codec::json_get(a.json(),"acceptCopies") { Some(Bool(false)) => false; _ => true }
       let _ = self.handle.overview_state.record_formerly(json_strings(jget(a.json(),"formerly")))
       self.peer_zstd.set(peer, station_common::str_array_contains(json_strings(jget(a.json(),"encodings")), "zstd"))
@@ -1138,7 +1136,6 @@ fn Copies::hello_answered(self : Copies, w : World, ws : String, peer : String, 
     Err(_) if r.refused => self.old.set(peer,true)
     Err(_) => {
       let _ = self.online.remove(peer)
-      self.handle.s3.forget_peer_rtt(peer)
       self.publish_overview_snapshot()
     }
   }

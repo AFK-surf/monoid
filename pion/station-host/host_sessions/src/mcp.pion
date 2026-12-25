@@ -513,7 +513,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             }
           }
         }
-        if !isolated && !external && is_link_tool(call_name) { return link_tool(owner, session, id, call_name, call_args, done) }
+        if !isolated && !external && is_link_tool(call_name) { return link_tool(db, owner, session, id, call_name, call_args, done) }
         let done = match takes { Some(said) => done.takes(said); None => done }
         if mcp_tool_hidden_for_session(isolated, call_name, external=external) { return Some(failure(id, -32602, "unknown tool " + call_name)) }
         if call_name == "org_control" && !mcp_org_control_allowed(isolated, plane.is_some(), owner.data) { return Some(failure(id, -32602, "unknown tool: org_control")) }

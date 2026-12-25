@@ -43,6 +43,8 @@ export const TOPICS = {
   machineLogin: { station: S, id: S },
   machineLoginScreen: { station: S, id: S },
   loginSessions: { account: S },
+  // (this device's own: a person going on in the one app with the account they have in the other)
+  handover: {},
   // (how many of its rows go out is no part of it: its window, `chats.window`, views.ts Views `chatsWindow`)
   chats: {
     scope: S,

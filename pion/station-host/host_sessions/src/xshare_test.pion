@@ -554,7 +554,7 @@ test "organization policy blocks external share, add and trust but permits inter
   let (_, x, _, _) = xs_harness("org-xshare")
   xs_session(x.db, "chat", None, "lin@example.com")
   let _ = xs_thread(x.db, "10.0", Some("chat"), ["chat"])
-  let who = XViewer::{ email: "lin@example.com", role: "owner", workspace: "w1", home: true }
+  let who = XViewer::{ sub: "acct-lin", email: "lin@example.com", role: "owner", workspace: "w1", home: true }
   let ext = "{\"workspace\":\"external\",\"station\":\"other\",\"stations\":[{\"id\":\"other\"}]}"
   let inside = "{\"to\":[{\"workspace\":\"internal\",\"name\":\"Team\",\"stations\":[{\"id\":\"peer\",\"name\":\"Peer\"}]}]}"
   x.world = XWorld::{ ..x.world, share_workspaces: Some(["w1", "internal"]) }

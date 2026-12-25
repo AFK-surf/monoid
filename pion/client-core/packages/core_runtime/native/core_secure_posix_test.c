@@ -390,6 +390,19 @@ int main(void) {
   pion_core_secure_ask(6, KEY("test"));
   t = take_one(6);
   CHECK(t.kind == 0 && !strcmp(t.text, "{}"), "ask: %s", t.text);
+  // (strict: nothing here really asks the person, so nothing is let through, a key that is there neither)
+  pion_core_secure_ask_strict(60, KEY("test"));
+  t = take_one(60);
+  CHECK(t.kind == 2 && !strcmp(t.text, "no_device_lock"), "ask, strict: %d %s", t.kind, t.text);
+  pion_core_secure_strict_can(61);
+  t = take_one(61);
+  CHECK(t.kind == 2 && !strcmp(t.text, "no_device_lock"), "strict can: %d %s", t.kind, t.text);
+  pion_core_secure_get(62, KEY("secure-test"), CS_USER_STRICT, KEY("test"));
+  t = take_one(62);
+  CHECK(t.kind == 2 && !strcmp(t.text, "no_device_lock") && t.blen == 0, "get, strict: %d %s", t.kind, t.text);
+  pion_core_secure_get_many(63, keys, sizeof keys - 1, CS_USER_STRICT, KEY("test"));
+  t = take_one(63);
+  CHECK(t.kind == 2 && !strcmp(t.text, "no_device_lock") && t.blen == 0, "getMany, strict: %d %s", t.kind, t.text);
   pion_core_secure_delete(7, KEY("secure-test"));
   t = take_one(7);
   CHECK(t.kind == 0, "delete: %s", t.text);

@@ -227,7 +227,7 @@ fn emit_topic_refresh_sliced(
   }
   // (every account's entries are the primary's to say: `merge_workspaces`, `adb_value`, `classicByAccount`)
   // (what a hidden page of this slot left behind is this slot's router's, as `set_in_view` said it)
-  if (topic_name == "workspaces" || topic_name == "accounts" || topic_name == "adbShare" || topic_name == "prefs") && !is_primary_slot(sess) && !deferred_only {
+  if (topic_name == "workspaces" || topic_name == "accounts" || topic_name == "adbShare" || topic_name == "handover" || topic_name == "prefs") && !is_primary_slot(sess) && !deferred_only {
     emit_topic_refresh(slot_dev(sess), topic_name)
     return RefreshLeft::Done
   }
@@ -460,7 +460,7 @@ fn runtime_topic_host(sess : RuntimeSession) -> sync::TopicHost {
 }
 
 /// The value of a subscription the runtime answers itself (`chats`, `chat`, `stations`, by `sess.core` with the
-/// runtime's `TopicHost`; `loginSessions`, login_sessions.pion; then the static topics of `handle_runtime_subscribe`);
+/// runtime's `TopicHost`; `loginSessions`, login_sessions.pion; `handover`, handover_calls.pion; then the static topics of `handle_runtime_subscribe`);
 /// `None` when `sess.core` answers the topic. `shown`: a page subscribing to it now, not a refresh.
 fn evaluate_runtime_topic(
   sess : RuntimeSession,
@@ -508,6 +508,7 @@ fn evaluate_runtime_topic(
       res
     }
     "stations" => sess.core.answer_stations_topic(id, topic, runtime_topic_host(sess))
+    "handover" => Some(protocol::CoreEvent::Value(id, handover_topic(sess), None))
     "loginSessions" => Some(login_sessions_topic(sess, id, topic, shown=shown))
     _ => handle_runtime_subscribe(sess, id, topic)
   }

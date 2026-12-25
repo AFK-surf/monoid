@@ -5,15 +5,18 @@ import "host_runtime"
 import "station_sys"
 
 // A shared subscription's login lent for each process a borrower starts on it (index.ts `lend`, `lendCodex`,
-// `lendClaude`, `lendAgy`): its host lends a short-lived access token, never the refresh token; a Codex login with less
-// than CODEX_LEND_MS left is renewed first by the Codex running on it here, a lend waiting LEND_BOUND_MS at most for
-// that while the login still lasts CODEX_MIN_MS, then lent as it is, the renewal going on behind (an Antigravity CLI
-// sign-in by `agy` itself: share_agy.pion).
+// `lendClaude`, `lendAgy`): its host lends a short-lived access token, never the refresh token. One with less than
+// *_LEND_MS left is renewed (a Codex login by the Codex running on it here, an Antigravity CLI sign-in by `agy` itself:
+// share_agy.pion), but no lend waits for that while the login lasts long enough for a turn (CODEX_MIN_MS, AGY_MIN_MS,
+// CLAUDE_READY_MS): it is lent as it is, the renewal asked behind (share_pre_renew.pion, which keeps its backoff).
 
 let CODEX_LEND_MS : Int64 = 86400000L
 let CODEX_MIN_MS : Int64 = 3600000L
 let CLAUDE_LEND_MS : Int64 = 3600000L
 let CLAUDE_MIN_MS : Int64 = 300000L
+// A Claude login is lent with no wait while it lasts this long: a turn under way on a lent one cannot renew it. One with
+// less, CLAUDE_MIN_MS at least, waits LEND_BOUND_MS at most for its renewal.
+let CLAUDE_READY_MS : Int64 = 1800000L
 // accounts/oauth.ts LEND_BOUND_MS.
 let LEND_BOUND_MS : Int64 = 10000L
 // A lend that must wait for its renewal is answered within this, under the 30 s a borrower's Hub or mesh ask waits
@@ -78,9 +81,13 @@ struct Lending {
   mut pre_renew_due : Int64
   // Each one's renewal asked ahead: not asked again before this.
   pre_renew_retry : Map[String,Int64]
+  // One is due but waits for those under way to end (PRE_RENEW_MOST).
+  mut pre_renew_held : Bool
+  // What the kept file says of `lent_active` (share_lent_kept.pion).
+  lent_said : Map[String,Int64]
 }
 
-fn Lending::new() -> Lending { Lending::{mar:[],mar_due:-1L,mar_retry:Map::new(),waiting:[],borrow_waiting:[],renewing:Map::new(),events:None,keep_at:-1L,keep_refused:Map::new(),gens:Map::new(),lent_active:Map::new(),pre_renew_due:-1L,pre_renew_retry:Map::new()} }
+fn Lending::new() -> Lending { Lending::{mar:[],mar_due:-1L,mar_retry:Map::new(),waiting:[],borrow_waiting:[],renewing:Map::new(),events:None,keep_at:-1L,keep_refused:Map::new(),gens:Map::new(),lent_active:Map::new(),pre_renew_due:-1L,pre_renew_retry:Map::new(),pre_renew_held:false,lent_said:Map::new()} }
 
 fn Lending::delay(self : Lending, now : Int64) -> Int64 {
   let mut best = if self.mar_due < 0L { -1L } else if self.mar_due > now { self.mar_due-now } else { 0L }
@@ -180,7 +187,7 @@ fn Sharing::lend(self : Sharing, w : Option[World], req : host_mesh::PeerRequest
       let id = jstr(p,"id")
       // (a `claude setup-token` token, lasting a year, is never renewed: none kept ahead)
       if token != "" && expires > 0L { self.note_lent_active(id,"claude",expires,now) }
-      if token != "" && token != rejected && (expires == 0L || expires - now >= CLAUDE_LEND_MS) {
+      if token != "" && token != rejected && (expires == 0L || expires - now >= CLAUDE_READY_MS) {
         lend_claude_creds(req,token,expires,rejected,now,now)
         return
       }
@@ -193,10 +200,9 @@ fn Sharing::lend(self : Sharing, w : Option[World], req : host_mesh::PeerRequest
       let (_,expires) = codex_auth(w,file)
       let id = jstr(p,"id")
       self.note_lent_active(id,"codex",expires,now)
-      if expires - now >= CODEX_LEND_MS { self.lend_codex_now(w,req,file,now); return }
+      if expires - now >= CODEX_MIN_MS { self.lend_codex_now(w,req,file,now); return }
       if !self.renew_once(w,id) { self.lend_codex_now(w,req,file,now); return }
-      let bounded = expires - now >= CODEX_MIN_MS
-      self.lending.waiting.push(PendingLend::{req:req,share: self.share_id_of(p),id:id,runtime:"codex",rejected:"",began:now,deadline:now + (if bounded { LEND_BOUND_MS } else { LEND_MOST_MS }),bounded:bounded})
+      self.lending.waiting.push(PendingLend::{req:req,share: self.share_id_of(p),id:id,runtime:"codex",rejected:"",began:now,deadline:now + LEND_MOST_MS,bounded:false})
     }
     "agy" => self.lend_agy(w,req,p)
     "vibe" => self.lend_vibe(w,req,p)
@@ -284,6 +290,7 @@ fn Sharing::lend_checked(self : Sharing, w : Option[World], pl : PendingLend, p 
 
 fn Sharing::renewed(self : Sharing, w : Option[World], id : String, why : String) -> Unit {
   let _ = self.lending.renewing.remove(id)
+  if self.lending.pre_renew_held { self.lending.pre_renew_at(sh_now(w)) }
   self.mar_renewed(w,id,sh_now(w))
   if why != "" { sh_log(w,"share: a shared login was not renewed here: " + id + ": " + why) }
   let permanent = over_here(why)

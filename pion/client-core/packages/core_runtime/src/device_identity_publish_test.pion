@@ -114,6 +114,7 @@ fn PubKeep::identity(self : PubKeep) -> DeviceIdentity {
     ask: fn(_r, cb) { cb(Ok(())) },
     get_sealed_many: fn(ks, _r, cb) { cb(Ok(Array::make(ks.length(), None))) },
     delete_sealed: fn(_k, cb) { cb(Ok(())) },
+    get_sealed_strict: fn(ks, _r, cb) { cb(Ok(Array::make(ks.length(), None))) },
   })
   id
 }

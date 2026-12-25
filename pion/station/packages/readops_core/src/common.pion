@@ -432,12 +432,13 @@ pub fn is_mine(viewer_email : String, slack : Array[String], p : base_codec::Jso
     Some(base_codec::Json::Str(s)) => s
     _ => ""
   }
-  if pid == viewer_email {
+  // ("": the viewer's email is another account's now, so none is theirs by it)
+  if viewer_email != "" && pid == viewer_email {
     return true
   }
   match builders_core::json_get_last(p, "email") {
     Some(base_codec::Json::Str(e)) => {
-      if jscase::lower(e) == jscase::lower(viewer_email) {
+      if viewer_email != "" && jscase::lower(e) == jscase::lower(viewer_email) {
         return true
       }
     }

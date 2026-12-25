@@ -47,6 +47,7 @@ export type Topic =
   | { topic: "machineLogin"; station: string; id: string }
   | { topic: "machineLoginScreen"; station: string; id: string }
   | { topic: "loginSessions"; account: string }
+  | { topic: "handover" }
   // Views: put together by the core from the topics above.
   | { topic: "chats"; scope: string; mine: boolean; watching?: boolean }
   // With `drive`: those with a drive, this machine's (`here`) first.

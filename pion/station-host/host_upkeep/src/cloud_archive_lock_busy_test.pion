@@ -145,7 +145,7 @@ test "a deletion commits without holding the catalog again to compact, and the n
   let t = base.targets(false)[0]
   let later = rig.now_ref[0] + 72000000L
   let mut inside = false
-  let draining = CloudArchive::new(CloudArchiveConfig::{
+  let draining = ca_archive(CloudArchiveConfig::{
     ..base.cfg,
     // (the clock read once the deletion's commit let the catalog go finds its dead bytes old enough to compact: a
     // deletion that held the catalog again to compact them would compact them then)

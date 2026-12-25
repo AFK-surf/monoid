@@ -123,7 +123,7 @@ test "pool-asks-stop: a chat's sharing with another workspace its actor does not
     roster_pending: AtomicInt::new(0), listed: Mutex::new(Map::new()),
   }
   let inbox = host_mesh::PlaneInbox::new()
-  let viewer = XViewer::{ email: "lin@example.com", role: "owner", workspace: "ws1", home: true }
+  let viewer = XViewer::{ sub: "acct-lin", email: "lin@example.com", role: "owner", workspace: "ws1", home: true }
   let told = pas_stopped(w, inbox, XshareAsked(x, XPage::XTrustHost(viewer, "{}"), move_ask(inbox, 7L, "/xshare/hosts", method="PUT")), fn() -> Unit {
     match x.input.recv() { Some(XPageAsk(_, _)) => (); _ => panic("another ask") }
   }, fn() -> Unit { () })

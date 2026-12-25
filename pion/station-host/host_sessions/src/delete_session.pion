@@ -771,6 +771,7 @@ fn start_delete_local_session_at(
       owner.notices.forget_calls(key)
       link_dropped(owner,key,now)
       background_forgotten(owner, key)
+      forget_session_retries(owner, key)
       match w { Some(world) => end_archived_site_signins(world,db,owner,key); None => () }
       if let Some(browser) = connects { browser.archive_browser(key) }
       let _ = owner.device_tunnels.close(key, None)

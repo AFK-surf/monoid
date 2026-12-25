@@ -1,0 +1,83 @@
+// An app macOS refuses to open is asked for again and never called bad for it; one that crashes is not asked for here.
+
+import "updater_sys"
+
+fn asked_with(answers : Array[updater_sys::MacOpen]) -> (OpenAsked, Array[Int64]) {
+  let waits : Array[Int64] = []
+  let at = [0]
+  let clock = [1000L]
+  let got = open_asking(
+    fn() {
+      let a = answers[if at[0] < answers.length() { at[0] } else { answers.length() - 1 }]
+      at[0] = at[0] + 1
+      a
+    },
+    fn(ms) {
+      waits.push(ms)
+      clock[0] = clock[0] + ms
+    },
+    fn() { clock[0] },
+  )
+  (got, waits)
+}
+
+test "an app refused at first is asked for again, until it opens" {
+  let (one, none) = asked_with([updater_sys::MacOpen::Running(7L)])
+  debug_assert(one.end is OpenEnd::Opened(7L) && one.tries == 1 && one.refusal == "", "opened at once")
+  debug_assert(none.length() == 0, "nothing waited for")
+  let (got, waits) = asked_with([
+    updater_sys::MacOpen::Refused("a 1"),
+    updater_sys::MacOpen::Refused("b 2"),
+    updater_sys::MacOpen::Running(42L),
+  ])
+  debug_assert(got.end is OpenEnd::Opened(42L), "the third ask opened it")
+  debug_assert(got.tries == 3 && got.refusal == "b 2", "three asks, the last refusal kept")
+  debug_assert(got.asked_at == 1400L, "the health deadline counts from the ask that opened it")
+  debug_assert(waits == [100L, 300L], "each wait longer than the one before")
+  let (pending, _) = asked_with([updater_sys::MacOpen::Pending])
+  debug_assert(pending.end is OpenEnd::Opened(0L), "an ask not answered yet is never asked again: it could open two")
+}
+
+test "an app refused every time is given up after the last wait" {
+  let (got, waits) = asked_with([updater_sys::MacOpen::Refused("no error, no process")])
+  debug_assert(got.end is OpenEnd::Refused("no error, no process"), "refused")
+  debug_assert(got.tries == 7 && waits == OPEN_WAITS_MS, "every wait used once")
+}
+
+test "a crash as it starts ends the asking, after a refusal too" {
+  let (got, _) = asked_with([updater_sys::MacOpen::Refused("a 1"), updater_sys::MacOpen::Ended("signal 6")])
+  debug_assert(got.end is OpenEnd::Crashed("signal 6") && got.tries == 2, "the trial counts it")
+}
+
+test "a build that does not open is held longer each time, another build starts anew" {
+  let one = open_recorded(None, 201L, 200L, false, 7, "no error, no process", 1000L)
+  debug_assert(one.count == 1 && one.retry_at == 2800L, "half an hour")
+  let two = open_recorded(Some(one), 201L, 200L, false, 7, "x", 10000L)
+  debug_assert(two.count == 2 && two.retry_at == 17200L, "two hours")
+  let mut r = two
+  for _ in 0..<9 {
+    r = open_recorded(Some(r), 201L, 200L, false, 7, "x", 20000L)
+  }
+  debug_assert(r.count == 11 && r.retry_at == 106400L, "a day at most")
+  let other = open_recorded(Some(r), 202L, 200L, false, 7, "x", 20000L)
+  debug_assert(other.count == 1 && other.retry_at == 21800L, "another build starts anew")
+  let opened = open_recorded(Some(r), 201L, 200L, true, 3, "x", 20000L)
+  debug_assert(opened.opened && opened.count == 0 && opened.retry_at == 0L, "opened in the end: no hold")
+}
+
+test "the record reads back as written, and anything else as none" {
+  let r = open_recorded(None, 201L, 200L, false, 7, "NSCocoaErrorDomain 256; \"x\"", 1798186328L)
+  let back = open_record_of(open_record_text(r))
+  match back {
+    Some(b) =>
+    debug_assert(
+      b.build == 201L && b.from == 200L && !b.opened && b.count == 1 && b.tries == 7 && b.reason == r.reason &&
+      b.at == r.at && b.retry_at == r.retry_at,
+      "read back",
+    )
+    None => debug_assert(false, "the record is read")
+  }
+  for bad in ["", "{", "[]", "{\"build\":0}", "{\"build\":\"201\"}"] {
+    debug_assert(open_record_of(bad).is_none(), "no record: " + bad)
+  }
+}
