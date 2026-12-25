@@ -1296,7 +1296,7 @@ fn cmd_station_apply(args : Array[String]) -> Int {
   }
   let os = updater_sys::os_name()
   let is_win = os == "windows"
-  let is_mac = os == "macos"
+  let is_mac = os == "darwin"
   let run_dir = join_path(opts.data, "run")
 
   // 1. Fast preflight gate before lock/extract: exit 75 immediately on unsupported boundaries.
