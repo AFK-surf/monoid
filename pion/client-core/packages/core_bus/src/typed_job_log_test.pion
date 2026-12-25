@@ -30,6 +30,14 @@ test "jobLog view_text and view_read roundtrip, accept omitted defaults, and rou
     }
     _ => panic("omitted defaults failed")
   }
+  // Explicit nulls on optional run style fields decode as their defaults.
+  match view_read("jobLog", "{\"lines\":[{\"n\":0,\"runs\":[{\"text\":\"ok\",\"fg\":null,\"bg\":null,\"bold\":null,\"dim\":null,\"italic\":null,\"underline\":null}]}]}") {
+    Some(TypedView::JobLog(got)) => {
+      let want = jl_view(Some(Rows::of([TypedJobLogLine::{ n: 0, runs: Rows::of([jl_run("ok")]) }])))
+      if !typed_job_log_same(got, want) { panic("explicit null style fields failed") }
+    }
+    _ => panic("explicit null style fields rejected")
+  }
   for bad in [
     "{\"lines\":[{\"runs\":[]}]}",
     "{\"lines\":[{\"n\":0,\"runs\":[{\"fg\":\"2\"}]}]}",

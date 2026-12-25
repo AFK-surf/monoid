@@ -45,12 +45,12 @@ pub impl json::FromJson for TypedJobLogRun {
       let k = r.key()
       match k {
         "text" => { text = json::at_key(r.read_string(), k)?; has_text = true }
-        "fg" => fg = json::at_key(r.read_string(), k)?
-        "bg" => bg = json::at_key(r.read_string(), k)?
-        "bold" => bold = json::at_key(r.read_bool(), k)?
-        "dim" => dim = json::at_key(r.read_bool(), k)?
-        "italic" => italic = json::at_key(r.read_bool(), k)?
-        "underline" => underline = json::at_key(r.read_bool(), k)?
+        "fg" => fg = if r.take_null() { "" } else { json::at_key(r.read_string(), k)? }
+        "bg" => bg = if r.take_null() { "" } else { json::at_key(r.read_string(), k)? }
+        "bold" => bold = if r.take_null() { false } else { json::at_key(r.read_bool(), k)? }
+        "dim" => dim = if r.take_null() { false } else { json::at_key(r.read_bool(), k)? }
+        "italic" => italic = if r.take_null() { false } else { json::at_key(r.read_bool(), k)? }
+        "underline" => underline = if r.take_null() { false } else { json::at_key(r.read_bool(), k)? }
         _ => r.skip_value()?
       }
     }

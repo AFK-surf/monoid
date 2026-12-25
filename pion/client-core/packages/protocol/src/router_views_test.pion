@@ -168,6 +168,43 @@ test "router views: jobLog goes Value+Delta off-bus (reusing diff_keyed), typed 
   rv_must(r.handle(CoreRequest::Subscribe(8L, rv_jl_topic(job="heavy"), true, None, None, SubGen::none())) is Some(CoreEvent::Value(8L, _, None)), "heavy first")
   cur[0] = core_bus::TypedView::JobLog(core_bus::TypedJobLogView::{ lines: Some(core_bus::Rows::of(big_b)), output_at: Some(2L), state: None, last: Some("b"), said: Some("t") })
   rv_must(r.refresh_sub(8L) is Some(CoreEvent::Value(8L, _, None)), "heavy delta falls back to Value")
+  // Off-bus `refresh_sub_force` still normalizes through `wire_view` so `last_value` stays anchored for subsequent `None`/`Delta`/`have`.
+  let f0 = rv_jl(0, 400, 200L, "line 399", "now")
+  let f0_json = rv_parse_json(core_bus::view_text(f0).1)
+  cur[0] = f0
+  rv_must(r.handle(CoreRequest::Subscribe(9L, rv_jl_topic(job="force"), true, None, None, SubGen::none())) is Some(CoreEvent::Value(9L, _, None)), "force first")
+  match r.refresh_sub_force(9L) {
+    Some((_, CoreEvent::Value(9L, v, None))) => rv_must(json_equal(v, f0_json), "force value json")
+    _ => rv_must(false, "expected wire Value from refresh_sub_force")
+  }
+  rv_must(r.refresh_sub(9L) is None, "unchanged after force is None")
+  let f1 = rv_jl(1, 401, 201L, "line 400", "1s")
+  let f1_json = rv_parse_json(core_bus::view_text(f1).1)
+  cur[0] = f1
+  match r.refresh_sub(9L) {
+    Some(CoreEvent::Delta(9L, ops, None, false)) => rv_must(json_equal(apply_keyed(f0_json, ops), f1_json), "delta after force")
+    _ => rv_must(false, "expected Delta after force")
+  }
+  let ftok = rv_kept(r, 9L)
+  rv_must(r.handle(CoreRequest::Subscribe(10L, rv_jl_topic(job="force"), true, None, Some(ftok), SubGen::none())) is Some(CoreEvent::Same(10L)), "have same after force")
+  let ftok2 = rv_kept(r, 10L)
+  let f2 = rv_jl(2, 402, 202L, "line 401", "2s")
+  let f2_json = rv_parse_json(core_bus::view_text(f2).1)
+  cur[0] = f2
+  match r.handle(CoreRequest::Subscribe(11L, rv_jl_topic(job="force"), true, None, Some(ftok2), SubGen::none())) {
+    Some(CoreEvent::Delta(11L, ops, None, true)) => rv_must(json_equal(apply_keyed(f1_json, ops), f2_json), "kept delta after force")
+    _ => rv_must(false, "expected kept Delta after force")
+  }
+  // Flip `is_typed_whole` true -> false across `Unsubscribe(keep=true)` + `Subscribe(have)`: must send whole Value, never diff against `remember_view` placeholder.
+  whole_flag[0] = true
+  cur[0] = f2
+  rv_must(r.handle(CoreRequest::Subscribe(12L, rv_jl_topic(job="flip"), true, None, None, SubGen::none())) is Some(CoreEvent::View(12L, _)), "flip native view")
+  let flip_tok = rv_kept(r, 12L)
+  whole_flag[0] = false
+  match r.handle(CoreRequest::Subscribe(13L, rv_jl_topic(job="flip"), true, None, Some(flip_tok), SubGen::none())) {
+    Some(CoreEvent::Value(13L, v, None)) => rv_must(json_equal(v, f2_json), "flip whole Value matches json")
+    _ => rv_must(false, "expected whole Value when crossing true->false with kept view token")
+  }
 }
 
 test "router views: each value whole, nothing where it is the last again, whole past a refusal or a boundary" {

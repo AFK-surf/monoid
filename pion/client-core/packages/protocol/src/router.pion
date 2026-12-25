@@ -934,6 +934,7 @@ fn Slice1Router::force_read(self : Slice1Router, sub : ActiveSub, read : (CoreEv
   if !self.current(sub) { return None }
   if reads_chats { self.chat_reads.promote(sub) }
   sub.retained_stamp = stamp
+  let value = self.wire_view(sub, value)
   match value {
     CoreEvent::Value(_, next_val, bytes) => {
       self.note_sent(sub, Some(next_val))
