@@ -144,9 +144,6 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
   if topic_name == "driveTransfers" {
     return Some(spec_fields([("transfers", spec_rows())]))
   }
-  if topic_name == "downloads" {
-    return Some(spec_fields([("downloads", spec_items("id"))]))
-  }
   if topic_name == "jobLog" {
     return Some(spec_fields([("lines", spec_items("n"))]))
   }

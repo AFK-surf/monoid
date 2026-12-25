@@ -216,10 +216,17 @@ fn MoveHandle::told_stop(self : MoveHandle) -> Option[() -> Bool] {
   Some(fn() -> Bool { host_runtime::cancelled(stop) })
 }
 
+// Whether the mover is shutting down (never `stopping()`, which is a person's POST /move/stop).
+fn MoveHandle::shutting_down(self : MoveHandle) -> Bool {
+  host_runtime::cancelled(self.stop_token)
+}
+
 // Cancelled as the station begins to stop, or this part is.
 fn MoveHandle::told_to_leave(self : MoveHandle) -> host_runtime::CancelToken { host_runtime::CancelToken::any(self.leaving,self.stop_token) }
 
 pub fn MoveHandle::stop(self : MoveHandle) -> Unit {
+  // Close `turns` before cancelling `stop_token` so any `drain_turns_on_shutdown` sees a closed channel.
+  self.turns.close()
   host_runtime::cancel(self.stop_token)
   self.sizes_wake.close()
   self.size_wake.close()
@@ -231,7 +238,6 @@ pub fn MoveHandle::stop(self : MoveHandle) -> Unit {
   self.cancel_turn_wait()
   self.asks.close()
   self.peers.close()
-  self.turns.close()
 }
 
 pub fn MoveHandle::new_inert(data : String) -> MoveHandle {
@@ -990,29 +996,36 @@ fn MoveHandle::told_for(self : MoveHandle, id : String) -> host_upkeep::Handover
 }
 
 fn MoveHandle::settle_all(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], only : String, order~ : host_upkeep::SettleOrder = host_upkeep::SettleOrder::new()) -> Unit {
+  if self.shutting_down() { return }
   // (a turn waits for this one, so its asks end as a turn's do: a station found gone holds it up once for the hand-overs
   // owed it, once for the connects' moves and once for what is lent it, not once for each, one kind never keeping the
   // next from being asked; the turn after begins with none found gone, as Node's)
   let base = plane
   // (one that went and is not shown there yet, as a process before left it too: said moving till it is)
-  settle(w,data,base.in_turn(),box,only,order=order,kept_sends=Some(self.kept_sends_fn()),told=Some(host_upkeep::OutsTold::{
+  settle(w,data,base.in_turn(),box,only,order=order,stop=self.stop_token,kept_sends=Some(self.kept_sends_fn()),told=Some(host_upkeep::OutsTold::{
     unshown: fn(id : String, ws : String, to : String, to_name : String, keys : Array[String]) -> Unit { self.shown.unshown(id,ws,to,to_name,keys) },
     settled: fn(id : String) -> Unit { self.shown.end(id) },
   }))
+  if self.shutting_down() { return }
   self.wake_usage_sync(only)
   let plane = base.in_turn()
   // (the connect directory in line with config.json, and with the station settled with: before a move of its kept is
   // taken for one that never went (move/connects.ts: H→S lost, S→T, H must not run it again))
   self.refresh_directory(w,data,plane,box)
+  if self.shutting_down() { return }
   if only != "" { let _ = self.exchange_directory(w,data,plane,box,only,PROBE_MS) }
+  if self.shutting_down() { return }
   settle_connects(w,data,plane,box,only,fn(p : String) -> Bool { self.exchange_directory(w,data,plane,box,p,PROBE_MS) },order=order)
+  if self.shutting_down() { return }
   // (what a stop left of lending put right, the hand-overs settled first: no turn under way)
   match sql_db::Db::attach_brief(data + "/stillfail.db",wait_ms=5000) {
     Ok(db) => { let r = host_upkeep::lent_recover(w,data,db); db.close(); match r { Err(e) => io_eprintln(w,"move: what was being lent not put right: " + e); Ok(_) => () } }
     Err(e) => io_eprintln(w,"move: what was being lent not put right: " + e.message)
   }
+  if self.shutting_down() { return }
   // (and the logins lent for nothing more: taken back where nothing there runs on them)
   self.lent_looked(w,data,base.in_turn(),"",only,"",order=order)
+  if self.shutting_down() { return }
   // (recover chats waiting in stopped.log whose needed account is now locally available)
   let (_,home) = here_of(plane)
   settle_arrived(data,home,box)
@@ -1080,24 +1093,60 @@ fn MoveHandle::publish_held_plan_with(self : MoveHandle, ws : String, to : Strin
   }
 }
 
+fn MoveHandle::drain_turns_on_shutdown(self : MoveHandle, w : World, data : String, first : Option[MoveTurn]) -> Unit {
+  let lang = host_upkeep::config_lang(w, data)
+  let stopping = move_words(lang, "station.move.why.stopping", [])
+  let finish = fn(t : MoveTurn) -> Unit {
+    match t {
+      Pending => ()
+      Asked(req) => {
+        self.release_turn()
+        req.answer(Err(stopping))
+      }
+      Go(to, name, ws, module, item, by, _, _, wait_done, _, _, _, _) => {
+        let eff_mod = if module == "" { "chats" } else { module }
+        if eff_mod == "chats" && item != "" {
+          chat_failures_record(data, ws, item, to, stopping, clock_now_ms(w), to_name=name)
+        }
+        self.ended(w, data, ws, "move", to, by, item, [], failed_item(eff_mod, if item != "" { item } else { ws }, stopping), [], wait_done=wait_done, asked_module=eff_mod)
+      }
+      Back(from, _, ws, module, key, by, _, wait_done, _, _) => {
+        let mod_name = if module == "" { "chats" } else { module }
+        self.ended(w, data, ws, "back", from, by, key, [], failed_item(mod_name, key, stopping), [], wait_done=wait_done, asked_module=mod_name)
+      }
+    }
+  }
+  match first { Some(t) => finish(t); None => () }
+  while true {
+    match self.turns.try_recv() {
+      Ok(Some(t)) => finish(t)
+      _ => break
+    }
+  }
+}
+
 fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request]) -> Unit {
   // (arrived-stopped holds are already installed synchronously by actor.pion `restore_arrived_holds` before Serving;
   // never re-install holds from a stale stopped.log snapshot here or a concurrent `move.arrived` could be re-locked)
   let (here,_) = here_of(plane)
   let _ = here
+  if self.shutting_down() { self.drain_turns_on_shutdown(w, data, None); return }
   let order = host_upkeep::SettleOrder::new()
   self.settle_all(w,data,plane,box,"",order=order)
   // timer: what a hand-over still owes a station that did not answer is asked again with a backoff, as it comes back
   let mut wait = 60000L
   let mut settle_at = clock_now_ms(w) + wait
   while true {
+    if self.shutting_down() { self.drain_turns_on_shutdown(w, data, None); return }
     // (and a station a directory exchange failed with, asked again when its retry is due: connect_claims.pion)
     let retry_at = self.retries_due(w,data,plane,box)
+    if self.shutting_down() { self.drain_turns_on_shutdown(w, data, None); return }
     let now = clock_now_ms(w)
     let until = if retry_at >= 0L && retry_at < settle_at { retry_at } else { settle_at }
     let next = match self.turns.recv_timeout(if until > now { until - now } else { 0L }) {
       Ok(n) => n
       Err(_) => {
+        if self.shutting_down() { self.drain_turns_on_shutdown(w, data, None); return }
         if clock_now_ms(w) >= settle_at {
           self.settle_all(w,data,plane,box,"",order=order)
           wait = if wait < 900000L { wait * 2L } else { 900000L }
@@ -1106,6 +1155,7 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
         continue
       }
     }
+    if self.shutting_down() { self.drain_turns_on_shutdown(w, data, next); return }
     // (a turn or a station asking starts the settling's backoff over; what the peers' thread or a retry left does not,
     // or a station down for good would have it settled every minute)
     match next { Some(Pending) => (); _ => { wait = 60000L; settle_at = clock_now_ms(w) + wait } }

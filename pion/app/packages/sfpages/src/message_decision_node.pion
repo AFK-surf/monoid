@@ -425,33 +425,11 @@ fn decision_options_node(v : view::View, src : sfbase::Source, here : MessageNod
       ("thread", thread.to_int().to_string()),
       ("seq", m().seq.to_int().to_string()),
     ]
-    let mut busy : Option[Int] = Option::None
-    for d in settings::items(src.topic("doing", collections::ordered_map_new()).get().value, "doing") {
-      let dv = Some(d)
-      if settings::text(dv, "call") == "decision.answer" && settings::text(dv, "stage") != "failed" {
-        let params = settings::field(dv, "params")
-        let mut all_match = true
-        for let mut i = 0; i < on.length(); i = i + 1 {
-          if settings::text(params, on[i].0) != on[i].1 {
-            all_match = false
-            break
-          }
-        }
-        if all_match {
-          let opt_label = settings::text(params, "option")
-          let opts = list()
-          let mut found : Option[Int] = Option::None
-          for let mut i = 0; i < opts.length(); i = i + 1 {
-            if opts[i].label == opt_label {
-              found = Some(i)
-              break
-            }
-          }
-          busy = found
-        }
-      }
+    guard settings::doing_among(sfbase::doing_now(src), fn(d) { settings::doing_matches(d, ["decision.answer"], on) }) is Some(d) else { return Option::None }
+    for i, o in list() {
+      if o.label == d.params.get("option") { return Some(i) }
     }
-    busy
+    Option::None
   }
   let chosen = fn() -> Array[Int] {
     guard settled() else { return [] }
@@ -539,21 +517,7 @@ fn decision_picks_node(v : view::View, src : sfbase::Source, here : MessageNodeH
       ("thread", thread.to_int().to_string()),
       ("seq", m().seq.to_int().to_string()),
     ]
-    for d in settings::items(src.topic("doing", collections::ordered_map_new()).get().value, "doing") {
-      let dv = Some(d)
-      if settings::text(dv, "call") == "decision.answer" && settings::text(dv, "stage") != "failed" {
-        let params = settings::field(dv, "params")
-        let mut all_match = true
-        for let mut i = 0; i < on.length(); i = i + 1 {
-          if settings::text(params, on[i].0) != on[i].1 {
-            all_match = false
-            break
-          }
-        }
-        if all_match { return true }
-      }
-    }
-    false
+    sfbase::core_doing(src, ["decision.answer"], on)
   }
   let shut = fn() { decision_shut(here) != "" || here_moving(here) }
   let enabled = fn() { !settled() && !shut() && !busy() }

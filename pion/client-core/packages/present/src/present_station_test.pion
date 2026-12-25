@@ -48,7 +48,7 @@ test "every keyed topic can reword a source without writing to its original item
   let clock = PresentClock::{ now: 1791277200000L, offset_min: 480, lang: "en", origin: "" }
   let later = PresentClock::{ ..clock, now: clock.now + 60000L }
   for name in ["chats", "chatSearch", "search", "chat", "archive", "sessions", "jobs", "history", "chatOutline", "changelog", "vaults", "vaultItems",
-    "driveTransfers", "downloads", "jobLog", "stations", "newChat"] {
+    "driveTransfers", "jobLog", "stations", "newChat"] {
     let spec = match protocol::spec_for_topic(name) { Some(s) => s; None => panic("missing keyed topic " + name) }
     let raw = output_fixture(spec)
     let before = base_codec::json_stringify(raw)

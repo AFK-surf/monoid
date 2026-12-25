@@ -3,7 +3,6 @@
 // - `project_lock_prompts` (`LockPromptsView`, `shapes/lock.ts` & `client/core-ts/src/views/lock.ts`)
 // - `project_notices` (`NoticesView`, `shapes/common.ts` & `client/core-ts/src/notices.ts`)
 // - `project_notify` (`NotifyView`, `shapes/prefs.ts` & `client/core-ts/src/attention.ts`)
-// - `project_doing` (`DoingView`, `shapes/common.ts` & `client/core-ts/src/doing.ts`)
 //
 // Zero static empty stubs: every projection computes deterministically from live inputs / SQLite.
 
@@ -727,41 +726,4 @@ pub fn project_notify(
     ("permission", base_codec::json_str(perm)),
     ("show", base_codec::json_arr(show_out)),
   ]))
-}
-
-// ---------------------------------------------------------------------------
-// 4. `doing` topic (`DoingView`, `shapes/common.ts` & `client/core-ts/src/doing.ts`)
-// ---------------------------------------------------------------------------
-
-pub struct DoingItemInput {
-  pub call : String
-  pub params : Array[(String, String)]
-  pub since : Int64
-  pub stage : String
-  pub error : Option[String]
-  pub note : Option[String]
-}
-
-/// Project `doing` topic (`DoingView`: `{ doing: DoingItem[] }`), oldest first.
-pub fn project_doing(items : Array[DoingItemInput]) -> base_codec::Json {
-  let out : Array[base_codec::Json] = []
-  for i in 0..<items.length() {
-    let it = items[i]
-    let p_fields : Array[(String, base_codec::Json)] = []
-    for pi in 0..<it.params.length() {
-      let (k, v) = it.params[pi]
-      p_fields.push((k, base_codec::json_str(v)))
-    }
-    let stage_s = if it.stage == "rechecking" || it.stage == "failed" { it.stage } else { "running" }
-    let df : Array[(String, base_codec::Json)] = [
-      ("call", base_codec::json_str(it.call)),
-      ("params", base_codec::json_obj(p_fields)),
-      ("since", base_codec::json_int64(it.since)),
-      ("stage", base_codec::json_str(stage_s)),
-    ]
-    push_opt_str(df, "error", it.error)
-    push_opt_str(df, "note", it.note)
-    out.push(base_codec::json_obj(df))
-  }
-  base_codec::json_obj([("doing", base_codec::json_arr(out))])
 }

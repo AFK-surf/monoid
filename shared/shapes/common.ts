@@ -243,8 +243,7 @@ export const COMMON_SHAPES: Record<string, Shape> = {
     ["since", "i64", { client: "I54" }],
     ["stage", opt("String")],
     ["error", opt("String"), { said: true }],
-    ["note", opt("String")],
-  ], { doc: "A call under way: its name (`job.stop`), its params that are words, numbers or yes/no, as words (what a page\nmatches it by), and since when; `stage` running, rechecking (its station went quiet before it answered: asked again\nonce it is back, `note` saying so), or failed (kept a few seconds, `error` saying why). A core from before stages\ngives none: running." }),
+  ], { doc: "A call under way: its name (`job.stop`), its params that are words, numbers or yes/no, as words (what a page\nmatches it by), and since when; `stage` running, or failed (kept a few seconds, `error`\nsaying why)." }),
   ChangelogView: struct([
     ["app", "String", { default: true }],
     ["build", opt("i64"), { client: opt("I54") }],

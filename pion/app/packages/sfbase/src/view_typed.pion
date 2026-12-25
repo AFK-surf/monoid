@@ -80,6 +80,16 @@ pub fn station_net_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationN
   match view_said("stationNet", v) { Some(core_bus::TypedView::StationNet(x)) => Some(x); _ => Option::None }
 }
 
+/// What the core has under way (`doing`), oldest first; none while not answered.
+pub fn doing_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedDoing] {
+  match view_said("doing", v) { Some(core_bus::TypedView::Doing(x)) => x.doing.items; _ => ImmArray::new() }
+}
+
+/// What comes to this device (`downloads`): its downloads, and what was opened and let go being brought.
+fn downloads_view_of(v : Option[codec::Json]) -> (ImmArray[core_bus::TypedDownload], ImmArray[core_bus::TypedKeeping]) {
+  match view_said("downloads", v) { Some(core_bus::TypedView::Downloads(x)) => (x.downloads.items, x.keeping.items); _ => (ImmArray::new(), ImmArray::new()) }
+}
+
 /// Why a station is not reached (`stationDiag`), none while not answered or where it is.
 pub fn station_diag_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationDiag] {
   match view_said("stationDiag", v) { Some(core_bus::TypedView::StationDiag(x)) => Some(x); _ => Option::None }

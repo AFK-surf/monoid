@@ -542,16 +542,9 @@ fn doing_busy_index_for(v : Option[codec::Json]) -> Option[DoingBusyCache] {
     }
   }
   let busy : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  for d in settings::items(v, "doing") {
-    if settings::text(Some(d), "stage") == "failed" {
-      continue
-    }
-    let call = settings::text(Some(d), "call")
-    let p = settings::field(Some(d), "params")
-    if call == "drive.remove" {
-      busy.set(busy_drive_key(settings::text(p, "station"), settings::text(p, "root"), settings::text(p, "path")), true)
-    } else if call == "drive.rename" {
-      busy.set(busy_drive_key(settings::text(p, "station"), settings::text(p, "root"), settings::text(p, "from")), true)
+  for d in sfbase::doing_of(v) {
+    if d.stage != "failed" && (d.call == "drive.remove" || d.call == "drive.rename") {
+      busy.set(busy_drive_key(d.params.get("station"), d.params.get("root"), d.params.get(if d.call == "drive.remove" { "path" } else { "from" })), true)
     }
   }
   let built = DoingBusyCache::{ raw: raw, busy: busy }

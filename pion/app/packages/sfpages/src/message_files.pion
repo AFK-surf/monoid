@@ -238,7 +238,7 @@ fn quote_of(here : MessageHere, a : sfbase::Attachment, owner : String, by : Opt
 fn download_option(src : sfbase::Source, here : MessageHere, a : sfbase::Attachment, owner : String) -> Option[sf::MenuItem] {
   let (station, name, size) = (here.station, stored_name(a.path), a.size)
   let going_up = a.upload != "" && a.path == sfbase::upload_path(a.upload)
-  let active = settings::flag(sfbase::download_of(src, station, owner, name), "active")
+  let active = sfbase::downloading(sfbase::download_of(src, station, owner, name))
   let from = download_from(here, a)
   Some(sf::menu_item_of(sf::t("web-main.preview.download"), fn() { sfbase::download_start(src, station, owner, name, size, from=from) }, icon="download", disabled=going_up || name == "" || active))
 }
@@ -250,7 +250,7 @@ fn share_option(src : sfbase::Source, here : MessageHere, a : sfbase::Attachment
   guard ui::platform() != 3 && ui::platform() != 5 else { return Option::None }
   let (station, name, size) = (here.station, stored_name(a.path), a.size)
   let going_up = a.upload != "" && a.path == sfbase::upload_path(a.upload)
-  let active = settings::flag(sfbase::download_of(src, station, owner, name), "active")
+  let active = sfbase::downloading(sfbase::download_of(src, station, owner, name))
   let from = download_from(here, a)
   let mime = sfbase::preview_kind(a.name).1
   Some(sf::menu_item_of(sf::t("android-misc.drive.share"), fn() { sfbase::download_start(src, station, owner, name, size, from=from, purpose="share", mime=mime) }, icon="share", disabled=going_up || name == "" || active))
@@ -368,14 +368,25 @@ fn with_reveal(src : sfbase::Source, here : MessageHere, a : sfbase::Attachment,
 // moved to 00_init_order.pion: file_lift_scale
 
 ///|
-/// What the core says of a file's card's download (dl), and of its being brought after everything else once opened
-/// and let go (fill.ts: kept), which stands in the download's place.
-fn card_coming(src : sfbase::Source, here : MessageHere, a : sfbase::Attachment) -> (Option[codec::Json], Option[codec::Json]) {
-  let owner = owner_of(here, a)
-  let dl = sfbase::download_of(src, here.station, owner, stored_name(a.path))
+/// What a file's card says of its coming: its download, or its being brought after everything else once opened and let
+/// go (fill.ts: `kept`), which stands in the download's place.
+struct CardComing {
+  id : String
+  kept : Bool
+  active : Bool
+  failed : Bool
+  said : String
+}
+
+///|
+fn card_coming(src : sfbase::Source, here : MessageHere, a : sfbase::Attachment) -> Option[CardComing] {
+  let (owner, name) = (owner_of(here, a), stored_name(a.path))
+  let dl = sfbase::download_of(src, here.station, owner, name)
   // opened and let go, being brought after everything else (fill.ts): how far in its size's place, ✕ stops it
-  let kept = if settings::flag(dl, "active") { None } else { sfbase::keeping_of(src, here.station, owner, stored_name(a.path)) }
-  (if kept is Some(_) { kept } else { dl }, kept)
+  if !sfbase::downloading(dl) && sfbase::keeping_of(src, here.station, owner, name) is Some(k) {
+    return Some(CardComing::{ id: k.id, kept: true, active: true, failed: false, said: k.status_text })
+  }
+  collections::opt_map(dl, fn(d) { CardComing::{ id: d.id, kept: false, active: d.active, failed: d.state == "failed" && !d.active, said: d.status_text } })
 }
 
 ///|

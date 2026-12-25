@@ -250,25 +250,21 @@ fn message_file_card_node(parent : view::View, src : sfbase::Source, tips : sf::
 
   // (what the core says of its download, and of its being brought once opened and let go: kept)
   let coming = fn() { card_coming(src, place.here(), a()) }
-  let active = fn() {
-    let (dl, kept) = coming()
-    settings::flag(dl, "active") || kept is Some(_)
-  }
-  let failed = fn() { settings::text(coming().0, "state") == "failed" && !active() }
+  let active = fn() { coming() is Some(c) && c.active }
+  let failed = fn() { coming() is Some(c) && c.failed }
   let going_up = fn() { going() is Some(_) }
   sf::file_card_node(parent, tips, fn() { a().name }, fn() {
     match going() {
       Some((_, _, true, why)) => why
       Some((size, _, _, _)) => if size > 0 { sf::file_size(size.to_double()) } else { "" }
       Option::None =>
-      if failed() || active() {
-        settings::text(coming().0, "statusText")
-      } else {
-        sf::file_size(a().size)
+      match coming() {
+        Some(c) if c.failed || c.active => c.said
+        _ => sf::file_size(a().size)
       }
     }
   }, fn() { if going_up() { up_failed() } else { failed() } }, fn() { !going_up() && failed() }, fn() { !going_up() && active() }, fn() { sf::t("web-main.file.retryDownload") }, fn() {
-    if coming().1 is Some(_) {
+    if coming() is Some(c) && c.kept {
       sf::t("web-pages.files.stopKeeping")
     } else {
       sf::t("web-main.file.cancelDownload")
@@ -277,11 +273,10 @@ fn message_file_card_node(parent : view::View, src : sfbase::Source, tips : sf::
     guard !going_up() else { return }
     let here = place.here()
     let a = a()
-    let (dl, kept) = card_coming(src, here, a)
-    let id = settings::text(dl, "id")
+    let c = card_coming(src, here, a)
     match on {
-      .Remove => if kept is Some(_) { sfbase::keeping_stop(src, id) } else { sfbase::download_cancel(src, id) }
-      .Retry => sfbase::download_retry(src, id)
+      .Remove => if c is Some(c) { if c.kept { sfbase::keeping_stop(src, c.id) } else { sfbase::download_cancel(src, c.id) } }
+      .Retry => if c is Some(c) { sfbase::download_retry(src, c.id) }
       sf::FileCardPress::Open => open_file(here, a, at=at())
       .Restore => ()
     }

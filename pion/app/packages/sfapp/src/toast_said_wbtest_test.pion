@@ -465,3 +465,43 @@ test "a narrow chat card obscured by a pushed page does not lift a long toast" {
     panic("hidden chat card lifted toast on settings page: foot=\{r.1 + r.3}, plain=\{plain_foot}")
   }
 }
+
+///|
+test "a narrow chat's toast it would lie on stands over a retry notice card, and a scrolled-out card leaves the toast at the foot" {
+  let foot_of = fn(mode : String, words : String, scroll_up : Bool) -> (Double, Double, Option[(Double, Double)]) {
+    let calls : Array[Made] = []
+    let t = wide_tester(calls, mode=mode, w=390.0, h=844.0, platform=2)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if scroll_up {
+      t.wheel(195.0, 420.0, -900.0)
+      t.run_for(300.0)
+    }
+    sfbase::toast_later(words)
+    t.frame()
+    t.run_for(motion::presence_in_ms)
+    let r = collections::opt_unwrap(t.query(.Status, label=words)).rect
+    let card = match t.find("与模型服务的连接中断，回复即可重试") {
+      Some((_, title)) => Some((title, collections::opt_unwrap(t.query(.Button, label="重试")).rect.1))
+      Option::None => Option::None
+    }
+    (r.1, r.1 + r.3, card)
+  }
+  let long = "甲\n乙\n丙\n丁\n戊\n己\n庚\n辛"
+  let (_, plain, _) = foot_of("chat", long, false)
+  let (_, over, card) = foot_of("chat-turn-failed", long, false)
+  match card {
+    Some((title, _)) => if over > title || over >= plain { panic("toast overlapped retry notice card: toast foot \{over}, title \{title}, plain \{plain}") }
+    Option::None => panic("no retry notice card to stand over")
+  }
+  let (_, short_plain, _) = foot_of("chat", "甲", false)
+  let (_, short_over, short_card) = foot_of("chat-turn-failed", "甲", false)
+  match short_card {
+    Some((title, _)) => if short_over > title || short_over >= short_plain { panic("short toast touching retry notice card did not lift: toast foot \{short_over}, title \{title}, plain \{short_plain}") }
+    Option::None => panic("no retry notice card to stand over for short toast")
+  }
+  let (_, scrolled_foot, _) = foot_of("chat-turn-failed", "甲", true)
+  if (scrolled_foot - short_plain).abs() > 0.5 {
+    panic("scrolled-out retry notice card still lifted toast: \{scrolled_foot} against \{short_plain}")
+  }
+}

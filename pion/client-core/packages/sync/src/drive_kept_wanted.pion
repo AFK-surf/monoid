@@ -414,8 +414,8 @@ pub fn DriveKept::loaded(self : DriveKept, id : String) -> Unit {
 }
 
 /// Where each of the files `ids` was opened, those written down (`fromOf`).
-pub fn DriveKept::from_of_all(self : DriveKept, ids : Array[String]) -> Map[String, base_codec::Json] {
-  let out : Map[String, base_codec::Json] = Map::new()
+pub fn DriveKept::from_of_all(self : DriveKept, ids : Array[String]) -> Map[String, core_bus::TypedKeptFrom] {
+  let out : Map[String, core_bus::TypedKeptFrom] = Map::new()
   for i in 0..<ids.length() {
     match self.from_of(ids[i]) {
       Some(j) => out.set(ids[i], j)

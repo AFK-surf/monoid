@@ -434,17 +434,7 @@ fn archive_restore(src : sfbase::Source, it : core_bus::TypedArchiveItem) -> Uni
 ///|
 /// Whether an archived chat's putting back or deleting is under way (the core's `doing`).
 fn archive_doing(src : sfbase::Source, station : String, session : String) -> Bool {
-  for d in settings::items(src.topic("doing", collections::ordered_map_new()).get().value, "doing") {
-    let call = settings::text(Some(d), "call")
-    let p = settings::field(Some(d), "params")
-    if settings::text(Some(d), "stage") == "failed" || settings::text(p, "station") != station {
-      continue
-    }
-    if (call == "chat.archive" && settings::text(p, "session") == session) || (call == "session.delete" && settings::text(p, "key") == session) {
-      return true
-    }
-  }
-  false
+  sfbase::core_doing(src, ["chat.archive"], [("station", station), ("session", session)]) || sfbase::core_doing(src, ["session.delete"], [("station", station), ("key", session)])
 }
 
 ///|

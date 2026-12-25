@@ -1,19 +1,57 @@
+import "codec"
+import "core_bus"
+import "settings"
+
 test "download cleanup distinguishes two intents with the same sequence number" {
   downloads_reset()
   let old = dl_intent("install")
   old.seq = 1
   let fresh = dl_intent("share")
   fresh.seq = 1
-  downloads.saving.set("id", Saving::{ stamp: ("id", 1.0), intent_key: "file", intent: Some(old), intent_seq: 1, live: true, partial_keep: None, partial_install: None, partial_share: None })
+  downloads.saving.set("id", Saving::{ stamp: ("id", 1L), intent_key: "file", intent: Some(old), intent_seq: 1, live: true, partial_keep: None, partial_install: None, partial_share: None })
   downloads.intents.set("file", fresh)
   let src = made_source()
-  take_ready(src, [])
+  take_ready(src, ImmArray::new())
   guard downloads.intents.get("file") is Some(current) && physical_equal(current, fresh) else { panic("new share lost") }
   fresh.pending = 1
-  take_ready(src, [])
+  take_ready(src, ImmArray::new())
   if downloads.intents.get("file") is None { panic("start in flight lost") }
   fresh.pending = 0
-  take_ready(src, [])
+  take_ready(src, ImmArray::new())
   if downloads.intents.get("file") is Some(_) { panic("stale share retained") }
+  downloads_reset()
+}
+
+///|
+/// What `run` gives while `mark` is found as `view`, as an app is told a topic made as a struct.
+fn[T] dl_marked(mark : codec::Json, view : core_bus::TypedView, run : () -> T) -> T {
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, mark) { Some(view) } else { was(v) } }
+  let out = run()
+  chats_typed_lookup.v = was
+  out
+}
+
+///|
+test "downloads and doing told as typed views are read everywhere as their JSON is" {
+  downloads_reset()
+  let listed = "{\"downloads\":[{\"id\":\"d1\",\"station\":\"ws/a\",\"key\":\"k\",\"root\":\"/r\",\"path\":\"p/f\",\"name\":\"f\",\"title\":\"f\",\"size\":2,\"loaded\":1,\"progress\":0.5,\"state\":\"going\",\"active\":true,\"statusText\":\"s\",\"startedAt\":1}],\"keeping\":[{\"id\":\"k1\",\"station\":\"ws/a\",\"key\":\"k\",\"name\":\"g\",\"title\":\"g\",\"size\":2,\"loaded\":1,\"progress\":0.5,\"state\":\"queued\",\"statusText\":\"s\"}]}"
+  let doing = "{\"doing\":[{\"call\":\"chat.archive\",\"params\":{\"station\":\"ws/a\",\"id\":\"s1\"},\"since\":1,\"stage\":\"running\"},{\"call\":\"chat.pin\",\"params\":{\"station\":\"ws/a\"},\"since\":1,\"stage\":\"failed\",\"error\":\"why\"}]}"
+  let mark_l = codec::Json::String("view 1")
+  let mark_d = codec::Json::String("view 2")
+  guard core_bus::view_read("downloads", listed) is Some(view_l) && core_bus::view_read("doing", doing) is Some(view_d) else { panic("not views") }
+  let src = made_source(topic=fn(name, _) { match name { "downloads" => Some(mark_l); "doing" => Some(mark_d); _ => Option::None } })
+  dl_marked(mark_l, view_l, fn() { dl_marked(mark_d, view_d, fn() {
+    if !(download_of(src, "ws/a", "k", "f") is Some(d) && d.id == "d1") { panic("a chat's file") }
+    if !(download_of_drive(src, "ws/a", "/r", "p/f") is Some(d) && d.active) { panic("a drive's file") }
+    if !(keeping_of(src, "ws/a", "k", "g") is Some(k) && k.id == "k1") { panic("one kept") }
+    let (mine, brought) = coming_of(src, "ws")
+    if mine.length() != 1 || brought.length() != 1 { panic("what comes") }
+    if !core_doing(src, ["chat.archive"], [("station", "ws/a"), ("id", "s1")]) || core_doing(src, ["chat.pin"], [("station", "ws/a")]) { panic("under way") }
+    // (settings reads both through what this package gives it)
+    let core = settings_core(src, Workspace::{ id: "ws", name: "W", emoji: "", icon: "", email: "" })
+    if settings::failed_of(core, ["chat.pin"], [("station", "ws/a")]) != Some("why") { panic("why it failed") }
+    if (settings::keeping_read.v)(Some(mark_l)).length() != 1 { panic("the kept page's") }
+  }) })
   downloads_reset()
 }

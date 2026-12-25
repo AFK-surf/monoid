@@ -86,7 +86,7 @@ test "slot peers: a file kept of a workspace both accounts are in is said once, 
   let (_, keeping) = a.downloads_of_all()
   let ids : Array[String] = []
   for k in keeping {
-    ids.push(present::cj_text(k, "id").unwrap_or(""))
+    ids.push(k.id)
   }
   sp_must(ids.length() == 2 && ids.contains(shared) && ids.contains("chat\nwa/st\nk\nown.txt"), "each once: " + ids.join("|"))
 }
