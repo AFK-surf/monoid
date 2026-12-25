@@ -96,6 +96,7 @@ fn spp_answering(fails : Option[link_ui::AiTrouble]) -> Unit {
     system_wake: fn() { () },
     active_runtimes: fn() { 0 },
     link_waits: fn() { () },
+    reports_allowed: fn(_) { () },
   })
 }
 
