@@ -790,7 +790,7 @@ fn LocalOutbox::dispatch_pending_chat(self : LocalOutbox, rt : effect::Runtime, 
     None => {
       match op.ask {
         // (its station not reached as it was asked for: asked once it is, `stationBack`)
-        Some(_) => self.pending_failed(op, station_unregistered_hint(op.station), true)
+        Some(_) => self.pending_failed(op, "station_unregistered", true)
         None =>
         self.outbox.tell(CoreEvent::OverlayRolledBack(
           op.station,
@@ -831,7 +831,7 @@ fn LocalOutbox::dispatch_pending_chat(self : LocalOutbox, rt : effect::Runtime, 
         effect::Exit::Failed(_) => {
           // (the station may have made it before its connection went: it knows this request by its client key)
           match op.ask {
-            Some(_) => self.pending_failed(op, network_error_hint(op.station), true)
+            Some(_) => self.pending_failed(op, "network_error", true)
             None => ()
           }
           k(effect::Exit::Succeeded(()))

@@ -76,9 +76,11 @@ pub fn project_pending_chat(
     Some(f) => {
       let words = match failed_code {
         Some(c) => match code_words(c, lang, origin) { Some(w) => w; None => f }
-        None => f
+        None => outbox_why(f, lang)
       }
-      out.push(("failed", base_codec::json_str(words)))
+      if words != "" {
+        out.push(("failed", base_codec::json_str(words)))
+      }
     }
     None => ()
   }

@@ -99,6 +99,44 @@ test "chat looks: the outbox while the station updates or is down" {
   clt_must(y.contains("\"state\":\"sending\"") && y.contains("\"held\":true") && y.contains("\"waits\""), "never sent: may be taken back: " + y)
 }
 
+test "chat looks: no code of the core's is said as why a message did not go" {
+  let kept = OutboxKept::{ raw_of: fn(id : String) -> Option[base_codec::Json] { if id == "said" { None } else { Some(clt_j("{\"unreached\":true}")) } } }
+  let entry = fn(id : String, error : String) -> String {
+    base_codec::json_stringify(outbox_worded([clt_j("{\"id\":\"" + id + "\",\"state\":\"failed\",\"error\":\"" + error + "\"}")], kept, "zh")[0])
+  }
+  for code in ["waiting_station", "station_unregistered"] {
+    let waits = entry("a", code)
+    clt_must(waits.contains("\"state\":\"sending\"") && waits.contains("\"held\":true") && waits.contains("\"waits\"") && !waits.contains(code), "goes by itself once reached: " + waits)
+  }
+  for code in ["network_error", "upload"] {
+    let cut = entry("a", code)
+    clt_must(cut.contains("\"state\":\"failed\"") && cut.contains("\"error\"") && !cut.contains(code), "in words: " + cut)
+  }
+  for code in ["sql_error", "invalid_params", "http_503", "storage: disk I/O error", "Could not reach station \\\"st1\\\"."] {
+    let bare = entry("a", code)
+    clt_must(bare.contains("\"state\":\"failed\"") && !bare.contains("error"), "no words for it: none said: " + bare)
+  }
+  let kept_out = entry("said", "storage: disk I/O error")
+  clt_must(!kept_out.contains("error"), "the database's own text is not said: " + kept_out)
+  for code in ["no_new_session", "bad_response", "network_error"] {
+    let worded = entry("said", code)
+    clt_must(worded.contains("\"error\"") && !worded.contains(code), "in words: " + worded)
+  }
+  let said = entry("said", "disk full")
+  clt_must(said.contains("\"error\":\"disk full\""), "the station's own words kept: " + said)
+}
+
+test "chat looks: a chat not made yet says why in words, never by a code" {
+  let shown = fn(why : String) -> String { base_codec::json_stringify(project_pending_chat([], Some(why), None, "a@b.c", 0L, lang="zh")) }
+  for code in ["station_unregistered", "storage: disk I/O error"] {
+    clt_must(!shown(code).contains("\"failed\""), "nothing to say: " + shown(code))
+  }
+  for code in ["network_error", "no_new_session"] {
+    clt_must(shown(code).contains("\"failed\"") && !shown(code).contains(code), "in words: " + shown(code))
+  }
+  clt_must(shown("disk full").contains("\"failed\":\"disk full\""), "the station's own words kept: " + shown("disk full"))
+}
+
 test "chat looks: a move under way, and the latest failed one not let be" {
   let named = fn(id : String) -> String { if id == "aaaaaaaaaaaaaaaa" { "Willow" } else { "" } }
   let moving = moving_of(clt_j("[{\"sessions\":[\"s2\"],\"to\":\"x\"},{\"sessions\":[\"s1\"],\"to\":\"bbbbbbbbbbbbbbbbbb\",\"held\":true}]"), ["s1"], named, "en")
