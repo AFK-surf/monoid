@@ -269,7 +269,8 @@ fn WorkspaceReader::size(self : WorkspaceReader, path : String, stop_after : Int
         None => ReaderEntry::{ truncated: false, has_reading: false, bytes: 0L, complete: false, at: 0L, asked: now, measuring: false, queued: false, stop_after: stop_after }
       }
       es.set(path, encode_reader_entry(e0))
-      if e0.has_reading && now - e0.at < WORKSPACE_CHECK_MS && (e0.complete || e0.truncated || e0.bytes > stop_after) {
+      // (one from later than now: the clock was set back, and it would stand until the clock is there again)
+      if e0.has_reading && e0.at <= now && now - e0.at < WORKSPACE_CHECK_MS && (e0.complete || e0.truncated || e0.bytes > stop_after) {
         hit = Some(WorkspaceSizeReading::{ truncated: e0.truncated, bytes: e0.bytes, complete: e0.complete })
       }
       if hit.is_none() {
@@ -284,6 +285,13 @@ fn WorkspaceReader::size(self : WorkspaceReader, path : String, stop_after : Int
     })
   })
   hit
+}
+
+// A reading another process made at `r.at`, as if made here.
+fn WorkspaceReader::take_up(self : WorkspaceReader, r : KeptReading) -> Unit {
+  self.entries.with_lock(fn(es) {
+    es.set(r.path, encode_reader_entry(ReaderEntry::{ truncated: false, has_reading: true, bytes: r.bytes, complete: r.complete, at: r.at, asked: r.at, measuring: false, queued: false, stop_after: 0L }))
+  })
 }
 
 fn WorkspaceReader::next_walk(self : WorkspaceReader) -> Option[(String, Int64)] {
@@ -403,6 +411,7 @@ fn WorkspaceWatch::consider_disk_with(self : WorkspaceWatch, session : String, w
         match walk_fn(walk_path, walk_stop) {
           Ok((sz, comp)) => {
             self.reader.finish_walk(walk_path, sz, comp, now)
+            keep_reading(self.data, KeptReading::{ at: now, bytes: sz, complete: comp, path: walk_path })
             // Only attribute the reading to this session if the dequeued path matches the requested workspace.
             if walk_path == workspace {
               self.consider_reading(session, "", workspace, sz, comp, now, working, notify)
