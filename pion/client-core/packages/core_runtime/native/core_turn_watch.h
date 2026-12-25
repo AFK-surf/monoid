@@ -34,6 +34,8 @@ typedef struct {
     uint64_t cpu_ticks;
 } ctw_stat_t;
 
+static inline int ctw_letter(char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
+
 // Reads `/proc/.../stat` (`pid (comm) S ...`, utime and stime its 14th and 15th fields). The name may itself hold
 // spaces and parentheses, so it ends at the last `)`. 0 where it is not of that form.
 static inline int ctw_parse_stat(const char *buf, size_t len, ctw_stat_t *out) {
@@ -46,7 +48,7 @@ static inline int ctw_parse_stat(const char *buf, size_t len, ctw_stat_t *out) {
     memcpy(out->comm, buf + open + 1, n);
     out->comm[n] = '\0';
     out->state = buf[close + 1];
-    if (out->state < 'A' || out->state > 'z') return 0;
+    if (!ctw_letter(out->state)) return 0;
     size_t i = close + 2;
     uint64_t ticks = 0;
     for (int field = 4; field <= 15; field++) {
@@ -177,7 +179,7 @@ static inline size_t ctw_said(const ctw_report_t *r, char *out, size_t cap) {
     }
     ctw_put(out, room, &n, "],\"st\":\"");
     for (int i = 0; i < r->n; i++) {
-        char st[2] = {r->looks[i].state, '\0'};
+        char st[2] = {ctw_letter(r->looks[i].state) ? r->looks[i].state : '?', '\0'};
         ctw_put(out, room, &n, st);
     }
     snprintf(piece, sizeof(piece), "\",\"late\":%d", late);
@@ -202,7 +204,8 @@ static inline size_t ctw_said(const ctw_report_t *r, char *out, size_t cap) {
         for (int i = 0; i < r->busy_n; i++) {
             char w[16];
             ctw_word(w, sizeof(w), r->busy[i].comm);
-            snprintf(piece, sizeof(piece), "%s[\"%s\",\"%c\",%d]", i > 0 ? "," : "", w, r->busy[i].state, r->busy[i].ms);
+            snprintf(piece, sizeof(piece), "%s[\"%s\",\"%c\",%d]", i > 0 ? "," : "", w,
+                     ctw_letter(r->busy[i].state) ? r->busy[i].state : '?', r->busy[i].ms);
             ctw_put(out, room, &n, piece);
         }
         ctw_put(out, room, &n, "]");
@@ -279,7 +282,9 @@ static inline ctw_do_t ctw_next(ctw_plan_t *p, uint64_t seq, int64_t start, int6
 #include "core_offcpu.h"
 
 #define CTW_THREADS 256
+#if !defined(CTW_ANSWER_NS)
 #define CTW_ANSWER_NS (10000 * CTW_MS)
+#endif
 
 typedef struct {
     int tid;
@@ -297,8 +302,10 @@ static struct {
     int sig;   // 0: none free, so no frames
     pthread_mutex_t lock;
     pthread_cond_t cond;
-    // The handler's: it answers `asked` once, then says so in `answered`.
+    // The handler's: it answers `asked` once, then says so in `answered`. `asked` only grows, so a signal delivered
+    // late answers what is asked by then, or nothing. `taking` is held by the one handler writing the shot.
     uint32_t asked, answered;
+    int taking;
     uint64_t shot_seq;
     int64_t shot_ns;
     uintptr_t shot[CTW_FRAMES];
@@ -308,6 +315,9 @@ static struct {
     uint64_t said_seq;
     size_t said_n;
     char said[CTW_SAID_MAX];
+#if defined(PION_CORE_TURN_WATCH_TEST)
+    uint32_t slices; // of the parking watcher's wait for an answer
+#endif
 } g_ctw = {.lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER, .said_lock = PTHREAD_MUTEX_INITIALIZER};
 
 static int64_t ctw_now_ns(void) {
@@ -328,9 +338,19 @@ static void ctw_on_signal(int sig, siginfo_t *info, void *ctx) {
     (void)sig;
     (void)info;
     int kept = errno;
+    int self = ctw_gettid();
+    if (__atomic_exchange_n(&g_ctw.taking, 1, __ATOMIC_ACQUIRE) != 0) {
+        errno = kept;
+        return;
+    }
+    // The stack is this thread's where `tid` names it before and after: `ctw_adopt` takes the name away first, and one
+    // of its bounds read here brings that with it.
+    int named = __atomic_load_n(&g_ctw.tid, __ATOMIC_ACQUIRE) == self;
+    uintptr_t stack_lo = __atomic_load_n(&g_ctw.stack_lo, __ATOMIC_ACQUIRE);
+    uintptr_t stack_hi = __atomic_load_n(&g_ctw.stack_hi, __ATOMIC_ACQUIRE);
     uint32_t asked = __atomic_load_n(&g_ctw.asked, __ATOMIC_ACQUIRE);
-    if (asked != __atomic_load_n(&g_ctw.answered, __ATOMIC_RELAXED) &&
-        ctw_gettid() == __atomic_load_n(&g_ctw.tid, __ATOMIC_RELAXED)) {
+    if (named && __atomic_load_n(&g_ctw.tid, __ATOMIC_ACQUIRE) == self &&
+        asked != __atomic_load_n(&g_ctw.answered, __ATOMIC_RELAXED)) {
         const ucontext_t *uc = (const ucontext_t *)ctx;
         uintptr_t pc = 0, fp = 0, sp = 0, lr = 0;
 #if defined(__aarch64__)
@@ -352,10 +372,10 @@ static void ctw_on_signal(int sig, siginfo_t *info, void *ctx) {
         if (pc != 0) g_ctw.shot[n++] = pc;
         // (a leaf, such as a system call's stub, keeps no frame of its own: its caller is in the link register alone)
         if (lr != 0) g_ctw.shot[n++] = lr;
-        uintptr_t lo = sp > g_ctw.stack_lo ? sp : g_ctw.stack_lo;
+        uintptr_t lo = sp > stack_lo ? sp : stack_lo;
         int from = n;
-        if (sp >= g_ctw.stack_lo && sp < g_ctw.stack_hi) {
-            n += ctw_walk(fp, lo, g_ctw.stack_hi, g_ctw.shot + n, CTW_FRAMES - n);
+        if (sp >= stack_lo && sp < stack_hi) {
+            n += ctw_walk(fp, lo, stack_hi, g_ctw.shot + n, CTW_FRAMES - n);
         }
         if (lr != 0 && n > from && g_ctw.shot[from] == lr) {
             for (int i = from; i + 1 < n; i++) g_ctw.shot[i] = g_ctw.shot[i + 1];
@@ -367,6 +387,7 @@ static void ctw_on_signal(int sig, siginfo_t *info, void *ctx) {
         __atomic_store_n(&g_ctw.answered, asked, __ATOMIC_RELEASE);
         (void)syscall(SYS_futex, &g_ctw.answered, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
     }
+    __atomic_store_n(&g_ctw.taking, 0, __ATOMIC_RELEASE);
     errno = kept;
 }
 
@@ -403,8 +424,10 @@ static int64_t ctw_run_us(int tid) {
 typedef struct {
     ctw_report_t r;
     uint64_t seq;
-    // The signal on its way: the look it was sent by, and when.
+    // The signal on its way: to which thread, as which `asked`, the look it was sent by, and when.
     int waiting;
+    int sent_tid;
+    uint32_t want_asked;
     int64_t sent_ns;
     char sent_state;
     long sent_sys;
@@ -476,10 +499,9 @@ static void ctw_scan(ctw_watch_t *w, int core, int self, int64_t now) {
 // The handler's answer, waited for until `until`: its frames are kept where they say more than those before.
 static void ctw_collect(ctw_watch_t *w, int64_t until) {
     if (!w->waiting) return;
-    uint32_t asked = g_ctw.asked;
     for (;;) {
         uint32_t got = __atomic_load_n(&g_ctw.answered, __ATOMIC_ACQUIRE);
-        if (got == asked) break;
+        if (got == w->want_asked) break;
         int64_t left = until - ctw_now_ns();
         if (left <= 0) return;
         struct timespec ts = {.tv_sec = (time_t)(left / 1000000000LL), .tv_nsec = (long)(left % 1000000000LL)};
@@ -517,8 +539,11 @@ static void ctw_publish(const ctw_watch_t *w) {
 
 static void ctw_look(ctw_watch_t *w, uint64_t seq, int64_t start, int64_t due, int self) {
     int64_t now = ctw_now_ns();
-    int tid = __atomic_load_n(&g_ctw.tid, __ATOMIC_RELAXED);
+    int tid = __atomic_load_n(&g_ctw.tid, __ATOMIC_ACQUIRE);
     ctw_collect(w, 0);
+    // A thread that ended took its signal with it, and one that came to another turn has run since: what has not
+    // answered by now is asked again.
+    if (w->waiting && (tid != w->sent_tid || seq != w->seq)) w->waiting = 0;
     if (w->seq != seq) {
         memset(&w->r, 0, sizeof(w->r));
         w->r.lag_ms = -1;
@@ -552,15 +577,36 @@ static void ctw_look(ctw_watch_t *w, uint64_t seq, int64_t start, int64_t due, i
         }
         if (g_ctw.sig != 0 && tid > 0 && __atomic_load_n(&g_ctw.seq, __ATOMIC_ACQUIRE) == seq) {
             w->sent_ns = ctw_now_ns();
-            __atomic_store_n(&g_ctw.asked, g_ctw.asked + 1, __ATOMIC_RELEASE);
-            if (syscall(SYS_tgkill, getpid(), tid, g_ctw.sig) == 0) {
-                w->waiting = 1;
-            } else {
-                __atomic_store_n(&g_ctw.asked, g_ctw.asked - 1, __ATOMIC_RELEASE);
-            }
+            w->sent_tid = tid;
+            // (never taken back where the signal cannot be sent: one sent before may have answered it already)
+            w->want_asked = __atomic_add_fetch(&g_ctw.asked, 1, __ATOMIC_RELEASE);
+            if (syscall(SYS_tgkill, getpid(), tid, g_ctw.sig) == 0) w->waiting = 1;
         }
     }
     ctw_scan(w, tid, self, now);
+    ctw_publish(w);
+}
+
+// The answer of a thread still stopped in turn `seq`, waited for asleep, `CTW_ANSWER_NS` at most, and only while that
+// turn is the core's: a thread that ended never answers, and another may be in a slow turn already.
+static void ctw_await(ctw_watch_t *w, uint64_t seq) {
+    int64_t end = ctw_now_ns() + CTW_ANSWER_NS;
+    while (w->waiting) {
+        if (__atomic_load_n(&g_ctw.tid, __ATOMIC_ACQUIRE) != w->sent_tid) {
+            w->waiting = 0;
+            return;
+        }
+        if (__atomic_load_n(&g_ctw.seq, __ATOMIC_ACQUIRE) != seq) return;
+        int64_t now = ctw_now_ns();
+        if (now >= end) {
+            w->waiting = 0;
+            return;
+        }
+#if defined(PION_CORE_TURN_WATCH_TEST)
+        (void)__atomic_add_fetch(&g_ctw.slices, 1, __ATOMIC_RELEASE);
+#endif
+        ctw_collect(w, end - now > CTW_NAP_NS ? now + CTW_NAP_NS : end);
+    }
     ctw_publish(w);
 }
 
@@ -592,11 +638,9 @@ static void *ctw_main(void *arg) {
             }
             break;
         case CTW_PARK:
-            // A thread still stopped answers as it runs again, however late: waited for asleep, a while at most.
+            // A thread still stopped answers as it runs again, however late.
             if (g_ctw_w.waiting) {
-                ctw_collect(&g_ctw_w, ctw_now_ns() + CTW_ANSWER_NS);
-                if (!g_ctw_w.waiting) ctw_publish(&g_ctw_w);
-                g_ctw_w.waiting = 0;
+                ctw_await(&g_ctw_w, seq);
                 break;
             }
             // `parked` is said before `seq` is read again, and a turn's beginning writes `seq` before it reads
@@ -641,8 +685,10 @@ static void ctw_adopt(int tid) {
         }
         (void)pthread_attr_destroy(&attr);
     }
-    g_ctw.stack_lo = lo;
-    g_ctw.stack_hi = hi;
+    // (each bound released after the name is gone: a handler that reads a new one finds no name of its own)
+    __atomic_store_n(&g_ctw.tid, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_ctw.stack_lo, lo, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_ctw.stack_hi, hi, __ATOMIC_RELEASE);
     __atomic_store_n(&g_ctw.tid, tid, __ATOMIC_RELEASE);
     if (g_ctw.state != 0) return;
     g_ctw.sig = ctw_take_signal();
@@ -658,7 +704,7 @@ static void ctw_adopt(int tid) {
 
 static void ctw_begin(void) {
     int tid = ctw_gettid();
-    if (tid != g_ctw.tid) ctw_adopt(tid);
+    if (tid != __atomic_load_n(&g_ctw.tid, __ATOMIC_RELAXED)) ctw_adopt(tid);
     if (g_ctw.state != 1) return;
     uint64_t seq = __atomic_load_n(&g_ctw.seq, __ATOMIC_RELAXED);
     __atomic_store_n(&g_ctw.start_ns, ctw_now_ns(), __ATOMIC_RELEASE);

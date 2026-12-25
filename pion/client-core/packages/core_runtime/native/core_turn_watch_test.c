@@ -6,6 +6,8 @@
 
 #undef NDEBUG
 #define PION_CORE_TURN_WATCH_TEST
+// Longer than this test may run: nothing in it passes by an answer given up on.
+#define CTW_ANSWER_NS (3600000 * CTW_MS)
 #include "core_turn_watch.h"
 
 #include <assert.h>
@@ -20,7 +22,10 @@ static void test_stat(void) {
     const char *odd = "9 (a) R (b) D 1 2 3 0 -1 0 1 0 0 0 4 5 0 0";
     assert(ctw_parse_stat(odd, strlen(odd), &st));
     assert(strcmp(st.comm, "a) R (b") == 0 && st.state == 'D' && st.cpu_ticks == 9);
-    const char *bad[] = {"", "1", "1 (x", "1 (x)", "1 (x) ", "1 () S 1", "1 (x) S 1 2 3", "1 (x) S 1 2 3 0 -1 0 1 0 0 0 4 z"};
+    const char *bad[] = {"", "1", "1 (x", "1 (x)", "1 (x) ", "1 () S 1", "1 (x) S 1 2 3", "1 (x) S 1 2 3 0 -1 0 1 0 0 0 4 z",
+                         // (what stands between the letters' two cases is none: `\\` would end the JSON it is said in)
+                         "1 (x) \\ 1 2 3 0 -1 0 1 0 0 0 4 5", "1 (x) [ 1 2 3 0 -1 0 1 0 0 0 4 5", "1 (x) ] 1 2 3 0 -1 0 1 0 0 0 4 5",
+                         "1 (x) ^ 1 2 3 0 -1 0 1 0 0 0 4 5", "1 (x) _ 1 2 3 0 -1 0 1 0 0 0 4 5", "1 (x) ` 1 2 3 0 -1 0 1 0 0 0 4 5"};
     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) assert(!ctw_parse_stat(bad[i], strlen(bad[i]), &st));
 }
 
@@ -68,6 +73,12 @@ static void test_said(void) {
     assert(strcmp(out, "{\"at\":[50,73],\"st\":\"RD\",\"late\":3,\"lag\":21,\"sys\":-1,\"wchan\":\"rwsem_down_read_slowpath\","
                        "\"win\":23,\"top\":[[\"RenderThread\",\"R\",20]],"
                        "\"pc\":[\"libc.so:memcpy\",\"libinvar_android.so+12ab\"]}") == 0);
+    // A state that is no letter is never said as it is.
+    r.looks[0].state = '\\';
+    r.looks[1].state = '"';
+    r.busy[0].state = '\0';
+    ctw_said(&r, out, sizeof(out));
+    assert(strstr(out, "\"st\":\"??\",") != NULL && strstr(out, "[\"RenderThread\",\"?\",20]") != NULL && strchr(out, '\\') == NULL);
     // Everything as long as it can be: under the bound still, closed, and the innermost frames kept.
     r.n = CTW_LOOKS;
     for (int i = 0; i < CTW_LOOKS; i++) r.looks[i] = (ctw_look_t){2147483647, 2147483647, 'D'};
@@ -199,6 +210,65 @@ static void *spins(void *arg) {
     return arg;
 }
 
+// A signal that could not be sent, and one that answers late: the next is asked all the same. No watcher runs yet; this
+// thread is the core's and the watcher both.
+static void test_asked(void) {
+    ctw_watch_t *w = calloc(1, sizeof(*w));
+    assert(w != NULL && g_ctw.state == 0);
+    int self = ctw_gettid();
+    __atomic_store_n(&g_ctw.tid, self, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_ctw.seq, 1, __ATOMIC_SEQ_CST);
+    uint32_t asked = g_ctw.asked;
+    g_ctw.sig = 1 << 20; // (no such signal: `tgkill` refuses it)
+    ctw_look(w, 1, ctw_now_ns(), ctw_now_ns(), self);
+    assert(!w->waiting && g_ctw.asked == asked + 1);
+    // One sent before that answered it as `tgkill` was refused.
+    __atomic_store_n(&g_ctw.answered, asked + 1, __ATOMIC_RELEASE);
+    g_ctw.sig = ctw_take_signal();
+    assert(g_ctw.sig != 0);
+    ctw_look(w, 1, ctw_now_ns(), ctw_now_ns(), self);
+    assert(g_ctw.asked == asked + 2);
+    while (w->waiting) ctw_collect(w, ctw_now_ns() + CTW_MS);
+    assert(g_ctw.answered == asked + 2 && w->r.frames_n > 0 && w->r.lag_ms >= 0);
+    // A second signal with nothing asked since writes nothing.
+    int64_t shot = g_ctw.shot_ns;
+    assert(syscall(SYS_tgkill, getpid(), self, g_ctw.sig) == 0);
+    (void)sched_yield();
+    assert(g_ctw.shot_ns == shot && g_ctw.answered == asked + 2 && g_ctw.taking == 0);
+    __atomic_store_n(&g_ctw.seq, 2, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&g_ctw.tid, 0, __ATOMIC_RELEASE);
+    g_ctw.sig = 0;
+    free(w);
+}
+
+// The core's thread ends with the watcher's signal undelivered, its turn never ended.
+static void *ends_asked(void *arg) {
+    held_t *h = (held_t *)arg;
+    ctw_begin();
+    sigset_t all;
+    (void)sigfillset(&all);
+    assert(pthread_sigmask(SIG_SETMASK, &all, NULL) == 0);
+    (void)sem_post(&h->go);
+    turn_waits(h);
+    return NULL;
+}
+
+static void test_ended(void) {
+    held_t h;
+    pthread_t t;
+    assert(pthread_mutex_init(&h.gate, NULL) == 0 && sem_init(&h.go, 0, 0) == 0);
+    pthread_mutex_lock(&h.gate);
+    uint32_t slices = __atomic_load_n(&g_ctw.slices, __ATOMIC_ACQUIRE);
+    assert(pthread_create(&t, NULL, ends_asked, &h) == 0);
+    while (sem_wait(&h.go) != 0) {}
+    // (until the watcher has looked its last and waits for the answer alone)
+    while (__atomic_load_n(&g_ctw.slices, __ATOMIC_ACQUIRE) == slices) (void)sched_yield();
+    pthread_mutex_unlock(&h.gate);
+    assert(pthread_join(t, NULL) == 0);
+    (void)sem_destroy(&h.go);
+    (void)pthread_mutex_destroy(&h.gate);
+}
+
 static void test_watcher(void) {
     held_t h;
     pthread_t t, s;
@@ -226,8 +296,13 @@ int main(void) {
     test_walk();
     test_plan();
 #if defined(__linux__)
+    (void)alarm(120);
+    test_asked();
     test_watcher();
     // A core stopped and started again: another thread, watched as the first was.
+    test_watcher();
+    // And after one that never answers: its slow turn is seen with its frames, though the answer is waited for still.
+    test_ended();
     test_watcher();
 #endif
     printf("core_turn_watch_test: ALL OK\n");
