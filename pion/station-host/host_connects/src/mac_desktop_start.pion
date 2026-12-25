@@ -12,7 +12,7 @@ let DESKTOP_START : ImmArray[String] = ["/usr/bin/sudo", "-n", "/usr/local/libex
 /// Longer than the command itself waits for the desktop (120 s).
 let DESKTOP_START_MS : Int = 150000
 let DESKTOP_WAITS : String = "this Mac's desktop has not been started; open its screen to start it"
-let DESKTOP_NOT_UP : String = "this Mac's desktop did not start. Try again shortly."
+let DESKTOP_NOT_UP : String = "this Mac's desktop did not start. Try again shortly. If it never starts, this station was made without a desktop: make a new one."
 
 fn desktop_starter(w : World) -> Option[ImmArray[String]] {
   if fs_exists(w, DESKTOP_RULE) { Some(DESKTOP_START) } else { None }

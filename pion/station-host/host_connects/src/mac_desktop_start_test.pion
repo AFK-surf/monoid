@@ -16,7 +16,7 @@ test "a Mac's desktop on demand starts as its screen is opened, for the Helper, 
     let _ = open(true)
     debug_assert(said() == "", "a preview starts nothing: " + said())
     debug_assert(station_sys::write_file_atomic(refuse, "".to_bytes()), "refuse")
-    debug_assert(open(false) is Err("this Mac's desktop did not start. Try again shortly."), "one that does not start is said")
+    debug_assert(open(false) is Err(DESKTOP_NOT_UP), "one that does not start is said")
     debug_assert(station_sys::unlink(refuse), "allow")
     debug_assert(open(false).is_ok() && open(false).is_ok(), "opened")
     let bundle = helper.bundle(w) + "\n"
