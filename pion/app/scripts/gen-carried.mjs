@@ -14,7 +14,8 @@
 //     show the key itself): `sf::t` looks in both packages' tables, what settings' own `tr`, `fill`, `fill_named`,
 //     `said`, `said_in`, `localized` and `localized_in` are given in settings' alone (a key they get by a name is held
 //     to both). A key put together as it runs is not seen here.
-//   - the web's own files a page of the app's carries (packages/sfbase/src/00_init_order.pion, each as `#|` lines):
+//   - the web's own files a page of the app's carries (packages/sfbase/src/00_init_order.pion, each as `#|` lines,
+//     without what only its reader needs, since every app and the web's wasm holds them: `slim`):
 //     viz_css web/src/viz/viz.css, viz_bridge web/src/viz/bridge.js, viz_components web/src/viz/components.js,
 //     page_js pion/app/assets/preview/page.js, viz_icons design/icons/*.svg (each one's inside by its name, as JSON).
 //   - the iOS share extension's words (ios/share/<its language>.lproj/Share.strings, ios/ios_share.m): the catalog's
@@ -291,6 +292,31 @@ export function strings(src) {
   return out;
 }
 
+// A script's or stylesheet's text (`rel`) without its indents, its blank lines and the comments that stand on lines of
+// their own. Every other line stays a line, so nothing it does changes. A string that goes over a line's end would hold
+// some of these as its text: refused, never guessed at.
+export function slim(rel, text) {
+  const js = rel.endsWith(".js");
+  const out = [];
+  let inside = false;
+  text.split("\n").forEach((line, i) => {
+    const l = line.trim();
+    if (inside || l.startsWith("/*")) {
+      const end = l.indexOf("*/", inside ? 0 : 2);
+      inside = end < 0;
+      if (end >= 0 && end + 2 < l.length) throw new Error(`${rel}:${i + 1}: code after a comment that began its line: put it on the next line`);
+      return;
+    }
+    if (l === "" || (js && l.startsWith("//"))) return;
+    if (l.endsWith("\\") || (js && (l.split("`").length - 1) % 2 === 1)) {
+      throw new Error(`${rel}:${i + 1}: a string over more than one line, which cannot be carried without its indents: write it in one line`);
+    }
+    out.push(l);
+  });
+  if (inside) throw new Error(`${rel}: a comment not closed`);
+  return out.join("\n");
+}
+
 // `shared`: what a caller that runs this on several copies keeps between them, each filled as it is first read. Good only
 // for copies whose files it is of are the same: `catalogByLang` (each language's catalog, by its folder's name), `push`
 // (each language's words of a push, which are of its own catalog, en's and zh's), `web` (the files of WEB, by name) and
@@ -429,7 +455,7 @@ export function generateCarried(ROOT, check, output = console, shared = {}) {
       }
     };
     const web = shared.web ??= new Map();
-    for (const [name, src] of WEB) block(name, kept(web, name, () => fs.readFileSync(path.join(ROOT, src), "utf8").replace(/\n$/, "")));
+    for (const [name, src] of WEB) block(name, kept(web, name, () => slim(src, fs.readFileSync(path.join(ROOT, src), "utf8"))));
     const readIcons = () => {
       const icons = {};
       const folder = path.join(ROOT, "design/icons");

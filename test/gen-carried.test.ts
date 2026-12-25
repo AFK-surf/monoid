@@ -11,7 +11,7 @@ import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 
 // @ts-expect-error: the generator is plain JavaScript
-import { byBytes, generateCarried } from "../pion/app/scripts/gen-carried.mjs";
+import { byBytes, generateCarried, slim } from "../pion/app/scripts/gen-carried.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const script = join(root, "pion/app/scripts/gen-carried.mjs");
@@ -585,4 +585,16 @@ test("a push wrapper the extension needs that a language lacks or leaves blank, 
       rmSync(dir, { recursive: true, force: true });
     }
   }
+});
+
+test("a carried file goes without its indents, blank lines and comments on lines of their own, and no other word of it", () => {
+  assert.equal(
+    slim("a.js", '// top\n/** one */\n\n  /* two\n     three */\n  const a = "/* kept */"; // kept\n    b(`//${a}`)\n'),
+    'const a = "/* kept */"; // kept\nb(`//${a}`)',
+  );
+  assert.equal(slim("a.css", "/* top */\n.a {\n  color: red; /* kept */\n}\n"), ".a {\ncolor: red; /* kept */\n}");
+  assert.throws(() => slim("a.js", "const a = `one\n  two`;"), /a\.js:1: a string over more than one line/);
+  assert.throws(() => slim("a.js", 'const a = "one\\\n  two";'), /a\.js:1: a string over more than one line/);
+  assert.throws(() => slim("a.js", "/* one */ b();"), /a\.js:1: code after a comment/);
+  assert.throws(() => slim("a.js", "/* one"), /a comment not closed/);
 });
