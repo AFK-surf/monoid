@@ -242,6 +242,10 @@ fn peek_net_summary_node(
       }), loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
       .words_look(.By(fn() { view::WordsLook::{ size: sf::theme().t.meta, weight: 400, line: net_peek_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None } }), loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
       .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
+      // (a name as long as whoever runs the way out gives it: a line of its own at most, cut at its end)
+      .cuts(.Is(true), loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
+      .allow_ellipsis(.Is(true), loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
       |> ignore
     }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
     row.show(fn() { info.get().3 != "" }, at_once=true, fn(u) {
