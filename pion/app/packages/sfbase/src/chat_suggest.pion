@@ -95,11 +95,8 @@ pub fn suggest_pref_signal(workspace : String, me : String) -> signals::Signal[S
 /// enforces opt-out server-side even before the app has fetched the preference).
 pub fn suggest_pref_enabled(station : String, me : String) -> Bool {
   let ws = settings::workspace_of(station)
-  let key = utf16::to_lower(me.trim()) + "\u{1}" + workspace_auth_epoch(ws).to_string() + "\u{1}" + ws
-  match collections::ordered_map_get_mapkey(suggest_pref_kept, key) {
-    Some(s) => s.get().enabled
-    Option::None => true
-  }
+  let _ = workspace_auth_epoch(ws)
+  suggest_pref_signal(ws, me).get().enabled
 }
 
 /// Fetch this viewer's prompt suggestion preference from Garden through `station`.
