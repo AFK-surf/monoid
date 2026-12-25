@@ -20,7 +20,7 @@ fn sms_view(done : Int, moving : Bool) -> core_bus::TypedStationMoveView {
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(_) => panic("made-up move")
   }
-  let targets = [core_bus::TypedMoveTarget::{ station: "st2", name: "Elm", free: "2 GB", why: "w" }]
+  let targets = [core_bus::TypedMoveTarget::{ station: "st2", name: "Elm", free: "2 GB", why: "w", light: "l" }]
   let size = if moving { Some(core_bus::TypedMoveSize::{ light: "1 MB", full: "2 MB", measuring: true }) } else { None }
   present::move_shown(raw, present::MoveAsked::{ to: "st2", to_name: "Elm", module: "chats", targets, can_move: true, size }, "zh")
 }

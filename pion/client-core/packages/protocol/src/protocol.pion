@@ -189,6 +189,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("limit", ParamKind::PU32, ParamHow::HSkip),
       ("targetsOnly", ParamKind::PBool, ParamHow::HSkipFalse),
       ("item", ParamKind::PStr, ParamHow::HSkip),
+      ("noSize", ParamKind::PBool, ParamHow::HSkipFalse),
     ])
   }
   if name == "stationWorkload" {

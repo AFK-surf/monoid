@@ -44,13 +44,13 @@ fn query_session_running(box : host_runtime::Mailbox[Request], key : String) -> 
   ch.recv().unwrap_or(false)
 }
 
-fn measure_working(_w : World,data : String,db : sql_db::Db,box : host_runtime::Mailbox[Request],limits : host_upkeep::WorkspaceWatch,now : Int64,stop : host_runtime::CancelToken) -> Result[Unit,String] {
+fn measure_working(w : World,data : String,db : sql_db::Db,box : host_runtime::Mailbox[Request],limits : host_upkeep::WorkspaceWatch,stop : host_runtime::CancelToken) -> Result[Unit,String] {
   measure_working_with(
     data,
     db,
     box,
     limits,
-    now,
+    fn() -> Int64 { clock_now_ms(w) },
     stop,
     fn() -> Array[String] { query_running_sessions(box) },
     fn(key : String) -> Bool { query_session_running(box, key) },
@@ -62,7 +62,7 @@ fn measure_working_with(
   db : sql_db::Db,
   box : host_runtime::Mailbox[Request],
   limits : host_upkeep::WorkspaceWatch,
-  now : Int64,
+  now : () -> Int64,
   stop : host_runtime::CancelToken,
   running_in_mem : () -> Array[String],
   is_running_in_mem : (String) -> Bool,
@@ -84,7 +84,8 @@ fn measure_working_with(
     // only `<data>/sessions/<connect>/<session>/workspace` is owned by the station.
     if comma_session_room_of(data,ws_path).is_none() { continue }
     // One undeliverable notice must not prevent other chats from being warned.
-    let _ = limits.consider_disk(key,ws_path,now,working,tell,stop)
+    // Each at its own time, not the round's: a round of minutes cut short leaves readings only as old as they are.
+    let _ = limits.consider_disk(key,ws_path,now(),working,tell,stop)
   }
   Ok(())
 }

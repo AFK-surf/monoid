@@ -2,13 +2,15 @@ import "json"
 
 // What of a station moves to another (`stationMove`), whole, as `shared/shapes/station.ts` names its fields.
 
-/// A station the things may go to. Its `why` says what stands in the way.
+/// A station the things may go to. Its `why` says what stands in the way, its `light` what does of a light move alone.
 #derive(Eq, Json)
 pub struct TypedMoveTarget {
   pub station : String
   pub name : String
   pub free : String
   pub why : String
+  #json(default = "")
+  pub light : String
 }
 
 #derive(Eq, Json)

@@ -93,7 +93,9 @@ fn switch_window_applies(w : base_codec::Json, model : String, has_group_scope :
     if mkey == "" {
       return true
     }
-    let want = if mkey.starts_with("gemini") || mkey.starts_with("gemma") { "gemini" } else { "3p" }
+    // (without its provider or region, as the station reads it)
+    let key = base_codec::model_key(mkey)
+    let want = if key.starts_with("gemini") || key.starts_with("gemma") { "gemini" } else { "3p" }
     return sc == want
   }
   if mkey == "" {
@@ -215,7 +217,8 @@ fn profile_runs_rank(p : base_codec::Json, runtime : String, model : String, ws~
   if base_codec::json_get(p, "serves") is Some(base_codec::Json::Bool(false)) {
     return None
   }
-  if ws != "" {
+  // (`serves` says whether it serves the workspace asked, its station's home too, which `workspaces` never names)
+  if ws != "" && !(base_codec::json_get(p, "serves") is Some(base_codec::Json::Bool(true))) {
     let wss0 = present::ch_strings(present::cj_arr(p, "workspaces"))
     let wss = if wss0.length() > 0 { wss0 } else { present::ch_strings(present::cj_arr(present::cj_at(p, "share"), "workspaces")) }
     if wss.length() > 0 && !wss.contains(ws) {
