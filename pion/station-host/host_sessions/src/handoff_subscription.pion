@@ -26,7 +26,19 @@ fn handoff_session_eligible(db : sql_db::Db, owner : TurnOwner, row : Map[String
     let w = text_column(row, "ws")
     if w != "" { w } else { failover_home_ws(None, owner.data).unwrap_or("") }
   }
-  if handoff_connect_is_routed(owner.data, conn, ws=ws, here=owner.failover.handoff_here) { return true }
+  let has_hub = match owner.failover.handoff_plane { Some(p) => p.has_hub_connectors(); None => false }
+  let surf = if has_hub && conn != "" && !session_is_native_connect(row) {
+    match db.first(
+      "SELECT t.surface FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND t.surface NOT IN ('chat','stillfail','ember') ORDER BY m.rowid DESC LIMIT 1",
+      [base_codec::json_str(text_column(row, "key"))],
+    ) {
+      Ok(Some(r)) => text_column(r, "surface")
+      _ => ""
+    }
+  } else {
+    ""
+  }
+  if handoff_connect_is_routed(owner.data, conn, ws=ws, here=owner.failover.handoff_here, has_hub_connectors=has_hub, surface=surf) { return true }
   session_is_native_connect(row) && session_stations_allow_auto(session_stations_read(db, text_column(row, "key")))
 }
 
