@@ -190,3 +190,28 @@ test "exec ends a wait declared in an open turn as the turn ends: a chat's row d
   if next.prepare(page("running", "new", "", [mine, post(13)])) != "busy" { panic("sent into an open turn") }
   if next.prepare(ended) != "send" || next.before != 14L || next.previous != "new" { panic("wait not continued") }
 }
+
+test "exec stops an open turn that declared a wait, and leaves a wait whose turn ended alone" {
+  let mine = obj([("seq", num(12)), ("authorKind", str("person")), ("mine", codec::Json::True), ("outgoing", str("second"))])
+  let post = obj([("seq", num(13)), ("authorKind", str("agent")), ("author", str("chat:k")), ("text", str("post 13"))])
+  let started = fn(id : String) {
+    let r = request_for(["--session", "chat:k", "--request", id], "next", codec::Json::Null)
+    if r.prepare(page("final", "old", "all_done", [])) != "send" { panic("baseline") }
+    r.delivery = "second"
+    r
+  }
+  // declared, the turn open: a chat's row does not say it, so the stop is asked and ends the turn
+  let open = page("running", "new", "", [mine, post])
+  let live = started("b")
+  if live.observe(open, true) != "stop" || live.state != "" || live.turn != "new" { panic("open turn not stopped") }
+  if live.observe(page("aborted", "new", "", [mine, post]), false) != "done" || live.state != "cancelled" { panic("stop not told") }
+  // the turn ended before the stop was asked: its wait is the result, and nothing is stopped
+  let ended = page("running", "new", "waiting", [mine, post], about=13)
+  let waits = started("c")
+  if waits.observe(ended, true) != "done" || waits.state != "waiting" || waits.posts.length() != 1 { panic("ended wait stopped") }
+  if waits.observe(ended, true) != "waiting" { panic("ended wait stopped again") }
+  // the turn ended while the stop was on its way: what the station then says is the result
+  let late = started("d")
+  if late.observe(open, true) != "stop" { panic("open turn not stopped") }
+  if late.observe(ended, false) != "done" || late.state != "waiting" { panic("wait seen before the stop took") }
+}
