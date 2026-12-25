@@ -719,6 +719,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
   let mut has_windows = false
   let mut has_state = false
   let mut has_machines = false
+  let mut has_last = false
   let mut reauth_at : Double = 0.0
   let mut out : Option[Array[(String, base_codec::Json)]] = None
   let mut stamps : Option[Array[(String, base_codec::Json)]] = None
@@ -734,6 +735,8 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
       has_state = true
     } else if kl == 8 && from[i].0 == "machines" {
       has_machines = true
+    } else if kl == 4 && from[i].0 == "last" {
+      has_last = true
     }
     if drop_scoped && kl == 6 && from[i].0 == "scoped" {
       continue
@@ -877,12 +880,15 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
     owned = true
   }
   if has_windows && has_state {
-    match base_codec::json_obj_get(fields, "last") {
-      Some(base_codec::Json::Obj(lf)) => {
-        fields = pt_with(fields, owned, "last", quota_last_said(base_codec::Json::Obj(lf), c))
-        owned = true
+    // (what was last read of one that cannot be read now, found in the walk of its keys above as `machines` is)
+    if has_last {
+      match base_codec::json_obj_get(fields, "last") {
+        Some(base_codec::Json::Obj(lf)) => {
+          fields = pt_with(fields, owned, "last", quota_last_said(base_codec::Json::Obj(lf), c))
+          owned = true
+        }
+        _ => ()
       }
-      _ => ()
     }
     match base_codec::json_obj_get(fields, "credits") {
       Some(base_codec::Json::Obj(cf)) => {

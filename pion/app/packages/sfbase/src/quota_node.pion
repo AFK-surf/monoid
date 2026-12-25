@@ -38,10 +38,14 @@ pub fn quota_chips_node(parent : view::View, q : () -> Option[core_bus::TypedPro
 ///|
 /// How long ago the chips beside it were read, in `r` after them, where they are not of now (quota_age); nothing else.
 pub fn quota_age_node(r : view::View, q : () -> Option[core_bus::TypedProfileQuota]) -> Unit {
-  r.show(at_once=true, fn() { quota_age(q()) != "" }, fn(a) {
-    a.shrink(.Is(0.0), loc="src/sfbase/quota_node.pion@stillfail") |> ignore
-    sf::words_node(a, fn() { quota_age(q()) }, fn() { quota_age_words }, loc="src/sfbase/quota_node.pion@stillfail") |> ignore
-  }, loc="src/sfbase/quota_node.pion@stillfail")
+  r.show(at_once=true, fn() { quota_age(q()) != "" }, fn(a) { quota_age_words_node(a, q) }, loc="src/sfbase/quota_node.pion@stillfail")
+}
+
+///|
+/// quota_age_node's words in `a`, a box made for them alone (a row's that makes one only as there is an age to say).
+pub fn quota_age_words_node(a : view::View, q : () -> Option[core_bus::TypedProfileQuota]) -> Unit {
+  a.shrink(.Is(0.0), loc="src/sfbase/quota_node.pion@stillfail") |> ignore
+  sf::words_node(a, fn() { quota_age(q()) }, fn() { quota_age_words }, loc="src/sfbase/quota_node.pion@stillfail") |> ignore
 }
 
 ///|
