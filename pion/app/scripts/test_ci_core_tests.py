@@ -104,8 +104,15 @@ class CoreTestsTest(unittest.TestCase):
             self.assertNotIn("--affected-from", self.asked(part)["args"])
 
     def test_the_second_is_run_where_the_first_never_says_it_is_ready(self):
-        self.assertEqual(self.run_with("ws", rest={"err": []})[0], 0)
+        late = "::warning title=client-core tests ran one after the other::"
+        code, out, _ = self.run_with("ws", rest={"err": []})
+        self.assertEqual(code, 0)
         self.assertIn("rest.ended", self.asked("last")["others"])
+        self.assertIn(late, out)
+        # (said as it is with no test to run; a run that failed before it got there says its own failure alone)
+        for rest in ({"err": ["[cas] pkg=sync HIT key=p2"], "said": "test result: ok. 0 passed; 0 failed"}, {"err": [], "code": 1}):
+            with self.subTest(rest):
+                self.assertNotIn(late, self.run_with("ws", rest=rest)[1])
 
     def test_a_failure_of_either_fails_and_the_other_ends(self):
         for part, other in (("rest", "last"), ("last", "rest")):

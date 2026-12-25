@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -54,6 +55,7 @@ class Run:
 
     def __init__(self, command: list[str], env: dict[str, str], *, nice: int = 0):
         self.ready = threading.Event()
+        self.said_ready = False
         self.said: list[bytes] = []
         self.proc = subprocess.Popen((["nice", "-n", str(nice)] if nice else []) + command, env=env,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
@@ -67,6 +69,7 @@ class Run:
             if keep:
                 self.said.append(line)
             elif READY.match(line):
+                self.said_ready = True
                 self.ready.set()
             with Run.said_lock:
                 out.write(line)
@@ -94,9 +97,11 @@ class Run:
 def _stop(runs: list[Run]) -> None:
     for run in runs:
         run.signal(signal.SIGTERM)
+    # (one time for all: with-timeout.sh gives this script 5 s to do it)
+    end = time.monotonic() + STOP_SECONDS
     for run in runs:
         try:
-            run.proc.wait(STOP_SECONDS)
+            run.proc.wait(max(0.0, end - time.monotonic()))
         except subprocess.TimeoutExpired:
             pass
     # (its own children too, which may outlive it)
@@ -138,6 +143,10 @@ def test(pionc: str, args: list[str], reach_out: Path | None, tmp: Path) -> int:
     for which, code in zip((f"every package but {LAST}", LAST), codes):
         if code:
             print(f"::error::pion/client-core's tests of {which} failed ({code})", flush=True)
+    if not codes[0] and not runs[0].said_ready:
+        # (pionc says it with no test selected too: its words changed, or no other package needs `sync` any more)
+        print(f"::warning title=client-core tests ran one after the other::pionc ended the tests of every package but {LAST} "
+              f"without saying that it had compiled {LAST} ([cas] pkg={LAST} HIT|MISS), which {LAST}'s own wait for", flush=True)
     if any(codes):
         return 1
     if reach_out:
