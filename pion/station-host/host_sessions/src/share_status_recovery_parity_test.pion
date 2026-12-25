@@ -399,7 +399,7 @@ test "parity(fb68 & fb98): Checked deleted/stale profile and setup-token probed(
 
   // 3. P2-3(c): probed_early_exit with account restricted clears in_flight_quota and answers waiter.
   let p3 = host_mesh::PlaneInbox::new()
-  write_restricted_quota_status(db, "st", "restricted", 1000L)
+  write_restricted_quota_status(db, host_upkeep::words_for("en"), "st", "restricted", 1000L)
   let (t3, _) = door.tokens.begin_probe("st", gen1, 1000L)
   gate.in_flight_quota.set("st", true)
   gate.waiters.push(LentHealthWaiter::{ profile_id: "st", req: host_mesh::PeerRequest::local("ws1", "b3", "{}", p3), deadline_ms: Some(99999L), for_recheck: false, for_outside_verify: false })

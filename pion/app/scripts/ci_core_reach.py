@@ -54,6 +54,25 @@ def check_said(said: str) -> None:
         raise ValueError(f"not one result with every test passed the first time: {results}")
 
 
+def join(parts: list[tuple[bytes, str]]) -> bytes:
+    """The one snapshot of several `pionc test` runs, each of other packages of one workspace: `parts` is each run's
+    snapshot and what it said. It holds what one run of all the packages would have written."""
+    snaps = []
+    for raw, said in parts:
+        check(raw)
+        check_said(said)
+        snaps.append(json.loads(raw))
+    whole = {k: v for k, v in snaps[0].items() if k != "packages"}
+    packages: dict[str, dict] = {}
+    for snap in snaps:
+        if {k: v for k, v in snap.items() if k != "packages"} != whole:
+            raise ValueError("the snapshots are not of one kind")
+        for package in snap["packages"]:
+            if packages.setdefault(package["stable_id"], package) is not package:
+                raise ValueError(f"two snapshots hold {package['stable_id']}")
+    return json.dumps({**whole, "packages": list(packages.values())}, ensure_ascii=False, separators=(",", ":")).encode()
+
+
 def _snapshot(archive: Path, digest: str) -> bytes:
     if digest != "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest():
         raise ValueError("the archive does not have its recorded digest")
