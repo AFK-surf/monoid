@@ -249,33 +249,106 @@ fn Catalog::compact_bundles(self : Catalog, now : Int64, force : Bool) -> Result
   Ok(())
 }
 
-fn Catalog::flush_bundles(self : Catalog, at : Int64) -> Result[Unit,String] {
+struct ArchiveReleaseCheck {
+  archive_pages_hash : String
+  checked : Map[String, Bool]
+  held : Map[String, Bool]
+}
+
+// Read-only unlocked precheck of `a:` manifests against candidate `released` refs.
+// Never inserts `A*` pages into `self.loaded`, avoiding eviction of cached `B*` pages
+// and keeping peak memory O(1) in leaf-page count.
+fn Catalog::precheck_archive_releases(self : Catalog, refs : Map[String, Bool],
+  stop : () -> Bool = fn() { false }) -> Result[ArchiveReleaseCheck, String] {
+  let hash = self.archive_pages_hash()
+  let held : Map[String, Bool] = Map::new()
+  if refs.length() > 0 {
+    for p in self.pages.keys() {
+      if p != "" && !p.starts_with("A") { continue }
+      if stop() { return Err(S3_STOPPED) }
+      let rows = match self.loaded.get(p) {
+        Some(m) => m
+        None => {
+          let page = self.load("P1", self.pages[p])?
+          for k in page.keys() {
+            if catalog_root_key(k) || !catalog_route(k).starts_with(p) { return Err(catalog_bad) }
+            self.check_legacy_row(k, page.get(k))?
+          }
+          page
+        }
+      }
+      for k in rows.keys() {
+        if !k.starts_with("a:") { continue }
+        if stop() { return Err(S3_STOPPED) }
+        let m = self.manifest(k, rows.get(k).unwrap_or(""))?
+        for ref in catalog_refs(m) {
+          if refs.contains(ref) { held.set(ref, true) }
+        }
+      }
+    }
+  }
+  Ok(ArchiveReleaseCheck::{ archive_pages_hash: hash, checked: refs.copy(), held: held })
+}
+
+fn Catalog::flush_bundles(self : Catalog, at : Int64,
+  archive_releases : Option[ArchiveReleaseCheck] = None) -> Result[Unit,String] {
   let was_unmutated = !self.archive_mutated
   let mut only_cas_releases = true
   for ref in self.released.keys() {
     if !ref.starts_with("c:") { only_cas_releases = false; break }
   }
   if self.released.length() > 0 {
-    self.scan("a:",fn(k,v) {
-      let m = self.manifest(k,v)?
-      for ref in catalog_refs(m) { let _ = self.released.remove(ref) }
-      Ok(())
-    })?
-    let packs : Map[String,Bool] = Map::new()
-    for ref in self.released.keys() {
-      if ref.starts_with("c:") && self.get("f:"+ref.slice(2,ref.length()))? is Some(_) { continue }
-      let mut id = ref
-      if self.pending.contains(id) { let _ = self.pending.remove(id); continue }
-      let mut value = match self.get(id)? { Some(v) => v; None => continue }
-      self.set(id,None)?
-      if value.starts_with("b:s:") && value.length() == 68 {
-        if value != catalog_logical(ref.slice(2,ref.length()),true) { return Err(catalog_bad) }
-        id = value
-        if self.pending.contains(id) { let _ = self.pending.remove(id); continue }
-        value = self.get(id)?.unwrap_or("")
-        self.set(id,None)?
+    let mut use_precheck = false
+    match archive_releases {
+      Some(chk) if self.archive_pages_hash() == chk.archive_pages_hash => {
+        let mut dirty_a = false
+        for p in self.dirty.keys() {
+          if p == "" || p.starts_with("A") { dirty_a = true; break }
+        }
+        let mut all_checked = !dirty_a
+        if all_checked {
+          for ref in self.released.keys() {
+            if !chk.checked.contains(ref) { all_checked = false; break }
+          }
+        }
+        if all_checked {
+          use_precheck = true
+          for ref in chk.held.keys() { let _ = self.released.remove(ref) }
+        }
       }
-      if id.starts_with("b:") { packs.set(value,true) } else { self.retire(value)? }
+      _ => ()
+    }
+    if !use_precheck {
+      self.scan("a:",fn(k,v) {
+        let m = self.manifest(k,v)?
+        for ref in catalog_refs(m) { let _ = self.released.remove(ref) }
+        Ok(())
+      })?
+    }
+    let packs : Map[String,Bool] = Map::new()
+    let groups : Map[String,Array[String]] = Map::new()
+    for ref in self.released.keys() {
+      let bucket = self.bucket(ref)
+      let group = groups.get(bucket).unwrap_or([])
+      group.push(ref)
+      groups.set(bucket,group)
+    }
+    for bucket in station_replica::sort_strings(groups.keys()) {
+      for ref in groups.get(bucket).unwrap_or([]) {
+        if ref.starts_with("c:") && self.get("f:"+ref.slice(2,ref.length()))? is Some(_) { continue }
+        let mut id = ref
+        if self.pending.contains(id) { let _ = self.pending.remove(id); continue }
+        let mut value = match self.get(id)? { Some(v) => v; None => continue }
+        self.set(id,None)?
+        if value.starts_with("b:s:") && value.length() == 68 {
+          if value != catalog_logical(ref.slice(2,ref.length()),true) { return Err(catalog_bad) }
+          id = value
+          if self.pending.contains(id) { let _ = self.pending.remove(id); continue }
+          value = self.get(id)?.unwrap_or("")
+          self.set(id,None)?
+        }
+        if id.starts_with("b:") { packs.set(value,true) } else { self.retire(value)? }
+      }
     }
     for locator in packs.keys() { self.mark_pack(locator,at)? }
     // `a:` refs were removed above, so releasing remaining unreferenced `c:`/`b:s:` (and writing `d:` or
