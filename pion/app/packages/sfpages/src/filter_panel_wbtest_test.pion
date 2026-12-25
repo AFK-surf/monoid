@@ -300,6 +300,7 @@ test "board_display popover keeps symmetric 13pt concentric margins, 10pt three 
   let src = fp_source()
   let t = ui::Tester::new(fn(_) { }, tree=fp_tree(fn(root) {
     let own : BoardOwn = BoardOwn::{
+      mount_id: "test",
       src: src,
       ws: fn() { "ws1" },
       group: fn() { sfbase::board_group_of(src, "ws1") },
@@ -375,6 +376,7 @@ test "board_display on narrow phone sheet keeps symmetric sheet inset, aligned r
   let src = fp_source()
   let t = ui::Tester::new(fn(_) { }, tree=fp_tree(fn(root) {
     let own : BoardOwn = BoardOwn::{
+      mount_id: "test",
       src: src,
       ws: fn() { "ws1" },
       group: fn() { sfbase::board_group_of(src, "ws1") },
