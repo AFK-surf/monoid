@@ -442,10 +442,7 @@ fn ClientCore::answer_chat_view(
     None => None
   }
   self.spent_end("chat.sync", sync_from)
-  match waits {
-    Some(wait_ev) => return Some(wait_ev)
-    None => ()
-  }
+  if waits is Some(wait_ev) { return Some(wait_ev) }
   let page = match eff_th {
     Some(th) => self.open_chat_page(final_st, th, window.weighted, held=Some(held), window_rows=window.rows)
     None => ChatPage::new(window.weighted)
@@ -466,6 +463,7 @@ fn ClientCore::answer_chat_view(
     Some(sql::SqlResult::Err(e)) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
     None => None
   }
+  let edits_past = self.page_edits_past(page, final_st, eff_th, entries)
   let overview_from = self.spent_begin()
   let part = self.chat_overview(final_st)
   if self.chat_page_reads.deps.reading.is_some() {
@@ -508,6 +506,7 @@ fn ClientCore::answer_chat_view(
     answered=self.answered_fn(),
     rows=window.rows,
     page_entries=entries,
+    edits_past~,
     message_memo=Some(page.messages),
     settle=Some(fn(st : String, th : Int, result : views::SettledOutbox) -> sql::SqlResult[Unit] { settlements.push((st, th, result)); sql::SqlResult::Ok(()) }),
     refused_keys=refused_held,
