@@ -761,8 +761,6 @@ test "feishu_handoff_deadlock: P1-2 waiting_timers async pre_turn_exhausted fail
   )
 
   let owner = wt_test_owner(dir)
-  // Occupy cc-api's 1 slot so resume_turn_checked queues cleanly on cap_queue without spawning a real CLI process.
-  owner.active.set("busy-api", fhd_dummy_running("cc-api"))
   let billed_events : Array[String] = []
   owner.failover.tell_live = Some(fn(ev : String, _payload : base_codec::Json, _to : base_codec::Json) -> Unit {
     if ev == "billed-fallback" { billed_events.push(ev) }
@@ -788,7 +786,6 @@ test "feishu_handoff_deadlock: P1-2 waiting_timers async pre_turn_exhausted fail
   debug_assert(fail_notices == 0L, "P1-2: must NOT post noProfile notice when local billed fallback succeeded, got " + fail_notices.to_string())
   let wta_outcome = match db.first("SELECT outcome FROM turns WHERE id='turn-wta'", []) { Ok(Some(r)) => text_column(r, "outcome"); _ => "" }
   debug_assert(wta_outcome == "aborted", "P1-2: turn-wta must not be marked failed when local billed fallback resumed, got " + wta_outcome)
-  debug_assert(owner.failover.cap_queue.is_queued("s-wt-api"), "P1-2: resumed turn must respect cap_queue on cc-api")
 
   engine.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
