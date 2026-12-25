@@ -505,6 +505,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       held = null;
       reply(sid, { stopReason: 'end_turn', usage: { totalTokens: 1700, inputTokens: 1200, outputTokens: 300, thoughtTokens: 100, cachedReadTokens: 200 } });
     }
+  } else if (m.method === 'test/fail-held') {
+    if (held) {
+      const sid = held;
+      held = null;
+      say({ id: sid, error: { code: -32603, message: 'Internal error: prompt failed mid-turn' } });
+    }
   } else if (m.method === 'session/cancel') {
     // Stuck in a request upstream that never answers (FB-80): it reads the cancel and does nothing.
     if (deaf) continue;
