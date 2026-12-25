@@ -79,7 +79,13 @@ fn exe_dir() -> Option[String] {
     ptr_free(n)
     return None
   }
-  let text = bytes_from_ptr(p, ptr_read_i32(n, 0L)).to_string()
+  let len = ptr_read_i32(n, 0L)
+  if len <= 0 {
+    ptr_free(n)
+    ptr_free(p)
+    return None
+  }
+  let text = bytes_from_ptr(p, len).to_string()
   ptr_free(n)
   ptr_free(p)
   Some(text)

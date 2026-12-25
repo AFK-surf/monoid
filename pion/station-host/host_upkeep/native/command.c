@@ -609,6 +609,7 @@ int upkeep_child_exited_nowait(int pid) {
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
@@ -616,6 +617,7 @@ int upkeep_child_exited_nowait(int pid) {
 #include <stdlib.h>
 #include <string.h>
 #ifdef __APPLE__
+#include <mach-o/dyld.h>
 #include <sys/event.h>
 #else
 #include <sys/syscall.h>
@@ -791,8 +793,7 @@ done:
 }
 
 
-/* (Windows' alone: machine_logins.pion reads the C runtime's environment and the file system here, process_watch_win.pion
-   the directory of the executable) */
+/* Windows-only: machine_logins.pion reads the C runtime's environment and the file system directly on POSIX. */
 char *upkeep_env(const char *name, int *length) {
     (void)name;
     (void)length;
@@ -805,9 +806,108 @@ int upkeep_program_on(const char *path, const char *name) {
     return 0;
 }
 
+/* Directory containing the running executable (used on all platforms by job_cli.pion and on Windows by process_watch_win.pion). */
 char *upkeep_exe_dir(int *length) {
-    (void)length;
-    return NULL;
+    if (length) *length = 0;
+#ifdef __APPLE__
+    uint32_t sz = 4096;
+    char *raw = (char *)malloc((size_t)sz);
+    if (!raw) return NULL;
+    if (_NSGetExecutablePath(raw, &sz) != 0) {
+        if (sz == 0) {
+            free(raw);
+            return NULL;
+        }
+        char *grown = (char *)realloc(raw, (size_t)sz);
+        if (!grown) {
+            free(raw);
+            return NULL;
+        }
+        raw = grown;
+        if (_NSGetExecutablePath(raw, &sz) != 0) {
+            free(raw);
+            return NULL;
+        }
+    }
+    char *resolved = realpath(raw, NULL);
+    const char *exe = resolved ? resolved : raw;
+    const char *slash = strrchr(exe, '/');
+    if (!slash) {
+        free(resolved);
+        free(raw);
+        return NULL;
+    }
+    size_t dlen = (size_t)(slash - exe);
+    if (dlen == 0) dlen = 1;
+    if (dlen > (size_t)INT_MAX) {
+        free(resolved);
+        free(raw);
+        return NULL;
+    }
+    char *out = (char *)malloc(dlen + 1);
+    if (!out) {
+        free(resolved);
+        free(raw);
+        return NULL;
+    }
+    memcpy(out, exe, dlen);
+    out[dlen] = '\0';
+    free(resolved);
+    free(raw);
+    if (length) *length = (int)dlen;
+    return out;
+#else
+#ifdef PATH_MAX
+    size_t cap = (size_t)PATH_MAX;
+#else
+    size_t cap = 4096;
+#endif
+    char *buf = NULL;
+    ssize_t n = -1;
+    for (;;) {
+        char *grown = (char *)realloc(buf, cap);
+        if (!grown) {
+            free(buf);
+            return NULL;
+        }
+        buf = grown;
+        n = readlink("/proc/self/exe", buf, cap - 1);
+        if (n <= 0) {
+            free(buf);
+            return NULL;
+        }
+        if ((size_t)n < cap - 1) {
+            buf[n] = '\0';
+            break;
+        }
+        if (cap > (size_t)(1 << 20)) {
+            free(buf);
+            return NULL;
+        }
+        cap *= 2;
+    }
+    const char *slash = strrchr(buf, '/');
+    if (!slash) {
+        free(buf);
+        return NULL;
+    }
+    size_t dlen = (size_t)(slash - buf);
+    if (dlen == 0) dlen = 1;
+    if (dlen > (size_t)INT_MAX) {
+        free(buf);
+        return NULL;
+    }
+    char *out = (char *)malloc(dlen + 1);
+    if (!out) {
+        free(buf);
+        return NULL;
+    }
+    memcpy(out, buf, dlen);
+    out[dlen] = '\0';
+    free(buf);
+    if (length) *length = (int)dlen;
+    return out;
+#endif
 }
 
 /* Non-blocking, non-reaping check via waitid(WNOWAIT): returns 1 if pid exited/terminated
