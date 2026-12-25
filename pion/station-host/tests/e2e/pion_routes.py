@@ -160,7 +160,7 @@ MOUNTS: list[dict[str, Any]] = [
         "prefix": "/vault",
         "methods": None,
         "strip": "",
-        "evidence": ("pion/station-host/host_vault/src/member_routes.pion", ['if rest == "/plain" || rest == "/plain/item" || rest == "/plain/lasts"', "plain_route(db, m, method, rest,"]),
+        "evidence": ("pion/station-host/host_vault/src/member_routes.pion", ['if rest == "/plain" || rest == "/plain/item" || rest == "/plain/lasts"', "plain_route(db, m, name, method, rest,"]),
         "chain": [("pion/station-host/host_sessions/src/members.pion", ['if path.starts_with("/vault/")', "path.slice(6,path.length())"])],
     },
     {

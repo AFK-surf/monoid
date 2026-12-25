@@ -728,6 +728,7 @@ test "P1-5/P1-6/P1-7: move_vault uses forgetVault (4 tables=0), redacts deleted 
   let put_req = base_codec::json_obj([
     ("ws", base_codec::json_str("w1")),
     ("owner", base_codec::json_str("alice@example.com")),
+    ("plainNone", base_codec::json_bool(true)),
     ("plain", base_codec::json_arr([
       base_codec::json_obj([
         ("ws", base_codec::json_str("w1")), ("id", base_codec::json_str("p-del")),

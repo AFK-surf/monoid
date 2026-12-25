@@ -35,6 +35,7 @@ fn said(status : Int, code : String, error : String, personal : Bool = false) ->
 fn said_grant(e : GrantError, personal : Bool = false) -> (Int, String) {
   match e {
     Gone(_, why) => (409, vault_gone_body("vault_refused", why))
+    Refused(409, why) if why == LIBRARY_CHANGED => said(409, "vault_conflict", why)
     _ => said(409, "vault_refused", grant_error(e), personal=personal)
   }
 }
@@ -43,6 +44,11 @@ fn said_grant(e : GrantError, personal : Bool = false) -> (Int, String) {
 fn routed(r : station_vault::VaultRouteResponse, personal : Bool) -> (Int, String) {
   let body = station_rules_bridge::form_to_base(r.body)
   (r.status, coded_route_body(body, base_codec::json_stringify(body), personal=personal))
+}
+
+fn query_value(query : Array[(String, String)], name : String) -> String {
+  for kv in query { if kv.0 == name { return kv.1 } }
+  ""
 }
 
 // The query's pairs as Node's request gives them (`URLSearchParams`): each name and value decoded.
@@ -165,9 +171,27 @@ fn VaultDoor::route_with(
     }
   }
   let body = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  // Every step on the plain library goes by the name this account's stands under, never by the email it came with. Where
+  // that cannot be said now, what is not the plain library's is answered all the same, with none of it in.
+  let of_plain = rest.starts_with("/plain") || (rest == "/uses" && query_value(query, "vault") == "plain")
+  let library_now = fn() -> Result[String, GrantError] {
+    match plain_library_of(db, self.data, m.workspace, m.sub, m.email) { Err(_) if !of_plain => Ok(""); said => said }
+  }
+  let reading = fn(read : (String) -> (Int, String)) -> (Int, String) { library_read(db, m, library_now, read) }
+  // (one to write to: taken here once, and looked at again in the write's own transaction, `library_write`)
+  let library = if of_plain && method != "GET" {
+    match library_now() {
+      Ok(name) => name
+      Err(e) => return match e { Refused(s, why) => said(s, "vault_unavailable", why); _ => said(500, "vault_error", "vault storage unavailable") }
+    }
+  } else { "" }
   if rest == "/plain" || rest == "/plain/item" || rest == "/plain/lasts" {
     let security_locked = match lock_fn(m.workspace) { Some(l) => l.genesis != ""; None => false }
-    match plain_route(db, m, method, rest, query, raw, security_locked, fn(t : VaultTold) -> Unit { match told { Some(f) => f(t); None => () } }) {
+    let route = fn(name : String) -> Option[(Int, String)] {
+      plain_route(db, m, name, method, rest, query, raw, security_locked, fn(t : VaultTold) -> Unit { match told { Some(f) => f(t); None => () } })
+    }
+    if method == "GET" { return reading(fn(name : String) -> (Int, String) { route(name).unwrap_or(said(404, "vault_unknown", "this station does not serve GET /vault" + rest + " yet")) }) }
+    match route(library) {
       Some(answer) => return answer
       None => ()
     }
@@ -195,8 +219,9 @@ fn VaultDoor::route_with(
       return self.actor.handle_put_reset(db, self.data, self.station, fs, m, body, now_ms, told=told, grants_told=Some(grants_told))
     }
     ("GET", "/grants") => {
-      let v = GrantViewer::{ sub: m.sub, email: m.email, lock: lock_fn(m.workspace), device: None }
-      return (200, self.actor.grants_page(db, m.workspace, v, now_ms / 1000L))
+      return reading(fn(name : String) -> (Int, String) {
+        (200, self.actor.grants_page(db, m.workspace, GrantViewer::{ sub: m.sub, email: name, lock: lock_fn(m.workspace), device: None }, now_ms / 1000L))
+      })
     }
     ("POST", "/grants/revoke") | ("POST", "/plain/grants/revoke") => {
       let res = if rest == "/grants/revoke" {
@@ -210,7 +235,7 @@ fn VaultDoor::route_with(
         }
         self.actor.revoke_grant(db, m.workspace, self.station, GrantViewer::{ sub: m.sub, email: m.email, lock: lock_opt, device: dev }, body, now_ms / 1000L)
       } else {
-        self.actor.revoke_grant_plain(db, m.workspace, m.email, body, now_ms / 1000L)
+        self.actor.revoke_grant_plain(db, m.workspace, library, body, now_ms / 1000L, sub=m.sub)
       }
       return match res {
         Ok(ids) => {
@@ -232,14 +257,14 @@ fn VaultDoor::route_with(
         }
         self.actor.amend_grant(db, m.workspace, self.station, GrantViewer::{ sub: m.sub, email: m.email, lock: lock_opt, device: dev }, body, now_ms / 1000L)
       } else {
-        self.actor.amend_grant_plain(db, m.workspace, m.email, body, now_ms / 1000L)
+        self.actor.amend_grant_plain(db, m.workspace, library, body, now_ms / 1000L, sub=m.sub)
       }
       return match res {
         None => { grants_told(); (200, "{\"ok\":true}") }
         Some(e) => e.said()
       }
     }
-    ("GET", "/requests") => return self.requests_at(db, m, now_ms, lock_fn, cancel=cancel, prepare_pending_fn=prepare_pending_fn, now_ms_fn=now_ms_fn)
+    ("GET", "/requests") => return reading(fn(name : String) -> (Int, String) { self.requests_at(db, m, name, now_ms, lock_fn, cancel=cancel, prepare_pending_fn=prepare_pending_fn, now_ms_fn=now_ms_fn) })
     ("GET", "/cross-uses") => return cross_uses(db, m.workspace, m.email)
     ("GET", "/uses") => {
       // (a vault's uses its members alone read while its lock is pinned; the plain library's, its owner's own)
@@ -253,8 +278,11 @@ fn VaultDoor::route_with(
           _ => false
         }
       }
-      let r = self.actor.uses(UsesQuery::{ workspace: m.workspace, email: m.email, vault: vault, limit: 500 }, self.stop, member_allowed)
-      return (r.status, r.body)
+      let uses_of = fn(email : String) -> (Int, String) {
+        let r = self.actor.uses(UsesQuery::{ workspace: m.workspace, email, vault, limit: 500 }, self.stop, member_allowed)
+        (r.status, r.body)
+      }
+      return if vault == "plain" { reading(uses_of) } else { uses_of(m.email) }
     }
     ("POST", "/browses") => {
       let l = match lock_fn(m.workspace) {
@@ -277,17 +305,17 @@ fn VaultDoor::route_with(
     ("POST", "/plain/saves") => {
       let rid = field(body, "request").trim()
       let extra = base_codec::json_get(body, "fields").unwrap_or(base_codec::json_obj([]))
-      let res = approve_plain_save(db, m.workspace, home, m.email, rid, extra, now_ms / 1000L, plain_fn, Some(self.actor.unsaved), handover=Some(self.actor.handover), told=told)
+      let res = approve_plain_save(db, m.workspace, home, library, rid, extra, now_ms / 1000L, plain_fn, Some(self.actor.unsaved), handover=Some(self.actor.handover), told=told, sub=m.sub)
       return match res { Ok(ok_body) => { request_told(rid); (200, ok_body) }; Err(e) => said_grant(e) }
     }
     ("POST", "/plain/described") => {
       let rid = field(body, "request").trim()
-      let res = approve_plain_describe(db, m.workspace, home, m.email, rid, now_ms / 1000L, plain_fn, told=told)
+      let res = approve_plain_describe(db, m.workspace, home, library, rid, now_ms / 1000L, plain_fn, told=told, sub=m.sub)
       return match res { Ok(ok_body) => { request_told(rid); (200, ok_body) }; Err(e) => said_grant(e) }
     }
     ("POST", "/plain/removed") => {
       let rid = field(body, "request").trim()
-      let res = approve_plain_delete(db, m.workspace, home, m.email, rid, now_ms / 1000L, plain_fn, told=told)
+      let res = approve_plain_delete(db, m.workspace, home, library, rid, now_ms / 1000L, plain_fn, told=told, sub=m.sub)
       return match res { Ok(ok_body) => { request_told(rid); (200, ok_body) }; Err(e) => said_grant(e) }
     }
     ("POST", "/plain/grants") => {
@@ -308,7 +336,7 @@ fn VaultDoor::route_with(
           }
         }
       }
-      let res = decide_plain(db, m.workspace, home, m.email, rid, d, now_ms / 1000L, plain_fn)
+      let res = decide_plain(db, m.workspace, home, library, rid, d, now_ms / 1000L, plain_fn, sub=m.sub)
       return match res {
         Ok(_) => { request_told(rid); grants_told(); (200, "{\"ok\":true}") }
         Err(e) => said_grant(e)
@@ -316,7 +344,7 @@ fn VaultDoor::route_with(
     }
     ("POST", "/plain/denials") => {
       let rid = field(body, "request").trim()
-      let res = deny_plain_any(db, m.workspace, home, m.email, rid, Some(self.actor.unsaved))
+      let res = deny_plain_any(db, m.workspace, home, library, rid, Some(self.actor.unsaved), sub=m.sub)
       return match res { Ok(ok_body) => { request_told(rid); (200, ok_body) }; Err(e) => said_grant(e) }
     }
     ("POST", "/grants") | ("POST", "/denials") => {
@@ -469,6 +497,7 @@ fn VaultDoor::requests_at(
   self : VaultDoor,
   db : sql_db::Db,
   m : Member,
+  library : String,
   now_ms : Int64,
   lock_fn : (String) -> Option[lock::LockState],
   cancel : Option[host_runtime::CancelToken] = None,
@@ -514,7 +543,7 @@ fn VaultDoor::requests_at(
   }
   // (those let go as they were read: told, their cards' outcomes sent, secrets.ts `pending` -> `#settle(r, "expired")`)
   let settled : Array[(String, String)] = []
-  let read = pending_requests_checked(db, m.workspace, m, current.is_some(), live_now_ms() / 1000L, settled=Some(settled))
+  let read = pending_requests_checked(db, m.workspace, m, current.is_some(), live_now_ms() / 1000L, settled=Some(settled), library=Some(library))
   for x in settled { self.actor.expired_told(db, x.0, x.1) }
   let (out, ready) = match read {
     Ok(r) => r

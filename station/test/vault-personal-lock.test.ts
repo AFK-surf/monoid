@@ -28,6 +28,7 @@ import { vaultTools } from "../src/vault/tool.ts";
 import { STILLFAIL_SURFACE } from "../src/store/store.ts";
 import { bring, handover, station as movedStation, world as movedWorld } from "./lock-moved-world.ts";
 import { withoutUseReader } from "./vault-no-reader.ts";
+import { noPlain } from "./vault-no-plain.ts";
 
 const WS = "01HZZZZZZZZZZZZZZZZZZZZZZZ";
 const VAULT = "v_01HZZZZZZZZZZZZZZZZZZZZZZZ";
@@ -232,7 +233,7 @@ test("GET /vault/requests where the lock is its members' own: a lock made again 
   const preparing = new Promise<void>((resolve) => { ready = resolve; });
   let first = true;
   const secrets = { preparePending: () => (first ? ((first = false), preparing) : Promise.resolve()), pending: () => [{ id: "theirs" }] };
-  const route = requestRoutes({ secrets: secrets as never, plain: {} as never, lock: () => personalVaultLock(owner, WS, s) })
+  const route = requestRoutes({ secrets: secrets as never, plain: noPlain, lock: () => personalVaultLock(owner, WS, s) })
     .find((x) => x.method === "GET" && x.pattern.test("/vault/requests"))!;
   const answer = route.handle({ viewer: { sub: "bob", email: "bob@x.com", workspace: WS, device: ed().hex } } as never, []);
   s.add(person("alice"));
@@ -2076,7 +2077,7 @@ test("unauthenticated foreign-root PUT /vault/boxes cannot hijack pending #unsav
     lock: () => lock(),
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
     proxy: {} as never,
-    plain: {} as never,
+    plain: noPlain,
   });
   try {
     const saveReq = {

@@ -37,8 +37,8 @@ pub fn VaultActor::grants_changed(self : VaultActor, ws : String) -> Unit {
   if wake { sth_push_sys(1L, ptr_null(), 0L) }
 }
 
-fn VaultActor::publish_browser_change(self : VaultActor, item : base_codec::Json) -> Unit {
-  let event = plain_written(item)
+fn VaultActor::publish_browser_change(self : VaultActor, db : sql_db::Db, item : base_codec::Json) -> Unit {
+  let event = plain_written(db, item)
   let key = field(item,"ws")+"\x00"+field(item,"owner")+"\x00"+event.key
   let wake = self.browser_changes.with_lock(fn(changes) {
     let wake = changes.length() == 0
@@ -118,5 +118,5 @@ fn VaultDoor::keep_plain_browser_renewal_on(self : VaultDoor, db : sql_db::Db, u
     }
     Ok(None)
   },storage)
-  if let Ok(Some(item)) = changed { self.actor.publish_browser_change(item) }
+  if let Ok(Some(item)) = changed { self.actor.publish_browser_change(db, item) }
 }
