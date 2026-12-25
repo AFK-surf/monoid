@@ -159,3 +159,12 @@ test "an allowance's windows that do not say what is left are left out, as core_
   if marks(collections::opt_map(own[0].quota, quota_shown_of)) != "W" { panic("a station's profiles") }
   if !(core_bus::typed_station_part_from_base("profiles", stt_parse_base(part)) is Some(v) && Some(v) == station_part_from_json("profiles", stt_parse_app(part))) { panic("a station's profiles read otherwise") }
 }
+
+test "a station's own account keeps what was last read of an allowance that cannot be read now" {
+  let part = "[{\"id\": \"p\", \"quota\": {\"state\": \"unavailable\", \"windows\": [], \"last\": {\"ago\": \"12 min ago\", \"windows\": [{\"mark\": \"5H\", \"left\": 62, \"level\": \"ok\"}, {\"mark\": \"W\", \"left\": 30, \"level\": \"ok\"}]}}}]"
+  guard core_bus::typed_station_part_from_base("profiles", stt_parse_base(part)) is Some(v) else { panic("its profiles") }
+  if Some(v) != station_part_from_json("profiles", stt_parse_app(part)) { panic("read otherwise as JSON") }
+  let q = collections::opt_map(profiles_from_json(stt_parse_app(part))[0].quota, quota_shown_of)
+  guard q is Some(x) && x.last is Some(l) else { panic("its last reading") }
+  if l.ago != "12 min ago" || collections::arr_map(l.windows.to_array(), fn(w) { w.mark }) != ["5H", "W"] { panic("as said: " + l.ago) }
+}

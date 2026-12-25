@@ -682,12 +682,36 @@ test "present_times: what was last read of an allowance that cannot be read now,
   pst_must(!cj_is_obj(cj_at(before, "last")) && cj_string(before, "detail") == Some("no"), "as before")
 }
 
+/// The windows of `v` as a chip draws them: mark, what is left and name of each, in their order.
+fn pst_marks(v : base_codec::Json) -> String {
+  let out : Array[String] = []
+  for w in cj_arr(v, "windows") {
+    out.push(cj_string(w, "mark").unwrap_or("-") + " " + (match cj_num(w, "left") { Some(n) => n.to_int().to_string(); None => "-" }) + " " + cj_string(w, "label").unwrap_or("-"))
+  }
+  out.join(", ")
+}
+
+test "a station's own list of accounts keeps what was last read of one that cannot be read now" {
+  let now = pst_clock().now
+  // (its windows the longer first, as a station may say them)
+  let last = "{\"checkedAt\":" + (now - 720000L).to_string() + ",\"windows\":[{\"label\":\"每周\",\"usedPercent\":70,\"resetsAt\":" + (now + 90000000L).to_string() + "},{\"label\":\"5 小时\",\"usedPercent\":38,\"resetsAt\":" + (now + 3600000L).to_string() + "}]}"
+  let profile = "{\"id\":\"p\",\"name\":\"P\",\"quota\":{\"state\":\"unavailable\",\"windows\":[],\"checkedAt\":" + now.to_string() + ",\"last\":" + last + "}}"
+  let shown = present_times(pst_parse("{\"profiles\":[" + profile + "]}"), pst_clock())
+  // (as the list's shape sends it: a field it does not name is left out)
+  let quota = as_shaped("Quota", cj_at(cj_arr(shown, "profiles")[0], "quota"), tolerant=true)
+  let kept = cj_at(quota, "last")
+  pst_must(cj_string(kept, "ago") == Some("12 min ago") && pst_marks(kept) == "5H 62 5 hours, W 30 Weekly", "the list's: " + base_codec::json_stringify(quota))
+  let row = cj_at(cj_at(views::conform_profile_row(pst_parse(profile), lang="en", times=true), "quota"), "last")
+  pst_must(pst_marks(row) == "5H 62 5 hours, W 30 Weekly", "a row's: " + base_codec::json_stringify(row))
+}
+
 test "a listed row keeps what was last read as it is, said of now as the row is read" {
   let now = pst_clock().now
   let quota = "{\"state\":\"unavailable\",\"windows\":[],\"last\":{\"checkedAt\":" + (now - 720000L).to_string() + ",\"windows\":[{\"label\":\"5 小时\",\"usedPercent\":38,\"resetsAt\":" + (now + 3600000L).to_string() + "}],\"scoped\":[{\"label\":\"每周\",\"scope\":\"Fable\",\"usedPercent\":100,\"resetsAt\":" + (now + 90000L).to_string() + "}]}}"
   let row = cj_at(profile_listed_row(pst_parse("{\"id\":\"p\",\"name\":\"P\",\"quota\":" + quota + "}"), "en"), "quota")
   let again = views::conform_profile_row(pst_parse("{\"id\":\"p\",\"name\":\"P\",\"quota\":" + quota + "}"), lang="en", times=true)
   for kept in [row, cj_at(again, "quota")] {
+    pst_must(pst_marks(cj_at(kept, "last")) == "5H 62 5 hours, W 0 Weekly", "marked: " + base_codec::json_stringify(kept))
     let sig : Array[String] = []
     let said = cj_at(as_shaped("RowQuota", quota_row_last_said(kept, pst_clock(), sig), tolerant=true), "last")
     pst_must(cj_string(said, "ago") == Some("12 min ago") && cj_arr(said, "windows").length() == 2 && sig.length() == 3, "now: " + base_codec::json_stringify(kept))

@@ -453,7 +453,7 @@ let SH_TABLE : ImmArray[String] = [
   "ProjectSummary S0 0:1 0:4 0:4 2:?4 2:?4 2:?4 2:?4 0:4 0:2 2:?1", "name", "chatCount", "runningCount", "waitingCount", "alertCount", "askingCount", "unreadCount", "latestActiveAt", "hasInfo", "icon",
   "ProjectsView S0 0:*@ProjectSummary 0:4 0:4 0:4 2:?1 2:?2", "items", "total", "unclassifiedCount", "crossCount", "nextCursor", "staleCursor",
   "QrCode S0 0:7 0:*1", "size", "rows",
-  "Quota S0 2:?@QuotaCredits 2:?1 2:?6 2:?*4 2:?1 2:?1 2:?*@QuotaReset 2:?*@QuotaMachine 0:1 0:*@QuotaWindow 2:?1 0:4 2:?4 2:?%@Stamp", "credits", "plan", "resetCount", "resetExpiries", "creditsText", "resetText", "resets", "machines", "state", "windows", "detail", "checkedAt", "seenAt", "time",
+  "Quota S0 2:?@QuotaCredits 2:?1 2:?6 2:?*4 2:?1 2:?1 2:?*@QuotaReset 2:?*@QuotaMachine 0:1 0:*@QuotaWindow 2:?1 0:4 2:?4 2:?%@Stamp 2:?@QuotaLast", "credits", "plan", "resetCount", "resetExpiries", "creditsText", "resetText", "resets", "machines", "state", "windows", "detail", "checkedAt", "seenAt", "time", "last",
   "QuotaAttention S0 0:4 0:1 0:@Level 2:?4 2:?1", "left", "mark", "level", "until", "refillShort",
   "QuotaCredits S0 0:2 0:2 2:?1 2:?2", "hasCredits", "unlimited", "balance", "overage",
   "QuotaLast S0 0:1 0:*@PickQuotaWindow", "ago", "windows",
