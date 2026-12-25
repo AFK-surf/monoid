@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { Response as MFResponse } from "miniflare";
 import { harness } from "./harness.ts";
-import { catalog } from "../src/models.ts";
+import { catalog, checkModels, popModelsKey, serveModels } from "../src/models.ts";
 
 // GET /v1/models: models.dev's catalog as stations read it (src/models.ts).
 
@@ -229,5 +230,197 @@ test("serveModels matches weak, multi-value, and wildcard If-None-Match headers 
     await failed.arrayBuffer();
   } finally {
     await h.close();
+  }
+});
+
+test("serveModels matches weakened PoP W/ ETags for ?v= without upstream stampedes and still refreshes stale or wildcard ?v=", async () => {
+  const origin = "https://models.zone.example";
+  const popKey = `${origin}/__internal/models-cache`;
+  let fetches = 0;
+  const h = await harness({
+    origin,
+    push: (request) => {
+      if (!request.url.startsWith("https://models.dev/")) return { status: 404 };
+      fetches++;
+      if (request.url === "https://models.dev/models.json") return { status: 200, body: JSON.stringify(CANONICAL) };
+      if (request.url === "https://models.dev/api.json") return { status: 200, body: JSON.stringify(PROVIDERS) };
+      return { status: 404 };
+    },
+  });
+  const pop = ((await h.mf.getCaches()) as unknown as {
+    default: {
+      match(url: string): Promise<Response | undefined>;
+      put(url: string, response: MFResponse): Promise<void>;
+      delete(url: string): Promise<boolean>;
+    };
+  }).default;
+  try {
+    const first = await h.fetch("/v1/models");
+    assert.equal(first.status, 200);
+    const etag = first.headers.get("etag")!;
+    assert.ok(etag.startsWith('"') && etag.endsWith('"'), `expected strong etag, got ${etag}`);
+    assert.equal(first.headers.get("x-stillfail-models-etag"), null, "internal cache header must not leak");
+    const bodyText = await first.text();
+    assert.equal(fetches, 2);
+
+    const stored = await pop.match(popKey);
+    assert.ok(stored, "cached under the Worker zone origin");
+    assert.equal(stored.headers.get("x-stillfail-models-etag"), etag);
+    await stored.arrayBuffer();
+    assert.equal(await pop.match("https://models.cache.still.fail/v1/models"), undefined, "never cached under hardcoded still.fail host");
+
+    // Simulate Cloudflare weakening the cached ETag header to W/"..." while preserving our custom header.
+    await pop.put(popKey, new MFResponse(bodyText, {
+      headers: { "content-type": "application/json", etag: `W/${etag}`, "x-stillfail-models-etag": etag, "cache-control": "public, max-age=3600" },
+    }));
+    const hitCustom = await h.fetch(`/v1/models?v=${encodeURIComponent(etag)}`);
+    assert.equal(hitCustom.status, 200);
+    assert.equal(hitCustom.headers.get("etag"), etag, "preserves strong ETag on response");
+    assert.equal(hitCustom.headers.get("x-stillfail-models-etag"), null);
+    assert.equal(await hitCustom.text(), bodyText);
+    assert.equal(fetches, 2, "zero upstream fetches when cached ETag was weakened");
+
+    const hit304 = await h.fetch(`/v1/models?v=${encodeURIComponent(etag)}`, { headers: { "if-none-match": etag } });
+    assert.equal(hit304.status, 304);
+    assert.equal(hit304.headers.get("etag"), etag);
+    await hit304.arrayBuffer();
+    assert.equal(fetches, 2, "304 also hits weakened PoP entry with zero upstream fetches");
+
+    // Simulate an entry cached before rollout (weakened W/"..." with no x-stillfail-models-etag header).
+    await pop.put(popKey, new MFResponse(bodyText, {
+      headers: { "content-type": "application/json", etag: `W/${etag}`, "cache-control": "public, max-age=3600" },
+    }));
+    const hitWeakOnly = await h.fetch(`/v1/models?v=${encodeURIComponent(etag)}`);
+    assert.equal(hitWeakOnly.status, 200);
+    assert.equal(hitWeakOnly.headers.get("etag"), etag, "normalizes weakened fallback ETag back to strong ETag");
+    await hitWeakOnly.arrayBuffer();
+    assert.equal(fetches, 2, "zero upstream fetches for weakened fallback ETag");
+
+    const hitWeakWanted = await h.fetch(`/v1/models?v=${encodeURIComponent(`W/${etag}`)}`);
+    assert.equal(hitWeakWanted.status, 200);
+    await hitWeakWanted.arrayBuffer();
+    assert.equal(fetches, 2, "weak ?v= also matches cached ETag");
+
+    // Stale ?v= and wildcard ?v=* must still bypass cache and refresh from upstream.
+    const stale = await h.fetch(`/v1/models?v=${encodeURIComponent('"old"')}`);
+    assert.equal(stale.status, 200);
+    await stale.arrayBuffer();
+    assert.equal(fetches, 4, "stale ?v= refreshes from upstream");
+
+    const wildcard = await h.fetch("/v1/models?v=*");
+    assert.equal(wildcard.status, 200);
+    await wildcard.arrayBuffer();
+    assert.equal(fetches, 6, "wildcard ?v=* must not bypass refresh");
+  } finally {
+    await pop.delete(popKey);
+    await h.close();
+  }
+});
+
+test("checkModels and serveModels share the Worker zone cache key across PUBLIC_ORIGIN and forwarded guest requests", async () => {
+  const SECRET = "s".repeat(40);
+  const zoneOrigin = "https://app.monoid.build";
+  const popKey = `${zoneOrigin}/__internal/models-cache`;
+  let fetches = 0;
+  const h = await harness({
+    origin: zoneOrigin,
+    guests: [{ origin: "https://app.still.fail" }],
+    forwardSecret: SECRET,
+    push: (request) => {
+      if (!request.url.startsWith("https://models.dev/")) return { status: 200, body: "{}" };
+      fetches++;
+      if (request.url === "https://models.dev/models.json") return { status: 200, body: JSON.stringify(CANONICAL) };
+      if (request.url === "https://models.dev/api.json") return { status: 200, body: JSON.stringify(PROVIDERS) };
+      return { status: 404 };
+    },
+  });
+  const pop = ((await h.mf.getCaches()) as unknown as {
+    default: {
+      match(url: string): Promise<Response | undefined>;
+      delete(url: string): Promise<boolean>;
+    };
+  }).default;
+  try {
+    const api = (await h.mf.getWorker("api")) as unknown as { scheduled(options: { cron: string; scheduledTime: Date }): Promise<{ outcome: string }> };
+    const cron = await api.scheduled({ cron: "* * * * *", scheduledTime: new Date(Date.UTC(2026, 0, 1, 0, 7)) });
+    assert.equal(cron.outcome, "ok");
+    assert.equal(fetches, 2, "checkModels fetched both upstream feeds once");
+
+    const kept = await pop.match(popKey);
+    assert.ok(kept, "checkModels populated the Worker zone cache key");
+    const etag = kept.headers.get("x-stillfail-models-etag");
+    assert.ok(etag, "checkModels stored strong ETag in custom header");
+    await kept.arrayBuffer();
+    assert.equal(await pop.match("https://models.cache.still.fail/v1/models"), undefined);
+
+    // Direct request on PUBLIC_ORIGIN hits checkModels's cached entry with zero upstream fetches.
+    const direct = await h.fetch(`/v1/models?v=${encodeURIComponent(etag!)}`);
+    assert.equal(direct.status, 200);
+    assert.equal(direct.headers.get("etag"), etag);
+    await direct.arrayBuffer();
+    assert.equal(fetches, 2, "serveModels hit checkModels cache on PUBLIC_ORIGIN");
+
+    // Forwarded guest request also hits the Worker's own zone cache key, never the guest's zone.
+    const guest = { "x-stillfail-forwarded-origin": "https://app.still.fail", "x-stillfail-forward-secret": SECRET, "x-stillfail-forwarded-for": "203.0.113.7" };
+    const forwarded = await h.fetch(`/v1/models?v=${encodeURIComponent(etag!)}`, { headers: guest });
+    assert.equal(forwarded.status, 200);
+    assert.equal(forwarded.headers.get("etag"), etag);
+    await forwarded.arrayBuffer();
+    assert.equal(fetches, 2, "forwarded guest request hit Worker zone cache");
+    assert.equal(await pop.match("https://app.still.fail/__internal/models-cache"), undefined, "never cached under guest zone");
+  } finally {
+    await pop.delete(popKey);
+    await h.close();
+  }
+});
+
+test("checkModels and serveModels fall back cleanly when PUBLIC_ORIGIN is unset", async () => {
+  const origFetch = globalThis.fetch;
+  const origCaches = (globalThis as unknown as { caches?: unknown }).caches;
+  const stored = new Map<string, Response>();
+  const fakeCache = {
+    async match(key: string) {
+      return stored.get(key)?.clone();
+    },
+    async put(key: string, value: Response) {
+      stored.set(key, value.clone());
+    },
+  };
+  let fetches = 0;
+  const notified: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input instanceof Request ? input.url : input);
+    fetches++;
+    if (url === "https://models.dev/models.json") return new Response(JSON.stringify(CANONICAL), { status: 200 });
+    if (url === "https://models.dev/api.json") return new Response(JSON.stringify(PROVIDERS), { status: 200 });
+    return new Response("", { status: 404 });
+  }) as typeof fetch;
+  (globalThis as unknown as { caches?: unknown }).caches = { default: fakeCache };
+  try {
+    await checkModels({
+      PUBLIC_ORIGIN: "",
+      DIRECTORY: { getByName: () => ({ modelsMade: async (etag: string) => { notified.push(etag); } }) },
+    } as any);
+    assert.equal(fetches, 2);
+    const etag = notified[0];
+    assert.ok(etag && etag.startsWith('"'), "checkModels still notifies Directory when PUBLIC_ORIGIN is unset");
+    assert.equal(stored.size, 0, "checkModels skips PoP cache rather than writing a hardcoded still.fail key");
+
+    const req = new Request("https://selfhost.example/v1/models");
+    const first = await serveModels(req);
+    assert.equal(first.status, 200);
+    assert.equal(first.headers.get("etag"), etag);
+    await first.arrayBuffer();
+    assert.equal(fetches, 4);
+    assert.deepEqual([...stored.keys()], [popModelsKey("https://selfhost.example")], "serveModels falls back to request URL origin");
+
+    const hit = await serveModels(new Request(`https://selfhost.example/v1/models?v=${encodeURIComponent(etag)}`));
+    assert.equal(hit.status, 200);
+    await hit.arrayBuffer();
+    assert.equal(fetches, 4, "subsequent request hits fallback request-origin cache key");
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origCaches === undefined) delete (globalThis as unknown as { caches?: unknown }).caches;
+    else (globalThis as unknown as { caches?: unknown }).caches = origCaches;
   }
 });

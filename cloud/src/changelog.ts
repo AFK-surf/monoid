@@ -6,7 +6,9 @@
 import { clock, etagMatches, readText, reply } from "./auth";
 import { betaOrigin, header } from "./compat";
 import type { Env } from "./env";
+import { reachedAt, reachedOrigin } from "./guests";
 import { sharedRelease } from "./install.ts";
+export { reachedAt };
 import { retryRead, unavailable, type ReleaseBucket } from "./releases";
 import { noted, stationSender, type SpanNotes } from "./tracing";
 
@@ -145,18 +147,6 @@ export function forgetEdgeChangelog(): void {
  */
 export function popChangelogKey(origin: string, channel: Channel, upstream: string): string {
   return `${origin}/__internal/changelog-cache/${encodeURIComponent(channel)}?upstream=${encodeURIComponent(upstream)}`;
-}
-
-/** The origin each request reached this Worker on, before a guest's forwarded origin took its place (guests.ts `served`). */
-const reached = new WeakMap<Request, string>();
-
-/** Notes that `request` reached this Worker on `origin` (index.ts, before `served`). */
-export function reachedAt(request: Request, origin: string): void {
-  reached.set(request, origin);
-}
-
-function reachedOrigin(request: Request): string {
-  return reached.get(request) ?? new URL(request.url).origin;
 }
 
 /** The kept body's ETag as it was put (a cache may weaken its own `etag`). */
