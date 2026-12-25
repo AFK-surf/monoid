@@ -1,0 +1,1649 @@
+// Native `stillfail-updater station-apply` subcommand:
+// Executes the hot-handoff station self-upgrade path on Unix and Windows without shell interpolation,
+// PowerShell, or Python, exits 75 (`EX_FALLBACK`) before modifying `<app>` on any unsupported boundary,
+// and exits 76 (`EX_NEEDS_RESTART`) if handoff timed out or launcher changed after swap without rollback.
+// Service template changes, `dup_products`, and Windows `$sameTask` checks are owned by the caller or
+// fallback installer (`install.sh` / `install.ps1`).
+
+let EX_FALLBACK : Int = 75
+let EX_NEEDS_RESTART : Int = 76
+let DEFAULT_HANDOFF_WAIT_MS : Int64 = 180000L
+let MAX_HANDOFF_WAIT_MS : Int64 = 3600000L
+let DEFAULT_POLL_MS : Int64 = 50L
+let MIN_POLL_MS : Int64 = 10L
+let MAX_POLL_MS : Int64 = 1000L
+let INSTALL_LOCK_WAIT_MS : Int64 = 60000L
+let INSTALL_LOCK_POLL_MS : Int64 = 100L
+let INSTALL_LOCK_NO_PID_GRACE_MS : Int64 = 30000L
+let TAR_TIMEOUT_MS : Int64 = 120000L
+let MKDIR_TIMEOUT_MS : Int64 = 5000L
+let VERSION_PROBE_TIMEOUT_MS : Int64 = 5000L
+let PIPE_WRITE_TIMEOUT_MS : Int64 = 5000L
+let INSTALL_MUTEX_PREFIX : String = "stillfail-install"
+let ZIP_MAX_ENTRY_BYTES : Int64 = 536870912L
+let ZIP_MAX_TOTAL_BYTES : Int64 = 2147483648L
+
+struct StationApplyArgs {
+  data : String
+  app : String
+  archive : String
+  sha256 : String
+  channel : String
+  run_id : String
+  base : String
+  handoff_wait_ms : Int64
+  poll_ms : Int64
+  staged : String
+  log_path : String
+  write_exit : Bool
+}
+
+struct StationReceipt {
+  pid : Int64
+  started_at : Int64
+  handoff : Int64
+  renew : Int64
+}
+
+struct InstallLock {
+  handle : Int64
+  pid_handle : Int64
+  lock_dir : String
+  lock_pid_file : String
+  self_pid : Int64
+  is_win : Bool
+}
+
+enum LockAcquire {
+  Acquired(InstallLock)
+  TimedOut
+  Failed(String)
+}
+
+fn env_nonempty(name : String) -> String {
+  match updater_sys::getenv(name) {
+    Some(v) => updater::trim_ascii(v)
+    None => ""
+  }
+}
+
+fn flag_or_env(args : Array[String], flag : String, env_name : String, fallback : String) -> String {
+  match parse_flag(args, flag) {
+    Some(v) => {
+      let t = updater::trim_ascii(v)
+      if t.length() > 0 { t } else { fallback }
+    }
+    None => {
+      let ev = env_nonempty(env_name)
+      if ev.length() > 0 { ev } else { fallback }
+    }
+  }
+}
+
+fn clamp_i64(v : Int64, lo : Int64, hi : Int64) -> Int64 {
+  if v < lo {
+    lo
+  } else if v > hi {
+    hi
+  } else {
+    v
+  }
+}
+
+fn is_valid_run_id(run_id : String) -> Bool {
+  if run_id.length() == 0 {
+    return true
+  }
+  let b = run_id.to_bytes()
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c < 48 || c > 57 {
+      return false
+    }
+  }
+  true
+}
+
+fn app_fingerprint(app : String) -> String {
+  let ver = match updater_sys::read_file_text(join_path(app, "VERSION")) {
+    Some(s) => updater::trim_ascii(s)
+    None => ""
+  }
+  let bld = match updater_sys::read_file_text(join_path(app, "BUILD")) {
+    Some(s) => updater::trim_ascii(s)
+    None => ""
+  }
+  let ov = if updater_sys::exists(join_path(app, "OVERRIDE")) { "1" } else { "0" }
+  ver + "|" + bld + "|" + ov
+}
+
+fn parse_station_apply_args(args : Array[String]) -> Result[StationApplyArgs, String] {
+  let data = flag_or_env(args, "--data", "STILLFAIL_DATA", "")
+  if data.length() == 0 {
+    return Err("missing --data (or STILLFAIL_DATA)")
+  }
+  let app = match parse_flag(args, "--app") {
+    Some(v) => {
+      let t = updater::trim_ascii(v)
+      if t.length() > 0 { t } else { join_path(data, "app") }
+    }
+    None => join_path(data, "app")
+  }
+  let archive = flag_or_env(args, "--archive", "STILLFAIL_ARCHIVE", "")
+  let sha_raw = flag_or_env(args, "--sha256", "STILLFAIL_RELEASE_SHA256", "")
+  let sha256 = updater::ascii_lower(sha_raw)
+  if !updater::is_sha256_hex(sha256) {
+    return Err("invalid or missing --sha256 (expected 64 hex chars)")
+  }
+  let channel = flag_or_env(args, "--channel", "STILLFAIL_CHANNEL", "stable")
+  let run_id = flag_or_env(args, "--run", "STILLFAIL_UPDATE_RUN", "")
+  if !is_valid_run_id(run_id) {
+    return Err("invalid --run (expected ASCII digits only)")
+  }
+  let base_raw = flag_or_env(args, "--base", "STILLFAIL_APPLY_BASE", "")
+  let base = if run_id.length() > 0 && base_raw.length() == 0 {
+    app_fingerprint(app)
+  } else {
+    base_raw
+  }
+  let handoff_wait_ms = match parse_flag(args, "--handoff-wait-ms") {
+    Some(v) => match parse_nonneg_i64(updater::trim_ascii(v)) {
+      Some(ms) => clamp_i64(ms, 0L, MAX_HANDOFF_WAIT_MS)
+      None => return Err("invalid --handoff-wait-ms: " + v)
+    }
+    None => {
+      let env_sec = {
+        let a = env_nonempty("STILLFAIL_HANDOFF_WAIT")
+        if a.length() > 0 { a } else { env_nonempty("STILLFAIL_HANDOFF_WAIT_SEC") }
+      }
+      if env_sec.length() > 0 {
+        match parse_nonneg_i64(env_sec) {
+          Some(sec) => clamp_i64(sec * 1000L, 0L, MAX_HANDOFF_WAIT_MS)
+          None => DEFAULT_HANDOFF_WAIT_MS
+        }
+      } else {
+        DEFAULT_HANDOFF_WAIT_MS
+      }
+    }
+  }
+  let poll_ms = match parse_flag(args, "--poll-ms") {
+    Some(v) => match parse_nonneg_i64(updater::trim_ascii(v)) {
+      Some(ms) => clamp_i64(ms, MIN_POLL_MS, MAX_POLL_MS)
+      None => DEFAULT_POLL_MS
+    }
+    None => DEFAULT_POLL_MS
+  }
+  let staged = match parse_flag(args, "--staged") {
+    Some(v) => updater::trim_ascii(v)
+    None => ""
+  }
+  let log_path = match parse_flag(args, "--log") {
+    Some(v) => updater::trim_ascii(v)
+    None => ""
+  }
+  let write_exit = has_flag(args, "--write-exit")
+  Ok(StationApplyArgs::{
+    data,
+    app,
+    archive,
+    sha256,
+    channel,
+    run_id,
+    base,
+    handoff_wait_ms,
+    poll_ms,
+    staged,
+    log_path,
+    write_exit,
+  })
+}
+
+fn sa_log(opts : StationApplyArgs, msg : String) -> Unit {
+  if opts.log_path.length() > 0 {
+    updater_sys::log_append(opts.log_path, "station-apply: " + msg)
+  }
+}
+
+fn path_basename(path : String) -> String {
+  let mut end = path.length()
+  while end > 1 {
+    let c = path.code_unit_at(end - 1) & 0xFF
+    if c == 47 || c == 92 {
+      end = end - 1
+    } else {
+      break
+    }
+  }
+  let mut last = -1
+  for i in 0..<end {
+    let c = path.code_unit_at(i) & 0xFF
+    if c == 47 || c == 92 {
+      last = i
+    }
+  }
+  if last < 0 {
+    path.slice(0, end)
+  } else {
+    path.slice(last + 1, end)
+  }
+}
+
+fn normalize_slashes(path : String) -> String {
+  let b = path.to_bytes()
+  let sb = StringBuilder::new()
+  let mut n = b.length()
+  while n > 1 && (b[n - 1].to_int() == 47 || b[n - 1].to_int() == 92) {
+    n = n - 1
+  }
+  for i in 0..<n {
+    let c = b[i].to_int()
+    if c == 92 {
+      sb.write_byte(47 as Byte)
+    } else {
+      sb.write_byte(b[i])
+    }
+  }
+  sb.to_string()
+}
+
+fn is_own_stage_root(data : String, stage_root : String) -> Bool {
+  let base = path_basename(stage_root)
+  if !base.starts_with(".stage-") || base.length() <= 7 {
+    return false
+  }
+  let expected_parent = normalize_slashes(join_path(data, "run"))
+  let actual_parent = normalize_slashes(parent_dir(stage_root))
+  actual_parent == expected_parent
+}
+
+fn cleanup_stage_if_owned(data : String, stage_root : String) -> Unit {
+  if stage_root.length() > 0 && is_own_stage_root(data, stage_root) {
+    let _ = updater_sys::rm_rf(stage_root)
+  }
+}
+
+fn sweep_stage_dirs(run_dir : String) -> Unit {
+  if !updater_sys::is_dir(run_dir) {
+    return
+  }
+  let entries = updater_sys::list_entries(run_dir)
+  for i in 0..<entries.length() {
+    let name = entries[i]
+    if name.starts_with(".stage-") && name.length() > 7 {
+      let _ = updater_sys::rm_rf(join_path(run_dir, name))
+    }
+  }
+}
+
+fn is_handed_archive_dir_name(name : String) -> Bool {
+  name.starts_with("stillfail-handed.") || name.starts_with("stillfail-handed-")
+}
+
+fn cleanup_handed_archive_dir(archive_path : String) -> Unit {
+  if archive_path.length() == 0 {
+    return
+  }
+  let dir = parent_dir(archive_path)
+  if is_handed_archive_dir_name(path_basename(dir)) {
+    let _ = updater_sys::rm_rf(dir)
+  }
+}
+
+fn exe_under_root(norm_exe : String, root : String, fold_case : Bool) -> Bool {
+  let norm_root = normalize_slashes(root)
+  if norm_root.length() == 0 {
+    return false
+  }
+  let prefix = if norm_root.ends_with("/") { norm_root } else { norm_root + "/" }
+  if fold_case {
+    updater::ascii_lower(norm_exe).starts_with(updater::ascii_lower(prefix))
+  } else {
+    norm_exe.starts_with(prefix)
+  }
+}
+
+fn is_station_exe_path(exe_path : String, data : String, app : String, fold_case : Bool) -> Bool {
+  let norm_exe = normalize_slashes(exe_path)
+  let base = updater::ascii_lower(path_basename(norm_exe))
+  if !base.contains("stillfail-station") {
+    return false
+  }
+  exe_under_root(norm_exe, data, fold_case) || exe_under_root(norm_exe, parent_dir(app), fold_case)
+}
+
+fn parse_station_receipt(text : String) -> Option[StationReceipt] {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => Some(StationReceipt::{
+      pid: j_i64(j, "pid", 0L),
+      started_at: j_i64(j, "startedAt", 0L),
+      handoff: j_i64(j, "handoff", 0L),
+      renew: j_i64(j, "renew", 0L),
+    })
+    base_codec::JsonParseResult::Err(_) => None
+  }
+}
+
+fn read_station_receipt(run_dir : String) -> Option[StationReceipt] {
+  match updater_sys::read_file_text(join_path(run_dir, "station.json")) {
+    Some(text) => parse_station_receipt(text)
+    None => None
+  }
+}
+
+fn check_handoff_ready(
+  run_dir : String,
+  data : String,
+  app : String,
+  is_win : Bool,
+) -> Result[StationReceipt, String] {
+  let rec = match read_station_receipt(run_dir) {
+    Some(r) => r
+    None => return Err("station.json missing or invalid")
+  }
+  if rec.handoff != 1L {
+    return Err("station.json handoff != 1")
+  }
+  if rec.renew != 1L {
+    return Err("station.json renew != 1")
+  }
+  if rec.started_at <= 0L {
+    return Err("station.json startedAt <= 0")
+  }
+  if rec.pid <= 0L || !updater_sys::pid_alive(rec.pid) {
+    return Err("station pid not alive")
+  }
+  let exe = updater_sys::pid_exe_path(rec.pid).unwrap_or("")
+  if !is_station_exe_path(exe, data, app, is_win) {
+    return Err("station pid executable mismatch: " + exe)
+  }
+  Ok(rec)
+}
+
+fn should_write_main_exit(run_dir : String, run_id : String) -> Bool {
+  if run_id.length() == 0 {
+    return true
+  }
+  match updater_sys::read_file_text(join_path(run_dir, "update.started")) {
+    None => true
+    Some(text) => {
+      if updater::trim_ascii(text).length() == 0 {
+        true
+      } else {
+        text.contains("\"run\":\"" + run_id + "\"")
+      }
+    }
+  }
+}
+
+fn is_superseded(run_dir : String, app : String, run_id : String, base : String) -> Bool {
+  if run_id.length() == 0 {
+    return false
+  }
+  if !should_write_main_exit(run_dir, run_id) {
+    return true
+  }
+  base.length() > 0 && app_fingerprint(app) != base
+}
+
+fn should_rollback_after_handoff_failure(
+  notify_err : String,
+  has_handoff_failed : Bool,
+  prev_alive : Bool,
+  cur_started : Int64,
+  prev_started : Int64,
+) -> Bool {
+  if notify_err.length() > 0 {
+    return true
+  }
+  has_handoff_failed && prev_alive && cur_started == prev_started
+}
+
+fn write_update_exit(run_dir : String, run_id : String, code : Int) -> Unit {
+  let body = code.to_string() + "\n"
+  if should_write_main_exit(run_dir, run_id) {
+    let _ = write_text(join_path(run_dir, "update.exit"), body)
+  }
+  if run_id.length() > 0 && is_valid_run_id(run_id) {
+    let _ = write_text(join_path(run_dir, "update.exit." + run_id), body)
+  }
+}
+
+fn read_u16_le(b : Bytes, off : Int) -> Int {
+  (b[off].to_int() & 0xFF) | ((b[off + 1].to_int() & 0xFF) << 8)
+}
+
+fn read_u32_le(b : Bytes, off : Int) -> Int64 {
+  (b[off].to_int().to_int64() & 0xFFL) |
+  ((b[off + 1].to_int().to_int64() & 0xFFL) << 8) |
+  ((b[off + 2].to_int().to_int64() & 0xFFL) << 16) |
+  ((b[off + 3].to_int().to_int64() & 0xFFL) << 24)
+}
+
+fn pe_header_bytes(path : String) -> Option[Bytes] {
+  let prefix = match updater_sys::read_file_prefix(path, 1024) {
+    Some(b) => b
+    None => return None
+  }
+  if prefix.length() < 0x40 {
+    return None
+  }
+  if (prefix[0].to_int() & 0xFF) != 0x4D || (prefix[1].to_int() & 0xFF) != 0x5A {
+    return None
+  }
+  let pe_off = read_u32_le(prefix, 0x3C)
+  if pe_off < 0x40L || pe_off > 0x10000000L {
+    return None
+  }
+  if pe_off + 96L <= prefix.length().to_int64() {
+    let start = pe_off.to_int()
+    Some(prefix.slice(start, start + 96))
+  } else {
+    updater_sys::read_file_range(path, pe_off, 96)
+  }
+}
+
+fn parse_pe_machine_from_hdr(hdr : Bytes) -> Int {
+  if hdr.length() < 6 {
+    return 0
+  }
+  if read_u32_le(hdr, 0) != 0x00004550L {
+    return 0
+  }
+  read_u16_le(hdr, 4)
+}
+
+fn parse_pe_subsystem_from_hdr(hdr : Bytes) -> Int {
+  if hdr.length() < 94 {
+    return 0
+  }
+  if read_u32_le(hdr, 0) != 0x00004550L {
+    return 0
+  }
+  let opt_size = read_u16_le(hdr, 20)
+  if opt_size < 70 {
+    return 0
+  }
+  let magic = read_u16_le(hdr, 24)
+  if magic != 0x010B && magic != 0x020B {
+    return 0
+  }
+  read_u16_le(hdr, 92)
+}
+
+fn pe_machine(path : String) -> Int {
+  match pe_header_bytes(path) {
+    Some(hdr) => parse_pe_machine_from_hdr(hdr)
+    None => 0
+  }
+}
+
+fn pe_subsystem(path : String) -> Int {
+  match pe_header_bytes(path) {
+    Some(hdr) => parse_pe_subsystem_from_hdr(hdr)
+    None => 0
+  }
+}
+
+fn parse_rescue_version_build(version_text : String) -> Option[Int64] {
+  let t = updater::trim_ascii(version_text)
+  let raw = if t.starts_with("0.1.") { t.slice(4, t.length()) } else { t }
+  parse_nonneg_i64(raw)
+}
+
+fn rescue_needs_takeover_values(
+  inst_subsys : Int,
+  src_subsys : Int,
+  inst_machine : Int,
+  src_machine : Int,
+  version_text : Option[String],
+  build_text : Option[String],
+) -> Bool {
+  if inst_subsys == 3 && src_subsys == 2 {
+    return true
+  }
+  if src_machine == 0 || inst_machine == src_machine {
+    return false
+  }
+  let have = match version_text {
+    Some(v) => parse_rescue_version_build(v)
+    None => None
+  }
+  let comes = match build_text {
+    Some(b) => parse_nonneg_i64(updater::trim_ascii(b))
+    None => None
+  }
+  match (have, comes) {
+    (Some(h), Some(c)) => c >= h
+    _ => true
+  }
+}
+
+fn rescue_needs_takeover(
+  installed_path : String,
+  src_path : String,
+  version_file : String,
+  build_file : String,
+) -> Bool {
+  let inst_sub = pe_subsystem(installed_path)
+  let src_sub = pe_subsystem(src_path)
+  let inst_m = pe_machine(installed_path)
+  let src_m = pe_machine(src_path)
+  let ver_text = updater_sys::read_file_text(version_file)
+  let bld_text = updater_sys::read_file_text(build_file)
+  rescue_needs_takeover_values(inst_sub, src_sub, inst_m, src_m, ver_text, bld_text)
+}
+
+fn is_valid_node_version(ver : String) -> Bool {
+  if ver.length() == 0 {
+    return false
+  }
+  let b = ver.to_bytes()
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c <= 32 || c == 127 || c == 47 || c == 92 {
+      return false
+    }
+  }
+  !ver.contains("..")
+}
+
+fn is_legacy_node_dir_name(name : String) -> Bool {
+  if name.length() < 2 {
+    return false
+  }
+  let b = name.to_bytes()
+  (b[0].to_int() & 0xFF) == 118 && (b[1].to_int() & 0xFF) >= 48 && (b[1].to_int() & 0xFF) <= 57
+}
+
+fn prune_legacy_node_dirs(node_root : String, keep_leaf : String) -> Unit {
+  if !updater_sys::is_dir(node_root) {
+    return
+  }
+  let entries = updater_sys::list_entries(node_root)
+  for i in 0..<entries.length() {
+    let name = entries[i]
+    if is_legacy_node_dir_name(name) && !(keep_leaf.length() > 0 && name == keep_leaf) {
+      let _ = updater_sys::rm_rf(join_path(node_root, name))
+    }
+  }
+}
+
+fn is_old_app_dir_name(app_base : String, name : String) -> Bool {
+  name == app_base + ".old" ||
+  name.starts_with(app_base + ".old-") ||
+  name.starts_with(app_base + ".old.")
+}
+
+fn clean_old_app_dirs(parent : String, app_base : String) -> Unit {
+  if !updater_sys::is_dir(parent) || app_base.length() == 0 {
+    return
+  }
+  let entries = updater_sys::list_entries(parent)
+  for i in 0..<entries.length() {
+    let name = entries[i]
+    if is_old_app_dir_name(app_base, name) {
+      let _ = updater_sys::rm_rf(join_path(parent, name))
+    }
+  }
+}
+
+fn acquire_install_lock(run_dir : String, is_win : Bool) -> LockAcquire {
+  if !updater_sys::mkdir_p(run_dir) {
+    return LockAcquire::Failed("failed to create run dir: " + run_dir)
+  }
+  let lock_dir = join_path(run_dir, "install.lock")
+  let lock_pid_file = join_path(lock_dir, "pid")
+  let self_pid = updater_sys::pid()
+  let deadline = updater_sys::mono_ms() + INSTALL_LOCK_WAIT_MS
+  let mut no_pid_since = -1L
+
+  while true {
+    if is_win {
+      let mutex_path = join_path(run_dir, "install.lock.mutex")
+      match updater_sys::lock_try(mutex_path, mutex_prefix=INSTALL_MUTEX_PREFIX) {
+        updater_sys::LockResult::Acquired(h) => {
+          if updater_sys::exists(lock_dir) && !updater_sys::is_dir(lock_dir) {
+            let _ = updater_sys::rm_rf(lock_dir)
+          }
+          if updater_sys::mkdir_p(lock_dir) {
+            // `up_file_write_open` uses CreateFileW(GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, CREATE_ALWAYS),
+            // which fails with sharing violation if `install.ps1` holds `pid` with FileShare.Read, and holding `ph`
+            // open blocks `install.ps1` from acquiring write access until release.
+            let ph = updater_sys::file_write_open(lock_pid_file)
+            if ph > 0L {
+              let payload = (self_pid.to_string() + "\n").to_bytes()
+              if updater_sys::file_write_chunk(ph, payload) {
+                return LockAcquire::Acquired(InstallLock::{
+                  handle: h,
+                  pid_handle: ph,
+                  lock_dir,
+                  lock_pid_file,
+                  self_pid,
+                  is_win: true,
+                })
+              }
+              let _ = updater_sys::file_write_close(ph)
+              let _ = updater_sys::rm_rf(lock_dir)
+              let _ = updater_sys::lock_release(h)
+              return LockAcquire::Failed("failed to write install.lock/pid")
+            }
+          }
+          // Another process holds install.lock\pid (or transient mkdir error): never delete lock_dir here.
+          let _ = updater_sys::lock_release(h)
+        }
+        updater_sys::LockResult::Busy => ()
+        updater_sys::LockResult::Error(e) => return LockAcquire::Failed("install lock error: " + e.to_string())
+      }
+    } else {
+      let flock_path = join_path(run_dir, "install.lock.flock")
+      match updater_sys::lock_try(flock_path, mutex_prefix=INSTALL_MUTEX_PREFIX) {
+        updater_sys::LockResult::Acquired(h) => {
+          match updater_sys::spawn_wait("mkdir", ["mkdir", lock_dir], timeout_ms=MKDIR_TIMEOUT_MS) {
+            Ok(0) => {
+              if !write_text(lock_pid_file, self_pid.to_string() + "\n") {
+                let _ = updater_sys::rm_rf(lock_dir)
+                let _ = updater_sys::lock_release(h)
+                return LockAcquire::Failed("failed to write install.lock/pid")
+              }
+              return LockAcquire::Acquired(InstallLock::{
+                handle: h,
+                pid_handle: -1L,
+                lock_dir,
+                lock_pid_file,
+                self_pid,
+                is_win: false,
+              })
+            }
+            Ok(_) => {
+              let mut can_reclaim = false
+              match updater_sys::read_file_text(lock_pid_file) {
+                Some(txt) => {
+                  let trimmed = updater::trim_ascii(txt)
+                  if trimmed.length() == 0 {
+                    let now = updater_sys::mono_ms()
+                    if no_pid_since < 0L {
+                      no_pid_since = now
+                    }
+                    if now - no_pid_since >= INSTALL_LOCK_NO_PID_GRACE_MS {
+                      can_reclaim = true
+                    }
+                  } else {
+                    no_pid_since = -1L
+                    match parse_nonneg_i64(trimmed) {
+                      Some(p) => {
+                        if !(p > 0L && p != self_pid && updater_sys::pid_alive(p)) {
+                          can_reclaim = true
+                        }
+                      }
+                      None => can_reclaim = true
+                    }
+                  }
+                }
+                None => {
+                  let now = updater_sys::mono_ms()
+                  if no_pid_since < 0L {
+                    no_pid_since = now
+                  }
+                  if now - no_pid_since >= INSTALL_LOCK_NO_PID_GRACE_MS {
+                    can_reclaim = true
+                  }
+                }
+              }
+              if can_reclaim {
+                no_pid_since = -1L
+                let _ = updater_sys::rm_rf(lock_dir)
+                match updater_sys::spawn_wait("mkdir", ["mkdir", lock_dir], timeout_ms=MKDIR_TIMEOUT_MS) {
+                  Ok(0) => {
+                    if !write_text(lock_pid_file, self_pid.to_string() + "\n") {
+                      let _ = updater_sys::rm_rf(lock_dir)
+                      let _ = updater_sys::lock_release(h)
+                      return LockAcquire::Failed("failed to write install.lock/pid")
+                    }
+                    return LockAcquire::Acquired(InstallLock::{
+                      handle: h,
+                      pid_handle: -1L,
+                      lock_dir,
+                      lock_pid_file,
+                      self_pid,
+                      is_win: false,
+                    })
+                  }
+                  Ok(_) => {
+                    let _ = updater_sys::lock_release(h)
+                  }
+                  Err(e) => {
+                    let _ = updater_sys::lock_release(h)
+                    return LockAcquire::Failed("failed invoking mkdir for install.lock: " + e)
+                  }
+                }
+              } else {
+                let _ = updater_sys::lock_release(h)
+              }
+            }
+            Err(e) => {
+              let _ = updater_sys::lock_release(h)
+              return LockAcquire::Failed("failed invoking mkdir for install.lock: " + e)
+            }
+          }
+        }
+        updater_sys::LockResult::Busy => ()
+        updater_sys::LockResult::Error(e) => return LockAcquire::Failed("install lock error: " + e.to_string())
+      }
+    }
+    if updater_sys::mono_ms() >= deadline {
+      return LockAcquire::TimedOut
+    }
+    updater_sys::sleep_ms(INSTALL_LOCK_POLL_MS)
+  }
+  LockAcquire::TimedOut
+}
+
+fn release_install_lock(lk : InstallLock) -> Unit {
+  if lk.is_win {
+    if lk.pid_handle > 0L {
+      let _ = updater_sys::file_write_close(lk.pid_handle)
+    }
+    let _ = updater_sys::rm_rf(lk.lock_dir)
+    let _ = updater_sys::lock_release(lk.handle)
+  } else {
+    let own = match updater_sys::read_file_text(lk.lock_pid_file) {
+      Some(txt) => updater::trim_ascii(txt) == lk.self_pid.to_string()
+      None => false
+    }
+    if own {
+      let _ = updater_sys::rm_rf(lk.lock_dir)
+    }
+    let _ = updater_sys::lock_release(lk.handle)
+  }
+}
+
+fn extract_zip_archive(
+  archive_path : String,
+  dest_dir : String,
+  max_total_bytes : Int64 = ZIP_MAX_TOTAL_BYTES,
+) -> Result[Unit, String] {
+  let total_size = updater_sys::file_size(archive_path)
+  if total_size <= 0L {
+    return Err("zip archive empty or unreadable")
+  }
+  let read_at = fn(off : Int64, len : Int) -> Result[Bytes, String] {
+    if off < 0L || len < 0 {
+      return Err("invalid zip read range")
+    }
+    match updater_sys::read_file_range(archive_path, off, len) {
+      Some(b) => Ok(b)
+      None => Err("failed reading zip range")
+    }
+  }
+  let limits = zip::Limits::{
+    ..zip::Limits::default(),
+    max_entry_size: ZIP_MAX_ENTRY_BYTES,
+    max_total_size: max_total_bytes,
+  }
+  let reader = match zip::ZipStreamReader::open_with_limits(total_size, read_at, limits) {
+    Ok(r) => r
+    Err(e) => return Err("open zip failed: " + e.to_string())
+  }
+  if !updater_sys::mkdir_p(dest_dir) {
+    return Err("failed creating extract dir")
+  }
+  let total_written : Array[Int64] = [0L]
+  for i in 0..<reader.len() {
+    let entry = match reader.entry_at(i) {
+      Some(e) => e
+      None => return Err("missing zip entry at index " + i.to_string())
+    }
+    if entry.is_symlink() {
+      return Err("zip entry is symlink: " + entry.name)
+    }
+    let rel = match zip::clean_extract_path(entry.name) {
+      Ok(p) => p
+      Err(e) => return Err("unsafe zip entry path: " + e.to_string())
+    }
+    if rel.length() == 0 {
+      continue
+    }
+    let target = join_path(dest_dir, rel)
+    if entry.is_dir() {
+      if !updater_sys::mkdir_p(target) {
+        return Err("failed creating zip dir: " + rel)
+      }
+      continue
+    }
+    let pdir = parent_dir(target)
+    if !updater_sys::mkdir_p(pdir) {
+      return Err("failed creating parent dir for: " + rel)
+    }
+    let h = updater_sys::file_write_open(target)
+    if h <= 0L {
+      return Err("failed opening output file: " + rel)
+    }
+    let stream_res = reader.read_entry_stream_with_limits(
+      i,
+      limits,
+      fn(chunk : Bytes) -> Result[Unit, String] {
+        total_written[0] = total_written[0] + chunk.length().to_int64()
+        if max_total_bytes > 0L && total_written[0] > max_total_bytes {
+          return Err("zip archive exceeds max total size")
+        }
+        if updater_sys::file_write_chunk(h, chunk) {
+          Ok(())
+        } else {
+          Err("failed writing output chunk")
+        }
+      },
+    )
+    let close_ok = updater_sys::file_write_close(h)
+    match stream_res {
+      Ok(_) => {
+        if !close_ok {
+          return Err("failed closing output file: " + rel)
+        }
+      }
+      Err(e) => return Err("extract zip entry failed (" + rel + "): " + e.to_string())
+    }
+  }
+  Ok(())
+}
+
+fn bytes_find_sub(hay : Bytes, needle : Bytes, start : Int, end_limit : Int) -> Int {
+  let nlen = needle.length()
+  if nlen == 0 {
+    return start
+  }
+  let lim = if end_limit < hay.length() { end_limit } else { hay.length() }
+  if lim - start < nlen {
+    return -1
+  }
+  let last = lim - nlen
+  let first = needle[0]
+  let mut i = start
+  while i <= last {
+    if hay[i] == first {
+      let mut ok = true
+      let mut j = 1
+      while j < nlen {
+        if hay[i + j] != needle[j] {
+          ok = false
+          break
+        }
+        j = j + 1
+      }
+      if ok {
+        return i
+      }
+    }
+    i = i + 1
+  }
+  -1
+}
+
+fn binary_has_station_apply_marker(path : String) -> Bool {
+  let size = updater_sys::file_size(path)
+  if size <= 0L {
+    return false
+  }
+  let k_cmd = "commands:".to_bytes()
+  let k_sub = "station-apply".to_bytes()
+  let chunk_len = 262144
+  let step = 262144 - 256
+  let mut off = 0L
+  while off < size {
+    let want = if size - off < chunk_len.to_int64() { (size - off).to_int() } else { chunk_len }
+    let buf = match updater_sys::read_file_range(path, off, want) {
+      Some(b) => b
+      None => return false
+    }
+    if buf.length() == 0 {
+      break
+    }
+    let mut pos = 0
+    while true {
+      let hit = bytes_find_sub(buf, k_cmd, pos, buf.length())
+      if hit < 0 {
+        break
+      }
+      let win_end = if hit + 256 < buf.length() { hit + 256 } else { buf.length() }
+      if bytes_find_sub(buf, k_sub, hit, win_end) >= 0 {
+        return true
+      }
+      pos = hit + 1
+    }
+    if off + buf.length().to_int64() >= size {
+      break
+    }
+    off = off + step.to_int64()
+  }
+  false
+}
+
+fn binary_supports_station_apply(path : String) -> Bool {
+  if !binary_has_station_apply_marker(path) {
+    return false
+  }
+  match updater_sys::spawn_wait(path, [path, "--version"], timeout_ms=VERSION_PROBE_TIMEOUT_MS) {
+    Ok(0) => true
+    _ => false
+  }
+}
+
+fn stream_copy_file_atomic(src : String, dst : String, exec : Bool) -> Result[Unit, String] {
+  let size = updater_sys::file_size(src)
+  if size < 0L {
+    return Err("source file unreadable: " + src)
+  }
+  let tmp = dst + ".tmp-" + updater_sys::random_hex(4)
+  let h = updater_sys::file_write_open(tmp, exec=exec)
+  if h <= 0L {
+    return Err("failed opening temp copy: " + tmp)
+  }
+  let chunk_len = 65536L
+  let mut off = 0L
+  let mut ok = true
+  while off < size {
+    let want = if size - off < chunk_len { (size - off).to_int() } else { chunk_len.to_int() }
+    match updater_sys::read_file_range(src, off, want) {
+      Some(b) => {
+        if b.length() == 0 || !updater_sys::file_write_chunk(h, b) {
+          ok = false
+          break
+        }
+        off = off + b.length().to_int64()
+      }
+      None => {
+        ok = false
+        break
+      }
+    }
+  }
+  let close_ok = updater_sys::file_write_close(h)
+  if !ok || !close_ok {
+    let _ = updater_sys::rm_rf(tmp)
+    return Err("failed streaming copy to: " + dst)
+  }
+  if exec && !updater_sys::set_exec(tmp) {
+    let _ = updater_sys::rm_rf(tmp)
+    return Err("failed setting exec bit on: " + tmp)
+  }
+  if !updater_sys::rename_retry(tmp, dst, REPLACE_RETRY_MS) {
+    let _ = updater_sys::rm_rf(tmp)
+    return Err("failed moving copy into place: " + dst)
+  }
+  Ok(())
+}
+
+fn build_pass2_args(next_bin : String, opts : StationApplyArgs, staged : String) -> Array[String] {
+  let out : Array[String] = [
+    next_bin,
+    "station-apply",
+    "--data", opts.data,
+    "--app", opts.app,
+    "--sha256", opts.sha256,
+    "--channel", opts.channel,
+    "--handoff-wait-ms", opts.handoff_wait_ms.to_string(),
+    "--poll-ms", opts.poll_ms.to_string(),
+    "--staged", staged,
+  ]
+  if opts.archive.length() > 0 {
+    out.push("--archive")
+    out.push(opts.archive)
+  }
+  if opts.run_id.length() > 0 {
+    out.push("--run")
+    out.push(opts.run_id)
+  }
+  if opts.base.length() > 0 {
+    out.push("--base")
+    out.push(opts.base)
+  }
+  if opts.log_path.length() > 0 {
+    out.push("--log")
+    out.push(opts.log_path)
+  }
+  if opts.write_exit {
+    out.push("--write-exit")
+  }
+  out
+}
+
+fn swap_staged_into_app(staged : String, app : String, is_win : Bool) -> Result[String, String] {
+  let parent = parent_dir(app)
+  if !updater_sys::mkdir_p(parent) {
+    return Err("failed creating parent dir for app")
+  }
+  if is_win {
+    clean_old_app_dirs(parent, path_basename(app))
+    let base_aside = app + ".old-" + updater_sys::wall_unix().to_string()
+    let aside = if updater_sys::exists(base_aside) {
+      base_aside + "-" + updater_sys::random_hex(3)
+    } else {
+      base_aside
+    }
+    let mut moved_old = false
+    if updater_sys::exists(app) {
+      if !updater_sys::rename_retry(app, aside, REPLACE_RETRY_MS) {
+        return Err("failed moving existing app aside")
+      }
+      moved_old = true
+    }
+    if !updater_sys::rename_retry(staged, app, REPLACE_RETRY_MS) {
+      if moved_old && !updater_sys::exists(app) && updater_sys::exists(aside) {
+        let _ = updater_sys::rename_retry(aside, app, REPLACE_RETRY_MS)
+      }
+      return Err("failed moving staged app into place")
+    }
+    Ok(if moved_old { aside } else { "" })
+  } else {
+    let app_new = app + ".new"
+    let app_old = app + ".old"
+    let _ = updater_sys::rm_rf(app_new)
+    let _ = updater_sys::rm_rf(app_old)
+    if !updater_sys::rename(staged, app_new) {
+      let _ = updater_sys::rm_rf(app_new)
+      return Err("failed moving staged app to app.new")
+    }
+    if updater_sys::path_kind(app) != updater_sys::PathKind::Missing {
+      match updater_sys::atomic_swap(app_new, app) {
+        Ok(_) => {
+          if !updater_sys::rename(app_new, app_old) {
+            let _ = updater_sys::atomic_swap(app_new, app)
+            let _ = updater_sys::rm_rf(app_new)
+            return Err("failed moving displaced app to app.old")
+          }
+          return Ok(app_old)
+        }
+        Err(_) => {
+          if !updater_sys::rename(app, app_old) {
+            let _ = updater_sys::rm_rf(app_new)
+            return Err("failed moving existing app to app.old")
+          }
+          if !updater_sys::rename(app_new, app) {
+            let _ = updater_sys::rename(app_old, app)
+            let _ = updater_sys::rm_rf(app_new)
+            return Err("failed moving app.new into place")
+          }
+          return Ok(app_old)
+        }
+      }
+    }
+    if !updater_sys::rename(app_new, app) {
+      let _ = updater_sys::rm_rf(app_new)
+      return Err("failed moving app.new into place")
+    }
+    Ok("")
+  }
+}
+
+fn rollback_app(app : String, old_path : String, is_win : Bool) -> Bool {
+  if old_path.length() == 0 || !updater_sys::exists(old_path) {
+    return false
+  }
+  if is_win {
+    let failed_path = app + ".failed-" + updater_sys::wall_unix().to_string()
+    let mut moved_failed = false
+    if updater_sys::exists(app) {
+      if !updater_sys::rename_retry(app, failed_path, REPLACE_RETRY_MS) {
+        return false
+      }
+      moved_failed = true
+    }
+    if !updater_sys::rename_retry(old_path, app, REPLACE_RETRY_MS) {
+      if moved_failed && !updater_sys::exists(app) && updater_sys::exists(failed_path) {
+        let _ = updater_sys::rename_retry(failed_path, app, REPLACE_RETRY_MS)
+      }
+      return false
+    }
+    if moved_failed {
+      let _ = updater_sys::rm_rf(failed_path)
+    }
+    true
+  } else {
+    let failed_path = app + ".failed"
+    let _ = updater_sys::rm_rf(failed_path)
+    if updater_sys::is_dir(app) && updater_sys::is_dir(old_path) {
+      match updater_sys::atomic_swap(old_path, app) {
+        Ok(_) => {
+          let _ = updater_sys::rm_rf(old_path)
+          return true
+        }
+        Err(_) => ()
+      }
+    }
+    let mut moved_failed = false
+    if updater_sys::exists(app) {
+      if !updater_sys::rename(app, failed_path) {
+        return false
+      }
+      moved_failed = true
+    }
+    if !updater_sys::rename(old_path, app) {
+      if moved_failed && !updater_sys::exists(app) && updater_sys::exists(failed_path) {
+        let _ = updater_sys::rename(failed_path, app)
+      }
+      return false
+    }
+    if moved_failed {
+      let _ = updater_sys::rm_rf(failed_path)
+    }
+    true
+  }
+}
+
+fn read_handoff_failure_detail(run_dir : String) -> String {
+  let err_txt = match updater_sys::read_file_text(join_path(run_dir, "handoff-error")) {
+    Some(s) => updater::trim_ascii(s)
+    None => ""
+  }
+  let fail_txt = match updater_sys::read_file_text(join_path(run_dir, "handoff-failed")) {
+    Some(s) => updater::trim_ascii(s)
+    None => ""
+  }
+  if err_txt.length() > 0 && fail_txt.length() > 0 {
+    fail_txt + " (" + err_txt + ")"
+  } else if fail_txt.length() > 0 {
+    fail_txt
+  } else if err_txt.length() > 0 {
+    err_txt
+  } else {
+    "handoff failed"
+  }
+}
+
+fn fail_hard(
+  opts : StationApplyArgs,
+  run_dir : String,
+  stage_root : String,
+  lk : Option[InstallLock],
+  msg : String,
+) -> Int {
+  sa_log(opts, msg)
+  updater_sys::write_stderr("station-apply: " + msg + "\n")
+  if opts.write_exit {
+    write_update_exit(run_dir, opts.run_id, 1)
+  }
+  cleanup_stage_if_owned(opts.data, stage_root)
+  match lk {
+    Some(l) => release_install_lock(l)
+    None => ()
+  }
+  1
+}
+
+fn fallback_exit(
+  opts : StationApplyArgs,
+  run_dir : String,
+  stage_root : String,
+  lk : Option[InstallLock],
+  why : String,
+) -> Int {
+  sa_log(opts, "fallback(75): " + why)
+  if opts.write_exit {
+    write_update_exit(run_dir, opts.run_id, EX_FALLBACK)
+  }
+  cleanup_stage_if_owned(opts.data, stage_root)
+  match lk {
+    Some(l) => release_install_lock(l)
+    None => ()
+  }
+  EX_FALLBACK
+}
+
+fn is_prelaunch_spawn_err(err : String) -> Bool {
+  let lo = updater::ascii_lower(err)
+  if lo.contains("timed out") || lo.contains("wait") || lo.contains("no child") {
+    return false
+  }
+  lo.contains("createprocess") ||
+  lo.contains("enoent") ||
+  lo.contains("eacces") ||
+  lo.contains("exec") ||
+  lo.contains("spawn") ||
+  lo.contains("no such file") ||
+  lo.contains("permission denied") ||
+  lo.contains("not a directory") ||
+  lo.contains("text file busy") ||
+  lo.contains("file name too long") ||
+  lo.contains("empty program path") ||
+  lo.contains("out of memory") ||
+  lo.contains("cannot allocate memory") ||
+  lo.contains("too many levels") ||
+  lo.contains("argument list too long") ||
+  lo.contains("operation not permitted")
+}
+
+fn cmd_station_apply(args : Array[String]) -> Int {
+  let opts = match parse_station_apply_args(args) {
+    Ok(o) => o
+    Err(e) => {
+      updater_sys::write_stderr("station-apply: " + e + "\n")
+      if has_flag(args, "--write-exit") {
+        let raw_data = flag_or_env(args, "--data", "STILLFAIL_DATA", "")
+        if raw_data.length() > 0 {
+          let raw_run = flag_or_env(args, "--run", "STILLFAIL_UPDATE_RUN", "")
+          let safe_run = if is_valid_run_id(raw_run) { raw_run } else { "" }
+          write_update_exit(join_path(raw_data, "run"), safe_run, 1)
+        }
+      }
+      return 1
+    }
+  }
+  let os = updater_sys::os_name()
+  let is_win = os == "windows"
+  let is_mac = os == "macos"
+  let run_dir = join_path(opts.data, "run")
+
+  // 1. Fast preflight gate before lock/extract: exit 75 immediately on unsupported boundaries.
+  let use_staged = opts.staged.length() > 0 && updater_sys::is_dir(opts.staged)
+  let preflight_stage_root = if use_staged { parent_dir(opts.staged) } else { "" }
+  if updater_sys::exists(join_path(opts.app, "OVERRIDE")) {
+    return fallback_exit(opts, run_dir, preflight_stage_root, None, "app/OVERRIDE present")
+  }
+  if !use_staged && (opts.archive.length() == 0 || !updater_sys::exists(opts.archive)) {
+    return fallback_exit(opts, run_dir, preflight_stage_root, None, "archive missing")
+  }
+  match check_handoff_ready(run_dir, opts.data, opts.app, is_win) {
+    Ok(_) => ()
+    Err(why) => return fallback_exit(opts, run_dir, preflight_stage_root, None, why)
+  }
+
+  // 2. Acquire install.lock compatible with install.sh / install.ps1.
+  let lk = match acquire_install_lock(run_dir, is_win) {
+    LockAcquire::Acquired(l) => l
+    LockAcquire::TimedOut => return fallback_exit(opts, run_dir, preflight_stage_root, None, "install.lock wait timed out")
+    LockAcquire::Failed(e) => return fail_hard(opts, run_dir, preflight_stage_root, None, e)
+  }
+
+  // Stand-down check under lock (Pass 1 and Pass 2): do not overwrite a newer run or modified app.
+  if is_superseded(run_dir, opts.app, opts.run_id, opts.base) {
+    sa_log(opts, "superseded")
+    if opts.write_exit {
+      write_update_exit(run_dir, opts.run_id, 0)
+    }
+    cleanup_stage_if_owned(opts.data, preflight_stage_root)
+    cleanup_handed_archive_dir(opts.archive)
+    release_install_lock(lk)
+    return 0
+  }
+
+  // Re-verify OVERRIDE and station receipt under lock so queued updaters never act on stale PIDs.
+  if updater_sys::exists(join_path(opts.app, "OVERRIDE")) {
+    return fallback_exit(opts, run_dir, preflight_stage_root, Some(lk), "app/OVERRIDE appeared under lock")
+  }
+  let rec = match check_handoff_ready(run_dir, opts.data, opts.app, is_win) {
+    Ok(r) => r
+    Err(why) => return fallback_exit(opts, run_dir, preflight_stage_root, Some(lk), why + " (under lock)")
+  }
+
+  // 3. Single-pass SHA-256 verification and same-volume extraction (skipped on pass-2 `--staged`).
+  let mut stage_root = ""
+  let mut staged = ""
+  if use_staged {
+    staged = opts.staged
+    stage_root = parent_dir(staged)
+  } else {
+    if opts.archive.length() == 0 || !updater_sys::exists(opts.archive) {
+      return fallback_exit(opts, run_dir, "", Some(lk), "archive vanished")
+    }
+    let got_sha = match updater_sys::file_sha256(opts.archive) {
+      Some(s) => updater::ascii_lower(updater::trim_ascii(s))
+      None => return fail_hard(opts, run_dir, "", Some(lk), "failed hashing archive")
+    }
+    if got_sha != opts.sha256 {
+      return fail_hard(
+        opts,
+        run_dir,
+        "",
+        Some(lk),
+        "archive sha256 mismatch: expected " + opts.sha256 + ", got " + got_sha,
+      )
+    }
+    let rand = updater_sys::random_hex(6)
+    if rand.length() == 0 {
+      return fail_hard(opts, run_dir, "", Some(lk), "random_hex failed")
+    }
+    stage_root = join_path(run_dir, ".stage-" + rand)
+    if updater_sys::exists(stage_root) {
+      let rand2 = updater_sys::random_hex(6)
+      if rand2.length() == 0 {
+        return fail_hard(opts, run_dir, "", Some(lk), "random_hex retry failed")
+      }
+      stage_root = join_path(run_dir, ".stage-" + rand2)
+    }
+    if !updater_sys::mkdir_p(stage_root) {
+      return fail_hard(opts, run_dir, "", Some(lk), "failed creating stage dir: " + stage_root)
+    }
+    sa_log(opts, "extracting archive to " + stage_root)
+    if is_win {
+      match extract_zip_archive(opts.archive, stage_root) {
+        Ok(_) => ()
+        Err(e) => return fail_hard(opts, run_dir, stage_root, Some(lk), e)
+      }
+    } else {
+      match updater_sys::spawn_wait(
+        "tar",
+        ["tar", "-xf", opts.archive, "-C", stage_root],
+        timeout_ms=TAR_TIMEOUT_MS,
+      ) {
+        Ok(0) => ()
+        Ok(code) => return fail_hard(opts, run_dir, stage_root, Some(lk), "tar exited with " + code.to_string())
+        Err(e) => return fail_hard(opts, run_dir, stage_root, Some(lk), "tar failed: " + e)
+      }
+      if is_mac {
+        let _ = updater_sys::strip_quarantine(stage_root)
+      }
+    }
+    staged = join_path(stage_root, "stillfail")
+  }
+
+  // 4. Integrity check and CHANNEL write (legacy archive without station/ falls back to 75).
+  if !updater_sys::is_dir(join_path(staged, "station")) {
+    return fallback_exit(opts, run_dir, stage_root, Some(lk), "staged archive missing station/")
+  }
+  let has_entry = updater_sys::exists(join_path(staged, "station/stillfail-station-pion")) ||
+  updater_sys::exists(join_path(staged, "station/stillfail-station-pion.exe")) ||
+  updater_sys::exists(join_path(staged, "NODE_VERSION"))
+  if !has_entry {
+    return fail_hard(opts, run_dir, stage_root, Some(lk), "staged archive missing station binary and NODE_VERSION")
+  }
+  if !write_text(join_path(staged, "CHANNEL"), opts.channel + "\n") {
+    return fail_hard(opts, run_dir, stage_root, Some(lk), "failed writing staged CHANNEL")
+  }
+
+  // 5. Same-version fast exit (skip on Windows if PE machine differs, e.g., x64 -> ARM64).
+  let app_ver = match updater_sys::read_file_text(join_path(opts.app, "VERSION")) {
+    Some(s) => updater::trim_ascii(s)
+    None => ""
+  }
+  let new_ver = match updater_sys::read_file_text(join_path(staged, "VERSION")) {
+    Some(s) => updater::trim_ascii(s)
+    None => ""
+  }
+  if app_ver.length() > 0 && app_ver == new_ver {
+    let mut same_arch = true
+    if is_win {
+      let cur_exe = join_path(opts.app, "mesh/target/release/stillfail-station.exe")
+      let new_exe = join_path(staged, "mesh/target/release/stillfail-station.exe")
+      let cur_m = pe_machine(cur_exe)
+      let new_m = pe_machine(new_exe)
+      if cur_m != 0 && new_m != 0 && cur_m != new_m {
+        same_arch = false
+      }
+    }
+    if same_arch {
+      let _ = write_text(join_path(opts.app, "CHANNEL"), opts.channel + "\n")
+      if opts.write_exit {
+        write_update_exit(run_dir, opts.run_id, 0)
+      }
+      sa_log(opts, "already at version " + new_ver + "; updated CHANNEL")
+      cleanup_stage_if_owned(opts.data, stage_root)
+      cleanup_handed_archive_dir(opts.archive)
+      release_install_lock(lk)
+      return 0
+    }
+  }
+
+  // 6. Native updater self-upgrade relay (pass-2 reuses `--staged` without re-hashing/re-extracting).
+  let self_exe = updater_sys::pid_exe_path(updater_sys::pid()).unwrap_or("")
+  if env_nonempty("STILLFAIL_UPDATER_HANDED") != "1" && self_exe.length() > 0 {
+    let updater_rel = if is_win { "station/stillfail-updater.exe" } else { "station/stillfail-updater" }
+    let staged_updater = join_path(staged, updater_rel)
+    if updater_sys::exists(staged_updater) {
+      let cand_sha = updater_sys::file_sha256(staged_updater).unwrap_or("")
+      let self_sha = updater_sys::file_sha256(self_exe).unwrap_or("")
+      if cand_sha.length() > 0 && self_sha.length() > 0 &&
+      updater::ascii_lower(cand_sha) != updater::ascii_lower(self_sha) {
+        if binary_supports_station_apply(staged_updater) {
+          let next_name = if is_win { "stillfail-apply-next.exe" } else { "stillfail-apply-next" }
+          let next_bin = join_path(run_dir, next_name)
+          match stream_copy_file_atomic(staged_updater, next_bin, !is_win) {
+            Ok(_) => {
+              sa_log(opts, "relaying to staged updater " + next_bin)
+              let pass2 = build_pass2_args(next_bin, opts, staged)
+              release_install_lock(lk)
+              let _ = updater_sys::setenv("STILLFAIL_UPDATER_HANDED", "1")
+              let sp = updater_sys::spawn_wait(
+                next_bin,
+                pass2,
+                timeout_ms=opts.handoff_wait_ms + 180000L,
+              )
+              let _ = updater_sys::rm_rf(next_bin)
+              match sp {
+                Ok(0) => return 0
+                Ok(1) => return 1
+                Ok(75) => return EX_FALLBACK
+                Ok(76) => return EX_NEEDS_RESTART
+                Ok(other) => {
+                  return fail_hard(
+                    opts,
+                    run_dir,
+                    stage_root,
+                    None,
+                    "pass-2 exited with unexpected code " + other.to_string(),
+                  )
+                }
+                Err(e) => {
+                  if is_prelaunch_spawn_err(e) {
+                    return fallback_exit(opts, run_dir, stage_root, None, "pass-2 spawn failed: " + e)
+                  }
+                  return fail_hard(opts, run_dir, stage_root, None, "pass-2 failed: " + e)
+                }
+              }
+            }
+            Err(e) => {
+              sa_log(opts, "self-upgrade copy failed, continuing with current updater: " + e)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 7. Node runtime cache linking (exit 75 if missing or arch mismatch).
+  let mut keep_node_leaf = ""
+  let node_ver_path = join_path(staged, "NODE_VERSION")
+  if updater_sys::exists(node_ver_path) {
+    let node_ver = match updater_sys::read_file_text(node_ver_path) {
+      Some(s) => updater::trim_ascii(s)
+      None => ""
+    }
+    if node_ver.length() > 0 {
+      if !is_valid_node_version(node_ver) {
+        return fail_hard(opts, run_dir, stage_root, Some(lk), "invalid NODE_VERSION: " + node_ver)
+      }
+      keep_node_leaf = "v" + node_ver
+      let node_dir = join_path(join_path(opts.data, "node"), keep_node_leaf)
+      if is_win {
+        let node_exe = join_path(node_dir, "node.exe")
+        if !updater_sys::exists(node_exe) {
+          return fallback_exit(opts, run_dir, stage_root, Some(lk), "cached node.exe missing for " + keep_node_leaf)
+        }
+        let st_exe = join_path(staged, "mesh/target/release/stillfail-station.exe")
+        let st_m = pe_machine(st_exe)
+        let n_m = pe_machine(node_exe)
+        if st_m != 0 && n_m != st_m {
+          return fallback_exit(opts, run_dir, stage_root, Some(lk), "cached node.exe PE machine mismatch")
+        }
+        let staged_node_dir = join_path(staged, "node")
+        if !updater_sys::mkdir_p(staged_node_dir) {
+          return fallback_exit(opts, run_dir, stage_root, Some(lk), "failed creating staged node dir")
+        }
+        let dst_node = join_path(staged_node_dir, "node.exe")
+        let _ = updater_sys::rm_rf(dst_node)
+        if !updater_sys::link_or_copy(node_exe, dst_node) {
+          return fallback_exit(opts, run_dir, stage_root, Some(lk), "failed linking cached node.exe")
+        }
+      } else {
+        let node_bin = join_path(node_dir, "bin/node")
+        if !updater_sys::is_exec(node_bin) {
+          return fallback_exit(opts, run_dir, stage_root, Some(lk), "cached node missing for " + keep_node_leaf)
+        }
+        let staged_node = join_path(staged, "node")
+        let _ = updater_sys::rm_rf(staged_node)
+        if !updater_sys::symlink(node_dir, staged_node) {
+          return fallback_exit(opts, run_dir, stage_root, Some(lk), "failed symlinking cached node")
+        }
+      }
+    }
+  }
+
+  // 8. Rescue daemon checks (missing rescue or Windows takeover -> exit 75).
+  if env_nonempty("STILLFAIL_NO_RESCUE") == "" {
+    if is_win {
+      let rescue_bin = join_path(opts.data, "rescue/bin/current/stillfail-rescue.exe")
+      if !updater_sys::exists(rescue_bin) {
+        return fallback_exit(opts, run_dir, stage_root, Some(lk), "stillfail-rescue.exe missing")
+      }
+      let staged_rescue = join_path(staged, "rescue/stillfail-rescue.exe")
+      let app_rescue = join_path(opts.app, "rescue/stillfail-rescue.exe")
+      let r_src = if updater_sys::exists(staged_rescue) {
+        staged_rescue
+      } else if updater_sys::exists(app_rescue) {
+        app_rescue
+      } else {
+        ""
+      }
+      let staged_build = join_path(staged, "BUILD")
+      let app_build = join_path(opts.app, "BUILD")
+      let build_file = if updater_sys::exists(staged_build) { staged_build } else { app_build }
+      if r_src.length() > 0 &&
+      rescue_needs_takeover(rescue_bin, r_src, join_path(opts.data, "rescue/VERSION"), build_file) {
+        return fallback_exit(opts, run_dir, stage_root, Some(lk), "rescue daemon takeover required")
+      }
+    } else {
+      let rescue_bin = join_path(opts.data, "rescue/bin/current/stillfail-rescue")
+      if !updater_sys::is_exec(rescue_bin) {
+        return fallback_exit(opts, run_dir, stage_root, Some(lk), "stillfail-rescue missing or not executable")
+      }
+    }
+  }
+
+  // 9. Atomic directory swap.
+  let old_path = match swap_staged_into_app(staged, opts.app, is_win) {
+    Ok(p) => p
+    Err(e) => return fail_hard(opts, run_dir, stage_root, Some(lk), e)
+  }
+
+  // 10. Trigger hot handoff, poll station.json at `poll_ms`, and conditionally rollback on failure.
+  let handoff_failed_path = join_path(run_dir, "handoff-failed")
+  let handoff_error_path = join_path(run_dir, "handoff-error")
+  let _ = updater_sys::rm_rf(handoff_failed_path)
+  let _ = updater_sys::rm_rf(handoff_error_path)
+  let _ = write_text(join_path(run_dir, "update.step"), "handoff\n")
+
+  let notify_err = if is_win {
+    let pipe = "\\\\.\\pipe\\stillfail-launcher-" + rec.pid.to_string()
+    match updater_sys::win_named_pipe_write(
+      pipe,
+      "{\"op\":\"handover\"}\n".to_bytes(),
+      timeout_ms=PIPE_WRITE_TIMEOUT_MS,
+    ) {
+      Ok(_) => ""
+      Err(e) => "named pipe notify failed: " + e
+    }
+  } else {
+    if updater_sys::signal_usr2(rec.pid) {
+      ""
+    } else {
+      "SIGUSR2 failed for pid " + rec.pid.to_string()
+    }
+  }
+
+  let mut handed_ok = false
+  let mut fail_reason = notify_err
+  let mut last_cur_started = rec.started_at
+  if fail_reason.length() == 0 {
+    let deadline = updater_sys::mono_ms() + opts.handoff_wait_ms
+    while true {
+      updater_sys::sleep_ms(opts.poll_ms)
+      match read_station_receipt(run_dir) {
+        Some(cur) => {
+          last_cur_started = cur.started_at
+          if cur.started_at > 0L &&
+          cur.started_at != rec.started_at &&
+          cur.pid > 0L &&
+          updater_sys::pid_alive(cur.pid) {
+            handed_ok = true
+            break
+          }
+        }
+        None => ()
+      }
+      if updater_sys::exists(handoff_failed_path) {
+        fail_reason = read_handoff_failure_detail(run_dir)
+        break
+      }
+      if updater_sys::mono_ms() >= deadline {
+        if updater_sys::exists(handoff_failed_path) {
+          fail_reason = read_handoff_failure_detail(run_dir)
+        } else {
+          fail_reason = "handoff timed out after " + opts.handoff_wait_ms.to_string() + "ms"
+        }
+        break
+      }
+    }
+    if !handed_ok {
+      // Final re-read before deciding whether to rollback.
+      match read_station_receipt(run_dir) {
+        Some(cur) => {
+          last_cur_started = cur.started_at
+          if cur.started_at > 0L &&
+          cur.started_at != rec.started_at &&
+          cur.pid > 0L &&
+          updater_sys::pid_alive(cur.pid) {
+            handed_ok = true
+          }
+        }
+        None => last_cur_started = 0L
+      }
+    }
+  }
+
+  if !handed_ok {
+    let has_failed = updater_sys::exists(handoff_failed_path)
+    let prev_alive = updater_sys::pid_alive(rec.pid)
+    if should_rollback_after_handoff_failure(
+      notify_err,
+      has_failed,
+      prev_alive,
+      last_cur_started,
+      rec.started_at,
+    ) {
+      let rolled = rollback_app(opts.app, old_path, is_win)
+      let rb_note = if rolled { " (rolled back)" } else { " (rollback failed)" }
+      return fail_hard(opts, run_dir, stage_root, Some(lk), fail_reason + rb_note)
+    }
+    let msg = "handoff noAnswer / launcher changed; skipping rollback (exit 76): " + fail_reason
+    sa_log(opts, msg)
+    updater_sys::write_stderr("station-apply: " + msg + "\n")
+    if opts.write_exit {
+      write_update_exit(run_dir, opts.run_id, EX_NEEDS_RESTART)
+    }
+    cleanup_stage_if_owned(opts.data, stage_root)
+    release_install_lock(lk)
+    return EX_NEEDS_RESTART
+  }
+
+  // 11. Write update.exit immediately before slow directory cleanup to eliminate tail latency.
+  if opts.write_exit {
+    write_update_exit(run_dir, opts.run_id, 0)
+  }
+  sa_log(opts, "handoff succeeded")
+
+  if old_path.length() > 0 {
+    let _ = updater_sys::rm_rf(old_path)
+  }
+  clean_old_app_dirs(parent_dir(opts.app), path_basename(opts.app))
+  let _ = updater_sys::rm_rf(join_path(opts.data, "app.before-replace"))
+  cleanup_stage_if_owned(opts.data, stage_root)
+  sweep_stage_dirs(run_dir)
+  cleanup_handed_archive_dir(opts.archive)
+  prune_legacy_node_dirs(join_path(opts.data, "node"), keep_node_leaf)
+  let self_base = path_basename(self_exe)
+  let next_base = if is_win { "stillfail-apply-next.exe" } else { "stillfail-apply-next" }
+  if self_base != next_base {
+    let _ = updater_sys::rm_rf(join_path(run_dir, next_base))
+  }
+
+  release_install_lock(lk)
+  0
+}
