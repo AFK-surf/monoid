@@ -2133,6 +2133,9 @@ test("live contract: where a monoid.link chat stands is read as it shows, and ag
     await core.waitFor((m) => m.id === 9 && viewOf(core, 9)?.name === "Contract Workspace", "the workspace");
     assert.equal((await core.call(2, "station.connect", { station: `${WS}/${STATION_ID}` })).ok?.connecting, true);
     await station.heard((e) => e.method === "GET" && e.path === "/events");
+    // (shown once the core has its stream open, as its first `/station-marks` read says: a read begun before is read
+    // again as the stream opens, and may still be out as the change below is told)
+    await station.heard((e) => e.method === "GET" && e.path === "/station-marks");
     const asked = () => station.seen.filter((e) => e.method === "GET" && e.path === "/link/rooms").length;
     assert.equal(asked(), 0, "nothing shows them: not read");
     core.send({ id: 10, subscribe: { topic: "linkRooms", workspace: WS } });
