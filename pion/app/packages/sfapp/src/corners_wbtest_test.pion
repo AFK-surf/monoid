@@ -25,6 +25,10 @@ import "utf16"
 // moved to 00_init_order_test.pion: corner_modes
 
 ///|
+/// How many tests share each set of windows' screens (corners_check), and the dark theme's (contrast_dark_check).
+let corners_parts : Int = 16
+
+///|
 /// `lang`'s screens in the windows selected by `start` and `stride`, each against its corner and squeeze bars, and
 /// (`press_room`, Chinese) a press's room and the light theme's contrast too, on the same screen opened once. (Apart, a
 /// sweep each, Chinese's screens were opened twice: of a sweep's 1939 screens, opening them was some seven tenths of
@@ -32,7 +36,14 @@ import "utf16"
 /// halves of the windows, a run each: one run a language was 150-165 s of one core on main and 253-277 s on a slow runner,
 /// app corners 289 and 292 s of its 5 minutes on feat/history-turn-time 43714223337 and a player-node branch's 43717281884,
 /// 2026-11-15, two of the runner's four cores idle.)
-fn corners_check(lang : String, start : Int, stride? : Int, press_room? : Bool) -> Result[Unit, MbtFailure] {
+/// Of those screens, a run walks each `corners_parts`-th from `part`, a test each: each half took 47-95 s of one core, and
+/// the five of them held up a run of the whole package. All the parts together open each screen in each window once. The
+/// bars of a set of windows as a whole (gaps_known, rooms_known) are 0, so that each part has none is that they all have
+/// none; one raised above 0 fails here until it is said by the screen, as the other bars are.
+fn corners_check(lang : String, start : Int, part : Int, stride? : Int, press_room? : Bool) -> Result[Unit, MbtFailure] {
+  if part < 0 || part >= corners_parts {
+    panic("corners_check: part \{part} of \{corners_parts}")
+  }
   let stride = match stride { Some(v) => v, None => 2 }
   let press_room = match press_room { Some(v) => v, None => false }
 
@@ -52,7 +63,10 @@ fn corners_check(lang : String, start : Int, stride? : Int, press_room? : Bool) 
     }
     let squeezed = squeeze_windows.contains(win.0)
     let win_inset = win.3 == 3
-    for mode in corner_modes {
+    for i, mode in corner_modes {
+      if (i % corners_parts) != part {
+        continue
+      }
       let at = "\{win.0}-\{lang} \{mode}"
       let t = screen_in(mode, win, lang, window_inset=win_inset, loc="src/sfapp/corners_wbtest.mbt:59:15-59:65@stillfail")
       // (at rest, before anything is lit)
@@ -195,28 +209,403 @@ fn corners_check(lang : String, start : Int, stride? : Int, press_room? : Bool) 
 }
 
 ///|
-test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 1 and 5, in Chinese" {
-  (match corners_check("zh", 0, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 1 and 5, in Chinese, part 1 of 16" {
+  (match corners_check("zh", 0, 0, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
 }
 
 ///|
-test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 3 and 7, in Chinese" {
-  (match corners_check("zh", 2, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 1 and 5, in Chinese, part 2 of 16" {
+  (match corners_check("zh", 0, 1, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
 }
 
 ///|
-test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 2, 4 and 6, in Chinese" {
-  (match corners_check("zh", 1, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 1 and 5, in Chinese, part 3 of 16" {
+  (match corners_check("zh", 0, 2, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
 }
 
 ///|
-test "corners and squeeze: every screen in the windows 1, 3, 5 and 7 keeps the corner rule and fits, in English" {
-  (match corners_check("en", 0) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 1 and 5, in Chinese, part 4 of 16" {
+  (match corners_check("zh", 0, 3, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
 }
 
 ///|
-test "corners and squeeze: every screen in the windows 2, 4 and 6 keeps the corner rule and fits, in English" {
-  (match corners_check("en", 1) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 1 and 5, in Chinese, part 5 of 16" {
+  (match corners_check("zh", 0, 4, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 1 and 5, in Chinese, part 6 of 16" {
+  (match corners_check("zh", 0, 5, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 1 and 5, in Chinese, part 7 of 16" {
+  (match corners_check("zh", 0, 6, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 1 and 5, in Chinese, part 8 of 16" {
+  (match corners_check("zh", 0, 7, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 1 and 5, in Chinese, part 9 of 16" {
+  (match corners_check("zh", 0, 8, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 1 and 5, in Chinese, part 10 of 16" {
+  (match corners_check("zh", 0, 9, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 1 and 5, in Chinese, part 11 of 16" {
+  (match corners_check("zh", 0, 10, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 1 and 5, in Chinese, part 12 of 16" {
+  (match corners_check("zh", 0, 11, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 1 and 5, in Chinese, part 13 of 16" {
+  (match corners_check("zh", 0, 12, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 1 and 5, in Chinese, part 14 of 16" {
+  (match corners_check("zh", 0, 13, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 1 and 5, in Chinese, part 15 of 16" {
+  (match corners_check("zh", 0, 14, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 1 and 5, in Chinese, part 16 of 16" {
+  (match corners_check("zh", 0, 15, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 3 and 7, in Chinese, part 1 of 16" {
+  (match corners_check("zh", 2, 0, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 3 and 7, in Chinese, part 2 of 16" {
+  (match corners_check("zh", 2, 1, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 3 and 7, in Chinese, part 3 of 16" {
+  (match corners_check("zh", 2, 2, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 3 and 7, in Chinese, part 4 of 16" {
+  (match corners_check("zh", 2, 3, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 3 and 7, in Chinese, part 5 of 16" {
+  (match corners_check("zh", 2, 4, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 3 and 7, in Chinese, part 6 of 16" {
+  (match corners_check("zh", 2, 5, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 3 and 7, in Chinese, part 7 of 16" {
+  (match corners_check("zh", 2, 6, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 3 and 7, in Chinese, part 8 of 16" {
+  (match corners_check("zh", 2, 7, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 3 and 7, in Chinese, part 9 of 16" {
+  (match corners_check("zh", 2, 8, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 3 and 7, in Chinese, part 10 of 16" {
+  (match corners_check("zh", 2, 9, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 3 and 7, in Chinese, part 11 of 16" {
+  (match corners_check("zh", 2, 10, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 3 and 7, in Chinese, part 12 of 16" {
+  (match corners_check("zh", 2, 11, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 3 and 7, in Chinese, part 13 of 16" {
+  (match corners_check("zh", 2, 12, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 3 and 7, in Chinese, part 14 of 16" {
+  (match corners_check("zh", 2, 13, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 3 and 7, in Chinese, part 15 of 16" {
+  (match corners_check("zh", 2, 14, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 3 and 7, in Chinese, part 16 of 16" {
+  (match corners_check("zh", 2, 15, stride=4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 2, 4 and 6, in Chinese, part 1 of 16" {
+  (match corners_check("zh", 1, 0, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 2, 4 and 6, in Chinese, part 2 of 16" {
+  (match corners_check("zh", 1, 1, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 2, 4 and 6, in Chinese, part 3 of 16" {
+  (match corners_check("zh", 1, 2, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 2, 4 and 6, in Chinese, part 4 of 16" {
+  (match corners_check("zh", 1, 3, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 2, 4 and 6, in Chinese, part 5 of 16" {
+  (match corners_check("zh", 1, 4, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 2, 4 and 6, in Chinese, part 6 of 16" {
+  (match corners_check("zh", 1, 5, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 2, 4 and 6, in Chinese, part 7 of 16" {
+  (match corners_check("zh", 1, 6, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 2, 4 and 6, in Chinese, part 8 of 16" {
+  (match corners_check("zh", 1, 7, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 2, 4 and 6, in Chinese, part 9 of 16" {
+  (match corners_check("zh", 1, 8, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 2, 4 and 6, in Chinese, part 10 of 16" {
+  (match corners_check("zh", 1, 9, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 2, 4 and 6, in Chinese, part 11 of 16" {
+  (match corners_check("zh", 1, 10, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 2, 4 and 6, in Chinese, part 12 of 16" {
+  (match corners_check("zh", 1, 11, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 2, 4 and 6, in Chinese, part 13 of 16" {
+  (match corners_check("zh", 1, 12, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 2, 4 and 6, in Chinese, part 14 of 16" {
+  (match corners_check("zh", 1, 13, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 2, 4 and 6, in Chinese, part 15 of 16" {
+  (match corners_check("zh", 1, 14, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze, a press's room and the light theme's contrast: every screen in the windows 2, 4 and 6, in Chinese, part 16 of 16" {
+  (match corners_check("zh", 1, 15, press_room=true) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 1, 3, 5 and 7 keeps the corner rule and fits, in English, part 1 of 16" {
+  (match corners_check("en", 0, 0) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 1, 3, 5 and 7 keeps the corner rule and fits, in English, part 2 of 16" {
+  (match corners_check("en", 0, 1) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 1, 3, 5 and 7 keeps the corner rule and fits, in English, part 3 of 16" {
+  (match corners_check("en", 0, 2) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 1, 3, 5 and 7 keeps the corner rule and fits, in English, part 4 of 16" {
+  (match corners_check("en", 0, 3) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 1, 3, 5 and 7 keeps the corner rule and fits, in English, part 5 of 16" {
+  (match corners_check("en", 0, 4) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 1, 3, 5 and 7 keeps the corner rule and fits, in English, part 6 of 16" {
+  (match corners_check("en", 0, 5) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 1, 3, 5 and 7 keeps the corner rule and fits, in English, part 7 of 16" {
+  (match corners_check("en", 0, 6) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 1, 3, 5 and 7 keeps the corner rule and fits, in English, part 8 of 16" {
+  (match corners_check("en", 0, 7) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 1, 3, 5 and 7 keeps the corner rule and fits, in English, part 9 of 16" {
+  (match corners_check("en", 0, 8) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 1, 3, 5 and 7 keeps the corner rule and fits, in English, part 10 of 16" {
+  (match corners_check("en", 0, 9) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 1, 3, 5 and 7 keeps the corner rule and fits, in English, part 11 of 16" {
+  (match corners_check("en", 0, 10) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 1, 3, 5 and 7 keeps the corner rule and fits, in English, part 12 of 16" {
+  (match corners_check("en", 0, 11) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 1, 3, 5 and 7 keeps the corner rule and fits, in English, part 13 of 16" {
+  (match corners_check("en", 0, 12) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 1, 3, 5 and 7 keeps the corner rule and fits, in English, part 14 of 16" {
+  (match corners_check("en", 0, 13) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 1, 3, 5 and 7 keeps the corner rule and fits, in English, part 15 of 16" {
+  (match corners_check("en", 0, 14) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 1, 3, 5 and 7 keeps the corner rule and fits, in English, part 16 of 16" {
+  (match corners_check("en", 0, 15) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 2, 4 and 6 keeps the corner rule and fits, in English, part 1 of 16" {
+  (match corners_check("en", 1, 0) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 2, 4 and 6 keeps the corner rule and fits, in English, part 2 of 16" {
+  (match corners_check("en", 1, 1) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 2, 4 and 6 keeps the corner rule and fits, in English, part 3 of 16" {
+  (match corners_check("en", 1, 2) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 2, 4 and 6 keeps the corner rule and fits, in English, part 4 of 16" {
+  (match corners_check("en", 1, 3) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 2, 4 and 6 keeps the corner rule and fits, in English, part 5 of 16" {
+  (match corners_check("en", 1, 4) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 2, 4 and 6 keeps the corner rule and fits, in English, part 6 of 16" {
+  (match corners_check("en", 1, 5) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 2, 4 and 6 keeps the corner rule and fits, in English, part 7 of 16" {
+  (match corners_check("en", 1, 6) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 2, 4 and 6 keeps the corner rule and fits, in English, part 8 of 16" {
+  (match corners_check("en", 1, 7) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 2, 4 and 6 keeps the corner rule and fits, in English, part 9 of 16" {
+  (match corners_check("en", 1, 8) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 2, 4 and 6 keeps the corner rule and fits, in English, part 10 of 16" {
+  (match corners_check("en", 1, 9) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 2, 4 and 6 keeps the corner rule and fits, in English, part 11 of 16" {
+  (match corners_check("en", 1, 10) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 2, 4 and 6 keeps the corner rule and fits, in English, part 12 of 16" {
+  (match corners_check("en", 1, 11) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 2, 4 and 6 keeps the corner rule and fits, in English, part 13 of 16" {
+  (match corners_check("en", 1, 12) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 2, 4 and 6 keeps the corner rule and fits, in English, part 14 of 16" {
+  (match corners_check("en", 1, 13) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 2, 4 and 6 keeps the corner rule and fits, in English, part 15 of 16" {
+  (match corners_check("en", 1, 14) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+}
+
+///|
+test "corners and squeeze: every screen in the windows 2, 4 and 6 keeps the corner rule and fits, in English, part 16 of 16" {
+  (match corners_check("en", 1, 15) { Ok(v) => v, Err(e) => panic((e).to_string()) })
 }
 
 ///|

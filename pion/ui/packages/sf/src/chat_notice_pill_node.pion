@@ -151,7 +151,7 @@ pub enum NoticeEndLayout {
 ///|
 /// Choose once by the closed words, including the count and the separators. Opening
 /// the disclosure can then change the words without changing the action layout.
-pub fn notice_end_layout(v : view::View, width : Double, short : String, count : Int, first : String, second : String) -> NoticeEndLayout {
+pub fn notice_end_layout(v : view::View, width : Double, short : String, count : Int, first : String, second : String, meta_reserve~ : String = "") -> NoticeEndLayout {
   v.words_redone() |> ignore
   let size = node_sp(v, ui::tree_theme().text_size(notice_pill_size).0)
   let gap = ui::Space::S1_5.px()
@@ -162,7 +162,19 @@ pub fn notice_end_layout(v : view::View, width : Double, short : String, count :
     return .Stacked
   }
   let folded = if count > 1 { gap + node_words_w("×\{count}", size, weight=500) } else { 0.0 }
-  if node_words_w(short, size) + folded + dot + actions > room { .Below } else { .Inline }
+  let extra = if meta_reserve != "" { gap + node_words_w(meta_reserve, size, weight=500) } else { 0.0 }
+  if node_words_w(short, size) + folded + extra + dot + actions > room { .Below } else { .Inline }
+}
+
+///|
+/// A compact tabular figure shown beside a notice pill's words (for example an indeterminate retry wait clock).
+pub fn notice_pill_meta_node(parent : view::View, words : () -> String, failed : () -> Bool, strut : () -> Double, loc~ : String = "") -> Unit {
+  let ink = fn() -> ui::Color { if failed() { ui::Color::Danger } else if comma_look() { .Muted } else { .Fg } }
+  parent.box(made_for=loc, fn(n) {
+    style_node(n, fn() { notice_pill_count_room().then(ui::style(min_h=.Fixed(strut()))) }, in_row=true, loc="src/controls/chat_notice_pill_node.pion@ui")
+    words_node(n, words, fn() { notice_pill_count_words.then(ui::text_style(color=ink(), tabular=true)) }, loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
+  }, loc="src/controls/chat_notice_pill_node.pion@ui")
+  |> ignore
 }
 
 ///|
@@ -176,7 +188,7 @@ pub fn notice_end_layout(v : view::View, width : Double, short : String, count :
 /// the foot of their first line where `md_led` says they are Markdown (its line at the notice's leading, at the
 /// system's size of words). The node.
 
-pub fn notice_pill_node(parent : view::View, label : () -> String, open : () -> Bool, failed : () -> Bool, count : () -> Int, press : () -> Unit, words : (view::View) -> Unit, md_led? : () -> Bool, end? : (view::View, () -> Double) -> Unit, end_below? : () -> Bool, detailed? : () -> Bool, detail? : (view::View) -> Unit, loc~ : String = "") -> view::View {
+pub fn notice_pill_node(parent : view::View, label : () -> String, open : () -> Bool, failed : () -> Bool, count : () -> Int, press : () -> Unit, words : (view::View) -> Unit, md_led? : () -> Bool, meta? : (view::View, () -> Double) -> Unit, end? : (view::View, () -> Double) -> Unit, end_below? : () -> Bool, detailed? : () -> Bool, detail? : (view::View) -> Unit, loc~ : String = "") -> view::View {
   let md_led = match md_led { Some(v) => v, None => fn() { false } }
   let end = match end { Some(v) => v, None => fn(_, _) { } }
   let below = match end_below { Some(v) => v, None => fn() { false } }
@@ -227,6 +239,9 @@ pub fn notice_pill_node(parent : view::View, label : () -> String, open : () -> 
         style_node(n, fn() { notice_pill_count_room().then(ui::style(min_h=.Fixed(strut()))) }, in_row=true, loc="src/controls/chat_notice_pill_node.pion@ui")
         words_node(n, fn() { "×\{count()}" }, fn() { notice_pill_count_words.then(ui::text_style(color=ink())) }, loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
       }, loc="src/controls/chat_notice_pill_node.pion@ui")
+      if meta is Some(put_meta) {
+        put_meta(line, strut)
+      }
       if end_below is Some(_) {
         line.show(fn() { !below() }, along_row=true, fn(e) {
           style_node(e, fn() { notice_pill_end() }, in_row=true, loc="src/controls/chat_notice_pill_node.pion@ui")

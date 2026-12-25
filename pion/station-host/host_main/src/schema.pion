@@ -1,8 +1,10 @@
 import "base_codec"
 import "builders_core"
+import "host_devices"
 import "host_sessions"
 import "host_shim"
 import "host_upkeep"
+import "host_vault"
 import "nodepath"
 import "sql_db"
 import "station_store"
@@ -224,6 +226,17 @@ fn schema_busy_delay(attempt : Int, slice : Int, spent_us : Int64, left_us : Int
   Some(if delay < left { delay } else { left })
 }
 
+// The tables the actors keep of their own, made in a new store before any of them opens it: one made once other
+// connections are open has each of them read the whole schema again. Best effort: each actor makes what its table lacks.
+fn install_actor_tables(db : sql_db::Db) -> Unit {
+  let _ = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+    match t.exec(host_devices::store_ddl()) { Ok(_) => (); Err(e) => return Err(e.message) }
+    match host_upkeep::open_handed(t) { Ok(_) => (); Err(e) => return Err(e.message) }
+    match host_vault::ensure_vault_use_index_schema(t) { Ok(_) => (); Err(e) => return Err(e.message) }
+    host_sessions::install_start_schema(t)
+  }, fn(e : sql_db::SqlError) -> String { e.message })
+}
+
 // A current station can still have a backfill holding a write transaction
 // when the next process starts, or an exiting child (e.g. replica-export)
 // finishing a WAL-close checkpoint with a transient exclusive lock.
@@ -239,6 +252,7 @@ fn open_schema_db_detail(
   startup_busy_budget_ms~ : Int = SCHEMA_STARTUP_BUSY_BUDGET_MS,
   no_ckpt_on_close~ : Bool = false,
   on_busy_wait~ : () -> Unit = fn() -> Unit { () },
+  on_fresh~ : (sql_db::Db) -> Unit = fn(_db : sql_db::Db) -> Unit { () },
   on_schema_phase~ : () -> Unit = fn() -> Unit { () },
 ) -> Result[(Option[String], Bool), String] {
   let data_dir = if path.ends_with("/stillfail.db") {
@@ -466,6 +480,7 @@ fn open_schema_db_detail(
       // Existing DBs (>= SCHEMA_VERSION) skip this so hot handovers never contend for a write lock here.
       let _ = station_store::install_session_counts(db)
       let _ = station_store::install_widget_sources(db)
+      on_fresh(db)
     }
   }
   // Idempotently merge any historical split Feishu threads (fast read-only check when no splits exist).
@@ -519,7 +534,7 @@ fn open_schema(
       host_upkeep::station_log_warn(w, "station", "open schema waiting on database lock", [])
     }
     on_busy_wait()
-  }, on_schema_phase=on_schema_phase) {
+  }, on_schema_phase=on_schema_phase, on_fresh=install_actor_tables) {
     Ok(v) => v
     Err(e) => return Err(e)
   }

@@ -19,6 +19,7 @@ struct KeptState {
   network_floors : form::OrderedMap[form::OrderedMap[Int64]]
   device_settings_floors : form::OrderedMap[form::OrderedMap[form::OrderedMap[Int64]]]
   device_floors : form::OrderedMap[form::OrderedMap[form::OrderedMap[Int64]]]
+  mut rev_seq : Int64
 }
 
 fn empty_kept() -> KeptState {
@@ -38,6 +39,7 @@ fn empty_kept() -> KeptState {
     network_floors: form::OrderedMap::new(),
     device_settings_floors: form::OrderedMap::new(),
     device_floors: form::OrderedMap::new(),
+    rev_seq: 0L,
   }
 }
 
@@ -330,6 +332,7 @@ fn serialize_kept(k : KeptState) -> String {
     ("networkFloors", om2_to_json(k.network_floors, num_fn, true)),
     ("deviceSettingsFloors", om3_i64_to_json(k.device_settings_floors)),
     ("deviceFloors", om3_i64_to_json(k.device_floors)),
+    ("revSeq", form::Json::Num(k.rev_seq.to_double())),
   ]))
 }
 
@@ -708,6 +711,13 @@ fn parse_kept_strict(text : String, lc : lock::Crypto) -> Result[KeptState, Stri
   match parse_3level_floors(root, "deviceFloors", fn(ws, p, d, n) { record_device_floor(out, ws, p, d, n) }) {
     Ok(_) => ()
     Err(e) => return Err(e)
+  }
+  match form::json_obj_get(root, "revSeq") {
+    None => ()
+    Some(rv) => match parse_safe_int(rv, true) {
+      Some(n) => out.rev_seq = n
+      None => return Err("corrupt rig grants field `revSeq`: expected non-negative integer")
+    }
   }
   Ok(out)
 }

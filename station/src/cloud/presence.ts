@@ -294,6 +294,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
     let unlisten = () => {};
     let unlistenWays = () => {};
     let unlistenPerson = () => {};
+    let releasePresenceHooks = () => {};
     let notKept: (error: unknown) => void = () => {};
     const personRetries = new PersonLockRetries(after);
     try {
@@ -310,6 +311,18 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
       let held = false;
       const send = (frame: unknown) => socket.send(JSON.stringify(frame));
       const open = () => socket.readyState === WebSocket.OPEN;
+      const sendIfOpen = (frame: unknown): boolean => {
+        if (!open()) return false;
+        send(frame);
+        return true;
+      };
+      releasePresenceHooks = () => {
+        if (s.presenceSend === sendIfOpen) {
+          s.presenceSend = null;
+          s.rigRevokeSender?.onClose();
+          s.rigRevokeReceiver?.onClose();
+        }
+      };
       const { tell, askPending } = planeTeller(s, send, open);
       // The workspaces' ways, to still.fail's cloud alone (Comma's plane keeps none: provider.ts).
       const tellWays = plane.provider === "stillfail" ? waysTeller(s, waysOf(s), send, open) : () => {};
@@ -375,6 +388,9 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
         log.info("presence", `online at ${plane.name}`);
         tellWays();
         if (plane.provider === "stillfail") {
+          s.presenceSend = sendIfOpen;
+          s.rigRevokeSender?.onOpen(sendIfOpen);
+          s.rigRevokeReceiver?.onOpen(sendIfOpen);
           const chains = personChainsOf(s);
           const syncedRoots = new Set<string>();
           let reconciling = false;
@@ -462,7 +478,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
         else if (body?.type === "org_rpc") orgRpc(s, plane, socket, body);
         else {
           try {
-            applyFrame(s, body, (frame) => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify(frame)), personOpts, track);
+            applyFrame(s, body, sendIfOpen, personOpts, track);
           } catch (error) {
             notKept(error);
           }
@@ -474,6 +490,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
         unlistenWays();
         unlistenPerson();
         personRetries.clear();
+        releasePresenceHooks();
         if (originChanged) {
           resume(Effect.succeed({ why: "cloud origin changed", code: null, held: true, reconnectNow: true }));
           return;
@@ -489,6 +506,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
         unlistenWays();
         unlistenPerson();
         personRetries.clear();
+        releasePresenceHooks();
         socket.removeAllListeners();
         socket.on("error", () => {});
         if (regional || socket.readyState !== WebSocket.OPEN) socket.terminate();
@@ -501,6 +519,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
       unlistenWays();
       unlistenPerson();
       personRetries.clear();
+      releasePresenceHooks();
       if (created) {
         created.removeAllListeners();
         created.on("error", () => {});
@@ -960,6 +979,10 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown,
     s.membershipToken = { token: body.token, expiresAt: body.expires_at };
     // (told as each new one comes: its pools hear it before the one they hold ends, share/pool.ts `heard`)
     if (had?.token !== body.token) s.onMembership?.();
+  } else if (body?.type === "rig_revoke.put.ack" && s.provider() === "stillfail") {
+    s.rigRevokeSender?.onAck(body);
+  } else if ((body?.type === "rig_revoke" || body?.type === "rig_revoke.batch") && s.provider() === "stillfail") {
+    s.rigRevokeReceiver?.onFrame(body, (frame) => send(frame) !== false);
   }
 }
 

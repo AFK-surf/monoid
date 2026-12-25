@@ -19,6 +19,8 @@ let HELD_TOLD_EVERY_MS : Int64 = 60000L
 let HELD_WINDOW_MOST : Int = 8
 /// The steps of the worst turn said, the longest first (the rest summed as `rest`).
 let HELD_STEPS_MOST : Int = 5
+/// The most bytes said of what a slow turn was seen stopped in (`core_turn_watch.h` `CTW_SAID_MAX`).
+let HELD_SEEN_MAX : Int64 = 512L
 
 /// The bands of `core.fg`'s counts, by the µs a turn held the core: under 2, 4, 8, 16, 32, 64 and 100 ms, and the rest.
 let FG_BUCKETS_US : Array[Int64] = [2000L, 4000L, 8000L, 16000L, 32000L, 64000L, 100000L]
@@ -64,6 +66,8 @@ struct HeldTurns {
   /// does not tell a stopped process from one whose threads all waited. Time suspended means the machine slept
   /// meanwhile (`held_ms` leaves that time out).
   mut worst_process : (Option[Int64], Option[Int64])
+  /// What the worst turn was seen stopped in (`turn_seen`; empty where nothing was seen).
+  mut worst_seen : String
   /// The two readings as a turn began (-1 where unknown or not reporting).
   mut process_from : (Int64, Int64)
   mut faults_from : Int64
@@ -99,7 +103,7 @@ fn HeldTurns::new() -> HeldTurns {
   HeldTurns::{
     rounds: 0, ms: 0L, worst_ms: 0L, worst_holder: "", worst_wal: None, worst_dirty: 0L, worst_top: base_codec::json_arr([]), worst_steps: base_codec::json_arr([]),
     worst_asked: 0L, worst_asked_us: 0L, worst_sqlite_us: None, worst_cache_miss: None, worst_cpu_us: None, rounds_cpu_us: 0L, rounds_cpu_known: true,
-    sent_at: None, asked_from: 0L, asked_us_from: 0L, cpu_us_from: -1L, worst_ctx: (false, None), worst_faults: None, worst_sched_wait_us: None, worst_nice: None, worst_process: (None, None), process_from: (-1L, -1L), faults_from: -1L, sched_wait_us_from: -1L, shown: (0, 0L), turn_from: (false, -1L), fg_seq: 0, fg_sub_by: Map::new(), fg_call_by: Map::new(), fg_sub_n: 0, fg_sub_over_16: 0, fg_sub_max_us: 0L,
+    sent_at: None, asked_from: 0L, asked_us_from: 0L, cpu_us_from: -1L, worst_ctx: (false, None), worst_faults: None, worst_sched_wait_us: None, worst_nice: None, worst_process: (None, None), worst_seen: "", process_from: (-1L, -1L), faults_from: -1L, sched_wait_us_from: -1L, shown: (0, 0L), turn_from: (false, -1L), fg_seq: 0, fg_sub_by: Map::new(), fg_call_by: Map::new(), fg_sub_n: 0, fg_sub_over_16: 0, fg_sub_max_us: 0L,
     fg_sub_over16_by: Map::new(), fg_sub_worst_detail: None, fg_sub_worst: "", fg_sub_buckets: Array::make(FG_BUCKETS, 0), fg_call_n: 0, fg_call_over_16: 0, fg_call_max_us: 0L,
     fg_call_over16_by: Map::new(), fg_call_worst_detail: None, fg_call_worst: "", fg_call_buckets: Array::make(FG_BUCKETS, 0), fg_sent_at: None, unreported: false,
   }
@@ -127,6 +131,7 @@ fn HeldTurns::held_anew(self : HeldTurns) -> Unit {
   self.worst_sched_wait_us = None
   self.worst_nice = None
   self.worst_process = (None, None)
+  self.worst_seen = ""
   self.shown = (0, 0L)
 }
 
@@ -188,6 +193,20 @@ fn held_begin(sess : RuntimeSession) -> Unit {
   h.faults_from = if t.mark == "" { -1L } else { pion_core_thread_faults() }
   h.sched_wait_us_from = if t.mark == "" { -1L } else { pion_core_thread_sched_wait_us() }
   h.process_from = if t.mark == "" { (-1L, -1L) } else { (pion_core_process_cpu_us(), pion_core_asleep_us()) }
+  if t.mark != "" { pion_core_turn_begin() }
+}
+
+/// What the turn that just ended was seen stopped in, as JSON (Android's alone, `core_turn_watch.h`): when it was
+/// looked at (`at`, ms from its start), the thread's state at each look (`st`), how late the looks came (`late`), and of
+/// the look that found it stopped the longest, how long that went on (`lag`), the system call (`sys`, -1 for none: a
+/// page fault) and what the kernel says it waited in (`wchan`), its innermost frames (`pc`); then the two threads that
+/// ran most over `win` ms (`top`). Empty where nothing was seen.
+fn turn_seen() -> String {
+  let buf = ptr_alloc(HELD_SEEN_MAX)
+  if ptr_is_null(buf) { return "" }
+  let said = ptr_to_string(buf, pion_core_turn_seen(buf, HELD_SEEN_MAX))
+  ptr_free(buf)
+  said
 }
 
 /// The voluntary and involuntary switches between two `pion_core_thread_csw` readings (31 bits each, wrapping).
@@ -353,6 +372,7 @@ fn fg_detail(cpu_from : Int64, cpu_now : Int64, sql_us : Int64, sql_n : Int64, s
 /// a wake): counted when it held the core `HELD_MS` or more, its holder named and the statements of the most steps in it
 /// asked of the shell then. A new foreground maximum also asks at 16 ms.
 fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int64, wake : Bool = false) -> Unit {
+  pion_core_turn_end()
   let h = sess.held
   let cpu_from = h.cpu_us_from
   h.cpu_us_from = -1L
@@ -381,6 +401,7 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
     if ms >= HELD_MS && asleep_from >= 0L { asleep_delta(asleep_from, pion_core_asleep_us()) } else { None },
   )
   let nice_end = if ms >= HELD_MS { nice_known(pion_core_thread_nice()) } else { None }
+  let seen = if ms >= HELD_MS && ms > h.worst_ms { turn_seen() } else { "" }
   let snapshot = if ms >= HELD_MS && ms > h.worst_ms { Some(sql::turn_top(sess.sh, ms)) } else { None }
   if !wake {
     match raw {
@@ -422,7 +443,7 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
   let (shown, csw) = (shown_from || sess.core.attend_shown(), csw_delta(csw_from, csw_end))
   let faults = csw_delta(faults_from, faults_end)
   let sched_wait_us = sched_wait_delta(sched_wait_from, sched_wait_end)
-  match held_count(h, sess.sh, ms, holder, turn=Some(turn), cpu_us=cpu_us, db=Some(sess.core.db), snapshot=snapshot, shown=shown, csw=csw, faults=faults, sched_wait_us=sched_wait_us, nice=nice_end, process=process) {
+  match held_count(h, sess.sh, ms, holder, turn=Some(turn), cpu_us=cpu_us, db=Some(sess.core.db), snapshot=snapshot, shown=shown, csw=csw, faults=faults, sched_wait_us=sched_wait_us, nice=nice_end, process=process, seen=seen) {
     Some(attrs) => {
       let dev = slot_dev(sess)
       let cores : Array[sync::ClientCore] = [dev.core]
@@ -458,6 +479,7 @@ fn held_count(
   sched_wait_us : Option[Int64] = None,
   nice : Option[Int] = None,
   process : (Option[Int64], Option[Int64]) = (None, None),
+  seen : String = "",
 ) -> Option[Array[(String, base_codec::Json)]] {
   h.rounds += 1
   h.ms += ms
@@ -474,6 +496,7 @@ fn held_count(
     h.worst_sched_wait_us = sched_wait_us
     h.worst_nice = nice
     h.worst_process = process
+    h.worst_seen = seen
     h.worst_cpu_us = cpu_us
     h.worst_wal = None
     h.worst_dirty = match db { Some(d) => d.wal_dirty_writes(); None => 0L }
@@ -549,6 +572,9 @@ fn held_count(
   }
   if h.worst_process.1 is Some(us) {
     attrs.push(("stillfail.offcpu.asleep_ms", base_codec::json_int64((us + 500L) / 1000L)))
+  }
+  if h.worst_seen != "" {
+    attrs.push(("stillfail.offcpu.seen", base_codec::json_str(h.worst_seen)))
   }
   if base_codec::json_get(meter_j, "writeTop") is Some(base_codec::Json::Arr(items)) && items.length() > 0 {
     let wt = held_entries(base_codec::json_arr(items), 4, writes=true)

@@ -575,7 +575,7 @@ fn CloudArchive::compact_due(self : CloudArchive, db : sql_db::Db, now : Int64) 
 fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Result[CloudUpkeepResult, String] {
   let done = CloudUpkeepResult::{ sealed: 0, evicted: 0, returned: 0 }
   if let Err(e) = self.during("recover",fn() { self.recover_receipts(db) }) { (self.cfg.log_warn)("Archive recovery failed: "+e) }
-  match self.during("deletes",fn() { self.drain_delete_queue(db,recovered=true) }) {
+  match self.during("deletes",fn() { self.drain_delete_queue(db,recovered=true,try_only=true) }) {
     Ok(_) => ()
     Err(e) => (self.cfg.log_warn)("cloud-archive: drain_delete_queue failed: " + e)
   }
@@ -636,6 +636,9 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
     Some(at) => evict_every > 0L && now >= at && now - at < evict_every
     None => false
   }
+  // (the rounds held back passed over what was due to go: once they may go again, look from the start)
+  if self.last_evict_held && !evict_held { self.cursor = None }
+  self.last_evict_held = evict_held
   while more && checked < check_most {
     let page = catalog_sql(station_store::cloud_archived_sessions(db,self.cursor,through,limit=64))?
     if page.length()==0 { self.cursor=None; break }

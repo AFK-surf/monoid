@@ -125,10 +125,10 @@ fn snapshot_silent_waiting(owner : TurnOwner) -> Map[String, Bool] {
   out
 }
 
-fn net_words(w_opt : Option[World], data : String, key : String) -> String {
+fn net_words(w_opt : Option[World], data : String, key : String, args~ : Array[(String, String)] = []) -> String {
   match w_opt {
-    Some(w) => host_upkeep::config_lang(w, data).tr(key, [])
-    None => station_ops::tr_with_product(station_ops::lang_of(None), station_ops::stillfail_product(), key, [])
+    Some(w) => host_upkeep::config_lang(w, data).tr(key, args)
+    None => station_ops::tr_with_product(station_ops::lang_of(None), station_ops::stillfail_product(), key, args)
   }
 }
 
@@ -137,9 +137,11 @@ fn net_seconds(secs : Double) -> Int64 {
 }
 
 // Retries bind to the same notice as a regular failed turn, even across thread chatter.
-fn net_tell(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_ms : Int64, notice~ : String = "station.notice.networkRetrying") -> Unit {
-  let said = "⚠️ " + net_words(w_opt, owner.data, notice)
-  let code = station_store::EntryNotice::coded(station_ops::notice_code(notice, failed=true))
+fn net_tell(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_ms : Int64, notice~ : String = "station.notice.networkRetrying", args~ : Array[(String, String)] = []) -> Unit {
+  let said = "⚠️ " + net_words(w_opt, owner.data, notice, args=args)
+  let code_args : Array[(String, base_codec::Json)] = []
+  for a in args { code_args.push((a.0, base_codec::json_str(a.1))) }
+  let code = station_store::EntryNotice::coded(station_ops::notice_code(notice, args=code_args, failed=true))
   let row = match db.first("SELECT kind,thread FROM turns WHERE id=?1 AND session_key=?2",[base_codec::json_str(turn),base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     _ => return

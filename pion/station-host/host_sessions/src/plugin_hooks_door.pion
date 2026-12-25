@@ -162,7 +162,7 @@ fn hook_text(db : sql_db::Db, sql : String, args : Array[base_codec::Json], col 
 // again), and the chat's workspace; a chat of none is the `home`'s only while that is the home `e` was written under.
 // None: nothing to tell (no chat of this station's, a state that is none, a service started again, the home changed).
 fn hook_found(data : String, e0 : host_plugins::HookEvent, home : String) -> Option[(host_plugins::HookEvent, String, Option[String])] {
-  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=1000) {
+  let db = match sql_db::Db::attach_brief(data + "/stillfail.db", wait_ms=1000) {
     Ok(db) => db
     Err(_) => return None
   }

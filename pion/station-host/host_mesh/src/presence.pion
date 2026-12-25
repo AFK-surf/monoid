@@ -44,6 +44,7 @@ pub enum PlaneMessage {
   Watch(Reply)
   WatchRostersLatch(RosterLatch)
   WatchMemberAuthority(RosterLatch)
+  WatchSlots(RosterLatch)
   WatchSaid(PlaneSaidLatch)
   Forward(String,Reply)
   Members(MemberQueue,Int64)
@@ -110,6 +111,9 @@ pub enum PlaneMessage {
   DeviceAdmitDone(Int,Int64,String)
   // What waited for a rig (workspace, rig) was tried (rig_gate.pion).
   RigTried(String,String,Int64)
+  // Cloud revocation mailbox WebSocket bridge (rig_revoke_plane.pion).
+  SendCloudFrame(String)
+  SetRigRevokeSink(RigRevokeSink)
   ProbeWake
 }
 
@@ -724,6 +728,7 @@ fn Plane::disconnect(self : Plane,code : Option[Int],why : String,now : Int64,se
   self.tools.ws_gen = self.tools.ws_gen + 1L
   self.synced_person_roots=Map::new()
   self.person_lock_retries.clear()
+  self.emit_rig_revoke_event(RigRevokePlaneEvent::CloudClosed)
   self.next=match phase { BackingOff(delay) => now+delay; _ => now+station_cloud::BACKOFF_MAX_MS }
   if phase is station_cloud::PresencePhase::Removed {
     self.client.clear_roster_grace()
@@ -830,6 +835,7 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
           let asks = station_cloud::person_lock_asks_all(self.client.store, secs.to_double())
           for f in asks { self.queued.push(base_codec::json_stringify(f)) }
           if asks.length() > 0 { self.send_next(id) }
+          self.emit_rig_revoke_event(RigRevokePlaneEvent::CloudOpened)
         }
         self.next=now+station_cloud::PING_MS
         self.reading=self.call("ws.next",socket_arg(id))
@@ -868,6 +874,18 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
               self.rosters_changed()
             }
           }
+          None => ()
+        }
+        match applied.rig_revoke_ack {
+          Some(j) => self.emit_rig_revoke_event(RigRevokePlaneEvent::Ack(base_codec::json_stringify(j)))
+          None => ()
+        }
+        match applied.rig_revoke_push {
+          Some(j) => self.emit_rig_revoke_event(RigRevokePlaneEvent::Push(base_codec::json_stringify(j)))
+          None => ()
+        }
+        match applied.rig_revoke_batch {
+          Some(j) => self.emit_rig_revoke_event(RigRevokePlaneEvent::Batch(base_codec::json_stringify(j)))
           None => ()
         }
         match applied.person_wakeup_sub {
@@ -1078,6 +1096,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     p.tools_alpn_tick(now)
     p.relay_look(now); p.storms_tick(now)
     p.roster_grace_tick(now)
+    p.rtt_tick(now)
     p.tick(now,secs)
     p.hub_tick(clock_ms(),secs)
     p.rescue_tick(now,secs)
@@ -1145,6 +1164,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   p.members.tool_asks.clear()
   p.local_stop()
   p.net.bus.fail_all_pending("station mesh stopped"); p.pool_close_all("station stopping"); for local in p.forwards.by_local.keys() { p.shut(local) }
+  match p.mesh_ops.rig_revoke_sink { Some(sink) => sink.close(); None => () }
   let closing=if p.net.endpoint>=0L { p.issue(mesh_door::direct_iroh_close(p.net.endpoint)) } else { 0L }
   p.cancel_cloud_dials()
   match p.client.ws_handle { Some(id) => { let _=p.call("ws.close",socket_arg(id)) }; None => () }

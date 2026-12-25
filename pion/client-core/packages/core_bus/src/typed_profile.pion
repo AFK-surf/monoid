@@ -227,6 +227,14 @@ pub struct TypedProfileQuota {
   pub resets : Option[ImmArray[TypedQuotaReset]]
   pub machines : Option[ImmArray[TypedProfileMachine]]
   pub time : Option[ImmArray[TypedAgoEntry]]
+  pub last : Option[TypedQuotaLast]
+}
+
+/// What was last read of an allowance that cannot be read now, and how long ago.
+#derive(Eq)
+pub struct TypedQuotaLast {
+  pub ago : String
+  pub windows : ImmArray[TypedPickQuotaWindow]
 }
 
 #derive(Eq)
@@ -849,6 +857,13 @@ fn tp_profile_machines_of(v : Option[base_codec::Json]) -> Option[ImmArray[Typed
   }
 }
 
+fn tp_quota_last_of(v : Option[base_codec::Json]) -> Option[TypedQuotaLast] {
+  if !bis_obj(v) { return None }
+  let windows : Array[TypedPickQuotaWindow] = []
+  for row in bitems(v, "windows") { if tc_opt_i64(Some(row), "left") is Some(_) { windows.push(tp_pick_quota_window_of(row)) } }
+  Some(TypedQuotaLast::{ ago: btext(v, "ago"), windows: windows.take_imm() })
+}
+
 fn tp_profile_quota_of(v : Option[base_codec::Json]) -> Option[TypedProfileQuota] {
   if !bis_obj(v) { return None }
   let rows = bitems(v, "windows")
@@ -864,6 +879,7 @@ fn tp_profile_quota_of(v : Option[base_codec::Json]) -> Option[TypedProfileQuota
     resets: tp_quota_resets_of(v),
     machines: tp_profile_machines_of(v),
     time: tp_opt_agos(v, "time"),
+    last: tp_quota_last_of(bfield(v, "last")),
   })
 }
 
