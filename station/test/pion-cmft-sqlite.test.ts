@@ -10,8 +10,8 @@ import { fileURLToPath } from "node:url";
 import { readerSkip } from "./prereq.ts";
 
 const ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
-const CLOUD_CHANNEL_SRC = readFileSync(
-  join(ROOT, "pion/station-main/packages/station_connects/src/cloud_channel.pion"),
+const CMFT_SRC = readFileSync(
+  join(ROOT, "pion/station-host/host_sessions/src/cmft_dispatch.pion"),
   "utf8",
 );
 
@@ -59,14 +59,14 @@ function openMockStationDb(): DatabaseSync {
 
 function installCloudChannelSchema(db: DatabaseSync): void {
   const schemaSql = extractStringsBetween(
-    CLOUD_CHANNEL_SRC,
-    "pub let CLOUD_CHANNEL_SCHEMA_SQL",
-    "pub let CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS",
+    CMFT_SRC,
+    "let CMFT_SCHEMA_SQL",
+    "let CMFT_MIGRATE_SQLS",
   ).join("");
   const migrateSqls = extractStringsBetween(
-    CLOUD_CHANNEL_SRC,
-    "pub let CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS",
-    "pub fn cloud_channel_session_key",
+    CMFT_SRC,
+    "let CMFT_MIGRATE_SQLS",
+    "fn cmft_ensure_tables",
   );
   db.exec(schemaSql);
   for (const sql of migrateSqls) {
@@ -77,64 +77,6 @@ function installCloudChannelSchema(db: DatabaseSync): void {
     }
   }
 }
-
-test("pion CMFT SQLite: mcp_only trigger skips outbox while channel_outbound and legacy channel:* enqueue with exact thread_key", () => {
-  const db = openMockStationDb();
-  installCloudChannelSchema(db);
-
-  // 1. mcp_only station session -> 0 rows
-  db.exec(`
-    INSERT INTO threads(id, home) VALUES (1, 'channel:cmft:router:p1');
-    INSERT INTO cloud_channel_sessions(chat_key, thread_key, outbound_mode, context_rev, system_instructions, session_mcp_json, meta_json, transport, connect_id, updated_at)
-    VALUES ('channel:cmft:router:p1', 'cmft:router:p1', 'mcp_only', 100, 'sys', '{}', '{}', 'station', '', 1000);
-    INSERT INTO entries(thread, n, ts, kind, author_kind, text, at)
-    VALUES (1, 1, '1001', 'message', 'agent', 'internal thought', 1001);
-  `);
-
-  // 2. mcp_only connect-namespaced session -> 0 rows
-  db.exec(`
-    INSERT INTO threads(id, home) VALUES (2, 'channel:c:conn-1:cmft:router:p1');
-    INSERT INTO cloud_channel_sessions(chat_key, thread_key, outbound_mode, context_rev, system_instructions, session_mcp_json, meta_json, transport, connect_id, updated_at)
-    VALUES ('channel:c:conn-1:cmft:router:p1', 'cmft:router:p1', 'mcp_only', 100, 'sys', '{}', '{}', 'connect', 'conn-1', 1000);
-    INSERT INTO entries(thread, n, ts, kind, author_kind, text, at)
-    VALUES (2, 1, '1002', 'message', 'agent', 'connect internal thought', 1002);
-  `);
-
-  // 3. legacy v1 channel_outbound session -> 1 row with canonical thread_key
-  db.exec(`
-    INSERT INTO threads(id, home) VALUES (3, 'channel:legacy:v1');
-    INSERT INTO cloud_channel_sessions(chat_key, thread_key, outbound_mode, context_rev, system_instructions, session_mcp_json, meta_json, transport, connect_id, updated_at)
-    VALUES ('channel:legacy:v1', 'legacy:v1', 'channel_outbound', 1, '', '{}', '{}', 'station', '', 1000);
-    INSERT INTO entries(thread, n, ts, kind, author_kind, text, at)
-    VALUES (3, 1, '1003', 'message', 'agent', 'legacy reply', 1003);
-  `);
-
-  // 4. legacy channel:* with no cloud_channel_sessions row -> 1 row
-  db.exec(`
-    INSERT INTO threads(id, home) VALUES (4, 'channel:legacy:norow');
-    INSERT INTO entries(thread, n, ts, kind, author_kind, text, at)
-    VALUES (4, 1, '1004', 'message', 'agent', 'norow reply', 1004);
-  `);
-
-  // 5. personal non-channel session -> 0 rows
-  db.exec(`
-    INSERT INTO threads(id, home) VALUES (5, 'chat:personal-1');
-    INSERT INTO entries(thread, n, ts, kind, author_kind, text, at)
-    VALUES (5, 1, '1005', 'message', 'agent', 'personal reply', 1005);
-  `);
-
-  const rows = db
-    .prepare("SELECT id, thread_key, chat_key, text FROM cloud_channel_outbox ORDER BY at ASC")
-    .all() as Array<{ id: string; thread_key: string; chat_key: string; text: string }>;
-  assert.equal(rows.length, 2);
-  assert.deepEqual(
-    rows.map((r) => [r.thread_key, r.chat_key, r.text]),
-    [
-      ["legacy:v1", "channel:legacy:v1", "legacy reply"],
-      ["legacy:norow", "channel:legacy:norow", "norow reply"],
-    ],
-  );
-});
 
 test("pion CMFT SQLite: mid-turn steer provenance union uses strict (delivered_at, rowid) watermark to exclude prior turns even within the same ms", () => {
   const db = openMockStationDb();

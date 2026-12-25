@@ -38,9 +38,9 @@ let HANDOFF_CHAT_LETTERS_FLAG : String = "sessionChatHandoffLetters"
 /// (`reason` "model_change") or refuses it: one from before would take it and drop some of them.
 let HANDOFF_CHAT_MODEL_FLAG : String = "sessionChatHandoffModel"
 /// The tables whose rows of a native chat go as pages (`handoff_chat_export_pages_ro`), each put in by its target
-/// (`handoff_chat_insert_row_in_tx`). Its target makes `HANDOFF_CHAT_MADE_TABLES`' rows of it from the prepare and
-/// activate requests. Every other table of the store stays where it is, each for a reason
-/// station/test/handoff-chat-tables.test.ts gives, which fails on a table none of the three names.
+/// (`handoff_chat_insert_row_in_tx`). station/test/handoff-chat-tables.test.ts names the tables whose rows its target
+/// makes of the prepare and activate requests, and those that stay where they are, each for a reason: it fails on a
+/// table none of the three names.
 let HANDOFF_CHAT_ROW_TABLES : Array[String] = [
   "entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes", "reads", "hidden_chats", "shown_chats",
   "muted_chats", "thread_mentions", "kept_chats", "dismissed", "pins", "deliveries", "letter_deliveries", "opened_chats",
