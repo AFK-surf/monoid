@@ -1,6 +1,7 @@
 // Member-facing native chat cross-station switch, unlock auto-handoff, batch switch,
 // and read-lane switchable chat listing (`POST /sessions/:key/handoff`, `POST /sessions/unlock-auto`,
 // `POST /sessions/handoff-batch`, `GET /switchable-chats`).
+import "account_rules"
 import "base_codec"
 import "host_http"
 import "host_mesh"
@@ -52,15 +53,10 @@ fn switch_json_bool(j : base_codec::Json, key : String, default_val : Bool) -> B
 }
 
 fn switch_detail_is_stuck(outcome : String, detail : String) -> (Bool, String) {
-  if outcome != "failed" { return (false, "") }
-  let low = station_common::ascii_lower(detail.trim())
-  if low.starts_with("rate_limit:") { return (true, "rate_limit") }
-  if low.starts_with("limit:") { return (true, "limit") }
-  if low.starts_with("auth:") { return (true, "auth") }
-  if low.starts_with("other: session profile disabled") { return (true, "profile_disabled") }
-  if low.starts_with("other: unknown session profile") { return (true, "profile_unknown") }
-  if low.starts_with("other: no usable profile") { return (true, "no_usable_profile") }
-  (false, "")
+  match account_rules::stuck_reason(outcome, detail) {
+    Some(reason) => (true, reason)
+    None => (false, "")
+  }
 }
 
 fn switch_load_session_auto_map(db : sql_db::Db) -> Map[String, Bool] {

@@ -1,0 +1,184 @@
+import "base_codec"
+
+fn account_rules_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic("account_rules: " + what) }
+}
+
+fn ar_parse(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("account_rules test json: " + e)
+  }
+}
+
+fn ar_raw_quota(p : base_codec::Json) -> base_codec::Json {
+  base_codec::json_get(p, "quota").unwrap_or(base_codec::Json::Null)
+}
+
+fn ar_no_refuse(_p : base_codec::Json, _m : String) -> Bool {
+  false
+}
+
+test "stuck_reason classifies all six prefixes and rejects non-failed outcomes" {
+  account_rules_must(stuck_reason("completed", "rate_limit: 429") == None, "completed ignored")
+  account_rules_must(stuck_reason("failed", "  RATE_LIMIT: too fast") == Some("rate_limit"), "rate_limit case-insensitive")
+  account_rules_must(stuck_reason("failed", "Limit: weekly cap") == Some("limit"), "limit")
+  account_rules_must(stuck_reason("failed", "AUTH: expired token") == Some("auth"), "auth")
+  account_rules_must(stuck_reason("failed", "other: session profile disabled by admin") == Some("profile_disabled"), "profile_disabled")
+  account_rules_must(stuck_reason("failed", "Other: unknown session profile p9") == Some("profile_unknown"), "profile_unknown")
+  account_rules_must(stuck_reason("failed", "other: no usable profile available") == Some("no_usable_profile"), "no_usable_profile")
+  account_rules_must(stuck_reason("failed", "other: transient network error") == None, "unrelated error")
+  account_rules_must(stuck_reason("failed", "rate_limit no colon") == None, "colon required")
+}
+
+test "is_native_connect accepts only chat, stillfail, and ember" {
+  account_rules_must(is_native_connect("chat"), "chat")
+  account_rules_must(is_native_connect("stillfail"), "stillfail")
+  account_rules_must(is_native_connect("ember"), "ember")
+  account_rules_must(!is_native_connect("slack"), "slack")
+  account_rules_must(!is_native_connect("feishu"), "feishu")
+  account_rules_must(!is_native_connect(""), "empty")
+}
+
+test "parse_positive_credit_balance validates decimal amounts" {
+  account_rules_must(parse_positive_credit_balance("1.5"), "1.5")
+  account_rules_must(parse_positive_credit_balance(" $ 1.50 "), "$ 1.50")
+  account_rules_must(parse_positive_credit_balance(".5"), ".5")
+  account_rules_must(parse_positive_credit_balance("60822.8163200000"), "large decimal")
+  account_rules_must(!parse_positive_credit_balance(""), "empty")
+  account_rules_must(!parse_positive_credit_balance("$"), "dollar only")
+  account_rules_must(!parse_positive_credit_balance("0"), "zero")
+  account_rules_must(!parse_positive_credit_balance("$0.00"), "dollar zero")
+  account_rules_must(!parse_positive_credit_balance("5 / 300"), "slash ratio rejected")
+  account_rules_must(!parse_positive_credit_balance("1.2.3"), "multi dot rejected")
+  account_rules_must(!parse_positive_credit_balance("-1.5"), "negative rejected")
+  account_rules_must(!parse_positive_credit_balance("1e5"), "exponent rejected")
+  account_rules_must(!parse_positive_credit_balance("1,000"), "comma rejected")
+  account_rules_must(!parse_positive_credit_balance("abc"), "letters rejected")
+}
+
+test "overage_credits_json accepts string and positive finite numeric balance" {
+  account_rules_must(
+    overage_credits_json(ar_parse("{\"state\":\"ok\",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"$12.50\"}}")),
+    "string balance",
+  )
+  account_rules_must(
+    overage_credits_json(ar_parse("{\"state\":\"ok\",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":12.5}}")),
+    "numeric balance",
+  )
+  account_rules_must(
+    !overage_credits_json(ar_parse("{\"state\":\"ok\",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":0}}")),
+    "zero numeric balance",
+  )
+  account_rules_must(
+    !overage_credits_json(ar_parse("{\"state\":\"ok\",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":-5}}")),
+    "negative numeric balance",
+  )
+  account_rules_must(
+    !overage_credits_json(ar_parse("{\"state\":\"ok\",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"5 / 300\"}}")),
+    "ratio balance rejected",
+  )
+  account_rules_must(
+    overage_credits_json(ar_parse("{\"state\":\"ok\",\"credits\":{\"hasCredits\":true,\"unlimited\":true}}")),
+    "unlimited credits",
+  )
+  account_rules_must(
+    overage_credits_json(ar_parse("{\"state\":\"ok\",\"credits\":{\"hasCredits\":true,\"overage\":true,\"balance\":\"0 / 300\"}}")),
+    "overage flag",
+  )
+  account_rules_must(
+    !overage_credits_json(ar_parse("{\"state\":\"ok\",\"credits\":{\"hasCredits\":false,\"unlimited\":true}}")),
+    "hasCredits false",
+  )
+  account_rules_must(
+    !overage_credits_json(ar_parse("{\"state\":\"unavailable\",\"credits\":{\"hasCredits\":true,\"balance\":10}}")),
+    "state not ok",
+  )
+}
+
+test "window_applies_to_model handles gemini/3p group scopes and provider prefixes" {
+  account_rules_must(window_applies_to_model(None, "claude-sonnet-4-6", true), "unscoped applies")
+  account_rules_must(window_applies_to_model(Some("  "), "claude-sonnet-4-6", true), "blank scope applies")
+  account_rules_must(window_applies_to_model(Some("gemini"), "google/gemini-2.5-pro", true), "provider-prefixed gemini")
+  account_rules_must(window_applies_to_model(Some("gemini"), "gemma-3-27b", true), "gemma maps to gemini")
+  account_rules_must(!window_applies_to_model(Some("gemini"), "anthropic/claude-sonnet-4-6", true), "claude not gemini")
+  account_rules_must(window_applies_to_model(Some("3p"), "us.anthropic.claude-opus-4-6@20260101", true), "region-prefixed claude is 3p")
+  account_rules_must(!window_applies_to_model(Some("3p"), "google/gemini-2.5-flash", true), "gemini not 3p")
+  account_rules_must(window_applies_to_model(Some("gemini"), "", true), "empty model matches group scope")
+  account_rules_must(window_applies_to_model(Some("Opus"), "claude-opus-4-6", false), "substring scope case-insensitive")
+  account_rules_must(!window_applies_to_model(Some("Opus"), "claude-sonnet-4-6", false), "substring mismatch")
+  account_rules_must(!window_applies_to_model(Some("Opus"), "", false), "empty model rejects substring scope")
+}
+
+test "quota_exhausted, quota_refill_at, quota_left_percent, and quota_fresh_or_reset" {
+  let q_blocked = ar_parse("{\"state\":\"blocked\",\"windows\":[]}")
+  account_rules_must(quota_exhausted(q_blocked, "claude-sonnet-4-6", 1000.0), "blocked is exhausted")
+
+  let q_over = ar_parse("{\"state\":\"ok\",\"credits\":{\"hasCredits\":true,\"balance\":5},\"windows\":[{\"usedPercent\":100,\"resetsAt\":9000}]}")
+  account_rules_must(!quota_exhausted(q_over, "claude-sonnet-4-6", 1000.0), "numeric overage prevents exhaustion")
+  account_rules_must(quota_refill_at(q_over, "claude-sonnet-4-6", 1000.0) == None, "overage has no refill wait")
+
+  let q_two = ar_parse("{\"state\":\"ok\",\"checkedAt\":4000,\"windows\":[{\"scope\":\"gemini\",\"usedPercent\":100,\"resetsAt\":5000},{\"scope\":\"gemini\",\"usedPercent\":100,\"resetsAt\":9000},{\"scope\":\"3p\",\"usedPercent\":25.4,\"resetsAt\":8000}]}")
+  account_rules_must(quota_exhausted(q_two, "google/gemini-2.5-pro", 1000.0), "gemini exhausted")
+  account_rules_must(quota_refill_at(q_two, "google/gemini-2.5-pro", 1000.0) == Some(9000.0), "latest gemini reset")
+  account_rules_must(!quota_exhausted(q_two, "claude-sonnet-4-6", 1000.0), "3p not exhausted")
+  account_rules_must(quota_left_percent(q_two, "claude-sonnet-4-6", 1000.0) == Some(74.0), "3p left floored")
+  account_rules_must(quota_left_percent(q_two, "google/gemini-2.5-pro", 9500.0) == Some(100.0), "reset window reads 100")
+
+  let q_tiny = ar_parse("{\"state\":\"ok\",\"windows\":[{\"usedPercent\":99.8,\"resetsAt\":5000}]}")
+  account_rules_must(quota_left_percent(q_tiny, "claude-sonnet-4-6", 1000.0) == Some(1.0), "positive left floors to at least 1")
+
+  let q_no_reset = ar_parse("{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100}]}")
+  account_rules_must(quota_exhausted(q_no_reset, "claude-sonnet-4-6", 1000.0), "missing resetsAt still exhausted")
+  account_rules_must(quota_refill_at(q_no_reset, "claude-sonnet-4-6", 1000.0) == None, "missing resetsAt yields no refill")
+
+  let q_stale = ar_parse("{\"state\":\"ok\",\"checkedAt\":2000,\"windows\":[{\"usedPercent\":100,\"resetsAt\":6000}]}")
+  account_rules_must(!quota_fresh_or_reset(q_stale, "m", 5000.0, 5500.0), "not fresh before reset")
+  account_rules_must(quota_fresh_or_reset(q_stale, "m", 5000.0, 6000.0), "reset window counts as fresh")
+  account_rules_must(quota_fresh_or_reset(q_two, "m", 3000.0, 3500.0), "checkedAt after last_turn_at is fresh")
+}
+
+test "profile_runs_rank, profile_list_fit, profile_list_refill, and local_usable_accounts" {
+  let p_ready = ar_parse("{\"id\":\"p1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\",\"checkedAt\":9000},\"quota\":{\"state\":\"ok\",\"checkedAt\":9000,\"windows\":[{\"usedPercent\":30,\"resetsAt\":50000}]}}")
+  let p_cross = ar_parse("{\"id\":\"p2\",\"runtimes\":[\"codex\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\",\"checkedAt\":9000},\"quota\":{\"state\":\"ok\",\"checkedAt\":9000,\"windows\":[{\"usedPercent\":0,\"resetsAt\":50000}]}}")
+  let p_disabled = ar_parse("{\"id\":\"p3\",\"enabled\":false,\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"]}")
+  let p_ws_other = ar_parse("{\"id\":\"p4\",\"workspaces\":[\"ws-b\"],\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"]}")
+  let p_exhausted = ar_parse("{\"id\":\"p5\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\",\"checkedAt\":9000},\"quota\":{\"state\":\"ok\",\"checkedAt\":9000,\"windows\":[{\"usedPercent\":100,\"resetsAt\":12000}]}}")
+  let p_exhausted2 = ar_parse("{\"id\":\"p6\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\",\"checkedAt\":9000},\"quota\":{\"state\":\"ok\",\"checkedAt\":9000,\"windows\":[{\"usedPercent\":100,\"resetsAt\":15000}]}}")
+
+  account_rules_must(profile_runs_rank(p_ready, "claude", "claude-sonnet-4-6", ws="ws-a") == Some(0), "exact runtime rank 0")
+  account_rules_must(profile_runs_rank(p_cross, "claude", "claude-sonnet-4-6", ws="ws-a") == Some(1), "cross runtime rank 1")
+  account_rules_must(profile_runs_rank(p_cross, "acp", "claude-sonnet-4-6", ws="ws-a") == None, "acp never cross-runtime")
+  account_rules_must(profile_runs_rank(p_disabled, "claude", "claude-sonnet-4-6") == None, "disabled rejected")
+  account_rules_must(profile_runs_rank(p_ws_other, "claude", "claude-sonnet-4-6", ws="ws-a") == None, "wrong ws rejected")
+
+  let fit = profile_list_fit([p_cross, p_ready, p_exhausted], "claude", "claude-sonnet-4-6", 10000.0, ar_raw_quota, ar_no_refuse, ws="ws-a")
+  account_rules_must(
+    fit == Some(SwitchFit::{ rank: 0, fit: "ready", profile: "p1", left: Some(70.0) }),
+    "rank 0 beats rank 1 even with lower quota left",
+  )
+
+  let refuse_p1 = fn(p : base_codec::Json, _m : String) -> Bool {
+    match base_codec::json_get(p, "id") {
+      Some(base_codec::Json::Str(id)) => id == "p1"
+      _ => false
+    }
+  }
+  let fit_refused = profile_list_fit([p_ready], "claude", "claude-sonnet-4-6", 10000.0, ar_raw_quota, refuse_p1, ws="ws-a")
+  account_rules_must(
+    fit_refused == Some(SwitchFit::{ rank: 0, fit: "ready", profile: "p1", left: None }),
+    "team_refuses hides left percent",
+  )
+
+  let refill = profile_list_refill([p_exhausted2, p_exhausted], "claude", "claude-sonnet-4-6", 10000.0, ar_raw_quota, ws="ws-a")
+  account_rules_must(refill == Some(12000.0), "earliest refill among exhausted profiles")
+
+  let p_stale_chk = ar_parse("{\"id\":\"p1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\",\"checkedAt\":1000},\"quota\":{\"state\":\"ok\",\"checkedAt\":9000,\"windows\":[{\"usedPercent\":20,\"resetsAt\":50000}]}}")
+  let p_api_ok = ar_parse("{\"id\":\"p2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\",\"checkedAt\":9000},\"quota\":{\"state\":\"unsupported\",\"checkedAt\":1000,\"windows\":[]}}")
+  let u_auth_stale = local_usable_accounts([p_stale_chk], "p1", false, [], "claude", "claude-sonnet-4-6", "ws-a", "auth", 5000.0, 10000.0, ar_raw_quota, ar_no_refuse)
+  account_rules_must(u_auth_stale == LocalUsable::{ own_ok: false, other_ok: false }, "auth ignores stale check even with fresh quota")
+  let u_auth_api = local_usable_accounts([p_stale_chk, p_api_ok], "p1", false, [], "claude", "claude-sonnet-4-6", "ws-a", "auth", 5000.0, 10000.0, ar_raw_quota, ar_no_refuse)
+  account_rules_must(u_auth_api == LocalUsable::{ own_ok: false, other_ok: true }, "unpinned accepts fresh non-ok-quota peer")
+  let u_rl_fresh = local_usable_accounts([p_stale_chk], "p1", true, [], "claude", "claude-sonnet-4-6", "ws-a", "rate_limit", 5000.0, 10000.0, ar_raw_quota, ar_no_refuse)
+  account_rules_must(u_rl_fresh == LocalUsable::{ own_ok: true, other_ok: false }, "rate_limit accepts fresh quota on pinned own")
+}
