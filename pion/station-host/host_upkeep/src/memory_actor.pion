@@ -85,13 +85,13 @@ struct Levels {
   mut next : Int64
 }
 
-pub fn MemoryHandle::start(w : World, s : Scope, data : String, program : String, plane : host_mesh::PlaneInbox) -> MemoryHandle {
+pub fn MemoryHandle::start(w : World, loose : Scope, data : String, program : String, plane : host_mesh::PlaneInbox) -> MemoryHandle {
   let ends = MemoryStop::new()
   let h = MemoryHandle::{ input: Channel::new(0), peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(), latch: host_mesh::RosterLatch::new(), hub_mem: host_mesh::HubMemoryLatch::new(), stop: ends.token, ends: ends, projects: Channel::new(0) }
-  spawn(s, fn() -> Unit { host_mesh::loose_thread("memory_peers", fn() -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else if !h.input.send(MemoryMsg::Peer(r)) { break }; None => break } } }) })
-  spawn(s, fn() -> Unit { host_mesh::loose_thread("memory_answers", fn() -> Unit { while true { match h.answers.recv() { Some(r) => if !h.input.send(MemoryMsg::Heard(r)) { break }; None => break } } }) })
-  spawn(s, fn() -> Unit { host_mesh::loose_thread("memory_rosters", fn() -> Unit { while h.latch.wait() { if !h.input.send(MemoryMsg::Rosters) { break } } }) })
-  spawn(s, fn() -> Unit { host_mesh::loose_thread("memory_hub", fn() -> Unit {
+  spawn(loose, fn() -> Unit { host_mesh::loose_thread("memory_peers", fn() -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else if !h.input.send(MemoryMsg::Peer(r)) { break }; None => break } } }) })
+  spawn(loose, fn() -> Unit { host_mesh::loose_thread("memory_answers", fn() -> Unit { while true { match h.answers.recv() { Some(r) => if !h.input.send(MemoryMsg::Heard(r)) { break }; None => break } } }) })
+  spawn(loose, fn() -> Unit { host_mesh::loose_thread("memory_rosters", fn() -> Unit { while h.latch.wait() { if !h.input.send(MemoryMsg::Rosters) { break } } }) })
+  spawn(loose, fn() -> Unit { host_mesh::loose_thread("memory_hub", fn() -> Unit {
     while true {
       match h.hub_mem.wait() {
         Some(workspaces) => {
@@ -103,8 +103,8 @@ pub fn MemoryHandle::start(w : World, s : Scope, data : String, program : String
       }
     }
   }) })
-  spawn(s, fn() -> Unit { host_mesh::loose_thread("memory_watch", fn() -> Unit { run_memory_watch(w, data, h.input, h.stop) }) })
-  spawn(s, fn() -> Unit { host_mesh::loose_thread("memory", fn() -> Unit {
+  spawn(loose, fn() -> Unit { host_mesh::loose_thread("memory_watch", fn() -> Unit { run_memory_watch(w, data, h.input, h.stop) }) })
+  spawn(loose, fn() -> Unit { host_mesh::loose_thread("memory", fn() -> Unit {
     let prog = MemoryProgram::new(program, data + "/share/memory", stop=h.ends)
     let m = Memory::{
       data: data,

@@ -70,18 +70,20 @@ pub fn drive_for_peer(w : World, data : String, key : Bytes, request : base_code
 }
 
 // The drive's part on the mesh: other stations' `drive.*` answered (two threads), and the transfers into this station
-// run on a thread of their own, reading another station's files through the plane.
+// run on a thread of their own, reading another station's files through the plane. The first are joined as the station
+// stops: `drive.release` removes a moved original, and a folder half removed is gone on with by no one. A transfer may
+// be left (`loose`).
 pub struct DriveService {
   peers : host_mesh::PeerQueue
   transfers : DriveTransfers
 }
 
-pub fn DriveService::start(w : World, s : Scope, state : DriveHttpState, plane : host_mesh::PlaneInbox) -> DriveService {
+pub fn DriveService::start(w : World, owners : Scope, loose : Scope, state : DriveHttpState, plane : host_mesh::PlaneInbox) -> DriveService {
   let svc = DriveService::{ peers: host_mesh::PeerQueue::new(), transfers: state.transfers }
   let data = state.data
   let peers = svc.peers
   for _ in 0..<2 {
-    spawn(s, fn() -> Unit { host_mesh::loose_thread("drive_peers", fn() -> Unit {
+    spawn(owners, fn() -> Unit { host_mesh::owner_thread("drive_peers", fn() -> Unit {
       while true {
         match peers.recv() {
           Some(req) => {
@@ -104,7 +106,7 @@ pub fn DriveService::start(w : World, s : Scope, state : DriveHttpState, plane :
     }) })
   }
   let transfers = svc.transfers
-  spawn(s, fn() -> Unit { host_mesh::loose_thread("drive_transfers", fn() -> Unit {
+  spawn(loose, fn() -> Unit { host_mesh::loose_thread("drive_transfers", fn() -> Unit {
     let at = TransferPlace::{
       data: data,
       list: fn(viewer : DriveViewer, anywhere : Bool) -> DriveLister { drive_lister(w, data, viewer, anywhere) },

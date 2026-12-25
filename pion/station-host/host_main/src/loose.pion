@@ -4,10 +4,11 @@ import "host_runtime"
 import "host_upkeep"
 import "proc"
 
-// The parts a stop may leave behind. Every other thread is started in `serve_doors`' `owners` scope and joined however
-// long it takes (shutdown_watch.pion). One is started here instead only where ending the process under it loses nothing:
-// it reads, passes on what it hears, or keeps its progress on the disk so that the next process goes on from it. Which
-// those are is the list of host_static_guards' loose_thread_guard_test.pion: a thread not in it belongs to `owners`.
+// The parts a stop may leave behind. Every other thread is started in the `owners` scope of `serve_doors`, or of a rig's
+// `serve_rig`, and joined however long it takes (shutdown_watch.pion). One is started here instead only where ending the
+// process under it loses nothing: it reads, passes on what it hears, or keeps its progress on the disk so that the next
+// process goes on from it. Which those are is the list of host_static_guards' loose_thread_guard_test.pion: a thread not
+// in it belongs to `owners`.
 //
 // They are told to stop with the others, and get `LOOSE_MOST_MS` from then, most of it gone while `owners` is joined.
 // Where one still runs after that, the process ends with run/'s lock in its hand: the system frees it as the process is

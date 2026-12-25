@@ -362,7 +362,9 @@ fn codex_missing_said(helper : String, repairable : Bool) -> (Option[How], Optio
 /// Codex's code mode host missing beside it (its path), as `Updates` runs it.
 fn codex_missing_host(w : World, stop : host_runtime::CancelToken, found : Found) -> Option[String] {
   host_upkeep::codex_missing_host_with(found.real, station_sys::os_name(), fn() -> Result[String, String] {
-    host_upkeep::run_output(w, stop, [found.on_path, "features", "list"], 20000)
+    // (asked on a thread a stop may leave: started where the process's end ends it too)
+    let (ok, said, _) = host_upkeep::run_lines(w, stop, [found.on_path, "features", "list"], proc::spawn_options(), 20000L, fn(_line : String) -> Unit { () })
+    if ok { Ok(said) } else { Err(said) }
   })
 }
 

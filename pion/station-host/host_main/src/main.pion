@@ -424,7 +424,7 @@ fn run(w : World, log : Scope, args : Array[String], data : String, dir : String
                 let reader = export_program(w,reader_of(w,app_dir),args[0])
                 with_loose(w, fn() -> Array[String] { host_mesh::loose_threads().still_running() }, fn(loose : LooseParts) -> Unit {
                   served = if role == "rig" {
-                    serve_rig(w, data, dir, ver, mcp, api, status, channel, signals, watch, assets=app_dir + "/station", app=app_dir)
+                    serve_rig(w, loose, data, dir, ver, mcp, api, status, channel, signals, watch, assets=app_dir + "/station", app=app_dir)
                   } else {
                     if station_sys::os_name() != "win32" {
                       let mcp_path = dir + "/mcp.sock"
@@ -680,7 +680,7 @@ fn serve_doors(w : World, loose : LooseParts, data : String, dir : String, ver :
       leavable.leave("copies_restarts")
     })
     // (other stations' reads of the drive with its grants, and the copies into it: drive/module.ts)
-    let drives = host_connects::DriveService::start(w,loose.parts,drive_state,plane)
+    let drives = host_connects::DriveService::start(w,owners,loose.parts,drive_state,plane)
     let resources = host_upkeep::ProcessWatchHandle::start(w,owners,data,token)
     wire_process_watch_backfills(owners, resources)
     // Off-actor client process-ownership gate for peer device forwards (`forward_plane.pion`).
@@ -799,7 +799,7 @@ fn serve_doors(w : World, loose : LooseParts, data : String, dir : String, ver :
     // (the agents' memory kept level with the workspaces' other stations: share/memory.ts, its worker `reader`'s)
     let memory = host_upkeep::MemoryHandle::start(w,loose.parts,data,reader,plane)
     // (the workspaces' installed plugins kept level with their other full stations: host_plugins, `plugin.*`)
-    let plugins = host_plugins::PluginsHandle::start(w,loose.parts,data,plane)
+    let plugins = host_plugins::PluginsHandle::start(w,owners,loose.parts,data,plane)
     let plugin_tools = plugins.tools
     // (an agent's plugin asks settled off the sessions actor: their cards closed on devices, their agents woken)
     spawn(owners, fn() -> Unit {

@@ -30,9 +30,10 @@ test "held children: ended with what they started, by a thread that is not their
       debug_assert(h.start(w, ["true"], proc::spawn_options()) is Err(_), "refused once ended")
       debug_assert(held_count(h) == 1, "none added")
       let until = clock_monotonic_us() + 10000000L
+      // (Windows has no signals: std/proc ends a tree with 137)
       let mut killed = false
       while !killed && clock_monotonic_us() < until {
-        match held.try_wait(w, child) { Ok(Some(Signaled(_))) => killed = true; Ok(None) => sleep_ms(w, 1); _ => panic("not by a signal") }
+        match held.try_wait(w, child) { Ok(Some(Signaled(_))) | Ok(Some(Exited(137))) => killed = true; Ok(None) => sleep_ms(w, 1); _ => panic("not killed") }
       }
       if !killed { let _ = proc::child_kill_tree(w, child) }
       debug_assert(killed, "killed")

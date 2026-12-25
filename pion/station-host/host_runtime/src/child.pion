@@ -76,18 +76,22 @@ fn HeldChildren::start(self : HeldChildren, w : World, argv : Array[String], opt
   match started { Ok(child) => Ok((child, HeldChild::{ id: id, of: self })); Err(e) => Err(e.to_string()) }
 }
 
-/// Said by its starter as it is about to reap the child, having killed what is left of it.
-pub fn HeldChild::reaping(self : HeldChild) -> Unit {
-  self.of.state.with_lock(fn(h) { let _ = h.trees.remove(self.id) })
+// (under the lock: no thread is ending the tree as it is closed)
+fn HeldTrees::let_go(self : HeldTrees, id : Int64) -> Unit {
+  if let Some(t) = self.trees.get(id) { t.close() }
+  self.trees.remove(id)
 }
+
+/// Said by its starter as it is about to reap the child, having killed what is left of it.
+pub fn HeldChild::reaping(self : HeldChild) -> Unit { self.of.state.with_lock(fn(h) { h.let_go(self.id) }) }
 
 /// `proc::child_try_wait`, the child let go of where that reaped it.
 pub fn HeldChild::try_wait(self : HeldChild, w : World, child : proc::Child) -> Result[Option[proc::ExitStatus], String] {
   self.of.state.with_lock(fn(h) {
     match proc::child_try_wait(w, child) {
       Ok(None) => Ok(None)
-      Ok(Some(status)) => { let _ = h.trees.remove(self.id); Ok(Some(status)) }
-      Err(e) => { let _ = h.trees.remove(self.id); Err(e.to_string()) }
+      Ok(Some(status)) => { h.let_go(self.id); Ok(Some(status)) }
+      Err(e) => { h.let_go(self.id); Err(e.to_string()) }
     }
   })
 }

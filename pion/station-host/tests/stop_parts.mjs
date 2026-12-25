@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { closeSync, openSync, readdirSync, readFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -52,6 +52,22 @@ function stuckChild(pid) {
 const profile = (id) => ({ id, name: id, runtime: "claude", home: `homes/${id}`, access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] });
 const json = { "content-type": "application/json" };
 
+/// What a rig's directory holds more: the workspace it is lent to, on no cloud and no mesh but its own.
+async function asRig(data) {
+  const station = execFileSync(binary, ["id", "--data", data], { encoding: "utf8", env: env(data) }).trim();
+  await mkdir(join(data, "rig"), { recursive: true });
+  await mkdir(join(data, "mesh"), { recursive: true });
+  await writeFile(join(data, "mesh", "cloud.json"), JSON.stringify({
+    origin: "http://127.0.0.1:9", station, workspace: "ws-stop-parts", workspace_name: "Rig", name: "rig", peers: [], relay_urls: [], relay_url: "",
+    revocations: [], grant_keys: null, joined: [], rig: { owner: "user-lin", owner_email: "lin@example.com", owner_name: "Lin", person: "ab".repeat(32) },
+  }));
+}
+
+/// A station's environment: its own directory for a home, and nothing of who runs this (its `STILLFAIL_*` least of all).
+const env = (data, more = {}) => ({
+  PATH: process.env.PATH, HOME: data, TMPDIR: data, STILLFAIL_JOB_CGROUP: "0", STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", ...more,
+});
+
 /// A data directory, its two listeners and the stations started on them, each as the launcher starts one.
 async function place() {
   const data = await mkdtemp(join(tmpdir(), "host-stop-parts-"));
@@ -73,7 +89,7 @@ async function place() {
       const stderr = openSync(log, "w");
       const child = spawn(binary, ["run", "--app", data, "--data", data, "--launcher-fds", "3,4,5", "--launcher-carries", "--launcher-heartbeat"], {
         stdio: ["ignore", "ignore", stderr, ...listeners.map((s) => s._handle.fd), "pipe"],
-        env: { ...process.env, STILLFAIL_JOB_CGROUP: "0", STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_TEST_STUCK_PART: stuck },
+        env: env(data, { STILLFAIL_TEST_STUCK_PART: stuck }),
         detached: true,
       });
       closeSync(stderr);
@@ -127,6 +143,16 @@ async function stop(s, ms = 15000) {
   return { end, ms: Math.round(performance.now() - at) };
 }
 const LEFT = /parts a stop may leave still running/;
+/// The stuck part left by its name, a second after it was told to stop at the soonest. How long at the most is no more
+/// than that the watch (22 s) did not end it: the time counts the join of the others too, long on a busy machine.
+function assertLeft(s) {
+  const left = s.log().split("\n").find((line) => LEFT.test(line));
+  assert.ok(left, "the part left is said: " + s.log().slice(-1500));
+  const said = /stillRunning=(\[[^\]]*\])/.exec(left);
+  assert.deepEqual(JSON.parse(said?.[1] ?? "null"), ["test_stuck_loose"], left);
+  const elapsed = Number(/elapsedMs=(\d+)/.exec(left)?.[1]);
+  assert.ok(elapsed >= 1000 && elapsed < 8000, `a second, and not the watch's: ${left}`);
+}
 
 const cases = {
   // None hangs: nothing waited for, nothing said to be left, and run/'s lock is let go as before.
@@ -181,12 +207,7 @@ const cases = {
     await watched;
     console.log(`  loose: ended in ${ms} ms, run/'s lock looked at ${looks} times`);
     assert.deepEqual(end, [0, null], s.log().slice(-1500));
-    const left = s.log().split("\n").find((line) => LEFT.test(line));
-    assert.ok(left, "the part left is said: " + s.log().slice(-1500));
-    const said = /stillRunning=(\[[^\]]*\])/.exec(left);
-    assert.deepEqual(JSON.parse(said?.[1] ?? "null"), ["test_stuck_loose"], left);
-    const elapsed = Number(/elapsedMs=(\d+)/.exec(left)?.[1]);
-    assert.ok(elapsed >= 1000 && elapsed < 2500, `a second, and no more: ${left}`);
+    assertLeft(s);
     assert.ok(looks > 10 && !overlapped, `the lock was this process's until it was dead (${looks} looks)`);
     await seen(3000, "the stuck part's child ended with the station", () => !running(child));
     // The next one takes the station over, whole.
@@ -206,6 +227,20 @@ const cases = {
     } finally { db.close(); }
     const after = await stop(next);
     assert.deepEqual(after.end, [0, null]);
+  },
+  // A rig's stop leaves one as a station's does, its child ended with it.
+  async rig(p) {
+    await asRig(p.data);
+    const s = p.start("loose");
+    await s.next("serving");
+    // (the log is written by a thread of its own: it may come after the word to the launcher)
+    await seen(10000, "said to run as a rig", () => / rig: station ready/.test(s.log()));
+    const child = await seen(10000, "the stuck part's child", () => stuckChild(s.pid));
+    const { end, ms } = await stop(s);
+    console.log(`  rig: ended in ${ms} ms`);
+    assert.deepEqual(end, [0, null], s.log().slice(-1500));
+    assertLeft(s);
+    await seen(3000, "the stuck part's child ended with the rig", () => !running(child));
   },
   // One the stop must join: not left at the second the others get, and its watch still ends a stop that never comes.
   async owners(p) {
