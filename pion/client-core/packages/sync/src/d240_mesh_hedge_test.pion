@@ -590,3 +590,87 @@ test "d240 requests: one never answered is given up at JSON_IDLE_MS, every strea
     hd_close(net, ctrl)
   }
 }
+
+/// A person's message to a station that said it is of `build`, its link lost once: what was asked meanwhile, up to
+/// `most` losses more, each lost as it is asked. `hub`: said over the Hub alone, nothing answered on the P2P link yet.
+fn hd_send_lost(build : String, most : Int, hub : Bool = false) -> (Int, Int) {
+  let (net, ctrl, m, _) = hd_fixture(["https://fast.example.test/", "https://standby.example.test/"])
+  let out : Array[effect::Exit[HttpReply]] = []
+  if hub {
+    ctrl.said.hear([("stillfail-build", build)])
+  } else {
+    hd_request(net, ctrl, "GET", "/overview", [], out)
+    let first = hd_asked(net, "/admin/api/overview")[0]
+    net.give(first.sid, ("{\"status\":200,\"headers\":{\"stillfail-idempotent\":\"1\",\"stillfail-build\":\"" + build + "\"}}\n{}").to_bytes())
+    net.end(first.sid)
+    net.settle()
+  }
+  let path = "/admin/api/threads/1/messages"
+  let w : Array[effect::Exit[HttpReply]] = []
+  hd_request(net, ctrl, "POST", "/threads/1/messages", [("idempotency-key", "k-1")], w)
+  hd_must(hd_asked(net, path).length() == 1, "asked on its link")
+  m.drop_link(LF_B, link_scope=LF_WS)
+  net.settle()
+  let after_loss = hd_asked(net, path).length()
+  // (asked again on the next link, which answers nothing: whether a standby is asked too)
+  net.settle(ms=5000)
+  let slow = hd_asked(net, path).length()
+  for _ in 0..<most {
+    m.drop_link(LF_B, link_scope=LF_WS)
+    net.settle(ms=2000)
+  }
+  let asks = hd_asked(net, path)
+  for a in asks { hd_must(a.head.contains("k-1"), "every one under its key") }
+  hd_must(after_loss == 2 && w.length() <= 1, "asked again as its link was lost, told once at most")
+  hd_close(net, ctrl)
+  (slow, asks.length())
+}
+
+test "d240 requests: a message asked again after a loss is raced on a standby too, only of a station that keeps its answer" {
+  hd_must(hd_send_lost("0.1.18396", 0).0 == 2, "a station from before: on the next link alone")
+  hd_must(hd_send_lost("0.1.18397", 0).0 == 3, "asked on the standby too")
+}
+
+test "d240 requests: a message to a station heard over the Hub alone is asked again as its link is lost, raced on a standby too" {
+  hd_must(hd_send_lost("0.1.18397", 0, hub=true).0 == 3, "asked again on the next link and on its standby")
+}
+
+test "d240 head_race: a link gone before its ask fails is asked again once it does, picked once, a standby in it too" {
+  let (net, ctrl, m, link) = hd_fixture(["https://fast.example.test/", "https://standby.example.test/"])
+  let asks : Array[(effect::Exit[mesh::Reply]) -> Unit] = []
+  let picks = [0]
+  let out : Array[effect::Exit[(mesh::Link, mesh::Reply, Bool)]] = []
+  let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    ctrl.head_race_k(
+      link,
+      fn(_l : mesh::Link, done : (effect::Exit[mesh::Reply]) -> Unit) -> Unit { asks.push(done) },
+      fn(pk : (effect::Exit[mesh::Link]) -> Unit) -> Unit {
+        picks[0] += 1
+        ctrl.connect_k(pk)
+      },
+      true,
+      0,
+      fn(ex : effect::Exit[(mesh::Link, mesh::Reply, Bool)]) -> Unit {
+        out.push(ex)
+        fk(effect::Exit::Succeeded(()))
+      },
+      again=true,
+    )
+  })
+  net.settle(ms=20)
+  m.drop_link(LF_B, link_scope=LF_WS)
+  net.settle(ms=20)
+  hd_must(link.ended().is_some() && asks.length() == 1 && picks[0] == 0, "its ask not failed yet: waited for, no link picked")
+  asks[0](effect::Exit::Failed(mesh::MeshError::new("mesh", "connection lost").to_effect_error()))
+  net.settle()
+  hd_must(asks.length() == 2 && picks[0] == 1, "asked on the next link, picked once")
+  net.settle(ms=5000)
+  hd_must(asks.length() == 3 && picks[0] == 1 && out.length() == 0, "and on a standby as it is slow: " + asks.length().to_string())
+  hd_close(net, ctrl)
+}
+
+test "d240 requests: a message lost over and over is asked no more often than before it was raced again" {
+  let old = hd_send_lost("0.1.18396", 6).1
+  let new = hd_send_lost("0.1.18397", 6).1
+  hd_must(new <= STATION_LOST_TRIES + 1, "asked " + new.to_string() + " times, before " + old.to_string())
+}
