@@ -577,6 +577,20 @@ fn t_store_plans(g : PerfGate, world : World) -> Result[Unit, String] {
   }
   let one = plan_of(store::INBOX_ITEM_DROP, [ws, ws, ws, ws])?
   ensure(one.contains("INDEX sqlite_autoindex_inbox_item_1 (ws=? AND sub=? AND kind=? AND key=?)"), "inbox_item drop: " + one)?
+  // (made by a position's first write: `station_heard.pion`; a station's by its key, a workspace's by the key's head)
+  gs.exec(store::STATION_HEARD_DDL)?
+  let heard = base_codec::json_str("[\"heard:ws/a\"]")
+  let groups = base_codec::json_str("{\"ws\":[\"heard:ws/a\"]}")
+  for read in [
+    (store::PREF_MANY_WITH_HEARD, [heard, ws]), (store::PREF_MANY_WITH_INBOX_HEARD, [heard, ws]),
+    (store::PREF_MANY_WORKSPACES_WITH_HEARD, [groups]), (store::PREF_MANY_WORKSPACES_WITH_INBOX_HEARD, [groups]),
+  ] {
+    let (q, params) = read
+    let p = plan_of(q, params)?
+    ensure(p.contains("SEARCH h USING PRIMARY KEY (ws=?)") && !p.contains("SCAN h") && !p.contains("SCAN i ") && !p.contains("SCAN m"), "station_heard: " + q + ": " + p)?
+  }
+  let at = plan_of(store::STATION_HEARD_GET, [ws, ws])?
+  ensure(at.contains("SEARCH station_heard USING PRIMARY KEY (ws=? AND station=?)"), "station_heard one: " + at)?
   // Only present during the bounded copy. Check both ordered range plans against the real shadow.
   gs.exec("SAVEPOINT md_copy_plan")?
   // Both profile tables exist only while the open copies the old arrays.
