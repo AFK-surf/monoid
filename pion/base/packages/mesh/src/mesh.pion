@@ -9,6 +9,9 @@ pub let device_key : String = "device"
 pub let renew_ms : Int = 300000
 pub let connect_timeout_ms : Int = 10000
 pub let onto_max_ms : Int = 30000
+/// How long sustained TLS-stage resets (`tls_reset` / `tls_eof`) must persist before `wait_onto_relay_k`
+/// gives up early instead of waiting out `onto_max_ms`. Single transient resets recover before this window.
+pub let onto_reset_fast_fail_ms : Int = 1500
 let onto_recheck_ms : Int = 250
 pub let tick_ms : Int = 5000
 pub let ping_timeout_ms : Int = 3000
@@ -1101,6 +1104,91 @@ fn Mesh::on_a_relay(self : Mesh, endpoint : base_codec::Json) -> Bool {
     }
   }
   false
+}
+
+/// Only TLS-stage resets and premature EOFs trigger fast-fail (`tcp_refused` is intentionally excluded).
+fn is_tls_reset_kind(kind : Option[String]) -> Bool {
+  kind == Some("tls_reset") || kind == Some("tls_eof")
+}
+
+/// Normalized TLS reset category if every relay configured on `endpoint` is disconnected and currently
+/// reporting a TLS-stage reset or premature EOF (`"tls_reset"` or `"tls_eof"`); `None` otherwise.
+fn Mesh::endpoint_tls_reset_kind(self : Mesh, endpoint : base_codec::Json) -> Option[String] {
+  let relays = match self.sh.ask("iroh.relayStatus", base_codec::json_obj([("id", endpoint)])) {
+    shell::AskResult::Ok(base_codec::Json::Arr(a)) => a
+    _ => return None
+  }
+  if relays.length() == 0 {
+    return None
+  }
+  let mut saw_reset = false
+  for i in 0..<relays.length() {
+    if json_get_bool(relays[i], "connected") == Some(true) {
+      return None
+    }
+    let kind = json_get_str(relays[i], "lastErrorKind")
+    if !is_tls_reset_kind(kind) {
+      return None
+    }
+    if kind == Some("tls_reset") {
+      saw_reset = true
+    }
+  }
+  if saw_reset { Some("tls_reset") } else { Some("tls_eof") }
+}
+
+/// Whether at least one relay other than `exclude_key` is currently connected on this mesh's main or
+/// pinned endpoints on the same network (guards conservative blacklisting so captive portals never
+/// blacklist all relays).
+fn Mesh::has_other_connected_relay(self : Mesh, exclude_key : String) -> Bool {
+  let has_on = fn(ep : base_codec::Json) -> Bool {
+    match self.sh.ask("iroh.relayStatus", base_codec::json_obj([("id", ep)])) {
+      shell::AskResult::Ok(base_codec::Json::Arr(a)) => {
+        for i in 0..<a.length() {
+          if json_get_bool(a[i], "connected") == Some(true) {
+            match json_get_str(a[i], "url") {
+              Some(u) => if self.logical_relay(u) != exclude_key { return true }
+              None => ()
+            }
+          }
+        }
+        false
+      }
+      _ => false
+    }
+  }
+  if has_on(self.endpoint) {
+    return true
+  }
+  for way in self.pinned.keys() {
+    match self.pinned.get(way) {
+      Some(p) =>
+      match p.endpoint {
+        Some(ep) => if has_on(ep) { return true }
+        None => ()
+      }
+      None => ()
+    }
+  }
+  false
+}
+
+/// Whether `key` is already connected on the main endpoint (never blacklist or remove an already-live relay).
+fn Mesh::is_relay_connected_on_main(self : Mesh, key : String) -> Bool {
+  match self.sh.ask("iroh.relayStatus", base_codec::json_obj([("id", self.endpoint)])) {
+    shell::AskResult::Ok(base_codec::Json::Arr(a)) => {
+      for i in 0..<a.length() {
+        if json_get_bool(a[i], "connected") == Some(true) {
+          match json_get_str(a[i], "url") {
+            Some(u) => if self.logical_relay(u) == key { return true }
+            None => ()
+          }
+        }
+      }
+      false
+    }
+    _ => false
+  }
 }
 
 fn Mesh::said(self : Mesh, link : Link) -> Unit {

@@ -29,6 +29,29 @@ fn dht() -> n0_mainline::DhtBuilder {
     dht
 }
 
+/// Normalized TLS handshake failure category from an iroh relay `last_error` chain.
+/// Classifies only TLS-stage resets and premature EOFs (`ConnectError::Tls`); TCP-stage errors
+/// such as `ConnectionRefused` (`ConnectError::Dial`) intentionally return `None`. Never returns
+/// raw error text (which may contain addresses).
+fn relay_error_kind(err: &(dyn std::error::Error + 'static)) -> Option<&'static str> {
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(e) = cur {
+        if let Some(iroh_relay::client::ConnectError::Tls { source, .. }) =
+            e.downcast_ref::<iroh_relay::client::ConnectError>()
+        {
+            return match source.kind() {
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted => {
+                    Some("tls_reset")
+                }
+                std::io::ErrorKind::UnexpectedEof => Some("tls_eof"),
+                _ => None,
+            };
+        }
+        cur = e.source();
+    }
+    None
+}
+
 /// The connections coming to an endpoint whose handshakes are done, as each finishes (`iroh.accept`), once one was
 /// first asked for.
 pub(crate) type Accepted = Arc<tokio::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Connection>>>>;
@@ -1416,7 +1439,28 @@ impl Inner {
                 Ok(chosen.map(|i| json!(if ways[i].is_relay() { "relay" } else { "direct" })).unwrap_or(Value::Null))
             }
             ("conn.via", Handle::Gone { .. }) => Ok(Value::Null),
-            ("iroh.relayStatus", Handle::Endpoint(e, _)) => Ok(Value::Array(e.home_relay_status().get().iter().map(|s| json!({ "url": s.url().to_string(), "connected": s.is_connected(), "access": s.access_url().to_string(), "conflict": s.same_endpoint_id_connected() })).collect())),
+            ("iroh.relayStatus", Handle::Endpoint(e, _)) => Ok(Value::Array(
+                e.home_relay_status()
+                    .get()
+                    .iter()
+                    .map(|s| {
+                        let mut obj = json!({
+                            "url": s.url().to_string(),
+                            "connected": s.is_connected(),
+                            "access": s.access_url().to_string(),
+                            "conflict": s.same_endpoint_id_connected(),
+                        });
+                        if !s.is_connected() {
+                            if let Some(kind) =
+                                s.last_error().and_then(|err| relay_error_kind(err))
+                            {
+                                obj["lastErrorKind"] = json!(kind);
+                            }
+                        }
+                        obj
+                    })
+                    .collect(),
+            )),
             ("conn.alpn", Handle::Conn(c)) => Ok(json!(hex::encode(c.alpn()))),
             ("conn.remoteId", Handle::Conn(c)) => Ok(json!(hex::encode(c.remote_id().as_bytes()))),
             ("conn.closeReason", Handle::Conn(c)) => Ok(c.close_reason().map(|e| close_info(&e)).unwrap_or(Value::Null)),

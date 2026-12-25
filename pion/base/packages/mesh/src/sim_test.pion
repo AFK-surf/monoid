@@ -20,6 +20,7 @@ struct SimWay {
   mut ms : Int
   bps : Double
   mut down : Bool
+  mut last_error_kind : Option[String]
   owner : Option[String]
 }
 
@@ -85,6 +86,8 @@ struct SimDialWait {
   side : Int
   call_id : Int64
   end : SimEnd
+  addr : base_codec::Json
+  alpn_hex : String
 }
 
 struct SimNet {
@@ -152,6 +155,90 @@ fn SimNet::give_room(self : SimNet, link : Link) -> Unit {
   }
 }
 
+/// Re-attempt any pending unrouted `iroh.connect` dials after a relay recovers (`down = false`).
+fn SimNet::retry_dials(self : SimNet) -> Unit {
+  let pending = self.dials
+  self.dials = []
+  for i in 0..<pending.length() {
+    let d = pending[i]
+    if d.end.closed {
+      continue
+    }
+    match self.route(d.end, d.addr) {
+      None => self.dials.push(d)
+      Some((way, target)) => {
+        if !str_array_contains(target.alpns, d.alpn_hex) {
+          self.shells[d.side].refuse(d.call_id, "alpn not accepted")
+          continue
+        }
+        let rtt = (way.ms * 2).to_int64()
+        self.dials.push(d)
+        let side = d.side
+        let id = d.call_id
+        let end = d.end
+        let alpn_hex = d.alpn_hex
+        self.later(rtt, fn() -> Unit {
+          let mut alive = false
+          let kept : Array[SimDialWait] = []
+          for j in 0..<self.dials.length() {
+            let cur = self.dials[j]
+            if cur.side == side && cur.call_id == id {
+              alive = true
+            } else {
+              kept.push(cur)
+            }
+          }
+          self.dials = kept
+          if !alive || end.closed || target.closed || way.down {
+            if alive {
+              self.shells[side].refuse(id, "unreached")
+            }
+            return
+          }
+          let c = SimConn::{
+            uid: next_uid(),
+            ends: [end, target],
+            handles: [0, 0],
+            way: way,
+            alpn: alpn_hex,
+            ended: [None, None],
+            forgot: [false, false],
+            waits: [[], []],
+            rx: [0.0, 0.0],
+            tx: [0.0, 0.0],
+            busy: [0.to_int64(), 0.to_int64()],
+            offered: [[], []],
+            accepting: [[], []],
+            streams: [],
+          }
+          c.handles[0] = self.give(end.side, SimHandle::Conn(c, 0))
+          c.handles[1] = self.give(target.side, SimHandle::Conn(c, 1))
+          end.conns.push(c)
+          target.conns.push(c)
+          if target.accepts.length() > 0 {
+            let aid = target.accepts[0]
+            let rest : Array[Int64] = []
+            for j in 1..<target.accepts.length() {
+              rest.push(target.accepts[j])
+            }
+            target.accepts.clear()
+            for j in 0..<rest.length() {
+              target.accepts.push(rest[j])
+            }
+            self.shells[target.side].answer(
+              aid,
+              base_codec::json_obj([("id", base_codec::json_int(c.handles[1])), ("alpn", base_codec::json_str(c.alpn))]),
+            )
+          } else {
+            target.coming.push(c)
+          }
+          self.shells[side].answer(id, base_codec::json_obj([("id", base_codec::json_int(c.handles[0]))]))
+        })
+      }
+    }
+  }
+}
+
 fn SimNet::new() -> SimNet {
   let rt = effect::Runtime::new()
   let net = SimNet::{
@@ -206,13 +293,13 @@ fn SimNet::new() -> SimNet {
 }
 
 fn SimNet::relay(self : SimNet, url : String, ms : Int, bps : Double = 0.0) -> SimWay {
-  let w = SimWay::{ name: relay_key(url), relay: true, ms: ms, bps: bps, down: false, owner: None }
+  let w = SimWay::{ name: relay_key(url), relay: true, ms: ms, bps: bps, down: false, last_error_kind: None, owner: None }
   self.ways.set(w.name, w)
   w
 }
 
 fn SimNet::direct(self : SimNet, addr : String, owner : String, ms : Int, bps : Double = 0.0) -> SimWay {
-  let w = SimWay::{ name: addr, relay: false, ms: ms, bps: bps, down: false, owner: Some(owner) }
+  let w = SimWay::{ name: addr, relay: false, ms: ms, bps: bps, down: false, last_error_kind: None, owner: Some(owner) }
   self.ways.set(addr, w)
   w
 }
@@ -439,11 +526,19 @@ fn SimNet::ask(self : SimNet, side : Int, op : String, args : base_codec::Json) 
         let arr : Array[base_codec::Json] = []
         for i in 0..<e.relays.length() {
           let r = e.relays[i]
-          let up = match self.ways.get(r) {
-            Some(w) => !w.down
-            None => false
+          let (up, err_kind) = match self.ways.get(r) {
+            Some(w) => (!w.down, if w.down { w.last_error_kind } else { None })
+            None => (false, None)
           }
-          arr.push(base_codec::json_obj([("url", base_codec::json_str(r)), ("connected", base_codec::json_bool(up))]))
+          let fields : Array[(String, base_codec::Json)] = [
+            ("url", base_codec::json_str(r)),
+            ("connected", base_codec::json_bool(up)),
+          ]
+          match err_kind {
+            Some(k) => fields.push(("lastErrorKind", base_codec::json_str(k)))
+            None => ()
+          }
+          arr.push(base_codec::json_obj(fields))
         }
         return shell::AskResult::Ok(base_codec::json_arr(arr))
       }
@@ -833,7 +928,7 @@ fn SimNet::call(self : SimNet, side : Int, id : Int64, op : String, args : base_
     self.connects.push(addr)
     match self.route(end, addr) {
       None => {
-        self.dials.push(SimDialWait::{ side: side, call_id: id, end: end })
+        self.dials.push(SimDialWait::{ side: side, call_id: id, end: end, addr: addr, alpn_hex: alpn_hex })
       }
       Some((way, target)) => {
         if !str_array_contains(target.alpns, alpn_hex) {
@@ -841,7 +936,7 @@ fn SimNet::call(self : SimNet, side : Int, id : Int64, op : String, args : base_
           return
         }
         let rtt = (way.ms * 2).to_int64()
-        let dw = SimDialWait::{ side: side, call_id: id, end: end }
+        let dw = SimDialWait::{ side: side, call_id: id, end: end, addr: addr, alpn_hex: alpn_hex }
         self.dials.push(dw)
         self.later(rtt, fn() -> Unit {
           // Check if cancelled or closed meanwhile

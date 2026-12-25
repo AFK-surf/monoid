@@ -312,7 +312,13 @@ fn Mesh::dial_pinned_k(
               effect::Exit::Failed(e) => match opening_timeout_info(e) {
                 Some((false, false)) =>
                 if !self.on_a_relay(endpoint) {
-                  self.mark_relay_dead(key)
+                  if opening_timeout_tls_reset(e).is_some() {
+                    if self.has_other_connected_relay(key) && !self.is_relay_connected_on_main(key) {
+                      self.mark_relay_dead(key)
+                    }
+                  } else if !self.is_relay_connected_on_main(key) {
+                    self.mark_relay_dead(key)
+                  }
                 } else if count_online_fail {
                   let failures = self.relay_timeouts.get(key).unwrap_or(0) + 1
                   if failures >= 2 {

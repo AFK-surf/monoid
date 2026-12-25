@@ -627,8 +627,10 @@ fn Mesh::wait_onto_relay_k(
     k(effect::Exit::Succeeded(()))
     return
   }
-  let deadline = self.sh.rt.now() + (onto_max_ms - waited).to_int64()
-  self.wait_onto_relay_loop_k(endpoint, deadline, onto_first_recheck_ms, fallback, None, k)
+  let now = self.sh.rt.now()
+  let deadline = now + (onto_max_ms - waited).to_int64()
+  let reset_since = if self.endpoint_tls_reset_kind(endpoint).is_some() { Some(now) } else { None }
+  self.wait_onto_relay_loop_k(endpoint, deadline, onto_first_recheck_ms, fallback, None, reset_since, k)
 }
 
 fn Mesh::wait_onto_relay_loop_k(
@@ -638,6 +640,7 @@ fn Mesh::wait_onto_relay_loop_k(
   delay : Int,
   fallback : Option[String],
   fallback_since : Option[Int64],
+  reset_since : Option[Int64],
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
   let rem = deadline - self.sh.rt.now()
@@ -659,12 +662,38 @@ fn Mesh::wait_onto_relay_loop_k(
     }
     None => ()
   }
+  match reset_since {
+    Some(rs) => {
+      let left = rs + onto_reset_fast_fail_ms.to_int64() - self.sh.rt.now()
+      if left > 0L && left < step.to_int64() {
+        step = left.to_int()
+      }
+      if step < 1 {
+        step = 1
+      }
+    }
+    None => ()
+  }
   let next = if delay * 2 < onto_recheck_ms { delay * 2 } else { onto_recheck_ms }
   effect::sleep_k(step, fn(ex : effect::Exit[Unit]) -> Unit {
     match ex {
       effect::Exit::Succeeded(_) => {
         if !self.on_a_relay(endpoint) {
-          self.wait_onto_relay_loop_k(endpoint, deadline, next, fallback, fallback_since, k)
+          let now = self.sh.rt.now()
+          let next_rs = if self.endpoint_tls_reset_kind(endpoint).is_some() {
+            let rs = match reset_since {
+              Some(t) => t
+              None => now
+            }
+            if now - rs >= onto_reset_fast_fail_ms.to_int64() {
+              k(effect::Exit::Succeeded(()))
+              return
+            }
+            Some(rs)
+          } else {
+            reset_since
+          }
+          self.wait_onto_relay_loop_k(endpoint, deadline, next, fallback, fallback_since, next_rs, k)
           return
         }
         if !self.only_fallback_connected(endpoint, fallback) {
@@ -678,7 +707,7 @@ fn Mesh::wait_onto_relay_loop_k(
         }
         if now - fs < fallback_onto_grace_ms.to_int64() && now < deadline {
           let grace_next = if next < fallback_grace_recheck_ms { next } else { fallback_grace_recheck_ms }
-          self.wait_onto_relay_loop_k(endpoint, deadline, grace_next, fallback, Some(fs), k)
+          self.wait_onto_relay_loop_k(endpoint, deadline, grace_next, fallback, Some(fs), None, k)
         } else {
           k(effect::Exit::Succeeded(()))
         }

@@ -361,10 +361,11 @@ fn Mesh::open_in_k(
             // Never come onto its relays in `onto_max_ms`: failed now, not `connect_timeout_ms` later, so a dead relay
             // is passed over before a caller's own 40 s wait on the dial gives up on it first (its relay never told).
             if ips.length() == 0 && !self.on_a_relay(endpoint) && st.conn.is_none() {
+              let tls_reset = self.endpoint_tls_reset_kind(endpoint)
               let onto_overshoot = (onto_max_ms + 3000).to_int64()
               let frozen = onto_ms > onto_max_ms + 3000 ||
               (self.clock.now_ms)() - onto_started_wall > onto_overshoot
-              rk(effect::Exit::Failed(opening_timeout_err(false, frozen=frozen, onto=true)))
+              rk(effect::Exit::Failed(opening_timeout_err(false, frozen=frozen, onto=true, tls_reset=tls_reset)))
               return
             }
             stages.onto = onto_ms

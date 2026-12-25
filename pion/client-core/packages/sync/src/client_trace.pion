@@ -344,7 +344,7 @@ fn client_allowed_mesh_cause(cause : String) -> Bool {
   match cause {
     "leaf_wake" | "leaf_no_ingress" | "leaf_handover_timeout" | "leaf_lock_timeout" | "leaf_join_timeout" | "leaf_post_timeout" |
     "leaf_refused" | "leaf_response_too_large" | "leaf_wrong_target" |
-    "timeout_onto" | "timeout_dial" | "timeout_hello" | "timeout_frozen" |
+    "timeout_onto" | "timeout_dial" | "timeout_hello" | "timeout_frozen" | "tls_reset" | "tls_eof" |
     "all_off" | "no_answer" | "closed" | "unreached" | "cut" | "refused" => true
     _ => false
   }
