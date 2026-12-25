@@ -154,7 +154,7 @@ fn notice_after(m : sfbase::Message) -> Option[NoticeAction] {
   } else if m.notice_continue_session != "" {
     Some(NoticeAction::{ session: m.notice_continue_session, label: sf::t("common.continue"), call: "session.retry", second_session: "", second_label: "", second_call: "" })
   } else if m.notice_reassign_session != "" {
-    Some(NoticeAction::{ session: m.notice_reassign_session, label: sf::t("common.reassignAccount"), call: "session.reassign", second_session: "", second_label: "", second_call: "" })
+    Some(NoticeAction::{ session: m.notice_reassign_session, label: sf::t("common.switchAccount"), call: "session.reassign", second_session: "", second_label: "", second_call: "" })
   } else {
     Option::None
   }

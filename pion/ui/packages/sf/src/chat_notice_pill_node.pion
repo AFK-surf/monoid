@@ -151,7 +151,7 @@ pub enum NoticeEndLayout {
 ///|
 /// Choose once by the closed words, including the count and the separators. Opening
 /// the disclosure can then change the words without changing the action layout.
-pub fn notice_end_layout(v : view::View, width : Double, short : String, count : Int, first : String, second : String, meta_reserve~ : String = "") -> NoticeEndLayout {
+pub fn notice_end_layout(v : view::View, width : Double, short : String, count : Int, first : String, second : String) -> NoticeEndLayout {
   v.words_redone() |> ignore
   let size = node_sp(v, ui::tree_theme().text_size(notice_pill_size).0)
   let gap = ui::Space::S1_5.px()
@@ -162,19 +162,36 @@ pub fn notice_end_layout(v : view::View, width : Double, short : String, count :
     return .Stacked
   }
   let folded = if count > 1 { gap + node_words_w("×\{count}", size, weight=500) } else { 0.0 }
-  let extra = if meta_reserve != "" { gap + node_words_w(meta_reserve, size, weight=500) } else { 0.0 }
-  if node_words_w(short, size) + folded + extra + dot + actions > room { .Below } else { .Inline }
+  if node_words_w(short, size) + folded + dot + actions > room { .Below } else { .Inline }
 }
 
 ///|
-/// A compact tabular figure shown beside a notice pill's words (for example an indeterminate retry wait clock).
-pub fn notice_pill_meta_node(parent : view::View, words : () -> String, failed : () -> Bool, strut : () -> Double, loc~ : String = "") -> Unit {
-  let ink = fn() -> ui::Color { if failed() { ui::Color::Danger } else if comma_look() { .Muted } else { .Fg } }
-  parent.box(made_for=loc, fn(n) {
-    style_node(n, fn() { notice_pill_count_room().then(ui::style(min_h=.Fixed(strut()))) }, in_row=true, loc="src/controls/chat_notice_pill_node.pion@ui")
-    words_node(n, words, fn() { notice_pill_count_words.then(ui::text_style(color=ink(), tabular=true)) }, loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
-  }, loc="src/controls/chat_notice_pill_node.pion@ui")
-  |> ignore
+/// The inner padding of a lightweight inline notice card, chosen so nested action buttons stay concentric with the
+/// card's corner in both Comma and Liquid Glass looks.
+pub fn notice_card_inset() -> Double {
+  if comma_look_set.untracked() {
+    comma_tokens::radius_xl - comma_tokens::radius_md
+  } else {
+    10.0
+  }
+}
+
+///|
+/// Decorate `v` as a calm, lightweight inline notice surface (Comma: lifted hairline surface at `radius_xl`;
+/// Liquid Glass: soft neutral wash at `card_corner` with no heavy divider tray).
+pub fn notice_card_surface(v : view::View) -> Unit {
+  if comma_look_set.untracked() {
+    comma_ui::host_surface_decorate(v, radius=comma_tokens::radius_xl, ground=fn() {
+      if theme().dark { theme().p.raised } else { comma_ui::colors().bg_popup_primary }
+    }, level=.Xs, clips=true)
+    |> ignore
+  } else {
+    v
+    .radius(.Is(card_corner), loc="src/controls/chat_notice_pill_node.pion@ui")
+    .ground(.By(fn() { theme().p.chip }), loc="src/controls/chat_notice_pill_node.pion@ui")
+    .clips(.Is(true), loc="src/controls/chat_notice_pill_node.pion@ui")
+    |> ignore
+  }
 }
 
 ///|

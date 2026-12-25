@@ -3691,6 +3691,7 @@ let words_keys : String =
 "core-logic.decisions.replied\u{1e}" +
 "core-logic.decisions.you\u{1e}" +
 "core-logic.format.ago.now\u{1e}" +
+"core-logic.history.waited\u{1e}" +
 "core-logic.hubConnect.changed\u{1e}" +
 "core-logic.jobs.every.jobs\u{1e}" +
 "core-logic.jobs.every.services\u{1e}" +
@@ -9296,6 +9297,7 @@ let en_packed : String =
 "{name} replied\u{1e}" +
 "You\u{1e}" +
 "just now\u{1e}" +
+"Waited {waited}\u{1e}" +
 "The connection changed. Reopen its details and try again.\u{1e}" +
 "Background jobs\u{1e}" +
 "Web services\u{1e}" +
@@ -14889,6 +14891,7 @@ let ja_packed : String =
 "{name} が返信しました\u{1e}" +
 "あなた\u{1e}" +
 "たった今\u{1e}" +
+"{waited} 待機\u{1e}" +
 "接続が変更されました。詳細を開き直して再試行してください。\u{1e}" +
 "バックグラウンドジョブ\u{1e}" +
 "Web サービス\u{1e}" +
@@ -20482,6 +20485,7 @@ let ko_packed : String =
 "{name} 응답함\u{1e}" +
 "본인\u{1e}" +
 "방금\u{1e}" +
+"{waited} 대기함\u{1e}" +
 "연결이 변경되었습니다. 세부 정보를 다시 열고 다시 시도하세요.\u{1e}" +
 "백그라운드 작업\u{1e}" +
 "웹 서비스\u{1e}" +
@@ -26075,6 +26079,7 @@ let zh_packed : String =
 "{name} 回复了\u{1e}" +
 "你\u{1e}" +
 "刚刚\u{1e}" +
+"等待了 {waited}\u{1e}" +
 "连接已变更。重新打开详情后再试。\u{1e}" +
 "后台任务\u{1e}" +
 "网页服务\u{1e}" +
@@ -31668,6 +31673,7 @@ let zh_tw_packed : String =
 "{name} 回覆了\u{1e}" +
 "你\u{1e}" +
 "剛剛\u{1e}" +
+"等待了 {waited}\u{1e}" +
 "連線已變更。重新開啟詳細資料後再試。\u{1e}" +
 "背景任務\u{1e}" +
 "網頁服務\u{1e}" +

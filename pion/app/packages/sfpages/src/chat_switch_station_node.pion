@@ -72,17 +72,19 @@ fn switch_target_words(t : sfbase::ChatSwitchTarget, asking : Bool) -> String {
 }
 
 ///|
-let stuck_card_room : ui::Style = ui::css("w=Full max_w=Fixed(440)")
-
-///|
 /// A stuck chat's card in `v`: why it is stuck (its notice `m`'s words, else `sw_of`'s reason) as its title, under it how
 /// long until its quota is there again and the station that has some now (what failed said as it was under 详情), or what
 /// failed where neither is known, and its ways on in its tray: the notice's own (notice_after: 继续, 停止, 重试…) and, where `sw_of`
 /// offers it, 在其他 station 继续, which asks where in a dialog (open_chat_stuck_switch), the card as it was. Its `×` only
 /// where nothing else on it puts the offer away (停止 does).
-fn chat_stuck_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> Option[sfbase::Message], sw_of : () -> Option[sfbase::ChatSwitchStation], opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double]) -> Unit {
+fn chat_stuck_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> Option[sfbase::Message], sw_of : () -> Option[sfbase::ChatSwitchStation], opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double], width? : () -> Double) -> Unit {
   let loc = "src/sfpages/chat_switch_station_node.pion@stillfail"
   let row = chat_row_view(v, here)
+  let card_cap = fn() {
+    let raw = match width { Some(read) => read(), None => (here.width)() }
+    let w = raw - 8.0
+    if w > 520.0 { 520.0 } else if w > 0.0 { w } else { 0.0 }
+  }
   let after = fn() -> Option[NoticeAction] {
     match m() {
       Some(n) => notice_after(n)
@@ -176,25 +178,30 @@ fn chat_stuck_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
   let acts_shown = fn() { !src.read_only && !(row.offline)() && !(row.moving)() && (after() is Some(_) || sw_of() is Some(_)) }
   let more = fn(what : view::View) {
     what.show(fn() { detail() != "" && long() }, fn(d) {
-      sf::link_node(d, fn() { sf::t("web-main.history.details") }, fn() {
+      notice_detail_toggle_node(d, detail_open, fn() {
         let k = signals::untracked(ts)
         opened.put(k, !opened.get(k).unwrap_or(false))
-      }, style=fn() { sf::ask_note }, ink=fn() { sf::theme().p.muted }, chevron=true, loc=loc)
-      |> ignore
+      }, loc=loc)
       sf::fold_part_node(d, detail_open, fn(f) {
+        f.gap(.Is(ui::Space::S1.px()), loc=loc) |> ignore
         sf::words_node(f, detail, fn() { notice_detail }, loc=loc) |> ignore
-        notice_copy_node(f, fn() { m().unwrap_or(chat_body_none) }, fn() { .Muted }, copied)
+        notice_copy_node(f, fn() { m().unwrap_or(chat_body_none) }, copied)
       }, loc=loc)
     }, loc=loc)
   }
   let dismissable = signals::computed(fn(_) { sw_of() is Some(_) && !(after() is Some(a) && (a.call == "session.cancelRetry" || a.second_call == "session.cancelRetry")) }, same=fn(a, b) { a == b }, loc=loc)
-  v.fills_across(.Is(true), loc=loc) |> ignore
+  v.fills_across(.Is(true), loc=loc).lines_up(.Is(Some(.Middle)), loc=loc) |> ignore
   v.pick(fn() { dismissable.get() }, fn(slot, dismisses) {
     // (clear of the time under the message before; never `v`'s padding, which is its row's sides where the card is a
     // row of its own at the chat's foot)
-    slot.fills_across(.Is(true), loc=loc).padding(.Is((0.0, 8.0, 0.0, 0.0)), loc=loc) |> ignore
+    slot.fills_across(.Is(true), loc=loc).lines_up(.Is(Some(.Middle)), loc=loc).padding(.Is((0.0, 8.0, 0.0, 0.0)), loc=loc) |> ignore
     slot.box(fn(room) {
-      sf::style_node(room, fn() { stuck_card_room }, loc=loc)
+      room
+      .width(.By(fn() { Some(card_cap()) }), loc=loc)
+      .max_width(.By(fn() { Some(card_cap()) }), loc=loc)
+      .shrink(.Is(1.0), loc=loc)
+      .min_width(.Is(Some(0.0)), loc=loc)
+      |> ignore
       sfbase::toast_keeps_off(room, chat=Some((here.station, here.session)))
       let foot = fn(tray : view::View) {
         let comma = sf::comma_look_now()
@@ -205,7 +212,7 @@ fn chat_stuck_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
             if comma {
               sf::button_node(at, label, press, tone=tone, busy=busy, disabled=disabled, pad_x=settings::comma_ask_btn_pad_x, min_width=settings::comma_ask_btn_min_w, loc=loc) |> ignore
             } else {
-              sf::button_node(at, label, press, tone=tone, busy=busy, disabled=disabled, card_words=tone == sf::Tone::Primary, loc=loc) |> ignore
+              sf::button_node(at, label, press, tone=tone, busy=busy, disabled=disabled, card_words=tone == sf::Tone::Ink, loc=loc) |> ignore
             }
           }
         }
@@ -221,7 +228,7 @@ fn chat_stuck_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
               if a.second_call != "" {
                 own.push(one(a.second_label, a.second_call, a.second_session, quiet_tone))
               }
-              own.push(one(a.label, a.call, a.session, if switches { quiet_tone } else { .Primary }))
+              own.push(one(a.label, a.call, a.session, if switches { quiet_tone } else { .Ink }))
             }
             Option::None => ()
           }
@@ -232,7 +239,7 @@ fn chat_stuck_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
                 Some(sw) => open_chat_stuck_switch(src, here, sw)
                 Option::None => ()
               }
-            }, .Primary, fn() { false })
+            }, .Ink, fn() { false })
           } else {
             match own.pop() {
               Some(o) => o
