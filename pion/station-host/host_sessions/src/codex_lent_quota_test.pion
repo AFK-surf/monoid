@@ -382,6 +382,33 @@ test "shared-login: another account signed in on its host is fetched and loaded 
   })
 }
 
+test "shared-login: a copy first placed is lent no login by itself, and one lent where none was kept ends no app-server" (w : World) {
+  for status in [clq_host(0, 1L), ""] {
+    clq_with(w, "placed", fn(r) {
+      let fresh = clq_jwt("fresh", clock_now_ms(w) + CLQ_DAY_MS)
+      clq_put(r.dir, "usage.json", clq_usage(20))
+      clq_put(r.dir, "host.json", clq_host(0, 1L))
+      clq_put(r.dir, "lend", fresh)
+      let codex = fake_codex()
+      r.owner.accounts.set("bx", codex.account)
+      r.owner.borrow.profile_door = Some(r.door)
+      let first = host_upkeep::PlacedStatus::{ ..host_upkeep::PlacedStatus::ready("bx", status), fresh: true }
+      if !r.owner.borrow.statuses.try_send(first) { panic("not queued") }
+      r.owner.borrow.drain_placed_statuses(w, r.db, owner=Some(r.owner))
+      r.settle(w)
+      let said = clq_said(r.host)
+      debug_assert(said == (if status == "" { "status" } else { "" }), "no login is asked for: " + said)
+      debug_assert(clq_text(r.dir, "homes/bx/auth.json") == "", "none is kept")
+      debug_assert(r.owner.accounts.contains("bx"), "its app-server goes on")
+      // Its host changes it then: lent, with nothing older for an app-server to be on.
+      r.told_anew(w, clq_host(0, 1L))
+      debug_assert(clq_said(r.host) == "lend", "its login is asked for")
+      debug_assert(clq_text(r.dir, "homes/bx/auth.json").contains(fresh) && clq_used(r.quota()) == "20", "kept and read with")
+      debug_assert(r.owner.accounts.contains("bx"), "the app-server on the first login lent goes on")
+    })
+  }
+}
+
 test "shared-login: its host signed out is said here though there is no login to lend, and one restricted there is not asked for one" (w : World) {
   clq_with(w, "signed-out", fn(r) {
     clq_put(r.dir, "host.json", "{\"check\":{\"state\":\"login\",\"detail\":\"signed out\",\"models\":null,\"checkedAt\":1},\"quota\":null}")

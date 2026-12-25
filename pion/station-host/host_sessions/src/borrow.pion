@@ -723,9 +723,9 @@ fn Borrowing::renew(self : Borrowing, w : World, s : Scope, data : String, owner
   }
 }
 
-// A refresh without a snapshot must not erase one that arrived in the same batch.
-fn Borrowing::placed(self : Borrowing, w : World, data : String) -> Array[(String, String, Bool)] {
-  let out : Array[(String, String, Bool)] = []
+// Each with whether its allowance was reset, and its host changed it (not first placed). A refresh without a snapshot erases none.
+fn Borrowing::placed(self : Borrowing, w : World, data : String) -> Array[(String, String, Bool, Bool)] {
+  let out : Array[(String, String, Bool, Bool)] = []
   while true {
     let next = match self.pending_status {
       Some(held) => { self.pending_status = None; Ok(Some(held)) }
@@ -740,12 +740,12 @@ fn Borrowing::placed(self : Borrowing, w : World, data : String) -> Array[(Strin
           self.pending_status = Some(entry)
           break
         }
-        let item = (entry.id, entry.status, entry.quota_reset)
+        let item = (entry.id, entry.status, entry.quota_reset, !entry.fresh)
         let mut found = false
         for i in 0..<out.length() {
           if out[i].0 == item.0 {
             let next_status = if item.1 != "" { item.1 } else { out[i].1 }
-            out[i] = (out[i].0, next_status, out[i].2 || item.2)
+            out[i] = (out[i].0, next_status, out[i].2 || item.2, out[i].3 || item.3)
             found = true
             break
           }

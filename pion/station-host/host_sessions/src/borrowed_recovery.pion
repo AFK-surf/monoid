@@ -129,6 +129,7 @@ fn ProfileDoor::submit_ask_host_limited(
   restricted~ : String = "",
   allow_unrestrict~ : Bool = false,
   lent_anew~ : Bool = false,
+  changed~ : Bool = false,
 ) -> Bool {
   if !as_check && restricted == "" && host_override == "" {
     match profile_from_config(None,self.data,id) {
@@ -159,13 +160,14 @@ fn ProfileDoor::submit_ask_host_limited(
     br.lent_gate.allow_unrestrict.set(req_id, true)
   }
   if lent_anew && req_id != 0L { br.orders.anew.set(req_id, true) }
+  if changed && req_id != 0L { br.orders.changed.set(req_id, true) }
   let req = PendingHostAsk::{ req_id: req_id, id: id, host: host, as_check: as_check, ticket: ticket, login_gen: login_gen, recheck: is_recheck, restricted: restricted, ask: ask }
   if host == "" {
     if self.submit_ask_job_with_id(req) { return true }
     let _ = br.recheck_prior.remove(req_id)
     let _ = br.lent_gate.restricted_asks.remove(req_id)
     let _ = br.lent_gate.allow_unrestrict.remove(req_id)
-    let _ = br.orders.anew.remove(req_id)
+    br.orders.forget(req_id)
     if !as_check { self.tokens.undo_quota(id, before) }
     return false
   }
@@ -183,7 +185,7 @@ fn ProfileDoor::submit_ask_host_limited(
     let _ = br.recheck_prior.remove(req_id)
     let _ = br.lent_gate.restricted_asks.remove(req_id)
     let _ = br.lent_gate.allow_unrestrict.remove(req_id)
-    let _ = br.orders.anew.remove(req_id)
+    br.orders.forget(req_id)
     lane.running = lane.running - 1
     if lane.running == 0 && lane.is_idle() {
       let _ = br.lanes.remove(host)
@@ -444,6 +446,8 @@ fn ProfileDoor::handle_host_said(
 ) -> Bool {
   let ask = self.asker(token)
   let orders = self.tokens.borrowed.orders
+  // (its host told of it anew: asked for its login once its word is kept)
+  let told_anew = why == "" && orders.changed.contains(token)
   let order = orders.take(token)
   if self.tokens.status_writes.rows.contains(id) && (self.tokens.borrowed.recheck_prior.contains(token) || self.tokens.borrowed.lent_gate.restricted_asks.contains(token)) {
     let _ = self.flush_status_writes(db, now_mono)
@@ -477,8 +481,6 @@ fn ProfileDoor::handle_host_said(
     return false
   }
   if why == "" || ask.is_some() { orders.keep(id, order) }
-  // (its host told of it anew: asked for its login once its word is kept)
-  let told_anew = why == "" && self.tokens.borrowed.lent_gate.allow_unrestrict.contains(token)
   let offline_detail = if why != "" && ask.is_some() {
     let host = borrowed_host_name(Some(w), self.data, id)
     host_upkeep::config_lang(w, self.data).tr("station.share.hostOffline", [("host", host)])
