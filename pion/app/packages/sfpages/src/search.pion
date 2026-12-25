@@ -498,7 +498,7 @@ pub fn search_page_node(v : view::View, src : sfbase::Source, workspace : () -> 
     if summoned { l.offset(.By(rise), loc="src/sfpages/search.pion@stillfail") |> ignore }
     l.grow(.Is(1.0), loc="src/sfpages/search.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/search.pion@stillfail").alpha(.By(appear), loc="src/sfpages/search.pion@stillfail") |> ignore
     sf::style_node(l, fn() { sf::list_line(at) }, loc="src/sfpages/search.pion@stillfail")
-    finder_list_node(l, collections::opt_unwrap(combo.v), src, workspace, fn() { (search.offered)() }, // (who, where and when under a line's words where the list is narrow: a side column's always, across a
+    finder_list_node(l, collections::opt_unwrap(combo.v), src, workspace, fn() { (search.offered)() }, // (a command's keys under its name where the list is narrow: a side column's always, across a
       // phone's screen by its width)
       fn() {
         match at {
