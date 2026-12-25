@@ -221,7 +221,7 @@ test "unread words: a limit met or a sign-in lost with its words unanswered, wha
         debug_assert(text_column(last, "detail").contains(why) && text_column(last, "detail").ends_with(WORDS_UNREAD) == out, text_column(last, "detail"))
         // (a sign-in lost offers no 重试: the next turn is a person's own words, and one cut off then is told so)
         if kind is Auth {
-          debug_assert(cut_off_words(db, "s1").contains(READ_CHAT_FIRST) == out, "known after it")
+          debug_assert(cut_off_words(db, owner, "s1").contains(READ_CHAT_FIRST) == out, "known after it")
           return
         }
         let about = "{\"thread\":" + int_column(last, "about_thread").to_string() + ",\"seq\":" + int_column(last, "about_n").to_string() + "}"

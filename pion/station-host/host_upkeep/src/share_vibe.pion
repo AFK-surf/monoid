@@ -133,7 +133,7 @@ fn Sharing::lend_vibe(self : Sharing, w : Option[World], req : host_mesh::PeerRe
   })
 }
 
-fn Sharing::lend_vibe_now(self : Sharing, w : Option[World], req : host_mesh::PeerRequest, home : String, since : Int64) -> Unit {
+fn Sharing::lend_vibe_now(self : Sharing, w : Option[World], req : host_mesh::PeerRequest, home : String, since : Int64, waited~ : Int64 = 0L) -> Unit {
   let _ = self
   let (tokens, expires) = vibe_auth(w, home)
   let th = vibe_thresholds(tokens)
@@ -143,7 +143,7 @@ fn Sharing::lend_vibe_now(self : Sharing, w : Option[World], req : host_mesh::Pe
     return
   }
   if req.outside && !pool_lent_ok("vibe", expires, now) { req.answer(Err(POOL_TOO_LONG)); return }
-  answer_json(req, vibe_lent(tokens, expires))
+  answer_lent(req, vibe_lent(tokens, expires), waited)
 }
 
 fn vibe_lent_here(w : Option[World], home : String, got : base_codec::Json) -> Result[Unit, String] {

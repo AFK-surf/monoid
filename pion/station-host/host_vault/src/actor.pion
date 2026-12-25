@@ -30,6 +30,9 @@ pub struct VaultHandover {
   reset_gens : Mutex[Map[String, Int64]]
   // Optional fresh snapshot of kept `person-chains.json` for Rule 0 succession descendant checks (P0-B, Send-safe).
   chains_json : Mutex[Array[String]]
+  // Certificates kept whose waiting saves could not be sealed to them (the store busy), and what wakes their retry.
+  reboxes : Mutex[Map[String, ReboxLater]]
+  rebox_wake : Channel[Bool]
 }
 
 fn VaultHandover::new(previous_gone : Bool = true, settled : Bool = true) -> VaultHandover {
@@ -54,6 +57,8 @@ fn VaultHandover::new(previous_gone : Bool = true, settled : Bool = true) -> Vau
     pool: Mutex::new(Map::new()),
     reset_gens: Mutex::new(Map::new()),
     chains_json: Mutex::new([""]),
+    reboxes: Mutex::new(Map::new()),
+    rebox_wake: Channel::new(1),
   }
 }
 
@@ -565,10 +570,11 @@ pub fn with_vault(w : World, path : String, run : (VaultActor) -> Unit, previous
             browser_changes: Mutex::new(Map::new()), request_changes: Mutex::new(Map::new()), card_outbox_dirty: AtomicInt::new(0),
             handover,
           }
-          spawn(rs, fn() -> Unit { recover_grants(w, actor, stop) })
+          spawn(rs, fn() -> Unit { recover_grants(w, actor, stop); actor.retry_reboxes(w) })
           started.store(1)
           run(actor)
           actor.wake_previous_waiters(false)
+          handover.rebox_wake.close()
         }
         host_runtime::cancel(stop)
       })

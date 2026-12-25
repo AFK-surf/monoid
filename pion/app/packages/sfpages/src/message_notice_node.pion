@@ -30,9 +30,9 @@ import "view"
 // the chat's page as nodes: held by its tests, not used by the app yet
 // mbt-attr: #warnings("-unused_value")
 
-fn notice_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, side : () -> Double, top : () -> Double, m : () -> sfbase::Message, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double]) -> MessageRowNode {
+fn notice_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, side : () -> Double, top : () -> Double, m : () -> sfbase::Message, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double], hidden_retry_ts? : () -> String) -> MessageRowNode {
   message_row_frame_node(v, key, side, top, fn(r) {
-    let pill = fn(p : view::View) { notice_body_node(p, src, here, m, opened, copied, fn() { (here.width)() - 2.0 * side() }) }
+    let pill = fn(p : view::View) { notice_body_node(p, src, here, m, opened, copied, fn() { (here.width)() - 2.0 * side() }, hidden_retry_ts?=hidden_retry_ts) }
     if here.picture is Some(_) {
       pill(r)
       return
@@ -197,14 +197,14 @@ fn notice_group_body_node(v : view::View, src : sfbase::Source, here : MessageNo
 
 ///|
 /// A notice's pill and its time under it (system_notice's notice_across) in `v`: notice_said_node's.
-fn notice_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double], width : () -> Double, sought? : () -> Bool) -> Unit {
+fn notice_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double], width : () -> Double, sought? : () -> Bool, hidden_retry_ts? : () -> String) -> Unit {
   let open = fn() { opened.get(m().ts).unwrap_or(false) }
   let box = v.box(fn(across) {
     sf::style_node(across, fn() { notice_across() }, loc="src/sfpages/message_notice_node.pion@stillfail")
     across.box(fn(beside) {
       sf::style_node(beside, fn() { notice_with_action() }, loc="src/sfpages/message_notice_node.pion@stillfail")
       beside.fits(.By(fn() { !open() }), loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
-      notice_pill_node(beside, src, here, m, open, opened, copied, across, width)
+      notice_pill_node(beside, src, here, m, open, opened, copied, across, width, hidden_retry_ts?=hidden_retry_ts)
     }, loc="src/sfpages/message_notice_node.pion@stillfail")
     |> ignore
     // (its time under it while it is open: one against nothing said to leave, as a show said so would not (it holds
@@ -277,13 +277,42 @@ fn notice_comma_ink(failed : Bool) -> Option[Int64] {
 }
 
 ///|
+/// When `chat_body_keyed` hid agent `a`'s working row for this exact notice (`hidden_retry_ts`), return the wait start
+/// timestamp so the notice pill renders the live elapsed clock from the same single decision.
+fn retry_notice_wait_since(m : sfbase::Message, v : sfbase::ChatView, hidden_retry_ts : String) -> Option[Double] {
+  if hidden_retry_ts == "" || m.ts != hidden_retry_ts || !m.system || !m.notice_failed || m.notice_retry_session == "" {
+    return Option::None
+  }
+  for a in v.agents {
+    if a.key == m.notice_retry_session && sfbase::at_work(a) {
+      match a.wait {
+        Some((since, Option::None, _)) => return Some(since)
+        _ => ()
+      }
+    }
+  }
+  Option::None
+}
+
+///|
 /// A notice's pill (system_notice's `pill`) in `v`: round on the neutral ground (a failure's, the danger's), rounded less
 /// open; pressed, open or closed; its words, what it ends in, and open, what failed said of it.
-fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, open : () -> Bool, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double], across : view::View, width : () -> Double) -> Unit {
+fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, open : () -> Bool, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double], across : view::View, width : () -> Double, hidden_retry_ts? : () -> String) -> Unit {
   let row = chat_row_view(v, here)
   let failed = fn() { m().notice_failed }
   // (Comma's pill's words tertiary, as comma_ui::notice_pill_ink says them)
   let ink = fn() -> ui::Color { if failed() { .Danger } else if notice_comma_ink(false) is Some(_) { .Subtle } else { .Fg } }
+  let wait_since = fn() -> Option[Double] {
+    let now = m()
+    if !now.system || !now.notice_failed || now.notice_retry_session == "" {
+      return Option::None
+    }
+    let hidden_ts = match hidden_retry_ts { Some(read) => read(), None => "" }
+    if hidden_ts == "" || now.ts != hidden_ts {
+      return Option::None
+    }
+    retry_notice_wait_since(now, (here.view)(), hidden_ts)
+  }
   let offer : signals::Computed[NoticeEnd] = signals::computed(fn(_) {
     let now = m()
     match now.install {
@@ -295,7 +324,8 @@ fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         if notice_after(now) is Some(action) {
           let layout = if action.second_call != "" {
             let short = if now.notice_short != "" { now.notice_short } else { now.notice_words }
-            sf::notice_end_layout(v, width(), short, now.notice_count, action.label, action.second_label)
+            let reserve = if wait_since().is_some() { "99m 59s" } else { "" }
+            sf::notice_end_layout(v, width(), short, now.notice_count, action.label, action.second_label, meta_reserve=reserve)
           } else {
             sf::NoticeEndLayout::Inline
           }
@@ -317,6 +347,24 @@ fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
       _ => false
     }
   }
+  let meta : Option[(view::View, () -> Double) -> Unit] = match hidden_retry_ts {
+    Some(_) =>
+    Some(fn(line, strut) {
+      line.pick(wait_since, fn(slot, since_opt) {
+        match since_opt {
+          Some(since) => {
+            let tick = steps_seconds(slot, src, since, minute_past_hour=true)
+            sf::notice_pill_meta_node(slot, fn() {
+              tick() |> ignore
+              working_clock_words(since, Option::None, (src.now)())
+            }, failed, strut, loc="src/sfpages/message_notice_node.pion@stillfail")
+          }
+          Option::None => ()
+        }
+      }, loc="src/sfpages/message_notice_node.pion@stillfail")
+    })
+    Option::None => Option::None
+  }
   sf::notice_pill_node(v, fn() { notice_label(m()) }, open, failed, fn() { m().notice_count }, // (opened or closed by the person's press: its pill goes from the shape it had to the one it comes to, across and
     // down, its corners with it, on its list's way, @view.transition)
     fn() {
@@ -328,7 +376,7 @@ fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         across.resizes(loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
         opened.put(ts, !opened.get(ts).unwrap_or(false))
       })
-    }, fn(room) { room.pick(fn() { notice_words_of(m(), open()) }, fn(w, how) { notice_words_node(w, src, here, m, ink, open, how) }, loc="src/sfpages/message_notice_node.pion@stillfail") }, md_led=fn() { notice_words_of(m(), false) is NoticeWords::Md }, end_below=below, end=fn(line, strut) {
+    }, fn(room) { room.pick(fn() { notice_words_of(m(), open()) }, fn(w, how) { notice_words_node(w, src, here, m, ink, open, how) }, loc="src/sfpages/message_notice_node.pion@stillfail") }, md_led=fn() { notice_words_of(m(), false) is NoticeWords::Md }, meta?=meta, end_below=below, end=fn(line, strut) {
       line.pick(end, fn(e, which) {
         match which {
           Install => {

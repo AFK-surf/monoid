@@ -207,7 +207,8 @@ fn env_argv_parts(args : Array[String]) -> (Map[String, String], Array[String], 
 // `command` for a program that asks a provider about an account, `args` written as env(1) takes them, on the environment
 // `account_env_over` makes. The variables are given to the program alone, never in arguments other users can list: a
 // proxy's password is among them. (Windows has no env program: `command` takes them apart itself, never on a command line)
-fn account_command(w : World, t : host_runtime::CancelToken, data : String, args : Array[String], timeout : Int, own_proxy~ : Array[(String, String)] = []) -> Result[String, String] {
+// `any_exit`: what it wrote is answered however it exits, as a status command says "signed out" (`claude auth status`).
+fn account_command(w : World, t : host_runtime::CancelToken, data : String, args : Array[String], timeout : Int, own_proxy~ : Array[(String, String)] = [], any_exit~ : Bool = false) -> Result[String, String] {
   let (set, unset, run) = env_argv_parts(args)
   account_env_over(station_env_pairs(), agent_env_at(data), own_proxy, set, unset)
   if run.length() == 0 { return Err("no command") }
@@ -216,13 +217,13 @@ fn account_command(w : World, t : host_runtime::CancelToken, data : String, args
     for name in unset { argv.push("-u"); argv.push(name) }
     for k in set.keys() { argv.push(k + "=" + set[k]) }
     for a in run { argv.push(a) }
-    return command(w, t, argv, timeout)
+    return if any_exit { command_said(w, t, argv, timeout) } else { command(w, t, argv, timeout) }
   }
-  account_output(w, t, run, proc::SpawnOptions::{ ..proc::spawn_options(), env_set: set, env_unset: unset, new_process_group: true }, timeout)
+  account_output(w, t, run, proc::SpawnOptions::{ ..proc::spawn_options(), env_set: set, env_unset: unset, new_process_group: true }, timeout, any_exit)
 }
 
-// What `argv` writes to its standard output once it exits 0 within `timeout` ms (8 MiB at most), as `command` says it.
-fn account_output(w : World, t : host_runtime::CancelToken, argv : Array[String], opts : proc::SpawnOptions, timeout : Int) -> Result[String, String] {
+// What `argv` writes to its standard output once it exits 0 (`any_exit`: at all) within `timeout` ms (8 MiB at most), as `command` says it.
+fn account_output(w : World, t : host_runtime::CancelToken, argv : Array[String], opts : proc::SpawnOptions, timeout : Int, any_exit : Bool) -> Result[String, String] {
   let gone = argv[0] + " failed or was cancelled"
   if host_runtime::cancelled(t) { return Err(gone) }
   let (child, held) = match host_runtime::spawn_held(w, argv, opts) {
@@ -249,7 +250,7 @@ fn account_output(w : World, t : host_runtime::CancelToken, argv : Array[String]
       Ok(Some(st)) => {
         proc::child_close(w, child)
         for b in parts { out.write_string(host_shim::decode_utf8_lossy_bytes(b)) }
-        return match st { Exited(0) => Ok(out.to_string()); Exited(c) => Err("exit " + c.to_string()); _ => Err(gone) }
+        return match st { Exited(0) => Ok(out.to_string()); Exited(_) if any_exit => Ok(out.to_string()); Exited(c) => Err("exit " + c.to_string()); _ => Err(gone) }
       }
       Ok(None) => sleep_ms(w, 2) // timer: its exit after its output's end, until the deadline
       Err(_) => break

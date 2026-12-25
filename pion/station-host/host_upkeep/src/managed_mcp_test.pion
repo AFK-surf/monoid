@@ -177,6 +177,26 @@ test "failed_at preserves cached tools_raw and shared_list/shared_digest still a
   debug_assert(miss_str == "{\"servers\":[]}", "per-server miss: " + miss_str)
 }
 
+test "parity(managed-mcp): a server failing at once is tried after 1, 2, 4 and 8 s, then no more until it is reloaded" {
+  let m = snap_manager("")
+  m.slots.with_lock(fn(held) {
+    held.set("flaky", Slot::{ name: "flaky", cfg_raw: "{\"command\":\"fake\"}", workspace: None, enabled: true, shared: false, key: "k", status: "connecting", tools_raw: "[]", tools_truncated: false, error: None, failures: 0, connected_at: 0L, gen: 1, retry_at: 0L, stdio: None, http: None, sse: None })
+  })
+  let mut now = 1000L
+  let mut gen = 1
+  for wait in [1000L, 2000L, 4000L, 8000L] {
+    m.failed_at(now, "flaky", gen, "crash")
+    debug_assert(m.next_retry(now) == wait, "tried again after " + wait.to_string() + " ms, got " + m.next_retry(now).to_string())
+    now = now + wait
+    gen = gen + 1
+  }
+  m.failed_at(now, "flaky", gen, "crash")
+  let slot = m.slots.with_lock(fn(held) { match held.get("flaky") { Some(v) => v; None => panic("missing slot") } })
+  debug_assert(slot.status == "failed" && slot.failures == 5, "given up at the fifth: " + slot.status)
+  // Nothing is due, now or 120 s on: only a reload connects it again.
+  debug_assert(slot.retry_at == 0L && m.next_retry(now) == -1L && m.next_retry(now + 120000L) == -1L, "no retry while the breaker is open")
+}
+
 test "reconcile_peer_digest prunes removed servers, requests only changed hashes, and isolates workspaces" {
   let m = snap_manager("")
   let tool_a = McpTool::{ name: "ping", description: "Ping", input_schema: mcp_json("{\"type\":\"object\",\"properties\":{}}") }

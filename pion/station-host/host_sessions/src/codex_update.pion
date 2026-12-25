@@ -79,6 +79,8 @@ fn codex_updates_taken(
   w_opt : Option[World], s_opt : Option[Scope], engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, now_ms : Int64,
   on_start~ : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]] = None,
 ) -> Bool {
+  // (as the station stops nothing begins on the new one: what waits is the settling's, `settle_auth_recheck_for_handover`)
+  if owner.leaving() { return false }
   let updates = owner.failover.codex_updates
   let mut any = false
   while true {

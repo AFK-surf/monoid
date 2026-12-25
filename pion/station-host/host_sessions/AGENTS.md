@@ -110,13 +110,13 @@
   each: nothing but `usage_totals` tells of one recorded and not said, and no later pass names it. So a stop begins no
   other session's, and the first pass of a process, or the one after a failed pass or save, says those left
   (`unsaved_sessions`).
-- `sqlite_ffi` looks handles up with no lock: a connection and its statements are used and closed only by the thread
-  holding its `sql_db::Db` (head of `station_sqlite.c`). Never hand a raw handle to another thread.
-- A member's keyed message keeps its answer in `kept_sends` in the message's own transaction (`message`, host_mesh
-  `member_once_store.pion`): a keep that fails rolls it back. The actor reads the table before any member is served and
-  takes no message's key while it cannot; Node's `kept-sends.json` is written once as it hands over, before
-  handover.json, or it would be taken up again. Writes done elsewhere (`kept_writes`, `write_receipts.pion`) are
-  kept as begun first: no answer is unknown, never redone. No credential there.
+- `sqlite_ffi` looks handles up with no lock: only the thread holding its `sql_db::Db` uses and closes a connection and
+  its statements (head of `station_sqlite.c`). Only `attach_brief` hands one to another thread.
+- A member's keyed message keeps its answer in `kept_sends` in the message's own transaction, as long as its chat, never
+  let go by time (host_mesh `member_once_store.pion`): a device offline for days sends it again. Its key is looked for
+  there first; a failed read is a 503, a failed keep rolls it back. Node's `kept-sends.json` is written once as
+  it hands over, before handover.json, or it would be taken up again. Writes done elsewhere (`kept_writes`,
+  `write_receipts.pion`) are kept as begun first, ten minutes: no answer is unknown, never redone. No credential there.
 - A Telegram connect's `users` are written only on the sessions actor (`telegram_redeem`, `telegram_unbind`), never by the worker, which asks a pairing through `telegram-pair` and sends the reply itself: the actor never calls the Bot API. Codes are compared in constant time and live in `telegram-state.json` (Node's bytes), and a plain edit never changes a connect's bot, token or users (`telegram_entry`).
 - The station's own words in a chat (a turn that failed or was cut off, an account changed or spent, a stop) are written
   through `station_says_in_tx` alone, which keeps them and says them in the platform thread they are in, marked as the

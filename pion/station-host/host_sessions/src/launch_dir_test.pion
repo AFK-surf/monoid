@@ -1,0 +1,69 @@
+// The directory a chat is named, looked at before its agent starts there (launch_dir.pion): the start held while the
+// look is out, refused in words where no agent may start, and asked anew the next time.
+
+import "base_codec"
+import "host_runtime"
+import "station_jobs"
+import "station_sys"
+
+fn ld_row(key : String, dir : String) -> Map[String, base_codec::Json] {
+  let row : Map[String, base_codec::Json] = Map::new()
+  row.set("key", base_codec::json_str(key))
+  row.set("profile", base_codec::json_str("cc"))
+  row.set("cwd", base_codec::json_str(dir))
+  row
+}
+
+test "a chat's named directory is looked at before its agent starts, and one it may not start in is told as that" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let dir = station_sys::tmpdir() + "/launch-dir-" + station_sys::random_hex(6).unwrap_or("1")
+  let proj = dir + "/proj"
+  debug_assert(station_sys::mkdir_p(proj), "mkdir")
+  let owner = wt_test_owner(dir)
+  let key = "chat:ld"
+  let row = ld_row(key, proj)
+
+  // No pool to look on: the start goes on as before.
+  debug_assert(!launch_dir_waiting(owner, row) && launch_dir_refusal(owner, row).is_ok(), "nothing to look on")
+  let pool = WaitPool::new(1, 8)
+  owner.failover.waits = Some(pool)
+  // Its room is the station's own: nothing to look at.
+  debug_assert(!launch_dir_waiting(owner, ld_row(key, "")) && kl_queue_empty(pool), "none named")
+
+  // One start of it: held while the look is out (asked once), then what was found.
+  let found = fn(on : Map[String, base_codec::Json]) -> Result[Unit, String] {
+    debug_assert(launch_dir_waiting(owner, on), "held")
+    debug_assert(launch_dir_waiting(owner, on), "still held")
+    match pool.queue.try_recv() { Ok(Some(Job::LaunchDir(job))) => job.run(w, owner.stop); _ => panic("no look asked") }
+    debug_assert(kl_queue_empty(pool), "asked once")
+    let got : Array[Result[Unit, String]] = []
+    match owner.box.try_recv() {
+      Ok(Some(Request::LaunchDirLooked(session, profile, why))) => {
+        debug_assert(session == key && profile == "cc", "whose it is")
+        launch_dir_looked(owner, session, why, fn() {
+          debug_assert(!launch_dir_waiting(owner, on), "held no more")
+          got.push(launch_dir_refusal(owner, on))
+        }, fn() {})
+      }
+      _ => panic("not told")
+    }
+    got[0]
+  }
+  debug_assert(found(row).is_ok(), "one it may start in")
+  // (root reads a directory whatever its mode says)
+  if station_sys::geteuid() != 0 {
+    debug_assert(station_sys::chmod(proj, 0), "closed")
+    let said = found(row)
+    let _ = station_sys::chmod(proj, 493)
+    match said { Err(why) => debug_assert(why.contains("无权读取目录") && why.contains(proj), why); Ok(_) => panic("an agent would start where the station may not read") }
+    debug_assert(found(row).is_ok(), "looked at anew by the next start")
+  }
+  match found(ld_row(key, dir + "/gone")) { Err(why) => debug_assert(why.contains(dir + "/gone"), why); Ok(_) => panic("an agent would start in no directory") }
+
+  // A pool that stops: the start goes on.
+  debug_assert(launch_dir_waiting(owner, row), "held")
+  match pool.queue.try_recv() { Ok(Some(Job::LaunchDir(job))) => job.refuse(); _ => panic("no look asked") }
+  match owner.box.try_recv() { Ok(Some(Request::LaunchDirLooked(_, _, why))) => debug_assert(why == "", "not refused"); _ => panic("not told") }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

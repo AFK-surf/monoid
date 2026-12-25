@@ -235,8 +235,15 @@ test("blackbox HTTP: multi-workspace direct session/thread/job routes deny other
       const c = readJson(join(a.data, "mesh", "cloud.json"));
       return { home: (c?.revocations ?? []).map((r: any) => r.id), w2: (c?.joined ?? []).find((j: any) => j.workspace === "w2")?.revocations?.map((r: any) => r.id) ?? [] };
     };
+    // (a connection already open under it is ended too, its next request answered by nobody)
+    const openW2 = await openAdminConn(eps[3]!, a.id, at, signMemberJwt("w2", eps[3]!.id(), "owner", { sub: "u-w2", email: "w2@example.com", sid: "s1" }));
+    const openW1 = await openAdminConn(eps[4]!, a.id, at, signMemberJwt("w1", eps[4]!.id(), "owner", { sub: "u-w1", email: "w1@example.com", sid: "s1" }));
+    assert.ok(openW2.helloReply.ok && openW1.helloReply.ok);
+    assert.equal((await adminRaw(openW2.conn, "GET", "/status", {})).status, 200);
     p.send({ type: "revoke", workspace: "w2", kind: "sid", id: "s1", at: now + 5 });
     await given("w2's revocation kept", () => kept().w2.includes("s1"), station.err);
+    assert.match(await openW2.conn.closed(), /credential_revoked/);
+    assert.equal((await adminRaw(openW1.conn, "GET", "/status", {})).status, 200, "w1's of that sid goes on");
     assert.deepEqual(await helloSid(3, "w2", "s1"), { error: "credential revoked" });
     assert.equal((await helloSid(4, "w1", "s1")).ok, true);
     p.send({ type: "revoke", kind: "sid", id: "s2", at: now + 5 });

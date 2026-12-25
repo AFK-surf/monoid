@@ -399,11 +399,13 @@ CREATE TABLE IF NOT EXISTS kept_chats (
   thread INTEGER NOT NULL,
   PRIMARY KEY (viewer, thread)
 );
--- A member's keyed message's answer, kept by a Pion station with the message (host_mesh member_once_store.pion,
--- station_store KEPT_SENDS_DDL: the same text), read here as the station is taken up (sessions/hub.ts
--- \`takeUpKeptSends\`) and let go past its ten minutes (\`dropKeptSendsPast\`): never written here.
+-- A member's keyed message's answer, for as long as its chat, so one sent again days later is not written twice: kept by
+-- a Pion station in the message's own transaction (host_mesh member_once_store.pion, station_store KEPT_SENDS_DDL: the
+-- same text), here right after it (api/admin.ts \`#keepSent\`); the last ten minutes' read as the station is taken up
+-- (sessions/hub.ts \`takeUpKeptSends\`), any other as its key is asked again (\`keptSend\`); gone with its thread.
 CREATE TABLE IF NOT EXISTS kept_sends (viewer TEXT NOT NULL, workspace TEXT NOT NULL, thread INTEGER NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, status INTEGER NOT NULL, headers TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (viewer, workspace, thread, key));
 CREATE INDEX IF NOT EXISTS kept_sends_at ON kept_sends(at);
+CREATE INDEX IF NOT EXISTS kept_sends_thread ON kept_sends(thread, at);
 -- Members' keyed writes whose effect must not come twice (api/kept-writes.ts; host_mesh member_writes_store.pion, the
 -- same text as station_store KEPT_WRITES_DDL), written and read by both stations: \`status\` 0 is one begun and not
 -- answered, let go past its ten minutes (\`dropKeptWritesPast\`). Never what was sent, nor a credential.
@@ -612,6 +614,17 @@ CREATE TABLE IF NOT EXISTS inbox_state (
   json TEXT NOT NULL,
   PRIMARY KEY (ws, sub)
 );
+-- The emails each account came with here (store/account-emails.ts), kept though the account's email changes: what is
+-- kept by an email alone is told by it whose it was. first_at, last_at: when seen with it, unix ms; 0: before the
+-- station kept when.
+CREATE TABLE IF NOT EXISTS account_emails (
+  ws TEXT NOT NULL,
+  sub TEXT NOT NULL,
+  email TEXT NOT NULL,
+  first_at INTEGER NOT NULL,
+  last_at INTEGER NOT NULL,
+  PRIMARY KEY (ws, sub, email)
+) WITHOUT ROWID;
 -- Workspace-wide shared settings carried across a workspace's stations and devices (api/routes/workspace-settings.ts;
 -- JSON, the WorkspaceSettings of core-ts/src/workspace-settings.ts): one row per workspace.
 CREATE TABLE IF NOT EXISTS workspace_settings (

@@ -68,6 +68,69 @@ test "a message's span says each part from its coming to its agent's first step"
   debug_assert(!base_codec::json_stringify(p).contains("secret") && !base_codec::json_stringify(p).contains("lin@"), "nothing of what it says or who sent it")
 }
 
+test "a message's span tells its login's renewal from the rest of the wait, and each step of its process's opening" (w : World) {
+  station_sys::set_world(w)
+  let clock = [0L]
+  let heard : Array[base_codec::Json] = []
+  let sends = send_bound(clock, heard)
+  let said = fn(p : base_codec::Json, want : Array[(String, String)]) -> Unit {
+    for pair in want { debug_assert(span_attr(p, pair.0) == pair.1, pair.0 + ": " + send_attrs(p)) }
+  }
+  send_kept(sends, clock, 1000L, 1)
+  clock[0] = 1100L
+  sends.held("s1", "account")
+  clock[0] = 9100L
+  sends.held("s1", "login")
+  clock[0] = 14100L
+  sends.lent("s1", Some(4200L))
+  sends.given("s1", "t1", "agy", [send_mark(1)], false)
+  sends.launching("s1", "t1")
+  clock[0] = 14600L
+  sends.process_opened("s1")
+  clock[0] = 15600L
+  sends.opening_step("s1", "session")
+  clock[0] = 17600L
+  // (one that would not load: a new one in its place)
+  sends.opening_step("s1", "load")
+  clock[0] = 18600L
+  sends.opening_step("s1", "new")
+  clock[0] = 18900L
+  sends.written("s1", [send_mark(1)])
+  sends.opening_step("s1", "session")
+  sends.live("s1", 20900L)
+  debug_assert(heard.length() == 1, "told")
+  said(heard[0], [
+    ("stillfail.hold", "\"account\""), ("stillfail.login_ms", "5000"), ("stillfail.renew_ms", "4200"), ("stillfail.open_ms", "500"),
+    ("stillfail.ready_ms", "4300"), ("stillfail.init_ms", "1000"), ("stillfail.session_ms", "3000"), ("stillfail.setup_ms", "300"),
+    ("stillfail.opening", "\"new\""), ("stillfail.first_ms", "2000"),
+  ])
+
+  // One that came while the login was asked for already, then one on a process with its session open, whose login's host
+  // is from before.
+  send_kept(sends, clock, 30000L, 2)
+  sends.held("s1", "login")
+  clock[0] = 31060L
+  sends.lent("s1", Some(4200L))
+  sends.given("s1", "t2", "agy", [send_mark(2)], false)
+  sends.written("s1", [send_mark(2)])
+  sends.live("s1", 36000L)
+  said(heard[1], [("stillfail.login_ms", "1000"), ("stillfail.renew_ms", "1000"), ("stillfail.ready_ms", "0"), ("stillfail.init_ms", "null"), ("stillfail.session_ms", "null"), ("stillfail.setup_ms", "null"), ("stillfail.opening", "null")])
+  send_kept(sends, clock, 40000L, 3)
+  sends.held("s1", "login")
+  clock[0] = 41060L
+  sends.lent("s1", None)
+  sends.given("s1", "t3", "agy", [send_mark(3)], false)
+  sends.written("s1", [send_mark(3)])
+  sends.live("s1", 46000L)
+  said(heard[2], [("stillfail.login_ms", "1000"), ("stillfail.renew_ms", "null")])
+  send_kept(sends, clock, 50000L, 4)
+  sends.lent("s1", Some(4200L))
+  sends.given("s1", "t4", "agy", [send_mark(4)], false)
+  sends.written("s1", [send_mark(4)])
+  sends.live("s1", 56000L)
+  said(heard[3], [("stillfail.login_ms", "null"), ("stillfail.renew_ms", "null")])
+}
+
 test "a message taken by the turn under way ends there, and one it never took waits for the next" (w : World) {
   station_sys::set_world(w)
   let clock = [0L]

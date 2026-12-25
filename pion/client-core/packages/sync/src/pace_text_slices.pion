@@ -288,6 +288,8 @@ struct PaceDocs {
   body_sig : Option[Array[String]]
   cache_sig : Array[String]
   speed_sig : Array[String]
+  /// The texts what the overview reads is packed of (`cc_pace_overview.pion`): its accounts' and its speeds'.
+  ov_sig : Option[Array[String]]
 }
 
 /// Whether two sigs are of the same text, piece by piece (`None` is never the same as anything).
@@ -317,7 +319,7 @@ fn pace_documents_signed(c : base_codec::Json, slices : PaceTextSlices) -> PaceD
     Some(t) => t
     None => pace_stringify_plain(c, slices)
   }
-  let whole = PaceDocs::{ body, cache: None, speed: None, body_sig: None, cache_sig: [], speed_sig: [] }
+  let whole = PaceDocs::{ body, cache: None, speed: None, body_sig: None, cache_sig: [], speed_sig: [], ov_sig: None }
   if made.is_none() { return whole }
   let sh = match slices.speed_h { Some((_, s)) => s; None => return whole }
   let sq = match slices.speed_q { Some((_, s)) => s; None => return whole }
@@ -333,15 +335,22 @@ fn pace_documents_signed(c : base_codec::Json, slices : PaceTextSlices) -> PaceD
   let fields = match c { base_codec::Json::Obj(a) => a; _ => [] }
   sig.push(base_codec::json_stringify(fields[1].1))
   sig.push(if fields.length() == 8 { base_codec::json_stringify(fields[7].1) } else { "" })
-  if speed { sig.push(agg) } else { sig.push(sh); sig.push(sq) }
+  let ov : Array[String] = []
+  if speed { ov.push(agg) } else { ov.push(sh); ov.push(sq) }
+  for t in ov { sig.push(t) }
   if !cache { sig.push(ch); sig.push(cq) }
   for f in pace_fields(c, "profiles").unwrap_or([]) {
     match slices.profiles.get(f.0) {
-      Some((_, text)) => { sig.push(f.0); sig.push(text) }
+      Some((_, text)) => {
+        for out in [sig, ov] {
+          out.push(f.0)
+          out.push(text)
+        }
+      }
       None => return whole
     }
   }
-  if !cache && !speed { return PaceDocs::{ ..whole, body_sig: Some(sig) } }
+  if !cache && !speed { return PaceDocs::{ ..whole, body_sig: Some(sig), ov_sig: Some(ov) } }
   let tail = match base_codec::json_get(c, "nowAt") {
     Some(v) => ",\"nowAt\":" + base_codec::json_stringify(v) + "}"
     None => "}"
@@ -360,5 +369,6 @@ fn pace_documents_signed(c : base_codec::Json, slices : PaceTextSlices) -> PaceD
     body_sig: Some(sig),
     cache_sig: if cache { [ch, cq] } else { [] },
     speed_sig: if speed { [sh, sq] } else { [] },
+    ov_sig: Some(ov),
   }
 }

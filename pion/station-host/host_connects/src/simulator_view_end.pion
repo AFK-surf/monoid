@@ -124,8 +124,19 @@ fn simulator_finish_view(w : World, link : SocketStream, simulators : Option[Sim
       }
     }
     _ => {
-      let (_, msg) = linux_split_reason(err)
-      link.write(w,screen_ended(if msg == "" { "gone" } else { msg }))
+      // A desktop does not go while its station runs, so its capture ending is said with its words, the view to be
+      // opened again, never "gone" (mesh/screens.ts).
+      let why = desktop_end_why(err)
+      if !link.eof && timing.writer_failed.load() == 0 { host_upkeep::station_log_warn(w,"screens","a screen's capture ended",[("screen",base_codec::json_str("desktop")),("why",base_codec::json_str(why))]) }
+      let said = if why == "" { words.tr("station.screen.captureEndedUnsaid",[]) } else { why }
+      link.write(w,screen_ended(words.tr("station.screen.captureEnded",[("said",said)])))
     }
   }
+}
+
+/// Why a desktop's capture ended, as a program making its pictures said it ("": it only ended, or a word that is ours).
+fn desktop_end_why(err : String) -> String {
+  let (_, msg) = linux_split_reason(err)
+  let said = msg.trim()
+  if said == HELPER_CLOSED || said == HELPER_NO_CAPTURE || said.starts_with(HELPER_RESTARTING) || said.starts_with(MAC_REFUSED) { "" } else { said }
 }

@@ -84,6 +84,8 @@ export const MeshLive = Layer.effectDiscard(
       deviceBuildsOf(cloud.state, store);
       // (and the members' devices seen, read before the first hello, not as it comes)
       seenDevicesOf(cloud.state);
+      // (whose emails are kept for good, before a hello lets go of a device not seen for a month)
+      admin?.accountEmails?.takeSeen();
       // The order is the one the endpoint prefers: a station asking for web requests offers the station transport's
       // protocol after it (to tell a station from before it), and is to be answered in the first (peer-http.ts).
       const bound = wantedRelays(cloud.state);

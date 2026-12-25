@@ -1,0 +1,114 @@
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_ops"
+import "station_sys"
+
+fn ql_must(ok : Bool, what : String) -> Unit { if !ok { panic(what) } }
+
+fn ql_json(text : String) -> base_codec::Json { match base_codec::json_parse(text) { Ok(j) => j; Err(_) => panic("json: " + text) } }
+
+let QL_T : Int64 = 1800000000000L
+
+fn ql_ok(resets : Int64) -> base_codec::Json {
+  ql_json("{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":40,\"resetsAt\":" + resets.to_string() + "},{\"label\":\"W\",\"usedPercent\":70,\"resetsAt\":" + (QL_T + 86400000L).to_string() + "}],\"detail\":null,\"checkedAt\":" + QL_T.to_string() + "}")
+}
+
+fn ql_failed(now : Int64) -> base_codec::Json {
+  ql_json("{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"no\",\"checkedAt\":" + now.to_string() + "}")
+}
+
+fn ql_windows(q : base_codec::Json) -> Int { match prop(prop(q, "last"), "windows") { Arr(ws) => ws.length(); _ => -1 } }
+
+test "an allowance that cannot be read keeps what was last read of it, till that has refilled" {
+  let hour = 3600000L
+  let first = with_last_reading(Some(ql_ok(QL_T + 2L * hour)), ql_failed(QL_T + hour), false, QL_T + hour)
+  ql_must(field(first, "state") == "unavailable" && ql_windows(first) == 2, "kept: " + base_codec::json_stringify(first))
+  ql_must(prop(prop(first, "last"), "checkedAt") is Num(n, _) && n.to_int64() == QL_T, "its age is of when it was read")
+  // failed again: carried on, its first window refilled since
+  let second = with_last_reading(Some(first), ql_failed(QL_T + 3L * hour), false, QL_T + 3L * hour)
+  ql_must(ql_windows(second) == 1, "one refilled: " + base_codec::json_stringify(second))
+  ql_must(prop(prop(second, "last"), "checkedAt") is Num(n, _) && n.to_int64() == QL_T, "still of when it was read")
+  let gone = with_last_reading(Some(second), ql_failed(QL_T + 30L * hour), false, QL_T + 30L * hour)
+  ql_must(prop(gone, "last") is Null, "all refilled")
+  // a window that says only how long it is
+  let long = ql_json("{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":40,\"minutes\":300}],\"checkedAt\":" + QL_T.to_string() + "}")
+  ql_must(ql_windows(with_last_reading(Some(long), ql_failed(QL_T + hour), false, QL_T + hour)) == 1, "within its length")
+  ql_must(prop(with_last_reading(Some(long), ql_failed(QL_T + 6L * hour), false, QL_T + 6L * hour), "last") is Null, "past its length")
+}
+
+test "an allowance never read, a login that is over and a blocked account keep nothing" {
+  let now = QL_T + 60000L
+  let ok = ql_ok(QL_T + 3600000L)
+  ql_must(prop(with_last_reading(None, ql_failed(now), false, now), "last") is Null, "never read")
+  ql_must(prop(with_last_reading(Some(ql_failed(QL_T)), ql_failed(now), false, now), "last") is Null, "a row of a station from before")
+  ql_must(prop(with_last_reading(Some(ok), ql_failed(now), true, now), "last") is Null, "signed out")
+  let blocked = with_key(ql_failed(now), "state", base_codec::json_str("blocked"))
+  ql_must(prop(with_last_reading(Some(ok), blocked, false, now), "last") is Null, "blocked")
+  ql_must(prop(with_last_reading(Some(blocked), ql_failed(now), false, now), "last") is Null, "blocked before")
+}
+
+test "no account is picked, and no other station told, by what was last read" {
+  let now = QL_T + 60000L
+  let q = with_last_reading(Some(ql_json("{\"state\":\"ok\",\"windows\":[{\"label\":\"W\",\"usedPercent\":100,\"resetsAt\":" + (QL_T + 86400000L).to_string() + "}],\"checkedAt\":" + QL_T.to_string() + "}")), ql_failed(now), false, now)
+  ql_must(ql_windows(q) == 1, "kept")
+  match station_drivers::parse_profile_quota_json(q) {
+    Some(read) => ql_must(read.state == "unavailable" && read.windows.length() == 0 && read.scoped.length() == 0, "the pick reads none of it")
+    None => panic("read")
+  }
+  ql_must(!quota_moved(Some(q), q) && base_codec::json_stringify(prop(q, "windows")) == "[]", "nothing moved")
+}
+
+test "Kimi not reached is unanswered: what was read stands for a while" {
+  let words = aqt_words(station_ops::Lang::En)
+  let q = check_kimi_quota_core(QL_T, "k", "http://127.0.0.1:1", words, fn(_m : String, _u : String, _h : Array[(String, String)], _b : String, _t : Int) -> Result[(Int, String), String] { Err("connect: refused") })
+  ql_must(prop(q, "unanswered") is Bool(true) && prop(q, "unreachable") is Bool(true), base_codec::json_stringify(q))
+  ql_must(quota_keep_standing(Some(ql_ok(QL_T + 3600000L)), false, true, QL_T + 60000L), "stands")
+}
+
+/// Whether profile `cc`, its allowance read once (`waiting`: not written yet), still shows it after `change` and a failed
+/// read; `failed_first`: one failed before the change too.
+fn ql_after(w : World, waiting : Bool, failed_first : Bool, change : (ProfileDoor, TurnOwner, (String) -> Unit) -> Unit) -> Bool {
+  station_sys::set_world(w)
+  let (dir, engine, db) = bpr_station("quota-login", [])
+  let owner = wt_test_owner(dir)
+  let (door, _) = br_make_door(dir)
+  wire_failover_profile_hooks(db, owner, door)
+  let cfg = "{\"profiles\":[{\"id\":\"cc\",\"name\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-old\"}}],\"connects\":[]}"
+  ql_must(station_sys::write_file_mode(dir + "/config.json", cfg.to_bytes(), 384, false), "config")
+  let ok = ql_ok(QL_T + 7200000L)
+  let read = fn(at : Int64) -> base_codec::Json {
+    let ticket = door.tokens.ticket()
+    door.tokens.quotas.set("cc", ticket)
+    door.apply_quota_checked(db, "cc", base_codec::json_stringify(ql_failed(at)), at, ticket, door.tokens.login_generation_of("cc"), None, None, aqt_words(station_ops::Lang::En), stands=false).1
+  }
+  keep_quota_at(db, "other", ok, QL_T)
+  if waiting { door.tokens.status_writes.queue("cc", None, Some((base_codec::json_stringify(ok), None)), 0L) } else { keep_quota_at(db, "cc", ok, QL_T) }
+  if failed_first { ql_must(ql_windows(read(QL_T + 30000L)) == 2, "kept while the login is the same") }
+  change(door, owner, fn(body : String) -> Unit {
+    let said = door.edit_profile_with(config_profile_local(dir, "cc"), fn(f) { ar_update_config_local(dir, f) }, "cc", ar_ask("PUT", "/profiles/cc", body, "owner"), fn() { OverviewBuild::Ready(base_codec::json_obj([])) })
+    match said { Some(r) => panic("edit " + body + ": " + r.body); None => () }
+  })
+  let shown = ql_windows(read(QL_T + 60000L)) == 2
+  ql_must(status_of(db, "other").1 is Some(q) && field(q, "state") == "ok", "another account's reading stands")
+  unwire_failover_profile_hooks(owner, door)
+  engine.close()
+  shown
+}
+
+test "another login is never shown what was read of the one before" (w : World) {
+  for failed_first in [false, true] {
+    ql_must(!ql_after(w, false, failed_first, fn(door, _, _) { door.after_sign_in_for("cc", None) }), "signed in anew")
+    ql_must(!ql_after(w, false, failed_first, fn(door, owner, _) { door.tokens.forget(owner, "cc") }), "a token given")
+    ql_must(!ql_after(w, false, failed_first, fn(_, _, edit) { edit("{\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-new\"}}") }), "another key")
+    ql_must(!ql_after(w, false, failed_first, fn(_, _, edit) { edit("{\"home\":\"homes/other\"}") }), "another home")
+  }
+  ql_must(!ql_after(w, true, false, fn(door, _, _) { door.after_sign_in_for("cc", None) }), "read, not written yet")
+}
+
+test "the same login keeps what was last read of it through an edit" (w : World) {
+  ql_must(ql_after(w, false, true, fn(_, _, edit) { edit("{\"name\":\"Work\"}") }), "renamed")
+  ql_must(ql_after(w, false, true, fn(_, _, edit) { edit("{\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-old\"},\"home\":\"homes/cc\"}") }), "the same key and home said again")
+  ql_must(ql_after(w, true, false, fn(_, _, _) { () }), "not written yet")
+}

@@ -44,9 +44,11 @@ fn cas_live_roots(client : station_replica::S3Client, key : Bytes, ws : String, 
 }
 
 /// Live only supplies candidates. The archive queue takes a fresh snapshot of both sets of roots.
-fn queue_cas_keys(level : S3Level, data : String, head : station_replica::Head, keys : Array[String], now : Int64) -> Result[Unit,String] {
+fn queue_cas_keys(level : S3Level, data : String, head : station_replica::Head, keys : Array[String], now : Int64,
+  wake : () -> Unit = fn() -> Unit { wake_cloud_deletes() }) -> Result[Unit,String] {
   if keys.length() == 0 { return Ok(()) }
   let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(v) => v; Err(e) => return Err(e.message) }
+  let mut queued = false
   let result = fn() -> Result[Unit,String] {
     let mut at = 0
     while at < keys.length() {
@@ -56,13 +58,15 @@ fn queue_cas_keys(level : S3Level, data : String, head : station_replica::Head, 
         at = at + 1
       }
       match station_store::cloud_delete_queue_enqueue_one(db,level.client.target.id,head.workspace,head.origin,"","", "", "", "",base_codec::json_stringify(base_codec::json_arr(page)),now) {
-        Ok(_) => ()
+        Ok(_) => queued = true
         Err(e) => return Err(e.message)
       }
     }
     Ok(())
   }()
   db.close()
+  // (what is queued, even a page before a failure, is the deletion workers' to take, not the next upkeep round's)
+  if queued { wake() }
   result
 }
 

@@ -17,7 +17,7 @@ fn borrowed_fixture(tag : String, runtime~ : String = "codex", initial~ : String
   let engine = r2_test_engine(dir, owner.events)
   fo_seed_session(db, "s", runtime, initial, 0, "NULL", "gpt-6.2-astra")
   r2_seed_turn(db, "s", "t", initial, "input", 10L)
-  jno_must_run(db, "UPDATE sessions SET running=1 WHERE key='s'", [])
+  jno_must_run(db, "UPDATE sessions SET running=1,runtime_session_id='rs' WHERE key='s'", [])
   for id in ["old", "copy", "other"] {
     borrowed_health(db, id, id != "other")
   }

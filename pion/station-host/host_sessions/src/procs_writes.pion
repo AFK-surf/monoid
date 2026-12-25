@@ -33,11 +33,14 @@ fn TurnOwner::left_drop(self : TurnOwner, id : String) -> Unit {
 }
 
 fn TurnOwner::active_put(self : TurnOwner, key : String, run : Running) -> Unit {
+  keep_held(self, key)
+  give_held(self, key, run)
   self.active.set(key, run)
   self.procs_moved()
 }
 
 fn TurnOwner::active_drop(self : TurnOwner, key : String) -> Unit {
+  keep_held(self, key)
   let _ = self.active.remove(key)
   self.procs_moved()
 }

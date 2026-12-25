@@ -1,0 +1,148 @@
+import "station_sys"
+// What the backups' pace and the catalog's lock say of themselves, and that a rate changed in the settings holds an
+// upload already under way: the slow-pace and slow-lock log lines (numbers and operation names alone), the kept
+// `backup.uploadMbps`, and the cloud archive's own progress times beside `lastArchiveUpkeepAt`.
+import "base_codec"
+import "station_common"
+import "host_runtime"
+import "station_replica"
+
+test "s3_pace: a changed backup.uploadMbps holds the very next slice" (w : World) {
+  station_sys::set_world(w)
+  let pace = station_replica::Pace::new()
+  let mut mbps = 8.0
+  let paced = s3_pace(None, host_runtime::CancelToken::new(), pace, fn() { mbps }, fn() -> Array[station_replica::RttSample] { [] },
+    log=fn(_) { () })
+  debug_assert((paced.rate)() == 1000000.0, "8 Mbps: 1 MB/s")
+  debug_assert((paced.take_wait)(1000000, (paced.rate)(), 0.0, []) == 750.0, "one second's bytes past the burst")
+  mbps = 1.0
+  debug_assert((paced.rate)() == 125000.0, "the new rate is read at once")
+  debug_assert((paced.take_wait)(125000, (paced.rate)(), 750.0, []) == 1000.0,
+    "the next slice goes at the new ceiling (at the old one it would have waited 125 ms)")
+  mbps = 0.0
+  debug_assert((paced.rate)() == 0.0, "0: unpaced at once")
+}
+
+fn bpo_set_mbps(w : World, data : String, mbps : Double) -> Unit {
+  let r = update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    let backup = ("backup", base_codec::json_obj([("uploadMbps", base_codec::json_num(mbps))]))
+    let mut at = -1
+    for i in 0..<fields.length() { if fields[i].0 == "backup" { at = i } }
+    if at < 0 { fields.push(backup) } else { fields[at] = backup }
+    Ok(true)
+  })
+  debug_assert(r.is_ok(), "config written")
+}
+
+test "upload_mbps_live: the rate config.json was last written or read with, kept when a read fails" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir() + "/bpo-mbps-" + station_sys::random_hex(8).unwrap_or("x")
+  debug_assert(station_sys::mkdir_p(data), "mkdir")
+  debug_assert(upload_mbps_live(data, 3.0) == 3.0, "nothing kept: the rate the upload began with")
+  bpo_set_mbps(w, data, 2.0)
+  debug_assert(upload_mbps_live(data, 3.0) == 2.0, "a write through update_config is kept at once")
+  bpo_set_mbps(w, data, 0.5)
+  debug_assert(upload_mbps_live(data, 3.0) == 0.5, "a changed rate is kept at once")
+  // A file that cannot be read keeps the rate kept, never the default.
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", "{not json".to_bytes()), "corrupt")
+  refresh_upload_mbps(w, data)
+  debug_assert(upload_mbps_live(data, 3.0) == 0.5, "an unreadable config.json keeps the kept rate")
+  // One written by hand is read as the backup's threads read their settings.
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", "{\"backup\":{\"uploadMbps\":4}}".to_bytes()), "by hand")
+  refresh_upload_mbps(w, data)
+  debug_assert(upload_mbps_live(data, 3.0) == 4.0, "read again")
+  let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), data.as_cstr(), -1, 30000)
+}
+
+test "pace_slow_word: a minute at the floor is said once, in numbers alone" {
+  let pace = station_replica::Pace::new()
+  let ceiling = 1000000.0
+  let mut at = 0.0
+  let _ = pace.rate(ceiling, at, [station_replica::RttSample::{ key: "conn:k", ms: 20.0 }])
+  for _ in 0..<100 {
+    at = at + station_replica::pace_adjust_ms
+    let _ = pace.rate(ceiling, at, [station_replica::RttSample::{ key: "conn:k", ms: 140.0 }])
+  }
+  let watch = station_replica::PaceSlowWatch::new()
+  debug_assert(pace_slow_word(watch, pace, ceiling, 0.0).is_none(), "the minute starts")
+  debug_assert(pace_slow_word(watch, pace, ceiling, 59999.0).is_none(), "under a minute")
+  debug_assert(pace_slow_word(watch, pace, ceiling, 60000.0) ==
+    Some("WARN: backup upload pace throttled effective_bps=32768 ceiling_bps=1000000 delay_ms=120 samples=1"),
+    "said with its numbers")
+  debug_assert(pace_slow_word(watch, pace, ceiling, 120000.0).is_none(), "at most every five minutes")
+  let quiet = station_replica::PaceSlowWatch::new()
+  let free = station_replica::Pace::new()
+  let _ = free.rate(ceiling, 0.0, [])
+  debug_assert(pace_slow_word(quiet, free, ceiling, 0.0).is_none() && pace_slow_word(quiet, free, ceiling, 600000.0).is_none(),
+    "at the ceiling: nothing said")
+}
+
+test "catalog write lock: a long wait and a long hold are said, at most each minute, with no target in them" {
+  let t = cwl_target()
+  let clock : Array[Int64] = [0L]
+  let logs : Array[String] = []
+  let now = fn() -> Int64 { clock[0] }
+  let held = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Int, String] {
+    let mut polls = 0
+    // (each look at the stop moves the clock 10 s: said at 30 s, then at 90 s, then given up at the 13th look)
+    let waited = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() -> Bool {
+      polls += 1
+      clock[0] = clock[0] + 10000L
+      polls >= 13
+    }, fn() -> Result[Int, String] { Ok(2) }, op="seal_batch_taking", now_ms=now, log=fn(line) { logs.push(line) })
+    debug_assert(waited == Err(catalog_wait_cancelled), "the waiter stopped")
+    Ok(1)
+  }, op="live_publish", now_ms=now, log=fn(line) { logs.push(line) })
+  debug_assert(held == Ok(1), "the holder ran")
+  debug_assert(logs.length() == 3, "two waits and one hold said, got " + logs.length().to_string())
+  debug_assert(logs[0] == "WARN: catalog lock wait slow waiter_op=seal_batch_taking holder_op=live_publish holder_held_ms=30000 wait_ms=30000",
+    "the first word at 30 s: " + logs[0])
+  debug_assert(logs[1] == "WARN: catalog lock wait slow waiter_op=seal_batch_taking holder_op=live_publish holder_held_ms=90000 wait_ms=90000",
+    "again a minute later: " + logs[1])
+  debug_assert(logs[2] == "WARN: catalog lock held long op=live_publish held_ms=130000", "the hold: " + logs[2])
+  for line in logs {
+    debug_assert(!line.contains(t.bucket) && !line.contains(t.endpoint) && !line.contains(t.encryption_key) &&
+      !line.contains(t.prefix) && !line.contains(delete_target_scope(t)) && !line.contains(CA_ORIGIN), "no target or station in: " + line)
+  }
+  debug_assert(catalog_write_locks_held() == 0, "nothing is left behind")
+  // A short hold says nothing; an unnamed writer is said as "-".
+  logs.clear()
+  let _ = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Int, String] { Ok(3) }, now_ms=now,
+    log=fn(line) { logs.push(line) })
+  debug_assert(logs.length() == 0, "a short hold is not said")
+  let _ = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Int, String] {
+    clock[0] = clock[0] + 31000L
+    Ok(4)
+  }, now_ms=now, log=fn(line) { logs.push(line) })
+  debug_assert(logs == ["WARN: catalog lock held long op=- held_ms=31000"], "unnamed: -")
+}
+
+fn bpo_state_int(data : String, key : String) -> Option[Int64] {
+  match state_fields_at(data) {
+    Ok(fields) => station_common::json_int64_field(base_codec::json_obj(fields), key)
+    Err(e) => panic(e)
+  }
+}
+
+test "the cloud archive's progress time moves only as its rounds end, never as it is kicked" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let _ = rig.add_archived("s1", 1L, 1000L, "rt-1")
+  let cloud = rig.cloud()
+  // A kick only asks the archive's thread to run: nothing of it is done yet.
+  cloud_archive_kick(1000L)
+  debug_assert(bpo_state_int(rig.root, "lastCloudUpkeepCompletedAt").is_none(), "a kick moves no progress time")
+  rig.now_ref[0] = 1000L + 6L * CLOUD_DAY_MS
+  let seals : Array[Int] = []
+  let drained = cloud.drain(rig.db, rig.now_ref[0], fn() { () }, on_round=fn(done) {
+    seals.push(done.sealed)
+    note_cloud_round(w, rig.root, 111L)
+  })
+  debug_assert(drained.is_ok() && seals == [1, 0], "sealed, then a round moving nothing ends the drain")
+  debug_assert(bpo_state_int(rig.root, "lastCloudUpkeepCompletedAt") == Some(111L), "the round's end is kept")
+  debug_assert(bpo_state_int(rig.root, "lastCloudEvictAt").is_none(), "evictions are the store's own, not said again here")
+  note_cloud_delete(w, rig.root, 333L)
+  debug_assert(bpo_state_int(rig.root, "lastCloudDeleteAt") == Some(333L), "a deletion done is kept")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}

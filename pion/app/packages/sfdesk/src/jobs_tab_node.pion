@@ -373,7 +373,7 @@ fn job_detail_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id
             sfbase::hold(src, sfbase::jobs_scope(station), "jobLog", collections::ordered_map_from_array([("station", codec::Json::String(station)), ("job", codec::Json::String(id)), ("lines", codec::Json::Number(1.0, Option::None))])).get().value
           }
           let said = fn() { if log() is Some(codec::Json::Object(_)) { settings::text(log(), "said") } else { settings::text(job(), "outputSaid") } }
-          sfpages::job_last_bar_node(l, said, fn() { settings::text(log(), "last") }, to_output)
+          sfpages::job_last_bar_node(l, said, fn() { settings::text(log(), "last") }, to_output, across=true)
         }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
       }
     }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")

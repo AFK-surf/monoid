@@ -1191,6 +1191,21 @@ fn close_ro_handles(handles : Array[Option[station_sys::ReadOnlyFile]]) -> Unit 
   }
 }
 
+fn sys_fs_err_reason(code : Int) -> String {
+  let name = match code {
+    -1 => "IO"
+    -2 => "ENOENT"
+    -3 => "EACCES"
+    -4 => "EISDIR"
+    -5 => "non-regular/symlink"
+    -6 => "EINVAL"
+    -7 => "EEXIST"
+    -8 => "unsupported"
+    _ => "error"
+  }
+  name + " (" + code.to_string() + ")"
+}
+
 /// The old blob a delta patches (`h.files` concatenated), read from the installed files a window at a time.
 struct OldBlob {
   fs : station_ops::OpsFs
@@ -1250,9 +1265,12 @@ fn OldBlob::open(
           ro_used.push(ro_tick)
           sz
         }
-        Err(_) => {
+        Err(code) => {
           close_ro_handles(ro_handles)
-          return Err("the old file " + f + " is not there")
+          if code == -2 {
+            return Err("the old file " + f + " is not there")
+          }
+          return Err("the old file " + f + " cannot be opened: " + sys_fs_err_reason(code))
         }
       }
     } else {
@@ -1311,7 +1329,7 @@ fn OldBlob::ensure_ro(self : OldBlob, i : Int) -> Result[station_sys::ReadOnlyFi
   }
   let ro = match station_sys::file_open_ro(self.paths[i]) {
     Ok(v) => v
-    Err(_) => return Err("the old file " + self.paths[i] + " cannot be read")
+    Err(code) => return Err("the old file " + self.paths[i] + " cannot be read: " + sys_fs_err_reason(code))
   }
   if ro.size != self.sizes[i] {
     let _ = ro.close()
@@ -1622,8 +1640,11 @@ pub fn apply_delta_file(
         Err(_) => Err("cannot write " + out_path)
       }
     }, max_output=max_out, deadline_ms=deadline_ms, now_ms=now_ms)
-    let _ = station_sys::file_rw_close(out_fd)
-    made
+    let closed = station_sys::file_rw_close(out_fd)
+    match made {
+      Ok(m) => if closed { Ok(m) } else { Err("cannot close " + out_path) }
+      Err(e) => Err(e)
+    }
   } else {
     let made = apply_delta_patch(h, old, d, fn(buf : Bytes, n : Int) -> Result[Unit, String] {
       let piece = if n == buf.length() { buf } else { station_common::bytes_slice(buf, 0, n) }

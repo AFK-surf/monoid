@@ -933,10 +933,7 @@ fn chart_station_row(parent : view::View, core : settings::Core, here : () -> se
     if !online() {
       return Option::None
     }
-    match (core.topic)("stationNet", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(settings::text(st(), "station")))]; collections::ordered_map_from_array(pairs) })).get().value {
-      n if (match n { Some(.Object(_)) => true, _ => false }) => n
-      _ => Option::None
-    }
+    station_net_in(core, settings::text(st(), "station"))()
   }
   parent.box(fn(r) {
     sf::style_node(r, fn() { sc_chart_station() }, loc="src/sfpages/scheduling_chart.pion@stillfail")

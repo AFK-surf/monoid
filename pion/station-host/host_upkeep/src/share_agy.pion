@@ -289,14 +289,14 @@ fn Sharing::lend_agy(self : Sharing, w : Option[World], req : host_mesh::PeerReq
 
 // What is lent of the sign-in as it is now. `since`: when the lend was asked, for one that lasted AGY_MIN_MS then and
 // waited for its renewal LEND_BOUND_MS at most; else now.
-fn Sharing::lend_agy_now(self : Sharing, w : Option[World], req : host_mesh::PeerRequest, home : String, since : Int64) -> Unit {
+fn Sharing::lend_agy_now(self : Sharing, w : Option[World], req : host_mesh::PeerRequest, home : String, since : Int64, waited~ : Int64 = 0L) -> Unit {
   let _ = self
   let (auth,expires) = agy_auth(w,home)
   if expires - since < AGY_MIN_MS || expires <= sh_now(w) { req.answer(Err("the Antigravity CLI sign-in here runs out soon and cannot be renewed now")); return }
-  if !req.outside { answer_json(req,agy_lent(auth,expires)); return }
+  if !req.outside { answer_lent(req,agy_lent(auth,expires),waited); return }
   // (to a pool's target: what is named alone, within its provider's own)
   if !pool_lent_ok("agy",expires,sh_now(w)) { req.answer(Err(POOL_TOO_LONG)); return }
-  answer_json(req,agy_pool_lent(auth,expires))
+  answer_lent(req,agy_pool_lent(auth,expires),waited)
 }
 
 // A borrower's copy given what its host lent: the sign-in file, and the account's email beside it.

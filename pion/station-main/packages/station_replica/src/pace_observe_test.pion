@@ -1,0 +1,77 @@
+// The backups' pace says a long slow pace once in a while, and the catalog's control requests are counted in it
+// but never wait for it.
+
+test "pace: a slow pace is said after a minute under the line, then at most every five minutes" {
+  let ceiling = 1000000.0
+  debug_assert(pace_slow_line(ceiling) == 131072.0, "a tenth is under 128 KiB/s: 128 KiB/s")
+  debug_assert(pace_slow_line(80000000.0) == 8000000.0, "a tenth of a fast ceiling")
+  debug_assert(pace_slow_line(62500.0) == 62500.0, "never above the ceiling")
+  let watch = PaceSlowWatch::new()
+  debug_assert(!watch.observe(0.0, pace_floor, ceiling), "the first slow sample starts the minute")
+  debug_assert(!watch.observe(59999.0, pace_floor, ceiling), "under a minute: nothing")
+  debug_assert(watch.observe(60000.0, pace_floor, ceiling), "a minute under the line: said")
+  debug_assert(!watch.observe(60001.0, pace_floor, ceiling), "said once")
+  debug_assert(!watch.observe(359999.0, pace_floor, ceiling), "not again within five minutes")
+  debug_assert(watch.observe(360000.0, pace_floor, ceiling), "again after five minutes")
+  // Back above the line: the minute starts over.
+  debug_assert(!watch.observe(400000.0, ceiling, ceiling), "recovered")
+  debug_assert(!watch.observe(400001.0, pace_floor, ceiling), "slow again")
+  debug_assert(!watch.observe(461000.0, pace_floor + 1.0, ceiling), "a minute, but within five of the last word")
+  debug_assert(watch.observe(660000.0, pace_floor, ceiling), "five minutes since the last word")
+  // Unpaced is never slow.
+  let free = PaceSlowWatch::new()
+  debug_assert(!free.observe(0.0, 0.0, 0.0) && !free.observe(100000.0, 0.0, 0.0), "no ceiling: nothing said")
+}
+
+fn pm_target() -> NormalizedS3Target {
+  NormalizedS3Target::{
+    ws: "ws1", legacy: true, include_attachments: true, id: "pm", name: "pm", kind: "s3", endpoint: "http://127.0.0.1:9000",
+    region: "auto", bucket: "bkt", broker_domain: "", broker_token: "", prefix: "p", force_path_style: true,
+    access_key_id: "ak", secret_access_key: "sk",
+    encryption_key: "0000000000000000000000000000000000000000000000000000000000000000", include_transcripts: true,
+  }
+}
+
+test "s3: DeleteObjects, a conditional fence PUT and a multipart completion are counted but never wait at the floor" {
+  let sleeps : Array[Double] = []
+  let taken : Array[Int] = []
+  let sent : Array[String] = []
+  // A pace at its floor with the ceiling on: every paced slice would wait 10 s.
+  let floor_pace = S3Pace::{
+    take_wait: fn(n : Int, _c : Double, _at : Double, _r : Array[RttSample]) -> Double { taken.push(n); 10000.0 },
+    rate: fn() -> Double { 1000000.0 },
+    now_ms: fn() -> Double { 0.0 },
+    rtts: fn() -> Array[RttSample] { [] },
+    sleep: fn(ms : Double) -> Bool { sleeps.push(ms); true },
+  }
+  let client = S3Client::new(pm_target(), fn() -> Int64 { 0L },
+    fn(m : String, u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      sent.push(m)
+      if m == "POST" && u.contains("delete") {
+        return Ok(S3HttpResponse::{ status: 200, headers: Map::new(),
+          body: "<DeleteResult><Deleted><Key>a</Key></Deleted></DeleteResult>".to_bytes() })
+      }
+      if m == "POST" && u.contains("uploadId") {
+        return Ok(S3HttpResponse::{ status: 200, headers: Map::new(),
+          body: "<CompleteMultipartUploadResult><Bucket>bkt</Bucket><Key>p/k</Key><ETag>\"e2\"</ETag></CompleteMultipartUploadResult>".to_bytes() })
+      }
+      let hs : Map[String, String] = Map::new()
+      hs.set("etag", "\"e1\"")
+      Ok(S3HttpResponse::{ status: 200, headers: hs, body: Bytes::new(0) })
+    },
+    pace=Some(floor_pace))
+  match client.delete_objects(["a"]) {
+    Ok(r) => debug_assert(r.deleted == ["a"] && r.errors.length() == 0, "deleted")
+    Err(_) => panic("DeleteObjects failed")
+  }
+  debug_assert(sleeps.length() == 0 && taken.length() == 1, "DeleteObjects is counted, never waits")
+  debug_assert(match client.put_conditional("p/fence.enc", "fence".to_bytes(), None) { Ok(tag) => tag == "\"e1\""; Err(_) => false },
+    "fence written")
+  debug_assert(sleeps.length() == 0 && taken.length() == 2, "a conditional fence PUT is counted, never waits")
+  debug_assert(client.complete_multipart("p/k", "u1", [(1, "\"p1\"")]).is_ok(), "completed")
+  debug_assert(sleeps.length() == 0 && taken.length() == 3, "a multipart completion is counted, never waits")
+  debug_assert(sent == ["POST", "PUT", "POST"], "all sent")
+  // An ordinary upload still takes its turn at the pace.
+  debug_assert(client.object_request("PUT", "k", Map::new(), "bytes".to_bytes()).is_ok(), "paced PUT")
+  debug_assert(sleeps == [10000.0], "an upload waits its turn")
+}

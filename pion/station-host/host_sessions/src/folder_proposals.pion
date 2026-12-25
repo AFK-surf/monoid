@@ -740,7 +740,7 @@ fn fp_resolve_card_thread(
       proposal: None,
       at: now_ms,
     }
-    let (n, _) = station_store::insert_message_in_tx(t, msg)?
+    let (n, _) = station_store::insert_agent_message_in_tx(t, msg)?
     Ok((n, station_store::format_message_ts(now_ms, n)))
   })
   match kept {
@@ -913,7 +913,7 @@ fn folder_proposals_propose(
         proposal: None,
         at: now_ms,
       }
-      let (n, _) = match station_store::insert_message_in_tx(t, msg) {
+      let (n, _) = match station_store::insert_agent_message_in_tx(t, msg) {
         Ok(pair) => pair
         Err(e) => return Err(e.message)
       }

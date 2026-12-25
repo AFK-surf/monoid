@@ -224,6 +224,7 @@ fn borrowed_after_cap(w : Option[World], db : sql_db::Db, owner : TurnOwner, key
 }
 
 fn settle_borrowed_failover_waiters(w : Option[World], s : Option[Scope], engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, now : Int64) -> Unit {
+  if owner.leaving() { return }
   let pending = owner.failover.pending_borrowed_failover
   // Use the claim clock even when a test supplies a separate wall clock for turns.
   let cap_now = match w { Some(world) => clock_now_ms(world); None => now }
@@ -245,7 +246,7 @@ fn settle_borrowed_failover_waiters(w : Option[World], s : Option[Scope], engine
 
 fn borrowed_cap_delay(owner : TurnOwner, now : Int64) -> Int64 {
   let mut delay = -1L
-  if owner.failover.pending_borrowed_failover.length() == 0 { return delay }
+  if owner.failover.pending_borrowed_failover.length() == 0 || owner.leaving() { return delay }
   for key in owner.borrow.slot_capped.keys() {
     if !owner.failover.pending_borrowed_failover.contains(key) { continue }
     let left = owner.borrow.slot_capped[key].at + SLOT_CAPPED_TTL_MS - now

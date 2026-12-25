@@ -319,6 +319,8 @@ test "P0: a recovered survivor keeps shared content after the original anchor is
   rig.now_ref[0] = t_evict + CLOUD_DAY_MS
   let _ = match archive.upkeep(db, rig.now_ref[0]) { Ok(r) => r; Err(e) => panic(e) }
   let found = ca_receipt(rig, "sb")
+  // (the round recovered sb's receipt; sc's deletion is the deletion workers' to drain, not the round's)
+  debug_assert(archive.drain_delete_queue(db).unwrap_or(-1) == 1, "sc's deletion drains")
   match archive.compact(db, rig.now_ref[0], true, workspace="ws") { Ok(_) => (); Err(e) => panic(e) }
   let recovered = ca_catalog(archive, found)
   debug_assert(bucket.objects.contains(ca_archived_object(recovered, shared)), "the survivor still holds shared data")

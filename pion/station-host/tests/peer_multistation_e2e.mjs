@@ -26,6 +26,12 @@ function later() {
   return { promise, resolve };
 }
 
+// A station here finds no agent of the machine's: one found would be run, and outlive the station that ran it.
+const stationEnv = (home) => ({
+  ...process.env, HOME: home, PATH: "/usr/bin:/bin",
+  STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
+});
+
 async function until(check, ms = 12000) {
   const deadline = Date.now() + ms;
   let reason;
@@ -155,7 +161,7 @@ async function bootPair(tag) {
     presence.delete(p.id);
     let stderrText = "";
     p.child = spawn(binary, ["run", "--data", p.dir, "--app", p.dir], {
-      env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" },
+      env: stationEnv(root),
       stdio: ["ignore", "ignore", "pipe"],
     });
     p.child.stderr.on("data", (chunk) => { stderrText += String(chunk); });
@@ -601,7 +607,7 @@ test("workspace-activity & workspace-up-jobs-reader E2E: real ReadIndexBuilder b
   }));
   const spawnHost = () => {
     const child = spawn(binary, ["run", "--data", dir, "--app", dir], {
-      env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" },
+      env: stationEnv(root),
       stdio: ["ignore", "ignore", "pipe"],
     });
     return { child, ended: once(child, "exit") };
@@ -618,14 +624,15 @@ test("workspace-activity & workspace-up-jobs-reader E2E: real ReadIndexBuilder b
 
     // 2. Seed active session, waiting turn, and running jobs; reset meta tables to incomplete.
     const seed = new DatabaseSync(join(dir, "stillfail.db"), { timeout: 5000 });
+    const nowMs = Date.now();
     try {
-      seed.prepare("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,ws,running,created_at,last_active_at) VALUES('act-1','chat','thread','claude','local','/w','tok-act','team',0,1,100)").run();
+      // (active a moment ago: one quiet for days is archived as the station starts)
+      seed.prepare("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,ws,running,created_at,last_active_at) VALUES('act-1','chat','thread','claude','local','/w','tok-act','team',0,1,?)").run(nowMs);
       seed.prepare("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(101,'chat','CHAT','101.0','act',1,'act-1')").run();
       seed.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(101,'act-1','chat',1)").run();
       seed.prepare("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(101,1,'101.1','message','person','u','pending',1)").run();
       seed.prepare("INSERT INTO deliveries(thread,n,session) VALUES(101,1,'act-1')").run();
-      seed.prepare("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,ws,running,created_at,last_active_at) VALUES('wait-1','chat','thread','claude','local','/w','tok-wait','team',0,1,90)").run();
-      const nowMs = Date.now();
+      seed.prepare("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,ws,running,created_at,last_active_at) VALUES('wait-1','chat','thread','claude','local','/w','tok-wait','team',0,1,?)").run(nowMs);
       seed.prepare("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds) VALUES('t-wait','wait-1','user',?,?,'completed','waiting',600)").run(nowMs - 1000, nowMs);
       seed.prepare("INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,pgid,exit_code,started_at,ended_at,restarts,log,watch) VALUES('job-mine','act-1','job','true','/',NULL,'jt-1','running',NULL,NULL,1,NULL,0,'/dev/null',0)").run();
       seed.exec("DELETE FROM workspace_activity; UPDATE workspace_activity_meta SET cursor=NULL, complete=0 WHERE id=1");

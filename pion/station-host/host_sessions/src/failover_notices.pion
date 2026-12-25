@@ -88,7 +88,21 @@ fn insert_station_notice(db : sql_db::Db, key : String, said : String, notice : 
   })
 }
 
-fn post_account_switch_notice(w : Option[World], db : sql_db::Db, data : String, key : String, from_label : String, to_label : String, now_ms : Int64) -> Unit {
+// Whether another account alone, picked for `key`, is the choice of its first one: it had no turn, and no process of it
+// opened but one started ahead of its first message, so there is no conversation to say it in (hub.ts `notifyMoved`).
+fn first_account_pick(db : sql_db::Db, key : String) -> Bool {
+  match db.first(
+    "SELECT 1 FROM sessions s WHERE s.key=?1 AND COALESCE(s.profile_pinned,0)=0 AND COALESCE(s.cwd,'')='' AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.session_key=s.key) AND (COALESCE(s.runtime_session_id,'')<>'' OR NOT EXISTS (SELECT 1 FROM runtime_sessions r WHERE r.session_key=s.key))",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+// `asked`: a person chose it, which is always said.
+fn post_account_switch_notice(w : Option[World], db : sql_db::Db, data : String, key : String, from_label : String, to_label : String, now_ms : Int64, asked~ : Bool = false) -> Unit {
+  if !asked && first_account_pick(db, key) { return }
   let lang = failover_words(w, data)
   let said = lang.tr("station.notice.runAccountChanged", [("was", from_label), ("now", to_label)])
   let code = station_ops::notice_code(
@@ -410,6 +424,7 @@ fn after_session_configured_with(
     let _ = stop_for_switch_now(db, owner, key)
     told_session(owner, key)
   } else {
+    note_run_changed(owner, key, Some(eff.before.identity()))
     if context_changed || runtime_changed || acp_switch || mode_changed {
       evict_idle(owner, key)
     }
@@ -479,7 +494,7 @@ fn after_session_configured_with(
           deliver(key)
           return
         }
-        if on_resume is Some(resume) && resume(srow, item.tid, cut_off_words(db, key)) { return }
+        if on_resume is Some(resume) && resume(srow, item.tid, cut_off_words(db, owner, key)) { return }
         manual_resume_notice(w_opt, db, owner, key, item.turn, now_ms)
         return
       }

@@ -514,22 +514,25 @@ fn waiting_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
   let mut best = -1L
   let beat = cmft_turns_delay(owner, now_mono_ms)
   if beat >= 0L && (best < 0L || beat < best) { best = beat }
-  // (and sessions held for their tier until their deadline: model_tiers.pion)
-  let tier = owner.tiers.delay(now_mono_ms)
-  if tier >= 0L && (best < 0L || tier < best) { best = tier }
-  // (FB-66: deferred 5s tools-unheard restart backoff: tools_unreachable.pion)
-  let tools_d = owner.failover.tools.next_retry_delay_ms(now_mono_ms, is_held=fn(k : String) -> Bool { begins_held(owner, k) })
-  if tools_d >= 0L && (best < 0L || tools_d < best) { best = tools_d }
-  // (and starts that failed for a while, made again: net_retry.pion)
-  let borrow = borrow_retry_delay_ms(owner, now_mono_ms)
-  if borrow >= 0L && (best < 0L || borrow < best) { best = borrow }
-  let again = net_redeliver_delay_ms(owner, now_mono_ms)
-  if again >= 0L && (best < 0L || again < best) { best = again }
-  for key in owner.waiting.keys() {
-    if begins_held(owner, key) || moving_here(owner,key) { continue }
-    let left = owner.waiting[key].due_mono_ms - now_mono_ms
-    let d = if left > 0L { left } else { 0L }
-    if best < 0L || d < best { best = d }
+  // (as the station stops none of these is acted on, so none wakes the actor: `fire_due_waiting`)
+  if !owner.leaving() {
+    // (and sessions held for their tier until their deadline: model_tiers.pion)
+    let tier = owner.tiers.delay(now_mono_ms)
+    if tier >= 0L && (best < 0L || tier < best) { best = tier }
+    // (FB-66: deferred 5s tools-unheard restart backoff: tools_unreachable.pion)
+    let tools_d = owner.failover.tools.next_retry_delay_ms(now_mono_ms, is_held=fn(k : String) -> Bool { begins_held(owner, k) })
+    if tools_d >= 0L && (best < 0L || tools_d < best) { best = tools_d }
+    // (and starts that failed for a while, made again: net_retry.pion)
+    let borrow = borrow_retry_delay_ms(owner, now_mono_ms)
+    if borrow >= 0L && (best < 0L || borrow < best) { best = borrow }
+    let again = net_redeliver_delay_ms(owner, now_mono_ms)
+    if again >= 0L && (best < 0L || again < best) { best = again }
+    for key in owner.waiting.keys() {
+      if begins_held(owner, key) || moving_here(owner,key) { continue }
+      let left = owner.waiting[key].due_mono_ms - now_mono_ms
+      let d = if left > 0L { left } else { 0L }
+      if best < 0L || d < best { best = d }
+    }
   }
   if MID_TURN_WAITS.with_lock(fn(m : Map[String, MidTurnWait]) -> Bool { m.is_empty() }) { return best }
   let prefix = owner.data_slot
@@ -659,6 +662,8 @@ let DUE_WAITS_GIVEN_MOST : Int = 4
 
 fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64) -> Unit {
   let _ = poll_mid_turn_waits(db, owner, now_mono_ms, home=fn() -> String { home_workspace(w, owner.data).unwrap_or("") }, now_wall_ms=owner.wall_ms(w))
+  // (as the station stops nothing due begins a turn: each is handed over as armed, stop_window.pion)
+  if owner.leaving() { let _ = cmft_turns_tick(w, db, owner, now_mono_ms); return }
   fire_due_tools_retry(w, s, e, db, owner, now_mono_ms)
   let mut freed = cmft_turns_tick(w, db, owner, now_mono_ms)
   if tiers_expired(w, owner, now_mono_ms) { freed = true }
@@ -757,6 +762,8 @@ fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : T
     Err(_) => return
   }
   if can_give(db, owner, key) { return }
+  // (in no workspace of its chat now: nothing starts, unbound.pion)
+  if !session_member(w, owner.data, optional(text_column(row, "ws"))) { return }
   if owner.failover.cap_queue.get(key) is Some(info) && info.turn == "" {
     let _ = owner.failover.cap_queue.remove(key)
   }
@@ -823,7 +830,18 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     }
   } else if !retrying && defer_if_active_watch(db, owner, key, last, secs, now_mono_ms) { return true }
   let borrowing = retrying && text_column(last, "detail").starts_with("borrow_not_lent:")
-  if borrowing { borrow_retry_wait_ready(owner, srow, int_column(last, "ended_at")) }
+  if borrowing {
+    if secs < BORROW_UNREACHABLE_SECS {
+      match borrow_target(Some(w), db, owner, key) {
+        Some((bhost, _)) if owner.borrow.is_host_unreachable(bhost) => {
+          owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + BORROW_UNREACHABLE_MS, seconds: BORROW_UNREACHABLE_SECS })
+          return true
+        }
+        _ => ()
+      }
+    }
+    borrow_retry_wait_ready(owner, srow, int_column(last, "ended_at"))
+  }
   if retrying && text_column(last, "detail").starts_with("network:") && !is_silent_wait(owner, key) && !net_try_now(owner, key, text_column(srow, "runtime"), secs, now_mono_ms) { return true }
   let _ = refill_failover(Some(w), db, owner, cfg, home, now_ms, srow, key, pinned)
   let pinned_now = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }

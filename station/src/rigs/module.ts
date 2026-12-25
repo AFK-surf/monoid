@@ -34,6 +34,7 @@ import { starterOf } from "../sessions/starter.ts";
 import type { Json, Opened } from "../store/store.ts";
 import { RigAdds } from "./adds.ts";
 import { type RigCarry, RigOutbox, carrying, isTransientRigRefusal, rigFirst } from "./carry.ts";
+import { RigCloudRevokes } from "./cloud-revokes.ts";
 import { Refused, type RigRequest, RigRequests, endedWhy, lasting, said, saidForParent } from "./requests.ts";
 import { rigTools } from "./tool.ts";
 
@@ -400,6 +401,17 @@ export const RigsLive = Layer.effectDiscard(
     const flush = outbox.flush.bind(outbox);
     const carry: RigCarry = carrying(outbox, () => requests, time);
     yield* Effect.addFinalizer(() => Effect.sync(() => carry.close()));
+    const cloudRevokes = new RigCloudRevokes({ db, after: (ms, f) => time.after(ms, f), now: () => time.now() });
+    cloud.rigRevokeSender = {
+      onOpen: (send) => cloudRevokes.onOpen(send),
+      onClose: () => cloudRevokes.onClose(),
+      onAck: (frame) => cloudRevokes.onAck(frame),
+    };
+    if (typeof cloud.presenceSend === "function") cloudRevokes.onOpen(cloud.presenceSend);
+    yield* Effect.addFinalizer(() => Effect.sync(() => {
+      cloud.rigRevokeSender = null;
+      cloudRevokes.close();
+    }));
     cloud.rigFirst = rigFirst(outbox, carry, time);
     yield* Effect.addFinalizer(() => Effect.sync(() => (cloud.rigFirst = () => null)));
 
@@ -441,6 +453,7 @@ export const RigsLive = Layer.effectDiscard(
         }
         queue(r.ws, r.rig, revoke === null ? "release" : "revoke", (revoke === null ? { request: r.id } : { signed: revoke.signed, chain: revoke.chain ?? null }) as unknown as Json);
         void flush(r.ws, r.rig);
+        if (revoke !== null) cloudRevokes.queue(r.ws, r.rig, r.id, revoke.signed, revoke.chain ?? null);
       },
       told: (r) => {
         // A chat's grant of a device (or of the rig, with its devices) over: its ports here close.
@@ -950,6 +963,7 @@ export const RigsLive = Layer.effectDiscard(
           if (rig.owner !== r.viewer.sub) return rigError(403, "only the rig's owner takes a grant of it back");
           if (!wellFormed("revoke", op.signed) || op.signed.body.rig !== rig.id || op.signed.body.ws !== ws || op.signed.body.request !== id) return error(422, "not this grant's revoke");
           queue(ws, rig.id, "revoke", { signed: op.signed, chain: op.chain ?? null });
+          cloudRevokes.queue(ws, rig.id, id!, op.signed, Array.isArray(op.chain) ? op.chain : null);
           return answered({ delivered: await flush(ws, rig.id) });
         }),
       },

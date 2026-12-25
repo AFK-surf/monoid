@@ -1,0 +1,123 @@
+// What a session's agent is told of its job, station/test/jobs.test.ts: "a job runs apart, its output logged and its
+// agent told how it ended", "a service is kept up and stays down once stopped", "a service waits out its pause on the
+// station's clock", "a job gone without a word runs again when the station starts".
+
+import "station_sys"
+
+fn ew_manager(mem : MemFs, backend : ProcBackend, told : Array[String]) -> JobManager {
+  JobManager::new("/data", mem.to_port(), backend, "", fn(s : String, t : String) -> Unit { told.push(s + ": " + t) }, fn(_j : JobRecord) -> Unit {})
+}
+
+fn ew_start(jm : JobManager, id : String, port : Option[Int], now : Int64) -> JobRecord {
+  match jm.start(JobStartRequest::{ session: "s1", name: id, command: "true", cwd: "/data", port, watch: false, id: Some(id), queued: false, screen: false, small: false, pipe_stdio: false }, now) {
+    Ok(j) => j
+    Err(e) => panic("start: " + e)
+  }
+}
+
+fn ew_ends(jm : JobManager, code : Int, signal : Int, now : Int64) -> Unit {
+  let status = station_sys::ExitStatus::{ code, signal, signal_name: "" }
+  expect(jm.handle_sys_event(jm.next_event_id - 1L, station_sys::SysEvent::ProcExit(status), now), "its end taken in")
+}
+
+fn ew_told(told : Array[String], want : Array[String]) -> Unit {
+  expect(told == want, "told: " + told.join(" | "))
+  told.clear()
+}
+
+fn ew_local(id : String, state : JobState, port : Option[Int]) -> JobRecord {
+  JobRecord::{ ..g5_job(id, state, None), session: "s1", name: id, port }
+}
+
+test "a job's agent is told how it ended with its last lines, by a signal too" {
+  let mem = MemFs::new(1000L)
+  let (backend, _, _, _) = make_test_backend()
+  let told : Array[String] = []
+  let jm = ew_manager(mem, backend, told)
+  let build = ew_start(jm, "build", None, 1000L)
+  mem.put_file(build.log_path, "compiling\ndone\n")
+  ew_ends(jm, 3, 0, 2000L)
+  expect(build.state is Exited && build.exit_code == Some(3), "its code kept")
+  ew_told(told, ["s1: Job \"build\" (build) ended with exit code 3.\nIts last lines:\n```\ncompiling\ndone\n```"])
+  let killed = ew_start(jm, "killed", None, 3000L)
+  ew_ends(jm, -1, 9, 4000L)
+  expect(killed.exit_code is None, "a signal is no code")
+  ew_told(told, ["s1: Job \"killed\" (killed) ended with a signal."])
+}
+
+test "a service's agent is told when the station starts it again; it waits that out, and once stopped stays down" {
+  let mem = MemFs::new(1000L)
+  let (backend, _, spawned, _) = make_test_backend()
+  let told : Array[String] = []
+  let jm = ew_manager(mem, backend, told)
+  let web = ew_start(jm, "web", Some(4999), 1000L)
+  ew_ends(jm, 1, 0, 1010L)
+  ew_told(told, ["s1: Service \"web\" (web, port 4999) ended with exit code 1; the station starts it again in 1 s."])
+  expect(jm.tick_restarts(2009L).length() == 0 && spawned.length() == 1, "not before its pause")
+  expect(jm.tick_restarts(2010L) == ["web"] && spawned.length() == 2, "after it")
+  ew_ends(jm, 1, 0, 2020L)
+  ew_told(told, ["s1: Service \"web\" (web, port 4999) ended with exit code 1; the station starts it again in 2 s."])
+  expect(jm.stop("web", 2030L).is_ok() && web.state is Stopped, "stopped in its pause")
+  expect(jm.tick_restarts(600000L).length() == 0 && spawned.length() == 2, "not started again")
+  ew_told(told, [])
+}
+
+test "after a restart of the machine a job gone without a word runs again and its agent is told; a service in its pause starts with no word of an old end" {
+  let mem = MemFs::new(1000L)
+  let (backend, _, spawned, _) = make_test_backend()
+  let told : Array[String] = []
+  let jm = ew_manager(mem, backend, told)
+  for j in [ew_local("watch", JobState::Running, None), ew_local("web", JobState::Queued, Some(4999))] {
+    mem.put_file(jm.state_file(j.id), job_state_persist_json(j))
+  }
+  mem.put_file(jm.exit_file("web"), "1")
+  expect(jm.relaunch(5000L).relaunched == ["watch"], "run again")
+  ew_told(told, ["s1: The station restarted; Job \"watch\" (watch) was started again."])
+  expect(jm.tick_restarts(5000L) == ["web"] && spawned.length() == 2, "the service at once")
+  // The same of one another station's process kept in the store alone.
+  expect(jm.adopt_from_store(ew_local("kept", JobState::Running, None), 6000L), "taken up")
+  expect(spawned.length() == 3, "run again")
+  ew_told(told, ["s1: The station restarted; Job \"kept\" (kept) was started again."])
+}
+
+test "a job that cannot be started again is told with why" {
+  let mem = MemFs::new(1000L)
+  let (works, _, _, _) = make_test_backend()
+  let told : Array[String] = []
+  let backend = ProcBackend::{ ..works, spawn_proc: fn(_id : Int64, _o : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] { Err("no such directory") } }
+  let jm = ew_manager(mem, backend, told)
+  let watch = ew_local("watch", JobState::Running, None)
+  let web = ew_local("web", JobState::Exited, Some(4999))
+  expect(jm.adopt_from_store(watch, 5000L) && jm.adopt_from_store(web, 5000L), "taken up")
+  expect(jm.tick_restarts(5000L).length() == 0 && watch.state is Failed && web.state is Failed, "both failed")
+  ew_told(told, [
+    "s1: The station restarted; Job \"watch\" (watch) could not be started again: no such directory",
+    "s1: Service \"web\" (web, port 4999) could not be started again: no such directory",
+  ])
+}
+
+test "jobs taken up again in a station that ran all along: those it has in hand are left alone, a service in its pause starts, one only the disk knows is taken up" {
+  let mem = MemFs::new(1000L)
+  let (backend, signals, spawned, alive) = make_test_backend()
+  let told : Array[String] = []
+  let jm = ew_manager(mem, backend, told)
+  let web = ew_start(jm, "web", Some(4999), 1000L)
+  ew_ends(jm, 1, 0, 1010L)
+  let own = ew_start(jm, "own", None, 1020L)
+  // (another station's task still to begin: no process yet)
+  let waits = g5_job("remote_waits", JobState::Running, None)
+  expect(jm.load_from_store(waits), "a task")
+  jm.persist_job(waits)
+  alive.set(700, true)
+  mem.put_file(jm.state_file("lost"), job_state_persist_json(JobRecord::{ ..ew_local("lost", JobState::Running, None), pgid: Some(700) }))
+  told.clear()
+  signals.clear()
+  let report = jm.relaunch(1100L, live=true)
+  expect(report.adopted == ["lost"] && report.finished.length() == 0 && report.relaunched.length() == 0, "only the one it had not: " + report.adopted.join(","))
+  expect(!jm.followed_jobs.contains("own") && own.state is Running && waits.state is Running, "its own go on, followed once")
+  expect(web.state is Queued && jm.tick_restarts(1100L) == ["web"], "the service starts now")
+  expect(spawned.length() == 3 && signals.length() == 0, "nothing else started or signalled")
+  ew_ends(jm, 0, 0, 1200L)
+  expect(jm.poll_followed(1200L).length() == 0, "nor ended twice")
+  check_activity(jm)
+}

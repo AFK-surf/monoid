@@ -198,13 +198,18 @@ test "a message with nothing in it is station.admin.emptyMessage in the asker's 
 }
 
 test "attachment_refused codes a path outside the uploads alone; any other cause is JSON with no code" {
-  let r = attachment_refused(rr_en(), "the file was not uploaded")
+  let r = attachment_refused(rr_en(), reject("the file was not uploaded"))
   if r.status != 400 { panic("status kept") }
   rr_same(r.body, "{\"error\":\"Attachment isn't in uploads\",\"errorCode\":{\"key\":\"station.files.notUploaded\"}}")
-  let other = attachment_refused(rr_en(), "no such file or directory")
+  let other = attachment_refused(rr_en(), reject("no such file or directory"))
   if other.status != 400 { panic("status kept") }
   rr_same(other.body, "{\"error\":\"no such file or directory\"}")
-  rr_same(attachment_refused(rr_en(), "the file was not uploaded (twice)").body, "{\"error\":\"the file was not uploaded (twice)\"}")
+  rr_same(attachment_refused(rr_en(), reject("the file was not uploaded (twice)")).body, "{\"error\":\"the file was not uploaded (twice)\"}")
+  // (a store or a disk that failed is no refusal: 500, asked again under the same key)
+  let busy = attachment_refused(rr_en(), sql_db::sql_error(5, "database is locked"))
+  if busy.status != 500 { panic("a store failure is 500") }
+  rr_same(busy.body, "{\"error\":\"database is locked\"}")
+  if attachment_refused(rr_en(), upload_io_err("the file was not uploaded")).status != 500 { panic("a disk failure is 500") }
 }
 
 test "message_refused codes a chat archived by hand in the station's words, any other refusal of the chat is 409 and a store failure 500, all JSON" {

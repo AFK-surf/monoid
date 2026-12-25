@@ -1,0 +1,79 @@
+// Tests for `update_signed.pion` error reporting on native old-file opens.
+
+import "fs"
+
+test "update_signed: OldBlob::open and ensure_ro report non-ENOENT open errors" (w : World) {
+  station_sys::set_world(w)
+  let dir = match fs::create_temp_dir(w, fs::temp_dir(w), "station-old-open-*") {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  let ok_deadline = fn() -> Result[Unit, String] { Ok(()) }
+  let mem = MemFs::new()
+
+  // 1. Missing file keeps the ENOENT message.
+  let missing_err = match OldBlob::open(mem.ops(), dir, ["missing.bin"], "/", 64L, ok_deadline, native_io=true) {
+    Ok(b) => {
+      b.close()
+      ""
+    }
+    Err(e) => e
+  }
+
+  // 2. Directory triggers EISDIR (-4) instead of "is not there".
+  let sub = fs::join(dir, "as_dir")
+  let made_dir = station_sys::mkdir_p(sub)
+  let dir_err = match OldBlob::open(mem.ops(), dir, ["as_dir"], "/", 64L, ok_deadline, native_io=true) {
+    Ok(b) => {
+      b.close()
+      ""
+    }
+    Err(e) => e
+  }
+
+  // 3. Reopening an evicted handle in ensure_ro preserves the EISDIR (-4) error reason.
+  let files : Array[String] = []
+  let mut fixtures_ok = made_dir
+  for i in 0..<(OLD_FD_CAP + 1) {
+    let name = "f" + i.to_string() + ".bin"
+    files.push(name)
+    if !station_sys::write_file_mode(fs::join(dir, name), "x".to_bytes()) {
+      fixtures_ok = false
+    }
+  }
+  let last_name = files[OLD_FD_CAP]
+  let last_path = fs::join(dir, last_name)
+  let ensure_err = match OldBlob::open(mem.ops(), dir, files, "/", 64L, ok_deadline, native_io=true) {
+    Ok(b) => {
+      let _ = station_sys::unlink(last_path)
+      if !station_sys::mkdir_p(last_path) {
+        fixtures_ok = false
+      }
+      let res = match b.ensure_ro(OLD_FD_CAP) {
+        Ok(_) => ""
+        Err(e) => e
+      }
+      b.close()
+      res
+    }
+    Err(e) => e
+  }
+
+  for i in 0..<OLD_FD_CAP {
+    let _ = station_sys::unlink(fs::join(dir, files[i]))
+  }
+  let _ = fs::remove_dir(w, last_path)
+  let _ = station_sys::unlink(last_path)
+  let _ = fs::remove_dir(w, sub)
+  let _ = fs::remove_dir(w, dir)
+
+  assert_true(fixtures_ok)
+  assert_true(missing_err.contains("is not there"))
+  assert_true(dir_err.contains("cannot be opened"))
+  assert_true(dir_err.contains("EISDIR"))
+  assert_true(dir_err.contains("-4"))
+  assert_true(!dir_err.contains("is not there"))
+  assert_true(ensure_err.contains("cannot be read"))
+  assert_true(ensure_err.contains("EISDIR"))
+  assert_true(ensure_err.contains("-4"))
+}

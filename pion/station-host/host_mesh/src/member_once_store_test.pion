@@ -7,7 +7,8 @@ import "station_sys"
 
 // A keyed message's answer kept in the store with it (member_once_store.pion): the work the book does for each, a
 // receipt that fails rolling its message back, a crash between the commit and the answer, the store over an old file,
-// a store that does not read, keys past their time, the store's sweep, two of one key at once, and a thread said 012.
+// a store that does not read, a key sent again days later, here and where its chat went, two of one key at once, and a
+// thread said 012.
 
 fn st_dir(name : String) -> String {
   let dir = station_sys::tmpdir() + "/host-mesh-kept-" + name + "-" + clock_monotonic_us().to_string()
@@ -117,17 +118,21 @@ test "100 and 1000 keyed messages, each its own key: the book does one step of w
   debug_assert(w1000 == 1000L, "work for 1000 messages: " + w1000.to_string())
 }
 
-test "the store's reads and sweep go by the at index" (w : World) {
+test "the store's reads go by an index each, never a scan" (w : World) {
   station_sys::set_world(w)
   let dir = st_dir("plans")
   let db = st_db(dir)
   debug_assert(kept_sends_ensure(db).is_ok() && kept_writes_ensure(db).is_ok(), "made")
   let page = st_plan(db, KEPT_SENDS_PAGE, [sql_db::int64_to_json(1L), sql_db::int64_to_json(-1L), base_codec::json_int(5)])
   debug_assert(page.contains("USING INDEX kept_sends_at") && !page.contains("SCAN kept_sends"), "the page: " + page)
-  let sweep = st_plan(db, KEPT_SENDS_SWEEP, [sql_db::int64_to_json(1L), base_codec::json_int(5)])
-  debug_assert(sweep.contains("kept_sends_at") && !sweep.contains("SCAN kept_sends"), "the sweep: " + sweep)
-  let first = st_plan(db, KEPT_FIRST, [])
-  debug_assert(first.contains("kept_sends_at") && first.contains("kept_writes_at"), "the first: " + first)
+  let find = st_plan(db, KEPT_SEND_FIND, [base_codec::json_str("lin@example.com"), base_codec::json_str("w1"), sql_db::int64_to_json(7L), base_codec::json_str("k")])
+  debug_assert(find.contains("(viewer=? AND workspace=? AND thread=? AND key=?)") && !find.contains("SCAN kept_sends"), "a key's own: " + find)
+  let of = st_plan(db, KEPT_SENDS_OF, [sql_db::int64_to_json(7L)])
+  debug_assert(of.contains("kept_sends_thread (thread=?)") && !of.contains("TEMP B-TREE"), "a thread's: " + of)
+  let gone = st_plan(db, "DELETE FROM kept_sends WHERE thread = ?1", [sql_db::int64_to_json(7L)])
+  debug_assert(gone.contains("kept_sends_thread (thread=?)"), "a thread's gone: " + gone)
+  let first = st_plan(db, KEPT_WRITES_FIRST, [])
+  debug_assert(first.contains("kept_writes_at"), "the first write: " + first)
   db.close()
 }
 
@@ -182,7 +187,7 @@ test "written and kept in the store, its answer never given (a crash): the next 
   db2.close()
 }
 
-test "the store's answer in its time stands over an old file's for its key; a file's in its time over a store's past it" (w : World) {
+test "the store's answer stands over an old file's for its key, one of long ago too; a file's own key goes into the store" (w : World) {
   station_sys::set_world(w)
   let dir = st_dir("file-store")
   let db = st_db(dir)
@@ -192,11 +197,11 @@ test "the store's answer in its time stands over an old file's for its key; a fi
     match db.run(KEPT_SEND_PUT, [base_codec::json_str("lin@example.com"), base_codec::json_str("w1"), sql_db::int64_to_json(7L), base_codec::json_str(key), sql_db::int64_to_json(at), base_codec::json_int(200), base_codec::json_str("{\"content-type\":\"application/json\"}"), base_codec::json_str(body)]) { Ok(_) => (); Err(e) => panic(e.message) }
   }
   put("ka", now, "{\"n\":2}")
-  put("kb", now - 11L * 60000L, "{\"n\":3}")
+  put("kc", now - 11L * 60000L, "{\"n\":3}")
   let sent = fn(key : String, at : Int64, body : String) -> base_codec::Json {
     base_codec::json_obj([("viewer", base_codec::json_str("lin@example.com")), ("workspace", base_codec::json_str("w1")), ("thread", base_codec::json_int64(7L)), ("key", base_codec::json_str(key)), ("at", base_codec::json_int64(at)), ("status", base_codec::json_int(200)), ("headers", base_codec::json_obj([])), ("body", base_codec::json_str(base_codec::base64_encode(body.to_bytes())))])
   }
-  let file = base_codec::json_obj([("keptSends", base_codec::json_arr([sent("ka", now - 11L * 60000L, "{\"n\":1}"), sent("kb", now, "{\"n\":4}")]))])
+  let file = base_codec::json_obj([("keptSends", base_codec::json_arr([sent("ka", now - 11L * 60000L, "{\"n\":1}"), sent("kb", now, "{\"n\":4}"), sent("kc", now - 12L * 60000L, "{\"n\":5}")]))])
   debug_assert(station_sys::write_file_atomic(kept_sends_file(dir), base_codec::json_stringify(file).to_bytes()), "the file")
   let book = OnceBook::new(data=dir)
   debug_assert(book.recover(db, now).is_none(), "recovered")
@@ -206,14 +211,15 @@ test "the store's answer in its time stands over an old file's for its key; a fi
   let told = st_told(inbox)
   debug_assert(told.length() == 2 && told[0].2 == "{\"n\":2}", "the store's newer answer, not the old file's: " + told[0].2)
   debug_assert(told[1].2 == "{\"n\":4}", "the file's in its time: " + told[1].2)
-  match db.first("SELECT body FROM kept_sends WHERE key = 'kb'", []) {
-    Ok(Some(r)) => match sql_db::row_val(r, "body") { Str(b) => debug_assert(b == "{\"n\":4}", "the store's past its time replaced"); _ => panic("body") }
-    _ => panic("kb kept")
+  let body_of = fn(key : String) -> String {
+    match db.first("SELECT body FROM kept_sends WHERE key = ?1", [base_codec::json_str(key)]) { Ok(Some(r)) => row_text(r, "body"); _ => "" }
   }
+  debug_assert(body_of("kb") == "{\"n\":4}", "the file's own in the store")
+  debug_assert(body_of("kc") == "{\"n\":3}", "the store's of long ago stays")
   db.close()
 }
 
-test "a store that does not read: no message's key is taken, another key goes on, and it is read again at the sweep" (w : World) {
+test "a store that does not read: no message's key is taken, another key goes on, and it is read again at the next step" (w : World) {
   station_sys::set_world(w)
   let dir = st_dir("unread")
   let db = st_db(dir)
@@ -257,27 +263,101 @@ test "a key past its ten minutes goes as it is looked for, an old one of no work
   debug_assert(once.slots.length() == 101 - ONCE_PRUNE_MOST, "the rest let go at later steps")
 }
 
-test "the store's kept sends past their time go at the earliest one's end, a few a step, and a quiet station keeps none" (w : World) {
+// The project given with a kept answer: as it is.
+fn st_as_is(_ : String, _ : String, _ : String, status : Int, kind : String, body : String) -> (Int, String, String) { (status, kind, body) }
+
+test "a message sent again long after its ten minutes, the process restarted since, is answered from the store: not written again, its retries with it" (w : World) {
   station_sys::set_world(w)
-  let dir = st_dir("sweep")
+  let dir = st_dir("late")
   let db = st_db(dir)
-  debug_assert(kept_sends_ensure(db).is_ok(), "made")
-  let now = clock_now_ms_host()
-  let mut i = 0
-  while i < 70 {
-    match db.run(KEPT_SEND_PUT, [base_codec::json_str("lin@example.com"), base_codec::json_str("w1"), sql_db::int64_to_json(7L), base_codec::json_str("old" + i.to_string()), sql_db::int64_to_json(now - ONCE_KEEP_MS - 1000L + i.to_int64()), base_codec::json_int(200), base_codec::json_str("{}"), base_codec::json_str("{}")]) { Ok(_) => (); Err(e) => panic(e.message) }
-    i += 1
-  }
-  match db.run(KEPT_SEND_PUT, [base_codec::json_str("lin@example.com"), base_codec::json_str("w1"), sql_db::int64_to_json(7L), base_codec::json_str("live"), sql_db::int64_to_json(now), base_codec::json_int(200), base_codec::json_str("{}"), base_codec::json_str("{}")]) { Ok(_) => (); Err(e) => panic(e.message) }
+  let first = OnceBook::new(data=dir)
+  let long_ago = clock_now_ms_host() - 72L * 3600000L
+  debug_assert(first.recover(db, long_ago).is_none(), "recovered")
+  let inbox = PlaneInbox::new()
+  let a = match first.take(st_ask(inbox, 1L, "/threads/7/messages", "k1"), "/threads/7/messages") { Some(a) => a; None => panic("taken") }
+  debug_assert(a.sent_before(db, st_as_is) is Ok(false), "a new key is not in the store")
+  let body = match st_write(db, a, 7L, long_ago) { Ok((_, b)) => b; Err(e) => panic(e.message) }
+  // (the answer lost, the process gone; days later)
   let book = OnceBook::new(data=dir)
-  debug_assert(book.recover(db, now).is_none(), "recovered")
-  debug_assert(book.sweep(db, now) == 0L, "a step's worth gone, the next due at once")
-  debug_assert(st_count(db, "SELECT COUNT(*) AS c FROM kept_sends") == 71L - KEPT_SENDS_SWEEP_MOST.to_int64(), "a step's worth")
-  let next = book.sweep(db, now)
-  debug_assert(st_count(db, "SELECT COUNT(*) AS c FROM kept_sends") == 1L, "all past their time gone")
-  debug_assert(next == ONCE_KEEP_MS, "the next at the live one's end: " + next.to_string())
-  debug_assert(book.sweep(db, now + ONCE_KEEP_MS) == -1L && st_count(db, "SELECT COUNT(*) AS c FROM kept_sends") == 0L, "quiet: gone at its end, none due")
+  debug_assert(book.recover(db, clock_now_ms_host()).is_none(), "recovered")
+  debug_assert(book.slots.with_lock(fn(m) { m.length() }) == 0, "nothing of long ago in memory")
+  debug_assert(book.sweep(db, clock_now_ms_host()) == -1L, "and nothing due: the store lets go of none")
+  let late = match book.take(st_ask(inbox, 2L, "/threads/7/messages", "k1"), "/threads/7/messages") { Some(a) => a; None => panic("not in memory") }
+  debug_assert(book.take(st_ask(inbox, 3L, "/threads/7/messages", "k1"), "/threads/7/messages").is_none(), "another retry waits for it")
+  debug_assert(late.sent_before(db, st_as_is) is Ok(true), "in the store")
+  let told = st_told(inbox)
+  debug_assert(told.length() == 2 && told[0].0 == 2L && told[1].0 == 3L, "both answered")
+  for t in told { debug_assert(t.1 == 200 && t.2 == body, "the first answer: " + t.2) }
+  debug_assert(book.under.with_lock(fn(u) { u.length() }) == 0, "none under way")
+  // (another person's, workspace's, thread's or key's message is its own)
+  for x in [("/threads/7/messages", "k2", "w1"), ("/threads/8/messages", "k1", "w1"), ("/threads/7/messages", "k1", "w2")] {
+    let (path, key, ws) = x
+    let other = match book.take(st_ask(inbox, 9L, path, key, ws=ws), path) { Some(a) => a; None => panic("new") }
+    debug_assert(other.sent_before(db, st_as_is) is Ok(false), "not the same message: " + path + " " + key + " " + ws)
+    other.answer(503, "application/json", "{}")
+  }
+  debug_assert(st_count(db, "SELECT COUNT(*) AS c FROM msgs") == 1L, "written once")
   db.close()
+}
+
+test "a store that does not read is an error, never a message not sent before; one kept meanwhile fails the second write" (w : World) {
+  station_sys::set_world(w)
+  let dir = st_dir("late-unread")
+  let db = st_db(dir)
+  let book = OnceBook::new(data=dir)
+  debug_assert(book.recover(db, clock_now_ms_host()).is_none(), "recovered")
+  let inbox = PlaneInbox::new()
+  let a = match book.take(st_ask(inbox, 1L, "/threads/7/messages", "k1"), "/threads/7/messages") { Some(a) => a; None => panic("taken") }
+  match db.exec("ALTER TABLE kept_sends RENAME TO kept_away") { Ok(_) => (); Err(e) => panic(e.message) }
+  debug_assert(a.sent_before(db, st_as_is).is_err(), "said")
+  debug_assert(st_told(inbox).length() == 0, "answered by its caller")
+  match db.exec("ALTER TABLE kept_away RENAME TO kept_sends") { Ok(_) => (); Err(e) => panic(e.message) }
+  debug_assert(st_write(db, a, 7L, 1000L).is_ok(), "written")
+  debug_assert(st_write(db, a, 7L, 2000L).is_err(), "its key has an answer: the second write fails")
+  debug_assert(st_count(db, "SELECT COUNT(*) AS c FROM msgs") == 1L, "and is rolled back")
+  db.close()
+}
+
+test "a chat handed over takes its keys of long ago with it, the newest first, and none is written again there" (w : World) {
+  station_sys::set_world(w)
+  let now = clock_now_ms_host()
+  let from = st_dir("carry-from")
+  let db = st_db(from)
+  let book = OnceBook::new(data=from)
+  debug_assert(book.recover(db, now).is_none(), "recovered")
+  let long_ago = now - 72L * 3600000L
+  let mut filler = "xxxxxxxxxx"
+  while filler.length() < 1000 { filler = filler + filler }
+  let r = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<1000 {
+      let _ = t.run(KEPT_SEND_PUT, [base_codec::json_str("lin@example.com"), base_codec::json_str("w1"), sql_db::int64_to_json(7L), base_codec::json_str("k" + i.to_string()), sql_db::int64_to_json(long_ago + i.to_int64()), base_codec::json_int(200), base_codec::json_str("{}"), base_codec::json_str("{\"n\":" + i.to_string() + ",\"x\":\"" + filler + "\"}")])?
+    }
+    Ok(())
+  })
+  debug_assert(r.is_ok(), "written")
+  db.close()
+  let threads : Map[Int64, Int64] = Map::new()
+  threads.set(7L, 70L)
+  let sends = match book.kept_sends(threads) { Ok(xs) => xs; Err(e) => panic(e) }
+  debug_assert(sends.length() > 100 && sends.length() < 1000, "as many as one request takes: " + sends.length().to_string())
+  debug_assert(base_codec::json_stringify(base_codec::json_arr(sends)).length() <= KEPT_SENDS_CARRY_MOST, "within its size")
+  debug_assert(once_field(sends[0], "key") == "k999", "the newest first")
+  let to = st_dir("carry-to")
+  let db2 = st_db(to)
+  let there = OnceBook::new(data=to)
+  debug_assert(there.recover(db2, now).is_none(), "recovered there")
+  // (asked there before its chat was shown: refused, and that refusal goes)
+  let inbox = PlaneInbox::new()
+  match there.take(st_ask(inbox, 1L, "/threads/70/messages", "k999"), "/threads/70/messages") { Some(a) => a.answer(404, "application/json", "{}"); None => panic("taken") }
+  debug_assert(there.keep_sends(sends, ws="w1").is_ok(), "taken there")
+  debug_assert(there.keep_sends(sends, ws="w1").is_ok(), "asked again: the same")
+  debug_assert(st_count(db2, "SELECT COUNT(*) AS c FROM kept_sends WHERE thread = 70") == sends.length().to_int64(), "a row each")
+  let _ = st_told(inbox)
+  let a = match there.take(st_ask(inbox, 2L, "/threads/70/messages", "k999"), "/threads/70/messages") { Some(a) => a; None => panic("the refusal is gone") }
+  debug_assert(a.sent_before(db2, st_as_is) is Ok(true), "answered from the store")
+  let told = st_told(inbox)
+  debug_assert(told.length() == 1 && told[0].2.starts_with("{\"n\":999,"), "as it was first")
+  db2.close()
 }
 
 test "two of one key at once: the second waits, is given the first's answer, and the store keeps one row" (w : World) {
@@ -316,7 +396,7 @@ test "a thread written 012 is the key of 12, kept under thread 12 (api/admin.ts 
   db.close()
 }
 
-test "63 simultaneous expiries drain both DB (64/step) and memory (32/step) in bounded idle sweeps without leaving stragglers" (w : World) {
+test "63 simultaneous expiries leave memory 32 a step, none left behind, the store keeping them all" (w : World) {
   station_sys::set_world(w)
   let dir = st_dir("batch63")
   let db = st_db(dir)
@@ -332,13 +412,11 @@ test "63 simultaneous expiries drain both DB (64/step) and memory (32/step) in b
     i += 1
   }
   debug_assert(st_count(db, "SELECT COUNT(*) AS c FROM kept_sends") == 63L, "63 rows in DB")
-  // First sweep at expiry deletes all 63 rows from DB (due=-1) and prunes 32 from memory, leaving 31 in memory:
-  // must return 0L (not -1L) so the actor immediately drains the remaining 31 in memory.
   let w1 = book.sweep(db, t0 + ONCE_KEEP_MS)
-  debug_assert(st_count(db, "SELECT COUNT(*) AS c FROM kept_sends") == 0L, "DB emptied in first step")
-  debug_assert(w1 == 0L, "first sweep returns 0L for remaining 31 in memory, got " + w1.to_string())
+  debug_assert(w1 == 0L, "31 left: due at once, got " + w1.to_string())
   let w2 = book.sweep(db, t0 + ONCE_KEEP_MS)
-  debug_assert(w2 == -1L, "second sweep drains remaining 31 and returns -1L, got " + w2.to_string())
+  debug_assert(w2 == -1L, "none due, got " + w2.to_string())
+  debug_assert(st_count(db, "SELECT COUNT(*) AS c FROM kept_sends") == 63L, "the store's stay")
   let left = book.slots.with_lock(fn(m) { m.length() })
   debug_assert(left == 0, "no expired stragglers left in memory, got " + left.to_string())
   db.close()

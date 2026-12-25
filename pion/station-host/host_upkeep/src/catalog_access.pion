@@ -1,6 +1,7 @@
 // The station's side of the S3 fence. The Node station reads the same pin and delete queue.
 import "base_codec"
 import "crypto"
+import "host_runtime"
 import "host_shim"
 import "sql_db"
 import "station_common"
@@ -45,6 +46,11 @@ pub fn delete_target_scope(t : station_replica::NormalizedS3Target) -> String {
 // or lose the CAS (412). FIFO: each waiter has a turn channel the holder hands on as it lets go.
 let CATALOG_WRITERS : Mutex[Map[String, Array[(Int, Channel[Bool])]]] = Mutex::new(Map::new())
 let CATALOG_WRITER_SEQ : AtomicInt = AtomicInt::new(0)
+// Who holds each fence's write lock and since when (monotonic ms), for the slow-lock words alone.
+let CATALOG_HOLDERS : Mutex[Map[String, (String, Int64)]] = Mutex::new(Map::new())
+// A wait or hold this long is said in the log; a wait again each `catalog_lock_again_ms` while it lasts.
+let catalog_lock_slow_ms : Int64 = 30000L
+let catalog_lock_again_ms : Int64 = 60000L
 let catalog_busy : String = "Backup catalog busy"
 let catalog_wait_cancelled : String = "Backup catalog wait cancelled"
 
@@ -71,13 +77,30 @@ pub fn catalog_write_locks_held() -> Int {
   n
 }
 
+fn catalog_lock_now() -> Int64 { clock_monotonic_us() / 1000L }
+
+fn catalog_lock_log(line : String) -> Unit { host_runtime::log_out(line + "\n") }
+
+fn catalog_op_word(op : String) -> String { if op == "" { "-" } else { op } }
+
+/// The log line for a writer of `key`'s fence waiting `wait_ms` so far, as its holder stands now: operation names and
+/// numbers alone, never the target, its keys or a chat.
+fn catalog_wait_word(key : String, waiter_op : String, wait_ms : Int64, now : Int64) -> String {
+  let holder = CATALOG_HOLDERS.with_lock(fn(m) { m.get(key) })
+  let (holder_op, held) = match holder { Some((op, at)) => (catalog_op_word(op), (now - at).to_string()); None => ("-", "-") }
+  "WARN: catalog lock wait slow waiter_op=" + catalog_op_word(waiter_op) + " holder_op=" + holder_op +
+  " holder_held_ms=" + held + " wait_ms=" + wait_ms.to_string()
+}
+
 /// `f` alone writes the fence of (`t`, `ws`, `origin`) in this process while it runs.
 /// A background writer can decline to queue. Other waiters check for cancellation every 50 ms between
 /// calls to `on_wait`. This callback runs outside the mutex and must not wait for the same fence.
-/// A free fence still admits a deletion drained while stopping.
+/// A free fence still admits a deletion drained while stopping. `op` names the writer in the log, where a wait past
+/// `catalog_lock_slow_ms` (then each `catalog_lock_again_ms`) and a hold past it are said (`now_ms`, `log`: tests').
 pub fn with_catalog_write_lock[T](t : station_replica::NormalizedS3Target, ws : String, origin : String,
   is_stopping : () -> Bool, f : () -> Result[T, String],
-  try_only : Bool = false, on_wait : () -> Unit = fn() {}) -> Result[T, String] {
+  try_only : Bool = false, on_wait : () -> Unit = fn() {}, op : String = "",
+  now_ms : () -> Int64 = catalog_lock_now, log : (String) -> Unit = catalog_lock_log) -> Result[T, String] {
   let key = delete_target_scope(t) + "\n" + ws + "\n" + origin
   let id = CATALOG_WRITER_SEQ.fetch_add(1)
   let turn : Channel[Bool] = Channel::new(1)
@@ -89,9 +112,16 @@ pub fn with_catalog_write_lock[T](t : station_replica::NormalizedS3Target, ws : 
     }
   })?
   if !first {
+    let began = now_ms()
+    let mut said = 0L
     while true {
       // timer: a stop is told by a flag alone; a waiter looks at it every 50 ms so it never holds a stop up.
       match turn.recv_timeout(50L) { Ok(_) => break; Err(_) => () }
+      let now = now_ms()
+      if now - began >= catalog_lock_slow_ms + said * catalog_lock_again_ms {
+        said += 1L
+        log(catalog_wait_word(key, op, now - began, now))
+      }
       if !is_stopping() { on_wait(); continue }
       let mut queued = false
       CATALOG_WRITERS.with_lock(fn(w) {
@@ -109,8 +139,14 @@ pub fn with_catalog_write_lock[T](t : station_replica::NormalizedS3Target, ws : 
       return Err(catalog_wait_cancelled)
     }
   }
+  let acquired = now_ms()
+  CATALOG_HOLDERS.with_lock(fn(m) { m.set(key, (op, acquired)) })
   let result = f()
+  let held = now_ms() - acquired
+  // (taken out before the turn is handed on, so the next holder's entry is never the one removed)
+  CATALOG_HOLDERS.with_lock(fn(m) { let _ = m.remove(key) })
   catalog_write_release(key)
+  if held >= catalog_lock_slow_ms { log("WARN: catalog lock held long op=" + catalog_op_word(op) + " held_ms=" + held.to_string()) }
   result
 }
 

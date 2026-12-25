@@ -24,7 +24,8 @@ fn with_unread_words(words : String, unread : Bool) -> String {
 
 // Whether the last turn that says so left its words unread: not one cut off by a restart, nor what stands for one that
 // waited at its account's cap (session_cap, the hourly one) and never began.
-fn left_unread(db : sql_db::Db, key : String) -> Bool {
+fn left_unread(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
+  if cut_off_unread(db, owner, key) { return true }
   match db.first(
     "SELECT detail FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL AND kind!='title' AND COALESCE(detail,'') NOT IN ('other: cut off by restart','other: session_cap','" + RATE_CAP_DETAIL + "','" + RATE_CAP_UNAVAILABLE_DETAIL + "') ORDER BY started_at DESC, rowid DESC LIMIT 1",
     [base_codec::json_str(key)],
@@ -34,10 +35,23 @@ fn left_unread(db : sql_db::Db, key : String) -> Bool {
   }
 }
 
-// What a turn cut off by a restart goes on with. Whether its own prompt went is not known any more: where the turn before
-// it left words unread, it is told so again.
-fn cut_off_words(db : sql_db::Db, key : String) -> String {
-  with_unread_words(station_drivers::RESUME_AFTER_RESTART, left_unread(db, key))
+// Whether the last turn was cut off with its own words unread, as the stop that left it so said (`leave_to_next`): known
+// to the process that took it up (`note_cut_off_unread`), whoever goes on with it and whenever.
+fn cut_off_unread(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
+  let turn = match owner.failover.words_out.get(key) { Some(t) => t; None => return false }
+  match db.first(
+    "SELECT id,detail FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL AND kind!='title' AND COALESCE(detail,'') NOT IN ('other: session_cap','" + RATE_CAP_DETAIL + "','" + RATE_CAP_UNAVAILABLE_DETAIL + "') ORDER BY started_at DESC,rowid DESC LIMIT 1",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(Some(r)) => text_column(r, "id") == turn && text_column(r, "detail") == "other: cut off by restart"
+    _ => false
+  }
+}
+
+// What a turn cut off by a restart goes on with. Whether its own prompt went is not known any more, but of one the stop
+// left so (`cut_off_unread`): where the turn before it left words unread, it is told so again.
+fn cut_off_words(db : sql_db::Db, owner : TurnOwner, key : String) -> String {
+  with_unread_words(station_drivers::RESUME_AFTER_RESTART, left_unread(db, owner, key))
 }
 
 // Its agent went with `turn`'s words unanswered: given, as `Written` says, but perhaps to nobody.

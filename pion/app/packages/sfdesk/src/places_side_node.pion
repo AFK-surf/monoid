@@ -74,10 +74,8 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       }
       // (the workspace's Monoid Hub on a row of its own while it has one: its round trip said here once, never on each
       // station's row)
-      match if (sfbase::hub_enabled.v)() { settings::hub_of(core, w.id).value } else { Option::None } {
-        h if (match h { Some(codec::Json::Object(_)) => true, _ => false }) => out.push(PlaceLine::{ key: "hb", data: h })
-        _ => ()
-      }
+      let hub = if (sfbase::hub_enabled.v)() { settings::hub_of(core, w.id).value } else { Option::None }
+      if sfbase::hub_view_of(hub) is Some(_) { out.push(PlaceLine::{ key: "hb", data: hub }) }
       let groups = grouped.get()
       if groups is Some(g) {
         out.push(PlaceLine::{ key: "folders", data: Option::None })
@@ -237,12 +235,13 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
           }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
         } else if made_as == 7 {
           let hub_label = fn() { sf::t("web-pages.stations.hub.title") }
-          let online = fn() { settings::flag(data(), "online") }
+          let hub = fn() { sfbase::hub_view_of(data()) }
+          let online = fn() { sfpages::hub_up(hub()) }
           sf::nav_item_node(line, list_at, fn() { lit("hb") }, hub_label, fn(_) {
             sfbase::place_pick.put(sfbase::place_key(w.id, "stations"), settings::Route::Hub)
             sfbase::show_chosen()
-          }, fn(m) { sfpages::hub_mark_node(m, sf::nav_mark_side, online) }, fn(t) { sf::nav_title_node(t, hub_label, away=fn() { !online() }) }, end=fn(e) { sfpages::hub_state_node(e, data) }, lines=fn(ls) {
-            sf::list_row_line_node(ls, fn(r) { sfpages::hub_line_node(r, data, side=true) })
+          }, fn(m) { sfpages::hub_mark_node(m, sf::nav_mark_side, online) }, fn(t) { sf::nav_title_node(t, hub_label, away=fn() { !online() }) }, end=fn(e) { sfpages::hub_state_node(e, hub) }, lines=fn(ls) {
+            sf::list_row_line_node(ls, fn(r) { sfpages::hub_line_node(r, hub, side=true) })
           }, keep_lines=1, more=more)
         } else if made_as == 0 {
           sf::list_heading_node(line, fn() { sf::t("web-pages.devices.title") }, list_at, loc="src/sfdesk/places_side_node.pion@stillfail")
@@ -346,7 +345,7 @@ fn profile_signs_in(r : sfpages::ProfileRow) -> Bool {
 /// windows, then each model's pool of more than one window) has one with nothing left, so none of it can be used till
 /// one refills. A model's single window (Fable) holds back only that model and is no pool.
 fn profile_spent(r : sfpages::ProfileRow) -> Bool {
-  if !r.usable || profile_signs_in(r) || !sfbase::has_quota(r.quota) {
+  if !r.usable || profile_signs_in(r) || !sfbase::quota_is_now(r.quota) {
     return false
   }
   let windows = sfbase::quota_windows(r.quota)
@@ -933,8 +932,13 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
   let quota = fn() { quota_c.get() }
   let windows_c = signals::computed(fn(_) { sfbase::has_quota(quota()) }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let windows = fn() { windows_c.get() }
+  // (its allowance's chips, none where it was turned off, by hand or where it is lent from: its windows are no use
+  // there; one only away for now, a station offline, keeps them)
+  let turned_off_c = signals::computed(fn(_) { now().manual || now().state.kind == Some("host") }, loc="src/sfdesk/places_side_node.pion@stillfail")
+  let show_foot = fn() { windows() && !turned_off_c.get() && !(sf::comma_look() && !usable()) }
   let sub_line = held(fn() {
-    if windows() { return "" }
+    // (chips read a while ago: how long ago)
+    if windows() { return if show_foot() { sfbase::quota_age(quota()) } else { "" } }
     let credits = collections::opt_bind(quota(), fn(q) { q.credits_text }).unwrap_or("")
     if quota() is Some(q) && q.state == "ok" && credits != "" { return credits }
     if !usable() || trouble() != "" || ["key", "local"].contains(now().group) { return "" }
@@ -993,10 +997,6 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
       sf::CardTone::Plain
     }
   }
-  // (its allowance's chips, none where it was turned off, by hand or where it is lent from: its windows are no use
-  // there; one only away for now, a station offline, keeps them)
-  let turned_off_c = signals::computed(fn(_) { now().manual || now().state.kind == Some("host") }, loc="src/sfdesk/places_side_node.pion@stillfail")
-  let show_foot = fn() { windows() && !turned_off_c.get() && !(sf::comma_look() && !usable()) }
   if !is_key_shape {
     // Non-key rows (subscriptions / services): zero sort wrappers or signals so initial-open budgets stay untouched.
     sf::nav_item_node(line, list_at, fn() { lit(picked_as()) }, name, fn(_) { press_open() }, fn(m) { sfbase::provider_mark_node(m, fn() { logo_c.get() }, sf::nav_mark_side, loc="src/sfdesk/places_side_node.pion@stillfail") }, fn(t) {

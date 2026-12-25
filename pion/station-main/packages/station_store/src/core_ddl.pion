@@ -1,8 +1,8 @@
 // Core SQLite table and index DDL extracted from `schema.pion`.
 
 // A member's keyed message's answer, kept with the message (host_mesh member_once_store.pion), read by both stations as
-// they take a station up: the same text as store/schema.ts `SCHEMA`'s, made too where a store has none.
-pub let KEPT_SENDS_DDL : String = "CREATE TABLE IF NOT EXISTS kept_sends (viewer TEXT NOT NULL, workspace TEXT NOT NULL, thread INTEGER NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, status INTEGER NOT NULL, headers TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (viewer, workspace, thread, key));CREATE INDEX IF NOT EXISTS kept_sends_at ON kept_sends(at);"
+// they take a station up and before they write a keyed message, gone with its thread: the same text as store/schema.ts `SCHEMA`'s, made too where a store has none.
+pub let KEPT_SENDS_DDL : String = "CREATE TABLE IF NOT EXISTS kept_sends (viewer TEXT NOT NULL, workspace TEXT NOT NULL, thread INTEGER NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, status INTEGER NOT NULL, headers TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (viewer, workspace, thread, key));CREATE INDEX IF NOT EXISTS kept_sends_at ON kept_sends(at);CREATE INDEX IF NOT EXISTS kept_sends_thread ON kept_sends(thread, at);"
 
 // Members' keyed writes done once across processes (host_mesh member_writes_store.pion), written and read by both
 // stations: the same text as store/schema.ts `SCHEMA`'s, made too where a store has none.
@@ -16,6 +16,10 @@ pub let PROFILE_SPENT_DDL : String = "CREATE TABLE IF NOT EXISTS profile_spent (
 // Per-person inbox triage state (dismissed alerts/failures and snoozed items; host_sessions `inbox_state.pion`,
 // station `api/routes/inbox-state.ts`), carried across devices and kept across restarts/handovers.
 pub let INBOX_STATE_DDL : String = "CREATE TABLE IF NOT EXISTS inbox_state (ws TEXT NOT NULL, sub TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (ws, sub));"
+
+// The emails each account came with here (host_sessions `account_emails.pion`, station `store/account-emails.ts`), kept
+// though the account's email changes. `first_at`, `last_at`: when seen with it, unix ms; 0: before the station kept when.
+pub let ACCOUNT_EMAILS_DDL : String = "CREATE TABLE IF NOT EXISTS account_emails (ws TEXT NOT NULL, sub TEXT NOT NULL, email TEXT NOT NULL, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, PRIMARY KEY (ws, sub, email)) WITHOUT ROWID;"
 
 pub let SIDEBAR_ORDERS_DDL : String = "CREATE TABLE IF NOT EXISTS sidebar_orders (ws TEXT NOT NULL, sub TEXT NOT NULL, orders TEXT NOT NULL, PRIMARY KEY (ws, sub));"
 
@@ -296,6 +300,7 @@ pub fn core_schema_ddl() -> String {
   "CREATE INDEX IF NOT EXISTS progress_prefs_by_email ON progress_prefs (ws, email);" +
   REPLY_SUGGEST_PREFS_DDL +
   INBOX_STATE_DDL +
+  ACCOUNT_EMAILS_DDL +
   SIDEBAR_ORDERS_DDL +
   "CREATE TABLE IF NOT EXISTS workspace_settings (" +
   "  ws TEXT PRIMARY KEY, json TEXT NOT NULL" +

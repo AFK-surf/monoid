@@ -430,7 +430,7 @@ fn check_kimi_quota_core(
       Err(_) => base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.kimiNoWindows", [])), now))
     }
     Ok((st, text)) => quota_refused_saying("Kimi Code ", st, text, words, now)
-    Err(_) => quota_unreachable(words, now, unanswered=false)
+    Err(_) => quota_unreachable(words, now)
   }
 }
 
@@ -717,7 +717,7 @@ fn check_quota_read(w : World, stop : host_runtime::CancelToken, data : String, 
         Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
       }
       Ok((st, text, _)) => return quota_refused_saying("OpenCode Go ", st, text, words, now)
-      Err(_) => return quota_unreachable(words, now, unanswered=false)
+      Err(_) => return quota_unreachable(words, now)
     }
   }
 
@@ -955,9 +955,9 @@ fn claude_quota_with_refresh_core(
 /// An allowance whose provider was not reached at all: no connection, or no answer in time (never one that answered with
 /// an error, nor a sign-in that is over). `unreachable` says so beside the words, for the apps to say what can be done
 /// about it; it is kept with the allowance.
-fn quota_unreachable(words : host_upkeep::Words, now : Int64, unanswered~ : Bool = true) -> base_codec::Json {
+fn quota_unreachable(words : host_upkeep::Words, now : Int64) -> base_codec::Json {
   let fs = make_quota("unavailable", [], Some(words.tr("station.quota.unreachable", [])), now)
-  if unanswered { fs.push(("unanswered", base_codec::json_bool(true))) }
+  fs.push(("unanswered", base_codec::json_bool(true)))
   fs.push(("unreachable", base_codec::json_bool(true)))
   base_codec::json_obj(fs)
 }

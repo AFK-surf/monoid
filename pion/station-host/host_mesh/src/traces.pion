@@ -726,6 +726,7 @@ fn message_span_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)] {
       Num(n, _) if n >= 0.0 && n <= 9007199254740991.0 && [
         "http.response.status_code", "stillfail.queue_ms", "stillfail.prepare_ms", "stillfail.store_ms", "stillfail.answer_ms",
         "stillfail.wait_ms", "stillfail.hold_ms", "stillfail.launch_ms", "stillfail.open_ms", "stillfail.ready_ms", "stillfail.first_ms",
+        "stillfail.login_ms", "stillfail.renew_ms", "stillfail.init_ms", "stillfail.session_ms", "stillfail.setup_ms",
       ].contains(key) => attrs.push((key, IntAttr(n.to_int64())))
       Str(v) => {
         let known = match key {
@@ -733,6 +734,7 @@ fn message_span_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)] {
           "stillfail.outcome" => ["began", "steered", "silent", "failed", "stopped", "refused", "kept", "handover", "dropped"]
           "stillfail.hold" => ["account", "login", "busy", "paused", "files", "server", "handoff", "retry", "other"]
           "stillfail.step" => ["admit", "prepare", "card", "store", "starting", "busy", "stopping"]
+          "stillfail.opening" => ["load", "new"]
           "error.type" => ["busy", "readonly", "io", "corrupt", "full", "constraint", "unready", "other"]
           "stillfail.runtime" => ["claude", "codex", "agy", "devin", "hermes", "kiro", "grok", "fx", "vibe", "acp", "dsh", "cursor", "copilot", "pi", "mar"]
           _ => []

@@ -744,6 +744,7 @@ pub fn DevicesStore::create_phone_request_with_card(
           if rc != sqlite_ffi::SQLITE_DONE {
             return Err("insert pending adb card failed: " + self.db.errmsg())
           }
+          give_card_to_others(self.db, tid, req.session, next_n)
           let chat_addr = if ch != "" && tts != "" { ch + "/" + tts } else { req.chat }
           final_req = grant_proto::PhoneRequestRecord::{
             ..req,

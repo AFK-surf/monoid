@@ -4,6 +4,7 @@
 // (`firstNumber`, `logged`) and `client/core-ts/src/jobs.ts` (`log`, `ago`, `span`).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 
 /// `format.ts` `bytes`: the unit that suits, one decimal below 10.
@@ -22,174 +23,78 @@ pub fn js_bytes(value : Double) -> String {
   }
 }
 
-/// A round trip's time in words and how it stands (`figure`).
-fn nl_figure(ms : Double) -> base_codec::Json {
+/// A round trip's time in words and how it stands (`figure`), of the milliseconds at `raw`'s `rttMs`.
+fn nl_rtt(raw : base_codec::Json) -> Option[core_bus::TypedNetFigure] {
+  guard cj_num(raw, "rttMs") is Some(ms) else { return None }
   let text = if ms >= 1000.0 {
     js_fixed1(ms / 1000.0) + " s"
   } else {
     let r = js_round(ms)
     ch_num_text(if r > 1.0 { r } else { 1.0 }) + " ms"
   }
-  let level = if ms >= 1000.0 { "red" } else if ms >= 300.0 { "amber" } else { "ok" }
-  base_codec::json_obj([("text", base_codec::json_str(text)), ("level", base_codec::json_str(level))])
+  Some(core_bus::TypedNetFigure::{ text, level: if ms >= 1000.0 { "red" } else if ms >= 300.0 { "amber" } else { "ok" } })
+}
+
+/// The packets lost of those sent in words, none below 1% or before 100 were sent.
+fn nl_loss(sent : Double, lost : Double, lang : String) -> Option[core_bus::TypedNetFigure] {
+  if !(sent >= 100.0 && lost / sent >= 0.01) {
+    return None
+  }
+  let pct = lost / sent * 100.0
+  Some(core_bus::TypedNetFigure::{
+    text: i18n::tr(lang, "core-views.present.net.loss", args=[("percent", js_fixed1(pct))]),
+    level: if pct >= 10.0 { "red" } else { "amber" },
+  })
 }
 
 /// A station's connection as its card shows it (`StationNet`), of what the link's sampler last kept (`net`): `{path,
-/// relay, rttMs, rxBytes, txBytes, samples, measured, todayRxBytes, todayTxBytes, lan}`; none where that is no object.
-pub fn present_net(raw : base_codec::Json, relay_name : (String) -> Option[String], lang : String) -> base_codec::Json {
+/// relay, rttMs, rxBytes, txBytes, samples, todayRxBytes, todayTxBytes, p2p}`; none where that is no object.
+pub fn present_net(raw : base_codec::Json, relay_name : (String) -> Option[String], lang : String) -> Option[core_bus::TypedStationNet] {
   if !cj_is_obj(raw) {
-    return base_codec::json_null()
+    return None
   }
-  let reached = present_way(raw, relay_name, lang)
+  let num = fn(v : base_codec::Json, key : String) -> Double { cj_num(v, key).unwrap_or(0.0) }
   let samples = cj_arr(raw, "samples")
-  let rtt = match cj_num(raw, "rttMs") {
-    Some(ms) => nl_figure(ms)
-    None => base_codec::json_null()
-  }
-  let named = fn(h : String) -> String {
-    match relay_name(h) {
-      Some(n) => n
-      None => h
-    }
-  }
-  let path_of = cj_string(raw, "path")
-  let through : Option[String] = if path_of == Some("relay") { cj_string(raw, "relay") } else { None }
-  let m = cj_at(raw, "measured")
-  let measured = if cj_is_obj(m) {
-    let relays : Array[base_codec::Json] = []
-    for x in cj_arr(m, "relays") {
-      let h = match cj_string(x, "relay") {
-        Some(h) => h
-        None => continue
-      }
-      let rt = match cj_num(x, "rttMs") {
-        Some(ms) => nl_figure(ms)
-        None => base_codec::json_null()
-      }
-      let (name, current) = if h == "direct" {
-        (i18n::tr(lang, "core-views.present.net.direct"), path_of == Some("direct"))
-      } else if h == "tailnet" {
-        (i18n::tr(lang, "core-views.present.net.tailnet"), path_of == Some("tailnet"))
-      } else if h == "hub" {
-        (i18n::tr(lang, "core-views.present.net.hub"), path_of == Some("hub"))
-      } else {
-        (named(h), through == Some(h))
-      }
-      relays.push(base_codec::json_obj([
-        ("name", base_codec::json_str(name)),
-        ("rtt", rt),
-        ("current", base_codec::json_bool(current)),
-      ]))
-    }
-    base_codec::json_obj([
-      ("measuring", base_codec::json_bool(cj_true(m, "measuring"))),
-      ("relays", base_codec::json_arr(relays)),
-      (
-        "moved",
-        match cj_string(m, "moved") {
-          Some(s) => base_codec::json_str(named(s))
-          None => base_codec::json_null()
-        },
-      ),
-    ])
-  } else {
-    base_codec::json_null()
-  }
-  let history : Array[base_codec::Json] = []
-  for s in samples {
-    match cj_num(s, "rttMs") {
-      Some(ms) => history.push(base_codec::json_num(js_round(ms * 10.0) / 10.0))
-      None => ()
-    }
-  }
-  let last_sample = if samples.length() > 0 { samples[samples.length() - 1] } else { base_codec::json_null() }
+  let last_sample = if samples.length() > 0 { samples[samples.length() - 1] } else { base_codec::Json::Null }
   let rate = fn(key : String) -> String {
     match cj_num(last_sample, key) {
       Some(b) => js_bytes(b) + "/s"
       None => "—"
     }
   }
-  let num = fn(key : String) -> Double {
-    match cj_num(raw, key) {
-      Some(n) => n
-      None => 0.0
-    }
-  }
   let mut sent = 0.0
   let mut lost = 0.0
   for s in samples {
-    sent += match cj_num(s, "sent") { Some(n) => n; None => 0.0 }
-    lost += match cj_num(s, "lost") { Some(n) => n; None => 0.0 }
+    sent += num(s, "sent")
+    lost += num(s, "lost")
   }
-  let daily = cj_num(raw, "todayRxBytes").is_some()
-  let (rx, tx) = if daily { (num("todayRxBytes"), num("todayTxBytes")) } else { (num("rxBytes"), num("txBytes")) }
-  let loss_of = fn(s : Double, l : Double) -> base_codec::Json {
-    if s >= 100.0 && l / s >= 0.01 {
-      let pct = l / s * 100.0
-      base_codec::json_obj([
-        ("text", base_codec::json_str(i18n::tr(lang, "core-views.present.net.loss", args=[("percent", js_fixed1(pct))]))),
-        ("level", base_codec::json_str(if pct >= 10.0 { "red" } else { "amber" })),
-      ])
-    } else {
-      base_codec::json_null()
-    }
-  }
-  let loss = loss_of(sent, lost)
-  let total = if daily {
-    i18n::tr(lang, "core-views.present.net.total_today", args=[("down", js_bytes(rx)), ("up", js_bytes(tx))])
+  let total = if cj_num(raw, "todayRxBytes").is_some() {
+    i18n::tr(lang, "core-views.present.net.total_today", args=[("down", js_bytes(num(raw, "todayRxBytes"))), ("up", js_bytes(num(raw, "todayTxBytes")))])
   } else {
-    i18n::tr(lang, "core-views.present.net.total_session", args=[("down", js_bytes(rx)), ("up", js_bytes(tx))])
+    i18n::tr(lang, "core-views.present.net.total_session", args=[("down", js_bytes(num(raw, "rxBytes"))), ("up", js_bytes(num(raw, "txBytes")))])
   }
-  let lan : Array[base_codec::Json] = []
-  for a in cj_arr(raw, "lan") {
-    match a {
-      base_codec::Json::Str(_) => lan.push(a)
-      _ => ()
-    }
-  }
-  let out : Array[(String, base_codec::Json)] = [
-    ("path", cj_at(reached, "path")),
-    ("via", cj_at(reached, "via")),
-    ("rtt", rtt),
-    ("rttHistory", base_codec::json_arr(history)),
-    ("down", base_codec::json_str(rate("rxBps"))),
-    ("up", base_codec::json_str(rate("txBps"))),
-    ("total", base_codec::json_str(total)),
-    ("downTotal", base_codec::json_str(js_bytes(rx))),
-    ("upTotal", base_codec::json_str(js_bytes(tx))),
-    ("loss", loss),
-    ("measured", measured),
-    ("lan", base_codec::json_arr(lan)),
-  ]
-  if path_of == Some("hub") {
-    out.push(("hub", base_codec::json_bool(true)))
-  }
-  let p2p_raw = cj_at(raw, "p2p")
-  if cj_is_obj(p2p_raw) && p2p_standing_by(p2p_raw) {
+  let beside = cj_at(raw, "p2p")
+  let p2p = if !cj_is_obj(beside) {
+    None
+  } else if p2p_standing_by(beside) {
     // (its link let go of idle while the Hub carries it: standing by, nothing measured)
-    out.push(("p2p", base_codec::json_obj([
-      ("path", base_codec::json_str(i18n::tr(lang, "core-views.present.net.standby"))),
-      ("via", base_codec::json_str("standby")),
-      ("rtt", base_codec::json_null()),
-      ("loss", base_codec::json_null()),
-      ("standby", base_codec::json_bool(true)),
-    ])))
-  } else if cj_is_obj(p2p_raw) {
-    let p2p_reached = present_way(p2p_raw, relay_name, lang)
-    let p2p_rtt = match cj_num(p2p_raw, "rttMs") {
-      Some(ms) => nl_figure(ms)
-      None => base_codec::json_null()
-    }
-    let p2p_sent = match cj_num(p2p_raw, "sent") { Some(n) => n; None => 0.0 }
-    let p2p_lost = match cj_num(p2p_raw, "lost") { Some(n) => n; None => 0.0 }
-    out.push(("p2p", base_codec::json_obj([
-      ("path", cj_at(p2p_reached, "path")),
-      ("via", cj_at(p2p_reached, "via")),
-      ("rtt", p2p_rtt),
-      ("loss", loss_of(p2p_sent, p2p_lost)),
-    ])))
+    Some(core_bus::TypedNetP2p::{ standby: Some(true), path: i18n::tr(lang, "core-views.present.net.standby"), via: Some("standby"), rtt: None, loss: None })
+  } else {
+    let (path, via) = way_said(beside, relay_name, lang)
+    Some(core_bus::TypedNetP2p::{ standby: None, path, via: Some(via), rtt: nl_rtt(beside), loss: nl_loss(num(beside, "sent"), num(beside, "lost"), lang) })
   }
-  base_codec::json_obj(out)
+  let (path, via) = way_said(raw, relay_name, lang)
+  Some(core_bus::TypedStationNet::{
+    path,
+    via: Some(via),
+    rtt: nl_rtt(raw),
+    down: rate("rxBps"),
+    up: rate("txBps"),
+    total,
+    loss: nl_loss(sent, lost, lang),
+    hub: if cj_string(raw, "path") == Some("hub") { Some(true) } else { None },
+    p2p,
+  })
 }
 
 /// A P2P reading of a link let go of idle beside the Hub (`present.ts` `net`'s standby): `standby: true` or its path

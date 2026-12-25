@@ -259,3 +259,28 @@ test "ending a session uses the caller's connection for grants, listings and pen
   debug_assert(db.first("SELECT 1 FROM vault_requests WHERE id='r_end' AND status='expired'", []) is Ok(Some(_)), "request expired")
   db.close()
 }
+
+test "a request whose card was never posted holds no secret or box here, whatever the store says; one that stands keeps them" (w : World) {
+  let path = told_path("uncarded")
+  let db = told_db(path)
+  let door = told_door(path)
+  let stage = fn(id : String) -> Unit {
+    told_seed(db, id, [("vault", base_codec::json_str("v1")), ("at", base_codec::json_int(1))])
+    unsaved_put(Some(door.actor.unsaved), "w", id, "{\"value\":\"sk-" + id + "\"}")
+    door.actor.held.with_lock(fn(entries) { entries.set(held_key("w", id), Held::Pending("box-" + id, 4000000000L)) })
+  }
+  let kept = fn(id : String) -> (Bool, Bool) {
+    let boxed = door.actor.held.with_lock(fn(entries) { let boxed = entries.contains(held_key("w", id)); boxed })
+    (unsaved_get(Some(door.actor.unsaved), "w", id).is_some(), boxed)
+  }
+  stage("r_gone")
+  stage("r_stands")
+  let _ = told_ok(db.exec("CREATE TRIGGER no_withdrawal BEFORE UPDATE ON vault_requests BEGIN SELECT RAISE(ABORT,'disk full'); END;"), "a store that takes no change")
+  let caller = Caller::{ token: "t1", workspace: "w" }
+  for id in ["r_gone", "r_stands"] { debug_assert(door.cancel_request(w, caller, "w", id).is_err(), "not withdrawn") }
+  debug_assert(kept("r_gone") == (true, true), "a withdrawal that failed lets go of nothing: its card may stand")
+  door.forget_unsaved("w", " r_gone ")
+  debug_assert(kept("r_gone") == (false, false), "let go of")
+  debug_assert(kept("r_stands") == (true, true), "the other's kept")
+  db.close()
+}

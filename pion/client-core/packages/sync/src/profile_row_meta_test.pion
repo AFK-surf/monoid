@@ -90,7 +90,7 @@ test "profile_row keeps the digest, revision and meta before the rows, and an ol
   let older = sci_open(s, "prm-made")
   prm_must(prm_count(older, "SELECT count(*) FROM pragma_table_info('profile_row') WHERE name = 'meta'") == 1, "made again with its meta")
   prm_must(prm_count(older, "SELECT count(*) FROM profile_row") == 0, "nothing of the older rows kept")
-  prm_must(prm_count(older, "SELECT count(*) FROM meta WHERE key = 'kept profile_row' AND value = '12'") == 1, "its making version")
+  prm_must(prm_count(older, "SELECT count(*) FROM meta WHERE key = 'kept profile_row' AND value = '13'") == 1, "its making version")
   prm_must(prm_parts(older, "w1", views::ProfilePartsMemo::new()) == again, "read as before")
   older.close()
   s.dispose()

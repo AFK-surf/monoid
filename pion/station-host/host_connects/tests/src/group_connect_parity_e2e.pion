@@ -518,7 +518,7 @@ fn test_group_connect_parity_e2e(w : World, base : String) -> Result[Unit, Strin
         let before_huge = asked_log.with_lock(fn(al3) { al3.length() })
         match post_file("huge.bin", "huge.bin") {
           Ok(_) => { fail_test("huge.bin > 512 MiB must be refused"); return }
-          Err(e) => if !e.contains("512 MiB") { fail_test("unexpected huge.bin err: " + e); return }
+          Err(e) => if !e.contains("huge.bin is 536870913 bytes, more than the anchor takes (536870912)") { fail_test("unexpected huge.bin err: " + e); return }
         }
         let after_huge = asked_log.with_lock(fn(al4) { al4.length() })
         no_pieces.store(1)
@@ -534,7 +534,7 @@ fn test_group_connect_parity_e2e(w : World, base : String) -> Result[Unit, Strin
         }
         match post_file("large.bin", "large.bin") {
           Ok(_) => { fail_test("legacy large.bin > 32 MiB must be refused"); return }
-          Err(e) => if !e.contains("32 MiB") { fail_test("unexpected large.bin err: " + e); return }
+          Err(e) => if !e.contains("more than this anchor takes (33554432): it takes larger files once it is updated") { fail_test("unexpected large.bin err: " + e); return }
         }
 
         // 2. Live-state working (stoppable: true) -> done (stoppable: false) + SSE stop filtering & InboundStop.

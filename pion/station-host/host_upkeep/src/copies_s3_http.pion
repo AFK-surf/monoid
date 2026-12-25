@@ -1,3 +1,4 @@
+import "base_codec"
 import "host_runtime"
 import "station_common"
 import "station_replica"
@@ -65,6 +66,50 @@ pub fn upload_rtts() -> Array[station_replica::RttSample] {
   }
 }
 
+// `backup.uploadMbps` of each data directory as last read from its config.json: put there as this process writes the
+// file (`update_config`) and as the backup's threads read their settings, read as each slice goes (no file is looked at
+// then), so a changed rate holds the next slice of an upload already under way. A read that fails keeps what was there.
+let UPLOAD_MBPS_CACHED : Mutex[Map[String, Double]] = Mutex::new(Map::new())
+
+/// Keeps `config`'s `backup.uploadMbps` as `data`'s rate now (`config` the whole config.json as written or read).
+pub fn note_upload_mbps(data : String, config : base_codec::Json) -> Unit {
+  let mbps = station_replica::read_backup_config(config).upload_mbps
+  UPLOAD_MBPS_CACHED.with_lock(fn(m) { m.set(data, mbps) })
+}
+
+/// Reads `data`'s config.json again into the kept rate; one that cannot be read leaves it as it was.
+pub fn refresh_upload_mbps(w : World, data : String) -> Unit {
+  match read_json(w, data + "/config.json") { Ok(doc) => note_upload_mbps(data, doc); Err(_) => () }
+}
+
+/// `data`'s rate as last kept (`fallback`, the rate its upload began with, while none was).
+pub fn upload_mbps_live(data : String, fallback : Double) -> Double {
+  let kept = UPLOAD_MBPS_CACHED.with_lock(fn(m) { m.get(data) })
+  kept.unwrap_or(fallback)
+}
+
+// The one pace's slow-pace word, under `UPLOAD_PACE_LOCK` (`pace_slow_word`).
+let UPLOAD_PACE_WATCH : Mutex[Array[station_replica::PaceSlowWatch]] = Mutex::new([])
+
+fn upload_pace_watch() -> station_replica::PaceSlowWatch {
+  let mut watch = station_replica::PaceSlowWatch::new()
+  UPLOAD_PACE_WATCH.with_lock(fn(held) {
+    if held.length() == 0 { held.push(watch) } else { watch = held[0] }
+  })
+  watch
+}
+
+/// The log line saying the backup's uploads have gone slower than `pace_slow_line` for a while, if `watch` says so now:
+/// numbers alone, nothing of a target, an account or a chat.
+pub fn pace_slow_word(watch : station_replica::PaceSlowWatch, pace : station_replica::Pace, ceiling : Double, now : Double) -> Option[String] {
+  let rate = match pace.current_rate() { Some(r) => if r < ceiling { r } else { ceiling }; None => return None }
+  if !watch.observe(now, rate, ceiling) { return None }
+  let (delay, samples) = pace.last_delay()
+  Some("WARN: backup upload pace throttled effective_bps=" + math_floor(rate).to_int64().to_string() +
+    " ceiling_bps=" + math_floor(ceiling).to_int64().to_string() + " delay_ms=" + math_floor(delay).to_int64().to_string() +
+    " samples=" + samples.to_string())
+}
+
 // Shutdown sends only bytes available in the shared burst; it never reserves a future upload slot.
 fn try_close_upload(bytes : Int, mbps : Double) -> Bool {
   let ceiling = station_replica::bytes_per_second(mbps)
@@ -81,18 +126,23 @@ pub fn s3_pace(
   w : Option[World],
   stop : host_runtime::CancelToken,
   pace : station_replica::Pace,
-  mbps : Double,
+  mbps : () -> Double,
   rtts : () -> Array[station_replica::RttSample],
   now_ms : Option[() -> Double] = None,
+  log : (String) -> Unit = fn(line) { host_runtime::log_out(line + "\n") },
 ) -> station_replica::S3Pace {
+  let watch = upload_pace_watch()
   station_replica::S3Pace::{
     take_wait: fn(n : Int, ceiling : Double, now : Double, samples : Array[station_replica::RttSample]) -> Double {
       let _ = UPLOAD_PACE_LOCK.lock()
       let wait = pace.take_wait_ms(n, ceiling, now, samples)
+      let word = pace_slow_word(watch, pace, ceiling, now)
       UPLOAD_PACE_LOCK.unlock()
+      match word { Some(line) => log(line); None => () }
       wait
     },
-    rate: fn() -> Double { station_replica::bytes_per_second(mbps) },
+    // (read as each slice goes: a rate changed in the settings holds the upload under way at once)
+    rate: fn() -> Double { station_replica::bytes_per_second(mbps()) },
     now_ms: now_ms.unwrap_or(fn() -> Double { (clock_monotonic_us() / 1000L).to_double() }),
     rtts: rtts,
     sleep: fn(ms : Double) -> Bool {

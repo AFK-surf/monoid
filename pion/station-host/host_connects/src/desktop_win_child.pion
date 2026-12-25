@@ -1,0 +1,140 @@
+// A Windows desktop view's stillfail-screen process, one after another (screens/win-desktop.ts `LastingView`,
+// `childPipe`): one that ended without being asked (the display went or another became the main one, the graphics driver
+// started again, a crash) is started again and the view goes on from a key frame.
+
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "net"
+import "proc"
+
+/// Started again this many times within `WIN_RESTARTS_US`, a view ends instead (the display is not to be had).
+let WIN_RESTARTS : Int = 3
+let WIN_RESTARTS_US : Int64 = 60000000L
+/// How long a process whose input was closed has to end by itself, what it held let go of, before it is ended.
+let WIN_LEAVING_US : Int64 = 2000000L
+/// What is asked of a process beside its pictures, in the order the next one is asked it again (the last of each):
+/// the clipboard and the microphone watched, the bit rate, the bounds.
+let WIN_ASKED_AGAIN : Array[Int] = [5, 11, 7, 8]
+
+struct WinChild {
+  child : proc::Child
+  tree : host_runtime::ChildTree
+  over : host_runtime::Mailbox[Unit]
+  unwatched : Channel[Unit]
+}
+
+struct WinProcess {
+  args : Array[String]
+  ask : String
+  stop : host_runtime::CancelToken
+  mut now : Option[WinChild]
+  mut said_all : Bool
+  asked : Map[Int, String]
+  mut restarts : Array[Int64]
+}
+
+fn WinProcess::new(args : Array[String], ask : String, stop : host_runtime::CancelToken) -> WinProcess {
+  WinProcess::{ args, ask, stop, now: None, said_all: false, asked: Map::new(), restarts: [] }
+}
+
+/// Starts a process and asks it the view.
+fn WinProcess::begin(self : WinProcess, w : World, s : Scope) -> Result[Unit, String] {
+  let opened : Result[host_runtime::Mailbox[Unit], String] = host_runtime::Mailbox::new(1)
+  let over = opened?
+  let child = match proc::child_spawn(w, self.args, proc::spawn_options()) {
+    Ok(child) => child
+    Err(e) => { over.stop(); over.release(w); return Err(e.to_string()) }
+  }
+  let tree = host_runtime::child_tree(child)
+  let unwatched : Channel[Unit] = Channel::new(1)
+  let stop = self.stop
+  spawn(s, fn() -> Unit {
+    let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
+    if let Ok(wait) = opened {
+      if wait.add(w, over.fd, 0, net::EV_READ) { let _ = wait.wait(w, -1) }
+      wait.close(w)
+    }
+    // Kill the child process tree immediately on shutdown/cancel so any blocked stdin write fails out promptly.
+    if host_runtime::cancelled(stop) { tree.kill() }
+    let _ = unwatched.send(())
+  })
+  self.now = Some(WinChild::{ child, tree, over, unwatched })
+  self.said_all = false
+  self.write(w, self.ask)
+}
+
+/// Writes to the process. One ending takes nothing more: its output says so, and the next is asked again.
+fn WinProcess::write(self : WinProcess, w : World, text : String) -> Result[Unit, String] {
+  if host_runtime::cancelled(self.stop) { return Err("station stopping") }
+  if text.length() > 0 {
+    let kind = text.to_bytes()[0].to_int()
+    if WIN_ASKED_AGAIN.contains(kind) { self.asked.set(kind, text) }
+  }
+  if let Some(at) = self.now { let _ = proc::child_write_stdin_str(w, at.child, text) }
+  if host_runtime::cancelled(self.stop) { Err("station stopping") } else { Ok(()) }
+}
+
+fn WinProcess::read(self : WinProcess, w : World, wait : Int) -> Result[Option[Bytes], String] {
+  let until = clock_monotonic_us() + wait.to_int64() * 1000L
+  while !host_runtime::cancelled(self.stop) {
+    let at = match self.now { Some(at) => at; None => return Err(HELPER_CLOSED) }
+    let left = (until - clock_monotonic_us() + 999L) / 1000L
+    if left <= 0L { return Ok(None) }
+    // timer: the external Windows screen process has a deadline and sees cancellation promptly.
+    match proc::child_read_stdout_timeout(w, at.child, 32768, if left < 100L { left.to_int() } else { 100 }) {
+      Ok(Data(bytes)) => return Ok(Some(bytes))
+      Ok(Eof) => { self.said_all = true; return Err(HELPER_CLOSED) }
+      Ok(Timeout) => ()
+      Err(e) => { self.said_all = true; return Err(e.to_string()) }
+    }
+  }
+  Err("station stopping")
+}
+
+/// Lets go of the process: its input closed, it ends with it, or is ended.
+fn WinProcess::end(self : WinProcess, w : World) -> Unit {
+  let at = match self.now { Some(at) => at; None => return }
+  self.now = None
+  proc::child_close_stdin(w, at.child)
+  let until = clock_monotonic_us() + WIN_LEAVING_US
+  while !self.said_all && !host_runtime::cancelled(self.stop) && clock_monotonic_us() < until {
+    // timer: the deadline above, a stop seen meanwhile.
+    match proc::child_read_stdout_timeout(w, at.child, 32768, 100) {
+      Ok(Data(_)) => ()
+      Ok(Timeout) => ()
+      _ => self.said_all = true
+    }
+  }
+  let _ = at.over.try_send(())
+  let _ = at.unwatched.recv()
+  at.over.stop()
+  at.over.release(w)
+  at.tree.close()
+  // (gone already, or ended here: either way nothing is left to say)
+  let _ = proc::child_kill_tree(w, at.child)
+  let _ = proc::child_wait(w, at.child)
+  proc::child_close(w, at.child)
+}
+
+/// The process ended without being asked: another in its place, asked what the last one was.
+fn WinProcess::again(self : WinProcess, w : World, s : Scope) -> Result[Unit, String] {
+  if host_runtime::cancelled(self.stop) { return Err("station stopping") }
+  let now = clock_monotonic_us()
+  let recent : Array[Int64] = []
+  for at in self.restarts { if now - at < WIN_RESTARTS_US { recent.push(at) } }
+  recent.push(now)
+  self.restarts = recent
+  if recent.length() > WIN_RESTARTS {
+    host_upkeep::station_log_warn(w, "screens", "stillfail-screen keeps ending; the view ends", [])
+    return Err(HELPER_CLOSED)
+  }
+  self.end(w)
+  if let Err(e) = self.begin(w, s) {
+    host_upkeep::station_log_warn(w, "screens", "stillfail-screen did not start again", [("error", base_codec::json_str(e))])
+    return Err(HELPER_CLOSED)
+  }
+  for kind in WIN_ASKED_AGAIN { if let Some(text) = self.asked.get(kind) { self.write(w, text)? } }
+  host_upkeep::station_log_info(w, "screens", "stillfail-screen ended by itself; started again", [])
+  Ok(())
+}

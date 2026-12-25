@@ -94,6 +94,7 @@ fn bvv_frames_with_chunks(chunks : Array[Bytes]) -> DesktopFrames {
     source_fd: -1,
     nonblock_read: false,
     made: ScreenMade::new("test"),
+    lasting: None,
   }
 }
 

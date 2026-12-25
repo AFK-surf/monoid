@@ -100,11 +100,11 @@ if [ "$STATIC_ONLY" = 0 ]; then
     step "pionc test --no-run $ws" "$PIONC" test --release --no-run --json "$ws"
   done
   step "pionc test --no-run pion/client-core (with core_runtime)" "$PIONC" test --release --no-run --json "$cc_root/pion/client-core"
-  # (pion-ui-check's thirteen core app packages)
-  step "pionc test --no-run pion/app (13 core packages)" "$PIONC" test --release --no-run --json pion/app \
+  # (pion-ui-check's fourteen core app packages)
+  step "pionc test --no-run pion/app (14 core packages)" "$PIONC" test --release --no-run --json pion/app \
     -p core -p sfscreens -p sfapp_assets_native -p sfcore -p sfbase \
     -p app_state -p settings -p sfgraphic -p sfnoel -p sffixture -p sfreplay \
-    -p sfdesk -p sf_smoke
+    -p sfdesk -p sf_smoke -p sfkept
 fi
 
 if [ -n "$FAILED" ]; then

@@ -101,7 +101,7 @@ fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args
   let lang = host_upkeep::config_lang(w,data)
   let cloud = disk_json(w,data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
   let cfg_res = failover_disk_json(Some(w),data+"/config.json")
-  match owner { Some(o) => o.borrow.drain_placed_statuses(w, db); None => () }
+  match owner { Some(o) => o.borrow.drain_placed_statuses(w, db, owner=Some(o)); None => () }
   let cfg = cfg_res.unwrap_or(base_codec::json_null())
   let statuses = statuses_kept(db)
   let speed = field(args,"speed")

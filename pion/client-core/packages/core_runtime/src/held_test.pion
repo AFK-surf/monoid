@@ -537,6 +537,8 @@ extern "C" fn pion_rt_test_set_sched_wait_us(us : Int64) -> Unit
 extern "C" fn pion_rt_test_set_nice(nice : Int) -> Unit
 extern "C" fn pion_rt_test_set_process(cpu_us : Int64, asleep_us : Int64) -> Unit
 extern "C" fn pion_rt_test_process_reads() -> Int64
+extern "C" fn pion_rt_test_set_turn_seen(said : Ptr, n : Int64) -> Unit
+extern "C" fn pion_rt_test_turns(which : Int) -> Int64
 
 fn held_quiet_shell(rt : effect::Runtime) -> shell::Shell {
   shell::Shell::stood_in(
@@ -1516,4 +1518,58 @@ test "a turn reads the process's CPU time and the machine's sleep as it begins, 
   let off = turn(150L, 90000L, 7090000L)
   held_must(off.0 == "" && off.1 == 0L, "read with reporting off")
   pion_rt_test_set_process(-1L, -1L)
+}
+
+fn held_set_seen(said : String) -> Unit {
+  let bs = said.to_bytes()
+  pion_rt_test_set_turn_seen(bytes_data_ptr(bs), bs.length().to_int64())
+  let _ = bs.length()
+}
+
+test "core.held says what its worst turn was seen stopped in, asked only of a held turn worse than those before" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.client_reports.enabled = true
+  sess.core.client_reports.on = Some(true)
+  let _ = sess.core.take_client_spans()
+  // A turn of `ms`: what it told, how many turns were begun and ended, and how often what was seen was asked.
+  let turn = fn(ms : Int64) -> (String, Int64, Int64, Int64) {
+    let (begun, ended, asked) = (pion_rt_test_turns(0), pion_rt_test_turns(1), pion_rt_test_turns(2))
+    pion_rt_test_set_mono_us(1000000L)
+    held_begin(sess)
+    pion_rt_test_set_mono_us(1000000L + ms * 1000L)
+    held_turn(sess, None, 1000000L, wake=true)
+    pion_rt_test_set_mono_us(0L)
+    let mut told = ""
+    for sp in sess.core.take_client_spans() {
+      let text = base_codec::json_stringify(sp)
+      if text.contains("\"core.held\"") { told = text }
+    }
+    (told, pion_rt_test_turns(0) - begun, pion_rt_test_turns(1) - ended, pion_rt_test_turns(2) - asked)
+  }
+  let first = "{\"at\":[50,70],\"st\":\"SD\",\"late\":0,\"pc\":[\"libc.so:madvise\"]}"
+  let said = fn(text : String) -> String { base_codec::json_stringify(base_codec::json_str(text)) }
+  held_set_seen(first)
+  let short = turn(99L)
+  held_must(short.0 == "" && short.1 == 1L && short.2 == 1L && short.3 == 0L, "a short turn is begun and ended, and asks nothing")
+  let long = turn(150L)
+  held_must(long.0.contains("stillfail.offcpu.seen") && long.0.contains(said(first)) && long.3 == 1L, "a held turn's own: " + long.0)
+  // Within the minute the worst turn's is kept, whatever a shorter one after it was seen in.
+  held_must(turn(300L).0 == "", "within the minute")
+  held_set_seen("{\"other\":1}")
+  held_must(turn(200L).3 == 0L, "a shorter one is not asked of")
+  held_set_seen("")
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let kept = turn(120L)
+  held_must(kept.0.contains("\"stillfail.held_ms\"") && kept.0.contains(said(first)), "the worst turn's kept: " + kept.0)
+  // Told, it is let go of; and where nothing was seen, nothing is said.
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let none = turn(120L)
+  held_must(none.0.contains("stillfail.held_ms") && !none.0.contains("offcpu.seen"), "nothing seen: " + none.0)
+  // Reporting off: no turn is watched.
+  sess.core.client_reports.on = Some(false)
+  held_set_seen(first)
+  let off = turn(150L)
+  held_must(off.0 == "" && off.1 == 0L && off.3 == 0L, "watched with reporting off")
+  held_set_seen("")
 }

@@ -120,6 +120,9 @@ pub enum Request {
   // A start's Kimi sign-in made current on the wait pool, by profile (claude_handed.pion `kimi_waiting`; accounts_kimi.pion
   // `KimiHandedJob`): what waited on it goes on and reads the file as it is now.
   KimiHanded(String)
+  // The directory of a session's start looked at (launch_dir.pion): the session, its account, and why no agent may start
+  // there ("" where one may).
+  LaunchDirLooked(String, String, String)
   CommitShared(SharedCommit)
   ReplayDeletion(station_store::CloudReplay)
   DeleteSessionDone(Int64, String, host_http::Reply)
@@ -198,6 +201,8 @@ pub enum Request {
   WorkspaceBack(String)
   // Station left joined workspace `ws` (hub.ts `leftWorkspace`): suspend its live actors and timers without scanning history.
   WorkspaceLeft(String)
+  // The station is in a workspace again, or in none now (unbound.pion).
+  WorkspaceBinding(Bool)
   // Background `workspace_activity` backfill finished: retry any workspaces waiting on it.
   WorkspaceActivityReady
   // Background `session_up_jobs` backfill finished (or failed) for a manually archived session: (key, archived_at, stopped_ids_csv).
@@ -272,6 +277,8 @@ pub enum Request {
   LetterWent(String)
   // The process of this session answered as it opened (run_spans.pion).
   AgentOpened(String)
+  // The process of this session went on to another step of its opening (`OpeningStep`, run_spans.pion).
+  AgentOpening(String, String)
   // The store's changes another thread wrote, kept in `PendingStoreChanges` (store_changes.pion): the actor told to take
   // them up, as it does after any request it takes.
   StoreChanged
@@ -283,6 +290,8 @@ pub enum Request {
   RelayClaim(RelayClaimReq)
   RelayRelease(String,String,String)
   RelayCommitTarget(RelayCommitTargetReq)
+  // (post_said.pion)
+  PostSaid(PostSaid)
   RelayOriginPosted(RelayOriginPostedReq)
   // A keyed write done outside the store, kept as begun or answered (write_receipts.pion).
   KeptWrite(host_mesh::WriteReceipt,KeptWriteStep)

@@ -55,7 +55,10 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
   let given = base_codec::json_get(parsed,"attachments").unwrap_or(base_codec::json_null())
   let files = match message_attachments(db,data,thread,given, previews=previews) {
     Ok(f) => f
-    Err(e) => return attachment_refused(host_upkeep::config_lang(w, data).in_lang(lang), e)
+    Err(e) => {
+      if e.code != -1 { note_send_failed(owner, "attachments", send_store_error(e)) }
+      return attachment_refused(host_upkeep::config_lang(w, data).in_lang(lang), e)
+    }
   }
   let raw_quotes = base_codec::json_get(parsed,"quotes").unwrap_or(base_codec::json_null())
   let (quotes_json, quotes_count) = match parse_message_quotes(w, data, raw_quotes) {
@@ -120,11 +123,14 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
   }
 }
 
-/// The 400 of a message's attachments (hub.ts `attachments`): a path outside the chat's uploads is `station.files.notUploaded`,
-/// in the asker's words; any other cause is the store's own words, with no code.
-fn attachment_refused(words : host_upkeep::Words, e : String) -> host_http::Reply {
-  if e == NOT_UPLOADED_WORDS { return said_coded(words, 400, "station.files.notUploaded") }
-  said(400, e)
+/// The refusal of a message's attachments (hub.ts `attachments`): a path outside the chat's uploads is
+/// `station.files.notUploaded`, in the asker's words, any other refusal its own words with no code, both 400; a store or a
+/// disk that failed is 500, as the message's own write (`message_refused`): not kept under its key, so sending it again
+/// tries again.
+fn attachment_refused(words : host_upkeep::Words, e : sql_db::SqlError) -> host_http::Reply {
+  if e.code != -1 { return said(500, e.message) }
+  if e.message == NOT_UPLOADED_WORDS { return said_coded(words, 400, "station.files.notUploaded") }
+  said(400, e.message)
 }
 
 /// What `uploads.pion` says of a path outside the chat's uploads (hub.ts `attachments`: `station.files.notUploaded`).

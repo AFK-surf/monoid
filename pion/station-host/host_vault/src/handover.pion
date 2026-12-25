@@ -1113,38 +1113,7 @@ fn VaultActor::reconcile_carried_saves_in_db(
         Err(_) => { had_error = true; continue }
       }
 
-      let sealed_res = db.tx_err(fn(tx : sql_db::Db) -> Result[Option[base_codec::Json], GrantError] {
-        let gen_now = effective_reset_gen_grant(self.handover, tx, ws, owner_sub)?
-        if gen_now != gen_before || !lock_person_matches_winning_reset_in_tx(tx, ws, owner_sub, ls, handover=Some(self.handover))? { return Ok(None) }
-        let fresh_row = match tx.first("SELECT body FROM vault_requests WHERE ws=? AND id=? AND status='pending'", [text(ws), text(req_id)]) {
-          Ok(Some(r)) => r
-          Ok(None) => return Ok(None)
-          Err(_) => return Err(Storage)
-        }
-        let fresh_raw = row_text(fresh_row, "body")
-        let fresh = from_row(fresh_row, "body")?
-        let sealed_arr = seal_save_for_devices(tx, ws, req_id, staged_fields, ls, owner_sub, owner_devs)?
-        if effective_reset_gen_grant(self.handover, tx, ws, owner_sub)? != gen_before || !lock_person_matches_winning_reset_in_tx(tx, ws, owner_sub, ls, handover=Some(self.handover))? {
-          return Ok(None)
-        }
-        let updated_fields : Array[(String, base_codec::Json)] = match fresh {
-          Obj(fs) => {
-            let copy : Array[(String, base_codec::Json)] = []
-            for kv in fs { copy.push(kv) }
-            copy
-          }
-          _ => return Ok(None)
-        }
-        base_codec::json_obj_set(updated_fields, "sealed", base_codec::json_arr(sealed_arr))
-        let updated = base_codec::json_obj(updated_fields)
-        let updated_raw = base_codec::json_stringify(updated)
-        if updated_raw == fresh_raw { return Ok(None) }
-        match write_request(tx, "UPDATE vault_requests SET body=?1 WHERE ws=?2 AND id=?3 AND status='pending' AND body=?4", [text(updated_raw), text(ws), text(req_id), text(fresh_raw)]) {
-          Ok(1) => Ok(Some(updated))
-          Ok(_) => Ok(None)
-          Err(_) => Err(Storage)
-        }
-      }, storage)
+      let sealed_res = self.seal_waiting_save(db, ws, req_id, staged_fields, ls, owner_sub, owner_devs, gen_before)
       match sealed_res {
         Ok(Some(updated)) => {
           self.publish_vault_request(ws, req_id, updated)
@@ -1162,28 +1131,7 @@ fn VaultActor::reconcile_carried_saves_in_db(
       if unscoped_ids.contains(req_id) { keep_unscoped.set(req_id, true) }
     } else if !found_pending && explicitly_settled {
       // Forget carried save ONLY when explicitly confirmed settled (never on missing/late-written row or SQL error).
-      self.unsaved.with_lock(fn(staged2) {
-        let drop_keys : Array[String] = []
-        for key in staged2.keys() {
-          let (_, k_id) = split_unsaved_key(key)
-          if k_id == req_id { drop_keys.push(key) }
-        }
-        for dk in drop_keys { let _ = staged2.remove(dk) }
-      })
-
-      self.held.with_lock(fn(entries) {
-        let box_keys : Array[String] = []
-        for k in entries.keys() {
-          let (_, k_id) = split_held_key(k)
-          if k_id == req_id {
-            match entries.get(k) {
-              Some(Pending(_, _)) => box_keys.push(k)
-              _ => ()
-            }
-          }
-        }
-        for bk in box_keys { let _ = entries.remove(bk) }
-      })
+      self.forget_carried_save(req_id)
     } else if !found_pending && !explicitly_settled {
       // Late-written request row not yet visible: keep staged secret & unscoped marker intact for boxed_in_db / retry.
       retry_ids.push(req_id)
@@ -1205,6 +1153,66 @@ fn VaultActor::reconcile_carried_saves_in_db(
     })
   }
   reconciled
+}
+
+// A carried save's fields and the box its grant would come in let go of, in whichever workspace.
+fn VaultActor::forget_carried_save(self : VaultActor, req_id : String) -> Unit {
+  self.unsaved.with_lock(fn(staged2) {
+    let drop_keys : Array[String] = []
+    for key in staged2.keys() {
+      let (_, k_id) = split_unsaved_key(key)
+      if k_id == req_id { drop_keys.push(key) }
+    }
+    for dk in drop_keys { let _ = staged2.remove(dk) }
+  })
+
+  self.held.with_lock(fn(entries) {
+    let box_keys : Array[String] = []
+    for k in entries.keys() {
+      let (_, k_id) = split_held_key(k)
+      if k_id == req_id {
+        match entries.get(k) {
+          Some(Pending(_, _)) => box_keys.push(k)
+          _ => ()
+        }
+      }
+    }
+    for bk in box_keys { let _ = entries.remove(bk) }
+  })
+}
+
+// The process before gone: a carried save it never wrote a request of (its card could not be posted) is asked by none
+// and decided by none, so nothing of it stays in memory (vault-save.test.ts, "a failed save during handover").
+fn VaultActor::forget_unwritten_saves(self : VaultActor, db : sql_db::Db) -> Unit {
+  let ids : Array[String] = []
+  self.handover.carried_saves.with_lock(fn(pending) { for id in pending { ids.push(id) } })
+  for id in ids {
+    let mut written = false
+    let scopes : Array[String] = []
+    self.unsaved.with_lock(fn(staged) { for key in staged.keys() { let (ws, k_id) = split_unsaved_key(key); if k_id == id { scopes.push(ws) } } })
+    for ws in scopes {
+      if ws == "" {
+        // (an older station's, of no workspace said: the one look over what waits, as it is scoped by)
+        match pending_for_recovery(db) {
+          Ok(rec) => { for row in rec.rows { if row.id == id { written = true } } }
+          Err(_) => written = true
+        }
+        continue
+      }
+      match db.first("SELECT 1 AS n FROM vault_requests WHERE ws=? AND id=?", [text(ws), text(id)]) {
+        Ok(None) => ()
+        _ => { written = true; break }
+      }
+    }
+    if written { continue }
+    self.forget_carried_save(id)
+    self.handover.carried_saves.with_lock(fn(pending) {
+      let kept : Array[String] = []
+      for x in pending { if x != id { kept.push(x) } }
+      pending.clear()
+      for x in kept { pending.push(x) }
+    })
+  }
 }
 
 /// Bounded automatic retry for `reconcile_carried_saves_in_db` after transient SQL errors.
@@ -1262,7 +1270,7 @@ pub fn VaultDoor::carry_handover(self : VaultDoor, w : World, carried : base_cod
 /// grant claims and reconciling carried unsaved saves against current device box certificates.
 pub fn VaultDoor::finish_handover(self : VaultDoor, w : World, boot : String = "", carried : Bool = false) -> Unit {
   refresh_handover_chains(self.actor.handover, self.data, host_native::cloud_files(w))
-  let opened = sql_db::Db::attach(self.actor.path, wait_ms=2000)
+  let opened = sql_db::Db::attach_brief(self.actor.path, wait_ms=2000)
   match opened {
     Ok(db) => match self.actor.handover.try_legacy_copy(db, true) {
       Err(e) => io_eprintln(w, "vault migration: " + e.message)
@@ -1284,6 +1292,7 @@ pub fn VaultDoor::finish_handover(self : VaultDoor, w : World, boot : String = "
         // timer: bounded retry backoff for transient SQL errors during carried-save handover reconciliation
         sleep_ms(w, attempt * 25)
       })
+      self.actor.forget_unwritten_saves(db)
       db.close()
     }
     Err(_) => ()

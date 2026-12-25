@@ -1290,6 +1290,13 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           Option::None => false
         }
       }
+      // (sent again: what is said of it off the flow waits for what the column said to be gone, never both seen)
+      let column_gone_at = signals::signal(signals::untracked(fn() { col.cause_at() }) - 1.0)
+      let after_column = fn() -> Double {
+        let from = column_gone_at.get()
+        let t = col.drawn_while(fn(now) { now < from + sf::enter_ms })
+        ui::Ease::Out.at(sf::dclamp((t - from) / sf::enter_ms, 0.0, 1.0))
+      }
       let side_alpha = fn() {
         if !comma_side_time() || flying_now() {
           return 0.0
@@ -1298,7 +1305,7 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           // (its agents yet to take it: said all the while, as it is under it in the default look; not while what
           // follows it close under it says its own, never one spinner over another down the column)
           MineWaiting => if is_followed() { 0.0 } else { 1.0 }
-          MineSending => if non_held_sending() && late() && !is_followed() { 1.0 } else { 0.0 }
+          MineSending => if non_held_sending() && late() && !is_followed() { after_column() } else { 0.0 }
           MineTime => if sf::more_held() || sf::hovered_item_node(r) { 1.0 } else { 0.0 }
           _ => 0.0
         }
@@ -1433,7 +1440,21 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           Option::None => !m().followed
         }
       }
-      col.show(at_once=true, lone, fn(n) {
+      // (Comma's look: what did not go comes into the column and goes from it on the list's way, as in the default look
+      // one of what is under a message takes another's place: a pick with nothing for its other side, its cause told as
+      // the transition it is. Its room was there in one frame, the whole list with it, as it came and as it was sent
+      // again. What goes says what it said till it is gone: `column_under`)
+      let column_was = signals::ref_new(signals::untracked(under))
+      let column_under = fn() {
+        let now = under()
+        if !has_comma_side_time || lone() {
+          column_was.v = now
+          now
+        } else {
+          column_was.v
+        }
+      }
+      let column_node = fn(n : view::View) {
         if has_comma_side_time {
           // (Comma's bubble tail hangs comma_tail_hang below the bubble as an overlay without layout height;
           // pad any under-bubble status row when the tail is shown so it keeps mine_column's gap below the tip.)
@@ -1522,8 +1543,8 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           0.0
         }
         if under_leave > 0.0 {
-          let was_under = signals::ref_new(signals::untracked(under))
-          n.reacts(under, at_start=false, fn(now) {
+          let was_under = signals::ref_new(signals::untracked(column_under))
+          n.reacts(column_under, at_start=false, fn(now) {
             let before = was_under.v
             was_under.v = now
             if (now == MineUnsent || before == .MineUnsent) &&
@@ -1534,7 +1555,7 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
             }
           })
         }
-        n.pick(under, leave=under_leave, fn(u, now) {
+        n.pick(column_under, leave=under_leave, fn(u, now) {
           match now {
             MineBlocked =>
             blocked_line_node(u, src, here.tips, fn() { here.station }, fn() {
@@ -1561,21 +1582,62 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
             // (failed at once, as its words fly here: seen once they have landed. Its why and its buttons may take the
             // row's whole width: coming in on the way, they went over the line of the agent at work there)
             MineUnsent => {
+              // (sent again, it fades out saying what it said: why, and its buttons, as they stood)
+              let last : signals::Ref[Option[sfbase::Outgoing]] = signals::ref_new(Option::None)
+              let failed = fn() {
+                match (out(), last.v) {
+                  (Some(o), _) if o.state == "failed" => {
+                    last.v = Some(o)
+                    o
+                  }
+                  (_, Some(o)) => o
+                  (o, Option::None) => o.unwrap_or(chat_body_no_out)
+                }
+              }
               if fly.lead != "" && signals::untracked(fn() { collections::opt_map_or(lead_view.get(), false, fn(b) { b.flying_now() }) }) {
-                // (nor before what was under them has gone, where they land in that while)
+                // (nor before what was under them has gone, where they land in that while; on a box of its own: `u`'s alpha
+                // is the pick's, which fades it out as it leaves)
                 let ends = signals::untracked(fn() { flight_ends.get() }).unwrap_or(0.0)
                 let from = sf::dmax(ends, u.cause_at() + under_leave)
-                u.alpha(.By(fn() {
-                  let t = u.drawn_while(fn(now) { now < from + sf::enter_ms })
-                  ui::Ease::Out.at(sf::dclamp((t - from) / sf::enter_ms, 0.0, 1.0))
-                }), loc="src/sfpages/message_words_node.pion@stillfail")
+                u.box(fn(b) {
+                  b.alpha(.By(fn() {
+                    let t = b.drawn_while(fn(now) { now < from + sf::enter_ms })
+                    ui::Ease::Out.at(sf::dclamp((t - from) / sf::enter_ms, 0.0, 1.0))
+                  }), loc="src/sfpages/message_words_node.pion@stillfail")
+                  |> ignore
+                  outbox_unsent_node(b, src, here, failed)
+                }, loc="src/sfpages/message_words_node.pion@stillfail")
                 |> ignore
+              } else {
+                outbox_unsent_node(u, src, here, failed)
               }
-              outbox_unsent_node(u, src, here, fn() { out().unwrap_or(chat_body_no_out) })
             }
           }
         }, loc="src/sfpages/message_words_node.pion@stillfail")
-      }, loc="src/sfpages/message_words_node.pion@stillfail")
+      }
+      if has_comma_side_time {
+        let was = signals::ref_new(signals::untracked(fn() { (lone(), under()) }))
+        col.reacts(fn() { (lone(), under()) }, at_start=false, fn(now) {
+          let before = was.v
+          was.v = now
+          if now.0 != before.0 &&
+          (now.0 && now.1 == MineUnsent || before.0 && before.1 == .MineUnsent) &&
+          !view::answering_now() &&
+          signals::untracked(ui::this_window_visible) {
+            if before.0 {
+              column_gone_at.set(ui::clock_now() + msg_part_leave_ms)
+            }
+            view::transition(within=col.transitions_root(), fn() { })
+          }
+        })
+        col.pick(lone, leave=msg_part_leave_ms, fn(n, on) {
+          if on {
+            column_node(n)
+          }
+        }, loc="src/sfpages/message_words_node.pion@stillfail")
+      } else {
+        col.show(at_once=true, lone, column_node, loc="src/sfpages/message_words_node.pion@stillfail")
+      }
       // (Comma's look, where what is said of it is not said beside its bubble: under it, off the column's flow, at a
       // point of no size at the column's foot, so what it says coming, changing or going never makes the row taller or
       // shorter (the list's room under a viewer's message holds it: chat_body_gap_room's ApartAfterMine, the list's
@@ -1593,7 +1655,7 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
             }
             match under() {
               MineWaiting => 1.0
-              MineSending => if non_held_sending() && late() { 1.0 } else { 0.0 }
+              MineSending => if non_held_sending() && late() { after_column() } else { 0.0 }
               MineTime => if sf::more_held() || sf::hovered_item_node(r) { 1.0 } else { 0.0 }
               _ => 0.0
             }
