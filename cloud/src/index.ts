@@ -43,7 +43,7 @@ import { asProductOf } from "./here";
 import { strictTransport } from "./hsts";
 import type { Env } from "./env";
 import { revokeRetired, settleStarting } from "./l4es";
-import { adminApi, adminKeyApi, api, audited, blockAccount, directory, relayAdmin, FEEDBACK_REPLY_PATH, FEEDBACK_STATUS_PATH, feedbackList, liveOf, notBetaReply, onTestChannel, replyToFeedback, setFeedbackStatus } from "./api";
+import { adminApi, adminKeyApi, api, audited, blockAccount, directory, relayAdmin, revokeRetiredBestEffort, FEEDBACK_REPLY_PATH, FEEDBACK_STATUS_PATH, feedbackList, liveOf, notBetaReply, onTestChannel, replyToFeedback, setFeedbackStatus } from "./api";
 import { cloudLogToTelemetry, errorMessage, noted, onceMore, parseTraceparent, recordCall, recordRootSpan, relayToTelemetry, route, takeNotes, unverifiedNotes, type SpanNotes, type TraceParent } from "./tracing";
 export { TelemetryLimiter } from "./tracing";
 export { Account } from "./account";
@@ -579,7 +579,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     if (deleteWorkspace) {
       return audited(env, "admin-token", "workspace.delete", `workspace:${deleteWorkspace[1]!}`, "", () => directory(async () => {
         await env.DIRECTORY.getByName("primary").adminDeleteWorkspace(deleteWorkspace[1]!);
-        await revokeRetired(env);
+        await revokeRetiredBestEffort(env);
         return { deleted: true };
       }));
     }
