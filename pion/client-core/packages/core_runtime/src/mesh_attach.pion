@@ -691,12 +691,29 @@ fn readmit_unless_hub_carried(
 
 /// Re-fetch the member credential of every live mesh link of `ws` after the cloud asked for a refresh,
 /// dropping and re-admitting the link when the credential, its epoch or the workspace changed meanwhile (re-admitted at
-/// once only where the Hub does not carry the station: `readmit_unless_hub_carried`).
+/// once only where the Hub does not carry the station: `readmit_unless_hub_carried`), and have the streams the Hub carries
+/// follow it.
 fn refresh_workspace_mesh_credentials(sess : RuntimeSession, ws : String) -> Unit {
   reconcile_hub_routes(sess)
-  match sess.cloud {
-    Some(cs) => {
+  let fetch : Option[(String, Option[sync::EndpointClaim], (effect::Exit[sync::MemberCredential]) -> Unit) -> Unit] = match (sess.comma, sess.cloud) {
+    (Some(comma), _) => {
+      comma_let_go_credential(sess, comma, ws)
+      Some(fn(dev_id, _, k) { runtime_comma_credential_k(sess, comma, ws, dev_id, true, k) })
+    }
+    (None, Some(cs)) => {
       cs.invalidate_workspace_credential(ws)
+      Some(fn(dev_id, claim, k) {
+        let said = match claim {
+          Some(c) => Some(sess.core.credential_said(c))
+          None => None
+        }
+        cs.fetch_member_credential_k(ws, dev_id, pion_core_wall_now_ms() / 1000L, k, fresh=true, said=said)
+      })
+    }
+    (None, None) => None
+  }
+  match fetch {
+    Some(fetch_k) => {
       let mkeys = sess.mesh_transports.keys()
       for i in 0..<mkeys.length() {
         let st = mkeys[i]
@@ -708,10 +725,9 @@ fn refresh_workspace_mesh_credentials(sess : RuntimeSession, ws : String) -> Uni
               if dev_id.length() > 0 && ctrl.link().is_some() {
                 let captured_epoch = sess.core.membership.cred_epoch_of(ws)
                 let _ = sess.core.rt.fork_quiet_named("cred-refresh:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                  cs.fetch_member_credential_k(
-                    ws,
+                  fetch_k(
                     dev_id,
-                    pion_core_wall_now_ms() / 1000L,
+                    ctrl.endpoint_claim(),
                     fn(ex : effect::Exit[sync::MemberCredential]) -> Unit {
                       if sess.session_gen != req_session_gen || sess.core.membership.cred_epoch_of(ws) != captured_epoch || !sess.core.can_read_workspace(ws) {
                         ctrl.drop_link(reason="cred_epoch_changed")
@@ -755,11 +771,6 @@ fn refresh_workspace_mesh_credentials(sess : RuntimeSession, ws : String) -> Uni
                         }
                       }
                     },
-                    fresh=true,
-                    said=match ctrl.endpoint_claim() {
-                      Some(c) => Some(sess.core.credential_said(c))
-                      None => None
-                    },
                   )
                 })
               } else {
@@ -774,6 +785,8 @@ fn refresh_workspace_mesh_credentials(sess : RuntimeSession, ws : String) -> Uni
     }
     None => ()
   }
+  // (each stream the Hub carries: taken over by one opened with the new credential)
+  sess.core.streams_follow_credential(ws)
 }
 
 /// Attach again every station `station.connect` asked for whose workspace the mounted account can read.

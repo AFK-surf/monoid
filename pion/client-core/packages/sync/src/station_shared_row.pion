@@ -42,11 +42,11 @@ fn StationEvents::has_overview_doc(self : StationEvents) -> Bool {
 
 fn StationEvents::read_shared_meta_selves(self : StationEvents, viewer_email : String) -> Option[Array[String]] {
   match self.shared_viewer {
-    Some(v) if v.me == viewer_email => return Some(v.selves)
+    Some(v) if same_email(v.me, viewer_email) => return Some(v.selves)
     _ => ()
   }
   match shared_viewer_row(self.db, "SELECT me, selves FROM shared_meta WHERE station = ?", self.station) {
-    sql::SqlResult::Ok(Some(row)) if row.me == viewer_email => {
+    sql::SqlResult::Ok(Some(row)) if same_email(row.me, viewer_email) => {
       let selves : Array[String] = []
       match row.selves {
         base_codec::Json::Arr(items) => {
@@ -77,7 +77,7 @@ fn StationEvents::is_chats_listed(self : StationEvents) -> Bool {
 /// none of `shared_mark`, as `reconstruct_marks_json_from_db(viewer_email).is_some()` says it.
 fn StationEvents::has_marks_baseline_in_db(self : StationEvents, viewer_email : String) -> Bool {
   match shared_viewer_row(self.db, SHARED_META_VIEWER, self.station) {
-    sql::SqlResult::Ok(Some(row)) => row.me == viewer_email && row.selves is base_codec::Json::Arr(_)
+    sql::SqlResult::Ok(Some(row)) => same_email(row.me, viewer_email) && row.selves is base_codec::Json::Arr(_)
     _ => false
   }
 }
@@ -88,7 +88,7 @@ fn StationEvents::reconstruct_marks_json_from_db(self : StationEvents, viewer_em
     sql::SqlResult::Ok(Some(row)) => row
     _ => return None
   }
-  if row.me != viewer_email {
+  if !same_email(row.me, viewer_email) {
     return None
   }
   let selves_j = row.selves
@@ -197,7 +197,7 @@ fn StationEvents::keep_whole_marks(self : StationEvents, payload : base_codec::J
 fn StationEvents::marks_replay(self : StationEvents, viewer_email : String, tag : (String, String)) -> Option[(base_codec::Json, Option[Int64])] {
   let marks_gen = self.db.table_generation("shared_mark")
   match self.woke.marks_kept {
-    Some(kept) if self.shared_viewer.is_some() && kept.viewer.me == viewer_email && kept.tag.0 == tag.0 && kept.tag.1 == tag.1 &&
+    Some(kept) if self.shared_viewer.is_some() && same_email(kept.viewer.me, viewer_email) && kept.tag.0 == tag.0 && kept.tag.1 == tag.1 &&
     kept.marks_gen == marks_gen && kept.meta_gen == self.db.table_generation("shared_meta") =>
     match kept.json {
       Some(j) => return Some((j, Some(marks_gen)))
@@ -313,7 +313,7 @@ fn StationEvents::shared_identity_changed(self : StationEvents, b : sql::Burst, 
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(row) => row
   }
-  if meta is Some(m) && m.me == viewer.me {
+  if meta is Some(m) && same_email(m.me, viewer.me) {
     let previous : Array[String] = []
     match m.selves {
       base_codec::Json::Arr(items) => {
@@ -558,7 +558,7 @@ fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Bur
     Some(v) => (v.me, v.selves, v.hidden_known, v.muted_known)
     None => {
       let (hidden, muted) = self.shared_visibility_in_burst(b)
-      (self.viewer_email, [], hidden, muted)
+      (self.answered_as(), [], hidden, muted)
     }
   }
   let row = project_shared_chat_row(payload, named, quoted_only, local_admin, self.shared_lang, me, selves)
@@ -784,7 +784,7 @@ fn StationEvents::reproject_shared_thread_in_burst(
         sql::SqlResult::Ok(Some(row)) => row
         sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(())
       }
-      if row.me != self.viewer_email { return sql::SqlResult::Ok(()) }
+      if !same_email(row.me, self.answered_as()) { return sql::SqlResult::Ok(()) }
       let selves : Array[String] = []
       match row.selves {
         base_codec::Json::Arr(items) => {
@@ -793,7 +793,7 @@ fn StationEvents::reproject_shared_thread_in_burst(
         _ => return sql::SqlResult::Ok(())
       }
       let (hidden_known, muted_known) = (row.hidden != 0, row.muted != 0)
-      SharedViewer::{ me: self.viewer_email, selves, hidden_known, muted_known }
+      SharedViewer::{ me: row.me, selves, hidden_known, muted_known }
     }
   }
   self.reproject_shared_marks_in_burst(b, false, [], [thread], viewer.selves, viewer.hidden_known, viewer.muted_known, affected, Map::new())
@@ -874,7 +874,7 @@ fn StationEvents::reproject_shared_marks_in_burst(
       Some(th) => Some(base_codec::parse_int64_str(marks.get("read:" + th.to_string()).unwrap_or("")).unwrap_or(0L))
       None => None
     }
-    let projected = project_shared_marks(held, said, self.viewer_email, selves, mark, hidden_known, muted_known, confirmed_read=conf_read)
+    let projected = project_shared_marks(held, said, self.answered_as(), selves, mark, hidden_known, muted_known, confirmed_read=conf_read)
     match upsert_chat_change_in_burst(b, self.station, projected, self.kept_docs, prior_row=Some(existing), place=shared_row_place(projected), need_counts~) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(put) => {

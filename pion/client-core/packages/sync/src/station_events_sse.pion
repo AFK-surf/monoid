@@ -52,8 +52,9 @@ fn StationEvents::apply_sse_thread(
         if replaced.length() - first == entries.length() { return sql::SqlResult::Ok(1) }
       }
       let mut updated_via_after = false
-      if self.viewer_email.length() > 0 {
-        match thread_after(before_view, entries, self.viewer_email) {
+      let me = self.answered_as()
+      if me.length() > 0 {
+        match thread_after(before_view, entries, me) {
           Some(next_view) => {
             if protocol::json_equal(before_view, next_view) {
               updated_via_after = true
@@ -759,16 +760,16 @@ fn overview_changed(station : String) -> CoreEvent {
 }
 
 fn StationEvents::overview_sync_scope(self : StationEvents) -> String {
-  "v1\u{0}" + self.viewer_email + "\u{0}" + present::supported_runtimes_header() + "\u{0}1"
+  "v1\u{0}" + se_ascii_lower(self.answered_as()) + "\u{0}" + present::supported_runtimes_header() + "\u{0}1"
 }
 
 fn StationEvents::marks_sync_scope(self : StationEvents, viewer_email : String) -> String {
   // A v1 cache can have the current ETag but no pinFolders. Fetch all marks once.
-  "v2\u{0}" + viewer_email
+  "v2\u{0}" + se_ascii_lower(viewer_email)
 }
 
 fn StationEvents::shared_sync_scope(self : StationEvents, viewer_email : String, selves : Array[String]) -> String {
-  "v2\u{0}" + viewer_email + "\u{0}" + selves.join(",") + "\u{0}" + self.shared_lang + "\u{0}" + present::supported_runtimes_header()
+  "v2\u{0}" + se_ascii_lower(viewer_email) + "\u{0}" + selves.join(",") + "\u{0}" + self.shared_lang + "\u{0}" + present::supported_runtimes_header()
 }
 
 fn StationEvents::write_overview_as(
@@ -1238,7 +1239,7 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
         self.overview_refused = None
         // (by the tag kept, the row says all of it; by the one held, the row and what is held over it do)
         if asked_tag is Some((_, false)) { self.overview_unchanged() }
-        self.rd.held.heard_whole(self.db.id, self.station)
+        self.rd.held.heard_whole(self.db.id, self.station, self.answered_as())
         self.overview_answered(read.seq)
         self.read_overview_unread()
       }
@@ -1341,7 +1342,7 @@ fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String,
   }) {
     sql::SqlResult::Ok(n) => {
       self.woke.overview_commit_gen += 1
-      self.rd.held.heard_whole(self.db.id, self.station)
+      self.rd.held.heard_whole(self.db.id, self.station, self.answered_as())
       match applied {
         Some(seq) if clean && seq > self.overview_read_done => self.overview_read_done = seq
         _ => ()

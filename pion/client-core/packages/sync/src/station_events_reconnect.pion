@@ -622,7 +622,8 @@ fn StationEvents::wants_moved(self : StationEvents, rt : effect::Runtime) -> Uni
 /// by a new one asking for it (quietly: heard within `STREAM_QUIET_MS`, or by the Hub the Hub's socket heard); one
 /// open but not alive is opened again; one not open (waiting to dial, or its link in doubt) asks as it is now as it
 /// dials or comes back. Looked at as a turn ends, as a try does its first round, and as its link comes back; each look
-/// a comparison of two strings where nothing is to be done.
+/// a comparison of two strings where nothing is to be done. One whose credential was replaced since (`credential_moved`)
+/// is taken over the same way.
 pub fn StationEvents::reconcile_wants(self : StationEvents, rt : effect::Runtime) -> Unit {
   self.handoff.wants_queued = false
   if self.stopped || self.paused_for_admission || self.stream_fiber.is_none() {
@@ -631,12 +632,16 @@ pub fn StationEvents::reconcile_wants(self : StationEvents, rt : effect::Runtime
   if !self.handoff.first_done || self.handoff.probe.is_some() {
     return
   }
-  if self.wants_now() == self.handoff.wants_said {
+  let moved = self.credential_moved()
+  if self.wants_now() == self.handoff.wants_said && !moved {
     self.stop_probe_retry()
     return
   }
   if self.handoff.retry.is_some() {
-    return
+    if !moved || self.tried_as_now() { return }
+    // (the one that could not open was asked with a credential replaced since: one with the new is asked at once)
+    self.stop_probe_retry()
+    self.handoff.tries = 0
   }
   match self.state {
     ConnectionState::Connected => ()

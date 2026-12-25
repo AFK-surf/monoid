@@ -17,11 +17,13 @@ fn keep_account_profile(sess : RuntimeSession, me : sync::CloudMe) -> Unit {
   let user = base_codec::json_get(me.raw, "user").unwrap_or(base_codec::Json::Null)
   let picture = profile_field(user, "picture")
   let name = profile_field(user, "name")
-  if picture.is_none() && name.is_none() { return }
+  let email = profile_field(user, "email")
+  if picture.is_none() && name.is_none() && email.is_none() { return }
   let sub = me.sub
   let sid = match session_now(sess, sub) { Some(s) => s; None => return }
   for account in sess.accounts {
-    if account.sub == sub && account.picture == picture.unwrap_or(account.picture) && account.name == name.unwrap_or(account.name) {
+    if account.sub == sub && account.picture == picture.unwrap_or(account.picture) && account.name == name.unwrap_or(account.name) &&
+    sync::same_email(email.unwrap_or(account.email), account.email) {
       return
     }
   }
@@ -38,7 +40,7 @@ fn keep_account_profile(sess : RuntimeSession, me : sync::CloudMe) -> Unit {
         _ => ()
       }
       fk(effect::Exit::Succeeded(()))
-    })
+    }, email~)
   })
 }
 
@@ -46,14 +48,14 @@ fn publish_profile(sess : RuntimeSession, profile : views::StoredAccount) -> Uni
   for i in 0..<sess.accounts.length() {
     let a = sess.accounts[i]
     if a.sub == profile.sub {
-      sess.accounts[i] = AccountInfo::{ ..a, name: profile.name, picture: profile.picture }
+      sess.accounts[i] = AccountInfo::{ ..a, email: profile.email, name: profile.name, picture: profile.picture }
       break
     }
   }
   for i in 0..<sess.core.auth_store.accounts.length() {
     let a = sess.core.auth_store.accounts[i]
     if a.sub == profile.sub {
-      sess.core.auth_store.accounts[i] = views::StoredAccount::{ ..a, name: profile.name, picture: profile.picture }
+      sess.core.auth_store.accounts[i] = views::StoredAccount::{ ..a, email: profile.email, name: profile.name, picture: profile.picture }
       break
     }
   }

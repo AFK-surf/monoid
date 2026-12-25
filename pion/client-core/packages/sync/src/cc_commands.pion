@@ -177,6 +177,15 @@ pub fn ClientCore::set_viewer(
   let next_me = if email.length() > 0 { email } else { self.viewer_marks.me }
   if next_me != self.viewer_marks.me {
     viewer_changed = true
+    // (the same account under another email: its credentials name the one before till each workspace's is replaced, at
+    // the next `/v1/me` taken, `commit_cloud_me`)
+    if self.viewer_marks.me.length() > 0 && !same_email(next_me, self.viewer_marks.me) && (sub.length() == 0 || self.viewer_sub.length() == 0 || sub == self.viewer_sub) {
+      let mounted = [self.events.workspace]
+      for st in self.extra_events.keys() {
+        match self.extra_events.get(st) { Some(ev) => mounted.push(ev.workspace); None => () }
+      }
+      self.membership.note_email_moved(self.viewer_marks.me, mounted)
+    }
   }
   let next_selves = match selves {
     Some(xs) => {

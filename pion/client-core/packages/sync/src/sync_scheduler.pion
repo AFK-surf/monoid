@@ -693,7 +693,7 @@ pub fn SyncScheduler::fetch_marks_k(
           reply_marks_tag_box[0] = None
           replay_gen_box[0] = None
           start_marks_dirty_box[0] = self.events.woke.marks_dirty_gen
-          let want_email = self.events.viewer_email
+          let want_email = self.events.answered_as()
           let want_scope = self.events.marks_sync_scope(want_email)
           let held_tag = if is_whole && want_email.length() > 0 && self.events.shared_baseline_identity_valid() && self.events.has_marks_baseline_in_db(want_email) {
             match self.events.read_sync_tag("marks") {
@@ -1017,7 +1017,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
           shared_tag_box[0] = None
           heard_box[0] = SharedReadHeard::none()
           start_shared_dirty_box[0] = self.events.woke.shared_dirty_gen
-          let viewer_now = self.events.viewer_email
+          let viewer_now = self.events.answered_as()
           let selves_now = self.events.read_shared_meta_selves(viewer_now)
           // (whether it stands is the answer's to say as it is written, by the head it says: `shared_read_cover`)
           let capture_shared_tag = fn(reply : HttpReply) -> Option[(String, String)] {

@@ -1390,7 +1390,7 @@ pub fn StationEvents::is_thread_dirty(self : StationEvents, id : Int) -> Bool {
 }
 
 pub fn StationEvents::set_viewer_email(self : StationEvents, email : String) -> Unit {
-  self.viewer_email = email
+  self.viewer_email_moved(email)
 }
 
 pub fn StationEvents::set_viewer_selves(self : StationEvents, selves : Array[String]) -> Unit {
