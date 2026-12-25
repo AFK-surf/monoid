@@ -21,10 +21,10 @@ fn heard_count(sh : sqlite_shell::SqliteShell, start : Int, stmt : String) -> In
   n
 }
 
-fn heard_prefs_put(sh : sqlite_shell::SqliteShell, start : Int) -> Int {
+fn heard_rows_put(sh : sqlite_shell::SqliteShell, start : Int) -> Int {
   let mut n = 0
   for i in start..<sh.ran.length() {
-    if sh.ran[i].starts_with("INSERT INTO workspace_pref (workspace, key, json) VALUES") { n += 1 }
+    if sh.ran[i].starts_with("INSERT INTO station_heard (ws, station, id) VALUES") { n += 1 }
   }
   n
 }
@@ -77,13 +77,13 @@ fn heard_group(stations : Int, each : Int) -> Unit {
     }
   }
   heard_check(core.db.table_generation("station") == gen, "readings stay in memory")
-  heard_check(heard_prefs_put(sh, start) == 0, "positions held for the commit")
+  heard_check(heard_rows_put(sh, start) == 0, "positions held for the commit")
   heard_check(heard_count(sh, start, "BEGIN IMMEDIATE") == 1, "one shared transaction")
   heard_elapsed(core, 4999)
   heard_check(heard_count(sh, start, "COMMIT") == 0, "no early commit")
   heard_elapsed(core, 1)
   heard_check(heard_count(sh, start, "COMMIT") == 1, "one commit at five seconds")
-  heard_check(heard_prefs_put(sh, start) == (stations + store::HEARD_BATCH_ROWS - 1) / store::HEARD_BATCH_ROWS, "the latest of each written once, together")
+  heard_check(heard_rows_put(sh, start) == (stations + store::HEARD_BATCH_ROWS - 1) / store::HEARD_BATCH_ROWS, "the latest of each written once, together")
   for j in 0..<stations {
     heard_check(store::heard_read(core.db, "ws", events[j].heard_address()) == Some("af." + (each + j * 100).to_string()), "latest position per station")
   }

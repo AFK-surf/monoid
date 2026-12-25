@@ -389,7 +389,7 @@ const R23_TABLE_GEN_MOST = {
   "packages/store/src/chat_thread_id.pion": 3,
   "packages/store/src/detail_jobs.pion": 4,
   "packages/store/src/elsewhere_reads.pion": 4,
-  "packages/store/src/event_cursor.pion": 2,
+  "packages/store/src/event_cursor.pion": 1,
   "packages/store/src/history_reads.pion": 5,
   "packages/store/src/md.pion": 4,
   "packages/store/src/moved.pion": 3,

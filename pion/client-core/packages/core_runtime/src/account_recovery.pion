@@ -206,6 +206,8 @@ fn restore_rescued(db : sql::Sql, tables : Array[RescuedTable]) -> Result[Unit, 
         log_runtime_warn("skipped unreadable rescued row of " + table.name)
         continue
       }
+      // (where the device was in a station's events counts for what it had read of it, gone with the old database)
+      if table.name == "workspace_pref" && row[1] is base_codec::Json::Str(key) && key.starts_with("heard:") { continue }
       match db.run(insert, params=row) {
         sql::SqlResult::Ok(_) => ()
         sql::SqlResult::Err(e) if sqlite_code(e.message, "SQLITE_CONSTRAINT") || e.message.contains("constraint failed") =>
