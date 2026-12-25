@@ -1,0 +1,138 @@
+// An inbox carry that failed while its station's stream is up (cc_inbox_carry.pion): made again by itself a few times, and
+// only where that may help. The stations are inbox_carry_delta_test.pion's.
+
+import "effect"
+
+/// A core and one station holding the same, its stream up.
+fn again_env() -> (effect::Runtime, ClientCore, DeltaStation) {
+  let rt = effect::Runtime::new()
+  let st = DeltaStation::new("st1", state=Some(dc_dismissed("a", 1L)))
+  let core = dc_core(rt, [st])
+  core.inbox_carry(OPS_WS + "/st1")
+  dc_settle(rt, core, [st])
+  dc_clear([st])
+  again_link(core, "online")
+  (rt, core, st)
+}
+
+fn again_link(core : ClientCore, state : String) -> Unit {
+  match core.station_events(OPS_WS + "/st1") { Some(ev) => ev.link.state = state; None => panic("no stream") }
+}
+
+/// `ms` gone by, all of it answered.
+fn again_wait(rt : effect::Runtime, core : ClientCore, st : DeltaStation, ms : Int) -> Unit {
+  rt.advance(ms)
+  dc_settle(rt, core, [st])
+}
+
+fn again_edit(rt : effect::Runtime, core : ClientCore, st : DeltaStation, n : Int) -> Unit {
+  dc_dismiss(core, "fail:x@" + n.to_string())
+  dc_settle(rt, core, [st])
+}
+
+fn again_must(st : DeltaStation, asked : String, why : String) -> Unit {
+  bp_must(st.asked() == asked, why + ": " + st.asked())
+}
+
+test "inbox again: a write that failed in passing is made again by itself after 15 s, read first" {
+  for fails in [Some(503), Some(0), None] {
+    let (rt, core, st) = again_env()
+    st.fails = fails
+    dc_dismiss(core, "fail:x@1")
+    let _ = rt.run_ready()
+    if fails is None {
+      // (never answered: given up at its deadline)
+      let _ = late_silent(st)
+      st.told.clear()
+      rt.advance(JSON_IDLE_MS)
+    }
+    dc_settle(rt, core, [st])
+    st.fails = None
+    bp_must(core.inbox_owed_to(OPS_WS + "/st1"), "owed")
+    again_wait(rt, core, st, INBOX_AGAIN_MS[0] - 1)
+    again_must(st, "PATCH", "not before its time")
+    again_wait(rt, core, st, 1)
+    bp_must(st.asked().starts_with("PATCH GET"), "read first: " + st.asked())
+    dc_same(core, [st])
+    let asked = st.asked()
+    again_wait(rt, core, st, 1000000)
+    again_must(st, asked, "nothing more once it is taken")
+  }
+}
+
+test "inbox again: one that keeps failing is made again three times, an edit after asks once, a stream opened starts anew" {
+  let (rt, core, st) = again_env()
+  st.fails = Some(503)
+  again_edit(rt, core, st, 1)
+  for i, ms in INBOX_AGAIN_MS {
+    again_wait(rt, core, st, ms - 1)
+    bp_must(st.seen.length() == i + 1, "before " + ms.to_string() + ": " + st.asked())
+    again_wait(rt, core, st, 1)
+    bp_must(st.seen.length() == i + 2, "at " + ms.to_string() + ": " + st.asked())
+  }
+  again_wait(rt, core, st, 10000000)
+  bp_must(st.seen.length() == 4, "no more: " + st.asked())
+  again_edit(rt, core, st, 2)
+  again_wait(rt, core, st, 10000000)
+  bp_must(st.seen.length() == 5, "the edit alone: " + st.asked())
+  core.inbox_carry(OPS_WS + "/st1", over=true)
+  dc_settle(rt, core, [st])
+  again_wait(rt, core, st, INBOX_AGAIN_MS[0])
+  bp_must(st.seen.length() == 7, "again from the first wait: " + st.asked())
+}
+
+test "inbox again: an edit meanwhile takes the wait's place, its own failure waiting the next one" {
+  let (rt, core, st) = again_env()
+  st.fails = Some(503)
+  again_edit(rt, core, st, 1)
+  again_wait(rt, core, st, 10000)
+  again_edit(rt, core, st, 2)
+  bp_must(st.seen.length() == 2, "the edit goes at once: " + st.asked())
+  again_wait(rt, core, st, INBOX_AGAIN_MS[1] - 1)
+  bp_must(st.seen.length() == 2, "the first wait asks nothing: " + st.asked())
+  st.fails = None
+  again_wait(rt, core, st, 1)
+  dc_same(core, [st])
+}
+
+test "inbox again: nothing goes while its stream is down, and once as it opens" {
+  let (rt, core, st) = again_env()
+  st.fails = Some(0)
+  again_edit(rt, core, st, 1)
+  st.fails = None
+  again_link(core, "reconnecting")
+  again_wait(rt, core, st, INBOX_AGAIN_MS[0])
+  again_must(st, "PATCH", "down as the wait ends")
+  // (down as it fails: no wait at all)
+  st.fails = Some(0)
+  again_edit(rt, core, st, 2)
+  st.fails = None
+  again_link(core, "online")
+  let asked = st.asked()
+  again_wait(rt, core, st, 1000000)
+  again_must(st, asked, "none waited for")
+  core.inbox_carry(OPS_WS + "/st1", over=true)
+  dc_settle(rt, core, [st])
+  dc_same(core, [st])
+  let asked = st.asked()
+  again_wait(rt, core, st, 1000000)
+  again_must(st, asked, "once")
+}
+
+test "inbox again: a refusal is not made again, nor anything for another account" {
+  for status in [400, 401, 404, 409, 423, 429] {
+    let (rt, core, st) = again_env()
+    st.fails = Some(status)
+    again_edit(rt, core, st, 1)
+    let asked = st.asked()
+    again_wait(rt, core, st, 1000000)
+    again_must(st, asked, status.to_string() + " is not asked again")
+  }
+  let (rt, core, st) = again_env()
+  st.fails = Some(503)
+  again_edit(rt, core, st, 1)
+  core.clear_account_scoped_runtime_state()
+  again_link(core, "online")
+  again_wait(rt, core, st, 1000000)
+  again_must(st, "PATCH", "the account went")
+}
