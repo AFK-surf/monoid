@@ -995,8 +995,9 @@ pub fn fix_hidden_said(keys : Option[Array[String]]) -> Unit {
 }
 
 ///|
-/// A fixture's workspace `w` with what `fix_mine_only`, `fix_org` and `fix_hidden` say of its `ui_config` and `org`.
-fn fix_ui_config_into(w : collections::OrderedMap[String, codec::Json]) -> collections::OrderedMap[String, codec::Json] {
+/// A fixture's workspace `w` with what `fix_mine_only`, `fix_org` and `fix_hidden` say of its `ui_config` and `org`, and
+/// what its managers said is on for everyone in it (`features`; its plugins on to begin with in the modes that show them).
+fn fix_ui_config_into(w : collections::OrderedMap[String, codec::Json], mode : String) -> collections::OrderedMap[String, codec::Json] {
   let c : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   if fix_mine_only.v {
     c.set("chats_mine_only", codec::Json::True)
@@ -1013,6 +1014,10 @@ fn fix_ui_config_into(w : collections::OrderedMap[String, codec::Json]) -> colle
   }
   if !c.is_empty() {
     w.set("ui_config", codec::Json::Object(c))
+  }
+  match settings::fixture_ws_features(settings::text(Some(codec::Json::Object(w)), "id")) {
+    Some(on) => w.set("features", on)
+    Option::None => if fix_plugins_on(mode) { w.set("features", codec::Json::Object(collections::ordered_map_from_array([("plugins", codec::Json::True)]))) }
   }
   w
 }

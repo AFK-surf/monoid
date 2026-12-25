@@ -7,7 +7,8 @@ import "signals"
 import "view"
 
 // 实验性功能 (ExperimentalPage): per-device switches for features still being completed or explored; and
-// what a workspace's managers turn on for everyone in it (Antigravity's file input), on the workspace's own page.
+// what a workspace's managers turn on for everyone in it (its plugins, Antigravity's file input), on the workspace's own
+// page.
 
 ///|
 /// Whether workspace `ws` currently has workspace-wide `agyFileInput` enabled.
@@ -49,13 +50,32 @@ fn experimental_item(v : view::View, core : settings::Core, id : String) -> Unit
 }
 
 ///|
-/// Antigravity's file input on workspace `ws`'s page: on or off for everyone in it, turned by its managers alone (the
-/// others told so).
-fn workspace_agy_node(b : view::View, core : settings::Core, ws : () -> String) -> Unit {
+/// What is on for everyone in workspace `ws`, on its page (全员功能): its plugins and Antigravity's file input, each turned
+/// on or off by its managers alone (the others told so). Where they said nothing of its plugins and the person turned
+/// them on for themselves before the managers could, the row says so.
+fn workspace_everyone_node(b : view::View, core : settings::Core, ws : () -> String) -> Unit {
   let can = fn() { agy_file_input_can_manage(core, ws()) }
-  sf::group_node(b, fn(g) {
-    sf::switch_row_node(g, fn() { sf::t("web-pages.agyFileInput.title") }, fn() { agy_file_input_on(core, ws()) }, fn(next) {
-      settings::act(core, sf::t("web-pages.agyFileInput.what"), "workspaceSettings.set", settings::obj([("workspace", settings::str(signals::untracked(ws))), ("agyFileInput", if next { codec::Json::True } else { codec::Json::False })]))
-    }, note=fn() { sf::t(if can() { "web-pages.agyFileInput.note" } else { "web-pages.agyFileInput.noteReadOnly" }) }, disabled=fn() { !can() }, busy=fn() { settings::is_doing(core, ["workspaceSettings.set"], [("workspace", ws())]) }, loc="src/sfpages/experimental.pion@stillfail")
+  let busy = fn() { settings::is_doing(core, ["workspaceSettings.set"], [("workspace", ws())]) }
+  let set = fn(what : String, change : (String, codec::Json)) {
+    settings::act(core, what, "workspaceSettings.set", settings::obj([("workspace", settings::str(signals::untracked(ws))), change]))
+  }
+  let said = fn(on : Bool) { if on { codec::Json::True } else { codec::Json::False } }
+  sf::section_node(b, fn() { sf::t("web-pages.workspace.everyone.title") }, note=fn() { sf::t(if can() { "web-pages.workspace.everyone.about" } else { "web-pages.workspace.everyone.aboutReadOnly" }) }, fn(s) {
+    sf::group_node(s, fn(g) {
+      g.show(fn() { sfbase::workspace_feature_allowed(ws(), "plugins") }, fn(p) {
+        sf::switch_row_node(p, fn() { sf::t("web-pages.experimental.plugins.title") }, fn() { sfbase::workspace_feature_said(ws(), "plugins") == Some(true) }, fn(next) {
+          set(sf::t("web-pages.workspace.everyone.pluginsWhat"), ("features", settings::obj([("plugins", said(next))])))
+        }, note=fn() {
+          if sfbase::workspace_feature_said(ws(), "plugins") is Option::None && sfbase::plugins_on(ws()) {
+            sf::t("web-pages.workspace.everyone.pluginsMine")
+          } else {
+            sf::t("web-pages.experimental.plugins.description")
+          }
+        }, disabled=fn() { !can() }, busy=busy, loc="src/sfpages/experimental.pion@stillfail")
+      }, loc="src/sfpages/experimental.pion@stillfail")
+      sf::switch_row_node(g, fn() { sf::t("web-pages.agyFileInput.title") }, fn() { agy_file_input_on(core, ws()) }, fn(next) {
+        set(sf::t("web-pages.agyFileInput.what"), ("agyFileInput", said(next)))
+      }, note=fn() { sf::t("web-pages.agyFileInput.note") }, disabled=fn() { !can() }, busy=busy, loc="src/sfpages/experimental.pion@stillfail")
+    }, loc="src/sfpages/experimental.pion@stillfail")
   }, loc="src/sfpages/experimental.pion@stillfail")
 }

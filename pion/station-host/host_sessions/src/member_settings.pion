@@ -113,14 +113,43 @@ fn Remoting::settings_route(self : Remoting, w : World, owner : TurnOwner, pool 
 fn ws_settings_of(j : base_codec::Json) -> Result[station_replica::WorkspaceSettings,String] {
   if !js_object(j) { return Err("workspaceSettings: {agyFileInput, rev, at}") }
   let on = match base_codec::json_get(j,"agyFileInput") { Some(Bool(b)) => b; _ => return Err("workspaceSettings: agyFileInput is a boolean") }
+  let features = match ws_features_of(base_codec::json_get(j,"features")) { Ok(fs) => fs; Err(e) => return Err(e) }
   match (safe_count(base_codec::json_get(j,"rev"),1L),safe_count(base_codec::json_get(j,"at"),0L)) {
-    (Some(rev),Some(at)) => Ok(station_replica::WorkspaceSettings::{agy_file_input:on,rev:rev,at:at})
+    (Some(rev),Some(at)) => Ok(station_replica::WorkspaceSettings::{agy_file_input:on,rev:rev,at:at,features:features})
     _ => Err("workspaceSettings: rev and at are whole numbers")
   }
 }
 
+/// `features` (what the managers turned on or off for everyone, by id): an id this build does not know is kept, so a
+/// newer core's goes on to the workspace's other devices.
+fn ws_features_of(raw : Option[base_codec::Json]) -> Result[Array[station_replica::WorkspaceFeature],String] {
+  let wrong = "workspaceSettings: features is {id: {on, rev, at}}"
+  let out : Array[station_replica::WorkspaceFeature] = []
+  match raw {
+    None => ()
+    Some(Obj(fs)) => {
+      if fs.length() > 32 { return Err(wrong) }
+      for f in fs {
+        if f.0.length() == 0 || f.0.length() > 32 { return Err(wrong) }
+        match (base_codec::json_get(f.1,"on"),safe_count(base_codec::json_get(f.1,"rev"),1L),safe_count(base_codec::json_get(f.1,"at"),0L)) {
+          (Some(Bool(on)),Some(rev),Some(at)) => station_replica::workspace_feature_put(out,station_replica::WorkspaceFeature::{id:f.0,on:on,rev:rev,at:at})
+          _ => return Err(wrong)
+        }
+      }
+    }
+    Some(_) => return Err(wrong)
+  }
+  Ok(out)
+}
+
 fn ws_settings_json(s : station_replica::WorkspaceSettings) -> base_codec::Json {
-  base_codec::json_obj([("agyFileInput",base_codec::json_bool(s.agy_file_input)),("rev",base_codec::json_int64(s.rev)),("at",base_codec::json_int64(s.at))])
+  let out : Array[(String,base_codec::Json)] = [("agyFileInput",base_codec::json_bool(s.agy_file_input)),("rev",base_codec::json_int64(s.rev)),("at",base_codec::json_int64(s.at))]
+  if s.features.length() > 0 {
+    let fs : Array[(String,base_codec::Json)] = []
+    for f in s.features { fs.push((f.id,base_codec::json_obj([("on",base_codec::json_bool(f.on)),("rev",base_codec::json_int64(f.rev)),("at",base_codec::json_int64(f.at))]))) }
+    out.push(("features",base_codec::json_obj(fs)))
+  }
+  base_codec::json_obj(out)
 }
 
 fn workspace_settings(db : sql_db::Db, events : MemberEvents, ask : SettingsAsk) -> host_http::Reply {

@@ -63,6 +63,8 @@ test("an_experimental_feature_on_by_default_is_on_until_the_device_turns_it_off"
   assert.equal(on({ experimental: { board: false } }, "board"), false);
   assert.equal(on({ experimental: { board: true } }, "board"), true);
   assert.deepEqual(experimentalItemsOf({}, false, registry), [{ id: "board", enabled: false }, { id: "look", enabled: true }]);
+  // one a workspace's managers decide is no person's to switch
+  assert.deepEqual(experimentalItemsOf({}, false, { ...registry, team: { stage: "experimental", workspace: true } }).map((i) => i.id), ["board", "look"]);
   assert.deepEqual(experimentalItemsOf({ experimental: { look: false } }, false, registry), [{ id: "board", enabled: false }, { id: "look", enabled: false }]);
   // the registry's own: commaLook on by default
   assert.equal(featureEnabled("commaLook", {}, false), true);

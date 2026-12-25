@@ -30,6 +30,14 @@ else {
   }
 }
 
+// and those of them a workspace's managers turn on (`fixture_workspace_features`) the core's.
+const forWorkspace = /let fixture_workspace_features[^=]*=\s*\[([^\]]*)\]/.exec(read(FIXTURE));
+{
+  const app = [...(forWorkspace?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
+  const core = ids.filter((id) => registry[id]!.workspace === true);
+  if (JSON.stringify(app) !== JSON.stringify(core)) faults.push(`${FIXTURE}'s fixture_workspace_features are ${JSON.stringify(app)}, shared/features.ts's workspace FEATURES ${JSON.stringify(core)}`);
+}
+
 // and its beta features of the device's own (`fixture_beta_features`, on as the made-up app is of the test channel) the
 // core's in the same order.
 const beta = /let fixture_beta_features[^=]*=\s*\[([^\]]*)\]/.exec(read(FIXTURE));

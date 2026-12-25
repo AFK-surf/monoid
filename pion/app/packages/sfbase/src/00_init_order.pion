@@ -1754,7 +1754,8 @@ pub let board_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a
 // origin: pages.mbt:186:5:53:53
 pub let cmd_quote_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
-// 实验性功能 › 插件 (`plugins`): an agent's ask to install a plugin is drawn as its card only while it is on
+// The person's own old switch of the workspaces' plugins (`plugins`, from when each turned them on for themselves):
+// read by plugins_on alone, where a workspace's managers said nothing.
 pub let plugins_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 // 实验性功能 › monoid.link (`monoidLink`): built-in native client plugin (betaOnly, hidden on web).
