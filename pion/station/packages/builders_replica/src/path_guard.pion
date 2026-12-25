@@ -356,20 +356,72 @@ pub fn cmft_room_dir(data_dir : String, key : String) -> String {
   data_dir + "/sessions/channel/c-" + str_slice(host_shim::sha256_hex(key.to_bytes()), 0, 24)
 }
 
+/// Legacy POSIX room names can literally equal `key` (which contains `:`), while still forbidding
+/// empty, `.`, `..`, NUL, path separators, and Windows reserved device names.
+fn valid_legacy_posix_key_name(name : String) -> Bool {
+  if name == "" || name == "." || name == ".." {
+    return false
+  }
+  let b = name.to_bytes()
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c == 0 || c == 47 || c == 92 { // NUL, '/', '\\'
+      return false
+    }
+  }
+  !is_windows_device_name(name)
+}
+
 /// The room `path` is in, where it is one a station makes for session `key`: `session_room_dir_of`'s, or one named by
 /// the whole key (a chat a hand-off opened, a connect's), as it is or as `room_segment` writes it, or a Cue dispatch's.
 /// None for any other session's. Every check of whose a room is asks this: a room judged by one of its names alone
 /// refuses a chat its own files.
 pub fn Files::own_session_room(self : Files, data_dir : String, key : String, path : String) -> Option[String] {
   if key == "" || path == "" || has_nul(key) || has_nul(path) { return None }
-  let room = match self.session_room_of_path(data_dir, path) { Some(r) => r; None => return None }
-  let name = self.base_of(room)
-  if name == key || name == room_segment(key) || self.session_room_dir_of(data_dir, key) == Some(room) ||
-  room == self.resolve(cmft_room_dir(data_dir, key)) {
-    Some(room)
+  let sessions_root = self.join([self.resolve(data_dir), "sessions"])
+  let rel = match self.under_of(sessions_root, self.resolve(path)) { Some(r) => r; None => return None }
+  let parts = self.segments(rel)
+  if parts.length() < 2 { return None }
+  let (parent_conn, name) = (parts[0], parts[1])
+  if !valid_single_filename(parent_conn) { return None }
+  if self.win() {
+    if !valid_single_filename(name) { return None }
   } else {
-    None
+    if !valid_legacy_posix_key_name(name) { return None }
   }
+  let room = self.join([sessions_root, parent_conn, name])
+  let eq = fn(a : String, b : String) -> Bool { self.key(a) == self.key(b) }
+  if valid_single_filename(name) {
+    match self.session_room_dir_of(data_dir, key) {
+      Some(r) if eq(r, room) => return Some(room)
+      _ => ()
+    }
+    if eq(self.resolve(cmft_room_dir(data_dir, key)), room) { return Some(room) }
+  }
+  let at = match str_find_byte(key, 58, 0) { Some(i) if i > 0 => i; _ => return None }
+  let conn = str_slice(key, 0, at)
+  let rest = str_slice(key, at + 1, key.to_bytes().length())
+  if rest == "" || conn == "." || conn == ".." { return None }
+  let conn_ok = if conn == "handoff" {
+    match str_find_byte(rest, 58, 0) {
+      Some(c2) if c2 > 0 && c2 + 1 < rest.to_bytes().length() => true
+      _ => false
+    }
+  } else {
+    let seg_conn = room_segment(conn)
+    (valid_single_filename(conn) && eq(parent_conn, conn)) ||
+    (valid_single_filename(seg_conn) && eq(parent_conn, seg_conn)) ||
+    ((conn == "chat" || conn == "stillfail") && (eq(parent_conn, "chat") || eq(parent_conn, "stillfail")))
+  }
+  if !conn_ok { return None }
+  let seg_key = room_segment(key)
+  let name_ok = if conn == "handoff" {
+    valid_single_filename(seg_key) && eq(name, seg_key)
+  } else {
+    ((if self.win() { valid_single_filename(key) } else { valid_legacy_posix_key_name(key) }) && eq(name, key)) ||
+    (valid_single_filename(seg_key) && eq(name, seg_key))
+  }
+  if name_ok { Some(room) } else { None }
 }
 
 fn bytes_match_pattern(rb : Bytes, pat : String) -> Bool {

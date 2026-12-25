@@ -76,13 +76,54 @@ fn external_session_upload_tag(files : Files, data_dir : String, key : String, w
   Some(host_shim::sha256_hex(key.to_bytes()).slice(0, 24))
 }
 
-fn restore_filter_imported_data(
+fn restore_existing_rooms(
+  files : Files,
+  d : sql_db::Db,
+  data_dir : String,
+) -> Result[Map[String, Bool], String] {
+  let occupied : Map[String, Bool] = Map::new()
+  let rows = match d.all(
+    "SELECT key, COALESCE(workspace, '') AS workspace FROM sessions WHERE key IN (SELECT key FROM temp.existing_sessions)",
+    [],
+  ) {
+    Ok(rs) => rs
+    Err(e) => return Err(e.message)
+  }
+  for i in 0..<rows.length() {
+    let key = field_text(rows[i], "key")
+    let workspace = field_text(rows[i], "workspace")
+    if key != "" {
+      match files.session_room_dir_of(data_dir, key) {
+        Some(room) => occupied.set(files.key(room), true)
+        None => ()
+      }
+      occupied.set(files.key(files.resolve(cmft_room_dir(data_dir, key))), true)
+    }
+    if workspace != "" {
+      match files.session_room_of_path(data_dir, workspace) {
+        Some(room) => occupied.set(files.key(room), true)
+        None => ()
+      }
+    }
+  }
+  Ok(occupied)
+}
+
+pub fn restore_filter_imported_data(
   files : Files,
   tx_db : sql_db::Db,
   head_dir : String,
   data_dir : String,
   merging : Bool,
 ) -> Result[Int, String] {
+  let occupied : Map[String, Bool] = if merging {
+    match restore_existing_rooms(files, tx_db, data_dir) {
+      Ok(m) => m
+      Err(e) => return Err(e)
+    }
+  } else {
+    Map::new()
+  }
   let mut stripped_missing = 0
   let filtered = each_restore_attachment_row(tx_db, merging, fn(table, row, paths) {
     let thread = num_of(jval_get(row, "thread"))
@@ -97,13 +138,19 @@ fn restore_filter_imported_data(
       let key = field_text(sessions[si], "key")
       let workspace = field_text(sessions[si], "workspace")
       match files.session_room_dir_of(data_dir, key) {
-        Some(room) => allowed_rooms.push(files.key(room))
+        Some(room) => {
+          let rk = files.key(room)
+          if !map_has(occupied, rk) { allowed_rooms.push(rk) }
+        }
         None => ()
       }
       if workspace != "" {
         match files.session_room_of_path(data_dir, workspace) {
           Some(_) => match files.own_session_room(data_dir, key, workspace) {
-            Some(room) => allowed_rooms.push(files.key(room))
+            Some(room) => {
+              let rk = files.key(room)
+              if !map_has(occupied, rk) { allowed_rooms.push(rk) }
+            }
             None => ()
           }
           None => has_external_ws = true
@@ -173,7 +220,7 @@ fn restore_filter_imported_data(
     Ok(()) => ()
     Err(e) => return Err(e)
   }
-  let allowed_tr = match collect_restore_tr_allowlist(files, tx_db, data_dir, merging, true, None) {
+  let allowed_tr = match collect_restore_tr_allowlist(files, tx_db, data_dir, merging, true, None, occupied_opt=Some(occupied)) {
     Ok(xs) => xs
     Err(e) => return Err(e)
   }
@@ -231,6 +278,7 @@ fn add_restore_tr_entry(
   rt : String,
   rid : String,
   prof : String,
+  occupied : Map[String, Bool] = Map::new(),
 ) -> Unit {
   if rt == "" || rid == "" || !valid_single_filename(rt) || !valid_single_filename(rid) {
     return
@@ -239,12 +287,15 @@ fn add_restore_tr_entry(
   if rt == "claude" {
     let ws_cands : Array[String] = []
     match files.session_room_dir_of(data_dir, skey) {
-      Some(r) => ws_cands.push(files.join([r, "workspace"]))
+      Some(r) => if !map_has(occupied, files.key(r)) { ws_cands.push(files.join([r, "workspace"])) }
       None => ()
     }
     if sws != "" {
       match files.session_room_of_path(data_dir, sws) {
-        Some(_) => if files.own_session_room(data_dir, skey, sws) is Some(_) { ws_cands.push(sws) }
+        Some(_) => match files.own_session_room(data_dir, skey, sws) {
+          Some(r) => if !map_has(occupied, files.key(r)) { ws_cands.push(sws) }
+          None => ()
+        }
         None => ws_cands.push(sws)
       }
     }
@@ -285,14 +336,26 @@ fn add_restore_tr_entry(
   }
 }
 
-fn collect_restore_tr_allowlist(
+pub fn collect_restore_tr_allowlist(
   files : Files,
   d : sql_db::Db,
   data_dir : String,
   merging : Bool,
   imported_only : Bool,
   auth_rooms : Option[Map[String, Bool]],
+  occupied_opt : Option[Map[String, Bool]] = None,
 ) -> Result[Array[String], String] {
+  let occupied : Map[String, Bool] = if merging && imported_only {
+    match occupied_opt {
+      Some(m) => m
+      None => match restore_existing_rooms(files, d, data_dir) {
+        Ok(m) => m
+        Err(e) => return Err(e)
+      }
+    }
+  } else {
+    Map::new()
+  }
   let existing_rids : Map[String, Bool] = Map::new()
   if merging && imported_only {
     let ex_rows = match d.all("SELECT rt, id FROM temp.existing_runtime_ids", []) {
@@ -314,7 +377,7 @@ fn collect_restore_tr_allowlist(
       let lrid = str_to_ascii_lower(rid)
       if map_has(existing_rids, str_to_ascii_lower(rt) + "\0" + lrid) || map_has(existing_rids, "\0" + lrid) { return }
     }
-    add_restore_tr_entry(files, data_dir, allowed_tr, skey, sws, rt, rid, prof)
+    add_restore_tr_entry(files, data_dir, allowed_tr, skey, sws, rt, rid, prof, occupied=occupied)
   }
   let s_sql = if imported_only {
     "SELECT s.key, s.runtime, s.runtime_session_id, s.profile, s.workspace FROM sessions s JOIN temp.imported_sessions ises ON ises.key = s.key"
@@ -331,10 +394,19 @@ fn collect_restore_tr_allowlist(
     let sws = field_text(sr, "workspace")
     match auth_rooms {
       Some(ar) => {
-        match files.session_room_dir_of(data_dir, skey) { Some(r) => ar.set(files.key(r), true); None => () }
+        match files.session_room_dir_of(data_dir, skey) {
+          Some(r) => {
+            let rk = files.key(r)
+            if !map_has(occupied, rk) { ar.set(rk, true) }
+          }
+          None => ()
+        }
         if sws != "" {
           match files.own_session_room(data_dir, skey, sws) {
-            Some(wr) => ar.set(files.key(wr), true)
+            Some(wr) => {
+              let wk = files.key(wr)
+              if !map_has(occupied, wk) { ar.set(wk, true) }
+            }
             None => ()
           }
         }

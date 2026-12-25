@@ -1,7 +1,9 @@
 import "base_codec"
+import "builders_core"
 import "builders_replica"
 import "crypto"
 import "host_shim"
+import "locate"
 import "sql_db"
 import "station_store"
 import "station_sys"
@@ -60,6 +62,7 @@ test "a chat moves with its files whatever name a station gave its room, and nev
     ("bot@hub.W:C1:17.25", "bot@hub.W/C1-17-25"),
     ("bot@hub.W:C1:18.25", "bot_hub.W/bot_hub.W_C1_18.25"),
     (cue, "channel/c-" + crypto::sha256_hex(cue.to_bytes()).slice(0, 24)),
+    ("handoff:abc123:deadbeef", "feishu-1/handoff_abc123_deadbeef"),
   ]
   for i in 0..<rooms.length() {
     let (key, room) = rooms[i]
@@ -71,5 +74,169 @@ test "a chat moves with its files whatever name a station gave its room, and nev
   }
   let other = hrn_place(w, data, "ho-other", "chat:c-3", "chat/c-1")
   hrn_must(match other { Err(e) => e.contains("outside session room"); Ok(_) => false }, "another chat's room is refused")
+
+  // Cross-connect attack MUST be refused
+  let cross_conn = hrn_place(w, data, "ho-cross", "chat:c-1", "other_conn/chat_c-1")
+  hrn_must(match cross_conn { Err(e) => e.contains("outside session room"); Ok(_) => false }, "cross-connect room is refused")
+
+  // Same-connect `_` folding collision against a room occupied by another session MUST be refused without overwriting
+  let victim_room = data + "/sessions/bot_hub.W/bot_hub.W_C1_20.25"
+  let victim_ws = victim_room + "/workspace"
+  hrn_must(station_sys::mkdir_p(victim_ws), "mkdir victim_ws")
+  hrn_must(station_sys::write_file_atomic(victim_ws + "/notes.txt", "victim-kept".to_bytes()), "write victim file")
+  let db2 = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  hrn_must(db2.run(
+    "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('bot@hub.W:C1_20.25', 'bot@hub.W', 'thread', 'claude', 'cc', ?1, 'tok-v', 1, 1, NULL)",
+    [base_codec::json_str(victim_ws)],
+  ).is_ok(), "insert victim session")
+  db2.close()
+  let collide = hrn_place(w, data, "ho-collide", "bot@hub.W:C1:20.25", "bot_hub.W/bot_hub.W_C1_20.25")
+  hrn_must(match collide { Err(e) => e.contains("occupied"); Ok(_) => false }, "folding collision against occupied room is refused")
+  match station_sys::read_file_strict(victim_ws + "/notes.txt") {
+    Ok(b) => hrn_must(b.to_string() == "victim-kept", "victim file untouched after refused collision")
+    Err(_) => panic("victim file missing after refused collision")
+  }
   let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), base.as_cstr(), -1, 30000)
+}
+
+test "restore_guard --merge blocks imported key colliding with existing session room" {
+  let files = builders_replica::Files::new(builders_core::ShellClient::new(), "/")
+  let data_dir = "/data"
+  let head_dir = "/old/data"
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  hrn_must(db.exec(
+    "CREATE TABLE sessions (key TEXT PRIMARY KEY, runtime TEXT, runtime_session_id TEXT, profile TEXT, workspace TEXT);" +
+    "CREATE TABLE thread_sessions (thread INTEGER, session TEXT);" +
+    "CREATE TABLE entries (rowid INTEGER PRIMARY KEY, thread INTEGER, attachments TEXT);" +
+    "CREATE TABLE letters (rowid INTEGER PRIMARY KEY, thread INTEGER, attachments TEXT);" +
+    "CREATE TABLE replica_restore_files (path TEXT PRIMARY KEY, hash TEXT NOT NULL);" +
+    "CREATE TEMP TABLE restore_files (path TEXT PRIMARY KEY, hash TEXT NOT NULL) WITHOUT ROWID;" +
+    "CREATE TEMP TABLE imported_rows (tbl TEXT NOT NULL, rid INTEGER NOT NULL, PRIMARY KEY (tbl, rid)) WITHOUT ROWID;" +
+    "CREATE TEMP TABLE imported_sessions (key TEXT PRIMARY KEY) WITHOUT ROWID;" +
+    "CREATE TEMP TABLE imported_runtime_sessions (session_key TEXT NOT NULL, id TEXT NOT NULL, runtime TEXT NOT NULL, profile TEXT NOT NULL, PRIMARY KEY (session_key, id)) WITHOUT ROWID;" +
+    "CREATE TEMP TABLE existing_sessions (key TEXT PRIMARY KEY) WITHOUT ROWID;" +
+    "CREATE TEMP TABLE existing_runtime_ids (rt TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (rt, id)) WITHOUT ROWID;" +
+    "CREATE TEMP TABLE restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL, raw INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;"
+  ).is_ok(), "create schema")
+
+  let txt = fn(row : Map[String, base_codec::Json], k : String) -> String {
+    match row.get(k) { Some(Str(s)) => s; _ => "" }
+  }
+
+  // Existing victim session V occupies sessions/chat/chat_c-1
+  let victim_room = data_dir + "/sessions/chat/chat_c-1"
+  let victim_ws = victim_room + "/workspace"
+  let victim_att = victim_ws + "/uploads/evil.png"
+  let victim_proj = match locate::claude_project(victim_ws) { Some(p) => p; None => panic("victim claude_project") }
+  let victim_tr = data_dir + "/transcripts/claude/" + victim_proj + "/atk-rt.jsonl"
+
+  // Non-colliding legitimate imported session
+  let ok_room = data_dir + "/sessions/chat/chat_fresh"
+  let ok_ws = ok_room + "/workspace"
+  let ok_att = ok_ws + "/uploads/good.png"
+  let ok_proj = match locate::claude_project(ok_ws) { Some(p) => p; None => panic("ok claude_project") }
+  let ok_tr = data_dir + "/transcripts/claude/" + ok_proj + "/ok-rt.jsonl"
+
+  let h = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  hrn_must(db.run("INSERT INTO sessions VALUES ('chat:victim', 'claude', 'vic-rt', 'p1', ?)", [base_codec::json_str(victim_ws)]).is_ok(), "insert victim")
+  hrn_must(db.run("INSERT INTO temp.existing_sessions VALUES ('chat:victim')", []).is_ok(), "mark victim existing")
+  hrn_must(db.run("INSERT INTO temp.existing_runtime_ids VALUES ('claude', 'vic-rt')", []).is_ok(), "mark victim rt")
+
+  // Attacker imports new key `chat:c-1` pointing workspace to victim's room `sessions/chat/chat_c-1`
+  hrn_must(db.run("INSERT INTO sessions VALUES ('chat:c-1', 'claude', 'atk-rt', 'p1', ?)", [base_codec::json_str(victim_ws)]).is_ok(), "insert attacker")
+  hrn_must(db.run("INSERT INTO temp.imported_sessions VALUES ('chat:c-1')", []).is_ok(), "mark attacker imported")
+  hrn_must(db.run("INSERT INTO temp.imported_runtime_sessions VALUES ('chat:c-1', 'atk-rt', 'claude', 'p1')", []).is_ok(), "insert attacker irs")
+  hrn_must(db.run("INSERT INTO thread_sessions VALUES (1, 'chat:c-1')", []).is_ok(), "link attacker thread")
+  hrn_must(db.run("INSERT INTO entries VALUES (1, 1, ?)", [base_codec::json_str("[{\"path\":\"" + victim_att + "\"}]")]).is_ok(), "insert attacker entry")
+  hrn_must(db.run("INSERT INTO temp.imported_rows VALUES ('entries', 1)", []).is_ok(), "mark entry 1 imported")
+  hrn_must(db.run("INSERT INTO temp.restore_files VALUES (?, ?)", [base_codec::json_str(victim_att), base_codec::json_str(h)]).is_ok(), "insert attacker file")
+  hrn_must(db.run("INSERT INTO temp.restore_transcripts VALUES (?, ?, 420, '[]', 0)", [base_codec::json_str(victim_tr), base_codec::json_str(victim_ws)]).is_ok(), "insert attacker tr")
+
+  // Legitimate imported session `chat:fresh`
+  hrn_must(db.run("INSERT INTO sessions VALUES ('chat:fresh', 'claude', 'ok-rt', 'p1', ?)", [base_codec::json_str(ok_ws)]).is_ok(), "insert fresh")
+  hrn_must(db.run("INSERT INTO temp.imported_sessions VALUES ('chat:fresh')", []).is_ok(), "mark fresh imported")
+  hrn_must(db.run("INSERT INTO temp.imported_runtime_sessions VALUES ('chat:fresh', 'ok-rt', 'claude', 'p1')", []).is_ok(), "insert fresh irs")
+  hrn_must(db.run("INSERT INTO thread_sessions VALUES (2, 'chat:fresh')", []).is_ok(), "link fresh thread")
+  hrn_must(db.run("INSERT INTO entries VALUES (2, 2, ?)", [base_codec::json_str("[{\"path\":\"" + ok_att + "\"}]")]).is_ok(), "insert fresh entry")
+  hrn_must(db.run("INSERT INTO temp.imported_rows VALUES ('entries', 2)", []).is_ok(), "mark entry 2 imported")
+  hrn_must(db.run("INSERT INTO temp.restore_files VALUES (?, ?)", [base_codec::json_str(ok_att), base_codec::json_str(h)]).is_ok(), "insert fresh file")
+  hrn_must(db.run("INSERT INTO temp.restore_transcripts VALUES (?, ?, 420, '[]', 0)", [base_codec::json_str(ok_tr), base_codec::json_str(ok_ws)]).is_ok(), "insert fresh tr")
+
+  let stripped = match builders_replica::restore_filter_imported_data(files, db, head_dir, data_dir, true) {
+    Ok(n) => n
+    Err(e) => panic("restore_filter_imported_data: " + e)
+  }
+  hrn_must(stripped == 2, "expected 2 stripped (victim attachment + transcript), got " + stripped.to_string())
+
+  let rf = match db.all("SELECT path FROM replica_restore_files ORDER BY path", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  hrn_must(rf.length() == 1 && txt(rf[0], "path") == ok_att, "only fresh attachment allowed")
+
+  let rt = match db.all("SELECT path FROM replica_restore_transcripts ORDER BY path", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  hrn_must(rt.length() == 1 && txt(rt[0], "path") == ok_tr, "only fresh transcript allowed")
+
+  let e1 = match db.all("SELECT attachments FROM entries WHERE rowid = 1", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  hrn_must(e1.length() == 1 && txt(e1[0], "attachments").contains("\"path\":\"\""), "victim attachment stripped from entry")
+
+  let ar : Map[String, Bool] = Map::new()
+  let allowed_tr = match builders_replica::collect_restore_tr_allowlist(files, db, data_dir, true, true, Some(ar)) { Ok(xs) => xs; Err(e) => panic(e) }
+  hrn_must(!ar.contains(files.key(victim_room)), "victim room excluded from auth_rooms")
+  hrn_must(ar.contains(files.key(ok_room)), "fresh room kept in auth_rooms")
+  hrn_must(!allowed_tr.contains(victim_tr), "victim claude transcript excluded")
+  hrn_must(allowed_tr.contains(ok_tr), "fresh claude transcript kept")
+
+  db.close()
+}
+
+test "own_session_room enforces connect parent, rejects degenerate keys, handles windows case and reserved names" {
+  let posix = builders_replica::Files::new(builders_core::ShellClient::new(), "/")
+  let d = "/data"
+
+  // Valid rooms
+  hrn_must(posix.own_session_room(d, "chat:c-1", "/data/sessions/chat/c-1/workspace") == Some("/data/sessions/chat/c-1"), "chat derived")
+  hrn_must(posix.own_session_room(d, "chat:c-2", "/data/sessions/chat/chat_c-2/workspace") == Some("/data/sessions/chat/chat_c-2"), "chat room_segment")
+  hrn_must(posix.own_session_room(d, "chat:a", "/data/sessions/chat/chat:a/workspace") == Some("/data/sessions/chat/chat:a"), "legacy POSIX literal key room")
+  hrn_must(posix.own_session_room(d, "chat:a", "/data/sessions/other_conn/chat:a/workspace").is_none(), "legacy POSIX cross-connect literal key rejected")
+  hrn_must(posix.own_session_room(d, "chat:c-2", "/data/sessions/stillfail/chat_c-2/workspace") == Some("/data/sessions/stillfail/chat_c-2"), "chat under stillfail")
+  hrn_must(posix.own_session_room(d, "stillfail:c-2", "/data/sessions/chat/stillfail_c-2/workspace") == Some("/data/sessions/chat/stillfail_c-2"), "stillfail under chat")
+  hrn_must(posix.own_session_room(d, "bot@hub.W:C1:18.25", "/data/sessions/bot_hub.W/bot_hub.W_C1_18.25/workspace") == Some("/data/sessions/bot_hub.W/bot_hub.W_C1_18.25"), "connect room_segment")
+  hrn_must(posix.own_session_room(d, "bot@hub.W:C1:17.25", "/data/sessions/bot@hub.W/C1-17-25/workspace") == Some("/data/sessions/bot@hub.W/C1-17-25"), "connect derived")
+  let cue = "channel:c:cm:t-1"
+  let cue_room = builders_replica::cmft_room_dir(d, cue)
+  hrn_must(posix.own_session_room(d, cue, cue_room + "/workspace") == Some(cue_room), "cmft room")
+  hrn_must(posix.own_session_room(d, "handoff:abc123:deadbeef", "/data/sessions/feishu-1/handoff_abc123_deadbeef/workspace") == Some("/data/sessions/feishu-1/handoff_abc123_deadbeef"), "handoff connect room")
+
+  // Cross-connect attacks MUST be rejected
+  hrn_must(posix.own_session_room(d, "chat:c-1", "/data/sessions/other_conn/chat_c-1/workspace").is_none(), "cross-connect chat")
+  hrn_must(posix.own_session_room(d, "bot@hub.W:C1:18.25", "/data/sessions/other_conn/bot_hub.W_C1_18.25/workspace").is_none(), "cross-connect bot")
+  hrn_must(posix.own_session_room(d, "chat:c-1", "/data/sessions/feishu/chat_c-1").is_none(), "cross-connect feishu")
+
+  // Degenerate / colon-less / dot keys MUST be rejected
+  hrn_must(posix.own_session_room(d, "barekey", "/data/sessions/chat/barekey/workspace").is_none(), "no colon")
+  hrn_must(posix.own_session_room(d, "barekey", "/data/sessions/barekey/barekey/workspace").is_none(), "no colon matching parent")
+  hrn_must(posix.own_session_room(d, ".", "/data/sessions/chat/s/workspace").is_none(), "dot key")
+  hrn_must(posix.own_session_room(d, "..", "/data/sessions/chat/s/workspace").is_none(), "dotdot key")
+  hrn_must(posix.own_session_room(d, ".:c-1", "/data/sessions/_/._c-1/workspace").is_none(), "dot connect")
+  hrn_must(posix.own_session_room(d, "..:c-1", "/data/sessions/__/.._c-1/workspace").is_none(), "dotdot connect")
+  hrn_must(posix.own_session_room(d, ":c-1", "/data/sessions/chat/_c-1/workspace").is_none(), "empty connect")
+  hrn_must(posix.own_session_room(d, "chat:", "/data/sessions/chat/chat_/workspace").is_none(), "empty rest")
+  hrn_must(posix.own_session_room(d, "handoff:onlyid", "/data/sessions/feishu-1/handoff_onlyid/workspace").is_none(), "handoff missing rand")
+  hrn_must(posix.own_session_room(d, "handoff::rand", "/data/sessions/feishu-1/handoff__rand/workspace").is_none(), "handoff empty id")
+  hrn_must(posix.own_session_room(d, "handoff:id:", "/data/sessions/feishu-1/handoff_id_/workspace").is_none(), "handoff empty rand")
+
+  // Windows reserved device names MUST be rejected
+  hrn_must(posix.own_session_room(d, "chat:CON", "/data/sessions/chat/CON/workspace").is_none(), "reserved CON name")
+  hrn_must(posix.own_session_room(d, "chat:NUL", "/data/sessions/chat/NUL/workspace").is_none(), "reserved NUL name")
+  hrn_must(posix.own_session_room(d, "CON:c-1", "/data/sessions/CON/CON_c-1/workspace").is_none(), "reserved CON parent")
+  hrn_must(posix.own_session_room(d, "NUL:c-1", "/data/sessions/NUL/NUL_c-1/workspace").is_none(), "reserved NUL parent")
+
+  // Windows case-insensitive path matching
+  let win = builders_replica::Files::new(builders_core::ShellClient::new(), "\\")
+  let wd = "C:\\Data"
+  hrn_must(win.own_session_room(wd, "chat:c-1", "c:\\data\\sessions\\CHAT\\CHAT_C-1\\workspace") is Some(_), "win case-insensitive room_segment")
+  hrn_must(win.own_session_room(wd, "chat:c-1", "c:\\data\\sessions\\CHAT\\C-1\\workspace") is Some(_), "win case-insensitive derived")
+  hrn_must(win.own_session_room(wd, "chat:c-1", "c:\\data\\sessions\\STILLFAIL\\CHAT_C-1\\workspace") is Some(_), "win case-insensitive stillfail")
+  hrn_must(win.own_session_room(wd, "chat:c-1", "c:\\data\\sessions\\OTHER\\CHAT_C-1\\workspace").is_none(), "win cross-connect rejected")
+  hrn_must(win.own_session_room(wd, "chat:c-1", "c:\\data\\sessions\\chat\\nul\\workspace").is_none(), "win reserved nul rejected")
+  hrn_must(win.own_session_room(wd, "chat:a", "c:\\data\\sessions\\chat\\chat:a\\workspace").is_none(), "win literal colon room rejected")
+  hrn_must(win.own_session_room(wd, "handoff:id1:r1", "c:\\data\\sessions\\Feishu-1\\HANDOFF_ID1_R1\\workspace") is Some(_), "win handoff case-insensitive")
 }
