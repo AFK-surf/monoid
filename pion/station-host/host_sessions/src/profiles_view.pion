@@ -48,6 +48,11 @@ struct OverviewBatch {
   mut catalog_index : Option[Map[String, base_codec::Json]]
   // The copies as a workspace's managers, or its other members, read them.
   copies : Map[String, base_codec::Json]
+  // By `profiles_key`: what the accounts' models are said to be (`batch_model_facts`), and the accounts as written.
+  model_facts : Map[String, (base_codec::Json, base_codec::Json)]
+  tables : Map[String, String]
+  // The accounts of the view made last, as written; none where a sign-in under way is shown in them.
+  mut table : Option[String]
 }
 
 fn profile_share_state(w : World, data : String) -> base_codec::Json {
@@ -61,6 +66,11 @@ fn profile_projection_key(viewer : Option[host_mesh::Viewer]) -> String {
   }
 }
 
+// Viewers of the same key are shown the same accounts.
+fn profiles_key(viewer : Option[host_mesh::Viewer], mar_available : Bool, console_only : Bool) -> String {
+  profile_projection_key(viewer) + (if mar_available { "/mar" } else { "" }) + (if console_only { "/co" } else { "" })
+}
+
 // The profiles as the overview says them (accounts/index.ts `profilesView`), the same to the station's own door and a
 // member's: what config.json says of each but its secrets, its check and allowance as kept, and its sharing as the
 // share actor keeps it (share/index.ts `profileView`). A member of a workspace the station joined sees the copies that
@@ -68,7 +78,7 @@ fn profile_projection_key(viewer : Option[host_mesh::Viewer]) -> String {
 
 fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_upkeep::ShareHandle], viewer : Option[host_mesh::Viewer], machine_logins~ : Array[base_codec::Json] = [], batch~ : Option[OverviewBatch] = None, mar_available~ : Bool = true) -> Array[base_codec::Json] {
   let console_only = is_console_only_mode(share)
-  let key = profile_projection_key(viewer) + (if mar_available { "/mar" } else { "" }) + (if console_only { "/co" } else { "" })
+  let key = profiles_key(viewer, mar_available, console_only)
   match batch {
     Some(b) => match b.profiles.get(key) { Some(rows) => return rows; None => () }
     None => ()
@@ -114,7 +124,7 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
     // (a Colab machine's chat told to a viewer of that chat's workspace alone: accounts/index.ts `quotaSeen`)
     let quota = colab_quota_for_viewer(data,p,kept_quota,sight)
     let host_reachable = fn(h : String) -> Bool { match share { Some(sh) => !sh.is_host_unreachable(h); None => true } }
-    let view = profile_view_with(data,p,check,quota,share_view(p,state,seen,shown_ws,host_reachable=host_reachable),connects,joined,home,read,exists,emails=emails,lang=lang,disabled_runtimes=off,all_ws=all_ws,manages=manages,viewer_ws=viewer_ws)
+    let view = profile_view_with(data,p,check,quota,with_pool_settings(share_view(p,state,seen,shown_ws,host_reachable=host_reachable),p,viewer,home),connects,joined,home,read,exists,emails=emails,lang=lang,disabled_runtimes=off,all_ws=all_ws,manages=manages,viewer_ws=viewer_ws)
     let view = with_team_limit(view,p,check,limits)
     out.push(if prop(p,"machine") is Bool(true) { with_machine_email(view,field(p,"runtime"),machine_logins) } else { view })
   }
@@ -228,7 +238,7 @@ fn profile_login_command(runtime : String, kind : String, plan : String, dir : S
 
 fn profile_view_with(
   data : String,
-  p : base_codec::Json,
+  entry : base_codec::Json,
   check : base_codec::Json,
   quota : base_codec::Json,
   share : base_codec::Json,
@@ -244,6 +254,7 @@ fn profile_view_with(
   manages~ : Bool = true,
   viewer_ws~ : Option[String] = None,
 ) -> base_codec::Json {
+  let p = host_upkeep::pool_run_profile(entry)
   let id = field(p,"id")
   let runtime = field(p,"runtime")
   let access = prop(p,"access")
@@ -269,7 +280,9 @@ fn profile_view_with(
     base_codec::json_arr(on)
   }
   let dir = home_of_profile(data,p)
-  let (models, named, eff_model) = project_profile_models(p, check)
+  let (models, all_named, eff_model) = project_profile_models(p, check)
+  let pool = is_pool_copy(entry)
+  let named = if pool { pool_shown_models(entry, all_named) } else { all_named }
   let env : Array[base_codec::Json] = []
   match prop(p,"env") {
     Obj(vars) => {
@@ -340,7 +353,12 @@ fn profile_view_with(
   if field(p,"modelPolicy") == "allowlist" {
     out.push(("modelPolicy",base_codec::json_str("allowlist")))
     let excluded = allowlist_view_models(p, check, resolved_profile_runtimes(p)).disabled_models
+    let excluded = if pool { string_items(base_codec::json_arr(pool_shown_models(entry, values(strs_json(excluded))))) } else { excluded }
     if excluded.length() > 0 { out.push(("disabledModels",strs_json(excluded))) }
+  } else if pool {
+    // (those turned off here alone: what the pool turned off is not told)
+    let off = pool_shown_models(entry, values(strs_json(allowlist_view_models(p, check, resolved_profile_runtimes(p)).disabled_models)))
+    if off.length() > 0 { out.push(("disabledModels",base_codec::json_arr(off))) }
   } else {
     match prop(p,"disabledModels") { Arr(ms) if ms.length() > 0 => out.push(("disabledModels",base_codec::json_arr(ms))); _ => () }
   }

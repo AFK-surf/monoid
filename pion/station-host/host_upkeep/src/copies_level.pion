@@ -273,45 +273,14 @@ fn place_held_with(
   on_patch~ : (Bool) -> Unit = fn(_) { () },
   on_light~ : (Bool) -> Unit = fn(_) { () },
   on_manifest~ : (Bool) -> Unit = fn(_) { () },
+  in_step~ : (() -> Result[station_replica::Held, Failed]) -> Result[station_replica::Held, Failed] = fn(f) { f() },
 ) -> Result[station_replica::Held, Failed] {
   let got = ask(req("replica.held", ws, origin, [("whole",base_codec::json_bool(true)),("acceptEncoding",base_codec::json_str("zstd"))]), None)?
   on_patch(station_common::str_array_contains(json_strings(jget(got.json(), "heads")), "patch"))
   on_light(station_common::str_array_contains(json_strings(jget(got.json(), "heads")), "light"))
   on_manifest(station_common::str_array_contains(json_strings(jget(got.json(), "heads")), "manifest"))
   let raw_bytes = match got.bytes() { Some(b) => b; None => return Ok(station_replica::nothing_held()) }
-  let enc = jstr(got.json(), "encoding")
-  let advertised_zstd = station_common::str_array_contains(json_strings(jget(got.json(), "encodings")), "zstd")
-  let bytes = if enc == "" {
-    if raw_bytes.length() > PLACE_MOST { return Err(Failed::{refused: false, why:"too large",unreached:false}) }
-    on_zstd(advertised_zstd)
-    raw_bytes
-  } else if enc == "zstd" {
-    match replica_zstd_decompress_bounded(raw_bytes, PLACE_MOST) {
-      Ok(plain) => { on_zstd(true); plain }
-      Err(e) => return Err(Failed::{refused: false, why:"invalid compressed holdings: " + e,unreached:false})
-    }
-  } else {
-    return Err(Failed::{refused: false, why:"unsupported replica encoding: " + enc,unreached:false})
-  }
-  let held = match base_codec::json_parse(bytes.to_string()) { Ok(j) => j; Err(_) => return Err(Failed::{refused: false, why:"unreadable holdings",unreached:false}) }
-  let gens : Array[station_replica::Holding] = []
-  match jget(held, "gens") {
-    Arr(items) => { for g in items {
-      let gen = jstr(g, "gen")
-      if !station_replica::is_gen(gen) { continue }
-      let batches : Array[String] = []
-      for b in json_strings(jget(g, "batches")) { if station_replica::is_batch(b) { batches.push(b) } }
-      let head = match station_replica::as_head(jget(g, "head")) {
-        Some(h) if h.workspace == ws && h.origin == origin && h.gen == gen => Some(h)
-        _ => None
-      }
-      gens.push(station_replica::Holding::{gen:gen,head:head,batches:batches})
-    } }
-    _ => ()
-  }
-  let files : Array[String] = []
-  for f in json_strings(jget(held, "files")) { if station_replica::is_hash(f) { files.push(f) } }
-  Ok(station_replica::Held::{gens:gens,files:files,has_unverified_head:jtrue(held,"hasUnverifiedHead"),unverified_gens:json_strings(jget(held,"unverifiedGens"))})
+  in_step(fn() { held_answered(got, raw_bytes, ws, origin, on_zstd) })
 }
 
 fn place_held(plane : host_mesh::PlaneInbox, stop : AtomicInt, ws : String, peer : String, origin : String) -> Result[station_replica::Held, Failed] {
@@ -873,8 +842,8 @@ fn level_place_with(
       if k.unverified_gens.length() == 0 { k.unverified = false }
     }
   }
-  let old_batches : Array[String] = []
-  for b in k.batches.keys() { if !station_common::str_array_contains(own.batches, b) { old_batches.push(b) } }
+  let by = Comparing::new()
+  let old_batches = by.lacking(k.batches.keys(), by.names(own.batches))
   let old_files : Array[String] = []
   if !k.unverified && k.files.length() > (if originals { wanted - missing } else { 0 }) {
     let declared_light = original.light()

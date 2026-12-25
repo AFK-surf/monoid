@@ -70,7 +70,7 @@ test "another runtime keeps the run it leaves and takes a login of its own, its 
   match db.first("SELECT runtime,profile,model,effort,speed,fast,tui,context,context_before,original_runtime,runtime_session_id FROM sessions WHERE key='me'",[]) {
     Ok(Some(r)) => {
       debug_assert(text_column(r,"runtime") == "codex" && text_column(r,"profile") == "p-codex","runtime and login")
-      debug_assert(text_column(r,"model") == "gpt-6" && text_column(r,"effort") == "high","model, effort kept")
+      debug_assert(text_column(r,"model") == "gpt-6" && matches_null(sql_db::row_val(r,"effort")),"the model asked, at its own effort")
       debug_assert(matches_null(sql_db::row_val(r,"speed")) && matches_null(sql_db::row_val(r,"tui")) && matches_null(sql_db::row_val(r,"fast")),"speed, mode reset")
       debug_assert(matches_null(sql_db::row_val(r,"context")) && matches_null(sql_db::row_val(r,"context_before")),"context reset")
       debug_assert(text_column(r,"original_runtime") == "claude","original runtime kept")
@@ -102,7 +102,8 @@ test "repick hands the login back to the station; a bad change is refused whole"
   db.close()
 }
 
-test "a preset of this station sets its model config; model, speed and context as asked" {
+test "a preset of this station sets its model config; model, speed and context as asked" (w : World) {
+  station_sys::set_world(w)
   let db = configure_store()
   let picked : Array[String] = []
   let presets = fn() -> Array[base_codec::Json] { [test_args("{\"id\":\"p1\",\"name\":\"Deep\",\"model\":{\"runtime\":\"codex\",\"model\":\"gpt-6\",\"effort\":\"xhigh\"}}")] }

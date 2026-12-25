@@ -44,6 +44,15 @@ export interface ThreadCursorRow extends CursorWatermark {
   pending_state: string;
   retries: number;
   next_retry_at: number;
+  /** Entries and letters up to these have had their files sent to the Garden chat; 0 whenever the cursor takes up a chat. */
+  file_entry_n: number;
+  file_letter_n: number;
+}
+
+/** A row's place in its stream, and the files it says. */
+export interface FileRow {
+  n: number;
+  attachments: string | null;
 }
 
 export interface ThreadRow {
@@ -133,11 +142,16 @@ CREATE TABLE IF NOT EXISTS thread_cursors (
   pending_state TEXT NOT NULL DEFAULT '',
   retries INTEGER NOT NULL DEFAULT 0,
   next_retry_at INTEGER NOT NULL DEFAULT 0,
+  file_entry_n INTEGER NOT NULL DEFAULT 0,
+  file_letter_n INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (target_key, thread_id)
 );
 CREATE INDEX IF NOT EXISTS thread_cursors_retry ON thread_cursors(target_key, next_retry_at) WHERE next_retry_at > 0;
 CREATE INDEX IF NOT EXISTS thread_cursors_pending ON thread_cursors(target_key, thread_id) WHERE pending_key != '';
 `;
+
+/** Columns a `thread_cursors` made before them lacks. */
+const ADDED_CURSOR_COLUMNS = ["file_entry_n", "file_letter_n"];
 
 /**
  * Resolves a thread's owning workspace strictly from matching `sessions` rows:
@@ -185,6 +199,8 @@ export function emptyCursor(targetKey: string, threadId: number, address: string
     pending_state: "",
     retries: 0,
     next_retry_at: 0,
+    file_entry_n: 0,
+    file_letter_n: 0,
   };
 }
 
@@ -251,6 +267,10 @@ export class GardenChatStore {
         db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;");
         this.#writeTx(db, () => {
           db.exec(CHAT_SYNC_SCHEMA);
+          const had = db.prepare("SELECT name FROM pragma_table_info('thread_cursors')").all() as unknown as Array<{ name: string }>;
+          for (const column of ADDED_CURSOR_COLUMNS) {
+            if (!had.some((c) => c.name === column)) db.exec(`ALTER TABLE thread_cursors ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
+          }
         });
         await chmod(this.#dbPath, 0o600).catch(() => {});
         this.#stateDb = db;
@@ -466,15 +486,16 @@ export class GardenChatStore {
         "INSERT INTO thread_cursors (" +
           "target_key, thread_id, address, garden_chat_id, visibility, " +
           "entry_n, letter_n, turn_at, turn_seq, turn_hist_ceiling, turn_hist_at, turn_hist_id, meta_hash, links_hash, meta_seq, " +
-          "pending_key, pending_payload, pending_state, retries, next_retry_at" +
-          ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+          "pending_key, pending_payload, pending_state, retries, next_retry_at, file_entry_n, file_letter_n" +
+          ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
           "ON CONFLICT(target_key, thread_id) DO UPDATE SET " +
           "address = excluded.address, garden_chat_id = excluded.garden_chat_id, visibility = excluded.visibility, " +
           "entry_n = excluded.entry_n, letter_n = excluded.letter_n, turn_at = excluded.turn_at, turn_seq = excluded.turn_seq, " +
           "turn_hist_ceiling = excluded.turn_hist_ceiling, turn_hist_at = excluded.turn_hist_at, turn_hist_id = excluded.turn_hist_id, " +
           "meta_hash = excluded.meta_hash, links_hash = excluded.links_hash, meta_seq = excluded.meta_seq, " +
           "pending_key = excluded.pending_key, pending_payload = excluded.pending_payload, pending_state = excluded.pending_state, " +
-          "retries = excluded.retries, next_retry_at = excluded.next_retry_at",
+          "retries = excluded.retries, next_retry_at = excluded.next_retry_at, " +
+          "file_entry_n = excluded.file_entry_n, file_letter_n = excluded.file_letter_n",
       ).run(
         c.target_key,
         c.thread_id,
@@ -496,6 +517,8 @@ export class GardenChatStore {
         c.pending_state,
         c.retries,
         c.next_retry_at,
+        c.file_entry_n,
+        c.file_letter_n,
       );
     });
   }
@@ -704,6 +727,17 @@ export class GardenChatStore {
         "FROM letters l WHERE l.thread = ? AND l.n > ? ORDER BY l.n ASC LIMIT ?"
       : "SELECT l.*, '' AS recipient FROM letters l WHERE l.thread = ? AND l.n > ? ORDER BY l.n ASC LIMIT ?";
     const raw = this.#store().prepare(sql).all(threadId, afterN, limit + 1) as unknown as Array<Record<string, unknown>>;
+    return raw.length > limit
+      ? { rows: raw.slice(0, limit), truncated: true }
+      : { rows: raw, truncated: false };
+  }
+
+  /** The rows after `afterN` up to `toN`, of their files alone. */
+  queryFilesPage(stream: "entries" | "letters", threadId: number, afterN: number, toN: number, limit = 200): PagedRows<FileRow> {
+    if (toN <= afterN || (stream === "letters" && !this.#caps.hasLetters)) return { rows: [], truncated: false };
+    const raw = this.#store()
+      .prepare(`SELECT n, attachments FROM ${stream} WHERE thread = ? AND n > ? AND n <= ? ORDER BY n ASC LIMIT ?`)
+      .all(threadId, afterN, toN, limit + 1) as unknown as FileRow[];
     return raw.length > limit
       ? { rows: raw.slice(0, limit), truncated: true }
       : { rows: raw, truncated: false };

@@ -361,7 +361,7 @@ fn cap_account_state(
     let rt = field(p, "runtime")
     let pr = match parse_profile_config(cfg, owner.data, pid, rt) { Ok(v) => v; Err(_) => continue }
     if snap.resolve_account_key(pr) != target_acc { continue }
-    let local_cap = match prop(p, "maxConcurrentSessions") { Num(n, _) if n.to_int() > 0 => Some(n.to_int()); _ => None }
+    let local_cap = match prop(host_upkeep::pool_run_profile(p), "maxConcurrentSessions") { Num(n, _) if n.to_int() > 0 => Some(n.to_int()); _ => None }
     let rem_cap = host_upkeep::remote_cap_in(view, p)
     for c_opt in [local_cap, rem_cap] {
       match c_opt {
@@ -385,7 +385,7 @@ fn cap_words_from_cfg(cfg : base_codec::Json) -> host_upkeep::Words {
 
 fn cap_any_configured(view : Map[String,String], cfg : base_codec::Json) -> Bool {
   for p in values(prop(cfg, "profiles")) {
-    match prop(p, "maxConcurrentSessions") { Num(n, _) if n.to_int() > 0 => return true; _ => () }
+    match prop(host_upkeep::pool_run_profile(p), "maxConcurrentSessions") { Num(n, _) if n.to_int() > 0 => return true; _ => () }
     if host_upkeep::remote_cap_in(view, p).is_some() { return true }
   }
   false
@@ -806,13 +806,16 @@ fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBa
 }
 
 // The normal wait index follows the last turn and excludes cap notices.
-// Range-scan just the cap: ids, in notice order even when clocks tie.
+// Each live session's last turn is asked for, never every cap notice there was: those are kept for good, and reading
+// them all from a cold disk held a start for seconds. In notice order even when clocks tie.
+let RESTORE_CAP_WAITS_SQL : String =
+"SELECT s.key,s.profile,s.runtime,s.ws,s.model,s.profile_pinned,s.profiles,t.thread,t.id,t.about_thread,t.about_n,e.notice FROM sessions s INDEXED BY sessions_live CROSS JOIN turns t ON t.rowid=(SELECT u.rowid FROM turns u INDEXED BY turns_by_session WHERE u.session_key=s.key AND u.kind!='title' ORDER BY u.started_at DESC,u.rowid DESC LIMIT 1) LEFT JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n AND e.ts=t.about_ts AND e.author_kind='station' " +
+"WHERE t.id GLOB 'cap:*' AND t.detail='other: session_cap' AND t.outcome='failed' AND t.ended_at IS NOT NULL AND (t.profile=s.profile OR COALESCE(t.profile,'')='') AND s.archived_at IS NULL AND COALESCE(s.running,0)=0 " +
+"AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%' AND s.ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key) " +
+"ORDER BY t.started_at,t.rowid"
+
 fn restore_cap_waits(db : sql_db::Db, owner : TurnOwner, handed : Map[String, (Int64, Int64)], mono : Int64) -> Unit {
-  let rows = match db.all(
-    "SELECT s.key,s.profile,s.runtime,s.ws,s.model,s.profile_pinned,s.profiles,t.thread,t.id,t.about_thread,t.about_n,e.notice FROM turns t JOIN sessions s ON s.key=t.session_key LEFT JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n AND e.ts=t.about_ts AND e.author_kind='station' " +
-    "WHERE t.id GLOB 'cap:*' AND t.detail='other: session_cap' AND t.outcome='failed' AND t.ended_at IS NOT NULL AND (t.profile=s.profile OR COALESCE(t.profile,'')='') AND s.archived_at IS NULL AND COALESCE(s.running,0)=0 " +
-    "AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%' AND s.ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key) " +
-    "AND t.id=(SELECT id FROM turns WHERE session_key=s.key AND kind!='title' ORDER BY started_at DESC,rowid DESC LIMIT 1) ORDER BY t.started_at,t.rowid", []) {
+  let rows = match db.all(RESTORE_CAP_WAITS_SQL, []) {
     Ok(xs) => xs
     Err(_) => return
   }
@@ -826,7 +829,7 @@ fn restore_cap_waits(db : sql_db::Db, owner : TurnOwner, handed : Map[String, (I
     if matches_null(sql_db::row_val(prev, "ended_at")) { continue }
     let info = cap_restored_pause(db, key, text_column(row, "profile"), row)
     if text_column(prev, "outcome") == "aborted" && text_column(prev, "detail") == "other: cut off by restart" {
-      info.queued_auto = Some(ResumeWake(int_column(row, "thread"), station_drivers::RESUME_AFTER_RESTART, true, None, text_column(prev, "id")))
+      info.queued_auto = Some(ResumeWake(int_column(row, "thread"), cut_off_words(db, key), true, None, text_column(prev, "id")))
     } else {
       if !wait_outcome_eligible(prev) || (!is_rate_limit_refill(prev) && text_column(prev, "declared") != "waiting") { continue }
       let (left, seconds) = handed.get(key).unwrap_or((0L, wait_seconds_of(prev)))

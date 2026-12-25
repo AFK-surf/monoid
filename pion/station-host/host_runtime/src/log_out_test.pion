@@ -1,5 +1,12 @@
 // The log's writer against a disk that does not answer: a write that returns only once the test lets it.
 
+fn told_line(lines : Int, behind_ms : Int64) -> String { "dropped " + lines.to_string() + " in " + behind_ms.to_string() + "\n" }
+
+fn still_us() -> Int64 { 0L }
+
+// (`debug_assert` is left out of a release build)
+fn must(ok : Bool, what : String) -> Unit { if !ok { panic(what) } }
+
 test "a log that cannot be written holds nobody: what there is no room for is dropped, and counted once it can" (w : World) {
   let out = LogOut::new(3, 1000)
   debug_assert(!out.offer("said before the writer runs\n"), "written where it is said")
@@ -17,7 +24,7 @@ test "a log that cannot be written holds nobody: what there is no room for is dr
           let _ = release.recv()
         }
         wrote.with_lock(fn(xs) { xs.push(line) })
-      })
+      }, told_line, still_us)
     })
     debug_assert(out.offer("stuck\n"), "taken")
     // (the writer stands in its write from here on)
@@ -29,7 +36,7 @@ test "a log that cannot be written holds nobody: what there is no room for is dr
     release.close()
   })
   let said = wrote.with_lock(fn(xs) { xs.join("") })
-  debug_assert(said == "stuck\nline 0\nline 1\nline 2\nthe log could not be written in time: 2 lines dropped here\n", said)
+  debug_assert(said == "stuck\nline 0\nline 1\nline 2\ndropped 2 in 0\n", said)
 }
 
 test "a log's bytes are bounded too, and an end with a disk that answers has every line written" (w : World) {
@@ -38,12 +45,12 @@ test "a log's bytes are bounded too, and an end with a disk that answers has eve
   debug_assert(out.offer("123456\n") && out.offer("too long\n") && out.offer("ab\n"), "taken or dropped")
   let wrote : Mutex[Array[String]] = Mutex::new([])
   scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn() -> Unit { out.run(fn(line : String) -> Unit { wrote.with_lock(fn(xs) { xs.push(line) }) }) })
+    spawn(s, fn() -> Unit { out.run(fn(line : String) -> Unit { wrote.with_lock(fn(xs) { xs.push(line) }) }, told_line, still_us) })
     debug_assert(out.flush(60000L), "written")
     debug_assert(out.end(60000L), "and the writer is done")
   })
   let said = wrote.with_lock(fn(xs) { xs.join("") })
-  debug_assert(said == "123456\nab\nthe log could not be written in time: 1 lines dropped here\n", said)
+  debug_assert(said == "123456\nab\ndropped 1 in 0\n", said)
   debug_assert(out.end(0L), "ended once")
 }
 
@@ -70,7 +77,7 @@ test "lines made on many threads and let go on the writer's are each written onc
             }
           }
         })
-      })
+      }, told_line, still_us)
     })
     for round in 0..<rounds {
       scope(w, fn(inner : Scope) -> Unit {
@@ -92,4 +99,47 @@ test "lines made on many threads and let go on the writer's are each written onc
   })
   if odd.load() != 0 { panic(odd.load().to_string() + " lines out of order or broken") }
   next.with_lock(fn(xs) { for t in 0..<threads { if xs[t] != rounds * each { panic("lines of thread " + t.to_string() + ": " + xs[t].to_string()) } } })
+}
+
+test "lines dropped are told once, with the time the log was behind, and the telling is never dropped itself" (w : World) {
+  let out = LogOut::new(2, 1000)
+  must(out.begin(), "the writer")
+  let clock = Mutex::new(5000000L)
+  let told : Mutex[Array[String]] = Mutex::new([])
+  let wrote : Mutex[Array[String]] = Mutex::new([])
+  let entered : Channel[Unit] = Channel::new(1)
+  let release : Channel[Unit] = Channel::new(1)
+  let last : Channel[Unit] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      out.run(fn(line : String) -> Unit {
+        if line == "stuck\n" {
+          let _ = entered.send(())
+          let _ = release.recv()
+        }
+        wrote.with_lock(fn(xs) { xs.push(line) })
+        if line == "after 1\n" { last.close() }
+      }, fn(lines : Int, behind_ms : Int64) -> String {
+        let first = told.with_lock(fn(xs) {
+          xs.push(lines.to_string() + "/" + behind_ms.to_string())
+          xs.length() == 1
+        })
+        // (other threads fill the queue just then: a telling put on it would be dropped, counted and told again)
+        if first { for i in 0..<2 { let _ = out.offer("after " + i.to_string() + "\n") } }
+        "told\n"
+      }, fn() -> Int64 { clock.with_lock(fn(t) { t }) })
+    })
+    let _ = out.offer("stuck\n")
+    let _ = entered.recv()
+    for i in 0..<7 { must(out.offer("line " + i.to_string() + "\n"), "never waited for") }
+    must(told.with_lock(fn(xs) { xs.length() }) == 0, "nothing told while the disk holds the log")
+    clock.update(fn(t) { t + 138000000L })
+    release.close()
+    let _ = last.recv_timeout(60000L)
+    must(out.end(60000L), "written")
+  })
+  let all = told.with_lock(fn(xs) { xs.join(" ") })
+  must(all == "5/138000", "one telling, with its count and its time: " + all)
+  let said = wrote.with_lock(fn(xs) { xs.join("") })
+  must(said == "stuck\nline 0\nline 1\ntold\nafter 0\nafter 1\n", said)
 }

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-import base64
 import contextlib
 import hashlib
 import io
@@ -44,9 +43,6 @@ class CoreReachTest(unittest.TestCase):
         self.parents = {SHA: [OLD, SIDE], SIDE: [OLDER], OLD: [OLDER], OLDER: []}
         self.runs = {}
         self.artifacts = []
-        self.before = {}
-        self.pins = {}
-        self.asked = []
         self.left(7, SHA)
 
     def left(self, run, sha, **change):
@@ -60,12 +56,6 @@ class CoreReachTest(unittest.TestCase):
         listed = [{"digest": "sha256:" + hashlib.sha256(self.zip).hexdigest(), **a, **artifact} for a in self.artifacts]
 
         def get(api, path, token, deadline):
-            self.asked.append(path)
-            if path.startswith(f"/repos/{REPO}/contents/pion/app/TOOLCHAIN?ref="):
-                return {"content": base64.b64encode((self.pins.get(path[-40:], PIN) + "\n").encode()).decode() + "\n"}
-            if (at := path.partition("?name=client-core-reach-")[2][:40]) in self.parents:
-                return {"artifacts": [{"digest": "sha256:" + hashlib.sha256(self.zip).hexdigest(), **a, **artifact}
-                                      for a in self.before.get(at, [])]}
             if path.startswith(f"/repos/{REPO}/actions/artifacts?name=client-core-reach-{PIN}&"):
                 return {"artifacts": listed}
             if path.startswith(f"/repos/{REPO}/commits?sha={sha}&"):
@@ -103,41 +93,6 @@ class CoreReachTest(unittest.TestCase):
         self.runs[6].update(status="completed", conclusion="failure")
         self.assertEqual(self.take(), (5, OLDER))
         self.assert_took(SHA, OLD, OLDER)
-
-    def test_takes_one_of_the_name_before_until_there_is_one_of_this(self):
-        def before(run, sha):
-            self.left(run, sha)
-            self.before[sha] = [{**self.artifacts.pop(), "name": f"client-core-reach-{sha}"}]
-
-        before(5, OLDER)
-        before(6, OLD)
-        # (one of this name anywhere: none of the other is asked for)
-        self.assertEqual(self.take(), (7, SHA))
-        self.artifacts[0]["workflow_run"]["head_sha"] = "e" * 40
-        self.dest.write_text("main's own")
-        self.dest.with_suffix(".commits").unlink()
-        self.asked.clear()
-        self.assertIsNone(self.take())
-        self.assertEqual(len(self.asked), 2)
-        self.assert_kept()
-        self.artifacts.clear()
-        self.assertEqual(self.take(), (6, OLD))
-        self.assert_took(SHA, OLD)
-        # Another compiler's, a run's that failed, was run again or is no queue's, and one said of another commit.
-        self.pins[OLD] = "0" * 40
-        self.assertEqual(self.take(), (5, OLDER))
-        self.pins.clear()
-        for change in ({"conclusion": "failure"}, {"run_attempt": 2}, {"event": "pull_request"}, {"head_repository": None}):
-            good = self.runs[6]
-            self.runs[6] = {**good, **change}
-            self.assertEqual(self.take(), (5, OLDER), change)
-            self.runs[6] = good
-        self.before[OLD][0]["workflow_run"] = {"id": 6, "head_sha": SHA}
-        self.assertEqual(self.take(), (5, OLDER))
-        self.before[OLD][0]["workflow_run"] = None
-        self.assertEqual(self.take(), (5, OLDER))
-        with mock.patch.object(ci_core_reach, "COMMITS_BEFORE", 2):
-            self.assertIsNone(self.take())
 
     def test_never_takes_one_that_is_not_behind(self):
         self.artifacts.clear()
@@ -232,6 +187,22 @@ class CoreReachTest(unittest.TestCase):
                 self.assertEqual(ci_core_reach.main(["check", str(self.dest), str(out)]), 1, said)
         out.write_text(f"test sync::a ... ok\n{ok}\n")
         self.assertEqual(ci_core_reach.main(["check", str(self.dest), str(out)]), 0)
+
+    def test_join(self):
+        ok = "test result: ok. 2 passed; 0 failed\n"
+
+        def snap(*ids, **change):
+            return json.dumps({**GOOD, "packages": [{"stable_id": i} for i in ids], **change}).encode()
+
+        self.assertEqual(json.loads(ci_core_reach.join([(snap("a", "b"), ok), (snap("sync"), ok)])),
+                         {**GOOD, "packages": [{"stable_id": "a"}, {"stable_id": "b"}, {"stable_id": "sync"}]})
+        rerun = ok.replace("failed", "failed; 1 isolated rerun")
+        for parts in ([(snap("a"), rerun), (snap("sync"), ok)], [(snap("a"), ok), (snap("sync"), rerun)],
+                      [(snap("a"), ok), (snap("sync"), "")], [(snap("a"), ok), (snap("a", "sync"), ok)],
+                      [(snap("a"), ok), (snap("sync", hash_mode="other"), ok)],
+                      *([(snap("a"), ok), (raw, ok)] for raw in BAD), *([(raw, ok), (snap("sync"), ok)] for raw in BAD)):
+            with self.subTest(parts), self.assertRaises(ValueError):
+                ci_core_reach.join(parts)
 
 
 if __name__ == "__main__":

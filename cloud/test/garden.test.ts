@@ -208,9 +208,6 @@ test("Garden connect, finish, pending/denied/expired/initiator checks, disconnec
         scope: { kind: "workspace" },
         permissions: [{ action: "chat.create" }],
       },
-      { scope: { kind: "bucket", bucket_id: "bkt_read" }, permissions: [{ action: "drive.get" }] },
-      { scope: { kind: "bucket", bucket_id: "bkt_one", key: "report.pdf" }, permissions: [{ action: "drive.put" }] },
-      { scope: { kind: "bucket", bucket_id: "bkt_1", prefix: "monoid/" }, permissions: [{ action: "drive.get" }, { action: "drive.put" }] },
     ],
   };
   const finished = await owner("POST", `${root}/garden/finish`);
@@ -218,14 +215,13 @@ test("Garden connect, finish, pending/denied/expired/initiator checks, disconnec
   const summary = { origin: GARDEN, tenant_slug: "acme", handle: "monoid-bot", updated_at: h.now() };
   assert.deepEqual(await finished.json(), { garden: summary });
 
-  // Full station receives state frame with decrypted garden token and the bucket granted for writing; rig never receives garden.
+  // Full station receives state frame with decrypted garden token; rig never receives garden.
   const updatedFull = await full.readState();
   assert.deepEqual(updatedFull.garden, {
     origin: GARDEN,
     tenant_slug: "acme",
     handle: "monoid-bot",
     token: TOKEN_1,
-    bucket: { id: "bkt_1", prefix: "monoid/" },
   });
   assert.equal((await rig.readState()).garden, undefined);
 

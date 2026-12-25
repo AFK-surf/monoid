@@ -478,7 +478,7 @@ fn org_control_tool(w : World, call : StationTool, _home : Option[String], args 
               Ok(c) => field(c, "station")
               Err(_) => ""
             }
-            peer_preset_copy(p, own_station)
+            preset_copy_for(p, own_station, pid, fn(id : String) -> String { id })
           }
           None => return Err("unknown preset: " + preset)
         }

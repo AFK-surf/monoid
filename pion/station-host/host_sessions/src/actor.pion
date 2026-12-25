@@ -192,7 +192,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   schedule.notices = Some(notices)
   let fence_probe = JobFenceProbeTask::new()
   let jobs = open_jobs(w,data,port,db,schedule,notices,resolve_fence=Some(fn() -> Option[station_jobs::JobFence] { fence_probe.resolve(w,stop) }))
-  let comma_bridge = host_connects::CommaBridge::new()
+  let comma_bridge = host_connects::CommaBridge::new(data=data)
   let remoting = open_remoting(w,engine,data,assets,port,db,jobs,notices,plane,box,admin,copies,devices=match devices { Some(d) => Some(d.clone()); None => None },feedback=feedback_offered(w,data,app),connects=connects)
   // (the wakes of schedules the process before opened and never told: told now, each once)
   schedule_wakes_retold(db, jobs, notices)
@@ -225,6 +225,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   // Outer lifecycle scope: open the shell side lane and start `run_shell_side` + `ActorWatch` before `ready`.
   let side = host_runtime::CancelToken::new()
   let watch = ActorWatch::new()
+  let starting = StartSteps::new(watch)
   remoting.events.overviews.cost = watch.made
   remoting.events.overviews.source = fn() -> String { watch.source() }
   let mut startup_err : Option[String] = None
@@ -240,6 +241,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       None => ()
     }
     spawn(outer, fn() -> Unit { watch.run(w, data, version, stop, shutdown_started=shutdown_started) })
+    starting.to(SUB_START_OPEN)
     let (count,grace) = warm_policy(w,data)
     let rooms = RoomUses::new(pack_control=match upkeep { Some(u) => Some(u.pack_control); None => None })
     let group_bridge = host_connects::GroupBridge::new()
@@ -251,10 +253,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     report_starting_phase(w, control_fd, "sessions_open")
     match share { Some(sh) => owner.failover.team = sh.team_limits(); None => () }
     owner.failover.load_spent(db, owner.wall_ms(w))
+    starting.to(SUB_START_RECOVER)
     prepare_actor_startup(w, owner, data, connects, app=app)
     // (the kept sends' table made, the process before's file in it, what it keeps within its time read: before any member)
     match owner.once.recover(db, clock_now_ms(w)) { Some(e) => io_eprintln(w,e); None => () }
     reconcile_claimed_handover(db, handed)
+    starting.to(SUB_START_RUNNERS)
     report_starting_phase(w, control_fd, "sessions_recover")
     match take_up_left(w,db,owner,grace,handed.agents,runtimes=handed.runtimes,handed_turns=if handed.has_snapshot { Some(handed.turns) } else { None }) {
       Ok(_) => {
@@ -276,6 +280,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         return
       }
     }
+    starting.to(SUB_START_MCP)
     match owner.mcp { Some(m) => m.reconcile_startup(w, db, data); None => () }
     let _ = ready.send(true)
     // (what it starts for its agents in cgroup scopes of their own where config.json says so, read at each start:
@@ -292,9 +297,18 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     }
     let startup_stall = test_startup_stall_ms(w)
     if startup_stall > 0L { sleep_ms(w, startup_stall.to_int()) }
-    // (each home's transcripts in the one shared place, before a turn writes any: agenthome/module.ts)
-    link_transcripts(data,host_native::station_text(w, data + "/config.json").unwrap_or(""),fn(said : String) -> Unit { io_eprintln(w,said) })
-    let counter = UsageCounter::new(hourly=Some(owner.failover.hourly_calls)); let lengths = remoting.events.transcript_lengths(); let skills_sync = AgentSkillsSyncer::new()
+    starting.to(SUB_START_TRANSCRIPTS)
+    // (each profile's home, here and before a turn is taken up: a session goes on from the transcript its runtime finds
+    // through the link. The homes no profile names are many and nothing waits for them: a thread of their own)
+    let homes = host_upkeep::LinkedHomes::new()
+    let homes_config = host_native::station_text(w, data + "/config.json").unwrap_or("")
+    let homes_leaving = shutdown_started.unwrap_or(stop)
+    homes.link(data,homes_config,fn(said : String) -> Unit { io_eprintln(w,said) },stopped=fn() -> Bool { host_runtime::cancelled(homes_leaving) || host_runtime::cancelled(stop) })
+    spawn(outer, fn() -> Unit { host_upkeep::sessions_thread("left_homes", fn() -> Unit {
+      host_upkeep::link_left_homes(data,homes_config,fn() -> Bool { host_runtime::cancelled(homes_leaving) || host_runtime::cancelled(stop) },fn(said : String) -> Unit { io_eprintln(w,said) })
+    }) })
+    starting.to(SUB_START_ACCOUNTS)
+    let counter = UsageCounter::new(hourly=Some(owner.failover.hourly_calls)); let lengths = remoting.events.transcript_lengths(); let skills_sync = AgentSkillsSyncer::new(homes=homes)
     let traces_cfg = telemetry_traces_cfg(w, data)
     let traces_enabled = !(traces_cfg is Some(Bool(false)))
     let traces_tail = !(traces_cfg is Some(Bool(true)))
@@ -306,6 +320,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     )
     let trace_tx = TraceExportQueue::new(4)
     remoting.bind_traces(traces, trace_tx, fn() -> Int64 { clock_now_ms(w) })
+    if traces_enabled {
+      owner.failover.spans.bind(fn(payload : base_codec::Json) -> Unit { host_mesh::record_trace_payload(Some(traces), payload) }, fn() -> Int64 { clock_now_ms(w) })
+      engine.hooks.spans = Some(owner.failover.spans)
+    }
     let mcp_trace_done = host_http::TraceObserver::new(cap=256)
     let started = clock_now_ms(w)
     let waits = WaitPool::new(4,16,name="waits",assets=assets,on_empty_done=on_empty_done,leaving=shutdown_started.unwrap_or(stop))
@@ -462,6 +480,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           sleep_ms(w, join_stall.to_int())
         }) })
       }
+      starting.to(SUB_START_MODELS)
       start_actor_model_servers(w,s,db,jobs,owner,data,assets,box)
       let auto_resume_cut_off = handed.found || match launcher_handed_over { Some(flag) => flag.load() != 0; None => false }
       seed_handed_tools_unheard(owner,handed)
@@ -472,6 +491,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let crash_resume = !auto_resume_cut_off && prop(config_now(w,data),"resumeAfterCrash") is Bool(true)
       cmft_mcp_pool.start(w,s,None,spawner=Some((sessions_spawner,slot_cmft_mcp)))
       cmft_mcp_call_pool.start(w,s,None,spawner=Some((sessions_spawner,slot_cmft_mcp_call)))
+      starting.to(SUB_START_TURNS)
       // Merge durable pending `stop_turn` intents into `stop_requested` BEFORE `adopt_left_turns`
       // so handed-over/surviving runners are stopped through the canonical adopt path.
       // If schema/pending lookup fails, disable auto-resume and crash-resume (fail closed).
@@ -490,11 +510,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
       let turns_open = turns_left(db)
       adopt_left_turns(w,s,engine,db,owner,handed.turns,auto_resume_cut_off=eff_auto_resume,crash_resume=eff_crash_resume,stop_requested=merged_stop_requested,has_snapshot=handed.has_snapshot,switching=handed.switching,interrupt_pending=handed.interrupt_pending,afresh=handed.afresh,mid_waiting=handed.mid_waiting,compacting=handed.compacting,reopen=handed.reopen)
+      starting.to(SUB_START_WAITS)
       settle_and_restore_handed(db,owner,handed,owner.wall_ms(w),owner.mono_ms())
+      starting.to(SUB_START_INBOX)
       say_handover(w,db,owner,handed,turns_open)
       // Slots may already be free after a restart, with no future release to wake the queue.
       if owner.failover.cap_queue.len() > 0 { remoting.notified = true }
       replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
+      starting.to(SUB_START_WORKERS)
       if let Some(h) = connects { h.follow_permissions(w,s,remoting.desktop_helper,stop,overview_dirty,overview_person) }
       let _ = start_runner_copies(w,s,data,assets,station_sys::os_name() == "win32")
       // (first: it runs the `PeerForwards` both share, and does what there is more to do with their answers)
@@ -769,8 +792,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             let _ = try_compact_to_cap(w,s,engine,db,owner,key)
             match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
           }
-          if switched { switched_go_on(w,s,engine,db,owner,key,run.thread_id) }
-          if afreshed && rotated { afresh_go_on(w,s,engine,db,owner,key,run.thread_id) }
+          if switched { switched_go_on(w,s,engine,db,owner,key,run.thread_id,unread=words_unread(owner,key,run)) }
+          if afreshed && rotated { afresh_go_on(w,s,engine,db,owner,key,run.thread_id,unread=words_unread(owner,key,run)) }
         },on_finished=fn() -> Unit {
           let usage_gen = counter.changed_seq(key)
           comma_bridge.nudge_index(false)
@@ -815,6 +838,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let live = ActorLive::new()
       let live_pools = [waits, grants, decisions, connect_pool, comma_rpc_pool, cmft_mcp_pool, cmft_mcp_call_pool, hooks_pool, suggests]
       let mut seen_console_only = is_console_only_mode(owner.borrow.share)
+      starting.say(w)
       while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
         watch.at(STEP_ROUND)
         live.tell(actor_sizes(remoting, owner, live_pools))
@@ -984,7 +1008,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             auto_fired = true
             auto_timer.fire(db, jobs, owner, auto_days, now_tick, fn(c : host_runtime::CancelToken) -> Bool {
               enqueue_autoarchive_prep_with_cancel(db, c)
-            }, slack_days=slack_days)
+            }, slack_days=slack_days, keep=autoarchive_keep(w, data))
             (auto_timer.next_delay_ms, auto_timer.mem_wait_keys, auto_timer.mem_wait_overflow)
           } else {
             (None, [], false)
@@ -1006,7 +1030,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           remoting.events,
           dev_ev.drain(),
           on_rigs=if devices.is_some() { Some(fn(ws : String) -> Unit { rigs_refresh.mark_dirty(ws) }) } else { None },
-          on_phones=Some(fn(ws : String) -> Unit { remoting.tell_devices(ws) }),
+          on_phones=Some(fn(ws : String, phones : Array[base_codec::Json]) -> Unit { remoting.phones_told(ws, phones) }),
         )
         if devices.is_some() && rigs_refresh.has_dirty() {
           rigs_refresh.pump(owner.mono_ms(), waits, plane, box)
@@ -1374,7 +1398,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(HoldStopped(key,ch)) => handle_hold_stopped(db,jobs,owner,key,ch)
               Some(Moved(keys)) => {
                 garden_mark_moved_keys(garden_chat, keys)
-                handle_moved_keys(w,s,engine,db,data,connects,owner,admin,events,remoting,passwords,vault,profile_logins,machine_logins,keys,take_inbound,elevation=ops.elevation)
+                handle_moved_keys(w,s,engine,db,data,owner,remoting,passwords,vault,keys,take_inbound)
               }
               Some(MoveShown) => {
                 let keys = actor_handle_move_shown(match owner.moves { Some(m) => Some(m.shown); None => None }, remoting.events, publish)
@@ -1406,6 +1430,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 Ok(base_codec::Json::Arr(rows)) if rows.length() > 0 => told_rows(owner, rows)
                 _ => ()
               }
+              Some(AgentOpened(key)) => owner.failover.spans.opened(key)
+              Some(LetterWent(raw)) => letter_went(db, owner, data, raw, clock_now_ms(w))
               Some(SharesChanged(raw)) => actor_handle_shares_changed(w, db, data, owner, remoting, admin, raw)
               Some(ConnectsChanged) => { let _ = connects_reload.send(host_connects::ConnectsCtl::Reload) }
               Some(ConnectsDone(done)) => { directory_soon(moves); if connects_door.done(w,s,engine,db,owner,done,overview_for,connects_reload,publish,profiles.pending_overviews) { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } } }
@@ -1484,11 +1510,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(LeasePath(room_path,ch)) => { let _ = ch.send(lease_orphan_path(jobs,owner,room_path)) }
               Some(Release(key)) => handle_release(w,s,engine,db,jobs,owner,key,serving,connects,passwords,copies,devices=devices,remoting=Some(remoting))
               Some(ReleaseStopped(key)) => handle_release_stopped(w,s,engine,db,jobs,owner,key,serving,connects,passwords,copies,devices=devices,remoting=Some(remoting))
+              Some(AgentsClosing) => remoting.peer_calls.close()
               Some(Serving) => {
                 serving = true
                 set_legacy_edits_handover_ready(true)
                 release_active_read_index_handover(data + "/stillfail.db")
                 remoting.start(s)
+                lengths.reader.catch_up()
                 // (chats a connect here waited for that came before a stop cut short what was kept for them: delivered
                 // with the rest below)
                 let _ = arrived_awaited(db, data, awaited_here(db, data), take_inbound)
@@ -1961,7 +1989,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
               }
               Some(MachineLoginsRead) => {
-                match machine_logins { Some(ml) => if profiles.machine_logins_read(w,db,ml,machine_said,owner=Some(owner)) { remoting.events.overviews.accounts_changed(overview_now()) }; None => () }
+                match machine_logins { Some(ml) => if profiles.machine_logins_read(w,db,ml,machine_said,owner=Some(owner)) { remoting.events.overviews.accounts_changed_background(overview_now()) }; None => () }
                 take_logins()
               }
               Some(Profiled(done)) => {
@@ -2103,6 +2131,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 Ok(true) => remoting.notified=true
                 Ok(false) => ()
               }
+              Some(WordsOut(key,turn)) => match handle_words_out(db,owner,key,turn,clock_now_ms(w)) {
+                Err(err) => io_eprintln(w,err.message)
+                Ok(true) => remoting.notified=true
+                Ok(false) => ()
+              }
+              Some(TurnGone(key,turn)) => if turn_gone(owner,key,turn) { remoting.notified=true }
               Some(Read(key,turn)) => match handle_turn_read(db,owner,key,turn,at_ms=clock_now_ms(w)) {
                 Err(err) => io_eprintln(w,err.message)
                 Ok(true) => remoting.notified=true
@@ -2181,6 +2215,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // Flush coalesced transcript lengths before handover and before `remoting.close()` closes the shared store handle.
       watch.at_sub(SUB_STOP_LENGTHS_FLUSH)
       lengths.reader.drain_undelivered_into(lengths, db, owner.mono_ms()); lengths.flush(db, owner.mono_ms(), blocking=true, w=Some(w))
+      // (what it reads from here on nobody takes)
+      lengths.reader.stop_reads()
       let lengths_done = host_upkeep::stop_step(w, "sessions lengths", settled)
       // (the kept sends for the next process, once, as Node's: taking no more, before handover.json, before it holds the store)
       watch.at_sub(SUB_STOP_HANDOVER_ONCE)
@@ -2433,6 +2469,19 @@ fn actor_handle_ended_with(
     let _ = owner.clearing.remove(key)
   }
   let error = if afresh_said { None } else { error }
+  let fail_kind = if afresh_said { TurnFailKind::Other } else { fail_kind }
+  // (one stopped to go on by itself, at once on another run or afresh, or once its account's hour allows, that its Codex
+  // did not say it stopped may be at work still: given up on, what waits held, never two at work in one chat. The change
+  // stands for the turn that takes it up.)
+  let capped = match owner.failover.rate_cap_stops.get(key) { Some((t, _, _, _)) => t == turn; None => false }
+  let unheard = !is_compact && fail_kind is TurnFailKind::Unanswered && owner.stopping.get(key) == Some(turn) && owner.suspending.get(key) != Some(turn) && (afresh_end == "continue" || ((owner.switching.get(key) == Some(turn) || capped) && !owner.clearing.contains(key)))
+  if unheard {
+    let _ = owner.stopping.remove(key)
+    let _ = owner.switching.remove(key)
+    let _ = owner.clearing.remove(key)
+    if afresh_end == "continue" { afresh_pending_set(db, owner, key) }
+  }
+  let error = if unheard { Some(CODEX_STOP_UNHEARD) } else { error }
   // (one stopped as its chat was archived that had said it was done ends as it said: opener_notice.pion)
   let archived_done = !is_compact && owner.stopping.get(key) == Some(turn) && archived_after_done(db, key, turn)
   if archived_done { let _ = owner.stopping.remove(key) }
@@ -2579,7 +2628,7 @@ fn actor_handle_ended_with(
     return false
   }
   let kept = if error.is_none() { keep_ask(db, owner, key, run) } else { None }
-  match finish_with(w_opt, engine, db, key, turn, error, now_ms, lengths~, ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener=opener_of_end(owner, key, turn, kept.is_some()), remote_live=owner.remote_live, fail_kind=fail_kind, slack_live=slack_live, owner=Some(owner)) {
+  match finish_with(w_opt, engine, db, key, turn, error, now_ms, lengths~, ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener=opener_of_end(owner, key, turn, kept.is_some()), remote_live=owner.remote_live, fail_kind=fail_kind, slack_live=slack_live, owner=Some(owner), unread=words_unread(owner, key, run)) {
     Err(e) => match w_opt { Some(w) => io_eprintln(w, e); None => () }
     _ => ()
   }
@@ -2630,18 +2679,25 @@ fn apply_told_live_event(
 }
 
 fn runtime_changed(db : sql_db::Db, owner : TurnOwner, kind : String, installed : Bool, replaced : Bool) -> Array[String] {
-  let runtime = if kind == "qoder" || kind == "qodercn" { "acp" } else { kind }
+  // (Qoder's own are opened with each session's command: only what failed for want of it is tried again, updates.ts)
+  let qoder = kind == "qoder" || kind == "qodercn"
+  let runtime = if qoder { "acp" } else { kind }
+  // (a Codex app-server is its account's, drained above)
+  let reopens = runtime != "codex" && !qoder
   let cleared : Array[String] = []
   if runtime == "codex" && replaced { drain_codex_accounts(owner) }
   if !installed { return cleared }
   let keys = owner.failed_input.keys()
   for k in owner.warm.keys() {
-    if runtime != "codex" && !owner.failed_input.contains(k) && !owner.active.contains(k) { keys.push(k) }
+    if reopens && !owner.failed_input.contains(k) { keys.push(k) }
   }
+  for id in owner.left.keys() { let k = owner.left[id].key; if reopens && !keys.contains(k) { keys.push(k) } }
   for key in keys {
     if !(db.first("SELECT 1 FROM sessions WHERE key=?1 AND runtime=?2 AND archived_at IS NULL", [base_codec::json_str(key), base_codec::json_str(runtime)]) is Ok(Some(_))) { continue }
-    if runtime != "codex" && !owner.active.contains(key) { detach_warm_for_retry(owner, key) }
-    if owner.failed_input.contains(key) { owner.failed_drop(key); cleared.push(key) }
+    // (hub.ts `runtimeUpdated`: a process still running the old one ends now, one under a turn before its next)
+    if reopens { cmft_replace(owner, key) }
+    // (nor what is held with a turn given up on, perhaps at work still: a person's word alone lets it go)
+    if owner.failed_input.contains(key) && !held_unanswered(owner, key) { owner.failed_drop(key); cleared.push(key) }
   }
   sync_owner_read_procs(owner)
   cleared

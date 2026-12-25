@@ -553,7 +553,7 @@ pub fn connect_worker_fingerprint(data : String, cfg : LiveConnectConfig) -> Str
 }
 
 // What tells the sessions actor a pause it asked for is done (`Pause`).
-fn drained_event(kind : String, token : String) -> ConnectInboundEvent {
+pub fn drained_event(kind : String, token : String) -> ConnectInboundEvent {
   ConnectInboundEvent::{kind:kind,connect_id:token,workspace:"",surface:"",channel:"",thread_ts:"",message_ts:"",author:"",text:"",attachments:None,is_mention:false,bind_runtime:"",bind_profile:"",explicit_runtime: "", explicit_model: "", ack:None,files_json:"", quoted: "", from_bot: false, open_thread_id: "", message_position: "" }
 }
 

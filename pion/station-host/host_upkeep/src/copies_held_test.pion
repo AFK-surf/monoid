@@ -1,0 +1,192 @@
+import "base_codec"
+import "host_mesh"
+import "station_common"
+import "station_replica"
+import "station_sys"
+
+// Two copies' lists compared by name (copies_held.pion): the same verdict as going through the lists a name at a time,
+// in steps that grow with the lists' lengths added and not multiplied, and none that says "held" once told to stop.
+
+let CHT_GEN : String = "1-00000001"
+
+fn cht_batch(n : Int) -> String {
+  let digits = (10000000000L + n.to_int64()).to_string().slice(1, 11)
+  digits + "-" + digits + "-aaaaaaaa.ndjson.zst"
+}
+
+fn cht_names(n : Int) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<n { out.push(cht_batch(i)) }
+  out
+}
+
+fn cht_head(to : Int64, batches : Array[String], partial : Bool) -> station_replica::Head {
+  station_replica::Head::{ ..hrt_head(to, [("bbbbbbbb", 1L)]), batches: batches, partial: partial }
+}
+
+fn cht_held(gens : Array[station_replica::Holding], files : Array[String]) -> station_replica::Held {
+  station_replica::Held::{ gens: gens, files: files, has_unverified_head: false, unverified_gens: [] }
+}
+
+// The comparison as it was: each name looked for through the whole list.
+fn cht_unfinished_before(g : station_replica::Holding, theirs : station_replica::Held) -> Bool {
+  if g.batches.length() == 0 { return true }
+  let mut found : Option[station_replica::Holding] = None
+  for tg in theirs.gens { if tg.gen == g.gen { found = Some(tg); break } }
+  let tg = match found { Some(x) => x; None => return false }
+  let th = match tg.head { Some(h) if !h.partial => h; _ => return false }
+  for b in th.batches { if !tg.batches.contains(b) { return false } }
+  for b in g.batches { if !th.batches.contains(b) { return false } }
+  true
+}
+
+fn cht_held_before(mine : station_replica::Held, theirs : station_replica::Held) -> Bool {
+  if mine.has_unverified_head { return false }
+  for g in mine.gens {
+    let mh = match g.head { None => { if !cht_unfinished_before(g, theirs) { return false }; continue }; Some(h) => h }
+    let mut found : Option[station_replica::Holding] = None
+    for tg in theirs.gens { if tg.gen == g.gen { found = Some(tg); break } }
+    let tg = match found { Some(x) => x; None => return false }
+    for b in mh.batches { if !tg.batches.contains(b) { return false } }
+    let th = match tg.head { Some(h) => h; None => return false }
+    if th.to < mh.to || !is_subset_file_map(mh.light(), th.light()) || (th.partial && !mh.partial) { return false }
+    for b in th.batches { if !tg.batches.contains(b) { return false } }
+    if th.to > mh.to && !goes_on_from(th, mh) { return false }
+    if th.to > mh.to && th.transcript_manifest is Some(_) && inline_transcripts(th) is None { return false }
+    if th.to == mh.to {
+      if !station_replica::same_batches(mh.batches, th.batches) || !station_replica::same_file_map(mh.files, th.files) { return false }
+      match (inline_transcripts(mh), inline_transcripts(th)) {
+        (Some(a), Some(b)) => if !station_replica::is_subset_file_map(a, b) { return false }
+        _ => return false
+      }
+    }
+  }
+  for f in mine.files { if !theirs.files.contains(f) { return false } }
+  true
+}
+
+// `xs` as it is, or with one missing, one more, or one twice.
+fn cht_changed(xs : Array[String], next : (Int) -> Int) -> Array[String] {
+  let how = next(6)
+  if how == 0 && xs.length() > 0 {
+    let gone = next(xs.length())
+    let left : Array[String] = []
+    for i in 0..<xs.length() { if i != gone { left.push(xs[i]) } }
+    return left
+  }
+  let out = xs.copy()
+  match how {
+    1 => out.push(cht_batch(100 + next(5)))
+    2 => if out.length() > 0 { out.push(out[next(out.length())]) }
+    _ => ()
+  }
+  out
+}
+
+test "copies held: the same verdict as a name at a time, one missing, one more or one twice" {
+  let state = [20261225L]
+  let next = fn(n : Int) -> Int {
+    state[0] = (state[0] * 48271L) % 2147483647L
+    (state[0] % n.to_int64()).to_int()
+  }
+  let mut held = 0
+  let mut unheld = 0
+  let mut covered = 0
+  let mut uncovered = 0
+  for round in 0..<6000 {
+    let said = "round " + round.to_string()
+    let names = cht_names(next(5))
+    let mh = cht_head(5L, cht_changed(names, next), next(8) == 0)
+    let th = cht_head(if next(3) == 0 { 6L } else { 5L }, if next(2) == 0 { mh.batches.copy() } else { cht_changed(names, next) }, next(8) == 0)
+    let files = cht_names(next(5))
+    let mine_gen = station_replica::Holding::{ gen: CHT_GEN, head: if next(4) == 0 { None } else { Some(mh) }, batches: cht_changed(mh.batches, next) }
+    let their_gen = station_replica::Holding::{ gen: CHT_GEN, head: if next(9) == 0 { None } else { Some(th) }, batches: cht_changed(th.batches, next) }
+    let mine = cht_held([mine_gen], cht_changed(files, next))
+    // (none of the generation there, and one of its name a second time: the first is the one compared)
+    let twice = station_replica::Holding::{ gen: CHT_GEN, head: Some(mh), batches: mh.batches.copy() }
+    let theirs = cht_held(match next(9) { 0 => []; 1 => [their_gen, twice]; _ => [their_gen] }, cht_changed(files, next))
+    let was = cht_held_before(mine, theirs)
+    debug_assert(holds_all_kept(mine, theirs) == was, said + ": held was " + was.to_string())
+    if was { held += 1 } else { unheld += 1 }
+    let was_covered = cht_unfinished_before(mine_gen, theirs)
+    debug_assert(unfinished_gen_covered(mine_gen, Comparing::new().held(theirs)) == was_covered, said + ": covered was " + was_covered.to_string())
+    if was_covered { covered += 1 } else { uncovered += 1 }
+    let lacks : Array[String] = []
+    for f in mine.files { if !theirs.files.contains(f) { lacks.push(f) } }
+    let by = Comparing::new()
+    debug_assert(by.lacking(mine.files, by.names(theirs.files)) == lacks, said + ": what is lacking there")
+    let mut whole = true
+    for b in th.batches { if !their_gen.batches.contains(b) { whole = false } }
+    debug_assert(Comparing::new().whole(th, their_gen) == whole, said + ": whole was " + whole.to_string())
+  }
+  debug_assert(held > 300 && unheld > 300 && covered > 300 && uncovered > 300, "each verdict met: " + held.to_string() + " " + unheld.to_string() + " " + covered.to_string() + " " + uncovered.to_string())
+}
+
+test "copies held: lists of a hundred thousand names are compared in steps of their lengths added" {
+  let n = 100000
+  let names = cht_names(n)
+  let back : Array[String] = []
+  for i in 0..<n { back.push(names[n - 1 - i]) }
+  let head = cht_head(5L, names, false)
+  let mine = cht_held([station_replica::Holding::{ gen: CHT_GEN, head: Some(head), batches: names }], names)
+  let theirs = cht_held([station_replica::Holding::{ gen: CHT_GEN, head: Some(head), batches: back }], back)
+  let by = Comparing::new()
+  debug_assert(holds_all_kept_with(mine, by.held(theirs), inline_transcripts, inline_transcripts, by=by), "held")
+  // (there: its batches and files put by name; looked up: both heads' batches, and the files)
+  debug_assert(by.steps == 5 * n, "steps: " + by.steps.to_string())
+}
+
+test "copies held: told to stop at any look, nothing is said to be held" {
+  let names = cht_names(COMPARE_STEPS + 8)
+  let head = cht_head(5L, names, false)
+  let mine = cht_held([station_replica::Holding::{ gen: CHT_GEN, head: Some(head), batches: names }], names)
+  // whether held where the stop is seen at look `at`, and how many looks there were
+  let run = fn(at : Int) -> (Bool, Int) {
+    let looks = [0]
+    let by = Comparing::new(stopped=fn() -> Bool { looks[0] = looks[0] + 1; looks[0] >= at })
+    (holds_all_kept_with(mine, by.held(mine), inline_transcripts, inline_transcripts, by=by), looks[0])
+  }
+  let (whole, looks) = run(1000000)
+  debug_assert(whole && looks > 5, "held with no stop, looks: " + looks.to_string())
+  for at in 1..<(looks + 1) {
+    let (held, looked) = run(at)
+    debug_assert(!held, "held though stopped at look " + at.to_string())
+    debug_assert(looked == at, "gone on after look " + at.to_string() + ": " + looked.to_string())
+  }
+}
+
+test "copies stop: a handover's comparison cut short keeps the copy here, sends nothing more, and is no failed try" (w : World) {
+  station_sys::set_world(w)
+  let ws = "wshome"
+  let a = hlt_id(0)
+  let c = hlt_id(1)
+  let ids = hlt_pick(2, fn(xs : Array[String]) -> Bool { !station_common::str_array_contains(keepers_for_origin(ws, a, [a, c, xs[0], xs[1]]), c) && !station_common::str_array_contains(keepers_for_origin(ws, a, [a, c, xs[0], xs[1]]), a) })
+  let (parent, base) = hlt_dir("stop-compare")
+  debug_assert(station_sys::mkdir_p(base + "/c"), "mkdir")
+  let c_root = kept_root(base + "/c")
+  hlt_keep(c_root, ws, a)
+  let roots : Map[String, String] = Map::new()
+  let online : Map[String, Bool] = Map::new()
+  // (both hold it whole already: the comparison alone is between this and the copy here let go)
+  for p in ids { hlt_keep(kept_root(base + "/" + p), ws, a); roots.set(p, kept_root(base + "/" + p)); online.set(p, true) }
+  let cp = rsc_make_copies(base + "/c", c, ws, [a, c, ids[0], ids[1]])
+  let mesh = rsc_mesh_ask(roots, online, [0])
+  let held = [0]
+  let sent = [0]
+  let ask = fn(w2 : String, p2 : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    if jstr(r, "method") != "replica.held" { sent[0] = sent[0] + 1 }
+    let got = mesh(w2, p2, r, b)
+    // (told to stop as the last keeper says what it holds: its lists are compared after that)
+    if jstr(r, "method") == "replica.held" { held[0] = held[0] + 1; if held[0] == 2 { cp.stop.store(1) } }
+    got
+  }
+  debug_assert(!cp.run_hand_over_on(ask, fn() -> Int64 { 100000L }), "a failed try, due again")
+  debug_assert(held[0] == 2 && sent[0] == 0, "asked on: " + held[0].to_string() + " " + sent[0].to_string())
+  debug_assert(hlt_kept(c_root, ws, a), "the copy let go of on a comparison cut short")
+  debug_assert(cp.hand_backoff.length() == 0, "a stop kept as a failed try")
+  cp.stop.store(0)
+  held[0] = 10
+  debug_assert(!cp.run_hand_over_on(ask, fn() -> Int64 { 200000L }), "handed over")
+  debug_assert(!hlt_kept(c_root, ws, a), "let go once both hold it")
+  let _ = remove_tree_under_root(parent, base)
+}

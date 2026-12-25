@@ -20,6 +20,10 @@
 - What asks the Helper to run a program is checked by its connection's audit token, never by its token file or its path:
   only a Mac app this team signed starts QCC, and only a SkydiveHost this team signed is started. Every user process can
   read the token, and what the Helper starts has its grants.
+- A served connection is ended and closed by its `Channel` alone (`end`, `close`), never by its descriptor: another
+  thread may still hold the channel, and the number is soon another connection's.
 - Its identifier, team and entitlements are the same whoever signs it (`.github/sign-station.sh`,
   `pion/app/scripts/mac-app.sh`): another requirement is another program to macOS, and every grant is asked again.
+- `control` is input that reaches every app. From macOS 27.3 a person may allow it for chosen apps alone, and
+  `AXIsProcessTrusted` says yes to that too: ask `Control.now()` only, and say the narrower one as `controlChosen`.
 - Nothing asks macOS for a grant unless a person asked for what needs it (a press in the app, a view opened).

@@ -438,7 +438,7 @@ jobs:
             echo "py_sharded=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Classify whether test_ci_mq_artifact, test_ci_core_reach and test_ci_mac_reuse need to run
+      - name: Classify whether test_ci_mq_artifact, test_ci_core_reach, test_ci_core_tests and test_ci_mac_reuse need to run
         id: py-git-mq
         run: |
           if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ] && [ "${GITHUB_EVENT_NAME:-}" != "merge_group" ]; then
@@ -458,6 +458,8 @@ jobs:
               "pion/app/scripts/test_ci_mq_artifact.py",
               "pion/app/scripts/ci_core_reach.py",
               "pion/app/scripts/test_ci_core_reach.py",
+              "pion/app/scripts/ci_core_tests.py",
+              "pion/app/scripts/test_ci_core_tests.py",
               "pion/app/scripts/ci_mac_reuse.py",
               "pion/app/scripts/test_ci_mac_reuse.py",
               "pion/app/scripts/ci_plan_pion_ui.py",
@@ -1200,7 +1202,7 @@ jobs:
                 (
                   set -euo pipefail
                   t="$(date +%s)"
-                  nice -n 10 python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py pion/app/scripts/test_ci_core_reach.py pion/app/scripts/test_ci_mac_reuse.py > "$rtmp/py_git_mq.log" 2>&1
+                  nice -n 10 python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py pion/app/scripts/test_ci_core_reach.py pion/app/scripts/test_ci_core_tests.py pion/app/scripts/test_ci_mac_reuse.py > "$rtmp/py_git_mq.log" 2>&1
                   echo "py_git_mq: $(( $(date +%s) - t ))s" > "$rtmp/t_py_git_mq.txt"
                 ) &
                 PID_PY=$!
@@ -7279,7 +7281,6 @@ jobs:
                 echo "The merge queue passed these tests: building them for the CAS, running none"
                 cp "$queue_in" "$reach_out"
                 test_args+=(--no-run)
-                : > "$RUNNER_TEMP/queue-reach-kept"
                 : > "$RUNNER_TEMP/cas-affected-used"
               else
                 if [ -s "$reach_in" ]; then
@@ -7302,7 +7303,7 @@ jobs:
             # Keep glibc from repeatedly shrinking and growing the heap between tests. Each cycle
             # calls brk and incurs minor page faults when the next test writes to the pages again.
             time GLIBC_TUNABLES=glibc.malloc.top_pad=2097152:glibc.malloc.trim_threshold=8388608:glibc.malloc.mmap_threshold=8388608 \
-              "$PIONC" test "${test_args[@]}" pion/client-core | tee "$RUNNER_TEMP/client-core-said.txt"
+              python3 -B "$GITHUB_WORKSPACE/pion/app/scripts/ci_core_tests.py" "${test_args[@]}" pion/client-core
           ) &
           PID_CORE=$!
           RC=0
@@ -7326,7 +7327,7 @@ jobs:
           # (later runs can do without this snapshot: no upload begins with the job's time nearly gone, nor of one that
           # holds as passed a test that passed only when run again by itself)
           if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ "$RC" -eq 0 ] && [ $((JOB_END - T2)) -ge 8 ] &&
-            python3 -B pion/app/scripts/ci_core_reach.py check "$RUNNER_TEMP/client-core-reach.json" "$RUNNER_TEMP/client-core-said.txt"; then
+            [ -s "$RUNNER_TEMP/client-core-reach.json" ]; then
             echo "keep_reach=true" >> "$GITHUB_OUTPUT"
           fi
           [ "$RC" -eq 0 ] && [ "$RC_FMT" -eq 0 ] && [ "$RC_NATIVE" -eq 0 ]
@@ -7430,10 +7431,8 @@ jobs:
             echo "ok=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # (the queue's own was checked as it was kept, and this run then ran no test)
-          said=("$RUNNER_TEMP/client-core-said.txt")
-          [ ! -f "$RUNNER_TEMP/queue-reach-kept" ] || said=()
-          python3 -B pion/app/scripts/ci_core_reach.py check "$reach_out" "${said[@]}" || { echo "::warning title=client-core reach snapshot invalid::skipping reach cache save"; echo "ok=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          # (made only where no test passed by its rerun alone, here as in the queue: ci_core_tests.py)
+          python3 -B pion/app/scripts/ci_core_reach.py check "$reach_out" || { echo "::warning title=client-core reach snapshot invalid::skipping reach cache save"; echo "ok=false" >> "$GITHUB_OUTPUT"; exit 0; }
           reach_dir="$HOME/.cache/pion-reach/client-core-linux-x64"
           rm -rf "$reach_dir" && mkdir -p "$reach_dir"
           mv "$reach_out" "$reach_dir/reach.json"

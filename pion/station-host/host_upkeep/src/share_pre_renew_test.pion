@@ -71,7 +71,7 @@ fn pr_world(rt : String, expires : Int64, tag : String) -> PrWorld {
   let a = mesh.add_station(PR_A, "w", profs, false, "pr-" + tag)
   let b = mesh.add_station(PR_B, "w", "[]", false, "pr-" + tag)
   let renew_q : Channel[String] = Channel::new(16)
-  a.sharing.sessions = Some((renew_q, Channel::new(4), 0L))
+  a.sharing.sessions = Some((renew_q, 0L))
   let home = a.data + "/homes/p1"
   pr_write(rt, home, "tok-1", expires)
   debug_assert(a.sharing.share_profile(None, "p1", "{\"on\":true,\"allow\":null}", "lin@example.com").status == 200, "share p1")

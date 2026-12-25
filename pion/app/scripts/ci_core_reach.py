@@ -15,7 +15,6 @@ the snapshot as its own.
 """
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import os
@@ -35,9 +34,6 @@ NAME = "client-core-reach-"
 TAKE_SECONDS = 12.0
 MAX_BYTES = 64 << 20
 COMMITS = 50
-# How many commits are asked for a snapshot of the name used before (NAME and the commit, which says no compiler). Only
-# while no snapshot of the name used now is kept: drop this and `_named_before` once the queue has left its first.
-COMMITS_BEFORE = 12
 
 
 def check(raw: bytes) -> None:
@@ -56,6 +52,25 @@ def check_said(said: str) -> None:
     results = [line for line in said.splitlines() if line.startswith("test result: ")]
     if len(results) != 1 or not re.fullmatch(r"test result: ok\. [0-9]+ passed; 0 failed", results[0]):
         raise ValueError(f"not one result with every test passed the first time: {results}")
+
+
+def join(parts: list[tuple[bytes, str]]) -> bytes:
+    """The one snapshot of several `pionc test` runs, each of other packages of one workspace: `parts` is each run's
+    snapshot and what it said. It holds what one run of all the packages would have written."""
+    snaps = []
+    for raw, said in parts:
+        check(raw)
+        check_said(said)
+        snaps.append(json.loads(raw))
+    whole = {k: v for k, v in snaps[0].items() if k != "packages"}
+    packages: dict[str, dict] = {}
+    for snap in snaps:
+        if {k: v for k, v in snap.items() if k != "packages"} != whole:
+            raise ValueError("the snapshots are not of one kind")
+        for package in snap["packages"]:
+            if packages.setdefault(package["stable_id"], package) is not package:
+                raise ValueError(f"two snapshots hold {package['stable_id']}")
+    return json.dumps({**whole, "packages": list(packages.values())}, ensure_ascii=False, separators=(",", ":")).encode()
 
 
 def _snapshot(archive: Path, digest: str) -> bytes:
@@ -81,17 +96,6 @@ def _is_queue_run(run: dict, repo: str, sha: str) -> bool:
             and (run["head_repository"] or {}).get("full_name") == repo)
 
 
-def _named_before(repo: str, sha: str, pin: str, token: str, api: str, deadline: float, get) -> list[dict]:
-    """The snapshots of `sha` under the name used before, where `sha` has this compiler."""
-    listed = get(api, f"/repos/{repo}/actions/artifacts?name={NAME}{sha}&per_page=100", token, deadline)
-    found = [a for a in listed["artifacts"] if a["name"] == NAME + sha and a["expired"] is False
-             and (a["workflow_run"] or {}).get("head_sha") == sha]
-    if not found:
-        return []
-    kept = get(api, f"/repos/{repo}/contents/pion/app/TOOLCHAIN?ref={sha}", token, deadline)
-    return found if base64.b64decode(kept["content"]).decode().strip() == pin else []
-
-
 def take(dest: Path, repo: str, sha: str, pin: str, token: str, api: str, *,
          get=mq._gh_json, download=mq._gh_download) -> tuple[int, str] | None:
     """Return the run whose snapshot is now at `dest`, and its commit: `sha`, or the nearest behind it."""
@@ -108,10 +112,7 @@ def take(dest: Path, repo: str, sha: str, pin: str, token: str, api: str, *,
     at: str | None = sha
     while at in behind:
         commits.append(at)
-        found = of.get(at, [])
-        if not of and len(commits) <= COMMITS_BEFORE:
-            found = _named_before(repo, at, pin, token, api, deadline, get)
-        for artifact in found:
+        for artifact in of.get(at, ()):
             run = get(api, f"/repos/{repo}/actions/runs/{int(artifact['workflow_run']['id'])}", token, deadline)
             if not _is_queue_run(run, repo, at):
                 continue

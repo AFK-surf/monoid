@@ -129,6 +129,16 @@ impl Runner {
         names
     }
 
+    /// Does `what` while the runner stands still: it finds all of it at once as it goes on.
+    fn held<T>(&self, what: impl FnOnce() -> T) -> T {
+        let pid = self.pid("runner").to_string();
+        let ask = |flag: &str| assert_eq!(runner_command().args([flag, &pid]).status().unwrap().code(), Some(0), "{flag}");
+        ask("--suspend");
+        let done = what();
+        ask("--resume");
+        done
+    }
+
     fn exited(&mut self) -> i32 {
         self.child.as_mut().unwrap().wait().unwrap().code().unwrap_or(-1)
     }
@@ -314,6 +324,39 @@ fn a_second_connection_attaching_resumes_from_the_ack() {
     let ([out, _], exit) = third.until_exit([5, 0]);
     assert_eq!(out, b"two\r\n");
     assert_eq!(exit["code"], 0);
+}
+
+#[test]
+fn what_a_connection_had_sent_is_done_before_the_next_one_is_heard() {
+    // The one before is closed as the next one comes, or still open.
+    for closed in [true, false] {
+        let runner = Runner::start(&format!("late-{closed}"), "echo one& set /p x=& call echo got %x%& set /p y=& call echo got %y%");
+        let mut old = runner.connect();
+        old.send(json!({"op": "attach"}));
+        let (mut at, mut got) = ([0, 0], [vec![], vec![]]);
+        old.read_until(&mut at, &mut got, 0, 5);
+        old.handled();
+        let (mut new, old) = runner.held(|| {
+            old.send(json!({"op": "ack", "out": 5, "err": 0, "keep": 2}));
+            old.write(b"go\r\n");
+            // Asked by the connection for itself: the next one hears nothing of it.
+            old.send(json!({"op": "nothing"}));
+            old.send(json!({"op": "attach"}));
+            // Not whole: its line has no end.
+            old.writer.write_all(format!("{}", json!({"op": "write", "data": B64.encode("half\r\n")})).as_bytes()).unwrap();
+            (runner.connect(), (!closed).then_some(old))
+        });
+        new.send(json!({"op": "attach"}));
+        let mut line = String::new();
+        new.reader.read_line(&mut line).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), json!({"op": "attached", "out": 5, "err": 0, "keep": 2}), "closed: {closed}");
+        new.write(b"more\r\n");
+        // Each input once and in order, the half one never.
+        let ([out, _], exit) = new.until_exit([5, 0]);
+        assert_eq!(String::from_utf8(out).unwrap(), "got go\r\ngot more\r\n", "closed: {closed}");
+        assert_eq!(exit["code"], 0);
+        drop(old);
+    }
 }
 
 #[test]

@@ -12,7 +12,9 @@
 //
 // Each connection to the socket is one request: a JSON line `{token, op, …}`, the token the station gave it at start.
 //   hello               → {ok, v: 1, pid, app, version, capabilities: ["screen", "files", "simulator", "ui", "resolution", "encode", "curtain", "qcc"]}
-//   status              → {capture, control, microphone, display, responsible, files, live: {capture, control}, asking, asked}:
+//   status              → {capture, control, controlChosen, microphone, display, responsible, files, live: {capture,
+//                         control}, asking, asked}: `control` whether input reaches every app, `controlChosen` whether
+//                         only those a person chose (Control.swift; `control` is then false);
 //                         `live` what this very process may do (macOS gives a running process a new grant only once it
 //                         starts again); `files` the folder grants (Files.swift); `asked` what the window shows
 //   permissions.show    {words, grants?, paths?}: the window that asks for the grants (Permissions.swift; `grants` the

@@ -270,7 +270,7 @@ fn adopt_cut_off_turns_with(
 }
 
 fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> (String, Option[PendingInput]) {
-  let mut words = station_drivers::RESUME_AFTER_RESTART
+  let mut words = cut_off_words(db, key)
   let mut pending_input : Option[PendingInput] = None
   match pending_batches(db, owner.notices, bots=owner.connect_bots, data=owner.data, people=owner.people) {
     Ok(batches) => {
@@ -491,9 +491,10 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   }
   let expires = match (kind, lease) { (station_drivers::RuntimeKind::Claude, Some(l)) => l.expires_at_ms; _ => None }
   let slot = WarmRunner::{ id: id, stamp: turn, signature: "", box: slot_box, stop: host_runtime::CancelToken::child(owner.runners_stop), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: -1L, holding_background: false, no_local_tools: false, lease: lease }
+  owner.failover.spans.opening(key, turn, text_column(on, "runtime"), text_column(on, "model"), "recover")
   let link = match runner_linked(w, socket, pid, slot.stop) {
     Ok(l) => l
-    Err(why) => { slot.box.release(w); return Err(why) }
+    Err(why) => { owner.failover.spans.open_failed(key, "rpc"); slot.box.release(w); return Err(why) }
   }
   let made : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let steer = match made {
@@ -519,6 +520,8 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   owner.warm_put(key, slot)
   // (Claude Code and ACP runtimes cancel a turn via their dedicated turn token, keeping the warm process alive)
   owner.failover.tools.note_warm_process_opened(key, text_column(on, "runtime"), true)
+  owner.failover.spans.opened(key)
+  if !compact { turn_span_started(db, owner, key, turn, text_column(on, "runtime"), text_column(on, "model")) }
   let adopted_steerable = is_steerable_runtime(kind, text_column(on, "runtime"), compact) && !(kind is Claude && claude_tui_runner(runners, id)) && (!(kind is Vibe) || is_bridged_vibe_runner(runners, id))
   let (adopted_pending, adopted_direct_ack, adopted_unread, adopted_unread_marks) = if kind is Vibe {
     restore_vibe_handover_refs(said_json, turn)
