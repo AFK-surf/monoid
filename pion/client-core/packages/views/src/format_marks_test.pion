@@ -153,6 +153,7 @@ test "project_chats: pinned=false in raw JSON is never bucketed into 已固定" 
     icon: None,
     online: false,
     updating: false,
+    late: false,
     offline_text: Some("Tokyo Studio 离线"),
     reconnecting_text: None,
     running: 0,
@@ -345,7 +346,7 @@ test "project_chats: a chat silenced says so on its row, one heard carries nothi
   }
   let st = StationBrief::{
     address: "ws/st-1", id: "st-1", name: "Tokyo Studio", emoji: None, icon: None,
-    online: true, updating: false, offline_text: None, reconnecting_text: None, running: 0,
+    online: true, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0,
   }
   let view = match project_chats(db, "ws", [st], now, RowsMemo::new(), ViewerMarks::new("alice@still.fail"), tz_offset_ms=540L * 60000L, lang="zh") {
     sql::SqlResult::Ok(v) => v
@@ -377,6 +378,7 @@ test "Red-Team Gate #8: RowsMemo refreshes title-only chat JSON update without l
     icon: None,
     online: true,
     updating: false,
+    late: false,
     offline_text: None,
     reconnecting_text: None,
     running: 0,
@@ -469,11 +471,11 @@ test "Red-Team Gate #9: dual-workspace isolation in RowsMemo and project_workspa
   let marks = ViewerMarks::new("alice@still.fail")
   let st_a = StationBrief::{
     address: "ws-a/st-a", id: "st-a", name: "Station A", emoji: None, icon: None,
-    online: true, updating: false, offline_text: None, reconnecting_text: None, running: 0,
+    online: true, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0,
   }
   let st_b = StationBrief::{
     address: "ws-b/st-b", id: "st-b", name: "Station B", emoji: None, icon: None,
-    online: true, updating: false, offline_text: None, reconnecting_text: None, running: 0,
+    online: true, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0,
   }
   let va = match project_chats(db, "ws-a", [st_a], now, memo, marks, lang="zh") {
     sql::SqlResult::Ok(v) => v
@@ -560,6 +562,7 @@ test "Hermes SQL unread=1 column wins when chat.json omits unread (chats + works
     icon: None,
     online: true,
     updating: false,
+    late: false,
     offline_text: None,
     reconnecting_text: None,
     running: 0,

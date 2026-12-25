@@ -336,6 +336,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.status_reset()
   self.clear_client_spans()
   self.client_reports.cancel_station_traces()
+  self.client_reports.downs.clear()
   self.status_downs.clear()
   self.status_db_notes.clear()
   self.notices_clear_account()

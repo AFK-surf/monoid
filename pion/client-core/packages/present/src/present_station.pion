@@ -717,6 +717,9 @@ pub fn station_problems(
     if updating {
       return ps_problem("updating", "amber", i18n::tr(c.lang, "core-views.station.updating_back"))
     }
+    if cause == Some("update_late") {
+      return ps_problem("away", "red", i18n::tr(c.lang, "core-views.station.update_late_check"))
+    }
     if cause == Some("network") {
       return ps_problem("away", "red", i18n::tr(c.lang, "core-views.station.away_network", args=name))
     }

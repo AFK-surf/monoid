@@ -228,6 +228,15 @@ fn b6e3_fl_station(station : String, calls : Array[base_codec::Json]) -> FleetSt
   }
 }
 
+/// The fleet as it is sent.
+fn b6e3_fl_said(v : core_bus::TypedFleetView) -> base_codec::Json {
+  b6e3_pm_parse(core_bus::view_text(core_bus::TypedView::Fleet(v)).1)
+}
+
+fn b6e3_fl_spent(profiles : Array[base_codec::Json], stations : Array[FleetStation], days : Array[String], lang : String) -> Array[base_codec::Json] {
+  cj_arr(b6e3_fl_said(core_bus::TypedFleetView::{ ..fleet_view([], [], None), spent: core_bus::Rows::of(spent_of(profiles, stations, days, lang)) }), "spent")
+}
+
 test "b6e3 fleet: spent_of deduplicates cross-station accounts, handles unpriced/unknown/5+ models, and breaks ties by kind" {
   // Test 1: cross-station account counted once, unpriced `≥$1.50`, `未知模型`, shares `[0.784, 0.196, 0.02]`
   let profiles = [
@@ -238,7 +247,7 @@ test "b6e3 fleet: spent_of deduplicates cross-station accounts, handles unpriced
     b6e3_fl_account("claude-z", "claude", [("w/a", "p9")]),
   ]
   let days7 = ["2026-10-20", "2026-10-21", "2026-10-22", "2026-10-23", "2026-10-24", "2026-10-25", "2026-10-26"]
-  let spent = spent_of(
+  let spent = b6e3_fl_spent(
     profiles,
     [
       b6e3_fl_station("w/a", [
@@ -283,13 +292,13 @@ test "b6e3 fleet: spent_of deduplicates cross-station accounts, handles unpriced
     b6e3_fl_call("d", "c", 100, 0, Some(1.0), model=Some("claude-haiku-4-5")),
     b6e3_fl_call("d", "c", 50, 0, None, model=Some("claude-fable-5-1")),
   ]
-  let sp4 = cj_arr(spent_of(prof_c, [b6e3_fl_station("s", four)], ["d"], "zh")[0], "models")
+  let sp4 = cj_arr(b6e3_fl_spent(prof_c, [b6e3_fl_station("s", four)], ["d"], "zh")[0], "models")
   b6e3_pm_must(sp4.length() == 4 && b6e3_pm_str(sp4[0], "name") == "Opus 5.5" && b6e3_pm_str(sp4[3], "name") == "Fable 5.1" && b6e3_pm_str(sp4[3], "lineText") == "50", "4 models individual + unpriced")
   let five = [
     four[0], four[1], four[2], four[3],
     b6e3_fl_call("d", "c", 20, 0, Some(1.0), model=Some("claude-opus-4-7")),
   ]
-  let sp5 = cj_arr(spent_of(prof_c, [b6e3_fl_station("s", five)], ["d"], "zh")[0], "models")
+  let sp5 = cj_arr(b6e3_fl_spent(prof_c, [b6e3_fl_station("s", five)], ["d"], "zh")[0], "models")
   b6e3_pm_must(sp5.length() == 4 && b6e3_pm_str(sp5[3], "name") == "其他 2 个模型" && b6e3_pm_str(sp5[3], "lineText") == "70 · ≥$1.00", "5 models grouped")
 
   // Test 3: kind tie-break order `["chatgpt", "grok", "kimi", "claude"]` regardless of input order
@@ -307,7 +316,7 @@ test "b6e3 fleet: spent_of deduplicates cross-station accounts, handles unpriced
   ]
   let c_rev = [c_fwd[3], c_fwd[2], c_fwd[1], c_fwd[0]]
   for inp in [c_fwd, c_rev] {
-    let kt = spent_of(prof_ties, [b6e3_fl_station("s", inp)], ["d"], "zh")
+    let kt = b6e3_fl_spent(prof_ties, [b6e3_fl_station("s", inp)], ["d"], "zh")
     b6e3_pm_must(b6e3_pm_str(kt[0], "kind") == "chatgpt" && b6e3_pm_str(kt[1], "kind") == "grok" && b6e3_pm_str(kt[2], "kind") == "kimi" && b6e3_pm_str(kt[3], "kind") == "claude", "kind tie-break")
   }
 }
@@ -388,7 +397,7 @@ test "b6e3 fleet: fleet_view aggregates running chats, today devices, archived c
       ],
     },
   ]
-  let v = fleet_view(stations, [b6e3_fl_account("claude-a", "claude", [("w/h", "p1")])], Some(b6e3_fl_usage(usage)), now_ms=now_ms, offset_min=0, lang="zh")
+  let v = b6e3_fl_said(fleet_view(stations, [b6e3_fl_account("claude-a", "claude", [("w/h", "p1")])], Some(b6e3_fl_usage(usage)), now_ms=now_ms, offset_min=0, lang="zh"))
   b6e3_pm_must(b6e3_pm_int(v, "chats") == 4 && b6e3_pm_str(v, "chatsText") == "4 个对话正在运行", "chats=4: " + b6e3_pm_str(v, "chatsText"))
   b6e3_pm_must(b6e3_pm_int(v, "devices") == 6 && b6e3_pm_str(v, "where") == "今天用了 6 台设备", "devices=6: " + b6e3_pm_str(v, "where"))
   b6e3_pm_must(b6e3_pm_str(v, "at") == "10月26日 04:12", "at: " + b6e3_pm_str(v, "at"))
@@ -403,12 +412,12 @@ test "b6e3 fleet: fleet_view aggregates running chats, today devices, archived c
   extra.jobs.push(mk_task("a:s-7", "\"state\":\"running\""))
   extra.jobs.push(mk_task("a:s-7", "\"state\":\"running\""))
   extra.jobs.push(mk_task("b:s-7", "\"state\":\"running\""))
-  let union = fleet_view([stations[0], stations[0], stations[1], extra], [], None, now_ms=now_ms, offset_min=0, lang="zh")
+  let union = b6e3_fl_said(fleet_view([stations[0], stations[0], stations[1], extra], [], None, now_ms=now_ms, offset_min=0, lang="zh"))
   b6e3_pm_must(b6e3_pm_int(union, "chats") == 6 && b6e3_pm_int(union, "devices") == 3, "one id per home, including fallback sessions")
-  let null_u = fleet_view([], [], None, now_ms=now_ms, offset_min=0, lang="zh")
-  b6e3_pm_must(cj_get(null_u, "today").is_none() && cj_get(null_u, "week").is_none(), "null usage omits today/week")
-  let empty_u = fleet_view([], [], Some(b6e3_fl_usage(cj_with(usage, "empty", base_codec::json_bool(true)))), now_ms=now_ms, offset_min=0, lang="zh")
-  b6e3_pm_must(cj_get(empty_u, "today").is_none() && cj_get(empty_u, "week").is_none() && cj_arr(empty_u, "spent").length() == 0 && cj_get(empty_u, "tasksText").is_none(), "empty usage omits today/week/tasksText")
+  let null_u = b6e3_fl_said(fleet_view([], [], None, now_ms=now_ms, offset_min=0, lang="zh"))
+  b6e3_pm_must(cj_at(null_u, "today") is base_codec::Json::Null && cj_at(null_u, "week") is base_codec::Json::Null, "null usage omits today/week")
+  let empty_u = b6e3_fl_said(fleet_view([], [], Some(b6e3_fl_usage(cj_with(usage, "empty", base_codec::json_bool(true)))), now_ms=now_ms, offset_min=0, lang="zh"))
+  b6e3_pm_must(cj_at(empty_u, "today") is base_codec::Json::Null && cj_at(empty_u, "week") is base_codec::Json::Null && cj_arr(empty_u, "spent").length() == 0 && cj_at(empty_u, "tasksText") is base_codec::Json::Null, "empty usage omits today/week/tasksText")
 }
 
 // ── 4. jobs.test.ts (14 tests) ──

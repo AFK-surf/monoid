@@ -1023,6 +1023,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.status_reset()
   self.clear_client_spans()
   self.client_reports.cancel_station_traces()
+  self.client_reports.downs.clear()
   let _ = self.drive_folders.clear()
   self.software_batches_stop()
   self.font_calls_let_go()

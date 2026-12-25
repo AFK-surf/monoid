@@ -15,7 +15,7 @@ Standalone manual deployment kit for the `monoid-link-server` Cloudflare Worker 
    - Scans `cloud/wrangler*.jsonc` and `cloud/deploy.py` (plus a static floor) and rejects any overlap with existing Monoid Cloud Worker names or hostnames.
 4. **Pre/post checks**:
    - Confirms `https://app.monoid.build/healthz` (200) and `https://app.monoid.build/.well-known/stillfail-grant-keys` (200, identical SHA-256 before and after deploy).
-   - Confirms `https://link.monoid.build/healthz` (200 `{"ok":true}`), `POST https://link.monoid.build/api/v1/auth/register` (403 `password_auth_disabled`), and `GET https://link.monoid.build/` (404 JSON).
+   - Confirms `https://link.monoid.build/healthz` (200 `{"ok":true}`), `POST https://link.monoid.build/api/v1/auth/register` (403 `password_auth_disabled`), `GET https://link.monoid.build/` (404 JSON), and `POST https://link.monoid.build/api/v1/auth/monoid` with an invalid token (401). A 503 there means that the Worker cannot read the sign-in keys of `app.monoid.build`, so nobody can sign in.
 
 ## Required GitHub Secrets
 

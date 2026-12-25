@@ -1,0 +1,136 @@
+// What a browser's page and the terminal are sent of `fleet` and `stationUpdates` (`core_bus::view_text`) is the shape
+// the contract declares of them (`shared/shapes/usage.ts`, `station.ts`, `present::as_shaped`): no field it asks for
+// left out, none it does not name, and every number one JSON can say.
+
+import "base_codec"
+import "core_bus"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "store"
+
+/// `v` without the fields that say null, which a shape may leave out.
+fn fls_said(v : base_codec::Json) -> base_codec::Json {
+  match v {
+    base_codec::Json::Obj(fields) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fields {
+        if !(f.1 is base_codec::Json::Null) { out.push((f.0, fls_said(f.1))) }
+      }
+      base_codec::Json::Obj(out)
+    }
+    base_codec::Json::Arr(xs) => {
+      let out : Array[base_codec::Json] = []
+      for x in xs { out.push(fls_said(x)) }
+      base_codec::Json::Arr(out)
+    }
+    _ => v
+  }
+}
+
+/// `view` as sent is `shape` and reads back the same: whole where every field is `full`, else but for those that say null.
+fn fls_is(shape : String, view : core_bus::TypedView, what : String, full : Bool = false) -> Unit {
+  let (name, text) = core_bus::view_text(view)
+  let sent = bgs_json(text)
+  let shaped = present::as_shaped(shape, sent)
+  if shaped is base_codec::Json::Null { panic(what + " is not a " + shape + ": " + text) }
+  let same = if full { base_codec::json_eq(shaped, sent) } else { base_codec::json_eq(fls_said(shaped), fls_said(sent)) }
+  if !same { panic(what + " is not as " + shape + " says: " + text + " / " + base_codec::json_stringify(shaped)) }
+  match core_bus::view_read(name, text) {
+    Some(back) if core_bus::typed_view_same(back, view) => ()
+    _ => panic(what + " is not read back the same: " + text)
+  }
+}
+
+let FLS_NOW : Int64 = 1792987920000L // 2026-10-26T04:12:00Z
+
+/// The week's usage said, of `empty` spending.
+fn fls_usage(empty : Bool) -> core_bus::TypedUsageView {
+  let tile = fn(n : String) -> String { "{\"label\":\"" + n + "\",\"value\":\"1\",\"sub\":\"\"}" }
+  let day = fn(d : String) -> String {
+    "{\"day\":\"2026-10-" + d + "\",\"label\":\"10/" + d + "\",\"calls\":1,\"callsText\":\"1\",\"costText\":\"$4\",\"cost\":4,\"name\":\"\",\"tick\":\"\",\"shares\":[],\"partsText\":[]}"
+  }
+  let text = "{\"split\":\"\",\"empty\":" + empty.to_string() + ",\"tiles\":[" + tile("a") + "," + tile("b") + "," + tile("c") + "],\"versus\":\"\",\"period\":\"\",\"series\":[],\"daily\":[" + day("25") + "," + day("26") + "],\"many\":false,\"top\":0,\"lists\":[],\"notes\":[],\"basis\":\"\"}"
+  match core_bus::view_read("usage", text) { Some(core_bus::TypedView::Usage(v)) => v; _ => panic("not the usage view: " + text) }
+}
+
+fn fls_station(calls : Array[base_codec::Json], archived : Array[(Int64, Int)], runs : Array[base_codec::Json]) -> present::FleetStation {
+  present::FleetStation::{
+    station: "w/a", online: true, today: true, running_count: 2, is_running: fn(_id : String) -> Bool { true },
+    chat_of: fn(_s : String) -> Option[String] { None }, archived, jobs: [], runs, calls,
+  }
+}
+
+/// A call of `model` that read `input` tokens, for `cost` where it has a price.
+fn fls_call(profile : String, model : String, input : String, cost : String) -> base_codec::Json {
+  bgs_json("{\"day\":\"2026-10-26\",\"profile\":\"" + profile + "\",\"model\":\"" + model + "\",\"calls\":1,\"input\":" + input + ",\"cacheRead\":0,\"cacheWrite\":0,\"output\":" + input + cost + "}")
+}
+
+fn fls_fleet(stations : Array[present::FleetStation], usage : Option[core_bus::TypedUsageView]) -> core_bus::TypedFleetView {
+  let account = fn(key : String, group : String) -> base_codec::Json {
+    bgs_json("{\"key\":\"" + key + "\",\"group\":\"" + group + "\",\"members\":[{\"station\":\"w/a\",\"profileId\":\"" + key + "\"}]}")
+  }
+  present::fleet_view(stations, [account("c", "claude"), account("x", "chatgpt"), account("k", "key")], usage, now_ms=FLS_NOW)
+}
+
+test "the fleet as it is sent is the shape the contract declares: nothing, spent alone, archived, tasks, every field" {
+  let none = fls_fleet([], None)
+  if none.today is Some(_) || none.tasks is Some(_) { panic("nothing said of no station") }
+  fls_is("FleetView", core_bus::TypedView::Fleet(none), "no station", full=true)
+  fls_is("FleetView", core_bus::TypedView::Fleet(fls_fleet([fls_station([], [], [])], Some(fls_usage(true)))), "a week of nothing", full=true)
+  let calls = [fls_call("x", "gpt-5.5", "7", ""), fls_call("k", "gpt-5.5", "3", ",\"cost\":0.5")]
+  for m in ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5", "claude-fable-5-1", "claude-opus-4-7"] { calls.push(fls_call("c", m, "1000", ",\"cost\":1.25")) }
+  let spent = fls_fleet([fls_station(calls, [], [])], None)
+  if spent.spent.items.length() != 3 || spent.spent.items[0].models.items.length() != 4 { panic("three kinds, the first's models past three together") }
+  fls_is("FleetView", core_bus::TypedView::Fleet(spent), "spent alone", full=true)
+  let week = fls_fleet([fls_station(calls, [(FLS_NOW, 3)], [])], Some(fls_usage(false)))
+  if !(week.week is Some(_)) || week.tasks is Some(_) { panic("a week with no task") }
+  fls_is("FleetView", core_bus::TypedView::Fleet(week), "a week with no task", full=true)
+  let run = bgs_json("{\"at\":" + FLS_NOW.to_string() + ",\"session\":\"remote:w:a:s\",\"count\":5}")
+  let all = fls_fleet([fls_station(calls, [(FLS_NOW, 3)], [run])], Some(fls_usage(false)))
+  if all.tasks != Some(5) || !(all.tasks_per is Some(_)) || !(all.today is Some(_)) { panic("every field") }
+  fls_is("FleetView", core_bus::TypedView::Fleet(all), "every field", full=true)
+}
+
+test "the fleet's numbers are ones JSON can say however much was spent" {
+  for much in ["1e15", "1e300", "8e307", "1.7e308"] {
+    // (two calls of one model and one of another kind: each finite, their sums past what a double holds)
+    let calls = [fls_call("c", "claude-opus-5-5", much, ",\"cost\":1.7e308"), fls_call("c", "claude-opus-5-5", much, ",\"cost\":1.7e308"), fls_call("x", "gpt-5.5", much, "")]
+    let view = fls_fleet([fls_station(calls, [(FLS_NOW, 1)], [])], Some(fls_usage(false)))
+    for s in view.spent.items {
+      if !s.share.is_finite() || s.tokens < 0L || s.tokens > 9007199254740991L { panic(much + ": " + s.share.to_string() + " " + s.tokens.to_string()) }
+    }
+    fls_is("FleetView", core_bus::TypedView::Fleet(view), "spend of " + much, full=true)
+  }
+}
+
+test "the stations' newer releases as they are sent are the shape the contract declares: none, offered, under way, failed, too old" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 6)
+  let read = fn(now : Int64) -> core_bus::TypedStationUpdates {
+    match core.evaluate_station_updates_topic(1L, protocol::Topic::{ name: "stationUpdates", params: [("scope", base_codec::json_str(OPS_WS))] }) {
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::StationUpdates(_))) => ()
+      _ => panic("not told as a view")
+    }
+    match views::project_station_updates(core.db, OPS_WS, now) { sql::SqlResult::Ok(v) => v; sql::SqlResult::Err(e) => panic(e.message) }
+  }
+  fls_is("StationUpdates", core_bus::TypedView::StationUpdates(read(1L)), "none", full=true)
+  let own = [
+    "\"newer\":true,\"auto\":false,\"version\":\"1\",\"latest\":\"2\"",
+    "\"newer\":true,\"auto\":false,\"state\":\"updating\",\"percent\":42.4,\"progress\":\"fetching\"",
+    "\"newer\":true,\"state\":\"updating\"",
+    "\"newer\":true,\"state\":\"failed\",\"message\":\"no room\"",
+    "\"builtAt\":1000",
+  ]
+  for i, sw in own {
+    let _ = store::upsert_station_doc(core.db, pcs_address(i + 1), "overview", "{\"name\":\"S" + i.to_string() + "\",\"software\":{\"updatable\":true," + sw + "}}")
+  }
+  let some = read(1800000000000L)
+  if some.items.items.length() != own.length() || some.offered != 3 { panic("each listed: " + core_bus::view_text(core_bus::TypedView::StationUpdates(some)).1) }
+  fls_is("StationUpdates", core_bus::TypedView::StationUpdates(some), "each as it may stand")
+  fls_is("StationUpdates", core_bus::TypedView::StationUpdates(core_bus::TypedStationUpdates::{
+    ..some, items: core_bus::Rows::of([core_bus::TypedStationUpdate::{ ..some.items.items[1], stale: Some(true) }]),
+  }), "every field", full=true)
+  s.dispose()
+}
