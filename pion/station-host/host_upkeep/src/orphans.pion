@@ -23,10 +23,14 @@ fn handover_in(w : World,data : String) -> Bool {
   false
 }
 
-fn unlink_derived_short_socket_upkeep(runners : String, id : String) -> Unit {
-  let euid = station_sys::geteuid()
+// The private directory and path of the short socket of runner `id` of `runners`, where its own path is too long for one.
+fn derived_short_socket(runners : String, id : String) -> Option[(String, String)] {
   let canonical = station_sys::realpath(runners).unwrap_or(runners)
-  match station_drivers::derive_short_runner_socket(runners, canonical, id, euid, "/") {
+  station_drivers::derive_short_runner_socket(runners, canonical, id, station_sys::geteuid(), "/")
+}
+
+fn unlink_derived_short_socket_upkeep(runners : String, id : String) -> Unit {
+  match derived_short_socket(runners, id) {
     Some((short_dir, sock_path)) => {
       let _ = station_sys::unlink_private_short_socket(short_dir, sock_path)
     }
@@ -44,8 +48,10 @@ fn runner_file_mtime_ms(path : String) -> Option[Int64] {
   }
 }
 
-fn runner_orphan_base(name : String) -> Option[String] {
-  for ext in [".out", ".err", ".sock", ".tmp", ".scope"] {
+/// The id of the runner whose file in the runners' directory `name` is, by its name alone. None: no file of one. What
+/// one left is all under one id: a runner that lives may have any of them, its `.json` last.
+pub fn runner_file_id(name : String) -> Option[String] {
+  for ext in [".json.tmp", ".json", ".out", ".err", ".sock", ".tmp", ".scope"] {
     if name.ends_with(ext) && name.length() > ext.length() {
       return Some(name.slice(0, name.length() - ext.length()))
     }
@@ -139,7 +145,8 @@ pub fn runner_start_end(key : String) -> Unit {
   })
 }
 
-fn runner_is_starting(dir : String, id : String) -> Bool {
+/// Whether this process is starting the runner `id` of `dir` now.
+pub fn runner_is_starting(dir : String, id : String) -> Bool {
   let key = runner_coord_key(dir, id)
   RUNNER_COORD.with_lock(fn(st) -> Bool {
     st.starting.get(key).unwrap_or(0) > 0
@@ -174,7 +181,11 @@ fn runner_sweep_end(key : String) -> Unit {
 
 fn read_runner_identity(path : String) -> Option[(Int, Int64)] {
   let raw = match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => return None }
-  let doc = match base_codec::json_parse(raw) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => return None }
+  match base_codec::json_parse(raw) { Ok(Obj(fs)) => runner_identity(base_codec::json_obj(fs)); _ => None }
+}
+
+// The pid (0: none) and start time (0: none) a runner's `.json` says.
+fn runner_identity(doc : base_codec::Json) -> Option[(Int, Int64)] {
   let pid = match base_codec::json_get(doc, "runner") {
     Some(Num(n, _)) if n > 1.0 && n.to_int().to_double() == n => n.to_int()
     _ => 0
@@ -189,15 +200,48 @@ fn read_runner_identity(path : String) -> Option[(Int, Int64)] {
   Some((pid, started_at))
 }
 
+// Makes sure that no runner `id` of `dir`, which its `.json` does not name, runs, its files last written at `last_ms`
+// (Windows: its files alone tell, as its runner keeps no socket's file). One that does is ended where it is an orphan
+// (`is_live_orphan`) and no station is connected to it: none but a new one of its id would ever find it. Under the
+// runner's sweep lock, its files just looked at.
+fn unnamed_over(dir : String, id : String, last_ms : Int64, now_ms : Int64, is_live_orphan : Option[(String, Int64, Int64) -> Bool]) -> Bool {
+  if station_sys::os_name() == "win32" { return true }
+  let may_end = match runner_processes(dir, id) {
+    Some(0) => true
+    Some(_) => match is_live_orphan { Some(f) => f(id, last_ms, now_ms); None => false }
+    None => false
+  }
+  may_end && end_unnamed_runner(dir, id).is_ok()
+}
+
+// The last write of `files` of `dir`, where all of them are old. None: one is not, or is gone.
+fn files_all_old(dir : String, files : Array[String], now_ms : Int64) -> Option[Int64] {
+  let mut last : Option[Int64] = None
+  for f in files {
+    match runner_file_mtime_ms(dir + "/" + f) {
+      Some(mt) if now_ms - mt >= station_drivers::RUNNER_LEFT_MS => if mt > last.unwrap_or(0L) { last = Some(mt) }
+      _ => return None
+    }
+  }
+  last
+}
+
+// Whether the `.json` of runner `id` of `dir` was cut short (a power cut).
+fn runner_file_cut(dir : String, id : String) -> Bool {
+  match station_sys::read_file_strict(dir + "/" + id + ".json") { Ok(b) => runner_json_cut(b.to_string()); Err(_) => false }
+}
+
 // Periodic runner directory sweep (`station/src/agents/runner.ts` `sweepRunners`):
 // removes files of dead or PID-reused runners, and orphan `.out`/`.err`/`.sock`/`.tmp` files
-// older than `RUNNER_LEFT_MS` that have no `.json`. Never deletes untrusted `info.socket` targets:
+// all older than `RUNNER_LEFT_MS` that have no `.json`, or one cut short, once no runner of their id runs (`unnamed_over`).
+// Never deletes untrusted `info.socket` targets:
 // only unlinks the deterministically derived `S_IFSOCK` short socket in `/tmp/sf-r-<euid>`.
 pub fn sweep_runners(
   data : String,
   now_ms : Int64,
   stop : Option[host_runtime::CancelToken] = None,
   end_live_orphan : Option[(String, String, Int64, Int64) -> Bool] = None,
+  is_live_orphan : Option[(String, Int64, Int64) -> Bool] = None,
   is_owned : Option[(String) -> Bool] = None,
   before_remove : Option[(String) -> Unit] = None,
   during_remove : Option[(String) -> Unit] = None,
@@ -220,23 +264,21 @@ pub fn sweep_runners(
   let has_json : Map[String, Bool] = Map::new()
   let json_ids : Array[String] = []
   let orphan_files : Map[String, Array[String]] = Map::new()
-  let orphan_keys : Array[String] = []
+  let orphan_ids : Array[String] = []
   for name in names {
-    if name.ends_with(".json") && name.length() > 5 {
-      let id = name.slice(0, name.length() - 5)
-      has_json.set(id, true)
-      json_ids.push(id)
-    } else {
-      match runner_orphan_base(name) {
-        Some(base) => {
-          if !orphan_files.contains(base) {
-            orphan_files.set(base, [])
-            orphan_keys.push(base)
-          }
-          orphan_files[base].push(name)
-        }
-        None => ()
+    match runner_file_id(name) {
+      Some(id) if name == id + ".json" => {
+        has_json.set(id, true)
+        json_ids.push(id)
       }
+      Some(id) => {
+        if !orphan_files.contains(id) {
+          orphan_files.set(id, [])
+          orphan_ids.push(id)
+        }
+        orphan_files[id].push(name)
+      }
+      None => ()
     }
   }
   let gone : Array[String] = []
@@ -244,15 +286,36 @@ pub fn sweep_runners(
     if cancelled_now() { return gone }
     if owned_now(id) || runner_is_starting(dir, id) { continue }
     let info_path = dir + "/" + id + ".json"
-    let (pid, started_at) = match read_runner_identity(info_path) { Some(v) => v; None => continue }
-    if !live_runner_info(id, pid, started_at) {
+    let (pid, started_at) = match read_runner_identity(info_path) {
+      Some(v) => v
+      None => {
+        // (a file cut short names nobody)
+        let named = [id + ".json"]
+        if files_all_old(dir, named, now_ms).is_none() || !runner_file_cut(dir, id) { continue }
+        match before_remove { Some(f) => f(id); None => () }
+        let sweep_key = match runner_sweep_try_begin(dir, id) { Some(k) => k; None => continue }
+        match files_all_old(dir, named, now_ms) {
+          Some(last) if !owned_now(id) && runner_file_cut(dir, id) && unnamed_over(dir, id, last, now_ms, is_live_orphan) => {
+            match during_remove { Some(f) => f(id); None => () }
+            remove_runner_files(dir, id)
+            gone.push(id)
+          }
+          _ => ()
+        }
+        runner_sweep_end(sweep_key)
+        continue
+      }
+    }
+    // (one that runs is never taken for a reused pid, whatever its start time looks like)
+    if !live_runner_info(id, pid, started_at) && is_runner_process(dir, id, pid) == Some(false) {
       match before_remove { Some(f) => f(id); None => () }
       let sweep_key = match runner_sweep_try_begin(dir, id) { Some(k) => k; None => continue }
       let still_same = !owned_now(id) && match read_runner_identity(info_path) {
         Some((cur_pid, cur_started)) => cur_pid == pid && cur_started == started_at
         None => false
       }
-      if still_same {
+      // (another of its id may still run, whose end this station did not see)
+      if still_same && runner_end_seen(dir, id) {
         match during_remove { Some(f) => f(id); None => () }
         let _ = station_sys::unlink(dir + "/" + id + ".out")
         let _ = station_sys::unlink(dir + "/" + id + ".err")
@@ -281,40 +344,23 @@ pub fn sweep_runners(
       runner_sweep_end(sweep_key)
     }
   }
-  for base in orphan_keys {
+  for id in orphan_ids {
     if cancelled_now() { return gone }
-    let runner_id = if base.ends_with(".json") && base.length() > 5 {
-      base.slice(0, base.length() - 5)
-    } else {
-      base
-    }
-    if has_json.contains(base) || has_json.contains(runner_id) { continue }
-    if owned_now(runner_id) || runner_is_starting(dir, runner_id) { continue }
-    let files = orphan_files[base]
-    let mut all_old = files.length() > 0
-    for f in files {
-      match runner_file_mtime_ms(dir + "/" + f) {
-        Some(mt) if now_ms - mt >= station_drivers::RUNNER_LEFT_MS => ()
-        _ => { all_old = false; break }
+    if has_json.contains(id) || owned_now(id) || runner_is_starting(dir, id) { continue }
+    let files = orphan_files[id]
+    if files_all_old(dir, files, now_ms).is_none() { continue }
+    match before_remove { Some(f) => f(id); None => () }
+    let sweep_key = match runner_sweep_try_begin(dir, id) { Some(k) => k; None => continue }
+    let no_json = station_sys::lstat_raw(dir + "/" + id + ".json").is_none()
+    match files_all_old(dir, files, now_ms) {
+      // (a runner whose `.json` never came lives on its socket: its files are its own)
+      Some(last) if no_json && !owned_now(id) && unnamed_over(dir, id, last, now_ms, is_live_orphan) => {
+        match during_remove { Some(f) => f(id); None => () }
+        for f in files { let _ = station_sys::unlink(dir + "/" + f) }
+        unlink_derived_short_socket_upkeep(dir, id)
+        gone.push(id)
       }
-    }
-    if !all_old { continue }
-    match before_remove { Some(f) => f(runner_id); None => () }
-    let sweep_key = match runner_sweep_try_begin(dir, runner_id) { Some(k) => k; None => continue }
-    let mut still_ok = !owned_now(runner_id) && station_sys::lstat_raw(dir + "/" + runner_id + ".json").is_none()
-    if still_ok {
-      for f in files {
-        match runner_file_mtime_ms(dir + "/" + f) {
-          Some(mt) if now_ms - mt >= station_drivers::RUNNER_LEFT_MS => ()
-          _ => { still_ok = false; break }
-        }
-      }
-    }
-    if still_ok {
-      match during_remove { Some(f) => f(runner_id); None => () }
-      for f in files { let _ = station_sys::unlink(dir + "/" + f) }
-      unlink_derived_short_socket_upkeep(dir, runner_id)
-      gone.push(base)
+      _ => ()
     }
     runner_sweep_end(sweep_key)
   }
@@ -327,9 +373,10 @@ pub fn patrol_runner_sweep(
   now_ms : Int64,
   t : host_runtime::CancelToken,
   end_live_orphan : Option[(String, String, Int64, Int64) -> Bool] = None,
+  is_live_orphan : Option[(String, Int64, Int64) -> Bool] = None,
   is_owned : Option[(String) -> Bool] = None,
   before_remove : Option[(String) -> Unit] = None,
   during_remove : Option[(String) -> Unit] = None,
 ) -> Array[String] {
-  sweep_runners(data, now_ms, stop=Some(t), end_live_orphan=end_live_orphan, is_owned=is_owned, before_remove=before_remove, during_remove=during_remove)
+  sweep_runners(data, now_ms, stop=Some(t), end_live_orphan=end_live_orphan, is_live_orphan=is_live_orphan, is_owned=is_owned, before_remove=before_remove, during_remove=during_remove)
 }

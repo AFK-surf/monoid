@@ -35,29 +35,39 @@ fn scoped_runner(w : World, data : String, dir : String, id : String, argv : Arr
   }
 }
 
-/// Spawns a runner and waits for its ready line (`runner_attach_ex`), in a scope where there is one. `still`: whether
-/// it is still wanted (not stopped, the station not leaving, its caller's deadline not passed), asked last, right before
-/// one is spawned again as before.
-fn runner_spawn_attach(w : World, data : String, dir : String, id : String, argv : Array[String], options : proc::SpawnOptions, stop : host_runtime::CancelToken, still : () -> Bool) -> Result[(proc::Child, AttachOutcome), String] {
+/// Spawns a runner and waits for its ready line (`runner_attach_ex`), in a scope where there is one. One of its id that
+/// no station can reach is ended before (`runner_start_clear`: never on the sessions actor); not over yet, none is started. One that did not get
+/// ready is ended here, with its agent, for every caller: by then it left the launcher, and to end that ends nobody.
+/// `still`: whether it is still wanted (not stopped, the station not leaving, its caller's deadline not passed), asked
+/// last, right before one is spawned again as before.
+fn runner_spawn_attach(w : World, data : String, dir : String, id : String, argv : Array[String], options : proc::SpawnOptions, stop : host_runtime::CancelToken, still : () -> Bool, give_up~ : Option[() -> Bool] = None) -> Result[(proc::Child, AttachOutcome), String] {
+  host_upkeep::runner_start_clear(dir, id)?
   let start_key = host_upkeep::runner_start_begin(dir, id)
-  let res = runner_spawn_attach_inner(w, data, dir, id, move argv, move options, stop, still)
+  let res = runner_spawn_attach_inner(w, data, dir, id, move argv, move options, stop, still, give_up)
+  match res {
+    Ok((child, TimedOut(_))) => match host_upkeep::end_unready_runner(w, child, dir, id) {
+      Err(e) => io_eprintln(w, e)
+      Ok(_) => ()
+    }
+    _ => ()
+  }
   host_upkeep::runner_start_end(start_key)
   res
 }
 
-fn runner_spawn_attach_inner(w : World, data : String, dir : String, id : String, argv : Array[String], options : proc::SpawnOptions, stop : host_runtime::CancelToken, still : () -> Bool) -> Result[(proc::Child, AttachOutcome), String] {
+fn runner_spawn_attach_inner(w : World, data : String, dir : String, id : String, argv : Array[String], options : proc::SpawnOptions, stop : host_runtime::CancelToken, still : () -> Bool, give_up : Option[() -> Bool]) -> Result[(proc::Child, AttachOutcome), String] {
   let (s_argv, s_options, marker) = match scoped_runner(w, data, dir, id, argv, options) {
     Some(s) => s
     None => {
       let child = proc::child_spawn(w, move argv, move options)?
-      return Ok((child, runner_attach_ex(w, child, stop)))
+      return Ok((child, runner_attach_ex(w, child, stop, give_up~)))
     }
   }
   let again = fn(why : String) -> Result[(proc::Child, AttachOutcome), String] {
     host_upkeep::agent_scope_marker_drop(marker)
     host_upkeep::agent_scope_fell_back(w, "runner " + id, why)
     let child = proc::child_spawn(w, move argv, move options)?
-    Ok((child, runner_attach_ex(w, child, stop)))
+    Ok((child, runner_attach_ex(w, child, stop, give_up~)))
   }
   let child = match proc::child_spawn(w, move s_argv, move s_options) {
     Ok(c) => c
@@ -67,7 +77,7 @@ fn runner_spawn_attach_inner(w : World, data : String, dir : String, id : String
       return Err(e.to_string())
     }
   }
-  let outcome = runner_attach_ex(w, child, stop)
+  let outcome = runner_attach_ex(w, child, stop, give_up~)
   match outcome {
     NaturalEof(e) => {
       if host_upkeep::agent_scope_marker_missing(marker) {

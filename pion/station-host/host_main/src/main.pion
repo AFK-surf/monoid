@@ -937,7 +937,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
         spawn(owners, fn() -> Unit { host_mesh::owner_thread("forewarn", fn() -> Unit {
           upkeep.run_forewarn_patrol(w, ready, data, fn() -> Bool { plane.has_relay_conflict() }, fn(warn : host_upkeep::ForewarnWarning) -> Unit {
             host_upkeep::station_log_warn(w, warn.at, warn.message, host_upkeep::forewarn_warning_fields(warn))
-          }, stop=Some(token), end_live_orphan=Some(fn(runners_dir : String, id : String, started_at : Int64, now_ms : Int64) -> Bool { status_procs.end_live_orphan(runners_dir, id, started_at, now_ms) }), is_owned=Some(fn(id : String) -> Bool { status_procs.is_owned_runner(id) }))
+          }, stop=Some(token), end_live_orphan=Some(fn(runners_dir : String, id : String, started_at : Int64, now_ms : Int64) -> Bool { status_procs.end_live_orphan(runners_dir, id, started_at, now_ms) }), is_live_orphan=Some(fn(id : String, started_at : Int64, now_ms : Int64) -> Bool { status_procs.should_end_live_orphan(id, started_at, now_ms) }), is_owned=Some(fn(id : String) -> Bool { status_procs.is_owned_runner(id) }))
         }) })
       })
       let patrol = fn(s : Scope, worker : host_upkeep::PatrolWorker) -> Unit {

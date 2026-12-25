@@ -116,7 +116,9 @@ pub fn StatusProcesses::is_owned_runner(self : StatusProcesses, id : String) -> 
   })
 }
 
-fn StatusProcesses::should_end_live_orphan(
+// Whether the runner `id`, running since `started_at`, is nobody's: no terminal's, none this station keeps, old, and this
+// station took up what is its own and hands nothing over.
+pub fn StatusProcesses::should_end_live_orphan(
   self : StatusProcesses,
   id : String,
   started_at : Int64,

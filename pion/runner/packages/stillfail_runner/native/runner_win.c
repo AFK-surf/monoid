@@ -294,6 +294,8 @@ int rr_ready(const char *path, const char *meta, const char *line) {
   HANDLE f = create(tmp);
   wchar_t *a = wide(tmp), *b = wide(path);
   free(tmp);
+  // Flushed, unlike in runner_unix.c: a station here has no other way to tell whether a runner whose file a power cut cut
+  // short runs, and refuses its chat. Late, the runner is ended whole: it never leaves the process the station started.
   int bad = f == INVALID_HANDLE_VALUE || writeall(f, meta, strlen(meta)) || !FlushFileBuffers(f);
   drop(&f);
   if (bad || !a || !b || !MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING))

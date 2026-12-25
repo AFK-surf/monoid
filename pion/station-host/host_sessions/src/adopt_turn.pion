@@ -167,15 +167,17 @@ fn adopt_owed_reopens(owner : TurnOwner, runners : String, reopen : Map[String, 
   }
 }
 
-// A failed attach does not prove the runner stopped. Keep an unconfirmed runner for the reaper.
+// A failed attach does not prove the runner stopped. Keep an unconfirmed runner for the reaper. One no station can reach
+// may still run the turn, and the turn given again may run under another id, whose start does not end this one: not
+// given again, and let go of, so that the sweep ends it.
 fn retire_for_recovery(w : World, owner : TurnOwner, runners : String, id : String) -> Bool {
-  match end_left_runner_hard(runners, id) {
-    Ok(()) => { owner.left_drop(id); true }
-    Err(why) => {
-      io_eprintln(w, "handover: cannot confirm runner exit before recovery (" + why + ")")
-      false
-    }
+  let why = match end_left_on_actor(runners, id) {
+    Ended => { owner.left_drop(id); return true }
+    OutOfReach => { owner.left_drop(id); "runner " + id + " cannot be reached and may still run" }
+    Kept(why) => why
   }
+  io_eprintln(w, "handover: cannot confirm runner exit before recovery (" + why + ")")
+  false
 }
 
 // A turn left under way whose runner was found but could not be followed (`follow_left_turn`, codex_runner.pion
