@@ -12,7 +12,11 @@
 // CURSOR_API_KEY, STILLFAIL_MCP_TOKEN (the station's tools' token).
 // It keeps the session's transcript itself (`sessions`/<agent id>.jsonl, read by read/transcript.ts): the SDK's own store
 // is a database of checkpoints, not something to read a history from.
-import { appendFileSync, mkdirSync, readFileSync } from 'node:fs'
+// That store also says which run an agent has under way, and a process that is killed leaves its run there: the SDK then
+// refuses every later prompt (`already has active run`; from 1.5.2 it lets go of one whose process it finds gone, which a
+// pid used again hides from it on macOS and Windows). So this process holds a lock on its agent for as long as it lives
+// (`alone`), and only one that has it takes the place of a run left there.
+import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -21,6 +25,10 @@ import { pathToFileURL } from 'node:url'
 const write = (message) => process.stdout.write(`${JSON.stringify(message)}\n`)
 /// The most of a tool's result kept in the transcript and sent as it is.
 const RESULT_CHARS = 64 * 1024
+/// How long the process, told to end, waits for its running turn to be cancelled (the station ends it by force after 2 s).
+const LEAVE_MS = 1000
+/// The most of a transcript's first line read (the session's id and directory).
+const HEAD_BYTES = 64 * 1024
 
 /// A model as the station names one, `id` or `id[param=value,…]` (Cursor's own way of writing a variant), as the SDK
 /// takes it.
@@ -40,6 +48,40 @@ export function modelOf(name) {
 const clip = (v) => {
   const text = typeof v === 'string' ? v : JSON.stringify(v ?? null)
   return text.length > RESULT_CHARS ? text.slice(0, RESULT_CHARS) : text
+}
+
+/// Whether a prompt was refused for a run the SDK's store has as under way: nothing of the prompt was taken then.
+/// (Told by its words: SDKs before 1.5.2 give no code.)
+const refusedForRun = (error) => /already has active run/i.test(String(error?.message ?? error))
+
+const realOf = (path) => {
+  try {
+    return realpathSync.native(path)
+  } catch {
+    return null
+  }
+}
+
+/// The directory a kept session is opened again in, as its transcript's first line spells it where that is `cwd` still:
+/// the SDK finds an agent's store by a hash of the path as it is given, and the Node and Pion stations spell one
+/// directory differently (`C:\a` and `C:/a`; a link's path and its target's).
+function cwdOf(transcript, cwd) {
+  try {
+    const head = Buffer.alloc(HEAD_BYTES)
+    const file = openSync(transcript, 'r')
+    let read
+    try {
+      read = readSync(file, head, 0, HEAD_BYTES, 0)
+    } finally {
+      closeSync(file)
+    }
+    const first = JSON.parse(head.toString('utf8', 0, read).split('\n', 1)[0])
+    if (first?.type !== 'session' || typeof first.cwd !== 'string' || first.cwd === cwd) return cwd
+    const real = realOf(cwd)
+    return real !== null && realOf(first.cwd) === real ? first.cwd : cwd
+  } catch {
+    return cwd
+  }
 }
 
 async function main() {
@@ -63,6 +105,13 @@ async function main() {
   /// pieces).
   let run = null
   let said = null
+  /// The lock on this process's agent, once held: a database nothing is written in, its lock the system's to let go of
+  /// however the process ends.
+  let lock = null
+  let lockFile = null
+  /// Whether the process is ending: a turn it cancels then was cut by that, not stopped by a person, so its end is not
+  /// said or kept.
+  let leaving = false
 
   const keep = (line) => {
     if (transcript === null) return
@@ -75,6 +124,7 @@ async function main() {
     said = null
   }
   const hear = (message) => {
+    if (leaving) return
     const type = message?.type
     if (type === 'assistant' || type === 'thinking') {
       const text = type === 'thinking' ? (message.text ?? '') : (message.message?.content ?? []).map((c) => (c?.type === 'text' ? c.text : '')).join('')
@@ -95,6 +145,24 @@ async function main() {
     write({ ev: 'message', message: out })
   }
 
+  /// Whether no other process has this agent: the lock on it held here, or taken now.
+  const alone = async () => {
+    if (lock !== null) return true
+    let db = null
+    try {
+      const { DatabaseSync } = await import('node:sqlite')
+      db = new DatabaseSync(lockFile)
+      db.exec('PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE')
+      lock = db
+      return true
+    } catch {
+      try {
+        db?.close()
+      } catch {}
+      return false
+    }
+  }
+
   const options = ({ cwd, mcpUrl, rules }) => ({
     ...(model ? { model } : {}),
     // The station's instructions, its memory and skills are a folder of their own (`rules`): project rules there, not
@@ -104,8 +172,16 @@ async function main() {
   })
 
   async function turn(text, chosen) {
+    const send = (more) => agent.send(text, chosen || more ? { ...(chosen ? { model: chosen } : {}), ...more } : undefined)
     try {
-      run = await agent.send(text, chosen ? { model: chosen } : undefined)
+      try {
+        run = await send()
+      } catch (error) {
+        // A run left by a process that is gone (or this one's, its end not kept): the prompt takes its place, the
+        // conversation going on from its last checkpoint. One another process has is left alone.
+        if (!refusedForRun(error) || !(await alone())) throw error
+        run = await send({ local: { force: true } })
+      }
     } catch (error) {
       run = null
       return { error: String(error?.message ?? error), code: error?.code }
@@ -121,6 +197,7 @@ async function main() {
       } catch (error) {
         result = { status: 'error', error: { message: String(error?.message ?? error), code: error?.code } }
       }
+      if (leaving) return
       flush()
       if (result?.usage) keep({ type: 'usage', run: current.id, model: result.model?.id ?? model?.id ?? null, usage: result.usage })
       keep({ type: 'end', status: result?.status ?? 'error', ...(result?.error ? { error: result.error } : {}) })
@@ -136,8 +213,13 @@ async function main() {
       // The SDK's local agents need one named: Auto (`default`) when the profile names none.
       model = modelOf(message.model) ?? model ?? { id: 'default' }
       mkdirSync(message.sessions, { recursive: true })
-      agent = message.resume ? await sdk.Agent.resume(message.resume, options(message)) : await sdk.Agent.create(options(message))
+      const kept = message.resume ? { ...message, cwd: cwdOf(join(message.sessions, `${message.resume}.jsonl`), message.cwd) } : null
+      agent = kept ? await sdk.Agent.resume(message.resume, options(kept)) : await sdk.Agent.create(options(message))
       transcript = join(message.sessions, `${agent.agentId}.jsonl`)
+      const locks = join(message.sessions, 'locks')
+      mkdirSync(locks, { recursive: true })
+      lockFile = join(locks, agent.agentId)
+      await alone()
       if (!message.resume) keep({ type: 'session', id: agent.agentId, cwd: message.cwd })
       return { session: agent.agentId }
     },
@@ -182,13 +264,22 @@ async function main() {
       write({ id: message.id, error: String(error?.message ?? error), ...(error?.code ? { code: String(error.code) } : {}) })
     }
   })
-  // The station closing stdin ends the process (what the SDK keeps of the agent is on disk already).
-  lines.on('close', () => {
+  // The station closing stdin or ending the process: its run is cancelled first, so the SDK's store has none under way.
+  const leave = async (code) => {
+    if (leaving) return
+    leaving = true
+    // timer: a deadline (the SDK's cancel is not waited for past it)
+    const late = new Promise((done) => setTimeout(done, LEAVE_MS))
+    try {
+      await Promise.race([run?.cancel(), late])
+    } catch {}
     try {
       agent?.close()
     } catch {}
-    process.exit(0)
-  })
+    process.exit(code)
+  }
+  lines.on('close', () => void leave(0))
+  process.on('SIGTERM', () => void leave(143))
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) await main()

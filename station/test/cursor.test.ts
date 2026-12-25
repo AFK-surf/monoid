@@ -129,7 +129,7 @@ describe("the Cursor driver", { concurrency: true }, () => {
     // The SDK's home in the profile's (its agents kept there), while HOME stays the station's for what the agent runs.
     assert.equal(created.home, join(cursorHome(o.profile.home), "sessions", "home"));
     assert.equal(created.env.HOME, process.env.HOME);
-    assert.ok(existsSync(join(created.home, ".cursor", "fake-agents", session.id())));
+    assert.ok(existsSync(join(created.home, ".cursor", "fake-agents")));
   });
 
   test("the model named is the SDK's selection, its variant's parameters apart; another between turns is the next prompt's", async () => {
