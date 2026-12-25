@@ -91,6 +91,56 @@ fn memo_fresh(prev : MemoEntry, db : sql::Sql, trusted : Bool, gen : Int64) -> B
   match prev.db { Some(d) => physical_equal(d, db); None => false }
 }
 
+/// The rows a list's last making read or proved current: until its next one, only a row it is told by key moved.
+struct KnownRows {
+  db : sql::Sql
+  losses : Int64
+  /// `chat`'s generation they are true of, -1 where that is not proved (`KnownTaken`).
+  gen : Int64
+  rows : Array[(String, String, Option[Int], Option[Int])]
+}
+
+/// What a making takes of the rows held (`RowsMemo::take_known`).
+struct KnownTaken {
+  rows : Map[String, Bool]
+  /// Whether every write since those rows were true is known. Where not, a write may still owe this list its keys: the
+  /// body made of them must not be given again as current (`ListReads::body_again`).
+  proved : Bool
+}
+
+/// The rows held that a making told every changed key may keep unread (`memo_key`), none where a write was lost since.
+/// A row written since is not kept: its own keys may still be on their way as the list is made for other keys.
+/// They are let go of here: a making that fails keeps none, as the keys it was told are not told again.
+fn RowsMemo::take_known(self : RowsMemo, list : ListReads, db : sql::Sql, told : Bool, gen : Int64) -> KnownTaken {
+  let rows : Map[String, Bool] = Map::new()
+  let mut proved = true
+  if told && list.known is Some(k) && physical_equal(k.db, db) && k.losses == db.soon_rollback_count() {
+    // (a write the row span holds names its row or its station: `count_commit`)
+    let spanned = k.gen >= 0L && gen == self.row_gen_to && k.gen >= self.row_gen_from && self.row_db is Some(d) && physical_equal(d, db)
+    proved = spanned
+    for r in k.rows {
+      let key = memo_key(r.0, r.1)
+      if spanned && self.row_touched.get(key).unwrap_or(-1L) > k.gen { continue }
+      if self.station_touched.get(r.0).unwrap_or(-1L) > k.gen { proved = false }
+      rows.set(key, true)
+    }
+  }
+  list.known = None
+  KnownTaken::{ rows, proved }
+}
+
+/// The keys told to a list whose body stands without them: the rows held of them are no longer known.
+fn ListReads::forget_known(self : ListReads, keys : Array[(String, String)]) -> Unit {
+  let k = match self.known { Some(v) => v; None => return }
+  let named = fn(r : (String, String, Option[Int], Option[Int])) -> Bool {
+    for key in keys { if key.0 == r.0 && key.1 == r.1 { return true } }
+    false
+  }
+  let rows : Array[(String, String, Option[Int], Option[Int])] = []
+  for r in k.rows { if !named(r) { rows.push(r) } }
+  if rows.length() < k.rows.length() { self.known = Some(KnownRows::{ ..k, rows }) }
+}
+
 /// The held body of `list`, made again where nothing it was made of moved; `None` where it must be read again.
 fn ListReads::body_again(
   self : ListReads,

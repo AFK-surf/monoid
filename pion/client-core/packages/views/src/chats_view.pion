@@ -677,6 +677,7 @@ pub fn project_chats(
       (Some(ks), Some(body)) if ks.length() > 0 && outbox_empty && !list.had_outbox && !list.has_pending && !list.has_changing && list.all_keys_told(ks, station_addrs) => {
         if gen >= 0L && list.window.is_some() { list.window_gen = gen }
         list.clear_told()
+        list.forget_known(ks)
         list.open_take(open_reader)
         emit_personal_loose(out_personal_loose, list.personal_loose)
         for runtime in list.unknown_runtimes { out_unknown_runtimes.push(runtime) }
@@ -694,6 +695,8 @@ pub fn project_chats(
   let row_gen = if trusted { gen } else { -1L }
   memo.observe_rows(db, row_gen)
   let made_gens = if trusted { body_gens(db) } else { [] }
+  let known_losses = db.soon_rollback_count()
+  let known = memo.take_known(list, db, changed_keys.is_some(), row_gen)
   let made_losses = if trusted { db.soon_rollback_count() } else { -1L }
   let made_rows : Array[(String, String, Option[Int], Option[Int])] = []
   let asking : Array[(String, Int, Int)] = []
@@ -770,7 +773,6 @@ pub fn project_chats(
   }
   arc_apart_in(arc_apart, station_addrs, apart_threads, apart_sessions, changed_sessions)
 
-  let use_explicit_dirty = changed_keys.is_some()
   let dirty_set : Map[String, Bool] = Map::new()
   match changed_keys {
     Some(cks) => {
@@ -930,7 +932,7 @@ pub fn project_chats(
       }
     }
     match memo.rows.get(mk) {
-      Some(prev) if !dirty_set.contains(dk) && (use_explicit_dirty || memo.record_current(prev, wr.station, dk, db, trusted, row_gen)) && prev.index_fp == idx_fp && !whole_changed =>
+      Some(prev) if !dirty_set.contains(dk) && (known.rows.contains(dk) || memo.record_current(prev, wr.station, dk, db, trusted, row_gen)) && prev.index_fp == idx_fp && !whole_changed =>
       if prev.raw_json.length() > 0 {
         if !prev.answered && !row_has_changing_overlay(wr.station, wr.id, prev.session, prev.ov_thread, changing_id_map, changing_th_map) && (moved_set.length() == 0 || !moved_set.contains(memo_key(wr.station, prev.session))) &&
         station_map.get(wr.station) is Some(_) && memo.record_current(prev, wr.station, dk, db, trusted, row_gen) &&
@@ -1453,10 +1455,11 @@ pub fn project_chats(
   list.arc_sessions = arc_apart.1.copy()
   list.body = if tag_changes.length() == 0 { Some(body) } else { None }
   list.adv_gen_from = -1L
-  list.made = if trusted {
+  list.made = if trusted && known.proved {
     let (o_in, o_out) = keep_opener_pairs(opener_in, opener_out)
     Some(ListMade::{ db, gens: made_gens, losses: made_losses, marks: rows_marks(made_rows, marks), rows: made_rows, raw, opener_in: o_in, opener_out: o_out })
   } else { None }
+  list.known = Some(KnownRows::{ db, losses: known_losses, gen: if known.proved { row_gen } else { -1L }, rows: made_rows })
   list.moves = moves
   list.group_by_project = filter.group_by_project
   list.personal_collapsed = personal_collapsed
