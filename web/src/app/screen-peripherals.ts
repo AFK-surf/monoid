@@ -226,6 +226,8 @@ export class ScreenPeripherals {
   }
 
   fromCore(m: unknown): void {
+    // The previous core is gone. The old screen.view calls will never get a final reply.
+    if (isObject(m) && m.rejoin === true) return this.stop();
     if (this.views.fromCore(m)) this.sync();
   }
 
