@@ -66,7 +66,7 @@ pub fn listing_ok(v : Option[base_codec::Json]) -> Option[String] {
 }
 
 // secret_list { other_workspaces: true, reason, workspace? }: a pending request kept for whom the chat works for.
-pub fn browse_request_in_db(db : sql_db::Db, caller : Caller, home : String, args : base_codec::Json, now_ms : Int64) -> Result[BrowseAsked, GrantError] {
+pub fn browse_request_in_db(db : sql_db::Db, caller : Caller, home : String, args : base_codec::Json, now_ms : Int64, lock_state : Option[lock::LockState] = None) -> Result[BrowseAsked, GrantError] {
   let reason = jscase::trim(field(args, "reason"))
   let hint = jscase::trim(field(args, "workspace"))
   let _ = ensure_vault_use_index_schema(db)
@@ -82,11 +82,15 @@ pub fn browse_request_in_db(db : sql_db::Db, caller : Caller, home : String, arg
     if reason == "" { return Err(Refused(400, "reason is required: why you need to browse their personal secrets in other workspaces")) }
     let id = "r_" + ulid(now_ms)
     let browse = if hint == "" { base_codec::json_obj([]) } else { base_codec::json_obj([("workspace", text(hint))]) }
-    let body = base_codec::json_obj([
+    let account = asked_account(tx, caller.workspace, session, owner, lock_state)?
+    let fields = [
       ("id", text(id)), ("ws", text(caller.workspace)), ("vault", text("")), ("item", text("")), ("session", text(session)),
       ("chat", text(session)), ("mode", text("browse")), ("reason", text(reason)), ("box", text("")),
       ("at", base_codec::json_int64(now_ms / 1000L)), ("status", text("pending")), ("owner", text(owner)), ("browse", browse),
-    ])
+    ]
+    if account != "" { fields.push(("ownerSub", text(account))) }
+    let body = base_codec::json_obj(fields)
+    match note_request_email(tx, caller.workspace, account, owner) { Ok(_) => (); Err(_) => return Err(Storage) }
     match write_request(tx, "INSERT INTO vault_requests(ws,id,session,status,body) VALUES(?1,?2,?3,'pending',?4)", [text(caller.workspace), text(id), text(session), text(base_codec::json_stringify(body))]) {
       Ok(1) => Ok(BrowseAsked::{ request: id, owner: owner, reason: reason, workspace: hint, session: session })
       _ => Err(Storage)
@@ -95,12 +99,13 @@ pub fn browse_request_in_db(db : sql_db::Db, caller : Caller, home : String, arg
 }
 
 pub fn VaultDoor::browse(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json) -> Result[BrowseAsked, String] {
-  self.browse_with(caller, home, args, fn() -> Int64 { clock_now_ms(w) })
+  let (_, lock_state) = self.access(w, caller.workspace).split()
+  self.browse_with(caller, home, args, fn() -> Int64 { clock_now_ms(w) }, lock_state=lock_state)
 }
 
-fn VaultDoor::browse_with(self : VaultDoor, caller : Caller, home : String, args : base_codec::Json, now : () -> Int64) -> Result[BrowseAsked, String] {
+fn VaultDoor::browse_with(self : VaultDoor, caller : Caller, home : String, args : base_codec::Json, now : () -> Int64, lock_state : Option[lock::LockState] = None) -> Result[BrowseAsked, String] {
   let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
-  let res = browse_request_in_db(db, caller, home, args, now())
+  let res = browse_request_in_db(db, caller, home, args, now(), lock_state=lock_state)
   match res { Ok(a) => self.actor.publish_vault_request_from_db(db, caller.workspace, a.request); Err(_) => () }
   db.close()
   match res { Ok(a) => Ok(a); Err(e) => Err(grant_error(e)) }
@@ -135,8 +140,7 @@ pub fn browse_answer(db : sql_db::Db, l : lock::LockState, sub : String, a : bas
   let form_a = station_rules_bridge::base_to_form(a)
   let sig_key = field(base_codec::json_get(a, "sig").unwrap_or(base_codec::json_null()), "key")
   let by_owner = member_signer_of(station_vault::lock_view_of(l), [sub], sig_key, viewer=Some(sub), device=caller_device).is_some()
-  let email = match l.members.get(sub) { Some(m) => jscase::lower(m.email); None => "" }
-  if !by_owner || email != field(r, "owner") { return Some("only the owner's device in the lock may answer a browse request") }
+  if !by_owner || !request_owners(db, l.ws, Some(l)).is_of(r, sub) { return Some("only the owner's device in the lock may answer a browse request") }
   if !station_vault::record_signed_ok(form_a, TAG_BROWSE) { return Some("the browse answer's signature is invalid") }
   let session = field(r, "session")
   // (`#expireIfEnded`: its chat gone, archived, or moved away)
@@ -225,19 +229,26 @@ pub fn cross_listed(db : sql_db::Db, ws : String, session : String, owner : Stri
   out
 }
 
-// GET vault/cross-uses: the decided cross-workspace uses of `email`'s personal secrets asked in `ws`, latest first.
-pub fn cross_uses(db : sql_db::Db, ws : String, email : String) -> (Int, String) {
-  let owner = jscase::lower(email)
-  let rows = match db.all("SELECT r.body FROM vault_cross_use_lookup u INDEXED BY vault_cross_use_owner JOIN vault_requests r ON r.ws = u.ws AND r.id = u.id WHERE u.ws = ?1 AND u.owner = ?2 ORDER BY u.at DESC, u.id DESC LIMIT ?3", [text(ws), text(owner), base_codec::json_int(CROSS_USES_MOST)]) {
-    Ok(rs) => rs
-    Err(_) => return (500, "{\"error\":\"vault storage unavailable\",\"code\":\"vault_error\"}")
+// GET vault/cross-uses: the decided cross-workspace uses of account `sub`'s personal secrets asked in `ws`, latest
+// first, looked for under each of its `emails` (`account_emails`; `st`: the lock, which says whose too).
+pub fn cross_uses(db : sql_db::Db, ws : String, sub : String, emails : Array[String], st : Option[lock::LockState]) -> (Int, String) {
+  let bodies : Map[String, String] = Map::new()
+  for owner in emails {
+    match db.all("SELECT printf('%020d',u.at)||u.id AS k,r.body FROM vault_cross_use_lookup u INDEXED BY vault_cross_use_owner JOIN vault_requests r ON r.ws = u.ws AND r.id = u.id WHERE u.ws = ?1 AND u.owner = ?2 ORDER BY u.at DESC, u.id DESC LIMIT ?3", [text(ws), text(owner), base_codec::json_int(CROSS_USES_MOST)]) {
+      Ok(rs) => { for r in rs { bodies.set(row_text(r, "k"), row_text(r, "body")) } }
+      Err(_) => return (500, "{\"error\":\"vault storage unavailable\",\"code\":\"vault_error\"}")
+    }
   }
+  let order = bodies.keys()
+  order.sort()
   let uses : Array[base_codec::Json] = []
-  for row in rows {
-    let r = match base_codec::json_parse(row_text(row, "body")) { Ok(v) => v; Err(_) => continue }
+  let owners = request_owners(db, ws, st)
+  for i in 0..<order.length() {
+    if uses.length() >= CROSS_USES_MOST { break }
+    let r = match base_codec::json_parse(bodies.get(order[order.length() - 1 - i]).unwrap_or("")) { Ok(v) => v; Err(_) => continue }
     let cross = match base_codec::json_get(r, "cross") { Some(Obj(_)) => base_codec::json_get(r, "cross").unwrap_or(base_codec::json_null()); _ => continue }
     let status = field(r, "status")
-    if field(r, "owner") != owner || (status != "granted" && status != "denied") { continue }
+    if !owners.is_of(r, sub) || (status != "granted" && status != "denied") { continue }
     let f : Array[(String, base_codec::Json)] = [
       ("at", base_codec::json_get(r, "at").unwrap_or(base_codec::json_null())),
       ("request", text(field(r, "id"))),

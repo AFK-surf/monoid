@@ -408,3 +408,41 @@ test "workspace startup uses one statement for up to four hundred distinct keys"
   }
   sh.dispose()
 }
+
+test "startup reads the inbox's rows in the same statement as the preferences, and a write since is read anew" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let seeded = or_core(rt, sh, "pref-inbox").db
+  let row = fn(ws : String, json : String) -> store::InboxItemRow { store::InboxItemRow::{ sub: "u", kind: "kept", key: "k\"\u{0}" + ws, json } }
+  for ws in ["w1", "w2"] {
+    wpk_ok(store::inbox_items_write(sql::Burst::in_step(seeded), ws, "u", [row(ws, "{\"at\":1}")], [], true), "seed")
+  }
+  seeded.close()
+  let db = wpk_ok(store::open_account_db(sh.sh, "pref-inbox"), "reopen").db
+  let read = fn(ws : String) -> String {
+    let out : Array[String] = []
+    for r in wpk_ok(store::inbox_items_read(db, ws), ws) { out.push([r.sub, r.kind, r.key, base_codec::json_stringify(r.json)].join("|")) }
+    out.join("\n")
+  }
+  let expected = fn(ws : String, at : Int) -> String { "u|kept|k\"\u{0}" + ws + "|{\"at\":" + at.to_string() + "}" }
+  for many in [true, false] {
+    db.invalidate_caches()
+    let at = sh.ran.length()
+    if many {
+      let groups : Map[String, Array[String]] = Map::new()
+      for ws in ["w1", "w2", "w3"] { groups.set(ws, workspace_start_keys()) }
+      wpk_ok(store::preload_workspace_prefs_many(db, groups), "many")
+    } else {
+      for ws in ["w1"] { wpk_ok(store::preload_workspace_prefs(db, ws, workspace_start_keys()), "one") }
+    }
+    wpk_must(sh.ran.length() == at + 1, "one statement")
+    wpk_must(read("w1") == expected("w1", 1), "handed on: " + read("w1"))
+    if many { wpk_must(read("w2") == expected("w2", 1) && read("w3") == "", "each workspace its own") }
+    if many { wpk_must(sh.ran.length() == at + 2, "w1 read once more alone, taken before: " + (sh.ran.length() - at).to_string()) }
+  }
+  db.invalidate_caches()
+  wpk_ok(store::preload_workspace_prefs(db, "w1", workspace_start_keys()), "again")
+  wpk_ok(store::inbox_items_write(sql::Burst::in_step(db), "w1", "u", [row("w1", "{\"at\":2}")], [], false), "written")
+  wpk_must(read("w1") == expected("w1", 2), "read anew")
+  sh.dispose()
+}

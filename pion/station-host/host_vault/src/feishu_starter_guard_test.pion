@@ -33,8 +33,8 @@ test "vault(fb226): rejects bare ou_... and unresolved slack:... starters in unl
     let caller = vm_caller(sess)
     // 1. save_lock_owner defense-in-depth directly rejects non-email even when genesis == ""
     let bare_owner = if sess == "s_bare" { "ou_test_unknown" } else { "slack:cf_guard:ou_test_unknown" }
-    debug_assert(match save_lock_owner(Some(personal), VM_WS, bare_owner) { Err(Refused(403, msg)) => msg == PLATFORM_STARTER_UNKNOWN; _ => false }, "save_lock_owner unlocked must reject " + bare_owner)
-    debug_assert(match save_lock_owner(Some(locked), VM_WS, bare_owner) { Err(Refused(403, msg)) => msg == PLATFORM_STARTER_UNKNOWN; _ => false }, "save_lock_owner locked must reject " + bare_owner)
+    debug_assert(match save_lock_owner(w.db, Some(personal), VM_WS, "s1", bare_owner) { Err(Refused(403, msg)) => msg == PLATFORM_STARTER_UNKNOWN; _ => false }, "save_lock_owner unlocked must reject " + bare_owner)
+    debug_assert(match save_lock_owner(w.db, Some(locked), VM_WS, "s1", bare_owner) { Err(Refused(403, msg)) => msg == PLATFORM_STARTER_UNKNOWN; _ => false }, "save_lock_owner locked must reject " + bare_owner)
 
     // 2. secret_save refused in unlocked (genesis == "") AND locked (genesis != "")
     debug_assert(match pa_save(w, sess, save_args, Locked(personal)) { Err(Refused(403, msg)) => msg == PLATFORM_STARTER_UNKNOWN; _ => false }, "secret_save unlocked refused for " + sess)

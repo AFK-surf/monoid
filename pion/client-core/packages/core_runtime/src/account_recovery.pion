@@ -50,6 +50,7 @@ let rescued_tables : Array[(String, String)] = [
   ("first", "station, session, json"), ("changing", "station, id, json"),
   ("draft", "station, chat, json"), ("workspace_pref", "workspace, key, json"),
   (store::WS_CHAT_REF_TABLE, "ws, station, chat, opened_ord, freq_count, freq_at"),
+  (store::INBOX_ITEM_TABLE, "ws, sub, kind, key, json"),
 ]
 
 struct RescuedTable {
@@ -158,6 +159,11 @@ fn valid_rescue_row(table : String, values : Array[base_codec::Json]) -> Bool {
       _ => false
     }
   }
+  if table == store::INBOX_ITEM_TABLE {
+    if values.length() != 5 { return false }
+    for v in values { if !(v is base_codec::Json::Str(_)) { return false } }
+    return true
+  }
   if table == "meta" {
     if values.length() != 2 { return false }
     return match (values[0], values[1]) {
@@ -177,7 +183,11 @@ fn valid_rescue_row(table : String, values : Array[base_codec::Json]) -> Bool {
 
 fn restore_rescued(db : sql::Sql, tables : Array[RescuedTable]) -> Result[Unit, String] {
   for table in tables {
-    let insert = "INSERT OR REPLACE INTO " + table.name + " (" + table.columns + ") VALUES (" + (if table.name == "meta" { "?, ?" } else if table.name == store::WS_CHAT_REF_TABLE { "?, ?, ?, ?, ?, ?" } else { "?, ?, ?" }) + ")"
+    // (made by a write alone: a database made again has none yet)
+    if table.name == store::INBOX_ITEM_TABLE && !table.rows.is_empty() {
+      match db.exec(store::INBOX_ITEM_DDL) { sql::SqlResult::Err(e) => return Err(e.message); _ => () }
+    }
+    let insert = "INSERT OR REPLACE INTO " + table.name + " (" + table.columns + ") VALUES (" + (if table.name == "meta" { "?, ?" } else if table.name == store::WS_CHAT_REF_TABLE { "?, ?, ?, ?, ?, ?" } else if table.name == store::INBOX_ITEM_TABLE { "?, ?, ?, ?, ?" } else { "?, ?, ?" }) + ")"
     for row in table.rows {
       if !valid_rescue_row(table.name, row) {
         log_runtime_warn("skipped unreadable rescued row of " + table.name)
