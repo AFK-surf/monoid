@@ -251,6 +251,77 @@ test "chats at work, a leader's children and the count stay on their index" {
   s.dispose()
 }
 
+/// The statement the opened children of `names` were read by, and their answer as text.
+fn cis_children(core : ClientCore, s : sqlite_shell::SqliteShell, names : Array[(String, String)]) -> (String, String) {
+  let found = match store::chat_opened_summary_active(core.db, names) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(e) => panic("children: " + e.message)
+  }
+  let q = s.ran[s.ran.length() - 1]
+  let listed = match store::chat_listed_active_matches(core.db, names) {
+    sql::SqlResult::Ok(a) => a
+    sql::SqlResult::Err(e) => panic("matches: " + e.message)
+  }
+  let mut out = ""
+  for n in names {
+    let row = match found.get(n.0 + "\u{1}" + n.1) { Some(c) => c.id + "=" + c.record.unwrap_or("-"); None => "none" }
+    out = out + n.0 + "/" + n.1 + ":" + row + (if listed.contains(n) { " listed" } else { "" }) + "\n"
+  }
+  (q, out)
+}
+
+test "opened children are read of the older chat_listed till chat_listed_id is made, and alike without either" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let made = mt_core(rt, s)
+  cis_seed(made.db)
+  // (two chats of one session: the lower `ord` is the one it names, so a wrong `ord` shows)
+  mt_run(made.db, "UPDATE chat SET session = 's4' WHERE id IN ('c4', 'c8')")
+  mt_run(made.db, "UPDATE chat SET ord = -1 WHERE id = 'c8'")
+  cis_older(made.db)
+  mt_run(made.db, "INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", params=[base_codec::json_str("chat_counts_rebuild")])
+  made.db.close()
+  let names : Array[(String, String)] = []
+  for i in 0..<160 { names.push((if i % 2 == 0 { "ws/a" } else { "ws/b" }, if i % 4 == 0 { "s" + i.to_string() } else { "c" + i.to_string() })) }
+  // On disk, the new one waiting: scanned by the older one, its `ord` of an index.
+  let up = cis_open(rt, s)
+  cis_must(up.db.indexes_later.contains("chat_listed_id") && up.db.verified_tables.contains("chat_listed"), "found on disk")
+  let (old_q, old) = cis_children(up, s, names)
+  cis_must(old.contains("ws/a/s4:c8=") && old.contains("ws/a/s120:none\n"), "the lower ord, no archived chat: " + old)
+  cis_must(old_q.contains("INDEXED BY chat_listed WHERE") && old_q.contains("SELECT o.ord FROM chat AS o INDEXED BY chat_named_id") && !old_q.contains("INDEXED BY chat_session"), old_q)
+  let plan = cis_plan(up.db, old_q, [base_codec::json_str(CIS_STATIONS), base_codec::json_str("[\"c0\"]")])
+  cis_must(plan.contains("SEARCH c USING INDEX chat_listed (station=? AND archived=?)") && !plan.contains("SCAN c"), plan)
+  // Without `chat_summary_plain` each row is read, its `ord` with it.
+  up.db.verified_tables.remove("chat_summary_plain")
+  let (row_q, by_row) = cis_children(up, s, names)
+  cis_must(row_q.contains("c.session, c.ord,") && row_q.contains("INDEXED BY chat_listed WHERE"), row_q)
+  up.db.verified_tables.set("chat_summary_plain", true)
+  // Fewer than 32 are read by name as ever.
+  let few_from = s.ran.length()
+  cis_must(store::chat_listed_active_matches(up.db, [names[0], names[1]]) is sql::SqlResult::Ok(_) && !s.ran[few_from].contains("chat_listed"), "few by name")
+  // The older one dropped by `chat_at_work`'s step first: by name, naming neither.
+  up.db.verified_tables.set("chat_counts", true)
+  cis_must(store::maint_chat_index(up.db, None, "chat_at_work") is store::MaintStepped::More(false) && cis_sql(up.db, "chat_listed") == "" && cis_sql(up.db, "chat_listed_id") == "", "neither left")
+  let (none_q, none) = cis_children(up, s, names)
+  cis_must(none_q.contains("INDEXED BY chat_session") && !none_q.contains("chat_listed"), none_q)
+  // An open that finds neither reads so too.
+  up.db.close()
+  let bare = cis_open(rt, s)
+  let (bare_q, bare_rows) = cis_children(bare, s, names)
+  cis_must(bare_q.contains("INDEXED BY chat_session") && !bare_q.contains("chat_listed"), bare_q)
+  // Made: the new one, though an older app's stands beside it again.
+  cis_must(store::maint_chat_index(bare.db, None, "chat_listed_id") is store::MaintStepped::More(false), "made")
+  let (new_q, now) = cis_children(bare, s, names)
+  cis_must(new_q.contains("INDEXED BY chat_listed_id WHERE") && new_q.contains("c.session, c.ord,"), new_q)
+  mt_run(bare.db, cis_wide_of("chat_listed"))
+  bare.db.close()
+  let both = cis_open(rt, s)
+  let (both_q, both_rows) = cis_children(both, s, names)
+  cis_must(both.db.verified_tables.contains("chat_listed") && both_q.contains("INDEXED BY chat_listed_id WHERE"), both_q)
+  for other in [by_row, none, bare_rows, now, both_rows] { cis_must(old == other, "alike: " + old + "\n---\n" + other) }
+  s.dispose()
+}
+
 /// The WAL frames twenty commits of `q` leave (`$` the chat's number, `%` the commit's), each alone, on a database
 /// file with the older core's indexes or this core's.
 fn cis_frames(older : Bool, qs : Array[String]) -> Array[Int64] {
