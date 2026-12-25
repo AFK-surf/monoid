@@ -13,7 +13,7 @@ Subcommands, in the order the workflow runs them:
   build         the two programs of one platform, their format checked and their text scanned
   run           the program made for this machine is started
   sign          (macOS, under `.github/mac_signing.py run`) checked again, Developer ID signature, Apple's notary service
-  finish        all four checked again as they go out, then checksums and the licence notices beside them
+  finish        all five checked again as they go out, then checksums and the licence notices beside them
   pack, unpack  between jobs, with `MONOID_LINK_BUNDLE_KEY`
   seal          a trial's result, to a public key
 """
@@ -56,6 +56,7 @@ PROGRAMS = {
     "monoid-link-linux-arm64": ("linux", "aarch64-linux-gnu.2.28", ("elf", 183)),
     "monoid-link-darwin-x64": ("darwin", "amd64_apple", ("macho", 0x01000007)),
     "monoid-link-darwin-arm64": ("darwin", "arm64_apple", ("macho", 0x0100000C)),
+    "monoid-link-windows-x64.exe": ("linux", "x86_64-windows-gnu", ("pe", 0x8664)),
 }
 NOTICES = "THIRD_PARTY_NOTICES.txt"
 PACKABLE = {*PROGRAMS, "SHA256SUMS", NOTICES}
@@ -83,8 +84,9 @@ HOST = re.compile(
 EMAIL = re.compile(rb"[\w.+-]{1,64}@(?:[a-z0-9-]+\.)+[a-z]{2,24}", re.I)
 REPO = re.compile(rb"github\.com[/:]([\w.-]+/[\w.-]+?)(?:\.git)?(?![\w.-])")
 LOCAL_PATH = re.compile(rb"(?:/home/|/Users/|/root/|/private/|/tmp/|/var/folders/|/opt/|/runner/|/data/|/mnt/|[A-Z]:\\)[\w.\\/-]+")
+# `std/tls/csrc/tls_win.c` carries the bare NUL-terminated parser literal `-----BEGIN CERTIFICATE-----\0`.
 KEY = re.compile(
-    rb"-----BEGIN [A-Z ]+-----|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[0-9A-Za-z]{30,}|\bgithub_pat_\w{30,}|\bsk-[\w-]{20,}"
+    rb"-----BEGIN (?!CERTIFICATE-----\x00)[A-Z ]+-----|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[0-9A-Za-z]{30,}|\bgithub_pat_\w{30,}|\bsk-[\w-]{20,}"
     rb"|\bsk_(?:live|test)_\w{16,}|\bxox[abprs]-[\w-]{10,}|\beyJ[\w-]{16,}\.eyJ[\w-]{16,}\.|\bmlk1_[\w-]{24,}")
 # What pionc names a package's function in a symbol table.
 SYMBOL = re.compile(rb"\w*pion_pkg_\w+|\w+_fn_\w+")
@@ -140,7 +142,46 @@ def header_of(data: bytes) -> tuple[str, int]:
         return "elf", struct.unpack_from("<H", data, 18)[0]
     if data[:4] == b"\xcf\xfa\xed\xfe":
         return "macho", struct.unpack_from("<I", data, 4)[0]
+    if data[:2] == b"MZ" and len(data) >= 0x40:
+        pe_off, = struct.unpack_from("<I", data, 0x3C)
+        if pe_off + 26 <= len(data) and data[pe_off:pe_off + 4] == b"PE\0\0":
+            machine, _, _, _, _, opt_size, _ = struct.unpack_from("<HHIIIHH", data, pe_off + 4)
+            if opt_size >= 2 and struct.unpack_from("<H", data, pe_off + 24)[0] == 0x020B:
+                return "pe", machine
     return "unknown", 0
+
+
+def pe_has_symbols_or_debug(data: bytes) -> bool:
+    """True if a PE32+ image carries a COFF symbol table, DWARF/symtab sections, or CodeView debug entries."""
+    pe_off, = struct.unpack_from("<I", data, 0x3C)
+    _, n_sections, _, sym_ptr, sym_cnt, opt_size, _ = struct.unpack_from("<HHIIIHH", data, pe_off + 4)
+    if sym_ptr != 0 or sym_cnt != 0:
+        return True
+    opt_off = pe_off + 24
+    sec_off = opt_off + opt_size
+    if sec_off + n_sections * 40 > len(data):
+        return True
+    rva_map: list[tuple[int, int, int]] = []
+    for i in range(n_sections):
+        raw_name, vsz, vrva, rsz, rptr = struct.unpack_from("<8sIIII", data, sec_off + i * 40)
+        name = raw_name.rstrip(b"\0").decode("ascii", "replace")
+        if name == ".symtab" or name.startswith(".debug") or (name.startswith("/") and name[1:].isdigit()):
+            return True
+        rva_map.append((vrva, max(vsz, rsz), rptr))
+    if opt_size >= 112 + 7 * 8:
+        num_dd, = struct.unpack_from("<I", data, opt_off + 108)
+        if num_dd > 6:
+            dbg_rva, dbg_sz = struct.unpack_from("<II", data, opt_off + 112 + 6 * 8)
+            if dbg_rva and dbg_sz:
+                for vrva, span, rptr in rva_map:
+                    if vrva <= dbg_rva < vrva + span:
+                        file_off = rptr + (dbg_rva - vrva)
+                        for pos in range(file_off, min(file_off + dbg_sz, len(data)) - 27, 28):
+                            dbg_type, = struct.unpack_from("<I", data, pos + 12)
+                            if dbg_type == 2:  # IMAGE_DEBUG_TYPE_CODEVIEW
+                                return True
+                        break
+    return False
 
 
 def elf_sections(data: bytes) -> dict[str, tuple[int, int]]:
@@ -225,6 +266,9 @@ def check_format(name: str, data: bytes) -> list[str]:
             wrong.append("symbols or debug information left in")
         if glibc_needed(data) > GLIBC_MOST:
             wrong.append("needs a glibc newer than 2.28")
+    elif kind[0] == "pe":
+        if pe_has_symbols_or_debug(data):
+            wrong.append("symbols or debug information left in")
     else:
         # (strip marks what it did with the entry radr://5614542)
         if macho_names(data) - {b"__mh_execute_header", b"radr://5614542"} or without_exports(data) != data:
@@ -359,7 +403,18 @@ def run_program(programs: Path, version: str, report: Path) -> None:
         fail("no program for this machine")
     path = str((programs / name).resolve())
     with tempfile.TemporaryDirectory(prefix="monoid-link-run-") as home:
-        env = {"HOME": home, "PATH": os.environ.get("PATH", "")}
+        if platform.system() == "Windows":
+            # Leave HOME unset on Windows so this exercises USERPROFILE-based resolution directly.
+            env = {
+                "USERPROFILE": home,
+                "TEMP": home,
+                "TMP": home,
+                "PATH": os.environ.get("PATH", ""),
+                "SystemRoot": os.environ.get("SystemRoot", r"C:\Windows"),
+                "PATHEXT": os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD"),
+            }
+        else:
+            env = {"HOME": home, "PATH": os.environ.get("PATH", "")}
         code, said = quiet([path, "--version"], report / f"{name}.run.log", env=env)
         if code or version not in said.split():
             fail(f"{name}: does not run, or says another version")
@@ -388,7 +443,9 @@ def strip_macho(name: str, path: Path, log: Path) -> None:
 
 def runs_here(name: str) -> bool:
     machine = {"x86_64": "x64", "amd64": "x64", "arm64": "arm64", "aarch64": "arm64"}.get(platform.machine().lower())
-    return name == f"monoid-link-{platform.system().lower()}-{machine}"
+    sys_name = platform.system().lower()
+    suffix = ".exe" if sys_name == "windows" else ""
+    return name == f"monoid-link-{sys_name}-{machine}{suffix}"
 
 
 # --- sign
@@ -456,7 +513,7 @@ def check_all(programs: Path, names: list[str], report: Path, when: str) -> None
 def cmd_finish(a: argparse.Namespace) -> None:
     there = {p.name for p in a.dir.iterdir()}
     if there != set(PROGRAMS):
-        fail("finish needs the four programs and nothing else")
+        fail("finish needs the five programs and nothing else")
     check_all(a.dir, sorted(PROGRAMS), a.report, "final")
     shutil.copyfile(HERE / "cli_notices.txt", a.dir / NOTICES)
     lines = []
@@ -492,12 +549,63 @@ def cmd_pack(a: argparse.Namespace) -> None:
     say(f"packed {len(files)} files, encrypted")
 
 
+def decrypt_on_windows(archive: Path, tar_out: Path, passphrase: bytes) -> None:
+    """Windows cannot use `subprocess.Popen(pass_fds=...)`, so pass the passphrase on stdin and read status from a temp file."""
+    gpg_bin = shutil.which("gpg")
+    if not gpg_bin:
+        fail("gpg binary not found in PATH")
+    with tempfile.TemporaryDirectory(prefix="monoid-link-gnupg-") as gnupg_tmp:
+        gnupg_home = Path(gnupg_tmp)
+        status_file = gnupg_home / "status.txt"
+        child_env = {k: v for k, v in os.environ.items() if k != bundle_crypto.DEFAULT_PASSPHRASE_ENV}
+        child_env["GNUPGHOME"] = str(gnupg_home)
+        proc = subprocess.run(
+            [
+                gpg_bin,
+                "--no-options",
+                "--homedir",
+                str(gnupg_home),
+                "--batch",
+                "--yes",
+                "--no-tty",
+                "--pinentry-mode",
+                "loopback",
+                "--passphrase-fd",
+                "0",
+                "--status-file",
+                str(status_file),
+                "--output",
+                str(tar_out),
+                "--decrypt",
+                str(archive),
+            ],
+            input=passphrase + b"\n",
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=child_env,
+        )
+        status_raw = status_file.read_text("utf-8", errors="replace") if status_file.is_file() else ""
+        status_lines: list[tuple[str, list[str]]] = []
+        for line in status_raw.splitlines():
+            if line.startswith("[GNUPG:] "):
+                parts = line[len("[GNUPG:] "):].split()
+                if parts:
+                    status_lines.append((parts[0], parts[1:]))
+        stderr_text = bundle_crypto._scrub_secret(proc.stderr.decode("utf-8", errors="replace"), passphrase)
+        bundle_crypto._verify_decrypt_status(proc.returncode, status_lines, stderr_text)
+
+
 def cmd_unpack(a: argparse.Namespace) -> None:
     for d in (a.dir, a.report):
         d.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="monoid-link-unpack-") as tmp:
-        bundle_crypto.decrypt_to_tar_file(a.archive, Path(tmp) / "x.tar", bundle_crypto.read_passphrase(bundle_crypto.DEFAULT_PASSPHRASE_ENV))
-        unpack_tar(Path(tmp) / "x.tar", a.dir, a.report)
+        tar_path = Path(tmp) / "x.tar"
+        passphrase = bundle_crypto.read_passphrase(bundle_crypto.DEFAULT_PASSPHRASE_ENV)
+        if os.name == "nt":
+            decrypt_on_windows(a.archive, tar_path, passphrase)
+        else:
+            bundle_crypto.decrypt_to_tar_file(a.archive, tar_path, passphrase)
+        unpack_tar(tar_path, a.dir, a.report)
     say("unpacked")
 
 
