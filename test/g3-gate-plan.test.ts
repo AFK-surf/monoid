@@ -1413,14 +1413,13 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
   assert.ok(pionCas.includes("key=pion-cas-v2-$SLOT-$tc-$sources") && warmer.includes("pion-cas-v2-pipeline-station-host-macos-$tc-$host_sources"));
   assert.match(warmer, /^  schedule:\n(?:    #.*\n)*    - cron: '23 \* \* \* \*'$/m);
   const lookupBlocks = warmer.split("\n      - ").filter((step) => step.startsWith("id: hit-"));
-  assert.equal(lookupBlocks.length, 7, "expected 7 lookup-only cache probes in check job");
+  assert.equal(lookupBlocks.length, 6, "expected 6 lookup-only cache probes in check job");
   const expectedLookupPaths: Record<string, string> = {
     "hit-git": "~/.cache/pion/git",
     "hit-tc": "~/.cache/pion-station-toolchain",
     "hit-macos": "~/.cache/pion/cas",
     "hit-sessions": "~/.cache/pion/cas",
     "hit-build": "~/.cache/pion/cas",
-    "hit-reach": "~/.cache/pion-reach/host-sessions-darwin-arm64",
     "hit-reach-macos": "~/.cache/pion-reach/station-host-macos-darwin-arm64",
   };
   for (const blk of lookupBlocks) {
@@ -1429,7 +1428,6 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
     assert.equal(path, expectedLookupPaths[id], `lookup-only step ${id} must use verbatim save path`);
     assert.match(blk, /^          lookup-only: true$/m);
   }
-  assert.match(warmer, /id: hit-reach[\s\S]*?restore-keys:\s*\|\s*\n\s*\$\{\{ steps\.keys\.outputs\.reach_prefix \}\}\n/);
   assert.match(warmer, /id: hit-reach-macos[\s\S]*?restore-keys:\s*\|\s*\n\s*\$\{\{ steps\.keys\.outputs\.reach_macos_prefix \}\}\n/);
   assert.match(warmer, /sparse-checkout: &station-host-paths \|[\s\S]*?\n {12}client\n/, "macos-pion-cache.yml sparse-checkout must include client/Cargo.toml and client/Cargo.lock");
   const checkJob = warmer.slice(warmer.indexOf("\n  check:\n"), warmer.indexOf("\n  warm:\n"));
@@ -1473,7 +1471,6 @@ echo ${shellKey}
     assert.equal(kv.cas_macos, "pion-cas-v2-pipeline-station-host-macos-hash_not_rev-srcs");
     assert.equal(kv.cas_sessions, "pion-cas-v2-pipeline-station-host-macos-sessions-hash_not_rev-srcs");
     assert.equal(kv.cas_build, "pion-cas-v2-pipeline-station-host-macos-build-hash_not_rev-srcs");
-    assert.equal(kv.reach_prefix, `pion-station-reach-host-sessions-darwin-arm64-v3-${rev}-${shellKey}`, "reach_prefix must use 40-char git rev and 24-char shell_key");
     assert.equal(kv.reach_macos_prefix, `pion-station-reach-station-host-macos-darwin-arm64-v2-${rev}-${shellKey}`, "reach_macos_prefix must use 40-char git rev and 24-char shell_key");
   } finally {
     rmSync(reachTmp, { recursive: true, force: true });
@@ -1481,46 +1478,31 @@ echo ${shellKey}
 
   const planner = warmer.match(/slots=\$\(node -e '([\s\S]*?)'\)/)?.[1];
   assert.ok(planner);
-  const hits = spawnSync(process.execPath, ["-e", planner], {
-    env: {
-      HIT_GIT: "true",
-      HIT_TC: "true",
-      HIT_MACOS: "true",
-      HIT_SESSIONS: "true",
-      HIT_BUILD: "true",
-      HIT_REACH: "pion-station-reach-host-sessions-darwin-arm64-v3-tc-sha-1-1",
-      HIT_REACH_MACOS: "pion-station-reach-station-host-macos-darwin-arm64-v2-tc-sha-1-1",
-    },
-    encoding: "utf8",
-  });
-  assert.equal(hits.status, 0, hits.stderr);
-  assert.deepEqual(JSON.parse(hits.stdout), [], "seven cache hits must leave no macOS jobs");
-  const reachMiss = spawnSync(process.execPath, ["-e", planner], {
-    env: { HIT_GIT: "true", HIT_TC: "true", HIT_MACOS: "true", HIT_SESSIONS: "true", HIT_BUILD: "true", HIT_REACH: "", HIT_REACH_MACOS: "hit" },
-    encoding: "utf8",
-  });
-  assert.equal(reachMiss.status, 0, reachMiss.stderr);
-  assert.deepEqual(JSON.parse(reachMiss.stdout), [
-    {
-      name: "macos-sessions",
-      slot: "pipeline-station-host-macos-sessions",
-      seed: "pipeline-station-host-macos",
-      refresh_reach: true,
-    },
-  ], "host_sessions reach miss alone must schedule macos-sessions with refresh_reach");
-  const macosReachMiss = spawnSync(process.execPath, ["-e", planner], {
-    env: { HIT_GIT: "true", HIT_TC: "true", HIT_MACOS: "true", HIT_SESSIONS: "true", HIT_BUILD: "true", HIT_REACH: "hit", HIT_REACH_MACOS: "" },
-    encoding: "utf8",
-  });
-  assert.equal(macosReachMiss.status, 0, macosReachMiss.stderr);
-  assert.deepEqual(JSON.parse(macosReachMiss.stdout), [
-    {
-      name: "macos",
-      slot: "pipeline-station-host-macos",
-      seed: "pipeline-station-host-macos-build",
-      refresh_reach: true,
-    },
-  ], "station-host-macos reach miss alone must schedule macos with refresh_reach");
+  const slotsFor = (event: string, missed: string[] = []) => {
+    const env: Record<string, string> = { GITHUB_EVENT_NAME: event };
+    for (const key of ["GIT", "TC", "MACOS", "SESSIONS", "BUILD", "REACH_MACOS"]) {
+      env[`HIT_${key}`] = missed.includes(key) ? "" : "true";
+    }
+    const ran = spawnSync(process.execPath, ["-e", planner], { env, encoding: "utf8" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return JSON.parse(ran.stdout) as { name: string; slot: string; seed: string; refresh_reach?: boolean }[];
+  };
+  const macosSlot = { name: "macos", slot: "pipeline-station-host-macos", seed: "pipeline-station-host-macos-build" };
+  const sessionsSlot = { name: "macos-sessions", slot: "pipeline-station-host-macos-sessions", seed: "pipeline-station-host-macos" };
+  const buildSlot = { name: "macos-build", slot: "pipeline-station-host-macos-build", seed: "pipeline-station-host-macos" };
+  for (const event of ["push", "schedule", "workflow_dispatch"]) {
+    assert.deepEqual(slotsFor(event), [], `${event}: six cache hits must leave no macOS jobs`);
+    assert.deepEqual(slotsFor(event, ["REACH_MACOS"]), [{ ...macosSlot, refresh_reach: true }], `${event}: a station-host-macos reach miss alone must schedule macos with refresh_reach`);
+    assert.deepEqual(slotsFor(event, ["GIT"]), [macosSlot], `${event}: a shared cache miss alone must schedule macos`);
+  }
+  // Every source change misses all three CAS keys at once. A push leaves host_sessions' slot to the hourly run.
+  const sources = ["MACOS", "SESSIONS", "BUILD"];
+  assert.deepEqual(slotsFor("push", sources), [macosSlot, buildSlot], "a push must not schedule macos-sessions");
+  assert.deepEqual(slotsFor("push", ["SESSIONS"]), [], "a push must not schedule macos-sessions for its own miss");
+  for (const event of ["schedule", "workflow_dispatch"]) {
+    assert.deepEqual(slotsFor(event, sources), [macosSlot, sessionsSlot, buildSlot], `${event} must schedule every missed slot`);
+    assert.deepEqual(slotsFor(event, ["SESSIONS"]), [sessionsSlot], `${event} must schedule macos-sessions with no reach to refresh`);
+  }
   assert.match(warmer, /matrix\.refresh_reach == true/, "install step must run when refresh_reach is set");
   assert.match(warmer, /^    if: needs\.check\.result == 'success' && needs\.check\.outputs\.slots != '\[\]'$/m);
 
@@ -1560,7 +1542,6 @@ echo ${shellKey}
       "host_passwords",
       "host_plugins",
       "host_runtime",
-      "host_sessions",
       "host_upkeep",
       "host_vault",
     ],
@@ -1610,23 +1591,15 @@ echo ${shellKey}
   assert.ok(macSessionsJobStart >= 0, "pipeline.yml has station-host-macos-sessions");
   const macSessionsJobEnd = pipeline.slice(macSessionsJobStart + 1).search(/\n  [a-z0-9-]+:\n/);
   const macSessionsJob = pipeline.slice(macSessionsJobStart, macSessionsJobEnd < 0 ? undefined : macSessionsJobStart + 1 + macSessionsJobEnd);
-// Main's snapshot and a run's are made with the same things only where one script says them for both.
-  assert.match(warmerSessionsBlock, /ext_now=\$\(bash scripts\/host-sessions-made-with\.sh\)\n/);
+  // A run's snapshot, main's by hand among them, says what it was made with by one script.
   assert.match(macSessionsJob, /made_with=\$\(bash scripts\/host-sessions-made-with\.sh\)\n/);
-  // A test main's refresh skipped is one no snapshot answers for: the guards run after it, and are checked with it.
-  assert.match(warmerSessionsBlock, /if \[ "\$rc" -eq 0 \] && \[ "\$\{#reach_args\[@\]\}" -gt 0 \]; then\n\s+bash scripts\/host-sessions-guards\.sh /);
-  assert.match(warmerSessionsBlock, /--write-reach "\$reach_out"/, "macos-pion-cache.yml must publish darwin-arm64 host_sessions reach snapshot on main");
-  assert.match(warmerSessionsBlock, /--package host_sessions pion\/station-host --jobs 8 --write-reach "\$reach_out" \$\{reach_args\[@\]\+"\$\{reach_args\[@\]\}"\}/, "macos-pion-cache.yml host_sessions warm must use --jobs 8 and optional incremental --affected-from");
-  assert.match(warmerSessionsBlock, /select_reach_args "host_sessions" "\$prev_reach" "\$prev_ext" "\$ext_now"/);
+  // The warmer only compiles host_sessions: the queue has tested it. It leaves the reach each queue job would make again.
+  assert.match(warmerSessionsBlock, /^ +PION_NO_PROVENANCE=1 pionc test --json --no-run --package host_sessions pion\/station-host --jobs 8 \\\n +--write-reach "\$RUNNER_TEMP\/host-sessions-built\.json" /m);
+  assert.equal([...warmerSessionsBlock.matchAll(/pionc test /g)].length, 1, "one compile, no test run");
+  assert.doesNotMatch(warmerSessionsBlock, /^ +warm_package |GITHUB_REF|reach_prefix|--affected-from/m, "main and release branches warm alike, and save no snapshot");
+  assert.doesNotMatch(warmer, /pion-station-reach-host-sessions|pion-reach\/host-sessions/, "macos-pion-cache.yml must not probe, restore or save a host_sessions reach snapshot");
   assert.match(macSessionsJob, /--affected-from "\$reach_in"/, "station-host-macos-sessions must consume darwin-arm64 reach snapshot");
-  // A run of main attempted again tests everything and saves nothing, nor does one with a test that passed only by itself.
-  assert.match(warmerSessionsBlock, /if \[ "\$GITHUB_RUN_ATTEMPT" = 1 \]; then\n\s+select_reach_args "host_sessions" [^\n]+\n\s+fi\n/);
-  const keepStep = warmer.split("\n      - ").find((step) => step.includes("\n        id: reach-budget\n"))!;
-  assert.match(keepStep, /\[ "\$GITHUB_RUN_ATTEMPT" = 1 \] \|\| keep=false/);
-  assert.match(keepStep, /ci_core_reach\.py check "\$reach_out" "\$RUNNER_TEMP\/station-host-sessions-said\.out" \|\| keep=false/);
-  assert.match(keepStep, /ci_core_reach\.py check --filtered "\$reach_out" "\$guards_out" \|\| keep=false/);
-  assert.match(keepStep, /if \[ "\$keep" != true \]; then\n[\s\S]*?ok=false[\s\S]*?exit 0\n\s+fi\n/);
-  // Both jobs check out what their snapshots are taken and checked with, in the checkout mode each workflow uses.
+  // The pipeline's jobs check out what their snapshots are taken and checked with. Each workflow keeps its checkout mode.
   const pipelinePathsMatch = /sparse-checkout-cone-mode: false\n {10}sparse-checkout: &station-host-paths \|\n((?: {12}.*\n)+)/.exec(pipeline);
   assert.ok(pipelinePathsMatch, "pipeline.yml defines non-cone &station-host-paths");
   const pipelinePaths = pipelinePathsMatch[1]!.split("\n").map((l) => l.trim()).filter(Boolean);
@@ -1637,7 +1610,6 @@ echo ${shellKey}
   assert.ok(warmerPathsMatch, "macos-pion-cache.yml defines cone-mode &station-host-paths");
   assert.doesNotMatch(warmer, /sparse-checkout-cone-mode:\s*false/, "macos-pion-cache.yml uses cone mode");
   const warmerPaths = warmerPathsMatch[1]!.split("\n").map((l) => l.trim()).filter(Boolean);
-  assert.ok(warmerPaths.includes("pion/app/scripts"), "macos-pion-cache.yml checks out pion/app/scripts in cone mode");
   for (const entry of warmerPaths) {
     assert.doesNotMatch(entry, /\.(py|sh|ts|mjs|js|json|toml|lock|yml|yaml)$/, `macos-pion-cache.yml cone-mode entry must be a directory: ${entry}`);
   }
@@ -1654,20 +1626,18 @@ echo ${shellKey}
   } finally {
     rmSync(coneTmp, { recursive: true, force: true });
   }
-  assert.match(warmerSessionsBlock, /pion-station-reach-host-sessions-darwin-arm64-v3-\$\{tc_sha\}-\$\{shell_key\}\$\{pionc_sha\}/);
   assert.match(macSessionsJob, /pion-station-reach-host-sessions-darwin-arm64-v3-\$\{toolchain_rev\}-\$\{shell_key\}\$\{pionc_sha\}/);
 
   // Verify incremental reach-key and prev-reach restore wiring match the save path verbatim and align with pipeline.yml.
   const reachKeyBlk = warmer.split("\n      - ").find((step) => step.includes("\n        id: reach-key\n"));
   assert.ok(reachKeyBlk, "reach-key step present in macos-pion-cache.yml");
-  assert.match(reachKeyBlk, /if: github\.ref == 'refs\/heads\/main' && \(matrix\.name == 'macos' \|\| matrix\.name == 'macos-sessions'\) && steps\.install\.outputs\.ready == 'true'/);
+  assert.match(reachKeyBlk, /if: github\.ref == 'refs\/heads\/main' && matrix\.name == 'macos' && steps\.install\.outputs\.ready == 'true'/);
   assert.match(reachKeyBlk, /prefix="pion-station-reach-station-host-macos-darwin-arm64-v2-\$\{tc_sha\}-\$\{shell_key\}\$\{pionc_sha\}"/);
-  assert.match(reachKeyBlk, /prefix="pion-station-reach-host-sessions-darwin-arm64-v3-\$\{tc_sha\}-\$\{shell_key\}\$\{pionc_sha\}"/);
   const prevReachBlk = warmer.split("\n      - ").find((step) => step.includes("\n        id: prev-reach\n"));
   const saveReachBlk = warmer.split("\n      - ").find((step) => step.startsWith("name: Save darwin-arm64 reach cache (main)\n"));
   assert.ok(prevReachBlk, "prev-reach step present in macos-pion-cache.yml");
   assert.ok(saveReachBlk, "Save darwin-arm64 reach cache (main) step present in macos-pion-cache.yml");
-  assert.match(prevReachBlk, /if: github\.ref == 'refs\/heads\/main' && \(matrix\.name == 'macos' \|\| matrix\.name == 'macos-sessions'\) && steps\.install\.outputs\.ready == 'true' && steps\.reach-key\.outputs\.prefix != ''/);
+  assert.match(prevReachBlk, /if: github\.ref == 'refs\/heads\/main' && matrix\.name == 'macos' && steps\.install\.outputs\.ready == 'true' && steps\.reach-key\.outputs\.prefix != ''/);
   assert.match(prevReachBlk, /uses: actions\/cache\/restore@v6/);
   const prevReachPath = prevReachBlk.match(/^          path: (.+)$/m)?.[1]?.trim();
   const saveReachPath = saveReachBlk.match(/^          path: (.+)$/m)?.[1]?.trim();
@@ -1675,8 +1645,6 @@ echo ${shellKey}
   assert.equal(prevReachPath, saveReachPath, "prev-reach restore path must match Save darwin-arm64 reach cache (main) path verbatim");
   assert.match(warmerMacosBlock, /prev_reach="\$HOME\/\.cache\/pion-reach\/station-host-macos-darwin-arm64\/reach\.json"/);
   assert.match(warmerMacosBlock, /prev_ext="\$HOME\/\.cache\/pion-reach\/station-host-macos-darwin-arm64\/ext\.sha256"/);
-  assert.match(warmerSessionsBlock, /prev_reach="\$HOME\/\.cache\/pion-reach\/host-sessions-darwin-arm64\/reach\.json"/);
-  assert.match(warmerSessionsBlock, /prev_ext="\$HOME\/\.cache\/pion-reach\/host-sessions-darwin-arm64\/ext\.sha256"/);
   assert.match(prevReachBlk, /key: \$\{\{ steps\.reach-key\.outputs\.prefix \}\}-prev-probe\n/);
   assert.match(prevReachBlk, /restore-keys:\s*\|\s*\n\s*\$\{\{ steps\.reach-key\.outputs\.prefix \}\}-$/m);
   assert.match(warmer, /PREV_REACH_KEY: \$\{\{ steps\.prev-reach\.outputs\.cache-matched-key \}\}/);
