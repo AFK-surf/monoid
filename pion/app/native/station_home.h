@@ -4,6 +4,7 @@
 //   (symlink/junction including dangling, mesh/cloud.json, app/, uninstalled, or its OS service).
 // - When `.monoid` has no station yet but legacy `.stillfail` does, monoid falls back to managing `.stillfail`
 //   together with its matching service family and CLI name, so migrated users keep their existing station.
+// - On Windows a `.stillfail` that a monoid app itself made and runs goes on beside a `.monoid` (local_legacy_is_ours).
 // - Custom STILLFAIL_STATION_ID / STILLFAIL_STATION_LABEL values preserve their derived systemd unit and launchd rescue names.
 // Plain C11 with no platform headers, tested by station_home_test.c on every system.
 #ifndef MB_STATION_HOME_H

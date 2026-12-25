@@ -42,6 +42,10 @@
 #include "station_snap.h"        // what was last looked at, kept: looked at on a thread of its own
 
 extern int32_t mb_win_launch_url(const wchar_t *url);
+// NAME as the process's environment has it, else as the program's own resource INVAR_ENV does (invar's win_life.h; good
+// for this thread's next 7 asks), NULL where neither: which product an app is (variants.json's `env`) is in the resource
+// alone, where _wgetenv sees nothing.
+extern const wchar_t *mb_win_env(const wchar_t *name);
 
 // What it says changed (a step of the installer, an act done): a message posted on the app's channel for it, which
 // builds the next frame whole (@ui.on_message's), as a frame asked for did when this was the host's.
@@ -71,7 +75,7 @@ static size_t json_put(char *out, size_t o, size_t cap, const WCHAR *s, int n) {
 // has no ~\.monoid station yet but legacy ~\.stillfail is present, fall back to managing ~\.stillfail and its
 // still.fail station task.)
 static const WCHAR *station_env(const WCHAR *name, const WCHAR *otherwise) {
-  const WCHAR *v = _wgetenv(name);
+  const WCHAR *v = mb_win_env(name);
   return v && *v ? v : otherwise;
 }
 
@@ -87,7 +91,7 @@ static void local_set(WCHAR **at, const WCHAR *s) {
 
 static void station_env8(const WCHAR *name, char *out, size_t cap) {
   out[0] = 0;
-  const WCHAR *v = _wgetenv(name);
+  const WCHAR *v = mb_win_env(name);
   if (!v || !*v) return;
   int n = WideCharToMultiByte(CP_UTF8, 0, v, -1, out, (int)cap, NULL, NULL);
   if (n <= 0) out[0] = 0;
@@ -218,6 +222,24 @@ static int local_dir_has_station(ITaskService **svc, const WCHAR *data, const WC
   return local_task_for_data(svc, check_task, data);
 }
 
+static int local_has(const WCHAR *dir, const WCHAR *leaf) {
+  WCHAR path[MAX_PATH * 2];
+  _snwprintf(path, MAX_PATH * 2, L"%ls\\%ls", dir, leaf);
+  path[MAX_PATH * 2 - 1] = 0;
+  return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+}
+
+// Whether ~\.stillfail's station is one a monoid app made and runs itself: monoid's Windows apps took themselves for
+// still.fail's until they read their product where it is (mb_win_env), and nothing else starts what they made there.
+// Run by an app (`bundled`), not put there by the installer nor taken away, on a machine where no still.fail app keeps
+// its data.
+static int local_legacy_is_ours(const WCHAR *legacy) {
+  if (!local_has(legacy, L"bundled") || local_has(legacy, L"app") || local_has(legacy, L"uninstalled")) return 0;
+  const WCHAR *roaming = _wgetenv(L"APPDATA");
+  if (!roaming || !*roaming || local_has(roaming, L"youdid.wtf")) return 0;
+  return !local_has(roaming, L"still.fail");  // brand: the other product's data
+}
+
 static int safe_task_name(const char *s) {
   if (!s || !*s) return 0;
   for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
@@ -242,11 +264,11 @@ static void local_resolve_target(ITaskService **svc, WCHAR *data_out, size_t dat
     _snwprintf(own_task, 128, L"%ls station", station_env(L"STILLFAIL_STATION_NAME", L"monoid"));
     own_task[127] = 0;
     own_present = local_dir_has_station(svc, own_dir, own_task);
-    if (!own_present) {
-      _snwprintf(legacy_dir, MAX_PATH, L"%ls\\.stillfail", home);
-      legacy_dir[MAX_PATH - 1] = 0;
-      legacy_present = local_dir_has_station(svc, legacy_dir, L"still.fail station");
-    }
+    _snwprintf(legacy_dir, MAX_PATH, L"%ls\\.stillfail", home);
+    legacy_dir[MAX_PATH - 1] = 0;
+    // (the chats it holds stay in view beside a ~\.monoid the install command made)
+    if (own_present && local_legacy_is_ours(legacy_dir)) own_present = 0;
+    if (!own_present) legacy_present = local_dir_has_station(svc, legacy_dir, L"still.fail station");
   }
   station_target t = station_home_resolve(cid, cname, NULL, own_present, legacy_present);
   WCHAR wid[64] = L"stillfail", wname[64] = L"still.fail";

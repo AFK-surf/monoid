@@ -6480,6 +6480,11 @@ jobs:
             "$RUNNER_TEMP/stillfail_reports_win_test.exe"
             clang -O2 -Wall -Wextra -Werror pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$RUNNER_TEMP/stillfail_host_win_dir_test.exe"
             "$RUNNER_TEMP/stillfail_host_win_dir_test.exe"
+            # which station home each app looks after, its product told by its resource alone (~\.monoid, ~\.stillfail)
+            clang -O2 -Wall -Werror -Wno-unused-function -D_CRT_SECURE_NO_WARNINGS -Ipion/app/native \
+              pion/app/packages/stillfail_host/native/stillfail_station_win_test.c \
+              -lole32 -loleaut32 -lshell32 -ladvapi32 -luser32 -o "$RUNNER_TEMP/stillfail_station_win_test.exe"
+            "$RUNNER_TEMP/stillfail_station_win_test.exe"
           ) > "$RUNNER_TEMP/win_native_tests_2.log" 2>&1 &
           PID_NATIVE_2=$!
           (
