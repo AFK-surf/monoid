@@ -156,12 +156,6 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
   if topic_name == "profiles" {
     return Some(spec_fields([("items", spec_items("key"))]))
   }
-  if topic_name == "modelCache" {
-    return Some(spec_fields([("rows", spec_items("key"))]))
-  }
-  if topic_name == "profilesOverview" {
-    return Some(spec_fields([("pools", spec_items("title"))]))
-  }
   if topic_name == "workspaceMarks" {
     return MARKS_SPEC
   }

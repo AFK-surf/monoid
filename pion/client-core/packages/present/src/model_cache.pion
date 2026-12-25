@@ -4,6 +4,7 @@
 // TypeScript core makes, in the same order of operations.
 
 import "base_codec"
+import "core_bus"
 
 let MC_QUARTER_MS : Double = 900000.0
 let MC_HOUR_MS : Double = 3600000.0
@@ -162,8 +163,13 @@ fn mc_within(by : Option[Map[Int64, McSum]], from : Double, to : Double) -> McSu
   s
 }
 
+/// A sum too large to be a number says none, as what is not known does.
+fn mc_known(v : Double) -> Double {
+  if v.is_finite() { v } else { -1.0 }
+}
+
 fn mc_pm(part : Double, whole : Double) -> Double {
-  ov_math_round(part / whole * 1000.0)
+  mc_known(ov_math_round(part / whole * 1000.0))
 }
 
 fn mc_hit(s : McSum) -> Double {
@@ -234,13 +240,13 @@ fn mc_span(by : Option[Map[Int64, McSum]], last : Double, width : Double, trend 
     }
     None => ()
   }
-  let k = fn(tok : Double) -> Double { ov_math_round(tok / 1000.0) }
+  let k = fn(tok : Double) -> Double { mc_known(ov_math_round(tok / 1000.0)) }
   let hit = mc_hit(s)
   let n = [
     if hit > 0.0 { hit } else { 0.0 },
     if s.n[7] > 0.0 { mc_pm(s.n[8], s.n[7]) } else { -1.0 },
-    k(s.n[0]), k(s.n[8]), s.n[2], s.n[4], s.n[5], s.n[6],
-    if s.priced { ov_math_round(s.penalty * 100.0) / 100.0 } else { -1.0 },
+    k(s.n[0]), k(s.n[8]), mc_known(s.n[2]), mc_known(s.n[4]), mc_known(s.n[5]), mc_known(s.n[6]),
+    if s.priced { mc_known(ov_math_round(s.penalty * 100.0) / 100.0) } else { -1.0 },
   ]
   Some((n, points, drops))
 }
@@ -250,23 +256,15 @@ fn mc_before(a : (String, Double, Double), b : (String, Double, Double)) -> Bool
   if a.1 != b.1 { a.1 > b.1 } else if a.2 != b.2 { a.2 > b.2 } else { a.0 < b.0 }
 }
 
-fn mc_nums(n : Array[Double]) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
-  for v in n {
-    out.push(ov_json_num(v))
-  }
-  out
-}
-
 /// `modelCaches`: the models' caching of `stations` over `span` (`h6`, `h24`, `d7`) at `now_ms`, as `{rows, hidden}`:
 /// those that took in most over the span first, then over the week.
-pub fn model_caches(stations : Array[String], pace : (String) -> base_codec::Json, now_ms : Int64, span : String, lang : String, raw : Option[Map[String, String]] = None) -> base_codec::Json {
+pub fn model_caches(stations : Array[String], pace : (String) -> base_codec::Json, now_ms : Int64, span : String, lang : String, raw : Option[Map[String, String]] = None) -> core_bus::TypedModelCacheView {
   model_caches_of(stations, pace, now_ms, span, lang, raw, Map::new(), Map::new())
 }
 
 /// `model_caches`, with `whole` the stations read whole: those with no text and those whose text failed, each asked
 /// of `pace` once a call (what it said kept with it); the others' text stays. `names` is the call's `model_key` memo.
-fn model_caches_of(stations : Array[String], pace : (String) -> base_codec::Json, now_ms : Int64, span : String, lang : String, raw : Option[Map[String, String]], whole : Map[String, Option[base_codec::Json]], names : Map[String, String]) -> base_codec::Json {
+fn model_caches_of(stations : Array[String], pace : (String) -> base_codec::Json, now_ms : Int64, span : String, lang : String, raw : Option[Map[String, String]], whole : Map[String, Option[base_codec::Json]], names : Map[String, String]) -> core_bus::TypedModelCacheView {
   let hours = mc_buckets()
   let quarters = mc_buckets()
   for st in stations {
@@ -321,7 +319,7 @@ fn model_caches_of(stations : Array[String], pace : (String) -> base_codec::Json
     }
     ranked[j] = x
   }
-  let rows : Array[base_codec::Json] = []
+  let rows : Array[core_bus::TypedModelCacheRow] = []
   for r in ranked {
     if rows.length() >= MC_ROWS_MOST {
       break
@@ -342,20 +340,16 @@ fn model_caches_of(stations : Array[String], pace : (String) -> base_codec::Json
         }
         let runtime = r.0.slice(0, slash)
         let named = r.0.slice(slash + 1, r.0.length())
-        rows.push(base_codec::json_obj([
-          ("key", base_codec::json_str(r.0)),
-          ("model", base_codec::json_str(model_name(named, lang))),
-          ("runtime", base_codec::json_str(runtime)),
-          ("runtimeText", base_codec::json_str(runtime_label(runtime))),
-          ("n", base_codec::json_arr(mc_nums(n))),
-          ("trend", base_codec::json_str(points)),
-          ("drops", base_codec::json_str(drops)),
-        ]))
+        rows.push(core_bus::TypedModelCacheRow::{
+          key: r.0, model: model_name(named, lang), runtime, runtime_text: runtime_label(runtime), n: core_bus::Rows::of(n),
+          trend: points, drops,
+        })
       }
       None => ()
     }
   }
-  base_codec::json_obj([("rows", base_codec::json_arr(rows)), ("hidden", ov_json_num((ranked.length() - rows.length()).to_double()))])
+  let hidden = ranked.length() - rows.length()
+  core_bus::TypedModelCacheView::{ rows: core_bus::Rows::of(rows), hidden }
 }
 
 /// Cache-only rows start at the first field. Old compact documents have

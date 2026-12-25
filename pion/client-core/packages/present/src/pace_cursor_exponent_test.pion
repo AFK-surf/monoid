@@ -1,4 +1,5 @@
 import "base_codec"
+import "core_bus"
 
 fn pce_must(ok : Bool, what : String) -> Unit {
   if !ok { panic("pace cursor exponent: " + what) }
@@ -113,10 +114,10 @@ fn pce_both(stations : Array[String], texts : Map[String, String], span : String
       None => base_codec::Json::Null
     }
   }
-  let fast = base_codec::json_stringify(model_caches(stations, pace, PCE_NOW, span, "en", raw=Some(texts)))
+  let fast = core_bus::view_text(core_bus::TypedView::ModelCache(model_caches(stations, pace, PCE_NOW, span, "en", raw=Some(texts)))).1
   let fast_asked : Map[String, Int] = Map::new()
   for k in asked.keys() { fast_asked.set(k, asked.get(k).unwrap_or(0)) }
-  let whole = base_codec::json_stringify(model_caches(stations, pace, PCE_NOW, span, "en"))
+  let whole = core_bus::view_text(core_bus::TypedView::ModelCache(model_caches(stations, pace, PCE_NOW, span, "en"))).1
   (fast, whole, fast_asked)
 }
 
@@ -198,12 +199,12 @@ test "model cache: a station with no text and stations whose text fails are each
         let t = if st == "w/a" { whole_a } else { texts.get(st).unwrap_or("{}") }
         pce_parse("{\"compact\":1," + t.slice(1, t.length()))
       }
-      let fast = base_codec::json_stringify(model_caches(stations, pace, PCE_NOW, span, "en", raw=Some(texts)))
+      let fast = core_bus::view_text(core_bus::TypedView::ModelCache(model_caches(stations, pace, PCE_NOW, span, "en", raw=Some(texts)))).1
       for st in ["w/a", "w/b", "w/c"] {
         pce_must(asked.get(st) == Some(1), span + " " + st + " asked " + asked.get(st).unwrap_or(0).to_string())
       }
       pce_must(asked.get("w/h").is_none(), span + " healthy read whole")
-      let whole = base_codec::json_stringify(model_caches(stations, pace, PCE_NOW, span, "en"))
+      let whole = core_bus::view_text(core_bus::TypedView::ModelCache(model_caches(stations, pace, PCE_NOW, span, "en"))).1
       pce_must(fast == whole, span + " output")
     }
   }

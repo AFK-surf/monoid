@@ -438,7 +438,7 @@ fn budget_decoration(g : Budgets, world : World) -> Result[Unit, String] {
   for span in ["d7","h6"] {
     let v = present::model_caches(addresses,fn(st : String) -> base_codec::Json { pace.get(st).unwrap_or(base_codec::Json::Null) },BA_NOW,span,"zh")
     let ty = js("ModelCacheView")
-    let once = ba_output(span,ty,v)?
+    let once = ba_output(span,ty,decoded(core_bus::view_text(core_bus::TypedView::ModelCache(v)).1)?)?
     let rows = ba_arr(once,"rows")
     ensure(rows.length() == 12 && j_i(once,"hidden") == 14-rows.length(),span)?
     let mut trends = 0
