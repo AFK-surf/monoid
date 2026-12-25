@@ -411,20 +411,22 @@ fn StationEvents::apply_sse_job(
 ) -> sql::SqlResult[Int] {
   let jid = match j_id_text(payload, "id") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
   let sess = match j_opt_str(payload, "session") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
-  // (in place in its session's detail first, as `onJob` puts it, held over or not: as a list carries it, `job_listed`)
-  let listed = job_listed(payload)
-  match store::session_detail_job_in_burst(b, self.station, sess, listed) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(true) => (self.on_job_detail)(sess)
-    sql::SqlResult::Ok(false) => ()
-  }
   let st = j_str(payload, "state")
   let open = st == "running" || (st == "paused" && j_str(payload, "kind") == "schedule") || (st == "exited" && !j_is_null_or_absent(payload, "port"))
-  let existing = match store::row_typed(b.db, "SELECT ord, json, chat, open FROM job WHERE station = ? AND id = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Text(jid)], fn(r : sql::SqlRow) -> (Double, String, Option[String], Int) {
-    (r.col_double(0), r.col_text(1), r.col_opt_text(2), r.col_int(3))
+  let existing = match store::row_typed(b.db, "SELECT ord, json, chat, open, session FROM job WHERE station = ? AND id = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Text(jid)], fn(r : sql::SqlRow) -> store::JobRowHeld {
+    store::JobRowHeld::{ ord: r.col_double(0), json: r.col_text(1), chat: r.col_opt_text(2), open: r.col_int(3) == 1, session: r.col_opt_text(4) }
   }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(found) => found
+  }
+  let raw = base_codec::json_stringify(payload)
+  // (in place in its session's detail first, as `onJob` puts it, held over or not: as a list carries it, `job_listed`;
+  // where that is just what the job's open row holds after, the detail reads it there)
+  let listed = job_listed(payload)
+  match store::session_detail_job_in_burst(b, self.station, sess, listed, open_row=open && base_codec::json_stringify(listed) == raw) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(true) => (self.on_job_detail)(sess)
+    sql::SqlResult::Ok(false) => ()
   }
   // One over that was never held here is written only while its card is shown (`putJob`'s `keepClosed`, `jobShown`):
   // of hundreds of stations' short jobs in the background, none of which any page shows, each was a row and a write.
@@ -432,27 +434,17 @@ fn StationEvents::apply_sse_job(
   if !open && existing.is_none() && !shown(self.station, jid) {
     return sql::SqlResult::Ok(0)
   }
-  let now_open = if open { 1 } else { 0 }
-  let ord = match existing { Some(r) => r.0; None => 0.0 }
-  let chat = match existing { Some(r) => r.2; None => None }
-  let raw = base_codec::json_stringify(payload)
+  let ord = match existing { Some(r) => r.ord; None => 0.0 }
+  let chat = match existing { Some(r) => r.chat; None => None }
   let unchanged = match existing {
-    Some(r) => r.1 == raw && r.3 == now_open
+    Some(r) => r.json == raw && r.open == open && r.session == Some(sess)
     None => false
   }
   if !unchanged {
     if !open {
       self.closed_jobs.wrote(1)
     }
-    match b.run_typed(sql_job_upsert(), params=[
-      sql::SqlParam::Text(self.station),
-      sql::SqlParam::Text(jid),
-      sql::SqlParam::Text(sess),
-      sql::SqlParam::Int(now_open),
-      sql::SqlParam::Double(ord),
-      match chat { Some(c) => sql::SqlParam::Text(c); None => sql::SqlParam::Null },
-      sql::SqlParam::Text(raw),
-    ]) {
+    match store::job_put_in_burst(b, self.station, jid, Some(sess), open, ord, chat, raw, existing) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
@@ -730,10 +722,7 @@ fn StationEvents::apply_one_sse_event_untimed(
       }
       _ => ()
     }
-    match b.run_typed("DELETE FROM job WHERE station = ? AND id = ?", params=[
-      sql::SqlParam::Text(self.station),
-      sql::SqlParam::Text(jid),
-    ]) {
+    match store::job_out_in_burst(b, self.station, jid) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => {
         staged_job_ops.push(StagedJobOp::Remove(jid))

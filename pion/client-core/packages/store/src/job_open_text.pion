@@ -1,0 +1,258 @@
+// An open job's text stands once: in its `job` row, written in place as its station says it anew. Its slot among its
+// session's jobs (`session_job`) then keeps the text it was last written with and leaves the job to that row. A job with
+// runs is some 5 KB, said again whole at every step of a run; kept whole twice, each step wrote 13 pages, now 4.
+//
+// A slot says it leaves its text by one space after its JSON (`SJ_LEFT`), which no writer of JSON here makes. So the slot
+// alone tells: whoever writes it whole (an app from before, a detail read again) takes it back, and an app from before
+// reads valid JSON, its runs as of that write. A slot left is written whole again, in the same transaction, before its
+// job's row is open no more, goes, or is another session's (`job_slot_back`).
+
+import "base_codec"
+import "sql"
+
+let SJ_LEFT : String = " "
+
+/// The text of the job of slot `a` (an alias of `session_job`): its open row's where the slot leaves it there.
+fn sj_text(a : String) -> String {
+  "CASE WHEN substr(" + a + ".json,-1)=' ' THEN coalesce((SELECT oj.json FROM job oj WHERE oj.station=" + a + ".station AND oj.id=substr(" + a + ".jid,2,length(" + a + ".jid)-2) AND oj.open=1 AND oj.session=" + a + ".key), rtrim(" + a + ".json)) ELSE " + a + ".json END"
+}
+
+/// A slot of `session_job` as held: its place, its job's text, whether it leaves that to the job's row, its columns.
+struct SlotHeld {
+  ord : Int64
+  text : String
+  left : Bool
+  cols : (Int, String, Int64)
+}
+
+// Only a job whose id is a string (a number's would be the same key in `job`) that JSON writes as it is (the row is
+// found by the slot's `jid` with its quotes off), and whose `chat` is not in its text (a station's list writes the row
+// without it).
+fn sj_leaves(job : base_codec::Json) -> Bool {
+  match base_codec::json_get(job, "id") {
+    Some(base_codec::Json::Str(id)) => base_codec::json_stringify(base_codec::json_str(id)) == "\"" + id + "\"" && base_codec::json_get(job, "chat").is_none()
+    _ => false
+  }
+}
+
+/// Whether the open row of `job` in session `key` holds just `text`, so a slot written of it may leave it there.
+fn job_open_row_says(db : sql::Sql, st : String, key : String, job : base_codec::Json, text : String) -> sql::SqlResult[Bool] {
+  if !sj_leaves(job) { return sql::SqlResult::Ok(false) }
+  any_row(db, "SELECT 1 FROM job WHERE station=? AND id=? AND open=1 AND session=? AND json=?", [
+    sql::SqlParam::Text(st), sql::SqlParam::Text(sj_str(job, "id")), sql::SqlParam::Text(key), sql::SqlParam::Text(text),
+  ])
+}
+
+/// The slot at `ord` written whole as `text`, its columns with it: how many statements.
+fn slot_text_put(b : sql::Burst, st : String, key : String, ord : Int64, job : base_codec::Json, text : String, with_meta : Bool) -> sql::SqlResult[Int64] {
+  let params = tr_params_typed(st, key)
+  params.push(sql::SqlParam::Int64(ord))
+  params.push(sql::SqlParam::Text(text))
+  match b.run_typed("UPDATE session_job SET json=?4 WHERE station=?1 AND key=?2 AND ord=?3", params) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  if !with_meta { return sql::SqlResult::Ok(1L) }
+  match meta_slot(b, st, key, ord, job, session_job_cols(job)) {
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(2L)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+// The slot of job `id` in session `key` where it leaves its text to the job's row.
+fn job_slot_left(db : sql::Sql, st : String, key : String, id : String) -> sql::SqlResult[Option[Int64]] {
+  if !has_session_detail_jobs(db) || !has_session_job(db) { return sql::SqlResult::Ok(None) }
+  row_typed(db, "SELECT sj.ord" + JOB_SLOT_BY_ID + " AND substr(sj.json,-1)=' ' ORDER BY sj.ord LIMIT 1",
+    jobs_params(st, key, base_codec::json_stringify(base_codec::json_str(id))), fn(r : sql::SqlRow) -> Int64 { r.col_int64(0) })
+}
+
+// Slot of job `id` in session `key` written whole as `text` again, where it leaves its text to the job's row.
+fn job_slot_back(b : sql::Burst, st : String, key : String, id : String, text : String) -> sql::SqlResult[Unit] {
+  let ord = match job_slot_left(b.db, st, key, id) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(())
+    sql::SqlResult::Ok(Some(n)) => n
+  }
+  let job = match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => return sql::SqlResult::Ok(())
+  }
+  let g = JobGens::of(b.db)
+  match slot_text_put(b, st, key, ord, job, text, has_session_job_meta(b.db)) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(n) => {
+      g.wrote(b.db, st, key, n)
+      sql::SqlResult::Ok(())
+    }
+  }
+}
+
+/// A job's row as held (the callers have read it).
+pub struct JobRowHeld {
+  pub session : Option[String]
+  pub open : Bool
+  pub ord : Double
+  pub chat : Option[String]
+  pub json : String
+}
+
+fn opt_text(v : Option[String]) -> sql::SqlParam {
+  match v { Some(s) => sql::SqlParam::Text(s); None => sql::SqlParam::Null }
+}
+
+/// A job's row put anew (a new `rowid`, the latest kept) only where the row held differs in any column; one said again
+/// as it is held writes nothing and keeps its `rowid`.
+pub fn sql_job_upsert() -> String {
+  "INSERT OR REPLACE INTO job (station, id, session, open, ord, chat, json) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE NOT EXISTS (SELECT 1 FROM job WHERE station = ?1 AND id = ?2 AND session IS ?3 AND open IS ?4 AND ord IS ?5 AND chat IS ?6 AND json IS ?7)"
+}
+
+/// An open job said anew: its text alone, in place, so no index of `job` moves.
+pub fn sql_job_open_text() -> String {
+  "UPDATE job SET json = ?3 WHERE station = ?1 AND id = ?2 AND json IS NOT ?3"
+}
+
+/// An open job said anew in another place or chat.
+pub fn sql_job_open_put() -> String {
+  "UPDATE job SET json = ?3, ord = ?4, chat = ?5 WHERE station = ?1 AND id = ?2"
+}
+
+/// Job `id` of `station` as its station says it, over its row `held`. One open and staying open in its session is
+/// written in place; one going over (or another session's now) anew, the latest of those kept (`jobs_kept.pion` lets
+/// go by `rowid`), the slot that left its text to the row written whole first.
+pub fn job_put_in_burst(
+  b : sql::Burst,
+  station : String,
+  id : String,
+  session : Option[String],
+  open : Bool,
+  ord : Double,
+  chat : Option[String],
+  text : String,
+  held : Option[JobRowHeld],
+) -> sql::SqlResult[Unit] {
+  let in_place = match held {
+    Some(h) if h.open => if open && h.session == session { Some(h) } else {
+      match h.session {
+        Some(key) => match job_slot_back(b, station, key, id, if h.session == session { text } else { h.json }) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => None
+        }
+        None => None
+      }
+    }
+    _ => None
+  }
+  let g = JobGens::of(b.db)
+  let put = match in_place {
+    Some(h) if h.ord == ord && h.chat == chat => b.run_typed(sql_job_open_text(), params=[
+      sql::SqlParam::Text(station), sql::SqlParam::Text(id), sql::SqlParam::Text(text),
+    ])
+    Some(_) => b.run_typed(sql_job_open_put(), params=[
+      sql::SqlParam::Text(station), sql::SqlParam::Text(id), sql::SqlParam::Text(text), sql::SqlParam::Double(ord), opt_text(chat),
+    ])
+    None => b.run_typed(sql_job_upsert(), params=[
+      sql::SqlParam::Text(station), sql::SqlParam::Text(id), opt_text(session), sql::SqlParam::Int(if open { 1 } else { 0 }),
+      sql::SqlParam::Double(ord), opt_text(chat), sql::SqlParam::Text(text),
+    ])
+  }
+  match put {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      g.wrote(b.db, station, session.unwrap_or(""), 1L)
+      sql::SqlResult::Ok(())
+    }
+  }
+}
+
+/// `job_put_in_burst` of a job as a list says it: no event of it wrote its slot, so where that leaves its text to the
+/// row, what its session shows moves with the row, the slot's own columns too (an app from before moved the row alone).
+/// Whether what the session shows did.
+pub fn job_put_listed_in_burst(
+  b : sql::Burst,
+  station : String,
+  id : String,
+  session : Option[String],
+  open : Bool,
+  ord : Double,
+  chat : Option[String],
+  text : String,
+  held : Option[JobRowHeld],
+) -> sql::SqlResult[Bool] {
+  let moved = match (held, session) {
+    (Some(h), Some(key)) if h.open && h.session == session => match job_slot_left(b.db, station, key, id) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(at) => match at { Some(n) => Some((key, n, h.json != text)); None => None }
+    }
+    _ => None
+  }
+  let shown = match moved {
+    Some((_, _, said)) if !open => said
+    Some((key, at, said)) => match job_slot_cols(b, station, key, at, text) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(cols) => said || cols
+    }
+    None => false
+  }
+  match job_put_in_burst(b, station, id, session, open, ord, chat, text, held) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(shown)
+  }
+}
+
+// The slot at `at`, left to the job's row, written as `text` and left again where its columns say otherwise: whether so.
+fn job_slot_cols(b : sql::Burst, st : String, key : String, at : Int64, text : String) -> sql::SqlResult[Bool] {
+  let job = match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) if has_session_job_meta(b.db) => j
+    _ => return sql::SqlResult::Ok(false)
+  }
+  let params = tr_params_typed(st, key)
+  params.push(sql::SqlParam::Int64(at))
+  let cols = match row_typed(b.db, "SELECT is_service, tone, ended_at FROM session_job_meta WHERE station=? AND key=? AND ord=?", params, fn(r : sql::SqlRow) -> (Int, String, Int64) { (r.col_int(0), r.col_text(1), r.col_int64(2)) }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(found) => found
+  }
+  if cols == Some(session_job_cols(job)) { return sql::SqlResult::Ok(false) }
+  let g = JobGens::of(b.db)
+  match slot_text_put(b, st, key, at, job, text + SJ_LEFT, true) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(n) => {
+      g.wrote(b.db, st, key, n)
+      sql::SqlResult::Ok(true)
+    }
+  }
+}
+
+// Before the open row of job `id` goes or closes as it is: its slot, where it left its text there, takes it back. The
+// session it is of.
+fn job_row_leaving(b : sql::Burst, station : String, id : String) -> sql::SqlResult[String] {
+  if !has_session_job(b.db) { return sql::SqlResult::Ok("") }
+  match row_typed(b.db, "SELECT session, json FROM job WHERE station = ? AND id = ? AND open = 1", [sql::SqlParam::Text(station), sql::SqlParam::Text(id)], fn(r : sql::SqlRow) -> (Option[String], String) { (r.col_opt_text(0), r.col_text(1)) }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some((Some(key), text))) => match job_slot_back(b, station, key, id, text) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(key)
+    }
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok("")
+  }
+}
+
+/// Statement `stmt` of one job's row (its station, its id) that ends its being open, run after its slot took its text back.
+fn job_row_end(b : sql::Burst, station : String, id : String, stmt : String) -> sql::SqlResult[Unit] {
+  let key = match job_row_leaving(b, station, id) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(k) => k
+  }
+  let g = JobGens::of(b.db)
+  match b.run_typed(stmt, params=[sql::SqlParam::Text(station), sql::SqlParam::Text(id)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      g.wrote(b.db, station, key, 1L)
+      sql::SqlResult::Ok(())
+    }
+  }
+}
+
+/// Job `id` its station no longer has: its row off.
+pub fn job_out_in_burst(b : sql::Burst, station : String, id : String) -> sql::SqlResult[Unit] {
+  job_row_end(b, station, id, "DELETE FROM job WHERE station = ? AND id = ?")
+}

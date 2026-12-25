@@ -218,7 +218,7 @@ fn da_seed_core(rt : effect::Runtime, tr : StationTransport) -> (SimAccountDb, C
     base_codec::json_int(1),
     base_codec::json_str("{\"thread\":7,\"n\":1,\"ts\":1700000005000,\"role\":\"user\",\"body\":\"secret admin note\"}"),
   ])
-  let _ = db.run(sql_job_upsert(), params=[
+  let _ = db.run(store::sql_job_upsert(), params=[
     base_codec::json_str(DA_ST1),
     base_codec::json_str("job-admin-1"),
     base_codec::json_str("sess-admin-1"),
