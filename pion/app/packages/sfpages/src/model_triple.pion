@@ -55,6 +55,15 @@ struct PickEdits {
 }
 
 ///|
+/// An ask to borrow what is picked, up in a window.
+struct TripleAsked {
+  me : String
+  win : Int
+  // (what its closing does, once: its window closed whole tells no presenter)
+  finish : () -> Unit
+}
+
+///|
 struct Triple {
   // (the panel open in each window, by the window's id: a pick's may be open in two, the chat in both)
   open : Map[Int, TripleOpen]
@@ -62,8 +71,9 @@ struct Triple {
   // (by the pick: of its panels open now, or the last closed, till one opens anew)
   edits : Map[String, PickEdits]
   mut edits_made : Int
-  // (picks whose borrowing is asked, by the window it is asked in: what is picked is what it borrows)
-  asked : Map[String, Int]
+  // (the asks to borrow up now, by their own number: what is picked is what each borrows)
+  asked : Map[Int, TripleAsked]
+  mut asks_made : Int
   // (picks confirmed that were not taken: the next panel opened of each begins from what was picked, not over)
   unsaved : Map[String, Bool]
   // (a chat on its way to another station: nothing is picked for it here meanwhile)
@@ -148,6 +158,7 @@ fn triple_reset() -> Unit {
   triple.open_gens.clear()
   triple.edits.clear()
   triple.asked.clear()
+  triple.asks_made = 0
   triple.unsaved.clear()
   triple.going.clear()
   triple.accounts_asked = false
@@ -196,7 +207,11 @@ fn triple_open_in_any(me : String, but? : Int) -> Bool {
 ///|
 /// Whether what is picked of `me` is in use beside window `but`: its panel open there, or its borrowing asked.
 fn triple_in_use(me : String, but : Int) -> Bool {
-  triple_open_in_any(me, but=but) || (triple.asked.get(me) is Some(wid) && (wid == 0 || ui::window_tree_of(wid) is Some(_)))
+  if triple_open_in_any(me, but=but) { return true }
+  for id in triple.asked.keys() {
+    if triple.asked.get(id) is Some(a) && a.me == me { return true }
+  }
+  false
 }
 
 ///|
@@ -322,12 +337,18 @@ fn pick_edits_current(station : String, of : String, contents : TriplePanel) -> 
   triple.edits.get(triple_pick_key(station, of)) is Some(e) && e.id == contents.edits.id
 }
 
-/// Window `wid` closed: the panel open in it closes as any does, none of it a later window's of the same id.
+/// Window `wid` closed: the panel open in it, or asking to borrow, closes as any does, none of it a later window's of the
+/// same id.
 fn triple_window_closed(wid : Int) -> Unit {
   if triple.open.get(wid) is Some(o) {
     (o.left)()
     triple.open.remove(wid)
   }
+  let asks : Array[TripleAsked] = []
+  for id in triple.asked.keys() {
+    if triple.asked.get(id) is Some(a) && a.win == wid { asks.push(a) }
+  }
+  for a in asks { (a.finish)() }
 }
 
 fn triple_gen_key(win : Int, me : String) -> String {
@@ -4475,18 +4496,21 @@ pub fn borrow_ask(src : sfbase::Source, station : String, of : String, borrow : 
   let ended = signals::ref_new(false)
   let me = triple_pick_key(station, of)
   let win = ui::reactive_window_id()
-  triple.asked.set(me, win)
+  triple.asks_made += 1
+  let ask_id = triple.asks_made
   let finish = fn() {
     if !ended.v {
       ended.v = true
-      if triple.asked.get(me) == Some(win) { triple.asked.remove(me) }
-      // (its panel open in another window: what is picked is let go of as that closes)
+      triple.asked.remove(ask_id)
+      // (its panel open, or asked too, in another window: what is picked is let go of as that closes)
       if !borrowed.v && !triple_in_use(me, -1) {
         pick_back(src, station, of)
       }
       gone()
     }
   }
+  // (before it is presented: one it takes the place of ends then, and lets go of nothing this one borrows)
+  triple.asked.set(ask_id, TripleAsked::{ me, win, finish })
   sf::panel_nodes(settings::text(borrow, "title"), from=.Unanchored, w=confirm_w, gone=finish, fn(b, _) {
     for l in lines {
       sf::words_node(b, fn() { l }, fn() { confirm_line }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
