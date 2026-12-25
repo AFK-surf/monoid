@@ -449,7 +449,7 @@ fn SimNet::route(self : SimNet, end : SimEnd, addr : base_codec::Json) -> Option
     if str_array_contains(asked, r) && str_array_contains(tgt.relays, r) {
       match self.ways.get(r) {
         Some(w) =>
-        if !w.down {
+        if !w.down && !(end.side == 0 && !end.relay_only && w.last_error_kind.is_some()) {
           return Some((w, tgt))
         }
         None => ()
@@ -597,7 +597,12 @@ fn SimNet::ask(self : SimNet, side : Int, op : String, args : base_codec::Json) 
                   }
                 }
               }
-              (!w.down, if w.down { w.last_error_kind } else { None }, w.tls_reset_count, w.other_event_seq)
+              {
+                // When `!w.down` but `w.last_error_kind.is_some()`, model a relay that has recovered
+                // while the client's main endpoint is still sitting in backoff (fresh pinned endpoints connect immediately).
+                let stuck = side == 0 && !e.relay_only && !w.down && w.last_error_kind.is_some()
+                (!w.down && !stuck, if w.down || stuck { w.last_error_kind } else { None }, w.tls_reset_count, w.other_event_seq)
+              }
             }
             None => (false, None, 0L, 0L)
           }

@@ -301,15 +301,6 @@ fn Mesh::dial_pinned_k(
           finish(effect::Exit::Failed(failed("closed")))
           return
         }
-        let on_pinned_reset : Option[(String) -> Unit] = if is_single_relay(way) {
-          Some(fn(_kind : String) -> Unit {
-            if self.network_generation == generation && self.has_other_connected_relay(key) && !self.is_relay_connected_on_main(key) {
-              self.mark_relay_dead(key)
-            }
-          })
-        } else {
-          None
-        }
         self.open_k(place, credentials, fresh, fn(ex : effect::Exit[Link]) -> Unit {
           if is_single_relay(way) && self.network_generation == generation {
             match ex {
@@ -334,7 +325,7 @@ fn Mesh::dial_pinned_k(
             }
           }
           finish(ex)
-        }, on=Some((way, endpoint)), traceparent=traceparent, round=round, on_relay_ready=on_relay_ready, on_tls_reset=on_pinned_reset)
+        }, on=Some((way, endpoint)), traceparent=traceparent, round=round, on_relay_ready=on_relay_ready)
       }
     }
   })
@@ -992,18 +983,7 @@ fn Mesh::dial_all_k(
     if !unanswered && !lost {
       // A slow main dial tries other relays after a shorter grace when the device just woke.
       if self.since(ws.lan_at) >= lan_recall_ms.to_int64() {
-        let rst = self.endpoint_tls_reset_relays(self.endpoint)
-        let hedge_suspect = match suspect {
-          Some(_) => suspect
-          None =>
-          if rst.length() > 0 {
-            Some(Suspect::{ host: Some(relay_hostname(rst[0])), relay: Some(rst[0]) })
-          } else {
-            None
-          }
-        }
-        let picked = self.pick_hedge_relays(place, 2, hedge_suspect, exclude=rst)
-        let hedges = if picked.length() > 0 { picked } else { self.pick_hedge_relays(place, 2, hedge_suspect) }
+        let hedges = self.pick_hedge_relays(place, 2, suspect)
         if hedges.length() > 0 {
           let base = if self.wake_dial(wake) { wake_hedge_dial_ms } else { hedge_dial_ms }
           let rtt = self.observed_high_rtt_ms()

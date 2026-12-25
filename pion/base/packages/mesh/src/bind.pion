@@ -659,11 +659,11 @@ fn Mesh::snapshot_tls_reset_track(self : Mesh, endpoint : base_codec::Json) -> T
 /// 1. Currently disconnected with `tls_reset`/`tls_eof`;
 /// 2. At least 2 NEW TLS resets on THAT relay during THIS wait (`burst_count >= 2`, ignoring stale
 ///    pre-wait errors and never summing single resets across different relays);
-/// 3. Those resets persisted across >= `onto_reset_fast_fail_ms` (1.5 s) without a gap > `onto_reset_fast_fail_ms`
+/// 3. Those resets persisted across >= `onto_reset_signal_ms` (1.5 s) without a gap > `onto_reset_signal_ms`
 ///    or an intervening `otherEventSeq` (so a single reset followed by a slow handshake resets the burst).
 ///
 /// Intentional trade-off: if ANY active home relay is timing out, blackholed, or sitting in long backoff
-/// (so it does not emit >= 2 fresh resets inside this wait), fast-fail does not trigger and the dial
+/// (so it does not emit >= 2 fresh resets inside this wait), the signal does not fire and the dial
 /// falls back to normal hedging / `onto_max_ms` waiting.
 fn Mesh::advance_tls_reset_track(
   self : Mesh,
@@ -682,7 +682,7 @@ fn Mesh::advance_tls_reset_track(
     track.wake_at = None
     return None
   }
-  let window = onto_reset_fast_fail_ms.to_int64()
+  let window = onto_reset_signal_ms.to_int64()
   let mut all_ready = true
   let mut saw_reset = false
   let mut all_have_first = true

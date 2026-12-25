@@ -2041,12 +2041,23 @@ fn iroh_relay_status_classifies_tls_reset_and_eof_without_leaking_addr() {
     );
 
     // TCP ConnectionRefused (non-TLS stage) must NOT be classified as tls_reset or tls_eof,
-    // and must NOT increment tlsResetCount.
-    std::thread::sleep(Duration::from_millis(150));
-    let refused_status = native
-        .call_sync("iroh.relayStatus", json!({ "id": ep_refused }))
-        .unwrap();
-    let refused_item = &refused_status.as_array().unwrap()[0];
+    // and must NOT increment tlsResetCount. Wait until the non-TLS error is actually observed
+    // (`otherEventSeq >= 1`) before asserting.
+    let refused_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let refused_item = loop {
+        let refused_status = native
+            .call_sync("iroh.relayStatus", json!({ "id": ep_refused }))
+            .unwrap();
+        let item = refused_status.as_array().unwrap()[0].clone();
+        if item.get("otherEventSeq").and_then(Value::as_u64).unwrap_or(0) >= 1 {
+            break item;
+        }
+        assert!(
+            std::time::Instant::now() < refused_deadline,
+            "timed out waiting for ConnectionRefused observation on ep_refused: {item:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
     assert_eq!(refused_item.get("connected").and_then(Value::as_bool), Some(false));
     assert!(
         refused_item.get("lastErrorKind").is_none(),
