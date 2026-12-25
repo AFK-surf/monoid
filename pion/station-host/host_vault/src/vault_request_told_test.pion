@@ -62,6 +62,8 @@ fn told_one(door : VaultDoor, id : String, label : String) -> (String, String) {
 }
 
 let TO_VAULT : String = "{\"workspace\":\"w\",\"vault\":\"v1\"}"
+// (once she came with her account, her devices are told by it: plain_accounts.pion)
+let TO_SUB_A : String = "{\"workspace\":\"w\",\"subs\":[\"sub_a\"]}"
 let TO_ALICE : String = "{\"workspace\":\"w\",\"email\":\"alice@example.com\"}"
 
 test "vault-request goes to whom tells(r) says, never to the workspace whole" {
@@ -136,7 +138,7 @@ test "requests let go as the list is read, or as their chat ends, are told and t
   let (code, listed) = door.route_with(db, m, "GET", "/requests", [], "", 1000000000L, "w", fn() -> Bool { true }, no_lock, prepare_pending_fn=Some(prepared))
   debug_assert(code == 200 && !listed.contains("r_old"), "a request past its day is not listed: " + code.to_string() + " " + listed)
   let (s1, to1) = told_one(door, "r_old", "expired as read")
-  debug_assert(s1 == "expired" && to1 == TO_ALICE, "expired as read, told its owner: " + s1 + " " + to1)
+  debug_assert(s1 == "expired" && to1 == TO_SUB_A, "expired as read, told its owner: " + s1 + " " + to1)
   debug_assert(door.actor.take_card_outbox_dirty() && !door.actor.take_card_outbox_dirty(), "its outcome worker woken, once")
   told_seed(db, "r_end", [("vault", base_codec::json_str("v1")), ("at", base_codec::json_int64(4000000000L))])
   let _ = door.actor.end_session("s1")
@@ -181,7 +183,7 @@ test "a plain request denied by its owner's app is told to its owner" {
   let (code, _) = door.route_with(db, m, "POST", "/plain/denials", [], "{\"request\":\"r_p\"}", 1001000L, "w", fn() -> Bool { true }, no_lock)
   debug_assert(code == 200, "denied: " + code.to_string())
   let (status, to) = told_one(door, "r_p", "deny")
-  debug_assert(status == "denied" && to == TO_ALICE, "denied, to its owner: " + status + " " + to)
+  debug_assert(status == "denied" && to == TO_SUB_A, "denied, to its owner: " + status + " " + to)
   let (again, _) = door.route_with(db, m, "POST", "/plain/denials", [], "{\"request\":\"r_p\"}", 1001000L, "w", fn() -> Bool { true }, no_lock)
   debug_assert(again != 200 && door.actor.take_browser_changes().length() == 0, "a refusal tells nothing")
   db.close()

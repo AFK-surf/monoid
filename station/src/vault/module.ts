@@ -63,10 +63,11 @@ export const VaultLive = Layer.effectDiscard(
       }
     });
     yield* Effect.addFinalizer(() => Effect.sync(() => writes.close()));
+    const plain = plainStore(store.db, () => seenDevicesOf(cloud).accounts());
     const browsers = yield* Browser;
     // The vault's secrets, asked for by agents and granted from the members' apps.
     const secrets = new Secrets({
-      db: store.db, vaults, plain: plainStore(store.db), hub, cardOutcomes, data, home: () => cloud.home(), lock, personChains: () => [...personChainsOf(cloud).every()], now: () => wall.now(),
+      db: store.db, vaults, plain, hub, cardOutcomes, data, home: () => cloud.home(), lock, personChains: () => [...personChainsOf(cloud).every()], now: () => wall.now(),
       title: (session) => sender(hub, session)[0] ?? null,
       titleIfReady: (session) => senderTitleIfReady(hub, session),
       // Commands with a secret on another station of the workspace ( 在另一台 station 上用).
@@ -150,7 +151,7 @@ export const VaultLive = Layer.effectDiscard(
     });
     yield* Effect.addFinalizer(() => Effect.promise(() => signIns.close()));
     secrets.listen((r) => signIns.heard(r));
-    secrets.onPlainWritten((i) => events.tell("vault-plain", shown(i), `vault-plain\0${i.id}`, { workspace: i.ws, email: i.owner }));
+    secrets.onPlainWritten((i) => events.tell("vault-plain", shown(i), `vault-plain\0${i.id}`, plain.accounts.to(i.ws, i.owner)));
     // The grants, the boxes of requests waiting and the secrets to keep, only in memory: over to the next process at a
     // handover (an update), so no agent asks again.
     parts.carry("vault", () => secrets.carried(), (what) => {
@@ -169,6 +170,9 @@ export const VaultLive = Layer.effectDiscard(
       try { secrets.finishHandover(carried); }
       catch (e) { log.warn("vault", "could not record startup", { error: (e as Error).message }); }
       coming = false;
+      // Whose each plain library kept from before is, said once, early: what tells it says less later.
+      try { plain.accounts.settle(); }
+      catch (e) { log.warn("vault", "whose the plain libraries are could not be kept: tried again as each is asked for", { error: (e as Error).message }); }
       secrets.reboxed();
       // Reconcile persisted browser sign-ins against the live keeper (handover carry or crash-restart) before
       // publishing resumed tabs and re-injecting passkeys for still-active grants.

@@ -8,6 +8,7 @@ import { backfillPendingAudit, initializePendingIndex, pendingAuditComplete, PEN
 import { Secrets } from "../src/vault/secrets.ts";
 import { VaultStore } from "../src/vault/store.ts";
 import { withoutUseReader } from "./vault-no-reader.ts";
+import { noPlain } from "./vault-no-plain.ts";
 
 const viewer = { sub: "alice", email: "alice@example.test" };
 const lock = { ws: "w" } as never;
@@ -18,7 +19,7 @@ function fixture(now = 0) {
   vaults.putVault({ ws: "w", id: "bob-v", seq: 0, members: ["bob"] } as never);
   const secrets = new Secrets({ db, data: ".", now: () => now * 1000, home: () => "w", lock: () => lock,
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-    proxy: {} as never, vaults, plain: {} as never });
+    proxy: {} as never, vaults, plain: noPlain });
   const put = (fields: string) => db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w','r','s','pending',?)")
     .run(`{"ws":"w","id":"r","session":"s",${fields},"item":"i","mode":"env","status":"pending"}`);
   return { db, secrets, put };
@@ -92,7 +93,7 @@ test("an old pending index is audited in batches while another connection change
   vaults.putVault({ ws: "w", id: "bob-v", seq: 0, members: ["bob"] } as never);
   const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => lock,
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-    proxy: {} as never, vaults, plain: {} as never });
+    proxy: {} as never, vaults, plain: noPlain });
   const body = (id: string, duplicate: boolean) => `{"ws":"w","id":"${id}","session":"s","vault":"bob-v",${duplicate ? '"vault":"alice-v",' : ""}"at":0,"item":"i","mode":"env","status":"pending"}`;
   const insert = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,'s','pending',?)");
   try {
@@ -200,7 +201,7 @@ test("a file-backed pending list does not wait for its old audit, and can stop d
     // writes (inserting 2049 rows and clearing the audit tables) cannot race with an active background writer.
     const init = new Secrets({ db: withoutUseReader(db), data: ".", now: () => 0, home: () => "w", lock: () => lock,
       hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-      proxy: {} as never, vaults, plain: {} as never });
+      proxy: {} as never, vaults, plain: noPlain });
     try {
       const insert = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,'s','pending',?)");
       insert.run("r", '{"ws":"w","id":"r","session":"s","vault":"bob-v","vault":"alice-v","at":0,"item":"i","mode":"env","status":"pending"}');
@@ -217,7 +218,7 @@ test("a file-backed pending list does not wait for its old audit, and can stop d
     db.exec("DELETE FROM vault_pending_audit_v2; DELETE FROM vault_pending_duplicates_v2");
     secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => lock,
       hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-      proxy: {} as never, vaults, plain: {} as never });
+      proxy: {} as never, vaults, plain: noPlain });
     await secrets.preparePending("w", true);
     assert.equal(pendingAuditComplete(db, "w"), false);
     assert.deepEqual(secrets.pending("w", lock, viewer).map((r) => r.id), ["r"]);
@@ -234,7 +235,7 @@ test("an older connection's prepared update is checked after the audit triggers 
   vaults.putVault({ ws: "w", id: "bob-v", seq: 0, members: ["bob"] } as never);
   const secrets = new Secrets({ db: withoutUseReader(db), data: ".", now: () => 0, home: () => "w", lock: () => lock,
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-    proxy: {} as never, vaults, plain: {} as never });
+    proxy: {} as never, vaults, plain: noPlain });
   const old = new DatabaseSync(path);
   try {
     const normal = '{"ws":"w","id":"r","session":"s","vault":"bob-v","at":0,"item":"i","mode":"env","status":"pending"}';
@@ -283,7 +284,7 @@ test("pending audit readiness and duplicate candidates share a snapshot", async 
   vaults.putVault({ ws: "w", id: "bob-v", seq: 0, members: ["bob"] } as never);
   const secrets = new Secrets({ db: withoutUseReader(observed), data: ".", now: () => 0, home: () => "w", lock: () => lock,
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-    proxy: {} as never, vaults, plain: {} as never });
+    proxy: {} as never, vaults, plain: noPlain });
   try {
     db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w','r','s','pending',?)")
       .run('{"ws":"w","id":"r","session":"s","vault":"alice-v","at":0,"item":"i","mode":"env","status":"pending"}');
