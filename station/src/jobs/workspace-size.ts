@@ -204,6 +204,8 @@ export type WorkspaceReading = { session: string; station: string; name: string;
 type Limit = { bytes: number; over: boolean; told: number | null };
 type Limits = Record<string, Limit>;
 
+export type LimitFile = Pick<PrivateFile, "write" | "written">;
+
 export type WorkspaceWatchOptions = {
   data: string;
   clock?: Clock.Clock;
@@ -211,6 +213,8 @@ export type WorkspaceWatchOptions = {
   readings(): Promise<WorkspaceReading[]>;
   working(session: string): boolean;
   notify(session: string, text: string): void | Promise<void>;
+  readLimitFile?: (path: string) => Promise<string>;
+  createLimitFile?: (path: string) => LimitFile;
 };
 
 export class WorkspaceWatch {
@@ -218,7 +222,11 @@ export class WorkspaceWatch {
   readonly #fibers: Fibers;
   readonly #directory: string;
   readonly #limits = new Map<string, Limits>();
-  readonly #files = new Map<string, PrivateFile>();
+  readonly #files = new Map<string, LimitFile>();
+  readonly #removing = new Map<string, Promise<void>>();
+  readonly #forgotten = new Set<string>();
+  readonly #pending = new Map<string, Set<() => void>>();
+  #loaded = false;
   readonly #ready: Promise<void>;
 
   constructor(options: WorkspaceWatchOptions) {
@@ -242,19 +250,41 @@ export class WorkspaceWatch {
 
   async close(): Promise<void> {
     await this.#fibers.close();
+    await this.#ready;
+    await Promise.all([...this.#files.values()].map((file) => file.written()));
+    while (this.#removing.size > 0) await Promise.all([...this.#removing.values()]);
     await Promise.all([...this.#files.values()].map((file) => file.written()));
   }
 
   /// An archived chat can be restored with its limit; a deleted chat has no settings left behind.
   forget(session: string): void {
+    const name = this.#name(session);
+    const file = join(this.#directory, name);
     this.#limits.delete(session);
-    this.#read.delete(this.#file(session).slice(this.#directory.length + 1));
-    void rm(this.#file(session), { force: true }).catch((error) =>
-      log.warn("workspace-size", "deleted chat's limit not removed", { session, error: (error as Error).message }));
+    this.#read.delete(name);
+    if (!this.#loaded) this.#forgotten.add(name);
+    for (const cancel of this.#pending.get(session) ?? []) cancel();
+    const pendingWrite = this.#files.get(file);
+    this.#files.delete(file);
+    const previousRemove = this.#removing.get(file);
+    const removal = (async () => {
+      if (previousRemove !== undefined) await previousRemove;
+      if (pendingWrite !== undefined) await pendingWrite.written();
+      if (this.#files.has(file)) return;
+      await rm(file, { force: true }).catch((error) =>
+        log.warn("workspace-size", "deleted chat's limit not removed", { session, error: (error as Error).message }));
+    })().finally(() => {
+      if (this.#removing.get(file) === removal) this.#removing.delete(file);
+    });
+    this.#removing.set(file, removal);
+  }
+
+  #name(session: string): string {
+    return `${createHash("sha256").update(session).digest("hex")}.json`;
   }
 
   #file(session: string): string {
-    return join(this.#directory, `${createHash("sha256").update(session).digest("hex")}.json`);
+    return join(this.#directory, this.#name(session));
   }
 
   /// What each chat's file says, read off the station's thread as it starts: read on it at the first look after every
@@ -262,10 +292,17 @@ export class WorkspaceWatch {
   readonly #read = new Map<string, string | null>();
 
   async #readAll(): Promise<void> {
-    await mkdir(this.#directory, { recursive: true }).catch(() => undefined);
-    for (const name of await readdir(this.#directory).catch(() => [] as string[])) {
-      if (!name.endsWith(".json") || this.#read.has(name)) continue;
-      this.#read.set(name, await readFile(join(this.#directory, name), "utf8").catch(() => null));
+    try {
+      await mkdir(this.#directory, { recursive: true }).catch(() => undefined);
+      const read = this.#o.readLimitFile ?? ((path: string) => readFile(path, "utf8"));
+      for (const name of await readdir(this.#directory).catch(() => [] as string[])) {
+        if (!name.endsWith(".json") || this.#read.has(name) || this.#forgotten.has(name)) continue;
+        const text = await read(join(this.#directory, name)).catch(() => null);
+        if (!this.#forgotten.has(name)) this.#read.set(name, text);
+      }
+    } finally {
+      this.#loaded = true;
+      this.#forgotten.clear();
     }
   }
 
@@ -274,8 +311,7 @@ export class WorkspaceWatch {
     if (all) return all;
     all = Object.create(null) as Limits;
     try {
-      const file = this.#file(session);
-      const name = file.slice(this.#directory.length + 1);
+      const name = this.#name(session);
       const text = this.#read.get(name);
       this.#read.delete(name);
       // None read: none written (they are all read as it starts).
@@ -295,14 +331,19 @@ export class WorkspaceWatch {
   }
 
   /// Written whole, off the station's thread, the latest only (ops/files.ts PrivateFile).
-  #save(session: string): Promise<void> {
+  async #save(session: string): Promise<void> {
     const file = this.#file(session);
+    let removing: Promise<void> | undefined;
+    while ((removing = this.#removing.get(file)) !== undefined) await removing;
+    const all = this.#limits.get(session);
+    if (all === undefined) return;
     let kept = this.#files.get(file);
-    if (kept === undefined) this.#files.set(file, (kept = new PrivateFile(file)));
-    return kept.write(JSON.stringify(this.#of(session)));
+    if (kept === undefined) this.#files.set(file, (kept = (this.#o.createLimitFile ?? ((p: string) => new PrivateFile(p)))(file)));
+    await kept.write(JSON.stringify(all));
   }
 
   limit(session: string, station: string): number {
+    if (!this.#loaded) return DEFAULT_LIMIT;
     return this.#of(session)[station || "local"]?.bytes ?? DEFAULT_LIMIT;
   }
 
@@ -310,8 +351,21 @@ export class WorkspaceWatch {
     if (!Number.isSafeInteger(gib) || gib < 1 || gib > Math.floor(Number.MAX_SAFE_INTEGER / GIB)) {
       throw new Error("limit_gib must be a positive whole number of GiB");
     }
-    await this.#ready;
     const bytes = gib * GIB;
+    if (!this.#loaded) {
+      let cancelled = false;
+      const cancel = () => { cancelled = true; };
+      let waiters = this.#pending.get(session);
+      if (!waiters) this.#pending.set(session, (waiters = new Set()));
+      waiters.add(cancel);
+      try {
+        await this.#ready;
+      } finally {
+        waiters.delete(cancel);
+        if (waiters.size === 0) this.#pending.delete(session);
+      }
+      if (cancelled) return bytes;
+    }
     this.#of(session)[station || "local"] = { bytes, over: false, told: null };
     await this.#save(session);
     return bytes;
@@ -351,8 +405,8 @@ export class WorkspaceWatch {
     const limit = (previous.bytes / GIB).toFixed(0);
     const atLeast = reading.complete ? "" : "at least ";
     await this.#o.notify(reading.session, `Your workspace ${place} (${reading.path}) uses ${atLeast}${current} GiB, above its ${limit} GiB limit. Inspect it and clean what you are authorized to remove, or raise this workspace's limit with workspace_limit {limit_gib: <new whole GiB>${station}}. The station will remind you hourly while it remains over the limit; it does not delete files or stop work for this.`);
-    // An agent may have raised the limit while the notice was being delivered; keep its newer choice.
-    if (all[key] !== existing) return;
+    // An agent may have raised the limit or deleted the chat while the notice was being delivered; keep its newer choice.
+    if (this.#limits.get(reading.session) !== all || all[key] !== existing) return;
     all[key] = { ...previous, over: true, told: now };
     await this.#save(reading.session);
   }
