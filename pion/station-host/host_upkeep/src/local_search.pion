@@ -142,14 +142,14 @@ fn search_files_group_with(
   helper : Option[FileSearchHelper] = None,
   world~ : Option[World] = None,
   spot_runner~ : Option[SpotRunner] = None,
-) -> Result[Option[base_codec::Json], String] {
+) -> Result[(Option[base_codec::Json], FileSearchStats), String] {
   let scopes = viewer.scopes.to_array()
   let pinned = drive_roots_for_viewer_from(cfg_text, viewer)
   let home = match home_env {
     Some(h) if h != "" => h
     _ => if pinned.length() > 0 { pinned[0] } else { "" }
   }
-  if home == "" && pinned.length() == 0 { return Ok(None) }
+  if home == "" && pinned.length() == 0 { return Ok((None, FileSearchStats::empty())) }
   let now_ms = now()
   let rem = deadline - now_ms
   let walk_ms = if rem < FILE_SEARCH_MS { rem } else { FILE_SEARCH_MS }
@@ -184,6 +184,60 @@ fn search_files_group_with(
   ))
 }
 
+fn search_files_group_stats(
+  w : World,
+  data : String,
+  viewer : UpkeepViewer,
+  words : Array[String],
+  limit : Int,
+  stop : host_runtime::CancelToken,
+  deadline : Int64,
+  state : FileSearchState = GLOBAL_FILE_SEARCH,
+  clock : Option[FileSearchClock] = None,
+  home_override : Option[String] = None,
+  typist : Option[String] = None,
+  again : Bool = false,
+  file_helper : Option[FileSearchHelper] = None,
+  spot_runner_override : Option[SpotRunner] = None,
+) -> Result[(Option[base_codec::Json], FileSearchStats), String] {
+  let cfg_text = match host_native::station_text(w, data + "/config.json") { Ok(t) => Some(t); Err(_) => None }
+  let spot_runner : Option[SpotRunner] = match spot_runner_override {
+    Some(r) => Some(r)
+    None => if station_sys::os_name() == "darwin" {
+      Some(SpotRunner::Native(w, deadline))
+    } else {
+      None
+    }
+  }
+  let home_env = match home_override {
+    Some(h) if h != "" => Some(h)
+    _ => match station_sys::env_homedir() { "" => None; h => Some(h) }
+  }
+  let now_fn = fn() -> Int64 {
+    match clock {
+      Some(c) => c.get()
+      None => host_shim::now_ms()
+    }
+  }
+  search_files_group_with(
+    data,
+    home_env,
+    cfg_text,
+    viewer,
+    words,
+    limit,
+    stop,
+    deadline,
+    state=state,
+    now=now_fn,
+    typist=typist,
+    again=again,
+    helper=file_helper,
+    world=Some(w),
+    spot_runner~,
+  )
+}
+
 fn search_files_group(
   w : World,
   data : String,
@@ -196,16 +250,9 @@ fn search_files_group(
   again : Bool = false,
   file_helper : Option[FileSearchHelper] = None,
 ) -> Result[Option[base_codec::Json], String] {
-  let cfg_text = match host_native::station_text(w, data + "/config.json") { Ok(t) => Some(t); Err(_) => None }
-  let spot_runner : Option[SpotRunner] = if station_sys::os_name() == "darwin" {
-    Some(SpotRunner::Native(w, deadline))
-  } else {
-    None
-  }
-  search_files_group_with(
+  let (g, _) = search_files_group_stats(
+    w,
     data,
-    match station_sys::env_homedir() { "" => None; h => Some(h) },
-    cfg_text,
     viewer,
     words,
     limit,
@@ -213,10 +260,9 @@ fn search_files_group(
     deadline,
     typist=typist,
     again=again,
-    helper=file_helper,
-    world=Some(w),
-    spot_runner~,
-  )
+    file_helper=file_helper,
+  )?
+  Ok(g)
 }
 
 fn under_protected_root(p : String, protect : Array[String]) -> Bool {
@@ -591,6 +637,10 @@ pub fn run_local_search_with(
   world~ : Option[World] = None,
   files_task~ : Option[SearchFilesTask] = None,
   helper_after_db~ : Option[FileSearchHelper] = None,
+  preflight_spot~ : Option[SpotRunner] = None,
+  preflight_clock~ : Option[FileSearchClock] = None,
+  preflight_home~ : Option[String] = None,
+  preflight_state~ : Option[FileSearchState] = None,
   wall_override~ : Option[() -> Int64] = None,
 ) -> Result[String, String] {
   let ask = upkeep_routes_wire::SearchQuery::from_json(raw)?
@@ -633,6 +683,7 @@ pub fn run_local_search_with(
     extra_cpu_ns : Int64,
     idx_eligible_override : Option[Bool],
     hist_stats : Option[builders_search::HistStats],
+    file_stats : Option[FileSearchStats],
   ) -> Unit {
     let eff_eligible = match idx_eligible_override {
       Some(v) => v
@@ -664,6 +715,7 @@ pub fn run_local_search_with(
         kind_ms~,
         extra_cpu_ns~,
         hist_stats~,
+        file_stats~,
       ),
     )
   }
@@ -677,7 +729,7 @@ pub fn run_local_search_with(
   match typing {
     Some((_, tok)) if host_runtime::cancelled(tok) => {
       if host_runtime::cancelled(stop) { return Err("search cancelled") }
-      emit_summary("none", true, false, 0, "disabled", 0, 0, 0, "disabled", 0, 0, false, false, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None)
+      emit_summary("none", true, false, 0, "disabled", 0, 0, 0, "disabled", 0, 0, false, false, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None, None)
       return Ok(upkeep_routes_wire::SearchResult::{ groups: [], building: false }.to_json())
     }
     _ => ()
@@ -764,7 +816,7 @@ pub fn run_local_search_with(
     match typing { Some((turn_id, _)) => typing_state.end_typing(turn_id); None => () }
     let sorted = search_sort_groups(reused_groups)
     let (truncated, hits) = summarize_search_groups(sorted)
-    emit_summary(cache_hit, false, truncated, hits, "disabled", 0, 0, 0, "disabled", 0, 0, false, truncated, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None)
+    emit_summary(cache_hit, false, truncated, hits, "disabled", 0, 0, 0, "disabled", 0, 0, false, truncated, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None, None)
     let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
     return Ok(upkeep_routes_wire::SearchResult::{ groups: sorted, building: false }.to_json())
   }
@@ -855,6 +907,10 @@ pub fn run_local_search_with(
     world~,
     files_task~,
     helper_after_db~,
+    preflight_spot~,
+    preflight_clock~,
+    preflight_home~,
+    preflight_state~,
     wall_override~,
   )
   match typing { Some((turn_id, _)) => typing_state.end_typing(turn_id); None => () }
@@ -863,7 +919,7 @@ pub fn run_local_search_with(
     Err(e) => {
       match typing {
         Some((_, tok)) if e == "search cancelled" && host_runtime::cancelled(tok) && !host_runtime::cancelled(stop) => {
-          emit_summary(cache_hit, true, false, 0, "disabled", 0, 0, 0, "disabled", 0, 0, false, false, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None)
+          emit_summary(cache_hit, true, false, 0, "disabled", 0, 0, 0, "disabled", 0, 0, false, false, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None, None)
           return Ok(upkeep_routes_wire::SearchResult::{ groups: [], building: false }.to_json())
         }
         _ => return Err(e)
@@ -929,6 +985,7 @@ pub fn run_local_search_with(
       q_obs.extra_cpu_ns,
       Some(remaining_kinds.contains("message") && words.length() > 0 && search_is_file_backed(db.path())),
       q_obs.hist_stats,
+      q_obs.file_stats,
     )
   }
   let hist_pf_pending = q_obs.hist_stats.is_some() && builders_search::history_filter_work_pending()
