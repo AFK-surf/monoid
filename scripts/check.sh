@@ -721,7 +721,7 @@ if part ts; then
     step "CI: pipeline gates" node --test test/pipeline-gates.test.ts
   fi
   # A rerun passes only after failure before work starts or infrastructure failure (pipeline.yml's gate).
-  if touches '^scripts/gate-rerun-check'; then
+  if touches '^scripts/gate-rerun-check|^\.github/workflows/pipeline\.yml$'; then
     step "CI gate: a rerun only before work or after infrastructure failure" node --test scripts/gate-rerun-check.test.mjs
   fi
   # CI timing summary retries transient GitHub API 5xx blips instead of failing runs red.
