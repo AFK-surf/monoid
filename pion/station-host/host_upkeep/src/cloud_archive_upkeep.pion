@@ -703,7 +703,8 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
       if done.evicted == 0 { self.cursor = before.get(seal_anchors[0]).unwrap_or(None) }
     })?
   }
-  if done.evicted == 0 && !evict_held && !self.is_stopping() && days > 0 && done.sealed > 0 {
+  // (nor where this round's check already took its time)
+  if done.evicted == 0 && !evict_held && self.last_evict_at != Some(now) && !self.is_stopping() && days > 0 && done.sealed > 0 {
     done.evicted = self.evict_round(db, seal_anchors, before, now, days, evict_most)
     if done.evicted > 0 { self.last_evict_at = Some(now) }
   }

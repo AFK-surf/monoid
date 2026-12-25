@@ -696,6 +696,7 @@ fn patrol_sessions_loop(
   step_ms : Int = 60000,
   last_round : Option[Int64] = None,
   on_round : (Int64) -> Result[Unit, String] = fn(_at : Int64) -> Result[Unit, String] { Ok(()) },
+  before_measure : (Int64) -> Unit = fn(_now : Int64) -> Unit {},
 ) -> Result[Unit, String] {
   let started = now_fn()
   let mut next_measure = first_workspace_round(started, first_ms, last_round)
@@ -708,6 +709,7 @@ fn patrol_sessions_loop(
     if host_runtime::cancelled(t) { break }
     let now = now_fn()
     if now >= next_measure {
+      before_measure(now)
       let measured = measure(db, now)
       let ended = now_fn()
       next_measure = ended + WORKSPACE_CHECK_MS
@@ -776,6 +778,8 @@ pub fn patrol_sessions(w : Option[World],t : host_runtime::CancelToken,data : St
     step_ms=step_ms,
     last_round=workspaces_measured_at(data),
     on_round=fn(at : Int64) -> Result[Unit, String] { keep_workspaces_measured(data, at) },
+    // (measuring takes minutes, and a station replaced meanwhile begins it again: the cloud archive does not wait for it)
+    before_measure=cloud_archive_kick,
   )
   db.close()
   match (w, poll) { (Some(ww), Some(p)) => p.close(ww); _ => () }
