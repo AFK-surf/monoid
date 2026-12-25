@@ -5,6 +5,7 @@ import "sf"
 import "sfbase"
 import "sfdesk"
 import "sffixture"
+import "sfpages"
 import "signals"
 import "ui"
 import "utf16"
@@ -431,8 +432,14 @@ fn long_jobs_wire(heard : Array[String], from : Int) -> (Int, Int) {
 
 ///|
 /// Home over a core that has something left up long, `inbox` as given, its long jobs' rows and the marks' items
-/// open_late_ms late.
-fn bell_reads_tester(heard : Array[String], inbox~ : Bool, w~ : Double, h~ : Double) -> ui::Tester {
+/// open_late_ms late, what the bell reads of the jobs `summary_late` ms (none late unless said).
+fn bell_reads_tester(heard : Array[String], inbox~ : Bool, w~ : Double, h~ : Double, summary_late? : Double) -> ui::Tester {
+  bell_reads_open(heard, inbox=inbox, w=w, h=h, summary_late?=summary_late).0
+}
+
+///|
+/// bell_reads_tester, with the source it draws.
+fn bell_reads_open(heard : Array[String], inbox~ : Bool, w~ : Double, h~ : Double, summary_late? : Double) -> (ui::Tester, sfbase::Source) {
   let base = sffixture::fixture("home")
   let src : sfbase::Source = sfbase::Source::{ ..sffixture::round_trip_again(sfbase::Source::{ ..base, topic_read: fn(name, params) {
     let got = (base.topic_read)(name, params)
@@ -446,12 +453,23 @@ fn bell_reads_tester(heard : Array[String], inbox~ : Bool, w~ : Double, h~ : Dou
       _ => got
     }
   } }, 0.0, heard=fn(l) { heard.push(l) }, late=fn(name, params) {
-    if (name == "longJobs" || name == "workspaceMarks") && !params.contains("summary") { open_late_ms } else { 0.0 }
+    if name != "longJobs" && name != "workspaceMarks" { return 0.0 }
+    if !params.contains("summary") { open_late_ms } else if name == "longJobs" { summary_late.unwrap_or(0.0) } else { 0.0 }
   }), reads_ahead: fn() { true } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=if w < 600.0 { 2 } else { 0 }, loc="src/sfapp/bell_reads_wbtest_test.pion@stillfail")
   t.draw()
   t.run_for(ui::move_most_ms)
-  t
+  (t, src)
+}
+
+///|
+/// The `prefs.set {jobsSeen}` said on the wire in `heard` from `from`.
+fn jobs_seen_wire(heard : Array[String], from : Int) -> Array[String] {
+  let out : Array[String] = []
+  for i in from..<heard.length() {
+    if heard[i].starts_with("out ") && heard[i].contains("prefs.set") && heard[i].contains("jobsSeen") { out.push(heard[i]) }
+  }
+  out
 }
 
 ///|
@@ -493,4 +511,82 @@ test "小屏 Home with `inbox` on asks nothing of what is left up long" {
   let heard : Array[String] = []
   let _ = bell_reads_tester(heard, inbox=true, w=390.0, h=844.0)
   if long_jobs_wire(heard, 0) != (0, 0) { panic("Home asks what nothing on it reads") }
+}
+
+///|
+/// Those left up long said seen on the wire from `from`: once, by the ids the rows name.
+fn jobs_seen_once(heard : Array[String], from : Int, at : String) -> Unit {
+  let seen = jobs_seen_wire(heard, from)
+  if seen.length() != 1 || !seen[0].contains("ws1/st1/j-web") { panic(at + ": what is left up long said seen once: " + seen.join(" | ")) }
+}
+
+///|
+test "what is left up long listed whole is kept as seen before the bell's summary of it comes" {
+  // (the summary later than all the test runs)
+  let never = 1.0e7
+  for at in ["bell on a phone", "bell on a desktop", "page"] {
+    new_run()
+    let heard : Array[String] = []
+    let size = if at == "bell on a desktop" { (1280.0, 800.0) } else { (390.0, 844.0) }
+    // (Home waits for the summary as it opens: the page is come to beside it)
+    let t = bell_reads_tester(heard, inbox=false, w=size.0, h=size.1, summary_late=never)
+    if jobs_seen_wire(heard, 0).length() > 0 { panic(at + ": seen before it was shown") }
+    if at == "page" {
+      sfbase::app.nav.replace(.Place("attention"))
+    } else {
+      let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="待处理")).rect
+      t.tap(bx + bw / 2.0, by + bh / 2.0)
+    }
+    t.run_for(2.0 * ui::move_most_ms)
+    if t.find("长时间运行的网页服务") is Option::None { panic(at + ": the rows listed") }
+    jobs_seen_once(heard, 0, at)
+  }
+}
+
+///|
+test "小屏 待处理's page in Home's place, the bell's summary let go of with Home, keeps what is left up long as seen" {
+  new_run()
+  let heard : Array[String] = []
+  let t = bell_reads_tester(heard, inbox=false, w=390.0, h=844.0)
+  let from = heard.length()
+  sfbase::app.nav.replace(.Place("attention"))
+  t.run_for(2.0 * ui::move_most_ms)
+  if long_jobs_wire(heard, from) != (0, 1) { panic("the page asks the rows once and no summary") }
+  jobs_seen_once(heard, from, "in Home's place")
+}
+
+///|
+test "小屏 the inbox's page asks what is left up long once, whole, and keeps it as seen" {
+  new_run()
+  let heard : Array[String] = []
+  let t = bell_reads_tester(heard, inbox=true, w=390.0, h=844.0)
+  sfbase::open_page(.Place("attention"))
+  t.run_for(2.0 * ui::move_most_ms)
+  if t.find("长时间运行的网页服务") is Option::None { panic("the rows listed") }
+  if long_jobs_wire(heard, 0) != (0, 1) {
+    let (summary, rows) = long_jobs_wire(heard, 0)
+    panic("the page's asks: " + summary.to_string() + " summaries, " + rows.to_string() + " of the rows")
+  }
+  jobs_seen_once(heard, 0, "the inbox")
+}
+
+///|
+test "a workspace switched while 待处理's panel waits for what it lists: the panel of the one before never opens" {
+  for size in [(390.0, 844.0), (1280.0, 800.0)] {
+    let at = size.0.to_string()
+    new_run()
+    let heard : Array[String] = []
+    let (t, src) = bell_reads_open(heard, inbox=false, w=size.0, h=size.1)
+    let from = heard.length()
+    let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="待处理")).rect
+    t.tap(bx + bw / 2.0, by + bh / 2.0)
+    if long_jobs_wire(heard, from) != (0, 1) { panic(at + ": the press waits for the rows") }
+    collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfpages::switch_workspace(src, "ws2") })
+    t.run_for(2.0 * ui::move_most_ms)
+    match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+      Some(w) if w.id == "ws2" => ()
+      _ => panic(at + ": the workspace switched")
+    }
+    if t.find("长时间运行的网页服务") is Some(_) || jobs_seen_wire(heard, from).length() > 0 { panic(at + ": the panel of the workspace before") }
+  }
 }

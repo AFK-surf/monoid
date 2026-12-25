@@ -1393,11 +1393,22 @@ pub fn long_jobs_lit(src : Source, w : Workspace) -> Bool {
 }
 
 ///|
-/// The bell has shown those left up long: kept, so they no longer light it (`prefs.set {jobsSeen}` with the
-/// `longJobs` topic's `ids`).
-pub fn long_jobs_seen(src : Source, w : Workspace) -> Unit {
-  let ids = settings::field(src.topic("longJobs", long_jobs_summary_asked(w.id)).get().value, "ids").unwrap_or(codec::Json::Array([]))
-  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  m.set(w.id, ids)
-  (src.call)("prefs.set", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("jobsSeen", codec::Json::Object(m))]; collections::ordered_map_from_array(pairs) })), answer_unread)
+/// Node `v` shows those left up long whole while `shown` holds (what lists them: the bell's panel, 待处理's pages): kept
+/// as seen as they come to light the bell, so they no longer do (`prefs.set {jobsSeen}` with the `longJobs` topic's
+/// `ids`). Read of the rows it lists (long_jobs_asked), never of the bell's summary: that comes later than they do, or
+/// is let go of with Home, and would be a second ask where only the page is.
+pub fn long_jobs_shown(v : view::View, src : Source, w : Workspace, shown : () -> Bool) -> Unit {
+  v.reacts(fn() {
+    if !shown() { return Option::None }
+    let rows = src.topic("longJobs", long_jobs_asked(w.id)).get().value
+    if settings::flag(rows, "lit") { Some(settings::field(rows, "ids").unwrap_or(codec::Json::Array([]))) } else { Option::None }
+  }, fn(ids) {
+    match ids {
+      Some(ids) => {
+        let seen = codec::Json::Object(collections::ordered_map_from_array([(w.id, ids)]))
+        signals::untracked(fn() { (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("jobsSeen", seen)])), answer_unread) })
+      }
+      Option::None => ()
+    }
+  })
 }

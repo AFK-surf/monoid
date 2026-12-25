@@ -39,11 +39,17 @@ pub fn open_attention_panel(src : sfbase::Source, w : sfbase::Workspace, from : 
 
 ///|
 /// 待处理's panel opened by `open` once what it lists is answered, so it opens whole: the marks' items and, where it
-/// lists them (`railed`), those left up long. The bell holds only their summaries, so the press asks for these.
+/// lists them (`railed`), those left up long. The bell holds only their summaries, so the press asks for these. Let go of
+/// (`let_go`) where workspace `w` is no more the one in view by then: its panel is none of the one switched to.
 fn attention_answered(src : sfbase::Source, w : sfbase::Workspace, railed : Bool, open : () -> Unit, let_go? : () -> Unit) -> sfbase::PressWait {
   let asks : Array[(String, collections::OrderedMap[String, codec::Json])] = [("workspaceMarks", sfbase::marks_items_asked())]
   if railed { asks.push(("longJobs", sfbase::long_jobs_asked(w.id))) }
-  sfbase::open_answered(src, sfbase::decision_open(asks), open, let_go?=let_go, most=sf::open_hold_ms)
+  let still = fn() {
+    match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) { Some(now) => now.id == w.id, Option::None => false }
+  }
+  sfbase::open_answered(src, sfbase::decision_open(asks), fn() {
+    if still() { open() } else { match let_go { Some(f) => f(), Option::None => () } }
+  }, let_go?=let_go, most=sf::open_hold_ms)
 }
 
 ///|
@@ -69,13 +75,13 @@ fn attention_present(src : sfbase::Source, w : sfbase::Workspace, from : sf::Anc
   if railed && now != "" {
     trouble_keep(src, w, "seen", codec::Json::String(now))
   }
-  // the services left up long it lists: shown, no longer lighting it (still listed)
-  if railed && sfbase::long_jobs_lit(src, w) {
-    sfbase::long_jobs_seen(src, w)
-  }
   // its stations all reached again: a trouble later in the same words is new
   trouble_forget(src, w)
-  sf::panel_nodes(title, fn(v, close) { attention_rows_node(v, src, w, railed, closes(close), reviews=reviews) }, from=from, w=width, side=side, along=along, offset=offset, tall=tall, hugs=hugs, hugs_wide=true, grows=grows, foot=fn(v, close) {
+  sf::panel_nodes(title, fn(v, close) {
+    // the services left up long it lists: shown, no longer lighting it (still listed)
+    if railed { sfbase::long_jobs_shown(v, src, w, fn() { true }) }
+    attention_rows_node(v, src, w, railed, closes(close), reviews=reviews)
+  }, from=from, w=width, side=side, along=along, offset=offset, tall=tall, hugs=hugs, hugs_wide=true, grows=grows, foot=fn(v, close) {
     // (across the foot's row, its words at its start as the old foot's were)
     v.box(fn(b) {
       sf::style_node(b, fn() { att_sheet() }, in_row=true, loc="src/sfdesk/attention_legacy.pion@stillfail")
@@ -414,7 +420,8 @@ fn attention_item_legacy_node(row : view::View, src : sfbase::Source, i : () -> 
 /// 待处理's foot in node `v`: 全部已读 while it lists unread, 通知设置, small words, quiet, in ink
 
 fn attention_page_node_legacy(v : view::View, src : sfbase::Source, w : sfbase::Workspace, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
-  attention_page_shown(v, src, w, true)
+  attention_page_shown(v, src, w)
+  sfbase::long_jobs_shown(v, src, w, fn() { true })
   attention_let_go_settled(v, src)
   let read_marks = attention_marks_items_reader(v, src, w)
   // (the page's list a block a row, as 待处理's new page does (attention_page_node_v3): what it lists worked out once a
