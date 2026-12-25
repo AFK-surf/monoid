@@ -8,7 +8,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileS
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { packWorkspace, withLock, workspaceArchive } from "../../../../station/src/sessions/archive.ts";
 import { roomOf } from "../../../../station/test/footprint-reference.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";

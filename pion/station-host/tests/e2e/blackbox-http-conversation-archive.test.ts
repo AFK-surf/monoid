@@ -15,7 +15,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { ARCHIVE_SESSION_SQL, UNARCHIVE_SESSION_SQL } from "../../../../station/src/store/store.ts";
 import { AUTO, MANUAL } from "../../../../station/src/store/rows.ts";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { adminRaw, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 

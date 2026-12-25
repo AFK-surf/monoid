@@ -10,7 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { signedBytes } from "../../../../shared/rig-form.ts";
 import { type Entry, endpointBytes, entryHash } from "../../../../shared/lock.ts";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { PEER_ALPN, PEER_BYTES_ALPN, peerCall, servePeer } from "../../../../station/src/mesh/peer.ts";
 import { Cloud } from "../../../../station/src/cloud/state.ts";
 import { LineReader, adminRaw, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";

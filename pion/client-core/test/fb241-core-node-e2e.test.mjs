@@ -35,11 +35,11 @@ import { entryHash, signedBytes as lockBytes } from "../../../shared/lock.ts";
 import { routes as vaultRoutes } from "../../../station/src/api/routes/vault.ts";
 import { Cloud, personChainsOf, seenDevicesOf } from "../../../station/src/cloud/state.ts";
 import { lockPartRoute } from "../../../station/src/mesh/serve.ts";
-import { TAG, certOk, signedBytes, vaultResetHash, vaultResetOk } from "../../../station/src/vault/crypto.ts";
+import { TAG, certOk, signedBytes, vaultResetHash, vaultResetOk } from "../../../station/test/support/vault/crypto.ts";
 import { PlainStore } from "../../../station/src/vault/plain.ts";
 import { handlePutVaultReset } from "../../../station/src/vault/reset.ts";
 import { Secrets } from "../../../station/src/vault/secrets.ts";
-import { VaultStore } from "../../../station/src/vault/store.ts";
+import { VaultStore } from "../../../station/test/support/vault/store.ts";
 
 const execFileAsync = promisify(execFile);
 const testDir = path.dirname(fileURLToPath(import.meta.url));

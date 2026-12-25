@@ -118,7 +118,7 @@ test("steady: a station of five workspaces opens no mesh file and stays within i
       await r.arrayBuffer();
     };
     if (process.env.STILLFAIL_MESH_NATIVE) {
-      const { loadAddon } = await import("../../../../station/src/mesh/endpoint.ts");
+      const { loadAddon } = await import("../../../../station/test/support/mesh/endpoint.ts");
       addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE]);
       ep = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
     }

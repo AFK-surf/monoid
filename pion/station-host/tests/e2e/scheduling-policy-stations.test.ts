@@ -15,7 +15,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { randomBytes } from "node:crypto";
 import { describe, test } from "node:test";
 import type { WebSocket } from "ws";
-import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon, type Connection } from "../../../../station/test/support/mesh/endpoint.ts";
 import { adminCall, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { binOf, closers, fresh, given, http, launch, type Launched, readJson, rows, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
 

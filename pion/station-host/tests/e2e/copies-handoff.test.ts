@@ -10,14 +10,14 @@ import { existsSync, readdirSync } from "node:fs";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { readBackupConfig } from "../../../../station/src/replica/backup-config.ts";
 import { deleteTargetScope } from "../../../../station/src/replica/catalog-access.ts";
 import { Catalog } from "../../../../station/src/replica/catalog.ts";
 import { asHead, BATCH } from "../../../../station/src/replica/format.ts";
 import { S3Client } from "../../../../station/src/replica/s3.ts";
 import { memoryS3 } from "./copies-s3.ts";
-import { sfb1Open } from "../../../../station/src/replica/crypto.ts";
+import { sfb1Open } from "../../../../station/test/support/replica/crypto.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { setupRetireHarness, skip, given, readJson, pair, chat, texts, closers } from "./fault-replica-retire-harness.ts";
 
