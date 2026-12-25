@@ -36,9 +36,15 @@ fn only_held(owner : TurnOwner, key : String, batch : InputBatch) -> Bool {
 // turn starts, and its own turn would be given up for nothing.
 fn can_give(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
   if !has_pending_delivery(db, key, notices=Some(owner.notices)) { return false }
-  if !owner.failover.held_said.contains(key) { return true }
-  match pending_batches(db, owner.notices) {
-    Ok(batches) => { for b in batches { if text_column(b.session, "key") == key { return !only_held(owner, key, b) } } }
+  let with_process = owner.failover.held_runners.contains(key)
+  // (nothing begins for it while a process holds messages of its: written_held.pion)
+  if with_process && !owner.active.contains(key) { return false }
+  if !owner.failover.held_said.contains(key) && !with_process { return true }
+  match pending_batches(db, owner.notices, held=owner.failover.held_runners) {
+    Ok(batches) => {
+      for b in batches { if text_column(b.session, "key") == key { return !only_held(owner, key, b) } }
+      if with_process { return false }
+    }
     Err(_) => ()
   }
   true

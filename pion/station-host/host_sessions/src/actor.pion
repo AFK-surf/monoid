@@ -1064,7 +1064,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         watch.at_phase(PHASE_TIMERS_BACKGROUND)
         settle_background(w,s,db,owner)
         watch.at_phase(PHASE_TIMERS_WARM)
-        let warm = trim_warm(w,owner)
+        let held_due = written_held_tick(db,owner,fn(job : HeldEndJob) -> Bool { waits.submit(Job::HeldEnd(job)) },fn(e : String) -> Unit { io_eprintln(w,e) })
+        let idle_due = trim_warm(w,owner)
+        let warm = if held_due >= 0L && (idle_due < 0L || held_due < idle_due) { held_due } else { idle_due }
         watch.at_phase(PHASE_TIMERS_REMOTE)
         let due = remoting.delay(remote_now())
         let login_due = profile_logins.delay(remote_now())
@@ -1388,7 +1390,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 continue
               }
               // (a keyed write answered once, after it was checked theirs: admin.ts `handle`)
-              let ask = match admit_member_write(db, owner, ask) { Some(a) => a; None => { actor_read_done(owner.data, db, read_mark); continue } }
+              let ask = match admit_member_write(w, db, owner, ask) { Some(a) => a; None => { actor_read_done(owner.data, db, read_mark); continue } }
               let view = fn() -> OverviewBuild { overview_for(Some(ask.viewer)) }
               let _ = profiles.flush_status_writes(db, owner.mono_ms())
               run_member_fg_guarded(data + "/stillfail.db", ask.method, fn() -> Unit {
@@ -1502,6 +1504,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let res = handle_relay_commit_target_req(w,db,owner,connects_door.relay_claims,home_workspace(w,data).unwrap_or(""),req)
                 if res.is_ok() { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
               }
+              Some(KeptWrite(receipt,step)) => kept_write_step(Some(w),db,receipt,step)
               Some(RelayOriginPosted(req)) => { let _ = req.reply.send(keep_relay_origin(w,db,req)) }
               Some(ConnectsPause(ids,reply)) => pause_connects(w,pausing,connects_reload,ids,reply)
               Some(ConnectsResume) => { let _ = connects_reload.send(host_connects::ConnectsCtl::Resume) }
@@ -2150,6 +2153,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let _ = finish_archived_session_job_stops(db, jobs, key, at, stopped_csv)
               }
               Some(TierDecided(d)) => { tier_decided(w,db,owner,d); match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
+              Some(HeldEnded(key,id,over)) => if written_held_ended(db,owner,key,id,over,fn(e : String) -> Unit { io_eprintln(w,e) }) { match deliver_pending(w,s,engine,db,owner,only_keys=Some([key])) { Err(e) => io_eprintln(w,e); _ => () } }
               Some(TaskPlaced(p)) => remoting.task_placed(p)
               Some(SchedCompared(c)) => sched_compared(w,db,owner,c)
               Some(CcDone(done)) => apply_cc_done(w, db, data, Some(remoting.events), done)
@@ -2429,7 +2433,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       settle_tar_waiters(owner, fn(left : Int64) -> Option[host_shim::HostEvent] { host_shim::wait(left) }, fn() -> Int64 { clock_monotonic_us() / 1000L }, tar_deadline)
       for profile in owner.accounts.keys() { let a = owner.accounts[profile]; host_runtime::cancel(a.stop); a.box.stop() }
       box.stop()
-      while true { match box.receive() { Some(req) => refuse_stopping(req, data=owner.data); None => break } }
+      while true { match box.receive() { Some(req) => settle_or_refuse_stopping(Some(w), db, req, data=owner.data); None => break } }
       if let Some(lane) = mcp_lane {
         lane.close()
         while true { match lane.ch.try_recv() { Ok(Some(req)) => refuse_stopping(req, data=owner.data); _ => break } }

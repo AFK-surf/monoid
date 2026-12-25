@@ -60,7 +60,8 @@ fn ClkRunner::signal(self : ClkRunner, sig : Int) -> Unit {
 fn ClkRunner::over(self : ClkRunner) -> Unit {
   if self.alive() {
     self.signal(CLK_CONT)
-    debug_assert(end_left_runner_hard(self.runners, self.id, term_grace_ms=100L).is_ok(), "ended by the test")
+    // (its connections, closed while it was stopped, may not be let go of yet)
+    debug_assert(end_left_runner_hard(self.runners, self.id, term_grace_ms=100L, unless_connected=false).is_ok(), "ended by the test")
   }
   rl_rm_tree(self.data)
 }

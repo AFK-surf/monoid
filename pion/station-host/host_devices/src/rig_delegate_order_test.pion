@@ -50,8 +50,12 @@ test "a child reports rig order only for a delivered live grant, including a rep
     }
   })
   state.reqs.ended_there("rq", "over")
-  let ended = adopt()
-  debug_assert(base_codec::json_get(ended, "boot") is None && base_codec::json_get(ended, "rev") is None)
+  let ended_reply : Channel[Result[String, String]] = Channel::new(1)
+  handle_adopt_delegated_rig_grant(store, state, "ws", raw, ended_reply)
+  match ended_reply.recv() {
+    Some(Err(e)) => debug_assert(e.contains("already released"), "expected permanent refusal after grant ended, got: " + e)
+    _ => panic("expected refusal when re-adopting ended grant")
+  }
   store.close()
 
   // A previous snapshot of the same rig cannot confirm a grant that has not reached it.

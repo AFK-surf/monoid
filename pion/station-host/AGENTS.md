@@ -1,18 +1,19 @@
 # Station host
 
-Each subsystem owns its typed mailbox, OS thread and mutable state. The main package starts the actors in a scope
-(`owners`: name each thread, `host_mesh::owner_thread`), closes their inputs and joins them before releasing
-shared resources. Keep files under 800 lines. Pass cancellation through blocking operations.
+Each subsystem owns its typed mailbox, thread and mutable state. Main starts actors in `owners`
+(named: `host_mesh::owner_thread`), closes their inputs and joins them before freeing what is shared; what
+loses nothing if ended is in `loose`, left after 1 s (`loose.pion`). Keep files under 800 lines. Pass cancellation
+through blocking calls.
 
-Use the standard network poller and write queue. Bounded buffering, read deadlines and write half-close are
+Use the standard poller and write queue. Bounded buffering, read deadlines and write half-close are
 host_runtime's; HTTP wire parsing and event replay host_http's. Business packages register typed routes and call
-station libraries in process. No role-number tables, Port/Effect/Whole/Daemon wrappers or sessions subprocess protocol.
+station libraries in process. No role numbers, Port/Effect/Whole/Daemon wrappers or sessions subprocess protocol.
 
 Keep every listener local. Check the request authority and Origin before dispatch on TCP. Report readiness only once
 the advertised resource exists. An HTTP door is one actor: a handler waiting on another actor (`/mcp`,
 `POST /admin-api/updates/check` on an `AdminPool` thread) answers through `Handler::Later`, never by blocking it.
 
-Rules only: a file's Node source is its head comment's to say.
+A file's Node source is its head comment's to say.
 
 ## Actors and threads
 

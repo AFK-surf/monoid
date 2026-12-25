@@ -351,7 +351,7 @@ test "outflowChats tracks only writes outside the audited tables until commit" {
     "session_recover_waits", "session_recover_turn_stage", "turn_workload_by_id",
     "station_home_ws", "turn_sync_seq", "turn_sync_seq_meta",
     // Read by no outflowChats statement, nor written by a trigger of a table one reads.
-    "kept_sends", "session_usage", "host_15m", "profile_spent", "sandbox_name_rows", "legacy_agent_build",
+    "kept_sends", "kept_writes", "session_usage", "host_15m", "profile_spent", "sandbox_name_rows", "legacy_agent_build",
     "legacy_agent_times", "legacy_agent_meta", "cut_off_let_be", "card_choices", "dismissed", "muted_chats",
     "session_compactions", "session_read_back", "usage_totals", "usage_compactions", "progress_last_post",
     "handed_over", "session_stations",

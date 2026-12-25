@@ -851,7 +851,11 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
       ("station", base_codec::json_str(at)),
       ("stationName", base_codec::json_str(station_name)),
     ]
-    present::preset_meta(fields, p, station_names, lang, title=self.preset_model_title(at, p))
+    let meta = present::preset_meta(p, station_names, lang, title=self.preset_model_title(at, p))
+    if let Some(id) = meta.maker { fields.push(("maker", base_codec::json_obj([("id", base_codec::json_str(id))]))) }
+    for said in [("summary", meta.summary), ("runtime", meta.runtime), ("dirName", meta.dir_name), ("dirRepo", meta.dir_repo)] {
+      if let Some(x) = said.1 { fields.push((said.0, base_codec::json_str(x))) }
+    }
     match projects.get(pid) {
       Some(entry) => {
         for key in ["project", "folder"] {

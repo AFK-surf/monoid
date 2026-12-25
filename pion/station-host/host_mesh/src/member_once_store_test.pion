@@ -121,13 +121,13 @@ test "the store's reads and sweep go by the at index" (w : World) {
   station_sys::set_world(w)
   let dir = st_dir("plans")
   let db = st_db(dir)
-  debug_assert(kept_sends_ensure(db).is_ok(), "made")
+  debug_assert(kept_sends_ensure(db).is_ok() && kept_writes_ensure(db).is_ok(), "made")
   let page = st_plan(db, KEPT_SENDS_PAGE, [sql_db::int64_to_json(1L), sql_db::int64_to_json(-1L), base_codec::json_int(5)])
   debug_assert(page.contains("USING INDEX kept_sends_at") && !page.contains("SCAN kept_sends"), "the page: " + page)
   let sweep = st_plan(db, KEPT_SENDS_SWEEP, [sql_db::int64_to_json(1L), base_codec::json_int(5)])
   debug_assert(sweep.contains("kept_sends_at") && !sweep.contains("SCAN kept_sends"), "the sweep: " + sweep)
-  let first = st_plan(db, KEPT_SENDS_FIRST, [])
-  debug_assert(first.contains("kept_sends_at"), "the first: " + first)
+  let first = st_plan(db, KEPT_FIRST, [])
+  debug_assert(first.contains("kept_sends_at") && first.contains("kept_writes_at"), "the first: " + first)
   db.close()
 }
 

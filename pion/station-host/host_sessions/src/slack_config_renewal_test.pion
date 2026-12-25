@@ -98,7 +98,9 @@ fn scr_renew(w : World, way : String, data : String, leaving : RenewalStop) -> B
     ).is_ok()
   }
   let refresh = field(scr_token(w, data), "refreshToken")
-  add_config_token(w, data, asker_as("owner", "ws1", "ws1"), base_codec::json_obj([("refreshToken", base_codec::json_str(refresh))]), leaving~).is_ok()
+  let owner = wt_test_owner("")
+  let job = ConnectsDoor::new(data, host_runtime::CancelToken::new(), owner.box, WaitPool::new(1, 1), None, owner.group_bridge).registrar_job()
+  add_config_token(w, job, asker_as("owner", "ws1", "ws1"), base_codec::json_obj([("refreshToken", base_codec::json_str(refresh))]), leaving~).is_ok()
 }
 
 test "Slack configuration token at a stop: one whose request is out is kept, and is renewed again after the restart" (w : World) {

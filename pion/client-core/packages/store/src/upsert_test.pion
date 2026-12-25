@@ -22,7 +22,12 @@ test "guarded upsert: many rows bind every row in order" {
     "three rows",
   )
   up_must_eq(sql_pref_put(), sql_guarded_upsert("workspace_pref", ["workspace", "key"], ["json"]), "sql_pref_put")
-  up_must_eq(heard_put_many_sql(3), sql_guarded_upsert("workspace_pref", ["workspace", "key"], ["json"], rows=3), "heard batch")
+  up_must_eq(pref_put_many_sql(3), sql_guarded_upsert("workspace_pref", ["workspace", "key"], ["json"], rows=3), "a batch of prefs")
+  up_must_eq(
+    station_heard_put_sql(2),
+    "INSERT INTO station_heard (ws, station, id) VALUES (?, ?, ?), (?, ?, ?) ON CONFLICT(ws, station) DO UPDATE SET id = excluded.id WHERE station_heard.id IS NOT excluded.id",
+    "a batch of positions",
+  )
   up_must_eq(sql_shared_mark_put_many(1), sql_shared_mark_put(), "one mark is the single put")
   up_must_eq(
     sql_shared_mark_put_many(2),

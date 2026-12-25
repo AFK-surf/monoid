@@ -21,7 +21,7 @@ pub fn slots_e2e(world : World) -> Result[Unit, String] {
   plane.listening.store(1)
   let mut out : Result[Unit, String] = Ok(())
   scope(world, fn(s : Scope) -> Unit {
-    let h = host_plugins::PluginsHandle::start(world, s, data, plane)
+    let h = host_plugins::PluginsHandle::start(world, s, s, data, plane)
     let mut slots : Option[host_mesh::RosterLatch] = None
     let mut asked = 0
     let end = clock_monotonic_us() / 1000L + SLOT_ASKS_MS

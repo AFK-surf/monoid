@@ -2,7 +2,7 @@
 // - `client/core-ts/test/disabled-runtimes.test.ts` (`project_models` skips `runtimes: []` and omits disabled runtimes)
 // - `client/core-ts/test/presets-carried.test.ts` (2-station convergence via device merge, tombstone persistence,
 //   ownerless legacy deletion claim, `GONE_KEPT = 200` per-owner trimming, `lacking_presets` incremental owed set,
-//   `copy_preset` ownership & `project_other_presets` non-editable deduplication, and `merge_stars` union/unstar)
+//   `copy_preset` ownership & others' presets non-editable, and `merge_stars` union/unstar)
 
 import "base_codec"
 import "sql"
@@ -11,6 +11,15 @@ fn b6e3_mp_must(cond : Bool, msg : String) -> Unit {
   if !cond {
     panic("b6e3_models_presets_test failed: " + msg)
   }
+}
+
+/// The ids of `sub`'s own presets still there.
+fn b6e3_own_live(held : Array[PresetRecord], sub : String) -> Array[String] {
+  let out : Array[String] = []
+  for r in held {
+    if !r.gone && r.owner == sub { out.push(r.id) }
+  }
+  out
 }
 
 test "b6e3 disabled-runtimes (SQLite project_models): skips enabled profiles with runtimes:[] and omits disabled runtimes" {
@@ -64,8 +73,7 @@ test "b6e3 presets-carried [1],[2],[7],[8]: two stations converge via device mer
   let after_del = merge_preset_records(dev2.records, [del_p1], me_sub, me_email)
   let replay_old = merge_preset_records(after_del.records, st_a, me_sub, me_email)
   b6e3_mp_must(!replay_old.changed, "stale live rev 1 never resurrects tombstone rev 2")
-  let own_shown = project_own_presets(replay_old.records, me_sub)
-  b6e3_mp_must(j_arr(own_shown, "presets").length() == 1 && j_str(j_arr(own_shown, "presets")[0], "id") == "p2", "only p2 shown live")
+  b6e3_mp_must(b6e3_own_live(replay_old.records, me_sub) == ["p2"], "only p2 live")
 
   // Ownerless deletion (`owner == ""`) from a legacy station claims `p2` for `s1` (rev + 1), while ignoring unknown `p999`!
   let legacy_dels = [
@@ -74,7 +82,7 @@ test "b6e3 presets-carried [1],[2],[7],[8]: two stations converge via device mer
   ]
   let claimed = merge_preset_records(replay_old.records, legacy_dels, me_sub, me_email)
   b6e3_mp_must(
-    j_arr(project_own_presets(claimed.records, me_sub), "presets").length() == 0 &&
+    b6e3_own_live(claimed.records, me_sub).is_empty() &&
     claimed.records.length() == 2,
     "p2 claimed & deleted, unknown p999 ignored",
   )
@@ -113,12 +121,7 @@ test "b6e3 presets-carried [1],[2],[7],[8]: two stations converge via device mer
 
 test "b6e3 presets-carried [4],[6]: others' presets non-editable & copyable as own; starred models union & unstar" {
   let bo = PresetRecord::live("bo-1", "s2", 3, 5000L, 4000L, "b@x.com", "st-b", "Bo Preset", instructions="Prompt")
-  let other_view = project_other_presets([[bo], [bo]], [], "s1", false)
-  let o_items = j_arr(other_view, "presets")
-  b6e3_mp_must(
-    o_items.length() == 1 && j_str(o_items[0], "whose") == "b@x.com" && !can_edit_preset(bo, "s1"),
-    "other person's preset deduplicated and non-editable: " + base_codec::json_stringify(other_view),
-  )
+  b6e3_mp_must(!can_edit_preset(bo, "s1"), "other person's preset non-editable")
   let copied = copy_preset(bo, "copy-1", "s1", "a@x.com", "st-a", 6000L)
   b6e3_mp_must(
     copied.id == "copy-1" && copied.owner == "s1" && copied.rev == 1 && !copied.gone && can_edit_preset(copied, "s1"),

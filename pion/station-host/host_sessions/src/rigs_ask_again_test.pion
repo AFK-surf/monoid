@@ -25,7 +25,7 @@ fn raa_run(method : String, failures : Array[host_mesh::PeerReply]) -> (Result[S
   let mut idx = 0
   let mut calls = 0
   let waits : Array[Int] = []
-  let res = host_mesh::ask_rig_with_retry(
+  let res = host_mesh::ask_rig_reply_with_retry(
     method,
     fn() -> host_mesh::PeerReply {
       calls = calls + 1
@@ -45,14 +45,14 @@ fn raa_run(method : String, failures : Array[host_mesh::PeerReply]) -> (Result[S
       }
     },
     fn(ms : Int) -> Unit { waits.push(ms) },
-  )
+  ).result
   let out = match res { Ok(ans) => Ok(field(ans.json(), "answered")); Err(e) => Err(e) }
   (out, calls, waits)
 }
 
 test "parity(rigs-ask-again): idempotent reads and signed statements back off [50, 150, 300] ms only on typed PeerReply.stopping" {
   let cut = raa_stopping("the other station is stopping: the request got no answer from it")
-  for method in ["rig.log", "rig.describe", "rig.proof", "rig.grant", "rig.revoke", "rig.release", "rig.settings", "rig.device", "rig.added"] {
+  for method in ["rig.log", "rig.describe", "rig.proof", "rig.grant", "rig.revoke", "rig.release", "rig.delegate.release", "rig.settings", "rig.device", "rig.added"] {
     let (res, calls, waits) = raa_run(method, [cut])
     raa_assert(res == Ok(method), method + " succeeded after typed stopping retry")
     raa_assert(calls == 2 && waits == [50], method + " 1 retry at 50ms")

@@ -54,6 +54,12 @@ fn Stuck::over(self : Stuck, pid : Int) -> Unit {
   rs_wait("its end", fn() -> Bool { self.running() == 0 })
 }
 
+// The sweep ends it, or sees that it is over. One sweep waits for nothing: what it ended the next sees to be over, and
+// where it meets a runner that cannot be read just then (another test's, exiting) it leaves this one to the next.
+fn Stuck::swept(self : Stuck, procs : StatusProcesses) -> Unit {
+  rs_wait("the sweep says it is over", fn() -> Bool { self.sweep(procs) == [self.id] })
+}
+
 fn ru_procs(owner : TurnOwner) -> StatusProcesses {
   let procs = StatusProcesses::new()
   procs.mark_taken_up()
@@ -73,7 +79,11 @@ test "no downgrade is written while a runner that left no file, and whose end wa
     match link { Some(l) => rs_later_than(w, l.pid); None => () }
     let runner = s.unended(w)
     match link {
-      Some(l) if before == "left" => { l.leave(w); owner.keep_left(s.id, 0L) }
+      Some(l) if before == "left" => {
+        l.leave(w)
+        rs_wait("its socket is let go", fn() -> Bool { hu_runner_held(l.pid) == 0 })
+        owner.keep_left(s.id, 0L)
+      }
       // (as its thread, told to stop, ends it over its socket)
       Some(l) => {
         let warm = we_mk_runner(s.id, 0L)
@@ -90,13 +100,9 @@ test "no downgrade is written while a runner that left no file, and whose end wa
     }
     if s.sweep(ru_procs(owner)) != [] || !rs_lives(runner) || !host_upkeep::runner_unended(s.runners, s.id) { wrong.push(what + ", swept though not known to be over") }
     s.known(w)
-    // (one sweep ends it and waits for nothing, the next sees that it is over)
-    let first = s.sweep(ru_procs(owner))
-    let by = host_shim::now_ms() + 3000L
-    while rs_lives(runner) && host_shim::now_ms() < by { let _ = host_shim::wait(10L) }
-    if rs_lives(runner) { wrong.push(what + ", passed over by the sweep") }
+    s.swept(ru_procs(owner))
+    if rs_lives(runner) || host_upkeep::runner_unended(s.runners, s.id) { wrong.push(what + ", said to be over by the sweep though it is not") }
     s.over(runner)
-    if first != [s.id] && s.sweep(ru_procs(owner)) != [s.id] || host_upkeep::runner_unended(s.runners, s.id) { wrong.push(what + ", not seen to be over by the next sweep") }
     if !downgrades(owner, rig_only) { wrong.push(what + ", refused once it was over") }
     // (what a sweep that failed leaves is not the next one's)
     let _ = host_upkeep::runner_end_seen(s.runners, s.id)
@@ -120,7 +126,8 @@ test "a runner that left no file and went by itself is seen to be over by the sw
     owner.keep_left(base, 0L)
     if s.sweep(ru_procs(owner)) != [] { wrong.push("one of this station's was swept" + what) }
     owner.left_drop(base)
-    if s.sweep(ru_procs(owner)) != [base] || host_upkeep::runner_unended(s.runners, base) { wrong.push("the sweep passed over it" + what) }
+    s.swept(ru_procs(owner))
+    if host_upkeep::runner_unended(s.runners, base) { wrong.push("the sweep passed over it" + what) }
     if codex_runner_for(s.runners, "stuck-went", 7L) != base { wrong.push("its id is not used again" + what) }
     let _ = host_upkeep::runner_end_seen(s.runners, base)
   }

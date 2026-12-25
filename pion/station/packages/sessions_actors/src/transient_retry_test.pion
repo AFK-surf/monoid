@@ -370,7 +370,13 @@ fn TransientSim::respond(
     if arg_str(0) == "coded" {
       // (its words say what failed, as Node's do: two failures alike are one run of a notice)
       let said = arg_str(1) + ": " + sessions_core::text_of(args[2], "message")
-      return Some(Ok(base_codec::json_obj([("text", sessions_core::jstr(said)), ("code", sessions_core::field_of(args[2], "code"))])))
+      let explicit_code = sessions_core::field_of(args[2], "code")
+      let code = if is_json_null(explicit_code) && arg_str(1) == "failureNotice" && sessions_core::text_of(args[2], "reason") == "network" {
+        notice_code("station.notice.network", base_codec::json_null())
+      } else {
+        explicit_code
+      }
+      return Some(Ok(base_codec::json_obj([("text", sessions_core::jstr(said)), ("code", code)])))
     }
     return Some(Ok(sessions_core::jstr(arg_str(0))))
   }
@@ -567,6 +573,7 @@ test "transient: a silent turn retries independently up to SILENT_RETRY_MOST tim
   assert_run(a.phase != "waiting" && a.silent_retries == 0 && !a.net_waiting, "exhausted silent retries")
   let last = sim.last_turn_json("s1")
   assert_run(!net_retrying(last) && retryable(last), "exhausted silent turn is retryable by a person")
+  assert_run(sim.notices_with("station.notice.network") == 1, "exhausted silent posts station.notice.network")
 
   // Another session on the same runtime holding net_probes does not block a silent retry,
   // and the silent retry does not overwrite or take net_probes.
@@ -636,6 +643,23 @@ test "transient: a silent turn retries independently up to SILENT_RETRY_MOST tim
   let d2 = get_actor(sim3b.s.actors, "s4")
   sim3b.s.actors.current.adopt(d2, snap, base_codec::json_null(), base_codec::json_null(), base_codec::json_obj([]))
   assert_run(d2.silent_retries == 1 && !d2.net_waiting, "handover adopt preserves silentRetries without net_waiting")
+
+  // takeWait after handover-restored silentRetries > 0 and netWaiting == false does not call net_wait_taken or touch net_probes.
+  let sim3c = TransientSim::new()
+  sim3c.turns.set("turn-silent-old", SimTurn::{ session: "s4w", kind: "input", outcome: "failed", detail: "network: heard nothing for 15 minutes", declared: "waiting", ended: true, about_thread: 0, about_seq: 0, wait_s: 30.0 })
+  sim3c.last_turn.set("s4w", "turn-silent-old")
+  let d3 = sim3c.s.actors.current.actor("s4w", "claude")
+  let snap_no_wait = base_codec::json_obj([
+    ("key", sessions_core::jstr("s4w")),
+    ("runtime", sessions_core::jstr("claude")),
+    ("silentRetries", sessions_core::jint(1)),
+    ("netWaiting", sessions_core::jbool(false)),
+  ])
+  sim3c.s.actors.current.adopt(d3, snap_no_wait, base_codec::json_null(), base_codec::json_null(), base_codec::json_obj([]))
+  sim3c.s.actors.heard("{\"call\":1,\"actor\":\"s4w\",\"runtime\":\"claude\",\"method\":\"takeWait\",\"args\":[],\"now\":1000}", sim3c.s.disp)
+  sim3c.drive()
+  assert_run(is_some(d3.waiting) && !d3.net_waiting && d3.net_failures == 0 && d3.silent_retries == 1, "takeWait preserves silent wait without net_wait_taken")
+  assert_run(!sim3c.s.actors.current.net_probes.contains("claude"), "takeWait on silent wait leaves net_probes empty")
 
   // Reaching model resets silent_retries.
   let sim4 = TransientSim::new()

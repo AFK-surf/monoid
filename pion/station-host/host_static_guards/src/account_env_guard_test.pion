@@ -73,6 +73,7 @@ let ACCOUNT_STARTS : Array[(String, Int, Int, String)] = [
   ("host_main/claude_tui_run.pion", 1, 0, "no account's"),
   ("host_main/cli_io.pion", 1, 0, "no account's"),
   ("host_main/devices_connects.pion", 1, 0, "no account's"),
+  ("host_main/loose.pion", 1, 0, "no account's"),
   ("host_main/replica.pion", 1, 0, "no account's"),
   ("host_main/take_back.pion", 1, 0, "no account's"),
   ("host_main/ui_ask_probes.pion", 1, 0, "no account's"),
@@ -84,7 +85,7 @@ let ACCOUNT_STARTS : Array[(String, Int, Int, String)] = [
   ("host_main/updates_station.pion", 2, 0, "no account's"),
 ]
 
-let START_CALLS : Array[String] = ["child_spawn(", "proc_spawn(", "with_child(", "with_child_status(", "run_status_cmd(", " command(", " command_with_stdin(", "::command(", "run_lines(", "run_output(", "spawn_login_child(", "account_command("]
+let START_CALLS : Array[String] = ["child_spawn(", "spawn_held(", "proc_spawn(", "with_child(", "with_child_status(", "run_status_cmd(", " command(", " command_with_stdin(", "::command(", "run_lines(", "run_output(", "spawn_login_child(", "account_command("]
 
 let ENV_CALLS : Array[String] = ["account_child_env(", "account_command(", "agent_env: agent_env_of(", "sign_in_env(", "codex_reset_launch("]
 

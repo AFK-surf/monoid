@@ -1010,7 +1010,7 @@ fn delete_session_db_and_plan_at(now : Int64, db : sql_db::Db, jobs : station_jo
       }
     }
     else if shared_state(t,owner.data,key,home,false)? { return Err(shared_changed()) }
-    Ok(())
+    written_steers_forget(t,key)
   }
   host_upkeep::cloud_deleting_begin(anchor)
   let st = station_store::Store::{ db: db, path: owner.data + "/stillfail.db", schema_version: 0, tracker: station_store::TimedTracker::new(), efforts_index: db.has_schema("index", "sessions_efforts").unwrap_or(false) }
@@ -1029,6 +1029,7 @@ fn delete_session_db_and_plan_at(now : Int64, db : sql_db::Db, jobs : station_jo
     Ok(_) => ()
     Err(e) => return Err(e.message)
   }
+  written_unhold(owner, key)
   enqueue_usage_maintenance()
   for f in transfers { removed_attachments.set(f.from,true) }
   if wake_cloud { host_upkeep::wake_cloud_deletes() }

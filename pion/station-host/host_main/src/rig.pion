@@ -207,7 +207,7 @@ let MEET_CONCURRENCY : Int = 8
 
 enum RigBridgeWork {
   Heal(host_devices::DevicesService, String)
-  Forward(String, Channel[Result[String, String]])
+  Forward(String, Channel[Result[String, host_devices::RigRpcError]])
 }
 
 fn spawn_rig_bridge_work(s : Scope, plane : host_mesh::PlaneInbox, permits : Channel[Unit], ws : String, rig_id : String, work : RigBridgeWork) -> Unit {
@@ -227,9 +227,10 @@ fn spawn_rig_bridge_work(s : Scope, plane : host_mesh::PlaneInbox, permits : Cha
           Some(Str(m)) if m == "rig.describe" || m == "rig.proof" || m == "rig.log" => host_mesh::RIG_ASK_TIMEOUT_MS
           _ => 15000L
         }
-        let res = match plane.ask_rig(Some(ws), rig_id, req_j, timeout_ms=timeout_ms) {
+        let rep = plane.ask_rig_reply(Some(ws), rig_id, req_j, timeout_ms=timeout_ms)
+        let res = match rep.result {
           Ok(ans) => Ok(ans.result)
-          Err(e) => Err(e)
+          Err(e) => Err(host_devices::RigRpcError::{ message: e, refused: rep.refused })
         }
         let _ = permits.send(())
         let _ = reply.send(res)
@@ -263,6 +264,16 @@ fn spawn_rig_host_bridge(
   plane.set_rig_unsent(devices.rig_unsent())
   let dev_bring = devices.clone()
   spawn(s, fn() -> Unit { host_mesh::owner_thread("rig_unsent", fn() -> Unit { carry_rig_notes(move dev_bring, plane) }) })
+  let roster_latch = host_mesh::RosterLatch::new()
+  if plane.watch_rosters_latch(roster_latch) {
+    let dev_roster = devices.clone()
+    spawn(s, fn() -> Unit { host_mesh::owner_thread("rig_outbox_roster", fn() -> Unit {
+      let dev = move dev_roster
+      while roster_latch.wait() {
+        dev.kick_all_rig_outbox_peers()
+      }
+    }) })
+  }
   let permits : Channel[Unit] = Channel::new(MEET_CONCURRENCY)
   for _i in 0..<MEET_CONCURRENCY { let _ = permits.send(()) }
   let dev_heal = devices.clone()
@@ -270,7 +281,7 @@ fn spawn_rig_host_bridge(
     let dev = move dev_heal
     while true {
       match ch.recv() {
-        None => break
+        None => { roster_latch.close(); break }
         Some(host_devices::RigHostOp::PersistPendingLock(ws, hash, reply)) => {
           let _ = reply.send(plane.persist_rig_pending_lock(ws, hash))
         }
@@ -326,6 +337,7 @@ fn register_rig_agents_routes(
 
 fn serve_rig(
   w : World,
+  loose : LooseParts,
   data : String,
   dir : String,
   ver : String,
@@ -362,7 +374,9 @@ fn serve_rig(
   let failed = AtomicInt::new(0)
   let mut dev_handle : Option[host_devices::DevicesService] = None
   host_mesh::owner_threads().begin()
+  host_mesh::loose_threads().begin()
   scope(w, fn(owners : Scope) -> Unit {
+    start_stuck_part(w, owners, loose)
     let mut read_indexes_bg : Option[host_sessions::ReadIndexBuilder] = None
     let dev_cfg = host_devices::DevicesConfig::{ db_path: data + "/stillfail.db", home_workspace: home_ws, self_pid: getpid() }
     match host_devices::DevicesService::start(w, owners, dev_cfg, host_runtime::CancelToken::new()) {
@@ -430,7 +444,7 @@ fn serve_rig(
             }) })
           }
           host_upkeep::start_patrol(w, owners, data, data + "/stillfail.db", Mutex::new(0), token, rig_patrol)
-          let bg = host_sessions::ReadIndexBuilder::start_with_gate(w, owners, data + "/stillfail.db", token, false)
+          let bg = host_sessions::ReadIndexBuilder::start_with_gate(w, loose.parts, data + "/stillfail.db", token, false)
           read_indexes_bg = Some(bg)
           let duplex_queue : host_mesh::DuplexQueue[host_mesh::MemberDuplexOpen] = host_mesh::DuplexQueue::new(64, 32)
           let _ = plane.member_duplex(duplex_queue)
@@ -438,7 +452,7 @@ fn serve_rig(
           let rig_sync_devices = devices.clone()
           spawn(owners, fn() -> Unit { host_mesh::owner_thread("member_duplex", fn() -> Unit { run_rig_duplex_dispatcher(w, data, assets, station_id, move duplex_devices, duplex_queue) }) })
           spawn(owners, fn() -> Unit { host_mesh::owner_thread("rig_cloud_sync", fn() -> Unit { run_rig_cloud_sync_watcher(w, data, move rig_sync_devices, plane, token, yield_on_became_whole=true) }) })
-          let rig_release_said = start_updates(w, owners, data, app, updates, plane, token, host_upkeep::MachineLogins::new(), station_only=true)
+          let rig_release_said = start_updates(w, owners, loose.parts, data, app, updates, plane, token, host_upkeep::MachineLogins::new(), station_only=true)
           let sw_watch_devices = devices.clone()
           let _ = plane.set_host_network(host_sessions::rig_network_view(w, data))
           spawn(owners, fn() -> Unit { host_mesh::owner_thread("rig_software", fn() -> Unit { run_rig_software_watcher(w, data, updates, plane, move sw_watch_devices) }) })
@@ -502,6 +516,7 @@ fn serve_rig(
                 Ok(_) => ()
               }
               host_mesh::owner_threads().mark_shutdown(clock_monotonic_us())
+              host_mesh::loose_threads().mark_shutdown(clock_monotonic_us())
               plane.stop(3000L)
               duplex_queue.close()
             } else {
@@ -529,6 +544,8 @@ fn serve_rig(
     match read_indexes_bg { Some(b) => b.stop(); None => () }
     host_runtime::cancel(shell_stop)
     host_sessions::wake()
+    // (each of those a stop may leave was told above, or by `token`: loose.pion)
+    loose.told()
   })
   match dev_handle { Some(d) => d.release(w); None => () }
   for b in boxes { b.release(w) }

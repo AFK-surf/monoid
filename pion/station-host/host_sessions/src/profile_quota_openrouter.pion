@@ -77,7 +77,7 @@ pub fn check_openrouter_quota_core(
       Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
     }
     Ok((st, text)) => return quota_refused_saying("OpenRouter ", st, text, words, now)
-    Err(_) => return quota_unanswered(words.tr("station.quota.unreachable", []), now)
+    Err(_) => return quota_unreachable(words, now)
   }
   let has_key_rem = prop(prop(key_body, "data"), "limit_remaining") is Num(_, _)
   let credits_body = if has_key_rem {

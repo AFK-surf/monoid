@@ -441,6 +441,6 @@ fn codex_usage_read(w : World, stop : host_runtime::CancelToken, data : String, 
       rfs.push(("signedOut", base_codec::json_bool(true)))
       base_codec::json_obj(rfs)
     }
-    Err(_) => quota_unanswered(words.tr("station.quota.unreachable", []), now)
+    Err(_) => quota_unreachable(words, now)
   }
 }

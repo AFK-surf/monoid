@@ -116,10 +116,11 @@ test "an account given no name is called by what it is, and a missing key is sai
 
 test "a restart no launcher can do, or no manager asked, is refused in words" (w : World) {
   station_sys::set_world(w)
+  let db = match sql_db::Db::create(rl_temp_dir("restart-words") + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let zh = host_upkeep::words_for("zh")
-  let owner = member_station_restart(w, -1, ar_ask("POST", "/station/restart", "{}", "owner"), zh)
+  let owner = member_station_restart(w, db, -1, ar_ask("POST", "/station/restart", "{}", "owner"), zh)
   debug_assert(owner.status == 409 && error_of(owner) == "这台 station 不是由启动器运行的，无法从这里重启", owner.body)
-  let member = member_station_restart(w, -1, ar_ask("POST", "/station/restart", "{}", "member"), zh)
+  let member = member_station_restart(w, db, -1, ar_ask("POST", "/station/restart", "{}", "member"), zh)
   debug_assert(member.status == 403 && error_of(member) == "只有管理员可以重启 station", member.body)
 }
 

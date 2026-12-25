@@ -11,6 +11,7 @@ import "station_sys"
 
 extern "C" fn hu_runner_count(dir : Ptr, id : Ptr) -> Int
 extern "C" fn hu_runner_is(pid : Int, dir : Ptr, id : Ptr) -> Int
+extern "C" fn hu_runner_held(pid : Int) -> Int
 extern "C" fn hu_proc_start(pid : Int) -> UInt64
 extern "C" fn hu_runner_end(dir : Ptr, id : Ptr, launcher : Int, since : UInt64, wait_ms : Int) -> Int
 
@@ -159,6 +160,20 @@ pub fn runner_unnamed(dir : String, id : String) -> Bool {
 /// Whether process `pid` was started as the runner `id` of `dir`. None: not known.
 pub fn is_runner_process(dir : String, id : String, pid : Int) -> Option[Bool] {
   match hu_runner_is(pid, dir.as_cstr(), id.as_cstr()) { 1 => Some(true); 0 => Some(false); _ => None }
+}
+
+/// Whether a station is connected to the runner `pid`. None: not known (Windows never says).
+pub fn runner_connected(pid : Int) -> Option[Bool] { match hu_runner_held(pid) { 1 => Some(true); 0 => Some(false); _ => None } }
+
+/// Whether the runner `id` of `dir` that ran as `pid` is over: no process has that pid, or another one does.
+pub fn runner_pid_over(dir : String, id : String, pid : Int) -> Bool {
+  station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, false)) ||
+  (station_sys::os_name() != "win32" && is_runner_process(dir, id, pid) == Some(false))
+}
+
+/// The process the `.json` of runner `id` of `dir` names, and when it says that began. None: it names none.
+pub fn runner_named(dir : String, id : String) -> Option[(Int, Int64)] {
+  match read_runner_identity(dir + "/" + id + ".json") { Some((pid, at)) if pid > 1 => Some((pid, at)); _ => None }
 }
 
 /// Whether `socket`, one of the two places of runner `id` of `dir`, has no file (ENOENT alone, never a refusal): no
