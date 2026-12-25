@@ -2,7 +2,7 @@
 // Farview tabs) kept out of the station's own cgroup (Linux, cgroup v2, a systemd user manager): each start runs as a
 // transient scope in AGENTS_SLICE, so a build an agent runs no longer competes with the station's own threads inside
 // one cgroup, where only nice told them apart. It is cooperative: an agent runs as the station's user and can leave.
-// No unit's resource property is set or changed but the CPU weight of the slice above (background-weight.ts).
+// No unit's resource property is set or changed here but the CPU weight of the slice above (background-weight.ts).
 //
 // The whole start is one exec chain, with no shell waiting outside it: `systemd-run --scope` moves itself into the new
 // scope and execs, the scope's shell writes the marker, puts the environment back as it was asked and execs what was
@@ -368,8 +368,8 @@ export class AgentScopes {
     this.#probedAt = this.#now();
     const io = this.#io();
     const probing = probeScope(io).then(
-      async ({ scope, why }) => {
-        if (scope !== null) log.info("agents", "agents' processes start in cgroup scopes", { slice: AGENTS_SLICE, backgroundCpuWeight: await setBackgroundWeight(io, scope.argv) });
+      ({ scope, why }) => {
+        if (scope !== null) log.info("agents", "agents' processes start in cgroup scopes", { slice: AGENTS_SLICE });
         else log.info("agents", "agents' processes start in the station's cgroup", { why });
         return scope;
       },
@@ -384,6 +384,10 @@ export class AgentScopes {
       return scope;
     });
     this.#probing = probing;
+    // (once the scope is there: no start waits for a weight)
+    void probing.then(async (scope) => {
+      if (scope !== null) log.info("agents", "the background's CPU weight", { backgroundCpuWeight: await setBackgroundWeight(io, scope.argv) });
+    });
     return probing;
   }
 

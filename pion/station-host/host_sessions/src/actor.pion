@@ -290,12 +290,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     if !suppress_host_daemons && station_sys::os_name() == "linux" {
       spawn(outer, fn() -> Unit { host_upkeep::agent_scope_prober(w, data, stop) })
     }
-    if !suppress_host_daemons && jobs.fence_pending {
-      spawn(outer, fn() -> Unit {
-        let _ = fence_probe.resolve(w, stop)
-        if box.send(Request::JobFenceReady) { wake() }
-      })
-    }
+    if !suppress_host_daemons { fence_probe.prewarm(w, outer, box, stop) }
     let startup_stall = test_startup_stall_ms(w)
     if startup_stall > 0L { sleep_ms(w, startup_stall.to_int()) }
     starting.to(SUB_START_TRANSCRIPTS)
