@@ -82,7 +82,7 @@ test "secret_use without security mode asks the member's vault item, approved an
   let body = vm_body(w, asked.request)
   debug_assert(field(body, "vault") == VM_VAULT && field(body, "box").starts_with("x25519:"), "a request of her vault, sealed to its box: " + base_codec::json_stringify(body))
   let g = vm_grant(w, asked.request, w.alice_seed, lasts="hour", mine=form::Json::Null)
-  match w.actor.approve_locked(VM_WS, VM_WS, "alice", station_vault::lock_view_of(personal), g, w.now, viewer_email="alice@x.com") {
+  match w.actor.approve_locked(VM_WS, VM_WS, "alice", station_vault::lock_view_of(personal), g, w.now, roster=Some(personal)) {
     Ok(_) => ()
     Err(e) => panic("approve by her own lock: " + grant_error(e))
   }

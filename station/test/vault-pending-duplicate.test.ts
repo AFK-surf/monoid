@@ -11,7 +11,7 @@ import { withoutUseReader } from "./vault-no-reader.ts";
 import { noPlain } from "./vault-no-plain.ts";
 
 const viewer = { sub: "alice", email: "alice@example.test" };
-const lock = { ws: "w" } as never;
+const lock = { ws: "w", members: new Map([["alice", { sub: "alice", email: viewer.email }]]) } as never;
 
 function fixture(now = 0) {
   const db = new DatabaseSync(":memory:"), vaults = new VaultStore(db);

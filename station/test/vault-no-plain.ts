@@ -9,6 +9,12 @@ export const noPlain = {
     check: () => {},
     write: (_ws: string, _library: string, _sub: string, write: () => unknown) => write(),
     read: async (_ws: string, _sub: string, library: () => string, read: (name: string) => unknown) => read(library()),
+    account: () => null,
+    creator: () => "",
+    whose: () => ({ is: "unsaid", subs: [] }),
+    seenBy: () => () => [],
+    emailsOf: () => [],
+    noteRequest: () => {},
     onMoved: () => () => {},
   },
 } as unknown as PlainStore;
