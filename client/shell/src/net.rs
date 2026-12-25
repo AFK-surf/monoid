@@ -3018,11 +3018,12 @@ not-valid-base64!!!
         with_shell("ca-pool", |inner| async move {
             let (url, accepts, server) = spawn_keepalive_post_server(None).await;
             let args = |ca: &str, redirect: &str| json!({ "method": "POST", "url": url, "redirect": redirect, "caPem": ca });
+            let one = <[u8; 32]>::from(Sha256::digest("one"));
             // How many pools there are, and whether "one" has the one used last.
             let send = async |ca: &str, redirect: &str| {
                 post(&inner, args(ca, redirect)).await.expect("send");
                 let pools = inner.ca_pools.lock().unwrap();
-                (pools.len(), pools.last().is_some_and(|(k, _)| k.pem == <[u8; 32]>::from(Sha256::digest("one"))))
+                (pools.len(), pools.last().is_some_and(|(k, _)| k.pem == one))
             };
             post_in_turn(&inner, &args("one", "manual"), &accepts).await;
             assert_eq!(send("one", "manual").await, (1, true));
@@ -3034,7 +3035,9 @@ not-valid-base64!!!
             for i in 1..=CA_POOLS_MOST * 2 {
                 let most = (i + 1).min(CA_POOLS_MOST);
                 assert_eq!(send(&i.to_string(), "manual").await, (most, false), "never more than the most");
-                assert_eq!(send("one", "manual").await, (most, true), "the one in use is never let go");
+                // (before "one" is asked again: a pool let go would only be made anew by it)
+                assert!(inner.ca_pools.lock().unwrap().iter().any(|(k, _)| k.pem == one), "the one in use is never let go");
+                assert_eq!(send("one", "manual").await, (most, true), "used again, it is the last to go");
             }
             server.abort();
         });
