@@ -591,6 +591,12 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
                 None => Err("mover not available")
               }
             },
+            on_confirm_item=fn(ws_id : String, to_name : String, sess : String, by : String, back : Bool, body : String) -> Result[Unit, String] {
+              match o.moves {
+                Some(m) => m.confirm_item_later(ws_id, to_name, sess, by, back, body)
+                None => Err("mover not available")
+              }
+            },
           ) {
             o.inbox_changed = true
           }

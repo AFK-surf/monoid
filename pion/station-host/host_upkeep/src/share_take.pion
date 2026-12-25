@@ -177,7 +177,8 @@ fn Sharing::move_host(self : Sharing, w : Option[World], profile : String, to : 
   let selector = jget(share,"selector")
   match self.selector_refusal(p,to,ws,done="handed over") { Some(e) => { fail(e); return }; None => () }
   if has_selector(p) && !self.sel.reads.contains(to) { fail("that station has not said that it reads share selectors: an account shared by one is not handed over to it"); return }
-  let sharing = jstr(share,"id") == "" && share_refusal(p).is_none() && me != ""
+  // Unshared accounts are never auto-shared when moved; they move via `own: true`.
+  let sharing = false
   let name = if jstr(p,"name") != "" { jstr(p,"name") } else { profile }
   let served = self.shared_in(p)
   let given = obj_fields(portable_moving(p))

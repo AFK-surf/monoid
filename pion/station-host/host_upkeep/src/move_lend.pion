@@ -11,20 +11,20 @@ import "station_store"
 // and taken back once the last item it was lent for is here again and the other says nothing there runs on it
 // (`move.uses`). That file is the one record of what is lent: read for each turn and page, written whole as it changes.
 
-// Whether profile `p` can be lent for a move (accounts.ts `canLend`): a login of this station's, not its machine's,
-// whose login can be shared.
+// Whether profile `p` can be lent for a move (accounts.ts `canLend`): already shared by this station, not its
+// machine's, whose login can be shared.
 pub fn account_lendable(p : base_codec::Json) -> Bool {
-  !jtrue(p,"machine") && !borrowed_profile(p) && share_refusal(p).is_none()
+  !jtrue(p,"machine") && !borrowed_profile(p) && share_refusal(p).is_none() && jstr(jget(p,"share"),"id") != ""
 }
 
 // Whether profile `p` stays usable on station `here` after its host moves away (accounts.ts `usableHere`):
-// machine logins never go (`false`); unshared logins that can be shared become borrowed here when `share_moves` is
-// active; already-shared logins stay usable if `allow` includes `here` (or is not restricted); non-shareable logins
-// (e.g. Kimi, Cursor, Devin, SuperGrok) are gone from here once moved.
-pub fn account_usable_here(p : base_codec::Json, here : String, share_moves : Bool = true) -> Bool {
+// machine logins and unshared logins never stay usable here (moves never auto-share); already-shared logins stay
+// usable if `allow` includes `here` (or is not restricted).
+pub fn account_usable_here(p : base_codec::Json, here : String, share_moves : Bool = false) -> Bool {
+  let _ = share_moves
   if jtrue(p,"machine") { return false }
   let sh = jget(p,"share")
-  if jstr(sh,"id") == "" { return share_moves && share_refusal(p).is_none() }
+  if jstr(sh,"id") == "" { return false }
   if borrowed_profile(p) { return true }
   match jget(sh,"allow") {
     Arr(xs) => {
@@ -95,7 +95,7 @@ pub fn move_accounts_request_for(data : String, cfg : base_codec::Json, here : S
 // login, which cannot go. When `to != ""` and `peer_accounts_err != ""` (peer did not answer), strictly obeys
 // `move/AGENTS.md` ("A plan never guesses about the other"): marks every non-machine account `cannot = unanswered`,
 // `again = true`, `state = here` without falling back to `borrowed_profile`.
-fn account_items(lang : Words, here : String, to : String, profiles : Array[base_codec::Json], used : Array[String], lent : LentLog, mapped : Map[String,String], chats_by_profile : Map[String,Array[String]], name : (String) -> String, peer_accounts : Option[base_codec::Json] = None, peer_accounts_err : String = "", share_moves : Bool = true) -> Array[base_codec::Json] {
+fn account_items(lang : Words, here : String, to : String, profiles : Array[base_codec::Json], used : Array[String], lent : LentLog, mapped : Map[String,String], chats_by_profile : Map[String,Array[String]], name : (String) -> String, peer_accounts : Option[base_codec::Json] = None, peer_accounts_err : String = "", share_moves : Bool = false) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   let seen : Array[String] = []
   let peer_failed = to != "" && peer_accounts_err != ""
@@ -459,7 +459,31 @@ pub fn lend_for_chat(w : World, data : String, db : sql_db::Db, here : String, h
     }
     _ => ()
   }
-  if !account_lendable(p) { return Ok(none) }
+  if borrowed_profile(p) {
+    let words = match lang { Some(l) => l; None => config_lang(w,data) }
+    return Err(words.tr("station.share.moveBorrowed",[]))
+  }
+  if share_refusal(p).is_some() {
+    let words = match lang { Some(l) => l; None => config_lang(w,data) }
+    return Err(words.tr("station.move.why.accountNeedsCard",[]))
+  }
+  if share == "" {
+    let words = match lang { Some(l) => l; None => config_lang(w,data) }
+    return Err(words.tr("station.move.why.accountNeedsShare",[]))
+  }
+  if !jtrue(jget(p,"share"),"allowAuto") {
+    match jget(jget(p,"share"),"allow") {
+      Arr(_) if !station_common::str_array_contains(json_strings(jget(jget(p,"share"),"allow")),to) => {
+        let words = match lang { Some(l) => l; None => config_lang(w,data) }
+        return Err(words.tr("station.move.why.accountNeedsShare",[]))
+      }
+      _ => ()
+    }
+  }
+  if !account_lendable(p) {
+    let words = match lang { Some(l) => l; None => config_lang(w,data) }
+    return Err(words.tr("station.move.why.accountNeedsShare",[]))
+  }
   match if share == "" { None } else { log.lent_to(share) } {
     Some(other) if other != to => {
       let words = match lang { Some(l) => l; None => config_lang(w,data) }
@@ -470,7 +494,15 @@ pub fn lend_for_chat(w : World, data : String, db : sql_db::Db, here : String, h
   // (noted first, with what the share was before: a stop, or a lend whose own undoing failed, is put right from it)
   log.intend(pid,base_codec::json_obj([("to",base_codec::json_str(to)),("item",base_codec::json_str(item)),("ws",base_codec::json_str(ws)),("chat",base_codec::json_str(key)),("share",base_codec::json_str(share)),("allow",jget(jget(p,"share"),"allow")),("allowAuto",base_codec::json_bool(jtrue(jget(p,"share"),"allowAuto")))]))
   log.save(w)?
-  let r = lend(pid)?
+  let r = match lend(pid) {
+    Ok(r) => r
+    Err(e) => {
+      // `lend_to` never enables sharing or widens `allow`, so clearing this intent on refusal leaves no stale record.
+      log.intended(pid)
+      let _ = log.save(w)
+      return Err(e)
+    }
+  }
   let fresh = log.base(r.share).is_none()
   if fresh {
     log.set_base(r.share,base_codec::json_obj([("to",base_codec::json_str(to)),("item",base_codec::json_str(item)),("pid",base_codec::json_str(pid)),("made",base_codec::json_bool(r.made)),("widened",base_codec::json_bool(r.widened)),("ws",base_codec::json_str(ws))]))

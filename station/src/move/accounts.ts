@@ -57,6 +57,8 @@ export type ShareMoves = {
   move: (id: string, to: string, made: (share: string) => Promise<void>) => Promise<{ id: string; share?: string }>;
   /// The share a move made undone, where it is this station's and allowed to none but `stations`: whether it was.
   unshare: (share: string, stations: string[]) => Promise<boolean>;
+  /// Whether profile `id` is already shared and already permits `to` (share/index.ts `canLendTo`).
+  canLendTo?: (id: string, to: string) => boolean;
   /// Profile `id` lent to `to`, this station staying its host (share/index.ts `lendTo`): what it changed.
   lend?: (id: string, to: string) => Promise<{ share: string; made: boolean; widened: boolean }>;
   /// What `lend` changed undone (share/index.ts `unlend`).
@@ -176,12 +178,8 @@ export function accountsModule(d: AccountsDeps): Module & {
     }
   })().catch((e) => log.warn("move", "what is lent not mended as the station started", { error: (e as Error).message }));
   const lentTo = (item: Item): string | undefined => lentNow.get(item.id) ?? (item.id.startsWith("share:") ? lent?.base(item.id.slice("share:".length))?.to : undefined);
-  /// Whether profile `pid`'s login, not shared, is shared as it moves (so it is borrowed here after it).
-  const sharedAsItMoves = (pid: string) => {
-    if (made === null || d.shared(pid)) return false;
-    const p = d.profile?.(pid);
-    return p !== undefined && p !== null && p.machine !== true && shareRefusal(p) === null;
-  };
+  /// Whether `p` is already shared on this station (never enabling sharing or widening allow lists on a move).
+  const isSharedHere = (p: Json): boolean => typeof p?.share === "object" && p.share !== null && p.share.borrowed !== true;
   /// Undoing a share as its login came home, by share id (one at a time: the move back and the take it caused both ask).
   const homing = new Map<string, Promise<void>>();
   /// Share `share` hosted here again, handed over from `from` by any route (a move back of this station's, the other's
@@ -348,21 +346,8 @@ export function accountsModule(d: AccountsDeps): Module & {
       }
       moving.add(item.id);
       try {
-        let answer: Json;
-        if (sharedAsItMoves(pid)) {
-          // (kept before the share is made: a stop between leaves no share made here that is not known so)
-          const got: { share?: string } = {};
-          try {
-            answer = await d.shareMoves!.move(pid, to, async (s) => {
-              got.share = s;
-              await made!.add(s);
-            });
-          } catch (e) {
-            // (the share module undid the share it made, the login here as it was: nothing of it is left to undo)
-            if (got.share !== undefined && d.profile?.(pid)?.share?.id !== got.share) await made!.delete(got.share);
-            throw e;
-          }
-        } else answer = await d.moveProfile(pid, to);
+        // (never auto-share unshared logins when moved: unshared accounts move via `moveOwn`)
+        const answer: Json = await d.moveProfile(pid, to);
         const movedId = typeof answer?.id === "string" ? answer.id : pid;
         updateSnapshotsForTo(to, (snap) => {
           snap.there.set(item.id, { id: movedId, hosts: true });
@@ -408,7 +393,18 @@ export function accountsModule(d: AccountsDeps): Module & {
       if (snap?.consoleOnly === true || lent === null || snap?.there.get(item.id) != null) return false;
       const pid = local.get(item.id);
       const p = pid === undefined ? undefined : d.profile?.(pid);
-      return p !== undefined && p !== null && p.machine !== true && p.share?.borrowed !== true && shareRefusal(p) === null;
+      if (p === undefined || p === null || p.machine === true || p.share?.borrowed === true || shareRefusal(p) !== null) return false;
+      if (!isSharedHere(p)) return false;
+      if (plan?.to !== undefined && d.shareMoves?.canLendTo !== undefined) return d.shareMoves.canLendTo(pid!, plan.to);
+      if (plan?.to !== undefined && p.share.allowAuto === true) return Array.isArray(p.share.allow) && p.share.allow.includes(plan.to);
+      if (plan?.to !== undefined) return !Array.isArray(p.share.allow) || p.share.allow.includes(plan.to);
+      return true;
+    },
+    noAutoTake(item) {
+      const pid = local.get(item.id);
+      const p = pid === undefined ? undefined : d.profile?.(pid);
+      if (p === undefined || p === null || p.machine === true || p.share?.borrowed === true) return null;
+      return tr(stationLang(), shareRefusal(p) === null ? "station.move.why.accountNeedsShare" : "station.move.why.accountNeedsCard");
     },
     async lend(item, to, forWhom) {
       const pid = local.get(item.id);
@@ -481,7 +477,7 @@ export function accountsModule(d: AccountsDeps): Module & {
     usableHere(item) {
       const pid = local.get(item.id);
       if (pid === undefined) return false;
-      if (!d.shared(pid)) return sharedAsItMoves(pid);
+      if (!d.shared(pid)) return false;
       // (one shared with stations this one is not among is not borrowed here once it went: share/index.ts moveProfile)
       const allow = d.profile?.(pid)?.share?.allow;
       return d.profile?.(pid)?.share?.borrowed === true || !Array.isArray(allow) || allow.includes(d.here());

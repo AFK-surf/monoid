@@ -55,12 +55,14 @@ test "move-sizes parity: move_sizes_answer rejects empty fromData and >MOVE_SIZE
 
 test "move-accounts parity: account_lendable, move_uses_answer, chat_movable, and hand_end" {
   let own_claude = base_codec::json_obj([("id", base_codec::json_str("cc")), ("runtime", base_codec::json_str("claude")), ("home", base_codec::json_str("homes/cc"))])
+  let shared_claude = base_codec::json_obj([("id", base_codec::json_str("cc-s")), ("runtime", base_codec::json_str("claude")), ("home", base_codec::json_str("homes/cc-s")), ("share", base_codec::json_obj([("id", base_codec::json_str("sh-own"))]))])
   let machine_claude = base_codec::json_obj([("id", base_codec::json_str("m")), ("runtime", base_codec::json_str("claude")), ("machine", base_codec::json_bool(true))])
   let borrowed = base_codec::json_obj([("id", base_codec::json_str("b")), ("runtime", base_codec::json_str("claude")), ("share", base_codec::json_obj([("id", base_codec::json_str("sh1")), ("borrowed", base_codec::json_bool(true))]))])
   let kimi = base_codec::json_obj([("id", base_codec::json_str("k")), ("runtime", base_codec::json_str("claude")), ("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("kimi-code")), ("login", base_codec::json_bool(true))]))])
   let portato = base_codec::json_obj([("id", base_codec::json_str("p")), ("runtime", base_codec::json_str("claude")), ("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("portato"))]))])
 
-  debug_assert(account_lendable(own_claude), "own claude is lendable")
+  debug_assert(!account_lendable(own_claude), "unshared claude is not lendable")
+  debug_assert(account_lendable(shared_claude), "already-shared claude is lendable")
   debug_assert(!account_lendable(machine_claude), "machine login not lendable")
   debug_assert(!account_lendable(borrowed), "borrowed profile not lendable")
   debug_assert(!account_lendable(kimi), "kimi sign-in not lendable")
