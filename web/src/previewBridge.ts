@@ -66,7 +66,10 @@ export function attachPreviewFrame(
 
 /// Bytes the core gave as a buffer of their own, to hand on (transferred) to the frame.
 const owned = (bytes: Uint8Array | undefined): Uint8Array<ArrayBuffer> =>
-  bytes === undefined ? new Uint8Array() : bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? bytes as Uint8Array<ArrayBuffer> : bytes.slice();
+  bytes === undefined ? new Uint8Array()
+  : bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+    ? bytes as Uint8Array<ArrayBuffer>
+    : bytes.slice();
 
 const failure = (error: unknown) => t("web-main.preview.fetchFailed", { error: error instanceof Error ? error.message : String(error) });
 
@@ -79,39 +82,60 @@ export function bridge(port: MessagePort, { call, station, service, serve, strea
   // What is under way, by request id (`r<id>`) or socket (`s<sid>`): stopped when its page gives it up, or with the frame.
   const running = new Map<string, AbortController>();
   const cache = new PreviewCache();
+  let closed = false;
   const post = (message: unknown, transfer: Transferable[] = []) => {
+    if (closed) return;
     try { port.postMessage(message, transfer); } catch { /* the frame went */ }
   };
+  const track = (key: string): AbortController => {
+    running.get(key)?.abort();
+    const stop = new AbortController();
+    running.set(key, stop);
+    return stop;
+  };
+  const untrack = (key: string, stop: AbortController) => {
+    if (running.get(key) === stop) running.delete(key);
+  };
   const whole = async (asked: Asked) => {
+    const key = `r${asked.id}`;
+    const stop = track(key);
     try {
       const own = serve?.();
       const answer: Answer = own ? await own(asked) : await (async () => {
-        const got = await call("station.preview", { station, port: service, method: asked.method, path: asked.path, headers: asked.headers }, asked.body ?? undefined);
+        const got = await call("station.preview", { station, port: service, method: asked.method, path: asked.path, headers: asked.headers }, asked.body ?? undefined, undefined, stop.signal);
         const head = got.value as { status: number; headers: [string, string][] };
         return { status: head.status, headers: head.headers, body: owned(got.bytes) };
       })();
+      if (stop.signal.aborted) return;
+      const body = owned(answer.body);
       if (streams) {
         post({ id: asked.id, head: { status: answer.status, headers: answer.headers } });
-        post({ id: asked.id, chunk: answer.body }, [answer.body.buffer]);
+        post({ id: asked.id, chunk: body }, [body.buffer]);
         post({ id: asked.id, end: true });
       } else {
-        post({ id: asked.id, status: answer.status, headers: answer.headers, body: answer.body }, [answer.body.buffer]);
+        post({ id: asked.id, status: answer.status, headers: answer.headers, body }, [body.buffer]);
       }
     } catch (error) {
-      post({ id: asked.id, error: failure(error) });
+      if (!stop.signal.aborted) post({ id: asked.id, error: failure(error) });
+    } finally {
+      untrack(key, stop);
     }
   };
   const streamed = (asked: Asked) => {
     const cached = cache.prepare(asked);
     const complete = (answer: Answer) => {
+      const body = owned(answer.body);
       post({ id: asked.id, head: { status: answer.status, headers: answer.headers } });
-      post({ id: asked.id, chunk: answer.body }, [answer.body.buffer]);
+      post({ id: asked.id, chunk: body }, [body.buffer]);
       post({ id: asked.id, end: true });
     };
-    if (cached.fresh) { complete(cached.fresh); return; }
-    const stop = new AbortController();
     const key = `r${asked.id}`;
-    running.set(key, stop);
+    if (cached.fresh) {
+      running.get(key)?.abort();
+      complete(cached.fresh);
+      return;
+    }
+    const stop = track(key);
     let head: Pick<Answer, "status" | "headers"> | undefined;
     let revalidated: Answer | undefined;
     let chunks: Uint8Array[] = [];
@@ -148,15 +172,15 @@ export function bridge(port: MessagePort, { call, station, service, serve, strea
       (error: unknown) => { if (!stop.signal.aborted) post({ id: asked.id, error: failure(error) }); },
     ).finally(() => {
       cached.finish();
-      running.delete(key);
+      untrack(key, stop);
     });
   };
   const socket = (sid: string, path: string, protocols: string[]) => {
-    const stop = new AbortController();
     const key = `s${sid}`;
-    running.set(key, stop);
+    const stop = track(key);
     const headers: [string, string][] = protocols.length ? [["sec-websocket-protocol", protocols.join(", ")]] : [];
     const onProgress = (value: unknown, bytes?: Uint8Array) => {
+      if (stop.signal.aborted) return;
       const v = value as { open?: { protocol: string }; text?: string; binary?: boolean };
       if (v.open) post({ type: "socket-open", sid, protocol: v.open.protocol });
       else if (typeof v.text === "string") post({ type: "socket-message", sid, text: v.text });
@@ -167,13 +191,15 @@ export function bridge(port: MessagePort, { call, station, service, serve, strea
     };
     call("preview.socket", { station, port: service, path, headers, socket: sid }, undefined, onProgress, stop.signal).then(
       (closed) => {
+        if (stop.signal.aborted) return;
         const { code, reason } = closed.value as { code: number; reason: string };
         post({ type: "socket-close", sid, code, reason, failed: code === 1006 });
       },
-      () => post({ type: "socket-close", sid, code: 1006, reason: "", failed: true }),
-    ).finally(() => running.delete(key));
+      () => { if (!stop.signal.aborted) post({ type: "socket-close", sid, code: 1006, reason: "", failed: true }); },
+    ).finally(() => untrack(key, stop));
   };
   port.onmessage = ({ data }: MessageEvent) => {
+    if (closed) return;
     if (data?.type === "cancel") {
       running.get(`r${data.id}`)?.abort();
       return;
@@ -204,6 +230,7 @@ export function bridge(port: MessagePort, { call, station, service, serve, strea
     else void whole(asked);
   };
   return () => {
+    closed = true;
     port.onmessage = null;
     for (const stop of running.values()) stop.abort();
     running.clear();
