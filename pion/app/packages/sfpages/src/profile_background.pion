@@ -1,0 +1,110 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+
+// 新消息到达时，后台运行当前命令 (a profile's `backgroundOnMessage`): the accounts it does something for, and what it moves
+// for each, as the station has it (pion/station-host/host_sessions `message_first.pion`, `is_steerable_runtime`).
+//
+// It holds a runtime only where a message comes into its running turn. For those the station moves the calls of the
+// tools it serves. A command the agent runs itself moves only in the runtimes that take the station's ask to move it.
+
+///|
+/// What the switch does with the commands an agent of a runtime runs itself.
+#derive(Eq)
+enum BackgroundOwn {
+  // The station has them moved, as the switch says.
+  Moved
+  // They hold a message back, whatever the switch says.
+  Waited
+  // The runtime moves them itself, whatever the switch says: as a message comes (Copilot, Cursor, Devin), or as they
+  // ran for some 10 s (Antigravity CLI).
+  Itself
+}
+
+///|
+/// What the switch does for runtime `rt`; None where a message waits for the whole turn, so it does nothing (Hermes, Kiro,
+/// fx, an ACP agent).
+fn background_own(rt : String) -> Option[BackgroundOwn] {
+  match rt {
+    "claude" | "grok" | "mar" => Some(BackgroundOwn::Moved)
+    "codex" | "vibe" | "dsh" | "pi" => Some(BackgroundOwn::Waited)
+    "copilot" | "agy" | "devin" | "cursor" => Some(BackgroundOwn::Itself)
+    _ => Option::None
+  }
+}
+
+///|
+/// Whether the station at `address` heeds the switch for every runtime that takes a message into its running turn, and
+/// takes a change of it for a lent account (its overview's `features` says `messageFirst`). An older one heeds it for
+/// Claude Code alone, though it says `backgroundOnMessage` of every account.
+fn background_every(core : settings::Core, here : settings::Here, address : String) -> Bool {
+  match settings::stations_of(core, here).value {
+    Some(codec::Json::Array(rows)) =>
+    collections::arr_iter(rows).any(fn(r) { settings::text(Some(r), "station") == address && settings::station_capability(Some(r), "messageFirst") })
+    _ => false
+  }
+}
+
+///|
+/// The runtimes of profile `p` its row of the switch speaks of, none where the switch is not shown: it does nothing for
+/// them, or the station says no such setting. `every`: `background_every` of its station; on an older one Claude Code
+/// alone is spoken of.
+fn background_runtimes(p : Option[codec::Json], every : Bool) -> Array[String] {
+  if !settings::has(p, "backgroundOnMessage") {
+    return []
+  }
+  let all = settings::strings(p, "runtimes")
+  let told = if every { all } else { collections::arr_filter(all, fn(rt) { rt == "claude" }) }
+  if collections::arr_iter(told).any(fn(rt) { background_own(rt) is Some(_) }) { told } else { [] }
+}
+
+///|
+/// The runtimes of `rts` by name, as a sentence lists them.
+fn background_names(rts : Array[String]) -> String {
+  collections::arr_map(rts, settings::runtime_label).join(sf::t("core-views.list_separator"))
+}
+
+///|
+/// Those of `rts` the switch does something for.
+fn background_heeds(rts : Array[String]) -> Array[String] {
+  collections::arr_filter(rts, fn(rt) { background_own(rt) is Some(_) })
+}
+
+///|
+/// The switch's title for runtimes `rts` (`background_runtimes`): of a tool alone where no command is moved by it.
+fn background_title(rts : Array[String]) -> String {
+  if collections::arr_iter(rts).any(fn(rt) { background_own(rt) == Some(BackgroundOwn::Moved) }) {
+    sf::t("web-pages.profiles.background")
+  } else {
+    sf::t("web-pages.profiles.backgroundTool")
+  }
+}
+
+///|
+/// What the switch does for runtimes `rts` (`background_runtimes`) as it is `on` or off, true of each: what moves, whose
+/// own commands are waited for all the same, and which it does nothing for.
+fn background_note(rts : Array[String], on : Bool) -> String {
+  let heeds = background_heeds(rts)
+  let moved = collections::arr_iter(heeds).any(fn(rt) { background_own(rt) == Some(BackgroundOwn::Moved) })
+  let waited = collections::arr_filter(heeds, fn(rt) { background_own(rt) == Some(BackgroundOwn::Waited) })
+  let none = collections::arr_filter(rts, fn(rt) { background_own(rt) is Option::None })
+  let claude = heeds.contains("claude")
+  let said = if claude && heeds.length() == 1 && (on || none.is_empty()) {
+    if on { sf::t("android-settings.profile.backgroundOn") } else { sf::t("android-settings.profile.backgroundOff") }
+  } else if !on {
+    if moved || !waited.is_empty() { sf::t("web-pages.profiles.backgroundOffWork") } else { sf::t("web-pages.profiles.backgroundOffTool") }
+  } else if claude {
+    sf::t("web-pages.profiles.backgroundOnAll")
+  } else if moved {
+    sf::t("web-pages.profiles.backgroundOnWork")
+  } else {
+    sf::t("web-pages.profiles.backgroundOnTool")
+  }
+  let said = if on && !waited.is_empty() {
+    sf::t("web-pages.profiles.backgroundOwnWaits", args=[("note", said), ("runtimes", background_names(waited))])
+  } else {
+    said
+  }
+  if none.is_empty() { said } else { sf::t("web-pages.profiles.backgroundNotFor", args=[("note", said), ("runtimes", background_names(none))]) }
+}

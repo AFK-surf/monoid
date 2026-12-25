@@ -77,10 +77,11 @@ fn pb_workspace(edit : ProfileEdit, r : ProfileRow, d : Option[codec::Json], on 
   .Put(profile_ws_put_input(prev.enabled, next, machine))
 }
 
-fn pb_preference(p : Option[codec::Json], key : String, value : codec::Json) -> ProfileChange {
+// `every`: `background_every` of its station.
+fn pb_preference(p : Option[codec::Json], key : String, value : codec::Json, every : Bool) -> ProfileChange {
   let supported = match key {
     "fast" => profile_fast(p)
-    "backgroundOnMessage" => profile_background(p)
+    "backgroundOnMessage" => !background_runtimes(p, every).is_empty()
     "claudeArtifacts" => profile_claude_artifacts(p)
     "contextDefault" => profile_context_default_shown(p)
     "directQuota" => settings::has(p, key)
@@ -353,28 +354,45 @@ fn pb_toggle(edit : ProfileEdit, title : String, key : String, note : String) ->
     }
   }, fn() { choice.get() != 0 }, fn(r, d) {
     if key == "" { pb_workspace(edit, r, d, choice.get() == 1) }
-    else { pb_preference(settings::field(d, "profile"), key, if choice.get() == 1 { codec::Json::True } else { codec::Json::False }) }
+    else { pb_preference(settings::field(d, "profile"), key, if choice.get() == 1 { codec::Json::True } else { codec::Json::False }, pb_every(edit, r)) }
   })
 }
 
-fn pb_has_prefs(p : Option[codec::Json]) -> Bool {
-  profile_fast(p) || profile_context_default_shown(p) || profile_background(p) || profile_claude_artifacts(p) || settings::has(p, "directQuota")
+fn pb_every(edit : ProfileEdit, r : ProfileRow) -> Bool {
+  background_every(edit.core, edit.here, r.station)
+}
+
+// The runtimes of the accounts picked that 后台运行 is offered for: its words are true of them all.
+fn pb_background(edit : ProfileEdit) -> Array[String] {
+  let out : Array[String] = []
+  for r in edit.rows {
+    for rt in background_runtimes(settings::field(pb_detail(edit, r), "profile"), pb_every(edit, r)) {
+      if !out.contains(rt) { out.push(rt) }
+    }
+  }
+  out
+}
+
+fn pb_has_prefs(p : Option[codec::Json], every : Bool) -> Bool {
+  profile_fast(p) || profile_context_default_shown(p) || !background_runtimes(p, every).is_empty() || profile_claude_artifacts(p) || settings::has(p, "directQuota")
 }
 
 fn pb_preferences(edit : ProfileEdit) -> Unit {
   sf::panel_go_nodes(sf::t("web-pages.profiles.bulk.preferences"), fn(v, _) {
     let details = signals::computed(fn(_) { collections::arr_map(edit.rows, fn(r) { pb_detail(edit, r) }) })
-    let available = fn() { collections::arr_iter(details.get()).any(fn(d) { pb_has_prefs(settings::field(d, "profile")) }) }
+    let available = fn() { collections::arr_iter(edit.rows).any(fn(r) { pb_has_prefs(settings::field(pb_detail(edit, r), "profile"), pb_every(edit, r)) }) }
     v.show(at_once=true, fn() { !available() }, fn(b) {
       sf::panel_note_node(b, fn() { if details.get().contains(None) { sf::t("web-pages.profiles.bulk.pending") } else { sf::t("web-pages.profiles.bulk.unavailable") } })
     })
     v.show(at_once=true, available, fn(box) {
       pb_section(box, fn(g) {
-        let item = fn(key : String, label : String, note : String) {
+        let item = fn(key : String, words : () -> String, says : () -> String) {
           g.show(at_once=true, fn() {
-            collections::arr_iter(edit.rows).any(fn(r) { pb_preference(settings::field(pb_detail(edit, r), "profile"), key, codec::Json::True) != ProfileChange::Unsupported })
+            collections::arr_iter(edit.rows).any(fn(r) { pb_preference(settings::field(pb_detail(edit, r), "profile"), key, codec::Json::True, pb_every(edit, r)) != ProfileChange::Unsupported })
           }, fn(line) {
-            sf::link_row_node(line, fn() { label }, fn() {
+            sf::link_row_node(line, words, fn() {
+              let label = words()
+              let note = says()
               if key != "contextDefault" { pb_toggle(edit, label, key, note); return }
               let step = signals::signal(-1)
               pb_edit(edit, label, fn(b) {
@@ -384,15 +402,15 @@ fn pb_preferences(edit : ProfileEdit) -> Unit {
                     match utf16::parse_int(k) { Ok(n) => step.set(n); _ => step.set(0) }
                   }, from=.Node(b), search=false)
                 }, value=fn() { if step.get() < 0 { sf::t("web-pages.profiles.bulk.keep") } else { profile_context_words(if step.get() == 0 { "" } else { step.get().to_string() }) } }, note=fn() { note })
-              }, fn() { step.get() >= 0 }, fn(_, d) { pb_preference(settings::field(d, "profile"), key, if step.get() == 0 { codec::Json::Null } else { codec::Json::Number(step.get().to_double(), None) }) })
+              }, fn() { step.get() >= 0 }, fn(r, d) { pb_preference(settings::field(d, "profile"), key, if step.get() == 0 { codec::Json::Null } else { codec::Json::Number(step.get().to_double(), None) }, pb_every(edit, r)) })
             })
           })
         }
-        item("fast", sf::t("web-pages.profiles.fast"), sf::t("web-pages.profiles.fastLead"))
-        item("contextDefault", sf::t("web-pages.profiles.contextDefault"), sf::t("web-pages.profiles.contextDefaultNote"))
-        item("backgroundOnMessage", sf::t("web-pages.profiles.background"), sf::t("android-settings.profile.backgroundOn"))
-        item("claudeArtifacts", sf::t("web-pages.profiles.claudeArtifacts"), sf::t("web-pages.profiles.claudeArtifactsNote"))
-        item("directQuota", sf::t("web-pages.profiles.directQuota"), sf::t("web-pages.profiles.directQuotaOn"))
+        item("fast", fn() { sf::t("web-pages.profiles.fast") }, fn() { sf::t("web-pages.profiles.fastLead") })
+        item("contextDefault", fn() { sf::t("web-pages.profiles.contextDefault") }, fn() { sf::t("web-pages.profiles.contextDefaultNote") })
+        item("backgroundOnMessage", fn() { background_title(pb_background(edit)) }, fn() { background_note(pb_background(edit), true) })
+        item("claudeArtifacts", fn() { sf::t("web-pages.profiles.claudeArtifacts") }, fn() { sf::t("web-pages.profiles.claudeArtifactsNote") })
+        item("directQuota", fn() { sf::t("web-pages.profiles.directQuota") }, fn() { sf::t("web-pages.profiles.directQuotaOn") })
       })
     })
   }, description=sf::t("web-pages.profiles.bulk.sharedScope"))
@@ -492,7 +510,7 @@ fn pb_open(edit : ProfileEdit, wide : Bool, known? : () -> Array[(String, String
       if edit.core.read_only == "" {
         item("list", sf::t("web-pages.labels.title"), sf::t("web-pages.labels.note"), pb_labels_available, fn() { pb_labels(edit, known?=known) })
       }
-      item("sliders", sf::t("web-pages.profiles.bulk.preferences"), sf::t("web-pages.profiles.bulk.prefsNote"), fn(d) { pb_has_prefs(settings::field(d, "profile")) }, fn() { pb_preferences(edit) })
+      item("sliders", sf::t("web-pages.profiles.bulk.preferences"), sf::t("web-pages.profiles.bulk.prefsNote"), fn(d) { pb_has_prefs(settings::field(d, "profile"), background_every(edit.core, edit.here, settings::text(settings::field(d, "station"), "station"))) }, fn() { pb_preferences(edit) })
     })
   })
 }

@@ -6726,8 +6726,16 @@ let words_keys : String =
 "web-pages.profiles.availableWorkspaces\u{1e}" +
 "web-pages.profiles.availableWorkspacesNote\u{1e}" +
 "web-pages.profiles.background\u{1e}" +
+"web-pages.profiles.backgroundNotFor\u{1e}" +
 "web-pages.profiles.backgroundOff\u{1e}" +
+"web-pages.profiles.backgroundOffTool\u{1e}" +
+"web-pages.profiles.backgroundOffWork\u{1e}" +
 "web-pages.profiles.backgroundOn\u{1e}" +
+"web-pages.profiles.backgroundOnAll\u{1e}" +
+"web-pages.profiles.backgroundOnTool\u{1e}" +
+"web-pages.profiles.backgroundOnWork\u{1e}" +
+"web-pages.profiles.backgroundOwnWaits\u{1e}" +
+"web-pages.profiles.backgroundTool\u{1e}" +
 "web-pages.profiles.batch.all\u{1e}" +
 "web-pages.profiles.batch.applies\u{1e}" +
 "web-pages.profiles.batch.appliesSkip\u{1e}" +
@@ -12318,8 +12326,16 @@ let en_packed : String =
 "Available workspaces\u{1e}" +
 "Choose which workspaces can use this account\u{1e}" +
 "Background running commands on new messages\u{1e}" +
+"{note} This setting has no effect on {runtimes}.\u{1e}" +
 "New messages wait until the running command or subagent finishes\u{1e}" +
+"New messages wait until the running tool from the station finishes.\u{1e}" +
+"New messages wait until the running command or tool finishes.\u{1e}" +
 "While Claude Code waits on a command or subagent, a new message moves it to the background (like Ctrl+B). The agent reads the message immediately and handles the results when they finish.\u{1e}" +
+"Commands, subagents and tools from the station continue in the background; the agent reads the message immediately.\u{1e}" +
+"Tools from the station continue in the background; the agent reads the message immediately.\u{1e}" +
+"Commands and tools from the station continue in the background; the agent reads the message immediately.\u{1e}" +
+"{note} Commands that {runtimes} runs itself still have to finish first.\u{1e}" +
+"Background running tools on new messages\u{1e}" +
 "Select all\u{1e}" +
 "Applies to {n} accounts\u{1f}Applies to 1 account\u{1e}" +
 "Applies to {n} accounts, skipping {skip} that can't be shared\u{1e}" +
@@ -17898,8 +17914,16 @@ let ja_packed : String =
 "利用可能なワークスペース\u{1e}" +
 "このアカウントを使えるワークスペースを選択\u{1e}" +
 "新着メッセージ受信時に実行中のコマンドをバックグラウンドへ移行\u{1e}" +
+"{note}この設定は {runtimes} には効果がありません。\u{1e}" +
 "新しいメッセージは、実行中のコマンドまたは subagent が終了するまで待機してから読み取られます。\u{1e}" +
+"新しいメッセージは、station が提供するツールが終了するまで待機します。\u{1e}" +
+"新しいメッセージは、実行中のコマンドやツールが終了するまで待機します。\u{1e}" +
 "Claude Code がコマンドや subagent の完了を待っている間に新しいメッセージが届くと、それらをバックグラウンドへ移行して実行を続けます（Ctrl+B と同様）。agent はメッセージを即座に読み取り、実行完了後に結果を処理します。\u{1e}" +
+"コマンド、subagent、station が提供するツールはバックグラウンドで実行を続け、agent はすぐにメッセージを読み取ります。\u{1e}" +
+"station が提供するツールはバックグラウンドで実行を続け、agent はすぐにメッセージを読み取ります。\u{1e}" +
+"コマンドと station が提供するツールはバックグラウンドで実行を続け、agent はすぐにメッセージを読み取ります。\u{1e}" +
+"{note}{runtimes} が自身で実行するコマンドは、終了するまで待機します。\u{1e}" +
+"新着メッセージ受信時に実行中のツールをバックグラウンドへ移行\u{1e}" +
 "すべて選択\u{1e}" +
 "{n} 件のアカウントに適用されます\u{1f}1 件のアカウントに適用されます\u{1e}" +
 "{n} 件のアカウントに適用されます（共有できない {skip} 件はスキップ）\u{1e}" +
@@ -23478,8 +23502,16 @@ let ko_packed : String =
 "사용 가능한 워크스페이스\u{1e}" +
 "이 계정을 사용할 수 있는 워크스페이스 선택\u{1e}" +
 "새 메시지 도착 시 실행 중인 명령을 백그라운드로 전환\u{1e}" +
+"{note} 이 설정은 {runtimes}에는 적용되지 않습니다.\u{1e}" +
 "실행 중인 명령이나 subagent가 끝날 때까지 새 메시지 읽기를 대기합니다.\u{1e}" +
+"station이 제공하는 도구가 끝날 때까지 새 메시지 읽기를 대기합니다.\u{1e}" +
+"실행 중인 명령이나 도구가 끝날 때까지 새 메시지 읽기를 대기합니다.\u{1e}" +
 "Claude Code가 명령이나 subagent를 기다리는 동안 새 메시지가 오면 이를 백그라운드로 전환해 계속 실행합니다(Ctrl+B와 유사). agent는 메시지를 즉시 읽고 실행이 끝나면 결과를 처리합니다.\u{1e}" +
+"명령, 서브에이전트, station이 제공하는 도구는 백그라운드에서 계속 실행되고, agent가 즉시 메시지를 읽습니다.\u{1e}" +
+"station이 제공하는 도구는 백그라운드에서 계속 실행되고, agent가 즉시 메시지를 읽습니다.\u{1e}" +
+"명령과 station이 제공하는 도구는 백그라운드에서 계속 실행되고, agent가 즉시 메시지를 읽습니다.\u{1e}" +
+"{note} {runtimes}에서 직접 실행하는 명령은 끝날 때까지 기다려야 합니다.\u{1e}" +
+"새 메시지 도착 시 실행 중인 도구를 백그라운드로 전환\u{1e}" +
 "전체 선택\u{1e}" +
 "계정 {n}개에 적용됩니다\u{1f}계정 1개에 적용됩니다\u{1e}" +
 "계정 {n}개에 적용됩니다. 공유할 수 없는 {skip}개는 건너뜁니다\u{1e}" +
@@ -29058,8 +29090,16 @@ let zh_packed : String =
 "可用 workspace\u{1e}" +
 "控制哪些 workspace 可以使用此账号\u{1e}" +
 "新消息到达时，后台运行当前命令\u{1e}" +
+"{note}此设置对 {runtimes} 不起作用。\u{1e}" +
 "新消息需等正在执行的命令或 subagent 结束后才会被读取。\u{1e}" +
+"新消息需等 station 提供的工具结束后才会被读取。\u{1e}" +
+"新消息需等正在执行的命令或工具结束后才会被读取。\u{1e}" +
 "Claude Code 等待命令或 subagent 时，新消息会将它们转到后台继续运行（类似按 Ctrl+B）。agent 会立即读取消息，并在它们运行结束后处理结果。\u{1e}" +
+"命令、subagent 和 station 提供的工具转到后台继续运行，agent 立即读取消息。\u{1e}" +
+"station 提供的工具转到后台继续运行，agent 立即读取消息。\u{1e}" +
+"命令和 station 提供的工具转到后台继续运行，agent 立即读取消息。\u{1e}" +
+"{note}{runtimes} 自己执行的命令仍需等待结束。\u{1e}" +
+"新消息到达时，后台运行当前工具\u{1e}" +
 "全选\u{1e}" +
 "将应用于 {n} 个账号\u{1f}将应用于 1 个账号\u{1e}" +
 "将应用于 {n} 个账号，已跳过 {skip} 个不能分享的账号\u{1e}" +
@@ -34638,8 +34678,16 @@ let zh_tw_packed : String =
 "可用 workspace\u{1e}" +
 "控制哪些 workspace 可以使用此帳號\u{1e}" +
 "新訊息到達時，在背景執行目前指令\u{1e}" +
+"{note}此設定對 {runtimes} 不起作用。\u{1e}" +
 "新訊息需等正在執行的指令或 subagent 結束後才會被讀取。\u{1e}" +
+"新訊息需等 station 提供的工具結束後才會被讀取。\u{1e}" +
+"新訊息需等正在執行的指令或工具結束後才會被讀取。\u{1e}" +
 "Claude Code 等待指令或 subagent 時，新訊息會將它們移至背景繼續執行（類似按 Ctrl+B）。agent 會立即讀取訊息，並在它們執行結束後處理結果。\u{1e}" +
+"指令、subagent 和 station 提供的工具轉至背景繼續執行，agent 立即讀取訊息。\u{1e}" +
+"station 提供的工具轉至背景繼續執行，agent 立即讀取訊息。\u{1e}" +
+"指令和 station 提供的工具轉至背景繼續執行，agent 立即讀取訊息。\u{1e}" +
+"{note}{runtimes} 自己執行的指令仍需等待結束。\u{1e}" +
+"新訊息到達時，在背景執行目前工具\u{1e}" +
 "全選\u{1e}" +
 "將套用於 {n} 個帳號\u{1f}將套用於 1 個帳號\u{1e}" +
 "將套用於 {n} 個帳號，已略過 {skip} 個無法分享的帳號\u{1e}" +

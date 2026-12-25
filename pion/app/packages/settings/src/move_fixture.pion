@@ -146,6 +146,9 @@ fn fx_station_features() -> codec::Json {
     out.push(codec::Json::String("stationMove"))
   }
   out.push(codec::Json::String("plugins"))
+  if fx_message_first.v {
+    out.push(codec::Json::String("messageFirst"))
+  }
   codec::Json::Array(out)
 }
 

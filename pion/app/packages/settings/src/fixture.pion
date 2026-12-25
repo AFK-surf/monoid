@@ -635,6 +635,7 @@ fn fixture_reset() -> Unit {
   fx_google_profiles.v = false
   fx_key_priority_profiles.v = false
   fx_pool_roles.v = false
+  fx_message_first.v = false
   fx_key_order.v = ["ds", "vertex", "or"]
   fx_google_direct.v = false
   fx_google_ultra.v = false
@@ -1637,6 +1638,7 @@ pub fn fixture_page(mode : String) -> String {
       fx_api_credits.v = true
     }
     "settings-profile-codex-pro" => fx_api_credits.v = true
+    "settings-profile-background" | "settings-profile-background-codex" => fx_message_first.v = true
     "settings-profiles-colab" | "settings-profile-colab" | "chat-colab-gpu" | "chat-colab-gpu-sheet" | "chat-colab-gpu-pop" | "chat-colab-gpu-info" | "chat-colab-gpu-info-pop" | "chat-colab-gpu-multi" | "chat-colab-gpu-multi-sheet" | "chat-colab-gpu-multi-pop" | "chat-colab-gpu-multi-info" | "chat-colab-gpu-multi-info-pop" | "chat-colab-gpu-crowded" => fx_colab_profiles.v = true
     "settings-profile-acp" | "settings-new-profile-acp" => fx_acp_profile.v = true
     "settings-profiles-mistral" | "settings-profile-mistral-unshareable" => fx_mistral_profiles.v = true
@@ -2125,7 +2127,8 @@ pub fn fixture_page(mode : String) -> String {
     "settings-profile-key" | "settings-profile-move-key" => "profile:ws1/st1#k2"
     "settings-profile-acp" => "profile:ws1/st1#acp1"
     "settings-profile-claude-max" => "profile:ws1/st1#cc"
-    "settings-profile-codex-pro" => "profile:ws1/st1#cx"
+    "settings-profile-codex-pro" | "settings-profile-background-codex" => "profile:ws1/st1#cx"
+    "settings-profile-background" => "profile:ws1/st1#cc"
     "settings-profile-colab" | "settings-profile-colab-chat" => "profile:ws1/st1#colab"
     "settings-profile-team-limit" | "settings-profile-team-limit-due" | "settings-profile-team-limit-off" => "profile:ws1/st1#gp"
     "settings-profile-google" | "settings-profile-google-direct" | "settings-profile-ultra" => "profile:ws1/st1#gp"
@@ -2910,7 +2913,7 @@ fn fx_cx_more() -> Array[(String, codec::Json)] {
       codec::Json::Array([obj([("kind", str("credit")), ("left", codec::Json::Number(left.to_double(), Option::None)), ("usable", codec::Json::True), ("title", str("额度重置")), ("leftText", str("剩 \{left} 次")), ("text", str(if fx.reset_expiry { if left == 2 { "6 小时 35 分钟后、3 天 19 小时后到期" } else { "3 天 19 小时后到期" } } else { "" }))])])
     } else {
       codec::Json::Array([])
-    }), ("checkedAt", codec::Json::Number(0.0, Option::None)), ("time", obj([("checkedAt", stamp_of("3 分钟前"))]))]))]; target.extend(if fx.trouble == "quota-login" {
+    }), ("checkedAt", codec::Json::Number(0.0, Option::None)), ("time", obj([("checkedAt", stamp_of("3 分钟前"))]))]))]; if fx_message_first.v { target.push(("backgroundOnMessage", codec::Json::True)) }; target.extend(if fx.trouble == "quota-login" {
     [
       ("trouble", obj([("title", str("需要登录")), ("detail", str("ChatGPT 登录已失效，请重新登录")), ("next", str("重新登录此账号")), ("action", str("login")), ("label", str("重新登录"))])),
       ("quota", obj([("state", str("unavailable")), ("detail", str("ChatGPT 登录已失效，请重新登录")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))])),

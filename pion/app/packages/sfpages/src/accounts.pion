@@ -663,12 +663,6 @@ fn profile_fast(p : Option[codec::Json]) -> Bool {
 }
 
 ///|
-/// Whether a Claude profile says whether its agents' work goes to the background when a message comes.
-fn profile_background(p : Option[codec::Json]) -> Bool {
-  collections::arr_iter(settings::items(p, "runtimes")).any(fn(r) { r == codec::Json::String("claude") }) && settings::has(p, "backgroundOnMessage")
-}
-
-///|
 /// Whether a profile can keep its chats to a default most context: its station says one (`contextDefault`, 0 for the
 /// whole window, only where a runtime and the station support it). A pool copy also needs the viewer’s
 /// runtime-settings capability.
@@ -2843,10 +2837,11 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
               put(sf::t("web-pages.profiles.fastSave"), "fast", next, if next { sf::t("web-pages.profiles.fastOn") } else { sf::t("web-pages.profiles.fastOff") })
             }, note=fn() { sf::t("web-pages.profiles.fastLead") }, busy=busy, loc="src/sfpages/accounts.pion@stillfail")
           }, loc="src/sfpages/accounts.pion@stillfail")
-          g.show(at_once=true, fn() { profile_background(p()) }, fn(r) {
-            sf::switch_row_node(r, fn() { sf::t("web-pages.profiles.background") }, fn() { settings::flag(p(), "backgroundOnMessage") }, fn(next) {
-              put(sf::t("web-pages.profiles.background"), "backgroundOnMessage", next, if next { sf::t("web-pages.profiles.turnedOn") } else { sf::t("web-pages.profiles.turnedOff") })
-            }, note=fn() { if settings::flag(p(), "backgroundOnMessage") { sf::t("android-settings.profile.backgroundOn") } else { sf::t("android-settings.profile.backgroundOff") } }, busy=busy, loc="src/sfpages/accounts.pion@stillfail")
+          let bg = fn() { background_runtimes(p(), background_every(core, here(), address)) }
+          g.show(at_once=true, fn() { !bg().is_empty() }, fn(r) {
+            sf::switch_row_node(r, fn() { background_title(bg()) }, fn() { settings::flag(p(), "backgroundOnMessage") }, fn(next) {
+              put(background_title(bg()), "backgroundOnMessage", next, if next { sf::t("web-pages.profiles.turnedOn") } else { sf::t("web-pages.profiles.turnedOff") })
+            }, note=fn() { background_note(bg(), settings::flag(p(), "backgroundOnMessage")) }, busy=busy, loc="src/sfpages/accounts.pion@stillfail")
           }, loc="src/sfpages/accounts.pion@stillfail")
           g.show(at_once=true, fn() { profile_claude_artifacts(p()) }, fn(r) {
             let title = fn() { sf::t("web-pages.profiles.claudeArtifacts") }

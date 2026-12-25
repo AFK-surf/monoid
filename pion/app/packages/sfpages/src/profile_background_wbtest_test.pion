@@ -1,0 +1,189 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+
+// 新消息到达时，后台运行当前命令: which accounts show it, what it says of each, and what the page and 批量管理 send.
+
+let bgt_title : String = "新消息到达时，后台运行当前命令"
+
+let bgt_tool : String = "新消息到达时，后台运行当前工具"
+
+let bgt_claude_on : String = "命令和 subagent 转到后台继续运行，agent 立即读取消息。"
+
+let bgt_claude_off : String = "新消息需等正在执行的命令或 subagent 结束后才会被读取。"
+
+fn bgt_profile(runtimes : Array[String], on : Bool, share : String) -> codec::Json {
+  let p = pool_test_json("{\"id\":\"cc\",\"name\":\"Lin\",\"access\":{\"kind\":\"subscription\"},\"enabled\":true,\"serves\":true,\"checkTone\":\"green\",\"checkLine\":\"已登录\",\"canAddModel\":true,\"availableCount\":2}")
+  let p = pool_test_with(p, [
+    ("runtime", settings::str(runtimes[0])),
+    ("runtimes", codec::Json::Array(collections::arr_map(runtimes, settings::str))),
+    ("backgroundOnMessage", if on { codec::Json::True } else { codec::Json::False }),
+  ])
+  if share == "" { p } else { pool_test_with(p, [("share", pool_test_json(share))]) }
+}
+
+// The made-up core with one account (`profile`) on Willow, whose overview says `messageFirst` as `every`.
+fn bgt_over(s : sfbase::Source, profile : codec::Json, every : Bool, calls : Array[codec::Json]) -> sfbase::Source {
+  let station = pool_test_json("{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"overview\":{\"sharing\":true}}")
+  let row = pool_test_with(station, [("overview", settings::obj([("features", codec::Json::Array(if every { [settings::str("scheduling"), settings::str("messageFirst")] } else { [settings::str("scheduling")] }))]))])
+  let account = pool_test_json("{\"key\":\"share:sh1\",\"several\":false,\"items\":[{\"station\":\"ws1/st2\",\"stationId\":\"st2\",\"profileId\":\"host\",\"role\":\"host\"}]}")
+  let detail = settings::obj([("state", settings::str("fresh")), ("station", station), ("profile", profile), ("account", account)])
+  sfbase::Source::{ ..s, topic_read: fn(name, params) {
+    let r = (s.topic_read)(name, params)
+    match name {
+      "profileDetail" => sfbase::Topic::{ ..r, value: Some(detail) }
+      "stations" => sfbase::Topic::{ ..r, value: Some(codec::Json::Array([row])) }
+      _ => r
+    }
+  }, call: fn(name, params, done) {
+    if name == "profile.put" {
+      calls.push(settings::field(Some(params), "input").unwrap_or(codec::Json::Null))
+      done(Ok(settings::obj([])))
+    } else {
+      (s.call)(name, params, done)
+    }
+  } }
+}
+
+fn bgt_page(profile : codec::Json, every : Bool, calls : Array[codec::Json], platform : Int, w : Double) -> ui::Tester {
+  setting_tester(.Profile("ws1/st1", "cc"), w, platform=platform, h=1600.0, over_pages=fn(s) { bgt_over(s, profile, every, calls) })
+}
+
+// The page shows the switch with `title` and `note`, or none of it (`title` "").
+fn bgt_shows(what : String, t : ui::Tester, title : String, note : String) -> Unit {
+  for known in [bgt_title, bgt_tool] {
+    if (t.find(known) is Some(_)) != (known == title) || t.all(.Switch, label=known).is_empty() == (known == title) {
+      panic(what + ": the switch «" + known + "» is shown wrong, expected «" + title + "»")
+    }
+  }
+  if title == "" { return }
+  if t.find(note) is None { panic(what + ": does not say «" + note + "»") }
+}
+
+///|
+test "后台运行 is shown where a message comes into the running turn, and says what moves in each runtime" {
+  let tool_on = "station 提供的工具转到后台继续运行，agent 立即读取消息。"
+  let tool_off = "新消息需等 station 提供的工具结束后才会被读取。"
+  let work_off = "新消息需等正在执行的命令或工具结束后才会被读取。"
+  // (runtimes, whether the station heeds it for all, on, title, note)
+  let cases : Array[(Array[String], Bool, Bool, String, String)] = [
+    (["claude"], true, true, bgt_title, bgt_claude_on),
+    (["claude"], true, false, bgt_title, bgt_claude_off),
+    (["claude"], false, true, bgt_title, bgt_claude_on),
+    (["claude"], false, false, bgt_title, bgt_claude_off),
+    (["codex"], true, true, bgt_tool, tool_on + "Codex 自己执行的命令仍需等待结束。"),
+    (["codex"], true, false, bgt_tool, work_off),
+    (["codex"], false, true, "", ""),
+    (["pi", "dsh"], true, true, bgt_tool, tool_on + "Pi、DeepSeek Harness 自己执行的命令仍需等待结束。"),
+    (["grok"], true, true, bgt_title, "命令和 station 提供的工具转到后台继续运行，agent 立即读取消息。"),
+    (["grok"], true, false, bgt_title, work_off),
+    (["copilot"], true, true, bgt_tool, tool_on),
+    (["copilot"], true, false, bgt_tool, tool_off),
+    (["agy"], true, true, bgt_tool, tool_on),
+    (["agy"], true, false, bgt_tool, tool_off),
+    (["devin"], true, true, bgt_tool, tool_on),
+    (["devin"], true, false, bgt_tool, tool_off),
+    (["cursor"], true, true, bgt_tool, tool_on),
+    (["cursor"], true, false, bgt_tool, tool_off),
+    (["agy", "codex"], true, true, bgt_tool, tool_on + "Codex 自己执行的命令仍需等待结束。"),
+    (["agy", "codex"], true, false, bgt_tool, work_off),
+    (["claude", "codex"], true, true, bgt_title, "命令、subagent 和 station 提供的工具转到后台继续运行，agent 立即读取消息。Codex 自己执行的命令仍需等待结束。"),
+    (["claude", "codex"], true, false, bgt_title, work_off),
+    (["claude", "codex"], false, true, bgt_title, bgt_claude_on),
+    (["claude", "hermes"], true, true, bgt_title, bgt_claude_on + "此设置对 Hermes Agent 不起作用。"),
+    (["claude", "hermes"], true, false, bgt_title, work_off + "此设置对 Hermes Agent 不起作用。"),
+    (["hermes"], true, true, "", ""),
+    (["kiro", "fx"], true, true, "", ""),
+  ]
+  for c in cases {
+    let (runtimes, every, on, title, note) = c
+    let what = runtimes.join("+") + (if every { "" } else { " on an older station" }) + (if on { ", on" } else { ", off" })
+    bgt_shows(what, bgt_page(bgt_profile(runtimes, on, ""), every, [], 0, 1280.0), title, note)
+  }
+}
+
+///|
+test "后台运行 of a Codex account fits a phone and sends its change" {
+  let calls : Array[codec::Json] = []
+  let t = bgt_page(bgt_profile(["codex"], true, ""), true, calls, 2, 390.0)
+  bgt_shows("a phone", t, bgt_tool, "station 提供的工具转到后台继续运行，agent 立即读取消息。Codex 自己执行的命令仍需等待结束。")
+  if t.audit() != [] { panic(t.audit().join("; ")) }
+  t.click(.Switch, label=bgt_tool)
+  t.run_for(ui::move_most_ms)
+  if calls != [pool_test_json("{\"backgroundOnMessage\":false}")] { panic("the switch sent something else") }
+}
+
+///|
+test "后台运行 of a lent account is shown where this station may change it" {
+  let pool = "{\"id\":\"sh1\",\"role\":\"user\",\"origin\":\"pool\",\"host\":\"remote\",\"reachable\":true,\"poolSettings\":true}"
+  let lent = "{\"id\":\"sh1\",\"role\":\"user\",\"host\":\"st2\",\"pausable\":true,\"reachable\":true}"
+  let on = "station 提供的工具转到后台继续运行，agent 立即读取消息。Codex 自己执行的命令仍需等待结束。"
+  let calls : Array[codec::Json] = []
+  let t = bgt_page(bgt_profile(["codex"], true, pool), true, calls, 0, 1280.0)
+  bgt_shows("a pool's Codex account", t, bgt_tool, on)
+  t.click(.Switch, label=bgt_tool)
+  t.run_for(ui::move_most_ms)
+  if calls != [pool_test_json("{\"backgroundOnMessage\":false}")] { panic("a pool account's switch must send its change") }
+  // An older station refuses the change of a lent account but Claude Code's.
+  bgt_shows("a pool's Codex account on an older station", bgt_page(bgt_profile(["codex"], true, pool), false, [], 0, 1280.0), "", "")
+  bgt_shows("a pool's Claude account on an older station", bgt_page(bgt_profile(["claude"], true, pool), false, [], 0, 1280.0), bgt_title, bgt_claude_on)
+  // Another station's account is changed where it is lent from.
+  bgt_shows("a lent Codex account", bgt_page(bgt_profile(["codex"], true, lent), true, [], 0, 1280.0), "", "")
+}
+
+///|
+test "批量管理 offers 后台运行 for the accounts whose page does, in words true of them all" {
+  let shown = ["claude", "codex", "dsh", "grok", "cursor", "devin", "agy", "pi", "copilot", "vibe", "mar"]
+  for rt in settings::runtime_kinds() {
+    for every in [true, false] {
+      let p = Some(bgt_profile([rt], false, ""))
+      let offered = if every { shown.contains(rt) } else { rt == "claude" }
+      let page = !background_runtimes(p, every).is_empty()
+      let change = pb_preference(p, "backgroundOnMessage", codec::Json::True, every)
+      if page != offered || (change == ProfileChange::Unsupported) == offered { panic(rt + ": the page and 批量管理 must agree") }
+    }
+  }
+  let unsaid = Some(settings::obj([("runtimes", codec::Json::Array([settings::str("claude")]))]))
+  if !background_runtimes(unsaid, true).is_empty() { panic("a station that says no such setting has no switch") }
+
+  sfbase::reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::set_words(sfbase::fill)
+  let here = settings::Here::{ workspace: "ws1", name: "", sub: "", email: "", person: "", picture: "" }
+  let r = ProfileRow::{ ..no_profile_row, station: "ws1/st1", id: "cc" }
+  for c in [(true, bgt_tool, "station 提供的工具转到后台继续运行，agent 立即读取消息。Codex 自己执行的命令仍需等待结束。"), (false, "", "")] {
+    let (every, title, note) = c
+    let core = sfbase::settings_core(bgt_over(sffixture::fixture("settings"), bgt_profile(["codex"], false, ""), every, []), rig_workspace)
+    let edit = ProfileEdit::{ core, here, rows: [r], current: fn(_) { Some(r) }, stations: fn() { [] }, valid: fn() { true }, batch: ProfilesBatch::new(), done: fn(_) {} }
+    let rts = signals::untracked(fn() { pb_background(edit) })
+    if rts.is_empty() != (title == "") { panic("批量管理 must follow the account's station") }
+    if title != "" && (background_title(rts) != title || background_note(rts, true) != note) { panic("批量管理 says other words than the account's page") }
+  }
+  sfbase::reset()
+  settings::reset()
+}
+
+///|
+test "后台运行 says each case whole in every language" {
+  sf::set_words(sfbase::fill)
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    sf::set_language(Some(lang))
+    let said : Array[String] = []
+    for rts in [["claude"], ["codex"], ["grok"], ["copilot"], ["claude", "codex"], ["claude", "hermes"], ["codex", "kiro"]] {
+      for on in [true, false] {
+        let note = background_note(rts, on)
+        if note == "" || note.contains("{") || note.contains("web-pages.") || said.contains(note) && on { panic(lang + ": " + rts.join("+") + " says «" + note + "»") }
+        said.push(note)
+        if rts.contains("hermes") && !note.contains("Hermes Agent") { panic(lang + ": must name the runtime it does nothing for") }
+        if on && rts.contains("codex") && !note.contains("Codex") { panic(lang + ": must name whose own commands are waited for") }
+      }
+    }
+  }
+  sf::set_language(None)
+}
