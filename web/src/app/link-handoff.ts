@@ -42,15 +42,24 @@ export interface LinkHandoffResult {
   readonly offerUrl: string | null;
 }
 
+const isMonoidHost = (hostname: string): boolean => hostname.toLowerCase().includes("monoid.");
+
 /// The desktop app's URL scheme for this page's host (mac-app.sh, win.sh): `stillfail-beta` on `app.youdid.wtf`,
 /// `monoid-beta` on `app.monoid.zone`, `monoid` on `app.monoid.build`, `stillfail` on `app.still.fail`.
 export function appScheme(hostname: string, beta: boolean): string {
-  const monoid = hostname.includes("monoid.");
+  const monoid = isMonoidHost(hostname);
   return `${monoid ? "monoid" : "stillfail"}${beta ? "-beta" : ""}`;
 }
 
 export function isAppLinkPath(pathname: string): boolean {
-  return pathname.startsWith("/o/") || pathname.startsWith("/w/") || pathname === "/invite" || pathname === "/join";
+  return (
+    pathname.startsWith("/o/") ||
+    pathname.startsWith("/w/") ||
+    pathname === "/invite" ||
+    pathname === "/invite/" ||
+    pathname === "/join" ||
+    pathname === "/join/"
+  );
 }
 
 /** What kind of page an app link opens, read from its path and query alone (client/core-ts/src/asks.ts `linkTarget`):
@@ -107,10 +116,10 @@ export interface JoinPlan {
  *  test channel's alone, so on the stable host too it goes to that channel's app. The key stays after the "#": only the
  *  app is given it. */
 export function planJoin(where: { readonly href: string; readonly hostname: string; readonly pathname: string; readonly hash: string }, userAgent: string, maxTouchPoints?: number): JoinPlan | null {
-  if (where.pathname !== "/join" || where.hash.length < 2) return null;
+  if ((where.pathname !== "/join" && where.pathname !== "/join/") || !where.hash.startsWith("#") || where.hash.slice(1).trim() === "") return null;
   const phone = /Android|iPhone|iPad|iPod/i.test(userAgent) || (/Macintosh/i.test(userAgent) && (maxTouchPoints ?? 0) > 1);
   if (phone) return { openUrl: null, downloadUrl: null, copyUrl: where.href };
-  const monoid = where.hostname.includes("monoid.");
+  const monoid = isMonoidHost(where.hostname);
   const file = /Macintosh/i.test(userAgent) ? "mac-beta" : /Windows/i.test(userAgent) ? "win-beta" : null;
   return {
     openUrl: `${appScheme(where.hostname, true)}://join${where.hash}`,
@@ -127,7 +136,7 @@ export function planLinkHandoff(input: LinkHandoffInput): LinkHandoffResult {
     return { appLink: null, replaceUrl: null, saveStay: null, desktopUrl: null, offerUrl: null };
   }
   const params = new URLSearchParams(input.search);
-  const hadStayParam = params.get(STAY_IN_WEB_PARAM) === "1";
+  const hadStayParam = params.getAll(STAY_IN_WEB_PARAM).includes("1");
   let cleanSearch = input.search;
   let replaceUrl: string | null = null;
   let appLink = input.href;
