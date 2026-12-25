@@ -399,12 +399,12 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
     None if remodel || acp_switch || was != runtime => base_codec::json_null()
     None => sql_db::row_val(row,"effort")
   }
-  // Runtime changes reset a cap unless one is supplied. A model-only change keeps it.
-  // Only revalidate an explicit value, but warn about a retained one on the new model.
+  // Runtime or model changes reset a cap unless one is supplied.
+  // Only revalidate an explicit value, and warn when a kept or supplied cap is low on the model.
   let check_cap = fn(profile : String, fallback : Option[String]) -> Result[Option[String],sql_db::SqlError] {
     let asked = base_codec::json_get(change,"context")
     if asked.is_none() && base_codec::json_get(change,"model").is_none() && base_codec::json_get(change,"runtime").is_none() { return Ok(None) }
-    let cap = asked.unwrap_or(if moved || acp_switch { base_codec::json_null() } else { sql_db::row_val(row,"context") })
+    let cap = asked.unwrap_or(if moved || acp_switch || remodel { base_codec::json_null() } else { sql_db::row_val(row,"context") })
     if cap is Null { return Ok(None) }
     let effective = context_model(cfg,profile,model_text.unwrap_or(fallback.unwrap_or("")))
     let window = context_window(data,effective,cap)
@@ -513,7 +513,12 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
   }
   match base_codec::json_get(change,"fast") { Some(v) => { let _ = t.run("UPDATE sessions SET fast=?1,speed=NULL WHERE key=?2",[settings_flag(v),k])? }; None => () }
   match base_codec::json_get(change,"afresh") { Some(v) => { let _ = t.run("UPDATE sessions SET afresh=?1 WHERE key=?2",[settings_flag(v),k])? }; None => () }
-  match base_codec::json_get(change,"context") {
+  let next_context : Option[base_codec::Json] = match base_codec::json_get(change,"context") {
+    Some(v) => Some(v)
+    None if remodel => Some(base_codec::json_null())
+    None => None
+  }
+  match next_context {
     Some(v) if base_codec::json_stringify(v) != base_codec::json_stringify(sql_db::row_val(row,"context")) => {
       let context_before : base_codec::Json = match v {
         Num(cap, _) => {
