@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -147,8 +147,48 @@ esac
       refused(new RegExp(`holds the retired Node station's station/${top.replace(".", "\\.")}\\.`));
       rmSync(join(root, "station/dist", top), { recursive: true });
     }
+    const dist = join(root, "station/dist");
+    const swapped = (name: string, put: (at: string) => void, said: RegExp) => {
+      const at = join(dist, name);
+      renameSync(at, join(root, "aside"));
+      put(at);
+      refused(said);
+      rmSync(at, { recursive: true, force: true });
+      renameSync(join(root, "aside"), at);
+    };
+    // (a directory in a file's place, a file in a directory's)
+    swapped("colab-sandbox.mjs", (at) => mkdirSync(at), /Missing station\/dist\/colab-sandbox\.mjs\./);
+    swapped("skills", (at) => writeFileSync(at, ""), /Missing station\/dist\/skills\./);
+    // (a link to nothing is there too)
+    symlinkSync(join(root, "nothing"), join(dist, "main.js"));
+    refused(/holds the retired Node station's station\/main\.js\./);
+    rmSync(join(dist, "main.js"));
     const again = bundle();
     assert.equal(again.status, 0, again.stderr);
+
+    // Built by the bundle itself, nothing is looked at before: what the build left wrong is refused at the end.
+    cpSync(dist, join(root, "whole"), { recursive: true });
+    file("mock-bin/pnpm", `#!/bin/sh\nexec cp -R "$BUNDLE_TEST_ROOT/made" dist\n`);
+    env.STILLFAIL_STATION_BUILT = "";
+    const made = (name: string, put: (at: string) => void, said: RegExp) => {
+      rmSync(join(root, "made"), { recursive: true, force: true });
+      cpSync(join(root, "whole"), join(root, "made"), { recursive: true });
+      rmSync(join(root, "made", name), { recursive: true });
+      put(join(root, "made", name));
+      refused(said);
+    };
+    for (const name of ["colab-sandbox.mjs", "browser-run.mjs"]) {
+      const said = new RegExp(`the release lacks station/${name.replace(".", "\\.")}`);
+      made(name, () => {}, said);
+      // (with something in it: some file systems say an empty directory has no size)
+      made(name, () => file(`made/${name}/x`), said);
+    }
+    made("skills", () => {}, /the release lacks station\/skills/);
+    made("skills", (at) => writeFileSync(at, ""), /the release lacks station\/skills/);
+    rmSync(join(root, "made"), { recursive: true });
+    cpSync(join(root, "whole"), join(root, "made"), { recursive: true });
+    const built = bundle();
+    assert.equal(built.status, 0, built.stderr);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

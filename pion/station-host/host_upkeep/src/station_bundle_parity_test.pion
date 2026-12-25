@@ -162,8 +162,9 @@ test "parity(station-bundle): STILLFAIL_STATION_BUILT=1 reuses station/dist with
   for exe in ["node", "pnpm", "git"] {
     debug_assert(station_sys::chmod(root + "/mock-bin/" + exe, 493), "chmod +x " + exe)
   }
-  let env = Some(["BUNDLE_TEST_ROOT=" + root, "STILLFAIL_STATION_BUILT=1", "PATH=" + root + "/mock-bin:/usr/local/bin:/usr/bin:/bin"])
+  let mut built = "1"
   let bundle = fn() -> (Int, String) {
+    let env = Some(["BUNDLE_TEST_ROOT=" + root, "STILLFAIL_STATION_BUILT=" + built, "PATH=" + root + "/mock-bin:/usr/local/bin:/usr/bin:/bin"])
     wqu_run_sync("/bin/sh", ["-c", "exec /bin/sh \"$@\" 2>&1", "sh", root + "/scripts/station-bundle.sh", root + "/out", "linux-x64"], root, env)
   }
   let laid = bundle()
@@ -187,12 +188,52 @@ test "parity(station-bundle): STILLFAIL_STATION_BUILT=1 reuses station/dist with
   sb_write(root, ".node-version", "")
   refused("the release lacks NODE_VERSION")
   sb_write(root, ".node-version", "fixture")
+  sb_write(root, "natives/stillfail-station-pion", "")
+  refused("the release lacks station/stillfail-station-pion")
+  sb_write(root, "natives/stillfail-station-pion", "fixture")
   for name in ["main.js", "admin-cli.js", "mesh.node"] {
     sb_write(root, "station/dist/" + name, "left by build:node")
     refused("holds the retired Node station's station/" + name)
     rm("station/dist/" + name)
   }
+  sb_write(root, "station/dist/pion-rules/rules.wasm", "left by build:node")
+  refused("holds the retired Node station's station/pion-rules")
+  sb_rm_tree(root + "/station/dist/pion-rules")
+  let sh = fn(line : String) -> Unit {
+    let r = wqu_run_sync("/bin/sh", ["-ec", line], root, Some(["PATH=/usr/bin:/bin"]))
+    debug_assert(r.0 == 0, line + ": " + r.1)
+  }
+  // (a directory in a file's place, a file in a directory's, and a link to nothing, which is there too)
+  let dist = "station/dist/"
+  sh("mv " + dist + "colab-sandbox.mjs aside; mkdir " + dist + "colab-sandbox.mjs")
+  refused("Missing station/dist/colab-sandbox.mjs.")
+  sh("rmdir " + dist + "colab-sandbox.mjs; mv aside " + dist + "colab-sandbox.mjs")
+  sh("mv " + dist + "skills aside; : > " + dist + "skills")
+  refused("Missing station/dist/skills.")
+  sh("rm " + dist + "skills; mv aside " + dist + "skills")
+  sh("ln -s /nonexistent/main.js " + dist + "main.js")
+  refused("holds the retired Node station's station/main.js")
+  sh("rm " + dist + "main.js")
   let again = bundle()
   debug_assert(again.0 == 0, "whole again: " + again.1)
+  // Built by the bundle itself, nothing is looked at before: what the build left wrong is refused at the end.
+  built = ""
+  sb_write(root, "mock-bin/pnpm", "#!/bin/sh\nexec cp -R \"$BUNDLE_TEST_ROOT/made\" dist\n")
+  debug_assert(station_sys::chmod(root + "/mock-bin/pnpm", 493), "chmod +x pnpm")
+  sh("cp -R station/dist whole")
+  let made = fn(name : String, put : String, said : String) -> Unit {
+    sh("rm -rf made; cp -R whole made; rm -r made/" + name + "; " + put)
+    refused(said)
+  }
+  for name in ["colab-sandbox.mjs", "browser-run.mjs"] {
+    made(name, ":", "the release lacks station/" + name)
+    // (with something in it: some file systems say an empty directory has no size)
+    made(name, "mkdir made/" + name + "; echo x > made/" + name + "/x", "the release lacks station/" + name)
+  }
+  made("skills", ":", "the release lacks station/skills")
+  made("skills", ": > made/skills", "the release lacks station/skills")
+  sh("rm -rf made; cp -R whole made")
+  let whole = bundle()
+  debug_assert(whole.0 == 0, "built by the bundle: " + whole.1)
   sb_rm_tree(root)
 }
