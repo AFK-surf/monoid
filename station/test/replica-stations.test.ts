@@ -55,7 +55,9 @@ function across(v: Json): Json {
   return bytes === null ? copy : withBytes(copy, bytes);
 }
 
-type Node = { id: string; data: string; store: Store; copies: Copies; up: boolean; workspaces: string[]; bus: PeerBus };
+type Node = { id: string; data: string; store: Store; copies: Copies; up: boolean; workspaces: string[]; bus: PeerBus;
+  /// The workspaces it is in, those it takes no members of now too: `workspaces` where not said, null while not known.
+  within?: string[] | null };
 
 /// A workspace's stations on the test's mesh, each in the workspaces it says; its roster is `roster` as it is now.
 class Mesh {
@@ -124,6 +126,7 @@ class Mesh {
       data,
       here: () => id,
       places: () => ({ home: node.workspaces[0] ?? null, workspaces: node.workspaces.map((w) => ({ workspace: w, name: `${id.slice(0, 4)} in ${w}` })) }),
+      within: () => (node.within === undefined ? node.workspaces : node.within),
       roster: (ws) => (this.rosters.get(ws) ?? []).map((s) => ({ id: s, name: s.slice(0, 4) })),
       ask: (s, r) => bus.ask(s, r),
       runner,
@@ -288,6 +291,49 @@ test("the stations that keep a copy change as stations come, and never fewer tha
   await mesh.clock.move(60_000);
   await mesh.settle();
   assert.deepEqual(holders(mesh, HOME, A).sort(), keepers(HOME, A, [A, ...first, newcomer]).sort());
+});
+
+test("a station keeps the copies of a workspace it takes no members of for now, takes none meanwhile, and lets them go once it left", async () => {
+  const mesh = new Mesh();
+  const [S, P] = [id("a"), id("b")];
+  mesh.rosters.set(HOME, [S, P]);
+  mesh.rosters.set(OTHER, [S]);
+  const s = mesh.add(S, [OTHER, HOME], station());
+  const p = mesh.add(P, [HOME]);
+  chat(p.store, p.data, "chat:p", null, 3);
+  for (const n of mesh.nodes.values()) await n.copies.start();
+  await mesh.settle();
+  const kept = join(keptDir(s.data), HOME, P);
+  const files = () => readdirSync(kept, { recursive: true }).map(String).sort();
+  const before = files();
+  assert.ok(before.some((f) => f.endsWith("head.json")), "S keeps P's copy");
+  // the lock of the workspace is not pinned on S yet, or its home is in safe mode and the workspace is not
+  s.within = [OTHER, HOME];
+  s.workspaces = [OTHER];
+  await s.copies.placesChanged();
+  await s.copies.settle();
+  assert.deepEqual(existsSync(kept) ? files() : [], before, "what is kept stays");
+  chat(p.store, p.data, "chat:p2", null, 2);
+  await assert.rejects(s.bus.handle(HOME, P, { method: "replica.list", workspace: HOME }), "and nothing more is taken");
+  await p.copies.settle();
+  assert.deepEqual(files(), before);
+  // taken again: the copy goes on from where it was
+  s.workspaces = [OTHER, HOME];
+  await s.copies.placesChanged();
+  await mesh.clock.move(3_600_000);
+  await mesh.settle();
+  const again = (await new FolderPlace(keptDir(s.data)).origins(HOME)).find((o) => o.origin === P)!;
+  const { folded } = readCopy(join(kept, again.heads.at(-1)!.gen));
+  assert.deepEqual(folded.table("sessions").map((r) => r.key).sort(), ["chat:p", "chat:p2"]);
+  // which it is in cannot be told: nothing goes, though it seems to be in none
+  s.within = null;
+  s.workspaces = [];
+  await s.copies.placesChanged();
+  assert.equal(existsSync(kept), true, "not known: kept");
+  // left: gone
+  s.within = s.workspaces = [OTHER];
+  await s.copies.placesChanged();
+  assert.equal(existsSync(join(keptDir(s.data), HOME)), false);
 });
 
 test("a workspace's copies are kept only by its own stations, and a station that leaves one keeps nothing of it", async () => {
