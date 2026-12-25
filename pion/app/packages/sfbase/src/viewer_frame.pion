@@ -227,7 +227,7 @@ fn vf_native(v : Viewer, c : ui::Ctx, src : Source) -> Unit {
       sf::native_over_act("source", sf::t(if v.source { "web-main.preview.rendered" } else { "web-main.preview.source" }), "code", fn() {
         v.set_source(!v.source)
       })
-      vf_native_share(v, src)
+      vf_native_share(v, src, true)
       if !downloading(v.download(src)) {
         sf::native_over_act("download", sf::t("android-chat.file.download"), "download", fn() { v.ask_save() })
       }
@@ -254,8 +254,9 @@ fn vf_native(v : Viewer, c : ui::Ctx, src : Source) -> Unit {
       Option::None => ()
     }
   }
-  vf_native_share(v, src)
-  vf_native_download(v, src, v.bytes.get() is Some(_) || (v.told_of() && !v.asked))
+  let ready = v.bytes.get() is Some(_) || (v.told_of() && !v.asked)
+  vf_native_share(v, src, ready)
+  vf_native_download(v, src, ready)
 }
 
 ///|
@@ -285,13 +286,15 @@ fn vf_native_media(v : Viewer, c : ui::Ctx, src : Source, width : Double) -> Uni
     }
     _ => ()
   }
+  vf_native_share(v, src, true)
   vf_native_download(v, src, true)
 }
 
 ///|
-/// 分享 among the actions in the system's bars, on a phone (shares_out), when the file is available or ready to download.
-fn vf_native_share(v : Viewer, src : Source) -> Unit {
-  if shares_out() && !downloading(v.download(src)) && (v.bytes.get() is Some(_) || (v.told_of() && !v.asked)) {
+/// 分享 among the actions in the system's bars, on a phone (shares_out), where there is something to share (`there`)
+/// and it is not on its way already.
+fn vf_native_share(v : Viewer, src : Source, there : Bool) -> Unit {
+  if there && shares_out() && !downloading(v.download(src)) {
     sf::native_over_act("share", sf::t("android-misc.drive.share"), "share", fn() { v.ask_share() })
   }
 }

@@ -306,7 +306,7 @@ pub fn drive_row_node(parent : view::View, s : Shown, at : sfbase::DriveAt, e : 
               2
             } else if first.kind == "text" || first.kind == "markdown" {
               3
-            } else if dir && sf::more_held() {
+            } else if dir && sf::more_held() && !f.in_bones() {
               4
             } else {
               0
