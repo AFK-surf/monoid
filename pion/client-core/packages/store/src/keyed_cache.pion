@@ -148,6 +148,21 @@ pub fn DbKeyedCache::advance[V](self : DbKeyedCache[V], db : sql::Sql, before : 
   false
 }
 
+/// `write` run at once, all it writes of the tables the caller's own: what is held stands over it where it succeeds, the
+/// caller putting what it wrote; where it fails, or a deferred commit was lost meanwhile, all is let go of.
+pub fn DbKeyedCache::over_write[V, T](self : DbKeyedCache[V], db : sql::Sql, write : () -> sql::SqlResult[T]) -> sql::SqlResult[T] {
+  let held = self.is_current(db)
+  let losses = db.soon_rollback_count()
+  let out = write()
+  if held && out is sql::SqlResult::Ok(_) && losses == db.soon_rollback_count() {
+    self.guard_.clear()
+    let _ = self.guard_.settle(db)
+  } else {
+    self.clear()
+  }
+  out
+}
+
 /// Advance a single-table cache guard by our own exact write delta; drops entries on mismatch.
 pub fn DbKeyedCache::step[V](self : DbKeyedCache[V], db : sql::Sql, delta : Int64) -> Bool {
   if self.guard_.step(db, delta) { return true }

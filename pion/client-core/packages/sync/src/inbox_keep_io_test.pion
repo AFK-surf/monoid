@@ -20,6 +20,11 @@ fn kio_must(cond : Bool, msg : String) -> Unit {
 /// reached), the inbox on.
 fn kio_open(rt : effect::Runtime, n : Int, reached : Int) -> (ClientCore, sqlite_shell::SqliteShell, FileStation) {
   let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, st) = kio_open_on(rt, s, n, reached)
+  (core, s, st)
+}
+
+fn kio_open_on(rt : effect::Runtime, s : sqlite_shell::SqliteShell, n : Int, reached : Int) -> (ClientCore, FileStation) {
   let st = FileStation::new()
   let core = dk_open(rt, s, st)
   let stations : Array[base_codec::Json] = []
@@ -44,7 +49,7 @@ fn kio_open(rt : effect::Runtime, n : Int, reached : Int) -> (ClientCore, sqlite
     Ok(_) => ()
     Err(e) => panic("inbox_keep_io_test: marks: " + e)
   }
-  (core, s, st)
+  (core, st)
 }
 
 fn kio_marks(core : ClientCore) -> String {
@@ -98,11 +103,8 @@ fn kio_commits(s : sqlite_shell::SqliteShell, from : Int) -> Int {
 }
 
 fn kio_owed(core : ClientCore) -> Array[String] {
-  match store::get_workspace_pref(core.db, OPS_WS, "inboxState") {
-    sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
-      base_codec::JsonParseResult::Ok(j) => present::ch_strings(present::cj_arr(j, "owed"))
-      _ => panic("inbox_keep_io_test: record not JSON")
-    }
+  match core.inbox_record(OPS_WS, "u-alice") {
+    Ok(h) if h.state is Some(_) => h.owed
     _ => panic("inbox_keep_io_test: no record")
   }
 }
@@ -122,14 +124,11 @@ test "inbox.keep with 8 of 15 stations not reached: one write, one commit, each 
   let _ = core.db.flush_soon()
   let from = s.ran.length()
   kio_keep(core, 50, ikb_key(2, "c1"), 999)
-  kio_must(kio_count(s, from, "INSERT INTO workspace_pref (") == 1, "one write of the record: " + kio_count(s, from, "INSERT INTO workspace_pref (").to_string())
+  kio_must(irk_writes(s.ran, from) == 1 && kio_count(s, from, "INSERT INTO workspace_pref (") == 0, "one write of the record: " + irk_writes(s.ran, from).to_string())
   kio_must(kio_commits(s, from) == 0, "no immediate commit")
   let _ = core.db.flush_soon()
   let other = prb_open(s, DK_ACCT)
-  match store::get_workspace_pref(other, OPS_WS, "inboxState") {
-    sql::SqlResult::Ok(Some(raw)) => kio_must(raw.contains("999"), "keep persisted")
-    _ => panic("missing durable keep")
-  }
+  kio_must(irk_doc(other, OPS_WS).unwrap_or("").contains("999"), "keep persisted")
   other.close()
   kio_must(kio_commits(s, from) == 1, "one commit: " + kio_commits(s, from).to_string())
   let owed = kio_owed(core)
@@ -195,7 +194,7 @@ test "the chats kept read listed again by the keys that moved alone: the same by
   // (a write rolled back)
   let _ = core.db.flush_soon()
   let _ = core.db.run("BEGIN")
-  let _ = core.db.run("UPDATE workspace_pref SET json = json WHERE key = 'inboxState'")
+  let _ = core.db.run("UPDATE inbox_item SET json = json")
   let _ = core.db.run("ROLLBACK")
   same("rolled back")
   keep(ikb_key(1, "c7"), 80)
@@ -214,15 +213,13 @@ test "a record not JSON is never written over, and a call on it is refused, noth
   let rt = effect::Runtime::new()
   let (core, s, _) = kio_open(rt, 2, 2)
   kio_keep(core, 1, ikb_key(1, "c1"), 1)
-  let _ = core.db.run("UPDATE workspace_pref SET json = '{not json' WHERE key = 'inboxState'")
+  let _ = core.db.run("UPDATE inbox_item SET json = '{not json' WHERE kind = 'kept'")
   let r = bp_call(core, 2, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + ikb_key(1, "c2") + "\"}")
   kio_must(r.contains("sql_error"), "refused: " + r)
-  match store::get_workspace_pref(core.db, OPS_WS, "inboxState") {
-    sql::SqlResult::Ok(Some(raw)) => kio_must(raw == "{not json", "left as it was: " + raw)
-    _ => kio_must(false, "record gone")
-  }
+  let left = mt_rows(core.db, "SELECT json FROM inbox_item WHERE kind = 'kept'")
+  kio_must(left.length() == 1 && sql::col_text(left[0], 0) == "{not json", "left as it was")
   // (a call that fails to write leaves what is held as it was)
-  let _ = core.db.run("DELETE FROM workspace_pref WHERE key = 'inboxState'")
+  let _ = core.db.run("DELETE FROM inbox_item")
   kio_keep(core, 3, ikb_key(1, "c1"), 1)
   let before = base_codec::json_stringify(inbox_state_json(core.inbox_state_shown(OPS_WS)))
   s.refuse.set("sql.run", "disk full")
@@ -243,10 +240,10 @@ fn kio_answer_all(s : sqlite_shell::SqliteShell, st : FileStation, rt : effect::
     n += 1
     let _ = rt.run_ready()
   }
-  (n, kio_count(s, from, "INSERT INTO workspace_pref ("))
+  (n, irk_writes(s.ran, from))
 }
 
-test "station refusals move both marks in one deferred write" {
+test "station refusals move both marks, each station's row alone, in one deferred commit" {
   let rt = effect::Runtime::new()
   let (core, s, st) = kio_open(rt, 3, 3)
   let _ = rt.run_ready()
@@ -261,15 +258,18 @@ test "station refusals move both marks in one deferred write" {
   // (refused for good: no longer owed and met, one write a station)
   kio_keep(core, 2, ikb_key(1, "c2"), 2)
   let _ = rt.run_ready()
-  let from = s.ran.length()
-  let (asked2, writes) = kio_answer_all(s, st, rt, 403)
-  kio_must(asked2 >= 2, "the stations asked again: " + asked2.to_string())
-  kio_must(writes == 0, "no SQL until flush")
-  let pending = store::pref_pending_get(core.db, OPS_WS, "inboxState")
   let _ = dns_ok(core.db.flush_soon())
-  kio_must(kio_count(s, from, store::sql_pref_put()) == 1, "one write for all refusals")
+  let from = s.ran.length()
+  let had = irk_rows(core.db, OPS_WS)
+  let (asked2, _) = kio_answer_all(s, st, rt, 403)
+  kio_must(asked2 >= 2, "the stations asked again: " + asked2.to_string())
+  let now = irk_rows(core.db, OPS_WS)
+  kio_must(irk_moved(had, now).join(",") == "station st1,station st2,station st3", "the refused stations' rows alone: " + irk_moved(had, now).join(","))
+  kio_must(kio_commits(s, from) == 0, "no commit until flush")
+  let _ = dns_ok(core.db.flush_soon())
+  kio_must(kio_commits(s, from) == 1, "one commit for all refusals")
   let other = prb_open(s, DK_ACCT)
-  kio_must(pending.is_some() && dns_ok(store::get_workspace_pref(other, OPS_WS, "inboxState")) == pending, "durable refusals")
+  kio_must(irk_moved(irk_rows(other, OPS_WS), now).length() == 0, "durable refusals")
   other.close()
   let after = kio_owed(core)
   kio_must(!after.contains("st2") && !after.contains("st3"), "none owed after refusals: " + after.join(","))
@@ -285,11 +285,11 @@ test "inbox edits share one commit and another connection reads the resulting re
   cas_ok(core, 2, "inbox.dismiss", ws + "\"key\":\"d\"}")
   cas_ok(core, 3, "inbox.snooze", ws + "\"key\":\"s\",\"until\":9999999999999}")
   cas_ok(core, 4, "inbox.clearRead", ws + "\"keys\":[\"" + ikb_key(1, "k") + "\"]}")
-  kio_must(kio_count(s, from, "INSERT INTO workspace_pref (") == 4 && kio_commits(s, from) == 0, "four deferred writes")
-  let before = dns_ok(store::get_workspace_pref(core.db, OPS_WS, "inboxState"))
+  kio_must(irk_writes(s.ran, from) >= 4 && kio_count(s, from, "INSERT INTO workspace_pref (") == 0 && kio_commits(s, from) == 0, "deferred writes of rows")
+  let before = irk_doc(core.db, OPS_WS)
   let _ = dns_ok(core.db.flush_soon())
   let other = prb_open(s, DK_ACCT)
-  kio_must(before.is_some() && before == dns_ok(store::get_workspace_pref(other, OPS_WS, "inboxState")) && kio_commits(s, from) == 1, "one durable batch")
+  kio_must(before.is_some() && before == irk_doc(other, OPS_WS) && kio_commits(s, from) == 1, "one durable batch")
   other.close()
   s.dispose()
 }
@@ -357,7 +357,7 @@ test "an inbox edit refused for lack of space leaves the durable record and show
   let key = ikb_key(1, "kept")
   kio_keep(core, 20, key, 3)
   let _ = dns_ok(core.db.flush_soon())
-  let before = dns_ok(store::get_workspace_pref(core.db, OPS_WS, "inboxState"))
+  let before = irk_doc(core.db, OPS_WS)
   let shown = ib_text(core.inbox_state_shown(OPS_WS))
   let ws = "{\"workspace\":\"" + OPS_WS + "\","
   let edits = [
@@ -375,7 +375,7 @@ test "an inbox edit refused for lack of space leaves the durable record and show
     kio_must(shown == ib_text(core.inbox_state_shown(OPS_WS)), call + " unchanged on screen")
     let _ = dns_ok(core.db.flush_soon())
     let other = prb_open(s, DK_ACCT)
-    kio_must(dns_ok(store::get_workspace_pref(other, OPS_WS, "inboxState")) == before, call + " unchanged on disk")
+    kio_must(irk_doc(other, OPS_WS) == before, call + " unchanged on disk")
     other.close()
   }
   s.dispose()

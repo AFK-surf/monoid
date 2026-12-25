@@ -120,15 +120,12 @@ test "inbox memo: every write, rollback, snooze's end, prefs, language and accou
   imt_must(imt_items(imt_marks(core, false), CH_WS).length() == 3, "unsnoozed at once")
 
   // ② a write past every call, and one rolled back, are read at once.
-  match core.db.run(store::sql_pref_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str("inboxState"), base_codec::json_str(imt_state_text([imt_key(4)], []))]) {
-    sql::SqlResult::Ok(_) => ()
-    sql::SqlResult::Err(e) => panic(e.to_string())
-  }
+  irk_put(core.db, CH_WS, imt_state_text([imt_key(4)], []))
   let outside = imt_marks(core, false)
   imt_must(imt_items(outside, CH_WS).length() == 3 && !imt_sessions(outside, CH_WS).contains("k4"), "a write past the calls is read: " + imt_sessions(outside, CH_WS))
   imt_must(core.inbox_state_shown(CH_WS).dismissed.contains(imt_key(4)) && !core.inbox_state_shown(CH_WS).dismissed.contains(imt_key(1)), "the state is what was written")
   let _ = core.db.exec("BEGIN")
-  let _ = core.db.run(store::sql_pref_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str("inboxState"), base_codec::json_str(imt_state_text([], []))])
+  irk_put(core.db, CH_WS, imt_state_text([], []))
   imt_must(imt_items(imt_marks(core, false), CH_WS).length() == 4, "inside the transaction its write is read")
   let _ = core.db.exec("ROLLBACK")
   let back = imt_marks(core, false)
