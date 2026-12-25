@@ -281,66 +281,6 @@ fn LiveView::send_file(self : LiveView, inv : LiveInventory, path : String, hash
   Ok(meta)
 }
 
-// Check reused objects before a new head can take over from a v1 copy.
-fn LiveView::verify_legacy_reuse(self : LiveView, legacy : Array[LiveHead],
-  meta : Map[String,station_replica::FileMeta], written : Map[String,Bool]) -> Result[Unit,String] {
-  let cat = self.cat
-  let small : Array[String] = []
-  for hash in meta.keys() {
-    let m = meta[hash]
-    let stored = m.stored_sha256
-    if written.contains(stored) { continue }
-    for h in legacy {
-      if h.head.files.get(hash) != Some(m.orig_size) { continue }
-      let key = cat.get("c:"+stored)?.unwrap_or("")
-      if key == "b:s:"+stored { small.push(key) }
-      else { cat.verify_direct(live_key(cat,"cas",key)?,fn() { () })? }
-      break
-    }
-  }
-  if small.length() > 0 { cat.verify_small(small,eviction=true)? }
-  Ok(())
-}
-
-// Import a missing local attachment before the publication can retire its v1 source.
-fn LiveView::recover_attachment(self : LiveView, inv : LiveInventory, heads : Map[String,LiveHead],
-  legacy : Array[LiveHead], hash : String, size : Int64, written : Map[String,Bool]) -> Result[Option[station_replica::FileMeta],String] {
-  let sources : Array[LiveHead] = []
-  for h in legacy { if h.head.files.get(hash) == Some(size) { sources.push(h) } }
-  if sources.length() == 0 { return Ok(None) }
-  if size < 0L || size > PLACE_MOST.to_int64() { return Err("Invalid S3 attachment size") }
-  if inv.present.contains(hash) { return Ok(Some(live_raw_meta(hash,size))) }
-  for gen in heads.keys() {
-    let h = heads[gen]
-    if h.legacy || h.head.files.get(hash) != Some(size) { continue }
-    let m = match h.meta.get(hash) { Some(m) => m; None => continue }
-    let stored = m.stored_sha256
-    if inv.present.contains(stored) { return Ok(Some(m)) }
-    if inv.broken.contains(stored) { continue }
-    let wanted : Map[String,Bool] = Map::new()
-    wanted.set(stored,true)
-    let checked = self.inventory(wanted)?
-    if checked.present.contains(stored) {
-      inv.present.set(stored,true)
-      return Ok(Some(m))
-    }
-    if checked.broken.contains(stored) { inv.broken.set(stored,true) }
-  }
-  let tried : Map[String,Bool] = Map::new()
-  for h in sources {
-    // Legacy heads can share the same object. Try each storage format once.
-    let source = match h.meta.get(hash) { Some(m) => "cas:"+m.stored_sha256; None => "files:"+hash }
-    if tried.contains(source) { continue }
-    tried.set(source,true)
-    let bytes = match self.read(h,"",hash)? { Some(b) => b; None => continue }
-    if bytes.length().to_int64() != size || crypto::sha256_hex(bytes) != hash {
-      return Err("Invalid S3 attachment")
-    }
-    return Ok(Some(self.send_file(inv,"",hash,bytes,false,written=Some(written))?))
-  }
-  Ok(None)
-}
-
 // S3Keeping scopes this receipt to the workspace, target configuration and origin.
 // Consume it before I/O and only replace it after the fence and cleanup succeed.
 struct LiveReceipt {
@@ -472,6 +412,13 @@ fn live_claimed(old : LiveHead, head : station_replica::Head, tf : Map[String,In
   (station_replica::Head::{..old.head,files:files,light_files:light,transcript_files:named},meta)
 }
 
+enum LivePlanOutcome {
+  Planned(LivePlan)
+  LegacyDone(Option[LivePass])
+}
+
+let LIVE_MAX_COMMIT_RETRIES : Int = 8
+
 fn live_publish(
   level : S3Level, data : String, source_head : station_replica::Head,
   open_catalog : () -> Result[Catalog,String],
@@ -493,15 +440,17 @@ fn live_publish(
   }
   // What an earlier pass of this call sent or checked: while a head still claims it, it is not checked again.
   let proven : Map[String,Bool] = Map::new()
+  let carry = LiveCarry::new()
   let mut pass = -1
+  let mut retries = 0
   // (each pass but the last sends something, or is the one that publishes the chats alone)
   while true {
     pass += 1
-    // One writer of this fence at a time here (cloud_archive.pion seals into the same catalog), let go before
-    // `published` and `complete` (which retires a former root under its own fence).
-    // (step "fence" is the wait for it alone)
-    let passed = s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,head.origin,fn() { host_runtime::cancelled(level.stop) },
-      fn() -> Result[Option[LivePass],String] { s3_step("publish",fn() {
+    // Phase 1A: short lock to open/snapshot the catalog and build the upload plan.
+    // The rare v1 legacy migration path (`legacy.length() > 0`) keeps `recover_attachment`
+    // and `verify_legacy_reuse` under lock; all v2 object I/O runs unlocked in Phase 1B.
+    let planned = s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,head.origin,fn() { host_runtime::cancelled(level.stop) },
+      fn() -> Result[LivePlanOutcome,String] { s3_step("publish",fn() {
         let cat = s3_step("catalog",open_catalog)?
         let view = LiveView::new(level.client,ws,head.origin,cat)?
         let verified = if !retire && pass == 0 { s3_step("heads",fn() { view.previous_head(head,prior,stamp) })? } else { None }
@@ -523,17 +472,17 @@ fn live_publish(
           gens.push(station_replica::Holding::{gen:g,head:Some(h.head),batches:[]})
           if h.legacy { legacy.push(h) }
         }
-        let written : Option[Map[String,Bool]] = if legacy.length() == 0 { None } else { Some(Map::new()) }
         let held = station_replica::Held::{gens:gens,files:[],has_unverified_head:false,unverified_gens:[]}
         if behind(head,held) || cat.get("h:"+gen)? == Some("-") { return Err("S3 already holds a newer generation") }
+        if legacy.length() > 0 {
+          return Ok(LegacyDone(live_publish_legacy_locked(level,data,head,originals,light,tf,sources,retire,cat,view,base,heads,legacy,single,proven,pass,settled,step_ms,step_staged)?))
+        }
         let current = heads.get(gen)
-        let mut same = false
         let mut previous : Map[String,station_replica::FileMeta] = Map::new()
         match current {
           Some(h) => {
             if h.head.to > head.to { return Err("S3 already holds a newer generation") }
-            same = h.head.to == head.to
-            if same {
+            if h.head.to == head.to {
               if h.head.batches != head.batches { return Err("Conflicting S3 copy head") }
               for hash in h.head.files.keys() { if h.head.files.get(hash) != head.files.get(hash) { return Err("Conflicting S3 copy head") } }
             }
@@ -578,125 +527,46 @@ fn live_publish(
         for hash in tf.keys() { if !head.files.contains(hash) && !inv.present.contains(hash) { pending.push(hash) } }
         let partial = pass == 0 && pending.length() > 0 && current.is_none()
         let attachments = need.length()
-        // An attachment that is also a transcript chunk can come from the chunk cache: asked for like the chunks.
         let local : Array[String] = []
         let shared : Array[String] = []
         for hash in need { if tf.contains(hash) { shared.push(hash) } else { local.push(hash) } }
-        let paths : Map[String,String] = Map::new()
-        let ask = fn(batch : Array[String]) -> Result[Unit,String] {
-          if batch.length() == 0 { return Ok(()) }
-          let found = sources(batch)?
-          for h in batch { match found.get(h) { Some(p) => paths.set(h,p); None => () } }
-          Ok(())
-        }
-        let mut local_at = 0
-        let mut shared_at = 0
         if !partial { for hash in pending { need.push(hash) } }
         let hot = base.is_some()
-        if hot && attachments > 0 { cat.unpublished = Some([]) }
-        let mut missing = 0
-        let mut small = 0
-        let mut sent = 0
-        let mut staged = 0L
-        let mut stepped = false
-        let mut files_left = false
         let steps = match current { Some(h) => !h.legacy && h.head.transcript_manifest.is_none(); None => true }
-        let step_at = clock_monotonic_us() + step_ms * 1000L
-        for i in 0..<need.length() {
-          if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
-          // Count after attachments. An attachment can supply a pending stored hash.
-          if i == attachments {
-            if hot && missing > 0 { break }
-            for h in pending {
-              if inv.present.contains(h) || tf[h] < 0L || tf[h] >= 524288L { continue }
-              small += 1
-              if small == 2 { break }
-            }
-          }
-          if steps && sent > 0 && (staged >= step_staged || clock_monotonic_us() >= step_at) { stepped = true; files_left = i < attachments; break }
-          let hash = need[i]
-          let attachment = i < attachments
-          let chunk = tf.contains(hash)
-          if attachment && chunk {
-            if shared_at % CHUNK_SOURCE_BATCH == 0 {
-              let end = if shared_at + CHUNK_SOURCE_BATCH < shared.length() { shared_at + CHUNK_SOURCE_BATCH } else { shared.length() }
-              let batch : Array[String] = []
-              for j in shared_at..<end { batch.push(shared[j]) }
-              ask(batch)?
-            }
-            shared_at += 1
-          }
-          if attachment && !chunk {
-            if local_at % LOCAL_SOURCE_BATCH == 0 {
-              let end = if local_at + LOCAL_SOURCE_BATCH < local.length() { local_at + LOCAL_SOURCE_BATCH } else { local.length() }
-              let batch : Array[String] = []
-              for j in local_at..<end { batch.push(local[j]) }
-              ask(batch)?
-            }
-            local_at += 1
-          }
-          if !attachment && (i - attachments) % CHUNK_SOURCE_BATCH == 0 {
-            let batch : Array[String] = []
-            for j in i..<(if i + CHUNK_SOURCE_BATCH < need.length() { i + CHUNK_SOURCE_BATCH } else { need.length() }) {
-              if !inv.present.contains(need[j]) { batch.push(need[j]) }
-            }
-            ask(batch)?
-          }
-          if !attachment && inv.present.contains(hash) { continue }
-          let path = paths.get(hash).unwrap_or("")
-          let mut found = if path == "" { None } else { match s3_step("files",fn() { s3_file_bytes(path,hash) }) { Ok(v) => v; Err(e) => return Err(e.why) } }
-          // (a chunk file evicted since it was asked for is asked for again: the exporter makes it again)
-          if found is None && chunk && path != "" {
-            match sources([hash])?.get(hash) {
-              Some(again) => found = match s3_step("files",fn() { s3_file_bytes(again,hash) }) { Ok(v) => v; Err(e) => return Err(e.why) }
-              None => ()
-            }
-          }
-          match found {
-            // (a chunk is the length the head says, or it is not that chunk)
-            Some(b) if chunk && b.length().to_int64() != tf[hash] => return Err("Missing local transcript chunk")
-            Some(b) => {
-              let again = fn() -> Result[Option[String],String] { Ok(sources([hash])?.get(hash)) }
-              let m = s3_step("pack",fn() { view.send_file(inv,path,hash,b,attachment,pack_chunks=small >= 2,written=written,resolve=if chunk { Some(again) } else { None }) })?
-              sent += 1
-              if cat.pending.contains("b:s:"+m.stored_sha256) { staged += m.stored_size }
-              if attachment { meta.set(hash,m) }
-            }
-            None if tf.contains(hash) => return Err("Missing local transcript chunk")
-            None => {
-              let recovered = match written {
-                Some(w) => view.recover_attachment(inv,heads,legacy,hash,head.files[hash],w)?
-                None => None
-              }
-              match recovered { Some(m) => meta.set(hash,m); None => missing += 1 }
-            }
+        let retire_planned = retire && !head.partial && !partial
+        let (old_logs,log_prefix,log_check,log_required,prior_objects) = live_plan_logs(head,heads,base,retire_planned)?
+        Ok(Planned(LivePlan::{
+          cat:cat,view:view,base:base,heads:heads,current:current,single:single,inv:inv,meta:meta,
+          need:need,pending:pending,partial:partial,attachments:attachments,local:local,shared:shared,
+          hot:hot,steps:steps,retire_planned:retire_planned,prior_objects:prior_objects,old_logs:old_logs,log_prefix:log_prefix,
+          log_check:log_check,log_required:log_required,
+          mod_seq:catalog_mod_seq(level.client.target,ws,head.origin),
+          sweep_seq:catalog_sweep_seq(level.client.target,ws,head.origin),
+        }))
+      }) },op="live_publish_plan") })?
+    let passed = match planned {
+      LegacyDone(d) => d
+      Planned(plan) => {
+        // Phase 1B: unlocked file reads, compression, encryption, and immutable S3 PUTs (+ pacing).
+        let stager = live_run_stage(level,data,head,tf,plan,sources,carry,step_ms,step_staged)?
+        // Phase 2: short lock to re-verify/merge if contended and commit the head.
+        let outcome = s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,head.origin,fn() { host_runtime::cancelled(level.stop) },
+          fn() -> Result[LiveCommitOutcome,String] {
+            if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
+            s3_step("publish",fn() { live_commit_pass(level,head,originals,light,tf,retire,seen,open_catalog,plan,stager,carry,proven,settled) })
+          },op="live_publish_commit") })?
+        match outcome {
+          Committed(d) => { retries = 0; carry.clear(); Some(d) }
+          Stepped => { retries = 0; None }
+          Retry => {
+            retries += 1
+            if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
+            pass -= 1
+            None
           }
         }
-        if hot && missing > 0 {
-          cat.discard_unpublished()?
-          return Ok(None)
-        }
-        match current {
-          Some(old) if stepped && !old.head.partial => {
-            let (claimed,claims) = live_claimed(old,head,tf,meta,inv.present)
-            s3_step("head",fn() { view.publish(heads,claimed,claims,false,logs=old.logs,keep_ledger=true,settled=settled) })?
-            for hash in inv.present.keys() { proven.set(hash,true) }
-            return Ok(None)
-          }
-          _ => ()
-        }
-        if let Some(w) = written { view.verify_legacy_reuse(legacy,meta,w)? }
-        let transcripts : Map[String,Int64] = Map::new()
-        for hash in tf.keys() { if inv.present.contains(hash) || meta.contains(hash) { transcripts.set(hash,tf[hash]) } }
-        let wire = station_replica::Head::{..head,transcript_files:Some(transcripts),transcript_manifest:None,partial:head.partial || partial || stepped}
-        let retire_older = retire && !wire.partial && missing == 0
-        let logs = view.publish_logs(level,data,wire,heads,base,retire_older)?
-        s3_step("head",fn() { view.publish(heads,wire,meta,retire_older,logs=logs,settled=settled) })?
-        for hash in inv.present.keys() { proven.set(hash,true) }
-        // (the chats are said published once a pass went through their files)
-        if files_left { return Ok(None) }
-        Ok(Some(LivePass::{cat:cat,heads:heads,missing:missing,partial:partial || stepped,single:single,wire_partial:wire.partial}))
-      }) },op="live_publish") })?
+      }
+    }
     let done = match passed { Some(d) => d; None => continue }
     let cat = done.cat
     let missing = done.missing
