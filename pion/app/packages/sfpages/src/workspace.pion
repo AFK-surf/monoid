@@ -780,7 +780,7 @@ pub fn workspace_pill_node(ws_slot : view::View, src : sfbase::Source, workspace
   let pad = if desktop {
     (8.0, 0.0, if sf::comma_look_now() { 10.0 } else { 12.0 }, 0.0)
   } else {
-    (6.0, 0.0, 6.0, 0.0)
+    (6.0, 0.0, 16.0, 0.0)
   }
   let chevron_size = if desktop { 14.0 } else { 16.0 }
   let mark_size = if desktop { 16.0 } else { 20.0 }
@@ -826,33 +826,27 @@ pub fn workspace_pill_node(ws_slot : view::View, src : sfbase::Source, workspace
         .min_width(.Is(Some(0.0)), loc="src/sfpages/workspace.pion@stillfail")
         |> sf::popover_morph_anchor_node
       }
-      if !desktop {
-        // (what the others have waiting, in room of its own as wide as the chevron's and as far in from the key's round end
-        // as that is from its start. The room is always there, pulled 10 back over the name's end, so the name ends 16 in,
-        // mark or none, and never moves as the mark comes and goes. The mark hangs 3 past its room, 6 in from the glass's
-        // end: clear of the name before it, which a wider pill would have cost a narrow phone's bar its search key)
-        s.box(fn(at) {
-          at
-          .row(.Is(true), loc="src/sfpages/workspace.pion@stillfail")
-          .width(.Is(Some(chevron_size)), loc="src/sfpages/workspace.pion@stillfail")
-          .margin(.Is((-10.0, 0.0, 0.0, 0.0)), loc="src/sfpages/workspace.pion@stillfail")
-          .shrink(.Is(0.0), loc="src/sfpages/workspace.pion@stillfail")
-          .lies_along(.Is(.End), loc="src/sfpages/workspace.pion@stillfail")
-          |> ignore
-          at.show(fn() { settings::field(marks(), "others") is Some(codec::Json::String(_)) }, fn(m) {
-            m
-            .says(.By(fn() { Some(view::said(.Image, label=settings::text(marks(), "othersLabel"))) }), loc="src/sfpages/workspace.pion@stillfail")
-            .margin(.Is((0.0, 0.0, -3.0, 0.0)), loc="src/sfpages/workspace.pion@stillfail")
-            .shrink(.Is(0.0), loc="src/sfpages/workspace.pion@stillfail")
-            |> ignore
-            sf::popover_morph_chrome_node(m)
-            chat_mark_node(m, fn() { settings::text(marks(), "others") }, comma_side=12.0)
-          }, loc="src/sfpages/workspace.pion@stillfail")
-        }, loc="src/sfpages/workspace.pion@stillfail")
-        |> ignore
-      }
     }, loc="src/sfpages/workspace.pion@stillfail")
     |> ignore
+    if !desktop {
+      // (what the others have waiting, overlaid vertically centered inside the right semicircle of the outer r=20
+      // glass pill (inner action box r=17) so it never touches the curved rim or shifts the workspace title)
+      ws_pill.show(fn() { settings::field(marks(), "others") is Some(codec::Json::String(_)) }, fn(m) {
+        m
+        .over(.Is(true), loc="src/sfpages/workspace.pion@stillfail")
+        .row(.Is(true), loc="src/sfpages/workspace.pion@stillfail")
+        .lies_along(.Is(.End), loc="src/sfpages/workspace.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/workspace.pion@stillfail")
+        .says(.By(fn() { Some(view::said(.Image, label=settings::text(marks(), "othersLabel"))) }), loc="src/sfpages/workspace.pion@stillfail")
+        |> ignore
+        m.box(fn(at) {
+          at.offset(.Is((-6.0, 0.0)), loc="src/sfpages/workspace.pion@stillfail") |> ignore
+          sf::popover_morph_chrome_node(m)
+          chat_mark_node(at, fn() { settings::text(marks(), "others") }, comma_side=12.0)
+        }, loc="src/sfpages/workspace.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/workspace.pion@stillfail")
+    }
   }, loc="src/sfpages/workspace.pion@stillfail")
   .shrink(.Is(1.0), loc="src/sfpages/workspace.pion@stillfail")
   .min_width(.Is(Some(0.0)), loc="src/sfpages/workspace.pion@stillfail")

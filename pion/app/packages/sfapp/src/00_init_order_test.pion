@@ -618,21 +618,13 @@ let corners_known : collections::OrderedMap[String, Int] = collections::ordered_
 let corners_everywhere_known : collections::OrderedMap[String, Int] = {
   let known = collections::ordered_map_new()
   // All of them one thing: a settings page shorter than its panel (42 round) does not scroll, and its last card (26 round,
-  // 16 in from the panel's sides) ends where its words and the window's height leave it, 18 to 39 over the panel's foot,
+  // 16 in from the panel's sides) ends where its words and the window's height leave it, 39 over the panel's foot,
   // where its end would stand 16 (page_foot). No place it is stood at: gone as the page is any other height. Two in a
-  // finger's and a Windows window, one in a Mac's, whose own corner is the panel's at the right.
+  // Windows window, one in a Mac's, whose own corner is the panel's at the right.
   for at in [
     // (an account on three stations: Birch's row)
     ("desk-zh settings-profile-account", 1), ("desk-en settings-profile-account", 1),
     ("desk-win-zh settings-profile-account", 2), ("desk-win-en settings-profile-account", 2),
-    // (the last phone of a station's devices)
-    ("desk-zh settings-stations-devices", 1), ("desk-en settings-stations-devices", 1),
-    ("desk-win-zh settings-stations-devices", 2), ("desk-win-en settings-stations-devices", 2),
-    // (what 安全 says of keeping words on this device)
-    ("desk-zh settings-security-trusted", 1), ("desk-win-zh settings-security-trusted", 2),
-    ("touch-en settings-security-trusted", 2),
-    // (删除账号, 删除此库)
-    ("touch-en settings-me-reading", 2), ("touch-en settings-vault-plain", 2),
   ] {
     known.set(at.0, at.1)
   }

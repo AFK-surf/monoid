@@ -1046,9 +1046,8 @@ fn job_detail_head() -> ui::Style {
 let job_detail_name : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=false, w=.Cut)
 
 // origin: jobs.mbt:327:1:37:37
-/// Its edges on the lines the rows' grounds over it end on, 8 out past what the panel holds.
 fn job_detail_choice() -> ui::Style {
-  style_kept("job_detail_choice", fn() { ui::css("row w=Full pt=S3").then(sf::outset_start(8.0)).then(sf::outset_end(8.0)) })
+  css_kept("row w=Full pt=S3")
 }
 
 // origin: jobs.mbt:332:1:35:35
