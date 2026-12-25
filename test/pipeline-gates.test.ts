@@ -390,9 +390,10 @@ test("Mac station reuse: only the queue bundle that needs the host waits for it"
 });
 
 test("main pushes skip checks but a failed or cancelled dispatch check holds deployed/beta", () => {
-  const checks = ["check-base", "check-mac", "check-linux", "check-rust", "check-station"];
+  const checks = ["check-base", "check-mac", "helper-tests", "check-linux", "check-rust", "check-station"];
+  for (const job of checks) assert.ok(needsOf(jobBlock(pipeline, "gate")).includes(job), `gate waits for ${job}`);
   const skipped = Object.fromEntries(checks.map((name) => [name, "skipped"]));
-  const outputs = { check_mac: "true", check_rust: "true", station_tests: "true", station: "true", android_beta: "true",
+  const outputs = { check_mac: "true", helper_tests: "true", check_rust: "true", station_tests: "true", station: "true", android_beta: "true",
     windows_natives: "true", launcher_windows: "true", station_host_sessions: "true", station_host_macos: "true",
     station_host_macos_unit: "true", station_host_macos_sessions: "true", station_host_macos_build: "true" };
   for (const job of [...checks, "windows-natives", "launcher-windows", "ui-windows",
@@ -2376,6 +2377,61 @@ test("main reuses queue stations before setup and keeps build tools for mixed jo
       assert.ok(!runs(mq.if, { ...ctx, lookup: k => other[k] }), value);
     }
   }
+});
+
+test("main-natives-linux publish-readers reuses queue station-pion and pion-reader across all 4 targets", () => {
+  const job = docs[".github/workflows/main-natives-linux.yml"]!.jobs!["publish-readers"]!;
+  assert.match(jobBlock(mainNatives, "publish-readers"), /^      actions: read/m);
+  const steps = job.steps!;
+  const mq = steps.find(step => step.id === "mq-station-pion")!;
+  const setup = steps.find(step => step.uses === "./.github/actions/setup-native-linux")!;
+  const toolchain = steps.find(step => step.with?.path === "~/.cache/pion-station-toolchain")!;
+  const cas = steps.find(step => step.id === "pion-cas")!;
+  const zig = steps.find(step => step.with?.path === "~/.cache/zig")!;
+  const build = steps.find(step => step.id === "build")!;
+  assert.equal(steps[steps.indexOf(mq) - 1]?.uses, "./.github/actions/node");
+  assert.ok(steps.indexOf(mq) < steps.indexOf(setup));
+  assert.ok(steps.indexOf(mq) < steps.indexOf(cas) && steps.indexOf(cas) < steps.indexOf(build));
+  assert.ok(mq["continue-on-error"]);
+  assert.match(mq.run!, /ci_mq_native_artifact\.py fetch/);
+  assert.match(build.run!, /native\.ts ensure --publish/);
+  const inbox = build.env!.STILLFAIL_NATIVE_INBOX!;
+  for (const target of ["linux-x64", "linux-arm64", "win32-x64", "win32-arm64"]) {
+    const values: Record<string, string> = {
+      "matrix.target": target,
+      "matrix.parts": "station-pion:" + target,
+      "runner.temp": "/tmp",
+      "steps.mq-station-pion.outputs.hit": "true",
+      "steps.mq-station-pion.outputs.all_hit": "true",
+    };
+    const ctx: Ctx = { lookup: key => values[key], cancelled: false, needs: [] };
+    const checkTools = (expected: boolean) => {
+      for (const s of [setup, toolchain, cas, zig]) assert.equal(runs(s.if, ctx), expected, target);
+    };
+    // Full hit on station-pion or pion-reader or both skips all setup/cache steps and passes inbox.
+    for (const parts of ["station-pion:" + target, "pion-reader:" + target, `pion-reader:${target} station-pion:${target}`]) {
+      values["matrix.parts"] = parts;
+      assert.ok(runs(mq.if, ctx), parts);
+      checkTools(false);
+      assert.equal(evaluate(inbox, ctx).value, "/tmp/mq-native-inbox", parts);
+    }
+    // Partial hit keeps inbox AND restores build tools/caches.
+    values["matrix.parts"] = `pion-reader:${target} station-pion:${target}`;
+    values["steps.mq-station-pion.outputs.hit"] = "true";
+    values["steps.mq-station-pion.outputs.all_hit"] = "false";
+    checkTools(true);
+    assert.equal(evaluate(inbox, ctx).value, "/tmp/mq-native-inbox", target);
+    // Miss falls back with empty inbox and restores build tools/caches.
+    for (const hit of ["false", ""]) {
+      values["steps.mq-station-pion.outputs.hit"] = hit;
+      values["steps.mq-station-pion.outputs.all_hit"] = hit;
+      checkTools(true);
+      assert.equal(evaluate(inbox, ctx).value, "", target);
+    }
+    // Non-reader/station-pion parts or darwin-arm64 do not trigger mq-station-pion.
+    assert.ok(!runs(mq.if, { ...ctx, lookup: k => ({ ...values, "matrix.parts": "runner:" + target })[k] }), target);
+  }
+  assert.ok(!runs(mq.if, { lookup: k => ({ "matrix.target": "darwin-arm64", "matrix.parts": "station-pion:darwin-arm64" })[k], cancelled: false, needs: [] }));
 });
 
 test("merge queue builds offer optional station-pion (Windows), pion-reader and updater archives", () => {

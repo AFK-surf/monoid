@@ -7,8 +7,9 @@ import "store"
 /// even if both keys match. Leave the session index optional so the query also works while it is rebuilt.
 let CHAT_OF_ID_OR_SESSION : String = "SELECT archived, id, json FROM chat WHERE rowid IN (SELECT rowid FROM chat INDEXED BY sqlite_autoindex_chat_1 WHERE station = ?1 AND archived IN (0, 1) AND id = ?2 UNION ALL SELECT rowid FROM chat WHERE station = ?1 AND session = ?2)"
 
-/// `CHAT_OF_ID_OR_SESSION`'s keys alone.
-let CHAT_KEYS_OF_ID_OR_SESSION : String = "SELECT archived, id FROM chat INDEXED BY sqlite_autoindex_chat_1 WHERE station = ?1 AND archived IN (0, 1) AND id = ?2 UNION SELECT archived, id FROM chat WHERE station = ?1 AND session = ?2"
+/// `CHAT_OF_ID_OR_SESSION`'s keys alone, keeping `UNION`'s `(archived, id)` order and deduplication without
+/// letting SQLite 3.53+ scan every chat at the station for the session branch.
+let CHAT_KEYS_OF_ID_OR_SESSION : String = "SELECT archived, id FROM chat WHERE rowid IN (SELECT rowid FROM chat INDEXED BY sqlite_autoindex_chat_1 WHERE station = ?1 AND archived IN (0, 1) AND id = ?2 UNION ALL SELECT rowid FROM chat WHERE station = ?1 AND session = ?2) ORDER BY archived, id"
 
 // Store the pair together so replay cannot mix timestamps and ids from two moves.
 fn folder_mark_value(pair : base_codec::Json) -> Option[String] {

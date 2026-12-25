@@ -88,16 +88,6 @@ fn resume_failover(
     owner.failover.pending_borrowed_failover.set(key, launch)
     return Ok(())
   }
-  match launch.unsupported_from {
-    Some(from_label) => {
-      // (the run moved to an account that runs its model, said as any change of account is: failover_notices.pion)
-      let label = match failover_disk_json(w, owner.data + "/config.json") { Ok(cfg) => profile_label_in_cfg(cfg, profile); Err(_) => profile }
-      let said = failover_words(w, owner.data).tr("station.notice.runAccountChanged", [("was", from_label), ("now", label)])
-      let code = station_ops::notice_code("station.notice.runAccountChanged", args=[("was", base_codec::json_str(from_label)), ("now", base_codec::json_str(label))])
-      let _ = turn_notice_at(db, key, launch.turn, said, now, notice=Some(station_store::EntryNotice::coded(code)), owner=Some(owner), w_opt=w)
-    }
-    None => ()
-  }
   let res = match launch.on_start {
     Some(cb) => cb(row, launch.turn, launch.prompt, launch.tried)
     None => match (w, s) {
@@ -116,6 +106,16 @@ fn resume_failover(
         }
         None => ()
       }
+      match launch.unsupported_from {
+        Some(from_label) => {
+          // (posted only once the new runner started, so a rolled-back launch never emits a switch notice)
+          let label = match failover_disk_json(w, owner.data + "/config.json") { Ok(cfg) => profile_label_in_cfg(cfg, profile); Err(_) => profile }
+          let said = failover_words(w, owner.data).tr("station.notice.runAccountChanged", [("was", from_label), ("now", label)])
+          let code = station_ops::notice_code("station.notice.runAccountChanged", args=[("was", base_codec::json_str(from_label)), ("now", base_codec::json_str(label))])
+          let _ = turn_notice_at(db, key, launch.turn, said, now, notice=Some(station_store::EntryNotice::coded(code)), owner=Some(owner), w_opt=w)
+        }
+        None => ()
+      }
       Ok(())
     }
     Err(err) => {
@@ -125,6 +125,37 @@ fn resume_failover(
       owner.release_slot(key)
       Err(err)
     }
+  }
+}
+
+// Restore `sessions.profile` to `from_profile` only when it is still `next_profile`, unpinned, and
+// unarchived (so a follow-up switch inside `handle_open_failure_failover` or a manual pin is never clobbered).
+fn restore_profile_if_unchanged(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  from_profile : String,
+  next_profile : String,
+  had_read_back : Bool,
+) -> Unit {
+  if from_profile == "" || from_profile == next_profile { return }
+  let row = match db.first(
+    "SELECT profiles FROM sessions WHERE key=?1 AND profile=?2 AND profile_pinned=0 AND archived_at IS NULL",
+    [base_codec::json_str(key), base_codec::json_str(next_profile)],
+  ) {
+    Ok(Some(r)) => r
+    _ => return
+  }
+  let changed = match switch_session_profile(db, key, row, from_profile, from=Some(next_profile)) {
+    Ok(n) => n
+    Err(_) => 0
+  }
+  if changed == 1 {
+    if !had_read_back {
+      let _ = owner.read_back.remove(key)
+    }
+    owner.unclaim(key)
+    told_session(owner, key)
   }
 }
 

@@ -86,6 +86,8 @@ pub enum ReconcileHomeOutcome {
 pub enum Request {
   Lease(String,Int64,Bool,Channel[Bool])
   LeaseArchive(String, Int64, String, String, Channel[Option[ImmArray[String]]])
+  // The same of the room a chat left as it moved away, with the days it is kept and what was found of it (moved_rooms.pion).
+  LeaseMoved(String, Int64, String, String, Int64, MovedLook, Channel[MovedNext])
   LeasePath(String,Channel[Bool])
   Release(String)
   Serving
@@ -179,6 +181,8 @@ pub enum Request {
   // A platform user's verified email was resolved off-actor (`starter_email.pion` / `remote_meta.pion`):
   // auto-bind `(viewer_email, slack_user)` in `identities` if they are a current workspace member and not opted out.
   PlatformIdentityResolved(PlatformIdentityResolved)
+  // The platforms' users the chats kept here name whom no member is bound to yet, as `IdentityLooks` asked (identity_looks.pion).
+  PlatformUsersFound(ImmArray[FoundPlatformUsers])
   // A span another thread timed (the copies' `replica.level`) as JSON text, recorded through
   // `host_mesh::record_trace_payload`'s allow list on the actor's one `Traces`.
   TracePayload(String)

@@ -34,6 +34,7 @@
 struct sqlite3 {
     int flags;
     int no_ckpt;
+    int qpsg;
     int busy_timeout;
     int changes;
     int autocommit;
@@ -291,11 +292,13 @@ int sqlite3_close_v2(sqlite3 *db) {
 
 static int config_rc, config_mismatch;
 int sqlite3_db_config(sqlite3 *db, int op, ...) {
-    if (op != 1006) return 1;
+    if (op != 1006 && op != 1007) return 1;
     va_list args;
     va_start(args, op);
-    db->no_ckpt = va_arg(args, int);
-    *va_arg(args, int *) = db->no_ckpt ^ config_mismatch;
+    int v = va_arg(args, int);
+    if (op == 1006) db->no_ckpt = v;
+    else db->qpsg = v;
+    *va_arg(args, int *) = v ^ config_mismatch;
     va_end(args);
     return config_rc;
 }
@@ -1838,6 +1841,22 @@ int main(void) {
         rmdir(dir);
     }
 #endif
+
+    // stq_set_qpsg: enable, disable, mismatch, error, invalid handle.
+    {
+        int64_t qh = stq_open(":memory:", 6, 0);
+        REQUIRE(qh > 0);
+        REQUIRE(stq_set_qpsg(qh, 1) == 0);
+        REQUIRE(stq_set_qpsg(qh, 0) == 0);
+        config_mismatch = 1;
+        REQUIRE(stq_set_qpsg(qh, 1) == 1);
+        config_mismatch = 0;
+        config_rc = 5;
+        REQUIRE(stq_set_qpsg(qh, 1) == 5);
+        config_rc = 0;
+        REQUIRE(stq_close(qh) == 0);
+        REQUIRE(stq_set_qpsg(qh, 1) == 21);
+    }
 
     printf("station_sqlite_test: ALL PASSED\n");
     return 0;

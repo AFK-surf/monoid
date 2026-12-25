@@ -32,7 +32,7 @@ export const TOPICS = {
   // What of a station moves to another (`to`, its id; "" none chosen yet), the items of `module` open, `limit` of them
   // (move.ts: a page at a time as its list is scrolled, MOVE_SHOWN_MOST at most). `targetsOnly`: the stations alone, with
   // what moving chat `item` takes where one is named.
-  stationMove: { station: S, to: ["string", "def"], module: ["string", "def"], limit: ["u32", "skip"], targetsOnly: ["bool", "skipFalse"], item: ["string", "skip"] },
+  stationMove: { station: S, to: ["string", "def"], module: ["string", "def"], limit: ["u32", "skip"], targetsOnly: ["bool", "skipFalse"], item: ["string", "skip"], noSize: ["bool", "skipFalse"] },
   net: { station: S },
   way: { station: S },
   // A workspace's Hub link as it is sampled while its row shows (station/hub-shown.ts): the `hub` view's.

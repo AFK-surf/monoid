@@ -553,7 +553,10 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
     }
     if written { written_steers_read_in_tx(t, key, pending)? }
     station_store::mark_widget_models_told(t, key, pending.widgets, at)?
-    if pending.moved { station_store::mark_moved_note_told(t, key, at)? }
+    if pending.moved {
+      station_store::mark_moved_note_told(t, key, at)?
+      station_store::mark_left_files_told(t, key, at)?
+    }
     if pending.deliveries.length() > 0 { Ok(Some(station_store::count_pending_in_tx(t, key)?)) } else { Ok(None) }
   })? } else { None }
   // (the job runs they woke bound to the turn first, then let go of: a bind that fails leaves them waiting)
@@ -929,10 +932,22 @@ fn deliver_pending_with(
   on_stopped~ : Option[(String, Int64) -> Unit] = None,
   // (a message of a chat given to the turn under way: its thread and ts, working_status.pion)
   on_steered~ : Option[(String, Int64, String) -> Unit] = None,
+  // (what waited as the station began to serve, given a step at a time: catch_up.pion)
+  step~ : Option[CatchUpStep] = None,
 ) -> Result[Unit, String] {
-  let batches = cap_order_batches(db, owner, deliver_pending_prepare(db, owner, on_legacy_prep)?)
+  let catch_up = owner.failover.catch_up
+  let queue = owner.failover.cap_queue
+  let batches = cap_order_batches(db, owner, deliver_pending_prepare(db, owner, on_legacy_prep)?, keep_places=catch_up.on)
+  match step { Some(st) => st.was_read(owner.mono_ms()); None => () }
   let blocked : Map[String, Bool] = Map::new()
   for work in batches {
+    if let Some(st) = step {
+      let (k, mark) = match work {
+        InputWork(b) => (text_column(b.session, "key"), b.newest() + b.commands.length().to_string())
+        AutoWork(k, _) => (k, "auto")
+      }
+      match catch_up.take(st, k, mark, queue.is_queued(k), owner.mono_ms()) { CatchUpTake::Look => (); CatchUpTake::Pass => continue; CatchUpTake::Stop => break }
+    }
     let batch = match work {
       InputWork(b) => b
       AutoWork(k, intent) => {
@@ -942,7 +957,8 @@ fn deliver_pending_with(
     }
     let row = batch.session
     let key = text_column(row, "key")
-    match only_keys { Some(ks) if !ks.contains(key) && !owner.failover.cap_queue.is_queued(key) => continue; _ => () }
+    match only_keys { Some(ks) if !ks.contains(key) && !queue.is_queued(key) => continue; _ => () }
+    if catch_up.on { cap_place_taken(db, owner, key) }
     // Keep incoming deliveries for the last sync. Commands too must not stop
     // a turn that is finishing here or start a compact turn on the source.
     if station_moving_here(owner,key) { continue }
@@ -1069,7 +1085,12 @@ fn deliver_pending_with(
     if let Some(r) = running {
       for b in r.queue.written { if b.pending.moved { sent_moved = true } }
     }
-    let moved = if sent_moved { "" } else { match station_store::untold_moved_note(db, key) { Ok(Some(m)) => m; _ => "" } }
+    let moved = if sent_moved { "" } else {
+      let here = match station_store::untold_moved_note(db, key) { Ok(Some(m)) => m; _ => "" }
+      // (and what it left where it was: moved_rooms.pion)
+      let left = station_store::say_left_files(db, key, now_ms).unwrap_or("")
+      if here == "" || left == "" { here + left } else { here + "\n" + left }
+    }
     let moved_prefix = if moved == "" { "" } else if after_moved == "" { moved } else { moved + "\n\n" }
     let prompt = user_line(notes_prefix + tags_prefix + moved_prefix + after_moved)
     let pending = PendingInput::{ deliveries: batch.deliveries, notices_upto: batch.notices_upto, choices: told, widgets: widget_pairs, moved: moved != "", newest: newest }
@@ -1192,7 +1213,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     }
     cached_preturn[0]
   }
-  owner.failover.pass_status.within(fn() -> Result[Unit, String] { deliver_pending_with(
+  let give = fn(step : Option[CatchUpStep]) -> Result[Unit, String] { owner.failover.pass_status.within(fn() -> Result[Unit, String] { deliver_pending_with(
     db,
     owner,
     only_keys,
@@ -1238,8 +1259,16 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       match (match thawing { Some(why) => Err(why); None => start_runner(w, s, e, db, owner, row, key, turn, prompt, false, cmft_prepared=cmft_prep, login=looked.get(key), failure~) }) {
         Err(err) => {
           let tid_live = match batch.live_thread { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
-          if thawing.is_none() && handle_open_failure_failover(Some(w), Some(s), e, db, owner, row, key, turn, prompt, err, Some(pending), tid_live, batch.trigger_ts, owner.wall_ms(w), fail_kind=failure[0]) {
-            return pending_failover_started(e, keyarg)
+          if thawing.is_none() {
+            match handle_open_failure_failover_outcome(Some(w), Some(s), e, db, owner, row, key, turn, prompt, err, Some(pending), tid_live, batch.trigger_ts, owner.wall_ms(w), fail_kind=failure[0]) {
+              OpenFailoverOutcome::Launched => return pending_failover_started(e, keyarg)
+              OpenFailoverOutcome::DeferredWithoutPrompt => {
+                let _ = pending_failover_started(e, keyarg)
+                owner.unclaim(key)
+                return Ok(false)
+              }
+              OpenFailoverOutcome::NotHandled => ()
+            }
           }
           if thawing.is_none() && borrow_open_failed(Some(w), e, db, owner, key, turn, Some(pending), err, owner.wall_ms(w), owner.mono_ms()) { return Ok(false) }
           borrow_forget(owner, key)
@@ -1286,5 +1315,8 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     on_steered=Some(fn(key : String, thread : Int64, ts : String) -> Unit {
       working_steered(db, owner, key, thread, ts, fn(k : String) -> String { host_upkeep::config_lang(w, owner.data).tr(k, []) })
     }),
-  ) })
+    step~,
+  ) }) }
+  if only_keys.is_some() { return give(None) }
+  owner.failover.catch_up.within(fn() -> Int64 { owner.mono_ms() }, give)
 }

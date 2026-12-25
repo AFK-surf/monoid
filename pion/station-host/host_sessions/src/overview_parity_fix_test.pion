@@ -458,8 +458,10 @@ test "b2(F-17): admin_get_overview_full, admin_put_connect, and publish_overview
     debug_assert(a_box.try_send(Request::PublishOverview), "send Request::PublishOverview to actor")
     wake()
     let mut saw_elev_and_copies = false
+    // Request::Serving's publish_overview sets rest_until up to OVERVIEW_SOON_MS (10s) when
+    // contended (took_ms * 9); match overview_paced_test's 20s wait so pacing does not flake.
     for _ in 0..<8 {
-      match a_events.recv_timeout(2000L) {
+      match a_events.recv_timeout(20000L) {
         Ok(Some(pub_ev)) if pub_ev.name == "overview" => {
           if pub_ev.data.contains("\"elevation\":") && pub_ev.data.contains("\"origin\":\"" + origin + "\"") {
             saw_elev_and_copies = true

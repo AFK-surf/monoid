@@ -26,6 +26,9 @@ export type WasmCapi = {
   autocommit(db: number): boolean;
   /// SQLITE_DBSTATUS_CACHE_WRITE so far: pages the database wrote out of its cache (absent where not exported).
   cacheWrites?(db: number): number;
+  /// Enable `SQLITE_DBCONFIG_ENABLE_QPSG` so `reset(true)` / `clear_bindings` does not force SQLite 3.54+ to
+  /// reprepare cached statements on every bind (absent where not exported).
+  enableQpsg?(db: number): void;
   /// A statement's current row read cell by cell straight off the module (absent where not exported): what `sql.all.bin`
   /// frames without making a JS value of each text or blob.
   cells?: WasmCells | undefined;
@@ -135,6 +138,8 @@ export function wasmCapiOf(sqlite3: unknown): WasmCapi | undefined {
   if (!progress || !status || !dbStatus || !readonly || !autocommit) return undefined;
   const miss = capi.SQLITE_DBSTATUS_CACHE_MISS ?? 8;
   const write = capi.SQLITE_DBSTATUS_CACHE_WRITE ?? 9;
+  const dbConfig = capi.sqlite3_db_config;
+  const qpsg = (capi as Record<string, unknown>).SQLITE_DBCONFIG_ENABLE_QPSG as number | undefined ?? 1007;
   let out = 0;
   const status32 = (db: number, op: number) => {
     // (two words of the module's own, taken once and kept)
@@ -159,6 +164,7 @@ export function wasmCapiOf(sqlite3: unknown): WasmCapi | undefined {
     stmtStatus: (stmt, op, reset) => status(stmt, op, reset ? 1 : 0),
     cacheMisses: (db) => status32(db, miss),
     cacheWrites: (db) => status32(db, write),
+    ...(dbConfig ? { enableQpsg: (db: number) => void dbConfig(db, qpsg, 1, 0) } : {}),
     cells,
     stmtReadonly: (stmt) => readonly(stmt) !== 0,
     autocommit: (db) => autocommit(db) !== 0,
@@ -373,6 +379,7 @@ export class WasmSql implements Sql {
     this.#db = db;
     this.#capi = db.pointer !== undefined ? capi : undefined;
     this.#meter = meter;
+    if (db.pointer !== undefined) this.#capi?.enableQpsg?.(db.pointer);
   }
 
   /// What is kept of `sql`, made the most recent; `prepare`: with its statement prepared (reading the schema, so a damaged

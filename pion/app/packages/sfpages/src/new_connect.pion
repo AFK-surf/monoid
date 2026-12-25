@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -394,6 +395,7 @@ fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f :
         nc_watch_added(core, f, signals::untracked(view), close)
       }
     })
+    let mode_words = signals::computed(fn(_) { nc_mode_words(view()) }, same=fn(a, b) { a == b }, loc="src/sfpages/new_connect.pion@stillfail")
     b.pick(fn() { nc_kind(step, view()) }, fn(k, kind) {
       // (its parts as far apart as the step's: nc_body_box's)
       sf::style_node(k, fn() { nc_body_box() }, loc="src/sfpages/new_connect.pion@stillfail")
@@ -410,7 +412,7 @@ fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f :
         "groupBind" => {
           nc_models_node(k, src, core, f, view)
           sf::field_node(k, fn() { sf::t("web-pages.connect.mode") }, fn(m) {
-            mode_choices_node(m, fn() { sfbase::mode_words_from_json(settings::field(view(), "modeWords")) }, fn() {
+            mode_choices_node(m, fn() { mode_words.get() }, fn() {
               let v = view()
               (settings::text(v, "mode"), settings::flag(v, "requireMention"), false)
             }, fn(n) {
@@ -422,7 +424,7 @@ fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f :
         "weixinBind" => {
           nc_models_node(k, src, core, f, view)
           sf::field_node(k, fn() { sf::t("web-pages.connect.mode") }, fn(m) {
-            mode_choices_node(m, fn() { sfbase::mode_words_from_json(settings::field(view(), "modeWords")) }, fn() {
+            mode_choices_node(m, fn() { mode_words.get() }, fn() {
               let v = view()
               (settings::text(v, "mode"), settings::flag(v, "requireMention"), false)
             }, fn(n) {
@@ -436,7 +438,7 @@ fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f :
         "telegramBind" => {
           nc_models_node(k, src, core, f, view)
           sf::field_node(k, fn() { sf::t("web-pages.connect.mode") }, fn(m) {
-            mode_choices_node(m, fn() { sfbase::mode_words_from_json(settings::field(view(), "modeWords")) }, fn() {
+            mode_choices_node(m, fn() { mode_words.get() }, fn() {
               let v = view()
               (settings::text(v, "mode"), settings::flag(v, "requireMention"), false)
             }, fn(n) {
@@ -451,7 +453,7 @@ fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f :
         "feishuBind" | "bind" => {
           nc_models_node(k, src, core, f, view)
           sf::field_node(k, fn() { sf::t("web-pages.connect.mode") }, fn(m) {
-            mode_choices_node(m, fn() { sfbase::mode_words_from_json(settings::field(view(), "modeWords")) }, fn() {
+            mode_choices_node(m, fn() { mode_words.get() }, fn() {
               let v = view()
               (settings::text(v, "mode"), settings::flag(v, "requireMention"), settings::flag(v, "threads"))
             }, fn(n) {
@@ -763,10 +765,31 @@ fn nc_telegram_token_node(k : view::View, core : settings::Core, f : NcFlow, tg 
 }
 
 ///|
+/// The words of a new connect's ways of making sessions, as its form says them.
+fn nc_mode_words(view : Option[codec::Json]) -> Option[core_bus::TypedModeWords] { sfbase::part_of(settings::field(view, "modeWords")) }
+
+/// A QR code as `sf::qr_code_node` takes it.
+fn nc_qr_json(code : Option[core_bus::TypedQrCode]) -> Option[codec::Json] {
+  guard code is Some(q) else { return Option::None }
+  let rows = collections::arr_map(q.rows.items.to_array(), settings::str)
+  Some(settings::obj([("size", codec::Json::Number(q.size.to_double(), Option::None)), ("rows", codec::Json::Array(rows))]))
+}
+
+///|
 /// The Telegram path's pairing step (`tg` as the core says it now): the pairing code as a scan step shows its code
 /// (`telegram_pairing_node`), and what went wrong. Who paired is the status row's (the connect page lists everyone).
 fn nc_telegram_pair_node(k : view::View, core : settings::Core, tg : () -> Option[codec::Json], error : () -> String) -> Unit {
-  telegram_pairing_node(k, core, fn() { settings::field(tg(), "pairing") }, fn() { settings::field(tg(), "qr") }, fn() { settings::items(tg(), "users") })
+  let pairing : signals::Computed[Option[core_bus::TypedTelegramPairing]] = signals::computed(fn(_) { sfbase::part_of(settings::field(tg(), "pairing")) }, same=fn(a, b) { a == b }, loc="src/sfpages/new_connect.pion@stillfail")
+  let qr : signals::Computed[Option[core_bus::TypedQrCode]] = signals::computed(fn(_) { sfbase::part_of(settings::field(tg(), "qr")) }, same=fn(a, b) { a == b }, loc="src/sfpages/new_connect.pion@stillfail")
+  let users = signals::computed(fn(_) {
+    let out : Array[core_bus::TypedTelegramUser] = []
+    for u in settings::items(tg(), "users") {
+      let one : Option[core_bus::TypedTelegramUser] = sfbase::part_of(Some(u))
+      if one is Some(x) { out.push(x) }
+    }
+    out.take_imm()
+  }, loc="src/sfpages/new_connect.pion@stillfail")
+  telegram_pairing_node(k, core, fn() { pairing.get() }, fn() { qr.get() }, fn() { users.get() })
   nc_bad_node(k, fn() {
     match settings::opt_text(tg(), "error") {
       Some(e) => e
@@ -778,12 +801,10 @@ fn nc_telegram_pair_node(k : view::View, core : settings::Core, tg : () -> Optio
 ///|
 /// The name of the account that paired since a code was drawn: the last of `users` whose id is not in `before` (the ids
 /// taken as it was drawn), else "" (none new: an account that went is no one paired).
-fn telegram_paired_name(users : Array[codec::Json], before : Array[String]) -> String {
+fn telegram_paired_name(users : ImmArray[core_bus::TypedTelegramUser], before : Array[String]) -> String {
   let mut name = ""
   for u in users {
-    if !before.contains(settings::text(Some(u), "id")) {
-      name = settings::text(Some(u), "name")
-    }
+    if !before.contains(u.id) { name = u.name }
   }
   name
 }
@@ -799,10 +820,11 @@ fn telegram_paired_name(users : Array[codec::Json], before : Array[String]) -> S
 /// (a dialog open on a connect's page, whose code the station can let go of from another device): a code that was
 /// drawn and is gone with no account paired says it expired too, never a blank; the wizard, which waits for its first
 /// code, says nothing before it comes.
-fn telegram_pairing_node(k : view::View, core : settings::Core, pairing : () -> Option[codec::Json], qr : () -> Option[codec::Json], users : () -> Array[codec::Json], lost? : Bool) -> Unit {
+fn telegram_pairing_node(k : view::View, core : settings::Core, pairing : () -> Option[core_bus::TypedTelegramPairing], qr : () -> Option[core_bus::TypedQrCode], users : () -> ImmArray[core_bus::TypedTelegramUser], lost? : Bool) -> Unit {
   let lost = lost.unwrap_or(false)
-  let ends = fn() { settings::number(pairing(), "expiresAt") }
-  let code = fn() { settings::text(pairing(), "code") }
+  let ends = fn() { match pairing() { Some(p) => p.expires_at.to_double(); Option::None => 0.0 } }
+  let code = fn() { match pairing() { Some(p) => p.code; Option::None => "" } }
+  let link = fn() { match pairing() { Some(p) => p.link; Option::None => "" } }
   // (who was paired as the code now shown was first drawn: taken again with each new code, never as it goes)
   let before : signals::Signal[Array[String]] = signals::signal(telegram_user_ids(signals::untracked(users)))
   // (whether a code was drawn: one gone after that is one the station let go of)
@@ -822,9 +844,9 @@ fn telegram_pairing_node(k : view::View, core : settings::Core, pairing : () -> 
     let live = fn() { code() != "" && ends() - now() > 0.0 && paired() == "" }
     let expired = fn() { (code() != "" && ends() - now() <= 0.0 || lost && code() == "" && shown.get()) && paired() == "" }
     sf::figure_words_node(k, fn(g) {
-      g.pick(fn() { live() && qr() is Some(codec::Json::Object(_)) }, fn(p, code) {
+      g.pick(fn() { live() && qr() is Some(_) }, fn(p, code) {
         if code {
-          sf::qr_code_node(p, qr, nc_qr_size, fn() { sf::t("web-pages.connect.telegram.qr") }, loc="src/sfpages/new_connect.pion@stillfail")
+          sf::qr_code_node(p, fn() { nc_qr_json(qr()) }, nc_qr_size, fn() { sf::t("web-pages.connect.telegram.qr") }, loc="src/sfpages/new_connect.pion@stillfail")
           return
         }
         p.box(fn(place) {
@@ -860,8 +882,8 @@ fn telegram_pairing_node(k : view::View, core : settings::Core, pairing : () -> 
           let minutes = ((ends() - now() + 59999.0) / 60000.0).floor().to_int()
           sf::t("web-pages.connect.telegram.expires", args=[("minutes", minutes.to_string())])
         }, fn() { sf::card_muted }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
-        s.show(fn() { settings::text(pairing(), "link") != "" }, fn(l) {
-          sf::button_node(l, fn() { sf::t("web-pages.connect.telegram.open") }, fn() { (core.open_link)(settings::text(pairing(), "link")) }, icon="external", loc="src/sfpages/new_connect.pion@stillfail")
+        s.show(fn() { link() != "" }, fn(l) {
+          sf::button_node(l, fn() { sf::t("web-pages.connect.telegram.open") }, fn() { (core.open_link)(link()) }, icon="external", loc="src/sfpages/new_connect.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/new_connect.pion@stillfail")
       }, loc="src/sfpages/new_connect.pion@stillfail")
@@ -871,10 +893,10 @@ fn telegram_pairing_node(k : view::View, core : settings::Core, pairing : () -> 
 
 ///|
 /// The ids of `users`, as they are now.
-fn telegram_user_ids(users : Array[codec::Json]) -> Array[String] {
+fn telegram_user_ids(users : ImmArray[core_bus::TypedTelegramUser]) -> Array[String] {
   let ids : Array[String] = []
   for u in users {
-    ids.push(settings::text(Some(u), "id"))
+    ids.push(u.id)
   }
   ids
 }

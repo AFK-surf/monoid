@@ -135,6 +135,17 @@ fn GroupWorkerState::new(data : String, cfg : LiveConnectConfig, eff_ws : String
   }
 }
 
+// Let in as `member`. What is kept under this connect's id goes where it is another's (station/src/group/index.ts:99):
+// another member's, or, for a connect never let in before, one's that had the id (ids come from names, and one removed
+// may leave its rows). Read on from those, what was said while none was connected would be taken for new.
+fn GroupWorkerState::let_in(self : GroupWorkerState, cfg : LiveConnectConfig, member : String, name : String) -> Unit {
+  let first = cfg.group_member_id == "" && cfg.group_bound == ""
+  if first || (cfg.group_member_id != "" && cfg.group_member_id != member) { self.threads.drop(self.connect_id) }
+  self.joined = true
+  self.bot_user_id = member
+  self.bot_name = name
+}
+
 fn GroupWorkerState::sync_spaces_snapshot(self : GroupWorkerState) -> Unit {
   self.spaces_snapshot.with_lock(fn(snap) {
     snap.clear()

@@ -21,8 +21,8 @@ import { type Entry, entryHash, signedBytes as entryBytes } from "../../shared/l
 import { keyId } from "../../shared/release-signed.ts";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
-const nodeMain = join(root, "station/src/main.ts");
-const nodeAdminCli = join(root, "bin/admin-cli.ts");
+const nodeMain = process.env.STILLFAIL_ENGINE_MAIN || join(root, "station/src/main.ts");
+const nodeAdminCli = process.env.STILLFAIL_ENGINE_ADMIN_CLI || join(root, "bin/admin-cli.ts");
 
 const dirs: string[] = [];
 const servers: Array<HttpServer | HttpsServer> = [];

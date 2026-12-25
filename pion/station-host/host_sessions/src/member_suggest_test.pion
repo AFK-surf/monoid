@@ -10,4 +10,22 @@ test "a chat goes to Garden as its people's and agents' words alone, in order an
   let got = suggest_chat_payload("Pairing", said)
   let want = "{\"title\":\"Pairing\",\"messages\":[{\"role\":\"person\",\"text\":\"Pair by code\"},{\"role\":\"agent\",\"text\":\"" + long + "\"}]}"
   if got != want { panic("payload: " + got.slice(0, 300)) }
+  let with_email = suggest_chat_payload("Pairing", said, email="  lin@example.com ")
+  let want_email = "{\"title\":\"Pairing\",\"messages\":[{\"role\":\"person\",\"text\":\"Pair by code\"},{\"role\":\"agent\",\"text\":\"" + long + "\"}],\"email\":\"lin@example.com\"}"
+  if with_email != want_email { panic("email payload: " + with_email.slice(0, 300)) }
+  let pref_json = suggest_pref_reply(true, false)
+  if pref_json != "{\"available\":true,\"enabled\":false}" { panic("pref reply: " + pref_json) }
+}
+
+test "garden prompt preference path and body encode email cleanly" {
+  if host_upkeep::garden_prompt_pref_path("") != "/api/v1/prompts/preference" { panic("empty pref path") }
+  if host_upkeep::garden_prompt_pref_path("  lin@example.com ") != "/api/v1/prompts/preference?email=lin%40example.com" {
+    panic("encoded pref path: " + host_upkeep::garden_prompt_pref_path("  lin@example.com "))
+  }
+  if host_upkeep::garden_prompt_pref_body(false, "  lin@example.com ") != "{\"enabled\":false,\"email\":\"lin@example.com\"}" {
+    panic("pref body: " + host_upkeep::garden_prompt_pref_body(false, "  lin@example.com "))
+  }
+  if host_upkeep::garden_prompt_pref_body(true, "") != "{\"enabled\":true}" {
+    panic("pref body empty email")
+  }
 }

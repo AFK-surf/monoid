@@ -61,3 +61,38 @@ test "group secret store: a file id put again replaces its bytes and moves to th
   match st.take_in_space("sp", "a") { Some(v) => debug_assert(v.to_string() == "33", "a's new bytes"); None => panic("a kept") }
   debug_assert(st.total_bytes == 8 && st.values.length() == 1, "taken")
 }
+
+test "group state: what is kept under a connect's id is read on from only by the member it is of" {
+  let cfg_of = fn(group : String) -> LiveConnectConfig {
+    match base_codec::json_parse("{\"connects\":[{\"id\":\"g1\",\"kind\":\"group\",\"group\":{" + group + "}}]}") {
+      Ok(j) => connects_of_config(j)[0]
+      Err(e) => panic(e)
+    }
+  }
+  let bound = group_code_hash("AAAA-BBBB-CCCC-DDDD")
+  // (its config's group as it was let in, whether what was kept stays)
+  let cases = [
+    ("a new connect with the id of one removed", "\"code\":\"AAAA-BBBB-CCCC-DDDD\"", false),
+    ("the same member again", "\"bound\":\"" + bound + "\",\"memberId\":\"m_new\"", true),
+    ("the same member with a new code", "\"code\":\"AAAA-BBBB-CCCC-DDDD\",\"memberId\":\"m_new\"", true),
+    ("one let in before, its member not kept", "\"bound\":\"" + bound + "\"", true),
+    ("another member", "\"bound\":\"" + bound + "\",\"memberId\":\"m_old\"", false),
+  ]
+  for c in cases {
+    let (what, group, stays) = c
+    let dir = make_temp_dir("group_let_in")
+    let path = dir + "/group-threads.json"
+    let before = GroupThreadsStore::load(path)
+    before.took("g1", "s_1", 7L, stream=Some("s_1"))
+    before.said("g1", "s_1", 3L, "ev-old")
+    before.took("g2", "s_1", 9L)
+    let cfg = cfg_of(group)
+    let st = GroupWorkerState::new(dir, cfg, "ws1", Bytes::new(32), "dev-bot", Mutex::new(0))
+    st.let_in(cfg, "m_new", "Bot")
+    debug_assert(st.joined && st.bot_user_id == "m_new" && st.bot_name == "Bot", what + ": let in")
+    debug_assert(st.cursor("s_1") == (if stays { 7L } else { 0L }), what + ": where it reads on from")
+    let disk = GroupThreadsStore::load(path)
+    debug_assert(disk.space("g1", "s_1").is_some() == stays, what + ": on the disk")
+    debug_assert(disk.space("g2", "s_1").is_some(), what + ": another connect's stay")
+  }
+}

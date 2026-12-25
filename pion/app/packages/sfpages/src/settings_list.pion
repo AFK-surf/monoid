@@ -197,9 +197,9 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   let mut connects_count = 0
   match connects {
     Some(cv) => {
-      connects_count = cv.items.length()
-      for x in cv.items {
-        if x.connect is Some(c) && c.presence == "error" {
+      connects_count = cv.items.items.length()
+      for x in cv.items.items {
+        if x.connect.presence == "error" {
           failing += 1
         }
       }
@@ -620,8 +620,14 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
   match row.key {
     "me" =>
     [("devices", sf::t("web-pages.settings.account.sessions"), .Me, "登录设备 会话 session device"), ("sign-out", sf::t("android-settings.me.signOutOnly"), .Me, "登出 切换账号 logout sign out"), ("delete-account", sf::t("android-settings.me.delete"), .Me, "删除账号 销户 delete account")]
-    "workspace" =>
-    [("name", sf::t("android-settings.workspace.name"), .Workspace, "工作区名称 重命名 图标 emoji rename icon"), ("members", sf::t("android-settings.members.title"), .Workspace, "成员 邀请 角色 添加成员 移除 member invite role owner admin"), ("relays", sf::t("android-settings.ways.title"), .Workspace, "中继 转发 网络 节点 relay iroh mesh")]
+    "workspace" => {
+      let a = [("name", sf::t("android-settings.workspace.name"), .Workspace, "工作区名称 重命名 图标 emoji rename icon"), ("members", sf::t("android-settings.members.title"), .Workspace, "成员 邀请 角色 添加成员 移除 member invite role owner admin"), ("relays", sf::t("android-settings.ways.title"), .Workspace, "中继 转发 网络 节点 relay iroh mesh")]
+      if settings::text(settings::field(settings::workspace_view(core, here).value, "garden"), "tenant_slug") != "" {
+        // non-ui: settings search keywords
+        a.push(("replySuggest", sf::t("web-pages.settings.garden.replySuggest.title"), .Workspace, "回复建议 推荐回复 下一步 建议 reply suggest suggestion garden"))
+      }
+      a
+    }
     "security" => {
       let lock = (core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value
       if settings::flag(lock, "locked") {
@@ -679,11 +685,10 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       let a : Array[(String, String, settings::Route, String)] = []
       match sfbase::connects_view_of((core.topic)("connects", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(here.workspace)), ("mine", codec::Json::False)]; collections::ordered_map_from_array(pairs) })).get().value) {
         Some(cv) => {
-          for x in cv.items {
-            if x.connect is Some(c) {
-              if x.station != "" && c.id != "" && c.name != "" {
-                a.push(("cn/" + x.station + "/" + c.id, c.name, .Connect(x.station, c.id), c.kind + " 连接 机器人 connect bot"))
-              }
+          for x in cv.items.items {
+            let c = x.connect
+            if x.station != "" && c.id != "" && c.name != "" {
+              a.push(("cn/" + x.station + "/" + c.id, c.name, .Connect(x.station, c.id), c.kind + " 连接 机器人 connect bot"))
             }
           }
         }

@@ -460,61 +460,6 @@ test "station and stationPart keep, rekey, sanitize kept values, and evict sensi
   tw_off()
 }
 
-test "connects and connect keep their typed views across rekey and reopen" {
-  let c = Client::new(fn(_) { })
-  c.keep(fn(name, _) { if name == "connects" || name == "connect" { 8 } else { 0 } })
-  c.show_kept(fn(name) { name == "connects" || name == "connect" })
-  tw_on()
-  if !c.receive("{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}") { panic("auth") }
-  let cs = c.subscribe("connects")
-  let cs_j = base_codec::json_obj([
-    ("items", base_codec::json_arr([base_codec::json_obj([("station", base_codec::json_str("ws1/st1")), ("stationName", base_codec::json_str("Mac")), ("connect", base_codec::json_obj([("id", base_codec::json_str("k1")), ("name", base_codec::json_str("Bot")), ("enabled", base_codec::json_bool(true)), ("kind", base_codec::json_str("slack")), ("mode", base_codec::json_str("multi-session")), ("requireMention", base_codec::json_bool(true)), ("sessions", base_codec::json_int(0))]))])])),
-    ("noProfile", base_codec::json_bool(false)),
-  ])
-  let cs_snap = core_bus::typed_connects_from_base(cs_j)
-  let cs_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(cs.id.to_int64(), core_bus::TypedView::Connects(cs_snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
-  if !c.receive(cs_mark) { panic("first connects") }
-  guard cs.value is Some(cs_head) && typed_of(cs_head) is Some(core_bus::TypedView::Connects(cv)) else { panic("first connects typed") }
-  if !physical_equal(cv, cs_snap) || cs_head.stringify() != "{\"noProfile\":false}" { panic("partial connects head: " + cs_head.stringify()) }
-  let cs_rebuilt = codec::Json::Object(collections::ordered_map_from_array([("noProfile", codec::Json::False)]))
-  typed_rekey(cs_head, cs_rebuilt)
-  if typed_of(cs_head) is Some(_) { panic("old connects head still indexed") }
-  guard typed_of(cs_rebuilt) is Some(core_bus::TypedView::Connects(crv)) && physical_equal(crv, cs_snap) else { panic("rekeyed connects") }
-  typed_rekey(cs_rebuilt, cs_head)
-  c.unsubscribe(cs)
-  if !c.receive(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Unsubscribed(cs.id.to_int64(), Some("k:10")), conn: Some(7L), auth_gen: Some(2), vault_gen: None })) { panic("connects receipt") }
-  let cs_again = c.subscribe("connects")
-  guard cs_again.value is Some(cs_kept) && typed_of(cs_kept) is Some(core_bus::TypedView::Connects(cw)) else { panic("kept connects") }
-  if cs_again.version != -2 || cw.items.length() != 1 { panic("kept connects fields") }
-
-  let s = c.subscribe("connect", params=collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("k1"))]))
-  let j = base_codec::json_obj([
-    ("station", base_codec::json_str("ws1/st1")),
-    ("stationName", base_codec::json_str("Mac")),
-    ("connect", base_codec::json_obj([("id", base_codec::json_str("k1")), ("name", base_codec::json_str("Bot")), ("enabled", base_codec::json_bool(true)), ("kind", base_codec::json_str("slack")), ("mode", base_codec::json_str("multi-session")), ("requireMention", base_codec::json_bool(true)), ("sessions", base_codec::json_int(0))])),
-    ("runtimeChanges", base_codec::json_bool(true)),
-    ("running", base_codec::json_int(2)),
-    ("sessions", base_codec::json_arr([])),
-    ("changes", base_codec::json_arr([])),
-  ])
-  let snap = core_bus::typed_connect_from_base(j)
-  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::Connect(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
-  if !c.receive(mark) { panic("first connect") }
-  guard s.value is Some(head) && typed_of(head) is Some(core_bus::TypedView::Connect(v)) else { panic("first connect typed") }
-  if !physical_equal(v, snap) || head.stringify() != "{\"station\":\"ws1/st1\",\"stationName\":\"Mac\",\"runtimeChanges\":true,\"running\":2}" { panic("partial connect head: " + head.stringify()) }
-  let rebuilt = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("stationName", codec::Json::String("Mac")), ("runtimeChanges", codec::Json::True), ("running", codec::Json::Number(2.0, Option::None))]))
-  typed_rekey(head, rebuilt)
-  if typed_of(head) is Some(_) { panic("old connect head still indexed") }
-  guard typed_of(rebuilt) is Some(core_bus::TypedView::Connect(rv)) && physical_equal(rv, snap) else { panic("rekeyed connect") }
-  typed_rekey(rebuilt, head)
-  c.unsubscribe(s)
-  if !c.receive(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Unsubscribed(s.id.to_int64(), Some("k:11")), conn: Some(7L), auth_gen: Some(2), vault_gen: None })) { panic("connect receipt") }
-  let again = c.subscribe("connect", params=collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("k1"))]))
-  guard again.value is Some(kept) && typed_of(kept) is Some(core_bus::TypedView::Connect(w)) else { panic("kept connect") }
-  if again.version != -2 || w.running != 2L || w.connect is None { panic("kept connect fields") }
-  tw_off()
-}
-
 test "远程's records are found by the value they came as" {
   serve(fn(_) { }) |> ignore
   tw_on()

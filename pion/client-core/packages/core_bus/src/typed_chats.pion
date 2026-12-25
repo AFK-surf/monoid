@@ -942,8 +942,8 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::ChatSearch(x), TypedView::ChatSearch(y)) => typed_chat_search_same(x, y)
     (TypedView::Changelog(x), TypedView::Changelog(y)) => typed_changelog_same(x, y)
     (TypedView::ConnectCandidates(x), TypedView::ConnectCandidates(y)) => x == y
-    (TypedView::Connects(x), TypedView::Connects(y)) => typed_connects_same(x, y)
-    (TypedView::Connect(x), TypedView::Connect(y)) => typed_connect_same(x, y)
+    (TypedView::Connects(x), TypedView::Connects(y)) => x == y
+    (TypedView::Connect(x), TypedView::Connect(y)) => x == y
     (TypedView::Station(x), TypedView::Station(y)) => typed_station_same(x, y)
     (TypedView::StationPart(x), TypedView::StationPart(y)) => typed_station_part_same(x, y)
     _ => false

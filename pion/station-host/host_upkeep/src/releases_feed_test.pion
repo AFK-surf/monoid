@@ -45,12 +45,12 @@ test "a feed answered 404 says its status and no cause" (w : World) {
   debug_assert(lfd >= 0, "listen")
   let port = tcp_local_port(w, lfd)
   scope(w, fn(s) {
-    spawn(s, fn(w2 : World) -> Unit {
-      let cfd = tcp_accept(w2, lfd)
+    spawn(s, fn() -> Unit {
+      let cfd = tcp_accept(w, lfd)
       if cfd >= 0 {
-        let _ = tcp_read(w2, cfd, 4096)
-        let _ = tcp_write(w2, cfd, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-        let _ = tcp_close(w2, cfd)
+        let _ = tcp_read(w, cfd, 4096)
+        let _ = tcp_write(w, cfd, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        let _ = tcp_close(w, cfd)
       }
     })
     let (code, fields) = feed_failure(w, "127.0.0.1:" + port.to_string(), 15000)

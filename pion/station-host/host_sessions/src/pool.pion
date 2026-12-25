@@ -195,6 +195,8 @@ enum Job {
   StationSaysOut(ConnectPostJob, Int64, PendingStationSaidTs, Option[String], Int64)
   // A platform user's email asked of the connect's own platform (starter_email.pion).
   StarterEmail(StarterEmailJob)
+  // Whose the chats kept here are on their platforms, looked for in the store (identity_looks.pion).
+  PlatformUsers(PlatformUsersJob)
   ConnectFetch(ConnectFetchJob)
   MoveAsked(MemberMove)
   // A member's share of a chat with other workspaces, or a host they take chats from (xshare_pages.pion).
@@ -222,6 +224,8 @@ enum Job {
   Infer(InferJob)
   // What a member may say next, asked of the workspace's Garden (member_suggest.pion).
   Suggest(SuggestJob)
+  // Read or update a member's prompt suggestion opt-out in Garden (member_suggest.pion).
+  SuggestPref(SuggestPrefJob)
   // The one-step tidy's folder plan asked of a model (projects_organize_job.pion).
   Organize(OrganizeJob)
   McpList(McpListJob)
@@ -490,7 +494,7 @@ struct WaitPool {
 }
 
 // `threads` taking at most `most` calls at once (those past `threads` wait for one of them).
-fn WaitPool::new(threads : Int, most : Int, name~ : String = "wait_pool", assets~ : String = "", on_empty_done : Option[host_runtime::BoundedChan[String]] = None, forwards~ : PeerForwards = PeerForwards::new(), leaving~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> WaitPool { WaitPool::{name:name,queue:Channel::new(0),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),archive:Mutex::new(ArchiveProgress::{scan:None,step:None,cleared_after:None,cleared_age:0L,cleared_gen:0,cleared_reconciled_ms:-1L}),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),leaving:leaving,reads:IndexStop::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),forwards:forwards,tool_asks:ToolAsks::new(),pending_press:PendingSlackPress::new(),wake_on_free:Mutex::new(WakeFlag::{armed:false}),lazy:Mutex::new(WaitLazyState::{spawned:0,queued:0,in_flight:0,stopped:false,idle_exit_ms:30000L,spawner:None,spawn_slot:-1})} }
+fn WaitPool::new(threads : Int, most : Int, name~ : String = "wait_pool", assets~ : String = "", on_empty_done : Option[host_runtime::BoundedChan[String]] = None, forwards~ : PeerForwards = PeerForwards::new(), leaving~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> WaitPool { WaitPool::{name:name,queue:Channel::new(0),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),archive:Mutex::new(ArchiveProgress::{scan:None,step:None,cleared_after:None,cleared_age:0L,cleared_gen:0,cleared_reconciled_ms:-1L,moved:None}),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),leaving:leaving,reads:IndexStop::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),forwards:forwards,tool_asks:ToolAsks::new(),pending_press:PendingSlackPress::new(),wake_on_free:Mutex::new(WakeFlag::{armed:false}),lazy:Mutex::new(WaitLazyState::{spawned:0,queued:0,in_flight:0,stopped:false,idle_exit_ms:30000L,spawner:None,spawn_slot:-1})} }
 
 fn WaitPool::spawned_count(self : WaitPool) -> Int {
   self.lazy.with_lock(fn(st) { st.spawned })
@@ -527,6 +531,7 @@ fn WaitPool::try_submit_archive(self : WaitPool, owner : TurnOwner, now : Int64,
     stop: host_runtime::CancelToken::any(owner.stop, self.stop_tok),
     data: owner.data, box: owner.box, rooms: owner.rooms, now, age,
     inflight: self.empty_inflight, finished: self.empty_finished, progress: self.archive, on_done: self.on_empty_done,
+    coming: match owner.moves { Some(h) => Some(h.shown.coming); None => None },
   }
   if self.submit(Job::EmptyWorkspace(job)) { return true }
   self.empty_inflight.store(0)
@@ -614,6 +619,7 @@ fn WaitPool::run_worker(
       Some(ConnectPost(job)) => run_connect_post_job(w, job, forwards=Some(forwards))
       Some(StationSaysOut(job, notice_n, pending, expected_ts, slack_ticket_id)) => run_station_says_out(w, job, notice_n, pending, expected_ts=expected_ts, ticket_id=slack_ticket_id, forwards=Some(forwards))
       Some(StarterEmail(job)) => run_starter_email_job(w, job)
+      Some(PlatformUsers(job)) => job.run(w, reads)
       Some(ConnectFetch(job)) => run_connect_fetch_job(w, job)
       Some(MoveAsked(job)) => job.run(leaving)
       Some(XshareAsked(x, page, ask)) => { let (status, body) = x.page(page, stop=leaving); ask.answer(status, "application/json", body) }
@@ -643,6 +649,7 @@ fn WaitPool::run_worker(
       Some(BoardCarried(job)) => job.run()
       Some(Infer(job)) => job.run(w)
       Some(Suggest(job)) => job.run(w, stop_tok, reads)
+      Some(SuggestPref(job)) => job.run(w, stop_tok)
       Some(Organize(job)) => job.run(w)
       Some(McpList(job)) => job.run(w)
       Some(McpCall(job)) => job.run(w, stop_tok)
@@ -880,6 +887,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     ConnectApi(j) => answer(j.rid, Err("station stopping"), j.done)
     ConnectPost(j) => answer(j.rid, Err("station stopping"), j.done)
     StationSaysOut(job, _, _, _, slack_ticket_id) => if slack_ticket_id > 0L { slack_post_ticket_cancel(slack_post_key_of(job), slack_ticket_id) }
+    PlatformUsers(_) => ()
     StarterEmail(j) => remote_meta_finish_inflight(j.data, j.connect, "userEmail", j.user, j.gen, false, None)
     ConnectFetch(j) => answer(j.rid, Err("station stopping"), j.done)
     MoveAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
@@ -910,6 +918,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     BoardCarried(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     Infer(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     Suggest(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    SuggestPref(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     Organize(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     McpList(j) => answer(j.rid, Err("station stopping"), j.done)
     McpCall(j) => answer(j.rid, Err("station stopping"), j.done)

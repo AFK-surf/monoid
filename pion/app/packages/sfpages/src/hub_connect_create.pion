@@ -492,7 +492,7 @@ fn hub_run_model_node(v : view::View, d : HubDraft) -> Unit {
 }
 
 /// How its conversations become sessions, in its platform's words (the core's ModeWords, `present.ts` `modeWords`).
-fn hub_mode_words(platform : String) -> Option[codec::Json] {
+fn hub_mode_words(platform : String) -> core_bus::TypedModeWords {
   let feishu = platform == "feishu"
   let way = fn(m : String) {
     let (label, description) = match (feishu, m) {
@@ -502,13 +502,13 @@ fn hub_mode_words(platform : String) -> Option[codec::Json] {
       (false, "multi") => ("web-main.mode.multi.label", "web-main.mode.multi.description")
       _ => ("web-main.mode.single.label", "web-main.mode.single.description")
     }
-    settings::obj([("label", settings::str(sf::t(label))), ("description", settings::str(sf::t(description)))])
+    core_bus::TypedModeWord::{ label: sf::t(label), description: sf::t(description) }
   }
-  let fields = [("multi", way("multi")), ("single", way("single"))]
-  if feishu { fields.push(("threads", way("threads"))) }
-  fields.push(("mentionOn", settings::str(sf::t(if feishu { "web-pages.connect.mentionOn.feishu" } else { "web-pages.connect.mentionOn" }))))
-  fields.push(("mentionOff", settings::str(sf::t(if feishu { "web-pages.connect.mentionOff.feishu" } else { "web-pages.connect.mentionOff" }))))
-  Some(settings::obj(fields))
+  core_bus::TypedModeWords::{
+    multi: way("multi"), threads: if feishu { Some(way("threads")) } else { Option::None }, single: way("single"),
+    mention_on: sf::t(if feishu { "web-pages.connect.mentionOn.feishu" } else { "web-pages.connect.mentionOn" }),
+    mention_off: sf::t(if feishu { "web-pages.connect.mentionOff.feishu" } else { "web-pages.connect.mentionOff" }),
+  }
 }
 
 fn hub_run_body(d : HubDraft) -> (view::View, () -> Unit) -> Unit {
@@ -516,7 +516,7 @@ fn hub_run_body(d : HubDraft) -> (view::View, () -> Unit) -> Unit {
     hub_route_node(b, d.core, fn() { d.here }, d.auto, d.route)
     hub_run_model_node(b, d)
     sf::field_node(b, fn() { sf::t("web-pages.connect.mode") }, fn(m) {
-      mode_choices_node(m, fn() { sfbase::mode_words_from_json(hub_mode_words(d.platform)) }, fn() { d.mode.get() }, fn(n) { d.mode.set(n) })
+      mode_choices_node(m, fn() { Some(hub_mode_words(d.platform)) }, fn() { d.mode.get() }, fn(n) { d.mode.set(n) })
     }, loc="src/sfpages/hub_connect_create.pion@stillfail")
   })
 }

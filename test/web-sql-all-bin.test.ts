@@ -273,3 +273,43 @@ test("statements are kept once with their fingerprint, and writes naming entry m
   assert.ok(stats && stats.writes >= 0 && stats.misses >= 0);
   sql.close();
 });
+
+test("WasmSql enables QPSG so cached statements do not reprepare across clear_bindings", () => {
+  const qpsg = sqlite3.capi.SQLITE_DBCONFIG_ENABLE_QPSG ?? 1007;
+  const reprepare = sqlite3.capi.SQLITE_STMTSTATUS_REPREPARE ?? 5;
+  const out = sqlite3.wasm.alloc(4);
+  try {
+    const bareDb = new sqlite3.oo1.DB(":memory:");
+    try {
+      assert.ok(bareDb.pointer !== undefined);
+      assert.equal(sqlite3.capi.sqlite3_db_config(bareDb.pointer, qpsg, -1, out), 0);
+      assert.equal(sqlite3.wasm.heap32()[out >> 2], 0, "default DB has QPSG off");
+    } finally {
+      bareDb.close();
+    }
+    const rawDb = new sqlite3.oo1.DB(":memory:");
+    const sql = new WasmSql(rawDb as unknown as WasmDb, capi, new SqlMeter());
+    try {
+      assert.ok(rawDb.pointer !== undefined);
+      assert.equal(sqlite3.capi.sqlite3_db_config(rawDb.pointer, qpsg, -1, out), 0);
+      assert.equal(sqlite3.wasm.heap32()[out >> 2], 1, "WasmSql turns QPSG on");
+      sql.exec("CREATE TABLE chat(station TEXT, archived INT, id TEXT, json TEXT, PRIMARY KEY(station, archived, id)); INSERT INTO chat VALUES ('ws/a', 0, 'c-1', '{}');");
+      const stmt = rawDb.prepare("SELECT json FROM chat WHERE station=? AND archived=0 AND id=?");
+      try {
+        for (const id of ["c-1", "absent", "c-1", "absent", "c-1"]) {
+          stmt.bind(["ws/a", id]);
+          while (stmt.step()) {}
+          stmt.reset(true);
+        }
+        assert.ok(stmt.pointer !== undefined);
+        assert.equal(sqlite3.capi.sqlite3_stmt_status(stmt.pointer, reprepare, 0), 0, "QPSG keeps REPREPARE at 0 across reset(true)");
+      } finally {
+        stmt.finalize();
+      }
+    } finally {
+      sql.close();
+    }
+  } finally {
+    sqlite3.wasm.dealloc(out);
+  }
+});

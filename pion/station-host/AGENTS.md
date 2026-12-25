@@ -147,9 +147,9 @@ Rules only: a file's Node source is its head comment's to say.
   calling thread. Web PKI uses Mozilla's roots plus `SSL_CERT_FILE` (else `NODE_EXTRA_CA_CERTS`); randomness is
   the system's (`hn_random`). `scripts/build.sh` refuses a binary needing anything but the C library (glibc 2.28 at
   most), Apple's or Windows' own DLLs.
-- Runtimes are installed, updated and removed as they were installed (POSIX and Windows PATH rules, npm's registry);
-  with no npm, a station-owned Node (`updates_own_node.pion`) is unpacked under `<data>/node/<dist>` only once its
-  `SHASUMS256.txt` verifies.
+- Runtimes are installed, updated and removed the way they came (PATH rules, registry), npm's beside the old, then
+  swapped (`updates_side_install.pion`); with no npm, the station's Node (`updates_own_node.pion`) unpacks to
+  `<data>/node/<dist>` once its `SHASUMS256.txt` verifies.
 - Start background threads only after main sets its signals (`host_signal_fd`), so they inherit its mask and a stop
   ends 0.
 - On Windows a package's C calls go through its native files (`_WIN32` halves), never a POSIX function Pion declares

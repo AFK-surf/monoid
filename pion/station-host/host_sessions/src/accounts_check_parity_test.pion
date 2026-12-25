@@ -307,6 +307,14 @@ test "parity(accounts-config): profile_view strips legacy machine tags via strip
   debug_assert(field(v2, "name") == "Claude Code", "machine=true strips Local prefix in profile_view")
   let v3 = view_of("{\"id\":\"m3\",\"name\":\"a@x.com（本机）\",\"runtime\":\"claude\",\"home\":\"homes/m3\",\"machine\":false,\"access\":{\"kind\":\"subscription\"}}")
   debug_assert(field(v3, "name") == "a@x.com（本机）", "machine=false preserves （本机） in profile_view")
+  // (`shareable` says what a share is refused for: one it would refuse is never said shareable)
+  let shareable = fn(raw : String) -> Bool { prop(view_of(raw), "shareable") is Bool(true) }
+  debug_assert(shareable("{\"id\":\"c\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}"), "a subscription is shared")
+  for raw in [
+    "{\"id\":\"k\",\"runtime\":\"kiro\",\"access\":{\"kind\":\"subscription\"}}",
+    "{\"id\":\"g\",\"runtime\":\"claude\",\"access\":{\"kind\":\"service\",\"service\":\"colab\"}}",
+    "{\"id\":\"m\",\"runtime\":\"claude\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"kimi-code\",\"login\":true}}",
+  ] { debug_assert(!shareable(raw), "not shared: " + raw) }
 }
 
 test "parity(accounts-check): Kimi OAuth needs login only for rejected credentials" {
