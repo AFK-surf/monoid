@@ -139,3 +139,90 @@ test("moving all is confirmed by its card's option id, or (a card from before id
     setStationLang(before);
   }
 });
+
+test("single module accounts move and back require owner/admin confirmation card, refuse remote move.tool, and record caller by on cross-station move.tool", async () => {
+  const moved: string[] = [];
+  const backed: string[] = [];
+  let acctState: ItemState = { state: "here" };
+  const accounts = fake("accounts", [], [{ id: "own:claude@A", label: "Claude Work", needs: [] }]);
+  accounts.state = () => acctState;
+  accounts.move = async (item) => {
+    moved.push(`move accounts/${item.id}`);
+    acctState = { state: "there" };
+  };
+  const origBack = accounts.back.bind(accounts);
+  accounts.back = async (item, from, opts) => {
+    backed.push(`${item.id}:${from}`);
+    acctState = { state: "here" };
+    await origBack(item, from, opts);
+  };
+  let chatState: ItemState = { state: "here" };
+  const chats = fake("chats", [], [{ id: "chat:c-1", label: "a chat", needs: [] }]);
+  chats.state = () => chatState;
+  chats.move = async (item) => {
+    moved.push(`move chats/${item.id}`);
+    chatState = { state: "there" };
+  };
+  chats.back = async () => {
+    chatState = { state: "here" };
+  };
+  const data = mkdtempSync(join(process.env.STILLFAIL_TEST_TMP ?? tmpdir(), "move-acct-card-"));
+  const scheduler = new Scheduler({ data, modules: [accounts, chats] });
+  const posted: { thread: number; ts: string; title: string; card: any }[] = [];
+  const told: string[] = [];
+  const forwarded: { station: string; request: any }[] = [];
+  const asks = new MoveAsks({
+    data, scheduler, here: () => "A", wsOf: () => "ws", roster: () => [{ id: "A", name: "A" }, { id: "B", name: "B" }],
+    cards: { post: async (_s: string, title: string, card: unknown) => (posted.push({ thread: 1, ts: String(posted.length + 1), title, card }), { thread: 1, ts: String(posted.length) }) },
+    notify: (_s: string, t: string) => void told.push(t),
+    ask: async (station: string, request: any) => (forwarded.push({ station, request }), { ok: true }),
+  } as never);
+
+  // Local move of module "accounts" posts a confirmation card and moves nothing until confirmed.
+  const askMove = await asks.toolIn("ws", "chat:c-1", { action: "move", to: "B", module: "accounts", item: "own:claude@A" });
+  assert.equal(askMove.card, "posted");
+  assert.deepEqual(moved, []);
+  const p1 = posted.at(-1)!;
+  assert.match(p1.title, /Claude Work/);
+  assert.equal(asks.may({ role: "member", workspace: "ws", email: "m@x" }, p1.card, { thread: p1.thread, n: 1, ts: p1.ts }) !== null, true);
+  assert.equal(asks.may({ role: "owner", workspace: "ws", email: "o@x" }, p1.card, { thread: p1.thread, n: 1, ts: p1.ts }), null);
+  asks.chosen({ email: "o@x" }, p1.card, "Not now", { thread: p1.thread, n: 1, ts: p1.ts }, "decline");
+  assert.deepEqual(moved, []);
+  assert.match(told.at(-1)!, /nothing was moved/);
+
+  // Re-ask and confirm: executes move and records viewer email as `by`.
+  await asks.toolIn("ws", "chat:c-1", { action: "move", to: "B", module: "accounts", item: "own:claude@A" });
+  const p2 = posted.at(-1)!;
+  asks.chosen({ email: "o@x" }, p2.card, "Move account", { thread: p2.thread, n: 2, ts: p2.ts }, "confirm");
+  await asks.settle();
+  assert.deepEqual(moved, ["move accounts/own:claude@A"]);
+  assert.equal(scheduler.last("ws")?.by, "o@x");
+
+  // Back of module "accounts" also requires confirmation card.
+  const askBack = await asks.toolIn("ws", "chat:c-1", { action: "back", to: "B", module: "accounts", item: "own:claude@A" });
+  assert.equal(askBack.card, "posted");
+  assert.deepEqual(backed, []);
+  const p3 = posted.at(-1)!;
+  asks.chosen({ email: "a@x" }, p3.card, "Move account back", { thread: p3.thread, n: 3, ts: p3.ts }, "confirm");
+  await asks.settle();
+  assert.deepEqual(backed, ["own:claude@A:B"]);
+  assert.equal(scheduler.last("ws")?.by, "a@x");
+
+  // Back of module "accounts" with all: true cannot bypass the confirmation card.
+  await assert.rejects(() => asks.toolIn("ws", "chat:c-1", { action: "back", to: "B", module: "accounts", all: true }), /name the account item/);
+
+  // Remote move.tool refuses module "accounts" for both move and back, both outgoing and incoming.
+  await assert.rejects(() => asks.tool("chat:c-1", { station: "B", action: "move", to: "A", module: "accounts", item: "own:claude@A" }), /confirmed on a card/);
+  await assert.rejects(() => asks.tool("chat:c-1", { station: "B", action: "back", to: "A", module: "accounts", item: "own:claude@A" }), /confirmed on a card/);
+  const peerId = "b".repeat(64);
+  await assert.rejects(() => asks.answer(peerId, "ws", { args: { action: "move", to: "B", module: "accounts", item: "own:claude@A" } }), /confirmed on a card/);
+  await assert.rejects(() => asks.answer(peerId, "ws", { args: { action: "back", to: "B", module: "accounts", item: "own:claude@A" } }), /confirmed on a card/);
+
+  // Remote move.tool forwards `by` and records `<peer12>:<caller>` (or `<peer12>` when omitted) as `last.json` `by`.
+  await asks.tool("chat:c-1", { station: "B", action: "status", to: "A" });
+  assert.equal(forwarded.at(-1)?.request.by, "chat:c-1");
+  await asks.answer(peerId, "ws", { by: "chat:remote-9", args: { action: "move", to: "B", module: "chats", item: "chat:c-1" } });
+  assert.equal(scheduler.last("ws")?.by, `${peerId.slice(0, 12)}:chat:remote-9`);
+  await asks.answer(peerId, "ws", { args: { action: "back", to: "B", module: "chats", item: "chat:c-1" } });
+  assert.equal(scheduler.last("ws")?.by, peerId.slice(0, 12));
+});

@@ -3698,7 +3698,8 @@ export class Sharing {
   /// took it, the share is undone and the login here is as it was; the login here is let go of only once the other said
   /// it has it (its files written there before it answers), so it is never on neither station. `share`: the share it
   /// moved as.
-  async moveProfile(profileId: string, to: string, lang = stationLang(), shareFirst?: (share: string) => Promise<void>): Promise<{ id: string; share?: string }> {
+  /// `shareFirst` is kept for caller compatibility only: unshared accounts are never auto-shared when moved.
+  async moveProfile(profileId: string, to: string, lang = stationLang(), _shareFirst?: (share: string) => Promise<void>): Promise<{ id: string; share?: string }> {
     const t = (key: string, args?: Record<string, unknown>) => tr(lang, key, args);
     const p = this.profiles().find((x) => x.id === profileId);
     if (!p) throw new Said(code("station.share.moveUnknown"), lang);
@@ -3723,9 +3724,9 @@ export class Sharing {
     // (its account read while its login is here: the copy kept here is named by it after the login goes)
     const email = await this.emailOf(p);
     const me = this.me();
-    const sharing = !isObject(p.share) && shareFirst !== undefined && shareRefusal(p, this.services) === null && me !== null;
-    if (!isObject(p.share) && !sharing) return this.moveOwn(p, to, ws, credentials, t, lang);
-    const id = sharing ? newId() : (p.share.id as string);
+    const sharing = false;
+    if (!isObject(p.share)) return this.moveOwn(p, to, ws, credentials, t, lang);
+    const id = p.share.id as string;
     if (this.moving.has(id)) throw new Said(code("station.share.moving"), lang);
     // (one that follows the whitelist: the stations it makes now, said to the station it goes to with what it follows,
     // and to one from before as the list it is)
@@ -3743,14 +3744,6 @@ export class Sharing {
     let taken = false;
     let keeps = true;
     try {
-      if (sharing) {
-        await shareFirst!(id);
-        await this.deps.config.updateSoon((raw) => {
-          for (const x of raw.profiles ?? []) if (x.id === profileId) x.share = { id, allow };
-        });
-        made = true;
-        log.info("share", "a profile shared as it moves, with this station and the one it goes to only", { profile: profileId, to });
-      }
       const answer = await this.deps.ask(to, ws, { method: allowlistProfile(p) ? "share.takeModelPolicy" : "share.take", id, profileId, profile: { ...portable(p, true), access: p.access }, served: this.sharedIn(p), lang, email, credentials, allow, ...following, version: (was?.version ?? 0) + 1, quotaRevision: was?.quotaRevision ?? 0, resetKeys: was?.resetKeys ?? [] });
       taken = true;
       if (typeof answer?.id === "string") there = answer.id;
@@ -3795,31 +3788,29 @@ export class Sharing {
     return { id: there, share: id };
   }
 
-  /// Profile `profileId` lent to station `to` for a move's sake, this station staying its host: shared with it (with this
-  /// station and `to` alone where it is not shared; `to` added where it is shared with stations it is not among), and
-  /// `to` told so directly, answered once it has its copy (`share.borrow`); refused in words where it does not answer,
-  /// what was changed here for it undone. What it changed, for `unlend` to undo.
+  /// Whether `profileId` is already shared by this station and already permits `to` (never enabling sharing or widening
+  /// `allow` / `allowAuto`).
+  canLendTo(profileId: string, to: string): boolean {
+    const p = this.profiles().find((x) => x.id === profileId);
+    if (!p || p.machine === true || !isObject(p.share) || p.share.borrowed === true || shareRefusal(p, this.services) !== null) return false;
+    if (p.share.allowAuto === true) return this.autoAllow(p.share.allow).includes(to);
+    return !Array.isArray(p.share.allow) || p.share.allow.includes(to);
+  }
+
+  /// Profile `profileId` lent to station `to` for a move's sake, this station staying its host. Only works when the
+  /// profile is already shared and already allows `to`: never enables sharing or widens `allow` / `allowAuto`.
   async lendTo(profileId: string, to: string): Promise<{ share: string; made: boolean; widened: boolean }> {
     const p = this.profiles().find((x) => x.id === profileId);
     if (!p) throw new Error(`unknown profile ${profileId}`);
     if (isObject(p.share) && p.share.borrowed === true) throw new Error("this profile is another station's");
     const me = this.me();
     if (me === null) throw new Error("this station is in no workspace");
-    let made = false;
-    let widened = false;
-    if (!isObject(p.share)) {
-      await this.shareProfile(profileId, true, [me, to], null, "a move");
-      made = true;
-    } else if (p.share.allowAuto === true) {
-      // (one that follows the whitelist and leaves `to` out: `to` let besides, the whitelist still followed)
-      if (!this.autoAllow(p.share.allow).includes(to)) {
-        await this.shareProfile(profileId, true, [...(Array.isArray(p.share.allow) ? p.share.allow : []), to], null, "a move", true);
-        widened = true;
-      }
-    } else if (Array.isArray(p.share.allow) && !p.share.allow.includes(to)) {
-      await this.shareProfile(profileId, true, [...p.share.allow, to], null, "a move");
-      widened = true;
-    }
+    const lang = stationLang();
+    if (!isObject(p.share)) throw new Said(code("station.move.why.accountNeedsShare"), lang);
+    const permitted = p.share.allowAuto === true ? this.autoAllow(p.share.allow) : Array.isArray(p.share.allow) ? p.share.allow : null;
+    if (permitted !== null && !permitted.includes(to)) throw new Said(code("station.move.why.accountNeedsShare"), lang);
+    const made = false;
+    const widened = false;
     const now = this.profiles().find((x) => x.id === profileId)!;
     const share = String(now.share.id);
     const allow = this.shares().get(share)?.allow ?? null;
