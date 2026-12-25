@@ -1990,6 +1990,7 @@ let words_keys : String =
 "android-settings.station.namePlaceholder\u{1e}" +
 "android-settings.station.orgBound\u{1e}" +
 "android-settings.station.otherWays\u{1e}" +
+"android-settings.station.otherWaysHeading\u{1e}" +
 "android-settings.station.otherWaysNote\u{1e}" +
 "android-settings.station.pairAbout\u{1e}" +
 "android-settings.station.pairAgain\u{1e}" +
@@ -2009,6 +2010,7 @@ let words_keys : String =
 "android-settings.station.pairUser\u{1e}" +
 "android-settings.station.pairWaiting\u{1e}" +
 "android-settings.station.pairWrong\u{1e}" +
+"android-settings.station.phoneDesktopRow\u{1e}" +
 "android-settings.station.phoneDesktopTip\u{1e}" +
 "android-settings.station.pictures\u{1e}" +
 "android-settings.station.protectSkip\u{1e}" +
@@ -4259,6 +4261,7 @@ let en_packed : String =
 "e.g. willow, cedar\u{1e}" +
 "Your organization binds this workspace's stations: ask its admins to add one in the organization's console\u{1e}" +
 "Unattended install\u{1e}" +
+"Other ways\u{1e}" +
 "A command that lasts 1 hour, for scripts\u{1e}" +
 "Hardware\u{1e}" +
 "Get a new code\u{1e}" +
@@ -4278,6 +4281,7 @@ let en_packed : String =
 "User\u{1e}" +
 "Waiting for the machine\u{1e}" +
 "The code entered on that machine is wrong. Check it here and enter it again\u{1e}" +
+"Add on desktop app\u{1e}" +
 "Or sign in on the Mac or Windows desktop app to add that computer in one click.\u{1e}" +
 "Picture\u{1e}" +
 "Skip\u{1e}" +
@@ -5652,7 +5656,7 @@ let en_packed : String =
 "Relays\u{1e}" +
 "Pick a station from another workspace\u{1e}" +
 "Pick a station from another workspace (tasks only)\u{1e}" +
-"Add one from another workspace\u{1e}" +
+"From another workspace\u{1e}" +
 "Add to this workspace\u{1e}" +
 "Join mode\u{1e}" +
 "Tasks only, no chats; you approve which chats can use it.\u{1e}" +
@@ -6516,6 +6520,7 @@ let ja_packed : String =
 "例：willow、cedar\u{1e}" +
 "このワークスペースの station は組織が管理しています。組織の管理者に管理コンソールでの追加を依頼してください\u{1e}" +
 "無人インストール\u{1e}" +
+"その他の方法\u{1e}" +
 "1 時間有効なコマンドを作成し、スクリプトで使えます\u{1e}" +
 "構成\u{1e}" +
 "新しいコードを取得\u{1e}" +
@@ -6535,6 +6540,7 @@ let ja_packed : String =
 "ユーザー\u{1e}" +
 "接続を待っています\u{1e}" +
 "そのマシンで入力されたコードが正しくありません。ここで確認して入力し直してください\u{1e}" +
+"デスクトップアプリでパソコンを追加\u{1e}" +
 "Mac または Windows のデスクトップアプリにサインインして、ワンクリックで追加することもできます。\u{1e}" +
 "画像\u{1e}" +
 "スキップ\u{1e}" +
@@ -8773,6 +8779,7 @@ let ko_packed : String =
 "예: willow, cedar\u{1e}" +
 "이 워크스페이스의 station은 조직이 관리합니다. 조직 관리자에게 관리 콘솔에서 추가해 달라고 요청하세요\u{1e}" +
 "무인 설치\u{1e}" +
+"다른 방법\u{1e}" +
 "1시간 동안 유효한 명령을 만들어 스크립트에 쓸 수 있습니다\u{1e}" +
 "사양\u{1e}" +
 "새 코드 받기\u{1e}" +
@@ -8792,6 +8799,7 @@ let ko_packed : String =
 "사용자\u{1e}" +
 "연결을 기다리는 중\u{1e}" +
 "해당 기기에 입력한 코드가 올바르지 않습니다. 여기서 확인하고 다시 입력하세요\u{1e}" +
+"데스크톱 앱에서 컴퓨터 추가\u{1e}" +
 "Mac 또는 Windows 데스크톱 앱에 로그인해 원클릭으로 추가할 수도 있습니다.\u{1e}" +
 "이미지\u{1e}" +
 "건너뛰기\u{1e}" +
@@ -11030,6 +11038,7 @@ let zh_packed : String =
 "例如机器名：willow、cedar\u{1e}" +
 "这个工作区的 station 由企业统一绑定，请联系企业管理员在企业后台添加\u{1e}" +
 "无人值守安装\u{1e}" +
+"其他方式\u{1e}" +
 "生成 1 小时有效的命令，可以写进脚本\u{1e}" +
 "配置\u{1e}" +
 "获取新的配对码\u{1e}" +
@@ -11049,6 +11058,7 @@ let zh_packed : String =
 "用户\u{1e}" +
 "等待连接\u{1e}" +
 "那台机器上输入的配对码不对，请对照这里重新输入\u{1e}" +
+"在桌面端一键添加电脑\u{1e}" +
 "也可以在 Mac 或 Windows 桌面端登录当前账号，一键添加那台电脑\u{1e}" +
 "图片\u{1e}" +
 "跳过\u{1e}" +
@@ -13287,6 +13297,7 @@ let zh_tw_packed : String =
 "例如機器名：willow、cedar\u{1e}" +
 "這個工作區的 station 由企業統一綁定，請聯絡企業管理員在企業後台新增\u{1e}" +
 "無人值守安裝\u{1e}" +
+"其他方式\u{1e}" +
 "產生 1 小時有效的命令，可以寫進腳本\u{1e}" +
 "配置\u{1e}" +
 "取得新的配對碼\u{1e}" +
@@ -13306,6 +13317,7 @@ let zh_tw_packed : String =
 "使用者\u{1e}" +
 "等待連線\u{1e}" +
 "那台機器上輸入的配對碼不對，請對照這裡重新輸入\u{1e}" +
+"在桌面端一鍵新增電腦\u{1e}" +
 "也可以在 Mac 或 Windows 桌面端登入目前帳號，一鍵加入那台電腦\u{1e}" +
 "圖片\u{1e}" +
 "跳過\u{1e}" +

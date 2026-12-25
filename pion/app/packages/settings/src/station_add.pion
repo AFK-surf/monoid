@@ -578,7 +578,79 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here, has_cl
       }, tone=if primary { .Primary } else { .Plain }, across=across, icon=if primary { "plus" } else { "" }, wrap=true, loc="src/sfapp/settings/station_add.pion@stillfail")
       |> ignore
     }
-    if here_addable || relay == 1 {
+    if has_cloud {
+      let pc = local_machine_pc()
+      let local_state = fn() { local_here_join_state(core, here) }
+      let local_joining = fn() {
+        match local_state().0 {
+          Some(st) => is_doing(core, ["station.join"], [("station", st), ("workspace", here.workspace)])
+          Option::None => false
+        }
+      }
+      let here_error = signals::signal("", same=fn(a, b) { a == b })
+      let alive = signals::ref_new(true)
+      col.owns(fn() { alive.v = false }) |> ignore
+      col.show(choosing, fn(h) {
+        h.width_share(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+        sf::section_heading_node(h, fn() { tr("android-settings.station.otherWaysHeading") }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        if here_addable {
+          h.show(fn() { local_state().1 }, fn(w) {
+            w.width_share(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail").padding(.Is((0.0, 0.0, 0.0, ui::Space::px(.S3))), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+            join_lock_hint_node(w, core, here, fn() { local_blocked_rows(core, here) }, fn() { }, bare=true, centered=false)
+          }, loc="src/sfapp/settings/station_add.pion@stillfail")
+          sf::group_node(h, fn(g) {
+            g.show(fn() { !local_state().1 }, fn(r) {
+              sf::link_row_node(r, fn() { tr(if pc { "web-pages.settings.thisPc.add" } else { "web-pages.settings.thisMac.add" }) }, fn() {
+                let join_addr = signals::untracked(fn() { local_state().0 })
+                press_add_here(core, here, join_addr, true, fn() { }, on_error=fn(msg) { if alive.v { here_error.set(msg) } })
+              }, lead=.LeadIcon("laptop"), chevron=false, busy=local_joining, trouble=fn() { here_error.get() }, said_role=view::Role::Button, loc="src/sfapp/settings/station_add.pion@stillfail")
+            }, loc="src/sfapp/settings/station_add.pion@stillfail")
+            sf::link_row_node(g, fn() { tr("android-settings.station.addOther") }, fn() {
+              flow.others.set(!flow.others.untracked())
+            }, lead=.LeadIcon("terminal"), folds=fn() { flow.others.get() }, said_role=view::Role::Button, loc="src/sfapp/settings/station_add.pion@stillfail")
+            g.show(now.offered, fn(r) {
+              sf::link_row_node(r, fn() { tr("web-pages.settings.stations.firstExisting") }, fn() {
+                open_add_station(core, here, [], existing=true)
+              }, lead=.LeadIcon("server"), chevron=true, said_role=view::Role::Button, loc="src/sfapp/settings/station_add.pion@stillfail")
+            }, loc="src/sfapp/settings/station_add.pion@stillfail")
+          }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        } else if relay == 1 {
+          sf::group_node(h, fn(g) {
+            g.show(now.offered, fn(r) {
+              sf::link_row_node(r, fn() { tr("web-pages.settings.stations.firstExisting") }, fn() {
+                open_add_station(core, here, [], existing=true)
+              }, lead=.LeadIcon("server"), chevron=true, said_role=view::Role::Button, loc="src/sfapp/settings/station_add.pion@stillfail")
+            }, loc="src/sfapp/settings/station_add.pion@stillfail")
+            sf::link_row_node(g, fn() { tr("android-settings.station.byCommand") }, fn() {
+              flow.others.set(!flow.others.untracked())
+            }, lead=.LeadIcon("terminal"), folds=fn() { flow.others.get() }, said_role=view::Role::Button, loc="src/sfapp/settings/station_add.pion@stillfail")
+            sf::link_row_node(g, fn() { tr("android-settings.station.phoneDesktopRow") }, fn() {
+              ui::clipboard_set_then(app_download_url(), fn(ok : Bool) { (core.say)(sf::t(if ok { "common.link.copied" } else { "common.copyFailed" })) })
+            }, lead=.LeadIcon("laptop"), note=fn() { op_host_of(app_download_url()) }, chevron=false, title_cut=false, tail=fn(t) {
+              sf::icon_node(t, "copy", 15.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+            }, said_role=view::Role::Button, loc="src/sfapp/settings/station_add.pion@stillfail")
+          }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        } else {
+          sf::group_node(h, fn(g) {
+            sf::link_row_node(g, fn() { tr("android-settings.station.addOwn") }, fn() {
+              flow.others.set(!flow.others.untracked())
+            }, lead=.LeadIcon("terminal"), folds=fn() { flow.others.get() }, said_role=view::Role::Button, loc="src/sfapp/settings/station_add.pion@stillfail")
+            g.show(now.offered, fn(r) {
+              sf::link_row_node(r, fn() { tr("web-pages.settings.stations.firstExisting") }, fn() {
+                open_add_station(core, here, [], existing=true)
+              }, lead=.LeadIcon("server"), chevron=true, said_role=view::Role::Button, loc="src/sfapp/settings/station_add.pion@stillfail")
+            }, loc="src/sfapp/settings/station_add.pion@stillfail")
+          }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        }
+      }, loc="src/sfapp/settings/station_add.pion@stillfail")
+      sf::fold_part_node(col, fn() { flow.others.get() || flow.made.get() is Some(_) || pair_met(core, here) }, fn(s) {
+        sf::style_node(s, fn() { steps_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        if !here_addable && relay == 2 {
+          relay_card_node(s, here, primary=false)
+        }
+        first_command_steps_node(s, core, here, flow)
+      }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    } else if here_addable || relay == 1 {
       let command = fn(p : view::View, primary : Bool) {
         sf::button_node(p, fn() { tr(if here_addable { "android-settings.station.addOther" } else { "android-settings.station.byCommand" }) }, fn() {
           flow.others.set(!flow.others.untracked())
@@ -589,7 +661,7 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here, has_cl
         sf::style_node(h, fn() { first_relay_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
         if here_addable {
           let quiet_alts = fn() { local_here_join_state(core, here).1 && join_lock_has_actions(core, here, local_blocked_rows(core, here)) }
-          add_this_machine_node(h, core, here, primary=!has_cloud)
+          add_this_machine_node(h, core, here, primary=true)
           h.pick(quiet_alts, fn(row, quiet) {
             if quiet {
               sf::style_node(row, fn() { ui::css("row w=Full gap=S4 justify=JCenter align=ACenter") }, loc="src/sfapp/settings/station_add.pion@stillfail")
@@ -615,8 +687,8 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here, has_cl
         } else {
           h.pick(now.offered, fn(actions, offered) {
             sf::style_node(actions, fn() { first_phone_actions() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-            if offered { reuse(actions, !has_cloud, true) }
-            command(actions, !has_cloud && !offered)
+            if offered { reuse(actions, true, true) }
+            command(actions, !offered)
           }, loc="src/sfapp/settings/station_add.pion@stillfail")
         }
       }, loc="src/sfapp/settings/station_add.pion@stillfail")
@@ -627,23 +699,6 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here, has_cl
       if !here_addable {
         col.show(choosing, fn(card) { phone_desktop_tip_node(card, core) }, loc="src/sfapp/settings/station_add.pion@stillfail")
       }
-    } else if has_cloud {
-      col.show(choosing, fn(row) {
-        sf::style_node(row, fn() { first_desktop_actions() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-        row.wraps(.Is(Some(8.0)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
-        sf::button_node(row, fn() { tr("android-settings.station.addOwn") }, fn() {
-          flow.others.set(!flow.others.untracked())
-        }, tone=.Plain, wrap=true, loc="src/sfapp/settings/station_add.pion@stillfail")
-        |> ignore
-        row.show(now.offered, fn(r) { reuse(r, false, false) }, loc="src/sfapp/settings/station_add.pion@stillfail")
-      }, loc="src/sfapp/settings/station_add.pion@stillfail")
-      sf::fold_part_node(col, fn() { flow.others.get() || flow.made.get() is Some(_) || pair_met(core, here) }, fn(s) {
-        sf::style_node(s, fn() { steps_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-        if relay == 2 {
-          relay_card_node(s, here, primary=false)
-        }
-        first_command_steps_node(s, core, here, flow)
-      }, loc="src/sfapp/settings/station_add.pion@stillfail")
     } else {
       if relay == 2 {
         relay_card_node(col, here)

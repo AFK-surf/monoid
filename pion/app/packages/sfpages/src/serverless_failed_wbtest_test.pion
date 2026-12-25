@@ -58,7 +58,7 @@ test "a serverless station that failed to start says why in its row, and its pre
     code.set("ended")
     t.run_for(ui::move_most_ms)
     if !(t.find("启动失败，点按删除") is Some(_)) { panic("not said failed") }
-    if !(t.find("沙箱在加入工作区前停止了 · " + said) is Some(_)) { panic("no reason said") }
+    if !(t.find("沙箱在加入工作区前停止了 — " + said) is Some(_)) { panic("no reason said") }
     if t.find("大 · 启动中") is Some(_) { panic("still said to start") }
     // (L4ES saying nothing of it: the cloud's reason alone)
     why.set("")
@@ -120,8 +120,11 @@ test "first-station L4ES onboarding connects, switches to inline create on bind,
     }
   })
   t.run_for(ui::move_most_ms)
-  if t.find("L4ES 无服务器 Station") is None || t.find("用云端无服务器 station 立即开始，或接入你自己的电脑与服务器。") is None {
-    panic("missing L4ES onboarding card or cloud lead")
+  if t.find("L4ES 无服务器 Station") is None || t.find("按需启动，空闲自动休眠，免配置本机。") is None {
+    panic("missing L4ES onboarding card or concise lead")
+  }
+  if t.find("用云端无服务器 station 立即开始") is Some(_) {
+    panic("old duplicated cloud lead must be removed")
   }
   t.click(.Button, label="连接 L4ES")
   t.run_for(ui::move_most_ms)
@@ -144,7 +147,7 @@ test "first-station L4ES onboarding connects, switches to inline create on bind,
   t.tap_text("macOS")
   t.tap_text("大")
   t.run_for(ui::move_most_ms)
-  t.click(.Button, label="新建")
+  t.click(.Button, label="创建 Station")
   t.run_for(ui::move_most_ms)
   let add_calls = collections::arr_filter(calls, fn(c) { c.0 == "workspace.addServerless" })
   if add_calls.length() != 1 {
@@ -176,11 +179,19 @@ test "first-station L4ES pending starting and failed states, l4es_unreachable fo
     }
   })
   t.run_for(ui::move_most_ms)
-  if t.find("Serverless 9f8e") is None || t.find("启动失败") is None || t.find("沙箱在加入工作区前停止了 · L4ES sandbox state stopped (rev 1); failure: no capacity") is None {
+  if t.find("Serverless 9f8e") is None || t.find("启动失败") is None || t.find("沙箱在加入工作区前停止了 — L4ES sandbox state stopped (rev 1); failure: no capacity") is None {
     panic("failed pending card missing name, status, or reason")
   }
   if t.find("新建无服务器 Station") is None {
     panic("all-failed pending state must still offer create form to manager")
+  }
+  // Verify all key failed-state elements (failed card + create card + other ways) fit within 1280x800 first screen without bottom clipping.
+  for label in ["Serverless 9f8e", "新建无服务器 Station", "创建 Station", "其他方式", "添加其他电脑或服务器"] {
+    match t.rect_of(label) {
+      Some((_, y, _, h)) if y + h <= 800.0 => ()
+      Some((_, y, _, h)) => panic("failed state clips below 1280x800 viewport for '" + label + "': bottom=" + (y + h).to_string())
+      Option::None => panic("missing key label in failed state: " + label)
+    }
   }
   t.click(.Button, label="删除")
   t.run_for(ui::move_most_ms)

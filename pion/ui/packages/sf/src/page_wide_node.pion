@@ -671,8 +671,9 @@ fn wide_group_node(parent : view::View, at : PartAt, rows : (view::View) -> Unit
       } else {
         // (in a panel of its own a card of the panel's: its rows the ladder's inset in, a card's corner; desk_list_card)
         let (pad, corner) = list_card_in(k)
-        // (in a panel's card its words 24 in from its edges, over and under too: desk_list_pane)
-        let ends = if in_pane_node(k) { card_pad_now() - wide_row_over } else { pad }
+        // (in a panel's card its words 24 in from its edges, over and under too: desk_list_pane; never less than `pad`
+        // so rows stay concentric with the card's corners in Comma's tighter card_pad_now)
+        let ends = if in_pane_node(k) { dmax(pad, card_pad_now() - wide_row_over) } else { pad }
         k.padding(.Is((pad, ends, pad, ends)), loc="src/controls/page_wide_node.pion@ui").gap(.Is(desk_list_gap), loc="src/controls/page_wide_node.pion@ui").radius(.Is(page_list_corner(k, corner)), loc="src/controls/page_wide_node.pion@ui")
         |> ignore
         corner_card_node(k, fn() { page_list_corner(k, corner) }, inset=fn() { pad })
@@ -757,9 +758,10 @@ fn wide_link_row_node(parent : view::View, title : () -> String, press : (view::
   list_row_rule_node(parent)
   parent.box(made_for=loc, fn(o) {
     if reach {
+      let out_y = dmax(0.0, card_pad_now() - wide_row_over - corner_inset)
       o
-      .margin(.Is((0.0, -link_pane_out, 0.0, -link_pane_out)), loc="src/controls/page_wide_node.pion@ui")
-      .padding(.Is((0.0, link_pane_out, 0.0, link_pane_out)), loc="src/controls/page_wide_node.pion@ui")
+      .margin(.Is((0.0, -out_y, 0.0, -out_y)), loc="src/controls/page_wide_node.pion@ui")
+      .padding(.Is((0.0, out_y, 0.0, out_y)), loc="src/controls/page_wide_node.pion@ui")
       .radius(.By(fn() { list_row_corner(o) }), loc="src/controls/page_wide_node.pion@ui")
       |> ignore
     }
