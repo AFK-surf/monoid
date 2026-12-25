@@ -2256,6 +2256,8 @@ jobs:
 
   # The still.fail Helper's own Swift tests, apart from check-mac: a debug build of its own and the tests in turn, beside
   # check-mac's release build, left it less than a minute of its five.
+  # One at a time (scripts/helper-tests.ts, `--no-parallel`), and never side by side here: they wait on threads, and on this
+  # Mac's 3 cores a few of them hold every thread Swift has for tasks, so that what they wait for gets none and none ends.
   helper-tests:
     needs: [plan]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.helper_tests == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
