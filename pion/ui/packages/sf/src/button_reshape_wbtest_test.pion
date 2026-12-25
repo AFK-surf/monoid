@@ -698,3 +698,48 @@ test "button_node with wrap=true and corner keeps concentric radius inside a 26/
   let au = t.audit()
   if !(au == []) { panic("corner wrapped button audit failed: " + au.join("; ")) }
 }
+
+///|
+test "button_node keeps a full capsule radius at 2.0x font scale inside a 26/24 card" {
+  let t = ui::Tester::new(fn(_c) { }, w=420.0, h=220.0, platform=0, loc="src/controls/button_reshape_wbtest_test.pion@ui")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    root.padding(.Is((20.0, 20.0, 20.0, 20.0)), loc="src/controls/button_reshape_wbtest_test.pion@ui") |> ignore
+    root.box(fn(card) {
+      card
+      .row(.Is(true), loc="src/controls/button_reshape_wbtest_test.pion@ui")
+      .width(.Is(Some(360.0)), loc="src/controls/button_reshape_wbtest_test.pion@ui")
+      .padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/controls/button_reshape_wbtest_test.pion@ui")
+      .radius(.Is(26.0), loc="src/controls/button_reshape_wbtest_test.pion@ui")
+      .ground(.Is(0xFFFFFFFFL), loc="src/controls/button_reshape_wbtest_test.pion@ui")
+      .lines_up(.Is(Some(.Start)), loc="src/controls/button_reshape_wbtest_test.pion@ui")
+      |> ignore
+      card.box(fn(sp) {
+        sp.grow(.Is(1.0), loc="src/controls/button_reshape_wbtest_test.pion@ui") |> ignore
+      }, loc="src/controls/button_reshape_wbtest_test.pion@ui") |> ignore
+      button_node(card, fn() { "Check for updates" }, fn() { }, loc="src/controls/button_reshape_wbtest_test.pion@ui") |> ignore
+    }, loc="src/controls/button_reshape_wbtest_test.pion@ui")
+    |> ignore
+  })
+  t.set_font_scale(2.0)
+  t.draw()
+  let b = t.get(.Button, label="Check for updates").rect
+  if !(b.3 > button_height() + 1.0) { panic("expected button to grow at 2.0x: h=\{dmath::format_double_shortest(b.3)}") }
+  let want_r = b.3 / 2.0
+  let mut matched = false
+  for rc in t.drawn_rect_corners() {
+    if (rc.0 - b.0).abs() < 0.5 && (rc.1 - b.1).abs() < 0.5 && (rc.2 - b.2).abs() < 0.5 && (rc.3 - b.3).abs() < 0.5 {
+      if rc.5.0 >= want_r - 0.05 {
+        matched = true
+      } else {
+        panic("capsule button radius froze below half height: got \{dmath::format_double_shortest(rc.5.0)}, want >= \{dmath::format_double_shortest(want_r)}")
+      }
+    }
+  }
+  if !matched { panic("button ground rect not found at 2.0x") }
+  let cf = t.corner_faults()
+  if !(cf == []) { panic("2.0x capsule button corner faults: " + cf.join("; ")) }
+  let au = t.audit()
+  if !(au == []) { panic("2.0x capsule button audit failed: " + au.join("; ")) }
+}

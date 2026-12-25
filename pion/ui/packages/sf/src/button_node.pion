@@ -259,12 +259,12 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     .lines_up(.Is(Some(.Middle)), loc="src/controls/button_node.pion@ui")
     .alpha(.By(fn() { seen.shown(v) }), loc="src/controls/button_node.pion@ui")
     |> ignore
+    let own_r = match corner { Some(r) => r, None => if wrap { row_corner } else { 1.0e6 } }
     if !chrome {
-      let own_r = match corner { Some(r) => r, None => if wrap { row_corner } else { height / 2.0 } }
       v.radius(.Is(if comma_made { comma_corner } else { own_r }), loc="src/controls/button_node.pion@ui") |> ignore
     }
     if glass_pill {
-      glass_capsule_node(v, min_height=Some(height), radius=Some(height / 2.0), sharing=true, interactive=true) |> ignore
+      glass_capsule_node(v, min_height=Some(height), radius=Some(own_r), sharing=true, interactive=true) |> ignore
       hover_ground_node(v, color=fn() {
         if b.pressed() {
           bar_pill_press_ink(solid=v.glass_solid())
