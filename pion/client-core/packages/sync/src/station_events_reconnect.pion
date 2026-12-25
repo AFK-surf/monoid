@@ -72,8 +72,9 @@ fn station_sleeping(err : Option[effect::EffectError]) -> Bool {
 }
 
 /// Whether the station is there though its stream does not open: it admitted this device since `tried_at`, its P2P link
-/// stands, or the Hub carrying it is heard. Never of one that answers the stream no (`error`): asked again sooner, it
-/// says the same.
+/// stands, the mesh has a way to it that answers (one a silent stream's drop put in its link's place, which no request
+/// took yet), or the Hub carrying it is heard. Never of one that answers the stream no (`error`): asked again sooner,
+/// it says the same.
 fn StationEvents::station_there(self : StationEvents, tried_at : Int64) -> Bool {
   if self.link.state == "error" {
     return false
@@ -83,6 +84,10 @@ fn StationEvents::station_there(self : StationEvents, tried_at : Int64) -> Bool 
     None => false
   }
   admitted || self.current_serving_link_uid() != 0 ||
+  (match self.link.mesh_up {
+    Some(up) => up()
+    None => false
+  }) ||
   (match self.hub_alive {
     Some(alive) => alive()
     None => false

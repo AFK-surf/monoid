@@ -31,12 +31,13 @@ fn there_misses(env : D284Env, before : () -> Unit) -> Int {
   d284_wait(env)
 }
 
-test "station there: a link that stands, one admitted in the try, or a Hub heard keeps the short backoff" {
-  for which in [0, 1, 2] {
+test "station there: a link that stands, one admitted in the try, a way of the mesh or a Hub heard keeps the short backoff" {
+  for which in [0, 1, 2, 3] {
     let env = d284_env(true)
     match which {
       0 => env.ev.set_serving_link_getter(Some(fn() -> (Int, Int64) { (7, 1L) }))
       1 => ()
+      2 => env.ev.link.mesh_up = Some(fn() -> Bool { true })
       _ => env.ev.hub_alive = Some(fn() -> Bool { true })
     }
     let last = there_misses(env, fn() -> Unit { if which == 1 { env.ev.note_link_admitted(env.rt.now()) } })
@@ -120,6 +121,21 @@ test "station there: a link the mesh dialled again by itself ends the wait of OF
   back(effect::Exit::Succeeded(true))
   let _ = env.rt.run_ready()
   there_must(env.streams.length() == n + 1, "tried as its link is healthy again")
+}
+
+test "station there: a Hub stream cut before its first word leaves the mesh's recovery watched" {
+  for bypass in [false, true] {
+    let env = d284_env(true)
+    let asked = [0]
+    env.ev.set_mesh_health_watcher(fn(_ : Bool, _ : (effect::Exit[Bool]) -> Unit) -> Unit { asked[0] += 1 })
+    env.ev.woke.hub_watched_last = true
+    env.ev.next_hub_bypass = bypass
+    let _ = env.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      env.ev.wait_or_wake_k(env.rt, OFFLINE_RETRY_MS, fn(_ : effect::Exit[(Bool, Bool)]) -> Unit { fk(effect::Exit::Succeeded(())) }, offline=true)
+    })
+    let _ = env.rt.run_ready()
+    there_must((asked[0] == 1) == bypass, "watched where the next open goes past the Hub alone")
+  }
 }
 
 test "station there: only an admission is told the stream, never a refusal" {
