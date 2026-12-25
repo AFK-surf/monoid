@@ -347,9 +347,11 @@ export class DirectoryMembers {
     }
     if (row!.role === "owner") this.#keepAnOwner(workspace);
     let unnamed = false;
+    let droppedRequests = false;
     const at = nowSeconds();
     this.#db.ctx.storage.transactionSync(() => {
       this.#db.run("DELETE FROM members WHERE workspace = ? AND sub = ?", workspace, target);
+      droppedRequests = this.#db.rows("DELETE FROM lock_requests WHERE workspace = ? AND sub = ? RETURNING 1 AS x", workspace, target).length > 0;
       // (an org's policy names no one gone from its workspace: let in again, they start from what everyone has)
       if (orgId) unnamed = this.#db.enterprise.onUserGoneTx(workspace, target);
       this.#host.enqueueHubKickTx(workspace, target, at);
@@ -360,6 +362,7 @@ export class DirectoryMembers {
     this.#host.revoke(workspace, "sub", target, { kick: false, at });
     const ownerRemoved = row!.role === "owner";
     this.#host.changed(workspace, true, [target], null, "all", removedShared || (ownerRemoved && this.#db.peerWorkspaces(workspace).length > 0));
+    if (droppedRequests) this.#host.changed(workspace, false, [], "requests", "none");
     if (ownerRemoved) this.#host.notifyStationPeers(workspace);
     if (unnamed) this.#db.enterprise.notifyOrgWorkspaces(orgId!);
     await this.#host.delivered();
@@ -406,6 +409,8 @@ export class DirectoryMembers {
     const appleTokens: string[] = [];
     let keysRevoked = 0;
     let left: { orgs: string[]; unnamed: string[] } = { orgs: [], unnamed: [] };
+    let requestWorkspaces: string[] = [];
+    let pendingEmailWorkspaces: string[] = [];
     this.#db.ctx.storage.transactionSync(() => {
       keysRevoked = this.#host.revokeAdminKeysOf(sub);
       left = this.#db.enterprise.onAccountDeletedTx(sub, email ?? null);
@@ -414,13 +419,17 @@ export class DirectoryMembers {
       }
       this.#db.run("DELETE FROM federated_identities WHERE user_sub = ?", sub);
       this.#db.run("DELETE FROM apple_identities WHERE user_sub = ?", sub);
-      for (const table of ["push", "activity_push", "devices", "lock_requests"]) this.#db.run(`DELETE FROM ${table} WHERE sub = ?`, sub);
+      for (const table of ["push", "activity_push", "devices"]) this.#db.run(`DELETE FROM ${table} WHERE sub = ?`, sub);
+      requestWorkspaces = [...new Set(
+        this.#db.rows("DELETE FROM lock_requests WHERE sub = ? RETURNING workspace", sub).map((r) => r.workspace as string),
+      )];
       this.#db.run("DELETE FROM feedback_replies WHERE feedback IN (SELECT id FROM feedback WHERE account = ?)", sub);
       this.#db.run("DELETE FROM feedback WHERE account = ?", sub);
       if (email) {
         this.#db.run("DELETE FROM pending WHERE lower(email) = lower(?)", email);
-        this.#db.run("DELETE FROM added WHERE lower(email) = lower(?)", email);
-        this.#db.run("DELETE FROM invitations WHERE lower(email) = lower(?)", email);
+        const removedAdded = this.#db.rows("DELETE FROM added WHERE lower(email) = lower(?) RETURNING workspace", email).map((r) => r.workspace as string);
+        const removedInvites = this.#db.rows("DELETE FROM invitations WHERE lower(email) = lower(?) RETURNING workspace", email).map((r) => r.workspace as string);
+        pendingEmailWorkspaces = [...new Set([...removedAdded, ...removedInvites])];
         this.#db.run("DELETE FROM added_mail_retries WHERE lower(email) = lower(?)", email);
       }
       this.#host.forgetReferrals(sub);
@@ -429,7 +438,14 @@ export class DirectoryMembers {
     this.#host.resetDevicesSeen({ sub });
     this.#host.tell([sub], LIST);
     // (the workspaces whose policies named it: what those name now told to their people, as it changed after they left)
+    const unnamedSet = new Set(left.unnamed);
     for (const workspace of left.unnamed) this.#host.changed(workspace, true, [], null, "none");
+    for (const workspace of pendingEmailWorkspaces) {
+      if (!aloneSet.has(workspace) && !unnamedSet.has(workspace)) this.#host.changed(workspace, false, [], null, "none");
+    }
+    for (const workspace of requestWorkspaces) {
+      if (!aloneSet.has(workspace)) this.#host.changed(workspace, false, [], "requests", "none");
+    }
     this.#db.enterprise.notifyOrgs(left.orgs);
     this.#host.adminChanged("users", "workspaces", "feedback", ...(keysRevoked > 0 ? (["keys"] as const) : []));
     await this.#host.delivered();
