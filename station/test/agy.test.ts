@@ -1511,12 +1511,17 @@ test("back-to-back agy steers serialize until the superseded prompt answers, and
   await s1.prompt("hold");
   await firstStarted;
   assert.equal(await s1.steer("steer-slow-ack"), true);
-  assert.equal(await s1.steer("steer-second"), true);
+  const secondSteer = s1.steer("steer-second");
   await slowAckSeen;
-  // While the initial prompt has not answered, only one steer prompt may be written.
+  // While the initial prompt has not answered, only one steer prompt may be written and steer-second must not report delivered.
+  let secondSettled = false;
+  void secondSteer.then(() => { secondSettled = true; });
+  await Promise.resolve();
+  assert.equal(secondSettled, false);
   assert.equal(rpc(first.dump).filter((c) => c.method === "session/prompt").length, 2);
-  // Ack the superseded initial prompt -> queued steer-second flushes and finishes the turn once.
+  // Ack the superseded initial prompt -> queued steer-second flushes, resolves true, and finishes the turn once.
   s1.hostedProc().write(JSON.stringify({ jsonrpc: "2.0", method: "test/ack-superseded" }));
+  assert.equal(await secondSteer, true);
   await firstEnded;
   const prompts1 = rpc(first.dump).filter((c) => c.method === "session/prompt");
   assert.deepEqual(prompts1.map((c) => c.params.prompt[0].text), ["hold", "steer-slow-ack", "steer-second"]);
@@ -1539,6 +1544,116 @@ test("back-to-back agy steers serialize until the superseded prompt answers, and
   await secondEnded;
   assert.deepEqual(ended(second.events)[0], { type: "turnEnded", outcome: { kind: "completed" } });
   await s2.dispose();
+});
+
+test("queued agy takeover steers resolve true only once written and resolve false on handover, cancelPendingSteers, abort, or turn end", async () => {
+  const waiter = () => {
+    const subs: Array<(e: any) => boolean> = [];
+    const seen = (pred: (e: any) => boolean) => {
+      let ok!: () => void;
+      const p = new Promise<void>((resolve) => { ok = resolve; });
+      subs.push((e) => {
+        if (!pred(e)) return false;
+        ok();
+        return true;
+      });
+      return p;
+    };
+    const push = (list: any[], e: any) => {
+      list.push(e);
+      for (let i = subs.length - 1; i >= 0; i--) {
+        if (subs[i]!(e)) subs.splice(i, 1);
+      }
+    };
+    return { seen, push };
+  };
+
+  // 1. Handover (snapshot + detach) while steer-second is queued: must resolve false and never write steer-second.
+  {
+    const run = setup();
+    const w = waiter();
+    const started = w.seen((e) => e.type === "live" && e.event.kind === "delta" && e.event.text === "first ");
+    const slowAckSeen = w.seen((e) => e.type === "live" && e.event.kind === "delta" && e.event.text === "steer-slow-ack-seen");
+    const s = await run.driver.open({ ...run.options, model: "gemini-3.1-pro" }, (e) => w.push(run.events, e));
+    await s.prompt("hold");
+    await started;
+    assert.equal(await s.steer("steer-slow-ack"), true);
+    await slowAckSeen;
+    const queued = s.steer("steer-second");
+    let settled = false;
+    void queued.then(() => { settled = true; });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(settled, false, "queued takeover steer must not resolve before it is written");
+    const snap = s.snapshot();
+    s.detach();
+    assert.equal(await queued, false, "queued takeover steer must resolve false on handover");
+    assert.deepEqual(rpc(run.dump).filter((c) => c.method === "session/prompt").map((c) => c.params.prompt[0].text), ["hold", "steer-slow-ack"]);
+    await endRunner(data, snap.runner, "test").catch(() => {});
+  }
+
+  // 2. cancelPendingSteers() (called on handover drain / stop / suspend) unblocks queued steer with false and prevents later flush.
+  {
+    const run = setup();
+    const w = waiter();
+    const started = w.seen((e) => e.type === "live" && e.event.kind === "delta" && e.event.text === "first ");
+    const slowAckSeen = w.seen((e) => e.type === "live" && e.event.kind === "delta" && e.event.text === "steer-slow-ack-seen");
+    const done = w.seen((e) => e.type === "turnEnded");
+    const s = await run.driver.open({ ...run.options, model: "gemini-3.1-pro" }, (e) => w.push(run.events, e));
+    await s.prompt("hold");
+    await started;
+    assert.equal(await s.steer("steer-slow-ack"), true);
+    await slowAckSeen;
+    const queued = s.steer("steer-second");
+    s.cancelPendingSteers?.();
+    assert.equal(await queued, false, "cancelPendingSteers must resolve queued takeover false");
+    s.hostedProc().write(JSON.stringify({ jsonrpc: "2.0", method: "test/ack-superseded" }));
+    s.hostedProc().write(JSON.stringify({ jsonrpc: "2.0", method: "test/finish-held" }));
+    await done;
+    assert.deepEqual(rpc(run.dump).filter((c) => c.method === "session/prompt").map((c) => c.params.prompt[0].text), ["hold", "steer-slow-ack"]);
+    await s.dispose();
+  }
+
+  // 3. abort() while steer-second is queued: resolves false and never writes steer-second.
+  {
+    const run = setup();
+    const w = waiter();
+    const started = w.seen((e) => e.type === "live" && e.event.kind === "delta" && e.event.text === "first ");
+    const slowAckSeen = w.seen((e) => e.type === "live" && e.event.kind === "delta" && e.event.text === "steer-slow-ack-seen");
+    const done = w.seen((e) => e.type === "turnEnded");
+    const s = await run.driver.open({ ...run.options, model: "gemini-3.1-pro" }, (e) => w.push(run.events, e));
+    await s.prompt("hold");
+    await started;
+    assert.equal(await s.steer("steer-slow-ack"), true);
+    await slowAckSeen;
+    const queued = s.steer("steer-second");
+    await s.abort();
+    assert.equal(await queued, false, "abort must resolve queued takeover false");
+    await done;
+    assert.deepEqual(rpc(run.dump).filter((c) => c.method === "session/prompt").map((c) => c.params.prompt[0].text), ["hold", "steer-slow-ack"]);
+    await s.dispose();
+  }
+
+  // 4. Turn ends before steering drains (active prompt finishes first, then superseded finishes): resolves false and never writes steer-second.
+  {
+    const run = setup();
+    const w = waiter();
+    const started = w.seen((e) => e.type === "live" && e.event.kind === "delta" && e.event.text === "first ");
+    const slowAckSeen = w.seen((e) => e.type === "live" && e.event.kind === "delta" && e.event.text === "steer-slow-ack-seen");
+    const done = w.seen((e) => e.type === "turnEnded");
+    const s = await run.driver.open({ ...run.options, model: "gemini-3.1-pro" }, (e) => w.push(run.events, e));
+    await s.prompt("hold");
+    await started;
+    assert.equal(await s.steer("steer-slow-ack"), true);
+    await slowAckSeen;
+    const queued = s.steer("steer-second");
+    s.hostedProc().write(JSON.stringify({ jsonrpc: "2.0", method: "test/finish-held" }));
+    s.hostedProc().write(JSON.stringify({ jsonrpc: "2.0", method: "test/ack-superseded" }));
+    await done;
+    assert.equal(await queued, false, "turnEnded before flush must resolve queued takeover false");
+    assert.deepEqual(rpc(run.dump).filter((c) => c.method === "session/prompt").map((c) => c.params.prompt[0].text), ["hold", "steer-slow-ack"]);
+    await s.dispose();
+  }
 });
 
 test("hot agy session finishes the next turn cleanly after an aborted steer left the superseded prompt unanswered or late (FB-270)", async () => {

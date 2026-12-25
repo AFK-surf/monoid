@@ -834,6 +834,7 @@ export class MbActor {
   about(about: [number, number, string] | null) { return this.#call("about", [about]).then(() => undefined); }
   stop() {
     this.#formatAbort?.abort();
+    this.#cancelPendingSteers();
     const handed = this.#deps.store.hasPending(this.key) ? this.#deps.store.pendingHanded?.(this.key) ?? [] : [];
     return this.#call("stop", handed.length > 0 ? [handed] : []).then(() => undefined);
   }
@@ -877,6 +878,7 @@ export class MbActor {
   /// `why`: what is said of it (actor.ts `suspend`).
   suspend(why = "the station is in no workspace") {
     this.#formatAbort?.abort();
+    this.#cancelPendingSteers();
     return this.#call("suspend", [why]).then(() => undefined);
   }
   async runChanged(change: RunChange): Promise<void> {
@@ -1008,16 +1010,22 @@ export class MbActor {
     this.#adopting = null;
     for (const then of after) then();
     this.#formatAbort?.abort();
+    this.#cancelPendingSteers();
     this.#formattedBatches = [];
     this.#abortOpens();
     this.#program.forget(this.key, this, retainIfIdle);
     this.#onStateChange?.();
   }
 
+  #cancelPendingSteers() {
+    for (const entry of this.#agents.values()) entry.session.cancelPendingSteers?.();
+  }
+
   /// Handover is draining: abort any in-flight or newly requested `node.open` so handover does not block waiting for a
   /// runtime process that may be connecting back to `/mcp` while the station is stopping.
   beginHandover(onTurnOpenAborted?: () => void) {
     this.#draining = true;
+    this.#cancelPendingSteers();
     this.#onHandoverOpenAborted = onTurnOpenAborted ?? null;
     const opening = [...this.#openAborts.values()];
     this.#openAborts.clear();
@@ -1218,6 +1226,7 @@ export class MbActor {
             if (entry) entry.turnStartedAt = this.#turnStartedAt ?? this.#program.now();
           }
           if (name === "prompt" || name === "steer") {
+            if (name === "steer" && this.#draining) return false;
             const startTurnId = this.#mirror.turn;
             const payload = typeof rest[0] === "string" ? rest[0] : "";
             let batch: { text: string; frames: string[] } | null = null;
