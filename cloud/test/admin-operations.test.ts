@@ -212,3 +212,77 @@ test("every change of the operators is noted, by whom, of what as it was called;
     await h.close();
   }
 });
+
+test("adminAddOwners promotes existing members whose emails have non-ASCII uppercase characters", async () => {
+  const h = await harness();
+  try {
+    const aliceTokens = await h.login("alice");
+    const alice = h.as(aliceTokens);
+    const admin = h.as(aliceTokens, "admin");
+    const home = ((await (await alice("POST", "/v1/workspaces", { name: "Unicode" })).json()) as { id: string }).id;
+    const dir = await h.object("DIRECTORY", "primary");
+
+    // One member with email_lower already populated and one legacy/imported row with email_lower NULL.
+    await dir.sqlRun("INSERT INTO users (sub, email, name, picture, created_at, email_lower) VALUES ('sub_umlaut', 'Älice@example.test', 'Älice', '', ?, NULL)", h.now() - 60);
+    await dir.sqlRun("INSERT INTO users (sub, email, name, picture, created_at, email_lower) VALUES ('sub_turkish', 'Ömer@example.test', 'Ömer', '', ?, 'ömer@example.test')", h.now() - 60);
+    await dir.sqlRun("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, 'sub_umlaut', 'member', ?)", home, h.now() - 30);
+    await dir.sqlRun("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, 'sub_turkish', 'admin', ?)", home, h.now() - 30);
+
+    const put = (await (await admin("POST", `/v1/admin/workspaces/${home}/owners`, { emails: ["Älice@example.test", "ömer@example.test"] })).json()) as { joined: string[]; added: string[]; already: string[] };
+    assert.deepEqual(put.joined.sort(), ["älice@example.test", "ömer@example.test"]);
+    assert.deepEqual(put.added, []);
+    assert.deepEqual(put.already, []);
+
+    const ws = (((await (await admin("GET", "/v1/admin/workspaces")).json()) as { workspaces: { id: string; members: { sub: string; role: string }[] }[] }).workspaces).find((w) => w.id === home)!;
+    assert.equal(ws.members.find((m) => m.sub === "sub_umlaut")?.role, "owner");
+    assert.equal(ws.members.find((m) => m.sub === "sub_turkish")?.role, "owner");
+
+    // Calling again recognizes them as existing owners without re-promoting.
+    const again = (await (await admin("POST", `/v1/admin/workspaces/${home}/owners`, { emails: ["Älice@example.test"] })).json()) as { joined: string[]; added: string[]; already: string[] };
+    assert.deepEqual([again.joined, again.added, again.already], [[], [], ["älice@example.test"]]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("adminAddOwners retries failed owner notifications on re-add without mailing unaffected owners", async () => {
+  let refuse = true;
+  const h = await harness({ mail: (m) => (m.to === "bob@example.test" || m.to === "carol@example.test") && refuse ? "E_RATE_LIMIT_EXCEEDED" : true });
+  try {
+    const aliceTokens = await h.login("alice");
+    const alice = h.as(aliceTokens);
+    const admin = h.as(aliceTokens, "admin");
+    await h.login("bob");
+    await h.login("carol");
+    await h.login("dave");
+    const team = ((await (await alice("POST", "/v1/workspaces", { name: "Team" })).json()) as { id: string }).id;
+
+    // First owner add fails mail for bob; member add fails mail for carol and succeeds for dave.
+    const first = (await (await admin("POST", `/v1/admin/workspaces/${team}/owners`, { emails: ["bob@example.test"] })).json()) as { joined: string[]; unmailed: string[] };
+    assert.deepEqual([first.joined, first.unmailed], [["bob@example.test"], ["bob@example.test"]]);
+    assert.equal(h.mails.filter((m) => m.to === "bob@example.test").length, 0);
+
+    const addedMembers = (await (await alice("POST", `/v1/workspaces/${team}/members`, { role: "member", emails: ["carol@example.test", "dave@example.test"] })).json()) as { unmailed: string[] };
+    assert.deepEqual(addedMembers.unmailed, ["carol@example.test"]);
+    assert.equal(h.mails.filter((m) => m.to === "dave@example.test").length, 1);
+
+    // Mail recovers: re-calling /owners retries bob (already owner) and carol (promoted) without remailing alice or dave.
+    refuse = false;
+    const retry = (await (await admin("POST", `/v1/admin/workspaces/${team}/owners`, { emails: ["bob@example.test", "alice@example.test", "carol@example.test", "dave@example.test"] })).json()) as { joined: string[]; already: string[]; unmailed: string[] };
+    assert.deepEqual(retry.joined.sort(), ["carol@example.test", "dave@example.test"]);
+    assert.deepEqual(retry.already.sort(), ["alice@example.test", "bob@example.test"]);
+    assert.deepEqual(retry.unmailed, []);
+    assert.equal(h.mails.filter((m) => m.to === "bob@example.test").length, 1);
+    assert.equal(h.mails.filter((m) => m.to === "carol@example.test").length, 1);
+    assert.equal(h.mails.filter((m) => m.to === "alice@example.test").length, 0);
+    assert.equal(h.mails.filter((m) => m.to === "dave@example.test").length, 1);
+
+    // Retries were cleared on success: calling again sends nothing more.
+    const third = (await (await admin("POST", `/v1/admin/workspaces/${team}/owners`, { emails: ["bob@example.test", "carol@example.test"] })).json()) as { unmailed: string[] };
+    assert.deepEqual(third.unmailed, []);
+    assert.equal(h.mails.filter((m) => m.to === "bob@example.test").length, 1);
+    assert.equal(h.mails.filter((m) => m.to === "carol@example.test").length, 1);
+  } finally {
+    await h.close();
+  }
+});
