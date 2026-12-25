@@ -1045,7 +1045,9 @@ fn Copies::places_changed(self : Copies, w : World) -> Unit {
   for ws in self.peer_deletions.keys() {
     if !self.of.contains(ws) { let _ = self.peer_deletions.remove(ws) }
   }
-  copies_step("forget", fn() { kept_forget_workspaces(self.real, self.workspaces, stop=self.handle.stop_token) })
+  if let Some(stay) = kept_workspaces(self.data, self.workspaces) {
+    copies_step("forget", fn() { kept_forget_workspaces(self.real, stay, stop=self.handle.stop_token) })
+  }
   if self.stop.load() != 0 { return }
   for key in self.keeping.keys() {
     let parts = key.split("\n")
