@@ -290,7 +290,7 @@ test "link room: what the agent tells its person is listed for no other member, 
     // (each is answered as the room goes, on a channel of its own)
     let ch : Channel[host_http::Reply] = Channel::new(1)
     let done = host_http::Pending::waiting(ch)
-    match link_tool(s.owner, room.session, base_codec::json_int(1), "link_send", (match base_codec::json_parse(args) { Ok(j) => j; Err(e) => panic(e) }), done) { Some(r) => Some(r.body); None => None }
+    match link_tool(s.db, s.owner, room.session, base_codec::json_int(1), "link_send", (match base_codec::json_parse(args) { Ok(j) => j; Err(e) => panic(e) }), done) { Some(r) => Some(r.body); None => None }
   }
   let asked = fn() -> String { match asks.try_recv() { Ok(Some(Send(_, text, status))) => text + "|" + status; _ => "nothing" } }
   for bad in ["[]", "{\"done\":\"x\"}", "{\"finished\":[]}", "{\"done\":[\"1\",\"2\",\"3\",\"4\",\"5\",\"6\",\"7\",\"8\",\"9\"]}"] {
@@ -328,6 +328,42 @@ test "link room: what the agent tells its person is listed for no other member, 
   let _ = s.hear(room, host_link::RoomWord::Status(host_link::RoomStatus::{ said, at: 8L, up_to: 7L }))
   let _ = s.hear(room, host_link::RoomWord::Stands(host_link::Standing::Out("removed")))
   debug_assert(listed("lin@example.com").contains("旧行留不留"), "it stays once the agent is out")
+  s.over(w)
+}
+
+test "link room: only a person's own words in the session let its agent speak where nobody gave a task" (w : World) {
+  let s = lk_station(w, "ordered")
+  let _ = s.prepare(w, lk_body("req-000001", "guest", more=",\"task\":\"一起聊聊\""))
+  let _ = s.prepare(w, lk_body("req-000002", "guest"))
+  let asks_of = fn(room : LinkRoom) -> host_runtime::Mailbox[host_link::RoomAsk] { match room.line { Some(l) => l.asks; None => panic("no line") } }
+  let call = fn(room : LinkRoom, name : String) -> String {
+    let ch : Channel[host_http::Reply] = Channel::new(1)
+    let asks = asks_of(room)
+    while asks.try_recv() is Ok(Some(_)) { () }
+    debug_assert(link_tool(s.db, s.owner, room.session, base_codec::json_int(1), name, base_codec::json_obj([("text", base_codec::json_str("Hello"))]), host_http::Pending::waiting(ch)).is_none(), "taken")
+    let mut out = ""
+    while true { match asks.try_recv() { Ok(Some(OwnerSpoke)) => out = out + "owner "; Ok(Some(Send(_, _, _))) => out = out + "send"; Ok(Some(Read(_))) => out = out + "read"; _ => return out } }
+    out
+  }
+  let room = s.room("req-000001")
+  let (thread, _) = link_thread(s.db, room.session)
+  let entry = fn(n : Int, kind : String, by : String, more : String) -> Unit {
+    let (cols, vals) = if more == "" { ("", "") } else { (",letter", ",'" + more + "'") }
+    s.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at" + cols + ") VALUES(" + thread.to_string() + "," + n.to_string() + ",'" + kind + "','" + n.to_string() + ".1','" + by + "','lin@example.com','字段对齐'," + n.to_string() + vals + ")")
+  }
+  // As it was opened, and with what the station, another chat's agent and this one said: no person's word.
+  debug_assert(call(room, "link_send") == "send" && call(room, "link_read") == "read", "opened")
+  let _ = s.hear(room, host_link::RoomWord::Stands(host_link::Standing::Connected))
+  debug_assert(s.hear(room, host_link::RoomWord::Wake(host_link::opening_words(room.lang, room.task))), "woken")
+  entry(1, "message", "station", "")
+  entry(2, "message", "person", "chat:another")
+  entry(3, "message", "agent", "")
+  debug_assert(call(room, "link_send") == "send", "none of them is a person's")
+  entry(4, "message", "person", "")
+  debug_assert(call(room, "link_send") == "owner send" && call(room, "link_read") == "owner read", "its person wrote")
+  // With a task it makes no difference, and is not looked for.
+  debug_assert(call(s.room("req-000002"), "link_send") == "send", "a task")
+  s.exec("INSERT INTO turns(session_key,id,kind,started_at) VALUES('" + room.session + "','t1','chat',1);")
   s.over(w)
 }
 

@@ -65,7 +65,7 @@ test "a status never leaves the station, and counts what it read: its own messag
   let theirs = a_dir(w)
   let (room, token, served) = both_in()
   let lin_token = room.token(LIN_LINK)
-  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "").keep(data), "kept")
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
   debug_assert(made(clock_now_ms(w), LIN_LINK, true, false, "Fields").keep(theirs), "kept")
   let first = status_with("PRIVATE one")
   let second = status_with("PRIVATE two")
@@ -108,7 +108,7 @@ test "a status never leaves the station, and counts what it read: its own messag
 test "a status told while something is unread counts up to what was read, and one of a message not sent is not told" (w : World) {
   let data = a_dir(w)
   let (room, token, served) = both_in()
-  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "").keep(data), "kept")
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
   let first = status_with("one")
   with_server(w, served, fn(server : String) -> Unit {
     let _ = a_life(w, data, server, fn(st : Station) -> Unit {
@@ -172,7 +172,7 @@ fn Station::tells(self : Station, id : Int64, status : String) -> String { self.
 test "a status alone asks the server nothing and wakes nobody, and counts what the agent read" (w : World) {
   let data = a_dir(w)
   let (room, token, served) = both_in()
-  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "").keep(data), "kept")
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
   let (one, two) = (status_with("one"), status_with("two"))
   let told = fn(id : Int64, a : Answer) -> String { "tool " + id.to_string() + " " + answer_words("en", a) }
   with_server(w, served, fn(server : String) -> Unit {

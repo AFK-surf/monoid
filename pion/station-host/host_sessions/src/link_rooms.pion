@@ -457,8 +457,14 @@ fn link_tool_decls() -> Array[station_tools::ToolDecl] {
 
 fn is_link_tool(name : String) -> Bool { name == "link_read" || name == "link_send" }
 
+/// Whether a person wrote in session `key` itself. What another chat's agent sent it is no person's word.
+fn link_owner_spoke(db : sql_db::Db, key : String) -> Bool {
+  let asked = "SELECT 1 AS x FROM thread_sessions m JOIN entries e ON e.thread=m.thread WHERE m.session=?1 AND e.kind='message' AND e.author_kind='person' AND e.letter IS NULL LIMIT 1"
+  match db.first(asked, [base_codec::json_str(key)]) { Ok(Some(_)) => true; _ => false }
+}
+
 /// A call of a room's tool: None, answered once the room's thread did.
-fn link_tool(owner : TurnOwner, session : String, id : base_codec::Json, name : String, args : base_codec::Json, done : host_http::Pending) -> Option[host_http::Reply] {
+fn link_tool(db : sql_db::Db, owner : TurnOwner, session : String, id : base_codec::Json, name : String, args : base_codec::Json, done : host_http::Pending) -> Option[host_http::Reply] {
   let bad = fn(text : String) -> Option[host_http::Reply] { Some(link_tool_reply(id, text, true)) }
   let room = match owner.link.rooms.get(session) { Some(r) => r; None => return bad(host_link::out_words("", "lost")) }
   match room.out() { Some(why) => return bad(host_link::out_words(room.lang, why)); None => () }
@@ -479,7 +485,9 @@ fn link_tool(owner : TurnOwner, session : String, id : base_codec::Json, name : 
   let serial = owner.link.next_serial()
   owner.link.tools.set(serial, LinkTool::{ session, id, done })
   let ask = if name == "link_read" { host_link::RoomAsk::Read(serial) } else { host_link::RoomAsk::Send(serial, text, status) }
-  if line.ask(ask) { return None }
+  // (with no task, whether the agent may speak at all turns on it: quiet.pion)
+  let told = !host_link::no_task(room.task) || !link_owner_spoke(db, session) || line.ask(host_link::RoomAsk::OwnerSpoke)
+  if told && line.ask(ask) { return None }
   let _ = owner.link.tools.remove(serial)
   bad(host_link::answer_words(room.lang, host_link::Answer::Busy))
 }
