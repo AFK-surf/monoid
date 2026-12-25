@@ -550,7 +550,7 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
     None => None
   }
   match (move_card, owner) {
-    (Some((c, ts)), Some(o)) => match move_card_may(o.data, c, role, ws, tid_i64, ts) { Some(why) => return reply(403, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(why))]))); None => () }
+    (Some((c, ts)), Some(o)) => match move_card_may(o.data, host_upkeep::config_lang(w, o.data), c, role, ws, tid_i64, ts) { Some(why) => return reply(403, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(why))]))); None => () }
     _ => ()
   }
   // (a scheduling policy's: judged by who presses, its policy kept in the transaction that closes it)

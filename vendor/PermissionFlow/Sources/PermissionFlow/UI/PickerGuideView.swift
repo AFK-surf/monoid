@@ -83,8 +83,8 @@ struct PickerGuideView: View {
                     GuideStepRow(
                         number: steps.count > 1 ? index + 1 : nil,
                         words: steps[index],
-                        astray: index == 1 ? guide.astray.map { words($0, guide) } : nil,
-                        isAstray: progress.isAstray,
+                        other: (index == 0 ? guide.chosen : index == 1 ? guide.astray : nil).map { words($0, guide) },
+                        isOther: index == 0 ? controller.hasChosenAppsOnly : progress.isAstray,
                         state: state
                     )
                 }
@@ -118,16 +118,16 @@ struct GuideStepRow: View {
 
     let number: Int?
     let words: AttributedString
-    /// What to do instead, after the wrong button of this step.
-    let astray: AttributedString?
-    let isAstray: Bool
+    /// What to do instead: after the wrong button of this step, or before it can be done.
+    let other: AttributedString?
+    let isOther: Bool
     let state: State
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let isDone = state == .done || state == .granted
-        let isWrong = isAstray && astray != nil && state == .now
+        let isOther = isOther && other != nil && state == .now
         HStack(alignment: .firstTextBaseline, spacing: GuideLook.md) {
             ZStack {
                 Text(number.map(String.init) ?? "")
@@ -145,16 +145,16 @@ struct GuideStepRow: View {
             }
             .frame(width: GuideLook.mark)
             ZStack(alignment: .leading) {
-                line(words, .medium, .semibold).foregroundStyle(GuideLook.textPrimary).shown(state == .now && !isWrong)
+                line(words, .medium, .semibold).foregroundStyle(GuideLook.textPrimary).shown(state == .now && !isOther)
                 line(words, .regular, .regular)
                     .foregroundStyle(state == .ahead ? GuideLook.textSecondary : GuideLook.textTertiary)
                     .shown(state != .now)
-                if let astray {
-                    line(astray, .medium, .semibold).foregroundStyle(GuideLook.textPrimary).shown(isWrong)
+                if let other {
+                    line(other, .medium, .semibold).foregroundStyle(GuideLook.textPrimary).shown(isOther)
                 }
             }
             .animation(reduceMotion ? nil : GuideLook.change, value: state)
-            .animation(reduceMotion ? nil : GuideLook.change, value: isWrong)
+            .animation(reduceMotion ? nil : GuideLook.change, value: isOther)
         }
         .padding(.vertical, GuideLook.xs)
     }

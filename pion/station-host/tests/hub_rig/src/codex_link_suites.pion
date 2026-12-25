@@ -1,0 +1,157 @@
+import "base_codec"
+import "station_drivers"
+import "station_sys"
+
+// A runner that stops taking input while its app-server runs several chats' turns, end to end: the real sessions actor,
+// a real `stillfail-runner` stopped by a signal, and a Codex app-server that is a shell script.
+
+struct ClRig {
+  rig : HubTestRig
+  dir : String
+  log : String
+  runner : Int
+}
+
+// The turns/start (by app-server process) that carried `words`, oldest first.
+fn cl_given(c : ClRig, words : String) -> Array[String] {
+  let out : Array[String] = []
+  let log = match station_sys::read_file_strict(c.log) { Ok(b) => b.to_string(); Err(_) => "" }
+  for line in log.split("\n") {
+    if line.contains("\"turn/start\"") && line.contains(words) { out.push(line.slice(0, line.index_of("|"))) }
+  }
+  out
+}
+
+fn cl_alive(pid : Int) -> Bool {
+  !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, false))
+}
+
+// The app-server: its first process never answers "alpha", nor opens the third thread asked of it; "long" it answers and
+// goes on with. Every process after it ends each turn at once. Each word that a test waits on is a named pipe.
+fn cl_script(dir : String) -> String {
+  let said = fn(name : String) -> String { "printf 'said\\n' > '" + dir + "/" + name + ".fifo'\n" }
+  "#!/bin/sh\n" +
+  "FIRST=; if mkdir '" + dir + "/began' 2>/dev/null; then FIRST=1; fi\n" +
+  "N=0\n" +
+  "while IFS= read -r line; do\n" +
+  "  printf '%s|%s\\n' \"$$\" \"$line\" >> '" + dir + "/rpc.log'\n" +
+  "  id=$(printf '%s\\n' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\n" +
+  "  thr=$(printf '%s\\n' \"$line\" | sed -n 's/.*\"threadId\":\"\\([^\"]*\\)\".*/\\1/p')\n" +
+  "  case \"$line\" in\n" +
+  "    *'\"method\":\"initialize\"'*) printf '{\"id\":%s,\"result\":{}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"thread/start\"'*|*'\"method\":\"thread/resume\"'*)\n" +
+  "      N=$((N+1))\n" +
+  "      if [ -n \"$FIRST\" ] && [ $N = 3 ]; then " + said("opening") + "      else printf '{\"id\":%s,\"result\":{\"thread\":{\"id\":\"%s\"}}}\\n' \"$id\" \"${thr:-thr-$$-$N}\"; fi ;;\n" +
+  "    *'\"method\":\"mcpServerStatus/list\"'*)\n" +
+  "      printf '{\"id\":%s,\"result\":{\"data\":[{\"name\":\"stillfail\",\"runtimeStatus\":\"connected\"}]}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"turn/start\"'*)\n" +
+  "      if [ -z \"$FIRST\" ]; then\n" +
+  "        printf '{\"id\":%s,\"result\":{\"turn\":{\"id\":\"t-%s\"}}}\\n' \"$id\" \"$id\"\n" +
+  "        printf '{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"%s\",\"turn\":{\"id\":\"t-%s\",\"status\":\"completed\"}}}\\n' \"$thr\" \"$id\"\n" +
+  "      else case \"$line\" in\n" +
+  "        *alpha*) " + said("alpha") + "          ;;\n" +
+  "        *) printf '{\"id\":%s,\"result\":{\"turn\":{\"id\":\"t-%s\"}}}\\n' \"$id\" \"$id\" ;;\n" +
+  "      esac; fi ;;\n" +
+  "    *'\"method\":\"turn/steer\"'*)\n" +
+  "      printf '{\"id\":%s,\"result\":{}}\\n' \"$id\"\n" +
+  "      " + said("steer") + "      ;;\n" +
+  "  esac\n" +
+  "done\n"
+}
+
+fn cl_start(w : World, s : Scope) -> ClRig {
+  let dir = station_sys::tmpdir() + "/sf-cl-" + station_sys::random_hex(5).unwrap_or("00000")
+  let bin = dir + "/bin"
+  rig_assert(station_sys::mkdir_p(bin) && station_sys::mkdir_p(dir + "/homes/cx"), "its directories")
+  rig_assert(cc_run_ok(w, ["mkfifo", dir + "/alpha.fifo", dir + "/steer.fifo", dir + "/opening.fifo"]), "its pipes")
+  rig_assert(station_sys::write_file_mode(bin + "/codex", cl_script(dir).to_bytes(), 493, false), "its Codex")
+  let cfg = base_codec::json_stringify(base_codec::json_obj([
+    ("workspace", base_codec::json_str("ws")),
+    ("workspaces", base_codec::json_arr([base_codec::json_str("ws")])),
+    ("language", base_codec::json_str("en")),
+    ("askToName", base_codec::json_bool(false)),
+    ("maxNudges", base_codec::json_int(0)),
+    ("autoArchiveKeep", base_codec::json_int(0)),
+    ("telemetry", base_codec::json_obj([("traces", base_codec::json_bool(false))])),
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("cx")),
+        ("runtime", base_codec::json_str("codex")),
+        ("home", base_codec::json_str(dir + "/homes/cx")),
+        ("env", base_codec::json_obj([("PATH", base_codec::json_str(bin + ":/usr/bin:/bin"))])),
+      ]),
+    ])),
+  ]))
+  ClRig::{ rig: HubTestRig::start(w, s, config_json=Some(cfg), real_runners=true), dir, log: dir + "/rpc.log", runner: 0 }
+}
+
+// The runner of the account's app-server, as it says itself on disk.
+fn cl_runner(c : ClRig) -> Int {
+  let id = station_drivers::runner_id(station_drivers::RuntimeKind::Codex, "cx")
+  let info = match station_sys::read_file_strict(station_drivers::runners_dir(c.rig.data, "/") + "/" + id + ".json") { Ok(b) => b.to_string(); Err(_) => "" }
+  match base_codec::json_parse(info) {
+    Ok(j) => match base_codec::json_get(j, "runner") { Some(Num(n, _)) if n > 1.0 => n.to_int(); _ => panic("no runner in " + info) }
+    Err(_) => panic("no runner under " + id)
+  }
+}
+
+// Three chats on one app-server: "alpha" given and not answered, "long" at work and told more that it did not say it
+// read, "delta" with its thread not open yet. Then the runner is stopped and "long" is told more than a socket holds,
+// which fails. Its app-server ended, "alpha" goes on by itself, told to read the chat, "delta" begins again, and "long"
+// is left for a person: by itself, it would be told again what it may have read.
+fn suite_codex_link_lost_live(w : World) -> Unit {
+  if station_sys::os_name() == "win32" { return }
+  match station_sys::env_get("STILLFAIL_RUNNER") {
+    Some(p) if p != "" && station_sys::stat_raw_err(p).is_ok() => ()
+    _ => return
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    let c = cl_start(w, s)
+    let rig = c.rig
+    let (alpha, alpha_t) = rig.open_chat(runtime="codex", title="alpha")
+    te_send(rig, alpha_t, "alpha: delete the old rows")
+    cc_wait_fifo(w, c.dir + "/alpha.fifo", c.log, "alpha given")
+    let (long, long_t) = rig.open_chat(runtime="codex", title="long")
+    te_send(rig, long_t, "long: move the files")
+    te_send(rig, long_t, "and the links")
+    cc_wait_fifo(w, c.dir + "/steer.fifo", c.log, "long at work")
+    let (delta, delta_t) = rig.open_chat(runtime="codex", title="delta")
+    te_send(rig, delta_t, "delta: count the tests")
+    cc_wait_fifo(w, c.dir + "/opening.fifo", c.log, "delta's thread asked for")
+    let runner = cl_runner(c)
+    rig_assert(cc_run_ok(w, ["kill", "-STOP", runner.to_string()]), "its runner stopped")
+    let more = StringBuilder::new()
+    for _ in 0..<100000 { more.write_string("more words ") }
+    te_send(rig, long_t, more.to_string())
+    for key in [alpha, long, delta] { rig.wait_idle(key, timeout_ms=20000L) }
+    // (what is tried again by itself is tried within the hour, one session at a time)
+    for _ in 0..<12 {
+      rig.advance_ms(300000L)
+      for key in [alpha, long, delta] { rig.wait_idle(key, timeout_ms=20000L) }
+    }
+    let ended = !cl_alive(runner)
+    // (never left stopped behind a failure: this test's own, by its pid)
+    if !ended { let _ = cc_run_ok(w, ["kill", "-KILL", runner.to_string()]) }
+    let first = cl_given(c, "alpha: delete")
+    rig_assert(first.length() == 1, "alpha's words were given " + first.length().to_string() + " times, to processes " + first.join(","))
+    rig_assert(cl_given(c, "long: move").length() == 1, "long's words were given again")
+    let others : Array[String] = []
+    for p in cl_given(c, "") { if p != first[0] { others.push(p) } }
+    let went = cl_given(c, "delta: count")
+    let on_alone = cl_given(c, "read the chat first")
+    rig_assert(went.length() == 1 && went[0] != first[0], "delta, never given, begins again: " + went.join(","))
+    rig_assert(on_alone.length() == 1 && on_alone[0] != first[0], "alpha goes on, told to read the chat: " + on_alone.join(","))
+    rig_assert(others.length() == 2, "nothing else is given by itself: " + others.length().to_string())
+    te_said_are(rig, alpha_t, ["station.notice.networkRetrying", "station.notice.noResult"], "alpha goes on by itself (this Codex then says nothing)")
+    te_said_are(rig, long_t, ["station.notice.startUnanswered"], "long is left for a person")
+    rig_assert(ended, "the runner that took no more was ended")
+    // (a person says more, and what waited goes with it)
+    te_send(rig, long_t, "go on")
+    rig.wait_idle(long, timeout_ms=20000L)
+    let on = cl_given(c, "go on")
+    rig_assert(on.length() == 1 && on[0] != first[0], "a person's word goes on, on an app-server after it")
+    rig_assert(cl_given(c, "more words").length() == 1, "with what it had not read")
+    rig.close()
+    rig_assert(cc_run_ok(w, ["rm", "-rf", c.dir]), "its files gone")
+  })
+}

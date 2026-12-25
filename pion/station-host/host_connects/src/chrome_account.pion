@@ -224,7 +224,7 @@ fn ChromeHost::account_login_page(self : ChromeHost, w : World, s : Scope, ask :
   let args = chrome_arguments(profile,headless)
   for arg in ACCOUNT_CHROME_ARGS { args.push(arg) }
   let left = AtomicInt::new(0)
-  let process = match chrome_launch(w,self.data,home,ACCOUNT_PROFILE_DIR,profile,binary,args,headless,self.stopping,fn(_p : ChromeProcess, _port : Int) -> Result[Unit,String] { Ok(()) },left=Some(left)) {
+  let process = match chrome_launch(w,self.data,home,ACCOUNT_PROFILE_DIR,profile,binary,args,headless,self.stopping,fn(_p : ChromeProcess, _port : Int) -> Result[Unit,String] { Ok(()) },left=Some(left),lower=false) {
     Ok(p) => p
     Err(e) => {
       // (one it started and could not end: its end not confirmed, its home kept)

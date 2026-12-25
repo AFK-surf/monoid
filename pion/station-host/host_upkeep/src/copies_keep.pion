@@ -138,7 +138,7 @@ fn Copies::failed_why(self : Copies, w : World, ws : String, peer : String, f : 
     let _ = self.online.remove(peer)
     return ("offline",false)
   }
-  match ask_place(self.plane,self.stop,ws,peer,self.hello_request(w,ws,probe=true),None) {
+  match copies_step("probe", fn() { ask_place(self.plane,self.stop,ws,peer,self.hello_request(w,ws,probe=true),None) }) {
     Ok(_) => { self.online.set(peer,true); ("error",true) }
     Err(e) if e.refused => { self.old.set(peer,true); ("old",false) }
     Err(_) => { let _ = self.online.remove(peer); ("offline",false) }
@@ -266,7 +266,7 @@ fn Copies::level_once_on(
     k.lacking = lacking
     self.publish_overview_snapshot()
   }
-  let mut result = self.level_newest_on(ws, peer, k.known, ask, sources, pass_export, on_partial=on_partial)
+  let mut result = copies_step("level", fn() { self.level_newest_on(ws, peer, k.known, ask, sources, pass_export, on_partial=on_partial) })
   match result {
     Ok((h,Behind)) => {
       // (this station's own copy is behind what that station keeps of it: a new generation, written there beside it)
@@ -277,7 +277,7 @@ fn Copies::level_once_on(
         match self.export(base_codec::json_obj([("type",base_codec::json_str("newGenerations")),("after",base_codec::json_int64(after))])) {
           Ok(_) => {
             match pass_export() { Some(wss) => { for x in wss { self.relevel.set(x,true) } }; None => () }
-            result = match self.level_newest_on(ws, peer, None, ask, sources, pass_export, on_partial=on_partial) {
+            result = match copies_step("level", fn() { self.level_newest_on(ws, peer, None, ask, sources, pass_export, on_partial=on_partial) }) {
               Ok((_,Behind)) => Err(Failed::{refused: false, why:"that station keeps more of this station's than it has",unreached:false})
               other => other
             }
@@ -302,9 +302,9 @@ fn Copies::level_once_on(
       k.tries = 0
       k.partial = false
       k.lacking = 0
-      self.handle.s3.retry_gate.note_success(ws + "\nstation:" + peer, k.at)
+      copies_step("record", fn() { self.handle.s3.retry_gate.note_success(ws + "\nstation:" + peer, k.at) })
       self.prune_non_targets(ws)
-      if !self.handle.history.record(ws,now_ms(),"sync","station",peer,peer_name(ws,peer),true,(h.chats,h.messages,h.batches.length(),h.bytes),"",None) { log_err("copies: backup history not saved") }
+      if !copies_step("record", fn() { self.handle.history.record(ws,now_ms(),"sync","station",peer,peer_name(ws,peer),true,(h.chats,h.messages,h.batches.length(),h.bytes),"",None) }) { log_err("copies: backup history not saved") }
       replica_level_station_ok(on_trace, start_ms, now_ms(), missing)
       self.publish_overview_snapshot()
     }
@@ -402,7 +402,7 @@ fn Copies::on_level_error(
     }
   }
   if (was_error is None || reason != was_reason) && !not_lan {
-    if !self.handle.history.record(ws, now_after, "sync", "station", peer, peer_name, false, (0, 0, 0, 0L), reason, Some(f.why)) { log_err("copies: backup history not saved") }
+    if !copies_step("record", fn() { self.handle.history.record(ws, now_after, "sync", "station", peer, peer_name, false, (0, 0, 0, 0L), reason, Some(f.why)) }) { log_err("copies: backup history not saved") }
   }
   k.error = Some(f.why)
   k.reason = reason
@@ -418,7 +418,7 @@ fn Copies::on_level_error(
       k.again_at = now_after + (if wait > RETRY_MOST_MS { RETRY_MOST_MS } else { wait })
     } else {
       // (the backoff kept across restarts: a station handed over again and again goes on waiting where it was)
-      let (tries, next) = self.handle.s3.retry_gate.note_failure(ws + "\nstation:" + peer, "", now_after)
+      let (tries, next) = copies_step("record", fn() { self.handle.s3.retry_gate.note_failure(ws + "\nstation:" + peer, "", now_after) })
       k.tries = tries
       k.again_at = next
     }

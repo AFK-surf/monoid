@@ -212,6 +212,10 @@ func thePanelIsOfOneSizeAtEveryStep(_ pane: PermissionFlowPane) {
   for width in [CGFloat(360), 330, 258, 222] {
     controller.guideForTest()
     let first = panel.measuredPanelHeight(for: width)
+    // In the list for chosen apps alone: its first step says to take it out.
+    controller.hasChosenAppsOnly = true
+    #expect(panel.measuredPanelHeight(for: width) == first)
+    controller.hasChosenAppsOnly = false
     for step in 0..<3 {
       controller.follow(windows(pane, at: step))
       now += 1
@@ -453,6 +457,25 @@ func aGrantTakenBackIsShownSoAndKeepsTheWindowOpen() async {
   await looks.beatOver()
   looks.answer(all)
   #expect(looks.closed == 1)
+}
+
+@MainActor
+@Test
+func controlOfChosenAppsAloneIsNoGrant() {
+  let looks = Looks([.accessibility])
+  var chosen: [Bool] = []
+  looks.model.onChosenApps = { chosen.append($0) }
+  func look(_ fresh: [String: Any]) {
+    looks.model.refresh()
+    looks.answer(fresh)
+  }
+  look(["control": false, "controlChosen": true])
+  #expect(!looks.model.allGranted && looks.closed == 0)
+  // Taken out of the list, then added for every app.
+  look(["control": false, "controlChosen": false])
+  look(["control": true, "controlChosen": false])
+  #expect(looks.model.allGranted)
+  #expect(chosen == [true, false, false])
 }
 
 @MainActor

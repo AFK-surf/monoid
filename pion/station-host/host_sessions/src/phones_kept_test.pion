@@ -1,0 +1,46 @@
+// The phones lent here in `GET /devices` and the members' `devices` event: the list the devices actor gave with its event,
+// kept by the sessions actor, which asks that actor nothing (AGENTS.md: nothing waits on another actor's thread).
+
+import "base_codec"
+import "host_devices"
+import "station_sys"
+
+fn pkt_event(until : Int, name : String = "phones") -> host_devices::DeviceEvent {
+  host_devices::DeviceEvent::{
+    name, workspace: "ws1", email: "", key: name + "\u{0}ws1",
+    data_json: if name != "phones" { "{\"id\":\"p-1\"}" } else {
+      "[{\"id\":\"x\",\"name\":\"Pixel\",\"ownerEmail\":\"lin@example.com\",\"ownerName\":\"Lin\",\"online\":true,\"open\":false,\"grants\":[{\"request\":\"p-1\",\"until\":" + until.to_string() + "}]}]"
+    },
+  }
+}
+
+test "the phones in the list of devices are those told with the event, with no word asked of the devices actor" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("phones-kept")
+  let st = ds_open_station("phones", root + "/data", [1700000000000L], 0L, 1L, world=Some(w))
+  debug_assert(st.db.exec("CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, ws TEXT NOT NULL, body TEXT NOT NULL);").is_ok(), "no device kept here")
+  // (its devices actor is not there to answer)
+  debug_assert(st.remoting.devices.is_none(), "none to ask")
+  let phones = fn(ws : String) -> Array[base_codec::Json] {
+    match st.remoting.device_inventory(ws, true) { Ok(doc) => values(prop(doc, "phones")); Err(e) => panic(e) }
+  }
+  let hear = fn(ev : host_devices::DeviceEvent) -> Int {
+    let before = st.remoting.events.log.at()
+    let _ = tell_device_changes(st.remoting.events, [ev], on_phones=Some(fn(ws : String, list : Array[base_codec::Json]) -> Unit { st.remoting.phones_told(ws, list) }))
+    let mut n = 0
+    for e in st.remoting.events.log.after(before) { if e.text.contains("event: devices") { n += 1 } }
+    n
+  }
+  debug_assert(phones("ws1").length() == 0, "none told yet")
+  debug_assert(hear(pkt_event(100)) == 1, "the members are told")
+  let now = phones("ws1")
+  debug_assert(now.length() == 1 && field(now[0], "name") == "Lin 的 Pixel", "worded for who reads it: " + base_codec::json_stringify(base_codec::json_arr(now)))
+  debug_assert(phones("ws2").length() == 0, "no other workspace's")
+  // (each use of an idle grant moves its end on)
+  debug_assert(hear(pkt_event(200)) == 0, "no news to the members")
+  debug_assert(base_codec::json_stringify(prop(values(prop(phones("ws1")[0], "grants"))[0], "until")) == "200", "but in the list asked for")
+  debug_assert(hear(pkt_event(0, name="adb-grant")) == 0 && phones("ws1").length() == 1, "a card's own event says nothing of the list")
+  debug_assert(hear(host_devices::DeviceEvent::{ ..pkt_event(0), data_json: "[]" }) == 1 && phones("ws1").length() == 0, "taken back")
+  st.close()
+  ds_rm_rf(root)
+}

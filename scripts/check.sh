@@ -693,8 +693,8 @@ if part ts; then
   if [ $tests_ran = 0 ] && touches '^scripts/ci-time\.ts$|^test/ci-time-retry\.test\.ts$'; then
     step "CI timing: transient GitHub API 5xx retry" node --test test/ci-time-retry.test.ts
   fi
-  if [ $tests_ran = 0 ] && touches '^scripts/check\.sh$|^station/test/(run-files|setup-env)\.mjs$|^test/run-files-compile-cache\.test\.ts$'; then
-    step "CI: the station test runner's compile cache" node --test test/run-files-compile-cache.test.ts
+  if [ $tests_ran = 0 ] && touches '^scripts/check\.sh$|^station/test/(run-files|setup-env)\.mjs$|^test/run-files-(compile-cache|hung)\.test\.ts$'; then
+    step "CI: the station test runner's compile cache and what a hang says" node --test test/run-files-compile-cache.test.ts test/run-files-hung.test.ts
   fi
   # The Pion station's closed loop (G3) a merge check where what it runs changed, and pionc's CAS kept job by job.
   if [ $tests_ran = 0 ] && touches '^scripts/(check|plan)\.sh$|^test/g3-gate-plan\.test\.ts$|^\.github/workflows/(pipeline|pion-station-main|macos-pion-cache)\.yml$|^\.github/actions/pion-cas/'; then

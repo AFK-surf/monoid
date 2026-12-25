@@ -328,7 +328,7 @@ test "P0-4: open_local persists speed/fast/context/tui/session_creators and writ
   debug_assert(int_column(row2, "fast") == 1L && int_column(row2, "tui") == 1L, "claude fast and tui persisted")
   let saved_preset2 = match station_sys::read_file_strict(text_column(row2, "workspace") + "/.stillfail-preset.json") { Ok(b) => b.to_string(); Err(_) => "" }
   debug_assert(saved_preset2.contains("Architect") && saved_preset2.contains("design carefully"), "named preset written to .stillfail-preset.json")
-  debug_assert(saved_preset2.contains("\"elsewhere\":\"Tokyo Box\""), "foreign-station dir mapped to elsewhere: " + saved_preset2)
+  debug_assert(saved_preset2.contains("\"elsewhere\": \"Tokyo Box\""), "foreign-station dir mapped to elsewhere: " + saved_preset2)
   debug_assert(!saved_preset2.contains("\"owner\"") && !saved_preset2.contains("\"rev\"") && !saved_preset2.contains("\"home\""), "internal preset fields stripped: " + saved_preset2)
 
   // 3. Coded refusals: invalid speed, speed on non-FAST runtime, ultrafast on claude, bad context, context on unsupported runtime, presetRefusal (model & station), unknown preset.

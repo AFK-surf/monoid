@@ -127,14 +127,26 @@ if (mark) {
 // server), to $STILLFAIL_TEST_HUNG/<pid> or stderr. Waits on real processes have no deadline here: without this a hang
 // said nothing but its file (41597210040: test/sandbox.test.ts).
 
+/// The tests begun and not over, by what tells each apart: its name in full, since when, the test it is part of.
 const running = new Map();
-beforeEach((t) => void running.set(t, Date.now()));
+beforeEach((t) => void running.set(t, { name: t.fullName, at: Date.now() }));
 afterEach((t) => void running.delete(t));
+/// The tests of a `run()` in this process (run-files.mjs `--batch`), whose root the hooks above are not on: heard of
+/// from its stream.
+export function hearTests(stream) {
+  stream.on("test:dequeue", ({ testId, parentId, name }) => {
+    const parent = running.get(parentId);
+    running.set(testId, { name: parent ? `${parent.name} > ${name}` : name, at: Date.now(), parentId });
+  });
+  stream.on("test:complete", ({ testId }) => void running.delete(testId));
+}
 // Node writes a diagnostic report on this signal in a test file's process otherwise.
 process.report.reportOnSignal = false;
 process.on("SIGUSR2", () => {
   const now = Date.now();
-  const lines = [...running].map(([t, at]) => `test "${t.fullName}" running ${Math.round((now - at) / 1000)} s`);
+  // (one with a test of its own running is not said beside it)
+  const parents = new Set([...running.values()].map((t) => t.parentId));
+  const lines = [...running].filter(([id]) => !parents.has(id)).map(([, t]) => `test "${t.name}" running ${Math.round((now - t.at) / 1000)} s`);
   if (lines.length === 0) lines.push("no test running: a hook, or what its tests left open");
   for (const h of process._getActiveHandles()) {
     if (h?.constructor?.name === "ChildProcess") lines.push(`  child process ${h.pid}`);

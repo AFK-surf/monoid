@@ -1165,11 +1165,13 @@ pub fn ActorsGen::give_notices_k(
                         k(effect::Exit::Succeeded(()))
                         return
                       }
-                      if !busy && a.held_notices > 0 && a.held_notices == a.notices.length() {
+                      // (held as its turn was given up on, those come since with them as long as that turn may be at
+                      // work: `hold_unanswered_k`)
+                      if !busy && is_some(a.held_handed) && a.strays.length() > 0 {
+                        a.held_late = true
                         k(effect::Exit::Succeeded(()))
                         return
                       }
-                      a.held_notices = 0
                       a.held_handed = None
                       if !busy && !a.paused_cap && take_kept_retry(a) is Some(r) {
                         self.start_kept_retry_k(a, r, k)
@@ -1647,7 +1649,6 @@ fn ActorsGen::pump_after_guards_k(
                           }
                           if hkey != "" {
                             a.held_handed = None
-                            a.held_notices = 0
                           }
                           if !busy &&
                           before_failures >= 0 &&
@@ -5262,6 +5263,7 @@ pub fn ActorsGen::on_turn_ended_k(
     self.compacted_k(a, outcome, k)
     return
   }
+  if is_opt_json_true(sessions_core::jget(outcome, "unanswered")) { a.strays.push(generation) }
   let init_kind = sessions_core::text_of(outcome, "kind")
   let init_reason = sessions_core::text_of(outcome, "reason")
   let message = sessions_core::text_of(outcome, "message")
@@ -5392,8 +5394,7 @@ fn ActorsGen::hold_unanswered_k(
           Some(waiting) => handed_ids(waiting.pending)
           None => ""
         }
-        a.held_notices = a.notices.length()
-        a.held_handed = if handed == "" && a.held_notices == 0 { None } else { Some(handed) }
+        a.held_handed = Some(handed)
         k()
       }
     }
@@ -5412,8 +5413,8 @@ pub fn take_kept_retry(a : Actor) -> Option[QueuedRetry] {
 }
 
 /// A person's 重试 of a turn given up on: what waited with that turn is held no more, its own words first and then the
-/// rest in the same turn. One that cannot start yet (its account's cap, a startup that timed out) is kept whole for when
-/// it can; one that failed for good has what waits held again, for the next 重试.
+/// rest in the same turn. One that cannot start yet (its account's cap, a startup that timed out, an afresh not done) is
+/// kept whole for when it can; one that failed for good has what waits held again, for the next 重试.
 pub fn ActorsGen::start_kept_retry_k(
   self : ActorsGen,
   a : Actor,
@@ -5421,10 +5422,14 @@ pub fn ActorsGen::start_kept_retry_k(
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
   a.held_handed = None
-  a.held_notices = 0
   self.start_turn_k(a, r.kind, r.text, r.by, None, r.passive, 0, r.fresh, fn(ex_st : effect::Exit[Unit]) -> Unit {
     match ex_st {
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      // (its afresh still not done, nothing was started: kept whole too, `start_turn_k`)
+      effect::Exit::Succeeded(_) if a.afresh_pending && !is_some(a.turn) => {
+        a.queued_retry = Some(r)
+        k(effect::Exit::Succeeded(()))
+      }
       effect::Exit::Succeeded(_) => self.drain_steered_after_retry_k(a, k)
       effect::Exit::Failed(e) => {
         let capped = a.paused_cap
@@ -5439,7 +5444,6 @@ pub fn ActorsGen::start_kept_retry_k(
               a.failed_handed = a.held_handed.unwrap_or("")
             }
             a.held_handed = None
-            a.held_notices = 0
           }
           k(effect::Exit::Failed(e))
         })
@@ -6841,6 +6845,7 @@ fn ActorsGen::on_turn_ended_notices_k(
         // (nor one given up on that may be at work still, `unanswered`: what was said meanwhile waits with its notices
         // for a person to press 重试 (`retryFailed`) or say more, having read that it stopped)
         let unanswered = kind == "failed" && is_opt_json_true(sessions_core::jget(outcome, "unanswered"))
+        if unanswered { a.held_late = false }
         let go_on = fn() -> Unit { if unanswered { self.hold_unanswered_k(a, finish, fn() -> Unit { go_on_with(true) }) } else { go_on_with(false) } }
         // (a clear asked while this turn waited, done now it ended stopped and was said so, before anything starts the
         // next turn in its old context: `called_k` `clear`)

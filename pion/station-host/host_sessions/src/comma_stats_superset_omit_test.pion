@@ -281,10 +281,9 @@ test "comma-stats-superset: a row changed in place, moved to another station or 
   let _ = sx_build(x, SX_SUB, sx_given(m, SX_SUB, Some(["st-0", "st-1", "st-2", "st-3"])), Some(["st-0", "st-1", "st-2", "st-3"]))
   let s = x.cache.stats.scopes[sx_full_key()]
   let ages = match s.row_ages { Some(a) => a; None => panic("ages kept") }
-  let pos = match s.pos { Some(p) => p; None => panic("places kept") }
-  debug_assert(s.order.length() == s.rowids.length() && s.order.length() == ages.length() && s.order.length() == pos.length() && s.order.length() == s.set.length(), "one for one")
+  debug_assert(s.order.length() == s.rowids.length() && s.order.length() == ages.length(), "one for one")
   for i in 0..<s.order.length() {
-    debug_assert(pos.get(s.order[i]) == Some(i), "each key's place")
+    debug_assert(s.place(s.order[i]) == i, "each key's place")
     if i > 0 { debug_assert(s.rowids[i - 1] < s.rowids[i], "rowid order") }
   }
   // Every station's build after all of it: the same as the oracle's.
@@ -327,7 +326,7 @@ test "comma-stats-superset: the rows' ages are joined by rowid, and a build walk
   debug_assert(wc_n(c0, "cands") == 1, "read anew: " + wc_said(c0))
   let s = x.cache.stats.scopes[sx_full_key()]
   let ra = match s.row_ages { Some(v) => v; None => panic("ages kept") }
-  for i in 0..<ra.length() { debug_assert(ra[i] is Some(_), "a usage row's age: " + i.to_string()) }
+  for i in 0..<ra.length() { debug_assert(ra[i].day != NO_NAME, "a usage row's age: " + i.to_string()) }
   // Builds of a few stations, rows changed and tombstoned between: the places walked are every row of the days, of no
   // age or written since, in order.
   for k in 0..<6 {
@@ -339,9 +338,9 @@ test "comma-stats-superset: the rows' ages are joined by rowid, and a build walk
     let sk = x.cache.stats.scopes[sx_full_key()]
     let ages = match sk.row_ages { Some(v) => v; None => panic("ages kept") }
     let dk = stats_age_day_key(SX_SUB)
-    let places = match sk.places_from(dk) { Some(p) => p; None => panic("places") }
+    let places = match sk.places_from(x.cache.stats.names, dk) { Some(p) => p; None => panic("places") }
     let want : Array[Int] = []
-    for i in 0..<ages.length() { match ages[i] { Some((d, _)) => if d >= dk { want.push(i) }; None => want.push(i) } }
+    for i in 0..<ages.length() { if ages[i].day == NO_NAME || x.cache.stats.names.names[ages[i].day] >= dk { want.push(i) } }
     let got : Map[Int, Bool] = Map::new()
     for j in 0..<places.length() {
       got.set(places[j], true)

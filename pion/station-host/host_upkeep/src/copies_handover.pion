@@ -719,7 +719,7 @@ fn Copies::run_hand_over_on(
   ask : (String, String, base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed],
   now_ms : () -> Int64,
 ) -> Bool {
-  match self.hand_over_kept_wait_on(ask, now_ms) {
+  match copies_step("handover", fn() { self.hand_over_kept_wait_on(ask, now_ms) }) {
     Some(wait) => {
       let mut max_tries = 0
       for k in self.hand_backoff.keys() {

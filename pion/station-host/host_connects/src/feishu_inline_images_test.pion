@@ -81,7 +81,7 @@ test "feishu_resolve_inline_images: options card and answered card preserve reso
   if !card_json.contains("img_ui_1") || card_json.contains("ui.png") || card_json.contains("![raw](huge.png)") {
     panic("card JSON must carry resolved image_key and downgraded oversized ref: " + card_json)
   }
-  let answered = base_codec::json_stringify(feishu_answered_card_json(resolved, "Ada", "Ship"))
+  let answered = base_codec::json_stringify(feishu_answered_card_json(resolved, "Ada", "Ship", host_upkeep::words_for("en")))
   if !answered.contains("img_ui_1") || answered.contains("ui.png") || answered.contains("![raw](huge.png)") {
     panic("answered card JSON must carry resolved image_key: " + answered)
   }
