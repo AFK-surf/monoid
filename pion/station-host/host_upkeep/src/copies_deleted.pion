@@ -295,8 +295,13 @@ fn prune_room(data : String, h : CopiesHandle, bytes : Int64) -> Bool {
 
 // What a writing anew goes by: a copy's list and heads. What is sent before its head is no part of it.
 fn prune_sees(root : String, ws : String, origin : String) -> Result[String, String] {
+  Ok(deleted_kept(root, ws, origin)?.sessions.length().to_string() + "\n" + heads_kept(root, ws, origin)?)
+}
+
+// Every head of a copy kept here, by generation and hash.
+fn heads_kept(root : String, ws : String, origin : String) -> Result[String, String] {
   let base = ws + "/" + origin
-  let out = [deleted_kept(root, ws, origin)?.sessions.length().to_string()]
+  let out : Array[String] = []
   for gen in names_strict(root, base)? {
     if !station_replica::is_gen(gen) { continue }
     match read_under(root, base + "/" + gen + "/head.json", DELETED_MOST)? { Some(b) => out.push(gen + " " + crypto::sha256_hex(b)); None => () }

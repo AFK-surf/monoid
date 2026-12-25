@@ -5,6 +5,7 @@
 // keep it, or this one.
 
 import "base_codec"
+import "crypto"
 import "host_mesh"
 import "station_common"
 import "station_replica"
@@ -23,6 +24,9 @@ enum Lists {
   Done
   // Not so yet: `true` where the station there is still to do it.
   Owing(Bool)
+  // The copy here cannot be written anew, and all of it was found there as it is before that station was told what to
+  // take out (`whole_there`): what it lacks since is what it took out.
+  Seen
   // One from before such lists; `true` where the copy here still has a chat it must not be handed.
   Before(Bool)
 }
@@ -30,11 +34,12 @@ enum Lists {
 // The lists of this station's copy of `origin` and `peer`'s made one, before anything of the copy is handed there and
 // after. A copy that cannot be written anew (damage, no room, a later station's) goes as it is with its list, for the
 // next to do, rather than stay with a station that is leaving; never to one from before such lists, which would keep
-// what was deleted for good.
-fn CopiesHandle::deleted_shared(self : CopiesHandle, root : String, ws : String, origin : String, ask : (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed]) -> Result[Lists, Failed] {
+// what was deleted for good. While the copy here is still to be written anew the station there is told nothing before it
+// was seen to hold all of it (`tell`): once it has written its own anew the two no longer compare.
+fn CopiesHandle::deleted_shared(self : CopiesHandle, root : String, ws : String, origin : String, ask : (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed], tell~ : Bool = true) -> Result[Lists, Failed] {
   let failed = fn(why : String) -> Failed { Failed::{ refused: false, why: why, unreached: false } }
   let mine = match deleted_kept(root, ws, origin) { Ok(l) => l; Err(e) => return Err(failed(e)) }
-  let theirs = deleted_there(ask, ws, origin, mine.sessions)?
+  let theirs = deleted_there(ask, ws, origin, if tell || !mine.due { mine.sessions } else { [] }, known=mine.sessions)?
   let more = match theirs { Some(l) => l.sessions; None => [] }
   let added = match deleted_add(self.writes, root, ws, origin, more) { Ok(n) => n.unwrap_or(0); Err(e) => return Err(failed(e)) }
   if added > 0 || (mine.due && !self.prunes.is_stuck(ws, origin)) {
@@ -49,7 +54,47 @@ fn CopiesHandle::deleted_shared(self : CopiesHandle, root : String, ws : String,
 
 // Whether head `th` says as much as `mh` whatever its batches are named.
 fn written_apart(mh : station_replica::Head, th : station_replica::Head, lists : Lists) -> Bool {
-  lists is Done && !mh.partial && !th.partial && th.to >= mh.to
+  let may = match lists { Done => true; Seen => !station_replica::same_batches(mh.batches, th.batches); _ => false }
+  may && !mh.partial && !th.partial && th.to >= mh.to
+}
+
+// The stations that held all of the copy here, as its heads are now, `<copy>/whole.json`: kept over a restart, as the
+// others it goes to may take days.
+fn whole_noted(root : String, ws : String, origin : String) -> Result[(String, Array[String]), String] {
+  let heads = crypto::sha256_hex(heads_kept(root, ws, origin)?.to_bytes())
+  match read_under(root, ws + "/" + origin + "/whole.json", HEAD_MOST)? {
+    Some(b) => match base_codec::json_parse(b.to_string()) {
+      Ok(j) if jstr(j, "heads") == heads => Ok((heads, json_strings(jget(j, "stations"))))
+      _ => Ok((heads, []))
+    }
+    None => Ok((heads, []))
+  }
+}
+
+fn whole_there(root : String, ws : String, origin : String, peer : String) -> Bool {
+  match whole_noted(root, ws, origin) { Ok((_, all)) => station_common::str_array_contains(all, peer); Err(_) => false }
+}
+
+fn whole_note(root : String, ws : String, origin : String, peer : String) -> Result[Unit, String] {
+  let (heads, all) = whole_noted(root, ws, origin)?
+  if station_common::str_array_contains(all, peer) { return Ok(()) }
+  all.push(peer)
+  whole_sys(root, ws + "/" + origin + "/whole.json", base_codec::json_stringify(base_codec::json_obj([("heads", base_codec::json_str(heads)), ("stations", strs_json(all))])).to_bytes())
+}
+
+// A copy that cannot be written anew here, just found whole at `peer`: that noted, then `peer` told what to take out of
+// it. Where anything fails nothing is let go here, and it is gone on with from the note.
+fn CopiesHandle::seen_told(self : CopiesHandle, root : String, ws : String, origin : String, peer : String, ask : (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed]) -> Result[Lists, Failed] {
+  match whole_note(root, ws, origin, peer) { Ok(_) => (); Err(why) => return Err(Failed::{ refused: false, why: why, unreached: false }) }
+  let said = self.deleted_shared(root, ws, origin, ask)?
+  Ok(match said { Wait => Lists::Wait; Before(_) => said; _ => Lists::Seen })
+}
+
+// Of what a head there names, whether all that is kept here is there too.
+fn names_there(named : Map[String, Int64], mine : Map[String, Bool], theirs : HeldNames, by : Comparing) -> Bool {
+  let both : Array[String] = []
+  for f in named.keys() { if mine.contains(f) { both.push(f) } }
+  by.all_in(both, theirs.files)
 }
 
 // Whether a generation is held there that is as new as this one's in other batches and not known to be as good: no head

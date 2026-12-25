@@ -236,6 +236,12 @@ struct CrwHand {
   before : Map[String, Bool]
   // What was asked of each: `<method>` and, of a put, its kind.
   asked : Map[String, Array[String]]
+  // Those not answering now.
+  away : Map[String, Bool]
+  // Whether each writes its copy anew as soon as another is sent something, or only when told to (`crw_finish`).
+  mut quick : Bool
+  // Whether each does so the moment it is told.
+  mut at_once : Bool
   mut now : Int64
 }
 
@@ -245,7 +251,7 @@ fn crw_hand(c : CdtCase, peers : Array[(String, CdtCase)]) -> CrwHand {
   for p in peers { roster.push(p.0); of.set(p.0, (p.1, rw3_make_handle(p.1.data))) }
   let cp = rsc_make_copies(c.data, CDT_KEEPER, RW3_HOME, roster)
   hrt_no_accept_others(cp)
-  CrwHand::{ c: cp, peers: of, before: Map::new(), asked: Map::new(), now: 200000L }
+  CrwHand::{ c: cp, peers: of, before: Map::new(), asked: Map::new(), away: Map::new(), quick: false, at_once: false, now: 200000L }
 }
 
 // One look at what is kept; when it is due again (-1: not).
@@ -255,14 +261,33 @@ fn crw_look(t : CrwHand) -> Int64 {
     let all = t.asked.get(to).unwrap_or([])
     all.push(if method == "replica.put" { "put " + jstr(r, "kind") } else { method })
     t.asked.set(to, all)
+    if t.away.contains(to) { return Err(Failed::{ refused: false, why: "peer unavailable", unreached: true }) }
+    if t.quick && method == "replica.put" { crw_finish(t, but=to) }
     if t.before.contains(to) && method == "replica.deleted" { return Err(Failed::{ refused: true, why: "no such replica request", unreached: false }) }
     let (at, h) = t.peers[to]
     let inbox = host_mesh::PlaneInbox::new()
     let raw = match b { Some(x) => Some(x.to_string()); None => None }
     serve_replica(at.data, at.root, host_mesh::PeerRequest::{ ..host_mesh::PeerRequest::local(ws, CDT_KEEPER, base_codec::json_stringify(r), inbox), raw: raw }, h, fn() -> Int64 { t.now })
+    if t.at_once && method == "replica.deleted" { crw_finish(t) }
     match inbox.input.recv_timeout(0L) { Ok(Some(host_mesh::PlaneMessage::Answered(_, Ok(a), _))) => Ok(a); Ok(Some(host_mesh::PlaneMessage::Answered(_, Err(e), _))) => Err(Failed::{ refused: true, why: e, unreached: false }); _ => panic("not answered: " + method) }
   }
   t.c.hand_over_kept_wait_on(ask, fn() -> Int64 { t.now }).unwrap_or(-1L)
+}
+
+// The stations told of deletions, `but` one, write their copies anew.
+fn crw_finish(t : CrwHand, but~ : String = "") -> Unit {
+  for id in t.peers.keys() {
+    let (o, h) = t.peers[id]
+    if id == but || !live_ok(deleted_kept(o.root, RW3_HOME, CDT_ORIGIN)).due { continue }
+    debug_assert(live_ok(prune_kept(h.writes, o.data, o.root, RW3_HOME, CDT_ORIGIN, cdt_make(o), fn() -> Int64 { t.now + 60000L }, fn(_ : Int64) -> Bool { true })), "written anew there")
+  }
+}
+
+// This station finds no room to write its copy anew.
+fn crw_no_room(t : CrwHand, c : CdtCase) -> Unit {
+  let done = prune_kept(t.c.handle.writes, c.data, c.root, RW3_HOME, CDT_ORIGIN, cdt_make(c), fn() -> Int64 { t.now }, fn(_ : Int64) -> Bool { true }, accept_others=false, room=fn(_ : Int64) -> Bool { false })
+  debug_assert(done == Err(DISK_LOW_PRUNE), "no room")
+  t.c.handle.prunes.went(RW3_HOME + "\n" + CDT_ORIGIN, done)
 }
 
 fn crw_puts(t : CrwHand, peer : String) -> Int { let mut n = 0; for x in t.asked.get(peer).unwrap_or([]) { if x.starts_with("put") { n += 1 } }; n }
@@ -369,5 +394,81 @@ test "deleted chats: a station from before them holding the old copy is left out
   t.now += due
   due = crw_look(t)
   debug_assert(!crw_kept(c), "handed over, due again in " + due.to_string())
+  cdt_end(c)
+}
+
+test "deleted chats: a station with no room to write its copy anew lets it go once two others have it, one done before the other" (w : World) {
+  for how in ["at once", "one away, and started again", "both had it, and write it anew the moment they are told"] {
+    let c = cdt_case(w, "crw-room", transcripts=true)
+    let _ = cdt_add(c, [("chat:gone", 1L)])
+    let one = crw_other(c, "one")
+    let two = crw_other(c, "two")
+    let ids = hlt_pick(2, fn(xs : Array[String]) -> Bool { keepers_for_origin(RW3_HOME, CDT_ORIGIN, xs)[0] == xs[0] })
+    let peers = [(ids[0], one), (ids[1], two)]
+    let mut t = crw_hand(c, peers)
+    crw_no_room(t, c)
+    t.quick = true
+    if how.starts_with("both") {
+      t.at_once = true
+      for o in [one, two] { cdt_keep(o, o.root) }
+    }
+    if how.starts_with("one away") {
+      t.away.set(ids[1], true)
+      let _ = crw_look(t)
+      debug_assert(crw_kept(c), "one has it")
+      crw_finish(t)
+      t = crw_hand(c, peers)
+      let _ = crw_look(t)
+      debug_assert(crw_kept(c), "to be tried again first")
+      crw_no_room(t, c)
+      t.quick = true
+      t.now += RETRY_MOST_MS
+    }
+    let mut looks = 0
+    while crw_kept(c) && looks < 6 {
+      looks += 1
+      let due = crw_look(t)
+      crw_finish(t)
+      if due > 0L { t.now += due }
+    }
+    debug_assert(!crw_kept(c), how + ": still here after " + looks.to_string() + " looks: " + t.c.handle.prunes.said().join("; "))
+    for o in [one, two] {
+      debug_assert(!live_ok(deleted_kept(o.root, RW3_HOME, CDT_ORIGIN)).due, how + ": done there")
+      debug_assert(cdt_restored(CdtCase::{ ..o, base: o.data }, "after") == CDT_LEFT, how + ": whole there")
+      debug_assert(cdt_ran(o) == "{\"ran\":\"both\"} {\"ran\":\"other\"} {\"ran\":\"stays\"}", how + ": its transcripts too: " + cdt_ran(o))
+    }
+    cdt_end(c)
+  }
+}
+
+test "deleted chats: a copy with no room to be written anew stays while one it was handed to lacks anything it still names" (w : World) {
+  let c = cdt_case(w, "crw-room-lacks", transcripts=true)
+  let _ = cdt_add(c, [("chat:gone", 1L)])
+  let one = crw_other(c, "one")
+  let two = crw_other(c, "two")
+  let ids = hlt_pick(2, fn(xs : Array[String]) -> Bool { keepers_for_origin(RW3_HOME, CDT_ORIGIN, xs)[0] == xs[0] })
+  let t = crw_hand(c, [(ids[0], one), (ids[1], two)])
+  crw_no_room(t, c)
+  t.away.set(ids[1], true)
+  let _ = crw_look(t)
+  crw_finish(t)
+  let _ = t.away.remove(ids[1])
+  let puts = crw_puts(t, ids[0])
+  debug_assert(crw_kept(c) && puts > 0 && !live_ok(deleted_kept(one.root, RW3_HOME, CDT_ORIGIN)).due, "one has it, written anew")
+  let files = names_under(one.root, RW3_HOME + "/" + CDT_ORIGIN + "/files")
+  debug_assert(files.length() > 4, "attachments and transcripts: " + files.length().to_string())
+  for f in files {
+    let at = cdt_dir(one) + "/files/" + f
+    let was = rw3_read_bytes(at)
+    gone_under(one.root, RW3_HOME + "/" + CDT_ORIGIN + "/files/" + f)
+    t.now += RETRY_MOST_MS
+    let _ = crw_look(t)
+    debug_assert(crw_kept(c) && crw_puts(t, ids[0]) == puts, "stays, and nothing of the deleted chat is sent again: " + f)
+    debug_assert(station_sys::write_file_atomic(at, was), "back")
+    t.c.handle.prunes.let_in(ids[0])
+  }
+  t.now += RETRY_MOST_MS
+  let _ = crw_look(t)
+  debug_assert(!crw_kept(c), "whole again: let go")
   cdt_end(c)
 }
