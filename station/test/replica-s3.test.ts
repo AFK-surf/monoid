@@ -2238,6 +2238,56 @@ test("Peer and S3 skip a new station, then publish the first chat and its final 
   assert.deepEqual(readdirSync(join(dir, gen!, "log")), []);
 });
 
+test("the last restore is told to the workspace it was of alone, a target it does not read by its id", async () => {
+  const s3 = new MockS3Server();
+  const s3s: NormalizedS3Target[] = [
+    { ...s3.target(), id: "r2", name: "Everyone's", ws: HOME, legacy: true },
+    { ...s3.target(), id: "own2", name: "Theirs", ws: OTHER, legacy: false },
+  ];
+  const backup: NormalizedBackupConfig = { mode: "manual", stations: [], acceptOthers: true, s3: s3s };
+  const mesh = new Mesh();
+  const A = sid("a");
+  const a = mesh.add(A, [HOME, OTHER], { backup });
+  const station = sid("9");
+  // (where it came from, what else its record says, whose it is, what its target is called)
+  const cases: [string, Json, string, string][] = [
+    ["s3:own2", { workspace: OTHER }, OTHER, "Theirs"],
+    [station, { workspace: OTHER }, OTHER, "99999999"],
+    ["s3:own2", { workspace: HOME }, HOME, "own2"],
+    // (from a station from before, which said no workspace: by its Live copy, by a target one alone reads, else the home's)
+    [station, { liveSource: { workspace: OTHER, key: "where-it-lies" } }, OTHER, "99999999"],
+    ["s3:own2", {}, OTHER, "Theirs"],
+    ["s3:r2", {}, HOME, "Everyone's"],
+    ["s3:gone", { workspace: null }, HOME, "gone"],
+    [station, {}, HOME, "99999999"],
+  ];
+  mkdirSync(join(a.data, "replica"), { recursive: true });
+  for (const [from, more, of, name] of cases) {
+    writeFileSync(outcomeFile(a.data), JSON.stringify({ origin: station, name: "Old", from, ...more, at: 5, rows: { sessions: 7, entries: 90 }, files: 0, missing: 0, error: null, reason: null, pending: false, left: 0 }));
+    const fibers = new Fibers("copies-restored-of", mesh.clock);
+    const copies = new Copies({
+      data: a.data,
+      here: () => A,
+      places: () => ({ home: HOME, workspaces: [{ workspace: HOME, name: "A" }, { workspace: OTHER, name: "A" }] }),
+      roster: () => [{ id: A, name: "A" }],
+      ask: (s, r) => a.bus.ask(s, r),
+      runner: new InlineRunner({ db: join(a.data, "stillfail.db"), replica: join(a.data, "replica"), dataDir: a.data, origin: A, now: () => mesh.clock.currentTimeMillisUnsafe() }),
+      fibers,
+      changed: () => {},
+      restart: async () => null,
+      backup: () => backup,
+    });
+    closing.push(async () => { await copies.close(); await fibers.close(); });
+    for (const ws of [HOME, OTHER]) {
+      const why = `${from} ${JSON.stringify(more)} in ${ws}`;
+      const restored = (copies.overview(ws, true) as Json).restored;
+      assert.deepEqual(copies.history(ws).map((r) => r.targetName), ws === of ? [name] : [], why);
+      assert.equal(restored?.origin ?? null, ws === of ? station : null, `${why}: the overview`);
+      assert.ok(!JSON.stringify(restored).includes("where-it-lies"), why);
+    }
+  }
+});
+
 test("an empty station with a saved pin still filters an old Live head on import", async () => {
   const s3 = new MockS3Server();
   await s3.start();
@@ -2281,7 +2331,8 @@ test("an empty station with a saved pin still filters an old Live head on import
   const path = join(d.data, "stillfail.db");
   const ready = await takeBackSoon(d.data, path, 20);
   assert.equal(ready?.liveFilter?.pages, 2);
-  assert.equal(JSON.parse(readFileSync(outcomeFile(d.data), "utf8")).error, null);
+  const outcome = JSON.parse(readFileSync(outcomeFile(d.data), "utf8")) as Json;
+  assert.deepEqual([outcome.error, outcome.workspace], [null, HOME]);
   const db = new DatabaseSync(path);
   try {
     assert.deepEqual(db.prepare("SELECT key FROM sessions ORDER BY key").all().map(r => r.key), ["chat:neighbor", "chat:reborn"]);
