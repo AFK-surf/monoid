@@ -123,7 +123,7 @@ test "monoid.link chats: a station from before, one that refuses, and access tha
 }
 
 test "monoid.link chats: one row a chat, the latest any station says, and never more than a value may cost" {
-  let read = fn(text : String) -> Array[LinkRoomSaid] { link_rooms_of(rg_json(text)) }
+  let read = fn(text : String) -> Array[LinkRoomSaid] { link_rooms_of(LRT_ST, rg_json(text)) }
   let both = read(lrt_rooms([lrt_room("c1", "old", 5)]))
   for r in read(lrt_rooms([lrt_room("c1", "new", 6), lrt_room("c2", "two", 1)])) { both.push(r) }
   rg_must(rg_s(rg_at(link_rooms_value(both), "items")) == "[" + lrt_item("c1", "new", 6) + "," + lrt_item("c2", "two", 1) + "]", "the latest of each")
@@ -131,8 +131,10 @@ test "monoid.link chats: one row a chat, the latest any station says, and never 
   for _ in 0..<700 { long = long + "长\\n" }
   let mut texts = ""
   for i in 0..<30 { texts = texts + (if i > 0 { "," } else { "" }) + "\"" + i.to_string() + long + "\"" }
+  let mut long_key = ""
+  for _ in 0..<256 { long_key = long_key + "s" }
   let rows : Array[String] = []
-  for i in 0..<60 { rows.push("{\"channel\":\"c" + i.to_string() + "\",\"status\":{\"waiting\":[" + texts + "],\"done\":[" + texts + "],\"open\":[\"o\"],\"at\":" + i.to_string() + ",\"upTo\":1}}") }
+  for i in 0..<60 { rows.push("{\"request\":\"r\",\"session\":\"" + long_key + "\",\"channel\":\"c" + i.to_string() + "\",\"status\":{\"waiting\":[" + texts + "],\"done\":[" + texts + "],\"open\":[\"o\"],\"at\":" + i.to_string() + ",\"upTo\":1}}") }
   let v = link_rooms_value(read(lrt_rooms(rows)))
   let cost = rg_s(v).length()
   rg_must(cost < 32768 && cost > 24000, "the value: " + cost.to_string())
@@ -259,4 +261,30 @@ test "monoid.link chats: a stream opening while nothing shows them asks nothing,
     rg_must(lrt_sent(st) == 2, resumed.to_string() + ": read as shown again")
     core.stop()
   }
+}
+
+test "monoid.link chats: the session of the person's own AI goes with its chat, a colleague's and one that moved do not" {
+  let own = fn(channel : String, session : String, more : String) -> String {
+    "{\"session\":\"" + session + "\",\"channel\":\"" + channel + "\",\"request\":\"req-0001\"" + more + "}"
+  }
+  let status = ",\"status\":{\"waiting\":[\"w\"],\"done\":[],\"open\":[],\"at\":9,\"upTo\":3}"
+  let value = fn(st : String, rows : Array[String]) -> String { rg_s(rg_at(link_rooms_value(link_rooms_of(st, rg_json(lrt_rooms(rows)))), "items")) }
+  let at = ",\"station\":\"" + LRT_ST + "\",\"session\":\"s-1\"}"
+  let said = "{\"channel\":\"c1\",\"waiting\":[\"w\"],\"done\":[],\"open\":[],\"at\":9,\"upTo\":3"
+  let bare = "{\"channel\":\"c1\",\"waiting\":[],\"done\":[],\"open\":[],\"at\":0,\"upTo\":0"
+  for row in [
+    (own("c1", "s-1", status), "[" + said + at + "]", "said, and where"),
+    (own("c1", "s-1", ""), "[" + bare + at + "]", "nothing said yet"),
+    (own("c1", "s-1", ",\"state\":\"out\",\"reason\":\"removed\""), "[" + bare + at + "]", "out of the chat, still to be read"),
+    (own("c1", "s-1", status + ",\"state\":\"out\",\"reason\":\"moved\""), "[" + said + "}]", "went to another station"),
+    ("{\"session\":\"s-2\",\"channel\":\"c1\"}", "[]", "a colleague's"),
+    (own("", "s-1", status), "[]", "in no chat yet"),
+  ] {
+    let got = value(LRT_ST, [row.0])
+    rg_must(got == row.1, row.2 + ": " + got)
+  }
+  // (one with a word stands over one with none, whichever station it is on)
+  let both = link_rooms_of("w/other", rg_json(lrt_rooms([own("c1", "s-9", "")])))
+  for r in link_rooms_of(LRT_ST, rg_json(lrt_rooms([own("c1", "s-1", status)]))) { both.push(r) }
+  rg_must(rg_s(rg_at(link_rooms_value(both), "items")) == "[" + said + at + "]", "the one that says where it stands")
 }

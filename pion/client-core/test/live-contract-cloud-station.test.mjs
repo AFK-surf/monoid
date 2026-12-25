@@ -2117,7 +2117,7 @@ test("live contract: where a monoid.link chat stands is read as it shows, and ag
   const status = (waiting, upTo) => ({ waiting: [waiting], done: [], open: [], at: 1700000000000 + upTo, upTo });
   // (one not entered has no channel yet, one its AI said nothing of has no status)
   station.linkRooms = [
-    { room: "r-1", channel: "c-1", status: status("要不要留旧数据", 3) },
+    { session: "s-1", request: "req-0001", channel: "c-1", status: status("要不要留旧数据", 3) },
     { room: "r-2", channel: "", status: status("不该出现", 1) },
     { room: "r-3", channel: "c-3" },
   ];
@@ -2140,7 +2140,7 @@ test("live contract: where a monoid.link chat stands is read as it shows, and ag
     assert.equal(asked(), 0, "nothing shows them: not read");
     core.send({ id: 10, subscribe: { topic: "linkRooms", workspace: WS } });
     const first = await core.waitFor((m) => m.id === 10 && m.value?.items?.length > 0, "the chats as first read");
-    assert.deepEqual(first.value.items, [{ channel: "c-1", ...status("要不要留旧数据", 3) }]);
+    assert.deepEqual(first.value.items, [{ channel: "c-1", ...status("要不要留旧数据", 3), station: `${WS}/${STATION_ID}`, session: "s-1" }]);
     const before = asked();
     station.linkRooms[0].status = status("哪天切过去", 5);
     station.pushSse("link_rooms", {}, "rc.0");

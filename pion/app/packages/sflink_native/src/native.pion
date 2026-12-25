@@ -14,6 +14,7 @@ import "link_ui"
 import "settings"
 import "sf"
 import "sfbase"
+import "sfpages"
 import "signals"
 import "ui"
 import "view"
@@ -275,6 +276,7 @@ fn make_embedded_host(calls : Option[Channel[link_ui::StationCall]]) -> link_ui:
     on_mend_ai: None,
     link_station: calls,
     room_statuses: None,
+    ai_sessions: None,
     language: fn() { "zh" },
   }
 }
@@ -295,8 +297,36 @@ fn hosted_in(host : link_ui::LinkPluginHost, src : sfbase::Source, frame : sfbas
     }),
     // (a phone's share sheet alone: beside a desktop's window the link is copied)
     on_share_link: if frame.is_mobile { Some(fn(link) { hostapi::share(sfbase::monoid_link_given(link), "", "text/plain", "".to_bytes()) }) } else { None },
+    on_mend_ai: Some(fn(why) { mend_ai(src, why) }),
     room_statuses: Some(fn() { room_statuses_of(sfbase::link_rooms_shown(src)) }),
+    ai_sessions: Some(link_ui::AiSessions::{
+      chats: fn() { chats_with_session(sfbase::link_rooms_shown(src)) },
+      open: fn(channel) { open_ai_session(signals::untracked(fn() { sfbase::link_rooms_shown(src) }), channel) },
+    }),
     language: sf::language,
+  }
+}
+
+/// The way to where what kept the person's AI from coming is set right, in the workspace in view; `None`: nowhere to go,
+/// the plugin's words stand alone. Where the workspace's organization hid that page, none leads there.
+fn mend_ai(src : sfbase::Source, why : link_ui::AiTrouble) -> Option[() -> Unit] {
+  let place = fn(at : String) -> Option[() -> Unit] {
+    let shown = signals::untracked(fn() {
+      match sfbase::workspace_in_view(src).0 {
+        Some(w) => sfbase::workspace_feature_allowed(w.id, at)
+        None => false
+      }
+    })
+    if shown { Some(fn() { sfbase::open_page(.Place(at)) }) } else { None }
+  }
+  match why {
+    // (which station is not said: the workspace's, each with how it is)
+    link_ui::AiTrouble::StationOld | link_ui::AiTrouble::StationAway | link_ui::AiTrouble::NotInstalled(_) => place("stations")
+    link_ui::AiTrouble::AccountOut(_) | link_ui::AiTrouble::NoModel => place("profiles")
+    // (the AI that comes is the one a new chat begins with: chosen there)
+    link_ui::AiTrouble::UsedUp(_) => Some(fn() { sfbase::open_page(.NewChat) })
+    link_ui::AiTrouble::NotInWorkspace => Some(fn() { sfpages::open_workspaces(src, sf::Anchor::Unanchored) })
+    link_ui::AiTrouble::SignedOut | link_ui::AiTrouble::Other => None
   }
 }
 
@@ -304,9 +334,29 @@ fn hosted_in(host : link_ui::LinkPluginHost, src : sfbase::Source, frame : sfbas
 fn room_statuses_of(rooms : ImmArray[core_bus::TypedLinkRoom]) -> ImmArray[(String, link_ui::ChatStatus)] {
   let out : Array[(String, link_ui::ChatStatus)] = Array::with_capacity(rooms.length())
   for r in rooms {
+    // (one with its AI's session alone: nothing is told of where it stands)
+    if r.waiting.length() + r.done.length() + r.open.length() == 0 { continue }
     out.push((r.channel, link_ui::ChatStatus::{ waiting: r.waiting, done: r.done, open: r.open, at_ms: r.at, up_to: r.up_to }))
   }
   out.take_imm()
+}
+
+/// The chats whose AI of the person's has a session to open.
+fn chats_with_session(rooms : ImmArray[core_bus::TypedLinkRoom]) -> ImmArray[String] {
+  let out : Array[String] = []
+  for r in rooms { if r.session != "" { out.push(r.channel) } }
+  out.take_imm()
+}
+
+/// The session of the person's AI in `channel` opened, as a chat opened from anywhere in the app is: back comes back here.
+/// Gone meanwhile, nothing is opened (the way there goes with it).
+fn open_ai_session(rooms : ImmArray[core_bus::TypedLinkRoom], channel : String) -> Unit {
+  for r in rooms {
+    if r.channel == channel && r.session != "" {
+      sfbase::open_chat(sfbase::ChatRef::{ station: r.station, session: r.session, title: "", station_name: "" })
+      return
+    }
+  }
 }
 
 /// The plugin's back as the page takes it.
@@ -726,17 +776,21 @@ fn sflink_mount(parent : view::View, src : sfbase::Source, frame : sfbase::Monoi
         on_mend_ai: None,
         link_station: None,
         room_statuses: None,
+        ai_sessions: None,
         language: fn() { "zh" },
       }
       let snap = mk_snap(is_mobile)
-      link_ui::mount_link_plugin(
-        parent,
-        hosted_in(host, src, frame),
-        worker,
-        is_mobile=is_mobile,
-        initial_dark=sf::theme().dark,
-        initial_snapshot=snap,
-      )
+      // (its look and language as it is made are a first look: it follows both itself)
+      signals::untracked(fn() {
+        link_ui::mount_link_plugin(
+          parent,
+          hosted_in(host, src, frame),
+          worker,
+          is_mobile=is_mobile,
+          initial_dark=sf::theme().dark,
+          initial_snapshot=snap,
+        )
+      })
       return ()
     }
     Option::None => ()
@@ -781,15 +835,18 @@ fn sflink_mount(parent : view::View, src : sfbase::Source, frame : sfbase::Monoi
           caps.platform.wire_name(),
           caps.hw_presence.wire_name(),
         )
-        link_ui::mount_link_plugin(
-          slot,
-          host,
-          worker,
-          is_mobile=is_mobile,
-          android=is_android,
-          initial_dark=sf::theme().dark,
-          initial_snapshot=init_snap,
-        )
+        // (its look and language as it is made are a first look: it follows both itself)
+        signals::untracked(fn() {
+          link_ui::mount_link_plugin(
+            slot,
+            host,
+            worker,
+            is_mobile=is_mobile,
+            android=is_android,
+            initial_dark=sf::theme().dark,
+            initial_snapshot=init_snap,
+          )
+        })
         refused_node(slot, is_mobile)
         // (after the page: what the link leads to is shown on it)
         slot.reacts(fn() { sl_link_waits.get() }, fn(_n) {
