@@ -56,6 +56,14 @@ fn scc_bucket(runtime : String, usable : Int, active : Int, cap : Int) -> String
   ",\"maxConcurrent\":" + cap.to_string() + ",\"activeSessions\":" + active.to_string() + "}"
 }
 
+fn scc_sized_row(id : String, cpus : Int, mem_json : String, turns : Int, summary : String) -> base_codec::Json {
+  sched_j(
+    "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"acceptAutoChats\":true,\"os\":\"linux\",\"arch\":\"x64\"," +
+    "\"load\":{\"cpus\":" + cpus.to_string() + ",\"memory\":" + mem_json + ",\"disk\":{\"freeBytes\":107374182400},\"loadAvg\":[0,0,0],\"running\":{\"turns\":" + turns.to_string() + "}}," +
+    "\"scheduling\":{\"accountSummary\":" + summary + "}}",
+  )
+}
+
 fn scc_job_place(
   policy : base_codec::Json,
   source : String,
@@ -66,6 +74,9 @@ fn scc_job_place(
   shadow_policy : String = "",
   shadow_mark : String = "",
   shadow : Option[SchedShadow] = None,
+  now_ms : Int64 = SCCHAT_NOW,
+  fallback_runtime : String = "",
+  fallback_model : String = "",
 ) -> ChatPlaced {
   let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(2)
   let box = match box_r { Ok(b) => b; Err(e) => panic(e) }
@@ -85,9 +96,11 @@ fn scc_job_place(
     source: source,
     input: base_codec::json_stringify(input),
     request: base_codec::json_stringify(request),
-    now_ms: SCCHAT_NOW,
+    now_ms: now_ms,
     done: host_http::Pending::waiting(Channel::new(1)),
     call: 0L,
+    fallback_runtime: fallback_runtime,
+    fallback_model: fallback_model,
     shadow_policy: shadow_policy,
     shadow_mark: shadow_mark,
     shadow: book,
@@ -423,20 +436,23 @@ test "chat_create resolve_target omits local guessed model when caller passes no
     _ => panic("missing parent session")
   }
   let no_preset = fn(_ : String, _ : Option[String]) -> Option[base_codec::Json] { None }
-  let (_, rt, model, _, _) = sched_chat_resolve_target(db, cfg, Map::new(), "w1", "w1", "chat:parent", src, sched_j("{\"for\":\"me\",\"key\":\"k-nomod\",\"text\":\"hi\"}"), no_preset, SCCHAT_NOW)
+  let (_, rt, model, _, _, fb_rt, fb_model) = sched_chat_resolve_target(db, cfg, Map::new(), "w1", "w1", "chat:parent", src, sched_j("{\"for\":\"me\",\"key\":\"k-nomod\",\"text\":\"hi\"}"), no_preset, SCCHAT_NOW)
   sched_must(rt == "claude" && model == "", "omitted model must not leak local model into placement request: rt=" + rt + " model=" + model)
-  let (_, rt_exp, model_exp, _, _) = sched_chat_resolve_target(db, cfg, Map::new(), "w1", "w1", "chat:parent", src, sched_j("{\"for\":\"me\",\"key\":\"k-mod\",\"text\":\"hi\",\"model\":\"claude-sonnet-4\"}"), no_preset, SCCHAT_NOW)
+  sched_must(fb_rt == "claude" && fb_model == "claude-opus-5-6", "omitted model preserves local fallback: fb_rt=" + fb_rt + " fb_model=" + fb_model)
+  let (_, rt_exp, model_exp, _, _, fb_rt_exp, fb_model_exp) = sched_chat_resolve_target(db, cfg, Map::new(), "w1", "w1", "chat:parent", src, sched_j("{\"for\":\"me\",\"key\":\"k-mod\",\"text\":\"hi\",\"model\":\"claude-sonnet-4\"}"), no_preset, SCCHAT_NOW)
   sched_must(rt_exp == "claude" && model_exp == "claude-sonnet-4", "explicit model preserved: rt=" + rt_exp + " model=" + model_exp)
+  sched_must(fb_rt_exp == "" && fb_model_exp == "", "explicit model produces no fallback")
   let preset_fn = fn(name : String, _ : Option[String]) -> Option[base_codec::Json] {
     if name == "PinnedModel" { Some(sched_j("{\"id\":\"pm-1\",\"name\":\"PinnedModel\",\"model\":{\"runtime\":\"codex\",\"model\":\"gpt-6.2-astra\"}}")) } else { None }
   }
-  let (_, rt_p, model_p, _, pid_p) = sched_chat_resolve_target(db, cfg, Map::new(), "w1", "w1", "chat:parent", src, sched_j("{\"for\":\"me\",\"key\":\"k-pre\",\"text\":\"hi\",\"preset\":\"PinnedModel\"}"), preset_fn, SCCHAT_NOW)
+  let (_, rt_p, model_p, _, pid_p, fb_rt_p, fb_model_p) = sched_chat_resolve_target(db, cfg, Map::new(), "w1", "w1", "chat:parent", src, sched_j("{\"for\":\"me\",\"key\":\"k-pre\",\"text\":\"hi\",\"preset\":\"PinnedModel\"}"), preset_fn, SCCHAT_NOW)
   sched_must(rt_p == "codex" && model_p == "gpt-6.2-astra" && pid_p == "pm-1", "preset bound model preserved")
+  sched_must(fb_rt_p == "" && fb_model_p == "", "preset bound model produces no fallback")
   let _ = dir
   db.close()
 }
 
-test "chat_create in-flight chat_places remembers remote target before opened_chats persists" (w : World) {
+test "chat_create in-flight chat_places remembers remote target and fallback model before opened_chats persists" (w : World) {
   station_sys::set_world(w)
   let (dir, db) = scc_setup_db("chat-places")
   let owner = wt_test_owner(dir)
@@ -444,11 +460,122 @@ test "chat_create in-flight chat_places remembers remote target before opened_ch
   let engine = r2_test_engine(dir, admin)
   let r = open_remoting(w, engine, dir, dir, 0, db, waiting_jobs(dir), owner.notices, None, owner.box, admin, None)
   sched_must(r.chat_kept("chat:parent", "inflight-k") is None, "initially unrecorded")
-  r.chat_keep("chat:parent", "inflight-k", "node-b")
-  sched_must(r.chat_kept("chat:parent", "inflight-k") == Some("node-b"), "remembers node-b for retry")
+  r.chat_keep("chat:parent", "inflight-k", "node-b", fallback_runtime="agy", fallback_model="gemini-4-neon")
+  sched_must(r.chat_kept("chat:parent", "inflight-k") == Some(("node-b", "agy", "gemini-4-neon")), "remembers node-b and fallback model for retry")
   sched_must(r.chat_kept("chat:parent", "other-k") is None, "other key unaffected")
   sched_must(r.chat_kept("chat:parent", "") is None, "empty key never matches")
-  r.chat_keep("chat:parent", "", "node-c")
+  r.chat_keep("chat:parent", "", "node-c", fallback_runtime="agy", fallback_model="gemini-4-neon")
   sched_must(r.chat_kept("chat:parent", "") is None, "empty key never stored")
   db.close()
+}
+
+test "chat_create default tiebreak prefers larger idle station over smaller ID and sorts by recent, cores, free mem" (w : World) {
+  station_sys::set_world(w)
+  let cfg_empty = sched_j("{\"profiles\":[]}")
+  let mem_16 = "{\"totalBytes\":34359738368,\"availableBytes\":17179869184}"
+  let rows = [
+    scc_sized_row("021f-small", 4, mem_16, 0, "[" + scc_bucket("claude", 1, 0, 8) + "]"),
+    scc_sized_row("fcda-big", 18, mem_16, 0, "[" + scc_bucket("claude", 1, 0, 8) + "]"),
+  ]
+  let pol = sched_default_policy_of(rows, sched_j("{}"), [])
+  let req = sched_chat_request("chat:parent", "tie-1", "lin@example.com", "claude", "", "", "")
+  let placed = scc_job_place(pol, "default", rows, cfg_empty, req, sched_j("{\"for\":\"me\",\"key\":\"tie-1\",\"text\":\"hi\",\"runtime\":\"claude\"}"))
+  sched_must(placed.placed is Ok("fcda-big"), "18-core large-ID station must beat 4-core small-ID station")
+
+  // Direct order check: recent rank asc -> cpus desc -> free_mem_bytes desc (availableBytes, total-used, -1) -> original order.
+  let mem_rows = [
+    scc_sized_row("mem-none", 8, "{}", 0, "[]"),
+    scc_sized_row("mem-used", 8, "{\"totalBytes\":1000,\"usedBytes\":400}", 0, "[]"),
+    scc_sized_row("mem-avail", 8, "{\"totalBytes\":1000,\"availableBytes\":800}", 0, "[]"),
+    scc_sized_row("mem-avail-tie", 8, "{\"totalBytes\":1000,\"availableBytes\":800}", 0, "[]"),
+    scc_sized_row("mem-avail", 16, "{\"totalBytes\":2000,\"availableBytes\":2000}", 0, "[]"),
+    scc_sized_row(" ", 32, "{\"availableBytes\":9999}", 0, "[]"),
+    scc_sized_row("big-recent", 32, "{\"availableBytes\":9999}", 0, "[]"),
+    scc_sized_row("small-older-recent", 4, "{\"availableBytes\":100}", 0, "[]"),
+  ]
+  let order = sched_chat_station_order(mem_rows, ["small-older-recent", "big-recent"])
+  let expected = ["mem-avail", "mem-avail-tie", "mem-used", "mem-none", "small-older-recent", "big-recent"]
+  sched_must(order == expected, "stationOrder mismatch: " + order.join(","))
+
+  // Cap applies after sorting so a larger station past index 256 still lands first.
+  let many : Array[base_codec::Json] = []
+  for i in 0..<265 {
+    let cpus = if i == 262 { 32 } else { 4 }
+    many.push(scc_sized_row("n-" + i.to_string(), cpus, "{\"availableBytes\":1000}", 0, "[]"))
+  }
+  let capped = sched_chat_station_order(many, [])
+  sched_must(capped.length() == SCHED_PLACE_STATION_ORDER_MOST && capped[0] == "n-262", "capped stationOrder must sort before capping")
+}
+
+test "chat_create default spreads 3 equal idle 18-core stations across consecutive expired-hold placements" (w : World) {
+  station_sys::set_world(w)
+  let cfg_empty = sched_j("{\"profiles\":[]}")
+  let mem_32 = "{\"totalBytes\":68719476736,\"availableBytes\":34359738368}"
+  let rows = [
+    scc_sized_row("st-a", 18, mem_32, 0, "[" + scc_bucket("claude", 1, 0, 8) + "]"),
+    scc_sized_row("st-b", 18, mem_32, 0, "[" + scc_bucket("claude", 1, 0, 8) + "]"),
+    scc_sized_row("st-c", 18, mem_32, 0, "[" + scc_bucket("claude", 1, 0, 8) + "]"),
+  ]
+  let pol = sched_default_policy_of(rows, sched_j("{}"), [])
+  let book = SchedShadow::new()
+  let picked : Array[String] = []
+  for i in 0..<3 {
+    let key = "rr-" + i.to_string()
+    let req = sched_chat_request("chat:parent", key, "lin@example.com", "claude", "", "", "")
+    let t = SCCHAT_NOW + i.to_int64() * (CHAT_HOLD_MS + 1000L)
+    let p = scc_job_place(pol, "default", rows, cfg_empty, req, sched_j("{\"for\":\"me\",\"key\":\"" + key + "\",\"text\":\"hi\",\"runtime\":\"claude\"}"), shadow=Some(book), now_ms=t)
+    match p.placed {
+      Ok(s) => picked.push(s)
+      Err(e) => panic("placement " + i.to_string() + " failed: " + e)
+    }
+  }
+  sched_must(picked[0] == "st-a" && picked[1] == "st-b" && picked[2] == "st-c", "expected 3 distinct stations in order, got " + picked.join(","))
+}
+
+test "chat_create remote fallback_model passes chosen model only when remote Available and never overrides explicit args" (w : World) {
+  station_sys::set_world(w)
+  let cfg_empty = sched_j("{\"profiles\":[]}")
+  let mem_32 = "{\"totalBytes\":68719476736,\"availableBytes\":34359738368}"
+  let agy_avail = "[{\"runtime\":\"agy\",\"billing\":\"prepaid\",\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":0,\"models\":[\"gemini-4-neon\"]}]"
+  let agy_nomatch = "[{\"runtime\":\"agy\",\"billing\":\"prepaid\",\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":0,\"models\":[\"gemini-4-other\"]}]"
+  let agy_open = "[{\"runtime\":\"agy\",\"billing\":\"prepaid\",\"usableCount\":1,\"circuit\":\"open\",\"maxConcurrent\":8,\"activeSessions\":0,\"models\":[\"gemini-4-neon\"]}]"
+  let agy_cap = "[{\"runtime\":\"agy\",\"billing\":\"prepaid\",\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":8,\"models\":[\"gemini-4-neon\"]}]"
+  let rows_avail = [scc_sized_row("node-b", 18, mem_32, 0, agy_avail)]
+  let pol_avail = sched_default_policy_of(rows_avail, sched_j("{}"), [])
+  let req = sched_chat_request("chat:parent", "fm-1", "lin@example.com", "agy", "", "", "")
+  sched_must(prop(req, "model") is Null, "placement request must not carry fallback_model")
+  let placed_ok = scc_job_place(
+    pol_avail,
+    "default",
+    rows_avail,
+    cfg_empty,
+    req,
+    sched_j("{\"for\":\"me\",\"key\":\"fm-1\",\"text\":\"hi\"}"),
+    fallback_runtime="agy",
+    fallback_model="gemini-4-neon",
+  )
+  sched_must(placed_ok.placed is Ok("node-b"), "placed on node-b")
+  sched_must(placed_ok.fallback_runtime == "agy" && placed_ok.fallback_model == "gemini-4-neon", "Available remote carries fallback model")
+  // Forwarding injection fills missing model and runtime, preserves explicit fields.
+  let filled = sched_chat_with_fallback_model(sched_j("{\"for\":\"me\",\"key\":\"fm-1\",\"text\":\"hi\"}"), placed_ok.fallback_runtime, placed_ok.fallback_model)
+  sched_must(field(filled, "runtime") == "agy" && field(filled, "model") == "gemini-4-neon", "injects runtime and model when omitted")
+  let keep_rt = sched_chat_with_fallback_model(sched_j("{\"for\":\"me\",\"key\":\"fm-1\",\"text\":\"hi\",\"runtime\":\"codex\"}"), "agy", "gemini-4-neon")
+  sched_must(field(keep_rt, "runtime") == "codex" && field(keep_rt, "model") == "gemini-4-neon", "never overwrites explicit runtime")
+  let keep_mod = sched_chat_with_fallback_model(sched_j("{\"for\":\"me\",\"key\":\"fm-1\",\"text\":\"hi\",\"model\":\"claude-sonnet-4\"}"), "agy", "gemini-4-neon")
+  sched_must(field(keep_mod, "model") == "claude-sonnet-4" && prop(keep_mod, "runtime") is Null, "never overwrites explicit model or adds runtime beside it")
+
+  // Unsupported targets (NoMatch, CircuitOpen, AtCap, Legacy) must not carry fallback_model.
+  let rows_legacy = [sched_j("{\"id\":\"node-leg\",\"name\":\"node-leg\",\"acceptAutoChats\":true,\"runtimes\":[\"agy\"],\"load\":{\"cpus\":18,\"memory\":" + mem_32 + ",\"running\":{\"turns\":0}}}")]
+  let bad_cases = [
+    ("NoMatch", [scc_sized_row("node-b", 18, mem_32, 0, agy_nomatch)], "node-b"),
+    ("CircuitOpen", [scc_sized_row("node-b", 18, mem_32, 0, agy_open)], "node-b"),
+    ("AtCap", [scc_sized_row("node-b", 18, mem_32, 0, agy_cap)], "node-b"),
+    ("Legacy", rows_legacy, "node-leg"),
+  ]
+  for bc in bad_cases {
+    let pol = sched_default_policy_of(bc.1, sched_j("{}"), [])
+    let p = scc_job_place(pol, "default", bc.1, cfg_empty, req, sched_j("{\"for\":\"me\",\"key\":\"fm-bad\",\"text\":\"hi\"}"), fallback_runtime="agy", fallback_model="gemini-4-neon")
+    sched_must(p.placed is Ok(s) && s == bc.2, bc.0 + ": placed on " + bc.2)
+    sched_must(p.fallback_runtime == "" && p.fallback_model == "", bc.0 + ": must not inject fallback model")
+  }
 }

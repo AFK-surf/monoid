@@ -140,8 +140,9 @@ fn sched_chat_request(
   base_codec::json_obj(out)
 }
 
-// Resolves `(requester, runtime, model, speed, preset_id)` read-only for the `chat_placement` request.
+// Resolves `(requester, runtime, model, speed, preset_id, fallback_runtime, fallback_model)` read-only.
 // Failures deriving defaults on this station never fail placement because another station may serve the request.
+// `fallback_*` preserves `chosen_here` when the caller passed no model and the preset binds none, for remote forwarding only.
 fn sched_chat_resolve_target(
   db : sql_db::Db,
   cfg : base_codec::Json,
@@ -153,7 +154,7 @@ fn sched_chat_resolve_target(
   args : base_codec::Json,
   find_preset : (String, Option[String]) -> Option[base_codec::Json],
   now_ms : Int64,
-) -> (String, String, String, String, String) {
+) -> (String, String, String, String, String, String, String) {
   let requester = resolve_chat_opener(db, session, sql_db::row_val(src, "created_by")).unwrap_or("")
   let caller_runtime = text_column(src, "runtime")
   let preset_name = field(args, "preset").trim()
@@ -171,7 +172,7 @@ fn sched_chat_resolve_target(
         } else {
           caller_runtime
         }
-        return (requester, rt, pmod, pspeed, preset_id)
+        return (requester, rt, pmod, pspeed, preset_id, "", "")
       }
       _ => ()
     }
@@ -182,16 +183,19 @@ fn sched_chat_resolve_target(
   let speed = field(args, "speed")
   // Do not constrain placement with a model guessed from this station's `chosen_here` or caller session.
   // Only an explicitly requested model (or a preset's bound model above) enters the placement request.
-  let rt = if explicit_mod.is_none() && values(prop(cfg, "profiles")).length() > 0 {
+  let (rt, fallback_rt, fallback_model) = if explicit_mod.is_none() && values(prop(cfg, "profiles")).length() > 0 {
     match chosen_here(db, cfg, statuses, requester, optional(text_column(src, "ws")), optional(home), explicit_rt, now_ms) {
-      Ok(chosen) => chosen.runtime
-      Err(_) => explicit_rt.unwrap_or(caller_runtime)
+      Ok(chosen) => {
+        let fm = chosen.model.unwrap_or("").trim()
+        let frt = if fm != "" { chosen.runtime.trim() } else { "" }
+        (chosen.runtime, frt, fm)
+      }
+      Err(_) => (explicit_rt.unwrap_or(caller_runtime), "", "")
     }
   } else {
-    explicit_rt.unwrap_or(caller_runtime)
+    (explicit_rt.unwrap_or(caller_runtime), "", "")
   }
-  let model = explicit_mod.unwrap_or("")
-  (requester, rt, model, speed, preset_id)
+  (requester, rt, explicit_mod.unwrap_or(""), speed, preset_id, fallback_rt, fallback_model)
 }
 
 // Decision outcome of one `chat_placement` evaluation. `station == ""` on `Ok` means fall back locally (`default` policy).
@@ -261,6 +265,8 @@ struct SchedChatJob {
   now_ms : Int64
   done : host_http::Pending
   call : Int64
+  fallback_runtime : String
+  fallback_model : String
   shadow_policy : String
   shadow_mark : String
   shadow : SchedShadow
@@ -274,6 +280,8 @@ pub struct ChatPlaced {
   rid : String
   args : String
   placed : Result[String, String]
+  fallback_runtime : String
+  fallback_model : String
   done : host_http::Pending
   call : Int64
 }
@@ -342,13 +350,14 @@ fn SchedChatJob::run_with(self : SchedChatJob, plugins : Option[host_plugins::Sc
     sched_fair_world(sched_projected(given, runtime=runtime), pol, input, self.ws, request)
   }
   let book = self.shadow.chats_of(self.ws)
-  let outcome : Result[ChatPlaceDecision, String] = book.with_lock(fn(chats) {
+  let (outcome, req_with_prefer) : (Result[ChatPlaceDecision, String], base_codec::Json) = book.with_lock(fn(chats) {
     let held = chats.held_input(key, input, self.now_ms)
+    let req_p = sched_chat_with_prefer(request, values(prop(held, "stations")), chats.recent)
     let res = if self.source == "workspace" {
-      sched_chat_placed(policy, self.source, world_for(held, policy), request, self.now_ms, plugins~)
+      sched_chat_placed(policy, self.source, world_for(held, policy), req_p, self.now_ms, plugins~)
     } else {
       match sched_chat_default_rows(values(prop(held, "stations")), policy, runtime, model) {
-        Some(fit_rows) => sched_chat_placed(policy, self.source, world_for(sched_chat_with_stations(held, fit_rows), policy), request, self.now_ms, plugins~)
+        Some(fit_rows) => sched_chat_placed(policy, self.source, world_for(sched_chat_with_stations(held, fit_rows), policy), req_p, self.now_ms, plugins~)
         None => Ok(ChatPlaceDecision::{ station: "", account: "", action: "reject", decision: base_codec::json_obj([("action", base_codec::json_str("reject")), ("why", base_codec::json_str("no_account"))]) })
       }
     }
@@ -356,14 +365,14 @@ fn SchedChatJob::run_with(self : SchedChatJob, plugins : Option[host_plugins::Sc
       Ok(d) if d.action == "admit_now" && d.station != "" => chats.hold(key, d.station, d.account, input, self.now_ms)
       _ => ()
     }
-    res
+    (res, req_p)
   })
   if self.source != "workspace" && self.shadow_policy != "" {
     let sp = j(self.shadow_policy)
     let shadow_plugins = match plugins { Some(p) => Some(p.read_only()); None => None }
     let judged = world_for(input, sp)
     let actual = match outcome { Ok(d) if d.station != "" => d.station; _ => self.here }
-    let (shadow_station, shadow_reason) = match sched_chat_placed(sp, "workspace", judged, request, self.now_ms, plugins=shadow_plugins) {
+    let (shadow_station, shadow_reason) = match sched_chat_placed(sp, "workspace", judged, req_with_prefer, self.now_ms, plugins=shadow_plugins) {
       Ok(sd) => (sd.station, sched_shadow_reason(sd.decision))
       Err(err_text) => ("", sched_shadow_reason(prop(j(err_text), "placement")))
     }
@@ -375,10 +384,20 @@ fn SchedChatJob::run_with(self : SchedChatJob, plugins : Option[host_plugins::Sc
       actual,
       shadow_station,
       shadow_reason,
-      judged=Some((sched_live_world(judged, match plugins { Some(p) => p.soft; None => [] }), request)),
+      judged=Some((sched_live_world(judged, match plugins { Some(p) => p.soft; None => [] }), req_with_prefer)),
     )
   }
-  let placed : Result[String, String] = match outcome { Ok(d) => Ok(d.station); Err(e) => Err(e) }
+  let (placed, placed_rt, placed_model) : (Result[String, String], String, String) = match outcome {
+    Ok(d) => {
+      let (frt, fmod) = if d.station != "" && d.station != self.here {
+        sched_chat_remote_model(values(prop(input, "stations")), d.station, self.fallback_runtime, self.fallback_model)
+      } else {
+        ("", "")
+      }
+      (Ok(d.station), frt, fmod)
+    }
+    Err(e) => (Err(e), "", "")
+  }
   let msg = ChatPlaced::{
     session: self.session,
     workspace: self.workspace,
@@ -387,6 +406,8 @@ fn SchedChatJob::run_with(self : SchedChatJob, plugins : Option[host_plugins::Sc
     rid: self.rid,
     args: self.args,
     placed: placed,
+    fallback_runtime: placed_rt,
+    fallback_model: placed_model,
     done: self.done,
     call: self.call,
   }
@@ -469,13 +490,13 @@ fn Remoting::submit_peer_chat_create(
 // Mirrors `Remoting::task_keep` so a retry after queue saturation or timeout returns to the same station.
 let CHAT_PLACES_MOST : Int = 4096
 
-fn Remoting::chat_keep(self : Remoting, session : String, key : String, station : String) -> Unit {
+fn Remoting::chat_keep(self : Remoting, session : String, key : String, station : String, fallback_runtime~ : String = "", fallback_model~ : String = "") -> Unit {
   if key == "" || station == "" { return }
   if self.sched.chat_places.length() >= CHAT_PLACES_MOST { self.sched.chat_places.clear() }
-  self.sched.chat_places.set(session + "\u{0}" + key, station)
+  self.sched.chat_places.set(session + "\u{0}" + key, (station, fallback_runtime.trim(), fallback_model.trim()))
 }
 
-fn Remoting::chat_kept(self : Remoting, session : String, key : String) -> Option[String] {
+fn Remoting::chat_kept(self : Remoting, session : String, key : String) -> Option[(String, String, String)] {
   if key == "" { return None }
   self.sched.chat_places.get(session + "\u{0}" + key)
 }
@@ -506,6 +527,8 @@ fn Remoting::chat_auto_local(
     rid: rid,
     args: base_codec::json_stringify(args),
     placed: Ok(""),
+    fallback_runtime: "",
+    fallback_model: "",
     done: done,
     call: call,
   }
@@ -543,8 +566,9 @@ fn Remoting::chat_auto(
     Ok(OpenedNone) => ()
   }
   match self.chat_kept(session, user_key) {
-    Some(kept_station) => {
-      if !self.submit_peer_chat_create(owner, waits, session, workspace, args, kept_station, rid, done) {
+    Some((kept_station, kept_rt, kept_model)) => {
+      let forward_args = sched_chat_with_fallback_model(args, kept_rt, kept_model)
+      if !self.submit_peer_chat_create(owner, waits, session, workspace, forward_args, kept_station, rid, done) {
         answer(rid, Err("the station is busy; ask again shortly"), done)
       }
       return
@@ -626,9 +650,10 @@ fn Remoting::chat_auto(
           Ok(OpenedNone) => ()
         }
         match self.chat_kept(session, user_key) {
-          Some(kept_station) => {
+          Some((kept_station, kept_rt, kept_model)) => {
             if !self.peer_calls.end(call) { return }
-            if !self.submit_peer_chat_create(owner, waits, session, workspace, args, kept_station, rid, done) {
+            let forward_args = sched_chat_with_fallback_model(args, kept_rt, kept_model)
+            if !self.submit_peer_chat_create(owner, waits, session, workspace, forward_args, kept_station, rid, done) {
               answer(rid, Err("the station is busy; ask again shortly"), done)
             }
             return
@@ -650,7 +675,7 @@ fn Remoting::chat_auto(
         }
         let now_ms = owner.wall_ms(w)
         let statuses = statuses_kept(self.db)
-        let (requester, rt, model, speed, preset_id) = sched_chat_resolve_target(
+        let (requester, rt, model, speed, preset_id, fallback_rt, fallback_model) = sched_chat_resolve_target(
           self.db,
           cfg,
           statuses,
@@ -682,6 +707,8 @@ fn Remoting::chat_auto(
           now_ms: now_ms,
           done: done,
           call: call,
+          fallback_runtime: fallback_rt,
+          fallback_model: fallback_model,
           shadow_policy: shadow_policy,
           shadow_mark: shadow_mark,
           shadow: self.sched.shadow,
@@ -712,9 +739,10 @@ fn Remoting::chat_placed(
     if made_local { owner.inbox_changed = true }
     return made_local
   }
-  // Remember the chosen remote station before submitting so a retry after pool saturation or timeout returns here.
-  self.chat_keep(p.session, field(args, "key").trim(), target)
-  if !self.submit_peer_chat_create(owner, waits, p.session, ws_opt, args, target, p.rid, p.done) {
+  // Remember the chosen remote station (and fallback model) before submitting so retries after pool saturation or timeout keep both.
+  let forward_args = sched_chat_with_fallback_model(args, p.fallback_runtime, p.fallback_model)
+  self.chat_keep(p.session, field(args, "key").trim(), target, fallback_runtime=p.fallback_runtime, fallback_model=p.fallback_model)
+  if !self.submit_peer_chat_create(owner, waits, p.session, ws_opt, forward_args, target, p.rid, p.done) {
     answer(p.rid, Err("placed on " + target + ", but the station is busy; retry with the same key"), p.done)
     return false
   }
