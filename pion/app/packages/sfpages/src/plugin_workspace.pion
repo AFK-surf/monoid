@@ -376,6 +376,33 @@ pub fn workspace_plugins_block_node(b : view::View, core : settings::Core, here 
 }
 
 ///|
+/// The views a plugin declares for Settings › Plugins (`sidebar_applet` `views` and `main_page` `mainPages`),
+/// each as `(viewId, label)`, deduplicated by `viewId` in registry order.
+fn plugin_detail_views(pv : Option[codec::Json]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  let seen : Array[String] = []
+  for view in settings::items(pv, "views") {
+    match view {
+      codec::Json::String(vid) if vid != "" && !seen.contains(vid) => {
+        seen.push(vid)
+        out.push((vid, vid))
+      }
+      _ => ()
+    }
+  }
+  for mp in settings::items(pv, "mainPages") {
+    let m = Some(mp)
+    let vid = settings::text(m, "id")
+    if vid != "" && !seen.contains(vid) {
+      let title = settings::text(m, "title")
+      seen.push(vid)
+      out.push((vid, if title != "" { title } else { vid }))
+    }
+  }
+  out
+}
+
+///|
 /// A workspace's plugin's page (`设置 › 插件 › <name>`): plugin `id` as station `station` has it. Its state and why,
 /// the switch that turns it on or off for the whole workspace, what it is, what it was granted, and uninstalling it;
 /// where this device may change nothing, why instead of any of those buttons.
@@ -411,8 +438,8 @@ pub fn workspace_plugin_node(v : view::View, core : settings::Core, here : () ->
         }
         out.push("toggle")
         out.push("facts")
-        // (its sidebar applets, each a page of its own here: on a wide screen the rail has them too)
-        if settings::flag(pv(), "enabled") && state() == "ready" && settings::items(pv(), "views").length() > 0 {
+        // (its views — sidebar applets and main_page views — each a page of its own here: on a wide screen the rail has them too)
+        if settings::flag(pv(), "enabled") && state() == "ready" && plugin_detail_views(pv()).length() > 0 {
           out.push("views")
         }
         // (a speech-to-text provider: voice input by it, plugin_workspace_speech.pion)
@@ -511,12 +538,9 @@ pub fn workspace_plugin_node(v : view::View, core : settings::Core, here : () ->
       "views" =>
       sf::section_node(b, fn() { sf::t("web-pages.plugins.view.section") }, note=fn() { sf::t("web-pages.plugins.view.sectionNote") }, fn(g) {
         sf::group_node(g, fn(rows) {
-          rows.each(fn() { settings::items(pv(), "views") }, fn(x) { x.stringify() }, fn(row, x) {
-            let view = match x.untracked() {
-              codec::Json::String(s) => s
-              _ => ""
-            }
-            sf::link_row_node(row, fn() { view }, fn() { (core.push)(.WorkspacePluginView(sfbase::plugin_route(station, id), view)) }, chevron=true, loc="src/sfpages/plugin_workspace.pion@stillfail")
+          rows.each(fn() { plugin_detail_views(pv()) }, fn(x) { x.0 }, fn(row, x) {
+            let view = x.untracked().0
+            sf::link_row_node(row, fn() { x.get().1 }, fn() { (core.push)(.WorkspacePluginView(sfbase::plugin_route(station, id), view)) }, chevron=true, loc="src/sfpages/plugin_workspace.pion@stillfail")
           }, loc="src/sfpages/plugin_workspace.pion@stillfail")
         }, loc="src/sfpages/plugin_workspace.pion@stillfail")
       }, loc="src/sfpages/plugin_workspace.pion@stillfail")
