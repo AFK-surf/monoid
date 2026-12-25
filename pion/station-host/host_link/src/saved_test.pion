@@ -1,0 +1,37 @@
+/// A room's file, and the server a room is on.
+
+import "link_agent"
+import "link_core"
+
+test "a room's file gives back what was kept, and one in a room without its keys is none" {
+  let s = made(T0, MAYA_LINK, false, true, "Line up the fields", inviter_name="Lin")
+  s.token = "mlk1_x"
+  s.entered = true
+  s.inside = true
+  s.opened = true
+  s.said = A_PERSON
+  s.heeded = true
+  s.known = Some((3L, seed("head")))
+  s.keys = [(2L, seed("k")), (3L, Bytes::new(0))]
+  s.read = Some(link_agent::Cursor::{ seq: 7L, hash: Bytes::new(0) })
+  s.events_read = 3L
+  s.sender_seq = 4L
+  s.status = Some(RoomStatus::{ said: "{\"waiting\":[\"Keep the old rows?\"],\"done\":[],\"open\":[]}", at: T0, up_to: 8L })
+  s.draft = Some(link_agent::Draft::{ client_msg_id: "id", sender_seq: 4L, text: "Two\nlines", label: "Helper", created_at_ms: T0 })
+  let text = s.to_json()
+  match Saved::from_json(text) {
+    Some(b) => debug_assert(b.to_json() == text && b.lang == "en" && b.inviter_name == "Lin" && b.again && b.opened && b.said == A_PERSON && b.heeded && b.draft.is_some() && b.read.is_some(), text)
+    None => panic(text)
+  }
+  let left = s.leave("removed", T0 + 1L).to_json()
+  debug_assert(!left.contains("mlk1_x") && !left.contains(link_core::b64url_encode(s.sign_seed)), left)
+  match Saved::from_json(left) { Some(b) => debug_assert(b.out == "removed" && b.out_at == T0 + 1L && (match b.status { Some(x) => x.up_to == 8L && x.said.contains("old rows"); None => false }), "out, and what its person was told stays"); None => panic(left) }
+  debug_assert(Saved::from_json("{\"session\":\"chat:x\"}").is_none() && Saved::from_json("[]").is_none(), "none of ours")
+}
+
+test "the server is moved to a loopback address alone" {
+  debug_assert(link_server_of("http://127.0.0.1:8080") == "http://127.0.0.1:8080", "moved")
+  for s in ["", "https://example.com", "http://127.0.0.1:80@example.com", "http://127.0.0.1:", "http://127.0.0.1.example.com:80"] {
+    debug_assert(link_server_of(s) == link_core::DEFAULT_SERVER_URL, s)
+  }
+}

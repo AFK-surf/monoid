@@ -418,7 +418,11 @@ fn VaultDoor::route_with(
         handover.try_legacy_copy(db, true).is_ok()
       })
     } else { None },
-    boxed: Some(fn(l : lock::LockState, cert : form::Json) -> Bool { self.actor.boxed_in_db(db, l, cert) }),
+    boxed: Some(fn(l : lock::LockState, cert : form::Json) -> Bool {
+      let sealed = self.actor.boxed_in_db(db, l, cert)
+      if !sealed { self.actor.rebox_later(self.data, self.station, station_rules_bridge::form_to_base(cert)) }
+      sealed
+    }),
     verify_fn: None,
   }
   let viewer = station_vault::VaultViewer::{ sub: m.sub, workspace: m.workspace, role: m.role, device: m.device, lock_base: m.lock_base, lock_proof: m.lock_proof }

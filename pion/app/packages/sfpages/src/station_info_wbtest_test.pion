@@ -1,17 +1,28 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "sf"
 import "sfbase"
 import "ui"
 
 ///|
+/// How this device reaches each made-up station that is up (`stationNet`): Willow is not.
+fn info_net(address : String) -> Option[core_bus::TypedStationNet] {
+  if address == "ws1/st1" { return Option::None }
+  Some(core_bus::TypedStationNet::{
+    path: "直连", via: Some("direct"), rtt: Some(core_bus::TypedNetFigure::{ text: "24 ms", level: "ok" }), down: "", up: "", total: "",
+    loss: Option::None, hub: Option::None, p2p: Option::None,
+  })
+}
+
+///|
 test "station_info_card_node adapts shown facets per scenario and passes audit, corners, and dark contrast" {
   sf::set_words(sfbase::fill)
   let willow : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("st1")), ("name", codec::Json::String("Willow")), ("icon", codec::Json::String("glyph:desktop")), ("online", codec::Json::False), ("stateText", codec::Json::String("18 分钟前在线")), ("version", codec::Json::String("0.1.4765")), ("host", codec::Json::Object(collections::ordered_map_from_array([("identity", codec::Json::String("MacBook Pro · Apple M1 Pro"))])))]))
-  let maple : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st2")), ("id", codec::Json::String("st2")), ("name", codec::Json::String("Maple")), ("emoji", codec::Json::String("🍁")), ("online", codec::Json::True), ("version", codec::Json::String("0.1.4765")), ("host", codec::Json::Object(collections::ordered_map_from_array([("identity", codec::Json::String("Mac Studio · Apple M2 Max")), ("meters", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String("CPU")), ("left", codec::Json::Number(Double::from_bits(0x4055000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok")), ("remaining", codec::Json::String("空闲 84%")), ("big", codec::Json::String("84")), ("unit", codec::Json::String("%"))])), codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String("内存")), ("left", codec::Json::Number(Double::from_bits(0x4050800000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok")), ("remaining", codec::Json::String("剩 42 G")), ("big", codec::Json::String("42")), ("unit", codec::Json::String("GB"))]))]))]))), ("net", codec::Json::Object(collections::ordered_map_from_array([("via", codec::Json::String("direct")), ("path", codec::Json::String("直连")), ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("24 ms")), ("level", codec::Json::String("ok"))])))])))]))
+  let maple : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st2")), ("id", codec::Json::String("st2")), ("name", codec::Json::String("Maple")), ("emoji", codec::Json::String("🍁")), ("online", codec::Json::True), ("version", codec::Json::String("0.1.4765")), ("host", codec::Json::Object(collections::ordered_map_from_array([("identity", codec::Json::String("Mac Studio · Apple M2 Max")), ("meters", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String("CPU")), ("left", codec::Json::Number(Double::from_bits(0x4055000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok")), ("remaining", codec::Json::String("空闲 84%")), ("big", codec::Json::String("84")), ("unit", codec::Json::String("%"))])), codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String("内存")), ("left", codec::Json::Number(Double::from_bits(0x4050800000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok")), ("remaining", codec::Json::String("剩 42 G")), ("big", codec::Json::String("42")), ("unit", codec::Json::String("GB"))]))]))])))]))
   let make_item = fn(role : String, addr : String, name : String, row : codec::Json, show : StationInfoShow, note : String) -> StationInfoItem {
-    StationInfoItem::{ role: role, address: addr, name: name, row: fn() { Some(row) }, net: Option::None, cpu_busy: Option::None, show: show, note: note }
+    StationInfoItem::{ role: role, address: addr, name: name, row: fn() { Some(row) }, net: Some(fn() { info_net(addr) }), cpu_busy: Option::None, show: show, note: note }
   }
   for case in [(1280.0, 800.0, 0, false), (1280.0, 800.0, 0, true), (390.0, 844.0, 2, false), (390.0, 844.0, 2, true)] {
     let (w, h, platform, dark) = case
@@ -82,8 +93,8 @@ test "station_info_card_node adapts shown facets per scenario and passes audit, 
   // Long station names on 小屏: status wraps to next line so names aren't truncated, and multi-word names wrap cleanly
   let long_name = "tokyo-mac-studio-build-01"
   let long_multi = "Tokyo Mac Studio Production Build Host"
-  let long_row : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st3")), ("id", codec::Json::String("st3")), ("name", codec::Json::String(long_name)), ("icon", codec::Json::String("glyph:desktop")), ("online", codec::Json::True), ("host", codec::Json::Object(collections::ordered_map_from_array([("identity", codec::Json::String("Mac Studio · Apple M2 Ultra"))]))), ("net", codec::Json::Object(collections::ordered_map_from_array([("via", codec::Json::String("direct")), ("path", codec::Json::String("直连")), ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("24 ms")), ("level", codec::Json::String("ok"))])))])))]))
-  let long_multi_row : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st4")), ("id", codec::Json::String("st4")), ("name", codec::Json::String(long_multi)), ("icon", codec::Json::String("glyph:desktop")), ("online", codec::Json::True), ("host", codec::Json::Object(collections::ordered_map_from_array([("identity", codec::Json::String("Mac Studio · Apple M2 Ultra"))]))), ("net", codec::Json::Object(collections::ordered_map_from_array([("via", codec::Json::String("direct")), ("path", codec::Json::String("直连")), ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("24 ms")), ("level", codec::Json::String("ok"))])))])))]))
+  let long_row : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st3")), ("id", codec::Json::String("st3")), ("name", codec::Json::String(long_name)), ("icon", codec::Json::String("glyph:desktop")), ("online", codec::Json::True), ("host", codec::Json::Object(collections::ordered_map_from_array([("identity", codec::Json::String("Mac Studio · Apple M2 Ultra"))])))]))
+  let long_multi_row : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st4")), ("id", codec::Json::String("st4")), ("name", codec::Json::String(long_multi)), ("icon", codec::Json::String("glyph:desktop")), ("online", codec::Json::True), ("host", codec::Json::Object(collections::ordered_map_from_array([("identity", codec::Json::String("Mac Studio · Apple M2 Ultra"))])))]))
   sf::presenters_reset()
   let t_long = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)

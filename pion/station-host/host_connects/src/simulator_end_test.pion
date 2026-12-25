@@ -245,7 +245,7 @@ test "CoreSimulator probe bypasses blocked refresh_mu and blocked devicetypes, c
     debug_assert(host_upkeep::command(w, stop, ["/bin/sh", "-c", "printf 'go\\n' > \"$1\"", "_", gate_t], 10000).is_ok(), "release devicetypes")
   })
 
-  // 2. Socket-level finish_view: broken (writer_failed), Again (silent), Said (failed), desktop (unchanged even with writer_failed).
+  // 2. Socket-level finish_view: broken (writer_failed), Again (silent), Said (failed), desktop (its words, even with writer_failed).
   debug_assert(write_atomic_bytes(mode, "booted\n".to_bytes()), "set booted")
   debug_assert(sims.refresh(w, stop), "re-seed booted")
   let sim2 = match sims.lookup(id) { Some(e) => e; None => panic("missing device") }
@@ -287,11 +287,11 @@ test "CoreSimulator probe bypasses blocked refresh_mu and blocked devicetypes, c
   let (rs, fs) = run_finish(true, false, "", base_us + 15000000L)
   debug_assert(rs.is_ok() && fs.length() == 1 && fs[0].0 == 3 && fs[0].1.contains("the capture ended"), "4th quick end sends station.screen.failed with fallback reason")
   let (rd, fd) = run_finish(false, false, "", base_us + 25000000L)
-  debug_assert(rd.is_ok() && fd.length() == 1 && fd[0].0 == 3 && fd[0].1.contains("\"ended\":\"gone\""), "desktop empty error keeps existing gone message")
+  debug_assert(rd.is_ok() && fd.length() == 1 && fd[0].0 == 3 && fd[0].1.contains("\"ended\":\"The picture stopped: the capture exited."), "a desktop's capture that only ended is said so, never gone")
   let (rd2, fd2) = run_finish(false, false, "encoder died", base_us + 30000000L)
-  debug_assert(rd2.is_ok() && fd2.length() == 1 && fd2[0].0 == 3 && fd2[0].1.contains("\"ended\":\"encoder died\""), "desktop error keeps raw message")
+  debug_assert(rd2.is_ok() && fd2.length() == 1 && fd2[0].0 == 3 && fd2[0].1.contains("\"ended\":\"The picture stopped: encoder died."), "one that said why is said with it")
   let (rd3, fd3) = run_finish(false, true, "encoder died", base_us + 35000000L)
-  debug_assert(rd3.is_ok() && fd3.length() == 1 && fd3[0].0 == 3 && fd3[0].1.contains("\"ended\":\"encoder died\""), "desktop with writer_failed still writes its original ended frame")
+  debug_assert(rd3.is_ok() && fd3.length() == 1 && fd3[0].0 == 3 && fd3[0].1.contains("\"ended\":\"The picture stopped: encoder died."), "desktop with writer_failed still writes its original ended frame")
   sim_test_rm_files([simctl, mode, log, gate, entered, gate_t, entered_t, gate_c, entered_c], [dir])
 }
 

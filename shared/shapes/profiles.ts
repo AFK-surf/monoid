@@ -105,6 +105,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["checkedAt", "i64", { client: "I54" }],
     ["seenAt", opt("i64"), { client: opt("I54"), doc: "Its windows are what Claude Code told as a turn ran (a `claude setup-token` login's, which cannot ask its\nprovider), not read from the provider: when they were last seen (`time.seenAt`). None: read from the provider." }],
     ["time", opt(map("Stamp")), { doc: "Its times in words, by field (`createdAt`, `lastActiveAt`, …)." }],
+    ["last", opt("QuotaLast"), { doc: "As ProfileQuota's." }],
   ], { doc: "An allowance: its windows shortest first." }),
   TeamLimit: struct([
     ["nextTryAt", "i64", { client: "I54", doc: "From when a chat that needs the account tries it again." }],

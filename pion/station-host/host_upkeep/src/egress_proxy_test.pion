@@ -19,8 +19,8 @@ test "egress_proxy: a URL's host and port end its authority at / ? # and its use
   }
 }
 
-test "egress_proxy: this machine and NO_PROXY's exact host go straight, a query or fragment after the host too" {
-  let e = EgressProxy::{ proxy: "http://proxy.example:3128", no_proxy: "mcp.internal,.corp.example" }
+test "egress_proxy: this machine and NO_PROXY's hosts go straight, a query or fragment after the host too" {
+  let e = EgressProxy::{ proxy: "http://proxy.example:3128", no_proxy: "mcp.internal,.corp.example", direct: false }
   let cases : Array[(String, Int)] = [
     ("https://localhost?view=health", 2),
     ("https://127.0.0.1#x", 2),
@@ -28,6 +28,8 @@ test "egress_proxy: this machine and NO_PROXY's exact host go straight, a query 
     ("https://mcp.internal?view=health", 2),
     ("https://mcp.internal#frag", 2),
     ("https://a:b@c@mcp.internal/x", 2),
+    ("https://a.mcp.internal/x", 2),
+    ("https://notmcp.internal/x", 1),
     ("https://svc.corp.example?x", 2),
     ("https://api.example.com?x", 1),
     ("https://mcp.internal.evil.example?x", 1),

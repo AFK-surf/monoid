@@ -1,0 +1,30 @@
+import "form"
+import "lock"
+import "station_vault"
+
+// `station/test/vault-box-version-race.test.ts`: a device's box that could not be kept is told to nobody.
+test "parity(vault-box-version-race): a failed certificate write sends no reboxing notification" {
+  let seed = test_seed32(57)
+  let ws = "w_box_fail"
+  let (st, _, dev_id, _) = test_make_signed_genesis(ws, "alice", "a@example.test", p_rep("11", 32), seed)
+  let (db, store) = p_db()
+  debug_assert(db.exec("CREATE TRIGGER reject_box BEFORE INSERT ON vault_box_signers BEGIN SELECT RAISE(ABORT, 'box write failed'); END").is_ok(), "trigger")
+  let boxed : Array[form::Json] = []
+  let mut events = 0
+  let ctx = p_ctx(
+    store,
+    fn(_w : String) -> Option[lock::LockState] { Some(st) },
+    boxed=Some(fn(_l : lock::LockState, c : form::Json) -> Bool { boxed.push(c); true }),
+    on_event=Some(fn(_e : station_vault::VaultRouteEvent) -> Unit { events = events + 1 }),
+  )
+  let viewer = p_viewer(ws, "alice", "owner", dev_id)
+  let cert = p_make_box_cert(ws, dev_id, p_box_pub(4), 1100.0, seed)
+  let failed = station_vault::handle_put_box(ctx, viewer, cert, now_ms=1200000L)
+  debug_assert(failed.status >= 500, "not said as kept: " + failed.status.to_string())
+  debug_assert(boxed.length() == 0 && events == 0, "nobody is told")
+  debug_assert(match store.box_snapshot(ws, dev_id) { Ok(None) => true; _ => false }, "none is held")
+  // The same one goes through once the store takes it.
+  debug_assert(db.exec("DROP TRIGGER reject_box").is_ok(), "writable")
+  debug_assert(station_vault::handle_put_box(ctx, viewer, cert, now_ms=1200000L).status == 200 && boxed.length() == 1, "kept and told")
+  db.close()
+}

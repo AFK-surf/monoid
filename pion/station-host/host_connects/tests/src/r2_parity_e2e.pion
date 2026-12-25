@@ -306,7 +306,8 @@ fn test_adb_grants_live_e2e(w : World, base : String) -> Result[Unit, String] {
   for d in [data + "/mesh", ws_a, ws_b] {
     if !station_sys::mkdir_p(d) { return Err("mkdir " + d) }
   }
-  let cloud_json = "{\"origin\":\"https://still.fail\",\"station\":\"st-ag\",\"workspace\":\"ws-home\",\"workspaceName\":\"Team\",\"name\":\"ag\",\"token\":\"tok\",\"relayUrls\":[],\"peers\":[]}"
+  // (its chats are of a joined workspace: one the station is not in begins no turn)
+  let cloud_json = "{\"origin\":\"https://still.fail\",\"station\":\"st-ag\",\"workspace\":\"ws-home\",\"workspaceName\":\"Team\",\"name\":\"ag\",\"token\":\"tok\",\"relayUrls\":[],\"peers\":[],\"joined\":[{\"workspace\":\"ws-orig\",\"name\":\"ag\"}]}"
   if !station_sys::write_file_atomic(data + "/mesh/cloud.json", cloud_json.to_bytes()) {
     return Err("write cloud.json failed")
   }

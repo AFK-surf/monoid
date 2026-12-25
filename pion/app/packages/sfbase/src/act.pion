@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "settings"
 import "sf"
@@ -285,62 +286,23 @@ pub fn doing(key : String) -> Bool {
 // moved to 00_init_order.pion: failed_ms
 
 ///|
-/// What the core's `doing` is asked by (a topic and its params): what core_doing and core_failed read by.
-pub fn doing_ask() -> (String, collections::OrderedMap[String, codec::Json]) {
-  ("doing", collections::ordered_map_new())
-}
-
-///|
-/// The core's `doing` as it is now (doing_ask's).
-fn doing_now(src : Source) -> Option[codec::Json] {
-  let (name, params) = doing_ask()
-  src.topic(name, params).get().value
+/// The core's `doing` as it is now.
+pub fn doing_now(src : Source) -> ImmArray[core_bus::TypedDoing] {
+  doing_of(src.topic("doing", collections::ordered_map_new()).get().value)
 }
 
 ///|
 /// Whether one of `calls` about what `on` names is under way, as the core's `doing` says (doing.ts useDoing: its
 /// params as words).
 pub fn core_doing(src : Source, calls : Array[String], on : Array[(String, String)]) -> Bool {
-  for d in settings::items(doing_now(src), "doing") {
-    if settings::text(Some(d), "stage") != "failed" && doing_of(d, calls, on) {
-      return true
-    }
-  }
-  false
+  settings::doing_among(doing_now(src), fn(d) { settings::doing_matches(d, calls, on) }) is Some(_)
 }
 
 ///|
 /// Why one of `calls` about what `on` names failed a moment ago (the core keeps it a few seconds: doing.ts
 /// useDoingFailed), if it did.
 pub fn core_failed(src : Source, calls : Array[String], on : Array[(String, String)]) -> Option[String] {
-  core_failed_of(src, fn(d) { doing_of(d, calls, on) })
-}
-
-///|
-/// Why a call `of` takes (one of the core's `doing`, whole) failed a moment ago, if one did (core_failed's).
-pub fn core_failed_of(src : Source, of : (codec::Json) -> Bool) -> Option[String] {
-  let mut why : Option[String] = Option::None
-  for d in settings::items(doing_now(src), "doing") {
-    if settings::text(Some(d), "stage") == "failed" && of(d) {
-      why = Some(match settings::text(Some(d), "error") {
-        "" => sf::t("android-misc.failed")
-        e => e
-      },)
-    }
-  }
-  why
-}
-
-///|
-fn doing_of(d : codec::Json, calls : Array[String], on : Array[(String, String)]) -> Bool {
-  guard calls.contains(settings::text(Some(d), "call")) else { return false }
-  let params = settings::field(Some(d), "params")
-  for kv in on {
-    if settings::text(params, kv.0) != kv.1 {
-      return false
-    }
-  }
-  true
+  settings::failed_among(doing_now(src), fn(d) { settings::doing_matches(d, calls, on) })
 }
 
 ///|

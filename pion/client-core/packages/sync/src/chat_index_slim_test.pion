@@ -1,0 +1,306 @@
+// The indexes of `chat` made of fewer columns (`store`'s chat_tag.pion): what an older core made stays on disk and is
+// read until `chat_counts` is whole, then goes in one step a name; an older core's come back after a downgrade and go
+// again; the statements that name them stay on them; a commit writes fewer WAL frames than with the older ones.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+/// What the core before made of these names.
+let CIS_WIDE : Array[(String, String)] = [
+  ("chat_listed", "CREATE INDEX chat_listed ON chat (station, archived, state, mine, hidden, led, watched, last_active, thread, session, id, project, pinned_at, tone, asks, unread) WHERE archived = 0"),
+  ("chat_group", "CREATE INDEX chat_group ON chat (station, archived, project, last_active DESC, mine, hidden, watched, state, running, waiting, tone, asks, unread, thread, session, led, pinned_at) WHERE archived = 0 AND coalesce(led, 0) = 0"),
+  ("chat_mine", "CREATE INDEX chat_mine ON chat (archived, mine, pinned_at DESC, last_active DESC, station, ord, id, hidden, led, watched, thread, session, project, state) WHERE archived = 0 AND mine = 1 AND coalesce(led, 0) = 0"),
+  ("chat_project_folder", "CREATE INDEX chat_project_folder ON chat (archived, project, coalesce(created_at, 0) DESC, coalesce(thread, -1) DESC, id DESC, station, mine, hidden, led, watched, pinned_at, last_active, ord, session, unread) WHERE archived = 0 AND coalesce(led, 0) = 0 AND project IS NOT NULL AND project <> ''"),
+]
+let CIS_NOW : Array[String] = ["chat_at_work", "chat_group", "chat_listed_id", "chat_mine", "chat_project_folder"]
+let CIS_COUNTED : Array[String] = ["chat_at_work", "chat_group"]
+
+fn cis_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("chat index slim: " + what) }
+}
+
+fn cis_sql(db : sql::Sql, name : String) -> String {
+  match db.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", params=[base_codec::json_str(name)]) {
+    sql::SqlResult::Ok(rows) if rows.length() == 1 => sql::col_text(rows[0], 0)
+    _ => ""
+  }
+}
+
+fn cis_current(name : String) -> String {
+  for i in store::chat_indexes() { if i.0 == name { return i.2.replace(" IF NOT EXISTS", "") } }
+  panic("no index " + name)
+}
+
+fn cis_wide_made(db : sql::Sql) -> Bool {
+  for w in CIS_WIDE { if cis_sql(db, w.0) != w.1 { return false } }
+  true
+}
+
+fn cis_slim_made(db : sql::Sql) -> Bool {
+  for n in CIS_NOW { if cis_sql(db, n) != cis_current(n) || store::chat_index_waits(db, n) { return false } }
+  cis_sql(db, "chat_listed") == ""
+}
+
+/// 120 listed chats of two stations (a third led, a fifth at work) and 40 archived.
+fn cis_seed(db : sql::Sql) -> Unit {
+  mt_run(db, "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<159) INSERT INTO chat (station, id, session, title, thread, archived, ord, last_active, mine, unread, json) " +
+    "SELECT CASE i%2 WHEN 0 THEN 'ws/a' ELSE 'ws/b' END, 'c'||i, CASE i%4 WHEN 0 THEN 's'||i ELSE 'c'||i END, 'T'||i, i+1, i>=120, i, 1790000000000+i, i%3=0, i%7=0, " +
+    "json_object('id','c'||i,'title','T'||i,'project','p'||(i%5),'led',CASE i%3 WHEN 1 THEN json('true') ELSE json('false') END,'createdAt',1780000000000+i) FROM n")
+  mt_must(store::derive_chat_step_in(db, 1000) is sql::SqlResult::Ok(false), "derived")
+  mt_run(db, "UPDATE chat SET state = CASE WHEN CAST(substr(id, 2) AS INTEGER) % 5 = 0 THEN 'run' END")
+}
+
+/// As the core before leaves the database: its own four, and none of what is new here.
+fn cis_older(db : sql::Sql) -> Unit {
+  for n in ["chat_group", "chat_mine", "chat_project_folder", "chat_listed", "chat_at_work", "chat_listed_id"] { mt_run(db, "DROP INDEX IF EXISTS " + n) }
+  for w in CIS_WIDE { mt_run(db, w.1) }
+}
+
+fn cis_open(rt : effect::Runtime, s : sqlite_shell::SqliteShell) -> ClientCore {
+  let h = match store::open_account_db(s.sh, MT_ACCT) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("open: " + e.message)
+  }
+  let core = ClientCore::new(OPS_WS, DL_ST, rt, h.db, FileStation::new().transport(), fn() -> Unit { })
+  let _ = core.set_db_account_sub("u-alice")
+  core
+}
+
+fn cis_plan(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> String {
+  let mut plan = ""
+  match db.all("EXPLAIN QUERY PLAN " + db.as_built(q), params~) {
+    sql::SqlResult::Ok(rows) => { for r in rows { plan = plan + sql::col_text(r, 3) + "\n" } }
+    sql::SqlResult::Err(e) => panic(q + ": " + e.message)
+  }
+  plan
+}
+
+let CIS_STATIONS : String = "[\"ws/a\",\"ws/b\"]"
+
+/// What the list's count, a station's chats at work and a leader's children read, each of the table itself too.
+fn cis_reads(db : sql::Sql, label : String) -> Unit {
+  let count = [base_codec::json_str(CIS_STATIONS), base_codec::json_int(0), base_codec::json_int(2), base_codec::json_int(0), base_codec::json_str(""), base_codec::json_str("")]
+  let got = match db.all(db.as_built(store::sql_chat_counts()), params=count) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => panic(label + ": " + e.message)
+  }
+  let whole = mt_rows(db, "SELECT count(*), sum(state IS 'run') FROM chat NOT INDEXED WHERE archived = 0 AND coalesce(led, 0) = 0")
+  cis_must(sql::col_int(got[0], 0) == sql::col_int(whole[0], 0) && sql::col_int(got[0], 1) == sql::col_int(whole[0], 1), label + ": the list's count")
+  for st in ["ws/a", "ws/b"] {
+    let run = match db.all(db.as_built(views::sql_fleet_running()), params=[base_codec::json_str(st)]) {
+      sql::SqlResult::Ok(r) => r.length()
+      sql::SqlResult::Err(e) => panic(label + ": " + e.message)
+    }
+    cis_must(run > 0 && run == mt_rows(db, "SELECT 1 FROM chat NOT INDEXED WHERE station = '" + st + "' AND archived = 0 AND state = 'run'").length(), label + ": at work on " + st)
+  }
+  let names : Array[(String, String)] = []
+  for i in 0..<160 { names.push((if i % 2 == 0 { "ws/a" } else { "ws/b" }, if i % 4 == 0 { "s" + i.to_string() } else { "c" + i.to_string() })) }
+  match store::chat_opened_summary_active(db, names) {
+    sql::SqlResult::Ok(found) => cis_must(found.length() == 120, label + ": children " + found.length().to_string())
+    sql::SqlResult::Err(e) => panic(label + ": " + e.message)
+  }
+}
+
+/// The place of the first statement run from `from` on that begins with `head`, -1 for none.
+fn cis_at(s : sqlite_shell::SqliteShell, from : Int, head : String) -> Int {
+  for i in from..<s.ran.length() { if s.ran[i].starts_with(head) { return i } }
+  -1
+}
+
+/// Runs the register to its end and holds the order: the wide ones that are counted of go only once `chat_counts` is
+/// whole, in one step with what replaces them.
+fn cis_upgrade(core : ClientCore, s : sqlite_shell::SqliteShell, label : String) -> Unit {
+  let db = core.db
+  for n in CIS_NOW {
+    cis_must(store::chat_index_waits(db, n), label + ": left to later: " + n)
+    // (the wide one on disk answers its reads till then, named as ever)
+    cis_must(db.indexes_later.contains(n) == (n == "chat_at_work" || n == "chat_listed_id"), label + ": read meanwhile: " + n)
+  }
+  cis_must(cis_wide_made(db), label + ": the older ones on disk")
+  cis_must(!db.verified_tables.contains("chat_counts"), label + ": not counted yet")
+  cis_reads(db, label + " before")
+  let count = [base_codec::json_str(CIS_STATIONS), base_codec::json_int(0), base_codec::json_int(2), base_codec::json_int(0), base_codec::json_str(""), base_codec::json_str("")]
+  let plan = cis_plan(db, store::sql_chat_counts(), count)
+  cis_must(plan.contains("SEARCH c USING COVERING INDEX chat_group (station=? AND archived=?)"), label + ": counted of a covering index: " + plan)
+  // (asked before `chat.counts`, as where that is let go of this run: nothing is made or dropped)
+  for n in CIS_COUNTED {
+    cis_must(store::maint_chat_index(db, None, n) is store::MaintStepped::More(false), label + ": " + n + " goes on")
+    cis_must(store::chat_index_waits(db, n), label + ": " + n + " still later")
+  }
+  let mut slot = 0
+  while store::ensure_chat_later_step(db, slot) is Some((next, _)) { slot = next }
+  for w in ["chat_listed", "chat_group"] { cis_must(cis_wide_of(w) == cis_sql(db, w), label + ": " + w + " kept until counted") }
+  cis_must(cis_sql(db, "chat_at_work") == "", label + ": chat_at_work waits")
+  core.maint_open()
+  for n in CIS_COUNTED { cis_must(core.maint_has("index.counted:" + n), label + ": registered: " + core.maint_names().join(",")) }
+  let from = s.ran.length()
+  let _ = core.maint_run()
+  cis_must(db.verified_tables.contains("chat_counts") && cis_slim_made(db), label + ": replaced")
+  let counted = cis_at(s, from, "DELETE FROM meta WHERE key")
+  for head in ["CREATE INDEX IF NOT EXISTS chat_at_work", "CREATE INDEX IF NOT EXISTS chat_group", "DROP INDEX chat_group", "DROP INDEX chat_listed"] {
+    cis_must(cis_at(s, from, head) > counted && counted >= 0, label + ": after the counts: " + head)
+  }
+  cis_must(cis_at(s, from, "CREATE INDEX IF NOT EXISTS chat_at_work") < cis_at(s, from, "DROP INDEX chat_listed"), label + ": made before the older is let go of")
+  cis_reads(db, label + " after")
+}
+
+fn cis_wide_of(name : String) -> String {
+  for w in CIS_WIDE { if w.0 == name { return w.1 } }
+  ""
+}
+
+test "an older core's chat indexes are read till chat_counts is whole, replaced after it, and again after a downgrade" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let made = mt_core(rt, s)
+  cis_must(cis_slim_made(made.db), "a new database makes the new ones alone")
+  cis_seed(made.db)
+  cis_older(made.db)
+  mt_run(made.db, "INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", params=[base_codec::json_str("chat_counts_rebuild")])
+  made.db.close()
+  let up = cis_open(rt, s)
+  cis_upgrade(up, s, "upgrade")
+  up.db.close()
+  // (opened again: nothing left, nothing made)
+  let from = s.ran.length()
+  let again = cis_open(rt, s)
+  cis_must(cis_slim_made(again.db) && again.db.verified_tables.contains("chat_counts"), "as it was")
+  for i in from..<s.ran.length() { cis_must(!s.ran[i].contains("CREATE INDEX") && !s.ran[i].contains("DROP INDEX"), "made again: " + s.ran[i]) }
+  // An older app opens it: it makes `chat_listed` again and `chat_group` as it knows it, finds `chat_mine` and
+  // `chat_project_folder` by their names alone, leaves what it does not know, and writes on.
+  mt_run(again.db, "DROP INDEX chat_group")
+  for n in ["chat_listed", "chat_group"] { mt_run(again.db, cis_wide_of(n)) }
+  mt_run(again.db, "UPDATE chat SET state = 'run' WHERE id IN ('c1', 'c2', 'c3')")
+  mt_run(again.db, "UPDATE chat SET state = NULL WHERE id IN ('c0', 'c5')")
+  again.db.close()
+  let back = cis_open(rt, s)
+  cis_must(store::chat_index_waits(back.db, "chat_at_work") && store::chat_index_waits(back.db, "chat_group") && !store::chat_index_waits(back.db, "chat_mine") && back.db.indexes_later.length() == 0, "the older app's found")
+  cis_must(cis_sql(back.db, "chat_listed") != "", "and kept till after the first views")
+  cis_reads(back.db, "downgraded")
+  back.maint_open()
+  let _ = back.maint_run()
+  cis_must(cis_slim_made(back.db), "replaced again")
+  cis_reads(back.db, "upgraded again")
+  // (left by an older app beside an index already as it should be: told by its name alone)
+  mt_run(back.db, cis_wide_of("chat_listed"))
+  back.db.close()
+  let last = cis_open(rt, s)
+  cis_must(store::chat_index_waits(last.db, "chat_at_work"), "the one left over is found")
+  last.maint_open()
+  let _ = last.maint_run()
+  cis_must(cis_slim_made(last.db), "and dropped")
+  s.dispose()
+}
+
+test "a database put right at once replaces the older chat indexes in that one transaction" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_core(rt, s)
+  cis_seed(core.db)
+  cis_older(core.db)
+  cis_must(store::ensure_chat_tag(core.db) is sql::SqlResult::Ok(_) && cis_slim_made(core.db), "replaced")
+  cis_reads(core.db, "at once")
+  s.dispose()
+}
+
+test "a database only read goes without the indexes an older core did not make" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_core(rt, s)
+  cis_seed(core.db)
+  cis_older(core.db)
+  // (a schema newer than this core's: opened to read alone)
+  mt_run(core.db, "PRAGMA user_version = 9999")
+  core.db.close()
+  let db = cis_open(rt, s).db
+  cis_must(db.is_read_only() && db.indexes_later.contains("chat_at_work") && db.indexes_later.contains("chat_listed_id"), "only read, both left out")
+  cis_reads(db, "read only")
+  s.dispose()
+}
+
+test "chats at work, a leader's children and the count stay on their index" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = mt_core(rt, s).db
+  cis_seed(db)
+  let fleet = cis_plan(db, views::sql_fleet_running(), [base_codec::json_str("ws/a")])
+  cis_must(fleet == "SEARCH c USING COVERING INDEX chat_at_work (station=? AND state=?)\n", fleet)
+  let running = cis_plan(db, store::sql_chat_running_listed(), [base_codec::json_str(CIS_STATIONS), base_codec::json_int(9)])
+  cis_must(running.contains("SEARCH c USING COVERING INDEX chat_at_work (station=? AND state=?)") && !running.contains("SCAN c"), running)
+  let count = cis_plan(db, store::sql_chat_counts(), [base_codec::json_str(CIS_STATIONS), base_codec::json_int(0), base_codec::json_int(2), base_codec::json_int(0), base_codec::json_str(""), base_codec::json_str("")])
+  cis_must(count.contains("INDEX chat_group (station=? AND archived=?)"), count)
+  for n in [4, 31, 32, 120] {
+    let names : Array[(String, String)] = []
+    for i in 0..<n { names.push((if i % 2 == 0 { "ws/a" } else { "ws/b" }, "c" + i.to_string())) }
+    let from = s.ran.length()
+    cis_must(store::chat_listed_active_matches(db, names) is sql::SqlResult::Ok(_), "matches")
+    let q = s.ran[s.ran.length() - 1]
+    cis_must(s.ran.length() - from == (if n < 32 { 1 } else { 2 }), "statements of " + n.to_string())
+    let params = if n < 32 { [base_codec::json_str("{\"ws/a\":[\"c0\"]}")] } else { [base_codec::json_str(CIS_STATIONS), base_codec::json_str("[\"c0\"]")] }
+    let plan = cis_plan(db, q, params)
+    if n < 32 {
+      cis_must(plan.contains("INDEX chat_named_id (station=? AND archived=? AND id=?)") && plan.contains("INDEX chat_session (station=? AND session=? AND archived=?)") && !plan.contains("SCAN c"), plan)
+    } else {
+      cis_must(plan.contains("SEARCH c USING COVERING INDEX chat_listed_id (station=?)") && !plan.contains("SCAN c"), plan)
+    }
+  }
+  s.dispose()
+}
+
+/// The WAL frames twenty commits of `q` leave (`$` the chat's number, `%` the commit's), each alone, on a database
+/// file with the older core's indexes or this core's.
+fn cis_frames(older : Bool, qs : Array[String]) -> Array[Int64] {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/chat-index-slim-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
+  s.keep_wal_file(MT_ACCT, path)
+  let db = cis_open(rt, s).db
+  mt_exec(db, "PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0")
+  mt_run(db, "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<1499) INSERT INTO chat (station, id, session, title, thread, archived, ord, last_active, mine, unread, json) " +
+    "SELECT 'ws/s'||(i%6), 'chat-0123456789abcdef-'||i, 'chat-0123456789abcdef-'||i, 'T'||i, i+1, 0, -i, 1790000000000+(i*7919)%1000003, i%3=0, i%7=0, " +
+    "json_object('id','chat-0123456789abcdef-'||i,'title','T'||i,'project','project-'||(i%12),'createdAt',1780000000000+i) FROM n")
+  cis_must(store::derive_chat_step_in(db, 2000) is sql::SqlResult::Ok(false), "derived")
+  if older { cis_older(db) }
+  let out : Array[Int64] = []
+  for q in qs {
+    cis_must(sql::col_int(mt_rows(db, "PRAGMA wal_checkpoint(TRUNCATE)")[0], 0) == 0, "empty WAL")
+    let mut frames = 0L
+    for k in 0..<20 {
+      mt_run(db, q.replace("$", (k * 71 % 1500).to_string()).replace("%", k.to_string()))
+    }
+    let (busy, all, done) = wci_ckpt_now(db)
+    cis_must(busy == 0L && all == done, "checkpointed")
+    frames += all
+    out.push(frames)
+  }
+  s.dispose()
+  for suffix in ["", "-wal", "-shm", "-journal"] {
+    let file = path + suffix
+    let _ = unlink(file.as_cstr())
+    let _ = file.length()
+  }
+  out
+}
+
+test "a chat's commits write fewer WAL frames than on the older core's indexes" {
+  let one = " WHERE station = 'ws/s'||($%6) AND archived = 0 AND id = 'chat-0123456789abcdef-$'"
+  let at = one.replace("$%6", "$ - ($ / 6) * 6")
+  let qs = [
+    "UPDATE chat SET state = 'run', last_active = 1790002000000 + %, unread = 0" + at,
+    "UPDATE chat SET state = 'wait'" + at,
+    "UPDATE chat SET state = NULL, unread = 1, last_active = 1790003000000 + %" + at,
+    "UPDATE chat SET unread = 0" + at,
+  ]
+  let was = cis_frames(true, qs)
+  let now = cis_frames(false, qs)
+  let mut told = "a turn begins, waits, ends, is read:"
+  for i in 0..<4 { told = told + " " + was[i].to_string() + " -> " + now[i].to_string() + (if i < 3 { "," } else { "" }) }
+  // (of 20 commits each: at least one frame a commit)
+  for i in 0..<4 { cis_must(was[i] - now[i] >= 20L, told) }
+  cw_say("CHAT_INDEX_SLIM frames of 20 commits, " + told)
+}

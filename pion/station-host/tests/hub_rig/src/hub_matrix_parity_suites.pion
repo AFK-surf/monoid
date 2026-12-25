@@ -1,7 +1,7 @@
 // Live `host_sessions::run` parity suites closing remaining `hub.test.ts` and `hub-e2e.test.ts` gaps:
 // - `hub-tools-unheard-live`: toolsUnheard 0ms -> 5s backoff -> give_up, cancel on new msg / stop, handover toolsRestarts+toolsRetryMs
 // - `hub-single-session-connects-live`: single-session Slack & Feishu routing, requireMention=false, bind_single to fresh & cross-connect session
-// - `hub-workspace-leave-rejoin-live`: mid-turn WorkspaceLeft suspend (aborted/cut_off, running=1, 0 notices) + WorkspaceBack auto-resume
+// - `hub-workspace-leave-rejoin-live`: mid-turn WorkspaceLeft suspend (aborted/cut_off, running=1, 0 notices) + WorkspaceBack auto-resume, and the same of every workspace at once (WorkspaceBinding)
 // - `hub-warm-evict-real-proc-live`: real `stillfail-runner` + OS child process termination on LRU cap, grace expiry, and running-turn protection
 // - `hub-e2e-dsh-handover-crash-live`: real `host_sessions::run` + `stillfail-runner` DSH handover & crash (no handover.json) adoption + steer-to-end
 
@@ -429,6 +429,51 @@ fn suite_hub_workspace_leave_rejoin_live(w : World) -> Unit {
     let _ = rig.mcp_ok(t2.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("resumed after rejoin"))]))
     t2.complete()
     rig.wait_idle(key)
+
+    // Out of every workspace mid-turn: the agent's process ends, and what is said waits, told no failure.
+    let cloud_out = "{\"workspace\":\"ws\",\"station\":\"st-1\",\"joined\":[],\"removed_at\":1790000000}"
+    let cloud_in = "{\"workspace\":\"ws\",\"station\":\"st-1\"}"
+    let (cut, cut_tid) = rig.open_chat(runtime="claude", title="cut")
+    let (quiet, quiet_tid) = rig.open_chat(runtime="claude", title="quiet")
+    rig_assert(rig.send_message(cut_tid, "work at home").status == 200, "say at home")
+    let t3 = rig.wait_turn()
+    t3.mark_written()
+    let count = fn(sql : String, arg : base_codec::Json) -> Int64 {
+      let db = rig.db()
+      let n = match db.first(sql, [arg]) { Ok(Some(r)) => match sql_db::row_val(r, "c") { Num(d, _) => d.to_int64(); _ => -1L }; _ => -1L }
+      db.close()
+      n
+    }
+    rig_assert(station_sys::write_file_atomic(rig.data + "/mesh/cloud.json", cloud_out.to_bytes()), "write cloud.json out")
+    rig_assert(rig.box.send(host_sessions::Request::WorkspaceBinding(false)), "send out of the workspace")
+    host_sessions::wake()
+    let d3 = host_shim::now_ms() + 10000L
+    while !t3.is_stopped() && host_shim::now_ms() < d3 { hm_pause(10L) }
+    rig_assert(t3.is_stopped(), "out of the workspace ends the turn's process")
+    t3.fail("agent stopped")
+    rig_assert(rig.send_message(quiet_tid, "said while out").status == 200, "a message is kept while out")
+    // (the actor answers this only after it gave, or held, what came before it)
+    rig_assert(rig.send_message(quiet_tid, "and this").status == 200, "another")
+    rig_assert(count("SELECT COUNT(*) AS c FROM turns WHERE session_key=?1", base_codec::json_str(quiet)) == 0L, "no turn starts in no workspace")
+    rig_assert(count("SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND author_kind='station'", base_codec::json_str(quiet_tid)) == 0L, "nor is its chat told of a failure")
+    rig_assert(count("SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND author_kind='station'", base_codec::json_str(cut_tid)) == 0L, "nor the chat cut off")
+
+    // In one again: the turn cut off goes on, and what waited starts its own.
+    rig_assert(station_sys::write_file_atomic(rig.data + "/mesh/cloud.json", cloud_in.to_bytes()), "write cloud.json in")
+    rig_assert(rig.box.send(host_sessions::Request::WorkspaceBinding(true)), "send in a workspace")
+    host_sessions::wake()
+    for _ in 0..<2 {
+      let t = rig.wait_turn()
+      if t.key == cut {
+        rig_assert(t.prompt.contains(station_drivers::RESUME_AFTER_RESTART), "the turn cut off goes on: " + t.prompt)
+      } else {
+        rig_assert(t.key == quiet && t.prompt.contains("said while out") && t.prompt.contains("and this"), "what waited is given: " + t.prompt)
+      }
+      t.mark_written()
+      let _ = rig.mcp_ok(t.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("over"))]))
+      t.complete()
+      rig.wait_idle(t.key)
+    }
     rig.close()
   })
 }

@@ -256,7 +256,7 @@ test "archive members check each old target ID before grouping aliases" (w : Wor
   let (cloud,count) = old_meter(rig)
   let cfg = (cloud.cfg.backup)()
   let alias = station_replica::NormalizedS3Target::{..cfg.s3[0],id:"alias"}
-  let two = CloudArchive::new(CloudArchiveConfig::{..cloud.cfg,backup:fn(){ station_replica::NormalizedBackupConfig::{..cfg,s3:[cfg.s3[0],alias]} }})
+  let two = ca_archive(CloudArchiveConfig::{..cloud.cfg,backup:fn(){ station_replica::NormalizedBackupConfig::{..cfg,s3:[cfg.s3[0],alias]} }})
   for id in ["r2","alias","missing"] {
     let r = old_fixture(rig,cat,id,[])
     live_ok(catalog_sql(station_store::cloud_delete_queue_enqueue_one(rig.db,id,r.ws,r.origin,r.conversation_key,

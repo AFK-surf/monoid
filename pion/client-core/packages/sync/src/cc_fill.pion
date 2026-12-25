@@ -17,6 +17,7 @@
 // left stops what of its stations was coming (`fill_drop_stations`). A requested file can use several proven paths.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "sql"
 import "store"
@@ -77,7 +78,7 @@ struct Fill {
   mut away_changed : Bool
   /// What is left to bring, as last looked at, in its order; where each was opened.
   list : Array[Unfinished]
-  mut from : Map[String, base_codec::Json]
+  mut from : Map[String, core_bus::TypedKeptFrom]
   mut going : Option[FillGoing]
   mut yielding : Bool
   /// The last part was given way before it finished: wait FILL_IDLE_MS more before the next.
@@ -298,14 +299,7 @@ fn ClientCore::fill_look(self : ClientCore) -> Array[Unfinished] {
   let mut from_changed = false
   let fks = from.keys()
   for i in 0..<fks.length() {
-    let now_s = base_codec::json_stringify(from.get(fks[i]).unwrap_or(base_codec::json_null()))
-    let was = match f.from.get(fks[i]) {
-      Some(j) => base_codec::json_stringify(j)
-      None => ""
-    }
-    if now_s != was {
-      from_changed = true
-    }
+    if from.get(fks[i]) != f.from.get(fks[i]) { from_changed = true }
   }
   f.from = from
   if from_changed {
@@ -696,7 +690,7 @@ fn ClientCore::fill_ended(
 
 /// The chat's file (its `station`, session `key`, `name`, `size` as its message says) to be loaded (`want`): brought
 /// before everything else, at once, from what is kept of it; `from`: where it was asked, listed with it.
-pub fn ClientCore::fill_want(self : ClientCore, st : String, key : String, name : String, size : Int64, from : Option[base_codec::Json]) -> Unit {
+pub fn ClientCore::fill_want(self : ClientCore, st : String, key : String, name : String, size : Int64, from : Option[core_bus::TypedKeptFrom]) -> Unit {
   let id = chat_kept_id(st, key, name)
   match from {
     Some(j) => self.drive_kept.note_from(id, j)
@@ -869,7 +863,7 @@ pub fn ClientCore::fill_let_go(self : ClientCore) -> Unit {
 
 /// What is left to bring as the pages list it, the one coming first (`shown`: the `downloads` topic's `keeping`), none
 /// a download of this account fetches.
-fn ClientCore::fill_shown(self : ClientCore) -> Array[base_codec::Json] {
+fn ClientCore::fill_shown(self : ClientCore) -> Array[core_bus::TypedKeeping] {
   let f = self.fill
   let rows : Array[views::KeepingRow] = []
   // (the one to come next while none comes, between its parts: shown as coming, not as after the others)

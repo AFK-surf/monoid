@@ -582,6 +582,10 @@ fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol
         handle_auth_refresh_call(sess, id, params)
         return
       }
+      if handle_handover_call(sess, id, call_name, params) {
+        let _ = drain_and_emit(sess)
+        return
+      }
       if call_name == "local.open" {
         handle_local_open_call(sess, id, params)
         return

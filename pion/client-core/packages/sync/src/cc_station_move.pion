@@ -7,6 +7,7 @@
 // held as the cards are (`LinkCards`, by its topic's key, the latest `FILE_PEEKS_KEPT` of a station) and kept in the
 // account's database as the link's memory keeps it (`memory\n<topic key>`), shown after a restart.
 
+import "account_rules"
 import "base_codec"
 import "present"
 import "protocol"
@@ -329,7 +330,7 @@ fn full_move_lends(from_profiles : Option[Array[base_codec::Json]], to_profiles 
     if share != "" {
       for q in to_profiles { if cj_string(present::cj_at(q, "share"), "id") == Some(share) { return false } }
     }
-    return !profile_quota_exhausted(present::profile_quota(p), cj_string(agent, "model").unwrap_or(""), now_ms)
+    return !account_rules::quota_exhausted(present::profile_quota(p), cj_string(agent, "model").unwrap_or(""), now_ms)
   }
   true
 }
@@ -350,7 +351,7 @@ fn ClientCore::move_chat_why(self : ClientCore, st : String, to : String, agent 
   let mut taken = false
   for p in profiles {
     if !profile_may_take(p, runtime, model) { continue }
-    if !profile_quota_exhausted(present::profile_quota(p), model, now_ms) { return ("", old) }
+    if !account_rules::quota_exhausted(present::profile_quota(p), model, now_ms) { return ("", old) }
     taken = true
   }
   let none = if taken { i18n::tr(self.lang, "core-views.move.why.quota") } else { i18n::tr(self.lang, "core-views.move.why.account") }
@@ -371,7 +372,7 @@ fn ClientCore::handoff_why(self : ClientCore, to : String) -> String {
     if !profile_may_take(p, "", "") { continue }
     // (an account of two windows, one for Gemini and one for the rest, is used up only where both are)
     let quota = present::profile_quota(p)
-    if !profile_quota_exhausted(quota, "gemini", now_ms) || !profile_quota_exhausted(quota, "claude", now_ms) { return "" }
+    if !account_rules::quota_exhausted(quota, "gemini", now_ms) || !account_rules::quota_exhausted(quota, "claude", now_ms) { return "" }
     taken = true
   }
   if taken { i18n::tr(self.lang, "core-views.move.why.quota") } else { i18n::tr(self.lang, "core-views.move.why.noAccount") }

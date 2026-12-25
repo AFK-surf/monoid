@@ -301,7 +301,7 @@ test "SSH grants take a PKCS#1 RSA key and sign rsa-sha2-256 as OpenSSL does; rs
   key.scrub()
 }
 
-test "R2 P1-4: security-mode secret_save seals to device vault_box_signers or fails closed; describe/delete search vault_items" {
+test "R2 P1-4: security-mode secret_save seals to device vault_box_signers, or waits until there is one; describe/delete search vault_items" {
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, token TEXT, created_by TEXT, archived_at INTEGER)")
   let _ = db.exec("CREATE TABLE threads (id INTEGER PRIMARY KEY, surface TEXT)")
@@ -321,7 +321,8 @@ test "R2 P1-4: security-mode secret_save seals to device vault_box_signers or fa
   let now_ms = 1700001000000L
   let unsaved : Mutex[Map[String, String]] = Mutex::new(Map::new())
 
-  // 1. Safe-mode secret_save with a value and NO vault_box_signers fails closed (409) and writes NO vault_requests row.
+  // 1. Safe-mode secret_save with a value and NO vault_box_signers waits, sealed to none: kept in memory alone, its card
+  //    offering to turn the vault on (vault-save.test.ts, "a secret to keep while the vault is not turned on").
   let staged_args = base_codec::json_obj([
     ("kind", text("token")),
     ("name", text("Prod Token")),
@@ -329,16 +330,16 @@ test "R2 P1-4: security-mode secret_save seals to device vault_box_signers or fa
     ("reason", text("Store prod token")),
     ("value", text("sk_live_secret_42")),
   ])
-  let no_box_res = request_save_in_db(db, caller, "w1", staged_args, now_ms, false, Some(unsaved), lock_state=Some(lock_st))
-  match no_box_res {
-    Err(Refused(code, _)) => debug_assert(code == 409, "missing vault_box_signers returns 409")
-    _ => panic("safe-mode save with value and no device boxes MUST fail closed")
+  let waiting = match request_save_in_db(db, caller, "w1", staged_args, now_ms, false, Some(unsaved), lock_state=Some(lock_st)) {
+    Ok(c) => c
+    Err(e) => panic("safe-mode save with no device boxes waits: " + grant_error(e))
   }
-  let cnt_after_fail = match db.first("SELECT COUNT(*) AS c FROM vault_requests WHERE ws='w1'", []) {
-    Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }
-    _ => -1
+  let waiting_body = match db.first("SELECT body FROM vault_requests WHERE ws='w1' AND id=?", [text(waiting.request_id)]) {
+    Ok(Some(r)) => row_text(r, "body")
+    _ => panic("missing the waiting request")
   }
-  debug_assert(cnt_after_fail == 0, "failed safe-mode save must not leave an unapprovable vault_requests row")
+  debug_assert(waiting_body.contains("\"vault\":\"\"") && waiting_body.contains("\"sealed\":[]"), "sealed to none yet: " + waiting_body)
+  debug_assert(!waiting_body.contains("sk_live_secret_42") && unsaved_get(Some(unsaved), "w1", waiting.request_id) is Some(_), "in memory alone")
 
   // 2. Register a real lock-signed X25519 device box cert -> safe-mode save succeeds, emits real sealed ciphertext, zero plaintext in SQLite,
   //    and device private key decrypts exact staged fields JSON with saveContext AAD.

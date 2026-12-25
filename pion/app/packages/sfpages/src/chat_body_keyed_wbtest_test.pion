@@ -1428,3 +1428,14 @@ test "chat_body hides duplicate working row when trailing retry notice carries i
   if (body2.hidden_retry_ts)() != "" { panic("hidden_retry_ts must clear once newer message follows, got: " + (body2.hidden_retry_ts)()) }
   (body2.rest_unwatched)()
 }
+
+///|
+test "ChatBodyList::of_made exposes whole_hidden_retry_ts when supplied" {
+  let empty = ChatBodyRows::{ keys: [], rows: collections::ordered_map_new() }
+  let flag = signals::signal("t2")
+  let list = ChatBodyList::of_made(fn() { empty }, hidden_retry_ts=fn() { flag.get() })
+  if (list.hidden_retry_ts)() != "t2" { panic("of_made must surface hidden_retry_ts") }
+  flag.set("")
+  if (list.hidden_retry_ts)() != "" { panic("of_made hidden_retry_ts must update reactively") }
+  (list.rest_unwatched)()
+}

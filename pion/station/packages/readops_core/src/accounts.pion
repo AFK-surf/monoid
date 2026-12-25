@@ -1,0 +1,219 @@
+// Whose an email kept with a row was (`account_emails`, written by the station's `store/account-emails.ts` and
+// host_sessions `account_emails.pion`): a row names who wrote it by the email of then, and an email changes, or goes to
+// another account. A row is never rewritten: who it names is told here as it is read.
+
+import "base_codec"
+import "host_shim"
+import "jscase"
+import "sql_db"
+
+// A use is written down at most this often, so an email's last one may be this much later than the station says.
+pub let ACCOUNT_EMAIL_AGAIN_MS : Double = 3600000.0
+/// What stands before an email in the name of nobody: rows by it that cannot be told between the accounts that had it.
+pub let UNCLAIMED : String = "unclaimed:"
+
+pub struct AccountUse {
+  pub sub : String
+  pub first : Double
+  pub last : Double
+  /// Whether the email is this account's now, so it has it still.
+  pub has : Bool
+}
+
+/// Never changed once made: one is shared by every read of the process (accounts_cache.pion).
+pub struct Accounts {
+  // (only what differs from the row's own word is here: with no email changed, nothing)
+  // The emails that say no more by themselves whose they are, each with the accounts that had it.
+  uses : Map[String, Array[AccountUse]]
+  // The email each account comes with now; "": it is another's since, and the account came with none after.
+  current : Map[String, String]
+  // The account each email is of now.
+  holder : Map[String, String]
+}
+
+fn Accounts::none() -> Accounts { Accounts::{ uses: Map::new(), current: Map::new(), holder: Map::new() } }
+
+/// Whether an account came with an email later than with another (or than another account came with it): by when its
+/// newest credential was issued (`iat`, unix seconds), else (0: not said) by when it was last seen (`last`, unix ms).
+/// A device keeps a credential from before a change for weeks: seen today, it says nothing newer than its issue.
+pub fn account_newer(iat : Double, last : Double, than_iat : Double, than_last : Double) -> Bool {
+  let (a, b) = (if iat > 0.0 { iat * 1000.0 } else { last }, if than_iat > 0.0 { than_iat * 1000.0 } else { than_last })
+  a > b || (a == b && last > than_last)
+}
+
+/// Which of the accounts that had an email it was at `at` (unix ms, 0: not known). None where that cannot be told: two
+/// had it then, none had, or when one had it is not known. One alone had it at any time.
+pub fn account_at(uses : Array[AccountUse], at : Double) -> Option[String] {
+  if uses.length() == 1 { return Some(uses[0].sub) }
+  if at <= 0.0 { return None }
+  let mut found : Option[String] = None
+  for i in 0..<uses.length() {
+    let u = uses[i]
+    if u.first <= 0.0 || u.last <= 0.0 { return None }
+    // (the first to have it had it before the station kept when)
+    let mut first = true
+    for j in 0..<uses.length() { if j != i && uses[j].first <= u.first { first = false } }
+    if (first || at >= u.first) && (u.has || at <= u.last + ACCOUNT_EMAIL_AGAIN_MS) {
+      if found is Some(_) { return None }
+      found = Some(u.sub)
+    }
+  }
+  found
+}
+
+fn accounts_num(v : base_codec::Json) -> Double {
+  match v { base_codec::Json::Num(n, _) => n; _ => 0.0 }
+}
+
+struct AccountRow {
+  sub : String
+  email : String
+  mut first : Double
+  mut last : Double
+  mut iat : Double
+}
+
+// (what is as new as another: the smaller name of the two, as host_sessions `newest_pair` takes them)
+fn AccountRow::over(self : AccountRow, best : Option[AccountRow], name : String, best_name : String) -> Bool {
+  match best {
+    None => true
+    Some(b) => account_newer(self.iat, self.last, b.iat, b.last) || (!account_newer(b.iat, b.last, self.iat, self.last) && name < best_name)
+  }
+}
+
+/// What `account_emails` says, read now (an account is one in every workspace of the station): `accounts_of` keeps it.
+fn read_accounts(db : sql_db::Db) -> Result[Accounts, sql_db::SqlError] {
+  let read = match db.all("SELECT sub, email, first_at, last_at, cred_iat FROM account_emails", []) {
+    Ok(v) => v
+    // (a store no station with them opened yet)
+    Err(e) if e.message.contains("no such table") || e.message.contains("no such column") => return Ok(Accounts::none())
+    Err(e) => return Err(e)
+  }
+  let by : Map[String, AccountRow] = Map::new()
+  for i in 0..<read.length() {
+    let r = read[i]
+    let (sub, email) = (id_own_str(js_text(field(r, "sub"))), id_own_str(js_text(field(r, "email"))))
+    let (first, last, iat) = (accounts_num(field(r, "first_at")), accounts_num(field(r, "last_at")), accounts_num(field(r, "cred_iat")))
+    let key = sub + "\u{0}" + email
+    match by.get(key) {
+      Some(k) => {
+        if first > 0.0 && (k.first <= 0.0 || first < k.first) { k.first = first }
+        if last > k.last { k.last = last }
+        if iat > k.iat { k.iat = iat }
+      }
+      None => by.set(key, AccountRow::{ sub, email, first, last, iat })
+    }
+  }
+  let now : Map[String, AccountRow] = Map::new()
+  let held : Map[String, AccountRow] = Map::new()
+  for key in by.keys() {
+    let k = by[key]
+    let (n, h) = (now.get(k.sub), held.get(k.email))
+    if k.over(n, k.email, match n { Some(b) => b.email; None => "" }) { now.set(k.sub, k) }
+    if k.over(h, k.sub, match h { Some(b) => b.sub; None => "" }) { held.set(k.email, k) }
+  }
+  let uses : Map[String, Array[AccountUse]] = Map::new()
+  for key in by.keys() {
+    let k = by[key]
+    let u = AccountUse::{ sub: k.sub, first: k.first, last: k.last, has: held[k.email].sub == k.sub }
+    match uses.get(k.email) { Some(us) => us.push(u); None => uses.set(k.email, [u]) }
+  }
+  let out = Accounts::none()
+  for sub in now.keys() { out.current.set(sub, if held[now[sub].email].sub == sub { now[sub].email } else { "" }) }
+  for email in uses.keys() {
+    out.holder.set(email, held[email].sub)
+    let us = uses[email]
+    if us.length() > 1 || out.current[us[0].sub] != email { out.uses.set(email, us) }
+  }
+  Ok(out)
+}
+
+/// The email of a name nobody is told by (`UNCLAIMED`).
+fn unclaimed_email(name : String) -> String { host_shim::str_slice_bytes(name, UNCLAIMED.to_bytes().length(), name.to_bytes().length()) }
+
+fn is_email(r : String) -> Bool { r.contains("@") && !r.contains(":") }
+
+/// Whether any email had two accounts.
+pub fn Accounts::shared(self : Accounts) -> Bool {
+  for e in self.uses.keys() { if self.uses[e].length() > 1 { return true } }
+  false
+}
+
+/// Whether a row by `r` needs more than its email to say whose it is.
+pub fn Accounts::unsure(self : Accounts, r : String) -> Bool {
+  if self.uses.length() == 0 || !is_email(r) { return false }
+  match self.uses.get(jscase::lower(r)) { Some(us) => us.length() > 1; None => false }
+}
+
+/// Who a row by `r` (as `created_by`, an entry's author) is, said by the email of now: `r` itself where nothing says
+/// otherwise, `UNCLAIMED` before it where its accounts cannot be told apart. `at`: when the row was written, unix ms.
+/// `sub`: the account it was kept with, if any.
+pub fn Accounts::name(self : Accounts, r : String, at : Double, sub~ : String = "") -> String {
+  if self.uses.length() == 0 || !is_email(r) { return r }
+  let us = match self.uses.get(jscase::lower(r)) { Some(us) => us; None => return r }
+  // (an account the station never saw come is none of those it saw with the email)
+  let who = if names_account(sub) { Some(sub) } else { account_at(us, at) }
+  let now = match who { Some(s) => self.current.get(s).unwrap_or(""); None => "" }
+  if now == "" { UNCLAIMED + r } else if now == jscase::lower(r) { r } else { now }
+}
+
+fn names_account(sub : String) -> Bool { sub != "" && !sub.contains("@") }
+
+/// The email the rows of `viewer` (`{ sub, email }`) are said by (`name`): their account's of now, though the device that
+/// asks came with a credential from before it changed. "": their email is another account's now, and theirs is not known.
+pub fn Accounts::viewer(self : Accounts, viewer : base_codec::Json) -> String {
+  let email = match json_val(viewer, "email") { Some(base_codec::Json::Str(e)) => e; _ => "" }
+  let sub = match json_val(viewer, "sub") { Some(base_codec::Json::Str(s)) => jscase::trim(s); _ => "" }
+  if !names_account(sub) || self.holder.length() == 0 { return email }
+  let asked = jscase::lower(jscase::trim(email))
+  match self.current.get(sub) {
+    Some(e) => if e == asked { email } else { e }
+    None => if self.holder.contains(asked) { "" } else { email }
+  }
+}
+
+/// The Slack users who are `viewer`, their rows said by `mine` (`Accounts::viewer`): never those of who has their email now.
+pub fn viewer_slack_users_as(db : sql_db::Db, mine : String) -> Result[Array[String], sql_db::SqlError] {
+  if mine == "" { Ok([]) } else { viewer_slack_users(db, mine) }
+}
+
+/// Who began many chats, told together: by `sessions`, the account each was kept with and when it was made, read in one
+/// statement for those alone whose email says no more by itself (`Accounts::unsure`).
+pub struct Begun {
+  accounts : Accounts
+  sessions : Map[String, (String, Double)]
+}
+
+pub fn Accounts::begun(self : Accounts, db : sql_db::Db, sessions : Array[String]) -> Result[Begun, ReadError] {
+  let kept : Map[String, (String, Double)] = Map::new()
+  if sessions.length() > 0 {
+    match db.all("SELECT s.key, s.created_at, c.sub FROM json_each(?1) j CROSS JOIN sessions s ON s.key = j.value LEFT JOIN session_creators c ON c.session_key = s.key", [key_set_json(sessions)]) {
+      Ok(rows) => { for r in rows { kept.set(js_text(field(r, "key")), (jscase::trim(js_text(field(r, "sub"))), num(field(r, "created_at")))) } }
+      Err(e) if e.message.contains("no such table") => ()
+      Err(e) => return Err(map_sql_err(e))
+    }
+  }
+  Ok(Begun::{ accounts: self, sessions: kept })
+}
+
+/// `created_by` in lower case as `Accounts::name` says it, for a search by who began a chat ("": nobody's to be found
+/// by); `at`: when, `session`: the one it is of.
+pub fn Begun::by(self : Begun, created_by : String, at : base_codec::Json, session : base_codec::Json) -> String {
+  let (sub, made) = match session {
+    base_codec::Json::Str(k) => self.sessions.get(k).unwrap_or(("", 0.0))
+    _ => ("", 0.0)
+  }
+  let when = num(at)
+  let who = self.accounts.name(created_by, if when > 0.0 { when } else { made }, sub~)
+  if who.starts_with(UNCLAIMED) { "" } else { jscase::lower(who) }
+}
+
+/// The account session `key` was kept with ("": none).
+pub fn session_account(db : sql_db::Db, key : base_codec::Json) -> Result[String, ReadError] {
+  match db.first("SELECT sub FROM session_creators WHERE session_key = ?", [key]) {
+    Ok(Some(r)) => Ok(jscase::trim(js_text(field(r, "sub"))))
+    Ok(None) => Ok("")
+    Err(e) if e.message.contains("no such table") => Ok("")
+    Err(e) => Err(map_sql_err(e))
+  }
+}

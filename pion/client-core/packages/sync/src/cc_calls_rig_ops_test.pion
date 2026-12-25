@@ -1039,7 +1039,7 @@ test "FB-124 workspace.renameStation: a rig's name asked of the cloud alone by i
     rg_must(cloud.asked.length() == id, "asked of the cloud once: " + cloud.asked.join(" | "))
     rg_must(cloud.asked[id - 1] == "u-alice PATCH /v1/workspaces/" + LW_WS + "/stations/" + rig + " {\"name\":\"Studio Rig\"}", "what was given alone: " + cloud.asked[id - 1])
     rg_must(cloud.after[id - 1] && (cloud.may[id - 1])(), "the view it answers held at once")
-    let doing = rg_s(core.doing.value(fn(_ : Array[(String, String)]) -> Bool { false }))
+    let doing = doing_said(core.doing)
     rg_must(doing.contains("workspace.renameStation") && doing.contains("running"), "under way: " + doing)
     if rig == RG_RIG {
       cloud.answer(rt, id - 1, Ok(rg_json("{\"id\":\"" + LW_WS + "\"}")))

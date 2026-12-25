@@ -67,8 +67,10 @@ fn home_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, stint : 
         parts.push(sfpages::NodePart::{ key: "stale-build-card", make: fn(p) { sfpages::stale_build_card_node(p, src) } })
       }
       match workspace() {
-        Some(w) => if sfpages::monoid_hint_shown(src, w.id) {
-          parts.push(sfpages::NodePart::{ key: "monoid-hint", make: fn(p) { sfpages::monoid_hint_card_node(p, src, tips, on_page=true) } })
+        Some(w) =>
+        match sfpages::monoid_card_part(src, w.id, tips, on_page=true) {
+          Some(part) => parts.push(part)
+          Option::None => ()
         }
         Option::None => ()
       }

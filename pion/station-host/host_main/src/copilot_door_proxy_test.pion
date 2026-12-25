@@ -113,11 +113,12 @@ test "copilot-door: a bound account's requests go out by its pool's way out, or 
   asked.close()
   let lines : Array[String] = []
   while true { match asked.recv() { Some(l) => lines.push(l); None => break } }
+  let cgroup_words = host_upkeep::words_at(root).tr("station.egress.cgroupOnly", [])
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
   debug_assert(lines.length() == 2, "only the two with a way out asked: " + lines.join("; "))
   for l in lines { debug_assert(l.starts_with("CONNECT copilot.invalid:443 "), l) }
   for x in said {
     if x.0 == "proxy" || x.0 == "bind" { debug_assert(x.1 == -1, x.0 + " went out: " + x.1.to_string()); continue }
-    debug_assert(x.1 == 0 && x.2.starts_with("HTTP/1.1 502 ") && x.2.contains(if x.0 == "cgroup" { "cgroup" } else { "egress_strict" }), x.0 + " is told why: " + x.2)
+    debug_assert(x.1 == 0 && x.2.starts_with("HTTP/1.1 502 ") && x.2.contains(if x.0 == "cgroup" { cgroup_words } else { "egress_strict" }), x.0 + " is told why: " + x.2)
   }
 }

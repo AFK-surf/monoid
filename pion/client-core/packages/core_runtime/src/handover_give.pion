@@ -1,0 +1,395 @@
+// still.fail's side of a person going on in monoid with the account they have here, as this device keeps it
+// (handover_state.pion): the intent put down as they press the switch, the one request of monoid's bound to it, how
+// far that came, and what is still to be given up of the ones before. `sync`'s cc_handover_give.pion does a request;
+// here is which account's core does it, what is written between its steps, and the approval asked of the cloud with
+// the newest credential of that account's session.
+
+import "base_codec"
+import "effect"
+import "i18n"
+import "protocol"
+import "sync"
+
+/// How long an approval nobody took stands at the cloud: one older needs no giving up.
+let HANDOVER_APPROVED_SECS : Int64 = 300L
+
+fn handover_reply(sess : RuntimeSession, id : Int64, fields : Array[(String, base_codec::Json)]) -> Unit {
+  emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_obj(fields), None))
+}
+
+/// The slot of account `sub`, opened where it is not.
+fn handover_slot_k(dev : RuntimeSession, sub : String, k : (Option[RuntimeSession]) -> Unit) -> Unit {
+  match slot_of(dev, sub) {
+    Some(s) => k(Some(s))
+    None => open_account_slot_k(dev, sub, k)
+  }
+}
+
+/// What `d`'s request may have been approved as, to be given up.
+fn handover_old_of(d : HandoverGive) -> Array[HandoverOld] {
+  let olds = d.olds.copy()
+  let approved = match (d.step, d.answer) {
+    ("approving", _) | ("approved", _) | ("signed", _) | ("revoking", _) => true
+    ("done", Some(a)) => a.end is sync::HandoverEnd::Signed
+    _ => false
+  }
+  match (approved, d.request) {
+    (true, Some((r, _))) => olds.push(HandoverOld::{ login: r.login, challenge: r.challenge, sub: r.sub, session: d.session, at: handover_now_secs() })
+    _ => ()
+  }
+  olds
+}
+
+/// `handover.offer {account}`: the person pressed the switch. The intent is written, with what the one before may have
+/// left approved, in one write; `{ready, intent}` says whether it was, and what its host hands monoid. Where this device cannot do it for them (not on their
+/// own lock, nothing that can really ask them, a cloud with no monoid of its own) none is, and monoid signs in anew.
+fn handover_offer(sess : RuntimeSession, id : Int64, params : base_codec::Json) -> Unit {
+  let dev = slot_dev(sess)
+  let ready = fn(r : Bool) -> Unit {
+    let intent = match dev.handover.give.now.intent { Some(i) if r => base_codec::json_str(base_codec::json_stringify(i.to_json())); _ => base_codec::json_null() }
+    handover_reply(sess, id, [("ready", base_codec::json_bool(r)), ("intent", intent)])
+  }
+  let sub = opt_str_param(params, "account").unwrap_or(slot_sub(sess))
+  let acct = match account_info_of(dev, sub) {
+    Some(a) if sub != LOCAL_SUB && a.session != "" && sync::handover_clouds_match(dev.origin, dev.origin) => a
+    _ => {
+      ready(false)
+      return
+    }
+  }
+  let give = dev.handover.give
+  give.known_k(dev, fn(why : Option[String]) -> Unit {
+    if why.is_some() {
+      ready(false)
+      return
+    }
+    handover_slot_k(dev, sub, fn(slot : Option[RuntimeSession]) -> Unit {
+      let put = fn(fit : Bool) -> Unit {
+        let fit = fit && session_now(dev, sub) == Some(acct.session)
+        let next = if fit {
+          HandoverGive::{
+            ..handover_give_none(),
+            intent: Some(sync::HandoverIntent::{
+              nonce: base_codec::hex_encode(dev.sh.random(16)),
+              sub: sub,
+              email: acct.email,
+              channel: if sync::cloud_channel_is_beta() { "beta" } else { "stable" },
+              cloud_origin: strip_trailing_slash_rt(dev.origin),
+              exp: handover_now_secs() + sync::HANDOVER_INTENT_SECS,
+            }),
+            session: acct.session,
+            step: "intent",
+          }
+        } else {
+          handover_give_none()
+        }
+        give.edit_k(dev, fn(d) {
+          if !fit && d.step == "" { None } else { Some(HandoverGive::{ ..next, olds: handover_old_of(d) }) }
+        }, fn(kept : Bool) -> Unit {
+          ready(fit && kept)
+          handover_give_up_old(dev)
+        })
+      }
+      match slot {
+        Some(s) => s.core.handover_ready_k(put)
+        None => put(false)
+      }
+    })
+  })
+}
+
+/// Whether `d` is still of the request `digest`.
+fn HandoverGive::is_of(self : HandoverGive, digest : String) -> Bool {
+  match self.request { Some((r, _)) => self.step != "" && r.digest() == digest; None => false }
+}
+
+fn handover_refuse(sess : RuntimeSession, id : Int64, code : String) -> Unit {
+  emit_call_err(sess, id, code, i18n::tr(sess_lang(sess), "core-misc.handover.notNow"))
+}
+
+/// Every call that waits for the request being done, answered.
+fn handover_answered(dev : RuntimeSession, r : Result[sync::HandoverAnswer, String]) -> Unit {
+  let asked = match dev.handover.going {
+    Some(g) => g.asked
+    None => []
+  }
+  dev.handover.going = None
+  for a in asked {
+    let (s, id) = a
+    match r {
+      Ok(answer) => handover_reply(s, id, [("answer", base_codec::json_str(base_codec::json_stringify(answer.to_json())))])
+      Err(code) => handover_refuse(s, id, code)
+    }
+  }
+  handover_told(dev)
+}
+
+/// `handover.receive {request}`: monoid's request, from the app itself (its host looked at whose it is). One of no
+/// intent here, of another account or cloud, too late, or not signed by its three keys is refused, nobody asked. Asked
+/// again it goes on where it stands, or says the answer kept.
+fn handover_request_came(sess : RuntimeSession, id : Int64, text : String) -> Unit {
+  let dev = slot_dev(sess)
+  let (request, sigs) = match sync::handover_request_read(text) {
+    Some((r, s)) if r.signed_by(s) => (r, s)
+    _ => {
+      handover_refuse(sess, id, "handover_none")
+      return
+    }
+  }
+  let digest = request.digest()
+  let give = dev.handover.give
+  give.known_k(dev, fn(why : Option[String]) -> Unit {
+    if why.is_some() {
+      handover_refuse(sess, id, "handover_later")
+      return
+    }
+    match dev.handover.going {
+      Some(g) => {
+        if g.digest == digest { g.asked.push((sess, id)) } else { handover_refuse(sess, id, "handover_later") }
+        return
+      }
+      None => ()
+    }
+    let d = give.now
+    let now = handover_now_secs()
+    let intent = match d.intent {
+      Some(i) if request.answers(i) && session_now(dev, i.sub) == Some(d.session) => i
+      _ => {
+        handover_refuse(sess, id, "handover_none")
+        return
+      }
+    }
+    let fresh = sync::handover_in_time(intent.exp, sync::HANDOVER_INTENT_SECS, now) && sync::handover_in_time(request.exp, sync::HANDOVER_REQUEST_SECS, now)
+    if d.is_of(digest) {
+      match d.answer {
+        Some(a) => {
+          handover_reply(sess, id, [("answer", base_codec::json_str(base_codec::json_stringify(a.to_json())))])
+          return
+        }
+        None => ()
+      }
+      // (nothing was approved of it: one too late is made anew)
+      if d.step == "bound" && !fresh {
+        handover_refuse(sess, id, "handover_late")
+        return
+      }
+      dev.handover.going = Some(HandoverGoing::{ digest, asked: [(sess, id)] })
+      handover_do(dev, request, intent, d.step, d.until)
+      return
+    }
+    // (another one only once the one bound is over by its own time, and not where the intent was used)
+    let free = match (d.request, d.answer) {
+      (None, _) => true
+      (Some((old, _)), None) => old.exp <= now
+      (Some((old, _)), Some(a)) => d.step != "moved" && old.exp <= now && a.end is sync::HandoverEnd::Signed
+    }
+    if !fresh || !free {
+      handover_refuse(sess, id, if fresh { "handover_none" } else { "handover_late" })
+      return
+    }
+    dev.handover.going = Some(HandoverGoing::{ digest, asked: [(sess, id)] })
+    give.edit_k(dev, fn(d) {
+      match d.intent {
+        Some(i) if i.nonce == intent.nonce => Some(HandoverGive::{ ..d, request: Some((request, sigs)), step: "bound", until: 0L, answer: None, olds: handover_old_of(d) })
+        _ => None
+      }
+    }, fn(kept : Bool) -> Unit {
+      if kept { handover_do(dev, request, intent, "bound", 0L) } else { handover_answered(dev, Err("handover_later")) }
+      handover_give_up_old(dev)
+    })
+  })
+}
+
+/// The request bound to the intent, done from `step` by its account's core.
+fn handover_do(dev : RuntimeSession, request : sync::HandoverRequest, intent : sync::HandoverIntent, step : String, until : Int64) -> Unit {
+  let digest = request.digest()
+  let give = dev.handover.give
+  let session = give.now.session
+  let stands = fn() -> Bool {
+    let d = slot_dev(dev)
+    !d.stopped && d.handover.give.now.is_of(digest) && session_now(d, request.sub) == Some(session)
+  }
+  handover_slot_k(dev, request.sub, fn(slot : Option[RuntimeSession]) -> Unit {
+    let slot = match slot {
+      Some(s) if stands() => s
+      _ => {
+        handover_answered(dev, Err("handover_later"))
+        return
+      }
+    }
+    slot.core.handover_give_k(sync::HandoverRun::{
+      request: request,
+      email: intent.email,
+      step: match step {
+        "approving" => sync::HandoverStep::Approving
+        "approved" => sync::HandoverStep::Approved(until)
+        "signed" => sync::HandoverStep::Signed
+        "revoking" => sync::HandoverStep::Revoking
+        _ => sync::HandoverStep::Bound
+      },
+      keep: fn(s : sync::HandoverStep, k : (Bool) -> Unit) -> Unit {
+        let (name, till) = match s {
+          sync::HandoverStep::Bound => ("bound", 0L)
+          sync::HandoverStep::Approving => ("approving", 0L)
+          sync::HandoverStep::Approved(t) => ("approved", t)
+          sync::HandoverStep::Signed => ("signed", 0L)
+          sync::HandoverStep::Revoking => ("revoking", 0L)
+        }
+        give.edit_k(dev, fn(d) { if d.is_of(digest) { Some(HandoverGive::{ ..d, step: name, until: till }) } else { None } }, k)
+      },
+      approve: fn(revoke : Bool, k : (sync::HandoverSaid) -> Unit) -> Unit {
+        handover_approve_newest_k(dev, request.sub, session, request.login, request.challenge, revoke, k)
+      },
+      stands: stands,
+      now_secs: handover_now_secs,
+    }, fn(o : sync::HandoverOutcome) -> Unit {
+      match o {
+        sync::HandoverOutcome::Answered(a) => give.edit_k(dev, fn(d) {
+          if d.is_of(digest) { Some(HandoverGive::{ ..d, step: "done", answer: Some(a) }) } else { None }
+        }, fn(kept : Bool) -> Unit { handover_answered(dev, if kept { Ok(a) } else { Err("handover_later") }) })
+        sync::HandoverOutcome::Later(why) => {
+          log_runtime_warn("handover: " + why)
+          handover_answered(dev, Err("handover_later"))
+        }
+        sync::HandoverOutcome::Declined => handover_answered(dev, Err("user_cancelled"))
+        sync::HandoverOutcome::Stopped => {
+          handover_answered(dev, Err("handover_none"))
+          handover_give_up_old(dev)
+        }
+      }
+      let _ = drain_and_emit(slot_dev(dev))
+    })
+  })
+}
+
+// ── the approval ──
+
+/// The newest refresh credential of `sub`'s session `session`, one not written to disk yet too; None once another
+/// session, or none, is signed in here.
+fn handover_newest(dev : RuntimeSession, sub : String, session : String) -> Option[String] {
+  match account_info_of(slot_dev(dev), sub) {
+    Some(a) if a.session == session && a.refresh != "" => Some(a.refresh)
+    _ => None
+  }
+}
+
+/// The sign-in approved (or given up) with that session's newest credential. No refresh of it is under way as it is
+/// read; the ask goes outside the accounts' lock. Refused as spent, the credential that took its place is used, one
+/// asked for only where nothing did, and the approval is asked once more, never again.
+fn handover_approve_newest_k(dev : RuntimeSession, sub : String, session : String, login : String, challenge : String, revoke : Bool, k : (sync::HandoverSaid) -> Unit) -> Unit {
+  let ask = fn(refresh : String, then : (sync::HandoverSaid) -> Unit) -> Unit {
+    let _ = dev.sh.rt.fork_quiet_named("handover:approve", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      sync::handover_approve_k(dev.sh, dev.origin, login, challenge, refresh, revoke, fn(said : sync::HandoverSaid) -> Unit {
+        done(effect::Exit::Succeeded(()))
+        then(said)
+      })
+    })
+  }
+  let again = fn(spent : String) -> Unit {
+    match handover_newest(dev, sub, session) {
+      Some(now) if now != spent => ask(now, k)
+      _ => k(sync::HandoverSaid::Unauthorized)
+    }
+  }
+  dev.refresh_coord.settled_k(sub, session, fn() -> Unit {
+    let first = match handover_newest(dev, sub, session) {
+      Some(r) => r
+      None => {
+        k(sync::HandoverSaid::Unauthorized)
+        return
+      }
+    }
+    ask(first, fn(said : sync::HandoverSaid) -> Unit {
+      match said {
+        sync::HandoverSaid::Unauthorized => dev.refresh_coord.settled_k(sub, session, fn() -> Unit {
+          match handover_newest(dev, sub, session) {
+            None => k(sync::HandoverSaid::Unauthorized)
+            Some(now) if now != first => ask(now, k)
+            Some(_) => runtime_refresh_account_outcome(slot_of(dev, sub).unwrap_or(slot_dev(dev)), sub, fn(out : sync::AccountRefreshOutcome) -> Unit {
+              match out {
+                sync::AccountRefreshOutcome::Ok(_, _) | sync::AccountRefreshOutcome::Stale(_) => again(first)
+                sync::AccountRefreshOutcome::InvalidSession(_, _, _) => k(sync::HandoverSaid::Unauthorized)
+                sync::AccountRefreshOutcome::Transient(why) => k(sync::HandoverSaid::Unanswered(why))
+              }
+            }, force=true)
+          }
+        })
+        other => k(other)
+      }
+    })
+  })
+}
+
+/// What is left approved of the requests before given up at the cloud, as the app starts, its account's events open
+/// again, a new intent is put down and another request takes the place of one too late. One of a session that ended, or
+/// older than an approval stands, needs none. The cloud's word ends each, whatever it is, and touches nothing of the
+/// intent there is now.
+fn handover_give_up_old(sess : RuntimeSession) -> Unit {
+  let dev = slot_dev(sess)
+  let h = dev.handover
+  // (the accounts not read yet: whose session ended is not known)
+  if dev.stopped || !h.give.known() || dev.startup_sync_pending {
+    return
+  }
+  for o in h.give.now.olds {
+    if h.giving_up.contains(o.login) {
+      continue
+    }
+    h.giving_up.set(o.login, true)
+    let drop = fn() -> Unit {
+      h.give.edit_k(dev, fn(d) {
+        let left : Array[HandoverOld] = []
+        for x in d.olds { if x.login != o.login { left.push(x) } }
+        Some(HandoverGive::{ ..d, olds: left })
+      }, fn(_ : Bool) -> Unit { h.giving_up.remove(o.login) })
+    }
+    if session_now(dev, o.sub) != Some(o.session) || handover_now_secs() - o.at > HANDOVER_APPROVED_SECS {
+      drop()
+      continue
+    }
+    handover_approve_newest_k(dev, o.sub, o.session, o.login, o.challenge, true, fn(said : sync::HandoverSaid) -> Unit {
+      match said {
+        sync::HandoverSaid::Unanswered(_) => h.giving_up.remove(o.login)
+        _ => drop()
+      }
+    })
+  }
+}
+
+/// What still.fail's side kept was read, or the accounts here were at last: one whose session is no more, another's or
+/// none, or whose time is over, let go of.
+fn handover_give_known(dev : RuntimeSession) -> Unit {
+  let give = dev.handover.give
+  if !give.known() {
+    return
+  }
+  let now = handover_now_secs()
+  let over = fn(d : HandoverGive) -> Bool {
+    match d.intent {
+      Some(i) => i.exp <= now || (!dev.startup_sync_pending && session_now(dev, i.sub) != Some(d.session))
+      None => false
+    }
+  }
+  if over(give.now) {
+    give.edit_k(dev, fn(d) { if over(d) { Some(HandoverGive::{ ..handover_give_none(), olds: handover_old_of(d) }) } else { None } }, fn(_ : Bool) -> Unit { handover_give_up_old(dev) })
+  } else {
+    handover_told(dev)
+    handover_give_up_old(dev)
+  }
+}
+
+/// `acct` is about to be signed out: what its session approved and nobody took is given up first, waited for by
+/// nobody. One not heard is refused all the same as monoid takes it: its session is over.
+fn handover_signing_out(sess : RuntimeSession, acct : AccountInfo) -> Unit {
+  let dev = slot_dev(sess)
+  if !dev.handover.give.known() {
+    return
+  }
+  for o in handover_old_of(dev.handover.give.now) {
+    if o.sub == acct.sub && o.session == acct.session && acct.refresh != "" {
+      let _ = dev.sh.rt.fork_quiet_named("handover:give-up", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+        sync::handover_approve_k(dev.sh, dev.origin, o.login, o.challenge, acct.refresh, true, fn(_ : sync::HandoverSaid) -> Unit { done(effect::Exit::Succeeded(())) })
+      })
+    }
+  }
+}

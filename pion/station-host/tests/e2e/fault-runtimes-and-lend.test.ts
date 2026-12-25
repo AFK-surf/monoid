@@ -6,8 +6,8 @@
 // too; an Antigravity CLI conversation the station kept but its CLI no longer has never loaded, the chat going on
 // afresh; a chat moved to another station with what it needs lending its Claude login there (shared with the two
 // stations alone, hosted here still, the other chats on it going on), taken back as it comes home; a Codex login lent
-// in its early-renewal window renewed first by the Codex running on it here, and lent as it is once that renewal
-// outlasts the lend's bound (10 s), the renewal going on behind; and a chat's calls going with it to another station
+// with too little time for a turn renewed first by the Codex running on it here, and one with enough lent as it is at
+// once, its renewal going on behind; and a chat's calls going with it to another station
 // and back over real iroh, each once on each side, a hand-over the station it goes to cannot write taking nothing
 // there and leaving the chat here working. Fake runtimes are `/bin/sh` and `/usr/bin/curl` alone; under
 // scripts/native.ts run (mesh runner archive-rs reader launcher).
@@ -800,18 +800,18 @@ test("an own Claude login of three chats, unshared move refused; once explicitly
   await alpha.stop();
 });
 
-// ── 4. a Codex login lent in its early-renewal window ──
+// ── 4. a Codex login lent, its renewal before or behind ──
 
 /// A Codex access token (its signature not checked) running out `ms` from now.
 const jwt = (ms: number) => ["{}", JSON.stringify({ exp: Math.floor((Date.now() + ms) / 1000) }), "s"].map((p) => Buffer.from(p).toString("base64url")).join(".");
 const codexLogin = (access: string) => JSON.stringify({ OPENAI_API_KEY: null, tokens: { id_token: jwt(30 * 86_400_000), access_token: access, account_id: "acct-1", refresh_token: "rt-codex" }, last_refresh: new Date().toISOString() });
 const accessOf = (file: string) => readJson(file)?.tokens?.access_token as string | undefined;
 
-/// Alpha's Codex login (two hours left: in the window it is renewed early in) shared with beta, the Codex running on it
+/// Alpha's Codex login (`left` ms left, in the window it is renewed early in) shared with beta, the Codex running on it
 /// here; a chat on beta's copy, which lends it. `hold`: the renewal held until the test lets it go.
-async function codexLend(hold: boolean) {
+async function codexLend(left: number, hold: boolean) {
   const PLUS = { id: "plus", name: "ChatGPT Plus", runtime: "codex", access: { kind: "subscription" }, home: "homes/plus", models: ["gpt-6.2-sol"] };
-  const old = jwt(2 * 3_600_000);
+  const old = jwt(left);
   const renewed = jwt(10 * 86_400_000);
   const w = await twoStations([PLUS], [], { codex: fakeCodex }, (a) => {
     mkdirSync(join(a, "homes", "plus"), { recursive: true });
@@ -833,13 +833,12 @@ async function codexLend(hold: boolean) {
   const copyAuth = join(w.b.data, copy.home, "auth.json");
   assert.equal(log().some((l) => l.endsWith(" renew asked")), false, "nothing renewed before it is lent");
   const theirs = await chatOn(w.beta.door, "codex", copy.id);
-  const asked = Date.now();
   await send(w.beta.door, theirs.thread, "on beta, lent");
-  return { ...w, old, renewed, log, detail, copy, copyAuth, theirs, asked };
+  return { ...w, old, renewed, log, detail, copy, copyAuth, theirs };
 }
 
-test("a Codex login lent in its early-renewal window is renewed first by the Codex running on it at its host: the fresh one lent, the chat there answered on it", { skip, timeout: 120_000 }, async () => {
-  const c = await codexLend(false);
+test("a Codex login lent with less than an hour left is renewed first by the Codex running on it at its host: the fresh one lent, the chat there answered on it", { skip, timeout: 120_000 }, async () => {
+  const c = await codexLend(30 * 60_000, false);
   await given("beta's chat answered", async () => (await said(c.beta.door, c.theirs.thread)).includes("codex-reply-2"), c.detail, 30_000);
   await idle(c.b.data, c.theirs.key);
   assert.equal(c.log().filter((l) => l.endsWith(" renew asked")).length, 1, c.detail());
@@ -850,16 +849,14 @@ test("a Codex login lent in its early-renewal window is renewed first by the Cod
   await stopsCleanly(c.alpha, appServersOf(c.out, c.a.data));
 });
 
-test("a Codex login whose renewal outlasts the lend's bound is lent as it is at the bound, never held: the chat there answered on it, the renewal going on behind and done at its host once it answers", { skip, timeout: 120_000 }, async () => {
-  const c = await codexLend(true);
+test("a Codex login lent with an hour or more left is lent as it is, never held: the chat there answered on it, the renewal going on behind and done at its host once it answers", { skip, timeout: 120_000 }, async () => {
+  const c = await codexLend(2 * 3_600_000, true);
   await given("its renewal asked at its host", () => c.log().some((l) => l.endsWith(" renew asked")), c.detail, 30_000);
   await given("beta's chat answered while the renewal is held", async () => (await said(c.beta.door, c.theirs.thread)).includes("codex-reply-2"), c.detail, 40_000);
   await idle(c.b.data, c.theirs.key);
-  const waited = Date.now() - c.asked;
-  assert.ok(waited >= 9_000, `lent at the bound (10 s), not before: ${waited} ms`);
   assert.equal(c.log().some((l) => l.endsWith(" renewed")), false, "the renewal still held");
   assert.equal(accessOf(c.copyAuth), c.old, `the login it has, lent: ${c.detail()}`);
-  assert.match(c.alpha.err(), /renewal outlasted the lend's bound/, "said");
+  assert.doesNotMatch(c.alpha.err(), /outlasted the lend's bound/, "it waited for nothing");
   // the renewal let go: done at its host, behind the lend; nothing asked of it twice
   writeFileSync(join(c.out, "renew-release"), "");
   await given("renewed at its host", () => accessOf(join(c.a.data, "homes", "plus", "auth.json")) === c.renewed, c.detail);

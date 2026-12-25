@@ -1098,7 +1098,7 @@ fn bpw_cloud(
   send : (String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String],
   days : Int = 7,
 ) -> CloudArchive {
-  CloudArchive::new(CloudArchiveConfig::{
+  ca_archive(CloudArchiveConfig::{
     joined: fn() { None }, disk: fn() { None }, changed: fn() { }, home_again_most: 16,
     data: rig.root,
     origin: CA_ORIGIN,
@@ -1498,7 +1498,7 @@ test "production(broker): live backup sync, incremental append, restore, retire_
     bpw_assert(state_a.done == head_said(head1), "initial done == head_said(head1)")
     bpw_assert(state_a.live.is_some(), "initial live receipt saved")
     bpw_assert(s3_bk.retry_gate.get(ws + "\ns3:" + target.id, s3_retry_fingerprint(target), wall_now).is_none(), "no retry_gate backoff on success")
-    let hist1 = s3_bk.history.list(ws, 10, fn(is_s3 : Bool, id : String) { if is_s3 { s3_target_name(w, rig.root, id) } else { id } })
+    let hist1 = s3_bk.history.list(w,ws, 10, fn(is_s3 : Bool, id : String) { if is_s3 { s3_target_name(w, rig.root, ws, id) } else { id } })
     match hist1 {
       base_codec::Json::Arr(items) if items.length() >= 1 => {
         let latest = items[0]
@@ -1532,7 +1532,7 @@ test "production(broker): live backup sync, incremental append, restore, retire_
     s3_bk.sync(Some(w), rig.root, exports, stop, head2, target_unnamed, state_a, slot_a, 0.0, station_replica::Pace::new(), stamp=stamp1)
     let err2 = s3_bk.status.with_lock(fn(m) { match m.get(slot_a) { Some(st) => st.error; None => None } })
     bpw_assert(err2.is_none(), "incremental sync status error must be None, got: " + err2.unwrap_or(""))
-    let hist2 = s3_bk.history.list(ws, 10, fn(is_s3 : Bool, id : String) { if is_s3 { s3_target_name(w, rig.root, id) } else { id } })
+    let hist2 = s3_bk.history.list(w,ws, 10, fn(is_s3 : Bool, id : String) { if is_s3 { s3_target_name(w, rig.root, ws, id) } else { id } })
     match hist2 {
       base_codec::Json::Arr(items) if items.length() >= 1 => {
         bpw_assert(station_common::json_str_field(items[0], "targetName") == Some(bpw_domain), "empty target.name falls back to target_namespace")

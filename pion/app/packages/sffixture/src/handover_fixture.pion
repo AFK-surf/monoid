@@ -1,0 +1,50 @@
+import "codec"
+import "settings"
+
+// Going on in monoid with the account still.fail has, as the made-up core says it (the core's `handover` topic and
+// calls), by mode. still.fail's: home-monoid-hint (现在换 puts an intent down), home-monoid-moved (monoid is in the
+// person's lock). monoid's, run with STILLFAIL_PRODUCT=monoid: monoid-carry (接着用…的账号？), monoid-refused (没换成),
+// monoid-unkept (signed in, its lock's root not written down), lock-monoid-half (signed in, this device not in the lock:
+// its code asked for, still.fail shows one).
+
+let handover_id : String = "7b1e52d09c4f4a1e8d2b60f3a95c1e77"
+
+fn handover_side(step : String, fields : Array[(String, codec::Json)]) -> codec::Json {
+  let all = [("step", settings::str(step)), ("going", codec::Json::False), ("id", settings::str(handover_id)), ("account", settings::str("u1")), ("email", settings::str("lin@example.com"))]
+  for x in fields { all.push(x) }
+  settings::obj(all)
+}
+
+fn handover_topic(f : Fixture) -> codec::Json {
+  let none = codec::Json::Null
+  let (give, take, shut, said) = match f.mode {
+    _ if f.handover_seen => (none, none, false, "")
+    "home-monoid-moved" => (handover_side("moved", [("intent", none)]), none, false, "")
+    "monoid-carry" => (none, handover_side("offered", []), false, "")
+    "monoid-refused" => (none, none, false, "refused")
+    "monoid-unkept" => (none, handover_side("signed_in", []), true, "join")
+    "lock-monoid-half" => (none, handover_side("joined", [("standing", settings::str("outside"))]), false, "")
+    _ => (none, none, false, "")
+  }
+  settings::obj([("give", give), ("take", take), ("shut", if shut { codec::Json::True } else { codec::Json::False }), ("said", settings::str(said))])
+}
+
+fn handover_call(f : Fixture, name : String, params : codec::Json, done : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
+  match name {
+    "handover.offer" => done(Ok(settings::obj([("ready", codec::Json::True), ("intent", settings::str("{\"nonce\":\"n-1\"}"))])))
+    "handover.continue" => done(Ok(settings::obj([("request", settings::str("{\"id\":\"" + handover_id + "\"}"))])))
+    "lock.pair" => {
+      f.handover_asked = true
+      f.changed()
+      done(Ok(codec::Json::Null))
+    }
+    "handover.confirmed" => {
+      if settings::text(Some(params), "id") == handover_id {
+        f.handover_seen = true
+        f.changed()
+      }
+      done(Ok(codec::Json::Null))
+    }
+    _ => done(Ok(settings::obj([("ready", codec::Json::True)])))
+  }
+}

@@ -439,7 +439,8 @@ fn MachineLogins::probe_detail(self : MachineLogins, w : World, runtime : String
     args.push(desktop.unwrap_or("claude"))
     args.push("auth")
     args.push("status")
-    match account_command(w,t,self.data,args,CLI_MS) {
+    // (signed out, it exits 1, still saying so)
+    match account_command(w,t,self.data,args,CLI_MS,any_exit=true) {
       Ok(text) => match base_codec::json_parse(text) {
         Ok(j) => {
           if !jtrue(j,"loggedIn") { return or_key((false, machine_login_json(runtime, true, false, None, None, false, words.tr("station.machine.signedOut",[("name",label)])))) }

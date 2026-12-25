@@ -1,0 +1,68 @@
+import "base_codec"
+import "readops_core"
+import "sql_db"
+import "sqlite_ffi"
+import "station_store"
+import "station_sys"
+
+test "the row of a time is the account's that had the email then, and nobody's where that cannot be told" {
+  let hour = 3600000.0
+  let use = fn(sub : String, first : Double, last : Double, has : Bool) -> readops_core::AccountUse { readops_core::AccountUse::{ sub, first: first * hour, last: last * hour, has } }
+  let (a, b) = (use("a", 10.0, 20.0, false), use("b", 30.0, 40.0, true))
+  let who = fn(uses : Array[readops_core::AccountUse], at : Double) -> String { readops_core::account_at(uses, at).unwrap_or("-") }
+  let said = [
+    who([a], 0.0), who([a], 99.0 * hour), who([], 5.0),
+    who([a, b], 1.0), who([a, b], 21.0 * hour), who([a, b], 21.0 * hour + 1.0), who([a, b], 30.0 * hour - 1.0), who([a, b], 30.0 * hour), who([a, b], 99.0 * hour), who([a, b], 0.0),
+    who([a, use("b", 15.0, 40.0, true)], 16.0 * hour), who([a, use("b", 0.0, 40.0, true)], 16.0 * hour),
+    // (seen last by a credential from before: the one who has it now has it still)
+    who([use("a", 10.0, 50.0, false), b], 99.0 * hour),
+  ].join(" ")
+  debug_assert(said == "a a - a a - - b b - - - b", said)
+}
+
+test "whose each email is is read once for the process, and again as it is written" (w : World) {
+  station_sys::set_world(w)
+  let dir = lw_temp_dir(w, "accounts-cache")
+  let p = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(p) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db).is_ok(), "schema")
+  let db2 = match sql_db::Db::attach(p, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let reads = [0]
+  let watch = fn(on : sql_db::Db) -> Unit {
+    on.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit { if sql.contains("FROM account_emails") { reads[0] += 1 } }))
+  }
+  watch(db)
+  watch(db2)
+  let t0 = 100000L
+  let of = fn(on : sql_db::Db, at : Int64, since : Int64) -> String {
+    match readops_core::accounts_at(on, at, since~) { Ok(a) => a.name("lin@example.test", 1.0, sub="acct-lin"); Err(e) => panic(e.message) }
+  }
+  let keep = fn(sub : String, email : String, iat : Int) -> String { "INSERT INTO account_emails(ws,sub,email,first_at,last_at,cred_iat,settled) VALUES('w','" + sub + "','" + email + "',1,1," + iat.to_string() + ",1)" }
+  let said = fn(got : String, should : String, n : Int, what : String) -> Unit { debug_assert(got == should && reads[0] == n, what + ": " + got + ", read " + reads[0].to_string() + " times") }
+  debug_assert(db.run(keep("acct-lin", "lin@example.test", 1), []).is_ok(), "seed")
+  said(of(db, t0, 0L), "lin@example.test", 1, "read first")
+  said(of(db, t0 + 10L, 0L), "lin@example.test", 1, "kept")
+  said(of(db2, t0 + 20L, 0L), "lin@example.test", 1, "kept for every connection of the process")
+  debug_assert(db.run("INSERT INTO identities(viewer,slack_user,at) VALUES('lin@example.test','U1',1)", []).is_ok(), "another table")
+  said(of(db, t0 + 30L, 0L), "lin@example.test", 1, "kept as another table is written")
+  said(of(db, t0 + 20000L, 0L), "lin@example.test", 1, "kept past 15 s with nothing written by another process")
+  debug_assert(db2.run(keep("acct-lin", "lin.new@example.test", 2), []).is_ok(), "a new email")
+  said(of(db, t0 + 20010L, 0L), "lin.new@example.test", 2, "read again at once as it is written here")
+  // One in a write transaction of its own reads what it wrote; nothing of it is kept as it is rolled back.
+  let _ = db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = tx.run(keep("acct-lin", "lin.newer@example.test", 3), [])?
+    debug_assert(of(tx, t0 + 20020L, 0L) == "lin.newer@example.test", "its own write")
+    Err(sql_db::SqlError::{ code: 1, message: "rolled back" })
+  })
+  debug_assert(of(db, t0 + 20030L, 0L) == "lin.new@example.test", "nothing of a write rolled back")
+  // Another process: seen within 15 seconds, or at once where it says so.
+  let ext = match sqlite_ffi::Db::open(p, sqlite_ffi::OPEN_READWRITE, 5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(ext.exec(keep("acct-lin", "lin.third@example.test", 4)).is_ok(), "another process writes")
+  debug_assert(of(db, t0 + 20040L, 0L) == "lin.new@example.test", "within the 15 seconds")
+  debug_assert(of(db, t0 + 20050L, t0 + 20045L) == "lin.third@example.test", "at once as it is told")
+  debug_assert(ext.exec(keep("acct-lin", "lin.fourth@example.test", 5)).is_ok(), "another process writes")
+  let _ = ext.close()
+  debug_assert(of(db, t0 + 60000L, 0L) == "lin.fourth@example.test", "past the 15 seconds")
+  for d in [db, db2] { d.set_query_observer(None); d.close() }
+  ds_rm_rf(dir)
+}

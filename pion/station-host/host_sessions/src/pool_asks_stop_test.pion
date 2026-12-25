@@ -123,7 +123,7 @@ test "pool-asks-stop: a chat's sharing with another workspace its actor does not
     roster_pending: AtomicInt::new(0), listed: Mutex::new(Map::new()),
   }
   let inbox = host_mesh::PlaneInbox::new()
-  let viewer = XViewer::{ email: "lin@example.com", role: "owner", workspace: "ws1", home: true }
+  let viewer = XViewer::{ sub: "acct-lin", email: "lin@example.com", role: "owner", workspace: "ws1", home: true }
   let told = pas_stopped(w, inbox, XshareAsked(x, XPage::XTrustHost(viewer, "{}"), move_ask(inbox, 7L, "/xshare/hosts", method="PUT")), fn() -> Unit {
     match x.input.recv() { Some(XPageAsk(_, _)) => (); _ => panic("another ask") }
   }, fn() -> Unit { () })
@@ -176,7 +176,7 @@ test "pool-asks-stop: a borrowed account's status its station does not answer en
     let pool = WaitPool::new(1, 4)
     scope(w, fn(inner : Scope) -> Unit {
       pool.start(w, inner, None)
-      if !pool.submit(Profile(ProfileJob::{ work: AskHost("cc-b", true, 1L, 1L, false, ""), data: dir, stop: host_runtime::CancelToken::new(), box: box, share: Some(share), ask: 1L })) { panic("not taken") }
+      if !pool.submit(Profile(ProfileJob::{ work: AskHost("cc-b", true, 1L, 1L, false, "", LentRead::Host), data: dir, stop: host_runtime::CancelToken::new(), box: box, share: Some(share), ask: 1L })) { panic("not taken") }
       let _ = asked.recv()
       pool.stop()
     })

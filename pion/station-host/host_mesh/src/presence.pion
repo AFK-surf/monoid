@@ -73,6 +73,7 @@ pub enum PlaneMessage {
   PersistRigPending(String, String, String, String, String, Int64, Channel[Result[Unit, (Int, String)]])
   VerifyRigAdd(String, String, Channel[Option[Bool]])
   TakeRigAdd(String, String, String, String, Option[String], Channel[Result[Option[String], (Int, String)]])
+  VerifyRigRevoke(String, String, String, Option[String], String, String, Channel[Result[(String, Option[String]), (Bool, String)]])
   RigAddRecovery(RigAddRecoveryOp)
   ReloadCloud(Channel[Unit])
   // config.json's congestion controller changed (api/routes/network.ts): the endpoint's connections from now on take it
@@ -448,9 +449,7 @@ pub let RIG_ASK_TIMEOUT_MS : Int64 = 5000L
 
 pub let RIG_HANDOVER_BACKOFF_MS : ImmArray[Int] = [50, 150, 300]
 
-let RIG_RETRYABLE_METHODS : ImmArray[String] = [
-  "rig.log", "rig.describe", "rig.proof", "rig.grant", "rig.revoke", "rig.release", "rig.delegate.release", "rig.settings", "rig.device", "rig.added",
-]
+let RIG_RETRYABLE_METHODS : ImmArray[String] = ["rig.log", "rig.describe", "rig.proof", "rig.grant", "rig.revoke", "rig.revoke.carry", "rig.release", "rig.delegate.release", "rig.settings", "rig.device", "rig.added"]
 
 pub fn is_rig_retryable_method(method : String) -> Bool {
   base_codec::string_in(RIG_RETRYABLE_METHODS, method)

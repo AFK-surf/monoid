@@ -743,13 +743,13 @@ test "downloads: a drive's file fetched a part at a time and kept, taken once, r
   let _ = rt.run_ready()
   dl_must(st.seen.length() == 2 && st.seen[1] == "GET /drive/read?root=%2Fdata&path=docs%2Fbig.bin&offset=4194304&length=1000", "the rest asked: " + st.seen.join(" | "))
   let told = core.drain_pending_wire_events()
-  let mut delta = ""
+  let mut moved = ""
   for i in 0..<told.length() {
-    if told[i].0.contains("\"id\":90") && told[i].0.contains("\"delta\"") {
-      delta = told[i].0
+    if told[i].0.contains("\"id\":90") && told[i].0.contains("99%") {
+      moved = told[i].0
     }
   }
-  dl_must(delta.length() > 0 && delta.length() <= 4096 && delta.contains("99%"), "told by key as it moved on: " + delta)
+  dl_must(moved.length() > 0 && moved.length() <= 4096, "told as it moved on: " + moved)
   st.part(size, Some(77L), dl_bytes(DL_PART, 1000L))
   let _ = rt.run_ready()
   let ready = dl_list(core, 91)
@@ -787,7 +787,7 @@ test "downloads: a chat's file from a station from before parts comes whole; a r
   let kept = KeptSim::new(rt)
   let core = dl_core(rt, st, kept)
   let started = dl_call(core, 1, "download.start", "{\"station\":\"" + DL_ST + "\",\"key\":\"chat:c-1\",\"name\":\"2026-10-24T21-59-13-dc7ed5-tune.m4a\",\"size\":300,\"from\":{\"thread\":2,\"session\":\"chat:c-1\",\"file\":{\"name\":\"My tune.m4a\",\"path\":\"/x/tune.m4a\",\"size\":300},\"junk\":1}}")
-  dl_must(started.contains("\"key\":\"chat:c-1\"") && started.contains("\"title\":\"My tune.m4a\"") && started.contains("\"from\":{\"thread\":2,\"session\":\"chat:c-1\",\"file\":{\"name\":\"My tune.m4a\",\"path\":\"/x/tune.m4a\",\"size\":300}}"), "a chat's, where it was opened: " + started)
+  dl_must(started.contains("\"key\":\"chat:c-1\"") && started.contains("\"title\":\"My tune.m4a\"") && started.contains("\"from\":{\"thread\":2,\"session\":\"chat:c-1\",\"file\":{\"name\":\"My tune.m4a\",\"path\":\"/x/tune.m4a\",\"size\":300,") && !started.contains("junk"), "a chat's, where it was opened: " + started)
   let _ = rt.run_ready()
   dl_must(st.seen[0] == "GET /sessions/chat%3Ac-1/parts?name=2026-10-24T21-59-13-dc7ed5-tune.m4a&offset=0&length=300", "part asked: " + st.seen.join(" | "))
   st.reply(404, [], "{\"error\":\"no route GET /sessions/x/parts\"}".to_bytes())
@@ -1459,9 +1459,9 @@ test "downloads: saving a pending install upgrades it permanently" {
   let arg = "{\"station\":\"" + DL_ST + "\",\"root\":\"/data\",\"path\":\"docs/big.bin\",\"name\":\"big.bin\",\"size\":5,\"mtime\":77,\"purpose\":\"install\"}"
   let _ = dl_call(core, 1, "download.start", arg)
   dl_must(kept.download_ids.length() == 0, "temporary")
-  dl_must(!dl_start_drive(core, 2, 5L, 77L).contains("purpose") && kept.download_ids.length() == 1, "save recorded")
+  dl_must(dl_start_drive(core, 2, 5L, 77L).contains("\"purpose\":null") && kept.download_ids.length() == 1, "save recorded")
   let _ = dl_call(core, 3, "download.start", arg)
-  dl_must(!dl_list(core, 90).contains("purpose") && kept.download_ids.length() == 1, "never downgraded")
+  dl_must(dl_list(core, 90).contains("\"purpose\":null") && kept.download_ids.length() == 1, "never downgraded")
 }
 
 test "downloads: a fresh start after failure replaces purpose and reuses kept parts" {

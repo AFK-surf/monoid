@@ -143,7 +143,7 @@ fn bs_failed(kind : station_drivers::RuntimeKind, why : String) -> String {
 
 // A session's turn on processes started one after another, the first refusing its opening with `refused`: what each was
 // opened with, what the last was prompted, how the turn ended.
-fn bs_reopened(kind : station_drivers::RuntimeKind, refused : String, compact~ : Bool = false, ended_by~ : String = "") -> (Array[String], String, Result[Unit, String]) {
+fn bs_reopened(kind : station_drivers::RuntimeKind, refused : String, compact~ : Bool = false, ended_by~ : String = "", leaving~ : RenewalStop = RenewalStop::new(), at_first~ : () -> Unit = fn() { () }) -> (Array[String], String, Result[Unit, String]) {
   let opened : Array[String] = []
   let prompted : Array[String] = [""]
   let input = RunnerInput::{ ..warm_input("s-old"), compact }
@@ -157,17 +157,18 @@ fn bs_reopened(kind : station_drivers::RuntimeKind, refused : String, compact~ :
       let nth = opened.length()
       let io = bs_io([], fn(line : String) -> Array[String] {
         match bs_op(line) {
-          "open" | "get_state" => if nth == 1 && refused != "" { ["{\"id\":\"open\",\"error\":\"" + refused + "\"}"] } else { [bs_open(kind, if nth == 1 { "s-old" } else { "s-new" })] }
+          "open" | "get_state" => if nth == 1 && refused != "" { at_first(); ["{\"id\":\"open\",\"error\":\"" + refused + "\"}"] } else { [bs_open(kind, if nth == 1 { "s-old" } else { "s-new" })] }
           "prompt" => { prompted[0] = prompted[0] + line; [if ended_by == "" { bs_end(kind) } else { bs_failed(kind, ended_by) }] }
           _ => []
         }
       })
       let agent = bs_agent(kind, io, spec)
       let told : Channel[String] = Channel::new(1)
-      let (said, _, exited) = warm_session_run(turn.input.stop, host_runtime::CancelToken::new(), turn, agent, told, fn() -> Bool { false }, fn() -> Option[WarmTurn] { None }, fn() -> Unit { () }, fn(_ : host_runtime::Mailbox[String]) -> Unit { () }, fn() -> Unit { () }, fn() -> Bool { true })
+      let (said, _, exited) = warm_session_run(turn.input.stop, host_runtime::CancelToken::new(), turn, agent, told, fn() -> Bool { false }, fn() -> Option[WarmTurn] { None }, fn() -> Unit { () }, fn(_ : host_runtime::Mailbox[String]) -> Unit { () }, fn() -> Unit { () }, fn() -> Bool { true }, leaving~)
       (said, exited)
     },
     fn() -> Option[String] { None },
+    leaving~,
   )
   let mut ended = res
   for r in rdl_drain_requests(input.sessions) { match r { Ended(_, _, Some(e), _) => ended = Err(e); _ => () } }
@@ -194,6 +195,52 @@ test "bridges: a conversation its runtime will not open begins anew in a process
     debug_assert(ended.is_ok(), bs_name(kind) + " failed: " + match ended { Err(e) => e; Ok(_) => "" })
     debug_assert(opened.length() == 2 && opened[0].contains("s-old") && !opened[1].contains("s-old"), bs_name(kind) + " opened: " + opened.join(" | "))
     debug_assert(prompt.contains(bs_lost_words()) && prompt.contains("carry on"), bs_name(kind) + " prompted: " + prompt)
+  }
+}
+
+// (its agent gone with the machine and one that refused look alike here: neither may take the conversation's place)
+test "bridges: as the station stops a conversation that will not open is not begun anew, its failure said as it was" (w : World) {
+  station_sys::set_world(w)
+  for kind in bs_kinds() {
+    let leaving = RenewalStop::new()
+    let why = "session s-old not found"
+    let (opened, prompt, ended) = bs_reopened(kind, why, leaving~, at_first=fn() { leaving.begin(1L) })
+    debug_assert(opened.length() == 1 && prompt == "", bs_name(kind) + " opened again: " + opened.join(" | "))
+    debug_assert(match ended { Err(e) => e == why; Ok(_) => false }, bs_name(kind) + " says what failed: " + match ended { Err(e) => e; Ok(_) => "ok" })
+  }
+  // (the stop begun once the first process was let go of, before the next)
+  let input = warm_input("s-old")
+  let leaving = RenewalStop::new()
+  let mut runs = 0
+  let (res, _, _) = run_agy_spawn_retries(
+    bs_spec(station_drivers::RuntimeKind::Cursor, "s-old"), "", "chat:k", WarmTurn::{ mar: None, prompt: user_line("carry on"), input, warm_only: false },
+    fn() -> Bool { false }, fn() -> Bool { false }, fn() -> String { "s-new" }, fn(_ : Int) -> Bool { true },
+    fn(_ : Int, _ : String, _ : Int, _ : station_drivers::DriverLaunchSpec, _ : Bool) -> Unit { () },
+    fn(_ : Int, turn : WarmTurn, _ : station_drivers::DriverLaunchSpec, _ : Bool) -> (WarmSessionResult, Bool) {
+      runs = runs + 1
+      if runs > 1 { return (WarmSessionResult::Done(Ok(())), true) }
+      leaving.begin(1L)
+      (WarmSessionResult::RetryOpen(BRIDGE_SESSION_LOST + "Cursor disconnected before opening session", turn), true)
+    },
+    fn() -> Option[String] { None },
+    leaving~,
+  )
+  debug_assert(runs == 1 && res is Err("Cursor disconnected before opening session"), "between two processes")
+  // (a turn on a process of its own, which goes as it opens)
+  if station_sys::os_name() == "win32" { return }
+  for stops in [true, false] {
+    for kind in [station_drivers::RuntimeKind::Cursor, station_drivers::RuntimeKind::Dsh] {
+      let dir = rl_temp_dir("bridge-stop")
+      let spec = station_drivers::DriverLaunchSpec::{ ..bs_spec(kind, "s-old"), program: "/bin/sh", args: ["-c", "echo up >> '" + dir + "/in'; read -r line"], cwd: dir }
+      let own = warm_input("s-old")
+      let leaving = RenewalStop::new()
+      if stops { leaving.begin(1L) }
+      let ran = run_bridge_runtime(w, spec, user_line("carry on"), own.stop, own, leaving~)
+      let ups = bgw_file(dir, "in").length()
+      debug_assert(ups == (if stops { 1 } else { 2 }), bs_name(kind) + " started " + ups.to_string())
+      debug_assert(match ran { Err((k, e)) => agent_gone(e, k); Ok(_) => false }, bs_name(kind) + ": " + match ran { Err((_, e)) => e; Ok(_) => "ok" })
+      rl_rm_tree(dir)
+    }
   }
 }
 

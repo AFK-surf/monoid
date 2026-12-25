@@ -381,6 +381,9 @@ export class RigRequests {
     if (JSON.stringify([input.signed, input.chain ?? null]).length > SIGNED_MAX) throw new Refused("not a rig's grant");
     const existing = this.get(input.id);
     if (existing !== null) {
+      if (existing.ws === input.ws && existing.rig === input.rig && existing.session === "" && existing.status === "ended") {
+        throw new Refused("the grant was already revoked");
+      }
       if (existing.ws !== input.ws || existing.session !== input.session || existing.rig !== input.rig) {
         throw new Refused("grant id belongs to another request");
       }
@@ -630,6 +633,28 @@ export class RigRequests {
     };
     this.#save(r);
     return true;
+  }
+
+  /// Apply a verified `rig.revoke.carry` from another full station in `ws`: ends any matching live local request
+  /// without re-emitting release/cloud-revoke callbacks, or records a revoked tombstone when no local record exists
+  /// yet so a delayed `rig.delegate.grant` adoption for the same request id is permanently refused.
+  revokeFromCarry(ws: string, rig: string, id: string): { ended: boolean; tombstone: boolean } {
+    if (ws === "" || rig === "" || id === "") return { ended: false, tombstone: false };
+    const existing = this.get(id);
+    if (existing !== null) {
+      if (existing.ws === ws && existing.rig === rig && (existing.status === "pending" || existing.status === "granted")) {
+        this.#end(existing, endedWhy("revoked"), false, true, null);
+        return { ended: true, tombstone: false };
+      }
+      return { ended: false, tombstone: false };
+    }
+    const r: RigRequest = {
+      id, ws, session: "", chat: "", rig, rigName: rig, owner: "", ownerEmail: "",
+      reason: "", timeout: TIMEOUT_DEFAULT, at: this.#secs(), status: "ended",
+      why: endedWhy("revoked"), title: "", by: "", delivered: false,
+    };
+    this.#save(r);
+    return { ended: false, tombstone: true };
   }
 
   /// All open requests of `session` for `rig` (or all rigs when `rig === null`) scoped to `targetStation`.

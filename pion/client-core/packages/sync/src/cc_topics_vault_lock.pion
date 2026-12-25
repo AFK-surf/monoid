@@ -241,7 +241,6 @@ fn ClientCore::own_notify_value(self : ClientCore) -> Result[base_codec::Json, S
 
 /// The `doing` topic.
 fn ClientCore::evaluate_doing_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let j = views::project_doing(self.doing_of_all())
-  return Some(protocol::CoreEvent::Value(id, j, None))
-  None
+  let _ = topic
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::Doing(core_bus::TypedDoingView::{ doing: core_bus::Rows::of(self.doing_of_all()) })))
 }

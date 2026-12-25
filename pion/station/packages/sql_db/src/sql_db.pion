@@ -337,8 +337,11 @@ pub struct Db {
   mut pending_rig_adds_write : Bool
   mut committing_rig_adds : Bool
   mut pending_identities_write : Bool
+  mut pending_account_emails_write : Bool
   mut committing_identities : Bool
+  mut committing_account_emails : Bool
   mut read_snap_identities_gen : Option[Int]
+  mut read_snap_account_emails_gen : Option[Int]
   mut pending_session_paths_write : Bool
   mut committing_session_paths : Bool
   mut pending_sessions_conv_write : Bool
@@ -955,8 +958,11 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int, kept~ : Option[(sqli
     pending_rig_adds_write: false,
     committing_rig_adds: false,
     pending_identities_write: false,
+    pending_account_emails_write: false,
     committing_identities: false,
+    committing_account_emails: false,
     read_snap_identities_gen: None,
+    read_snap_account_emails_gen: None,
     pending_session_paths_write: false,
     committing_session_paths: false,
     pending_sessions_conv_write: false,
@@ -1181,8 +1187,11 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     pending_rig_adds_write: false,
     committing_rig_adds: false,
     pending_identities_write: false,
+    pending_account_emails_write: false,
     committing_identities: false,
+    committing_account_emails: false,
     read_snap_identities_gen: None,
+    read_snap_account_emails_gen: None,
     pending_session_paths_write: false,
     committing_session_paths: false,
     pending_sessions_conv_write: false,
@@ -1336,7 +1345,9 @@ pub fn Db::close(self : Db) -> Unit {
   self.read_snap_thread_project_gen = None
   self.end_rig_adds_commit()
   self.end_identities_commit()
+  self.end_account_emails_commit()
   self.read_snap_identities_gen = None
+  self.read_snap_account_emails_gen = None
   self.end_session_paths_commit()
   self.end_sessions_conv_commit()
   self.end_profile_status_commit()
@@ -1409,6 +1420,21 @@ pub fn Db::identities_cache_gen(self : Db) -> Option[Int] {
   }
   match self.read_snap_identities_gen {
     Some(g) => if !identities_committing() && identities_write_gen() == g { Some(g) } else { None }
+    None => None
+  }
+}
+
+/// The `account_emails` generation (`account_emails_write_gen`) a cache may be read or kept under on this
+/// connection now, matching `answers_cache_gen` for both autocommit and `sql_db` read snapshots.
+pub fn Db::account_emails_cache_gen(self : Db) -> Option[Int] {
+  if self.closed || self.sticky || self.stop_said() || self.path == "" || self.path == ":memory:" || self.path.starts_with("file:") || self.schema.dirty {
+    return None
+  }
+  if self.raw.autocommit() {
+    return account_emails_cache_gen()
+  }
+  match self.read_snap_account_emails_gen {
+    Some(g) => if !account_emails_committing() && account_emails_write_gen() == g { Some(g) } else { None }
     None => None
   }
 }
@@ -1785,6 +1811,11 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
         None => true
       }
       if identities { self.begin_identities_commit() }
+      let account_emails = match sql_write_target_table(sql) {
+        Some(tbl) => tbl == "account_emails"
+        None => true
+      }
+      if account_emails { self.begin_account_emails_commit() }
       let session_paths = match sql_write_target_table(sql) {
         Some(tbl) => session_paths_write_touches(tbl, sql)
         None => true
@@ -1846,6 +1877,7 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
     if self.pending_thread_project_write { self.begin_thread_project_commit() }
     if self.pending_rig_adds_write { self.begin_rig_adds_commit() }
     if self.pending_identities_write { self.begin_identities_commit() }
+    if self.pending_account_emails_write { self.begin_account_emails_commit() }
     if self.pending_session_paths_write { self.begin_session_paths_commit() }
     if self.pending_sessions_conv_write { self.begin_sessions_conv_commit() }
     if self.pending_profile_status_write { self.begin_profile_status_commit() }
@@ -3369,6 +3401,7 @@ pub fn Db::read_snapshot_err[T, E](
   let snap_gen = if was_auto { capture_opened_view_gens() } else { None }
   let answers_gen = if was_auto { capture_answers_gen() } else { None }
   let identities_gen = if was_auto { identities_cache_gen() } else { None }
+  let account_emails_gen = if was_auto { account_emails_cache_gen() } else { None }
   let thread_project_gen = if was_auto { capture_thread_project_gens() } else { None }
   let outflow_gen = if was_auto { capture_outflow_gen() } else { None }
   let usage_gen = if was_auto { capture_usage_15m_gens() } else { None }
@@ -3383,6 +3416,7 @@ pub fn Db::read_snapshot_err[T, E](
   self.read_snap_opened_gen = snap_gen
   self.read_snap_answers_gen = answers_gen
   self.read_snap_identities_gen = identities_gen
+  self.read_snap_account_emails_gen = account_emails_gen
   self.read_snap_thread_project_gen = thread_project_gen
   self.read_snap_outflow_gen = outflow_gen
   self.read_snap_usage_gen = usage_gen
@@ -3394,6 +3428,7 @@ pub fn Db::read_snapshot_err[T, E](
   self.read_snap_opened_gen = None
   self.read_snap_answers_gen = None
   self.read_snap_identities_gen = None
+  self.read_snap_account_emails_gen = None
   self.read_snap_thread_project_gen = None
   self.read_snap_outflow_gen = None
   self.read_snap_usage_gen = None
@@ -3662,6 +3697,7 @@ pub fn Db::read_snapshot_within[T](self : Db, b : Budget, f : () -> T) -> Within
   let snap_gen = capture_opened_view_gens()
   let answers_gen = capture_answers_gen()
   let identities_gen = identities_cache_gen()
+  let account_emails_gen = account_emails_cache_gen()
   let thread_project_gen = capture_thread_project_gens()
   let outflow_gen = capture_outflow_gen()
   let usage_gen = capture_usage_15m_gens()
@@ -3675,6 +3711,7 @@ pub fn Db::read_snapshot_within[T](self : Db, b : Budget, f : () -> T) -> Within
   self.read_snap_opened_gen = snap_gen
   self.read_snap_answers_gen = answers_gen
   self.read_snap_identities_gen = identities_gen
+  self.read_snap_account_emails_gen = account_emails_gen
   self.read_snap_thread_project_gen = thread_project_gen
   self.read_snap_outflow_gen = outflow_gen
   self.read_snap_usage_gen = usage_gen
@@ -3684,6 +3721,7 @@ pub fn Db::read_snapshot_within[T](self : Db, b : Budget, f : () -> T) -> Within
   self.read_snap_opened_gen = None
   self.read_snap_answers_gen = None
   self.read_snap_identities_gen = None
+  self.read_snap_account_emails_gen = None
   self.read_snap_thread_project_gen = None
   self.read_snap_outflow_gen = None
   self.read_snap_usage_gen = None

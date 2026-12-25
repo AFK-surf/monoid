@@ -487,7 +487,7 @@ fn post_password_card(
       proposal: None,
       at: now_ms,
     }
-    let (n, _) = station_store::insert_message_in_tx(t, msg)?
+    let (n, _) = station_store::insert_agent_message_in_tx(t, msg)?
     Ok(Some((tid, station_store::format_message_ts(now_ms, n))))
   })
   match res {

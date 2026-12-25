@@ -2,6 +2,7 @@ import "base_codec"
 import "host_shim"
 import "mesh_door"
 import "station_common"
+import "station_mesh"
 
 /// An open connection to a peer: the path chosen for it and its round trip there, once said.
 struct ConnRtt {
@@ -176,6 +177,11 @@ fn Plane::rtt_tick(self : Plane, now : Int64) -> Unit {
 pub fn PlaneInbox::sample_peer_rtts(self : PlaneInbox) -> Array[(String, Double)] {
   self.peer_rtts.snapshot()
 }
+
+/// Whether a round trip's path (`live_peer_rtts`' key after the peer) goes direct to an address of the local network:
+/// such a connection never crosses this machine's uplink to the internet, so it shows nothing of what queues there
+/// ("", a relay's URL, a public or shared (100.64.0.0/10) address: not).
+pub fn is_lan_rtt_path(path : String) -> Bool { path != "" && !path.contains("://") && station_mesh::is_lan_address(path) }
 
 /// Every open connection's round trip now, keyed by its peer and the path it was measured on (another path's least is no
 /// base for it), and asked again for the next read (`Plane::rtt_tick`).

@@ -386,6 +386,7 @@ pub fn ArchiveCadence::pack_unfinished_archived_limit(
           }
         },
         has_cwd=has_cwd,
+        stop_left=fn() -> Unit { stop_strays(w, key, ws) },
       )
     })
     self.pack_control.active_cancels.with_lock(fn(cancels_done) {

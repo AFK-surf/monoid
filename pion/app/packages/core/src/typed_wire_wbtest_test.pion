@@ -54,6 +54,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::JobLog(_)) => "jobLog;" + head.stringify()
     Some(core_bus::TypedView::VaultUses(_)) => "vaultUses;" + head.stringify()
     Some(core_bus::TypedView::LinkRooms(_)) => "linkRooms;" + head.stringify()
+    Some(core_bus::TypedView::Handover(_)) => "handover;" + head.stringify()
     Some(core_bus::TypedView::Drive(_)) => "drive;" + head.stringify()
     Some(core_bus::TypedView::UsageWorkload(_)) => "usageWorkload;" + head.stringify()
     Some(core_bus::TypedView::UsageRecap(_)) => "usageRecap;" + head.stringify()
@@ -82,6 +83,11 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::VaultItems(_)) => "vaultItems;" + head.stringify()
     Some(core_bus::TypedView::Changelog(_)) => "changelog;" + head.stringify()
     Some(core_bus::TypedView::ConnectCandidates(_)) => "connectCandidates;" + head.stringify()
+    Some(core_bus::TypedView::StationNet(_)) => "stationNet;" + head.stringify()
+    Some(core_bus::TypedView::StationDiag(_)) => "stationDiag;" + head.stringify()
+    Some(core_bus::TypedView::Hub(_)) => "hub;" + head.stringify()
+    Some(core_bus::TypedView::Doing(_)) => "doing;" + head.stringify()
+    Some(core_bus::TypedView::Downloads(_)) => "downloads;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }
@@ -582,6 +588,41 @@ fn tw_vault_items(id : Int64, name : String, vault_gen : Int) -> Unit {
   let snap = core_bus::typed_vault_items_from_base(base_codec::json_obj([("vault", base_codec::json_str("v")), ("items", base_codec::json_arr([item]))]))
   let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(id, core_bus::TypedView::VaultItems(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: Some(vault_gen) })
   if !receive_said(mark, Option::None) { receive(mark, Option::None) }
+}
+
+///|
+/// A `handover` value whose request is `id` sent typed for subscription `sub`, taken.
+fn tw_handover(sub : Int64, id : String) -> core_bus::TypedHandoverView {
+  let give = base_codec::json_obj([("step", base_codec::json_str("signed")), ("id", base_codec::json_str(id)), ("intent", base_codec::json_str("nonce-" + id))])
+  let snap = core_bus::typed_handover_from_base(base_codec::json_obj([("give", give)]))
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(sub, core_bus::TypedView::Handover(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(mark, Option::None) { receive(mark, Option::None) }
+  snap
+}
+
+///|
+test "a handover is found by its value, which says nothing of it, and goes as soon as nothing holds it" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  client.sensitive(fn(name, _) { name == "handover" })
+  let s = client.subscribe("handover")
+  let one = tw_handover(s.id.to_int64(), "r1")
+  guard s.value is Some(a) else { panic("no first value") }
+  if a.stringify().contains("r1") || a.stringify().contains("nonce") { panic("its value tells it: " + a.stringify()) }
+  if !(typed_of(a) is Some(core_bus::TypedView::Handover(v)) && physical_equal(v, one)) { panic("not found by its value") }
+  let two = tw_handover(s.id.to_int64(), "r2")
+  guard s.value is Some(b) else { panic("no second value") }
+  if a == b || typed_of(a) is Some(_) || tw_sensitive_kept() != 1 { panic("replaced") }
+  if !(typed_of(b) is Some(core_bus::TypedView::Handover(v)) && physical_equal(v, two)) { panic("the second not found") }
+  client.unsubscribe(s)
+  if typed_of(b) is Some(_) || tw_sensitive_kept() != 0 { panic("let go of") }
+  let again = client.subscribe("handover")
+  if again.value is Some(_) { panic("shown kept") }
+  client.sensitive(fn(_, _) { false })
+  tw_off()
+  serve_end()
+  client.reset()
 }
 
 ///|

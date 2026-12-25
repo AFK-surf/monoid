@@ -3140,10 +3140,9 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
                 if (name.startsWith("blackbox-http-") && name.endsWith(".test.ts")) visit(posix.join(dir, name));
               }
               visit(manifest);
-              for (const file of pionTests) {
-                assert.ok(existsSync(join(root, file)), file);
-                visit(file);
-              }
+              // run-node-http-blackbox.mjs reads only suite_file and test_names from the manifest, never pion_refs,
+              // so the shard needs no checkout of the referenced files: only check that each one exists.
+              for (const file of pionTests) assert.ok(existsSync(join(root, file)), file);
             } else if (shard) {
               for (const file of ["pion/station-host/host_plugins/testdata/kv_counter.wasm",
                 "pion/plugin_sdk/examples/kv_counter/manifest.json", "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json",
@@ -4053,7 +4052,9 @@ test("plan overlaps full-tree fetch and base guards with natives, preserves set 
 
     // Verify early failure inside the natives subshell keeps set -e active and kills the in-flight fetch child.
     const pidFile = join(dir, "fetch.pid");
-    const body = scriptWithStub('for _ in $(seq 1 50); do [ -s "$PID_FILE" ] && break; sleep 0.02; done\nfalse\necho SHOULD_NOT_RUN');
+    const readyFifo = join(dir, "fetch.ready");
+    execFileSync("mkfifo", [readyFifo]);
+    const body = scriptWithStub('read -r _ < "$READY_FIFO"\nfalse\necho SHOULD_NOT_RUN');
     const r = spawnSync("bash", ["-euo", "pipefail", "-c", `
       git() {
         case "$1" in
@@ -4062,8 +4063,7 @@ test("plan overlaps full-tree fetch and base guards with natives, preserves set 
           -c)
             while [ "\${1:-}" = -c ]; do shift 2; done
             if [ "$1" = fetch ]; then
-              echo "$BASHPID" > "$PID_FILE"
-              exec sleep 30
+              exec /bin/sh -c 'echo "$$" > "$PID_FILE"; echo ready > "$READY_FIFO"; exec sleep 30'
             fi ;;
           *) return 0 ;;
         esac
@@ -4072,7 +4072,8 @@ test("plan overlaps full-tree fetch and base guards with natives, preserves set 
       node() { return 0; }
       sh() { return 0; }
       ${body}
-    `], { cwd: repoRoot, encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir, GITHUB_REF: "refs/pull/1/merge", GITHUB_EVENT_NAME: "pull_request", PID_FILE: pidFile, PLAN_CHECK_BASE: "false", PLAN_CHECK_LINUX: "false", PLAN_RANGE: "parent..head" } });
+    `], { cwd: repoRoot, encoding: "utf8", timeout: 10000, env: { ...process.env, RUNNER_TEMP: dir, GITHUB_REF: "refs/pull/1/merge", GITHUB_EVENT_NAME: "pull_request", PID_FILE: pidFile, READY_FIFO: readyFifo, PLAN_CHECK_BASE: "false", PLAN_CHECK_LINUX: "false", PLAN_RANGE: "parent..head" } });
+    assert.equal(r.signal, null, "expected early natives failure test not to time out");
     assert.notEqual(r.status, 0, "expected early natives failure to exit non-zero");
     assert.ok(!r.stdout.includes("SHOULD_NOT_RUN"), "set -e must stay active inside the natives subshell");
     assert.ok(existsSync(pidFile), "expected background fetch stub to record its PID");

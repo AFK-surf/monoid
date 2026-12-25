@@ -81,7 +81,6 @@ fn hub_client_pool(sess : RuntimeSession, temporary : Bool = false) -> sync::Hub
           emit_topic_refresh(sess, "connect")
           emit_topic_refresh(sess, "connectCandidates")
           emit_topic_refresh(sess, "hub")
-          emit_topic_refresh(sess, "hubNet")
           // (a Hub connect's model control: its options and binding read of the Hub's list)
           emit_topic_refresh(sess, "pick")
         }
@@ -140,7 +139,7 @@ fn linked_hub_routes(sess : RuntimeSession, owners : Option[Map[String, String]]
 }
 
 fn reconcile_hub_routes(sess : RuntimeSession, owners : Option[Map[String, String]] = None) -> Unit {
-  if sess.core.push_only { return }
+  if sess.core.push_only || sess.core.handover_sync_blocked { return }
   // Every Hub socket needs a cloud grant. A runtime without a cloud origin serves its cached views alone.
   if sess.cloud.is_none() && sess.origin == "" {
     return

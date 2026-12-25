@@ -2,6 +2,7 @@
 // answers them, on a virtual clock: the `messagePeek`, `stationMove`, `slackApp`, `connect`, `connectCandidates`,
 // `profile`, `joinable` and `resources` topics.
 
+import "account_rules"
 import "base_codec"
 import "effect"
 import "present"
@@ -331,8 +332,8 @@ test "a station is held back from a chat only where it would surely refuse: a mo
   ch_must(!takes(",\"check\":{\"state\":\"ok\",\"models\":[\"gemini-4-neon\"]}"), "its check lists others alone")
   ch_must(!takes(",\"modelPolicy\":\"allowlist\""), "kept to its own list")
   let spent = dk_parse("{\"state\":\"ok\",\"windows\":[{\"scope\":\"3p\",\"usedPercent\":100,\"resetsAt\":99999999999999},{\"scope\":\"gemini\",\"usedPercent\":5,\"resetsAt\":99999999999999}]}")
-  ch_must(!profile_quota_exhausted(spent, "google/gemini-4-neon", 1.0), "a provider's name before a Gemini model")
-  ch_must(profile_quota_exhausted(spent, "claude-opus-5-5", 1.0), "the others' group is used up")
+  ch_must(!account_rules::quota_exhausted(spent, "google/gemini-4-neon", 1.0), "a provider's name before a Gemini model")
+  ch_must(account_rules::quota_exhausted(spent, "claude-opus-5-5", 1.0), "the others' group is used up")
 }
 
 test "B1b stationMove: a module's items read a page at a time from the last's more, as many as asked; a stopped one says what it waits for" {

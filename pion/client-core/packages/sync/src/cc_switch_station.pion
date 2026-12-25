@@ -1,6 +1,7 @@
 // Single-station stuck native chat switch prompt derivation (`ChatView.switchStation`)
 // and local dismissal persistence (`chat.dismissSwitchStation` -> `meta['switchStationDismissed']`).
 
+import "account_rules"
 import "base_codec"
 import "i18n"
 import "present"
@@ -8,44 +9,12 @@ import "protocol"
 import "session_state"
 import "sql"
 import "store"
-import "vault_core"
 
 /// Where dismissed switch-station prompts are kept in the account's database:
 /// `[[station, session, at], ...]`, newest first.
 let SWITCH_STATION_DISMISSED_META : String = "switchStationDismissed"
 
 let SWITCH_STATION_DISMISSED_LIMIT : Int = 200
-
-/// Classify a session's last turn failure detail as a local account unavailability stuck reason.
-fn switch_station_stuck_reason(outcome : String, detail : String) -> Option[String] {
-  if outcome != "failed" {
-    return None
-  }
-  let low = vault_core::js_lower(detail.trim())
-  if low.starts_with("rate_limit:") {
-    return Some("rate_limit")
-  }
-  if low.starts_with("limit:") {
-    return Some("limit")
-  }
-  if low.starts_with("auth:") {
-    return Some("auth")
-  }
-  if low.starts_with("other: session profile disabled") {
-    return Some("profile_disabled")
-  }
-  if low.starts_with("other: unknown session profile") {
-    return Some("profile_unknown")
-  }
-  if low.starts_with("other: no usable profile") {
-    return Some("no_usable_profile")
-  }
-  None
-}
-
-fn switch_station_is_native(connect : String) -> Bool {
-  connect == "chat" || connect == "stillfail" || connect == "ember"
-}
 
 fn ClientCore::switch_station_dismissed_all(self : ClientCore) -> Array[(String, String, Double)] {
   let raw = match store::get_meta(self.db, SWITCH_STATION_DISMISSED_META) {
@@ -76,224 +45,6 @@ fn ClientCore::switch_station_dismissed_at(self : ClientCore, station : String, 
   for e in self.switch_station_dismissed_all() {
     if e.0 == station && e.1 == session && e.2 > best {
       best = e.2
-    }
-  }
-  best
-}
-
-fn switch_window_applies(w : base_codec::Json, model : String, has_group_scope : Bool) -> Bool {
-  let sc = match cj_string(w, "scope") {
-    Some(s) => s.trim()
-    None => return true
-  }
-  if sc == "" {
-    return true
-  }
-  let mkey = vault_core::js_lower(model.trim())
-  if has_group_scope && (sc == "gemini" || sc == "3p") {
-    if mkey == "" {
-      return true
-    }
-    // (without its provider or region, as the station reads it)
-    let key = base_codec::model_key(mkey)
-    let want = if key.starts_with("gemini") || key.starts_with("gemma") { "gemini" } else { "3p" }
-    return sc == want
-  }
-  if mkey == "" {
-    return false
-  }
-  let low_sc = vault_core::js_lower(sc)
-  mkey.contains(low_sc)
-}
-
-/// The windows of `quota` that `model` spends of.
-fn quota_windows_of(quota : base_codec::Json, model : String) -> Array[base_codec::Json] {
-  let wins = present::cj_arr(quota, "windows")
-  let mut has_group_scope = false
-  for w in wins {
-    let sc = cj_string(w, "scope")
-    if sc == Some("gemini") || sc == Some("3p") {
-      has_group_scope = true
-    }
-  }
-  let out : Array[base_codec::Json] = []
-  for w in wins {
-    if switch_window_applies(w, model, has_group_scope) {
-      out.push(w)
-    }
-  }
-  out
-}
-
-fn profile_quota_exhausted(quota : base_codec::Json, model : String, now_ms : Double) -> Bool {
-  if !present::cj_is_obj(quota) {
-    return false
-  }
-  if cj_string(quota, "state") == Some("blocked") {
-    return true
-  }
-  if present::overage_credits(quota) {
-    return false
-  }
-  for w in quota_windows_of(quota, model) {
-    match present::cj_num(w, "usedPercent") {
-      Some(u) if u >= 100.0 =>
-      match present::cj_num(w, "resetsAt") {
-        Some(ra) => if ra > now_ms { return true }
-        None => return true
-      }
-      _ => ()
-    }
-  }
-  false
-}
-
-/// When `quota`, used up for `model`, is given again: the last of its used-up windows' resets, as the station waits for
-/// it (`refillOf`); none where it is not used up or one of them says no time.
-fn profile_quota_refill(quota : base_codec::Json, model : String, now_ms : Double) -> Option[Double] {
-  if !present::cj_is_obj(quota) || present::overage_credits(quota) {
-    return None
-  }
-  let mut at = 0.0
-  for w in quota_windows_of(quota, model) {
-    match present::cj_num(w, "usedPercent") {
-      Some(u) if u >= 100.0 =>
-      match present::cj_num(w, "resetsAt") {
-        Some(ra) => if ra > now_ms && ra > at { at = ra }
-        None => return None
-      }
-      _ => ()
-    }
-  }
-  if at > 0.0 { Some(at) } else { None }
-}
-
-/// How much of `quota` is left for `model`, in whole percent: the least of its windows' (one reset since it was read,
-/// whole again). None where it says none, or where it goes on past its windows on credits.
-fn profile_quota_left(quota : base_codec::Json, model : String, now_ms : Double) -> Option[Double] {
-  if !present::cj_is_obj(quota) || cj_string(quota, "state") != Some("ok") {
-    return None
-  }
-  let mut left : Option[Double] = None
-  for w in quota_windows_of(quota, model) {
-    let used = match present::cj_num(w, "usedPercent") {
-      Some(u) => u
-      None => continue
-    }
-    let reset = match present::cj_num(w, "resetsAt") {
-      Some(ra) => ra <= now_ms
-      None => false
-    }
-    let here = if reset || used <= 0.0 { 100.0 } else { 100.0 - used }
-    left = match left {
-      Some(l) if l <= here => Some(l)
-      _ => Some(here)
-    }
-  }
-  match left {
-    Some(l) if l > 0.0 => {
-      let whole = l.floor()
-      Some(if whole < 1.0 { 1.0 } else { whole })
-    }
-    _ => None
-  }
-}
-
-/// How well a station's account takes a stuck chat: `rank` (`fit` in words), the account, and how much of its quota is
-/// left where that is known.
-#derive(Eq)
-struct SwitchFit {
-  rank : Int
-  fit : String
-  profile : String
-  left : Option[Double]
-}
-
-/// How account `p` of workspace `ws` ("": any) takes a chat of `model` on `runtime`, its quota aside, as the station it
-/// goes to admits it: 0 as it is, 1 on another runtime that runs the model; none where that station would refuse it.
-fn profile_runs_rank(p : base_codec::Json, runtime : String, model : String, ws~ : String = "") -> Option[Int] {
-  if base_codec::json_get(p, "enabled") is Some(base_codec::Json::Bool(false)) {
-    return None
-  }
-  if base_codec::json_get(p, "serves") is Some(base_codec::Json::Bool(false)) {
-    return None
-  }
-  // (`serves` says whether it serves the workspace asked, its station's home too, which `workspaces` never names)
-  if ws != "" && !(base_codec::json_get(p, "serves") is Some(base_codec::Json::Bool(true))) {
-    let wss0 = present::ch_strings(present::cj_arr(p, "workspaces"))
-    let wss = if wss0.length() > 0 { wss0 } else { present::ch_strings(present::cj_arr(present::cj_at(p, "share"), "workspaces")) }
-    if wss.length() > 0 && !wss.contains(ws) {
-      return None
-    }
-  }
-  let chk = present::cj_get(p, "check").unwrap_or(base_codec::Json::Null)
-  let chk_state = cj_string(chk, "state").unwrap_or("")
-  if chk_state == "failed" || chk_state == "login" || chk_state == "error" || chk_state == "invalid" || chk_state == "disabled" {
-    return None
-  }
-  if present::cj_is_obj(present::cj_at(p, "trouble")) {
-    return None
-  }
-  if model != "" && present::ch_strings(present::cj_arr(p, "disabledModels")).contains(model) {
-    return None
-  }
-  let rts0 = present::ch_strings(present::cj_arr(p, "runtimes"))
-  let rts = if rts0.length() > 0 {
-    rts0
-  } else {
-    match cj_string(p, "runtime") {
-      Some(rt) if rt != "" => [rt]
-      _ => []
-    }
-  }
-  let models0 = present::ch_strings(present::cj_arr(p, "models"))
-  let known_models = if models0.length() > 0 { models0 } else { present::ch_strings(present::cj_arr(chk, "models")) }
-  if runtime == "" {
-    if model == "" || known_models.length() == 0 || known_models.contains(model) {
-      return Some(0)
-    }
-    return None
-  }
-  if rts.contains(runtime) {
-    if model == "" || known_models.length() == 0 || known_models.contains(model) {
-      return Some(0)
-    }
-    return None
-  }
-  // Cross-runtime handoff (`select_profile_across_with_config`) only admits a non-acp
-  // profile that explicitly supports the session's model.
-  if runtime == "acp" || model == "" || !known_models.contains(model) {
-    return None
-  }
-  if rts.length() == 0 {
-    return Some(1)
-  }
-  for r in rts {
-    if r != "" && r != "acp" { return Some(1) }
-  }
-  None
-}
-
-/// The account of `profiles` that takes the chat best: the best rank, then the most quota left (known before unknown).
-fn profile_list_fit(profiles : Array[base_codec::Json], runtime : String, model : String, now_ms : Double, ws~ : String = "") -> Option[SwitchFit] {
-  let mut best : Option[SwitchFit] = None
-  for p in profiles {
-    let rank = match profile_runs_rank(p, runtime, model, ws~) {
-      Some(r) => r
-      None => continue
-    }
-    let quota = present::profile_quota(p)
-    if profile_quota_exhausted(quota, model, now_ms) {
-      continue
-    }
-    // (refused by Google till now: only a turn tells whether it is well again, never its quota)
-    let left = if present::team_refuses(p, model) { None } else { profile_quota_left(quota, model, now_ms) }
-    let better = match best {
-      Some(b) => rank < b.rank || (rank == b.rank && left.unwrap_or(-1.0) > b.left.unwrap_or(-1.0))
-      None => true
-    }
-    if better {
-      best = Some(SwitchFit::{ rank, fit: if rank == 0 { "ready" } else { "compatible" }, profile: cj_string(p, "id").unwrap_or(""), left })
     }
   }
   best
@@ -378,7 +129,7 @@ fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : base_
     return None
   }
   let turn = present::cj_at(row, "lastTurn")
-  match switch_station_stuck_reason(cj_string(turn, "outcome").unwrap_or(""), cj_string(turn, "detail").unwrap_or("")) {
+  match account_rules::stuck_reason(cj_string(turn, "outcome").unwrap_or(""), cj_string(turn, "detail").unwrap_or("")) {
     Some("rate_limit") | Some("limit") => ()
     _ => return None
   }
@@ -402,7 +153,7 @@ fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : base_
   let mut at : Option[Double] = None
   for p in profiles {
     if cj_string(p, "id") == Some(own) {
-      at = profile_quota_refill(present::profile_quota(p), model, now_ms)
+      at = account_rules::quota_refill_at(present::profile_quota(p), model, now_ms)
     }
   }
   if at.is_none() || present::cj_true(sess, "profilePinned") || present::cj_true(row, "profilePinned") {
@@ -411,27 +162,11 @@ fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : base_
   let kept = present::ch_strings(present::cj_arr(sess, "profiles"))
   for p in profiles {
     let id = cj_string(p, "id").unwrap_or("")
-    if id == own || (kept.length() > 0 && !kept.contains(id)) || profile_runs_rank(p, runtime, model, ws=choose_scope_of(station)) != Some(0) {
+    if id == own || (kept.length() > 0 && !kept.contains(id)) || account_rules::profile_runs_rank(p, runtime, model, ws=choose_scope_of(station)) != Some(0) {
       continue
     }
-    match (profile_quota_refill(present::profile_quota(p), model, now_ms), at) {
+    match (account_rules::quota_refill_at(present::profile_quota(p), model, now_ms), at) {
       (Some(r), Some(a)) if r < a => at = Some(r)
-      _ => ()
-    }
-  }
-  at
-}
-
-/// When the first of `profiles`, all of them used up, is given its quota again: a station to go on at from then.
-fn profile_list_refill(profiles : Array[base_codec::Json], runtime : String, model : String, now_ms : Double, ws~ : String = "") -> Option[Double] {
-  let mut at : Option[Double] = None
-  for p in profiles {
-    if profile_runs_rank(p, runtime, model, ws~).is_none() {
-      continue
-    }
-    match (profile_quota_refill(present::profile_quota(p), model, now_ms), at) {
-      (Some(r), Some(a)) => if r < a { at = Some(r) }
-      (Some(r), None) => at = Some(r)
       _ => ()
     }
   }
@@ -482,94 +217,6 @@ fn without_station_auto(out : base_codec::Json) -> base_codec::Json {
     kept.push(present::cj_without(a, "stationAuto"))
   }
   present::cj_with(out, "agents", base_codec::json_arr(kept))
-}
-
-fn profile_check_fresh(p : base_codec::Json, last_turn_at : Double) -> Bool {
-  let chk = present::cj_get(p, "check").unwrap_or(base_codec::Json::Null)
-  cj_string(chk, "state") == Some("ok") && present::cj_num(chk, "checkedAt").unwrap_or(0.0) > last_turn_at
-}
-
-fn profile_quota_fresh_or_reset(quota : base_codec::Json, model : String, last_turn_at : Double, now_ms : Double) -> Bool {
-  if cj_string(quota, "state") == Some("ok") && present::cj_num(quota, "checkedAt").unwrap_or(0.0) > last_turn_at {
-    return true
-  }
-  for w in quota_windows_of(quota, model) {
-    match present::cj_num(w, "resetsAt") {
-      Some(ra) if ra > last_turn_at && ra <= now_ms => return true
-      _ => ()
-    }
-  }
-  false
-}
-
-struct LocalUsable {
-  own_ok : Bool
-  other_ok : Bool
-}
-
-/// Whether `profiles` on the session's current station already contains a usable matching account
-/// verified after `last_turn_at`. Guards against stale overview readings hiding a stuck prompt:
-/// - `rate_limit` / `limit`: on the session's own account (or when `own_profile` is unknown),
-///   requires a fresh `quota` reading or an applicable window reset after `last_turn_at`; on
-///   another eligible account when unpinned, also accepts a fresh `check` when quota is non-`ok`
-///   (e.g. API keys).
-/// - `auth` (and profile errors): on the session's own account (or when `own_profile` is unknown),
-///   requires a fresh `check` (`state == "ok"`, `checkedAt > last_turn_at`) so a fresh quota poll
-///   never masks an expired login; on another eligible account when unpinned, accepts a fresh quota
-///   reading, window reset, or a fresh check when quota is non-`ok` (e.g. API keys).
-fn local_usable_accounts(
-  profiles : Array[base_codec::Json],
-  own_profile : String,
-  profile_pinned : Bool,
-  kept : Array[String],
-  runtime : String,
-  model : String,
-  ws : String,
-  reason : String,
-  last_turn_at : Double,
-  now_ms : Double,
-) -> LocalUsable {
-  let mut own_ok = false
-  let mut other_ok = false
-  for p in profiles {
-    let id = cj_string(p, "id").unwrap_or("")
-    if profile_pinned && (own_profile == "" || id != own_profile) {
-      continue
-    }
-    if kept.length() > 0 && !kept.contains(id) {
-      continue
-    }
-    if profile_runs_rank(p, runtime, model, ws~) != Some(0) {
-      continue
-    }
-    let quota = present::profile_quota(p)
-    if profile_quota_exhausted(quota, model, now_ms) {
-      continue
-    }
-    if present::team_refuses(p, model) {
-      continue
-    }
-    let is_own = own_profile != "" && id == own_profile
-    let fresh = if own_profile == "" || is_own {
-      match reason {
-        "rate_limit" | "limit" => profile_quota_fresh_or_reset(quota, model, last_turn_at, now_ms)
-        _ => profile_check_fresh(p, last_turn_at)
-      }
-    } else {
-      profile_quota_fresh_or_reset(quota, model, last_turn_at, now_ms) || (cj_string(quota, "state") != Some("ok") && profile_check_fresh(p, last_turn_at))
-    }
-    if fresh {
-      if own_profile == "" || is_own {
-        own_ok = true
-      } else {
-        other_ok = true
-      }
-      if own_ok && other_ok {
-        break
-      }
-    }
-  }
-  LocalUsable::{ own_ok, other_ok }
 }
 
 /// Attach `againSession` (retry) and/or `reassignSession` (switch account) to the matching failed
@@ -788,7 +435,7 @@ fn ClientCore::switch_station_apply(
     }
     let out_s = cj_string(lt, "outcome").unwrap_or("")
     let det_s = cj_string(lt, "detail").unwrap_or("")
-    let r = match switch_station_stuck_reason(out_s, det_s) {
+    let r = match account_rules::stuck_reason(out_s, det_s) {
       Some(x) => x
       None => return None
     }
@@ -827,7 +474,7 @@ fn ClientCore::switch_station_apply(
       if st_auto.is_none() {
         match r_turn {
           Some(lt) => {
-            if switch_station_stuck_reason(cj_string(lt, "outcome").unwrap_or(""), cj_string(lt, "detail").unwrap_or("")).is_none() {
+            if account_rules::stuck_reason(cj_string(lt, "outcome").unwrap_or(""), cj_string(lt, "detail").unwrap_or("")).is_none() {
               continue
             }
             fb_src = match store::session_summary(self.db, station, a_key) {
@@ -867,9 +514,9 @@ fn ClientCore::switch_station_apply(
         }
       }
       let is_native = if conn != "" {
-        switch_station_is_native(conn)
+        account_rules::is_native_connect(conn)
       } else {
-        switch_station_is_native(thread_surface)
+        account_rules::is_native_connect(thread_surface)
       }
       if !is_native {
         continue
@@ -913,7 +560,7 @@ fn ClientCore::switch_station_apply(
       if st_auto.is_none() {
         match r_turn {
           Some(lt) => {
-            if switch_station_stuck_reason(cj_string(lt, "outcome").unwrap_or(""), cj_string(lt, "detail").unwrap_or("")).is_none() {
+            if account_rules::stuck_reason(cj_string(lt, "outcome").unwrap_or(""), cj_string(lt, "detail").unwrap_or("")).is_none() {
               continue
             }
             fb_src = match store::session_summary(self.db, station, r_key) {
@@ -940,9 +587,9 @@ fn ClientCore::switch_station_apply(
         if c1 != "" { c1 } else if fb_conn != "" { fb_conn } else { chat_connect }
       }
       let is_native = if c_r != "" {
-        switch_station_is_native(c_r)
+        account_rules::is_native_connect(c_r)
       } else {
-        switch_station_is_native(thread_surface)
+        account_rules::is_native_connect(thread_surface)
       }
       if !is_native {
         continue
@@ -984,7 +631,7 @@ fn ClientCore::switch_station_apply(
   self.transcripts.chat_accounts.reading.set(self.page_station(station), true)
   match self.choose_readable_profiles(station) {
     Some(local_profiles) => {
-      let usable = local_usable_accounts(local_profiles, own_profile, profile_pinned, kept, runtime, model, ws, reason, last_turn_at, now_ms)
+      let usable = account_rules::local_usable_accounts(local_profiles, own_profile, profile_pinned, kept, runtime, model, ws, reason, last_turn_at, now_ms, present::profile_quota, present::team_refuses)
       if usable.own_ok || usable.other_ok {
         let next_out = if reason == "auth" && auth_actions {
           mark_auth_local_notice(out, sess_key, last_turn_about, usable.own_ok, usable.other_ok)
@@ -996,7 +643,7 @@ fn ClientCore::switch_station_apply(
     }
     None => ()
   }
-  let ranked : Array[(String, String, SwitchFit)] = []
+  let ranked : Array[(String, String, account_rules::SwitchFit)] = []
   for s in self.choose_ws_stations(ws) {
     let id = cj_string(s, "id").unwrap_or("")
     if id == "" || id == here_id {
@@ -1018,11 +665,11 @@ fn ClientCore::switch_station_apply(
     }
     let name = cj_string(s, "name").unwrap_or(id)
     let fit = match self.choose_readable_profiles(addr) {
-      Some(profiles) => match profile_list_fit(profiles, runtime, model, now_ms, ws=ws) {
+      Some(profiles) => match account_rules::profile_list_fit(profiles, runtime, model, now_ms, present::profile_quota, present::team_refuses, ws=ws) {
         Some(f) => f
         None => {
           // (offered as its quota is given again)
-          match profile_list_refill(profiles, runtime, model, now_ms, ws=ws) {
+          match account_rules::profile_list_refill(profiles, runtime, model, now_ms, present::profile_quota, ws=ws) {
             Some(at) => self.chat_again_in(at - now_ms, host.now_ms)
             None => ()
           }
@@ -1037,7 +684,7 @@ fn ClientCore::switch_station_apply(
     return (out, None)
   }
   // Stable insertion sort: the best fit, then the most quota left (known before unknown), then by name.
-  let before = fn(a : (String, String, SwitchFit), b : (String, String, SwitchFit)) -> Bool {
+  let before = fn(a : (String, String, account_rules::SwitchFit), b : (String, String, account_rules::SwitchFit)) -> Bool {
     if a.2.rank != b.2.rank {
       return a.2.rank < b.2.rank
     }

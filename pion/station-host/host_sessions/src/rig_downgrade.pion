@@ -326,6 +326,8 @@ fn end_left_runner_with(runners : String, id : String, term_grace_ms : Int64, ki
         kill_wait_ms=kill_wait_ms,
       )
       match ended { Err(why) => return LeftEnd::Kept(why); Ok(_) => () }
+      // (the runner goes once its agent did: what else ran in the agent's group was killed, and may be on its way out)
+      if pgid > 1 && !host_upkeep::runner_group_over(pgid, kill_wait_ms.to_int()) { return LeftEnd::Kept("what runner " + id + " ran has not exited yet") }
       return end_unnamed_left(runners, id, on_actor, named_over=true)
     }
   }
@@ -495,13 +497,14 @@ fn clear_rig_grants_workspace(data : String, ws : String, person_override : Stri
 }
 
 // Kills all live jobs and waits (up to 5s) until every stopped job's process group has actually exited.
-fn stop_all_live_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, why : String) -> Result[Array[base_codec::Json], String] {
+fn stop_all_live_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, why : String, only~ : Option[(String) -> Bool] = None) -> Result[Array[base_codec::Json], String] {
   let now = host_shim::wall_ms()
+  let theirs = fn(session : String) -> Bool { match only { Some(f) => f(session); None => true } }
   let ids : Array[base_codec::Json] = []
   let pgids : Array[Int] = []
   let note = "\n" + jobs.note("stopped: " + (if why == "" { "station stopped" } else { why }) + "\n")
   for j in jobs.list(None) {
-    if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() {
+    if (station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some()) && theirs(j.session) {
       match jobs.stop(j.id, now, true) {
         Ok(stopped_j) => {
           match j.pgid { Some(pg) if pg > 0 => pgids.push(pg); _ => () }
@@ -522,7 +525,7 @@ fn stop_all_live_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, why : St
   }
   // (every schedule, paused ones too: no process of their own, their command's run ended)
   match db.all("SELECT DISTINCT session_key FROM jobs WHERE kind = 'schedule' AND state IN ('running', 'paused') LIMIT 1000", []) {
-    Ok(rows) => { for r in rows { for id in schedules_stop_of(db, jobs, text_column(r, "session_key"), now) { ids.push(base_codec::json_str(id)) } } }
+    Ok(rows) => { for r in rows { if theirs(text_column(r, "session_key")) { for id in schedules_stop_of(db, jobs, text_column(r, "session_key"), now) { ids.push(base_codec::json_str(id)) } } } }
     Err(_) => ()
   }
   if pgids.length() > 0 {

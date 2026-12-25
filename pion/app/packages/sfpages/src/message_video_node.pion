@@ -134,12 +134,9 @@ fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
           items.push(reveal)
         }
         // (being downloaded to be saved, or going up: nothing to load or stop here)
-        if !going_up() && !settings::flag(sfbase::download_of(src, here.station, owner, name), "active") {
+        if !going_up() && !sfbase::downloading(sfbase::download_of(src, here.station, owner, name)) {
           { let subject = (sfbase::keeping_of(src, here.station, owner, name)); match subject {
-            Option::Some(_) => { let brought = subject; {
-              let id = settings::text(brought, "id")
-              items.push(Some(sf::menu_item_of(sf::t("web-main.file.stopLoading"), fn() { sfbase::keeping_stop(src, id) }, icon="stop")))
-            } }
+            Option::Some(brought) => items.push(Some(sf::menu_item_of(sf::t("web-main.file.stopLoading"), fn() { sfbase::keeping_stop(src, brought.id) }, icon="stop")))
             Option::None => {
               let (station, size) = (here.station, a.size)
               let from : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("session", codec::Json::String(here.session)), ("file", sfbase::attachment_json(a, a.owner))])
@@ -265,16 +262,7 @@ fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
       o.alpha(.By(fn() { marks.shown_on(o) }), loc="src/sfpages/message_video_node.pion@stillfail") |> ignore
       // (downloading, else brought after all else: how far)
       let coming = fn() -> Option[Double] {
-        let name = stored_name(a().path)
-        let dl = sfbase::download_of(src, station(), owner(), name)
-        if settings::flag(dl, "active") {
-          Some(settings::number(dl, "progress"))
-        } else {
-          { let subject = (sfbase::keeping_of(src, station(), owner(), name)); match subject {
-            Option::Some(_) => { let kept = subject; Some(settings::number(kept, "progress")) }
-            Option::None => Option::None
-          } }
-        }
+        sfbase::coming_part(src, station(), owner(), stored_name(a().path))
       }
       o.show(at_once=true, fn() { waiting() && picture.get().0 == "!" }, fn(room) {
         room.over(.Is(true), loc="src/sfpages/message_video_node.pion@stillfail") |> ignore

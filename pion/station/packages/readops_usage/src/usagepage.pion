@@ -1392,7 +1392,7 @@ fn usage_answer_parts(
     let sorted_refs = readops_core::stable_sort(refs, readops_local::utf8_order)
     for i in 0..<sorted_refs.length() {
       let r = sorted_refs[i]
-      let c = match known.creator(base_codec::json_str(r)) {
+      let c = match known.creator_at(base_codec::json_str(r), base_codec::json_null()) {
         Ok(v) => v
         Err(e) => return Err(e)
       }
@@ -1634,7 +1634,7 @@ fn usage_page_parts(
   usage_answer_parts(
     db,
     state,
-    readops_core::Known::of(state.client, data, state.sep, ask),
+    readops_core::Known::of(db, state.client, data, state.sep, ask),
     asked,
     readops_core::json_val_or_null(args, "words"),
   )

@@ -3,6 +3,7 @@ import "station_common"
 // cooldowns, and profile selection / failover with local + cross-station
 // `maxConcurrentSessions` slot coordination.
 
+import "account_rules"
 import "base_codec"
 import "crypto"
 
@@ -294,37 +295,7 @@ pub fn quota_within_windows(quota : Option[ProfileQuota], now_ms : Int64) -> Boo
 }
 
 fn parse_positive_credit_balance(raw : String) -> Bool {
-  if station_common::str_contains(raw, "/") {
-    return false
-  }
-  let mut s = station_common::trim_ascii(raw)
-  if station_common::str_has_prefix(s, "$") {
-    s = station_common::trim_ascii(str_slice_bytes(s, 1, s.to_bytes().length()))
-  }
-  if s == "" {
-    return false
-  }
-  let bs = s.to_bytes()
-  let mut seen_dot = false
-  let mut seen_digit = false
-  let mut seen_nonzero = false
-  for i in 0..<bs.length() {
-    let c = bs[i].to_int() & 0xFF
-    if c == 46 {
-      if seen_dot {
-        return false
-      }
-      seen_dot = true
-    } else if c >= 48 && c <= 57 {
-      seen_digit = true
-      if c > 48 {
-        seen_nonzero = true
-      }
-    } else {
-      return false
-    }
-  }
-  seen_digit && seen_nonzero
+  account_rules::parse_positive_credit_balance(raw)
 }
 
 pub fn quota_overage_credits(quota : Option[ProfileQuota]) -> Bool {
@@ -645,6 +616,12 @@ fn rank_better(
 /// (`station/src/sessions/pool.ts` `hasHeadroom` 1:1).
 fn quota_has_headroom(quota : Option[ProfileQuota], now_ms : Int64) -> Bool {
   quota_used_max(quota, now_ms) < NEAR_EXHAUSTED_PERCENT
+}
+
+/// Whether a session on a key billed per use goes back to this subscription (`pool.ts` `canReturnToPaid`): never to one
+/// about to run out again, which would pull it off its warm process for a turn or two.
+pub fn can_return_to_paid(quota : Option[ProfileQuota], now_ms : Int64) -> Bool {
+  quota_has_headroom(quota, now_ms) || quota_overage_credits(quota)
 }
 
 /// Base cooldown when a subscription without a quota API hits a rate limit (`accounts.ts` `SPENT_FOR_MS`).

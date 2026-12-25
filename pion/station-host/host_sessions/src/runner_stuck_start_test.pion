@@ -161,6 +161,13 @@ fn Stuck::ready(self : Stuck, w : World, id~ : Option[String] = None) -> RunnerS
   link
 }
 
+// The station lets go of it, and it of the station: till the runner read that, a station is connected to it still, and
+// it is kept for that alone.
+fn rs_leave(w : World, link : RunnerSocket) -> Unit {
+  link.leave(w)
+  rs_wait("its socket is let go", fn() -> Bool { host_upkeep::runner_connected(link.pid) == Some(false) })
+}
+
 fn Stuck::left_doc(self : Stuck) -> String {
   match station_sys::read_file_strict(self.runners + "/" + self.id + ".json") { Ok(b) => b.to_string(); Err(_) => panic("no .json") }
 }
@@ -281,7 +288,7 @@ test "a start that did not get ready ends its own runner alone: one of the same 
   debug_assert(s.running() == 1, "the new one alone was ended")
   debug_assert(s.files() == files && s.left_doc() == doc, "its files are kept: " + s.files().join(" "))
   // So too one no station is connected to now.
-  link.leave(w)
+  rs_leave(w, link)
   let _ = station_sys::unlink(s.gate + ".at")
   let (child, outcome) = s.starts(w, true, at="SF_TEST_GATE_READ")
   debug_assert(outcome is TimedOut(_), "nor the next")
@@ -423,8 +430,8 @@ test "a runner with no socket's file is kept wherever it is not surely one no st
   let link_b = s.ready(w, id=Some(other))
   let runner_b = link_b.pid
   let agents_b = s.agents()
-  link_b.leave(w)
-  link.leave(w)
+  rs_leave(w, link_b)
+  rs_leave(w, link)
   let started = station_sys::proc_start_time_ms(runner).unwrap_or(0L)
   // (a file there that is no socket is refused, not missing)
   debug_assert(station_sys::write_file_mode(sock, "x".to_bytes(), 384, false), "a file in its place")
@@ -499,10 +506,10 @@ test "a turn is not given again while the runner it was left on may still run, w
     let (what, lose) = l
     let link = s.ready(w)
     let agents = s.agents()
-    link.leave(w)
+    rs_leave(w, link)
     lose()
     let given = retire_for_recovery(w, mbw_make_owner(s.data), s.runners, s.id)
-    if given { s.ready(w, id=Some(other)).leave(w) }
+    if given { rs_leave(w, s.ready(w, id=Some(other))) }
     let (old, new) = (s.running_as(s.id), s.running_as(other))
     if given { rs_wait("the new one is let go of", fn() -> Bool { end_left_runner_hard(s.runners, other).is_ok() }) }
     rs_wait("it is let go of", fn() -> Bool { s.end_hard().is_ok() })
@@ -523,8 +530,7 @@ test "a refused downgrade or recovery lets go of a runner no station can reach, 
   for r in refused {
     let (what, asks) = r
     let link = s.ready(w)
-    link.leave(w)
-    rs_wait("its socket is let go", fn() -> Bool { hu_runner_held(link.pid) == 0 })
+    rs_leave(w, link)
     let agents = s.agents()
     debug_assert(station_sys::unlink(s.sock()), "the socket's file removed")
     let owner = mbw_make_owner(s.data)
@@ -564,8 +570,7 @@ test "no downgrade is written while a runner with no .json may run, however ofte
   for mode in [("the whole station", true), ("a workspace of it", false)] {
     let (what, rig_only) = mode
     let link = s.ready(w)
-    link.leave(w)
-    rs_wait("its socket is let go", fn() -> Bool { hu_runner_held(link.pid) == 0 })
+    rs_leave(w, link)
     let agents = s.agents()
     debug_assert(station_sys::unlink(s.runners + "/" + s.id + ".json"), "its .json is gone")
     let owner = mbw_make_owner(s.data)
@@ -587,8 +592,7 @@ test "no downgrade is written while a runner with no .json may run, however ofte
 test "an old .json.tmp says nothing of a new runner of its id: the sweep leaves it and its files" (w : World) {
   let s = match rs_new(w, "stuck-tmp") { Some(s) => s; None => return }
   let link = s.ready(w)
-  link.leave(w)
-  rs_wait("its socket is let go", fn() -> Bool { hu_runner_held(link.pid) == 0 })
+  rs_leave(w, link)
   let agents = s.agents()
   let json = s.runners + "/" + s.id + ".json"
   debug_assert(station_sys::unlink(json) && station_sys::write_file_mode(json + ".tmp", "{".to_bytes(), 384, false), "one from before")
@@ -622,7 +626,7 @@ test "a session's start that did not get ready leaves the runner of its id from 
   let runner = link.pid
   let agents = s.agents()
   let files = s.files()
-  link.leave(w)
+  rs_leave(w, link)
   rs_later_than(w, runner)
   let (argv, options) = s.launch(true, at="SF_TEST_GATE_READ")
   // (stopped as it starts: given up on before it is ready)
@@ -673,7 +677,6 @@ test "a pid that is another process's now is in nobody's way: not a new runner's
 }
 
 extern "C" fn hu_runner_end(dir : Ptr, id : Ptr, launcher : Int, since : UInt64, wait_ms : Int) -> Int
-extern "C" fn hu_runner_held(pid : Int) -> Int
 extern "C" fn hu_proc_start(pid : Int) -> UInt64
 
 // A program of the runner's name, in a session of its own as one is, that says its pid and holds more sockets than are

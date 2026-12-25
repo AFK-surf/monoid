@@ -1,0 +1,176 @@
+// A turn whose session's run is changed under it (run_changed.pion): what is said meanwhile waits for the next turn, its
+// posts say the run it is on, a post it may no longer make is held for the next turn, and a hand-over says all of it.
+
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+struct RunChangedFixture {
+  dir : String
+  store : station_store::Store
+  db : sql_db::Db
+  key : String
+  owner : TurnOwner
+}
+
+// A Claude chat on opus, high, its turn `turn-1` under way in the Slack thread C777/1700.1.
+fn rch_fixture(w : World, tag : String) -> RunChangedFixture {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = station_sys::tmpdir() + "/run-changed-" + tag + "-" + station_sys::random_hex(6).unwrap_or("1")
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let (store, db, key) = hpa_seed_db(dir)
+  debug_assert(db.run("UPDATE sessions SET model='opus', effort='high' WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "its run")
+  let owner = wt_test_owner(dir)
+  owner.active_put(key, hpa_make_run("turn-1", 2L))
+  RunChangedFixture::{ dir, store, db, key, owner }
+}
+
+fn RunChangedFixture::end(self : RunChangedFixture) -> Unit {
+  self.db.close()
+  self.store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(self.dir)
+}
+
+// The chat's model and effort changed for its next turn, as an agent's chat_configure or a person's change does.
+fn RunChangedFixture::configure(self : RunChangedFixture, model : String, effort : String) -> Unit {
+  let cfg = base_codec::json_obj([])
+  let shown = fn() -> RunShown { match run_shown_from_db(self.db, self.key, cfg) { Ok(r) => r; Err(e) => panic(e.message) } }
+  let before = shown()
+  debug_assert(self.db.run("UPDATE sessions SET model=?1, effort=?2 WHERE key=?3", [base_codec::json_str(model), base_codec::json_str(effort), base_codec::json_str(self.key)]).is_ok(), "changed")
+  after_session_configured_with(None, self.db, self.owner, self.key, ConfigureEffect::{ before, after: shown(), updated: true, afresh_only: false, by: "", afresh: None }, 2000L)
+}
+
+// (its entry's number above those the station's own notices take)
+fn RunChangedFixture::said(self : RunChangedFixture, n : Int, text : String) -> Unit {
+  let (at, row) = (n.to_string(), (n + 10).to_string())
+  debug_assert(self.db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(2," + row + ",'1701." + at + "','message','person','lin@example.com','" + text + "',2000); INSERT INTO deliveries(thread,n,session) VALUES(2," + row + ",'" + self.key + "')").is_ok(), "said")
+  debug_assert(pt_deliver(self.db, self.owner, self.key, [], [], 1250L).is_ok(), "delivered")
+}
+
+fn RunChangedFixture::steered(self : RunChangedFixture) -> Option[String] {
+  match self.owner.active[self.key].input.try_recv() { Ok(m) => m; Err(_) => None }
+}
+
+fn RunChangedFixture::hold(self : RunChangedFixture, args : String) -> String {
+  match hold_or_resolve_post(self.db, self.owner, self.key, app_json(args)) { Immediate(res) => gcc_result_text(res); Dispatch(_, _) => "" }
+}
+
+test "what is said while a turn runs on the model from before a change waits for the next turn, and its posts say the model it runs on" (w : World) {
+  let f = rch_fixture(w, "steer")
+  f.configure("sonnet", "low")
+  f.said(1, "and the tests")
+  debug_assert(f.steered() is None, "not given to the turn on the model from before")
+  debug_assert(f.db.first("SELECT 1 FROM deliveries WHERE delivered_at IS NULL AND n=11", []) is Ok(Some(_)), "it waits")
+  let post = fn(text : String) -> String {
+    let out = post_state_at(f.db, f.owner, f.key, app_json("{\"to\":\"CHAT/100.1\",\"text\":\"" + text + "\"}"), true, 2100L)
+    debug_assert(!(prop(out, "isError") is Bool(true)), "posted: " + base_codec::json_stringify(out))
+    match f.db.first("SELECT agent_identity FROM entries WHERE thread=1 AND text=?1", [base_codec::json_str(text)]) { Ok(Some(r)) => text_column(r, "agent_identity"); _ => panic("not kept") }
+  }
+  let old = "{\"model\":\"opus\",\"effort\":\"high\",\"runtime\":\"claude\"}"
+  debug_assert(post("built") == old, "the running turn's own post is the model it runs on")
+  // Changed once more: still the first.
+  f.configure("haiku", "low")
+  debug_assert(post("checked") == old, "still what it began on")
+  // The next turn is on the new one.
+  f.owner.active_drop(f.key)
+  f.owner.active_put(f.key, hpa_make_run("turn-2", 2L))
+  debug_assert(post("tested") == "{\"model\":\"haiku\",\"effort\":\"low\",\"runtime\":\"claude\"}", "the next turn's is the new one's")
+  f.end()
+}
+
+test "a turn whose run was not changed is given what is said" (w : World) {
+  let f = rch_fixture(w, "kept")
+  f.said(1, "and the tests")
+  match f.steered() { Some(line) => debug_assert(line.contains("and the tests"), line); None => panic("not steered") }
+  f.end()
+}
+
+test "a post held in a turn on the run from before a change says to end the turn, and the next turn may send it as written" (w : World) {
+  let f = rch_fixture(w, "held")
+  let to = "C777/1700.1"
+  f.said(1, "already steered")
+  debug_assert(f.steered() is Some(_), "given to the turn")
+  profile_login_changed(f.db, f.owner, "cc")
+  note_run_changed(f.owner, f.key, None)
+  let held = f.hold("{\"to\":\"" + to + "\",\"text\":\"Update for A\",\"kind\":\"all_done\",\"done\":\"built\"}")
+  debug_assert(held.starts_with("Not posted: unread messages arrived in " + to + " (ts 1701.1)") && held.contains("Held as held-1"), "read in this turn: " + held)
+  f.said(2, "still pending")
+  debug_assert(f.steered() is None, "the second waits")
+  let again = "{\"to\":\"" + to + "\",\"send\":\"held-1\"}"
+  let mixed = f.hold(again)
+  debug_assert(
+    mixed.starts_with("Not posted: no state was recorded. Held as held-1. This turn cannot receive the pending messages in " + to + " (ts 1701.2) during handover. Read the messages already delivered (ts 1701.1) in this turn. Do not wait or retry here.") &&
+    mixed.contains("end this turn normally") && mixed.contains("only to, send=\"held-1\"") && !mixed.contains("still pending"),
+    mixed,
+  )
+  f.owner.active[f.key].clear_unread()
+  f.owner.active[f.key].queue.written.clear()
+  f.owner.active[f.key].pending = None
+  debug_assert(f.db.run("UPDATE deliveries SET delivered_at=3 WHERE n=11", []).is_ok(), "read")
+  let pending = f.hold(again)
+  debug_assert(pending.contains("(ts 1701.2) during handover. Do not wait"), "the first read: " + pending)
+  // The turn ends; the next is given the second and reads it.
+  f.owner.active_drop(f.key)
+  f.owner.active_put(f.key, hpa_make_run("turn-2", 2L))
+  debug_assert(f.db.run("UPDATE deliveries SET delivered_at=4 WHERE n=12", []).is_ok(), "read")
+  match hold_or_resolve_post(f.db, f.owner, f.key, app_json(again)) {
+    Dispatch(args, Some(id)) => debug_assert(id == "held-1" && field(args, "text") == "Update for A" && field(args, "kind") == "", base_codec::json_stringify(args))
+    _ => panic("the next turn sends it as written")
+  }
+  // (sent, though told by the turn that asked, it is gone; a new one takes a new id)
+  clear_held_post_for_turn(f.owner, f.key, "turn-1", "held-1")
+  debug_assert(f.hold(again).contains("unknown held post"), "sent once")
+  f.said(3, "more")
+  debug_assert(f.hold("{\"to\":\"" + to + "\",\"text\":\"Another\"}").contains("Held as held-2"), "its own id")
+  f.end()
+}
+
+test "a post is held for what waits in its own thread alone, and the oldest held post goes beyond twenty" (w : World) {
+  let f = rch_fixture(w, "own")
+  f.configure("sonnet", "low")
+  f.said(1, "and the tests")
+  debug_assert(f.hold("{\"to\":\"CHAT/100.1\",\"text\":\"elsewhere\"}") == "", "another thread's goes")
+  for i in 1..<22 { debug_assert(f.hold("{\"to\":\"C777/1700.1\",\"text\":\"draft\"}").contains("Held as held-" + i.to_string() + "."), "held " + i.to_string()) }
+  let held = f.owner.active[f.key].held
+  debug_assert(held.length() == 20 && !held.contains("held-1") && held.contains("held-2") && held.contains("held-21"), "the oldest gone: " + held.keys().join(","))
+  f.end()
+}
+
+test "a turn on the run from before a change is handed over as such, and the next process gives it nothing more" (w : World) {
+  let f = rch_fixture(w, "handed")
+  f.configure("sonnet", "low")
+  let turn = base_codec::json_obj([("id", base_codec::json_str("turn-1"))])
+  let snaps = with_changed_runs(f.owner, [left_snapshot(f.key, "claude", 0L, turn, None), left_snapshot("chat:other", "claude", 0L, turn, None)])
+  debug_assert(prop(snaps[0], "stale") is Bool(true) && prop(snaps[0], "restart") is Bool(true) && field(prop(snaps[0], "identity"), "model") == "opus", base_codec::json_stringify(snaps[0]))
+  debug_assert(base_codec::json_get(snaps[1], "stale") is None && base_codec::json_get(snaps[1], "identity") is None, "another chat's as before")
+  // The next process, following the turn on its runner.
+  f.owner.failover.turn_ends.changed_runs.clear()
+  f.owner.active_put(f.key, hpa_make_run("turn-1", 2L))
+  take_up_changed_runs(f.owner, handed_changed_runs(snaps))
+  f.said(1, "and the tests")
+  debug_assert(f.steered() is None, "not given to it there either")
+  debug_assert(posts_as(f.owner, f.key) == Some("{\"model\":\"opus\",\"effort\":\"high\",\"runtime\":\"claude\"}"), "its posts say what it runs on")
+  // One that ended meanwhile is no turn's.
+  f.owner.active_put(f.key, hpa_make_run("turn-2", 2L))
+  take_up_changed_runs(f.owner, handed_changed_runs(snaps))
+  debug_assert(posts_as(f.owner, f.key) is None && f.owner.active[f.key].steerable, "the next turn is on the run it began with")
+  f.end()
+}
+
+test "a login signed in anew, or what every process starts with changed, leaves the turn under way as it is and gives it nothing more" (w : World) {
+  for all in [false, true] {
+    let f = rch_fixture(w, "login")
+    let mailbox : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(1)
+    let box = match mailbox { Ok(m) => m; Err(e) => panic(e) }
+    f.owner.warm_put(f.key, WarmRunner::{ id: "claude-1", stamp: "turn-1", signature: "sig", box, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: -1L, holding_background: false, no_local_tools: false, lease: None })
+    if all { every_changed(f.owner) } else { profile_login_changed(f.db, f.owner, "cc") }
+    f.said(1, "and the tests")
+    debug_assert(f.steered() is None && !host_runtime::cancelled(f.owner.warm[f.key].stop), "it goes on, given nothing more")
+    f.end()
+  }
+}

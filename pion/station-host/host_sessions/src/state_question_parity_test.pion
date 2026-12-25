@@ -757,6 +757,7 @@ test "parity(state-question-reader): expired waiting timer does not clobber comm
   let busy_hits = AtomicInt::new(0)
   let reply_ch : Channel[host_http::Reply] = Channel::new(1)
   let retry_job = StateWriteRetryJob::{
+    run_as: None,
     stop: host_runtime::CancelToken::new(),
     data: dir,
     session: key,
@@ -885,6 +886,7 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
   debug_assert(match fast_res { Err(w) => w == "PENDING_PREP:ENSURE_TURN_SEQ_COLS"; _ => false }, "actor fast-path yields PENDING_PREP:ENSURE_TURN_SEQ_COLS")
   let reply_ch : Channel[host_http::Reply] = Channel::new(1)
   let retry_job = StateWriteRetryJob::{
+    run_as: None,
     stop: host_runtime::CancelToken::new(),
     data: dir,
     session: key,
@@ -933,6 +935,7 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
     stopped_box.stop()
     let stop_ch2 : Channel[host_http::Reply] = Channel::new(1)
     let stopped_job = StateWriteRetryJob::{
+      run_as: None,
       stop: host_runtime::CancelToken::new(),
       data: dir,
       session: key,
@@ -1043,6 +1046,7 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
       done: host_http::Pending::waiting(ext_wait_ch),
     }
     let ext_wait_committed = ConnectPostCommitted::{
+      n: 0L,
       text: "Posted to C123/200.1; recorded state waiting.",
       state_recorded: true,
       decl_seq: 1L,

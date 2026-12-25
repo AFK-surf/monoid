@@ -1,0 +1,40 @@
+// A chat of one ACP profile moved to another by chat_configure (workspace-connects.test.ts "an explicit change starts a
+// new runtime session").
+import "base_codec"
+import "sql_db"
+import "station_drivers"
+
+fn acs_picker(_ws : String) -> Picker {
+  Picker::{
+    run: fn(runtime : String, _model : Option[String], named : String, _speed : String) -> Result[station_drivers::Profile, sql_db::SqlError] {
+      if runtime != "acp" || (named != "acp-one" && named != "acp-two") { return Err(reject("no profile " + named)) }
+      Ok(station_drivers::Profile::default(named, station_drivers::runtime_kind_from_str(runtime), "/h"))
+    },
+    repick_in: fn(_runtime : String, _model : Option[String], _pool : Array[String], _speed : String) -> Result[station_drivers::Profile, sql_db::SqlError] { Err(reject("picked again")) },
+    runtimes: fn(_model : String) -> Array[String] { ["acp"] },
+    check_runtime_models: fn(_runtime : String, _model : Option[String]) -> Result[Unit, sql_db::SqlError] { Ok(()) },
+  }
+}
+
+test "an ACP chat moved to another ACP profile begins a new runtime session there, pinned to it, and is never picked again" {
+  let db = configure_store()
+  let old = "acp1:00112233-4455-4677-8899-aabbccddeeff:acp-one:b64:MQ"
+  debug_assert(db.run("UPDATE sessions SET runtime='acp',profile='acp-one',profile_pinned=1,profiles='[\"acp-one\"]',runtime_session_id=?1,model='vendor/old-model',effort='high',speed=NULL,fast=NULL,context=NULL,context_before=2048 WHERE key='me'", [base_codec::json_str(old)]).is_ok(), "an ACP chat")
+  let ask = fn(args : String) -> String {
+    match configure_here(db, test_cloud(), Some("ws1"), "me", test_args(args), 1000L, no_presets, acs_picker) { Ok(_) => ""; Err(e) => e.message }
+  }
+  debug_assert(ask("{\"repick\":true}").contains("ACP"), "bound to its profile")
+  debug_assert(ask("{\"profile\":\"acp-two\"}") == "", "moved")
+  match db.first("SELECT profile,profiles,profile_pinned,runtime_session_id,context_before,model,effort FROM sessions WHERE key='me'", []) {
+    Ok(Some(r)) => {
+      debug_assert(text_column(r, "profile") == "acp-two" && text_column(r, "profiles") == "[\"acp-two\"]" && int_column(r, "profile_pinned") == 1L, "on the profile asked alone")
+      for c in ["runtime_session_id", "context_before", "model", "effort"] { debug_assert(matches_null(sql_db::row_val(r, c)), c + " of the profile it left") }
+    }
+    _ => panic("session")
+  }
+  match db.first("SELECT profile FROM runtime_sessions WHERE session_key='me' AND id=?1", [base_codec::json_str(old)]) {
+    Ok(Some(r)) => debug_assert(text_column(r, "profile") == "acp-one", "what it ran on kept")
+    _ => panic("the session it left forgotten")
+  }
+  db.close()
+}

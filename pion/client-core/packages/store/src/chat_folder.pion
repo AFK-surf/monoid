@@ -3,9 +3,9 @@ import "sql"
 
 /// Apply the limit in creation order. With tags, the chat's own `created_at` orders the folder, so its record is read
 /// (`r`) and the outer join loses the order of the selected rowids: it is restored before taking loose rows after
-/// manual ones. Without, the folder's index holds every column the window says (`thread` as `coalesce(thread, -1)`
-/// alone, which a thread of no number reads as: a station's thread numbers start at 1), so no record is read and
-/// each group's rows come back in creation order as one JSON array (`groups_json`).
+/// manual ones. Without, the folder's index holds the order (`thread` as `coalesce(thread, -1)` alone, which a thread of
+/// no number reads as: a station's thread numbers start at 1), and each chat's row is read for what a filter asks and the
+/// window says. Each group's rows come back in creation order as one JSON array (`groups_json`).
 fn folder_groups_sql(tag : Bool, unread : Bool) -> String {
   if !tag {
     return groups_json_folder(

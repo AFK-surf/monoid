@@ -1,0 +1,153 @@
+import "base_codec"
+import "host_runtime"
+
+// How long the station's own Chrome runs (Node: station/src/browser/browser.ts `#armIdle`, `#lost`, `#end`, and
+// tabs.ts `#titlesLater`): closed once unused for an hour, started again where it died in use, and its titles read
+// again after a tab came or changed. An account's own Chrome lives by its sign-in alone (chrome_account.pion).
+
+let CHROME_IDLE_MS : Int64 = 3600000L
+/// It ran a while: started again at once. One that keeps dying waits longer each time.
+let CHROME_STEADY_MS : Int64 = 60000L
+let CHROME_FIRST_PAUSE_MS : Int64 = 1000L
+let CHROME_MAX_PAUSE_MS : Int64 = 60000L
+/// Chrome says nothing of a title a page sets once it loaded.
+let CHROME_TITLES_AFTER_MS : Array[Int64] = [1000L,5000L]
+let CHROME_CLOSE_MS : Int64 = 5000L
+
+/// Times are the wall clock's (the last use is kept in state.json, which the next station process reads).
+struct ChromeLife {
+  mut last_use : Int64
+  mut since : Int64
+  mut pause : Int64
+  /// When it is started again (0: not waited for).
+  mut again_at : Int64
+  mut titles : Array[Int64]
+}
+
+fn ChromeLife::new() -> ChromeLife {
+  ChromeLife::{last_use:0L,since:0L,pause:0L,again_at:0L,titles:[]}
+}
+
+fn chrome_pause_after(pause : Int64, ran : Int64) -> Int64 {
+  if ran >= CHROME_STEADY_MS { return 0L }
+  let twice = pause*2L
+  if twice < CHROME_FIRST_PAUSE_MS { CHROME_FIRST_PAUSE_MS } else if twice > CHROME_MAX_PAUSE_MS { CHROME_MAX_PAUSE_MS } else { twice }
+}
+
+/// The sooner of two waits, -1 being none.
+fn sooner_wait(a : Int, b : Int) -> Int {
+  if a < 0 || (b >= 0 && b < a) { b } else { a }
+}
+
+fn wait_until_ms(at : Int64, now : Int64, most : Int64) -> Int {
+  let left = at-now
+  (if left < 0L { 0L } else if left > most { most } else { left }).to_int()
+}
+
+/// Whether anyone views a tab of the station's own Chrome (neither a Farview tab nor an account's Chrome's).
+fn ScreenViews::chrome_viewed(self : ScreenViews) -> Bool {
+  self.views.with_lock(fn(views) {
+    let mut found = false
+    for key in views.keys() {
+      let active = views[key]
+      if active.view.ended.load() != 0 { continue }
+      if let Some(id) = browser_screen_segment(active.screen) {
+        if valid_chrome_target(id) || valid_user_screen(id) { found = true; break }
+      }
+    }
+    found
+  })
+}
+
+/// It ended by itself (it died, or someone quit it): what it left is ended, its tabs leave the screens, and one in use
+/// is started again.
+fn ChromeHost::lost(self : ChromeHost, now : Int64) -> Unit {
+  let life = self.life
+  let used = now-life.last_use < CHROME_IDLE_MS
+  let ran = now-life.since
+  self.stop()
+  self.views.changed()
+  if !used || host_runtime::cancelled(self.stopping) { return }
+  life.pause = chrome_pause_after(life.pause,ran)
+  life.again_at = now+life.pause
+}
+
+/// Its watch's connection ended: gone, unless it still answers (then it is only watched again).
+fn ChromeHost::connection_ended(self : ChromeHost, w : World, address : String) -> Unit {
+  let process = match self.process { Some(process) if process.ws == address && !host_runtime::cancelled(process.stop) => process; _ => return }
+  if process.same_process() && chrome_cdp_call(w,process,"Browser.getVersion",base_codec::json_obj([])).is_ok() { return }
+  self.lost(hc_wall_ms())
+}
+
+fn ChromeProcess::still_there(self : ChromeProcess) -> Bool {
+  if self.child is Some(_) { host_proc_is_live(self.pid) == 1 } else { self.owns_profile() }
+}
+
+/// Closed for being idle: its sign-ins kept first, then asked to close, so it saves its profile; ended all the same
+/// where it does not.
+fn ChromeHost::end_idle(self : ChromeHost, w : World, process : ChromeProcess) -> Unit {
+  io_eprintln(w,"closing Chrome: unused for an hour (pid "+process.pid.to_string()+")")
+  for key in self.login_tabs.keys() {
+    let tab = self.login_tabs[key]
+    self.drop_login_tab(w,key,tab.life.closed_home().unwrap_or(tab.home))
+  }
+  if chrome_cdp_call(w,process,"Browser.close",base_codec::json_obj([])) is Ok(_) {
+    let until = clock_monotonic_us()+CHROME_CLOSE_MS*1000L
+    // timer: an external process's end, looked at until its deadline (it tells no one else).
+    while process.still_there() && clock_monotonic_us() < until { let _ = sleep_ms(w,25) }
+  }
+  self.stop()
+  self.life.pause = 0L
+  self.life.again_at = 0L
+  self.views.changed()
+}
+
+/// The titles read again a little later, once a tab came, changed or went.
+fn ChromeLife::titles_later(self : ChromeLife, now : Int64) -> Unit {
+  let due : Array[Int64] = []
+  for after in CHROME_TITLES_AFTER_MS { due.push(now+after) }
+  self.titles = due
+}
+
+fn BrowserManager::read_chrome_titles(self : BrowserManager, w : World, process : ChromeProcess) -> Unit {
+  let chrome = self.chrome
+  let rows = match chrome_targets(w,process) { Ok(rows) => rows; Err(_) => return }
+  let mut changed = false
+  for row in rows {
+    if let Some(info) = chrome_page_target(row) {
+      if chrome.known_targets.contains(info.id) && chrome.target_said(info) { changed = true }
+    }
+  }
+  if changed { self.views.changed() }
+}
+
+/// What of the above is due at `now`; how long until the next is (-1: nothing).
+fn BrowserManager::sweep_chrome_life(self : BrowserManager, w : World, s : Scope, now : Int64) -> Int {
+  let chrome = self.chrome
+  let life = chrome.life
+  if life.again_at > 0L {
+    if life.again_at > now { return wait_until_ms(life.again_at,now,CHROME_MAX_PAUSE_MS) }
+    life.again_at = 0L
+    if chrome.process.is_none() {
+      match chrome.start(w,life.last_use) {
+        Ok(_) => { io_eprintln(w,"Chrome ended by itself; started again"); self.views.changed() }
+        Err(e) => io_eprintln(w,"Chrome could not be started again: "+e)
+      }
+    }
+  }
+  let process = match chrome.process { Some(process) => process; None => return -1 }
+  if now-life.last_use >= CHROME_IDLE_MS {
+    if !self.views.chrome_viewed() { chrome.end_idle(w,process); return -1 }
+    life.last_use = now
+  }
+  if life.last_use-chrome.last_use_kept >= 60000L { chrome.keep_use(process) }
+  let mut read = false
+  while life.titles.length() > 0 && life.titles[0] <= now {
+    let _ = life.titles.remove(0)
+    read = true
+  }
+  if read { self.read_chrome_titles(w,process) }
+  // timer: deadlines alone: the hour unused, and Chrome (an outside program) never saying a title a page set later.
+  let idle = wait_until_ms(life.last_use+CHROME_IDLE_MS,now,CHROME_IDLE_MS)
+  if life.titles.length() > 0 { sooner_wait(idle,wait_until_ms(life.titles[0],now,CHROME_IDLE_MS)) } else { idle }
+}

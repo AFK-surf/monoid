@@ -132,7 +132,7 @@ fn test_make_box_cert(ws : String, dev_id : String, box_key : String, seed : Byt
   test_sign_vault_record(obj, station_vault::TAG_BOX, seed)
 }
 
-test "R3 P1-2: security mode fails closed on missing lock, unknown owner, or unverified/foreign vault_box_signers" {
+test "R3 P1-2: security mode fails closed on missing lock or unknown owner, and seals nothing to an unverified/foreign vault_box_signers" {
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, token TEXT, created_by TEXT, archived_at INTEGER)")
   let _ = db.exec("CREATE TABLE threads (id INTEGER PRIMARY KEY, surface TEXT)")
@@ -174,19 +174,24 @@ test "R3 P1-2: security mode fails closed on missing lock, unknown owner, or unv
   debug_assert(request_describe_in_db(db, stranger_caller, "w1", desc_args, now_ms, is_plain=false, lock_state=Some(lock_st)).is_err(), "non-member refuses describe")
   debug_assert(request_delete_in_db(db, stranger_caller, "w1", del_args, now_ms, is_plain=false, lock_state=Some(lock_st)).is_err(), "non-member refuses delete")
 
-  // 3. Forged/unverified vault_box_signers cert (signed by attacker key, NOT owner's lock device key) MUST be rejected!
+  // 3. Forged/unverified vault_box_signers cert (signed by attacker key, NOT owner's lock device key) is sealed nothing to!
   let dev_priv = test_seed32(55)
   let dev_pub = match crypto::x25519_public_key(dev_priv) { Ok(b) => b; Err(_) => panic("x25519") }
   let box_key = "x25519:" + crypto::bytes_to_hex(dev_pub)
   let forged_cert = test_make_box_cert("w1", dev_id, box_key, other_seed)
   let _ = db.run("INSERT INTO vault_box_signers(ws,device,signer,body) VALUES('w1',?,json_extract(?2, '$.sig.key'),?2)", [text(dev_id), text(base_codec::json_stringify(forged_cert))])
-  debug_assert(request_save_in_db(db, alice_caller, "w1", staged_args, now_ms, false, Some(unsaved), lock_state=Some(lock_st)).is_err(), "forged box cert MUST fail closed")
-
-  let cnt = match db.first("SELECT COUNT(*) AS c FROM vault_requests WHERE ws='w1'", []) {
-    Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }
-    _ => -1
+  let no_rows = match db.first("SELECT 1 AS x FROM vault_requests WHERE ws='w1' LIMIT 1", []) { Ok(None) => true; _ => false }
+  debug_assert(no_rows, "all fail-closed attempts left 0 vault_requests rows")
+  // (nothing is sealed to it: the save waits for a certificate that is theirs, its secret in memory alone)
+  let forged = match request_save_in_db(db, alice_caller, "w1", staged_args, now_ms, false, Some(unsaved), lock_state=Some(lock_st)) {
+    Ok(c) => c
+    Err(e) => panic("a save with no certificate of theirs waits: " + grant_error(e))
   }
-  debug_assert(cnt == 0, "all fail-closed attempts left 0 vault_requests rows")
+  let forged_raw = match db.first("SELECT body FROM vault_requests WHERE ws='w1' AND id=?", [text(forged.request_id)]) {
+    Ok(Some(r)) => row_text(r, "body")
+    _ => panic("missing the waiting request")
+  }
+  debug_assert(forged_raw.contains("\"sealed\":[]") && !forged_raw.contains("sk_live_42"), "nothing is sealed to a forged certificate: " + forged_raw)
 
   // 4. Replace with valid lock-signed box cert -> staged save succeeds, X25519 sealed roundtrips, describe includes `describe.was`!
   let valid_cert = test_make_box_cert("w1", dev_id, box_key, owner_seed)

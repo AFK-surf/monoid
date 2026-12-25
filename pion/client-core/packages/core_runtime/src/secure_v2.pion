@@ -85,6 +85,8 @@ pub struct SecureV2Host {
   legacy_get_k : (String, Bool, (Result[Option[Bytes], String]) -> Unit) -> Unit
   legacy_get_many_k : (Array[String], Bool, (Result[Array[Option[Bytes]], String]) -> Unit) -> Unit
   ask_k : (String, (Result[Unit, String]) -> Unit) -> Unit
+  /// The same, refused where nothing can really ask the person.
+  ask_strict_k : (String, (Result[Unit, String]) -> Unit) -> Unit
   check_user : () -> Result[Unit, String]
   pub_key_of : (String, Bytes) -> Result[Option[String], String]
 }
@@ -1229,6 +1231,7 @@ pub fn v2_get_many_k(
   user : Bool,
   reason : String,
   k : (Result[Array[Option[Bytes]], String]) -> Unit,
+  strict : Bool = false,
 ) -> Unit {
   let (host, manifest, kek) = match state.ensure_ready() {
     Ok(x) => x
@@ -1277,7 +1280,8 @@ pub fn v2_get_many_k(
       hand_over()
       return
     }
-    (host.ask_k)(reason, fn(a : Result[Unit, String]) -> Unit {
+    let ask = if strict { host.ask_strict_k } else { host.ask_k }
+    ask(reason, fn(a : Result[Unit, String]) -> Unit {
       match a {
         Ok(_) => hand_over()
         Err(e) => failed(e)

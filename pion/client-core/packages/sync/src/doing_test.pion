@@ -1,6 +1,9 @@
 // `DoingTracker` lifecycle against `client/core-ts/src/doing.ts`.
 
-test "DoingTracker matches doing.ts lifecycle, primitive filtering, rechecking note, fail, dismiss, and heavy()" {
+import "core_bus"
+import "json"
+
+test "DoingTracker matches doing.ts lifecycle, primitive filtering, fail, dismiss, and heavy()" {
   doing_must(doing_failed_shown_ms() == 6000, "FAILED_SHOWN_MS == 6000")
   doing_must(doing_is_heavy("chat.send"), "chat.send is heavy")
   doing_must(doing_is_heavy("station.upload.part"), "station.upload.part is heavy")
@@ -20,21 +23,12 @@ test "DoingTracker matches doing.ts lifecycle, primitive filtering, rechecking n
   let id2 = tr.start("chat.pin", base_codec::json_obj([("station", base_codec::json_str("ws-1/st-2"))]), 1200.to_int64())
   doing_must(tr.count() == 2, "two running entries")
 
-  let v_recheck = tr.value(fn(ps : Array[(String, String)]) -> Bool {
-    for i in 0..<ps.length() {
-      if ps[i].0 == "station" && ps[i].1 == "ws-1/st-1" {
-        return true
-      }
-    }
-    false
-  })
-  let raw_recheck = base_codec::json_stringify(v_recheck)
-  doing_must(raw_recheck.contains("\"stage\":\"rechecking\""), "rechecking stage emitted")
-  doing_must(raw_recheck.contains(i18n::tr("zh", "core-misc.doing.rechecking")), "rechecking note matches i18n")
-  doing_must(!raw_recheck.contains("nested"), "non-primitive params omitted")
+  let running = doing_said(tr)
+  doing_must(running.contains("\"stage\":\"running\"") && running.contains("\"count\":\"2\""), "running, its params as words")
+  doing_must(!running.contains("nested"), "non-primitive params omitted")
 
   tr.fail(id1, "403 forbidden")
-  let v_fail = base_codec::json_stringify(tr.value(fn(_ps : Array[(String, String)]) -> Bool { false }))
+  let v_fail = doing_said(tr)
   doing_must(v_fail.contains("\"stage\":\"failed\""), "failed stage emitted")
   doing_must(v_fail.contains("\"error\":\"403 forbidden\""), "failed error preserved")
 
@@ -49,4 +43,9 @@ fn doing_must(cond : Bool, msg : String) -> Unit {
   if !cond {
     panic("check failed: " + msg)
   }
+}
+
+/// What the page is told of `tr` (`DoingTracker::shown`), as its JSON.
+fn doing_said(tr : DoingTracker) -> String {
+  json::to_string(core_bus::TypedDoingView::{ doing: core_bus::Rows::of(tr.shown()) })
 }

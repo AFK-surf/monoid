@@ -57,15 +57,11 @@ fn topic_policy_known(name : String, _params : codec::Json) -> Bool {
     "host" => true
     "memory" => true
     "presets" => true
-    "profilePace" => true
     "stationMove" => true
     "net" => true
-    "hubNet" => true
     "way" => true
-    "threads" => true
     "thread" => true
     "letters" => true
-    "chatRows" => true
     "slackApp" => true
     "jobs" => true
     "jobLog" => true
@@ -73,6 +69,7 @@ fn topic_policy_known(name : String, _params : codec::Json) -> Bool {
     "machineLogin" => true
     "machineLoginScreen" => true
     "loginSessions" => true
+    "handover" => true
     "chats" => true
     "folders" => true
     "folder" => true
@@ -105,7 +102,6 @@ fn topic_policy_known(name : String, _params : codec::Json) -> Bool {
     "composer" => true
     "notify" => true
     "chatSearch" => true
-    "archivedRows" => true
     "archive" => true
     "search" => true
     "stationSearch" => true
@@ -129,8 +125,6 @@ fn topic_policy_known(name : String, _params : codec::Json) -> Bool {
     "chatSubchats" => true
     "imageNear" => true
     "longJobs" => true
-    "stationUsage" => true
-    "stationWorkload" => true
     "stationRates" => true
     "usage" => true
     "usageWorkload" => true
@@ -192,7 +186,7 @@ fn topic_policy_known(name : String, _params : codec::Json) -> Bool {
 /// Whether `name` is a device-global or transport-only topic exempt from `(account, workspace)` `authGen`.
 pub fn topic_policy_device_global(name : String) -> Bool {
   match name {
-    "releases" | "fonts" | "changelog" | "prefs" | "doing" | "adbShare" | "link" | "connection" | "way" | "net" => true
+    "releases" | "fonts" | "changelog" | "prefs" | "doing" | "adbShare" | "handover" | "link" | "connection" | "way" | "net" => true
     _ => false
   }
 }
@@ -201,7 +195,7 @@ pub fn topic_policy_device_global(name : String) -> Bool {
 /// Whether `(name, params)` is an unconditional `sensitive` topic (never kept, shown stale, or reused across auth boundaries).
 pub fn topic_policy_sensitive(name : String, params : codec::Json) -> Bool {
   match name {
-    "accounts" | "machineLogins" | "machineLogin" | "machineLoginScreen" | "loginSessions" | "rigs" | "devices" | "slackTokens" | "lock" | "joinable" | "memberships" | "lockDraft" | "lockPrompts" | "vaults" | "passwords" | "linkRooms" | "plugins" | "plugin" | "sttSession" | "vaultItems" | "vaultUses" | "vaultGrants" => true
+    "accounts" | "machineLogins" | "machineLogin" | "machineLoginScreen" | "loginSessions" | "handover" | "rigs" | "devices" | "slackTokens" | "lock" | "joinable" | "memberships" | "lockDraft" | "lockPrompts" | "vaults" | "passwords" | "linkRooms" | "plugins" | "plugin" | "sttSession" | "vaultItems" | "vaultUses" | "vaultGrants" => true
     "stationPart" =>
     match topic_policy_param_str(params, "part") {
       Some("machineLogins") | Some("logins") => true

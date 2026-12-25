@@ -21,6 +21,11 @@ pub fn RpcError::no_bytes(message : String) -> RpcError {
   RpcError::{ ..RpcError::simple(message), kind: "NoBytes" }
 }
 
+/// Not done for now: the program that asked asks again with its backoff.
+pub fn RpcError::unreached(message : String) -> RpcError {
+  RpcError::{ ..RpcError::simple(message), kind: "Unreached" }
+}
+
 pub fn RpcError::actor_closed() -> RpcError {
   RpcError::{ ..RpcError::simple("actor closed"), actor_closed: true }
 }

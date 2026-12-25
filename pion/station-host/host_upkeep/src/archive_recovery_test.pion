@@ -108,7 +108,7 @@ test "receipt pass resumes across catalog and legacy pages before writing receip
   }
   live_ok(cat.commit([],100L))
   let (meter,count) = old_meter(rig)
-  let cloud = CloudArchive::new(meter.cfg,recover_most=3)
+  let cloud = ca_archive(meter.cfg,recover_most=3)
   let t = cloud.targets(false)[0]
   debug_assert(live_ok(cloud.recover_receipts(rig.db))==0 && count.lists==0 && live_ok(cloud.has_unverified_recovery(rig.db,t)),"first catalog page")
   debug_assert(live_ok(cloud.recover_receipts(rig.db))==0 && count.gets==2 && live_ok(cloud.has_unverified_recovery(rig.db,t)),"two legacy reads")
@@ -125,7 +125,7 @@ test "receipt pass allows private deletion while shared keys wait" (w : World) {
   for i in 0..<7 { let _ = old_fixture(rig,cat,"other-"+i.to_string(),[]) }
   let gone = old_fixture(rig,cat,"gone",["pic"])
   old_enqueue(rig,gone)
-  let cloud = CloudArchive::new(rig.cloud().cfg,recover_most=3)
+  let cloud = ca_archive(rig.cloud().cfg,recover_most=3)
   debug_assert(live_ok(cloud.drain_delete_queue(rig.db))==1 && !rig.bucket.objects.contains(gone.manifest_key)
     && !rig.bucket.objects.contains(station_replica::cloud_chat_key(cat.base,gone.archive_id)),"private deletion")
   let next = old_catalog(rig)
@@ -181,7 +181,7 @@ test "receipt pass restarts if an archive page changes and finishes exactly at t
   }
   live_ok(cat.commit([],10L))
   let (meter,count) = old_meter(rig)
-  let cloud = CloudArchive::new(meter.cfg,recover_most=3)
+  let cloud = ca_archive(meter.cfg,recover_most=3)
   debug_assert(live_ok(cloud.recover_receipts(rig.db))==0,"nothing until complete")
   keys.sort()
   let changed = old_catalog(rig)
@@ -207,7 +207,7 @@ test "receipt pass checks retired legacy paths again even if archive pages did n
   live_ok(cat.set("pad",Some(page_value(4194304))))
   live_ok(cat.set("l:log",Some("row")))
   live_ok(cat.commit([],10L))
-  let cloud = CloudArchive::new(rig.cloud().cfg,recover_most=2)
+  let cloud = ca_archive(rig.cloud().cfg,recover_most=2)
   debug_assert(live_ok(cloud.recover_receipts(rig.db))==0,"two pending")
   let changed = old_catalog(rig)
   let hash = changed.archive_pages_hash()
@@ -233,7 +233,7 @@ test "receipt pass gives aliases one budget and denies deletion after a read err
   let (meter,count) = old_meter(rig)
   let cfg = (meter.cfg.backup)()
   let alias = station_replica::NormalizedS3Target::{..cfg.s3[0],id:"other"}
-  let cloud = CloudArchive::new(CloudArchiveConfig::{..meter.cfg,backup:fn(){ station_replica::NormalizedBackupConfig::{..cfg,s3:[cfg.s3[0],alias]} }},recover_most=3)
+  let cloud = ca_archive(CloudArchiveConfig::{..meter.cfg,backup:fn(){ station_replica::NormalizedBackupConfig::{..cfg,s3:[cfg.s3[0],alias]} }},recover_most=3)
   keys.sort()
   rig.bucket.objects.set(keys[0],"broken".to_bytes())
   let _ = live_ok(cloud.upkeep(rig.db,100L))
@@ -251,7 +251,7 @@ test "receipt pass keeps invalid names pending after its last receipt and allows
   station_sys::set_world(w)
   let rig = CaRig::new()
   let (meter,count) = old_meter(rig)
-  let cloud = CloudArchive::new(meter.cfg,recover_most=1)
+  let cloud = ca_archive(meter.cfg,recover_most=1)
   let t = cloud.targets(false)[0]
   let cat = old_catalog(rig)
   missing_receipt(rig,"kept")
@@ -305,7 +305,7 @@ test "receipt pass rejects a duplicate, reversed or foreign listing without part
   let key = old_fixture(rig,cat,"cold",[]).manifest_key
   let cfg = rig.cloud().cfg
   for bad in [key,cat.base+"/conv/0/manifest.json.enc","outside/manifest.json.enc"] {
-    let cloud = CloudArchive::new(CloudArchiveConfig::{..cfg,send:fn(method,url,h,body) {
+    let cloud = ca_archive(CloudArchiveConfig::{..cfg,send:fn(method,url,h,body) {
       if method=="GET" && url.contains("list-type=2") {
         let xml = "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>"+key+"</Key></Contents><Contents><Key>"+bad+"</Key></Contents></ListBucketResult>"
         return Ok(station_replica::S3HttpResponse::{status:200,headers:Map::new(),body:xml.to_bytes()})

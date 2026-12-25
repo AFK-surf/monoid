@@ -9,39 +9,65 @@ import "view"
 // tray: the act and the quieter ones.
 
 ///|
-/// A decision card in `v`: `title()`, `note()` under it (none while it says none), the `×` that puts it away (`dismiss`:
-/// its label, while busy, while disabled, its press; none where None), and while `foot_shown()` its tray made by `foot`
-/// (decision_foot_node's). `more`: what else it says under its note, over its tray.
-pub fn decision_card_node(v : view::View, title : () -> String, note : () -> String, foot_shown : () -> Bool, foot : (view::View) -> Unit, more? : (view::View) -> Unit, dismiss? : (() -> String, () -> Bool, () -> Bool, () -> Unit)) -> Unit {
+/// A decision card in `v`: `title()`, `note()` under it (none while it says none), optional `lead` mark aligned to
+/// the title's first line with `title`, `note`, and `more` sharing one left text column, the `×` that puts it away
+/// (`dismiss`: its label, while busy, while disabled, its press; none where None), and while `foot_shown()` its tray
+/// made by `foot` (decision_foot_node's). `more`: what else it says under its note, over its tray.
+pub fn decision_card_node(v : view::View, title : () -> String, note : () -> String, foot_shown : () -> Bool, foot : (view::View) -> Unit, more? : (view::View) -> Unit, lead? : (view::View) -> Unit, dismiss? : (() -> String, () -> Bool, () -> Bool, () -> Unit)) -> Unit {
   let loc = "src/sfapp/settings/decision_card_node.pion@stillfail"
   let comma = sf::comma_look_now()
   vault_pass_card_node(v, comma_card=comma, fn(k) {
     k.box(fn(what) {
       sf::style_node(what, fn() { sf::ask_what }, loc=loc)
       what.padding(.Is(if comma { (16.0, 16.0, 16.0, 12.0) } else { (sf::card_pad_now(), 18.0, sf::card_pad_now(), 12.0) }), loc=loc) |> ignore
-      what.box(fn(head) {
-        sf::style_node(head, fn() { vault_head_wrap() }, in_row=true, loc=loc)
-        head.box(fn(title_col) {
-          sf::style_node(title_col, fn() { vault_head_title() }, loc=loc)
-          title_col
-          .words_runs(.By(fn() { [text::span(title(), weight=600, color=sf::theme().p.text)] }), loc=loc)
-          .words_look(.By(fn() { ui::style_words(sf::ask_title) }), loc=loc)
-          .ink(.By(fn() { ui::style_ink(sf::ask_title) }), loc=loc)
+      let content = fn(col : view::View) {
+        col.box(fn(head) {
+          sf::style_node(head, fn() { vault_head_wrap() }, in_row=true, loc=loc)
+          head.box(fn(title_col) {
+            sf::style_node(title_col, fn() { vault_head_title() }, loc=loc)
+            title_col
+            .words_runs(.By(fn() { [text::span(title(), weight=600, color=sf::theme().p.text)] }), loc=loc)
+            .words_look(.By(fn() { ui::style_words(sf::ask_title) }), loc=loc)
+            .ink(.By(fn() { ui::style_ink(sf::ask_title) }), loc=loc)
+            |> ignore
+          }, loc=loc)
+          |> ignore
+          match dismiss {
+            Some((label, busy, disabled, press)) => ask_top_dismiss_node(head, fn() { true }, label, busy, disabled, press, comma_pad=comma)
+            Option::None => ()
+          }
+        }, loc=loc)
+        |> ignore
+        col.show(fn() { note() != "" }, fn(n) {
+          sf::words_node(n, note, fn() { sf::ask_note }, loc=loc) |> ignore
+        }, loc=loc)
+        match more {
+          Some(make) => make(col)
+          Option::None => ()
+        }
+      }
+      match lead {
+        Some(make_lead) =>
+        what.box(fn(row) {
+          row.fills_across(.Is(true), loc=loc).row(.Is(true), loc=loc).gap(.Is(ui::Space::S2.px()), loc=loc).lines_up(.Is(Some(.Start)), loc=loc) |> ignore
+          row.box(fn(l) {
+            l
+            .row(.Is(true), loc=loc)
+            .shrink(.Is(0.0), loc=loc)
+            .lines_up(.Is(Some(.Middle)), loc=loc)
+            .height(.By(fn() { Some(sf::node_sp(l, ui::tree_theme().leading(.L5).unwrap_or(20.0))) }), loc=loc)
+            |> ignore
+            make_lead(l)
+          }, loc=loc)
+          |> ignore
+          row.box(fn(col) {
+            col.grow(.Is(1.0), loc=loc).shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc).gap(.Is(ui::Space::S0_5.px()), loc=loc) |> ignore
+            content(col)
+          }, loc=loc)
           |> ignore
         }, loc=loc)
         |> ignore
-        match dismiss {
-          Some((label, busy, disabled, press)) => ask_top_dismiss_node(head, fn() { true }, label, busy, disabled, press, comma_pad=comma)
-          Option::None => ()
-        }
-      }, loc=loc)
-      |> ignore
-      what.show(fn() { note() != "" }, fn(n) {
-        sf::words_node(n, note, fn() { sf::ask_note }, loc=loc) |> ignore
-      }, loc=loc)
-      match more {
-        Some(make) => make(what)
-        Option::None => ()
+        Option::None => content(what)
       }
     }, loc=loc)
     |> ignore
@@ -73,12 +99,12 @@ pub fn decision_foot_node(v : view::View, act : (view::View) -> Unit, quiet : Ar
     return
   }
   v.box(fn(f) {
-    sf::style_node(f, fn() { sf::ask_foot.then(ui::css("w=Full")) }, loc=loc)
-    f.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc=loc) |> ignore
-    act(f)
+    sf::style_node(f, fn() { sf::ask_foot.then(ui::css("w=Full justify=JEnd")) }, loc=loc)
+    f.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), loc=loc) |> ignore
     for q in quiet {
       q(f)
     }
+    act(f)
   }, loc=loc)
   |> ignore
 }

@@ -20,8 +20,9 @@ export function signedInPage(lang: Lang, app: string | null): Response {
 }
 import { DurableObject } from "cloudflare:workers";
 import { ulid } from "ulid";
+import type { Confirmed } from "./account";
 import type { Env } from "./env";
-import { CODE_TTL_SEC, LOGIN_TTL_SEC, REFRESH_RETRY_SEC, digest, googleIdentity, provider, providerConfigured, limited, nowSeconds, randomSecret, readText, reply, sealValue, unseal, unsealValue, validRedirect, validSecret, type EmailProof, type Identity } from "./auth";
+import { CODE_TTL_SEC, HANDOVER_TTL_SEC, LOGIN_TTL_SEC, REFRESH_RETRY_SEC, digest, googleIdentity, provider, providerConfigured, limited, nowSeconds, randomSecret, readText, reply, sealValue, unseal, unsealValue, validRedirect, validSecret, type EmailProof, type Identity } from "./auth";
 import { IDENTITY_TOKEN_TYPE, lookupIdentityClient, signIdentityToken, validIdentityRedirect, type IdentityClient } from "./grants";
 
 type Attempt = {
@@ -41,6 +42,13 @@ type Attempt = {
    * Google or Apple; posted: Apple's form_post stored, waiting for the same-site GET with the login cookie. */
   phase: "waiting" | "choosing" | "code" | "started" | "posted" | "callback" | "complete" | "used" | "cancelled";
   device?: boolean;
+  /** A device's, to be approved by another app of the person's with its own session (`approveDevice`), never on a page. */
+  handover?: boolean;
+  /** The session that approved it, or gave up its approval: no other may approve it, give it up or learn what became
+   * of it. Kept once set. */
+  approvedBy?: string;
+  /** How many times its session was asked for (Account.create's `Handover.issue`), written before each. */
+  issue?: number;
   /** Allowlisted third-party identity client (e.g. monoid-link) and its caller-supplied nonce. Kept separate from OIDC `nonce`. */
   identityClient?: string;
   identityNonce?: string;
@@ -281,12 +289,12 @@ export class LoginAttempt extends DurableObject<Env> {
     });
   }
 
-  async startDevice(id: string, challenge: string, name: string, origin?: string, identity?: { clientId: string; nonce: string }): Promise<Response> {
+  async startDevice(id: string, challenge: string, name: string, origin?: string, identity?: { clientId: string; nonce: string }, handover = false): Promise<Response> {
     return this.ctx.blockConcurrencyWhile(() => this.#as(origin, async () => {
       if (this.ctx.storage.kv.get("attempt")) return reply({ error: "login_exists" }, 409);
       const client = identity ? lookupIdentityClient(identity.clientId) : null;
       if (identity && (!client || !validSecret(identity.nonce))) return reply({ error: "invalid_login" }, 400);
-      if (!validSecret(id) || !validSecret(challenge) || !name.trim() || name.length > 80) return reply({ error: "invalid_login" }, 400);
+      if (!validSecret(id) || !validSecret(challenge) || !name.trim() || name.length > 80 || (handover && identity)) return reply({ error: "invalid_login" }, 400);
       const attempt: Attempt = {
         redirect: "",
         state: id,
@@ -298,6 +306,7 @@ export class LoginAttempt extends DurableObject<Env> {
         expires: nowSeconds() + LOGIN_TTL_SEC,
         phase: "waiting",
         device: true,
+        ...(handover ? { handover } : {}),
         origin: this.#env.PUBLIC_ORIGIN,
         ...(client && identity ? { identityClient: client.id, identityNonce: identity.nonce } : {}),
       };
@@ -307,14 +316,71 @@ export class LoginAttempt extends DurableObject<Env> {
         verification_uri: `${this.#env.PUBLIC_ORIGIN}/v1/auth/device/${id}`,
         expires_at: attempt.expires,
         interval: 3,
+        // (said back: a cloud from before this answers without it, and the app signs in the usual way)
+        ...(handover ? { handover } : {}),
       });
+    }));
+  }
+  /**
+   * What approving a device's sign-in and giving that up ask first, in this order: whose session asks (401), the
+   * attempt (410: there is none to approve, whatever the reason), then whose approval it is (403). So whoever is not
+   * signed in learns nothing of an attempt, and another session nothing of what became of it.
+   */
+  private async approver(challenge: string, token: string, sub: string): Promise<Response | { attempt: Attempt; by: Confirmed }> {
+    const by = await this.env.ACCOUNTS.getByName(sub).confirmRefresh(token);
+    if (!by) return reply({ error: "invalid_session" }, 401);
+    // (an account set up for a password is several people's: none of them signs another in)
+    if (by.identity.sub.startsWith("pw-")) return reply({ error: "account_not_allowed" }, 403);
+    const attempt = this.ctx.storage.kv.get<Attempt>("attempt");
+    if (!attempt?.handover || attempt.expires <= nowSeconds() || attempt.challenge !== challenge) return reply({ error: "login_gone" }, 410);
+    if (attempt.approvedBy !== undefined && attempt.approvedBy !== by.sid) return reply({ error: "not_approver" }, 403);
+    return { attempt, by };
+  }
+  /** Another app of the person's, signed in with `token`, lets this device in as its own account. Asked again it says
+   * the same, for no longer. */
+  async approveDevice(challenge: string, token: string, sub: string): Promise<Response> {
+    return this.ctx.blockConcurrencyWhile(() => this.#as(this.#kept(), async () => {
+      const asked = await this.approver(challenge, token, sub);
+      if (asked instanceof Response) return asked;
+      const { attempt, by } = asked;
+      if (attempt.phase === "used") return reply({ error: "already_used" }, 409);
+      if (attempt.phase !== "waiting" && attempt.phase !== "complete") return reply({ error: "login_cancelled" }, 409);
+      if (attempt.phase === "waiting") {
+        if (by.full) return reply({ error: "too_many_sessions" }, 409);
+        attempt.identity = by.identity;
+        attempt.sessionId = ulid();
+        attempt.approvedBy = by.sid;
+        attempt.phase = "complete";
+        attempt.expires = nowSeconds() + HANDOVER_TTL_SEC;
+        this.ctx.storage.kv.put("attempt", attempt);
+        await this.ctx.storage.setAlarm(attempt.expires * 1000); // timer: a deadline, when the approved sign-in is let go of
+      }
+      return reply({ approved: true, expires_at: attempt.expires });
+    }));
+  }
+  /** The approval given up before the device took it: nobody signs in with it any more. One not approved yet is ended
+   * too, as the approval may be on its way. */
+  async revokeApproval(challenge: string, token: string, sub: string): Promise<Response> {
+    return this.ctx.blockConcurrencyWhile(() => this.#as(this.#kept(), async () => {
+      const asked = await this.approver(challenge, token, sub);
+      if (asked instanceof Response) return asked;
+      const { attempt, by } = asked;
+      if (attempt.phase === "used") return reply({ error: "already_used" }, 409);
+      if (attempt.phase !== "cancelled") {
+        // (a session made whose answer never went out, or still being made: let go of, and not made later)
+        if (attempt.issue && attempt.identity && attempt.sessionId) await this.env.ACCOUNTS.getByName(attempt.identity.sub).discard(attempt.sessionId);
+        attempt.phase = "cancelled";
+        attempt.approvedBy = by.sid;
+        this.ctx.storage.kv.put("attempt", attempt);
+      }
+      return reply({ revoked: true });
     }));
   }
   async authorizeDevice(id: string, request: Request): Promise<Response> {
     return this.ctx.blockConcurrencyWhile(() => this.#as(new URL(request.url).origin, async () => {
       const attempt = this.ctx.storage.kv.get<Attempt>("attempt");
       const lang = request.method === "GET" ? requestLang(request) : (attempt?.lang ?? requestLang(request));
-      if (!attempt?.device || attempt.expires <= nowSeconds() || attempt.phase !== "waiting") return endedPage(lang, "cloud.login.ended.title", undefined, undefined, attempt ? this.identityClientOf(attempt) : null);
+      if (!attempt?.device || attempt.handover || attempt.expires <= nowSeconds() || attempt.phase !== "waiting") return endedPage(lang, "cloud.login.ended.title", undefined, undefined, attempt ? this.identityClientOf(attempt) : null);
       if (request.method === "GET") {
         const browser = randomSecret();
         attempt.browserHash = await digest(browser);
@@ -367,6 +433,9 @@ export class LoginAttempt extends DurableObject<Env> {
         const tokens = (await unseal(this.env, attempt.receipt)) as { refresh_token: string };
         const result = await this.env.ACCOUNTS.getByName(attempt.identity.sub).logout(tokens.refresh_token, false);
         if (!result.ok) return result;
+      } else if (attempt.phase !== "cancelled" && attempt.handover && attempt.issue && attempt.identity && attempt.sessionId) {
+        // (a session made whose answer was never written down: nobody has its credential, and nobody asks for it now)
+        await this.env.ACCOUNTS.getByName(attempt.identity.sub).discard(attempt.sessionId);
       }
       attempt.phase = "cancelled";
       delete attempt.receipt;
@@ -387,14 +456,20 @@ export class LoginAttempt extends DurableObject<Env> {
         return reply({ pending: true }, 202);
       }
       if (!attempt.identity || !attempt.sessionId) return reply({ error: "invalid_grant" }, 401);
+      if (attempt.handover) {
+        attempt.issue = (attempt.issue ?? 0) + 1;
+        this.ctx.storage.kv.put("attempt", attempt);
+        await this.ctx.storage.sync();
+      }
+      const handover = attempt.handover && attempt.approvedBy !== undefined ? { approvedBy: attempt.approvedBy, issue: attempt.issue ?? 0 } : undefined;
       const result = attempt.identityClient
         ? await this.issueIdentityResponse(attempt)
-        : await this.env.ACCOUNTS.getByName(attempt.identity.sub).create(attempt.identity, attempt.sessionId, attempt.name, attempt.shared, attempt.proof);
+        : await this.env.ACCOUNTS.getByName(attempt.identity.sub).create(attempt.identity, attempt.sessionId, attempt.name, attempt.shared, attempt.proof, handover);
       if (result.ok) {
         const body = await result.json();
-        attempt.receipt = await sealValue(this.env, body, nowSeconds() + REFRESH_RETRY_SEC);
+        attempt.receipt = await sealValue(this.env, body, nowSeconds() + (handover ? HANDOVER_TTL_SEC : REFRESH_RETRY_SEC));
         attempt.phase = "used";
-        attempt.expires = nowSeconds() + CODE_TTL_SEC;
+        attempt.expires = nowSeconds() + (handover ? HANDOVER_TTL_SEC : CODE_TTL_SEC);
         this.ctx.storage.kv.put("attempt", attempt);
         await this.ctx.storage.setAlarm(attempt.expires * 1000);
         return reply(body);

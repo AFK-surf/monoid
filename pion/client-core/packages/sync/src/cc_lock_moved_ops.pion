@@ -66,6 +66,19 @@ fn public_origin(norm : String) -> Option[String] {
   }
 }
 
+/// Whether an account of the cloud at `giver` (still.fail's own origin) is the one a monoid at `taker` signs in to: the
+/// stable pair, the beta pair, or one of those four on both ends. Self-hosted clouds and crossed pairs are not.
+pub fn handover_clouds_match(giver : String, taker : String) -> Bool {
+  let taker = trim_slashes(taker)
+  match trim_slashes(giver) {
+    "https://app.still.fail" => taker == "https://app.still.fail" || taker == MONOID_ORIGIN
+    "https://app.youdid.wtf" => taker == "https://app.youdid.wtf" || taker == "https://app.monoid.zone"
+    "https://app.monoid.build" => taker == MONOID_ORIGIN
+    "https://app.monoid.zone" => taker == "https://app.monoid.zone"
+    _ => false
+  }
+}
+
 /// `legacyLockOrigin`: the first public origin pinned, where it is still still.fail's.
 fn legacy_lock_origin(origins : Array[String]) -> Option[String] {
   for i in 0..<origins.length() {

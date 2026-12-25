@@ -96,13 +96,13 @@ test "attention_inbox: desktop opens dual-pane inbox, one stream filtered by its
 }
 
 ///|
-test "attention_inbox: 768x1024 tape adds zero new corner_faults beyond pre-existing corners_tape_rail" {
+test "attention_inbox: 768x1024 tape has zero corner_faults" {
   new_run()
   let src = fixture_app("triage-place")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=768.0, h=1024.0, platform=0, corners_held=false, loc="src/sfapp/attention_inbox_wbtest_test.pion@stillfail")
   t.run_for(ui::move_most_ms)
   let faults = t.corner_faults()
-  if faults.length() > 1 {
+  if faults.length() > 0 {
     panic("768x1024 corner_faults (" + faults.length().to_string() + "): " + faults.join(" | "))
   }
 }

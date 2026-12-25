@@ -556,16 +556,6 @@ fn peek_station_of(stations : Option[codec::Json], address : String) -> Option[c
 }
 
 ///|
-/// How this device reaches a station now, as its `stationNet` view says it (station_net's): none before a connection of
-/// its own is open.
-fn station_net_of(v : Option[codec::Json]) -> Option[codec::Json] {
-  match v {
-    Some(codec::Json::Object(_)) => v
-    _ => Option::None
-  }
-}
-
-///|
 /// How faint the machine in brief is while it is reconnecting.
 // moved to 00_init_order.pion: peek_faded
 

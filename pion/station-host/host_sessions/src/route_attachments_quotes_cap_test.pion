@@ -51,7 +51,7 @@ test "message_attachments takes more than 20; quotes_of and card-prep guard acce
       _ => panic("expected json array")
     }
     Ok(None) => panic("expected 21 attachments, got none")
-    Err(e) => panic("expected 21 attachments to succeed: " + e)
+    Err(e) => panic("expected 21 attachments to succeed: " + e.message)
   }
 
   // Quotes: 20 passes, 21 fails with station.admin.tooManyQuotes.

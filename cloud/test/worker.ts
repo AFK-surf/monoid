@@ -323,6 +323,16 @@ export class LoginAttempt extends ProductionLoginAttempt {
   constructor(ctx: DurableObjectState, env: Env & { TEST_MAIL?: string }) {
     super(ctx, withTestMail(isolatedEnv(env)));
   }
+  /** The attempt as it is kept; put back as it was (an object ended before it wrote what it did), or gone (its alarm). */
+  stored() {
+    return this.ctx.storage.kv.get<object>("attempt");
+  }
+  put(attempt: object) {
+    this.ctx.storage.kv.put("attempt", attempt);
+  }
+  forget() {
+    this.ctx.storage.kv.delete("attempt");
+  }
 }
 
 /** Once a socket's close has been handled (since the last time this said so), on whichever object held it. */

@@ -712,6 +712,22 @@ test "the scale gate's corpus keeps main's two newest, every other kind its newe
   cache_prune_must(kept_of("pion-scale-corpus-v1") == 2 && kept_of("mbui-linux-moon-arm64") == 1, "kept_of")
 }
 
+test "the client-core test's SQLite, pionc and mold bundle keeps main's newest alone" {
+  let old = "pion-ui-core-prep-linux-x64-v1-1111111111111111111111111111111111111111111111111111111111111111"
+  let new = "pion-ui-core-prep-linux-x64-v1-2222222222222222222222222222222222222222222222222222222222222222"
+  cache_prune_must(kind_str(kind_of(old)) == "Some(pion-ui-core-prep-linux-x64-v1)", kind_str(kind_of(old)))
+  cache_prune_must(fam_str(family_of(new)) == "Some(pion-ui-core-prep-linux-x64-v1, false)", fam_str(family_of(new)))
+  let heads = heads_of(["refs/heads/main"])
+  let t = iso_s("2026-12-25T12:00:00Z")
+  let c = Cache::{ id: "0", key: "", ref_: "refs/heads/main", size: 9100000L, created: t, accessed: t }
+  let caches = [
+    Cache::{ ..c, id: "prep-1", key: old, created: t - 900.0, accessed: t - 600.0 },
+    Cache::{ ..c, id: "prep-2", key: new },
+  ]
+  let gone = select_prune_targets(caches, "refs/heads/main", heads, t + 60.0, never_missing)
+  cache_prune_must(ids_opt(gone) == "Some([prep-1])", ids_opt(gone))
+}
+
 test "main keeps the two newest web Brotli caches" {
   let key = "web-br-q11-v1-f501856fe53df7d8a9a54575e4bce9453eef596a"
   cache_prune_must(kind_str(kind_of(key)) == "Some(web-br-q11-v1)", "web cache kind")

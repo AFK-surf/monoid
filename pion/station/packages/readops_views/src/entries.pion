@@ -707,7 +707,11 @@ fn entry_views(
       }
     }
     let kind = readops_core::js_text(readops_core::or_null(readops_chats::obj_get(v, "authorKind")))
-    let author = readops_core::js_text(readops_core::field(r, "author"))
+    let author = match known.author_named(base_codec::json_str(kind), readops_core::field(r, "author"), readops_core::field(r, "at")) {
+      Ok(a) => readops_core::js_text(a)
+      Err(e) => return Err(e)
+    }
+    if author != readops_core::js_text(readops_core::field(r, "author")) { readops_chats::obj_set(v, "author", base_codec::json_str(author)) }
     let mut author_name = match names.name(kind, author) {
       Ok(nm) => nm
       Err(e) => return Err(e)
@@ -944,7 +948,7 @@ pub fn thread_entries(
   ask : base_codec::Json,
 ) -> Result[base_codec::Json, readops_core::ReadError] {
   let args = readops_core::json_val_or_null(ask, "args")
-  let known = readops_core::Known::of(client, data, sep, ask)
+  let known = readops_core::Known::of(db, client, data, sep, ask)
   let thread = readops_core::json_val_or_null(args, "thread")
   match known_thread(db, thread) {
     Ok(_) => ()
@@ -1044,7 +1048,7 @@ pub fn thread_letters(
   ask : base_codec::Json,
 ) -> Result[base_codec::Json, readops_core::ReadError] {
   let args = readops_core::json_val_or_null(ask, "args")
-  let known = readops_core::Known::of(client, data, sep, ask)
+  let known = readops_core::Known::of(db, client, data, sep, ask)
   let thread = readops_core::json_val_or_null(args, "thread")
   match known_thread(db, thread) {
     Ok(_) => ()

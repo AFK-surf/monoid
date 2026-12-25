@@ -9,6 +9,8 @@ pub enum RoomAsk {
   Read(Int64)
   /// What it says, and its `status_said` for its own person: "" for none, but never for both.
   Send(Int64, String, String)
+  /// Its own person wrote in the agent's session: said before a `Read` or `Send` of a room without a task.
+  OwnerSpoke
   /// The agent's turn is over: what it read is its own from now on.
   TurnOver
   /// A wake with these words was let go of before the agent took it: the room stopped. It is said again as it goes on.

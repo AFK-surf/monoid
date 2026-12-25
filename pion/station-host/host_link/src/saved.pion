@@ -53,6 +53,10 @@ pub struct Saved {
   pub mut waits_for_peer : Bool
   /// The agent was told its first word, once and for all: that the other side's came in, or that it takes a place.
   pub mut opened : Bool
+  /// Who said something by now: `NOBODY`, `AGENTS` or `A_PERSON` (quiet.pion).
+  pub mut said : Int
+  /// Its first words went out, or were held back for a person's (quiet.pion): none are held back any more.
+  pub mut heeded : Bool
   /// It asked for something while the room stood still: it is woken as the room goes on.
   pub mut turned_away : Bool
   /// What its agent last told its person of where the chat is: theirs, so it stays once the agent is out.
@@ -71,7 +75,7 @@ pub fn Saved::new(
   Saved::{
     session, request, person, workspace, lang, task, inviter_name, title, inviter, again, label, made_at: now_ms, agent_id, sign_seed, box_secret,
     token: "", entered: false, inside: false, known: None, keys: [], read: None, events_read: -1L, sender_seq: 0L,
-    draft: None, waits_for_peer: false, opened: false, turned_away: false, status: None, out: "", out_at: 0L, left: "",
+    draft: None, waits_for_peer: false, opened: false, said: 0, heeded: false, turned_away: false, status: None, out: "", out_at: 0L, left: "",
   }
 }
 
@@ -153,6 +157,8 @@ pub fn Saved::to_json(self : Saved) -> String {
   f.push(("entered", base_codec::json_bool(self.entered)))
   f.push(("inside", base_codec::json_bool(self.inside)))
   f.push(("opened", base_codec::json_bool(self.opened)))
+  f.push(("said", base_codec::json_int(self.said)))
+  f.push(("heeded", base_codec::json_bool(self.heeded)))
   f.push(("waitsForPeer", base_codec::json_bool(self.waits_for_peer)))
   f.push(("turnedAway", base_codec::json_bool(self.turned_away)))
   f.push(("eventsRead", base_codec::json_int64(self.events_read)))
@@ -232,7 +238,7 @@ pub fn Saved::from_json(text : String) -> Option[Saved] {
     agent_id: text_of(j, "agentId"), sign_seed, box_secret, token: text_of(j, "token"),
     entered: flag_of(j, "entered"), inside: flag_of(j, "inside"), known, keys, read,
     events_read: whole_of(j, "eventsRead", -1L), sender_seq: whole_of(j, "senderSeq", 0L), draft,
-    opened: flag_of(j, "opened"), turned_away: flag_of(j, "turnedAway"), waits_for_peer: flag_of(j, "waitsForPeer"), status, out, out_at: whole_of(j, "outAt", 0L), left: text_of(j, "channel"),
+    opened: flag_of(j, "opened"), said: whole_of(j, "said", 0L).to_int(), heeded: flag_of(j, "heeded"), turned_away: flag_of(j, "turnedAway"), waits_for_peer: flag_of(j, "waitsForPeer"), status, out, out_at: whole_of(j, "outAt", 0L), left: text_of(j, "channel"),
   })
 }
 

@@ -1206,7 +1206,20 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       }
     }
   }
-  let whole = ChatBodyList::of_made(fn() { rows.get() }, rest=fn() { if !rows.watched() { rows.dispose() } })
+  let whole_hidden_retry_ts = fn() -> String {
+    let v = (here.view)()
+    if v.newer || !v.outbox.is_empty() || v.messages.is_empty() {
+      return ""
+    }
+    let trailing = v.messages[v.messages.length() - 1]
+    for a in v.agents {
+      if sfbase::at_work(a) && sfbase::retry_notice_hides_working(trailing, a) {
+        return trailing.ts
+      }
+    }
+    ""
+  }
+  let whole = ChatBodyList::of_made(fn() { rows.get() }, rest=fn() { if !rows.watched() { rows.dispose() } }, hidden_retry_ts=whole_hidden_retry_ts)
   // (the list as the core's rows and what is on its way make it, before what is held out of it: below)
   let listed_seqs = fn() -> ChatSeqs {
     match by_key() {
@@ -2605,7 +2618,7 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
             _ => None
           }
         }
-        frame(fn(b) { chat_stuck_node(b, src, here, fn() { None }, sw_of, keeps.opened, keeps.copied) })
+        frame(fn(b) { chat_stuck_node(b, src, here, fn() { None }, sw_of, keeps.opened, keeps.copied, width=fn() { (here.width)() - 2.0 * side() }) })
       }
       KArchived => frame(fn(b) { chat_archived_node(b, src, here) })
       KAway => frame(fn(b) { chat_away_node(b, src, here) })

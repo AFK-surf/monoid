@@ -21,7 +21,8 @@ import { extname, join } from "node:path";
 import type { Node } from "typescript";
 import { type Lang, lex } from "./lex.ts";
 
-export const SCOPE = /^(station\/test\/|test\/|e2e\/|pion\/(.+\/)?tests\/|client\/shell\/src\/tests\.rs$)/;
+export const SCOPE = /^(station\/test\/|test\/|e2e\/|pion\/(.+\/)?tests\/|pion\/.+_test\.pion$|client\/shell\/src\/tests\.rs$)/;
+export const PION_UNIT = /^pion\/.+_test\.pion$/;
 const SOURCE = /\.(ts|mts|cts|js|mjs|cjs|rs|pion|c)$/;
 const WAITS = new Set(["setTimeout", "setInterval", "usleep", "nanosleep", "waitFor", "until"]);
 const SLEEPS = new Set(["sleep", "sleep_ms", "sleep_us"]);
@@ -63,7 +64,10 @@ export function waits(text: string, file = "x.ts"): number {
   const toks = lex(text, lang);
   toks.forEach((t, k) => {
     if (t.kind !== "word" || toks[k + 1]?.text !== "(" || clocked(t.line)) return;
-    if (WAITS.has(t.text) || (SLEEPS.has(t.text) && toks[k - 1]?.text !== ".")) n++;
+    const prev = toks[k - 1]?.text;
+    const isFnDecl = prev === "fn" || (prev === ":" && toks[k - 2]?.text === ":" && toks[k - 4]?.text === "fn");
+    if (isFnDecl) return;
+    if (WAITS.has(t.text) || (SLEEPS.has(t.text) && prev !== ".")) n++;
   });
   return n;
 }
@@ -157,27 +161,83 @@ export function judge(
   return { off, lowered, raised };
 }
 
+export type RunFilter = {
+  withoutPionUnit: boolean;
+  onlyPionUnit: boolean;
+};
+
+export type CliOptions = RunFilter & {
+  write: boolean;
+  baseRef: string | undefined;
+};
+
+export function parseCliArgs(argv: readonly string[]): CliOptions {
+  let withoutPionUnit = false;
+  let onlyPionUnit = false;
+  let write = false;
+  let baseRef: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a === "--without-pion-unit") {
+      withoutPionUnit = true;
+    } else if (a === "--only-pion-unit") {
+      onlyPionUnit = true;
+    } else if (a === "--write") {
+      write = true;
+    } else if (a === "--base") {
+      const ref = argv[++i];
+      if (!ref) throw new Error("--base requires a git ref");
+      baseRef = ref;
+    } else {
+      throw new Error(`unknown argument: ${a}`);
+    }
+  }
+  if (withoutPionUnit && onlyPionUnit) {
+    throw new Error("--without-pion-unit and --only-pion-unit cannot be combined");
+  }
+  if (write && (withoutPionUnit || onlyPionUnit)) {
+    throw new Error("--write cannot be combined with --without-pion-unit or --only-pion-unit");
+  }
+  return { withoutPionUnit, onlyPionUnit, write, baseRef };
+}
+
+export function matchesFilter(file: string, filter: RunFilter): boolean {
+  if (filter.withoutPionUnit && PION_UNIT.test(file)) return false;
+  if (filter.onlyPionUnit && !PION_UNIT.test(file)) return false;
+  return true;
+}
+
 if (import.meta.main) {
+  let opts: CliOptions;
+  try {
+    opts = parseCliArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  }
   const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
   const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" }).split("\0").filter((f) => f !== "");
   const side = sideFiles(readFileSync(join(root, "scripts/side.sh"), "utf8"), tracked);
   const counts = new Map<string, number>();
   for (const f of tracked) {
-    if (!SCOPE.test(f) || !SOURCE.test(f) || side.has(f)) continue;
+    if (!SCOPE.test(f) || !SOURCE.test(f) || side.has(f) || !matchesFilter(f, opts)) continue;
     const n = waits(readFileSync(join(root, f), "utf8"), f);
     if (n > 0) counts.set(f, n);
   }
   const listFile = join(root, "scripts/test-sleeps.allow.json");
-  const allow = JSON.parse(readFileSync(listFile, "utf8")) as Record<string, number>;
-  const at = process.argv.indexOf("--base");
-  const baseRef = at >= 0 ? process.argv[at + 1] : undefined;
+  const fullAllow = JSON.parse(readFileSync(listFile, "utf8")) as Record<string, number>;
+  const allow: Record<string, number> = {};
+  for (const [k, v] of Object.entries(fullAllow)) {
+    if (matchesFilter(k, opts)) allow[k] = v;
+  }
+  const baseRef = opts.baseRef;
   let base: Map<string, number> | undefined;
   if (baseRef) {
     // The files in scope the change touched, each counted again as the base had it, by this counter.
     // Follow high-similarity renames (-M90%) to their pre-rename path; never map copies (C), which add waits.
     const diffOut = execFileSync("git", ["diff", "--name-status", "-M90%", "-z", baseRef, "--"], { cwd: root, encoding: "utf8" });
     const diffMap = parseDiffBaseMap(diffOut);
-    const touched = [...diffMap.keys()].filter((f) => f !== "" && SCOPE.test(f) && SOURCE.test(f) && !side.has(f));
+    const touched = [...diffMap.keys()].filter((f) => f !== "" && SCOPE.test(f) && SOURCE.test(f) && !side.has(f) && matchesFilter(f, opts));
     base = baseCounts(touched, (f) => {
       const basePath = diffMap.get(f) ?? f;
       try {
@@ -188,7 +248,7 @@ if (import.meta.main) {
     });
   }
   const { off, lowered, raised } = judge(counts, allow, base);
-  if (process.argv.includes("--write")) {
+  if (opts.write) {
     writeFileSync(listFile, `${JSON.stringify(lowered, null, 2)}\n`);
     const up = off.filter((o) => o.now > (o.allowed ?? 0));
     for (const o of up) console.log(`${o.file}: ${o.now} real waits, ${o.allowed ?? "none"} allowed: not raised`);

@@ -508,6 +508,22 @@ int main(void) {
   java_answers(J.host->handle, J.seq, "{}", NULL, NULL, -1);
   t = take_one(23);
   CHECK(t.kind == 0 && !strcmp(t.text, "{}"), "ask: %s", t.text);
+  // strict: CoreHost's own ask is, and whether it can is an op of its own
+  pion_core_secure_ask_strict(60, KEY("批准"));
+  CHECK(!strcmp(J.op, "secure.ask") && !strcmp(J.json, "{\"reason\":\"批准\"}"), "ask, strict: %s %s", J.op, J.json);
+  java_answers(J.host->handle, J.seq, NULL, "no_device_lock", NULL, -1);
+  t = take_one(60);
+  CHECK(t.kind == 2 && !strcmp(t.text, "no_device_lock"), "ask, strict, without a screen lock: %s", t.text);
+  pion_core_secure_strict_can(61);
+  CHECK(!strcmp(J.op, "secure.canAsk"), "strict can: %s", J.op);
+  java_answers(J.host->handle, J.seq, "{}", NULL, NULL, -1);
+  t = take_one(61);
+  CHECK(t.kind == 0 && !strcmp(t.text, "{}"), "strict can: %s", t.text);
+  pion_core_secure_get(62, KEY("box"), CS_USER_STRICT, KEY("批准"));
+  CHECK(!strcmp(J.json, "{\"key\":\"box\",\"user\":true,\"reason\":\"批准\"}"), "strict get's JSON: %s", J.json);
+  java_answers(J.host->handle, J.seq, NULL, "user_cancelled", NULL, -1);
+  t = take_one(62);
+  CHECK(t.kind == 2 && !strcmp(t.text, "user_cancelled"), "strict get cancelled: %s", t.text);
   // none: {none}, without bytes
   pion_core_secure_get(24, KEY("missing"), 0, KEY(""));
   java_answers(J.host->handle, J.seq, "{\"none\":true}", NULL, NULL, -1);

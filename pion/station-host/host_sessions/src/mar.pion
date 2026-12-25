@@ -136,7 +136,7 @@ fn MarLink::exchange(self : MarLink, t : WarmTurn, stop : host_runtime::CancelTo
     }
     match p.next()? {
       BridgeStderr(_) | BridgeNothing => ()
-      BridgeGone => return Err("MAR disconnected before the turn ended")
+      BridgeGone => return Err("MAR" + LOST_AT_WORK)
       BridgeLines(lines,taken) => {
         for i in 0..<lines.length() {
           let line = match lines[i] {

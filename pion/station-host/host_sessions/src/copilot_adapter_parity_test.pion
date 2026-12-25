@@ -112,6 +112,7 @@ test "parity(copilot): check_copilot_profile_with and copilot_models_with cover 
       if models_mode == "403" { return Ok((403, "")) }
       if models_mode == "503" { return Ok((503, "")) }
       if models_mode == "net" { return Err("connect failed: ETIMEDOUT") }
+      if models_mode == "net-login" { return Err("proxy http://lin:pass-word@proxy.example:1 refused") }
       return Ok((
         200,
         "{\"data\":[" +
@@ -138,7 +139,10 @@ test "parity(copilot): check_copilot_profile_with and copilot_models_with cover 
     ("Stillfail_Copilot_Token", "marker-sf"),
     ("SAFE_KEEP_VAR", "kept-value"),
   ]
-  let scrubbed_win = copilot_models_env(win_env, local_prof, dir, os_name="win32")
+  let win_set = copilot_models_env(local_prof, dir, os_name="win32")
+  let win_unset : Array[String] = []
+  host_upkeep::account_env_over(win_env, [], [], win_set, win_unset, scrubbed=copilot_models_scrubbed(), case_insensitive=true)
+  let scrubbed_win = host_upkeep::env_completed(win_env, win_set, win_unset, case_insensitive=true)
   debug_assert(station_drivers::env_get_ci(scrubbed_win, "GH_TOKEN").is_none(), "win32 models scrubbed Gh_Token")
   debug_assert(station_drivers::env_get_ci(scrubbed_win, "GITHUB_TOKEN").is_none(), "win32 models scrubbed Github_Token")
   debug_assert(station_drivers::env_get_ci(scrubbed_win, "COPILOT_GITHUB_TOKEN").is_none(), "win32 models scrubbed Copilot_Github_Token")
@@ -216,7 +220,7 @@ test "parity(copilot): check_copilot_profile_with and copilot_models_with cover 
       "",
     ))
   }
-  let chk1 = check_copilot_profile_with(1000L, words, dir, local_prof, None, "node", dir + "/copilot-bridge.mjs", Some(dir), Some("http://127.0.0.1:49999"), station_env, 5000L, None, Some(ok_runner), fake_http)
+  let chk1 = check_copilot_profile_with(w, 1000L, words, dir, local_prof, None, "node", dir + "/copilot-bridge.mjs", Some(dir), Some("http://127.0.0.1:49999"), station_env, 5000L, None, Some(ok_runner), fake_http)
   debug_assert(field(chk1, "state") == "ok", "local SDK check state=ok")
   let chk1_models = string_items(prop(chk1, "models"))
   debug_assert(chk1_models.length() == 2 && chk1_models[0] == "gemini-4-hydrogen" && chk1_models[1] == "gpt-5.4", "local SDK models filtered: " + chk1_models.join(","))
@@ -243,7 +247,7 @@ test "parity(copilot): check_copilot_profile_with and copilot_models_with cover 
       }
     }
   }
-  let chk2 = check_copilot_profile_with(2000L, words, dir, borrowed_prof, None, "node", dir + "/copilot-bridge.mjs", Some(dir), None, station_env, 5000L, Some(lend_fn), Some(trap_runner), fake_http)
+  let chk2 = check_copilot_profile_with(w, 2000L, words, dir, borrowed_prof, None, "node", dir + "/copilot-bridge.mjs", Some(dir), None, station_env, 5000L, Some(lend_fn), Some(trap_runner), fake_http)
   debug_assert(field(chk2, "state") == "ok", "borrowed /meta check state=ok")
   let chk2_models = string_items(prop(chk2, "models"))
   debug_assert(chk2_models.length() == 1 && chk2_models[0] == "gpt-5.4", "borrowed /meta returned gpt-5.4")
@@ -259,14 +263,14 @@ test "parity(copilot): check_copilot_profile_with and copilot_models_with cover 
 
   // 2b. Borrowed profile falls back in-memory to /models when /meta returns 404.
   meta_mode = "404"
-  let chk2b = check_copilot_profile_with(3000L, words, dir, borrowed_prof, None, "node", dir + "/copilot-bridge.mjs", Some(dir), None, station_env, 5000L, Some(lend_fn), Some(trap_runner), fake_http)
+  let chk2b = check_copilot_profile_with(w, 3000L, words, dir, borrowed_prof, None, "node", dir + "/copilot-bridge.mjs", Some(dir), None, station_env, 5000L, Some(lend_fn), Some(trap_runner), fake_http)
   debug_assert(field(chk2b, "state") == "ok" && string_items(prop(chk2b, "models")) == ["gemini-4-hydrogen"], "borrowed /meta 404 fell back to /models")
   debug_assert(borrowed_bridge_calls == 0, "borrowed fallback made 0 bridge spawns")
 
   // 2c. Borrowed profile 403 on /meta fails closed (state=login, preserves prior models, 0 /models fallback).
   meta_mode = "403"
   let calls_before_403 = http_calls
-  let chk2c = check_copilot_profile_with(4000L, words, dir, borrowed_prof, Some(["cached-model"]), "node", dir + "/copilot-bridge.mjs", Some(dir), None, station_env, 5000L, Some(lend_fn), Some(trap_runner), fake_http)
+  let chk2c = check_copilot_profile_with(w, 4000L, words, dir, borrowed_prof, Some(["cached-model"]), "node", dir + "/copilot-bridge.mjs", Some(dir), None, station_env, 5000L, Some(lend_fn), Some(trap_runner), fake_http)
   debug_assert(field(chk2c, "state") == "login", "borrowed 403 returns state=login")
   debug_assert(string_items(prop(chk2c, "models")) == ["cached-model"], "borrowed 403 preserves prior cached models")
   debug_assert(http_calls == calls_before_403 + 1, "borrowed /meta 403 did not fall back to /models")
@@ -280,7 +284,7 @@ test "parity(copilot): check_copilot_profile_with and copilot_models_with cover 
   let auth_runner = fn(_ne : String, _bp : String, _cwd : String, _env_p : Array[(String, String)], _sin : String, _tms : Int64) -> Result[(Int, String, String), String] {
     Ok((1, "{\"error\":\"Request models.list failed: {\\\"kind\\\":\\\"http\\\",\\\"status\\\" \\n : \\t 401}\"}\n", ""))
   }
-  let chk3 = check_copilot_profile_with(5000L, words, dir, local_prof, Some(["prev-m"]), "node", dir + "/copilot-bridge.mjs", Some(dir), Some("http://127.0.0.1:49999"), station_env, 5000L, None, Some(auth_runner), fake_http)
+  let chk3 = check_copilot_profile_with(w, 5000L, words, dir, local_prof, Some(["prev-m"]), "node", dir + "/copilot-bridge.mjs", Some(dir), Some("http://127.0.0.1:49999"), station_env, 5000L, None, Some(auth_runner), fake_http)
   debug_assert(field(chk3, "state") == "login" && string_items(prop(chk3, "models")) == ["prev-m"], "SDK 401 returns state=login preserving prior models")
   debug_assert(http_calls == calls_after_borrowed, "SDK 401 must not fall back to HTTP /models")
 
@@ -288,7 +292,7 @@ test "parity(copilot): check_copilot_profile_with and copilot_models_with cover 
   let crash_runner = fn(_ne : String, _bp : String, _cwd : String, _env_p : Array[(String, String)], _sin : String, _tms : Int64) -> Result[(Int, String, String), String] {
     Ok((1, "", "sdk crashed"))
   }
-  let chk4 = check_copilot_profile_with(6000L, words, dir, local_prof, None, "node", dir + "/copilot-bridge.mjs", Some(dir), Some("http://127.0.0.1:49999"), station_env, 5000L, None, Some(crash_runner), fake_http)
+  let chk4 = check_copilot_profile_with(w, 6000L, words, dir, local_prof, None, "node", dir + "/copilot-bridge.mjs", Some(dir), Some("http://127.0.0.1:49999"), station_env, 5000L, None, Some(crash_runner), fake_http)
   debug_assert(field(chk4, "state") == "ok" && string_items(prop(chk4, "models")) == ["gemini-4-hydrogen"], "broken SDK fell back to /models")
   debug_assert(!cp_has_temp_models_dir(run_dir), "temp home cleaned up after crash")
 
@@ -309,13 +313,13 @@ test "parity(copilot): check_copilot_profile_with and copilot_models_with cover 
 
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(_) => panic("Store::open failed") }
   let db = store.db
-  let saved_ok = check_copilot_profile_with(7000L, words, dir, local_prof, None, "node", "", None, Some("http://127.0.0.1:49999"), station_env, 5000L, None, None, fake_http)
+  let saved_ok = check_copilot_profile_with(w, 7000L, words, dir, local_prof, None, "node", "", None, Some("http://127.0.0.1:49999"), station_env, 5000L, None, None, fake_http)
   let _ = keep_profile_check_at(db, "cp-local", saved_ok, 7000L)
   let (prev1, _) = status_of(db, "cp-local")
   debug_assert(string_items(prop(prev1.unwrap_or(base_codec::json_null()), "models")) == ["gemini-4-hydrogen"], "initial 200 saved models")
 
   models_mode = "503"
-  let raw_503 = check_copilot_profile_with(7500L, words, dir, local_prof, None, "node", "", None, Some("http://127.0.0.1:49999"), station_env, 5000L, None, None, fake_http)
+  let raw_503 = check_copilot_profile_with(w, 7500L, words, dir, local_prof, None, "node", "", None, Some("http://127.0.0.1:49999"), station_env, 5000L, None, None, fake_http)
   let kept_503 = keep_profile_check_at(db, "cp-local", raw_503, 7500L)
   debug_assert(field(kept_503, "state") == "failed" && field(kept_503, "reason") == "transient", "503 returns failed/transient")
   debug_assert(field(kept_503, "detail").contains("503"), "503 detail keeps error")
@@ -323,15 +327,20 @@ test "parity(copilot): check_copilot_profile_with and copilot_models_with cover 
   debug_assert(retryable_profile_check(kept_503), "503 check is retryable")
 
   models_mode = "net"
-  let raw_net = check_copilot_profile_with(7800L, words, dir, local_prof, None, "node", "", None, Some("http://127.0.0.1:49999"), station_env, 5000L, None, None, fake_http)
+  let raw_net = check_copilot_profile_with(w, 7800L, words, dir, local_prof, None, "node", "", None, Some("http://127.0.0.1:49999"), station_env, 5000L, None, None, fake_http)
   let kept_net = keep_profile_check_at(db, "cp-local", raw_net, 7800L)
   debug_assert(field(kept_net, "state") == "failed" && field(kept_net, "reason") == "transient", "network failure returns failed/transient")
   debug_assert(field(kept_net, "detail").contains("ETIMEDOUT"), "network detail keeps error")
   debug_assert(string_items(prop(kept_net, "models")) == ["gemini-4-hydrogen"], "network failure preserved prior models")
   debug_assert(retryable_profile_check(kept_net), "network check is retryable")
 
+  // (a proxy's address in the error never brings its login to the words people read)
+  models_mode = "net-login"
+  let raw_login = check_copilot_profile_with(w, 7900L, words, dir, local_prof, None, "node", "", None, Some("http://127.0.0.1:49999"), station_env, 5000L, None, None, fake_http)
+  debug_assert(field(raw_login, "detail").contains("@proxy.example:1") && !field(raw_login, "detail").contains("lin:pass-word"), "a proxy's login said: " + field(raw_login, "detail"))
+
   models_mode = "403"
-  let raw_403 = check_copilot_profile_with(8000L, words, dir, local_prof, None, "node", "", None, Some("http://127.0.0.1:49999"), station_env, 5000L, None, None, fake_http)
+  let raw_403 = check_copilot_profile_with(w, 8000L, words, dir, local_prof, None, "node", "", None, Some("http://127.0.0.1:49999"), station_env, 5000L, None, None, fake_http)
   let kept_403 = keep_profile_check_at(db, "cp-local", raw_403, 8000L)
   debug_assert(string_items(prop(kept_403, "models")) == ["gemini-4-hydrogen"], "keep_profile_check_at returned preserved models on 403")
   let (prev2, _) = status_of(db, "cp-local")
@@ -340,7 +349,7 @@ test "parity(copilot): check_copilot_profile_with and copilot_models_with cover 
   debug_assert(!retryable_profile_check(p2j), "403 login check is not auto-retried")
 
   models_mode = "empty"
-  let raw_empty = check_copilot_profile_with(9000L, words, dir, local_prof, None, "node", "", None, Some("http://127.0.0.1:49999"), station_env, 5000L, None, None, fake_http)
+  let raw_empty = check_copilot_profile_with(w, 9000L, words, dir, local_prof, None, "node", "", None, Some("http://127.0.0.1:49999"), station_env, 5000L, None, None, fake_http)
   let _ = keep_profile_check_at(db, "cp-local", raw_empty, 9000L)
   let (prev3, _) = status_of(db, "cp-local")
   let p3j = prev3.unwrap_or(base_codec::json_null())

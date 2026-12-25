@@ -56,12 +56,18 @@ fn S3Backup::start(w : World, loose : Scope, data : String, exports : host_runti
 }
 
 /// The connections' round trips (mesh/peer.ts `rtts`), never how long a request took: a busy station answers late with
-/// nothing queued at this machine's uplink.
+/// nothing queued at this machine's uplink. Connections direct to the local network are left out: they never cross the
+/// uplink, and enough of them would hide a queue there from the pace's median.
 fn S3Backup::sample_rtts(self : S3Backup) -> Array[station_replica::RttSample] {
   let out : Array[station_replica::RttSample] = []
   match self.plane {
     Some(p) => {
-      for pair in p.live_peer_rtts() { out.push(station_replica::RttSample::{ key: pair.0, ms: pair.1 }) }
+      for pair in p.live_peer_rtts() {
+        let at = pair.0.index_of(" ")
+        let path = if at >= 0 { pair.0.slice(at + 1, pair.0.length()) } else { "" }
+        if host_mesh::is_lan_rtt_path(path) { continue }
+        out.push(station_replica::RttSample::{ key: pair.0, ms: pair.1 })
+      }
     }
     None => ()
   }
@@ -371,7 +377,8 @@ fn left_there(real : String, target : station_replica::NormalizedS3Target, all :
   let held = delete_target_scope(target)
   let takers = takers_at(all, held)
   for ws in station_store::cloud_pinned_ws(db, held).unwrap_or([]) {
-    if takers.contains(ws) || station_store::cloud_owed_there(db, target.id, held, ws).unwrap_or(true) { continue }
+    // (what `ws` does not read there is refused it: never its to let go)
+    if !station_replica::reads_ws(target, ws) || takers.contains(ws) || station_store::cloud_owed_there(db, target.id, held, ws).unwrap_or(true) { continue }
     out.push((ws, station_store::retire_old_gens_needed(db, ws, target.id).unwrap_or(0L)))
   }
   db.close()

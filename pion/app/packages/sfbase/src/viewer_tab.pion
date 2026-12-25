@@ -962,7 +962,7 @@ fn tab_keys_node(r : view::View, src : Source, vw : Viewer, ink : () -> sf::View
   slot(tab_keys_drop_download, fn() { (gives || !vw.upgrading()) && !vw.coming() }, fn() {
     Some(sf::menu_item_of(sf::t("web-main.preview.download"), fn() { vw.save_now() }, icon="download", disabled=!signals::untracked(saving)),)
   }, fn(x) {
-    sf::tool_node(x, fn() { sf::ToolSaid::{ icon: "download", label: sf::t("web-main.preview.download"), on: false, disabled: !saving() } }, ink, corner, fn() { vw.save_now() }, tip=tips, progress=fn() { if downloading(dl()) { Some(settings::number(dl(), "progress")) } else { Option::None } }, loc="src/sfbase/viewer_tab.pion@stillfail")
+    sf::tool_node(x, fn() { sf::ToolSaid::{ icon: "download", label: sf::t("web-main.preview.download"), on: false, disabled: !saving() } }, ink, corner, fn() { vw.save_now() }, tip=tips, progress=fn() { match dl() { Some(d) if d.active => Some(d.progress); _ => Option::None } }, loc="src/sfbase/viewer_tab.pion@stillfail")
     |> ignore
   })
   // what left it, in its ⋯ at its end (there only while something did)

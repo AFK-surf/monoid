@@ -1,0 +1,434 @@
+// What this device keeps of a person going on in monoid with the account they have in still.fail: still.fail's side in
+// `handover/give`, monoid's in `handover/take`, each one document of the device (a sign-out deletes the account's
+// database). Every change is made of the document as last written, one at a time, each written before the next, so a
+// change made behind a person's press never puts back what the press replaced. One that cannot be read, or is not of
+// the shape written, is never taken as none: nothing is written over it and nothing of it goes on.
+//
+// The gate (`ClientCore.handover_sync_blocked`): an account signed in by the take, its lock's root not written down
+// yet, links no station, reads no lock and begins none.
+
+import "base_codec"
+import "effect"
+import "sync"
+
+let HANDOVER_GIVE_KEY : String = "handover/give"
+let HANDOVER_TAKE_KEY : String = "handover/take"
+/// The secret half of the sign-in monoid asks for, in the secure store, read with nobody asked.
+let HANDOVER_VERIFIER_KEY : String = "handover-verifier"
+
+/// An approval of still.fail's nothing comes of any more, to be given up at the cloud.
+struct HandoverOld {
+  login : String
+  challenge : String
+  sub : String
+  session : String
+  at : Int64
+}
+
+/// still.fail's side. `step`: "intent", "bound", "approving", "approved" (till `until`), "signed", "revoking", "done"
+/// (with its `answer`), "moved" (monoid said it is in the person's lock); "" where there is no intent.
+struct HandoverGive {
+  intent : Option[sync::HandoverIntent]
+  session : String
+  request : Option[(sync::HandoverRequest, sync::HandoverSigs)]
+  step : String
+  until : Int64
+  answer : Option[sync::HandoverAnswer]
+  olds : Array[HandoverOld]
+}
+
+/// monoid's side. `step`: "asked", "answered", "signed_in" (`sub`, `session` and, where told, `root`, written before
+/// the account is), "joined"; "" where there is none. `refused`: the intents not to be offered again.
+struct HandoverTake {
+  intent : Option[sync::HandoverIntent]
+  request : Option[(sync::HandoverRequest, sync::HandoverSigs)]
+  step : String
+  answer : Option[sync::HandoverAnswer]
+  sub : String
+  session : String
+  refused : Array[String]
+}
+
+enum HandoverRead {
+  Reading
+  Known
+  Failed(String)
+}
+
+struct HandoverKept[T] {
+  key : String
+  of : (base_codec::Json) -> Option[T]
+  say : (T) -> base_codec::Json
+  mut now : T
+  mut state : HandoverRead
+  mut writing : Bool
+  edits : Array[((T) -> Option[T], (Bool) -> Unit)]
+  waiting : Array[(Option[String]) -> Unit]
+}
+
+/// A request of monoid's being done, and the calls that wait for it.
+struct HandoverGoing {
+  digest : String
+  asked : Array[(RuntimeSession, Int64)]
+}
+
+struct HandoverDevice {
+  give : HandoverKept[HandoverGive]
+  take : HandoverKept[HandoverTake]
+  mut going : Option[HandoverGoing]
+  giving_up : Map[String, Bool]
+  /// The intent monoid read of still.fail this run, looked at and fit.
+  mut offered : Option[sync::HandoverIntent]
+  mut making : Bool
+  mut joining : Bool
+  /// Why monoid's side stopped, for the page: "refused", "fallback", "login", "join", "read"; "" where it did not.
+  mut said : String
+}
+
+fn handover_give_none() -> HandoverGive { HandoverGive::{ intent: None, session: "", request: None, step: "", until: 0L, answer: None, olds: [] } }
+
+fn handover_take_none() -> HandoverTake { HandoverTake::{ intent: None, request: None, step: "", answer: None, sub: "", session: "", refused: [] } }
+
+fn HandoverDevice::new() -> HandoverDevice {
+  HandoverDevice::{
+    give: HandoverKept::{ key: HANDOVER_GIVE_KEY, of: handover_give_of, say: handover_give_json, now: handover_give_none(), state: HandoverRead::Known, writing: false, edits: [], waiting: [] },
+    take: HandoverKept::{ key: HANDOVER_TAKE_KEY, of: handover_take_of, say: handover_take_json, now: handover_take_none(), state: HandoverRead::Known, writing: false, edits: [], waiting: [] },
+    going: None,
+    giving_up: Map::new(),
+    offered: None,
+    making: false,
+    joining: false,
+    said: "",
+  }
+}
+
+// ── the forms kept ──
+
+fn hs_text(j : base_codec::Json, key : String) -> Option[String] {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+fn hs_secs(j : base_codec::Json, key : String) -> Option[Int64] {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+    _ => None
+  }
+}
+
+/// A part kept: Some(None) where none is, None where it is there and does not read.
+fn hs_part[T](j : base_codec::Json, key : String, of : (base_codec::Json) -> Option[T]) -> Option[Option[T]] {
+  match base_codec::json_get(j, key) {
+    None => Some(None)
+    Some(v) => match of(v) {
+      Some(x) => Some(Some(x))
+      None => None
+    }
+  }
+}
+
+fn hs_put_parts(fs : Array[(String, base_codec::Json)], intent : Option[sync::HandoverIntent], request : Option[(sync::HandoverRequest, sync::HandoverSigs)], answer : Option[sync::HandoverAnswer]) -> Unit {
+  match intent { Some(i) => fs.push(("intent", i.to_json())); None => () }
+  match request { Some((r, sigs)) => fs.push(("request", r.to_json(sigs))); None => () }
+  match answer { Some(a) => fs.push(("answer", a.to_json())); None => () }
+}
+
+fn handover_give_json(d : HandoverGive) -> base_codec::Json {
+  let olds : Array[base_codec::Json] = []
+  for o in d.olds {
+    olds.push(base_codec::json_obj([
+      ("login", base_codec::json_str(o.login)),
+      ("challenge", base_codec::json_str(o.challenge)),
+      ("sub", base_codec::json_str(o.sub)),
+      ("session", base_codec::json_str(o.session)),
+      ("at", base_codec::json_int64(o.at)),
+    ]))
+  }
+  let fs : Array[(String, base_codec::Json)] = [
+    ("v", base_codec::json_int(1)),
+    ("step", base_codec::json_str(d.step)),
+    ("session", base_codec::json_str(d.session)),
+    ("until", base_codec::json_int64(d.until)),
+    ("revokes", base_codec::json_arr(olds)),
+  ]
+  hs_put_parts(fs, d.intent, d.request, d.answer)
+  base_codec::json_obj(fs)
+}
+
+fn handover_give_of(j : base_codec::Json) -> Option[HandoverGive] {
+  let (step, session, until) = match (hs_secs(j, "v"), hs_text(j, "step"), hs_text(j, "session"), hs_secs(j, "until")) {
+    (Some(1L), Some(a), Some(b), Some(c)) => (a, b, c)
+    _ => return None
+  }
+  let (intent, request, answer) = match (hs_part(j, "intent", sync::handover_intent_of), hs_part(j, "request", sync::handover_request_of), hs_part(j, "answer", sync::handover_answer_of)) {
+    (Some(a), Some(b), Some(c)) => (a, b, c)
+    _ => return None
+  }
+  let whole = match step {
+    "" => intent.is_none()
+    "intent" => intent.is_some()
+    "bound" | "approving" | "approved" | "signed" | "revoking" => intent.is_some() && request.is_some()
+    "done" | "moved" => intent.is_some() && request.is_some() && answer.is_some()
+    _ => false
+  }
+  if !whole {
+    return None
+  }
+  let olds : Array[HandoverOld] = []
+  match base_codec::json_get(j, "revokes") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        match (hs_text(x, "login"), hs_text(x, "challenge"), hs_text(x, "sub"), hs_text(x, "session"), hs_secs(x, "at")) {
+          (Some(login), Some(challenge), Some(sub), Some(session), Some(at)) => olds.push(HandoverOld::{ login, challenge, sub, session, at })
+          _ => return None
+        }
+      }
+    }
+    _ => return None
+  }
+  Some(HandoverGive::{ intent, session, request, step, until, answer, olds })
+}
+
+fn handover_take_json(d : HandoverTake) -> base_codec::Json {
+  let refused : Array[base_codec::Json] = []
+  for n in d.refused { refused.push(base_codec::json_str(n)) }
+  let fs : Array[(String, base_codec::Json)] = [
+    ("v", base_codec::json_int(1)),
+    ("step", base_codec::json_str(d.step)),
+    ("sub", base_codec::json_str(d.sub)),
+    ("session", base_codec::json_str(d.session)),
+    ("refused", base_codec::json_arr(refused)),
+  ]
+  hs_put_parts(fs, d.intent, d.request, d.answer)
+  base_codec::json_obj(fs)
+}
+
+fn handover_take_of(j : base_codec::Json) -> Option[HandoverTake] {
+  let (step, sub, session) = match (hs_secs(j, "v"), hs_text(j, "step"), hs_text(j, "sub"), hs_text(j, "session")) {
+    (Some(1L), Some(a), Some(b), Some(c)) => (a, b, c)
+    _ => return None
+  }
+  let (intent, request, answer) = match (hs_part(j, "intent", sync::handover_intent_of), hs_part(j, "request", sync::handover_request_of), hs_part(j, "answer", sync::handover_answer_of)) {
+    (Some(a), Some(b), Some(c)) => (a, b, c)
+    _ => return None
+  }
+  let asked = intent.is_some() && request.is_some()
+  let whole = match step {
+    "" => true
+    "asked" => asked
+    "answered" => asked && answer.is_some()
+    "signed_in" | "joined" => asked && answer.is_some() && sub != "" && session != ""
+    _ => false
+  }
+  if !whole {
+    return None
+  }
+  let refused : Array[String] = []
+  match base_codec::json_get(j, "refused") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        match x { base_codec::Json::Str(s) => refused.push(s); _ => return None }
+      }
+    }
+    _ => return None
+  }
+  Some(HandoverTake::{ intent, request, step, answer, sub, session, refused })
+}
+
+// ── read and written ──
+
+/// What was read of it, those who waited told (None: it is known).
+fn HandoverKept::got[T](self : HandoverKept[T], read : sync::HostStorageRead) -> Unit {
+  let why = match read {
+    sync::HostStorageRead::Absent => None
+    sync::HostStorageRead::Found(j) => match (self.of)(j) {
+      Some(d) => {
+        self.now = d
+        None
+      }
+      None => Some(self.key + ": not of the shape kept")
+    }
+    sync::HostStorageRead::ReadError(e) => Some(e)
+  }
+  self.state = match why {
+    None => HandoverRead::Known
+    Some(e) => {
+      log_runtime_warn("handover: " + e)
+      HandoverRead::Failed(e)
+    }
+  }
+  let waiting : Array[(Option[String]) -> Unit] = []
+  for w in self.waiting { waiting.push(w) }
+  self.waiting.clear()
+  for w in waiting { w(why) }
+}
+
+fn HandoverKept::read[T](self : HandoverKept[T], sess : RuntimeSession) -> Unit {
+  self.state = HandoverRead::Reading
+  let _ = sess.sh.rt.fork_quiet_named("handover:read", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    read_storage_json_state_k(sess.sh, self.key, fn(got : sync::HostStorageRead) -> Unit {
+      self.got(got)
+      done(effect::Exit::Succeeded(()))
+    })
+  })
+}
+
+fn HandoverKept::known[T](self : HandoverKept[T]) -> Bool {
+  match self.state { HandoverRead::Known => true; _ => false }
+}
+
+/// `k` once it is known (None), one that failed read again first; or with why it is not.
+fn HandoverKept::known_k[T](self : HandoverKept[T], sess : RuntimeSession, k : (Option[String]) -> Unit) -> Unit {
+  match self.state {
+    HandoverRead::Known => k(None)
+    HandoverRead::Reading => self.waiting.push(k)
+    HandoverRead::Failed(_) => {
+      self.waiting.push(k)
+      self.read(sess)
+    }
+  }
+}
+
+/// `change` made of it as it is written now (None: it does not apply), `k` told whether that was made and written.
+fn HandoverKept::edit_k[T](self : HandoverKept[T], sess : RuntimeSession, change : (T) -> Option[T], k : (Bool) -> Unit) -> Unit {
+  if !self.known() {
+    k(false)
+    return
+  }
+  self.edits.push((change, k))
+  self.write_next(sess)
+}
+
+fn HandoverKept::write_next[T](self : HandoverKept[T], sess : RuntimeSession) -> Unit {
+  if self.writing || self.edits.length() == 0 {
+    return
+  }
+  let (change, k) = self.edits.remove(0)
+  let next = match change(self.now) {
+    Some(d) => d
+    None => {
+      k(false)
+      self.write_next(sess)
+      return
+    }
+  }
+  self.writing = true
+  sess.device_writes.queue_k(sess.sh, self.key, (self.say)(next), fn(r : Result[Unit, String]) -> Unit {
+    self.writing = false
+    match r {
+      Ok(_) => self.now = next
+      Err(e) => log_runtime_warn("handover: " + self.key + " not written: " + e)
+    }
+    handover_told(sess)
+    k(r.is_ok())
+    self.write_next(sess)
+  })
+}
+
+fn handover_told(sess : RuntimeSession) -> Unit { emit_topic_refresh(slot_dev(sess), "handover") }
+
+fn handover_now_secs() -> Int64 { pion_core_wall_now_ms() / 1000L }
+
+// ── the gate ──
+
+/// Whether account `sub`, in its session here, is one whose lock's root is still to be written down: not known while
+/// what is kept is not read.
+fn handover_shut(dev : RuntimeSession, sub : String, session : String) -> Bool {
+  if sub == "" || sub == LOCAL_SUB {
+    return false
+  }
+  let take = dev.handover.take
+  !take.known() || (take.now.step == "signed_in" && take.now.sub == sub && take.now.session == session)
+}
+
+/// The same as the runtime starts, of its first read.
+fn handover_boot_shut(reads : BootReads, sub : String, session : String) -> Bool {
+  if sub == "" || sub == LOCAL_SUB {
+    return false
+  }
+  match reads.device_docs.get(HANDOVER_TAKE_KEY) {
+    Some(sync::HostStorageRead::Absent) => false
+    Some(sync::HostStorageRead::Found(j)) => match handover_take_of(j) {
+      Some(d) => d.step == "signed_in" && d.sub == sub && d.session == session
+      None => true
+    }
+    _ => true
+  }
+}
+
+/// What the device keeps of both sides taken up as the session is made: the take's read is one of the first reads.
+fn wire_handover(sess : RuntimeSession, reads : BootReads) -> Unit {
+  let take = sess.handover.take
+  match reads.device_docs.get(HANDOVER_TAKE_KEY) {
+    Some(got) => {
+      take.got(got)
+      handover_take_known(sess)
+    }
+    None => {
+      take.state = HandoverRead::Reading
+      reads.handover_late = Some(fn(got : sync::HostStorageRead) -> Unit {
+        take.got(got)
+        handover_take_known(slot_dev(sess))
+        let _ = drain_and_emit(slot_dev(sess))
+      })
+    }
+  }
+  sess.handover.give.waiting.push(fn(_ : Option[String]) -> Unit { handover_give_known(slot_dev(sess)) })
+  sess.handover.give.read(sess)
+}
+
+/// The one way the gate opens: what waited behind it begun, once, as a start would have. An app still taking pushes
+/// alone begins it as it is opened (`promote_from_push_only`).
+fn open_handover_gate(sess : RuntimeSession) -> Unit {
+  if !sess.core.handover_sync_blocked {
+    return
+  }
+  sess.core.handover_sync_blocked = false
+  handover_told(sess)
+  if sess.stopped || sess.core.push_only {
+    return
+  }
+  let sub = slot_sub(sess)
+  match sess.cloud {
+    Some(cs) if sub != "" && cs.token() != "" && !cs.is_events_ws_running() =>
+    cs.start_events_ws(fn(ev : sync::CloudEvent) -> Unit { runtime_cloud_event(sess, sub, ev) }, on_reconnect=Some(fn() -> Unit { runtime_cloud_opened(sess) }))
+    _ => ()
+  }
+  reattach_desired_mesh_stations(sess)
+  if is_primary_slot(sess) {
+    start_foreground_sync(sess)
+  } else {
+    let _ = reconcile_station_autodial(sess)
+    sess.core.personal_read_soon(None)
+  }
+  if sess.live_sync_enabled || sess.autodialed.length() > 0 || (sess.desired_live_sync && (sess.mesh_transports.length() > 0 || is_loopback_http_url(sess.origin))) {
+    sess.desired_live_sync = true
+    sess.live_sync_enabled = true
+    sess.core.start()
+  }
+}
+
+/// The accounts signed in here moved (`before`: those there were): what is kept of a session that ended goes with it.
+fn handover_accounts_moved(dev : RuntimeSession, before : Array[String]) -> Unit {
+  let ended = fn(sub : String, session : String) -> Bool { before.contains(sub) && session_now(dev, sub) != Some(session) }
+  let give = dev.handover.give
+  // (none there before: the accounts of a start that could not read them, read at last)
+  let gone = fn(d : HandoverGive) -> Bool { match d.intent { Some(i) => !dev.startup_sync_pending && session_now(dev, i.sub) != Some(d.session); None => false } }
+  if gone(give.now) {
+    give.edit_k(dev, fn(d) { if gone(d) { Some(HandoverGive::{ ..handover_give_none(), olds: d.olds }) } else { None } }, fn(_ : Bool) -> Unit {})
+  }
+  let take = dev.handover.take
+  // (signed in another way meanwhile: what was asked for is not wanted)
+  let over = fn(d : HandoverTake) -> Bool {
+    match d.step {
+      "signed_in" | "joined" => ended(d.sub, d.session)
+      "asked" | "answered" => real_accounts(dev) > 0
+      _ => false
+    }
+  }
+  if over(take.now) {
+    handover_take_drop(dev, fn(d) { over(d) })
+  }
+}

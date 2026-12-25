@@ -199,6 +199,7 @@ pub struct TypedQuota {
   pub checked_at : Int64
   pub seen_at : Option[Int64]
   pub time : Option[ImmArray[TypedStampEntry]]
+  pub last : Option[TypedQuotaLast]
 }
 
 #derive(Eq)
@@ -825,6 +826,7 @@ fn tp_quota_of(v : Option[base_codec::Json]) -> Option[TypedQuota] {
     checked_at: tc_i64(v, "checkedAt"),
     seen_at: tc_opt_i64(v, "seenAt"),
     time: tp_opt_stamps(v, "time"),
+    last: tp_quota_last_of(bfield(v, "last")),
   })
 }
 

@@ -158,8 +158,9 @@ fn ChatBodyList::has(self : ChatBodyList, k : String) -> Bool {
 
 ///|
 /// The list of rows chat_body_rows made, as `made` gives them as they change (each read of a row reads all of them).
-fn ChatBodyList::of_made(made : () -> ChatBodyRows, rest? : () -> Unit) -> ChatBodyList {
+fn ChatBodyList::of_made(made : () -> ChatBodyRows, rest? : () -> Unit, hidden_retry_ts? : () -> String) -> ChatBodyList {
   let rest = match rest { Some(v) => v, None => fn() { } }
+  let hidden_retry_ts = match hidden_retry_ts { Some(v) => v, None => fn() { "" } }
 
   let (keys_index, clear_index) = chat_keys_index_cache()
   let seqs = ChatSeqs::new(fn() { made() |> ignore }, fn(k) {
@@ -193,7 +194,7 @@ fn ChatBodyList::of_made(made : () -> ChatBodyRows, rest? : () -> Unit) -> ChatB
       made() |> ignore
       0
     },
-    hidden_retry_ts: fn() { "" },
+    hidden_retry_ts: hidden_retry_ts,
     rest_unwatched: fn() {
       seqs.clear()
       clear_index()

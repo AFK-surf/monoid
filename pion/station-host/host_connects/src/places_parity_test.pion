@@ -277,7 +277,7 @@ test "parity(places): grant refusal wording/window dedup and file staging via He
   let deny_res = p_file.file(locked_dir + "/secret.txt", into, PlaceAsker::agent(), 1024L)
   let _ = station_sys::chmod(locked_dir, 493)
   match deny_res {
-    Err(e) => debug_assert(e.reason == "denied", "unreadable parent fails closed with denied, got: " + e.reason)
+    Err(e) => debug_assert(e.reason == "denied" && e.message.starts_with("The station can't read " + locked_dir), "unreadable parent fails closed with denied, got: " + e.reason + " " + e.message)
     Ok(p) => panic("unreadable parent must NOT fall through to Ok(" + p + ")")
   }
 

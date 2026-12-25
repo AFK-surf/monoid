@@ -57,9 +57,11 @@ export class Pace {
     return this.#d.rate() > 0;
   }
 
-  /// How long each connection's round trip is over its base now, the most of them (null: none told).
+  /// How long each connection's round trip is over its base now, the lower median of them (null: none told): one far
+  /// peer or relay whose own path queues does not hold this machine's uplink at the floor, while a queue at that uplink,
+  /// showing on most connections, still does.
   delay(now: number): number | null {
-    let most: number | null = null;
+    const delays: number[] = [];
     const half = Math.floor(now / (BASE_MS / 2));
     for (const { key, ms } of this.#d.rtts?.() ?? []) {
       if (!(ms > 0) || !Number.isFinite(ms)) continue;
@@ -70,12 +72,13 @@ export class Pace {
         b.half = half;
         b.least = ms;
       } else b.least = Math.min(b.least, ms);
-      const over = ms - Math.min(b.least, b.before);
-      most = most === null ? over : Math.max(most, over);
+      delays.push(ms - Math.min(b.least, b.before));
     }
     // (a connection gone a while: its base with it; one that comes again soon keeps it, not learnt anew on a full line)
     for (const [key, b] of this.#bases) if (b.half < half - 1) this.#bases.delete(key);
-    return most;
+    if (delays.length === 0) return null;
+    delays.sort((a, b) => a - b);
+    return delays[(delays.length - 1) >> 1]!;
   }
 
   /// Bytes a second it goes at now, under `ceiling`: down by DOWN each ADJUST_MS the delay is past TARGET_MS, up by a

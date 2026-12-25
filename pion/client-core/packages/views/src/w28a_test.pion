@@ -3,7 +3,7 @@
 // 2. `SafeModeView` `lock_corrupt` non-degrading locked state & recovery actions (zero 「个人锁」 leakage)
 // 3. `LoginFlowMachine::complete_oauth_query` (`?` stripping, `%XX`/`+`, error_description, CSRF state, no verifier leak)
 // 4. `project_chat_by_params` (`{station, session, compact}` + multi-hop `moved` + cycle detection)
-// 5. `project_status`, `project_lock_prompts`, `project_notices`, `project_notify`, `project_doing`
+// 5. `project_status`, `project_lock_prompts`, `project_notices`, `project_notify`
 
 import "base_codec"
 import "effect"

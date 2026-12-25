@@ -80,8 +80,7 @@ test "no downgrade is written while a runner that left no file, and whose end wa
     let runner = s.unended(w)
     match link {
       Some(l) if before == "left" => {
-        l.leave(w)
-        rs_wait("its socket is let go", fn() -> Bool { hu_runner_held(l.pid) == 0 })
+        rs_leave(w, l)
         owner.keep_left(s.id, 0L)
       }
       // (as its thread, told to stop, ends it over its socket)
@@ -133,4 +132,25 @@ test "a runner that left no file and went by itself is seen to be over by the sw
   }
   debug_assert(wrong == [], wrong.join("; "))
   s.end()
+}
+
+test "an agent's group is over once nothing runs in it, reaped or not" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let child = match proc::child_spawn(w, ["/bin/sh", "-c", "sleep 300 & echo x; exec sleep 300"], proc::SpawnOptions::{ ..proc::spawn_options(), new_process_group: true }) { Ok(c) => c; Err(e) => panic(e.to_string()) }
+  let pid = proc::child_pid(child)
+  debug_assert(proc::child_read_stdout_timeout(w, child, 1, 10000) is Ok(Data(_)), "both run")
+  let before = host_upkeep::runner_group_over(pid, 0)
+  // (its leader alone gone: what it left beside itself runs on)
+  let _ = station_sys::proc_kill(pid, station_sys::SIG_KILL, false)
+  rs_wait("its leader is over", fn() -> Bool { !rs_lives(pid) })
+  let beside = host_upkeep::runner_group_over(pid, 0)
+  let _ = station_sys::proc_kill(pid, station_sys::SIG_KILL, true)
+  let over = host_upkeep::runner_group_over(pid, 10000)
+  let unreaped = station_sys::proc_kill(pid, station_sys::SIG_PROBE, false) == 0
+  let _ = proc::child_wait(w, child)
+  proc::child_close(w, child)
+  debug_assert(!before, "both run")
+  debug_assert(!beside, "one runs beside the leader that is over")
+  debug_assert(over && unreaped, "over, though its leader was not reaped")
 }

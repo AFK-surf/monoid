@@ -259,7 +259,7 @@ test "opened summary: switching chats reuses a split summary through both entry 
   om_must(first == second, "same summary after switching")
   fsb_say("summary switch whole-page SQL=" + (sh.ran.length() - start).to_string())
   for i in start..<sh.ran.length() {
-    for word in ["chat_opened", "moved", "chat_counts", "INDEXED BY chat_listed", "INDEXED BY chat_named_id", "INDEXED BY chat_session", "c.state IS NULL AND c.made"] {
+    for word in ["chat_opened", "moved", "chat_counts", "INDEXED BY chat_listed_id", "INDEXED BY chat_named_id", "INDEXED BY chat_session", "c.state IS NULL AND c.made"] {
       om_must(!sh.ran[i].contains(word), "switch SQL " + sh.ran[i])
     }
   }
@@ -302,7 +302,7 @@ test "opened summary: SSE patches single targets including changed aliases" {
     let _ = pcb_ok(c.db.flush_soon())
     let start = sh.ran.length()
     let got = summary_read(c, parent)
-    for word in ["chat_opened", "FROM moved", "INDEXED BY chat_listed"] {
+    for word in ["chat_opened", "FROM moved", "INDEXED BY chat_listed_id"] {
       om_must(co_ran(sh, start, word) == 0, "SSE " + change.1 + " reread " + word)
     }
     let wanted = if change.3 { "" } else if change.1 == "elsewhere" { "run" } else { change.2 }
@@ -324,11 +324,11 @@ test "opened summary: broad changes and unprojectable rows rebuild from source" 
   for i in 0..<17 { carry_sse(c, oi_sub(i, "Updated", false)) }
   let broad = sh.ran.length()
   let got = summary_read(c, parent)
-  om_must(co_ran(sh, broad, "INDEXED BY chat_listed") > 0, "17 children require a rebuild")
+  om_must(co_ran(sh, broad, "INDEXED BY chat_listed_id") > 0, "17 children require a rebuild")
   carry_sse(c, summary_child("sub-0", "sub-0", "malformed", false))
   let malformed = sh.ran.length()
   let repaired = summary_read(c, parent)
-  om_must(co_ran(sh, malformed, "INDEXED BY chat_listed") > 0, "unprojectable row uses full source")
+  om_must(co_ran(sh, malformed, "INDEXED BY chat_listed_id") > 0, "unprojectable row uses full source")
   let _ = pcb_ok(c.db.flush_soon())
   let cold = om_core_again(rt, sh, name)
   om_must(got.contains("200") && repaired == summary_read(cold, parent), "full rendering of malformed row")
@@ -402,8 +402,8 @@ test "opened summary: sixteen point lookups and seventeen changes rebuild" {
     let start = sh.ran.length()
     om_must(summary_read(c, parent) == expected, "boundary bytes")
     if n == 16 {
-      om_must(co_ran(sh, start, "SELECT c.station, c.id, c.id, c.ord,") > 0 && co_ran(sh, start, "INDEXED BY chat_listed") == 0, "point patch")
-    } else { om_must(co_ran(sh, start, "INDEXED BY chat_listed") > 0, "cold rebuild") }
+      om_must(co_ran(sh, start, "SELECT c.station, c.id, c.id, c.ord,") > 0 && co_ran(sh, start, "INDEXED BY chat_listed_id") == 0, "point patch")
+    } else { om_must(co_ran(sh, start, "INDEXED BY chat_listed_id") > 0, "cold rebuild") }
   }
   sh.dispose()
 }

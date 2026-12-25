@@ -35,7 +35,7 @@ fn HaRig::backup(self : HaRig) -> station_replica::NormalizedBackupConfig {
 fn HaRig::cloud(self : HaRig) -> CloudArchive {
   let kept = self.rig.bucket.send("kept")
   let second = self.rig.bucket.send("second")
-  CloudArchive::new(CloudArchiveConfig::{
+  ca_archive(CloudArchiveConfig::{
     ..self.rig.cloud().cfg,
     backup: fn() -> station_replica::NormalizedBackupConfig { self.backup() },
     joined: fn() -> Option[Array[String]] { Some(self.joined) },
