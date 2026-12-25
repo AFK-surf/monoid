@@ -535,6 +535,13 @@ test "vault_record_writes: how certificates moved is said by fixed names, and ne
   vt_must(put(less) == "boxes:same_at_kept=1/0", "a tie kept writes nothing")
   vt_must(put(more) == "" && put(vt_reordered(more)) == "", "the same again is no tie")
   vt_must(put(vs_cert(k.a1_sign, dev, 64, 399)) == "", "nor an earlier one")
+  vt_must(put(vrw_forged(less)) == "" && put(vrw_forged(more)) == "", "nor one not signed as it says")
+  let (f1, f2) = (vrw_forged(less), vrw_forged(more))
+  let (low, high) = if form::utf16_cmp(vrw_text(f1), vrw_text(f2)) > 0 { (f2, f1) } else { (f1, f2) }
+  let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit { h.set_in("boxes", dev, Some(high)) })
+  let _ = w.said()
+  vt_must(put(low) == "", "nor two of them")
+  vt_must(kinds(put(more)) == "boxes:same_at=1", "the one signed is put over it")
   let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit { h.set_in("boxes", dev, None) })
   vt_must(kinds(w.said()) == "boxes:gone=1", "gone")
   let anew = put(more)
