@@ -1,0 +1,329 @@
+// Unit tests for Fence 2 early 202 reply on MemberHandoff, ManualMove wait preservation,
+// NativeChatHandoffStage lifecycle (including stale token filtering), and summary handoffStage injection.
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+fn h202_take_reply(inbox : host_mesh::PlaneInbox, token : Int64) -> (Int, base_codec::Json) {
+  for _ in 0..<256 {
+    match inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Told(t, status, _, body))) if t == token => {
+        let j = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => panic("invalid json: " + body) }
+        return (status, j)
+      }
+      Ok(Some(_)) => continue
+      _ => break
+    }
+  }
+  panic("missing reply for token " + token.to_string())
+}
+
+fn h202_assert_no_reply(inbox : host_mesh::PlaneInbox, token : Int64) -> Unit {
+  for _ in 0..<256 {
+    match inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Told(t, status, _, body))) if t == token => {
+        panic("duplicate reply for token " + token.to_string() + ": " + status.to_string() + " " + body)
+      }
+      Ok(Some(_)) => continue
+      _ => return
+    }
+  }
+}
+
+fn h202_make_pool() -> WaitPool {
+  WaitPool::new(1, 0)
+}
+
+test "handoff 202: MemberHandoff replies 202 and keeps activating stage until ActivateDone ok=true; no double reply" (w : World) {
+  station_sys::set_world(w)
+  let dir = sw_dir("h202-reply")
+  csh_write_config(dir, true)
+  sw_seed_cloud(dir, "willow", "Willow", "ws-1")
+  let db = sw_db(dir)
+  csh_chat_seed_profile_ok(db)
+  let tid_m = csh_chat_seed_native(db, dir, "chat:m202", "ws-1", 1)
+  let pool = h202_make_pool()
+  let plane = host_mesh::PlaneInbox::new()
+  let owner = sw_owner(dir, pool, plane)
+  let eng = r2_test_engine(dir, owner.events)
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+  let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box_m = match box_r { Ok(m) => m; Err(e) => panic(e) }
+  let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let remoting = open_remoting(w, eng, dir, dir, 0, db, jobs, owner.notices, Some(plane), box_m, admin, None)
+  let sp = StatusProcesses::new()
+  let gen = register_read_status_procs(dir, sp)
+
+  // --- MemberHandoff: early 202 at Fence 2 even when pool+plane ARE available + stage becomes activating + no double reply ---
+  let act_pool = WaitPool::new(1, 4)
+  owner.failover.handoff_in_flight.set("chat:m202", 11L)
+  owner.failover.handoff_active_jobs.set("chat:m202", true)
+  owner.failover.handoff_pool = Some(act_pool)
+  owner.failover.handoff_plane = Some(plane)
+  handle_native_chat_handoff_stage(owner, "chat:m202", 11L, HandoffStage::{ stage: "transferring", done: 1, total: 2, to_name: "Maple" })
+  debug_assert(read_handoff_stage_for(dir, "chat:m202") is Some(_), "stage mirrored before Fence 2")
+  let ask = sw_member_ask(plane, 501L, "ws-1", "POST", "/sessions/chat%3Am202/handoff")
+  let outcome_m = NativeChatHandoffOutcome::{
+    token: 11L, key: "chat:m202", ws: "ws-1", home_ws: "ws-1", reason: "manual",
+    ok: true, retain_in_flight: false, to: "maple", to_name: "Maple",
+    thread_a: tid_m, thread_b: 91L, target_link: "https://still.fail/o/ws-1/maple/chat:m202", handoff_id: "h-m202",
+    exported_max_n: 1L, exported_max_letter_n: 0L, choice: None, deferred: false,
+    resolved_runtime: "", error: "", turn: "", error_msg: "",
+    fail_kind: TurnFailKind::Other, pending_reply: Some(HandoffReply::MemberHandoff(ask)), subscription_only: false,
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, outcome_m)
+  })
+  let (st_m, body_m) = h202_take_reply(plane, 501L)
+  debug_assert(st_m == 202, "MemberHandoff returns 202 at Fence 2, got " + st_m.to_string())
+  debug_assert(prop(body_m, "ok") is Bool(true) && prop(body_m, "activating") is Bool(true), "MemberHandoff body flags activating: " + base_codec::json_stringify(body_m))
+  debug_assert(field(body_m, "handoffId") == "h-m202", "handoffId preserved")
+  match owner.failover.handoff_stages.get("chat:m202") {
+    Some(st) => debug_assert(st.stage == "activating" && st.done == 2 && st.total == 2 && st.to_name == "Maple", "actor stage set to activating at Fence 2 202")
+    None => panic("actor stage must stay activating after Fence 2 202")
+  }
+  match read_handoff_stage_for(dir, "chat:m202") {
+    Some(st) => debug_assert(st.stage == "activating" && st.to_name == "Maple", "read-lane stage set to activating at Fence 2 202")
+    None => panic("read-lane stage must stay activating after Fence 2 202")
+  }
+  // Failed activation keeps activating stage so composer stays locked during recovery retry.
+  handle_native_chat_activate_done(w, db, owner, remoting, dir, "chat:m202", "ws-1", "ws-1", "maple", tid_m, 91L, "", false, None, 11L)
+  match read_handoff_stage_for(dir, "chat:m202") {
+    Some(st) => debug_assert(st.stage == "activating", "failed activation keeps activating stage")
+    None => panic("failed activation must not clear activating stage")
+  }
+  // Later ActivateDone ok=true clears stage and must NOT emit another reply.
+  handle_native_chat_activate_done(w, db, owner, remoting, dir, "chat:m202", "ws-1", "ws-1", "maple", tid_m, 91L, "", true, None, 11L)
+  debug_assert(owner.failover.handoff_stages.get("chat:m202").is_none(), "ActivateDone ok=true clears actor stage")
+  debug_assert(read_handoff_stage_for(dir, "chat:m202").is_none(), "ActivateDone ok=true clears read-lane stage")
+  h202_assert_no_reply(plane, 501L)
+
+  act_pool.stop()
+  unregister_read_status_procs(dir, gen)
+  db.close()
+}
+
+test "handoff 202: ManualMove waits when pool+plane present, falls back to 202 activating when plane missing" (w : World) {
+  station_sys::set_world(w)
+  let dir = sw_dir("h202-manual")
+  csh_write_config(dir, true)
+  sw_seed_cloud(dir, "willow", "Willow", "ws-1")
+  let db = sw_db(dir)
+  csh_chat_seed_profile_ok(db)
+  let tid_w = csh_chat_seed_native(db, dir, "chat:h202-wait", "ws-1", 1)
+  let tid_fb = csh_chat_seed_native(db, dir, "chat:h202-fb", "ws-1", 1)
+  let tid_fail = csh_chat_seed_native(db, dir, "chat:h202-fail", "ws-1", 1)
+  let pool = h202_make_pool()
+  let plane = host_mesh::PlaneInbox::new()
+  let owner = sw_owner(dir, pool, plane)
+  let eng = r2_test_engine(dir, owner.events)
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+  let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box_m = match box_r { Ok(m) => m; Err(e) => panic(e) }
+  let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let remoting = open_remoting(w, eng, dir, dir, 0, db, jobs, owner.notices, Some(plane), box_m, admin, None)
+  let sp = StatusProcesses::new()
+  let gen = register_read_status_procs(dir, sp)
+
+  // (a) With BOTH handoff_pool and handoff_plane present, ManualMove does NOT reply early at Fence 2.
+  let act_pool = WaitPool::new(1, 4)
+  let ch_wait : Channel[host_http::Reply] = Channel::new(2)
+  let pend_wait = host_http::Pending::waiting(ch_wait)
+  owner.failover.handoff_pool = Some(act_pool)
+  owner.failover.handoff_plane = Some(plane)
+  owner.failover.handoff_in_flight.set("chat:h202-wait", 22L)
+  owner.failover.handoff_active_jobs.set("chat:h202-wait", true)
+  let outcome_wait = NativeChatHandoffOutcome::{
+    token: 22L, key: "chat:h202-wait", ws: "ws-1", home_ws: "ws-1", reason: "manual",
+    ok: true, retain_in_flight: false, to: "maple", to_name: "Maple",
+    thread_a: tid_w, thread_b: 92L, target_link: "https://still.fail/t", handoff_id: "h-h202-wait",
+    exported_max_n: 1L, exported_max_letter_n: 0L, choice: None, deferred: false,
+    resolved_runtime: "", error: "", turn: "", error_msg: "",
+    fail_kind: TurnFailKind::Other, pending_reply: Some(HandoffReply::ManualMove(pend_wait)), subscription_only: false,
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, outcome_wait)
+  })
+  match ch_wait.try_recv() {
+    Ok(Some(rep)) => panic("ManualMove must not reply early at Fence 2 when pool+plane present, got " + rep.status.to_string())
+    _ => ()
+  }
+  match read_handoff_stage_for(dir, "chat:h202-wait") {
+    Some(st) => debug_assert(st.stage == "activating", "ManualMove wait sets stage to activating")
+    None => panic("ManualMove wait missing activating stage")
+  }
+  // ActivateDone ok=true sends 200 and clears stage.
+  handle_native_chat_activate_done(w, db, owner, remoting, dir, "chat:h202-wait", "ws-1", "ws-1", "maple", tid_w, 92L, "https://still.fail/t", true, Some(HandoffWaiter::Http(pend_wait)), 22L)
+  match ch_wait.try_recv() {
+    Ok(Some(rep)) => debug_assert(rep.status == 200, "ManualMove gets 200 on ActivateDone ok=true, got " + rep.status.to_string())
+    _ => panic("ManualMove missing 200 reply")
+  }
+  debug_assert(read_handoff_stage_for(dir, "chat:h202-wait").is_none(), "ActivateDone ok=true clears ManualMove stage")
+
+  // ActivateDone ok=false replies 202 and keeps activating stage.
+  owner.failover.handoff_in_flight.set("chat:h202-fail", 23L)
+  handle_native_chat_handoff_stage(owner, "chat:h202-fail", 23L, HandoffStage::{ stage: "activating", done: 1, total: 1, to_name: "Maple" })
+  let ch_fail : Channel[host_http::Reply] = Channel::new(2)
+  let waiter_fail = HandoffWaiter::Http(host_http::Pending::waiting(ch_fail))
+  handle_native_chat_activate_done(w, db, owner, remoting, dir, "chat:h202-fail", "ws-1", "ws-1", "maple", tid_fail, 94L, "https://still.fail/t", false, Some(waiter_fail), 23L)
+  match ch_fail.try_recv() {
+    Ok(Some(rep)) => debug_assert(rep.status == 202 && rep.body.contains("\"activating\":true"), "ManualMove gets 202 on ActivateDone ok=false")
+    _ => panic("ManualMove missing 202 reply")
+  }
+  debug_assert(read_handoff_stage_for(dir, "chat:h202-fail").is_some(), "ActivateDone ok=false keeps activating stage")
+
+  // (b) With handoff_plane == None, ManualMove falls back to 202 immediately and stage stays activating.
+  let ch_fb : Channel[host_http::Reply] = Channel::new(2)
+  let pend_fb = host_http::Pending::waiting(ch_fb)
+  owner.failover.handoff_plane = None
+  owner.failover.handoff_in_flight.set("chat:h202-fb", 24L)
+  owner.failover.handoff_active_jobs.set("chat:h202-fb", true)
+  let outcome_fb = NativeChatHandoffOutcome::{
+    token: 24L, key: "chat:h202-fb", ws: "ws-1", home_ws: "ws-1", reason: "manual",
+    ok: true, retain_in_flight: false, to: "maple", to_name: "Maple",
+    thread_a: tid_fb, thread_b: 93L, target_link: "", handoff_id: "h-h202-fb",
+    exported_max_n: 1L, exported_max_letter_n: 0L, choice: None, deferred: false,
+    resolved_runtime: "", error: "", turn: "", error_msg: "",
+    fail_kind: TurnFailKind::Other, pending_reply: Some(HandoffReply::ManualMove(pend_fb)), subscription_only: false,
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, outcome_fb)
+  })
+  match ch_fb.try_recv() {
+    Ok(Some(rep)) => debug_assert(rep.status == 202 && rep.body.contains("\"activating\":true"), "ManualMove falls back to 202 when pool/plane missing, got " + rep.status.to_string() + " " + rep.body)
+    _ => panic("ManualMove fallback reply missing")
+  }
+  match read_handoff_stage_for(dir, "chat:h202-fb") {
+    Some(st) => debug_assert(st.stage == "activating", "ManualMove fallback keeps stage activating")
+    None => panic("ManualMove fallback missing activating stage")
+  }
+  act_pool.stop()
+  unregister_read_status_procs(dir, gen)
+  db.close()
+}
+
+test "handoff recovery clears stage on completed and aborted while skipping active jobs" (w : World) {
+  station_sys::set_world(w)
+  let dir = sw_dir("h202-recover")
+  csh_write_config(dir, true)
+  sw_seed_cloud(dir, "willow", "Willow", "ws-1")
+  let db = sw_db(dir)
+  csh_chat_seed_profile_ok(db)
+  let _ = csh_chat_seed_native(db, dir, "chat:rec-ok", "ws-1", 1)
+  let _ = csh_chat_seed_native(db, dir, "chat:rec-ab", "ws-1", 1)
+  let _ = csh_chat_seed_native(db, dir, "chat:rec-act", "ws-1", 1)
+  let pool = h202_make_pool()
+  let plane = host_mesh::PlaneInbox::new()
+  let owner = sw_owner(dir, pool, plane)
+  let eng = r2_test_engine(dir, owner.events)
+  let sp = StatusProcesses::new()
+  let gen = register_read_status_procs(dir, sp)
+
+  for item in [("chat:rec-ok", 31L), ("chat:rec-ab", 32L), ("chat:rec-act", 33L)] {
+    let (k, tok) = item
+    owner.failover.handoff_in_flight.set(k, tok)
+    handle_native_chat_handoff_stage(owner, k, tok, HandoffStage::{ stage: "activating", done: 1, total: 1, to_name: "Maple" })
+  }
+  owner.failover.handoff_active_jobs.set("chat:rec-act", true)
+  scope(w, fn(s : Scope) -> Unit {
+    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ["chat:rec-ok", "chat:rec-act"], ["chat:rec-ab"], 0)
+  })
+  debug_assert(owner.failover.handoff_stages.get("chat:rec-ok").is_none() && read_handoff_stage_for(dir, "chat:rec-ok").is_none(), "completed clears stage")
+  debug_assert(owner.failover.handoff_stages.get("chat:rec-ab").is_none() && read_handoff_stage_for(dir, "chat:rec-ab").is_none(), "aborted clears stage")
+  debug_assert(owner.failover.handoff_stages.get("chat:rec-act").is_some() && read_handoff_stage_for(dir, "chat:rec-act").is_some(), "active job stage preserved")
+  unregister_read_status_procs(dir, gen)
+  db.close()
+}
+
+test "handoff stage: lifecycle, stale token ignored, failure clears, and execute_native_chat_handoff_with emits callbacks" (w : World) {
+  station_sys::set_world(w)
+  let dir_a = sw_dir("h202-stage-a")
+  let dir_b = sw_dir("h202-stage-b")
+  csh_write_config(dir_a, true)
+  csh_write_config(dir_b, true)
+  let db_a = sw_db(dir_a)
+  let db_b = sw_db(dir_b)
+  csh_chat_seed_profile_ok(db_a)
+  csh_chat_seed_profile_ok(db_b)
+  let owner_a = csh_chat_owner(dir_a)
+  let owner_b = csh_chat_owner(dir_b)
+  let sp = StatusProcesses::new()
+  let gen = register_read_status_procs(dir_a, sp)
+
+  let key = "chat:s202"
+  let tid_a = csh_chat_seed_native(db_a, dir_a, key, "ws-1", 6)
+  let cloud_b = base_codec::json_obj([("station", base_codec::json_str("station-b")), ("origin", base_codec::json_str("https://still.fail")), ("workspace", base_codec::json_str("ws-1"))])
+  let job = csh_chat_make_job(dir_a, db_a, key, tid_a, [("station-b", "Maple")], 12000L)
+  let seen_stages : Array[String] = []
+  let outcome = execute_native_chat_handoff_with(
+    job,
+    fn(_dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      let m = field(req, "method")
+      if m == CONNECT_DESCRIBE_METHOD {
+        return Ok(base_codec::json_obj([
+          ("sessionHandoff", base_codec::json_bool(true)),
+          ("sessionChatHandoff", base_codec::json_bool(true)),
+          ("scheduling", base_codec::json_obj([("accountSummary", base_codec::json_arr([
+            base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("usable", base_codec::json_bool(true))]),
+          ]))])),
+        ]))
+      }
+      if m == HANDOFF_CHAT_PREPARE {
+        return handoff_handle_chat_prepare(Some(w), db_b, owner_b, dir_b, cloud_b, "station-b", "Maple", "station-a", "ws-1", req, 12000L)
+      }
+      if m == HANDOFF_CHAT_ROWS {
+        return handoff_handle_chat_rows(db_b, owner_b, dir_b, "station-a", "ws-1", req, 12000L)
+      }
+      Err("unexpected " + m)
+    },
+    on_stage=Some(fn(stage : String, done : Int, total : Int, to_name : String) -> Unit {
+      seen_stages.push(stage + ":" + done.to_string() + "/" + total.to_string() + "@" + to_name)
+    }),
+  )
+  debug_assert(outcome.ok, "staging ok: " + outcome.error)
+  debug_assert(seen_stages.length() == 4, "expected contacting(probe) + preparing + contacting(prepare) + transferring, got " + seen_stages.join(","))
+  debug_assert(seen_stages[0] == "contacting:0/0@Maple", "first callback contacting probe, got " + seen_stages[0])
+  debug_assert(seen_stages[1] == "preparing:0/0@Maple", "second callback preparing export, got " + seen_stages[1])
+  debug_assert(seen_stages[2] == "contacting:0/0@Maple", "third callback contacting prepare, got " + seen_stages[2])
+  debug_assert(seen_stages[3] == "transferring:1/1@Maple", "fourth callback transferring:1/1@Maple, got " + seen_stages[3])
+
+  // Actor stage lifecycle + stale token filtering
+  owner_a.failover.handoff_in_flight.set(key, 100L)
+  handle_native_chat_handoff_stage(owner_a, key, 100L, HandoffStage::{ stage: "preparing", done: 0, total: 0, to_name: "Maple" })
+  handle_native_chat_handoff_stage(owner_a, key, 100L, HandoffStage::{ stage: "transferring", done: 1, total: 2, to_name: "Maple" })
+  handle_native_chat_handoff_stage(owner_a, key, 99L, HandoffStage::{ stage: "preparing", done: 0, total: 0, to_name: "Stale" })
+  match read_handoff_stage_for(dir_a, key) {
+    Some(st) => debug_assert(st.stage == "transferring" && st.done == 1 && st.total == 2 && st.to_name == "Maple", "stale token must not overwrite live stage")
+    None => panic("missing live stage")
+  }
+  clear_handoff_stage(owner_a, key, token=Some(99L))
+  debug_assert(read_handoff_stage_for(dir_a, key) is Some(_), "stale token must not clear live stage")
+
+  // Idle vs active GET /sessions/:key summary injection
+  let idle_rep = answer_read_at_with_cancel(ReadConn::of(db_a), dir_a, Map::new(), "zh", "summary", [("key", base_codec::json_str("chat:missing-or-idle"))], 12500L, host_runtime::CancelToken::new())
+  debug_assert(!idle_rep.body.contains("handoffStage"), "idle summary omits handoffStage")
+  let active_rep = answer_read_at_with_cancel(ReadConn::of(db_a), dir_a, Map::new(), "zh", "summary", [("key", base_codec::json_str(key))], 12500L, host_runtime::CancelToken::new())
+  debug_assert(active_rep.status == 200, "active summary 200, got " + active_rep.status.to_string() + ": " + active_rep.body)
+  debug_assert(active_rep.body.contains("\"handoffStage\":{\"stage\":\"transferring\",\"done\":1,\"total\":2,\"toName\":\"Maple\"}"), "active summary injects handoffStage: " + active_rep.body)
+
+  // Matching failure clears stage immediately
+  let eng_a = r2_test_engine(dir_a, owner_a.events)
+  let fail_out = NativeChatHandoffOutcome::{ ..outcome, token: 100L, ok: false, retain_in_flight: false, error: "aborted" }
+  scope(w, fn(s : Scope) -> Unit {
+    handle_native_chat_handoff_prepared(w, s, eng_a, db_a, owner_a, dir_a, None, fail_out)
+  })
+  debug_assert(owner_a.failover.handoff_stages.get(key).is_none(), "failure clears actor stage")
+  debug_assert(read_handoff_stage_for(dir_a, key).is_none(), "failure clears read-lane stage")
+  let after_rep = answer_read_at_with_cancel(ReadConn::of(db_a), dir_a, Map::new(), "zh", "summary", [("key", base_codec::json_str(key))], 12600L, host_runtime::CancelToken::new())
+  debug_assert(!after_rep.body.contains("handoffStage"), "summary omits handoffStage after clear")
+
+  unregister_read_status_procs(dir_a, gen)
+  db_a.close()
+  db_b.close()
+}
