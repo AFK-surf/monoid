@@ -54,11 +54,15 @@ fn equal_auth(a : String, b : String) -> Bool {
   diff == 0
 }
 
-fn http_error(c : ShellConn, status : String) -> Result[Unit, String] {
-  c.write("HTTP/1.1 " + status + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+fn http_error(c : ShellConn, status : String, body : String = "") -> Result[Unit, String] {
+  if body == "" {
+    c.write("HTTP/1.1 " + status + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+  } else {
+    c.write("HTTP/1.1 " + status + "\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: " + body.to_bytes().length().to_string() + "\r\n\r\n" + body)
+  }
 }
 
-fn Proxy::serve(self : Proxy, w : World, c : ShellConn, trust : String, active : () -> Bool, on_use : Option[(String) -> Unit] = None) -> Result[Unit, String] {
+fn Proxy::serve(self : Proxy, w : World, c : ShellConn, trust : String, active : () -> Bool, on_use : Option[(String) -> Unit] = None, on_ca_error : Option[(String) -> Unit] = None) -> Result[Unit, String] {
   let req = c.head()?
   // (what came after the CONNECT head, read with it or after it, is the tunnel's: a ClientHello's first bytes)
   c.pending = joined([req.tail, c.pending])
@@ -85,7 +89,13 @@ fn Proxy::serve(self : Proxy, w : World, c : ShellConn, trust : String, active :
   }
   let up = match dialed {
     Ok(id) => match ShellConn::open(id, c.stop, c.end_us) { Ok(u) => u; Err(e) => return Err(e) }
-    Err(_) => return http_error(c, "502 Bad Gateway")
+    Err(e) => {
+      if e.starts_with("invalid caPem:") {
+        match on_ca_error { Some(f) => f(e); None => () }
+        return http_error(c, "502 Bad Gateway", body=e)
+      }
+      return http_error(c, "502 Bad Gateway")
+    }
   }
   let result = if !allowed {
     match c.write("HTTP/1.1 200 Connection Established\r\n\r\n") {
@@ -200,17 +210,17 @@ fn parse_size(s : String) -> Option[Int64] {
 }
 
 // Called with a connection accepted by the shell (`sock_listen_fd`, `sock_accept`), which this closes. The timeout
-// bounds idle handshakes and slow peers; cancellation wakes every step. `trust_file`: extra CA certificates trusted
-// for the granted hosts besides Mozilla's roots ("" for none).
-pub fn Proxy::connection(self : Proxy, w : World, conn : Int64, stop : host_runtime::CancelToken, timeout_ms : Int, active : () -> Bool, trust_file : String = "", on_use : Option[(String) -> Unit] = None) -> Result[Unit, String] {
-  let trust = if trust_file == "" { "" } else {
+// bounds idle handshakes and slow peers; cancellation wakes every step. `trust_pem` or `trust_file`: extra CA
+// certificates trusted for the granted hosts besides Mozilla's roots ("" for none).
+pub fn Proxy::connection(self : Proxy, w : World, conn : Int64, stop : host_runtime::CancelToken, timeout_ms : Int, active : () -> Bool, trust_file : String = "", trust_pem : String = "", on_use : Option[(String) -> Unit] = None, on_ca_error : Option[(String) -> Unit] = None) -> Result[Unit, String] {
+  let trust = if trust_pem != "" { trust_pem } else if trust_file == "" { "" } else {
     match fs_read(w, trust_file) {
       Ok(pem) => pem
       Err(_) => { host_native::sock_close(conn); return Err("cannot read the trusted certificates") }
     }
   }
   let c = ShellConn::open(conn, stop, clock_monotonic_us()+timeout_ms.to_int64()*1000L)?
-  let result = self.serve(w, c, trust, active, on_use=on_use)
+  let result = self.serve(w, c, trust, active, on_use=on_use, on_ca_error=on_ca_error)
   c.close(w)
   result
 }
