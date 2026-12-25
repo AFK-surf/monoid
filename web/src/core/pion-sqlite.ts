@@ -25,10 +25,18 @@ export function pionSqliteOwner(dir: string, loader: typeof loadSqlite = loadSql
   const directory = pionDirectory(dir, CORE_LOCK, () => !!active && !unlinkFailure);
   const unclosed = new Set<string>();
   let pendingTopUp: Promise<void> | undefined;
-  let pendingDelete: Promise<void> | undefined;
+  const pendingDeletes = new Set<Promise<void>>();
   // No OPFS pool (sqlite.ts `hasPool`): every database is in memory this run, as the TypeScript core's web host did,
   // never a refusal the worker would restart on forever.
   let inMemory = false;
+  async function drainPending() {
+    while (pendingTopUp || pendingDeletes.size) {
+      const topUp = pendingTopUp;
+      const deletes = [...pendingDeletes];
+      if (topUp) await topUp;
+      if (deletes.length) await Promise.all(deletes);
+    }
+  }
   // (a database takes its own file, its journal and in WAL its log: sqlite.ts `slots`)
   function canOpenSync(sqlite: WasmSqlite) {
     return typeof sqlite.openSync === "function" && typeof sqlite.freeCapacity === "function" && sqlite.freeCapacity() >= (sqlite.slots ?? 2);
@@ -123,8 +131,8 @@ export function pionSqliteOwner(dir: string, loader: typeof loadSqlite = loadSql
         if (active.opfsUnavailable || typeof active.unlinkPersisted !== "function") return;
         const current = active;
         const task = current.unlinkPersisted(paths);
-        const tracked = task.catch(() => {}).finally(() => { if (pendingDelete === tracked) pendingDelete = undefined });
-        pendingDelete = tracked;
+        const tracked = task.catch(() => {}).finally(() => { pendingDeletes.delete(tracked) });
+        pendingDeletes.add(tracked);
         return task;
       }
       try {
@@ -160,9 +168,9 @@ export function pionSqliteOwner(dir: string, loader: typeof loadSqlite = loadSql
           closed = true;
           const errors: unknown[] = [];
           try { await stop() } catch (e) { errors.push(e) }
-          if (pendingTopUp) await pendingTopUp;
-          if (pendingDelete) await pendingDelete;
+          await drainPending();
           active = undefined;
+          inMemory = false;
           try { shutdown() } catch (e) { errors.push(e) }
           try { sqlite!.pause() } catch (e) { errors.push(e) }
           try { releaseDir() } catch (e) { errors.push(e) }
@@ -183,15 +191,16 @@ export function pionSqliteOwner(dir: string, loader: typeof loadSqlite = loadSql
         try {
           // Pion maintenance treats no_budgets as permission to run without a limit.
           if (!sqlite.capi) throw new Error("SQLite budget support is required");
+          inMemory = !sqlite.hasPool;
           active = sqlite;
           value = await use(sqlite);
         } catch (e) { errors.push(e) }
         // Await the same stop as the caller, including a suspended open and IDB
         // completion. A trap can prevent Wasm from ever calling bsh_stop.
         try { await stop() } catch (e) { errors.push(e) }
-        if (pendingTopUp) await pendingTopUp;
-        if (pendingDelete) await pendingDelete;
+        await drainPending();
         active = undefined;
+        inMemory = false;
         try { shutdown() } catch (e) { errors.push(e) }
         try { sqlite.pause() } catch (e) { errors.push(e) }
         checkShutdown(errors);

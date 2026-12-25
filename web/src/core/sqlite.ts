@@ -104,29 +104,35 @@ export async function loadSqlite(requirePool = false, options: LoadSqliteOptions
       files.delete(path);
       return removed;
     },
-    async unlinkPersisted(paths) {
-      if (pool) {
-        for (const path of paths) {
-          pool.unlink(path);
-          files.delete(path);
+    unlinkPersisted(paths) {
+      if (pool) inFlight++;
+      const task = ready.then(async () => {
+        if (pool) {
+          for (const path of paths) {
+            pool.unlink(path);
+            files.delete(path);
+          }
+          return;
         }
-        return;
-      }
-      if (opfsUnavailable) return;
-      if (!(await hasOpfsDirectory("stillfail-core"))) return;
-      let tempPool: Awaited<ReturnType<typeof sqlite3.installOpfsSAHPoolVfs>>;
-      try {
-        tempPool = await installPoolWithRetry(sqlite3, options);
-      } catch (error: unknown) {
-        if (isPermanentOpfsUnavailableError(error)) return;
-        throw error;
-      }
-      try {
-        await unpausePoolWithRetry(tempPool, options);
-        for (const path of paths) tempPool.unlink(path);
-      } finally {
-        try { tempPool.pauseVfs(); } catch {}
-      }
+        if (opfsUnavailable) return;
+        if (!(await hasOpfsDirectory("stillfail-core"))) return;
+        let tempPool: Awaited<ReturnType<typeof sqlite3.installOpfsSAHPoolVfs>>;
+        try {
+          tempPool = await installPoolWithRetry(sqlite3, options);
+        } catch (error: unknown) {
+          if (isPermanentOpfsUnavailableError(error)) return;
+          throw error;
+        }
+        try {
+          await unpausePoolWithRetry(tempPool, options);
+          for (const path of paths) tempPool.unlink(path);
+        } finally {
+          try { tempPool.pauseVfs(); } catch {}
+        }
+      });
+      const finish = () => { if (pool) inFlight--; };
+      ready = task.then(finish, finish);
+      return task;
     },
     reserve(extra) {
       const task = ready.then(async () => {
