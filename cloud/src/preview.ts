@@ -105,9 +105,16 @@ const FRAME = `<!doctype html>
     sockets.set(sid, on);
     port.postMessage({ type: "socket", sid, path, protocols });
     return {
-      send: (data) => typeof data === "string"
-        ? port.postMessage({ type: "socket-send", sid, text: data })
-        : port.postMessage({ type: "socket-send", sid, binary: data }, [data.buffer]),
+      send: (data) => {
+        if (typeof data === "string") {
+          port.postMessage({ type: "socket-send", sid, text: data });
+          return;
+        }
+        const view = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
+        const copy = new Uint8Array(view.byteLength);
+        copy.set(view);
+        port.postMessage({ type: "socket-send", sid, binary: copy }, [copy.buffer]);
+      },
       close: (code, reason) => port.postMessage({ type: "socket-send", sid, close: [code, reason] }),
     };
   };
