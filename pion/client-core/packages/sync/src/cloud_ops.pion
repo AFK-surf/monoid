@@ -116,6 +116,29 @@ pub fn cloud_error(lang : String, origin : String, code : String) -> protocol::C
   protocol::CoreError::{ code: code, message: message }
 }
 
+/// What the shell says of a request it gave up as the UI came back after a while, of a stream so, and of either as the
+/// network changed (`wake-words.ts`).
+pub fn request_wake_words() -> (String, String, String) {
+  (i18n::tr("zh", "core-misc.wake.dropped"), i18n::tr("zh", "core-misc.wake.gone"), i18n::tr("zh", "core-misc.wake.network"))
+}
+
+/// Why a request got no answer, one word for its span (`client_allowed_error_type`), never the failure's own text:
+/// given up here as the network changed or the UI came back, never connected, or cut once connected. "host": its text
+/// does not tell (a browser's never does).
+fn unanswered_word(said : String) -> String {
+  let (dropped, gone, network) = request_wake_words()
+  if said == network { return "network_changed" }
+  if said == dropped || said == gone { return "wake_dropped" }
+  let low = ascii_lower(said)
+  if low.contains("client error (connect)") || low.contains("dns error") { return "connect_failed" }
+  if low.contains("timed out") || low.contains("no answer within ") { return "timeout" }
+  if low.contains("client error (sendrequest)") || low.contains("client error (canceled)") || low.contains("client error (channelclosed)") ||
+  low.contains("response body") {
+    return "connection_cut"
+  }
+  "host"
+}
+
 /// A failure under the core (the network's, the host's) as people read it (`error.ts` `CoreError.plainly`). The Hub's
 /// word that a station sleeps, or could not be woken, keeps its own code and words (`hub-wire.ts` `sleepingError`,
 /// `wakeFailed`): never a failure of the host's. One people are told only as this device's is logged with what it said
@@ -133,7 +156,8 @@ pub fn host_failure(lang : String, said : String, what : String = "core") -> pro
     "certificate", "fetch failed", "load failed", "offline", "econn", "etimedout", "enotfound", "eai_again", "epipe",
     "ehostunreach", "enetunreach", "iroh operation failed", "no answer within ", "nothing more came within ",
   ]
-  let mut networkish = false
+  let (dropped, gone, network) = request_wake_words()
+  let mut networkish = said == dropped || said == gone || said == network
   for i in 0..<words.length() {
     if low.contains(words[i]) {
       networkish = true
@@ -181,6 +205,16 @@ pub fn cloud_answer_of(reply : CloudReply, lang : String, origin : String) -> Re
   Err(cloud_error(lang, origin, code))
 }
 
+/// How long a request that got no answer waits for the network before it is asked once more (the shell's own for a PUT).
+let CLOUD_AGAIN_MS : Int = 2000
+
+/// Whether a person waits on a cloud request that may be asked twice: an identity is only made anew, and nothing is kept
+/// of one made before. It is asked once more after no answer (never after a status, whatever it is), each time with a
+/// span of its own, and its token refreshed at once, however lately a refresh failed.
+pub fn cloud_ask_repeats(method : String, path : String) -> Bool {
+  method == "POST" && path == "/v1/auth/identity-token"
+}
+
 fn cloud_op_send_k(
   sh : shell::Shell,
   origin : String,
@@ -213,7 +247,10 @@ fn cloud_op_send_k(
         (span.set_fn)("http.response.body.size", mesh::SpanValue::Int(resp.body.length().to_int64()))
         if resp.status >= 500 { (span.fail_fn)() }
       }
-      effect::Exit::Failed(_) => (span.fail_fn)()
+      effect::Exit::Failed(e) => {
+        (span.set_fn)("error.type", mesh::SpanValue::Str(unanswered_word(effect_error_text(e))))
+        (span.fail_fn)()
+      }
       effect::Exit::Interrupted => (span.own_fn)("cancelled", mesh::SpanValue::Flag(true))
     }
     (span.end_fn)()
@@ -241,6 +278,8 @@ pub fn cloud_raw_k(
   on_abort : Option[(() -> Unit) -> Unit] = None,
 ) -> Unit {
   let stale = protocol::CoreError::{ code: "session_invalidated", message: i18n::tr(lang, "core-logic.accounts.signed_out") }
+  // (the last one sent got no answer at all, a status being one)
+  let mut unanswered = false
   // Each request goes out in a task of its own: the token it carries may come from a refresh whose answer came in a
   // task that has ended (one about to end refreshed first, or after a `401`), and a shell call's answer reaches only a
   // task still waiting on it. Its answer is taken only while the session it was asked in stands.
@@ -284,7 +323,10 @@ pub fn cloud_raw_k(
           }
           match ex {
             effect::Exit::Interrupted => sk(Err(host_failure(lang, "interrupted")))
-            effect::Exit::Failed(e) => sk(Err(host_failure(lang, effect_error_text(e))))
+            effect::Exit::Failed(e) => {
+              unanswered = true
+              sk(Err(host_failure(lang, effect_error_text(e))))
+            }
             effect::Exit::Succeeded(resp) => sk(Ok(cloud_reply_of(resp.status, resp.body, headers=resp.headers)))
           }
       })
@@ -302,10 +344,28 @@ pub fn cloud_raw_k(
       None => ()
     }
   }
+  let send_first = fn(token : String, sk : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    send(token, fn(first : Result[CloudReply, protocol::CoreError]) -> Unit {
+      if !unanswered || !cloud_ask_repeats(method, path) {
+        sk(first)
+        return
+      }
+      let _ = sh.rt.fork_quiet_named("cloud-again:" + method + " " + path, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        // timer: one resend after a transport failure.
+        effect::sleep_k(CLOUD_AGAIN_MS, fn(ex : effect::Exit[Unit]) -> Unit {
+          fk(effect::Exit::Succeeded(()))
+          match ex {
+            effect::Exit::Succeeded(_) => send(token, sk)
+            _ => sk(first)
+          }
+        })
+      })
+    })
+  }
   (auth.token_k)(fn(tok : Result[String, protocol::CoreError]) -> Unit {
     match tok {
       Err(e) => k(Err(e))
-      Ok(token) => send(token, fn(first : Result[CloudReply, protocol::CoreError]) -> Unit {
+      Ok(token) => send_first(token, fn(first : Result[CloudReply, protocol::CoreError]) -> Unit {
         match first {
           Ok(reply) => if reply.status == 401 {
             // (a session that ended meanwhile asks for no new token)

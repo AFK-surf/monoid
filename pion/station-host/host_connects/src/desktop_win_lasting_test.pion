@@ -1,0 +1,105 @@
+// A Windows desktop view outlives its stillfail-screen process (screens/win-desktop.ts `LastingView`): the programs here
+// stand in for it.
+
+import "base_codec"
+import "host_runtime"
+import "station_common"
+import "station_sys"
+
+/// Pictures process `n` sends as it starts, its number in them.
+fn dwl_said(n : Int) -> Bytes {
+  (screen_packet(1, "{\"width\":32,\"height\":16,\"codec\":\"h264\",\"regions\":true}") +
+    screen_packet(2, "\x00\x00\x00\x20\x00\x00\x00\x10cfg") +
+    screen_packet(3, "\x01\x00\x00\x00\x00\x00\x00\x00\x01run" + n.to_string())).to_bytes()
+}
+
+fn dwl_file(w : World, path : String) -> String {
+  match fs_read(w, path) { Ok(s) => s; Err(_) => "" }
+}
+
+/// Runs `use` over a view whose process keeps a count in `<dir>/runs`, says `<dir>/said.<n>`, and stays (all it is
+/// asked in `<dir>/asked.<n>`) from run `stays` on.
+fn dwl_view(w : World, dir : String, stays : Int, use : (DesktopFrames) -> Result[Unit, String]) -> Result[Unit, String] {
+  let script = "echo x >> \"$1/runs\"; n=$(($(wc -l < \"$1/runs\"))); cat \"$1/said.$n\" 2>/dev/null; if [ \"$n\" -ge \"$2\" ]; then cat > \"$1/asked.$n\"; fi"
+  with_win_frames_exec(w, host_runtime::CancelToken::new(), ["/bin/sh", "-c", script, "_", dir, stays.to_string()], "{\"codecs\":[\"h264\"]}", false, use)
+}
+
+fn dwl_picture(frames : DesktopFrames) -> String {
+  match frames.video(true, false) {
+    Ok(Some(v)) => v.payload.slice(9, v.payload.length())
+    Ok(None) => "none"
+    Err(e) => "err " + e
+  }
+}
+
+fn dwl_cleanup(dir : String, runs : Int) -> Unit {
+  let _ = station_sys::unlink(dir + "/runs")
+  for n in 1..<(runs + 1) {
+    let _ = station_sys::unlink(dir + "/said." + n.to_string())
+    let _ = station_sys::unlink(dir + "/asked." + n.to_string())
+  }
+  let _ = station_sys::rmdir(dir)
+}
+
+test "windows view: a process that ended by itself is started again, asked what the last one was, and the view goes on" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let dir = make_temp_dir("win-lasting")
+  for n in 1..<4 { debug_assert(write_atomic_bytes(dir + "/said." + n.to_string(), dwl_said(n)), "said") }
+  let run = dwl_view(w, dir, 3, fn(frames : DesktopFrames) -> Result[Unit, String] {
+    debug_assert(dwl_picture(frames) == "run1", "the first process's picture")
+    let cap = desktop_screen_capture(frames, "Windows")
+    cap.desktop_control(true)
+    if let Some(rate) = cap.rate { rate(3000000); rate(5000000) }
+    debug_assert(frames.viewport.apply_bounds((640, 480), frames.write).is_ok(), "bounds")
+    debug_assert(dwl_picture(frames) == "run2", "the next one's, with no word of an end")
+    debug_assert(dwl_picture(frames) == "run3", "and the one after's")
+    Ok(())
+  })
+  debug_assert(run.is_ok(), match run { Err(e) => e; Ok(_) => "" })
+  let asked = dwl_file(w, dir + "/asked.3")
+  debug_assert(asked.starts_with("{") && asked.contains("\"h264\""), "the view asked whole: " + asked)
+  let again = screen_packet(5, "\x01") + screen_packet(11, "\x01") + screen_packet(7, "\x00\x4c\x4b\x40") + screen_packet(8, "{\"maxWidth\":640,\"maxHeight\":480}")
+  debug_assert(asked.contains(again), "the clipboard and microphone watched, the last rate and bounds asked again")
+  debug_assert(!asked.contains(screen_packet(7, "\x00\x2d\xc6\xc0")), "not the rate before it")
+  debug_assert(asked.contains(screen_packet(2, "") + screen_packet(1, "")), "a key frame first")
+  dwl_cleanup(dir, 3)
+}
+
+test "windows view: a process that keeps ending ends the view, and one that never answered is not started again" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let dir = make_temp_dir("win-lasting-end")
+  for n in 1..<6 { debug_assert(write_atomic_bytes(dir + "/said." + n.to_string(), dwl_said(n)), "said") }
+  let _ = dwl_view(w, dir, 9, fn(frames : DesktopFrames) -> Result[Unit, String] {
+    for n in 1..<5 { debug_assert(dwl_picture(frames) == "run" + n.to_string(), "picture " + n.to_string()) }
+    debug_assert(dwl_picture(frames) == "err " + HELPER_CLOSED, "the fourth restart in a minute is none")
+    debug_assert(dwl_picture(frames).starts_with("err "), "over for good")
+    Ok(())
+  })
+  debug_assert(dwl_file(w, dir + "/runs") == "x\nx\nx\nx\n", "four processes in all")
+  dwl_cleanup(dir, 5)
+  let dead = make_temp_dir("win-lasting-dead")
+  let _ = dwl_view(w, dead, 9, fn(frames : DesktopFrames) -> Result[Unit, String] {
+    debug_assert(dwl_picture(frames) == "err " + HELPER_CLOSED, "nothing said before its end")
+    Ok(())
+  })
+  debug_assert(dwl_file(w, dead + "/runs") == "x\n", "started once")
+  dwl_cleanup(dead, 1)
+}
+
+test "a source started again begins its stamps anew: its frames are acknowledged; lost acknowledgements are counted" {
+  let pace = ScreenPacer::new(1500000.0, 0)
+  pace.sent_frame(pace_frame(9000L, 100.0))
+  debug_assert(pace.ack(9000L, 0.0, 120.0).is_some(), "the first process's")
+  pace.sent_frame(pace_frame(9100L, 130.0))
+  pace.sent_frame(pace_frame(5L, 140.0, key=true))
+  debug_assert(pace.outstanding.length() == 1, "nothing waits for the last one's")
+  debug_assert(pace.ack(5L, 0.0, 160.0).is_some() && pace.outstanding.length() == 0, "the next one's")
+  for i in 0..<20 { pace.sent_frame(pace_frame(10L + i.to_int64(), 200.0)) }
+  debug_assert(!pace.may_send(300.0) && pace.unheard.is_none() && pace.unheard_run == 0, "waited for")
+  debug_assert(pace.may_send(2300.0), "given up")
+  debug_assert(match pace.unheard { Some((n, quiet)) => n == 20 && quiet >= 2000.0; None => false } && pace.unheard_run == 1, "said how many, and for how long")
+  pace.sent_frame(pace_frame(40L, 2400.0))
+  debug_assert(pace.ack(40L, 0.0, 2420.0).is_some() && pace.unheard_run == 0, "one acknowledged ends the run")
+}

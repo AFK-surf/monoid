@@ -1,0 +1,359 @@
+// What the accounts' overview reads of each station's pace kept packed beside it (`cc_pace_overview.pion`), on real
+// SQLite: the page opened cold reads no body and says byte for byte what it says of the bodies; what an older core
+// left of a head it has since written is never read, and is made again a station a turn; a write leaves what did not
+// move unwritten; and the station's own reads and the caches still have the whole document.
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn pov_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("pace packed: " + what) }
+}
+
+/// `pace` with the hours of `pow_pace`'s two accounts of station `i`, `k` more spent in one of them.
+fn pov_moved(pace : base_codec::Json, i : Int, k : Int) -> base_codec::Json {
+  present::cj_with(pace, "profiles", present::cj_at(pow_pace(i, 2, k * 2), "profiles"))
+}
+
+/// The overview as the page says it, opened with nothing held.
+fn pov_cold(core : ClientCore) -> String {
+  ppc_forget(core)
+  ppc_value(core, ppc_topic("profilesOverview"))
+}
+
+/// The same of the pace decoded whole: what no kept text has a hand in.
+fn pov_decoded(core : ClientCore, paces : Array[base_codec::Json]) -> String {
+  ppc_forget(core)
+  for i, p in paces {
+    let a = pow_address(i + 1)
+    core.profile_pace.set(a, pace_held_of(match decode_pace_compact(encode_pace_compact(p)) { Some(d) => d; None => panic("pace packed: undecodable") }, core.station_gen(a)))
+  }
+  ppc_value(core, ppc_topic("profilesOverview"))
+}
+
+/// Station `i`'s `pace` written as a station's answer is.
+fn pov_write(core : ClientCore, i : Int, pace : base_codec::Json, etag : String) -> PaceHeld {
+  let a = pow_address(i)
+  let held = pace_held_of(pace, core.station_gen(a), etag=etag, rev="r")
+  core.profile_pace.set(a, held)
+  core.write_profile_pace_now(a, held)
+  pov_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "commit")
+  held
+}
+
+/// Station `i`'s `pace` written as a core that knows nothing of `ov` writes it: its caches and speeds apart, or
+/// (`apart` false, one older still) its body whole.
+fn pov_old_write(core : ClientCore, i : Int, pace : base_codec::Json, etag : String, apart : Bool = true) -> Unit {
+  let c = encode_pace_compact(pace)
+  let (fh, mh, mq) = pace_bounds(c)
+  if !apart {
+    pov_must(store::put_profile_pace(core.db, pow_address(i), etag, "r", fh, mh, mq, base_codec::json_stringify(c), 2L) is sql::SqlResult::Ok(_), "older write")
+    return
+  }
+  let (body, cache, speed) = pace_documents(c, pace_empty_slices())
+  pov_must(store::put_profile_pace_split(core.db, pow_address(i), etag, "r", fh, mh, mq, body, 2L, cache, speed) is sql::SqlResult::Ok(_), "old write")
+}
+
+fn pov_part(core : ClientCore, i : Int, kind : String) -> Option[String] {
+  match store::get_profile_pace_parts_for(core.db, [pow_address(i)], kind) { sql::SqlResult::Ok(m) => m.get(pow_address(i)); _ => panic("pace packed: parts") }
+}
+
+/// Turns taken till no pace is left to be packed: how many were packed in each.
+fn pov_settle(rt : effect::Runtime, core : ClientCore, s : sqlite_shell::SqliteShell) -> Array[Int] {
+  let out : Array[Int] = []
+  while core.pace_ov_due.length() > 0 {
+    pov_must(out.length() < 64, "left to be packed for ever")
+    rt.advance(1)
+    let _ = rt.run_ready()
+    let from = s.ran.length()
+    core.drain_profile_pace_writes()
+    out.push(pwa_ran(s, from, store::PROFILE_PACE_OV_PUT) / 2)
+  }
+  pov_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "commit packed")
+  out
+}
+
+test "pace packed: what an older core wrote since is said, never what was packed before it, and packed again" {
+  for lists_apart in [true, false] {
+    let what = if lists_apart { "apart: " } else { "whole: " }
+    let rt = effect::Runtime::new()
+    let (core, s) = pwa_open(rt, 2)
+    let named = fn(i : Int, k : Int) -> base_codec::Json { pov_moved(if lists_apart { pwa_view(i, 100) } else { ppc_pace(i, 2) }, i, k) }
+    for i in 1..<3 { let _ = pov_write(core, i, named(i, 0), "e0") }
+    let first = pov_cold(core)
+    pov_must(first == pov_decoded(core, [named(1, 0), named(2, 0)]), what + "as written")
+    let packed = pov_part(core, 1, "ov")
+    pov_must(packed.is_some(), what + "packed with the write")
+    // (the older core: station 1 says its accounts anew)
+    pov_old_write(core, 1, named(1, 1), "e1", apart=lists_apart)
+    pov_must(pov_part(core, 1, "ov") == (if lists_apart { packed } else { None }), what + "what the older core leaves")
+    let truth = pov_decoded(core, [named(1, 1), named(2, 0)])
+    pov_must(truth != first, what + "the overview moved")
+    // (this core again)
+    let from = s.ran.length()
+    let said = pov_cold(core)
+    pov_must(said == truth, what + "a stale pack was read:\n" + said + "\n" + truth)
+    pov_must(plt_ran_writes(s, from) == 0, what + "the page's answer writes nothing")
+    let packed_in = pov_settle(rt, core, s)
+    pov_must(packed_in == [0, 1], what + "one packed again, in a turn after the older rows were swept")
+    let again = s.ran.length()
+    pov_must(pov_cold(core) == truth, what + "packed again")
+    pov_must(pwa_ran(s, again, store::PROFILE_PACES_FOR) == 0, what + "no body read")
+    core.stop()
+  }
+}
+
+fn plt_ran_writes(s : sqlite_shell::SqliteShell, from : Int) -> Int {
+  let mut n = 0
+  for i in from..<s.ran.length() {
+    if plt_is_write(s.ran[i]) { n += 1 }
+  }
+  n
+}
+
+test "pace packed: a cold overview reads one statement, no body, and says what the bodies say; the caches still read theirs" {
+  let rt = effect::Runtime::new()
+  let n = 6
+  let (core, s) = pwa_open(rt, n)
+  let paces : Array[base_codec::Json] = []
+  for i in 1..<(n + 1) {
+    // (lists kept apart, and lists in the body)
+    paces.push(if i % 3 == 0 { pov_moved(pwa_view(i, 100), i, 1) } else if i % 3 == 1 { ppc_pace(i, 2) } else { ppb_pace(i, 2) })
+    let _ = pov_write(core, i, paces[i - 1], "e0")
+  }
+  let caches = fn() -> String { ppc_value(core, ppc_topic("modelCache", span="d7")) }
+  let truth = pov_decoded(core, paces)
+  let cached = caches()
+  let from = s.ran.length()
+  pov_must(pov_cold(core) == truth, "said of the packed")
+  pov_must(pwa_ran(s, from, store::PROFILE_PACE_OVS_FOR) == 1 && pwa_ran(s, from, store::PROFILE_PACES_FOR) == 0, "one statement, no body")
+  pov_must(core.pace_ov_due.length() == 0, "nothing left to be packed")
+  for i in 1..<(n + 1) { pov_must(core.pace_held(pow_address(i)).compact.is_none(), "station " + i.to_string() + " decoded") }
+  // (the caches beside it, then the overview again: neither lets go of what the other holds)
+  pov_must(caches() == cached, "caches beside the packed")
+  let (_, _, _, hours) = pow_work(core)
+  pov_must(ppc_value(core, ppc_topic("profilesOverview")) == truth, "overview after the caches")
+  let (_, _, _, after) = pow_work(core)
+  pov_must(after == hours, "hours parsed again")
+  ppc_forget(core)
+  pov_must(caches() == cached && ppc_value(core, ppc_topic("profilesOverview")) == truth, "the caches first")
+  // (a station's own read and page: the same prefix, the same document)
+  let _ = pov_cold(core)
+  for i in 1..<(n + 1) {
+    let c = encode_pace_compact(paces[i - 1])
+    let (fh, mh, mq) = pace_bounds(c)
+    let held = core.pace_held(pow_address(i))
+    pov_must(pace_request_prefix(held, fh, mh - 1, mq - 1) == pace_prefix_sha(c, fh, mh - 1, mq - 1), "prefix " + i.to_string())
+    pov_must(held.compact.is_none(), "prefix decoded nothing " + i.to_string())
+    pov_must(pcm_text(pwa_c(held)) == pcm_text(c) && held.etag == "e0", "document " + i.to_string())
+  }
+  // (by key alone, no body's pages among its columns)
+  match core.db.all("EXPLAIN QUERY PLAN " + store::PROFILE_PACE_OVS_FOR, params=[base_codec::json_str("[\"a\"]")]) {
+    sql::SqlResult::Ok(rows) => {
+      for r in rows {
+        let step = sql::col_text(r, 3)
+        pov_must(step.starts_with("SCAN k ") || (step.starts_with("SEARCH ") && step.contains("address=?")), "plan: " + step)
+      }
+    }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  core.stop()
+}
+
+test "pace packed: a write leaves the text it knows kept, and names the head it stands beside" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pwa_open(rt, 1)
+  let a = pow_address(1)
+  let held = pwa_first(core, a, pwa_view(1, 100))
+  let ran = fn(from : Int) -> Int { pwa_ran(s, from, store::PROFILE_PACE_OV_PUT) }
+  let step = fn(view : base_codec::Json, what : String, puts : Int) -> Unit {
+    let _ = pwa_take(held, pwa_said(view, "r-" + what), "r-" + what, "e-" + what)
+    let from = s.ran.length()
+    core.write_profile_pace_now(a, held)
+    pov_must(core.db.flush_soon() is sql::SqlResult::Ok(_), what + ": commit")
+    pov_must(ran(from) == puts, what + ": " + ran(from).to_string() + " put")
+    ppc_forget(core)
+    let at = s.ran.length()
+    let said = ppc_value(core, ppc_topic("profilesOverview"))
+    pov_must(pwa_ran(s, at, store::PROFILE_PACES_FOR) == 0, what + ": read packed")
+    pov_must(said == pov_decoded(core, [view]), what + ": said")
+    core.profile_pace.set(a, held)
+  }
+  step(pwa_view(1, 100), "etag", 1)
+  step(pwa_view(1, 100, cache=1), "cache", 1)
+  // (the speeds of a model no pool counts)
+  step(pwa_view(1, 100, cache=1, speed=1), "speed", 1)
+  step(pwa_view(1, 200, profile=1, cache=2, speed=1), "profile", 2)
+  // (read cold, nothing is known kept: the text is made again and found the same)
+  ppc_forget(core)
+  let cold = core.pace_held(a)
+  cold.etag = "e-cold"
+  let ov = pov_part(core, 1, "ov")
+  core.write_profile_pace_now(a, cold)
+  pov_must(pov_part(core, 1, "ov") == ov && ov.is_some(), "the same text")
+  pov_must(pov_cold(core) == pov_decoded(core, [pwa_view(1, 200, profile=1, cache=2, speed=1)]), "cold said")
+  core.stop()
+}
+
+test "pace packed: one that is not whole, or of another layout, or of a station naming no version, is read of the body" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pwa_open(rt, 1)
+  let pace = ppc_pace(1, 2)
+  let _ = pov_write(core, 1, pace, "e0")
+  let truth = pov_decoded(core, [pace])
+  let text = pov_part(core, 1, "ov").unwrap_or("")
+  for bad in ["", "ov0" + text.slice(3, text.length()), text.slice(0, 9), text.slice(0, text.length() / 2), text.slice(0, text.length() - 1), text + "0"] {
+    pov_must(core.db.run("UPDATE profile_pace_part SET body = ? WHERE kind = 'ov'", params=[base_codec::json_str(bad)]) is sql::SqlResult::Ok(_), "spoil")
+    pov_must(pov_cold(core) == truth, "said of the body: " + bad.length().to_string())
+    let _ = pov_settle(rt, core, s)
+  }
+  let _ = pov_write(core, 1, pace, "")
+  let from = s.ran.length()
+  pov_must(pov_cold(core) == truth && pwa_ran(s, from, store::PROFILE_PACES_FOR) == 1, "no version: the body")
+  pov_must(core.pace_ov_due.length() == 0, "no version: never packed")
+  core.stop()
+}
+
+test "pace packed: what an older core kept of every station is read of its bodies once, packed one a turn, then read packed" {
+  let rt = effect::Runtime::new()
+  let n = 5
+  let (core, s) = pwa_open(rt, n)
+  let paces : Array[base_codec::Json] = []
+  // (the accounts' own rows kept)
+  let _ = pov_cold(core)
+  for i in 1..<(n + 1) {
+    paces.push(pov_moved(pwa_view(i, 100), i, i))
+    pov_old_write(core, i, paces[i - 1], "e0")
+  }
+  let from = s.ran.length()
+  let said = pov_cold(core)
+  pov_must(pwa_ran(s, from, store::PROFILE_PACES_FOR) == 1, "the bodies, in one statement")
+  pov_must(plt_ran_writes(s, from) == 0, "the page's answer writes nothing")
+  let turns = pov_settle(rt, core, s)
+  let mut packed = 0
+  for k in turns {
+    pov_must(k <= 1, "more than one a turn")
+    packed += k
+  }
+  pov_must(packed == n, "every one packed: " + packed.to_string())
+  let again = s.ran.length()
+  pov_must(pov_cold(core) == said && pwa_ran(s, again, store::PROFILE_PACES_FOR) == 0, "read packed")
+  pov_must(said == pov_decoded(core, paces), "said as the bodies say")
+  core.stop()
+}
+
+/// How many times one station's head and body were read by key since `from`.
+fn pov_heads(s : sqlite_shell::SqliteShell, from : Int) -> Int {
+  pwa_ran(s, from, "SELECT etag, rev, from_hour, max_hour, max_quarter, body", prefix=true)
+}
+
+/// `text` with the last character of the hours of its account `pid` gone, and their length said so.
+fn pov_cut_account(text : String, pid : String) -> String {
+  let mut at = 0
+  while text.slice(at, at + pid.length()) != pid { at += 1 }
+  at += pid.length()
+  let mut n = 0
+  let mut shift = 0
+  let mut pos = at
+  while true {
+    let c = text.code_unit_at(pos) - 48
+    pos += 1
+    n += (c & 31) << shift
+    shift += 5
+    if c < 32 { break }
+  }
+  let said = StringBuilder::new()
+  let mut left = n - 1
+  while left >= 32 {
+    said.write_byte((80 + (left & 31)) as Byte)
+    left = left >> 5
+  }
+  said.write_byte((48 + left) as Byte)
+  text.slice(0, at) + said.to_string() + text.slice(pos, pos + n - 1) + text.slice(pos + n, text.length())
+}
+
+test "pace packed: one spoilt at its end or within an account is read of the body once, and packed again" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pwa_open(rt, 2)
+  let a = pow_address(1)
+  let paces = [pov_moved(pwa_view(1, 100), 1, 0), ppc_pace(2, 2)]
+  for i in 1..<3 { let _ = pov_write(core, i, paces[i - 1], "e0") }
+  let truth = pov_decoded(core, paces)
+  let _ = pov_cold(core)
+  let _ = pov_settle(rt, core, s)
+  let text = pov_part(core, 1, "ov").unwrap_or("")
+  let accounts = match present::cj_at(paces[0], "profiles") { base_codec::Json::Obj(fs) => fs; _ => [] }
+  pov_must(accounts.length() == 2, "two accounts")
+  for bad in [("its end", text.slice(0, text.length() - 1)), ("the first account", pov_cut_account(text, accounts[0].0)), ("the last account", pov_cut_account(text, accounts[1].0))] {
+    let what = bad.0 + ": "
+    pov_must(bad.1.length() < text.length(), what + "cut")
+    pov_must(core.db.run("UPDATE profile_pace_part SET body = ? WHERE kind = 'ov' AND address = ?", params=[base_codec::json_str(bad.1), base_codec::json_str(a)]) is sql::SqlResult::Ok(_), what + "spoil")
+    let from = s.ran.length()
+    pov_must(pov_cold(core) == truth, what + "said of the body")
+    pov_must(plt_ran_writes(s, from) == 0, what + "the page's answer writes nothing")
+    pov_must(core.pace_ov_due.keys() == [a], what + "left to be packed, it alone")
+    let _ = pov_settle(rt, core, s)
+    pov_must(pov_part(core, 1, "ov") == Some(text), what + "packed again")
+    // (its head and lists were left as they are: known kept still, where they were)
+    match core.pace_held(a) {
+      h if h.pending.is_none() => pov_must(pace_disk_holds(h, core.db).is_some(), what + "what is kept is known still")
+      _ => ()
+    }
+    let again = s.ran.length()
+    pov_must(pov_cold(core) == truth, what + "said of the packed")
+    pov_must(pwa_ran(s, again, store::PROFILE_PACES_FOR) == 0 && pov_heads(s, again) == 0, what + "no body read")
+    pov_must(core.pace_ov_due.length() == 0, what + "nothing left")
+  }
+  core.stop()
+}
+
+test "pace packed: held packed, its bounds are those of the row it is made whole of" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pwa_open(rt, 1)
+  let a = pow_address(1)
+  let _ = pov_write(core, 1, ppc_pace(1, 2), "e0")
+  let _ = pov_cold(core)
+  let held = core.pace_held(a)
+  pov_must(held.pending.is_some() && held.etag == "e0", "held packed")
+  let was = (held.from_hour, held.max_hour, held.max_quarter)
+  // (written since by another hand, of other hours)
+  let next = pwa_view(1, 100)
+  let now = pace_bounds(encode_pace_compact(next))
+  pov_must(now.0 != was.0 && now != was, "other bounds")
+  pov_old_write(core, 1, next, "e1")
+  let _ = pace_whole(held)
+  pov_must(held.etag == "e1" && (held.from_hour, held.max_hour, held.max_quarter) == now, "the row's own")
+  // (gone since: nothing of it is held)
+  let _ = pov_cold(core)
+  let gone = core.pace_held(a)
+  pov_must(gone.pending.is_some(), "held packed again")
+  pov_must(core.db.run("UPDATE profile_pace SET body = '' WHERE address = ?", params=[base_codec::json_str(a)]) is sql::SqlResult::Ok(_), "spoilt")
+  let _ = pace_whole(gone)
+  pov_must(gone.etag == "" && (gone.from_hour, gone.max_hour, gone.max_quarter) == (0, 0, 0), "none of it")
+  core.stop()
+}
+
+test "pace packed: what was written or deleted before the turn that packs it is packed as it then stands, or not at all" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pwa_open(rt, 2)
+  let _ = pov_cold(core)
+  for i in 1..<3 { pov_old_write(core, i, pov_moved(pwa_view(i, 100), i, 0), "e0") }
+  let _ = pov_cold(core)
+  pov_must(core.pace_ov_due.length() == 2, "both left to be packed")
+  let next = pov_moved(pwa_view(1, 100), 1, 3)
+  pov_old_write(core, 1, next, "e1")
+  pov_must(core.db.run("DELETE FROM profile_pace WHERE address = ?", params=[base_codec::json_str(pow_address(2))]) is sql::SqlResult::Ok(_), "deleted")
+  let _ = pov_settle(rt, core, s)
+  pov_must(pov_part(core, 2, "ov").is_none() && pov_part(core, 2, "ov.of").is_none(), "nothing of the one gone")
+  pov_must(pov_part(core, 1, "ov").is_some(), "the other packed")
+  let from = s.ran.length()
+  let said = pov_cold(core)
+  pov_must(core.pace_held(pow_address(1)).etag == "e1", "of the head that stands")
+  pov_must(pov_heads(s, from) == 0, "its body not read")
+  pov_must(said == pov_decoded(core, [next]), "as it stands")
+  core.stop()
+}

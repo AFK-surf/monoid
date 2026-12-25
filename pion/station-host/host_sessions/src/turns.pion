@@ -593,6 +593,9 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
       // (a Kimi sign-in's token due: renewed off this actor first, this start held until it is, claude_handed.pion
       // `kimi_waiting`; actor.ts `keyReady`)
       if kimi_waiting(w, owner, plan_row) { return wait_login_start(e, owner, st) }
+      // (the directory someone named for it looked at first, held for it the same way: launch_dir.pion)
+      if launch_dir_waiting(owner, plan_row) { return wait_login_start(e, owner, st) }
+      launch_dir_refusal(owner, plan_row)?
       let mcp_mounts = claude_mcp_servers_for(w, db, owner, plan_row)
       let (spec, home, instructions) = plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,plan_row,lent,failure~,in_process_runner=has_in_proc,served_endpoint=model_server_endpoint_for_session(owner,key),mcp_servers=mcp_mounts,lent_renews=renews,plugin_tools=claude_plugins_mounted(db,owner,plan_row),console_only=is_console_only_mode(owner.borrow.share))?
       (spec, home, instructions, mcp_mounts)
@@ -613,6 +616,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
   prior.push(profile_id)
   // (a terminal ends on a message given while it works: kept for the next turn)
   let steerable = is_steerable_runtime(spec.runtime, text_column(row,"runtime"), compact) && !claude_tui_row(row) && (!(spec.runtime is Vibe) || has_in_proc || spec.bridge_script.is_some())
+  let _ = owner.failover.turn_ends.changed_runs.remove(key)
   let made = Running::{queue: steer_queue(text_column(row, "runtime")),progress_post:false, progress_seq: 0L,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true,direct_ack:0,compact:compact}
   let run = match kept { Some(k) => { k.input.release(w); Running::{..made,pending:k.pending,thread_id:k.thread_id,trigger_ts:k.trigger_ts} }; None => made }
   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
@@ -1110,6 +1114,16 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       Err(db_err) => Err((500, "retry failure notice persist failed: " + db_err))
     }
   }
+  // (the directory someone named for it looked at first, this resume kept meanwhile the same way: launch_dir.pion; its
+  // place not held, it goes on as if it had not been asked)
+  if launch_dir_waiting(owner, plan_row) && !fail_on_plan_err && park_for_login(owner, text_column(plan_row, "profile"), key, "", park_work) { return Ok(ResumeTurnOutcome::Waiting) }
+  if let Err(why) = launch_dir_refusal(owner, plan_row) {
+    if fail_on_plan_err { return Err((500, why)) }
+    return match post_retry_failure_notice_checked(w, db, key, thread, why, settle_action~, language=Some(host_upkeep::config_lang(w, owner.data))) {
+      Ok(()) => Ok(ResumeTurnOutcome::TerminalNotice)
+      Err(db_err) => Err((500, "retry failure notice persist failed: " + db_err))
+    }
+  }
   let mut active_srow = srow
   let mut planned_mcp_mounts = claude_mcp_servers_for(w, db, owner, plan_row)
   let failure = [TurnFailKind::Other]
@@ -1260,7 +1274,7 @@ fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner :
           // Keep the cut-off turn while the new account's login is in flight.
           let profile = text_column(updated, "profile")
           let ws = text_column(updated, "ws")
-          if owner.borrow.waits(w, owner, profile, text_column(updated, "runtime"), ws) || kimi_waiting(w, owner, updated) {
+          if owner.borrow.waits(w, owner, profile, text_column(updated, "runtime"), ws) || kimi_waiting(w, owner, updated) || launch_dir_waiting(owner, updated) {
             let work = ParkedResume(key, ResumeAfterRestart(restart_turn, thread))
             if park_resume(owner, profile, ws, key, restart_turn, work) { return Ok(ResumeTurnOutcome::Waiting) }
           }

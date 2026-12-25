@@ -100,7 +100,11 @@ test("blackbox HTTP: hub routes (/sessions, /threads/:id/sessions, stop/clear/ev
     assert.equal((await ask(homeOwner, "POST", `/threads/${tid}/sessions`, { session: "chat:no-such" })).status, 404);
     const s2 = await ask(homeOwner, "POST", "/sessions", { runtime: "claude", profile: "cc", model: "claude-opus-5-5", title: "Second Session" });
     assert.equal(s2.status, 200, s2.text);
-    const added = await ask(homeOwner, "POST", `/threads/${tid}/sessions`, { session: s2.json.key });
+    // (into a third chat's thread, not step 7's: agents in one thread hear each other, and these answer whatever they
+    // hear, so the turn of step 7 would never be the last)
+    const s3 = await ask(homeOwner, "POST", "/sessions", { runtime: "claude", profile: "cc", model: "claude-opus-5-5", title: "Third Session" });
+    assert.equal(s3.status, 200, s3.text);
+    const added = await ask(homeOwner, "POST", `/threads/${s3.json.thread.id}/sessions`, { session: s2.json.key });
     assert.equal(added.status, 200, added.text);
 
     // 6. POST /jobs/:id/stop: viewer 403, unknown job 404.

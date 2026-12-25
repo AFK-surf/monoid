@@ -1,0 +1,44 @@
+// The posts held back from a session (`Running::held`), kept from one turn to its next under their ids (hub.ts
+// `heldPosts`): one held while its turn could not be given what people said is sent as written by the next.
+import "base_codec"
+
+let HELD_KEPT : Int = 20
+
+struct HeldKept {
+  posts : Map[String, base_codec::Json]
+  next : Int
+}
+
+// A post held: its id, the oldest let go of beyond `HELD_KEPT`.
+fn Running::hold_post(self : Running, args : base_codec::Json) -> String {
+  // (a map says its keys in no order: the oldest is the lowest number still held)
+  let mut oldest = 1
+  while self.held.length() >= HELD_KEPT {
+    let _ = self.held.remove("held-" + oldest.to_string())
+    oldest = oldest + 1
+  }
+  self.next_held = self.next_held + 1
+  let id = "held-" + self.next_held.to_string()
+  self.held.set(id, strip_post_state_fields(args))
+  id
+}
+
+fn keep_held(owner : TurnOwner, key : String) -> Unit {
+  match owner.active.get(key) {
+    Some(r) if r.next_held > 0 => owner.failover.turn_ends.held_posts.set(key, HeldKept::{ posts: r.held, next: r.next_held })
+    _ => ()
+  }
+}
+
+fn give_held(owner : TurnOwner, key : String, run : Running) -> Unit {
+  let kept = match owner.failover.turn_ends.held_posts.get(key) { Some(k) if k.next > run.next_held => k; _ => return }
+  for id in kept.posts.keys() { run.held.set(id, kept.posts[id]) }
+  run.next_held = kept.next
+}
+
+// Held post `id` went up from a turn that ended since: not to be sent again by the next.
+fn drop_kept_held(owner : TurnOwner, key : String, id : String) -> Unit {
+  let kept = match owner.failover.turn_ends.held_posts.get(key) { Some(k) if k.posts.contains(id) => k; _ => return }
+  let _ = kept.posts.remove(id)
+  match owner.active.get(key) { Some(r) => { let _ = r.held.remove(id) }; None => () }
+}

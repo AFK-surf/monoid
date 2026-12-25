@@ -258,6 +258,7 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
       s3_step("parse", fn() { match base_codec::json_parse(head_raw) { Ok(j) => j; Err(_) => base_codec::json_null() } })
     }
     let config = s3_step("config", fn() { backup_config(w, data) })
+    refresh_upload_mbps(w, data)
     let active : Map[String,Bool] = Map::new()
     again = -1L
     let stamps = jget(head_text,"stamps")
@@ -311,7 +312,7 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
             if due >= 0L {
               again = earliest(again, due)
             } else {
-              s3_step("sync", fn() { self.sync(Some(w), real, exports, stop, head, target, state, slot, config.upload_mbps, pace, stamp=stamp,refresh=refresh,on_trace=on_trace,overview=overview) })
+              s3_step("sync", fn() { self.sync(Some(w), real, exports, stop, head, target, state, slot, config.upload_mbps, pace, stamp=stamp,refresh=refresh,on_trace=on_trace,overview=overview,live_mbps=Some(fn() { upload_mbps_live(data, config.upload_mbps) })) })
               host_runtime::trim_thread_if_due()
               if state.done == head_said(head) { synced.set(slot, clock_monotonic_us() / 1000L) }
               again = earliest(again, state.again)
@@ -437,7 +438,7 @@ fn S3Backup::retire_stale(self : S3Backup, w : World, data : String, real : Stri
   let gone = fn() -> Result[Unit,String] {
     if !cas_enter(target.id) { return Err("CAS publication in progress") }
     let made = fn() -> Result[Unit,String] {
-      let reach = self.reach(Some(w), stop, target, mbps, pace, fn() { Some(store) })
+      let reach = self.reach(Some(w), stop, target, mbps, pace, fn() { Some(store) }, live_mbps=Some(fn() { upload_mbps_live(data, mbps) }))
       let sink = (reach.sink)()?
       let db = match stale_store(real, store) { Some(d) => d; None => return Err("the station's store could not be opened") }
       let r = match retire_stale_live(db, data, reach.client, ws, owner, fn() { backup_config(w, data) },
@@ -481,7 +482,9 @@ struct S3Reach {
 
 fn S3Backup::reach(self : S3Backup, w : Option[World], stop : host_runtime::CancelToken, target : station_replica::NormalizedS3Target,
   mbps : Double, pace : station_replica::Pace, store : () -> Option[CloudStoreStop],
-  send : Option[(String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String]] = None) -> S3Reach {
+  send : Option[(String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String]] = None,
+  // `backup.uploadMbps` as it stands now (none: `mbps` as the sync began).
+  live_mbps~ : Option[() -> Double] = None) -> S3Reach {
   let now_ms = fn() -> Int64 { match w { Some(ww) => clock_now_ms(ww); None => clock_monotonic_us() / 1000L } }
   let send_fn = fn(method : String, url : String, headers : Map[String,String], body : Bytes) -> Result[station_replica::S3HttpResponse,String] {
     match send {
@@ -489,7 +492,7 @@ fn S3Backup::reach(self : S3Backup, w : Option[World], stop : host_runtime::Canc
       None => match w { Some(ww) => s3_step("request", fn() { s3_send(ww, stop, method, url, headers, body) }); None => Err("no world for s3_send") }
     }
   }
-  let paced = s3_pace(w, stop, pace, mbps, fn() -> Array[station_replica::RttSample] { self.sample_rtts() })
+  let paced = s3_pace(w, stop, pace, live_mbps.unwrap_or(fn() { mbps }), fn() -> Array[station_replica::RttSample] { self.sample_rtts() })
   let pace_cfg = station_replica::S3Pace::{ ..paced, sleep: fn(ms : Double) -> Bool { s3_step("pace", fn() { (paced.sleep)(ms) }) } }
   let client = station_replica::S3Client::new(
     target,
@@ -528,6 +531,7 @@ fn S3Backup::sync(
   head : station_replica::Head, target : station_replica::NormalizedS3Target, state : S3Keeping,
   slot : String, mbps : Double, pace : station_replica::Pace,
   stamp : String = "", refresh : (Int64) -> Unit = fn(_) { () },
+  live_mbps~ : Option[() -> Double] = None,
   send : Option[(String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String]] = None,
   on_trace : Option[(base_codec::Json) -> Unit] = None,
   overview~ : Option[CopiesOverviewBus] = None,
@@ -539,7 +543,7 @@ fn S3Backup::sync(
   let base = station_replica::s3_known_base(target.prefix, key, head.workspace, head.origin)
   // (as long as the sync runs: what cuts what it does of the store, and its own cleanup, short)
   let mut stopper : Option[CloudStoreStop] = None
-  let reach = self.reach(w, stop, target, mbps, pace, fn() { stopper }, send=send)
+  let reach = self.reach(w, stop, target, mbps, pace, fn() { stopper }, send=send, live_mbps=live_mbps)
   let client = reach.client
   let prior = state.live
   state.live = None

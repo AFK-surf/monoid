@@ -14,10 +14,13 @@ struct TurnEnds {
   limit_checks : Map[String, LimitCheck]
   opens : Map[String, OpenDeadline]
   starts : Map[String, KeptStart]
+  // (run_changed.pion, held_kept.pion)
+  changed_runs : Map[String, RunChanged]
+  held_posts : Map[String, HeldKept]
 }
 
 fn TurnEnds::new() -> TurnEnds {
-  TurnEnds::{ gave_up: Map::new(), kept_waits: Map::new(), profiles: ProfilesSeen::new(), limit_checks: Map::new(), opens: Map::new(), starts: Map::new() }
+  TurnEnds::{ gave_up: Map::new(), kept_waits: Map::new(), profiles: ProfilesSeen::new(), limit_checks: Map::new(), opens: Map::new(), starts: Map::new(), changed_runs: Map::new(), held_posts: Map::new() }
 }
 
 // Session `key` where it still goes on here: not archived, nor handed over or on its way.

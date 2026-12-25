@@ -1,0 +1,78 @@
+// A turn whose session's run was changed while it goes on (mb-actor.ts `hasStaleTurn`, sessions_actors `Actor.stale`):
+// its settings by an agent or a person for the next turn, its account's login, what every process starts with. It ends
+// on the run it began with, its posts say that run, and what people say meanwhile waits for the next turn, on the new.
+import "base_codec"
+import "sql_db"
+
+struct RunChanged {
+  turn : String
+  // What it runs on, as its posts say it (`run_identity`); None: its session's settings still say it.
+  identity : Option[String]
+}
+
+fn run_identity(model : base_codec::Json, effort : base_codec::Json, runtime : base_codec::Json) -> String {
+  base_codec::json_stringify(base_codec::json_obj([("model", model), ("effort", effort), ("runtime", runtime)]))
+}
+
+fn RunShown::identity(self : RunShown) -> String {
+  let said = fn(v : Option[String]) -> base_codec::Json { match v { Some(s) => base_codec::json_str(s); None => base_codec::json_null() } }
+  run_identity(said(self.model), said(self.effort), base_codec::json_str(self.runtime))
+}
+
+// `key`'s run changed: the turn under way, if any, is on the one from before. The first change names what it runs on.
+fn note_run_changed(owner : TurnOwner, key : String, identity : Option[String]) -> Unit {
+  let run = match owner.active.get(key) { Some(r) if r.turn != "" => r; _ => return }
+  let before = match changed_under_turn(owner, key) { Some(c) => c.identity; None => None }
+  owner.failover.turn_ends.changed_runs.set(key, RunChanged::{ turn: run.turn, identity: if before.is_some() { before } else { identity } })
+  run.steerable = false
+}
+
+fn changed_under_turn(owner : TurnOwner, key : String) -> Option[RunChanged] {
+  match (owner.failover.turn_ends.changed_runs.get(key), owner.active.get(key)) {
+    (Some(c), Some(r)) if c.turn == r.turn => Some(c)
+    _ => None
+  }
+}
+
+// What the turn under way posts as, where its session's settings say another run.
+fn posts_as(owner : TurnOwner, key : String) -> Option[String] {
+  match changed_under_turn(owner, key) { Some(c) => c.identity; None => None }
+}
+
+// The turns on a run from before said so in what is handed over, as Node's snapshot says them (`stale`, `restart`,
+// `identity`): the next station gives them nothing more either, and starts their session's next turn anew.
+fn with_changed_runs(owner : TurnOwner, snaps : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for snap in snaps {
+    match (snap, changed_under_turn(owner, field(snap, "key"))) {
+      (Obj(fs), Some(c)) if field(prop(snap, "turn"), "id") == c.turn => {
+        let fields : Array[(String, base_codec::Json)] = fs.copy()
+        base_codec::json_obj_set(fields, "stale", base_codec::json_bool(true))
+        base_codec::json_obj_set(fields, "restart", base_codec::json_bool(true))
+        match c.identity { Some(raw) => match base_codec::json_parse(raw) { Ok(j) => base_codec::json_obj_set(fields, "identity", j); Err(_) => () }; None => () }
+        out.push(base_codec::json_obj(fields))
+      }
+      _ => out.push(snap)
+    }
+  }
+  out
+}
+
+// The turns handed over so, by session: their id and what they post as.
+fn handed_changed_runs(sessions : Array[base_codec::Json]) -> Map[String, RunChanged] {
+  let out : Map[String, RunChanged] = Map::new()
+  for snap in sessions {
+    let turn = field(prop(snap, "turn"), "id")
+    if turn == "" || !(prop(snap, "stale") is Bool(true)) { continue }
+    let identity = match prop(snap, "identity") { Obj(fs) => Some(run_identity(prop(base_codec::json_obj(fs), "model"), prop(base_codec::json_obj(fs), "effort"), prop(base_codec::json_obj(fs), "runtime"))); _ => None }
+    out.set(field(snap, "key"), RunChanged::{ turn, identity })
+  }
+  out
+}
+
+fn take_up_changed_runs(owner : TurnOwner, handed : Map[String, RunChanged]) -> Unit {
+  for key in handed.keys() {
+    let c = handed[key]
+    match owner.active.get(key) { Some(r) if r.turn == c.turn => note_run_changed(owner, key, c.identity); _ => () }
+  }
+}

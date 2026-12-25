@@ -1,0 +1,50 @@
+import "base_codec"
+
+// Which plan a subscription's models are said listed under (accounts/index.ts `modelsPlan`), held through a restart, a
+// list that could not be read and a host's older answer: an allowance naming another plan asks for them again until
+// they are that plan's, then no more.
+
+fn mph_check(plan : String, under : String) -> base_codec::Json {
+  pjson("{\"state\":\"ok\",\"plan\":\"" + plan + "\",\"models\":[\"gpt-6-luna\",\"gpt-6.2-astra\"]" + (if under == "" { "" } else { ",\"modelsPlan\":\"" + under + "\"" }) + "}")
+}
+
+test "models-plan: a list kept as another failed is said under its own plan, or none, and asked for again until one comes under the new" {
+  let free = Some(pjson("{\"state\":\"ok\",\"plan\":\"free\"}"))
+  for item in [("pro", "pro"), ("", "")] {
+    let (under, said) = item
+    // Its login says Free, its models are the ones from before.
+    let kept = stamp_check_models_plan(mph_check("free", ""), Some(mph_check("pro", under)), free, fresh_models=false)
+    debug_assert(field(kept, "modelsPlan") == said, "kept from " + under + ": " + field(kept, "modelsPlan"))
+    debug_assert(tier_stale(Some(kept), "free"), "asked again: kept from " + under)
+    debug_assert(tier_stale(Some(mph_check("pro", under)), "free"), "read before a restart, or before plans were said: " + under)
+    let read = stamp_check_models_plan(mph_check("", ""), Some(kept), free)
+    debug_assert(field(read, "modelsPlan") == "free" && !tier_stale(Some(read), "free"), "a list read under Free ends it")
+  }
+}
+
+test "models-plan: a copy whose lent login reads another plan asks its host again until its models are the new plan's" (w : World) {
+  clq_with(w, "plan", fn(r) {
+    let usage = fn(plan : String) -> Unit { clq_put(r.dir, "usage.json", clq_usage(20, more=",\"plan_type\":\"" + plan + "\"")) }
+    let host = fn(plan : String, models : String) -> Unit {
+      clq_put(r.dir, "host.json", "{\"check\":{\"state\":\"ok\",\"detail\":\"\",\"plan\":\"" + plan + "\",\"modelsPlan\":\"" + plan + "\",\"models\":[" + models + "],\"checkedAt\":1},\"quota\":null}")
+    }
+    let models = fn() -> String { string_items(prop(r.check(), "models")).join(" ") }
+    clq_lend(r.dir, clq_jwt("a", clock_now_ms(w) + CLQ_DAY_MS))
+    usage("pro")
+    host("pro", "\"gpt-6-luna\",\"gpt-6.2-astra\"")
+    let _ = r.ask(w, "check")
+    let _ = r.ask(w, "quota")
+    debug_assert(field(r.quota(), "plan") == "pro" && clq_said(r.host) == "status", "one plan: its host asked once")
+    // Free now; its host still says what it read before.
+    usage("free")
+    let _ = r.ask(w, "quota")
+    let first = clq_said(r.host)
+    debug_assert(first == "status" && models() == "gpt-6-luna gpt-6.2-astra", "asked again, never to check its login anew: " + first)
+    host("free", "\"gpt-6-luna\"")
+    let _ = r.ask(w, "quota")
+    let second = clq_said(r.host)
+    debug_assert(second == "status" && models() == "gpt-6-luna", "asked until they are the new plan's: " + second + " " + models())
+    let _ = r.ask(w, "quota")
+    debug_assert(clq_said(r.host) == "", "then no more")
+  })
+}

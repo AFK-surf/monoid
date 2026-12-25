@@ -379,6 +379,22 @@ fn strip_trailing_eol(s : String) -> String {
   }
 }
 
+// `said` with every form of `secret` in it hidden, as in what a command run with a secret prints.
+pub fn hide_secret(said : String, secret : String) -> String {
+  if secret == "" { return said }
+  let scrub = station_vault::Scrubber::new([secret])
+  scrub.push(said.to_bytes()).to_string() + scrub.end().to_string()
+}
+
+// The command of a request to keep what it printed (`kept`: a file's bytes in base64), as the request, its card and the
+// audit say it: one that has the secret written in it must not leave it there (Node keeps such a command as it came).
+pub fn command_said(command : String, kind : String, kept : String) -> String {
+  let printed = if kind == "file" {
+    match base_codec::base64_decode(kept) { Some(b) => b.to_string(); None => "" }
+  } else { kept }
+  hide_secret(command, strip_trailing_eol(printed))
+}
+
 // Run a shell command with clean base env (`clear_env: true`) to capture its stdout as a secret value,
 // scrubbing any occurrence of the captured value from stderr (`secret-run/run.ts` `capture`, 120s max).
 // When stdout exceeds 64 KiB (`too_long`), both stdout and stderr are discarded fail-closed with a fixed diagnostic.
@@ -469,12 +485,7 @@ pub fn capture_command(
   let captured_str = joined.to_string()
   let out_val = strip_trailing_eol(captured_str)
   let err_raw = err_cap.text.to_string()
-  let err_clean = if out_val == "" {
-    err_raw
-  } else {
-    let sc = station_vault::Scrubber::new([out_val])
-    sc.push(err_raw.to_bytes()).to_string() + sc.end().to_string()
-  }
+  let err_clean = hide_secret(err_raw, out_val)
   let raw_b64 = base_codec::base64_encode(joined)
   Captured::{ code: code, signal: signal, out: out_val, raw: raw_b64, err: err_clean, timed_out: timed_out, too_long: false }
 }

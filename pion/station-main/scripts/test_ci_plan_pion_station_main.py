@@ -2,7 +2,9 @@
 """Unit tests for pion/station-main/scripts/ci_plan_pion_station_main.py."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import pathlib
@@ -15,6 +17,7 @@ import tempfile
 import textwrap
 import tomllib
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ci_plan_pion_station_main as planner
@@ -56,6 +59,18 @@ def parse_push_paths(workflow_path: pathlib.Path) -> list[str]:
             if m:
                 out.append(m.group(1))
     return out
+
+
+def run_planner(args: list[str], payload: bytes = b"") -> tuple[int, str]:
+    """The planner's command line in this process: its exit code and what it printed (a Python started for each costs
+    the plan's job half a second). TestCiPlanPionStationMain's --help starts the real one."""
+    stdin, out = io.TextIOWrapper(io.BytesIO(payload), encoding="utf-8"), io.StringIO()
+    with mock.patch.object(sys, "stdin", stdin), contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        try:
+            code = planner.main(args)
+        except SystemExit as e:  # argparse's refusal
+            code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+    return code, out.getvalue()
 
 
 class TestPionCas(unittest.TestCase):
@@ -119,24 +134,16 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             ("station/package.json", "host_e2e"),
             ("pion/rules/pion.lock", "host_unit"),
             ("scripts/with-timeout.sh", "host_upkeep"),
-            ("station/test/w10-0-station-pion-guards.test.ts", "test_harness"),
         ):
             changed = planner._input_changes([p])
             self.assertIn(expected_key, changed, (p, changed))
 
         # pion/app/ real compile/run deps match MAIN_INPUTS before MAIN_IGNORED_PREFIXES.
-        hygiene = planner._input_changes(["pion/app/scripts/check-hygiene.sh"])
-        self.assertIn("host_unit", hygiene)
-        self.assertIn("test_harness", hygiene)
         for p in ("pion/app/native/station_uninstall_test.c", "pion/app/native/station_uninstall.h"):
             nat = planner._input_changes([p])
             self.assertIn("host_unit", nat, (p, nat))
             self.assertIn("host_token", nat, (p, nat))
-        # scripts/check.sh and scripts/mesh-base.ts cover both test_harness and host_unit.
-        for p in ("scripts/check.sh", "scripts/mesh-base.ts"):
-            guard = planner._input_changes([p])
-            self.assertIn("test_harness", guard, (p, guard))
-            self.assertIn("host_unit", guard, (p, guard))
+        # The static guards' inputs open no group on main, as on a pull request (test_guard_inputs_plan_alike_on_every_event).
 
         # Root/subdir npm manifests and lockfiles map precisely to the jobs calling actions/setup or pnpm --dir cloud.
         self.assertEqual(
@@ -199,7 +206,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertEqual(set(planner._input_changes(["station/test/mb-station-e2e.test.ts"])), {"host_unit"})
         self.assertEqual(set(planner._input_changes(["station/test/mb-fault-lock-and-mesh.test.ts"])), {"host_e2e", "host_portable_x64"})
         self.assertEqual(set(planner._input_changes(["station/test/mb-fault-net-and-backpressure.test.ts"])), {"host_e2e", "host_portable_x64"})
-        self.assertEqual(set(planner._input_changes(["station/test/w10-0-station-pion-guards.test.ts"])), {"test_harness"})
+        self.assertEqual(set(planner._input_changes(["station/test/w10-0-station-pion-guards.test.ts"])), set())
         self.assertEqual(
             set(planner._input_changes(["station/test/mb-harness.ts"])),
             {"host_unit", "host_portable_x64", "host_e2e", "host_token", "host_engines", "host_rows_parity"},
@@ -385,6 +392,11 @@ class TestCiPlanPionStationMain(unittest.TestCase):
                 f"workflow-referenced {rel} must not be in MAIN_IGNORED_SCRIPT_FILES",
             )
             changed = planner._input_changes([rel])
+            if rel in planner.GUARD_ONLY_EXACT:
+                # (launcher-guards-and-harness runs it by LAUNCHER_INPUT, a work key on no event)
+                self.assertIsNotNone(planner.LAUNCHER_INPUT.match(rel), rel)
+                self.assertEqual(changed, {}, rel)
+                continue
             self.assertTrue(changed, f"workflow-referenced {rel} must trigger >=1 work key")
             self.assertFalse(
                 all("fail-open" in reason for reason in changed.values()),
@@ -397,8 +409,8 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         for name in existing:
             rel = f"scripts/{name}"
             changed = planner._input_changes([rel])
-            if rel in planner.MAIN_IGNORED_SCRIPT_FILES or rel in planner.MAIN_IGNORED_EXACT:
-                self.assertEqual(changed, {}, f"ignored script {rel} must map to no groups")
+            if rel in planner.MAIN_IGNORED_SCRIPT_FILES or rel in planner.MAIN_IGNORED_EXACT or rel in planner.GUARD_ONLY_EXACT:
+                self.assertEqual(changed, {}, f"ignored or guard-only script {rel} must map to no groups")
             else:
                 self.assertTrue(changed, f"root script {rel} must be mapped or listed in MAIN_IGNORED_SCRIPT_FILES")
                 self.assertFalse(
@@ -802,6 +814,18 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         for path in ("scripts/check.sh", "scripts/mesh-base.ts", "station/test/w10-0-station-pion-guards.test.ts"):
             self.assertIsNotNone(planner.LAUNCHER_INPUT.match(path), path)
         self.assertIsNone(planner.LAUNCHER_INPUT.match("scripts/ci-timeouts.py"))
+
+    def test_guard_inputs_plan_alike_on_every_event(self) -> None:
+        # The static guards' inputs run launcher-guards-and-harness alone, on a pull request, in the merge queue and on
+        # push: main alike: a group main alone opened for them (station-host once, for a copy of the guards) went red
+        # on main after the pull request and the merge queue had passed without it.
+        for p in planner.GUARD_ONLY_EXACT:
+            self.assertIsNotNone(planner.LAUNCHER_INPUT.match(p), p)
+            for kw in ({}, {"pr": True}, {"queue_only": True}):
+                res = planner.plan_paths([p], **kw)
+                self.assertFalse(any(res.values()), (p, kw, res))
+            # (matched, so it does not fail open either)
+            self.assertEqual(planner._input_changes([p]), {}, p)
 
     def test_station_src_alongside_host_test_covers_cross_engine(self) -> None:
         res = planner.plan_paths(["station/src/mesh/mesh.ts", "pion/station-host/host_mesh/src/foo_test.pion"])
@@ -2861,25 +2885,16 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
         self.assertIn(f"HAS_LINUX_BIN: ${{{{ {m_lb.group(0)} }}}}", host_block)
         # CLI emits host_linux_bin_cache=false in --all / --pr / --queue-only / default modes.
         for cli_args in (["--all"], ["--pr"], ["--queue-only"], []):
-            out = subprocess.check_output(
-                [sys.executable, "-B", str(REPO_ROOT / "pion/station-main/scripts/ci_plan_pion_station_main.py"), *cli_args],
-                input="" if cli_args == ["--all"] else "pion/station-host/tests/e2e/vault-plain.test.ts\n",
-                text=True,
-            )
+            code, out = run_planner(cli_args, b"" if cli_args == ["--all"] else b"pion/station-host/tests/e2e/vault-plain.test.ts\n")
+            self.assertEqual(code, 0, cli_args)
             self.assertIn("host_linux_bin_cache=false\n", out, cli_args)
 
     def test_queue_only_mode_and_workflow_dispatch_wiring(self) -> None:
-        script = str(REPO_ROOT / "pion/station-main/scripts/ci_plan_pion_station_main.py")
-
         def run_cli(args: list[str], paths: list[str], nul: bool = True) -> dict[str, str]:
             payload = ("\0".join(paths) + ("\0" if paths else "")).encode("utf-8") if nul else ("\n".join(paths) + "\n").encode("utf-8")
-            proc = subprocess.run(
-                [sys.executable, "-B", script, *args],
-                input=payload,
-                capture_output=True,
-                check=True,
-            )
-            return dict(line.split("=", 1) for line in proc.stdout.decode("utf-8").splitlines() if line.strip())
+            code, out = run_planner(args, payload)
+            self.assertEqual(code, 0, args)
+            return dict(line.split("=", 1) for line in out.splitlines() if line.strip())
 
         # 1. Mathematical partition invariant: pr ∪ queue_only == merge_group and pr ∩ queue_only == ∅.
         partition_cases = (
@@ -2956,12 +2971,7 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
 
         # 9. Mutually exclusive mode flags reject invalid combinations (CLI and Python API).
         for conflict in ("--all", "--pr", "--main", "--schedule"):
-            proc = subprocess.run(
-                [sys.executable, "-B", script, "--queue-only", conflict],
-                input=b"",
-                capture_output=True,
-            )
-            self.assertNotEqual(proc.returncode, 0, f"--queue-only {conflict} must fail")
+            self.assertEqual(run_planner(["--queue-only", conflict])[0], 2, f"--queue-only {conflict} must fail")
         with self.assertRaises(ValueError):
             planner.plan_paths([], force_all=True, queue_only=True)
         with self.assertRaises(ValueError):

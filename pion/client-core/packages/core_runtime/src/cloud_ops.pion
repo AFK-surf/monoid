@@ -157,6 +157,7 @@ fn runtime_cloud_op_k(
     None => ()
   }
   let lang = sess_lang(sess)
+  if sync::cloud_ask_repeats(method, path) { sess.refresh_coord.clear_backoff_of(sub) }
   let (origin, still_current, auth) = match runtime_cloud_auth(sess, sub, fence=fence) {
     Some(x) => x
     None => {

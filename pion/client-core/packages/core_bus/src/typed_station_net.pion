@@ -1,0 +1,95 @@
+// How this device reaches a station and the workspace's Hub, as the core makes them and the app reads them, whole
+// (`view_pipe.pion`): `stationNet`, a station's link in words; `hub`, the workspace's Monoid Hub with its own link's;
+// `stationDiag`, why a station is not reached. The names are `shared/shapes/station.ts`' own, and so is what each field
+// says.
+
+import "json"
+
+/// A figure in words, and how bad it is (`ok`, `amber`, `red`).
+#derive(Eq, Json)
+pub struct TypedNetFigure {
+  pub text : String
+  pub level : String
+}
+
+/// The P2P link beside a Hub's (`StationNetP2p`).
+#derive(Eq, Json)
+pub struct TypedNetP2p {
+  pub standby : Option[Bool]
+  pub path : String
+  pub via : Option[String]
+  pub rtt : Option[TypedNetFigure]
+  pub loss : Option[TypedNetFigure]
+}
+
+#derive(Eq, Json)
+pub struct TypedStationNet {
+  pub path : String
+  pub via : Option[String]
+  pub rtt : Option[TypedNetFigure]
+  #json(default = "")
+  pub down : String
+  #json(default = "")
+  pub up : String
+  #json(default = "")
+  pub total : String
+  pub loss : Option[TypedNetFigure]
+  pub hub : Option[Bool]
+  pub p2p : Option[TypedNetP2p]
+}
+
+/// Why the Hub last refused or ended a connection of this device (`HubRefused`): its words hold no secret.
+#derive(Eq, Json)
+pub struct TypedHubRefused {
+  pub code : String
+  pub why : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedHubView {
+  pub host : String
+  pub online : Bool
+  #json(default = false)
+  pub reconnecting : Bool
+  pub net : Option[TypedStationNet]
+  pub refused : Option[TypedHubRefused]
+  #json(default = 0)
+  pub routed_stations : Int
+  #json(default = Rows::of([]))
+  pub routed_station_ids : Rows[String]
+}
+
+/// A route tried, or a relay as this device stands to it (`DiagWay`).
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedDiagWay {
+  pub name : String
+  pub status : String
+  pub result_text : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedStationDiag {
+  pub detail : Option[String]
+  pub cloud_status : String
+  pub retry_text : Option[String]
+  pub last_net_text : Option[String]
+  #json(default = Rows::of([]))
+  pub addresses : Rows[String]
+  pub relay_node_text : Option[String]
+  pub hops_summary : Option[String]
+  /// How each stretch stands: this device to the relays, the relays to the station.
+  #json(default = Rows::of([]))
+  pub hops : Rows[TypedDiagHop]
+  pub ways_kind : Option[String]
+  #json(default = Rows::of([]))
+  pub ways : Rows[TypedDiagWay]
+  pub copy_text : String
+}
+
+#derive(Eq, Json)
+pub struct TypedDiagHop {
+  pub status : String
+}

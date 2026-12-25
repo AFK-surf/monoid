@@ -5,10 +5,11 @@
 // one whose command fails there says so with the value hidden. The member decides each card on the member door. The
 // same Node test's other cases: blackbox-http-vault-elsewhere-back.test.ts, blackbox-http-vault-elsewhere-isolation.test.ts.
 import assert from "node:assert/strict";
-import { mkdirSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { given, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
+import { grantFor } from "./personal-vault-helper.mjs";
 import { stations, TOKEN } from "./vault-elsewhere-stations.ts";
 
 /// The two-station tests' stations in the order the tests run (orchard's environment for each), each pair with its own
@@ -90,6 +91,22 @@ test("blackbox: a grant asked for another station runs its commands there, in th
     const local = await s.mcp("secret_run", { grant: mine, command: "pwd" });
     assert.match(local.text, /^exit code 0/, local.text);
     assert.ok(local.text.includes(realpathSync(s.workspace)), `a local grant runs in the chat's own directory on cedar: ${local.text}`);
+
+    // A file is written out for its command alone: the station user's only, under its own name, gone once it ended.
+    const cert = s.vault.put({ name: "Cert", kind: "file", modes: ["file"], env: "CERT_FILE", about: "a certificate", fields: { content: Buffer.from("line1\nline2\n").toString("base64"), filename: "cert.pem" } });
+    const askedFile = await s.mcp("secret_use", { item: "Cert", reason: "mount it" });
+    assert.equal(askedFile.isError, false, askedFile.text);
+    const fileId = s.requestOf(askedFile.text);
+    const fileRequest = (await s.pending()).find((r) => r.id === fileId) ?? assert.fail(`request ${fileId} not waiting`);
+    const givenFile = await s.call(s.bob, "POST", "/vault/grants", grantFor(s.app, fileRequest, cert, { scope: "hour" }));
+    assert.equal(givenFile.status, 200, givenFile.body);
+    const read = await s.mcp("secret_run", { grant: fileId, command: 'wc -l < "$CERT_FILE"; ls -l "$CERT_FILE"; ls -ld "$(dirname "$CERT_FILE")"; [ "$CERT_FILE" = "$STILLFAIL_SECRET" ] && echo "at=$CERT_FILE"' });
+    assert.match(read.text, /^exit code 0/, read.text);
+    assert.match(read.text, /^\s*2$/m, read.text);
+    assert.match(read.text, /^-rw-------[^\n]*cert\.pem$/m, "the file is the station user's only");
+    assert.match(read.text, /^drwx------/m, "and so is its directory");
+    const at = /^at=(\/\S+\/cert\.pem)$/m.exec(read.text)?.[1] ?? assert.fail(read.text);
+    assert.equal(existsSync(dirname(at)), false, `left behind: ${at}`);
   } finally {
     await s.close();
   }

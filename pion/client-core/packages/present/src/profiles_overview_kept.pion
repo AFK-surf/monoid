@@ -660,6 +660,8 @@ pub struct PaceRaw {
   speed : Int
   cache : Int
   mut input : Option[OvSpeedInput]
+  /// What was found of one packed (`pace_pack.pion`), `None` for a `compact=1` body.
+  packed : Option[PacePacked]
 }
 
 pub fn pace_raw(text : String) -> Option[PaceRaw] {
@@ -706,7 +708,7 @@ pub fn pace_raw(text : String) -> Option[PaceRaw] {
     if r.literal(",\"nowAt\":") { let _ = r.number() }
     if !r.ok || !r.take(125) || r.pos != text.length() { return None }
   }
-  Some(PaceRaw::{ scopes: Map::new(), text, split, token: base_codec::json_str(text), profiles, parsed: Map::new(), speed, cache, input: None })
+  Some(PaceRaw::{ scopes: Map::new(), text, split, token: base_codec::json_str(text), profiles, parsed: Map::new(), speed, cache, input: None, packed: None })
 }
 
 fn PaceRaw::normalized(self : PaceRaw, name : String, label : String) -> String {
@@ -731,6 +733,11 @@ fn PaceRaw::normalized(self : PaceRaw, name : String, label : String) -> String 
 fn PaceRaw::prepare(self : PaceRaw, pid : String, memo : Option[OvPaceMemo]) -> Bool {
   if self.parsed.contains(pid) { return true }
   let start = match self.profiles.get(pid) { Some(i) => i; None => return true }
+  if self.packed is Some(packed) {
+    if !self.unpack(pid, start, packed) { return false }
+    match memo { Some(m) => m.parsed += 2; None => () }
+    return true
+  }
   let r = pace_cursor(self.text, pos=start)
   let snaps : Array[OvSnap] = []
   let spend : Map[String, OvSpend] = Map::new()

@@ -4599,6 +4599,36 @@ test("seeded sparse checkouts use portable cross-OS pack-seed cache with main pu
     const checkout = psmJobs[name]!.steps!.find((s) => s.id === "checkout")!;
     assert.equal(checkout.uses, "actions/checkout@v7", `pion-station-main/${name} stays unseeded`);
   }
+  // pion-main-unit's own checkout stays small; only its later expansion takes the seed, where there is one.
+  const mainUnit = psmJobs["pion-main-unit"]!.steps!;
+  const expandAt = mainUnit.findIndex((s) => s.name === "Expand working tree when station jobs are planned");
+  const expand = mainUnit[expandAt]!;
+  const expandSeed = mainUnit[expandAt - 1]!;
+  assert.equal(expandSeed.uses, "actions/cache/restore@v6");
+  assert.equal(expandSeed.with?.path, ".git-pack-seed");
+  assert.equal(expandSeed.with?.["restore-keys"], "pion-git-pack-seed-v1-");
+  assert.equal(expandSeed["continue-on-error"], true);
+  assert.equal(expandSeed["timeout-minutes"], 1);
+  assert.equal(expandSeed.if, expand.if);
+
+  // The anti-drift grep reads the station's sources: every plan with a station job runs it once, in station-host where
+  // that is planned (its checkout has them), else in pion-main-unit. A plan with none of them expands nothing.
+  const drift = "-k test_ignored_shared_client_and_github_files_anti_drift";
+  const driftSteps = psmJobs["station-host"]!.steps!.filter((s) => s.run?.includes(drift));
+  assert.equal(driftSteps.length, 1);
+  assert.equal(driftSteps[0]!.if, undefined);
+  assert.ok(psmJobs["station-host"]!.if!.includes("needs.pion-main-unit.outputs.host_unit == 'true'"));
+  const inMainUnit = expand.run!.match(/if \[ "\$\{\{ steps\.plan\.outputs\.host_unit \}\}" != true \]; then\n([^\n]*)\nfi\n?$/)?.[1];
+  assert.ok(inMainUnit?.includes(drift), "the expansion ends in the grep, for a plan without station-host");
+  const planned = ["main_unit", "c_shims", "test_harness", "host_unit", "host_upkeep", "host_engines", "host_token", "host_e2e",
+    "host_portable_x64", "host_portable_arm64", "host_rows_parity", "host_linux_bin_cache"];
+  const outputs = (...on: string[]) => Object.fromEntries(planned.map((k) => [`plan.outputs.${k}`, String(on.includes(k))]));
+  assert.equal(stepRuns(expand.if, {}, outputs()), false);
+  assert.equal(stepRuns(expand.if, {}, outputs("host_unit")), false);
+  for (const key of planned.filter((k) => k !== "host_unit")) {
+    assert.equal(stepRuns(expand.if, {}, outputs(key)), true, key);
+    assert.equal(stepRuns(expand.if, {}, outputs(key, "host_unit")), key === "main_unit" || key === "c_shims", `${key} beside host_unit`);
+  }
 
   // Regression: trailing /** overrides /* + !/*/* in non-cone sparse-checkout (plain /station/ and /bin/ do not).
   const sparseMatch = buildScript.match(/cat <<'SPARSE'\n([\s\S]*?)\nSPARSE/);

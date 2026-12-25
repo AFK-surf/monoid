@@ -35,6 +35,7 @@ let OWNERS_ELSEWHERE : Array[(String, Int, String)] = [
   ("host_main/rig.pion", 2, "the duplex dispatcher's and the doors' scopes"),
   ("host_main/rig_cloud_sync.pion", 4, "the watcher's own scope, joined by the named thread"),
   ("host_main/shutdown_watch.pion", 1, "the watch's own scope"),
+  ("host_main/updates_own_node.pion", 1, "a download's own scope, joined by the named thread"),
   ("host_main/updates_run.pion", 3, "a check's own scope, joined by the named thread"),
   ("host_main/whole_device_stream.pion", 1, "a stream's own scope"),
   ("host_mesh/peer_door.pion", 1, "the HTTP door's workers"),

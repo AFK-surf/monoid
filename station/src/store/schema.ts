@@ -614,6 +614,17 @@ CREATE TABLE IF NOT EXISTS inbox_state (
   json TEXT NOT NULL,
   PRIMARY KEY (ws, sub)
 );
+-- The emails each account came with here (store/account-emails.ts), kept though the account's email changes: what is
+-- kept by an email alone is told by it whose it was. first_at, last_at: when seen with it, unix ms; 0: before the
+-- station kept when.
+CREATE TABLE IF NOT EXISTS account_emails (
+  ws TEXT NOT NULL,
+  sub TEXT NOT NULL,
+  email TEXT NOT NULL,
+  first_at INTEGER NOT NULL,
+  last_at INTEGER NOT NULL,
+  PRIMARY KEY (ws, sub, email)
+) WITHOUT ROWID;
 -- Workspace-wide shared settings carried across a workspace's stations and devices (api/routes/workspace-settings.ts;
 -- JSON, the WorkspaceSettings of core-ts/src/workspace-settings.ts): one row per workspace.
 CREATE TABLE IF NOT EXISTS workspace_settings (

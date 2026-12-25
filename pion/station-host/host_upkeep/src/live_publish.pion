@@ -696,7 +696,7 @@ fn live_publish(
         // (the chats are said published once a pass went through their files)
         if files_left { return Ok(None) }
         Ok(Some(LivePass::{cat:cat,heads:heads,missing:missing,partial:partial || stepped,single:single,wire_partial:wire.partial}))
-      }) }) })?
+      }) },op="live_publish") })?
     let done = match passed { Some(d) => d; None => continue }
     let cat = done.cat
     let missing = done.missing

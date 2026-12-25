@@ -27,22 +27,22 @@ let SEEN_UNREAD : String = "this station could not read which accounts came to i
 let WHY_LOST : String = "seen_lost"
 
 // An account the station once saw with an email (a row of `<data>/mesh/seen-devices.json`, or an email it had before).
-struct SeenAccount {
-  ws : String
-  sub : String
-  email : String
-  at : Int64
+pub struct SeenAccount {
+  pub ws : String
+  pub sub : String
+  pub email : String
+  pub at : Int64
 }
 
 // Every account the station saw. `lost`: what it kept of them was damaged once (the file is, or was set aside as
 // `.corrupt`, host_mesh `SeenDevices`), so one missing from `rows` may still have come.
-struct Seen {
-  rows : Array[SeenAccount]
-  lost : Bool
+pub struct Seen {
+  pub rows : Array[SeenAccount]
+  pub lost : Bool
 }
 
 // A file that cannot be read now is an error, never taken for one naming nobody.
-fn seen_accounts(data : String) -> Result[Seen, sql_db::SqlError] {
+pub fn seen_accounts(data : String) -> Result[Seen, sql_db::SqlError] {
   let out : Array[SeenAccount] = []
   if data == "" { return Ok(Seen::{ rows: out, lost: false }) }
   let path = data + "/mesh/seen-devices.json"

@@ -17,7 +17,8 @@ fn usage_reading(info : RateLimitInfo, before : Option[ProfileReading], at : Int
   let mut changed = false
   let unified = info.unified_windows.unwrap_or(base_codec::json_null())
   for choice in CLAUDE_RATE_LIMIT_WINDOWS {
-    let (name, label, minutes, _, _) = choice
+    let (name, label, minutes, kind, models) = choice
+    let group = if models == "" { None } else { Some(models) }
     let mut sample = match UsageWindow::from_json_value(prop(unified,name)) { Ok(v) => Some(v); Err(_) => None }
     if sample.is_none() && info.rate_limit_type == Some(name) {
       sample = Some(UsageWindow::{utilization:info.utilization,resets_at:info.resets_at,status:info.status})
@@ -29,7 +30,7 @@ fn usage_reading(info : RateLimitInfo, before : Option[ProfileReading], at : Int
         if rejected || v.utilization.is_some() {
           let pct = v.utilization.unwrap_or(0.0)*100.0
           let reset = match v.resets_at { Some(n) if n>=0.0 && n<9.0e18 => Some(if n>1.0e12 { n.to_int64() } else { (n*1000.0).to_int64() }); _ => None }
-          windows.push(QuotaWindow::{label:label,minutes:minutes,resets_at:reset,used_percent:if rejected || pct>=100.0 { 100 } else if pct<=0.0 { 0 } else { (pct+0.5).to_int() }})
+          windows.push(QuotaWindow::{label:label,kind:Some(kind),group:group,minutes:minutes,resets_at:reset,used_percent:if rejected || pct>=100.0 { 100 } else if pct<=0.0 { 0 } else { (pct+0.5).to_int() }})
           changed = true
           added = true
         }
@@ -37,7 +38,7 @@ fn usage_reading(info : RateLimitInfo, before : Option[ProfileReading], at : Int
       None => ()
     }
     if !added {
-      match before { Some(previous) => { for old in previous.windows { if old.label==label { windows.push(old); break } } }; None => () }
+      match before { Some(previous) => { for old in previous.windows { if old.label==label { windows.push(QuotaWindow::{..old,kind:Some(kind),group:group}); break } } }; None => () }
     }
   }
   if !changed { return None }

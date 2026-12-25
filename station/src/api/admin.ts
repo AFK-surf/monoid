@@ -57,6 +57,8 @@ import type { Store } from "../store/store.ts";
 import { createHash } from "node:crypto";
 import { EVENT_HEADER, type Events, overviewProjectedTag } from "./events.ts";
 import { Host } from "./host.ts";
+import { AccountEmails } from "../store/account-emails.ts";
+import { seenDevicesOf } from "../cloud/state.ts";
 import { previewTarget, proxyPreview } from "../jobs/preview.ts";
 import type { Clock } from "effect";
 import { liveClock } from "../ops/fibers.ts";
@@ -218,6 +220,8 @@ export class Admin {
   private tools: Tools;
   private sharedChangedTags = new WeakMap<Request, string>();
   readonly readers: Readers;
+  /// The emails each account came with here; null: no store given (tests).
+  readonly accountEmails: AccountEmails | null;
 
   readonly host: Host;
 
@@ -232,6 +236,7 @@ export class Admin {
     const config = deps.config ?? given?.config;
     const data = deps.data ?? config?.data;
     const cloud = deps.cloud ?? given?.cloud;
+    this.accountEmails = deps.store?.db === undefined ? null : new AccountEmails(deps.store.db, () => (cloud ? seenDevicesOf(cloud).accounts() : { rows: [] }));
     const tools: Tools = {
       read: async (r, op, args) => {
         try {
@@ -355,9 +360,15 @@ export class Admin {
     ];
   }
 
+  /// Who asks is remembered by name, as the cloud's names (`deps.names`): what chats show of people who wrote; and
+  /// their account by the email it comes with (store/account-emails.ts).
+  saw(viewer: Request["viewer"]): void {
+    if (viewer.name !== "") this.readers.names.set(viewer.email, viewer.name);
+    this.accountEmails?.came(viewer);
+  }
+
   async handle(r: Request): Promise<Answer> {
-    // Who asks is remembered by name, as the cloud's names (`deps.names`): what chats show of people who wrote.
-    if (r.viewer.name !== "") this.readers.names.set(r.viewer.email, r.viewer.name);
+    this.saw(r.viewer);
     // Check read-only before idempotency replay so a revoked/read-only viewer never replays a previously cached write.
     if (readOnly(r.viewer) && !readOnlyMay(r) && this.deps.parts?.mayView(r) !== true) {
       const denied = codedError(403, "read-only members cannot change this station", "station.refused.readOnly");

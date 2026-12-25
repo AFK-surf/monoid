@@ -14,6 +14,7 @@ import "link_ui"
 import "settings"
 import "sf"
 import "sfbase"
+import "sfpages"
 import "signals"
 import "ui"
 import "view"
@@ -64,6 +65,8 @@ let sl_station_asks : Channel[link_ui::StationCall] = Channel::new(0)
 
 // monoid-process-global: UI-thread-only active Source and fixture override.
 let sl_ui_src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+/// What the last identity asked was refused with, shown at the page's foot ("": none, or one came since).
+let sl_refused : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
 let sl_ready_gen : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
 // (told as a chat's link waits to be opened: sfbase::monoid_link_waiting_take)
 let sl_link_waits : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
@@ -110,20 +113,31 @@ fn post_ui_json(channel : String, body : String) -> Unit {
 }
 
 fn finish_auth_cb(req_id : Int, expected_sub : String, res : link_ui::MonoidIdentityTokenResult) -> Unit {
-  let mut cb_opt : Option[(link_ui::MonoidIdentityTokenResult) -> Unit] = None
+  let mut taken : Option[((link_ui::MonoidIdentityTokenResult) -> Unit, Bool)] = None
   sl_state.with_lock(fn(st : SflinkState) -> Unit {
-    cb_opt = st.auth_book.take_if_matching(req_id, st.coord.enabled, st.account.0, expected_sub)
+    taken = st.auth_book.take(req_id, st.coord.enabled, st.account.0, expected_sub)
   })
-  match cb_opt {
-    Some(cb) => cb(res)
+  match taken {
+    Some((cb, true)) => {
+      if res is link_ui::MonoidIdentityTokenResult::Ok(_) { sl_refused.set("") }
+      cb(res)
+    }
+    Some((cb, false)) => cb(ask_again())
     None => ()
   }
 }
 
-fn drop_all_auth_cbs() -> Unit {
-  sl_state.with_lock(fn(st : SflinkState) -> Unit {
-    st.auth_book.clear()
-  })
+/// What one is told whose account is left before its answer came: nothing of that account, and at once, never left to
+/// wait its time out.
+fn ask_again() -> link_ui::MonoidIdentityTokenResult {
+  identity_noted("account-left", "")
+  link_ui::MonoidIdentityTokenResult::NetworkError("asked as another account")
+}
+
+fn let_go_auth_cbs() -> Unit {
+  let mut left : Array[(link_ui::MonoidIdentityTokenResult) -> Unit] = []
+  sl_state.with_lock(fn(st : SflinkState) -> Unit { left = st.auth_book.take_all() })
+  for cb in left { cb(ask_again()) }
 }
 
 /// Takes what the runtime asks of the station off `calls` until it closes, each to be asked by the UI thread.
@@ -224,14 +238,11 @@ fn make_embedded_host(calls : Option[Channel[link_ui::StationCall]]) -> link_ui:
         }
       })
       if !allowed {
+        identity_noted("no-account", "")
         done(link_ui::MonoidIdentityTokenResult::SignedOut)
         return ()
       }
-      let payload = codec::Json::Object(collections::ordered_map_from_array([
-        ("req_id", codec::Json::Number(req_id.to_double(), Option::None)),
-        ("nonce", codec::Json::String(nonce)),
-      ])).stringify()
-      post_ui_json("sflink.auth", payload)
+      post_ui_json("sflink.auth", identity_ask_body(req_id, nonce, false))
     },
     monoid_account_sub: fn() -> String {
       let mut s = ""
@@ -265,6 +276,7 @@ fn make_embedded_host(calls : Option[Channel[link_ui::StationCall]]) -> link_ui:
     on_mend_ai: None,
     link_station: calls,
     room_statuses: None,
+    ai_sessions: None,
     language: fn() { "zh" },
   }
 }
@@ -275,6 +287,8 @@ fn make_embedded_host(calls : Option[Channel[link_ui::StationCall]]) -> link_ui:
 fn hosted_in(host : link_ui::LinkPluginHost, src : sfbase::Source, frame : sfbase::MonoidLinkFrame) -> link_ui::LinkPluginHost {
   link_ui::LinkPluginHost::{
     ..host,
+    // (in the browser, as the app's own button does)
+    on_request_monoid_login: fn() { (src.sign_in)() },
     on_exit_plugin: if frame.is_mobile { Some(frame.on_exit) } else { None },
     back_hook: if frame.is_mobile { Some(back_told((frame.back_hook)())) } else { None },
     dark_mode: Some(fn() { sf::theme().dark }),
@@ -283,8 +297,36 @@ fn hosted_in(host : link_ui::LinkPluginHost, src : sfbase::Source, frame : sfbas
     }),
     // (a phone's share sheet alone: beside a desktop's window the link is copied)
     on_share_link: if frame.is_mobile { Some(fn(link) { hostapi::share(sfbase::monoid_link_given(link), "", "text/plain", "".to_bytes()) }) } else { None },
+    on_mend_ai: Some(fn(why) { mend_ai(src, why) }),
     room_statuses: Some(fn() { room_statuses_of(sfbase::link_rooms_shown(src)) }),
+    ai_sessions: Some(link_ui::AiSessions::{
+      chats: fn() { chats_with_session(sfbase::link_rooms_shown(src)) },
+      open: fn(channel) { open_ai_session(signals::untracked(fn() { sfbase::link_rooms_shown(src) }), channel) },
+    }),
     language: sf::language,
+  }
+}
+
+/// The way to where what kept the person's AI from coming is set right, in the workspace in view; `None`: nowhere to go,
+/// the plugin's words stand alone. Where the workspace's organization hid that page, none leads there.
+fn mend_ai(src : sfbase::Source, why : link_ui::AiTrouble) -> Option[() -> Unit] {
+  let place = fn(at : String) -> Option[() -> Unit] {
+    let shown = signals::untracked(fn() {
+      match sfbase::workspace_in_view(src).0 {
+        Some(w) => sfbase::workspace_feature_allowed(w.id, at)
+        None => false
+      }
+    })
+    if shown { Some(fn() { sfbase::open_page(.Place(at)) }) } else { None }
+  }
+  match why {
+    // (which station is not said: the workspace's, each with how it is)
+    link_ui::AiTrouble::StationOld | link_ui::AiTrouble::StationAway | link_ui::AiTrouble::NotInstalled(_) => place("stations")
+    link_ui::AiTrouble::AccountOut(_) | link_ui::AiTrouble::NoModel => place("profiles")
+    // (the AI that comes is the one a new chat begins with: chosen there)
+    link_ui::AiTrouble::UsedUp(_) => Some(fn() { sfbase::open_page(.NewChat) })
+    link_ui::AiTrouble::NotInWorkspace => Some(fn() { sfpages::open_workspaces(src, sf::Anchor::Unanchored) })
+    link_ui::AiTrouble::SignedOut | link_ui::AiTrouble::Other => None
   }
 }
 
@@ -292,9 +334,29 @@ fn hosted_in(host : link_ui::LinkPluginHost, src : sfbase::Source, frame : sfbas
 fn room_statuses_of(rooms : ImmArray[core_bus::TypedLinkRoom]) -> ImmArray[(String, link_ui::ChatStatus)] {
   let out : Array[(String, link_ui::ChatStatus)] = Array::with_capacity(rooms.length())
   for r in rooms {
+    // (one with its AI's session alone: nothing is told of where it stands)
+    if r.waiting.length() + r.done.length() + r.open.length() == 0 { continue }
     out.push((r.channel, link_ui::ChatStatus::{ waiting: r.waiting, done: r.done, open: r.open, at_ms: r.at, up_to: r.up_to }))
   }
   out.take_imm()
+}
+
+/// The chats whose AI of the person's has a session to open.
+fn chats_with_session(rooms : ImmArray[core_bus::TypedLinkRoom]) -> ImmArray[String] {
+  let out : Array[String] = []
+  for r in rooms { if r.session != "" { out.push(r.channel) } }
+  out.take_imm()
+}
+
+/// The session of the person's AI in `channel` opened, as a chat opened from anywhere in the app is: back comes back here.
+/// Gone meanwhile, nothing is opened (the way there goes with it).
+fn open_ai_session(rooms : ImmArray[core_bus::TypedLinkRoom], channel : String) -> Unit {
+  for r in rooms {
+    if r.channel == channel && r.session != "" {
+      sfbase::open_chat(sfbase::ChatRef::{ station: r.station, session: r.session, title: "", station_name: "" })
+      return
+    }
+  }
 }
 
 /// The plugin's back as the page takes it.
@@ -307,10 +369,48 @@ fn back_told(tell : (Option[sfbase::MonoidLinkBack]) -> Unit) -> (Option[link_ui
   }
 }
 
+/// No identity of the account signed in here: never told as nobody signed in, whatever the core's code. It says
+/// `signed_out` too while its accounts are not read yet, or as another sign-in took the token; an account really gone
+/// leaves the app's accounts, which the runtime is told by itself (sflink_account_changed). The log says where it
+/// stopped (`step`) and the code, the page the same two: never the account, the nonce, a token or the core's words.
+fn identity_failed(step : String, code : String, words : String) -> link_ui::MonoidIdentityTokenResult {
+  let code = identity_code(code, words)
+  identity_noted(step, code)
+  sl_refused.set(if code == "" { step } else { step + "/" + code })
+  link_ui::MonoidIdentityTokenResult::NetworkError(if words == "" { step } else { words })
+}
+
+/// `host` told apart as the core's `host_failure` does, which says it in its words alone: the network, or this device.
+/// Words of neither (the core still in another language) leave it `host`.
+fn identity_code(code : String, words : String) -> String {
+  if code != "host" || words == "" {
+    code
+  } else if words == sf::t("core-misc.host.network") {
+    "host-network"
+  } else if words == sf::t("core-misc.host.failed") {
+    "host-local"
+  } else {
+    code
+  }
+}
+
+fn identity_noted(step : String, code : String) -> Unit {
+  hostapi::log("monoid.link: no identity, step=" + step + (if code == "" { "" } else { " code=" + code }))
+}
+
+fn identity_ask_body(req_id : Int, nonce : String, again : Bool) -> String {
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("req_id", codec::Json::Number(req_id.to_double(), Option::None)),
+    ("nonce", codec::Json::String(nonce)),
+    ("again", if again { codec::Json::True } else { codec::Json::False }),
+  ])).stringify()
+}
+
 fn handle_auth_post(raw : String, _bytes : Option[Bytes]) -> Unit {
   let parsed = match codec::parse_json(raw) { Ok(v) => Some(v), Err(_) => None }
   let req_id = settings::number(parsed, "req_id").to_int()
   let nonce = settings::text(parsed, "nonce")
+  let again = settings::flag(parsed, "again")
   if req_id <= 0 {
     return ()
   }
@@ -323,22 +423,23 @@ fn handle_auth_post(raw : String, _bytes : Option[Bytes]) -> Unit {
     matches = st.auth_book.has_matching(req_id, req_sub)
   })
   if !enabled || req_sub == "" {
+    identity_noted("no-account", "")
     finish_auth_cb(req_id, req_sub, link_ui::MonoidIdentityTokenResult::SignedOut)
     return ()
   }
   if !matches {
-    // Request belongs to an earlier account (already switched away or dropped): discard silently.
-    finish_auth_cb(req_id, req_sub, link_ui::MonoidIdentityTokenResult::SignedOut)
+    // (asked as an account left since, or let go of already)
+    finish_auth_cb(req_id, req_sub, ask_again())
     return ()
   }
   if nonce == "" {
-    finish_auth_cb(req_id, req_sub, link_ui::MonoidIdentityTokenResult::NetworkError("invalid nonce"))
+    finish_auth_cb(req_id, req_sub, identity_failed("nonce", "", "invalid nonce"))
     return ()
   }
   let src = match sl_ui_src.v {
     Some(s) => s
     Option::None => {
-      finish_auth_cb(req_id, req_sub, link_ui::MonoidIdentityTokenResult::SignedOut)
+      finish_auth_cb(req_id, req_sub, identity_failed("no-page", "", "no page"))
       return ()
     }
   }
@@ -349,31 +450,37 @@ fn handle_auth_post(raw : String, _bytes : Option[Bytes]) -> Unit {
   ]))
   // Only `identity_token` (scoped to `monoid.link`, no email/access/refresh token) is ever forwarded.
   // Verify the active account `sub` still equals `req_sub` when the response arrives.
+  // (the runtime reads it, no window: told though the one in place now is closed by then)
+  let was_process = settings::answer_process.v
+  settings::answer_process.v = true
   (src.call)("auth.identityToken", params, fn(res) {
     match res {
       Ok(j) => {
         let aud = settings::text(Some(j), "audience")
         if aud != "" && aud != "monoid.link" {
-          finish_auth_cb(req_id, req_sub, link_ui::MonoidIdentityTokenResult::NetworkError("audience mismatch"))
+          finish_auth_cb(req_id, req_sub, identity_failed("audience", "", "audience mismatch"))
           return ()
         }
         let tok = settings::text(Some(j), "identity_token")
         if tok != "" {
           finish_auth_cb(req_id, req_sub, link_ui::MonoidIdentityTokenResult::Ok(tok))
         } else {
-          finish_auth_cb(req_id, req_sub, link_ui::MonoidIdentityTokenResult::NetworkError("missing identity_token"))
+          finish_auth_cb(req_id, req_sub, identity_failed("answer", "", "missing identity_token"))
         }
       }
       Err(e) => {
         let code = settings::text(Some(e), "code")
-        if code == "unauthenticated" {
-          finish_auth_cb(req_id, req_sub, link_ui::MonoidIdentityTokenResult::SignedOut)
-        } else {
-          finish_auth_cb(req_id, req_sub, link_ui::MonoidIdentityTokenResult::NetworkError(settings::error_text(e)))
+        // (asked under what the core has since moved on from: asked once more, in a turn of its own, as it stands then)
+        if code == "auth_stale" && !again {
+          identity_noted("core", code)
+          post_ui_json("sflink.auth", identity_ask_body(req_id, nonce, true))
+          return ()
         }
+        finish_auth_cb(req_id, req_sub, identity_failed(if again { "core-again" } else { "core" }, code, settings::error_text(e)))
       }
     }
   })
+  settings::answer_process.v = was_process
 }
 
 fn handle_ready_post(raw : String, _bytes : Option[Bytes]) -> Unit {
@@ -558,7 +665,8 @@ fn sflink_shutdown() -> Unit {
       None => ()
     }
   })
-  drop_all_auth_cbs()
+  let_go_auth_cbs()
+  sl_refused.set("")
   drop_station_asks()
   sl_ready_gen.set(0)
   match to_stop {
@@ -579,10 +687,6 @@ fn sflink_account_changed(sub : String, label : String, name : String) -> Unit {
     st.account = (sub, label, name)
     let (next_coord, fwd) = st.coord.note_account_changed(sub, label, name)
     st.coord = next_coord
-    // Only drop pending auth callbacks when the account `sub` itself changed (never on nickname/email updates).
-    if sub_changed {
-      st.auth_book.clear()
-    }
     if fwd {
       match st.live {
         Some(lv) => handle_opt = Some(lv.handle)
@@ -595,6 +699,25 @@ fn sflink_account_changed(sub : String, label : String, name : String) -> Unit {
     Some(h) => h.notify_host_account_changed(sub)
     None => ()
   }
+  if left { sl_refused.set("") }
+  // (only where the account itself changed, never its name or address; after the runtime is told, which asks as the
+  // account that is here now)
+  if left { let_go_auth_cbs() }
+}
+
+/// Why the last identity was refused, as its code: so that a picture of the page says it. It lies over the page, which
+/// fills all of its room itself, and moves nothing of it: at its foot, on a desktop under the person's own half, where
+/// the page says that it failed.
+fn refused_node(parent : view::View, is_mobile : Bool) -> Unit {
+  parent.show(fn() { sl_refused.get() != "" }, fn(foot) {
+    foot
+    .over_edges(.Is((if is_mobile { view::Edge::Pt(20.0) } else { view::Edge::Share(0.5) }, view::Edge::Auto, view::Edge::Pt(if is_mobile { 20.0 } else { 8.0 }), view::Edge::Pt(if is_mobile { 40.0 } else { 24.0 }))), loc="src/sflink_native/native.pion@stillfail")
+    .lines_up(.Is(Some(if is_mobile { view::Along::Start } else { view::Along::Middle })), loc="src/sflink_native/native.pion@stillfail")
+    .points(.Is(false))
+    |> ignore
+    sf::words_node(foot, fn() { sf::t("web-pages.experimental.monoidLink.refused", args=[("code", sl_refused.get())]) }, fn() { ui::text_style(size=.Meta, color=.Subtle) }, loc="src/sflink_native/native.pion@stillfail") |> ignore
+  }, loc="src/sflink_native/native.pion@stillfail")
+  |> ignore
 }
 
 fn sflink_system_wake() -> Unit {
@@ -629,7 +752,9 @@ fn sflink_mount(parent : view::View, src : sfbase::Source, frame : sfbase::Monoi
   .basis(.Is(Some(0.0)), loc="src/sflink_native/native.pion@stillfail")
   .min_height(.Is(Some(0.0)), loc="src/sflink_native/native.pion@stillfail")
   |> ignore
-  let (sub, label, name) = signals::untracked(fn() { sfbase::monoid_link_account_snapshot(src) })
+  let mut was = ""
+  sl_state.with_lock(fn(st : SflinkState) -> Unit { was = st.account.0 })
+  let (sub, label, name) = signals::untracked(fn() { sfbase::monoid_link_account_snapshot(src, was=was) })
   match sl_fixture_snap.v {
     Some(mk_snap) => {
       let (worker, _ctx) : (ui::Worker[link_ui::Cmd, link_ui::Ev], ui::WorkerCtx[link_ui::Cmd, link_ui::Ev]) = ui::Worker::pair()
@@ -651,32 +776,35 @@ fn sflink_mount(parent : view::View, src : sfbase::Source, frame : sfbase::Monoi
         on_mend_ai: None,
         link_station: None,
         room_statuses: None,
+        ai_sessions: None,
         language: fn() { "zh" },
       }
       let snap = mk_snap(is_mobile)
-      link_ui::mount_link_plugin(
-        parent,
-        hosted_in(host, src, frame),
-        worker,
-        is_mobile=is_mobile,
-        initial_dark=sf::theme().dark,
-        initial_snapshot=snap,
-      )
+      // (its look and language as it is made are a first look: it follows both itself)
+      signals::untracked(fn() {
+        link_ui::mount_link_plugin(
+          parent,
+          hosted_in(host, src, frame),
+          worker,
+          is_mobile=is_mobile,
+          initial_dark=sf::theme().dark,
+          initial_snapshot=snap,
+        )
+      })
       return ()
     }
     Option::None => ()
   }
   sl_ui_src.v = Some(src)
+  let mut left = false
   sl_state.with_lock(fn(st : SflinkState) -> Unit {
-    let sub_changed = st.account.0 != sub
+    left = st.account.0 != sub
     st.account = (sub, label, name)
     if st.coord.active_count == 0 && st.coord.starting_gen == 0 {
       st.coord = st.coord.seed_account(sub, label, name)
-      if sub_changed {
-        st.auth_book.clear()
-      }
     }
   })
+  if left { let_go_auth_cbs() }
   let active = ensure_started()
   if active > 0 {
     sl_ready_gen.set(active)
@@ -707,15 +835,19 @@ fn sflink_mount(parent : view::View, src : sfbase::Source, frame : sfbase::Monoi
           caps.platform.wire_name(),
           caps.hw_presence.wire_name(),
         )
-        link_ui::mount_link_plugin(
-          slot,
-          host,
-          worker,
-          is_mobile=is_mobile,
-          android=is_android,
-          initial_dark=sf::theme().dark,
-          initial_snapshot=init_snap,
-        )
+        // (its look and language as it is made are a first look: it follows both itself)
+        signals::untracked(fn() {
+          link_ui::mount_link_plugin(
+            slot,
+            host,
+            worker,
+            is_mobile=is_mobile,
+            android=is_android,
+            initial_dark=sf::theme().dark,
+            initial_snapshot=init_snap,
+          )
+        })
+        refused_node(slot, is_mobile)
         // (after the page: what the link leads to is shown on it)
         slot.reacts(fn() { sl_link_waits.get() }, fn(_n) {
           match sfbase::monoid_link_waiting_take() { Some(link) => worker.send(link_ui::Cmd::OpenLink(link)), None => () }

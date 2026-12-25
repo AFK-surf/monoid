@@ -1,4 +1,7 @@
 // station/src/mesh/screen-pace.ts. The view owns one clock and its outstanding frames.
+import "base_codec"
+import "host_upkeep"
+
 extern "C" fn exp(x : Double) -> Double
 
 let PACE_START_RATE : Double = 1500000.0
@@ -110,6 +113,9 @@ struct ScreenPacer {
   gap : Double
   mut due : Double
   mut stall_fail_open_ms : Double
+  /// Times in a row the frames on the way were given up unacknowledged, and the last one still to be logged.
+  mut unheard_run : Int
+  mut unheard : Option[(Int,Double)]
 }
 
 fn pace_min(a : Double, b : Double) -> Double { if a < b { a } else { b } }
@@ -123,7 +129,7 @@ fn ScreenPacer::new(rate : Double, fps : Int) -> ScreenPacer {
     trend_overuse_ms:-1.0,trend_overuse_count:0,
     cut_streak:0,loss:0.0,last_lost:PACE_NEVER,last_lost_cut:PACE_NEVER,
     pixels:0,rate,ceiling:0.0,down:PACE_NEVER,up:PACE_NEVER,held_since:None,held_at:PACE_NEVER,first_ack:None,
-    gap:if fps > 0 { 1000.0/fps.to_double() } else { 0.0 },due:PACE_NEVER,stall_fail_open_ms:2000.0}
+    gap:if fps > 0 { 1000.0/fps.to_double() } else { 0.0 },due:PACE_NEVER,stall_fail_open_ms:2000.0,unheard_run:0,unheard:None}
 }
 
 fn pace_window(samples : Array[PaceSample], floor : Double, keep_tail : Bool = false) -> Array[PaceSample] {
@@ -190,11 +196,24 @@ fn ScreenPacer::backlogged(self : ScreenPacer, now : Double, stalled : Double = 
   match self.rtt() { Some(rtt) => self.waited(now,rtt,stalled=stalled)>pace_queue(rtt,self.jitter); None => false }
 }
 
+fn ScreenPacer::ack_quiet(self : ScreenPacer, now : Double, stalled : Double) -> Double {
+  let head = self.outstanding[0]
+  pace_min(now - head.frame.at - pace_max(0.0, stalled - head.stall), now - self.last_ack_at)
+}
+
+/// The frames on the way went unacknowledged and were given up: said once each time, first as a warning.
+fn ScreenPacer::log_unheard(self : ScreenPacer, w : World, screen : String) -> Unit {
+  let (unacked,quiet) = match self.unheard { Some(it) => it; None => return }
+  self.unheard = None
+  let rtt = match self.rtt() { Some(ms) => input_int("rttMs",(ms+0.5).to_int()); None => ("rttMs",base_codec::json_null()) }
+  let fields = [input_word("screen",screen),input_int("unacked",unacked),input_int("quietMs",(quiet+0.5).to_int()),rtt,input_int("times",self.unheard_run)]
+  if self.unheard_run == 1 { host_upkeep::station_log_warn(w,"screens","a view's frames went unacknowledged; going on without their acknowledgements",fields) }
+  else { host_upkeep::station_log_info(w,"screens","a view's frames went unacknowledged again",fields) }
+}
+
 /// Read-only check: whether the 2 s ACK-loss fail-open allows clearing `outstanding`.
 fn ScreenPacer::ack_stalled(self : ScreenPacer, now : Double, stalled : Double = 0.0) -> Bool {
-  let head = self.outstanding[0]
-  let quiet = pace_min(now - head.frame.at - pace_max(0.0, stalled - head.stall), now - self.last_ack_at)
-  quiet >= pace_max(self.stall_fail_open_ms, 8.0 * self.rtt().unwrap_or(0.0))
+  self.ack_quiet(now,stalled) >= pace_max(self.stall_fail_open_ms, 8.0 * self.rtt().unwrap_or(0.0))
 }
 
 /// Read-only check: whether sending is allowed now (no side effects).
@@ -214,12 +233,16 @@ fn ScreenPacer::may_send(self : ScreenPacer, now : Double, stalled : Double = 0.
   if !self.free(now,stalled=stalled) {
     if let Some(rtt) = self.rtt() { self.queuing(now,self.waited(now,rtt,stalled=stalled)>pace_severe(pace_queue(rtt,self.jitter))) }
     if !self.ack_stalled(now,stalled=stalled) { return false }
+    self.unheard_run += 1
+    self.unheard = Some((self.outstanding.length(),self.ack_quiet(now,stalled)))
     self.outstanding.clear()
   }
   now >= self.due
 }
 
 fn ScreenPacer::sent_frame(self : ScreenPacer, frame : ScreenFlight, stalled : Double = 0.0) -> Unit {
+  // (a source started again begins its stamps anew: no acknowledgement of these is older than the last one's)
+  if frame.stamp <= self.latest_ack { self.latest_ack = -1L; self.outstanding.clear() }
   let mut behind_key = frame.key
   if !behind_key {
     for item in self.outstanding {
@@ -263,6 +286,7 @@ fn ScreenPacer::ack(self : ScreenPacer, stamp : Int64, viewer_ms : Double, now :
   let behind_key = key || newest_tracked.behind_key
   self.outstanding = keep
   self.latest_ack = newest.stamp
+  self.unheard_run = 0
   if self.first_ack.is_none() { self.first_ack = Some(now) }
   self.delivered = pace_window(self.delivered,now-PACE_DELIVERY_WINDOW)
   let total = pace_max(0.0, now - newest.at - pace_max(0.0, stalled - newest_tracked.stall))

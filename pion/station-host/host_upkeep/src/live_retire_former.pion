@@ -59,7 +59,7 @@ fn retire_former_live(db : sql_db::Db, data : String, client : station_replica::
       }
     }
     Ok(true)
-  })?
+  },op="retire_former_live")?
   if !retired { return Ok(()) }
   if !station_sys::write_file_atomic(marker,done) { return Err("Cannot save former Live backup cleanup") }
   Ok(())
@@ -121,7 +121,7 @@ fn retire_stale_live(db : sql_db::Db, data : String, client : station_replica::S
       let heads = view.all_heads()?
       // (none left: physical deletes a prior commit authorized are tried again)
       if heads.length() > 0 { retire_heads(client,ws,origin,cat,view,heads,sink,settled) } else { cat.commit([],publish=settled) }
-    })?
+    },op="retire_stale_live")?
   }
   Ok(())
 }

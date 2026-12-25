@@ -181,6 +181,7 @@ test "fb238: external connect async failure keeps held-1 for retry and commit cl
     done: host_http::Pending::waiting(ok_ch),
   }
   let committed = ConnectPostCommitted::{
+    n: 0L,
     text: "Posted to C777/1700.1.",
     decl_seq: 0L,
     progress_seq: 1L,
@@ -246,6 +247,7 @@ test "fb238: local StateWriteRetryJob preserves held-1 on failure and clears it 
   debug_assert(db2.exec("BEGIN IMMEDIATE").is_ok(), "lock db2")
   let busy_ch : Channel[host_http::Reply] = Channel::new(1)
   let busy_job = StateWriteRetryJob::{
+    run_as: None,
     stop: host_runtime::CancelToken::new(),
     data: dir,
     session: key,

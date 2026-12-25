@@ -79,12 +79,14 @@ pub struct MoveItems {
   quit : Channel[Bool]
   // Told as the station stops: what is being measured for another station is given up.
   stop_token : host_runtime::CancelToken
+  // Where what a stop may leave runs (host_main loose.pion); none in a test, which joins it with the rest.
+  loose : Option[Scope]
 }
 
 fn items_ok() -> base_codec::Json { base_codec::json_obj([("ok", base_codec::json_bool(true))]) }
 
-pub fn MoveItems::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request]) -> MoveItems {
-  let m = MoveItems::{ peers: host_mesh::PeerQueue::new(), steps: Mutex::new(Map::new()), ended: Mutex::new([]), clones: Mutex::new(Map::new()), quit: Channel::new(1), stop_token: host_runtime::CancelToken::new() }
+pub fn MoveItems::start(w : World, s : Scope, loose : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request]) -> MoveItems {
+  let m = MoveItems::{ peers: host_mesh::PeerQueue::new(), steps: Mutex::new(Map::new()), ended: Mutex::new([]), clones: Mutex::new(Map::new()), quit: Channel::new(1), stop_token: host_runtime::CancelToken::new(), loose: Some(loose) }
   for _ in 0..<2 {
     spawn(s, fn() -> Unit { host_mesh::owner_thread("move_items", fn() -> Unit {
       while true {
@@ -140,7 +142,8 @@ fn MoveItems::answer(self : MoveItems, w : World, s : Scope, data : String, plan
       let peer = req.peer
       let ws = req.workspace
       let name = field(request, "name")
-      spawn(s, fn() -> Unit { host_mesh::owner_thread("move_repo_clone", fn() -> Unit {
+      let loose = self.loose.unwrap_or(s)
+      spawn(loose, fn() -> Unit { host_mesh::loose_thread("move_repo_clone", fn() -> Unit {
         let made : Array[(String, base_codec::Json)] = [("method", base_codec::json_str("move.repo.made")), ("url", base_codec::json_str(url))]
         match host_upkeep::move_repo_clone(w, data, url, name, stop=self.stop_token) {
           Ok(_) => ()
@@ -246,7 +249,8 @@ fn MoveItems::run_step(self : MoveItems, w : World, s : Scope, data : String, la
   }
   let done : Channel[Bool] = Channel::new(1)
   // (timer: a heartbeat, a step under way telling its asker it still works)
-  spawn(s, fn() -> Unit { host_mesh::owner_thread("move_step_heartbeat", fn() -> Unit {
+  let loose = self.loose.unwrap_or(s)
+  spawn(loose, fn() -> Unit { host_mesh::loose_thread("move_step_heartbeat", fn() -> Unit {
     while true {
       match done.recv_timeout(TOLD_EVERY_MS) {
         Err(_) => { let _ = tell_step(lang, plane, ws, peer, told, [("progress", base_codec::json_obj([]))]) }

@@ -84,7 +84,11 @@ test "a held catalog leaves queued deletions untried and lets ready archives go"
   ca_cleanup(rig.root)
 }
 
-test "the first round that may let archives go again looks from the first archive" (w : World) {
+fn clb_at(c : Option[station_store::CloudCursor]) -> String {
+  match c { Some(at) => at.key; None => "" }
+}
+
+test "the first round that may let archives go again goes on from where the last such round stopped" (w : World) {
   station_sys::set_world(w)
   let (rig, _) = ca_round_sealed(2)
   let _ = rig.add_archived("s3", 3L, 2000L, "rt-3")
@@ -93,15 +97,37 @@ test "the first round that may let archives go again looks from the first archiv
   let r1 = ca_ev_upkeep(cloud, rig, t)
   ca_round_must(r1.evicted == 1 && ca_round_thread_gone(rig, 1L) && !ca_round_thread_gone(rig, 2L), "one let go")
   let r2 = ca_ev_upkeep(cloud, rig, t + 600000L)
-  let past = match cloud.cursor { Some(c) => c.key == "s3"; None => false }
-  ca_round_must(r2.evicted == 0 && r2.sealed == 1 && past && !ca_round_thread_gone(rig, 2L), "held: passed over the due one")
+  ca_round_must(r2.evicted == 0 && r2.sealed == 1 && clb_at(cloud.seal_cursor) == "s3" && !ca_round_thread_gone(rig, 2L), "held: passed over the due one")
+  ca_round_must(clb_at(cloud.evict_cursor) == "s1", "held: where letting go stopped kept")
   let r3 = ca_ev_upkeep(cloud, rig, t + CLOUD_EVICT_EVERY_MS)
   ca_round_must(r3.evicted == 1 && ca_round_thread_gone(rig, 2L), "let go at once, no empty round to wrap the cursor")
   rig.db.close()
   ca_cleanup(rig.root)
 }
 
-test "deletions committed before a held catalog puts compaction off are done" (w : World) {
+test "rounds held back seal page after page and the first that may let go goes on from where letting go stopped" (w : World) {
+  station_sys::set_world(w)
+  let (rig, _) = ca_round_sealed(2)
+  for i in 3..=5 { let _ = rig.add_archived("s" + i.to_string(), i.to_int64(), 2000L, "rt-" + i.to_string()) }
+  let cloud = rig.cloud(check_most=1, seal_most=1, evict_most=1, seal_wait_ms=0L)
+  let t = rig.now_ref[0]
+  let r1 = ca_ev_upkeep(cloud, rig, t)
+  ca_round_must(r1.evicted == 1 && ca_round_thread_gone(rig, 1L) && clb_at(cloud.evict_cursor) == "s1", "one let go")
+  // (each held round seals the next page from where the last held round stopped; letting go waits where it stopped)
+  for i in 3..=5 {
+    let r = ca_ev_upkeep(cloud, rig, t + (i - 2).to_int64() * 600000L)
+    ca_round_must(r.evicted == 0 && r.sealed == 1, "held: sealed one page " + i.to_string())
+    ca_round_must(clb_at(cloud.seal_cursor) == "s" + i.to_string(), "held: sealing went on to s" + i.to_string())
+    ca_round_must(clb_at(cloud.evict_cursor) == "s1" && !ca_round_thread_gone(rig, 2L), "held: letting go stays at s1")
+  }
+  let r5 = ca_ev_upkeep(cloud, rig, t + CLOUD_EVICT_EVERY_MS)
+  ca_round_must(r5.evicted == 1 && ca_round_thread_gone(rig, 2L), "s2, the next due after s1, let go at once")
+  ca_round_must(clb_at(cloud.evict_cursor) == "s2" && clb_at(cloud.seal_cursor) == "s5", "each cursor its own")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "a deletion commits without holding the catalog again to compact, and the next round compacts what it left" (w : World) {
   station_sys::set_world(w)
   let rig = CaRig::new()
   let _ = rig.add_archived("s1", 1L, 1000L, "rt-1")
@@ -116,31 +142,27 @@ test "deletions committed before a held catalog puts compaction off are done" (w
   let queued = cs_queue(rig).length()
   ca_round_must(queued > 0, "deletion queued")
   let base = rig.cloud(seal_wait_ms=0L)
-  let key = delete_target_scope(base.targets(false)[0]) + "\nws\n" + CA_ORIGIN
+  let t = base.targets(false)[0]
+  let later = rig.now_ref[0] + 72000000L
   let mut inside = false
-  let mut taken = false
-  let warned : Array[String] = []
-  let cloud = CloudArchive::new(CloudArchiveConfig::{
+  let draining = CloudArchive::new(CloudArchiveConfig::{
     ..base.cfg,
-    // (the clock read between the deletion's commit and its compaction: another writer takes the catalog then, and
-    // the dead bytes are old enough to compact)
+    // (the clock read once the deletion's commit let the catalog go finds its dead bytes old enough to compact: a
+    // deletion that held the catalog again to compact them would compact them then)
     now: fn() -> Int64 {
-      if catalog_write_locks_held() > 0 {
-        if !taken { inside = true }
-      } else if inside && !taken {
-        taken = true
-        CATALOG_WRITERS.with_lock(fn(m) { m.set(key, []) })
-        return rig.now_ref[0] + 72000000L
-      }
-      rig.now_ref[0]
+      if catalog_write_locks_held() > 0 { inside = true; rig.now_ref[0] } else if inside { later } else { rig.now_ref[0] }
     },
-    log_warn: fn(m : String) -> Unit { warned.push(m) },
   })
-  let done = cloud.drain_delete_queue(rig.db, recovered=true, try_only=true)
-  if taken { catalog_write_release(key) }
-  ca_round_must(taken && warned.contains("Archive compaction deferred: " + catalog_busy), "compaction met the held catalog")
-  ca_round_must(live_ok(done) == queued && cs_queue(rig).length() == 0, "the deletion is done, not failed")
-  ca_round_must(catalog_write_locks_held() == 0, "no writer left")
+  ca_round_must(live_ok(draining.drain_delete_queue(rig.db, try_only=true)) == queued && cs_queue(rig).length() == 0, "the deletion is done")
+  ca_round_must(inside && catalog_write_locks_held() == 0, "no writer left")
+  rig.now_ref[0] = later
+  let cloud = rig.cloud(seal_wait_ms=0L)
+  let left = cloud.catalog(rig.db, t, "ws", CA_ORIGIN)
+  ca_round_must(live_ok(left).compaction_due(rig.now_ref[0], false) == Ok(true), "the dead bytes are left to compaction")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_catalog_upkeep WHERE pending_compaction=1") == 1, "marked pending")
+  cloud.compact_due(rig.db, rig.now_ref[0])
+  let after = cloud.catalog(rig.db, t, "ws", CA_ORIGIN)
+  ca_round_must(live_ok(after).compaction_due(rig.now_ref[0], false) == Ok(false), "the next round compacts them")
   rig.db.close()
   ca_cleanup(rig.root)
 }
