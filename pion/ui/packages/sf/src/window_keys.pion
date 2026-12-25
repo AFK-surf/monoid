@@ -196,6 +196,12 @@ pub fn window_keys_room(roots? : paint::CornerRoots) -> Double {
 }
 
 ///|
+/// The same beside a page whose top row's middle is `middle` under the window's top (KeysLine::At), from the window's side.
+pub fn window_keys_room_at(middle : Double) -> Double {
+  if ui::window_keys_own_now() { middle - window_keys_pill_h() / 2.0 + window_keys_w() } else { 0.0 }
+}
+
+///|
 /// The same on the tape (laid out Medium), from the window's side (tape_bar_end; the strip of a panel at the window's
 /// right holding them: sfdesk's tape_shows_right), `roots` as window_keys_room's (the old views' read where none builds
 /// put the last key of a page's bar made as nodes, sfdesk's pane_bar_node, against their pill: 20 nearer it than a

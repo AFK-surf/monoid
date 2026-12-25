@@ -41,7 +41,7 @@ fn ida_waiting() -> (Int, Int) {
 }
 
 fn ida_frame() -> sfbase::MonoidLinkFrame {
-  sfbase::MonoidLinkFrame::{ is_mobile: false, top: fn() { 0.0 }, on_exit: fn() { () }, back_hook: fn() { fn(_) { () } } }
+  sfbase::MonoidLinkFrame::{ is_mobile: false, top: fn() { 0.0 }, on_exit: fn() { () }, back_hook: fn() { fn(_) { () } }, window: 0 }
 }
 
 test "each code an identity is refused with is told as what it is, and one not known never as the network" {

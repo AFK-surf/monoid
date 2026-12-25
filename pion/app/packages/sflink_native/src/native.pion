@@ -69,6 +69,8 @@ let sl_ui_src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::
 let sl_refused : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
 let sl_ready_gen : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
 // (told as a chat's link waits to be opened: sfbase::monoid_link_waiting_take)
+// monoid-process-global: what was open and unsent in the plugin's window while that is closed, in memory alone.
+let sl_kept : link_ui::PageKept = link_ui::PageKept::new()
 let sl_link_waits : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
 // (the workspace each AI was asked for in: what follows is asked there, though another is in view by then)
 let sl_asked_in : signals::Ref[Array[(String, String)]] = signals::ref_new([])
@@ -292,6 +294,7 @@ fn make_embedded_host(calls : Option[Channel[link_ui::StationCall]]) -> link_ui:
     room_statuses: None,
     ai_sessions: None,
     window_keys: None,
+    own_window: None,
     language: fn() { "zh" },
   }
 }
@@ -300,10 +303,18 @@ fn make_embedded_host(calls : Option[Channel[link_ui::StationCall]]) -> link_ui:
 /// leaving the page, back asked of it first, and a chat's link given to its share sheet. Where each chat stands is what
 /// the person's own AIs say on the stations of the workspace in view, followed while the page is up.
 fn hosted_in(host : link_ui::LinkPluginHost, src : sfbase::Source, frame : sfbase::MonoidLinkFrame) -> link_ui::LinkPluginHost {
+  if frame.window > 0 {
+    let account = (host.monoid_account_sub)()
+    match host_world() { Some(w) => sl_kept.put_back(account, window_chat_kept(w, sflink_data_dir(), account)), None => () }
+  }
   link_ui::LinkPluginHost::{
     ..host,
     // (in the browser, as the app's own button does)
-    on_request_monoid_login: fn() { (src.sign_in)() },
+    on_request_monoid_login: fn() {
+      // (what the sign-in says of itself is the app's window's to show)
+      if frame.window > 0 { sfbase::first_window_front() }
+      (src.sign_in)()
+    },
     on_exit_plugin: if frame.is_mobile { Some(frame.on_exit) } else { None },
     back_hook: if frame.is_mobile { Some(back_told((frame.back_hook)())) } else { None },
     dark_mode: Some(fn() { sf::theme().dark }),
@@ -319,20 +330,37 @@ fn hosted_in(host : link_ui::LinkPluginHost, src : sfbase::Source, frame : sfbas
       chats: fn() { chats_with_session(sfbase::link_rooms_shown(src)) },
       open: fn(channel) { open_ai_session(signals::untracked(fn() { sfbase::link_rooms_shown(src) }), channel) },
     }),
-    window_keys: Some(fn() { window_keys_over(frame.is_mobile) }),
+    window_keys: Some(fn() { window_keys_over(frame) }),
+    own_window: if frame.window > 0 {
+      Some(link_ui::OwnWindow::{
+        on_title: fn(title) { ui::set_window_title_of(frame.window, title) },
+        on_chat: fn(chat) {
+          match host_world() { Some(w) => window_chat_keep(w, sflink_data_dir(), (host.monoid_account_sub)(), chat), None => () }
+        },
+        kept: sl_kept,
+      })
+    } else {
+      None
+    },
     language: sf::language,
   }
 }
 
 /// The room the plugin leaves the window's own buttons where they are the app's: in a wide window its top row ends before
 /// them, as every bar of the app's does; in a narrow one they have a row to themselves.
-fn window_keys_over(is_mobile : Bool) -> link_ui::WindowKeys {
-  if !ui::window_keys_own_now() {
-    link_ui::WindowKeys::{ room: 0.0, band: 0.0 }
-  } else if is_mobile {
-    link_ui::WindowKeys::{ room: 0.0, band: sf::window_keys_band_now() }
+fn window_keys_over(frame : sfbase::MonoidLinkFrame) -> link_ui::WindowKeys {
+  let none = link_ui::WindowKeys::{ room: 0.0, band: 0.0, left: 0.0 }
+  if frame.window > 0 && ui::window_keys_left_now() {
+    // (past a Mac's three buttons, 72 with the room before them)
+    link_ui::WindowKeys::{ ..none, left: 80.0 }
+  } else if !ui::window_keys_own_now() {
+    none
+  } else if frame.is_mobile {
+    link_ui::WindowKeys::{ ..none, band: sf::window_keys_band_now() }
+  } else if frame.window > 0 {
+    link_ui::WindowKeys::{ ..none, room: sf::window_keys_room_at(link_ui::window_buttons_middle()) + 12.0 }
   } else {
-    link_ui::WindowKeys::{ room: sf::window_keys_room(roots=ui::tree_corner_roots_now()) + 12.0, band: 0.0 }
+    link_ui::WindowKeys::{ ..none, room: sf::window_keys_room(roots=ui::tree_corner_roots_now()) + 12.0 }
   }
 }
 
@@ -751,6 +779,7 @@ fn sflink_shutdown() -> Unit {
     }
   })
   let_go_auth_cbs()
+  sl_kept.forget()
   sl_refused.set("")
   drop_station_asks()
   sl_ready_gen.set(0)
@@ -766,9 +795,11 @@ fn sflink_shutdown() -> Unit {
 fn sflink_account_changed(sub : String, label : String, name : String) -> Unit {
   let mut handle_opt : Option[link_runtime::LinkRuntimeHandle] = None
   let mut left = false
+  let mut one_left = false
   sl_state.with_lock(fn(st : SflinkState) -> Unit {
     let sub_changed = st.account.0 != sub
     left = sub_changed
+    one_left = sub_changed && st.account.0 != ""
     st.account = (sub, label, name)
     let (next_coord, fwd) = st.coord.note_account_changed(sub, label, name)
     st.coord = next_coord
@@ -779,8 +810,17 @@ fn sflink_account_changed(sub : String, label : String, name : String) -> Unit {
       }
     }
   })
-  if left { drop_station_asks() }
-  match host_world() { Some(w) => faults_account(w, sflink_data_dir(), sub), None => () }
+  if left {
+    sl_kept.forget()
+    drop_station_asks()
+  }
+  match host_world() {
+    Some(w) => {
+      faults_account(w, sflink_data_dir(), sub)
+      if one_left { window_chat_drop(w, sflink_data_dir()) }
+    }
+    None => ()
+  }
   match handle_opt {
     Some(h) => h.notify_host_account_changed(sub)
     None => ()
@@ -850,6 +890,7 @@ fn sflink_mount(parent : view::View, src : sfbase::Source, frame : sfbase::Monoi
         room_statuses: None,
         ai_sessions: None,
         window_keys: None,
+        own_window: None,
         language: fn() { "zh" },
       }
       let snap = mk_snap(is_mobile)
@@ -944,11 +985,17 @@ pub fn install(w : World) -> Unit {
   sfbase::monoid_link_set_hooks(sfbase::MonoidLinkHostHooks::{
     mount: sflink_mount,
     account_changed: sflink_account_changed,
-    shutdown: sflink_shutdown,
+    // (turned off by the person; the app ending is `shutdown` alone, and what was open is there the next time)
+    shutdown: fn() {
+      sflink_shutdown()
+      match host_world() { Some(w) => window_chat_drop(w, sflink_data_dir()), None => () }
+    },
     system_wake: sflink_system_wake,
     active_runtimes: sflink_active_runtimes,
     link_waits: fn() { sl_link_waits.set(sl_link_waits.untracked() + 1) },
     reports_allowed: sflink_reports_allowed,
+    window_made: link_ui::window_buttons_in_line,
+    window_keys_middle: link_ui::window_buttons_middle,
   })
 }
 
@@ -968,5 +1015,7 @@ pub fn install_fixture(make_snapshot : (Bool) -> link_ui::UiSnapshot) -> Unit {
     active_runtimes: fn() { 0 },
     link_waits: fn() { () },
     reports_allowed: fn(_) { () },
+    window_made: link_ui::window_buttons_in_line,
+    window_keys_middle: link_ui::window_buttons_middle,
   })
 }

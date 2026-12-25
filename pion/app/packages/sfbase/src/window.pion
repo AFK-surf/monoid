@@ -76,6 +76,8 @@ fn window_spec(p : Page, notice : Bool) -> (String, Double, Double, Double, Doub
     .Chat(_) if notice => ("chat-notice", 560.0, 640.0, 420.0, 360.0)
     .Chat(_) => ("chat", 960.0, 780.0, 420.0, 360.0)
     .WebPage(_) => ("browser", 1160.0, 800.0, 480.0, 360.0)
+    // (monoid.link, its list and both sides of a chat beside it: monoid_link_window_open)
+    .Place("monoid-link") => ("monoid-link", 1060.0, 740.0, 720.0, 520.0)
     // (a sign-in's screen, gone as the sign-in ends: an ordinary window, never floating over the system's own
     // password and keychain prompts)
     .Screen(at) if at.until_gone => ("screen-login", 960.0, 720.0, 480.0, 400.0)
@@ -135,6 +137,8 @@ pub fn window_title(p : Page) -> String {
     .PreviewFile(_, _, path, name) => if name != "" { name } else { viz_base_name(path) }
     .Chat(r) => chat_window_title(r)
     .WebPage(at) => web_page_title(at)
+    // (until its page says it: the open chat's name, else this)
+    .Place("monoid-link") => "monoid.link"
     _ => ""
   }
 }
@@ -167,6 +171,7 @@ pub fn window_text(p : Page, notice? : Bool, at_cursor? : Bool, from_window? : I
     // (a page of the open web: its session, the account it is of)
     .WebPage(at) if at.url != "" =>
     (collections::ordered_map_from_array([("webPage", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(at.id)), ("url", codec::Json::String(at.url)), ("owner", codec::Json::String(at.owner))])))]), window_title(p))
+    .Place("monoid-link") => (collections::ordered_map_from_array([("place", codec::Json::String("monoid-link"))]), window_title(p))
     _ => return Option::None
   }
   let (role, w, h, min_w, min_h) = window_spec(p, notice.unwrap_or(false))
@@ -247,6 +252,7 @@ pub fn window_page(s : String) -> Option[Page] {
 ///|
 fn window_page_read(v : codec::Json, apply_viewer : Bool) -> Option[Page] {
   guard v is codec::Json::Object(m) else { return Option::None }
+  if collections::ordered_map_get_mapkey(m, "place") == Some(codec::Json::String("monoid-link")) { return Some(.Place("monoid-link")) }
   match collections::ordered_map_get_mapkey(m, "screen") {
     Some(codec::Json::Object(at)) => {
       guard collections::ordered_map_get_mapkey(at, "station") is Some(codec::Json::String(station)) && station != "" else { return Option::None }
@@ -607,6 +613,8 @@ fn window_key_for_owner(p : Page, owner : String) -> Option[String] {
     .Chat(r) if r.station != "" && r.session != "" => Some(owner + "\u{2}chat\n" + r.station + "\n" + r.session)
     // (its session's, of the account that opened it: another's never finds its window)
     .WebPage(at) if at.id != "" => Some(owner + "\u{2}web\n" + at.id)
+    // (one of the run, whoever is signed in: closed as its account is left, monoid_link_window_close)
+    .Place("monoid-link") => Some("place\nmonoid-link")
     _ => Option::None
   }
 }

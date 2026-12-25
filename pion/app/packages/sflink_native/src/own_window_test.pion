@@ -1,0 +1,311 @@
+// The real plugin in its desktop window: closed and opened again and again it is one runtime, each message said once;
+// what was being written is there, and its top row is on the line of the window's own buttons.
+
+import "codec"
+import "collections"
+import "fs"
+import "link_runtime"
+import "link_ui"
+import "sf_assets_native"
+import "sfapp"
+import "sfapp_assets_native"
+import "sfbase"
+import "sffixture"
+import "settings"
+import "signals"
+import "ui"
+
+fn own_must(ok : Bool, msg : String) -> Unit {
+  if !ok { panic("monoid.link own window test failed: " + msg) }
+}
+
+/// The app's made-up core, its prefs with the person's switch as `on` has it.
+fn own_src(on : signals::Signal[Bool]) -> sfbase::Source {
+  let base = sffixture::fixture("home")
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let was = base.topic(name, params).get()
+    if name != "prefs" { return was.snapshot() }
+    let m = match was.value { Some(.Object(m)) => m.copy(), _ => collections::ordered_map_new() }
+    m.set("features", settings::obj([("monoidLink", if on.get() { codec::Json::True } else { codec::Json::False })]))
+    sfbase::Topic::{ value: Some(codec::Json::Object(m)), error: None, version: if on.get() { 1 } else { 2 } }
+  } }
+}
+
+fn own_tester(on : signals::Signal[Bool], platform : Int, w : Double, h : Double) -> ui::Tester {
+  let keys = platform != 0
+  let src = own_src(on)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=820.0, platform=platform, window_inset=true, window_corner=if keys { 8.0 } else { 0.0 }, windows_beside=true, loc="src/sflink_native/own_window_test.pion:21@stillfail")
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  for wid in 1..=21 { t.set_window_beside_size(wid, w, h) }
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+/// Opened as its place in the rail does; its window.
+fn own_open(t : ui::Tester) -> Int {
+  t.in_window(0, fn() { own_must(sfbase::monoid_link_window_open(), "a window opens") })
+  t.run_for(ui::move_most_ms)
+  let all = t.windows_beside()
+  own_must(all.length() == 1, "one window: \{all.length()}")
+  all[0].0
+}
+
+fn own_done(t : ui::Tester) -> Unit {
+  t.dispose()
+  sl_kept.forget()
+  sfbase::features_from_prefs(Some(settings::obj([])))
+  sfbase::monoid_link_clear_hooks()
+}
+
+/// How many times window `wid` shows `words` as a line of its own.
+fn own_times(t : ui::Tester, wid : Int, words : String) -> Int {
+  let n = signals::ref_new(0)
+  t.in_window(wid, fn() { for w in t.words() { if w.0 == words { n.v += 1 } } })
+  n.v
+}
+
+let own_field : String = "跟两边说一句"
+
+/// The background's side: the account, one chat and what was said in it, told whole to each page that opens, as the
+/// runtime tells it (link_runtime's tell_reopened_page_native).
+struct OwnBack {
+  tell : signals::Ref[Option[(link_ui::Ev) -> Unit]]
+  said : Array[link_ui::ChatMessage]
+  sent : Array[String]
+  opened : signals::Ref[Int]
+}
+
+fn OwnBack::says(self : OwnBack, body : String) -> Unit {
+  let like = link_ui::demo_snapshot().messages[0]
+  let m = link_ui::ChatMessage::{ ..like, seq: 1000L + self.said.length().to_int64(), body: body }
+  self.said.push(m)
+  match self.tell.v { Some(f) => f(link_ui::Ev::HydrateMessage(m)), None => () }
+}
+
+fn own_back() -> (OwnBack, ui::Worker[link_ui::Cmd, link_ui::Ev]) {
+  let back = OwnBack::{ tell: signals::ref_new(None), said: [], sent: [], opened: signals::ref_new(0) }
+  let now = link_ui::demo_snapshot()
+  let ob = now.onboarding
+  let worker = ui::Worker::inline(fn(cmd : link_ui::Cmd, emit : (link_ui::Ev) -> Unit) -> Unit {
+    back.tell.v = Some(emit)
+    match cmd {
+      link_ui::Cmd::PrepareMonoidIdentityNonce => {
+        back.opened.v += 1
+        emit(link_ui::Ev::HydrateAccount(ob.account_email, ob.root_id_short, ob.recovered_since_seq, true, true))
+        emit(link_ui::Ev::HydrateProfile(ob.handle, ob.display_name))
+        emit(link_ui::Ev::HydrateClock(now.now_ms))
+        for ch in ob.channels { if ch.channel_id == now.messages[0].channel_id { emit(link_ui::Ev::HydrateChannel(ch)) } }
+        for m in back.said { emit(link_ui::Ev::HydrateMessage(m)) }
+        emit(link_ui::Ev::ServerSyncDone(true, link_ui::Notice::Nothing))
+      }
+      link_ui::Cmd::SendMessage(channel, req, body) => {
+        back.sent.push(body)
+        emit(link_ui::Ev::MessageSendResult(req, channel, true, false, link_ui::Notice::Nothing))
+        back.says(body)
+      }
+      _ => link_ui::handle_cmd_pure(cmd, emit)
+    }
+  })
+  (back, worker)
+}
+
+test "opened and closed 20 times, monoid.link is one runtime, and each message shows once" (w : World) {
+  sf_assets_native::install_native_assets()
+  sfapp_assets_native::register_all()
+  sfapp::new_run()
+  let dir = "/tmp/sflink-window-" + clock_now_ms(w).to_string()
+  let c_dir = dir + "\u{0}"
+  pion_sflink_set_data_dir(str_data_ptr(c_dir))
+  sl_fixture_snap.v = None
+  install(w)
+  // (the launch the page asks for is taken here, as phone_page_test.pion takes it)
+  sl_state.with_lock(fn(st : SflinkState) -> Unit { st.worker_running = true })
+  let on = signals::signal(true)
+  let t = own_tester(on, 0, 1060.0, 740.0)
+  let (_, asked0, stopped0) = spp_runtime()
+  own_open(t) |> ignore
+  let mut taken : Option[SflinkPendingLaunch] = None
+  sl_state.with_lock(fn(st : SflinkState) -> Unit {
+    taken = st.pending
+    st.pending = None
+  })
+  let launch = match taken { Some(l) => l, None => panic("the window asks for a runtime") }
+  scope(w, fn(s : Scope) -> Unit {
+    let (_real, handle) = link_runtime::start_link_plugin_runtime(w, s, launch.host, launch.root_home_dir, "http://127.0.0.1:9", "", default_server_url="http://127.0.0.1:9")
+    let (back, worker) = own_back()
+    sl_state.with_lock(fn(st : SflinkState) -> Unit {
+      let (next, ok) = st.coord.commit_started(launch.gen)
+      st.coord = next
+      own_must(ok, "the runtime is taken")
+      st.live = Some(SflinkLive::{ gen: launch.gen, worker, handle, stop_ch: Channel::new(1) })
+    })
+    handle_ready_post("{\"gen\":\{launch.gen}}", None)
+    t.run_for(ui::move_most_ms)
+    let mut wid = t.windows_beside()[0].0
+    let mut told = 0
+    for i in 1..=20 {
+      // one that comes while it is open, one the person sends, one while it is closed
+      t.in_window(wid, fn() { back.says("open \{i}") })
+      t.run_for(ui::move_most_ms)
+      own_must(own_times(t, wid, "open \{i}") == 1, "round \{i}: one that comes while it is open shows \{own_times(t, wid, "open \{i}")} times")
+      t.in_window(wid, fn() {
+        t.click(.TextField, label=own_field)
+        t.type_text("mine \{i}")
+        t.click(.Button, label="发送")
+      })
+      t.run_for(ui::move_most_ms)
+      own_must(back.sent.length() == i && back.sent[i - 1] == "mine \{i}", "round \{i}: sent once: " + back.sent.join(", "))
+      own_must(own_times(t, wid, "mine \{i}") == 1, "round \{i}: the person's own shows \{own_times(t, wid, "mine \{i}")} times")
+      t.close_window_beside(wid)
+      t.run_for(ui::move_most_ms)
+      own_must(t.windows_beside().is_empty(), "round \{i}: closed")
+      back.says("closed \{i}")
+      t.run_for(ui::move_most_ms)
+      wid = own_open(t)
+      for body in ["open \{i}", "mine \{i}", "closed \{i}"] {
+        own_must(own_times(t, wid, body) == 1, "round \{i}, opened again: \{body} shows \{own_times(t, wid, body)} times")
+      }
+      let (gen, asked, stopped) = spp_runtime()
+      own_must(gen == launch.gen && asked == asked0 + 1 && stopped == stopped0 && sflink_active_runtimes() == 1, "round \{i}: the one runtime: \{gen}, \{asked - asked0} asked for, \{stopped - stopped0} stopped, \{sflink_active_runtimes()} up")
+      sl_state.with_lock(fn(st : SflinkState) -> Unit { if st.pending is Some(_) { told += 1 } })
+    }
+    own_must(told == 0, "no other is asked for")
+    own_must(back.opened.v == 21, "each page is told how things are once: \{back.opened.v}")
+    // the switch off: the window goes, the runtime with it
+    t.in_window(0, fn() { on.set(false) })
+    t.run_for(ui::move_most_ms)
+    let (_, _, stopped) = spp_runtime()
+    own_must(t.windows_beside().is_empty() && sflink_active_runtimes() == 0 && stopped == stopped0 + 1, "switched off: \{t.windows_beside().length()} windows, \{sflink_active_runtimes()} up")
+    handle.shutdown()
+  })
+  sl_state.with_lock(fn(st : SflinkState) -> Unit { st.worker_running = false })
+  own_done(t)
+  pion_sflink_set_data_dir(str_data_ptr("\u{0}"))
+  let _ = fs::remove_dir(w, dir)
+}
+
+test "what was being written in monoid.link's window is there when it opens again, and gone once the switch goes off" {
+  sf_assets_native::install_native_assets()
+  sfapp_assets_native::register_all()
+  sfapp::new_run()
+  install_fixture(fn(_) { link_ui::demo_snapshot() })
+  let on = signals::signal(true)
+  let t = own_tester(on, 0, 1060.0, 740.0)
+  let written = fn(wid : Int) -> Bool {
+    let there = signals::ref_new(false)
+    t.in_window(wid, fn() { for f in t.all(.TextField, label=own_field) { if f.value.contains("half a line") { there.v = true } } })
+    there.v
+  }
+  let wid = own_open(t)
+  own_must(t.window_title(wid=wid) != "" && t.window_title(wid=wid) != "monoid.link", "its title is the open chat's: " + t.window_title(wid=wid))
+  let title = t.window_title(wid=wid)
+  t.in_window(wid, fn() {
+    t.click(.TextField, label=own_field)
+    t.type_text("half a line")
+  })
+  t.run_for(ui::move_most_ms)
+  own_must(written(wid), "written")
+  t.close_window_beside(wid)
+  t.run_for(ui::move_most_ms)
+  let wid = own_open(t)
+  own_must(written(wid) && t.window_title(wid=wid) == title, "there again, in the same chat")
+  sflink_shutdown()
+  t.close_window_beside(wid)
+  t.run_for(ui::move_most_ms)
+  own_must(!written(own_open(t)), "nothing of it after the plugin stopped")
+  own_done(t)
+}
+
+test "after the app ended monoid.link's window is at the chat it was left at, and at none once that account left or the switch went off" (w : World) {
+  sf_assets_native::install_native_assets()
+  sfapp_assets_native::register_all()
+  let dir = "/tmp/sflink-window-chat-" + clock_now_ms(w).to_string()
+  let c_dir = dir + "\u{0}"
+  pion_sflink_set_data_dir(str_data_ptr(c_dir))
+  let home = sflink_data_dir()
+  // (a run of the app of its own: nothing in memory from the one before)
+  let run = fn(act : (ui::Tester, Int) -> Unit) -> Unit {
+    sfapp::new_run()
+    install_fixture(fn(_) { link_ui::demo_snapshot() })
+    sl_state.with_lock(fn(st : SflinkState) -> Unit { st.world = Some(w) })
+    let t = own_tester(signals::signal(true), 0, 1060.0, 740.0)
+    act(t, own_open(t))
+    own_done(t)
+  }
+  let first = signals::ref_new("")
+  let other = signals::ref_new("")
+  let account = signals::ref_new("")
+  run(fn(t, wid) {
+    first.v = t.window_title(wid=wid)
+    // (the chats' rows are on the list's side, under its head)
+    let rows : Array[String] = []
+    t.in_window(wid, fn() { for b in t.all(.Button) { if b.rect.0 < 200.0 && b.rect.1 > 90.0 && b.label != "" { rows.push(b.label) } } })
+    for row in rows {
+      if other.v != "" { break }
+      t.in_window(wid, fn() { t.click(.Button, label=row) })
+      t.run_for(ui::move_most_ms)
+      if t.window_title(wid=wid) != first.v { other.v = t.window_title(wid=wid) }
+    }
+    own_must(other.v != "" && other.v != "monoid.link", "another chat is chosen: '\{other.v}' after '\{first.v}'")
+    t.in_window(wid, fn() {
+      t.click(.TextField, label=own_field)
+      t.type_text("half a line")
+    })
+    t.run_for(ui::move_most_ms)
+  })
+  let text = match fs::read_file(w, window_chat_path(home)) { Ok(b) => b.to_string(), Err(_) => panic("nothing is kept") }
+  own_must(!text.contains("half a line") && !text.contains(other.v), "ids alone are on the disk: " + text)
+  account.v = settings::text(Some(match codec::parse_json(text) { Ok(v) => v, Err(_) => codec::Json::Null }), "account")
+  own_must(account.v != "", "whose it is: " + text)
+  run(fn(t, wid) { own_must(t.window_title(wid=wid) == other.v, "after a restart: \{t.window_title(wid=wid)}, not \{other.v}") })
+  // the app's own end keeps it; the account leaving, and the switch turned off, do not
+  shutdown()
+  own_must(window_chat_kept(w, home, account.v) != "", "kept as the app ends")
+  own_must(window_chat_kept(w, home, "another") == "", "never another account's")
+  let chat = window_chat_kept(w, home, account.v)
+  install(w)
+  for how in ["", "another"] {
+    window_chat_keep(w, home, account.v, chat)
+    sflink_account_changed(account.v, "", "")
+    own_must(window_chat_kept(w, home, account.v) == chat, "that account come in: kept")
+    sflink_account_changed(how, "", "")
+    own_must(fs::read_file(w, window_chat_path(home)) is Err(_), "gone as the account left for '\{how}'")
+    sflink_account_changed("", "", "")
+  }
+  window_chat_keep(w, home, account.v, chat)
+  sfbase::monoid_link_shutdown()
+  own_must(fs::read_file(w, window_chat_path(home)) is Err(_), "gone with the switch")
+  run(fn(t, wid) { own_must(t.window_title(wid=wid) == first.v, "nothing kept: \{t.window_title(wid=wid)}") })
+  pion_sflink_set_data_dir(str_data_ptr("\u{0}"))
+  let _ = fs::remove_dir(w, home)
+  let _ = fs::remove_dir(w, dir)
+}
+
+test "in monoid.link's window nothing is under the window's own buttons, and they are on the line of its top row" {
+  let wrong : Array[String] = []
+  for platform in [0, 3, 5] {
+    for size in [(1060.0, 740.0), (720.0, 520.0), (1920.0, 1080.0)] {
+      sf_assets_native::install_native_assets()
+      sfapp_assets_native::register_all()
+      sfapp::new_run()
+      install_fixture(fn(_) { link_ui::demo_snapshot() })
+      let on = signals::signal(true)
+      let t = own_tester(on, platform, size.0, size.1)
+      let wid = own_open(t)
+      let at = "platform \{platform}, \{size.0} by \{size.1}"
+      t.in_window(wid, fn() {
+        if t.all(.TextField, label=own_field).length() == 0 { wrong.push(at + ": the page does not show") }
+        // (the list's own head, across the window from the buttons, has a line of its own: its avatar)
+        let head = match t.query(.Button, label="我的账号") { Some(b) => "control at (\{b.rect.0.to_int()},\{b.rect.1.to_int()} "; None => "none" }
+        for f in t.window_keys_faults() { if !f.contains(head) { wrong.push(at + ": " + f) } }
+        if platform == 0 {
+          for d in t.drawn() { if d.words != "" && d.w > 0.0 && d.x < 72.0 && d.y < 44.0 { wrong.push(at + ": '\{d.words}' is under a Mac's buttons at \{d.x}, \{d.y}") } }
+        }
+        if !t.drags_window_at(size.0 / 2.0, 6.0) { wrong.push(at + ": its top does not move it") }
+      })
+      own_done(t)
+    }
+  }
+  own_must(wrong.length() == 0, wrong.join("\n"))
+}

@@ -1,0 +1,39 @@
+// Which chat monoid.link's window was at, past the app's end: its window opens again after a restart (window_lone.pion),
+// at that chat. One account's, its id and the chat's alone, in one small file of the plugin's directory: gone as that
+// account leaves or the plugin is turned off. What was written and not sent is never put on the disk.
+
+import "codec"
+import "collections"
+import "fs"
+import "link_runtime"
+import "settings"
+
+fn window_chat_path(dir : String) -> String { dir + "/window_chat.json" }
+
+/// `account` has `chat` open. None is open while the chats are not here yet: what was kept stands.
+fn window_chat_keep(w : World, dir : String, account : String, chat : String) -> Unit {
+  if dir == "" || account == "" || chat == "" || window_chat_kept(w, dir, account) == chat { return }
+  if link_runtime::ensure_private_dir(w, dir) is Ok(_) {
+    let text = codec::Json::Object(collections::ordered_map_from_array([
+      ("account", codec::Json::String(account)),
+      ("chat", codec::Json::String(chat)),
+    ])).stringify()
+    let _ = link_runtime::write_secret_file_0600(w, window_chat_path(dir), text.to_bytes())
+  }
+}
+
+/// The chat `account` had open, `""`: none kept, or another's.
+fn window_chat_kept(w : World, dir : String, account : String) -> String {
+  if dir == "" || account == "" { return "" }
+  match fs::read_file(w, window_chat_path(dir)) {
+    Ok(b) => match codec::parse_json(b.to_string()) {
+      Ok(v) if settings::text(Some(v), "account") == account => settings::text(Some(v), "chat")
+      _ => ""
+    }
+    Err(_) => ""
+  }
+}
+
+fn window_chat_drop(w : World, dir : String) -> Unit {
+  if dir != "" { let _ = fs::remove_file(w, window_chat_path(dir)) }
+}

@@ -22,6 +22,10 @@ pub struct MonoidLinkHostHooks {
   pub link_waits : () -> Unit
   /// Whether the person lets this device send reports, told as it is read and as it changes, with the plugin on or off.
   pub reports_allowed : (Bool) -> Unit
+  /// Window `wid` is being made for the plugin's page alone: a Mac's own buttons onto the line of its top row.
+  pub window_made : (Int) -> Unit
+  /// How far under the window's top the middle of the buttons the app draws itself is there (Windows, Linux).
+  pub window_keys_middle : () -> Double
 }
 
 // monoid-process-global: installed once by `stillfail_host` (or `sffilm`) before `run_app`.
@@ -92,6 +96,46 @@ fn monoid_link_open_now(link : String) -> Unit {
   match monoid_link_hooks.v { Some(h) => (h.link_waits)(), Option::None => () }
 }
 
+/// Whether the plugin's page goes to a window of its own here, never into the app's: a desktop, whose run opens windows.
+pub fn monoid_link_windowed() -> Bool {
+  ui::platform() != 4 && ui::windows_here() && ui::window_opens()
+}
+
+/// The plugin's window shown: the one there brought to the front, else one opened. It is the process host's, whichever
+/// window asked: the account the plugin is used as follows that one. Whether it shows.
+pub fn monoid_link_window_open() -> Bool {
+  guard monoid_link_windowed() else { return false }
+  let page = Page::Place("monoid-link")
+  if window_jump(page) { return true }
+  let from = ui::current_window_id()
+  let host = process_host.untracked()
+  let mut opened = false
+  // (where it was last on its display, its size with it, as the host keeps them)
+  ui::as_window(host, fn() { in_shell(host, fn() { opened = open_window(page, from_window=from, restore_screen=true) }) })
+  opened
+}
+
+/// The plugin's window closed at once, nothing of what it showed left: its account left, or the plugin turned off.
+pub fn monoid_link_window_close() -> Unit {
+  match signals::untracked(fn() { window_showing(.Place("monoid-link")) }) {
+    Some(wid) => {
+      window_gives_back(wid)
+      ui::window_close_here(wid)
+    }
+    None => ()
+  }
+}
+
+/// Window `wid`'s own buttons on the line of the plugin's top row, as its tree is made (a Mac's; elsewhere nothing).
+pub fn monoid_link_window_made(wid : Int) -> Unit {
+  match monoid_link_hooks.v { Some(h) => (h.window_made)(wid), None => () }
+}
+
+/// Where the buttons the app draws itself stand in the plugin's window: how far under its top their middle is.
+pub fn monoid_link_window_keys_middle() -> Double {
+  match monoid_link_hooks.v { Some(h) => (h.window_keys_middle)(), None => 27.0 }
+}
+
 /// Whether this channel has the plugin among its experiments (before the prefs are read, whether it is the test one).
 fn monoid_link_offered(src : Source) -> Bool {
   signals::untracked(fn() {
@@ -147,6 +191,8 @@ pub struct MonoidLinkBack {
 pub struct MonoidLinkFrame {
   /// The phone's layout.
   pub is_mobile : Bool
+  /// The window that is the plugin's alone; 0 where its page is in the app's.
+  pub window : Int
   /// The status bar's height, for what stands in until the plugin is up.
   pub top : () -> Double
   /// Leaves the plugin's page (its own bar's back at its first page).
@@ -159,8 +205,8 @@ pub struct MonoidLinkFrame {
 /// Mount the embedded `monoid.link` view into `parent` (`is_mobile`: phone/narrow layout, under a status bar `top`
 /// high). While the plugin has something to go back to, back and the swipe from the edge are its; while it has nothing,
 /// they are the app's stack's, the page following the finger as any other does.
-pub fn monoid_link_mount_node(parent : view::View, src : Source, is_mobile : Bool, top? : () -> Double) -> Unit {
-  let frame = monoid_link_frame(parent, is_mobile, match top { Some(f) => f, None => fn() { 0.0 } })
+pub fn monoid_link_mount_node(parent : view::View, src : Source, is_mobile : Bool, top? : () -> Double, window~ : Int = 0) -> Unit {
+  let frame = monoid_link_frame(parent, is_mobile, window, match top { Some(f) => f, None => fn() { 0.0 } })
   match monoid_link_hooks.v {
     // (what it reads as it is mounted is how it begins: it follows its host by its own reactions)
     Some(h) => signals::untracked(fn() { (h.mount)(parent, src, frame) })
@@ -172,7 +218,7 @@ pub fn monoid_link_mount_node(parent : view::View, src : Source, is_mobile : Boo
 }
 
 /// The page's frame in `parent`, its back held (hold_back) while a mount of the plugin says it would take it.
-fn monoid_link_frame(parent : view::View, is_mobile : Bool, top : () -> Double) -> MonoidLinkFrame {
+fn monoid_link_frame(parent : view::View, is_mobile : Bool, window : Int, top : () -> Double) -> MonoidLinkFrame {
   let taker : signals::Ref[Option[(Int, MonoidLinkBack)]] = signals::ref_new(Option::None)
   let turns = signals::ref_new(0)
   // (told as `taker` changes: whose it is, 0 for none)
@@ -195,6 +241,7 @@ fn monoid_link_frame(parent : view::View, is_mobile : Bool, top : () -> Double) 
   }
   MonoidLinkFrame::{
     is_mobile: is_mobile,
+    window: window,
     top: top,
     on_exit: monoid_link_leave,
     back_hook: fn() {
@@ -346,8 +393,9 @@ pub fn monoid_link_account_snapshot(src : Source, was? : String) -> (String, Str
   monoid_link_pick_account(raw, principal)
 }
 
-/// Remove any open `Place("monoid-link")` pages when the experimental switch turns off.
+/// Remove any open `Place("monoid-link")` pages, its window too, when the experimental switch turns off.
 pub fn monoid_link_pages_left() -> Unit {
+  monoid_link_window_close()
   let pages = app.nav.pages()
   let rest = collections::arr_filter(pages, fn(p) { p != Page::Place("monoid-link") })
   if rest.length() == pages.length() {

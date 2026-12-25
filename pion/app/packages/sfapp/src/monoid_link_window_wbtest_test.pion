@@ -1,0 +1,231 @@
+// monoid.link on a desktop: a window of its own, one at most, whichever way it is asked for, the app's own window left
+// as it is; closed with the account or the switch that opened it, and there again after a restart.
+
+import "codec"
+import "collections"
+import "settings"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+import "view"
+
+fn mlw_must(ok : Bool, msg : String) -> Unit {
+  if !ok { panic("monoid.link window test failed: " + msg) }
+}
+
+let mlw_link : String = "https://app.monoid.build/join#made-up-key"
+
+/// The made-up plugin: how many of its pages are up, and the windows they are in.
+struct MlwPlugin {
+  up : signals::Ref[Int]
+  windows : Array[Int]
+  accounts : Array[String]
+  stopped : signals::Ref[Int]
+}
+
+fn mlw_plugin() -> MlwPlugin {
+  let made = MlwPlugin::{ up: signals::ref_new(0), windows: [], accounts: [], stopped: signals::ref_new(0) }
+  sfbase::monoid_link_set_hooks(sfbase::MonoidLinkHostHooks::{
+    mount: fn(v, _src, frame) {
+      made.up.v += 1
+      made.windows.push(frame.window)
+      v.owns(fn() { made.up.v -= 1 }) |> ignore
+      v.words(.Is("the plugin's page")) |> ignore
+    },
+    account_changed: fn(sub, _, _) { made.accounts.push(sub) },
+    shutdown: fn() { made.stopped.v += 1 },
+    system_wake: fn() { () },
+    active_runtimes: fn() { 1 },
+    link_waits: fn() { () },
+    reports_allowed: fn(_) { () },
+    window_made: fn(_wid) { () },
+    window_keys_middle: fn() { 36.0 },
+  })
+  made
+}
+
+/// The app on a desktop, the switch on in the core's prefs with `more` beside it, its calls kept in `calls`.
+fn mlw_src(calls : Array[(String, String)], on : Bool, saved? : codec::Json) -> sfbase::Source {
+  let more = match saved { Some(.Object(m)) => m.copy(), _ => collections::ordered_map_new() }
+  more.set("features", settings::obj([("monoidLink", if on { codec::Json::True } else { codec::Json::False })]))
+  ws_calls(sffixture::fixture("home"), calls, said=codec::Json::Object(more))
+}
+
+fn mlw_done(t : ui::Tester) -> Unit {
+  t.dispose()
+  sfbase::monoid_link_clear_hooks()
+  sfbase::features_from_prefs(Some(settings::obj([])))
+  sfbase::monoid_link_feature.set(false)
+}
+
+/// The window it is in, there being one.
+fn mlw_window(t : ui::Tester, at : String) -> Int {
+  let all = t.windows_beside()
+  mlw_must(all.length() == 1, at + ": \{all.length()} windows beside the app's")
+  all[0].0
+}
+
+test "monoid.link: its place in the rail opens one window, then brings that to the front, and the app stays where it was" {
+  for platform in [0, 3, 5] {
+    new_run()
+    let made = mlw_plugin()
+    let t = wsw_tester(mlw_src([], true), 60.0, platform=platform)
+    sfbase::monoid_link_feature.set(true)
+    t.run_for(ui::move_most_ms)
+    let at = "platform \{platform}"
+    let (page, depth) = (sfbase::app.nav.top(), sfbase::app.nav.depth())
+    let before = cw_words(t, 0)
+    board_rail_press(t, "monoid.link")
+    let wid = mlw_window(t, at)
+    mlw_must(made.up.v == 1 && made.windows == [wid], at + ": the page is in its window")
+    mlw_must(cw_finds(t, wid, "the plugin's page"), at + ": and shows there")
+    mlw_must(t.window_title(wid=wid) == "monoid.link", at + ": its title: " + t.window_title(wid=wid))
+    mlw_must(sfbase::app.nav.top() == page && sfbase::app.nav.depth() == depth && cw_words(t, 0) == before, at + ": the app's page is as it was")
+    for n in t.all(.Button, label="monoid.link") { mlw_must(n.selected != Some(true), at + ": its place is not the one in view") }
+    let fronted = t.window_ids_fronted().length()
+    board_rail_press(t, "monoid.link")
+    mlw_must(mlw_window(t, at + ", again") == wid && made.windows.length() == 1, at + ": pressed again opens no second")
+    mlw_must(t.window_ids_fronted().length() == fronted + 1 && t.window_ids_fronted()[fronted] == wid, at + ": it comes to the front")
+    // its own close, then once more
+    t.close_window_beside(wid)
+    t.run_for(ui::move_most_ms)
+    mlw_must(t.windows_beside().is_empty() && made.up.v == 0, at + ": closed")
+    mlw_must(sfbase::monoid_link_feature.untracked() && made.stopped.v == 0, at + ": the plugin goes on")
+    board_rail_press(t, "monoid.link")
+    mlw_window(t, at + ", once more") |> ignore
+    mlw_must(made.up.v == 1, at + ": and is there again")
+    mlw_done(t)
+  }
+}
+
+test "monoid.link: a chat's link opens its window, or brings it to the front, and is given once" {
+  new_run()
+  let made = mlw_plugin()
+  let src = mlw_src([], true)
+  let t = wsw_tester(src, 60.0)
+  sfbase::monoid_link_feature.set(true)
+  t.run_for(ui::move_most_ms)
+  let page = sfbase::app.nav.top()
+  t.in_window(0, fn() { mlw_must(sfbase::monoid_link_opens(src, mlw_link), "taken") })
+  t.run_for(ui::move_most_ms)
+  let wid = mlw_window(t, "a link")
+  mlw_must(sfbase::monoid_link_waiting_take() == Some(mlw_link) && sfbase::monoid_link_waiting_take() is None, "given once")
+  let fronted = t.window_ids_fronted().length()
+  t.in_window(0, fn() { sfbase::monoid_link_opens(src, mlw_link) |> ignore })
+  t.run_for(ui::move_most_ms)
+  mlw_must(mlw_window(t, "a second link") == wid && made.windows.length() == 1, "no second window")
+  let now = t.window_ids_fronted()
+  mlw_must(now.length() == fronted + 1 && now[fronted] == wid, "its window comes to the front, never the app's")
+  mlw_must(sfbase::monoid_link_waiting_take() == Some(mlw_link), "the second is given too")
+  mlw_must(sfbase::app.nav.top() == page, "the app's page is as it was")
+  mlw_done(t)
+}
+
+test "monoid.link: ⌘W and Ctrl+W close its window and no other" {
+  for platform in [0, 3] {
+    new_run()
+    let made = mlw_plugin()
+    let t = wsw_tester(mlw_src([], true), 60.0, platform=platform)
+    sfbase::monoid_link_feature.set(true)
+    t.run_for(ui::move_most_ms)
+    let chat = sfbase::Page::Service("ws1/st1", "job")
+    mlw_must(sfbase::open_window(chat), "another window")
+    board_rail_press(t, "monoid.link")
+    let wid = collections::opt_unwrap(sfbase::window_showing(.Place("monoid-link")))
+    t.in_window(wid, fn() { mlw_must(t.key_named(if platform == 0 { "cmd+w" } else { "ctrl+w" }), "a key") })
+    t.run_for(ui::move_most_ms)
+    mlw_must(made.up.v == 0 && !sfbase::window_shows(.Place("monoid-link")), "platform \{platform}: closed")
+    mlw_must(sfbase::window_shows(chat), "platform \{platform}: the other stays")
+    mlw_done(t)
+  }
+}
+
+test "monoid.link: its window closes at once with the switch, the account and signing out" {
+  for how in ["switch", "another", "nobody"] {
+    new_run()
+    let made = mlw_plugin()
+    let who = signals::signal("u1")
+    let base = mlw_src([], true)
+    let src = sfbase::Source::{
+      ..base,
+      topic_read: fn(name, params) {
+        if name != "accounts" { return (base.topic_read)(name, params) }
+        let sub = who.get()
+        let rows = if sub == "" { [] } else { [settings::obj([("sub", settings::str(sub)), ("email", settings::str(sub + "@example.com")), ("name", settings::str(sub)), ("picture", settings::str(""))])] }
+        sfbase::Topic::{ value: Some(codec::Json::Array(rows)), error: None, version: 1 }
+      },
+    }
+    let was = sfbase::account_principal_sig.untracked()
+    sfbase::account_principal_sig.set("u1")
+    let t = wsw_tester(src, 60.0)
+    sfbase::monoid_link_feature.set(true)
+    t.run_for(ui::move_most_ms)
+    mlw_must(board_rail_rect(t, "monoid.link") is Some(_), how + ": its place")
+    board_rail_press(t, "monoid.link")
+    mlw_window(t, how) |> ignore
+    mlw_must(made.up.v == 1, how + ": open")
+    t.in_window(0, fn() {
+      match how {
+        "switch" => sfbase::monoid_link_feature.set(false)
+        _ => {
+          let to = if how == "another" { "u2" } else { "" }
+          sfbase::account_principal_sig.set(to)
+          who.set(to)
+        }
+      }
+    })
+    t.run_for(1000.0 / 60.0 * 2.0)
+    mlw_must(t.windows_beside().is_empty() && made.up.v == 0, how + ": its window is gone in two frames")
+    if how != "switch" {
+      mlw_must(made.accounts.length() > 0 && made.accounts[made.accounts.length() - 1] == who.untracked(), how + ": and the plugin told")
+    }
+    if how == "another" {
+      t.run_for(ui::move_most_ms)
+      board_rail_press(t, "monoid.link")
+      mlw_must(made.up.v == 1, how + ": it opens for who is there now")
+    }
+    sfbase::account_principal_sig.set(was)
+    mlw_done(t)
+  }
+}
+
+test "monoid.link: its window is there again after a restart, unless it was closed or the switch is off" {
+  new_run()
+  let made = mlw_plugin()
+  let calls : Array[(String, String)] = []
+  let t = wsw_tester(mlw_src(calls, true), 60.0)
+  sfbase::monoid_link_feature.set(true)
+  t.run_for(ui::move_most_ms)
+  board_rail_press(t, "monoid.link")
+  let saved = lone_last(calls)
+  mlw_must(settings::items(Some(saved), "loneWindows").length() == 1 && !saved.stringify().contains("made-up"), "kept: " + saved.stringify())
+  t.close_window_beside(mlw_window(t, "kept"))
+  t.run_for(ui::move_most_ms)
+  mlw_must(lone_last(calls) == lone_prefs([]), "closed, none kept")
+  mlw_done(t)
+  for on in [true, false] {
+    new_run()
+    let made = mlw_plugin()
+    let next = wsw_tester(mlw_src([], on, saved=saved), 60.0)
+    next.run_for(ui::move_most_ms)
+    mlw_must(next.windows_beside().length() == (if on { 1 } else { 0 }) && made.up.v == (if on { 1 } else { 0 }), "after a restart, the switch \{on}: \{next.windows_beside().length()}")
+    mlw_done(next)
+  }
+  mlw_must(made.up.v == 0, "none left")
+}
+
+test "monoid.link: a phone's is a page over the app, never a window" {
+  for platform in [1, 2] {
+    new_run()
+    let made = mlw_plugin()
+    let src = mlw_src([], true)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=platform)
+    sfbase::monoid_link_feature.set(true)
+    sfbase::monoid_link_opens(src, mlw_link) |> ignore
+    t.run_for(ui::move_most_ms)
+    mlw_must(t.windows_beside().is_empty() && made.windows == [0] && sfbase::app.nav.top() == .Place("monoid-link"), "platform \{platform}: a page")
+    sfbase::monoid_link_waiting_take() |> ignore
+    mlw_done(t)
+  }
+}

@@ -300,7 +300,8 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     // made under its own kind)
     // (a plugin's view: full-width main_page in the main pane, or sidebar applet with its plugin's settings page beside it;
     // dispatched reactively via `a.pick` so cold-start / late-arriving `plugins` topic never leaves a main_page stuck on Settings)
-    sfbase::Page::Place("monoid-link") if !sfbase::monoid_link_available() => Option::None
+    // (a desktop's is a window of its own: here only where a run opens none, a tablet's)
+    sfbase::Page::Place("monoid-link") if !sfbase::monoid_link_available() || sfbase::monoid_link_windowed() => Option::None
     sfbase::Page::Place("monoid-link") =>
     made("place/monoid-link", fn(a, _core, _here, _stint, _frame, _width) {
       sfbase::monoid_link_mount_node(a, src, false)

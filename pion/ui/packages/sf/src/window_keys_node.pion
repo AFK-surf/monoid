@@ -15,12 +15,15 @@ import "view"
 /// - `Bar`: wide top bar or full-window viewer bar (`y = 9..45`, centerline `27pt`, symmetric `9pt` top/right inset).
 /// - `Tape`: Medium tape card header (`y = window_in + tape_line - pad`, concentric with the tape panel's top-right).
 /// - `Band`: Small dedicated top band (`54pt` tall, pill centered vertically at `y = 9..45`).
+/// - `At(middle)`: a page of its own making whose top row's middle is `middle` under the window's top: the pill's middle on
+///   it, as far in from the window's side as from its top (window_keys_room_at says what it takes).
 
 #derive(Eq)
 pub enum KeysLine {
   Bar
   Tape
   Band
+  At(Double)
 }
 
 ///|
@@ -48,6 +51,10 @@ fn window_keys_at_line(kl : KeysLine, roots : paint::CornerRoots) -> (Double, Do
     KeysLine::Bar => (bar_keys_top() - window_keys_pill_pad + window_keys_bar_extra(), window_keys_side(roots=roots))
     KeysLine::Tape => (window_keys_top_tape(), window_keys_side_tape(roots=roots))
     .Band => ((window_keys_band_now() - window_keys_pill_h()) / 2.0, window_keys_side(roots=roots))
+    .At(middle) => {
+      let in_ = middle - window_keys_pill_h() / 2.0
+      (in_, in_)
+    }
   }
 }
 
