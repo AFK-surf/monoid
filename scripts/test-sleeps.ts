@@ -110,6 +110,7 @@ export function waits(text: string, file = "x.ts"): number {
       ) {
         return isTimerFnExpr(expr.expression);
       }
+      if (ts.isIdentifier(expr)) return lookup(expr.text) === "alias";
       if (ts.isPropertyAccessExpression(expr)) {
         return TIMER_FNS.has(expr.name.text) && isTimerModuleExpr(expr.expression);
       }
@@ -170,6 +171,7 @@ export function waits(text: string, file = "x.ts"): number {
             const prop = spec.propertyName ?? spec.name;
             const exported = ts.isIdentifier(prop) || ts.isStringLiteralLike(prop) ? prop.text : undefined;
             if (exported !== undefined && TIMER_FNS.has(exported)) rootScope.set(spec.name.text, "alias");
+            else if (exported === "promises" || exported === "default") rootScope.set(spec.name.text, "namespace");
           }
         }
       } else if (ts.isImportEqualsDeclaration(stmt) && !stmt.isTypeOnly && ts.isExternalModuleReference(stmt.moduleReference)) {
@@ -197,6 +199,7 @@ export function waits(text: string, file = "x.ts"): number {
         const isVar = (node.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const)) === 0;
         for (const decl of node.declarations) {
           if (decl.initializer) visit(decl.initializer);
+          visit(decl.name);
           const target = isVar ? varTarget() : scopes[scopes.length - 1]!.map;
           if (isTimerModuleExpr(decl.initializer)) {
             bindTimerPattern(decl.name, target);
@@ -225,7 +228,7 @@ export function waits(text: string, file = "x.ts"): number {
         const map = new Map<string, TimerBinding>();
         scopes.push({ map, isFunction: isFn });
         if (isFn) {
-          if ((ts.isFunctionExpression(node) || ts.isClassExpression(node)) && node.name) {
+          if (ts.isFunctionExpression(node) && node.name) {
             map.set(node.name.text, "shadow");
           }
           for (const param of node.parameters) shadowBindingName(param.name, map);

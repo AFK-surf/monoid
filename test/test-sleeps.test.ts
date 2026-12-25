@@ -196,14 +196,24 @@ test("aliases imported or required from timer modules are counted without matchi
   assert.equal(waits('async function f() { const { setTimeout: pause } = await import("node:timers/promises"); await pause(10); }', "x.mjs"), 1);
   assert.equal(waits('if (ok) { var { setTimeout: pause } = require("node:timers/promises"); }\npause(10);', "x.js"), 1);
   assert.equal(waits('import timers = require("node:timers/promises");\nawait timers.setTimeout(10);', "x.ts"), 1);
+  // Named imports for promises/default re-export the timer namespace.
+  assert.equal(waits('import { promises as t } from "node:timers";\nconst { setTimeout: pause } = t;\nawait pause(10);'), 1);
+  assert.equal(waits('import { default as t } from "node:timers/promises";\nconst { setTimeout: pause } = t;\nawait pause(10);'), 1);
+  // Alias re-binding propagates alias status, while shadowing blocks it.
+  assert.equal(waits('import { setTimeout as delay } from "node:timers/promises";\nconst pause = delay;\nawait pause(10);'), 1);
+  assert.equal(waits('import { setTimeout as delay } from "node:timers/promises";\nfunction f(delay: () => void) { const pause = delay; pause(); }'), 0);
+  // Waits inside destructuring defaults and computed property keys must still be counted.
+  assert.equal(waits('const { wait = (ms) => new Promise((r) => setTimeout(r, ms)) } = opts;'), 1);
+  assert.equal(waits('const { a = setTimeout(f, 1), b: [c = sleep(5)] } = opts;'), 2);
+  assert.equal(waits('const { [await until(ok)]: x } = o;'), 1);
   // test-clock: skips alias calls just like direct calls.
   assert.equal(waits('import { setTimeout as delay } from "node:timers/promises";\nawait delay(10); // test-clock: fake clock\nawait delay(20);'), 1);
   // Non-timer local functions, strings, comments, type-only imports, and setImmediate must NOT be counted.
   assert.equal(waits('function delay(ms: number) { return ms; }\nconst pause = () => 0;\ndelay(10); pause();'), 0);
   assert.equal(waits('const delay = paced();\nassert.equal(delay(0, { a: 80 }), 0);'), 0);
-  assert.equal(waits('import type { setTimeout as delay } from "node:timers/promises";\nfunction delay(n: number) { return n; }\ndelay(1);'), 0);
+  assert.equal(waits('import type { setTimeout as delay } from "node:timers/promises";\ndelay(1);'), 0);
   assert.equal(waits('import { setImmediate as nextTick } from "node:timers/promises";\nawait nextTick();'), 0);
-  assert.equal(waits('import { setTimeout as delay } from "node:timers/promises";\nconst s = "delay(10)"; // delay(20)\nfunction f() { const delay = () => 1; delay(); }\nfunction g(delay: () => void) { delay(); }\nawait delay(30);'), 1);
+  assert.equal(waits('import { setTimeout as delay } from "node:timers/promises";\nconst s = "delay(10)"; // delay(20)\nfunction f() { const delay = () => 1; delay(); }\nfunction g(delay: () => void) { delay(); }\nfunction h() { function delay() {} delay(); }\ntry {} catch (delay) { (delay as () => void)(); }\nfor (const delay of xs) { delay(); }\nawait delay(30);'), 1);
   // Adding a timer-alias wait fails --base check even if allow.json is raised in lockstep.
   const before = baseCounts(["a.ts"], () => 'import { setTimeout as delay } from "node:timers/promises";\nawait delay(10);');
   const after = new Map([["a.ts", waits('import { setTimeout as delay } from "node:timers/promises";\nawait delay(10);\nawait delay(20);')]]);
