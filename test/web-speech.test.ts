@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { SpeechInput } from "../web/src/app/speech.ts";
 
 // The web's voice input (`web/src/app/speech.ts`) on a stood-in browser: a microphone whose audio context begins
@@ -51,9 +51,9 @@ test("a suspended audio context is resumed before the microphone is said started
   }
 });
 
-test("the browser's dictation says what it heard once, its results counted from the first again (Safari's resultIndex at 0)", () => {
+function dictation(t: TestContext) {
   const said: Record<string, unknown>[] = [];
-  let rec: { onresult: ((e: unknown) => void) | null; onend: (() => void) | null } | null = null;
+  let rec!: FakeRecognition;
   class FakeRecognition {
     continuous = false;
     interimResults = false;
@@ -66,8 +66,9 @@ test("the browser's dictation says what it heard once, its results counted from 
       rec = this;
     }
     start() {}
+    stopped = false;
     stop() {
-      this.onend?.();
+      this.stopped = true;
     }
     abort() {}
   }
@@ -75,18 +76,43 @@ test("the browser's dictation says what it heard once, its results counted from 
   const g = globalThis as Record<string, unknown>;
   const was = g.webkitSpeechRecognition;
   g.webkitSpeechRecognition = FakeRecognition;
-  try {
-    const input = new SpeechInput((_c, json) => said.push(JSON.parse(json)));
-    input.tell("speech.start", JSON.stringify({ mode: "native", locale: "en-US" }));
-    // (the first final, then the same list again from index 0 with a guess after it)
-    rec!.onresult!({ resultIndex: 0, results: [res("hello", true)] });
-    rec!.onresult!({ resultIndex: 0, results: [res("hello", true), res(" wor", false)] });
-    rec!.onresult!({ resultIndex: 0, results: [res("hello", true), res(" world", true)] });
-    input.tell("speech.stop", JSON.stringify({ reason: "commit" }));
-    const partials = said.filter((s) => s.event === "partial").map((s) => s.text);
-    assert.deepEqual(partials, ["hello", "hello wor", "hello world"]);
-    assert.deepEqual(said.filter((s) => s.event === "final").map((s) => s.text), ["hello world"], "said once, never twice");
-  } finally {
+  t.after(() => {
     g.webkitSpeechRecognition = was;
-  }
+  });
+  const input = new SpeechInput((_c, json) => said.push(JSON.parse(json)));
+  input.tell("speech.start", JSON.stringify({ mode: "native", locale: "en-US" }));
+  return { input, rec, res, said };
+}
+
+test("the browser's dictation says what it heard once, its results counted from the first again (Safari's resultIndex at 0)", (t) => {
+  const { input, rec, res, said } = dictation(t);
+  // (the first final, then the same list again from index 0 with a guess after it)
+  rec.onresult!({ resultIndex: 0, results: [res("hello", true)] });
+  rec.onresult!({ resultIndex: 0, results: [res("hello", true), res(" wor", false)] });
+  rec.onresult!({ resultIndex: 0, results: [res("hello", true), res(" world", true)] });
+  input.tell("speech.stop", JSON.stringify({ reason: "commit" }));
+  assert.ok(rec.stopped);
+  rec.onend!();
+  const partials = said.filter((s) => s.event === "partial").map((s) => s.text);
+  assert.deepEqual(partials, ["hello", "hello wor", "hello world"]);
+  assert.deepEqual(said.filter((s) => s.event === "final").map((s) => s.text), ["hello world"], "said once, never twice");
+});
+
+test("committing browser dictation keeps the last words when only the first phrase settled", (t) => {
+  const { input, rec, res, said } = dictation(t);
+  rec.onresult!({ resultIndex: 0, results: [res("send it", true)] });
+  rec.onresult!({ resultIndex: 1, results: [res("send it", true), res(" tomorrow", false)] });
+  input.tell("speech.stop", JSON.stringify({ reason: "commit" }));
+  rec.onend!();
+  // speech_heard takes the preview on ended. A final of just "send it" would clear it.
+  assert.deepEqual(said.slice(1), [{ event: "partial", text: "send it tomorrow" }, { event: "ended" }]);
+});
+
+test("the browser can still withdraw the last words between stop and end", (t) => {
+  const { input, rec, res, said } = dictation(t);
+  rec.onresult!({ resultIndex: 0, results: [res("send it", true), res(" tomorrow", false)] });
+  input.tell("speech.stop", JSON.stringify({ reason: "commit" }));
+  rec.onresult!({ resultIndex: 1, results: [res("send it", true)] });
+  rec.onend!();
+  assert.deepEqual(said.slice(1), [{ event: "partial", text: "send it" }, { event: "final", text: "send it" }, { event: "ended" }]);
 });
