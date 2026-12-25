@@ -55,18 +55,44 @@ export class EventLog<To> {
   /// The log `kept` says (another process's, handed over), at `now`: the same run, numbered on from where it was, what it
   /// keeps bounded as by `append`, by `keeps` as a new log's is. Throws on what is no log.
   static from<To>(kept: Kept<To>, now: number, keeps: Partial<Keeps> = {}): EventLog<To> {
+    if (kept === null || typeof kept !== "object") throw new Error("not a log");
     const { run, seq, forgotten, events } = kept;
-    if (typeof run !== "string" || !/^[0-9a-f]+$/.test(run) || !Number.isSafeInteger(seq) || !Number.isSafeInteger(forgotten) || forgotten > seq || !Array.isArray(events)) throw new Error("not a log");
+    if (
+      typeof run !== "string" ||
+      !/^[0-9a-f]+$/.test(run) ||
+      !Number.isSafeInteger(seq) ||
+      !Number.isSafeInteger(forgotten) ||
+      forgotten < 0 ||
+      forgotten > seq ||
+      !Array.isArray(events)
+    ) {
+      throw new Error("not a log");
+    }
     const log = new EventLog<To>(run, keeps);
     log.#seq = seq;
     log.#forgotten = forgotten;
     let last = forgotten;
     for (const e of events) {
-      if (!Number.isSafeInteger(e?.n) || e.n <= last || e.n > seq || typeof e.text !== "string" || typeof e.at !== "number") throw new Error("not a log");
+      if (
+        e === null ||
+        typeof e !== "object" ||
+        !Number.isSafeInteger(e.n) ||
+        e.n <= last ||
+        e.n > seq ||
+        typeof e.text !== "string" ||
+        typeof e.at !== "number" ||
+        !Number.isFinite(e.at) ||
+        (e.of !== undefined && e.of !== null && typeof e.of !== "string")
+      ) {
+        throw new Error("not a log");
+      }
       last = e.n;
-      log.#kept.push(e);
-      log.#bytes += e.text.length;
-      if (e.of !== undefined) log.#latest.set(e.of, e);
+      const item: Logged<To> = typeof e.of === "string"
+        ? { n: e.n, to: e.to, text: e.text, at: e.at, of: e.of }
+        : { n: e.n, to: e.to, text: e.text, at: e.at };
+      log.#kept.push(item);
+      log.#bytes += item.text.length;
+      if (item.of !== undefined) log.#latest.set(item.of, item);
     }
     log.#letGo(now);
     return log;
@@ -142,11 +168,13 @@ export class EventLog<To> {
     }
   }
 
-  /// The number `since` (`<run>.<n>`) says, where all that was appended after it is kept: this run's, and not before
-  /// what was let go. Null: it cannot be gone on from.
+  /// The number `since` (`<run>.<n>`) says, where all that was appended after it is kept: this run's, not before
+  /// what was let go, and not ahead of what was told. Null: it cannot be gone on from.
   #from(since: string): number | null {
     const m = /^([0-9a-f]+)\.(\d+)$/.exec(since);
-    return m !== null && m[1] === this.run && Number(m[2]) >= this.#forgotten ? Number(m[2]) : null;
+    if (m === null || m[1] !== this.run || m[2]!.length > 18) return null;
+    const n = Number(m[2]);
+    return Number.isSafeInteger(n) && n >= this.#forgotten && n <= this.#seq ? n : null;
   }
 
   /// Whether a stream can go on from `since`: all that was appended after it is kept.
