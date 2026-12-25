@@ -21,3 +21,8 @@ view = { workspace = true }
 [dev-dependencies]
 base_codec = { workspace = true }
 halt = { workspace = true }
+
+[targets]
+"src/words_built_in.pion" = ["native"]
+"src/words_tables.pion" = ["native"]
+"src/words_fetched.pion" = ["wasm32", "wasm"]

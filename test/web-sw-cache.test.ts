@@ -221,6 +221,12 @@ test("sw.js &r= retry bypasses bad cache, repairs canonical key, and enforces st
       if (url.pathname === "/mbui/wrongmime.wasm") {
         return makeBasicResponse("oops", { headers: { "content-type": "text/plain" } });
       }
+      if (url.pathname === "/mbui/words-ja.txt") {
+        return makeBasicResponse("words", { headers: { "content-type": "text/plain; charset=utf-8" } });
+      }
+      if (url.pathname === "/mbui/words-ko.txt") {
+        return makeBasicResponse("<!doctype html>", { headers: { "content-type": "text/html" } });
+      }
       if (url.pathname === "/mbui/wrongmime.mjs") {
         return makeBasicResponse("oops", { headers: { "content-type": "text/plain" } });
       }
@@ -250,12 +256,17 @@ test("sw.js &r= retry bypasses bad cache, repairs canonical key, and enforces st
   assert.equal(bucket.has("https://app.example/mbui/core.wasm?b=v1"), true);
   assert.equal(bucket.has("https://app.example/mbui/core.wasm?b=v2"), true);
 
+  // A language's words are kept, so it opens offline
+  await sw.dispatchFetch(new Request("https://app.example/mbui/words-ja.txt?b=v1"));
+  assert.equal(bucket.has("https://app.example/mbui/words-ja.txt?b=v1"), true);
+
   // Strict persistence gates: redirected, no-store, and wrong MIME must NOT be cached
   for (const badUrl of [
     "https://app.example/mbui/redir.js?b=v1",
     "https://app.example/mbui/nostore.js?b=v1",
     "https://app.example/mbui/wrongmime.wasm?b=v1",
     "https://app.example/mbui/wrongmime.mjs?b=v1",
+    "https://app.example/mbui/words-ko.txt?b=v1",
   ]) {
     await sw.dispatchFetch(new Request(badUrl));
     assert.equal(bucket.has(badUrl), false, `must refuse to cache ${badUrl}`);

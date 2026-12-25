@@ -327,6 +327,8 @@ function matchesAssetMime(pathname, mime) {
       || mime === "application/ecmascript";
   }
   if (pathname.endsWith(".css")) return mime === "text/css";
+  // (the app's words, a file a language)
+  if (pathname.endsWith(".txt")) return mime === "text/plain";
   if (pathname.endsWith(".woff2") || pathname.endsWith(".woff") || pathname.endsWith(".ttf")) {
     return mime.startsWith("font/")
       || mime === "application/font-woff"
