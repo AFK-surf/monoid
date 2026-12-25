@@ -97,6 +97,14 @@ fn s_enum_arr(vals : Array[String], desc : String) -> base_codec::Json {
   base_codec::json_obj(fields)
 }
 
+fn s_obj_arr(desc : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("type", base_codec::json_str("array")),
+    ("items", s_any_obj("", true)),
+    ("description", base_codec::json_str(desc)),
+  ])
+}
+
 fn s_obj(
   props : Array[(String, base_codec::Json)],
   required : Array[String],
@@ -989,13 +997,15 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "scheduling_policy",
-      "The workspace's scheduling policy: which station new chats, tasks and turns' accounts go to. read says it with the stations; propose or revert posts a card an owner or admin confirms, never you. Before propose, skill_read stillfail-scheduling.",
+      "Workspace scheduling policy, labels, and shares. read lists them; propose/revert/wider *_set post an owner/admin card. Before propose/*_set, skill_read stillfail-scheduling.",
       s_obj(
         [
-          ("action", s_str_enum(["read", "propose", "revert", "cancel"], "revert proposes the policy this station kept before this one; cancel withdraws your card.")),
-          ("policy", s_any_obj("propose: the whole policy, not only what changes. mode shadow only when asked for a trial.", true)),
-          ("hash", s_str("propose: the hash read said (\"\" for none).")),
-          ("note", s_str("One sentence for people: what it is for. Shown as yours.")),
+          ("action", s_str_enum(["read", "propose", "revert", "cancel", "profile_labels_read", "station_set", "profile_labels_set", "share_set"], "revert: prior policy; cancel: withdraw card.")),
+          ("items", s_obj_arr("*_set: see skill.")),
+          ("station", s_str("profile_labels_read: one station.")),
+          ("policy", s_any_obj("propose: full policy. mode shadow only if asked.", true)),
+          ("hash", s_str("propose: read hash (or \"\").")),
+          ("note", s_str("One-sentence reason for card.")),
         ],
         ["action"],
       ),

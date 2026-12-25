@@ -538,6 +538,17 @@ test "sched.policy: a station from before is let be, with no backoff, until it a
   sched_must(sync.delay(1000L) == 1000L, "a passing failure waits out the backoff")
 }
 
+test "the live world: a station reading share selectors is on the whitelist by its label alone, one from before by acceptAutoChats" {
+  let rows = [
+    sched_j("{\"id\":\"node-a\",\"acceptAutoChats\":true,\"shareSelector\":true}"),
+    sched_j("{\"id\":\"node-b\",\"acceptAutoChats\":false,\"shareSelector\":true,\"scheduling\":{\"labels\":{\"工作区白名单\":\"true\"}}}"),
+    sched_j("{\"id\":\"node-c\",\"acceptAutoChats\":true}"),
+  ]
+  let cfg = sched_j("{\"profiles\":[{\"id\":\"lent-out\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"s1\",\"allowAuto\":true}}]}")
+  let a = values(prop(sched_world_of(rows, cfg, "node-h", "w1", Some("w1")), "accounts"))
+  sched_must(base_codec::json_stringify(prop(a[0], "shareScope")) == "{\"stations\":[\"node-b\",\"node-c\"]}", "by label, or acceptAutoChats from before: " + base_codec::json_stringify(prop(a[0], "shareScope")))
+}
+
 test "the live world: the whitelist said by name; the sampler's memory pressure first" {
   let rows = [
     sched_j("{\"id\":\"node-a\",\"acceptAutoChats\":true,\"pressure\":\"critical\",\"load\":{\"cpus\":8,\"memory\":{\"totalBytes\":100,\"availableBytes\":80}}}"),

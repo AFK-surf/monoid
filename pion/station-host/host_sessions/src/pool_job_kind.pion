@@ -50,6 +50,8 @@ fn job_kind(job : Job) -> String {
     SchedPlace(_) => "SchedPlace"
     SchedTask(_) => "SchedTask"
     SchedCompare(_) => "SchedCompare"
+    LabelShareRun(_) => "LabelShareRun"
+    LabelSharePeer(_) => "LabelSharePeer"
     MemberScreens(_) => "MemberScreens"
     ScreenSnapshot(_) => "ScreenSnapshot"
     ChangeScreenService(_, _, _) => "ChangeScreenService"

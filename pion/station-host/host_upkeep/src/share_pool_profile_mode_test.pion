@@ -95,7 +95,7 @@ test "profile_mode: pool_hosts_of ignores consoles/member records and pool_proof
 
   // pool_proof_fields with acceptAutoChats: true and valid membership token
   sharing.pool_c.auto_last = 1
-  debug_assert(sharing.pool_proof_fields().length() == 2, "standard mode sends proof + accept_auto_chats")
+  debug_assert(sharing.pool_proof_fields().length() == 3, "standard mode sends proof + accept_auto_chats + scheduling")
 
   let _ = sharing.put_pool_config(None, sp_config("{\"revision\":1,\"role\":\"consumer\",\"profile_mode\":\"console_only\",\"trusted_hosts\":[{\"station\":\"" + SPM_HOST_LOCAL + "\",\"workspace\":\"pool-local\"}]}"))
   debug_assert(sharing.pool_proof_fields().length() == 0, "console_only omits proof and accept_auto_chats even with acceptAutoChats: true")

@@ -24,14 +24,20 @@ fn Remoting::sched_policy_tool(self : Remoting, w : World, owner : TurnOwner, po
   let ws = match workspace { Some(v) if v != "" => v; _ => home_workspace(w,owner.data).unwrap_or("") }
   if ws == "" { answer(rid,Err("this chat is in no workspace: there is no scheduling policy"),done); return }
   if is_external_plugin_session(self.db,session) { answer(rid,Err("not available in this chat"),done); return }
+  let action = field(args,"action").trim()
+  if ["station_set","profile_labels_read","profile_labels_set","share_set"].contains(action) { self.label_share_tool(w,owner,pool,session,ws,action,args,rid,done); return }
   // (before anything is compared: a card nobody could press is never posted)
   if ["propose","revert"].contains(field(args,"action").trim()) { match sched_unconfirmable(owner.data) { Some(why) => { answer(rid,Err(why),done); return }; None => () } }
   let stood = match sched_policy_read(self.db,ws) { Ok(p) => p; Err(e) => { answer(rid,Err(e),done); return } }
   match field(args,"action").trim() {
     "read" => self.sched_policy_said(w,owner,session,ws,stood,rid,done)
-    "cancel" => match sched_proposal_pending(self.db,session) {
-      Some(p) if sched_proposal_ended(self.db,owner.box,p,"withdrawn",owner.wall_ms(w)) => answer(rid,Ok("{\"status\":\"withdrawn\"}"),done)
-      _ => answer(rid,Err("this chat has no scheduling policy waiting to be confirmed"),done)
+    "cancel" => {
+      // (a labels and shares change waiting on its card is withdrawn too: label_share_card.pion)
+      let labels = label_share_withdraw_session(self.db,owner.box,session,owner.wall_ms(w))
+      match sched_proposal_pending(self.db,session) {
+        Some(p) if sched_proposal_ended(self.db,owner.box,p,"withdrawn",owner.wall_ms(w)) => answer(rid,Ok("{\"status\":\"withdrawn\"}"),done)
+        _ => if labels > 0 { answer(rid,Ok("{\"status\":\"withdrawn\"}"),done) } else { answer(rid,Err("this chat has no scheduling policy or labels and shares change waiting to be confirmed"),done) }
+      }
     }
     "propose" => match sched_proposed(stood,args) {
       Err(e) => answer(rid,Err(e),done)
@@ -41,7 +47,7 @@ fn Remoting::sched_policy_tool(self : Remoting, w : World, owner : TurnOwner, po
       Err(e) => answer(rid,Err(e),done)
       Ok((text,hash)) => self.sched_policy_try(w,owner,pool,session,ws,stood,text,hash,field(args,"note"),true,rid,done)
     }
-    _ => answer(rid,Err("action is read, propose, revert or cancel"),done)
+    _ => answer(rid,Err("action is read, propose, revert, cancel, station_set, profile_labels_read, profile_labels_set or share_set"),done)
   }
 }
 

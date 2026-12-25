@@ -764,6 +764,7 @@ fn start_delete_local_session_at(
   enroll_withdraw_session(db, owner.box, key, now)
   folder_proposals_withdraw_session(db, owner.box, key, now)
   sched_proposals_withdraw_session(db, owner.box, key, now)
+  let _ = label_share_withdraw_session(db, owner.box, key, now)
   let tails : Array[base_codec::Json] = []
   let result = match (removed_of(db,key), delete_session_db_and_plan_at(now,db,jobs,owner,key,retention=retention, replay=replay, prepared=prepared, tails=Some(tails), wake_cloud=wake_cloud, may_delete_extra=may_delete_extra)) {
     (gone,Ok(cleanup)) => {

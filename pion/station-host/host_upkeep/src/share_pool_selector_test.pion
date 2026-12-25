@@ -1,0 +1,110 @@
+// An account pool lending a profile shared by a selector (share_pool_zone.pion `pool_selects`), and what a consumer
+// tells a pool of itself (share_pool_consumer.pion `pool_proof_fields`). Made-up stations, workspaces and accounts.
+
+import "base_codec"
+import "sql_db"
+import "station_sys"
+
+fn sps_sched(labels : String, egress : String) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [("method", base_codec::json_str("share.list")), ("as", base_codec::json_str("cust-ws"))]
+  if labels != "-" {
+    let s : Array[(String, base_codec::Json)] = []
+    if labels != "" { s.push(("labels", share_json(labels))) }
+    if egress != "" { s.push(("egressGroup", base_codec::json_str(egress))) }
+    fields.push(("scheduling", if s.length() == 0 { base_codec::json_null() } else { base_codec::json_obj(s) }))
+  }
+  base_codec::json_obj(fields)
+}
+
+fn sps_owed(sharing : Sharing, share : String) -> Array[String] { json_strings(jget(jget(sharing.pool, "owed"), share)) }
+
+test "an account pool lends a profile shared by a selector only to a target whose said labels and egress group it matches, and fails closed" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-sel-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(root + "/share"), "mkdir root")
+  let cfg = "{\"profiles\":[{\"id\":\"claude-sub-1\",\"name\":\"Claude Pro #1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/claude-sub-1\",\"share\":{\"id\":\"sh-sel0000001\",\"allow\":null,\"selector\":{\"matchLabels\":{\"zone\":\"east\"},\"egressGroup\":\"egress-east\"}}}]}"
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes()), "write config")
+  let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(_) => panic("stillfail.db") }
+  debug_assert(db.exec("CREATE TABLE profile_status (profile TEXT PRIMARY KEY, check_json TEXT, quota_json TEXT)").is_ok(), "profile_status")
+  db.close()
+  let sharing = sp_sharing(root)
+  // A lease naming C itself, and the whole workspace besides.
+  let put = match sharing.put_pool_config(None, sp_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[{\"profile_id\":\"claude-sub-1\",\"share_id\":\"sh-sel0000001\",\"targets\":[{\"workspace\":\"cust-ws\",\"station\":\"" + SP_C + "\"},{\"workspace\":\"cust-ws\",\"station\":\"*\",\"scope\":\"all\"}]}]}")) { Ok(v) => v; Err(e) => panic(e) }
+  let share = jstr(pool_array(put, "accounts")[0], "share_id")
+  debug_assert(pool_refusal(root, profile_by_id_disk(root, "claude-sub-1")).is_none(), "not refused whole")
+  // Named, but nothing heard of its scheduling: not lent (a restart forgets it, an older consumer says none).
+  debug_assert(!sharing.pool_allows(share, "cust-ws", SP_C) && sharing.pool_concrete_selected(pool_array(sharing.pool, "leases")[0]).length() == 0, "not heard: fails closed")
+  sharing.pool_heard_scheduling(None, SP_C, "cust-ws", sps_sched("-", ""))
+  debug_assert(!sharing.pool_allows(share, "cust-ws", SP_C), "an ask that says no scheduling: fails closed")
+  // Its labels and egress group match: lent.
+  sharing.pool_heard_scheduling(None, SP_C, "cust-ws", sps_sched("{\"zone\":\"east\"}", "egress-east"))
+  debug_assert(sharing.pool_allows(share, "cust-ws", SP_C) && sps_owed(sharing, share).length() == 0, "matching: lent, owed nothing")
+  // Another label, another egress group, none set: not lent.
+  for bad in [("{\"zone\":\"west\"}", "egress-east"), ("{\"zone\":\"east\"}", "egress-west"), ("", "")] {
+    sharing.pool_heard_scheduling(None, SP_D, "cust-ws", sps_sched(bad.0, bad.1))
+    debug_assert(!sharing.pool_allows(share, "cust-ws", SP_D), "not matching: refused: " + bad.0 + " " + bad.1)
+  }
+  // C told of it, then says another label: taken back at once, owed its gone.
+  base_codec::json_obj_set(pool_section(sharing.pool, "told"), share, base_codec::json_obj([(pool_target_key("cust-ws", SP_C), base_codec::json_int(1))]))
+  sharing.pool_heard_scheduling(None, SP_C, "cust-ws", sps_sched("{\"zone\":\"west\"}", "egress-east"))
+  debug_assert(!sharing.pool_allows(share, "cust-ws", SP_C) && sps_owed(sharing, share) == [pool_target_key("cust-ws", SP_C)], "no longer matching: owed its gone")
+  sharing.pool_heard_scheduling(None, SP_C, "cust-ws", sps_sched("{\"zone\":\"east\"}", "egress-east"))
+  debug_assert(sharing.pool_allows(share, "cust-ws", SP_C) && sps_owed(sharing, share).length() == 0, "matching again: no gone owed")
+  // The pool restarts (nothing heard this run): a target told of it waits for its word, neither lent nor told gone.
+  base_codec::json_obj_set(pool_section(sharing.pool, "told"), share, base_codec::json_obj([(pool_target_key("cust-ws", SP_C), base_codec::json_int(1))]))
+  sharing.slots.hosted.set("slot-1", HostedSlot::{ peer: SP_C, session: "s1", as_ws: "cust-ws", share_id: share, profile_id: "claude-sub-1", account_key: "acct-1", expires_at: 9999999999999L })
+  sharing.sel.pool.clear()
+  sharing.pool_settle_lent()
+  debug_assert(!sharing.pool_allows(share, "cust-ws", SP_C) && sps_owed(sharing, share).length() == 0 && sharing.slots.hosted.contains("slot-1"), "not heard since a restart: waits, owed no gone, slot kept")
+  // First put_pool_config after restart keeping C on the lease: also preserves awaiting target (no gone, slot kept).
+  let _ = match sharing.put_pool_config(None, sp_config("{\"revision\":2,\"role\":\"pool\",\"leases\":[{\"profile_id\":\"claude-sub-1\",\"share_id\":\"sh-sel0000001\",\"targets\":[{\"workspace\":\"cust-ws\",\"station\":\"" + SP_C + "\"},{\"workspace\":\"cust-ws\",\"station\":\"*\",\"scope\":\"all\"}]}]}")) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(sps_owed(sharing, share).length() == 0 && sharing.slots.hosted.contains("slot-1") && base_codec::json_obj_get(obj_fields(jget(jget(sharing.pool, "told"), share)), pool_target_key("cust-ws", SP_C)).is_some(), "put_pool_config after restart keeps awaiting target and slot")
+  // Removing C from the lease in put_pool_config DOES owe gone and drop its slot.
+  let _ = match sharing.put_pool_config(None, sp_config("{\"revision\":3,\"role\":\"pool\",\"leases\":[{\"profile_id\":\"claude-sub-1\",\"share_id\":\"sh-sel0000001\",\"targets\":[{\"workspace\":\"cust-ws\",\"station\":\"" + SP_D + "\"}]}]}")) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(sps_owed(sharing, share) == [pool_target_key("cust-ws", SP_C)] && !sharing.slots.hosted.contains("slot-1"), "removed target owed gone and slot dropped")
+  // Restore lease with C for the remaining checks.
+  let _ = match sharing.put_pool_config(None, sp_config("{\"revision\":4,\"role\":\"pool\",\"leases\":[{\"profile_id\":\"claude-sub-1\",\"share_id\":\"sh-sel0000001\",\"targets\":[{\"workspace\":\"cust-ws\",\"station\":\"" + SP_C + "\"},{\"workspace\":\"cust-ws\",\"station\":\"*\",\"scope\":\"all\"}]}]}")) { Ok(v) => v; Err(e) => panic(e) }
+  // An ask as a consumer, through the door: its scheduling heard before it is judged.
+  sp_outside(sharing, SP_C, base_codec::json_stringify(sps_sched("{\"zone\":\"east\"}", "egress-east")))
+  debug_assert(sharing.pool_allows(share, "cust-ws", SP_C), "heard with its ask")
+  // A lease whose profile is not here (gone since): lends to none.
+  debug_assert(!sharing.pool_selects(share_json("{\"profile_id\":\"gone-profile\",\"share_id\":\"sh-gone\"}"), "cust-ws", SP_C), "no profile: fails closed")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "an account pool keeps what a station says of its scheduling only where a lease names it or the cloud vouches for it" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-heard-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(root + "/share"), "mkdir root")
+  let cfg = "{\"profiles\":[{\"id\":\"claude-sub-1\",\"name\":\"Claude Pro #1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/claude-sub-1\",\"share\":{\"id\":\"sh-sel0000002\",\"allow\":null,\"selector\":{\"matchLabels\":{\"zone\":\"east\"}}}}]}"
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes()), "write config")
+  let sharing = sp_sharing(root)
+  let _ = match sharing.put_pool_config(None, sp_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[{\"profile_id\":\"claude-sub-1\",\"share_id\":\"sh-sel0000002\",\"targets\":[{\"workspace\":\"cust-ws\",\"station\":\"" + SP_C + "\"}]}]}")) { Ok(v) => v; Err(e) => panic(e) }
+  let east = base_codec::json_stringify(sps_sched("{\"zone\":\"east\"}", ""))
+  // D: no lease names it, no word of the cloud's: what it says is not kept
+  sp_outside(sharing, SP_D, east)
+  debug_assert(sharing.sel.pool.get(pool_target_key("cust-ws", SP_D)).is_none(), "an unnamed station's word not kept")
+  // C: named by the lease: kept
+  sp_outside(sharing, SP_C, east)
+  debug_assert(sharing.sel.pool.get(pool_target_key("cust-ws", SP_C)).is_some(), "a named station's word kept")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "a consumer tells an account pool its scheduling, and its whitelist by the label alone, never acceptAutoChats" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-pool-said-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(root), "mkdir root")
+  let write = fn(text : String) -> Unit { debug_assert(station_sys::write_file_atomic(root + "/config.json", text.to_bytes()), "config") }
+  write("{\"acceptAutoChats\":true,\"scheduling\":{\"labels\":{\"zone\":\"east\"},\"egressGroup\":\"egress-east\"}}")
+  let sharing = sp_sharing(root)
+  let said = fn() -> base_codec::Json { base_codec::json_obj(sharing.pool_proof_fields()) }
+  // Before it said anything: config.json's scheduling all the same; on no whitelist.
+  debug_assert(base_codec::json_stringify(jget(said(), "scheduling")) == "{\"labels\":{\"zone\":\"east\"},\"egressGroup\":\"egress-east\"}" && !jtrue(said(), "accept_auto_chats"), "read from config.json")
+  sharing.tell_auto(None)
+  debug_assert(!jtrue(said(), "accept_auto_chats") && !jtrue(share_json(sharing.auto_said), "acceptAutoChats"), "acceptAutoChats alone puts it on no whitelist")
+  write("{\"acceptAutoChats\":false,\"scheduling\":{\"labels\":{\"zone\":\"east\",\"工作区白名单\":\"true\"}}}")
+  sharing.tell_auto(None)
+  debug_assert(jtrue(said(), "accept_auto_chats") && jtrue(share_json(sharing.auto_said), "acceptAutoChats"), "the label does, acceptAutoChats off")
+  debug_assert(base_codec::json_stringify(jget(said(), "scheduling")) == "{\"labels\":{\"zone\":\"east\",\"工作区白名单\":\"true\"}}", "its labels said")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
