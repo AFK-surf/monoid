@@ -838,7 +838,9 @@ pub fn ClientCore::search_entries_changed(self : ClientCore, stations : Array[St
 fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let ws = self.search_scope(topic)
   let q = topic_text(topic, "query")
-  let parsed = words::parse_search_query(views::search_fold(q), now_ms=self.choose_now(), utc_offset_min=self.utc_offset_min)
+  let parsed = words::parse_search_query(
+    views::search_fold(q), now_ms=self.choose_now(), utc_offset_min=self.utc_offset_min, offset_at=self.utc_offset_at,
+  )
   let filters = SearchFilters::{ query: parsed, exclude_archived: topic.param("archived") is Some(base_codec::Json::Bool(false)), me: self.viewer_marks.me, sub: self.viewer_sub }
   let words = if !parsed.has_operators { present::search_terms(q) } else if parsed.terms.is_empty() { present::search_terms(parsed.in_chat.join(" ")) } else { parsed.terms }
   let kind = search_kind(topic)

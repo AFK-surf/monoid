@@ -435,12 +435,15 @@ test "workspace search filters on the indexed time before projecting a ChatItem"
   core.stop()
 }
 
-fn review_operator_hits(query : String, hits : String) -> Array[base_codec::Json] {
+fn review_operator_hits(
+  query : String, hits : String, now : Int64 = 1797444000000L, offset_at : Option[(Int64) -> Int] = None,
+) -> Array[base_codec::Json] {
   let rt = effect::Runtime::new()
   let station = HeldStation::new()
   let core = ws_search_core(rt, station)
-  core.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { 1797444000000L })
-  core.utc_offset_min = 480
+  core.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { now })
+  core.utc_offset_at = offset_at
+  core.utc_offset_min = match offset_at { Some(f) => f(now); None => 480 }
   let _ = ws_search(core,1,"deploy " + query)
   ss_walk(core, rt)
   rt.advance(SEARCH_SETTLE_MS)
@@ -461,6 +464,22 @@ test "operator review: UTC plus eight uses the viewer midnight" {
   let after = review_operator_hits("after:today",rows)
   let before = review_operator_hits("before:2026-12-17",rows)
   ss_must(after.length() == 1 && before.length() == 1 && search_n(after[0],"seq") == 2.0 && search_n(before[0],"seq") == 1.0, "after/before counts: " + after.length().to_string() + "/" + before.length().to_string())
+}
+
+test "search date filters exclude the previous evening when clocks spring forward" {
+  // Chicago, March 8, 2026. At noon the offset is -05:00, but midnight was at 06:00 UTC.
+  let zone = fn(at : Int64) -> Int { if at < 1772956800000L { -360 } else { -300 } }
+  let rows = "{\"thread\":10,\"seq\":1,\"chat\":\"early\",\"text\":\"deploy early\",\"at\":1772947800000},{\"thread\":11,\"seq\":2,\"chat\":\"late\",\"text\":\"deploy late\",\"at\":1772949600000}"
+  let hits = review_operator_hits("after:today before:2026-03-09", rows, now=1772989200000L, offset_at=Some(zone))
+  ss_must(hits.length() == 1 && search_n(hits[0],"seq") == 2.0, "expected midnight only: " + dp_s(base_codec::json_arr(hits)))
+}
+
+test "search date filters keep the first hour when clocks fall back" {
+  // Chicago, November 1, 2026. 00:30 was at 05:30 UTC, before the switch to -06:00.
+  let zone = fn(at : Int64) -> Int { if at < 1793516400000L { -300 } else { -360 } }
+  let rows = "{\"thread\":10,\"seq\":1,\"chat\":\"early\",\"text\":\"deploy early\",\"at\":1793511000000},{\"thread\":11,\"seq\":2,\"chat\":\"late\",\"text\":\"deploy late\",\"at\":1793599200000}"
+  let hits = review_operator_hits("after:2026-11-01 before:today", rows, now=1793642400000L, offset_at=Some(zone))
+  ss_must(hits.length() == 1 && search_n(hits[0],"seq") == 1.0, "expected 00:30 only: " + dp_s(base_codec::json_arr(hits)))
 }
 
 test "operator review: Unicode room and exclusion compare folded text in both directions" {
