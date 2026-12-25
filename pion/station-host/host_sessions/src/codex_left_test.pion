@@ -100,3 +100,44 @@ test "codex left: of two left on one account, the one that serves waits for the 
   }
   rl_rm_tree(dir)
 }
+
+// Its runner does not take the word to end and runs on (`pid`): what the turn given up on there held waits for its end,
+// however late, and for nothing else.
+test "codex left: a turn given up on is over only once the app-server told to end is seen to have" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  for ends in [true, false] {
+    let dir = rl_temp_dir("codex-unended-" + ends.to_string())
+    let child = match station_sys::proc_spawn(if ends { 933001L } else { 933002L }, station_sys::SpawnOptions::{
+      program: "/bin/sleep",
+      args: ["600"],
+      env: None,
+      cwd: dir,
+      new_pgid: false,
+      strip_malloc_space_efficient: false,
+      pipe_stdin: false,
+      pipe_stdout: false,
+      pipe_stderr: false,
+    }) { Ok(c) => c; Err(e) => panic("spawn: " + e) }
+    let pid = child.pid
+    let _ = child.close()
+    let rig = cp_rig()
+    let gone = fn() -> Int { let mut n = 0; for r in rdl_drain_requests(rig.sessions) { match r { TurnGone("chat:a", "a-1") => n = n + 1; _ => () } }; n }
+    rig.state.waits.stray_turns.set("thr-1", ("chat:a", "a-1"))
+    host_runtime::cancel(rig.account.stop)
+    let link = RunnerSocket::{ ..unheard_link(w), pid: pid }
+    let (_, left) = codex_hosted(w, rig.account, rig.state, None, link, CodexRun::none(), "")
+    debug_assert(!left && gone() == 0 && rig.state.waits.unended == pid, "it may be at work still")
+    let stop = host_runtime::CancelToken::new()
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        if ends { let _ = station_sys::proc_kill(pid, station_sys::SIG_KILL, false) } else { host_runtime::cancel(stop) }
+      })
+      codex_strays_wait(w, rig.state, stop)
+    })
+    debug_assert(gone() == (if ends { 1 } else { 0 }), if ends { "told as it ended, once" } else { "the station stops: nothing said" })
+    if !ends { let _ = station_sys::proc_kill(pid, station_sys::SIG_KILL, false) }
+    let _ = wait_pid_exited(pid, 3000L)
+    rl_rm_tree(dir)
+  }
+}

@@ -154,6 +154,15 @@ struct PluginCallJob {
   args : Option[String]
   rid : String
   done : host_http::Pending
+  // Reached through `station_tool`: a refusal says what the tool takes.
+  indirect : Bool
+}
+
+// The tool's own refusal `why`, with what it takes where it was reached through `station_tool`.
+fn PluginCallJob::refuse(self : PluginCallJob, w : World, ws : String, why : String) -> Unit {
+  let decls = if !self.indirect { [] } else if self.name == PLUGIN_INSTALL { [plugin_install_decl()] } else { plugin_decls(w, self.tools, ws, Map::new()) }
+  let said = match managed_tool_named(decls, self.name) { Some(d) => station_tools::parameters_said(d.name, d.input_schema); None => "" }
+  self.answer(text_result(why + said, true))
 }
 
 fn PluginCallJob::answer(self : PluginCallJob, result : base_codec::Json) -> Unit {
@@ -180,7 +189,7 @@ fn PluginCallJob::run(self : PluginCallJob, w : World, stop : host_runtime::Canc
             plugin_card_told(self.box, self.session, opened)
             self.answer(text_result(text, false))
           }
-          Err(why) => self.answer(text_result(why, true))
+          Err(why) => self.refuse(w, ws, why)
         }
       }
     }
@@ -215,12 +224,12 @@ fn PluginCallJob::run(self : PluginCallJob, w : World, stop : host_runtime::Canc
   let env = host_plugins::CallEnv::{ secret, net, stop, now_ms: clock_now_ms(w), clock: host_plugins::wall_clock }
   let a = self.tools.call(ws, policy, self.name, args, env)
   host_runtime::unsubscribe(w, stop, wake)
-  self.answer(text_result(a.text, a.is_error))
+  if a.is_error { self.refuse(w, ws, a.text) } else { self.answer(text_result(a.text, false)) }
 }
 
 /// A plugin's tool called (or, `args` None, its schema asked) on the grants pool (None: `done` is answered), or the
 /// refusal said at once: the station out of the chat's workspace, or busy.
-fn McpServers::plugin_call(self : McpServers, w : World, grants : WaitPool, box : host_runtime::Mailbox[Request], vault : Option[host_vault::VaultDoor], token : String, session : String, workspace : Option[String], data : String, name : String, args : Option[base_codec::Json], id : base_codec::Json, done : host_http::Pending) -> Option[host_http::Reply] {
+fn McpServers::plugin_call(self : McpServers, w : World, grants : WaitPool, box : host_runtime::Mailbox[Request], vault : Option[host_vault::VaultDoor], token : String, session : String, workspace : Option[String], data : String, name : String, args : Option[base_codec::Json], id : base_codec::Json, done : host_http::Pending, indirect : Bool = false) -> Option[host_http::Reply] {
   let refuse = fn(why : String) { Some(reply(200, RpcResult::{ jsonrpc: "2.0", id, result: text_result(why, true) }.to_json())) }
   if !session_member(w, data, workspace) {
     return refuse(station_tools::UNBOUND_REFUSAL)
@@ -232,7 +241,7 @@ fn McpServers::plugin_call(self : McpServers, w : World, grants : WaitPool, box 
     None => None
   }
   match self.plugins {
-    Some(t) if grants.submit(Job::PluginCall(PluginCallJob::{ tools: t, vault, caller, session, box, home, name, args: a, rid: base_codec::json_stringify(id), done })) => None
+    Some(t) if grants.submit(Job::PluginCall(PluginCallJob::{ tools: t, vault, caller, session, box, home, name, args: a, rid: base_codec::json_stringify(id), done, indirect })) => None
     _ => refuse("the station is busy; ask again shortly")
   }
 }

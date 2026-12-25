@@ -553,7 +553,7 @@ fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
   if action == "codex-token" && ask.viewer.read_only() {
     return Some(Some(said_json(403, "read-only members cannot mint Codex access tokens")))
   }
-  let p = match config_profile(w,self.data,id) { Some(p) => p; None => return Some(Some(said_json(404,"unknown profile " + id))) }
+  let p = match config_profile(w,self.data,id) { Some(p) => p; None => return Some(Some(said_json(404,if action == "reset-quota" { profile_login_words(words,ask).tr("station.profile.notFound",[]) } else { "unknown profile " + id }))) }
   match action {
     "codex-token" => {
       let home_ws = match disk_json(w,self.data + "/mesh/cloud.json") { Ok(c) => field(c,"workspace"); Err(_) => "" }
@@ -796,9 +796,9 @@ fn ProfileDoor::round_delay(self : ProfileDoor, now : Int64, followed~ : Bool = 
 // Whether routine background quota polling is paused for local profile `id`: terminal auth expiry (`login`,
 // `auth_revoked`, `codexRevoked`) or provider block (`blocked`, including `restricted`). Cleared on sign-in,
 // explicit user check/quota, or editing/re-enabling the profile (accounts/index.ts `quotaPollingPaused`).
-fn ProfileDoor::quota_polling_paused(self : ProfileDoor, db : sql_db::Db, id : String) -> Bool {
+fn ProfileDoor::quota_polling_paused(self : ProfileDoor, db : sql_db::Db, id : String, statuses~ : Option[ModelStatuses] = None) -> Bool {
   if self.tokens.borrowed.auth_revoked.contains(id) { return true }
-  let (chk, q) = self.status_of_with_pending(db, id)
+  let (chk, q) = self.overlay_status(id, status_in(statuses, db, id))
   match chk {
     Some(c) if field(c, "state") == "login" || prop(c, "codexRevoked") is Bool(true) => return true
     _ => ()

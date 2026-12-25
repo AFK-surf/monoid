@@ -7,7 +7,8 @@ import "station_sys"
 
 fn retire_former_live(db : sql_db::Db, data : String, client : station_replica::S3Client, ws : String, owner : String,
   backup : () -> station_replica::NormalizedBackupConfig, is_stopping : () -> Bool = fn() { false },
-  sink : Option[station_replica::ReplicaSink] = None) -> Result[Unit,String] {
+  sink : Option[station_replica::ReplicaSink] = None,
+  settled : (() -> Result[Unit,String]) -> Result[Unit,String] = fn(f) { f() }) -> Result[Unit,String] {
   let outcome = match station_sys::read_file_strict(data+"/replica/restored.json") {
     Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(j) => j; Err(_) => return Ok(()) }
     Err(_) => return Ok(())
@@ -50,11 +51,11 @@ fn retire_former_live(db : sql_db::Db, data : String, client : station_replica::
       if !target.include_transcripts && heads[g].chunks.length() > 0 { return Ok(false) }
     }
     match heads.get(gen) {
-      None if cat.get("h:"+gen)? == Some("-") => cat.commit([])?
+      None if cat.get("h:"+gen)? == Some("-") => cat.commit([],publish=settled)?
       None => return Ok(false)
       Some(h) => {
         if h.key != jstr(source,"key") || h.digest != digest { return Ok(false) }
-        retire_heads(client,ws,origin,cat,view,heads,sink)?
+        retire_heads(client,ws,origin,cat,view,heads,sink,settled)?
       }
     }
     Ok(true)
@@ -66,7 +67,8 @@ fn retire_former_live(db : sql_db::Db, data : String, client : station_replica::
 
 // Retires every head of `heads`, all of the Live root's.
 fn retire_heads(client : station_replica::S3Client, ws : String, origin : String, cat : Catalog, view : LiveView, heads : Map[String,LiveHead],
-  sink : Option[station_replica::ReplicaSink]) -> Result[Unit,String] {
+  sink : Option[station_replica::ReplicaSink],
+  settled : (() -> Result[Unit,String]) -> Result[Unit,String] = fn(f) { f() }) -> Result[Unit,String] {
   let refs = view.refs(heads)
   for hash in refs.stored.keys() {
     if cat.get("f:"+hash)? is None || cat.get("c:"+hash)? is None { return Err("Incomplete S3 copy index") }
@@ -95,7 +97,7 @@ fn retire_heads(client : station_replica::S3Client, ws : String, origin : String
     }
     Ok(())
   }) } else { None }
-  cat.commit([],before_publish=check_legacy)
+  cat.commit([],before_publish=check_legacy,publish=settled)
 }
 
 /// Workspace `ws`'s whole Live copy in `client`'s target, one from when every workspace's chats went to every target and

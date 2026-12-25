@@ -171,24 +171,6 @@ fn MoveHandle::pending_now(self : MoveHandle, w : World, data : String, plane : 
   }
 }
 
-// Lookup a station in workspace `ws` by exact id, case-insensitive name, or >=8-char id prefix (tools/move.ts).
-fn station_of_loose(plane : host_mesh::PlaneInbox, ws : String, given : String) -> Option[(String,String)] {
-  let s = given.trim()
-  if s == "" { return None }
-  let stations = match base_codec::json_get(plane_answer(plane,true,ws),"stations") { Some(Arr(xs)) => xs; _ => [] }
-  let name_of = fn(st : base_codec::Json) -> String {
-    let n = field(st,"name")
-    if n != "" { n } else { field(st,"id").slice(0,12) }
-  }
-  for st in stations { if field(st,"id") == s { return Some((field(st,"id"),name_of(st))) } }
-  let lower = station_common::ascii_lower(s)
-  for st in stations { if station_common::ascii_lower(field(st,"name")) == lower { return Some((field(st,"id"),name_of(st))) } }
-  if s.length() >= 8 {
-    for st in stations { if field(st,"id").starts_with(s) { return Some((field(st,"id"),name_of(st))) } }
-  }
-  None
-}
-
 // Copy `args` object without the `station` key for forwarding over `move.tool`.
 fn strip_station_arg(args : base_codec::Json) -> base_codec::Json {
   match args {

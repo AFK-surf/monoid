@@ -399,7 +399,7 @@ fn Copies::pass_export_stamped(
     }
   }
   let tries = self.export_tries
-  let pass = self.pass_export_with(now_ms,do_export,log_err,stamps=stamps)
+  let pass = copies_step("pass", fn() { self.pass_export_with(now_ms,do_export,log_err,stamps=stamps) })
   if partial && !draining && pass.is_some() {
     self.export_tries = tries
     self.retry_after_failure_at(now_ms())

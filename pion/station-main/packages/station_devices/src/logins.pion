@@ -521,7 +521,8 @@ pub fn LoginRun::answered_now(self : LoginRun) -> Unit {
   self.waiting = false
 }
 
-pub fn LoginRun::on_exit(self : LoginRun, code : Option[Int], signal : Option[String], now_ms : Int64) -> Unit {
+/// The command ended: failed with what it said last, else `exited` of its code or signal (the station's words).
+pub fn LoginRun::on_exit(self : LoginRun, code : Option[Int], signal : Option[String], now_ms : Int64, exited : (String) -> String) -> Unit {
   if !self.active() {
     return
   }
@@ -529,24 +530,24 @@ pub fn LoginRun::on_exit(self : LoginRun, code : Option[Int], signal : Option[St
     Some(0) => self.end_with(LoginState::Done, None, now_ms)
     Some(c) => {
       let s = last_lines(self.said)
-      let msg = if s != "" { s } else { "exited with code " + c.to_string() }
+      let msg = if s != "" { s } else { exited(c.to_string()) }
       self.end_with(LoginState::Failed, Some(msg), now_ms)
     }
     None => {
       let s = last_lines(self.said)
       let sig = signal.unwrap_or("signal")
-      let msg = if s != "" { s } else { "exited with " + sig }
+      let msg = if s != "" { s } else { exited(sig) }
       self.end_with(LoginState::Failed, Some(msg), now_ms)
     }
   }
 }
 
-pub fn LoginRun::on_timeout(self : LoginRun, now_ms : Int64) -> Unit {
+pub fn LoginRun::on_timeout(self : LoginRun, message : String, now_ms : Int64) -> Unit {
   if !self.active() {
     return
   }
   self.timed_out = true
-  self.end_with(LoginState::Failed, Some("login timed out"), now_ms)
+  self.end_with(LoginState::Failed, Some(message), now_ms)
 }
 
 pub fn LoginRun::cancel(self : LoginRun, now_ms : Int64) -> Unit {
@@ -1074,10 +1075,11 @@ pub fn LoginsManager::finish_exit(
   code : Option[Int],
   signal : Option[String],
   now_ms : Int64,
+  exited : (String) -> String,
 ) -> Option[LoginView] {
   for i in 0..<self.entries.length() {
     if self.entries[i].run.id == id {
-      self.entries[i].run.on_exit(code, signal, now_ms)
+      self.entries[i].run.on_exit(code, signal, now_ms, exited)
       self.record_ended(self.entries[i])
       return Some(self.shown_entry(self.entries[i]))
     }
@@ -1085,10 +1087,10 @@ pub fn LoginsManager::finish_exit(
   None
 }
 
-pub fn LoginsManager::finish_timeout(self : LoginsManager, id : String, now_ms : Int64) -> Option[LoginView] {
+pub fn LoginsManager::finish_timeout(self : LoginsManager, id : String, message : String, now_ms : Int64) -> Option[LoginView] {
   for i in 0..<self.entries.length() {
     if self.entries[i].run.id == id {
-      self.entries[i].run.on_timeout(now_ms)
+      self.entries[i].run.on_timeout(message, now_ms)
       self.record_ended(self.entries[i])
       return Some(self.shown_entry(self.entries[i]))
     }

@@ -58,6 +58,8 @@ export type RuntimeEvent =
   | { type: "turnEnded"; outcome: TurnOutcome }
   /// The runtime process (or its shared host) went away; the session is unusable.
   | { type: "closed"; why: string }
+  /// Its turn that ended `unanswered` is known to be at work no more: it ended, or its process did. (May come after `closed`.)
+  | { type: "turnGone" }
   /// The station's tools (its MCP endpoint) failed it as unreachable: what it says through them reaches nobody until its
   /// process starts again.
   | { type: "toolsLost"; why: string }

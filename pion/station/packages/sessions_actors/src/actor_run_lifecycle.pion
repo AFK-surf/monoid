@@ -3295,8 +3295,9 @@ pub fn ActorsGen::called_k(
                         effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
                         effect::Exit::Succeeded(has_p) => {
                           // (held as its turn was given up on, and handed in the turn that takes it up again)
-                          let held = is_some(a.held_handed) && a.open_retry_at <= 0.0 && !a.paused_cap && !a.compacting
-                          if (!cap_paused && has_p && !held) || is_json_null(last) || !retryable(last) || !about_is(last, thread, seq) {
+                          let kept = match a.queued_retry { Some(r) => r.held; None => false }
+                          let held = (is_some(a.held_handed) || kept) && a.open_retry_at <= 0.0 && !a.paused_cap && !a.compacting
+                          if (!cap_paused && (has_p || kept) && !held) || is_json_null(last) || !retryable(last) || !about_is(last, thread, seq) {
                             tk(effect::Exit::Succeeded(()))
                             return
                           }
@@ -3360,14 +3361,18 @@ pub fn ActorsGen::called_k(
                                   }
                                 }
                                 if held {
-                                  let retry = QueuedRetry::{
-                                    kind: "resume",
-                                    text: words,
-                                    by: turn_for_nobody(),
-                                    codex_retried: false,
-                                    passive: false,
-                                    fresh: true,
-                                    held: true,
+                                  // (one kept since a press before is that one, never two)
+                                  let retry = match take_kept_retry(a) {
+                                    Some(r) => r
+                                    None => QueuedRetry::{
+                                      kind: "resume",
+                                      text: words,
+                                      by: turn_for_nobody(),
+                                      codex_retried: false,
+                                      passive: false,
+                                      fresh: true,
+                                      held: true,
+                                    }
                                   }
                                   self.start_kept_retry_k(a, retry, fn(ex_kr : effect::Exit[Unit]) -> Unit {
                                     started()
