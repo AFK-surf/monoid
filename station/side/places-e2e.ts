@@ -25,6 +25,7 @@ import { join } from "node:path";
 import { type Connection, type Endpoint, loadMesh } from "../src/mesh/native.ts";
 import { ALPN, Reader, writeLine } from "../src/mesh/serve.ts";
 import { HELPER_APP } from "../src/helper/app.ts";
+import { stationProgram } from "../test/node-engine.ts";
 
 const ROOT = join(import.meta.dirname, "..", "..");
 const PORT = Number(process.env.PORT ?? 8937);
@@ -184,7 +185,7 @@ async function main(): Promise<boolean> {
   mkdirSync(join(data, "homes/fake"), { recursive: true });
   const codex = join(WORK, "codex");
   // The person's own home: the folders macOS protects are the real ones.
-  const env = { HOME: homedir(), CODEX_HOME: codex, PATH: `${join(ROOT, "station/test/fake")}:${join(process.execPath, "..")}:/usr/bin:/bin:/usr/sbin:/sbin`, STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_NATIVE: native("mesh"), STILLFAIL_RUNNER: native("runner"), STILLFAIL_HELPER: release };
+  const env = { HOME: homedir(), CODEX_HOME: codex, PATH: `${join(ROOT, "station/test/fake")}:${join(process.execPath, "..")}:/usr/bin:/bin:/usr/sbin:/sbin`, STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_STATION_PION: stationProgram, STILLFAIL_MESH_NATIVE: native("mesh"), STILLFAIL_RUNNER: native("runner"), STILLFAIL_HELPER: release };
   const command = (await api(alice, "POST", `/v1/workspaces/${dev}/enrollments`, { name: "places-e2e" })).command as string;
   execFileSync(launcher, ["enroll", ...command.split(" ").slice(3), "--app", app, "--data", data], { env: { ...process.env, ...env } });
   writeFileSync(join(data, "config.json"), JSON.stringify({ autoUpdate: false, maxNudges: 0, autoArchiveDays: 0, profiles: [{ id: "fake", runtime: "codex", home: "homes/fake", models: ["gpt-5.5"] }] }));

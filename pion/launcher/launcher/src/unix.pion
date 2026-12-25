@@ -230,30 +230,28 @@ fn front_tick(w : World, s : State, t : Int64) -> Unit {
 extern "C" fn begin_version(path : Ptr) -> Int = "sf_begin_version"
 
 fn prepare_next(w : World, s : State) -> Unit {
-  if requested(w, s.c) == "pion" {
-    let path = env(w, "STATION_PION", s.c.app + "/station/stillfail-station-pion")
-    let meta = stamp(path)
-    let t = now()
-    for e in s.c.cache {
-      if e.path == path && reusable(e, meta, t) {
-        launch(w, s, true)
-        return
-      }
+  let path = heal_path(w, s.c)
+  let meta = stamp(path)
+  let t = now()
+  for e in s.c.cache {
+    if e.path == path && reusable(e, meta, t) {
+      launch(w, s, true)
+      return
     }
-    if meta != "" {
-      let id = begin_version(path.as_cstr())
-      if id > 1 {
-        s.checking = VersionCheck::{
-          id : id,
-          fd : peer(),
-          path : path,
-          meta : meta,
-          started : t,
-          deadline : t + version_probe_ms.to_int64(),
-          output : ""
-        }
-        return
+  }
+  if meta != "" {
+    let id = begin_version(path.as_cstr())
+    if id > 1 {
+      s.checking = VersionCheck::{
+        id : id,
+        fd : peer(),
+        path : path,
+        meta : meta,
+        started : t,
+        deadline : t + version_probe_ms.to_int64(),
+        output : ""
       }
+      return
     }
   }
   launch(w, s, true)
@@ -317,7 +315,6 @@ extern "C" fn become(args : Ptr, lock : Int, mcp : Int, admin : Int, control : I
 
 let win : Bool = false
 let pion_file : String = "stillfail-station-pion"
-let node_file : String = "/node/bin/node"
 
 fn station_args(s : State) -> Array[String] { launcher_args(s.c, "", "") }
 fn route_current(_s : State) -> Unit { () }
@@ -334,6 +331,15 @@ fn recycle_front(w : World, s : State) -> Unit {
 fn passthrough(list : Ptr) -> Int {
   let _ = become(list,-1,-1,-1,-1,-1)
   -1
+}
+
+// This process goes on as the release's launcher: none need watch it, as in a container.
+fn start_release(s : State) -> Unit {
+  let path = release_launcher(s.c)
+  let list = argv(own_args(s, path))
+  let _ = passthrough(list)
+  ptr_free(list)
+  warn("cannot execute " + path)
 }
 
 let updater_file : String = "stillfail-updater"

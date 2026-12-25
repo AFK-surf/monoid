@@ -20,6 +20,7 @@ import { type Connection, type Endpoint, loadMesh } from "../src/mesh/native.ts"
 import { FrameIn, KIND, frame } from "../src/mesh/screens.ts";
 import { ALPN, Reader, writeLine } from "../src/mesh/serve.ts";
 import { HELPER_APP } from "../src/helper/app.ts";
+import { stationProgram } from "../test/node-engine.ts";
 
 const ROOT = join(import.meta.dirname, "..", "..");
 const PORT = Number(process.env.PORT ?? 8917);
@@ -164,7 +165,7 @@ async function main(): Promise<boolean> {
   // Its home a folder of its own (the station's node never meets a folder macOS protects); the helper has the person's.
   const home = join(WORK, "home");
   mkdirSync(join(home, "Downloads"), { recursive: true });
-  const env = { HOME: home, PATH: `${join(ROOT, "station/test/fake")}:${join(process.execPath, "..")}:/usr/bin:/bin:/usr/sbin:/sbin`, STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_NATIVE: native("mesh"), STILLFAIL_RUNNER: native("runner"), STILLFAIL_HELPER: release };
+  const env = { HOME: home, PATH: `${join(ROOT, "station/test/fake")}:${join(process.execPath, "..")}:/usr/bin:/bin:/usr/sbin:/sbin`, STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_STATION_PION: stationProgram, STILLFAIL_MESH_NATIVE: native("mesh"), STILLFAIL_RUNNER: native("runner"), STILLFAIL_HELPER: release };
   const command = (await api(alice, "POST", `/v1/workspaces/${dev}/enrollments`, { name: "permissions-e2e" })).command as string;
   execFileSync(launcher, ["enroll", ...command.split(" ").slice(3), "--app", app, "--data", data], { env: { ...process.env, ...env } });
   writeFileSync(join(data, "config.json"), JSON.stringify({ autoUpdate: false, maxNudges: 0, autoArchiveDays: 0, profiles: [{ id: "fake", runtime: "claude", home: "homes/fake", models: ["claude-opus-4-1"] }] }));

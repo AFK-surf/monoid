@@ -9,7 +9,7 @@ fn handed_release(s : State, version : String) -> Engine {
   debug_assert(put(path, "Pion " + version), "the release's Pion")
   while s.c.cache.length() > 0 { let _ = s.c.cache.pop() }
   s.c.cache.push(Probe::{ path : path, metadata : stamp(path), until : never, words : ["stillfail-station-pion", version, "roles:whole", "commands:"] })
-  Engine::{ program : path, script : "", kind : "pion", version : version, key : stamp(path).split("/")[0] }
+  Engine::{ program : path, kind : "pion", version : version, key : stamp(path).split("/")[0] }
 }
 
 fn handed_child(s : State, id : Int, e : Engine) -> Child {
@@ -21,7 +21,7 @@ fn handed_child(s : State, id : Int, e : Engine) -> Child {
 }
 
 fn handed_state(w : World, name : String) -> State {
-  let s = stall_state(w, "handed-" + name, true)
+  let s = stall_state(w, "handed-" + name)
   debug_assert(put(s.c.data + "/config.json", "{\"engine\":\"pion\"}"), "config")
   s
 }
@@ -74,10 +74,10 @@ fn check_handed_trip(w : World, name : String, end : (State, Child) -> Unit) -> 
   debug_assert(!crash(w, s, a, HANDED_AT - 200000L, 1) && !crash(w, s, a, HANDED_AT - 100000L, 1), "two before")
   end(s, a)
   let record = breaker(read(w, s.c.run + "engine-circuit-breaker.json"))
-  debug_assert(str(record, "pionVersion") == "0.1.2" && str(record, "fallbackEngine") == "node", name + ": the breaker is open")
+  debug_assert(str(record, "pionVersion") == "0.1.2" && str(record, "fallbackEngine") == "none", name + ": the breaker is open")
   debug_assert(handed_said(w, s).contains("did not take over"), name + ": said for the installer")
   debug_assert(s.restart == HANDED_AT + s.times.rollback && s.rollback_at == 0L, name + ": the fallback waits, once")
-  debug_assert(station(w, s.c, "run").kind == "node", name + ": with nothing put back the fallback serves")
+  debug_assert(station(w, s.c, "run").kind == "none", name + ": with nothing put back nothing serves")
   let good = handed_release(s, "0.1.1")
   let chosen = station(w, s.c, "run")
   debug_assert(chosen.kind == "pion" && chosen.version == good.version, name + ": the release put back serves")

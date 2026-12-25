@@ -47,7 +47,7 @@ fn times(w : World) -> Times {
   Times::{
     heal_backoff : duration(w, "heal_backoff", "", 60000L),
     heal_backoff_max : duration(w, "heal_backoff_max", "", 300000L),
-    heal_retry : duration(w, "heal_retry", "", 900000L),
+    heal_retry : duration(w, "heal_retry", "", 60000L),
     heal_retry_max : duration(w, "heal_retry_max", "", 3600000L),
     heal_timeout : duration(w, "heal_timeout", "", 30000L),
     heal_install_wait : duration(w, "heal_install_wait", "", 180000L),

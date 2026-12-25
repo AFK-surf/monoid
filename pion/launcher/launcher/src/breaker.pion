@@ -27,7 +27,7 @@ fn crash(w : World, s : State, a : Child, t : Int64, status : Int) -> Bool {
   true
 }
 
-// What serves instead of `a`'s engine from now on, kept in the breaker's record: the last good Pion, else Node, else
+// What serves instead of `a`'s engine from now on, kept in the breaker's record: the last good Pion, else
 // none. `extra`: the record's further fields.
 fn trip(w : World, s : State, a : Child, reason : String, crashes : Array[String], extra : String) -> Unit {
   let e = a.engine
@@ -47,8 +47,6 @@ fn trip(w : World, s : State, a : Child, reason : String, crashes : Array[String
   if prev.kind != "" {
     fields = fields + ",\"fallbackEngine\":\"pion-prev\",\"fallbackPionVersion\":" + quote(prev.version) + ",\"fallbackPionStamp\":" + quote(prev.key)
     info("falling back to a cold start of the last known good Pion " + prev.version)
-  } else if node_available(w, s.c) {
-    fields = fields + ",\"fallbackEngine\":\"node\""
   } else {
     fields = fields + ",\"fallbackEngine\":\"none\""
     if e.kind == "pion-prev" { fields = fields + ",\"fallbackPionVersion\":" + quote(e.version) }

@@ -1,4 +1,4 @@
-test "direct pion-prev crash-loop records installed BUILD version and stamp and trips to node" (w : World) {
+test "direct pion-prev crash-loop records installed BUILD version and stamp and trips to none" (w : World) {
   let base = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/pion-launcher-direct-prev-" + pid().to_string()
   let app = base + "/app"
   let data = base + "/data"
@@ -6,7 +6,7 @@ test "direct pion-prev crash-loop records installed BUILD version and stamp and 
   let installed = app + "/station/" + pion_file
   debug_assert(fs_mkdir_p(w, app + "/station") && fs_mkdir_p(w, run), "mkdir")
   debug_assert(put(app + "/BUILD", "16399\n") && put(installed, "broken-pion\n"), "write app")
-  debug_assert(fs_mkdir_p(w, app + "/node/bin") && put(app + node_file, "node") && put(app + "/station/main.js", "main"), "node package")
+  debug_assert(put(app + "/station/main.js", "main"), "a Node station in the release is no fallback")
   let expected_stamp = stamp(installed).split("/")[0]
   debug_assert(expected_stamp != "", "installed stamp")
 
@@ -23,7 +23,6 @@ test "direct pion-prev crash-loop records installed BUILD version and stamp and 
   let state = initial(cfg, s.ports, s.times, "", never)
   let prev = Engine::{
     program : run + "pion-last-good/station/" + pion_file,
-    script : "",
     kind : "pion-prev",
     version : "0.1.16351",
     key : "prev-stamp-1"
@@ -41,13 +40,12 @@ test "direct pion-prev crash-loop records installed BUILD version and stamp and 
   let disk = read(w, run + "engine-circuit-breaker.json")
   let rec = breaker(disk)
   debug_assert(str(rec, "reason") == "three crashes within 900 seconds", "window in reason")
-  debug_assert(str(rec, "fallbackEngine") == "node", "fallback node")
+  debug_assert(str(rec, "fallbackEngine") == "none", "nothing else to run")
   debug_assert(str(rec, "pionVersion") == "0.1.16399", "installed BUILD version")
   debug_assert(str(rec, "pionStamp") == expected_stamp, "installed stamp recorded")
 
   let same_installed = Engine::{
     program : installed,
-    script : "",
     kind : "pion",
     version : "0.1.16399",
     key : expected_stamp
@@ -56,7 +54,6 @@ test "direct pion-prev crash-loop records installed BUILD version and stamp and 
 
   let upgraded = Engine::{
     program : installed,
-    script : "",
     kind : "pion",
     version : "0.1.16400",
     key : "stamp-16400"
@@ -85,14 +82,11 @@ test "direct pion-prev crash-loop records installed BUILD version and stamp and 
   debug_assert(!crash(w, state2, a, 2000L, 1), "fallback crash 2")
   debug_assert(crash(w, state2, a, 3000L, 1), "fallback crash 3")
   let rec2 = breaker(read(w, run + "engine-circuit-breaker.json"))
-  debug_assert(str(rec2, "fallbackEngine") == "node", "fallback2 node")
+  debug_assert(str(rec2, "fallbackEngine") == "none", "nothing else to run either")
   debug_assert(str(rec2, "pionVersion") == "0.1.16351", "fallback2 e.version")
   debug_assert(str(rec2, "pionStamp") == "prev-stamp-1", "fallback2 e.key")
 
-  forget(app + node_file)
   forget(app + "/station/main.js")
-  for t in [4000L, 5000L, 6000L] { let _ = crash(w, state2, a, t, 1) }
-  debug_assert(str(breaker(state2.c.latch), "fallbackEngine") == "none", "previous failed without Node")
   forget(run + "engine-circuit-breaker.json")
   forget(run + "launcher-events.jsonl")
 }
@@ -132,7 +126,6 @@ fn check_rotation(w : World, scenario : String) -> Unit {
   debug_assert(put(app + "/BUILD", "16351\n") && put(path, "v1"), "install v1")
   let v1 = Engine::{
     program : path,
-    script : "",
     kind : "pion",
     version : "0.1.16351",
     key : stamp(path).split("/")[0]
@@ -145,7 +138,6 @@ fn check_rotation(w : World, scenario : String) -> Unit {
   debug_assert(put(app + "/BUILD", "16354\n") && put(path, "version two"), "install v2")
   let v2 = Engine::{
     program : path,
-    script : "",
     kind : "pion",
     version : "0.1.16354",
     key : stamp(path).split("/")[0]
@@ -192,7 +184,7 @@ fn check_rotation(w : World, scenario : String) -> Unit {
   let rec = breaker(read(w, run + "engine-circuit-breaker.json"))
   debug_assert(str(rec, "fallbackEngine") == "pion-prev" && str(rec, "fallbackPionStamp") == v1.key, "trip to v1")
   let chosen = station(w, cfg, "run")
-  debug_assert(chosen.kind == "pion-prev" && chosen.program == kept_binary(fallback) && chosen.version == v1.version, "v1 without Node")
+  debug_assert(chosen.kind == "pion-prev" && chosen.program == kept_binary(fallback) && chosen.version == v1.version, "v1 serves")
   for dir in [main, prev] {
     forget(dir + "meta.json")
     forget(dir + "BUILD")
