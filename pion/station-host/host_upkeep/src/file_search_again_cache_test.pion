@@ -179,6 +179,7 @@ test "file search cache: empty and incomplete results cached for again=true only
     world=Some(w),
     files_task=Some(SearchFilesTask::native(w, dir5, viewer5, Some("dev1"), true)),
     helper_after_db=Some(noop_helper),
+    preflight_spot=Some(SpotRunner::Mock(Channel::new(1))),
     preflight_clock=Some(FileSearchClock::new(5000L)),
     preflight_home=Some(home5),
     preflight_state=Some(state5),
@@ -317,6 +318,7 @@ test "file search cache: preflight human bypass, no-overwrite, non-search, prote
     world=Some(w),
     files_task=Some(SearchFilesTask::native(w, dir1, viewer, Some("dev1"), true)),
     helper_after_db=None,
+    preflight_spot=Some(SpotRunner::Mock(Channel::new(1))),
     preflight_clock=Some(FileSearchClock::new(5000L)),
     preflight_home=Some(home1),
     preflight_state=Some(state_lin),
@@ -343,7 +345,7 @@ test "file search cache: search summary emits zero-PII fileStats for file search
   let stop = host_runtime::CancelToken::new()
   let dir = shs_tmp("fsac-log")
   let home = fs_tmp("fsac-log-home")
-  let _ = fs_mkfile(home + "/sub/nested/note.txt", "body text with supersecretneedle inside")
+  let note_path = fs_mkfile(home + "/sub/nested/note.txt", "body text with supersecretneedle inside")
   let _ = fs_mkfile(home + "/sub/other.md", "plain text without hit")
   let db = spd_open_mem()
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
@@ -369,80 +371,117 @@ test "file search cache: search summary emits zero-PII fileStats for file search
   let typing = DbSearchTypingState::new()
   let corpus = SearchCorpusState::new()
   let clk = FileSearchClock::new(1000L)
-
-  // 1) Cold file search: emits fileStats with visited>0, maxDepth>=3, readBytes>0, complete=true, fromCache=false, cachedIncomplete=false, zero PII.
-  let raw_cold = "{\"query\":\"supersecretneedle\",\"kinds\":[\"chat\",\"file\"],\"limit\":5,\"typist\":\"dev1\",\"again\":false}"
-  let _ = match run_local_search_with(
-    db, dir, stop, viewer, raw_cold, noop_read, noop_files, noop_log,
-    typing_state=typing, again_cache=cache, source="member", log_info=cap_log,
-    clock_ms=fn() -> Int64 { clk.get() }, corpus_state=corpus,
-    world=Some(w),
-    files_task=Some(SearchFilesTask::native(w, dir, viewer, Some("dev1"), false)),
-    preflight_clock=Some(clk),
-    preflight_home=Some(home),
-    preflight_state=Some(state),
-  ) {
-    Ok(s) => s
-    Err(e) => panic("cold file search: " + e)
-  }
-  let mut cold_fs_opt : Option[base_codec::Json] = None
-  for entry in logs {
-    if entry.0 == "search summary" {
-      cold_fs_opt = shs_field(entry.1, "fileStats")
-    }
-  }
-  let cold_fs = match cold_fs_opt { Some(v) => v; None => panic("missing fileStats in cold search summary") }
-  let cold_str = base_codec::json_stringify(cold_fs)
-  debug_assert(
-    !cold_str.contains("supersecretneedle") && !cold_str.contains(home) && !cold_str.contains("note.txt"),
-    "fileStats must contain zero PII: " + cold_str,
-  )
-  match cold_fs {
-    Obj(kvs) => debug_assert(kvs.length() == 6, "fileStats must have exactly 6 keys: " + cold_str)
-    _ => panic("fileStats must be JSON object")
-  }
+  let is_macos = upkeep_is_macos() == 1
+  let spot_calls = AtomicInt::new(0)
+  let ask_ch : Channel[SpotAsk] = Channel::new(8)
+  let pre_spot : Option[SpotRunner] = if is_macos { Some(SpotRunner::Mock(ask_ch)) } else { None }
   let num_of = fn(j : base_codec::Json, k : String) -> Int64 {
     match base_codec::json_get(j, k) {
       Some(Num(d, repr)) => if repr != "" { base_codec::parse_int64_str(repr).unwrap_or(d.to_int64()) } else { d.to_int64() }
       _ => -1L
     }
   }
-  debug_assert(num_of(cold_fs, "visited") >= 4L, "visited >= 4: " + cold_str)
-  debug_assert(num_of(cold_fs, "maxDepth") >= 3L, "maxDepth >= 3: " + cold_str)
-  debug_assert(num_of(cold_fs, "readBytes") > 0L, "readBytes > 0: " + cold_str)
-  debug_assert(base_codec::json_get(cold_fs, "complete") is Some(Bool(true)), "complete=true: " + cold_str)
-  debug_assert(base_codec::json_get(cold_fs, "fromCache") is Some(Bool(false)), "fromCache=false: " + cold_str)
-  debug_assert(base_codec::json_get(cold_fs, "cachedIncomplete") is Some(Bool(false)), "cachedIncomplete=false: " + cold_str)
 
-  // 2) again=true re-query within 60s: emits fileStats with visited=0, maxDepth=0, readBytes=0, fromCache=true.
-  logs.clear()
-  clk.set(10000L)
-  let raw_again = "{\"query\":\"supersecretneedle\",\"kinds\":[\"chat\",\"file\"],\"limit\":5,\"typist\":\"dev1\",\"again\":true}"
-  let _ = match run_local_search_with(
-    db, dir, stop, viewer, raw_again, noop_read, noop_files, noop_log,
-    typing_state=typing, again_cache=cache, source="member", log_info=cap_log,
-    clock_ms=fn() -> Int64 { clk.get() }, corpus_state=corpus,
-    world=Some(w),
-    files_task=Some(SearchFilesTask::native(w, dir, viewer, Some("dev1"), true)),
-    preflight_clock=Some(clk),
-    preflight_home=Some(home),
-    preflight_state=Some(state),
-  ) {
-    Ok(s) => s
-    Err(e) => panic("again file search: " + e)
-  }
-  let mut again_fs_opt : Option[base_codec::Json] = None
-  for entry in logs {
-    if entry.0 == "search summary" {
-      again_fs_opt = shs_field(entry.1, "fileStats")
+  scope(w, fn(s : Scope) -> Unit {
+    if is_macos {
+      spawn(s, fn() -> Unit {
+        while true {
+          match ask_ch.recv() {
+            Some(ask) => {
+              let _ = spot_calls.fetch_add(1)
+              let _ = ask.reply.send((ImmArray::from_array([note_path]), false))
+            }
+            None => break
+          }
+        }
+      })
     }
-  }
-  let again_fs = match again_fs_opt { Some(v) => v; None => panic("missing fileStats in again search summary") }
-  let again_str = base_codec::json_stringify(again_fs)
-  debug_assert(num_of(again_fs, "visited") == 0L && num_of(again_fs, "maxDepth") == 0L && num_of(again_fs, "readBytes") == 0L, "cached hit stats zeroed: " + again_str)
-  debug_assert(base_codec::json_get(again_fs, "fromCache") is Some(Bool(true)), "fromCache=true: " + again_str)
-  debug_assert(base_codec::json_get(again_fs, "complete") is Some(Bool(true)), "complete=true: " + again_str)
-  debug_assert(base_codec::json_get(again_fs, "cachedIncomplete") is Some(Bool(false)), "cachedIncomplete=false: " + again_str)
+
+    // 1) Cold file search: emits zero-PII fileStats with complete=true, fromCache=false, cachedIncomplete=false.
+    //    Linux walks the temp tree (visited>=4, maxDepth>=3, readBytes>0); macOS uses mock Spotlight (counts 0).
+    let raw_cold = "{\"query\":\"supersecretneedle\",\"kinds\":[\"chat\",\"file\"],\"limit\":5,\"typist\":\"dev1\",\"again\":false}"
+    let _ = match run_local_search_with(
+      db, dir, stop, viewer, raw_cold, noop_read, noop_files, noop_log,
+      typing_state=typing, again_cache=cache, source="member", log_info=cap_log,
+      clock_ms=fn() -> Int64 { clk.get() }, corpus_state=corpus,
+      world=Some(w),
+      files_task=Some(SearchFilesTask::native(w, dir, viewer, Some("dev1"), false)),
+      preflight_spot=pre_spot,
+      preflight_clock=Some(clk),
+      preflight_home=Some(home),
+      preflight_state=Some(state),
+    ) {
+      Ok(s) => s
+      Err(e) => panic("cold file search: " + e)
+    }
+    let mut cold_fs_opt : Option[base_codec::Json] = None
+    for entry in logs {
+      if entry.0 == "search summary" {
+        cold_fs_opt = shs_field(entry.1, "fileStats")
+      }
+    }
+    let cold_fs = match cold_fs_opt { Some(v) => v; None => panic("missing fileStats in cold search summary") }
+    let cold_str = base_codec::json_stringify(cold_fs)
+    debug_assert(
+      !cold_str.contains("supersecretneedle") && !cold_str.contains(home) && !cold_str.contains("note.txt"),
+      "fileStats must contain zero PII: " + cold_str,
+    )
+    match cold_fs {
+      Obj(kvs) => debug_assert(kvs.length() == 6, "fileStats must have exactly 6 keys: " + cold_str)
+      _ => panic("fileStats must be JSON object")
+    }
+    if is_macos {
+      debug_assert(spot_calls.load() > 0, "macOS cold search must ask mock Spotlight")
+      debug_assert(num_of(cold_fs, "visited") == 0L, "macOS visited == 0: " + cold_str)
+      debug_assert(num_of(cold_fs, "maxDepth") == 0L, "macOS maxDepth == 0: " + cold_str)
+      debug_assert(num_of(cold_fs, "readBytes") == 0L, "macOS readBytes == 0: " + cold_str)
+    } else {
+      debug_assert(num_of(cold_fs, "visited") >= 4L, "visited >= 4: " + cold_str)
+      debug_assert(num_of(cold_fs, "maxDepth") >= 3L, "maxDepth >= 3: " + cold_str)
+      debug_assert(num_of(cold_fs, "readBytes") > 0L, "readBytes > 0: " + cold_str)
+    }
+    debug_assert(base_codec::json_get(cold_fs, "complete") is Some(Bool(true)), "complete=true: " + cold_str)
+    debug_assert(base_codec::json_get(cold_fs, "fromCache") is Some(Bool(false)), "fromCache=false: " + cold_str)
+    debug_assert(base_codec::json_get(cold_fs, "cachedIncomplete") is Some(Bool(false)), "cachedIncomplete=false: " + cold_str)
+
+    // 2) again=true re-query within 60s: emits fileStats with visited=0, maxDepth=0, readBytes=0, fromCache=true,
+    //    and on macOS does not ask Spotlight again.
+    let calls_after_cold = spot_calls.load()
+    logs.clear()
+    clk.set(10000L)
+    let raw_again = "{\"query\":\"supersecretneedle\",\"kinds\":[\"chat\",\"file\"],\"limit\":5,\"typist\":\"dev1\",\"again\":true}"
+    let _ = match run_local_search_with(
+      db, dir, stop, viewer, raw_again, noop_read, noop_files, noop_log,
+      typing_state=typing, again_cache=cache, source="member", log_info=cap_log,
+      clock_ms=fn() -> Int64 { clk.get() }, corpus_state=corpus,
+      world=Some(w),
+      files_task=Some(SearchFilesTask::native(w, dir, viewer, Some("dev1"), true)),
+      preflight_spot=pre_spot,
+      preflight_clock=Some(clk),
+      preflight_home=Some(home),
+      preflight_state=Some(state),
+    ) {
+      Ok(s) => s
+      Err(e) => panic("again file search: " + e)
+    }
+    let mut again_fs_opt : Option[base_codec::Json] = None
+    for entry in logs {
+      if entry.0 == "search summary" {
+        again_fs_opt = shs_field(entry.1, "fileStats")
+      }
+    }
+    let again_fs = match again_fs_opt { Some(v) => v; None => panic("missing fileStats in again search summary") }
+    let again_str = base_codec::json_stringify(again_fs)
+    debug_assert(num_of(again_fs, "visited") == 0L && num_of(again_fs, "maxDepth") == 0L && num_of(again_fs, "readBytes") == 0L, "cached hit stats zeroed: " + again_str)
+    debug_assert(base_codec::json_get(again_fs, "fromCache") is Some(Bool(true)), "fromCache=true: " + again_str)
+    debug_assert(base_codec::json_get(again_fs, "complete") is Some(Bool(true)), "complete=true: " + again_str)
+    debug_assert(base_codec::json_get(again_fs, "cachedIncomplete") is Some(Bool(false)), "cachedIncomplete=false: " + again_str)
+    if is_macos {
+      debug_assert(spot_calls.load() == calls_after_cold, "again=true cache hit must not ask Spotlight again")
+    }
+
+    ask_ch.close()
+  })
 
   // 3) Non-file search omits fileStats.
   logs.clear()
