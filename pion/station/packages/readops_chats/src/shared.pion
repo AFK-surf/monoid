@@ -965,6 +965,44 @@ pub fn need_ask(
   Some((seq, from, to))
 }
 
+/// What `latest_turn` says of a turn only once its agent declared how it ends (`declared` stands, null, before).
+let TURN_STATE_KEYS : Array[String] = ["ending", "need", "about", "waitSeconds", "waitFor", "waitWatch"]
+
+/// A chat row that asks nothing says an agent's open turn as one with no state yet while its process runs: devices show
+/// it at work whatever it declared, and each state would tell the whole row again, moments before the turn's end does.
+/// `session` says the state as it is. The row says it once the turn ended or the process no longer runs, whichever comes
+/// first (whoever runs the process has the row read again as it stops).
+fn quiet_running_agents(row : Array[(String, base_codec::Json)]) -> Unit {
+  for i in 0..<row.length() {
+    if row[i].0 != "agents" { continue }
+    let agents = match row[i].1 { base_codec::Json::Arr(a) => a; _ => return }
+    let mut moved = false
+    let out : Array[base_codec::Json] = []
+    for j in 0..<agents.length() {
+      let quiet = quiet_running_agent(agents[j])
+      match quiet { Some(a) => { out.push(a); moved = true }; None => out.push(agents[j]) }
+    }
+    if moved { row[i] = ("agents", base_codec::json_arr(out)) }
+    return
+  }
+}
+
+fn quiet_running_agent(agent : base_codec::Json) -> Option[base_codec::Json] {
+  let fields = match agent { base_codec::Json::Obj(f) => f; _ => return None }
+  if !base_codec::json_eq(readops_core::json_val_or_null(agent, "process"), base_codec::json_str("running")) { return None }
+  let turn = readops_core::json_val_or_null(agent, "lastTurn")
+  let said = match turn { base_codec::Json::Obj(t) => t; _ => return None }
+  if !base_codec::json_eq(readops_core::json_val_or_null(turn, "endedAt"), base_codec::json_null()) { return None }
+  let quiet : Array[(String, base_codec::Json)] = []
+  for f in said {
+    if TURN_STATE_KEYS.contains(f.0) { continue }
+    quiet.push((f.0, if f.0 == "declared" { base_codec::json_null() } else { f.1 }))
+  }
+  let out : Array[(String, base_codec::Json)] = []
+  for f in fields { out.push((f.0, if f.0 == "lastTurn" { base_codec::json_obj(quiet) } else { f.1 })) }
+  Some(base_codec::json_obj(out))
+}
+
 /// `need_view` of the message it asks with (`m`), the ones before it, and the person who spoke last before it (`asker`).
 pub fn need_view_of(
   db : sql_db::Db,
@@ -2047,7 +2085,7 @@ pub fn shared_rows(
             Err(e) => return Err(e)
           }
           match need {
-            base_codec::Json::Null => ()
+            base_codec::Json::Null => quiet_running_agents(row)
             _ => row.push(("need", need))
           }
         }

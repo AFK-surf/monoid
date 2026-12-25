@@ -89,6 +89,8 @@ pub enum Request {
   LeasePath(String,Channel[Bool])
   Release(String)
   Serving
+  // The agents' doors take no new call and wait a while for those they have: none of these is to wait for another station.
+  AgentsClosing
   Http(Command, host_http::Pending)
   PoolBrowserAccess(String,Int64,Bool,Channel[Result[PoolBrowserAccess,host_http::Reply]])
   ConnectInbound(host_connects::ConnectInboundEvent)
@@ -204,6 +206,8 @@ pub enum Request {
   TierDecided(TierDecided)
   // Where the scheduler placed a station_task with no station named (scheduling_task.pion): sent there, or refused.
   TaskPlaced(TaskPlaced)
+  // A proposed scheduling policy compared with the one that stands (scheduling_tool.pion).
+  SchedCompared(SchedCompared)
   // Asynchronous cc forwarding results from `connect_pool` (cc.pion).
   CcDone(CcDone)
   // Station words written on another connection than the actor's, committed: `(thread, n, session)` to be said in
@@ -224,6 +228,11 @@ pub enum Request {
   AccountClosed(String,Int)
   SteerReceipt(String, String, Int, BatchReceipt)
   Written(String,String)
+  // Its words written and its agent gone before it answered them: given, perhaps to nobody (unread_words.pion).
+  WordsOut(String,String)
+  // A turn given up on that was maybe at work still (`TurnFailKind::Unanswered`) is known to be over: it ended, or its
+  // app-server did (codex_patience.pion).
+  TurnGone(String,String)
   WarmBackground(String,String,Bool)
   // What a session's process has in its background now: its key, the process's stamp, the list (background_work.pion).
   BackgroundTasks(String,String,String)
@@ -251,6 +260,10 @@ pub enum Request {
   RostersChanged
   // Chats whose share with other workspaces changed or lapsed (xshare.pion, comma-joined thread ids): their views told.
   SharesChanged(String)
+  // A letter another station took, for its sender's own chat to keep: `{session,title,link,text}` (`letter_went`).
+  LetterWent(String)
+  // The process of this session answered as it opened (run_spans.pion).
+  AgentOpened(String)
   // The store's changes another thread wrote, kept in `PendingStoreChanges` (store_changes.pion): the actor told to take
   // them up, as it does after any request it takes.
   StoreChanged
@@ -515,6 +528,12 @@ fn mcp_route(box : host_runtime::Mailbox[Request], req : host_http::Request, pat
 // Registers `POST /mcp`, `/mcp/core`, `/mcp/plugins` and `/mcp/x/:server` (shared by the TCP agents' door and
 // `<data>/run/mcp.sock`).
 pub fn register_mcp(routes : host_http::Routes, box : host_runtime::Mailbox[Request], mcp_lane : Option[McpLane] = None) -> Unit {
+  routes.when_closing(fn(req : host_http::Request) -> Option[host_http::Handler] {
+    if req.path != "/mcp" && !req.path.starts_with("/mcp/") { return None }
+    Some(host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
+      let _ = done.send(match closing_door_answer(body) { Some(said) => reply(200, said); None => reply(503, host_http::CLOSING_SAID) })
+    }))
+  })
   routes.add("POST","/mcp",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler { mcp_route(box, req, "", mcp_lane=mcp_lane) }))
   routes.add("POST","/mcp/core",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler { mcp_route(box, req, "core", mcp_lane=mcp_lane) }))
   routes.add("POST","/mcp/plugins",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler { mcp_route(box, req, "plugins", mcp_lane=mcp_lane) }))

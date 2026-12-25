@@ -362,3 +362,38 @@ test "models_refresh: retry the oldest four due checks first" (w : World) {
   debug_assert(mr_checks_asked(pool) == ["d", "e"], "remaining checks")
   rl_rm_tree(dir)
 }
+
+test "models_refresh: a round reads the kept statuses as often for a hundred accounts as for one, and asks the same" (w : World) {
+  station_sys::set_world(w)
+  let reads : Array[Int] = []
+  for count in [1, 100] {
+    let dir = rl_temp_dir("models-refresh-reads-" + count.to_string())
+    let (door, pool) = br_make_door(dir)
+    let db = sched_db()
+    let start = 1800000000000L
+    let ps : Array[base_codec::Json] = []
+    for i in 0..<count {
+      let id = "p" + i.to_string()
+      // (due ones, one signed out, and failed checks to be tried again)
+      ps.push(if i % 3 == 1 { mr_agy_profile(id) } else { mr_profile(id, false) })
+      let check = if i == 1 { base_codec::json_obj([("state", base_codec::json_str("login")), ("detail", base_codec::json_str("out"))]) }
+      else if i % 10 == 9 { base_codec::json_obj([("state", base_codec::json_str("failed")), ("reason", base_codec::json_str("transient")), ("detail", base_codec::json_str("outage"))]) }
+      else { mr_ok(["m"]) }
+      keep_checked_at(db, id, check, "", false, start - i.to_int64() * 1000L)
+    }
+    let now = start + MODELS_EVERY_MS
+    let _ = door.refresh_due_models(db, ps, now)
+    let mut ran = 0
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit { if sql.contains("profile_status") { ran += 1 } }))
+    if !door.refresh_due_models(db, ps, now + QUOTA_EVERY_MS) { panic("none asked of " + count.to_string()) }
+    db.set_query_observer(None)
+    let asked = mr_checks_asked(pool)
+    if count == 100 {
+      // (the oldest of the hour's share first, then the failed ones tried again, the oldest four)
+      if asked.contains("p1") || asked[0] != "p99" || asked[1] != "p98" { panic("asked: " + asked.join(",")) }
+    }
+    reads.push(ran)
+    rl_rm_tree(dir)
+  }
+  if reads[0] < 1 || reads[0] > 2 || reads[1] != reads[0] { panic("reads for one and for a hundred: " + reads[0].to_string() + ", " + reads[1].to_string()) }
+}

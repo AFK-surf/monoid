@@ -263,11 +263,11 @@ fn us1_rollup_parity(decimals : Bool) -> Unit {
     for sp in splits {
       for ato in [false, true] {
         let pick = present::UsagePick::{ split: sp, only: None, day: None, all: false, prices: false, auto_to_owner: ato }
-        let whole = base_codec::json_stringify(present::usage_view_core(source(docs), 30, t, offset, me, members, pick=pick, lang="en").view)
-        let rolled = base_codec::json_stringify(present::usage_view_core(source(r30), 30, t, offset, me, members, pick=pick, lang="en").view)
+        let whole = present::usage_view(source(docs), 30, t, offset, me, members, pick=pick, lang="en")
+        let rolled = present::usage_view(source(r30), 30, t, offset, me, members, pick=pick, lang="en")
         us1_must(whole == rolled, "30 days +" + plus.to_string() + " split=" + sp.unwrap_or("default") + " owners=" + ato.to_string() + " decimals=" + decimals.to_string())
-        let week_whole = base_codec::json_stringify(present::usage_view_core(source(docs), 7, t, offset, me, members, pick=pick, lang="en").view)
-        let week = base_codec::json_stringify(present::usage_view_core(source(r7), 7, t, offset, me, members, pick=pick, lang="en").view)
+        let week_whole = present::usage_view(source(docs), 7, t, offset, me, members, pick=pick, lang="en")
+        let week = present::usage_view(source(r7), 7, t, offset, me, members, pick=pick, lang="en")
         us1_must(week_whole == week, "7 days +" + plus.to_string() + " split=" + sp.unwrap_or("default"))
       }
     }
@@ -452,7 +452,7 @@ test "20 stations: a cold open at 7 or 30 days reads their rollups alone, never 
     let core2 = ClientCore::new(OPS_WS, OPS_WS + "/st0", rt, h2.db, CarryStation::new().transport(), fn() -> Unit {})
     let _ = core2.set_db_account_sub("u-alice")
     core2.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { now })
-    let v = core2.usage_topic_value(us1_topic("{\"topic\":\"usage\",\"scope\":\"" + OPS_WS + "\",\"days\":" + days.to_string() + "}"), false)
+    let v = uv_said(core2.usage_topic_value(us1_topic("{\"topic\":\"usage\",\"scope\":\"" + OPS_WS + "\",\"days\":" + days.to_string() + "}"), false))
     us1_must(core2.usage_memo.docs.length() == 0, days.to_string() + " days: no 60-day document read (read " + core2.usage_memo.docs.length().to_string() + ")")
     us1_must(core2.usage_memo.rollups.length() == 20, days.to_string() + " days: the 20 stations' rollups read")
     us1_must(present::cj_arr(v, "tiles").length() > 0, days.to_string() + " days: the page shown")
@@ -703,7 +703,7 @@ test "the 30 days' table that could not be made: the page at 30 days reads the 6
   core.usage_memo.clear()
   us1_must(!core.can_backfill_usage_rollup(present::usage_rollup_key(core.utc_offset_min, days=30)), "no 30 days' table: none made")
   us1_must(core.can_backfill_usage_rollup(present::usage_rollup_key(core.utc_offset_min)), "the 7 days' as ever")
-  let v = core.usage_topic_value(us1_topic("{\"topic\":\"usage\",\"scope\":\"" + OPS_WS + "\",\"days\":30}"), false)
+  let v = uv_said(core.usage_topic_value(us1_topic("{\"topic\":\"usage\",\"scope\":\"" + OPS_WS + "\",\"days\":30}"), false))
   let reading = match base_codec::json_get(v, "wait") { Some(w) => present::cj_true(w, "reading"); None => false }
   us1_must(!reading && !present::cj_true(v, "empty"), "30 days shown of the 60 days: " + base_codec::json_stringify(base_codec::json_get(v, "wait").unwrap_or(base_codec::Json::Null)))
   let _ = st

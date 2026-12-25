@@ -46,6 +46,25 @@ fn rs_item(n : Int, text : String) -> base_codec::Json {
   ])
 }
 
+/// An account's database to put rows in, on a connection closed before anything is counted: it keeps its journal in
+/// memory, as nothing here reads one and a file of it would write each page twice. Not `OFF`: a SQLite with
+/// `SQLITE_DBCONFIG_DEFENSIVE` on, as macOS's own is, refuses that one. The next `sn_open` keeps a file again, as an
+/// app's does.
+fn rs_open_to_fill(r : Rig) -> sql::Sql {
+  let db = sn_open(r)
+  let said = ok(db.all("PRAGMA journal_mode = MEMORY"))
+  must(said.length() == 1 && sql::col_text(said[0], 0) == "memory", "the journal in memory while the rows are put in")
+  db
+}
+
+/// The columns of `chats` chats made of their records, in one transaction, as `derive_chat_step_in` is meant to run
+/// (each chat a commit of its own otherwise).
+fn rs_derive(db : sql::Sql, chats : Int) -> Unit {
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  must(!ok(store::derive_chat_step_in(db, chats + 1)), "the chats' columns made")
+  let _ = ok(db.exec("COMMIT"))
+}
+
 /// How much an account holds: chats, the stations they are spread over, and the entries and transcript items of the chat
 /// opened.
 struct RsSize {
@@ -79,18 +98,25 @@ fn rs_fill(db : sql::Sql, size : RsSize) -> Unit {
   ] {
     let _ = ok(db.exec(q))
   }
-  must(!ok(store::derive_chat_step_in(db, size.chats + 1)), "the chats' columns made")
+  rs_derive(db, size.chats)
   let mut left = 0
   while store::maint_entry_span_pending(db) {
     left += 1
     must(left < 1000, "the entries' spans filled")
     let _ = store::maint_entry_span(db, None, 2048)
   }
+  // (the triggers that keep a log's size write nothing for a log not counted yet: an app in use has counted them)
+  while store::count_logs_step(db) {
+    left += 1
+    must(left < 10000, "the logs counted")
+  }
+  let sizes = ok(db.all("SELECT tbl FROM log_bytes_done WHERE station = '' AND tbl IN ('entry', 'transcript')"))
+  must(sizes.length() == 2, "the logs' sizes are kept as they are written")
 }
 
 fn rs_costs(size : RsSize) -> Array[RsCost] {
   let r = rig(under="-real-" + size.chats.to_string() + "-" + size.stations.to_string() + "-" + size.long.to_string())
-  let first = sn_open(r)
+  let first = rs_open_to_fill(r)
   rs_fill(first, size)
   first.close()
   let out : Array[RsCost] = []
@@ -220,12 +246,12 @@ test "real size: a hot statement costs the same whatever the account holds ten t
 /// own that follows no order, as a station's do: each list's (chats, steps, pages missed) on a connection just opened.
 fn rs_led_lists(chats : Int) -> Array[(Int, Int64, Int64)] {
   let r = rig(under="-led-" + chats.to_string())
-  let first = sn_open(r)
+  let first = rs_open_to_fill(r)
   let _ = ok(first.exec(
     "WITH RECURSIVE c(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM c WHERE i < " + chats.to_string()
     + ") INSERT INTO chat (station, id, archived, ord, thread, session, last_active, mine, json) SELECT 'ws/s' || (i % 6), 'c' || i, 0, i, i, printf('chat:%08x', (i * 2654435761) % 4294967296), i, 1, json_object('id', 'c' || i, 'title', 'Chat ' || i, 'opener', json_object('led', json(CASE WHEN i <= 200 THEN 'true' ELSE 'false' END)), 'pad', hex(zeroblob(2000))) FROM c",
   ))
-  must(!ok(store::derive_chat_step_in(first, chats + 1)), "the chats' columns made")
+  rs_derive(first, chats)
   let led : Array[(String, String)] = []
   for row in ok(first.all("SELECT station, session FROM chat WHERE led = 1 ORDER BY ord")) { led.push((sql::col_text(row, 0), sql::col_text(row, 1))) }
   must(led.length() == 200, "200 led chats")
@@ -282,7 +308,7 @@ fn rs_read_bytes() -> Option[Int64] {
 /// an account that keeps `lists` of them under ids that follow no order, as a station's do.
 fn rs_opened_kb(lists : Int) -> Option[Int64] {
   let r = rig(under="-opened-" + lists.to_string())
-  let first = sn_open(r)
+  let first = rs_open_to_fill(r)
   let id = "printf('%08x', (i * 2654435761) % 4294967296)"
   let seq = "WITH RECURSIVE c(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM c WHERE i < " + lists.to_string() + ")"
   let _ = ok(first.exec(seq + " INSERT INTO chat_opened (station, id, archived, json) SELECT 'ws/s1', " + id + ", 0, json_array(hex(zeroblob(4000))) FROM c"))

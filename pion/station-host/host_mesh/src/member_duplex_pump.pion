@@ -10,6 +10,10 @@ let DUPLEX_OUT_WINDOW : Int = 8
 let DUPLEX_OUT_BEHIND : Int = 4194304
 let DUPLEX_DRAIN_LIMIT : Int = 262144
 let DUPLEX_CHUNK_MAX : Int = 16384
+// Pion's `pion_tcp_read_nb` reads at most 16 KiB per syscall; coalesce up to 256 KiB per IPC message
+// for Screen streams while capping unacked outbound bytes at 512 KiB to bound slow-viewer bufferbloat.
+let DUPLEX_SCREEN_CHUNK_MAX : Int = 262144
+let DUPLEX_SCREEN_OUT_BYTES_MAX : Int = 524288
 
 pub enum DuplexIn {
   Data(String)
@@ -501,12 +505,18 @@ pub fn MemberDuplexOpen::pump_socket(
   let mut peer_in_eof = self.client_fin || initial_peer_fin
   let mut mesh_in_finished = false
   let mut mesh_out_eof = false
+  let mut pending_out_err = false
+  let mut mesh_attached = true
+  let out_inflight_sizes : station_common::FifoQueue[Int] = station_common::FifoQueue::new()
+  let mut out_inflight_bytes = 0
   let mut out_inflight = 0
   let mut aborted = false
   let mut result : Result[Unit, String] = Ok(())
 
   if prefix_to_client.length() > 0 {
     out_inflight += 1
+    out_inflight_sizes.push(prefix_to_client.length())
+    out_inflight_bytes += prefix_to_client.length()
     if !self.inbox.input.send(PlaneMessage::DuplexWrite(self.token, prefix_to_client)) {
       aborted = true
       result = Err("plane stopped")
@@ -541,15 +551,32 @@ pub fn MemberDuplexOpen::pump_socket(
       }
       mesh_in_finished = true
     }
+    if pending_out_err && out_inflight == 0 {
+      aborted = true
+      result = Err("local duplex socket read failed")
+      break
+    }
     if mesh_out_eof && out_inflight == 0 && (mesh_in_finished || close_on_app_eof) {
       break
     }
-    let want_mesh_read = !mesh_out_eof && out_inflight < DUPLEX_OUT_WINDOW
+    let out_window_open = out_inflight < DUPLEX_OUT_WINDOW && (!(self.kind is Screen) || out_inflight == 0 || out_inflight_bytes < DUPLEX_SCREEN_OUT_BYTES_MAX)
+    let want_mesh_read = !mesh_out_eof && !pending_out_err && out_window_open
     let want_mesh_write = sock.pending() > 0 || !in_pending.is_empty()
-    if !reactor.interest(w, mesh_fd, want_mesh_read, want_mesh_write) {
-      aborted = true
-      result = Err("cannot update duplex socket interest")
-      break
+    if want_mesh_read || want_mesh_write {
+      let ok = if mesh_attached {
+        reactor.interest(w, mesh_fd, want_mesh_read, want_mesh_write)
+      } else {
+        mesh_attached = true
+        reactor.add(w, mesh_fd, PumpSide::MeshSock, net::interest(want_mesh_read, want_mesh_write))
+      }
+      if !ok {
+        aborted = true
+        result = Err("cannot update duplex socket interest")
+        break
+      }
+    } else if mesh_attached {
+      reactor.remove(w, mesh_fd)
+      mesh_attached = false
     }
     let batch = match reactor.wait(w, 250) {
       Ok(xs) => xs
@@ -580,6 +607,13 @@ pub fn MemberDuplexOpen::pump_socket(
               }
               Some(DuplexIn::OutAck(ok)) => {
                 if out_inflight > 0 { out_inflight -= 1 }
+                match out_inflight_sizes.pop() {
+                  Some(sz) => {
+                    out_inflight_bytes -= sz
+                    if out_inflight_bytes < 0 { out_inflight_bytes = 0 }
+                  }
+                  None => ()
+                }
                 if !ok {
                   aborted = true
                   result = Err("client outbound stream failed")
@@ -590,28 +624,53 @@ pub fn MemberDuplexOpen::pump_socket(
           }
         }
         host_runtime::Ready::Source(PumpSide::MeshSock, mask) => {
-          if !mesh_out_eof && out_inflight < DUPLEX_OUT_WINDOW && (mask & (net::EV_READ | net::EV_ERR)) != 0 {
+          let out_window_open = out_inflight < DUPLEX_OUT_WINDOW && (!(self.kind is Screen) || out_inflight == 0 || out_inflight_bytes < DUPLEX_SCREEN_OUT_BYTES_MAX)
+          if !mesh_out_eof && !pending_out_err && out_window_open && (mask & (net::EV_READ | net::EV_ERR)) != 0 {
             let sb = StringBuilder()
-            let n = tcp_read_nb(w, mesh_fd, sb, DUPLEX_CHUNK_MAX)
-            if n > 0 {
+            let max_chunk = if self.kind is Screen { DUPLEX_SCREEN_CHUNK_MAX } else { DUPLEX_CHUNK_MAX }
+            let mut got = 0
+            let mut saw_eof = false
+            let mut read_err = false
+            while got < max_chunk {
+              let n = tcp_read_nb(w, mesh_fd, sb, max_chunk - got)
+              if n > 0 {
+                got += n
+                if !(self.kind is Screen) { break }
+              } else if n == 0 {
+                saw_eof = true
+                break
+              } else if n == net::IO_AGAIN {
+                break
+              } else {
+                read_err = true
+                break
+              }
+            }
+            if got > 0 {
               out_inflight += 1
+              out_inflight_sizes.push(got)
+              out_inflight_bytes += got
               if !self.inbox.input.send(PlaneMessage::DuplexWrite(self.token, sb.to_string())) {
                 aborted = true
                 result = Err("plane stopped")
                 break
               }
-            } else if n == 0 {
+              if read_err {
+                pending_out_err = true
+              }
+            } else if read_err {
+              aborted = true
+              result = Err("local duplex socket read failed")
+              break
+            } else if saw_eof {
               mesh_out_eof = true
               out_inflight += 1
+              out_inflight_sizes.push(0)
               if !self.inbox.input.send(PlaneMessage::DuplexFinish(self.token)) {
                 aborted = true
                 result = Err("plane stopped")
                 break
               }
-            } else if n != net::IO_AGAIN {
-              aborted = true
-              result = Err("local duplex socket read failed")
-              break
             }
           }
           if sock.pending() > 0 && (mask & (net::EV_WRITE | net::EV_ERR)) != 0 {

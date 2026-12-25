@@ -1,0 +1,47 @@
+// What the agents start (their runtimes, their jobs, the station's browser) runs at a lower CPU priority than the
+// station (station/src/ops/nice.ts): on a machine its agents keep busy, answering the station's clients is not held
+// behind a build on every core. What they start in turn is as low as they are.
+
+/// How much lower than the station: STILLFAIL_AGENT_NICE (0: as the station), else 10.
+pub fn agent_nice() -> Int { agent_nice_of(env_get("STILLFAIL_AGENT_NICE")) }
+
+fn agent_nice_of(asked : Option[String]) -> Int {
+  match asked {
+    None => 10
+    // (a number as Node's `Number` reads one: "" is 0)
+    Some("") => 0
+    Some(s) => {
+      for n in 0..<20 { if n.to_string() == s { return n } }
+      10
+    }
+  }
+}
+
+/// The words that start a program lower, before the program's own: none on Windows, without `nice`, or by 0. `nice`
+/// execs what it is given, which keeps its pid.
+pub fn nice_words() -> Array[String] {
+  let by = agent_nice()
+  if by == 0 || os_name() == "win32" { return [] }
+  for path in ["/usr/bin/nice", "/bin/nice"] {
+    if stat_raw_err(path).is_ok() { return [path, "-n", by.to_string()] }
+  }
+  []
+}
+
+/// `argv` as it is started lower.
+pub fn niced(argv : Array[String]) -> Array[String] {
+  let out = nice_words()
+  for a in argv { out.push(a) }
+  out
+}
+
+/// `opts` as they are started lower.
+pub fn niced_options(opts : SpawnOptions) -> SpawnOptions {
+  let words = nice_words()
+  if words.length() == 0 { return opts }
+  let args : Array[String] = []
+  for i in 1..<words.length() { args.push(words[i]) }
+  args.push(opts.program)
+  for a in opts.args { args.push(a) }
+  SpawnOptions::{ ..opts, program: words[0], args }
+}

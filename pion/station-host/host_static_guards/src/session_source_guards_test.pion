@@ -202,13 +202,15 @@ fn soft_decide_calls(w : World) -> Array[(String, Int)] {
   for name in names {
     if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
     let text = match guard_read_text(w, src + "/" + name) { Ok(s) => s; Err(_) => panic("read " + name) }
+    // (its two callees that take a policy and a world read once, in the door's own `sched_decide_read` alone)
+    if name != "scheduling_door.pion" && (text.contains("sched_core::decide_read(") || text.contains(".decide_read(") || text.contains("decide_read_with_plugins(")) { out.push((name, 1)) }
     let n = text.split("sched_core::decide_json(").length() - 1 + text.split("decide_json_with_plugins(").length() - 1 + text.split("decide_json_with_hooks(").length() - 1
     if n > 0 { out.push((name, n)) }
   }
   out
 }
 
-test "soft: every decision of this package goes through sched_decide_with_plugins or sched_decide_actor_soft" (w : World) {
+test "soft: every decision of this package goes through sched_decide_with_plugins, sched_decide_read or sched_decide_actor_soft" (w : World) {
   let calls = soft_decide_calls(w)
   debug_assert(calls.length() == 1 && calls[0].0 == "scheduling_door.pion" && calls[0].1 == 1, "decide_json only in sched_decide_core: " + calls.length().to_string() + " files, first " + (if calls.length() > 0 { calls[0].0 } else { "" }))
   let root = match guard_repo_root(w) { Some(r) => r; None => panic("root") }
@@ -308,4 +310,53 @@ test "every sign-in sentence the code table takes as main's own is in the sign-i
     debug_assert(raw.contains("\"" + t + "\""), "not in the sign-in site: " + t)
   }
   debug_assert(raw.contains("\"the sign-in is \"+status+\" already\""), "the ended words")
+}
+
+// Every write of the maps the status processes are made of goes through procs_writes.pion, or a pass of the actor
+// would build them from what it saw before.
+test "status processes: the maps they are made of are written only through procs_writes.pion" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let dir = root + "/pion/station-host/host_sessions/src/"
+  let names = match guard_read_dir(w, dir) { Some(ns) => ns; None => panic("read " + dir) }
+  let raw : Array[String] = []
+  for field in ["warm", "left", "active", "accounts", "failed_input"] {
+    for who in ["owner.", "self."] {
+      for op in [".set(", ".remove(", ".clear("] { raw.push(who + field + op) }
+    }
+  }
+  for helper in ["drain_codex_account(", "codex_drain_if_changed_in("] {
+    for who in ["owner.", "self."] { raw.push(helper + who) }
+  }
+  let found : Array[String] = []
+  for name in names {
+    if !name.ends_with(".pion") || name.ends_with("_test.pion") || name == "procs_writes.pion" { continue }
+    let text = match guard_read_text(w, dir + name) { Ok(s) => s; Err(_) => panic("read " + name) }
+    let mut n = 0
+    for line in text.split("\n") {
+      n = n + 1
+      for r in raw { if line.contains(r) { found.push(name + ":" + n.to_string() + ": " + r) } }
+    }
+  }
+  debug_assert(found.length() == 0, "written past procs_writes.pion: " + found.join(", "))
+}
+
+// The registries the sessions share (mid-turn waits, network and borrow retries, redeliveries) are keyed by the prefix
+// resolved once for an owner (`TurnOwner::data_slot`, given its runners as `RunnerInput::data_slot`), never resolved
+// again where they are written or read: a key made two ways would miss.
+test "status processes: the sessions' registries are keyed by the prefix their owner resolved once" (w : World) {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  let dir = root + "/pion/station-host/host_sessions/src/"
+  let names = match guard_read_dir(w, dir) { Some(ns) => ns; None => panic("read " + dir) }
+  let makers = ["session_context.pion", "actor.pion", "actor_hooks.pion", "infer_run.pion"]
+  let found : Array[String] = []
+  for name in names {
+    if !name.ends_with(".pion") || name.ends_with("_test.pion") || makers.contains(name) { continue }
+    let text = match guard_read_text(w, dir + name) { Ok(s) => s; Err(_) => panic("read " + name) }
+    let mut n = 0
+    for line in text.split("\n") {
+      n = n + 1
+      if line.contains("data_slot_of(") || (line.contains("canonical_db_path(") && line.contains("\\u{0}")) { found.push(name + ":" + n.to_string()) }
+    }
+  }
+  debug_assert(found.length() == 0, "a registry key resolved past its owner: " + found.join(", "))
 }

@@ -7,7 +7,7 @@ import IOKit
 
 enum Status {
   static func inputAllowed() -> Bool {
-    CGPreflightPostEventAccess() || AXIsProcessTrusted()
+    Control.now() == .everyApp
   }
 
   /// Whether this Mac is showing its lock screen: its password field ignores ⌘V and shares no pasteboard.
@@ -29,9 +29,12 @@ enum Status {
 
   /// This process's grants as macOS has them now, the main display, and who macOS asks about.
   static func now() -> [String: Any] {
-    [
+    let control = Control.now()
+    return [
       "capture": CGPreflightScreenCaptureAccess(),
-      "control": inputAllowed(),
+      "control": control == .everyApp,
+      // (macOS 27.3 on, Control.swift)
+      "controlChosen": control == .chosenApps,
       "microphone": Files.microphone(),
       "responsible": responsible(),
       "display": display(CGMainDisplayID()),

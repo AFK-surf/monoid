@@ -669,7 +669,7 @@ test "w48 files: a search's own deadline bounds its turn and walk, and a spent o
     []
   }
   let writer = FileSearchAsker::{ workspace: "W", home: true, scopes: ["write"], typist: None, again: false }
-  let spent = file_search_query(state, home, [], [], false, ["plan"], writer, 10, stop, fn() -> Int64 { 1000L }, spotlight=Some(spot), until_ms=Some(1000L))
+  let (spent, _) = file_search_query(state, home, [], [], false, ["plan"], writer, 10, stop, fn() -> Int64 { 1000L }, spotlight=Some(spot), until_ms=Some(1000L))
   debug_assert(spent.is_none() && calls[0] == 0, "a spent deadline looks for nothing")
   // Its turn taken (the clock read as it begins and as it takes it), its deadline then past: nothing looked for, the
   // turn given back.
@@ -678,7 +678,7 @@ test "w48 files: a search's own deadline bounds its turn and walk, and a spent o
     tick[0] = tick[0] + 1L
     if tick[0] <= 2L { 1000L } else { 5000L }
   }
-  let gone = file_search_query(state, home, [], [], false, ["other"], writer, 10, stop, later, spotlight=Some(spot), until_ms=Some(2000L))
+  let (gone, _) = file_search_query(state, home, [], [], false, ["other"], writer, 10, stop, later, spotlight=Some(spot), until_ms=Some(2000L))
   debug_assert(gone.is_none() && calls[0] == 0, "past the deadline once its turn came: nothing looked for")
   let _ = file_search_query(state, home, [], [], false, ["third"], writer, 10, stop, fn() -> Int64 { 1000L }, spotlight=Some(spot), until_ms=Some(4000L))
   debug_assert(calls[0] == 3, "turns given back: a search in time asks Spotlight, got " + calls[0].to_string())
@@ -773,14 +773,14 @@ test "w48 files: the Helper and the walk are given what is left, a spent deadlin
     debug_assert(station_sys::mkdir_p(home + "/d" + i.to_string()), "dir")
     debug_assert(station_sys::write_file_atomic(home + "/d" + i.to_string() + "/plan-" + i.to_string() + ".md", "x".to_bytes(), 384), "file")
   }
-  let whole = file_search_query(FileSearchState::new(), home, [], [], false, ["plan"], writer, 100, stop, fn() -> Int64 { 1000L })
+  let (whole, _) = file_search_query(FileSearchState::new(), home, [], [], false, ["plan"], writer, 100, stop, fn() -> Int64 { 1000L })
   debug_assert(match whole { Some(g) => base_codec::json_stringify(g).contains("\"more\":false"); None => false }, "the whole walk finds every file")
   let tick = [0L]
   let ticking = fn() -> Int64 {
     tick[0] = tick[0] + 1L
     tick[0]
   }
-  let cut = file_search_query(FileSearchState::new(), home, [], [], false, ["plan"], writer, 100, stop, ticking, until_ms=Some(10L))
+  let (cut, _) = file_search_query(FileSearchState::new(), home, [], [], false, ["plan"], writer, 100, stop, ticking, until_ms=Some(10L))
   debug_assert(match cut { Some(g) => base_codec::json_stringify(g).contains("\"more\":true"); None => true }, "a walk cut at the deadline says more")
   // Spotlight answering as the deadline passes: its paths are not looked at.
   let found_clock = [1000L]
@@ -788,7 +788,7 @@ test "w48 files: the Helper and the walk are given what is left, a spent deadlin
     found_clock[0] = 5000L
     [home + "/d0/plan-0.md"]
   }
-  let unseen = file_search_query(FileSearchState::new(), home, [], [], false, ["plan"], writer, 10, stop, fn() -> Int64 { found_clock[0] }, spotlight=Some(late_spot), until_ms=Some(2000L))
+  let (unseen, _) = file_search_query(FileSearchState::new(), home, [], [], false, ["plan"], writer, 10, stop, fn() -> Int64 { found_clock[0] }, spotlight=Some(late_spot), until_ms=Some(2000L))
   debug_assert(unseen.is_none(), "paths found past the deadline are not looked at")
   // Turns taken then spent are given back: AT_ONCE such searches, then one in time still takes a turn.
   let state = FileSearchState::new()

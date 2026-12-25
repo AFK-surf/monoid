@@ -1,7 +1,9 @@
 import "base_codec"
 import "host_http"
+import "host_upkeep"
 import "http"
 import "station_common"
+import "station_ops"
 
 // Wire compatibility projection for older clients advertising a subset of runtimes or lacking
 // `stillfail-profile-services: 1` (1:1 port of `station/src/api/runtime-compat.ts` and
@@ -620,7 +622,7 @@ fn runtime_compatible_reply(
     }
   }
   if omitted {
-    return said(426, "Update your client to view this runtime")
+    return said(426, host_upkeep::words_for(station_ops::core_lang_of(headers_json)).tr("station.admin.updateClientForRuntime", []))
   }
   if named {
     view = identities_view(view, compat)

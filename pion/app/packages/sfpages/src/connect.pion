@@ -653,7 +653,14 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
       g.show(fn() { cd_view_flag(item(), fn(v) { v.auto is Some(_) }) }, fn(a) {
         cd_auto_switch_node(a, core, station, id, item, false)
       }, loc="src/sfpages/connect.pion:cd_run_node:auto")
-      g.show(fn() { auto_on(false) }, fn(a) { cd_auto_tiers_node(a, src, core, station, id, item, false) }, loc="src/sfpages/connect.pion:cd_run_node:tiers")
+      // (each tier's model read while the run may be switched to them, so that they come with their models)
+      let tiers = cd_auto_tiers_held(src, station, id, false)
+      g.reacts(fn() {
+        if cd_auto_models_count(item()) > 0 {
+          for t in tiers { t.get() |> ignore }
+        }
+      }, fn(_) { })
+      g.show(fn() { auto_on(false) }, fn(a) { cd_auto_tiers_node(a, src, core, station, id, item, false, tiers) }, loc="src/sfpages/connect.pion:cd_run_node:tiers")
       // its model: picked here, or none its station runs for its runtime (to the station's profiles); its tiers' in
       // its place while its run is chosen by complexity
       g.show(fn() { !auto_on(false) }, fn(g) { g.pick(runs_none, fn(p, none) {
@@ -676,7 +683,13 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
       let own = fn() { cd_cv_flag(cv(), fn(c) { c.worker_bind_on == Some(true) }) }
       let comma_auto = fn() { cd_cv_str(cv(), fn(c) { c.kind }) == "comma" && cd_view_flag(item(), fn(v) { v.auto is Some(_) }) && has_worker_bind() }
       g.show(comma_auto, fn(a) { cd_auto_switch_node(a, core, station, id, item, true) }, loc="src/sfpages/connect.pion:cd_run_node:workerAuto")
-      g.show(fn() { comma_auto() && auto_on(true) }, fn(a) { cd_auto_tiers_node(a, src, core, station, id, item, true) }, loc="src/sfpages/connect.pion:cd_run_node:workerTiers")
+      let worker_tiers = cd_auto_tiers_held(src, station, id, true)
+      g.reacts(fn() {
+        if comma_auto() && cd_auto_models_count(item()) > 0 {
+          for t in worker_tiers { t.get() |> ignore }
+        }
+      }, fn(_) { })
+      g.show(fn() { comma_auto() && auto_on(true) }, fn(a) { cd_auto_tiers_node(a, src, core, station, id, item, true, worker_tiers) }, loc="src/sfpages/connect.pion:cd_run_node:workerTiers")
       g.show(fn() { !auto_on(true) && has_worker_bind() && (!runs_none() || own()) }, fn(w) {
         sf::said_row_node(w, fn() { sf::t("web-pages.connect.workerModel") }, fn(e) {
           e.gap(.Is(4.0), loc="src/sfpages/connect.pion@stillfail") |> ignore
@@ -858,9 +871,34 @@ fn cd_visibility_node(b : view::View, core : settings::Core, station : String, i
 }
 
 ///|
+/// An automatic run's tiers, the most demanding first.
+fn cd_auto_tiers() -> Array[String] {
+  ["high", "medium", "low"]
+}
+
+///|
+/// The `pick` of tier `tier` of connect `id`'s automatic run (its Workers' where `worker`).
+fn cd_auto_tier_of(id : String, tier : String, worker : Bool) -> String {
+  (if worker { "connect-worker-tier:" } else { "connect-tier:" }) + id + ":" + tier
+}
+
+///|
+/// What each of cd_auto_tiers() runs, held as model_triple_node reads it.
+fn cd_auto_tiers_held(src : sfbase::Source, station : String, id : String, worker : Bool) -> Array[signals::Computed[Option[codec::Json]]] {
+  collections::arr_map(cd_auto_tiers(), fn(tier) { triple_pick_held(src, station, cd_auto_tier_of(id, tier, worker)) })
+}
+
+///|
+/// The room at a row's end its model's control stands in, as tall as the control before its model is read: the rows
+/// under it stay where they are as it comes.
+fn cd_control_room(e : view::View) -> Unit {
+  e.min_height(.By(fn() { Some(sf::node_sp(e, cd_control_tall)) }), loc="src/sfpages/connect.pion@stillfail") |> ignore
+}
+
+///|
 /// An automatic run's decision model, picked among those its station verified, and its three tiers' models, each the
 /// model control a connect's own is (`connect-tier:<id>:<tier>`, its Workers' `connect-worker-tier:`).
-fn cd_auto_tiers_node(b : view::View, src : sfbase::Source, core : settings::Core, station : String, id : String, item : () -> Option[core_bus::TypedConnectView], worker : Bool) -> Unit {
+fn cd_auto_tiers_node(b : view::View, src : sfbase::Source, core : settings::Core, station : String, id : String, item : () -> Option[core_bus::TypedConnectView], worker : Bool, held : Array[signals::Computed[Option[codec::Json]]]) -> Unit {
   let run = fn() { cd_auto_run_of(item(), worker) }
   let key = if worker { "workerBind" } else { "bind" }
   // (none verified now: the one it runs on said, nothing to open)
@@ -889,10 +927,11 @@ fn cd_auto_tiers_node(b : view::View, src : sfbase::Source, core : settings::Cor
     }
     sf::menu(items, from=.Node(k), along=.End)
   }, value=decision_name, loc="src/sfpages/connect.pion:cd_auto_tiers_node:decision") }, loc="src/sfpages/connect.pion:cd_auto_tiers_node:some")
-  for tier in ["high", "medium", "low"] {
+  for i, tier in cd_auto_tiers() {
     let title = match tier { "high" => "web-pages.connect.autoTier.high"; "medium" => "web-pages.connect.autoTier.medium"; _ => "web-pages.connect.autoTier.low" }
     sf::said_row_node(b, fn() { sf::t(title) }, fn(e) {
-      model_triple_node(e, src, station, (if worker { "connect-worker-tier:" } else { "connect-tier:" }) + id + ":" + tier, saved=signals::untracked(fn() { sf::t(if worker { "web-pages.connect.workerBindSaved" } else { "web-pages.connect.bindSaved" }) }))
+      cd_control_room(e)
+      model_triple_node(e, src, station, cd_auto_tier_of(id, tier, worker), held=held[i], saved=signals::untracked(fn() { sf::t(if worker { "web-pages.connect.workerBindSaved" } else { "web-pages.connect.bindSaved" }) }))
     }, loc="src/sfpages/connect.pion:cd_auto_tiers_node:tier")
   }
 }
@@ -1784,7 +1823,7 @@ fn cd_choose_dialog(core : settings::Core, here : settings::Here, station : Stri
     let out = [("new", sf::t("web-pages.connect.newSession"), sf::t("web-pages.connect.newSessionLead"))]
     // (the sessions it could go into: asked ahead by its page while 更换 shows (cd_run_node), here as it opens)
     let asked = settings::connect_candidates_asked(here, station, id)
-    for s in sfbase::connect_candidates_of((core.topic)("connectCandidates", asked).get().value).unwrap_or([].take_imm()) {
+    for s in sfbase::connect_candidates_of((core.topic)("connectCandidates", asked).get().value) {
       let named = if s.current { s.title_text + " · " + sf::t("web-pages.connect.current") } else { s.title_text }
       out.push((s.key, named, s.description))
     }

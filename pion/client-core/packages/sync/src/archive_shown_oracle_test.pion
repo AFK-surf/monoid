@@ -445,13 +445,51 @@ fn aso_show(c : AsoCmd) -> String {
   "AsoCmd::{ what: \"" + c.what + "\", st: " + c.st.to_string() + ", chat: " + c.chat.to_string() + ", n: " + c.n.to_string() + " }"
 }
 
-let ASO_CASES : Int = 50
 let ASO_STEPS : Int = 100
 
-test "archive of every chat: what each page was told is what it is made of now, after every step of random runs" {
-  prop::check_commands("archive told, every chat", prop::config(ASO_CASES, max_shrink_steps=150), fn(rng : prop::Rng) -> Array[AsoCmd] { aso_cmds(rng, ASO_STEPS) }, fn(cs) { aso_replay(false, cs) }, aso_show)
+/// The random runs of ten seeds from `first`, each on fresh state: seeds 1 to 50 are a test for each ten, so they run
+/// beside each other.
+fn aso_seeds(first : Int, mine_only : Bool) -> Unit {
+  let name = if mine_only { "archive told, one's own" } else { "archive told, every chat" }
+  prop::check_commands(name, prop::config(10, max_shrink_steps=150, first_seed=first), fn(rng : prop::Rng) -> Array[AsoCmd] { aso_cmds(rng, ASO_STEPS) }, fn(cs) { aso_replay(mine_only, cs) }, aso_show)
 }
 
-test "archive of one's own: what each page was told is what it is made of now, after every step of random runs" {
-  prop::check_commands("archive told, one's own", prop::config(ASO_CASES, max_shrink_steps=150), fn(rng : prop::Rng) -> Array[AsoCmd] { aso_cmds(rng, ASO_STEPS) }, fn(cs) { aso_replay(true, cs) }, aso_show)
+test "archive of every chat: what each page was told is what it is made of now, after every step of random runs (seeds 1..10)" {
+  aso_seeds(1, false)
+}
+
+test "archive of every chat: what each page was told is what it is made of now, after every step of random runs (seeds 11..20)" {
+  aso_seeds(11, false)
+}
+
+test "archive of every chat: what each page was told is what it is made of now, after every step of random runs (seeds 21..30)" {
+  aso_seeds(21, false)
+}
+
+test "archive of every chat: what each page was told is what it is made of now, after every step of random runs (seeds 31..40)" {
+  aso_seeds(31, false)
+}
+
+test "archive of every chat: what each page was told is what it is made of now, after every step of random runs (seeds 41..50)" {
+  aso_seeds(41, false)
+}
+
+test "archive of one's own: what each page was told is what it is made of now, after every step of random runs (seeds 1..10)" {
+  aso_seeds(1, true)
+}
+
+test "archive of one's own: what each page was told is what it is made of now, after every step of random runs (seeds 11..20)" {
+  aso_seeds(11, true)
+}
+
+test "archive of one's own: what each page was told is what it is made of now, after every step of random runs (seeds 21..30)" {
+  aso_seeds(21, true)
+}
+
+test "archive of one's own: what each page was told is what it is made of now, after every step of random runs (seeds 31..40)" {
+  aso_seeds(31, true)
+}
+
+test "archive of one's own: what each page was told is what it is made of now, after every step of random runs (seeds 41..50)" {
+  aso_seeds(41, true)
 }

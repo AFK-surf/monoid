@@ -576,8 +576,6 @@ fn MemoryHeartbeatState::on_sample(
   let fields = memory_heartbeat_fields(sample, self.window_max_rss_anon, self.window_max_phys_footprint, self.lag_over_50ms, self.lag_max_ms)
   if memory_heartbeat_is_elevated(sample, slab_delta, has_prev) {
     fields.push(("slabLiveObjects", base_codec::json_int64(sample.alloc.slab_live_objects)))
-    fields.push(("slabMappedPages", base_codec::json_int64(sample.alloc.slab_mapped_pages)))
-    fields.push(("slabAdvisedBytes", base_codec::json_int64(sample.alloc.slab_advised_bytes)))
     fields.push(("trimPendingThreads", base_codec::json_int64(sample.alloc.trim_pending_threads)))
     fields.push(("slabDeltaBytes", base_codec::json_int64(slab_delta)))
     let classes = sample_slab_classes()
@@ -614,6 +612,11 @@ fn memory_heartbeat_fields(
     ("medLiveBytes", base_codec::json_int64(sample.alloc.med_live_bytes)),
     ("largeLiveBytes", base_codec::json_int64(sample.alloc.large_live_bytes)),
     ("sqliteBytes", base_codec::json_int64(sample.sqlite_used)),
+    ("sqliteConns", base_codec::json_int64(sample.sqlite_conns)),
+    ("medCachedBytes", base_codec::json_int64(sample.alloc.med_cached_bytes)),
+    ("largeCachedBytes", base_codec::json_int64(sample.alloc.large_cached_bytes)),
+    ("slabMappedPages", base_codec::json_int64(sample.alloc.slab_mapped_pages)),
+    ("slabAdvisedBytes", base_codec::json_int64(sample.alloc.slab_advised_bytes)),
     ("cHeapUsedBytes", base_codec::json_int64(sample.c_heap.used)),
     ("cHeapArenaBytes", base_codec::json_int64(sample.c_heap.arena)),
     ("turnsActive", base_codec::json_int(sample.turns_active)),

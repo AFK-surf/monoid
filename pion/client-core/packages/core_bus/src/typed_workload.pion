@@ -1,51 +1,79 @@
-import "base_codec"
+// The `usageWorkload` view as the core makes it and the app reads it: machines' load by time, whole, no JSON of it
+// beside. Its JSON (a browser's core and app are two threads that share no object) is `#derive(Json)`'s, in the names
+// `shared/shapes/schema.ts` gives. A field a recording from before leaves out reads as its default, one it says that is
+// not here is let be, and a count that is not whole (none was ever said) refuses the view rather than reads as another.
 
-// A workload bucket carries just the measurements and labels that pages read.
-#derive(Eq)
+import "json"
+
+/// The most of a moment at once, said of one station alone: many stations' are at no one moment.
+#derive(Eq, Json)
+pub struct TypedWorkloadPeaks {
+  pub work : Int64
+  pub cpu : Option[Int64]
+  pub mem : Option[Int64]
+}
+
+#derive(Eq, Json)
 pub struct TypedWorkloadBucket {
-  pub at : Double
+  pub at : Int64
   pub label : String
+  #json(default = "")
   pub tick : String
-  pub agent : Double
-  pub job : Double
-  pub task : Double
-  pub peak : Option[Double]
-  pub cpu : Option[Double]
-  pub cpu_peak : Option[Double]
-  pub mem : Option[Double]
-  pub mem_peak : Option[Double]
+  pub agent : Int64
+  pub job : Int64
+  pub task : Int64
+  pub cpu : Option[Int64]
+  pub mem : Option[Int64]
+  pub peaks : Option[TypedWorkloadPeaks]
+  #json(default = "")
   pub st : String
 }
 
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedWorkloadStation {
+  pub id : String
+  pub name : String
+  pub online : Bool
+  pub reported : Bool
+  pub peak_text : String
+  pub cpu_text : String
+  pub cpu_warn : Bool
+  pub mem_text : String
+  pub mem_warn : Bool
+  pub cpus : Option[Int64]
+  pub mem_total_kib : Option[Int64]
+}
+
+/// A row of the chart as its head and scale say it. `top` and `cap` are finite: the core makes them so.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedWorkloadSummary {
+  pub title : String
+  pub peak_label : String
+  pub peak_value : String
+  pub avg_label : String
+  pub avg_value : String
+  pub cap_value : Option[String]
+  pub top : Double
+  pub cap : Option[Double]
+  pub top_label : String
+  pub zero_label : String
+  pub empty : Bool
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedWorkloadView {
-  pub buckets : ImmArray[TypedWorkloadBucket]
-  pub head : BusJson
-}
-
-pub fn typed_workload_from_base(j : base_codec::Json) -> TypedWorkloadView {
-  let rows = bitems(Some(j), "buckets")
-  let buckets : Array[TypedWorkloadBucket] = Array::with_capacity(rows.length())
-  for row in rows {
-    let v = Some(row)
-    buckets.push(TypedWorkloadBucket::{
-      at: bnumber(v, "at"), label: btext(v, "label"), tick: btext(v, "tick"),
-      agent: bnumber(v, "agent"), job: bnumber(v, "job"), task: bnumber(v, "task"),
-      peak: bnum_of(bfield(v, "peak")), cpu: bnum_of(bfield(v, "cpu")), cpu_peak: bnum_of(bfield(v, "cpuPeak")),
-      mem: bnum_of(bfield(v, "mem")), mem_peak: bnum_of(bfield(v, "memPeak")), st: btext(v, "st"),
-    })
-  }
-  TypedWorkloadView::{ buckets: buckets.take_imm(), head: head_of_value(j, ["buckets"]) }
-}
-
-pub fn typed_workload_same(a : TypedWorkloadView, b : TypedWorkloadView) -> Bool {
-  if a.buckets.length() != b.buckets.length() { return false }
-  for i in 0..<a.buckets.length() {
-    let x = a.buckets[i]
-    let y = b.buckets[i]
-    if x.label != y.label || x.tick != y.tick || x.st != y.st ||
-    !bdouble_eq(x.at, y.at) || !bdouble_eq(x.agent, y.agent) || !bdouble_eq(x.job, y.job) || !bdouble_eq(x.task, y.task) ||
-    !bopt_double_eq(x.peak, y.peak) || !bopt_double_eq(x.cpu, y.cpu) || !bopt_double_eq(x.cpu_peak, y.cpu_peak) ||
-    !bopt_double_eq(x.mem, y.mem) || !bopt_double_eq(x.mem_peak, y.mem_peak) { return false }
-  }
-  bus_json_equal(a.head, b.head)
+  pub title : String
+  pub station : String
+  pub station_name : String
+  pub empty : Bool
+  pub concurrent : TypedWorkloadSummary
+  pub cpu : TypedWorkloadSummary
+  pub memory : TypedWorkloadSummary
+  pub series : Rows[String]
+  pub buckets : Rows[TypedWorkloadBucket]
+  pub stations : Rows[TypedWorkloadStation]
+  pub notes : Rows[String]
 }

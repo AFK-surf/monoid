@@ -190,8 +190,22 @@ if [ "$is_win" = 1 ]; then
   </trustInfo>
 </assembly>
 MANIFEST
-  printf '1 24 "asinvoker.manifest"\n' > "$work/updater.rc"
-  (cd "$work" && "$zig_exe" rc -fo updater.res updater.rc)
+  # The same bytes as `zig rc`'s for `1 24 "asinvoker.manifest"`. Zig compiles its rc from source for the machine's own
+  # CPU (a minute on one thread), so a cache from another machine does not have it.
+  le32() {
+    local n b
+    for n in "$@"; do
+      for b in 0 8 16 24; do printf "\\x$(printf %02x $((n >> b & 255)))"; done
+    done
+  }
+  size=$(($(wc -c < "$work/asinvoker.manifest")))
+  {
+    # the empty entry a .res begins with, then type 24 (RT_MANIFEST), name 1, language 0x409, as RESOURCEHEADER has them
+    le32 0 32 0xffff 0xffff 0 0 0 0
+    le32 "$size" 32 0x18ffff 0x1ffff 0 0x4090030 0 0
+    cat "$work/asinvoker.manifest"
+    head -c $((-size & 3)) /dev/zero
+  } > "$work/updater.res"
   objs+=("$work/updater.res")
 fi
 

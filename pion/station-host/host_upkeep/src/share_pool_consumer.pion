@@ -96,7 +96,7 @@ fn pool_same_workspace_set(a : Array[String], b : Array[String]) -> Bool {
 
 // Whether an incoming pool copy matches the existing one closely enough to preserve `share.poolLocal`
 // (sessions/config.ts `samePoolCopy`).
-fn pool_same_copy(before : base_codec::Json, after : base_codec::Json) -> Bool {
+pub fn pool_same_copy(before : base_codec::Json, after : base_codec::Json) -> Bool {
   let prev = jget(before, "share")
   let next = jget(after, "share")
   if !jtrue(prev, "borrowed") || jstr(prev, "origin") != "pool" { return false }

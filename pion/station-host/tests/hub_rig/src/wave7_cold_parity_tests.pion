@@ -115,7 +115,7 @@ fn suite_wave7_cold_hub_policy(w : World) -> Unit {
   )
   let cad_due = host_upkeep::ArchiveCadence::new(0L)
   let r_due = cad_due.run_archive_upkeep_if_due(
-    w, t, db, root, near_expiry, ttl, owner,
+    w, t, db, root, near_expiry, Some(ttl), owner,
     pack_fn=Some(fn(_ws : String) -> Result[Unit, String] { Err("busy: cannot retire the workspace") }),
   )
   rig_assert(r_due.is_ok(), "run_archive_upkeep_if_due ok on near-expiry busy workspace")

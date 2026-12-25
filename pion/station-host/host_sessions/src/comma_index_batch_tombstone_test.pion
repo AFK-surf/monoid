@@ -132,12 +132,12 @@ test "comma-index-batch-tombstone: a build of one station reads no row of the st
   }
   let s = match x.cache.tasks.scopes.get(INDEX_TASK_SCOPE) { Some(v) => v; None => panic("the Task scope kept") }
   debug_assert(s.order.length() == s.rowids.length(), "rowids beside the keys")
-  match (s.row_stations, s.pos) {
-    (Some(rs), Some(p)) => {
-      debug_assert(rs.length() == s.order.length() && p.length() == s.order.length(), "stations and places beside the keys")
-      for i in 0..<s.order.length() { debug_assert(p.get(s.order[i]) == Some(i), "each key's place") }
+  match s.row_stations {
+    Some(rs) => {
+      debug_assert(rs.length() == s.order.length(), "stations beside the keys")
+      for i in 0..<s.order.length() { debug_assert(s.place(s.order[i]) == i, "each key's place") }
     }
-    _ => debug_assert(false, "the Task scope keeps its rows' stations")
+    None => debug_assert(false, "the Task scope keeps its rows' stations")
   }
   // The batch reads by rowid, before and after ANALYZE.
   let plan = bt_plan(x.db)
@@ -262,12 +262,12 @@ test "comma-index-batch-tombstone: a scope out of step with the file fails the b
     wc_seed(x, [], seed)
     let _ = bt_build(x, w_rows, Some(gone), [])
     let s = match x.cache.tasks.scopes.get(INDEX_TASK_SCOPE) { Some(v) => v; None => panic("kept") }
-    let i = match s.row_stations { Some(rs) => { let mut at = -1; for k in 0..<rs.length() { if at < 0 && rs[k] == Some("st-R") && k > 10 { at = k } }; at }; None => -1 }
+    let i = match s.row_stations { Some(rs) => { let mut at = -1; for k in 0..<rs.length() { if at < 0 && rs[k] == x.cache.tasks.names.number("st-R") && k > 10 { at = k } }; at }; None => -1 }
     debug_assert(i > 0, "a row of st-R kept")
     match how {
       0 => s.rowids[i] = 999999L
       1 => { let t = s.rowids[i]; s.rowids[i] = s.rowids[i + 2]; s.rowids[i + 2] = t }
-      _ => s.order[i] = s.order[i] + "00"
+      _ => s.order[i] = s.order[i + 2]
     }
     let (got, c) = bt_run(x, w_rows, Some(gone), [])
     debug_assert(got == lost, "out of step " + how.to_string() + ": " + wc_said(c))

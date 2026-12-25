@@ -2,6 +2,7 @@
 // 1:1 with `client/core-ts/src/views/usage-summary.ts`.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "protocol"
 import "views"
@@ -118,7 +119,7 @@ pub fn usage_summary(
   title : String,
   lang : String = "zh",
   brand : String = "still.fail",
-) -> Option[base_codec::Json] {
+) -> Option[core_bus::TypedUsageSummary] {
   let today = usage_local_day(now_ms, offset_min)
   let by_day : Map[String, Double] = Map::new()
   let by_station : Array[(String, Double)] = []
@@ -290,26 +291,11 @@ pub fn usage_summary(
     }
   }
   let figures = [
-    base_codec::json_obj([
-      ("label", base_codec::json_str(if incomplete_tokens > 0 || missing > 0 { i18n::tr(lang, "core-views.usage.summary.counted") } else { i18n::tr(lang, "core-views.usage.summary.lifetime") })),
-      ("value", base_codec::json_str(usage_count_in(lang, total))),
-    ]),
-    base_codec::json_obj([
-      ("label", base_codec::json_str(i18n::tr(lang, "core-views.usage.summary.archived"))),
-      ("value", base_codec::json_str(if archived_unknown { "—" } else { usage_count_in(lang, archived) })),
-    ]),
-    base_codec::json_obj([
-      ("label", base_codec::json_str(i18n::tr(lang, "core-views.usage.summary.remote"))),
-      ("value", base_codec::json_str(if remote_unknown { "—" } else { usage_count_in(lang, remote) })),
-    ]),
-    base_codec::json_obj([
-      ("label", base_codec::json_str(i18n::tr(lang, "core-views.usage.summary.picked"))),
-      ("value", base_codec::json_str(if incomplete_cards || missing > 0 { "—" } else { share_text(picked, cards) })),
-    ]),
-    base_codec::json_obj([
-      ("label", base_codec::json_str(i18n::tr(lang, "core-views.usage.summary.stations"))),
-      ("value", base_codec::json_str(by_station.length().to_string())),
-    ]),
+    core_bus::TypedUsageFigure::{ label: if incomplete_tokens > 0 || missing > 0 { i18n::tr(lang, "core-views.usage.summary.counted") } else { i18n::tr(lang, "core-views.usage.summary.lifetime") }, value: usage_count_in(lang, total) },
+    core_bus::TypedUsageFigure::{ label: i18n::tr(lang, "core-views.usage.summary.archived"), value: if archived_unknown { "—" } else { usage_count_in(lang, archived) } },
+    core_bus::TypedUsageFigure::{ label: i18n::tr(lang, "core-views.usage.summary.remote"), value: if remote_unknown { "—" } else { usage_count_in(lang, remote) } },
+    core_bus::TypedUsageFigure::{ label: i18n::tr(lang, "core-views.usage.summary.picked"), value: if incomplete_cards || missing > 0 { "—" } else { share_text(picked, cards) } },
+    core_bus::TypedUsageFigure::{ label: i18n::tr(lang, "core-views.usage.summary.stations"), value: by_station.length().to_string() },
   ]
 
   let start_epoch_days = us_day_to_epoch_days(today) - us_weekday(today).to_int64() - ((USAGE_SUMMARY_WEEKS - 1) * US_WEEK_DAYS).to_int64()
@@ -332,7 +318,7 @@ pub fn usage_summary(
   }
   let unknown = missing > 0 || incomplete_tokens > 0
   let unknown_days : Array[Bool] = []
-  let cells : Array[base_codec::Json] = []
+  let cells : Array[Int] = []
   for i in 0..<total_days {
     let ds = day_strs[i]
     let after_today = protocol::compare_utf16(ds, today) > 0
@@ -343,7 +329,7 @@ pub fn usage_summary(
     } else {
       usage_level(values[i], most)
     }
-    cells.push(base_codec::json_int(cell))
+    cells.push(cell)
   }
   let weeks : Array[Double] = []
   let running : Array[Double] = []
@@ -377,48 +363,32 @@ pub fn usage_summary(
   let top = if running.length() > 0 { running[running.length() - 1] } else { 0.0 }
 
   let month_names = i18n::tr(lang, "core-views.usage.summary.months").split(",")
-  let months : Array[base_codec::Json] = []
+  let months : Array[core_bus::TypedUsageMonth] = []
   for w in 0..<USAGE_SUMMARY_WEEKS {
     let ds = day_strs[w * US_WEEK_DAYS]
     let dom = us_parse_int(ds, 8, 2)
     if dom <= 7 {
       let mi = us_parse_int(ds, 5, 2) - 1
       let ml = if mi >= 0 && mi < month_names.length() { month_names[mi] } else { "" }
-      months.push(base_codec::json_obj([
-        ("week", base_codec::json_int(w)),
-        ("label", base_codec::json_str(ml)),
-      ]))
+      months.push(core_bus::TypedUsageMonth::{ week: w, label: ml })
     }
   }
 
-  let no_tokens_label = i18n::tr(lang, "core-views.usage.summary.no_tokens")
-  let tokens_text = fn(n : Double) -> String {
-    if n > 0.0 {
-      i18n::tr(lang, "core-views.usage.summary.tokens", [("n", usage_count_in(lang, n))])
-    } else {
-      no_tokens_label
-    }
-  }
-  let unknown_label = i18n::tr(lang, "core-views.usage.summary.unknown")
-  let tips : Array[base_codec::Json] = []
+  let amount = fn(n : Double, unknown : Bool) -> String { if n > 0.0 { usage_count_in(lang, n) } else if unknown { "?" } else { "" } }
+  let tips : Array[String] = []
+  let dates : Array[core_bus::TypedUsageDates] = []
   for i in 0..<total_days {
     let ds = day_strs[i]
-    if protocol::compare_utf16(ds, today) > 0 {
-      tips.push(base_codec::json_str(""))
-    } else {
-      let tk = if unknown_days[i] && values[i] == 0.0 { unknown_label } else { tokens_text(values[i]) }
-      tips.push(base_codec::json_str(i18n::tr(lang, "core-views.usage.summary.day_tip", [("date", us_month_day_of(ds, lang)), ("tokens", tk)])))
-    }
+    if protocol::compare_utf16(ds, today) > 0 { break }
+    tips.push(amount(values[i], unknown_days[i]))
+    let (month, day) = usage_day_month_day(ds)
+    if i == 0 || day == 1 { dates.push(core_bus::TypedUsageDates::{ at: i, day, date: views::format_month(month, lang) }) }
   }
-  let week_tips : Array[base_codec::Json] = []
-  let running_tips : Array[base_codec::Json] = []
+  let week_tips : Array[String] = []
+  let running_tips : Array[String] = []
   for w in 0..<USAGE_SUMMARY_WEEKS {
-    let tk = if week_has_unk[w] && weeks[w] == 0.0 { unknown_label } else { tokens_text(weeks[w]) }
-    week_tips.push(base_codec::json_str(i18n::tr(lang, "core-views.usage.summary.week_tip", [("date", us_month_day_of(day_strs[w * US_WEEK_DAYS], lang)), ("tokens", tk)])))
-    let last_ds = day_strs[w * US_WEEK_DAYS + US_WEEK_DAYS - 1]
-    let shown_ds = if protocol::compare_utf16(last_ds, today) > 0 { today } else { last_ds }
-    let rtk = if running_has_unk[w] && running[w] == 0.0 { unknown_label } else { tokens_text(running[w]) }
-    running_tips.push(base_codec::json_str(i18n::tr(lang, "core-views.usage.summary.running_tip", [("date", us_month_day_of(shown_ds, lang)), ("tokens", rtk)])))
+    week_tips.push(amount(weeks[w], week_has_unk[w]))
+    running_tips.push(amount(running[w], running_has_unk[w]))
   }
 
   for i in 1..<by_station.length() {
@@ -454,98 +424,57 @@ pub fn usage_summary(
     partial_parts.push(i18n::tr(lang, "core-views.usage.summary.decisions_unavailable"))
   }
   let partial_joined = partial_parts.join(" ")
-  let partial_json = if partial_joined != "" {
-    base_codec::json_str(partial_joined)
-  } else if incomplete > 0 {
-    base_codec::json_str(i18n::tr(lang, "core-views.usage.summary.incomplete"))
-  } else {
-    base_codec::Json::Null
+  let texts = fn(xs : Array[String]) -> core_bus::Rows[String] { core_bus::Rows::of(xs) }
+  let heights = fn(xs : Array[Double], most : Double) -> core_bus::Rows[Int] {
+    let out : Array[Int] = []
+    for x in xs { out.push(us_height(x, most)) }
+    core_bus::Rows::of(out)
   }
-
-  let weekdays_j : Array[base_codec::Json] = []
-  for wd in i18n::tr(lang, "core-views.usage.summary.weekdays").split(",") {
-    weekdays_j.push(base_codec::json_str(wd))
-  }
-  let weekly_j : Array[base_codec::Json] = []
-  for wv in weeks {
-    weekly_j.push(base_codec::json_int(us_height(wv, tallest)))
-  }
-  let cumulative_j : Array[base_codec::Json] = []
-  for rv in running {
-    cumulative_j.push(base_codec::json_int(us_height(rv, top)))
-  }
-  let captions_j : Array[base_codec::Json] = if any_year {
-    [
-      base_codec::json_str(""),
-      base_codec::json_str(i18n::tr(lang, "core-views.usage.summary.weekly_caption", [("n", usage_count_in(lang, tallest))])),
-      base_codec::json_str(i18n::tr(lang, "core-views.usage.summary.cumulative_caption", [("n", usage_count_in(lang, top))])),
-    ]
+  let captions = if any_year {
+    ["", i18n::tr(lang, "core-views.usage.summary.weekly_caption", [("n", usage_count_in(lang, tallest))]), i18n::tr(lang, "core-views.usage.summary.cumulative_caption", [("n", usage_count_in(lang, top))])]
   } else {
     let cap = if unknown { i18n::tr(lang, "core-views.usage.summary.no_year_incomplete") } else { i18n::tr(lang, "core-views.usage.summary.no_year") }
-    [base_codec::json_str(cap), base_codec::json_str(cap), base_codec::json_str(cap)]
+    [cap, cap, cap]
   }
-  let st_items : Array[base_codec::Json] = []
+  let by_stations : Array[core_bus::TypedUsageNamed] = []
   for st in by_station {
-    st_items.push(base_codec::json_obj([
-      ("name", base_codec::json_str(st.0)),
-      ("value", base_codec::json_str(i18n::tr(lang, "core-views.usage.summary.tokens", [("n", usage_count_in(lang, st.1))]) + " · " + share_text(st.1, total))),
-    ]))
+    by_stations.push(core_bus::TypedUsageNamed::{ name: st.0, value: i18n::tr(lang, "core-views.usage.summary.tokens", [("n", usage_count_in(lang, st.1))]) + " · " + share_text(st.1, total) })
   }
-
-  let out : Array[(String, base_codec::Json)] = [
-    ("title", base_codec::json_str(title)),
-    ("figures", base_codec::json_arr(figures)),
-    (
-      "activity",
-      base_codec::json_obj([
-        ("title", base_codec::json_str(i18n::tr(lang, "core-views.usage.summary.activity"))),
-        ("sub", base_codec::json_str(i18n::tr(lang, "core-views.usage.summary.year"))),
-        (
-          "views",
-          base_codec::json_arr([
-            base_codec::json_str(i18n::tr(lang, "core-views.usage.summary.view.daily")),
-            base_codec::json_str(i18n::tr(lang, "core-views.usage.summary.view.weekly")),
-            base_codec::json_str(i18n::tr(lang, "core-views.usage.summary.view.cumulative")),
-          ]),
-        ),
-        ("weekdays", base_codec::json_arr(weekdays_j)),
-        ("months", base_codec::json_arr(months)),
-        ("cells", base_codec::json_arr(cells)),
-        ("weekly", base_codec::json_arr(weekly_j)),
-        ("cumulative", base_codec::json_arr(cumulative_j)),
-        ("tips", base_codec::json_arr(tips)),
-        ("weekTips", base_codec::json_arr(week_tips)),
-        ("runningTips", base_codec::json_arr(running_tips)),
-        ("less", base_codec::json_str(i18n::tr(lang, "core-views.usage.summary.less"))),
-        ("more", base_codec::json_str(i18n::tr(lang, "core-views.usage.summary.more"))),
-        ("captions", base_codec::json_arr(captions_j)),
-      ]),
-    ),
-    (
-      "stations",
-      base_codec::json_obj([
-        ("title", base_codec::json_str(i18n::tr(lang, "core-views.usage.summary.by_station"))),
-        ("items", base_codec::json_arr(st_items)),
-      ]),
-    ),
-  ]
-  if placed.length() > 1 {
-    let pl_items : Array[base_codec::Json] = []
-    for pl in placed {
-      pl_items.push(base_codec::json_obj([
-        ("name", base_codec::json_str(us_place_name(pl.0, lang, brand))),
-        ("value", base_codec::json_str(i18n::tr(lang, "core-views.usage.summary.chats_n", [("n", ch_num_text(pl.1))]))),
-      ]))
-    }
-    out.push((
-      "places",
-      base_codec::json_obj([
-        ("title", base_codec::json_str(i18n::tr(lang, "core-views.usage.summary.places"))),
-        ("items", base_codec::json_arr(pl_items)),
-      ]),
-    ))
+  let by_places : Array[core_bus::TypedUsageNamed] = []
+  for pl in placed {
+    by_places.push(core_bus::TypedUsageNamed::{ name: us_place_name(pl.0, lang, brand), value: i18n::tr(lang, "core-views.usage.summary.chats_n", [("n", ch_num_text(pl.1))]) })
   }
-  out.push(("asOf", base_codec::json_str(i18n::tr(lang, "core-views.usage.summary.as_of", [("date", us_month_day_of(today, lang))]))))
-  out.push(("partial", partial_json))
-  Some(base_codec::json_obj(out))
+  Some(core_bus::TypedUsageSummary::{
+    title,
+    figures: core_bus::Rows::of(figures),
+    activity: Some(core_bus::TypedUsageActivity::{
+      title: i18n::tr(lang, "core-views.usage.summary.activity"),
+      sub: i18n::tr(lang, "core-views.usage.summary.year"),
+      views: texts([i18n::tr(lang, "core-views.usage.summary.view.daily"), i18n::tr(lang, "core-views.usage.summary.view.weekly"), i18n::tr(lang, "core-views.usage.summary.view.cumulative")]),
+      weekdays: texts(i18n::tr(lang, "core-views.usage.summary.weekdays").split(",")),
+      months: core_bus::Rows::of(months),
+      cells: core_bus::Rows::of(cells),
+      weekly: heights(weeks, tallest),
+      cumulative: heights(running, top),
+      tips: texts(tips),
+      week_tips: texts(week_tips),
+      running_tips: texts(running_tips),
+      dates: core_bus::Rows::of(dates),
+      said: texts([
+        i18n::tr(lang, "core-views.usage.summary.day_tip"),
+        i18n::tr(lang, "core-views.usage.summary.week_tip"),
+        i18n::tr(lang, "core-views.usage.summary.running_tip"),
+        i18n::tr(lang, "core-views.usage.summary.tokens"),
+        i18n::tr(lang, "core-views.usage.summary.no_tokens"),
+        i18n::tr(lang, "core-views.usage.summary.unknown"),
+      ]),
+      less: i18n::tr(lang, "core-views.usage.summary.less"),
+      more: i18n::tr(lang, "core-views.usage.summary.more"),
+      captions: texts(captions),
+    }),
+    stations: Some(core_bus::TypedUsageFigures::{ title: i18n::tr(lang, "core-views.usage.summary.by_station"), items: core_bus::Rows::of(by_stations) }),
+    places: if by_places.length() > 1 { Some(core_bus::TypedUsageFigures::{ title: i18n::tr(lang, "core-views.usage.summary.places"), items: core_bus::Rows::of(by_places) }) } else { None },
+    as_of: i18n::tr(lang, "core-views.usage.summary.as_of", [("date", us_month_day_of(today, lang))]),
+    partial: if partial_joined != "" { Some(partial_joined) } else if incomplete > 0 { Some(i18n::tr(lang, "core-views.usage.summary.incomplete")) } else { None },
+  })
 }

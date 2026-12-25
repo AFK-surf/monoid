@@ -79,6 +79,8 @@ fn wal_checkpoint_db(w : World, db_path : String, token : host_runtime::CancelTo
       Ok(db) => {
         let _ = db.set_no_ckpt_on_close(true)
         let _ = db.set_journal_size_limit(67108864L)
+        // (neither the pragma it looks by nor a checkpoint reads the schema its opening did)
+        db.rest()
         return Some(db)
       }
       Err(e) => {

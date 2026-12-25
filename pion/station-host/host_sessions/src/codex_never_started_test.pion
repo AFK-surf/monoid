@@ -30,7 +30,7 @@ fn cns_said(method : String, id : String) -> String {
     "thread/start" | "thread/resume" => "{\"id\":" + id + ",\"result\":{\"thread\":{\"id\":\"thr\",\"path\":\"\"}}}"
     "mcpServerStatus/list" => "{\"id\":" + id + ",\"result\":{\"data\":[{\"name\":\"stillfail\",\"runtimeStatus\":\"connected\"}],\"nextCursor\":null}}"
     "turn/start" => "{\"id\":" + id + ",\"result\":{\"turn\":{\"id\":\"t1\"}}}"
-    "turn/interrupt" | "thread/unsubscribe" => "{\"id\":" + id + ",\"result\":{}}"
+    "turn/interrupt" | "thread/unsubscribe" | "thread/loaded/list" => "{\"id\":" + id + ",\"result\":{}}"
     _ => ""
   }
 }

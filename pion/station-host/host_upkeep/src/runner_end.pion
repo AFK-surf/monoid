@@ -1,0 +1,190 @@
+import "base_codec"
+import "proc"
+import "station_drivers"
+import "station_sys"
+
+// The end of a runner its `<id>.json` does not say: one that did not get ready in time (it detached from the launcher
+// the station started, and may still be waiting for the disk), one whose file is missing or was cut short, one whose
+// socket's file is gone. Each is found by what it was started with (native/runner_proc.c), ended with its agent, and its
+// files removed only once it is over: a socket removed under a runner that lives leaves its chat refused for good.
+// Windows' runner is the very process the station started, on a named pipe: nothing here is for it.
+
+extern "C" fn hu_runner_count(dir : Ptr, id : Ptr) -> Int
+extern "C" fn hu_runner_is(pid : Int, dir : Ptr, id : Ptr) -> Int
+extern "C" fn hu_proc_start(pid : Int) -> UInt64
+extern "C" fn hu_runner_end(dir : Ptr, id : Ptr, launcher : Int, since : UInt64, wait_ms : Int) -> Int
+
+let RUNNER_END_WAIT_MS : Int = 3000
+
+// The runners this process could not see the end of (`runner_coord_key`): not started again before that, their files or
+// none.
+let RUNNERS_UNENDED : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
+
+/// Whether the end of a runner `id` of `dir` was asked and not seen yet.
+pub fn runner_unended(dir : String, id : String) -> Bool {
+  let key = runner_coord_key(dir, id)
+  RUNNERS_UNENDED.with_lock(fn(m) -> Bool { m.contains(key) })
+}
+
+/// The ids of the runners of `dir` whose end was asked and not seen yet: one may have left no file at all.
+pub fn unended_runners(dir : String) -> Array[String] {
+  let of = runner_coord_key(dir, "")
+  RUNNERS_UNENDED.with_lock(fn(m) -> Array[String] {
+    let ids : Array[String] = []
+    for key in m.keys() { if key.starts_with(of) { ids.push(key.slice(of.length(), key.length())) } }
+    ids
+  })
+}
+
+/// The ids of all runners there may be of `dir`, each once: those its files `names` are of (`runner_file_id`), and those
+/// whose end was not seen, their files or none. A downgrade and the sweep go by these.
+pub fn runner_ids(dir : String, names : Array[String]) -> Array[String] {
+  let ids : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  let add = fn(id : String) -> Unit { if !seen.contains(id) { seen.set(id, true); ids.push(id) } }
+  for name in names { match runner_file_id(name) { Some(id) => add(id); None => () } }
+  for id in unended_runners(dir) { add(id) }
+  ids
+}
+
+/// Whether no runner `id` of `dir` is left whose end was asked and not seen: one is looked at again.
+pub fn runner_end_seen(dir : String, id : String) -> Bool { !runner_unended(dir, id) || end_runner_processes(dir, id).is_ok() }
+
+/// How many processes run as the runner `id` of `dir`. None: not known.
+pub fn runner_processes(dir : String, id : String) -> Option[Int] {
+  let n = hu_runner_count(dir.as_cstr(), id.as_cstr())
+  if n < 0 { None } else { Some(n) }
+}
+
+// Ends the runners `id` of `dir`. `launcher`: those alone that the process a station started, and when that began, came to
+// (a start of this station's own): never one of the same id from before, which may be running a turn.
+fn end_runner_processes(dir : String, id : String, launcher~ : Option[(Int, UInt64)] = None) -> Result[Unit, String] {
+  let key = runner_coord_key(dir, id)
+  // (one asked before is looked at again, not waited for again: its next look comes by itself)
+  let wait = if runner_unended(dir, id) { 0 } else { RUNNER_END_WAIT_MS }
+  let (pid, since) = launcher.unwrap_or((0, 0UL))
+  let rc = hu_runner_end(dir.as_cstr(), id.as_cstr(), pid, since, wait)
+  if rc >= 0 {
+    RUNNERS_UNENDED.with_lock(fn(m) -> Unit { let _ = m.remove(key) })
+    return Ok(())
+  }
+  if rc == -3 { return Err("runner " + id + " is still connected to a station") }
+  if rc == -2 || launcher is Some(_) { RUNNERS_UNENDED.with_lock(fn(m) -> Unit { m.set(key, true) }) }
+  Err(if rc == -2 { "runner " + id + " was ended and has not exited yet" } else { "cannot tell whether runner " + id + " still runs" })
+}
+
+/// Removes what the runner `id` of `dir`, seen to be over, left.
+pub fn remove_runner_files(dir : String, id : String) -> Unit {
+  unlink_derived_short_socket_upkeep(dir, id)
+  // (`.json` last, as the runner itself removes them)
+  for ext in [".sock", ".out", ".err", ".who", ".json.tmp", ".json"] {
+    let _ = station_sys::unlink(dir + "/" + id + ext)
+  }
+}
+
+// Whether a runner `id` of `dir` left any file.
+fn runner_left_files(dir : String, id : String) -> Bool {
+  for ext in [".json", ".json.tmp", ".sock", ".out", ".err"] {
+    if station_sys::lstat_raw(dir + "/" + id + ext).is_some() { return true }
+  }
+  match derived_short_socket(dir, id) { Some((_, sock)) => station_sys::lstat_raw(sock).is_some(); None => false }
+}
+
+/// Ends the runner `id` of `dir` that `child` started and that did not get ready, with its agent, and removes its files
+/// once it is over. One of the same id from before is let be, and the files are its own. Err: not seen to be over; the
+/// files are kept and none of its id is started meanwhile.
+pub fn end_unready_runner(w : World, child : proc::Child, dir : String, id : String) -> Result[Unit, String] {
+  if station_sys::os_name() == "win32" {
+    let _ = proc::child_kill_tree(w, child)
+    return Ok(())
+  }
+  // (`child` is not waited for yet: its pid is its own, over or not)
+  let pid = proc::child_pid(child)
+  let launcher = Some((pid, hu_proc_start(pid)))
+  let ended = end_runner_processes(dir, id, launcher~)
+  // (what the runner was to be started by: a scope's systemd-run, still at it)
+  let _ = proc::child_kill_tree(w, child)
+  ended?
+  // (or it became the runner in between)
+  end_runner_processes(dir, id, launcher~)?
+  match runner_processes(dir, id) {
+    Some(0) => { remove_runner_files(dir, id); Ok(()) }
+    Some(_) => Ok(())
+    None => Err("cannot tell whether runner " + id + " still runs")
+  }
+}
+
+/// Makes sure that no runner `id` of `dir` runs where its `.json` names none (there is none, or it was cut short): one
+/// found is ended with its agent, and what it left removed. Err: one is connected to a station, or not over yet; all is
+/// kept. Asks nothing of the system where no trace of one is left. One being started now is left to its start.
+pub fn end_unnamed_runner(dir : String, id : String) -> Result[Unit, String] {
+  if station_sys::os_name() == "win32" || runner_is_starting(dir, id) || !runner_unnamed(dir, id) { return Ok(()) }
+  end_runner_processes(dir, id)?
+  remove_runner_files(dir, id)
+  Ok(())
+}
+
+/// Whether the text of a runner's `.json` was cut short (a power cut): no JSON object at all.
+pub fn runner_json_cut(text : String) -> Bool {
+  match base_codec::json_parse(text) { Ok(Obj(_)) => false; _ => true }
+}
+
+/// What stands in the way of a new runner `id` of `dir`, and that no station can reach, ended before one is started: one
+/// its `.json` does not name, or names by a pid that is another process's now (`end_unnamed_runner`), or names with its socket's file gone (`end_lost_runner`). Any other
+/// that lives is the new one's to refuse.
+pub fn runner_start_clear(dir : String, id : String) -> Result[Unit, String] {
+  if station_sys::os_name() == "win32" { return Ok(()) }
+  let text = match station_sys::read_file_strict(dir + "/" + id + ".json") {
+    Err(NotFound) => return end_unnamed_runner(dir, id)
+    Err(_) => return Ok(())
+    Ok(b) => b.to_string()
+  }
+  let doc = match base_codec::json_parse(text) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => return end_unnamed_runner(dir, id) }
+  let (pid, started_at) = match runner_identity(doc) { Some(v) => v; None => return Ok(()) }
+  let socket = match base_codec::json_get(doc, "socket") { Some(Str(p)) => p.trim(); _ => "" }
+  let lost = runner_socket_lost(dir, id, socket)
+  // (it is over, or another process has its pid now: the file names none, and the new one would take that process for it,
+  // or run beside another of its id whose end was not seen)
+  if (lost || runner_unended(dir, id)) && is_runner_process(dir, id, pid) == Some(false) { return end_unnamed_runner(dir, id) }
+  if !lost { return Ok(()) }
+  if end_lost_runner(dir, id, pid, started_at, socket) { Ok(()) } else { Err("runner socket unreachable while runner pid " + pid.to_string() + " is still alive") }
+}
+
+/// Whether a runner `id` of `dir`, which its `.json` does not name, may still run: it left files, or its end was asked and
+/// not seen. Looks at its files alone.
+pub fn runner_unnamed(dir : String, id : String) -> Bool {
+  station_sys::os_name() != "win32" && (runner_unended(dir, id) || runner_left_files(dir, id))
+}
+
+/// Whether process `pid` was started as the runner `id` of `dir`. None: not known.
+pub fn is_runner_process(dir : String, id : String, pid : Int) -> Option[Bool] {
+  match hu_runner_is(pid, dir.as_cstr(), id.as_cstr()) { 1 => Some(true); 0 => Some(false); _ => None }
+}
+
+/// Whether `socket`, one of the two places of runner `id` of `dir`, has no file (ENOENT alone, never a refusal): no
+/// station can connect to that runner any more.
+pub fn runner_socket_lost(dir : String, id : String, socket : String) -> Bool {
+  if station_sys::os_name() == "win32" { return false }
+  let own = socket == dir + "/" + id + ".sock" || (match derived_short_socket(dir, id) { Some((_, sock)) => socket == sock; None => false })
+  own && station_sys::lstat_raw_err(socket) == Err(-2)
+}
+
+// Whether process `pid`, which the `.json` of runner `id` names as started at `started_at`, is that runner: started
+// with its directory and id, and no later than it said. (It may have started well before: a runner from before said the
+// time only after its first waits for the disk.)
+fn is_named_runner(dir : String, id : String, pid : Int, started_at : Int64) -> Bool {
+  if started_at <= 0L || is_runner_process(dir, id, pid) != Some(true) { return false }
+  match station_sys::proc_start_time_ms(pid) {
+    Some(at) => at <= started_at + station_drivers::STRICT_KILL_SLACK_MS
+    None => false
+  }
+}
+
+/// Ends the named runner (`is_named_runner`) no station can reach any more, and removes its files: its socket's file is
+/// gone (`runner_socket_lost`), and no station is connected to it since before. False: not so, or not over yet; nothing
+/// is removed then. No station can connect once that file is gone, so none does meanwhile.
+pub fn end_lost_runner(dir : String, id : String, pid : Int, started_at : Int64, socket : String) -> Bool {
+  if !runner_socket_lost(dir, id, socket) || !is_named_runner(dir, id, pid, started_at) || end_runner_processes(dir, id).is_err() { return false }
+  remove_runner_files(dir, id)
+  true
+}

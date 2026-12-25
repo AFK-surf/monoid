@@ -370,7 +370,7 @@ test "comma-index-diff: the builder's connections are taken again while their fi
   })
   debug_assert(conns.reused == before + 1, "the kept one taken again")
   // 5. Idle they let go of their pages; the end closes every one.
-  conns.release_memory()
+  conns.rest()
   let mut store_db : Option[sql_db::Db] = None
   let _ = comma_with_store(Some(conns), data, fn(db : sql_db::Db) -> Result[Int, String] { store_db = Some(db); Ok(0) })
   conns.close()

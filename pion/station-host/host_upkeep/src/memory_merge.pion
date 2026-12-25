@@ -6,26 +6,66 @@ import "station_sys"
 // a version that comes after this one's written over it, one made beside it merged by the memory's program (each station
 // computing the same from the same two), skills of one name and nothing alike kept apart.
 
+// Whether a version of a file may be written here now (`writable`).
+enum Writable {
+  Refused
+  // edited here since it was looked at (or its place changed): looked at again first
+  Changed
+  // a skill this station has as a link: its record alone is kept
+  RecordAlone
+  // as its record says, and what the system said of it just before it was read (`mem_stat_text`)
+  Free(String)
+}
+
+// Why files that stand together were not written: one was edited after it was read. The exchange is tried again.
+let MEMORY_EDITED : String = "a file was edited as it was being merged: tried again"
+
+// What tells an edit of `path` with nothing read: its kind, size, time, file number and mode ("": none there).
+fn mem_stat_text(path : String) -> String { station_sys::lstat_raw(path).unwrap_or("") }
+
+// Just before the first of `batch` is written: none was edited since `writable` asked of it (asking the others takes
+// its time), or none is written, and the workspace is looked at again. It asks nothing of the memory's program, so a
+// stop cannot come between it and the writes.
+fn Memory::still(self : Memory, ws : String, batch : Array[(String, Writable)]) -> Result[Unit, String] {
+  let dir = self.home(ws)?
+  for b in batch {
+    let same = match b.1 { Writable::Changed => false; Writable::Free(was) => mem_stat_text(dir + "/" + b.0) == was; _ => true }
+    if !same { self.dirty.set(ws, true); return Err(MEMORY_EDITED) }
+  }
+  Ok(())
+}
+
 // `#write`: `rec`'s version of `path` written (deleted where it is), unless the file changed since the last look (looked
 // at again first). Whether it was.
 fn Memory::write(self : Memory, ws : String, path : String, rec : Rec, content : Option[Bytes]) -> Result[Bool, String] {
+  let can = self.writable(ws, path)?
+  if can is Writable::Changed { return Ok(false) }
+  self.still(ws, [(path, can)])?
+  self.write_as(ws, path, rec, content, can)
+}
+
+// The part of `write` that asks the memory's program, which a stop may end: files that stand only together are all asked
+// of before the first is written (`still`, then `write_as`), so a stop leaves all of them or none.
+fn Memory::writable(self : Memory, ws : String, path : String) -> Result[Writable, String] {
   let dir = self.home(ws)?
   let full = dir + "/" + path
-  let kept = match self.kept.get(ws) { Some(k) => k; None => return Ok(false) }
+  let kept = match self.kept.get(ws) { Some(k) => k; None => return Ok(Writable::Refused) }
   match kept.dir {
-    KeptDir::At(d) if d != self.at(dir) => { self.dirty.set(ws, true); return Ok(false) }
-    KeptDir::Evicted => { self.dirty.set(ws, true); return Ok(false) }
+    KeptDir::At(d) if d != self.at(dir) => { self.dirty.set(ws, true); return Ok(Writable::Changed) }
+    KeptDir::Evicted => { self.dirty.set(ws, true); return Ok(Writable::Changed) }
     _ => ()
   }
   let parts = path.split("/")
   // (a skill this station has as a link stays as it is: its record kept)
   if parts[0] == "skills" {
-    match mem_stat(dir + "/skills/" + parts[1]) { Some(st) if st.kind == "link" => { kept.files.set(path, rec); return Ok(true) }; _ => () }
+    match mem_stat(dir + "/skills/" + parts[1]) { Some(st) if st.kind == "link" => return Ok(Writable::RecordAlone); _ => () }
   }
   // (a file only its owner reads is never written over nor deleted, MEMORY.md apart)
   if path != "MEMORY.md" {
-    match mem_stat(full) { Some(st) if st.kind == "file" && private_mode(st.mode) => return Ok(false); _ => () }
+    match mem_stat(full) { Some(st) if st.kind == "file" && private_mode(st.mode) => return Ok(Writable::Refused); _ => () }
   }
+  // (before it is read: an edit meanwhile shows in one or the other)
+  let stat = mem_stat_text(full)
   let now_hash = match (self.ask_program)("hash", [("path", base_codec::json_str(full))]) {
     Ok(a) => match base_codec::json_get(a, "hash") { Some(Str(h)) => h; _ => "" }
     Err(e) => return Err(e)
@@ -36,8 +76,21 @@ fn Memory::write(self : Memory, ws : String, path : String, rec : Rec, content :
   if now_hash != was_hash && !empty_there {
     // (edited here since it was looked at: looked at again, and merged, before anything is written)
     self.dirty.set(ws, true)
-    return Ok(false)
+    return Ok(Writable::Changed)
   }
+  Ok(Writable::Free(stat))
+}
+
+fn Memory::write_as(self : Memory, ws : String, path : String, rec : Rec, content : Option[Bytes], can : Writable) -> Result[Bool, String] {
+  let kept = match self.kept.get(ws) { Some(k) => k; None => return Ok(false) }
+  match can {
+    Writable::Refused | Writable::Changed => return Ok(false)
+    Writable::RecordAlone => { kept.files.set(path, rec); return Ok(true) }
+    Writable::Free(_) => ()
+  }
+  let dir = self.home(ws)?
+  let full = dir + "/" + path
+  let parts = path.split("/")
   match content {
     None => {
       let _ = station_sys::unlink(full)
@@ -64,11 +117,26 @@ fn hex_map(given : Map[String, Bytes], hashes : Array[String]) -> base_codec::Js
   base_codec::json_obj(f)
 }
 
-// `#take`: what another station said of `ws`'s files taken here; whether anything changed.
+// What a `take` changed so far, kept whether or not it came to its end.
+struct Taken {
+  mut changed : Bool
+  mut projects : Bool
+}
+
+// `#take`: what another station said of `ws`'s files taken here; whether anything changed. One that failed part way (a
+// stop) keeps the records of the files it wrote: each stands by itself, and the rest is taken at the next exchange.
 fn Memory::take(self : Memory, ws : String, theirs : Map[String, Rec], given : Map[String, Bytes]) -> Result[Bool, String] {
-  let kept = match self.kept.get(ws) { Some(k) => k; None => return Ok(false) }
-  let mut changed = self.apart(ws, theirs, given)?
-  let mut projects = false
+  let did = Taken::{ changed: false, projects: false }
+  let end = self.take_each(ws, theirs, given, did)
+  if did.changed { self.save(ws) }
+  if did.projects { self.projects_changed.push(ws) }
+  end?
+  Ok(did.changed)
+}
+
+fn Memory::take_each(self : Memory, ws : String, theirs : Map[String, Rec], given : Map[String, Bytes], did : Taken) -> Result[Unit, String] {
+  let kept = match self.kept.get(ws) { Some(k) => k; None => return Ok(()) }
+  self.apart(ws, theirs, given, did)?
   for path in theirs.keys() {
     let rec = match theirs.get(path) { Some(r) => r; None => continue }
     let mine = kept.files.get(path)
@@ -93,21 +161,25 @@ fn Memory::take(self : Memory, ws : String, theirs : Map[String, Rec], given : M
           _ => if !self.write(ws, path, rec, content)? { continue }
         }
         if rec.at > kept.clock { kept.clock = rec.at }
-        changed = true
-        if path == MEMORY_PROJECTS { projects = true }
+        did.changed = true
+        if path == MEMORY_PROJECTS { did.projects = true }
       }
       _ => {
         let merged = match base_codec::json_get(outcome, "rec") { Some(r) => match rec_of(r) { Some(m) => m; None => continue }; None => continue }
         let content = match self.bytes_of(merged.hash, given) { Some(c) => c; None => continue }
-        if !self.write(ws, path, merged, Some(content))? { continue }
-        if merged.at > kept.clock { kept.clock = merged.at }
+        let can = self.writable(ws, path)?
+        if can is Writable::Refused || can is Writable::Changed { continue }
+        let mut aside : Option[(String, Rec, Bytes, Writable)] = None
         match base_codec::json_get(outcome, "beside") {
           Some(Obj(fs)) => {
             let b = base_codec::json_obj(fs)
             match (base_codec::json_get(b, "path"), base_codec::json_get(b, "rec")) {
               (Some(Str(bp)), Some(br)) if memory_path(bp) => match rec_of(br) {
                 Some(brec) if hash_of(kept.files.get(bp)) != Some(brec.hash) => {
-                  match self.bytes_of(brec.hash, given) { Some(lc) => { let _ = self.write(ws, bp, brec, Some(lc))? }; None => () }
+                  let lc = match self.bytes_of(brec.hash, given) { Some(lc) => lc; None => continue }
+                  let beside = self.writable(ws, bp)?
+                  if beside is Writable::Refused || beside is Writable::Changed { continue }
+                  aside = Some((bp, brec, lc, beside))
                 }
                 _ => ()
               }
@@ -116,14 +188,19 @@ fn Memory::take(self : Memory, ws : String, theirs : Map[String, Rec], given : M
           }
           _ => ()
         }
-        changed = true
-        if path == MEMORY_PROJECTS { projects = true }
+        let batch = [(path, can)]
+        match aside { Some(a) => batch.push((a.0, a.3)); None => () }
+        self.still(ws, batch)?
+        did.changed = true
+        // (the version that lost is beside it before it is written over: ended between the two, there is one copy more)
+        match aside { Some((bp, brec, lc, beside)) => { let _ = self.write_as(ws, bp, brec, Some(lc), beside)? }; None => () }
+        let _ = self.write_as(ws, path, merged, Some(content), can)?
+        if path == MEMORY_PROJECTS { did.projects = true }
+        if merged.at > kept.clock { kept.clock = merged.at }
       }
     }
   }
-  if changed { self.save(ws) }
-  if projects { self.projects_changed.push(ws) }
-  Ok(changed)
+  Ok(())
 }
 
 fn skills_of(files : Map[String, Rec]) -> Map[String, Array[(String, Rec)]] {
@@ -144,13 +221,12 @@ fn total_size(files : Array[(String, Rec)]) -> Int64 {
 }
 
 // `#apart`: skills two stations each had before the memory was shared, of one name and nothing alike, the smaller kept
-// as a skill of its own (`<name>-<station>`). Whether anything changed.
-fn Memory::apart(self : Memory, ws : String, theirs : Map[String, Rec], given : Map[String, Bytes]) -> Result[Bool, String] {
-  let kept = match self.kept.get(ws) { Some(k) => k; None => return Ok(false) }
+// as a skill of its own (`<name>-<station>`), whole or not at all.
+fn Memory::apart(self : Memory, ws : String, theirs : Map[String, Rec], given : Map[String, Bytes], did : Taken) -> Result[Unit, String] {
+  let kept = match self.kept.get(ws) { Some(k) => k; None => return Ok(()) }
   let me = self.me()
   let mine_by = skills_of(kept.files)
   let their_by = skills_of(theirs)
-  let mut changed = false
   for name in their_by.keys() {
     let their = their_by.get(name).unwrap_or([])
     let mine = match mine_by.get(name) { Some(m) => m; None => continue }
@@ -186,22 +262,34 @@ fn Memory::apart(self : Memory, ws : String, theirs : Map[String, Rec], given : 
       moved.push((to, Rec::{ hash: sha_hex(bytes), at: r.at, by: r.by, prev: [], size: bytes.length().to_int64(), mode: r.mode, origin: true }, bytes))
     }
     if lost || moved.length() == 0 { continue }
+    let batch : Array[(String, Writable)] = []
+    let can_move : Array[Option[Writable]] = []
     for m in moved {
-      let (to, r, bytes) = m
-      if hash_of(kept.files.get(to)) != Some(r.hash) && !self.write(ws, to, r, Some(bytes))? { return Ok(changed) }
+      if hash_of(kept.files.get(m.0)) == Some(m.1.hash) { can_move.push(None); continue }
+      let can = self.writable(ws, m.0)?
+      if can is Writable::Refused { return Ok(()) }
+      can_move.push(Some(can))
+      batch.push((m.0, can))
+    }
+    let can_drop : Array[Writable] = []
+    if mine_aside { for f in mine { let can = self.writable(ws, f.0)?; can_drop.push(can); batch.push((f.0, can)) } }
+    self.still(ws, batch)?
+    did.changed = true
+    for i in 0..<moved.length() {
+      let (to, r, bytes) = moved[i]
+      match can_move[i] { Some(can) => { let _ = self.write_as(ws, to, r, Some(bytes), can)? }; None => () }
     }
     if mine_aside {
-      for f in mine {
-        let (path, r) = f
-        if self.write(ws, path, Rec::{ ..r, hash: "" }, None)? { let _ = kept.files.remove(path) }
+      for i in 0..<mine.length() {
+        let (path, r) = mine[i]
+        if self.write_as(ws, path, Rec::{ ..r, hash: "" }, None, can_drop[i])? { let _ = kept.files.remove(path) }
       }
       self.copy_rest(ws, name, aside)
     } else {
       for f in their { let _ = theirs.remove(f.0) }
     }
-    changed = true
   }
-  Ok(changed)
+  Ok(())
 }
 
 // `#copyRest`: what is left of skill `name` once its shared files moved aside, copied beside them.
@@ -227,7 +315,8 @@ fn Memory::copy_rest(self : Memory, ws : String, name : String, aside : String) 
   }
 }
 
-// `#mend`: what stations of 0.1.9133 to 0.1.9168 left of skills kept apart, mended as each looks. Whether it changed.
+// `#mend`: what stations of 0.1.9133 to 0.1.9168 left of skills kept apart, mended as each looks, all of it or (failed)
+// none. Whether it changed.
 fn Memory::mend(self : Memory, ws : String) -> Result[Bool, String] {
   let kept = match self.kept.get(ws) { Some(k) => k; None => return Ok(false) }
   let skills : Array[base_codec::Json] = []
@@ -247,10 +336,9 @@ fn Memory::mend(self : Memory, ws : String) -> Result[Bool, String] {
   let answer = (self.ask_program)("asides", [("blobs", base_codec::json_str(self.blobs())), ("skills", base_codec::json_arr(skills))])?
   let asides : Array[base_codec::Json] = match base_codec::json_get(answer, "asides") { Some(Arr(xs)) => xs; _ => [] }
   if asides.length() == 0 { self.mended_clean.set(ws, sig); return Ok(false) }
-  let _ = self.mended_clean.remove(ws)
   let field = fn(j : base_codec::Json, k : String) -> String { match base_codec::json_get(j, k) { Some(Str(s)) => s; _ => "" } }
-  let mut changed = false
   let gone : Array[String] = []
+  let extras : Array[(String, Rec, Writable)] = []
   let groups : Map[String, Array[base_codec::Json]] = Map::new()
   for a in asides {
     let key = field(a, "base") + "\u{0}" + field(a, "body")
@@ -272,12 +360,22 @@ fn Memory::mend(self : Memory, ws : String) -> Result[Bool, String] {
       for p in kept.files.keys() {
         let r = match kept.files.get(p) { Some(r) => r; None => continue }
         if !p.starts_with("skills/" + extra + "/") || r.hash == "" { continue }
-        if self.write(ws, p, Rec::{ hash: "", at: self.tick(ws, r.at + 1L), by: self.me(), prev: rec_after(r, []), size: 0L, mode: r.mode, origin: false }, None)? { changed = true }
+        extras.push((p, r, self.writable(ws, p)?))
       }
       gone.push(extra)
     }
   }
   let home = self.home(ws)?
+  let batch : Array[(String, Writable)] = []
+  for x in extras { batch.push((x.0, x.2)) }
+  // (edited meanwhile: mended as it is looked at again)
+  if self.still(ws, batch) is Err(_) { return Ok(false) }
+  let _ = self.mended_clean.remove(ws)
+  let mut changed = false
+  for x in extras {
+    let (p, r, can) = x
+    if self.write_as(ws, p, Rec::{ hash: "", at: self.tick(ws, r.at + 1L), by: self.me(), prev: rec_after(r, []), size: 0L, mode: r.mode, origin: false }, None, can)? { changed = true }
+  }
   for a in asides {
     let skill = field(a, "skill")
     if gone.contains(skill) { continue }

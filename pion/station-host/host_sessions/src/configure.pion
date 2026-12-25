@@ -387,13 +387,16 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
     None => sql_db::row_val(row,"model")
   }
   let model_text = match model { Str(m) => optional(m); _ => None }
+  // (another spelling of its model is its model)
+  let remodel = !moved && (match base_codec::json_get(change,"model") {
+    Some(Str(m)) if m != "" => text_column(row,"model") == "" || !station_sessions::same_model(m,text_column(row,"model"))
+    Some(_) => text_column(row,"model") != ""
+    None => false
+  })
   let effort = match base_codec::json_get(change,"effort") {
     Some(v) => v
-    None if acp_switch || (was != runtime && runtime == "acp") => base_codec::json_null()
-    None if was != runtime => match optional(text_column(row,"effort")) {
-      Some(e) if model_efforts_for_connect(cfg, profile_checks_from_db(t), runtime, model_text, None).contains(e) => base_codec::json_str(e)
-      _ => base_codec::json_null()
-    }
+    // (another runtime runs at its own default: accounts.ts `change`)
+    None if remodel || acp_switch || was != runtime => base_codec::json_null()
     None => sql_db::row_val(row,"effort")
   }
   // Runtime changes reset a cap unless one is supplied. A model-only change keeps it.
@@ -450,6 +453,16 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
     } else {
       base_codec::json_null()
     }
+  }
+  // What changes is checked; what stays is as it was.
+  if settings_flag(prop(change,"fast")) is Num(_,_) && !base_codec::string_in(FAST_RUNTIMES,runtime) { return Err(refuse_change(refusals,open_err_coded("station.session.fastOpenAiOnly"))) }
+  if effort is Str(e) && e != "" && (base_codec::json_get(change,"effort").is_some() || (!moved && (profiles.is_some() || asked_profile != ""))) {
+    let among = if named != "" { [named] } else if profiles.is_some() || pool.length() > 0 { pool } else if pinned_now && !moved { [current] } else { [] }
+    let checks = profile_checks_from_db(t)
+    let ws = match t.first("SELECT ws FROM sessions WHERE key=?1",[k])? { Some(r) => text_column(r,"ws"); None => "" }
+    let home = failover_home_ws(None,data).unwrap_or("")
+    let allowed = efforts_here(cfg,checks,runtime,model_text,accounts_asked(cfg,checks,runtime,model_text,among,ws,home),ws,home)
+    if !allowed.contains(e) { return Err(refuse_change(refusals,open_err_coded("station.profile.efforts",args=[("runtime",runtime_title_of(runtime))],lists=[("efforts",allowed)]))) }
   }
   if moved || acp_switch {
     if moved {

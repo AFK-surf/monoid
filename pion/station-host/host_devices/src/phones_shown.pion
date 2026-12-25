@@ -4,7 +4,7 @@ import "grant_proto"
 import "host_upkeep"
 
 // The phones lent here as the members' list of devices shows them (station/src/adb/module.ts `sources.phones.shown`): each
-// phone, whose it is, and the chats of the workspace that hold it. An agent's tools read `list_phones_for_workspace_json`.
+// phone, whose it is, and the chats of the workspace that hold it, told as they change (`PhonesTold`). An agent's tools read `list_phones_for_workspace_json`.
 
 /// A phone's id in the list: the same whichever station it is lent to.
 pub fn phone_shown_id(email : String, serial : String) -> String {
@@ -19,8 +19,15 @@ pub fn phone_shown_id(email : String, serial : String) -> String {
   sb.to_string()
 }
 
-fn phone_grant_shown(store : DevicesStore, r : grant_proto::PhoneRequestRecord) -> base_codec::Json {
+// When grant `r` ends with nobody using or ending it, in seconds.
+fn phone_grant_until(r : grant_proto::PhoneRequestRecord) -> Int64 {
   let exp = r.exp.unwrap_or(0L)
+  if !(r.grant_scope is Some(Idle)) { return exp }
+  let idle = r.last_used_at.unwrap_or(0L) / 1000L + 3600L
+  if exp < idle { exp } else { idle }
+}
+
+fn phone_grant_shown(store : DevicesStore, r : grant_proto::PhoneRequestRecord) -> base_codec::Json {
   let (kind, seconds) = match r.grant_scope {
     Some(Idle) => ("idle", 3600L)
     Some(Chat) => ("chat", 0L)
@@ -28,10 +35,6 @@ fn phone_grant_shown(store : DevicesStore, r : grant_proto::PhoneRequestRecord) 
     Some(Eight) => ("fixed", 28800L)
     None => ("fixed", 0L)
   }
-  let until = if r.grant_scope is Some(Idle) {
-    let idle = r.last_used_at.unwrap_or(0L) / 1000L + 3600L
-    if exp < idle { exp } else { idle }
-  } else { exp }
   base_codec::json_obj([
     ("request", base_codec::json_str(r.id)),
     ("session", base_codec::json_str(r.session)),
@@ -40,12 +43,14 @@ fn phone_grant_shown(store : DevicesStore, r : grant_proto::PhoneRequestRecord) 
     ("by", base_codec::json_str(session_starter(store.db, r.session))),
     ("timeoutKind", base_codec::json_str(kind)),
     ("timeoutSeconds", base_codec::json_int64(seconds)),
-    ("exp", base_codec::json_int64(exp)),
-    ("until", base_codec::json_int64(until)),
+    ("exp", base_codec::json_int64(r.exp.unwrap_or(0L))),
+    ("until", base_codec::json_int64(phone_grant_until(r))),
   ])
 }
 
-fn phones_shown_json(store : DevicesStore, phones : Map[String, ActivePhone], workspace : String, words : host_upkeep::Words, now_ms : Int64) -> Result[String, String] {
+// `name` is the phone's own ("" for none): who shows the list words it (`phones_worded`). `ends`: when each grant it
+// depends on ends, of another workspace's chats too (they leave the phone not free here), in ms.
+fn phones_shown_json(store : DevicesStore, phones : Map[String, ActivePhone], workspace : String, now_ms : Int64, ends~ : Array[Int64] = []) -> Result[String, String] {
   // (as they were lent, so the list keeps its order)
   let lent : Array[ActivePhone] = []
   for k in phones.keys() {
@@ -64,13 +69,13 @@ fn phones_shown_json(store : DevicesStore, phones : Map[String, ActivePhone], wo
     }
     let grants : Array[base_codec::Json] = []
     for r in live {
+      let at = (phone_grant_until(r) + 1L) * 1000L
+      ends.push(if at > now_ms { at } else { now_ms + 1000L })
       if store.session_workspace(r.session)?.unwrap_or("") == workspace { grants.push(phone_grant_shown(store, r)) }
     }
-    let owner = if ph.owner_name != "" { ph.owner_name } else { email }
-    let device = if ph.device_name != "" { ph.device_name } else { words.tr("station.adb.defaultDevice", []) }
     out.push(base_codec::json_obj([
       ("id", base_codec::json_str(phone_shown_id(email, ph.serial))),
-      ("name", base_codec::json_str(words.tr("station.adb.deviceName", [("owner", owner), ("device", device)]))),
+      ("name", base_codec::json_str(ph.device_name)),
       ("target", base_codec::json_str(ph.serial)),
       ("ownerEmail", base_codec::json_str(email)),
       ("ownerName", base_codec::json_str(ph.owner_name)),
@@ -82,15 +87,77 @@ fn phones_shown_json(store : DevicesStore, phones : Map[String, ActivePhone], wo
   Ok(base_codec::json_stringify(base_codec::json_arr(out)))
 }
 
-/// The phones lent to `workspace` here, as its members' list shows them.
-pub fn DevicesService::phones_shown(self : DevicesService, workspace : String) -> Array[base_codec::Json] {
-  if workspace == "" { return [] }
-  let reply : Channel[String] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::ShownPhonesJson(workspace, reply)) { return [] }
-  match base_codec::json_parse(reply.recv().unwrap_or("[]")) { Ok(Arr(items)) => items; _ => [] }
+/// A list the devices actor told ("phones"), each phone called by whose it is in `words`.
+pub fn phones_worded(phones : Array[base_codec::Json], words : host_upkeep::Words) -> Array[base_codec::Json] {
+  let text = fn(p : base_codec::Json, key : String) -> String { match base_codec::json_get(p, key) { Some(Str(s)) => s; _ => "" } }
+  let out : Array[base_codec::Json] = []
+  for p in phones {
+    let fields = match p { Obj(fs) => fs.copy(); _ => continue }
+    let owner = if text(p, "ownerName") != "" { text(p, "ownerName") } else { text(p, "ownerEmail") }
+    let device = if text(p, "name") != "" { text(p, "name") } else { words.tr("station.adb.defaultDevice", []) }
+    base_codec::json_obj_set(fields, "name", base_codec::json_str(words.tr("station.adb.deviceName", [("owner", owner), ("device", device)])))
+    out.push(base_codec::json_obj(fields))
+  }
+  out
 }
 
-/// What the members are shown of the phones lent to `workspace` here is no longer so.
-fn tell_phones_changed(event_subs : Array[DeviceEventsQueue], workspace : String) -> Unit {
-  emit_device_event(event_subs, DeviceEvent::{ name: "phones", data_json: "{}", workspace: own_str(workspace), email: "", key: "phones" })
+// The lists of the phones lent here as the devices actor last told them. It works them out itself and gives them with
+// their event ("phones", the list as its data): who shows them keeps the one it was given and asks this actor nothing.
+struct PhonesTold {
+  // First of the actor's queues: an event of a grant marks it (its chat called otherwise is no row of the actor's).
+  queue : DeviceEventsQueue
+  // The list last told of each workspace with a phone lent to it.
+  lists : Map[String, String]
+  // The phones and their links as they were then, and how many rows the actor had written: a grant given, used or ended
+  // is one.
+  mut lent : String
+  mut written : Int64
+  // When one of the grants told ends if nobody uses or ends it, in ms.
+  mut ends_at : Option[Int64]
+  // How many parts heard it: one that joined since is told every list.
+  mut heard_by : Int
+}
+
+fn PhonesTold::new() -> PhonesTold {
+  PhonesTold::{ queue: DeviceEventsQueue::marking(), lists: Map::new(), lent: "", written: -1L, ends_at: None, heard_by: 0 }
+}
+
+// The phones lent, whose links are up: a phone lent, taken back, gone quiet or its link changed reads otherwise.
+fn phones_lent_now(phones : Map[String, ActivePhone]) -> String {
+  let sb = StringBuilder()
+  for k in phones.keys() {
+    match phones.get(k) {
+      Some(ph) if ph.alive.load() != 0 => sb.write_string(k + "\u{0}" + ph.offer_id.to_string() + "\u{0}" + ph.serial + "\u{0}" + ph.state.adb + "\n")
+      _ => ()
+    }
+  }
+  sb.to_string()
+}
+
+// Tells the lists that changed, after a step of the actor. One that cannot be read now is told once it can, never as empty.
+fn PhonesTold::tell(self : PhonesTold, store : DevicesStore, phones : Map[String, ActivePhone], event_subs : Array[DeviceEventsQueue], now_ms : Int64) -> Unit {
+  let mark = match self.queue.marks { Some(m) => m; None => return }
+  let lent = phones_lent_now(phones)
+  let ended = match self.ends_at { Some(at) => at <= now_ms; None => false }
+  let written = store.db.total_changes()
+  if mark.load() == 0 && lent == self.lent && written == self.written && !ended && event_subs.length() == self.heard_by { return }
+  if event_subs.length() != self.heard_by { for ws in self.lists.keys() { self.lists.set(ws, "") } }
+  self.heard_by = event_subs.length()
+  let seen : Map[String, Bool] = Map::new()
+  for ws in self.lists.keys() { seen.set(ws, true) }
+  for k in phones.keys() { match phones.get(k) { Some(ph) if ph.alive.load() != 0 && ph.workspace != "" => seen.set(ph.workspace, true); _ => () } }
+  let ends : Array[Int64] = []
+  let mut all_read = true
+  for ws in seen.keys() {
+    let list = match phones_shown_json(store, phones, ws, now_ms, ends~) { Ok(t) => t; Err(_) => { all_read = false; continue } }
+    if self.lists.get(ws) != Some(list) {
+      emit_device_event(event_subs, DeviceEvent::{ name: "phones", data_json: list, workspace: ws, email: "", key: "phones\u{0}" + ws })
+    }
+    if list == "[]" { let _ = self.lists.remove(ws) } else { self.lists.set(ws, list) }
+  }
+  mark.store(if all_read { 0 } else { 1 })
+  self.lent = lent
+  self.written = written
+  self.ends_at = None
+  for at in ends { match self.ends_at { Some(first) if first <= at => (); _ => self.ends_at = Some(at) } }
 }

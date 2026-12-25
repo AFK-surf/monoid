@@ -29,6 +29,7 @@ struct SearchHeld {
   mut gen : Int
   mut stale : Bool
   mut refresh_after : Bool
+  mut pending_while_hidden : Bool
   mut flight : Option[(Array[Bool], RequestHandle)]
 }
 
@@ -44,6 +45,7 @@ struct StationSearches {
   readers : Map[String, Int]
   local : Map[String, LocalSearch]
   ready : outbox::FrameOutbox[SearchReply]
+  mut in_view : Bool
   chat_table_gen : ChatGenCell
   session_table_gen : ChatGenCell
   moved_table_gen : ChatGenCell
@@ -115,6 +117,7 @@ fn StationSearches::new(wake : () -> Unit) -> StationSearches {
   StationSearches::{
     held: Map::new(), subchats: Map::new(), readers: Map::new(), local: Map::new(),
     ready: outbox::FrameOutbox::new(wake),
+    in_view: true,
     chat_table_gen: ChatGenCell::{ gen: 0L },
     session_table_gen: ChatGenCell::{ gen: 0L },
     moved_table_gen: ChatGenCell::{ gen: 0L },
@@ -135,6 +138,7 @@ fn StationSearches::new(wake : () -> Unit) -> StationSearches {
 fn SearchHeld::cancel(self : SearchHeld) -> Unit {
   self.asking = 0L
   self.refresh_after = false
+  self.pending_while_hidden = false
   match self.flight {
     Some((active, handle)) => {
       self.flight = None
@@ -289,7 +293,7 @@ fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : 
   let h = match self.station_searches.held.get(key) {
     Some(h) => h
     None => {
-      let h = SearchHeld::{ station: st, topic, found: None, refused: None, asking: 0L, gen: self.station_gen(st), stale: false, refresh_after: false, flight: None }
+      let h = SearchHeld::{ station: st, topic, found: None, refused: None, asking: 0L, gen: self.station_gen(st), stale: false, refresh_after: false, pending_while_hidden: false, flight: None }
       self.station_searches.held.set(key, h)
       h
     }
@@ -309,11 +313,18 @@ fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : 
     }
     None => ()
   }
+  if again && !self.station_searches.in_view {
+    h.pending_while_hidden = true
+    return
+  }
   if h.asking != 0L {
     if again {
       h.refresh_after = true
     }
     return
+  }
+  if !again {
+    h.pending_while_hidden = false
   }
   // A refresh leaves the last answer visible.
   h.refused = None
@@ -341,6 +352,12 @@ fn ClientCore::search_ask(self : ClientCore, key : String, n : Int64, again : Bo
   }
   if !self.topic_held_now(key) {
     self.station_searches.drop(key)
+    return
+  }
+  if again && !self.station_searches.in_view {
+    h.asking = 0L
+    h.refresh_after = false
+    h.pending_while_hidden = true
     return
   }
   let st = h.station
@@ -415,7 +432,11 @@ fn ClientCore::search_replies(self : ClientCore) -> Unit {
     })
     if h.refresh_after {
       h.refresh_after = false
-      self.search_shown(h.topic, true)
+      if !self.station_searches.in_view {
+        h.pending_while_hidden = true
+      } else {
+        self.search_shown(h.topic, true)
+      }
     }
   }
 }
@@ -475,10 +496,33 @@ fn ClientCore::search_matches_station(self : ClientCore, t : protocol::Topic, st
   ws.length() == 0 || ws == self.membership.station_workspace(station, fallback_ws=self.workspace)
 }
 
+fn ClientCore::search_on_view_changed(self : ClientCore, in_view : Bool) -> Unit {
+  let was = self.station_searches.in_view
+  self.station_searches.in_view = in_view
+  if !in_view || was {
+    return
+  }
+  for key in self.station_searches.held.keys() {
+    match self.station_searches.held.get(key) {
+      Some(h) if h.pending_while_hidden => {
+        h.pending_while_hidden = false
+        if h.gen == self.station_gen(h.station) && self.topic_held_now(key) && !h.stale {
+          self.search_shown(h.topic, true)
+        }
+      }
+      _ => ()
+    }
+  }
+}
+
 pub fn ClientCore::search_station_changed(self : ClientCore, station : String) -> Unit {
   for key in self.station_searches.held.keys() {
     match self.station_searches.held.get(key) {
       Some(h) if h.station == station && !h.stale && self.topic_held_now(key) => {
+        if !self.station_searches.in_view {
+          h.pending_while_hidden = true
+          continue
+        }
         h.stale = true
         let _ = self.rt.fork_quiet_named("search-stale:" + station, fn(done : (effect::Exit[Unit]) -> Unit) {
           // timer: coalesce station changes to a shown search.
@@ -487,8 +531,13 @@ pub fn ClientCore::search_station_changed(self : ClientCore, station : String) -
               effect::Exit::Succeeded(_) => {
                 h.stale = false
                 match self.station_searches.held.get(key) {
-                  Some(current) if physical_equal(current, h) && h.gen == self.station_gen(station) && self.topic_held_now(key) =>
-                  self.search_shown(h.topic, true)
+                  Some(current) if physical_equal(current, h) && h.gen == self.station_gen(station) && self.topic_held_now(key) => {
+                    if !self.station_searches.in_view {
+                      h.pending_while_hidden = true
+                    } else {
+                      self.search_shown(h.topic, true)
+                    }
+                  }
                   _ => ()
                 }
               }

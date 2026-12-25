@@ -6,7 +6,8 @@
 #include <string.h>
 #include <limits.h>
 #include <errno.h>
-enum { CONNECT = 1, MESSAGE, RR_OUT, RR_ERR, EXITED, EOF_OUT, EOF_ERR, FLUSH, DISCONNECT, TICK, FAULT, FULL };
+// LATE: a message that had arrived whole on a connection as it was let go. It is given before anything of the next one.
+enum { CONNECT = 1, MESSAGE, RR_OUT, RR_ERR, EXITED, EOF_OUT, EOF_ERR, FLUSH, DISCONNECT, TICK, FAULT, FULL, LATE };
 int vt_start(int, int);
 void vt_drop(void);
 void vt_write(const uint8_t *, int);

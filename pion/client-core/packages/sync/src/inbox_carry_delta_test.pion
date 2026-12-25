@@ -16,12 +16,14 @@ struct DeltaStation {
   held : Array[() -> Unit]
   /// Events told and not heard yet.
   told : Array[base_codec::Json]
+  /// The status everything is answered with instead (0: its link dropped).
+  mut fails : Option[Int]
   mut up : Int
   mut down : Int
 }
 
 fn DeltaStation::new(id : String, old : Bool = false, state : Option[InboxState] = None) -> DeltaStation {
-  DeltaStation::{ id, old, state, seen: [], held: [], told: [], up: 0, down: 0 }
+  DeltaStation::{ id, old, state, seen: [], held: [], told: [], fails: None, up: 0, down: 0 }
 }
 
 fn dc_state(s : Option[InboxState]) -> base_codec::Json {
@@ -92,6 +94,12 @@ fn DeltaStation::transport(self : DeltaStation) -> StationTransport {
       }
       self.seen.push((m, b))
       self.up += b.length()
+      if self.fails is Some(status) {
+        self.held.push(fn() -> Unit {
+          k(if status == 0 { effect::Exit::Failed(effect::EffectError::Custom("gone")) } else { effect::Exit::Succeeded(HttpReply::{ status, headers: [], body: "{\"error\":\"no\"}".to_bytes() }) })
+        })
+        return
+      }
       let (status, body) = self.reply(m, h, bytes_to_str(b))
       let tag = "\"" + crypto::sha256_hex(body.to_bytes()) + "\""
       let (status, body) = if m == "GET" && h.contains(("if-none-match", tag)) { (304, "") } else { (status, body) }

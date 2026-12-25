@@ -38,6 +38,15 @@ fn archive_days_from_config(cfg : base_codec::Json) -> (Double, Double) {
   (days, slack_days)
 }
 
+/// How many of each workspace's latest conversations stay in the lists however long they idled (config.ts
+/// `autoArchiveKeep`).
+fn archive_keep_from_config(cfg : base_codec::Json) -> Int {
+  match base_codec::json_get(cfg, "autoArchiveKeep") {
+    Some(Num(n, _)) if n == n && n < 2147483647.0 => if n > 0.0 { n.to_int() } else { 0 }
+    _ => 20
+  }
+}
+
 fn archiving_from_config(cfg : base_codec::Json) -> base_codec::Json {
   let (days, slack_days) = archive_days_from_config(cfg)
   // (`reviewed` always false: archiving by a model's review is gone, and apps from before require it: overview.ts
@@ -106,13 +115,6 @@ fn is_rig_station(w : World, data : String) -> Bool {
 let EXPIRE_ARCHIVED_PAGE_SIZE : Int = 64
 let EXPIRE_ARCHIVED_MAX_WAIT_MS : Int64 = 3600000L
 
-fn archived_workspace_days_from_cfg(cfg : base_codec::Json) -> Double {
-  match base_codec::json_get(cfg, "archivedWorkspaceDays") {
-    Some(Num(d, _)) => if d > 0.0 { d } else { 0.0 }
-    _ => 7.0
-  }
-}
-
 fn next_expire_archived_at(now : Int64, due : Option[Int64]) -> Int64 {
   let cap = now + EXPIRE_ARCHIVED_MAX_WAIT_MS
   match due {
@@ -142,14 +144,12 @@ fn expire_archived_workspaces(
   cursor : ExpireArchivedCursor,
   waits : WaitPool,
 ) -> Option[Int64] {
-  expire_archived_step(Some(w), db, jobs, owner, now, cursor, waits, fn() -> Double {
-    archived_workspace_days_from_cfg(base_codec::json_obj(read_config_obj(w, data)))
-  })
+  expire_archived_step(Some(w), db, jobs, owner, now, cursor, waits, fn() -> Option[Int64] { archive_policy_age(data) })
 }
 
 fn expire_archived_step(
   world : Option[World], db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner,
-  now : Int64, cursor : ExpireArchivedCursor, waits : WaitPool, days : () -> Double,
+  now : Int64, cursor : ExpireArchivedCursor, waits : WaitPool, policy : () -> Option[Int64],
 ) -> Option[Int64] {
   for key in cmft_due(db,now,cursor) {
     if !waits.has_room() { break }
@@ -170,7 +170,8 @@ fn expire_archived_step(
       _ => ()
     }
   }
-  let age = (days() * 86400000.0).to_int64()
+  // (a policy that cannot be read empties nothing)
+  let age = match policy() { Some(v) => v; None => return None }
   if age <= 0L {
     waits.archive.with_lock(fn(p) {
       p.scan = None
@@ -241,6 +242,11 @@ fn autoarchive_config(w : World, data : String) -> (Double, Double) {
   archive_days_from_config(cfg)
 }
 
+fn autoarchive_keep(w : World, data : String) -> ArchiveKeep {
+  let cfg = base_codec::json_obj(read_config_obj(w, data))
+  ArchiveKeep::{ count: archive_keep_from_config(cfg), home: home_workspace(w, data) }
+}
+
 fn autoarchive_min_positive_days(pair : (Double, Double)) -> Double {
   let (days, slack_days) = pair
   if days > 0.0 && slack_days > 0.0 {
@@ -306,6 +312,14 @@ fn autoarchive_wait_delay_ms(serving : Bool, auto_iv : Int64, auto_next_at : Int
   if auto_next_at > now_tick { auto_next_at - now_tick } else { 0L }
 }
 
+/// What a pass leaves in the lists: the `count` latest conversations of each workspace, those of none being `home`'s.
+pub struct ArchiveKeep {
+  count : Int
+  home : Option[String]
+}
+
+let KEEP_NONE : ArchiveKeep = ArchiveKeep::{ count: 0, home: None }
+
 fn autoarchive_pass_core(
   db : sql_db::Db,
   jobs : station_jobs::JobManager,
@@ -315,6 +329,7 @@ fn autoarchive_pass_core(
   on_need_prep : () -> Unit,
   slack_days~ : Double = 0.0,
   on_mem_blocked~ : (String) -> Unit = fn(_k : String) -> Unit {},
+  keep~ : ArchiveKeep = KEEP_NONE,
 ) -> Bool {
   let has_days = days > 0.0
   let has_slack = slack_days > 0.0
@@ -353,6 +368,8 @@ fn autoarchive_pass_core(
   let first_page_sql = "SELECT key, last_active_at FROM sessions WHERE archived_at IS NULL AND COALESCE(running,0)=0 AND last_active_at <= ?1 AND COALESCE(shown_at,0) <= ?1 AND NOT EXISTS (SELECT 1 FROM archive_pin_rows p WHERE p.session = sessions.key) ORDER BY last_active_at ASC, key ASC LIMIT 32"
   let next_page_sql = "SELECT key, last_active_at FROM sessions WHERE archived_at IS NULL AND COALESCE(running,0)=0 AND last_active_at <= ?1 AND COALESCE(shown_at,0) <= ?1 AND (last_active_at > ?2 OR (last_active_at = ?2 AND key > ?3)) AND NOT EXISTS (SELECT 1 FROM archive_pin_rows p WHERE p.session = sessions.key) ORDER BY last_active_at ASC, key ASC LIMIT 32"
   let seen_anchors : Map[String, Bool] = Map::new()
+  // (read once a pass, and only with something idle long enough)
+  let mut recent : Option[Map[String, Bool]] = None
   let mut archived_count = 0
   let mut more = false
   let mut has_cursor = false
@@ -373,6 +390,14 @@ fn autoarchive_pass_core(
         }
       }
       if rows.length() == 0 { break }
+      let latest = match recent {
+        Some(m) => m
+        None => match readops_chats::recent_conversations(db, keep.home, keep.count) {
+          Ok(m) => { recent = Some(m); m }
+          // (not known which are the latest: none is archived)
+          Err(_) => break
+        }
+      }
       for r in rows {
         let key = text_column(r, "key")
         let row_at = match sql_db::row_val(r, "last_active_at") { Num(v, _) => v.to_int64(); _ => cursor_at }
@@ -383,6 +408,7 @@ fn autoarchive_pass_core(
         let anchor = match station_store::conversation_of(db, key) { Ok(a) => a; Err(_) => continue }
         if seen_anchors.contains(anchor) { continue }
         seen_anchors.set(anchor, true)
+        if latest.contains(anchor) { continue }
         let members = match station_store::members_of(db, anchor) { Ok(ms) => ms; Err(_) => continue }
         if members.length() == 0 { continue }
         let mut all_ok = true

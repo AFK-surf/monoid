@@ -9,7 +9,8 @@ import "utf16"
 // (settings-scheduling-explain-old), turned off after a trial (settings-scheduling-off), or so by a station from before
 // one turned off said the default (settings-scheduling-off-old), changed by another as this one is turned off
 // (settings-scheduling-changed: refused, then in shadow), with stations whose agents can be told to change it
-// (settings-scheduling-ask), in force as a member who manages nothing reads it (settings-scheduling-member). Its first
+// (settings-scheduling-ask), in force as a member who manages nothing reads it (settings-scheduling-member) or as an
+// owner whose station takes no change from them (settings-scheduling-managed). Its first
 // rule takes new chats from the connect 星火助手 (k1) and places them on Claude 主账号 (cc), the fixture's own. Made-up
 // stations and accounts.
 
@@ -108,6 +109,7 @@ fn fx_scheduling_call(name : String, params : codec::Json) -> Option[Result[code
       "off" => fx_sched_json("{\"supported\":true,\"station\":\"" + at + "\",\"epoch\":9,\"policyHash\":\"" + FX_SCHED_HASH + "\",\"policy\":" + FX_SCHED_POLICY_ENFORCE.replace("\"mode\":\"enforce\"", "\"mode\":\"off\"") + ",\"defaultPolicy\":" + FX_SCHED_POLICY_DEFAULT + ",\"shadowStats\":" + FX_SCHED_STATS + "}")
       "off-old" => fx_sched_json("{\"supported\":true,\"station\":\"" + at + "\",\"epoch\":9,\"policyHash\":\"" + FX_SCHED_HASH + "\",\"policy\":" + FX_SCHED_POLICY_ENFORCE.replace("\"mode\":\"enforce\"", "\"mode\":\"off\"") + ",\"shadowStats\":" + FX_SCHED_STATS + "}")
       "enforce" | "changed" | "member" => fx_sched_json("{\"supported\":true,\"station\":\"" + at + "\",\"epoch\":8,\"policyHash\":\"" + FX_SCHED_HASH + "\",\"policy\":" + fx_sched_policy("enforce") + ",\"shadowStats\":{\"evaluated\":0,\"diverged\":0,\"lastDivergences\":[]}}")
+      "managed" => fx_sched_json("{\"supported\":true,\"station\":\"" + at + "\",\"epoch\":8,\"policyHash\":\"" + FX_SCHED_HASH + "\",\"policy\":" + fx_sched_policy("enforce") + ",\"canEdit\":false,\"shadowStats\":{\"evaluated\":0,\"diverged\":0,\"lastDivergences\":[]}}")
       _ => fx_sched_json("{\"supported\":true,\"station\":\"" + at + "\",\"epoch\":7,\"policyHash\":\"" + FX_SCHED_HASH + "\",\"policy\":" + fx_sched_policy("shadow") + ",\"shadowStats\":" + FX_SCHED_STATS + "}")
     }))
     "scheduling.explain" => {

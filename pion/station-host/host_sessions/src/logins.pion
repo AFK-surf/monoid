@@ -249,7 +249,7 @@ fn Logins::on_sys(self : Logins, event : Int64, bytes : Bytes) -> Bool {
     let _ = p.child.close()
     let _ = station_sys::unlink(p.opened)
     // (one cancelled or out of time ended already, as it was told so)
-    if run.active() { match self.manager.finish_exit(id,p.code,p.signal,(self.now_fn)()) { Some(v) => self.ended(v); None => () } }
+    if run.active() { match self.manager.finish_exit(id,p.code,p.signal,(self.now_fn)(),fn(code : String) -> String { login_i18n(self.data,"station.machineLogin.exited",[("code",code)]) }) { Some(v) => self.ended(v); None => () } }
     p.hold.release()
     let _ = self.procs.remove(id)
   }
@@ -281,7 +281,7 @@ fn Logins::tick(self : Logins, now : Int64) -> Unit {
     let run = match self.manager.get_run(id) { Some(r) => r; None => continue }
     if run.active() && now >= run.expires_at {
       let _ = p.child.kill(station_sys::SIG_KILL,true)
-      match self.manager.finish_timeout(id,now) { Some(v) => self.ended(v); None => () }
+      match self.manager.finish_timeout(id,login_i18n(self.data,"station.machineLogin.timedOut",[]),now) { Some(v) => self.ended(v); None => () }
       continue
     }
     if run.active() && p.stall_at >= 0L && now >= p.stall_at {

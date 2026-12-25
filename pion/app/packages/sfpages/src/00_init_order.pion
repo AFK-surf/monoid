@@ -745,8 +745,6 @@ let lane_count_look : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w
 // origin: changelog.mbt:13:1:48:48
 let monoid_hint_gone : signals::Signal[Bool] = signals::signal(false)
 
-let monoid_mixed_gone : signals::Signal[Bool] = signals::signal(false)
-
 // origin: changelog_node.mbt:17:1:28:28
 let changelog_page : Int = 30
 
@@ -3630,6 +3628,10 @@ let fp_v8_adv_summary : ui::TextStyle = ui::text_style(size=.Meta, color=.Subtle
 // origin: history_steps_node.mbt:30:1:32:32
 let steps_foot_room : Double = 40.0
 
+/// Told by what the history's list holds as it begins to open or shut, how much taller (or shorter) it still makes the
+/// list, and whether it is still on its way.
+let steps_unfolds_lent : view::Lent[(Double, () -> Bool) -> Unit] = view::Lent::new()
+
 // origin: history_steps_node.mbt:465:1:30:30
 let steps_hour_ms : Double = 3_600_000.0
 
@@ -5757,6 +5759,9 @@ let triple_drop_runtime : Int = 5
 // origin: model_triple.mbt:3340:1:31:31
 let triple_drop_speed : Int = 6
 
+/// How tall a model's control is (triple_style's h=S7).
+let cd_control_tall : Double = 28.0
+
 // origin: model_triple.mbt:3347:1:32:32
 fn triple_style() -> ui::Style {
   style_kept("triple_style", fn() { ui::css("row h=S7 px=S2_5 gap=S1_5 align=ACenter hovered{bg=Hover}").then(ui::style(radius=sf::capsule_control_radius())) })
@@ -6579,6 +6584,10 @@ let restart_card_more : ui::TextStyle = ui::text_style(size=.Caption, color=.Mut
 // origin: news_node.mbt:556:1:37:37
 fn restart_card_foot() -> ui::Style {
   css_kept("row w=Full gap=S1_5 align=ACenter")
+}
+
+fn monoid_card_foot() -> ui::Style {
+  css_kept("row w=Full pt=S1_5 gap=S3 align=ACenter")
 }
 
 // A chat cut off's card's acts in Comma's look: in from the card's corner as far as makes their corners its own less that.
@@ -18400,6 +18409,8 @@ pub let finder_late_fall : Double = 6.0
 // origin: switcher.mbt:105:1:23:23
 let finder : Finder = Finder::{
   tab_counts: finder_tab_counts(),
+  tab_rooms: finder_tab_counts(),
+  tab_shown: signals::signal("", same=fn(a, b) { a == b }),
   tab_counts_scope: finder_default_count_scope(),
   recent_local: signals::signal(collections::ordered_map_new(), same=fn(_, _) { false }),
   focus_field: fn() { },
@@ -18432,6 +18443,7 @@ let finder : Finder = Finder::{
   late_generation: 0,
   flush_batch: fn() { },
   enter_ready: fn() { true },
+  asked_at: Option::None,
   open_gen: signals::signal(0),
   pending_reset: Option::None,
   pointer_lock: false,

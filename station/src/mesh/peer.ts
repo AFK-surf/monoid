@@ -460,6 +460,13 @@ export function peerCall(
     }
     return ask;
   };
+  /// `there`, asked after a request failed on `conn` or its next process dialed here: one asked before that says it is not
+  /// there, but its "there" may be from before the other end closed, so it is asked again once that one answered
+  /// (peer_pool.pion `check_older`).
+  const thereNow = async (conn: Connection): Promise<boolean> => {
+    const older = asking.get(conn);
+    return (older === undefined || (await older)) && there(conn);
+  };
   /// Connections found gone: what waited on them fails with PeerGone.
   const found = new WeakSet<Connection>();
   const drop = (target: string, conn: Connection) => {
@@ -552,14 +559,14 @@ export function peerCall(
   };
   /// After a request failed on `conn`: whether its other end's process closed it stopping. Its close may be told a moment
   /// after the stream failed (a front's connection hears it from the front): a connection not closed yet is asked
-  /// whether its other end is there (`there`, at once for one that is), and one that is not is waited for to close, at
+  /// whether its other end is there (`thereNow`, at once for one that is), and one that is not is waited for to close, at
   /// most `heardMs` more: a connection whose other end is stuck, never answering nor closing, held the request (and
   /// what waited on it, a borrowed account's turn) forever (FB-34); it is let go instead (`letGo`).
   const stoppedThere = async (conn: Connection): Promise<boolean> => {
     if (closedStopping(conn)) return true;
     if (conn.closeReason === undefined) return false;
     if (!conn.isClosed()) {
-      if (await there(conn)) return false;
+      if (await thereNow(conn)) return false;
       // timer: a deadline (a close told a moment after the connection was found not there)
       if (!conn.isClosed()) await within(heardMs, conn.closed(), "not closed").catch(() => {});
       return closedStopping(conn);
@@ -570,7 +577,7 @@ export function peerCall(
   /// After a request failed on `conn`: closed, or its peer not heard, it goes (the next request dials again).
   const letGo = async (target: string, conn: Connection) => {
     if (connections.get(target) !== conn) return;
-    const heard = !conn.isClosed() && conn.answers !== undefined && (await there(conn));
+    const heard = !conn.isClosed() && conn.answers !== undefined && (await thereNow(conn));
     if (heard || connections.get(target) !== conn) return;
     connections.delete(target);
     conn.close(0, "not answering");
@@ -801,7 +808,7 @@ export function peerCall(
       // (its bytes not taken for IDLE_MS, its other end not there: gone, as `watch` finds a request's connection not
       // answering, never waited on to close below: a station killed closes only as QUIC gives the connection up, and a
       // move's pack, its station killed as it went, held the turn till that station came back, drill 3a 2026-11-16)
-      if (failed !== null && (error as Error)?.message === STALLED && !failed.isClosed() && !(await there(failed))) {
+      if (failed !== null && (error as Error)?.message === STALLED && !failed.isClosed() && !(await thereNow(failed))) {
         drop(target, failed);
         throw mark(new PeerGone());
       }
@@ -835,7 +842,7 @@ export function peerCall(
     });
     const kept = connections.get(target);
     if (kept === undefined || kept === conn || kept.isClosed()) return;
-    void there(kept).then((yes) => { if (!yes) drop(target, kept); });
+    void thereNow(kept).then((yes) => { if (!yes) drop(target, kept); });
   };
   /// The round trip of each connection kept to another station, its chosen path's: what queues at this machine's uplink
   /// shows on every one (replica/pace.ts gives way by it).

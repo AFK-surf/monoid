@@ -522,7 +522,8 @@ test("2-station: move.tool real outcome & plan validation + PUT /connects/:id cr
     writeFileSync(join(s.data, "mesh", "cloud.json"), JSON.stringify({ workspace: "w1", workspace_name: "Home", name: s === a ? "alpha" : "beta", station: s.id, origin: p.origin, relay_url: "", relay_urls: [], peers: [], grant_keys: grantKeys, revocations: [], joined: [] }));
   }
   const stA = await launch(a.data, a.app, { PATH: binOf("r-reply"), FAKE_OUT: fresh("out-a"), FAKE_STATION: "alpha", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
-  const stB = await launch(b.data, b.app, { PATH: binOf("r-reply"), FAKE_OUT: fresh("out-b"), FAKE_STATION: "beta", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  const betaOut = fresh("out-b");
+  let stB = await launch(b.data, b.app, { PATH: binOf("r-reply"), FAKE_OUT: betaOut, FAKE_STATION: "beta", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const ep = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   try {
@@ -532,7 +533,7 @@ test("2-station: move.tool real outcome & plan validation + PUT /connects/:id cr
     await given("beta online", () => readJson(join(b.data, "run", "presence.json"))?.online === true, stB.err);
     p.push();
     const connA = (await openAdminConn(ep, a.id, `127.0.0.1:${portA}`, signMemberJwt("w1", ep.id(), "owner"))).conn;
-    const connB = (await openAdminConn(ep, b.id, `127.0.0.1:${portB}`, signMemberJwt("w1", ep.id(), "owner"))).conn;
+    let connB = (await openAdminConn(ep, b.id, `127.0.0.1:${portB}`, signMemberJwt("w1", ep.id(), "owner"))).conn;
     const created = await ask(connA, "POST", "/sessions", { runtime: "claude", profile: "p", title: "caller" });
     assert.equal(created.status, 200, created.text);
     const betaChat = await ask(connB, "POST", "/sessions", { runtime: "claude", profile: "p", title: "beta-chat" });
@@ -745,6 +746,23 @@ test("2-station: move.tool real outcome & plan validation + PUT /connects/:id cr
       dbA.close();
       assert.equal(jobRunningOn(a.data, betaKey, "watch-job"), true, "alpha must keep watch-job running");
     }
+    // Source restart after move: source vault_grants remain revoked, yet back(vault, withNeeds=false) is still refused.
+    {
+      const dbB = new DatabaseSync(join(b.data, "stillfail.db"), { timeout: 5000 });
+      assert.equal(dbB.prepare("SELECT id FROM vault_grants WHERE session=?").get(betaKey), undefined, "beta must revoke source vault_grants after move");
+      dbB.close();
+    }
+    await stB.stop();
+    stB = await launch(b.data, b.app, { PATH: binOf("r-reply"), FAKE_OUT: betaOut, FAKE_STATION: "beta", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+    portB = await given("beta mesh after restart", () => stB.meshPort(), stB.err);
+    await given("beta online after restart", () => readJson(join(b.data, "run", "presence.json"))?.online === true, stB.err);
+    p.push();
+    connB = (await openAdminConn(ep, b.id, `127.0.0.1:${portB}`, signMemberJwt("w1", ep.id(), "owner"))).conn;
+    const backVaultNoNeedsAfterRestart = await mcpTool(stA.door, tok, "station_move", { action: "back", station: "beta", to: "alpha", module: "vault", item: vaultId, withNeeds: false });
+    assert.equal(backVaultNoNeedsAfterRestart.isError, false, backVaultNoNeedsAfterRestart.text);
+    assert.equal(backVaultNoNeedsAfterRestart.json?.outcome?.failed, null, backVaultNoNeedsAfterRestart.text);
+    assert.deepEqual(backVaultNoNeedsAfterRestart.json?.outcome?.done, [], `back(vault, withNeeds=false) after source restart must not move anything: ${backVaultNoNeedsAfterRestart.text}`);
+    assert.ok(backVaultNoNeedsAfterRestart.json?.outcome?.refused?.some((r: any) => r.item?.module === "vault" && r.item?.id === vaultId), `back(vault, withNeeds=false) after source restart must refuse vault: ${backVaultNoNeedsAfterRestart.text}`);
     // (b) withNeeds=true -> brings dependent chat (and its following job) back FIRST, then vault!
     const backVaultWithNeeds = await mcpTool(stA.door, tok, "station_move", { action: "back", station: "beta", to: "alpha", module: "vault", item: vaultId, withNeeds: true });
     assert.equal(backVaultWithNeeds.isError, false, backVaultWithNeeds.text);
@@ -770,7 +788,9 @@ test("2-station: move.tool real outcome & plan validation + PUT /connects/:id cr
     const [firstKey, secondKey] = [betaKey, betaKey2].sort();
     {
       const dbB = new DatabaseSync(join(b.data, "stillfail.db"), { timeout: 5000 });
+      const grantBody1b = JSON.stringify({ id: "vg-1b", ws: "w1", session: betaKey, request: { owner: "alice@example.com", kind: "plain" } });
       const grantBody2 = JSON.stringify({ id: "vg-2", ws: "w1", session: betaKey2, request: { owner: "alice@example.com", kind: "plain" } });
+      dbB.prepare("INSERT OR REPLACE INTO vault_grants(id,ws,session,body) VALUES('vg-1b','w1',?,?)").run(betaKey, grantBody1b);
       dbB.prepare("INSERT INTO vault_grants(id,ws,session,body) VALUES('vg-2','w1',?,?)").run(betaKey2, grantBody2);
       const row1 = dbB.prepare("SELECT workspace FROM sessions WHERE key=?").get(firstKey) as { workspace: string };
       dbB.close();
@@ -803,6 +823,12 @@ test("2-station: move.tool real outcome & plan validation + PUT /connects/:id cr
     assert.ok(backDualPartial.json?.outcome?.refused?.some((r: any) => r.item?.module === "vault" && r.item?.id === vaultId), `vault must be refused: ${backDualPartial.text}`);
 
     // (b) Move secondKey back to alpha, then trigger `stop` mid-turn during back(vault, withNeeds=true)
+    {
+      const dbB = new DatabaseSync(join(b.data, "stillfail.db"), { timeout: 5000 });
+      const grantBodySecond = JSON.stringify({ id: "vg-second-b", ws: "w1", session: secondKey, request: { owner: "alice@example.com", kind: "plain" } });
+      dbB.prepare("INSERT OR REPLACE INTO vault_grants(id,ws,session,body) VALUES('vg-second-b','w1',?,?)").run(secondKey, grantBodySecond);
+      dbB.close();
+    }
     assert.equal((await mcpTool(stA.door, tok, "station_move", { action: "move", station: "beta", to: "alpha", module: "chats", item: secondKey, withNeeds: true })).json?.outcome?.failed, null);
     const turnFileB = join(b.data, "move", "turn.json");
     const backStopPromise = mcpTool(stA.door, tok, "station_move", { action: "back", station: "beta", to: "alpha", module: "vault", item: vaultId, withNeeds: true });
@@ -835,6 +861,10 @@ test("2-station: move.tool real outcome & plan validation + PUT /connects/:id cr
 
     // P1-2 regression: follow-job failure on target station MUST be reported in `failed` + `failures` (chat stays in `done`)
     {
+      const dbB = new DatabaseSync(join(b.data, "stillfail.db"), { timeout: 5000 });
+      const grantBody1c = JSON.stringify({ id: "vg-1c", ws: "w1", session: betaKey, request: { owner: "alice@example.com", kind: "plain" } });
+      dbB.prepare("INSERT OR REPLACE INTO vault_grants(id,ws,session,body) VALUES('vg-1c','w1',?,?)").run(betaKey, grantBody1c);
+      dbB.close();
       const dbA = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
       dbA.exec("CREATE TRIGGER reject_watch_job BEFORE INSERT ON jobs WHEN NEW.name='watch-job' BEGIN SELECT RAISE(ABORT, 'blocked-by-test'); END");
       dbA.close();

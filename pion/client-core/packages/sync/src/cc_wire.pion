@@ -6,6 +6,7 @@ import "protocol"
 
 fn ClientCore::set_output_in_view(self : ClientCore, in_view : Bool) -> Unit {
   self.pc_on_view_changed(in_view)
+  self.search_on_view_changed(in_view)
   if in_view {
     match self.inbox_wake_at {
       Some(t) if self.choose_now() >= t => self.inbox_check_moments()

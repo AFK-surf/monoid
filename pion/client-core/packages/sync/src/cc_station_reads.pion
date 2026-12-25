@@ -651,8 +651,10 @@ fn ClientCore::station_stream_opened(
   self.drive_watch_station_back(st)
   // (its screens and terminals only where something shows them, else owed till something does: `#readOrOwe`)
   self.station_memory_read_or_owe("screens", st)
-  // (its terminals once a run: a stream come back is told the list it missed, `#goesOn`)
-  if !resumed || self.screens.confirms.get(screens_key("terminals", st)).unwrap_or(0L) == 0L {
+  // (its terminals once a run: a stream come back is told the list it missed, `#goesOn`; but read where shown while it
+  // was down and not answered)
+  let terminals = screens_key("terminals", st)
+  if !resumed || self.screens.wanted.contains(terminals) || self.screens.confirms.get(terminals).unwrap_or(0L) == 0L {
     self.station_memory_read_or_owe("terminals", st)
   }
   // (its logins likewise, once read on its link; its rigs and devices only while its workspace's are shown)
@@ -818,7 +820,16 @@ fn ClientCore::reconnect_bg_clear(self : ClientCore) -> Unit {
 }
 
 fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : Bool, restored : Bool = false) -> Unit {
-  if !resumed { self.drive_transfers_stream_opened(st) }
+  let transfers = screens_key("transfers", st)
+  let wanted = self.screens.wanted.contains(transfers)
+  self.screens.wanted.remove(transfers)
+  self.screens.wanted.remove(screens_key("inbox", st))
+  if !resumed {
+    self.drive_transfers_stream_opened(st)
+  } else if wanted && self.drive_transfers_in_use(st) {
+    // (shown while it was down and not answered: a stream gone on tells only what moved since)
+    self.read_drive_transfers(st)
+  }
   self.projects_info_station_back(st)
   self.plugins_stream_opened(st)
   self.station_choices_opened(st)
@@ -969,10 +980,6 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
   } else if name == "letters" {
     // (a thread's letters kept in their own log: `#event`'s `letters`)
     self.letters_told(st, data)
-  } else if name == "letter-count" {
-    // (a thread's letters counted anew: the open chat says how many, `with_chat_cc`)
-    let th = j_int(data, "id")
-    if self.has_open_chat_sub_for_thread(st, th) { self.refresh_open_chat_subs(st, th) }
   } else if name == "move" {
     // (what moves to another station changed: read again where shown, `#event`'s `move`)
     self.moves_again(st)

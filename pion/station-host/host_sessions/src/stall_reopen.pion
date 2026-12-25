@@ -47,7 +47,7 @@ fn auth_reopened(
   // Written acknowledges the input attached to this prompt. A continuation cannot stand in for it.
   let prompt = if run.opening && run.prompt != "" { run.prompt }
   else if run.opening { return false }
-  else { user_line(if unheard { station_drivers::GO_ON_AFTER_UNHEARD } else { station_drivers::GO_ON_AFTER_AUTH }) }
+  else { user_line(with_unread_words(if unheard { station_drivers::GO_ON_AFTER_UNHEARD } else { station_drivers::GO_ON_AFTER_AUTH }, words_unread(owner, key, run))) }
   owner.failover.auth_reopens.set(key, next)
   // (its process ended before the turn after it opens one anew: warm.pion `warm_start` waits for it)
   match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }

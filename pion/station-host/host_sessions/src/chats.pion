@@ -75,6 +75,8 @@ fn pick_new_chat_profile(
   model : Option[String],
   speed : String,
   now_ms : Int64,
+  // (the accounts it keeps to; none: any)
+  among~ : Array[String] = [],
 ) -> Result[station_drivers::Profile,sql_db::SqlError] {
   let sp = speed.trim()
   let want_uf = sp == "ultrafast" && runtime == "codex"
@@ -82,11 +84,11 @@ fn pick_new_chat_profile(
   let route_speed = if (runtime == "codex" && sp != "") || (runtime == "claude" && sp != "" && sp != "ultrafast") { sp } else { "" }
   let ws_opt = optional(ws)
   let home_opt = optional(home)
-  match select_profile_with_config(Some(w),db,owner,cfg,home_opt,now_ms,runtime,model,ws_opt,[],[],false,new_chat=true,require_ultrafast=want_uf,speed=route_speed,serving_first=true) {
+  match select_profile_with_config(Some(w),db,owner,cfg,home_opt,now_ms,runtime,model,ws_opt,among,[],false,new_chat=true,require_ultrafast=want_uf,speed=route_speed,serving_first=true) {
     Ok(p) => Ok(p)
-    Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_opt,now_ms,runtime,model,ws_opt,[],[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,speed=route_speed,serving_first=true) {
+    Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_opt,now_ms,runtime,model,ws_opt,among,[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,speed=route_speed,serving_first=true) {
       Ok(p) => Ok(p)
-      Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_opt,now_ms,runtime,model,ws_opt,[],[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,speed=route_speed,failed_too=true,serving_first=true) {
+      Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_opt,now_ms,runtime,model,ws_opt,among,[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,speed=route_speed,failed_too=true,serving_first=true) {
         Ok(p) => Ok(p)
         Err(e) => Err(reject(e))
       }
@@ -104,10 +106,10 @@ fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args
   let statuses = statuses_kept(db)
   let speed = field(args,"speed")
   let eff_console_only = match owner { Some(o) => Some(effective_console_only(o.borrow.share, data)); None => None }
-  let pick_with_speed = fn(ws : String, home : String, rt : String, mod : Option[String], sp : String) -> Result[station_drivers::Profile,sql_db::SqlError] {
+  let pick_with_speed = fn(ws : String, home : String, rt : String, mod : Option[String], sp : String, among : Array[String]) -> Result[station_drivers::Profile,sql_db::SqlError] {
     match (owner, rt != "acp") {
       (Some(o), true) => match cfg_res {
-        Ok(c) => pick_new_chat_profile(w,db,o,c,ws,home,rt,mod,sp,now)
+        Ok(c) => pick_new_chat_profile(w,db,o,c,ws,home,rt,mod,sp,now,among~)
         Err(e) => Err(reject(e))
       }
       _ => peer_profile(w,db,data,ws,home,rt,mod,"",console_only=eff_console_only)
@@ -116,7 +118,7 @@ fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args
   create_chat_in_db(db,data,session,args,now,lang,cloud,
     fn(name : String, ws : Option[String]) -> Option[base_codec::Json] { find_preset_by_name_or_id(w,data,name,ws=ws) },
     fn(ws : String, home : String, rt : String, mod : Option[String]) -> Result[station_drivers::Profile,sql_db::SqlError] {
-      pick_with_speed(ws,home,rt,mod,speed)
+      pick_with_speed(ws,home,rt,mod,speed,[])
     },
     fn(wd : String) -> Bool { fs_mkdir_p(w,wd) },
     cfg=cfg,
@@ -158,7 +160,7 @@ fn create_chat_in_db(
   staged_attachments : Option[String] = None,
   // (what it changed, to be told once committed: store.ts `createSession`, `openThread`, `insertOpened`)
   told~ : Array[base_codec::Json] = [],
-  pick_profile_speed~ : Option[(String, String, String, Option[String], String) -> Result[station_drivers::Profile,sql_db::SqlError]] = None,
+  pick_profile_speed~ : Option[(String, String, String, Option[String], String, Array[String]) -> Result[station_drivers::Profile,sql_db::SqlError]] = None,
   console_only~ : Option[Bool] = None,
 ) -> Result[String,sql_db::SqlError] {
   if is_external_plugin_session(db,session) { return Err(reject(PLUGIN_EXTERNAL_REFUSAL)) }
@@ -196,6 +198,7 @@ fn create_chat_in_db(
     let preset_name = field(args,"preset").trim()
     let preset_opt = if preset_name != "" { find_preset(preset_name, optional(text_column(src,"ws"))) } else { None }
     if preset_name != "" && preset_opt.is_none() { return Err(reject("unknown preset: " + preset_name)) }
+    if preset_opt is Some(p) && preset_station_refusal(p,field(cloud,"station")) is Some(why) { return Err(reject(why)) }
     let mut use_rt = sql_db::row_val(src,"runtime")
     let mut use_prof = sql_db::row_val(src,"profile")
     let mut use_model = sql_db::row_val(src,"model")
@@ -231,7 +234,7 @@ fn create_chat_in_db(
       let peff = field(preset_model, "effort").trim()
       let pprof = field(preset_model, "profile").trim()
       let pspeed = optional(field(preset_model, "speed")).unwrap_or(field(args, "speed"))
-      let rt = optional(prt).unwrap_or(caller_runtime)
+      let rt = if prt != "" { prt } else { preset_model_runtime(cfg,statuses,preset_name,pmod,ws,field(cloud,"workspace"),caller_runtime)? }
       if pmod != "" {
         use_model = base_codec::json_str(pmod)
       } else if rt != caller_runtime {
@@ -247,7 +250,7 @@ fn create_chat_in_db(
         p
       } else {
         match pick_profile_speed {
-          Some(f) => f(ws,field(cloud,"workspace"),rt,mod_opt,pspeed)?
+          Some(f) => f(ws,field(cloud,"workspace"),rt,mod_opt,pspeed,preset_accounts(preset_model))?
           None => pick_profile(ws,field(cloud,"workspace"),rt,mod_opt)?
         }
       }
@@ -255,7 +258,7 @@ fn create_chat_in_db(
       default_model = profile.model.unwrap_or("")
       use_prof = base_codec::json_str(profile.id)
       if peff != "" { use_effort = base_codec::json_str(peff) }
-      pinned = rt == "acp" || pprof != ""
+      pinned = rt == "acp" || pprof != "" || preset_accounts(preset_model).length() == 1
     } else {
       let explicit_rt = optional(field(args,"runtime"))
       let explicit_mod = match base_codec::json_get(args,"model") { Some(Str(s)) => optional(s); _ => None }
@@ -315,6 +318,10 @@ fn create_chat_in_db(
       }
       pinned = jtext(use_rt) == "acp" || field(args,"profile").trim() != ""
     }
+    // (a level the station gave it itself, its opener's usual one, was looked at as it was given)
+    let asked_effort = optional(field(preset_model,"effort").trim()).unwrap_or(field(args,"effort"))
+    let among = if preset_model is Obj(_) { preset_accounts(preset_model) } else { match field(args,"profile").trim() { "" => []; _ => [jtext(use_prof)] } }
+    if new_effort_refusal(t,cfg,jtext(use_rt),optional(jtext(use_model)),asked_effort,among,ws,field(cloud,"workspace")) is Some(why) { return Err(reject(why)) }
     let title = prop(args,"title")
     let opener = base_codec::json_str(opener_str)
     let effective_model = context_model(cfg,jtext(use_prof),optional(jtext(use_model)).unwrap_or(default_model))
@@ -322,6 +329,7 @@ fn create_chat_in_db(
     let (key,thread) = new_chat_with_mkdir(t,data,"",opener,use_rt,use_prof,use_model,use_effort,sql_db::row_val(src,"ws"),now,mkdir_fn,fixed_id=use_fixed_id)?
     name_opened_chat(t,key,thread,field(args,"title"))?
     set_created_chat_options(t,key,jtext(use_rt),args,model,cap,pinned,false)?
+    keep_preset_accounts(t,key,preset_model)?
     let sub = opened_for_sub(t,session,opener_str,chat_starter(t,session,sql_db::row_val(src,"created_by"))?,preset_opt.unwrap_or(base_codec::json_null()))?
     if sub != "" {
       let _ = t.run("INSERT INTO session_creators(session_key,email_lower,sub) VALUES(?1,?2,?3)",[base_codec::json_str(key),base_codec::json_str(station_common::ascii_lower(opener_str.trim())),base_codec::json_str(sub)])?
@@ -332,9 +340,8 @@ fn create_chat_in_db(
     }
     match preset_opt {
       Some(p) => {
-        if child_ws != "" {
-          let _ = station_sys::write_file_atomic(child_ws + "/.stillfail-preset.json", (base_codec::json_stringify(p) + "\n").to_bytes())
-        }
+        let kept = match normalize_preset_for_save(p, field(cloud,"station"), false) { Ok(k) => k; Err(e) => return Err(reject(e.raw)) }
+        if !preset_keep(child_ws, kept) { return Err(reject("could not save the chat preset")) }
       }
       None => ()
     }

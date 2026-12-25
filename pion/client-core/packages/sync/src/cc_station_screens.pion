@@ -92,7 +92,7 @@ fn ScreensStore::clear(self : ScreensStore) -> Unit {
 
 /// A station's link let go of: what its stream's opening owed and what was asked before it opened go with it.
 fn ScreensStore::let_go_link(self : ScreensStore, st : String) -> Unit {
-  let kinds = ["screens", "terminals"]
+  let kinds = ["screens", "terminals", "transfers", "inbox"]
   for i in 0..<kinds.length() {
     self.owed.remove(screens_key(kinds[i], st))
     self.wanted.remove(screens_key(kinds[i], st))
@@ -149,6 +149,7 @@ fn ClientCore::hold_station_memory(self : ClientCore, kind : String, st : String
   }
   self.screens.denied.remove(k)
   self.screens.owed.remove(k)
+  self.screens.wanted.remove(k)
   self.screens.confirms.set(k, self.screens.confirms.get(k).unwrap_or(0L) + 1L)
   let held = MemoryList::{ list, outdated, browser, phones, gen: self.station_gen(st) }
   self.screens.held.set(k, held)
@@ -241,7 +242,8 @@ fn ClientCore::station_memory_effective_list(self : ClientCore, kind : String, s
   }
 }
 
-fn ClientCore::station_memory_ensure_shown(self : ClientCore, kind : String, st : String) -> Unit {
+/// `named`: the page is this station's own (`station_shown_read`).
+fn ClientCore::station_memory_ensure_shown(self : ClientCore, kind : String, st : String, named : Bool = false) -> Unit {
   if st.length() == 0 || (kind != "screens" && kind != "terminals") {
     return
   }
@@ -251,13 +253,13 @@ fn ClientCore::station_memory_ensure_shown(self : ClientCore, kind : String, st 
     self.screens.wanted.set(k, true)
   }
   if self.screens.owed.get(k).is_some() {
-    if self.station_transport_of(st).is_some() && self.station_read_open(st) {
+    if self.station_transport_of(st).is_some() && self.station_read_open(st) && self.station_shown_read(kind, st, named=named) {
       self.screens.owed.remove(k)
       self.read_station_memory(kind, st)
     }
     return
   }
-  if !held && !self.station_memory_denied(kind, st) {
+  if !held && !self.station_memory_denied(kind, st) && self.station_shown_read(kind, st, named=named) {
     self.read_station_memory(kind, st)
   }
 }
@@ -270,7 +272,7 @@ fn ClientCore::station_memory_shown(self : ClientCore, topic : protocol::Topic) 
     Some(k) => k
     None => return
   }
-  self.station_memory_ensure_shown(kind, st)
+  self.station_memory_ensure_shown(kind, st, named=true)
   if topic.name == "screens" {
     self.screens_shown_again(st)
   }
@@ -297,7 +299,7 @@ fn ClientCore::screens_shown_again(self : ClientCore, st : String) -> Unit {
       }
     }
   }
-  self.read_station_memory("screens", st)
+  if self.station_shown_read("screens", st, named=true) { self.read_station_memory("screens", st) }
 }
 
 /// Workspace-scoped owed reads (`longJobs` -> `screens` & `terminals` across all stations of `scope`).

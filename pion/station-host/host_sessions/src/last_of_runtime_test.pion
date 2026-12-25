@@ -1,0 +1,21 @@
+// The last account of a runtime connects run is not moved to another runtime (accounts/index.ts `lastOfRuntime`).
+
+import "station_sys"
+
+fn lor_config(more : String) -> String {
+  "{\"profiles\":[{\"id\":\"p1\",\"name\":\"Mine\",\"runtime\":\"codex\",\"home\":\"homes/p1\",\"access\":{\"kind\":\"env\"}}" + more + "]," +
+  "\"connects\":[{\"id\":\"c1\",\"kind\":\"slack\",\"slack\":{\"botName\":\"Build bot\"},\"bind\":{\"runtime\":\"codex\"}},{\"id\":\"c2\",\"kind\":\"slack\",\"bind\":{\"runtime\":\"codex\"}},{\"id\":\"c3\",\"kind\":\"slack\",\"bind\":{\"runtime\":\"claude\"}}]}"
+}
+
+test "the last account of a runtime that connects run is not moved to another" (w : World) {
+  let d = plt_open(w, "lor", [])
+  debug_assert(station_sys::write_file_atomic(d.dir + "/config.json", lor_config("").to_bytes()), "config")
+  let said = d.put(w, "p1", "{\"runtime\":\"grok\"}")
+  debug_assert(said.starts_with("400") && said.contains("codex") && said.contains("Build bot") && said.contains("c2") && !said.contains("c3"), "refused, naming who uses it: " + said)
+  debug_assert(field(d.entry(w, "p1"), "runtime") == "codex", "left as it was")
+  // With another account of the runtime it may go.
+  debug_assert(station_sys::write_file_atomic(d.dir + "/config.json", lor_config(",{\"id\":\"p2\",\"name\":\"Other\",\"runtime\":\"codex\",\"home\":\"homes/p2\",\"access\":{\"kind\":\"env\"}}").to_bytes()), "config")
+  let done = d.put(w, "p1", "{\"runtime\":\"grok\"}")
+  debug_assert(done == "" && field(d.entry(w, "p1"), "runtime") == "grok", "moved: " + done)
+  d.db.close()
+}
