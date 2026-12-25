@@ -106,8 +106,9 @@ class PlanPionUiTest(unittest.TestCase):
 
     def test_unrelated_station_branch_skips_everything(self) -> None:
         res = plan_paths([
-            "pion/station-host/host_mesh/src/member.pion",
+            "pion/station-host/host_mesh/src/peer_rpc.pion",
             "station/src/hub.ts",
+            "station/src/api/oldest.ts",
             ".github/workflows/pion-station-main.yml",
         ])
         self.assertEqual(res, {k: False for k in ALL_KEYS})
@@ -183,11 +184,12 @@ class PlanPionUiTest(unittest.TestCase):
             res,
             {k: k in ("client_core_test", "client_core_contract") for k in ALL_KEYS},
         )
-        res_shell = plan_paths(["pion/client-core/test/shell-contract-parity.test.mjs"])
-        self.assertEqual(
-            res_shell,
-            {k: k in ("client_core_test", "client_core_contract", "ui_check") for k in ALL_KEYS},
-        )
+        for name in ("shell-contract-parity.test.mjs", "live-contract-cloud-station.test.mjs"):
+            self.assertEqual(
+                plan_paths([f"pion/client-core/test/{name}"]),
+                {k: k in ("client_core_test", "client_core_contract", "ui_check") for k in ALL_KEYS},
+                name,
+            )
 
     def test_core_gate_runs_the_client_core_jobs_alone(self) -> None:
         # (the gates' driver: no app, host or UI suite links it, and its `sfreplay-rpc` is the contract job's, on a PR too)
@@ -306,11 +308,6 @@ class PlanPionUiTest(unittest.TestCase):
             "cloud/src/password.ts",
             "cloud/src/push.ts",
             "cloud/src/directory/types.ts",
-            "station/src/api/oldest.ts",
-            "station/src/api/runtime-compat.ts",
-            "station/src/api/routes/events.ts",
-            "station/src/read/runtime-view.ts",
-            "station/src/agents/runtime.ts",
             "pion/station-host/host_sessions/src/runtime_compat.pion",
             "pion/station-host/host_sessions/src/plugins_door.pion",
             "pion/station-host/host_sessions/src/move_member.pion",
@@ -319,6 +316,22 @@ class PlanPionUiTest(unittest.TestCase):
             "pion/station-host/host_sessions/src/switch_station.pion",
             "pion/station-host/host_plugins/src/install.pion",
             "pion/station-host/host_plugins/src/asks.pion",
+            "pion/station-host/host_sessions/src/scheduling_door.pion",
+            "pion/station-host/host_mesh/src/hub_marks.pion",
+            "pion/station-host/host_mesh/src/member.pion",
+            "pion/station-host/host_mesh/src/member_builds.pion",
+            "pion/station-host/host_sessions/src/member_events.pion",
+            "pion/station-host/host_sessions/src/member_move.pion",
+            "pion/station-host/host_sessions/src/member_session_preview.pion",
+            "pion/station-host/host_sessions/src/members.pion",
+            "pion/station-host/host_sessions/src/move_tool_plan.pion",
+            "pion/station-host/host_sessions/src/presets_routes.pion",
+            "pion/station-host/host_sessions/src/profiles_pace_job.pion",
+            "pion/station-host/host_sessions/src/projects_batch.pion",
+            "pion/station-host/host_sessions/src/projects_organize.pion",
+            "pion/station-host/host_mesh/src/ws_records_plane.pion",
+            "pion/station-host/host_vault/src/member_routes.pion",
+            "pion/station-main/packages/station_vault/src/routes.pion",
         ):
             self.assertTrue(workflow_triggers_for(p, patterns), msg=f"outer push.paths missed {p}")
             res = plan_paths([p])
@@ -2174,6 +2187,27 @@ class WorkflowTableTest(unittest.TestCase):
                     want[g][r] = gated
         self.assertEqual(GROUP_RUNS, want)
 
+    def test_what_the_live_contract_reads_triggers_and_is_checked_out(self) -> None:
+        entries = checkouts(self.text)["pion-client-core-contract"]
+        patterns = load_workflow_paths()
+        read: set[str] = set()
+        # (this test's own checkout must hold what it scans)
+        self.assertTrue(visible("pion/client-core/test/live-contract-cloud-station.test.mjs", checkouts(self.text)["pion-ui-check"]))
+        tests = os.path.join(REPO_ROOT, "pion/client-core/test")
+        for name in sorted(os.listdir(tests)):
+            if name.startswith("live-contract-") and name.endswith(".mjs"):
+                with open(os.path.join(tests, name), encoding="utf-8") as fh:
+                    text = fh.read()
+                self.assertNotIn("station/src/", text, name)
+                read.update(re.findall(r'\bread\("(pion/station[^"]+)"\)', text))
+        self.assertGreater(len(read), 20)
+        for p in sorted(read):
+            self.assertTrue(visible(p, entries), f"the contract's checkout leaves out {p}")
+            self.assertTrue(workflow_triggers_for(p, patterns), f"push.paths missed {p}")
+            for event in ("pull_request", "merge_group"):
+                self.assertTrue(plan_paths([p], event=event)["client_core_contract"], (p, event))
+            self.assertTrue(plan_paths([p], main=True)["client_core_contract"], (p, "main"))
+
     def test_contract_checkout_keeps_inputs_without_station_siblings(self) -> None:
         name = "pion-client-core-contract"
         entries = checkouts(self.text)[name]
@@ -2181,8 +2215,6 @@ class WorkflowTableTest(unittest.TestCase):
         for path in (
             "pion/app/TOOLCHAIN", "pion/app/TOOLCHAIN_SEED", "client/delta-apply.ts",
             "station/test/fixtures/vault-vectors.json", "pion/station-host/host_sessions/src/runtime_compat.pion",
-            # (what station/src/ops, which the contract imports, re-exports)
-            "station/test/support/ops/notice-code.ts", "station/test/support/ops/telemetry.ts",
             "pion/station-host/host_mesh/src/ws_records_plane.pion",
             "pion/station-host/host_vault/src/member_routes.pion",
             "pion/station-main/packages/station_vault/src/routes.pion",
@@ -2723,12 +2755,6 @@ class MainPlanTest(unittest.TestCase):
 
         # Every real pion-client-core-contract consumer maps to client_core_contract on main.
         for p in (
-            "station/src/api/x.ts",
-            "station/src/ops/foo.ts",
-            "station/test/support/ops/foo.ts",
-            "station/src/agents/runtime.ts",
-            "station/src/read/runtime-view.ts",
-            "station/src/mesh/serve.ts",
             "station/test/fixtures/vault-vectors.json",
             "pion/station-host/host_sessions/src/runtime_compat.pion",
             "pion/station-host/host_sessions/src/plugins_door.pion",
@@ -2744,7 +2770,7 @@ class MainPlanTest(unittest.TestCase):
         ):
             self.assertTrue(plan_paths([p], main=True)["client_core_contract"], msg=p)
         self.assertTrue(plan_paths(["bin/stillfail.ps1"], main=True)["ui_check"])
-        for p in ("station/src/ops/foo.ts", "station/test/support/ops/foo.ts", "web/public/avatars/x.png"):
+        for p in ("web/public/avatars/x.png",):
             self.assertEqual(plan_paths([p]), {k: (k == "client_core_contract") for k in ALL_KEYS}, msg=p)
 
         # Every exact ignored path, representative ignored prefix path, and scripts/pion-base-words.json maps to {}.
