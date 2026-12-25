@@ -1,5 +1,5 @@
 import { CAP_ORG_ONEWAY, CAP_ORG_ONEWAY_CTRL, hasCap, requiresOneway, requiresOnewayCtrl } from "../station-caps";
-import { handleRigRevokePut, rigRevokeBatchFrame, rigRevokeHeadFrame } from "../rig-revoke";
+import { handleRigRevokePut, rigRevokeBatchFrame } from "../rig-revoke";
 import type { Env } from "../env";
 import { clock, denied, nowSeconds } from "../auth";
 import { header } from "../compat";
@@ -808,12 +808,6 @@ export class DirectorySockets {
       const after = typeof body.after === "number" && Number.isSafeInteger(body.after) && body.after >= 0 ? body.after : 0;
       const batch = await this.#db.env.STATIONS.getByName(station).rigRevokeSync(after);
       send(rigRevokeBatchFrame(batch));
-      return;
-    }
-    if (body.type === "rig_revoke.check") {
-      if (all.length === 0) return;
-      const headSeq = await this.#db.env.STATIONS.getByName(station).rigRevokeHead();
-      send(rigRevokeHeadFrame(headSeq));
       return;
     }
     const named = typeof body.workspace === "string" ? body.workspace : null;

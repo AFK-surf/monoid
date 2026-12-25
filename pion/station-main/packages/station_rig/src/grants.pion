@@ -17,6 +17,7 @@ pub struct RigGrants {
   mut held_flag : Bool
   mut closed_flag : Bool
   mut rev_num : Int64
+  mut persisted_rev_checked_at : Int64
   mut next_deadline : Option[Int64]
   pub mut load_failed : Bool
   mut dirty : Bool
@@ -34,6 +35,7 @@ pub fn RigGrants::new(deps : GrantsDeps) -> RigGrants {
     held_flag: deps.held,
     closed_flag: false,
     rev_num: 0L,
+    persisted_rev_checked_at: 0L,
     next_deadline: None,
     load_failed: false,
     dirty: false,
@@ -53,10 +55,15 @@ pub fn RigGrants::new(deps : GrantsDeps) -> RigGrants {
 fn RigGrants::take_text(self : RigGrants, text : Option[String]) -> Bool {
   self.folded_person_cache.clear()
   match text {
-    None => { self.kept = empty_kept(); true }
+    None => {
+      self.kept = empty_kept()
+      self.persisted_rev_checked_at = 0L
+      true
+    }
     Some(t) => match parse_kept_strict(t, self.deps.crypto.lock_crypto) {
       Ok(parsed) => {
         self.kept = parsed
+        self.persisted_rev_checked_at = parsed.rev_checked_at
         let s_entries = self.kept.settings.entries()
         for si in 0..<s_entries.length() {
           let (ws_k, pair) = s_entries[si]
@@ -132,12 +139,13 @@ pub fn RigGrants::rev_seq(self : RigGrants) -> Int64 { self.kept.rev_seq }
 pub fn RigGrants::rev_checked_at(self : RigGrants) -> Int64 { self.kept.rev_checked_at }
 
 /// Record the latest authoritative cloud freshness check timestamp (unix ms), persisting at most once per 60s
-/// unless `force_persist` is true.
+/// unless `force_persist` is true or the wall clock jumped backward beyond the 60s drift tolerance.
 pub fn RigGrants::note_rev_checked_at(self : RigGrants, at_ms : Int64, force_persist : Bool = false) -> Unit {
-  if self.held_flag || self.load_failed || at_ms <= 0L || at_ms <= self.kept.rev_checked_at { return }
-  let prev = self.kept.rev_checked_at
+  if self.held_flag || self.load_failed || at_ms <= 0L { return }
+  let jumped_back = at_ms < self.kept.rev_checked_at - 60000L
+  if !jumped_back && at_ms <= self.kept.rev_checked_at { return }
   self.kept.rev_checked_at = at_ms
-  if force_persist || at_ms - prev >= 60000L {
+  if force_persist || jumped_back || at_ms - self.persisted_rev_checked_at >= 60000L || self.persisted_rev_checked_at > at_ms {
     let _ = self.save()
   }
 }
@@ -196,6 +204,7 @@ fn RigGrants::save(self : RigGrants) -> Result[Unit, Refusal] {
     Ok(_) => {
       self.dirty = false
       self.pending_clears.clear()
+      self.persisted_rev_checked_at = self.kept.rev_checked_at
       self.rev_num = self.rev_num + 1L
       Ok(())
     }
@@ -478,7 +487,7 @@ pub fn RigGrants::settings(
   record_settings_floor(self.kept, workspace, self_ws.person, b.seq)
   let save_res = self.save()
   match save_res {
-    Err(e) if b.open => {
+    Err(e) if b.open || b.offline == Some(true) => {
       om_restore(self.kept.settings, workspace, had)
       om_restore(self.kept.ws_persons, workspace, prev_ws_person)
       set_settings_floor_exact(self.kept, workspace, self_ws.person, prev_floor)

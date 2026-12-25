@@ -491,14 +491,21 @@ fn handle_prepare_rig_tunnel(
       return
     }
   }
-  match rig_freshness_check_device(rig, device_id, rig_mod, cloud_revokes.freshness, now_ms) {
+  let adb_port = resolve_adb_server_port(w)
+  match rig_check_device_access(rig, workspace, station, session, device_id, now_secs, false, for_dial=true, adb_port=adb_port) {
+    Err(e) => {
+      let _ = reply.send(Err(e))
+      return
+    }
+    Ok(_) => ()
+  }
+  match rig_freshness_check_device(store, rigs, rig, device_id, rig_mod, cloud_revokes, now_ms) {
     Some(err) => {
       let _ = reply.send(Err(err))
       return
     }
     None => ()
   }
-  let adb_port = resolve_adb_server_port(w)
   match rig_check_device_access(rig, workspace, station, session, device_id, now_secs, true, for_dial=true, adb_port=adb_port) {
     Err(e) => { let _ = reply.send(Err(e)) }
     Ok((host, port, ver, req_opt)) => {
@@ -683,7 +690,16 @@ fn handle_attach_rig_tunnel(
       return
     }
   }
-  match rig_freshness_check_device(rig, device_id, rig_mod, cloud_revokes.freshness, now_ms) {
+  let adb_port = resolve_adb_server_port(w)
+  match rig_check_device_access(rig, workspace, station, session, device_id, now_secs, false, for_dial=true, adb_port=adb_port) {
+    Err(e) => {
+      tcp_close(w, client_fd)
+      let _ = reply.send(Err(e))
+      return
+    }
+    Ok(_) => ()
+  }
+  match rig_freshness_check_device(store, rigs, rig, device_id, rig_mod, cloud_revokes, now_ms) {
     Some(err) => {
       tcp_close(w, client_fd)
       let _ = reply.send(Err(err))
@@ -691,7 +707,6 @@ fn handle_attach_rig_tunnel(
     }
     None => ()
   }
-  let adb_port = resolve_adb_server_port(w)
   let (cur_host, cur_port, cur_ver, req_opt) = match rig_check_device_access(rig, workspace, station, session, device_id, now_secs, true, for_dial=true, adb_port=adb_port) {
     Err(e) => {
       tcp_close(w, client_fd)

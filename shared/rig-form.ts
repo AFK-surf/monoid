@@ -11,8 +11,6 @@ export type Timeout = { kind: "idle" | "fixed"; seconds: number };
 export const TIMEOUT_DEFAULT: Timeout = { kind: "idle", seconds: 3600 };
 export const TIMEOUT_MIN = 60;
 export const TIMEOUT_MAX = 30 * 86400;
-export const IDLE_CAP_MIN = 86400;
-export const IDLE_CAP_MAX = 7 * 86400;
 
 /// Why `t` is no timeout a grant may have, or null: idle or fixed, whole minutes, a minute to 30 days.
 export function timeoutRefusal(t: unknown): string | null {
@@ -155,12 +153,5 @@ export function wellFormed(kind: Kind, signed: unknown): boolean {
   }
 }
 
-/// Until when a grant signed at `at` holds at the latest: a fixed one its length; an idle one clamped to
-/// `[24h, 7d]` at `4 * timeout` when `timeout <= 7d`, or `min(30d, timeout)` when explicitly longer than 7 days.
-export const latest = (at: number, timeout: Timeout): number => {
-  if (timeout.kind === "fixed") return at + timeout.seconds;
-  if (timeout.seconds <= IDLE_CAP_MAX) {
-    return at + Math.min(IDLE_CAP_MAX, Math.max(IDLE_CAP_MIN, 4 * timeout.seconds));
-  }
-  return at + Math.min(TIMEOUT_MAX, timeout.seconds);
-};
+/// Until when a grant signed at `at` holds at the latest: a fixed one its length, an idle one 30 days.
+export const latest = (at: number, timeout: Timeout): number => at + (timeout.kind === "fixed" ? timeout.seconds : TIMEOUT_MAX);

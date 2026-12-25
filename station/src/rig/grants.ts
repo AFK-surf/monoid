@@ -73,7 +73,7 @@ type Kept = {
   deviceFloors: Record<string, Record<string, Record<string, number>>>;
   /// Monotonic cursor of the highest cloud revocation mailbox `seq` synced by this rig (`rig_revoke.sync`).
   revSeq: number;
-  /// Unix ms timestamp of the last authoritative cloud revocation freshness confirmation (`rig_revoke.head`/sync/push).
+  /// Unix ms timestamp of the last authoritative cloud revocation freshness confirmation (`rig_revoke.batch`/push).
   revCheckedAt: number;
 };
 
@@ -228,12 +228,14 @@ export class RigGrants {
     return this.#kept.revCheckedAt;
   }
 
-  /// Record the latest authoritative cloud freshness check timestamp (persisted at most once per 60s).
+  /// Record the latest authoritative cloud freshness check timestamp (persisted at most once per 60s,
+  /// or immediately when `forcePersist` is true or wall clock jumped backward beyond 60s drift tolerance).
   noteRevCheckedAt(atMs: number, forcePersist = false): void {
     if (this.#held || !Number.isSafeInteger(atMs) || atMs <= 0) return;
-    if (atMs <= this.#kept.revCheckedAt) return;
+    const jumpedBack = atMs < this.#kept.revCheckedAt - 60_000;
+    if (!jumpedBack && atMs <= this.#kept.revCheckedAt) return;
     this.#kept.revCheckedAt = atMs;
-    if (forcePersist || atMs - this.#persistedRevCheckedAt >= 60_000) {
+    if (forcePersist || jumpedBack || atMs - this.#persistedRevCheckedAt >= 60_000 || this.#persistedRevCheckedAt > atMs) {
       void this.#save();
     }
   }
@@ -310,7 +312,7 @@ export class RigGrants {
     return this.#file.write(JSON.stringify(this.#kept)).then(
       () => {
         if (savedRevSeq > this.#persistedRevSeq) this.#persistedRevSeq = savedRevSeq;
-        if (savedCheckedAt > this.#persistedRevCheckedAt) this.#persistedRevCheckedAt = savedCheckedAt;
+        this.#persistedRevCheckedAt = savedCheckedAt;
         return true;
       },
       (error) => {
@@ -869,14 +871,14 @@ export class RigGrants {
   }
 
   /// Why a chat (`session` of `station` in `workspace`) may not use this rig now, or null.
-  refusal(workspace: string, station: string, session: string): string | null {
+  refusal(workspace: string, station: string, session: string, use = true): string | null {
     const self = this.#d.selfFor(workspace);
     if (self === null) return "this rig is of another workspace";
     if (this.open(workspace)) return null;
     this.#look();
     const live = this.#grantOf(workspace, station, session);
     if (live === null) return "this chat has no grant of this station, which only runs tasks: ask for one with station_use (its owner approves it in still.fail)";
-    this.#used(live);
+    if (use) this.#used(live);
     return null;
   }
 
@@ -891,7 +893,7 @@ export class RigGrants {
   }
 
   /// Why a station in `workspace` may not reach a service on this rig now, or null.
-  stationRefusal(workspace: string, station: string): string | null {
+  stationRefusal(workspace: string, station: string, use = true): string | null {
     const self = this.#d.selfFor(workspace);
     if (self === null) return "this rig is of another workspace";
     if (this.open(workspace)) return null;
@@ -901,7 +903,7 @@ export class RigGrants {
       (g) => g.signed.body.ws === workspace && g.signed.body.station === station && g.signed.body.device === undefined && keys.has(g.signed.sig.key),
     );
     if (lives.length === 0) return "no chat of that station has a grant of this one";
-    for (const live of lives) this.#used(live);
+    if (use) for (const live of lives) this.#used(live);
     return null;
   }
 

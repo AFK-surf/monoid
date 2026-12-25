@@ -511,6 +511,7 @@ pub fn RigRequests::decide(
   || !station_common::opt_str_eq(b.device, r.device) {
     return Some("signed for something else than this request")
   }
+  // Keep `b.exp <= b.at + timeout_max` (via `latest`) for rolling-upgrade compatibility with older cores (`OLDEST_CORE` 7-day window).
   if b.exp > latest(b.at, b.timeout) {
     return Some("signed for longer than its timeout")
   }

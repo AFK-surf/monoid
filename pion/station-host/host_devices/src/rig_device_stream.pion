@@ -33,7 +33,14 @@ fn handle_open_rig_device_tunnel(
       return
     }
   }
-  match rig_freshness_check_device(rig, device_id, rig_mod, cloud_revokes.freshness, now_ms) {
+  match rig_check_device_access(rig, workspace, station, session, device_id, now_secs, false, for_dial=false) {
+    Err(e) => {
+      let _ = reply.send(Err(e))
+      return
+    }
+    Ok(_) => ()
+  }
+  match rig_freshness_check_device(store, rigs, rig, device_id, rig_mod, cloud_revokes, now_ms) {
     Some(err) => {
       let _ = reply.send(Err(err))
       return

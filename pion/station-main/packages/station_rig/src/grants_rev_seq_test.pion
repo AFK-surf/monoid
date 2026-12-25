@@ -1,12 +1,15 @@
-// Unit tests for `RigGrants.rev_seq` persistence, monotonic advancement, reload, and rollback on write failure.
+// Unit tests for `RigGrants.rev_seq` / `rev_checked_at` persistence, clock backward-jump
+// recovery, monotonic advancement, reload, and write-error rollback (incl. `offline: true`).
 import "form"
 
-test "RigGrants persists revSeq across reload, enforces monotonicity, and rolls back on write error" {
+test "RigGrants persists revSeq/revCheckedAt across reload, handles clock backward jump, and rolls back on write error" {
   let rc = default_rig_crypto()
   let ws = "ws-revseq"
   let rig_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let pat = make_person("pat", 71, rc.lock_crypto)
   let stored : Array[Option[String]] = [None]
   let fail_write : Array[Bool] = [false]
+  let write_count : Array[Int] = [0]
   let now_box : Array[Int64] = [1700000000000L]
 
   let make = fn() -> RigGrants {
@@ -14,14 +17,15 @@ test "RigGrants persists revSeq across reload, enforces monotonicity, and rolls 
       read_text: fn() -> Option[String] { stored[0] },
       write_text: fn(s : String) -> Result[Unit, String] {
         if fail_write[0] { return Err("disk full") }
+        write_count[0] = write_count[0] + 1
         stored[0] = Some(s)
         Ok(())
       },
       now_ms: fn() -> Int64 { now_box[0] },
       self_for: fn(w : String) -> Option[RigWs] {
-        if w == ws { Some(RigWs::{ id: rig_id, workspace: ws, owner: "pat", person: "0000000000000000000000000000000000000000000000000000000000000000" }) } else { None }
+        if w == ws { Some(RigWs::{ id: rig_id, workspace: ws, owner: "pat", person: pat.genesis }) } else { None }
       },
-      workspaces: fn() -> Array[RigWs] { [RigWs::{ id: rig_id, workspace: ws, owner: "pat", person: "0000000000000000000000000000000000000000000000000000000000000000" }] },
+      workspaces: fn() -> Array[RigWs] { [RigWs::{ id: rig_id, workspace: ws, owner: "pat", person: pat.genesis }] },
       busy: fn(_w : String, _st : String, _sess : String) -> Bool { false },
       stop: fn(_w : String, _st : String, _sess : String) -> Unit { () },
       running: fn() -> Array[RunningChat] { [] },
@@ -60,19 +64,59 @@ test "RigGrants persists revSeq across reload, enforces monotonicity, and rolls 
   assert_i64_eq(g2.rev_seq(), 9L, "rev_seq rolled back on write failure")
   fail_write[0] = false
 
-  // rev_checked_at persists across reload when forced or after 60s throttle.
+  // rev_checked_at persists when forced, throttles <60s non-forced writes, and persists >=60s non-forced writes.
+  let writes_before = write_count[0]
   g2.note_rev_checked_at(1700000100000L, force_persist=true)
   assert_i64_eq(g2.rev_checked_at(), 1700000100000L, "rev_checked_at set")
+  assert_true(write_count[0] == writes_before + 1, "force_persist writes immediately")
   let g3 = make()
   assert_i64_eq(g3.rev_checked_at(), 1700000100000L, "rev_checked_at preserved across reload")
 
-  // idle_cap_min / idle_cap_max bounds [24h, 7d] in latest() and offline settings validation.
-  assert_i64_eq(idle_cap_min, 86400L, "idle_cap_min = 24h")
-  assert_i64_eq(idle_cap_max, 604800L, "idle_cap_max = 7d")
-  assert_i64_eq(latest(1000L, Timeout::{ kind: TimeoutKind::Idle, seconds: 3600L }), 1000L + 86400L, "1h idle clamps up to 24h")
-  assert_i64_eq(latest(1000L, Timeout::{ kind: TimeoutKind::Idle, seconds: 86400L }), 1000L + 4L * 86400L, "1d idle caps at 4d")
-  assert_i64_eq(latest(1000L, Timeout::{ kind: TimeoutKind::Idle, seconds: 3L * 86400L }), 1000L + 7L * 86400L, "3d idle clamps down to 7d")
-  assert_i64_eq(latest(1000L, Timeout::{ kind: TimeoutKind::Idle, seconds: 10L * 86400L }), 1000L + 10L * 86400L, ">7d explicit idle preserves timeout")
+  // Forward tick < 60s updates memory without extra disk write; >= 60s persists using persisted_rev_checked_at cursor.
+  let writes_before2 = write_count[0]
+  g3.note_rev_checked_at(1700000130000L, force_persist=false)
+  assert_i64_eq(g3.rev_checked_at(), 1700000130000L, "memory advances on <60s tick")
+  assert_true(write_count[0] == writes_before2, "throttled <60s skips disk write")
+  g3.note_rev_checked_at(1700000160000L, force_persist=false)
+  assert_true(write_count[0] == writes_before2 + 1, ">=60s since persisted_rev_checked_at persists")
+
+  // Wall-clock backward jump > 60s overwrites rev_checked_at and persists immediately so the rig recovers.
+  let writes_before3 = write_count[0]
+  g3.note_rev_checked_at(1700000000000L, force_persist=false)
+  assert_i64_eq(g3.rev_checked_at(), 1700000000000L, "backward jump >60s overwrites rev_checked_at")
+  assert_true(write_count[0] == writes_before3 + 1, "backward jump >60s persists immediately")
+  let g4 = make()
+  assert_i64_eq(g4.rev_checked_at(), 1700000000000L, "recovered rev_checked_at survives reload")
+
+  // RigGrants::settings rolls back offline=true and settings floor on write failure so retry with same seq succeeds.
+  let offline_on = sign_rig_stmt(
+    Kind::Settings,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)),
+      ("sub", form::Json::Str("pat")),
+      ("ws", form::Json::Str(ws)),
+      ("rig", form::Json::Str(rig_id)),
+      ("open", form::Json::Bool(false)),
+      ("offline", form::Json::Bool(true)),
+      ("seq", form::Json::Num(1.0)),
+      ("at", form::Json::Num(1700000000.0)),
+    ]),
+    pat.first,
+  )
+  fail_write[0] = true
+  match g4.settings(ws, offline_on, Some(pat.chain)) {
+    Ok(_) => panic("expected write failure when enabling offline=true")
+    Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::IoError), "IoError on offline=true write failure")
+  }
+  assert_true(!g4.offline(ws), "offline=true rolled back on write failure")
+  fail_write[0] = false
+  match g4.settings(ws, offline_on, Some(pat.chain)) {
+    Ok(_) => ()
+    Err(r) => panic("retry offline=true with same seq after rollback failed: " + r.message)
+  }
+  assert_true(g4.offline(ws), "offline=true active after successful retry")
+
+  // Rig-wide offline flag validation: valid bool accepted, device-level offline and offline: null rejected.
   let dummy_sig = "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab"
   let good_s = form::Json::Obj([
     ("body", form::Json::Obj([
@@ -106,4 +150,18 @@ test "RigGrants persists revSeq across reload, enforces monotonicity, and rolls 
     ("sig", form::Json::Obj([("key", form::Json::Str("ed25519:" + rig_id)), ("sig", form::Json::Str(dummy_sig))])),
   ])
   assert_true(parse_signed_settings(bad_dev_offline).is_none(), "device-level offline rejected")
+  let bad_null_offline = form::Json::Obj([
+    ("body", form::Json::Obj([
+      ("v", form::Json::Num(1.0)),
+      ("sub", form::Json::Str("pat")),
+      ("ws", form::Json::Str(ws)),
+      ("rig", form::Json::Str(rig_id)),
+      ("open", form::Json::Bool(false)),
+      ("offline", form::Json::Null),
+      ("seq", form::Json::Num(3.0)),
+      ("at", form::Json::Num(1700000000.0)),
+    ])),
+    ("sig", form::Json::Obj([("key", form::Json::Str("ed25519:" + rig_id)), ("sig", form::Json::Str(dummy_sig))])),
+  ])
+  assert_true(parse_signed_settings(bad_null_offline).is_none(), "offline: null rejected")
 }

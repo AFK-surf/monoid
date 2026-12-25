@@ -366,37 +366,6 @@ test("DIRECTORY_SOCKETS=primary compatibility: put, live push, and sync work ide
     assert.equal(batch.entries.length, 1);
     assert.equal(batch.entries[0].signed.body.request, "rq-primary-1");
 
-    const head = (await connRig.sendAndDrain({ type: "rig_revoke.check" })).find((f) => f.type === "rig_revoke.head");
-    assert.deepEqual(head, { type: "rig_revoke.head", head_seq: 1 });
-
-    connA.close();
-    connRig.close();
-  } finally {
-    await h.close();
-  }
-});
-
-test("rig_revoke.check returns rig_revoke.head with current head_seq on Station DO sockets", async () => {
-  const h = await harness();
-  try {
-    const { bobSub, wsId, stationA, rig, k1 } = await setupRigWorkspace(h);
-    const connA = await connect(h, stationA);
-    const connRig = await connect(h, rig);
-
-    const head0 = (await connRig.sendAndDrain({ type: "rig_revoke.check" })).find((f) => f.type === "rig_revoke.head");
-    assert.deepEqual(head0, { type: "rig_revoke.head", head_seq: 0 });
-
-    const signed = signRevoke(k1, { v: 1, sub: bobSub, ws: wsId, rig: rig.id, request: "rq-head-1", at: h.now() });
-    const pushPromise = connRig.nextOfType("rig_revoke");
-    const ack = (await connA.sendAndDrain({ type: "rig_revoke.put", id: "chk-1", workspace: wsId, rig: rig.id, signed }))
-      .find((f) => f.type === "rig_revoke.put.ack");
-    assert.equal(ack.ok, true);
-    assert.equal(ack.seq, 1);
-    await pushPromise;
-
-    const head1 = (await connRig.sendAndDrain({ type: "rig_revoke.check" })).find((f) => f.type === "rig_revoke.head");
-    assert.deepEqual(head1, { type: "rig_revoke.head", head_seq: 1 });
-
     connA.close();
     connRig.close();
   } finally {

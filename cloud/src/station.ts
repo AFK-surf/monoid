@@ -16,7 +16,6 @@ import {
   RIG_REVOKE_SYNC_PAGE,
   handleRigRevokePut,
   rigRevokeBatchFrame,
-  rigRevokeHeadFrame,
   rigRevokePushFrame,
   type RigRevokeMailboxEntry,
   type RigRevokePutStorageResult,
@@ -221,16 +220,6 @@ export class Station extends DurableObject<Env> {
     });
     this.#revokeSchemaReady = true;
     return res;
-  }
-
-  /** O(1) read of the monotonic revocation mailbox `head_seq` for lightweight rig freshness checks. */
-  rigRevokeHead(): number {
-    this.#ensureRevokeMailbox();
-    const row = this.ctx.storage.sql
-      .exec("SELECT v FROM rig_revoke_meta WHERE k = 'head_seq' LIMIT 1")
-      .toArray()[0];
-    this.#revokeSchemaReady = true;
-    return typeof row?.v === "number" ? row.v : 0;
   }
 
   /** Whether the station is enrolled (in some workspace): asked of the Directory once, kept until it is let go. */
@@ -536,17 +525,6 @@ export class Station extends DurableObject<Env> {
           ws.send(rigRevokeBatchFrame(batch));
         } catch {
           // Closing already; rig syncs on reconnect.
-        }
-      }
-      return;
-    }
-    if (parsed !== null && typeof parsed === "object" && parsed.type === "rig_revoke.check") {
-      const headSeq = this.rigRevokeHead();
-      if (ws.readyState === WebSocket.OPEN && !(ws.deserializeAttachment() as Attachment).dropped) {
-        try {
-          ws.send(rigRevokeHeadFrame(headSeq));
-        } catch {
-          // Closing already; rig checks on reconnect.
         }
       }
       return;

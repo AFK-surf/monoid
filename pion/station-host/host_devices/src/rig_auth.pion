@@ -455,7 +455,7 @@ pub fn verify_signed_rig_settings(
     return Err("settings device scope mismatch")
   }
   let offline = match form::json_field(Some(body_val), "offline") {
-    None | Some(form::Json::Null) => false
+    None => false
     Some(form::Json::Bool(b)) => {
       if dev_field.is_some() { return Err("offline setting is rig-wide only") }
       b

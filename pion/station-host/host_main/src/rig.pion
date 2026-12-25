@@ -261,7 +261,6 @@ fn carry_rig_cloud_revokes(devices : host_devices::DevicesService, sink : host_m
       Some(host_mesh::RigRevokePlaneEvent::Ack(raw)) => devices.on_rig_cloud_revoke_event(host_devices::RigCloudRevokeEvent::Ack(raw))
       Some(host_mesh::RigRevokePlaneEvent::Push(raw)) => devices.on_rig_cloud_revoke_event(host_devices::RigCloudRevokeEvent::Push(raw))
       Some(host_mesh::RigRevokePlaneEvent::Batch(raw)) => devices.on_rig_cloud_revoke_event(host_devices::RigCloudRevokeEvent::Batch(raw))
-      Some(host_mesh::RigRevokePlaneEvent::Head(raw)) => devices.on_rig_cloud_revoke_event(host_devices::RigCloudRevokeEvent::Head(raw))
     }
   }
 }

@@ -519,31 +519,42 @@ fn handle_check_rig_session_access(w : World, cfg : DevicesConfig, store : Devic
     rig_proto::StationMode::Full => { let _ = reply.send(Err("station is in full mode")); return }
   }
   if rig.open { let _ = reply.send(Ok(())); return }
-  match rig_freshness_check_session(store, rigs, rig, rig_mod, cloud_revokes, peer_rev_seq, for_running, now_ms) {
-    Some(msg) => { let _ = reply.send(Err(msg)); return }
-    None => ()
-  }
+  let mut matched : Option[(String, VerifiedRigGrant)] = None
   for req_id in rig.verified_grants.keys() {
     match rig.verified_grants.get(req_id) {
       Some(vg) => {
         let b = vg.signed.body
         let until_secs = rig_grant_until_secs(vg)
         if b.ws == workspace && b.rig == rig.rig_id && b.station == station && b.session == session && b.device is None && until_secs > now_secs {
-          if touch && now_secs > vg.last_used_at_secs {
-            vg.last_used_at_secs = now_secs
-            rig.verified_grants.set(req_id, vg)
-            let _ = store.save_rig_grant_last_used(workspace, req_id, now_secs)
-            persist_rig_grant_used_at_json(parent_dir_of(cfg.db_path) + "/rig/grants.json", workspace, req_id, now_secs * 1000L)
-            rig_mod.grants.reload()
-          }
-          let _ = reply.send(Ok(()))
-          return
+          matched = Some((req_id, vg))
+          break
         }
       }
       None => ()
     }
   }
-  let _ = reply.send(Err("this chat has no owner-signed grant of this rig: ask for one with station_use"))
+  let (req_id, vg) = match matched {
+    Some(pair) => pair
+    None => {
+      let _ = reply.send(Err("this chat has no owner-signed grant of this rig: ask for one with station_use"))
+      return
+    }
+  }
+  match rig_freshness_check_session(store, rigs, rig, rig_mod, cloud_revokes, station, peer_rev_seq, for_running, now_ms) {
+    Some(msg) => {
+      let _ = reply.send(Err(msg))
+      return
+    }
+    None => ()
+  }
+  if touch && now_secs > vg.last_used_at_secs {
+    vg.last_used_at_secs = now_secs
+    rig.verified_grants.set(req_id, vg)
+    let _ = store.save_rig_grant_last_used(workspace, req_id, now_secs)
+    persist_rig_grant_used_at_json(parent_dir_of(cfg.db_path) + "/rig/grants.json", workspace, req_id, now_secs * 1000L)
+    rig_mod.grants.reload()
+  }
+  let _ = reply.send(Ok(()))
 }
 
 fn handle_rig_peer_rpc(w : World, cfg : DevicesConfig, store : DevicesStore, rigs : Map[String, RigState], rig_tunnels : Map[Int64, ActiveRigTunnel], rig_mod : station_rig::Rig, cloud_revokes : RigCloudRevokeState, event_subs : Array[DeviceEventsQueue], now_ms : Int64, now_secs : Int64, workspace : String, peer : String, req_json : String, require_person_trust : Bool, reply : Channel[Result[String, String]]) -> Unit {

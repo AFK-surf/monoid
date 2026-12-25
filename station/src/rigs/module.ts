@@ -652,10 +652,12 @@ export const RigsLive = Layer.effectDiscard(
             });
             if (got?.delivered !== true) throw new Error("child station adopted grant but rig is not reached yet");
             order.accept(key(r.ws, r.rig), got?.boot, got?.rev);
+            noteRevSeq(r.rig, got?.revSeq);
             return { until: Number.isSafeInteger(got?.until) ? got.until : (r.signed?.body.exp ?? 0) };
           }
           const got = await ask(r.rig, { method: "rig.grant", workspace: r.ws, signed: r.signed as unknown as Json, chain: (r.chain ?? null) as Json });
           order.accept(key(r.ws, r.rig), got?.boot, got?.rev);
+          noteRevSeq(r.rig, got?.revSeq);
           return { until: Number.isSafeInteger(got?.until) ? got.until : (r.signed?.body.exp ?? 0) };
         } catch (error) {
           if (error instanceof PeerRefused && !isTransientRigRefusal(error.message)) throw new Refused(error.message);
