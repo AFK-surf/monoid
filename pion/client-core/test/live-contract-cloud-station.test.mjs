@@ -1738,10 +1738,6 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     await station.heard((e) => e.method === "POST" && e.path === "/copies/compact");
     const next = await core.call(12, "chat.suggest", { station: STATION_ID, thread: 1 });
     assert.deepEqual(next.ok, { items: ["Go ahead"] }, JSON.stringify(next));
-    const pref = await core.call(13, "suggest.preference", { station: STATION_ID });
-    assert.deepEqual(pref.ok, { available: true, enabled: true }, JSON.stringify(pref));
-    const setPref = await core.call(14, "suggest.setPreference", { station: STATION_ID, enabled: false });
-    assert.deepEqual(setPref.ok, { available: true, enabled: false }, JSON.stringify(setPref));
     // a message to the chat the station listed (once the core holds its list: `chats` subscription), posted once, as
     // the station takes it
     core.send({ id: 10, subscribe: { topic: "chats", scope: "" } });

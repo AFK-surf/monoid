@@ -1,6 +1,8 @@
+import "codec"
 import "collections"
 import "headless"
 import "motion"
+import "settings"
 import "sf"
 import "sfbase"
 import "signals"
@@ -26,10 +28,9 @@ let suggest_lines : Int = 5
 ///|
 /// The entry chat `view` ends at, where the viewer may be about to say something there: an agent spoke last (`last`),
 /// none is at work, nothing waits to be decided, and it can be written in from here.
-fn suggest_end(src : sfbase::Source, r : sfbase::ChatRef, view : () -> sfbase::ChatView, last : () -> Option[(Double, Bool)]) -> Option[(Double, Double)] {
-  guard sfbase::suggests_on.v && !src.read_only else { return Option::None }
+fn suggest_end(src : sfbase::Source, r : sfbase::ChatRef, view : () -> sfbase::ChatView, last : () -> Option[(Double, Bool)], enabled : () -> Bool) -> Option[(Double, Double)] {
+  guard sfbase::suggests_on.v && !src.read_only && enabled() else { return Option::None }
   let v = view()
-  guard sfbase::suggest_pref_enabled(r.station, v.me) else { return Option::None }
   guard v.thread is Some(thread) && !v.newer && !v.archived && !v.offline && !v.pending && v.moving is Option::None else { return Option::None }
   guard v.asks.is_empty() && v.outbox.is_empty() && !collections::arr_iter(v.agents).any(sfbase::at_work) else { return Option::None }
   guard sfbase::sending_now(r.station + "\u{1}" + r.session).is_empty() else { return Option::None }
@@ -73,7 +74,17 @@ fn chat_suggest_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
   let draft = r.station + ":" + r.session
   let w = signals::untracked(fn() { sfbase::writing(src, draft) })
   let kept = signals::untracked(fn() { sfbase::chat_suggested(r, view().me) })
-  let end = signals::computed(fn(_) { suggest_end(src, r, view, fn() { suggest_last(src, r, view) }) }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_suggest_node.pion@stillfail")
+  let ws = settings::workspace_of(r.station)
+  // Narrow straight to the bool so unrelated changes on `settings` (e.g. decisionsOn) do not wake `end`.
+  let reply_suggest_on = signals::computed(fn(was) {
+    let t = src.topic("settings", collections::ordered_map_from_array([("scope", settings::str(ws))])).get()
+    match (t.value, t.error, was) {
+      (None, None, Some(prev)) => prev
+      _ => !(settings::field(t.value, "replySuggest") is Some(codec::Json::False))
+    }
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_suggest_node.pion@stillfail")
+  let enabled = fn() { reply_suggest_on.get() }
+  let end = signals::computed(fn(_) { suggest_end(src, r, view, fn() { suggest_last(src, r, view) }, enabled) }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_suggest_node.pion@stillfail")
   let blank = fn() { w.text.get().trim() == "" && w.files.get().is_empty() && w.quotes.get().is_empty() }
   let items = fn() {
     match end.get() {
@@ -88,7 +99,7 @@ fn chat_suggest_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
   let stood : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   // (nothing of it made as a chat opens: from the first ask on, its room there for what comes)
   let asked = signals::signal(kept.untracked().0 >= 0.0)
-  foot.owns(fn() { end.retire() }) |> ignore
+  foot.owns(fn() { end.retire(); reply_suggest_on.retire() }) |> ignore
   foot.reacts(fn() { if shows() && blank() { end.get() } else { Option::None } }, fn(at) {
     (stood.v)()
     stood.v = fn() { }
