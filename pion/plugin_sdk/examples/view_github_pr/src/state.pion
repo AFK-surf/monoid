@@ -13,13 +13,33 @@ let SIGN_NOWHERE : String = "nowhere"
 /// What the app keeps for a view at most.
 let STATE_BYTES : Int = 65536
 
-/// The bytes each list may take of them; what is over is said to be left out.
-let PRS_BYTES_MOST : Int = 17000
-let FILES_BYTES_MOST : Int = 23000
-let CHECKS_BYTES_MOST : Int = 18000
+/// The bytes each list may take of them, 58,000 in all; what is over is said to be left out. The rest is for what else is
+/// kept, 5,500 with the longest title and path there are here: a test holds the most of everything at once.
+let PRS_BYTES_MOST : Int = 16000
+let FILES_BYTES_MOST : Int = 21000
+let CHECKS_BYTES_MOST : Int = 17000
 
 /// What checks that failed may take over that: they are told before any other.
 let CHECKS_BYTES_OVER : Int = 4000
+
+/// The most bytes of a title and of a check's name, cut past them (`short`); and of a path, which is held against GitHub's
+/// and so never cut: files from a longer one on are left out.
+let TITLE_BYTES_MOST : Int = 800
+let CHECK_BYTES_MOST : Int = 200
+let PATH_BYTES_MOST : Int = 1000
+
+/// `text`, or as many whole characters of it as `most` bytes hold.
+fn short(text : String, most : Int) -> String {
+  if text.length() <= most {
+    return text
+  }
+  let mut end = most
+  // (a byte within a character is 0x80 to 0xBF)
+  while end > 0 && (text.code_unit_at(end) & 0xC0) == 0x80 {
+    end -= 1
+  }
+  text.slice(0, end) + "…"
+}
 
 /// A list as the state holds it: its rows' JSON text, written as they are read and handed back as it came, and how many.
 struct Rows {
@@ -112,8 +132,9 @@ struct St {
   /// Where the app may read private repositories (read only where there is no pull request to show).
   mut scopes : Array[proto::Json]
   /// Counts what was asked, so an answer that comes late is told from the one waited for: the last list, the last pull
-  /// request and the last file.
+  /// request, the last file, and the last of whether someone is signed in, a sign-in and a sign-out.
   mut turn : Int64
+  mut sign_turn : Int64
   mut list_turn : Int64
   mut open_turn : Int64
   mut file_turn : Int64
@@ -161,7 +182,7 @@ struct Pr {
 }
 
 fn st_new() -> St {
-  St::{ lang: "", sign: SIGN_UNKNOWN, why: "", me: "", at: 0L, prs: no_rows(), total: 0L, err: "", scopes: [], turn: 0L, list_turn: 0L, open_turn: 0L, file_turn: 0L, open: None, new_prs: false, new_files: false, new_checks: false }
+  St::{ lang: "", sign: SIGN_UNKNOWN, why: "", me: "", at: 0L, prs: no_rows(), total: 0L, err: "", scopes: [], turn: 0L, sign_turn: 0L, list_turn: 0L, open_turn: 0L, file_turn: 0L, open: None, new_prs: false, new_files: false, new_checks: false }
 }
 
 /// `made` of each of CHECKS_KEYS.
@@ -199,6 +220,7 @@ fn st_of(view : proto::Json) -> St {
   st.err = text("err")
   st.scopes = proto::jarr(j, "scopes")
   st.turn = num("turn")
+  st.sign_turn = num("signTurn")
   st.list_turn = num("listTurn")
   st.open_turn = num("openTurn")
   st.file_turn = num("fileTurn")
@@ -241,6 +263,7 @@ fn st_patch(st : St) -> Array[(String, proto::Json)] {
     ("err", proto::js(st.err)),
     ("scopes", proto::Json::Arr(st.scopes)),
     ("turn", proto::ji(st.turn)),
+    ("signTurn", proto::ji(st.sign_turn)),
     ("listTurn", proto::ji(st.list_turn)),
     ("openTurn", proto::ji(st.open_turn)),
     ("fileTurn", proto::ji(st.file_turn)),

@@ -39,3 +39,37 @@ test "view tree: whether a tree reads the state, and how often it may" {
     _ => panic("read over and over")
   }
 }
+
+test "view tree: what a tree takes of the state is no more than the state may hold, however often it names it" {
+  let rows : Array[Json] = []
+  for i in 0..<1550 {
+    rows.push(Json::Arr([ji(i.to_int64()), js("cell"), js("cell"), js("cell"), js("cell"), js("cell")]))
+  }
+  let state = obj([("r", Json::Arr(rows))])
+  let named : Array[Json] = []
+  for _ in 0..<16 {
+    named.push(obj([("type", js("state")), ("key", js("r"))]))
+  }
+  let one = tree_over_state(obj([("rows", Json::Arr([named[0]]))]), state)
+  if jarr(one, "rows").length() != 1550 {
+    panic("once, whole: " + jarr(one, "rows").length().to_string())
+  }
+  let many = json_text(tree_over_state(obj([("rows", Json::Arr(named))]), state)).length()
+  if many > 65536 + 100 {
+    panic("over and over: " + many.to_string())
+  }
+}
+
+test "view tree: what the state holds is not put where the whole would be too deep to read" {
+  let nest = fn(n : Int, inner : String) { over_and_over("[", n) + inner + over_and_over("]", n) }
+  for x in [(30, 34, true), (30, 35, false), (60, 60, false)] {
+    let state = vt_json("{\"xs\":[" + nest(x.1, "1") + ",2]}")
+    let text = json_text(tree_over_state(vt_json(nest(x.0, "{\"type\":\"state\",\"key\":\"xs\"}")), state))
+    if parse_json(text) is Err(e) {
+      panic("not to be read: " + e)
+    }
+    if text.contains(nest(x.1, "1")) != x.2 || !text.contains("2") {
+      panic(x.0.to_string() + " and " + x.1.to_string() + ": " + text)
+    }
+  }
+}

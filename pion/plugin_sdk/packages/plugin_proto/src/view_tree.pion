@@ -1,20 +1,25 @@
 // A view's tree (`UiSetTree`) may leave its lists to the view's state: `{"type":"state","key":"files"}` in any list of it
 // stands for what state value `files` holds, `from` and `to` (its first and the one after its last, counted from 0) for a
 // part of it. A page of long lists then says them once, as they are read, and a press after that says only what changed,
-// not the page whole again. What a list of the state holds is taken as it is: nothing in it stands for more.
+// not the page whole again. What a list of the state holds is taken as it is: nothing in it stands for more. All a tree takes
+// is bounded (TREE_STATE_READS_MOST, TREE_STATE_BYTES_MOST, JSON_MAX_DEPTH), as a plugin chooses it and an app draws it.
 
 /// The most of these read in one tree: each may hold the whole of the state.
 pub let TREE_STATE_READS_MOST : Int = 16
 
+/// The most bytes they put in it together, as text: what a state may hold, so each list of it once always fits.
+pub let TREE_STATE_BYTES_MOST : Int = 65536
+
 struct TreeOver {
   state : Json
   mut reads : Int
+  mut left : Int
 }
 
 /// `tree` with the lists it leaves to `state` in their places; one the state has not, or over TREE_STATE_READS_MOST, is
-/// nothing there.
+/// nothing there, nor is what comes after TREE_STATE_BYTES_MOST, or an item the whole would be too deep to read with.
 pub fn tree_over_state(tree : Json, state : Json) -> Json {
-  tree_over(tree, TreeOver::{ state, reads: 0 })
+  tree_over(tree, 0, TreeOver::{ state, reads: 0, left: TREE_STATE_BYTES_MOST })
 }
 
 /// Whether `tree` leaves any of itself to the state.
@@ -44,14 +49,15 @@ fn tree_state_key(x : Json) -> Option[String] {
   if jstr(x, "type") == Some("state") { jstr(x, "key") } else { None }
 }
 
-fn tree_over(t : Json, over : TreeOver) -> Json {
+/// `t`, so many lists and objects around it (`depth`).
+fn tree_over(t : Json, depth : Int, over : TreeOver) -> Json {
   match t {
     Json::Arr(xs) => {
       let out : Array[Json] = []
       for x in xs {
         match tree_state_key(x) {
-          Some(key) => tree_state_put(x, key, over, out)
-          None => out.push(tree_over(x, over))
+          Some(key) => tree_state_put(x, key, depth + 1, over, out)
+          None => out.push(tree_over(x, depth + 1, over))
         }
       }
       Json::Arr(out)
@@ -59,7 +65,7 @@ fn tree_over(t : Json, over : TreeOver) -> Json {
     Json::Obj(fs) => {
       let out : Array[(String, Json)] = []
       for f in fs {
-        out.push((f.0, tree_over(f.1, over)))
+        out.push((f.0, tree_over(f.1, depth + 1, over)))
       }
       Json::Obj(out)
     }
@@ -67,7 +73,7 @@ fn tree_over(t : Json, over : TreeOver) -> Json {
   }
 }
 
-fn tree_state_put(x : Json, key : String, over : TreeOver, out : Array[Json]) -> Unit {
+fn tree_state_put(x : Json, key : String, depth : Int, over : TreeOver, out : Array[Json]) -> Unit {
   over.reads += 1
   if over.reads > TREE_STATE_READS_MOST {
     return
@@ -78,7 +84,39 @@ fn tree_state_put(x : Json, key : String, over : TreeOver, out : Array[Json]) ->
   let mut i = within(jint_or(x, "from", 0L)).to_int()
   let to = within(jint_or(x, "to", n)).to_int()
   while i < to {
-    out.push(xs[i])
+    over.left -= json_len(xs[i]) + 1
+    if over.left < 0 {
+      return
+    }
+    if fits_within(xs[i], JSON_MAX_DEPTH - depth) {
+      out.push(xs[i])
+    }
     i += 1
+  }
+}
+
+/// Whether `v` has no value more than `most` lists and objects down.
+fn fits_within(v : Json, most : Int) -> Bool {
+  if most < 0 {
+    return false
+  }
+  match v {
+    Json::Arr(xs) => {
+      for x in xs {
+        if !fits_within(x, most - 1) {
+          return false
+        }
+      }
+      true
+    }
+    Json::Obj(fs) => {
+      for f in fs {
+        if !fits_within(f.1, most - 1) {
+          return false
+        }
+      }
+      true
+    }
+    _ => true
   }
 }

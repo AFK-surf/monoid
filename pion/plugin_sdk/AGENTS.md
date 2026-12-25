@@ -93,7 +93,8 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   naming it (`{"type":"state","key":…}`, `view_tree.pion`): a press then says only what it changed.
 - `pion/wasm_vm` charges fuel as a function is entered and as a loop goes round, for all of its body, branches not taken
   too. In what runs once a byte or a value (`json.pion`), keep a loop's body small and what is rare in a function of its
-  own. A view's long lists are text until it reads them (`parse_json_kept`): `jarr` reads one whole, `json_item` and
+  own. A view that says so (`with_lists_as_text`, never one that did not) is handed the long lists of its state as text
+  until it reads them (`parse_json_kept`): `jarr` reads one whole, `json_item` and
   `json_items` the few it needs, and one only handed on is never read. Measure a change with a view's largest state.
 
 ## Verification

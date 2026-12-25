@@ -109,10 +109,16 @@ fn graph_data(body : String) -> Result[proto::Json, String] {
   }
   match proto::jget(j, "data") {
     Some(proto::Json::Obj(fs)) => Ok(proto::Json::Obj(fs))
-    _ => {
-      let kind = proto::jstr_or(first(proto::jarr(j, "errors")), "type", "")
-      Err(if kind == "RATE_LIMITED" || kind == "RATE_LIMIT" { "rate" } else if kind == "FORBIDDEN" { "denied" } else { "odd" })
-    }
+    _ => Err(refusal(j, "odd"))
+  }
+}
+
+/// Why GraphQL answer `j` leaves out what was asked; `other` where it is none of what is known.
+fn refusal(j : proto::Json, other : String) -> String {
+  match proto::jstr_or(first(proto::jarr(j, "errors")), "type", "") {
+    "RATE_LIMITED" | "RATE_LIMIT" => "rate"
+    "FORBIDDEN" => "denied"
+    _ => other
   }
 }
 
@@ -120,10 +126,7 @@ fn graph_data(body : String) -> Result[proto::Json, String] {
 /// `gone`: not to be seen any more; graph_data's).
 fn graph_pr(body : String) -> Result[proto::Json, String] {
   match at(graph_data(body)?, ["r", "p"]) {
-    proto::Json::Null => {
-      let j = proto::parse_json_within(body).unwrap_or(proto::Json::Null)
-      Err(if proto::jstr_or(first(proto::jarr(j, "errors")), "type", "") == "FORBIDDEN" { "denied" } else { "gone" })
-    }
+    proto::Json::Null => Err(refusal(proto::parse_json_within(body).unwrap_or(proto::Json::Null), "gone"))
     n => Ok(n)
   }
 }
@@ -186,7 +189,7 @@ fn head_of(n : proto::Json) -> Option[Head] {
   Some(Head::{
     repo,
     number: proto::jint_or(n, "i", 0L),
-    title: proto::jstr_or(n, "t", ""),
+    title: short(proto::jstr_or(n, "t", ""), TITLE_BYTES_MOST),
     stands,
     updated: time_of(proto::jstr_or(n, "u", "")),
     added: proto::jint_or(n, "a", 0L),
@@ -212,6 +215,8 @@ fn list_read(st : St, body : String, now : Int64) -> Result[Unit, String] {
   }
   st.me = login
   st.list(prs.rows())
+  // (told only where there is none)
+  st.scopes = []
   st.total = proto::jint_or(at(viewer, ["p"]), "c", 0L)
   Ok(())
 }
@@ -239,7 +244,14 @@ fn files_of(st : St, p : Pr, n : proto::Json) -> Unit {
   let had = proto::json_len(p.files.text)
   let files = rows_text(FILES_BYTES_MOST - had)
   for i, f in proto::jarr(at(n, ["l"]), "n") {
-    file_text(files, p.files.n + i, proto::jstr_or(f, "p", ""), proto::jint_or(f, "a", 0L), proto::jint_or(f, "d", 0L), proto::jstr_or(f, "k", ""))
+    let path = proto::jstr_or(f, "p", "")
+    if path.length() > PATH_BYTES_MOST {
+      files.full = true
+    }
+    if files.full {
+      break
+    }
+    file_text(files, p.files.n + i, path, proto::jint_or(f, "a", 0L), proto::jint_or(f, "d", 0L), proto::jstr_or(f, "k", ""))
   }
   let more = files.rows()
   p.files = Rows::{ text: joined(p.files.text, more), n: p.files.n + more.n }
@@ -272,7 +284,7 @@ struct Check {
 }
 
 fn check_of(c : proto::Json) -> Check {
-  let name = proto::jstr_or(c, "t", "")
+  let name = short(proto::jstr_or(c, "t", ""), CHECK_BYTES_MOST)
   let url = proto::jstr_or(c, "u", "")
   match proto::jstr(c, "k") {
     // (a commit status, not a check run)
@@ -283,6 +295,9 @@ fn check_of(c : proto::Json) -> Check {
   let state = proto::jstr_or(c, if done { "c" } else { "s" }, "")
   Check::{ kind: if done { ended(state) } else { "run" }, name, word: state, from: time_of(proto::jstr_or(c, "b", "")), to: if done { time_of(proto::jstr_or(c, "e", "")) } else { 0L }, url }
 }
+
+/// The most a check's row takes beside its name and its address: its icon, how it ended and its keys.
+let ROW_BYTES : Int = 200
 
 /// `p`'s checks read, or the second page of them (`more`), each put after those that stand as it does.
 fn checks_read(st : St, p : Pr, body : String, more : Bool, now : Int64) -> Result[Unit, String] {
@@ -298,7 +313,9 @@ fn checks_read(st : St, p : Pr, body : String, more : Bool, now : Int64) -> Resu
   let by = [rows_text(STATE_BYTES), rows_text(STATE_BYTES), rows_text(STATE_BYTES), rows_text(STATE_BYTES)]
   for c in proto::jarr(rolled, "n") {
     let k = check_of(c)
-    if p.checks_bytes > CHECKS_BYTES_MOST && (k.kind != "bad" || p.checks_bytes > CHECKS_BYTES_MOST + CHECKS_BYTES_OVER) {
+    // (what its row takes beside its name and address: ROW_BYTES)
+    let most = if k.kind == "bad" { CHECKS_BYTES_MOST + CHECKS_BYTES_OVER } else { CHECKS_BYTES_MOST }
+    if p.checks_bytes + proto::json_len(proto::js(k.name)) + k.url.length() + ROW_BYTES > most {
       continue
     }
     let to = by[match k.kind { "bad" => 0, "run" => 1, "ok" => 2, _ => 3 }]
@@ -325,8 +342,10 @@ fn patch_read(body : String, path : String) -> Result[proto::Json, String] {
     Some(file) => proto::obj(proto::json_fields(file))
     None => return Err("odd")
   }
-  if proto::jstr_or(f, "filename", "") != path {
-    return Err("moved")
+  // (a long one is text yet, as any long string is)
+  match proto::json_read(proto::jget(f, "filename").unwrap_or(proto::Json::Null)) {
+    proto::Json::Str(name) if name == path => ()
+    _ => return Err("moved")
   }
   match proto::jget(f, "patch") {
     Some(proto::Json::Str("")) => Err("none")

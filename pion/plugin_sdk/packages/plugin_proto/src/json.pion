@@ -540,32 +540,47 @@ fn escaped_byte(e : Int) -> Int {
   }
 }
 
-/// The escape `\\e` at `p.pos` that is no single byte's: `u....`, or none.
-fn jp_escape_u(p : JsonParser, e : Int) -> Unit {
+/// What the escape `\\e` at `p.pos` that is no single byte's stands for, passed: `u....`, or none (-1).
+fn jp_scalar(p : JsonParser, e : Int) -> Int {
   p.pos = p.pos + 1
   if p.pos >= p.n {
-    return jp_fail(p, "unterminated string")
+    jp_fail(p, "unterminated string")
+    return -1
   }
   p.pos = p.pos + 1
   if e != 117 {
-    return jp_fail(p, "bad escape")
+    jp_fail(p, "bad escape")
+    return -1
   }
   let u = jp_hex4(p)
   if u < 0 {
-    return jp_fail(p, "bad \\u escape")
+    jp_fail(p, "bad \\u escape")
+    return -1
   }
-  let mut cp = u
   if u >= 0xD800 && u <= 0xDBFF {
     if !jp_lit(p, "\\u") {
-      return jp_fail(p, "lone high surrogate")
+      jp_fail(p, "lone high surrogate")
+      return -1
     }
     let lo = jp_hex4(p)
     if lo < 0xDC00 || lo > 0xDFFF {
-      return jp_fail(p, "bad low surrogate")
+      jp_fail(p, "bad low surrogate")
+      return -1
     }
-    cp = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00)
-  } else if u >= 0xDC00 && u <= 0xDFFF {
-    return jp_fail(p, "lone low surrogate")
+    return 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00)
+  }
+  if u >= 0xDC00 && u <= 0xDFFF {
+    jp_fail(p, "lone low surrogate")
+    return -1
+  }
+  u
+}
+
+/// The escape `\\e` at `p.pos` that is no single byte's, written as what it stands for.
+fn jp_escape_u(p : JsonParser, e : Int) -> Unit {
+  let cp = jp_scalar(p, e)
+  if cp < 0 {
+    return
   }
   let (first, more) = if cp < 0x80 { (cp, 0) } else if cp < 0x800 { (0xC0 | (cp >> 6), 1) } else if cp < 0x10000 { (0xE0 | (cp >> 12), 2) } else { (0xF0 | (cp >> 18), 3) }
   ptr_write_u8(ptr_null(), p.out, first)
@@ -899,8 +914,8 @@ fn jp_atom(p : JsonParser, c : Int) -> Json {
   jp_bad(p, "unexpected character")
 }
 
-/// Past the list or object at `p.pos`, its strings and brackets alone looked at: whatever else is wrong with it is found
-/// as it is read.
+/// Past the list or object at `p.pos`, its strings looked at and its brackets counted: what else is wrong with it (brackets
+/// that do not pair, a comma too many, a word that is no value, a key twice) is found only as it is read (`json_read`).
 fn jp_pass(p : JsonParser) -> Unit {
   let mut open = 0
   while p.pos < p.n {
@@ -920,18 +935,40 @@ fn jp_pass(p : JsonParser) -> Unit {
   jp_fail(p, "unterminated list")
 }
 
-/// Past the string whose first byte is at `p.pos`, and its closing quote; past the end of everything where it has none.
+/// Past the string whose first byte is at `p.pos`, and its closing quote. One no reader would take (a byte below 32, an
+/// escape there is none of, half a surrogate pair, no end) is told: a text left as text may be written out unread.
 fn jp_pass_string(p : JsonParser) -> Unit {
   while p.pos < p.n {
-    // (an escape's second byte is never the end; anything else that stops the scan is a byte like any other here)
     let i = text_end(p.src, p.pos, p.n)
     let c = if i < p.n { byte_at(p, i) } else { 0 }
-    p.pos = if c == 92 { i + 2 } else { i + 1 }
+    p.pos = i + 1
     if c == 34 {
       return
     }
+    if c != 127 {
+      jp_pass_odd(p, i, c)
+    }
   }
-  p.pos = p.n + 1
+  jp_fail(p, "unterminated string")
+}
+
+/// Past the escape at `i`, `c` its backslash; any other `c` there is none a string may have, or the end.
+fn jp_pass_odd(p : JsonParser, i : Int, c : Int) -> Unit {
+  if i >= p.n {
+    return
+  }
+  if c == 92 {
+    let e = if i + 1 < p.n { byte_at(p, i + 1) } else { 0 }
+    if e == 34 || e == 92 || escaped_byte(e) != 0 {
+      p.pos = i + 2
+      return
+    }
+    p.pos = i
+    jp_scalar(p, e) |> ignore
+    return
+  }
+  p.pos = i
+  jp_fail(p, "control character in string")
 }
 
 /// Lists shorter than this are read as they are met: their text would save nothing.
@@ -958,7 +995,9 @@ pub fn json_read(v : Json) -> Json {
 }
 
 /// Each value of the list `v`, a list, object or long string among them left as text where `v` is: for one that needs a
-/// few of many.
+/// few of many. None where a string in it is one no reader takes, or a comma between two is missing. Not told, for one who
+/// must know to read it whole (`json_read`): a list that does not end or ends in a comma, what comes after it, and what is
+/// wrong inside a value left as text but for its strings.
 pub fn json_items(v : Json) -> Array[Json] {
   let out : Array[Json] = []
   match v {
@@ -978,7 +1017,7 @@ pub fn json_items(v : Json) -> Array[Json] {
   }
 }
 
-/// Item `i` of the list `v` as json_items leaves it; None where it has fewer.
+/// Item `i` of the list `v` as json_items leaves it; None where it has fewer. What is after it is not looked at.
 pub fn json_item(v : Json, i : Int) -> Option[Json] {
   match v {
     Json::Kept(t) => {
@@ -1014,7 +1053,8 @@ fn jp_pass_value(p : JsonParser) -> Unit {
   }
 }
 
-/// The fields of the object `v`, each as json_items leaves a value.
+/// The fields of the object `v`, each as json_items leaves a value, and with as much not told; nor is a key there twice:
+/// both are among them.
 pub fn json_fields(v : Json) -> Array[(String, Json)] {
   let out : Array[(String, Json)] = []
   match v {
@@ -1060,8 +1100,8 @@ fn jp_kept(p : JsonParser) -> Json {
   if c == 34 {
     p.pos = start + 1
     jp_pass_string(p)
-    if p.pos > p.n {
-      return jp_bad(p, "unterminated string")
+    if p.err.length() > 0 {
+      return Json::Null
     }
     if p.pos - start >= KEPT_MIN_BYTES {
       return Json::Kept(p.src.slice(start, p.pos))

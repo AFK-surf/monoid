@@ -110,10 +110,11 @@ fn init(ctx : sdk::Ctx) -> proto::InvokeResult {
   st.opens(None)
   st.list(retimed(st, ctx.now_ms))
   st.why = if st.why == "lost" { "lost" } else { "" }
+  st.sign_turn = st_next(st)
   let fx = sdk::effects()
   show(fx, st, ctx.now_ms, Shown::Coming, [])
   fx.signin_status(ACCOUNT) |> ignore
-  fx.then("status")
+  fx.then("status/" + st.sign_turn.to_string())
 }
 
 fn event(ctx : sdk::Ctx, ev : proto::Json) -> proto::InvokeResult {
@@ -124,13 +125,11 @@ fn event(ctx : sdk::Ctx, ev : proto::Json) -> proto::InvokeResult {
   match id {
     // (told as the page's own parts move, its tabs too: they keep that themselves)
     "" => return nothing()
-    "signin" => {
-      fx.signin_begin(ACCOUNT) |> ignore
-      return fx.then("begin")
-    }
-    "signout" => {
-      fx.signin_out(ACCOUNT) |> ignore
-      return fx.then("out")
+    "signin" | "signout" => {
+      st.sign_turn = st_next(st)
+      keep(fx, st, [])
+      (if id == "signin" { fx.signin_begin(ACCOUNT) } else { fx.signin_out(ACCOUNT) }) |> ignore
+      return fx.then((if id == "signin" { "begin/" } else { "out/" }) + st.sign_turn.to_string())
     }
     "refresh" => return read_list(st, now)
     "back" => {
@@ -144,6 +143,8 @@ fn event(ctx : sdk::Ctx, ev : proto::Json) -> proto::InvokeResult {
       let row = proto::json_read(kept)
       if proto::jstr_or(row, "id", "") == id {
         let p = pr_new(row)
+        // (what was said of a sign-out that did not work)
+        st.why = ""
         st.opens(Some(p))
         st.open_turn = st_next(st)
         show(fx, st, now, Shown::Coming, [("tab", s("files"))])
@@ -218,6 +219,7 @@ fn answered(results : Array[proto::AsyncResult]) -> Result[String, String] {
 /// GitHub takes the person's token no more: it is let go of here too, and the page says so.
 fn lost(st : St, now : Int64) -> proto::InvokeResult {
   st_forget(st, "lost")
+  st.sign_turn = st_next(st)
   let fx = sdk::effects()
   show(fx, st, now, Shown::Coming, [])
   fx.signin_out(ACCOUNT) |> ignore
@@ -231,10 +233,17 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
     Some((code, _)) => code
     None => ""
   }
-  match state {
+  // (whether someone is signed in, a sign-in, a sign-out: what was asked before the last of them says nothing any more,
+  // and the page as that one left it, or leaves it, stands)
+  let (asked, turn) = split_last(state)
+  let asked = if asked == "status" || asked == "begin" || asked == "out" { asked } else { state }
+  if asked != state && turn != st.sign_turn.to_string() {
+    return nothing()
+  }
+  match asked {
     "done" => return nothing()
     "out" => {
-      if why != "" {
+      if why != "" || sdk::signin_result(results, 1L) is Some((true, _)) {
         st.why = "stays"
         return shown(st, now)
       }
@@ -256,7 +265,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
           }
         }
         None => {
-          st_forget(st, if state == "begin" { why } else { st.why })
+          st_forget(st, if asked == "begin" { why } else { st.why })
           if why == "signin_unavailable" {
             st.sign = SIGN_NOWHERE
           }
@@ -415,7 +424,7 @@ fn list_shown(st : St, now : Int64) -> proto::InvokeResult {
 }
 
 pub fn plugin() -> sdk::Plugin {
-  sdk::Plugin::new().with_ui(sdk::UiPlugin::{ init, event, rpc_reply, resume })
+  sdk::Plugin::new().with_ui(sdk::UiPlugin::{ init, event, rpc_reply, resume }).with_lists_as_text()
 }
 
 pub extern "C" fn monoid_plugin_abi() -> Int = "monoid_plugin_abi" {

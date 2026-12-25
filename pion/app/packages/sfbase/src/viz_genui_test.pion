@@ -460,3 +460,22 @@ test "widgets: a button at work by its `busy` keeps its words and its width, and
   genui_must(t.audit() == [], "audit")
   viz_widget_states_clear()
 }
+
+test "widgets: a tabs of more than two said `beside` shows one at a time, however wide" {
+  let tab = fn(k : String) { "{\"id\":\"" + k + "\",\"label\":\"Tab " + k + "\",\"children\":[{\"type\":\"text\",\"text\":\"in " + k + "\"}]}" }
+  let w = match viz_widget_parse("three.mbui", "{\"state\":{\"tab\":\"b\"},\"root\":{\"type\":\"tabs\",\"bind\":\"tab\",\"beside\":true,\"items\":[" + tab("a") + "," + tab("b") + "," + tab("c") + "]}}") {
+    Some(w) => w
+    Option::None => panic("parse")
+  }
+  let hears : VizHears = VizHears::{ keep: Option::None, failed: Option::None, follow_up: Option::None }
+  let st = viz_store_of("test:genui:three", w, codec::Json::Null)
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=1400.0, h=600.0, platform=0, loc="src/sfbase/viz_genui_test.pion:8@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    viz_render_node(root, st, hears, w.root, "three", 0)
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let said = collections::arr_map(t.drawn(), fn(d) { d.words })
+  genui_must(said.contains("in b") && !said.contains("in a") && !said.contains("in c"), "the one picked alone: " + said.join("|"))
+}

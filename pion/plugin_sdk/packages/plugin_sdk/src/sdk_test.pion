@@ -296,7 +296,7 @@ test "scheduler runs_on respects host and share scope for borrowed copies" {
   ck(!empty.runs_on("") && !empty.runs_on("here"),"missing host and scope")
 }
 
-test "sdk: a plugin with a view and tools reads long lists as text in its view's requests alone" {
+test "sdk: a plugin with a view and tools reads long lists as text only where it says so, and in its view's requests alone" {
   let items : Array[String] = []
   for i in 0..<200 {
     items.push("\"item-" + i.to_string() + "\"")
@@ -327,6 +327,8 @@ test "sdk: a plugin with a view and tools reads long lists as text in its view's
     (proto::OP_ASYNC_COMPLETE, "{\"state\":\"ui:w\",\"results\":[],\"nowMs\":1,\"view\":" + state + "}", "text"),
   ] {
     let said = p.handle(x.0, x.1)
+    ck(said.contains("\"read 200\""), "not said, " + x.1.slice(0, 40) + ": " + said)
+    let said = p.with_lists_as_text().handle(x.0, x.1)
     ck(said.contains("\"" + x.2 + "\""), x.1.slice(0, 40) + ": " + said)
   }
 }

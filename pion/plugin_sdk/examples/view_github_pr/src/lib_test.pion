@@ -384,3 +384,137 @@ test "view_github_pr: a time of GitHub's is read, anything else is none" {
   ck(time_of("1970-01-01T00:00:00Z") == 0L && time_of("2026-12-25T10:06:00Z") == 1798193160000L && time_of("2024-02-29T23:59:59Z") == 1709251199000L, "times")
   ck(time_of("") == 0L && time_of("yesterday, or thereabouts") == 0L, "none")
 }
+
+/// What the view's opening waits for, as the app holds it: the step it is resumed at.
+fn opening(hh : harness::Harness) -> String {
+  let r = proto::parse_json(plugin().handle(proto::OP_UI_INIT, proto::json_text(proto::obj([("state", hh.view_state()), ("locale", proto::js("en"))])))).unwrap_or(proto::Json::Null)
+  proto::jstr_or(r, "state", "")
+}
+
+/// What the page asks and shows as `step`'s answer comes, the person signed `on` or not as it says.
+fn told_late(hh : harness::Harness, step : String, on : Bool) -> String {
+  plugin().handle(proto::OP_ASYNC_COMPLETE, proto::json_text(proto::obj([
+    ("state", proto::js(step)),
+    ("results", proto::Json::Arr([proto::obj([("id", proto::ji(1L)), ("kind", proto::js("rpc")), ("payload", proto::obj([("signedIn", proto::Json::Bool(on)), ("available", proto::Json::Bool(true))]))])])),
+    ("view", hh.view_state()),
+    ("nowMs", proto::ji(1798193160000L)),
+  ])))
+}
+
+test "view_github_pr: whether someone is signed in, told after they signed out or in, changes nothing" {
+  let hh = signed("en")
+  let step = opening(hh)
+  ck(begin(hh, "en").is_done() && press(hh, "signout").is_done(), "out")
+  let late = told_late(hh, step, true)
+  ck(!late.contains("effects"), "signed in once, out by now: " + late)
+  let step = opening(hh)
+  ck(begin(hh, "en").is_done(), "opened signed out")
+  hh.answer_signin_with("github", Ok(TOKEN))
+  ck(press(hh, "signin").is_done(), "in")
+  let late = told_late(hh, step, false)
+  ck(!late.contains("effects"), "signed out once, in by now: " + late)
+  has(hh, ["Stop {asking} twice"], "the list")
+  // (the one waited for is heard)
+  let step = opening(hh)
+  hh.signout_fails = "storage"
+  ck(begin(hh, "en").is_done() && press(hh, "signout").is_done(), "not out")
+  has(hh, ["Not signed out", "Stop {asking} twice"], "the page stands whatever is dropped")
+  hasnt(hh, ["Opening…", "Reading your"], "nothing waited for without end")
+  ck(!told_late(hh, step, true).contains("effects"), "the opening's, late")
+  clean(hh)
+}
+
+test "view_github_pr: a sign-out answered as still signed in is none, and that is not said again past a pull request" {
+  let hh = signed("en")
+  let r = proto::parse_json(plugin().handle(proto::OP_UI_EVENT, proto::json_text(proto::obj([("event", proto::obj([("id", proto::js("signout")), ("state", hh.view_state())]))])))).unwrap_or(proto::Json::Null)
+  let patch = proto::jarr(r, "effects")
+  let view = if patch.length() > 0 && proto::jstr_or(patch[0], "kind", "") == "ui_patch" { proto::jget(patch[0], "patch").unwrap_or(proto::Json::Null) } else { hh.view_state() }
+  let said = plugin().handle(proto::OP_ASYNC_COMPLETE, proto::json_text(proto::obj([
+    ("state", proto::js(proto::jstr_or(r, "state", ""))),
+    ("results", proto::Json::Arr([proto::obj([("id", proto::ji(1L)), ("kind", proto::js("rpc")), ("payload", proto::obj([("signedIn", yes()), ("available", yes())]))])])),
+    ("view", view),
+    ("nowMs", proto::ji(1798193160000L)),
+  ])))
+  ck(said.contains("Not signed out, you are still signed in"), "still in: " + said)
+  answers_one(hh)
+  hh.signout_fails = "storage"
+  ck(press(hh, "signout").is_done(), "out")
+  has(hh, ["Not signed out"], "said")
+  ck(press(hh, "pr/paperkite/kite-web#482").is_done() && press(hh, "back").is_done(), "there and back")
+  hasnt(hh, ["Not signed out"], "said once")
+  clean(hh)
+}
+
+test "view_github_pr: asked too often is said so of a pull request too" {
+  let hh = signed("en")
+  for kind in ["RATE_LIMITED", "RATE_LIMIT"] {
+    hh.route_asked("POST", GRAPH, "l:files", 200, "{\"data\":{\"r\":null},\"errors\":[{\"type\":\"" + kind + "\"}]}")
+    ck(press(hh, "pr/paperkite/kite-web#482").is_done(), "opened")
+    has(hh, ["GitHub asked us to slow down"], kind)
+    hasnt(hh, ["can't be seen now"], kind)
+  }
+}
+
+test "view_github_pr: a file whose changes are no JSON fails alone, never the page" {
+  let long = again("x", 700)
+  for bad in ["\n", "\\x41", "\\uD800", "\\uZZZZ"] {
+    let said = patch_read("[{\"filename\":\"a.ts\",\"patch\":\"" + long + bad + "\"}]", "a.ts")
+    ck(said is Err("odd"), "refused: " + bad.length().to_string())
+  }
+  ck(patch_read("[{\"filename\":\"a.ts\",\"patch\":\"" + long + "\\n\"}]", "a.ts").is_ok(), "one that is")
+}
+
+test "view_github_pr: the most of everything at once stays within the app's 64 KiB" {
+  let hh = h()
+  hh.route("POST", GRAPH, 200, list_body([], 0))
+  let orgs : Array[String] = []
+  for i in 0..<30 {
+    orgs.push("{\"account\":{\"login\":\"a-company-of-quite-a-long-name-" + i.to_string() + "\"},\"repository_selection\":\"selected\"}")
+  }
+  hh.route("GET", SCOPES, 200, "{\"installations\":[" + orgs.join(",") + "]}")
+  ck(begin(hh, "en").is_done(), "init")
+  hh.answer_signin_with("github", Ok(TOKEN))
+  ck(press(hh, "signin").is_done(), "signin")
+  has(hh, ["a-company-of-quite-a-long-name-3"], "with none, whose may be read")
+  let repo = "a-company-of-quite-a-long-name-0/" + again("repository-", 9)
+  // (as long as GitHub takes a title, every character of it three bytes)
+  let title = again("长", 250)
+  let nodes : Array[String] = []
+  for i in 0..<30 {
+    nodes.push(pr_node(repo, 100 + i, title, "OPEN", false, BAD, ""))
+  }
+  hh.route("POST", GRAPH, 200, list_body(nodes, 412))
+  ck(press(hh, "refresh").is_done(), "refresh")
+  let path = fn(i : Int) { again("a-directory/", 80) + "file-" + i.to_string() + ".ts" }
+  let page = fn(from : Int) {
+    let files : Array[String] = []
+    for i in from..<(from + 50) {
+      // (the first the longest told, the others long enough to fill their part)
+      files.push("{\"p\":\"" + (if i == 0 { path(0) } else { again("a-directory/", 14) + "file-" + i.to_string() + ".ts" }) + "\",\"a\":1,\"d\":1,\"k\":\"MODIFIED\"}")
+    }
+    "\"l\":{\"e\":{\"c\":\"at\",\"m\":" + (from == 0).to_string() + "},\"n\":[" + files.join(",") + "]}"
+  }
+  let checks = fn(more : Bool) {
+    let xs : Array[String] = []
+    for i in 0..<50 {
+      xs.push("{\"t\":\"" + again("检查 ", 60) + i.to_string() + "\",\"k\":\"FAILURE\",\"u\":\"https://ci.example.com/" + again("job/", 140) + "\"}")
+    }
+    pr_body("{\"c\":{\"n\":[{\"c\":{\"r\":{\"x\":{\"c\":100,\"e\":{\"c\":\"at\",\"m\":" + more.to_string() + "},\"n\":[" + xs.join(",") + "]}}}}]}}")
+  }
+  hh.route_asked("POST", GRAPH, "l:files", 200, pr_body("{" + page(50) + "}"))
+  hh.route_asked("POST", GRAPH, "m:changedFiles", 200, pr_body(pr_node(repo, 100, title, "OPEN", false, BAD, ",\"m\":100," + page(0))))
+  hh.route_asked("POST", GRAPH, "CheckRun", 200, checks(false))
+  ck(press(hh, "pr/" + repo + "#100").is_done() && pages(hh) == 2, "opened")
+  hh.route("GET", "https://api.github.com/repos/" + repo + "/pulls/100/files?per_page=1&page=1", 200, "[{\"filename\":\"" + path(0) + "\",\"patch\":\"@@ -1 +1 @@\\n+{new}\"}]")
+  ck(press(hh, "file/0").is_done(), "a file")
+  has(hh, ["+{new}"], "its changes, its whole path held against the answer's")
+  let state = hh.view_state()
+  let kept = proto::json_text(state).length()
+  ck(kept < 65536 - 1500, "kept: " + kept.to_string() + " of 65536")
+  ck(!proto::json_text(hh.view_state()).contains("a-company-of-quite-a-long-name-3"), "no longer kept")
+  for k in [("prs", 14000), ("files", 18000), ("checksBad", 16000)] {
+    let n = proto::json_len(proto::Json::Arr(proto::jarr(state, k.0)))
+    ck(n > k.1, "each full: " + k.0 + " " + n.to_string())
+  }
+  clean(hh)
+}

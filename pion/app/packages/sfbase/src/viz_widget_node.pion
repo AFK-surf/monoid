@@ -3059,7 +3059,7 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
                 }
               }, loc="src/sfbase/viz_widget_node.pion@stillfail")
             }
-            if viz_json_bool(obj, "beside", false) && ids.length() > 1 {
+            if viz_json_bool(obj, "beside", false) && ids.length() == 2 {
               parent.by_room(loc="src/sfbase/viz_widget_node.pion@stillfail", fn(room, given) {
                 sf::style_node(room, fn() { ui::style(w=.Full) }, in_row=in_row, loc="src/sfbase/viz_widget_node.pion@stillfail")
                 room.pick(fn() { given.width() >= viz_beside_least }, fn(col, wide) {
@@ -3068,7 +3068,7 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
                     switched(col)
                     return
                   }
-                  // (all of them at once, none to pick: the first as wide as is left, each other a column at its side)
+                  // (both at once, none to pick: the first as wide as is left, the other a column at its side)
                   sf::style_node(col, fn() { ui::style(row=true, w=.Full, gap=sf::room_of(viz_beside_gap), align=.AStart) }, loc="src/sfbase/viz_widget_node.pion@stillfail")
                   for k in 0..<ids.length() {
                     col.box(fn(panel) {

@@ -351,6 +351,7 @@ pub fn plugin_view_stop(v : PluginView, why : String) -> Unit {
   v.sha = ""
   v.entry = ""
   v.asked = ""
+  v.tree = Option::None
   v.api_refused = ""
   v.embed.set(PluginViewEmbed::None)
   plugin_pages_reset(v)
@@ -412,6 +413,8 @@ pub fn plugin_view_load(v : PluginView, sha : String, manifest_text : String, gr
       v.manifest = Some(m)
       v.bytes = Some(bytes)
       v.released = false
+      // (what the one before said of a tree is not drawn from this one's state)
+      v.tree = Option::None
     }
   }
   pv_run(v, proto::OP_UI_INIT, pv_init_fields(v), 0)
@@ -830,6 +833,7 @@ fn pv_go(v : PluginView, c : PvChain, op : Int, req : String) -> Result[Unit, St
   }
   v.fuel_left = plugin_view_fuel_most
   let stage = pv_stage()
+  let steps = c.steps
   match pv_steps(v, c, m, bytes, stage, op, req) {
     Ok(_) => {
       pv_shown(v, stage, c.press)
@@ -841,6 +845,8 @@ fn pv_go(v : PluginView, c : PvChain, op : Int, req : String) -> Result[Unit, St
     // (an answer it ran out of fuel on is told it as too large: how large that is only its own work on it says)
     Err(e) if op == proto::OP_ASYNC_COMPLETE && e == viz_trap_text(pv_no_fuel()) && pv_too_large(c) => {
       plugin_view_drop(v)
+      // (none of this run was shown, its steps with it)
+      c.steps = steps
       pv_go(v, c, op, pv_resumed(v, Option::None, c.state, c.results))
     }
     Err(e) => {
