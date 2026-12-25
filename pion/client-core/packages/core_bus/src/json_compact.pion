@@ -67,8 +67,10 @@ fn jc_skip(s : String, i : Int, n : Int, depth : Int) -> Int {
     if s.code_unit_at(p) == close { return p + 1 }
     while true {
       if is_obj {
-        let vp = jc_ws(s, jc_str(s, p, n).0, n)
-        if vp < 0 || vp >= n || s.code_unit_at(vp) != 58 { return -1 }
+        let ke = jc_str(s, p, n).0
+        if ke < 0 { return -1 }
+        let vp = jc_ws(s, ke, n)
+        if vp >= n || s.code_unit_at(vp) != 58 { return -1 }
         p = vp + 1
       }
       p = jc_skip(s, p, n, depth + 1)

@@ -35,4 +35,6 @@ test "strip_null_fields falls back to raw on malformed or deeply nested input" {
   let mut deep = "0"
   for _ in 0..<140 { deep = "{\"a\":" + deep + "}" }
   if strip_null_fields(deep) != deep { panic("deep altered") }
+  let bad_md = "{\"md\":{bad}}"
+  if strip_null_fields(bad_md, keep_md_in_content=true) != bad_md { panic("malformed md altered") }
 }
