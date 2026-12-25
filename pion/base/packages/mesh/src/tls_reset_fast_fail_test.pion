@@ -399,22 +399,50 @@ test "tls_reset_fast_fail: reset then 4s slow handshake then reset does not imme
   trf_close(net, server)
 }
 
-// 8 (Review #6): Main endpoint configured with multiple relays where home is the TLS-reset one
-// (`trf_rst`) and healthy relays (`trf_ok`, `trf_ok2`) are also configured -> hedges MUST NOT
-// re-pick the broken `trf_rst`, and connect via a healthy relay in ~1.5 s.
+fn trf_count_pinned_binds(net : SimNet, after_eid : Int, target_relay : String) -> (Int, Int) {
+  let mut total_pinned = 0
+  let mut matched = 0
+  let want = relay_key(target_relay)
+  for eid in net.bind_args.keys() {
+    if eid <= after_eid {
+      continue
+    }
+    total_pinned += 1
+    match net.bind_args.get(eid) {
+      Some(args) =>
+      match base_codec::json_get(args, "relayUrls") {
+        Some(base_codec::Json::Arr(rs)) => {
+          for r in rs {
+            match r {
+              base_codec::Json::Str(u) => if relay_key(u) == want { matched += 1 }
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  (total_pinned, matched)
+}
+
+// 8 (Review #6 & Round-2 #5a): Main endpoint configured with multiple relays where home is the
+// TLS-reset one (`trf_rst`) and healthy relays (`trf_ok`, `trf_ok2`) are also configured -> hedges
+// MUST NOT bind the broken `trf_rst` (verified via recorded `iroh.bind` calls, both when `trf_rst`
+// is already resetting at dial start and when resets start mid-dial so `woke.pion` must repick).
 test "tls_reset_fast_fail: multi-relay main with TLS-reset home hedges away from broken relay" {
+  // 8a: `trf_rst` is at index 1 (like Shaoxing behind index-0 Cloudflare `trf_ok2`), active home is
+  // narrowed to `trf_rst`, and `trf_rst` is already reporting tls_reset at dial start (`ways_dial.pion`).
   let net = SimNet::new()
   let rst = net.relay(trf_rst, 20)
   rst.down = true
   rst.last_error_kind = Some("tls_reset")
   let _ = net.relay(trf_ok, 20)
   let _ = net.relay(trf_ok2, 20)
-  // Client has 3 relays configured (`[trf_rst, trf_ok, trf_ok2]`), and main endpoint's active home
-  // is currently narrowed to `trf_rst` (e.g. after hot narrowing or single-home selection) while
-  // `trf_ok` and `trf_ok2` are healthy in `client.relays`.
-  let (client, server, _, _) = sim_make_pair(net, [trf_rst, trf_ok, trf_ok2], [trf_rst, trf_ok, trf_ok2])
-  // Narrow main endpoint's active home relay list to `[trf_rst]` only (as `hot.pion` / single-home does).
-  match net.handles[0].get(sim_handle_id(base_codec::json_obj([("id", client.endpoint)]))) {
+  let (client, server, _, _) = sim_make_pair(net, [trf_ok2, trf_rst, trf_ok], [trf_ok2, trf_rst, trf_ok])
+  let main_eid = sim_handle_id(base_codec::json_obj([("id", client.endpoint)]))
+  match net.handles[0].get(main_eid) {
     Some(SimHandle::End(e)) => {
       e.relays.clear()
       e.relays.push(relay_key(trf_rst))
@@ -428,33 +456,71 @@ test "tls_reset_fast_fail: multi-relay main with TLS-reset home hedges away from
     client.link_k(server.id, sim_creds("w"), fn(ex : effect::Exit[Link]) -> Unit {
       box[0] = Some(ex)
       k(effect::Exit::Succeeded(()))
-    }, theirs=Some([trf_rst, trf_ok, trf_ok2]))
+    }, theirs=Some([trf_ok2, trf_rst, trf_ok]))
   })
   let took = trf_wait(net, box, started, 40000)
   match box[0] {
     Some(effect::Exit::Succeeded(link)) => {
-      trf_must(took >= 1450L && took <= 2600L, "expected fast hedge switch in ~1.5-2.6s, got " + took.to_string() + "ms")
-      trf_must(link.usable(), "connected link is usable")
-      // Verify no pinned endpoint was bound for broken `trf_rst` by the hedge.
-      let mut dialed_rst_pinned = false
-      for p in client.pinned.keys() {
-        if relay_key(p) == relay_key(trf_rst) {
-          dialed_rst_pinned = true
-        }
-      }
-      trf_must(!dialed_rst_pinned, "hedge must not pick broken trf_rst again")
+      trf_must(took >= 1450L && took <= 2600L, "8a: expected fast hedge switch in ~1.5-2.6s, got " + took.to_string() + "ms")
+      trf_must(link.usable(), "8a: connected link is usable")
+      let (pinned_n, rst_binds) = trf_count_pinned_binds(net, main_eid, trf_rst)
+      trf_must(pinned_n > 0, "8a: expected at least one pinned hedge iroh.bind")
+      trf_must(rst_binds == 0, "8a: hedge must never iroh.bind broken trf_rst, got " + rst_binds.to_string())
     }
-    _ => trf_must(false, "expected multi-relay hedge to succeed, took " + took.to_string() + "ms")
+    _ => trf_must(false, "8a: expected multi-relay hedge to succeed, took " + took.to_string() + "ms")
   }
   trf_close(net, client)
   trf_close(net, server)
+
+  // 8b: `trf_rst` is at index 1 and has NO error yet at dial start (`ways_dial.pion` passes default
+  // hedges containing `trf_rst`), then begins resetting at t=50ms -> `woke.pion` MUST repick away from `trf_rst`.
+  let net2 = SimNet::new()
+  let rst2 = net2.relay(trf_rst, 20)
+  rst2.down = true
+  rst2.last_error_kind = None
+  let _ = net2.relay(trf_ok, 20)
+  let _ = net2.relay(trf_ok2, 20)
+  let (client2, server2, _, _) = sim_make_pair(net2, [trf_ok2, trf_rst, trf_ok], [trf_ok2, trf_rst, trf_ok])
+  let main_eid2 = sim_handle_id(base_codec::json_obj([("id", client2.endpoint)]))
+  match net2.handles[0].get(main_eid2) {
+    Some(SimHandle::End(e)) => {
+      e.relays.clear()
+      e.relays.push(relay_key(trf_rst))
+    }
+    _ => panic("missing client2 main SimEnd")
+  }
+  let _ = net2.rt.run_ready()
+  let started2 = net2.rt.now()
+  let box2 : Array[Option[effect::Exit[Link]]] = [None]
+  let _ = net2.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client2.link_k(server2.id, sim_creds("w"), fn(ex : effect::Exit[Link]) -> Unit {
+      box2[0] = Some(ex)
+      k(effect::Exit::Succeeded(()))
+    }, theirs=Some([trf_ok2, trf_rst, trf_ok]))
+  })
+  net2.rt.advance(50)
+  rst2.last_error_kind = Some("tls_reset")
+  rst2.last_reset_tick = net2.rt.now() - 200L
+  let took2 = trf_wait(net2, box2, started2, 40000)
+  match box2[0] {
+    Some(effect::Exit::Succeeded(link)) => {
+      trf_must(took2 >= 1500L && took2 <= 2600L, "8b: expected fast hedge switch in ~1.5-2.6s, got " + took2.to_string() + "ms")
+      trf_must(link.usable(), "8b: connected link is usable")
+      let (pinned_n2, rst_binds2) = trf_count_pinned_binds(net2, main_eid2, trf_rst)
+      trf_must(pinned_n2 > 0, "8b: expected at least one pinned hedge iroh.bind")
+      trf_must(rst_binds2 == 0, "8b: woke.pion repick must never iroh.bind broken trf_rst, got " + rst_binds2.to_string())
+    }
+    _ => trf_must(false, "8b: expected multi-relay hedge to succeed, took " + took2.to_string() + "ms")
+  }
+  trf_close(net2, client2)
+  trf_close(net2, server2)
 }
 
-// 9 (Review #4a & #4b): `dial_hedged_k` must always settle `won` (never hang) when:
-// (a) the outer hedge fiber is interrupted after main failed with tls_reset;
-// (b) the last hedge succeeds right as `self.closed` turns true after main failed with tls_reset.
+// 9 (Review #4a, #4b & Round-2 #5b): `dial_hedged_k` must always settle `won` with exact cause:
+// (a) outer hedge interrupted before main fails with tls_reset -> Failed with `tls_reset`;
+// (b) last hedge succeeds right as `self.closed` turns true -> `take(link)` settles Failed with `closed`.
 test "tls_reset_fast_fail: dial_hedged_k settles when hedge is interrupted or mesh closes on last hedge" {
-  // (b) Last hedge wins just as `self.closed` is set true -> must settle `won` instead of hanging.
+  // (b) Last hedge wins just as `self.closed` is set true -> `take(link)` settles `won` with `closed`.
   let net = SimNet::new()
   let rst = net.relay(trf_rst, 20)
   rst.down = true
@@ -463,27 +529,31 @@ test "tls_reset_fast_fail: dial_hedged_k settles when hedge is interrupted or me
   let (client, server, _, _) = sim_make_pair(net, [trf_rst], [trf_ok])
   let _ = net.rt.run_ready()
   let box : Array[Option[effect::Exit[Link]]] = [None]
-  let place = Place::{ link_scope: "", peer: server.id }
-  client.apply_ways(place, Some([trf_rst, trf_ok]), Some([direct_name]), false)
+  // Use `link_k` so `place` is registered in `client.links` and `dial_pinned_k` actually runs
+  // `open_k` to completion over `trf_ok` (400 ms RTT -> ~1200 ms handshake after 1.5 s fast-fail).
   let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-    client.dial_hedged_k(place, sim_creds("w"), true, [trf_ok], 10000, fn(ex : effect::Exit[Link]) -> Unit {
+    client.link_k(server.id, sim_creds("w"), fn(ex : effect::Exit[Link]) -> Unit {
       box[0] = Some(ex)
       k(effect::Exit::Succeeded(()))
-    })
+    }, theirs=Some([trf_rst, trf_ok]))
   })
-  // Let main fail at ~1.5s and hedge onto trf_ok (latency 400ms), then mark `client.closed = true`
-  // before the hedge's Link finishes arriving so `take(link)` sees `self.closed == true`.
-  net.rt.advance(1550)
-  trf_must(box[0].is_none(), "hedge still in flight at 1550ms, got=" + match box[0] { Some(effect::Exit::Failed(_)) => "failed"; Some(effect::Exit::Succeeded(_)) => "ok"; _ => "other" })
+  // Wait until main has fast-failed (~1510ms), `trf_ok` (400 ms one-way) has finished `iroh.connect`
+  // (~1910ms), and `open_k` is mid-`hello` right before calling `take(link)` (~2000ms).
+  net.rt.advance(2000)
+  trf_must(box[0].is_none(), "9b: hedge still in flight at 2000ms")
   client.closed = true
   let _ = trf_wait(net, box, net.rt.now(), 5000)
-  trf_must(box[0].is_some(), "dial_hedged_k must settle when self.closed turns true as last hedge succeeds")
+  match box[0] {
+    Some(effect::Exit::Failed(e)) =>
+    trf_must(connect_cause_of(e) == Some("closed"), "9b expected closed cause, got " + connect_cause_of(e).unwrap_or("none"))
+    _ => trf_must(false, "9b expected Failed(closed)")
+  }
   client.closed = false
   let _ = ok
   trf_close(net, client)
   trf_close(net, server)
 
-  // (a) Outer hedge fiber interrupted while main already failed with tls_reset -> must settle `won`.
+  // (a) Outer hedge fiber interrupted while main fails with tls_reset -> must settle with `tls_reset`.
   let net2 = SimNet::new()
   let rst2 = net2.relay(trf_rst, 20)
   rst2.down = true
@@ -501,23 +571,428 @@ test "tls_reset_fast_fail: dial_hedged_k settles when hedge is interrupted or me
     })
   })
   // Interrupt the outer hedge fiber BEFORE main finishes with tls_reset: hedge hits its
-  // Interrupted branch, then main fails at ~1.5 s with tls_reset -> must still settle `won`.
+  // Interrupted branch, then main fails at ~1.5 s with tls_reset -> must settle with `tls_reset`.
   net2.rt.advance(500)
   match client2.way_dials.get(place2.map_key()) {
     Some(active) => {
-      // Interrupt the 2nd fiber (`mesh wake hedge`, leaving `main` running to fail with tls_reset).
+      // Interrupt the 2nd fiber (`mesh wake hedge`, largest uid, leaving `main` running to fail with tls_reset).
       let ids = active.keys()
-      if ids.length() >= 2 {
-        match active.get(ids[1]) {
-          Some(hf) => hf.interrupt()
-          None => ()
+      trf_must(ids.length() >= 2, "expected at least 2 active way_dials fibers (main + hedge), got " + ids.length().to_string())
+      let mut max_id = ids[0]
+      for i in 1..<ids.length() {
+        if ids[i] > max_id {
+          max_id = ids[i]
         }
       }
+      match active.get(max_id) {
+        Some(hf) => hf.interrupt()
+        None => trf_must(false, "expected hedge fiber for id " + max_id.to_string())
+      }
     }
-    None => ()
+    None => trf_must(false, "expected active way_dials entry at 500ms")
   }
   let _ = trf_wait(net2, box2, net2.rt.now(), 5000)
-  trf_must(box2[0].is_some(), "dial_hedged_k must settle when outer hedge fiber is interrupted")
+  match box2[0] {
+    Some(effect::Exit::Failed(e)) =>
+    trf_must(connect_cause_of(e) == Some("tls_reset"), "9a expected tls_reset cause, got " + connect_cause_of(e).unwrap_or("none"))
+    _ => trf_must(false, "9a expected Failed(tls_reset)")
+  }
+  trf_close(net2, client2)
+  trf_close(net2, server2)
+}
+
+// 10 (Review follow-up #4): Per-relay reset counting — two active home relays each resetting only
+// ONCE (either simultaneously during long backoff or staggered across 1.5 s) must NOT sum to 2 and
+// false-trigger fast-fail.
+test "tls_reset_fast_fail: single reset on each of two home relays does not sum to fast-fail" {
+  // (a) Simultaneous: both home relays get 1 reset at t=100ms then sit in backoff >= 2s.
+  let net = SimNet::new()
+  let r1 = net.relay(trf_rst, 20)
+  let r2 = net.relay(trf_ok, 20)
+  r1.down = true
+  r1.last_error_kind = None
+  r1.tls_reset_count = 0L
+  r1.reset_retry_ms = 0
+  r2.down = true
+  r2.last_error_kind = None
+  r2.tls_reset_count = 0L
+  r2.reset_retry_ms = 0
+  let client = trf_mesh(net, 0, [trf_rst, trf_ok])
+  let _ = net.rt.run_ready()
+  let done_a : Array[Bool] = [false]
+  let fired_a : Array[Option[String]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.wait_onto_relay_k(
+      client.endpoint,
+      0,
+      fn(_ex : effect::Exit[Unit]) -> Unit {
+        done_a[0] = true
+        k(effect::Exit::Succeeded(()))
+      },
+      on_tls_reset=Some(fn(kind : String) -> Unit { fired_a[0] = Some(kind) }),
+    )
+  })
+  net.rt.advance(100)
+  r1.last_error_kind = Some("tls_reset")
+  r1.tls_reset_count = 1L
+  r2.last_error_kind = Some("tls_reset")
+  r2.tls_reset_count = 1L
+  // Advance past 1.5 s window (to 2.5 s): each relay only reset ONCE, so must NOT fast-fail.
+  net.rt.advance(2400)
+  trf_must(fired_a[0].is_none() && !done_a[0], "simultaneous 1 reset per relay must not sum to fast-fail")
+  // Once one relay comes up at 2.5 s, wait_onto_relay_k finishes normally without tls_reset.
+  r1.down = false
+  r1.last_error_kind = None
+  r1.other_event_seq += 1L
+  net.rt.advance(600)
+  trf_must(done_a[0] && fired_a[0].is_none(), "wait_onto_relay_k finishes cleanly once a relay connects")
+  trf_close(net, client)
+
+  // (b) Staggered: r1 resets once at t=100ms, r2 resets once at t=1550ms -> still only 1 per relay.
+  let net2 = SimNet::new()
+  let s1 = net2.relay(trf_rst, 20)
+  let s2 = net2.relay(trf_ok, 20)
+  s1.down = true
+  s1.last_error_kind = None
+  s1.tls_reset_count = 0L
+  s1.reset_retry_ms = 0
+  s2.down = true
+  s2.last_error_kind = None
+  s2.tls_reset_count = 0L
+  s2.reset_retry_ms = 0
+  let client2 = trf_mesh(net2, 0, [trf_rst, trf_ok])
+  let _ = net2.rt.run_ready()
+  let done_b : Array[Bool] = [false]
+  let fired_b : Array[Option[String]] = [None]
+  let _ = net2.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client2.wait_onto_relay_k(
+      client2.endpoint,
+      0,
+      fn(_ex : effect::Exit[Unit]) -> Unit {
+        done_b[0] = true
+        k(effect::Exit::Succeeded(()))
+      },
+      on_tls_reset=Some(fn(kind : String) -> Unit { fired_b[0] = Some(kind) }),
+    )
+  })
+  net2.rt.advance(100)
+  s1.last_error_kind = Some("tls_reset")
+  s1.tls_reset_count = 1L
+  net2.rt.advance(1450)
+  s2.last_error_kind = Some("tls_reset")
+  s2.tls_reset_count = 1L
+  net2.rt.advance(500)
+  trf_must(fired_b[0].is_none() && !done_b[0], "staggered 1 reset per relay must not sum to fast-fail")
+  s2.down = false
+  s2.last_error_kind = None
+  s2.other_event_seq += 1L
+  net2.rt.advance(600)
+  trf_must(done_b[0] && fired_b[0].is_none(), "wait_onto_relay_k finishes cleanly after staggered single reset")
+  trf_close(net2, client2)
+}
+
+// 11 (Round-2 #1): A relay appearing mid-wait (at t=100ms) with pre-existing `tlsResetCount = 5`
+// and 0 new resets during this wait (or when the initial snapshot ask fails) must record its
+// baseline on first sight and MUST NOT fast-fail.
+test "tls_reset_fast_fail: mid-wait relay with historical resets or failed initial snapshot does not fast-fail" {
+  // (a) Relay with tls_reset_count = 5 appears at t = 100 ms with 0 new resets during wait.
+  let net = SimNet::new()
+  let r1 = net.relay(trf_rst, 20)
+  r1.down = true
+  r1.last_error_kind = Some("tls_reset")
+  r1.tls_reset_count = 5L
+  r1.other_event_seq = 2L
+  r1.reset_retry_ms = 0
+  let r2 = net.relay(trf_ok, 20)
+  r2.down = true
+  r2.last_error_kind = Some("tls_reset")
+  r2.tls_reset_count = 0L
+  r2.reset_retry_ms = 200
+  let client = trf_mesh(net, 0, [trf_ok])
+  let _ = net.rt.run_ready()
+  let done_a : Array[Bool] = [false]
+  let fired_a : Array[Option[String]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.wait_onto_relay_k(
+      client.endpoint,
+      0,
+      fn(_ex : effect::Exit[Unit]) -> Unit {
+        done_a[0] = true
+        k(effect::Exit::Succeeded(()))
+      },
+      on_tls_reset=Some(fn(kind : String) -> Unit { fired_a[0] = Some(kind) }),
+    )
+  })
+  // At t=100ms, r1 (already carrying historical count 5, 0 new resets) joins endpoint's active homes.
+  net.rt.advance(100)
+  match net.handles[0].get(sim_handle_id(base_codec::json_obj([("id", client.endpoint)]))) {
+    Some(SimHandle::End(e)) => e.relays.push(relay_key(trf_rst))
+    _ => panic("missing client SimEnd")
+  }
+  net.rt.advance(3000)
+  trf_must(fired_a[0].is_none() && !done_a[0], "mid-wait relay with historical count=5 and 0 new resets must not fast-fail")
+  r1.down = false
+  r1.last_error_kind = None
+  net.rt.advance(600)
+  trf_must(done_a[0] && fired_a[0].is_none(), "wait finishes cleanly when mid-wait relay connects")
+  trf_close(net, client)
+
+  // (b) Initial snapshot `iroh.relayStatus` fails (`Err`), then subsequent polls return count=5 with 0 new resets.
+  let rt = effect::Runtime::new()
+  let mut sh_opt : Option[shell::Shell] = None
+  let mut status_polls = 0
+  let mut relay_up = false
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(id : Int64, op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {
+      let s = match sh_opt { Some(v) => v; None => return }
+      if op == "iroh.bind" {
+        s.answer(id, base_codec::json_obj([("id", base_codec::json_int(7))]))
+      } else {
+        s.answer(id, base_codec::json_obj([]))
+      }
+    },
+    fn(op : String, _args : base_codec::Json) -> shell::AskResult {
+      if op == "iroh.endpointId" {
+        shell::AskResult::Ok(base_codec::json_str("cd"))
+      } else if op == "iroh.relayStatus" {
+        status_polls += 1
+        // Poll 1 is `on_a_relay` (false), poll 2 is `snapshot_tls_reset_track` -> return Err!
+        if status_polls == 2 {
+          shell::AskResult::Err(shell::ShellError::{ message: "transient ask error" })
+        } else if relay_up {
+          shell::AskResult::Ok(base_codec::json_arr([
+            base_codec::json_obj([("url", base_codec::json_str(trf_rst)), ("connected", base_codec::json_bool(true))]),
+          ]))
+        } else {
+          shell::AskResult::Ok(base_codec::json_arr([
+            base_codec::json_obj([
+              ("url", base_codec::json_str(trf_rst)),
+              ("connected", base_codec::json_bool(false)),
+              ("lastErrorKind", base_codec::json_str("tls_reset")),
+              ("tlsResetCount", base_codec::json_int64(5L)),
+              ("otherEventSeq", base_codec::json_int64(2L)),
+            ]),
+          ]))
+        }
+      } else {
+        shell::AskResult::Ok(base_codec::json_arr([]))
+      }
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  sh_opt = Some(sh)
+  let client2 = rb_make_mesh(rt, sh, [trf_rst], hot_relays=0)
+  status_polls = 0
+  let done_b : Array[Bool] = [false]
+  let fired_b : Array[Option[String]] = [None]
+  let _ = rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client2.wait_onto_relay_k(
+      client2.endpoint,
+      0,
+      fn(_ex : effect::Exit[Unit]) -> Unit {
+        done_b[0] = true
+        k(effect::Exit::Succeeded(()))
+      },
+      on_tls_reset=Some(fn(kind : String) -> Unit { fired_b[0] = Some(kind) }),
+    )
+  })
+  rt.advance(3000)
+  trf_must(fired_b[0].is_none() && !done_b[0], "failed initial snapshot must take baseline on first poll without fast-failing")
+  relay_up = true
+  rt.advance(600)
+  trf_must(done_b[0] && fired_b[0].is_none(), "wait finishes cleanly after failed initial snapshot recovers")
+  let _ = rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { client2.close_k(k) })
+  rt.advance(60000)
+}
+
+// 12 (Round-2 #2): An existing connection must NOT be dropped early (~11 s) by `health.pion` `race_k`
+// when a brief outage triggers `suspect` and replacement dials fast-fail with `tls_reset`. The old
+// connection must stay alive up to the original `onto_max_ms` deadline (~36 s) so it survives
+// recovery, and still eventually drops if the outage persists past `onto_max_ms`.
+test "tls_reset_fast_fail: race_k keeps existing link alive up to original deadline when new dials hit tls_reset" {
+  // 12a: 18 s outage -> old link survives past ~11 s and recovers cleanly when network returns.
+  let net = SimNet::new()
+  // Real QUIC streams retransmit lost control frames once the path recovers.
+  net.retransmit = true
+  let r1 = net.relay(trf_rst, 20)
+  let (client, server, _, _) = sim_make_pair(net, [trf_rst], [trf_rst])
+  let _ = net.rt.run_ready()
+  let box : Array[Option[effect::Exit[Link]]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(server.id, sim_creds("w"), fn(ex : effect::Exit[Link]) -> Unit {
+      box[0] = Some(ex)
+      k(effect::Exit::Succeeded(()))
+    }, theirs=Some([trf_rst]))
+  })
+  let _ = trf_wait(net, box, net.rt.now(), 5000)
+  let old = match box[0] {
+    Some(effect::Exit::Succeeded(link)) => link
+    _ => panic("12a: initial link failed")
+  }
+  // Let one clean ping succeed (`tick_ms = 5000`) so `old.answered_ms` is set (< ping_timeout_ms / 2)
+  // and `suspect` triggers `race_k` on the first missed ping.
+  net.rt.advance(6000)
+  trf_must(old.usable() && old.answered_ms.is_some(), "12a: initial link answered first ping")
+  // Brief 18 s outage where all new relay handshakes hit TLS reset.
+  r1.down = true
+  r1.last_error_kind = Some("tls_reset")
+  r1.last_reset_tick = net.rt.now()
+  // Advance 18 s: old misses ping #1 (~8s after outage), suspect starts race_k, new dial fast-fails
+  // in 1.5s, probe_ms expires 5s later (~13s after outage). Before fix, `race_k` called `let_go`
+  // killing `old` early; with fix, `old` stays alive up to the original `onto_max_ms` deadline.
+  net.rt.advance(18000)
+  trf_must(old.usable(), "12a: old link must NOT be dropped early at ~11-13s when new dials fast-fail on tls_reset")
+  // Network recovers at 18 s -> QUIC retransmits ping, old link answers, race_k picks Won::Old!
+  r1.down = false
+  r1.last_error_kind = None
+  net.rt.advance(3000)
+  trf_must(old.usable() && client.healthy(server.id), "12a: old link recovered after brief outage")
+  trf_must(!client.racing.contains(Place::{ link_scope: "", peer: server.id }.map_key()), "12a: race ended with Won::Old")
+  trf_close(net, client)
+  trf_close(net, server)
+
+  // 12b: Permanent outage past `onto_max_ms` (~38 s) -> `race_k` still ends cleanly (`Won::Neither`).
+  let net2 = SimNet::new()
+  net2.retransmit = true
+  let r2 = net2.relay(trf_rst, 20)
+  let (client2, server2, _, _) = sim_make_pair(net2, [trf_rst], [trf_rst])
+  let _ = net2.rt.run_ready()
+  let box2 : Array[Option[effect::Exit[Link]]] = [None]
+  let _ = net2.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client2.link_k(server2.id, sim_creds("w"), fn(ex : effect::Exit[Link]) -> Unit {
+      box2[0] = Some(ex)
+      k(effect::Exit::Succeeded(()))
+    }, theirs=Some([trf_rst]))
+  })
+  let _ = trf_wait(net2, box2, net2.rt.now(), 5000)
+  let old2 = match box2[0] {
+    Some(effect::Exit::Succeeded(link)) => link
+    _ => panic("12b: initial link failed")
+  }
+  net2.rt.advance(6000)
+  trf_must(old2.usable() && old2.answered_ms.is_some(), "12b: initial link answered first ping")
+  r2.down = true
+  r2.last_error_kind = Some("tls_reset")
+  r2.last_reset_tick = net2.rt.now()
+  net2.rt.advance(45000)
+  trf_must(!old2.usable(), "12b: old link still drops once original onto_max_ms deadline passes")
+  trf_must(!client2.racing.contains(Place::{ link_scope: "", peer: server2.id }.map_key()), "12b: race ended after onto_max_ms")
+  trf_close(net2, client2)
+  trf_close(net2, server2)
+}
+
+// 13 (Round-2 #3): `dial_all_retry` must NOT count a `tls_reset` fast-fail on `Main` as a
+// `live_timeout`, so it does not waste `dial_all_max_extra_retries` while another relay is still
+// connecting or slow.
+test "tls_reset_fast_fail: dial_all_retry does not waste extra_retries on main tls_reset" {
+  let net = SimNet::new()
+  let rst = net.relay(trf_rst, 20)
+  rst.down = true
+  rst.last_error_kind = Some("tls_reset")
+  // A dead/blackhole relay (NOT tls_reset) keeps `only_unconnected_single_relays_left() == true`
+  // for 30 s while `Main` (`trf_rst`) fast-fails in 1.5 s.
+  let bh = net.relay(trf_ok2, 20)
+  bh.down = true
+  bh.last_error_kind = None
+  let (client, server, _, _) = sim_make_pair(net, [trf_rst, trf_ok2], [trf_rst, trf_ok2])
+  // Narrow main endpoint to `[trf_rst]` only.
+  match net.handles[0].get(sim_handle_id(base_codec::json_obj([("id", client.endpoint)]))) {
+    Some(SimHandle::End(e)) => {
+      e.relays.clear()
+      e.relays.push(relay_key(trf_rst))
+    }
+    _ => panic("13: missing client main SimEnd")
+  }
+  let _ = net.rt.run_ready()
+  let place = Place::{ link_scope: "", peer: server.id }
+  // Force `dial_all_k` into the multi-attempt (Main + Pinned) path via `lost_main = true`,
+  // and run through `link_k` so `place` is registered in `client.links` (keeping `Pinned(trf_ok2)`
+  // alive waiting in `wait_onto_relay_k` for 30 s).
+  client.ways_at(place).lost_main = true
+  let connects_before = net.connects.length()
+  let box : Array[Option[effect::Exit[Link]]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(server.id, sim_creds("w"), fn(ex : effect::Exit[Link]) -> Unit {
+      box[0] = Some(ex)
+      k(effect::Exit::Succeeded(()))
+    }, theirs=Some([trf_rst, trf_ok2]))
+  })
+  // Advance 6 s: Main fails at ~1.5 s with tls_reset while Pinned(trf_ok2) stays waiting in onto
+  // (30 s; `pinnable` excludes index-0 `trf_rst`, so initial attempts are 2: Main + Pinned(trf_ok2)).
+  // Before fix, `dial_all_retry` saw `live_timeout = true` for Main and launched 2 wasted extra
+  // Main dials at 1.5 s and 3.0 s (total 4 connects instead of 2).
+  net.rt.advance(6000)
+  let connects_after = net.connects.length() - connects_before
+  trf_must(connects_after == 2, "13: tls_reset on Main must not trigger dial_all_retry extra dials, expected 2 connects, got " + connects_after.to_string())
+  trf_close(net, client)
+  trf_close(net, server)
+}
+
+// 14 (Round-2 #5c): Realistic iroh exponential backoff (10 ms doubling to 16 s with jitter):
+// (a) fresh endpoint (attempt 0) fast-fails and hedges to healthy relay in ~1.5-2.2 s;
+// (b) long-backed-off endpoint (attempt 9, > 5 s between retries) does NOT fast-fail at 1.5 s and
+//     instead hedges to the healthy relay at ~3.0 s (`hedge_dial_ms`).
+test "tls_reset_fast_fail: realistic iroh exponential backoff fast-fails fresh endpoint and hedges long-backed-off endpoint at ~3s" {
+  // (a) Fresh endpoint: backoff starts at 10 ms -> ~7 resets inside 1.5 s -> fast-fails & hedges.
+  let net = SimNet::new()
+  let rst = net.relay(trf_rst, 20)
+  rst.down = true
+  rst.last_error_kind = Some("tls_reset")
+  rst.reset_backoff = true
+  rst.backoff_attempt = 0
+  let _ = net.relay(trf_ok, 20)
+  let (client, server, _, _) = sim_make_pair(net, [trf_rst], [trf_ok])
+  let _ = net.rt.run_ready()
+  rst.next_reset_at = net.rt.now() + 10L
+  let started = net.rt.now()
+  let box : Array[Option[effect::Exit[Link]]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(server.id, sim_creds("w"), fn(ex : effect::Exit[Link]) -> Unit {
+      box[0] = Some(ex)
+      k(effect::Exit::Succeeded(()))
+    }, theirs=Some([trf_rst, trf_ok]))
+  })
+  let took = trf_wait(net, box, started, 10000)
+  match box[0] {
+    Some(effect::Exit::Succeeded(link)) => {
+      trf_must(link.usable(), "14a: fresh backoff link usable")
+      trf_must(took >= 1450L && took <= 2400L, "14a: fresh backoff expected fast-fail hedge in ~1.5-2.4s, got " + took.to_string() + "ms")
+    }
+    _ => trf_must(false, "14a: expected fresh backoff dial to succeed, took " + took.to_string() + "ms")
+  }
+  trf_close(net, client)
+  trf_close(net, server)
+
+  // (b) Long-backed-off endpoint: attempt 9 (next retry in 200 ms, then ~10 s backoff -> only 1
+  // new reset in 3 s) must NOT fast-fail at 1.5 s, and must hedge onto healthy relay at ~3.0 s.
+  let net2 = SimNet::new()
+  let rst2 = net2.relay(trf_rst, 20)
+  rst2.down = true
+  rst2.last_error_kind = Some("tls_reset")
+  rst2.tls_reset_count = 9L
+  rst2.reset_backoff = true
+  rst2.backoff_attempt = 9
+  let _ = net2.relay(trf_ok, 20)
+  let (client2, server2, _, _) = sim_make_pair(net2, [trf_rst], [trf_ok])
+  let _ = net2.rt.run_ready()
+  rst2.next_reset_at = net2.rt.now() + 200L
+  let started2 = net2.rt.now()
+  let box2 : Array[Option[effect::Exit[Link]]] = [None]
+  let _ = net2.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client2.link_k(server2.id, sim_creds("w"), fn(ex : effect::Exit[Link]) -> Unit {
+      box2[0] = Some(ex)
+      k(effect::Exit::Succeeded(()))
+    }, theirs=Some([trf_rst, trf_ok]))
+  })
+  let took2 = trf_wait(net2, box2, started2, 10000)
+  match box2[0] {
+    Some(effect::Exit::Succeeded(link)) => {
+      trf_must(link.usable(), "14b: long-backoff hedged link usable")
+      trf_must(took2 >= 2950L && took2 <= 3600L, "14b: long-backoff expected ~3s hedge (not 1.5s fast-fail), got " + took2.to_string() + "ms")
+    }
+    _ => trf_must(false, "14b: expected long-backoff dial to hedge at ~3s, took " + took2.to_string() + "ms")
+  }
   trf_close(net2, client2)
   trf_close(net2, server2)
 }

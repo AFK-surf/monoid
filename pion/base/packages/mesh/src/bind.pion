@@ -613,20 +613,23 @@ fn Mesh::only_fallback_connected(self : Mesh, endpoint : base_codec::Json, fallb
   connected > 0
 }
 
-/// Wait until the endpoint is on a relay, `onto_max_ms` at most (`mesh.ts` `onARelay`): looked at soon, then less
-/// often; on already, at once. Where `fallback` is given, that relay alone connected is waited past for
-/// `fallback_onto_grace_ms` while another may still come up.
-struct TlsResetTrack {
-  seen_resets : Map[String, Int64]
-  seen_other : Map[String, Int64]
+struct RelayBurst {
   mut first_at : Option[Int64]
   mut last_at : Option[Int64]
   mut burst_count : Int64
 }
 
+struct TlsResetTrack {
+  seen_resets : Map[String, Int64]
+  seen_other : Map[String, Int64]
+  bursts : Map[String, RelayBurst]
+  mut wake_at : Option[Int64]
+}
+
 fn Mesh::snapshot_tls_reset_track(self : Mesh, endpoint : base_codec::Json) -> TlsResetTrack {
   let seen_resets : Map[String, Int64] = Map::new()
   let seen_other : Map[String, Int64] = Map::new()
+  let bursts : Map[String, RelayBurst] = Map::new()
   match self.sh.ask("iroh.relayStatus", base_codec::json_obj([("id", endpoint)])) {
     shell::AskResult::Ok(base_codec::Json::Arr(relays)) => {
       for i in 0..<relays.length() {
@@ -647,15 +650,21 @@ fn Mesh::snapshot_tls_reset_track(self : Mesh, endpoint : base_codec::Json) -> T
     }
     _ => ()
   }
-  TlsResetTrack::{ seen_resets, seen_other, first_at: None, last_at: None, burst_count: 0L }
+  TlsResetTrack::{ seen_resets, seen_other, bursts, wake_at: None }
 }
 
-/// Update the per-wait TLS reset burst tracker from `iroh.relayStatus(endpoint)` and return the
-/// normalized reset kind (`"tls_reset"` or `"tls_eof"`) ONLY when:
-/// 1. Every active home relay reported on `endpoint` is currently disconnected with `tls_reset`/`tls_eof`;
-/// 2. At least 2 NEW TLS resets occurred during THIS wait (`burst_count >= 2`, ignoring stale pre-wait errors);
+/// Update the per-wait, per-relay TLS reset burst tracker from `iroh.relayStatus(endpoint)` and return
+/// the normalized reset kind (`"tls_reset"` or `"tls_eof"`) ONLY when EVERY active home relay reported
+/// on `endpoint` independently satisfies:
+/// 1. Currently disconnected with `tls_reset`/`tls_eof`;
+/// 2. At least 2 NEW TLS resets on THAT relay during THIS wait (`burst_count >= 2`, ignoring stale
+///    pre-wait errors and never summing single resets across different relays);
 /// 3. Those resets persisted across >= `onto_reset_fast_fail_ms` (1.5 s) without a gap > `onto_reset_fast_fail_ms`
-///    (so a single reset followed by a slow handshake resets the burst instead of fast-failing immediately).
+///    or an intervening `otherEventSeq` (so a single reset followed by a slow handshake resets the burst).
+///
+/// Intentional trade-off: if ANY active home relay is timing out, blackholed, or sitting in long backoff
+/// (so it does not emit >= 2 fresh resets inside this wait), fast-fail does not trigger and the dial
+/// falls back to normal hedging / `onto_max_ms` waiting.
 fn Mesh::advance_tls_reset_track(
   self : Mesh,
   endpoint : base_codec::Json,
@@ -664,96 +673,133 @@ fn Mesh::advance_tls_reset_track(
 ) -> Option[String] {
   let relays = match self.sh.ask("iroh.relayStatus", base_codec::json_obj([("id", endpoint)])) {
     shell::AskResult::Ok(base_codec::Json::Arr(a)) => a
-    _ => return None
+    _ => {
+      track.wake_at = None
+      return None
+    }
   }
   if relays.length() == 0 {
+    track.wake_at = None
     return None
   }
-  let mut all_tls_reset = true
+  let window = onto_reset_fast_fail_ms.to_int64()
+  let mut all_ready = true
   let mut saw_reset = false
-  let mut delta_resets = 0L
-  let mut any_other = false
+  let mut all_have_first = true
+  let mut max_first_at : Option[Int64] = None
   for i in 0..<relays.length() {
     let r = relays[i]
-    if json_get_bool(r, "connected") == Some(true) {
-      all_tls_reset = false
+    let u = match json_get_str(r, "url") {
+      Some(v) => v
+      None => {
+        all_ready = false
+        all_have_first = false
+        continue
+      }
     }
-    let kind = json_get_str(r, "lastErrorKind")
-    if !is_tls_reset_kind(kind) {
-      all_tls_reset = false
-    } else if kind == Some("tls_reset") {
-      saw_reset = true
+    let b = match track.bursts.get(u) {
+      Some(existing) => existing
+      None => {
+        let fresh = RelayBurst::{ first_at: None, last_at: None, burst_count: 0L }
+        track.bursts.set(u, fresh)
+        fresh
+      }
     }
-    match json_get_str(r, "url") {
-      Some(u) => {
-        match json_get_num(r, "tlsResetCount") {
-          Some(v) => {
-            let cur = v.to_int64()
-            let prev = track.seen_resets.get(u).unwrap_or(0L)
-            if cur > prev {
-              delta_resets = delta_resets + (cur - prev)
-            }
-            track.seen_resets.set(u, cur)
-          }
+    let mut other_changed = false
+    match json_get_num(r, "otherEventSeq") {
+      Some(v) => {
+        let cur = v.to_int64()
+        match track.seen_other.get(u) {
+          Some(prev) => if cur > prev { other_changed = true }
           None => ()
         }
-        match json_get_num(r, "otherEventSeq") {
-          Some(v) => {
-            let cur = v.to_int64()
-            let prev = track.seen_other.get(u).unwrap_or(0L)
-            if cur > prev {
-              any_other = true
-            }
-            track.seen_other.set(u, cur)
-          }
-          None => ()
-        }
+        track.seen_other.set(u, cur)
       }
       None => ()
     }
-  }
-  let window = onto_reset_fast_fail_ms.to_int64()
-  if any_other {
-    track.first_at = None
-    track.last_at = None
-    track.burst_count = 0L
-    return None
-  }
-  if delta_resets > 0L {
-    match track.last_at {
-      Some(prev) if now - prev > window => {
-        track.first_at = Some(now)
-        track.last_at = Some(now)
-        track.burst_count = delta_resets
-      }
-      _ => {
-        if track.first_at.is_none() {
-          track.first_at = Some(now)
+    let mut delta_resets = 0L
+    match json_get_num(r, "tlsResetCount") {
+      Some(v) => {
+        let cur = v.to_int64()
+        match track.seen_resets.get(u) {
+          Some(prev) => if cur > prev { delta_resets = cur - prev }
+          None => ()
         }
-        track.last_at = Some(now)
-        track.burst_count = track.burst_count + delta_resets
+        track.seen_resets.set(u, cur)
       }
+      None => ()
+    }
+    if other_changed {
+      b.first_at = None
+      b.last_at = None
+      b.burst_count = 0L
+    } else if delta_resets > 0L {
+      match b.last_at {
+        Some(prev) if now - prev > window => {
+          b.first_at = Some(now)
+          b.last_at = Some(now)
+          b.burst_count = delta_resets
+        }
+        _ => {
+          if b.first_at.is_none() {
+            b.first_at = Some(now)
+          }
+          b.last_at = Some(now)
+          b.burst_count = b.burst_count + delta_resets
+        }
+      }
+    } else {
+      match b.last_at {
+        Some(prev) if now - prev > window => {
+          b.first_at = None
+          b.last_at = None
+          b.burst_count = 0L
+        }
+        _ => ()
+      }
+    }
+    match b.first_at {
+      Some(fa) =>
+      match max_first_at {
+        Some(mf) => if fa > mf { max_first_at = Some(fa) }
+        None => max_first_at = Some(fa)
+      }
+      None => all_have_first = false
+    }
+    let kind = json_get_str(r, "lastErrorKind")
+    if json_get_bool(r, "connected") == Some(true) || !is_tls_reset_kind(kind) {
+      all_ready = false
+      continue
+    }
+    if kind == Some("tls_reset") {
+      saw_reset = true
+    }
+    if b.burst_count < 2L {
+      all_ready = false
+      continue
+    }
+    match (b.first_at, b.last_at) {
+      (Some(fa), Some(la)) if now - fa >= window && now - la <= window => ()
+      _ => all_ready = false
+    }
+  }
+  track.wake_at = if all_have_first {
+    match max_first_at {
+      Some(mf) => Some(mf + window)
+      None => None
     }
   } else {
-    match track.last_at {
-      Some(prev) if now - prev > window => {
-        track.first_at = None
-        track.last_at = None
-        track.burst_count = 0L
-      }
-      _ => ()
-    }
+    None
   }
-  if !all_tls_reset || track.burst_count < 2L {
+  if !all_ready {
     return None
   }
-  match (track.first_at, track.last_at) {
-    (Some(fa), Some(la)) if now - fa >= window && now - la <= window =>
-    if saw_reset { Some("tls_reset") } else { Some("tls_eof") }
-    _ => None
-  }
+  if saw_reset { Some("tls_reset") } else { Some("tls_eof") }
 }
 
+/// Wait until the endpoint is on a relay, `onto_max_ms` at most (`mesh.ts` `onARelay`): looked at soon, then less
+/// often; on already, at once. Where `fallback` is given, that relay alone connected is waited past for
+/// `fallback_onto_grace_ms` while another may still come up.
 fn Mesh::wait_onto_relay_k(
   self : Mesh,
   endpoint : base_codec::Json,
@@ -802,9 +848,9 @@ fn Mesh::wait_onto_relay_loop_k(
     }
     None => ()
   }
-  match track.first_at {
-    Some(fa) => {
-      let left = fa + onto_reset_fast_fail_ms.to_int64() - self.sh.rt.now()
+  match track.wake_at {
+    Some(wa) => {
+      let left = wa - self.sh.rt.now()
       if left > 0L && left < step.to_int64() {
         step = left.to_int()
       }

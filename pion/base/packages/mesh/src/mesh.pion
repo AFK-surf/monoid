@@ -1111,33 +1111,6 @@ fn is_tls_reset_kind(kind : Option[String]) -> Bool {
   kind == Some("tls_reset") || kind == Some("tls_eof")
 }
 
-/// Normalized TLS reset category if every active home relay reported by `iroh.relayStatus` on
-/// `endpoint` (from iroh's `home_relay_status()`) is disconnected and currently reporting a
-/// TLS-stage reset or premature EOF (`"tls_reset"` or `"tls_eof"`); `None` otherwise.
-fn Mesh::endpoint_tls_reset_kind(self : Mesh, endpoint : base_codec::Json) -> Option[String] {
-  let relays = match self.sh.ask("iroh.relayStatus", base_codec::json_obj([("id", endpoint)])) {
-    shell::AskResult::Ok(base_codec::Json::Arr(a)) => a
-    _ => return None
-  }
-  if relays.length() == 0 {
-    return None
-  }
-  let mut saw_reset = false
-  for i in 0..<relays.length() {
-    if json_get_bool(relays[i], "connected") == Some(true) {
-      return None
-    }
-    let kind = json_get_str(relays[i], "lastErrorKind")
-    if !is_tls_reset_kind(kind) {
-      return None
-    }
-    if kind == Some("tls_reset") {
-      saw_reset = true
-    }
-  }
-  if saw_reset { Some("tls_reset") } else { Some("tls_eof") }
-}
-
 /// URLs of active home relays on `endpoint` that are currently disconnected with `tls_reset` or `tls_eof`.
 fn Mesh::endpoint_tls_reset_relays(self : Mesh, endpoint : base_codec::Json) -> Array[String] {
   let out : Array[String] = []

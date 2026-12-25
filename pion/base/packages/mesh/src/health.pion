@@ -254,6 +254,7 @@ fn Mesh::race_k(
   let endpoint = self.endpoint
   let wake_gen = self.woke.gen
   let main_timed_out = [false]
+  let dial_tls_reset = [false]
   let before = old.control.answers
   let recovered = fn() -> Bool { race.missed && old.usable() && old.control.answers > before }
   let dialled : effect::Deferred[Option[Link]] = effect::Deferred::new()
@@ -278,6 +279,7 @@ fn Mesh::race_k(
                   Some(connected) => !connected
                   None => false
                 }
+                dial_tls_reset[0] = is_tls_reset_kind(connect_cause_of(e))
                 let _ = dialled.succeed(None)
                 fk(effect::Exit::Succeeded(()))
               }
@@ -392,6 +394,65 @@ fn Mesh::race_k(
     self.eased()
     k(effect::Exit::Succeeded(()))
   }
+  // When replacement dials fast-failed on TLS reset, do NOT drop an existing usable link early at
+  // `probe_ms` (~11 s): hold it up to the original `onto_max_ms` deadline (~36 s) so brief outages
+  // can recover on the existing connection without premature `let_go`.
+  let finish_or_hold_old = fn() -> Unit {
+    if recovered() {
+      finish_won(Won::Old)
+      return
+    }
+    if !dial_tls_reset[0] || !old.usable() {
+      finish_won(Won::Neither)
+      return
+    }
+    let rem = race.started_at + onto_max_ms.to_int64() - self.now_ms()
+    if rem <= 0L {
+      finish_won(Won::Neither)
+      return
+    }
+    effect::race_first_k(
+      fn(hk : (effect::Exit[Bool]) -> Unit) -> Unit {
+        old.control.next_answer_k(before, fn(nex : effect::Exit[Unit]) -> Unit {
+          match nex {
+            effect::Exit::Interrupted => hk(effect::Exit::Interrupted)
+            effect::Exit::Failed(e) => hk(effect::Exit::Failed(e))
+            effect::Exit::Succeeded(_) => hk(effect::Exit::Succeeded(true))
+          }
+        })
+      },
+      fn(hk : (effect::Exit[Bool]) -> Unit) -> Unit {
+        effect::race_first_k(
+          fn(hk2 : (effect::Exit[Bool]) -> Unit) -> Unit {
+            old.gone.wait_k(fn(gex : effect::Exit[Closed]) -> Unit {
+              match gex {
+                effect::Exit::Interrupted => hk2(effect::Exit::Interrupted)
+                _ => hk2(effect::Exit::Succeeded(false))
+              }
+            })
+          },
+          fn(hk2 : (effect::Exit[Bool]) -> Unit) -> Unit {
+            // timer: preserves the pre-fast-fail `onto_max_ms` survival window for the existing link
+            effect::sleep_k(rem.to_int(), fn(sex : effect::Exit[Unit]) -> Unit {
+              match sex {
+                effect::Exit::Interrupted => hk2(effect::Exit::Interrupted)
+                _ => hk2(effect::Exit::Succeeded(false))
+              }
+            })
+          },
+          hk,
+        )
+      },
+      fn(hex : effect::Exit[Bool]) -> Unit {
+        match hex {
+          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+          effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+          effect::Exit::Succeeded(answered_old) =>
+          finish_won(if (answered_old && old.usable()) || recovered() { Won::Old } else { Won::Neither })
+        }
+      },
+    )
+  }
   let run_race = fn() -> Unit {
     start_dial()
     effect::race_first_k(
@@ -426,7 +487,7 @@ fn Mesh::race_k(
                 effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                 effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
                 effect::Exit::Succeeded(Some(link)) => finish_won(if recovered() { Won::Old } else { Won::New(link) })
-                effect::Exit::Succeeded(None) => finish_won(if recovered() { Won::Old } else { Won::Neither })
+                effect::Exit::Succeeded(None) => finish_or_hold_old()
               }
             })
             First::Dialled(None) =>
@@ -434,7 +495,12 @@ fn Mesh::race_k(
               match pex {
                 effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                 effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                effect::Exit::Succeeded(ok) => finish_won(if ok || recovered() { Won::Old } else { Won::Neither })
+                effect::Exit::Succeeded(ok) =>
+                if ok || recovered() {
+                  finish_won(Won::Old)
+                } else {
+                  finish_or_hold_old()
+                }
               }
             })
             First::Dialled(Some(link)) =>

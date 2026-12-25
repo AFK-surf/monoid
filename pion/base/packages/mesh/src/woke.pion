@@ -560,7 +560,8 @@ fn Mesh::dial_hedged_k(
     }
     match st.main_tls_reset {
       Some(e) if st.hedges_started && st.hedges_left == 0 => {
-        if won.fail(e) {
+        let final_err = if self.closed { failed("closed") } else { e }
+        if won.fail(final_err) {
           st.settled = true
         }
       }

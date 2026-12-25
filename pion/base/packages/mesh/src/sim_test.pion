@@ -25,6 +25,11 @@ struct SimWay {
   mut other_event_seq : Int64
   mut reset_retry_ms : Int
   mut last_reset_tick : Int64
+  // When true, simulates iroh's `ExponentialBuilder` backoff (10 ms doubling up to 16 s, with deterministic jitter).
+  mut reset_backoff : Bool
+  mut backoff_attempt : Int
+  mut next_reset_at : Int64
+  mut backoff_seed : Int64
   owner : Option[String]
 }
 
@@ -308,6 +313,10 @@ fn SimNet::relay(self : SimNet, url : String, ms : Int, bps : Double = 0.0) -> S
     other_event_seq: 0L,
     reset_retry_ms: 200,
     last_reset_tick: self.rt.now(),
+    reset_backoff: false,
+    backoff_attempt: 0,
+    next_reset_at: self.rt.now(),
+    backoff_seed: 0x9e3779b9L,
     owner: None,
   }
   self.ways.set(w.name, w)
@@ -326,6 +335,10 @@ fn SimNet::direct(self : SimNet, addr : String, owner : String, ms : Int, bps : 
     other_event_seq: 0L,
     reset_retry_ms: 0,
     last_reset_tick: self.rt.now(),
+    reset_backoff: false,
+    backoff_attempt: 0,
+    next_reset_at: self.rt.now(),
+    backoff_seed: 0x9e3779b9L,
     owner: Some(owner),
   }
   self.ways.set(addr, w)
@@ -556,13 +569,32 @@ fn SimNet::ask(self : SimNet, side : Int, op : String, args : base_codec::Json) 
           let r = e.relays[i]
           let (up, err_kind, rst_count, other_seq) = match self.ways.get(r) {
             Some(w) => {
-              if w.down && is_tls_reset_kind(w.last_error_kind) && w.reset_retry_ms > 0 {
+              if w.down && is_tls_reset_kind(w.last_error_kind) {
                 let now = self.rt.now()
-                let step = w.reset_retry_ms.to_int64()
-                if now >= w.last_reset_tick + step {
-                  let ticks = (now - w.last_reset_tick) / step
-                  w.tls_reset_count = w.tls_reset_count + ticks
-                  w.last_reset_tick = w.last_reset_tick + ticks * step
+                if w.reset_backoff {
+                  while now >= w.next_reset_at {
+                    w.tls_reset_count = w.tls_reset_count + 1L
+                    let mut base = 10L
+                    let shift = if w.backoff_attempt > 11 { 11 } else { w.backoff_attempt }
+                    for _ in 0..<shift {
+                      base = base * 2L
+                    }
+                    if base > 16000L {
+                      base = 16000L
+                    }
+                    // Deterministic LCG jitter in [0, base] matching backon::ExponentialBuilder::with_jitter.
+                    w.backoff_seed = (w.backoff_seed * 1103515245L + 12345L) & 0x7fffffffL
+                    let jitter = w.backoff_seed % (base + 1L)
+                    w.next_reset_at = w.next_reset_at + base + jitter
+                    w.backoff_attempt = w.backoff_attempt + 1
+                  }
+                } else if w.reset_retry_ms > 0 {
+                  let step = w.reset_retry_ms.to_int64()
+                  if now >= w.last_reset_tick + step {
+                    let ticks = (now - w.last_reset_tick) / step
+                    w.tls_reset_count = w.tls_reset_count + ticks
+                    w.last_reset_tick = w.last_reset_tick + ticks * step
+                  }
                 }
               }
               (!w.down, if w.down { w.last_error_kind } else { None }, w.tls_reset_count, w.other_event_seq)

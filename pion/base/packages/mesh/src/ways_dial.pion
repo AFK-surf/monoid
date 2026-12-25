@@ -829,14 +829,18 @@ fn Mesh::dial_all_ended(
 /// and the ways that may answer dialled again beside them, at most `dial_all_max_extra_retries` times and never past
 /// the round's own end, so a dead relay never holds a reconnect for 40 s (`mesh.ts` `#dialAll`).
 fn Mesh::dial_all_retry(self : Mesh, run : DialAllRun, entry : DialEntry, e : effect::EffectError) -> Unit {
-  let live_timeout = match opening_timeout_info(e) {
-    Some((_, false)) =>
-    match entry.kind {
-      DialKind::Main => true
-      DialKind::Pinned => entry.on_relay
-      DialKind::At => false
+  let live_timeout = if opening_timeout_tls_reset(e).is_some() {
+    false
+  } else {
+    match opening_timeout_info(e) {
+      Some((_, false)) =>
+      match entry.kind {
+        DialKind::Main => true
+        DialKind::Pinned => entry.on_relay
+        DialKind::At => false
+      }
+      _ => false
     }
-    _ => false
   }
   if !live_timeout || run.won.is_done() || self.closed || self.network_generation != run.network_gen ||
   run.extra_retries >= dial_all_max_extra_retries || self.now_ms() - run.started >= onto_max_ms.to_int64() ||
@@ -989,18 +993,36 @@ fn Mesh::dial_all_k(
     if !unanswered && !lost {
       // A slow main dial tries other relays after a shorter grace when the device just woke.
       if self.since(ws.lan_at) >= lan_recall_ms.to_int64() {
+        let rst = self.endpoint_tls_reset_relays(self.endpoint)
         let hedge_suspect = match suspect {
           Some(_) => suspect
-          None => {
-            let rst = self.endpoint_tls_reset_relays(self.endpoint)
-            if rst.length() > 0 {
-              Some(Suspect::{ host: Some(relay_hostname(rst[0])), relay: Some(rst[0]) })
-            } else {
-              None
-            }
+          None =>
+          if rst.length() > 0 {
+            Some(Suspect::{ host: Some(relay_hostname(rst[0])), relay: Some(rst[0]) })
+          } else {
+            None
           }
         }
-        let hedges = self.pick_hedge_relays(place, 2, hedge_suspect)
+        let picked = self.pick_hedge_relays(place, 2, hedge_suspect)
+        let hedges = if rst.length() > 0 {
+          let filtered : Array[String] = []
+          for r in picked {
+            let rk = relay_key(r)
+            let mut is_broken = false
+            for br in rst {
+              if relay_key(br) == rk {
+                is_broken = true
+                break
+              }
+            }
+            if !is_broken {
+              filtered.push(r)
+            }
+          }
+          if filtered.length() > 0 { filtered } else { picked }
+        } else {
+          picked
+        }
         if hedges.length() > 0 {
           let base = if self.wake_dial(wake) { wake_hedge_dial_ms } else { hedge_dial_ms }
           let rtt = self.observed_high_rtt_ms()

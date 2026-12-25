@@ -63,11 +63,10 @@ pub(crate) struct RelayErrorTrack {
     pub(crate) other_event_seq: u64,
 }
 
-fn observe_relay_statuses(
-    tracker: &Mutex<HashMap<String, RelayErrorTrack>>,
+fn observe_relay_statuses_locked(
+    map: &mut HashMap<String, RelayErrorTrack>,
     statuses: &[iroh::endpoint::RelayStatus],
 ) {
-    let mut map = tracker.lock().unwrap();
     for s in statuses {
         let key = s.url().to_string();
         let entry = map.entry(key).or_default();
@@ -995,14 +994,22 @@ impl Inner {
             let mut watcher = endpoint.home_relay_status();
             let tracker = kept.relay_errors.clone();
             let mut closing = kept.closing.subscribe();
-            observe_relay_statuses(&tracker, &watcher.get());
+            {
+                let mut map = tracker.lock().unwrap();
+                let statuses = watcher.get();
+                observe_relay_statuses_locked(&mut map, &statuses);
+            }
             let task = tokio::spawn(async move {
                 loop {
                     tokio::select! {
                         biased;
                         _ = closing.wait_for(|c| *c) => break,
                         res = watcher.updated() => match res {
-                            Ok(statuses) => observe_relay_statuses(&tracker, &statuses),
+                            Ok(_) => {
+                                let mut map = tracker.lock().unwrap();
+                                let statuses = watcher.get();
+                                observe_relay_statuses_locked(&mut map, &statuses);
+                            }
                             Err(_) => break,
                         }
                     }
@@ -1517,15 +1524,15 @@ impl Inner {
             }
             ("conn.via", Handle::Gone { .. }) => Ok(Value::Null),
             ("iroh.relayStatus", Handle::Endpoint(e, kept)) => {
+                let mut map = kept.relay_errors.lock().unwrap();
                 let statuses = e.home_relay_status().get();
-                observe_relay_statuses(&kept.relay_errors, &statuses);
-                let tracks = kept.relay_errors.lock().unwrap();
+                observe_relay_statuses_locked(&mut map, &statuses);
                 Ok(Value::Array(
                     statuses
                         .iter()
                         .map(|s| {
                             let url_str = s.url().to_string();
-                            let track = tracks.get(&url_str).copied().unwrap_or_default();
+                            let track = map.get(&url_str).copied().unwrap_or_default();
                             let mut obj = json!({
                                 "url": url_str,
                                 "connected": s.is_connected(),
