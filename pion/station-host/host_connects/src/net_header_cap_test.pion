@@ -1,0 +1,393 @@
+import "host_runtime"
+import "station_sys"
+
+fn nhc_repeat(ch : String, n : Int) -> String {
+  let sb = StringBuilder()
+  for _ in 0..<n { sb.write_string(ch) }
+  sb.to_string()
+}
+
+fn nhc_write_all(w : World, fd : Int, data : String) -> Bool {
+  let mut off = 0
+  let total = data.length()
+  while off < total {
+    let chunk = if off == 0 { data } else { data.slice(off, total) }
+    let n = tcp_write(w, fd, chunk)
+    if n <= 0 { return false }
+    off = off + n
+  }
+  true
+}
+
+fn nhc_read_req(w : World, fd : Int) -> String {
+  let mut raw = ""
+  while true {
+    let chunk = tcp_read(w, fd, 16384)
+    if chunk == "" { break }
+    raw = raw + chunk
+    let sep = raw.index_of("\r\n\r\n")
+    if sep >= 0 {
+      let head = raw.slice(0, sep)
+      let cl_s = http_header_value(head, "content-length")
+      let cl = if cl_s == "" { 0 } else { feishu_parse_positive_int(cl_s) }
+      let want = if cl < 0 { 0 } else { cl }
+      if raw.to_bytes().length() - (sep + 4) >= want { break }
+    }
+  }
+  raw
+}
+
+fn nhc_stop_server(w : World, srv_stop : AtomicInt, port : Int) -> Unit {
+  srv_stop.store(1)
+  let wake = tcp_connect(w, "127.0.0.1", port)
+  if wake >= 0 { tcp_close(w, wake) }
+}
+
+test "net_header_cap: http_request_head and http_request_head_cancel preserve headers past 255 bytes" (w : World) {
+  station_sys::set_world(w)
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(listener >= 0, "tcp_listen")
+  let port = tcp_local_port(w, listener)
+  let url = "http://127.0.0.1:" + port.to_string() + "/head"
+
+  let pad300 = nhc_repeat("a", 300)
+  let body = "{\"ok\":true}"
+  let resp = "HTTP/1.1 200 OK\r\n" +
+  "X-Pad: " + pad300 + "\r\n" +
+  "Content-Type: application/json; charset=utf-8\r\n" +
+  "Mcp-Session-Id: sess-past-255\r\n" +
+  "Retry-After: 17\r\n" +
+  "Content-Disposition: attachment; filename=\"report.pdf\"\r\n" +
+  "X-OAuth-Scopes: channels:read,chat:write\r\n" +
+  "Content-Length: " + body.length().to_string() + "\r\n" +
+  "Connection: close\r\n\r\n" +
+  body
+
+  let srv_stop = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while srv_stop.load() == 0 {
+        let fd = tcp_accept(w, listener)
+        if fd < 0 { break }
+        if srv_stop.load() != 0 {
+          tcp_close(w, fd)
+          break
+        }
+        let _ = nhc_read_req(w, fd)
+        let _ = nhc_write_all(w, fd, resp)
+        tcp_close(w, fd)
+      }
+    })
+
+    let stop = host_runtime::CancelToken::new()
+    let r_head = http_request_head("GET", url, [], "", 5000)
+    let r_head_cancel = http_request_head_cancel(w, stop, "GET", url, [], "", 5000)
+    nhc_stop_server(w, srv_stop, port)
+
+    for label_res in [("http_request_head", r_head), ("http_request_head_cancel", r_head_cancel)] {
+      let (label, res) = label_res
+      match res {
+        Ok((st, got_body, head)) => {
+          debug_assert(st == 200 && got_body == body, label + " status/body")
+          debug_assert(
+            http_header_value(head, "content-type") == "application/json; charset=utf-8",
+            label + " content-type past 255B, got: " + http_header_value(head, "content-type"),
+          )
+          debug_assert(
+            http_header_value(head, "mcp-session-id") == "sess-past-255",
+            label + " mcp-session-id past 255B",
+          )
+          debug_assert(http_header_value(head, "retry-after") == "17", label + " retry-after past 255B")
+          debug_assert(
+            http_header_value(head, "content-disposition") == "attachment; filename=\"report.pdf\"",
+            label + " content-disposition past 255B",
+          )
+          debug_assert(
+            http_header_value(head, "x-oauth-scopes") == "channels:read,chat:write",
+            label + " x-oauth-scopes past 255B",
+          )
+        }
+        Err(e) => panic(label + " failed: " + e)
+      }
+    }
+  })
+  tcp_close(w, listener)
+}
+
+test "net_header_cap: http_request_mcp_sse_cancel preserves Mcp-Session-Id and Content-Type past 255 bytes" (w : World) {
+  station_sys::set_world(w)
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(listener >= 0, "tcp_listen")
+  let port = tcp_local_port(w, listener)
+  let url = "http://127.0.0.1:" + port.to_string() + "/mcp-sse"
+
+  let pad300 = nhc_repeat("a", 300)
+  let sse_body = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"ok\":true}}\n\n"
+  let resp = "HTTP/1.1 200 OK\r\n" +
+  "X-Pad: " + pad300 + "\r\n" +
+  "Mcp-Session-Id: mcp-sess-42\r\n" +
+  "Content-Type: text/event-stream\r\n" +
+  "Connection: close\r\n\r\n" +
+  sse_body
+
+  let srv_stop = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while srv_stop.load() == 0 {
+        let fd = tcp_accept(w, listener)
+        if fd < 0 { break }
+        if srv_stop.load() != 0 {
+          tcp_close(w, fd)
+          break
+        }
+        let _ = nhc_read_req(w, fd)
+        let _ = nhc_write_all(w, fd, resp)
+        tcp_close(w, fd)
+      }
+    })
+
+    let stop = host_runtime::CancelToken::new()
+    let r_sse = http_request_mcp_sse_cancel(
+      w,
+      stop,
+      "POST",
+      url,
+      [("Content-Type", "application/json")],
+      "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}",
+      5000,
+      7L,
+    )
+    nhc_stop_server(w, srv_stop, port)
+
+    match r_sse {
+      Ok((st, body, head)) => {
+        debug_assert(st == 200, "http_request_mcp_sse_cancel status")
+        debug_assert(body.contains("\"id\":7"), "http_request_mcp_sse_cancel body contains SSE frame")
+        debug_assert(
+          http_header_value(head, "mcp-session-id") == "mcp-sess-42",
+          "http_request_mcp_sse_cancel mcp-session-id past 255B, got: " + http_header_value(head, "mcp-session-id"),
+        )
+        debug_assert(
+          http_header_value(head, "content-type") == "text/event-stream",
+          "http_request_mcp_sse_cancel content-type past 255B, got: " + http_header_value(head, "content-type"),
+        )
+      }
+      Err(e) => panic("http_request_mcp_sse_cancel failed: " + e)
+    }
+  })
+  tcp_close(w, listener)
+}
+
+test "net_header_cap: feishu_api_raw_http_attempt reads Content-Type, Content-Disposition, and Retry-After past 255 bytes" (w : World) {
+  station_sys::set_world(w)
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(listener >= 0, "tcp_listen")
+  let port = tcp_local_port(w, listener)
+  let base = "http://127.0.0.1:" + port.to_string()
+
+  let pad300 = nhc_repeat("a", 300)
+  let srv_stop = AtomicInt::new(0)
+  let hits_429 = AtomicInt::new(0)
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while srv_stop.load() == 0 {
+        let fd = tcp_accept(w, listener)
+        if fd < 0 { break }
+        if srv_stop.load() != 0 {
+          tcp_close(w, fd)
+          break
+        }
+        let req = nhc_read_req(w, fd)
+        let resp = if req.starts_with("GET /feishu-json ") {
+          let body = "{\"code\":0,\"data\":{\"ok\":true}}"
+          "HTTP/1.1 200 OK\r\nX-Pad: " + pad300 +
+          "\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: " +
+          body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body
+        } else if req.starts_with("GET /feishu-expired ") {
+          let body = "{\"code\":99991663,\"msg\":\"token expired\"}"
+          "HTTP/1.1 200 OK\r\nX-Pad: " + pad300 +
+          "\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: " +
+          body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body
+        } else if req.starts_with("GET /feishu-file ") {
+          let body = "%PDF-1.4"
+          "HTTP/1.1 200 OK\r\nX-Pad: " + pad300 +
+          "\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"budget.pdf\"\r\nContent-Length: " +
+          body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body
+        } else if req.starts_with("GET /feishu-429 ") {
+          let hit = hits_429.fetch_add(1)
+          if hit == 0 {
+            let body = "{}"
+            "HTTP/1.1 429 Too Many Requests\r\nX-Pad: " + pad300 +
+            "\r\nRetry-After: 9\r\nContent-Type: application/json\r\nContent-Length: " +
+            body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body
+          } else {
+            let body = "{\"code\":0}"
+            "HTTP/1.1 200 OK\r\nX-Pad: " + pad300 +
+            "\r\nContent-Type: application/json\r\nContent-Length: " +
+            body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body
+          }
+        } else {
+          "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        }
+        let _ = nhc_write_all(w, fd, resp)
+        tcp_close(w, fd)
+      }
+    })
+
+    let r_json = feishu_api_raw_http_attempt("GET", "/feishu-json", base + "/feishu-json", Bytes::new(0), "", "tok", 5000, fn(_ms : Int64) -> Unit {})
+    let r_expired = feishu_api_raw_http_attempt("GET", "/feishu-expired", base + "/feishu-expired", Bytes::new(0), "", "tok", 5000, fn(_ms : Int64) -> Unit {})
+    let r_file = feishu_api_raw_http_attempt("GET", "/feishu-file", base + "/feishu-file", Bytes::new(0), "", "tok", 5000, fn(_ms : Int64) -> Unit {})
+    let r429_delays : Array[Int64] = []
+    let r429_out = feishu_api_raw_http_attempt(
+      "GET",
+      "/feishu-429",
+      base + "/feishu-429",
+      Bytes::new(0),
+      "",
+      "tok",
+      5000,
+      fn(ms : Int64) -> Unit { r429_delays.push(ms) },
+    )
+    nhc_stop_server(w, srv_stop, port)
+
+    match r_json {
+      FeishuRawOutcome::JsonBody(text) => debug_assert(text == "{\"code\":0,\"data\":{\"ok\":true}}", "feishu JSON body preserved")
+      FeishuRawOutcome::FileBody(_, ct, _) => panic("feishu JSON misclassified as FileBody with content-type: " + ct)
+      FeishuRawOutcome::TokenExpired(e) => panic("unexpected TokenExpired: " + e)
+      FeishuRawOutcome::Failed(e) => panic("unexpected Failed: " + e)
+    }
+
+    match r_expired {
+      FeishuRawOutcome::TokenExpired(msg) => debug_assert(msg.contains("99991663"), "feishu expired token includes code: " + msg)
+      FeishuRawOutcome::FileBody(_, ct, _) => panic("feishu 99991663 misclassified as FileBody: " + ct)
+      FeishuRawOutcome::JsonBody(text) => panic("unexpected JsonBody: " + text)
+      FeishuRawOutcome::Failed(e) => panic("unexpected Failed: " + e)
+    }
+
+    match r_file {
+      FeishuRawOutcome::FileBody(bs, ct, disp) => {
+        debug_assert(bs.to_string() == "%PDF-1.4", "feishu binary bytes preserved")
+        debug_assert(ct == "application/pdf", "feishu file content-type past 255B, got: " + ct)
+        debug_assert(disp == "attachment; filename=\"budget.pdf\"", "feishu file content-disposition past 255B, got: " + disp)
+      }
+      FeishuRawOutcome::JsonBody(text) => panic("unexpected JsonBody: " + text)
+      FeishuRawOutcome::TokenExpired(e) => panic("unexpected TokenExpired: " + e)
+      FeishuRawOutcome::Failed(e) => panic("unexpected Failed: " + e)
+    }
+
+    debug_assert(
+      r429_delays.length() == 1 && r429_delays[0] == 9000L,
+      "feishu 429 Retry-After past 255B respected (9000ms), got len=" +
+      r429_delays.length().to_string() +
+      (if r429_delays.length() > 0 { " first=" + r429_delays[0].to_string() } else { "" }),
+    )
+    match r429_out {
+      FeishuRawOutcome::JsonBody(text) => debug_assert(text == "{\"code\":0}", "feishu 429 retry returned JSON")
+      FeishuRawOutcome::FileBody(_, ct, _) => panic("feishu 429 retry misclassified as FileBody: " + ct)
+      FeishuRawOutcome::TokenExpired(e) => panic("unexpected TokenExpired: " + e)
+      FeishuRawOutcome::Failed(e) => panic("unexpected Failed: " + e)
+    }
+  })
+  tcp_close(w, listener)
+}
+
+test "net_header_cap: http_request_bytes_hdr preserves 400-byte header value past 255 bytes" (w : World) {
+  station_sys::set_world(w)
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(listener >= 0, "tcp_listen")
+  let port = tcp_local_port(w, listener)
+  let url = "http://127.0.0.1:" + port.to_string() + "/long-hdr"
+
+  let pad300 = nhc_repeat("a", 300)
+  let long_val = nhc_repeat("v", 390) + "TAIL400END"
+  debug_assert(long_val.length() == 400, "long_val is 400 bytes")
+  let resp = "HTTP/1.1 200 OK\r\n" +
+  "X-Pad: " + pad300 + "\r\n" +
+  "X-Long: " + long_val + "\r\n" +
+  "Content-Length: 2\r\n" +
+  "Connection: close\r\n\r\nok"
+
+  let srv_stop = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while srv_stop.load() == 0 {
+        let fd = tcp_accept(w, listener)
+        if fd < 0 { break }
+        if srv_stop.load() != 0 {
+          tcp_close(w, fd)
+          break
+        }
+        let _ = nhc_read_req(w, fd)
+        let _ = nhc_write_all(w, fd, resp)
+        tcp_close(w, fd)
+      }
+    })
+
+    let r_hdr = http_request_bytes_hdr("GET", url, [], Bytes::new(0), 5000, 1024 * 1024, "x-long")
+    nhc_stop_server(w, srv_stop, port)
+
+    match r_hdr {
+      Ok((st, bs, hdr_val)) => {
+        debug_assert(st == 200 && bs.to_string() == "ok", "http_request_bytes_hdr status/body")
+        debug_assert(
+          hdr_val == long_val,
+          "http_request_bytes_hdr 400B value preserved, got len=" + hdr_val.length().to_string(),
+        )
+      }
+      Err(e) => panic("http_request_bytes_hdr failed: " + e)
+    }
+  })
+  tcp_close(w, listener)
+}
+
+test "net_header_cap: ws_connect_headers preserves refusal detail past 255 bytes" (w : World) {
+  station_sys::set_world(w)
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(listener >= 0, "tcp_listen")
+  let port = tcp_local_port(w, listener)
+  let ws_url = "ws://127.0.0.1:" + port.to_string() + "/ws-refuse"
+
+  let refusal_body = nhc_repeat("r", 270) + "TAIL_END!!"
+  debug_assert(refusal_body.length() == 280, "refusal body is 280 bytes")
+  let resp = "HTTP/1.1 403 Forbidden\r\n" +
+  "Content-Type: text/plain; charset=utf-8\r\n" +
+  "Content-Length: " + refusal_body.length().to_string() + "\r\n" +
+  "Connection: close\r\n\r\n" +
+  refusal_body
+
+  let srv_stop = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while srv_stop.load() == 0 {
+        let fd = tcp_accept(w, listener)
+        if fd < 0 { break }
+        if srv_stop.load() != 0 {
+          tcp_close(w, fd)
+          break
+        }
+        let _ = nhc_read_req(w, fd)
+        let _ = nhc_write_all(w, fd, resp)
+        tcp_close(w, fd)
+      }
+    })
+
+    let r_ws = ws_connect_headers(ws_url, [], 5000)
+    nhc_stop_server(w, srv_stop, port)
+
+    match r_ws {
+      Ok(h) => {
+        ws_let_go(h)
+        panic("expected ws_connect_headers 403 refusal")
+      }
+      Err((st, msg)) => {
+        debug_assert(st == 403, "ws refusal status 403, got: " + st.to_string())
+        debug_assert(
+          msg == "HTTP 403: " + refusal_body,
+          "ws refusal 280B detail preserved past 255B, got len=" + msg.length().to_string(),
+        )
+      }
+    }
+  })
+  tcp_close(w, listener)
+}

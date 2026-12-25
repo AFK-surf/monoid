@@ -185,12 +185,13 @@ pub fn ws_connect_headers(
   }
   let hdrs_str = sb.to_string()
   let st_ptr = ptr_alloc(4L)
-  let err_ptr = ptr_alloc(1024L)
+  let err_cap = 1024
+  let err_ptr = ptr_alloc(err_cap.to_int64())
   ptr_write_i32(st_ptr, 0L, 0)
   ptr_write_i32(err_ptr, 0L, 0)
-  let ws = hc_ws_connect_ex(url.as_cstr(), hdrs_str.as_cstr(), timeout_ms, st_ptr, err_ptr, 1024, cancel_fd)
+  let ws = hc_ws_connect_ex(url.as_cstr(), hdrs_str.as_cstr(), timeout_ms, st_ptr, err_ptr, err_cap, cancel_fd)
   let status = ptr_read_i32(st_ptr, 0L)
-  let raw_err = cstr_to_string(err_ptr).trim()
+  let raw_err = cstr_to_string_cap(err_ptr, err_cap).trim()
   ptr_free(st_ptr)
   ptr_free(err_ptr)
   if ws != 0L {
@@ -227,7 +228,8 @@ fn http_request_fd_most(
   let hdrs_str = sb.to_string()
   let st_ptr = ptr_alloc(4L)
   let len_ptr = ptr_alloc(4L)
-  let etag_ptr = ptr_alloc(256L)
+  let etag_cap = 256
+  let etag_ptr = ptr_alloc(etag_cap.to_int64())
   ptr_write_i32(st_ptr, 0L, 0)
   ptr_write_i32(len_ptr, 0L, 0)
   ptr_write_i32(etag_ptr, 0L, 0)
@@ -244,11 +246,11 @@ fn http_request_fd_most(
     st_ptr,
     len_ptr,
     etag_ptr,
-    256,
+    etag_cap,
   )
   let status = ptr_read_i32(st_ptr, 0L)
   let rlen = ptr_read_i32(len_ptr, 0L)
-  let etag = cstr_to_string(etag_ptr)
+  let etag = cstr_to_string_cap(etag_ptr, etag_cap)
   ptr_free(st_ptr)
   ptr_free(len_ptr)
   ptr_free(etag_ptr)
@@ -322,7 +324,7 @@ pub fn http_request_bytes_hdr(
   if !ptr_is_null(body_ptr) { ptr_free(body_ptr) }
   let status = ptr_read_i32(st_ptr, 0L)
   let rlen = ptr_read_i32(len_ptr, 0L)
-  let hdr_val = cstr_to_string(hdr_ptr)
+  let hdr_val = cstr_to_string_cap(hdr_ptr, hdr_cap)
   ptr_free(st_ptr)
   ptr_free(len_ptr)
   ptr_free(hdr_ptr)
@@ -354,18 +356,19 @@ pub fn http_request_head_cancel(
   if cancel_fd < 0 { return Err("HTTP request cancel subscribe failed") }
   let st_ptr = ptr_alloc(4L)
   let len_ptr = ptr_alloc(4L)
-  let head_ptr = ptr_alloc(16384L)
+  let head_cap = 16384
+  let head_ptr = ptr_alloc(head_cap.to_int64())
   ptr_write_i32(st_ptr, 0L, 0)
   ptr_write_i32(len_ptr, 0L, 0)
   ptr_write_i32(head_ptr, 0L, 0)
   // (each kept alive by name across the call: a temporary's buffer may be let go before C reads it)
   let hdrs_str = sb.to_string()
   let body_len = body.to_bytes().length()
-  let raw = hc_http_request_head(method.as_cstr(), url.as_cstr(), hdrs_str.as_cstr(), body.as_cstr(), body_len, timeout_ms, cancel_fd, st_ptr, len_ptr, head_ptr, 16384)
+  let raw = hc_http_request_head(method.as_cstr(), url.as_cstr(), hdrs_str.as_cstr(), body.as_cstr(), body_len, timeout_ms, cancel_fd, st_ptr, len_ptr, head_ptr, head_cap)
   host_runtime::unsubscribe(w, stop, cancel_fd)
   let status = ptr_read_i32(st_ptr, 0L)
   let rlen = ptr_read_i32(len_ptr, 0L)
-  let head = cstr_to_string(head_ptr)
+  let head = cstr_to_string_cap(head_ptr, head_cap)
   ptr_free(st_ptr)
   ptr_free(len_ptr)
   ptr_free(head_ptr)
@@ -509,7 +512,8 @@ pub fn http_request_cancel_proxy(
   let hdrs_str = sb.to_string()
   let st_ptr = ptr_alloc(4L)
   let len_ptr = ptr_alloc(4L)
-  let etag_ptr = ptr_alloc(256L)
+  let etag_cap = 256
+  let etag_ptr = ptr_alloc(etag_cap.to_int64())
   ptr_write_i32(st_ptr, 0L, 0)
   ptr_write_i32(len_ptr, 0L, 0)
   ptr_write_i32(etag_ptr, 0L, 0)
@@ -529,11 +533,11 @@ pub fn http_request_cancel_proxy(
     st_ptr,
     len_ptr,
     etag_ptr,
-    256,
+    etag_cap,
   )
   let status = ptr_read_i32(st_ptr, 0L)
   let rlen = ptr_read_i32(len_ptr, 0L)
-  let etag = cstr_to_string(etag_ptr)
+  let etag = cstr_to_string_cap(etag_ptr, etag_cap)
   ptr_free(st_ptr)
   ptr_free(len_ptr)
   ptr_free(etag_ptr)
@@ -581,7 +585,8 @@ pub fn http_request_cancel_bound(
   let hdrs_str = sb.to_string()
   let st_ptr = ptr_alloc(4L)
   let len_ptr = ptr_alloc(4L)
-  let etag_ptr = ptr_alloc(256L)
+  let etag_cap = 256
+  let etag_ptr = ptr_alloc(etag_cap.to_int64())
   ptr_write_i32(st_ptr, 0L, 0)
   ptr_write_i32(len_ptr, 0L, 0)
   ptr_write_i32(etag_ptr, 0L, 0)
@@ -601,11 +606,11 @@ pub fn http_request_cancel_bound(
     st_ptr,
     len_ptr,
     etag_ptr,
-    256,
+    etag_cap,
   )
   let status = ptr_read_i32(st_ptr, 0L)
   let rlen = ptr_read_i32(len_ptr, 0L)
-  let etag = cstr_to_string(etag_ptr)
+  let etag = cstr_to_string_cap(etag_ptr, etag_cap)
   ptr_free(st_ptr)
   ptr_free(len_ptr)
   ptr_free(etag_ptr)
@@ -661,10 +666,6 @@ fn cstr_to_string_cap(p : Ptr, cap : Int) -> String {
     n = n + 1
   }
   if n == 0 { "" } else { bytes_from_ptr(p, n).to_string() }
-}
-
-fn cstr_to_string(p : Ptr) -> String {
-  cstr_to_string_cap(p, 256)
 }
 
 pub fn format_http_error(raw_err : String, max_bytes : Int, timeout_ms : Int) -> String {
@@ -1127,16 +1128,17 @@ pub fn http_request_head(
   }
   let st_ptr = ptr_alloc(4L)
   let len_ptr = ptr_alloc(4L)
-  let head_ptr = ptr_alloc(16384L)
+  let head_cap = 16384
+  let head_ptr = ptr_alloc(head_cap.to_int64())
   ptr_write_i32(st_ptr, 0L, 0)
   ptr_write_i32(len_ptr, 0L, 0)
   ptr_write_i32(head_ptr, 0L, 0)
   let hdrs_str = sb.to_string()
   let body_len = body.to_bytes().length()
-  let raw = hc_http_request_head(method.as_cstr(), url.as_cstr(), hdrs_str.as_cstr(), body.as_cstr(), body_len, timeout_ms, -1, st_ptr, len_ptr, head_ptr, 16384)
+  let raw = hc_http_request_head(method.as_cstr(), url.as_cstr(), hdrs_str.as_cstr(), body.as_cstr(), body_len, timeout_ms, -1, st_ptr, len_ptr, head_ptr, head_cap)
   let status = ptr_read_i32(st_ptr, 0L)
   let rlen = ptr_read_i32(len_ptr, 0L)
-  let head = cstr_to_string(head_ptr)
+  let head = cstr_to_string_cap(head_ptr, head_cap)
   ptr_free(st_ptr)
   ptr_free(len_ptr)
   ptr_free(head_ptr)

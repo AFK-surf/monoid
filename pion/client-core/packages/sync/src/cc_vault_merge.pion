@@ -393,7 +393,9 @@ fn vault_merge_box(h : VaultHeldEdit, c : base_codec::Json, fit : VaultFits) -> 
   } else {
     match prev {
       Some(p) => {
-        if vj_num(p, "at") == vj_num(c, "at") && !protocol::json_equal(p, c) { h.box_ties += 1 }
+        // Counted only where `c` is signed as it says (`p` then is too, or `c` were put over it): one anyone could make up
+        // says nothing of what the stations keep.
+        if vj_num(p, "at") == vj_num(c, "at") && !protocol::json_equal(p, c) && cert_ok(c) { h.box_ties += 1 }
         p
       }
       None => c

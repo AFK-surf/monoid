@@ -438,3 +438,24 @@ test "chat letter count: an archive that leaves its refreshes to the wake never 
   lcn_must(full, "none reached the bound:" + said)
   stop_runtime_session(r.sess)
 }
+
+test "chat letter count: multi-row batch with warm elsewhere cache and unchanged surface refreshes letters" {
+  let r = lcn_rig(",\"letters\":3,\"lettersLast\":3")
+  let (at, remote, _) = r.there
+  let to = store::MovedTo::{ station: at, thread: Some(42), there: Some(42), at: None, came: false }
+  lcn_must(store::put_moved(r.sess.db, r.station, "k", Some(to)) is sql::SqlResult::Ok(_), "move")
+  let _ = r.open(at=None)
+  lcn_must(r.sess.core.chat_sub_resolved_target(95L) == Some((at, Some(42))), "resolved to moved target")
+  r.shows(Some(3), "initial letters 3")
+  // Warm CACHE_ELSEWHERE_THREAD on the target station before the batch thread list write.
+  let _ = store::elsewhere_probes_many(r.sess.db, at, ["k"], true, fn(v : String) -> Bool { v == "chat" || v == "ember" || v == "stillfail" })
+  lcn_must(r.sess.db.row_caches.contains("elsewhere_thread"), "elsewhere_thread warmed before batch")
+  r.sess.core.history_stream_opened(at)
+  let _ = r.frame()
+  // Return 2 rows (triggers ThreadRowBatch::flush multi-row INSERT OR REPLACE) with unchanged surface="ember".
+  let other = "{\"id\":43,\"surface\":\"ember\",\"title\":\"Other\",\"letters\":1,\"lettersLast\":1}"
+  remote.answer("/threads?archived=0&page=", 200, "[" + lcn_summary(",\"letters\":7,\"lettersLast\":7") + "," + other + "]")
+  let _ = r.frame()
+  r.shows(Some(7), "letters refreshed to 7 after multi-row batch with same surface")
+  stop_runtime_session(r.sess)
+}

@@ -189,13 +189,14 @@ fn ws_param(params : codec::Json, key : String) -> Option[codec::Json] {
 }
 
 ///|
-test "plugins: the workspace's plugins are listed under the built-in ones, each with its state, and open their page" {
+test "plugins: the workspace's plugins are listed on the workspace's own page, each with its state, and open their page" {
   let calls : Array[(String, codec::Json)] = []
-  let t = ws_plugins_tester("settings-plugins", calls)
+  let t = ws_plugins_tester("settings-ws-plugins", calls)
   let said = fn() { collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ") }
-  for w in ["内置插件", "Bitwarden", "工作区插件", "在 Willow 上的状态", "Linear 同步", "可用", "调度亲和", "待重新批准", "审计钩子", "已隔离", "计数器", "已停用", "每周摘要", "无法运行", "版本 0.3.1，可联网或对外操作"] {
+  for w in ["插件", "在 Willow 上的状态", "Linear 同步", "可用", "调度亲和", "待重新批准", "审计钩子", "已隔离", "计数器", "已停用", "每周摘要", "无法运行", "版本 0.3.1，可联网或对外操作"] {
     if t.find(w) is Option::None { panic("list shows " + w + ", got: " + said()) }
   }
+  if t.find("Bitwarden") is Some(_) { panic("the built-in ones are the person's own page's, got: " + said()) }
   // (no key shown as it is, no button where this owner's device may change them and the registry is signed)
   if collections::arr_iter(t.words()).any(fn(w) { w.0.starts_with("web-pages.") }) { panic("a bare key: " + said()) }
   if t.find("插件列表待重新签名") is Some(_) { panic("signed registry asks no signing") }
@@ -237,7 +238,7 @@ test "plugins: a quarantined plugin is lifted on its station, switched for the w
 ///|
 test "plugins: a registry no owner signed is signed again from the list by an owner's own device" {
   let calls : Array[(String, codec::Json)] = []
-  let t = ws_plugins_tester("settings-plugins-resign", calls)
+  let t = ws_plugins_tester("settings-ws-plugins-resign", calls)
   let said = fn() { collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ") }
   if t.find("插件列表待重新签名") is Option::None { panic("unsigned registry's card, got: " + said()) }
   t.click(.Button, label="重新签名")
@@ -250,7 +251,7 @@ test "plugins: a registry no owner signed is signed again from the list by an ow
 ///|
 test "plugins: a member's device is told why it changes nothing, and is shown no button that would" {
   let calls : Array[(String, codec::Json)] = []
-  let t = ws_plugins_tester("settings-plugins-member", calls)
+  let t = ws_plugins_tester("settings-ws-plugins-member", calls)
   let said = fn() { collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ") }
   if t.find("安全模式下，只有工作区所有者本人的受信任设备可以更改插件。") is Option::None { panic("list's read-only note, got: " + said()) }
   let d = ws_plugins_tester("settings-plugin-member", calls, h=2400.0)
@@ -346,7 +347,7 @@ test "plugins: a station away or gone from the workspace is said, never waited o
     if t.find("正在读取 Willow 上的插件…") is Some(_) { panic(mode + " waits on nothing") }
     if !(t.audit() == []) { panic(mode + " audit") }
   }
-  says("settings-plugins-offline", away)
+  says("settings-ws-plugins-offline", away)
   says("settings-plugin-offline", away)
   says("settings-plugin:st9#dev.example.audit-hook", "这台 station 已不在这个工作区，回到插件列表查看其它 station。")
   says("settings-plugin:st1#dev.example.nope", "这个插件已不在这台 station 上。")
@@ -355,7 +356,7 @@ test "plugins: a station away or gone from the workspace is said, never waited o
 ///|
 test "plugins: more than a page of plugins asks the next page once, each plugin listed once" {
   let calls : Array[(String, codec::Json)] = []
-  let t = ws_plugins_tester("settings-plugins-many", calls, h=6000.0)
+  let t = ws_plugins_tester("settings-ws-plugins-many", calls, h=6000.0)
   let said = fn() { collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ") }
   if t.find("再显示 6 个") is Option::None { panic("70 plugins, 64 shown, got: " + said()) }
   if t.find("Tool 59") is Option::None || t.find("Tool 60") is Some(_) { panic("the first page is 64 of them") }
@@ -368,31 +369,33 @@ test "plugins: more than a page of plugins asks the next page once, each plugin 
 }
 
 ///|
-test "plugins: with 实验性功能's plugins off (by default) the page is the built-in ones alone and reads nothing of the workspace's" {
-  let asked : Array[String] = []
-  let base = sffixture::fixture("settings-plugins-off")
-  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
-    asked.push(name)
-    (base.topic_read)(name, params)
-  } }
-  sfapp::new_run()
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugins_test.pion:330@stillfail")
-  t.draw()
-  sfapp::open_fixture_over("settings-plugins-off", src)
-  t.draw()
-  t.run_for(ui::move_most_ms)
-  let said = collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ")
-  if t.find("Bitwarden") is Option::None || t.find("按需开启内置插件，扩展工作区能力。") is Option::None { panic("the built-in ones as before, got: " + said) }
-  for w in ["内置插件", "工作区插件", "在 Willow 上的状态", "Linear 同步"] {
-    if collections::arr_iter(t.words()).any(fn(x) { x.0 == w }) { panic("nothing of the workspace's plugins: " + w + " in " + said) }
+test "plugins: the person's own page is the built-in ones alone, the workspace's on or off, and reads nothing of the workspace's" {
+  for mode in ["settings-plugins-off", "settings-plugins"] {
+    let asked : Array[String] = []
+    let base = sffixture::fixture(mode)
+    let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      asked.push(name)
+      (base.topic_read)(name, params)
+    } }
+    sfapp::new_run()
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugins_test.pion:330@stillfail")
+    t.draw()
+    sfapp::open_fixture_over(mode, src)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let said = collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ")
+    if t.find("Bitwarden") is Option::None || t.find("按需开启内置插件，只对这台设备生效。") is Option::None { panic("the built-in ones as before, got: " + said) }
+    for w in ["内置插件", "已安装", "在 Willow 上的状态", "Linear 同步"] {
+      if collections::arr_iter(t.words()).any(fn(x) { x.0 == w }) { panic("nothing of the workspace's plugins: " + w + " in " + said) }
+    }
+    if asked.contains("plugins") || asked.contains("plugin") { panic("no plugins topic read: " + asked.join(", ")) }
+    if !(t.audit() == []) { panic(mode + " audit: " + said) }
   }
-  if asked.contains("plugins") || asked.contains("plugin") { panic("no plugins topic read: " + asked.join(", ")) }
-  if !(t.audit() == []) { panic("off audit: " + said) }
 }
 
 ///|
 test "plugins: settings skips stations without plugins capability and falls back when the first capable station errors" {
-  let base = sffixture::fixture("settings-plugins")
+  let base = sffixture::fixture("settings-ws-plugins")
   let st_row = fn(id : String, name : String, features : Array[String]) {
     let fs = codec::Json::Array(collections::arr_map(features, fn(f) { codec::Json::String(f) }))
     let ov = codec::Json::Object(collections::ordered_map_from_array([("features", fs)]))
@@ -424,7 +427,7 @@ test "plugins: settings skips stations without plugins capability and falls back
   sfapp::new_run()
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugins_test.pion:365@stillfail")
   t.draw()
-  sfapp::open_fixture_over("settings-plugins", src)
+  sfapp::open_fixture_over("settings-ws-plugins", src)
   t.draw()
   t.run_for(ui::move_most_ms)
   let said = collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ")
@@ -437,7 +440,7 @@ test "plugins: settings skips stations without plugins capability and falls back
 
 ///|
 test "plugins: workspace with only non-plugin stations issues no empty-station plugins topic read and shows noStation note" {
-  let base = sffixture::fixture("settings-plugins")
+  let base = sffixture::fixture("settings-ws-plugins")
   let st_row = fn(id : String, name : String, mode : String, features : Array[String]) {
     let fs = codec::Json::Array(collections::arr_map(features, fn(f) { codec::Json::String(f) }))
     let ov = codec::Json::Object(collections::ordered_map_from_array([("features", fs)]))
@@ -463,7 +466,7 @@ test "plugins: workspace with only non-plugin stations issues no empty-station p
   sfapp::new_run()
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugins_test.pion:435@stillfail")
   t.draw()
-  sfapp::open_fixture_over("settings-plugins", src)
+  sfapp::open_fixture_over("settings-ws-plugins", src)
   t.draw()
   t.run_for(ui::move_most_ms)
   let said = collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ")

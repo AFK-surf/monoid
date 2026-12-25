@@ -10,7 +10,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { RECENT_CHAT_LIST } from "../../../../station/src/store/chat-list.ts";
 import { Store } from "../../../../station/src/store/store.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";

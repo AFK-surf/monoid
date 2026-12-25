@@ -14,15 +14,17 @@ fn make_helper_test_dir(prefix : String) -> String {
   path_realpath_opt(raw).unwrap_or(raw)
 }
 
+// The children that hold a lock are the system's own perl: macOS's /usr/bin/python3 only looks up Xcode's Python and starts
+// that, whose first start on a fresh machine could outlast the 5 s waited for it.
 fn spawn_flock_child(w : World, lock_path : String) -> proc::Child {
-  let code = "import fcntl, os, sys\n" +
-  "fd = os.open('" + lock_path + "', os.O_CREAT | os.O_RDWR, 0o600)\n" +
-  "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n" +
-  "os.ftruncate(fd, 0); os.lseek(fd, 0, 0)\n" +
-  "os.write(fd, (str(os.getpid()) + '\\n').encode())\n" +
-  "sys.stdout.write('R\\n'); sys.stdout.flush()\n" +
-  "sys.stdin.read()\n"
-  let child = match proc::child_spawn(w, ["/usr/bin/python3", "-u", "-c", code], proc::spawn_options()) {
+  let code = "use Fcntl qw(:DEFAULT :flock);\n" +
+  "sysopen(my $fd, $ARGV[0], O_CREAT | O_RDWR, 0600) or die \"open: $!\";\n" +
+  "flock($fd, LOCK_EX | LOCK_NB) or die \"flock: $!\";\n" +
+  "truncate($fd, 0) or die \"truncate: $!\";\n" +
+  "syswrite($fd, \"$$\\n\") or die \"write: $!\";\n" +
+  "syswrite(STDOUT, \"R\\n\") or die \"ready: $!\";\n" +
+  "1 while sysread(STDIN, my $rest, 4096);\n"
+  let child = match proc::child_spawn(w, ["/usr/bin/perl", "-e", code, lock_path], proc::spawn_options()) {
     Ok(c) => c
     Err(e) => panic("spawn flock child: " + e.to_string())
   }
@@ -224,7 +226,7 @@ test "helper_evict: F_GETLK tri-state, O_NOFOLLOW symlink refusal, and non-evict
   // Missing lock file -> LockFree.
   debug_assert(helper_lock_state(lock) is LockFree, "missing lock is LockFree")
 
-  // Real Python child holding flock(LOCK_EX) -> LockBusy; symlink pointing to it -> LockUnknown (O_NOFOLLOW).
+  // Real child holding flock(LOCK_EX) -> LockBusy; symlink pointing to it -> LockUnknown (O_NOFOLLOW).
   let child = spawn_flock_child(w, lock)
   debug_assert(helper_lock_state(lock) is LockBusy, "active flock reports LockBusy")
   let link = base + "/lock.link"
@@ -441,16 +443,16 @@ test "helper_evict: strict comm/command match, 2500ms SIGTERM wait, and re-verif
 }
 
 fn spawn_orphan_helper_sleep(w : World, lock_path : String, bin_path : String) -> proc::Child {
-  let code = "import fcntl, os, sys\n" +
-  "lock, bin_path = sys.argv[1], sys.argv[2]\n" +
-  "fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)\n" +
-  "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n" +
-  "os.set_inheritable(fd, True)\n" +
-  "os.ftruncate(fd, 0); os.lseek(fd, 0, 0)\n" +
-  "os.write(fd, (str(os.getpid()) + '\\n').encode())\n" +
-  "os.set_inheritable(1, False)\n" +
-  "os.execv(bin_path, [bin_path, '30'])\n"
-  let child = match proc::child_spawn(w, ["/usr/bin/python3", "-u", "-c", code, lock_path, bin_path], proc::spawn_options()) {
+  let code = "use Fcntl qw(:DEFAULT :flock);\n" +
+  "my ($lock, $bin) = @ARGV;\n" +
+  "sysopen(my $fd, $lock, O_CREAT | O_RDWR, 0600) or die \"open: $!\";\n" +
+  "flock($fd, LOCK_EX | LOCK_NB) or die \"flock: $!\";\n" +
+  "fcntl($fd, F_SETFD, 0) or die \"keep the lock through exec: $!\";\n" +
+  "truncate($fd, 0) or die \"truncate: $!\";\n" +
+  "syswrite($fd, \"$$\\n\") or die \"write: $!\";\n" +
+  "fcntl(STDOUT, F_SETFD, FD_CLOEXEC) or die \"close stdout at exec: $!\";\n" +
+  "exec { $bin } $bin, '30' or die \"exec: $!\";\n"
+  let child = match proc::child_spawn(w, ["/usr/bin/perl", "-e", code, lock_path, bin_path], proc::spawn_options()) {
     Ok(c) => c
     Err(e) => panic("spawn orphan helper: " + e.to_string())
   }

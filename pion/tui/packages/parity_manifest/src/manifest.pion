@@ -71,6 +71,7 @@ pub fn entries() -> Array[Entry] {
     entry(Surface::Route, "Fonts", Coverage::NotApplicable, None, Status::Planned),
     entry(Surface::Route, "Workspace", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
     entry(Surface::Route, "Members", Coverage::Adapted, Some(Prototype::ListDetail), Status::Implemented),
+    entry(Surface::Route, "WsPlugins", Coverage::NotApplicable, None, Status::Planned),
     entry(Surface::Route, "Security", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
     entry(Surface::Route, "SecurityOpen", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
     entry(Surface::Route, "Vault", Coverage::Native, Some(Prototype::ListDetail), Status::Implemented),
@@ -156,6 +157,7 @@ pub fn title_key(surface : Surface, name : String) -> String {
     (Surface::Route, "Fonts") => "tui.ui.route.fonts"
     (Surface::Route, "Workspace") => "tui.ui.route.workspace"
     (Surface::Route, "Members") => "tui.ui.route.members"
+    (Surface::Route, "WsPlugins") => "tui.ui.route.wsPlugins"
     (Surface::Route, "Security") => "tui.ui.route.security"
     (Surface::Route, "SecurityOpen") => "tui.ui.route.securityOpen"
     (Surface::Route, "Vault") => "tui.ui.route.vault"

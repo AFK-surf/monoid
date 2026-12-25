@@ -131,6 +131,7 @@ fn setting_made(p : view::View, src : sfbase::Source, route : settings::Route, w
     settings::Route::Workspace => workspace_node(p, core, here, on_back=core.pop, frame=frame, stint=fn() { 0 }, width=width)
     .VaultItems => vault_items_node(p, core, here, on_back=core.pop, frame=frame, width=width)
     .Plugins => plugins_node(p, core, here, on_back=core.pop, frame=frame, width=width)
+    .WsPlugins => ws_plugins_node(p, core, here, on_back=core.pop, frame=frame, width=width)
     .Plugin(id) => plugin_detail_node(p, core, here, id, on_back=core.pop, frame=frame, width=width)
     .Connects(only) => connects_node(p, src, core, here, only, on_back=core.pop, frame=frame, stint=fn() { 0 }, width=width)
     .Connect(station, id) => connect_node(p, src, core, here, station, id, on_back=core.pop, frame=frame, stint=fn() { 0 }, width=width)

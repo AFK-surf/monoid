@@ -14,6 +14,7 @@ pub enum Route {
   Fonts
   Workspace
   Members
+  WsPlugins
   Security
   SecurityOpen
   Vault
@@ -78,6 +79,7 @@ pub fn Route::name(self : Route) -> String {
     Route::Fonts => "Fonts"
     Route::Workspace => "Workspace"
     Route::Members => "Members"
+    Route::WsPlugins => "WsPlugins"
     Route::Security => "Security"
     Route::SecurityOpen => "SecurityOpen"
     Route::Vault => "Vault"
@@ -155,7 +157,7 @@ fn Route::prototype(self : Route) -> SettingsPrototype {
     Route::StationArchiving(_) | Route::StationBackup(_) | Route::StationMove(_) => SettingsPrototype::Form
     Route::Connect(_, id) if id == "" => SettingsPrototype::Form
     Route::MemoryDoc(_, _, _) | Route::KeptChat(_, _) | Route::Changelog | Route::About |
-    Route::Fonts | Route::BarSettings | Route::Classic | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::Permissions | Route::General | Route::VaultGrants | Route::Skydive => SettingsPrototype::Doc
+    Route::Fonts | Route::BarSettings | Route::Classic | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::WsPlugins | Route::Permissions | Route::General | Route::VaultGrants | Route::Skydive => SettingsPrototype::Doc
     Route::Home | Route::Tags | Route::Members | Route::Security | Route::Vault | Route::Stations | Route::StationsOverview | Route::Hub | Route::Scheduling |
     Route::Station(_) | Route::Profiles(_) | Route::ProfilesOverview | Route::ProfilesManage(_) |
     Route::Profile(_, _) | Route::Connects(_) | Route::Connect(_, _) | Route::Memories | Route::McpServers |
@@ -284,7 +286,7 @@ fn Route::reads(self : Route, ctx : SettingsContext) -> Array[SurfaceEffect] {
       topic("stationMove", [("station", str(station)), ("to", str("")), ("module", str(""))]),
       area_topic("stations", ws),
     ]
-    Route::Fonts | Route::BarSettings | Route::Classic | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::Permissions | Route::General | Route::VaultGrants | Route::Skydive => []
+    Route::Fonts | Route::BarSettings | Route::Classic | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::WsPlugins | Route::Permissions | Route::General | Route::VaultGrants | Route::Skydive => []
   }
 }
 
@@ -653,6 +655,7 @@ pub fn route_from_params(params : codec::Json) -> Option[Route] {
     "VaultGrants" => Some(Route::VaultGrants)
     "Workspace" => Some(Route::Workspace)
     "Members" => Some(Route::Members)
+    "WsPlugins" => Some(Route::WsPlugins)
     "Security" => Some(Route::Security)
     "SecurityOpen" => Some(Route::SecurityOpen)
     "Vault" => Some(Route::Vault)

@@ -23,7 +23,7 @@ pub fn is_view_topic(name : String) -> Bool {
   name == "profileFlow" || name == "slackTokens" || name == "agentEnvForm" ||
   name == "notices" || name == "archive" ||
   name == "changelog" || name == "linkRooms" || name == "vaultItems" || name == "vaultUses" ||
-  name == "drive" || name == "handover"
+  name == "drive" || name == "handover" || name == "chatThings"
 }
 
 /// Whether `a` and `b` show the same, or neither is one.
@@ -71,6 +71,7 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::VaultUses(v) => ("vaultUses", json::to_string(v))
     TypedView::Drive(v) => ("drive", json::to_string(v))
     TypedView::Handover(v) => ("handover", json::to_string(v))
+    TypedView::ChatThings(v) => ("chatThings", json::to_string(v))
     _ => ("", "")
   }
 }
@@ -117,6 +118,7 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "vaultUses" => read_as(text, fn(v : TypedVaultUsesView) -> TypedView { TypedView::VaultUses(v) }, unread)
     "drive" => read_as(text, fn(v : TypedDriveView) -> TypedView { TypedView::Drive(v) }, unread)
     "handover" => read_as(text, fn(v : TypedHandoverView) -> TypedView { TypedView::Handover(v) }, unread)
+    "chatThings" => read_as(text, fn(v : TypedChatThingsView) -> TypedView { TypedView::ChatThings(v) }, unread)
     _ => None
   }
 }

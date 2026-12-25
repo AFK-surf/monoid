@@ -549,10 +549,12 @@ test("scripts/mesh-base.ts enforces Pion mesh_{wire,door,accept} isolation when 
   copy("scripts/mesh-base.ts");
   for (const rel of [
     "station/src/mesh/wire.ts",
+    "station/test/support/mesh/wire.ts",
     "station/src/mesh/door.ts",
     "station/src/mesh/accept.ts",
     "station/src/mesh/reply-watch.ts",
     "station/src/mesh/endpoint.ts",
+    "station/test/support/mesh/endpoint.ts",
     "station/src/mesh/compress.ts",
     "station/src/mesh/storms.ts",
     "station/src/mesh/superseded.ts",

@@ -1,0 +1,53 @@
+// `workspace_settings_view.pion`: a workspace's settings read, written and settled, each feature by its own `rev`.
+
+import "base_codec"
+
+fn wsv_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("workspace_settings_view_test: " + msg) }
+}
+
+fn wsv_of(raw : String) -> Result[WorkspaceSettings, String] {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => workspace_settings_of(j)
+    _ => panic("fixture")
+  }
+}
+
+fn wsv_text(s : WorkspaceSettings) -> String {
+  base_codec::json_stringify(workspace_settings_json(s))
+}
+
+test "workspace settings: read back as written, features in their ids' order, none said as before there were any" {
+  let whole = "{\"agyFileInput\":true,\"rev\":3,\"at\":4,\"features\":{\"later\":{\"on\":false,\"rev\":1,\"at\":0},\"plugins\":{\"on\":true,\"rev\":2,\"at\":9}}}"
+  let mixed = "{\"agyFileInput\":true,\"rev\":3,\"at\":4,\"features\":{\"plugins\":{\"on\":true,\"rev\":2,\"at\":9},\"later\":{\"on\":false,\"rev\":1,\"at\":0}}}"
+  for raw in [whole, mixed] {
+    match wsv_of(raw) {
+      Ok(s) => wsv_must(wsv_text(s) == whole, "one this build does not know kept: " + wsv_text(s))
+      Err(e) => panic(e)
+    }
+  }
+  match wsv_of("{\"agyFileInput\":false,\"rev\":1,\"at\":0}") {
+    Ok(s) => wsv_must(wsv_text(s) == "{\"agyFileInput\":false,\"rev\":1,\"at\":0}" && workspace_features_json(Some(s)) is None, "none said")
+    Err(e) => panic(e)
+  }
+  for bad in ["[]", "{\"plugins\":true}", "{\"plugins\":{\"on\":1,\"rev\":1,\"at\":1}}", "{\"plugins\":{\"on\":true,\"rev\":0,\"at\":1}}", "{\"\":{\"on\":true,\"rev\":1,\"at\":1}}"] {
+    wsv_must(wsv_of("{\"agyFileInput\":false,\"rev\":1,\"at\":0,\"features\":" + bad + "}") is Err(_), "refused: " + bad)
+  }
+}
+
+test "workspace settings: two sides settle the same either way, a feature turned later wins, one side's silence takes none away" {
+  let on = workspace_feature_set(None, "plugins", true, 10L)
+  wsv_must(on.rev == 1L && on.at == 0L && !on.agy_file_input, "the rest as unsaid")
+  // (a clock behind: still above what it replaces)
+  let off = workspace_feature_set(Some(on), "plugins", false, 5L)
+  let silent = WorkspaceSettings::{ agy_file_input: true, rev: 99L, at: 99L, features: [] }
+  for pair in [(on, off), (off, on)] {
+    wsv_must(workspace_feature_said(Some(newer_workspace_settings(pair.0, pair.1)), "plugins") == Some(false), "the later wins")
+  }
+  for pair in [(on, silent), (silent, on)] {
+    let w = newer_workspace_settings(pair.0, pair.1)
+    wsv_must(w.agy_file_input && workspace_feature_said(Some(w), "plugins") == Some(true), "neither lost: " + wsv_text(w))
+  }
+  wsv_must(workspace_feature_said(Some(silent), "plugins") is None && workspace_feature_said(None, "plugins") is None, "unsaid")
+  wsv_must(workspace_features_same(Some(on), workspace_feature_set(Some(on), "plugins", true, 50L)) && !workspace_features_same(Some(on), off) && workspace_features_same(None, silent), "the same words")
+}

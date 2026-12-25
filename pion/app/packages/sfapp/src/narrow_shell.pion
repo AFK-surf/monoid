@@ -798,6 +798,8 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     made("adb/" + focus, fn(p, core, here, frame, _stint, _acts) {
       settings::adb_node(p, core, focus, on_back=core.pop, frame=frame, sub=fn() { here().sub })
     })
+    .Setting(.WsPlugins) =>
+    made("ws-plugins", fn(p, core, here, frame, _stint, _acts) { sfpages::ws_plugins_node(p, core, here, on_back=core.pop, frame=frame) })
     .Setting(.Plugins) =>
     made("plugins", fn(p, core, here, frame, _stint, _acts) { sfpages::plugins_node(p, core, here, on_back=core.pop, frame=frame) })
     .Setting(.Plugin(id)) =>

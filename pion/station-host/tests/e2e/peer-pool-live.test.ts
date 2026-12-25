@@ -17,7 +17,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Cloud } from "../../../../station/src/cloud/state.ts";
-import { type Connection, loadMesh } from "../../../../station/src/mesh/native.ts";
+import { type Connection, loadMesh } from "../../../../station/test/support/mesh/native.ts";
 import { PEER_ALPN, PEER_BYTES_ALPN, STOPPING, peerCall, servePeer } from "../../../../station/src/mesh/peer.ts";
 
 const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws");

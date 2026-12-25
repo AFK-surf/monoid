@@ -152,6 +152,9 @@ pub fn profile_node(v : view::View, core : settings::Core, here : () -> settings
       if sfbase::profile_carried_of(address, id) is Some(_) { 3 } else { 0 }
     } else if collections::arr_iter(settings::items(o(), "profiles")).any(fn(p) { settings::text(Some(p), "id") == id }) {
       1
+    } else if state == "stale" {
+      // A stale profileDetail can omit profile while the cache rebuilds. Wait instead of showing not found.
+      if sfbase::profile_carried_of(address, id) is Some(_) { 3 } else { 0 }
     } else if sfbase::profile_move_holding(ws, .Profile(address, id)) is Some(_) {
       // (moved: gone from where it was, or not yet listed where it went, as the two stations' overviews come)
       0

@@ -329,6 +329,7 @@ pub struct OverviewCache {
   ov_index_cache : Map[String, (base_codec::Json, ChooseOvIndex)]
   pool_profiles : Map[String, Bool]
   fit_readable : Map[String, Option[Bool]]
+  switch_chats : Map[String, Bool]
   /// The stations whose overview one evaluation read (`note_overview_read`), while one is noted.
   mut reading : Option[Map[String, Bool]]
   /// Each scope's `newChat`, the stations whose overview it read as it was last made (`new_chat_read`): an overview
@@ -392,6 +393,7 @@ pub fn OverviewCache::new() -> OverviewCache {
     ov_index_cache: Map::new(),
     pool_profiles: Map::new(),
     fit_readable: Map::new(),
+    switch_chats: Map::new(),
     reading: None,
     new_chat_reads: Map::new(),
     row_versions: Map::new(),
@@ -499,6 +501,7 @@ pub fn OverviewCache::drop_stations(self : OverviewCache, owns : (String) -> Boo
   self.page_pool = None
   for st in self.pool_profiles.keys() { if owns(st) { self.pool_profiles.remove(st) } }
   for st in self.fit_readable.keys() { if owns(st) { self.fit_readable.remove(st) } }
+  for st in self.switch_chats.keys() { if owns(st) { self.switch_chats.remove(st) } }
   for st in self.row_versions.keys() { if owns(st) { self.row_versions.remove(st) } }
   for st in self.invalidated_tables.keys() { if owns(st) { self.invalidated_tables.remove(st) } }
   self.row_epoch += 1L
@@ -795,6 +798,7 @@ fn OverviewCache::drop_borrow(self : OverviewCache, station : String) -> Unit {
   self.page_pool = None
   self.pool_profiles.remove(station)
   self.fit_readable.remove(station)
+  self.switch_chats.remove(station)
 }
 
 fn OverviewCache::reset_borrow(self : OverviewCache, tables : String) -> Unit {
@@ -806,6 +810,7 @@ fn OverviewCache::reset_borrow(self : OverviewCache, tables : String) -> Unit {
   self.page_pool = None
   self.pool_profiles.clear()
   self.fit_readable.clear()
+  self.switch_chats.clear()
   self.borrow_accounted = tables
 }
 

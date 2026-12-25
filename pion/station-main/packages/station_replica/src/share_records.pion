@@ -261,10 +261,21 @@ pub fn newer_progress(a : ProgressPrefs, b : ProgressPrefs) -> ProgressPrefs {
 
 // ── 5. Workspace-wide shared settings (`workspace-settings.ts`) ──
 
+/// A feature a workspace's managers turned on or off for everyone in it, under a `rev` and `at` of its own: a record
+/// lacking one (a core's from before) says nothing of it and never takes it away.
+pub struct WorkspaceFeature {
+  pub id : String
+  pub on : Bool
+  pub rev : Int64
+  pub at : Int64
+}
+
 pub struct WorkspaceSettings {
   pub agy_file_input : Bool
   pub rev : Int64
   pub at : Int64
+  // (in their ids' order: `workspace_feature_put`)
+  pub features : Array[WorkspaceFeature]
 }
 
 fn workspace_settings_canonical(s : WorkspaceSettings) -> String {
@@ -272,12 +283,46 @@ fn workspace_settings_canonical(s : WorkspaceSettings) -> String {
   "{\"agyFileInput\":" + flag + ",\"at\":" + s.at.to_string() + ",\"rev\":" + s.rev.to_string() + "}"
 }
 
+fn workspace_feature_newer(a : WorkspaceFeature, b : WorkspaceFeature) -> Bool {
+  if a.rev != b.rev { return a.rev > b.rev }
+  if a.at != b.at { return a.at > b.at }
+  a.on && !b.on
+}
+
+/// Puts `f` in `out` at its id's place, or over the one there where it is newer.
+pub fn workspace_feature_put(out : Array[WorkspaceFeature], f : WorkspaceFeature) -> Unit {
+  let mut at = out.length()
+  for i in 0..<out.length() {
+    let c = str_cmp(out[i].id, f.id)
+    if c == 0 {
+      if workspace_feature_newer(f, out[i]) { out[i] = f }
+      return
+    }
+    if c > 0 {
+      at = i
+      break
+    }
+  }
+  out.push(f)
+  let mut i = out.length() - 1
+  while i > at {
+    out[i] = out[i - 1]
+    i -= 1
+  }
+  out[at] = f
+}
+
+/// The newer of two records, and of each feature either says the newer by its own `rev`.
 pub fn newer_workspace_settings(a : WorkspaceSettings, b : WorkspaceSettings) -> WorkspaceSettings {
-  if a.rev != b.rev {
-    return if a.rev > b.rev { a } else { b }
+  let first = if a.rev != b.rev {
+    a.rev > b.rev
+  } else if a.at != b.at {
+    a.at > b.at
+  } else {
+    str_cmp(workspace_settings_canonical(a), workspace_settings_canonical(b)) >= 0
   }
-  if a.at != b.at {
-    return if a.at > b.at { a } else { b }
-  }
-  if str_cmp(workspace_settings_canonical(a), workspace_settings_canonical(b)) >= 0 { a } else { b }
+  let top = if first { a } else { b }
+  let features = a.features.copy()
+  for f in b.features { workspace_feature_put(features, f) }
+  WorkspaceSettings::{ agy_file_input: top.agy_file_input, rev: top.rev, at: top.at, features }
 }

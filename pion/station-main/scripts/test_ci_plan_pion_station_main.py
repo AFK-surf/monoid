@@ -211,6 +211,14 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             set(planner._input_changes(["station/test/mb-harness.ts"])),
             {"host_unit", "host_portable_x64", "host_e2e", "host_token", "host_engines", "host_rows_parity"},
         )
+        # What moved out of station/src/ into the shared test support runs what it ran there.
+        for module in ("mesh/endpoint.ts", "vault/crypto.ts", "secret-run/seal.ts"):
+            for pr in (False, True):
+                self.assertEqual(
+                    planner.plan_paths([f"station/test/support/{module}"], pr=pr),
+                    planner.plan_paths([f"station/src/{module}"], pr=pr),
+                    (module, pr),
+                )
         # cloud/src/** is mapped (never ignored) and enables host_portable_x64 + host_token.
         self.assertEqual(set(planner._input_changes(["cloud/src/a.ts"])), {"host_portable_x64", "host_token"})
         # The Pion core the side scripts drive (e2e/pion-core-driver.ts, what it imports and builds) runs the real-binary
@@ -429,6 +437,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         # Ignored client-only shared/*.ts and client/*.ts files must have zero references in station or pion/station-*.
         station_specs = (
             "station/src/",
+            "station/test/support/",
             "pion/station-host/",
             "pion/station-main/",
             "pion/station-test-harness/",

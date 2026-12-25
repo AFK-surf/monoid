@@ -2,7 +2,7 @@
 // suites: a credential the test's own grant key signs, the hello on the control stream, one request a stream.
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign as cryptoSign } from "node:crypto";
-import type { Connection, Endpoint, Stream } from "../../../../station/src/mesh/endpoint.ts";
+import type { Connection, Endpoint, Stream } from "../../../../station/test/support/mesh/endpoint.ts";
 
 const ADMIN_ALPN = Buffer.from("stillfail/admin/1");
 

@@ -145,8 +145,8 @@ test("lock & vault random chains/certs/vaults/items against the TypeScript oracl
   const { endpointBytes, endpointProof, sigValid, taggedSigValid, validKeyId } = await import("../../../shared/lock.ts");
   const oracle = await import("../../../station/test/lock-oracle.ts");
   const vault = await import("../../../station/test/vault-oracle.ts");
-  const { sigOver } = await import("../../../station/src/secret-run/seal.ts");
-  const { signedBytes, TAG } = await import("../../../station/src/vault/crypto.ts");
+  const { sigOver } = await import("../../../station/test/support/secret-run/seal.ts");
+  const { signedBytes, TAG } = await import("../../../station/test/support/vault/crypto.ts");
   const { WS, bases, genesisOf, key, nextOf, people, rng, signers, spare } = await import("../../../station/test/lock-chains.ts");
 
   const crypto = {

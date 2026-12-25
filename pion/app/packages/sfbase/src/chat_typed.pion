@@ -244,7 +244,7 @@ pub fn chat_said_slices_raw(j : codec::Json) -> Int {
   let s = Some(j)
   let author_kind = settings::text(s, "authorKind")
   let in_place = match settings::field(s, "card") {
-    c if (match c { Some(codec::Json::Object(_)) => true, _ => false }) => collections::arr_iter(["vaultAsk", "phoneAsk", "signinAsk", "rigAsk", "passwordAsk", "pluginAsk", "enrollAsk", "folderOrganizeAsk"]).any(fn(n) { (n != "pluginAsk" || plugins_feature.get()) && settings::field(c, n) is Some(codec::Json::Object(_)) })
+    c if (match c { Some(codec::Json::Object(_)) => true, _ => false }) => collections::arr_iter(["vaultAsk", "phoneAsk", "signinAsk", "rigAsk", "passwordAsk", "pluginAsk", "enrollAsk", "folderOrganizeAsk"]).any(fn(n) { settings::field(c, n) is Some(codec::Json::Object(_)) && (n != "pluginAsk" || plugins_on(settings::text(settings::field(c, n), "ws"))) })
     _ => false
   }
   guard !settings::flag(s, "mine") && !settings::flag(s, "system") && author_kind != "person" && !in_place else { return 1 }
@@ -258,10 +258,11 @@ pub fn chat_said_slices_raw(j : codec::Json) -> Int {
 /// chat_said_slices_raw of message `m` that came typed, of what the core read of it (its card in its words' place, the
 /// pieces of its tree); of its JSON (`json`) only where its words have no tree to say it by.
 pub fn chat_said_slices_typed(m : core_bus::TypedChatMsg, json : () -> codec::Json) -> Int {
-  if m.in_place_card || (m.has_plugin_ask && plugins_feature.get()) {
+  if m.in_place_card {
     return 1
   }
-  if m.md_slices >= 0 {
+  // (an ask to install a plugin: in its words' place where its workspace's plugins are on, which its JSON names)
+  if m.md_slices >= 0 && !m.has_plugin_ask {
     m.md_slices
   } else {
     chat_said_slices_raw(json())

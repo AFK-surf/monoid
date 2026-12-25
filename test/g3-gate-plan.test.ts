@@ -2443,6 +2443,7 @@ test("station_win_arm64_tests decouples station-win-arm64-tests from pion/statio
     "station/src/terminals/terminals.ts",
     "station/test/runner-windows.test.ts",
     "station/test/setup-env.mjs",
+    "station/test/support/mesh/endpoint.ts",
     "pion/cli/packages/cli/src/main.pion",
     "pion/station/packages/reader_serve/src/foo.pion",
     "pion/rules/packages/usage_summary/src/usage.pion",
@@ -2482,7 +2483,7 @@ test("station/src and station/native Rust keep check-linux (timers/listeners nee
     "station/src/store/usage-cache.ts",
     "station/src/api/routes/chats.ts",
     "station/src/mesh/cred.ts",
-    "station/src/vault/crypto.ts",
+    "station/test/support/vault/crypto.ts",
   ]) {
     for (const ev of ["pull_request", "merge_group"]) {
       checkPlan(p, { GITHUB_EVENT_NAME: ev }, (out) => {

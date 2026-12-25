@@ -521,6 +521,11 @@ fn mark_row_node(v : view::View, st : MarkPick, cells : Array[String], across : 
       let label = if none { tr("android-settings.station.emojiClear") } else { key }
       sf::action_box_node(row, fn() { label }, selected=fn() { on }, fn(_) { press() }, fn(cell) {
         sf::style_node(cell, fn() { if on { mark_cell_on() } else { mark_cell() } }, in_row=true, loc="src/sfapp/settings/station_mark.pion@stillfail")
+        if on {
+          // (the wash on the panel's own ground, not on what shows through its glass: the icon's colour stays seen on it
+          // whatever the page has under the panel)
+          cell.ground(.By(fn() { sf::over(sf::panel_ground(), sf::theme().p.accent_bg) }), loc="src/sfapp/settings/station_mark.pion@stillfail") |> ignore
+        }
         // (square: as tall as it is wide)
         cell.aspect(.Is(1.0), loc="src/sfapp/settings/station_mark.pion@stillfail") |> ignore
         if none {

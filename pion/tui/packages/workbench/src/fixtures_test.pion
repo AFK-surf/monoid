@@ -245,6 +245,60 @@ test "composer routes editor, real chat send, matching outbox, and mouse scroll 
   need(!ui.scroll.locked && ui.scroll.unseen == 0, "G follows tail")
 }
 
+test "switching workspaces saves the pasted draft for the chat being left" {
+  let ui = zh_demo()
+  let text = "one\ntwo\nthree\nfour\nfive\nsix 🌱"
+  let _ = ui.handle(input::Event::Paste(text.to_bytes()))
+  need(key(ui, 49, mods=2).length() == 0 && ui.composer.text() == text, "selecting the current workspace keeps editing")
+  let actions = key(ui, 50, mods=2)
+  need(ui.workspace == "sandbox" && ui.composer.text() == "", "the new workspace starts empty")
+  let mut saves = 0
+  for action in actions {
+    if let Action::CallOp("draft.put", params) = action {
+      need(words(params, "station") == "team/maple" && words(params, "chat") == "layout", "draft belongs to the previous chat")
+      need(words(params, "text") == text, "save the complete paste")
+      saves = saves + 1
+    }
+  }
+  need(saves == 1, "Alt+2 must save the previous chat draft once")
+}
+
+test "going home saves the draft and quote before dropping subscriptions" {
+  let ui = zh_demo()
+  let _ = ui.filter_to(Filter::Mine)
+  let _ = key(ui, 27)
+  let _ = key(ui, 113)
+  let _ = ui.handle(input::Event::Paste("follow up".to_bytes()))
+  let actions = ui.go_home()
+  need(ui.target is None && ui.composer.text() == "" && ui.quote.length() == 0, "Home clears the chat")
+  let mut saves = 0
+  for action in actions {
+    match action {
+      Action::CallOp("draft.put", params) => {
+        need(words(params, "station") == "team/maple" && words(params, "chat") == "layout", "save the old chat")
+        need(words(params, "text") == "follow up" && list(params, "quotes").length() == 1, "save the text and quote")
+        saves = saves + 1
+      }
+      Action::Unsubscribe(_, _) => need(saves == 1, "Home must save the draft before dropping subscriptions")
+      _ => ()
+    }
+  }
+  need(saves == 1, "Home must save the draft once")
+}
+
+test "sign-out and account changes clear the chat without saving the old draft" {
+  for accounts in ["[]", "[{\"sub\":\"other\"}]"] {
+    let ui = zh_demo()
+    let _ = ui.handle(input::Event::Paste("unsent".to_bytes()))
+    need(ui.composer.text() == "unsent", "the old account has a draft")
+    let actions = ui.topic("accounts", object([]), test_json(accounts))
+    need(ui.target is None && ui.composer.text() == "", "the old chat was cleared")
+    for action in actions {
+      need(!(action is Action::CallOp("draft.put", _)), "do not save a draft after the account changes")
+    }
+  }
+}
+
 test "workspace selection ignores stale chat topics and changes subscriptions" {
   let ui = zh_demo()
   let actions = key(ui, 50, mods=2)
