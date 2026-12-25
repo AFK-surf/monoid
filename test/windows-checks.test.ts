@@ -76,12 +76,12 @@ test("ARM64 waits for the station's tests and propagates any failure before the 
   const yaml = readFileSync(join(import.meta.dirname, "../.github/workflows/pipeline.yml"), "utf8");
   const arm = yaml.split("\n  station-win-arm64:")[1]!.split("\n  station-win-arm64-installer:")[0]!;
   const block = arm.match(/set -euo pipefail[\s\S]*?trap finish EXIT/)![0];
-  for (const [lifecycle, terminal, program] of [[0, 0, 0], [3, 0, 0], [0, 3, 0], [0, 0, 7], [3, 3, 7]] as const) {
+  for (const [failed, program] of [["", 0], ["lifecycle", 0], ["turns", 0], ["terminal", 0], ["model_server", 0], ["", 7], ["turns", 7]] as const) {
     const r = spawnSync("bash", ["-c", `cygpath() { echo "$2"; }
-node() { case "$1" in *_lifecycle.mjs) echo lifecycle >&2; return ${lifecycle};; *_terminal.mjs) echo "terminal $4" >&2; return ${terminal};; *) echo "$*";; esac; }
+node() { case "$1" in *windows_*.mjs) name="\${1##*windows_}"; name="\${name%.mjs}"; echo "$name\${4:+ $4}" >&2; [ "$name" != "${failed}" ];; *) echo "$*";; esac; }
 ${block}
 exit ${program}`], { env: { ...process.env, RUNNER_TEMP: root }, encoding: "utf8" });
-    assert.equal(r.status, lifecycle || terminal ? 1 : program, r.stderr);
-    assert.equal(r.stdout, "lifecycle\nterminal scripts/native.ts file mesh win32-arm64\n");
+    assert.equal(r.status, failed ? 1 : program, r.stderr);
+    assert.equal(r.stdout, "lifecycle\nturns\nterminal scripts/native.ts file mesh win32-arm64\nmodel_server\n");
   }
 });

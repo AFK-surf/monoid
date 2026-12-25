@@ -436,6 +436,11 @@ static wchar_t *hc_runner_environment(void) {
   return clean;
 }
 
+static int64_t hc_wall_of(FILETIME t) {
+  uint64_t ticks = ((uint64_t)t.dwHighDateTime << 32) | t.dwLowDateTime;
+  return (int64_t)(ticks / 10000) - INT64_C(11644473600000);
+}
+
 static int hc_read_runner_ready(HANDLE pipe, char *buf, int cap, DWORD timeout) {
   HANDLE event = CreateEventW(NULL, TRUE, FALSE, NULL);
   if (!event) return -1;
@@ -465,23 +470,28 @@ static int hc_read_runner_ready(HANDLE pipe, char *buf, int cap, DWORD timeout) 
   return result;
 }
 
+// Lets go of the process that started a runner. Unless `keep`, it is ended and over by then.
 void hc_runner_finish_win(int64_t process, int keep) {
   if (!process) return;
   HANDLE child = (HANDLE)(uintptr_t)process;
-  if (!keep) TerminateProcess(child, 1);
+  if (!keep) {
+    TerminateProcess(child, 1);
+    WaitForSingleObject(child, 5000);
+  }
   CloseHandle(child);
 }
 
-// The runner owns the terminal's lifetime. The station keeps only the ready
-// pipe and an exact process handle until it can attach to that runner.
+// The runner owns the terminal's lifetime, and has left the process started here by the time it is ready: what it says
+// names it, never that process. That one's handle, and when it began (ms, the wall's), are handed back whenever it ran
+// at all, for its caller to end it, and the runner if it left it, where no terminal comes of it.
 int hc_runner_start_win(const char *const *argv, int32_t argc, const char *cwd, char *buf, int32_t cap,
-                        int64_t *out_process, int32_t *out_pid) {
-  if (!argv || argc < 1 || !buf || cap <= 0 || !out_process || !out_pid) return -1;
+                        int64_t *out_process, int64_t *out_since) {
+  if (!argv || argc < 1 || !buf || cap <= 0 || !out_process || !out_since) return -1;
   *out_process = 0;
-  *out_pid = 0;
+  *out_since = 0;
   wchar_t *program = hc_win_wide(argv[0]), *line = hc_runner_command_line(argv, argc);
   wchar_t *dir = cwd && *cwd ? hc_win_wide(cwd) : NULL, *env = hc_runner_environment();
-  HANDLE reader = NULL, writer = NULL, nul = INVALID_HANDLE_VALUE;
+  HANDLE reader = NULL, writer = NULL, nul = INVALID_HANDLE_VALUE, job = NULL;
   PPROC_THREAD_ATTRIBUTE_LIST attrs = NULL;
   BOOL attrs_ready = FALSE;
   PROCESS_INFORMATION child = { 0 };
@@ -500,9 +510,9 @@ int hc_runner_start_win(const char *const *argv, int32_t argc, const char *cwd, 
   if (!UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, stdio, sizeof(stdio), NULL, NULL)) goto done;
   STARTUPINFOEXW startup = { .StartupInfo = { .cb = sizeof(startup), .dwFlags = STARTF_USESTDHANDLES,
       .hStdInput = nul, .hStdOutput = writer, .hStdError = nul }, .lpAttributeList = attrs };
+  DWORD flags = DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED;
   BOOL in_job = FALSE;
   if (!IsProcessInJob(GetCurrentProcess(), NULL, &in_job)) goto done;
-  DWORD flags = DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED;
   if (in_job) {
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
     if (!QueryInformationJobObject(NULL, JobObjectExtendedLimitInformation, &limits, sizeof(limits), NULL) ||
@@ -511,24 +521,35 @@ int hc_runner_start_win(const char *const *argv, int32_t argc, const char *cwd, 
   }
   BOOL started = CreateProcessW(program, line, NULL, NULL, TRUE, flags, env, dir, &startup.StartupInfo, &child);
   // The station's job may let nobody leave it: Task Scheduler's, which holds every task of a person signed in, does not,
-  // and the installer's task is one. The runner then stays in it: that job ends nobody as the station does.
-  if (!started && GetLastError() == ERROR_ACCESS_DENIED && (flags & CREATE_BREAKAWAY_FROM_JOB))
+  // and the installer's task is one. The process started then stays in it: that job ends nobody as the station does.
+  if (!started && GetLastError() == ERROR_ACCESS_DENIED && (flags & CREATE_BREAKAWAY_FROM_JOB)) {
+    // (made anew: a start may write to the line it is given)
+    free(line);
+    line = hc_runner_command_line(argv, argc);
+    if (!line) goto done;
     started = CreateProcessW(program, line, NULL, NULL, TRUE, flags & ~(DWORD)CREATE_BREAKAWAY_FROM_JOB, env, dir,
                              &startup.StartupInfo, &child);
+  }
   if (!started) goto done;
   CloseHandle(writer);
   writer = NULL;
-  if (child.dwProcessId > INT32_MAX || ResumeThread(child.hThread) == (DWORD)-1) goto done;
+  // The runner leaves the process started here only out of a job that allows it, so that one gets such a job of its own;
+  // without one the runner still starts, and that process stays as long as it runs.
+  job = CreateJobObjectW(NULL, NULL);
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION leave = { .BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK };
+  if (job && SetInformationJobObject(job, JobObjectExtendedLimitInformation, &leave, sizeof(leave)))
+    AssignProcessToJobObject(job, child.hProcess);
+  FILETIME began, e, k, u;
+  if (!GetProcessTimes(child.hProcess, &began, &e, &k, &u) || ResumeThread(child.hThread) == (DWORD)-1) goto done;
   result = hc_read_runner_ready(reader, buf, cap, 10000);
-  if (result > 0) {
-    *out_process = (int64_t)(uintptr_t)child.hProcess;
-    *out_pid = (int32_t)child.dwProcessId;
-    child.hProcess = NULL;
-  }
+  *out_process = (int64_t)(uintptr_t)child.hProcess;
+  *out_since = hc_wall_of(began);
+  child.hProcess = NULL;
 
 done:
   if (child.hProcess) hc_runner_finish_win((int64_t)(uintptr_t)child.hProcess, 0);
   if (child.hThread) CloseHandle(child.hThread);
+  if (job) CloseHandle(job);
   if (reader) CloseHandle(reader);
   if (writer) CloseHandle(writer);
   if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
@@ -607,7 +628,7 @@ int hc_kill_runner_pg(int pid) {
   BOOL ok = hc_same_user(p) && QueryFullProcessImageNameW(p, 0, image, &n);
   if (ok) {
     wchar_t *base = wcsrchr(image, L'\\');
-    ok = base && _wcsicmp(base + 1, L"stillfail-runner.exe") == 0 && TerminateProcess(p, 1);
+    ok = base && _wcsnicmp(base + 1, L"stillfail-runner", 16) == 0 && TerminateProcess(p, 1);
   }
   CloseHandle(p);
   return ok ? 0 : -1;
@@ -660,8 +681,7 @@ void hc_ignore_sigpipe(void) {}
 int64_t hc_wall_ms(void) {
   FILETIME t;
   GetSystemTimeAsFileTime(&t);
-  uint64_t ticks = ((uint64_t)t.dwHighDateTime << 32) | t.dwLowDateTime;
-  return (int64_t)(ticks / 10000) - INT64_C(11644473600000);
+  return hc_wall_of(t);
 }
 
 void hc_sleep_ms(int ms) { if (ms > 0) Sleep((DWORD)ms); }
@@ -723,8 +743,8 @@ int hc_is_windows(void) { return 0; }
 char *hc_terminal_temp_win(int32_t *out_len) { if (out_len) *out_len = 0; return NULL; }
 void hc_runner_finish_win(int64_t process, int keep) { (void)process; (void)keep; }
 int hc_runner_start_win(const char *const *argv, int32_t argc, const char *cwd, char *buf, int32_t cap,
-                        int64_t *out_process, int32_t *out_pid) {
-  (void)argv; (void)argc; (void)cwd; (void)buf; (void)cap; (void)out_process; (void)out_pid;
+                        int64_t *out_process, int64_t *out_since) {
+  (void)argv; (void)argc; (void)cwd; (void)buf; (void)cap; (void)out_process; (void)out_since;
   return -ENOSYS;
 }
 

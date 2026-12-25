@@ -1650,15 +1650,20 @@ jobs:
           station="$(cygpath -w "$RUNNER_TEMP/bundle/stillfail/station/stillfail-station-pion.exe")"
           runner="$(cygpath -w "$RUNNER_TEMP/bundle/stillfail/station/stillfail-runner.exe")"
           mesh="$(cygpath -w "$(node scripts/native.ts file mesh win32-arm64)")"
-          node pion/station-host/tests/windows_lifecycle.mjs "$station" > "$RUNNER_TEMP/lifecycle.log" 2>&1 &
-          lifecycle=$!
-          node pion/station-host/tests/windows_terminal.mjs "$station" "$runner" "$mesh" > "$RUNNER_TEMP/terminal.log" 2>&1 &
-          terminal=$!
+          tests=(lifecycle turns terminal model_server)
+          pids=()
+          for name in "${tests[@]}"; do
+            args=("$station" "$runner")
+            [ "$name" != terminal ] || args+=("$mesh")
+            node "pion/station-host/tests/windows_$name.mjs" "${args[@]}" > "$RUNNER_TEMP/$name.log" 2>&1 &
+            pids+=($!)
+          done
           finish() {
             result=$?
-            wait "$lifecycle" || result=1
-            wait "$terminal" || result=1
-            cat "$RUNNER_TEMP/lifecycle.log" "$RUNNER_TEMP/terminal.log"
+            for i in "${!tests[@]}"; do
+              wait "${pids[$i]}" || result=1
+              cat "$RUNNER_TEMP/${tests[$i]}.log"
+            done
             exit "$result"
           }
           trap finish EXIT
