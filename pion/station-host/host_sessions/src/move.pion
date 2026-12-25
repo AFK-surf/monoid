@@ -824,12 +824,12 @@ fn MoveHandle::hand(self : MoveHandle, w : World, data : String, plane : host_me
     fn(o : host_upkeep::HandOut, connects_to_carry : Array[base_codec::Json]) -> Result[Unit,String] {
       let ha = Some(self.hold_all_for_move(box, lang, wait_turn))
       host_upkeep::hand_over(w,o,hooks_for(data,box),fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
-        if field(req,"method") != "handover.begin" || connects_to_carry.length() == 0 { return ask_station(lang,plane,ws,to,req,bytes) }
+        if field(req,"method") != "handover.begin" || connects_to_carry.length() == 0 { return ask_chat(lang,plane,ws,to,req,bytes) }
         let answer = ask_station(lang,plane,ws,to,with_key(req,"described",base_codec::json_arr(connects_to_carry)),bytes)?
         check_connects_handover_caps(connects_to_carry,answer)?
         Ok(answer)
       },fn(req : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[base_codec::Json,host_upkeep::SendFail] {
-        ask_station_file(lang,plane,ws,to,req,file)
+        ask_chat_file(lang,plane,ws,to,req,file)
       },routes=Some(hub_handover_routes(plane)),kept_sends=Some(self.kept_sends_fn()),hold_all=ha,pause_check=Some(fn(final_pass : Bool) -> Result[Unit,String] { self.pause_check(o.id,lang,final_pass) }),told=Some(self.told_for(o.id)))
     },
     stopped_for=stopped_for, no_history=no_history, keys_override=keys_override, moved_connects=moved_connects,

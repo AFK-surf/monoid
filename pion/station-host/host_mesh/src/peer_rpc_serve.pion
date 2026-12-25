@@ -329,7 +329,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     }
     let was_connected = !pre_write && q.connection >= 0L
     let why = match q.stage {
-      Connect => "the other station could not be reached: " + (if d.error!="" { d.error } else { "connect failed" })
+      Connect => NOT_REACHED_ERR + (if d.error!="" { d.error } else { "connect failed" })
       Open => "the other station could not open stream before write: " + (if d.error!="" { d.error } else { "open stream failed" })
       Path => "the other station could not open stream before write: " + (if d.error!="" { d.error } else { "open stream failed" })
       _ => if q.deadline <= now && d.error == "" { peer_late_words(q.method) } else { "the other station's connection was gone: the request got no answer from it" }

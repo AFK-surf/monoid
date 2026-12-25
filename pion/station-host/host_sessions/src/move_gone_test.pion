@@ -23,6 +23,8 @@ fn mgt_mesh(s : Scope, plane : host_mesh::PlaneInbox, asked : Channel[String], s
         "late" => to.tell_unreached("peer request timed out; execution may have happened", stopped=true)
         // (peer.ts `NoLink`: no connection came, nothing was sent)
         "nolink" => to.tell_unreached("the other station did not answer: its connection timed out")
+        // (not answered, and not known whether it was sent)
+        "unsure" => to.tell_unreached("the Hub is not connected")
         "refused" => to.tell_refused("no such chat")
         _ => to.tell(ok("{\"done\":true}"))
       }
@@ -160,15 +162,33 @@ test "move-gone: a job whose first ask met its process stopping may run there, t
   })
 }
 
-test "move-gone: a job that may run there is kept here stopped, and one refused at once goes on here" (w : World) {
-  mgt(w, "stopping refused refused", fn(c) {
-    let dir = hs_dir("move-gone-job")
-    let db = hs_store(dir).db
-    debug_assert(db.run("INSERT OR REPLACE INTO handed_over (session, station, at, ws) VALUES ('chat:j', 'st-b', 500, 'ws1')", []).is_ok(), "its chat is there")
-    let live = base_codec::json_obj([("id", base_codec::json_str("job_1")), ("session", base_codec::json_str("chat:j")), ("name", base_codec::json_str("build")), ("command", base_codec::json_str("make"))])
-    let item = job_item_of("chat:j", live)
-    // (one move of it: how it ended, and what was started here again)
-    let move_it = fn() -> (String, Int) {
+test "move-gone: a job no connection came for is not there, unless an ask of it before may have reached it" (w : World) {
+  for t in [
+    ("nolink", "not there: " + MGT_UNANSWERED, 1), ("unsure", "may run: " + MGT_UNANSWERED, 1),
+    ("gone nolink", "may run: " + MGT_GONE, 2), ("stopping nolink", "may run: " + MGT_UNANSWERED, 2),
+  ] {
+    let (ends, said, times) = t
+    mgt(w, ends, fn(c) {
+      let got = c.start(c.plane.in_turn())
+      debug_assert(got == said, ends + ": " + got)
+      debug_assert(c.asks().split(" ").length() == times, ends + ": asked so often")
+    })
+  }
+}
+
+test "move-gone: a job that may run there is kept here stopped, and one refused at once or never sent goes on here" (w : World) {
+  // (how its asks end, what is said, how often it was asked, and whether it goes on here)
+  for t in [
+    ("stopping refused", "no such chat", 2, false), ("refused", "no such chat", 1, true),
+    ("gone nolink", MGT_GONE, 2, false), ("nolink", MGT_UNANSWERED, 1, true),
+  ] {
+    let (ends, said, times, goes_on) = t
+    mgt(w, ends, fn(c) {
+      let dir = hs_dir("move-gone-job")
+      let db = hs_store(dir).db
+      debug_assert(db.run("INSERT OR REPLACE INTO handed_over (session, station, at, ws) VALUES ('chat:j', 'st-b', 500, 'ws1')", []).is_ok(), "its chat is there")
+      let live = base_codec::json_obj([("id", base_codec::json_str("job_1")), ("session", base_codec::json_str("chat:j")), ("name", base_codec::json_str("build")), ("command", base_codec::json_str("make"))])
+      let item = job_item_of("chat:j", live)
       let mut again = 0
       let turn = c.plane.in_turn()
       let res = w7b_move_handle(dir).move_single_job_with(
@@ -185,17 +205,16 @@ test "move-gone: a job that may run there is kept here stopped, and one refused 
         fn(_e : String) -> Unit {},
         fn(_k : String) -> Unit {},
       )
-      (field(res, "error"), again)
-    }
-    let first = move_it()
-    debug_assert(first == ("no such chat", 0), "not run on both: " + first.0 + " " + first.1.to_string())
-    debug_assert(c.asks() == "move.job.start move.job.start", "asked twice")
-    match host_upkeep::move_jobs_get(dir, item) { Some(e) => debug_assert(prop(e, "kept") is Obj(_), "kept for the move asked again"); None => panic("not kept") }
-    let second = move_it()
-    debug_assert(second == ("no such chat", 1), "it goes on here: " + second.0 + " " + second.1.to_string())
-    debug_assert(c.asks() == "move.job.start", "asked once")
-    db.close()
-  })
+      debug_assert(field(res, "error") == said, ends + ": " + field(res, "error"))
+      let asks = c.asks()
+      debug_assert(asks.split("move.job.start").length() - 1 == times, ends + ": asked " + asks)
+      debug_assert(again == (if goes_on { 1 } else { 0 }), ends + ": started here again " + again.to_string())
+      if !goes_on {
+        match host_upkeep::move_jobs_get(dir, item) { Some(e) => debug_assert(prop(e, "kept") is Obj(_), ends + ": kept for the move asked again"); None => panic(ends + ": not kept") }
+      }
+      db.close()
+    })
+  }
 }
 
 test "move-gone: a file whose connection was gone, or whose station was stopping, is opened anew and sent whole again" (w : World) {
@@ -222,6 +241,36 @@ test "move-gone: a file whose connection was gone, or whose station was stopping
       debug_assert(asks == whole.join(" "), ends + ": sent " + asks)
       if said == MGT_GONE {
         debug_assert(send() == MGT_GONE && c.asks() == "", ends + ": once gone, no file is sent there")
+      }
+    })
+  }
+}
+
+test "move-gone: a chat's files say what a station that does not answer means to them, its other steps that it is gone" (w : World) {
+  station_sys::set_world(w)
+  let path = hs_dir("move-gone-carry") + "/f"
+  debug_assert(station_sys::write_file_mode(path, "bytes".to_bytes()), "write")
+  let carry = "the other station did not answer while its files were being sent: move it again once it answers"
+  // (how the station ends the asks, what is said, how often the file was sent whole)
+  for t in [("gone gone", carry, 2), ("gone nolink", carry, 2), ("late", carry, 1), ("nolink", carry, 1), ("gone ok", "ok", 2), ("refused", "no such chat", 1)] {
+    let (ends, said, times) = t
+    mgt(w, ends, fn(c) {
+      let turn = c.plane.in_turn()
+      let send = fn() -> String {
+        match host_upkeep::send_again_once(fn() -> Result[Unit, host_upkeep::SendFail] {
+          let f = match station_sys::file_open_ro(path) { Ok(f) => f; Err(_) => panic("no file") }
+          let _ = ask_chat_file(mgt_words(), turn, "ws1", "st-b", mgt_req("handover.put"), f)?
+          Ok(())
+        }) { Ok(_) => "ok"; Err(e) => e }
+      }
+      let step = fn(method : String) -> String { match ask_chat(mgt_words(), turn, "ws1", "st-b", mgt_req(method), None) { Ok(_) => "ok"; Err(e) => e } }
+      let got = send()
+      debug_assert(got == said, ends + ": " + got)
+      let asks = c.asks()
+      debug_assert(asks.split("handover.put:bytes").length() - 1 == times, ends + ": sent " + asks)
+      if said == carry && ends != "nolink" {
+        debug_assert(send() == carry && step("handover.lacking") == carry, ends + ": its files, in the same words")
+        debug_assert(step("handover.rows") == MGT_GONE && c.asks() == "", ends + ": any other step, and nothing asked")
       }
     })
   }

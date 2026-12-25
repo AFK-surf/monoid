@@ -75,6 +75,22 @@ pub fn PeerReply::gone(self : PeerReply) -> Bool {
   match self.result { Err(e) => self.unreached && !self.timed_out() && (self.stopped || e == PEER_GONE_ERR); Ok(_) => false }
 }
 
+// Its dial failed (what failed of it follows); one that timed out is `NOT_CONNECTED_ERR`.
+let NOT_REACHED_ERR : String = "the other station could not be reached: "
+
+fn unsent(why : String) -> Bool { why == NOT_CONNECTED_ERR || why.starts_with(NOT_REACHED_ERR) }
+
+// No connection came for it, so nothing of it was sent and it did not run there. Every other failure but a refusal may
+// have run, one the hub was given first too (`Exchange::unsent_words`).
+pub fn PeerReply::never_sent(self : PeerReply) -> Bool {
+  match self.result { Err(e) => self.unreached && !self.stopped && unsent(e); Ok(_) => false }
+}
+
+// `why` as `self`'s asker is told it: with what the hub said before where the hub may have given it on.
+fn Exchange::unsent_words(self : Exchange, why : String) -> String {
+  if self.tried != "" && unsent(why) { self.tried + "; then " + why } else { why }
+}
+
 // This station's own mesh stopped, or it is stopping: nothing said of the other.
 pub fn PeerReply::stopped_here(self : PeerReply) -> Bool {
   match self.result { Err(e) => !self.refused && (e == "station mesh stopped" || e == ASK_STOPPED); Ok(_) => false }
