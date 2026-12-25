@@ -18,7 +18,7 @@ fn mg_primary(s : sqlite_shell::SqliteShell, a : AccountInfo) -> RuntimeSession 
   let db = mg_open(s, a)
   let core = sync::ClientCore::new("", "", s.sh.rt, db, offline_transport(), fn() -> Unit {}, conn_seq=Some(1L))
   let reads = BootReads::{
-    pending: 0, prefs: None, notice: None, personal: None, notify_late: None, prefs_late: None, device_docs: Map::new(),
+    pending: 0, prefs: None, notice: None, personal: None, notify_late: None, prefs_late: None, handover_late: None, device_docs: Map::new(),
   }
   reads.device_docs.set(sync::host_pending_purges_key_for_sub(a.sub), sync::HostStorageRead::Absent)
   reads.device_docs.set(sync::HOST_PENDING_PURGES_KEY, sync::HostStorageRead::Absent)

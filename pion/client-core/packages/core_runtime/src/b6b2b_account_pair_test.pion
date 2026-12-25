@@ -106,6 +106,7 @@ test "b6b2b runtime: two sequential account mounts use one personal signing key 
     ask: keep.ask,
     get_sealed_many: keep.get_sealed_many,
     delete_sealed: keep.delete_sealed,
+    get_sealed_strict: keep.get_sealed_strict,
   })
   let accounts = [so_stored("u-a", "ref-a"), so_stored("u-b", "ref-b")]
   let sessions : Map[String, String] = Map::new()

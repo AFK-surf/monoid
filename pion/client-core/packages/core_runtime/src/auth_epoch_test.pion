@@ -9,7 +9,7 @@ test "auth epoch survives clean restart, repairs a missing floor and preserves d
   let saved = (g_last_device_conn_seq[0], g_last_device_auth_epoch[0], g_last_conn_seq_persist_err[0])
   g_last_device_conn_seq[0] = 0L
   g_last_device_auth_epoch[0] = 0L
-  let reads = BootReads::{ pending: 0, prefs: None, notice: None, personal: None, notify_late: None, device_docs: Map::new(), prefs_late: None }
+  let reads = BootReads::{ pending: 0, prefs: None, notice: None, personal: None, notify_late: None, device_docs: Map::new(), prefs_late: None, handover_late: None }
   let auth = "device/auth"
   let floor = "device/conn_seq_floor"
   reads.device_docs.set(auth, sync::HostStorageRead::Found(base_codec::json_obj([("capRev:a", base_codec::json_str("keep"))])))
@@ -197,7 +197,7 @@ test "startup replays pending workspace removal before publishing an epoch" {
   let db = original.db
   let core = sync::ClientCore::new("", "", h.rt, db, offline_transport(), fn() -> Unit {}, conn_seq=Some(2L))
   core.set_device_choice(comma_test_json("{\"pendingMe\":{\"" + a.sub + "\":" + sl_me(a, []) + "},\"pendingMeSessions\":{\"" + a.sub + "\":\"" + a.session + "\"}}"))
-  let reads = BootReads::{ pending: 0, prefs: None, notice: None, personal: None, notify_late: None, device_docs: Map::new(), prefs_late: None }
+  let reads = BootReads::{ pending: 0, prefs: None, notice: None, personal: None, notify_late: None, device_docs: Map::new(), prefs_late: None, handover_late: None }
   reads.device_docs.set(sync::host_pending_purges_key_for_sub(a.sub), sync::HostStorageRead::Absent)
   reads.device_docs.set(sync::HOST_PENDING_PURGES_KEY, sync::HostStorageRead::Absent)
   let before = core.auth.workspace_auth_gen(SL_WP)
@@ -417,7 +417,7 @@ test "auth_epoch stays strictly monotonic above high watermark and during startu
   let core2 = sync::ClientCore::new("", "", h2.rt, db2, offline_transport(), fn() -> Unit {}, conn_seq=Some(2L))
   wire_process_auth_epoch_tx(core2)
   core2.set_device_choice(comma_test_json("{\"pendingMe\":{\"" + a2.sub + "\":" + sl_me(a2, []) + "},\"pendingMeSessions\":{\"" + a2.sub + "\":\"" + a2.session + "\"}}"))
-  let reads = BootReads::{ pending: 0, prefs: None, notice: None, personal: None, notify_late: None, device_docs: Map::new(), prefs_late: None }
+  let reads = BootReads::{ pending: 0, prefs: None, notice: None, personal: None, notify_late: None, device_docs: Map::new(), prefs_late: None, handover_late: None }
   reads.device_docs.set(sync::host_pending_purges_key_for_sub(a2.sub), sync::HostStorageRead::Absent)
   reads.device_docs.set(sync::HOST_PENDING_PURGES_KEY, sync::HostStorageRead::Absent)
   start_primary_account(core2, Map::new(), [a2], reads, 0)

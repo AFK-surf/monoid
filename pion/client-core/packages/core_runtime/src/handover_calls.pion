@@ -1,0 +1,102 @@
+// The app's calls of a person going on in monoid with the account they have in still.fail, and the one topic of it
+// (`handover`). What crosses between the two apps goes through their hosts, which look at whose app it is; here it is
+// text one hands in and the other's answer.
+
+import "base_codec"
+import "protocol"
+import "sync"
+
+/// Whether `name` is one of them, done.
+fn handle_handover_call(sess : RuntimeSession, id : Int64, call_name : String, params : base_codec::Json) -> Bool {
+  match call_name {
+    "handover.offer" => handover_offer(sess, id, params)
+    "handover.receive" => match (opt_str_param(params, "request"), opt_str_param(params, "intent"), opt_str_param(params, "answer")) {
+      (Some(t), _, _) => handover_request_came(sess, id, t)
+      (_, Some(t), _) => handover_intent_came(sess, id, t)
+      (_, _, Some(t)) => handover_answer_came(sess, id, t)
+      _ => handover_refuse(sess, id, "invalid_params")
+    }
+    "handover.continue" => handover_continue(sess, id)
+    "handover.confirmed" => handover_confirmed(sess, id, params)
+    _ => return false
+  }
+  true
+}
+
+/// `handover.confirmed {id}`: request `id` is over. monoid's side lets go of it. still.fail's is told so twice: by
+/// monoid, in the person's lock now ("moved": they are told here), then by the person who saw that, which ends it.
+fn handover_confirmed(sess : RuntimeSession, id : Int64, params : base_codec::Json) -> Unit {
+  let dev = slot_dev(sess)
+  let of_id = opt_str_param(params, "id").unwrap_or("")
+  let names = fn(r : Option[(sync::HandoverRequest, sync::HandoverSigs)]) -> Bool { match r { Some((x, _)) => x.id == of_id; None => false } }
+  let done = fn(_ : Bool) -> Unit { emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_null(), None)) }
+  let h = dev.handover
+  if (h.give.now.step == "done" || h.give.now.step == "moved") && names(h.give.now.request) {
+    h.give.edit_k(dev, fn(d) {
+      match d.step {
+        "done" if names(d.request) => Some(HandoverGive::{ ..d, step: "moved" })
+        "moved" if names(d.request) => Some(HandoverGive::{ ..handover_give_none(), olds: d.olds })
+        _ => None
+      }
+    }, done)
+  } else if h.take.now.step == "joined" && names(h.take.now.request) {
+    h.take.edit_k(dev, fn(d) { if d.step == "joined" && names(d.request) { Some(HandoverTake::{ ..handover_take_none(), refused: d.refused }) } else { None } }, done)
+  } else {
+    done(true)
+  }
+}
+
+fn handover_end_word(a : Option[sync::HandoverAnswer]) -> base_codec::Json {
+  match a {
+    Some(x) => base_codec::json_get(x.to_json(), "end").unwrap_or(base_codec::json_null())
+    None => base_codec::json_null()
+  }
+}
+
+/// The `handover` topic: `give`, still.fail's side (`intent`: the text its host hands monoid while it stands), `take`,
+/// monoid's (`step` "offered" before the person said yes; `standing`: where this device is on the person's own lock,
+/// once it syncs), each null where there is none.
+fn handover_topic(sess : RuntimeSession) -> base_codec::Json {
+  let dev = slot_dev(sess)
+  let h = dev.handover
+  let now = handover_now_secs()
+  let str = base_codec::json_str
+  let give = match h.give.now.intent {
+    Some(i) if i.exp > now => {
+      let d = h.give.now
+      let used = d.step == "moved" || (match d.answer { Some(a) => !(a.end is sync::HandoverEnd::Signed); None => false })
+      base_codec::json_obj([
+        ("step", str(d.step)),
+        ("going", base_codec::json_bool(h.going.is_some())),
+        ("id", str(match d.request { Some((r, _)) => r.id; None => "" })),
+        ("account", str(i.sub)),
+        ("email", str(i.email)),
+        ("exp", base_codec::json_int64(i.exp)),
+        ("end", handover_end_word(d.answer)),
+        ("intent", if used { base_codec::json_null() } else { str(base_codec::json_stringify(i.to_json())) }),
+      ])
+    }
+    _ => base_codec::json_null()
+  }
+  let d = h.take.now
+  let shown = if d.step == "" { h.offered } else { d.intent }
+  let take = match (shown, h.take.known()) {
+    (Some(i), true) => base_codec::json_obj([
+      ("step", str(if d.step == "" { "offered" } else { d.step })),
+      ("going", base_codec::json_bool(h.making || h.joining)),
+      ("id", str(match d.request { Some((r, _)) => r.id; None => "" })),
+      ("account", str(i.sub)),
+      ("email", str(i.email)),
+      ("end", handover_end_word(d.answer)),
+      ("standing", str(match slot_of(dev, i.sub) { Some(s) if d.step == "joined" => s.core.personal_standing(); _ => "" })),
+    ])
+    _ => base_codec::json_null()
+  }
+  let shut = dev.core.handover_sync_blocked || slot_of(dev, d.sub) is Some(s) && s.core.handover_sync_blocked
+  base_codec::json_obj([
+    ("give", give),
+    ("take", take),
+    ("shut", base_codec::json_bool(shut)),
+    ("said", str(if h.take.state is HandoverRead::Failed(_) { "read" } else { h.said })),
+  ])
+}

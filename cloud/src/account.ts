@@ -57,7 +57,14 @@ type Session = {
   retry?: Retry;
   /** When it last rotated (absent before it first did, and in sessions from before it was kept). */
   rotated?: number;
+  /** One another app approved (`Handover`): which time of asking for it made its credential. */
+  issue?: number;
 };
+/** A session made for a device another app of the person's let in (login.ts `approveDevice`): the session that did, and
+ * which time this is that the attempt asks for it. An attempt asks again only where the answer before never went out. */
+export type Handover = { approvedBy: string; issue: number };
+/** Whose a refresh credential is (`confirmRefresh`): its session, its account, and whether that has all its sessions. */
+export type Confirmed = { sid: string; identity: Identity; full: boolean };
 type AccountData = Identity & { blocked: boolean; sessions: Session[]; ended?: Ended[] };
 /** What `live` says of an access token: its session is live, over its requests a minute, or not let in where it asks. */
 export type Live = boolean | "limited" | "not_beta";
@@ -591,7 +598,7 @@ export class Account extends DurableObject<Env> {
 
   /** `shared`: an account several people sign in to (App Store review's, password.ts): a new session ends its oldest
    * when there are as many as it may have, rather than being refused. */
-  async create(identity: Identity, id: string, name: string, shared = false, proof?: EmailProof): Promise<Response> {
+  async create(identity: Identity, id: string, name: string, shared = false, proof?: EmailProof, handover?: Handover): Promise<Response> {
     return this.ctx.blockConcurrencyWhile(async () => {
       const now = nowSeconds();
       const existing = this.data();
@@ -603,6 +610,11 @@ export class Account extends DurableObject<Env> {
       if (data.sub !== identity.sub || !validId(id) || name.length > 80) return denied();
       if (data.blocked) return reply({ error: "account_blocked" }, 403);
       await this.prune(data);
+      // (before the sessions are counted: the one asked for again may be the last there is room for)
+      if (handover) {
+        const again = await this.handedOver(data, id, handover);
+        if (again) return again;
+      }
       if (shared)
         for (const old of [...data.sessions].sort((a, b) => a.created - b.created).slice(0, Math.max(0, data.sessions.length - LIMITS.sessions + 1)))
           await this.revoke(data, old.id, "removed");
@@ -621,6 +633,7 @@ export class Account extends DurableObject<Env> {
         idle: now + SESSION_IDLE_SEC,
         generation: 0,
         refreshHash: "",
+        ...(handover ? { issue: handover.issue } : {}),
       };
       const tokens = await this.mint(data, session);
       session.refreshHash = await digest(tokens.refresh_token);
@@ -630,6 +643,68 @@ export class Account extends DurableObject<Env> {
       await this.schedule(data);
       return reply(tokens);
     });
+  }
+
+  /**
+   * A session another app approved, asked for: what to answer where it is not simply to be made. The one there already
+   * is told apart in this order, as a late ask from before must neither end nor change the one the device has: ended
+   * meanwhile, in use, or made by this ask or a later one. Only then whether whoever approved it is still signed in
+   * (`prune` ran: expired or idle is not), and one whose credential never went out is given another in its place.
+   * The Directory is told of neither: it refuses by the session's id, the new credential with the old.
+   */
+  private async handedOver(data: AccountData, id: string, { approvedBy, issue }: Handover): Promise<Response | null> {
+    const made = data.sessions.find((s) => s.id === id);
+    if (!made && data.ended?.some((e) => e.id === id)) return denied();
+    if (made && (made.generation > 0 || made.rotated !== undefined)) return reply({ error: "session_in_use" }, 409);
+    if (made && issue <= (made.issue ?? 0)) return reply({ error: "login_superseded" }, 409);
+    if (!data.sessions.some((s) => s.id === approvedBy)) {
+      if (made) {
+        data.sessions = data.sessions.filter((s) => s !== made);
+        data.ended = [...(data.ended ?? []), { id, at: nowSeconds(), why: "removed" as const }].slice(-ENDED_KEPT);
+        this.save(data);
+        this.#broadcastEvent({ type: "login_sessions" });
+        await this.schedule(data);
+      }
+      return denied();
+    }
+    if (!made) return null;
+    const tokens = await this.mint(data, made);
+    made.refreshHash = await digest(tokens.refresh_token);
+    made.issue = issue;
+    this.save(data);
+    return reply(tokens);
+  }
+
+  /** A session whose credential never went out (login.ts `revokeApproval`) let go of, and never made by an ask still on
+   * its way. */
+  async discard(id: string): Promise<void> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const data = this.data();
+      if (!data) return;
+      if (data.sessions.some((s) => s.id === id)) await this.revoke(data, id, "removed");
+      else {
+        data.ended = [...(data.ended ?? []), { id, at: nowSeconds(), why: "removed" as const }].slice(-ENDED_KEPT);
+        this.save(data);
+      }
+      await this.schedule(data);
+    });
+  }
+
+  /** Whose refresh credential `token` is, where it is its session's current one; null for any other. It only reads: one
+   * rotated already is no reuse here, and ends nothing. */
+  async confirmRefresh(token: string): Promise<Confirmed | null> {
+    const claims = await verifyToken(this.env, token, "refresh");
+    if (!claims) return null;
+    const hash = await digest(token);
+    const data = this.data();
+    const session = this.session(data, claims);
+    if (!data || !session || session.refreshHash !== hash || session.generation !== claims.gen) return null;
+    const now = nowSeconds();
+    return {
+      sid: session.id,
+      identity: { sub: data.sub, email: data.email, name: data.name, picture: data.picture },
+      full: data.sessions.filter((s) => s.expires > now && s.idle > now).length >= LIMITS.sessions,
+    };
   }
 
   async refresh(token: string, requestId: string): Promise<Response> {

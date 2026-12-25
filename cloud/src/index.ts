@@ -480,11 +480,29 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
         if (!client || !validSecret(body.nonce)) return reply({ error: "invalid_login" }, 400);
         identity = { clientId: client.id, nonce: body.nonce };
       }
+      if (body.handover !== undefined && typeof body.handover !== "boolean") return reply({ error: "invalid_login" }, 400);
       if (!(await consumeLoginRate(env, request))) return reply({ error: "rate_limited" }, 429, { "retry-after": "60" });
-      return env.LOGINS.getByName(body.id).startDevice(body.id, body.code_challenge, body.name, env.PUBLIC_ORIGIN, identity);
+      return env.LOGINS.getByName(body.id).startDevice(body.id, body.code_challenge, body.name, env.PUBLIC_ORIGIN, identity, body.handover === true);
     } catch {
       return reply({ error: "invalid_request" }, 400);
     }
+  }
+  // A device let in by another app of the person's, with that app's own session (login.ts `approveDevice`). The two may
+  // be on different origins of this cloud (guests.ts): the attempt keeps the one it began on.
+  if ((path === "/v1/auth/device/approve" || path === "/v1/auth/device/approve/revoke") && request.method === "POST") {
+    let body: Record<string, unknown>;
+    try {
+      body = await readJson(request);
+    } catch {
+      return reply({ error: "invalid_request" }, 400);
+    }
+    if (!validSecret(body.id) || !validSecret(body.code_challenge)) return reply({ error: "invalid_login" }, 400);
+    if (!(await consumeLoginRate(env, request))) return reply({ error: "rate_limited" }, 429, { "retry-after": "60" });
+    const token = bearerToken(request);
+    const claims = token ? await verifyToken(env, token, "refresh") : null;
+    if (!token || !claims) return denied();
+    const login = env.LOGINS.getByName(body.id);
+    return path.endsWith("/revoke") ? login.revokeApproval(body.code_challenge, token, claims.sub) : login.approveDevice(body.code_challenge, token, claims.sub);
   }
   if ((path === "/v1/auth/google/callback" || path === "/v1/auth/afk/callback") && request.method === "GET") {
     const state = url.searchParams.get("state");

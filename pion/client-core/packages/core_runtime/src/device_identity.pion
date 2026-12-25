@@ -1311,6 +1311,7 @@ fn start_device_identity(sess : RuntimeSession) -> Unit {
     wire_lock_signer_recovery(sess.core, identity, secure_past_k, fn() -> Unit { tell_unless_reading(sess, identity) })
     identity.set_personal_keep(runtime_personal_keep(sess.sh))
     sess.core.set_personal_host(runtime_personal_host(sess, identity))
+    sess.core.handover_host = Some(runtime_handover_host(sess, identity))
     // (the vault's box key kept for the person, its public half read now with nobody asked)
     sess.core.set_vault_peek_pub_key(Some(secure_peek_pub_key))
     sess.core.set_vault_host(runtime_vault_host(sess), on_box_read=fn() { client_startup_read(sess, "box_ms") })

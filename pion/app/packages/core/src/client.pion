@@ -106,7 +106,7 @@ fn topic_vault(topic : codec::Json) -> Option[String] {
 ///|
 fn is_device_global_topic(name : String) -> Bool {
   match name {
-    "releases" | "fonts" | "changelog" | "prefs" | "doing" | "adbShare" | "link" | "connection" | "way" | "net" => true
+    "releases" | "fonts" | "changelog" | "prefs" | "doing" | "adbShare" | "handover" | "link" | "connection" | "way" | "net" => true
     _ => false
   }
 }

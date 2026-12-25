@@ -1138,6 +1138,8 @@ jobs:
                 # the Pion core place on Windows, where the Hermes core win_core.c kept its, for every variant (pure logic)
                 cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$rtmp/stillfail_host_win_dir_test"
                 "$rtmp/stillfail_host_win_dir_test"
+                cc -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined -Ipion/app/native pion/app/packages/stillfail_host/native/handover_local_test.c -o "$rtmp/handover_local_test"
+                "$rtmp/handover_local_test"
                 # the voice input microphone pieces and messages, every platform (speech_pcm.h, pure C)
                 cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/speech_pcm_test.c -lm -o "$rtmp/speech_pcm_test"
                 "$rtmp/speech_pcm_test"

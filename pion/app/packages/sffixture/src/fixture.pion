@@ -61,6 +61,10 @@ pub struct Fixture {
   pub sidebars : collections::OrderedMap[String, codec::Json]
   pub mut share_look : String
   pub mut monoid_hint_dismissed : Bool
+  /// Going on in monoid with still.fail's account (handover_fixture.pion), seen to be over.
+  pub mut handover_seen : Bool
+  /// Its device's code asked for (lock-monoid-half).
+  pub mut handover_asked : Bool
   pub mut christmas_recap_seen : Bool
   pub mut snowball_best : Double
   pub hidden_workspaces : collections::OrderedMap[String, codec::Json]
@@ -1751,8 +1755,11 @@ pub fn fixture_link_preview(url : String) -> codec::Json {
 pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
   let account : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("u1")), ("email", codec::Json::String("lin@example.com")), ("name", codec::Json::String("林"))]))
   let value : Option[codec::Json] = match name {
+    "handover" => Some(handover_topic(f))
+    "lock" if f.handover_asked => settings::fixture_topic("lock-code", name, params)
     "accounts" =>
     match f.mode {
+      "monoid-carry" | "monoid-refused" => Some(codec::Json::Array([]))
       "signin" => Some(codec::Json::Array([]))
       "home-accounts" => Some(codec::Json::Array([account, codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("u2")), ("email", codec::Json::String("lin@work.example")), ("name", codec::Json::String("林"))]))]))
       _ => Some(codec::Json::Array([account]))
@@ -2879,6 +2886,8 @@ fn made_fixture(mode : String) -> Fixture {
     rails: collections::ordered_map_new(),
     cpu_dial: "",
     monoid_hint_dismissed: false,
+    handover_seen: false,
+    handover_asked: false,
     // (seen but where a run asks for the recap: it opens over any other mode's page else)
     snowball_best: 0.0,
     christmas_recap_seen: { let recap = ui::env("STILLFAIL_RECAP"); recap == "" || recap == "seen" },
@@ -3555,6 +3564,8 @@ pub fn fixture(mode : String) -> sfbase::Source {
           f.changed()
           done(Ok(codec::Json::Object(collections::ordered_map_new())))
         }
+        "handover.offer" | "handover.receive" | "handover.continue" | "handover.confirmed" => handover_call(f, name, params, done)
+        "lock.pair" if f.mode == "lock-monoid-half" => handover_call(f, name, params, done)
         "prefs.set" => {
           fix_speech_prefs_set(params)
           for key in fixture_comma_keys {

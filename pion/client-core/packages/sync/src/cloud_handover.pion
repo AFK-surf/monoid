@@ -1,0 +1,139 @@
+// The sign-in one app of a person's asks for and another approves (cloud/src/login.ts `startDevice`, `approveDevice`):
+// the five requests of it, each answered with what its caller goes by. What the cloud did not say (no answer, too many
+// asks, a fault of its own) is never taken as a refusal: asked again, each says the same.
+
+import "base_codec"
+import "effect"
+import "shell"
+
+/// What became of an approval asked for, or of giving one up.
+pub enum HandoverSaid {
+  /// Approved (until when, epoch seconds), or given up.
+  Done(Int64)
+  /// The credential it was asked with is not that session's any more.
+  Unauthorized
+  /// There is no such sign-in any more.
+  Gone
+  /// Another session approved it.
+  NotApprover
+  /// The device has signed in with it.
+  Used
+  /// It was given up before.
+  Cancelled
+  /// It cannot be approved: the account may not, or has all its sessions, or the cloud knows nothing of this.
+  Refused(String)
+  Unanswered(String)
+}
+
+/// What became of the sign-in its device asks for.
+pub enum HandoverTokens {
+  Signed(AuthTokenExchange)
+  Pending
+  /// It will never be signed in with (over, given up, taken by another ask).
+  Ended(String)
+  Unanswered(String)
+}
+
+fn handover_post_k(sh : shell::Shell, origin : String, path : String, token : Option[String], fields : Array[(String, base_codec::Json)], k : (Result[shell::FetchResponse, String]) -> Unit) -> Unit {
+  let headers = match token {
+    Some(t) => [("content-type", "application/json"), ("authorization", "Bearer " + t)]
+    None => [("content-type", "application/json")]
+  }
+  sh.fetch_k("POST", join_base_url(origin, path), headers, Some(base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes()), fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(resp) => k(Ok(resp))
+      effect::Exit::Failed(e) => k(Err(ma_effect_err_msg(e)))
+      effect::Exit::Interrupted => k(Err("interrupted"))
+    }
+  })
+}
+
+/// Begin the sign-in `id`, for another app to approve: Ok whether the cloud keeps such ones (one from before does not
+/// say so, and nobody is asked to approve it).
+pub fn handover_begin_k(sh : shell::Shell, origin : String, id : String, challenge : String, name : String, k : (Result[Bool, String]) -> Unit) -> Unit {
+  handover_post_k(sh, origin, "/v1/auth/device", None, [
+    ("id", base_codec::json_str(id)),
+    ("code_challenge", base_codec::json_str(challenge)),
+    ("name", base_codec::json_str(name)),
+    ("handover", base_codec::json_bool(true)),
+  ], fn(r : Result[shell::FetchResponse, String]) -> Unit {
+    k(match r {
+      Err(e) => Err(e)
+      Ok(resp) => if resp.status < 200 || resp.status >= 300 {
+        Err(parse_cloud_http_error(resp.status, resp.body, headers=resp.headers).message)
+      } else {
+        match base_codec::json_parse(bytes_to_str(resp.body)) {
+          base_codec::JsonParseResult::Ok(j) => Ok(match base_codec::json_get(j, "handover") { Some(base_codec::Json::Bool(b)) => b; _ => false })
+          base_codec::JsonParseResult::Err(_) => Err("malformed sign-in answer")
+        }
+      }
+    })
+  })
+}
+
+/// The tokens of the sign-in `id`, once approved.
+pub fn handover_tokens_k(sh : shell::Shell, origin : String, id : String, verifier : String, k : (HandoverTokens) -> Unit) -> Unit {
+  handover_post_k(sh, origin, "/v1/auth/device/token", None, [("id", base_codec::json_str(id)), ("code_verifier", base_codec::json_str(verifier))], fn(r : Result[shell::FetchResponse, String]) -> Unit {
+    k(match r {
+      Err(e) => HandoverTokens::Unanswered(e)
+      Ok(resp) => if resp.status == 202 {
+        HandoverTokens::Pending
+      } else {
+        match auth_tokens_answered(resp) {
+          Ok(t) => HandoverTokens::Signed(t)
+          // (one answered that is no tokens may have been taken all the same: asked again it says the same)
+          Err(e) => if e.status == 401 || e.status == 403 || e.status == 409 || e.status == 410 { HandoverTokens::Ended(e.code) } else { HandoverTokens::Unanswered(e.message) }
+        }
+      }
+    })
+  })
+}
+
+/// Give the sign-in `id` up from the device that asked for it: its session ended where it made one.
+pub fn handover_cancel_k(sh : shell::Shell, origin : String, id : String, verifier : String, k : (Result[Unit, String]) -> Unit) -> Unit {
+  handover_post_k(sh, origin, "/v1/auth/device/cancel", None, [("id", base_codec::json_str(id)), ("code_verifier", base_codec::json_str(verifier))], fn(r : Result[shell::FetchResponse, String]) -> Unit {
+    k(match r {
+      Err(e) => Err(e)
+      Ok(resp) => if (resp.status >= 200 && resp.status < 300) || resp.status == 401 { Ok(()) } else { Err(parse_cloud_http_error(resp.status, resp.body, headers=resp.headers).message) }
+    })
+  })
+}
+
+/// Approve the sign-in `id` with the session `refresh` is of, or (`revoke`) give that approval up. The refresh
+/// credential is only read by it, never spent.
+pub fn handover_approve_k(sh : shell::Shell, origin : String, id : String, challenge : String, refresh : String, revoke : Bool, k : (HandoverSaid) -> Unit) -> Unit {
+  let path = if revoke { "/v1/auth/device/approve/revoke" } else { "/v1/auth/device/approve" }
+  handover_post_k(sh, origin, path, Some(refresh), [("id", base_codec::json_str(id)), ("code_challenge", base_codec::json_str(challenge))], fn(r : Result[shell::FetchResponse, String]) -> Unit {
+    let resp = match r {
+      Ok(x) => x
+      Err(e) => {
+        k(HandoverSaid::Unanswered(e))
+        return
+      }
+    }
+    if resp.status >= 200 && resp.status < 300 {
+      let at = match base_codec::json_parse(bytes_to_str(resp.body)) {
+        base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, if revoke { "revoked" } else { "approved" }) {
+          Some(base_codec::Json::Bool(true)) => if revoke { Some(0L) } else { j_opt_int64(j, "expires_at") }
+          _ => None
+        }
+        base_codec::JsonParseResult::Err(_) => None
+      }
+      k(match at {
+        Some(t) => HandoverSaid::Done(t)
+        None => HandoverSaid::Unanswered("malformed approval answer")
+      })
+      return
+    }
+    let e = parse_cloud_http_error(resp.status, resp.body, headers=resp.headers)
+    k(match (resp.status, e.code) {
+      (401, _) => HandoverSaid::Unauthorized
+      (410, _) => HandoverSaid::Gone
+      (403, "not_approver") => HandoverSaid::NotApprover
+      (409, "already_used") => HandoverSaid::Used
+      (409, "login_cancelled") => HandoverSaid::Cancelled
+      (400, _) | (403, _) | (404, _) | (405, _) | (409, _) => HandoverSaid::Refused(e.code)
+      _ => HandoverSaid::Unanswered(e.message)
+    })
+  })
+}

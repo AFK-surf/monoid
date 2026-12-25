@@ -141,6 +141,24 @@ fn find_stored_idx(xs : Array[views::StoredAccount], sub : String) -> Int {
   -1
 }
 
+/// `k` once no refresh of `sub`'s session `sid` is under way, whatever token each was asked with, ones begun meanwhile
+/// too: none is asked for here. What is read right after is the newest token this run has.
+pub fn AccountRefreshCoordinator::settled_k(self : AccountRefreshCoordinator, sub : String, sid : String, k : () -> Unit) -> Unit {
+  let prefix = sub + "\u{01}" + sid + "\u{01}"
+  for key in self.in_flight.keys() {
+    if key.starts_with(prefix) {
+      match self.in_flight.get(key) {
+        Some(waiters) => {
+          waiters.push(fn(_ : AccountRefreshOutcome) -> Unit { self.settled_k(sub, sid, k) })
+          return
+        }
+        None => ()
+      }
+    }
+  }
+  k()
+}
+
 /// Serialize a read-modify-write upsert of `account` (`session_id`) into host `accounts`
 /// (`accounts.ts` `#put`): in its own place where it is signed in here, else after the others, preserving all
 /// sibling accounts verbatim, running an optional `pre_write_check` inside `self.lock` BEFORE

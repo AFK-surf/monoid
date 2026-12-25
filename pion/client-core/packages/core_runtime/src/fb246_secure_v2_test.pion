@@ -13,6 +13,8 @@ struct Fb246Mem {
   mut kek_set_fail : Bool
   mut write_fail_path : Option[String]
   mut prompts : Int
+  /// Why the person cannot really be asked here (a strict read), None where they can.
+  mut strict_no : Option[String]
   mut seed_seq : Int
   mut now : Int64
   mut v2_mode : Int
@@ -36,6 +38,7 @@ fn Fb246Mem::new(backend : String) -> Fb246Mem {
     kek_set_fail: false,
     write_fail_path: None,
     prompts: 0,
+    strict_no: None,
     seed_seq: 1,
     now: 1798000000000L,
     v2_mode: 1,
@@ -225,6 +228,15 @@ fn fb246_host(m : Fb246Mem) -> SecureV2Host {
     ask_k: fn(_reason : String, k : (Result[Unit, String]) -> Unit) -> Unit {
       m.prompts += 1
       k(Ok(()))
+    },
+    ask_strict_k: fn(_reason : String, k : (Result[Unit, String]) -> Unit) -> Unit {
+      match m.strict_no {
+        Some(no) => k(Err(no))
+        None => {
+          m.prompts += 1
+          k(Ok(()))
+        }
+      }
     },
     check_user: fn() -> Result[Unit, String] { Ok(()) },
     pub_key_of: fn(key : String, plain : Bytes) -> Result[Option[String], String] {
@@ -615,6 +627,7 @@ test "fb246 secure/v2 R3: late unlock ensure_ready, install.new vs orphan, Windo
     ask: fn(_r, cb) { cb(Ok(())) },
     get_sealed_many: fn(ks, _r, cb) { v2_get_many_k(sp, ks, true, "", cb) },
     delete_sealed: fn(k, cb) { v2_delete_k(sp, k, cb) },
+    get_sealed_strict: fn(ks, _r, cb) { v2_get_many_k(sp, ks, true, "", cb, strict=true) },
   })
   let first_res : Array[Result[(String, Option[Int]), String]] = []
   id_dev.make_personal_k(None, fn(r) { first_res.push(r) })
@@ -638,6 +651,7 @@ test "fb246 secure/v2 R3: late unlock ensure_ready, install.new vs orphan, Windo
     ask: fn(_r, cb) { cb(Ok(())) },
     get_sealed_many: fn(ks, _r, cb) { v2_get_many_k(sp, ks, true, "", cb) },
     delete_sealed: fn(k, cb) { v2_delete_k(sp, k, cb) },
+    get_sealed_strict: fn(ks, _r, cb) { v2_get_many_k(sp, ks, true, "", cb, strict=true) },
   })
   let second_id : Array[String] = []
   id_dev2.make_personal_k(None, fn(r) {
@@ -743,6 +757,7 @@ test "fb246 secure/v2 R4: auto-recovery reloads full identity, retains retryable
     ask: fn(_r, cb) { cb(Ok(())) },
     get_sealed_many: fn(ks, _r, cb) { v2_get_many_k(sv, ks, true, "", cb) },
     delete_sealed: fn(k, cb) { v2_delete_k(sv, k, cb) },
+    get_sealed_strict: fn(ks, _r, cb) { v2_get_many_k(sv, ks, true, "", cb, strict=true) },
   })
   sess.identity = Some(id)
   sv.on_fault_change = Some(fn(f : Option[String]) -> Unit {
@@ -818,6 +833,7 @@ test "fb246 secure/v2 R4: auto-recovery reloads full identity, retains retryable
     ask: fn(_r, cb) { cb(Ok(())) },
     get_sealed_many: fn(ks, _r, cb) { v2_get_many_k(sq, ks, true, "", cb) },
     delete_sealed: fn(k, cb) { v2_delete_k(sq, k, cb) },
+    get_sealed_strict: fn(ks, _r, cb) { v2_get_many_k(sq, ks, true, "", cb, strict=true) },
   })
   let q_res : Array[Result[(String, Option[Int]), String]] = []
   id_q.make_personal_k(None, fn(r) { q_res.push(r) }, quietly=true)

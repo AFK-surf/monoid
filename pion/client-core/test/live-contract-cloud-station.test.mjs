@@ -247,6 +247,23 @@ const SAID = [
   ["cloud/src/login.ts", loginTs, ['url.searchParams.get("state")', 'url.searchParams.get("code_challenge")', 'url.searchParams.get("redirect_uri")', 'url.searchParams.get("code_challenge_method") !== "S256"', '(url.searchParams.get("name") ?? cloudProduct().name).slice(0, 80)', "(await digest(verifier)) !== attempt.challenge", "redirectUri !== attempt.redirect", 'finish.searchParams.set("code", `${id}.${secret}`)']],
   ["cloud/src/index.ts", indexTs, ['const [id, secret, extra] = body.code.split(".")', "!validSecret(body.code_verifier)", 'typeof body.redirect_uri !== "string"', "const requestId = body.request_id", "if (!validId(requestId))", 'typeof body.all !== "boolean"', 'verifyToken(env, token, "refresh")']],
   ["cloud/src/index.ts", indexTs, ['if (typeof body.all !== "boolean") return reply({ error: "invalid_request" }, 400);', 'if (path === "/v1/auth/password" && request.method === "POST") return passwordSignIn(env, request);']],
+  // A sign-in another app of the person's approves: what the cloud reads and answers, and what the core sends and goes
+  // by. (Held by both sources alone: the core does it on still.fail's and monoid's own clouds only, never a loopback.)
+  ["cloud/src/index.ts", indexTs, ['body.handover === true', '(path === "/v1/auth/device/approve" || path === "/v1/auth/device/approve/revoke") && request.method === "POST"', "if (!validSecret(body.id) || !validSecret(body.code_challenge))", 'const claims = token ? await verifyToken(env, token, "refresh") : null;']],
+  ["cloud/src/login.ts", loginTs, ["...(handover ? { handover } : {}),", 'reply({ error: "login_gone" }, 410)', 'reply({ error: "not_approver" }, 403)', 'reply({ error: "already_used" }, 409)', 'reply({ error: "login_cancelled" }, 409)', "reply({ approved: true, expires_at: attempt.expires })", "reply({ revoked: true })", "reply({ pending: true }, 202)"]],
+  ["pion/client-core/packages/sync/src/cloud_handover.pion", read("pion/client-core/packages/sync/src/cloud_handover.pion"), [
+    '"/v1/auth/device", None, [\n    ("id", base_codec::json_str(id)),\n    ("code_challenge", base_codec::json_str(challenge)),\n    ("name", base_codec::json_str(name)),\n    ("handover", base_codec::json_bool(true)),',
+    '"/v1/auth/device/token", None, [("id", base_codec::json_str(id)), ("code_verifier", base_codec::json_str(verifier))]',
+    '"/v1/auth/device/cancel", None, [("id", base_codec::json_str(id)), ("code_verifier", base_codec::json_str(verifier))]',
+    'if revoke { "/v1/auth/device/approve/revoke" } else { "/v1/auth/device/approve" }',
+    'path, Some(refresh), [("id", base_codec::json_str(id)), ("code_challenge", base_codec::json_str(challenge))]',
+    'if revoke { "revoked" } else { "approved" }',
+    'j_opt_int64(j, "expires_at")',
+    '(403, "not_approver")',
+    '(409, "already_used")',
+    '(409, "login_cancelled")',
+    "resp.status == 202",
+  ]],
   ["cloud/src/account.ts", accountTs, ['if (all && (!session || session.refreshHash !== hash)) return denied();', 'return reply({ revoked: true, scope: all ? "account" : "session" });', 'await this.revoke(data, all ? undefined : claims.sid, all ? "logout_all" : "logout");', 'if (!session || !data) return outcome(denied(), "no_session"', "if (session.retry?.hash === hash) {", "if (session.refreshHash !== hash || session.generation !== claims.gen) {", 'return outcome(reply({ error: "refresh_reused" }, 401), "reused"', "session.retry = {"]],
   ["cloud/src/password.ts", passwordTs, [
     'a && typeof a.email === "string" && a.email.includes("@") && typeof a.password === "string" && a.password.length >= 12 && (a.name === undefined || typeof a.name === "string")',
