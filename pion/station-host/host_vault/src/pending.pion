@@ -217,9 +217,8 @@ fn collect_pending_rows(
 
 fn pending_session_ended(db : sql_db::Db, has_sessions : Bool, session : String) -> Bool {
   if !has_sessions || session == "" { return false }
-  match db.first("SELECT archived_at FROM sessions WHERE key = ?", [text(session)]) {
-    Ok(Some(r)) => match r.get("archived_at") { Some(Num(_, _)) => true; _ => false }
-    Ok(None) => true
+  match station_store::session_is_live_here(db, session) {
+    Ok(live) => !live
     Err(_) => false
   }
 }

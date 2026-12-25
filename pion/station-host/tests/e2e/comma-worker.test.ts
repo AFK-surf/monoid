@@ -473,6 +473,8 @@ setTimeout(main, 120);
     //    card CAS & silent close on real closed_cards (P1-1), and multi-member cross-ws rejection (P0-3)
     const secretCard = JSON.stringify({ type: "login", login: "lg_secret_999", assignee: "ada@example.test" });
     const secretAtt = JSON.stringify([{ id: "a1", name: "doc.pdf", size: 42, path: "/secret/local/doc.pdf", url: "file:///secret" }]);
+    // (a turn of the seq 50 message may still end here: each `n` is taken and used in one transaction, or the station takes it between)
+    db.exec("BEGIN IMMEDIATE");
     const secretN = (db.prepare("SELECT COALESCE(MAX(n),0)+1 AS n FROM entries WHERE thread=?").get(thRow.id) as any).n;
     db.prepare(
       "INSERT INTO entries(thread,n,kind,author_kind,author,text,card,attachments,at) VALUES(?,?,'message','agent',?,'sign in',?,?,100)",
@@ -485,6 +487,7 @@ setTimeout(main, 120);
     db.prepare(
       "INSERT INTO entries(thread,n,kind,author_kind,author,text,card,at) VALUES(?,?,'message','agent',?,'pick one',?,101)",
     ).run(thRow.id, optCardN, key1, closeCardJson);
+    db.exec("COMMIT");
 
     const rRead = await fake.request("task.read", { task: String(thRow.id), after: 0, limit: 50 });
     assert.equal(rRead.type, "response");
@@ -498,13 +501,12 @@ setTimeout(main, 120);
     });
     assert.equal(staleCas.type, "error");
     assert.match(staleCas.error, /stale_card/);
-    const entriesBeforeClose = (db.prepare("SELECT COUNT(*) AS n FROM entries WHERE thread=?").get(thRow.id) as any).n;
     const silentClose = await fake.request("task.say", {
       task: String(thRow.id), text: "Skip", key: "rk-close", requester_name: "Router", close_card: true, expected_card_seq: optCardN,
     });
     assert.equal(silentClose.type, "response", JSON.stringify(silentClose));
     assert.equal(silentClose.result.seq, optCardN);
-    assert.equal((db.prepare("SELECT COUNT(*) AS n FROM entries WHERE thread=?").get(thRow.id) as any).n, entriesBeforeClose, "silent close must not insert entry");
+    assert.equal((db.prepare("SELECT COUNT(*) AS n FROM entries WHERE thread=? AND text='Skip'").get(thRow.id) as any).n, 0, "silent close must not insert entry");
     assert.ok(db.prepare("SELECT 1 FROM closed_cards WHERE thread=? AND n=?").get(thRow.id, optCardN), "closed_cards row written");
     assert.equal((db.prepare("SELECT option FROM card_choices WHERE thread=? AND n=?").get(thRow.id, optCardN) as any)?.option, "Skip");
     // P1-1: same key retries silent close idempotently returning original seq; new key gets stale_card
@@ -515,10 +517,12 @@ setTimeout(main, 120);
     assert.equal(repeatClose.type, "error", "new key on already-closed card must reject CAS");
     assert.match(repeatClose.error, /stale_card/);
     // P1-3: quotes-only entry (text == "") must project quoted text + comment in task.read
+    db.exec("BEGIN IMMEDIATE");
     const qN = (db.prepare("SELECT COALESCE(MAX(n),0)+1 AS n FROM entries WHERE thread=?").get(thRow.id) as any).n;
     db.prepare("INSERT INTO entries(thread,n,kind,author_kind,author,text,quotes,at) VALUES(?,?,'message','person','u_ada','',?,101)").run(
       thRow.id, qN, JSON.stringify([{ author: "agent", text: "release pending", comment: "please review" }]),
     );
+    db.exec("COMMIT");
     const rReadClosed = await fake.request("task.read", { task: String(thRow.id), after: optCardN - 1, limit: 10 });
     const closedCardMsg = rReadClosed.result.messages.find((m: Json) => m.seq === optCardN);
     assert.equal(closedCardMsg.card.closed, true); assert.equal(closedCardMsg.card.choice, "Skip");
@@ -528,10 +532,12 @@ setTimeout(main, 120);
     const rfUploads = join(sessRow.workspace, "uploads"); mkdirSync(rfUploads, { recursive: true });
     const rfPath = join(rfUploads, "rf.txt"), symEscape = join(rfUploads, "escape.txt"), outsideSecret = join(dir, "outside-secret.txt");
     writeFileSync(rfPath, "012345router-file-ok"); writeFileSync(outsideSecret, "TOP_SECRET"); symlinkSync(outsideSecret, symEscape);
+    db.exec("BEGIN IMMEDIATE");
     const rfN = (db.prepare("SELECT COALESCE(MAX(n),0)+1 AS n FROM entries WHERE thread=?").get(thRow.id) as any).n;
     db.prepare("INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(?,?,'message','agent',?,'attached',?,102)").run(
       thRow.id, rfN, key1, JSON.stringify([{ id: "rf1", name: "rf.txt", size: 20, path: rfPath }, { id: "rf2", name: "escape.txt", size: 10, path: symEscape }, { id: "rf3", name: "nope.txt", size: 4, path: join(rfUploads, "nope.txt") }]),
     );
+    db.exec("COMMIT");
     assert.equal(Buffer.from((await fake.request("task.read_file", { task: String(thRow.id), seq: rfN, file: "rf.txt", offset: 6 })).result.data, "base64").toString("utf8"), "router-file-ok");
     assert.equal((await fake.request("task.read_file", { task: String(thRow.id), seq: rfN, file: "escape.txt", offset: 0 })).result.missing, "no such file");
     const sessArchive = join(dirname(sessRow.workspace), "workspace.tar.zst");

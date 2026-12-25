@@ -15,7 +15,7 @@ struct StationFeatureSpec {
 // /sessions/:key/handoff` takes `settings` (`switch_station.pion`); one from before would move the chat and drop them.
 // `messageFirst`: a profile's `backgroundOnMessage` holds for every runtime that takes a message into its running turn
 // (`message_first.pion`) and is changed on a lent account too; one from before heeds it for Claude Code alone.
-let GRADUATED_SAID : ImmArray[String] = ["terminal", "projects", "folders", "stationMove", "scheduling", "plugins", "memberMentions", "lightMove", "chatModelHandoff", "messageFirst"]
+let GRADUATED_SAID : ImmArray[String] = ["terminal", "projects", "folders", "stationMove", "scheduling", "plugins", "memberMentions", "mergedEntry", "lightMove", "chatModelHandoff", "messageFirst"]
 
 fn default_station_feature_registry() -> Array[StationFeatureSpec] {
   [

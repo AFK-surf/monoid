@@ -55,13 +55,17 @@ fn past_held_said(db : sql_db::Db, owner : TurnOwner, key : String, batch : Inpu
     _ => if owner.failover.strays.contains(key) { return Some((batch, row)) }
   }
   if only_held(owner, key, batch) {
-    if owner.failed_input.get(key).is_none() && !owner.active.contains(key) { hold_unanswered(owner, key, batch.newest()) }
+    if !owner.active.contains(key) {
+      // (an account that came makes no start of it again, now or for a notice after it: profile_came.pion)
+      let _ = owner.failover.turn_ends.profiles.wake.remove(key)
+      if owner.failed_input.get(key).is_none() { hold_unanswered(owner, key, batch.newest()) }
+    }
     return None
   }
   let session = match db.first("SELECT s.* FROM sessions s WHERE s.key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return None }
   let notices = batch.notices_alone(session)
-  // (failed as they were given alone: left to what tries that again)
-  if owner.failed_input.get(key) == Some(notices.newest()) { return None }
+  // (failed as they were given alone: left to what tries that again, an account that came among it)
+  if owner.failed_input.get(key) == Some(notices.newest()) && !wakes_failed(db, owner, key) { return None }
   clear_failed_input(owner, key)
   Some((notices, session))
 }

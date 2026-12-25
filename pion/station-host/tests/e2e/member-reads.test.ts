@@ -174,6 +174,24 @@ test("a member reads their own workspace's chats, jobs and status on a fresh sto
       assert.equal((r.json.entries as { authorName?: string }[])[0]!.authorName, "Lin", `${q}: ${r.text.slice(0, 300)}`);
     }
 
+    // One message as it reads now (`merged=1`, a link's card), its latest edit in it, as the Node station's
+    // (station/test/entry-merged.test.ts); without it, or over more than one number, the log as written.
+    const edb = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+    const change = edb.prepare("INSERT INTO entries (thread, n, kind, target, author_kind, author, text, attachments, at) VALUES (?, ?, 'edit', ?, 'person', 'lin@example.com', ?, ?, ?)");
+    change.run(pt, 126, 5, "m5 again", null, Date.now());
+    change.run(pt, 127, 5, "m5 now", null, Date.now());
+    change.run(pt, 128, 6, "m6", JSON.stringify([{ name: "new.txt", path: "/files/new.txt", size: 1 }]), Date.now());
+    edb.close();
+    const entry = async (q: string) => (await ask(home, "GET", `/threads/${pt}/entries?${q}`)).json;
+    const first5 = await entry("from=5&to=5");
+    assert.equal(first5.entries[0].text, "m5");
+    assert.deepEqual(await entry("from=5&to=5&merged=1"), { ...first5, entries: [{ ...first5.entries[0], text: "m5 now" }] });
+    const now6 = (await entry("from=6&to=6&merged=1")).entries[0];
+    assert.deepEqual([now6.kind, now6.text, now6.attachments.map((f: { name: string }) => f.name)], ["message", "m6", ["new.txt"]]);
+    for (const [q, plain] of [["from=7&to=7", "never edited"], ["from=999&to=999", "no such message"], ["from=5&to=6", "two numbers"]] as const) {
+      assert.deepEqual(await entry(`${q}&merged=1`), await entry(q), plain);
+    }
+
     // That chat handed to another station of the workspace and shown there (Store.handOff): a write to it is told where
     // it went (409, `moved`: client requests.ts), its kept answer not given again; a read of it is none.
     const moved = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });

@@ -33,6 +33,7 @@ fn owe_station(data : String, db : sql_db::Db, clock~ : ActorClock = ActorClock:
   let told : Array[String] = []
   owner.opener = Some(fn(turn : String, _ : String, state : String, _ : String) -> Unit { told.push(turn + ":" + state) })
   let engine = r2_test_engine(data, owner.events)
+  owner.failover.owed = engine.owed
   debug_assert(db.set_busy_timeout_ms(0).is_ok())
   match engine.app.gen().resources.db { Some(own) => debug_assert(own.set_busy_timeout_ms(0).is_ok()); None => panic("no store") }
   OweRig::{ data, db, owner, engine, told }
@@ -170,7 +171,7 @@ fn owe_many(r : OweRig, n : Int, declared : String) -> Unit {
     jno_must_run(r.db, "UPDATE turns SET declared=?1,wait_seconds=60 WHERE id=?2", [base_codec::json_str(declared), base_codec::json_str(turn)])
     handed.push(OwedEnd::{
       key, turn, status: "completed", detail: base_codec::json_null(), declared: base_codec::json_str(declared), wait_seconds: base_codec::json_int(60),
-      at: 61000L, error: None, notice: None, opener: None, due_mono_ms: 0L, tries: 0,
+      at: 61000L, error: None, notice: None, quiet: false, opener: None, due_mono_ms: 0L, tries: 0,
     }.to_json())
   }
   r.engine.owed.take_up(handed)
@@ -269,4 +270,122 @@ test "owed_ends: phones are told of the end, and its hidden chat shown, once it 
   debug_assert(state() == "1/1/1", "nor by a later look at the same end: " + state())
   host_native::release_shell()
   r.close()
+}
+
+// The rig of `owe_rig` whose turn "t" said nothing of where it stands, its chat there to be told.
+fn owe_plain(name : String) -> OweRig {
+  let r = owe_rig(name)
+  jno_must_run(r.db, "UPDATE turns SET declared=NULL WHERE id='t'", [])
+  jno_must_run(r.db, "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT','1','s',1)", [])
+  r
+}
+
+fn OweRig::notices(self : OweRig) -> String {
+  ot_said(self.db, "SELECT CAST(COUNT(*) AS TEXT) AS said FROM entries WHERE thread=1")
+}
+
+test "owed_ends: a wait to try again that met a locked store is still one, and its try is not lost" (w : World) {
+  station_sys::set_world(w)
+  for how in ["busy", "network"] {
+    let r = owe_plain("owed-again-" + how)
+    owe_locked(r.db, fn() -> Unit {
+      let set = if how == "busy" {
+        schedule_overloaded_wait(r.engine, r.owner, "s", "t", 61000L, 10000L, 1L, "overloaded")
+      } else {
+        let run = hr_mk_running("t", 1L, None)
+        let waits = net_retry_wait(None, r.engine, r.db, r.owner, "s", "claude", run, "offline", 1L, 61000L, 10000L)
+        run.input.release(w)
+        waits
+      }
+      debug_assert(set, how)
+    })
+    let _ = r.owner.active.remove("s")
+    // It is time, its turn's end not written yet: the turn is not cut off, the wait stays.
+    scope(w, fn(s : Scope) -> Unit { fire_due_waiting(w, s, r.engine, r.db, r.owner, 11000L) })
+    debug_assert(r.turn("t") == "//open" && r.owner.waiting.contains("s"), how + ": " + r.turn("t"))
+    settle_owed_ends(None, r.engine, r.db, r.owner, 11000L)
+    debug_assert(r.turn("t") == "failed/waiting/61000", how + ": " + r.turn("t"))
+    debug_assert(ot_said(r.db, "SELECT CAST(wait_seconds AS TEXT)||'/'||running AS said FROM turns JOIN sessions ON key=session_key WHERE id='t'") == "1/0", how)
+    debug_assert(r.owner.waiting.contains("s") && r.told.length() == 0, how + ": still to try, nobody told")
+    net_forget(r.owner, "s")
+    r.close()
+  }
+}
+
+test "owed_ends: a person's stop that met a locked store is said once and ends the turn as stopped" (w : World) {
+  station_sys::set_world(w)
+  let r = owe_plain("owed-stopped")
+  owe_locked(r.db, fn() -> Unit {
+    debug_assert(finish_stopped_with(None, r.engine, r.db, r.data, "s", "t", 61000L).is_err(), "locked")
+  })
+  debug_assert(r.turn("t") == "//open" && r.notices() == "0", "nothing written")
+  settle_owed_ends(None, r.engine, r.db, r.owner, 0L)
+  settle_owed_ends(None, r.engine, r.db, r.owner, 99000L)
+  debug_assert(r.turn("t") == "aborted//61000" && r.notices() == "1", r.turn("t") + " " + r.notices())
+  debug_assert(text_column(ot_turn(r.db, "s", "t"), "detail") == "other: stopped" && r.told.length() == 0)
+  r.close()
+}
+
+test "owed_ends: a stop is said too where the next turn wrote its end, or the next process does" (w : World) {
+  station_sys::set_world(w)
+  let r = owe_plain("owed-stopped-next")
+  owe_locked(r.db, fn() -> Unit { let _ = finish_stopped_with(None, r.engine, r.db, r.data, "s", "t", 61000L) })
+  debug_assert(r.engine.start_turn_for(70000L, "t2", base_codec::json_str("s"), "input", base_codec::json_null()).is_ok())
+  settle_owed_ends(None, r.engine, r.db, r.owner, 99000L)
+  debug_assert(r.turn("t") == "aborted//61000" && r.turn("t2") == "//open" && r.notices() == "1", r.turn("t") + " " + r.notices())
+  r.close()
+  let old = owe_plain("owed-stopped-handed")
+  owe_locked(old.db, fn() -> Unit { let _ = finish_stopped_with(None, old.engine, old.db, old.data, "s", "t", 61000L) })
+  let handed = old.engine.owed.hand_on()
+  old.engine.close()
+  let next = owe_station(old.data, old.db)
+  next.engine.owed.take_up(handed)
+  settle_owed_ends(None, next.engine, next.db, next.owner, 0L)
+  debug_assert(next.turn("t") == "aborted//61000" && next.notices() == "1", next.turn("t") + " " + next.notices())
+  debug_assert(next.told.length() == 0, "a stop tells no opener")
+  next.close()
+}
+
+test "owed_ends: a suspended turn stopped, and one whose chat moved, end as they did, nobody told" (w : World) {
+  station_sys::set_world(w)
+  let r = owe_plain("owed-suspended")
+  let run = r2_make_run("cc", "t", ["cc"])
+  let row = match r.db.first("SELECT * FROM sessions WHERE key='s'", []) { Ok(Some(v)) => v; _ => panic("no session") }
+  r.owner.failover.pending_borrowed_failover.set("s", failover_launch(row, run, [], None))
+  owe_locked(r.db, fn() -> Unit { debug_assert(stop_suspended_auth_turn(r.db, r.owner, "s", 61000L), "suspended") })
+  settle_owed_ends(None, r.engine, r.db, r.owner, 0L)
+  debug_assert(r.turn("t") == "aborted//61000", r.turn("t"))
+  debug_assert(ot_said(r.db, "SELECT CAST(running AS TEXT) AS said FROM sessions WHERE key='s'") == "0", "idle")
+  r.close()
+  let moved = owe_plain("owed-moved")
+  owe_locked(moved.db, fn() -> Unit { moved.engine.end_or_owe("s", "t", "aborted", base_codec::json_str("other: handed_off"), 61000L) })
+  settle_owed_ends(None, moved.engine, moved.db, moved.owner, 0L)
+  debug_assert(moved.turn("t") == "aborted//61000" && moved.told.length() == 0 && moved.notices() == "0", moved.turn("t"))
+  debug_assert(text_column(ot_turn(moved.db, "s", "t"), "detail") == "other: handed_off")
+  moved.close()
+}
+
+test "owed_ends: a turn cut off that met a locked store is offered to be taken up once it is written, by this process or the next" (w : World) {
+  station_sys::set_world(w)
+  for handed_on in [false, true] {
+    let first = owe_plain("owed-cut-off-" + handed_on.to_string())
+    owe_locked(first.db, fn() -> Unit {
+      let _ = actor_handle_ended_with(Some(w), None, first.engine, first.db, first.owner, "s", "t", Some(TURN_CUT_OFF), first.data, 61000L, 10000L)
+    })
+    debug_assert(first.turn("t") == "//open" && first.notices() == "0" && !first.owner.interrupted.contains("s"), "nothing written: " + first.turn("t"))
+    let r = if handed_on {
+      let handed = first.engine.owed.hand_on()
+      first.engine.close()
+      let next = owe_station(first.data, first.db)
+      next.engine.owed.take_up(handed)
+      next
+    } else { first }
+    settle_owed_ends(Some(w), r.engine, r.db, r.owner, 99000L)
+    settle_owed_ends(Some(w), r.engine, r.db, r.owner, 199000L)
+    let row = ot_turn(r.db, "s", "t")
+    debug_assert(text_column(row, "outcome") == "aborted" && text_column(row, "detail") == "other: cut off by restart", text_column(row, "outcome"))
+    debug_assert(int_column(row, "about_n") > 0L && r.notices() == "1", "told once, on its turn: " + r.notices())
+    debug_assert(r.owner.interrupted.contains("s") && r.told == ["t:failed"], "to be taken up: " + r.told.join(","))
+    r.close()
+  }
 }
