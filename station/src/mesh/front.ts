@@ -137,6 +137,7 @@ export class Front {
     control.on("close", end);
     control.on("error", end);
     server.on("connection", (s) => this.#took(s));
+    if (control.destroyed) end();
   }
 
   static async open(socket: string): Promise<Front> {
@@ -146,14 +147,39 @@ export class Front {
     await sweepStreams(dirname(socket));
     const server = createServer({ allowHalfOpen: true });
     // what the front gives this process its streams on (explicit backlog avoids Node's default 511 cap when somaxconn is raised)
-    await new Promise<void>((resolve, reject) => server.once("error", reject).listen({ path: streamsPath, backlog: STREAMS_LISTEN_BACKLOG }, () => resolve())); // a Unix socket, by its path
+    await new Promise<void>((resolve, reject) => {
+      const onError = (err: Error) => {
+        server.off("listening", onListening);
+        reject(err);
+      };
+      const onListening = () => {
+        server.off("error", onError);
+        resolve();
+      };
+      server.once("error", onError);
+      server.once("listening", onListening);
+      server.listen({ path: streamsPath, backlog: STREAMS_LISTEN_BACKLOG }); // a Unix socket, by its path
+    });
+    server.on("error", (err) => log.warn("mesh", "the front streams server failed", { error: err.message }));
     // (the front not reached: what was listened on for its streams is let go, not left open for each try)
     const control = await new Promise<Socket>((resolve, reject) => {
       const s = connect(socket);
-      s.once("connect", () => resolve(s)).once("error", reject);
+      const onError = (err: Error) => {
+        s.off("connect", onConnect);
+        reject(err);
+      };
+      const onConnect = () => {
+        s.off("error", onError);
+        s.on("error", () => {
+          if (!s.destroyed) s.destroy();
+        });
+        resolve(s);
+      };
+      s.once("error", onError);
+      s.once("connect", onConnect);
     }).catch((e) => {
       server.close();
-      void rm(streamsPath, { force: true });
+      void rm(streamsPath, { force: true }).catch(() => {});
       throw e;
     });
     return new Front(control, server, streamsPath);
@@ -162,6 +188,10 @@ export class Front {
   /// An ask; `id` is told its number as it is sent (what gives it up names it).
   ask(op: string, args: Record<string, unknown> = {}, id?: (n: number) => void): Promise<any> {
     if (this.#gone) return Promise.reject(this.#gone);
+    if (this.#control.destroyed || this.#control.writableEnded) {
+      this.#end(new Error("the front is gone"));
+      return Promise.reject(this.#gone!);
+    }
     const n = ++this.#next;
     id?.(n);
     return new Promise((resolve, reject) => {
@@ -223,11 +253,20 @@ export class Front {
   }
 
   #took(socket: Socket) {
+    socket.on("error", () => {});
+    if (this.#gone) {
+      socket.destroy();
+      return;
+    }
     this.#open.add(socket);
     socket.once("close", () => this.#open.delete(socket));
     let head = Buffer.alloc(0);
     const earlyEnd = () => socket.destroy();
     const first = (data: Buffer) => {
+      if (this.#gone) {
+        socket.destroy();
+        return;
+      }
       head = Buffer.concat([head, data]);
       // The connection's id and the stream's, then 1 (one this process opened), 0 (the other end's, from a front
       // before the order) or 2 (the other end's, with its index on the connection: 8 more bytes); or 3 and an index: that
@@ -265,7 +304,6 @@ export class Front {
     };
     socket.on("data", first);
     socket.once("end", earlyEnd);
-    socket.on("error", () => {});
   }
 
   #end(error: Error) {
@@ -285,7 +323,7 @@ export class Front {
     this.#sockets.clear();
     this.#failedSockets.clear();
     this.#server.close();
-    void rm(this.streamsPath, { force: true });
+    void rm(this.streamsPath, { force: true }).catch(() => {});
   }
 
   close() {
@@ -385,6 +423,7 @@ class FrontStream implements Stream {
   readonly #frames: (Buffer | null | Error)[] = [];
   #reader: ((f: Buffer | null | Error) => void) | null = null;
   #over = false;
+  #terminal: null | Error = null;
   #reset = false;
 
   constructor(front: Front, id: number, came: { socket: Socket; carry: Buffer }, both: boolean) {
@@ -426,9 +465,23 @@ class FrontStream implements Stream {
         return this.#came(null);
       }
       if (n === FAILED) {
-        if (head.length < 8 || head.length < 8 + head.readUInt32BE(4)) return void (this.#head = Buffer.from(head));
+        if (head.length < 8) return void (this.#head = Buffer.from(head));
+        const len = head.readUInt32BE(4);
+        if (len > FRAME_MOST) {
+          this.#head = Buffer.alloc(0);
+          this.#came(new Error("the front sent an invalid frame"));
+          this.#socket.destroy();
+          return;
+        }
+        if (head.length < 8 + len) return void (this.#head = Buffer.from(head));
         this.#head = Buffer.alloc(0);
-        return this.#came(new Error(head.toString("utf8", 8, 8 + head.readUInt32BE(4))));
+        return this.#came(new Error(head.toString("utf8", 8, 8 + len)));
+      }
+      if (n > FRAME_MOST) {
+        this.#head = Buffer.alloc(0);
+        this.#came(new Error("the front sent an invalid frame"));
+        this.#socket.destroy();
+        return;
       }
       this.#head = Buffer.alloc(0);
       this.#left = n;
@@ -441,6 +494,7 @@ class FrontStream implements Stream {
   #came(last: null | Error) {
     if (this.#over) return;
     this.#over = true;
+    this.#terminal = last;
     this.#give(last);
   }
 
@@ -461,6 +515,7 @@ class FrontStream implements Stream {
       return f;
     };
     if (f !== undefined) return Promise.resolve().then(() => took(f));
+    if (this.#over) return Promise.resolve().then(() => took(this.#terminal));
     return new Promise<Buffer | null | Error>((resolve) => (this.#reader = resolve)).then(took);
   }
 
@@ -510,6 +565,7 @@ class FrontStream implements Stream {
 
   async reset(code: number): Promise<void> {
     this.#reset = true;
+    this.#frames.length = 0;
     const reader = this.#reader;
     this.#reader = null;
     reader?.(null);
@@ -627,6 +683,9 @@ class FrontEndpoint implements Endpoint {
   #closed = false;
   /// The link made again, once it is.
   #again: Promise<void> | null = null;
+  #cancelRetry: (() => void) | null = null;
+  #linking: Front | null = null;
+  #closeRun: Promise<void> | null = null;
   /// What `route` gave the front, given again on a link made again.
   #routed: { alpn: string; front: string[]; routes: string[]; ack?: boolean } | null = null;
   readonly #closing: () => void;
@@ -683,10 +742,23 @@ class FrontEndpoint implements Endpoint {
       log.warn("mesh", "the front is gone; linking to it again");
       this.#again = (async () => {
         for (let wait = 250; !this.#closed; wait = Math.min(wait * 2, 8000)) {
-          await wall.sleep(wait); // timer: a retry after a failure, with a backoff
+          await new Promise<void>((resolve) => {
+            let done = false;
+            const wake = () => {
+              if (done) return;
+              done = true;
+              stop();
+              if (this.#cancelRetry === wake) this.#cancelRetry = null;
+              resolve();
+            };
+            const stop = wall.after(wait, wake); // timer: a retry after a failure, with a backoff
+            this.#cancelRetry = wake;
+          });
+          if (this.#closed) return;
           try {
             const { front: next, said } = await FrontEndpoint.#link(this.#socket, this.#bind);
             if (this.#closed) return next.close();
+            this.#linking = next;
             try {
               // Restore restrictions before accepting or dialing on this endpoint.
               for (const args of this.#disabled.values()) await next.ask("disabledRelays", { args });
@@ -706,7 +778,10 @@ class FrontEndpoint implements Endpoint {
             } catch (error) {
               next.close();
               throw error;
+            } finally {
+              if (this.#linking === next) this.#linking = null;
             }
+            if (this.#closed) return next.close();
             this.#front = next;
             this.#said = said;
             this.#attachMesh(next);
@@ -714,6 +789,7 @@ class FrontEndpoint implements Endpoint {
             log.info("mesh", "linked to the front again", { station: said.id });
             return;
           } catch (e) {
+            if (this.#closed) return;
             log.warn("mesh", "the front not reached", { error: (e as Error).message, again: `${Math.min(wait * 2, 8000)} ms` });
           }
         }
@@ -875,19 +951,37 @@ class FrontEndpoint implements Endpoint {
   }
 
   async connect(addr: Addr, alpn: Buffer, additional?: Buffer[], givenUp?: Promise<void>): Promise<Connection> {
+    if (this.#again) await this.#again;
+    if (this.#closed) throw new Error("the endpoint is closed");
     const front = this.#front;
     let asked = 0;
-    void givenUp?.then(() => front.ask("giveUp", { of: asked }).catch(() => {}));
-    const seen = await front.ask("connect", { addr, alpn: hex(alpn), additional: (additional ?? []).map(hex) }, (n) => (asked = n));
-    return new FrontConnection(front, seen);
+    let settled = false;
+    void givenUp?.then(() => {
+      if (!settled && asked !== 0) void front.ask("giveUp", { of: asked }).catch(() => {});
+    });
+    try {
+      const seen = await front.ask("connect", { addr, alpn: hex(alpn), additional: (additional ?? []).map(hex) }, (n) => (asked = n));
+      return new FrontConnection(front, seen);
+    } finally {
+      settled = true;
+    }
   }
 
-  async close() {
+  close(): Promise<void> {
+    if (this.#closeRun !== null) return this.#closeRun;
     this.#closed = true;
     this.#meshListeners.clear();
     this.#closing();
-    await this.#front.ask("close").catch(() => {});
-    this.#front.close();
+    this.#cancelRetry?.();
+    this.#linking?.close();
+    this.#closeRun = (async () => {
+      await this.#front.ask("close").catch(() => {});
+      this.#front.close();
+      const again = this.#again;
+      if (again !== null) await again;
+      this.#linking?.close();
+    })();
+    return this.#closeRun;
   }
 }
 
