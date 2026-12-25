@@ -25,6 +25,73 @@ fn lk_none(id : Int, ai : String) -> String {
   "{\"id\":" + id.to_string() + ",\"ok\":{\"status\":0,\"body\":null,\"ai\":\"" + ai + "\"}}"
 }
 
+fn lk_not_asked(id : Int, why : String, ai : String) -> String {
+  "{\"id\":" + id.to_string() + ",\"ok\":{\"status\":0,\"body\":{\"errorCode\":{\"key\":\"" + why + "\"}},\"ai\":\"" + ai + "\"}}"
+}
+
+/// Oak picked for new chats and up, having not said yet what it runs, and a room asked for by request 1.
+fn lk_early(rt : effect::Runtime) -> (ClientCore, ChStation) {
+  let core = ch_core(rt, ChStation::new())
+  let oak = ChStation::new()
+  core.attach_station_transport(ch_st("st3"), oak.transport(), workspace=CH_WS)
+  let _ = ch_call(core, 90, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st3\"}")
+  let _ = rt.run_ready()
+  ch_must(core.choose_overview(ch_st("st3")).is_none(), "nothing of it is kept")
+  ch_must(lk_ask(core, 1, "prepare", more=LK_ROOM).is_none(), "asked")
+  let _ = rt.run_ready()
+  ch_must(oak.count("POST", "/link/rooms") == 0, "no room is asked for with no model chosen")
+  (core, oak)
+}
+
+fn lk_says(rt : effect::Runtime, core : ClientCore, overview : String) -> Unit {
+  ch_overview(core, "st3", overview)
+  core.choose_overview_came(ch_st("st3"))
+  rt.advance(1)
+  let _ = rt.run_ready()
+}
+
+test "a room asked for before its station said what it runs is asked for once it did, with a new chat's model" {
+  let rt = effect::Runtime::new()
+  let (core, oak) = lk_early(rt)
+  lk_says(rt, core, "{\"profiles\":[{\"id\":\"q2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-5-5\"]}]}")
+  ch_must(oak.count("POST", "/link/rooms") == 1, "asked for, once")
+  let session = base_codec::json_get(cp_j(cp_last_body(oak, "POST", "/link/rooms")), "session").unwrap_or(base_codec::Json::Null)
+  let chat = match core.choose_create(ch_st("st3"), "new", None) { Ok(c) => c; Err(e) => panic(e.message) }
+  ch_must(ch_s(session, "model") == "claude-sonnet-5-5" && ch_s(session, "runtime") == "claude", base_codec::json_stringify(session))
+  ch_must(ch_s(chat, "model") == ch_s(session, "model") && ch_s(chat, "runtime") == ch_s(session, "runtime"), "what a new chat there is made with")
+  oak.answer("POST", "/link/rooms", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(base_codec::json_stringify(ch_later(core, 1)).contains("\"status\":200"), "answered")
+  rt.advance(LINK_READY_MS)
+  let _ = rt.run_ready()
+  ch_must(oak.count("POST", "/link/rooms") == 1, "its deadline went with it")
+}
+
+test "a station that never says what it runs is said to be away, and one let go of meanwhile asks nothing" {
+  let rt = effect::Runtime::new()
+  let (core, oak) = lk_early(rt)
+  rt.advance(LINK_READY_MS)
+  let _ = rt.run_ready()
+  let away = base_codec::json_stringify(ch_later(core, 1))
+  ch_must(away == lk_not_asked(1, "link.away", ""), away)
+  ch_must(lk_ask(core, 2, "prepare", more=LK_ROOM).is_none(), "asked again")
+  let _ = lk_ask(core, 3, "cancel")
+  let _ = rt.run_ready()
+  let gone = base_codec::json_stringify(ch_later(core, 2))
+  ch_must(gone == lk_none(2, ""), "answered as it is let go of: " + gone)
+  lk_says(rt, core, CP_IDLE)
+  ch_must(oak.count("POST", "/link/rooms") == 0, "nothing asked of it")
+}
+
+test "a station with no model to run is not asked, and why not is said" {
+  let rt = effect::Runtime::new()
+  let (core, oak) = lk_early(rt)
+  lk_says(rt, core, "{\"profiles\":[]}")
+  let none = base_codec::json_stringify(ch_later(core, 1))
+  ch_must(none == lk_not_asked(1, "link.no_model", ""), none)
+  ch_must(oak.count("POST", "/link/rooms") == 0, "nothing asked of it")
+}
+
 test "a room is asked for where a new chat goes, as a new chat is made, and entered and let go of there" {
   let rt = effect::Runtime::new()
   let (core, elm, oak) = cp_core(rt, ChStation::new())
@@ -68,7 +135,7 @@ test "one with no answer is asked again in the same words on the same station, a
   }
   let _ = rt.run_ready()
   let lost = base_codec::json_stringify(ch_later(core, 1))
-  ch_must(lost == lk_none(1, "Claude Code"), "no answer is no refusal: " + lost)
+  ch_must(lost == lk_not_asked(1, "link.away", "Claude Code"), "no answer is no refusal, and is said: " + lost)
   ch_must(lk_ask(core, 2, "prepare", more=LK_ROOM).is_none(), "asked again")
   let _ = rt.run_ready()
   ch_must(oak.count("POST", "/scheduling/place") == 1 && oak.count("POST", "/link/rooms") == 2 && cp_last_body(oak, "POST", "/link/rooms") == first, "the same, there, not placed again")

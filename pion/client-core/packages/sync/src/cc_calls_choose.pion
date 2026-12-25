@@ -1235,6 +1235,11 @@ fn inline_overview_of(parsed : base_codec::Json) -> Option[base_codec::Json] {
   }
 }
 
+/// Whether `create` was refused because no account of the station has a model to run.
+fn choose_is_no_model(e : protocol::CoreError, lang : String) -> Bool {
+  e.message == i18n::tr(lang, "core-logic.choose.error.enable_models") || e.message == i18n::tr(lang, "core-logic.choose.error.unavailable_profiles")
+}
+
 fn choose_bound_model_error(name : String, pm : base_codec::Json, lang : String) -> protocol::CoreError {
   let mm = match present::cj_get(pm, "model") { Some(base_codec::Json::Str(x)) => x; Some(x) => base_codec::json_stringify(x); None => "undefined" }
   invalid_params(i18n::tr(lang, "core-logic.choose.error.preset_model_station", args=[("name", name), ("model", present::model_name(mm, lang))]))

@@ -46,10 +46,12 @@ struct LinkRoomsStore {
   /// The rooms asked for here, by request (cc_calls_link.pion), and how many were.
   asks : Map[String, LinkAsked]
   mut turns : Int64
+  /// Those that wait for what a new chat is chosen by, by request.
+  waits : Map[String, LinkWait]
 }
 
 fn LinkRoomsStore::new() -> LinkRoomsStore {
-  LinkRoomsStore::{ held: Map::new(), fresh: Map::new(), reading: Map::new(), again: Map::new(), reads: 0L, asks: Map::new(), turns: 0L }
+  LinkRoomsStore::{ held: Map::new(), fresh: Map::new(), reading: Map::new(), again: Map::new(), reads: 0L, asks: Map::new(), turns: 0L, waits: Map::new() }
 }
 
 fn LinkRoomsStore::clear(self : LinkRoomsStore) -> Unit {
@@ -58,6 +60,8 @@ fn LinkRoomsStore::clear(self : LinkRoomsStore) -> Unit {
   self.reading.clear()
   self.again.clear()
   self.asks.clear()
+  // (each finds its request let go of, and says so)
+  for request in self.waits.keys() { self.end_wait(request, false) }
 }
 
 /// A station's link let go of: what it said shows on, and is read again on the next.
@@ -284,6 +288,7 @@ fn ClientCore::link_rooms_shown(self : ClientCore, topic : protocol::Topic) -> U
 fn ClientCore::link_rooms_moved(self : ClientCore, name : String) -> Unit {
   let st = self.membership.canonicalize(name, fallback_ws=self.workspace)
   self.link_rooms.fresh.remove(st)
+  self.link_waits_looked()
   match rd_parts(st) {
     Some((ws, _)) if self.link_rooms_in_use(ws) => self.read_link_rooms(name)
     _ => ()
