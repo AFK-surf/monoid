@@ -38,6 +38,23 @@ function asked(res, dir) {
   }
 }
 
+// Preserve cloud-tracked revocation freshness metadata (`revSeq`, `revCheckedAt`) when a live E2E test rewrites
+// `rig/grants.json` to simulate a hot-reload, so `RigGrants::take_text` does not wipe freshness back to 0.
+async function replaceRigGrants(rigDir, doc) {
+  const path = join(rigDir, "rig/grants.json");
+  const next = { ...doc };
+  try {
+    const prev = JSON.parse(await readFile(path, "utf8"));
+    if (typeof prev?.revSeq === "number" && next.revSeq === undefined) next.revSeq = prev.revSeq;
+    if (typeof prev?.revCheckedAt === "number" && next.revCheckedAt === undefined) next.revCheckedAt = prev.revCheckedAt;
+  } catch (err) {
+    if (err?.code !== "ENOENT") throw err;
+  }
+  const tmp = join(rigDir, "rig/grants.json.tmp");
+  await writeFile(tmp, JSON.stringify(next));
+  await rename(tmp, path);
+}
+
 // The host can reuse an idle HTTP connection just as Node closes it. WebSocket upgrades use a separate event.
 function createControlPlane(handle) {
   return createHttpServer((req, res) => {
@@ -788,14 +805,12 @@ test("stillfail/http/1 multi-stream rig tunnel, cloud.json persistence, probe no
       v: 1, sub: "user-lin", ws: "ws-home", rig: rigId, at: nowSecs - 100, removed: false,
       device: { id: devHome, name: "Home Box Renamed", kind: "tcp", target: `127.0.0.1:${homePort}` },
     });
-    const grantsTmp = join(rigDir, "rig/grants.json.tmp");
-    await writeFile(grantsTmp, JSON.stringify({
+    await replaceRigGrants(rigDir, {
       chains: { [owner.genesis]: owner.chain },
       devices: { "ws-home": { [devHome]: dHomeRenamed }, "ws-joined": { [devJoined]: dJoined } },
       scopedGrants: { "ws-home": { "req-home-1": { signed: gHome, usedAt: usedAtMs } } },
       scopedRevoked: { "ws-joined": { "req-joined-1": nowSecs + 7200 } },
-    }));
-    await rename(grantsTmp, join(rigDir, "rig/grants.json"));
+    });
 
     await until(async () => {
       const doc = await (await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-home`)).json();
@@ -1035,8 +1050,7 @@ while True:
     timeout: { kind: "idle", seconds: 3600 }, at: nowSecs - 300, exp: nowSecs + 7200,
   });
   const writeRigGrants = async (extraScoped = {}) => {
-    const tmp = join(rigDir, "rig/grants.json.tmp");
-    await writeFile(tmp, JSON.stringify({
+    await replaceRigGrants(rigDir, {
       chains: { [owner.genesis]: owner.chain },
       devices: {
         "ws-rig-only": {
@@ -1058,8 +1072,7 @@ while True:
           ...extraScoped,
         },
       },
-    }));
-    await rename(tmp, join(rigDir, "rig/grants.json"));
+    });
   };
   await writeRigGrants();
 
@@ -2101,14 +2114,13 @@ test("R9: rig.* RPCs without pre-written grants.json, 20 MiB spooled file.put, o
       // 4. P1-3: The 7s task must outlast the 4s left on the idle grant.
       // Reload the grant on the live rig so startup and reconnect cannot use up those 4s.
       await mkdir(join(rigDir, "rig"), { recursive: true });
-      const grantsTmp = join(rigDir, "rig/grants.json.tmp");
       const now2 = Math.ceil(Date.now() / 1000);
       const gIdleBusy = owner.signRig("grant", {
         v: 1, sub: "user-lin", ws: "ws-r9", rig: rigId, station: peerId, session: "s-idle-busy", chat: "CHAT/s-idle-busy",
         request: "req-r9-idle-busy", title: "Idle Busy", by: "lin@example.com",
         timeout: { kind: "idle", seconds: 60 }, at: now2 - 56, exp: now2 + 7200,
       });
-      await writeFile(grantsTmp, JSON.stringify({
+      await replaceRigGrants(rigDir, {
         chains: { [owner.genesis]: owner.chain },
         devices: { "ws-r9": {} },
         scopedGrants: {
@@ -2116,8 +2128,7 @@ test("R9: rig.* RPCs without pre-written grants.json, 20 MiB spooled file.put, o
             "req-r9-idle-busy": { signed: gIdleBusy, usedAt: (now2 - 56) * 1000 },
           },
         },
-      }));
-      await rename(grantsTmp, join(rigDir, "rig/grants.json"));
+      });
       await until(async () => {
         const d = await ask({ method: "rig.describe" });
         assert.equal(d.error, undefined);
