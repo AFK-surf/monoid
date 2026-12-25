@@ -157,7 +157,7 @@ export class PyAtvAdapter implements AirPlayAdapter {
 
   async #ensureChild(): Promise<ChildProcessWithoutNullStreams> {
     if (this.#closed) throw new AirPlayError("worker_closed", "AirPlay worker is closed");
-    if (this.#child !== null && !this.#child.killed && this.#child.exitCode === null) {
+    if (this.#child !== null && !this.#child.killed && this.#child.exitCode === null && this.#child.signalCode === null) {
       return this.#child;
     }
     if (this.#starting !== null) {
@@ -180,25 +180,34 @@ export class PyAtvAdapter implements AirPlayAdapter {
         stdio: ["pipe", "pipe", "pipe"],
         ...(this.#env ? { env: this.#env } : {}),
       });
+      child.stdin.on("error", () => {});
       if (this.#closed || this.#generation !== gen) {
+        child.once("error", () => {});
         try { child.stdin.end(); } catch {}
-        try { child.kill("SIGTERM"); } catch {}
+        this.#killChild(child, "SIGTERM");
         throw new AirPlayError("worker_stopped", "airplay worker stopped during startup");
       }
       this.#child = child;
       this.#buffer = "";
       child.stdout.setEncoding("utf8");
-      child.stdout.on("data", (chunk: string) => this.#onData(chunk));
+      child.stdout.on("data", (chunk: string) => {
+        if (this.#child !== child) return;
+        this.#onData(chunk);
+      });
       child.stderr.on("data", (chunk: Buffer) => {
         const msg = chunk.toString("utf8").trim();
         if (msg) log.warn("devices", "airplay worker stderr", { msg: msg.slice(0, 500) });
       });
       child.once("error", (err) => {
+        if (this.#child !== child) return;
+        this.#child = null;
+        this.#cancelIdle();
+        this.#activePairings = 0;
         this.#failAll(new AirPlayError("worker_spawn_failed", err.message));
-        if (this.#child === child) this.#child = null;
       });
       child.once("exit", (code, signal) => {
-        if (this.#child === child) this.#child = null;
+        if (this.#child !== child) return;
+        this.#child = null;
         this.#cancelIdle();
         this.#activePairings = 0;
         this.#failAll(new AirPlayError("worker_exited", `airplay worker exited (code=${code}, signal=${signal})`));
@@ -250,6 +259,9 @@ export class PyAtvAdapter implements AirPlayAdapter {
   async #call<T>(method: string, params: Record<string, unknown>, timeoutMs: number): Promise<T> {
     this.#cancelIdle();
     const child = await this.#ensureChild();
+    if (this.#closed || this.#child !== child) {
+      throw new AirPlayError("worker_stopped", "airplay worker stopped");
+    }
     const id = this.#nextId++;
     return new Promise<T>((resolve, reject) => {
       // timer: RPC request deadline for airplay worker call
@@ -271,10 +283,21 @@ export class PyAtvAdapter implements AirPlayAdapter {
             this.#pending.delete(id);
             p.stopTimeout();
             p.reject(new AirPlayError("worker_write_failed", err.message));
+            this.#scheduleIdle();
           }
         }
       });
     });
+  }
+
+  #killChild(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals): boolean {
+    if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return false;
+    try {
+      child.kill(signal);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async #stopChild(): Promise<void> {
@@ -289,28 +312,33 @@ export class PyAtvAdapter implements AirPlayAdapter {
     this.#activePairings = 0;
     this.#failAll(new AirPlayError("worker_stopped", "airplay worker stopped"));
     if (child === null) return;
+    if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) {
+      try {
+        child.stdin.end();
+      } catch {}
+      return;
+    }
     await new Promise<void>((resolve) => {
       let done = false;
       const finish = () => {
         if (done) return;
         done = true;
         stopKill();
+        child.off("exit", finish);
+        child.off("error", finish);
         resolve();
       };
       // timer: force-kill airplay worker if it does not exit after stdin closes
       const stopKill = wall.after(2_000, () => {
-        try {
-          child.kill("SIGKILL");
-        } catch {}
+        this.#killChild(child, "SIGKILL");
         finish();
       });
       child.once("exit", finish);
+      child.once("error", finish);
       try {
         child.stdin.end();
       } catch {}
-      try {
-        child.kill("SIGTERM");
-      } catch {
+      if (!this.#killChild(child, "SIGTERM")) {
         finish();
       }
     });

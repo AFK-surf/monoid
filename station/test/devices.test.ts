@@ -2,7 +2,7 @@
 // on a port of its own station, carried over the mesh to the station it is on (memory-mesh.ts here), only its own
 // processes let through, the device's station saying whether the chat may (a whole station: every chat).
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,6 +23,7 @@ import { deviceTools, reachedAt } from "../src/devices/tool.ts";
 import { Forwards } from "../src/mesh/peer-forward.ts";
 import { DeviceRefused, PEER_HTTP_ALPN, PeerHttp, peerNamed, serveHttp } from "../src/mesh/peer-http.ts";
 import { PEER_ALPN } from "../src/mesh/peer.ts";
+import { wall } from "../src/ops/fibers.ts";
 import { syncCalls } from "./main-thread-sync.ts";
 import { memoryMesh } from "./memory-mesh.ts";
 
@@ -727,6 +728,241 @@ for raw in sys.stdin:
     await adapter.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("airplay regression #4: PyAtvAdapter stale worker exit and stdout do not clobber replacement worker or active pairings", { skip: process.platform === "win32" }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "airplay-stale-exit-"));
+  const countFile = join(dir, "count.txt");
+  const script = join(dir, "fake-worker.py");
+  writeFileSync(script, `
+import json, os, signal, socket, sys
+
+with open(${JSON.stringify(countFile)}, "a+") as f:
+    f.write("1\\n")
+    f.flush()
+with open(${JSON.stringify(countFile)}, "r") as f:
+    worker_num = len([x for x in f.read().splitlines() if x])
+
+gate_port = int(os.environ["GATE_PORT"])
+
+def gate(tag):
+    s = socket.create_connection(("127.0.0.1", gate_port))
+    s.sendall((tag + "\\n").encode("utf-8"))
+    s.recv(32)
+    s.close()
+
+if worker_num == 1:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+        req = json.loads(line)
+        sys.stdout.write(json.dumps({"id": req["id"], "ok": True, "result": []}) + "\\n")
+        sys.stdout.flush()
+    gate("w1_eof")
+    sys.stdout.write('{"stale":')
+    sys.stdout.flush()
+    os._exit(0)
+else:
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+        req = json.loads(line)
+        if req["method"] == "pair_start":
+            res = {"pairToken": "tok-1", "deviceProvidesPin": True}
+        elif req["method"] == "control":
+            gate("w2_ctrl")
+            res = {"ok": True}
+        else:
+            res = []
+        sys.stdout.write(json.dumps({"id": req["id"], "ok": True, "result": res}) + "\\n")
+        sys.stdout.flush()
+`);
+
+  let resolveW1!: (s: Socket) => void;
+  let resolveW2!: (s: Socket) => void;
+  const w1Eof = new Promise<Socket>((r) => { resolveW1 = r; });
+  const w2Ctrl = new Promise<Socket>((r) => { resolveW2 = r; });
+  const openGateSockets = new Set<Socket>();
+  const gateServer = createServer((sock) => {
+    openGateSockets.add(sock);
+    sock.once("close", () => openGateSockets.delete(sock));
+    let buf = "";
+    sock.on("data", (chunk: Buffer) => {
+      buf += chunk.toString("utf8");
+      if (!buf.includes("\n")) return;
+      const tag = buf.split("\n", 1)[0]!.trim();
+      if (tag === "w1_eof") resolveW1(sock);
+      if (tag === "w2_ctrl") resolveW2(sock);
+    });
+  });
+  const gatePort = await listen(gateServer);
+
+  type CapturedTimer = { ms: number; fn: () => void; cancelled: boolean; onCancel: Promise<void> };
+  const timers: CapturedTimer[] = [];
+  const origAfter = wall.after;
+  wall.after = (ms: number, fn: () => void) => {
+    let markCancelled!: () => void;
+    const onCancel = new Promise<void>((r) => { markCancelled = r; });
+    const entry: CapturedTimer = { ms, fn, cancelled: false, onCancel };
+    timers.push(entry);
+    return () => {
+      entry.cancelled = true;
+      markCancelled();
+    };
+  };
+
+  const adapter = new PyAtvAdapter({
+    dataDir: dir,
+    python: "python3",
+    script,
+    idleMs: 60_000,
+    env: { ...process.env, GATE_PORT: String(gatePort) },
+  });
+
+  t.after(async () => {
+    for (const sock of openGateSockets) {
+      try {
+        if (!sock.writableEnded) sock.end("release\n");
+        else sock.destroy();
+      } catch {}
+    }
+    wall.after = origAfter;
+    await adapter.close();
+    await new Promise<void>((r) => gateServer.close(() => r()));
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  await adapter.scan({ timeoutMs: 500 });
+  const idleTimer = timers.find((entry) => entry.ms === 60_000 && !entry.cancelled);
+  assert.ok(idleTimer, "expected idle timer to be armed after first scan");
+
+  // Trigger idle shutdown of worker #1; it ignores SIGTERM and blocks on the gate socket.
+  idleTimer.fn();
+  const w1Sock = await w1Eof;
+  const stopKillTimer = timers.find((entry) => entry.ms === 2_000 && !entry.cancelled);
+  assert.ok(stopKillTimer, "expected 2s force-kill timer for stopping worker #1");
+
+  // Spawn replacement worker #2 with an active pairing and an in-flight control RPC.
+  const started = await adapter.pairStart({ identifier: "AA:BB:CC:DD:EE:FF", protocol: "airplay" });
+  assert.equal(started.pairToken, "tok-1");
+  const ctrlOutcome = adapter.control({ identifier: "AA:BB:CC:DD:EE:FF", action: "status" }).then(
+    (value) => ({ ok: true as const, value }),
+    (err: unknown) => ({ ok: false as const, err }),
+  );
+  const w2Sock = await w2Ctrl;
+
+  const timersBeforeW1Exit = timers.length;
+  // Let stale worker #1 emit a partial stdout fragment and exit while worker #2 is active.
+  w1Sock.end("die\n");
+  await stopKillTimer.onCancel;
+
+  // Release worker #2 to reply; stale worker #1's exit/stdout must not have rejected ctrl or zeroed #activePairings.
+  w2Sock.end("release\n");
+  const outcome = await ctrlOutcome;
+  assert.equal(outcome.ok, true, `expected worker #2 control RPC to succeed, got: ${outcome.ok ? "" : String(outcome.err)}`);
+  const idleArmedWhilePairing = timers.slice(timersBeforeW1Exit).filter((entry) => entry.ms === 60_000 && !entry.cancelled);
+  assert.equal(idleArmedWhilePairing.length, 0, "expected active pairing on worker #2 to keep idle shutdown disarmed");
+});
+
+test("airplay regression #5: PyAtvAdapter stdin EPIPE rejects cleanly without uncaught error and reschedules idle shutdown", { skip: process.platform === "win32" }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "airplay-stdin-epipe-"));
+  const script = join(dir, "fake-worker.py");
+  writeFileSync(script, `
+import json, os, signal, sys
+raw = sys.stdin.readline()
+req = json.loads(raw)
+os.close(0)
+sys.stdout.write(json.dumps({"id": req["id"], "ok": True, "result": []}) + "\\n")
+sys.stdout.flush()
+while True:
+    signal.pause()
+`);
+
+  const timers: { ms: number; cancelled: boolean }[] = [];
+  const origAfter = wall.after;
+  wall.after = (ms: number, _fn: () => void) => {
+    const entry = { ms, cancelled: false };
+    timers.push(entry);
+    return () => { entry.cancelled = true; };
+  };
+
+  const adapter = new PyAtvAdapter({
+    dataDir: dir,
+    python: "python3",
+    script,
+    idleMs: 60_000,
+  });
+
+  t.after(async () => {
+    wall.after = origAfter;
+    await adapter.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  await adapter.scan({ timeoutMs: 500 });
+  const beforeSecond = timers.length;
+  await assert.rejects(
+    () => adapter.scan({ timeoutMs: 500 }),
+    (err: unknown) => err instanceof AirPlayError && err.code === "worker_write_failed",
+  );
+  const rescheduled = timers.slice(beforeSecond).filter((entry) => entry.ms === 60_000 && !entry.cancelled);
+  assert.equal(rescheduled.length, 1, "expected idle shutdown timer to be re-armed after stdin write error");
+});
+
+test("airplay regression #6: PyAtvAdapter stopChild skips kill and 2s wait when worker spawn fails (pid undefined)", { skip: process.platform === "win32" }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "airplay-stop-nopid-"));
+  const missingPython = join(dir, "definitely-missing-python-bin");
+  const script = join(dir, "fake-worker.py");
+  writeFileSync(script, "pass\n");
+
+  const timers: { ms: number; cancelled: boolean }[] = [];
+  const origAfter = wall.after;
+  wall.after = (ms: number, _fn: () => void) => {
+    const entry = { ms, cancelled: false };
+    timers.push(entry);
+    return () => { entry.cancelled = true; };
+  };
+
+  const badKills: { pid: number | undefined; signal: number | NodeJS.Signals | undefined }[] = [];
+  const origKill = ChildProcess.prototype.kill;
+  ChildProcess.prototype.kill = function (this: ChildProcess, signal?: number | NodeJS.Signals): boolean {
+    if (this.pid === undefined) {
+      badKills.push({ pid: this.pid, signal });
+      return true;
+    }
+    return origKill.call(this, signal);
+  };
+
+  const adapter = new PyAtvAdapter({
+    dataDir: dir,
+    python: missingPython,
+    script,
+    idleMs: 60_000,
+  });
+
+  t.after(() => {
+    ChildProcess.prototype.kill = origKill;
+    wall.after = origAfter;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const reqOutcome = adapter.scan({ timeoutMs: 500 }).then(
+    () => null,
+    (err: unknown) => err,
+  );
+  let closeSettled = false;
+  const closing = adapter.close().then(() => { closeSettled = true; });
+  await new Promise<void>((r) => setImmediate(r));
+
+  assert.deepEqual(badKills, [], "expected stopChild never to call child.kill when pid is undefined");
+  assert.equal(timers.filter((entry) => entry.ms === 2_000 && !entry.cancelled).length, 0, "expected stopChild not to arm 2s force-kill timer when pid is undefined");
+  assert.equal(closeSettled, true, "expected close() to resolve immediately when worker has no pid");
+  await closing;
+  const err = await reqOutcome;
+  assert.ok(err instanceof AirPlayError && (err.code === "worker_stopped" || err.code === "worker_spawn_failed"), `unexpected scan error: ${String(err)}`);
 });
 
 test("empty device_list tells agents to request Android phones directly via device_use", async () => {
