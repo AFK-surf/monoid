@@ -701,6 +701,19 @@ test("Client metrics reads only the operator list and projects the selected rang
   assert.equal((admin({ ...topic, range: "day" }, read, NOW * 1000, 480) as J).ok.empty, true);
 });
 
+test("Client metrics distinguishes missing hang maxima from reported zeroes", () => {
+  const details = (counts: Record<string, number>) => {
+    const view = clientMetrics({ day: { empty: false, counts } }, "day", 0);
+    return view.local.tables.find((table) => table.id === "hangDetails")!.rows.map((row) => row.cells[0]);
+  };
+  // A first page alone makes the range nonempty, with no tap or hang samples.
+  assert.deepEqual(details({ first_page_ready_count: 1 }).slice(5, 7), ["–", "–"]);
+  // The cloud keeps the counts even when it discards both sleep-spanning maxima.
+  assert.deepEqual(details({ hang_windows: 1, stalls: 1, hangs: 3, hang_clock_outliers: 2 }), ["1", "1", "3", "0", "0", "–", "–", "2"]);
+  assert.deepEqual(details({ max_ms: 1_200, gpu_max_ms: 0 }).slice(5, 7), ["1,200 ms", "0 ms"]);
+  assert.deepEqual(details({ max_ms: 0 }).slice(5, 7), ["0 ms", "–"]);
+});
+
 test("Client metrics shows the first-round byte ledger, by whole rounds, with older rows read as 0", () => {
   const topic = { topic: "adminClientMetrics", account: "a", range: "day" };
   const viewOf = (counts: Record<string, number>) => {

@@ -43,8 +43,12 @@ export function clientMetrics(value: unknown, range: unknown, offsetMin: number)
   const stats = (id: string, fields: string[], extra: Record<string, number> = {}): Table => ({
     id, title: word(id), columns: [word("metric"), word("value")],
     rows: fields.map((key) => {
+      if (key === "max_ms" || key === "gpu_max_ms") {
+        const ms = number(get(counts, key));
+        return { label: word(key), cells: [ms === null ? missing : millis(ms)] };
+      }
       const value = key in extra ? extra[key]! : total(key);
-      return { label: word(key), cells: [key === "max_ms" || key === "gpu_max_ms" ? millis(value) : count(value)] };
+      return { label: word(key), cells: [count(value)] };
     }),
   });
   const distribution = (id: string, keys: string[], show: (n: number | null) => string, withP99 = false): Table => ({
