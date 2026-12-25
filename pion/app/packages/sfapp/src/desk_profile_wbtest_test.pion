@@ -1468,3 +1468,73 @@ test "Settings -> Profiles on tape layout and iPhone Duo shows inline Add Profil
     panic("narrow Place(\"profiles\") bottom bar must own plus action")
   }
 }
+
+///|
+test "first-station L4ES onboarding passes audit, corners, and no truncation across 320/390/768/1280, 1.3x font, English, and Comma look" {
+  let modes = [
+    "settings-first-station",
+    "settings-first-station-l4es-bound",
+    "settings-first-station-l4es-starting",
+    "settings-first-station-l4es-failed",
+  ]
+  let wins : Array[(String, Double, Double, Int, String)] = [
+    ("320", 320.0, 568.0, 2, "phone"),
+    ("390", 390.0, 844.0, 2, "phone"),
+    ("768", 768.0, 1024.0, 0, "wide"),
+    ("1280", 1280.0, 800.0, 0, "wide"),
+    ("web-1280", 1280.0, 800.0, 4, "wide"),
+  ]
+  for mode in modes {
+    for win in wins {
+      let (tag, _, _, _, _) = win
+      for lang in ["zh", "en"] {
+        let t = screen_in(mode, win, lang, comma=true, loc="src/sfapp/desk_profile_wbtest_test.pion:1475@stillfail")
+        if t.corner_faults() != [] {
+          panic("\{mode} \{tag} \{lang} corner_faults: " + t.corner_faults().join("; "))
+        }
+        if t.placed_faults() != [] {
+          panic("\{mode} \{tag} \{lang} placed_faults: " + t.placed_faults().join("; "))
+        }
+        if t.squeeze_faults() != [] || t.words_over_now() != [] {
+          panic("\{mode} \{tag} \{lang} squeeze/over: " + t.squeeze_faults().join("; ") + " | " + t.words_over_now().join("; "))
+        }
+        let audit_faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt:37") })
+        if audit_faults != [] {
+          panic("\{mode} \{tag} \{lang} audit: " + audit_faults.join("; "))
+        }
+        // Check no unexpected ellipsis truncation in onboarding cards/buttons (ignore intentional "…" in startingNote)
+        let starting_note = sf::t("web-pages.settings.serverless.startingNote")
+        let cut_runs = collections::arr_filter(t.text_runs(), fn(r) {
+          r.text.ends_with("…") && !starting_note.ends_with(r.text)
+        })
+        if cut_runs != [] {
+          panic("\{mode} \{tag} \{lang} unexpected truncation: " + collections::arr_map(cut_runs, fn(r) { r.text }).join("; "))
+        }
+        if tag == "web-1280" && (mode == "settings-first-station" || mode == "settings-first-station-l4es-bound") {
+          let own_btn = if lang == "zh" { "接入自己的电脑或服务器" } else { "Connect your own computer or server" }
+          t.click(.Button, label=own_btn)
+          t.run_for(ui::move_most_ms)
+          if t.corner_faults() != [] {
+            panic("\{mode} \{tag} \{lang} expanded corner_faults: " + t.corner_faults().join("; "))
+          }
+          if t.placed_faults() != [] {
+            panic("\{mode} \{tag} \{lang} expanded placed_faults: " + t.placed_faults().join("; "))
+          }
+          if t.squeeze_faults() != [] || t.words_over_now() != [] {
+            panic("\{mode} \{tag} \{lang} expanded squeeze/over: " + t.squeeze_faults().join("; ") + " | " + t.words_over_now().join("; "))
+          }
+          let exp_audit = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt:37") })
+          if exp_audit != [] {
+            panic("\{mode} \{tag} \{lang} expanded audit: " + exp_audit.join("; "))
+          }
+        }
+        if tag == "390" {
+          let t_large = screen_in(mode, win, lang, comma=true, font_scale=words_large_scale, loc="src/sfapp/desk_profile_wbtest_test.pion:1491@stillfail")
+          if t_large.squeeze_faults() != [] || t_large.words_over_now() != [] {
+            panic("\{mode} \{tag} \{lang} 1.3x squeeze/over: " + t_large.squeeze_faults().join("; ") + " | " + t_large.words_over_now().join("; "))
+          }
+        }
+      }
+    }
+  }
+}

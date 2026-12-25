@@ -561,14 +561,15 @@ pub fn manages(core : Core, here : Here) -> Option[Bool] {
 ///|
 /// Offer the local installer on desktop and an existing station on mobile when available.
 /// Keep the command visible until the station joins, even if the other options change.
-pub fn first_station_steps_node(v : view::View, core : Core, here : Here) -> Unit {
+pub fn first_station_steps_node(v : view::View, core : Core, here : Here, has_cloud? : Bool) -> Unit {
+  let has_cloud = has_cloud.unwrap_or(false)
   let flow = adding_new([], tasks=false, workspace=here.workspace)
   v.owns(fn() { flow.serial.set(flow.serial.untracked() + 1) }) |> ignore
   let here_addable = signals::untracked(fn() { local_station_addable_in(here.workspace, []) && station_byod_here(core, here) })
   let relay = station_relay()
   let now = adding_now(flow, core, here)
   v.box(fn(col) {
-    sf::style_node(col, fn() { first_steps_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    sf::style_node(col, fn() { if has_cloud { steps_column() } else { first_steps_column() } }, loc="src/sfapp/settings/station_add.pion@stillfail")
     let choosing = fn() { flow.made.get() is Option::None && !pair_met(core, here) }
     // (across a phone's page, on the edges of the card under them)
     let reuse = fn(p : view::View, primary : Bool, across : Bool) {
@@ -588,7 +589,7 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here) -> Uni
         sf::style_node(h, fn() { first_relay_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
         if here_addable {
           let quiet_alts = fn() { local_here_join_state(core, here).1 && join_lock_has_actions(core, here, local_blocked_rows(core, here)) }
-          add_this_machine_node(h, core, here)
+          add_this_machine_node(h, core, here, primary=!has_cloud)
           h.pick(quiet_alts, fn(row, quiet) {
             if quiet {
               sf::style_node(row, fn() { ui::css("row w=Full gap=S4 justify=JCenter align=ACenter") }, loc="src/sfapp/settings/station_add.pion@stillfail")
@@ -614,8 +615,8 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here) -> Uni
         } else {
           h.pick(now.offered, fn(actions, offered) {
             sf::style_node(actions, fn() { first_phone_actions() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-            if offered { reuse(actions, true, true) }
-            command(actions, !offered)
+            if offered { reuse(actions, !has_cloud, true) }
+            command(actions, !has_cloud && !offered)
           }, loc="src/sfapp/settings/station_add.pion@stillfail")
         }
       }, loc="src/sfapp/settings/station_add.pion@stillfail")
@@ -626,6 +627,23 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here) -> Uni
       if !here_addable {
         col.show(choosing, fn(card) { phone_desktop_tip_node(card, core) }, loc="src/sfapp/settings/station_add.pion@stillfail")
       }
+    } else if has_cloud {
+      col.show(choosing, fn(row) {
+        sf::style_node(row, fn() { first_desktop_actions() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        row.wraps(.Is(Some(8.0)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+        sf::button_node(row, fn() { tr("android-settings.station.addOwn") }, fn() {
+          flow.others.set(!flow.others.untracked())
+        }, tone=.Plain, wrap=true, loc="src/sfapp/settings/station_add.pion@stillfail")
+        |> ignore
+        row.show(now.offered, fn(r) { reuse(r, false, false) }, loc="src/sfapp/settings/station_add.pion@stillfail")
+      }, loc="src/sfapp/settings/station_add.pion@stillfail")
+      sf::fold_part_node(col, fn() { flow.others.get() || flow.made.get() is Some(_) || pair_met(core, here) }, fn(s) {
+        sf::style_node(s, fn() { steps_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        if relay == 2 {
+          relay_card_node(s, here, primary=false)
+        }
+        first_command_steps_node(s, core, here, flow)
+      }, loc="src/sfapp/settings/station_add.pion@stillfail")
     } else {
       if relay == 2 {
         relay_card_node(col, here)
@@ -677,7 +695,8 @@ fn phone_desktop_tip_node(card : view::View, core : Core) -> Unit {
 ///|
 /// In a browser on a Mac or a PC (station_relay 2), the desktop app offered over the command on a card of its own, in
 /// node `v`: what to do there (the app, signed in as the viewer, 添加这台 Mac or 添加这台电脑) and 下载, opened.
-fn relay_card_node(v : view::View, here : Here) -> Unit {
+fn relay_card_node(v : view::View, here : Here, primary? : Bool) -> Unit {
+  let primary = primary.unwrap_or(true)
   v.box(fn(c) {
     sf::style_node(c, fn() { relay_card() }, loc="src/sfapp/settings/station_add.pion@stillfail")
     sf::words_node(c, fn() {
@@ -691,7 +710,7 @@ fn relay_card_node(v : view::View, here : Here) -> Unit {
     |> ignore
     c.box(fn(r) {
       sf::style_node(r, fn() { relay_acts() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-      sf::button_node(r, fn() { fill("android-settings.station.download", [("app", sf::product())]) }, fn() { ui::open_url(app_download_url()) |> ignore }, tone=.Primary, icon="download", loc="src/sfapp/settings/station_add.pion@stillfail")
+      sf::button_node(r, fn() { fill("android-settings.station.download", [("app", sf::product())]) }, fn() { ui::open_url(app_download_url()) |> ignore }, tone=if primary { .Primary } else { .Plain }, icon="download", loc="src/sfapp/settings/station_add.pion@stillfail")
       |> ignore
     }, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
@@ -1483,7 +1502,8 @@ fn joined_line_node(v : view::View, name : () -> String, bare? : () -> Bool) -> 
 ///|
 /// 添加这台 Mac in node `v` (add_this_machine's): what it does, its button; pressed, joins via `station.join` when
 /// online and joinable in the mesh, else calls `local_install(true)` and opens 本机 Station.
-fn add_this_machine_node(v : view::View, core : Core, here : Here) -> Unit {
+fn add_this_machine_node(v : view::View, core : Core, here : Here, primary? : Bool) -> Unit {
+  let primary = primary.unwrap_or(true)
   let pc = local_machine_pc()
   let state = fn() { local_here_join_state(core, here) }
   let joining = fn() {
@@ -1506,7 +1526,7 @@ fn add_this_machine_node(v : view::View, core : Core, here : Here) -> Unit {
       sf::button_node(r, fn() { tr(if pc { "web-pages.settings.thisPc.add" } else { "web-pages.settings.thisMac.add" }) }, fn() {
         let join_addr = signals::untracked(fn() { state().0 })
         press_add_here(core, here, join_addr, true, fn() { }, on_error=fn(msg) { if alive.v { here_error.set(msg) } })
-      }, tone=.Primary, icon="plus", busy=joining, disabled=joining, loc="src/sfapp/settings/station_add.pion@stillfail")
+      }, tone=if primary { .Primary } else { .Plain }, icon=if primary { "plus" } else { "" }, busy=joining, disabled=joining, loc="src/sfapp/settings/station_add.pion@stillfail")
       |> ignore
     }, loc="src/sfapp/settings/station_add.pion@stillfail")
     b.show(fn() { here_error.get() != "" }, fn(e) {

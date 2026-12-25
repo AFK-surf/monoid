@@ -1510,7 +1510,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-stations-existing" => up("add-existing", "", 0)
     "settings-stations-command" => up("add-command", "", 0)
     // (-hub: none yet but the workspace's Monoid Hub: the places' own ways to the first station, no page across them)
-    "settings-first-station" | "settings-first-station-hub" | "place-first-station-home" | "place-first-station-profiles" | "place-first-station-connects" | "place-first-station-hub-profiles" => fx.none = true
+    "settings-first-station" | "settings-first-station-l4es-bound" | "settings-first-station-l4es-starting" | "settings-first-station-l4es-failed" | "settings-first-station-hub" | "place-first-station-home" | "place-first-station-profiles" | "place-first-station-connects" | "place-first-station-hub-profiles" => fx.none = true
     "settings-profile-lower" => up("", "settings/profile/ws1/st1/cc", 2)
     // The sharing section of the made-up subscription, for reviewing its on-screen layout.
     // The sharing section of the made-up subscription, for reviewing its on-screen layout.
@@ -2066,7 +2066,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-backup-station" | "settings-backup-station-joined" | "settings-backup-station-moved" | "settings-backup-station-moved-short" | "settings-backup-station-held" | "settings-backup-station-light" | "settings-backup-compact" | "settings-backup-s3-form" | "settings-backup-s3-form-partial" | "settings-backup-restore-s3" => "backup:ws1/st1"
     "settings-station-mark" | "settings-station-gpu" | "settings-station-gpu-many" | "settings-station-env" | "settings-station-processes" | "settings-station-lower" | "settings-station-versions" | "settings-station-update-failed" | "settings-station-updated" | "settings-station-back" | "settings-station-back-held" | "settings-station-override" | "settings-station-network" | "settings-station-away" | "settings-station-away-overview" | "settings-station-away-relays" | "settings-station-away-network" | "settings-station-legacy" | "settings-station-copies" | "settings-station-copies-alone" | "settings-station-copies-config" | "settings-station-copies-s3-form" | "settings-station-restore" | "settings-station-restore-offer" | "settings-station-restore-confirm" | "settings-station-restore-confirm-long" | "settings-station-restore-s3" | "settings-station-restored" | "settings-station-retire" | "settings-station-retire-panel" | "settings-station-retire-panel-pick" | "settings-station-retire-panel-none" | "settings-station-retire-panel-joined" | "settings-station-retire-panel-long" | "settings-station-retire-sending" | "settings-station-retire-sent" | "settings-station-retire-sent-failed" | "settings-station-retire-quiet" | "settings-station-retire-failed" | "settings-station-retire-accounts" | "settings-station-retire-done" | "settings-station-retire-done-left" | "settings-station-taking" | "settings-station-terminals" =>
     "station:ws1/st1"
-    "settings-stations-add" | "settings-stations-add-ways" | "settings-stations-add-arrived" | "settings-stations-add-asking" | "settings-stations-add-joined" | "settings-stations-add-linux" | "settings-stations-add-over" | "settings-stations-add-wrong" | "settings-stations-existing" | "settings-stations-command" | "settings-first-station" | "settings-first-station-hub" =>
+    "settings-stations-add" | "settings-stations-add-ways" | "settings-stations-add-arrived" | "settings-stations-add-asking" | "settings-stations-add-joined" | "settings-stations-add-linux" | "settings-stations-add-over" | "settings-stations-add-wrong" | "settings-stations-existing" | "settings-stations-command" | "settings-first-station" | "settings-first-station-l4es-bound" | "settings-first-station-l4es-starting" | "settings-first-station-l4es-failed" | "settings-first-station-hub" =>
     "stations"
     "settings-adb" | "settings-adb-off" | "settings-adb-unpaired" | "settings-adb-pairing" | "settings-adb-connected" | "settings-adb-failed" =>
     "adb:ws1/st1"
@@ -4105,7 +4105,7 @@ fn pairing_places() -> Array[codec::Json] {
 ///|
 /// The shell can read the first topic before fixture_page opens the requested place.
 pub fn fx_no_station(mode : String) -> Bool {
-  fx.none || mode == "settings-first-station" || mode == "settings-first-station-hub" || mode.starts_with("place-first-station-")
+  fx.none || mode == "settings-first-station" || mode.starts_with("settings-first-station-l4es-") || mode == "settings-first-station-hub" || mode.starts_with("place-first-station-")
 }
 
 ///|
@@ -4159,7 +4159,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
             }
             _ => Some(view)
           }
-        } else if mode == "settings-workspace-l4es-bound" || mode == "settings-l4es-bound" || mode == "settings-serverless-new" || mode == "settings-stations-serverless" || mode == "settings-serverless-remove-only" || mode.starts_with("newchat-noneup-serverless") {
+        } else if mode == "settings-workspace-l4es-bound" || mode == "settings-l4es-bound" || mode == "settings-serverless-new" || mode == "settings-stations-serverless" || mode == "settings-serverless-remove-only" || mode.starts_with("newchat-noneup-serverless") || mode.starts_with("settings-first-station-l4es-") {
           match view {
             codec::Json::Object(fields) => {
               let next = fields.copy()
@@ -4171,8 +4171,15 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
               // (one serverless station joined as Maple; the stations' list's fixture one still starting too)
               let joined = obj([("id", str("0a1b2c3d4e")), ("provider", str("l4es")), ("name", str("Serverless 0a1b")), ("size", str("standard")), ("station", str("st2")), ("created_at", codec::Json::Number(1796544000.0, None))])
               let starting = obj([("id", str("9f8e7d6c5b")), ("provider", str("l4es")), ("name", str("Serverless 9f8e")), ("size", str("large")), ("created_at", codec::Json::Number(1796547600.0, None))])
+              let failed = obj([("id", str("9f8e7d6c5b")), ("provider", str("l4es")), ("name", str("Serverless 9f8e")), ("size", str("large")), ("failed", codec::Json::True), ("failed_code", str("ended")), ("failed_why", str("L4ES sandbox state stopped (rev 1); failure: no capacity")), ("created_at", codec::Json::Number(1796547600.0, None))])
               if mode == "settings-stations-serverless" {
                 let _ = next.set("managed", codec::Json::Array([joined, starting]))
+              } else if mode == "settings-first-station-l4es-starting" {
+                let _ = next.set("managed", codec::Json::Array([starting]))
+              } else if mode == "settings-first-station-l4es-failed" {
+                let _ = next.set("managed", codec::Json::Array([failed]))
+              } else if mode == "settings-first-station-l4es-bound" {
+                let _ = next.set("managed", codec::Json::Array([]))
               } else if mode != "settings-workspace-l4es-bound" {
                 let _ = next.set("managed", codec::Json::Array([joined]))
               }

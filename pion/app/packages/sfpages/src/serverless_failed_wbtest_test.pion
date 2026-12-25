@@ -72,3 +72,247 @@ test "a serverless station that failed to start says why in its row, and its pre
     if !(t.find("它将移出工作区，L4ES 中的沙箱和数据卷一并删除，无法恢复。") is Some(_)) { panic("its delete not asked") }
   }
 }
+
+///|
+test "first-station L4ES onboarding connects, switches to inline create on bind, and sends macOS large create" {
+  let bound = signals::signal(false)
+  let connecting = signals::signal(false)
+  let calls : Array[(String, codec::Json)] = []
+  let t = setting_tester(.Stations, 1280.0, platform=0, mode="settings-first-station", over=fn(base) {
+    sfbase::Source::{
+      ..base,
+      topic_read: fn(name, params) {
+        let tp = base.topic(name, params).get().snapshot()
+        if name == "doing" && connecting.get() {
+          return sfbase::Topic::{
+            ..tp,
+            value: Some(settings::obj([("doing", codec::Json::Array([settings::obj([("call", settings::str("workspace.connectL4es")), ("params", settings::obj([("workspace", settings::str("ws1"))])), ("stage", settings::str("running"))])]))])),
+          }
+        }
+        if name == "workspace" && bound.get() {
+          match tp.value {
+            Some(codec::Json::Object(fields)) => {
+              let next = fields.copy()
+              next.set("l4es", settings::obj([
+                ("url", settings::str("https://l4es.afk.surf")),
+                ("org_id", codec::Json::Number(21.0, Option::None)),
+                ("org_name", settings::str("星火实验室")),
+                ("updated_at", codec::Json::Number(1796544000.0, Option::None)),
+              ]))
+              return sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(next)) }
+            }
+            _ => ()
+          }
+        }
+        tp
+      },
+      call: fn(name, params, done) {
+        calls.push((name, params))
+        if name == "workspace.connectL4es" {
+          connecting.set(true)
+          done(Ok(settings::obj([("authorize_url", settings::str("https://l4es.afk.surf/oauth/start"))])))
+        } else if name == "workspace.addServerless" {
+          done(Ok(settings::obj([("id", settings::str("new-1"))])))
+        } else {
+          (base.call)(name, params, done)
+        }
+      },
+    }
+  })
+  t.run_for(ui::move_most_ms)
+  if t.find("L4ES 无服务器 Station") is None || t.find("用云端无服务器 station 立即开始，或接入你自己的电脑与服务器。") is None {
+    panic("missing L4ES onboarding card or cloud lead")
+  }
+  t.click(.Button, label="连接 L4ES")
+  t.run_for(ui::move_most_ms)
+  if !collections::arr_iter(calls).any(fn(c) { c.0 == "workspace.connectL4es" }) {
+    panic("clicking Connect L4ES did not call workspace.connectL4es")
+  }
+  // While busy, connect button is disabled
+  match t.query(.Button, label="连接 L4ES") {
+    Some(btn) if !btn.disabled => panic("Connect L4ES must be disabled while busy")
+    Option::None => panic("Connect L4ES button disappeared while busy")
+    _ => ()
+  }
+  // Browser OAuth completes: workspace pushes l4es binding -> inline create card appears
+  connecting.set(false)
+  bound.set(true)
+  t.run_for(ui::move_most_ms)
+  if t.find("新建无服务器 Station") is None || t.find("管理 L4ES") is None {
+    panic("did not switch to inline create card when L4ES bound")
+  }
+  t.tap_text("macOS")
+  t.tap_text("大")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="新建")
+  t.run_for(ui::move_most_ms)
+  let add_calls = collections::arr_filter(calls, fn(c) { c.0 == "workspace.addServerless" })
+  if add_calls.length() != 1 {
+    panic("expected 1 workspace.addServerless call, got " + add_calls.length().to_string())
+  }
+  let p = Some(add_calls[0].1)
+  if settings::text(p, "system") != "macos" || settings::text(p, "size") != "large" {
+    panic("unexpected addServerless params: system=" + settings::text(p, "system") + " size=" + settings::text(p, "size"))
+  }
+}
+
+///|
+test "first-station L4ES pending starting and failed states, l4es_unreachable force delete, member read-only, and org workspace exclusion" {
+  // 1. Manager sees failed item, can still create, and l4es_unreachable falls back to force: true
+  let calls : Array[(String, codec::Json)] = []
+  let t = setting_tester(.Stations, 1280.0, platform=0, mode="settings-first-station-l4es-failed", over=fn(base) {
+    sfbase::Source::{
+      ..base,
+      call: fn(name, params, done) {
+        calls.push((name, params))
+        if name == "workspace.deleteServerless" && !settings::flag(Some(params), "force") {
+          done(Err(settings::obj([("code", settings::str("l4es_unreachable")), ("message", settings::str("L4ES unreachable"))])))
+        } else if name == "workspace.deleteServerless" {
+          done(Ok(settings::obj([])))
+        } else {
+          (base.call)(name, params, done)
+        }
+      },
+    }
+  })
+  t.run_for(ui::move_most_ms)
+  if t.find("Serverless 9f8e") is None || t.find("启动失败") is None || t.find("沙箱在加入工作区前停止了 · L4ES sandbox state stopped (rev 1); failure: no capacity") is None {
+    panic("failed pending card missing name, status, or reason")
+  }
+  if t.find("新建无服务器 Station") is None {
+    panic("all-failed pending state must still offer create form to manager")
+  }
+  t.click(.Button, label="删除")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="删除无服务器 Station")
+  t.run_for(ui::move_most_ms)
+  if t.find("仅从 Monoid 移除") is None {
+    panic("l4es_unreachable did not open remove-only confirmation")
+  }
+  t.click(.Button, label="仅从 Monoid 移除")
+  t.run_for(ui::move_most_ms)
+  let del_calls = collections::arr_filter(calls, fn(c) { c.0 == "workspace.deleteServerless" })
+  if del_calls.length() != 2 || !settings::flag(Some(del_calls[1].1), "force") {
+    panic("expected 2 deleteServerless calls with second force=true")
+  }
+
+  // 2. Member sees starting pending item read-only (no delete button, no connect button)
+  let t_mem = setting_tester(.Stations, 1280.0, platform=0, mode="settings-first-station-l4es-starting", over=fn(base) {
+    sfbase::Source::{
+      ..base,
+      topic_read: fn(name, params) {
+        let tp = base.topic(name, params).get().snapshot()
+        if name == "workspace" {
+          match tp.value {
+            Some(codec::Json::Object(fields)) => {
+              let next = fields.copy()
+              next.set("role", settings::str("member"))
+              return sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(next)) }
+            }
+            _ => ()
+          }
+        }
+        tp
+      },
+    }
+  })
+  t_mem.run_for(ui::move_most_ms)
+  if t_mem.find("Serverless 9f8e") is None || t_mem.find("正在云端启动，就绪后自动加入…") is None {
+    panic("member did not see starting serverless station")
+  }
+  if t_mem.query(.Button, label="删除") is Some(_) || t_mem.find("连接 L4ES") is Some(_) {
+    panic("member must not see delete or connect L4ES actions")
+  }
+
+  // 3. Org workspace hides L4ES card completely and keeps original BYOD lead
+  let t_org = setting_tester(.Stations, 1280.0, platform=0, mode="settings-first-station", over=fn(base) {
+    sfbase::Source::{
+      ..base,
+      topic_read: fn(name, params) {
+        let tp = base.topic(name, params).get().snapshot()
+        if name == "workspace" {
+          match tp.value {
+            Some(codec::Json::Object(fields)) => {
+              let next = fields.copy()
+              next.set("org", settings::obj([("id", settings::str("org1")), ("name", settings::str("Acme"))]))
+              return sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(next)) }
+            }
+            _ => ()
+          }
+        }
+        tp
+      },
+    }
+  })
+  t_org.run_for(ui::move_most_ms)
+  if t_org.find("L4ES 无服务器 Station") is Some(_) || t_org.find("连接 L4ES") is Some(_) {
+    panic("org workspace must hide L4ES onboarding card")
+  }
+  if t_org.find("agent 运行在你的电脑或服务器上，先接入一台机器即可开始使用。") is None {
+    panic("org workspace must keep original firstNote")
+  }
+}
+
+///|
+test "new_chat_node NewKind::First shows starting state when a serverless station is starting" {
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let base = sffixture::fixture("settings-first-station-l4es-starting")
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let tp = base.topic(name, params).get().snapshot()
+      if name == "newChat" {
+        return sfbase::Topic::{
+          ..tp,
+          value: Some(settings::obj([("stations", codec::Json::Array([])), ("any", codec::Json::False)])),
+        }
+      }
+      tp
+    },
+  }
+  let w = sfbase::Workspace::{ id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "lin@example.com" }
+  let core = sfbase::settings_core(src, w)
+  let frame = NewChatNodeFrame::{
+    core: core,
+    ground: fn(_) { 0L },
+    width: fn() { 1280.0 },
+    apart: fn() { false },
+    pane: fn() { Option::None },
+    bar: fn(_) { },
+    over: fn(_, _) { },
+    foot: fn() { 0.0 },
+    in_place: false,
+    stays: Option::None,
+    sent: fn(_) { },
+  }
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    new_chat_node(root, src, w, frame, tips)
+  }, w=1280.0, h=800.0, platform=0, loc="src/sfpages/serverless_failed_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  if t.find("无服务器 Station 启动中") is None || t.find("Serverless 9f8e 正在云端启动，就绪后自动加入。") is None {
+    panic("new_chat_node did not show serverless starting state")
+  }
+  if t.find("添加第一台 station") is Some(_) {
+    panic("new_chat_node must not prompt to add first station while serverless station is starting")
+  }
+  if t.query(.Button, label="查看 Station 状态") is None {
+    panic("new_chat_node starting state missing See Stations button")
+  }
+}
+
+///|
+test "first-station L4ES onboarding settles cleanly across 60, 120, 24, and 7 FPS" {
+  for fps_ms in [1000.0 / 60.0, 1000.0 / 120.0, 1000.0 / 24.0, 1000.0 / 7.0] {
+    for mode in ["settings-first-station", "settings-first-station-l4es-bound"] {
+      let t = setting_tester(.Stations, 390.0, platform=2, mode=mode)
+      t.set_frame_period(fps_ms)
+      t.run_for(ui::move_most_ms)
+      if t.corner_faults() != [] || t.placed_faults() != [] {
+        panic("FPS=" + fps_ms.to_string() + " mode=" + mode + " faults: corners=" + t.corner_faults().join("; ") + " placed=" + t.placed_faults().join("; "))
+      }
+    }
+  }
+}
