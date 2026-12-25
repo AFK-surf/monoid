@@ -1326,6 +1326,27 @@ export class Station extends ProductionStation {
   protected override state(station: string) {
     return this.#lateState.through(super.state(station));
   }
+  #lateRelayToken = new LateOpening();
+  #failRelayToken = false;
+  /** Holds signing of the initial `relay_token` frame during socket opening until `letRelayToken`. */
+  holdRelayToken() {
+    this.#lateRelayToken.hold();
+  }
+  relayTokenHeld() {
+    return this.#lateRelayToken.held();
+  }
+  letRelayToken(fail = false) {
+    this.#failRelayToken = fail;
+    this.#lateRelayToken.go();
+  }
+  protected override async relayToken(station: string) {
+    const token = await this.#lateRelayToken.through(super.relayToken(station));
+    if (this.#failRelayToken) {
+      this.#failRelayToken = false;
+      throw new Error("relay token failed (test)");
+    }
+    return token;
+  }
   // How its membership tokens are signed (membership.ts): the next `n` failing, or the next held until let go.
   #signFails = 0;
   #signHeld: Promise<void> | null = null;
