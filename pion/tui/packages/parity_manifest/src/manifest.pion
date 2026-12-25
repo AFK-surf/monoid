@@ -96,6 +96,7 @@ pub fn entries() -> Array[Entry] {
     entry(Surface::Route, "Plugins", Coverage::Native, Some(Prototype::ListDetail), Status::Implemented),
     entry(Surface::Route, "Plugin", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
     entry(Surface::Route, "WorkspacePluginView", Coverage::NotApplicable, None, Status::Planned),
+    entry(Surface::Route, "WorkspacePluginLayer", Coverage::NotApplicable, None, Status::Planned),
     entry(Surface::Route, "NewProfile", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
     entry(Surface::Route, "ProfileAccount", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
     entry(Surface::Route, "VaultItems", Coverage::Native, Some(Prototype::ListDetail), Status::Implemented),
@@ -182,6 +183,7 @@ pub fn title_key(surface : Surface, name : String) -> String {
     (Surface::Route, "Plugins") => "tui.ui.route.plugins"
     (Surface::Route, "Plugin") => "tui.ui.route.plugin"
     (Surface::Route, "WorkspacePluginView") => "tui.ui.route.workspacePluginView"
+    (Surface::Route, "WorkspacePluginLayer") => "tui.ui.route.workspacePluginView"
     (Surface::Route, "NewProfile") => "tui.ui.route.newProfile"
     (Surface::Route, "ProfileAccount") => "tui.ui.route.profileAccount"
     (Surface::Route, "VaultItems") => "tui.ui.route.vaultItems"
