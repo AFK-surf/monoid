@@ -66,18 +66,34 @@ struct InboxPeer {
   mut tried : Int
 }
 
+/// What bringing the state held here to a station that holds `there` came to, where taking `there` in moved nothing
+/// here: `put` as `inbox_to_put` made it, `as_held` where that is what is held here. The clock has no part in it before
+/// `valid_until`, when the first snooze of either ends.
+struct InboxBrought {
+  there : InboxState
+  valid_until : Int64
+  put : Option[InboxState]
+  as_held : Bool
+}
+
 struct InboxCarries {
   peers : Map[String, InboxPeer]
   slots : ReadSlots
   /// What is held here as it was said last, and the last change made of two states: every station is sent the same.
   mut own : Option[InboxSaid]
   mut moved : Option[(String, String, base_codec::Json)]
+  /// The workspace, person and state held here that `brought` is of, each by the digest the station said: most stations
+  /// hold the same, so a change is worked out once, not once a station.
+  mut brought_of : Option[(String, String, InboxState)]
+  brought : Map[String, InboxBrought]
+  /// How many times it was worked out.
+  mut brought_made : Int
   /// What goes on once nothing a person waits on is on its way.
   yielding : Array[() -> Unit]
 }
 
 fn InboxCarries::new() -> InboxCarries {
-  InboxCarries::{ peers: Map::new(), slots: ReadSlots::new(INBOX_CARRY_BUDGET, most=INBOX_CARRY_MOST), own: None, moved: None, yielding: [] }
+  InboxCarries::{ peers: Map::new(), slots: ReadSlots::new(INBOX_CARRY_BUDGET, most=INBOX_CARRY_MOST), own: None, moved: None, brought_of: None, brought: Map::new(), brought_made: 0, yielding: [] }
 }
 
 fn InboxCarries::clear(self : InboxCarries) -> Unit {
@@ -85,7 +101,32 @@ fn InboxCarries::clear(self : InboxCarries) -> Unit {
   self.slots.clear()
   self.own = None
   self.moved = None
+  self.brought_of = None
+  self.brought.clear()
   self.yielding.clear()
+}
+
+/// What was worked out for a station holding `there` while `now` is held here. The digest is the station's own word, so
+/// the state is compared too: by reference where stations were sent the same.
+fn InboxCarries::brought_to(self : InboxCarries, ws : String, sub : String, now : InboxState, there : InboxState, digest : String, now_ms : Int64) -> Option[InboxBrought] {
+  match self.brought_of {
+    Some((w, s, n)) if w == ws && s == sub && physical_equal(n, now) => match self.brought.get(digest) {
+      Some(b) if now_ms < b.valid_until && (physical_equal(b.there, there) || inbox_state_equal(b.there, there)) => Some(b)
+      _ => None
+    }
+    _ => None
+  }
+}
+
+fn InboxCarries::bring_keep(self : InboxCarries, ws : String, sub : String, now : InboxState, digest : String, made : InboxBrought) -> Unit {
+  match self.brought_of {
+    Some((w, s, n)) if w == ws && s == sub && physical_equal(n, now) => ()
+    _ => {
+      self.brought.clear()
+      self.brought_of = Some((ws, sub, now))
+    }
+  }
+  self.brought.set(digest, made)
 }
 
 fn InboxCarries::peer(self : InboxCarries, key : String, sub : String) -> InboxPeer {
@@ -126,6 +167,23 @@ fn inbox_to_put(now : InboxState, there : InboxState, now_ms : Int64) -> Option[
   if inbox_state_equal(now, there) && !inbox_has_expired_snoozed(there, now_ms) { return None }
   let merged = inbox_merge(there, now, now_ms)
   if inbox_state_equal(merged, there) { None } else { Some(merged) }
+}
+
+/// When the first snooze of `a` or `b` ends, the greatest time where none runs; none where one is over already.
+fn inbox_snooze_ends(a : InboxState, b : InboxState, now_ms : Int64) -> Option[Int64] {
+  let mut ends = 9223372036854775807L
+  for s in [a, b] {
+    for k in s.snoozed.keys() {
+      match s.snoozed.get(k) {
+        Some(e) if e.until > 0L => {
+          if e.until <= now_ms { return None }
+          if e.until < ends { ends = e.until }
+        }
+        _ => ()
+      }
+    }
+  }
+  Some(ends)
 }
 
 /// The inbox held here carried to station `address`. `unread`: what it holds is read first (its events were missed, or
@@ -398,23 +456,46 @@ fn ClientCore::inbox_carry_bring(self : ClientCore, run : InboxRun, there : Opti
     Ok(h) => h
     Err(_) => return fail()
   }
-  if there is Some(t) && !(held.state is Some(s) && physical_equal(s, t)) {
-    if self.inbox_take(run.ws, run.sub, t, Some(run.address), held=held, carry=(run.id, run.gen)) is Err(_) { return fail() }
+  let known = match (held.state, there, said) {
+    // (a station not met yet, or owed with nothing to send it, has its flags written the long way)
+    (Some(n), Some(t), Some(s)) if held.met.contains(run.id) => match self.inbox_carries.brought_to(run.ws, run.sub, n, t, s.digest, self.choose_now()) {
+      Some(b) if b.put is Some(_) || !held.owed.contains(run.id) => Some(b)
+      _ => None
+    }
+    _ => None
   }
-  let now = match self.inbox_record(run.ws, run.sub) {
-    Ok(h) => h.state
-    Err(_) => return fail()
-  }
-  let put = match (now, there) {
-    (Some(n), Some(t)) => inbox_to_put(n, t, self.choose_now())
-    (Some(n), None) => Some(n)
-    (None, _) => None
+  let (now, put, as_held) = match known {
+    Some(b) => (held.state, b.put, b.as_held)
+    None => {
+      if there is Some(t) && !(held.state is Some(s) && physical_equal(s, t)) {
+        if self.inbox_take(run.ws, run.sub, t, Some(run.address), held=held, carry=(run.id, run.gen)) is Err(_) { return fail() }
+      }
+      let now = match self.inbox_record(run.ws, run.sub) {
+        Ok(h) => h.state
+        Err(_) => return fail()
+      }
+      let put = match (now, there) {
+        (Some(n), Some(t)) => inbox_to_put(n, t, self.choose_now())
+        (Some(n), None) => Some(n)
+        (None, _) => None
+      }
+      let as_held = match (put, now) { (Some(p), Some(n)) => inbox_state_equal(p, n); _ => false }
+      self.inbox_carries.brought_made += 1
+      match (held.state, now, there, said) {
+        (Some(was), Some(n), Some(t), Some(s)) if physical_equal(was, n) => match inbox_snooze_ends(n, t, self.choose_now()) {
+          Some(valid_until) => self.inbox_carries.bring_keep(run.ws, run.sub, n, s.digest, InboxBrought::{ there: t, valid_until, put: if as_held { now } else { put }, as_held })
+          None => ()
+        }
+        _ => ()
+      }
+      (now, put, as_held)
+    }
   }
   match (put, now) {
     (Some(p), Some(n)) => {
       self.inbox_mark(run.ws, run.sub, false, run.id, true)
       match said {
-        Some(s) if !run.whole => self.inbox_carry_patch(run, s, p, n)
+        Some(s) if !run.whole => self.inbox_carry_patch(run, s, p, n, as_held)
         _ => self.inbox_carry_whole(run, n)
       }
     }
@@ -422,13 +503,12 @@ fn ClientCore::inbox_carry_bring(self : ClientCore, run : InboxRun, there : Opti
   }
 }
 
-/// `put` said as what moved of `base`, the state the station holds; `now` what is held here.
-fn ClientCore::inbox_carry_patch(self : ClientCore, run : InboxRun, base : InboxSaid, put : InboxState, now : InboxState) -> Unit {
+/// `put` said as what moved of `base`, the state the station holds; `now` what is held here (`as_held`: the same as `put`).
+fn ClientCore::inbox_carry_patch(self : ClientCore, run : InboxRun, base : InboxSaid, put : InboxState, now : InboxState, as_held : Bool) -> Unit {
   let peer = match self.inbox_run_peer(run) {
     Some(p) => p
     None => return
   }
-  let as_held = inbox_state_equal(put, now)
   let want = if as_held { self.inbox_carries.own_said(now) } else { inbox_said_of(put, inbox_state_json(put)) }
   let heard = peer.heard
   // (a few bytes: no place held for it)
