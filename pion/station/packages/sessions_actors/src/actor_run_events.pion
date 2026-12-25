@@ -816,7 +816,8 @@ pub fn ActorsGen::on_event_k(
     return
   }
   // Its turn given up on is over. A notice that came meanwhile waited for that alone: it goes on as ever, with what is
-  // held; else what is held stays so, for a person or the next notice (host_sessions `turn_gone` alike).
+  // held (but what that turn may have read, `held_read`); else what is held stays so, for a person or the next notice
+  // (host_sessions `turn_gone` alike).
   if ev_type == "turnGone" {
     self.enqueue_k(
       a,

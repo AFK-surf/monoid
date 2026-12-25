@@ -955,6 +955,8 @@ fn deliver_pending_with(
       continue
     }
     if owner.failover.handoff_in_flight.contains(key) { continue }
+    // (what a turn given up on may have read stays: held_said.pion)
+    let (batch, row) = match past_held_said(db, owner, key, batch, row) { Some(p) => p; None => continue }
     let newest = batch.newest()
     // (a notice come since joins what is held with a turn given up on, as long as that one may be at work: `turn_gone`)
     match owner.failover.given_up.get(key) {

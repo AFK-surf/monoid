@@ -80,6 +80,8 @@ struct FailoverState {
   strays : Map[String, Array[String]]
   // session_key -> a notice came since and was held for that alone
   held_late : Map[String, Bool]
+  // session_key -> what was said (`InputBatch::newest_said`) of which a turn given up on may have read some (held_said.pion)
+  held_said : Map[String, String]
   // session_key -> its last turn whose agent went with its words unanswered (unread_words.pion)
   words_out : Map[String, String]
   // Production/test callback to trigger async model refresh for a profile
@@ -222,6 +224,7 @@ fn FailoverState::new() -> FailoverState {
     given_up: Map::new(),
     strays: Map::new(),
     held_late: Map::new(),
+    held_said: Map::new(),
     words_out: Map::new(),
     on_refresh_models: None,
     on_recheck_profile: None,

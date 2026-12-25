@@ -11,6 +11,8 @@ import "station_sys"
 //   answered (`codex_words_out`). But with something said into it that Codex may have read and did not say so
 //   (`codex_steer_out`), going on by itself would say that again: it is left for a person, as below.
 // - Not known to be: it may be at work still, so the turn ends `Unanswered`, and what people said waits for them.
+// One being stopped is stopped; where the app-server is not known to be gone, as one whose stop was not confirmed in time
+// (`codex_leave`): a change of its run or a new conversation goes on with nothing by itself beside it.
 // What never was given its prompt starts again by itself.
 // A runner that takes nothing is ended first, by its pid, or it would go on with those prompts beside what comes after.
 // One whose connection is gone is never signalled: another station may have it now, and its turns with it.
@@ -82,12 +84,13 @@ fn codex_link_lost(w : World, account : AccountRunner, state : CodexState, run :
     let turn = state.turns[key]
     if !codex_prompted(state, run, turn) { continue }
     codex_words_out(state, turn)
-    if host_runtime::cancelled(turn.request.stop) { codex_finish(state, turn, Some("agent stopped")) }
+    let stopping = host_runtime::cancelled(turn.request.stop)
+    if gone && stopping { codex_finish(state, turn, Some("agent stopped")) }
     else if gone && !codex_steer_out(state, turn) { codex_finish(state, turn, Some(CODEX_LINK_LOST), fail_kind=TurnFailKind::Network) }
     else {
-      // (over once its runner is: `codex_hosted`)
+      // (over once its app-server is: `codex_hosted`)
       codex_stray(state, turn, turn.turn_id)
-      codex_finish(state, turn, Some(CODEX_LINK_LOST), fail_kind=TurnFailKind::Unanswered)
+      codex_finish(state, turn, Some(if stopping { "agent stopped" } else { CODEX_LINK_LOST }), fail_kind=TurnFailKind::Unanswered)
     }
   }
   if heard.closed && !gone { result } else { Err(CODEX_LINK_LOST) }
