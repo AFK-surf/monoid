@@ -44,6 +44,8 @@ pub enum TypedView {
   ConnectCandidates(TypedConnectCandidatesView)
   Connects(TypedConnectsView)
   Connect(TypedConnectView)
+  Fleet(TypedFleetView)
+  StationUpdates(TypedStationUpdates)
   Station(TypedStationView)
   StationPart(TypedStationPartView)
 }
@@ -942,6 +944,8 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::ConnectCandidates(x), TypedView::ConnectCandidates(y)) => x == y
     (TypedView::Connects(x), TypedView::Connects(y)) => x == y
     (TypedView::Connect(x), TypedView::Connect(y)) => x == y
+    (TypedView::Fleet(x), TypedView::Fleet(y)) => x == y
+    (TypedView::StationUpdates(x), TypedView::StationUpdates(y)) => x == y
     (TypedView::Station(x), TypedView::Station(y)) => typed_station_same(x, y)
     (TypedView::StationPart(x), TypedView::StationPart(y)) => typed_station_part_same(x, y)
     _ => false

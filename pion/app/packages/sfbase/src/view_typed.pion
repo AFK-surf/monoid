@@ -38,6 +38,21 @@ pub fn connect_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedConnect
   match view_said("connect", v) { Some(core_bus::TypedView::Connect(x)) => Some(x); _ => Option::None }
 }
 
+/// The card of a workspace's agents at work, one of no words while not answered.
+pub fn fleet_of(v : Option[codec::Json]) -> core_bus::TypedFleetView {
+  match view_said("fleet", v) {
+    Some(core_bus::TypedView::Fleet(x)) => x
+    _ => core_bus::TypedFleetView::{
+      at: "", spent: core_bus::Rows::of([]), chats: 0, chats_text: "", used_text: "", devices: 0, today: Option::None, week: Option::None,
+      tasks_text: Option::None, tasks: Option::None, tasks_per: Option::None,
+    }
+  }
+}
+
+pub fn station_updates_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationUpdates] {
+  match view_said("stationUpdates", v) { Some(core_bus::TypedView::StationUpdates(x)) => Some(x); _ => Option::None }
+}
+
 /// Whether `a` and `b` are the very same view, or neither is one.
 pub fn same_held[T](a : Option[T], b : Option[T]) -> Bool {
   match (a, b) {

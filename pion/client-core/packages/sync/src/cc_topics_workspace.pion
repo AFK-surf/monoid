@@ -1,6 +1,7 @@
 // Workspace, account, preset and settings view topics.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "present"
 import "protocol"
@@ -1374,7 +1375,7 @@ fn ClientCore::evaluate_station_updates_topic(self : ClientCore, id : Int64, top
     lang=self.lang,
     shown_software=Some(fn(st : String, sw : base_codec::Json) -> base_codec::Json { self.put_over(st, PutAt::Item("updates", "station"), self.overview_readings.software_over(self.db.id, st, sw)) }),
   ) {
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::View(id, core_bus::TypedView::StationUpdates(j)))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }
