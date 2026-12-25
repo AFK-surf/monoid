@@ -1,7 +1,7 @@
 // Run the service worker's notices (web/public/sw.js) over pages of its origin. A foreground page must answer to
 // suppress a push. A click picks an app page by URL so even a frozen tab can take it.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 
@@ -197,16 +197,35 @@ test("a notice skips the monoid.link landing page but can wake the app at a bare
   assert.deepEqual(w.opened, []);
 });
 
-test("a notice opens a new app window when only legal and support pages are open", async () => {
-  const pages = ["/privacy", "/en/terms", "/trademark.html", "/en/support/"].map((path, i) =>
-    page(`https://app.example${path}`, i === 0, i === 0));
+for (const path of ["/v1/auth/done", "/v1/auth/device/complete", "/v1/auth/device/example", "/v1/auth/google/callback", "/web.html"]) {
+  test(`a notice skips ${path} and focuses the background app`, async () => {
+    const standalone = page(`https://app.example${path}`, true, true);
+    const background = app(false);
+    const w = worker([standalone, background]);
+    await w.click();
+    assert.equal(standalone.focuses, 0);
+    assert.deepEqual(standalone.posted, []);
+    assert.equal(background.focuses, 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(background.posted)), [{ stillfailNavigate: "/w/a/chats/c1" }]);
+    assert.deepEqual(w.opened, []);
+  });
+}
+
+test("a notice skips every static HTML page under web/public and opens a new app window", async () => {
+  const files = readdirSync(new URL("../web/public/", import.meta.url), { encoding: "utf8", recursive: true })
+    .filter((name) => name.endsWith(".html"));
+  assert.ok(files.length > 0);
+  const pages = files.flatMap((file) => {
+    const path = new URL(file, "https://app.example/").href.slice(0, -".html".length);
+    return [path + ".html", path, path + "/"].map((url) => page(url, false, false));
+  });
   const w = worker(pages);
   await w.click();
-  assert.deepEqual(w.opened, ["/w/a/chats/c1"]);
   for (const p of pages) {
     assert.equal(p.focuses, 0, p.url);
     assert.deepEqual(p.posted, [], p.url);
   }
+  assert.deepEqual(w.opened, ["/w/a/chats/c1"]);
 });
 
 test("a notice clicked prefers focused over visible over hidden app tabs", async () => {

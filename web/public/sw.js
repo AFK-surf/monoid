@@ -653,8 +653,8 @@ async function fetchVapidKey() {
   }
 }
 
-// Standalone web pages that never boot the Pion app (cloud/src/web.ts WEB_PAGES + admin console).
-const NON_APP_PAGE = /^\/(?:login|auth\/callback|slack\/installed|l4es\/connected|vault\/oauth|connect\/station|web|admin(?:\/.*)?|w\/[^/]+\/s\/[^/]+\/services\/[^/]+)\/?$/;
+// The web pages (cloud/src/web.ts WEB_PAGES), admin console and API responses such as sign-in confirmations never boot the app.
+const NON_APP_PAGE = /^\/(?:login|auth\/callback|slack\/installed|l4es\/connected|vault\/oauth|connect\/station|web(?:\.html)?|v1(?:\/.*)?|admin(?:\/.*)?|w\/[^/]+\/s\/[^/]+\/services\/[^/]+)\/?$/;
 // The static pages in web/public and web/public/en have no app to receive a notification click.
 const STATIC_PAGE = /^\/(?:en\/)?(?:privacy|support|terms|trademark)(?:\.html)?\/?$/;
 
