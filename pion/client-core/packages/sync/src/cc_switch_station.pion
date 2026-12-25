@@ -554,15 +554,31 @@ fn local_has_usable_account(
   false
 }
 
-/// Project an in-flight native chat handoff stage from the session summary onto `ChatView.handoffStage`.
+/// Strip the internal `handoffStage` carrier from `out.agents[]` after `with_chat_station` projects it
+/// onto `ChatView.handoffStage` (zero allocation when no agent carries it).
+fn without_handoff_stage(out : base_codec::Json) -> base_codec::Json {
+  let agents = present::cj_arr(out, "agents")
+  let mut said = false
+  for a in agents {
+    if base_codec::json_get(a, "handoffStage").is_some() {
+      said = true
+    }
+  }
+  if !said {
+    return out
+  }
+  let kept : Array[base_codec::Json] = []
+  for a in agents {
+    kept.push(present::cj_without(a, "handoffStage"))
+  }
+  present::cj_with(out, "agents", base_codec::json_arr(kept))
+}
+
+/// Normalize a raw `handoffStage` object carried on `out.agents[]` or `row_agents[]` (zero SQL reads).
 /// Pre-commit stages (`preparing | contacting | transferring`) stay separate from `moving`; `activating`
 /// (post-Fence-2 202 window) is mapped to `ChatMoving` by `cc_chat_station.pion` so writes stay locked.
-fn ClientCore::handoff_stage_view(self : ClientCore, station : String, key : String) -> Option[base_codec::Json] {
-  let sum = match store::session_summary(self.db, station, key) {
-    Some(s) => s
-    None => return None
-  }
-  let hs = match switch_obj_or_none(sum, "handoffStage") {
+fn normalize_handoff_stage(src : base_codec::Json) -> Option[base_codec::Json] {
+  let hs = match switch_obj_or_none(src, "handoffStage") {
     Some(j) => j
     None => return None
   }
@@ -579,6 +595,23 @@ fn ClientCore::handoff_stage_view(self : ClientCore, station : String, key : Str
     ("total", base_codec::json_num(total)),
     ("toName", base_codec::json_str(to_name)),
   ]))
+}
+
+/// Project an in-flight native chat handoff stage from the already-loaded `out.agents` (or `row_agents`).
+fn handoff_stage_of(out : base_codec::Json, row_agents : Array[base_codec::Json]) -> Option[base_codec::Json] {
+  for a in present::cj_arr(out, "agents") {
+    match normalize_handoff_stage(a) {
+      Some(st) => return Some(st)
+      None => ()
+    }
+  }
+  for r in row_agents {
+    match normalize_handoff_stage(r) {
+      Some(st) => return Some(st)
+      None => ()
+    }
+  }
+  None
 }
 
 /// Build a `ChatMoving` payload for a native chat in post-Fence-2 `activating` stage,

@@ -553,11 +553,13 @@ test "switch_station: handoffStage projects onto ChatView, activating locks comp
   sws_must(!tr_page.contains("\"switchStation\""), "transferring leaves switchStation untouched: " + tr_page)
   sws_must(!tr_page.contains("\"moving\""), "transferring must not set moving: " + tr_page)
   sws_must(tr_page.contains("\"path\":[\"handoffStage\"],\"set\":{\"stage\":\"transferring\",\"done\":1,\"total\":2,\"toName\":\"Maple\"}"), "transferring delta projected: " + tr_page)
+  sws_must(!tr_page.contains("\"agents\""), "transferring delta does not leak handoffStage on agents[]: " + tr_page)
 
   // Post-Fence-2 activating stage: delta sets moving (reusing ChatMoving + existing i18n) and removes switchStation.
   let act_sum = "{\"key\":\"k-hs\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"handoffStage\":{\"stage\":\"activating\",\"done\":2,\"total\":2,\"toName\":\"Maple\"}}"
   let act_page = push_stage(act_sum, "activating")
   sws_must(act_page != "", "activating pushed live delta on subscription 90")
+  sws_must(!act_page.contains("\"agents\""), "activating delta does not leak handoffStage on agents[]: " + act_page)
   sws_must(act_page.contains("\"path\":[\"switchStation\"]") && !act_page.contains("\"path\":[\"switchStation\"],\"set\""), "activating removes switchStation: " + act_page)
   sws_must(act_page.contains("\"path\":[\"moving\"],\"set\":{"), "activating sets moving: " + act_page)
   sws_must(act_page.contains("\"to\":\"Maple\"") && act_page.contains("\"held\":false"), "activating moving reuses to/held: " + act_page)
@@ -584,6 +586,18 @@ test "switch_station: handoffStage projects onto ChatView, activating locks comp
   sim_db.sessions.set(DL_ST + ":k-auto", "{\"key\":\"k-auto\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":true,\"handoffStage\":{\"stage\":\"activating\",\"done\":1,\"total\":1,\"toName\":\"Maple\"}}")
   let auto_page = lt_page(core, 91, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-auto\"}")
   sws_must(auto_page.contains("\"moving\":{") && !auto_page.contains("\"switchStation\":{"), "activating locks even without switchStation: " + auto_page)
+  match base_codec::json_parse(auto_page) {
+    base_codec::JsonParseResult::Ok(doc) => {
+      sws_must(base_codec::json_get(present::cj_at(doc, "value"), "handoffStage").is_some() || base_codec::json_get(doc, "handoffStage").is_some(), "auto_page has top-level handoffStage: " + auto_page)
+      let ags = present::cj_arr(present::cj_at(doc, "value"), "agents")
+      let ags2 = if ags.length() > 0 { ags } else { present::cj_arr(doc, "agents") }
+      sws_must(ags2.length() > 0, "auto_page has agents: " + auto_page)
+      for a in ags2 {
+        sws_must(base_codec::json_get(a, "handoffStage").is_none(), "handoffStage stripped from agents[]: " + auto_page)
+      }
+    }
+    _ => sws_must(false, "bad auto_page json: " + auto_page)
+  }
 
   // Summary diff treats handoffStage as durable (not silently dropped as unknown).
   sws_must(summary_diff_key("handoffStage") == "handoffStage", "summary_diff_key knows handoffStage")
