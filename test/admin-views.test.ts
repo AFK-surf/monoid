@@ -498,6 +498,29 @@ test("the_relays_page_charts_what_was_dropped_says_what_the_probes_found_and_kee
     { label: "电信", value: "不通", tone: "red" },
     { label: "香港", value: "12 ms" },
   ]);
+
+  // Inconclusive probes (probe-side `internal`/`resolver` faults, or `status: "offline"` only) show neutral `无数据`, never red `不通`.
+  const inconclusiveAnswer = {
+    relays: [{
+      ...answer.relays[0],
+      probes: {
+        at: now - 600,
+        lines: [
+          { probe_country: "CN", probe_region: "", probe_city: "Shanghai", probe_asn: 9808, probe_network: "China Mobile", status: "failed", failure_source: "internal" },
+          { probe_country: "CN", probe_region: "", probe_city: "Beijing", probe_asn: 9808, probe_network: "China Mobile", status: "failed", failure_source: "resolver" },
+          { probe_country: "CN", probe_region: "", probe_city: "Guangzhou", probe_asn: 4134, probe_network: "Chinanet", status: "offline" },
+          { probe_country: "HK", probe_region: "", probe_city: "Hong Kong", probe_asn: 9269, probe_network: "HKBN", status: "in-progress" },
+        ],
+      },
+    }],
+    registry: answer.registry,
+  };
+  const iv: J = relays(inconclusiveAnswer, null, now, 480).relays[0];
+  assert.deepEqual(iv.probes.items, [
+    { label: "移动", value: "无数据" },
+    { label: "电信", value: "无数据" },
+    { label: "香港", value: "无数据" },
+  ]);
 });
 
 test("a_codes_row_carries_each_products_sign_up_link", () => {

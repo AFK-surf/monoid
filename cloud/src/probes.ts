@@ -80,13 +80,13 @@ type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
  */
 export async function probeRelays(relays: string[], fetch: Fetch, wait: (ms: number) => Promise<void>): Promise<Map<string, ProbeLine[]>> {
   const found = new Map<string, ProbeLine[]>();
-  const ids = new Map<string, string>();
+  const ids = new Map<string, { id: string; protocol: "HTTP" | "HTTPS" }>();
   let first: string | null = null;
   for (const relay of relays) {
     const at = endpointOf(relay);
     if (at === null) continue;
     const { target, port } = at;
-    const protocol = new URL(relay).protocol === "http:" ? "HTTP" : "HTTPS";
+    const protocol: "HTTP" | "HTTPS" = new URL(relay).protocol === "http:" ? "HTTP" : "HTTPS";
     const response: Response | null = await fetch(GLOBALPING, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -100,15 +100,15 @@ export async function probeRelays(relays: string[], fetch: Fetch, wait: (ms: num
     const id: unknown = response?.ok ? ((await response.json().catch(() => null)) as { id?: unknown } | null)?.id : null;
     if (typeof id !== "string") continue;
     first ??= id;
-    ids.set(relay, id);
+    ids.set(relay, { id, protocol });
   }
   if (ids.size === 0) return found;
   await wait(SETTLE_MS);
-  for (const [relay, id] of ids) {
+  for (const [relay, { id, protocol }] of ids) {
     const response: Response | null = await fetch(`${GLOBALPING}/${id}`).catch(() => null);
     const value = response?.ok ? ((await response.json().catch(() => null)) as { results?: unknown } | null) : null;
     if (!Array.isArray(value?.results)) continue;
-    found.set(relay, value.results.flatMap((r) => lineOf(r)));
+    found.set(relay, value.results.flatMap((r) => lineOf(r, protocol)));
   }
   return found;
 }
@@ -214,12 +214,12 @@ const probeOf = (probe: Record<string, unknown>) => ({
 });
 
 /** Classify a probe failure into a normalized category without retaining raw error text or addresses.
- * Classifies a reset as `tls_reset` only when TCP connected (`tcp_ms` set) and TLS did not finish (`tls_ms` unset);
- * TCP-stage resets (`tcp_ms` unset) are `tcp_reset`, and post-TLS resets fall into `other`. */
+ * Classifies a reset as `tls_reset` only for HTTPS probes when TCP connected (`tcp_ms` set) and TLS did not finish
+ * (`tls_ms` unset); TCP-stage resets (`tcp_ms` unset) are `tcp_reset`, and plain HTTP or post-TLS resets are `other`. */
 export function classifyProbeError(
   rawOutput: unknown,
   statusCode?: number,
-  timings?: { tcp_ms?: number; tls_ms?: number },
+  timings?: { tcp_ms?: number; tls_ms?: number; protocol?: "HTTP" | "HTTPS" },
 ): ProbeErrorKind {
   if (typeof statusCode === "number" && Number.isInteger(statusCode) && statusCode > 0 && (statusCode < 200 || statusCode >= 400)) {
     return "http_error";
@@ -233,7 +233,7 @@ export function classifyProbeError(
     s.includes("unexpected eof") ||
     s.includes("epipe")
   ) {
-    if (timings?.tcp_ms !== undefined && timings?.tls_ms === undefined) return "tls_reset";
+    if (timings?.protocol === "HTTPS" && timings.tcp_ms !== undefined && timings.tls_ms === undefined) return "tls_reset";
     if (timings?.tcp_ms === undefined) return "tcp_reset";
     return "other";
   }
@@ -298,7 +298,7 @@ export function summarizeCnProbe(lines: readonly ProbeLine[]): CnProbeSummary | 
   };
 }
 
-function lineOf(result: unknown): ProbeLine[] {
+function lineOf(result: unknown, protocol: "HTTP" | "HTTPS"): ProbeLine[] {
   if (!result || typeof result !== "object") return [];
   const { probe, result: got } = result as {
     probe?: Record<string, unknown>;
@@ -340,7 +340,7 @@ function lineOf(result: unknown): ProbeLine[] {
     if (line.tcp_ms !== undefined) line.rtt_avg = line.tcp_ms;
   } else if ((status === "failed" && !probeSideFault) || (status === "finished" && code !== undefined)) {
     line.loss = 100;
-    line.error_kind = classifyProbeError(got.rawOutput, code, { tcp_ms: line.tcp_ms, tls_ms: line.tls_ms });
+    line.error_kind = classifyProbeError(got.rawOutput, code, { tcp_ms: line.tcp_ms, tls_ms: line.tls_ms, protocol });
   }
   return [line];
 }

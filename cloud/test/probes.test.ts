@@ -175,17 +175,40 @@ test("scheduled probeRelays performs real TLS + GET /ping from the same probes a
   });
 });
 
-test("classifyProbeError only reports tls_reset when tcp_ms is set and tls_ms is absent", () => {
-  // TCP connected, TLS failed before completing -> tls_reset.
-  assert.equal(classifyProbeError("read ECONNRESET 198.51.100.10:43340", undefined, { tcp_ms: 16 }), "tls_reset");
+test("classifyProbeError only reports tls_reset for HTTPS when tcp_ms is set and tls_ms is absent", () => {
+  // HTTPS: TCP connected, TLS failed before completing -> tls_reset.
+  assert.equal(classifyProbeError("read ECONNRESET 198.51.100.10:43340", undefined, { tcp_ms: 16, protocol: "HTTPS" }), "tls_reset");
+  // Plain HTTP: no TLS handshake exists, so a post-TCP ECONNRESET must NOT be classified as tls_reset.
+  assert.equal(classifyProbeError("read ECONNRESET", undefined, { tcp_ms: 16, protocol: "HTTP" }), "other");
+  assert.equal(classifyProbeError("read ECONNRESET", undefined, { protocol: "HTTP" }), "tcp_reset");
   // TCP-stage reset before TCP handshake completed (tcp_ms absent) -> tcp_reset, NOT tls_reset.
-  assert.equal(classifyProbeError("read ECONNRESET", undefined, {}), "tcp_reset");
+  assert.equal(classifyProbeError("read ECONNRESET", undefined, { protocol: "HTTPS" }), "tcp_reset");
   assert.equal(classifyProbeError("connect ECONNRESET", undefined, undefined), "tcp_reset");
   // Post-TLS reset after TLS already completed (tls_ms set) -> other, NOT tls_reset.
-  assert.equal(classifyProbeError("socket hang up", undefined, { tcp_ms: 16, tls_ms: 40 }), "other");
-  assert.equal(classifyProbeError("connect ECONNREFUSED", undefined, {}), "refused");
-  assert.equal(classifyProbeError("connect ETIMEDOUT", undefined, {}), "timeout");
-  assert.equal(classifyProbeError("ok", 502, { tcp_ms: 16, tls_ms: 40 }), "http_error");
+  assert.equal(classifyProbeError("socket hang up", undefined, { tcp_ms: 16, tls_ms: 40, protocol: "HTTPS" }), "other");
+  assert.equal(classifyProbeError("connect ECONNREFUSED", undefined, { protocol: "HTTPS" }), "refused");
+  assert.equal(classifyProbeError("connect ETIMEDOUT", undefined, { protocol: "HTTPS" }), "timeout");
+  assert.equal(classifyProbeError("ok", 502, { tcp_ms: 16, tls_ms: 40, protocol: "HTTPS" }), "http_error");
+});
+
+test("probeRelays on plain http:// relay does not classify post-TCP ECONNRESET as tls_reset", async () => {
+  const fetch = async (url: string, init?: RequestInit) => {
+    if (init?.method === "POST") return Response.json({ id: "m-http" }, { status: 202 });
+    assert.equal(url, "https://api.globalping.io/v1/measurements/m-http");
+    return Response.json({
+      results: [
+        {
+          probe: { country: "CN", state: "", city: "Shanghai", asn: 4134, network: "Chinanet" },
+          result: { status: "failed", failureSource: "target", rawOutput: "read ECONNRESET", timings: { total: 40, dns: 5, tcp: 15 } },
+        },
+      ],
+    });
+  };
+  const found = await probeRelays(["http://198.51.100.20:8080"], fetch, async () => {});
+  const lines = found.get("http://198.51.100.20:8080")!;
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0]!.error_kind, "other");
+  assert.equal(summarizeCnProbe(lines)?.cn_tls_reset, 0);
 });
 
 test("summarizeCnProbe excludes probe-side internal/resolver/offline failures and returns null when no valid CN probe", () => {

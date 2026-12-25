@@ -91,7 +91,19 @@ function probed(r: J, now: number, offsetMin: number) {
       const v = src.map((l) => num(l, key)).filter((x): x is number => x !== null);
       return v.length === 0 ? null : v.reduce((a, b) => a + b, 0) / v.length;
     };
-    const isHttpProbe = mine.some(
+    const isConclusive = (l: J) => {
+      const st = get(l, "status");
+      if (st === "offline" || st === "in-progress") return false;
+      const src = get(l, "failure_source");
+      if (st === "failed" && (src === "internal" || src === "resolver")) return false;
+      return true;
+    };
+    const conclusive = mine.filter(isConclusive);
+    if (conclusive.length === 0) {
+      items.push({ label: t(`core-views.admin.relay.probe.${id}`), value: t("core-views.admin.relay.probe.no_data") });
+      continue;
+    }
+    const isHttpProbe = conclusive.some(
       (l) =>
         num(l, "status_code") !== null ||
         num(l, "tcp_ms") !== null ||
@@ -100,13 +112,6 @@ function probed(r: J, now: number, offsetMin: number) {
         typeof get(l, "failure_source") === "string",
     );
     if (isHttpProbe) {
-      const conclusive = mine.filter((l) => {
-        const st = get(l, "status");
-        if (st === "offline" || st === "in-progress") return false;
-        const src = get(l, "failure_source");
-        if (st === "failed" && (src === "internal" || src === "resolver")) return false;
-        return true;
-      });
       const ok = conclusive.filter((l) => {
         if (get(l, "status") !== "finished") return false;
         const code = num(l, "status_code");
@@ -116,7 +121,7 @@ function probed(r: J, now: number, offsetMin: number) {
       });
       const failed = conclusive.length - ok.length;
       const rtt = avg(ok, "rtt_avg") ?? avg(ok, "tcp_ms") ?? avg(ok, "total_ms");
-      if (conclusive.length === 0 || ok.length === 0 || rtt === null) {
+      if (ok.length === 0 || rtt === null) {
         items.push({ label: t(`core-views.admin.relay.probe.${id}`), value: t("core-views.admin.relay.probe.none"), tone: "red" });
       } else if (failed > 0) {
         const value = t("core-views.admin.relay.probe.value_failed", { ms: Math.round(rtt), failed, total: conclusive.length });
@@ -129,7 +134,7 @@ function probed(r: J, now: number, offsetMin: number) {
       }
       continue;
     }
-    const rtt = avg(mine, "rtt_avg"), loss = avg(mine, "loss");
+    const rtt = avg(conclusive, "rtt_avg"), loss = avg(conclusive, "loss");
     const value = rtt === null ? t("core-views.admin.relay.probe.none") : loss !== null && loss > 0 ? t("core-views.admin.relay.probe.value_loss", { ms: Math.round(rtt), loss: format.fixed1(loss) }) : t("core-views.admin.relay.probe.value", { ms: Math.round(rtt) });
     const tone = rtt === null || (loss !== null && loss >= 20) ? "red" : (loss !== null && loss >= 5) || rtt >= 300 ? "amber" : undefined;
     items.push({ label: t(`core-views.admin.relay.probe.${id}`), value, ...(tone ? { tone } : {}) });
