@@ -22,7 +22,8 @@ pub let NOTICES_FORMER_PREF : String = "noticesHistory"
 
 pub let NOTICE_ITEMS_MADE : String = "SELECT 1 FROM pragma_table_info('notice_item') LIMIT 1"
 
-pub let NOTICE_ITEMS_GET : String = "SELECT json FROM notice_item WHERE ws = ? ORDER BY n"
+/// In no order asked of SQLite, which would sort them apart: `notice_items_kept` puts its few rows in order.
+pub let NOTICE_ITEMS_GET : String = "SELECT n, json FROM notice_item WHERE ws = ?"
 
 pub let NOTICE_ITEMS_HELD : String = "SELECT n, json_extract(json, '$.id'), json_type(json, '$.stationName') IS NOT NULL FROM notice_item WHERE ws = ?"
 
@@ -62,12 +63,19 @@ pub fn notice_items_kept(db : sql::Sql, ws : String) -> sql::SqlResult[Array[bas
     match db.all(NOTICE_ITEMS_GET, params=[base_codec::json_str(ws)]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rows) => {
+        let placed : Array[(Int64, base_codec::Json)] = []
         for r in rows {
-          match base_codec::json_parse(sql::col_text(r, 0)) {
-            base_codec::JsonParseResult::Ok(j) if ntr_whole(j) => out.push(j)
+          match base_codec::json_parse(sql::col_text(r, 1)) {
+            base_codec::JsonParseResult::Ok(j) if ntr_whole(j) => {
+              let n = sql::col_int64(r, 0)
+              let mut at = placed.length()
+              while at > 0 && placed[at - 1].0 > n { at -= 1 }
+              placed.insert(at, (n, j))
+            }
             _ => return ntr_bad("a row")
           }
         }
+        for p in placed { out.push(p.1) }
       }
     }
   }
