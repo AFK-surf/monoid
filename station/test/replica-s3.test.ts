@@ -2395,6 +2395,24 @@ test("a save of another setting leaves stations and acceptOthers out where they 
   assert.equal(saved(undefined, { mode: "auto" }), '{"stations":"auto","s3":[]}');
 });
 
+test("the backup view says the settings in force, as the Pion station's does", () => {
+  const peer = { station: sid("b"), name: "Cedar", acceptOthers: false, online: true };
+  const sent = (raw: Json) => {
+    const v = JSON.parse(JSON.stringify(buildBackupView(readBackupConfig(raw), [peer], () => ({ to: 0, at: null, error: null, reason: null }), HOME)));
+    assert.deepEqual(v.peers, [peer]);
+    return { mode: v.mode, stations: v.stations, acceptOthers: v.acceptOthers };
+  };
+  const off = { mode: "manual", stations: [], acceptOthers: false };
+  assert.deepEqual(sent({}), off);
+  // (what a save of another setting writes where neither was set)
+  assert.deepEqual(sent(applyBackupUpdate({}, { uploadMbps: 20 }, HOME, HOME)), off);
+  assert.deepEqual(sent({ backup: { stations: [], acceptOthers: false } }), off);
+  // What a station from before station backup was off by default sent, unset.
+  assert.deepEqual(sent({ backup: { stations: "auto", acceptOthers: true } }), { mode: "auto", stations: [], acceptOthers: true });
+  assert.deepEqual(sent({ backup: { stations: "auto" } }), { mode: "auto", stations: [], acceptOthers: false });
+  assert.deepEqual(sent({ backup: { stations: [sid("b")] } }), { mode: "manual", stations: [sid("b")], acceptOthers: false });
+});
+
 test("keeper content settings persist across partial edits and reject non-booleans", () => {
   const config = applyBackupUpdate({}, { includeAttachments: false, includeTranscripts: true }, HOME, HOME);
   const next = readBackupConfig(applyBackupUpdate(config, { acceptOthers: false }, HOME, HOME));

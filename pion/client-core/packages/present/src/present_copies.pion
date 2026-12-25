@@ -158,6 +158,18 @@ fn pcp_s3_target(s : base_codec::Json, station_to : Double, c : PresentClock) ->
   }
 }
 
+/// Whether every other station said it takes no backups now: turned off there, or paused while its disk is low (the wire
+/// tells no difference, so neither do the words). One not heard from yet counts as taking them (the
+/// station says `true` for it), so this is never said of a workspace partly unheard.
+fn pcp_all_declined(peers : core_bus::Rows[core_bus::TypedCopyPeerChoice]) -> Bool {
+  for p in peers.items {
+    if p.accept_others {
+      return false
+    }
+  }
+  peers.items.length() > 0
+}
+
 /// `backupOf`: the overview's `backup` settings, in words; none from a station older than them.
 fn pcp_backup(b : base_codec::Json, station_to : Double, c : PresentClock) -> Option[core_bus::TypedCopyBackup] {
   if !cj_is_obj(b) {
@@ -184,6 +196,8 @@ fn pcp_backup(b : base_codec::Json, station_to : Double, c : PresentClock) -> Op
     let name = pcp_or(pcp_str(p, "name"), unlisted_station_told(station, lang))
     peers.push(core_bus::TypedCopyPeerChoice::{ station, name, accept_others: !cj_false(p, "acceptOthers"), online: cj_true(p, "online") })
   }
+  // (`Rows::of` takes the array and leaves it empty: only the rows are read from here on)
+  let peers = core_bus::Rows::of(peers)
   let s3 : Array[core_bus::TypedCopyS3Target] = []
   let s3_in = cj_arr(b, "s3")
   for i in 0..<s3_in.length() {
@@ -191,12 +205,12 @@ fn pcp_backup(b : base_codec::Json, station_to : Double, c : PresentClock) -> Op
   }
   let parts : Array[String] = []
   if mode == "auto" {
-    parts.push(i18n::tr(lang, "core-views.copies.summary.auto"))
+    parts.push(if pcp_all_declined(peers) { i18n::tr(lang, "core-views.copies.summary.autoNone") } else { i18n::tr(lang, "core-views.copies.summary.auto") })
   } else if stations.length() > 0 {
     let names : Array[String] = []
     for i in 0..<stations.length() {
       let mut n = ""
-      for p in peers {
+      for p in peers.items {
         if p.station == stations[i] { n = p.name }
       }
       names.push(pcp_or(n, unlisted_station_told(stations[i], lang)))
@@ -235,7 +249,7 @@ fn pcp_backup(b : base_codec::Json, station_to : Double, c : PresentClock) -> Op
       None => None
     },
     s3_version: if s3_version != "" { Some(s3_version) } else { None },
-    peers: core_bus::Rows::of(peers),
+    peers,
     s3: core_bus::Rows::of(s3),
     settings_summary: pt_join(parts, " · "),
   })
@@ -580,11 +594,19 @@ pub fn copies_shown(v : base_codec::Json, c : PresentClock) -> Option[core_bus::
     line = i18n::tr(lang, "core-views.copies.stopped", args=[("why", pcp_why(cj_get(cj_at(v, "stopped"), "reason"), lang))])
     level = "red"
   } else if total == 0 {
-    let none = match backup {
-      Some(b) => b.mode == "manual" && b.stations.items.length() == 0 && b.s3.items.length() == 0
-      None => false
+    let (manual, chosen, peers, declined) = match backup {
+      Some(b) => (b.mode == "manual", b.stations.items.length() > 0, b.peers.items.length() > 0, pcp_all_declined(b.peers))
+      None => (false, false, false, false)
     }
-    line = if none { i18n::tr(lang, "core-views.copies.none") } else { i18n::tr(lang, "core-views.copies.alone") }
+    line = if manual && !chosen {
+      i18n::tr(lang, "core-views.copies.none")
+    } else if !manual && declined {
+      i18n::tr(lang, "core-views.copies.declined")
+    } else if manual || peers {
+      i18n::tr(lang, "core-views.copies.notYet")
+    } else {
+      i18n::tr(lang, "core-views.copies.alone")
+    }
     level = "amber"
   } else {
     let done = if current_names.length() > 0 {
