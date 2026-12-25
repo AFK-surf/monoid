@@ -46,8 +46,13 @@ thread. The sessions actor's side is host_sessions' `link_*.pion`.
 - A key that does not open or was never given hides its own messages alone. A server that fails to give one is asked
   again: only its own word that there is none counts. While it is the room's current key the agent cannot speak: what it
   says is refused with why and what to do, never told as sent or as going out by itself, and it is woken once it can.
-- The invite and the keys are in the room's own 0600 file alone, never in a log, an error, a crash report, an answer or
-  what the agent is told. Out of the room, none is kept. The file goes nowhere: no copy, no move, no backup.
+- The invite and the keys are in the room's own 0600 file alone, sealed under the station's key (sealed.pion), never in a
+  log, an error, a crash report, an answer or what the agent is told. Out of the room, none is kept. The file goes
+  nowhere: no copy, no move, no backup. Never write one of them as it is, not for a moment and not where sealing fails:
+  the write fails. Sealed is no fence: never tell people an agent cannot read them.
+- A file whose secrets are not at hand is neither changed nor deleted while its chat is here: the station's key may be
+  readable at the next start, or come back. Its person is told in the chat, once (`station.link.told.*`), and so are they
+  as a chat in a room moves to another station, before its rows are read, for its agent does not go on there.
 - Every word an agent or a person reads is a catalog key (`station.link.*`), in the language its member's app asked in as
   the room was made. A wake is known again by its words: the language is kept with the room and does not change.
 - Never poll a room: a push, a new connection or the agent's own asking is what makes it read.

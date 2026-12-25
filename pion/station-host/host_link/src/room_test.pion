@@ -461,7 +461,9 @@ fn made(now_ms : Int64, link : String, inviter : Bool, again : Bool, task : Stri
 fn a_dir(w : World) -> String {
   station_sys::set_world(w)
   let d = station_sys::env_get("TMPDIR").unwrap_or("/tmp") + "/link-room-" + (match station_sys::random_hex(8) { Ok(h) => h; Err(_) => panic("a name") })
-  match station_sys::mkdir_mode(d, mode=448) { Ok => d; _ => panic("a directory") }
+  match station_sys::mkdir_mode(d, mode=448) { Ok => (); _ => panic("a directory") }
+  with_station_key(d, "station")
+  d
 }
 
 /// Runs the room's thread as a station does from its start to its stop, `during` meanwhile; `last` as in stop_test.pion.

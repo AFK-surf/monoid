@@ -26,9 +26,32 @@ fn lk_station(w : World, tag : String, profiles : String = "") -> LkStation {
   station_sys::set_world(w)
   let runs = "{\"id\":\"acct-a\",\"runtime\":\"acp\",\"home\":\"homes/acct-a\",\"access\":{\"kind\":\"env\"},\"acp\":{\"command\":\"sh\"}}"
   let (db, dir, owner) = cas_station("link-" + tag, if profiles == "" { runs } else { profiles })
+  lk_station_key(dir, 7)
   let lines : Array[host_link::RoomLine] = []
   owner.link.start = Some(fn(line : host_link::RoomLine) -> Unit { lines.push(line) })
   LkStation::{ db, dir, owner, plane: host_mesh::PlaneInbox::new(), lines, checks: [], token: 0L }
+}
+
+/// The station's own key, 32 bytes of `n`: what a room's secrets are sealed under.
+fn lk_station_key(dir : String, n : Int) -> Unit {
+  let key = Bytes::new(32)
+  for i in 0..<32 { key[i] = n.to_byte() }
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/secret.key", key, mode=384), "the station's key")
+}
+
+/// The station started anew on what its files say, with the sessions whose rooms' threads it started.
+fn LkStation::starts_anew(self : LkStation, now_ms : Int64) -> (TurnOwner, Array[String]) {
+  let next = wt_test_owner(self.dir)
+  let started : Array[String] = []
+  next.link.start = Some(fn(line : host_link::RoomLine) -> Unit { started.push(line.session); self.lines.push(line) })
+  link_load(self.db, next, now_ms)
+  link_start_all(next)
+  (next, started)
+}
+
+/// How often the station told `words_key` in its chats.
+fn LkStation::told_of(self : LkStation, words_key : String) -> Int64 {
+  self.count("SELECT count(*) FROM entries WHERE author_kind='station' AND notice LIKE '%\"" + words_key + "\"%'")
 }
 
 fn LkStation::over(self : LkStation, w : World) -> Unit {
@@ -500,16 +523,67 @@ test "link room: after a restart a room goes on where it stood; one out, handed 
   }
   host_link::leave_saved(s.dir, keys["removed"], "removed", LK_NOW)
   s.exec("UPDATE sessions SET ws='handed:x' WHERE key='" + keys["moved"] + "'; UPDATE sessions SET archived_at=5 WHERE key='" + keys["archived"] + "'; DELETE FROM sessions WHERE key='" + keys["deleted"] + "'")
-  let next = wt_test_owner(s.dir)
-  let started : Array[String] = []
-  next.link.start = Some(fn(line : host_link::RoomLine) -> Unit { started.push(line.session); s.lines.push(line) })
-  link_load(s.db, next, LK_NOW)
-  link_start_all(next)
+  let (next, started) = s.starts_anew(LK_NOW)
   debug_assert(started == [keys["still"]], "only the one still in: " + started.join(","))
   let out = fn(name : String) -> Option[String] { match next.link.rooms.get(keys[name]) { Some(r) => r.out(); None => Some("none") } }
   debug_assert(out("still").is_none() && out("removed") == Some("removed") && out("moved") == Some("moved") && out("archived") == Some("archived") && out("deleted") == Some("none"), "how each stands")
   match host_link::saved_of(s.dir, keys["moved"]) { Some(f) => debug_assert(f.sign_seed.length() == 0 && f.box_secret.length() == 0, "no key is left"); None => panic("no file") }
   debug_assert(host_link::saved_of(s.dir, keys["deleted"]).is_none(), "nor a deleted chat's file")
+  s.over(w)
+}
+
+test "link room: with the station's own key not to be read a room stands still and is told of once, and goes on after" (w : World) {
+  let s = lk_station(w, "no-key")
+  let _ = s.prepare(w, lk_body("req-000001", "guest"))
+  let room = s.room("req-000001")
+  debug_assert(station_sys::unlink(s.dir + "/mesh/secret.key"), "no key")
+  for turn in 0..<2 {
+    let (next, started) = s.starts_anew(LK_NOW + turn.to_int64())
+    debug_assert(started.length() == 0 && next.link.inside(room.session), "it stands still, and is not out")
+    let ch : Channel[host_http::Reply] = Channel::new(1)
+    let done = host_http::Pending::waiting(ch)
+    match link_tool(s.db, next, room.session, base_codec::json_int(1), "link_read", base_codec::json_obj([]), done) {
+      Some(r) => debug_assert(r.body.contains(host_link::stopped_words(room.lang, host_link::StopWhy::NoStationKey)), r.body)
+      None => panic("its agent waits")
+    }
+    debug_assert(s.told_of("station.link.told.noStationKey") == 1L, "its person is told once")
+  }
+  lk_station_key(s.dir, 7)
+  debug_assert(s.starts_anew(LK_NOW).1 == [room.session], "it goes on")
+  s.over(w)
+}
+
+test "link room: one whose keys do not open is lost, its person told once to put the AI in again, its file kept" (w : World) {
+  let s = lk_station(w, "lost")
+  let _ = s.prepare(w, lk_body("req-000001", "guest"))
+  let room = s.room("req-000001")
+  lk_station_key(s.dir, 8)
+  for turn in 0..<2 {
+    let (next, started) = s.starts_anew(LK_NOW + turn.to_int64())
+    debug_assert(started.length() == 0 && next.link.rooms[room.session].out() == Some("lost"), "out")
+    debug_assert(s.told_of("station.link.told.lost") == 1L, "its person is told once")
+  }
+  lk_station_key(s.dir, 7)
+  debug_assert(s.starts_anew(LK_NOW).1 == [room.session], "its key came back")
+  s.over(w)
+}
+
+test "link room: a chat that moves tells its person that the AI does not go on there, before its rows are read" (w : World) {
+  let s = lk_station(w, "moves")
+  let _ = s.prepare(w, lk_body("req-000001", "guest"))
+  let room = s.room("req-000001")
+  s.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:c-plain','ember','chat:c-plain','acp','acct-a','" + s.dir + "','tok-plain',1,1,'w1')")
+  for key in ["chat:c-plain", room.session] { debug_assert(hold_for_move(s.db, waiting_jobs(s.dir), s.owner, key) is MoveHoldResult::Held, "held: " + key) }
+  debug_assert(s.told_of("station.link.told.moving") == 1L, "told in the room's chat alone")
+  // (a move that did not come to be is tried again)
+  s.owner.rooms.end(room.session)
+  debug_assert(hold_for_move(s.db, waiting_jobs(s.dir), s.owner, room.session) is MoveHoldResult::Held && s.told_of("station.link.told.moving") == 1L, "once")
+  s.exec("DELETE FROM entries")
+  let (thread, _) = link_thread(s.db, room.session)
+  match handoff_chat_commit_source_db_deltas(s.db, s.dir, "ho-1", room.session, "station-b", thread, 9L, 0L, 0L, LK_NOW, in_link_room=true) {
+    Ok(rows) => debug_assert(rows.0.length() == 1 && base_codec::json_stringify(rows.0[0]).contains("station.link.told.moving"), "it goes with the chat")
+    Err(e) => panic(e)
+  }
   s.over(w)
 }
 
