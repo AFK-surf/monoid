@@ -22,6 +22,7 @@ import { Cloud, writeState } from "../src/cloud/state.ts";
 import { PeerBus, Refused } from "../src/mesh/bus.ts";
 import { Fibers } from "../src/ops/fibers.ts";
 import {
+  batchDoneSyncRetry,
   PEER_REV_CHECK_COOLDOWN_MS,
   peerRevCheckRefusal,
   REV_FRESH_MS,
@@ -623,6 +624,73 @@ test("Rig freshness stays fail-safe across reload when cloud.json loses origin o
       (e: unknown) => e instanceof Refused,
     );
     await rig3.close();
+    await fibers.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("batchDoneSyncRetry schedules full sync from 0 whenever needsFullSync is set and incremental from revSeq otherwise", async () => {
+  // When needsFullSync is true, retry must start from after=0 (not revSeq=5).
+  assert.deepEqual(batchDoneSyncRetry(true, false, 5, 0), { after: 0, full: true });
+  assert.deepEqual(batchDoneSyncRetry(true, true, 5, 8), { after: 0, full: true });
+  // Matched non-full batch with hasHeadSeq && revSeq >= headSeq while needsFullSync is still true
+  // must still schedule a (0, true) retry rather than returning null or skipping retry.
+  assert.deepEqual(batchDoneSyncRetry(true, true, 5, 5), { after: 0, full: true });
+  // Normal incremental cases when needsFullSync is false.
+  assert.deepEqual(batchDoneSyncRetry(false, false, 5, 0), { after: 5, full: false });
+  assert.deepEqual(batchDoneSyncRetry(false, true, 5, 8), { after: 5, full: false });
+  assert.equal(batchDoneSyncRetry(false, true, 5, 5), null);
+
+  // End-to-end check on Rig: after advancing revSeq to 5, an incremental heartbeat batch without head_seq
+  // retries from after=5 (not 0), while a subsequent workspace addition retries from after=0.
+  const clock = testClock();
+  await clock.adjust(START);
+  const dir = mkdtempSync(join(tmpdir(), "sf-rig-fullretry-"));
+  const pat = person("pat");
+  const { fibers, cloud, rig } = setupRig(clock, dir, pat, () => [], []);
+  try {
+    const sent: Json[] = [];
+    let allowSend = true;
+    const send = (f: Json) => {
+      if (!allowSend) return false;
+      sent.push(f);
+      return true;
+    };
+    cloud.rigRevokeReceiver!.onOpen(send);
+    assert.deepEqual(sent, [{ type: "rig_revoke.sync", after: 0 }]);
+    sent.length = 0;
+    cloud.rigRevokeReceiver!.onFrame({ type: "rig_revoke.batch", after: 0, head_seq: 5, more: false, entries: [] }, send);
+    await rig.cloudRevokeSettled();
+    assert.equal(rig.grants.revSeq(), 5);
+
+    // 60s heartbeat sends incremental after=5; reply missing head_seq retries from after=5 after 5s.
+    await clock.adjust(REV_HEARTBEAT_MS);
+    await settle(4);
+    assert.deepEqual(sent, [{ type: "rig_revoke.sync", after: 5 }]);
+    sent.length = 0;
+    cloud.rigRevokeReceiver!.onFrame({ type: "rig_revoke.batch", after: 5, more: false, entries: [] }, send);
+    await rig.cloudRevokeSettled();
+    await clock.adjust(5_000);
+    await settle(4);
+    assert.deepEqual(sent, [{ type: "rig_revoke.sync", after: 5 }]);
+    sent.length = 0;
+
+    // Complete that sync cleanly, then add a 2nd rig workspace while send initially fails -> retry sends after=0.
+    cloud.rigRevokeReceiver!.onFrame({ type: "rig_revoke.batch", after: 5, head_seq: 5, more: false, entries: [] }, send);
+    await rig.cloudRevokeSettled();
+    allowSend = false;
+    cloud.update((st) => {
+      st.joined = [
+        { workspace: "02WORKSPACE", workspace_name: "WS2", name: "Rig", peers: [{ id: STATION }], revocations: [], rig: { owner: "pat", owner_email: "pat@example.com", owner_name: "Pat", person: pat.genesis() } },
+      ];
+    });
+    allowSend = true;
+    await clock.adjust(5_000);
+    await settle(4);
+    assert.deepEqual(sent, [{ type: "rig_revoke.sync", after: 0 }]);
+
+    await rig.close();
     await fibers.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
