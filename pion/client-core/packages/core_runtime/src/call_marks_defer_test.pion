@@ -525,9 +525,9 @@ test "overlay chatWatch: unrelated same-station thread and other station stay at
   must_hold(fus_lines(88L).length() == 1 && fus_lines(88L)[0].contains("\"waiting\":true"), "scoped offline chat.archive hold reply")
   let h_66 = frd_count(counts_h, 66L)
   let h_67 = frd_count(counts_h, 67L)
-  must_hold(h_66 == 2 && h_67 == 2, "scoped offline chat.archive hold target 2/2: 66=" + h_66.to_string() + " 67=" + h_67.to_string())
+  must_hold(h_66 == 1 && h_67 == 1, "scoped offline chat.archive hold target 1/1: 66=" + h_66.to_string() + " 67=" + h_67.to_string())
   overlay_assert_unrelated_zero(counts_h, "scoped offline chat.archive hold fg")
-  // `on_overlay_changed` (`fg`, apply_op + hold_overlay) stays strictly scoped to st1:43 (0 on st1:44 and st2:1).
+  // `on_overlay_changed` (`fg`, single held `apply_op`) stays strictly scoped to st1:43 (0 on st1:44 and st2:1).
   // On `wake`, `dispatch.pion`'s preexisting `call_refresh_followers("chats")` runs unfiltered because
   // `call_chat_target("chat.archive")` is intentionally `None` (`cc_chat_moves.pion:613`, locked by `call_refresh_test.pion:29`).
   fsl_wakes(sh)
