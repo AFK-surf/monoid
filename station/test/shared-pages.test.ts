@@ -30,8 +30,8 @@ for (const all of [false, true]) {
     const bucket = new Bucket();
     const origin = ORIGIN;
     const { store, hub } = r;
-    store.cloudDeleteRoutes = () => deleteRoutes(readBackupConfig(targetConfig()), origin, [], "ws");
-    const cloud = new CloudArchive({ store, config: () => r.config, backup: () => readBackupConfig(targetConfig()),
+    store.cloudDeleteRoutes = () => deleteRoutes(readBackupConfig(targetConfig(), "ws"), origin, [], "ws");
+    const cloud = new CloudArchive({ store, config: () => r.config, backup: () => readBackupConfig(targetConfig(), "ws"),
       home: () => "ws", origin: () => origin, now: () => 100, restoring: () => false, client: (target) => bucket.client(target) });
     // Publish each deletion separately so that it occupies its own ledger page.
     cloud.kick = () => {};
@@ -125,7 +125,7 @@ for (const all of [false, true]) {
     const oldHub = r.newHub({ chats: () => undefined });
     r.store = store;
     const jobs: (() => Promise<unknown>)[] = [];
-    const backup = () => readBackupConfig(targetConfig());
+    const backup = () => readBackupConfig(targetConfig(), "ws");
     const target = backup().s3[0]!;
     stale.cloudDeleteRoutes = store.cloudDeleteRoutes;
     stale.cloudReplay = sessionReplays(oldHub, { spawn(f) { jobs.push(f); } });

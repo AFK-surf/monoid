@@ -171,7 +171,7 @@ fn Copies::told_json(self : Copies) -> base_codec::Json {
 // Pack transcripts for enabled station or S3 targets that request them.
 fn Copies::wants_transcripts(self : Copies) -> Bool {
   if self.backup.include_transcripts && (self.backup.mode != "manual" || self.backup.stations.length() > 0) { return true }
-  for t in self.backup.s3 { if t.include_transcripts { return true } }
+  for ws in self.workspaces { for t in station_replica::own_targets(self.backup.s3, ws) { if t.include_transcripts { return true } } }
   false
 }
 

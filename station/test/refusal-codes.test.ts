@@ -68,6 +68,7 @@ const GENERIC_KEYS = new Set(["badRequest", "notFound", "conflict", "tooLarge", 
 /// (`client/i18n/AGENTS.md`): the day the last use went, and why. One goes, words and all, once `OLDEST_STATION`
 /// (`pion/client-core/packages/sync/src/station_build.pion`) is past the last build that sent it.
 const RETIRED: Record<string, { since: string; why: string }> = {
+  "station.refused.copies.s3HomeOnly": { since: "2026-12-25", why: "every workspace has S3 targets of its own, set by its own owners and admins" },
   "station.refused.profile.poolHomeManagersOnly": { since: "2026-12-24", why: "every workspace's owners and admins set a pool account's local settings, not the home workspace's alone" },
 };
 

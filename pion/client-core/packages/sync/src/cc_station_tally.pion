@@ -124,6 +124,7 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
         t.marks = true
         self.record_alert_edge_notices(st)
       }
+      if changed.contains("backupStopped") { self.notice_backup_stopped(st) }
       if overview_changes_chats(changed) {
         s.chats_head = true
       }

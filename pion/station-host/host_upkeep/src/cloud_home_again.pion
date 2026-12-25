@@ -1,0 +1,152 @@
+// What lies in another workspace's S3 target, from when every workspace's archived chats went to every target, brought
+// back here a few a round (cloud-archive.ts `#homeAgain`, `away`, `othersHeld`): its chats are read from there until then,
+// and its target's owner cannot take the target away. Where it stands is the store's alone (its receipts), so a stop or
+// another engine goes on from there. What the backup settings say of it is published here for their threads.
+
+import "sql_db"
+import "station_ops"
+import "station_replica"
+import "station_store"
+
+/// Conversations brought back in one round.
+let CLOUD_HOME_AGAIN_MOST : Int = 16
+/// How long one that did not come back is not tried again, so those after it have their turn.
+let CLOUD_HOME_AGAIN_MS : Int64 = 1800000L
+
+struct CloudAwaySaid {
+  mut counts : Array[station_store::CloudAwayCount]
+  /// The bytes the disk lacks for each workspace's, as last found.
+  short : Map[String,Int64]
+}
+
+// By data directory: one archive's thread writes it, the overview's reads it.
+let CLOUD_AWAY : Mutex[Map[String,CloudAwaySaid]] = Mutex::new(Map::new())
+
+fn away_said(all : Map[String,CloudAwaySaid], data : String) -> CloudAwaySaid {
+  match all.get(data) {
+    Some(s) => s
+    None => {
+      let s = CloudAwaySaid::{ counts: [], short: Map::new() }
+      all.set(data, s)
+      s
+    }
+  }
+}
+
+/// Each target with the workspace whose it is (id, scope, workspace), those of no known one left out.
+fn owned_targets(targets : Array[station_replica::NormalizedS3Target]) -> Array[(String,String,String)] {
+  let out : Array[(String,String,String)] = []
+  for t in targets { if t.ws != "" { out.push((t.id,delete_target_scope(t),t.ws)) } }
+  out
+}
+
+/// The targets or what is in them changed: counts again. Whether what the settings say of it changed.
+fn recount_away(data : String, db : sql_db::Db, targets : Array[station_replica::NormalizedS3Target]) -> Result[Bool,String] {
+  let now = catalog_sql(station_store::cloud_away_counts(db, owned_targets(targets)))?
+  Ok(CLOUD_AWAY.with_lock(fn(all) {
+    let said = away_said(all, data)
+    let mut same = said.counts.length() == now.length()
+    if same {
+      for i in 0..<now.length() {
+        let a = said.counts[i]
+        let b = now[i]
+        if a.target_id != b.target_id || a.ws != b.ws || a.n != b.n || a.bytes != b.bytes { same = false }
+      }
+    }
+    said.counts = now
+    !same
+  }))
+}
+
+// Whether it changed.
+fn say_short(data : String, ws : String, bytes : Int64) -> Bool {
+  CLOUD_AWAY.with_lock(fn(all) {
+    let short = away_said(all, data).short
+    let was = short.get(ws).unwrap_or(0L)
+    if bytes > 0L { short.set(ws, bytes) } else { let _ = short.remove(ws) }
+    was != bytes
+  })
+}
+
+/// How many conversations of other workspaces than its owner's lie only in target `id`.
+fn others_held(data : String, id : String) -> Int {
+  CLOUD_AWAY.with_lock(fn(all) {
+    let mut n = 0
+    for c in away_said(all, data).counts { if c.target_id == id { n += c.n } }
+    n
+  })
+}
+
+/// Workspace `ws`'s conversations still only in another workspace's target, and the bytes the disk lacks to go on (0:
+/// none known).
+fn away_of(data : String, ws : String) -> Option[(Int,Int64)] {
+  CLOUD_AWAY.with_lock(fn(all) {
+    let said = away_said(all, data)
+    let mut n = 0
+    for c in said.counts { if c.ws == ws { n += c.n } }
+    if n == 0 { None } else { Some((n, said.short.get(ws).unwrap_or(0L))) }
+  })
+}
+
+/// Brings back what was let go to a target that is another workspace's: checked against what was sealed and written to
+/// the disk (`cloud_bring_back`) before its receipts say it is here. None while the disk would be low after it. How many
+/// came back.
+fn CloudArchive::home_again(self : CloudArchive, db : sql_db::Db, now : Int64) -> Result[Int,String] {
+  let targets = (self.cfg.backup)().s3
+  for a in self.not_before.keys() { if self.not_before[a] <= now { let _ = self.not_before.remove(a) } }
+  let mut back = 0
+  let mut said = false
+  for row in catalog_sql(station_store::cloud_away(db, owned_targets(targets), self.not_before.keys(), self.cfg.home_again_most))? {
+    (self.cfg.yield_asks)()
+    if self.is_stopping() { break }
+    if cloud_is_deleting(row.anchor) { continue }
+    match self.bring_home(db, targets, row.anchor, row.ws, now) {
+      Ok(0L) => {
+        back += 1
+        said = say_short(self.cfg.data, row.ws, 0L) || said
+      }
+      Ok(short) => {
+        self.not_before.set(row.anchor, now + CLOUD_HOME_AGAIN_MS)
+        said = say_short(self.cfg.data, row.ws, short) || said
+      }
+      Err(e) => {
+        self.not_before.set(row.anchor, now + CLOUD_HOME_AGAIN_MS)
+        if self.is_stopping() { (self.cfg.log_info)("cloud-archive: bringing " + row.anchor + " back was cancelled") }
+        else { (self.cfg.log_warn)("cloud-archive: " + row.anchor + " in another workspace's target was not brought back: " + e) }
+      }
+    }
+  }
+  if recount_away(self.cfg.data, db, targets)? || said { (self.cfg.changed)() }
+  Ok(back)
+}
+
+// The bytes the disk lacks for `anchor`; 0: it is back.
+fn CloudArchive::bring_home(self : CloudArchive, db : sql_db::Db, targets : Array[station_replica::NormalizedS3Target], anchor : String, ws : String, now : Int64) -> Result[Int64,String] {
+  if !catalog_sql(station_store::cloud_conversation(db, anchor))?.evicted {
+    // (here whole already, or gone: only its receipts say otherwise)
+    catalog_sql(station_store::cloud_touched(db, anchor, (self.cfg.now)(), true))?
+    return Ok(0L)
+  }
+  let short = self.lacks(db, targets, anchor, ws, now)?
+  if short > 0L { return Ok(short) }
+  self.active_anchor = anchor
+  let r = cloud_bring_back(self.cfg.data, self.cfg.origin, db, targets, self.cfg.send, (self.cfg.now)(), anchor, true, true, on_back=self.cfg.on_evicted, settled=fn(f : () -> Result[Unit, String]) -> Result[Unit, String] { self.settled(f) })
+  self.active_anchor = ""
+  r?
+  Ok(0L)
+}
+
+/// The bytes the disk lacks to bring back `anchor` and the rest of its workspace's (0: room for it). Its sizes are its
+/// manifest's: a receipt found again says none. Its chat is on the disk twice while it is checked.
+fn CloudArchive::lacks(self : CloudArchive, db : sql_db::Db, targets : Array[station_replica::NormalizedS3Target], anchor : String, ws : String, now : Int64) -> Result[Int64,String] {
+  let space = match (self.cfg.disk)() { Some(s) => s; None => return Ok(0L) }
+  let m = match cloud_source(self.cfg.origin, db, targets, self.cfg.send, now, anchor, "", [])? { Some(s) => s.manifest; None => return Ok(0L) }
+  let mut one = 2L * m.chat_raw_size
+  for t in m.transcripts { one += t.size }
+  for a in m.attachments { one += a.size }
+  let room = space.free - station_ops::disk_low(space.total)
+  if one <= room { return Ok(0L) }
+  let mut all = 0L
+  for c in catalog_sql(station_store::cloud_away_counts(db, owned_targets(targets)))? { if c.ws == ws { all += c.bytes } }
+  Ok((if one > all { one } else { all }) - room)
+}

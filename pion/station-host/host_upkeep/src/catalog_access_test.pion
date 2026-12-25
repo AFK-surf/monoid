@@ -156,7 +156,7 @@ test "backup removal: drain 513 queued deletions in two bounded passes over live
 
 test "backup removal: manual cleanup checks the target again before it runs" (w : World) {
   station_sys::set_world(w)
-  let cfg = ca_backup_cfg(true, true, 15, "kept")
+  let cfg = ca_backup_cfg(true, true, 15, "kept", owner="w")
   let rig = CaRig::new()
   let db = rig.db
   let prior = cloud_delete_routes()
@@ -184,6 +184,7 @@ test "backup removal: manual cleanup checks the target again before it runs" (w 
 
 fn renamed_target(t : station_replica::NormalizedS3Target) -> station_replica::NormalizedS3Target {
   station_replica::NormalizedS3Target::{
+    ws: "w", legacy: true,
     include_attachments: true,
     id: "alias", name: t.name, kind: t.kind, endpoint: t.endpoint, region: t.region, bucket: t.bucket,
     broker_domain: t.broker_domain, broker_token: t.broker_token, prefix: t.prefix,

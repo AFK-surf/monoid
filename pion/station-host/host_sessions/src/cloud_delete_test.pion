@@ -20,7 +20,7 @@ test "backup removal: cloud deletion preserves shared members and ignores an old
     "max_entry_n_json,has_chat,has_transcripts,uploaded_at,evicted_at,target_scope) VALUES('a','r','ws','old','id','m','hash',1,'{}',1,1,2,3,'physical');" +
     "CREATE TRIGGER reject_queue BEFORE INSERT ON cloud_delete_queue BEGIN SELECT RAISE(ABORT,'queue'); END;",
   ).is_ok(), "fixtures")
-  let routes = Some(station_store::DeleteRoutes::{ home: "ws", owner: "here", destinations: "[[\"r\",\"physical\",\"here\"],[\"r\",\"physical\",\"old\"]]" })
+  let routes = Some(station_store::DeleteRoutes::{ home: "ws", owner: "here", destinations: "[[\"r\",\"physical\",\"here\",\"ws\"],[\"r\",\"physical\",\"old\",\"ws\"]]" })
   debug_assert(store.delete_session("a", routes=routes, now=15L).is_err(), "abort on missing intent")
   debug_assert(db.exec("DROP TRIGGER reject_queue").is_ok(), "remove fault")
   debug_assert(store.delete_session("a", routes=routes, now=15L).unwrap_or(false), "retry")
@@ -83,6 +83,7 @@ test "backup removal: replay queues only the offline backup and waits for sessio
   lw_insert_session(db, key, "codex", room, room, "sid-replay")
   let origin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   let a = station_replica::NormalizedS3Target::{
+    ws: "ws", legacy: true,
     include_attachments: true,
     id: "a", name: "a", kind: "s3", endpoint: "https://s3.example.com", region: "auto", bucket: "online", broker_domain: "", broker_token: "", prefix: "backup",
     force_path_style: true, access_key_id: "example", secret_access_key: "example", encryption_key: origin, include_transcripts: true,

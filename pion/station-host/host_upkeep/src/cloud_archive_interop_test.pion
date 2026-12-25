@@ -302,7 +302,7 @@ fn ci_target(key_hex : String, prefix : String) -> station_replica::NormalizedS3
     ("bucket", base_codec::json_str("kept")), ("prefix", base_codec::json_str(prefix)), ("accessKeyId", base_codec::json_str("ak")),
     ("secretAccessKey", base_codec::json_str("sk")), ("encryptionKey", base_codec::json_str(key_hex)), ("includeTranscripts", base_codec::json_bool(true)),
   ]), 0) {
-    Ok(t) => t
+    Ok(t) => station_replica::NormalizedS3Target::{ ..t, ws: "ws", legacy: true }
     Err(e) => panic(e)
   }
 }

@@ -6,7 +6,7 @@ import { DAY_MS } from "../src/replica/cloud-archive.ts";
 import { archivedSession, onDisk, rig } from "./_cloud-archive-helpers.ts";
 import { ORIGIN, targetConfig } from "./cloud-archive-fakes.ts";
 
-const target = readBackupConfig(targetConfig()).s3[0]!;
+const target = readBackupConfig(targetConfig(), "ws").s3[0]!;
 
 test("a try-only catalog writer never joins the queue", async () => {
   await withCatalogWriteLock(target, "ws", ORIGIN, async () => {

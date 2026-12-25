@@ -135,6 +135,15 @@ test "B6e-2a copies: S3-only, mixed, failed, unconfigured and restore offers" {
       panic("canEditS3 of " + raw)
     }
   }
+  // What a workspace is told of the targets that are another's now, and their owner of what still lies in them.
+  let moved = cj_at(b6e2a_copies("{\"to\":7,\"backup\":{\"mode\":\"auto\",\"s3StoppedAt\":480000,\"s3Returning\":{\"left\":3,\"short\":4096},\"s3\":[" + target + ",\"othersHeld\":2}]}}"), "backup")
+  if cj_string(moved, "s3Stopped") != Some("1月1日 00:08") || cj_num(cj_at(moved, "s3Returning"), "left") != Some(3.0) || cj_num(cj_at(moved, "s3Returning"), "short") != Some(4096.0) || cj_num(cj_arr(moved, "s3")[0], "othersHeld") != Some(2.0) {
+    panic("a stopped backup: " + base_codec::json_stringify(moved))
+  }
+  let settled = cj_at(b6e2a_copies("{\"to\":7,\"backup\":{\"mode\":\"auto\",\"s3StoppedAt\":null,\"s3Returning\":{\"left\":0},\"s3\":[" + target + ",\"othersHeld\":0}]}}"), "backup")
+  if !cj_get(settled, "s3Stopped").is_none() || !cj_get(settled, "s3Returning").is_none() || !cj_get(cj_arr(settled, "s3")[0], "othersHeld").is_none() {
+    panic("nothing stopped: " + base_codec::json_stringify(settled))
+  }
   if !cj_get(backup, "canEditS3").is_none() { panic("no canEditS3 from a station before it") }
   let failed = b6e2a_copies(settings + target + ",\"error\":\"AccessDenied\",\"reason\":\"error\"}]}}")
   b6e2a_copies_field(cj_arr(cj_at(failed, "backup"), "s3")[0], "statusLine", "同步失败")

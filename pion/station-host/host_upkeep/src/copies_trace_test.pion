@@ -143,6 +143,7 @@ fn ct_s3_sync(id : String, send : (String, String, Map[String, String], Bytes) -
   let s3 = rw3_make_handle(dir).s3
   let head = station_replica::Head::{ ..test_head(0L, [], Map::new()), workspace: "ws-secret", data_dir: dir }
   let target = station_replica::NormalizedS3Target::{
+    ws: "w1", legacy: true,
     include_attachments: true,
     id: id, name: "name-secret", kind: "s3", endpoint: "http://127.0.0.1:9", bucket: "bucket-secret", broker_domain: "", broker_token: "", region: "us-east-1", prefix: "pfx",
     access_key_id: "ak", secret_access_key: "sk",

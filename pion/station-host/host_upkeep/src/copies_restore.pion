@@ -119,10 +119,10 @@ fn copy_object(data : String, plane : host_mesh::PlaneInbox, stop : AtomicInt, h
   }
 }
 
-// The S3 target `id` of config.json's `backup`, its client, sink, and its key, wired to the copies handle's cancel token.
-fn s3_source(w : World, data : String, id : String, stop : host_runtime::CancelToken) -> Result[Option[(station_replica::S3Client, station_replica::ReplicaSink, Bytes, station_replica::NormalizedS3Target)], String] {
-  for t in station_replica::read_backup_config(read_json(w, data + "/config.json").unwrap_or(base_codec::json_null())).s3 {
-    if t.id != id { continue }
+// The S3 target `id` workspace `ws`'s copies are read from, its client, sink, and its key, wired to the copies handle's cancel token.
+fn s3_source(w : World, data : String, ws : String, id : String, stop : host_runtime::CancelToken) -> Result[Option[(station_replica::S3Client, station_replica::ReplicaSink, Bytes, station_replica::NormalizedS3Target)], String] {
+  for t in backup_config(w, data).s3 {
+    if t.id != id || !station_replica::reads_ws(t, ws) { continue }
     let now_fn = fn() -> Int64 { clock_now_ms(w) }
     let send_fn = fn(method : String, url : String, headers : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] { s3_send(w, stop, method, url, headers, b) }
     let client = station_replica::S3Client::new(t, now_fn, send_fn)
@@ -218,7 +218,7 @@ fn CopiesHandle::bring(self : CopiesHandle, w : World, data : String, plane : ho
   let gone = fn(why : String) -> (String, String) { ("gone", why) }
   // (where it is read from: an S3 target's, this station's own copies, another station's)
   let s3 = if from.starts_with("s3:") {
-    match s3_source(w, data, from.slice(3, from.length()), self.stop_token) {
+    match s3_source(w, data, ws, from.slice(3, from.length()), self.stop_token) {
       Ok(Some(x)) => Some(x)
       Ok(None) => return Err(gone("S3 target " + from.slice(3, from.length()) + " is not configured"))
       Err(e) => return Err(("error", e))
@@ -604,10 +604,10 @@ fn discover_restorable(
     }
   }
 
-  let cfg = station_replica::read_backup_config(read_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
+  let cfg = backup_config(w, data)
   for t in cfg.s3 {
     if stop.load() != 0 { break }
-    match s3_source(w, data, t.id, stop_token) {
+    match s3_source(w, data, ws, t.id, stop_token) {
       Ok(Some((client, sink, _, target))) => {
         if let Ok(heads) = live_origins_s3(client, sink, target, ws, data, stop) {
           let item = base_codec::json_obj([("s3", base_codec::json_str(t.id)), ("name", base_codec::json_str(t.name))])
