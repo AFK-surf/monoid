@@ -490,20 +490,17 @@ test "connects and connect keep their typed views across rekey and reopen" {
   tw_off()
 }
 
-test "远程's records are found by their typed head, which keeps the viewer alone" {
+test "远程's records are found by the value they came as" {
   serve(fn(_) { }) |> ignore
   tw_on()
   tw_auth()
   let s = client.subscribe("wsRecords")
-  let body = base_codec::json_obj([("name", base_codec::json_str("F"))])
-  let row = base_codec::json_obj([("kind", base_codec::json_str("remote_folder")), ("scope", base_codec::json_str("team")), ("id", base_codec::json_str("f")), ("rank", base_codec::json_str("a")), ("body", body)])
-  let snap = core_bus::typed_ws_records_from_base(base_codec::json_obj([("viewer", base_codec::json_str("v")), ("rows", base_codec::json_arr([row]))]))
+  guard core_bus::view_read("wsRecords", "{\"folders\":[{\"realm\":\"team\",\"id\":\"f\",\"rank\":\"a\",\"name\":\"F\",\"note\":\"\"}],\"items\":[]}") is Some(core_bus::TypedView::WsRecords(snap)) else { panic("made-up records") }
   let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::WsRecords(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: Some(1) })
   if !receive_said(mark, Option::None) { panic("not taken") }
   guard s.value is Some(head) else { panic("no value") }
-  if head.stringify() != "{\"viewer\":\"v\"}" { panic("its head: " + head.stringify()) }
   match typed_of(head) {
-    Some(core_bus::TypedView::WsRecords(v)) => if !physical_equal(v, snap) || v.folders[0].name != "F" { panic("another view") }
+    Some(core_bus::TypedView::WsRecords(v)) => if !physical_equal(v, snap) || v.folders.items[0].name != "F" { panic("another view") }
     _ => panic("its records not found by its value")
   }
   tw_off()
@@ -694,24 +691,20 @@ test "a kept station's move with no target chosen shows its modules when the sub
   tw_on()
   if !c.receive("{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}") { panic("auth") }
   let params = fn(to : String) { collections::ordered_map_from_array([("station", codec::Json::String("ws/maple")), ("to", codec::Json::String(to)), ("module", codec::Json::String(""))]) }
-  let j = base_codec::json_obj([
-    ("active", base_codec::json_bool(true)), ("title", base_codec::json_str("T")),
-    ("targets", base_codec::json_arr([base_codec::json_obj([("station", base_codec::json_str("willow")), ("name", base_codec::json_str("Willow"))])])),
-    ("modules", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("chats")), ("count", base_codec::json_str("1 / 2"))])])),
-  ])
+  let text = "{\"to\":\"\",\"toName\":\"\",\"targets\":[{\"station\":\"willow\",\"name\":\"Willow\",\"free\":\"\",\"why\":\"\"}],\"canMove\":true,\"active\":true,\"title\":\"T\",\"count\":\"\",\"note\":\"\",\"allThere\":false,\"modules\":[{\"id\":\"chats\",\"needs\":[],\"count\":\"1 / 2\",\"opens\":false,\"action\":\"\",\"items\":[],\"more\":false}],\"nothing\":\"\"}"
   for to in ["", "willow"] {
     let s = c.subscribe("stationMove", params=params(to))
-    let snap = core_bus::typed_station_move_from_base(j)
+    guard core_bus::view_read("stationMove", text) is Some(core_bus::TypedView::StationMove(snap)) else { panic("made-up move") }
     let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::StationMove(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
     if !c.receive(mark) { panic("first") }
     guard s.value is Some(head) && typed_of(head) is Some(core_bus::TypedView::StationMove(v)) else { panic("first move") }
-    if !physical_equal(v, snap) || tw_rows(s.value) != "stationMove;{\"active\":true,\"title\":\"T\"}" { panic("partial move") }
+    if !physical_equal(v, snap) { panic("another move") }
     c.unsubscribe(s)
     if !c.receive(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Unsubscribed(s.id.to_int64(), Some("k:" + to)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })) { panic("receipt") }
     let again = c.subscribe("stationMove", params=params(to))
     if to == "" {
       guard again.value is Some(kept) && typed_of(kept) is Some(core_bus::TypedView::StationMove(w)) else { panic("kept move") }
-      if again.version != -2 || w.modules[0].count != "1 / 2" || w.targets[0].name != "Willow" { panic("kept modules") }
+      if again.version != -2 || w.modules.items[0].count != "1 / 2" || w.targets.items[0].name != "Willow" { panic("kept modules") }
     } else if again.value is Some(_) { panic("a chosen target is never shown kept") }
     c.unsubscribe(again)
   }

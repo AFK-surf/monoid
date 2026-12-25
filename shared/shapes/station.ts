@@ -766,8 +766,8 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["count", "String", { said: true, doc: "Of every module's items, done of total." }],
     ["note", "String", { said: true, doc: "What stands out, the worst first (1 项失败 · 2 项已停 · 迁移中 · 聊天「…」); none where nothing does." }],
     ["allThere", "bool", { doc: "All of it there: the page offers taking the station out of the workspace in 全部迁移's place." }],
-    ["allMove", opt("MoveAll"), { doc: "Its first card's 全部迁移 and its confirmation; none with nothing left to move, no target, no right, or while a turn runs." }],
-    ["allBack", opt("MoveAll"), { doc: "Its ⋯'s 全部迁回 and its confirmation; none with nothing there or while a turn runs." }],
+    ["allMove", opt("String"), { said: true, doc: "What its first card's move of everything confirms: how many, with how many cannot move (of the items read); none with nothing left to move, no target, no right, or while a turn runs." }],
+    ["allBack", opt("String"), { said: true, doc: "What its ⋯'s move of everything back confirms: how many; none with nothing there or while a turn runs." }],
     ["modules", vec("MoveModule"), { doc: "Its modules that have items, in the order their needs make." }],
     ["nothing", "String", { said: true, doc: "Every module empty: the one line its card says then (none otherwise)." }],
     ["size", opt("MoveSize"), { doc: "What moving the chat asked (`item`) takes; none where its station does not say." }],
@@ -784,12 +784,10 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["why", "String", { said: true, doc: "Why it cannot be chosen now and what makes it one, in words (offline, too old, moving off\nthere); none: it can." }],
   ]),
   MoveNow: struct([
+    ["module", "String"],
+    ["line", "String", { said: true, doc: "Its module, its label and how far it is, in a line." }],
     ["paused", opt("bool")], // The current file transfer is paused.
     ["held", opt("bool")], // The sender holds the chat for the final switch.
-    ["module", "String"],
-    ["item", "String"],
-    ["line", "String", { said: true, doc: "Its module, its label and how far it is, in a line." }],
-    ["progress", opt("MoveProgress")],
     ["stopping", "bool", { doc: "Asked to stop (`move.stop`): ends after the item under way." }],
   ]),
   MoveProgress: struct([
@@ -797,26 +795,16 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["total", "f64"],
     ["text", "String", { said: true, doc: "How far, in its unit (bytes as bytes)." }],
   ]),
-  MoveAll: struct([
-    ["n", "i64", { client: "I54" }],
-    ["title", "String", { said: true, doc: "Its confirmation's, naming the station." }],
-    ["text", "String", { said: true, doc: "Its confirmation's count, with how many cannot move (of the items read) on the same line." }],
-  ]),
   MoveModule: struct([
     ["id", "String", { doc: "accounts | connects | repos | vault | settings | chats | jobs: in this order (move.ts MODULES), one unknown after them" }],
     ["needs", vec("String"), { doc: "The modules it needs moved first, by their ids (the page names them, as it names the module by its id)." }],
-    ["done", "i64", { client: "I54" }],
-    ["total", "i64", { client: "I54" }],
     ["count", "String", { said: true, doc: "Done of total." }],
-    ["mark", "String", { doc: "moving | failed | stopped | \"\": what of it is not as it should be." }],
-    ["markText", "String", { said: true }],
     ["opens", "bool", { doc: "Its items open by themselves: something of it moving, failed or stopped." }],
     ["action", "String", { doc: "move | back | \"\": its action at its first line (迁移, 迁回); none while a turn runs." }],
     ["items", vec("MoveItem"), { doc: "Of the module asked alone (the topic's `module`), as many as its `limit`." }],
     ["more", "bool", { doc: "Its list goes on past them (a larger `limit` asks more)." }],
   ]),
   MoveItem: struct([
-    ["paused", opt("bool")], // The current file transfer is paused.
     ["id", "String"],
     ["label", "String", { said: true }],
     ["state", "String", { doc: "here | moving | there | failed | stopped | cannot" }],
