@@ -2,6 +2,7 @@
 // that station answered in this same fixture: each route's status to a read-only member and to a member, and two
 // members' GET /usage/recap with its ETag. It also names the routes not asked here, by why, and
 // `member_routes_check.py` holds that the Pion station has them all.
+// `member-routes-pion-only.json` says the same of the routes that station never had, as the Pion station answers them.
 // Each entry names a concrete method and one expanded route. :p is the path parameter.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
@@ -21,6 +22,10 @@ const node: {
   recap: Record<"lin" | "pat", { etag: string; body: { total: { calls: number } } }>;
 } = JSON.parse(readFileSync(new URL("./member-routes-by-node.json", import.meta.url), "utf8"));
 const ROUTES = Object.keys(node.status);
+const pionOnly: { status: Record<string, { viewer: number; member: number }> } =
+  JSON.parse(readFileSync(new URL("./member-routes-pion-only.json", import.meta.url), "utf8"));
+/// 403 and 404 are told apart, every other status by its hundred.
+const category = (status: number) => [403, 404].includes(status) ? status : Math.floor(status / 100);
 
 /// The marks of their own a read-only member may write (the Node station's `readOnlyMay`, api/admin.ts): what they
 /// read, kept or dismissed, and pinned, changes nothing anyone else sees.
@@ -140,7 +145,7 @@ function request({ s, key, thread }: Chat, route: string) {
   const [method, pattern] = route.split(" ") as [string, string];
   const path = pattern.replace("/sessions/:p", "/sessions/" + encodeURIComponent(key))
     .replace("/threads/:p", "/threads/" + thread).replace("/jobs/:p", "/jobs/j")
-    .replace("/profiles/:p", "/profiles/cc").replace(":p", "1");
+    .replace("/profiles/:p", "/profiles/cc").replace("/asks/:p", "/asks/pa_" + "0".repeat(32)).replaceAll(":p", "1");
   const bodies: Record<string, unknown> = {
     "/sessions": { runtime: "claude", profile: "cc" },
     "/sessions/batch-pin": { items: [{ session: key, pinned: true }] },
@@ -161,7 +166,6 @@ test("member routes answer as the Node station's did", { skip, timeout: 60_000 }
     await s.connect("owner");
     const chat = await fixture(s);
     const differences: string[] = [];
-    const category = (status: number) => [403, 404].includes(status) ? status : Math.floor(status / 100);
     const mustSucceed = new Set(["GET /sessions/:p", "GET /threads/:p", "GET /jobs/:p", "GET /folders",
       "PUT /folders", "POST /folders/migrate-from-projects", "GET /usage/recap"]);
     await s.connect("member", "w2");
@@ -185,6 +189,25 @@ test("member routes answer as the Node station's did", { skip, timeout: 60_000 }
             ((collection || mustSucceed.has(route)) && !denied && status !== 200)) {
           differences.push(`${role} ${route} Node ${asked} Pion ${status} ${text.slice(0, 200)}`);
         }
+      }
+    }
+    assert.deepEqual(differences, []);
+  } finally {
+    await s.stop();
+  }
+});
+
+test("the routes only the Pion station has answer each role as listed", { skip, timeout: 60_000 }, async () => {
+  const s = await run(laidOut());
+  try {
+    await s.connect("owner");
+    const chat = await fixture(s);
+    const differences: string[] = [];
+    for (const role of ["viewer", "member"] as const) {
+      await s.connect(role);
+      for (const [route, asked] of Object.entries(pionOnly.status)) {
+        const { status, text } = await request(chat, route);
+        if (category(status) !== category(asked[role])) differences.push(`${role} ${route} listed ${asked[role]} answered ${status} ${text.slice(0, 200)}`);
       }
     }
     assert.deepEqual(differences, []);

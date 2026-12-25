@@ -187,18 +187,23 @@ MOUNTS: list[dict[str, Any]] = [
 
 _ANSWERING = re.compile(r"->\s*(?:Option\[)*\s*(?:host_http::Reply|\(Int,\s*String\)|Route|SettingsRouted|Unit)(?!\w)")
 _MEMBER_SIG = re.compile(r"\bMemberAsk\b|\bViewer\b")
-_MEMBER_RUN = re.compile(r"^Member\w+::run$")
+_MEMBER_RUN = re.compile(r"^Member\w+::\w+$")
 # Note: `Some(None)` in `Option[Option[Reply]]` dispatchers means async-accepted (answered later), never a refusal.
 _REFUSAL = re.compile(
     r"^\s*(?:return\s+)?(?:None|(?:Some\(\s*)*(?:said|said_json|no|json_error|refuse|lock_said|screen_admin_error|coded|generic)\(\s*4\d\d"
     r"|(?:Some\(\s*)*(?:no_route\(|said_coded\(\s*[^,()]+,\s*4\d\d)"
     r"|(?:Some\(\s*)*host_http::Reply::\{\s*status\s*:\s*4\d\d|(?:Some\(\s*)*\(\s*4\d\d\s*,|Route::(?:Not|Missing|Refuse)\b)"
 )
+# What `!= "GET"` leaves holds every method nobody named: no member route is served by these two.
+UNNAMED = frozenset({"HEAD", "PATCH"})
+_PATH_TOLD = re.compile(r'\b(?:path|api|route)\s*==\s*"/|\bmatch\s*\([^(){}]*\bmethod\s*,\s*(?:[a-z_]+\.)*path\s*\)')
 _INLINE_ASK = re.compile(r"^[ \t]*if\s+(ask\.method\s*==\s*\"[A-Z]+\"\s*&&\s*.*?(?:ask\.path|path_of\(ask\)).*?)\s*\{\s*$", re.M)
 
 
-def _route(door: str, method: str, path: str, file: str, line: int, how: str, stub: bool) -> dict[str, Any]:
-    return {"door": door, "method": method, "path": path, "canonical": canonical(method, path), "file": file, "line": line, "how": how, "is_501": stub}
+def _route(door: str, method: str, path: str, file: str, line: int, how: str, stub: bool, named: bool = True) -> dict[str, Any]:
+    """`named`: whether the sources name the method, not only a guard that lets it by (`path == "/drive"` handed on
+    whole after another route's `method == "GET"` returned)."""
+    return {"named": named, "door": door, "method": method, "path": path, "canonical": canonical(method, path), "file": file, "line": line, "how": how, "is_501": stub}
 
 def _scope_of(fn: PionFn, predicates: dict[str, tuple[list[str], str]], prefix: str) -> Scope:
     sc = Scope(predicates=predicates, path_prefix=prefix)
@@ -252,12 +257,13 @@ def _predicates(fns: list[PionFn]) -> dict[str, tuple[list[str], str]]:
 
 
 class _Walker:
-    def __init__(self, fn: PionFn, scope: Scope, strip: str, emit, callee_methods, action_segment: int | None = None) -> None:
+    def __init__(self, fn: PionFn, scope: Scope, strip: str, emit, callee_methods, bodies, action_segment: int | None = None) -> None:
         self.fn = fn
         self.scope = scope
         self.strip = strip
         self.emit = emit
         self.callee_methods = callee_methods
+        self.bodies = bodies
         self.action_segment = action_segment
 
     def route_path(self, constraint: Cons) -> str | None:
@@ -400,6 +406,12 @@ class _Walker:
             out.extend(cons_of(" && ".join(expr) if expr else "true", self.scope))
         return out
 
+    def tells_paths(self, block: str) -> bool:
+        """Whether a block, or the `…_route` it calls, tells paths apart: the methods found there are not this path's."""
+        if _PATH_TOLD.search(block):
+            return True
+        return any(_PATH_TOLD.search(body) for c in re.findall(r"\b(\w+_route)\(", block) for body in self.bodies(c))
+
     def refuses(self, block: str) -> bool:
         """Whether every way out of a block is a refusal (None, a 4xx, `Route::Not`): its last statement and each
         `return` in it, however many lines it spans."""
@@ -421,7 +433,7 @@ class _Walker:
                 if path is None:
                     continue
                 for m in sorted(c.methods):
-                    self.emit(m, path, self.fn, at, how, False)
+                    self.emit(m, path, self.fn, at, how, False, not UNNAMED <= c.methods)
 
     def branch(self, ctx: list[Cons], block: str, at: int, how: str) -> None:
         if not ctx:
@@ -440,8 +452,9 @@ class _Walker:
                     if methods is None:
                         self.emit(None, path, self.fn, at, how, stub)
                         continue
+                    named = not UNNAMED <= methods and (one.methods is not None or not self.tells_paths(block))
                     for m in sorted(methods):
-                        self.emit(m, path, self.fn, at, how, stub)
+                        self.emit(m, path, self.fn, at, how, stub, named)
         end = self.walk(block, at, ctx)
         # What reaches the block's end past its own guards is answered there (`if path == "/station-marks" { if method
         # != "GET" { return 405 } … }`).
@@ -643,13 +656,16 @@ def member_routes_of(files: list[tuple[str, str]], mounts: list[dict[str, Any]])
                 return frozenset(got)
         return None
 
+    def bodies(short: str) -> list[str]:
+        return [fn.body for fn in by_short.get(short, [])]
+
     def emitter(door_fn_strip: str):
-        def emit(method, path, fn: PionFn, at: int, how: str, stub: bool) -> None:
+        def emit(method, path, fn: PionFn, at: int, how: str, stub: bool, named: bool = True) -> None:
             line = line_of(fn.text, fn.body_at + at)
             if method is None:
                 unresolved.append({"file": fn.file, "line": line, "fn": fn.name, "path": path, "why": "no method named"})
                 return
-            routes.append(_route("member", method, path, fn.file, line, how, stub))
+            routes.append(_route("member", method, path, fn.file, line, how, stub, named))
         return emit
 
     mounted = {(m["file"], m["fn"]): m for m in mounts}
@@ -689,7 +705,7 @@ def member_routes_of(files: list[tuple[str, str]], mounts: list[dict[str, Any]])
             guard = guarded.get(fn.short)
             if guard is not None and re.search(r"\b(?:path|api|route)\b", guard):
                 ctx = and_all(ctx, cons_of(guard, Scope(path_prefix=scope.path_prefix))) or ctx
-            walker = _Walker(fn, scope, mount["strip"] if mount else "", emitter(""), callee_methods, action_segment)
+            walker = _Walker(fn, scope, mount["strip"] if mount else "", emitter(""), callee_methods, bodies, action_segment)
             end = walker.walk(fn.body, 0, ctx)
             # What reaches the function's end past every guard is answered there (`personal_records`: GET and PUT of
             # `/stars` once the method was checked): a route when its path and method are both named by then.
@@ -700,15 +716,39 @@ def member_routes_of(files: list[tuple[str, str]], mounts: list[dict[str, Any]])
     return routes, unresolved
 
 
-_GUARD_IF = re.compile(r"^[ \t]*if\s+(.+?)\s*\{", re.M)
+_GUARD_IF = re.compile(r"^[ \t]*(?:let \w+ = )?if\s+(.+?)\s*\{", re.M)
 _GUARD_COND = re.compile(r'\b(?:path|api|route)\s*==\s*"/|\.starts_with\(\s*"/')
 _CALLED = re.compile(r"(?:\.|(?<![\w:]))(\w+)\(")
 
 
+_SAID_PAIR = re.compile(r'\(\s*"([A-Z]+)"\s*,\s*"(/[^"]*)"\s*\)\s*(?==>|if\b|\||&&|$)', re.M)
+_SAID_PATH = re.compile(r'\b(?:path|api|route|rest)\s*==\s*"(/[^"]*)"')
+
+
+def member_words(repo: Path) -> list[dict[str, Any]]:
+    """Every path written out where a function given a member's ask (or a mounted one) tells paths apart, whatever its
+    shape: `method` as well where the two stand as a pair, else None. What the walker reads no route from is here still."""
+    mounted = {(m["file"], m["fn"]): m for m in MOUNTS}
+    out: list[dict[str, Any]] = []
+    for p in pion_prod_files(repo):
+        file = rel(repo, p)
+        for fn in pion_functions(file, read_text(p)):
+            mount = mounted.get((file, fn.name))
+            if mount is None and not _MEMBER_SIG.search(fn.sig):
+                continue
+            strip, prefix = (mount["strip"], mount["prefix"]) if mount else ("", "")
+            said = [(m.start(), m.group(1), m.group(2)) for m in _SAID_PAIR.finditer(fn.body)]
+            said += [(m.start(), None, m.group(1)) for m in _SAID_PATH.finditer(fn.body)]
+            for at, method, path in said:
+                whole = canonical("", prefix + path.removeprefix(strip)).strip()
+                out.append({"method": method, "path": whole, "file": file, "line": line_of(fn.text, fn.body_at + at)})
+    return out
+
+
 def _guarded_calls(by_file: dict[str, list[PionFn]]) -> dict[str, str]:
     """For each function a guarded block hands the member's ask (`if path == "/rigs" || path.starts_with("/rigs/") {
-    return rig_route(…) }`), the path guard of the first such block."""
-    out: dict[str, str] = {}
+    return rig_route(…) }`), the path guard of the innermost such block, of the first one where several hand it there."""
+    out: dict[str, tuple[str, int, str]] = {}
     for f in sorted(by_file):
         fns = by_file[f]
         if not fns:
@@ -723,6 +763,8 @@ def _guarded_calls(by_file: dict[str, list[PionFn]]) -> dict[str, str]:
             brace = m.end() - 1
             block = clean[brace:min(match_close(clean, brace), brace + 600)]
             for c in _CALLED.finditer(block):
-                out.setdefault(c.group(1), cond)
-    return out
+                at = brace + c.start()
+                if c.group(1) not in out or out[c.group(1)][1] == at and f == out[c.group(1)][2]:
+                    out[c.group(1)] = (cond, at, f)
+    return {name: cond for name, (cond, _, _) in out.items()}
 
