@@ -27,7 +27,7 @@ fn generic_fixture_turn(data : String, profile : String, raw : String, mode : St
   let stop = host_runtime::CancelToken::new()
   let (child, io) = rdl_spawn_script_io(n,data,"generic-" + n.to_string() + ".sh",script,stop)
   let (given, _, _) = rdl_make_input(home,profile,"turn","","","Station rules",resume,false,stop)
-  let input = RunnerInput::{..given,data:data}
+  let input = RunnerInput::{..given,data:data,data_slot:data_slot_of(data)}
   let spec = station_drivers::DriverLaunchSpec::{ ..acp_live_spec(station_drivers::RuntimeKind::Acp,home,None), args: args.to_imm() }
   let p = AcpProcess::new(io,spec,input,AgyState::unwatched(),profile_id=profile)
   let result = acp_exchange(None,p,spec,rdl_prompt_json("one prompt"),input,stop)

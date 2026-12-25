@@ -339,67 +339,6 @@ fn plan_how(plan : Plan) -> Option[How] { match plan { Do(h) => Some(h); Unable(
 
 fn plan_why(plan : Plan) -> Option[host_upkeep::Said] { match plan { Do(_) => None; Unable(k, a) => Some(said(k, a)) } }
 
-fn codex_is_native(path : String) -> Bool {
-  match station_sys::read_file_strict(path) {
-    Ok(bs) if bs.length() >= 4 => {
-      let b0 = bs[0].to_int() & 0xFF
-      let b1 = bs[1].to_int() & 0xFF
-      let b2 = bs[2].to_int() & 0xFF
-      let b3 = bs[3].to_int() & 0xFF
-      // ELF, Mach-O (32/64/universal, both endiannesses), matching codex-repair.ts MAGIC.
-      (b0 == 0x7F && b1 == 0x45 && b2 == 0x4C && b3 == 0x46) ||
-      (b0 == 0xFE && b1 == 0xED && b2 == 0xFA && (b3 == 0xCF || b3 == 0xCE)) ||
-      ((b0 == 0xCF || b0 == 0xCE) && b1 == 0xFA && b2 == 0xED && b3 == 0xFE) ||
-      (b0 == 0xCA && b1 == 0xFE && b2 == 0xBA && b3 == 0xBE) ||
-      (b0 == 0xBE && b1 == 0xBA && b2 == 0xFE && b3 == 0xCA)
-    }
-    _ => false
-  }
-}
-
-fn codex_binary_path(found : Found) -> Option[String] {
-  if codex_is_native(found.real) { return Some(found.real) }
-  let norm = found.real.replace("\\", "/")
-  if !norm.ends_with("/node_modules/@openai/codex/bin/codex.js") { return None }
-  let target = station_sys::os_name() + "-" + station_sys::arch_name()
-  let triple = match target {
-    "linux-x64" => "x86_64-unknown-linux-musl"
-    "linux-arm64" => "aarch64-unknown-linux-musl"
-    "darwin-x64" => "x86_64-apple-darwin"
-    "darwin-arm64" => "aarch64-apple-darwin"
-    _ => return None
-  }
-  let mut dir = dirname_of(found.real)
-  while true {
-    let pkg = dir + "/node_modules/@openai/codex-" + target
-    if station_sys::stat_raw(pkg + "/package.json").is_some() {
-      let at = pkg + "/vendor/" + triple + "/bin/codex"
-      if codex_is_native(at) { return station_sys::realpath(at) }
-      return None
-    }
-    let parent = dirname_of(dir)
-    if parent == dir { return None }
-    dir = parent
-  }
-  None
-}
-
-/// Parses `codex features list` output for an enabled `code_mode_host` (codex-repair.ts:91).
-fn codex_features_wants_host(output : String) -> Bool {
-  for raw in output.split("\n") {
-    let line = raw.trim()
-    if !line.starts_with("code_mode_host") { continue }
-    let rest = line.slice(14, line.length())
-    if rest.length() == 0 { continue }
-    let c0 = rest.code_unit_at(0)
-    if c0 != 32 && c0 != 9 { continue }
-    let trimmed = rest.trim()
-    if trimmed.starts_with("removed") { continue }
-    if trimmed == "true" || trimmed.ends_with(" true") || trimmed.ends_with("\ttrue") { return true }
-  }
-  false
-}
-
 /// Restricts automatic Codex repair to entries strictly inside the user's HOME directory (codex-repair.ts:106).
 fn can_switch_codex_in_home(found : Found, home : String, os : String) -> Bool {
   if os == "win32" || home == "" || !found.on_path.starts_with("/") { return false }
@@ -415,22 +354,14 @@ fn can_switch_codex(w : World, found : Found) -> Bool {
   can_switch_codex_in_home(found, station_sys::env_homedir(), station_sys::os_name())
 }
 
-fn codex_needs_repair_with(found : Found, os : String, features_output : () -> Result[String, String]) -> Bool {
-  let binary = match codex_binary_path(found) { Some(b) => b; None => return false }
-  let host_name = if os == "win32" { "codex-code-mode-host.exe" } else { "codex-code-mode-host" }
-  let host_path = dirname_of(binary) + "/" + host_name
-  match station_sys::stat_raw_err(host_path) {
-    Ok(raw) if raw.starts_with("file|") && (os == "win32" || station_sys::is_executable(host_path)) => return false
-    _ => ()
-  }
-  match features_output() {
-    Ok(out) => codex_features_wants_host(out)
-    Err(_) => false
-  }
+// An update by the way it came would leave it as incomplete: repaired with npm where it can be, else said.
+fn codex_missing_said(helper : String, repairable : Bool) -> (Option[How], Option[host_upkeep::Said]) {
+  (None, Some(said(if repairable { "station.updates.codexMissingHostRepair" } else { "station.updates.codexMissingHost" }, [("path", helper)])))
 }
 
-fn codex_needs_repair(w : World, stop : host_runtime::CancelToken, found : Found) -> Bool {
-  codex_needs_repair_with(found, station_sys::os_name(), fn() -> Result[String, String] {
+/// Codex's code mode host missing beside it (its path), as `Updates` runs it.
+fn codex_missing_host(w : World, stop : host_runtime::CancelToken, found : Found) -> Option[String] {
+  host_upkeep::codex_missing_host_with(found.real, station_sys::os_name(), fn() -> Result[String, String] {
     host_upkeep::run_output(w, stop, [found.on_path, "features", "list"], 20000)
   })
 }
@@ -507,7 +438,7 @@ fn read_runtime(w : World, stop : host_runtime::CancelToken, logins : host_upkee
   let mut version : Option[String] = None
   let mut removal : Option[Plan] = None
   let mut repairable = false
-  let mut unusable = false
+  let mut missing_host : Option[String] = None
   match found {
     Some(f) => {
       let ver_how = How::{ program: f.on_path, args: ["--version"].to_imm(), node: None, no_update: None }
@@ -516,10 +447,9 @@ fn read_runtime(w : World, stop : host_runtime::CancelToken, logins : host_upkee
       if ver_ok { version = host_upkeep::version_in(ver_out) }
       removal = Some(how_to_uninstall(w, path, kind, f))
       if kind == "codex" && version is Some(_) {
-        let missing_host = codex_needs_repair(w, stop, f)
-        unusable = missing_host
+        missing_host = codex_missing_host(w, stop, f)
         let can_npm = match npm_install(path, own, ["install", "-g", "@openai/codex@latest"], kind_name("codex")) { Plan::Do(_) => true; _ => false }
-        repairable = missing_host && can_npm && can_switch_codex(w, f)
+        repairable = missing_host is Some(_) && can_npm && can_switch_codex(w, f)
       }
     }
     None => ()
@@ -542,8 +472,14 @@ fn read_runtime(w : World, stop : host_runtime::CancelToken, logins : host_upkee
   } else {
     None
   }
-  let plan = match found { Some(f) => how_to_update(w, path, kind, f, data=data); None => how_to_install(path, own, kind) }
-  Seen::{ installed: found is Some(_), version: version, latest: latest, how: plan_how(plan), uninstall: uninstall, unremovable: unremovable, at: at, repairable: repairable, unusable: unusable, note: plan_why(plan) }
+  let (how, note) = match missing_host {
+    Some(helper) => codex_missing_said(helper, repairable)
+    None => {
+      let plan = match found { Some(f) => how_to_update(w, path, kind, f, data=data); None => how_to_install(path, own, kind) }
+      (plan_how(plan), plan_why(plan))
+    }
+  }
+  Seen::{ installed: found is Some(_), version: version, latest: latest, how: how, uninstall: uninstall, unremovable: unremovable, at: at, repairable: repairable, unusable: missing_host is Some(_), note: note }
 }
 
 /// What `kind` is turned into a line of words for a page, when it cannot be removed (`uninstall`'s refusal).
@@ -588,7 +524,7 @@ fn Updates::run_runtime(self : Updates, w : World, s : Scope, kind : String, gen
   let works = self.works
   let logins = self.logins
   let node_lock = self.node_install_lock
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("updates_runtime_run", fn() -> Unit {
     let prev_ready = match prev_done {
       Some(prev) => host_runtime::wait_for_done(w, prev, task_stop)
       None => true
@@ -630,16 +566,16 @@ fn Updates::run_runtime(self : Updates, w : World, s : Scope, kind : String, gen
     let watch_stop = host_runtime::CancelToken::new()
     let home = station_sys::env_homedir()
     if kind == "agy" && !removal {
-      spawn(s, fn() -> Unit { watch_agy_download(w, task_stop, watch_stop, door, works, gen, home) })
+      spawn(s, fn() -> Unit { host_mesh::owner_thread("updates_agy_download", fn() -> Unit { watch_agy_download(w, task_stop, watch_stop, door, works, gen, home) }) })
     }
     // (Claude Code's own installer, not `claude update` nor Homebrew)
     if kind == "claude" && !removal && (plan.program == "/bin/sh" || plan.program == "powershell") {
-      spawn(s, fn() -> Unit { watch_claude_download(w, task_stop, watch_stop, door, works, gen, home) })
+      spawn(s, fn() -> Unit { host_mesh::owner_thread("updates_claude_download", fn() -> Unit { watch_claude_download(w, task_stop, watch_stop, door, works, gen, home) }) })
     }
     if kind == "kiro" && !removal && plan.program == "/bin/sh" {
       let places = kiro_places(main_env_get(w, "TMPDIR"), home).to_imm()
       let before = kiro_staging_now(places).to_imm()
-      spawn(s, fn() -> Unit { watch_kiro_download(w, task_stop, watch_stop, door, works, gen, places, before) })
+      spawn(s, fn() -> Unit { host_mesh::owner_thread("updates_kiro_download", fn() -> Unit { watch_kiro_download(w, task_stop, watch_stop, door, works, gen, places, before) }) })
     }
     let on_line = fn(line : String) -> Unit {
       if host_runtime::cancelled(task_stop) { return }
@@ -669,7 +605,7 @@ fn Updates::run_runtime(self : Updates, w : World, s : Scope, kind : String, gen
       match plan.no_update { Some(n) if n == code => Some(said("station.updates.noApplicableUpdate", [("program", no_update_program_label(plan.program)), ("said", tail_said(said_text, words))])); _ => Some(host_upkeep::Said::Text(tail_said(said_text, words))) }
     } else { None }
     works.put(door, Work::RuntimeEnded(kind, gen, failed, Some(read_runtime(w, actor_stop, logins, data, app, kind)), removal, false))
-  })
+  }) })
 }
 
 /// `repairCodexInBackground`: installs `@openai/codex@latest` into `prefix`, verifies `--version`, atomically swaps
@@ -686,7 +622,7 @@ fn Updates::run_codex_repair(self : Updates, w : World, s : Scope, gen : Int, ta
   let os = station_sys::os_name()
   let captured_lstat = station_sys::lstat_raw(found.on_path).unwrap_or("")
   let captured_stat = station_sys::stat_raw(found.on_path).unwrap_or("")
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("updates_codex_repair", fn() -> Unit {
     let cleanup_prefix = fn() -> Unit {
       let _ = host_upkeep::remove_tree_under_root(data + "/runtimes/codex", prefix)
     }
@@ -763,11 +699,11 @@ fn Updates::run_codex_repair(self : Updates, w : World, s : Scope, gen : Int, ta
         works.put(door, Work::RuntimeEnded("codex", gen, None, Some(read_runtime(w, actor_stop, logins, data, app, "codex")), false, true))
         return
       }
-      if ver_ok && host_upkeep::version_in(ver_out) is Some(_) {
+      if ver_ok && host_upkeep::version_in(ver_out) is Some(_) && codex_host_runs(w, task_stop, launcher, plan.node, path) {
         let suffix = station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string())
         let backup = found.on_path + ".stillfail-backup-" + suffix
         match switch_codex_checked(found, captured_lstat, captured_stat, launcher, home, os, backup) {
-          Ok(_) => { switched = true; None }
+          Ok(_) => { let (kept, why) = codex_switched(path, found.on_path, launcher, backup); switched = kept; if why is None { works.put(door, Work::Repaired(gen, backup)) }; why }
           Err(_) => Some(said("station.updates.codexRepairIncomplete", []))
         }
       } else {
@@ -777,7 +713,7 @@ fn Updates::run_codex_repair(self : Updates, w : World, s : Scope, gen : Int, ta
     if !switched { cleanup_prefix() }
     host_runtime::cancel(done)
     works.put(door, Work::RuntimeEnded("codex", gen, failed, Some(read_runtime(w, actor_stop, logins, data, app, "codex")), false, false))
-  })
+  }) })
 }
 
 /// `runLines`: a command to its end (`limit_ms` at most, cancelled by `stop`, its whole group ended on timeout/stop),
@@ -839,6 +775,13 @@ fn Updates::runtime_ended(self : Updates, w : World, s : Scope, kind : String, g
   match why { Some(_) => host_upkeep::station_log_warn(w, "updates", if removal { "the runtime not uninstalled" } else { "the runtime not updated" }, [("runtime", base_codec::json_str(kind))]); None => () }
   r.failed = why
   r.updating = None
+  match self.repaired {
+    Some((g, backup)) if kind == "codex" => {
+      self.repaired = None
+      if g == gen && why is None { r.done = Some(said("station.updates.codexRepaired", [("path", backup)])) }
+    }
+    _ => ()
+  }
   let was_installed = match self.items.get(kind) { Some(old) => old.installed; None => false }
   self.items.set(kind, r)
   if why.is_none() {

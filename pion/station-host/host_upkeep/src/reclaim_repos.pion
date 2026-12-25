@@ -258,22 +258,26 @@ fn prune_repo_branches_pass(
       }
     }
   }
+  // (the last one cut short too)
+  if host_runtime::cancelled(t) { return Err("repo upkeep cancelled") }
   Ok((out, true))
 }
 
-pub fn prune_expired_repo_bundles(w : World, data : String, now : Int64) -> Array[String] {
+pub fn prune_expired_repo_bundles(w : World, data : String, now : Int64, stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Array[String] {
   let root = match real(data) { Some(p) => p; None => return [] }
   let bundles_dir = root + "/repo-bundles"
   if stat(bundles_dir).kind != 1 { return [] }
   let gone : Array[String] = []
   let max_age = 30L * 86400000L
   for clone_name in fs_list_dir(w, bundles_dir) {
+    if host_runtime::cancelled(stop) { break }
     if clone_name.starts_with(".") && !clone_name.starts_with(".r-") { continue }
     let clone_dir = bundles_dir + "/" + clone_name
     if stat(clone_dir).kind != 1 { continue }
     let entries = fs_list_dir(w, clone_dir)
     let mut left = entries.length()
     for fname in entries {
+      if host_runtime::cancelled(stop) { return gone }
       if !fname.ends_with(".bundle") && !fname.ends_with(".txt") { continue }
       let fpath = clone_dir + "/" + fname
       let st = stat(fpath)
@@ -400,6 +404,9 @@ pub struct RepoPackState {
   cursor : Array[Int]
   daily_pending : Map[String, Bool]
   daily_seed_pending : Array[Bool]
+  // The daily pass begun and not yet through every clone; when the last one was, where its record could not be kept.
+  daily_open : Array[Bool]
+  daily_at : Array[Int64]
 }
 
 pub fn RepoPackState::new() -> RepoPackState {
@@ -408,7 +415,35 @@ pub fn RepoPackState::new() -> RepoPackState {
     cursor: [0],
     daily_pending: Map::new(),
     daily_seed_pending: [false],
+    daily_open: [false],
+    daily_at: [0L],
   }
+}
+
+// Whether the clones' daily pass is to begin: kept apart from the branches' (`lastRepoBranchesAt`, recorded earlier in
+// the same round), so a stop between the two, or before the last clone, leaves it to the next process. Asked before the
+// branches' round: a store from before this record starts it at the last of those, or every station would pack all its
+// clones as it updates.
+fn repo_packs_daily_due(w : World, data : String, now : Int64, lock : Mutex[Int], st : RepoPackState) -> Bool {
+  if st.daily_open[0] { return false }
+  let _ = lock.lock()
+  let kept = match state_fields_at(data) {
+    Ok(fs) => {
+      let state = base_codec::json_obj(fs)
+      match station_common::json_int64_field(state, "lastRepoPacksDailyAt") {
+        Some(at) => at
+        None => {
+          let at = station_common::json_int64_field(state, "lastRepoBranchesAt").unwrap_or(0L)
+          let _ = save_field(w, data, "lastRepoPacksDailyAt", base_codec::json_int64(at))
+          at
+        }
+      }
+    }
+    Err(_) => 0L
+  }
+  lock.unlock()
+  let last = if kept > st.daily_at[0] { kept } else { st.daily_at[0] }
+  last <= 0L || now - last >= station_jobs::REPO_BRANCHES_EVERY_MS
 }
 
 fn map_win32_repo_git_result(res : Result[String, String]) -> (Bool, String) {
@@ -506,8 +541,8 @@ fn run_repo_git_captured(
 // Pack maintenance of the shared clones (`station_jobs::keep_all_shared_clone_packs`, storage.ts `repo packs`;
 // clones whose maintenance keeps failing are read from and kept in `upkeep-state.json`'s `repoGcFailures`, so a
 // restart does not run again what failed), throttled to `REPO_UPKEEP_EVERY_MS` (10m) with a real monotonic
-// `elapsed_ms` clock and zero locks held while spawning git subprocesses. `daily` is the round's (storage.ts
-// `daily`: `lastRepoBranchesAt` due as the round began), whose branches `run_upkeep_pass` prunes.
+// `elapsed_ms` clock and zero locks held while spawning git subprocesses. `daily` begins the daily pass
+// (`repo_packs_daily_due`), recorded once every clone had it.
 pub fn run_repo_packs_upkeep(
   w : World,
   t : host_runtime::CancelToken,
@@ -566,6 +601,14 @@ pub fn run_repo_packs_upkeep(
     match save_field(w, data, "repoGcFailures", failures_now) { Err(e) => on_warn("repo upkeep: " + e); Ok(_) => () }
     state_lock.unlock()
   }
+  if daily { pack_state.daily_open[0] = true }
+  if pack_state.daily_open[0] && !host_runtime::cancelled(t) && pack_state.daily_pending.length() == 0 && !pack_state.daily_seed_pending[0] {
+    pack_state.daily_open[0] = false
+    pack_state.daily_at[0] = now
+    let _ = state_lock.lock()
+    match save_field(w, data, "lastRepoPacksDailyAt", base_codec::json_int64(now)) { Err(e) => on_warn("repo upkeep: " + e); Ok(_) => () }
+    state_lock.unlock()
+  }
   pack_state.last_run_at[0] = started
   true
 }
@@ -593,93 +636,19 @@ pub fn relieve_repos_now(
   }
   let _ = prune_repo_worktrees_all(w, t, data)?
   let root = match real(data) { Some(p) => p; None => return Ok([]) }
+  // What an earlier round set aside and did not finish deleting takes room still.
+  let _ = clean_retiring_dir(root, stop=t)
   let real_repos = match real(root + "/repos") { Some(p) => p; None => return Ok([]) }
 
-  let refs : Array[String] = []
-  let add_ref = fn(p : String) -> Unit {
-    if p == "" { return }
-    refs.push(p)
-    match real(p) { Some(r) if r != p => refs.push(r); _ => () }
-  }
-
-  let homes = match agent_homes_list(w, data) { Some(h) => h; None => return Ok([]) }
-  for home in homes {
-    match read_json_object_strict(w, home + "/presets.json") {
-      Bad => return Ok([])
-      Missing => continue
-      Valid(obj) => match base_codec::json_get(obj, "presets") {
-        None | Some(Null) => ()
-        Some(Arr(presets)) => {
-          for preset in presets {
-            match base_codec::json_get(preset, "dirs") {
-              Some(Arr(dirs)) => {
-                for dir in dirs {
-                  match station_common::json_str_field(dir, "path") { Some(p) => add_ref(p); None => () }
-                }
-              }
-              _ => ()
-            }
-          }
-        }
-        _ => return Ok([])
-      }
-    }
-  }
-
-  let mut after_key = ""
-  while true {
-    let rows = match db.all("SELECT key, workspace, cwd, archived_at FROM sessions WHERE key>? ORDER BY key LIMIT 256", [base_codec::json_str(after_key)]) {
-      Ok(rs) => rs
-      Err(_) => return Ok([])
-    }
-    for row in rows {
-      after_key = match row.get("key") { Some(Str(k)) => k; _ => "" }
-      let ws = match row.get("workspace") { Some(Str(s)) => s; _ => "" }
-      let cwd = match row.get("cwd") { Some(Str(s)) => s; _ => "" }
-      add_ref(ws)
-      add_ref(cwd)
-      let archived = match row.get("archived_at") { Some(Null) | None => false; _ => true }
-      if !archived && ws != "" {
-        match read_json_object_strict(w, ws + "/.stillfail-preset.json") {
-          Bad => return Ok([])
-          Missing => ()
-          Valid(obj) => match base_codec::json_get(obj, "dirs") {
-            Some(Arr(dirs)) => {
-              for dir in dirs {
-                let elsewhere = station_common::json_str_field(dir, "elsewhere").unwrap_or("")
-                if elsewhere == "" {
-                  match station_common::json_str_field(dir, "path") { Some(p) => add_ref(p); None => () }
-                }
-              }
-            }
-            _ => ()
-          }
-        }
-      }
-    }
-    if rows.length() < 256 { break }
-  }
-
-  match db.all("SELECT cwd FROM jobs WHERE state='running' OR (state='exited' AND port IS NOT NULL)", []) {
-    Ok(rows) => { for row in rows { match row.get("cwd") { Some(Str(p)) => add_ref(p); _ => () } } }
-    Err(_) => return Ok([])
-  }
-
-  match read_json_object_strict(w, data + "/move/repos.json") {
-    Bad => return Ok([])
-    Missing => ()
-    Valid(Obj(entries)) => {
-      for pair in entries {
-        let (_, v) = pair
-        match station_common::json_str_field(v, "dir") { Some(d) => add_ref(d); None => () }
-      }
-    }
-    Valid(_) => ()
+  let refs = match shared_repo_refs(t, db, data, fn() -> Option[Array[String]] { agent_homes_list(w, data) }, fn(p : String) -> StrictJson { read_json_object_strict(w, p) })? {
+    Some(r) => r
+    None => return Ok([])
   }
 
   let repo_idle_ms = 3L * 86400000L
   let cands : Array[RepoCand] = []
   for clone in discover(w, root) {
+    if host_runtime::cancelled(t) { return Err(RELIEVE_REPOS_STOPPED) }
     let raw_path = data + "/repos/" + clone.name
     let wt_dir = clone.path + "/.git/worktrees"
     if stat(wt_dir).kind == 1 && fs_list_dir(w, wt_dir).length() > 0 { continue }
@@ -707,7 +676,7 @@ pub fn relieve_repos_now(
 
   let removed : Array[String] = []
   for cand in cands {
-    if host_runtime::cancelled(t) { return Err("relieve repos cancelled") }
+    if host_runtime::cancelled(t) { return Err(RELIEVE_REPOS_STOPPED) }
     match check_free() {
       Some(free) if free < low_bytes => ()
       _ => break
@@ -759,14 +728,14 @@ pub fn relieve_repos_now(
     }
     if real(cand.clone.path) != Some(cand.clone.path) || !within(cand.clone.path, real_repos) { continue }
     if clones_active() { break }
-    match remove_tree_under_root_cancellable(w, t, root, cand.clone.path, 60000) {
-      Ok(_) => {
+    match remove_set_aside(w, t, root, cand.clone.path, 60000) {
+      Ok(deleted) => {
         let mut cur = dirname_posix(cand.clone.path)
         while cur != real_repos && within(cur, real_repos) {
           if !station_sys::rmdir(cur) { break }
           cur = dirname_posix(cur)
         }
-        removed.push(cand.clone.name)
+        if deleted { removed.push(cand.clone.name) }
       }
       Err(_) => ()
     }

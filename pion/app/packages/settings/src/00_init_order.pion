@@ -139,6 +139,7 @@ let fx : SettingsFixture = SettingsFixture::{
   marks: collections::ordered_map_new(),
   auto: false,
   congestion: "cubic",
+  dht: true,
   afresh: false,
   afresh_above: 1.0,
   afresh_after_compactions: 0,
@@ -633,6 +634,9 @@ let local_said_kept : signals::Ref[Option[signals::Signal[String]]] = signals::r
 let grants_said_kept : signals::Ref[Option[signals::Signal[String]]] = signals::ref_new(Option::None)
 let grants_parsed_kept : signals::Ref[Option[(String, codec::Json)]] = signals::ref_new(Option::None)
 
+// skydive_guide.pion: the language the host was last told the Helper's window's words in
+let skydive_guide_words_lang : signals::Ref[String] = signals::ref_new("")
+
 // local_station.pion local_station_parsed: the host's words last parsed and what they parsed to
 let local_parsed_kept : signals::Ref[Option[(String, codec::Json)]] = signals::ref_new(Option::None)
 
@@ -837,7 +841,7 @@ let new_profiles : collections::OrderedMap[String, NewProfile] = collections::or
 pub let profile_forms : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: rigs_fixture.mbt:29:1:29:29
-let fx_rigs : RigsFixture = RigsFixture::{ open: false, revoked: false, answered: false, vouched: false, removed: false, outside: false, mode_doing: false, made: false, fleet_paused: [], fleet_updating: [], sw_auto: false, sw_updating: false, sw_checked_at: 1734480000000.0 }
+let fx_rigs : RigsFixture = RigsFixture::{ open: false, revoked: false, answered: false, vouched: false, removed: false, outside: false, mode_doing: false, made: false, fleet_paused: [], fleet_updating: [], sw_auto: false, sw_updating: false, sw_checked_at: 1734480000000.0, dht: true }
 
 // origin: run_more.mbt:10:1:59:74
 let machine_sessions : sf::LiveMap[String, Array[codec::Json]] = sf::LiveMap::new()
@@ -1013,25 +1017,9 @@ let init_sheet : Unit = {
 let keyed_fields : collections::OrderedMap[String, ui::Field] = collections::ordered_map_new()
 
 // origin: station_add.mbt:38:1:23:23
-let adding : Adding = Adding::{
-  manual: signals::signal(false, same=fn(a, b) { a == b }),
-  ways: signals::signal(false, same=fn(a, b) { a == b }),
-  pair_names: sf::LiveMap::new(),
-  workspace: signals::signal("", same=fn(a, b) { a == b }),
-  existing: signals::signal(false, same=fn(a, b) { a == b }),
-  tasks: sf::LiveMap::new(),
-  made: signals::signal(Option::None),
-  run_tab: signals::signal("", same=fn(a, b) { a == b }),
-  error: signals::signal("", same=fn(a, b) { a == b }),
-  own_step: signals::signal(false, same=fn(a, b) { a == b }),
-  here_error: signals::signal("", same=fn(a, b) { a == b }),
-  known: signals::signal([]),
-  took: sf::LiveArray::new(),
-  order: sf::LiveMap::new(),
-  picked: signals::signal("", same=fn(a, b) { a == b }),
-  serial: signals::signal(0, same=fn(a, b) { a == b }),
-  others: signals::signal(false, same=fn(a, b) { a == b }),
-}
+let add_here_error_sig : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+
+let adding_seq : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: station_add.mbt:258:1:33:33
 fn add_kind_room() -> ui::Style {
@@ -2289,14 +2277,9 @@ let words_keys : String =
 "core-views.copies.why.error\u{1e}" +
 "core-views.move.all.cannot\u{1e}" +
 "core-views.move.all.text\u{1e}" +
-"core-views.move.all.title\u{1e}" +
 "core-views.move.back.text\u{1e}" +
-"core-views.move.back.title\u{1e}" +
 "core-views.move.count\u{1e}" +
 "core-views.move.free\u{1e}" +
-"core-views.move.mark.failed\u{1e}" +
-"core-views.move.mark.moving\u{1e}" +
-"core-views.move.mark.stopped\u{1e}" +
 "core-views.move.module.accounts\u{1e}" +
 "core-views.move.module.chats\u{1e}" +
 "core-views.move.module.connects\u{1e}" +
@@ -2333,6 +2316,35 @@ let words_keys : String =
 "desktop.local.move.8\u{1e}" +
 "desktop.local.move.other\u{1e}" +
 "desktop.local.noService\u{1e}" +
+"station.helper.window.allow\u{1e}" +
+"station.helper.window.askTitle\u{1e}" +
+"station.helper.window.astrayControl\u{1e}" +
+"station.helper.window.capture\u{1e}" +
+"station.helper.window.close\u{1e}" +
+"station.helper.window.control\u{1e}" +
+"station.helper.window.copied\u{1e}" +
+"station.helper.window.copiedControl\u{1e}" +
+"station.helper.window.copiedList\u{1e}" +
+"station.helper.window.copyFailed\u{1e}" +
+"station.helper.window.copyMissing\u{1e}" +
+"station.helper.window.copyPath\u{1e}" +
+"station.helper.window.deniedWhy\u{1e}" +
+"station.helper.window.deviceControl\u{1e}" +
+"station.helper.window.done\u{1e}" +
+"station.helper.window.drag\u{1e}" +
+"station.helper.window.dragLabel\u{1e}" +
+"station.helper.window.grant\u{1e}" +
+"station.helper.window.guideCaptureTitle\u{1e}" +
+"station.helper.window.guideControlTitle\u{1e}" +
+"station.helper.window.override\u{1e}" +
+"station.helper.window.pasteHint\u{1e}" +
+"station.helper.window.pickCapture\u{1e}" +
+"station.helper.window.pickCaptureMissing\u{1e}" +
+"station.helper.window.pickControl\u{1e}" +
+"station.helper.window.pickControlChosen\u{1e}" +
+"station.helper.window.pickControlMissing\u{1e}" +
+"station.helper.window.step\u{1e}" +
+"station.helper.window.stepDone\u{1e}" +
 "web-main.about\u{1e}" +
 "web-main.attention.entry\u{1e}" +
 "web-main.filter.all\u{1e}" +
@@ -2434,6 +2446,9 @@ let words_keys : String =
 "web-mobile.settings.securityOff\u{1e}" +
 "web-mobile.settings.securityOn\u{1e}" +
 "web-mobile.settings.securityWaiting\u{1e}" +
+"web-pages.about.beta.download\u{1e}" +
+"web-pages.about.beta.note\u{1e}" +
+"web-pages.about.beta.noteIos\u{1e}" +
 "web-pages.about.dht.note\u{1e}" +
 "web-pages.about.dht.title\u{1e}" +
 "web-pages.about.diagnostics\u{1e}" +
@@ -3071,7 +3086,6 @@ let words_keys : String =
 "web-pages.profiles.share.done\u{1e}" +
 "web-pages.profiles.share.everyStation\u{1e}" +
 "web-pages.profiles.share.futureIn\u{1e}" +
-"web-pages.profiles.share.futureOut\u{1e}" +
 "web-pages.profiles.share.hostAway\u{1e}" +
 "web-pages.profiles.share.move\u{1e}" +
 "web-pages.profiles.share.moveOwn\u{1e}" +
@@ -3379,6 +3393,28 @@ let words_keys : String =
 "web-pages.settings.stations.joinMode\u{1e}" +
 "web-pages.settings.stations.joinTasksOnlyNote\u{1e}" +
 "web-pages.settings.stations.joinedRow\u{1e}" +
+"web-pages.settings.stations.lockDialogBodyBoth\u{1e}" +
+"web-pages.settings.stations.lockDialogBodyBothMulti\u{1e}" +
+"web-pages.settings.stations.lockDialogBodyClose\u{1e}" +
+"web-pages.settings.stations.lockDialogBodyCloseMulti\u{1e}" +
+"web-pages.settings.stations.lockDialogBodyMultiAsk\u{1e}" +
+"web-pages.settings.stations.lockDialogBodyOpen\u{1e}" +
+"web-pages.settings.stations.lockDialogClose\u{1e}" +
+"web-pages.settings.stations.lockDialogGoSecurity\u{1e}" +
+"web-pages.settings.stations.lockDialogOpen\u{1e}" +
+"web-pages.settings.stations.lockDialogTitle\u{1e}" +
+"web-pages.settings.stations.lockEdit\u{1e}" +
+"web-pages.settings.stations.lockGoClose\u{1e}" +
+"web-pages.settings.stations.lockGoOpen\u{1e}" +
+"web-pages.settings.stations.lockHintAskOne\u{1e}" +
+"web-pages.settings.stations.lockHintBoth\u{1e}" +
+"web-pages.settings.stations.lockHintClose\u{1e}" +
+"web-pages.settings.stations.lockHintMulti\u{1e}" +
+"web-pages.settings.stations.lockHintMultiAsk\u{1e}" +
+"web-pages.settings.stations.lockHintOpen\u{1e}" +
+"web-pages.settings.stations.lockNameSep\u{1e}" +
+"web-pages.settings.stations.lockRowMismatch\u{1e}" +
+"web-pages.settings.stations.lockRowMismatchAsk\u{1e}" +
 "web-pages.settings.stations.removeConfirm\u{1e}" +
 "web-pages.settings.stations.restart\u{1e}" +
 "web-pages.settings.stations.restartWhat\u{1e}" +
@@ -3438,6 +3474,18 @@ let words_keys : String =
 "web-pages.skydive.error.token\u{1e}" +
 "web-pages.skydive.error.waiting\u{1e}" +
 "web-pages.skydive.error.window\u{1e}" +
+"web-pages.skydive.grants.failedHint\u{1e}" +
+"web-pages.skydive.grants.failedTitle\u{1e}" +
+"web-pages.skydive.grants.hint\u{1e}" +
+"web-pages.skydive.grants.microphoneDenied\u{1e}" +
+"web-pages.skydive.grants.refusedAppHint\u{1e}" +
+"web-pages.skydive.grants.refusedHint\u{1e}" +
+"web-pages.skydive.grants.refusedTitle\u{1e}" +
+"web-pages.skydive.grants.retry\u{1e}" +
+"web-pages.skydive.grants.title\u{1e}" +
+"web-pages.skydive.grants.view\u{1e}" +
+"web-pages.skydive.grants.waiting\u{1e}" +
+"web-pages.skydive.grants.windowSubtitle\u{1e}" +
 "web-pages.skydive.launch.hide\u{1e}" +
 "web-pages.skydive.launch.needAccount\u{1e}" +
 "web-pages.skydive.launch.open\u{1e}" +
@@ -4509,14 +4557,9 @@ let en_packed : String =
 "an error, told in the station's log\u{1e}" +
 "{n} can't move\u{1f}1 can't move\u{1e}" +
 "{n} items\u{1f}1 item\u{1e}" +
-"Move everything to {name}\u{1e}" +
 "{n} items\u{1f}1 item\u{1e}" +
-"Move everything back from {name}\u{1e}" +
 "{done} / {total}\u{1e}" +
 "{size} free\u{1e}" +
-"Failed\u{1e}" +
-"Moving\u{1e}" +
-"Stopped\u{1e}" +
 "Accounts\u{1e}" +
 "Chats\u{1e}" +
 "Connects\u{1e}" +
@@ -4553,6 +4596,35 @@ let en_packed : String =
 "The disk the data is on isn't connected; connect it and try again\u{1e}" +
 "The move didn't finish and the data stays where it was: {said}\u{1e}" +
 "No separately installed station on this machine\u{1e}" +
+"Allow\u{1e}" +
+"Allow still.fail to use these permissions on this Mac\u{1e}" +
+"Undo that: **Done**, then remove it\u{1e}" +
+"Screen Recording\u{1e}" +
+"Close\u{1e}" +
+"Accessibility\u{1e}" +
+"Copied\u{1e}" +
+"+ › Choose App…, then ⇧⌘G and paste\u{1e}" +
+"Click +, then ⇧⌘G and paste\u{1e}" +
+"Copy Failed\u{1e}" +
+"Not listed? Copy app path\u{1e}" +
+"Copy App Path\u{1e}" +
+"Refused before: Allow opens System Settings › Files and Folders, to turn it on there\u{1e}" +
+"Device Control and Data Access\u{1e}" +
+"Permissions enabled\u{1e}" +
+"Drag the app below into System Settings' list to allow **{grant}**.\u{1e}" +
+"Drag\u{1e}" +
+"Permission\u{1e}" +
+"Allow screen recording\u{1e}" +
+"Allow control of this Mac\u{1e}" +
+"System & App Protection Override\u{1e}" +
+"Or press ⇧⌘G in the chooser and paste.\u{1e}" +
+"When asked, **Open System Settings**\nTurn on {app} in the upper list\nIf asked to quit it, click **Later**\u{1e}" +
+"Not in the list? Click the + under that list and drag this into the chooser:\u{1e}" +
+"Click +, choose {app}\nClick **Override…**, not the blue button\nClick OK on each warning, then **Allow…**\u{1e}" +
+"Select {app}, click **−**\u{1e}" +
+"Not under “Recently Requested”? Click “Choose App…” in the + menu and drag this into the chooser:\u{1e}" +
+"Step {n}\u{1e}" +
+"Done\u{1e}" +
 "About\u{1e}" +
 "To do\u{1e}" +
 "All\u{1e}" +
@@ -4654,6 +4726,9 @@ let en_packed : String =
 "Off\u{1e}" +
 "On\u{1e}" +
 "{n} waiting\u{1f}{n} waiting\u{1e}" +
+"Download beta\u{1e}" +
+"The beta is a separate app you can use alongside this one. Sign in with the same account\u{1e}" +
+"Install the beta from TestFlight. It replaces the installed version and keeps your data\u{1e}" +
 "Looks up which relay a station is on in the Mainline DHT. Turn it off where a company network flags the DHT as risky; finding stations on the local network keeps working\u{1e}" +
 "Find stations through the DHT\u{1e}" +
 "Diagnostics\u{1e}" +
@@ -5291,7 +5366,6 @@ let en_packed : String =
 "Done\u{1e}" +
 "All\u{1e}" +
 "Stations added later can use it too\u{1e}" +
-"Stations added later aren't added automatically\u{1e}" +
 "{station} isn't responding and can't be used\u{1e}" +
 "Move\u{1e}" +
 "The account moves to the station you pick and leaves {station}; chats here that used it go on with another account of this station.\u{1e}" +
@@ -5592,18 +5666,40 @@ let en_packed : String =
 "No profiles yet\u{1e}" +
 "An iroh-relay https address. The web app requires a publicly issued certificate (such as Let's Encrypt); self-signed certificates aren't supported.\u{1e}" +
 "Relays\u{1e}" +
-"Pick a station from another workspace to add here\u{1e}" +
-"Pick one of your stations from another workspace to add here in tasks-only mode\u{1e}" +
+"Pick a station from another workspace\u{1e}" +
+"Pick a station from another workspace (tasks only)\u{1e}" +
 "Add one from another workspace\u{1e}" +
 "Add to this workspace\u{1e}" +
 "Join mode\u{1e}" +
-"Runs tasks only — no agents or chats for this workspace. You approve which chats can use it.\u{1e}" +
+"Tasks only, no chats; you approve which chats can use it.\u{1e}" +
 "Joined this workspace\u{1e}" +
+"Security mode is on in “{sources}” (where “{station}” lives), but off in “{here}”. Match them using either option to add it:\u{1e}" +
+"Security mode is on in “{sources}” (where “{station}” lives), but off in “{here}”. Turn it on in “{here}”, or turn it off in all of them to add it:\u{1e}" +
+"Security mode is on in “{sources}” (where “{station}” lives), but off in “{here}”. Turn it off there to add it:\u{1e}" +
+"Security mode is on in “{sources}” (where “{station}” lives), but off in “{here}”. Turn it off in all of them to add it:\u{1e}" +
+"Security mode is on in “{sources}” (where “{station}” lives), but off in “{here}”. Match them to add it; ask an owner of “{ask}” to turn it off:\u{1e}" +
+"Security mode is on in “{sources}” (where “{station}” lives), but off in “{here}”. Turn it on in “{here}”, or ask an owner of “{sources}” to turn it off:\u{1e}" +
+"Turn off security mode in “{workspace}”\u{1e}" +
+"Open “{workspace}” Settings › Security\u{1e}" +
+"Turn on security mode in “{workspace}”\u{1e}" +
+"Match security mode\u{1e}" +
+"Change\u{1e}" +
+"Turn off in “{workspace}”\u{1e}" +
+"Turn on in “{here}”\u{1e}" +
+"Security mode is on in “{workspace}”; ask a workspace owner to match settings to add it.\u{1e}" +
+"Security mode must match: turn it off in “{workspace}” or turn it on in “{here}”.\u{1e}" +
+"Turn off security mode in “{workspace}” to add it.\u{1e}" +
+"Security mode must match the corresponding workspace to add it.\u{1e}" +
+"Security mode must match; to turn it off in “{workspaces}”, ask an owner.\u{1e}" +
+"Security mode is on in “{workspace}”; turn it on in “{here}” to add it.\u{1e}" +
+", \u{1e}" +
+"Security mode is on in “{sources}”, unlike “{here}”\u{1e}" +
+"Security mode is on in “{sources}”, unlike “{here}”; ask an owner to adjust\u{1e}" +
 "Remove station\u{1e}" +
 "Restart station\u{1e}" +
 "restart the station\u{1e}" +
 "Restarting; running sessions carry on\u{1e}" +
-"Runs agents and chats for this workspace. Each workspace keeps its own chats, memory, and folders, sharing the same system user (not a sandbox).\u{1e}" +
+"Runs agents and chats; data is separated per workspace, sharing the same system user.\u{1e}" +
 "Add this Mac\u{1e}" +
 "Add this PC\u{1e}" +
 "Tokens used by agents on each station, priced at API rates, by person, chat, account and model. Visible to everyone in the workspace.\u{1e}" +
@@ -5658,6 +5754,18 @@ let en_packed : String =
 "Couldn’t get access to this account. Try again or choose another account.\u{1e}" +
 "Connecting the account. Try again once it’s ready.\u{1e}" +
 "Couldn’t open the QCC window. Try again.\u{1e}" +
+"QCC sees and controls this Mac through it. If trying again doesn’t help, reopen still.fail\u{1e}" +
+"still.fail Helper didn’t start\u{1e}" +
+"Allow access in the still.fail Helper window to continue\u{1e}" +
+"Refused before: Allow opens System Settings › Microphone, to turn it on there\u{1e}" +
+"still.fail on this Mac isn’t complete. Update or reinstall it, then try again\u{1e}" +
+"If trying again doesn’t help, reopen still.fail\u{1e}" +
+"QCC didn’t start\u{1e}" +
+"Try Again\u{1e}" +
+"Let QCC use this Mac\u{1e}" +
+"View Permissions\u{1e}" +
+"Waiting for permissions\u{1e}" +
+"still.fail Helper uses them only while the feature that needs them is in use\u{1e}" +
 "Hide QCC\u{1e}" +
 "Select or sign in to an account below to launch\u{1e}" +
 "Floating control bar is open\u{1e}" +
@@ -6717,14 +6825,9 @@ let ja_packed : String =
 "エラーが発生しました（詳細は station のログを参照）\u{1e}" +
 "{n} 件は移行できません\u{1e}" +
 "{n} 件\u{1e}" +
-"すべて {name} に移行\u{1e}" +
 "{n} 件\u{1e}" +
-"{name} からすべて戻す\u{1e}" +
 "{done} / {total}\u{1e}" +
 "空き {size}\u{1e}" +
-"失敗\u{1e}" +
-"移行中\u{1e}" +
-"停止中\u{1e}" +
 "アカウント\u{1e}" +
 "チャット\u{1e}" +
 "接続\u{1e}" +
@@ -6761,6 +6864,35 @@ let ja_packed : String =
 "データがあるディスクが接続されていません。接続してから再試行してください\u{1e}" +
 "移動が完了せず、データは元の場所のままです：{said}\u{1e}" +
 "このマシンには個別にインストールされた station はありません\u{1e}" +
+"許可\u{1e}" +
+"still.fail にこの Mac の権限の使用を許可\u{1e}" +
+"やり直し：「**完了**」をクリックし、削除\u{1e}" +
+"画面収録\u{1e}" +
+"閉じる\u{1e}" +
+"アクセシビリティ\u{1e}" +
+"コピーしました\u{1e}" +
+"「+」›「アプリを選択…」で ⇧⌘G、ペースト\u{1e}" +
+"「+」をクリック、⇧⌘G、ペースト\u{1e}" +
+"コピーできませんでした\u{1e}" +
+"リストにない？ アプリのパスをコピー\u{1e}" +
+"アプリのパスをコピー\u{1e}" +
+"以前に拒否されています：「許可」をクリックするとシステム設定の「ファイルとフォルダ」が開くので、そこでオンにしてください\u{1e}" +
+"デバイスの制御とデータへのアクセス\u{1e}" +
+"権限が有効になりました\u{1e}" +
+"下のアプリをシステム設定のリストにドラッグして、**{grant}**を許可してください。\u{1e}" +
+"ドラッグ\u{1e}" +
+"権限\u{1e}" +
+"画面の収録を許可\u{1e}" +
+"この Mac の制御を許可\u{1e}" +
+"システムとアプリの保護の上書き\u{1e}" +
+"選択画面で ⇧⌘G を押してパスをペーストすることもできます。\u{1e}" +
+"表示が出たら「**システム設定を開く**」\n上のリストで {app} をオン\n終了の確認は「**あとで行う**」\u{1e}" +
+"リストにない場合は、そのリストの下の「+」をクリックし、これを選択画面にドラッグします：\u{1e}" +
+"「+」から {app} を選ぶ\n青ではなく「**システム保護を上書き**」\n警告は「OK」、最後に「**…を許可**」\u{1e}" +
+"{app} を選び「**−**」で削除\u{1e}" +
+"「最近の要求」にない場合は、「+」のメニューの「アプリを選択…」をクリックし、これを選択画面にドラッグします：\u{1e}" +
+"ステップ {n}\u{1e}" +
+"完了\u{1e}" +
 "概要\u{1e}" +
 "要対応\u{1e}" +
 "すべて\u{1e}" +
@@ -6862,6 +6994,9 @@ let ja_packed : String =
 "オフ\u{1e}" +
 "オン\u{1e}" +
 "{n} 件の承認待ち\u{1f}{n} 件の承認待ち\u{1e}" +
+"ベータ版をダウンロード\u{1e}" +
+"ベータ版は別のアプリで、正式版と同時に使えます。同じアカウントでサインインしてください\u{1e}" +
+"TestFlight からベータ版をインストールします。現在のバージョンを置き換え、データは保持されます\u{1e}" +
 "Mainline DHT で Station の接続先リレーを検索します。社内ネットワークで DHT がリスクとして検知される場合はオフにしてください。ローカルネットワーク上の検索には影響しません\u{1e}" +
 "DHT で Station を検索\u{1e}" +
 "診断\u{1e}" +
@@ -7499,7 +7634,6 @@ let ja_packed : String =
 "完了\u{1e}" +
 "すべて\u{1e}" +
 "今後追加される station でも利用可能になります\u{1e}" +
-"今後追加される station は自動的に含まれません\u{1e}" +
 "{station} が応答していないため、現在使用できません\u{1e}" +
 "移動\u{1e}" +
 "アカウントは選択した station に移動し、{station} からは削除されます。ここで使用していたチャットは、この station の別のアカウントに引き継がれます。\u{1e}" +
@@ -7800,18 +7934,40 @@ let ja_packed : String =
 "Profile はまだありません\u{1e}" +
 "iroh-relay の https アドレスを入力します。Web 版では認証局から発行された公開証明書（Let's Encrypt など）が必要であり、自己署名証明書はサポートされていません。\u{1e}" +
 "リレー\u{1e}" +
-"他のワークスペースにある自分の station を選択して、このワークスペースに追加します\u{1e}" +
-"他のワークスペースにある自分の station を選択して、タスク専用モードでこのワークスペースに追加します\u{1e}" +
+"他のワークスペースの station を選択して追加\u{1e}" +
+"他のワークスペースの station を選択（タスク専用）\u{1e}" +
 "別のワークスペースから追加\u{1e}" +
 "このワークスペースに追加\u{1e}" +
 "参加モード\u{1e}" +
-"タスクの実行のみに使用し、このワークスペースの agent の起動やチャットの保存は行いません。どのチャットから利用できるかは個別に承認します。\u{1e}" +
+"タスク専用（チャット不可）。使えるチャットはあなたが承認します。\u{1e}" +
 "このワークスペースに参加済み\u{1e}" +
+"「{station}」がある「{sources}」ではセキュリティモードが有効ですが、「{here}」では無効です。いずれかの方法で揃えると追加できます：\u{1e}" +
+"「{station}」の所属する「{sources}」はセキュリティモード有効ですが、「{here}」は無効です。「{here}」で有効にするか、すべて無効にしてから追加してください：\u{1e}" +
+"「{station}」がある「{sources}」ではセキュリティモードが有効ですが、「{here}」では無効です。オフにすると追加できます：\u{1e}" +
+"「{station}」の所属する「{sources}」はセキュリティモード有効ですが、「{here}」は無効です。すべて無効にすると追加できます：\u{1e}" +
+"「{station}」がある「{sources}」ではセキュリティモードが有効ですが、「{here}」では無効です。揃えると追加できます。「{ask}」のオフは所有者に連絡してください：\u{1e}" +
+"「{station}」がある「{sources}」ではセキュリティモードが有効ですが、「{here}」では無効です。「{here}」でオンにするか、「{sources}」の所有者にオフを依頼してください：\u{1e}" +
+"「{workspace}」のセキュリティモードをオフにする\u{1e}" +
+"「{workspace}」の設定 › セキュリティを開く\u{1e}" +
+"「{workspace}」のセキュリティモードをオンにする\u{1e}" +
+"セキュリティモードを揃える\u{1e}" +
+"変更\u{1e}" +
+"「{workspace}」でオフにする\u{1e}" +
+"「{here}」でオンにする\u{1e}" +
+"「{workspace}」でセキュリティモードが有効です。所有者に設定を揃えてもらってください。\u{1e}" +
+"セキュリティモードは両方で揃える必要があります。「{workspace}」でオフにするか、「{here}」でオンにしてください。\u{1e}" +
+"追加するには「{workspace}」のセキュリティモードをオフにしてください。\u{1e}" +
+"追加するには対応するワークスペースとセキュリティモードを揃える必要があります。\u{1e}" +
+"セキュリティモードを揃える必要があります。「{workspaces}」でオフにするには所有者にお問い合わせください。\u{1e}" +
+"「{workspace}」でセキュリティモードが有効です。追加するには「{here}」でオンにしてください。\u{1e}" +
+"、\u{1e}" +
+"「{sources}」はセキュリティモード有効（「{here}」と不一致）\u{1e}" +
+"「{sources}」はセキュリティモード有効（「{here}」と不一致）。所有者に調整を依頼してください\u{1e}" +
 "Station を削除\u{1e}" +
 "station を再起動\u{1e}" +
 "station の再起動\u{1e}" +
 "再起動しています。実行中のセッションはそのまま継続されます\u{1e}" +
-"参加すると、このワークスペースで agent とチャットを実行できます。マシン上の各ワークスペースのチャット、メモリ、フォルダは分離されますが、同じシステムユーザーを共有します（サンドボックスではありません）。\u{1e}" +
+"agent とチャットを実行できます。データはワークスペースごとに分離されますが、同じシステムユーザーを共有します。\u{1e}" +
 "この Mac を追加\u{1e}" +
 "この PC を追加\u{1e}" +
 "各 station 上の agent がモデルの呼び出しに使用したトークン数を API 料金で換算し、メンバー・チャット・アカウント・モデル別に確認できます。ワークスペース内の全員が閲覧できます。\u{1e}" +
@@ -7866,6 +8022,18 @@ let ja_packed : String =
 "このアカウントの認可を取得できませんでした。もう一度試すか、別のアカウントを選んでください\u{1e}" +
 "アカウントに接続しています。接続後にもう一度お試しください\u{1e}" +
 "QCC のウインドウを開けませんでした。もう一度お試しください\u{1e}" +
+"QCC はこれを通じてこの Mac を表示・操作します。再試行しても起動しない場合は、still.fail を開き直してください\u{1e}" +
+"still.fail Helper を起動できませんでした\u{1e}" +
+"still.fail Helper のウインドウですべて許可すると、自動的に続行します\u{1e}" +
+"以前拒否されています：「許可」をクリックするとシステム設定の「マイク」が開くので、そこでオンにしてください\u{1e}" +
+"この Mac の still.fail が不完全です。アップデートまたは再インストールしてから、もう一度お試しください\u{1e}" +
+"再試行しても起動しない場合は、still.fail を開き直してください\u{1e}" +
+"QCC を起動できませんでした\u{1e}" +
+"再試行\u{1e}" +
+"QCC にこの Mac の使用を許可\u{1e}" +
+"権限を表示\u{1e}" +
+"権限の許可を待っています\u{1e}" +
+"still.fail Helper は該当機能の使用中のみこれらの権限を使用します\u{1e}" +
 "QCC を隠す\u{1e}" +
 "下でアカウントを選択またはサインインすると起動できます\u{1e}" +
 "フローティングバーを開いています\u{1e}" +
@@ -8925,14 +9093,9 @@ let ko_packed : String =
 "오류 발생(자세한 내용은 station 로그 확인)\u{1e}" +
 "{n}개 이전 불가\u{1e}" +
 "{n}개 항목\u{1e}" +
-"{name}(으)로 모두 이전\u{1e}" +
 "{n}개 항목\u{1e}" +
-"{name}에서 모두 되돌리기\u{1e}" +
 "{done} / {total}\u{1e}" +
 "여유 공간 {size}\u{1e}" +
-"실패\u{1e}" +
-"이전 중\u{1e}" +
-"중지됨\u{1e}" +
 "계정\u{1e}" +
 "대화\u{1e}" +
 "연결\u{1e}" +
@@ -8969,6 +9132,35 @@ let ko_packed : String =
 "데이터가 있는 디스크가 연결되어 있지 않습니다. 연결한 뒤 다시 시도하세요\u{1e}" +
 "이동을 완료하지 못해 데이터가 원래 위치에 그대로 있습니다: {said}\u{1e}" +
 "이 기기에 별도로 설치된 station이 없습니다\u{1e}" +
+"허용\u{1e}" +
+"still.fail 앱이 이 Mac의 권한을 사용하도록 허용\u{1e}" +
+"다시: ‘**완료**’ 클릭 후 제거\u{1e}" +
+"화면 기록\u{1e}" +
+"닫기\u{1e}" +
+"손쉬운 사용\u{1e}" +
+"복사됨\u{1e}" +
+"‘+’ › ‘앱 선택…’에서 ⇧⌘G, 붙여넣기\u{1e}" +
+"‘+’ 클릭 후 ⇧⌘G, 붙여넣기\u{1e}" +
+"복사 실패\u{1e}" +
+"목록에 없나요? 앱 경로 복사\u{1e}" +
+"앱 경로 복사\u{1e}" +
+"이전에 거부됨: ‘허용’을 클릭하면 열리는 시스템 설정 › 파일 및 폴더에서 직접 켜세요\u{1e}" +
+"기기 제어 및 데이터 접근\u{1e}" +
+"권한이 켜졌습니다\u{1e}" +
+"아래 앱을 시스템 설정 목록으로 드래그하여 **{grant}** 권한을 켜세요.\u{1e}" +
+"드래그\u{1e}" +
+"권한\u{1e}" +
+"화면 녹화 허용\u{1e}" +
+"이 Mac 제어 허용\u{1e}" +
+"시스템 및 앱 보호 기능 오버라이드\u{1e}" +
+"선택 창에서 ⇧⌘G를 누르고 경로를 붙여넣을 수도 있습니다.\u{1e}" +
+"메시지가 뜨면 ‘**시스템 설정 열기**’\n위쪽 목록에서 {app} 켜기\n종료하라고 하면 ‘**나중에**’\u{1e}" +
+"목록에 없나요? 해당 목록 아래의 ‘+’를 클릭하고 이 앱을 선택 창으로 드래그하세요:\u{1e}" +
+"‘+’에서 {app} 선택\n파란색 말고 ‘**시스템 보호 기능 오버라이드**’\n경고마다 ‘확인’, 마지막에 ‘**…허용**’\u{1e}" +
+"{app} 선택 후 ‘**−**’로 제거\u{1e}" +
+"‘최근 요청’에 없나요? ‘+’ 메뉴에서 ‘앱 선택…’을 클릭하고 이 앱을 선택 창으로 드래그하세요:\u{1e}" +
+"{n}단계\u{1e}" +
+"완료됨\u{1e}" +
 "정보\u{1e}" +
 "할 일\u{1e}" +
 "전체\u{1e}" +
@@ -9070,6 +9262,9 @@ let ko_packed : String =
 "꺼짐\u{1e}" +
 "켜짐\u{1e}" +
 "{n}건 대기 중\u{1f}{n}건 대기 중\u{1e}" +
+"베타 다운로드\u{1e}" +
+"베타는 별도의 앱으로 정식 버전과 함께 사용할 수 있습니다. 같은 계정으로 로그인하세요\u{1e}" +
+"TestFlight에서 베타를 설치합니다. 현재 설치된 버전을 대체하며 데이터는 유지됩니다\u{1e}" +
 "Mainline DHT에서 Station이 연결된 릴레이를 찾습니다. 사내 네트워크에서 DHT를 위험 트래픽으로 분류할 경우 끌 수 있으며, 로컬 네트워크 탐색에는 영향이 없습니다\u{1e}" +
 "DHT로 Station 찾기\u{1e}" +
 "진단\u{1e}" +
@@ -9707,7 +9902,6 @@ let ko_packed : String =
 "완료\u{1e}" +
 "전체\u{1e}" +
 "나중에 추가되는 station에서도 사용 가능\u{1e}" +
-"나중에 추가되는 station은 자동으로 포함되지 않음\u{1e}" +
 "{station}이(가) 응답하지 않아 현재 사용할 수 없습니다\u{1e}" +
 "이동\u{1e}" +
 "계정이 선택한 station으로 이동하고 {station}에서는 제거됩니다. 이 계정을 쓰던 대화는 이 station의 다른 계정을 이어서 사용합니다.\u{1e}" +
@@ -10008,18 +10202,40 @@ let ko_packed : String =
 "아직 Profile이 없습니다\u{1e}" +
 "iroh-relay의 https 주소입니다. 웹 앱에서는 공인 인증서(예: Let's Encrypt)가 필요하며 자체 서명 인증서는 지원되지 않습니다.\u{1e}" +
 "릴레이\u{1e}" +
-"다른 워크스페이스의 station을 선택해 현재 워크스페이스에 추가합니다\u{1e}" +
-"다른 워크스페이스의 내 station을 작업 전용 모드로 현재 워크스페이스에 추가합니다\u{1e}" +
+"다른 워크스페이스의 station 선택\u{1e}" +
+"다른 워크스페이스의 station 선택 (작업 전용)\u{1e}" +
 "다른 워크스페이스의 station 추가\u{1e}" +
 "이 워크스페이스에 추가\u{1e}" +
 "참여 모드\u{1e}" +
-"작업 실행 전용이며 이 워크스페이스의 agent를 시작하거나 대화를 저장하지 않습니다. 어떤 대화에서 사용할 수 있는지 개별 승인합니다.\u{1e}" +
+"작업 전용(대화 불가). 사용할 대화는 직접 승인합니다.\u{1e}" +
 "이 워크스페이스에 참여함\u{1e}" +
+"“{station}”이 있는 “{sources}”는 보안 모드가 켜져 있지만 “{here}”는 꺼져 있습니다. 아래 방법 중 하나로 맞춘 뒤 추가하세요:\u{1e}" +
+"“{station}”이 있는 “{sources}”는 보안 모드가 켜져 있지만 “{here}”는 꺼져 있습니다. “{here}”에서 켜거나 모두 끈 뒤 추가하세요:\u{1e}" +
+"“{station}”이 있는 “{sources}”는 보안 모드가 켜져 있지만 “{here}”는 꺼져 있습니다. 보안 모드를 끈 뒤 추가하세요:\u{1e}" +
+"“{station}”이 있는 “{sources}”는 보안 모드가 켜져 있지만 “{here}”는 꺼져 있습니다. 모두 끈 뒤 추가하세요:\u{1e}" +
+"“{station}”이 있는 “{sources}”는 보안 모드가 켜져 있지만 “{here}”는 꺼져 있습니다. 설정을 맞춰야 추가할 수 있습니다. “{ask}” 해제는 소유자에게 문의하세요:\u{1e}" +
+"“{station}”이 있는 “{sources}”는 보안 모드가 켜져 있지만 “{here}”는 꺼져 있습니다. “{here}”에서 켜거나 “{sources}” 소유자에게 끄기를 요청하세요:\u{1e}" +
+"“{workspace}” 보안 모드 끄기\u{1e}" +
+"“{workspace}” 설정 › 보안 열기\u{1e}" +
+"“{workspace}” 보안 모드 켜기\u{1e}" +
+"보안 모드 맞추기\u{1e}" +
+"변경\u{1e}" +
+"“{workspace}”에서 끄기\u{1e}" +
+"“{here}”에서 켜기\u{1e}" +
+"“{workspace}”에 보안 모드가 켜져 있습니다. 소유자에게 설정을 맞춰 달라고 요청하세요.\u{1e}" +
+"보안 모드는 양쪽이 같아야 합니다. “{workspace}”에서 끄거나 “{here}”에서 켜세요.\u{1e}" +
+"추가하려면 “{workspace}”의 보안 모드를 끄세요.\u{1e}" +
+"추가하려면 해당 워크스페이스와 보안 모드를 맞춰야 합니다.\u{1e}" +
+"보안 모드를 맞춰야 합니다. “{workspaces}”에서 끄려면 소유자에게 요청하세요.\u{1e}" +
+"“{workspace}”에 보안 모드가 켜져 있습니다. 추가하려면 “{here}”에서 켜세요.\u{1e}" +
+", \u{1e}" +
+"“{sources}”은 보안 모드가 켜져 있어 “{here}”와 다릅니다\u{1e}" +
+"“{sources}”은 보안 모드가 켜져 있어 “{here}”와 다릅니다. 소유자에게 조정을 요청하세요\u{1e}" +
 "Station 제거\u{1e}" +
 "station 재시작\u{1e}" +
 "station 재시작\u{1e}" +
 "재시작하는 중 · 진행 중인 세션은 유지됩니다\u{1e}" +
-"추가하면 이 워크스페이스에서 agent와 대화를 실행할 수 있습니다. 기기 내 각 워크스페이스의 대화, 메모리, 파일 폴더는 서로 분리되지만 동일한 시스템 사용자를 공유합니다(샌드박스 아님).\u{1e}" +
+"agent와 대화를 실행합니다. 데이터는 워크스페이스별로 분리되며 같은 시스템 사용자를 공유합니다.\u{1e}" +
 "이 Mac 추가\u{1e}" +
 "이 PC 추가\u{1e}" +
 "각 station에서 agent가 모델을 호출하며 사용한 토큰을 API 단가 기준으로 환산한 비용으로, 멤버, 대화, 계정, 모델별로 확인할 수 있습니다. 워크스페이스의 모든 멤버에게 공개됩니다.\u{1e}" +
@@ -10074,6 +10290,18 @@ let ko_packed : String =
 "이 계정의 승인을 받지 못했습니다. 다시 시도하거나 다른 계정을 선택하세요\u{1e}" +
 "계정을 연결하는 중입니다. 연결된 뒤 다시 시도하세요\u{1e}" +
 "QCC 창을 열지 못했습니다. 다시 시도하세요\u{1e}" +
+"QCC는 이를 통해 이 Mac을 보고 제어합니다. 다시 시도해도 안 되면 still.fail을 다시 여세요\u{1e}" +
+"still.fail Helper를 시작하지 못했습니다\u{1e}" +
+"still.fail Helper 창에서 모두 허용하면 자동으로 계속됩니다\u{1e}" +
+"이전에 거부되었습니다. ‘허용’을 클릭하면 시스템 설정의 ‘마이크’가 열리며, 거기서 켤 수 있습니다\u{1e}" +
+"이 Mac의 still.fail이 온전하지 않습니다. 업데이트하거나 다시 설치한 후 다시 시도하세요\u{1e}" +
+"다시 시도해도 안 되면 still.fail을 다시 여세요\u{1e}" +
+"QCC를 시작하지 못했습니다\u{1e}" +
+"다시 시도\u{1e}" +
+"QCC가 이 Mac을 사용하도록 허용\u{1e}" +
+"권한 보기\u{1e}" +
+"권한 허용 대기 중\u{1e}" +
+"still.fail Helper는 해당 기능을 사용하는 동안에만 이 권한을 사용합니다\u{1e}" +
 "QCC 숨기기\u{1e}" +
 "아래에서 계정을 선택하거나 로그인하면 실행할 수 있습니다\u{1e}" +
 "플로팅 제어 바가 열려 있습니다\u{1e}" +
@@ -11133,14 +11361,9 @@ let zh_packed : String =
 "出错了，详情在 station 日志里\u{1e}" +
 "{n} 项无法迁移\u{1e}" +
 "{n} 项\u{1e}" +
-"全部迁移到 {name}\u{1e}" +
 "{n} 项\u{1e}" +
-"从 {name} 全部迁回\u{1e}" +
 "{done} / {total}\u{1e}" +
 "空闲 {size}\u{1e}" +
-"失败\u{1e}" +
-"迁移中\u{1e}" +
-"已停\u{1e}" +
 "账号\u{1e}" +
 "聊天\u{1e}" +
 "连接\u{1e}" +
@@ -11177,6 +11400,35 @@ let zh_packed : String =
 "数据所在的磁盘没有连接，请接上后重试\u{1e}" +
 "移动没有完成，数据仍在原处：{said}\u{1e}" +
 "本机没有单独安装的 station\u{1e}" +
+"允许\u{1e}" +
+"允许 still.fail 使用这台 Mac 的权限\u{1e}" +
+"点错了：点「**完成**」，再移除它\u{1e}" +
+"屏幕录制\u{1e}" +
+"关闭\u{1e}" +
+"辅助功能\u{1e}" +
+"已拷贝\u{1e}" +
+"点「+」›「选取App…」，按 ⇧⌘G 后粘贴\u{1e}" +
+"点「+」，在选取窗口按 ⇧⌘G 后粘贴\u{1e}" +
+"拷贝失败\u{1e}" +
+"列表里没有？拷贝应用路径\u{1e}" +
+"拷贝应用路径\u{1e}" +
+"之前被拒绝了：点「允许」会打开系统设置的「文件与文件夹」，在那里打开它\u{1e}" +
+"设备控制和数据访问\u{1e}" +
+"权限已开启\u{1e}" +
+"将下方应用拖入系统设置的列表，开启**{grant}**。\u{1e}" +
+"拖拽\u{1e}" +
+"权限\u{1e}" +
+"允许录制屏幕\u{1e}" +
+"允许控制这台 Mac\u{1e}" +
+"系统与App保护覆盖\u{1e}" +
+"也可以在选取窗口里按 ⇧⌘G，粘贴路径。\u{1e}" +
+"系统弹出提示时，点「**打开系统设置**」\n在上方列表里打开 {app}\n问是否退出时，点「**以后**」\u{1e}" +
+"列表里没有？点该列表下方的「+」，把它拖进选取窗口：\u{1e}" +
+"点「+」，选 {app}\n点「**覆盖系统保护**」，别点蓝色按钮\n逐条点「好」，再点「**允许…**」\u{1e}" +
+"选中 {app}，点「**−**」移除\u{1e}" +
+"「最近请求」里没有？点「+」菜单里的「选取App…」，把它拖进选取窗口：\u{1e}" +
+"第 {n} 步\u{1e}" +
+"已完成\u{1e}" +
 "说明\u{1e}" +
 "待处理\u{1e}" +
 "全部\u{1e}" +
@@ -11278,6 +11530,9 @@ let zh_packed : String =
 "未开启\u{1e}" +
 "已开启\u{1e}" +
 "{n} 件待处理\u{1f}{n} 件待处理\u{1e}" +
+"下载测试版\u{1e}" +
+"测试版是单独的应用，可与正式版并存，用同一账号登录\u{1e}" +
+"在 TestFlight 中安装测试版，会替换当前安装的版本，数据保留\u{1e}" +
 "在 Mainline DHT 中查找 Station 所在的中继。公司网络把 DHT 标为高危时可以关闭，局域网查找不受影响\u{1e}" +
 "通过 DHT 查找 Station\u{1e}" +
 "诊断\u{1e}" +
@@ -11915,7 +12170,6 @@ let zh_packed : String =
 "完成\u{1e}" +
 "全部\u{1e}" +
 "以后新加的 station 也能用\u{1e}" +
-"以后新加的 station 不会自动加进来\u{1e}" +
 "{station} 无响应，当前无法使用\u{1e}" +
 "更换\u{1e}" +
 "账号移到选中的 station，{station} 上不再有它；这里用它的聊天改用这台的其他账号。\u{1e}" +
@@ -12216,18 +12470,40 @@ let zh_packed : String =
 "暂无 Profile\u{1e}" +
 "iroh-relay 的 https 地址。网页版要求使用公开签发的证书（如 Let's Encrypt），不支持自签证书。\u{1e}" +
 "中继\u{1e}" +
-"选择你在其他 workspace 的 station，添加到当前 workspace\u{1e}" +
-"选择你在其他 workspace 的 station，以只执行任务模式添加到当前 workspace\u{1e}" +
+"选择其他 workspace 的 station 加入\u{1e}" +
+"选择其他 workspace 的 station（只跑任务）\u{1e}" +
 "从其他 workspace 添加\u{1e}" +
 "添加到此 workspace\u{1e}" +
 "加入方式\u{1e}" +
-"仅用来运行任务，不在此 workspace 启动 agent 或保存对话；哪些对话可使用由你逐个批准。\u{1e}" +
+"只跑任务，不建对话；哪些对话可用需你批准。\u{1e}" +
 "已加入此 workspace\u{1e}" +
+"「{station}」所在的「{sources}」已开启安全模式，而「{here}」未开启。任选一种让两边一致后即可添加：\u{1e}" +
+"「{station}」所在的「{sources}」已开启安全模式，而「{here}」未开启。可开启「{here}」的安全模式，或全部关闭后添加：\u{1e}" +
+"「{station}」所在的「{sources}」已开启安全模式，而「{here}」未开启。关闭其安全模式后即可添加：\u{1e}" +
+"「{station}」所在的「{sources}」已开启安全模式，而「{here}」未开启。全部关闭后即可添加：\u{1e}" +
+"「{station}」所在的「{sources}」已开启安全模式，而「{here}」未开启。两边一致后才能添加；关闭「{ask}」请联系其所有者：\u{1e}" +
+"「{station}」所在的「{sources}」已开启安全模式，而「{here}」未开启。可开启「{here}」的安全模式，或联系「{sources}」的所有者关闭：\u{1e}" +
+"关闭「{workspace}」的安全模式\u{1e}" +
+"前往「{workspace}」设置 › 安全\u{1e}" +
+"开启「{workspace}」的安全模式\u{1e}" +
+"调整安全模式\u{1e}" +
+"去修改\u{1e}" +
+"去「{workspace}」关闭\u{1e}" +
+"在「{here}」开启\u{1e}" +
+"「{workspace}」已开安全模式，需由所有者统一安全模式后才能添加。\u{1e}" +
+"安全模式需两边一致，可关闭「{workspace}」的安全模式，或在「{here}」开启。\u{1e}" +
+"需关闭「{workspace}」的安全模式后才能加入。\u{1e}" +
+"需与对应 workspace 的安全模式一致后才能添加。\u{1e}" +
+"安全模式需两边一致；关闭「{workspaces}」请联系所有者。\u{1e}" +
+"「{workspace}」已开安全模式，需在「{here}」开启后才能加入。\u{1e}" +
+"、\u{1e}" +
+"「{sources}」已开安全模式，与「{here}」不一致\u{1e}" +
+"「{sources}」已开安全模式，与「{here}」不一致，需所有者调整\u{1e}" +
 "移除 Station\u{1e}" +
 "重启 station\u{1e}" +
 "重启 station\u{1e}" +
 "正在重启，进行中的会话不受影响\u{1e}" +
-"加入后可在此 workspace 运行 agent 与对话。机器上不同 workspace 的对话、记忆与文件目录相互隔离，但共用同一系统用户（非沙盒）。\u{1e}" +
+"可运行 agent 与对话；数据按 workspace 分隔，共用同一系统用户。\u{1e}" +
 "添加这台 Mac\u{1e}" +
 "添加这台电脑\u{1e}" +
 "各台 station 上的 agent 调用模型所用的 token，按 API 价格折算为费用，可按成员、对话、账号和模型分别查看。workspace 中的所有人都能查看。\u{1e}" +
@@ -12282,6 +12558,18 @@ let zh_packed : String =
 "没能拿到这个账号的授权，请重试或换一个账号\u{1e}" +
 "正在连接账号，连上后请再试一次\u{1e}" +
 "没能打开 QCC 浮窗，请重试\u{1e}" +
+"QCC 通过它查看和操作这台 Mac；重试仍不行时，重新打开 still.fail\u{1e}" +
+"still.fail Helper 未能启动\u{1e}" +
+"在 still.fail Helper 窗口中全部允许后，自动继续\u{1e}" +
+"之前被拒绝了：点「允许」会打开系统设置的「麦克风」，在那里打开它\u{1e}" +
+"这台 Mac 上的 still.fail 不完整，更新或重新安装后再试\u{1e}" +
+"重试仍不行时，重新打开 still.fail\u{1e}" +
+"QCC 未能启动\u{1e}" +
+"重试\u{1e}" +
+"允许 QCC 使用这台 Mac\u{1e}" +
+"查看权限\u{1e}" +
+"等待允许权限\u{1e}" +
+"still.fail Helper 仅在使用相应功能时使用这些权限\u{1e}" +
 "收起 QCC\u{1e}" +
 "在下方选择或登录可用账号后即可唤起\u{1e}" +
 "悬浮控制栏已打开\u{1e}" +
@@ -13341,14 +13629,9 @@ let zh_tw_packed : String =
 "出錯了，詳情在 station 日誌裡\u{1e}" +
 "{n} 項無法遷移\u{1e}" +
 "{n} 項\u{1e}" +
-"全部遷移到 {name}\u{1e}" +
 "{n} 項\u{1e}" +
-"從 {name} 全部遷回\u{1e}" +
 "{done} / {total}\u{1e}" +
 "可用 {size}\u{1e}" +
-"失敗\u{1e}" +
-"遷移中\u{1e}" +
-"已停\u{1e}" +
 "帳號\u{1e}" +
 "聊天\u{1e}" +
 "連線\u{1e}" +
@@ -13385,6 +13668,35 @@ let zh_tw_packed : String =
 "資料所在的磁碟沒有連接，請接上後重試\u{1e}" +
 "移動沒有完成，資料仍在原處：{said}\u{1e}" +
 "本機沒有單獨安裝的 station\u{1e}" +
+"允許\u{1e}" +
+"允許 still.fail 使用這台 Mac 的權限\u{1e}" +
+"按錯了：按「**完成**」，再移除它\u{1e}" +
+"螢幕錄製\u{1e}" +
+"關閉\u{1e}" +
+"輔助使用\u{1e}" +
+"已拷貝\u{1e}" +
+"按「+」›「選擇 App⋯」，按 ⇧⌘G 後貼上\u{1e}" +
+"按「+」，在選擇視窗按 ⇧⌘G 後貼上\u{1e}" +
+"拷貝失敗\u{1e}" +
+"列表中沒有？拷貝應用程式路徑\u{1e}" +
+"拷貝應用程式路徑\u{1e}" +
+"之前被拒絕了：點「允許」會打開系統設定的「檔案和資料夾」，在那裡開啟它\u{1e}" +
+"裝置控制和資料取用\u{1e}" +
+"權限已開啟\u{1e}" +
+"將下方應用程式拖入系統設定的列表，開啟**{grant}**。\u{1e}" +
+"拖曳\u{1e}" +
+"權限\u{1e}" +
+"允許錄製螢幕\u{1e}" +
+"允許控制這台 Mac\u{1e}" +
+"覆蓋系統與App防護\u{1e}" +
+"也可以在選擇視窗中按 ⇧⌘G，貼上路徑。\u{1e}" +
+"系統顯示提示時，按「**打開系統設定**」\n在上方列表中開啟 {app}\n詢問是否結束時，按「**稍後**」\u{1e}" +
+"列表中沒有？按該列表下方的「+」，將它拖入選擇視窗：\u{1e}" +
+"按「+」，選擇 {app}\n按「**覆蓋系統防護**」，別按藍色按鈕\n逐項按「好」，再按「**允許⋯**」\u{1e}" +
+"選取 {app}，按「**−**」移除\u{1e}" +
+"「最近要求」中沒有？按「+」選單中的「選擇 App⋯」，將它拖入選擇視窗：\u{1e}" +
+"第 {n} 步\u{1e}" +
+"已完成\u{1e}" +
 "說明\u{1e}" +
 "待處理\u{1e}" +
 "全部\u{1e}" +
@@ -13486,6 +13798,9 @@ let zh_tw_packed : String =
 "未開啟\u{1e}" +
 "已開啟\u{1e}" +
 "{n} 件待處理\u{1f}{n} 件待處理\u{1e}" +
+"下載測試版\u{1e}" +
+"測試版是獨立的應用，可與正式版並存，用同一帳號登入\u{1e}" +
+"在 TestFlight 中安裝測試版，會取代目前安裝的版本，資料會保留\u{1e}" +
 "在 Mainline DHT 中尋找 Station 所在的中繼。公司網路把 DHT 標為高風險時可以關閉，區域網路尋找不受影響\u{1e}" +
 "透過 DHT 尋找 Station\u{1e}" +
 "診斷\u{1e}" +
@@ -14123,7 +14438,6 @@ let zh_tw_packed : String =
 "完成\u{1e}" +
 "全部\u{1e}" +
 "日後新增的 station 也能使用\u{1e}" +
-"日後新增的 station 不會自動加入\u{1e}" +
 "{station} 無回應，目前無法使用\u{1e}" +
 "更換\u{1e}" +
 "帳號移到選取的 station，{station} 上不再保留；這裡使用它的對話會改用這台的其他帳號。\u{1e}" +
@@ -14424,18 +14738,40 @@ let zh_tw_packed : String =
 "暫無 Profile\u{1e}" +
 "iroh-relay 的 https 位址。網頁版要求使用公開簽發的憑證（如 Let's Encrypt），不支援自簽憑證。\u{1e}" +
 "中繼\u{1e}" +
-"選擇你在其他 workspace 的 station，新增到目前 workspace\u{1e}" +
-"選擇你在其他 workspace 的 station，以只執行任務模式新增到目前 workspace\u{1e}" +
+"選擇其他 workspace 的 station 加入\u{1e}" +
+"選擇其他 workspace 的 station（只執行任務）\u{1e}" +
 "從其他 workspace 新增\u{1e}" +
 "新增到此 workspace\u{1e}" +
 "加入方式\u{1e}" +
-"僅用來執行任務，不在此 workspace 啟動 agent 或儲存對話；哪些對話可使用由你逐個核准。\u{1e}" +
+"只執行任務，不建對話；哪些對話可用需你核准。\u{1e}" +
 "已加入此 workspace\u{1e}" +
+"「{station}」所在的「{sources}」已開啟安全模式，而「{here}」未開啟。任選一種讓兩邊一致後即可新增：\u{1e}" +
+"「{station}」所在的「{sources}」已開啟安全模式，而「{here}」未開啟。可開啟「{here}」的安全模式，或全部關閉後新增：\u{1e}" +
+"「{station}」所在的「{sources}」已開啟安全模式，而「{here}」未開啟。關閉其安全模式後即可新增：\u{1e}" +
+"「{station}」所在的「{sources}」已開啟安全模式，而「{here}」未開啟。全部關閉後即可新增：\u{1e}" +
+"「{station}」所在的「{sources}」已開啟安全模式，而「{here}」未開啟。兩邊一致後才能新增；關閉「{ask}」請聯絡其擁有者：\u{1e}" +
+"「{station}」所在的「{sources}」已開啟安全模式，而「{here}」未開啟。可開啟「{here}」的安全模式，或聯絡「{sources}」的擁有者關閉：\u{1e}" +
+"關閉「{workspace}」的安全模式\u{1e}" +
+"前往「{workspace}」設定 › 安全\u{1e}" +
+"開啟「{workspace}」的安全模式\u{1e}" +
+"調整安全模式\u{1e}" +
+"去修改\u{1e}" +
+"去「{workspace}」關閉\u{1e}" +
+"在「{here}」開啟\u{1e}" +
+"「{workspace}」已開安全模式，需由擁有者統一安全模式後才能新增。\u{1e}" +
+"安全模式需兩邊一致，可關閉「{workspace}」的安全模式，或在「{here}」開啟。\u{1e}" +
+"需關閉「{workspace}」的安全模式後才能加入。\u{1e}" +
+"需與對應 workspace 的安全模式一致後才能新增。\u{1e}" +
+"安全模式需兩邊一致；關閉「{workspaces}」請聯繫擁有者。\u{1e}" +
+"「{workspace}」已開安全模式，需在「{here}」開啟後才能加入。\u{1e}" +
+"、\u{1e}" +
+"「{sources}」已開安全模式，與「{here}」不一致\u{1e}" +
+"「{sources}」已開安全模式，與「{here}」不一致，需擁有者調整\u{1e}" +
 "移除 Station\u{1e}" +
 "重新啟動 station\u{1e}" +
 "重新啟動 station\u{1e}" +
 "正在重新啟動，進行中的工作階段不受影響\u{1e}" +
-"加入後可在此 workspace 執行 agent 與對話。機器上不同 workspace 的對話、記憶與檔案目錄相互隔離，但共用同一系統使用者（非沙盒）。\u{1e}" +
+"可執行 agent 與對話；資料按 workspace 分隔，共用同一系統使用者。\u{1e}" +
 "新增這台 Mac\u{1e}" +
 "新增這台電腦\u{1e}" +
 "各台 station 上的 agent 呼叫模型所用的 token，按 API 價格折算為費用，可按成員、對話、帳號和模型分別查看。workspace 中的所有人都能查看。\u{1e}" +
@@ -14490,6 +14826,18 @@ let zh_tw_packed : String =
 "沒能取得這個帳號的授權，請重試或換一個帳號\u{1e}" +
 "正在連接帳號，連上後請再試一次\u{1e}" +
 "沒能開啟 QCC 浮窗，請重試\u{1e}" +
+"QCC 透過它檢視和操作這台 Mac；重試仍不行時，重新開啟 still.fail\u{1e}" +
+"still.fail Helper 未能啟動\u{1e}" +
+"在 still.fail Helper 視窗中全部允許後，自動繼續\u{1e}" +
+"之前被拒絕了：點「允許」會打開系統設定的「麥克風」，在那裡打開它\u{1e}" +
+"這台 Mac 上的 still.fail 不完整，更新或重新安裝後再試\u{1e}" +
+"重試仍不行時，重新開啟 still.fail\u{1e}" +
+"QCC 未能啟動\u{1e}" +
+"重試\u{1e}" +
+"允許 QCC 使用這台 Mac\u{1e}" +
+"檢視權限\u{1e}" +
+"等待允許權限\u{1e}" +
+"still.fail Helper 僅在使用相應功能時使用這些權限\u{1e}" +
 "收合 QCC\u{1e}" +
 "在下方選擇或登入可用帳號後即可喚起\u{1e}" +
 "懸浮控制列已開啟\u{1e}" +
@@ -15101,3 +15449,9 @@ let key_ask_body : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, dark
 
 // origin: vault_prompts.mbt:301:1:37:37
 let key_ask_where : ui::TextStyle = ui::text_style(size=.Title, weight=.Semibold, color=.Fg)
+
+/// A station (a `station` value or a `stations` row) and the sign-ins under way on it (a `stationPart`'s `logins`), read
+/// typed: sfbase's readers, which this package cannot import, put here by it.
+pub let station_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedStationView]] = signals::ref_new(fn(_) { Option::None })
+
+pub let pending_logins_read : signals::Ref[(Option[codec::Json]) -> Option[ImmArray[core_bus::TypedPendingLogin]]] = signals::ref_new(fn(_) { Option::None })

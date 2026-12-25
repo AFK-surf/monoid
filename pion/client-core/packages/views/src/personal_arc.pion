@@ -116,6 +116,8 @@ pub struct PersonalArcMade {
   past : Int
   first_made : Int
   injected : Bool
+  /// Whether a row it shows is a stub (`filed_rows.pion`): never told, the list is made whole instead.
+  stub : Bool
 }
 
 /// `body` as the Arc list sends it, of what was made of it: no days, its groups, its more past them (none where none).
@@ -147,7 +149,8 @@ fn personal_arc_made(body : b::Json,doc : b::Json,pg : GroupPaging,lang : String
   for day in j_arr(body,"days") {
     for raw in j_arr(day,"items") {
       let row = live_pin_row(raw,folders)
-      let item = DayRow::{label:j_str(day,"label"),row,created_at:created.get(j_str(row,"station") + "/" + j_str(row,"id")).unwrap_or(j_opt_int64(row,"createdAt").unwrap_or(0L)),last_active:j_opt_int64(row,"lastActiveAt").unwrap_or(0L)}
+      let created_at = match created.get(j_str(row,"station") + "/" + j_str(row,"id")) { Some(at) => at; None => j_opt_int64(row,"createdAt").unwrap_or(0L) }
+      let item = DayRow::{label:j_str(day,"label"),row,created_at,last_active:j_opt_int64(row,"lastActiveAt").unwrap_or(0L)}
       if j_bool(row,"pinned") { pins.push(row) }
       else if j_opt_str(row,"pinFolder") is Some(fid) {
         if !by.contains(fid) { by.set(fid,[]) }
@@ -234,7 +237,9 @@ fn personal_arc_made(body : b::Json,doc : b::Json,pg : GroupPaging,lang : String
     }
     let shown = if loose_collapsed { GroupBucket::{items:[],breaks:[]} } else { loose }
     let mut loose_group = make_group("unclassified","unclassified","",None,loose,loose_totals,lang,shown=shown,collapsed=loose_collapsed)
-    if loose_collapsed && loose_summary.is_none() && body_more > 0 {
+    // (all it holds, those past the window too, folded or not. What the window left out is unclassified alone: filed
+    // chats are read whole beside it, and pinned ones come before any unclassified one it holds)
+    if loose_summary.is_none() && body_more > 0 {
       loose_group = cl_with(loose_group,"chatCount",b::json_int(loose.items.length() + body_more))
     }
     groups.push(loose_group)
@@ -283,7 +288,11 @@ fn personal_arc_made(body : b::Json,doc : b::Json,pg : GroupPaging,lang : String
       break
     }
   }
-  let made = PersonalArcMade::{groups:b::json_arr(shown),past,first_made:pg.first_made,injected}
+  let mut stub = false
+  for group in shown {
+    if j_str(group,"kind") == "folder" { for row in j_arr(group,"items") { if is_filed_stub(row) { stub = true } } }
+  }
+  let made = PersonalArcMade::{groups:b::json_arr(shown),past,first_made:pg.first_made,injected,stub}
   made.told(pg)
   made
 }
@@ -296,6 +305,8 @@ let PERSONAL_ARC_KEPT : Int = 8
 /// read apart (by reference, `created`'s), how its groups are paged, its language, filter and window.
 pub struct PersonalArcMemo {
   held : Array[PersonalArcHeld]
+  /// Whether the list told last shows a stub (`PersonalArcMade::stub`).
+  pub mut stub : Bool
 }
 
 struct PersonalArcHeld {
@@ -312,7 +323,7 @@ struct PersonalArcHeld {
 }
 
 pub fn PersonalArcMemo::new() -> PersonalArcMemo {
-  PersonalArcMemo::{held:[]}
+  PersonalArcMemo::{held:[],stub:false}
 }
 
 pub fn PersonalArcMemo::clear(self : PersonalArcMemo) -> Unit {
@@ -345,10 +356,12 @@ pub fn personal_arc_kept(memo : PersonalArcMemo,body : b::Json,doc : b::Json,pg 
   for h in memo.held {
     if physical_equal(h.days,days) && h.more == more && physical_equal(h.doc,doc) && same_rows(h.rows,rows) && same_loose_summary(h.loose,loose_summary) && h.paging == paging && h.lang == lang && h.empty == empty && h.window == window {
       h.made.told(pg)
+      memo.stub = h.made.stub
       return personal_arc_body(body,h.made)
     }
   }
   let made = personal_arc_made(body,doc,pg,lang,empty,window,created,loose_summary~,active~)
+  memo.stub = made.stub
   if memo.held.length() >= PERSONAL_ARC_KEPT { let _ = memo.held.remove(0) }
   memo.held.push(PersonalArcHeld::{days,more,doc,rows,loose:loose_summary,paging,lang,empty,window,made})
   personal_arc_body(body,made)

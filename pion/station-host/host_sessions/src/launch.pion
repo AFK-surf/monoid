@@ -230,6 +230,11 @@ fn profile_config(w : World, data : String, id : String, runtime : String, allow
   parse_profile_config(cfg,data,id,runtime,allow_disabled=allow_disabled)
 }
 
+// `profile` as its check was given it: an account being made is not in config.json yet, and one turned off is checked too.
+fn checked_profile(profile : base_codec::Json, data : String, runtime : String) -> Result[station_drivers::Profile,String] {
+  parse_profile_entry(profile,data,field(profile,"id"),runtime,allow_disabled=true)
+}
+
 // A batch walks the original entries, but a lookup by id always parses the first one.
 fn first_profile_positions(raw : Array[base_codec::Json]) -> Map[String, Int] {
   let first : Map[String, Int] = Map::new()
@@ -271,7 +276,8 @@ fn profile_own_runtime(j : base_codec::Json, fallback : String) -> Option[statio
   if fallback != "" && fallback != "mar" { station_drivers::runtime_kind_from_str(fallback) } else { None }
 }
 
-fn parse_profile_entry(j : base_codec::Json, data : String, id : String, runtime : String, allow_disabled~ : Bool = false) -> Result[station_drivers::Profile,String] {
+fn parse_profile_entry(entry : base_codec::Json, data : String, id : String, runtime : String, allow_disabled~ : Bool = false) -> Result[station_drivers::Profile,String] {
+  let j = host_upkeep::pool_run_profile(entry)
   let raw_rt = field(j,"runtime")
   if raw_rt == "mar" { return Err("session profile has a different runtime") }
   let runs_rt = if runtime == "mar" {
@@ -301,7 +307,7 @@ fn parse_profile_entry(j : base_codec::Json, data : String, id : String, runtime
   let cap = match prop(j,"maxConcurrentSessions") { Num(n,_) if n>=0.0 => Some(n.to_int()); _ => None }
   let share = prop(j,"share")
   if let Some(problem) = station_drivers::acp_profile_problem(j) { return Err(problem) }
-  Ok(station_drivers::Profile::{..base,acp:station_drivers::acp_spec(prop(j,"acp")),models:string_items(prop(j,"models")),disabled_models:string_items(prop(j,"disabledModels")),allowed_models:station_drivers::profile_allowed_models(j),max_concurrent_sessions:cap,machine:prop(j,"machine") is Bool(true),borrowed:prop(share,"borrowed") is Bool(true),share_workspaces:string_items(prop(share,"workspaces")),withheld:withheld,fast:prop(j,"fast") is Bool(true),access_login:prop(access,"login") is Bool(true),claude_artifacts:if runtime == "claude" { claude_artifacts_enabled(j) } else { !(prop(j,"claudeArtifacts") is Bool(false)) },access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_key:field(access,"key"),access_provider:optional(field(access,"provider")),access_endpoint:optional(field(access,"endpoint")),access_protocol:optional(field(access,"protocol")),access_plan:optional(field(access,"plan")),model:optional(field(j,"model")),env:env})
+  Ok(station_drivers::Profile::{..base,acp:station_drivers::acp_spec(prop(j,"acp")),models:string_items(prop(j,"models")),disabled_models:string_items(prop(j,"disabledModels")),allowed_models:station_drivers::profile_allowed_models(j),models_off_here:station_drivers::profile_models_off_here(j),max_concurrent_sessions:cap,machine:prop(j,"machine") is Bool(true),borrowed:prop(share,"borrowed") is Bool(true),share_workspaces:string_items(prop(share,"workspaces")),withheld:withheld,fast:prop(j,"fast") is Bool(true),access_login:prop(access,"login") is Bool(true),claude_artifacts:if runtime == "claude" { claude_artifacts_enabled(j) } else { !(prop(j,"claudeArtifacts") is Bool(false)) },access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_key:field(access,"key"),access_provider:optional(field(access,"provider")),access_endpoint:optional(field(access,"endpoint")),access_protocol:optional(field(access,"protocol")),access_plan:optional(field(access,"plan")),model:optional(field(j,"model")),env:env})
 }
 
 fn claude_token(w : World, profile : station_drivers::Profile) -> Result[Option[String],String] {
@@ -450,11 +456,12 @@ fn profile_allowed_in(raw : base_codec::Json, prof : station_drivers::Profile, w
   }
 }
 
+// Profile `id` of config.json as it runs here: a pool account with this station's settings folded in.
 fn profile_entry_json(w : World, data : String, id : String) -> base_codec::Json {
   match disk_json(w, data + "/config.json") {
     Ok(cfg) => match prop(cfg, "profiles") {
       Arr(entries) => {
-        for j in entries { if field(j, "id") == id { return j } }
+        for j in entries { if field(j, "id") == id { return host_upkeep::pool_run_profile(j) } }
         base_codec::json_null()
       }
       _ => base_codec::json_null()
@@ -559,7 +566,8 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   if instructions != "" && runtime == "claude" {
     let inst_path = station_drivers::claude_instructions_file_path(profile.home, skey, "/")
     let _ = station_sys::mkdir_p(profile.home + "/stillfail")
-    if !station_sys::write_file_atomic(inst_path, instructions.to_bytes()) {
+    // (not flushed to the disk: every launch writes it anew, and a slow disk's flush would hold up the actor)
+    if !station_sys::write_file_atomic(inst_path, instructions.to_bytes(), sync=false) {
       return Err("cannot write claude instructions file")
     }
   }
@@ -575,6 +583,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     _ => ()
   }
   let egress_cgroup = host_upkeep::pool_egress_cgroup_for(Some(w), data, profile_id, share_id=share_id)?
+  let egress_launch_socket = host_upkeep::pool_egress_launch_socket_for(Some(w), data, profile_id, share_id=share_id)?
   let egress_tz = host_upkeep::pool_egress_timezone_for(Some(w), data, profile_id, share_id=share_id)
   let agent_env = agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
   let sdk_dir = match runtime {
@@ -653,7 +662,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   if runtime == "vibe" && !in_process_runner && spec3.bridge_script.is_none() {
     io_eprintln(w, "WARN Vibe steering bridge is unavailable. New messages will wait for the next turn.")
   }
-  let spec = apply_pool_egress_route_to_launch(egress_route, spec3, w=Some(w), cgroup_path=egress_cgroup, timezone=egress_tz)?
+  let spec = apply_pool_egress_route_to_launch(egress_route, spec3, w=Some(w), cgroup_path=egress_cgroup, timezone=egress_tz, launch_socket=egress_launch_socket)?
   if !in_process_runner && (((kind is station_drivers::RuntimeKind::Agy) && spec.program != "agy") || (runtime == "claude" && spec.pty_mode)) {
     // (Claude Code's as its bridge is told it: a desktop app's by its path)
     let command = if runtime == "claude" { claude_tui_command(spec2) } else { "agy" }
@@ -708,7 +717,7 @@ fn build_planned_launch_spec(
     None => None
   }
   let (launch_context, launch_output) = match launch_model {
-    Some(m) => catalog_capacity_for(data, m)
+    Some(m) => capacity_at(data, m, match station_drivers::pi_route(profile) { Some(r) => Some(r.base_url); None => None })
     None => (None, None)
   }
   // (its context as `plan` worked it out, on the runtimes that take one: launch_open.pion `context_of_run`)

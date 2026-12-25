@@ -60,6 +60,38 @@ test "a changing write preserves untouched source rows across a known chat commi
   sh.dispose()
 }
 
+test "a pinned row is taken as kept with and without its mark in memory" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "overlay-pin")
+  overlay_seed(db, "w/s0", 4)
+  pic_run(db, "UPDATE chat SET pinned_at=90,json=json_set(json,'$.pinned',90) WHERE id='c2'")
+  let read = fn(memo : RowsMemo, pinned : Array[String]) -> base_codec::Json {
+    let marks = ViewerMarks::new("lin@example.com")
+    for id in pinned { marks.set_pin("w/s0", id, Some(90L)) }
+    memo.reset_counters()
+    cab_ok(project_chats(db, "w", [make_station("w/s0", "s0", "First")], 101L, memo, marks, lang="en"))
+  }
+  // The station said its marks as the rows were made.
+  let source = RowsMemo::new()
+  let heard = read(source, ["c2"])
+  source.flush_listed(db)
+  // The app starts again: no mark until the station is heard, which can stay offline.
+  let started = RowsMemo::new()
+  assert(base_codec::json_eq(read(started, []), heard))
+  assert_eq(started.json_reads, 0)
+  assert_eq(started.rows_made, 0)
+  assert_eq(started.rows_reused, 4)
+  // The same mark heard again makes nothing.
+  assert(base_codec::json_eq(read(started, ["c2"]), heard))
+  assert_eq(started.json_reads + started.rows_made, 0)
+  // A mark that the record does not say yet makes its row alone.
+  let moved = RowsMemo::new()
+  assert(!base_codec::json_eq(read(moved, ["c2", "c3"]), heard))
+  assert_eq(moved.json_reads, 1)
+  assert_eq(moved.rows_reused, 3)
+  sh.dispose()
+}
+
 test "only the archive target bypasses kept rows in a cold or warm list" {
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
   let db = pic_open(sh, "overlay-kept")

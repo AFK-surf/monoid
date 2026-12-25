@@ -156,6 +156,25 @@ let ACCOUNT_SUMMARY_DUE : AtomicInt = AtomicInt::new(1)
 
 fn account_summary_due() -> Unit { ACCOUNT_SUMMARY_DUE.store(1) }
 
+// Raised for what may have changed it but is no session or account of this station's (the overview's changes, sessions
+// other stations run on a shared account): said at once too, but while requests wait for the actor at most once in
+// `ACCOUNT_SUMMARY_REST_MS`, so a station catching up (after a restart above all) answers them instead of counting the
+// same accounts again each round. Never lost: it stays raised, and a request that waits brings another round.
+// (another thread's edit of this station's own `config.json` comes with the overview too: while requests wait, it is
+// said up to a second late.)
+let ACCOUNT_SUMMARY_SOON : AtomicInt = AtomicInt::new(0)
+let ACCOUNT_SUMMARY_REST_MS : Int64 = 1000L
+
+fn account_summary_soon() -> Unit { ACCOUNT_SUMMARY_SOON.store(1) }
+
+// Whether to say it this round, taking what was raised. `rests`: requests wait and it was said a moment ago.
+fn account_summary_take(rests : Bool) -> Bool {
+  if ACCOUNT_SUMMARY_DUE.load() == 0 && (rests || ACCOUNT_SUMMARY_SOON.load() == 0) { return false }
+  ACCOUNT_SUMMARY_DUE.store(0)
+  ACCOUNT_SUMMARY_SOON.store(0)
+  true
+}
+
 // The sessions on each account of this station's now, by `account_of(runtime, account)`: the turns under way here on
 // every profile of it (a profile once, whichever workspace it serves, one turned off since its turns began too), and
 // those the other stations sharing it run, which the share says of the account under each of its shares (the same
@@ -173,7 +192,7 @@ fn account_loads(snap : ProfileStatusSnapshot, cfg : base_codec::Json, data : St
       // A cap move needs the tightest limit across all aliases, including ones
       // outside its allowed list. Fold it here alongside the same account count.
       if let Some(limits) = caps {
-        let local = match prop(entry, "maxConcurrentSessions") { Num(n, _) => Some(n.to_int()); _ => None }
+        let local = match prop(host_upkeep::pool_run_profile(entry), "maxConcurrentSessions") { Num(n, _) => Some(n.to_int()); _ => None }
         for limit in [local, host_upkeep::remote_cap_in(view, entry)] {
           match limit {
             Some(n) if n > 0 && n < limits.get(of).unwrap_or(2147483647) => limits.set(of, n)
@@ -479,10 +498,12 @@ fn enabled_runtimes_in(cfg : base_codec::Json, home : Option[String], ws : Strin
 // then, so a station with no cap tells nobody of every turn), and each workspace's turns where its policy holds people
 // to a fair share (`fairShare`). None where config.json, a workspace's policy or its turns' chats cannot be read: what
 // was said stands.
-fn account_summaries_text(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, now_ms : Int64) -> Option[String] {
+fn account_summaries_text(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, now_ms : Int64, phase~ : (Int) -> Unit = fn(_ : Int) -> Unit { }) -> Option[String] {
+  phase(PHASE_SUMMARY_CONFIG)
   let cfg = match failover_disk_json(w_opt,owner.data + "/config.json") { Ok(c) => c; Err(_) => return None }
   let home = failover_home_ws(w_opt,owner.data)
   let (here,workspaces) = sched_here(owner.data)
+  phase(PHASE_SUMMARY_ACCOUNTS)
   let (held,queued_total,_) = backlog_by_account(db,owner)
   let snap = ProfileStatusSnapshot::load(db)
   let usable = usable_profiles(db,owner,cfg,held,owner.borrow.slots_snapshot(),now_ms)
@@ -490,6 +511,7 @@ fn account_summaries_text(w_opt : Option[World], db : sql_db::Db, owner : TurnOw
   let summaries : Array[(String,base_codec::Json)] = []
   let runtimes_by_ws : Array[(String,base_codec::Json)] = []
   let fair : Array[String] = []
+  phase(PHASE_SUMMARY_WORKSPACES)
   for ws in workspaces {
     let kept = match sched_route_kept(db,ws) { Ok(k) => k; Err(_) => return None }
     let policies = match kept { Some(k) => k.said; None => [] }
@@ -517,11 +539,12 @@ fn account_summaries_text(w_opt : Option[World], db : sql_db::Db, owner : TurnOw
 // Said again where anything raised it since the last round, an open circuit came to let a turn through
 // (circuit_breaker.pion), or the sessions other stations run on a shared account
 // (or its host's cap, or whether its host can be reached) changed: the plane tells the workspaces' stations and the
-// hub only where the bytes changed.
-fn Remoting::account_summary_tick(self : Remoting, w : World, owner : TurnOwner) -> Unit {
-  if owner.failover.circuits_turned(owner.wall_ms(w)) || owner.borrow.slots_changed() { ACCOUNT_SUMMARY_DUE.store(1) }
-  if ACCOUNT_SUMMARY_DUE.load() == 0 { return }
-  ACCOUNT_SUMMARY_DUE.store(0)
-  let plane = match self.plane { Some(p) => p; None => return }
-  match account_summaries_text(Some(w),self.db,owner,owner.wall_ms(w)) { Some(said) => { let _ = plane.set_host_account_summary(said) }; None => account_summary_due() }
+// hub only where the bytes changed. True where it was counted (`rests`: `account_summary_take`).
+fn Remoting::account_summary_tick(self : Remoting, w : World, owner : TurnOwner, rests : Bool, phase~ : (Int) -> Unit = fn(_ : Int) -> Unit { }) -> Bool {
+  if owner.failover.circuits_turned(owner.wall_ms(w)) { account_summary_due() }
+  if owner.borrow.slots_changed() { account_summary_soon() }
+  if !account_summary_take(rests) { return false }
+  let plane = match self.plane { Some(p) => p; None => return true }
+  match account_summaries_text(Some(w),self.db,owner,owner.wall_ms(w),phase~) { Some(said) => { let _ = plane.set_host_account_summary(said) }; None => account_summary_due() }
+  true
 }

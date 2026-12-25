@@ -766,6 +766,8 @@ fn start_delete_local_session_at(
   let result = match (removed_of(db,key), delete_session_db_and_plan_at(now,db,jobs,owner,key,retention=retention, replay=replay, prepared=prepared, tails=Some(tails), wake_cloud=wake_cloud, may_delete_extra=may_delete_extra)) {
     (gone,Ok(cleanup)) => {
       owner.notices.clear(key)
+      owner.notices.forget_calls(key)
+      background_forgotten(owner, key)
       match w { Some(world) => end_archived_site_signins(world,db,owner,key); None => () }
       if let Some(browser) = connects { browser.archive_browser(key) }
       let _ = owner.device_tunnels.close(key, None)

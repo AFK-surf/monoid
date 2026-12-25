@@ -35,7 +35,7 @@ import {
 } from "./rows.ts";
 import { bindJobRuns, stopJobRuns, unbindJobRuns, inheritJobRuns, installJobRuns, jobRunsCutOff, jobRunsTurnEnded, openJobRun, reportJobRun, setJobSummary, fireSchedule, pauseSchedule, preparePausedSchedule, sessionHasPausedSchedule, scheduleOver, scheduleRunWaking, schedulesPausedOf, JOBS_HELD_MOST, scheduleRunsAdopt, scheduleRunsCarried, moveJobStopIn, moveJobStopSaid, scheduleWakesUntold, type CarriedRun, resumeSchedule, scheduleNextDue, scheduleRunExited, scheduleRunSkipped, scheduleRunsCutOff, scheduleUnreadable, schedulesDue, SCHEDULES_FIRED_MOST, setSchedule, stopSchedule, stopSchedulesOf, triggerSchedule, updateSchedule, type ScheduleFired } from "./job-runs.ts";
 import { dueSlot, scheduleOfJson } from "./job-schedule.ts";
-import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addDefaultHidden, addProgressLastPost, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, addReadBack, addSessionStations, addStationHomeWs, addTurnSyncSeq, renameOwnChats } from "./schema.ts";
+import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addHandedOverVaultOwners, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addDefaultHidden, addProgressLastPost, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, addReadBack, addSessionStations, addStationHomeWs, addTurnSyncSeq, renameOwnChats } from "./schema.ts";
 import { collectAttachmentPaths, type UploadTransfer } from "./attachment-paths.ts";
 import { type CloudReplay, type DeleteRoutes, type CloudConversation, type CloudDeleteItem, type CloudEvictPlan, type CloudReceipt, type CloudRow, addCloudArchive, clearRetireOldGens, cloudArchivesForTarget, cloudConversation, cloudDeletePending, cloudDeleteUnverified, cloudDeleteQueueDone, cloudDeleteQueueEnqueueOne, cloudDeleteQueueFail, cloudDeleteQueueList, cloudDeleteQueueSetCandidates, cloudEvictInTx, cloudEvictedSession, cloudEvictedThreads, cloudLastEvictAt, cloudMaxTouchedAt, cloudObjectHeld, cloudObjectPut, cloudReceipts, cloudRestoreInTx, enqueueCloudDeletesOnDeleteInTx, markRetireOldGensInTx, putCloudReceipt, retireOldGensNeeded, transcriptReferencedOutside } from "./cloud-archive.ts";
 import { OWNED_WS_SQL, activeConversationMembers, birthExternalThreadOf, birthThreadsOf, conversationOf, membersOf, reanchorOnDeleteInTx, repairConversations, settleConversationInTx } from "./conversations.ts";
@@ -925,6 +925,7 @@ export class Store {
       addShareThreadColumn(db);
       addProjectColumns(db);
       addDeferredFileColumns(db);
+      addHandedOverVaultOwners(db);
       addCloudArchive(db);
       addReadBack(db);
       addSessionStations(db);
@@ -3905,19 +3906,58 @@ export class Store {
     this.deliveredThere(keys);
   }
 
+  /// Whether chat `key` is currently live on this station (present, unarchived, not handed/coming/retired, and not in `handed_over`).
+  isSessionLiveHere(key: string): boolean {
+    const row = this.getSession(key);
+    if (row === null || row.archivedAt != null) return false;
+    if (typeof row.ws === "string" && (row.ws.startsWith(handedWs("")) || row.ws.startsWith("coming:") || row.ws.startsWith("retired:"))) return false;
+    return this.handedTo(key) === null;
+  }
+
+  /// Returns a conflict message if any key in `keys` is no longer live (`coming:`/`retired:`) or already recorded in
+  /// `handed_over` for a different target station; null when `goneTo(keys, station, ...)` is safe to commit.
+  goneToConflict(keys: readonly string[], station: string): string | null {
+    for (const key of keys) {
+      const row = this.#one("SELECT ws FROM sessions WHERE key = ?", key);
+      if (row === undefined) continue;
+      const ws = (row.ws as string | null) ?? null;
+      if (ws?.startsWith("coming:") === true || ws?.startsWith("retired:") === true) {
+        return `session ${key} is no longer live (${ws})`;
+      }
+      const existing = this.#one("SELECT station FROM handed_over WHERE session = ?", key);
+      if (existing !== undefined && existing.station !== station) {
+        return `session ${key} is already handed over to ${existing.station as string}`;
+      }
+    }
+    return null;
+  }
+
   /// Sessions `keys` went to `station` (the hand-over's `gone`): where each went kept, with its chat's thread here and
   /// there, so what its platforms say goes there (hub `movedTo`); still in sight here, as it went, until that station
   /// shows it (`shownThere`): a device is pointed there only once it is there to be read.
   goneTo(keys: readonly string[], station: string, threads: Record<string, { thread: number | null; there: number | null }>): void {
     this.#with(() => {
       this.#tx(() => {
+        const conflict = this.goneToConflict(keys, station);
+        if (conflict !== null) throw new Error(conflict);
         for (const key of keys) {
           const row = this.#one("SELECT ws FROM sessions WHERE key = ?", key);
           if (row === undefined) continue;
           const ws = (row.ws as string | null) ?? null;
           if (ws?.startsWith(handedWs("")) === true) continue;
           const t = threads[key] ?? { thread: null, there: null };
-          this.#run("INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (session) DO UPDATE SET station = ?2, ws = ?3, thread = ?4, there = ?5, at = ?6", key, station, ws, t.thread, t.there, this.now());
+          const owners: string[] = [];
+          try {
+            const grantRows = this.#all("SELECT body FROM vault_grants WHERE session = ? LIMIT 500", key) as { body: string }[];
+            for (const g of grantRows) {
+              try {
+                const owner = JSON.parse(g.body)?.request?.owner;
+                if (typeof owner === "string" && owner !== "" && !owners.includes(owner)) owners.push(owner);
+              } catch {}
+            }
+          } catch {}
+          const vaultOwners = owners.length > 0 ? JSON.stringify(owners) : null;
+          this.#run("INSERT INTO handed_over (session, station, ws, thread, there, at, vault_owners) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (session) DO UPDATE SET station = ?2, ws = ?3, thread = ?4, there = ?5, at = ?6, vault_owners = COALESCE(?7, handed_over.vault_owners)", key, station, ws, t.thread, t.there, this.now(), vaultOwners);
         }
       });
       for (const key of keys) this.#handed.delete(key);
@@ -8823,4 +8863,21 @@ export class SessionPage {
     if (this.#ranOf !== null && this.#ranOf.has(key)) return this.#ran.get(key) ?? [];
     return this.#store.ranOnOf([key]).get(key) ?? [];
   }
+}
+
+/// Shared "is this chat live here" check across grant subsystems (vault, passwords, phone/ADB, rigs, enroll).
+export function isSessionLiveHere(
+  store: {
+    getSession(key: string): { archivedAt?: number | null; ws?: string | null } | null;
+    isSessionLiveHere?: (key: string) => boolean;
+    handedTo?: (key: string) => unknown;
+  },
+  key: string,
+): boolean {
+  if (typeof store.isSessionLiveHere === "function") return store.isSessionLiveHere(key);
+  const row = store.getSession(key);
+  if (row === null || row.archivedAt != null) return false;
+  if (typeof row.ws === "string" && (row.ws.startsWith(handedWs("")) || row.ws.startsWith("coming:") || row.ws.startsWith("retired:"))) return false;
+  if (typeof store.handedTo === "function" && store.handedTo(key) !== null) return false;
+  return true;
 }

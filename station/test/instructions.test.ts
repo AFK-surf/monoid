@@ -353,7 +353,7 @@ test("personTag keeps a plain email as its file's stem and hashes anything else 
     if (t !== "") tags.push(t);
     return t;
   };
-  assert.equal(tag(" Kuan.Sun@HyperShell.tech "), "kuan.sun@hypershell.tech");
+  assert.equal(tag(" Nora.Lin@ExampleOrg.test "), "nora.lin@exampleorg.test");
   assert.equal(tag("a-b_c.d@x.io"), "a-b_c.d@x.io");
   for (const none of ["", "  ", "local", "LOCAL", "slack:C1:U1", "slack:abc@x.io", "no-at-sign", "@x.io", "a@", "a b@x.io", "x@y@z", "a@b@c.io", "@@"]) assert.equal(tag(none), "", none);
   // Anything that may not stay as it is: `_`, what may stay, and a hash of the whole email so two never meet.
@@ -406,38 +406,38 @@ test("readMemory auto-injects the person's skills/people/<personTag>.md after th
     const stationFile = join(dir, "skills", "machines", "pvg-office-2.md");
     writeFileSync(stationFile, "- linux host");
     chmodSync(stationFile, 0o644);
-    const personFile = join(dir, "skills", "people", "kuan.sun@hypershell.tech.md");
+    const personFile = join(dir, "skills", "people", "nora.lin@exampleorg.test.md");
     writeFileSync(personFile, "\n- prefers short replies\n");
     chmodSync(personFile, 0o644);
 
-    const both = await ts.readMemory(memPath, "pvg-office-2", " Kuan.Sun@HyperShell.tech ");
-    assert.equal(both, `- global\n\n<station-memory station="pvg-office-2" path="${stationFile}">\n- linux host\n</station-memory>\n\n<person-memory person="kuan.sun@hypershell.tech" path="${personFile}">\n- prefers short replies\n</person-memory>`);
-    assert.equal(await ts.readMemory(memPath, "", "kuan.sun@hypershell.tech"), `- global\n\n<person-memory person="kuan.sun@hypershell.tech" path="${personFile}">\n- prefers short replies\n</person-memory>`);
+    const both = await ts.readMemory(memPath, "pvg-office-2", " Nora.Lin@ExampleOrg.test ");
+    assert.equal(both, `- global\n\n<station-memory station="pvg-office-2" path="${stationFile}">\n- linux host\n</station-memory>\n\n<person-memory person="nora.lin@exampleorg.test" path="${personFile}">\n- prefers short replies\n</person-memory>`);
+    assert.equal(await ts.readMemory(memPath, "", "nora.lin@exampleorg.test"), `- global\n\n<person-memory person="nora.lin@exampleorg.test" path="${personFile}">\n- prefers short replies\n</person-memory>`);
     // Nobody, or nobody known by email: nothing of anyone.
     for (const none of ["", "local", "slack:C1:U1"]) assert.equal(await ts.readMemory(memPath, "", none), "- global");
     // Nobody's file there: nothing made.
     assert.equal(await ts.readMemory(memPath, "", "someone@else.io"), "- global");
-    assert.deepEqual(readdirSync(join(dir, "skills", "people")), ["kuan.sun@hypershell.tech.md"]);
+    assert.deepEqual(readdirSync(join(dir, "skills", "people")), ["nora.lin@exampleorg.test.md"]);
 
     // Empty, owner-only (0600) or a symlink: not read.
     writeFileSync(personFile, "  \n");
-    assert.equal(await ts.readMemory(memPath, "", "kuan.sun@hypershell.tech"), "- global");
+    assert.equal(await ts.readMemory(memPath, "", "nora.lin@exampleorg.test"), "- global");
     writeFileSync(personFile, "- private");
     chmodSync(personFile, 0o600);
-    assert.equal(await ts.readMemory(memPath, "", "kuan.sun@hypershell.tech"), "- global");
+    assert.equal(await ts.readMemory(memPath, "", "nora.lin@exampleorg.test"), "- global");
     rmSync(personFile);
     const elsewhere = join(dir, "elsewhere.md");
     writeFileSync(elsewhere, "- through a link");
     chmodSync(elsewhere, 0o644);
     symlinkSync(elsewhere, personFile);
-    assert.equal(await ts.readMemory(memPath, "", "kuan.sun@hypershell.tech"), "- global");
+    assert.equal(await ts.readMemory(memPath, "", "nora.lin@exampleorg.test"), "- global");
     assert.ok(lstatSync(personFile).isSymbolicLink());
     rmSync(personFile);
 
     // Past 4 KB: cut at a whole character, said how long it is and where the whole is.
     writeFileSync(personFile, "😀".repeat(3000));
     chmodSync(personFile, 0o644);
-    const long = await ts.readMemory(memPath, "", "kuan.sun@hypershell.tech");
+    const long = await ts.readMemory(memPath, "", "nora.lin@exampleorg.test");
     const inner = long.slice(long.indexOf(">\n") + 2, long.lastIndexOf("\n</person-memory>"));
     const kept = inner.slice(0, inner.indexOf("\n\n[still.fail:"));
     assert.equal(kept, "😀".repeat(1024));
@@ -456,8 +456,8 @@ test("readMemory auto-injects the person's skills/people/<personTag>.md after th
 });
 
 test("the instructions name the exact skills/people file of who the session is for, and a placeholder otherwise", () => {
-  const withPerson = ts.sessionInstructions("/ws", null, "/repos", "/agent/MEMORY.md", "", "", "", true, false, "Kuan.Sun@HyperShell.tech");
-  assert.ok(withPerson.includes("skills/people/kuan.sun@hypershell.tech.md"));
+  const withPerson = ts.sessionInstructions("/ws", null, "/repos", "/agent/MEMORY.md", "", "", "", true, false, "Nora.Lin@ExampleOrg.test");
+  assert.ok(withPerson.includes("skills/people/nora.lin@exampleorg.test.md"));
   assert.ok(withPerson.includes("<person-memory>, capped at 4 KB"));
   assert.ok(withPerson.includes('skill_read {name: "people", file: "<tag>.md"}'));
   for (const none of ["", "local", "slack:C1:U1"]) {
@@ -471,7 +471,7 @@ test("personOf: a still.fail starter's email as it is, a platform starter's as i
   const { personOf } = await import("../src/sessions/actor.ts");
   const asked: string[] = [];
   const says = (email: string | null) => ({ starterEmail: async (key: string) => (asked.push(key), email) });
-  assert.equal(await personOf({ key: "w", createdBy: " Kuan.Sun@HyperShell.tech " }, says("other@x.io")), "kuan.sun@hypershell.tech");
+  assert.equal(await personOf({ key: "w", createdBy: " Nora.Lin@ExampleOrg.test " }, says("other@x.io")), "nora.lin@exampleorg.test");
   assert.deepEqual(asked, [], "a web starter's email needs no platform");
   assert.equal(await personOf({ key: "s", createdBy: "slack:C1:U1" }, says(" Lead@X.io ")), "lead@x.io");
   assert.deepEqual(asked, ["s"]);
@@ -491,16 +491,16 @@ test("linkSkills and openOptions give the session its person's memory and its ex
     mkdirSync(join(agentDir, "skills", "people"), { recursive: true });
     const memPath = join(agentDir, "MEMORY.md");
     writeFileSync(memPath, "- global");
-    const personFile = join(agentDir, "skills", "people", "kuan.sun@hypershell.tech.md");
+    const personFile = join(agentDir, "skills", "people", "nora.lin@exampleorg.test.md");
     writeFileSync(personFile, "- approves in batches");
     chmodSync(personFile, 0o644);
     const row = { key: "k", workspace: join(dir, "ws"), cwd: "/elsewhere", token: "t" };
-    const memory = await linkSkills(row, { memoryPath: () => memPath }, "kuan.sun@hypershell.tech");
-    assert.ok(memory.includes("<person-memory person=\"kuan.sun@hypershell.tech\""));
+    const memory = await linkSkills(row, { memoryPath: () => memPath }, "nora.lin@exampleorg.test");
+    assert.ok(memory.includes("<person-memory person=\"nora.lin@exampleorg.test\""));
     assert.ok(memory.includes("- approves in batches"));
     assert.equal(await linkSkills(row, { memoryPath: () => memPath }), "- global");
-    const options = await openOptions({ ...row, cwd: null }, { id: "p" } as any, { memoryPath: () => memPath, reposDir: () => "/repos", mcpUrl: () => "http://127.0.0.1:1" } as any, memory, "kuan.sun@hypershell.tech");
-    assert.ok(options.instructions!.includes("skills/people/kuan.sun@hypershell.tech.md"));
+    const options = await openOptions({ ...row, cwd: null }, { id: "p" } as any, { memoryPath: () => memPath, reposDir: () => "/repos", mcpUrl: () => "http://127.0.0.1:1" } as any, memory, "nora.lin@exampleorg.test");
+    assert.ok(options.instructions!.includes("skills/people/nora.lin@exampleorg.test.md"));
     assert.ok(options.instructions!.includes("- approves in batches"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -511,9 +511,9 @@ test("sessionInstructions Comma memory overlay matches Pion station_drivers byte
   const { createHash } = await import("node:crypto");
   const hostMem = "HOST_RULE\n\n<station-memory station=\"gt1\" path=\"/mem/skills/machines/gt1.md\">\nSTATION_FACT\n</station-memory>";
   const cases: readonly [string, ts.CommaMemory | null, number, string][] = [
-    ["comma-nonempty", { mode: "comma", content: "Comma Router fact" }, 8323, "b3779a008ec39ddb768dc2d4bf77ef6ba4b197ba5d78bf8c293639c981a28eb3"],
-    ["comma-empty", { mode: "comma", content: "" }, 8273, "d555e1a5ce8d4b611f71ad6d662d72143cd491f03ea01e670bc3e221860eeada"],
-    ["normal", null, 9650, "9405b46695fa623d806ba0226288534887ea914ebbba595786b9e08e3e6c8faa"],
+    ["comma-nonempty", { mode: "comma", content: "Comma Router fact" }, 8371, "f4c457e3ec6f27bb560ae3105e1efc3ae672b29cb7a22cccccebb0e47a35ec15"],
+    ["comma-empty", { mode: "comma", content: "" }, 8321, "08852a6cad781f336ffea0b45266b9870eb2fb6cbdd6d4449492b5a389eba69c"],
+    ["normal", null, 9698, "ee73053667bfc57f42450957cc138cb928514ab1953d6c0d7b3a4be51a822193"],
   ];
   for (const [label, cm, expectedBytes, expectedSha] of cases) {
     const out = ts.sessionInstructions("/ws/3", null, "/repos", "/mem/MEMORY.md", hostMem, "Site note.", "gt1", true, true, "alice@example.com", cm);

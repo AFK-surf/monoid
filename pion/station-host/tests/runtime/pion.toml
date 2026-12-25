@@ -9,3 +9,6 @@ host_http = { path = "../../host_http" }
 host_runtime = { path = "../../host_runtime" }
 net = { git = "https://github.com/AFK-surf/pion.git", rev = "3ce68b25c38f0c548c39889f92d0801c31f6e098", subdir = "std/net" }
 os = { git = "https://github.com/AFK-surf/pion.git", rev = "3ce68b25c38f0c548c39889f92d0801c31f6e098", subdir = "std/os" }
+
+[native]
+allow_deps = ["crypto_accel", "fs", "ioerr", "os", "proc", "rand"]

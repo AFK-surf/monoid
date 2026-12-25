@@ -22,7 +22,7 @@ fn stories_u13(tips : sf::TipLayer) -> Array[Story] {
       let across = fn() { sf::labels_across(card, labels) }
       sf::quiet_card_node(card, fn(k) {
         for i, label in labels {
-          let value = ["MacBook Pro", "zuozijian@cue.surf（自动选择）", "12 轮，最近 3 分钟前"][i]
+          let value = ["MacBook Pro", "zhouzy@example.com（自动选择）", "12 轮，最近 3 分钟前"][i]
           let look = if i == 1 { sf::quiet_row_top } else { sf::quiet_row_middle }
           sf::quiet_row_node(k, fn() { label + " " + value }, look=look, press=fn() { pressed.set(label) }, fn(row) {
             sf::row_label_node(row, label, across, loc="src/sfstorybook/stories_u13.mbt:34:19-34:57@stillfail")

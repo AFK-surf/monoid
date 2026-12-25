@@ -346,12 +346,13 @@ int sf_send(int fd, const char *p, int n) {
     return r < 0 ? n : (int)r;
 }
 // Capture a probe or a front's listening line. SIGCHLD covers exit after stdout closes.
+// Waits are on the uptime, so that a Mac asleep times out nothing (poll counts no sleep either).
 static int wait_for(int pid, int64_t end) {
     for (;;) {
         int status = sf_wait(pid);
         if (status >= 0)
             return status;
-        int64_t left = end - sf_now();
+        int64_t left = end - sf_uptime_ms();
         if (left <= 0)
             return -1;
         struct pollfd p = {wakefd[0], POLLIN, 0};
@@ -400,7 +401,7 @@ static int begin_capture(char **argv, int front, int op[2], int ip[2]) {
     if (pid <= 1 || nb(op[0]) || cloak(op[0])) {
         if (pid > 1) {
             sf_kill(pid, 1);
-            wait_for(pid, sf_now() + 1000);
+            wait_for(pid, sf_uptime_ms() + 1000);
         }
         if (ip[1] >= 0)
             close(ip[1]);
@@ -419,7 +420,7 @@ int sf_begin_version(char *path) {
 }
 int sf_capture(char **argv, int timeout, int front, char *out, int limit) {
     int op[2], ip[2] = {-1, -1};
-    int64_t end = sf_now() + timeout;
+    int64_t end = sf_uptime_ms() + timeout;
     if (pending[0] || pending[1])
         return -1;
     int pid = begin_capture(argv, front, op, ip);
@@ -429,7 +430,7 @@ int sf_capture(char **argv, int timeout, int front, char *out, int limit) {
     for (;;) {
         if (pending[0] || pending[1])
             break;
-        int64_t left = end - sf_now();
+        int64_t left = end - sf_uptime_ms();
         if (left <= 0) {
             result = -2;
             break;
@@ -479,7 +480,7 @@ int sf_capture(char **argv, int timeout, int front, char *out, int limit) {
     }
     if (pid > 1) {
         sf_kill(pid, 1);
-        wait_for(pid, sf_now() + 1000);
+        wait_for(pid, sf_uptime_ms() + 1000);
     }
     if (ip[1] >= 0)
         close(ip[1]);
@@ -489,10 +490,10 @@ int sf_capture(char **argv, int timeout, int front, char *out, int limit) {
 void sf_end(int pid, int input) {
     if (input > 2)
         close(input);
-    if (pid > 1 && wait_for(pid, sf_now() + 1000) < 0) {
+    if (pid > 1 && wait_for(pid, sf_uptime_ms() + 1000) < 0) {
         fprintf(stderr, "front %d did not end with its stdin\n", pid);
         sf_kill(pid, 0);
-        wait_for(pid, sf_now() + 1000);
+        wait_for(pid, sf_uptime_ms() + 1000);
     }
 }
 int sf_connect(const char *path) {
@@ -697,12 +698,12 @@ static void check_front(int pid, int keep, const char *socket_path, char *buf, s
     fprintf(stderr, "front left from before (pid %d)\n", pid);
     if (pid <= 1 || kill(pid, SIGKILL))
         return;
-    int64_t end_at = sf_now() + 2000;
-    while (pid > 1 && sf_now() < end_at) {
+    int64_t end_at = sf_uptime_ms() + 2000;
+    while (pid > 1 && sf_uptime_ms() < end_at) {
         if (waitpid(pid, NULL, WNOHANG) == pid || (pid > 1 && kill(pid, 0) < 0 && errno == ESRCH))
             break;
         // An orphan need not be our child, so SIGCHLD alone cannot wake us.
-        int left = (int)(end_at - sf_now());
+        int left = (int)(end_at - sf_uptime_ms());
         if (left <= 0 || pending[0] || pending[1])
             break;
         poll(NULL, 0, left < 20 ? left : 20);
@@ -802,7 +803,7 @@ static pid_t start_install(const char *script, const char *dir, char **env) {
 
 int sf_install(const char *script, const char *dir, char **env) {
     pid_t pid = start_install(script, dir, env);
-    return pid > 1 ? wait_for(pid, sf_now() + 3000) : -1;
+    return pid > 1 ? wait_for(pid, sf_uptime_ms() + 3000) : -1;
 }
 
 const char *sf_front_stamp(const char *path) {
@@ -872,5 +873,5 @@ int sf_install_env(const char *script, const char *dir, char **overrides) {
         env[k++] = overrides[i];
     pid_t pid = start_install(script, dir, env);
     free(env);
-    return pid > 1 ? wait_for(pid, sf_now() + 3000) : -1;
+    return pid > 1 ? wait_for(pid, sf_uptime_ms() + 3000) : -1;
 }

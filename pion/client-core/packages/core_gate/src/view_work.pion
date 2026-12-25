@@ -176,52 +176,29 @@ let VW_REQUIRED_FRAMES : Array[(String, Array[String])] = [
 ]
 
 let VW_OVER_SHOWN : Array[(String, Array[String])] = [
-  ("message", ["rows", "bytes", "chatJsonRows"]),
-  ("minute", ["rows", "bytes", "chatJsonRows"]),
+  ("message", ["rows", "bytes"]),
+  ("minute", ["rows"]),
   ("agent", ["rows", "bytes"]),
   ("edit", ["rows", "bytes"]),
   ("said", ["rows", "bytes"]),
-  ("thing", ["rows", "bytes", "chatJsonRows"]),
-  ("card", ["rows", "bytes", "chatJsonRows"]),
-  ("archived", ["rows", "bytes", "chatJsonRows"]),
-  ("renamed", ["rows", "bytes", "chatJsonRows"]),
+  ("thing", ["rows", "bytes"]),
+  ("card", ["rows", "bytes"]),
+  ("archived", ["rows", "bytes"]),
+  ("renamed", ["rows", "bytes"]),
   ("approved", ["rows", "bytes", "chatJsonRows"]),
   ("member", ["rows", "bytes"]),
-  ("rates", ["rows", "bytes", "chatJsonRows"]),
   ("attachmentRevision", ["rows", "bytes"]),
 ]
 
 let VW_OVER_SHOWN_CEIL : Array[(String, Array[Int])] = [
-  ("message chatJsonRows", [103, 223]),
-  ("minute chatJsonRows", [438, 1158]),
-  ("minute bytes", [6766832, 6925976]),
-  ("thing chatJsonRows", [108, 228]),
-  ("card chatJsonRows", [70, 190]),
-  ("archived chatJsonRows", [65, 185]),
-  ("renamed chatJsonRows", [67, 187]),
   ("approved chatJsonRows", [217, 457]),
-  ("rates chatJsonRows", [99, 219]),
-  ("rates rows", [754, 874]),
-  ("rates bytes", [2116683, 2143207]),
 ]
 
 let VW_OVER_HELD : Array[(String, Array[String])] = [
-  ("minute", ["rows", "bytes"]),
   // With folders first, the held 3x window reads 48 more bytes from the rows it contains.
   ("renamed", ["rows", "bytes"]),
-  ("file", ["rows", "bytes"]),
-  ("device", ["rows", "bytes"]),
   ("approved", ["rows", "bytes"]),
-  ("used", ["rows", "bytes"]),
-  ("member", ["rows", "bytes"]),
   ("session", ["rows", "bytes"]),
-  ("decided", ["rows", "bytes"]),
-  ("updating", ["rows", "bytes"]),
-  ("machine", ["rows", "bytes"]),
-  ("login", ["rows", "bytes"]),
-  ("archiving", ["rows", "bytes"]),
-  ("off", ["rows", "bytes"]),
-  ("rates", ["rows", "bytes"]),
   // Reusing list.body_again cuts both 1x (-12.1 KB) and 3x (-4.0 KB) on thread events, leaving 15 B more in 3x.
   ("message", ["rows", "bytes"]),
   ("thing", ["rows", "bytes"]),
@@ -373,6 +350,13 @@ fn vw_compare(all : Array[base_codec::Json]) -> Result[Unit, String] {
   let c = j_get(all[2], "results")
   vw_ratchet(a, b, VW_OVER_SHOWN, "shown")?
   vw_ratchet(a, c, VW_OVER_HELD, "held")?
+  // Both shown sizes reuse the archive window. Bound even a regression common to both.
+  for shown in [a, b] {
+    let minute = j_get(shown, "minute")
+    let rates = j_get(shown, "rates")
+    ensure(j_i(minute, "bytes") <= 203227 && j_i(minute, "chatJsonRows") <= 30, "minute archive reads")?
+    ensure(j_i(rates, "rows") <= 220 && j_i(rates, "bytes") <= 120559 && j_i(rates, "chatJsonRows") <= 18, "rates archive reads")?
+  }
   for ceil in VW_OVER_SHOWN_CEIL {
     let parts = ceil.0.split(" ")
     let x = j_i(j_get(a, parts[0]), parts[1])

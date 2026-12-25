@@ -5,21 +5,26 @@ import "base_codec"
 import "effect"
 import "views"
 
-fn ClientCore::put_station_thread_summary(self : ClientCore, st : String, th : Int, view : base_codec::Json, requested : Bool = false, cut : Int64 = -1L) -> Bool {
+fn ClientCore::put_station_thread_summary(self : ClientCore, st : String, th : Int, view : base_codec::Json, requested : Bool = false, cut : Int64 = -1L, pending : Option[SummaryRead] = None) -> Bool {
   if j_opt_u64(view, "id") != Some(th.to_int64()) { return false }
   let ev = match self.station_events(st) { Some(events) => events; None => return false }
   let raced = cut >= 0L && ev.revisions.since(th, cut)
+  let mut counts_only = false
   let summary = if !requested && (raced || ev.revisions.changed.contains(th) || attachment_versions(view) != (0L, 0L)) {
     match self.page_summary(st, th) {
       Some((held, last)) => {
-        if raced && !revision_ahead(attachment_versions(view), attachment_versions(held)) { return true }
-        preserve_revisions(view, held, last.unwrap_or(0))
+        if raced && !revision_ahead(attachment_versions(view), attachment_versions(held)) {
+          if pending.is_none() { return true }
+          counts_only = true
+          view
+        } else { preserve_revisions(view, held, last.unwrap_or(0)) }
       }
       None if raced => return false
       None => view
     }
   } else { view }
-  let (read, affected) = match ev.write_thread_one(summary, None, true, requested=requested) {
+  let reply : Option[Array[Int]] = if pending.is_some() { None } else { Some([]) }
+  let (read, affected) = match ev.write_thread_one(summary, None, true, requested=requested, pending~, counts_only~, reply~) {
     Some(result) => result
     None => return false
   }
@@ -35,6 +40,7 @@ fn ClientCore::put_station_thread_summary(self : ClientCore, st : String, th : I
     }
     None => ()
   }
+  if pending is Some(r) && r.counts_changed { self.page_thread_changed(st, th) }
   if affected.length() > 0 {
     self.mark_thread_rows_dirty(st, th)
   }
@@ -42,34 +48,134 @@ fn ClientCore::put_station_thread_summary(self : ClientCore, st : String, th : I
   true
 }
 
+struct SummaryRead {
+  thread : Int
+  account : Int64
+  auth : Int
+  mut sent : Bool
+  mut again : Bool
+  /// It failed and waits for the station to be reached again.
+  mut owed : Bool
+  /// The station was reached again while it was out.
+  mut reached : Bool
+  mut counts : Option[(Int, Int)]
+  mut counts_changed : Bool
+}
+
+fn letter_counts(view : base_codec::Json) -> (Int, Int) {
+  (j_int(view, "letters"), j_int(view, "lettersLast"))
+}
+
+fn with_letter_counts(view : base_codec::Json, source : base_codec::Json) -> base_codec::Json {
+  let (total, last) = letter_counts(source)
+  j_set_field(j_set_field(view, "letters", base_codec::json_int(total)), "lettersLast", base_codec::json_int(last))
+}
+
+/// The most failed reads a station owes. One that fails past them waits for the thread's next letter or reply.
+let SUMMARY_OWED_MAX : Int = 64
+
 fn ClientCore::schedule_read_summary(self : ClientCore, st : String, th : Int, request : Int64) -> Unit {
   let key = rr_thread_key(st, th)
   let due = self.read_recovery.summary_due
-  if due.get(key).is_some() { return }
-  due.set(key, request)
-  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
-  let gen = self.auth.workspace_auth_gen(ws)
+  let gen = self.auth.workspace_auth_gen(self.membership.station_workspace(st, fallback_ws=self.workspace))
   let acct = self.account_epoch
+  if due.get(key) is Some(old) && !old.owed && old.account == acct && old.auth == gen {
+    if old.sent { old.again = true }
+    return
+  }
+  let read = SummaryRead::{ thread: th, account: acct, auth: gen, sent: false, again: false, owed: false, reached: false, counts: None, counts_changed: false }
+  due.set(key, read)
   let _ = self.rt.fork_quiet_named("read-summary:" + st + ":" + th.to_string(), fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
     // timer: coalesce a burst of partial reads of the same thread.
     effect::sleep_k(views::EVENTS_COALESCE_MS, fn(ex : effect::Exit[Unit]) -> Unit {
-      if due.get(key) == Some(request) {
-        due.remove(key)
-        if ex is effect::Exit::Succeeded(_) && self.account_epoch == acct && self.auth.workspace_auth_gen(ws) == gen {
-          let summary_cut = self.revision_cut(st)
-          let _ = self.station_get_k(st, "/threads/" + th.to_string(), "read-summary", fn(got : StationGot) -> Unit {
-            match got {
-              StationGot::Answered(status, view) if status >= 200 && status < 300 => {
-                if self.put_station_thread_summary(st, th, view, cut=summary_cut) {
-                  self.refresh_open_chat_subs(st, th)
-                }
-              }
-              _ => ()
-            }
-          }, bounded=true)
-        }
-      }
+      self.send_read_summary(st, th, read, request, ex is effect::Exit::Succeeded(_), fn() -> Unit {})
       k(effect::Exit::Succeeded(()))
     })
+  })
+}
+
+fn ClientCore::send_read_summary(self : ClientCore, st : String, th : Int, read : SummaryRead, request : Int64, go : Bool, done : () -> Unit) -> Unit {
+  let key = rr_thread_key(st, th)
+  let due = self.read_recovery.summary_due
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  let mine = fn() -> Bool { match due.get(key) { Some(r) => physical_equal(r, read); None => false } }
+  let current = fn() -> Bool { self.account_epoch == read.account && self.auth.workspace_auth_gen(ws) == read.auth }
+  let finish = fn(failed : Bool) -> Unit {
+    let mut missed = false
+    if mine() {
+      due.remove(key)
+      if current() && read.again {
+        self.schedule_read_summary(st, th, request)
+      } else if current() && failed && self.summaries_owed(st).length() < SUMMARY_OWED_MAX {
+        read.sent = false
+        read.owed = true
+        due.set(key, read)
+        missed = read.reached
+      }
+    }
+    done()
+    // It was out as the station was reached again: it missed that turn.
+    if missed { self.reread_owed_summary(st, th) }
+  }
+  let held = if mine() && go && current() { self.page_summary(st, th) } else { None }
+  // A thread deleted since its read failed is not asked for again.
+  if !mine() || !go || !current() || (read.owed && held.is_none()) { finish(false); return }
+  let summary_cut = self.revision_cut(st)
+  if held is Some((view, _)) { read.counts = Some(letter_counts(view)) }
+  read.owed = false
+  read.reached = false
+  read.sent = true
+  let started = self.station_get_k(st, "/threads/" + th.to_string(), "read-summary", fn(got : StationGot) -> Unit {
+    let failed = match got {
+      StationGot::Answered(status, view) => {
+        if mine() && status >= 200 && status < 300 && self.put_station_thread_summary(st, th, view, cut=summary_cut, pending=Some(read)) {
+          self.refresh_open_chat_subs(st, th)
+        }
+        status == 408 || status == 429 || status >= 500
+      }
+      StationGot::NotAnswered(_) => true
+    }
+    finish(failed)
+  }, bounded=true, may=mine, on_drop=fn() -> Unit { finish(false) })
+  if !started { finish(true) }
+}
+
+/// The threads of a station whose read failed, under the account and authorization now.
+fn ClientCore::summaries_owed(self : ClientCore, st : String) -> Array[Int] {
+  let owed : Array[Int] = []
+  let gen = self.auth.workspace_auth_gen(self.membership.station_workspace(st, fallback_ws=self.workspace))
+  for key in self.read_recovery.summary_due.keys() {
+    if key.starts_with(st + "\u{01}") && self.read_recovery.summary_due.get(key) is Some(r) &&
+    r.owed && r.account == self.account_epoch && r.auth == gen { owed.push(r.thread) }
+  }
+  owed
+}
+
+/// A station is reached again: its stream opened, or its link came back under the same stream. Each failed read is
+/// asked for once, and one still out is told, so its own failure asks once more.
+fn ClientCore::station_reached_again(self : ClientCore, st : String) -> Unit {
+  for key in self.read_recovery.summary_due.keys() {
+    if key.starts_with(st + "\u{01}") && self.read_recovery.summary_due.get(key) is Some(r) && r.sent { r.reached = true }
+  }
+  for th in self.summaries_owed(st) { self.reread_owed_summary(st, th) }
+}
+
+/// Read a failed summary again on the station's idle lane: one at a time, after all its other work.
+fn ClientCore::reread_owed_summary(self : ClientCore, st : String, th : Int) -> Unit {
+  guard self.station_sync(st) is Some(sy) else { return }
+  let key = rr_thread_key(st, th)
+  let name = "read-summary-owed:" + key
+  // (what the app asked in the same turn goes first)
+  self.fork_after_message(name, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    if sy.lane.queued(name) { k(effect::Exit::Succeeded(())); return }
+    sy.lane.run_k(name, effect::priority_idle(), fn(_ : effect::Preempt, stop : (effect::Exit[Unit]) -> Unit) -> Unit {
+      let done = fn() -> Unit { stop(effect::Exit::Succeeded(())) }
+      // Only an open stream is used: this read never dials or wakes a station.
+      let open = self.station_events(st) is Some(ev) && ev.connection_state() is ConnectionState::Connected
+      match self.read_recovery.summary_due.get(key) {
+        Some(read) if read.owed && open => self.send_read_summary(st, th, read, self.rt.now(), true, done)
+        _ => done()
+      }
+    }, k)
   })
 }

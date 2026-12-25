@@ -39,7 +39,7 @@ fn MoveHandle::measure_sizes_asked(self : MoveHandle, w : World, data : String, 
       fn() -> Int64 { clock_monotonic_us() / 1000L },
       fn() -> Unit { if box.send(Request::Moved("")) { wake() } },
       log_warn=Some(fn(msg : String) -> Unit { io_eprintln(w, msg) }),
-      cancelled=Some(fn() -> Bool { host_runtime::cancelled(self.stop_token) }),
+      cancelled=self.told_stop(),
     )
   }
 }

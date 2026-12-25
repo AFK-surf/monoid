@@ -1,0 +1,403 @@
+import base64
+import contextlib
+import hashlib
+import importlib.util
+import io
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+WORKFLOW = HERE.parents[1] / ".github/workflows/release-link-cli.yml"
+SPEC = importlib.util.spec_from_file_location("monoid_link_cli_release", HERE / "cli_release.py")
+assert SPEC and SPEC.loader
+cli = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(cli)
+
+# (a git hook sets these, and the repositories made here would be the caller's)
+for name in [n for n in os.environ if n.startswith("GIT_")]:
+    del os.environ[name]
+
+KEY = "ephemeral-unit-test-key-not-a-real-secret-5b6a7988"
+SECRET = "how_the_private_part_works"
+
+
+def elf(machine: int = 62, sections: tuple[str, ...] = (".text",), tail: bytes = b"\0GLIBC_2.17\0") -> bytes:
+    names = b"\0" + b"".join(s.encode() + b"\0" for s in (*sections, ".shstrtab"))
+    at = 64 + len(tail)
+    rows = [struct.pack("<IIQQQQIIQQ", names.index(s.encode() + b"\0"), 1, 0, 0, at, len(names), 0, 0, 1, 0) for s in (*sections, ".shstrtab")]
+    head = b"\x7fELF\x02\x01\x01" + bytes(9) + struct.pack("<HHIQQQIHHHHHH", 2, machine, 1, 0, 0, at + len(names), 0, 64, 0, 0, 64, len(rows), len(rows) - 1)
+    return head + tail + names + b"".join(rows)
+
+
+def macho(cpu: int = 0x0100000C, minos: int = 14, exports: bytes = bytes(8), signature: bytes = b"",
+          symbols: tuple[tuple[bytes, int], ...] = ((b"_abort", 1), (b"__mh_execute_header", 0x0F))) -> bytes:
+    names, rows = b"\0", b""
+    for name, kind in symbols:
+        rows += struct.pack("<IBBHQ", len(names), kind, 0, 0, 0)
+        names += name + b"\0"
+    at = 32 + 24 + 24 + 16 + 16
+    commands = (struct.pack("<IIIIII", 0x32, 24, 1, minos << 16, 0, 0) + struct.pack("<IIIIII", 0x02, 24, at, len(symbols), at + len(rows), len(names))
+                + struct.pack("<IIII", 0x80000033, 16, at + len(rows) + len(names), len(exports))
+                + struct.pack("<IIII", 0x1D, 16, at + len(rows) + len(names) + len(exports), len(signature)))
+    return struct.pack("<IIIIIIII", 0xFEEDFACF, cpu, 0, 2, 4, len(commands), 0, 0) + commands + rows + names + exports + signature
+
+
+def quietly(run, *args):
+    """What `run` printed, and whether it stopped."""
+    out = io.StringIO()
+    stopped = False
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        try:
+            run(*args)
+        except SystemExit as e:
+            stopped = e.code != 0
+    return out.getvalue(), stopped
+
+
+class Dir(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="monoid-link-cli-test-")
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+
+
+class Format(unittest.TestCase):
+    def test_right_ones_pass(self):
+        self.assertEqual(cli.check_format("monoid-link-linux-x64", elf()), [])
+        self.assertEqual(cli.check_format("monoid-link-linux-arm64", elf(183)), [])
+        self.assertEqual(cli.check_format("monoid-link-darwin-arm64", macho()), [])
+        self.assertEqual(cli.check_format("monoid-link-darwin-x64", macho(0x01000007)), [])
+
+    def test_wrong_ones_stop(self):
+        for name, data in {
+            "monoid-link-linux-arm64": elf(),
+            "monoid-link-linux-x64": macho(),
+            "monoid-link-darwin-x64": macho(),
+            "monoid-link-darwin-arm64": b"#!/bin/sh\n",
+        }.items():
+            self.assertEqual(cli.check_format(name, data), ["not the format or processor its name says"], name)
+        self.assertIn("needs a glibc newer than 2.28", cli.check_format("monoid-link-linux-x64", elf(tail=b"\0GLIBC_2.9\0GLIBC_2.34\0")))
+        self.assertIn("not built for macOS 14.0 on", cli.check_format("monoid-link-darwin-arm64", macho(minos=15)))
+        with mock.patch.object(cli, "MAX_PROGRAM_BYTES", 100):
+            self.assertIn("larger than 25 MiB", cli.check_format("monoid-link-linux-x64", elf()))
+
+    def test_symbols_stop(self):
+        left = "symbols or debug information left in"
+        for section in (".symtab", ".debug_info"):
+            self.assertIn(left, cli.check_format("monoid-link-linux-x64", elf(sections=(section,))), section)
+        # A local function, and a debug entry.
+        for symbol in ((b"_local", 0x0E), (b"main.o", 0x66)):
+            self.assertIn(left, cli.check_format("monoid-link-darwin-arm64", macho(symbols=(symbol,))), symbol)
+
+    def test_exports_stop_and_are_cleared(self):
+        # The list of exports keeps the names in pieces, so the text scan does not know them again.
+        data = macho(exports=b"\0\1how_the_\0\x0bprivate_part\0")
+        self.assertIn("symbols or debug information left in", cli.check_format("monoid-link-darwin-arm64", data))
+        cleared = cli.without_exports(data)
+        self.assertEqual((len(cleared), cli.check_format("monoid-link-darwin-arm64", cleared)), (len(data), []))
+        self.assertNotIn(b"private_part", cleared)
+
+
+class Scan(unittest.TestCase):
+    PATHS = {"cli/src/example.pion", "src/example.pion"}
+    PEOPLE = {"Maya Example", "maya"}
+
+    def found(self, text: bytes) -> dict:
+        return cli.scan(b"\0\1" + text + b"\0", self.PATHS, {SECRET}, self.PEOPLE, {"/builds/here"})
+
+    def test_each_kind_stops(self):
+        for category, text in {
+            "local paths": b"/Users/someone/work/x.c",
+            "private repositories": b"https://github.com/AFK-surf/monoid-link.git",
+            "source paths": b"at src/example.pion:12",
+            "source function names": SECRET.encode(),
+            "compiler symbols": b"_pion_pkg_0L3_cli_fn_something_else",
+            "hosts": b"https://box.corp.internal/x",
+            "email addresses": b"lin@example.com",
+            "people": b"by MAYA.",
+            "keys": b"ghp_" + b"a1" * 18,
+        }.items():
+            self.assertIn(category, self.found(text), category)
+        self.assertIn("local paths", self.found(b"x/builds/here/y"))
+
+    def test_the_products_own_words_pass(self):
+        for text in (b"https://link.monoid.build/api/v1", b"https://github.com/AFK-surf/pion-packages.git", b"mlk1_...", b"usage: monoid-link room join",
+                     b"-----", b"mayan", b"text/html"):
+            self.assertEqual(self.found(text), {}, text)
+
+    def test_the_log_names_the_kind_and_never_the_find(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "monoid-link-linux-x64"
+            path.write_bytes(elf(tail=b"\0" + SECRET.encode() + b"\0lin@example.com\0"))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                good = cli.check_program(path.name, path, (self.PATHS, {SECRET}, self.PEOPLE), set(), Path(tmp))
+            self.assertFalse(good)
+            self.assertIn("source function names (1)", out.getvalue())
+            self.assertNotIn(SECRET, out.getvalue())
+            self.assertNotIn("lin@", out.getvalue())
+            self.assertIn(SECRET, (Path(tmp) / f"{path.name}.scan.json").read_text("utf-8"))
+
+
+class Source(Dir):
+    def source(self, version: str = "1.2.3", packages: tuple[str, ...] = ("cbor",)) -> Path:
+        (self.dir / "cli/src").mkdir(parents=True)
+        (self.dir / "cli/src/example.pion").write_text(f'pub fn {SECRET}() -> Unit {{ () }}\n', "utf-8")
+        (self.dir / "cli/pion.toml").write_text('name = "cli"\nversion = "%s"\n' % version, "utf-8")
+        (self.dir / "cli/pion.lock").write_text("".join(f'name = "{p}"\n' for p in packages), "utf-8")
+        return self.dir
+
+    def check(self, version: str) -> tuple[str, bool]:
+        return quietly(cli.main, ["check-source", "--source", str(self.dir), "--version", version])
+
+    def test_version(self):
+        self.source()
+        self.assertFalse(self.check("1.2.3")[1])
+        self.assertTrue(self.check("1.2.4")[1])
+        self.assertTrue(self.check("1.2.3; id")[1])
+
+    def test_a_package_whose_licence_was_not_read(self):
+        self.source(packages=("cbor", "brand_new"))
+        said, stopped = self.check("1.2.3")
+        self.assertTrue(stopped)
+        self.assertNotIn("brand_new", said)
+
+    def test_a_missing_file_is_not_named(self):
+        said, stopped = self.check("1.2.3")
+        self.assertTrue(stopped)
+        self.assertNotIn(str(self.dir), said)
+
+    def test_a_commit_hook_s_repository_is_left_alone(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        caller, tree = self.dir / "caller", self.dir / "tree"
+        run = lambda *a: subprocess.run(["git", *a], check=True, env=env, capture_output=True)  # noqa: E731
+        run("init", "-q", str(caller))
+        run("-C", str(caller), "-c", "user.name=Lin", "-c", "user.email=lin@example.com", "commit", "-q", "--allow-empty", "-m", "x")
+        run("-C", str(caller), "worktree", "add", "-q", "--detach", str(tree))
+        config = (caller / ".git/config").read_bytes()
+        # (what a hook in a worktree is given: `git init` under it makes the whole repository bare)
+        hook = {"GIT_DIR": str(caller / ".git/worktrees/tree"), "GIT_INDEX_FILE": str(caller / ".git/worktrees/tree/index")}
+        ran = subprocess.run([sys.executable, __file__, "Source.test_a_compile_error_stays_out_of_the_log"],
+                             env=env | hook, capture_output=True, text=True)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual((caller / ".git/config").read_bytes(), config)
+
+    def test_a_compile_error_stays_out_of_the_log(self):
+        source = self.source()
+        git = lambda *a: subprocess.run(["git", "-C", str(source), *a], check=True, capture_output=True)  # noqa: E731
+        git("init", "-q")
+        git("add", ".")
+        git("-c", "user.name=Lin", "-c", "user.email=lin@example.com", "commit", "-qm", "x")
+        fake = self.dir / "fake-pionc"
+        fake.write_text(f"#!/bin/sh\necho 'error in {SECRET}'\nexit 3\n", "utf-8")
+        fake.chmod(0o755)
+        here = "darwin" if os.uname().sysname == "Darwin" else "linux"
+        said, stopped = quietly(cli.main, ["build", "--source", str(source), "--platform", here, "--out", str(self.dir / "out"),
+                                           "--report", str(self.dir / "report"), "--pionc", str(fake)])
+        self.assertTrue(stopped)
+        self.assertIn("compile failed (exit 3)", said)
+        self.assertNotIn(SECRET, said)
+        self.assertIn(SECRET, "".join(p.read_text("utf-8") for p in (self.dir / "report").glob("*.build.log")))
+
+
+class Hand(Dir):
+    def programs(self, names=tuple(cli.PROGRAMS)) -> tuple[Path, Path]:
+        d, report = self.dir / "in", self.dir / "report"
+        d.mkdir()
+        report.mkdir()
+        for name in names:
+            where, _, (_, machine) = cli.PROGRAMS[name]
+            signed = b"\0build.monoid.link.cli\0http://ocsp.apple.com/ocsp\0"
+            (d / name).write_bytes(elf(machine) if where == "linux" else macho(machine, signature=signed))
+        (report / "x.build.log").write_text(SECRET, "utf-8")
+        cli.keep_words((set(), {SECRET}, set()), report)
+        return d, report
+
+    def test_pack_and_unpack(self):
+        d, report = self.programs()
+        with mock.patch.dict(os.environ, {"MONOID_LINK_BUNDLE_KEY": KEY}):
+            said, stopped = quietly(cli.main, ["pack", "--dir", str(d), "--report", str(report), "--out", str(self.dir / "x.gpg")])
+            self.assertFalse(stopped, said)
+            packed = (self.dir / "x.gpg").read_bytes()
+            self.assertNotIn(b"monoid-link-linux-x64", packed)
+            self.assertNotIn(SECRET.encode(), packed)
+            said, stopped = quietly(cli.main, ["unpack", "--archive", str(self.dir / "x.gpg"), "--dir", str(self.dir / "out"), "--report", str(self.dir / "r2")])
+            self.assertFalse(stopped, said)
+        for name in cli.PROGRAMS:
+            self.assertEqual((self.dir / "out" / name).read_bytes(), (d / name).read_bytes())
+            self.assertTrue(os.access(self.dir / "out" / name, os.X_OK))
+        self.assertEqual((self.dir / "r2/x.build.log").read_text("utf-8"), SECRET)
+
+    def test_nothing_else_is_packed(self):
+        d, report = self.programs()
+        (d / "main.pion").write_text(SECRET, "utf-8")
+        with mock.patch.dict(os.environ, {"MONOID_LINK_BUNDLE_KEY": KEY}):
+            self.assertTrue(quietly(cli.main, ["pack", "--dir", str(d), "--report", str(report), "--out", str(self.dir / "x.gpg")])[1])
+        self.assertFalse((self.dir / "x.gpg").exists())
+
+    def test_an_entry_out_of_place_is_refused(self):
+        for i, name in enumerate(("../monoid-link-linux-x64", "report/../x", "report/.x", "other")):
+            d = self.dir / str(i)
+            d.mkdir()
+            (d / "f").write_text("x", "utf-8")
+            cli._tar([(name, d / "f")], d / "x.tar")
+            self.assertTrue(quietly(cli.unpack_tar, d / "x.tar", d, d)[1], name)
+
+    def test_checksums(self):
+        d, report = self.programs()
+        said, stopped = quietly(cli.main, ["finish", "--dir", str(d), "--report", str(report)])
+        self.assertFalse(stopped, said)
+        for line in (d / "SHA256SUMS").read_text("utf-8").splitlines():
+            digest, name = line.split("  ")
+            self.assertEqual(digest, hashlib.sha256((d / name).read_bytes()).hexdigest())
+            self.assertIn(line, said)
+        self.assertEqual({p.name for p in d.iterdir()}, cli.PACKABLE)
+
+    def test_checksums_need_all_four(self):
+        d, report = self.programs(tuple(cli.PROGRAMS)[:3])
+        self.assertTrue(quietly(cli.main, ["finish", "--dir", str(d), "--report", str(report)])[1])
+
+    def test_the_files_are_checked_again_as_they_go_out(self):
+        d, report = self.programs()
+        with (d / "monoid-link-darwin-x64").open("ab") as f:
+            f.write(b"\0" + SECRET.encode() + b"\0")
+        said, stopped = quietly(cli.main, ["finish", "--dir", str(d), "--report", str(report)])
+        self.assertTrue(stopped)
+        self.assertIn("monoid-link-darwin-x64: scan stopped at source function names (1)", said)
+        self.assertNotIn(SECRET, said)
+        self.assertFalse((d / "SHA256SUMS").exists())
+
+    def test_no_check_without_the_words(self):
+        d, report = self.programs()
+        for gone in (lambda: cli.keep_words((set(), set(), set()), report), (report / cli.WORDS).unlink):
+            gone()
+            self.assertTrue(quietly(cli.main, ["finish", "--dir", str(d), "--report", str(report)])[1])
+
+    def test_the_mac_programs_are_checked_before_signing(self):
+        d, report = self.programs(("monoid-link-darwin-x64", "monoid-link-darwin-arm64"))
+        (d / "monoid-link-darwin-arm64").write_bytes(macho(exports=b"\0\1abc\0"))
+        with mock.patch.dict(os.environ, {"MAC_SIGN_IDENTITY": "x", "STILLFAIL_SIGNING_KEYCHAIN": "x", "STILLFAIL_NOTARY_PROFILE": "x"}):
+            said, stopped = quietly(cli.main, ["sign", "--dir", str(d), "--report", str(report)])
+        self.assertTrue(stopped)
+        self.assertIn("(before-signing)", said)
+
+    def test_the_program_of_this_machine_is_started(self):
+        name = next((n for n in cli.PROGRAMS if cli.runs_here(n)), None)
+        if not name:
+            self.skipTest("no program for this machine")
+        d, report = self.programs()
+        for script, good in (("[ $1 = --version ] && echo cli 1.2.3 && exit; echo 'error [invalid_token]'; exit 2", True),
+                             ("[ $1 = --version ] && echo cli 1.2.30 && exit; echo 'error [invalid_token]'; exit 2", False),
+                             ("[ $1 = --version ] && echo cli 1.2.3 && exit; exit 0", False),
+                             ("kill -9 $$", False)):
+            (d / name).write_text(f"#!/bin/sh\n{script}\n", "utf-8")
+            (d / name).chmod(0o755)
+            said, stopped = quietly(cli.main, ["run", "--dir", str(d), "--version", "1.2.3", "--report", str(report)])
+            self.assertEqual(stopped, not good, said)
+
+    def test_a_trial_opens_only_with_its_own_key(self):
+        d, report = self.programs()
+        # (short, as gpg-agent's socket is in it)
+        home = Path(tempfile.mkdtemp(prefix="mlk", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, home, True)
+        gpg = ["gpg", "--homedir", str(home), "--batch", "--no-tty"]
+        self.addCleanup(subprocess.run, ["gpgconf", "--homedir", str(home), "--kill", "all"], capture_output=True)
+        subprocess.run([*gpg, "--passphrase", "", "--quick-gen-key", "trial", "default", "default", "1d"], check=True, capture_output=True)
+        public = subprocess.run([*gpg, "--export", "trial"], check=True, capture_output=True).stdout
+        secret = subprocess.run([*gpg, "--passphrase", "", "--pinentry-mode", "loopback", "--export-secret-keys", "trial"], check=True, capture_output=True).stdout
+        sealed = self.dir / "trial.gpg"
+        with mock.patch.dict(os.environ, {"TRIAL_KEY": base64.b64encode(secret).decode()}):
+            self.assertTrue(quietly(cli.main, ["seal", "--dir", str(d), "--report", str(report), "--out", str(sealed)])[1])
+        with mock.patch.dict(os.environ, {"TRIAL_KEY": base64.b64encode(public).decode()}):
+            said, stopped = quietly(cli.main, ["seal", "--dir", str(d), "--report", str(report), "--out", str(sealed)])
+        self.assertFalse(stopped, said)
+        self.assertNotIn(SECRET.encode(), sealed.read_bytes())
+        opened = subprocess.run([*gpg, "--passphrase", "", "--decrypt", str(sealed)], check=True, capture_output=True).stdout
+        self.assertIn(SECRET.encode(), opened)
+
+    def test_other_trial_keys(self):
+        for text in ("", "not base64!", base64.b64encode(b"-----BEGIN PGP").decode()):
+            self.assertTrue(quietly(cli.trial_key, text)[1], text)
+
+
+class Signature(unittest.TestCase):
+    SAID = ("Identifier=build.monoid.link.cli\nCodeDirectory v=20500 size=3350 flags=0x10000(runtime) hashes=99+2 location=embedded\n"
+            "Authority=Developer ID Application\nTimestamp=Dec 24, 2026 at 21:00:00\nTeamIdentifier=D9AAN3VJK8\n")
+
+    def test_only_ours(self):
+        self.assertTrue(cli.signed_as_ours(self.SAID))
+        for old, new in (("D9AAN3VJK8", "not set"), ("(runtime)", "(none)"), ("Timestamp=", "Signed Time="), ("link.cli", "app")):
+            self.assertFalse(cli.signed_as_ours(self.SAID.replace(old, new)), new)
+
+    def test_no_signing_outside_the_keychain(self):
+        with mock.patch.dict(os.environ, {"MAC_SIGN_IDENTITY": "", "STILLFAIL_SIGNING_KEYCHAIN": "", "STILLFAIL_NOTARY_PROFILE": ""}):
+            self.assertTrue(quietly(cli.main, ["sign", "--dir", "x", "--report", "y"])[1])
+
+
+class Workflow(unittest.TestCase):
+    """What the head of release-link-cli.yml promises."""
+
+    def setUp(self):
+        text = WORKFLOW.read_text("utf-8")
+        self.head, _, jobs = text.partition("\njobs:\n")
+        parts = re.split(r"^  ([\w-]+):\n", jobs, flags=re.M)
+        self.jobs = dict(zip(parts[1::2], parts[2::2]))
+
+    def test_jobs(self):
+        self.assertEqual(set(self.jobs), {"build", "linux-arm64", "sign", "trial", "release"})
+        self.assertNotIn("actions/cache", "".join(self.jobs.values()))
+        for name, job in self.jobs.items():
+            self.assertIn("github.ref == 'refs/heads/main'", job, name)
+
+    def test_who_holds_which_secret(self):
+        holds = {name: set(re.findall(r"secrets\.(\w+)", job)) for name, job in self.jobs.items()}
+        self.assertEqual(holds, {
+            "build": {"MONOID_LINK_DEPLOY_KEY", "MONOID_LINK_BUNDLE_KEY"},
+            "linux-arm64": {"MONOID_LINK_BUNDLE_KEY"},
+            "sign": {"MONOID_LINK_BUNDLE_KEY", "MACOS_DEVELOPER_ID_KEYCHAIN_B64_1", "MACOS_DEVELOPER_ID_KEYCHAIN_B64_2", "KEYCHAIN_PASSWORD_AFK"},
+            "trial": {"MONOID_LINK_BUNDLE_KEY"},
+            "release": {"MONOID_LINK_BUNDLE_KEY"},
+        })
+        self.assertEqual([n for n, job in self.jobs.items() if "environment: production" in job], ["sign"])
+        self.assertEqual([n for n, job in self.jobs.items() if "repository: AFK-surf/monoid-link" in job], ["build"])
+
+    def test_no_branch_of_the_source_is_named_in_the_log(self):
+        # Depth 0 fetches every branch, and git says the name of each. A depth fetches the ref alone: this one, all of it.
+        for name in ("deploy-link", "pitr-drill-link", "release-link-cli"):
+            text = WORKFLOW.with_name(f"{name}.yml").read_text("utf-8")
+            steps = re.findall(r"^ {10}repository: AFK-surf/monoid-link\n(?: {10}.*\n)*", text, re.M)
+            self.assertEqual(len(steps), 1, name)
+            self.assertIn(" ref: refs/heads/main\n", steps[0], name)
+            self.assertIn(" fetch-depth: 2147483647\n", steps[0], name)
+
+    def test_a_trial_releases_nothing(self):
+        self.assertIn("contents: read", self.head)
+        self.assertRegex(self.head, r"trial:\n(?: {8}.*\n)*? {8}default: true\n")
+        for name, job in self.jobs.items():
+            self.assertEqual("contents: write" in job or "gh release" in job, name == "release", name)
+        self.assertIn("&& !inputs.trial\n", self.jobs["release"])
+        self.assertIn("--prerelease --latest=false", self.jobs["release"])
+
+    def test_only_ciphertext_is_uploaded(self):
+        uploads = re.findall(r"upload-artifact@v7\n(?: {8}.*\n)*? {10}path: (.*)\n(?: {10}(.*)\n)", "".join(self.jobs.values()))
+        self.assertEqual(len(uploads), 3)
+        for path, next_line in uploads:
+            self.assertTrue(path.endswith(".tar.gpg"), path)
+            self.assertEqual(next_line, "retention-days: 1")
+
+    def test_inputs_reach_shells_only_as_variables(self):
+        for name, job in self.jobs.items():
+            for script in re.findall(r"^ {8}run: (.*\n(?: {10}.*\n|\n)*)", job, re.M):
+                self.assertNotRegex(script, r"\$\{\{ *(?:github|inputs|secrets)", name)
+
+
+if __name__ == "__main__":
+    unittest.main()

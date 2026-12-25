@@ -1,34 +1,24 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
+import "sfbase"
 import "signals"
 import "ui"
 import "utf16"
 import "view"
 
 // A row key can outlive a move. Never apply the old selection to its new host.
-fn pb_id(r : codec::Json) -> String {
-  settings::text(settings::field(Some(r), "profile"), "id")
-}
-
-fn pb_station(r : codec::Json) -> String {
-  settings::text(Some(r), "station")
-}
-
-fn pb_key(r : codec::Json) -> String {
-  settings::text(Some(r), "key")
-}
-
-fn pb_same(a : codec::Json, b : codec::Json) -> Bool {
-  pb_key(a) == pb_key(b) && pb_station(a) == pb_station(b) && pb_id(a) == pb_id(b)
+fn pb_same(a : ProfileRow, b : ProfileRow) -> Bool {
+  a.key == b.key && a.station == b.station && a.id == b.id
 }
 
 struct ProfileEdit {
   core : settings::Core
   here : settings::Here
-  rows : Array[codec::Json]
-  current : (String) -> Option[codec::Json]
+  rows : Array[ProfileRow]
+  current : (String) -> Option[ProfileRow]
   stations : () -> Array[codec::Json]
   valid : () -> Bool
   batch : ProfilesBatch
@@ -44,14 +34,14 @@ enum ProfileChange {
   Unconfirmed
 }
 
-fn pb_detail(edit : ProfileEdit, row : codec::Json) -> Option[codec::Json] {
-  let read = settings::profile_detail_read(edit.core, edit.here, pb_station(row), pb_id(row))
+fn pb_detail(edit : ProfileEdit, row : ProfileRow) -> Option[codec::Json] {
+  let read = settings::profile_detail_read(edit.core, edit.here, row.station, row.id)
   let d = read.value
   let st = settings::field(d, "station")
   let p = settings::field(d, "profile")
   if read.version < 0 || read.error is Some(_) || settings::text(d, "state") != "fresh" ||
-  !settings::flag(st, "online") || settings::text(st, "station") != pb_station(row) ||
-  pb_id(row) == "" || settings::text(p, "id") != pb_id(row) || profile_copy(p) {
+  !settings::flag(st, "online") || settings::text(st, "station") != row.station ||
+  row.id == "" || settings::text(p, "id") != row.id || profile_copy(p) {
     return None
   }
   d
@@ -66,21 +56,21 @@ fn pb_cap(p : Option[codec::Json], target : codec::Json, include_new : Bool) -> 
   .Put(settings::obj([("maxConcurrentSessions", target)]))
 }
 
-fn pb_workspace(edit : ProfileEdit, r : codec::Json, d : Option[codec::Json], on : Bool) -> ProfileChange {
+fn pb_workspace(edit : ProfileEdit, r : ProfileRow, d : Option[codec::Json], on : Bool) -> ProfileChange {
   let p = settings::field(d, "profile")
   let o = settings::field(settings::field(d, "station"), "overview")
   if !settings::flag(o, "profileWithheld") { return .Unsupported }
   let ws = edit.here.workspace
-  let memberships = (edit.core.topic)("memberships", collections::ordered_map_from_array([("station", settings::str(pb_station(r)))])).get()
+  let memberships = (edit.core.topic)("memberships", collections::ordered_map_from_array([("station", settings::str(r.station))])).get()
   if memberships.version < 0 || memberships.error is Some(_) || settings::flag(memberships.value, "loading") { return .Unconfirmed }
-  let ids = collections::arr_map(profile_full_workspaces(edit.core, pb_station(r), o, p), fn(w) { settings::text(Some(w), "workspace") })
+  let ids = collections::arr_map(profile_full_workspaces(edit.core, r.station, o, p), fn(w) { settings::text(Some(w), "workspace") })
   if !settings::flag(memberships.value, "manages") { return .Unsupported }
   if !ids.contains(ws) {
     if settings::field(memberships.value, "stationWorkspaces") is Some(codec::Json::Array(_)) { return .Unsupported }
     return .Unconfirmed
   }
   if settings::strings(d, "cut").contains("withheld") { return .Unconfirmed }
-  let machine = settings::flag(p, "machine") || settings::flag(Some(r), "machine")
+  let machine = settings::flag(p, "machine") || r.machine
   let prev = ws_state_from_profile(p)
   if (prev.enabled && !prev.withheld.contains(ws)) == on { return .Same }
   let next = profile_ws_next_state(prev, machine, ids, ws, on)
@@ -146,10 +136,10 @@ fn pb_count(n : Int) -> String {
   sf::t("web-pages.profiles.bulk.count", args=[("n", n.to_string())])
 }
 
-fn pb_people(title : String, rows : Array[codec::Json], stations : Array[codec::Json]) -> Unit {
+fn pb_people(title : String, rows : Array[ProfileRow], stations : Array[codec::Json]) -> Unit {
   sf::panel_go_nodes(title, fn(v, _) {
     for r in rows {
-      sf::panel_row_node(v, fn() { profiles_batch_name(Some(r)) }, fn() {}, plain=true, note=fn() { pm_station_name(stations, pb_station(r)) })
+      sf::panel_row_node(v, fn() { r.name }, fn() {}, plain=true, note=fn() { pm_station_name(stations, r.station) })
     }
   })
 }
@@ -171,7 +161,7 @@ fn pb_label(change : ProfileChange) -> String {
   }
 }
 
-fn pb_summary(edit : ProfileEdit, v : view::View, plans : () -> Array[(codec::Json, ProfileChange)]) -> Unit {
+fn pb_summary(edit : ProfileEdit, v : view::View, plans : () -> Array[(ProfileRow, ProfileChange)]) -> Unit {
   sf::group_node(v, fn(g) {
     for reason in [ProfileChange::Put(codec::Json::Null), .Same, .Protected, .Unsupported, .Unconfirmed] {
       let rows = signals::computed(fn(_) {
@@ -186,10 +176,10 @@ fn pb_summary(edit : ProfileEdit, v : view::View, plans : () -> Array[(codec::Js
           if reason is ProfileChange::Put(_) {
             for plan in signals::untracked(plans) {
               if plan.1 is ProfileChange::Put(change) {
-                if settings::field(Some(change), "labels") is Some(next) {
+                if settings::field(Some(change), "labels") is Some(_) {
                   let d = pb_detail(edit, plan.0)
-                  let before = settings::field(settings::field(d, "profile"), "labels")
-                  diffs.push((profiles_batch_name(Some(plan.0)), pb_label_diff(before, Some(next))))
+                  let before = sfbase::str_entries_of(settings::field(d, "profile"), "labels")
+                  diffs.push((plan.0.name, pb_label_diff(before, sfbase::str_entries_of(Some(change), "labels"))))
                 }
               }
             }
@@ -217,19 +207,19 @@ fn pb_summary(edit : ProfileEdit, v : view::View, plans : () -> Array[(codec::Js
 
 // Hand the preview's reads to the batch before dismissing the panel. Keep each
 // queued change live until its turn, including model pages and workspace membership.
-fn pb_make_plan(edit : ProfileEdit, ready : () -> Bool, decide : (codec::Json, Option[codec::Json]) -> ProfileChange, sharing~ : Bool = false) -> (() -> Array[(codec::Json, ProfileChange)], () -> Array[(codec::Json, ProfileChange)], (() -> Unit) -> Unit) {
-  let classify = fn(row : codec::Json) -> ProfileChange {
+fn pb_make_plan(edit : ProfileEdit, ready : () -> Bool, decide : (ProfileRow, Option[codec::Json]) -> ProfileChange, sharing~ : Bool = false) -> (() -> Array[(ProfileRow, ProfileChange)], () -> Array[(ProfileRow, ProfileChange)], (() -> Unit) -> Unit) {
+  let classify = fn(row : ProfileRow) -> ProfileChange {
     let d = pb_detail(edit, row)
     if d is None { return .Unconfirmed }
     decide(row, d)
   }
   // A synchronous reply can clear the selection while the sheet or popover is still closing.
-  let submitted : signals::Ref[Option[Array[(codec::Json, ProfileChange)]]] = signals::ref_new(None)
+  let submitted : signals::Ref[Option[Array[(ProfileRow, ProfileChange)]]] = signals::ref_new(None)
   let plans = signals::computed(fn(_) {
     if submitted.v is Some(snapshot) { return snapshot }
     if !ready() { return [] }
     collections::arr_map(edit.rows, fn(r) {
-      let change = match (edit.current)(pb_key(r)) {
+      let change = match (edit.current)(r.key) {
         Some(now) if pb_same(now, r) => classify(r)
         _ => ProfileChange::Unconfirmed
       }
@@ -252,10 +242,10 @@ fn pb_make_plan(edit : ProfileEdit, ready : () -> Bool, decide : (codec::Json, O
             return
           }
           if sharing {
-            calls.push((pb_key(r), "profile.share", input))
+            calls.push((r.key, "profile.share", input))
             continue
           }
-          calls.push((pb_key(r), "profile.put", settings::obj([("station", settings::str(pb_station(r))), ("id", settings::str(pb_id(r))), ("input", input)])))
+          calls.push((r.key, "profile.put", settings::obj([("station", settings::str(r.station)), ("id", settings::str(r.id)), ("input", input)])))
         }
         _ => ()
       }
@@ -265,7 +255,7 @@ fn pb_make_plan(edit : ProfileEdit, ready : () -> Bool, decide : (codec::Json, O
     let snapshot = signals::untracked(fn() { plans.get() })
     submitted.v = Some(snapshot)
     for pair in snapshot {
-      if !(pair.1 is ProfileChange::Put(_)) { skipped.set(pb_key(pair.0), pb_label(pair.1)) }
+      if !(pair.1 is ProfileChange::Put(_)) { skipped.set(pair.0.key, pb_label(pair.1)) }
     }
     let watch = ProfileWatch::{ edit, skipped, verify: verify.0, release: verify.1 }
     if sharing {
@@ -286,10 +276,10 @@ fn pb_make_plan(edit : ProfileEdit, ready : () -> Bool, decide : (codec::Json, O
   (get_plans, changed, apply)
 }
 
-fn pb_edit(edit : ProfileEdit, title : String, body : (view::View) -> Unit, ready : () -> Bool, decide : (codec::Json, Option[codec::Json]) -> ProfileChange, sharing~ : Bool = false, direct? : Bool) -> Unit {
+fn pb_edit(edit : ProfileEdit, title : String, body : (view::View) -> Unit, ready : () -> Bool, decide : (ProfileRow, Option[codec::Json]) -> ProfileChange, sharing~ : Bool = false, direct? : Bool) -> Unit {
   let (plans, changed, apply) = pb_make_plan(edit, ready, decide, sharing=sharing)
   let content = fn(v : view::View, _ : () -> Unit) {
-    if !sf::in_small_panel_node(v) { v.gap(.Is(12.0)) |> ignore }
+    if !sf::in_small_panel_node(v) { sf::panel_parts_apart_node(v, 12.0) }
     body(v)
     v.show(at_once=true, ready, fn(box) { pb_summary(edit, box, plans) })
   }
@@ -409,7 +399,7 @@ fn pb_preferences(edit : ProfileEdit) -> Unit {
 }
 
 fn pb_models(edit : ProfileEdit) -> Unit {
-  let pages = fn(r : codec::Json) { profile_model_pages(edit.core, edit.here, pb_station(r), pb_id(r)) }
+  let pages = fn(r : ProfileRow) { profile_model_pages(edit.core, edit.here, r.station, r.id) }
   let choose = fn(title : String, op : String, model : String, note : String) {
     let choice = signals::signal(0)
     pb_edit(edit, title, fn(b) {
@@ -479,7 +469,7 @@ fn pb_models(edit : ProfileEdit) -> Unit {
 
 fn pb_panel(edit : ProfileEdit, wide : Bool, title : String, body : (view::View, () -> Unit) -> Unit, foot? : (view::View, () -> Unit) -> Unit) -> Unit {
   let hosts : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  for r in edit.rows { hosts.set(pb_station(r), true) }
+  for r in edit.rows { hosts.set(r.station, true) }
   let desc = sf::t("web-pages.profiles.bulk.selection", args=[("n", edit.rows.length().to_string()), ("hosts", hosts.length().to_string())])
   sf::panel_nodes(title, body, from=.Unanchored, tall=if wide { 0.0 } else { 0.68 }, steps=true, description=desc, foot?=foot)
 }
@@ -509,13 +499,13 @@ fn pb_open(edit : ProfileEdit, wide : Bool, known? : () -> Array[(String, String
 
 // A partial allow list changes only the ids in "among". In particular a removal
 // must not copy the host's whole (possibly paginated) list into the request.
-fn pb_share_delta(r : codec::Json, d : Option[codec::Json], ids : Array[String], add : Bool) -> ProfileChange {
+fn pb_share_delta(r : ProfileRow, d : Option[codec::Json], ids : Array[String], add : Bool) -> ProfileChange {
   let share = settings::field(settings::field(d, "profile"), "share")
-  if !can_share_row(r) || !settings::has(Some(r), "shareStationCount") ||
+  if !r.can_share || r.share_stations is None ||
   settings::flag(share, "allowAuto") || settings::text(share, "role") == "user" ||
   !(settings::field(share, "allow") is Some(codec::Json::Array(_))) { return .Unsupported }
   if settings::strings(d, "cut").contains("share.allow") { return .Unconfirmed }
-  let host = share_station_id(pb_station(r))
+  let host = share_station_id(r.station)
   let before = settings::strings(share, "allow")
   let among : Array[codec::Json] = []
   let allow = [settings::str(host)]
@@ -525,29 +515,7 @@ fn pb_share_delta(r : codec::Json, d : Option[codec::Json], ids : Array[String],
     if add { allow.push(settings::str(id)) }
   }
   if among.is_empty() { return .Same }
-  .Put(settings::obj([("station", settings::str(pb_station(r))), ("id", settings::str(pb_id(r))), ("on", codec::Json::True), ("among", codec::Json::Array(among)), ("allow", codec::Json::Array(allow))]))
-}
-
-fn pb_adjust(edit : ProfileEdit) -> Unit {
-  let mode = signals::signal(0)
-  let ids : sf::LiveMap[String, Bool] = sf::LiveMap::new()
-  let title = sf::t("web-pages.profiles.bulk.adjust")
-  pb_edit(edit, title, fn(v) {
-    pb_segments(v, fn() { [sf::t("web-pages.profiles.bulk.add"), sf::t("web-pages.profiles.bulk.remove")] }, fn() { mode.get() }, fn(i) { mode.set(i); ids.clear() }, title)
-    sf::panel_note_node(v, fn() { sf::t("web-pages.profiles.bulk.adjustNote") })
-    for station in signals::untracked(edit.stations) {
-      let id = settings::text(Some(station), "id")
-      if id == "" || !collections::arr_iter(edit.rows).any(fn(r) { share_station_id(pb_station(r)) != id }) { continue }
-      sf::panel_switch_row_node(v, fn() { settings::text(Some(station), "name") }, fn() { ids.contains(id) }, fn(on) {
-        if on { ids.set(id, true) } else { ids.remove(id) }
-      })
-    }
-  }, fn() { !ids.is_empty() }, fn(r, d) {
-    let list = ids.copy().keys()
-    let current = collections::arr_map((edit.stations)(), fn(s) { settings::text(Some(s), "id") })
-    if !collections::arr_iter(list).all(fn(id) { current.contains(id) }) { return ProfileChange::Unconfirmed }
-    pb_share_delta(r, d, list, mode.get() == 0)
-  }, sharing=true)
+  .Put(settings::obj([("station", settings::str(r.station)), ("id", settings::str(r.id)), ("on", codec::Json::True), ("among", codec::Json::Array(among)), ("allow", codec::Json::Array(allow))]))
 }
 
 fn pb_labels_available(d : Option[codec::Json]) -> Bool {
@@ -583,11 +551,11 @@ fn pb_parse_label_draft(raw : String) -> Option[(String, String)] {
   Some((trimmed, "true"))
 }
 
-fn pb_known_labels(rows : Array[codec::Json]) -> Array[(String, String)] {
+fn pb_known_labels(rows : Array[ProfileRow]) -> Array[(String, String)] {
   let seen : Map[String, Bool] = Map::new()
   let out : Array[(String, String)] = []
   for r in rows {
-    for pair in label_pairs(pm_labels(r)) {
+    for pair in label_pairs(r.labels) {
       let id = pb_label_entry_id(pair.0, pair.1)
       if seen.contains(id) { continue }
       seen.set(id, true)
@@ -647,7 +615,7 @@ fn pb_label_catalog(edit : ProfileEdit, known : Array[(String, String)], created
     let d = pb_detail(edit, r)
     if !pb_labels_available(d) { continue }
     total += 1
-    let pairs = label_pairs(settings::field(settings::field(d, "profile"), "labels"))
+    let pairs = label_pairs(sfbase::str_entries_of(settings::field(d, "profile"), "labels"))
     if !pairs.is_empty() { any_label = true }
     for pair in pairs {
       let id = pb_label_entry_id(pair.0, pair.1)
@@ -738,19 +706,17 @@ fn pb_label_groups(items : Array[LabelPickItem], extra_groups : Array[String]) -
   (standalone, groups)
 }
 
-fn pb_label_diff(old : Option[codec::Json], next : Option[codec::Json]) -> String {
+fn pb_label_diff(old : ImmArray[core_bus::TypedStrEntry], next : ImmArray[core_bus::TypedStrEntry]) -> String {
   let lines : Array[String] = []
-  for pair in label_pairs(old) {
-    match settings::field(next, pair.0) {
+  let (was, now) = (label_pairs(old), label_pairs(next))
+  for pair in was {
+    match collections::arr_iter(now).find_first(fn(x) { x.0 == pair.0 }) {
       None => lines.push("− " + label_text(pair))
-      Some(v) =>
-      if v != settings::str(pair.1) {
-        lines.push(label_text(pair) + " → " + label_text((pair.0, settings::text(next, pair.0))))
-      }
+      Some(to) => if to != pair { lines.push(label_text(pair) + " → " + label_text(to)) }
     }
   }
-  for pair in label_pairs(next) {
-    if settings::field(old, pair.0) is None {
+  for pair in now {
+    if !collections::arr_iter(was).any(fn(x) { x.0 == pair.0 }) {
       lines.push("+ " + label_text(pair))
     }
   }

@@ -18,11 +18,13 @@ fn hold_delete_fence(w : World, listener : Int, base : String) -> Int {
       panic("missing S3 fence request for " + base)
     }
   }
-  debug_assert(net::poller_add(w, poll, listener, net::EV_READ), "watch the S3 listener")
+  let listening = net::poller_add(w, poll, listener, net::EV_READ)
+  debug_assert(listening, "watch the S3 listener")
   wait()
   let fd = tcp_accept_nb(w, listener)
   debug_assert(fd >= 0 && tcp_set_nonblock(w, fd, true), "accept the S3 request")
-  debug_assert(net::poller_del(w, poll, listener) && net::poller_add(w, poll, fd, net::EV_READ), "watch the request")
+  let reading = net::poller_del(w, poll, listener) && net::poller_add(w, poll, fd, net::EV_READ)
+  debug_assert(reading, "watch the request")
   let mut request = ""
   while !request.contains("\r\n\r\n") {
     wait()
@@ -90,5 +92,5 @@ fn copies_cancel_deletes(w : World, root : String) -> Unit {
   let rows = match station_store::cloud_delete_queue_list(db, ready_only=true) { Ok(v) => v; Err(e) => panic(e.message) }
   db.close()
   debug_assert(rows.length() == 2 && rows[0].ws == "one" && rows[1].ws == "two", "both deletions must remain ready after reopen")
-  for row in rows { debug_assert(row.attempts == 1 && row.last_error != "", "keep each failed attempt") }
+  for row in rows { debug_assert(row.attempts == 0 && row.last_error == "", "a stop is no failed attempt") }
 }

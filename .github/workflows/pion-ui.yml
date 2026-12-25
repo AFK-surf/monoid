@@ -133,6 +133,12 @@ jobs:
       ui_check: ${{ steps.plan.outputs.ui_check }}
       ui_smoke: ${{ steps.plan.outputs.ui_smoke }}
       ui_suites: ${{ steps.plan.outputs.ui_suites }}
+      # (only a planned push to main says these; anything but 'true' runs the tests)
+      ui_smoke_build_only: ${{ steps.plan.outputs.ui_smoke_build_only }}
+      ui_suites_build_only: ${{ steps.plan.outputs.ui_suites_build_only }}
+      # (the commit whose queue run passed client_core_test on these inputs, where main refreshes only its caches)
+      client_core_test_queue_sha: ${{ steps.plan.outputs.client_core_test_queue_sha }}
+      main_planned: ${{ steps.plan.outputs.main_planned }}
       cold_ui_pin: ${{ steps.cold-pin.outputs.cold_ui_pin }}
       py_java: ${{ steps.py-java.outputs.py_java }}
       py_plan: ${{ steps.py-plan.outputs.py_plan }}
@@ -196,6 +202,8 @@ jobs:
           validate_plan() {
             local out="$1"
             local n10 n9 n8 uniq total
+            # (main's planner may add these three, each once: a repeated one stays and fails the count below)
+            out="$(printf '%s\n' "$out" | awk '/^ui_(smoke|suites)_build_only=(true|false)$/ || (/^client_core_test_queue_sha=[0-9a-f]+$/ && length($0) == 67) { split($0, kv, "="); if (!seen[kv[1]]++) next } { print }')"
             n10="$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|rules_sched|client_core_contract|fullstack|web_build)=(true|false)' || true)"
             n9="$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|rules_sched|client_core_contract|fullstack)=(true|false)' || true)"
             n8="$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|client_core_contract|fullstack)=(true|false)' || true)"
@@ -270,6 +278,9 @@ jobs:
             # (exactly the ten outputs — or nine or eight from a legacy planner — each true or false, or all run)
             if ! validate_plan "$plan_out"; then
               plan_out="$(emit_all)"
+            elif [ -z "$shadow" ]; then
+              # (without it, "all" is every test too: pion-client-core-test takes no snapshot)
+              echo "main_planned=true" >> "$GITHUB_OUTPUT"
             fi
             printf '%s\n' "$plan_out" | tee -a "$GITHUB_OUTPUT"
             echo "Plan mode: main${shadow:+ (shadow)}: $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
@@ -427,7 +438,7 @@ jobs:
             echo "py_sharded=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Classify whether test_ci_mq_artifact and test_ci_mac_reuse need to run
+      - name: Classify whether test_ci_mq_artifact, test_ci_core_reach, test_ci_core_tests and test_ci_mac_reuse need to run
         id: py-git-mq
         run: |
           if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ] && [ "${GITHUB_EVENT_NAME:-}" != "merge_group" ]; then
@@ -445,6 +456,10 @@ jobs:
           EXACT = {
               "pion/app/scripts/ci_mq_artifact.py",
               "pion/app/scripts/test_ci_mq_artifact.py",
+              "pion/app/scripts/ci_core_reach.py",
+              "pion/app/scripts/test_ci_core_reach.py",
+              "pion/app/scripts/ci_core_tests.py",
+              "pion/app/scripts/test_ci_core_tests.py",
               "pion/app/scripts/ci_mac_reuse.py",
               "pion/app/scripts/test_ci_mac_reuse.py",
               "pion/app/scripts/ci_plan_pion_ui.py",
@@ -1187,7 +1202,7 @@ jobs:
                 (
                   set -euo pipefail
                   t="$(date +%s)"
-                  nice -n 10 python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py pion/app/scripts/test_ci_mac_reuse.py > "$rtmp/py_git_mq.log" 2>&1
+                  nice -n 10 python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py pion/app/scripts/test_ci_core_reach.py pion/app/scripts/test_ci_core_tests.py pion/app/scripts/test_ci_mac_reuse.py > "$rtmp/py_git_mq.log" 2>&1
                   echo "py_git_mq: $(( $(date +%s) - t ))s" > "$rtmp/t_py_git_mq.txt"
                 ) &
                 PID_PY=$!
@@ -2343,12 +2358,14 @@ jobs:
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       - name: Run sfpages (1/1) + graduated motion judge gates (60/120fps)
+        env:
+          BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
           bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
           T0="$(date +%s)"
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfpages \
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfpages $BUILD_ONLY \
             --shard 1/1 \
             --chunk-size 16 --jobs 4 \
             --motion-fps 60,120 \
@@ -3055,12 +3072,14 @@ jobs:
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       - name: Run sfapp_pages_test (weighted LPT, 1/1)
+        env:
+          BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
           bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
           T0="$(date +%s)"
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_pages_test \
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_pages_test $BUILD_ONLY \
             --shard 1/1 \
             --weights-file pion/app/scripts/pages-test-weights.json \
             --chunk-size 8 --jobs 4
@@ -3282,6 +3301,8 @@ jobs:
       # copy + double SHA-256 barrier; stillfail and sfstorybook run at nice -n 5 in parallel to fill idle cores
       # during sfapp's link phase without starving sfapp's critical path)
       - name: Run stillfail, sfstorybook & sfapp smoke + core UI craftsmanship suites (1/1)
+        env:
+          BUILD_ONLY: ${{ needs.plan.outputs.ui_smoke_build_only == 'true' && '--build-only' || '' }}
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
@@ -3290,6 +3311,7 @@ jobs:
           (
             set -euo pipefail
             t="$(date +%s)"
+            # (build only too: `--no-run` compiles c_sources outside the CAS, and this ends before sfapp has linked)
             nice -n 5 "$PIONC" test --release --json pion/app/packages/stillfail
             echo "stillfail: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_stillfail.txt"
           ) > "$RUNNER_TEMP/stillfail.log" 2>&1 &
@@ -3297,7 +3319,7 @@ jobs:
           (
             set -euo pipefail
             t="$(date +%s)"
-            nice -n 5 python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfstorybook \
+            nice -n 5 python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfstorybook $BUILD_ONLY \
               --shard 1/1 \
               --known-fail-file pion/app/scripts/sfstorybook_known_upstream_red.json \
               --chunk-size 16 --jobs 1
@@ -3307,21 +3329,31 @@ jobs:
           (
             set -euo pipefail
             t="$(date +%s)"
-            python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
+            python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp $BUILD_ONLY \
               --shard 1/1 \
               --weights-file pion/app/scripts/sfapp-smoke-weights.json \
               --include-name-substr "picture coming pill" \
+              --include-name-substr "whole window's film sent to a window of its own" \
+              --include-name-substr "sent to a window of its own from the whole window's viewer" \
+              --include-name-substr "whole window's picture in a window of its own has one" \
+              --include-name-substr "opening an image preview in one workspace window" \
+              --include-name-substr "a picture's window opened from a workspace's own window" \
+              --include-name-substr "changing one draft slot" \
               --include-name-substr "settings-home" \
               --include-name-substr "video's still over its picture" \
               --include-name-substr "video's ‹ and ›" \
               --include-name-substr "video stays modal" \
               --include-name-substr "every key pressed is one shape at rest, lit and held" \
+              --include-name-substr "one horizontal swipe with long momentum tail" \
+              --include-name-substr "consecutive second swipe during momentum" \
+              --include-name-substr "desk viewer: a Mac trackpad's" \
               --include-file-substr notice_jump_wbtest \
               --include-file notice_beside_test.pion \
               --include-file notice_claim_test.pion \
               --include-file notice_window_test.pion \
               --include-file window_chat_wbtest_test.pion \
               --include-file-substr menu_node_wbtest \
+              --include-file submenu_row_node_wbtest_test.pion \
               --include-file-substr daily_paths \
               --include-file-substr home_wbtest \
               --include-file-substr chat_bar_node_wbtest \
@@ -3336,6 +3368,10 @@ jobs:
               --include-file reader_layout_wbtest_test.pion \
               --include-file place_top_wbtest_test.pion \
               --include-file files_shelf_idle_wbtest_test.pion \
+              --include-file duo_wbtest_test.pion \
+              --include-file duo_side_wbtest_test.pion \
+              --include-file publish_wbtest_test.pion \
+              --include-file toast_said_wbtest_test.pion \
               --chunk-size 16 --jobs 4
             echo "sfapp_smoke: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_sfapp_smoke.txt"
           ) > "$RUNNER_TEMP/sfapp_smoke.log" 2>&1 &
@@ -3880,13 +3916,18 @@ jobs:
       - name: Mark the restored Pion CAS
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
+      # (build only, both shards would link the same two testbins: 2/2 alone does, and 1/2, with no new row, saves nothing.
+      # A prewarmed cold CAS is saved without that check, so 1/2 links then too)
       - name: Run sfapp motion judge gates (60/120fps, shard ${{ matrix.shard }})
+        if: needs.plan.result != 'success' || needs.plan.outputs.ui_suites_build_only != 'true' || matrix.shard == '2/2' || needs.pion-ui-cold-cas.result == 'success'
+        env:
+          BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
           bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
           T0="$(date +%s)"
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp $BUILD_ONLY \
             --shard "${{ matrix.shard }}" \
             --fps 60,120 --judge \
             --weights-file pion/app/scripts/ui-motion-weights.json \
@@ -4145,12 +4186,14 @@ jobs:
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       - name: Run sfapp_pages_test graduated motion judge gates (60/120fps, 1/1)
+        env:
+          BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
           bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
           T0="$(date +%s)"
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_pages_test \
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_pages_test $BUILD_ONLY \
             --shard "1/1" \
             --fps 60,120 --judge \
             --weights-file pion/app/scripts/pages-motion-weights.json \
@@ -4402,6 +4445,8 @@ jobs:
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       - name: Run sfapp_realsize layout & budget gates (1/1) + graduated motion judge (60/120fps)
+        env:
+          BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
@@ -4410,7 +4455,7 @@ jobs:
           # All sfapp_realsize tests run on every push with 0 known-red in one shared worker pool
           # beside the graduated 60/120fps motion judge gates; realsize-weights.json starts the heavy
           # real_size_test.pion sweeps at T=0 so all 4 workers stay saturated with zero cross-pass barrier.
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_realsize \
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_realsize $BUILD_ONLY \
             --shard 1/1 \
             --weights-file pion/app/scripts/realsize-weights.json \
             --chunk-size 1 --jobs 4 \
@@ -4467,7 +4512,10 @@ jobs:
       # keeping the native objects this job used within PION_CACHE_MAX_MB, so the app packages sfapp_realsize built are reused here)
       - name: Run sfreplay_flows graduated motion judge at 60 & 120 fps (2/2)
         if: github.event_name != 'schedule'
-        run: sh pion/app/scripts/ci_run_replay_motion.sh 2/2
+        env:
+          BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
+        # (nothing is saved after it: build only, there is nothing for it to do)
+        run: '[ -n "$BUILD_ONLY" ] || sh pion/app/scripts/ci_run_replay_motion.sh 2/2'
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -4924,10 +4972,12 @@ jobs:
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       - name: Run replay tests (1,2,3,4/4) with motion at 60 and 120 fps (1/2)
+        env:
+          BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
         run: |
           set -euo pipefail
           bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
-          sh pion/app/scripts/ci_run_replay_motion.sh --fused 1,2,3,4/4 1/2
+          sh pion/app/scripts/ci_run_replay_motion.sh --fused 1,2,3,4/4 1/2 $BUILD_ONLY
 
       - name: Check CAS save budget
         id: save-budget
@@ -6685,6 +6735,10 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.client_core_test == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
+    # (main takes the snapshot that this job left in the merge queue)
+    permissions:
+      actions: read
+      contents: read
     env:
       PION_CACHE_MAX_MB: "1024"
       PION_CAS_TRACE: "1"
@@ -6802,6 +6856,18 @@ jobs:
       - uses: ./.github/actions/node
         with: { allow-preinstalled: 'true' }
 
+      # The queue's snapshot of the nearest commit behind this one: what differs from it is all there is to test. Main's
+      # own cached one is minutes behind and lacks what landed since. On main, where it is of the commit that the plan
+      # names (this one, or an earlier one since which no input changed), main builds what it must save and tests nothing.
+      # In the background, beside the caches' restores: the tests never wait for it, and take it only if it is there whole.
+      - name: Start taking the merge queue's client-core reach snapshot (PR / merge_group / main push)
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          nohup setsid env -u GITHUB_ENV timeout -k 1 15 python3 -B pion/app/scripts/ci_core_reach.py take \
+            "$RUNNER_TEMP/queue-reach.json" > "$RUNNER_TEMP/queue-reach.log" 2>&1 < /dev/null &
+
       # Pure source/Node/system-cc checks (zero dependency on pionc, linker, git-cache, cas-cache or reach-cache):
       # start them right after node so they overlap toolchain, linker and cache restores (~7.9s).
       - name: Start structure gate, generators' checks and secure natives in background
@@ -6813,7 +6879,6 @@ jobs:
           nohup setsid env -u GITHUB_ENV -u GH_TOKEN -u PION_TOKEN bash -c '
             set -uo pipefail
             rtmp="$1"
-            rc=0
             (
               set -euo pipefail
               lane_end() {
@@ -6844,6 +6909,31 @@ jobs:
               node pion/client-core/scripts/gen-maint.mjs --check
               # (the bench'\''s own checks: a figure not measured fails it, never a green median of what was)
               node pion/client-core/scripts/core-perf-bench.mjs --self-test
+              native=pion/client-core/packages/core_runtime/native
+              for src in "$native"/*_test.c; do
+                name=${src##*/}
+                case "$name" in
+                  core_open_sample_test.c) flags=(-ffunction-sections "$native/core_runtime_bridge.c" -Wl,--gc-sections,--wrap=getrusage) ;;
+                  core_runtime_offcpu_test.c) flags=(-std=c11 -fsanitize=address,undefined -no-pie) ;;
+                  core_runtime_log_test.c) flags=(-std=gnu11) ;;
+                  # Each of these runs elsewhere (test file -> workflow, job or step):
+                  # core_app_calls_test.c      -> pion-ui.yml, pion-ui-check, sans() sanitizer runs
+                  # core_app_calls_open_test.c -> pion-ui.yml, pion-ui-check, sans() sanitizer runs
+                  # core_worker_slot_test.c    -> pion-ui.yml, pion-ui-check, sans() sanitizer runs
+                  # core_secure_posix_test.c   -> pion-ui.yml, pion-client-core-test, this step, below
+                  # core_secure_android_test.c -> pion-ui.yml, pion-client-core-test, this step, below
+                  # core_secure_win_test.c     -> pion-ui.yml, pion-app-host-windows-arm64, x64 native C tests
+                  # core_runtime_stdio_test.c  -> side.yml, side (core-abi), scripts/side.sh
+                  # win_collate_test.c         -> preview.yml, windows, host checks, win.sh collate
+                  core_app_calls_test.c|core_app_calls_open_test.c|core_worker_slot_test.c) continue ;;
+                  core_secure_posix_test.c|core_secure_android_test.c|core_secure_win_test.c) continue ;;
+                  core_runtime_stdio_test.c|win_collate_test.c) continue ;;
+                  *) echo "Unregistered core_runtime native test: $src" >&2; exit 1 ;;
+                esac
+                echo "Running $name"
+                cc -O2 -Wall -Wextra -Werror -Ipion/client-core/packages/core_abi/native "${flags[@]}" "$src" -lpthread -o "$rtmp/${name%.c}"
+                "$rtmp/${name%.c}"
+              done
               cc -O2 -Wall -Wextra -Werror pion/client-core/packages/core_runtime/native/core_secure_posix_test.c -lpthread -o "$rtmp/core_secure_posix_test"
               "$rtmp/core_secure_posix_test"
               # sql_native_os.c'\''s wait as a window of the app'\''s own opens, under the name Invar starts it with
@@ -6853,7 +6943,9 @@ jobs:
               cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
                 pion/client-core/packages/core_runtime/native/core_secure_android_test.c -lpthread -o "$rtmp/core_secure_android_test"
               "$rtmp/core_secure_android_test"
-            ) > "$rtmp/native.log" 2>&1 || rc=$?
+            ) > "$rtmp/native.log" 2>&1
+            # An OR list here would disable errexit throughout the subshell.
+            rc=$?
             printf "%s\n" "$rc" > "$rtmp/native-bg.status.tmp"
             mv "$rtmp/native-bg.status.tmp" "$rtmp/native-bg.status"
           ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
@@ -6928,7 +7020,6 @@ jobs:
             set -uo pipefail
             rtmp="$1"
             pionc="$2"
-            rc=0
             (
               set -euo pipefail
               lane_end() {
@@ -6947,7 +7038,9 @@ jobs:
               lane_begin fmt
               TIMEFORMAT="client-core format: %3R s"
               time "$pionc" fmt --check pion/client-core
-            ) > "$rtmp/fmt.log" 2>&1 || rc=$?
+            ) > "$rtmp/fmt.log" 2>&1
+            # An OR list here would disable errexit throughout the subshell.
+            rc=$?
             printf "%s\n" "$rc" > "$rtmp/fmt-bg.status.tmp"
             mv "$rtmp/fmt-bg.status.tmp" "$rtmp/fmt-bg.status"
           ' _ "$RUNNER_TEMP" "$PIONC" > /dev/null 2>&1 < /dev/null &
@@ -7037,6 +7130,10 @@ jobs:
 
       - name: Check and test pion/client-core
         id: test
+        env:
+          # (main without a plan, or run again, runs every test. A plan that names no commit leaves main to run what differs)
+          MAIN_PLANNED: ${{ github.run_attempt == 1 && needs.plan.outputs.main_planned }}
+          QUEUE_SHA: ${{ needs.plan.outputs.client_core_test_queue_sha }}
         run: |
           set -euo pipefail
           # (a run that fails saves its CAS only when it wrote entries newer than this mark)
@@ -7150,6 +7247,17 @@ jobs:
             TIMEFORMAT="client-core release tests: %3R s"
             reach_in="$HOME/.cache/pion-reach/client-core-linux-x64/reach.json"
             reach_out="$RUNNER_TEMP/client-core-reach.json"
+            # (queue-reach.commits: this commit and those behind it, down to the one queue-reach.json is of. Main's own
+            # snapshot is taken only where it is of a nearer one. Whether the queue's is there is asked once: it may come
+            # at any time, its commits before it)
+            queue_in="$RUNNER_TEMP/queue-reach.json"
+            queue_at=""
+            main_at="$(cat "${reach_in%/*}/commit" 2>/dev/null || true)"
+            if [ -s "$queue_in" ]; then
+              queue_at="$(tail -n 1 "$RUNNER_TEMP/queue-reach.commits" 2>/dev/null || true)"
+              { [ -s "$reach_in" ] && sed '$d' "$RUNNER_TEMP/queue-reach.commits" | grep -xF -- "${main_at:-none}" > /dev/null; } || reach_in="$queue_in"
+            fi
+            cat "$RUNNER_TEMP/queue-reach.log" 2>/dev/null || true
             test_args=(--release --jobs "$(nproc)")
             if [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then
               if [ -s "$reach_in" ]; then
@@ -7158,16 +7266,32 @@ jobs:
               else
                 echo "No client-core reach baseline restored; running full suite"
               fi
+              if [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then
+                rm -f "$reach_out"
+                test_args+=(--write-reach "$reach_out")
+              fi
             elif [ "${GITHUB_REF:-}" = refs/heads/main ] && [ "${GITHUB_EVENT_NAME:-}" = push ]; then
-              if [ -s "$reach_in" ]; then
-                echo "Using client-core reach baseline on main push: $reach_in"
-                test_args+=(--affected-from "$reach_in")
+              rm -f "$reach_out"
+              if [ "$MAIN_PLANNED" != true ]; then
+                echo "No plan for this main push, or it is run again: running full suite"
+                test_args+=(--write-reach "$reach_out")
+              elif [ -n "$queue_at" ] && [ "$queue_at" = "$QUEUE_SHA" ]; then
+                # (`--no-run`, not `--affected-from`: that compiles and links nothing of a package with no test to run,
+                # and the CAS saved here would lack what the next commits build on)
+                echo "The merge queue passed these tests: building them for the CAS, running none"
+                cp "$queue_in" "$reach_out"
+                test_args+=(--no-run)
                 : > "$RUNNER_TEMP/cas-affected-used"
               else
-                echo "No client-core reach baseline restored on main push; running full suite"
+                if [ -s "$reach_in" ]; then
+                  echo "Using client-core reach baseline on main push: $reach_in"
+                  test_args+=(--affected-from "$reach_in")
+                  : > "$RUNNER_TEMP/cas-affected-used"
+                else
+                  echo "No client-core reach baseline restored on main push; running full suite"
+                fi
+                test_args+=(--write-reach "$reach_out")
               fi
-              rm -f "$reach_out"
-              test_args+=(--write-reach "$reach_out")
             elif [ "${GITHUB_REF:-}" = refs/heads/main ] && { [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] || [ "${GITHUB_EVENT_NAME:-}" = schedule ]; }; then
               # Run full suite on dispatch/schedule so all packages refresh `testbin` mtimes before
               # `pack-ci --used-since "$JOB_START_EPOCH"` and publish a verified reach snapshot.
@@ -7179,7 +7303,7 @@ jobs:
             # Keep glibc from repeatedly shrinking and growing the heap between tests. Each cycle
             # calls brk and incurs minor page faults when the next test writes to the pages again.
             time GLIBC_TUNABLES=glibc.malloc.top_pad=2097152:glibc.malloc.trim_threshold=8388608:glibc.malloc.mmap_threshold=8388608 \
-              "$PIONC" test "${test_args[@]}" pion/client-core
+              python3 -B "$GITHUB_WORKSPACE/pion/app/scripts/ci_core_tests.py" "${test_args[@]}" pion/client-core
           ) &
           PID_CORE=$!
           RC=0
@@ -7200,6 +7324,12 @@ jobs:
           [ "$RC_NATIVE" -eq 0 ] || echo "::error::structure gate, generators' checks or secure natives failed ($RC_NATIVE)"
           [ "$RC_FMT" -eq 0 ] || echo "::error::pion/client-core fmt check failed ($RC_FMT)"
           [ "$RC" -eq 0 ] || echo "::error::pion/client-core release tests failed ($RC)"
+          # (later runs can do without this snapshot: no upload begins with the job's time nearly gone, nor of one that
+          # holds as passed a test that passed only when run again by itself)
+          if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ "$RC" -eq 0 ] && [ $((JOB_END - T2)) -ge 8 ] &&
+            [ -s "$RUNNER_TEMP/client-core-reach.json" ]; then
+            echo "keep_reach=true" >> "$GITHUB_OUTPUT"
+          fi
           [ "$RC" -eq 0 ] && [ "$RC_FMT" -eq 0 ] && [ "$RC_NATIVE" -eq 0 ]
 
       - name: Stop background native and fmt checks if skipped or failed
@@ -7274,9 +7404,20 @@ jobs:
           path: ~/.cache/pion/cas
           key: ${{ steps.save-budget.outputs.key }}
 
+      - name: Keep the client-core reach snapshot for later runs (merge_group)
+        if: github.event_name == 'merge_group' && steps.test.outcome == 'success' && steps.test.outputs.keep_reach == 'true' && github.run_attempt == 1
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: client-core-reach-${{ steps.pin.outputs.pion_sha }}
+          path: ${{ runner.temp }}/client-core-reach.json
+          retention-days: 1
+          overwrite: true
+
       - name: Check client-core reach save budget (main / workflow_dispatch / schedule)
         id: reach-budget
-        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.test.outcome == 'success'
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.test.outcome == 'success' && github.run_attempt == 1
         run: |
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -lt 4 ]; then
@@ -7290,18 +7431,12 @@ jobs:
             echo "ok=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          python3 - "$reach_out" <<'PY' || { echo "::warning title=client-core reach snapshot invalid::skipping reach cache save"; echo "ok=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          import json, sys
-          d = json.load(open(sys.argv[1]))
-          assert isinstance(d, dict), "not object"
-          assert d.get("format") == "reach-snap-v1", f"bad format: {d.get('format')!r}"
-          assert d.get("verified") is True, f"not verified: {d.get('verified')!r}"
-          pkgs = d.get("packages")
-          assert isinstance(pkgs, list) and len(pkgs) > 0, "empty packages"
-          PY
+          # (made only where no test passed by its rerun alone, here as in the queue: ci_core_tests.py)
+          python3 -B pion/app/scripts/ci_core_reach.py check "$reach_out" || { echo "::warning title=client-core reach snapshot invalid::skipping reach cache save"; echo "ok=false" >> "$GITHUB_OUTPUT"; exit 0; }
           reach_dir="$HOME/.cache/pion-reach/client-core-linux-x64"
           rm -rf "$reach_dir" && mkdir -p "$reach_dir"
           mv "$reach_out" "$reach_dir/reach.json"
+          printf '%s\n' "$GITHUB_SHA" > "$reach_dir/commit"
           echo "Reach snapshot: $(du -h "$reach_dir/reach.json" | cut -f1) to save as ${{ steps.cas-key.outputs.reach_prefix }}-${{ github.run_id }}-${{ github.run_attempt }} (${left}s left)"
           echo "ok=true" >> "$GITHUB_OUTPUT"
 

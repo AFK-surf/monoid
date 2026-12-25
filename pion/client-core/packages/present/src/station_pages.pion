@@ -253,7 +253,7 @@ pub fn connect_candidates(
   sessions : Array[base_codec::Json],
   shown : (base_codec::Json) -> base_codec::Json,
   c : PresentClock,
-) -> base_codec::Json {
+) -> core_bus::TypedConnectCandidatesView {
   let lang = c.lang
   let id = cj_string(connect, "id").unwrap_or("")
   let name_of = fn(k : String) -> String {
@@ -273,7 +273,7 @@ pub fn connect_candidates(
       of_runtime.push(s)
     }
   }
-  let out : Array[base_codec::Json] = []
+  let out : Array[core_bus::TypedConnectCandidate] = []
   for s in cp_latest_first(of_runtime) {
     let others : Array[String] = []
     for x in cj_arr(s, "boundTo") {
@@ -293,12 +293,7 @@ pub fn connect_candidates(
       description = description + " · " + i18n::tr(lang, "core-views.connect.also_used", [("names", others.join(i18n::tr(lang, "core-views.list_separator")))])
     }
     let key = cj_string(s, "key").unwrap_or("")
-    out.push(base_codec::json_obj([
-      ("key", base_codec::json_str(key)),
-      ("titleText", base_codec::json_str(cj_string(shown(s), "titleText").unwrap_or(""))),
-      ("description", base_codec::json_str(description)),
-      ("current", base_codec::json_bool(current == Some(key))),
-    ]))
+    out.push(core_bus::TypedConnectCandidate::{ key, title_text: cj_string(shown(s), "titleText").unwrap_or(""), description, current: current == Some(key) })
   }
-  base_codec::json_obj([("candidates", base_codec::json_arr(out))])
+  core_bus::TypedConnectCandidatesView::{ candidates: core_bus::Rows::of(out) }
 }

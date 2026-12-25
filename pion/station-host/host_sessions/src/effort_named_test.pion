@@ -1,0 +1,40 @@
+// A level asked with an account by the name people see: judged by that account's own levels, as the pick reads the name,
+// and never by those of an account that does not serve the chat's workspace (configure.pion, `accounts_asked`).
+
+import "base_codec"
+import "station_jobs"
+import "station_sys"
+
+test "a level is judged by the account a chat is moved to, named as people see it" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("effort-named")
+  let account = fn(id : String, name : String, more : String) -> String {
+    "{\"id\":\"" + id + "\",\"name\":\"" + name + "\",\"runtime\":\"claude\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"}," + more + "\"models\":[\"claude-opus-5-6\"]}"
+  }
+  let db = ccpp_setup(dir, "{\"profiles\":[" + account("cc-1", "Work", "") + "," + account("cc-2", "Deep", "") + "," + account("cc-3", "Elsewhere", "\"withheld\":[\"ws1\"],") + "]}")
+  let now = clock_now_ms(w)
+  for of in [("cc-1", "[\"low\",\"high\"]"), ("cc-2", "[\"low\",\"high\",\"max\"]"), ("cc-3", "[\"low\",\"high\",\"xhigh\"]")] {
+    fo_set_status(db, of.0, "{\"state\":\"ok\",\"account\":\"sub-" + of.0 + "\",\"models\":[\"claude-opus-5-6\"],\"modelEfforts\":{\"claude\":{\"claude-opus-5-6\":" + of.1 + "}},\"checkedAt\":" + now.to_string() + "}", ccpp_quota_ok(now, 0, 0))
+  }
+  let _ = db.run("UPDATE sessions SET profile='cc-1', effort='high' WHERE key='parent'", [])
+  let owner = wt_test_owner(dir)
+  let ask = fn(profile : String, effort : String) -> String {
+    let refusals : Array[OpenLocalErr] = []
+    match configure_settings_db(Some(w), db, owner, "parent", pk_json("{\"profile\":\"" + profile + "\",\"effort\":\"" + effort + "\"}"), now, refusals~) { Ok(_) => ""; Err(e) => e.message }
+  }
+  let kept = fn() -> (String, String) {
+    match db.first("SELECT profile, effort FROM sessions WHERE key='parent'", []) { Ok(Some(r)) => (text_column(r, "profile"), text_column(r, "effort")); _ => panic("no chat") }
+  }
+  // (another account here takes `max`, which is no word for this one)
+  for named in ["Work", "work", "cc-1"] {
+    let said = ask(named, "max")
+    debug_assert(said.contains("effort levels: low, high") && !said.contains("max"), named + " takes no max: " + said)
+  }
+  debug_assert(kept() == ("cc-1", "high"), "the chat runs as it did")
+  let other = ask("Elsewhere", "xhigh")
+  debug_assert(other.contains("effort levels: low, high") && !other.contains("xhigh"), "a level only another workspace's account takes: " + other)
+  debug_assert(kept() == ("cc-1", "high"), "still as it did")
+  debug_assert(ask("Deep", "max") == "" && kept() == ("cc-2", "max"), "one that takes it")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

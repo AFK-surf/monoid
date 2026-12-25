@@ -885,9 +885,11 @@ test("the release feed: `stillfail update` reads it again past a gateway's 502 a
   assert.equal((await http(s.door, "/admin-api/host")).status, 200);
   // a gateway's 502 for the station's own read: not offered this time (it is read again at the next check), nothing
   // broken by it
-  p.feed.next = [{ status: 502, body: { error: "bad gateway" } }];
-  p.feed.last = { status: 200, body: feedOf(9500) };
+  // (each read of it until then: the station has a second reader, which keeps the feed's version for its own use, and
+  // reads it once at its start whenever that comes)
+  p.feed.last = { status: 502, body: { error: "bad gateway" } };
   assert.equal((await check()).latest, undefined);
+  p.feed.last = { status: 200, body: feedOf(9500) };
   const verified = await check();
   assert.deepEqual([verified.version, verified.latest, verified.newer], ["0.1.9400", "0.1.9500", true], JSON.stringify(verified));
   assert.equal(s.alive(), true);

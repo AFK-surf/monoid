@@ -67,6 +67,9 @@ fn rig_station_node(v : view::View, core : settings::Core, here : () -> settings
     if settings::flag(rig(), "vouched") && (settings::field(rig(), "software") is Some(codec::Json::Object(_)) || settings::flag(rig(), "reached")) {
       keys.push("software")
     }
+    if settings::flag(rig(), "vouched") && settings::field(rig(), "network") is Some(codec::Json::Object(_)) {
+      keys.push("network")
+    }
     keys.push("more")
     keys
   }, fn(b, key) {
@@ -83,6 +86,7 @@ fn rig_station_node(v : view::View, core : settings::Core, here : () -> settings
       "devices" => settings::station_devices_node(b, core, here, id, true, fn() { false })
       "workspaces" => station_workspaces_node(b, core, address, station_name=fn() { settings::text(rig(), "name") })
       "software" => rig_software_node(b, core, here, rig, id, tips)
+      "network" => rig_network_node(b, core, here, rig, id)
       _ => rig_more_node(b, core, here, rig, id)
     }
   })
@@ -149,7 +153,7 @@ fn rig_mode_node(b : view::View, core : settings::Core, here : () -> settings::H
 /// 核对安全码 (FB-45): the library's panel opened `from` the row pressed (a form: a sheet on 小屏, a dialog on 中屏 and
 /// 大屏), saying where the code is read on that machine (本机 Station there, or the command, copied from here: its
 /// code is never shown from what came over the network), the code's field, 取消 and 确认; 确认 or Enter with words in
-/// it sends them to its person's check (`rig.vouch`): open while it is checked (确认 turning, the field and 取消 still),
+/// it sends them to its person's check (`rig.vouch`): open while it is checked (确认 turning, the field still, 关闭 to leave it),
 /// closed as it holds; refused, said, and the code left to be put right and sent again.
 fn open_rig_vouch(core : settings::Core, workspace : String, id : String, from~ : sf::Anchor) -> Unit {
   let field = ui::Field::new()
@@ -159,7 +163,10 @@ fn open_rig_vouch(core : settings::Core, workspace : String, id : String, from~ 
   let left = signals::signal(false)
   let vouch = fn(close : () -> Unit) { rig_vouch_send(core, workspace, id, field.commit_composing(), busy, left, close) }
   sf::panel_nodes(sf::t("web-pages.rigs.vouch.title"), fn(v, close) { rig_vouch_body(v, field, fn() { vouch(close) }, fn() { busy.get() }) }, from=from, form=true, description=sf::t("web-pages.rigs.vouch.panelNote"), gone=fn() { left.set(true) }, foot=fn(v, close) {
-    sf::button_node(v, fn() { sf::t("common.cancel") }, fn() { close() }, tone=.Ghost, disabled=fn() { busy.get() }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+    settings::dialog_leave_node(v, fn() {
+      left.set(true)
+      close()
+    }, fn() { busy.get() }, loc="src/sfpages/station_rig.pion@stillfail")
     sf::button_node(v, fn() { sf::t("web-pages.rigs.vouch.confirm") }, fn() { vouch(close) }, tone=.Primary, busy=fn() { busy.get() }, disabled=fn() { code() == "" }, loc="src/sfpages/station_rig.pion@stillfail")
     |> ignore
   })
@@ -311,6 +318,7 @@ fn rig_software_node(b : view::View, core : settings::Core, here : () -> setting
     }
   }
   let has_sw = fn() { sw() is Some(_) }
+  let sw_said = signals::computed(fn(_) { collections::opt_map(sw(), sfbase::software_version_from_json) }, same=sfbase::opt_software_same, loc="src/sfpages/station_rig.pion@stillfail")
   let on_rig = fn() { [("rig", id)] }
   let updating = fn() { settings::is_doing(core, ["rig.update"], on_rig()) }
   let toggling_auto = fn() { settings::is_doing(core, ["rig.setAutoUpdate"], on_rig()) }
@@ -352,7 +360,7 @@ fn rig_software_node(b : view::View, core : settings::Core, here : () -> setting
               }, loc="src/sfpages/station_rig.pion@stillfail")
             }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
           }, fn(u) {
-            u.pick(fn() { (software_end(sw()), mine() && reached() && settings::flag(sw(), "updatable")) }, fn(e, state) {
+            u.pick(fn() { (software_end(sw_said.get()), mine() && reached() && settings::flag(sw(), "updatable")) }, fn(e, state) {
               let (end, can_act) = state
               sf::style_node(e, fn() { sw_end_line() }, loc="src/sfpages/station_rig.pion@stillfail")
               match end {
@@ -388,8 +396,8 @@ fn rig_software_node(b : view::View, core : settings::Core, here : () -> setting
                 _ => ()
               }
             }, loc="src/sfpages/station_rig.pion@stillfail")
-            u.show(fn() { software_said(sw()) != "" }, fn(w) {
-              sf::words_node(w, fn() { software_said(sw()) }, fn() { sw_note }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+            u.show(fn() { software_said(sw_said.get()) != "" }, fn(w) {
+              sf::words_node(w, fn() { software_said(sw_said.get()) }, fn() { sw_note }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
             }, loc="src/sfpages/station_rig.pion@stillfail")
             u.show(fn() { settings::text(sw(), "note") != "" }, fn(w) {
               sf::words_node(w, fn() { settings::text(sw(), "note") }, fn() { sw_note }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
@@ -400,8 +408,8 @@ fn rig_software_node(b : view::View, core : settings::Core, here : () -> setting
             u.show(fn() { settings::text(sw(), "overrideNote") != "" }, fn(w) {
               sf::words_node(w, fn() { settings::text(sw(), "overrideNote") }, fn() { sw_note }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
             }, loc="src/sfpages/station_rig.pion@stillfail")
-            u.show(fn() { software_override_auto_note(sw()) != "" }, fn(w) {
-              sf::words_node(w, fn() { software_override_auto_note(sw()) }, fn() { sw_note }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
+            u.show(fn() { software_override_auto_note(sw_said.get()) != "" }, fn(w) {
+              sf::words_node(w, fn() { software_override_auto_note(sw_said.get()) }, fn() { sw_note }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
             }, loc="src/sfpages/station_rig.pion@stillfail")
             u.show(fn() { settings::text(sw(), "state") == "failed" && settings::text(sw(), "message") != "" }, fn(w) {
               sf::words_node(w, fn() { settings::text(sw(), "message") }, fn() { sw_note }, loc="src/sfpages/station_rig.pion@stillfail") |> ignore
@@ -443,6 +451,38 @@ fn rig_software_node(b : view::View, core : settings::Core, here : () -> setting
       g.show(fn() { !has_sw() && reached() }, fn(r) {
         said_row_node(r, fn() { sf::t("web-pages.rigs.softwareOld") })
       }, loc="src/sfpages/station_rig.pion@stillfail")
+    }, loc="src/sfpages/station_rig.pion@stillfail")
+  }, loc="src/sfpages/station_rig.pion@stillfail")
+}
+
+///|
+/// The rig's advanced network settings (Mainline DHT relay discovery toggle, owner-signed via `rig.setDht`).
+fn rig_network_node(b : view::View, core : settings::Core, here : () -> settings::Here, rig : () -> Option[codec::Json], id : String) -> Unit {
+  let ws = fn() { here().workspace }
+  let mine = fn() { settings::flag(rig(), "mine") }
+  let vouched = fn() { settings::flag(rig(), "vouched") }
+  let reached = fn() { settings::flag(rig(), "reached") }
+  let net = fn() {
+    match settings::field(rig(), "network") {
+      Some(codec::Json::Object(m)) => Some(codec::Json::Object(m))
+      _ => Option::None
+    }
+  }
+  let dht_env_off = fn() { settings::flag(net(), "dhtEnvOff") }
+  let busy = fn() { settings::is_doing(core, ["rig.setDht"], [("rig", id)]) }
+  sf::section_node(b, fn() { sf::t("web-pages.stations.network.advanced") }, fn(s) {
+    sf::group_node(s, fn(g) {
+      sf::switch_row_node(g, fn() { sf::t("web-pages.stations.network.dht") }, fn() { settings::flag(net(), "dht") }, fn(to) {
+        settings::act(core, sf::t("web-pages.stations.network.dhtWhat"), "rig.setDht", settings::obj([("workspace", settings::str(signals::untracked(ws))), ("rig", settings::str(id)), ("dht", if to { codec::Json::True } else { codec::Json::False })]), done=sf::t("web-pages.stations.network.dhtSaved"))
+      }, note=fn() {
+        if dht_env_off() {
+          sf::t("web-pages.stations.network.dhtNoteEnvOff")
+        } else if settings::field(net(), "dhtDefault") is Some(codec::Json::False) {
+          sf::t("web-pages.stations.network.dhtNoteSingle")
+        } else {
+          sf::t("web-pages.stations.network.dhtNote")
+        }
+      }, disabled=fn() { !mine() || !vouched() || !reached() || dht_env_off() || busy() }, busy=busy, loc="src/sfpages/station_rig.pion@stillfail")
     }, loc="src/sfpages/station_rig.pion@stillfail")
   }, loc="src/sfpages/station_rig.pion@stillfail")
 }

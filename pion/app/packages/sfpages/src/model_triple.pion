@@ -33,6 +33,10 @@ import "view"
 struct Triple {
   mut open : String
   open_gens : Map[String, Int]
+  // (picks confirmed that were not taken: the next panel opened of each begins from what was picked, not over)
+  unsaved : Map[String, Bool]
+  // (a chat on its way to another station: nothing is picked for it here meanwhile)
+  going : Map[String, Bool]
   mut shown : Int
   mut accounts_asked : Bool
   mut borrow_asking : String
@@ -56,6 +60,8 @@ struct TriplePanel {
   mut serial : Int
   mut closing_for_borrow : Bool
   mut committed : Bool
+  // (picked in it while a pick confirmed before is on its way)
+  edited : signals::Signal[Bool]
   mut edit_seq : Int
   mut edit_inflight : Int
   mut save_inflight : Bool
@@ -106,9 +112,18 @@ fn TriplePanel::pick_now(self : TriplePanel, src : sfbase::Source, station : Str
 }
 
 ///|
+/// What was picked by an account gone, or of a workspace another's now, let go of: its answers are not told (`act`).
+fn triple_account_left() -> Unit {
+  triple.unsaved.clear()
+  triple.going.clear()
+}
+
+///|
 fn triple_reset() -> Unit {
   triple.open = ""
   triple.open_gens.clear()
+  triple.unsaved.clear()
+  triple.going.clear()
   triple.shown = 0
   triple.accounts_asked = false
   triple.borrow_asking = ""
@@ -272,15 +287,13 @@ pub fn triple_pick_held(src : sfbase::Source, station : String, of : String) -> 
 /// Whether model_triple_node shows pick `v`'s allowance itself (its account's profile's chips, beside the model it
 /// runs): what says the same allowance beside it leaves it out (sfdesk's history head).
 pub fn pick_shows_quota(v : Option[codec::Json]) -> Bool {
-  let account = settings::field(v, "account")
-  let profile = settings::field(account, "profile")
-  pick_offers(v) && profile is Some(codec::Json::Object(_)) && sfbase::has_quota(settings::field(profile, "quota"))
+  pick_offers(v) && sfbase::has_quota(sfbase::profile_quota_of(settings::field(settings::field(settings::field(v, "account"), "profile"), "quota")))
 }
 
 ///|
 /// Whether a window `w` of an allowance runs low (amber or red).
-fn window_low(w : Option[codec::Json]) -> Bool {
-  let level = sf::chip_str(w, "level")
+fn window_low(w : Option[core_bus::TypedPickQuotaWindow]) -> Bool {
+  let level = sfbase::quota_level(w)
   level == "amber" || level == "red"
 }
 
@@ -319,10 +332,24 @@ fn pick_save_key(station : String, of : String) -> String {
   "pick.save" + "/" + station + "/" + of
 }
 
+/// Whether nothing can be picked in control `of`: its chat is on its way to another station, or a connect of the Hub
+/// is being written, which takes one write of a revision. Any other pick on its way holds nobody: another is picked over
+/// it, and the core asks the newest after it.
+fn pick_held(station : String, of : String) -> Bool {
+  sfbase::doing(pick_save_key(station, of)) && (triple.going.contains(triple_pick_key(station, of)) || station.ends_with("/hub"))
+}
+
+/// What a panel picked let go of unconfirmed: what is on its way shown again, else what runs.
+fn pick_back(src : sfbase::Source, station : String, of : String) -> Unit {
+  let p = pick_params(station, of)
+  if signals::untracked(fn() { sfbase::doing(pick_save_key(station, of)) }) { p.set("asked", codec::Json::True) } else { p.set("open", codec::Json::False) }
+  (src.call)("pick.set", codec::Json::Object(p), sfbase::answer_unread)
+}
+
 /// Opening, closing and filtering never change the selection.
 fn pick_view(src : sfbase::Source, station : String, of : String, contents : TriplePanel, field : String, enabled : Bool, on_ok? : () -> Unit, on_err? : () -> Unit) -> Unit {
   let on_err = on_err.unwrap_or(fn() {})
-  if field != "open" && (pick_move_refused(src, station, of, contents.chat) || (!(contents.instant_now)() && sfbase::doing(pick_save_key(station, of)))) {
+  if field != "open" && (pick_move_refused(src, station, of, contents.chat) || (!(contents.instant_now)() && pick_held(station, of))) {
     on_err()
     return
   }
@@ -367,7 +394,7 @@ fn flush_instant_save(src : sfbase::Source, station : String, of : String, conte
       flush_instant_save(src, station, of, contents)
     }
   }
-  sfbase::act(src, sf::t("common.save"), pick_save_key(station, of), "pick.save", codec::Json::Object(pick_params(station, of)), done="", ok=fn(result) {
+  sfbase::act(src, sf::t("common.save"), pick_save_key(station, of), "pick.save", codec::Json::Object(pick_params(station, of)), done="", of_station=station, ok=fn(result) {
     if !triple_panel_current(station, of, contents) { return }
     if settings::field(Some(result), "saved") != Some(codec::Json::False) { contents.saved_once = true }
     let notice = settings::text(Some(result), "notice")
@@ -381,8 +408,9 @@ fn pick_draft(src : sfbase::Source, station : String, of : String, contents : Tr
   let on_ok = match on_ok { Some(x) => x, None => fn() { } }
   let on_err = match on_err { Some(x) => x, None => fn() { } }
   let edit = (contents.instant_now)()
-  if !edit && sfbase::doing(pick_save_key(station, of)) { return }
+  if !edit && pick_held(station, of) { return }
   if pick_move_refused(src, station, of, contents.chat) { on_err(); return }
+  if sfbase::doing(pick_save_key(station, of)) { contents.edited.set(true) }
 
   let p = pick_params(station, of)
   { let it = collections::ordered_map_iter_lazy(patch); while true { match (it.next)() { Some((k, v)) => {
@@ -434,21 +462,55 @@ fn can_confirm(v : Option[codec::Json], allow_unchanged : Bool = false) -> Bool 
 }
 
 fn confirm_pick(src : sfbase::Source, station : String, of : String, contents : TriplePanel, saved : String, close : () -> Unit, allow_unchanged : Bool = false) -> Unit {
-  let key = pick_save_key(station, of)
-  if (contents.instant_now)() || contents.committed || sfbase::doing(key) || pick_move_refused(src, station, of, contents.chat) { return }
-  if !can_confirm(contents.pick_now(src, station, of), allow_unchanged=allow_unchanged) { return }
-  sfbase::act(src, sf::t("web-main.model.confirm"), key, "pick.save", codec::Json::Object(pick_params(station, of)), ok=fn(result) {
+  if (contents.instant_now)() || !pick_can_ask(src, station, of, contents) { return }
+  // (back to what runs now, it is asked all the same where another is on its way)
+  if !can_confirm(contents.pick_now(src, station, of), allow_unchanged=allow_unchanged || sfbase::doing(pick_save_key(station, of))) { return }
+  pick_ask(src, station, of, contents, sf::t("web-main.model.change"), "pick.save", pick_params(station, of), fn(result) {
     let notice = settings::text(Some(result), "notice")
     if notice != "" {
       sfbase::toast_later(notice)
     } else if saved != "" && settings::flag(Some(result), "saved") {
       sfbase::toast_later(saved)
     }
-    pick_committed(station, of, contents, close)
+  })
+  pick_committed(station, of, contents, close)
+}
+
+/// Whether what is picked in `contents` can be asked: not twice, nor again what is on its way as it was picked.
+fn pick_can_ask(src : sfbase::Source, station : String, of : String, contents : TriplePanel) -> Bool {
+  !contents.committed && !pick_held(station, of) && (!sfbase::doing(pick_save_key(station, of)) || contents.edited.untracked()) && !pick_move_refused(src, station, of, contents.chat)
+}
+
+/// What is confirmed in `contents` asked of the core, which sends one at a time and the newest alone of those waiting.
+/// What is said of an answer is said of the last; a refusal is always told (`act`).
+fn pick_ask(src : sfbase::Source, station : String, of : String, contents : TriplePanel, what : String, call : String, params : collections::OrderedMap[String, codec::Json], said : (codec::Json) -> Unit, goes : Bool = false) -> Unit {
+  let me = triple_pick_key(station, of)
+  let key = pick_save_key(station, of)
+  if goes { triple.going.set(me, true) }
+  sfbase::act(src, what, key, call, codec::Json::Object(params), of_station=station, ok=fn(result) {
+    if goes { triple.going.remove(me) }
+    if !signals::untracked(fn() { sfbase::doing(key) }) { said(result) }
+  }, failed=fn() {
+    if goes { triple.going.remove(me) }
+    if !signals::untracked(fn() { sfbase::doing(key) }) { pick_untaken(station, of, contents) }
   })
 }
 
-/// The panel closed as what was picked in it is kept.
+/// The pick confirmed in `contents` was not taken: kept for the next panel opened of it, but where one opened meanwhile
+/// shows it already.
+fn pick_untaken(station : String, of : String, contents : TriplePanel) -> Unit {
+  let me = triple_pick_key(station, of)
+  if triple.open != me || triple_panel_current(station, of, contents) { triple.unsaved.set(me, true) }
+}
+
+/// Whether a pick confirmed is on its way: a panel opened of it meanwhile (an agent's card's, the menu's) shows what was
+/// picked, and neither its opening nor its closing starts over what a refusal is to give back.
+fn pick_on_its_way(station : String, of : String, contents : TriplePanel) -> Bool {
+  !(contents.instant_now)() && sfbase::doing(pick_save_key(station, of))
+}
+
+/// The panel closed as what was picked in it is asked: its control says it is on its way, a station slow to answer
+/// holding nobody in the panel, and one refused is told in words, what was picked kept for the next time it opens.
 fn pick_committed(station : String, of : String, contents : TriplePanel, close : () -> Unit) -> Unit {
   contents.committed = true
   if triple.open == triple_pick_key(station, of) && triple_panel_current(station, of, contents) { triple.open = "" }
@@ -459,12 +521,11 @@ fn pick_committed(station : String, of : String, contents : TriplePanel, close :
 /// The model of another station had by going there: a new chat begins there, a chat goes on there light, as its menu's
 /// 迁移 takes it (chat_move.pion). The panel said what stays, so nothing is asked first; the core says where it runs now.
 fn go_there(src : sfbase::Source, station : String, of : String, contents : TriplePanel, borrow : Option[codec::Json], close : () -> Unit) -> Unit {
-  let key = pick_save_key(station, of)
-  if contents.committed || sfbase::doing(key) { return }
-  sfbase::act(src, settings::text(borrow, "action"), key, "pick.borrow", codec::Json::Object(pick_way(station, of, borrow)), ok=fn(result) {
-    pick_gone_said(Some(result))
-    pick_committed(station, of, contents, close)
-  })
+  if !pick_can_ask(src, station, of, contents) { return }
+  pick_ask(src, station, of, contents, sf::t("web-main.model.change"), "pick.borrow", pick_way(station, of, borrow), fn(result) {
+    pick_gone_said(Some(result)) |> ignore
+  }, goes=settings::text(borrow, "route") == "move")
+  pick_committed(station, of, contents, close)
 }
 
 /// `pick.borrow`'s params with the way to the model `borrow` shows: the core refuses where it is another by the press, so
@@ -582,6 +643,7 @@ pub fn open_triple_panel(src : sfbase::Source, station : String, of : String, fr
     serial: 0,
     closing_for_borrow: false,
     committed: false,
+    edited: signals::signal(false, same=fn(a, b) { a == b }),
     edit_seq: 0,
     edit_inflight: 0,
     save_inflight: false,
@@ -611,13 +673,21 @@ pub fn open_triple_panel(src : sfbase::Source, station : String, of : String, fr
     pressed: signals::signal(("", "")),
     on_commit: on_commit,
   }
-  pick_view(src, station, of, contents, "open", true)
+  if triple.unsaved.contains(me) {
+    triple.unsaved.remove(me)
+  } else if !signals::untracked(fn() { pick_on_its_way(station, of, contents) }) {
+    pick_view(src, station, of, contents, "open", true)
+  }
   sf::panel_nodes(sf::t("android-chat.new.model"), fn(b, close) { triple_panel_node(b, src, station, of, contents, saved, close) }, from=from, w=dmath::inf(), fits=true, hugs=true, foot_visible=fn() { triple_foot_visible(src, station, of, contents) }, foot=fn(f, close) { triple_foot_node(f, src, station, of, contents, close, saved=saved) }, heads_itself=true, opener?=opener, gone=fn() {
     if triple.open == me && triple_panel_current(station, of, contents) { triple.open = "" }
     if triple_panel_current(station, of, contents) && !contents.closing_for_borrow && !contents.committed {
-      contents.close_after_save = true
-      flush_instant_save(src, station, of, contents)
-      if contents.saved_once { (contents.on_commit)() }
+      if !signals::untracked(fn() { pick_on_its_way(station, of, contents) }) {
+        contents.close_after_save = true
+        flush_instant_save(src, station, of, contents)
+        if contents.saved_once { (contents.on_commit)() }
+      } else if contents.edited.untracked() {
+        pick_back(src, station, of)
+      }
     }
     gone()
   }, focus=false, fade_out_together=true, ruled=true, steps=true, solid_panel=true, side=if up { view::Side::Top } else { side })
@@ -735,7 +805,7 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
       Option::None => ()
     }
     // (`bound`: what it runs is another's to say, a preset's: shown, not opened, no chevron)
-    let can = fn() { offers() && !sfbase::doing(dkey) && !bound() }
+    let can = fn() { offers() && !pick_held(station, of) && !bound() }
     // (drawn of its face: its panel's pick asked as the hand comes to it, ahead of the press it opens at: a pointer come
     // to rest over it, a finger or a pointer gone down on it; let go as it leaves, where nothing else holds it)
     if face is Some(_) && !src.read_only && !b.in_bones() {
@@ -913,16 +983,8 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
     // pointed at: a window running low (amber, red) kept past every other part, left out whole only before the model's
     // name is cut; the others as the account's. What needs seeing to beside the control says it here alone,
     // pick_shows_quota)
-    let windows = fn() {
-      if full() && account() is Some(codec::Json::Object(_)) && marked() && sfbase::has_quota(settings::field(profile(), "quota")) {
-        match sf::chip_field(settings::field(profile(), "quota"), "windows") {
-          Some(codec::Json::Array(ws)) => ws
-          _ => []
-        }
-      } else {
-        []
-      }
-    }
+    let quota = signals::computed(fn(_) { sfbase::profile_quota_of(settings::field(profile(), "quota")) }, loc="src/sfpages/model_triple.pion@stillfail")
+    let windows = fn() { if full() && sfbase::has_quota(quota.get()) { sfbase::quota_windows(quota.get()) } else { [] } }
     r.each(fn() { collections::arr_makei(windows().length(), fn(i) { i }) }, fn(i) { i }, fn(x, i) {
       let k = i.untracked()
       let w = fn() { collections::arr_get(windows(), k) }
@@ -3320,17 +3382,19 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
     }, loc="src/sfpages/model_triple.pion@stillfail")
     |> ignore }
     // where the model picked is another station's, borrowing it (asked first) or going there (not)
+    let dkey = pick_save_key(station, of)
+    // (another picked over one on its way: confirmed as ever)
+    let over = fn() { contents.edited.get() && sfbase::doing(dkey) }
     let action = signals::computed(fn(_) {
       let pick = v()
       let borrow = settings::field(pick, "borrow")
       if borrow is Some(codec::Json::Object(_)) {
         (true, settings::text(borrow, "action"), settings::flag(borrow, "allowed"))
       } else {
-        (false, sf::t("web-main.model.confirm"), can_confirm(pick))
+        (false, sf::t("web-main.model.confirm"), can_confirm(pick, allow_unchanged=over()))
       }
     }, same=fn(a, b) { a == b }, loc="src/sfpages/model_triple.pion@stillfail")
     let is_borrow = fn() { action.get().0 }
-    let dkey = pick_save_key(station, of)
     let unchanged = fn() { !is_borrow() && ((contents.instant)() || (!settings::flag(v(), "changed") && !can_confirm(v()) && !sfbase::doing(dkey))) }
     o.show(at_once=true, contents=true, fn() { sheet || is_borrow() || !(contents.instant)() }, fn(slot) {
       let main = fn(slot : view::View) { let button = sf::button_node(slot, fn() { action.get().1 }, fn() {
@@ -3361,7 +3425,7 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
             }
           })
         }
-      }, tone=.Primary, across=sheet, busy=fn() { sfbase::doing(dkey) }, disabled=fn() { !action.get().2 }, default_on=fn() { !is_borrow() && action.get().2 && contents.field.text().trim() == "" }, loc="src/sfpages/model_triple.pion@stillfail")
+      }, tone=.Primary, across=sheet, busy=fn() { sfbase::doing(dkey) && !contents.edited.get() }, disabled=fn() { !action.get().2 }, default_on=fn() { !is_borrow() && action.get().2 && contents.field.text().trim() == "" }, loc="src/sfpages/model_triple.pion@stillfail")
       button.shrink(.Is(0.0), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
       if sheet { button.min_height(.Is(Some(44.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore }
       button |> sf::comma_concentric_node(loc="src/sfpages/model_triple.pion@stillfail") }
@@ -4312,9 +4376,7 @@ fn borrow_ask(src : sfbase::Source, station : String, of : String, borrow : Opti
     if !ended.v {
       ended.v = true
       if !borrowed.v {
-        let p = pick_params(station, of)
-        p.set("open", codec::Json::False)
-        (src.call)("pick.set", codec::Json::Object(p), fn(_) {})
+        pick_back(src, station, of)
       }
       gone()
     }

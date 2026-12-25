@@ -174,7 +174,7 @@ fn MoveHandle::move_chat_group_with(
   }
   let keys = together_keys(data, item_id)
   for k in keys { movable(data, home, ws, k)? }
-  match host_upkeep::history_asked(self.sizes, data + "/stillfail.db", home, ws, keys, item_id, history_most, ask_history, history, lang, fresh=true) {
+  match host_upkeep::history_asked(self.sizes, data + "/stillfail.db", home, ws, keys, item_id, history_most, ask_history, history, lang, fresh=true, cancelled=self.told_stop()) {
     Some(msg) => return Err(msg)
     None => ()
   }
@@ -564,6 +564,7 @@ fn MoveHandle::build_scheduled_move_modules(
       },
       fn(it : station_replica::MoveItem, src : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
         back_peer_step("chats", it.id, src)?
+        chat_back_shown(data, lang, plane, ws, src, it.id)?
         let _ = moved_state.remove("chats " + it.id)
         let done_back : Array[base_codec::Json] = []
         self.finish_chat_back_with(

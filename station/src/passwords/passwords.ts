@@ -12,7 +12,7 @@ import type { PartCards } from "../sessions/system-cards.ts";
 import { starterOf } from "../sessions/starter.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
 import type { CardOutcomeSaver } from "../store/card-outbox.ts";
-import type { SessionThread } from "../store/store.ts";
+import { isSessionLiveHere, type SessionThread } from "../store/store.ts";
 import { Proxy, placeholder } from "../secret-run/proxy.ts";
 import { ACCOUNT_VAR, SECRET_VAR, runWithGrant } from "../secret-run/run.ts";
 import {
@@ -169,10 +169,7 @@ export class Passwords {
     deps.db.exec(SCHEMA);
     deps.hub.store.notePasswordRequestsTable?.();
     this.#keeper = new PasswordKeeper(() => Math.floor(deps.now() / 1000), {
-      ended: (session) => {
-        const s = deps.hub.store.getSession(session);
-        return s === null || s.archivedAt !== null && s.archivedAt !== undefined;
-      },
+      ended: (session) => !isSessionLiveHere(deps.hub.store, session),
     });
     if (deps.proxy !== undefined) {
       this.proxy = deps.proxy;
@@ -185,10 +182,7 @@ export class Passwords {
       if (!change.key) return;
       const ended =
         change.type === "sessionRemoved" ||
-        (change.type === "session" && (() => {
-          const s = deps.hub.store.getSession(change.key!);
-          return s === null || (s.archivedAt !== null && s.archivedAt !== undefined);
-        })());
+        ((change.type === "session" || change.type === "moved") && !isSessionLiveHere(deps.hub.store, change.key));
       if (!ended) return;
       this.#keeper.archive(change.key);
       const nowSec = Math.floor(this.#d.now() / 1000);
@@ -654,8 +648,7 @@ export class Passwords {
       .prepare("SELECT status, session FROM password_requests WHERE id = ?")
       .get(id) as { status: string; session: string } | undefined;
     if (row === undefined || row.status !== "pending") return false;
-    const s = this.#d.hub.store.getSession(row.session);
-    return s !== null && (s.archivedAt === null || s.archivedAt === undefined);
+    return isSessionLiveHere(this.#d.hub.store, row.session);
   }
 
   #isDbGrantActive(id: string, session: string): boolean {
@@ -665,8 +658,7 @@ export class Passwords {
     if (row === undefined) return false;
     if (row.session !== session || row.status !== "granted") return false;
     if (row.revoked_at !== null && row.revoked_at !== undefined) return false;
-    const s = this.#d.hub.store.getSession(session);
-    return s !== null && (s.archivedAt === null || s.archivedAt === undefined);
+    return isSessionLiveHere(this.#d.hub.store, session);
   }
 
   #closeCard(

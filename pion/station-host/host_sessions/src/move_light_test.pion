@@ -135,13 +135,207 @@ test "POST /move goes light only where files says so, and refuses what a light m
   let lang = host_upkeep::config_lang(w, dir)
   let h = MoveHandle::new_inert(dir)
   let plane = host_mesh::PlaneInbox::new()
-  let ask = fn(back : Bool, more : String) -> host_http::Reply {
-    h.begin(w, dir, lang, plane, "ws-1", back, "{\"to\":\"st-b\",\"from\":\"st-b\",\"module\":\"chats\",\"item\":\"s-1\"," + more + "}", "u-1")
+  scope(w, fn(s : Scope) -> Unit {
+    mco_spawn_plane(s, plane)
+    let ask = fn(back : Bool, more : String) -> host_http::Reply {
+      h.begin(w, dir, lang, plane, "ws-1", back, "{\"to\":\"st-b\",\"from\":\"st-b\",\"module\":\"chats\",\"item\":\"s-1\"," + more + "}", "u-1")
+    }
+    for bad in ["\"files\":\"fast\"", "\"files\":\"without\",\"withNeeds\":true", "\"files\":\"without\",\"all\":true", "\"files\":\"without\",\"history\":\"with\""] {
+      let r = ask(false, bad)
+      debug_assert(r.status == 400 && r.body.contains("files"), bad + ": " + r.body)
+    }
+    debug_assert(ask(true, "\"files\":\"without\"").status == 400, "a move back is never light")
+    plane.input.close()
+  })
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "light-vs-full move mutual exclusion in both orders and non-live hold refusal" (w : World) {
+  station_sys::set_world(w)
+  let dir = rc_test_dir("light-full-order")
+  let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  let ws_dir = dir + "/ws-room"
+  debug_assert(station_sys::mkdir_p(ws_dir), "ws dir")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:m1','chat','all','claude','p1',?1,'t1',1,1,'ws-1')", [base_codec::json_str(ws_dir)]).is_ok(), "seed session")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'chat','CHAT','1',1,'chat:m1')", []).is_ok(), "seed thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'chat:m1','chat',1)", []).is_ok(), "seed thread_session")
+  let owner = wt_test_owner(dir)
+  let jobs = station_jobs::JobManager::new(
+    dir,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "http://127.0.0.1:0/jobs/notify",
+    fn(_ : String, _ : String) -> Unit {},
+    fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+
+  // Order 1: light/zero-file handoff starts first -> full move hold_for_move is refused (Busy).
+  owner.failover.handoff_in_flight.set("chat:m1", 11L)
+  debug_assert(hold_for_move(db, jobs, owner, "chat:m1") is MoveHoldResult::Busy, "hold_for_move must refuse while handoff_in_flight")
+  let _ = owner.failover.handoff_in_flight.remove("chat:m1")
+
+  // Order 2: full move acquires hold_for_move first -> zero-file handoff (move_turn=false) is refused, while move_turn=true is permitted.
+  debug_assert(hold_for_move(db, jobs, owner, "chat:m1") is MoveHoldResult::Held, "full move acquires hold")
+  debug_assert(handoff_check_native_chat_eligibility(db, owner, dir, "chat:m1", "ws-1", allow_pinned_manual=true, move_turn=false).is_err(), "concurrent handoff refused while full move holds room")
+  debug_assert(handoff_check_native_chat_eligibility(db, owner, dir, "chat:m1", "ws-1", allow_pinned_manual=true, move_turn=true).is_ok(), "own light move turn permitted while holding room")
+  owner.rooms.end("chat:m1")
+
+  // Once committed in handed_over or marked handed:/coming:/retired:, hold_for_move refuses with Missing.
+  debug_assert(db.run("INSERT INTO handed_over(session,station,ws,at) VALUES('chat:m1','st-b','ws-1',2)", []).is_ok(), "seed handed_over")
+  debug_assert(hold_for_move(db, jobs, owner, "chat:m1") is MoveHoldResult::Missing, "hold_for_move refuses chat already in handed_over")
+  debug_assert(db.run("DELETE FROM handed_over WHERE session='chat:m1'", []).is_ok(), "clear handed_over")
+  for inactive in ["handed:ws-1", "coming:ws-1", "retired:ws-1"] {
+    debug_assert(db.run("UPDATE sessions SET ws=?1 WHERE key='chat:m1'", [base_codec::json_str(inactive)]).is_ok(), "set inactive ws")
+    debug_assert(hold_for_move(db, jobs, owner, "chat:m1") is MoveHoldResult::Missing, "hold_for_move refuses inactive ws " + inactive)
   }
-  for bad in ["\"files\":\"fast\"", "\"files\":\"without\",\"withNeeds\":true", "\"files\":\"without\",\"all\":true", "\"files\":\"without\",\"history\":\"with\""] {
-    let r = ask(false, bad)
-    debug_assert(r.status == 400 && r.body.contains("files"), bad + ": " + r.body)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "light move stop and timeout send CancelHandoff pre-commit, preserve Unknown when unanswered, and detect Phase-1 handed ws in left()" (w : World) {
+  station_sys::set_world(w)
+  let dir = rc_test_dir("light-cancel-left")
+  let lang = host_upkeep::config_lang(w, dir)
+  let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s-live','slack','all','claude','p1','/w','t-live',1,1,'ws-1'),('s-p1','slack','all','claude','p1','/w','t-p1',1,1,'handed:ws-1')", []).is_ok(), "seed")
+  db.close()
+  debug_assert(handover_left_session_here(dir, "s-live"), "live session with no handed_over stayed here")
+  debug_assert(!handover_left_session_here(dir, "s-p1"), "Phase-1 connect chat with ws=handed: and no handed_over row did not stay here")
+
+  // Stop/timeout sends Request::CancelHandoff to actor; unanswered timeout yields Unknown rather than plain Failed.
+  scope(w, fn(s : Scope) -> Unit {
+    let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+    let box = match made { Ok(b) => b; Err(e) => panic(e) }
+    let saw_cancel = AtomicInt::new(0)
+    spawn(s, fn() -> Unit {
+      let _ = box.recv_timeout(2000L)
+      match box.recv_timeout(2000L) {
+        Ok(Some(Request::CancelHandoff(k))) if k == "s-live" => saw_cancel.store(1)
+        _ => ()
+      }
+    })
+    let res = send_zero_file_handoff_checked(box, "s-live", "st-b", timeout_ms=40L, grace_ms=40L, poll_ms=10L)
+    debug_assert(res is LightMoveSendResult::Unknown(_), "unanswered timeout returns Unknown")
+    debug_assert(saw_cancel.load() == 1, "timeout must send Request::CancelHandoff")
+  })
+
+  // run_light_move_outcome preserves Unknown when !left(), and settles Moved when left() is true.
+  let out_unknown = run_light_move_outcome(
+    lang,
+    fn() -> Result[Unit, String] { Ok(()) },
+    fn() -> Result[Unit, String] { Ok(()) },
+    fn() -> Unit { () },
+    fn() -> LightMoveSendResult { LightMoveSendResult::Unknown("outcome is still unknown") },
+    fn() -> Bool { false },
+    fn() -> Unit { () },
+  )
+  debug_assert(out_unknown is LightMoveOutcome::Unknown(_), "unknown stays Unknown when !left()")
+  let out_moved = run_light_move_outcome(
+    lang,
+    fn() -> Result[Unit, String] { Ok(()) },
+    fn() -> Result[Unit, String] { Ok(()) },
+    fn() -> Unit { () },
+    fn() -> LightMoveSendResult { LightMoveSendResult::Unknown("outcome is still unknown") },
+    fn() -> Bool { true },
+    fn() -> Unit { () },
+  )
+  debug_assert(out_moved is LightMoveOutcome::Moved, "unknown resolves to Moved when left() confirms commit")
+
+  // cancel_in_flight_handoff cancels pre-commit token and is a no-op once cleared post-commit.
+  let owner = wt_test_owner(dir)
+  let ctok = host_runtime::CancelToken::child(owner.stop)
+  owner.failover.handoff_cancels.set("s-live", (7L, ctok))
+  cancel_in_flight_handoff(owner, "s-live")
+  debug_assert(host_runtime::cancelled(ctok), "pre-commit cancel token cancelled")
+  debug_assert(!host_runtime::cancelled(owner.stop), "station owner.stop untouched")
+  let _ = owner.failover.handoff_cancels.remove("s-live")
+  cancel_in_flight_handoff(owner, "s-live")
+  debug_assert(!host_runtime::cancelled(owner.stop), "post-commit cancel is a no-op")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "cancel during prepare retains out_path with retain_in_flight=true and skips remaining candidates (Phase 1 and Phase 2)" (w : World) {
+  station_sys::set_world(w)
+  let dir = rc_test_dir("cancel-during-prepare")
+  let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:cp2','chat','all','claude','p1','/w','t-cp2',1,1,'ws-1')", []).is_ok(), "seed session")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'chat','CHAT','1',1,'chat:cp2')", []).is_ok(), "seed thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'chat:cp2','chat',1)", []).is_ok(), "seed ts")
+  db.close()
+  let made_box : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let box = match made_box { Ok(b) => b; Err(e) => panic(e) }
+
+  // Phase 1: connect session cancelled while `prepare` is in flight on st-b.
+  let p1_tok = host_runtime::CancelToken::new()
+  let p1_preps : Array[String] = []
+  let p1_job = CrossStationHandoffJob::{
+    token: 1L, data: dir, here: "st-a", here_name: "A", key: "slack:cp1", ws: "ws-1", reason: "rate_limit",
+    explicit_to: "", active_turn: false, defer_transfer: false, infer_runtime: false,
+    local: HandoffLocal::{ input: "", account: "" }, policy_json: "", plugins: None,
+    connect: "slack-1", known_id: "slack-1", known_origin: "st-a", connect_host: "st-a", hub_connect_id: "",
+    described_json: "{}", title: "cp1", created_by: "u", runtime: "claude", model: "opus", effort: "", speed: "",
+    fast: None, tui: None, context: "", workspace_path: "/w", origin_link: "", origin_message_count: 1L,
+    threads: ImmArray::from_array([]), triggers: ImmArray::from_array([]),
+    candidates: ImmArray::from_array([("st-b", "B"), ("st-c", "C")]),
+    now_ms: 1000L, stop: p1_tok, plane: None, box,
+    turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false, refused: "",
   }
-  debug_assert(ask(true, "\"files\":\"without\"").status == 400, "a move back is never light")
+  let p1_desc = base_codec::json_obj([
+    ("sessionHandoff", base_codec::json_bool(true)),
+    ("models", base_codec::json_arr([base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("opus")), ("usable", base_codec::json_bool(true))])])),
+  ])
+  let p1_out = execute_cross_station_handoff_with(
+    p1_job,
+    fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      if field(req, "method") == HANDOFF_PREPARE {
+        p1_preps.push(dest)
+        host_runtime::cancel(p1_tok)
+        return Err("station stopping")
+      }
+      Ok(p1_desc)
+    },
+    fn(_, _, _, _, _) -> Result[Unit, String] { Ok(()) },
+  )
+  debug_assert(!p1_out.ok && p1_out.retain_in_flight, "Phase 1 cancel during prepare must retain_in_flight=true")
+  debug_assert(p1_preps.length() == 1 && p1_preps[0] == "st-b", "Phase 1 must not try candidate st-c after cancel")
+  debug_assert(handoff_read_json(handoff_out_path(dir, "slack:cp1")).is_some(), "Phase 1 out_path must remain for recovery abort")
+
+  // Phase 2: native chat cancelled while `session.handoff.chat.prepare` is in flight on st-b.
+  let p2_tok = host_runtime::CancelToken::new()
+  let p2_preps : Array[String] = []
+  let p2_job = NativeChatHandoffJob::{
+    token: 2L, data: dir, here: "st-a", here_name: "A", key: "chat:cp2", ws: "ws-1", home_ws: "ws-1", reason: "rate_limit",
+    explicit_to: "", active_turn: false, defer_transfer: false, infer_runtime: false,
+    local: HandoffLocal::{ input: "", account: "" }, policy_json: "", plugins: None,
+    home_thread_id: 1L, thread_json: "{\"id\":1,\"surface\":\"chat\",\"channel\":\"CHAT\",\"thread_ts\":\"1\"}",
+    session_json: "{\"key\":\"chat:cp2\",\"runtime\":\"claude\",\"model\":\"opus\"}",
+    runtime: "claude", model: "opus", workspace_path: "/w", origin_link: "", origin_message_count: 1L,
+    agent_led: false, station_scope_json: "{\"autoStation\":true,\"stations\":[]}",
+    candidates: ImmArray::from_array([("st-b", "B"), ("st-c", "C")]),
+    now_ms: 1000L, stop: p2_tok, plane: None, box,
+    turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None,
+    subscription_only: false, refused: "", resume_unanswered: false, exact_model: false,
+  }
+  let p2_desc = base_codec::json_obj([
+    ("sessionChatHandoff", base_codec::json_bool(true)),
+    ("models", base_codec::json_arr([base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("opus")), ("usable", base_codec::json_bool(true))])])),
+  ])
+  let p2_out = execute_native_chat_handoff_with(
+    p2_job,
+    fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      if field(req, "method") == HANDOFF_CHAT_PREPARE {
+        p2_preps.push(dest)
+        host_runtime::cancel(p2_tok)
+        return Err("station stopping")
+      }
+      Ok(p2_desc)
+    },
+  )
+  debug_assert(!p2_out.ok && p2_out.retain_in_flight, "Phase 2 cancel during prepare must retain_in_flight=true")
+  debug_assert(p2_preps.length() == 1 && p2_preps[0] == "st-b", "Phase 2 must not try candidate st-c after cancel")
+  debug_assert(handoff_read_json(handoff_out_path(dir, "chat:cp2")).is_some(), "Phase 2 out_path must remain for recovery abort")
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

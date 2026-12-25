@@ -59,6 +59,8 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::Usage(_)) => "usage;" + head.stringify()
     Some(core_bus::TypedView::Connects(_)) => "connects;" + head.stringify()
     Some(core_bus::TypedView::Connect(_)) => "connect;" + head.stringify()
+    Some(core_bus::TypedView::Station(_)) => "station;" + head.stringify()
+    Some(core_bus::TypedView::StationPart(_)) => "stationPart;" + head.stringify()
     Some(core_bus::TypedView::WsRecords(_)) => "wsRecords;" + head.stringify()
     Some(core_bus::TypedView::StationRecords(_)) => "stationRecords;" + head.stringify()
     Some(core_bus::TypedView::Notices(_)) => "notices;" + head.stringify()
@@ -312,27 +314,6 @@ test "a drive folder's entries are found by its typed head" {
   client.reset()
 }
 
-test "a kept workload shows its buckets when the subscription reopens" {
-  let c = Client::new(fn(_) { })
-  c.keep(fn(name, _) { if name == "usageWorkload" { 8 } else { 0 } })
-  c.show_kept(fn(name) { name == "usageWorkload" })
-  tw_on()
-  if !c.receive("{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}") { panic("auth") }
-  let s = c.subscribe("usageWorkload")
-  let j = base_codec::json_obj([("reading", base_codec::json_bool(true)), ("buckets", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("noon"))])]))])
-  let snap = core_bus::typed_workload_from_base(j)
-  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::UsageWorkload(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
-  if !c.receive(mark) { panic("first") }
-  guard s.value is Some(head) && typed_of(head) is Some(core_bus::TypedView::UsageWorkload(v)) else { panic("first workload") }
-  if !physical_equal(v, snap) || head.stringify() != "{\"reading\":true}" { panic("partial workload") }
-  c.unsubscribe(s)
-  if !c.receive(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Unsubscribed(s.id.to_int64(), Some("k:1")), conn: Some(7L), auth_gen: Some(2), vault_gen: None })) { panic("receipt") }
-  let again = c.subscribe("usageWorkload")
-  guard again.value is Some(kept) && typed_of(kept) is Some(core_bus::TypedView::UsageWorkload(w)) else { panic("kept workload") }
-  if again.version != -2 || w.buckets[0].label != "noon" { panic("kept buckets") }
-  tw_off()
-}
-
 test "a kept usageRecap shows its typed arrays when the subscription reopens" {
   let c = Client::new(fn(_) { })
   c.keep(fn(name, _) { if name == "usageRecap" { 8 } else { 0 } })
@@ -340,67 +321,117 @@ test "a kept usageRecap shows its typed arrays when the subscription reopens" {
   tw_on()
   if !c.receive("{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}") { panic("auth") }
   let s = c.subscribe("usageRecap")
-  let j = base_codec::json_obj([
-    ("year", base_codec::json_int(2026)),
-    ("reading", base_codec::json_bool(false)),
-    ("dailyBars", base_codec::json_arr([base_codec::json_num(0.5)])),
-    ("monthlyBars", base_codec::json_arr([base_codec::json_num(1.0)])),
-    ("models", base_codec::json_arr([base_codec::json_obj([("title", base_codec::json_str("Opus 5.5")), ("share", base_codec::json_num(0.5)), ("costText", base_codec::json_str("$50")), ("tokensText", base_codec::json_str("1M"))])])),
-    ("topChats", base_codec::json_arr([])),
-  ])
-  let snap = core_bus::typed_usage_recap_from_base(j)
+  guard core_bus::view_read("usageRecap", "{\"year\":2026,\"startDay\":\"2026-01-01\",\"endDay\":\"2026-12-22\",\"startWeekday\":4,\"yearDays\":365,\"endsToday\":true,\"costText\":\"$14,820\",\"callsText\":\"112K calls\",\"tokensText\":\"16.8B\",\"activeDays\":268,\"streakDays\":42,\"busiestLabel\":\"11/24\",\"busiestValue\":\"$248\",\"earliestPrompt\":\"05:12\",\"latestPrompt\":null,\"dailyBars\":[0.5],\"monthlyBars\":[0.25,1.0],\"models\":[{\"title\":\"Opus 5.5\",\"share\":0.48,\"costText\":\"$7,114\",\"tokensText\":\"8.1B\"}],\"topChats\":[{\"title\":\"GPU Layout Engine\",\"valueText\":\"$1,420\",\"tokensText\":\"1.6B\",\"costText\":\"$1,421\"}],\"reading\":false,\"partial\":false,\"empty\":false}") is Some(core_bus::TypedView::UsageRecap(snap)) else { panic("not a year") }
   let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::UsageRecap(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
   if !c.receive(mark) { panic("first recap") }
   guard s.value is Some(head) && typed_of(head) is Some(core_bus::TypedView::UsageRecap(v)) else { panic("first recap typed") }
-  if !physical_equal(v, snap) || head.stringify() != "{\"year\":2026,\"reading\":false}" { panic("partial recap") }
+  if !physical_equal(v, snap) { panic("another recap") }
   c.unsubscribe(s)
   if !c.receive(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Unsubscribed(s.id.to_int64(), Some("k:1")), conn: Some(7L), auth_gen: Some(2), vault_gen: None })) { panic("receipt") }
   let again = c.subscribe("usageRecap")
   guard again.value is Some(kept) && typed_of(kept) is Some(core_bus::TypedView::UsageRecap(w)) else { panic("kept recap") }
-  if again.version != -2 || w.models[0].title != "Opus 5.5" || w.daily_bars.length() != 1 { panic("kept recap arrays") }
+  if again.version != -2 || w.models.items[0].title != "Opus 5.5" || w.daily_bars.items.length() != 1 { panic("kept recap arrays") }
   tw_off()
 }
 
-test "a kept usage view and prices-only usage view survive keep, rekey, and reopen" {
-  let c = Client::new(fn(_) { })
-  c.keep(fn(name, _) { if name == "usage" { 8 } else { 0 } })
-  c.show_kept(fn(name) { name == "usage" })
+test "station and stationPart keep, rekey, sanitize kept values, and evict sensitive parts immediately" {
+  serve(fn(_) { }) |> ignore
   tw_on()
-  if !c.receive("{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}") { panic("auth") }
-  let s = c.subscribe("usage")
-  let j = base_codec::json_obj([
-    ("split", base_codec::json_str("models")),
-    ("empty", base_codec::json_bool(false)),
-    ("top", base_codec::json_int(20)),
-    ("wait", base_codec::json_obj([("reading", base_codec::json_bool(false)), ("failing", base_codec::json_arr([])), ("empty", base_codec::json_bool(false))])),
-    ("tiles", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("Cost")), ("value", base_codec::json_str("$12"))])])),
-    ("lists", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("chats")), ("title", base_codec::json_str("Chats")), ("items", base_codec::json_arr([]))])])),
+  tw_auth()
+  let c = client
+  c.keep(fn(name, _) { if name == "station" || name == "stationPart" { 16 } else { 0 } })
+  c.show_kept(fn(name) { name == "station" || name == "stationPart" })
+  c.sensitive(fn(name, topic) {
+    name == "stationPart" && (match topic {
+      codec::Json::Object(m) =>
+      match collections::ordered_map_get_mapkey(m, "part") {
+        Some(codec::Json::String("machineLogins")) | Some(codec::Json::String("logins")) => true
+        _ => false
+      }
+      _ => false
+    })
+  })
+  let st_params = collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("station", codec::Json::String("ws1/st1"))])
+  let s = c.subscribe("station", params=st_params)
+  let st_raw = base_codec::json_obj([
+    ("station", base_codec::json_str("ws1/st1")),
+    ("id", base_codec::json_str("st1")),
+    ("name", base_codec::json_str("Willow")),
+    ("online", base_codec::json_bool(true)),
+    ("overview", base_codec::json_obj([
+      ("machineLogins", base_codec::json_arr([base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("offered", base_codec::json_bool(true))])])),
+      ("profiles", base_codec::json_arr([base_codec::json_obj([
+        ("id", base_codec::json_str("p1")),
+        ("name", base_codec::json_str("Work")),
+        ("login", base_codec::json_obj([("profile", base_codec::json_str("p1")), ("state", base_codec::json_str("needs_code")), ("startedAt", base_codec::json_int(1)), ("expiresAt", base_codec::json_int(2))])),
+      ])])),
+    ])),
   ])
-  let snap = core_bus::typed_usage_from_base(j)
-  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::Usage(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
-  if !c.receive(mark) { panic("first usage") }
-  guard s.value is Some(head) && typed_of(head) is Some(core_bus::TypedView::Usage(v)) else { panic("first usage typed") }
-  if !physical_equal(v, snap) || head.stringify() != "{\"split\":\"models\",\"empty\":false,\"top\":20}" { panic("partial usage head: " + head.stringify()) }
-  let rebuilt = codec::Json::Object(collections::ordered_map_from_array([("split", codec::Json::String("models")), ("empty", codec::Json::False), ("top", codec::Json::Number(20.0, Option::None))]))
-  typed_rekey(head, rebuilt)
-  if typed_of(head) is Some(_) { panic("old head still indexed after rekey") }
-  guard typed_of(rebuilt) is Some(core_bus::TypedView::Usage(rv)) && physical_equal(rv, snap) else { panic("rekeyed usage") }
-  typed_rekey(rebuilt, head)
+  let st_snap = core_bus::typed_station_from_base(st_raw)
+  let st_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::Station(st_snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !c.receive(st_mark) { panic("first station") }
+  guard s.value is Some(st_head) && typed_of(st_head) is Some(core_bus::TypedView::Station(sv)) else { panic("first station typed") }
+  if !physical_equal(sv, st_snap) || st_head.stringify() != "{}" { panic("station head: " + st_head.stringify()) }
+  guard sv.overview is Some(sov) && sov.machine_logins.length() == 1 && sov.profiles[0].login is Some(_) else { panic("live station must keep login fields") }
+  let rebuilt = codec::Json::Object(collections::ordered_map_new())
+  typed_rekey(st_head, rebuilt)
+  if typed_of(st_head) is Some(_) { panic("old station head still indexed") }
+  guard typed_of(rebuilt) is Some(core_bus::TypedView::Station(rsv)) && physical_equal(rsv, st_snap) else { panic("rekeyed station") }
+  typed_rekey(rebuilt, st_head)
   c.unsubscribe(s)
-  if !c.receive(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Unsubscribed(s.id.to_int64(), Some("k:1")), conn: Some(7L), auth_gen: Some(2), vault_gen: None })) { panic("receipt") }
-  let again = c.subscribe("usage")
-  guard again.value is Some(kept) && typed_of(kept) is Some(core_bus::TypedView::Usage(w)) else { panic("kept usage") }
-  if again.version != -2 || w.tiles[0].value != "$12" || w.lists.length() != 1 { panic("kept usage fields") }
-  let ps = c.subscribe("usage", params=collections::ordered_map_from_array([("prices", codec::Json::True)]))
-  let pj = base_codec::json_obj([
-    ("wait", base_codec::json_obj([("reading", base_codec::json_bool(true)), ("failing", base_codec::json_arr([])), ("empty", base_codec::json_bool(true))])),
-    ("prices", base_codec::json_arr([base_codec::json_obj([("station", base_codec::json_str("s1")), ("note", base_codec::json_str("USD")), ("rows", base_codec::json_arr([]))])])),
-  ])
-  let psnap = core_bus::typed_usage_from_base(pj)
-  let pmark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(ps.id.to_int64(), core_bus::TypedView::Usage(psnap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
-  if !c.receive(pmark) { panic("prices usage") }
-  guard ps.value is Some(phead) && typed_of(phead) is Some(core_bus::TypedView::Usage(pv)) else { panic("prices usage typed") }
-  if phead.stringify() != "{}" || pv.wait is None || pv.prices is None { panic("prices head: " + phead.stringify()) }
+  if !c.receive(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Unsubscribed(s.id.to_int64(), Some("k:12")), conn: Some(7L), auth_gen: Some(2), vault_gen: None })) { panic("station receipt") }
+  if typed_of(st_head) is Some(_) { panic("unsanitized station head survived unsubscribe") }
+  let s_again = c.subscribe("station", params=st_params)
+  guard s_again.value is Some(st_kept) && typed_of(st_kept) is Some(core_bus::TypedView::Station(kw)) else { panic("kept station") }
+  if s_again.version != -2 || kw.name != "Willow" { panic("kept station fields") }
+  guard kw.overview is Some(kov) && kov.machine_logins.length() == 0 && kov.profiles[0].login is None else { panic("kept station must strip machineLogins and login") }
+  // stationPart("profiles") live-present vs kept-stripped
+  let p_params = collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("station", codec::Json::String("ws1/st1")), ("part", codec::Json::String("profiles"))])
+  let ps = c.subscribe("stationPart", params=p_params)
+  let p_raw = base_codec::json_arr([base_codec::json_obj([
+    ("id", base_codec::json_str("p1")),
+    ("name", base_codec::json_str("Work")),
+    ("login", base_codec::json_obj([("profile", base_codec::json_str("p1")), ("state", base_codec::json_str("verifying")), ("startedAt", base_codec::json_int(1)), ("expiresAt", base_codec::json_int(2))])),
+  ])])
+  guard core_bus::typed_station_part_from_base("profiles", p_raw) is Some(p_snap) else { panic("profiles snap") }
+  if !c.receive(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(ps.id.to_int64(), core_bus::TypedView::StationPart(p_snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })) { panic("first profiles part") }
+  guard ps.value is Some(p_head) && typed_of(p_head) is Some(core_bus::TypedView::StationPart(pv)) else { panic("profiles part typed") }
+  guard pv.part is core_bus::TypedStationPart::Profiles(live_ps) && live_ps[0].login is Some(_) && p_head.stringify() == "[]" else { panic("live profiles part") }
+  c.unsubscribe(ps)
+  if !c.receive(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Unsubscribed(ps.id.to_int64(), Some("k:13")), conn: Some(7L), auth_gen: Some(2), vault_gen: None })) { panic("profiles part receipt") }
+  if typed_of(p_head) is Some(_) { panic("unsanitized profiles head survived unsubscribe") }
+  let ps_again = c.subscribe("stationPart", params=p_params)
+  guard ps_again.value is Some(p_kept) && typed_of(p_kept) is Some(core_bus::TypedView::StationPart(pkv)) else { panic("kept profiles part") }
+  guard pkv.part is core_bus::TypedStationPart::Profiles(kept_ps) && kept_ps[0].login is None && kept_ps[0].name == "Work" else { panic("kept profiles must strip login") }
+  // sensitive stationPart("machineLogins") and ("logins") evict immediately
+  for part_name in ["machineLogins", "logins"] {
+    let sp_params = collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("station", codec::Json::String("ws1/st1")), ("part", codec::Json::String(part_name))])
+    let ss = c.subscribe("stationPart", params=sp_params)
+    let raw = if part_name == "machineLogins" {
+      base_codec::json_arr([base_codec::json_obj([("runtime", base_codec::json_str("claude"))])])
+    } else {
+      base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("l1"))])])
+    }
+    guard core_bus::typed_station_part_from_base(part_name, raw) is Some(ss_snap) else { panic("sens snap " + part_name) }
+    if !c.receive(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(ss.id.to_int64(), core_bus::TypedView::StationPart(ss_snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })) { panic("sens recv " + part_name) }
+    guard ss.value is Some(sh) && typed_of(sh) is Some(_) else { panic("sens typed " + part_name) }
+    c.unsubscribe(ss)
+    if typed_of(sh) is Some(_) || tw_sensitive_kept() != 0 { panic("sens not evicted " + part_name) }
+  }
+  // non-sensitive archiving/updates/copies survive keep & reopen
+  let up_params = collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("station", codec::Json::String("ws1/st1")), ("part", codec::Json::String("updates"))])
+  let us = c.subscribe("stationPart", params=up_params)
+  guard core_bus::typed_station_part_from_base("updates", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("station")), ("shownText", base_codec::json_str("0.9.0"))])])) is Some(u_snap) else { panic("updates snap") }
+  if !c.receive(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(us.id.to_int64(), core_bus::TypedView::StationPart(u_snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })) { panic("updates recv") }
+  c.unsubscribe(us)
+  if !c.receive(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Unsubscribed(us.id.to_int64(), Some("k:14")), conn: Some(7L), auth_gen: Some(2), vault_gen: None })) { panic("updates receipt") }
+  let us_again = c.subscribe("stationPart", params=up_params)
+  guard us_again.value is Some(uk) && typed_of(uk) is Some(core_bus::TypedView::StationPart(uv)) && uv.part is core_bus::TypedStationPart::Updates(ul) && ul[0].shown_text == "0.9.0" else { panic("kept updates") }
+  c.keep(fn(_, _) { 0 })
+  c.show_kept(fn(_) { false })
+  c.sensitive(fn(_, _) { false })
+  c.reset()
+  serve_end()
   tw_off()
 }
 
@@ -459,20 +490,17 @@ test "connects and connect keep their typed views across rekey and reopen" {
   tw_off()
 }
 
-test "远程's records are found by their typed head, which keeps the viewer alone" {
+test "远程's records are found by the value they came as" {
   serve(fn(_) { }) |> ignore
   tw_on()
   tw_auth()
   let s = client.subscribe("wsRecords")
-  let body = base_codec::json_obj([("name", base_codec::json_str("F"))])
-  let row = base_codec::json_obj([("kind", base_codec::json_str("remote_folder")), ("scope", base_codec::json_str("team")), ("id", base_codec::json_str("f")), ("rank", base_codec::json_str("a")), ("body", body)])
-  let snap = core_bus::typed_ws_records_from_base(base_codec::json_obj([("viewer", base_codec::json_str("v")), ("rows", base_codec::json_arr([row]))]))
+  guard core_bus::view_read("wsRecords", "{\"folders\":[{\"realm\":\"team\",\"id\":\"f\",\"rank\":\"a\",\"name\":\"F\",\"note\":\"\"}],\"items\":[]}") is Some(core_bus::TypedView::WsRecords(snap)) else { panic("made-up records") }
   let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::WsRecords(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: Some(1) })
   if !receive_said(mark, Option::None) { panic("not taken") }
   guard s.value is Some(head) else { panic("no value") }
-  if head.stringify() != "{\"viewer\":\"v\"}" { panic("its head: " + head.stringify()) }
   match typed_of(head) {
-    Some(core_bus::TypedView::WsRecords(v)) => if !physical_equal(v, snap) || v.folders[0].name != "F" { panic("another view") }
+    Some(core_bus::TypedView::WsRecords(v)) => if !physical_equal(v, snap) || v.folders.items[0].name != "F" { panic("another view") }
     _ => panic("its records not found by its value")
   }
   tw_off()
@@ -663,24 +691,20 @@ test "a kept station's move with no target chosen shows its modules when the sub
   tw_on()
   if !c.receive("{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}") { panic("auth") }
   let params = fn(to : String) { collections::ordered_map_from_array([("station", codec::Json::String("ws/maple")), ("to", codec::Json::String(to)), ("module", codec::Json::String(""))]) }
-  let j = base_codec::json_obj([
-    ("active", base_codec::json_bool(true)), ("title", base_codec::json_str("T")),
-    ("targets", base_codec::json_arr([base_codec::json_obj([("station", base_codec::json_str("willow")), ("name", base_codec::json_str("Willow"))])])),
-    ("modules", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("chats")), ("count", base_codec::json_str("1 / 2"))])])),
-  ])
+  let text = "{\"to\":\"\",\"toName\":\"\",\"targets\":[{\"station\":\"willow\",\"name\":\"Willow\",\"free\":\"\",\"why\":\"\"}],\"canMove\":true,\"active\":true,\"title\":\"T\",\"count\":\"\",\"note\":\"\",\"allThere\":false,\"modules\":[{\"id\":\"chats\",\"needs\":[],\"count\":\"1 / 2\",\"opens\":false,\"action\":\"\",\"items\":[],\"more\":false}],\"nothing\":\"\"}"
   for to in ["", "willow"] {
     let s = c.subscribe("stationMove", params=params(to))
-    let snap = core_bus::typed_station_move_from_base(j)
+    guard core_bus::view_read("stationMove", text) is Some(core_bus::TypedView::StationMove(snap)) else { panic("made-up move") }
     let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::StationMove(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
     if !c.receive(mark) { panic("first") }
     guard s.value is Some(head) && typed_of(head) is Some(core_bus::TypedView::StationMove(v)) else { panic("first move") }
-    if !physical_equal(v, snap) || tw_rows(s.value) != "stationMove;{\"active\":true,\"title\":\"T\"}" { panic("partial move") }
+    if !physical_equal(v, snap) { panic("another move") }
     c.unsubscribe(s)
     if !c.receive(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Unsubscribed(s.id.to_int64(), Some("k:" + to)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })) { panic("receipt") }
     let again = c.subscribe("stationMove", params=params(to))
     if to == "" {
       guard again.value is Some(kept) && typed_of(kept) is Some(core_bus::TypedView::StationMove(w)) else { panic("kept move") }
-      if again.version != -2 || w.modules[0].count != "1 / 2" || w.targets[0].name != "Willow" { panic("kept modules") }
+      if again.version != -2 || w.modules.items[0].count != "1 / 2" || w.targets.items[0].name != "Willow" { panic("kept modules") }
     } else if again.value is Some(_) { panic("a chosen target is never shown kept") }
     c.unsubscribe(again)
   }

@@ -4,6 +4,8 @@ import "station_devices"
 
 struct TvRemoteLink {
   socket : Int64
+  // The product's name, as the TV lists what is paired with it.
+  name : String
   mut carry : String
 }
 

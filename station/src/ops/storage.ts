@@ -222,7 +222,7 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   { name: "screen-tools", class: "authoritative", what: "tools a screen needs (Linux)" },
   { name: "tools", class: "bounded-ephemeral", what: "on-demand helper virtual environments (devices/airplay/install.ts)", maxBytes: 512 * MiB, reclaim: "rebuilt on demand when removed" },
   { name: "devices", class: "authoritative", what: "encrypted credentials of attached devices (devices/airplay/credentials.ts)" },
-  { name: "helper", class: "authoritative", what: "still.fail Helper" },
+  { name: "helper", class: "authoritative", what: "a Helper of the station's own: one no team signed (a checkout's), or one from before the shared one, until it ends" },
   { name: "browser", class: "authoritative", what: "the station's own Chrome profiles (sign-ins)" },
   { name: "shells", class: "authoritative", what: "the agents' shells' settings" },
   { name: "shell", class: "authoritative", what: "the agents' shell's settings" },
@@ -257,7 +257,7 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   { name: "resources", class: "bounded-ephemeral", what: "resource samples", maxBytes: 64 * MiB },
   { name: "Trash", class: "authoritative", what: "files the drive put in the trash" },
   // Process state and logs.
-  { name: "run", class: "bounded-ephemeral", what: "what runs (runners, pids, sockets, the update's log, macOS Kiro per-profile HOME symlink shims under run/kiro-home, ephemeral Copilot model-discovery homes under run/copilot-models-*, the launcher's last verified Pion binary under run/pion-last-good, the engine circuit breaker's run/engine-circuit-breaker.json)", reclaim: "Upkeep: runner sweep, update.log cut, stale run/copilot-models-* removeStale; accounts/index.ts deleteProfile removes run/kiro-home/<hash>; the launcher replaces run/pion-last-good once a Pion binary of a new version or stamp has served past its stability window (ready + stable), and removes run/engine-circuit-breaker.json when the configured Pion version or stamp changes or a tripped station is reconfigured away from Pion" },
+  { name: "run", class: "bounded-ephemeral", what: "what runs (runners, pids, sockets, the update's log, macOS Kiro per-profile HOME symlink shims under run/kiro-home, ephemeral Copilot model-discovery homes under run/copilot-models-*, the launcher's last verified Pion binary under run/pion-last-good, the engine circuit breaker's run/engine-circuit-breaker.json, that an Android device was once listed in run/android-seen)", reclaim: "Upkeep: runner sweep, update.log cut, stale run/copilot-models-* removeStale; accounts/index.ts deleteProfile removes run/kiro-home/<hash>; the launcher replaces run/pion-last-good once a Pion binary of a new version or stamp has served past its stability window (ready + stable), and removes run/engine-circuit-breaker.json when the configured Pion version or stamp changes or a tripped station is reconfigured away from Pion" },
   { name: "jobs", class: "bounded-ephemeral", what: "jobs' logs and exit files", maxAgeMs: 14 * DAY, reclaim: "jobs/jobs.ts capLog, collect" },
   { name: "remote", class: "session-bound", what: "other stations' tasks here and tasks started from here", reclaim: "jobs/remote.ts sweep, relieve, budget, expire" },
   { name: "thumbs", class: "bounded-ephemeral", what: "thumbnails of images", maxBytes: THUMBS_CAP, reclaim: "Upkeep capByAge" },

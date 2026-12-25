@@ -254,3 +254,158 @@ test "remote tabs hand off across workspace window switches and window_shell_gon
   window_shells_reset()
   reset()
 }
+
+///|
+test "open_security pushes Security in same workspace, switches workspace when absent, and focuses existing workspace window" {
+  window_shells_reset()
+  reset()
+  window_shell_begin(0)
+  link_workspace.v = "ws1"
+  app.nav.replace(.Home)
+  let src = made_source(topic=fn(name, _) {
+    if name == "lockLive" { Some(codec::Json::Object(collections::ordered_map_new())) } else { Option::None }
+  })
+  let ws1 = Workspace::{ id: "ws1", name: "Team", emoji: "", icon: "", email: "lin@example.com" }
+  let core = settings_core(src, ws1)
+  // 1. Same workspace: pushes Security onto current stack (keeps Home underneath).
+  (core.open_security)("ws1")
+  if app.nav.top() != Page::Setting(settings::Route::Security) || app.nav.depth() != 2 {
+    panic("same-workspace open_security must push Security preserving stack (depth=\{app.nav.depth()})")
+  }
+  // Empty string also targets current workspace.
+  app.nav.pop() |> ignore
+  (core.open_security)("")
+  if app.nav.top() != Page::Setting(settings::Route::Security) || app.nav.depth() != 2 {
+    panic("empty-workspace open_security must push Security in current workspace (depth=\{app.nav.depth()})")
+  }
+  // 2. Cross-workspace shown in another window: routes to that window and opens Security there.
+  app.nav.pop() |> ignore
+  window_shell_begin(1)
+  pin_window_workspace("ws2")
+  workspace_window_said("ws2", 1)
+  app.nav.replace(.Home)
+  in_shell(0, fn() { (core.open_security)("ws2") })
+  let mut other_top : Option[Page] = Option::None
+  let mut caller_top : Option[Page] = Option::None
+  in_shell(1, fn() { other_top = Some(app.nav.top()) })
+  in_shell(0, fn() { caller_top = Some(app.nav.top()) })
+  if other_top != Some(Page::Setting(settings::Route::Security)) {
+    panic("cross-workspace open_security must open Security in ws2's existing window")
+  }
+  if caller_top != Some(Page::Home) {
+    panic("calling window must remain on Home when target workspace already has its own window")
+  }
+  // 2b. Target window already on Security with an open overlay: clears overlay, preserves stack & workspace.
+  let closed_shells : Array[Int] = []
+  let mut saved_shell : Option[Shell] = Option::None
+  in_shell(1, fn() {
+    saved_shell = Some(shell.v)
+    app.menu = true
+    shell.v = Shell::{ ..shell.v, close_overlays: fn() {
+      closed_shells.push(current_shell())
+      app.menu = false
+    } }
+  })
+  in_shell(0, fn() { (core.open_security)("ws2") })
+  let mut other_depth = 0
+  let mut other_ws = ""
+  let mut other_menu = true
+  let mut caller_ws = ""
+  in_shell(1, fn() {
+    other_top = Some(app.nav.top())
+    other_depth = app.nav.depth()
+    other_ws = shell_workspace_now()
+    other_menu = app.menu
+    match saved_shell {
+      Some(s) => shell.v = s
+      Option::None => ()
+    }
+  })
+  in_shell(0, fn() {
+    caller_top = Some(app.nav.top())
+    caller_ws = match shell_workspace_now() {
+      "" => link_workspace.v
+      w => w
+    }
+  })
+  if closed_shells != [1] || other_menu {
+    panic("cross-workspace open_security on existing Security page must close target window overlays")
+  }
+  if other_top != Some(Page::Setting(settings::Route::Security)) || other_depth != 2 || other_ws != "ws2" {
+    panic("cross-workspace open_security must keep target Security stack and workspace (depth=\{other_depth}, ws=\{other_ws})")
+  }
+  if caller_top != Some(Page::Home) || caller_ws != "ws1" {
+    panic("calling window must stay on Home in ws1 (ws=\{caller_ws})")
+  }
+  // 3. Cross-workspace with no dedicated window: switches current shell and opens Security over Home.
+  window_shell_gone(1)
+  in_shell(0, fn() {
+    link_workspace.v = "ws1"
+    app.nav.replace(.Settings)
+    open_workspace_security(src, "ws3") |> ignore
+  })
+  if app.nav.top() != Page::Setting(settings::Route::Security) {
+    panic("open_workspace_security must open Security for ws3")
+  }
+  window_shells_reset()
+  reset()
+}
+
+///|
+test "open_security in pinned secondary window uses shell workspace and leaves host link_workspace untouched" {
+  window_shells_reset()
+  reset()
+  window_shell_begin(0)
+  link_workspace.v = "ws1"
+  app.nav.replace(.Home)
+  let src = made_source(topic=fn(name, _) {
+    if name == "lockLive" { Some(codec::Json::Object(collections::ordered_map_new())) } else { Option::None }
+  })
+  let ws1 = Workspace::{ id: "ws1", name: "Team", emoji: "", icon: "", email: "lin@example.com" }
+  let core = settings_core(src, ws1)
+  window_shell_begin(1)
+  pin_window_workspace("ws2")
+  workspace_window_said("ws2", 1)
+  app.nav.replace(.Home)
+  // 1. Secondary pinned window switches to ws3 without dedicated window; host link_workspace stays ws1.
+  in_shell(1, fn() { (core.open_security)("ws3") })
+  in_shell(1, fn() {
+    if shell_workspace_now() != "ws3" {
+      panic("pinned window must switch to ws3, got: " + shell_workspace_now())
+    }
+    if app.nav.pages() != [Page::Home, Page::Setting(settings::Route::Security)] {
+      panic("pinned window must open [Home, Setting(Security)]")
+    }
+  })
+  if workspace_window_of("ws3") != Some(1) {
+    panic("ws3 owner mapping must move to window 1")
+  }
+  if workspace_window_of("ws2") is Some(_) {
+    panic("ws2 owner mapping must be released")
+  }
+  if link_workspace.v != "ws1" {
+    panic("secondary window must not overwrite host link_workspace.v (got: " + link_workspace.v + ")")
+  }
+  // 2. Host link_workspace.v equals target ws3 while window 1 is back on ws2: must not short-circuit.
+  in_shell(1, fn() {
+    if !window_workspace_to("ws2", fn(_) { }) {
+      panic("setup: switching window 1 back to ws2 failed")
+    }
+    app.nav.replace(.Home)
+  })
+  in_shell(0, fn() { link_workspace.v = "ws3" })
+  in_shell(1, fn() { (core.open_security)("ws3") })
+  in_shell(1, fn() {
+    if shell_workspace_now() != "ws3" {
+      panic("pick_workspace must not short-circuit against host link_workspace.v == ws3")
+    }
+    if app.nav.pages() != [Page::Home, Page::Setting(settings::Route::Security)] {
+      panic("pinned window must open [Home, Setting(Security)] on second switch to ws3")
+    }
+  })
+  if link_workspace.v != "ws3" {
+    panic("host link_workspace.v must remain untouched by secondary window")
+  }
+  window_shells_reset()
+  reset()
+}

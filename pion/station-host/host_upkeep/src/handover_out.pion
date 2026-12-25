@@ -489,10 +489,23 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
         }
       }
       for k in o.keys {
+        let srow = match t.first("SELECT ws FROM sessions WHERE key=?1",[base_codec::json_str(k)])? {
+          Some(r) => r
+          None => return Err(sql_db::sql_error(-1,"session " + k + " no longer exists"))
+        }
+        let ws = sql_db::row_val(srow,"ws")
+        match ws {
+          Str(w_s) if w_s.starts_with("handed:") || w_s.starts_with("coming:") || w_s.starts_with("retired:") => return Err(sql_db::sql_error(-1,"session " + k + " is no longer live here"))
+          _ => ()
+        }
+        match t.first("SELECT 1 FROM handed_over WHERE session=?1 LIMIT 1",[base_codec::json_str(k)])? {
+          Some(_) => return Err(sql_db::sql_error(-1,"session " + k + " was already handed over"))
+          None => ()
+        }
         let home = match t.first("SELECT t.id FROM thread_sessions ts JOIN threads t ON t.id=ts.thread WHERE ts.session=?1 AND t.surface IN ('chat','stillfail','ember') ORDER BY t.id LIMIT 1",[base_codec::json_str(k)])? { Some(r) => sql_db::row_val(r,"id"); None => base_codec::json_null() }
         let there = base_codec::json_get(jget(counts,"homes"),k).unwrap_or(base_codec::json_null())
-        let ws = match t.first("SELECT ws FROM sessions WHERE key=?1",[base_codec::json_str(k)])? { Some(r) => sql_db::row_val(r,"ws"); None => base_codec::json_null() }
-        let _ = t.run("INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT (session) DO UPDATE SET station=?2, ws=?3, thread=?4, there=?5, at=?6",[base_codec::json_str(k),base_codec::json_str(o.to),ws,home,there,now])?
+        let vault_owners = match station_store::session_vault_owners_json(t, k)? { Some(v) => base_codec::json_str(v); None => base_codec::json_null() }
+        let _ = t.run("INSERT INTO handed_over (session, station, ws, thread, there, at, vault_owners) VALUES (?1,?2,?3,?4,?5,?6,?7)",[base_codec::json_str(k),base_codec::json_str(o.to),ws,home,there,now,vault_owners])?
       }
       Ok(())
     })
@@ -585,6 +598,16 @@ fn sent_of(meta : base_codec::Json) -> Sent {
   Sent::{entries:map_of(jget(s,"entries")),letters:map_of(jget(s,"letters")),usage:map_of(jget(s,"usage")),counts:counts_zero(),given:match jget(s,"given") { Arr(xs) => xs; _ => [] }}
 }
 
+// The station a hand-over went to as people read it: its name, or the start of its id where it told none.
+fn to_shown(o : HandOut) -> String {
+  if o.to_name == o.to { short_id(o.to) } else { o.to_name }
+}
+
+// Why a chat goes on here that this station stopped handing over (handover.ts `restartedMidway`).
+fn restarted_midway(o : HandOut) -> String {
+  o.lang.tr("station.move.restartedMidway",[("station",to_shown(o))])
+}
+
 // At start and before each turn: what a hand-over from here still owes the other station (handover.ts `#go` at
 // start): a drop not yet answered asked again; one that went but was not shown there shown, or, where that station
 // says it holds none of it (`handover.held`), the chat goes on here again (`#mend`). `ask_for` reaches a station in a
@@ -605,7 +628,7 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
       let settled = fn() -> Unit { match told { Some(t) => (t.settled)(id); None => () } }
       // (it went and is not shown there yet)
       let unshown = fn() -> Unit {
-        match told { Some(t) => (t.unshown)(id,o.ws,o.to,if o.to_name == o.to { o.to.slice(0,12) } else { o.to_name },o.keys); None => () }
+        match told { Some(t) => (t.unshown)(id,o.ws,o.to,to_shown(o),o.keys); None => () }
       }
       let ask0 = ask_for(o.to,o.ws)
       let ask = fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
@@ -632,9 +655,10 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
       if owed || !went {
         db.close()
         // (stopped before it went: what the other put in is taken out there, and it goes on here)
+        let why = match jstr(meta,"error") { "" => restarted_midway(o); e => e }
         match ask(base_codec::json_obj([("method",base_codec::json_str("handover.drop"))]),None) {
-          Ok(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str(jstr(meta,"error")))]) }
-          Err(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str(jstr(meta,"error"))),("dropOwed",base_codec::json_bool(true))]) }
+          Ok(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str(why))]) }
+          Err(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str(why)),("dropOwed",base_codec::json_bool(true))]) }
         }
         settled()
         return
@@ -689,7 +713,7 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
             for k in o.keys { let _ = t.run("DELETE FROM handed_over WHERE session=?1 AND station=?2",[base_codec::json_str(k),base_codec::json_str(o.to)])? }
             Ok(())
           }) {
-            Ok(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str("not held there"))]); (hooks.changed)(o.keys); settled() }
+            Ok(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str(restarted_midway(o)))]); (hooks.changed)(o.keys); settled() }
             Err(e) => { io_eprintln(w,"handover: " + id + " not taken back yet: " + e.message) }
           }
         }

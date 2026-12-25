@@ -584,7 +584,8 @@ test "rig mailbox accepts a job report only with its token" (w : World) {
   db.close()
 }
 
-test "resolve_job_spawn_options maps /bin/sh to Git Bash on Windows and leaves POSIX or other programs intact" {
+test "resolve_job_spawn_options maps /bin/sh to Git Bash on Windows and leaves POSIX or other programs intact" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("job-win-shell")
   let fake_sh = dir + "/sh.exe"
   let base_opts = station_sys::SpawnOptions::{

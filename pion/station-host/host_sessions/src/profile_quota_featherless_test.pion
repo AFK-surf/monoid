@@ -9,6 +9,34 @@ fn fl_ok(cond : Bool, what : String) -> Unit {
 test "featherless_api_base normalizes default and trailing slashes" {
   fl_eq(featherless_api_base(None), "https://api.featherless.ai/v1", "default base")
   fl_eq(featherless_api_base(Some("https://api.featherless.ai/v1///")), "https://api.featherless.ai/v1", "trim slashes")
+  fl_eq(featherless_credits_url("https://api.featherless.ai/v1"), "https://api.featherless.ai/credits/balance", "credits url")
+  fl_eq(featherless_credits_url("http://127.0.0.1:8080"), "http://127.0.0.1:8080/credits/balance", "credits url root")
+}
+
+test "featherless_quota_of parses PAYG credits string and /credits/balance" {
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let from_plan = match base_codec::json_parse("{\"id\":\"feather_request_pricing\",\"name\":\"Pay-As-You-Go\",\"concurrency\":100,\"credits\":\"50.00\"}") {
+    Ok(j) => featherless_quota_of(j, words, 1000L)
+    Err(_) => panic("parse payg plan")
+  }
+  fl_eq(field(from_plan, "state"), "ok", "from_plan state")
+  fl_eq(field(from_plan, "plan"), "Pay-As-You-Go", "from_plan plan")
+  fl_eq(field(from_plan, "detail"), "100 concurrency", "from_plan detail")
+  fl_eq(field(prop(from_plan, "credits"), "balance"), "$50.00", "from_plan balance")
+  fl_ok(prop(prop(from_plan, "credits"), "unlimited") is Bool(false), "from_plan unlimited")
+
+  let bal_q = check_featherless_quota_core(1000L, "sk-fl", "https://api.featherless.ai/v1", words, fn(_m, u, _h, _b, _t) {
+    if u == "https://api.featherless.ai/v1/plan" {
+      Ok((200, "{\"id\":\"feather_request_pricing\",\"name\":\"Pay-As-You-Go\",\"concurrency\":100,\"credits\":null}"))
+    } else if u == "https://api.featherless.ai/credits/balance" {
+      Ok((200, "{\"balance_usd\":\"42.500000000\",\"reserved_usd\":\"0.012000000\",\"available_usd\":\"42.488000000\",\"currency\":\"usd\"}"))
+    } else {
+      panic("unexpected url: " + u)
+    }
+  })
+  fl_eq(field(bal_q, "state"), "ok", "bal_q state")
+  fl_eq(field(prop(bal_q, "credits"), "balance"), "$42.49", "bal_q balance")
+  fl_ok(prop(prop(bal_q, "credits"), "unlimited") is Bool(false), "bal_q unlimited")
 }
 
 test "featherless_quota_of parses credit balance and flat-rate plans" {

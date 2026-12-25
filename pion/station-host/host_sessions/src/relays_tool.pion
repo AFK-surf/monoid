@@ -7,13 +7,14 @@ import "host_runtime"
 // (`ways_relays_to`); a relay is added only once this station reached it as one (`probe_relay`), by nobody's
 // approval; the registered mesh relays are the mesh directory's (`mesh_tool`).
 
-fn plane_ways(plane : host_mesh::PlaneInbox, ws : String, action : String, url : String, by : String) -> Result[base_codec::Json, String] {
+fn plane_ways(plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, ws : String, action : String, url : String, by : String) -> Result[base_codec::Json, String] {
   let queue = host_mesh::ReplyQueue::new(1)
   let _ = plane.ways_relays_to(ws, action, url, by, host_mesh::Reply::{ queue: queue, token: 0L, wake: 0L })
-  match queue.recv_timeout(15000L) {
-    Ok(Some(r)) => match r.result { Ok(a) => Ok(a.json()); Err(e) => Err(e) }
-    Ok(None) => Err("station mesh stopped")
-    Err(_) => Err("the station's mesh did not answer")
+  match queue.recv_until(stop, 15000L) {
+    Got(r) => match r.result { Ok(a) => Ok(a.json()); Err(e) => Err(e) }
+    Closed => Err("station mesh stopped")
+    Late => Err("the station's mesh did not answer")
+    Stopped => Err(READ_STOPPED)
   }
 }
 
@@ -52,8 +53,8 @@ fn relays_tool_with(call : StationTool, home : Option[String], params : base_cod
   let action = field(params, "action")
   let by = field(params, "by")
   if action == "list" {
-    let out = plane_ways(plane, ws, "list", "", "")?
-    let mesh = match plane.mesh_tool("list", ws, "", "", "") {
+    let out = plane_ways(plane, call.stop, ws, "list", "", "")?
+    let mesh = match plane.mesh_tool("list", ws, "", "", "", stop=call.stop) {
       Ok(text) => match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_arr([]) }
       Err(e) if e == "native mesh relay control is not available" => base_codec::json_arr([])
       Err(e) => return Err(e)
@@ -64,17 +65,17 @@ fn relays_tool_with(call : StationTool, home : Option[String], params : base_cod
   if action == "revoke" {
     let node = field(params, "node")
     if !is_mesh_node(node) { return Err("node must be a mesh relay public key from list") }
-    return plane.mesh_tool("revoke", ws, node, "", by)
+    return plane.mesh_tool("revoke", ws, node, "", by, stop=call.stop)
   }
   if action == "enroll" {
     match prop(params, "name") { Str(_) => (); _ => return Err("name is required for mesh relay enrollment") }
-    return plane.mesh_tool("enroll", ws, "", field(params, "name"), by)
+    return plane.mesh_tool("enroll", ws, "", field(params, "name"), by, stop=call.stop)
   }
   let raw = field(params, "url")
   if action == "add" {
-    let url = field(plane_ways(plane, ws, "check", raw, "")?, "url")
+    let url = field(plane_ways(plane, call.stop, ws, "check", raw, "")?, "url")
     let ms = match probe(url) { Ok(ms) => ms; Err(why) => return Err("not added: " + why) }
-    let out = plane_ways(plane, ws, "add", url, by)?
+    let out = plane_ways(plane, call.stop, ws, "add", url, by)?
     match out {
       Obj(fs) => {
         base_codec::json_obj_set(fs, "added", base_codec::json_str(url))
@@ -84,7 +85,7 @@ fn relays_tool_with(call : StationTool, home : Option[String], params : base_cod
     }
     return Ok(base_codec::json_stringify(out))
   }
-  if action == "remove" { return Ok(base_codec::json_stringify(plane_ways(plane, ws, "remove", raw, by)?)) }
+  if action == "remove" { return Ok(base_codec::json_stringify(plane_ways(plane, call.stop, ws, "remove", raw, by)?)) }
   Err("action: list, add, remove, enroll or revoke")
 }
 

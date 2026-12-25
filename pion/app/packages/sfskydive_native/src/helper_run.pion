@@ -1,0 +1,283 @@
+// QCC's program run by still.fail Helper (a Mac app its team signed): its start waits until the Helper has every grant
+// QCC needs, says which are missing meanwhile, and goes on by itself once they are given; then this app talks to the
+// program over pipes of its own, as `skydive_client::skydive_run_child` talks to one it started (the same lines, the same
+// tokens' way: read from and kept in this app's secret store, never emitted).
+
+import "codec"
+import "collections"
+import "settings"
+import "skydive_client"
+
+let QCC_LINE_MAX : Int = 1048576
+
+/// What `standing` says beside the grants missing (helper_client_apple.m): the Helper did not come, or nothing yet.
+let QCC_HELPER_FAILED : Int = -2
+let QCC_NOT_YET : Int = -1
+
+/// The pipes of a program started: its input, output and errors, and the connection that keeps it.
+struct QccPipes {
+  input : Int
+  output : Int
+  errors : Int
+  control : Int
+}
+
+/// What became of asking the Helper for the program: started; not asked, as it went or is starting again; or refused,
+/// which asking again does not change (`helper_failed`'s `app` or `start`).
+enum QccOpen {
+  Opened(QccPipes)
+  Away
+  Refused(String)
+}
+
+/// The Helper as this app reaches it (helper_client_apple.m; a test's is made up).
+struct QccHelper {
+  /// A start begins to wait for it, or no more.
+  want : (Bool) -> Unit
+  /// How it stands once that is not the first given, or as it is after these ms: the grants missing as bits, or
+  /// `QCC_HELPER_FAILED`, `QCC_NOT_YET`.
+  standing : (Int, Int) -> Int
+  /// A person's presses to be let on (`settings::skydive_ask_grants`) so far, once not the first given, or after these ms.
+  presses : (Int, Int) -> Int
+  open : () -> QccOpen
+  write : (Int, Bytes) -> Bool
+  /// Up to 64 KiB within these ms: None at the end, empty for none.
+  read : (Int, Int) -> Option[Bytes]
+  close : (Int) -> Unit
+}
+
+fn qcc_grants_of(bits : Int) -> ImmArray[String] {
+  let out : Array[String] = []
+  if bits > 0 {
+    if (bits & 1) != 0 { out.push("capture") }
+    if (bits & 2) != 0 { out.push("control") }
+    if (bits & 4) != 0 { out.push("microphone") }
+  }
+  out.to_imm()
+}
+
+/// Whether the program the Helper runs has no more to do: a session's (`session`) once QCC is closed, a sign-in's once
+/// that is settled. One this app runs itself stays for the next session, as on Windows.
+fn qcc_over(by_helper : Bool, closed : Bool, signing_in : Bool, session : Bool) -> Bool {
+  by_helper && !signing_in && (closed || !session)
+}
+
+/// How long QCC is asked for again where the Helper went or is starting again: these waits (ms) one after another, longer
+/// together than a Helper takes to be back, then no more until a person tries again.
+let QCC_AGAIN : ImmArray[Int] = [250, 500, 1000, 2000, 4000, 4000].to_imm()
+
+/// The program started, once the Helper has its grants (`grants`: a sign-in needs none); None where it was let go of
+/// first, or where a sign-in's does not start, which is told as a sign-in that failed, with its own way to try again.
+/// `said` hears how the start stands as that changes: what is missing, and why it does not go on (`helper_failed`).
+fn qcc_start(helper : QccHelper, grants : Bool, stopped : () -> Bool, said : (ImmArray[String], String) -> Unit) -> Option[QccPipes] {
+  (helper.want)(true)
+  let mut seen = QCC_NOT_YET
+  let mut away = 0
+  let mut pipes : Option[QccPipes] = None
+  while pipes is None && !stopped() {
+    let now = (helper.standing)(seen, 100)
+    if now == 0 || (now > 0 && !grants) {
+      let refused = match (helper.open)() {
+        QccOpen::Opened(p) => {
+          pipes = Some(p)
+          continue
+        }
+        QccOpen::Away => if away < QCC_AGAIN.length() { "" } else { "helper" }
+        QccOpen::Refused(why) => why
+      }
+      let pressed = (helper.presses)(-1, 0)
+      if refused == "" {
+        let _ = qcc_waits(helper, pressed, QCC_AGAIN[away], stopped)
+        away += 1
+      } else {
+        if !grants { break }
+        said([].to_imm(), refused)
+        // timer: whether it was let go of, looked at each 100 ms; a press ends the wait at once
+        while !stopped() && !qcc_waits(helper, pressed, 1000, stopped) {}
+        if stopped() { break }
+        said([].to_imm(), "")
+        away = 0
+      }
+      // (how it stands asked anew: what was heard was of the one that went)
+      (helper.want)(false)
+      (helper.want)(true)
+      seen = QCC_NOT_YET
+    } else if now == QCC_HELPER_FAILED && !grants {
+      break
+    } else if now != seen {
+      seen = now
+      if grants { said(qcc_grants_of(now), if now == QCC_HELPER_FAILED { "helper" } else { "" }) }
+    }
+  }
+  (helper.want)(false)
+  if pipes is Some(_) { said([].to_imm(), "") }
+  pipes
+}
+
+/// `ms` waited, or until it is let go of or a person presses (true) after `pressed` presses.
+fn qcc_waits(helper : QccHelper, pressed : Int, ms : Int, stopped : () -> Bool) -> Bool {
+  let mut left = ms
+  while left > 0 && !stopped() {
+    let step = if left < 100 { left } else { 100 }
+    if (helper.presses)(pressed, step) != pressed { return true }
+    left -= step
+  }
+  false
+}
+
+fn json_obj(pairs : Array[(String, codec::Json)]) -> String {
+  codec::Json::Object(collections::ordered_map_from_array(pairs)).stringify()
+}
+
+/// The tokens a secret store or the program's line has, in a JSON of theirs beside `more`.
+fn qcc_tokens(v : codec::Json, more : Array[(String, codec::Json)]) -> String {
+  let said = more.copy()
+  for key in ["access_token", "refresh_token", "account_id", "sub", "email"] {
+    said.push((key, codec::Json::String(settings::text(Some(v), key))))
+  }
+  said.push(("expires_at_ms", settings::field(Some(v), "expires_at_ms").unwrap_or(codec::Json::Number(0.0, Option::None))))
+  json_obj(said)
+}
+
+fn qcc_auth_line(raw : String) -> Option[String] {
+  match codec::parse_json(raw) {
+    Ok(tok) => Some(qcc_tokens(tok, [("type", codec::Json::String("auth_set"))]))
+    Err(_) => None
+  }
+}
+
+/// One run of QCC's program through the Helper, from its start to its end: `link`'s lines written to it, its own emitted.
+fn qcc_run(
+  helper : QccHelper,
+  cfg : skydive_client::SkydiveLaunchConfig,
+  grants : Bool,
+  secrets : skydive_client::SkydiveSecretPort,
+  stop : AtomicInt,
+  link : skydive_client::SkydiveChildLink,
+  let_go : () -> Bool,
+  said : (ImmArray[String], String) -> Unit,
+  emit : (skydive_client::SkydiveEv) -> Unit,
+) -> Unit {
+  let skey = if cfg.secret_key != "" { cfg.secret_key } else { skydive_client::SKYDIVE_SECRET_KEY }
+  let stopped = fn() -> Bool { let_go() || stop.load() != 0 }
+  match qcc_start(helper, grants, stopped, said) {
+    None => ()
+    Some(pipes) => {
+      qcc_talk(helper, pipes, cfg, skey, secrets, stopped, link, emit)
+      (helper.close)(pipes.output)
+      (helper.close)(pipes.errors)
+      // (let go of last: the Helper ends the program where it is not over by itself)
+      (helper.close)(pipes.control)
+    }
+  }
+  link.finish(secrets, emit, secret_key=skey)
+  emit(skydive_client::SkydiveEv::Exited)
+}
+
+fn qcc_talk(
+  helper : QccHelper,
+  pipes : QccPipes,
+  cfg : skydive_client::SkydiveLaunchConfig,
+  skey : String,
+  secrets : skydive_client::SkydiveSecretPort,
+  stopped : () -> Bool,
+  link : skydive_client::SkydiveChildLink,
+  emit : (skydive_client::SkydiveEv) -> Unit,
+) -> Unit {
+  let write = fn(line : String) -> Bool { (helper.write)(pipes.input, (line + "\n").to_bytes()) }
+  let _ = write(skydive_client::skydive_configure_line(cfg))
+  match (secrets.get)(skey) {
+    Ok(Some(raw)) if raw != "" => match qcc_auth_line(raw) {
+      Some(line) => { let _ = write(line) }
+      None => ()
+    }
+    _ => ()
+  }
+  let mut held : Array[Byte] = []
+  let mut dropping = false
+  let mut ending = 0
+  let mut signed_out = 0
+  // (what the app says is taken before each line heard is judged, so tokens on their way at a sign-out are never kept)
+  let take = fn() -> Unit {
+    for line in link.take() {
+      if line == "{\"type\":\"auth_logout\"}" {
+        signed_out += 1
+        let _ = (secrets.delete)(skey)
+      }
+      if ending != 0 || !write(line) { qcc_write_failed(line, emit) }
+    }
+  }
+  while true {
+    if ending == 0 {
+      take()
+      if stopped() {
+        let _ = write("{\"type\":\"shutdown\"}")
+        (helper.close)(pipes.input)
+        ending = 1
+      }
+    } else {
+      // (half a second to end by itself, its last lines heard)
+      ending += 1
+      if ending > 13 { return }
+    }
+    // (its errors are read, so it never waits on them, and kept nowhere)
+    let _ = (helper.read)(pipes.errors, 0)
+    match (helper.read)(pipes.output, 40) {
+      None => break
+      Some(got) => {
+        for i in 0..<got.length() {
+          let b = got[i]
+          if b != b'\n' {
+            if held.length() < QCC_LINE_MAX { held.push(b) } else { dropping = true }
+            continue
+          }
+          let line = collections::bytes_from_array(held).to_string().trim()
+          held = []
+          if dropping || line == "" {
+            dropping = false
+            continue
+          }
+          take()
+          qcc_heard(line, skey, secrets, signed_out, emit)
+        }
+      }
+    }
+  }
+  if ending == 0 { (helper.close)(pipes.input) }
+}
+
+/// One line of the program's: its tokens kept, never emitted; a sign-in's state only where it is this sign-in's, the
+/// one after `signed_out` sign-outs (as `SkydiveChildLink::accept_auth` counts them, which takes another JSON).
+fn qcc_heard(line : String, skey : String, secrets : skydive_client::SkydiveSecretPort, signed_out : Int, emit : (skydive_client::SkydiveEv) -> Unit) -> Unit {
+  let v = match codec::parse_json(line) {
+    Ok(v) => v
+    Err(_) => {
+      emit(skydive_client::SkydiveEv::Line(line))
+      return
+    }
+  }
+  let ours = match settings::field(Some(v), "auth_gen") {
+    Some(codec::Json::Number(n, _)) => n == signed_out.to_double()
+    _ => signed_out == 0
+  }
+  match settings::text(Some(v), "type") {
+    "auth_tokens" =>
+    if ours && settings::text(Some(v), "access_token") != "" {
+      let _ = (secrets.set)(skey, qcc_tokens(v, []))
+    }
+    "auth_state" =>
+    if ours {
+      if settings::text(Some(v), "status") == "signed_out" && settings::text(Some(v), "error") != "" {
+        let _ = (secrets.delete)(skey)
+      }
+      emit(skydive_client::SkydiveEv::Line(line))
+    }
+    _ => emit(skydive_client::SkydiveEv::Line(line))
+  }
+}
+
+fn qcc_write_failed(line : String, emit : (skydive_client::SkydiveEv) -> Unit) -> Unit {
+  if codec::parse_json(line) is Ok(v) && settings::text(Some(v), "submission_id") is id && id != "" {
+    emit(skydive_client::SkydiveEv::WriteFailed(id))
+  }
+}

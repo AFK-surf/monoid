@@ -420,11 +420,16 @@ fn input_mark_json(item : InputMark) -> base_codec::Json {
 }
 
 fn InputBatch::newest(self : InputBatch) -> String {
+  self.newest_said() + base_codec::json_stringify(base_codec::json_int64(self.notices_upto)) + "]"
+}
+
+// `newest` up to its notices: what was said alone.
+fn InputBatch::newest_said(self : InputBatch) -> String {
   let items : Array[base_codec::Json] = []
   for item in self.deliveries {
     items.push(input_mark_json(item))
   }
-  base_codec::json_stringify(base_codec::json_arr([base_codec::json_arr(items), base_codec::json_int64(self.notices_upto)]))
+  "[" + base_codec::json_stringify(base_codec::json_arr(items)) + ","
 }
 
 fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, at : Int64) -> Result[Unit,sql_db::SqlError] {
@@ -459,14 +464,17 @@ fn handle_turn_written(db : sql_db::Db, owner : TurnOwner, key : String, turn : 
         return Ok(should_deliver_after_turn_ack(db, owner, key, r))
       }
       if !r.opening && r.unread {
-        if r.pending.is_some() { r.mark_steer_written() }
+        if r.pending.is_some() { r.mark_steer_written(); r.queue.message_given() }
         return Ok(false)
       }
       r.clear_steer_written()
       acknowledge(db, owner, key, r, at_ms)?
+      owner.failover.spans.opened(key)
       borrow_forget(owner, key)
-      clear_failed_input(owner, key)
+      // (a compaction hands nothing on)
+      if !(r.compact && owner.failover.given_up.contains(key)) { clear_failed_input(owner, key) }
       if owner.long_chat_pending.get(key) == Some(turn) { let _ = owner.long_chat_pending.remove(key) }
+      background_told(owner, key, turn)
       Ok(should_deliver_after_turn_ack(db, owner, key, r))
     }
     _ => Ok(false)
@@ -489,6 +497,7 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
         borrow_forget(owner, key)
         clear_failed_input(owner, key)
         if owner.long_chat_pending.get(key) == Some(turn) { let _ = owner.long_chat_pending.remove(key) }
+        background_told(owner, key, turn)
       }
       // A runner can report Read before Written. Consume it once, but wait for both before steering again.
       if r.unread {
@@ -498,6 +507,14 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
       Ok(should_deliver_after_turn_ack(db, owner, key, r))
     }
     _ => Ok(false)
+  }
+}
+
+// What a message its running turn did not take was given to, for the log.
+fn steered_runtime(db : sql_db::Db, key : String) -> String {
+  match db.first("SELECT runtime FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => match station_drivers::runtime_kind_from_str(text_column(r, "runtime")) { Some(k) => station_drivers::runtime_label(k); None => text_column(r, "runtime") }
+    _ => "The agent"
   }
 }
 
@@ -521,7 +538,7 @@ fn handle_turn_steer_rejected(owner : TurnOwner, key : String, turn : String) ->
 // What was handed to session `key` taken as delivered in one transaction; what it has yet to take after it, counted in
 // that transaction, where messages or letters were taken (store.ts `markDelivered`), else none.
 // The job runs whose notices were handed in are bound to the turn `turn` took them (settled as it ends: job_runs).
-fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64, turn~ : String = "") -> Result[Option[Int64],sql_db::SqlError] {
+fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64, turn~ : String = "", written~ : Bool = false) -> Result[Option[Int64],sql_db::SqlError] {
   let now = sql_db::int64_to_json(at)
   let k = base_codec::json_str(key)
   let left = if pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved { db.tx(fn(t : sql_db::Db) -> Result[Option[Int64],sql_db::SqlError] {
@@ -532,6 +549,7 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
     for choice in pending.choices {
       let _ = t.run("UPDATE card_choices SET told_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND told_at IS NULL",[now,k,sql_db::row_val(choice,"thread"),sql_db::row_val(choice,"n")])?
     }
+    if written { written_steers_read_in_tx(t, key, pending)? }
     station_store::mark_widget_models_told(t, key, pending.widgets, at)?
     if pending.moved { station_store::mark_moved_note_told(t, key, at)? }
     if pending.deliveries.length() > 0 { Ok(Some(station_store::count_pending_in_tx(t, key)?)) } else { Ok(None) }
@@ -905,6 +923,10 @@ fn deliver_pending_with(
   // (a command asked of the actor to be done; one its mailbox did not take is asked again the next round)
   on_command~ : Option[(String, ThreadCommand, InputMark) -> Unit] = None,
   on_idle_ready_trigger~ : Option[(Map[String, base_codec::Json], String, String, String, Bool, Bool, Option[Int64]) -> Bool] = None,
+  // (what a person said in a held chat, when: stopped_notice.pion)
+  on_stopped~ : Option[(String, Int64) -> Unit] = None,
+  // (a message of a chat given to the turn under way: its thread and ts, working_status.pion)
+  on_steered~ : Option[(String, Int64, String) -> Unit] = None,
 ) -> Result[Unit, String] {
   let batches = cap_order_batches(db, owner, deliver_pending_prepare(db, owner, on_legacy_prep)?)
   let blocked : Map[String, Bool] = Map::new()
@@ -934,9 +956,20 @@ fn deliver_pending_with(
       continue
     }
     if owner.failover.handoff_in_flight.contains(key) { continue }
+    // (what a turn given up on may have read stays: held_said.pion)
+    let (batch, row) = match past_held_said(db, owner, key, batch, row) { Some(p) => p; None => continue }
     let newest = batch.newest()
-    if owner.failed_input.get(key) == Some(newest) { continue }
+    // (a notice come since joins what is held with a turn given up on, as long as that one may be at work: `turn_gone`)
+    match owner.failover.given_up.get(key) {
+      Some(held) if held != newest && held.starts_with(batch.newest_said()) && owner.failover.strays.contains(key) => {
+        hold_unanswered(owner, key, newest)
+        owner.failover.held_late.set(key, true)
+      }
+      _ => ()
+    }
+    if owner.failed_input.get(key) == Some(newest) { if wakes_failed(db, owner, key) { clear_failed_input(owner, key) } else { continue } }
     match on_files_kick { Some(kick) if !owner.active.contains(key) && kick(row) => continue; _ => () }
+    match on_stopped { Some(say) if batch.person.is_some() && owner.rooms.held(key) => say(key, batch.human_at); _ => () }
     if owner.rooms.held(key) || owner.tiers.holds(key) || has_suspended_turn(owner, key) || owner.failover.handoff_prepared.contains(key) || !on_cmft_ready(key) { continue }
     let running = owner.active.get(key)
     // (a turn is steered only once its prompt was written: until then what it holds as given is its prompt's alone,
@@ -1044,8 +1077,10 @@ fn deliver_pending_with(
         if r.send_batch(prompt, now_ms) {
           r.clear_steer_written()
           r.pending = Some(pending)
+          if batch.deliveries.length() > 0 { r.queue.said = true }
           mark_tags_told(owner, key, tags)
           r.mark_unread_deliveries(batch.deliveries)
+          match (on_steered, batch.live_thread) { (Some(f), Num(d, _)) => f(key, d.to_int64(), batch.trigger_ts); _ => () }
         }
       }
       None => {
@@ -1191,7 +1226,8 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       let by_fields : Array[(String, base_codec::Json)] = [("profile", sql_db::row_val(row, "profile")), ("thread", batch.trigger)]
       match batch.person { Some(p) => by_fields.push(("person", base_codec::json_str(p))); None => () }
       let by = base_codec::json_obj(by_fields)
-      let kind = if batch.person.is_none() { "input" } else { "message" }
+      // (what the station alone tells it, its background work's end: Node's `job`, whose end may keep an ask, kept_ask.pion)
+      let kind = if batch.person.is_some() { "message" } else if batch.deliveries.length() == 0 { "job" } else { "input" }
       let _ = owner.nudging.remove(key); owner.failover.tools.reset_restarts(key); let _ = owner.failover.tools.cancel_retry(key)
       if owner.failed_input.contains(key) || net_count_of(BORROW_STARTS, owner, key) == 0 { abandon_waiting(owner, key) } else { disarm_waiting(owner, key) }
       e.start_turn_for(now.to_int64(), turn, keyarg, kind, by, quiet=true)?
@@ -1219,11 +1255,10 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
         }
         Ok(_) => {
           let tid_live = match batch.live_thread { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
-          let trig_ts = optional(batch.trigger_ts)
           owner.active[key].pending = Some(pending)
           owner.active[key].thread_id = tid_live
           owner.active[key].trigger_ts = batch.trigger_ts
-          group_notify_live(owner.group_bridge, db, home_workspace(w, owner.data).unwrap_or(""), key, tid_live, "working", trigger_ts=trig_ts, data=owner.data, remote_live=owner.remote_live)
+          working_begin(db, owner, key, turn, tid_live, batch.trigger_ts, fn(k : String) -> String { host_upkeep::config_lang(w, owner.data).tr(k, []) })
         }
       }
       Ok(true)
@@ -1244,6 +1279,10 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     }),
     on_idle_ready_trigger=Some(fn(row : Map[String, base_codec::Json], key : String, rt_in : String, prof_in : String, pinned : Bool, mirror_external : Bool, trigger_thread : Option[Int64]) -> Bool {
       preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w), mirror_external~, trigger_thread~, preloaded=Some(load_preturn_cfg()))
+    }),
+    on_stopped=Some(fn(key : String, human_at : Int64) -> Unit { say_stopped(w, db, owner, key, human_at, owner.wall_ms(w)) }),
+    on_steered=Some(fn(key : String, thread : Int64, ts : String) -> Unit {
+      working_steered(db, owner, key, thread, ts, fn(k : String) -> String { host_upkeep::config_lang(w, owner.data).tr(k, []) })
     }),
   )
 }

@@ -298,7 +298,8 @@ test "B3 F-21: run_station_says_out preserves platform ts via Request::StationSa
   }
 }
 
-test "B3 F-23: MemberEvents::changed handles identities change by emitting chat-changed for viewer" {
+test "B3 F-23: MemberEvents::changed handles identities change by emitting chat-changed for viewer" (w : World) {
+  station_sys::set_world(w)
   let db = ccpf_open_db()
   let ev = open_member_events(ccpf_tmp_dir("b3-identities-ev"), db, None)
   let before_n = match base_codec::json_get(ev.log.kept_json(), "seq") { Some(base_codec::Json::Num(v, _)) => v.to_int64(); _ => 0L }
@@ -321,7 +322,8 @@ test "B3 F-23: MemberEvents::changed handles identities change by emitting chat-
   debug_assert(found, "F-23: EventLog must contain chat-changed targeted at viewer email")
 }
 
-test "B3 review P1-3 & P1-4: Feishu multi-session picks external connect, remote cardEnded RPC payload, and full-pool retry without premature answered" {
+test "B3 review P1-3 & P1-4: Feishu multi-session picks external connect, remote cardEnded RPC payload, and full-pool retry without premature answered" (w : World) {
+  station_sys::set_world(w)
   let db = ccpf_open_db()
   let data = ccpf_tmp_dir("b3-feishu-multi-remote")
   debug_assert(
@@ -593,6 +595,7 @@ test "B3 review P1-5 & P1-1/2: full mailbox stashes StationSaidTs and flushes to
 }
 
 test "B3 Wave2 Items 4 & 5 + Wave3 P2-1/P2-3: per-actor PendingSlackPress isolation/overflow/wake_on_free race and single-lock SlackAnswered" (w : World) {
+  station_sys::set_world(w)
   // Item 5 + Wave 3 P2-3: SlackAnswered::add is idempotent and single-mutex concurrent add/drop keeps seen & order in sync
   let ans = SlackAnswered::new()
   ans.add("ts_keep")

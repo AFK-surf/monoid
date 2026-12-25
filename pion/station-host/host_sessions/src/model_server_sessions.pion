@@ -307,7 +307,7 @@ fn handle_model_server_ready(
         Ok(_) => ()
       }
     },
-    fn(key : String, tid : Int64, msg : String) -> Unit { post_retry_failure_notice(w, db, key, tid, msg) },
+    fn(key : String, tid : Int64, msg : String) -> Unit { post_retry_failure_notice(w, db, owner.data, key, tid, msg) },
   )
 }
 
@@ -530,6 +530,7 @@ fn profile_create_preflight(
   kind : String,
   candidate : base_codec::Json,
   access : base_codec::Json,
+  words : host_upkeep::Words,
 ) -> Result[(base_codec::Json, Option[(Array[String], String)]), String] {
   if kind == "env" { return Ok((access, None)) }
   let lang = station_lang_code(w, data)
@@ -543,7 +544,7 @@ fn profile_create_preflight(
   let refused = if kind == "api-provider" { st == "failed" } else { st != "ok" }
   if refused {
     let detail = { let d = field(chk, "detail"); if d != "" { d } else { "credential check failed" } }
-    return Err(detail)
+    return Err(words.tr("station.profile.checkFailed", [("detail", detail)]))
   }
   Ok((access, None))
 }

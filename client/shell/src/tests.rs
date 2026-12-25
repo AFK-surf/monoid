@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::iroh_ops::endpoint_addr;
+use crate::iroh_ops::{DhtSwitch, Kept, MakeDht, SwitchedDht, endpoint_addr};
 use crate::istream::{PIPE_END, PIPE_FAILED};
 use crate::{Handle, Shell, counted, stats_json};
 
@@ -5489,5 +5489,301 @@ fn happy_eyeballs_connects_real_loopback_with_nodelay() {
         assert_eq!(stream.peer_addr().unwrap(), v4_ok);
         assert!(stream.nodelay().unwrap(), "TCP_NODELAY preserved");
         let _ = accept.await.unwrap();
+    });
+}
+
+/// A DHT's lookup that keeps what is announced through it, finding every endpoint there, until it is let go.
+#[derive(Debug)]
+struct ToldDht {
+    told: Arc<StdMutex<Vec<String>>>,
+    let_go: Arc<AtomicU64>,
+}
+
+impl iroh::address_lookup::AddressLookup for ToldDht {
+    fn publish(&self, data: &iroh::address_lookup::EndpointData) {
+        self.told.lock().unwrap().push(data.user_data().map(ToString::to_string).unwrap_or_default());
+    }
+
+    fn resolve(&self, id: iroh::EndpointId) -> Option<n0_future::boxed::BoxStream<Result<iroh::address_lookup::Item, iroh::address_lookup::Error>>> {
+        let item = iroh::address_lookup::Item::new(iroh::address_lookup::EndpointInfo::new(id), "told", None);
+        Some(Box::pin(n0_future::stream::iter([Ok(item)])))
+    }
+}
+
+impl Drop for ToldDht {
+    fn drop(&mut self) {
+        self.let_go.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// `iroh.setDht` puts the DHT on and off under the endpoint there: on, what the endpoint last announced goes there at
+/// once and what it announces next too, and endpoints are found through it; off, neither, and its lookup is let go.
+#[test]
+fn the_dht_is_put_on_and_off_under_the_endpoint_bound() {
+    use iroh::address_lookup::{AddressLookup, EndpointData};
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    shell.runtime.block_on(async move {
+        let (told, let_go, made) = (Arc::new(StdMutex::new(Vec::new())), Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let make: MakeDht = {
+            let (told, let_go, made) = (told.clone(), let_go.clone(), made.clone());
+            Arc::new(move |_| {
+                made.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(ToldDht { told: told.clone(), let_go: let_go.clone() }))
+            })
+        };
+        let dht = DhtSwitch::new(make.clone());
+        // (the switch is not among the endpoint's lookups here: the endpoint announces its addresses by itself too, whenever
+        // it finds them, which would come between the words announced below)
+        let word = |w: &str| EndpointData::from_iter([]).with_user_data(w.parse::<iroh::address_lookup::UserData>().unwrap());
+        let endpoint = Endpoint::builder(Minimal).relay_mode(RelayMode::Disabled).bind().await.unwrap();
+        let (peer, sockets) = (SecretKey::from_bytes(&[3; 32]).public(), endpoint.bound_sockets());
+        let id = inner.keep(Handle::Endpoint(endpoint.clone(), Arc::new(Kept { dht: Some(dht.clone()), ..Kept::default() })));
+        let set = |on: bool| inner.run("iroh.setDht", json!({ "id": id, "on": on }), None);
+        let last = || told.lock().unwrap().last().cloned();
+
+        dht.publish(&word("two"));
+        assert_eq!((last(), made.load(Ordering::SeqCst)), (None, 0), "bound with it off");
+        assert!(dht.resolve(peer).is_none());
+
+        set(true).await.unwrap();
+        assert_eq!(last().as_deref(), Some("two"), "what it announced before, at once");
+        dht.publish(&word("three"));
+        assert_eq!(last().as_deref(), Some("three"));
+        assert!(dht.resolve(peer).is_some());
+        set(true).await.unwrap();
+        assert_eq!((made.load(Ordering::SeqCst), let_go.load(Ordering::SeqCst)), (1, 0), "on already: the one there kept");
+
+        set(false).await.unwrap();
+        assert_eq!(let_go.load(Ordering::SeqCst), 1);
+        dht.publish(&word("four"));
+        assert!(!told.lock().unwrap().iter().any(|t| t == "four"), "nothing announced while it is off");
+        assert!(dht.resolve(peer).is_none());
+
+        set(true).await.unwrap();
+        assert_eq!((last().as_deref(), made.load(Ordering::SeqCst)), (Some("four"), 2));
+        assert_eq!(endpoint.bound_sockets(), sockets, "the endpoint there all along");
+
+        assert!(inner.run("iroh.setDht", json!({ "id": id }), None).await.is_err());
+        drop(endpoint);
+        inner.run("iroh.close", json!({ "id": id, "forget": true }), None).await.unwrap();
+        assert_eq!(let_go.load(Ordering::SeqCst), 2, "let go with the endpoint");
+
+        // Among an endpoint's lookups as it is bound: put on there, and given what the endpoint announces.
+        for on in [false, true] {
+            let endpoint = Endpoint::builder(Minimal).relay_mode(RelayMode::Disabled).address_lookup(SwitchedDht(DhtSwitch::new(make.clone()), on)).bind().await.unwrap();
+            assert_eq!(made.load(Ordering::SeqCst), if on { 3 } else { 2 });
+            endpoint.set_user_data_for_address_lookup(Some("bound".parse().unwrap()));
+            assert_eq!(told.lock().unwrap().iter().any(|t| t == "bound"), on);
+            endpoint.close().await;
+        }
+    });
+}
+
+/// Making the DHT's lookup takes as long as the DNS does. Meanwhile the endpoint announces and looks up without waiting;
+/// once made, the lookup is told the latest of what was announced. Nothing is put on under an endpoint closed meanwhile.
+#[test]
+fn an_endpoint_does_not_wait_for_its_dht_to_be_made() {
+    use iroh::address_lookup::{AddressLookup, EndpointData};
+    use std::time::Duration;
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    shell.runtime.block_on(async move {
+        async fn soon<T>(what: &str, work: impl std::future::Future<Output = T>) -> T {
+            tokio::time::timeout(Duration::from_secs(10), work).await.unwrap_or_else(|_| panic!("{what}: waited for the DHT to be made"))
+        }
+        let (told, let_go) = (Arc::new(StdMutex::new(Vec::new())), Arc::new(AtomicU64::new(0)));
+        let (making, mut started) = tokio::sync::mpsc::unbounded_channel();
+        let (go_on, held) = std::sync::mpsc::channel::<()>();
+        let dht = DhtSwitch::new({
+            let (told, let_go, held) = (told.clone(), let_go.clone(), StdMutex::new(held));
+            Arc::new(move |_| {
+                making.send(()).unwrap();
+                let _ = held.lock().unwrap().recv();
+                Ok(Box::new(ToldDht { told: told.clone(), let_go: let_go.clone() }))
+            })
+        });
+        let word = |w: &str| EndpointData::from_iter([]).with_user_data(w.parse::<iroh::address_lookup::UserData>().unwrap());
+        // (not among the endpoint's lookups, as above)
+        let endpoint = Endpoint::builder(Minimal).relay_mode(RelayMode::Disabled).bind().await.unwrap();
+        let key = endpoint.secret_key().clone();
+        let peer = SecretKey::from_bytes(&[3; 32]).public();
+        let id = inner.keep(Handle::Endpoint(endpoint.clone(), Arc::new(Kept { dht: Some(dht.clone()), ..Kept::default() })));
+        drop(endpoint);
+        let turn_on = || {
+            let inner = inner.clone();
+            tokio::spawn(async move { inner.run("iroh.setDht", json!({ "id": id, "on": true }), None).await.map(|_| ()) })
+        };
+        // What the endpoint calls, on a thread of its own: one that waited would stop this one too.
+        let announce = |w: &str| {
+            let (dht, data) = (dht.clone(), word(w));
+            tokio::task::spawn_blocking(move || {
+                dht.publish(&data);
+                dht.resolve(peer).is_some()
+            })
+        };
+
+        dht.publish(&word("one"));
+        let turned = turn_on();
+        started.recv().await.unwrap();
+        assert!(!soon("announcing", announce("two")).await.unwrap());
+        assert!(told.lock().unwrap().is_empty());
+        go_on.send(()).unwrap();
+        turned.await.unwrap().unwrap();
+        assert_eq!(*told.lock().unwrap(), ["two"], "the latest, once");
+        assert!(dht.resolve(peer).is_some());
+        inner.run("iroh.setDht", json!({ "id": id, "on": false }), None).await.unwrap();
+        assert_eq!(let_go.load(Ordering::SeqCst), 1);
+
+        // Closed meanwhile: the close does not wait for it either, and what is made is let go, told nothing.
+        let turned = turn_on();
+        started.recv().await.unwrap();
+        soon("closing", inner.run("iroh.close", json!({ "id": id, "forget": true }), None)).await.unwrap();
+        assert!(turned.await.unwrap().is_err());
+        go_on.send(()).unwrap();
+        // (nothing says when it is let go: asked until it is)
+        soon("letting go", async {
+            while let_go.load(Ordering::SeqCst) < 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(dht.resolve(peer).is_none());
+
+        // Off for good, even for one asked to turn on that nothing cancelled.
+        let dht = DhtSwitch::new({
+            let (told, let_go) = (told.clone(), let_go.clone());
+            Arc::new(move |_| Ok(Box::new(ToldDht { told: told.clone(), let_go: let_go.clone() })))
+        });
+        dht.publish(&word("three"));
+        dht.off();
+        dht.turn(true, key).await.unwrap();
+        assert!(dht.resolve(peer).is_none());
+        assert_eq!((told.lock().unwrap().len(), let_go.load(Ordering::SeqCst)), (1, 3));
+    });
+}
+
+/// The same through a DHT itself (nodes of its own here): a station's relay is found there by its id once it is on,
+/// and nothing is looked up there once it is off.
+#[test]
+fn a_dht_put_on_announces_the_endpoint_bound() {
+    use iroh::address_lookup::{AddressLookup, EndpointData};
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    shell.runtime.block_on(async move {
+        let nodes = n0_mainline::Testnet::new(3).await.unwrap();
+        let from = || {
+            let mut dht = n0_mainline::DhtBuilder::default();
+            dht.bootstrap(&nodes.bootstrap);
+            dht
+        };
+        let dht = DhtSwitch::of(from());
+        // (not among the endpoint's lookups, as above: what it announces itself, no relay, would take the place of this)
+        let endpoint = Endpoint::builder(Minimal).relay_mode(RelayMode::Disabled).bind().await.unwrap();
+        let id = inner.keep(Handle::Endpoint(endpoint.clone(), Arc::new(Kept { dht: Some(dht.clone()), ..Kept::default() })));
+        let announced = EndpointData::from_iter([iroh::TransportAddr::Relay("https://relay.example/".parse().unwrap())]);
+        let asker = from().build().unwrap();
+        assert!(asker.bootstrapped().await.unwrap());
+        let key = *endpoint.id().as_bytes();
+        let found = || asker.get_mutable_most_recent(&key, None);
+
+        dht.publish(&announced);
+        assert!(found().await.unwrap().is_none(), "off: not announced");
+        inner.run("iroh.setDht", json!({ "id": id, "on": true }), None).await.unwrap();
+        // (its announcing never says it is done: asked until it is there; the test's own limit ends one that never is)
+        dht.publish(&announced);
+        while found().await.unwrap().is_none() {
+            tokio::task::yield_now().await;
+        }
+        assert!(dht.resolve(endpoint.id()).is_some());
+        inner.run("iroh.setDht", json!({ "id": id, "on": false }), None).await.unwrap();
+        assert!(dht.resolve(endpoint.id()).is_none());
+        drop(endpoint);
+        inner.run("iroh.close", json!({ "id": id, "forget": true }), None).await.unwrap();
+    });
+}
+
+/// Put off, or its endpoint closed, a DHT that has announced the endpoint is gone: its actor has ended, its UDP port free
+/// again.
+#[test]
+fn a_dht_let_go_after_announcing_frees_its_port() {
+    use iroh::address_lookup::{AddressLookup, EndpointData};
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    shell.runtime.block_on(async move {
+        let nodes = n0_mainline::Testnet::new(3).await.unwrap();
+        let from = || {
+            let mut dht = n0_mainline::DhtBuilder::default();
+            dht.bootstrap(&nodes.bootstrap);
+            dht
+        };
+        // (below the ports systems hand out, which any other test may be given meanwhile)
+        let free = |port: u16| std::net::UdpSocket::bind(("0.0.0.0", port)).is_ok();
+        let first = 20_000 + (std::process::id() % 10_000) as u16;
+        let port = (first..first + 1_000).find(|p| free(*p)).unwrap();
+        let dht = DhtSwitch::of({
+            let mut dht = from();
+            dht.port(port);
+            dht
+        });
+        let endpoint = Endpoint::builder(Minimal).relay_mode(RelayMode::Disabled).bind().await.unwrap();
+        let key = *endpoint.id().as_bytes();
+        let id = inner.keep(Handle::Endpoint(endpoint.clone(), Arc::new(Kept { dht: Some(dht.clone()), ..Kept::default() })));
+        drop(endpoint);
+        let asker = from().build().unwrap();
+        assert!(asker.bootstrapped().await.unwrap());
+
+        let mut before = None;
+        for (relay, op, args) in [
+            ("https://one.example/", "iroh.setDht", json!({ "id": id, "on": false })),
+            ("https://two.example/", "iroh.close", json!({ "id": id, "forget": true })),
+        ] {
+            dht.publish(&EndpointData::from_iter([iroh::TransportAddr::Relay(relay.parse().unwrap())]));
+            inner.run("iroh.setDht", json!({ "id": id, "on": true }), None).await.unwrap();
+            assert!(!free(port), "the DHT's while it is on");
+            // (as above: asked until what it announces is there)
+            let there = loop {
+                let there = asker.get_mutable_most_recent(&key, None).await.unwrap().map(|item| item.value().to_vec());
+                if there.is_some() && there != before {
+                    break there;
+                }
+                tokio::task::yield_now().await;
+            };
+            before = there;
+            inner.run(op, args, None).await.unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while !free(port) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("the DHT still there after {op}"));
+        }
+    });
+}
+
+/// An endpoint bound without `discovery` (`STILLFAIL_NO_DISCOVERY=1`) has no DHT to put on: asked to, it does nothing.
+#[test]
+fn an_endpoint_without_discovery_takes_no_dht() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    shell.runtime.block_on(async move {
+        for (discovery, some) in [(json!(false), false), (Value::Null, false), (json!(true), true)] {
+            let bound = inner.run("iroh.bind", json!({ "relayUrls": [], "alpns": [], "discovery": discovery, "dht": false }), Some(vec![9; 32])).await.unwrap();
+            let id = bound.json["id"].as_u64().unwrap();
+            let Handle::Endpoint(_, kept) = inner.handle(id).unwrap() else { panic!("not an endpoint") };
+            assert_eq!(kept.dht.is_some(), some, "{discovery}");
+            if !some {
+                inner.run("iroh.setDht", json!({ "id": id, "on": true }), None).await.unwrap();
+                assert!(kept.dht.is_none());
+            }
+            drop(kept);
+            inner.run("iroh.close", json!({ "id": id, "forget": true }), None).await.unwrap();
+        }
     });
 }

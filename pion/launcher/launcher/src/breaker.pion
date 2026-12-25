@@ -23,6 +23,15 @@ fn crash(w : World, s : State, a : Child, t : Int64, status : Int) -> Bool {
     detail : "{\"atMs\":" + at + ",\"pid\":" + a.id.to_string() + ",\"how\":" + quote(how(status)) + "}"
   })
   if s.history.length() < 3 { return false }
+  trip(w, s, a, "three crashes within 900 seconds", [s.history[0].detail, s.history[1].detail, s.history[2].detail], if e.kind == "pion-prev" { held_for_stalls(breaker(s.c.latch)) } else { "" })
+  true
+}
+
+// What serves instead of `a`'s engine from now on, kept in the breaker's record: the last good Pion, else Node, else
+// none. `extra`: the record's further fields.
+fn trip(w : World, s : State, a : Child, reason : String, crashes : Array[String], extra : String) -> Unit {
+  let e = a.engine
+  let at = clock_now_ms(w).to_string()
   let prev = if e.kind == "pion" { previous(w, s.c, e.key, "", "", role(parse(read(w, s.c.data + "/mesh/cloud.json")))) } else { empty_engine() }
   let old = parse(s.c.latch)
   let mut version = if e.kind == "pion" { e.version } else { str(old, "pionVersion") }
@@ -34,7 +43,7 @@ fn crash(w : World, s : State, a : Child, t : Int64, status : Int) -> Bool {
     let installed_key = stamp(installed).split("/")[0]
     key = if installed_key != "" { installed_key } else { e.key }
   }
-  let mut fields = "\"trippedAtMs\":" + at + ",\"reason\":\"three crashes within 900 seconds\",\"pionVersion\":" + quote(version) + ",\"pionStamp\":" + quote(key) + ",\"crashes\":[" + s.history[0].detail + "," + s.history[1].detail + "," + s.history[2].detail + "]"
+  let mut fields = "\"trippedAtMs\":" + at + ",\"reason\":" + quote(reason) + ",\"pionVersion\":" + quote(version) + ",\"pionStamp\":" + quote(key) + ",\"crashes\":[" + crashes.join(",") + "]" + extra
   if prev.kind != "" {
     fields = fields + ",\"fallbackEngine\":\"pion-prev\",\"fallbackPionVersion\":" + quote(prev.version) + ",\"fallbackPionStamp\":" + quote(prev.key)
     info("falling back to a cold start of the last known good Pion " + prev.version)
@@ -51,5 +60,4 @@ fn crash(w : World, s : State, a : Child, t : Int64, status : Int) -> Bool {
   s.history = []
   s.failures = 0
   s.delay = s.times.backoff
-  true
 }

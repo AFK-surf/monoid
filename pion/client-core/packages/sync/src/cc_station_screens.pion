@@ -19,6 +19,8 @@ struct MemoryList {
   list : Array[base_codec::Json]
   outdated : Bool
   browser : Bool
+  /// Phones plugged in that nothing can open yet: only as said now, never kept on the disk.
+  phones : Array[base_codec::Json]
   gen : Int
 }
 
@@ -46,7 +48,13 @@ struct ScreensStore {
   /// what was shown before its stream opened, read as it opens (`Link.wanted`). Its link's: let go of with it.
   owed : Map[String, Bool]
   wanted : Map[String, Bool]
+  /// When each was last asked of its station (`GET`), by the core's clock (`screens_shown_again`).
+  asked : Map[String, Int64]
 }
+
+/// A station follows its adb's devices for ten minutes after its screens were asked for, until it once listed one
+/// (`station/src/screens/android.ts` `FOLLOWED_FOR`): a list held is asked for again as it is shown past half of that.
+let SCREENS_ASK_AGAIN_MS : Int64 = 300000L
 
 fn ScreensStore::new() -> ScreensStore {
   ScreensStore::{
@@ -62,6 +70,7 @@ fn ScreensStore::new() -> ScreensStore {
     confirms: Map::new(),
     owed: Map::new(),
     wanted: Map::new(),
+    asked: Map::new(),
   }
 }
 
@@ -78,11 +87,12 @@ fn ScreensStore::clear(self : ScreensStore) -> Unit {
   self.confirms.clear()
   self.owed.clear()
   self.wanted.clear()
+  self.asked.clear()
 }
 
 /// A station's link let go of: what its stream's opening owed and what was asked before it opened go with it.
 fn ScreensStore::let_go_link(self : ScreensStore, st : String) -> Unit {
-  let kinds = ["screens", "terminals"]
+  let kinds = ["screens", "terminals", "transfers", "inbox"]
   for i in 0..<kinds.length() {
     self.owed.remove(screens_key(kinds[i], st))
     self.wanted.remove(screens_key(kinds[i], st))
@@ -133,10 +143,15 @@ fn ClientCore::hold_station_memory(self : ClientCore, kind : String, st : String
     _ => []
   }
   let browser = match base_codec::json_get(said, "browser") { Some(base_codec::Json::Bool(true)) => kind == "screens"; _ => false }
+  let phones = match base_codec::json_get(said, "phones") {
+    Some(base_codec::Json::Arr(xs)) if kind == "screens" => xs
+    _ => []
+  }
   self.screens.denied.remove(k)
   self.screens.owed.remove(k)
+  self.screens.wanted.remove(k)
   self.screens.confirms.set(k, self.screens.confirms.get(k).unwrap_or(0L) + 1L)
-  let held = MemoryList::{ list, outdated, browser, gen: self.station_gen(st) }
+  let held = MemoryList::{ list, outdated, browser, phones, gen: self.station_gen(st) }
   self.screens.held.set(k, held)
   self.station_memory_keep(kind, st, held)
   self.push_station_memory(kind, st)
@@ -183,7 +198,9 @@ fn ClientCore::read_station_memory(self : ClientCore, kind : String, st : String
       StationGot::NotAnswered(_) => then(-1)
     }
   }, on_drop=fn() -> Unit { then(-1) })
-  if !asked {
+  if asked {
+    self.screens.asked.set(k, self.rt.now())
+  } else {
     then(-1)
   }
 }
@@ -225,7 +242,8 @@ fn ClientCore::station_memory_effective_list(self : ClientCore, kind : String, s
   }
 }
 
-fn ClientCore::station_memory_ensure_shown(self : ClientCore, kind : String, st : String) -> Unit {
+/// `named`: the page is this station's own (`station_shown_read`).
+fn ClientCore::station_memory_ensure_shown(self : ClientCore, kind : String, st : String, named : Bool = false) -> Unit {
   if st.length() == 0 || (kind != "screens" && kind != "terminals") {
     return
   }
@@ -235,13 +253,13 @@ fn ClientCore::station_memory_ensure_shown(self : ClientCore, kind : String, st 
     self.screens.wanted.set(k, true)
   }
   if self.screens.owed.get(k).is_some() {
-    if self.station_transport_of(st).is_some() && self.station_read_open(st) {
+    if self.station_transport_of(st).is_some() && self.station_read_open(st) && self.station_shown_read(kind, st, named=named) {
       self.screens.owed.remove(k)
       self.read_station_memory(kind, st)
     }
     return
   }
-  if !held && !self.station_memory_denied(kind, st) {
+  if !held && !self.station_memory_denied(kind, st) && self.station_shown_read(kind, st, named=named) {
     self.read_station_memory(kind, st)
   }
 }
@@ -254,7 +272,34 @@ fn ClientCore::station_memory_shown(self : ClientCore, topic : protocol::Topic) 
     Some(k) => k
     None => return
   }
-  self.station_memory_ensure_shown(kind, st)
+  self.station_memory_ensure_shown(kind, st, named=true)
+  if topic.name == "screens" {
+    self.screens_shown_again(st)
+  }
+}
+
+/// A station's screens shown while they are held: asked for again, what is held shown meanwhile. A station that never
+/// listed an Android device stops following its adb a while after it was last asked, and tells nothing of a phone
+/// plugged in from then on: the ask is what makes it look. Not where one is listed (it is followed for good).
+fn ClientCore::screens_shown_again(self : ClientCore, st : String) -> Unit {
+  let k = screens_key("screens", st)
+  let held = match self.station_memory_now("screens", st) { Some(m) => m; None => return }
+  if held.outdated || !self.station_read_open(st) || self.station_transport_of(st).is_none() {
+    return
+  }
+  if let Some(at) = self.screens.asked.get(k) {
+    if self.rt.now() - at < SCREENS_ASK_AGAIN_MS {
+      return
+    }
+  }
+  for s in held.list {
+    if let Some(base_codec::Json::Str(id)) = base_codec::json_get(s, "id") {
+      if id.starts_with("android:") {
+        return
+      }
+    }
+  }
+  if self.station_shown_read("screens", st, named=true) { self.read_station_memory("screens", st) }
 }
 
 /// Workspace-scoped owed reads (`longJobs` -> `screens` & `terminals` across all stations of `scope`).
@@ -416,7 +461,7 @@ fn ClientCore::evaluate_station_memory_topic(self : ClientCore, id : Int64, topi
     return Some(protocol::CoreEvent::Value(id, present::as_shaped("TerminalsView", views::project_terminals(h, self.may_drive(st), confirmed, denied)), None))
   }
   let h = match held {
-    Some(m) => Some(views::ScreensHeld::{ screens: m.list, outdated: m.outdated, browser: m.browser })
+    Some(m) => Some(views::ScreensHeld::{ screens: m.list, outdated: m.outdated, browser: m.browser, phones: m.phones })
     None => None
   }
   let online = self.station_transport_of(st).is_some()

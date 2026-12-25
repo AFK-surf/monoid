@@ -1,0 +1,24 @@
+// The sessions actor's threads, named as they run (sessions_threads.pion).
+
+test "sessions threads: a pool's worker is its job's kind while it runs one, and only the thread that never ends is left" (w : World) {
+  let t = sessions_threads()
+  let hang : Channel[Unit] = Channel::new(1)
+  let at_work : Channel[Unit] = Channel::new(1)
+  let ended : Channel[Unit] = Channel::new(2)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { sessions_thread("ends", fn() -> Unit { () }); let _ = ended.send(()) })
+    spawn(s, fn() -> Unit {
+      sessions_thread("pool", fn() -> Unit {
+        sessions_pool_job("pool", "Quick", fn() -> Unit { () })
+        sessions_pool_job("pool", "Stuck", fn() -> Unit { let _ = at_work.send(()); let _ = hang.recv() })
+      })
+      let _ = ended.send(())
+    })
+    let _ = ended.recv()
+    let _ = at_work.recv()
+    debug_assert(t.still_running() == ["pool:Stuck"], "the one that does not end, by its job's kind: " + t.still_running().join(","))
+    hang.close()
+    let _ = ended.recv()
+    debug_assert(t.still_running().length() == 0, "none once it ended")
+  })
+}

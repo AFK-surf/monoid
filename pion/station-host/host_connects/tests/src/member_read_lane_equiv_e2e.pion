@@ -20,6 +20,9 @@ import "station_sys"
 
 let EQV_WAIT_MS : Int64 = 3000L
 
+// The longest a station's first count of its usage may take: a bound to fail at, never waited out.
+let EQV_COUNT_MS : Int64 = 30000L
+
 // Tables only a builder's or upkeep fiber's own thread writes, whenever it runs (`usage_counter`, Garden sync
 // home/turn metadata), and the transcripts' lengths the actor writes as the store lets it (put off while another
 // writer holds it): no ask's doing at that ask, in neither account. What the actor took of the lengths is counted
@@ -420,6 +423,39 @@ fn eqv_actor_prints(data : String) -> String {
   }
 }
 
+// Waits until the station's first count of its usage since it started is over: `GET /usage` says `reading` until then,
+// and its counter's own thread ends it at any moment after the start, so two stations asked before it may answer
+// otherwise. Asked again as each answer comes, before anything the accounts hold.
+fn eqv_usage_counted(mq : host_mesh::MemberQueue, mq_wid : Int64, plane : host_mesh::PlaneInbox) -> Result[Unit, String] {
+  let deadline = clock_monotonic_us() + EQV_COUNT_MS * 1000L
+  let mut tok = 1000L
+  while clock_monotonic_us() < deadline {
+    tok += 1L
+    let _ = mq.put(host_mesh::MemberNote::Asked(host_mesh::MemberAsk::new(mrl_viewer(), "GET", "/usage", "{}", "", tok, plane)))
+    w7b_wake_mesh(mq_wid)
+    let answer_by = clock_monotonic_us() + EQV_WAIT_MS * 1000L
+    let mut answered = false
+    while !answered && clock_monotonic_us() < answer_by {
+      match plane.input.recv_timeout(200L) {
+        Ok(Some(host_mesh::PlaneMessage::Told(t, status, _, body))) if t == tok => {
+          answered = true
+          match base_codec::json_parse(body) {
+            Ok(j) if status == 200 => match base_codec::json_get(j, "reading") {
+              Some(Bool(false)) => return Ok(())
+              Some(Bool(true)) => ()
+              _ => return Err("GET /usage says no `reading`: " + body)
+            }
+            _ => return Err("GET /usage: " + status.to_string() + " " + body)
+          }
+        }
+        _ => ()
+      }
+    }
+    if !answered { return Err("GET /usage: no answer") }
+  }
+  Err("the first count of the usage is not over")
+}
+
 // One station's account of the asks, a line each.
 fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array[String]) -> Result[Array[String], String] {
   let data = base + "/read-lane-equiv-" + name
@@ -480,6 +516,7 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
       let (mq_opt, _) = w7b_drain_plane_queues(w, plane)
       let (mq, mq_wid) = match mq_opt { Some(pair) => pair; None => return Err(name + ": missing MemberQueue") }
       let viewer = mrl_viewer()
+      if let Err(e) = eqv_usage_counted(mq, mq_wid, plane) { return Err(name + ": " + e) }
       let chk = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
       let lines : Array[String] = []
       let mut tok = 9000L

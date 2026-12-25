@@ -83,6 +83,8 @@ struct SlotSet {
   /// (`replay_device_calls`).
   told : Map[String, (String, base_codec::Json)]
   held : Map[Int64, HeldSub]
+  /// The `chat` subscriptions made ahead of their page (`"ahead": true`), till it shows (`CoreRequest::Shown`).
+  ahead : Map[Int64, Bool]
   waiting : Array[WaitingSub]
   waiting_calls : Array[WaitingCall]
   /// The calls let go to another slot than the primary, by id, so a `cancel` reaches it: those finished let go of
@@ -118,6 +120,8 @@ struct SlotSet {
   mut local_open : Bool
   mut local_door : Option[LocalDoor]
   auth_epoch_checked_subs : Map[String, Bool]
+  /// Shared device-level guard ensuring at most one account slot runs shared-`sign_key` self-healing at a time.
+  self_heal_busy : Array[Bool]
 }
 
 let CALLS_KEPT : Int = 256
@@ -136,6 +140,7 @@ fn SlotSet::new() -> SlotSet {
     told: Map::new(),
     leaving: [],
     held: Map::new(),
+    ahead: Map::new(),
     waiting: [],
     waiting_calls: [],
     calls: Map::new(),
@@ -156,6 +161,7 @@ fn SlotSet::new() -> SlotSet {
     local_open: false,
     local_door: None,
     auth_epoch_checked_subs: Map::new(),
+    self_heal_busy: [false],
   }
 }
 
@@ -259,6 +265,21 @@ fn slots_mounted(sess : RuntimeSession) -> Bool {
   true
 }
 
+/// Whether every persisted account in `dev.accounts` is mounted in an active non-stopped slot (deferred, opening,
+/// or failed-to-mount accounts all return `false`, keeping shared-`sign_key` promotion fail-closed).
+fn all_accounts_mounted(sess : RuntimeSession) -> Bool {
+  let dev = slot_dev(sess)
+  if dev.slots.deferred.length() > 0 || dev.slots.opening.length() > 0 || dev.slots.failed.length() > 0 {
+    return false
+  }
+  for a in dev.accounts {
+    if slot_of(dev, a.sub).is_none() {
+      return false
+    }
+  }
+  true
+}
+
 // ── a slot made, mounted, let go of ──
 
 /// A new slot's session on `core` (signed out, its `:memory:` database `db`), sharing what the device has once with
@@ -351,9 +372,6 @@ fn new_slot_session(dev : RuntimeSession, account_db : Option[sql::Sql] = None) 
   core.utc_offset_at = Some(fn(at : Int64) -> Int { pion_core_utc_offset_min(at) })
   core.set_spent_clock_us(Some(fn() -> Int64 { pion_core_mono_us() }))
   core.init_client_reporting_from(dev.core)
-  if dev.prefs.get("reports") is Some(base_codec::Json::Str("off")) {
-    core.stop_client_reporting()
-  }
   match account_db {
     None => {
       let account_prefs = if dev.prefs_unread[0] { seed_core_prefs(db, dev.prefs, core, prefs_read=StorageRead::ReadError("unread"), prefs_unread=true) } else { sync_device_prefs_into_account_db(db, dev.prefs, core_opt=Some(core), preserve_unmentioned_ws=true) }
@@ -440,7 +458,7 @@ fn new_slot_session(dev : RuntimeSession, account_db : Option[sql::Sql] = None) 
           keep_foreign_ws=d.accounts.length() > 1 || slots_multi(d),
           defer_commit=true,
         )
-        d.device_writes.queue(d.sh, "device/prefs", device_prefs_table_doc(d.device_writes.prefs_siblings, dev_doc))
+        d.device_writes.queue_prefs(d.sh, dev_doc)
         // (the device's prefs topic is the primary's: said again as a slot's write changed them, `drain_and_emit`
         // draining every slot)
         d.core.device_touch("prefs")
@@ -498,15 +516,17 @@ fn wire_slot_identity(slot : RuntimeSession) -> Unit {
   let e2e_mode = pion_core_e2e_device_mode()
   if e2e_mode == 2 {
     slot.core.device_kind = "web"
-    tell_core_identity(slot, identity)
+    tell_slot_identity(slot, identity)
     return
   }
   if e2e_mode == 0 {
-    wire_lock_signer_recovery(slot.core, identity, secure_past_k, fn() -> Unit { tell_device_identity(slot, identity) })
+    wire_lock_signer_recovery(slot.core, identity, secure_past_k, fn() -> Unit { tell_unless_reading(slot, identity) })
     slot.core.set_personal_host(runtime_personal_host(slot, identity))
+    slot.core.set_vault_peek_pub_key(Some(secure_peek_pub_key))
     slot.core.set_vault_host(runtime_vault_host(slot), on_box_read=fn() {})
     slot.core.set_passwords_host(runtime_passwords_host(slot))
   }
+  slot.core.set_secure_data_dir(slot_dev(slot).core.secure_data_dir())
   slot.core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] { identity.sign(bytes) }))
   slot.core.set_lock_signer_maker(fn(k : (Result[String, String]) -> Unit) -> Unit {
     identity.make_k(fn(r : SignerRead) -> Unit {
@@ -520,7 +540,18 @@ fn wire_slot_identity(slot : RuntimeSession) -> Unit {
       }
     })
   })
-  tell_core_identity(slot, identity)
+  wire_self_heal_and_dual_key(slot, identity)
+  tell_slot_identity(slot, identity)
+}
+
+/// What is read of this device's keys told to a slot just mounted; while a reading runs, nothing but that it does (its
+/// end tells every slot at once).
+fn tell_slot_identity(slot : RuntimeSession, identity : DeviceIdentity) -> Unit {
+  if identity.reading {
+    slot.core.set_device_identity_loading(true)
+  } else {
+    publish_identity([slot], identity, slot_dev(slot).core.secure_fault())
+  }
 }
 
 /// A slot's core told of the stations' one mesh as the primary's was (`station_mesh_of`), where it is up already.
@@ -728,11 +759,6 @@ fn replay_device_calls(slot : RuntimeSession) -> Unit {
     let _ = sync_device_prefs_into_account_db(slot.db, dev.prefs, core_opt=Some(slot.core), preserve_unmentioned_ws=true)
   }
   for name in TOLD_CALLS {
-    // A later prefs.set can turn reports off after the last client.reports call.
-    if name == "client.reports" && (dev.core.client_reporting() == Some(false) || dev.prefs.get("reports") is Some(base_codec::Json::Str("off"))) {
-      slot.core.stop_client_reporting()
-      continue
-    }
     for key in dev.slots.told.keys() {
       match dev.slots.told.get(key) {
         Some((n, params)) => if n == name {
@@ -828,6 +854,9 @@ fn retire_slot(slot : RuntimeSession) -> Unit {
   slot.chat_emit_cache.clear()
   slot.router_typed.forget(None)
   wal_hidden_let_go(slot)
+  // (approving face to face is the account's: its connections closed, one that waited for this device's keys too, which
+  // no reading's end tells a slot let go of)
+  slot.core.pair_let_go()
   slot.desired_mesh_stations.clear()
   for addr in slot.mesh_transports.keys() {
     slot.core.detach_station_transport(addr)

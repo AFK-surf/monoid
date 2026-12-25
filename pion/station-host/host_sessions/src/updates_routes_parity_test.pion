@@ -158,19 +158,29 @@ test "station operations explain organization control and keep ordinary member e
     let key = "station.refused.org.managedStation"
     let it = "this station is managed by an organization; manage it in the organization console"
     check_station_refusal(updates_check_gate(ask, true, words), key, "this station is managed by an organization; manage updates in the organization console")
-    check_station_refusal(Some(member_station_restart(w, -1, ask)), key, it)
+    check_station_refusal(Some(member_station_restart(w, -1, ask, words)), key, it)
     check_station_refusal(cloud_origin_refusal(agent, words), key, "this station is managed by an organization; manage its cloud origin in the organization console")
     check_station_refusal(move_station_refusal(w, "", ask, "/move"), key, it)
     let get = host_mesh::MemberAsk::{ ..ask, method: "GET" }
     check_station_refusal(move_station_refusal(w, "", get, "/retire/preview"), key, it)
     debug_assert(move_station_refusal(w, "", get, "/moved") is None, "read access")
-    debug_assert(member_station_restart(w, -1, local).status == 409, "local manager reaches launcher")
+    debug_assert(member_station_restart(w, -1, local, words).status == 409, "local manager reaches launcher")
   }
   let member = ur_ask("member", "POST", "/updates/check", "{}")
   let data = scratch("move-refusal")
   check_station_refusal(updates_check_gate(member, true, words), "", words.tr("station.admin.updatesManagersOnly", []))
-  check_station_refusal(Some(member_station_restart(w, -1, member)), "", "only the home workspace's owners and admins can restart this station")
-  check_station_refusal(cloud_origin_refusal(member.viewer, words), "", words.tr("station.cloudOrigin.managersOnly", []))
+  check_station_refusal(Some(member_station_restart(w, -1, member, words)), "", words.tr("station.restart.managersOnly", []))
+  for home in [true, false] {
+    let of_role = fn(role : String) -> host_mesh::Viewer { host_mesh::Viewer::{ ..ur_ask(role, "POST", "/station/cloud-origin", "{}").viewer, home: home } }
+    check_station_refusal(cloud_origin_refusal(of_role("member"), words), "", words.tr("station.cloudOrigin.ownersAdminsOnly", []))
+    debug_assert(cloud_origin_refusal(of_role("admin"), words) is None && cloud_origin_refusal(of_role("owner"), words) is None, "every workspace's managers")
+    for role in ["admin", "owner", "member"] {
+      let ask = host_mesh::MemberAsk::{ ..member, viewer: of_role(role) }
+      let status = member_station_restart(w, -1, ask, words).status
+      // (409: it reached the launcher, and there is none here)
+      if status != (if role == "member" { 403 } else { 409 }) { panic(role + " restarts: " + status.to_string()) }
+    }
+  }
   check_station_refusal(move_station_refusal(w, data, member, "/retire"), "station.refused.retire.managersOnly", "only the workspace's owners and admins retire a station")
   check_station_refusal(move_station_refusal(w, data, member, "/move"), "", host_upkeep::config_lang(w, data).tr("station.move.managersOnly", []))
 }
@@ -204,7 +214,7 @@ test "elevation and congestion changes require station management" (w : World) {
       check_station_refusal(Some(network), "", words.tr("station.network.managersOnly", []))
     } else {
       debug_assert(elevation.status == 200, elevation.body)
-      debug_assert(network.status == 200 && network.body == "{\"congestion\":\"cubic\"}", network.body)
+      debug_assert(network.status == 200 && network.body == "{\"congestion\":\"cubic\",\"dht\":false,\"dhtDefault\":false,\"dhtEnvOff\":false}", network.body)
     }
   }
   pool.stop()

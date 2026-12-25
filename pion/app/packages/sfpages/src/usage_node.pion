@@ -112,7 +112,7 @@ fn usage_ranks_node(parent : view::View, core : settings::Core, v : () -> Option
   }
   let lists_of = fn() -> ImmArray[core_bus::TypedUsageList] {
     match v() {
-      Some(uv) => uv.lists
+      Some(uv) => uv.lists.items
       Option::None => [].take_imm()
     }
   }
@@ -125,7 +125,7 @@ fn usage_ranks_node(parent : view::View, core : settings::Core, v : () -> Option
   }
   let all_items = fn() -> ImmArray[core_bus::TypedUsageItem] {
     match list_now() {
-      Some(l) => l.items
+      Some(l) => l.items.items
       Option::None => [].take_imm()
     }
   }
@@ -439,17 +439,17 @@ fn usage_overview_node(parent : view::View, core : settings::Core, v : () -> Opt
   let shown_v = fn() { if v() is Some(_) { v() } else { chart() } }
   let cost = fn() -> Option[core_bus::TypedUsageTile] {
     match v() {
-      Some(uv) => if uv.tiles.length() > 0 { Some(uv.tiles[0]) } else { Option::None }
+      Some(uv) => if uv.tiles.items.length() > 0 { Some(uv.tiles.items[0]) } else { Option::None }
       Option::None => Option::None
     }
   }
   let has_daily = fn() {
     match chart_shown() {
-      Some(cs) => !cs.empty && cs.daily.length() > 0
+      Some(cs) => !cs.empty && cs.daily.items.length() > 0
       Option::None => false
     }
   }
-  parent.pick(fn() { match chart() { Some(c) => c.tiles.length() > 0; Option::None => false } }, fn(at, has_tiles) {
+  parent.pick(fn() { match chart() { Some(c) => c.tiles.items.length() > 0; Option::None => false } }, fn(at, has_tiles) {
     if !has_tiles {
       usage_inline_actions_bar(at, inline_export?=inline_export, inline_share?=inline_share, tips?=tips)
       return
@@ -478,7 +478,7 @@ fn usage_overview_node(parent : view::View, core : settings::Core, v : () -> Opt
           match shown_v() {
             Some(shown) => {
               let period = shown.period
-              let label = if shown.tiles.length() > 0 { shown.tiles[0].label } else { "" }
+              let label = if shown.tiles.items.length() > 0 { shown.tiles.items[0].label } else { "" }
               if period == "" { label } else { label + " · " + period }
             }
             Option::None => ""
@@ -580,13 +580,13 @@ fn usage_overview_node(parent : view::View, core : settings::Core, v : () -> Opt
           }, loc="src/sfpages/usage_node.pion@stillfail")
         }, loc="src/sfpages/usage_node.pion@stillfail")
         |> ignore
-        f.show(fn() { match shown_v() { Some(s) => s.tiles.length() >= 4; Option::None => false } }, fn(right) {
+        f.show(fn() { match shown_v() { Some(s) => s.tiles.items.length() >= 4; Option::None => false } }, fn(right) {
           right.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/usage_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(16.0), loc="src/sfpages/usage_node.pion@stillfail").padding(.Is((0.0, 0.0, 0.0, 2.0)), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/usage_node.pion@stillfail").wraps(.Is(Some(10.0)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
           let tile_box = fn(idx : Int) {
             right.box(fn(m) {
               let tile = fn() -> Option[core_bus::TypedUsageTile] {
                 match shown_v() {
-                  Some(s) => if idx < s.tiles.length() { Some(s.tiles[idx]) } else { Option::None }
+                  Some(s) => if idx < s.tiles.items.length() { Some(s.tiles.items[idx]) } else { Option::None }
                   Option::None => Option::None
                 }
               }
@@ -652,7 +652,7 @@ fn usage_prices_link_node(parent : view::View, core : settings::Core, flush_left
 fn usage_split_node(parent : view::View, v : () -> Option[core_bus::TypedUsageView], choices_v : () -> Option[core_bus::TypedUsageView], filtered : () -> Option[core_bus::TypedUsageView], press : UsagePress) -> Unit {
   let lists_c = signals::computed(fn(_) {
     match choices_v() {
-      Some(cv) => cv.lists
+      Some(cv) => cv.lists.items
       Option::None => [].take_imm()
     }
   }, same=fn(a, b) { physical_equal(a, b) || a == b }, loc="src/sfpages/usage_node.pion@stillfail")
@@ -660,7 +660,7 @@ fn usage_split_node(parent : view::View, v : () -> Option[core_bus::TypedUsageVi
     let ls = lists_c.get()
     collections::arr_filter(["people", "models", "profiles"], fn(k) {
       for l in ls {
-        if l.key == k && l.parts.length() > 0 { return true }
+        if l.key == k && l.parts.items.length() > 0 { return true }
       }
       false
     })
@@ -681,10 +681,10 @@ fn usage_split_node(parent : view::View, v : () -> Option[core_bus::TypedUsageVi
     }
     match v() {
       Some(uv) => {
-        for d in uv.daily {
+        for d in uv.daily.items {
           if d.day == picked {
             let out : Array[String] = []
-            for s in d.parts_text { out.push(s) }
+            for s in d.parts_text.items { out.push(s) }
             return Some(out)
           }
         }
@@ -716,9 +716,9 @@ fn usage_split_node(parent : view::View, v : () -> Option[core_bus::TypedUsageVi
           if key != "" {
             match filtered() {
               Some(fv) => {
-                for l in fv.lists {
+                for l in fv.lists.items {
                   if l.key == split {
-                    for it in l.items {
+                    for it in l.items.items {
                       if it.key == key { return it.cost_text }
                     }
                     return "$0"
@@ -758,7 +758,7 @@ fn usage_split_node(parent : view::View, v : () -> Option[core_bus::TypedUsageVi
         let out : Array[(Int, core_bus::TypedUsageSeries)] = []
         match v() {
           Some(uv) => {
-            for i, s in uv.series { out.push((i, s)) }
+            for i, s in uv.series.items { out.push((i, s)) }
           }
           Option::None => ()
         }
@@ -790,7 +790,7 @@ fn usage_split_node(parent : view::View, v : () -> Option[core_bus::TypedUsageVi
               if usage_chart_only(v()) != "" && !selected() {
                 ui::tree_theme().color(.TintStrong)
               } else {
-                usage_series_ink(match v() { Some(uv) => uv.series; Option::None => [].take_imm() }, p.get().0)
+                usage_series_ink(match v() { Some(uv) => uv.series.items; Option::None => ImmArray::new() }, p.get().0)
               }
             }), loc="src/sfpages/usage_node.pion@stillfail")
             |> ignore
@@ -834,7 +834,7 @@ fn usage_split_node(parent : view::View, v : () -> Option[core_bus::TypedUsageVi
 fn usage_chart_node(parent : view::View, v : () -> Option[core_bus::TypedUsageView], filtered : () -> Option[core_bus::TypedUsageView]) -> Unit {
   let daily = fn() -> ImmArray[core_bus::TypedUsageDay] {
     match v() {
-      Some(uv) => uv.daily
+      Some(uv) => uv.daily.items
       Option::None => [].take_imm()
     }
   }
@@ -850,7 +850,7 @@ fn usage_chart_node(parent : view::View, v : () -> Option[core_bus::TypedUsageVi
       let target = match d { Some(x) => x.day; Option::None => "" }
       match filtered() {
         Some(fv) => {
-          for one in fv.daily {
+          for one in fv.daily.items {
             if one.day == target { return Some(one) }
           }
           Option::None
@@ -1092,7 +1092,7 @@ fn usage_bar_node(parent : view::View, v : () -> Option[core_bus::TypedUsageView
         bar.show(on, fn(parts) {
           // (as high as the bar, its parts sharing it)
           parts.grow(.Is(1.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-          let shares = fn() -> ImmArray[Double] { match d() { Some(day) => day.shares; Option::None => [].take_imm() } }
+          let shares = fn() -> ImmArray[Double] { match d() { Some(day) => day.shares.items; Option::None => ImmArray::new() } }
           parts.show(fn() { shares().length() == 0 }, fn(p) {
             p.grow(.Is(1.0), loc="src/sfpages/usage_node.pion@stillfail").ground(.By(fn() { ui::tree_theme().color(.Accent) }), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/usage_node.pion@stillfail")
@@ -1112,7 +1112,7 @@ fn usage_bar_node(parent : view::View, v : () -> Option[core_bus::TypedUsageView
             .basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail")
             .min_height(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail")
             .ground(.By(fn() {
-              let series = match v() { Some(uv) => uv.series; Option::None => [].take_imm() }
+              let series = match v() { Some(uv) => uv.series.items; Option::None => ImmArray::new() }
               let only = usage_chart_only(v())
               if only != "" && (p.get().0 >= series.length() || series[p.get().0].key != only) {
                 ui::tree_theme().color(.TintStrong)
@@ -1166,9 +1166,9 @@ fn usage_narrowed_node(parent : view::View, v : () -> Option[core_bus::TypedUsag
           Option::None => ""
         }
         match chart() {
-          Some(c) if c.series.length() > 0 => {
+          Some(c) if c.series.items.length() > 0 => {
             if list == c.split {
-              for p in c.series {
+              for p in c.series.items {
                 if p.key == key { return p.name }
               }
             }
@@ -1184,9 +1184,9 @@ fn usage_narrowed_node(parent : view::View, v : () -> Option[core_bus::TypedUsag
       let name = fn() {
         let fallback = match v() { Some(uv) => uv.period; Option::None => "" }
         match chart() {
-          Some(c) if c.daily.length() > 0 => {
+          Some(c) if c.daily.items.length() > 0 => {
             let day = usage_pick.day.get()
-            for d in c.daily {
+            for d in c.daily.items {
               if d.day == day { return d.name }
             }
             fallback
@@ -1207,15 +1207,14 @@ fn usage_narrowed_node(parent : view::View, v : () -> Option[core_bus::TypedUsag
 /// Synchronized 3-row concurrency (`Agent` / `后台任务` / `跨站任务`) + whole-machine CPU + whole-machine memory card
 /// (`usageWorkload`, views/usage-workload.ts): shown on `7 天`, `30 天`, and single-day `15m` drilldown (hidden on `累计`).
 /// Hovering or dragging horizontally across the plot scrubs all three rows in lockstep with zero vertical layout shift.
-fn usage_workload_node(parent : view::View, wl : () -> Option[codec::Json], buckets_last : signals::Ref[(Option[codec::Json], ImmArray[core_bus::TypedWorkloadBucket])], hidden : () -> Bool, page_w : () -> Double, tips? : sf::TipLayer) -> Unit {
+fn usage_workload_node(parent : view::View, wl : () -> Option[core_bus::TypedWorkloadView], hidden : () -> Bool, page_w : () -> Double, tips? : sf::TipLayer) -> Unit {
   parent.show(fn() {
-    let v = wl()
-    !hidden() && v is Some(codec::Json::Object(_)) && !settings::flag(v, "empty")
+    !hidden() && wl() is Some(v) && !v.empty
   }, fn(at) {
     at.padding(.Is((0.0, ug_body_gap, 0.0, 0.0)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
     ug_card_node(at, fn(k) {
-      workload_charts_body(k, wl, page_w, usage_pick.scrub, usage_pick.station, true, buckets_last~, tips?=tips)
-      usage_notes_node(k, wl)
+      workload_charts_body(k, wl, page_w, usage_pick.scrub, usage_pick.station, true, tips?=tips)
+      usage_notes_lines_node(k, fn() { match wl() { Some(v) => v.notes.items.to_array(); Option::None => [] } })
     })
   }, loc="src/sfpages/usage_node.pion@stillfail")
 }
@@ -1234,15 +1233,16 @@ fn wl_head_trailing_below(page_w : Double) -> Bool {
 /// `scrub` and `station`: the page's own, so another page's choice is never this one's. `head_trailing` makes what
 /// stands at the title's line's end (the overview's span and its way to 用量), onto a line of its own where they do not
 /// fit beside it.
-fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w : () -> Double, scrub : signals::Signal[Double], station : signals::Signal[String], show_stations : Bool, buckets_last~ : signals::Ref[(Option[codec::Json], ImmArray[core_bus::TypedWorkloadBucket])], head_trailing? : (view::View) -> Unit, tips? : sf::TipLayer) -> Unit {
-  let title_c = signals::computed(fn(_) { settings::text(wl(), "title") }, loc="src/sfpages/usage_node.pion@stillfail")
-  let station_sel_c = signals::computed(fn(_) { (settings::text(wl(), "station"), settings::text(wl(), "stationName")) }, loc="src/sfpages/usage_node.pion@stillfail")
-  let series_c = signals::computed(fn(_) { settings::strings(wl(), "series") }, loc="src/sfpages/usage_node.pion@stillfail")
-  let conc_c = signals::computed(fn(_) { settings::field(wl(), "concurrent") }, loc="src/sfpages/usage_node.pion@stillfail")
-  let cpu_c = signals::computed(fn(_) { settings::field(wl(), "cpu") }, loc="src/sfpages/usage_node.pion@stillfail")
-  let mem_c = signals::computed(fn(_) { settings::field(wl(), "memory") }, loc="src/sfpages/usage_node.pion@stillfail")
-  let buckets_c = signals::computed(fn(_) { sfbase::workload_buckets_held(buckets_last, wl()) }, loc="src/sfpages/usage_node.pion@stillfail")
-  let stations_c = signals::computed(fn(_) { settings::items(wl(), "stations") }, loc="src/sfpages/usage_node.pion@stillfail")
+fn workload_charts_body(k : view::View, wl : () -> Option[core_bus::TypedWorkloadView], page_w : () -> Double, scrub : signals::Signal[Double], station : signals::Signal[String], show_stations : Bool, head_trailing? : (view::View) -> Unit, tips? : sf::TipLayer) -> Unit {
+  let now = fn() { wl().unwrap_or(wl_blank()) }
+  let title_c = signals::computed(fn(_) { now().title }, loc="src/sfpages/usage_node.pion@stillfail")
+  let station_sel_c = signals::computed(fn(_) { (now().station, now().station_name) }, loc="src/sfpages/usage_node.pion@stillfail")
+  let series_c = signals::computed(fn(_) { now().series }, loc="src/sfpages/usage_node.pion@stillfail")
+  let conc_c = signals::computed(fn(_) { now().concurrent }, loc="src/sfpages/usage_node.pion@stillfail")
+  let cpu_c = signals::computed(fn(_) { now().cpu }, loc="src/sfpages/usage_node.pion@stillfail")
+  let mem_c = signals::computed(fn(_) { now().memory }, loc="src/sfpages/usage_node.pion@stillfail")
+  let buckets_c = signals::computed(fn(_) { now().buckets }, loc="src/sfpages/usage_node.pion@stillfail")
+  let stations_c = signals::computed(fn(_) { now().stations }, loc="src/sfpages/usage_node.pion@stillfail")
   let chart_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let scale_col_w = fn() { wl_scale_w_of(page_w()) }
   let piece_fn = fn(px : Double, py : Double) -> Int {
@@ -1253,7 +1253,7 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
           return -1
         }
         let lw = signals::untracked(scale_col_w) * ca.words_scale() + wl_scale_gap
-        wl_bucket_at_x(px, lw, aw, signals::untracked(fn() { buckets_c.get().length() }))
+        wl_bucket_at_x(px, lw, aw, signals::untracked(fn() { buckets_c.get().items.length() }))
       }
       Option::None => -1
     }
@@ -1267,7 +1267,7 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
     if h < 0 && s_at < 0.0 {
       return -1
     }
-    let bs = buckets_c.get()
+    let bs = buckets_c.get().items
     let n = bs.length()
     if n <= 0 {
       return -1
@@ -1279,7 +1279,7 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
       return -1
     }
     for i, b in bs {
-      if (b.at - s_at).abs() < 1.0 { return i }
+      if (b.at.to_double() - s_at).abs() < 1.0 { return i }
     }
     -1
   }
@@ -1288,7 +1288,7 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
     if idx < 0 {
       return Option::None
     }
-    let bs = buckets_c.get()
+    let bs = buckets_c.get().items
     if idx < bs.length() { Some(bs[idx]) } else { Option::None }
   }, loc="src/sfpages/usage_node.pion@stillfail")
   let active_bucket = fn() -> Option[core_bus::TypedWorkloadBucket] { active_bucket_c.get() }
@@ -1347,7 +1347,7 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
       meta.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(12.0), loc="src/sfpages/usage_node.pion@stillfail").wraps(.Is(Some(8.0)), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
       meta.box(fn(leg) {
         leg.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(12.0), loc="src/sfpages/usage_node.pion@stillfail").wraps(.Is(Some(6.0)), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-        leg.each(fn() { collections::arr_mapi(series_c.get(), fn(i, name) { (i, name) }) }, fn(p) { p.0 }, fn(item, p) {
+        leg.each(fn() { collections::arr_mapi(series_c.get().items.to_array(), fn(i, name) { (i, name) }) }, fn(p) { p.0 }, fn(item, p) {
           item.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
           item.box(fn(dot) {
             dot
@@ -1378,9 +1378,9 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
     let lead_w = fn() { scale_col_w() * chart_area.words_scale() + wl_scale_gap }
     let at_from_window_x = fn(wx : Double) -> Double {
       let (ax, _, aw, _) = chart_area.rect()
-      let bs = signals::untracked(fn() { buckets_c.get() })
+      let bs = signals::untracked(fn() { buckets_c.get().items })
       let idx = wl_bucket_at_x(wx - ax, signals::untracked(lead_w), aw, bs.length())
-      if idx >= 0 && idx < bs.length() { bs[idx].at } else { -1.0 }
+      if idx >= 0 && idx < bs.length() { bs[idx].at.to_double() } else { -1.0 }
     }
     chart_area
     .gap(.Is(14.0), loc="src/sfpages/usage_node.pion@stillfail")
@@ -1398,10 +1398,10 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
       }
     })
     |> ignore
-    let make_row_head = fn(row_box : view::View, summary_fn : () -> Option[codec::Json], scrub_full : (core_bus::TypedWorkloadBucket) -> String, scrub_short : (core_bus::TypedWorkloadBucket) -> String) {
+    let make_row_head = fn(row_box : view::View, summary_fn : () -> core_bus::TypedWorkloadSummary, scrub_full : (core_bus::TypedWorkloadBucket) -> String, scrub_short : (core_bus::TypedWorkloadBucket) -> String) {
       row_box.box(fn(hdr) {
         hdr.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(10.0), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-        sf::words_node(hdr, fn() { settings::text(summary_fn(), "title") }, fn() { ug_wl_row_title }, loc="src/sfpages/usage_node.pion@stillfail")
+        sf::words_node(hdr, fn() { summary_fn().title }, fn() { ug_wl_row_title }, loc="src/sfpages/usage_node.pion@stillfail")
         .shrink(.Is(0.0), loc="src/sfpages/usage_node.pion@stillfail")
         |> ignore
         hdr.box(fn(right) {
@@ -1420,26 +1420,26 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
                 Some(b) => scrub_full(b)
                 Option::None => {
                   let s = summary_fn()
-                  let p_lbl = settings::text(s, "peakLabel")
-                  let p_val = settings::text(s, "peakValue")
-                  let a_lbl = settings::text(s, "avgLabel")
-                  let a_val = settings::text(s, "avgValue")
+                  let p_lbl = s.peak_label
+                  let p_val = s.peak_value
+                  let a_lbl = s.avg_label
+                  let a_val = s.avg_value
                   let base = p_lbl + " " + p_val + "   " + a_lbl + " " + a_val
-                  let cap_v = settings::text(s, "capValue")
+                  let cap_v = s.cap_value.unwrap_or("")
                   if cap_v != "" { base + "   / " + cap_v } else { base }
                 }
               }
             }), loc="src/sfpages/usage_node.pion@stillfail")
-            .words_look(.Is(ui::style_words(ug_wl_stat_value)), loc="src/sfpages/usage_node.pion@stillfail")
+            .words_look(.By(fn() { ui::style_words(ug_wl_stat_value) }), loc="src/sfpages/usage_node.pion@stillfail")
             .ink(.By(fn() { ui::style_ink(ug_wl_stat_value) }), loc="src/sfpages/usage_node.pion@stillfail")
             .shorter(.By(fn() {
               match active_bucket() {
                 Some(b) => [scrub_short(b)]
                 Option::None => {
                   let s = summary_fn()
-                  let p_val = settings::text(s, "peakValue")
-                  let p_s = settings::text(s, "peakLabel") + " " + p_val
-                  let a_s = settings::text(s, "avgLabel") + " " + settings::text(s, "avgValue")
+                  let p_val = s.peak_value
+                  let p_s = s.peak_label + " " + p_val
+                  let a_s = s.avg_label + " " + s.avg_value
                   [p_s + "  " + a_s, p_val + "  " + a_s, p_val + " " + a_s, p_s]
                 }
               }
@@ -1455,7 +1455,7 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
       }, loc="src/sfpages/usage_node.pion@stillfail")
       |> ignore
     }
-    let make_scale_and_plot = fn(row_box : view::View, plot_h : Double, summary_fn : () -> Option[codec::Json], shapes_fn : (Double) -> Array[paint::Shape]) {
+    let make_scale_and_plot = fn(row_box : view::View, plot_h : Double, summary_fn : () -> core_bus::TypedWorkloadSummary, shapes_fn : (Double) -> Array[paint::Shape]) {
       row_box.box(fn(strip) {
         strip.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(wl_scale_gap), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
         strip.box(fn(sc) {
@@ -1466,12 +1466,12 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
           .lines_up(.Is(Some(.End)), loc="src/sfpages/usage_node.pion@stillfail")
           .shrink(.Is(0.0), loc="src/sfpages/usage_node.pion@stillfail")
           |> ignore
-          sf::words_node(sc, fn() { settings::text(summary_fn(), "topLabel") }, fn() { ug_scale_label }, loc="src/sfpages/usage_node.pion@stillfail")
+          sf::words_node(sc, fn() { summary_fn().top_label }, fn() { ug_scale_label }, loc="src/sfpages/usage_node.pion@stillfail")
           .shrink(.Is(1.0), loc="src/sfpages/usage_node.pion@stillfail")
           .min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail")
           .allow_ellipsis(.Is(true), loc="src/sfpages/usage_node.pion@stillfail")
           |> ignore
-          sf::words_node(sc, fn() { settings::text(summary_fn(), "zeroLabel") }, fn() { ug_scale_label }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+          sf::words_node(sc, fn() { summary_fn().zero_label }, fn() { ug_scale_label }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/usage_node.pion@stillfail")
         |> ignore
         strip.box(fn(plot_holder) {
@@ -1496,32 +1496,32 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
     chart_area.box(fn(r1) {
       r1.gap(.Is(6.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
       make_row_head(r1, conc_sum, fn(b) {
-        if settings::flag(conc_sum(), "empty") {
+        if conc_sum().empty {
           return "—"
         }
-        let sers = series_c.get()
+        let sers = series_c.get().items.to_array()
         let s0 = collections::arr_get(sers, 0).unwrap_or("Agent")
         let s1 = collections::arr_get(sers, 1).unwrap_or("Job")
         let s2 = collections::arr_get(sers, 2).unwrap_or("Task")
-        let a = wl_one_dec(b.agent / 1000.0)
-        let j = wl_one_dec(b.job / 1000.0)
-        let t = wl_one_dec(b.task / 1000.0)
+        let a = wl_one_dec(b.agent.to_double() / 1000.0)
+        let j = wl_one_dec(b.job.to_double() / 1000.0)
+        let t = wl_one_dec(b.task.to_double() / 1000.0)
         let base = s0 + " " + a + "   " + s1 + " " + j + "   " + s2 + " " + t
-        match b.peak {
-          Some(pk) => sf::t("core-views.usage.workload.peak") + " " + dmath::round_half_up(pk).to_int().to_string() + "   " + base
+        match b.peaks {
+          Some(p) => sf::t("core-views.usage.workload.peak") + " " + p.work.to_string() + "   " + base
           Option::None => base
         }
       }, fn(b) {
-        if settings::flag(conc_sum(), "empty") {
+        if conc_sum().empty {
           return "—"
         }
-        let a = wl_one_dec(b.agent / 1000.0)
-        let j = wl_one_dec(b.job / 1000.0)
-        let t = wl_one_dec(b.task / 1000.0)
+        let a = wl_one_dec(b.agent.to_double() / 1000.0)
+        let j = wl_one_dec(b.job.to_double() / 1000.0)
+        let t = wl_one_dec(b.task.to_double() / 1000.0)
         a + " / " + j + " / " + t
       })
       make_scale_and_plot(r1, wl_conc_h, conc_sum, fn(w) {
-        wl_conc_shapes(buckets_c.get(), settings::number(conc_sum(), "top"), w, wl_conc_h, active_idx())
+        wl_conc_shapes(buckets_c.get().items, conc_sum().top, w, wl_conc_h, active_idx())
       })
     }, loc="src/sfpages/usage_node.pion@stillfail")
     |> ignore
@@ -1530,10 +1530,10 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
     chart_area.box(fn(r2) {
       r2.gap(.Is(6.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
       make_row_head(r2, cpu_sum, fn(b) {
-        match b.cpu {
+        match wl_number(b.cpu) {
           Some(v) => {
             let avg_s = sf::t("core-views.usage.workload.avg") + " " + wl_fmt_cores(v)
-            match b.cpu_peak {
+            match wl_number(collections::opt_bind(b.peaks, fn(p) { p.cpu })) {
               Some(pk) => sf::t("core-views.usage.workload.peak") + " " + wl_fmt_cores(pk) + "   " + avg_s
               Option::None => wl_fmt_cores(v)
             }
@@ -1541,13 +1541,13 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
           Option::None => "—"
         }
       }, fn(b) {
-        match b.cpu {
+        match wl_number(b.cpu) {
           Some(v) => wl_fmt_cores(v)
           Option::None => "—"
         }
       })
       make_scale_and_plot(r2, wl_metric_h, cpu_sum, fn(w) {
-        wl_metric_shapes(buckets_c.get(), fn(b) { (b.cpu, b.cpu_peak) }, settings::number(cpu_sum(), "top"), wl_opt_number(cpu_sum(), "cap"), w, wl_metric_h, sf::theme().p.accent, active_idx())
+        wl_metric_shapes(buckets_c.get().items, fn(b) { (wl_number(b.cpu), wl_number(collections::opt_bind(b.peaks, fn(p) { p.cpu }))) }, cpu_sum().top, cpu_sum().cap, w, wl_metric_h, sf::theme().p.accent, active_idx())
       })
     }, loc="src/sfpages/usage_node.pion@stillfail")
     |> ignore
@@ -1556,10 +1556,10 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
     chart_area.box(fn(r3) {
       r3.gap(.Is(6.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
       make_row_head(r3, mem_sum, fn(b) {
-        match b.mem {
+        match wl_number(b.mem) {
           Some(v) => {
             let avg_s = sf::t("core-views.usage.workload.avg") + " " + wl_fmt_mem(v)
-            match b.mem_peak {
+            match wl_number(collections::opt_bind(b.peaks, fn(p) { p.mem })) {
               Some(pk) => sf::t("core-views.usage.workload.peak") + " " + wl_fmt_mem(pk) + "   " + avg_s
               Option::None => wl_fmt_mem(v)
             }
@@ -1567,13 +1567,13 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
           Option::None => "—"
         }
       }, fn(b) {
-        match b.mem {
+        match wl_number(b.mem) {
           Some(v) => wl_fmt_mem(v)
           Option::None => "—"
         }
       })
       make_scale_and_plot(r3, wl_metric_h, mem_sum, fn(w) {
-        wl_metric_shapes(buckets_c.get(), fn(b) { (b.mem, b.mem_peak) }, settings::number(mem_sum(), "top"), wl_opt_number(mem_sum(), "cap"), w, wl_metric_h, sf::theme().p.blue, active_idx())
+        wl_metric_shapes(buckets_c.get().items, fn(b) { (wl_number(b.mem), wl_number(collections::opt_bind(b.peaks, fn(p) { p.mem }))) }, mem_sum().top, mem_sum().cap, w, wl_metric_h, sf::theme().p.blue, active_idx())
       })
       // Shared X-axis ticks aligned directly under the plot column
       r3.box(fn(axis_row) {
@@ -1586,7 +1586,7 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
           ticks_holder.grow(.Is(1.0), loc="src/sfpages/usage_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
           ticks_holder.by_room(fn(ticks, room) {
             ticks.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-            ticks.each(fn() { wl_tick_slots(buckets_c.get(), plot_w=room.width(), words_scale=ticks.words_scale()) }, fn(s) { s.0 }, fn(slot, s) {
+            ticks.each(fn() { wl_tick_slots(buckets_c.get().items, plot_w=room.width(), words_scale=ticks.words_scale()) }, fn(s) { s.0 }, fn(slot, s) {
               slot
               .row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail")
               .grow(.By(fn() { s.get().1 }), loc="src/sfpages/usage_node.pion@stillfail")
@@ -1601,7 +1601,7 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
               }), loc="src/sfpages/usage_node.pion@stillfail")
               |> ignore
               slot.words(.By(fn() { s.get().2 }), loc="src/sfpages/usage_node.pion@stillfail")
-              .words_look(.Is(ui::style_words(ug_label)), loc="src/sfpages/usage_node.pion@stillfail")
+              .words_look(.By(fn() { ui::style_words(ug_label) }), loc="src/sfpages/usage_node.pion@stillfail")
               .ink(.By(fn() { ui::style_ink(ug_label) }), loc="src/sfpages/usage_node.pion@stillfail")
               .shorter(.Is([""]), loc="src/sfpages/usage_node.pion@stillfail")
               |> ignore
@@ -1617,14 +1617,14 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
   }, loc="src/sfpages/usage_node.pion@stillfail")
   |> ignore
   // Per-station summary & click-to-filter rows (concentric with card corners).
-  k.show(fn() { show_stations && stations_c.get().length() > 0 }, fn(st_block) {
+  k.show(fn() { show_stations && stations_c.get().items.length() > 0 }, fn(st_block) {
     let out = sf::corner_inset - sf::card_pad_now()
     st_block.margin(.Is((out, 0.0, out, 0.0)), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-    st_block.each(fn() { collections::arr_mapi(stations_c.get(), fn(i, item) { (i, item) }) }, fn(p) { settings::text(Some(p.1), "id") }, fn(row, p) {
+    st_block.each(fn() { collections::arr_mapi(stations_c.get().items.to_array(), fn(i, item) { (i, item) }) }, fn(p) { p.1.id }, fn(row, p) {
       let st_idx = fn() { p.get().0 }
-      let sv = fn() { Some(p.get().1) }
-      let sid = fn() { settings::text(sv(), "id") }
-      let sname = fn() { settings::text(sv(), "name") }
+      let sv = fn() { p.get().1 }
+      let sid = fn() { sv().id }
+      let sname = fn() { sv().name }
       let selected = fn() {
         let s = sid()
         s != "" && station_sel_c.get().0 == s
@@ -1633,12 +1633,12 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
         match active_bucket() {
           Some(b) => wl_station_scrub_display(b, st_idx(), sv(), selected())
           Option::None =>
-          (settings::text(sv(), "peakText"), settings::text(sv(), "cpuText"), settings::flag(sv(), "cpuWarn"), settings::text(sv(), "memText"), settings::flag(sv(), "memWarn"))
+          (sv().peak_text, sv().cpu_text, sv().cpu_warn, sv().mem_text, sv().mem_warn)
         }
       }
       sf::action_box_node(row, fn() {
         let word = if selected() { "web-main.usage.onlyOff" } else { "web-main.usage.only" }
-        sf::t(word, args=[("name", sname())]) + " " + settings::text(sv(), "peakText")
+        sf::t(word, args=[("name", sname())]) + " " + sv().peak_text
       }, fn(_) {
         signals::untracked(fn() {
           let id = sid()
@@ -1667,7 +1667,7 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
             .shrink(.Is(0.0), loc="src/sfpages/usage_node.pion@stillfail")
             .ground(.By(fn() {
               let p = sf::theme().p
-              if settings::flag(sv(), "online") { p.green } else { p.subtle }
+              if sv().online { p.green } else { p.subtle }
             }), loc="src/sfpages/usage_node.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/usage_node.pion@stillfail")
@@ -1789,7 +1789,7 @@ fn usage_body_node(parent : view::View, core : settings::Core, v : () -> Option[
           match v() {
             Some(uv) => {
               let lines : Array[String] = []
-              for n in uv.notes { lines.push(n) }
+              for n in uv.notes.items { lines.push(n) }
               lines.push(uv.basis)
               lines
             }
@@ -1826,8 +1826,8 @@ fn usage_summary_node(parent : view::View, v : () -> Option[core_bus::TypedUsage
               let out : Array[(Int, core_bus::TypedUsageFigure)] = []
               match sv() {
                 Some(sm) => {
-                  let lim = if sm.figures.length() < 3 { sm.figures.length() } else { 3 }
-                  for i in 0..<lim { out.push((i, sm.figures[i])) }
+                  let lim = if sm.figures.items.length() < 3 { sm.figures.items.length() } else { 3 }
+                  for i in 0..<lim { out.push((i, sm.figures.items[i])) }
                 }
                 Option::None => ()
               }
@@ -1873,7 +1873,7 @@ fn usage_named_node(n : view::View, lv : () -> Option[core_bus::TypedUsageFigure
       let out : Array[(Int, core_bus::TypedUsageNamed)] = []
       match lv() {
         Some(l) => {
-          for i, it in l.items { out.push((i, it)) }
+          for i, it in l.items.items { out.push((i, it)) }
         }
         Option::None => ()
       }
@@ -1904,8 +1904,8 @@ fn usage_year_node(parent : view::View, av : () -> Option[core_bus::TypedUsageAc
     let out : Array[String] = []
     match av() {
       Some(a) => {
-        let lim = if a.views.length() < 2 { a.views.length() } else { 2 }
-        for i in 0..<lim { out.push(a.views[i]) }
+        let lim = if a.views.items.length() < 2 { a.views.items.length() } else { 2 }
+        for i in 0..<lim { out.push(a.views.items[i]) }
       }
       Option::None => ()
     }
@@ -1955,7 +1955,7 @@ fn usage_year_node(parent : view::View, av : () -> Option[core_bus::TypedUsageAc
           match av() {
             Some(a) => {
               let f = first()
-              for m in a.months {
+              for m in a.months.items {
                 if m.week >= f { starts.push(m) }
               }
             }
@@ -1983,7 +1983,7 @@ fn usage_year_node(parent : view::View, av : () -> Option[core_bus::TypedUsageAc
           |> ignore
           b.show(fn() { m.get().2 != "" }, fn(w) {
             // (none where its weeks have not the room for it: the year's last month, its first week only)
-            w.words(.By(fn() { m.get().2 }), loc="src/sfpages/usage_node.pion@stillfail").words_look(.Is(ui::style_words(ug_grid_label)), loc="src/sfpages/usage_node.pion@stillfail").ink(.By(fn() { ui::style_ink(ug_grid_label) }), loc="src/sfpages/usage_node.pion@stillfail").shorter(.Is([""]), loc="src/sfpages/usage_node.pion@stillfail")
+            w.words(.By(fn() { m.get().2 }), loc="src/sfpages/usage_node.pion@stillfail").words_look(.By(fn() { ui::style_words(ug_grid_label) }), loc="src/sfpages/usage_node.pion@stillfail").ink(.By(fn() { ui::style_ink(ug_grid_label) }), loc="src/sfpages/usage_node.pion@stillfail").shorter(.Is([""]), loc="src/sfpages/usage_node.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/usage_node.pion@stillfail")
         }, loc="src/sfpages/usage_node.pion@stillfail")
@@ -1995,7 +1995,7 @@ fn usage_year_node(parent : view::View, av : () -> Option[core_bus::TypedUsageAc
             // (Monday's, Wednesday's and Friday's, as GitHub's: a name a row is taller than the rows)
             sf::words_node(lead, fn() {
               match av() {
-                Some(a) if shown() == 0 && row % 2 == 1 && row < a.weekdays.length() => a.weekdays[row]
+                Some(a) if shown() == 0 && row % 2 == 1 && row < a.weekdays.items.length() => a.weekdays.items[row]
                 _ => ""
               }
             }, fn() { ug_grid_label }, loc="src/sfpages/usage_node.pion@stillfail")
@@ -2015,10 +2015,10 @@ fn usage_year_node(parent : view::View, av : () -> Option[core_bus::TypedUsageAc
                 Some(a) =>
                 if shown() == 0 {
                   let k = wk * 7 + row
-                  let l = if k < a.cells.length() { a.cells[k] } else { -1 }
+                  let l = if k < a.cells.items.length() { a.cells.items[k] } else { -1 }
                   if l < 0 { 0L } else { ink(l) }
                 } else {
-                  let bars = if shown() == 1 { a.weekly } else { a.cumulative }
+                  let bars = if shown() == 1 { a.weekly.items } else { a.cumulative.items }
                   let h = if wk < bars.length() { bars[wk] } else { 0 }
                   if 7 - row <= h { sf::theme().p.accent } else { 0L }
                 }
@@ -2032,17 +2032,7 @@ fn usage_year_node(parent : view::View, av : () -> Option[core_bus::TypedUsageAc
               Some(t) =>
               sf::tip_node(t, cell, fn() {
                 match av() {
-                  Some(a) => {
-                    let k = if shown() == 0 { w.get() * 7 + row } else { w.get() }
-                    let all = if shown() == 0 {
-                      a.tips
-                    } else if shown() == 1 {
-                      a.week_tips
-                    } else {
-                      a.running_tips
-                    }
-                    if k < all.length() { all[k] } else { "" }
-                  }
+                  Some(a) => a.tip(shown(), w.get(), row)
                   Option::None => ""
                 }
               }, side=view::Side::Top, within=true)
@@ -2071,14 +2061,14 @@ fn usage_year_node(parent : view::View, av : () -> Option[core_bus::TypedUsageAc
           sf::words_node(leg, fn() { match av() { Some(a) => a.more; Option::None => "" } }, fn() { ug_grid_label }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/usage_node.pion@stillfail")
         |> ignore
-        p.show(fn() { match av() { Some(a) => a.captions.length() > 0 && a.captions[0] != ""; Option::None => false } }, fn(c) {
-          sf::words_node(c, fn() { match av() { Some(a) if a.captions.length() > 0 => a.captions[0]; _ => "" } }, fn() { ug_grid_label }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+        p.show(fn() { match av() { Some(a) => a.captions.items.length() > 0 && a.captions.items[0] != ""; Option::None => false } }, fn(c) {
+          sf::words_node(c, fn() { match av() { Some(a) if a.captions.items.length() > 0 => a.captions.items[0]; _ => "" } }, fn() { ug_grid_label }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/usage_node.pion@stillfail")
       } else {
-        p.show(fn() { match av() { Some(a) => shown() < a.captions.length(); Option::None => false } }, fn(c) {
+        p.show(fn() { match av() { Some(a) => shown() < a.captions.items.length(); Option::None => false } }, fn(c) {
           sf::words_node(c, fn() {
             match av() {
-              Some(a) if shown() < a.captions.length() => a.captions[shown()]
+              Some(a) if shown() < a.captions.items.length() => a.captions.items[shown()]
               _ => ""
             }
           }, fn() { ug_grid_label }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
@@ -2168,7 +2158,7 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
       Some(b) => {
         let mut found = false
         if only.0 == b.split {
-          for s in b.series {
+          for s in b.series.items {
             if s.key == only.1 { found = true; break }
           }
         }
@@ -2199,9 +2189,7 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
       None
     }
   }
-  let last_workload : signals::Ref[((String, Int, String, String), Option[codec::Json])] = signals::ref_new((("", 0, "", ""), Option::None))
-  // (its buckets read as it comes, while it is still found typed: the charts drawn later of a head kept read these)
-  let wl_buckets : signals::Ref[(Option[codec::Json], ImmArray[core_bus::TypedWorkloadBucket])] = signals::ref_new((Option::None, []))
+  let load : LoadShown[(String, Int, String, String, Int)] = LoadShown::new()
   let workload = fn() {
     if !(sfbase::usage_workload_enabled.v)() {
       return None
@@ -2210,21 +2198,10 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
     let days = usage_pick.days.get()
     let day = usage_pick.day.get()
     let station = usage_pick.station.get()
-    let key = (ws, days, day, station)
+    let key = (ws, days, day, station, sfbase::workspace_auth_epoch(ws))
     let st = read_of(usage_workload_ask(here(), days, day=day, station=station))
-    { let subject = (st.value); match subject {
-      Option::Some(_) => { let cur = subject; {
-        last_workload.v = (key, cur)
-        sfbase::workload_buckets_held(wl_buckets, cur) |> ignore
-        cur
-      } }
-      None =>
-      if st.error is None && last_workload.v.0 == key {
-        last_workload.v.1
-      } else {
-        Option::None
-      }
-    } }
+    let shown = load.show(key, sfbase::workload_of(st.value))
+    if st.error is Some(_) { Option::None } else { shown }
   }
   // (a choice pressed and what waits for what it reads: one at a time)
   let pressed : signals::Signal[Option[(Int, String)]] = signals::signal(Option::None)
@@ -2550,7 +2527,7 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
     if key == "workload" {
       workload_mounted.set(true)
       b.owns(fn() { workload_mounted.set(false) }) |> ignore
-      usage_workload_node(b, workload, wl_buckets, fn() {
+      usage_workload_node(b, workload, fn() {
         (match value() { Some(uv) => uv.details_preparing; Option::None => false }) ||
         (match chart() { Some(c) => c.details_preparing; Option::None => false })
       }, page_w, tips=tips)
@@ -2635,7 +2612,7 @@ pub fn usage_prices_node(v : view::View, core : settings::Core, here : () -> set
   let view = fn() { view_c.get() }
   let tables = fn() -> ImmArray[core_bus::TypedUsagePriceTable] {
     match view() {
-      Some(uv) => match uv.prices { Some(ps) => ps; Option::None => [].take_imm() }
+      Some(uv) => match uv.prices { Some(ps) => ps.items; Option::None => ImmArray::new() }
       Option::None => [].take_imm()
     }
   }
@@ -2648,10 +2625,10 @@ pub fn usage_prices_node(v : view::View, core : settings::Core, here : () -> set
     let merged_rows : Array[core_bus::TypedUsagePriceRow] = []
     let mut note = ""
     for t in ts {
-      if note == "" && t.rows.length() > 0 && t.note != "" {
+      if note == "" && t.rows.items.length() > 0 && t.note != "" {
         note = t.note
       }
-      for r in t.rows {
+      for r in t.rows.items {
         if r.model != "" && !seen.contains(r.model) {
           seen.push(r.model)
           merged_rows.push(r)
@@ -2661,7 +2638,7 @@ pub fn usage_prices_node(v : view::View, core : settings::Core, here : () -> set
     if note == "" {
       note = sf::t("web-main.usage.ratesNote")
     }
-    Some(core_bus::TypedUsagePriceTable::{ station: sf::t("web-main.usage.rates"), note, rows: merged_rows.take_imm() })
+    Some(core_bus::TypedUsagePriceTable::{ station: sf::t("web-main.usage.rates"), note, rows: core_bus::Rows::of(merged_rows) })
   }
   let wait = fn() -> Option[core_bus::TypedUsageWait] { match view() { Some(uv) => uv.wait; Option::None => Option::None } }
   let wait_reading = fn() { match wait() { Some(w) => w.reading; Option::None => false } }
@@ -2708,10 +2685,10 @@ fn up_card_node(parent : view::View, tv : () -> Option[core_bus::TypedUsagePrice
   sf::page_card_node(parent, fn(k) {
     sf::words_node(k, fn() { match tv() { Some(t) => t.station; Option::None => "" } }, fn() { up_station }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
     sf::words_node(k, fn() { match tv() { Some(t) => t.note; Option::None => "" } }, fn() { sf::wide_list_note }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-    k.show(fn() { match tv() { Some(t) => t.rows.length() == 0; Option::None => true } }, fn(n) {
+    k.show(fn() { match tv() { Some(t) => t.rows.items.length() == 0; Option::None => true } }, fn(n) {
       sf::words_node(n, fn() { sf::t("web-main.usage.noModelUsage") }, fn() { sf::wide_list_note }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/usage_node.pion@stillfail")
-    k.show(fn() { match tv() { Some(t) => t.rows.length() > 0; Option::None => false } }, fn(t) {
+    k.show(fn() { match tv() { Some(t) => t.rows.items.length() > 0; Option::None => false } }, fn(t) {
       // (at the card's foot: as far past the card's words under it as its scroll reaches to either side,
       // up_table_across)
       t.margin(.Is((0.0, 0.0, 0.0, sf::corner_inset - sf::card_pad_now())), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
@@ -2728,16 +2705,16 @@ fn up_card_node(parent : view::View, tv : () -> Option[core_bus::TypedUsagePrice
 
 ///|
 fn up_tree(tv : Option[core_bus::TypedUsagePriceTable]) -> Option[codec::Json] {
-  guard tv is Some(t) && t.rows.length() > 0 else { return Option::None }
-  let rows = t.rows
+  guard tv is Some(t) && t.rows.items.length() > 0 else { return Option::None }
+  let rows = t.rows.items
   let cell = fn(s : String) { codec::Json::Array([codec::Json::String("td"), codec::Json::Array([codec::Json::String(s)])]) }
   let row = fn(cells : Array[String]) { codec::Json::Array([codec::Json::String("tr"), codec::Json::Array(collections::arr_map(cells, cell))]) }
   let head = [sf::t("web-main.model.models")]
-  for r in rows[0].rates { head.push(r.label) }
+  for r in rows[0].rates.items { head.push(r.label) }
   let trs = [row(head)]
   for r in rows {
     let cells = [r.model]
-    for x in r.rates { cells.push(x.value) }
+    for x in r.rates.items { cells.push(x.value) }
     trs.push(row(cells))
   }
   Some(codec::Json::Array([codec::Json::Array([codec::Json::String("table"), codec::Json::Array(trs)])]))
@@ -2747,15 +2724,15 @@ fn up_tree(tv : Option[core_bus::TypedUsagePriceTable]) -> Option[codec::Json] {
 /// A station's prices' table as Markdown (price_card's): its model, then each rate; the head the first row's rates'
 /// labels.
 fn up_markdown(tv : Option[core_bus::TypedUsagePriceTable]) -> String {
-  guard tv is Some(t) && t.rows.length() > 0 else { return "" }
-  let rows = t.rows
+  guard tv is Some(t) && t.rows.items.length() > 0 else { return "" }
+  let rows = t.rows.items
   let head = [sf::t("web-main.model.models")]
-  for r in rows[0].rates { head.push(r.label) }
+  for r in rows[0].rates.items { head.push(r.label) }
   let line = fn(cells : Array[String]) { "| " + collections::arr_map(cells, fn(x) { x.replace("|", "\\|") }).join(" | ") + " |" }
   let md = [line(head), line(collections::arr_map(head, fn(_) { "---" }))]
   for r in rows {
     let cells = [r.model]
-    for x in r.rates { cells.push(x.value) }
+    for x in r.rates.items { cells.push(x.value) }
     md.push(line(cells))
   }
   md.join("\n")
@@ -2782,7 +2759,7 @@ fn up_sample() -> core_bus::TypedUsagePriceTable {
     for _ in 0..<3 {
       rates.push(core_bus::TypedUsageRate::{ label: w(3), value: w(4) })
     }
-    rows.push(core_bus::TypedUsagePriceRow::{ model: w(n), rates: rates.take_imm() })
+    rows.push(core_bus::TypedUsagePriceRow::{ model: w(n), rates: core_bus::Rows::of(rates) })
   }
-  core_bus::TypedUsagePriceTable::{ station: w(4), note: w(18), rows: rows.take_imm() }
+  core_bus::TypedUsagePriceTable::{ station: w(4), note: w(18), rows: core_bus::Rows::of(rows) }
 }

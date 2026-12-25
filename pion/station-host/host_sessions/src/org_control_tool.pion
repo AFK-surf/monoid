@@ -5,6 +5,7 @@
 // and wraps every external workspace payload in anti-injection boundary markers.
 import "base_codec"
 import "host_mesh"
+import "host_runtime"
 import "sql_db"
 import "station_cloud"
 import "station_common"
@@ -246,23 +247,28 @@ fn org_control_opener_email(call : StationTool) -> String {
 
 fn org_control_ask(
   plane : host_mesh::PlaneInbox,
+  stop : host_runtime::CancelToken,
   cw : station_cloud::ControlledWorkspace,
   pid : String,
   pname : String,
   req : base_codec::Json,
   body : Option[Bytes],
   timeout_ms : Int64 = 75000L,
+  writes~ : Bool = false,
 ) -> Result[host_mesh::PeerAnswer, String] {
-  match plane.ask_controlled(cw.workspace, pid, req, body, timeout_ms=timeout_ms) {
+  match plane.ask_controlled(cw.workspace, pid, req, body, timeout_ms=timeout_ms, stop~) {
     Ok(a) => Ok(a)
-    Err(e) => Err(org_control_wrap(cw.workspace_name, cw.workspace, pname, pid, "error: " + e))
+    Err(e) => Err(org_control_wrap(cw.workspace_name, cw.workspace, pname, pid, "error: " + (if writes { asked_unheard(e) } else { e })))
   }
 }
+
+let ORG_CONTROL_LATE : String = "error: peer request timed out"
 
 fn org_control_run_batch(
   plane : host_mesh::PlaneInbox,
   targets : Array[(station_cloud::ControlledWorkspace, String, String, base_codec::Json)],
   timeout_ms : Int64 = ORG_CONTROL_BATCH_TIMEOUT_MS,
+  stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new(),
 ) -> Array[String] {
   let ws_order : Array[String] = []
   let ws_groups : Map[String, Array[Int]] = Map::new()
@@ -286,16 +292,15 @@ fn org_control_run_batch(
     queues.push((idxs, q))
   }
   let bodies : Array[String] = []
-  for _ in 0..<targets.length() { bodies.push("error: peer request timed out") }
+  for _ in 0..<targets.length() { bodies.push(ORG_CONTROL_LATE) }
   let deadline = clock_monotonic_us() / 1000L + timeout_ms
   for entry in queues {
     let (idxs, q) = entry
     let mut got = 0
     while got < idxs.length() {
       let rem = deadline - clock_monotonic_us() / 1000L
-      let got_res = if rem > 0L { q.recv_timeout(rem) } else { q.try_recv() }
-      match got_res {
-        Ok(Some(rep)) => {
+      match q.recv_until(stop, rem) {
+        Got(rep) => {
           let tok = rep.token.to_int()
           if tok >= 0 && tok < idxs.length() {
             let gidx = idxs[tok]
@@ -309,6 +314,10 @@ fn org_control_run_batch(
         _ => break
       }
     }
+  }
+  if host_runtime::cancelled(stop) {
+    // (one not heard of when the station stopped did not time out)
+    for i in 0..<bodies.length() { if bodies[i] == ORG_CONTROL_LATE { bodies[i] = "error: " + READ_STOPPED } }
   }
   let parts : Array[String] = []
   for i in 0..<targets.length() {
@@ -355,7 +364,7 @@ fn org_control_task_spec(args : base_codec::Json, command : String) -> base_code
 
 fn org_control_tool(w : World, call : StationTool, _home : Option[String], args : base_codec::Json) -> Result[String, String] {
   let plane = match call.plane { Some(p) => p; None => return Err("station directory unavailable") }
-  let cws = plane.list_controlled()?
+  let cws = plane.list_controlled(stop=call.stop)?
   if cws.length() == 0 {
     return Err(ORG_CONTROL_EMPTY_ERR)
   }
@@ -395,7 +404,7 @@ fn org_control_tool(w : World, call : StationTool, _home : Option[String], args 
         }
       }
       if targets.length() == 0 { return Err("no stations in controlled workspace") }
-      Ok(org_control_run_batch(plane, targets).join("\n\n"))
+      Ok(org_control_run_batch(plane, targets, stop=call.stop).join("\n\n"))
     }
     "search" => {
       let query = field(args, "query").trim()
@@ -430,7 +439,7 @@ fn org_control_tool(w : World, call : StationTool, _home : Option[String], args 
         }
       }
       if targets.length() == 0 { return Err("no stations in controlled workspace") }
-      Ok(org_control_run_batch(plane, targets).join("\n\n"))
+      Ok(org_control_run_batch(plane, targets, stop=call.stop).join("\n\n"))
     }
     "chat_read" | "session_history" => {
       let (cw, pid, pname, chat_key) = org_control_resolve_chat_target(cws, args, "chat")?
@@ -444,7 +453,7 @@ fn org_control_tool(w : World, call : StationTool, _home : Option[String], args 
         ("tool", base_codec::json_str(action)),
         ("args", base_codec::json_obj(read_args)),
       ])
-      let ans = org_control_ask(plane, cw, pid, pname, req, None)?
+      let ans = org_control_ask(plane, call.stop, cw, pid, pname, req, None)?
       Ok(org_control_wrap(cw.workspace_name, cw.workspace, pname, pid, org_control_answer_text(ans)))
     }
     "chat_create" => {
@@ -469,7 +478,7 @@ fn org_control_tool(w : World, call : StationTool, _home : Option[String], args 
               Ok(c) => field(c, "station")
               Err(_) => ""
             }
-            peer_preset_copy(p, own_station)
+            preset_copy_for(p, own_station, pid, fn(id : String) -> String { id })
           }
           None => return Err("unknown preset: " + preset)
         }
@@ -504,7 +513,7 @@ fn org_control_tool(w : World, call : StationTool, _home : Option[String], args 
         settings.push(("preset", base_codec::json_str(preset)))
         settings.push(("presetCopy", copy))
       }
-      let created = org_control_ask(plane, cw, pid, pname, base_codec::json_obj(settings), None)?.json()
+      let created = org_control_ask(plane, call.stop, cw, pid, pname, base_codec::json_obj(settings), None)?.json()
       let child = field(created, "session")
       if child == "" { return Err(org_control_wrap(cw.workspace_name, cw.workspace, pname, pid, "error: the controlled station returned no session")) }
       let link = field(created, "link")
@@ -523,7 +532,7 @@ fn org_control_tool(w : World, call : StationTool, _home : Option[String], args 
           ("opened", base_codec::json_bool(true)),
           ("files", base_codec::json_arr(files)),
         ])
-        match plane.ask_controlled(cw.workspace, pid, msg_req, None, timeout_ms=75000L) {
+        match plane.ask_controlled(cw.workspace, pid, msg_req, None, timeout_ms=75000L, stop=call.stop) {
           Ok(_) => ()
           Err(e) => {
             let key_note = if key != "" { ", key=" + key } else { "" }
@@ -554,7 +563,7 @@ fn org_control_tool(w : World, call : StationTool, _home : Option[String], args 
         ("opened", base_codec::json_bool(false)),
         ("files", base_codec::json_arr(files)),
       ])
-      let ans = org_control_ask(plane, cw, pid, pname, req, None)?
+      let ans = org_control_ask(plane, call.stop, cw, pid, pname, req, None, writes=true)?
       Ok(org_control_wrap(cw.workspace_name, cw.workspace, pname, pid, org_control_answer_text(ans)))
     }
     "chat_archive" => {
@@ -564,7 +573,7 @@ fn org_control_tool(w : World, call : StationTool, _home : Option[String], args 
         ("session", base_codec::json_str(call.session)),
         ("chat", base_codec::json_str(chat_key)),
       ])
-      let ans = org_control_ask(plane, cw, pid, pname, req, None)?
+      let ans = org_control_ask(plane, call.stop, cw, pid, pname, req, None)?
       Ok(org_control_wrap(cw.workspace_name, cw.workspace, pname, pid, org_control_answer_text(ans)))
     }
     "chat_configure" => {
@@ -580,7 +589,7 @@ fn org_control_tool(w : World, call : StationTool, _home : Option[String], args 
           return Err("tags cannot be combined with title or model changes; call chat_configure separately")
         }
         let req = classified_request(call.session, chat_key, args, tags_only=true)
-        let ans = org_control_ask(plane, cw, pid, pname, req, None)?
+        let ans = org_control_ask(plane, call.stop, cw, pid, pname, req, None)?
         return Ok(org_control_wrap(cw.workspace_name, cw.workspace, pname, pid, org_control_answer_text(ans)))
       }
       let fields : Array[(String, base_codec::Json)] = [
@@ -602,7 +611,7 @@ fn org_control_tool(w : World, call : StationTool, _home : Option[String], args 
         Some(change) => fields.push(("change", change))
         None => ()
       }
-      let ans = org_control_ask(plane, cw, pid, pname, base_codec::json_obj(fields), None)?
+      let ans = org_control_ask(plane, call.stop, cw, pid, pname, base_codec::json_obj(fields), None)?
       Ok(org_control_wrap(cw.workspace_name, cw.workspace, pname, pid, org_control_answer_text(ans)))
     }
     "task" => {
@@ -626,13 +635,13 @@ fn org_control_tool(w : World, call : StationTool, _home : Option[String], args 
           ("key", base_codec::json_str(key)),
           ("spec", org_control_task_spec(args, cmd)),
         ])
-        let prep_ans = org_control_ask(plane, cw, pid, pname, prep_req, None)?
+        let prep_ans = org_control_ask(plane, call.stop, cw, pid, pname, prep_req, None)?
         let start_req = base_codec::json_obj([
           ("method", base_codec::json_str("task.start")),
           ("session", base_codec::json_str(call.session)),
           ("key", base_codec::json_str(key)),
         ])
-        let start_ans = org_control_ask(plane, cw, pid, pname, start_req, None)?
+        let start_ans = org_control_ask(plane, call.stop, cw, pid, pname, start_req, None, writes=true)?
         let combined = base_codec::json_stringify(base_codec::json_obj([
           ("key", base_codec::json_str(key)),
           ("prepare", prep_ans.json()),
@@ -666,7 +675,7 @@ fn org_control_tool(w : World, call : StationTool, _home : Option[String], args 
       if method == "task.prepare" {
         base_codec::json_obj_set(fs, "spec", org_control_task_spec(args, cmd))
       }
-      let ans = org_control_ask(plane, cw, pid, pname, base_codec::json_obj(fs), None)?
+      let ans = org_control_ask(plane, call.stop, cw, pid, pname, base_codec::json_obj(fs), None)?
       Ok(org_control_wrap(cw.workspace_name, cw.workspace, pname, pid, org_control_answer_text(ans)))
     }
     "file" => org_control_file(plane, cws, call, args)
@@ -698,7 +707,7 @@ fn org_control_tool(w : World, call : StationTool, _home : Option[String], args 
         }
         _ => ()
       }
-      let ans = org_control_ask(plane, cw, pid, pname, base_codec::json_obj(fs), None)?
+      let ans = org_control_ask(plane, call.stop, cw, pid, pname, base_codec::json_obj(fs), None)?
       let out = match ans.bytes() {
         Some(b) => org_control_format_file_bytes(b)
         None => org_control_answer_text(ans)

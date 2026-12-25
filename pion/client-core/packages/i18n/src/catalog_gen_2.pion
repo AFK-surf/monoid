@@ -41,6 +41,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   }
   let table =
   #|core-misc.lock.pairDenied显示安全码的设备已拒绝此请求，请重新发送批准请求顯示安全碼的裝置已拒絕此請求，請重新傳送核准請求The device showing the code denied this request; request approval againセキュリティコードを表示しているデバイスがこのリクエストを拒否しました。承認リクエストを再送信してください보안 코드를 표시한 기기에서 요청을 거부했습니다. 승인 요청을 다시 보내세요
+  #|core-misc.lock.pairDuplicateKey此设备的密钥已被另一台设备使用。更新应用后重新申请批准。此裝置的金鑰已被另一台裝置使用。更新應用程式後重新申請核准。This device's key is already used by another device. Update the app, then request approval again.このデバイスのキーは別のデバイスですでに使われています。アプリを更新してから、もう一度承認をリクエストしてください。이 기기의 키를 다른 기기에서 이미 사용하고 있습니다. 앱을 업데이트한 뒤 승인을 다시 요청하세요.
   #|core-misc.lock.pairElsewhere此设备已在「{names}」获批，在这里还需要此 workspace 的管理员或你在这里的受信任设备批准此裝置已在「{names}」獲得核准，在這裡還需要此 workspace 的管理員或你在這裡的受信任裝置核准This device was approved in {names}; here it still needs approval from this workspace's admin or a trusted device of yours hereこのデバイスは「{names}」では承認済みですが、ここではこのワークスペースの管理者またはここでのあなたの信頼済みデバイスによる承認が必要です이 기기는 '{names}'에서 승인되었으나, 여기에서는 이 워크스페이스의 관리자 또는 여기에 등록된 신뢰할 수 있는 기기의 승인이 추가로 필요합니다
   #|core-misc.lock.pairGone连接已中断。请确认受信任设备上的应用保持在线，再重新发送批准请求。連線中斷。請確認受信任裝置上的應用程式保持線上，再重新傳送核准請求。Connection lost. Make sure the app is open and online on your trusted device, then send the request again.接続が切れました。信頼済みデバイスのアプリがオンラインであることを確認し、承認を再度リクエストしてください。연결이 끊겼습니다. 신뢰하는 기기에서 앱이 온라인 상태인지 확인한 뒤 승인 요청을 다시 보내세요.
   #|core-misc.lock.pairJoins（还没加入「{names}」的安全模式，批准后以成员身份加入）（還沒加入「{names}」的安全模式，核准後以成員身分加入） (not yet in {names}'s security mode; approving adds them as a member)（「{names}」のセキュリティモードには未参加です。承認するとメンバーとして追加されます） (아직 '{names}'의 보안 모드에 참여하지 않음, 승인 시 멤버로 추가됨)
@@ -91,6 +92,25 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-misc.lock.restartNote选「我的其它设备都不在了」后，这台设备会成为你唯一的受信任设备；已开启安全模式的 workspace 需先将你移出再重新添加，你名下只执行任务的 station 需移除后重新绑定，你的其它设备也需重新获批。選「我的其他裝置都不在了」後，這台裝置會成為你唯一的受信任裝置；已開啟安全模式的 workspace 需先將你移出再重新新增，你名下只執行任務的 station 需移除後重新綁定，你的其他裝置也需重新獲得核准。Choosing “My other devices are all gone” makes this device your only trusted device; workspaces with security mode on will need to remove and re-add you first, your tasks-only stations will need to be removed and bound again, and your other devices will need to be approved again.「他のデバイスがすべて手元にない」を選ぶと、このデバイスが唯一の信頼済みデバイスになります。セキュリティモードがオンのワークスペースでは一度あなたを削除して再追加する必要があり、所有するタスク専用の station は削除して再バインドし、他のデバイスも再承認が必要になります。'다른 기기가 모두 없습니다'를 선택하면 이 기기가 유일한 신뢰할 수 있는 기기가 됩니다. 보안 모드가 켜진 워크스페이스에서는 회원님을 제외했다가 다시 추가해야 하며, 본인 소유의 작업 전용 station은 제거 후 다시 바인딩하고 다른 기기도 다시 승인을 받아야 합니다.
   #|core-misc.lock.rootOnly只有 {name} 可以关闭或重新开启安全模式。其本人无法操作时，可在 station 所在的电脑上运行 stillfail lock reset只有 {name} 可以關閉或重新開啟安全模式。其本人無法操作時，可在 station 所在的電腦上執行 stillfail lock resetOnly {name} can turn security mode off or on again. If they cannot, run stillfail lock reset on the computer a station runs onセキュリティモードをオフまたは再度オンにできるのは {name} のみです。本人が操作できない場合は、station が稼働しているコンピュータで stillfail lock reset を実行してください{name} 님만 보안 모드를 끄거나 다시 켤 수 있습니다. 본인이 직접 처리할 수 없는 경우 station이 실행 중인 컴퓨터에서 stillfail lock reset 명령을 실행하세요
   #|core-misc.lock.rootOnlyPage安全模式由 {name} 开启，只有其本人可以关闭或重新开启。其本人无法操作时，可在 station 所在的电脑上运行 stillfail lock reset安全模式由 {name} 開啟，只有其本人可以關閉或重新開啟。其本人無法操作時，可在 station 所在的電腦上執行 stillfail lock resetSecurity mode was turned on by {name}, and only they can turn it off or on again. If they cannot, run stillfail lock reset on the computer a station runs onセキュリティモードは {name} によってオンにされたため、オフや再オンにできるのはご本人のみです。本人が操作できない場合は、station が稼働しているコンピュータで stillfail lock reset を実行してください보안 모드는 {name} 님이 켰으며 본인만 끄거나 다시 켤 수 있습니다. 본인이 직접 처리할 수 없는 경우 station이 실행 중인 컴퓨터에서 stillfail lock reset 명령을 실행하세요
+  #|core-misc.lock.secure.backendMismatch系统密钥环不可用，或与首次使用时不同。恢复原来的密钥环后点「重试」。系統金鑰環無法使用，或與首次使用時不同。恢復原本的金鑰環後點「重試」。The system keyring is unavailable, or isn't the one first used here. Restore the original keyring, then choose Retry.システムのキーリングを利用できないか、最初に使ったものと異なります。元のキーリングに戻してから「再試行」を押してください。시스템 키링을 사용할 수 없거나 처음 사용한 키링과 다릅니다. 원래 키링으로 되돌린 뒤 ‘다시 시도’를 누르세요.
+  #|core-misc.lock.secure.deviceMissing此设备的数据不完整。此裝置的資料不完整。This device's data is incomplete.このデバイスのデータが不完全です。이 기기의 데이터가 완전하지 않습니다.
+  #|core-misc.lock.secure.dirCopied这份应用数据是从另一个安装复制来的，不能同时使用。這份應用程式資料是從另一個安裝複製來的，不能同時使用。This app data was copied from another installation. The two can't be used at the same time.このアプリデータは別のインストールからコピーされたものです。同時に使うことはできません。이 앱 데이터는 다른 설치에서 복사된 것이라 동시에 사용할 수 없습니다.
+  #|core-misc.lock.secure.faultTitle无法读取此设备的密钥無法讀取此裝置的金鑰Can't read this device's keyこのデバイスのキーを読み取れません이 기기의 키를 읽을 수 없습니다
+  #|core-misc.lock.secure.installCorrupt此设备的密钥数据已损坏。此裝置的金鑰資料已損毀。This device's key data is damaged.このデバイスのキーのデータが壊れています。이 기기의 키 데이터가 손상되었습니다.
+  #|core-misc.lock.secure.ioRetry暂时读取不到此设备的密钥。检查磁盘空间和文件权限后点「重试」。暫時讀取不到此裝置的金鑰。檢查磁碟空間和檔案權限後點「重試」。This device's key can't be read right now. Check disk space and file permissions, then choose Retry.このデバイスのキーを一時的に読み取れません。ディスクの空き容量とファイルの権限を確認してから「再試行」を押してください。지금은 이 기기의 키를 읽을 수 없습니다. 디스크 공간과 파일 권한을 확인한 뒤 ‘다시 시도’를 누르세요.
+  #|core-misc.lock.secure.kekLocked系统钥匙串已锁定。解锁后点「重试」。系統鑰匙圈已鎖定。解鎖後點「重試」。The system keychain is locked. Unlock it, then choose Retry.システムのキーチェーンがロックされています。ロックを解除してから「再試行」を押してください。시스템 키체인이 잠겨 있습니다. 잠금을 해제한 뒤 ‘다시 시도’를 누르세요.
+  #|core-misc.lock.secure.kekMissing系统钥匙串里找不到此设备的密钥。系統鑰匙圈裡找不到此裝置的金鑰。This device's key isn't in the system keychain.システムのキーチェーンにこのデバイスのキーが見つかりません。시스템 키체인에서 이 기기의 키를 찾을 수 없습니다.
+  #|core-misc.lock.secure.nextKeyUnread暂时读取不到此设备的新密钥。检查磁盘空间和文件权限后再点「验证」。暫時讀取不到此裝置的新金鑰。檢查磁碟空間和檔案權限後再點「驗證」。This device's new key can't be read right now. Check disk space and file permissions, then choose Verify again.このデバイスの新しいキーを一時的に読み取れません。ディスクの空き容量とファイルの権限を確認してから、もう一度「検証」を押してください。지금은 이 기기의 새 키를 읽을 수 없습니다. 디스크 공간과 파일 권한을 확인한 뒤 ‘인증’을 다시 누르세요.
+  #|core-misc.lock.secure.recover退出应用，把数据目录 {dir} 移到别处，再重新打开并登录，然后用另一台受信任设备批准。結束應用程式，把資料目錄 {dir} 移到別處，再重新開啟並登入，然後用另一台受信任裝置核准。Quit the app, move the data folder {dir} somewhere else, open the app again, and sign in. Then approve this device from another trusted device.アプリを終了し、データフォルダ {dir} を別の場所に移してから、アプリを開き直してサインインしてください。その後、別の信頼済みデバイスで承認してください。앱을 종료하고 데이터 폴더 {dir}을(를) 다른 곳으로 옮긴 뒤 앱을 다시 열어 로그인하세요. 그런 다음 신뢰할 수 있는 다른 기기에서 승인하세요.
+  #|core-misc.lock.secure.recoverReinstall先确认你有另一台受信任设备或恢复密钥，再删除应用并重新安装，登录后用它批准。先確認你有另一台受信任裝置或復原金鑰，再刪除應用程式並重新安裝，登入後用它核准。First make sure you have another trusted device or your recovery key. Then delete the app, install it again, sign in, and use it to approve this device.別の信頼済みデバイスかリカバリーキーがあることを先に確認してください。そのうえでアプリを削除してインストールし直し、サインインしてから、それを使って承認してください。먼저 신뢰할 수 있는 다른 기기나 복구 키가 있는지 확인하세요. 그런 다음 앱을 삭제하고 다시 설치해 로그인한 뒤, 그것으로 승인하세요.
+  #|core-misc.lock.secure.retry重试重試Retry再試行다시 시도
+  #|core-misc.lock.secure.slotCorrupt此设备的密钥数据已损坏。此裝置的金鑰資料已損毀。This device's key data is damaged.このデバイスのキーのデータが壊れています。이 기기의 키 데이터가 손상되었습니다.
+  #|core-misc.lock.sharedSignerOldDevice此设备已换用新密钥。如果仍在用旧密钥的那台设备已不再使用，请在设备列表中移除它。此裝置已換用新金鑰。如果仍在用舊金鑰的那台裝置已不再使用，請在裝置列表中移除它。This device now has a new key. If you no longer use the device that still has the old key, remove it from the device list.このデバイスは新しいキーに切り替わりました。古いキーを使っているデバイスをもう使わない場合は、デバイス一覧から削除してください。이 기기는 새 키로 바뀌었습니다. 이전 키를 쓰는 기기를 더 이상 사용하지 않는다면 기기 목록에서 제거하세요.
+  #|core-misc.lock.sharedSignerOldDeviceNamed此设备已换用新密钥。「{name}」仍在用旧密钥，如果不再使用，请在设备列表中移除它。此裝置已換用新金鑰。「{name}」仍在用舊金鑰，如果不再使用，請在裝置列表中移除它。This device now has a new key. “{name}” still uses the old one. If you no longer use it, remove it from the device list.このデバイスは新しいキーに切り替わりました。「{name}」はまだ古いキーを使っています。もう使わない場合は、デバイス一覧から削除してください。이 기기는 새 키로 바뀌었습니다. ‘{name}’은(는) 아직 이전 키를 사용합니다. 더 이상 사용하지 않는다면 기기 목록에서 제거하세요.
+  #|core-misc.lock.sharedSignerOldDeviceQuoted「{name}」「{name}」“{name}”「{name}」‘{name}’
+  #|core-misc.lock.sharedSignerOldDevicesNamed此设备已换用新密钥。{names}仍在用旧密钥，如果不再使用，请在设备列表中移除它们。此裝置已換用新金鑰。{names}仍在用舊金鑰，如果不再使用，請在裝置列表中移除它們。This device now has a new key. {names} still use the old one. If you no longer use them, remove them from the device list.このデバイスは新しいキーに切り替わりました。{names}はまだ古いキーを使っています。もう使わない場合は、デバイス一覧から削除してください。이 기기는 새 키로 바뀌었습니다. {names}은(는) 아직 이전 키를 사용합니다. 더 이상 사용하지 않는다면 기기 목록에서 제거하세요.
+  #|core-misc.lock.sharedSignerTitle更换此设备的密钥更換此裝置的金鑰Replace this device's keyこのデバイスのキーを交換이 기기의 키 교체
+  #|core-misc.lock.sharedSignerUnsaid此设备和你的另一台设备用了同一把密钥，需要换成新的。此裝置和你的另一台裝置用了同一把金鑰，需要換成新的。This device uses the same key as another of your devices. It needs a new one.このデバイスは、あなたの別のデバイスと同じキーを使っています。新しいキーに交換する必要があります。이 기기가 내 다른 기기와 같은 키를 사용하고 있어 새 키로 바꿔야 합니다.
   #|core-misc.lock.signerUnsaid此设备需完成一次验证后才能成为受信任设备此裝置需完成一次驗證後才能成為受信任裝置This device needs to be verified once to become a trusted deviceこのデバイスを信頼済みデバイスにするには、一度認証を完了する必要があります신뢰할 수 있는 기기가 되려면 이 기기를 한 번 인증해야 합니다
   #|core-misc.lock.stationOffline无法连接 {name}，请在其上线后再保护無法連線至 {name}，請在其上線後再保護Can't reach {name}; protect it once it's online{name} に接続できません。オンラインになってから保護してください{name}에 연결할 수 없습니다. 온라인 상태가 된 후 보호하세요
   #|core-misc.lock.stationOld{name} 版本过旧，请先更新再保护{name} 版本過舊，請先更新再保護{name} is too old; update it before protecting it{name} のバージョンが古すぎます。保護する前にアップデートしてください{name} 버전이 너무 오래되었습니다. 보호하기 전에 먼저 업데이트하세요
@@ -196,6 +216,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-misc.rig.reason.full把「{name}」改为完整 station把「{name}」改為完整 stationMake “{name}” a full station「{name}」をフル station に変更'{name}' station을 전체 station으로 변경
   #|core-misc.rig.reason.grant允许这个对话使用 station「{name}」允許這個對話使用 station「{name}」Let this chat use the station “{name}”このチャットに station「{name}」の使用を許可이 대화에서 station '{name}' 사용 허용
   #|core-misc.rig.reason.join将只执行任务的 station「{name}」加入新的 workspace將只執行任務的 station「{name}」加入新的 workspaceAdd tasks-only station “{name}” to another workspaceタスク専用 station「{name}」を別のワークスペースに追加다른 워크스페이스에 작업 전용 station '{name}' 추가
+  #|core-misc.rig.reason.network更改 station「{name}」的网络设置變更 station「{name}」的網路設定Change network settings for the station “{name}”station「{name}」のネットワーク設定を変更station '{name}'의 네트워크 설정 변경
   #|core-misc.rig.reason.revoke收回 station「{name}」的授权收回 station「{name}」的授權Take back the grant of the station “{name}”station「{name}」の許可を取り消しstation '{name}'의 권한 회수
   #|core-misc.rig.reason.settings更改 station「{name}」的设置變更 station「{name}」的設定Change the settings of the station “{name}”station「{name}」の設定を変更station '{name}'의 설정 변경
   #|core-misc.rig.reason.software更新 station「{name}」的软件设置更新 station「{name}」的軟體設定Manage software updates for the station “{name}”station「{name}」のソフトウェア更新を管理station '{name}'의 소프트웨어 업데이트 관리
@@ -544,7 +565,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.install.managers_only需由 workspace 的 owner 或管理员安装需由 workspace 的 owner 或管理員安裝A workspace owner or admin needs to install itワークスペースのオーナーまたは管理者によるインストールが必要です워크스페이스 소유자 또는 관리자가 설치해야 합니다
   #|core-views.install.missing此 station 尚未安装 {name}此 station 尚未安裝 {name}{name} isn't installed on this stationこの station には {name} がインストールされていません이 station에 {name}이(가) 설치되어 있지 않습니다
   #|core-views.install.retry重试重試Retry再試行다시 시도
-  #|core-views.joinable.needsLock所属 workspace「{workspace}」已开启安全模式，请先在当前 workspace 开启安全模式后再添加所屬 workspace「{workspace}」已開啟安全模式，請先在目前 workspace 開啟安全模式後再新增Workspace “{workspace}” has security mode on — turn on security mode here first to add it.ワークスペース「{workspace}」ではセキュリティモードが有効です。追加するには、まず現在のワークスペースでセキュリティモードを有効にしてください。소속 워크스페이스 “{workspace}”에서 보안 모드가 켜져 있습니다. 먼저 현재 워크스페이스에서 보안 모드를 켠 후 추가하세요.
+  #|core-views.joinable.needsLock「{workspace}」已开安全模式「{workspace}」已開安全模式Security mode on in “{workspace}”「{workspace}」でセキュリティモード有効“{workspace}” 보안 모드 켜짐
   #|core-views.joinable.offline离线離線offlineオフライン오프라인
   #|core-views.joinable.online在线上線onlineオンライン온라인
   #|core-views.letters.out{name}：{text}{name}：{text}{name}: {text}{name}: {text}{name}: {text}
@@ -571,15 +592,10 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.models.on_station在 {station} 上在 {station} 上On {station}{station} 上{station}에 있음
   #|core-views.move.all.cannot{n} 项无法迁移{n} 項無法遷移1 can't move{n} can't move{n} 件は移行できません{n}개 이전 불가
   #|core-views.move.all.text{n} 项{n} 項1 item{n} items{n} 件{n}개 항목
-  #|core-views.move.all.title全部迁移到 {name}全部遷移到 {name}Move everything to {name}すべて {name} に移行{name}(으)로 모두 이전
   #|core-views.move.atLeast至少 {size}至少 {size}at least {size}{size} 以上최소 {size}
   #|core-views.move.back.text{n} 项{n} 項1 item{n} items{n} 件{n}개 항목
-  #|core-views.move.back.title从 {name} 全部迁回從 {name} 全部遷回Move everything back from {name}{name} からすべて戻す{name}에서 모두 되돌리기
   #|core-views.move.count{done} / {total}{done} / {total}{done} / {total}{done} / {total}{done} / {total}
   #|core-views.move.free空闲 {size}可用 {size}{size} free空き {size}여유 공간 {size}
-  #|core-views.move.mark.failed失败失敗Failed失敗실패
-  #|core-views.move.mark.moving迁移中遷移中Moving移行中이전 중
-  #|core-views.move.mark.stopped已停已停Stopped停止中중지됨
   #|core-views.move.module.accounts账号帳號Accountsアカウント계정
   #|core-views.move.module.chats聊天聊天Chatsチャット대화
   #|core-views.move.module.connects连接連線Connects接続연결
@@ -944,6 +960,9 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.screen.remote远程屏幕遠端螢幕Remote screenリモート画面원격 화면
   #|core-views.screen.someChat一个对话一個對話a chatあるチャット대화
   #|core-views.screen.unnamedDevice设备 {id}裝置 {id}Device {id}デバイス {id}기기 {id}
+  #|core-views.screen.waiting.name安卓手机Android 手機Android phoneAndroid スマホAndroid 휴대폰
+  #|core-views.screen.waiting.offline手机没有响应，重新插一下数据线手機沒有回應，重新插一下傳輸線Not responding. Reconnect the cable応答なし。ケーブルを挿し直してください응답이 없습니다. 케이블을 다시 꽂으세요
+  #|core-views.screen.waiting.unauthorized还没允许调试，解锁手机点「允许」還沒允許偵錯，解鎖手機點「允許」Unlock the phone and allow debuggingロックを解除し、デバッグを許可잠금을 풀고 디버깅을 허용하세요
   #|core-views.screen.watch只看只看View only閲覧のみ보기 전용
   #|core-views.screenService.applying正在应用系统服务更改正在套用系統服務變更Updating the Windows screen serviceWindows 画面サービスを更新中Windows 화면 서비스 변경 사항 적용 중
   #|core-views.screenService.asking正在请求 Windows 确认（UAC），需要有人在这台电脑前点「是」。2 分钟内没人确认就自动取消，station 不受影响正在請求 Windows 確認（UAC），需要有人在這台電腦前點選「是」。2 分鐘內無人確認就會自動取消，station 不受影響Asking Windows to confirm (UAC): someone at this computer has to click Yes. If nobody confirms within 2 minutes it is cancelled and the station carries on as beforeWindows の確認（UAC）を求めています。この PC の前で誰かが「はい」をクリックする必要があります。2 分以内に確認されない場合は自動的にキャンセルされ、station はそのまま動作を続けますWindows 확인(UAC) 요청 중입니다. 이 컴퓨터 앞에서 직접 ‘예’를 눌러야 합니다. 2분 내에 확인하지 않으면 자동 취소되며 station은 기존대로 유지됩니다

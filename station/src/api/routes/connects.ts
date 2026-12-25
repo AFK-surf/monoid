@@ -4,7 +4,7 @@
 // What is a kind's own (its platform's part of a connect: Slack's tokens, Feishu's app) is said by that kind's part
 // (connects/connections.ts `ConnectKind`). Config edits go through config.json (ConfigFile.update); what answers with
 // the overview is given it (`overview`).
-import { type Answer, type Request, codedRefusal, error, Refused, input, ok, refusedAnswer, segment, thrownRefusal } from "../request.ts";
+import { type Answer, type Request, codedRefusal, error, Refused, input, ok, refusedAnswer, saidRefusal, segment, thrownRefusal } from "../request.ts";
 import type { Route } from "../admin.ts";
 import type { Viewer } from "../../mesh/credential.ts";
 import type { ConfigFile } from "../../ops/config.ts";
@@ -268,13 +268,13 @@ export function connectEdits(deps: ConnectEditDeps) {
     const enabling = current?.enabled === false && i.enabled === true;
     if (adding) {
       const there = deps.claimedElsewhere?.(r.viewer.workspace || home(), id) ?? null;
-      if (there !== null) throw new Refused(409, tr(r.lang, "station.connect.heldElsewhere", { station: there }));
+      if (there !== null) throw saidRefusal(r.lang, 409, "station.connect.heldElsewhere", { station: there });
     }
     if (!adding && deps.busy?.(id) === true) throw new Refused(409, `connect ${id} is moving to another station: edit it once it is there`);
     if ((adding || enabling) && deps.heldBy !== undefined) {
       const own = deps.entry(nextKind)?.(i[nextKind], current?.[nextKind] ?? null) ?? null;
       const held = await deps.heldBy(r.viewer.workspace || home(), nextKind, own, !adding);
-      if (held !== null) throw new Refused(409, tr(r.lang, "station.connect.heldElsewhere", { station: held }));
+      if (held !== null) throw saidRefusal(r.lang, 409, "station.connect.heldElsewhere", { station: held });
     }
     const follow: { session?: string; run?: SessionChange } = {};
     await change(r, `connect ${id}`, (raw) => {
@@ -288,7 +288,7 @@ export function connectEdits(deps: ConnectEditDeps) {
       // the id, or a move may have begun, meanwhile)
       if (existing === undefined) {
         const there = deps.claimedElsewhere?.(r.viewer.workspace || home(), id) ?? null;
-        if (there !== null) throw new Refused(409, tr(lang, "station.connect.heldElsewhere", { station: there }));
+        if (there !== null) throw saidRefusal(lang, 409, "station.connect.heldElsewhere", { station: there });
       } else if (deps.busy?.(id) === true) throw new Refused(409, `connect ${id} is moving to another station: edit it once it is there`);
       // (the workspace whose profiles its automatic run may ask: its own, else the one it is added in)
       const autoWs: string | null = typeof existing?.workspace === "string" && existing.workspace !== "" ? existing.workspace : existing === undefined && home() !== null && r.viewer.workspace !== home() ? r.viewer.workspace : null;

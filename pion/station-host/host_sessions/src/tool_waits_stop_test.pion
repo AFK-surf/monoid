@@ -1,0 +1,284 @@
+// The agents' tools under way on a wait pool as the station stops: whatever a tool waits for, it answers that the
+// station is stopping as soon as it is told, never at its own deadline. The plane here answers each ask by its label
+// but the last, which it leaves unanswered and tells the stop instead; judged by what the tool answers and what it
+// asked, never by a clock.
+
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+let TWS_STATIONS : String = "{\"stations\":[{\"id\":\"st-a\",\"name\":\"a\",\"here\":true},{\"id\":\"st-b\",\"name\":\"b\"}]}"
+let TWS_LINK : String = "https://app.example.com/o/ws1/st-b/chat%3Ab"
+let TWS_TARGET : String = "{\"stationId\":\"st-b\",\"name\":\"b\",\"rescueId\":\"r1\",\"addr\":{\"id\":\"r1\"}}"
+let TWS_CONTROLLED : String = "[{\"workspace\":\"ws2\",\"workspace_name\":\"Two\",\"peers\":[{\"id\":\"st-c\",\"name\":\"c\"}]}]"
+let TWS_FAR : String = "\"workspace\":\"ws2\",\"station\":\"st-c\""
+
+fn tws_dir() -> String {
+  let dir = uc_tmp_dir("tool-waits")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh") && station_sys::mkdir_p(dir + "/room"), "mkdir")
+  debug_assert(station_sys::write_file_atomic(dir + "/room/a.txt", "abc".to_bytes()), "a file")
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"workspace\":\"ws1\",\"station\":\"st-a\",\"name\":\"a\",\"origin\":\"https://app.example.com\"}".to_bytes()), "cloud.json")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  bc_exec(
+    db,
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,created_by) VALUES('s1','ember','s','claude','p','" + dir + "/room','t1',1,1,'ws1','lin@example.com');",
+    "seed",
+  )
+  db.close()
+  dir
+}
+
+// What the plane is asked, by its label, and where its answer goes.
+fn tws_asked(m : host_mesh::PlaneMessage) -> Option[(String, host_mesh::Reply)] {
+  let method = fn(raw : String) -> String { match base_codec::json_parse(raw) { Ok(v) => field(v, "method"); Err(_) => "" } }
+  match m {
+    host_mesh::PlaneMessage::List(_, _, to) => Some(("list", to))
+    host_mesh::PlaneMessage::Ask(_, _, raw, _, _, to) => Some((method(raw), to))
+    host_mesh::PlaneMessage::AskFile(_, _, raw, handle, size, _, _, to) => { let _ = station_sys::ReadOnlyFile::{ handle, size }.close(); Some((method(raw), to)) }
+    host_mesh::PlaneMessage::Fanout(_, _, _, to) => Some(("fanout", to))
+    host_mesh::PlaneMessage::WaysRelays(_, action, _, _, to) => Some(("ways." + action, to))
+    host_mesh::PlaneMessage::RescueTarget(_, _, to) => Some(("rescue.target", to))
+    host_mesh::PlaneMessage::RescueDial(_, _, _, to) => Some(("rescue.dial", to))
+    host_mesh::PlaneMessage::ListControlled(to) => Some(("controlled", to))
+    host_mesh::PlaneMessage::AskControlled(_, _, raw, _, to) => Some(("controlled." + method(raw), to))
+    host_mesh::PlaneMessage::AskControlledFile(_, _, raw, handle, size, to) => { let _ = station_sys::ReadOnlyFile::{ handle, size }.close(); Some(("controlled." + method(raw), to)) }
+    host_mesh::PlaneMessage::Forward(_, to) => Some(("forward", to))
+    _ => None
+  }
+}
+
+// Tool `name` run with `args` until it asks what `answers` (label=JSON) has no answer to; what it says, and what it asked.
+fn tws_run(w : World, dir : String, name : String, args : String, answers : Array[(String, String)]) -> (Result[String, String], String) {
+  let plane = host_mesh::PlaneInbox::new()
+  let stop = host_runtime::CancelToken::new()
+  let asked : Mutex[Array[String]] = Mutex::new([])
+  let given = answers.to_imm()
+  let mut out : Result[String, String] = Err("not run")
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while true {
+        let m = match plane.input.recv() { Some(m) => m; None => return }
+        match tws_asked(m) {
+          None => ()
+          Some((label, to)) => {
+            asked.with_lock(fn(a) { a.push(label) })
+            let mut answer : Option[String] = None
+            for g in given { if g.0 == label { answer = Some(g.1) } }
+            match answer {
+              Some(raw) => to.tell(match base_codec::json_parse(raw) { Ok(v) => Ok(host_mesh::PeerAnswer::of(v, None)); Err(e) => Err(e) })
+              None => host_runtime::cancel(stop)
+            }
+          }
+        }
+      }
+    })
+    let ch : Channel[host_http::Reply] = Channel::new(1)
+    let call = StationTool::{
+      name, stop, data: dir, assets: "", session: "s1", workspace: Some("ws1"), plane: Some(plane), upkeep: None, xshare: None,
+      id: "1", args, done: host_http::Pending::waiting(ch), box: None,
+    }
+    out = call.run(w)
+    plane.input.close()
+  })
+  (out, asked.with_lock(fn(a) { a.join(" ") }))
+}
+
+fn tws_need(wrong : Array[String], so : Bool, why : String) -> Unit {
+  if !so { wrong.push(why) }
+}
+
+test "tool-waits-stop: a tool waiting for the mesh, another station or its files answers as the station stops" (w : World) {
+  station_sys::set_world(w)
+  let dir = tws_dir()
+  let list = ("list", TWS_STATIONS)
+  let one = ("list", "{\"id\":\"st-b\",\"name\":\"b\"}")
+  let far = ("controlled", TWS_CONTROLLED)
+  let files = ("session.read", "{\"text\":\"- /far/a.txt (3 bytes)\",\"files\":[{\"path\":\"/far/a.txt\",\"name\":\"a.txt\",\"size\":3}]}")
+  let link = "\"chat\":\"" + TWS_LINK + "\""
+  let task = TWS_FAR + ",\"command\":\"true\""
+  // (the tool, its arguments, what is answered, what it had asked when the stop came)
+  let cases : Array[(String, String, Array[(String, String)], String)] = [
+    ("chat_list", "{\"station\":\"b\"}", [], "list"),
+    ("chat_list", "{\"station\":\"all\"}", [], "list"),
+    ("chat_list", "{\"station\":\"b\"}", [one], "list session.list"),
+    ("chat_list", "{\"station\":\"all\"}", [list], "list session.list"),
+    ("chat_read", "{" + link + "}", [], "session.read"),
+    ("chat_read", "{" + link + "}", [files], "session.read session.file"),
+    ("session_history", "{" + link + "}", [], "session.read"),
+    ("session_send", "{\"to\":\"" + TWS_LINK + "\",\"text\":\"hi\"}", [], "session.message"),
+    ("session_send", "{\"to\":\"" + TWS_LINK + "\",\"text\":\"hi\",\"files\":[\"a.txt\",\"a.txt\"]}", [], "session.put"),
+    ("chat_create", "{\"station\":\"b\",\"for\":\"me\",\"key\":\"k\",\"text\":\"hi\"}", [], "list"),
+    ("chat_create", "{\"station\":\"b\",\"for\":\"me\",\"key\":\"k\",\"text\":\"hi\"}", [one], "list session.create"),
+    ("chat_archive", "{" + link + "}", [], "session.archive"),
+    ("chat_configure", "{" + link + ",\"title\":\"t\"}", [], "session.configure"),
+    ("search", "{\"query\":\"x\",\"kinds\":[\"chat\"]}", [], "list"),
+    ("search", "{\"query\":\"x\",\"kinds\":[\"chat\"]}", [list], "list fanout"),
+    ("search", "{\"query\":\"x\",\"kinds\":[\"chat\"]}", [list, ("fanout", "null")], "list fanout search.query"),
+    ("search", "{\"query\":\"x\",\"station\":\"b\",\"kinds\":[\"chat\"]}", [list], "list search.query"),
+    ("skill_read", "{\"name\":\"x\",\"station\":\"b\"}", [], "list"),
+    ("skill_read", "{\"name\":\"x\",\"station\":\"b\"}", [list], "list skill.read"),
+    ("workspace_limit", "{\"station\":\"b\",\"gib\":10}", [], "list"),
+    ("relays", "{\"action\":\"list\"}", [], "ways.list"),
+    ("relays", "{\"action\":\"remove\",\"url\":\"https://r.example.com\"}", [], "ways.remove"),
+    ("station_rescue", "{\"action\":\"ping\",\"station\":\"b\"}", [], "rescue.target"),
+    ("station_rescue", "{\"action\":\"ping\",\"station\":\"b\"}", [("rescue.target", TWS_TARGET)], "rescue.target rescue.dial"),
+    ("station_rescue", "{\"action\":\"exec\",\"command\":\"true\",\"station\":\"b\"}", [("rescue.target", TWS_TARGET)], "rescue.target describe"),
+    ("station_rescue", "{\"action\":\"exec\",\"command\":\"true\",\"station\":\"b\",\"force\":true,\"reason\":\"down\"}", [("rescue.target", TWS_TARGET)], "rescue.target rescue.dial"),
+    ("org_control", "{\"action\":\"list\"}", [], "controlled"),
+    ("org_control", "{\"action\":\"chat_list\",\"workspace\":\"all\"}", [far], "controlled controlled.session.list"),
+    ("org_control", "{\"action\":\"devices\"," + TWS_FAR + "}", [far], "controlled controlled.devices.list"),
+    ("org_control", "{\"action\":\"forward\"}", [far], "controlled forward"),
+    ("org_control", "{\"action\":\"forward\",\"port\":80," + TWS_FAR + "}", [far], "controlled forward"),
+    ("org_control", "{\"action\":\"file\",\"op\":\"get\",\"key\":\"k\",\"path\":\"a\"," + TWS_FAR + "}", [far], "controlled controlled.file.get"),
+    ("org_control", "{\"action\":\"file\",\"op\":\"put\",\"key\":\"k\",\"path\":\"a\",\"local\":\"a.txt\"," + TWS_FAR + "}", [far], "controlled controlled.file.put"),
+    ("org_control", "{\"action\":\"task\"," + task + "}", [far, ("controlled.task.prepare", "{}")], "controlled controlled.task.prepare controlled.task.start"),
+  ]
+  let unsure = ["session_send", "chat_archive"]
+  let wrong : Array[String] = []
+  for c in cases {
+    let (name, args, answers, wanted) = c
+    let (out, asked) = tws_run(w, dir, name, args, answers)
+    let said = match out { Ok(v) => v; Err(e) => e }
+    let at = name + " " + args + " after \"" + asked + "\": " + said
+    tws_need(wrong, asked == wanted, "asked otherwise, " + at)
+    tws_need(wrong, said.contains(READ_STOPPED), "not told of the stop, " + at)
+    tws_need(wrong, !said.contains("did not answer") && !said.contains("timed out"), "said to have been waited out, " + at)
+    if unsure.contains(name) || wanted.ends_with("task.start") || args.contains("\"force\"") {
+      tws_need(wrong, said.contains("may have been done there") || said.contains("may already be archived"), "a write whose end is unknown is said so, " + at)
+    }
+  }
+  uc_rm_rf(dir)
+  if wrong.length() > 0 { panic(wrong.join("\n")) }
+}
+
+test "tool-waits-stop: a send to a chat of another workspace waits for the shares no longer than the station" (w : World) {
+  let x = XshareHandle::{
+    input: Channel::new(4), peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(1), roster_latch: host_mesh::RosterLatch::new(),
+    roster_pending: AtomicInt::new(0), listed: Mutex::new(Map::new()),
+  }
+  let plane = host_mesh::PlaneInbox::new()
+  let stop = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      // (asked how the request goes, the shares' actor says nothing)
+      match x.input.recv() { Some(XAddress(_, _, _)) => host_runtime::cancel(stop); _ => panic("the way asked first") }
+    })
+    match peer_ask(plane, Some(x), stop, "ws1", "st-b", base_codec::json_obj([("method", base_codec::json_str("session.read"))])) {
+      Err(e) => debug_assert(e == READ_STOPPED, "answered " + e)
+      Ok(_) => panic("nothing answered it")
+    }
+  })
+  debug_assert(plane.input.try_recv().is_err(), "nothing asked of the station after the stop")
+}
+
+// Every statement of a job's own connection counted by `ran`, `stop` said as the `cut`-th ends (0: never).
+fn tws_conn(stop : IndexStop, ran : Array[String], cut : Int) -> host_upkeep::SearchReadConn {
+  host_upkeep::SearchReadConn::new(opened=fn(db : sql_db::Db) -> Bool {
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
+      if rows < 0 || sql.starts_with("ROLLBACK") || sql.starts_with("COMMIT") || sql.starts_with("RELEASE") { return }
+      ran.push(sql)
+      if ran.length() == cut { stop.say() }
+    }))
+    index_stop_hold(Some(stop), db)
+  })
+}
+
+test "tool-waits-stop: another station's search cut short begins no other statement and is no search with no hits" (w : World) {
+  station_sys::set_world(w)
+  let dir = tws_dir()
+  let db = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  bc_exec(db, "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'chat','CHAT','1',1,'s1'); INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,1,'message','person','p','a needle here',1);", "seed")
+  debug_assert(read_indexes(db).is_ok(), "read_indexes")
+  db.close()
+  let run = fn(stop : IndexStop, ran : Array[String], cut : Int) -> Result[String, String] {
+    let plane = host_mesh::PlaneInbox::new()
+    let rc = tws_conn(stop, ran, cut)
+    PeerRead::{
+      ask: host_mesh::PeerRequest::local("ws1", "st-b", "{\"method\":\"search.query\",\"query\":\"needle\",\"kinds\":[\"message\"]}", plane),
+      data: dir, assets: "", stop: host_runtime::CancelToken::new(), plane: None, poster_flight: PosterFlight::new(),
+    }.run(w, PeerForwards::new(), read_conn=Some(rc), reads=Some(stop))
+    rc.close()
+    match plane.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Answered(_, Ok(a), _))) => Ok(a.result)
+      Ok(Some(host_mesh::PlaneMessage::Answered(_, Err(e), _))) => Err(e)
+      _ => panic("no answer")
+    }
+  }
+  // (the first makes what a search keeps ready)
+  let _ = run(IndexStop::new(), [], 0)
+  let whole : Array[String] = []
+  debug_assert(match run(IndexStop::new(), whole, 0) { Ok(raw) => raw.contains("a needle here"); Err(_) => false }, "found")
+  debug_assert(whole.length() >= 2, "statements: " + whole.length().to_string())
+  for cut in 1..=whole.length() {
+    let ran : Array[String] = []
+    let out = run(IndexStop::new(), ran, cut)
+    debug_assert(ran.length() == cut, "statements after the stop at " + cut.to_string() + ": " + (ran.length() - cut).to_string())
+    debug_assert(out == Err(READ_STOPPED), "answered as searched at " + cut.to_string() + ": " + (match out { Ok(v) => v; Err(e) => e }))
+  }
+  uc_rm_rf(dir)
+}
+
+test "tool-waits-stop: once the pool is told, its tools' and other stations' reads of the store are answered as stopping" (w : World) {
+  station_sys::set_world(w)
+  let dir = tws_dir()
+  let pool = WaitPool::new(1, 32)
+  let plane = host_mesh::PlaneInbox::new()
+  let tool = fn(name : String, args : String) -> String {
+    let ch : Channel[host_http::Reply] = Channel::new(1)
+    debug_assert(pool.submit(Job::Tool(StationTool::{
+      name, stop: host_runtime::CancelToken::new(), data: dir, assets: "", session: "s1", workspace: Some("ws1"), plane: None, upkeep: None, xshare: None,
+      id: "1", args, done: host_http::Pending::waiting(ch), box: None,
+    })), "asked " + name)
+    match ch.recv() { Some(r) => r.body; None => "" }
+  }
+  let peer = fn(request : String) -> String {
+    debug_assert(pool.submit(Job::PeerRead(PeerRead::{
+      ask: host_mesh::PeerRequest::local("ws1", "st-b", request, plane),
+      data: dir, assets: "", stop: host_runtime::CancelToken::new(), plane: None, poster_flight: PosterFlight::new(),
+    })), "asked " + request)
+    match plane.input.recv() {
+      Some(host_mesh::PlaneMessage::Answered(_, r, _)) => match r { Ok(a) => a.result; Err(e) => e }
+      _ => ""
+    }
+  }
+  let tools = [("chat_list", "{\"compact\":true}"), ("session_history", "{\"chat\":\"s1\"}"), ("skill_read", "{\"name\":\"none\"}")]
+  let asks = ["{\"method\":\"session.list\",\"args\":{}}", "{\"method\":\"session.read\",\"tool\":\"chat_read\",\"args\":{\"chat\":\"s1\"}}",
+    "{\"method\":\"session.read\",\"tool\":\"session_history\",\"args\":{\"chat\":\"s1\"}}", "{\"method\":\"session.file\",\"chat\":\"s1\",\"path\":\"/x\",\"offset\":0}",
+    "{\"method\":\"projects.names\"}", "{\"method\":\"search.query\",\"query\":\"needle\"}"]
+  scope(w, fn(s : Scope) -> Unit {
+    pool.start(w, s, None)
+    for t in tools { debug_assert(!tool(t.0, t.1).contains(READ_STOPPED), t.0 + " before the stop") }
+    for a in asks { debug_assert(!peer(a).contains(READ_STOPPED), a + " before the stop") }
+    pool.say_stop()
+    for t in tools { let said = tool(t.0, t.1); debug_assert(said.contains(READ_STOPPED), t.0 + " after the stop: " + said) }
+    for a in asks { let said = peer(a); debug_assert(said == READ_STOPPED, a + " after the stop: " + said) }
+    pool.stop()
+  })
+  uc_rm_rf(dir)
+}
+
+test "tool-waits-stop: a stop is told which tool or read of a fixed list it waits for, never a name given" (w : World) {
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  let named = fn(name : String) -> String {
+    job_kind(Job::Tool(StationTool::{
+      name, stop: host_runtime::CancelToken::new(), data: "", assets: "", session: "s1", workspace: None, plane: None, upkeep: None, xshare: None,
+      id: "1", args: "{\"query\":\"secret\"}", done: host_http::Pending::waiting(ch), box: None,
+    }))
+  }
+  debug_assert(named("search") == "Tool:search" && named("chat_read") == "Tool:chat_read", "a tool here")
+  debug_assert(named("secret words") == "Tool:other", "any other name")
+  let read = fn(request : String) -> String {
+    job_kind(Job::PeerRead(PeerRead::{
+      ask: host_mesh::PeerRequest::local("ws1", "st-b", request, host_mesh::PlaneInbox::new()),
+      data: "", assets: "", stop: host_runtime::CancelToken::new(), plane: None, poster_flight: PosterFlight::new(),
+    }))
+  }
+  debug_assert(read("{\"method\":\"search.query\",\"query\":\"secret\"}") == "PeerRead:search.query", "a read here")
+  debug_assert(read("{\"method\":\"secret\"}") == "PeerRead:other" && read("secret") == "PeerRead:other", "any other method")
+  let _ = w
+}

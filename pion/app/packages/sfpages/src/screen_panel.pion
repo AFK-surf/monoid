@@ -197,7 +197,7 @@ fn level_rank(level : String) -> Int {
 
 ///|
 /// How the view's link goes, as the signal mark and the viewer's bar say it: the worst of its round trip's level and
-/// what it lost (a link of 57 ms that loses a quarter of what goes is not good: pengxiao, 2026-11-17). What it lost
+/// what it lost (a link of 57 ms that loses a quarter of what goes is not good: 2026-11-17). What it lost
 /// only makes it worse; before the round trip is known, none.
 fn screen_link_level(st : Option[codec::Json], net : Option[codec::Json]) -> String {
   let mut worst = settings::text(settings::field(net, "rtt"), "level")
@@ -250,13 +250,13 @@ fn host_display_summary(s : ScreenSess) -> String {
 }
 
 ///|
-/// Effective gamepad mouse-emulation mode: local toggle if pressed, else host state or device pref.
+/// Effective gamepad mouse-emulation mode: local toggle if pressed, else host state when known, falling back to device pref.
 fn gamepad_mouse_now(s : ScreenSess, src : sfbase::Source) -> Bool {
   match s.gamepad_mouse_set.get() {
     Some(on) => on
     Option::None =>
     match s.gamepad() {
-      Some((_, _, host_mouse)) => host_mouse || screen_gamepad_mouse(src)
+      Some((_, _, host_mouse)) => host_mouse
       Option::None => screen_gamepad_mouse(src)
     }
   }

@@ -166,17 +166,27 @@ fn make_embedded_host() -> link_ui::LinkPluginHost {
     on_exit_plugin: None,
     back_hook: None,
     dark_mode: None,
+    send_button: None,
+    on_share_link: None,
+    on_mend_ai: None,
+    language: fn() { "zh" },
   }
 }
 
 /// `host` as the page `frame` mounts it (the UI thread alone): the appearance followed as it changes; on a phone its bar
-/// leaving the page, and back asked of it first.
+/// leaving the page, back asked of it first, and a chat's link given to its share sheet.
 fn hosted_in(host : link_ui::LinkPluginHost, frame : sfbase::MonoidLinkFrame) -> link_ui::LinkPluginHost {
   link_ui::LinkPluginHost::{
     ..host,
     on_exit_plugin: if frame.is_mobile { Some(frame.on_exit) } else { None },
     back_hook: if frame.is_mobile { Some(back_told((frame.back_hook)())) } else { None },
     dark_mode: Some(fn() { sf::theme().dark }),
+    send_button: Some(fn(at, label, ready, press) {
+      sf::send_button_node(at, label, ready, fn() { false }, press, loc="src/sflink_native/native.pion@stillfail") |> ignore
+    }),
+    // (a phone's share sheet alone: beside a desktop's window the link is copied)
+    on_share_link: if frame.is_mobile { Some(fn(link) { hostapi::share(link, "", "text/plain", "".to_bytes()) }) } else { None },
+    language: sf::language,
   }
 }
 
@@ -520,6 +530,10 @@ fn sflink_mount(parent : view::View, src : sfbase::Source, frame : sfbase::Monoi
         on_exit_plugin: None,
         back_hook: None,
         dark_mode: None,
+        send_button: None,
+        on_share_link: None,
+        on_mend_ai: None,
+        language: fn() { "zh" },
       }
       let snap = mk_snap(is_mobile)
       link_ui::mount_link_plugin(

@@ -1,3 +1,4 @@
+import "host_mesh"
 import "host_runtime"
 import "host_shim"
 import "sql_db"
@@ -145,6 +146,7 @@ pub fn UpkeepWorker::run(worker : UpkeepWorker, routes : Option[UpkeepRoutes]) -
       Err(_) => {
         read_conn.close()
         last_search_ms = 0L
+        db.rest()
         pion_rt_trim_thread()
         continue
       }
@@ -215,35 +217,26 @@ pub fn UpkeepHandle::cancel_pack(self : UpkeepHandle, key : String) -> Bool {
   self.pack_control.cancel_pack(key)
 }
 
-// Start only after the sessions actor can grant room leases.
-pub fn UpkeepHandle::start_patrol(self : UpkeepHandle, w : World, s : Scope, data : String, start : (Scope, PatrolWorker) -> Unit, stop : Option[host_runtime::CancelToken] = None) -> Result[Unit, String] {
+// Start only after the sessions actor can grant room leases. Does not wait for the workers (`start_patrol`).
+pub fn UpkeepHandle::start_patrol(self : UpkeepHandle, w : World, s : Scope, data : String, start : (Scope, PatrolWorker) -> Unit, stop : Option[host_runtime::CancelToken] = None) -> Unit {
   start_patrol(w, s, data, self.database, self.state_lock, match stop { Some(t) => t; None => self.token }, start, pass=self.pass)
 }
 
 // The same patrol where no `UpkeepHandle` runs (a task-only rig), `lock` guarding `upkeep-state.json` there.
+// Returns once both workers are launched: nothing the station answers needs them, so it never waits for their
+// databases to open. One that cannot start says so itself (`PatrolWorker::failed`).
 pub fn start_patrol(
   w : World, s : Scope, data : String, database : String, lock : Mutex[Int],
   stop : host_runtime::CancelToken, start : (Scope, PatrolWorker) -> Unit,
   pass : PassGate = PassGate::new(),
-) -> Result[Unit, String] {
+) -> Unit {
   // Each worker owns its callbacks, database connection and reactor. A partial startup
   // cancels the sibling without cancelling the station.
   let token = host_runtime::CancelToken::any(stop, host_runtime::CancelToken::new())
   let dedicated = DedicatedCacheState::new()
-  let workers = [false, true]
-  let ready : Channel[Result[Unit, String]] = Channel::new(workers.length())
-  for disk in workers {
-    start(s, PatrolWorker::{ w, data, database, lock, token, pass, dedicated, ready, disk })
+  for disk in [false, true] {
+    start(s, PatrolWorker::{ w, data, database, lock, token, pass, dedicated, disk })
   }
-  // Both workers can open their own connections at once. Drain both replies even on failure.
-  let mut result : Result[Unit, String] = Ok(())
-  for _ in workers {
-    match ready.recv().unwrap_or(Err("upkeep patrol failed to start")) {
-      Err(e) => if result.is_ok() { host_runtime::cancel(token); result = Err(e) }
-      Ok(_) => ()
-    }
-  }
-  result
 }
 
 pub struct PatrolWorker {
@@ -254,12 +247,23 @@ pub struct PatrolWorker {
   token : host_runtime::CancelToken
   pass : PassGate
   dedicated : DedicatedCacheState
-  ready : Channel[Result[Unit, String]]
   disk : Bool
 }
 
-// Build machine and service callbacks on their owning thread.
-pub fn PatrolWorker::run(self : PatrolWorker, p : Patrol, machine : (World, String) -> PatrolWorld = PatrolWorld::system) -> Unit {
+// What its thread is called as it runs (host_mesh `owner_thread`).
+pub fn PatrolWorker::thread_name(self : PatrolWorker) -> String { if self.disk { "upkeep_disk" } else { "upkeep_rounds" } }
+
+// A worker that cannot start takes its sibling with it, never the station. Nothing to say once either was told to stop.
+fn PatrolWorker::failed(self : PatrolWorker, e : String) -> Unit {
+  if host_runtime::cancelled(self.token) { return }
+  host_runtime::cancel(self.token)
+  station_log_error(self.w, "upkeep", "upkeep patrol failed", [("error", base_codec::json_str(e))])
+}
+
+// Build machine and service callbacks on their owning thread. `threads` knows it by its `thread_name`, and is told each
+// step it is at.
+pub fn PatrolWorker::run(self : PatrolWorker, p : Patrol, machine : (World, String) -> PatrolWorld = PatrolWorld::system, threads : Option[host_mesh::ShutdownTracker] = None) -> Unit {
+  let steps = PatrolSteps::new(threads, self.thread_name())
   let w = self.w
   let data = self.data
   let database = self.database
@@ -267,37 +271,39 @@ pub fn PatrolWorker::run(self : PatrolWorker, p : Patrol, machine : (World, Stri
   let token = self.token
   let pass = self.pass
   let dedicated = self.dedicated
-  let ready = self.ready
   let disk = self.disk
   let world = machine(w, data)
   let db = match sql_db::Db::attach(database, wait_ms=UPKEEP_STARTUP_BUSY_TIMEOUT_MS) {
     Ok(db) => db
-    Err(e) => { let _ = ready.send(Err("upkeep patrol: " + e.message)); return }
+    Err(e) => { self.failed("upkeep patrol: " + e.message); return }
   }
+  // (told to stop while the database opened)
+  if host_runtime::cancelled(token) { db.close(); return }
   let _ = db.set_busy_timeout_ms(UPKEEP_RUNTIME_BUSY_TIMEOUT_MS)
   let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
   let poll = match opened {
     Ok(r) => r
-    Err(e) => { db.close(); let _ = ready.send(Err(e)); return }
+    Err(e) => { db.close(); self.failed(e); return }
   }
   let started = (world.mono_now)()
   let st = PatrolState::new(started, pass, dedicated=Some(dedicated))
   let mut next = if disk { started + station_ops::DISK_EVERY_MS } else { st.next }
-  let _ = ready.send(Ok(()))
   while !host_runtime::cancelled(token) {
     let left = next - (world.mono_now)()
     if left > 0L {
       // timer: local disk sampling or the storage.ts round deadline
       let step = if left > 30000L { 30000 } else { left.to_int() }
+      // (a disk running low is looked at every 30 s: its connection keeps the schema)
+      if left >= host_runtime::IDLE_TRIM_WAIT_MS { db.rest() }
       match poll.wait(w, step) { Err(e) => { (p.error)(e); break }; Ok(_) => () }
       pion_rt_trim_thread()
       continue
     }
     if disk {
-      let delay = relieve_if_low(w, token, db, data, p, lock, world, clones_active=fn() -> Bool { pass.clones.load() > 0 }, dedicated=Some(dedicated))
+      let delay = relieve_if_low(w, token, db, data, p, lock, world, clones_active=fn() -> Bool { pass.clones.load() > 0 }, dedicated=Some(dedicated), steps=steps)
       next = (world.mono_now)() + delay
     } else {
-      patrol_tick(w, token, db, data, p, lock, st, world)
+      patrol_tick(w, token, db, data, p, lock, st, world, steps=steps)
       next = st.next
     }
     pion_rt_trim_thread()

@@ -329,6 +329,16 @@ fn read_json_reply_k(
   )
 }
 
+/// `tr`'s whole answer within `JSON_IDLE_MS`, else `IDLE_TIMEOUT`: counted from when it is handed to `tr` (a dial, a way
+/// asked as well and the body are all in it, as `tr` says nothing before its answer is whole). Past it the request is
+/// interrupted, so its stream is reset on the way it was on, and what it says after is dropped. Routed as `tr` alone.
+fn StationTransport::request_within_k(
+  self : StationTransport, method_name : String, path : String, headers : Array[(String, String)], body : Bytes,
+  k : (effect::Exit[HttpReply]) -> Unit,
+) -> Unit {
+  read_json_reply_k(streams_over(self), method_name, path, headers, body, k, fn() -> Bool { true })
+}
+
 /// `read_json_reply_k` in a task of its own on `rt` (named `label`), so it can be cut short (`RequestHandle::cancel`:
 /// its caller answered `Interrupted` at once, the read let go of as its task is interrupted). `may`: asked as it is
 /// sent; false, nothing is sent and it answers `Interrupted`.

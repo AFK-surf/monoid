@@ -164,6 +164,11 @@ impl Station {
         self.file("station.json").and_then(|t| serde_json::from_str(&t).ok())
     }
 
+    /// station.json once `version` has taken over.
+    fn at_version(&self, version: &str) -> Value {
+        until("station.json of the version", || self.station_json().filter(|s| s["version"] == version))
+    }
+
     /// The stand-in's log: (ms, pid, what).
     fn log(&self) -> Vec<(u64, i32, String)> {
         let text = std::fs::read_to_string(self.data.join("fake.log")).unwrap_or_default();
@@ -366,7 +371,7 @@ fn sigusr2_hands_over_to_a_new_node() {
     station.conf("version=0.2.0\n");
     station.signal(libc::SIGUSR2);
     // Written again once the old one is gone.
-    let after = until("station.json of the new version", || station.station_json().filter(|s| s["version"] == "0.2.0"));
+    let after = station.at_version("0.2.0");
     assert_eq!(after["pid"], station.pid(), "the pid stays");
     let new = *station.started().last().unwrap();
     assert_ne!(new, old);
@@ -575,7 +580,7 @@ fn a_handover_first_makes_the_launcher_the_one_the_release_has_now() {
     release_launcher(&station, &format!("[ \"$1\" = run ] && echo $$ >> '{}'\nexec \"$BUILT\" \"$@\"\n", renewed.display()));
     station.conf("version=0.2.0\n");
     station.signal(libc::SIGUSR2);
-    let after = until("station.json of the new version", || station.station_json().filter(|s| s["version"] == "0.2.0"));
+    let after = station.at_version("0.2.0");
     // The same process (its pid, its lock, its ports) runs the release's launcher now, and handed over from there.
     assert_eq!(std::fs::read_to_string(&renewed).unwrap(), format!("{pid}\n"));
     assert_eq!(after["pid"], pid);
@@ -590,7 +595,7 @@ fn a_handover_first_makes_the_launcher_the_one_the_release_has_now() {
     // The release's launcher it is now: the next handover does not make it that again.
     station.conf("version=0.3.0\n");
     station.signal(libc::SIGUSR2);
-    until("station.json of the next version", || station.station_json().filter(|s| s["version"] == "0.3.0"));
+    station.at_version("0.3.0");
     assert_eq!(std::fs::read_to_string(&renewed).unwrap(), format!("{pid}\n"));
     station.signal(libc::SIGTERM);
     assert!(station.wait().success());
@@ -625,7 +630,7 @@ fn a_handover_makes_the_launcher_the_release_file_even_with_the_same_bytes() {
     std::fs::copy(launcher(), &release).unwrap();
     station.conf("version=0.2.0\n");
     station.signal(libc::SIGUSR2);
-    let after = until("station.json of the new version", || station.station_json().filter(|s| s["version"] == "0.2.0"));
+    let after = station.at_version("0.2.0");
     assert_eq!(after["pid"], pid);
     let wanted = release.canonicalize().unwrap().display().to_string();
     assert_eq!(exe_of(pid), wanted, "the same process runs the release's file now");
@@ -637,7 +642,7 @@ fn a_handover_makes_the_launcher_the_release_file_even_with_the_same_bytes() {
     std::fs::remove_dir_all(&old).unwrap();
     station.conf("version=0.3.0\n");
     station.signal(libc::SIGUSR2);
-    let after = until("station.json of the next version", || station.station_json().filter(|s| s["version"] == "0.3.0"));
+    let after = station.at_version("0.3.0");
     assert_eq!(after["pid"], pid);
     assert_eq!(exe_of(pid), wanted, "the rotated release's file, not the deleted one");
     assert!(station.file("handoff-failed").is_none());
@@ -655,7 +660,7 @@ fn a_launcher_in_the_release_that_cannot_take_a_running_one_over_is_not_run() {
     release_launcher(&station, &format!("[ \"$1\" = handoff-version ] && {{ echo 2; exit 0; }}\necho \"$@\" >> '{}'\nexit 1\n", ran.display()));
     station.conf("version=0.2.0\n");
     station.signal(libc::SIGUSR2);
-    let after = until("station.json of the new version", || station.station_json().filter(|s| s["version"] == "0.2.0"));
+    let after = station.at_version("0.2.0");
     assert_eq!(after["pid"], station.pid());
     assert!(!ran.exists());
     station.signal(libc::SIGTERM);
@@ -694,7 +699,7 @@ fn sigusr2_hands_over_to_a_new_node_with_no_gap_on_the_ports() {
     station.conf("version=0.2.0\nready_after=400\n");
     std::thread::sleep(Duration::from_millis(100));
     station.signal(libc::SIGUSR2);
-    until("station.json of the new version", || station.station_json().filter(|s| s["version"] == "0.2.0"));
+    station.at_version("0.2.0");
     std::thread::sleep(Duration::from_millis(200));
     stop.store(true, Ordering::SeqCst);
     askers.into_iter().for_each(|t| t.join().unwrap());
@@ -729,39 +734,52 @@ fn a_handover_whose_new_node_is_never_ready_fails_and_the_old_one_serves_on() {
     // A later handover works.
     station.conf("version=0.2.0\n");
     station.signal(libc::SIGUSR2);
-    until("station.json of the new version", || station.station_json().filter(|s| s["version"] == "0.2.0"));
+    station.at_version("0.2.0");
     assert_ne!(answered_by(mcp), old);
+    station.signal(libc::SIGTERM);
+    assert!(station.wait().success());
+}
+
+/// A handover whose new Node is ready, so the old one hands over and goes, and then does not take over (`take`: what the
+/// new one does, `why`: what the launcher says of it): said failed once, and one Node alone is started again after it.
+fn not_taken_over(name: &str, take: &str, why: &str) {
+    let mut station = Station::new(name);
+    station.start("rollback=3000");
+    let first = station.up();
+    let (mcp, _) = station.ports();
+    let old = answered_by(mcp);
+    station.conf(&format!("version=0.2.0\ntake={take}\n"));
+    station.signal(libc::SIGUSR2);
+    let said = until("handoff-failed", || station.file("handoff-failed"));
+    // The installer puts the release before back meanwhile; the Node started again is that one, and serves.
+    station.conf("version=0.1.0\n");
+    assert!(said.contains("did not take over") && said.contains(why), "{said}");
+    let new = station.started()[1];
+    assert!(new != old && station.said(new, &format!("take {take}")));
+    // (the old one is told over its pipe and says so once it reads it, which can be after the new one failed: 39621137177)
+    until("the old Node told to hand over", || station.said(old, "got handover").then_some(()));
+    until("the new Node ended", || (!alive(new)).then_some(()));
+    assert_eq!(station.station_json().unwrap(), first, "not said handed over");
+    let again = until("station.json of a new start", || station.station_json().filter(|s| *s != first));
+    assert_eq!(again["version"], "0.1.0");
+    let node = *station.started().last().unwrap();
+    assert!(node != new && node != old);
+    assert_eq!(station.started().len(), 3, "one start alone after the one that failed");
+    assert_eq!(answered_by(mcp), node);
+    let events = station.file("launcher-events.jsonl").unwrap();
+    assert_eq!(events.lines().filter(|l| l.contains("\"handoff_failed\"")).count(), 1, "said once: {events}");
     station.signal(libc::SIGTERM);
     assert!(station.wait().success());
 }
 
 #[test]
 fn a_handover_whose_new_node_does_not_take_over_fails_and_a_node_is_started_again_after_the_rollback_wait() {
-    let mut station = Station::new("nottaken");
-    station.start("rollback=500");
-    let first = station.up();
-    let (mcp, _) = station.ports();
-    let old = answered_by(mcp);
-    // Ready, so the old one hands over and goes; then its agents' side does not start.
-    station.conf("version=0.2.0\ntake=failed\n");
-    station.signal(libc::SIGUSR2);
-    let why = until("handoff-failed", || station.file("handoff-failed"));
-    assert!(why.contains("did not take over") && why.contains("a test's"), "{why}");
-    let new = *station.started().last().unwrap();
-    assert!(station.said(new, "take failed"));
-    // (the old one is told over its pipe and says so once it reads it, which can be after the new one failed: 39621137177)
-    until("the old Node told to hand over", || station.said(old, "got handover").then_some(()));
-    until("the new Node ended", || (!alive(new)).then_some(()));
-    assert_eq!(station.station_json().unwrap(), first, "not said handed over");
-    // The installer puts the release before back meanwhile; the Node started again is that one, and serves.
-    station.conf("version=0.1.0\n");
-    let again = until("station.json of a new start", || station.station_json().filter(|s| *s != first));
-    assert_eq!(again["version"], "0.1.0");
-    let node = *station.started().last().unwrap();
-    assert!(node != new && node != old);
-    assert_eq!(answered_by(mcp), node);
-    station.signal(libc::SIGTERM);
-    assert!(station.wait().success());
+    not_taken_over("nottaken", "failed", "a test's");
+}
+
+#[test]
+fn a_handover_whose_new_node_exits_before_it_took_over_fails_and_a_node_is_started_again_after_the_rollback_wait() {
+    not_taken_over("exitnottaken", "exit", "exited with 1");
 }
 
 #[test]
@@ -934,7 +952,7 @@ fn one_front_serves_every_node_across_handovers_and_ends_with_the_launcher() {
     // a handover: the same front, told to the new Node
     station.conf("version=0.2.0\n");
     station.signal(libc::SIGUSR2);
-    until("station.json of the new version", || station.station_json().filter(|s| s["version"] == "0.2.0"));
+    station.at_version("0.2.0");
     let new = *station.started().last().unwrap();
     assert!(station.said(new, &format!("front {}", socket.display())));
     assert_eq!(station.fronts(), fronts);
@@ -943,7 +961,7 @@ fn one_front_serves_every_node_across_handovers_and_ends_with_the_launcher() {
     release_launcher(&station, "exec \"$BUILT\" \"$@\"\n");
     station.conf("version=0.3.0\n");
     station.signal(libc::SIGUSR2);
-    until("station.json of the next version", || station.station_json().filter(|s| s["version"] == "0.3.0"));
+    station.at_version("0.3.0");
     let next = *station.started().last().unwrap();
     assert!(station.said(next, &format!("front {}", socket.display())));
     assert_eq!(station.fronts(), fronts);
@@ -967,7 +985,7 @@ fn a_launcher_from_before_the_front_renewed_starts_one_for_the_next_node() {
     release_launcher(&station, "exec \"$BUILT\" \"$@\"\n");
     station.conf("version=0.2.0\n");
     station.signal(libc::SIGUSR2);
-    until("station.json of the new version", || station.station_json().filter(|s| s["version"] == "0.2.0"));
+    station.at_version("0.2.0");
     let new = *station.started().last().unwrap();
     let socket = station.data.join("run/front.sock");
     until("the new Node to say its front", || station.log().into_iter().any(|(_, p, w)| p == new && w.starts_with("front ")).then_some(()));
@@ -1022,7 +1040,7 @@ fn a_front_saying_is_replaced(name: &str, more: &str) {
     release_launcher(&station, "exec \"$BUILT\" \"$@\"\n");
     station.conf("version=0.2.0\n");
     station.signal(libc::SIGUSR2);
-    until("station.json of the new version", || station.station_json().filter(|s| s["version"] == "0.2.0"));
+    station.at_version("0.2.0");
     let new = *station.started().last().unwrap();
     let socket = station.data.join("run/front.sock");
     until("the new Node to say its front", || station.log().into_iter().any(|(_, p, w)| p == new && w.starts_with("front ")).then_some(()));
@@ -1034,7 +1052,7 @@ fn a_front_saying_is_replaced(name: &str, more: &str) {
     // and kept from then on: a renew again leaves it
     station.conf("version=0.3.0\n");
     station.signal(libc::SIGUSR2);
-    until("station.json of the next version", || station.station_json().filter(|s| s["version"] == "0.3.0"));
+    station.at_version("0.3.0");
     assert_eq!(station.fronts(), fronts);
     station.signal(libc::SIGTERM);
     assert!(station.wait().success());
@@ -1055,7 +1073,7 @@ fn a_changed_launcher_identity_replaces_the_front_but_the_same_identity_keeps_it
     release_launcher(&station, "exec \"$BUILT\" \"$@\"\n");
     station.conf("version=0.2.0\n");
     station.signal(libc::SIGUSR2);
-    until("same-identity handover", || station.station_json().filter(|s| s["version"] == "0.2.0"));
+    station.at_version("0.2.0");
     assert_eq!(station.fronts(), original);
 
     // Give a copy a different Mach-O UUID and sign it afresh so macOS will run it.
@@ -1081,7 +1099,7 @@ fn a_changed_launcher_identity_replaces_the_front_but_the_same_identity_keeps_it
     release_launcher(&station, &format!("exec '{}' \"$@\"\n", changed.display()));
     station.conf("version=0.3.0\n");
     station.signal(libc::SIGUSR2);
-    until("different-identity handover", || station.station_json().filter(|s| s["version"] == "0.3.0"));
+    station.at_version("0.3.0");
     let fronts = station.fronts();
     assert_eq!(fronts.len(), 2, "{fronts:?}");
     assert!(!alive(original[0]));
@@ -1168,7 +1186,7 @@ fn rolled_back_to_a_release_without_the_front(name: &str, script: &str) {
     release_launcher(&station, script);
     station.conf("version=0.2.0\n");
     station.signal(libc::SIGUSR2);
-    until("station.json of the new version", || station.station_json().filter(|s| s["version"] == "0.2.0"));
+    station.at_version("0.2.0");
     let new = *station.started().last().unwrap();
     until("the new Node to say its front", || station.log().into_iter().any(|(_, p, w)| p == new && w.starts_with("front ")).then_some(()));
     assert!(station.said(new, "front none"), "{:?}", station.log());
@@ -1248,7 +1266,7 @@ fn a_front_left_from_before_is_ended_by_the_launcher_that_takes_over_and_the_one
     release_launcher(&station, "exec \"$BUILT\" \"$@\"\n");
     station.conf("version=0.2.0\n");
     station.signal(libc::SIGUSR2);
-    until("station.json of the new version", || station.station_json().filter(|s| s["version"] == "0.2.0"));
+    station.at_version("0.2.0");
     let left = ended_by_test(orphan);
     assert!(!left, "the front left from before still runs beside the one kept: {}", station.launcher_log());
     assert_eq!(station.fronts(), fronts, "the front kept is the one serving");
@@ -1573,7 +1591,7 @@ fn a_config_whose_readers_say_mb_runs_the_pion_front_and_keeps_it_across_handove
     write_config(&station, r#"{"http":{"port":0},"readers":{"*":"mb","mesh":"mb"}}"#);
     station.conf("version=0.2.0\n");
     station.signal(libc::SIGUSR2);
-    until("handover to 0.2.0", || station.station_json().filter(|s| s["version"] == "0.2.0"));
+    station.at_version("0.2.0");
     let second = *station.started().last().unwrap();
     assert_eq!(station.node_said_front(second), format!("front {}", socket.display()));
     assert_eq!(front_engine_log(&station), entries);
@@ -1598,7 +1616,7 @@ fn renew_persists_pion_engine_and_keeps_front_when_unchanged() {
     release_launcher(&station, "exec \"$BUILT\" \"$@\"\n");
     station.conf("version=0.2.0\n");
     station.signal(libc::SIGUSR2);
-    until("renew handover to 0.2.0", || station.station_json().filter(|s| s["version"] == "0.2.0"));
+    station.at_version("0.2.0");
     assert_eq!(front_engine_log(&station), initial, "the Pion front must not be restarted across renew");
     assert!(alive(pion_pid));
 
@@ -1624,7 +1642,7 @@ fn a_front_of_the_launcher_before_pion_only_fronts_taken_up_at_renew_is_replaced
     );
     station.conf("version=0.2.0\n");
     station.signal(libc::SIGUSR2);
-    until("renew handover to 0.2.0", || station.station_json().filter(|s| s["version"] == "0.2.0"));
+    station.at_version("0.2.0");
     let after = front_engine_log(&station);
     assert_eq!(after.len(), 2, "the old front replaced once by a Pion one: {after:?} {}", station.launcher_log());
     assert_eq!(after[1].0, "pion");
@@ -2132,4 +2150,136 @@ fn a_default_pion_that_crash_loops_keeps_its_breaker_until_node_is_named() {
     assert_eq!(station.file("engine-circuit-breaker.json"), None, "a named node clears the breaker");
     assert_eq!(pion_engines(&station).len(), 3);
     stop_and_forget(&mut station);
+}
+
+/// The release's Pion station as a stand-in whose starts go by `plan`, a word each ("stall": serves, then exits 75;
+/// "crash": exits 1 at once; "late": never says ready), and serve once the words are used up.
+fn install_planned_pion_station(station: &Station, version: &str, plan: &str) {
+    let engines = station.data.join("pion-engines");
+    write_exec_script(
+        &station.app.join("station/stillfail-station-pion"),
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  printf '%s\\n' 'stillfail-station-pion {version} roles:whole commands:'\n  exit 0\nfi\nn=0\n[ -f '{0}' ] && while read -r _; do n=$((n + 1)); done < '{0}'\necho \"{version} $$\" >> '{0}'\nword=serve\nfor w in {plan}; do\n  [ $n = 0 ] && word=$w\n  n=$((n - 1))\ndone\n[ $word = crash ] && exit 1\n[ $word = late ] && exec tail -f /dev/null\nFAKE_PION=$word exec '{1}' '{2}' \"$@\"\n",
+            engines.display(),
+            node(),
+            station.app.join("station/main.js").display()
+        ),
+    );
+}
+
+fn breaker_record(station: &Station) -> Option<Value> {
+    station.file("engine-circuit-breaker.json").and_then(|t| serde_json::from_str(&t).ok())
+}
+
+/// Waits for the station to be served by `engine`.
+fn served_by(station: &Station, engine: &str) {
+    until("the engine to have taken over", || station.station_json().filter(|s| s["engine"] == engine));
+}
+
+/// What happened, once `event` has.
+fn events_with(station: &Station, event: &str) -> String {
+    until("the launcher's event", || station.file("launcher-events.jsonl").filter(|e| e.contains(event)))
+}
+
+// Five stalls (exit 75) start Node; Pion, tried again beside it by itself, fails once and Node serves on; the next try
+// takes over by the handover an update makes, and the record goes.
+#[test]
+fn a_pion_that_keeps_stalling_gives_way_to_node_and_takes_over_again_by_itself() {
+    let mut station = Station::new("stall-node-pion");
+    install_planned_pion_station(&station, "0.1.0", "stall stall stall stall stall crash");
+    station.start("backoff=10,backoff_max=20,stall_retry=400,stall_retry_max=800");
+    events_with(&station, "engine_stall_retry_failed");
+    let record = events_with(&station, "engine_stall_resumed");
+    served_by(&station, "pion");
+    let log = station.launcher_log();
+    assert_eq!(record.matches("\"engine_stalled\"").count(), 5, "{record}");
+    assert!(record.contains("a request (a test's)"), "the step it stood still on: {record}");
+    assert!(record.contains("station kept stalling") && !record.contains("node_crashed"), "no crash counted: {record}");
+    let pions: Vec<i32> = pion_engines(&station).into_iter().map(|(_, pid)| pid).collect();
+    assert_eq!(pions.len(), 7, "five stalled, one failed, one serving: {log}");
+    let nodes: Vec<i32> = station.started().into_iter().filter(|p| !pions.contains(p)).collect();
+    let [node] = nodes[..] else { panic!("one Node throughout, the failed try too: {nodes:?} {log}") };
+    let last = pions[6];
+    assert!(station.said_at(last, "ready") < station.said_at(node, "got handover"), "Pion was ready before Node was told");
+    assert_eq!(breaker_record(&station), None);
+    until("Node gone", || station.said(node, "exit").then_some(()));
+    // How often it stalled is kept: the next fallback waits longer.
+    assert!(station.file("engine-stalls.json").is_some_and(|t| t.contains("\"trips\":2")), "{:?}", station.file("engine-stalls.json"));
+    station.signal(libc::SIGTERM);
+    assert!(station.wait().success());
+}
+
+// Five starts past their deadline, a crash among them, start Node for a while: not for good after the third.
+#[test]
+fn a_pion_that_starts_too_late_gives_way_to_node_as_a_stalled_one_does() {
+    let mut station = Station::new("late-node");
+    install_planned_pion_station(&station, "0.1.0", "late late crash late late late");
+    station.start("ready=1500,backoff=10,backoff_max=20");
+    served_by(&station, "node");
+    let events = events_with(&station, "station kept stalling");
+    assert_eq!(events.matches("\"reason\":\"ready_timeout\"").count(), 5, "{events}");
+    assert_eq!(events.matches("\"node_crashed\"").count(), 1, "{events}");
+    let pions = pion_engines(&station);
+    assert_eq!(pions.len(), 6, "{pions:?}");
+    assert!(pions.iter().all(|(_, pid)| !alive(*pid)), "none left behind: {pions:?}");
+    let record = breaker_record(&station).unwrap();
+    assert_eq!((&record["cause"], &record["step"], &record["fallbackEngine"]), (&"stall".into(), &"starting".into(), &"node".into()), "{record}");
+    assert!(record["retryAtMs"].as_i64() > record["trippedAtMs"].as_i64(), "{record}");
+    station.signal(libc::SIGTERM);
+    assert!(station.wait().success());
+}
+
+// The wait outlives the launcher, `engine` says what holds and changes nothing, and once over a cold start runs Pion.
+#[test]
+fn the_wait_after_stalls_outlives_the_launcher_and_the_engine_command_only_reads_it() {
+    let mut station = Station::new("stall-restart");
+    write_config(&station, r#"{"http":{"port":0},"language":"en"}"#);
+    install_planned_pion_station(&station, "0.1.0", "stall stall stall stall stall");
+    let times = "backoff=10,backoff_max=20";
+    station.start(times);
+    served_by(&station, "node");
+    let record = station.file("engine-circuit-breaker.json").unwrap();
+    let asked = |station: &Station| {
+        let said = output(station.command("").args(["engine", "--data", station.data.to_str().unwrap()]).stdout(Stdio::piped()));
+        assert!(said.status.success(), "{said:?}");
+        String::from_utf8(said.stdout).unwrap()
+    };
+    let said = asked(&station);
+    assert!(said.starts_with("The station uses the Node engine.\nWhy: the station kept stalling on Pion, 5 times"), "{said}");
+    assert!(said.contains("in about 60 min") || said.contains("in about 59 min"), "{said}");
+    assert!(!said.contains(station.dir.to_str().unwrap()), "names no path: {said}");
+    assert_eq!(station.file("engine-circuit-breaker.json").unwrap(), record, "only read");
+    stop_and_forget(&mut station);
+    station.start(times);
+    served_by(&station, "node");
+    assert_eq!(pion_engines(&station).len(), 5, "not tried before its time");
+    stop_and_forget(&mut station);
+    // Its time come (the record's, as an hour later).
+    let mut due: Value = serde_json::from_str(&record).unwrap();
+    due["retryAtMs"] = 1.into();
+    std::fs::write(station.data.join("run/engine-circuit-breaker.json"), due.to_string()).unwrap();
+    station.start(times);
+    served_by(&station, "pion");
+    assert_eq!(breaker_record(&station), None);
+    assert!(asked(&station).starts_with("The station uses the Pion engine"));
+    station.signal(libc::SIGTERM);
+    assert!(station.wait().success());
+}
+
+// A machine an earlier release put on Node for three crashes runs Pion once updated; one whose Node a person named stays.
+#[test]
+fn an_update_ends_an_older_release_s_fallback_and_leaves_a_named_node() {
+    let old = r#"{"trippedAtMs":5,"reason":"three crashes within 900 seconds","pionVersion":"0.0.9","pionStamp":"1:2:3","crashes":[],"fallbackEngine":"node"}"#;
+    for (name, config, engine) in [("old-auto", r#"{"http":{"port":0}}"#, "pion"), ("old-named", r#"{"http":{"port":0},"engine":"node"}"#, "node")] {
+        let mut station = Station::new(name);
+        write_config(&station, config);
+        std::fs::create_dir_all(station.data.join("run")).unwrap();
+        std::fs::write(station.data.join("run/engine-circuit-breaker.json"), old).unwrap();
+        install_pion_station(&station, "0.1.0", false);
+        station.start("");
+        served_by(&station, engine);
+        assert_eq!(pion_engines(&station).len(), usize::from(engine == "pion"), "{}", station.launcher_log());
+        station.signal(libc::SIGTERM);
+        assert!(station.wait().success());
+    }
 }

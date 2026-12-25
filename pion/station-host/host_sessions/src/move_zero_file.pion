@@ -52,6 +52,7 @@ fn probe_remote_zero_file_cap(
   at_id : String,
   at_name : String,
   args : base_codec::Json,
+  stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new(),
 ) -> Result[Unit, String] {
   if parse_move_files_mode(args)? != "without" {
     return Ok(())
@@ -60,7 +61,7 @@ fn probe_remote_zero_file_cap(
     ("method", base_codec::json_str("move.open")),
     ("workspace", base_codec::json_str(eff_ws)),
   ])
-  check_remote_zero_file_open_cap(lang, at_name, ask_station(lang, plane, eff_ws, at_id, open_req, None))
+  check_remote_zero_file_open_cap(lang, at_name, ask_station(lang, plane, eff_ws, at_id, open_req, None, stop=stop))
 }
 
 /// Whether a `station_move` call moves its chat light: the default for one chat. `files: "with"`, or an argument only a
@@ -119,24 +120,112 @@ fn light_move_refusal(db : sql_db::Db, lang : host_upkeep::Words, item : String,
   Ok(())
 }
 
-fn send_zero_file_handoff_to_actor(
+enum LightMoveSendResult {
+  Replied(host_http::Reply)
+  Failed(String)
+  Unknown(String)
+}
+
+enum LightMoveOutcome {
+  Moved
+  Failed(String)
+  Unknown(String)
+}
+
+fn send_zero_file_handoff_checked(
   box : host_runtime::Mailbox[Request],
   item : String,
   to_id : String,
-) -> Result[host_http::Reply, String] {
+  stopping~ : () -> Bool = fn() -> Bool { false },
+  timeout_ms~ : Int64 = 120000L,
+  grace_ms~ : Int64 = 5000L,
+  poll_ms~ : Int64 = 100L,
+) -> LightMoveSendResult {
+  if stopping() {
+    return LightMoveSendResult::Failed("move stopped")
+  }
   let ch : Channel[host_http::Reply] = Channel::new(1)
   let pending = host_http::Pending::waiting(ch)
   // (`moveTurn`: the turn that asks says the chat moving already, which is no other move of it)
   let body = base_codec::json_stringify(base_codec::json_obj([("to", base_codec::json_str(to_id)), ("moveTurn", base_codec::json_bool(true))]))
   if !box.try_send(Request::Http(Command::SessionHandoff(item, body), pending)) {
-    return Err("the station is busy or stopping; try again shortly")
+    return LightMoveSendResult::Failed("the station is busy or stopping; try again shortly")
   }
   wake()
-  match ch.recv_timeout(120000L) {
-    Ok(Some(rep)) => Ok(rep)
-    Ok(None) => Err("station is stopping")
-    Err(_) => Err("timed out waiting for zero-file handoff")
+  let step = if poll_ms > 0L { poll_ms } else { 100L }
+  let mut waited = 0L
+  while true {
+    if stopping() { break }
+    let slice = if timeout_ms - waited < step { timeout_ms - waited } else { step }
+    if slice <= 0L { break }
+    match ch.recv_timeout(slice) {
+      Ok(Some(rep)) => return LightMoveSendResult::Replied(rep)
+      Ok(None) => return LightMoveSendResult::Failed("station is stopping")
+      Err(_) => {
+        waited += slice
+        if waited >= timeout_ms { break }
+      }
+    }
   }
+  // Cancel only pre-commit work on the actor; if the source commit already happened this is a no-op.
+  let _ = box.try_send(Request::CancelHandoff(item))
+  wake()
+  match ch.recv_timeout(grace_ms) {
+    Ok(Some(rep)) => LightMoveSendResult::Replied(rep)
+    Ok(None) => LightMoveSendResult::Unknown("station is stopping while handoff outcome is still unknown")
+    Err(_) => {
+      let why = if stopping() {
+        "move stopped while handoff outcome is still unknown"
+      } else {
+        "timed out waiting for zero-file handoff; outcome is still unknown"
+      }
+      LightMoveSendResult::Unknown(why)
+    }
+  }
+}
+
+fn send_zero_file_handoff_to_actor(
+  box : host_runtime::Mailbox[Request],
+  item : String,
+  to_id : String,
+) -> Result[host_http::Reply, String] {
+  match send_zero_file_handoff_checked(box, item, to_id) {
+    Replied(rep) => Ok(rep)
+    Failed(e) | Unknown(e) => Err(e)
+  }
+}
+
+/// The light move of chat `item` itself, preserving an `Unknown` outcome when timeout/stop
+/// occurs after dispatch without a reply and without confirmed source commit.
+fn run_light_move_outcome(
+  lang : host_upkeep::Words,
+  check : () -> Result[Unit, String],
+  hold : () -> Result[Unit, String],
+  held : () -> Unit,
+  send : () -> LightMoveSendResult,
+  left : () -> Bool,
+  release : () -> Unit,
+  stopping~ : () -> Bool = fn() -> Bool { false },
+) -> LightMoveOutcome {
+  match check() { Err(e) => return LightMoveOutcome::Failed(e); Ok(_) => () }
+  if stopping() { return LightMoveOutcome::Failed("move stopped") }
+  match hold() { Err(e) => return LightMoveOutcome::Failed(e); Ok(_) => () }
+  held()
+  if stopping() {
+    release()
+    return LightMoveOutcome::Failed("move stopped")
+  }
+  let sent = send()
+  let out = match sent {
+    Replied(rep) => match light_move_error(rep) {
+      Some(e) => LightMoveOutcome::Failed(move_words(lang, "station.move.why.lightFailed", [("why", e)]))
+      None => LightMoveOutcome::Moved
+    }
+    Failed(e) => if left() { LightMoveOutcome::Moved } else { LightMoveOutcome::Failed(move_words(lang, "station.move.why.lightFailed", [("why", e)])) }
+    Unknown(e) => if left() { LightMoveOutcome::Moved } else { LightMoveOutcome::Unknown(e) }
+  }
+  release()
+  out
 }
 
 /// The light move of chat `item` itself: refused by `check`, held by `hold` (its turn waited for), handed by `send`, let
@@ -150,18 +239,19 @@ fn run_light_move_with(
   left : () -> Bool,
   release : () -> Unit,
 ) -> Result[Unit, String] {
-  check()?
-  hold()?
-  held()
-  let sent = send()
-  let r = match sent {
-    Ok(rep) => match light_move_error(rep) { Some(e) => Err(e); None => Ok(()) }
-    Err(e) => if left() { Ok(()) } else { Err(e) }
-  }
-  release()
-  match r {
-    Ok(_) => Ok(())
-    Err(e) => Err(move_words(lang, "station.move.why.lightFailed", [("why", e)]))
+  match run_light_move_outcome(
+    lang,
+    check,
+    hold,
+    held,
+    fn() -> LightMoveSendResult {
+      match send() { Ok(rep) => LightMoveSendResult::Replied(rep); Err(e) => LightMoveSendResult::Failed(e) }
+    },
+    left,
+    release,
+  ) {
+    Moved => Ok(())
+    Failed(e) | Unknown(e) => Err(e)
   }
 }
 
@@ -188,7 +278,8 @@ fn MoveHandle::run_light_go(
   match turn_begun(data, ws, "move", to, by, item) { Err(e) => io_eprintln(w, "move: " + e); Ok(_) => () }
   self.set("moving", base_codec::json_obj([("module", base_codec::json_str("chats")), ("id", base_codec::json_str(item)), ("label", base_codec::json_str(item)), ("progress", base_codec::json_null()), ("ws", base_codec::json_str(ws))]))
   let id = "l-" + host_upkeep::random_hex(8)
-  let r = run_light_move_with(
+  let is_stopping = fn() -> Bool { self.stopping() }
+  let r = run_light_move_outcome(
     lang,
     fn() -> Result[Unit, String] {
       let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
@@ -204,18 +295,27 @@ fn MoveHandle::run_light_go(
     },
     fn() -> Result[Unit, String] { self.hold_all_for_move(box, lang, wait_busy)([item]) },
     fn() -> Unit { self.shown.held(id); self.shown.stage(id, "rows", 0L, 0L) },
-    fn() -> Result[host_http::Reply, String] { send_zero_file_handoff_to_actor(box, item, to) },
+    fn() -> LightMoveSendResult { send_zero_file_handoff_checked(box, item, to, stopping=is_stopping) },
     fn() -> Bool { !handover_left_session_here(data, item) },
     fn() -> Unit { if box.send(Request::Release(item)) { wake() } },
+    stopping=is_stopping,
   )
   let (done, failed) = match r {
-    Ok(_) => {
+    Moved => {
       self.shown.stage(id, "show", 0L, 0L)
       ([named_item("chats", item)], base_codec::json_null())
     }
-    Err(e) => {
+    Failed(e) => {
       chat_failures_record(data, ws, item, to, e, clock_now_ms(w), to_name=name)
       ([], failed_item("chats", item, e))
+    }
+    Unknown(e) => {
+      ([], base_codec::json_obj([
+        ("module", base_codec::json_str("chats")),
+        ("id", base_codec::json_str(item)),
+        ("error", base_codec::json_str(e)),
+        ("uncertain", base_codec::json_bool(true)),
+      ]))
     }
   }
   self.shown.end(id)

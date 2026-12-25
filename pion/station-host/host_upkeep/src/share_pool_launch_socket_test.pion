@@ -1,0 +1,57 @@
+import "station_sys"
+
+test "pool_is_launch_socket and account_egress launch_socket validation, pool_meet, and resolution" (w : World) {
+  station_sys::set_world(w)
+  let sock = "/run/monoid-launch/spawn.sock"
+  debug_assert(pool_is_launch_socket(sock), "valid socket path")
+  debug_assert(!pool_is_launch_socket("relative/spawn.sock"), "relative path rejected")
+  debug_assert(!pool_is_launch_socket("/run/../tmp/spawn.sock"), "dotdot rejected")
+  debug_assert(!pool_is_launch_socket("/"), "bare root rejected")
+  debug_assert(!pool_is_launch_socket("/run/bad;sock"), "shell char rejected")
+  let long_sb = StringBuilder::new()
+  long_sb.write_string("/run/")
+  for _ in 0..<104 { long_sb.write_string("a") }
+  debug_assert(!pool_is_launch_socket(long_sb.to_string()), "sun_path overflow rejected")
+
+  let valid_cfg = "{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"account_egress\":{\"prof-1\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"launch_socket\":\"" + sock + "\"}}}"
+  let ok_cfg = match parse_pool_config(valid_cfg) {
+    Ok(c) => c
+    Err(e) => panic("parse_pool_config valid failed: " + e)
+  }
+  debug_assert(jstr(jget(jget(ok_cfg, "account_egress"), "prof-1"), "launch_socket") == sock, "launch_socket kept")
+
+  let bad_cfg = "{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"account_egress\":{\"prof-1\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"launch_socket\":\"/run/../bad.sock\"}}}"
+  debug_assert(parse_pool_config(bad_cfg).is_err(), "invalid launch_socket rejected")
+
+  let before = scg_json("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"hosts\":[],\"told\":{},\"owed\":{},\"heard\":{},\"records\":{},\"local\":[],\"owned\":{},\"paused\":false,\"applied_profile_ops\":[],\"account_egress\":{\"keep\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"launch_socket\":\"" + sock + "\"},\"changed\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"launch_socket\":\"" + sock + "\"}}}")
+  let next = scg_json("{\"revision\":2,\"role\":\"pool\",\"leases\":[],\"hosts\":[],\"told\":{},\"owed\":{},\"heard\":{},\"records\":{},\"local\":[],\"owned\":{},\"paused\":false,\"applied_profile_ops\":[],\"account_egress\":{\"keep\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"launch_socket\":\"" + sock + "\"},\"changed\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"launch_socket\":\"/run/other/spawn.sock\"}}}")
+  let met = pool_meet(before, next)
+  let met_eg = jget(met, "account_egress")
+  debug_assert(jstr(jget(met_eg, "keep"), "launch_socket") == sock, "pool_meet keeps matching launch_socket")
+  debug_assert(jget(met_eg, "changed") is Null, "pool_meet drops mismatched launch_socket")
+
+  let dir = station_sys::tmpdir() + "/sf-upkeep-ls-" + station_sys::random_hex(6).unwrap_or("s")
+  debug_assert(station_sys::mkdir_p(dir + "/share"), "mkdir share")
+  debug_assert(station_sys::write_file_mode(dir + "/share/pool.json", (valid_cfg + "\n").to_bytes(), 384), "write pool.json")
+  match pool_egress_launch_socket_for(Some(w), dir, "prof-1") {
+    Ok(Some((k, s))) => debug_assert(k == "prof-1" && s == sock, "matched key and sock")
+    Ok(None) => panic("expected Some, got None")
+    Err(e) => panic("expected Some, got Err: " + e)
+  }
+  match pool_egress_launch_socket_for(Some(w), dir, "local-1", share_id="prof-1") {
+    Ok(Some((k, s))) => debug_assert(k == "prof-1" && s == sock, "share_id key returned")
+    Ok(None) => panic("expected Some for share_id, got None")
+    Err(e) => panic("expected Some for share_id, got Err: " + e)
+  }
+  pool_login_egress_override_set(dir, "prof-1", "http://u:p@10.77.1.1:12360")
+  match pool_egress_launch_socket_for(Some(w), dir, "prof-1") {
+    Ok(None) => ()
+    Ok(Some(_)) => panic("login override must suppress launch_socket")
+    Err(e) => panic("login override check errored: " + e)
+  }
+  pool_login_egress_override_clear(dir, "prof-1")
+
+  let sharing = sp_sharing(dir)
+  let st = sharing.pool_state(Some(w))
+  debug_assert(jtrue(st, "launch_socket_supported") == (station_sys::os_name() == "linux"), "pool_state launch_socket_supported matches linux")
+}

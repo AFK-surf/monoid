@@ -171,6 +171,7 @@ fn rvp_setup(tag : Int) -> RvpFixture {
       Err("unused")
     },
     on_software: station_rig::default_on_software,
+    on_network: station_rig::default_on_network,
     reach_device: fn(_d : station_rig::Device) -> Result[() -> Unit, String] { Err("unused") },
     stop_session: fn(_w : String, _s : String, _k : String) -> Unit { () },
     running: fn() -> Array[station_rig::RunningChat] { [] },

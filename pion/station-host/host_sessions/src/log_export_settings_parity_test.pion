@@ -39,7 +39,7 @@ fn le_save_cfg(path : String, edit : (Array[(String, base_codec::Json)]) -> Unit
   }
 }
 
-test "parity(log-export): PUT /diagnostics/settings toggles logs, preserves telemetry.traces, checks diagnostics_view, and emits PublishOverview twice" (w : World) {
+test "parity(log-export): PUT /diagnostics/settings toggles logs, preserves telemetry.traces, checks diagnostics_view, and emits PersonChangedOverview twice" (w : World) {
   station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-diag-settings-" + host_shim::pid().to_string()
   let _ = station_sys::mkdir_mode(dir, 448)
@@ -91,16 +91,16 @@ test "parity(log-export): PUT /diagnostics/settings toggles logs, preserves tele
   let v_on = diagnostics_view(cfg_on)
   if !(prop(v_on, "logs") is Bool(true)) { panic("diagnostics_view.logs after on must be true") }
 
-  // Verify overview_changed emitted exactly 2 PublishOverview requests (one per 200 write).
+  // Verify overview_changed emitted exactly 2 PersonChangedOverview requests (one per 200 write).
   let mut changed = 0
   while true {
     match owner.box.try_recv() {
-      Ok(Some(Request::PublishOverview)) => changed += 1
+      Ok(Some(Request::PersonChangedOverview)) => changed += 1
       Ok(Some(_)) => ()
       _ => break
     }
   }
-  if changed != 2 { panic("expected 2 overview PublishOverview notifications, got " + changed.to_string()) }
+  if changed != 2 { panic("expected 2 overview PersonChangedOverview notifications, got " + changed.to_string()) }
 
   let _ = station_sys::unlink(cfg_path)
   let _ = station_sys::rmdir(dir)

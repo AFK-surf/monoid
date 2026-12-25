@@ -3,7 +3,7 @@
 // scripts/check.sh's open_tests protocol), prints any $STILLFAIL_TEST_HUNG reports, then
 // terminates only the detached child process group we spawned (never pid <= 1).
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 const sep = process.argv.indexOf("--");
@@ -124,6 +124,9 @@ const exited = new Promise((resolve) => {
   });
 });
 
+// A report is there once it has words: a process makes its file first and writes it after.
+const reported = (path) => (statSync(path, { throwIfNoEntry: false })?.size ?? 0) > 0;
+
 async function dumpHung(rootPid) {
   if (!isSafePid(rootPid)) return;
   const hungDir = process.env.STILLFAIL_TEST_HUNG;
@@ -138,12 +141,12 @@ async function dumpHung(rootPid) {
   if (signaled.length > 0) {
     const deadline = Date.now() + 1500;
     while (Date.now() < deadline) {
-      if (!hungDir || signaled.every((pid) => existsSync(join(hungDir, String(pid))))) break;
+      if (!hungDir || signaled.every((pid) => reported(join(hungDir, String(pid))))) break;
       await delay(100);
     }
     for (const pid of signaled) {
       const reportPath = hungDir ? join(hungDir, String(pid)) : "";
-      if (reportPath && existsSync(reportPath)) {
+      if (reportPath && reported(reportPath)) {
         try {
           process.stderr.write(`[g3-timeout] SIGUSR2 dump (pid ${pid}):\n${readFileSync(reportPath, "utf8")}`);
         } catch {}

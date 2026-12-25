@@ -2112,7 +2112,7 @@ test("W16B.9: Real personal lock (onPersonalLock) rejects app device removed fro
   assert.equal(await wd3.waitExit(), 0, wd3.stderr());
 });
 
-test("W16B.10a: Per-workspace Drive isolation (joined workspace own root 200, unpinned/invalid roots 404, missing root 400)", { skip: process.platform === "win32" }, async () => {
+test("W16B.10a: Per-workspace Drive isolation (own root 200, a read-only member's unpinned/invalid roots 404, missing root 400, station data 403)", { skip: process.platform === "win32" }, async () => {
   const addon = resolveMeshAddon();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const data = freshDir("drive-iso-data");
@@ -2126,7 +2126,8 @@ test("W16B.10a: Per-workspace Drive isolation (joined workspace own root 200, un
   const epHome = await addon.bind({ secretKey: randomBytes(32), alpns: [ADMIN_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   const epJoinedEmpty = await addon.bind({ secretKey: randomBytes(32), alpns: [ADMIN_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   const epJoinedOwn = await addon.bind({ secretKey: randomBytes(32), alpns: [ADMIN_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
-  endpoints.push(epHome, epJoinedEmpty, epJoinedOwn);
+  const epJoinedWriter = await addon.bind({ secretKey: randomBytes(32), alpns: [ADMIN_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  endpoints.push(epHome, epJoinedEmpty, epJoinedOwn, epJoinedWriter);
 
   const wsHome = "ws-home-drive";
   const wsJoinedEmpty = "ws-joined-empty";
@@ -2208,17 +2209,29 @@ test("W16B.10a: Per-workspace Drive isolation (joined workspace own root 200, un
   assert.equal(rWinDrive.status, 404, `Unix host must reject Windows drive-letter root with 404, got ${rWinDrive.status}`);
   await jOwnConn.conn.close(0, "done");
 
-  // 1b. Joined workspace with empty drive.workspaces[wsJoinedEmpty] = [] MUST get 404 for homeDrive/$HOME and 400 for missing root!
-  const jwtJoined = signMemberJwt({ ws: wsJoinedEmpty, device: epJoinedEmpty.id(), sub: "u-bob", email: "bob@example.com", name: "Bob", role: "owner" });
-  const jConn = await openAdminConn(epJoinedEmpty, stationId, meshAddr, jwtJoined);
+  // 1b. Joined workspace with no folder pinned (drive.workspaces[wsJoinedEmpty] = []): a read-only member reads neither the
+  // home workspace's folder nor the OS $HOME (404), and a missing root is 400.
+  const jwtReader = signMemberJwt({ ws: wsJoinedEmpty, device: epJoinedEmpty.id(), sub: "u-bob", email: "bob@example.com", name: "Bob", role: "viewer" });
+  const jConn = await openAdminConn(epJoinedEmpty, stationId, meshAddr, jwtReader);
   assert.equal(jConn.helloReply?.ok, true, JSON.stringify(jConn.helloReply));
   const rHomeRoot = await adminCall(jConn.conn, "GET", `/drive/read?root=${encodeURIComponent(homeDrive)}&path=secret.txt&offset=0&length=64`);
-  assert.equal(rHomeRoot.status, 404, `joined ws must NOT read home drive root, got ${rHomeRoot.status}`);
+  assert.equal(rHomeRoot.status, 404, `a joined ws' read-only member must NOT read home drive root, got ${rHomeRoot.status}`);
   const rOsHome = await adminCall(jConn.conn, "GET", `/drive/read?root=${encodeURIComponent(homedir())}&path=.profile&offset=0&length=64`);
-  assert.equal(rOsHome.status, 404, `joined ws must NOT fallback to OS $HOME, got ${rOsHome.status}`);
+  assert.equal(rOsHome.status, 404, `a joined ws' read-only member must NOT fallback to OS $HOME, got ${rOsHome.status}`);
   const rEmptyRoot = await adminCall(jConn.conn, "GET", `/drive/read?path=secret.txt&offset=0&length=64`);
   assert.equal(rEmptyRoot.status, 400, `joined ws with missing root param must return 400, got ${rEmptyRoot.status}`);
   await jConn.conn.close(0, "done");
+
+  // 1c. One who may write browses any folder of the machine, as on the Node station (their agents could read it anyway),
+  // but never the station's own data.
+  const jwtWriter = signMemberJwt({ ws: wsJoinedEmpty, device: epJoinedWriter.id(), sub: "u-dave", email: "dave@example.com", name: "Dave", role: "member" });
+  const wConn = await openAdminConn(epJoinedWriter, stationId, meshAddr, jwtWriter);
+  assert.equal(wConn.helloReply?.ok, true, JSON.stringify(wConn.helloReply));
+  const rAnywhere = await adminCall(wConn.conn, "GET", `/drive/read?root=${encodeURIComponent(homeDrive)}&path=secret.txt&offset=0&length=64`);
+  assert.equal(rAnywhere.status, 200, `a joined ws' writing member browses any folder, got ${rAnywhere.status}`);
+  const rData = await adminCall(wConn.conn, "GET", `/drive/read?root=${encodeURIComponent(data)}&path=config.json&offset=0&length=64`);
+  assert.equal(rData.status, 403, `the station's own data must stay closed, got ${rData.status}`);
+  await wConn.conn.close(0, "done");
 
   // 2. Home workspace member CAN read homeDrive, and both fixed-CL AND no-CL overflow uploads return 400 WITHOUT overwriting existing.bin!
   const jwtHome = signMemberJwt({ ws: wsHome, device: epHome.id(), sub: "u-alice", email: "alice@example.com", name: "Alice", role: "owner" });
@@ -2752,7 +2765,7 @@ test("W16B.12: Live connection role downgrade via signed workspace lock takes ef
     "POST",
     "/sessions",
     { "content-type": "application/json" },
-    Buffer.from(JSON.stringify({ key: "before-downgrade", title: "Allowed" })),
+    Buffer.from(JSON.stringify({ key: "before-downgrade", title: "Allowed", runtime: "claude" })),
   );
   assert.equal(writeBefore.status, 200, `admin write before downgrade must succeed, got ${writeBefore.status}`);
 
@@ -2766,7 +2779,7 @@ test("W16B.12: Live connection role downgrade via signed workspace lock takes ef
       "POST",
       "/sessions",
       { "content-type": "application/json" },
-      Buffer.from(JSON.stringify({ key: "after-downgrade", title: "Denied" })),
+      Buffer.from(JSON.stringify({ key: "after-downgrade", title: "Denied", runtime: "claude" })),
       2_000,
     );
     return r.status === 403;
@@ -6373,7 +6386,7 @@ test("Admin zstd: answers go compressed to a device that asks (whole JSON, small
   assert.equal(small.headers["content-encoding"], undefined);
   JSON.parse(small.body.toString("utf8"));
 
-  const sessCreate = await adminCall(conn, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ key: "sess-zstd-1", title: "zstd" })));
+  const sessCreate = await adminCall(conn, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ key: "sess-zstd-1", title: "zstd", runtime: "claude" })));
   assert.equal(sessCreate.status, 200, sessCreate.body.toString("utf8"));
   const created = JSON.parse(sessCreate.body.toString("utf8"));
   const threadId = Number(typeof created.thread === "object" ? created.thread?.id : created.thread);

@@ -352,7 +352,8 @@ fn ClientCore::drive_transfers_shown(self : ClientCore, topic : protocol::Topic)
   let ws = topic_text(topic, "workspace")
   let stations = self.drive_transfer_stations(ws)
   for i in 0..<stations.length() {
-    self.read_drive_transfers(ws + "/" + stations[i].0)
+    let st = ws + "/" + stations[i].0
+    if self.station_shown_read("transfers", st) { self.read_drive_transfers(st) }
   }
 }
 
@@ -405,7 +406,7 @@ fn ClientCore::call_drive_transfer_act(self : ClientCore, id : Int64, call_name 
     code: "offline",
     message: i18n::tr(self.lang, "core-views.station.offline", [("name", self.station_display_name(station))]),
   }
-  let sent = self.station_send_k(station, "POST", path, base_codec::json_obj([]), "drive-transfer-" + action, fn(got : StationGot) -> Unit {
+  let sent = self.station_send_reply_k(station, "POST", path, base_codec::json_obj([]), "drive-transfer-" + action, fn(got : StationReply) -> Unit {
     self.drive_transfer_answered(id, station, got)
   }, on_drop=fn() -> Unit {
     self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") }))
@@ -418,9 +419,9 @@ fn ClientCore::call_drive_transfer_act(self : ClientCore, id : Int64, call_name 
 
 /// What station `station` said of a transfer asked of it (`run`'s answer): put in place as it says it now and answered
 /// as the list shows it; a refusal said as it is, no answer said as its link says it.
-fn ClientCore::drive_transfer_answered(self : ClientCore, id : Int64, station : String, got : StationGot) -> Unit {
+fn ClientCore::drive_transfer_answered(self : ClientCore, id : Int64, station : String, got : StationReply) -> Unit {
   match got {
-    StationGot::Answered(status, said) =>
+    StationReply::Answered(status, said) =>
     if status >= 200 && status < 300 {
       let transfer = match base_codec::json_get(said, "transfer") {
         Some(t) => t
@@ -440,7 +441,8 @@ fn ClientCore::drive_transfer_answered(self : ClientCore, id : Int64, station : 
     } else {
       self.reply_later(protocol::CoreEvent::Err(id, self.station_refusal(status, said)))
     }
-    StationGot::NotAnswered(why) => self.reply_later(protocol::CoreEvent::Err(id, self.drive_transfer_unreached(station, why)))
+    StationReply::Refused(ce) => self.reply_later(protocol::CoreEvent::Err(id, ce))
+    StationReply::NotAnswered(why) => self.reply_later(protocol::CoreEvent::Err(id, self.drive_transfer_unreached(station, why)))
   }
 }
 
@@ -548,7 +550,7 @@ fn ClientCore::call_drive_transfer_start(self : ClientCore, id : Int64, params :
       ("move", base_codec::json_bool(moving)),
       ("conflicts", conflicts),
     ])
-    self.station_send_k(to_station, "POST", "/drive/transfers", body, "drive-transfer", fn(got : StationGot) -> Unit {
+    self.station_send_reply_k(to_station, "POST", "/drive/transfers", body, "drive-transfer", fn(got : StationReply) -> Unit {
       self.drive_transfer_answered(id, to_station, got)
     }, on_drop=stale)
   }
@@ -571,9 +573,9 @@ fn ClientCore::call_drive_transfer_start(self : ClientCore, id : Int64, params :
     ("names", base_codec::json_arr(names)),
     ("move", base_codec::json_bool(moving)),
   ])
-  let sent = self.station_send_k(from_station, "POST", "/drive/grant", grant_body, "drive-grant", fn(got : StationGot) -> Unit {
+  let sent = self.station_send_reply_k(from_station, "POST", "/drive/grant", grant_body, "drive-grant", fn(got : StationReply) -> Unit {
     match got {
-      StationGot::Answered(status, said) =>
+      StationReply::Answered(status, said) =>
       if status < 200 || status >= 300 {
         self.reply_later(protocol::CoreEvent::Err(id, self.station_refusal(status, said)))
       } else {
@@ -582,7 +584,8 @@ fn ClientCore::call_drive_transfer_start(self : ClientCore, id : Int64, params :
           _ => self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "io", message: i18n::tr(self.lang, "core-logic.transfer.noGrant") }))
         }
       }
-      StationGot::NotAnswered(why) => self.reply_later(protocol::CoreEvent::Err(id, self.drive_transfer_unreached(from_station, why)))
+      StationReply::Refused(ce) => self.reply_later(protocol::CoreEvent::Err(id, ce))
+      StationReply::NotAnswered(why) => self.reply_later(protocol::CoreEvent::Err(id, self.drive_transfer_unreached(from_station, why)))
     }
   }, on_drop=stale)
   if !sent {

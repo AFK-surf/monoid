@@ -1,3 +1,4 @@
+import "base_codec"
 import "host_runtime"
 import "nodepath"
 import "station_sys"
@@ -79,6 +80,8 @@ test "Windows rollback checks the installed build and passes the verified zip to
   debug_assert(back_read(config).contains("\"autoUpdate\":false") && back_read(config).contains("\"autoUpdateAfter\":\"0.1.8\""), "hold")
   debug_assert(back_read(run + "/stillfail-run-w.exe") == "launcher" && back_read(run + "/install.ps1") == "installer", "copies")
   let ps = back_read(run + "/update.ps1")
+  let named = match base_codec::json_parse(back_read(marker)) { Ok(j) => match base_codec::json_get(j, "run") { Some(Str(r)) => r; _ => panic("run") }; Err(e) => panic(e) }
+  debug_assert(ps.contains("$env:STILLFAIL_UPDATE_RUN = '" + named + "'\r\n") && ps.contains("$began.Contains('\"run\":\"" + named + "\"')") && ps.contains("(Join-Path $run 'update.exit." + named + "')"), "its own exit")
   debug_assert(ps.starts_with(ps_bom()) && ps.contains("Unregister-ScheduledTask -TaskName 'Lin''s station update'"), "wrapper")
   for kv in [("ARCHIVE", archive), ("ORIGIN", source.origin), ("CHANNEL", "beta"), ("RELEASE_SHA256", plan.build.sha256),
     ("NODE_SHA256", plan.build.node_sha256), ("INSTALL_LANG", "en"), ("DATA", data)] {

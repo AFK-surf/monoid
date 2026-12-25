@@ -1,4 +1,3 @@
-import "base_codec"
 import "codec"
 import "core_bus"
 import "hostapi"
@@ -1631,6 +1630,11 @@ test "recap: cover card pills fit inside 320x568 with zero overlap and dark seco
   }
 }
 
+/// The struct the core makes of a year said so.
+fn recap_test_struct(v : codec::Json) -> core_bus::TypedUsageRecapView {
+  match core_bus::view_read("usageRecap", v.stringify()) { Some(core_bus::TypedView::UsageRecap(r)) => r; _ => panic("not a whole year") }
+}
+
 fn recap_test_view_json(
   cost_text~ : String = "$42",
   calls_text~ : String = "320 次",
@@ -2876,12 +2880,12 @@ test "recap: dynamic window resize 1280x800 -> 390x844 -> 320x568 updates poster
   recap_reset()
 }
 
-test "recap: typed-bus usageRecap head resolves models/topChats/dailyBars/monthlyBars and partial-empty shows usageUnavailable" {
+test "recap: the page draws the struct its value came with, and partial-empty shows usageUnavailable" {
   recap_reset()
   sf::set_language(Some("en"))
   sf::set_words(sfbase::fill)
   let base = recap_test_source([])
-  let head = recap_test_view_json(
+  let snap = recap_test_struct(recap_test_view_json(
     cost_text="$14,820",
     calls_text="112K calls",
     tokens_text="16.8B",
@@ -2891,31 +2895,10 @@ test "recap: typed-bus usageRecap head resolves models/topChats/dailyBars/monthl
     busiest_value="$248",
     earliest_prompt="06:05",
     latest_prompt="03:12",
-    daily_bars=[],
-    monthly_bars=[],
-  )
-  let full_base = base_codec::json_obj([
-    ("year", base_codec::json_int(2026)),
-    ("dailyBars", base_codec::json_arr([base_codec::json_num(0.25), base_codec::json_num(1.0)])),
-    ("monthlyBars", base_codec::json_arr([base_codec::json_num(0.5), base_codec::json_num(1.0)])),
-    ("models", base_codec::json_arr([
-      base_codec::json_obj([
-        ("title", base_codec::json_str("Opus 5.5")),
-        ("share", base_codec::json_num(0.6)),
-        ("costText", base_codec::json_str("$8,892")),
-        ("tokensText", base_codec::json_str("10.1B")),
-      ]),
-    ])),
-    ("topChats", base_codec::json_arr([
-      base_codec::json_obj([
-        ("title", base_codec::json_str("Typed Bus Refactor")),
-        ("valueText", base_codec::json_str("$1,200")),
-        ("tokensText", base_codec::json_str("1.4B")),
-        ("costText", base_codec::json_str("$1,200")),
-      ]),
-    ])),
-  ])
-  let snap = core_bus::typed_usage_recap_from_base(full_base)
+    daily_bars=[0.25, 1.0],
+    monthly_bars=[0.5, 1.0],
+  ))
+  let head = codec::Json::Object(collections::ordered_map_new())
   let was = sfbase::chats_typed_lookup.v
   sfbase::chats_typed_lookup.v = fn(v) {
     if physical_equal(v, head) { Some(core_bus::TypedView::UsageRecap(snap)) } else { Option::None }
@@ -4163,26 +4146,6 @@ test "recap: sub-1% models (0.4% and 0.04%) stay visible and render <1% instead 
     panic("recap_format_pct boundary mismatch")
   }
 
-  let models_json = base_codec::json_arr([
-    base_codec::json_obj([
-      ("title", base_codec::json_str("Big Model")),
-      ("share", base_codec::json_num(0.9956)),
-      ("costText", base_codec::json_str("$10")),
-      ("tokensText", base_codec::json_str("995.6K")),
-    ]),
-    base_codec::json_obj([
-      ("title", base_codec::json_str("Sub One Pct")),
-      ("share", base_codec::json_num(0.004)),
-      ("costText", base_codec::json_str("$1")),
-      ("tokensText", base_codec::json_str("4K")),
-    ]),
-    base_codec::json_obj([
-      ("title", base_codec::json_str("Tiny Model")),
-      ("share", base_codec::json_num(0.0004)),
-      ("costText", base_codec::json_str("")),
-      ("tokensText", base_codec::json_str("400")),
-    ]),
-  ])
   let me_val = codec::Json::Object(collections::ordered_map_from_array([
     ("sub", codec::Json::String("u-lin")),
     ("name", codec::Json::String("Lin")),
@@ -4207,6 +4170,8 @@ test "recap: sub-1% models (0.4% and 0.04%) stay visible and render <1% instead 
   let base = recap_test_source([])
   let json_recap = codec::Json::Object(collections::ordered_map_from_array([
     ("year", codec::Json::Number(2026.0, Option::None)),
+    ("startDay", codec::Json::String("")),
+    ("endDay", codec::Json::String("")),
     ("startWeekday", codec::Json::Number(4.0, Option::None)),
     ("yearDays", codec::Json::Number(365.0, Option::None)),
     ("endsToday", codec::Json::True),
@@ -4263,25 +4228,8 @@ test "recap: sub-1% models (0.4% and 0.04%) stay visible and render <1% instead 
   recap_assert_tiny_share_summary_and_poster(recap_data_of(src_json), "json-path")
 
   // 2) Typed-bus path (999,600 vs 400 = 0.04% plus 0.4% row)
-  let head = recap_test_view_json(
-    cost_text="$11",
-    calls_text="10 calls",
-    tokens_text="1M",
-    active_days=1,
-    streak_days=1,
-    busiest_label="1/1",
-    busiest_value="$11",
-    daily_bars=[],
-    monthly_bars=[],
-  )
-  let full_base = base_codec::json_obj([
-    ("year", base_codec::json_int(2026)),
-    ("dailyBars", base_codec::json_arr([])),
-    ("monthlyBars", base_codec::json_arr([])),
-    ("models", models_json),
-    ("topChats", base_codec::json_arr([])),
-  ])
-  let snap = core_bus::typed_usage_recap_from_base(full_base)
+  let snap = recap_test_struct(json_recap)
+  let head = codec::Json::Object(collections::ordered_map_new())
   let was = sfbase::chats_typed_lookup.v
   sfbase::chats_typed_lookup.v = fn(v) {
     if physical_equal(v, head) { Some(core_bus::TypedView::UsageRecap(snap)) } else { Option::None }
@@ -4301,6 +4249,8 @@ test "recap: sub-1% models (0.4% and 0.04%) stay visible and render <1% instead 
   // 3) Top-model gold tile renders <1% (not blank or 0%) when top_model_pct is 0.04% (e.g. 400 / 1,000,000)
   let top_tiny_recap = codec::Json::Object(collections::ordered_map_from_array([
     ("year", codec::Json::Number(2026.0, Option::None)),
+    ("startDay", codec::Json::String("")),
+    ("endDay", codec::Json::String("")),
     ("startWeekday", codec::Json::Number(4.0, Option::None)),
     ("yearDays", codec::Json::Number(365.0, Option::None)),
     ("endsToday", codec::Json::True),
@@ -4575,4 +4525,69 @@ test "recap: prompt times parse/reject HH:MM, refresh on time-only change, fit w
   sf::set_words(sfbase::fill)
   recap_assert_png_3x(signals::untracked(fn() { recap_data_of(src) }), "christmas-recap/poster-3x-prompt-times-test", 3060)
   recap_reset()
+}
+
+test "recap: its stage is said at each of card, playing, paused, finished and year, summary where the scene is not drawn, and none once closed" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:4592@stillfail",
+  )
+  t.draw()
+  let prev_host = hostapi::host_ext()
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+  let expect = fn(at : String, want : Option[String]) {
+    let got = signals::untracked(recap_stage)
+    if got != want {
+      panic("\{at}: said \{got.unwrap_or("none")}, not \{want.unwrap_or("none")}")
+    }
+  }
+  expect("before it opens", Option::None)
+  recap_register_3d_player(recap_fake_player([]))
+  recap_open_manual(src=Some(src))
+  t.frames(3)
+  let nat = match recap_session.untracked() {
+    Some(sess) => match sess.native {
+      Some(n) => n
+      None => panic("expected the session's native playback")
+    }
+    None => panic("expected the recap open")
+  }
+  expect("open", Some("card"))
+  nat.open_year()
+  t.frames(3)
+  expect("the year opened", Some("year"))
+  nat.close_year()
+  t.frames(3)
+  expect("back from the year", Some("card"))
+  nat.toggle()
+  t.frames(3)
+  expect("played", Some("playing"))
+  nat.toggle()
+  t.frames(3)
+  expect("paused", Some("paused"))
+  nat.play(nr_end - 0.05, resume=true)
+  t.run_for(200.0)
+  expect("played to its end", Some("finished"))
+  recap_close(src=Some(src))
+  t.run_for(ui::move_most_ms)
+  expect("closed", Option::None)
+  // (a player that cannot start leaves the summary card)
+  recap_register_3d_player(recap_fake_player([], starts=false))
+  recap_open_manual(src=Some(src))
+  t.frames(3)
+  expect("no scene", Some("summary"))
+  hostapi::set_host_ext(prev_host)
+  recap_unregister_3d_player()
+  recap_reset()
+  expect("reset", Option::None)
 }

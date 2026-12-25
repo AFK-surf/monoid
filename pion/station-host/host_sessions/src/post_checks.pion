@@ -1,0 +1,116 @@
+import "base_codec"
+import "host_native"
+import "host_upkeep"
+import "readops_core"
+import "sql_db"
+import "station_common"
+import "station_store"
+
+// What chat_post checks and says alike in a still.fail chat (post.pion) and in a platform's thread (connects_live.pion,
+// connect_thread_post.pion): sessions/conversations.ts `chatPost`, `waitingArg`, `runnerAssignee`; sessions/args.ts
+// `placeFigures`, `slackWithFiles`.
+
+// A post with nothing in it, or a card with no words that ask it.
+fn post_text_refusal(args : base_codec::Json) -> Option[String] {
+  if field(args, "text").trim() != "" { return None }
+  if !(prop(args, "card") is Null) { return Some("text is required with a card: what it asks and the facts it turns on, so it can be answered from this message alone") }
+  match prop(args, "files") { Arr(xs) if xs.length() > 0 => None; _ => Some("a post needs text or files") }
+}
+
+// How long a turn's end in waiting waits: as given, else a watch's own, where the clock does not ask again.
+fn post_wait_seconds(args : base_codec::Json) -> Result[Int64, String] {
+  let watch = prop(args, "watch") is Bool(true)
+  match prop(args, "seconds") {
+    Num(n, _) if n > 0.0 && n <= 43200.0 => Ok(clamp_wait_seconds(n))
+    Null if watch => Ok(WATCH_WAIT_SECONDS)
+    _ => Err("give a wait in seconds")
+  }
+}
+
+// Why a turn may not end waiting with this post: a card waits on a person, and a watch waited on has to run.
+fn post_wait_refusal(db : sql_db::Db, key : String, args : base_codec::Json) -> Result[Option[String], sql_db::SqlError] {
+  if field(args, "kind") != "waiting" { return Ok(None) }
+  if !(prop(args, "card") is Null) { return Ok(Some("a card waits on a person: end with kind \"need_human\"")) }
+  if prop(args, "watch") is Bool(true) && !station_store::has_session_active_watch(db, key)? {
+    return Ok(Some("start a watch job before waiting with watch: true"))
+  }
+  Ok(None)
+}
+
+// A vault request's card closed alone would leave the request waiting in its owner's vault: it is withdrawn whole.
+fn vault_card_withdraw_refusal(db : sql_db::Db, thread : base_codec::Json, ts : String) -> Result[Option[String], sql_db::SqlError] {
+  let row = match db.first("SELECT card FROM entries WHERE thread=?1 AND ts=?2 AND kind='message' AND card IS NOT NULL LIMIT 1", [thread, base_codec::json_str(ts)])? {
+    Some(r) => r
+    None => return Ok(None)
+  }
+  let request = match base_codec::json_parse(text_column(row, "card")) { Ok(c) => field(prop(c, "vault"), "request"); Err(_) => "" }
+  if request == "" { return Ok(None) }
+  Ok(Some("That card is the vault request " + request + ": withdraw it with secret_cancel {request: \"" + request + "\"}, which closes its card too."))
+}
+
+// Why a card may not wait for its assignee in chat `thread` (None: a conversation not begun yet): it is an account agents
+// run on here (a profile's name or email) and nobody of that email wrote in the chat. Claude Code tells its model its
+// account's email as "the user's", which agents take for the person deciding: the card would wait where nobody looks.
+fn runner_assignee_refusal(db : sql_db::Db, data : String, thread : Option[base_codec::Json], card : base_codec::Json) -> Result[Option[String], sql_db::SqlError] {
+  let assignee = station_common::ascii_lower(field(card, "assignee").trim())
+  if assignee == "" { return Ok(None) }
+  let cfg = match host_native::config_snapshot(data) {
+    Ok(raw) => match base_codec::json_parse(raw.raw) { Ok(v) => v; Err(_) => return Ok(None) }
+    Err(_) => return Ok(None)
+  }
+  let mut runner = false
+  for p in values(prop(cfg, "profiles")) {
+    if station_common::ascii_lower(field(p, "name").trim()) == assignee || station_common::ascii_lower(field(p, "email").trim()) == assignee { runner = true }
+  }
+  if !runner { return Ok(None) }
+  let mut who = ""
+  match thread {
+    Some(tid) => {
+      if db.first("SELECT 1 FROM thread_people WHERE thread=?1 AND lower(author)=?2 LIMIT 1", [tid, base_codec::json_str(assignee)])?.is_some() { return Ok(None) }
+      let people : Array[String] = []
+      for r in db.all("SELECT author FROM thread_people WHERE thread=?1 AND author LIKE '%@%' AND author NOT LIKE '%:%' LIMIT 10", [tid])? { people.push(text_column(r, "author")) }
+      if people.length() > 0 { who = ": who wrote here is " + people.join(", ") }
+    }
+    None => ()
+  }
+  Ok(Some("card.assignee " + assignee + " is an account agents run on here, not a person in this chat (an email your runtime calls its user's is that account). Set it to the deciding person's email from their message's from" + who + "."))
+}
+
+fn is_figure(name : String) -> Bool {
+  let low = station_common::ascii_lower(name)
+  low.ends_with(".html") || low.ends_with(".htm")
+}
+
+// What the station keeps of a post to a platform: its words with each HTML file not yet placed in them on a line of its
+// own, drawn there as in a chat.
+fn place_figures(text : String, names : Array[String]) -> String {
+  let mut kept = text
+  for name in names {
+    if !is_figure(name) || kept.contains("](" + name + ")") { continue }
+    let placed = "[" + name + "](" + name + ")"
+    kept = if kept == "" { placed } else { kept + "\n\n" + placed }
+  }
+  kept
+}
+
+// A post with files to a Slack thread whose app may not upload (no files:write): its words with a link to the chat that
+// opens its first figure, else its first file.
+fn slack_with_files(words : host_upkeep::Words, text : String, names : Array[String], link : String) -> String {
+  let mut opened = if names.length() > 0 { names[0] } else { "" }
+  let mut figure = false
+  for name in names { if !figure && is_figure(name) { opened = name; figure = true } }
+  let key = if !figure { "station.slack.viewFiles" } else if names.length() == 1 { "station.slack.viewFigure" } else { "station.slack.viewFigureAndFiles" }
+  let target = if opened == "" { link } else { link + "?file=" + readops_core::encode_uri_component(opened) }
+  let shown = "<" + target + "|" + words.tr(key, []) + ">"
+  if text == "" { shown } else { text + "\n\n" + shown }
+}
+
+// The names of a message's files, as they are kept with it.
+fn attachment_names(kept : Option[String]) -> Array[String] {
+  let out : Array[String] = []
+  match kept {
+    Some(raw) => match base_codec::json_parse(raw) { Ok(files) => { for f in values(files) { out.push(field(f, "name")) } }; Err(_) => () }
+    None => ()
+  }
+  out
+}

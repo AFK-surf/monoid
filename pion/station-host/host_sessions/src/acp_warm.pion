@@ -28,6 +28,7 @@ struct AcpWarmMeta {
   mut current_effort : String
   mut devin_usage : Option[DevinTurnUsage]
   grok_windows : Map[String, Int]
+  grok_work : GrokWork
   mut aborting : Bool
   mut asked_stop_wall_ms : Int64
   mut silent_since_wall_ms : Option[Int64]
@@ -53,7 +54,7 @@ struct AcpWarmMeta {
 }
 
 fn AcpWarmMeta::empty() -> AcpWarmMeta {
-  AcpWarmMeta::{ families: [], current_model: "", current_effort: "", devin_usage: None, grok_windows: Map::new(), aborting: false, asked_stop_wall_ms: 0L, silent_since_wall_ms: None, config_options: base_codec::json_null(), fx_context: [0, 0], generic_instructions_due: true, generic_instructions_hash: "", generic_agent_version: "", vibe_share: None, vibe_ws: "", vibe_renew_replies: None, vibe_renew_inflight: false, vibe_renew_retry_at: 0L, vibe_login_over: false, vibe_in_flight: None, vibe_sequences: Map::new(), vibe_pending_reads: [] }
+  AcpWarmMeta::{ families: [], current_model: "", current_effort: "", devin_usage: None, grok_windows: Map::new(), grok_work: GrokWork::new(), aborting: false, asked_stop_wall_ms: 0L, silent_since_wall_ms: None, config_options: base_codec::json_null(), fx_context: [0, 0], generic_instructions_due: true, generic_instructions_hash: "", generic_agent_version: "", vibe_share: None, vibe_ws: "", vibe_renew_replies: None, vibe_renew_inflight: false, vibe_renew_retry_at: 0L, vibe_login_over: false, vibe_in_flight: None, vibe_sequences: Map::new(), vibe_pending_reads: [] }
 }
 
 fn devin_logical_model(raw : String) -> String {
@@ -339,6 +340,8 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
     let wins : Array[(String, base_codec::Json)] = []
     for k in self.warm.grok_windows.keys() { wins.push((k, base_codec::json_int(self.warm.grok_windows[k]))) }
     if wins.length() > 0 { fields.push(("windows", base_codec::json_obj(wins))) }
+    // (grok_background.pion)
+    if busy { fields.push(("commands", self.warm.grok_work.snapshot())) }
   } else if rt == "acp" {
     fields.push(("acpSessionId",base_codec::json_str(self.session)))
     fields.push(("agentCapabilities",self.generic_caps))
@@ -485,6 +488,7 @@ fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String,
     }
     _ => ()
   }
+  self.warm.grok_work.take(prop(snap, "commands"))
   match prop(snap,"availableModels") {
     Arr(xs) => {
       let offered : Array[base_codec::Json] = []
@@ -528,11 +532,17 @@ fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String,
     _ => if same_peers { tools } else { "(elsewhere)" }
   }
   if snap is Obj(_) {
+    let turn_busy = prop(prop(snap, "turn"), "busy") is Bool(true) || self.owner != ""
+    let snap_steering = if self.runtime == "agy" && !turn_busy {
+      base_codec::json_arr([])
+    } else {
+      match prop(snap, "steering") { Arr(_) => prop(snap, "steering"); _ => base_codec::json_arr([]) }
+    }
     let t_obj = base_codec::json_obj([
-      ("busy", base_codec::json_bool(prop(prop(snap, "turn"), "busy") is Bool(true) || self.owner != "")),
+      ("busy", base_codec::json_bool(turn_busy)),
       ("aborting", base_codec::json_bool(self.warm.aborting)),
       ("owner", if self.owner == "" { base_codec::json_null() } else { base_codec::json_str(self.owner) }),
-      ("steering", match prop(snap, "steering") { Arr(_) => prop(snap, "steering"); _ => base_codec::json_arr([]) }),
+      ("steering", snap_steering),
     ])
     let s_obj = base_codec::json_obj([
       ("live", prop(snap, "live")),

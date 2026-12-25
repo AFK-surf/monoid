@@ -10,6 +10,8 @@ import "station_drivers"
 // `dsh`, `cursor`, `copilot` (`copilot->cursor` hosting), and `pi`.
 
 let BRIDGE_HANDSHAKE_TIMEOUT_US : Int64 = 30000000L
+// What a DeepSeek Harness that could not mount the station's tools fails with; its chat is told `station.dsh.noTools`.
+let DSH_NO_TOOLS : String = "dsh could not mount station tools"
 let BRIDGE_STDERR_TAIL_MAX : Int = 8192
 let BRIDGE_STDERR_FORMAT_MAX : Int = 1200
 
@@ -207,7 +209,7 @@ fn bridge_redact_str(s : String, tokens : Array[String]) -> String {
 }
 
 fn bridge_emit_live(input : RunnerInput, event_json : String, redact_tokens : Array[String]) -> Unit {
-  let _ = slide_mid_turn_wait_by_data(input.data, input.key)
+  let _ = slide_mid_turn_wait_at(input.data_slot, input.key)
   let event = bridge_redact_str(event_json, redact_tokens)
   let key_json = base_codec::json_stringify(base_codec::json_str(input.key))
   let payload = "{\"session\":" + key_json + ",\"event\":" + event + "}"
@@ -244,6 +246,8 @@ fn bridge_emit_events(
         Some(inner) => bridge_emit_live(input, js_json::stringify(inner), redact_tokens)
         None => ()
       }
+    } else if kind == "toolsLost" {
+      let _ = input.report(Request::ToolsLost(input.key, input.turn, bridge_redact_str(jval_str_field(ev, "why"), redact_tokens)))
     } else if kind == "compacted" {
       let _ = input.report(Request::Compacted(input.key, input.turn))
     } else if kind == "turnEnded" {
@@ -335,7 +339,7 @@ fn parse_direct_open_reply(kind : station_drivers::RuntimeKind, line : String) -
     Some(Null) | None => ()
     Some(Str(s)) if s != "" => {
       if kind is station_drivers::RuntimeKind::Dsh && field(j, "lacks") == "tools" {
-        return Some(Err("dsh could not mount station tools: " + s))
+        return Some(Err(DSH_NO_TOOLS + ": " + s))
       }
       return Some(Err(s))
     }
@@ -343,7 +347,7 @@ fn parse_direct_open_reply(kind : station_drivers::RuntimeKind, line : String) -
       let msg = field(err_v, "message")
       let detail = if msg != "" { msg } else { base_codec::json_stringify(err_v) }
       if kind is station_drivers::RuntimeKind::Dsh && field(j, "lacks") == "tools" {
-        return Some(Err("dsh could not mount station tools: " + detail))
+        return Some(Err(DSH_NO_TOOLS + ": " + detail))
       }
       return Some(Err(detail))
     }
@@ -430,15 +434,21 @@ fn run_bridge_runtime(
   input : RunnerInput,
 ) -> Result[Unit, (TurnFailKind, String)] {
   let fail_kind : Array[TurnFailKind] = [TurnFailKind::Other]
-  let res = match spec.runtime {
-    station_drivers::RuntimeKind::Dsh => run_dsh_turn(w, spec, prompt, stop, input, fail_kind=fail_kind)
-    station_drivers::RuntimeKind::Cursor => run_cursor_bridge_turn(w, spec, prompt, stop, input, "Cursor", fail_kind=fail_kind)
-    station_drivers::RuntimeKind::Copilot => run_copilot_turn(w, spec, prompt, stop, input, fail_kind=fail_kind)
-    station_drivers::RuntimeKind::Pi => run_pi_turn(w, spec, prompt, stop, input, fail_kind=fail_kind)
-    _ => Err("unsupported bridge wire runtime")
+  let run = fn(spec : station_drivers::DriverLaunchSpec) -> Result[Unit, String] {
+    match spec.runtime {
+      station_drivers::RuntimeKind::Dsh => run_dsh_turn(w, spec, prompt, stop, input, fail_kind=fail_kind)
+      station_drivers::RuntimeKind::Cursor => run_cursor_bridge_turn(w, spec, prompt, stop, input, "Cursor", fail_kind=fail_kind)
+      station_drivers::RuntimeKind::Copilot => run_copilot_turn(w, spec, prompt, stop, input, fail_kind=fail_kind)
+      station_drivers::RuntimeKind::Pi => run_pi_turn(w, spec, prompt, stop, input, fail_kind=fail_kind)
+      _ => Err("unsupported bridge wire runtime")
+    }
+  }
+  let res = match run(spec) {
+    Err(e) if bridge_session_lost(e) && !host_runtime::cancelled(stop) => run(bridge_spec_afresh(spec, input.resume, new_id(w)))
+    first => first
   }
   match res {
     Ok(_) => Ok(())
-    Err(msg) => Err((fail_kind[0], msg))
+    Err(msg) => Err((fail_kind[0], bridge_open_said(msg)))
   }
 }

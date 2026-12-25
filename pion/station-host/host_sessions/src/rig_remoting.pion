@@ -339,28 +339,52 @@ fn handle_rig_rpc_request(devices : Option[host_devices::DevicesService], plane 
       let is_desc = req.method() == "rig.describe"
       let load = if is_desc { match plane { Some(p) => p.host_load_said(); None => None } } else { None }
       let software = if is_desc { match plane { Some(p) => p.host_software_said(); None => None } } else { None }
-      req.answer(Ok(host_mesh::PeerAnswer::of(rig_described_with_load(parsed, load, software=software), None)))
+      let network = if is_desc { match plane { Some(p) => p.host_network_said(); None => None } } else { None }
+      req.answer(Ok(host_mesh::PeerAnswer::of(rig_described_with_load(parsed, load, software=software, network=network), None)))
     }
     Err(e) => req.answer(Err(e))
   }
 }
 
 /// What `rig.describe` answers (rig/module.ts `#withLoad`): how this rig is, with how busy its machine is as the
-/// sampler last said it and its latest `"station"` software line; a rig of another workspace (`{}`) says nothing either.
-pub fn rig_described_with_load(described : base_codec::Json, load : Option[base_codec::Json], software~ : Option[base_codec::Json] = None) -> base_codec::Json {
+/// sampler last said it, its latest `"station"` software line, and its network settings; a rig of another workspace (`{}`) says nothing either.
+pub fn rig_described_with_load(described : base_codec::Json, load : Option[base_codec::Json], software~ : Option[base_codec::Json] = None, network~ : Option[base_codec::Json] = None) -> base_codec::Json {
   match described {
-    Obj(fields) if fields.length() > 0 && (load.is_some() || software.is_some()) => {
+    Obj(fields) if fields.length() > 0 && (load.is_some() || software.is_some() || network.is_some()) => {
       let out : Array[(String, base_codec::Json)] = []
       for kv in fields {
-        if (load.is_some() && kv.0 == "load") || (software.is_some() && kv.0 == "software") { continue }
+        if (load.is_some() && kv.0 == "load") || (software.is_some() && kv.0 == "software") || (network.is_some() && kv.0 == "network") { continue }
         out.push(kv)
       }
       match load { Some(l) => out.push(("load", l)); None => () }
       match software { Some(sw) => out.push(("software", sw)); None => () }
+      match network { Some(net) => out.push(("network", net)); None => () }
       base_codec::json_obj(out)
     }
     _ => described
   }
+}
+
+/// Builds the rig's network settings object (`dht`, `dhtDefault`, `dhtEnvOff`) from config.json, cloud.json, and env.
+pub fn rig_network_view(w : World, data : String) -> base_codec::Json {
+  let cfg = config_now(w, data)
+  let cloud = read_cloud_doc(w, data)
+  let net = prop(cfg, "network")
+  let dht_default = host_mesh::cloud_json_has_other_station(cloud)
+  let dht_env_off = env_get(w, "STILLFAIL_NO_DHT") == Some("1")
+  let dht = if dht_env_off {
+    false
+  } else {
+    match base_codec::json_get(net, "dht") {
+      Some(Bool(b)) => b
+      _ => dht_default
+    }
+  }
+  base_codec::json_obj([
+    ("dht", base_codec::json_bool(dht)),
+    ("dhtDefault", base_codec::json_bool(dht_default)),
+    ("dhtEnvOff", base_codec::json_bool(dht_env_off)),
+  ])
 }
 
 fn rig_remoting_station_software_line(w : World, data : String, updates : host_upkeep::UpdatesDoor) -> Option[base_codec::Json] {
@@ -430,6 +454,52 @@ fn run_rig_software_request(
   }
 }
 
+fn run_rig_network_request(
+  w : World,
+  data : String,
+  devices : Option[host_devices::DevicesService],
+  plane : Option[host_mesh::PlaneInbox],
+  req : host_mesh::PeerRequest,
+) -> Unit {
+  let dev = match devices {
+    Some(d) => d
+    None => { req.answer(Err("rig devices service unavailable")); return }
+  }
+  let verified = match dev.handle_rig_peer_rpc(req.workspace, req.peer, req.request, require_person_trust=req.bootstrap_peer) {
+    Ok(raw) => match base_codec::json_parse(raw) {
+      Ok(v) => v
+      Err(_) => { req.answer(Err("invalid network verification response")); return }
+    }
+    Err(e) => { req.answer(Err(e)); return }
+  }
+  let dht = match base_codec::json_get(verified, "dht") {
+    Some(Bool(b)) => b
+    _ => { req.answer(Err("missing dht value")); return }
+  }
+  match host_upkeep::update_config(w, data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    let net = fields_of(base_codec::json_obj_get(fields, "network"))
+    base_codec::json_obj_set(net, "dht", base_codec::json_bool(dht))
+    base_codec::json_obj_set(fields, "network", base_codec::json_obj(net))
+    Ok(true)
+  }) {
+    Err(e) => { req.answer(Err(e)); return }
+    Ok(_) => ()
+  }
+  let view = rig_network_view(w, data)
+  match plane {
+    Some(p) => {
+      let _ = p.set_host_network(view)
+      let _ = p.network_changed()
+    }
+    None => ()
+  }
+  dev.notify_rig_changed(req.workspace)
+  req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
+    ("ok", base_codec::json_bool(true)),
+    ("network", view),
+  ]), None)))
+}
+
 struct RigRemoting[Q] {
   remote : Remoting
   peer_in : Q
@@ -450,7 +520,7 @@ fn[Q] RigRemoting::serve_rig_only(self : RigRemoting[Q], w : World, req : host_m
     Ok(true) => ()
     Ok(false) => { req.answer(Err("rig not active in workspace")); return }
   }
-  if req.method() == "rig.software" {
+  if req.method() == "rig.software" || req.method() == "rig.network" {
     if !self.software_reqs.send(req) {
       req.answer(Err("rig stopping"))
     }
@@ -579,7 +649,7 @@ pub fn run_rig_remoting(
       while true {
         match software_reqs.recv() {
           None => break
-          Some(req) => if req.is_cancelled() { req.discard_spool() } else { run_rig_software_request(w, data, sw_devs, Some(plane), updates, req) }
+          Some(req) => if req.is_cancelled() { req.discard_spool() } else if req.method() == "rig.network" { run_rig_network_request(w, data, sw_devs, Some(plane), req) } else { run_rig_software_request(w, data, sw_devs, Some(plane), updates, req) }
         }
       }
     })

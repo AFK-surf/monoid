@@ -144,10 +144,10 @@ fn feishu_fetch_bot_open_id(
 fn feishu_build_inbound_event(
   cfg : LiveConnectConfig,
   tenant : String,
-  msg : base_codec::Json,
   parsed : station_connects::FeishuInbound,
   thread_ts : String,
   is_topic_session : Bool = false,
+  text~ : String,
 ) -> ConnectInboundEvent {
   let surface = if tenant != "" { "feishu:" + tenant } else { "feishu" }
   ConnectInboundEvent::{
@@ -159,7 +159,7 @@ fn feishu_build_inbound_event(
     thread_ts: thread_ts,
     message_ts: parsed.message_id,
     author: if parsed.user != "" { parsed.user } else { "feishu-user" },
-    text: parsed.text,
+    text: text,
     attachments: None,
     is_mention: parsed.addressed,
     bind_runtime: cfg.bind_runtime,
@@ -167,7 +167,7 @@ fn feishu_build_inbound_event(
     explicit_runtime: "",
     explicit_model: "",
     ack: None,
-    files_json: feishu_inbound_files_json(msg, parsed.message_id),
+    files_json: feishu_files_json(parsed),
     quoted: parsed.parent_id.unwrap_or(""),
     from_bot: parsed.from_bot,
     open_thread_id: if is_topic_session { parsed.topic.unwrap_or("") } else { "" },
@@ -209,10 +209,10 @@ fn feishu_heard(
   cfg : LiveConnectConfig,
   chat_topics : Map[String, Bool],
   tenant : String,
-  msg : base_codec::Json,
   parsed : station_connects::FeishuInbound,
 ) -> Bool {
   let stop = link.stop
+  feishu_note_heard(cfg.id, parsed.message_id, called=parsed.addressed)
   let hold = link.seen.taking(parsed.chat_id, parsed.message_id, parsed.create_time_ms)
   let msg_thread_id = parsed.topic.unwrap_or("")
   let root_id = parsed.root_id.unwrap_or("")
@@ -235,7 +235,7 @@ fn feishu_heard(
   } else { false }
   let thread_ts = feishu_inbound_thread_ts(link.data_dir, cfg.id, parsed.chat_id, parsed.message_id, msg_thread_id, root_id, parsed.p2p, is_topic_group, cfg.feishu_threads, cfg.feishu_direct_threads, parsed.addressed, parsed.fresh, require_mention=cfg.require_mention || parsed.from_bot)
   let is_topic_session = is_topic_group || (if parsed.p2p { cfg.feishu_direct_threads } else { cfg.feishu_threads })
-  let ev_item = feishu_build_inbound_event(cfg, tenant, msg, parsed, thread_ts, is_topic_session=is_topic_session)
+  let ev_item = feishu_build_inbound_event(cfg, tenant, parsed, thread_ts, is_topic_session=is_topic_session, text=feishu_said(w, link.data_dir, parsed))
   match parsed.parent_id {
     Some(pid) if pid != "" => feishu_record_inbound_parent(cfg.id, parsed.message_id, pid)
     _ => ()
@@ -351,8 +351,7 @@ fn feishu_catch_up(w : World, link : FeishuLink, cfg : LiveConnectConfig, bot_op
             let ev = station_connects::feishu_listed_as_event(item)
             match station_connects::feishu_parse_message_for_app(ev, bot_open_id, cfg.feishu_app_id) {
               Some(m) if m.create_time_ms > first.since => {
-                let msg = base_codec::json_get(ev, "message").unwrap_or(base_codec::json_null())
-                if !feishu_heard(w, link, cfg, chat_topics, tenant, msg, m) { failed = true; break }
+                if !feishu_heard(w, link, cfg, chat_topics, tenant, m) { failed = true; break }
                 if m.create_time_ms > throughs[i] { throughs[i] = m.create_time_ms }
               }
               _ => ()
@@ -417,7 +416,7 @@ fn feishu_take_frame(
   }
   match station_connects::feishu_parse_message_for_app(ev, bot_open_id, cfg.feishu_app_id) {
     None => Some(None)
-    Some(parsed) => if feishu_heard(w, link, cfg, chat_topics, tenant, msg, parsed) { Some(None) } else { None }
+    Some(parsed) => if feishu_heard(w, link, cfg, chat_topics, tenant, parsed) { Some(None) } else { None }
   }
 }
 
@@ -427,7 +426,7 @@ pub fn run_feishu_worker(
   cfg : LiveConnectConfig,
   handle : ConnectsHandle,
   inbound : Channel[ConnectInboundEvent],
-  on_change : Channel[Bool],
+  on_change : host_runtime::BoundedChan[Bool],
   stop : host_runtime::CancelToken,
   ping_ms~ : Int64 = FEISHU_PING_MS,
   stale_ms~ : Int64 = FEISHU_STALE_MS,
@@ -497,7 +496,7 @@ pub fn run_feishu_worker(
     }
     backoff = 500L
     let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened(cfg.feishu_app_id))
-    let _ = on_change.send(true)
+    let _ = on_change.try_send(true)
     let service = feishu_ws_service_id(ws_url)
     let live = SlackSocketLiveness::new(clock_monotonic_us() / 1000L, ping_ms=ping_ms, stale_ms=stale_ms)
     // (what this connection reads again ends with it: the next one reads on from the positions kept)
@@ -535,7 +534,7 @@ pub fn run_feishu_worker(
     hc_ws_close(ws)
     if !host_runtime::cancelled(stop) {
       let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
-      let _ = on_change.send(true)
+      let _ = on_change.try_send(true)
       sleep_cancellable(w, stop, backoff)
     }
   }

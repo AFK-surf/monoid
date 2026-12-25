@@ -160,7 +160,7 @@ test("POST /presets/clone answers at once, refuses in the asker's words and a re
     return { status: answer.status, json: JSON.parse(answer.body.toString()) };
   };
   const bad = await ask("POST", "/presets/clone", { url: "file:///etc" });
-  assert.deepEqual(bad, { status: 400, json: { error: "不是能克隆的 Git 地址" } });
+  assert.deepEqual(bad, { status: 400, json: { error: "不是能克隆的 Git 地址", errorCode: { key: "station.presets.clone.invalid" } } });
   assert.equal((await ask("POST", "/presets/clone", { url: "-x" }, { lang: "en" })).json.error, "Not a Git address that can be cloned");
   const viewer = await ask("POST", "/presets/clone", { url: "acme/app" }, { viewer: { workspace: "ws", email: "v@x.com", role: "viewer" } });
   assert.equal(viewer.status, 403);

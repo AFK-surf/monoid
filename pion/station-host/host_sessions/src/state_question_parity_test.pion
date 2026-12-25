@@ -613,7 +613,8 @@ test "parity(state-question-reader): opening fold edit with explicit about enfor
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(state-question-reader): PostProgress turn_id guard preserves newer turn progress_post and owes_state" {
+test "parity(state-question-reader): PostProgress turn_id guard preserves newer turn progress_post and owes_state" (w : World) {
+  station_sys::set_world(w)
   let row : Map[String, base_codec::Json] = Map::new()
   row.set("kind", base_codec::json_str("input"))
   row.set("declared", base_codec::json_str("all_done"))

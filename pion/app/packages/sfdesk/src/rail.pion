@@ -349,7 +349,7 @@ fn rail_top_h(bar : Bool) -> Double {
   } else if ui::window_keys_left() {
     rail_keys_under()
   } else if wide.tape.get() {
-    // (and its first place's middle on the line of the sidebar's first row beside it, 新建对话's: pengxiao, 2026-10-25)
+    // (and its first place's middle on the line of the sidebar's first row beside it, 新建对话's: 2026-10-25)
     sf::dmax(sf::rail_in_tape(), tape_first_row_mid() - rail_item_side / 2.0)
   } else {
     rail_top_corner()

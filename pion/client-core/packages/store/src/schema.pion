@@ -1138,7 +1138,7 @@ pub fn ensure_session_detail_jobs(db : sql::Sql) -> sql::SqlResult[Unit] {
 }
 
 // The full list is authoritative data. Only its three counts belong on the list row.
-let OPENED_TABLE : String = "CREATE TABLE IF NOT EXISTS chat_opened (station TEXT NOT NULL, id TEXT NOT NULL, archived INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, id, archived)) WITHOUT ROWID"
+let OPENED_TABLE : String = "CREATE TABLE IF NOT EXISTS chat_opened " + OPENED_COLUMNS
 let OPENED_DROP : String = "CREATE TRIGGER IF NOT EXISTS chat_drop_opened AFTER DELETE ON chat BEGIN DELETE FROM chat_opened WHERE station = OLD.station AND id = OLD.id AND archived = OLD.archived; END"
 
 /// Only a split writer alternates 2 and -2. Older writers alternate 1 and -1 or leave made alone.

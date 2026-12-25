@@ -175,7 +175,7 @@ test "comma-index-write-cache: a steady spent build reads no candidates and asks
   // Cold: the candidates read once, before any write; every row given found among them and compared by its digest.
   let c0 = wc_build(x, wc_rows("st-A", 0, 3000, wc_changes(1, 5, 577)), [], sc_of)
   debug_assert(wc_n(c0, "cands") == 1 && wc_n(c0, "cands:scoped") == 1 && wc_n(c0, "diff:stats") == 0, "cold: " + wc_said(c0))
-  debug_assert(x.cache.valid && x.cache.stats.digests.length() == 3000, "kept after the cold build")
+  debug_assert(x.cache.valid && x.cache.stats.digests == 3000, "kept after the cold build")
   for round in 2..<6 {
     let c = wc_build(x, wc_rows("st-A", 0, 3000, wc_changes(round, 5, 577)), [], sc_of)
     debug_assert(wc_n(c, "step") > 0, "the age index stepped over the rows written: " + wc_said(c))
@@ -245,7 +245,7 @@ test "comma-index-write-cache: tombstones leave the scope in rowid order, keys w
   let c = wc_build(x, rows, [], sc_of)
   debug_assert(wc_n(c, "cands") == 0 && wc_n(c, "point") == 0 && wc_n(c, "batch") == 1 && wc_n(c, "diff:stats") == 1, "warm with tombstones: " + wc_said(c))
   let s = match x.cache.stats.scopes.get(index_scope_key(WC_FROM, Some(["st-A"]))) { Some(v) => v; None => panic("scope kept") }
-  debug_assert(s.order.length() == 3000 && !s.set.contains(bytes_hex_lower(wc_key("st-A", 17).to_bytes())), "the tombstoned left, the new taken")
+  debug_assert(s.order.length() == 3000 && x.cache.stats.row(x.cache.stats.key_id(wc_key("st-A", 17))) < 0, "the tombstoned left, the new taken")
   // The same again: nothing to read, nothing to drop.
   let c2 = wc_build(x, rows, [], sc_of)
   debug_assert(wc_n(c2, "cands") == 0 && wc_n(c2, "point") == 0 && wc_n(c2, "diff:stats") == 0, "steady: " + wc_said(c2))
@@ -358,8 +358,8 @@ test "comma-index-write-cache: an idle trim keeps it; a close, a failed build or
   let _ = build(false)
   let first = match last { Some(c) => c; None => panic("kept") }
   debug_assert(first.valid && wc_n(counts, "cands") == 1, "kept from its first build on the kept connection")
-  conns.release_memory()
-  debug_assert(first.valid && first.stats.digests.length() > 0, "an idle trim keeps it")
+  conns.rest()
+  debug_assert(first.valid && first.stats.digests > 0, "an idle trim keeps it")
   let _ = build(false)
   debug_assert(wc_n(counts, "cands") == 0, "warm after the trim: " + wc_said(counts))
   // A failed build closes the connection and lets it go.
@@ -397,7 +397,7 @@ test "comma-index-write-cache: rows past its room are streamed after the writes 
     } else {
       debug_assert(wc_n(c, "cands") == 1 && wc_n(c, "task:scan") == 1, "round " + round.to_string() + " skips load_scope on overflow: " + wc_said(c))
     }
-    debug_assert(x.cache.stats.digests.length() <= 100 && x.cache.stats.scopes.length() == 0, "within its room")
+    debug_assert(x.cache.stats.digests <= 100 && x.cache.stats.scopes.length() == 0, "within its room")
   }
   // A small station's scope fits beside: kept.
   let y = wc_new("wc-room-small", IndexDbWriteCache::new(digest_most=1000, rows_most=200, scopes_most=2))
@@ -430,11 +430,11 @@ test "comma-index-write-cache: 20,000 active rows stay warm past the old 16k lim
   }
   let c0 = wc_build(x, wc_patch_rows(base_a, "st-A", ch_of(1)), [], None)
   debug_assert(wc_n(c0, "cands") == 1 && wc_n(c0, "diff:stats") == 0, "cold 20k: " + wc_said(c0))
-  debug_assert(x.cache.valid && x.cache.stats.digests.length() == 20000, "all 20k digests kept")
+  debug_assert(x.cache.valid && x.cache.stats.digests == 20000, "all 20k digests kept")
   for round in 2..<5 {
     let c = wc_build(x, wc_patch_rows(base_a, "st-A", ch_of(round)), [], None)
     debug_assert(wc_n(c, "cands") == 0 && wc_n(c, "diff:stats") == 0 && wc_n(c, "point") == 0, "warm 20k round " + round.to_string() + ": " + wc_said(c))
-    debug_assert(x.cache.stats.digests.length() == 20000, "20k digests kept round " + round.to_string())
+    debug_assert(x.cache.stats.digests == 20000, "20k digests kept round " + round.to_string())
   }
   wc_done(x)
 }
@@ -560,11 +560,11 @@ test "comma-index-write-cache: what was kept stands only while every guard is as
   let fresh = fn() -> IndexDbWriteCache {
     let c = IndexDbWriteCache::new()
     c.begin(1L, 2L, 10L, 4L, 5L)
-    c.stats.keep_digest("aa", c.stats.digest_of("{}"))
+    c.stats.keep_digest(c.stats.key_id("aa"), c.stats.digest_of("{}"))
     c.commit(1L, 2L, 30L, 4L, 5L)
     c
   }
-  let kept = fn(c : IndexDbWriteCache) -> Bool { c.stats.digests.length() == 1 }
+  let kept = fn(c : IndexDbWriteCache) -> Bool { c.stats.digests == 1 }
   let c0 = fresh()
   c0.note_sanctioned(3L)
   c0.begin(1L, 2L, 33L, 4L, 5L)
@@ -582,9 +582,9 @@ test "comma-index-write-cache: what was kept stands only while every guard is as
   // A build that never committed (rolled back, busy, failed) leaves it cleared at the next, the file as before.
   let c1 = fresh()
   c1.begin(1L, 2L, 30L, 4L, 5L)
-  c1.stats.keep_digest("bb", c1.stats.digest_of("{\"x\":1}"))
+  c1.stats.keep_digest(c1.stats.key_id("bb"), c1.stats.digest_of("{\"x\":1}"))
   c1.begin(1L, 2L, 30L, 4L, 5L)
-  debug_assert(c1.stats.digests.length() == 0, "a transaction that did not commit: cleared")
+  debug_assert(c1.stats.digests == 0, "a transaction that did not commit: cleared")
   // Steps told while a build is open are not taken as the file's.
   let c2 = fresh()
   c2.begin(1L, 2L, 30L, 4L, 5L)
@@ -639,6 +639,7 @@ test "comma-index-write-cache: a body's digest tells apart a byte changed, bytes
   debug_assert(!c.digest_of(row).same(other.digest_of(row)), "seeded apart")
   for s in ["", "k", "stillfail\u{0}usage\u{0}@st\u{0}1\u{0}", "é\u{0}日本", "\u{7f}\u{80}\u{ffff}\u{10000}"] {
     debug_assert(str_hex_lower(s) == bytes_hex_lower(s.to_bytes()), "hex of " + bytes_hex_lower(s.to_bytes()))
+    debug_assert(c.key_id(s).same(c.seeds.key_of_hex(str_hex_lower(s))), "a key and its hex are one: " + str_hex_lower(s))
   }
 }
 

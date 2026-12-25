@@ -98,7 +98,7 @@ fn CopilotExchanger::start(w : World, s : Scope, inbox : Channel[ShareMsg]) -> C
   let stopping = host_runtime::CancelToken::new()
   // Pool of 4 workers so one slow 15s exchange never stalls other Copilot logins.
   for _ in 0..<4 {
-    spawn(s, fn() -> Unit {
+    spawn(s, fn() -> Unit { host_mesh::owner_thread("share_copilot_exchange", fn() -> Unit {
       while true {
         match jobs.recv() {
           Some((identity, login)) => {
@@ -108,7 +108,7 @@ fn CopilotExchanger::start(w : World, s : Scope, inbox : Channel[ShareMsg]) -> C
           None => break
         }
       }
-    })
+    }) })
   }
   CopilotExchanger::{ jobs: jobs, stopping: stopping }
 }

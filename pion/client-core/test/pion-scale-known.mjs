@@ -18,8 +18,6 @@ export const KNOWN_TEN = {
   "fleet | stations | 9b5c994343b63ef7 | calls": 40,
   "fleet | stations | 7a00ead359814dd8 | calls": 50,
   "otherPresets | stations | 183936e5fd467a1b | new": 13,
-  "profile | stations | * | perOutSteps": 417,
-  "profile | stations | 41bdb986ac5e58ef | stepsPerG": 417,
   "tags | stations | a8d3780a0d8bd51c | calls": 50,
 };
 
@@ -29,14 +27,10 @@ export const FULLSCAN = {};
 
 /// What each statement the tables name is (its fingerprint; `*` a whole way's), and who mends it.
 export const WHY = {
-  "*":
-    "The journey's steps for each byte it sends grow with the chats or stations: led by 50dada2a314aba94 (the chat list's counts read over every chat of each station), not a defect of its own. Ten times: chats, chats mine, chats grouped (the counts read once a station: perOutCalls 108, 108, 109), modelCache/h6, profile, under the bars at three times or judged on the other side of G_EDGE. Mender: the database performance line.",
   "183936e5fd467a1b":
     "The station row cache checks one hit every 64 calls (cc_topics_workspace.pion, station_rows_of). With fifty stations otherPresets spans calls 292 through 373. Call 320 checks row (320/64)%50 = 5 and reads station_fit once. With five stations calls 40 through 49 include no check. Mender: the Pion core line.",
   "ecdcf16cd4c9ccef":
     "Fleet checks the active time range once per authorized station on first read. Mender: the database performance line.",
-  "41bdb986ac5e58ef":
-    "Every station of the workspace read by its address range for a profile: a run's steps grow with the stations faster than the profile's output (57 → 417 for × 4.94), under the bar at three times. Mender: the database performance line.",
   "9b5c994343b63ef7":
     "Fleet reads one running count per online station by primary key. Mender: the database performance line.",
   "7a00ead359814dd8":

@@ -1,5 +1,6 @@
 import "base_codec"
 import "crypto"
+import "host_mesh"
 import "host_runtime"
 import "locate"
 import "sql_db"
@@ -256,7 +257,7 @@ fn drain_cloud_asks(
       continue
     }
     did = true
-    let _ = ask.reply.send(cloud_back_answer(w, stop, data, origin, ask, Some(archive)))
+    let _ = ask.reply.send(archive.during("ask", fn() { cloud_back_answer(w, stop, data, origin, ask, Some(archive)) }))
   }
   if deferred.length() > 0 {
     CLOUD_BACK_ASKS.with_lock(fn(q) {
@@ -275,8 +276,8 @@ fn drain_cloud_asks(
       continue
     }
     did = true
-    let res = match sql_db::Db::attach(data + "/stillfail.db", 5000) {
-      Ok(db) => {
+    let res = match archive.open_store() {
+      Ok(db) => archive.during("ask", fn() {
         let flags : Array[Bool] = []
         let r = match archive.attachment(db, ask.key, ask.name,preview=ask.preview,displayed=Some(flags)) {
           Ok(Some(b)) => Ok(Some((b.to_string(),flags.length() > 0)))
@@ -285,8 +286,8 @@ fn drain_cloud_asks(
         }
         db.close()
         r
-      }
-      Err(e) => Err(e.message)
+      })
+      Err(e) => Err(e)
     }
     let _ = ask.reply.send(res)
   }
@@ -323,7 +324,10 @@ fn worker_archive(
       s3_send(w, stop, method, url, headers, b)
     },
     abort_send: Some(fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
-      s3_send_abort(w, m, u, hs, b)
+      let send = fn(late : host_runtime::CancelToken) -> Result[station_replica::S3HttpResponse, String] { s3_send_abort(w, m, u, hs, b, late=late) }
+      if holder.length() == 0 { return send(host_runtime::CancelToken::new()) }
+      let late = match holder[0].store_stop { Some(s) => s.late; None => host_runtime::CancelToken::new() }
+      holder[0].during("abort", fn() { send(late) })
     }),
     pace: fn() -> Option[station_replica::S3Pace] {
       let mbps = station_replica::read_backup_config(read_json(w, data + "/config.json").unwrap_or(base_codec::json_null())).upload_mbps
@@ -341,7 +345,7 @@ fn worker_archive(
     locate_fn: archive_locator(data),
     is_stopping: fn() -> Bool { host_runtime::cancelled(stop) },
     yield_asks: fn() -> Unit {
-      if interactive && holder.length() > 0 && !host_runtime::cancelled(stop) {
+      if interactive && !host_runtime::cancelled(stop) {
         let _ = drain_cloud_asks(w, stop, data, origin, holder[0])
       }
     },
@@ -358,19 +362,33 @@ fn worker_archive(
     disk_low_evict_most: CLOUD_DISK_LOW_EVICT_MOST,
     disk_low_evict_every_ms: CLOUD_DISK_LOW_EVICT_EVERY_MS,
   })
-  if interactive { holder.push(archive) }
+  holder.push(archive)
   archive
 }
 
 /// The cloud archive's thread: answers `cloud_back_ask` / `cloud_attachment_ask` and runs kicked
 /// `CloudArchive::upkeep` rounds until `stop`, draining interactive asks between every upkeep step
-/// so reads, unarchive, and handover never wait behind a full upkeep round.
+/// so reads, unarchive, and handover never wait behind a full upkeep round. `threads` names it `cloud_back`, and each
+/// step of it so while it runs (`CloudArchive::during`).
 pub fn run_cloud_back(
   w : World,
   data : String,
   origin : String,
   stop : host_runtime::CancelToken,
   on_evicted : (String) -> Unit = fn(_ : String) -> Unit {},
+  threads : Option[host_mesh::ShutdownTracker] = None,
+) -> Unit {
+  with_store_stop(w, stop, fn(store) { run_cloud_back_on(w, data, origin, stop, on_evicted, threads, store) })
+}
+
+fn run_cloud_back_on(
+  w : World,
+  data : String,
+  origin : String,
+  stop : host_runtime::CancelToken,
+  on_evicted : (String) -> Unit,
+  threads : Option[host_mesh::ShutdownTracker],
+  store : CloudStoreStop,
 ) -> Unit {
   let wake : Channel[Bool] = Channel::new(CLOUD_ASKS_MOST)
   CLOUD_BACK_WAKE.with_lock(fn(wakes) {
@@ -378,12 +396,15 @@ pub fn run_cloud_back(
     wakes.push(wake)
   })
   let archive = worker_archive(w, data, origin, stop, on_evicted, true)
+  archive.store_stop = Some(store)
+  archive.threads = threads
+  archive.thread = "cloud_back"
   // This first compaction pass also checks for deletions left across a restart.
   wake_manual_compaction()
   let mut startup = true
   while !host_runtime::cancelled(stop) {
     if drain_cloud_asks(w, stop, data, origin, archive) { continue }
-    if run_manual_compaction(w, data, archive, startup) { startup = false; continue }
+    if run_manual_compaction(w, archive, startup) { startup = false; continue }
     let kick_now = CLOUD_ARCHIVE_KICKS.with_lock(fn(kicks) {
       let kick_now = if kicks.length() > 0 { Some(kicks[0]) } else { None }
       kicks.clear()
@@ -391,16 +412,17 @@ pub fn run_cloud_back(
     })
     match kick_now {
       Some(now) => {
-        match sql_db::Db::attach(data + "/stillfail.db", 5000) {
+        match archive.open_store() {
           Ok(db) => {
             // (round after round while each moves something, this thread's asks answered between them)
-            match archive.drain(db, now, fn() -> Unit { let _ = drain_cloud_asks(w, stop, data, origin, archive) }) {
+            match archive.during("upkeep", fn() { archive.drain(db, now, fn() -> Unit { let _ = drain_cloud_asks(w, stop, data, origin, archive) }) }) {
               Ok(_) => ()
+              Err(_) if host_runtime::cancelled(stop) => ()
               Err(e) => io_eprintln(w, "WARN: cloud-archive upkeep failed: " + e)
             }
             db.close()
           }
-          Err(e) => io_eprintln(w, "WARN: cloud-archive upkeep db attach failed: " + e.message)
+          Err(e) => io_eprintln(w, "WARN: cloud-archive upkeep db attach failed: " + e)
         }
         wake_manual_compaction()
         continue
@@ -428,10 +450,11 @@ pub fn run_cloud_back(
 }
 
 fn cloud_back_answer(w : World, stop : host_runtime::CancelToken, data : String, origin : String, ask : CloudBackAsk, archive : Option[CloudArchive]) -> Result[Unit, String] {
-  let db = match sql_db::Db::attach(data + "/stillfail.db", 5000) {
-    Ok(d) => d
-    Err(e) => return Err(e.message)
+  let opened = match archive {
+    Some(a) => a.open_store()
+    None => match sql_db::Db::attach(data + "/stillfail.db", 5000) { Ok(d) => Ok(d); Err(e) => Err(e.message) }
   }
+  let db = match opened { Ok(d) => d; Err(e) => return Err(e) }
   let result = fn() -> Result[Unit, String] {
     let chats : Array[String] = []
     let others : Array[String] = []
@@ -462,8 +485,9 @@ fn cloud_back_answer(w : World, stop : host_runtime::CancelToken, data : String,
     let send = fn(method : String, url : String, headers : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] { s3_send(w, stop, method, url, headers, b) }
     // (what comes back told its copies, as what was let go: the archive's `on_evicted`)
     let on_back = match archive { Some(arch) => arch.cfg.on_evicted; None => fn(_ : Array[Int64], _ : Array[String]) -> Unit {} }
-    for a in chats { cloud_bring_back(data, origin, db, targets, send, now, a, true, ask.whole,replay_key=ask.replay_key,deleted_set=ask.deleted_set,on_back=on_back)? }
-    for a in others { cloud_bring_back(data, origin, db, targets, send, now, a, ask.whole, true,replay_key=ask.replay_key,deleted_set=ask.deleted_set,on_back=on_back)? }
+    let settled = fn(f : () -> Result[Unit, String]) -> Result[Unit, String] { match archive { Some(arch) => arch.settled(f); None => f() } }
+    for a in chats { cloud_bring_back(data, origin, db, targets, send, now, a, true, ask.whole,replay_key=ask.replay_key,deleted_set=ask.deleted_set,on_back=on_back,settled=settled)? }
+    for a in others { cloud_bring_back(data, origin, db, targets, send, now, a, ask.whole, true,replay_key=ask.replay_key,deleted_set=ask.deleted_set,on_back=on_back,settled=settled)? }
     Ok(())
   }()
   db.close()
@@ -589,6 +613,7 @@ pub fn cloud_bring_back(
   replay_key~ : String = "",
   deleted_set~ : Array[String] = [],
   on_back~ : (Array[Int64], Array[String]) -> Unit = fn(_ : Array[Int64], _ : Array[String]) -> Unit {},
+  settled~ : (() -> Result[Unit, String]) -> Result[Unit, String] = fn(f : () -> Result[Unit, String]) -> Result[Unit, String] { f() },
 ) -> Result[Unit, String] {
   let members = conversation_members(db, anchor)
   let keys : Array[base_codec::Json] = []
@@ -618,6 +643,14 @@ pub fn cloud_bring_back(
     let src = match cloud_source(origin, db, targets, send, now, anchor,replay_key,deleted_set)? {
       Some(s) => s
       None => return Ok(())
+    }
+    let files_back = files && evicted_sessions.length() > 0
+    // Kept with the last part back, no stop between the two: one back and not said so is let go again next round.
+    // (wholly back once nothing of it is away any more, its chat and history read back apart)
+    let touch = fn() -> Result[Unit, String] {
+      let threads_left = match station_store::cloud_evicted_threads(db, all_threads) { Ok(t) => t.length(); Err(e) => return Err(e.message) }
+      let sessions_left = match station_store::cloud_evicted_sessions(db, members) { Ok(k) => k.length(); Err(e) => return Err(e.message) }
+      match station_store::cloud_touched(db, anchor, now, threads_left == 0 && sessions_left == 0) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
     }
     if chat && evicted_threads.length() > 0 {
       let ctx = station_replica::Sfb1Context::{ ws: src.manifest.ws, origin: src.origin, logical_path: station_replica::cloud_chat_logical(src.manifest.archive_id) }
@@ -677,12 +710,15 @@ pub fn cloud_bring_back(
       let _ = station_sys::unlink_under_nofollow(real_dir, name)
       restored?
       src.check_read()?
-      match station_store::cloud_chat_back(db, evicted_threads) { Ok(_) => (); Err(e) => return Err(e.message) }
+      settled(fn() -> Result[Unit, String] {
+        match station_store::cloud_chat_back(db, evicted_threads) { Ok(_) => (); Err(e) => return Err(e.message) }
+        if files_back { Ok(()) } else { touch() }
+      })?
       invalidate_archive_watermark()
       // (its copies told at once, before its files are read: a chat back whose files then fail is told all the same)
       on_back(evicted_threads, [])
     }
-    if files && evicted_sessions.length() > 0 {
+    if files_back {
       let real_data = match station_sys::realpath(data) { Some(r) => r; None => return Err("the station's data directory is not there") }
       for t in src.manifest.transcripts {
         if !evicted_sessions.contains(t.session) { continue }
@@ -706,14 +742,14 @@ pub fn cloud_bring_back(
         cloud_blob_back(src, a, range_bytes, up_dir)?
       }
       src.check_read()?
-      match station_store::cloud_transcripts_back(db, evicted_sessions) { Ok(_) => (); Err(e) => return Err(e.message) }
+      settled(fn() -> Result[Unit, String] {
+        match station_store::cloud_transcripts_back(db, evicted_sessions) { Ok(_) => (); Err(e) => return Err(e.message) }
+        touch()
+      })?
       invalidate_archive_watermark()
       on_back([], evicted_sessions)
     }
-    // (wholly back once nothing of it is away any more, its chat and history read back apart)
-    let threads_left = match station_store::cloud_evicted_threads(db, all_threads) { Ok(t) => t.length(); Err(e) => return Err(e.message) }
-    let sessions_left = match station_store::cloud_evicted_sessions(db, members) { Ok(k) => k.length(); Err(e) => return Err(e.message) }
-    match station_store::cloud_touched(db, anchor, now, threads_left == 0 && sessions_left == 0) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+    Ok(())
   }()
   CLOUD_RESTORING.with_lock(fn(m2) {
     for k in members { let _ = m2.remove(k) }

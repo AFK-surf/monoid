@@ -147,7 +147,7 @@ fn ClientCore::evaluate_profile_topic(self : ClientCore, id : Int64, topic : pro
 
 /// The `connect` and `connectCandidates` topics (`#connectOf`): one connect of a workspace's station by its id, its page
 /// or the sessions its choice of one lists; `Waiting` while its station's overview is not read, why where it could not
-/// be; null where the workspace has no such station up, or it no such connect.
+/// be; null (no candidate) where the workspace has no such station up, or it no such connect.
 fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let ws = topic_scope(self, topic)
   let infos = match self.page_stations(id, ws) {
@@ -177,13 +177,12 @@ fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : pro
     }
   }
   // (a station down, or one the view no longer names: its connect as the stations up know it, `#connectOf`)
+  let choices = topic.name == "connectCandidates"
+  let candidates = fn(v : core_bus::TypedConnectCandidatesView) { Some(protocol::CoreEvent::View(id, core_bus::TypedView::ConnectCandidates(v))) }
+  let no_candidate = core_bus::TypedConnectCandidatesView::{ candidates: core_bus::Rows::of([]) }
   let offline = fn() -> Option[protocol::CoreEvent] {
-    let value = if topic.name == "connectCandidates" {
-      base_codec::json_obj([("candidates", base_codec::json_arr([]))])
-    } else {
-      self.offline_connect_page(ws, infos, st, cid)
-    }
-    Some(protocol::CoreEvent::Value(id, value, None))
+    if choices { return candidates(no_candidate) }
+    Some(protocol::CoreEvent::Value(id, self.offline_connect_page(ws, infos, st, cid), None))
   }
   let s = match found {
     Some(s) => if s.online { s } else { return offline() }
@@ -210,18 +209,18 @@ fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : pro
     }
   }
   if !present::cj_is_obj(connect) {
+    if choices { return candidates(no_candidate) }
     return Some(protocol::CoreEvent::Value(id, base_codec::Json::Null, None))
   }
   let shown_of = fn(c : present::PresentClock) -> (base_codec::Json) -> base_codec::Json {
     fn(x : base_codec::Json) -> base_codec::Json { present::present_times(self.session_shown_of(x, c, fn(pid) { present::overview_profile(overview, pid) }), c) }
   }
-  if topic.name == "connectCandidates" {
+  if choices {
     let c = self.station_clock()
-    let v = present::connect_candidates(connect, connects, store::sessions_listed(self.db, st), shown_of(c), c)
-    return Some(protocol::CoreEvent::Value(id, present::as_shaped("ConnectCandidates", v), None))
+    return candidates(present::connect_candidates(connect, connects, self.transcripts.sessions_rows.list(self.db, st), shown_of(c), c))
   }
   let rows = store::connect_page_rows(self.db, st, cid, cj_string(connect, "session"))
-  let sessions = match rows { Some(_) => []; None => store::sessions_listed(self.db, st) }
+  let sessions = match rows { Some(_) => []; None => self.transcripts.sessions_rows.list(self.db, st) }
   let me = if self.viewer_marks.me == "" { None } else { Some(self.viewer_marks.me) }
   let members = self.live_members_index(ws)
   let hub_flags = self.hub_connect_flags(ws)

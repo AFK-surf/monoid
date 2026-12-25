@@ -108,6 +108,8 @@ test "helper_evict: ensure mid-hello cancel, slow hello busy, and grace window" 
       Ok(())
     })
     let helper = DesktopHelper::with_hooks(data, app, test_port=port, test_now=Some(1000000L))
+    // (what every start below begins with: were it refused no hello would come, and this test would wait for one)
+    debug_assert(helper.share(w, host_runtime::CancelToken::new(), app) is Ok(None), "a copy no team signed is the station's own")
 
     // 1) Real mid-hello cancel: keeps helper.sock, 0 launches, no backoff poison.
     let stop1 = host_runtime::CancelToken::new()
@@ -532,7 +534,7 @@ test "helper_evict: ensure evicts real orphan stillfail-helper and waits for loc
     proc::child_close(w, orphan)
 
     // 2) Upgrade quit waits for lock release before invoking launcher.
-    let _ = write_atomic_bytes(app + "/Contents/MacOS/stillfail-helper", "code2".to_bytes())
+    fake_helper_program(app, "code2")
     let old_child = spawn_flock_child(w, lock)
     debug_assert(helper_lock_state(lock) is LockBusy, "old helper holds lock before upgrade")
     spawn(s, fn() -> Unit {

@@ -1,7 +1,9 @@
 {
-  "_comment": "Per-test and per-file CPU weights (user+sys seconds, Linux x64 measurement across 369 tests, sum 96.22s) for pion-app-sfapp-smoke. Isolates heavy tests >= 4.0s (the 4 family-grouped comma_press_audit desktop shards) as LPT-ordered 1-test singletons and explicitly weights unpinned tests >= 0.70s so LPT chunking does not bury heavy notice_window/window_chat/panel_live/place_top tests under file averages.",
+  "_comment": "Per-test and per-file CPU weights (user+sys seconds, Linux x64 measurement across 479 tests, sum 199.42s) for pion-app-sfapp-smoke. Isolates heavy tests >= 4.0s (the 2 duo_side sweeps of every screen and the 4 family-grouped comma_press_audit desktop shards) as LPT-ordered 1-test singletons and explicitly weights unpinned tests >= 0.70s so LPT chunking does not bury heavy notice_window/window_chat/panel_live/place_top tests under file averages.",
   "heavy_singleton_s": 4.0,
   "tests": {
+    "duo_side_wbtest_test.pion::an iPhone Duo open on its side (951x669, side 84): every screen keeps its controls clear of the system column": 32.6,
+    "duo_side_wbtest_test.pion::an iPhone Duo folded on its side (466x678, side 84): every screen keeps its controls clear of the system column": 32.6,
     "comma_press_audit_wbtest_test.pion::Comma's look: every key pressed is one shape at rest, lit and held, round only where Comma's is (2/4)": 6.69,
     "comma_press_audit_wbtest_test.pion::Comma's look: every key pressed is one shape at rest, lit and held, round only where Comma's is (4/4)": 5.72,
     "comma_press_audit_wbtest_test.pion::Comma's look: every key pressed is one shape at rest, lit and held, round only where Comma's is (1/4)": 5.59,
@@ -48,6 +50,9 @@
     "home_wbtest_sidebar_update_test.pion": 0.14,
     "viewer_media_wbtest_test.pion": 0.17,
     "chat_images_wbtest_test.pion": 0.02,
-    "screens_wbtest_test.pion": 0.01
+    "screens_wbtest_test.pion": 0.01,
+    "duo_wbtest_test.pion": 0.39,
+    "publish_wbtest_test.pion": 0.22,
+    "toast_said_wbtest_test.pion": 0.25
   }
 }

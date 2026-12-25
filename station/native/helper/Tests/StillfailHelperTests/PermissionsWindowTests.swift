@@ -163,6 +163,73 @@ func theGuideIsInTheStationsWordsAndNamesThePageAsThisMacOSDoes() throws {
   PermissionFlowLocalizer.words = ["permission_flow.pane.accessibility": "辅助功能"]
   #expect(page(macOS(27, 2)) == "辅助功能")
   #expect(page(macOS(27, 3)) == "辅助功能")
+
+  // The path's button says why to press it, and once pressed where to paste: the control page's + has a menu first.
+  PermissionFlowLocalizer.words = [
+    "permission_flow.picker.copy_missing": "列表里没有？拷贝应用路径",
+    "permission_flow.picker.copied_control": "点「+」›「选取 App…」，按 ⇧⌘G 后粘贴",
+    "permission_flow.picker.copied_list": "点「+」，在选取窗口按 ⇧⌘G 后粘贴",
+    "permission_flow.picker.failed": "拷贝失败",
+    "permission_flow.picker.copy": "拷贝应用路径",
+    "permission_flow.picker.paste": "也可以在选取窗口里按 ⇧⌘G，粘贴路径。",
+  ]
+  func button(_ copied: Bool?, _ pane: PermissionFlowPane = .accessibility) -> String {
+    AppPathCopyView.title(copied: copied, pane: pane, localeIdentifier: nil)
+  }
+  #expect([nil, true, false].map { button($0) } == ["列表里没有？拷贝应用路径", "点「+」›「选取 App…」，按 ⇧⌘G 后粘贴", "拷贝失败"])
+  #expect(button(true, .screenRecording) == "点「+」，在选取窗口按 ⇧⌘G 后粘贴")
+  // A station from before these: the words it has for the same.
+  for key in ["copy_missing", "copied_control", "copied_list"] { PermissionFlowLocalizer.words["permission_flow.picker.\(key)"] = nil }
+  #expect([nil, true].map { button($0) } == ["拷贝应用路径", "也可以在选取窗口里按 ⇧⌘G，粘贴路径。"])
+}
+
+/// What is up in front of System Settings, as macOS 27.3 has it at each step.
+private func windows(_ pane: PermissionFlowPane, at step: Int) -> [GuideWindow] {
+  func settings(_ width: CGFloat, _ height: CGFloat) -> GuideWindow {
+    GuideWindow(owner: "com.apple.systempreferences", size: CGSize(width: width, height: height))
+  }
+  let message = GuideWindow(owner: "com.apple.accessibility.universalAccessAuthWarn", size: CGSize(width: 461, height: 181))
+  let dialog: [GuideWindow] = switch (pane, step) {
+  case (.accessibility, 1): [settings(540, 302)]
+  case (.accessibility, 2): [settings(540, 651)]
+  case (.screenRecording, 0): [message]
+  case (.screenRecording, 2): [settings(260, 190)]
+  default: []
+  }
+  return dialog + [settings(740, 625)]
+}
+
+@MainActor
+@Test(arguments: [PermissionFlowPane.screenRecording, .accessibility])
+func thePanelIsOfOneSizeAtEveryStep(_ pane: PermissionFlowPane) {
+  let controller = flow(pane, on: macOS(27, 3))
+  var now = 0.0
+  controller.now = { now }
+  controller.guideForTest()
+  defer { controller.closePanel() }
+  let panel = FloatingDropPanel(controller: controller)
+  defer { panel.close() }
+  for width in [CGFloat(360), 330, 258, 222] {
+    controller.guideForTest()
+    let first = panel.measuredPanelHeight(for: width)
+    // In the list for chosen apps alone: its first step says to take it out.
+    controller.hasChosenAppsOnly = true
+    #expect(panel.measuredPanelHeight(for: width) == first)
+    controller.hasChosenAppsOnly = false
+    for step in 0..<3 {
+      controller.follow(windows(pane, at: step))
+      now += 1
+      controller.follow(windows(pane, at: step))
+      #expect(controller.progress.step == step)
+      #expect(panel.measuredPanelHeight(for: width) == first)
+    }
+    controller.grantsLooked(at: [pane: true], began: 0)
+    controller.follow(windows(.fullDiskAccess, at: 0))
+    now += 1
+    controller.follow(windows(.fullDiskAccess, at: 0))
+    #expect(controller.progress.isDone)
+    #expect(panel.measuredPanelHeight(for: width) == first)
+  }
 }
 
 @MainActor
@@ -223,6 +290,20 @@ func theStepsNeverCoverWhatIsPressedInSystemSettings(_ pane: PermissionFlowPane)
       }
     }
   }
+}
+
+@MainActor
+@Test
+func onANarrowScreenTheStepsLeaveTheDialogsTitleToBeReadWhereThereIsRoom() {
+  // System Settings where it opens on a display 1024 pt wide, and the title of the warnings in it.
+  let screen = CGRect(x: 0, y: 70, width: 1024, height: 668)
+  let window = CGRect(x: 141, y: 60, width: 740, height: 625)
+  let title = CGRect(x: window.minX + 100, y: window.maxY - 220, width: window.width - 200, height: 50)
+  let panel = FloatingDropPanel(controller: flow(.accessibility, on: macOS(27, 3)))
+  defer { panel.close() }
+  let placed = FloatingDropPanel.resolveGuideFrame(for: window, in: screen) { panel.measuredPanelHeight(for: $0) }
+  #expect(screen.contains(placed.frame))
+  #expect(!placed.frame.intersects(title), "\(placed.frame) over \(title)")
 }
 
 /// The waits a flow began, each let go of on its own and made due by the test.
@@ -380,6 +461,25 @@ func aGrantTakenBackIsShownSoAndKeepsTheWindowOpen() async {
 
 @MainActor
 @Test
+func controlOfChosenAppsAloneIsNoGrant() {
+  let looks = Looks([.accessibility])
+  var chosen: [Bool] = []
+  looks.model.onChosenApps = { chosen.append($0) }
+  func look(_ fresh: [String: Any]) {
+    looks.model.refresh()
+    looks.answer(fresh)
+  }
+  look(["control": false, "controlChosen": true])
+  #expect(!looks.model.allGranted && looks.closed == 0)
+  // Taken out of the list, then added for every app.
+  look(["control": false, "controlChosen": false])
+  look(["control": true, "controlChosen": false])
+  #expect(looks.model.allGranted)
+  #expect(chosen == [true, false, false])
+}
+
+@MainActor
+@Test
 func theStepsOfAGrantStayUntilSystemSettingsIsAnswered() async {
   let looks = Looks([.screenRecording, .accessibility])
   var opened: [Grant] = []
@@ -444,6 +544,54 @@ func aGuideThePersonClosedDoesNotComeBackByItself() {
     looks.model.authorize(.accessibility)
     #expect(opened == [.screenRecording, .accessibility])
   }
+}
+
+/// When the guide is closed, by its × or as System Settings quits.
+private enum ClosedEarly: CaseIterable { case whileADialogIsUp, justAfterTheDialog, beforeTheGrantIsSeen }
+
+// The guide's steps are followed only while it is up: closed before they were shown done, they never will be.
+@MainActor
+@Test(arguments: ClosedEarly.allCases, [Grant.screenRecording, .accessibility])
+private func aGuideClosedEarlyHoldsTheWindowNoLonger(_ early: ClosedEarly, _ grant: Grant) async throws {
+  let pane = try #require(grant.pane)
+  let guide = flow(pane, on: macOS(27, 3))
+  var now = 0.0
+  guide.now = { now }
+  let looks = Looks([grant])
+  var dialog = true
+  // (as the window has them: Permissions.show)
+  looks.model.onAuthorize = { _ in guide.guideForTest() }
+  looks.model.isAnswering = { first in guide.saysSteps && (first || guide.isFinishing || dialog) }
+  looks.model.onLooked = { rows, ago in guide.grantsLooked(at: [pane: rows[0].granted], began: ago) }
+  looks.model.isGuiding = { guide.isGuiding }
+  func look() {
+    looks.model.refresh()
+    looks.answer(["capture": true, "control": true])
+  }
+
+  looks.model.authorize(grant)
+  guide.follow(windows(pane, at: 2))
+  if early != .beforeTheGrantIsSeen { look() }
+  if early != .whileADialogIsUp {
+    dialog = false
+    guide.follow(windows(.fullDiskAccess, at: 0))
+    now += GuideProgress.hold / 2
+    guide.follow(windows(.fullDiskAccess, at: 0))
+  }
+  if early != .beforeTheGrantIsSeen {
+    // Up, it holds the window.
+    look()
+    #expect(guide.isFinishing && looks.waiting.isEmpty)
+  }
+
+  guide.closePanel()
+  look()
+  look()
+  // The look that follows the beat. (Counted, not waited for: held, the window begins no beat and none would come.)
+  for _ in 0..<100 where looks.waiting.isEmpty { await Task.yield() }
+  try #require(!looks.waiting.isEmpty, "the window still waits for the guide")
+  looks.answer(["capture": true, "control": true])
+  #expect(looks.closed == 1)
 }
 
 @MainActor

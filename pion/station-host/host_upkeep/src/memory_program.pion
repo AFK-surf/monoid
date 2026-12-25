@@ -1,33 +1,76 @@
 import "base_codec"
+import "host_runtime"
 import "proc"
 import "station_sys"
 
 // The agents' memory's worker (share/memory-mb.ts `MemoryProgram`): this program's own `--builder memory`
 // (pion/station/packages/memory, the reader's in Node's), started at its first ask and let go after IDLE_MS with
 // nothing asked of it; it reads, hashes, keeps in blobs/ and merges the memory's files, keeping nothing between asks.
-// Asked one at a time by the memory's thread, which alone holds it.
+// Asked one at a time by the memory's thread, which alone holds it; a stop ends it from its own thread (`MemoryStop`).
 
 let IDLE_MS : Int64 = 60000L
 let ANSWER_MS : Int64 = 120000L
 
+/// How long the program has to end by itself once its input is closed.
+let CLOSE_MS : Int = 2000
+
+let MEMORY_STOPPED : String = "station stopping"
+
+/// The memory's word to stop, and the program it ends with it: an ask under way fails at once, none begins after.
+pub struct MemoryStop {
+  token : host_runtime::CancelToken
+  // The program running, while its owner has not begun to reap it (its id is its own until then).
+  running : Mutex[Option[host_runtime::ChildTree]]
+}
+
+pub fn MemoryStop::new() -> MemoryStop { MemoryStop::{ token: host_runtime::CancelToken::new(), running: Mutex::new(None) } }
+
+pub fn MemoryStop::said(self : MemoryStop) -> Bool { host_runtime::cancelled(self.token) }
+
+pub fn MemoryStop::say(self : MemoryStop) -> Unit {
+  host_runtime::cancel(self.token)
+  self.running.with_lock(fn(r : Option[host_runtime::ChildTree]) -> Unit { match r { Some(t) => t.kill(); None => () } })
+}
+
+// (one started as the stop was said is ended here: `say` saw none)
+fn MemoryStop::began(self : MemoryStop, c : proc::Child) -> Unit {
+  let t = host_runtime::child_tree(c)
+  let _ = self.running.lock()
+  self.running.set(Some(t))
+  if self.said() { t.kill() }
+  self.running.unlock()
+}
+
+fn MemoryStop::ending(self : MemoryStop) -> Unit {
+  let _ = self.running.lock()
+  self.running.set(None)
+  self.running.unlock()
+}
+
 pub struct MemoryProgram {
   program : String
   shell_dir : String
+  stop : MemoryStop
   mut child : Option[proc::Child]
   mut next : Int
   mut out : Bytes
   mut used : Int64
 }
 
-pub fn MemoryProgram::new(program : String, shell_dir : String) -> MemoryProgram {
-  MemoryProgram::{ program: program, shell_dir: shell_dir, child: None, next: 0, out: Bytes::new(0), used: 0L }
+pub fn MemoryProgram::new(program : String, shell_dir : String, stop : MemoryStop = MemoryStop::new()) -> MemoryProgram {
+  MemoryProgram::{ program: program, shell_dir: shell_dir, stop: stop, child: None, next: 0, out: Bytes::new(0), used: 0L }
 }
 
+// (one that does not end by itself, or is not to be waited for, is killed: it keeps nothing between asks)
 pub fn MemoryProgram::close(self : MemoryProgram, w : World) -> Unit {
   match self.child {
     Some(c) => {
+      self.stop.ending()
       proc::child_close_stdin(w, c)
-      let _ = proc::child_wait(w, c)
+      if self.stop.said() || !(proc::child_wait_timeout(w, c, CLOSE_MS) is Ok(Some(_))) {
+        let _ = proc::child_kill_tree(w, c)
+        let _ = proc::child_wait(w, c)
+      }
       proc::child_close(w, c)
     }
     None => ()
@@ -49,8 +92,9 @@ fn MemoryProgram::started(self : MemoryProgram, w : World) -> Result[proc::Child
     return Err("the memory's program (" + self.program + ") is not built here")
   }
   let _ = station_sys::mkdir_p(self.shell_dir)
-  let c = proc::child_spawn(w, [self.program, "--builder", "memory", "--shell-dir", self.shell_dir, "--sep", "/"], proc::spawn_options())?
+  let c = proc::child_spawn(w, [self.program, "--builder", "memory", "--shell-dir", self.shell_dir, "--sep", "/"], proc::SpawnOptions::{ ..proc::spawn_options(), new_process_group: true })?
   self.child = Some(c)
+  self.stop.began(c)
   self.out = Bytes::new(0)
   Ok(c)
 }
@@ -87,8 +131,15 @@ fn memory_program_take_reply(buf : Bytes, id : Int) -> (Bytes, Option[Result[bas
   (buf.slice(start, buf.length()), None)
 }
 
+// Why an ask failed where the program ended under it: the station's stop, which ends it, before the program's own word.
+fn MemoryProgram::lost(self : MemoryProgram, w : World, why : String) -> Result[base_codec::Json, String] {
+  self.close(w)
+  Err(if self.stop.said() { MEMORY_STOPPED } else { why })
+}
+
 // `ask`: one op and its answer (its `error` taken for why it failed).
 pub fn MemoryProgram::ask(self : MemoryProgram, w : World, op : String, args : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+  if self.stop.said() { return Err(MEMORY_STOPPED) }
   let c = self.started(w)?
   self.next = self.next + 1
   let id = self.next
@@ -96,7 +147,7 @@ pub fn MemoryProgram::ask(self : MemoryProgram, w : World, op : String, args : A
   for kv in args { fields.push(kv) }
   match proc::child_write_stdin_str(w, c, base_codec::json_stringify(base_codec::json_obj(fields)) + "\n") {
     Ok(_) => ()
-    Err(e) => { self.close(w); return Err("the memory's program ended: " + e.to_string()) }
+    Err(e) => return self.lost(w, "the memory's program ended: " + e.to_string())
   }
   self.used = clock_now_ms(w)
   let until = self.used + ANSWER_MS
@@ -120,9 +171,10 @@ pub fn MemoryProgram::ask(self : MemoryProgram, w : World, op : String, args : A
         self.out = joined
       }
       Ok(Timeout) => ()
-      Ok(Eof) | Err(_) => { self.close(w); return Err("the memory's program ended") }
+      Ok(Eof) | Err(_) => return self.lost(w, "the memory's program ended")
     }
   }
+  // (its own word, a stop said or not: a stop never takes this long)
   self.close(w)
   Err("the memory's program did not answer")
 }

@@ -1,0 +1,44 @@
+// A wait on another thread's answer that a stop ends too.
+
+/// What a wait on a channel ended with (`wait_until`).
+pub enum Waited[T] {
+  Got(T)
+  // the channel closed with nothing left in it
+  Closed
+  // nothing came in time
+  Late
+  // told to stop before anything came: what was asked goes on, its answer left to nobody
+  Stopped
+}
+
+let WAIT_SLICE_MS : Int64 = 50L
+
+/// What `ch` brings within `ms`, or that `stop` was cancelled first (said within `WAIT_SLICE_MS`: a channel has nothing
+/// a stop could wake). What came before the stop was seen is taken, not dropped.
+pub fn wait_until[T](ch : Channel[T], stop : CancelToken, ms : Int64) -> Waited[T] {
+  let deadline = clock_monotonic_us() + ms * 1000L
+  while true {
+    let left = (deadline - clock_monotonic_us() + 999L) / 1000L
+    let step = if cancelled(stop) || left <= 0L { 0L } else if left > WAIT_SLICE_MS { WAIT_SLICE_MS } else { left }
+    let got = if step == 0L { ch.try_recv() } else { ch.recv_timeout(step) }
+    match got {
+      Ok(Some(v)) => return Waited::Got(v)
+      Ok(None) => return Waited::Closed
+      Err(_) => ()
+    }
+    if cancelled(stop) { return Waited::Stopped }
+    if left <= 0L { return Waited::Late }
+  }
+  Waited::Late
+}
+
+/// What `ch` brings, however long that takes, or that `stop` was cancelled first (never `Late`).
+pub fn wait_unless[T](ch : Channel[T], stop : CancelToken) -> Waited[T] {
+  while true {
+    match wait_until(ch, stop, 3600000L) {
+      Late => ()
+      got => return got
+    }
+  }
+  Waited::Closed
+}

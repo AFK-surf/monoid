@@ -544,7 +544,7 @@ export function planeTeller(s: CloudState, send: (frame: unknown) => void, open:
 /// keeps of each workspace it is in (mesh/ways.ts), as the socket opens and as one changes, each record once a socket.
 /// The cloud keeps the newest of its stations' (cloud/src/directory.ts `#waysPut`) for those that reach no station yet:
 /// an app from before the stations kept them, and a browser or a device new to the workspace, which learn its relays
-/// only from `/v1/me` (2026-11-16, Hypershell: still.fail's relays off on its stations, the web app reached none). Only
+/// only from `/v1/me` (2026-11-16, Exampleorg: still.fail's relays off on its stations, the web app reached none). Only
 /// told, never waited on, and the station never goes by it back once it keeps a record (mesh/ways.ts `view`). A rig
 /// tells none: the cloud takes none of it.
 export function waysTeller(s: CloudState, ways: Ways, send: (frame: unknown) => void, open: () => boolean): () => void {

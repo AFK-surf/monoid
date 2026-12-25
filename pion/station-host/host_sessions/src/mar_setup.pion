@@ -74,8 +74,10 @@ fn mar_setup(o : d::OpenOptions, isolated~ : Bool = false) -> Result[String,Stri
   exec.push(("thinking",if effort == "off" { b::json_obj([("mode",b::json_str("off"))]) } else {
     b::json_obj([("mode",b::json_str("effort")),("value",b::json_str(effort))])
   }))
-  exec.push(("capabilities",b::json_obj([("image",b::json_bool(o.model_sees_images.unwrap_or(false))),("streaming",b::json_bool(true)),
-    ("parallel_tool_calls",b::json_bool(true))])))
+  let capabilities = [("image",b::json_bool(o.model_sees_images.unwrap_or(false))),("streaming",b::json_bool(true)),
+    ("parallel_tool_calls",b::json_bool(true))]
+  if d::is_kimi_k3(model) { capabilities.push(("reasoning_content",b::json_bool(true))) }
+  exec.push(("capabilities",b::json_obj(capabilities)))
   let servers : Array[b::Json] = []
   if !o.text_only {
     if o.mcp_token == "" { return Err("MAR needs station tools") }

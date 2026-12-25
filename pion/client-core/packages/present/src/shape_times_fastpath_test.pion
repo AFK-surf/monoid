@@ -378,7 +378,7 @@ test "a shape is found by its id as by its name, each id the generator's, and no
       _ => ()
     }
   }
-  sf_must(seen.length() > 300 && seen.length() <= SHAPES_COUNT, "shapes reached: " + seen.length().to_string())
+  sf_must(seen.length() > 300 && seen.length() <= SH_IDS.length(), "shapes reached: " + seen.length().to_string())
 }
 
 /// A clock of each language, offset and moment the tests say times at.

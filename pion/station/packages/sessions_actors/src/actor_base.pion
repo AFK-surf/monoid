@@ -314,6 +314,33 @@ pub fn ActorsGen::has_pending_k(
   })
 }
 
+/// Whether anything said to it can be given now, its notices apart (`a.notices`). What decides whether a turn goes on by
+/// itself (a wait, a retry, a nudge, another account) asks this, never `has_pending_k`: that says yes to what is held
+/// with a turn given up on (`held_handed`), for which `pump_k` starts nothing, and its own turn would be given up for
+/// nothing. While that turn may be at work nothing starts by itself beside it: what waits is counted then, as ever.
+/// (host_sessions held_said.pion `can_give` alike.)
+pub fn ActorsGen::can_give_k(
+  self : ActorsGen,
+  a : Actor,
+  k : (effect::Exit[Bool]) -> Unit,
+) -> Unit {
+  self.has_pending_k(a, fn(ex : effect::Exit[Bool]) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(true) if is_some(a.held_handed) && a.strays.length() == 0 => {
+        self.pending_and_format_k(a, false, fn(ex_pf : effect::Exit[Option[Delivery]]) -> Unit {
+          match ex_pf {
+            effect::Exit::Succeeded(Some(d)) => k(effect::Exit::Succeeded(a.held_handed != Some(handed_ids(d.pending))))
+            effect::Exit::Succeeded(None) => k(effect::Exit::Succeeded(true))
+            effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+            effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+          }
+        })
+      }
+      _ => k(ex)
+    }
+  })
+}
+
 pub fn ActorsGen::notify_store_k(
   self : ActorsGen,
   a : Actor,

@@ -65,8 +65,9 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: AFK-surf/monoid-link
-          ref: main
-          fetch-depth: 0
+          ref: refs/heads/main
+          # All of main and no other branch: with 0 this public log would list every branch of the private repository.
+          fetch-depth: 2147483647
           ssh-key: ${{ secrets.MONOID_LINK_DEPLOY_KEY }}
           persist-credentials: false
           path: monoid-link
@@ -95,6 +96,13 @@ jobs:
             echo "::error::checked out ${actual}, expected ${COMMIT_SHA}" >&2
             exit 1
           fi
+
+      - name: Require the bindings of the source in the deployed config
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 cloud/monoid-link/deploy.py \
+            --check-source-bindings "$GITHUB_WORKSPACE/monoid-link/workers/server/wrangler.toml"
 
       - name: Check and build workers/server bundle
         working-directory: monoid-link/workers/server

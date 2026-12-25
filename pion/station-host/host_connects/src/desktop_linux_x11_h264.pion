@@ -460,7 +460,7 @@ fn[T] with_linux_x11_h264_frames(
       sent_config = cfg
       Ok(Some(pkt))
     }
-    let frames = linux_desktop_pads(w, assets, pair.env, desktop_pipe(stop, LinuxNative, options, "h264", read, write, lang=words.lang))
+    let frames = linux_desktop_pads(w, assets, pair.env, desktop_pipe(stop, LinuxNative, options, "h264", read, write, lang=words.lang, made=Some(ScreenMade::new("X11", encoder="ffmpeg libx264 (software)", coded=true))))
     frames.started = true
     frames.x11_releaser = Some(linux_x11_releaser(pair.xdotool, pair.env, input_state))
     frames.on_close = Some(fn() -> Unit {

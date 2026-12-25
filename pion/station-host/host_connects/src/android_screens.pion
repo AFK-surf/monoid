@@ -68,6 +68,8 @@ struct AndroidState {
   looks : ImmArray[AndroidLook]
   // Its serials of emulators being closed (`AndroidClosing`).
   closing : ImmArray[AndroidClosing]
+  // The phones of its latest list that nothing can open yet (android_waiting.pion).
+  waiting : ImmArray[AndroidWaitingPhone]
   // The follower runs (or is about to). A request that finds it idle begins a new round.
   on : Bool
   // The run of `track-devices` ended and the next has not begun (the follower waits to try again): a request begins it.
@@ -83,7 +85,7 @@ struct AndroidState {
 }
 
 fn android_state_new() -> AndroidState {
-  AndroidState::{entries:[],wanted:[],looks:[],closing:[],on:false,paused:false,settled:false,round:0,first_by:0L,listed:0}
+  AndroidState::{entries:[],wanted:[],looks:[],closing:[],waiting:[],on:false,paused:false,settled:false,round:0,first_by:0L,listed:0}
 }
 
 // The devices on this machine's adb, each a screen while it is on it. One that is not on adb for the moment (adb's server
@@ -104,15 +106,18 @@ struct AndroidScreens {
   next_waiter : AtomicInt
   // A device was listed once: following is not let go of any more.
   sticky : AtomicInt
+  // The file that says so to the next process ("": none is kept). A station updates itself many times a day: without it a
+  // phone unplugged over an update, and plugged in a while after, was never heard of again.
+  seen_file : String
   views : ScreenViews
   previews : AtomicInt
 }
 
-fn AndroidScreens::new(views : ScreenViews) -> Result[AndroidScreens,String] {
+fn AndroidScreens::new(views : ScreenViews, seen_file~ : String = "") -> Result[AndroidScreens,String] {
   let start : host_runtime::Mailbox[Unit] = host_runtime::Mailbox::new(1)?
   let look_bell : host_runtime::Mailbox[Unit] = host_runtime::Mailbox::new(1)?
   Ok(AndroidScreens::{start,look_bell,until:Mutex::new(0L),state:Mutex::new(android_state_new()),next_look:AtomicInt::new(1),waiters:Mutex::new([]),
-    next_waiter:AtomicInt::new(1),sticky:AtomicInt::new(0),views,previews:AtomicInt::new(0)})
+    next_waiter:AtomicInt::new(1),sticky:AtomicInt::new(if seen_file != "" && host_devices::path_is_file(seen_file) { 1 } else { 0 }),seen_file,views,previews:AtomicInt::new(0)})
 }
 
 fn AndroidScreens::release(self : AndroidScreens, w : World) -> Unit {
@@ -169,7 +174,7 @@ fn AndroidScreens::end_or_again(self : AndroidScreens) -> Bool {
   self.change(fn(s : AndroidState) -> AndroidState {
     let deadline = self.until.lock()
     self.until.unlock()
-    if android_interested(self.sticky.load() == 1,deadline,clock_monotonic_us(),s.entries.length()) {
+    if android_interested(self.sticky.load() == 1,deadline,clock_monotonic_us(),s.entries.length()+s.waiting.length()) {
       again = true
       android_round_begun(s)
     } else {
@@ -181,13 +186,14 @@ fn AndroidScreens::end_or_again(self : AndroidScreens) -> Bool {
 
 // The follower ends: nothing is followed, and nobody waits for it.
 fn AndroidScreens::finish(self : AndroidScreens) -> Unit {
-  self.change(fn(s : AndroidState) -> AndroidState { AndroidState::{..s,on:false,settled:true} })
+  self.change(fn(s : AndroidState) -> AndroidState { AndroidState::{..s,on:false,settled:true,waiting:[]} })
 }
 
 fn AndroidScreens::interested(self : AndroidScreens) -> Bool {
   let deadline = self.until.lock()
   self.until.unlock()
-  android_interested(self.sticky.load() == 1,deadline,clock_monotonic_us(),self.entries().length())
+  let s = self.state_now()
+  android_interested(self.sticky.load() == 1,deadline,clock_monotonic_us(),s.entries.length()+s.waiting.length())
 }
 
 // What the screens' list shows of a device that changed, or its coming and going: its name, shape and size too.
@@ -213,6 +219,7 @@ fn AndroidScreens::change(self : AndroidScreens, change : (AndroidState) -> Andr
   // (before `change`: it may change a shared size or serial in place, which `previous` then shows too)
   let was_shown = android_shown_key(previous.entries)
   let was_present = android_presence_key(previous.entries)
+  let was_waiting = android_waiting_key(previous.waiting,previous.entries)
   let next = change(previous)
   for entry in next.entries { entry.screen.present_is(!entry.missing()) }
   self.state.set(next)
@@ -225,7 +232,7 @@ fn AndroidScreens::change(self : AndroidScreens, change : (AndroidState) -> Andr
   let looks : Array[Int] = []
   for look in next.looks { looks.push(look.id) }
   for look in previous.looks { if !looks.contains(look.id) { host_runtime::cancel(look.stop) } }
-  if was_shown != android_shown_key(next.entries) { self.views.changed() }
+  if was_shown != android_shown_key(next.entries) || was_waiting != android_waiting_key(next.waiting,next.entries) { self.views.changed() }
   if was_present != android_presence_key(next.entries) || previous.settled != next.settled || previous.round != next.round || previous.listed != next.listed {
     self.wake_waiters()
   }
@@ -311,7 +318,7 @@ fn AndroidScreens::going_look(self : AndroidScreens, w : World, stop : host_runt
   self.change(fn(s : AndroidState) -> AndroidState {
     let deadline = self.until.lock()
     self.until.unlock()
-    if s.on && android_interested(self.sticky.load() == 1,deadline,clock_monotonic_us(),s.entries.length()) { return s }
+    if s.on && android_interested(self.sticky.load() == 1,deadline,clock_monotonic_us(),s.entries.length()+s.waiting.length()) { return s }
     self.wanted_now()
     if s.on { return s }
     began = true
@@ -433,7 +440,7 @@ fn AndroidScreens::follow(self : AndroidScreens, w : World, stop : host_runtime:
             carry = rest
             dropping = more
             if junk > 0 { host_upkeep::station_log_info(w,"screens","adb's device tracking said what is no list",[("lines",base_codec::json_int(junk))]) }
-            for serials in lists { self.heard(serials) }
+            for lines in lists { self.heard(android_device_serials(lines),waiting=android_waiting_of(lines,clock_monotonic_us())) }
           }
           Ok(Eof) => {
             // (what it said as it ended)
@@ -465,12 +472,14 @@ fn AndroidScreens::follow(self : AndroidScreens, w : World, stop : host_runtime:
 
 // A list of adb's devices came: each present one's presence is what it says, at once (a device away is not present again
 // until the looker has seen it is the same device); the looker then looks at the serials no present device holds.
-fn AndroidScreens::heard(self : AndroidScreens, serials : Array[String]) -> Unit {
+// `waiting`: the phones on it that nothing can open yet.
+fn AndroidScreens::heard(self : AndroidScreens, serials : Array[String], waiting~ : Array[AndroidWaitingPhone] = []) -> Unit {
   let now = clock_monotonic_us()
+  self.waiting_over(waiting.length() == 0)
   self.change(fn(s : AndroidState) -> AndroidState {
     let (next,_) = android_roster_seen(s.entries,serials,now)
     let looks = android_looks_listed(s.looks,serials).to_imm()
-    AndroidState::{..s,entries:next.to_imm(),wanted:serials.to_imm(),looks,closing:android_closing_listed(s.closing,serials),listed:s.round}
+    AndroidState::{..s,entries:next.to_imm(),wanted:serials.to_imm(),looks,closing:android_closing_listed(s.closing,serials),waiting:android_waiting_heard(s.waiting,waiting),listed:s.round}
   })
   let _ = self.look_bell.try_send(())
 }
@@ -479,15 +488,26 @@ fn AndroidScreens::heard(self : AndroidScreens, serials : Array[String]) -> Unit
 // nothing: `take`). Nobody waits for this round, in the same step: a request from then on begins another.
 fn AndroidScreens::lost(self : AndroidScreens) -> Unit {
   let now = clock_monotonic_us()
+  self.waiting_over(true)
   self.change(fn(s : AndroidState) -> AndroidState {
-    AndroidState::{..s,entries:android_roster_lost(s.entries,now).to_imm(),wanted:[],looks:[],closing:android_closing_listed(s.closing,[]),paused:true,settled:true}
+    AndroidState::{..s,entries:android_roster_lost(s.entries,now).to_imm(),wanted:[],looks:[],closing:android_closing_listed(s.closing,[]),waiting:[],paused:true,settled:true}
   })
   let _ = self.look_bell.try_recv()
 }
 
-// Those away for their whole grace are let go of. Changes nothing (and wakes nobody) where there are none.
+// As the last phone that waited goes (`none` waits now), adb is followed for a while more: it is let in, or plugged in
+// again as it was told to be, and nobody asks for the screens meanwhile.
+fn AndroidScreens::waiting_over(self : AndroidScreens, none : Bool) -> Unit {
+  if none && self.state_now().waiting.length() > 0 { self.wanted_now() }
+}
+
+// Those away for their whole grace are let go of, and the phones that waited long enough are told. Changes nothing (and
+// wakes nobody) where there are none.
 fn AndroidScreens::expire(self : AndroidScreens) -> Unit {
   let now = clock_monotonic_us()
+  if android_waiting_due(self.state_now().waiting,now) {
+    self.change(fn(s : AndroidState) -> AndroidState { AndroidState::{..s,waiting:android_waiting_lasted(s.waiting,now)} })
+  }
   let (_,gone) = android_roster_expire(self.entries(),now)
   if gone.length() == 0 { return }
   self.update(fn(entries : ImmArray[AndroidEntry]) -> Array[AndroidEntry] {

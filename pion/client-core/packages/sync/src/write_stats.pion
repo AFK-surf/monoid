@@ -1,0 +1,107 @@
+// What the core counts of its own writes for `core.held`, each by a fixed name of the program: one list (`take_write_stats`)
+// told from and let go of by, so a count added there is told, and let go of as reporting stops or the account changes,
+// with nothing else to do. While reporting is off nothing is counted (`Sql::write_stats`).
+
+import "base_codec"
+import "sql"
+import "store"
+
+/// Where a `chat` row that is written came from, said by whoever got it: `stillfail.chat.json_diff` names it before its
+/// label.
+enum ChatWriteSource {
+  /// Not counted.
+  Unsaid
+  /// An event of the station's stream, though it was held a while (its marks not read yet) and written later.
+  Live
+  /// A read's answer: the list, what changed of it, one row.
+  Listed
+  /// A page of the archive.
+  Archived
+}
+
+/// The attributes, each with what was counted since it was last taken (none that counted nothing), of `cores`: every
+/// account's, every station's and every database's once.
+pub fn take_write_stats(cores : Array[ClientCore]) -> Array[(String, String)] {
+  let dbs : Array[sql::Sql] = []
+  let seen : Array[Int] = []
+  for c in cores {
+    if !seen.contains(c.db.id) {
+      seen.push(c.db.id)
+      dbs.push(c.db)
+    }
+  }
+  let out : Array[(String, String)] = []
+  for said in [
+    ("stillfail.overview.write_top", take_overview_writes_all(cores)),
+    ("stillfail.overview.write_builds", take_overview_write_builds_all(cores)),
+    ("stillfail.overview.profile_diff", take_overview_profile_diffs_all(cores)),
+    ("stillfail.pref.write_top", merge_db_write_top(dbs, store::take_pref_writes)),
+    ("stillfail.session.summary_diff", merge_db_write_top(dbs, store::take_session_summary_diffs)),
+    ("stillfail.chat.json_diff", take_chat_json_diffs_all(cores)),
+  ] {
+    if said.1 != "" { out.push(said) }
+  }
+  out
+}
+
+/// What was counted and not told yet, let go of: reporting stops or starts, or the account goes.
+fn ClientCore::drop_write_stats(self : ClientCore) -> Unit {
+  let _ = take_write_stats([self])
+}
+
+/// The database in hand counts its writes only while the core may tell them, now or once it is known (asked as the
+/// switch moves and as another database is taken).
+fn ClientCore::write_stats_on_db(self : ClientCore) -> Unit {
+  self.db.write_stats = self.client_reports.consent() != Some(false)
+}
+
+/// Drain and merge `"bucket=rows/bytes"` top-6 write attribution strings across unique account databases.
+pub fn merge_db_write_top(dbs : Array[sql::Sql], take : (sql::Sql) -> String) -> String {
+  if dbs.length() == 0 { return "" }
+  if dbs.length() == 1 { return take(dbs[0]) }
+  let parts : Array[String] = []
+  for db in dbs {
+    let s = take(db)
+    if s.length() > 0 { parts.push(s) }
+  }
+  if parts.length() == 0 { return "" }
+  if parts.length() == 1 { return parts[0] }
+  let merged : Map[String, (Int64, Int64)] = Map::new()
+  for part in parts {
+    for entry in part.split(",") {
+      let mut eq = -1
+      for i in 0..<entry.length() {
+        if entry.slice(i, i + 1) == "=" { eq = i }
+      }
+      if eq <= 0 { continue }
+      let key = entry.slice(0, eq)
+      let rhs = entry.slice(eq + 1, entry.length())
+      let slash = rhs.index_of("/")
+      if slash <= 0 { continue }
+      let rows = match base_codec::parse_int64_str(rhs.slice(0, slash)) { Some(v) => v; None => continue }
+      let bytes = match base_codec::parse_int64_str(rhs.slice(slash + 1, rhs.length())) { Some(v) => v; None => continue }
+      let cur = merged.get(key).unwrap_or((0L, 0L))
+      merged.set(key, (cur.0 + rows, cur.1 + bytes))
+    }
+  }
+  if merged.length() == 0 { return "" }
+  let items : Array[(String, Int64, Int64)] = []
+  for key in merged.keys() {
+    let (rows, bytes) = merged.get(key).unwrap_or((0L, 0L))
+    let mut i = items.length()
+    items.push((key, rows, bytes))
+    while i > 0 {
+      let (pk, pr, pb) = items[i - 1]
+      if pb > bytes || (pb == bytes && (pr > rows || (pr == rows && pk < key))) { break }
+      items[i] = items[i - 1]
+      i -= 1
+    }
+    items[i] = (key, rows, bytes)
+  }
+  let out : Array[String] = []
+  for i in 0..<(if items.length() < 6 { items.length() } else { 6 }) {
+    let (key, rows, bytes) = items[i]
+    out.push(key + "=" + rows.to_string() + "/" + bytes.to_string())
+  }
+  out.join(",")
+}

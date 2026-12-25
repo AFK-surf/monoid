@@ -7,10 +7,10 @@ import "base_codec"
 import "host_mesh"
 import "host_upkeep"
 
-fn workspace_station(plane : Option[host_mesh::PlaneInbox],workspace : Option[String],name : String) -> Result[String,String] {
+fn workspace_station(plane : Option[host_mesh::PlaneInbox],workspace : Option[String],name : String,stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[String,String] {
   if name.trim() == "" { return Ok("") }
   let directory = match plane { Some(p) => p; None => return Err("station directory unavailable") }
-  let raw = directory.list(workspace,name)?
+  let raw = directory.list(workspace,name,stop~)?
   let row = match base_codec::json_parse(raw) { Ok(v) => v; Err(e) => return Err(e) }
   match prop(row,"here") { Bool(true) => Ok(""); _ => match optional(field(row,"id")) { Some(id) => Ok(id); None => Err("station not found") } }
 }
@@ -84,7 +84,7 @@ fn measure_working_with(
     // only `<data>/sessions/<connect>/<session>/workspace` is owned by the station.
     if comma_session_room_of(data,ws_path).is_none() { continue }
     // One undeliverable notice must not prevent other chats from being warned.
-    let _ = limits.consider_disk(key,ws_path,now,working,tell)
+    let _ = limits.consider_disk(key,ws_path,now,working,tell,stop)
   }
   Ok(())
 }
@@ -264,7 +264,7 @@ fn handle_workspace_back(
         Ok(Some(r)) => {
           let tid = int_column(r, "thread")
           if tid > 0L {
-            let _ = resume_turn(w, s, engine, db, owner, srow, key, tid, station_drivers::RESUME_AFTER_RESTART)
+            let _ = resume_turn(w, s, engine, db, owner, srow, key, tid, cut_off_words(db, key))
           }
         }
         _ => { kicked_keys.push(key) }

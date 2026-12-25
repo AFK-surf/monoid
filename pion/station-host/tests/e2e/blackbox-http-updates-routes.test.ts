@@ -59,11 +59,18 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const bound = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
 
+  // An ask left before the station was up, its HUP told to nobody.
+  mkdirSync(join(a.data, "run"), { recursive: true });
+  writeFileSync(join(a.data, "run", "channel-ask"), "before\n");
+
   const station = await launch(a.data, installedApp, env);
   const eps = [await bound(), await bound(), await bound(), await bound(), await bound()];
   try {
     const port = await given("mesh listening", () => station.meshPort(), station.err);
     await given("online", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
+    const early = join(a.data, "run", "channel-answer");
+    await given("the ask left before the start answered", () => existsSync(early), station.err);
+    assert.equal(readFileSync(early, "utf8"), "error Unknown channel before\n");
     const at = `127.0.0.1:${port}`;
     const owner = await openAdminConn(eps[0]!, a.id, at, signMemberJwt("w1", eps[0]!.id(), "owner", { sub: "u-o", email: "o@example.com" }));
     const admin = await openAdminConn(eps[1]!, a.id, at, signMemberJwt("w1", eps[1]!.id(), "admin", { sub: "u-a", email: "a@example.com" }));

@@ -349,9 +349,9 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
         |> ignore
       })
     }
-    // 2026 Christmas Recap replay button (mounted once the prefs come)
+    // 2026 Christmas Recap replay button (mounted once the prefs come, never for a newcomer)
     r.show(at_once=true, fn() { sfbase::christmas_recap_feature.get() }, fn(recap) {
-      rail_key_node(recap, tips, at, fn() { sfnoel::recap_open() }, fn() { sf::t("web-main.recap.replay") }, fn() { sfnoel::recap_open_manual() }, fn(k) {
+      rail_key_node(recap, tips, at, fn() { sfnoel::recap_asked() }, fn() { sf::t("web-main.recap.replay") }, fn() { sfnoel::recap_open_manual() }, fn(k) {
         // (never `sparks`: that is 一键整理's, in the sidebar beside it)
         // (it nods as the recap opens, and as it is back here)
         sfpages::santa_hat_node(k.sq, rail_icon_size, .By(k.ink), sfnoel::recap_open) |> ignore

@@ -187,7 +187,7 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
   // (how its opening goes, told once it shows its words or is left before: chat_open_timing; nothing kept where none
   // is told it, as under a Tester)
   let opening : Option[ChatOpening] = match chat_open_timing.v {
-    Some(_) => Some(ChatOpening::{ from: v.cause_at(), mount_at: hostapi::now(), core_at: -1.0, recv_at: -1.0, ws_at: -1.0, open_id: 0, bones: false, told: false })
+    Some(_) => Some(ChatOpening::{ from: v.cause_at(), mount_at: hostapi::now(), core_at: -1.0, recv_at: -1.0, ws_at: -1.0, open_id: 0, bones: false, told: false, press: chat_press_taken(r, v.cause_at()) })
     Option::None => Option::None
   }
   match opening {
@@ -479,6 +479,36 @@ pub struct ChatOpenTiming {
   open_id : Int
   mount_lag_ms : Double
   recv_lag_ms : Double
+  /// The press that opened it (ChatPress), none where no press of a row did.
+  press : Option[ChatPress]
+}
+
+///|
+/// The press of a chat's row that opened it, let go at `at`: how long it was down (-1.0 unknown, a key's), how long
+/// before it was let go its chat began to be read ahead (-1.0 not), and whether that had brought the chat by then.
+pub struct ChatPress {
+  chat : sfbase::ChatRef
+  at : Double
+  press_ms : Double
+  ahead_ms : Double
+  ahead_ready : Bool
+}
+
+///|
+/// `ready` (the chat had come as the press was let go), `partial` (asked, not come yet), `none` (not asked).
+pub fn ChatPress::ahead_state(self : ChatPress) -> String {
+  if self.ahead_ms < 0.0 { "none" } else if self.ahead_ready { "ready" } else { "partial" }
+}
+
+///|
+/// The press that opened the page of `r` entered at `from`, taken once; one that opened nothing, or another, is let go.
+fn chat_press_taken(r : sfbase::ChatRef, from : Double) -> Option[ChatPress] {
+  let press = chat_pressed.v
+  chat_pressed.v = Option::None
+  match press {
+    Some(p) if p.chat.station == r.station && p.chat.session == r.session && from >= p.at && from - p.at < 1000.0 => press
+    _ => Option::None
+  }
 }
 
 ///|
@@ -493,6 +523,7 @@ struct ChatOpening {
   mut open_id : Int
   mut bones : Bool
   mut told : Bool
+  press : Option[ChatPress]
 }
 
 ///|
@@ -536,6 +567,7 @@ fn ChatOpening::tell(self : ChatOpening, at : Double, cancelled : Bool, r : sfba
       open_id: open_id,
       mount_lag_ms: lag(self.from, self.mount_at),
       recv_lag_ms: lag(self.core_at, self.recv_at),
+      press: self.press,
     })
     Option::None => ()
   }

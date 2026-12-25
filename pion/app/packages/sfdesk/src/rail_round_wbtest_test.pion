@@ -156,6 +156,9 @@ fn rr_icons_drawn(comma : Bool) -> Array[String] {
     let name = tree.drawn_name(d.id)
     if name.starts_with("/icon/") { out.push(name) }
   }
+  // (its tree gone: kept, its rail would read these workspaces again in the tests after)
+  ui::set_view_app(fn(_) { })
+  t.draw()
   sf::set_comma_look(false)
   sfbase::app.nav.replace(.Place("chats"))
   sfbase::reset()

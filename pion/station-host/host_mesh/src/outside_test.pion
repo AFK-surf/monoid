@@ -72,6 +72,7 @@ test "outside: a station of another workspace is asked only where the shares say
 test "outside: reach shrink wakes plane, outside_still checks outside_as and put_grants, and read-only session.put is rejected pre-spool" {
   let store = outside_store("/outside-d", true)
   let inbox = PlaneInbox::new()
+  inbox.reach.said.store(1)
   inbox.reach([("st-guest", "w9")])
   debug_assert(inbox.input.try_recv() is Err(_), "growing reach sends no ReachShrunk")
   inbox.reach_put([("st-guest", "w9", "w1", "chat-w", OUT_SECS * 1000L + 60000L)])
@@ -171,6 +172,7 @@ test "outside: no station of another workspace is heard for plugin.*, in any wor
 test "outside: reply-grant-only session.message and session.put survive outside_still and outside_can_spool without hosts entry" {
   let store = outside_store("/outside-reply-grant", true)
   let inbox = PlaneInbox::new()
+  inbox.reach.said.store(1)
   let now_ms = host_shim::wall_ms()
   let now_secs = now_ms / 1000L
   // No hosts/guests in reach, only a live reply grant in put_grants for (st-host, w2 -> w1/s1).
@@ -220,6 +222,7 @@ test "outside: reply-grant-only session.message and session.put survive outside_
 test "outside: reply-grant-only session.message rejects expired grant, rejects wrong session, and cuts only revoked session on shrink" {
   let store = outside_store("/outside-reply-grant-scope", true)
   let inbox = PlaneInbox::new()
+  inbox.reach.said.store(1)
   let now_ms = host_shim::wall_ms()
   let now_secs = now_ms / 1000L
 

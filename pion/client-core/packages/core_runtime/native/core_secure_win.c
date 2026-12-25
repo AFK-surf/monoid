@@ -35,8 +35,54 @@
 #endif
 #pragma clang diagnostic pop
 #include "core_secure.h"
+#include "core_secure_v2_fs.h"
 
 int32_t pion_core_secure_open(const char *dir, int64_t dir_len) { return cs_open(dir, dir_len); }
+int32_t pion_core_secure_v2_mode(void) { return 2; }
+void *pion_core_secure_kek_backend(int64_t *out_len) {
+  if (out_len) *out_len = 0;
+  return NULL;
+}
+int32_t pion_core_secure_kek_get(
+    const char *install_id, int64_t id_len,
+    const char *backend, int64_t backend_len,
+    uint8_t *out, int64_t out_cap, int64_t *out_len) {
+  (void)install_id; (void)id_len; (void)backend; (void)backend_len; (void)out; (void)out_cap;
+  if (out_len) *out_len = 0;
+  return -1;
+}
+int32_t pion_core_secure_kek_set(
+    const char *install_id, int64_t id_len,
+    const char *backend, int64_t backend_len,
+    const uint8_t *bytes, int64_t len) {
+  (void)install_id; (void)id_len; (void)backend; (void)backend_len; (void)bytes; (void)len;
+  return -1;
+}
+void *pion_core_secure_v2_canon(const char *path, int64_t path_len, int64_t *out_len) {
+  return cs_v2_canon_impl(path, path_len, out_len);
+}
+void *pion_core_secure_v2_read(const char *path, int64_t path_len, int64_t *out_status_or_len) {
+  return cs_v2_read_impl(path, path_len, out_status_or_len);
+}
+int32_t pion_core_secure_v2_write(const char *path, int64_t path_len, const uint8_t *bytes, int64_t len) {
+  return cs_v2_write_impl(path, path_len, bytes, len);
+}
+int32_t pion_core_secure_v2_remove(const char *path, int64_t path_len) {
+  return cs_v2_remove_impl(path, path_len);
+}
+int32_t pion_core_secure_v2_dir_nonempty(const char *path, int64_t path_len) {
+  return cs_v2_dir_nonempty_impl(path, path_len);
+}
+int32_t pion_core_secure_v2_same_file(const char *a, int64_t a_len, const char *b, int64_t b_len) {
+  return cs_v2_same_file_impl(a, a_len, b, b_len);
+}
+int32_t pion_core_secure_v2_secure_scan(const char *dir, int64_t dir_len) {
+  return cs_v2_secure_scan_impl(dir, dir_len);
+}
+void *pion_core_secure_check_user(int64_t *out_len) {
+  if (out_len) *out_len = 0;
+  return NULL;
+}
 
 // UTF-8 `s` as UTF-16 (malloc'd), NULL when not one.
 static WCHAR *wide(const char *s) {
@@ -245,7 +291,7 @@ static int secure_delete(const WCHAR *sdir, const char *key, char *why, size_t w
 // `why`; a failed write-back is the call's failure).
 static int secure_read(const place *p, const char *key, int user, uint8_t **out, size_t *len, char *why, size_t wl) {
   int got = secure_get(p->sdir, key, user, out, len, why, wl);
-  if (got != 0 || !p->udir) return got;
+  if (got != 0 || !p->udir || cs_get_legacy_allow() == 0) return got;
   int marked = marked_deleted(p->sdir, key, user, why, wl);
   if (marked != 0) return marked < 0 ? -1 : 0;
   // only no file, or one kept with the other `user`, is none: a file there that is not read or does not open (its key

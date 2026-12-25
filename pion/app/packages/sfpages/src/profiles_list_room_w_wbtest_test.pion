@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "settings"
 import "sf"
@@ -249,7 +250,7 @@ test "profiles_list: non-refill group measures compact column widths tightly and
 ///|
 test "profiles_list: pooled group with long refill countdown and cross-account pool names aligns at 1.0x and 1.3x" {
   let acct_gemini_only : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("ws1/s1/g-only")), ("station", codec::Json::String("ws1/s1")), ("group", codec::Json::String("antigravity")), ("groupTitle", codec::Json::String("Google")), ("usable", codec::Json::True), ("title", codec::Json::String("gemini-only@gmail.com")), ("profile", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("g-only")), ("name", codec::Json::String("gemini-only@gmail.com")), ("runtime", codec::Json::String("antigravity")), ("planText", codec::Json::String("Pro")), ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("subscription"))]))), ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("5 小时 · Gemini")), ("mark", codec::Json::String("Gemini 5H")), ("scope", codec::Json::String("gemini")), ("left", codec::Json::Number(Double::from_bits(0x4053000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("每周 · Gemini")), ("mark", codec::Json::String("Gemini W")), ("scope", codec::Json::String("gemini")), ("left", codec::Json::Number(Double::from_bits(0x4051000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))]))]))])))])))]))
-  let acct_long_refill : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("ws1/s1/g-both")), ("station", codec::Json::String("ws1/s1")), ("group", codec::Json::String("antigravity")), ("groupTitle", codec::Json::String("Google")), ("usable", codec::Json::True), ("title", codec::Json::String("zover.v@gmail.com")), ("profile", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("g-both")), ("name", codec::Json::String("zover.v@gmail.com")), ("runtime", codec::Json::String("antigravity")), ("planText", codec::Json::String("Ultra")), ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("subscription"))]))), ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("5 小时 · Gemini")), ("mark", codec::Json::String("Gemini 5H")), ("scope", codec::Json::String("gemini")), ("left", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("每周 · Gemini")), ("mark", codec::Json::String("Gemini W")), ("scope", codec::Json::String("gemini")), ("left", codec::Json::Number(Double::from_bits(0x4055000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("5 小时 · Claude / GPT")), ("mark", codec::Json::String("Claude / GPT 5H")), ("scope", codec::Json::String("claude")), ("left", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("refillShort", codec::Json::String("14h21m")), ("level", codec::Json::String("red"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("每周 · Claude / GPT")), ("mark", codec::Json::String("Claude / GPT W")), ("scope", codec::Json::String("claude")), ("left", codec::Json::Number(Double::from_bits(0x4048800000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))]))]))])))])))]))
+  let acct_long_refill : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("ws1/s1/g-both")), ("station", codec::Json::String("ws1/s1")), ("group", codec::Json::String("antigravity")), ("groupTitle", codec::Json::String("Google")), ("usable", codec::Json::True), ("title", codec::Json::String("z.lin@example.com")), ("profile", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("g-both")), ("name", codec::Json::String("z.lin@example.com")), ("runtime", codec::Json::String("antigravity")), ("planText", codec::Json::String("Ultra")), ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("subscription"))]))), ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("5 小时 · Gemini")), ("mark", codec::Json::String("Gemini 5H")), ("scope", codec::Json::String("gemini")), ("left", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("每周 · Gemini")), ("mark", codec::Json::String("Gemini W")), ("scope", codec::Json::String("gemini")), ("left", codec::Json::Number(Double::from_bits(0x4055000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("5 小时 · Claude / GPT")), ("mark", codec::Json::String("Claude / GPT 5H")), ("scope", codec::Json::String("claude")), ("left", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("refillShort", codec::Json::String("14h21m")), ("level", codec::Json::String("red"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("每周 · Claude / GPT")), ("mark", codec::Json::String("Claude / GPT W")), ("scope", codec::Json::String("claude")), ("left", codec::Json::Number(Double::from_bits(0x4048800000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok"))]))]))])))])))]))
   let items = [acct_gemini_only, acct_long_refill]
   for scale in [1.0, 1.3] {
     let t = pl_open_tester(items, w=390.0, h=844.0, platform=2, words_scale=scale)
@@ -708,21 +709,14 @@ test "profiles row menu: 打开 opens the account it was opened on after its row
       _ => pushed.push("other")
     }
   }
-  let row_of = fn(id : String, name : String) -> Option[codec::Json] {
-    Some(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(name)), ("group", codec::Json::String("key"))])))
-  }
-  // (a station's row showing A as its menu opens, then taken by B)
-  let pv : signals::Signal[Option[codec::Json]] = signals::signal(row_of("a", "A"))
-  let (named, open, target) = pl_station_menu_of(push, "ws/st", signals::untracked(fn() { pv.get() }))
+  let row_of = fn(id : String, name : String) { ProfileRow::{ ..no_profile_row, station: "ws/st", key: id, id, name, group: "key" } }
+  // (a row showing A as its menu opens, then taken by B)
+  let pv : signals::Signal[ProfileRow] = signals::signal(row_of("a", "A"))
+  let (named, open, target) = pl_menu_of(push, signals::untracked(fn() { pv.get() }))
   pv.set(row_of("b", "B"))
   open()
   if !(named == "A" && target == "a") { panic("menu opened on \{named}/\{target}") }
   if !(pushed == ["ws/st/a"]) { panic("打开 opened " + pushed.join(",")) }
-  // (a workspace row's menu: what it opens is the account of its row as it opened)
-  let open_ws = pl_menu_open_of(push, "ws/st2", "acc-1")
-  open_ws()
-  if !(pushed == ["ws/st/a", "ws/st2/acc-1"]) { panic("打开 opened " + pushed.join(",")) }
-
   // (moves of key k2, opened at the middle of three)
   let keys : signals::Signal[Array[String]] = signals::signal(["k1", "k2", "k3"])
   let can : signals::Signal[Bool] = signals::signal(true)

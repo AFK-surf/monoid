@@ -9,16 +9,8 @@ import { MANAGERS, fail, type Role, type Row } from "./types";
 
 export const GARDEN_SUMMARY_COLUMNS = "origin, tenant_slug, handle, updated_at";
 
-/** The Drive bucket (or the part of it under `prefix`) whose writes were granted with the binding: where stations put chats' files. */
-export type GardenBucket = { id: string; prefix?: string };
-
 /** Decrypted binding delivered to full stations in their presence `state` frame. */
-export type StationGarden = { origin: string; tenant_slug: string; handle: string; token: string; bucket?: GardenBucket };
-
-function gardenBucket(id: unknown, prefix: unknown): { bucket?: GardenBucket } {
-  if (typeof id !== "string" || !id) return {};
-  return { bucket: typeof prefix === "string" && prefix ? { id, prefix } : { id } };
-}
+export type StationGarden = { origin: string; tenant_slug: string; handle: string; token: string };
 
 /** Seals and unseals Garden tokens and device codes under distinct purposes (src/sealed.ts). */
 export type GardenSealer = {
@@ -58,7 +50,7 @@ export class DirectoryGarden {
   /** Hydrates the in-memory decrypted mirror at DO startup inside `blockConcurrencyWhile`. */
   async hydrate(): Promise<void> {
     this.#mirror.clear();
-    const rows = this.#db.rows("SELECT workspace, origin, tenant_slug, handle, token, bucket_id, bucket_prefix FROM workspace_garden");
+    const rows = this.#db.rows("SELECT workspace, origin, tenant_slug, handle, token FROM workspace_garden");
     for (const r of rows) {
       const sealed = r.token as string;
       const token = sealed.startsWith(SEALED) ? await this.#sealer.unsealToken(sealed) : null;
@@ -68,7 +60,6 @@ export class DirectoryGarden {
         tenant_slug: r.tenant_slug as string,
         handle: r.handle as string,
         token,
-        ...gardenBucket(r.bucket_id, r.bucket_prefix),
       });
     }
   }
@@ -189,7 +180,6 @@ export class DirectoryGarden {
       handle: string;
       token_id: string;
       token: string;
-      bucket: GardenBucket | null;
       expected_sealed: string;
     },
   ): Promise<
@@ -210,12 +200,11 @@ export class DirectoryGarden {
       if (!consumed) return null;
       const oldRow = this.#db.one("SELECT origin, token_id, token FROM workspace_garden WHERE workspace = ?", workspace);
       this.#db.run(
-        `INSERT INTO workspace_garden (workspace, origin, tenant_id, tenant_slug, principal_id, handle, token_id, token, updated_at, updated_by, bucket_id, bucket_prefix)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO workspace_garden (workspace, origin, tenant_id, tenant_slug, principal_id, handle, token_id, token, updated_at, updated_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (workspace) DO UPDATE SET origin = excluded.origin, tenant_id = excluded.tenant_id,
          tenant_slug = excluded.tenant_slug, principal_id = excluded.principal_id, handle = excluded.handle,
-         token_id = excluded.token_id, token = excluded.token, updated_at = excluded.updated_at, updated_by = excluded.updated_by,
-         bucket_id = excluded.bucket_id, bucket_prefix = excluded.bucket_prefix`,
+         token_id = excluded.token_id, token = excluded.token, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
         workspace,
         granted.origin,
         granted.tenant_id,
@@ -226,8 +215,6 @@ export class DirectoryGarden {
         sealed,
         updated_at,
         sub,
-        granted.bucket?.id ?? null,
-        granted.bucket?.prefix ?? null,
       );
       return { oldRow: oldRow ?? null };
     });
@@ -237,7 +224,6 @@ export class DirectoryGarden {
       tenant_slug: granted.tenant_slug,
       handle: granted.handle,
       token: granted.token,
-      ...gardenBucket(granted.bucket?.id, granted.bucket?.prefix),
     });
     this.#host.changed(workspace, true, [], null, "full");
     let revoke: { origin: string; token_id: string; token: string } | null = null;

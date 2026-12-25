@@ -108,6 +108,7 @@ fn handle_runtime_auth_boundary(sess : RuntimeSession, ev : sync::AuthBoundaryEv
       sub.last_err = None
       let began = sess.sh.rt.now()
       let mark = turn_mark(sess)
+      mark.sample_opening(sub.opening)
       match evaluate_runtime_topic(sess, sub.id, sub.topic) {
         Some(sev) => {
           if !runtime_current(sess, sub) { continue }
@@ -153,7 +154,7 @@ fn release_opening(sub : RuntimeSub) -> Unit {
   }
 }
 
-fn runtime_chat_opening(sess : RuntimeSession, id : Int64, topic : protocol::Topic, began : Int64) -> Option[ChatOpeningTrace] {
+fn runtime_chat_opening(sess : RuntimeSession, id : Int64, topic : protocol::Topic, began : Int64, ahead : Bool) -> Option[ChatOpeningTrace] {
   if topic.name != "chat" || !sess.core.client_tracing() {
     return None
   }
@@ -175,6 +176,8 @@ fn runtime_chat_opening(sess : RuntimeSession, id : Int64, topic : protocol::Top
   let span = sess.core.client_start_trace("chat.open", began)
   (span.own_fn)("open_id", mesh::SpanValue::Int(id))
   (span.own_fn)("anew", mesh::SpanValue::Flag(anew))
+  // (read ahead of its page, as its row is pressed: one no page took has no `ui.chat_open` of the same `open_id`)
+  if ahead { (span.own_fn)("ahead", mesh::SpanValue::Flag(true)) }
   // (how long it waited on the core thread before it was taken: the app asked it that much before `began`)
   let waited = mb_core_taken_wait_ms()
   (span.own_fn)("queued_ms", mesh::SpanValue::Int(waited))
@@ -205,6 +208,8 @@ fn runtime_chat_opening(sess : RuntimeSession, id : Int64, topic : protocol::Top
     sql_us: 0L,
     cache_miss: 0L,
     cache_known: true,
+    offcpu: [0L, 0L, 0L, 0L, 0L, 0L],
+    last_inblock: 0L,
     core: sess.core,
     spent_from: sess.core.spent_now(),
     sql_from: sess.core.spent_sql_now(),
@@ -258,8 +263,11 @@ fn runtime_subscribe(
   release_sub_id(sess, id)
   let began = sess.sh.rt.now()
   let mark = turn_mark(sess)
-  let opening = runtime_chat_opening(sess, id, topic, began)
-  sess.core.note_fresh_chat_subscribe(topic)
+  let ahead = topic.name == "chat" && slot_dev(sess).slots.ahead.contains(id)
+  let opening = runtime_chat_opening(sess, id, topic, began, ahead)
+  mark.sample_opening(opening)
+  // (read ahead, what follows a page shown waits for it: `runtime_chat_shown`)
+  if ahead { sess.core.chat_ahead_began(id) } else { sess.core.note_fresh_chat_subscribe(topic) }
   match evaluate_runtime_topic(sess, id, topic, shown=true, opening=opening) {
     Some(ev) => {
       let val_opt : Option[base_codec::Json] = match ev {
@@ -306,9 +314,8 @@ fn runtime_subscribe(
       // (what the stations' streams and ways are asked for follows what is shown: `stations` reads their machines)
       sess.core.host_topics_moved(topic)
       // (a station shown now is active at once: its mesh's idle steer woken, `topics.ts` `start`)
-      sess.core.station_topic_shown(topic)
-      // (a chat opened by its session with no thread here, an archived one's: its detail read, `views.ts` `#sources`)
-      if topic.name == "chat" { sess.core.transcript_topic_shown(topic) }
+      // (and a chat opened by its session with no thread here, an archived one's: its detail read, `views.ts` `#sources`)
+      if !ahead { sess.core.chat_topic_shown(topic) }
       if err_opt.is_some() {
         sess.core.router.kept.forget(topic)
         sess.core.router.clear_active_kept_tokens(topic)
@@ -346,6 +353,18 @@ fn runtime_subscribe(
     None => ()
   }
   false
+}
+
+/// The page of subscription `id`, read ahead of it (`"ahead": true`), shows: what `runtime_subscribe` does for a page
+/// done now, its value made again as the chat opens and sent only where it differs.
+fn runtime_chat_shown(sess : RuntimeSession, id : Int64) -> Unit {
+  guard sess.runtime_subs.get(id) is Some(sub) && sess.core.chat_ahead_ended(id) else { return }
+  sess.core.note_fresh_chat_subscribe(sub.topic)
+  let only : Map[Int64, Bool] = Map::new()
+  only.set(id, true)
+  let _ = emit_topic_refresh_sliced(sess, "chat", only_sub_ids=Some(only), skip_core_deltas=true)
+  sess.core.chat_topic_shown(sub.topic)
+  let _ = drain_and_emit(sess)
 }
 
 /// Let go of what subscription `id` held, the runtime's or the router's, saying nothing: as `runtime_unsubscribe`

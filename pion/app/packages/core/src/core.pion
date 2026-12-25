@@ -230,6 +230,12 @@ pub fn sub_id(topic : String, params? : collections::OrderedMap[String, codec::J
 }
 
 ///|
+/// Read a topic ahead of its page (see Client::reading_ahead).
+pub fn reading_ahead(read : () -> Unit) -> Unit {
+  client.reading_ahead(read)
+}
+
+///|
 /// Refresh an existing topic without interrupting its readers.
 pub fn refresh_topic(topic : String, params? : collections::OrderedMap[String, codec::Json]) -> Unit {
   let params = match params { Some(v) => v, None => collections::ordered_map_new() }
@@ -612,10 +618,13 @@ fn bus_billed(t0 : Double) -> Unit {
 /// outliers > 60 s while preserving legitimate multi-minute cumulative totals).
 fn parse_wire_json(text : String, topic : String = "") -> Option[codec::Json] {
   let t0 = decode_now_ms()
-  let res = codec::parse_json(text)
+  let res = match view_wire(text) {
+    Some(m) => Some(m)
+    Option::None => match codec::parse_json(text) { Ok(m) => Some(m), Err(_) => Option::None }
+  }
   let fg = decode_in_front()
   if fg {
-    parsed_count(text, t0, match res { Ok(m) => Some(m), Err(_) => Option::None }, topic=topic)
+    parsed_count(text, t0, res, topic=topic)
   }
   if t0 >= 0.0 {
     let dt = decode_now_ms() - t0
@@ -626,10 +635,7 @@ fn parse_wire_json(text : String, topic : String = "") -> Option[codec::Json] {
       }
     }
   }
-  match res {
-    Ok(x) => Some(x)
-    Err(_) => Option::None
-  }
+  res
 }
 
 ///|

@@ -3,6 +3,7 @@ import "host_connects"
 import "host_runtime"
 import "sql_db"
 import "station_store"
+import "station_sys"
 import "station_tools"
 
 test "CMFT R2 P1-1: mcp_only hides host_chat_tools in list, indirect station_tool lookup, and call while keeping chat_state" {
@@ -332,7 +333,8 @@ test "CMFT R4 wakeup: settling turn with retry_at_mono == 0 arms bounded actor d
   debug_assert(cmft_turns_delay_on(state, 5000L) == 1200L, "backoff retry_at_mono still governs exact retry delay")
 }
 
-test "CMFT R5 P1-1: compact_chat and retry_failed reject settling CMFT session before writing turns or starting runner" {
+test "CMFT R5 P1-1: compact_chat and retry_failed reject settling CMFT session before writing turns or starting runner" (w : World) {
+  station_sys::set_world(w)
   let key = "channel:c:cm:t_r5_gate"
   let db = cmft_test_usage_db(key)
   debug_assert(cmft_ensure_tables(db).is_ok(), "cmft schema")
@@ -376,7 +378,8 @@ test "CMFT R5 P1-1: compact_chat and retry_failed reject settling CMFT session b
   db.close()
 }
 
-test "CMFT R6: single-read deliver_pending prepare fails closed on cloud_channel_sessions/usage_totals error without failed_input and recovers cleanly" {
+test "CMFT R6: single-read deliver_pending prepare fails closed on cloud_channel_sessions/usage_totals error without failed_input and recovers cleanly" (w : World) {
+  station_sys::set_world(w)
   let key = "channel:c:cm:t_r6_prep"
   let db = cmft_test_usage_db(key)
   debug_assert(cmft_ensure_tables(db).is_ok(), "cmft schema")

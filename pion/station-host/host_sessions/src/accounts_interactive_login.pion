@@ -192,13 +192,10 @@ fn cursor_urls(_w : World) -> CursorUrls {
 }
 
 fn cursor_key_name(w : World, data : String) -> String {
-  match disk_json(w, data + "/mesh/cloud.json") {
-    Ok(c) => {
-      let name = field(c, "name").trim()
-      if name != "" { "still.fail · " + name } else { "still.fail" }
-    }
-    Err(_) => "still.fail"
-  }
+  let cloud = disk_json(w, data + "/mesh/cloud.json").unwrap_or(base_codec::json_null())
+  let product = station_ops::product_of(field(cloud, "origin")).name
+  let name = field(cloud, "name").trim()
+  if name != "" { product + " · " + name } else { product }
 }
 
 fn device_grant_from_core(g : pion_auth_core::DeviceGrant) -> DeviceGrant {

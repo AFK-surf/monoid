@@ -43,6 +43,9 @@ pub fn StationEvents::apply_marks_to_db(
   let sliced_whole = defer_slice.is_some() && ready is Some(snapshot) && shared_listing_rows(base_codec::json_arr(snapshot.rows)).is_some()
   let sliced_delta = defer_slice.is_some() && ready.is_none() && staged.is_none() &&
   ready_delta.is_some() && shared_delta_needs_slice(ready_delta_raw, ready_delta.unwrap_or([]).length(), self.woke.staged_delta_gone.length())
+  // (the viewer's aliases as this station said them last, a run before included: which of its archived chats are theirs is
+  // its word for those, and another station's aliases say nothing of it)
+  let aliases_were = if base_codec::json_get(payload, "selves") is Some(base_codec::Json::Arr(_)) { self.read_shared_meta_selves(self.viewer_email) } else { None }
   let relist = [false]
   let incoming_selves : Array[String] = []
   for value in shared_items(payload, "selves") {
@@ -293,7 +296,7 @@ pub fn StationEvents::apply_marks_to_db(
         was_hidden_known == viewer.hidden_known && was_muted_known == viewer.muted_known {
           Some(self.listing_skip(viewer, targets))
         } else { None }
-        match self.write_chat_listing_in_burst(b, rows, staged_ids, staged_first, viewer=Some(viewer), skip_unchanged=skip) {
+        match self.write_chat_listing_in_burst(b, rows, staged_ids, staged_first, viewer=Some(viewer), skip_unchanged=skip, heard=Some(self.uncovered_shared_events(shared_wm))) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
@@ -387,6 +390,10 @@ pub fn StationEvents::apply_marks_to_db(
       for id in staged_ids { push_unique_str(affected, seen, id) }
       let cb = self.on_marks_applied
       cb(payload, is_whole, affected, scoped_sessions, scoped_threads)
+      match (aliases_were, self.woke.archive_outbox) {
+        (Some(were), Some(outbox)) if !str_arrays_equal_cc(were, selves) => { let tell = outbox.on_archive_changed; tell(self.station) }
+        _ => ()
+      }
       self.publish_changed_rows(affected, staged_first[0], listed_now=staged_first[0])
       if is_whole && !refetch {
         self.read_committed(OverlayDomain::Marks, marks_epoch)
@@ -466,7 +473,7 @@ fn StationEvents::patch_chats_for_thread_mention_in_burst(
             ]) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
               sql::SqlResult::Ok(n) => {
-                self.note_untracked_chat_row(1L, cid, session=j_str(cj, "session"), thread=cm_opt_int(cj, "thread"), named_dropped=n > 0)
+                self.note_untracked_chat_row(1L, cid, arch~, session=j_str(cj, "session"), thread=cm_opt_int(cj, "thread"), named_dropped=n > 0)
                 if (tell_observer || self.rows_told_at.contains(cid)) && arch == 0 {
                   let before_held = match unread { Some(u) => j_set_field(cj, "unread", base_codec::json_bool(u == 1L)); None => cj }
                   let after_held = match unread { Some(u) => j_set_field(updated, "unread", base_codec::json_bool(u == 1L)); None => updated }

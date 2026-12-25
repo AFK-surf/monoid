@@ -42,7 +42,7 @@ test "R13 P1-1/P1-2/P2-1: disk runners truth, hold_for_move/Moved detach, cancel
     rooms: RoomUses::new(), inbox_changed: false, assets: "",
     notices: InboxNotices::new(), status_procs: None, failed_input: Map::new(), quota_generation: Map::new(), warm: Map::new(), left: Map::new(),
     warm_count: 0, warm_grace: 0L, accounts: Map::new(), events: ev_box,
-    active: Map::new(), box: req_box, data: dir, port: 0, nudging: Map::new(), asked_to_name: Map::new(), stopping: Map::new(),clearing: Map::new(),switching: Map::new(),waited: Map::new(), suspending: Map::new(), progress_reminded: Map::new(), active_progress: Map::new(), interrupted: Map::new(), read_back: Map::new(), afresh_pending: Map::new(), long_chat_pending: Map::new(), hooks: None, waiting: Map::new(), archived: [], borrow: Borrowing::new(None),
+    active: Map::new(), box: req_box, data: dir, data_slot: data_slot_of(dir), port: 0, nudging: Map::new(), asked_to_name: Map::new(), stopping: Map::new(),clearing: Map::new(),switching: Map::new(),waited: Map::new(), suspending: Map::new(), progress_reminded: Map::new(), active_progress: Map::new(), interrupted: Map::new(), read_back: Map::new(), afresh_pending: Map::new(), long_chat_pending: Map::new(), hooks: None, waiting: Map::new(), archived: [], borrow: Borrowing::new(None),
     comma_bridge: host_connects::CommaBridge::new(), group_bridge: host_connects::GroupBridge::new(), owner_active: OwnerActivity::new(), tar_waiters: Map::new(),
     tar_lock_waiters: Map::new(), next_tar_id: usage_shell_id + 1L, stop: host_runtime::CancelToken::new(), copies: None, once: host_mesh::OnceBook::new(), names: Map::new()
   }
@@ -328,7 +328,7 @@ test "P0-4: open_local persists speed/fast/context/tui/session_creators and writ
   debug_assert(int_column(row2, "fast") == 1L && int_column(row2, "tui") == 1L, "claude fast and tui persisted")
   let saved_preset2 = match station_sys::read_file_strict(text_column(row2, "workspace") + "/.stillfail-preset.json") { Ok(b) => b.to_string(); Err(_) => "" }
   debug_assert(saved_preset2.contains("Architect") && saved_preset2.contains("design carefully"), "named preset written to .stillfail-preset.json")
-  debug_assert(saved_preset2.contains("\"elsewhere\":\"Tokyo Box\""), "foreign-station dir mapped to elsewhere: " + saved_preset2)
+  debug_assert(saved_preset2.contains("\"elsewhere\": \"Tokyo Box\""), "foreign-station dir mapped to elsewhere: " + saved_preset2)
   debug_assert(!saved_preset2.contains("\"owner\"") && !saved_preset2.contains("\"rev\"") && !saved_preset2.contains("\"home\""), "internal preset fields stripped: " + saved_preset2)
 
   // 3. Coded refusals: invalid speed, speed on non-FAST runtime, ultrafast on claude, bad context, context on unsupported runtime, presetRefusal (model & station), unknown preset.

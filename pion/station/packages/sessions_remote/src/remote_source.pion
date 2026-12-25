@@ -1803,7 +1803,9 @@ fn RemoteCtx::tool_start_k(
                 _ => ()
               }
               let path = self.outgoing_path(workspace, session, station, key)
-              let after_persist = fn() -> Unit {
+              // `again`: the key had a start refused or given up on, and the other station may answer this one with that task,
+              // long over: asked for at once, as it tells of an end only as it comes.
+              let after_persist = fn(again : Bool) -> Unit {
                 let base = self.rbasename(path)
                 let push_ref = if base.length() >= 5 { base.slice(0, base.length() - 5) } else { base }
                 let start_req = with_field(req_obj, "push", sessions_core::jstr(push_ref))
@@ -1812,7 +1814,7 @@ fn RemoteCtx::tool_start_k(
                     effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                     effect::Exit::Succeeded(answer) => {
                       match sessions_core::field_of(answer, "push") {
-                        base_codec::Json::Bool(true) => ()
+                        base_codec::Json::Bool(true) => if again { self.check(path) }
                         _ => {
                           self.spawn_work(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
                             self.unfollowed_k(path, fn(uex : effect::Exit[Unit]) -> Unit {
@@ -1871,17 +1873,11 @@ fn RemoteCtx::tool_start_k(
                       effect::Exit::Succeeded(v) => v
                       _ => base_codec::json_null()
                     }
-                    let should_write = match was {
-                      base_codec::Json::Null => true
-                      _ => {
-                        match sessions_core::field_of(was, "refused") {
-                          base_codec::Json::Bool(true) => true
-                          _ => false
-                        }
-                      }
-                    }
-                    if !should_write {
-                      after_persist()
+                    // (`lost`: given up on before its end was known, by `settle_k`)
+                    let again = sessions_core::field_of(was, "refused") is base_codec::Json::Bool(true) ||
+                    sessions_core::field_of(was, "lost") is base_codec::Json::Bool(true)
+                    if !again && !(was is base_codec::Json::Null) {
+                      after_persist(false)
                       return
                     }
                     self.remote_now_k(fn(nex : effect::Exit[Double]) -> Unit {
@@ -1905,7 +1901,7 @@ fn RemoteCtx::tool_start_k(
                           }
                         }
                         self.write_json_k(path, base_codec::json_obj(fields), fn(wex : effect::Exit[Unit]) -> Unit {
-                          bind_k(wex, k, fn(_) { after_persist() })
+                          bind_k(wex, k, fn(_) { after_persist(again) })
                         })
                       })
                     })

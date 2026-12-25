@@ -263,6 +263,7 @@ fn Plane::bind_anew(self : Plane, secs : Int64) -> Unit {
   self.ways_sync.relay.binding = self.ways_sync.relay.token
   self.ways_sync.relay.giving = ""
   self.ways_sync.peer_relays.reset()
+  self.leaf_reset_endpoint()
   self.pool_detach_all()
 }
 

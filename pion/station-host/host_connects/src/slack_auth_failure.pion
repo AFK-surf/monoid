@@ -1,5 +1,6 @@
 import "base_codec"
 import "connects_proto"
+import "host_runtime"
 
 // Slack `auth.test` failure classification, retry loop, and `overview_dirty` notification helper.
 // Kept in a small dedicated file so `live_connects.pion` stays concise and fatal auth
@@ -50,11 +51,11 @@ fn slack_auth_test_failure_event(body : String) -> (SocketEvent, Bool) {
 fn slack_apply_auth_failure(
   apply : (SocketEvent) -> Bool,
   body : String,
-  on_change : Channel[Bool],
+  on_change : host_runtime::BoundedChan[Bool],
 ) -> Bool {
   let (ev, fatal) = slack_auth_test_failure_event(body)
   let _ = apply(ev)
-  let _ = on_change.send(true)
+  let _ = on_change.try_send(true)
   fatal
 }
 
@@ -64,7 +65,7 @@ fn slack_auth_test_loop(
   bot_token : String,
   initial_backoff : Int64,
   stop : host_runtime::CancelToken,
-  on_change : Channel[Bool],
+  on_change : host_runtime::BoundedChan[Bool],
   apply : (SocketEvent) -> Bool,
   http_post : (String, Array[(String, String)], String, Int) -> Result[(Int, String, String), String],
   now_ms : () -> Int64,

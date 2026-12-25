@@ -763,6 +763,11 @@ fn ops_chat_request(op : String, params : base_codec::Json) -> OpResult {
     let body = base_codec::json_obj([("n", base_codec::json_int64(seq))])
     return make_station_op(params, "POST", "/threads/" + th.to_string() + "/report", Some(body), OpEffect::None)
   }
+  if op == "chat.suggest" {
+    // (what the person may say next in a chat; a station with no such route: 404)
+    let th = match p_u64(params, "thread") { Ok(v) => v; Err(e) => return OpResult::Invalid(e) }
+    return make_station_op(params, "POST", "/threads/" + th.to_string() + "/suggest", None, OpEffect::None)
+  }
   if op == "chats.archived" {
     // (read a page at a time and answered as one list: `cc_archived_pages.pion`)
     return make_station_op(params, "GET", ARCHIVED_FIRST_PAGE, None, OpEffect::None)
@@ -847,6 +852,9 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
   }
   if op == "network.setCongestion" {
     return make_station_op(params, "PUT", "/network/settings", Some(p_pick(params, ["congestion"])), OpEffect::Overview)
+  }
+  if op == "network.setDht" {
+    return make_station_op(params, "PUT", "/network/settings", Some(p_pick(params, ["dht"])), OpEffect::Overview)
   }
   if op == "copies.compact" {
     return make_station_op(params, "POST", "/copies/compact", Some(base_codec::json_obj([])), OpEffect::None)

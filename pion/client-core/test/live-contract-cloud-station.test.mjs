@@ -139,6 +139,7 @@ const SAID = [
   ]],
   ["pion/station-host/host_sessions/src/scheduling_door.pion", read("pion/station-host/host_sessions/src/scheduling_door.pion"), [
     '("GET","/scheduling/policy") => self.sched_policy_route(w,owner,ask,a)',
+    '("PUT","/scheduling/policy") =>',
     '("POST","/scheduling/explain") | ("POST","/scheduling/simulate") =>',
     '[("ok",base_codec::json_bool(ok)),("lines",base_codec::json_arr(lines)),("decision",prop(out,"decision")),("trace",prop(out,"trace"))]',
   ]],
@@ -158,6 +159,7 @@ const SAID = [
   ["station/src/api/routes/sessions.ts", sessionRoutes, ['if (action === "peek") return peek(', 'if (action === "open") return openFile(', '"stillfail-path"']],
   ["station/src/api/routes/sessions.ts", sessionRoutes, [
     String.raw`method: "POST", pattern: /^\/changed\/threads$/, handle: (r) => changed(read, r, "threads", threadsOf(r), "id")`,
+    String.raw`method: "POST", pattern: /^\/changed\/sessions$/, handle: (r) => changed(read, r, "sessions", sessionsOf(r), "key")`,
     // (`?archived=0`: the live chats' threads alone, what the core lists first)
     '...(param(r, "archived") === "0" ? { archived: false } : {}),',
   ]],
@@ -1009,6 +1011,11 @@ class Loopback {
     if (method === "GET" && p === "/scheduling/policy") {
       return this.#json(res, 200, { ok: true, epoch: 2, policyHash: "a".repeat(64), policy: { version: 1, mode: "shadow", pools: [], rules: [] }, shadowStats: { evaluated: 0, diverged: 0, lastDivergences: [] } }, headers);
     }
+    if (method === "PUT" && p === "/scheduling/policy") {
+      const { policy, expectedEpoch, expectedHash } = this.#readJson(req, raw);
+      if (expectedEpoch !== 2 || expectedHash !== "a".repeat(64)) return this.#refuse(res, `PUT ${p}: stale`, 409, "stale");
+      return this.#json(res, 200, { ok: true, epoch: 3, policyHash: "b".repeat(64), policy }, headers);
+    }
     if (method === "POST" && p === "/scheduling/explain") {
       // (asked as a read: never a sleeping station woken for it, never kept as a write)
       if (req.headers[STATION.readsHeader] !== "1" || req.headers["stillfail-wake"] !== undefined) {
@@ -1084,20 +1091,21 @@ class Loopback {
       }
     }
     if (this.history && method === "GET" && p === "/threads") return this.#json(res, 200, this.history.threads, headers);
-    if (this.history && method === "POST" && p === "/changed/threads") {
+    if (this.history && method === "POST" && (p === "/changed/threads" || p === "/changed/sessions")) {
+      const list = p === "/changed/threads" ? "threads" : "sessions";
       const read = async (_request, _op, { held, id }) => {
-        const order = this.history.threads.map(row => row[id]);
-        const rows = this.history.threads.filter(row => held[row[id]] !== rowDigest(row));
+        const order = this.history[list].map(row => row[id]);
+        const rows = this.history[list].filter(row => held[row[id]] !== rowDigest(row));
         return stationJson(200, JSON.stringify({ order, rows }));
       };
       const request = { method, path: p, headers: req.headers, body: Buffer.from(raw), query: [], lang: "en" };
-      changed(read, request, "threads", {}, "id").then(answer => {
+      changed(read, request, list, {}, list === "threads" ? "id" : "key").then(answer => {
         res.writeHead(answer.status, { ...headers, ...answer.headers });
         res.end(answer.body);
       }, err => res.destroy(err));
       return;
     }
-    if (this.history && method === "GET" && p === "/sessions") return this.#json(res, 200, [], headers);
+    if (this.history && method === "GET" && p === "/sessions") return this.#json(res, 200, this.history.sessions, headers);
     if (this.history && method === "POST" && p === "/batch") {
       const { gets } = JSON.parse(raw);
       const reply = this.history.answer(gets, req.headers);
@@ -1150,6 +1158,8 @@ class Loopback {
     if (method === "GET" && p === "/threads/1/entries" && this.threadPage) {
       return this.#json(res, 200, this.threadPage, headers);
     }
+    // what may be said next (pion/station-host member_suggest.pion)
+    if (method === "POST" && p === "/threads/1/suggest") return this.#json(res, 200, { items: ["Go ahead"] }, headers);
     if (method === "POST" && p === "/threads/1/messages") {
       let body;
       try {
@@ -1505,7 +1515,13 @@ test("live contract: device reporting opt-out wins over a populated account pref
     onAbort(t, core, cloud, state);
     await core.waitFor((m) => m.id === 0 && m.auth);
     await core.call(2, "client.error", { source: "test", message: "before opt-in" });
+    // (the app's word alone, made of prefs it was shown before: the device keeps off)
     await core.call(3, "client.reports", { on: true });
+    await core.call(5, "client.error", { source: "test", message: "the app alone" });
+    // (the person's switch, as the app presses it)
+    const pressed = await core.call(6, "prefs.set", { reports: null });
+    assert.ok(pressed.ok !== undefined, JSON.stringify(pressed));
+    await core.call(7, "client.reports", { on: true });
     await core.call(4, "client.wake", { away: 1 });
     const spans = (e) => JSON.parse(e.raw).resourceSpans.flatMap((r) => r.scopeSpans.flatMap((s) => s.spans));
     const report = await cloud.heard((e) => e.path === "/v1/telemetry/traces" && spans(e).some((s) => s.name === "client.wake"));
@@ -1518,6 +1534,52 @@ test("live contract: device reporting opt-out wins over a populated account pref
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+// The device's record there and not readable at the start (a directory in its place), readable again later.
+for (const off of [true, false]) {
+  test(`live contract: reports wait for the device's record, ${off ? "off drops" : "none sends"} what was held`, { timeout: 60_000 }, async (t) => {
+    const cloud = await new Loopback().listen();
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-trace-unread-"));
+    signedIn(dataDir, cloud);
+    const record = path.join(dataDir, "device%2Fprefs");
+    fs.mkdirSync(record);
+    const core = new Core(dataDir, cloud.origin, { STILLFAIL_E2E_TRACE_EXPORT_MS: "50" });
+    const state = { step: "device record unread" };
+    onAbort(t, core, cloud, state);
+    const traces = () => cloud.seen.filter((e) => e.path === "/v1/telemetry/traces");
+    const names = (e) => JSON.parse(e.raw).resourceSpans.flatMap((r) => r.scopeSpans.flatMap((s) => s.spans)).map((s) => s.name);
+    try {
+      await core.waitFor((m) => m.id === 0 && m.auth);
+      await core.call(1, "client.reports", { on: true });
+      await core.call(2, "client.error", { source: "test", message: "while unread" });
+      const refused = await core.call(3, "prefs.set", { appearance: "dark" });
+      assert.equal(refused.error?.code, "storage_error", JSON.stringify(refused));
+      await cloud.heard((e) => e.upgrade && e.path === "/v1/events");
+      assert.equal(traces().length, 0, "nothing sent while unread");
+      state.step = "device record read";
+      fs.rmdirSync(record);
+      keepStorage(dataDir, "device/prefs", { device: off ? { reports: "off" } : {} });
+      const saved = await core.call(9, "prefs.set", { appearance: "dark" });
+      assert.ok(saved.ok !== undefined, JSON.stringify(saved));
+      if (off) {
+        // (said of the prefs shown before the late ones)
+        await core.call(4, "client.reports", { on: true });
+        await core.call(5, "client.error", { source: "test", message: "after off" });
+        const pressed = await core.call(6, "prefs.set", { reports: null });
+        assert.ok(pressed.ok !== undefined, JSON.stringify(pressed));
+        await core.call(7, "client.reports", { on: true });
+        await core.call(8, "client.wake", { away: 1 });
+      }
+      await cloud.heard((e) => e.path === "/v1/telemetry/traces" && names(e).includes(off ? "client.wake" : "client.error"));
+      if (off) assert.ok(!traces().flatMap(names).some((n) => n === "client.error" || n === "core.start"), "what was held is gone");
+    } finally {
+      state.ended = true;
+      await core.stop();
+      await cloud.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+}
 
 test("live contract: telemetry splits UTF-8 request bodies before the Cloud limit", { timeout: 60_000 }, async (t) => {
   const cloud = await new Loopback().listen();
@@ -1655,6 +1717,8 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     const compact = await core.call(11, "copies.compact", { station: STATION_ID });
     assert.deepEqual(compact.ok, { accepted: true }, JSON.stringify(compact));
     await station.heard((e) => e.method === "POST" && e.path === "/copies/compact");
+    const next = await core.call(12, "chat.suggest", { station: STATION_ID, thread: 1 });
+    assert.deepEqual(next.ok, { items: ["Go ahead"] }, JSON.stringify(next));
     // a message to the chat the station listed (once the core holds its list: `chats` subscription), posted once, as
     // the station takes it
     core.send({ id: 10, subscribe: { topic: "chats", scope: "" } });
@@ -1751,6 +1815,11 @@ test("live contract: the workspace's scheduling policy read and what it would de
     const scheduling = { labels: { pool: "edge-a" }, hasScreen: false, taskCpuSlots: 0 };
     const write = await core.call(6, "scheduling.setStation", { station: ok.station, scheduling });
     assert.deepEqual(write.ok, { supported: true, station: ok.station, scheduling });
+    // the policy written back turned off, against the epoch and hash it was read at
+    const off = { version: 1, mode: "off", pools: [], rules: [] };
+    const kept = await core.call(8, "scheduling.setPolicy", { station: ok.station, policy: off, expectedEpoch: 2, expectedHash: "a".repeat(64) });
+    assert.equal(kept.ok?.epoch, 3);
+    assert.deepEqual(kept.ok?.policy, off);
     // what moving one chat takes, asked as its list of stations opens
     core.send({ id: 7, subscribe: { topic: "stationMove", station: ok.station, targetsOnly: true, item: "s-1" } });
     const size = await station.heard((e) => e.method === "GET" && e.path === "/move/size");
@@ -1758,7 +1827,7 @@ test("live contract: the workspace's scheduling policy read and what it would de
     await core.waitFor(() => viewOf(core, 7)?.size?.light === "2.0 KB", "what moving the chat takes");
     assert.deepEqual(viewOf(core, 7).size, { light: "2.0 KB", full: "3.0 GB", measuring: false });
     const asks = station.seen.filter((e) => e.path.startsWith("/scheduling/"));
-    assert.deepEqual(asks.map((e) => `${e.method} ${e.path}`), ["GET /scheduling/policy", "POST /scheduling/explain", "GET /scheduling/station", "PUT /scheduling/station"]);
+    assert.deepEqual(asks.map((e) => `${e.method} ${e.path}`), ["GET /scheduling/policy", "POST /scheduling/explain", "GET /scheduling/station", "PUT /scheduling/station", "PUT /scheduling/policy"]);
     // (what it would decide is asked as a read: a read-only member may ask it, and a sleeping station is never woken)
     assert.equal(asks[1].headers[STATION.readsHeader], "1");
     assert.equal(asks[1].headers["stillfail-wake"], undefined);
@@ -2221,7 +2290,7 @@ function readAccountDb(dir, read) {
   try { return read(db); } finally { db.close(); }
 }
 
-test("live contract: POST /changed/threads sends the held digests and applies only the changed rows after missed events", { timeout: 20_000 }, async t => {
+test("live contract: POST /changed/threads and /changed/sessions send the held digests and apply only the changed rows after missed events", { timeout: 20_000 }, async t => {
   const station = await new Loopback().listen();
   station.cloudDown = true;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-threads-"));
@@ -2239,10 +2308,14 @@ test("live contract: POST /changed/threads sends the held digests and applies on
       db.close();
     }
     const first = [1, 2, 3].map(id => ({ id, title: `讨论 ${id}`, last: 1, sortAt: 1700000000000 + id }));
+    const agents = ["a", "b", "c"].map((key, i) => ({ key, title: `会话 ${key}`, runtime: "claude", lastActiveAt: 1700000000000 + i }));
     station.history = {
       threads: first,
+      sessions: agents,
       answer(gets) {
         const answers = gets.map(get => {
+          const key = /^\/sessions\/([a-d])\?turns=0&jobs=now$/.exec(get)?.[1];
+          if (key) return { status: 200, body: { key, turns: [], threads: [] } };
           const thread = Number(/^\/threads\/(\d+)\/entries/.exec(get)?.[1]);
           assert.ok(thread > 0, get);
           return { status: 200, body: { last: 1, entries: [{ thread, n: 1, kind: "message", text: "Hello" }] } };
@@ -2262,7 +2335,11 @@ test("live contract: POST /changed/threads sends the held digests and applies on
     assert.equal(`${initial.method} ${initial.path}`, "GET /threads");
     assert.equal(initial.url.search, "?archived=0&page=", "the live chats' threads first, a page at a time");
     await station.heard(e => e.path === "/batch");
-    state.step = "read changed threads after a gap";
+    const ofSessions = e => e.path === "/sessions" || e.path === "/changed/sessions";
+    const firstSessions = await station.heard(ofSessions);
+    assert.equal(`${firstSessions.method} ${firstSessions.path}`, "GET /sessions");
+    state.step = "read changed threads and sessions after a gap";
+    station.history.sessions = [{ key: "d", title: "New", runtime: "claude" }, { ...agents[1], title: "Updated" }, agents[0]];
     station.history.threads = [{ id: 4, title: "New", last: 1 }, { ...first[1], title: "Updated" }, first[0]];
     station.pushSse("missed", {});
     const ask = await station.heard(e => list(e) && e !== initial);
@@ -2272,12 +2349,22 @@ test("live contract: POST /changed/threads sends the held digests and applies on
     assert.equal(ask.headers["content-type"], "application/json");
     assert.equal(ask.headers["idempotency-key"], undefined);
     assert.deepEqual(JSON.parse(ask.raw), { held: Object.fromEntries(first.map(row => [row.id, rowDigest(row)])) });
+    const askSessions = await station.heard(e => ofSessions(e) && e !== firstSessions);
+    assert.equal(`${askSessions.method} ${askSessions.path}${askSessions.url.search}`, "POST /changed/sessions");
+    assert.equal(askSessions.headers[STATION.readsHeader], "1");
+    assert.equal(askSessions.headers["content-type"], "application/json");
+    assert.equal(askSessions.headers["idempotency-key"], undefined);
+    assert.deepEqual(JSON.parse(askSessions.raw), { held: Object.fromEntries(agents.map(row => [row.key, rowDigest(row)])) });
     // Only the committed delta can start a history read for thread 4.
     state.step = "the new thread is listed";
     await station.heard(e => e.path === "/batch" && JSON.parse(e.raw).gets.some(g => g.startsWith("/threads/4/entries")));
     core.proc.stdin.end();
     await core.exited;
     assert.deepEqual(station.seen.filter(list), [initial, ask]);
+    assert.deepEqual(station.seen.filter(ofSessions), [firstSessions, askSessions]);
+    assert.deepEqual(readAccountDb(dir, db => db.prepare("SELECT key, listed, summary FROM session WHERE station=? ORDER BY listed DESC, ord, key")
+      .all(ok.station).map(row => [row.key, row.listed, JSON.parse(row.summary).title])),
+      [["d", 1, "New"], ["b", 1, "Updated"], ["a", 1, "会话 a"], ["c", 0, "会话 c"]]);
     assert.deepEqual(readAccountDb(dir, db => db.prepare("SELECT id, listed, json FROM thread WHERE station=? ORDER BY id")
       .all(ok.station).map(row => [row.id, row.listed, JSON.parse(row.json).title])),
       [[1, 1, "讨论 1"], [2, 1, "Updated"], [3, 0, "讨论 3"], [4, 1, "New"]]);

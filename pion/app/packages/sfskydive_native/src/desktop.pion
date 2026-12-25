@@ -20,6 +20,15 @@ extern "C" fn pion_skydive_spawn_worker() -> Int
 extern "C" fn pion_skydive_post_ev(json : Ptr, len : Int64) -> Unit
 extern "C" fn pion_skydive_free(p : Ptr) -> Unit
 extern "C" fn pion_skydive_wipe_free(p : Ptr, len : Int64) -> Unit
+// (still.fail Helper: native/helper_client_apple.m; none of it on Windows)
+extern "C" fn pion_qcc_by_helper() -> Int
+extern "C" fn pion_qcc_want(on : Int) -> Unit
+extern "C" fn pion_qcc_standing(seen : Int, ms : Int) -> Int
+extern "C" fn pion_qcc_presses(seen : Int, ms : Int) -> Int
+extern "C" fn pion_qcc_open(out : Ptr) -> Int
+extern "C" fn pion_qcc_write(fd : Int, bytes : Ptr, len : Int64) -> Int
+extern "C" fn pion_qcc_read(fd : Int, out : Ptr, cap : Int, ms : Int) -> Int
+extern "C" fn pion_qcc_close(fd : Int) -> Unit
 
 struct SkydiveLease {
   station : String
@@ -36,6 +45,15 @@ struct SkydiveWorkerLaunch {
   link : skydive_client::SkydiveChildLink
   profile_mode : Bool
   skip_initial_secret_restore : Bool
+  /// To do what a person asks of it, for which it needs its grants; a sign-in needs none.
+  grants : Bool
+}
+
+#derive(Eq)
+enum SkydiveGrants {
+  Unasked
+  Waited
+  Begun
 }
 
 struct SkydiveSlots {
@@ -50,6 +68,8 @@ struct SkydiveSlots {
   mut lease : Option[SkydiveLease]
   mut lease_refresh_attempted : Bool
   mut pending_voice_start : Bool
+  /// The running helper was started for a session, its grants given (`Begun`) or waited for; else for a sign-in alone.
+  mut grants : SkydiveGrants
   pending_mic : SkydivePendingToggle
   pending_paused : SkydivePendingToggle
 }
@@ -66,6 +86,7 @@ let sd_slots : Mutex[SkydiveSlots] = Mutex::new(SkydiveSlots::{
   lease: None,
   lease_refresh_attempted: false,
   pending_voice_start: false,
+  grants: SkydiveGrants::Unasked,
   pending_mic: SkydivePendingToggle::new(),
   pending_paused: SkydivePendingToggle::new(),
 })
@@ -194,10 +215,6 @@ fn native_secret_port() -> skydive_client::SkydiveSecretPort {
       if ok { Ok(()) } else { Err("secure secret delete failed") }
     },
   }
-}
-
-fn json_obj(pairs : Array[(String, codec::Json)]) -> String {
-  codec::Json::Object(collections::ordered_map_from_array(pairs)).stringify()
 }
 
 fn post_ev(raw : String) -> Unit {
@@ -446,44 +463,151 @@ pub extern "C" fn pion_skydive_worker_entry() -> Unit {
     log_dir: log_dir_now(),
     secret_key: skydive_client::SKYDIVE_SECRET_KEY,
   }
-  skydive_client::skydive_run_child(
-    w,
-    prog,
-    cfg,
-    secrets,
-    sd_stop_flag,
-    launch.link,
-    fn(ev : skydive_client::SkydiveEv) -> Unit {
-      match ev {
-        skydive_client::SkydiveEv::Line(line) =>
+  let emit = fn(ev : skydive_client::SkydiveEv) -> Unit {
+    match ev {
+      skydive_client::SkydiveEv::Line(line) =>
+      post_ev(json_obj([
+        ("ev", codec::Json::String("line")),
+        ("helper_id", helper_id_json),
+        ("line", codec::Json::String(line)),
+      ]))
+      skydive_client::SkydiveEv::WriteFailed(id) =>
+      post_ev(json_obj([
+        ("ev", codec::Json::String("write_failed")),
+        ("helper_id", helper_id_json),
+        ("id", codec::Json::String(id)),
+      ]))
+      skydive_client::SkydiveEv::Exited =>
+      post_ev(json_obj([
+        ("ev", codec::Json::String("exited")),
+        ("helper_id", helper_id_json),
+      ]))
+      _ => ()
+    }
+  }
+  if pion_qcc_by_helper() != 0 {
+    // (never by this app itself instead: macOS would ask about this app, and a grant to it takes effect only once it
+    // starts again)
+    qcc_run(
+      native_qcc_helper(),
+      cfg,
+      launch.grants,
+      secrets,
+      sd_stop_flag,
+      launch.link,
+      fn() { sd_slots.with_lock(fn(st : SkydiveSlots) -> Bool { st.active_helper_id != launch.helper_id }) },
+      fn(missing : ImmArray[String], failed : String) -> Unit {
+        if launch.grants && missing.length() == 0 && failed == "" {
+          sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit {
+            if st.active_helper_id == launch.helper_id { st.grants = SkydiveGrants::Begun }
+          })
+        }
+        let names : Array[codec::Json] = []
+        for name in missing { names.push(codec::Json::String(name)) }
         post_ev(json_obj([
-          ("ev", codec::Json::String("line")),
+          ("ev", codec::Json::String("grants")),
           ("helper_id", helper_id_json),
-          ("line", codec::Json::String(line)),
+          ("missing", codec::Json::Array(names)),
+          ("failed", codec::Json::String(failed)),
         ]))
-        skydive_client::SkydiveEv::WriteFailed(id) =>
-        post_ev(json_obj([
-          ("ev", codec::Json::String("write_failed")),
-          ("helper_id", helper_id_json),
-          ("id", codec::Json::String(id)),
-        ]))
-        skydive_client::SkydiveEv::Exited =>
-        post_ev(json_obj([
-          ("ev", codec::Json::String("exited")),
-          ("helper_id", helper_id_json),
-        ]))
-        _ => ()
-      }
-    },
-  )
+      },
+      emit,
+    )
+  } else {
+    skydive_client::skydive_run_child(w, prog, cfg, secrets, sd_stop_flag, launch.link, emit)
+  }
   clear_if_active()
   cleanup_temp_auth_for(launch.helper_id)
+}
+
+fn native_qcc_helper() -> QccHelper {
+  QccHelper::{
+    want: fn(on : Bool) { pion_qcc_want(if on { 1 } else { 0 }) },
+    standing: fn(seen : Int, ms : Int) -> Int { pion_qcc_standing(seen, ms) },
+    presses: fn(seen : Int, ms : Int) -> Int { pion_qcc_presses(seen, ms) },
+    open: fn() -> QccOpen {
+      let out = ptr_alloc(16L)
+      let got = pion_qcc_open(out)
+      let pipes = QccPipes::{
+        input: ptr_read_i32(out, 0L),
+        output: ptr_read_i32(out, 4L),
+        errors: ptr_read_i32(out, 8L),
+        control: ptr_read_i32(out, 12L),
+      }
+      ptr_free(out)
+      match got {
+        1 => QccOpen::Opened(pipes)
+        0 => QccOpen::Away
+        -1 => QccOpen::Refused("app")
+        _ => QccOpen::Refused("start")
+      }
+    },
+    write: fn(fd : Int, bytes : Bytes) -> Bool {
+      let ok = pion_qcc_write(fd, bytes_data_ptr(bytes), bytes.length().to_int64()) != 0
+      let _ = bytes.length()
+      ok
+    },
+    read: fn(fd : Int, ms : Int) -> Option[Bytes] {
+      let room = ptr_alloc(65536L)
+      let n = pion_qcc_read(fd, room, 65536, ms)
+      let got = if n > 0 { bytes_from_ptr(room, n) } else { "".to_bytes() }
+      ptr_free(room)
+      if n == 0 { None } else { Some(got) }
+    },
+    close: fn(fd : Int) { pion_qcc_close(fd) },
+  }
+}
+
+/// A helper started for a sign-in alone, let go of before a session: the one started for it waits for its grants, and
+/// a program started before they were given would not have them.
+fn end_ungranted_helper() -> Unit {
+  if pion_qcc_by_helper() == 0 { return }
+  let old = sd_slots.with_lock(fn(st : SkydiveSlots) -> Option[skydive_client::SkydiveChildLink] {
+    if st.grants != SkydiveGrants::Unasked { return None }
+    drop_helper(st)
+  })
+  match old {
+    Some(l) if !l.is_exited() => l.end()
+    _ => ()
+  }
+}
+
+/// QCC over (`qcc_over`): its program ends with it, and what a person asked and let go of before its grants were given
+/// does not begin once they are. An idle one would keep the Helper from taking up a new grant or version for as long as
+/// this app is open.
+fn end_helper_where_over(closed : Bool) -> Unit {
+  let signing_in = pending_login_is_active(settings::skydive_state_untracked().standalone_status)
+  let old = sd_slots.with_lock(fn(st : SkydiveSlots) -> Option[skydive_client::SkydiveChildLink] {
+    if !qcc_over(pion_qcc_by_helper() != 0, closed, signing_in, st.grants != SkydiveGrants::Unasked) { return None }
+    drop_helper(st)
+  })
+  match old {
+    Some(l) => {
+      if !l.is_exited() { l.end() }
+      settings::skydive_update_state(fn(s) { settings::SkydiveUiState::{ ..s, running: false } })
+    }
+    None => ()
+  }
+}
+
+/// (with the lock) the running helper no more this app's: what it says from now on is nobody's.
+fn drop_helper(st : SkydiveSlots) -> Option[skydive_client::SkydiveChildLink] {
+  let old = st.link
+  if old is Some(_) {
+    st.link = None
+    st.next_helper_id = st.next_helper_id + 1
+    st.active_helper_id = st.next_helper_id
+    st.grants = SkydiveGrants::Unasked
+    sd_running_flag.store(0)
+  }
+  old
 }
 
 fn ensure_helper(
   skip_initial_secret_restore~ : Bool = false,
   staged_temp_auth~ : String = "",
   extra_initial~ : Array[String] = [],
+  grants~ : Bool = true,
 ) -> Option[skydive_client::SkydiveChildLink] {
   let existing = sd_slots.with_lock(fn(st : SkydiveSlots) -> Option[skydive_client::SkydiveChildLink] {
     match st.link {
@@ -532,7 +656,9 @@ fn ensure_helper(
       link: link,
       profile_mode: profile_mode,
       skip_initial_secret_restore: skip_initial_secret_restore,
+      grants: grants,
     })
+    st.grants = if grants { SkydiveGrants::Waited } else { SkydiveGrants::Unasked }
     let evicted = if staged_temp_auth != "" {
       st.temp_auth.stage(hid, staged_temp_auth).to_imm()
     } else {
@@ -584,6 +710,12 @@ fn send_cmd(line : String) -> Bool {
     Some(l) => l.enqueue_text(line)
     None => false
   }
+}
+
+/// What begins a session, for which the helper needs its grants.
+fn send_start(line : String) -> Bool {
+  end_ungranted_helper()
+  send_cmd(line)
 }
 
 fn send_if_running(line : String) -> Unit {
@@ -641,7 +773,7 @@ fn start_voice_session_now() -> Unit {
         st.pending_paused.clear()
       })
       maybe_refresh_profile_lease(false)
-      let ok = send_cmd(start_session_cmd(cur, "", true))
+      let ok = send_start(start_session_cmd(cur, "", true))
       if ok {
         sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit { st.snapshot_fence.begin_session() })
         settings::skydive_update_state(fn(s) {
@@ -661,6 +793,7 @@ fn start_voice_session_now() -> Unit {
 
 fn stop_session_and_reset_ui(close_window : Bool) -> Unit {
   send_if_running(json_obj([("type", codec::Json::String("stop"))]))
+  end_helper_where_over(true)
   sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit {
     st.pending_voice_start = false
     st.pending_mic.clear()
@@ -843,6 +976,7 @@ fn handle_helper_line(line : String, ev_helper_id : Int) -> Unit {
           standalone_logout_failed: if clear_logout_failed { false } else { s.standalone_logout_failed },
         }
       })
+      end_helper_where_over(false)
     }
     "snapshot" => {
       let cur_snap = settings::skydive_state_untracked()
@@ -1026,6 +1160,23 @@ fn handle_ev_post(raw : String, _bytes : Option[Bytes]) -> Unit {
   }
   match settings::text(Some(v), "ev") {
     "line" => handle_helper_line(settings::text(Some(v), "line"), ev_helper_id)
+    "grants" => {
+      let missing : Array[String] = []
+      for name in settings::items(Some(v), "missing") {
+        match name {
+          codec::Json::String(s) => missing.push(s)
+          _ => ()
+        }
+      }
+      settings::skydive_update_state(fn(s) {
+        settings::SkydiveUiState::{
+          ..s,
+          grants_missing: missing,
+          helper_failed: settings::text(Some(v), "failed"),
+          grants_asked: s.grants_asked && missing.length() > 0,
+        }
+      })
+    }
     "write_failed" => {
       let id = settings::text(Some(v), "id")
       with_tracker(fn(tr) { let _ = tr.delivery(tr.gen, id, "failed", "", local=true) })
@@ -1073,6 +1224,9 @@ fn handle_ev_post(raw : String, _bytes : Option[Bytes]) -> Unit {
         settings::SkydiveUiState::{
           ..s,
           running: false,
+          grants_missing: [],
+          helper_failed: "",
+          grants_asked: false,
           phase: if was_active { "error" } else { s.phase },
           confirm_id: "",
           confirm_action: "",
@@ -1146,6 +1300,7 @@ pub fn install(w : World) -> Unit {
       match ensure_helper(
         skip_initial_secret_restore=true,
         extra_initial=[json_obj([("type", codec::Json::String("auth_login"))])],
+        grants=false,
       ) {
         Some(_) => ()
         None => {
@@ -1232,6 +1387,7 @@ pub fn install(w : World) -> Unit {
         skip_initial_secret_restore=true,
         staged_temp_auth=path,
         extra_initial=[json_obj([("type", codec::Json::String("auth_import_file")), ("path", codec::Json::String(path))])],
+        grants=false,
       ) {
         Some(_) => ()
         None => {
@@ -1375,7 +1531,7 @@ pub fn install(w : World) -> Unit {
       }
       sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit { st.lease_refresh_attempted = false })
       maybe_refresh_profile_lease(false)
-      let ok = send_cmd(start_session_cmd(cur, prompt, false))
+      let ok = send_start(start_session_cmd(cur, prompt, false))
       if ok {
         sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit { st.snapshot_fence.begin_session() })
       }
@@ -1422,7 +1578,7 @@ pub fn install(w : World) -> Unit {
       if on && (!helper_is_running() || !settings::skydive_capsule_is_running(cur)) {
         sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit { st.lease_refresh_attempted = false })
         maybe_refresh_profile_lease(false)
-        let ok = send_cmd(start_session_cmd(cur, "", true))
+        let ok = send_start(start_session_cmd(cur, "", true))
         if ok {
           sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit {
             st.snapshot_fence.begin_session()

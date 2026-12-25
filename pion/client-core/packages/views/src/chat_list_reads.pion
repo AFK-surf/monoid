@@ -39,11 +39,11 @@ struct MemoEntry {
 
 struct ListReads {
   mut overlay_shrink : Bool
+  mut slim : Map[String, Int] // (its body's filed chats that are stubs: `filed_rows.pion`)
   mut arc_threads : Array[String]
   mut arc_sessions : Array[String]
   mut body : Option[base_codec::Json]
   mut moves : base_codec::Json
-  mut unknown_runtimes : Array[String]
   mut expires : Int64
   mut group_by_project : Bool
   mut personal_collapsed : Bool
@@ -92,6 +92,8 @@ struct ListReads {
   slack_users : Map[String, Array[String]]
   /// What `body` was made of, for a list asked again with no rows told (`ListMade`).
   mut made : Option[ListMade]
+  /// The rows as its last making left them (`KnownRows`).
+  mut known : Option[KnownRows]
   /// The rows `window` and `body` show: `window_limit` and the groups' paging key (`ListReads::shape_for`). The list's
   /// counts and groups' sums are of its filter alone and stand as they change.
   mut shape_limit : Int
@@ -108,7 +110,6 @@ fn ListReads::new() -> ListReads {
     moved: Map::new(),
     has_moved_apart: false,
     moves: base_codec::Json::Null,
-    unknown_runtimes: [],
     expires: 0L,
     group_by_project: false,
     personal_collapsed: false,
@@ -120,7 +121,7 @@ fn ListReads::new() -> ListReads {
     tags_ready: false,
     tags_checked: false,
     db_id: -1,
-    refill: None, overlay_shrink: false,
+    refill: None, overlay_shrink: false, slim: Map::new(),
     group_window: None,
     window_gen: -1L,
     adv_gen_from: -1L,
@@ -148,7 +149,7 @@ fn ListReads::new() -> ListReads {
     open_hidden: [],
     open_read: None,
     slack_users: Map::new(),
-    made: None,
+    made: None, known: None,
     shape_limit: 0,
     project_info: None,
     shape_paging: None,
@@ -376,12 +377,13 @@ fn RowsMemo::list_count_read(self : RowsMemo, station : String, tag_index : Bool
   if held { Some(CountRead::Window(summary_tags)) } else { None }
 }
 
-/// Drop cached list reads for `station` after untracked SQL mutations, viewer mark updates, or incoming moves.
-pub fn RowsMemo::invalidate_station(self : RowsMemo, station : String, keep_row_span~ : Bool = false) -> Unit {
+/// Drop cached list reads for `station` after untracked SQL mutations, viewer mark updates, or incoming moves (`archived` false: none of a row of `chat`).
+pub fn RowsMemo::invalidate_station(self : RowsMemo, station : String, keep_row_span~ : Bool = false, archived~ : Bool = true) -> Unit {
   if !keep_row_span { self.break_row_span(); self.revert_advanced_spans() }
   self.fleet.drop(station)
   match self.projects { Some(c) => c.drop(station); None => () }
   self.archive_filters.remove(station)
+  if archived { self.archive_counts.remove(station); self.archive_search.remove(station) }
   for key in self.list_keys {
     match self.lists.get(key) {
       Some(list) => {

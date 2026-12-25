@@ -1,4 +1,6 @@
 import "base_codec"
+import "store"
+import "sql"
 
 /// Per-station cached archived project & tag counts (`archive_view.pion` `station_archive_filters_ssv`), invalidated
 /// per dimension (`projects` vs `tags`) so pagination, search query edits, and untagged archive writes run 0 repeated
@@ -13,12 +15,14 @@ pub struct ArchiveStationFilters {
 
 /// Per-station archive filter stats cache with monotonic snapshot revision and independent project/tag invalidation.
 pub struct ArchiveFiltersCache {
+  mut window : Option[ArchiveWindow]
+  search_changes : Map[String, Map[String, Bool]]
   pub entries : Map[String, ArchiveStationFilters]
   pub mut rev : Int
 }
 
 pub fn ArchiveFiltersCache::new() -> ArchiveFiltersCache {
-  ArchiveFiltersCache::{ entries: Map::new(), rev: 0 }
+  ArchiveFiltersCache::{ window: None, search_changes: Map::new(), entries: Map::new(), rev: 0 }
 }
 
 pub fn ArchiveFiltersCache::get(self : ArchiveFiltersCache, station : String) -> Option[ArchiveStationFilters] {
@@ -45,11 +49,22 @@ pub fn ArchiveFiltersCache::invalidate_tags(self : ArchiveFiltersCache, station 
   }
 }
 
+/// `station`'s counts and the window let go of. The rows a search kept of it has yet to read again (`search_changes`)
+/// stand until it reads them: it is kept apart, and would show them as they were.
 pub fn ArchiveFiltersCache::remove(self : ArchiveFiltersCache, station : String) -> Unit {
+  self.window = None
   self.entries.remove(station)
 }
 
+/// Everything of `station` let go of, what its search has yet to read again too.
+pub fn ArchiveFiltersCache::forget(self : ArchiveFiltersCache, station : String) -> Unit {
+  self.remove(station)
+  self.search_changes.remove(station)
+}
+
 pub fn ArchiveFiltersCache::clear(self : ArchiveFiltersCache) -> Unit {
+  self.window = None
+  self.search_changes.clear()
   self.entries.clear()
 }
 
@@ -154,4 +169,108 @@ pub fn archive_filter_delta(before : Option[base_codec::Json], after : Option[ba
   let a_tags = if a_arch { archive_doc_tags(after) } else { [] }
   let tags_changed = (b_tags.length() > 0 || a_tags.length() > 0) && (b_arch != a_arch || led_changed || !archive_tags_same(b_tags, a_tags))
   (projects_changed, tags_changed)
+}
+
+/// Counts are applied only after the page commits. Keep changes separate for the two subchat modes.
+pub struct ArchiveDelta {
+  projects : Map[String, Int]
+  tags : Map[String, Int]
+  top_projects : Map[String, Int]
+  top_tags : Map[String, Int]
+  pub ids : Array[String]
+  mut newest : Int64
+  pub mut complete : Bool
+}
+
+pub fn ArchiveDelta::new() -> ArchiveDelta {
+  ArchiveDelta::{ projects: Map::new(), tags: Map::new(), top_projects: Map::new(), top_tags: Map::new(), ids: [], newest: 0L, complete: true }
+}
+
+fn archive_add(counts : Map[String, Int], key : String, n : Int) -> Unit {
+  counts.set(key, counts.get(key).unwrap_or(0) + n)
+}
+
+pub fn ArchiveDelta::add(self : ArchiveDelta, doc : Option[base_codec::Json], n : Int) -> Unit {
+  if !archive_doc_marked(doc) { return }
+  let d = doc.unwrap_or(base_codec::Json::Null)
+  let at = j_opt_int64(base_codec::json_get(d, "archived").unwrap_or(base_codec::Json::Null), "at").unwrap_or(0L)
+  if at > self.newest { self.newest = at }
+  let top = !archive_doc_led(doc)
+  let p = archive_doc_project(doc)
+  archive_add(self.projects, p, n)
+  if top { archive_add(self.top_projects, p, n) }
+  for t in archive_doc_tags(doc) {
+    archive_add(self.tags, t, n)
+    if top { archive_add(self.top_tags, t, n) }
+  }
+}
+
+fn archive_adjust(old : Option[Array[(String, Int)]], delta : Map[String, Int]) -> Option[Array[(String, Int)]] {
+  let rows = match old { Some(rs) => rs; None => return None }
+  if delta.length() == 0 { return old }
+  let out : Array[(String, Int)] = []
+  for pair in rows {
+    let n = pair.1 + delta.get(pair.0).unwrap_or(0)
+    if n < 0 { return None }
+    if n > 0 { out.push((pair.0, n)) }
+    delta.remove(pair.0)
+  }
+  for name in delta.keys() {
+    let n = delta.get(name).unwrap_or(0)
+    if n < 0 { return None }
+    if n > 0 { out.push((name, n)) }
+  }
+  Some(out)
+}
+
+struct ArchiveWindow {
+  topic : String
+  key : String
+  window_guard : store::DbGuard
+  oldest : Int64
+  days : Array[base_codec::Json]
+}
+
+pub fn ArchiveFiltersCache::apply_page(self : ArchiveFiltersCache, db : sql::Sql, station : String, delta : ArchiveDelta, before : Int64, after : Int64) -> Option[String] {
+  if !delta.complete {
+    self.remove(station)
+    return None
+  }
+  match self.entries.get(station) {
+    Some(e) => {
+      e.projects = archive_adjust(e.projects, delta.projects)
+      e.tags = archive_adjust(e.tags, delta.tags)
+      e.top_projects = archive_adjust(e.top_projects, delta.top_projects)
+      e.top_tags = archive_adjust(e.top_tags, delta.top_tags)
+      self.rev += 1
+      e.rev = self.rev
+    }
+    None => ()
+  }
+  match self.window {
+    Some(w) if delta.newest < w.oldest && w.window_guard.advance(db, [before], [after]) => Some(w.topic)
+    _ => { self.window = None; None }
+  }
+}
+
+/// The page of key `topic` shows its window no more.
+fn ArchiveFiltersCache::forget_window(self : ArchiveFiltersCache, topic : String) -> Unit {
+  if self.window is Some(w) && w.topic == topic { self.window = None }
+}
+
+/// The writes that moved `chat` from `before` to `after` were of no archived row: the window as read stands.
+pub fn ArchiveFiltersCache::carry(self : ArchiveFiltersCache, db : sql::Sql, before : Int64, after : Int64) -> Unit {
+  match self.window { Some(w) => { let _ = w.window_guard.advance(db, [before], [after]) }; None => () }
+}
+
+pub fn ArchiveFiltersCache::search_changed(self : ArchiveFiltersCache, station : String, delta : ArchiveDelta) -> Bool {
+  let ids = self.search_changes.get(station).unwrap_or(Map::new())
+  for id in delta.ids { ids.set(id, true) }
+  // A hidden search cannot accumulate an archive of pending keys.
+  if !delta.complete || ids.length() > 256 {
+    self.search_changes.remove(station)
+    return false
+  }
+  self.search_changes.set(station, ids)
+  true
 }

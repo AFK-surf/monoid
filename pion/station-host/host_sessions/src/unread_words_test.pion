@@ -1,0 +1,281 @@
+// What goes on by itself after an agent went with its turn's words unanswered is told to read the chat first; after one
+// that took them it is not (unread_words.pion). What is held with a turn given up on stays held as an account comes.
+
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_drivers"
+import "station_jobs"
+import "station_sys"
+
+fn uw_written(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, out : Bool, at : Int64) -> Unit {
+  let run = owner.active[key]
+  run.opening = true
+  let said = if out { handle_words_out(db, owner, key, turn, at) } else { handle_turn_written(db, owner, key, turn, at) }
+  debug_assert(said.is_ok() && !run.opening, "given")
+}
+
+test "unread words: a turn cut off by the network with its words unanswered goes on told to read the chat" (w : World) {
+  for out in [true, false] {
+    bpr_run(w, "unread-net-" + out.to_string(), ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 200L)
+      let owner = br_clock_owner(base, clock)
+      let fires = fn(what : String) -> Unit {
+        // (as after a restart: only the store knows)
+        let _ = owner.failover.words_out.remove("s1")
+        for k in owner.failover.turn_ends.starts.keys() { let _ = owner.failover.turn_ends.starts.remove(k) }
+        clock.advance(owner.waiting["s1"].seconds * 1000L)
+        owner.borrow.slot_ready.set("s1", (BPR_PROFILE, Ok("{}")))
+        owner.borrow.lent.set(bpr_loan(), Ok("{}"))
+        owner.borrow.lent_at.set(bpr_loan(), clock_now_ms(w))
+        fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+        let launched = bpr_launched(told)
+        debug_assert(launched.length() == 1 && launched[0].contains(station_drivers::GO_ON_AFTER_NETWORK), what + ": gone on with: " + launched.join("|"))
+        debug_assert(launched[0].contains(READ_CHAT_FIRST) == out, what + ": told to read the chat only where it may not have: " + launched[0])
+      }
+      let lost = fn(turn : String) -> Unit {
+        let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, "s1", turn, Some("connection reset by peer"), owner.data, clock.now_wall(), clock.now_mono(), fail_kind=TurnFailKind::Network)
+        debug_assert(owner.waiting.contains("s1") && !owner.active.contains("s1"), turn + " waits to be tried again")
+      }
+      r2_seed_turn(db, "s1", "t2", BPR_PROFILE, "input", clock.now_wall())
+      owner.active.set("s1", Running::{ ..r2_make_run(BPR_PROFILE, "t2", [BPR_PROFILE]), prompt: user_line("the one task") })
+      uw_written(db, owner, "s1", "t2", out, clock.now_wall())
+      lost("t2")
+      fires("the first try")
+      // that try's own prompt never went: the next is no surer
+      debug_assert(owner.active["s1"].opening, "not written yet")
+      lost(owner.active["s1"].turn)
+      fires("the next")
+      // it took its words this time: nothing more to read back
+      let next = owner.active["s1"].turn
+      uw_written(db, owner, "s1", next, false, clock.now_wall())
+      lost(next)
+      debug_assert(!text_column(ma_row(db, "SELECT detail FROM turns WHERE id='" + next + "'"), "detail").ends_with(WORDS_UNREAD), "read by its agent")
+    })
+  }
+}
+
+test "unread words: a turn whose agent is heard no more goes on told to read the chat only where it had not answered" (w : World) {
+  station_sys::set_world(w)
+  for out in [true, false] {
+    let (st, owner, engine) = borrowed_fixture("unread-unheard-" + out.to_string())
+    uw_written(st.db, owner, "s", "t", out, 50L)
+    let prompts : Array[String] = []
+    debug_assert(actor_handle_ended_with(None, None, engine, st.db, owner, "s", "t", Some(AGENT_UNHEARD), owner.data, 100L, 10L,
+      on_start=Some(fn(_, _, prompt, _) { prompts.push(prompt); Ok(()) })), "gone on with")
+    let want = station_drivers::GO_ON_AFTER_UNHEARD + (if out { " " + READ_CHAT_FIRST } else { "" })
+    debug_assert(prompts == [user_line(want)], prompts.join("|"))
+    engine.close()
+    st.close()
+    jno_rm_dir(owner.data)
+  }
+}
+
+test "unread words: another account chosen meanwhile goes on told so too" (w : World) {
+  station_sys::set_world(w)
+  for out in [true, false] {
+    let (st, owner, engine) = borrowed_fixture("unread-moved-" + out.to_string())
+    let db = st.db
+    uw_written(db, owner, "s", "t", out, 50L)
+    let _ = actor_handle_ended_with(None, None, engine, db, owner, "s", "t", Some("connection reset by peer"), owner.data, 100L, 10L, fail_kind=TurnFailKind::Network)
+    debug_assert(owner.waiting.contains("s"), "waits")
+    let shown = fn() -> RunShown { match run_shown_from_db(db, "s", base_codec::json_obj([])) { Ok(r) => r; Err(e) => panic(e.message) } }
+    let before = shown()
+    jno_must_run(db, "UPDATE sessions SET profile='copy' WHERE key='s'", [])
+    let words : Array[String] = []
+    after_session_configured_with(None, db, owner, "s", ConfigureEffect::{ before, after: shown(), updated: true, afresh_only: false, by: "", afresh: None }, 200L, on_resume=Some(fn(_, _, line) { words.push(line); true }))
+    debug_assert(words == [station_drivers::GO_ON_AFTER_NETWORK + (if out { " " + READ_CHAT_FIRST } else { "" })], words.join("|"))
+    engine.close()
+    st.close()
+    jno_rm_dir(owner.data)
+  }
+}
+
+test "patience: an account that comes does not hand on what is held with a turn given up on" (w : World) {
+  station_sys::set_world(w)
+  for given_up in [true, false] {
+    let dir = fo_temp("patience-came-" + given_up.to_string())
+    let db = hr_open_db(dir)
+    let owner = wt_test_owner(dir)
+    let engine = r2_test_engine(dir, owner.events)
+    let key = "chat:held"
+    dreg_seed_base(db, key, "t1")
+    let runtime = text_column(ma_row(db, "SELECT runtime FROM sessions"), "runtime")
+    let accounts = fn(ids : Array[String]) -> Unit {
+      let mut cfg = ""
+      for id in ids { cfg = cfg + (if cfg == "" { "" } else { "," }) + "{\"id\":\"" + id + "\",\"runtime\":\"" + runtime + "\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"}}" }
+      debug_assert(station_sys::write_file_atomic(dir + "/config.json", ("{\"profiles\":[" + cfg + "]}").to_bytes(), 384), "config.json")
+    }
+    accounts(["cc1"])
+    let _ = profiles_came(None, db, owner)
+    owner.active.set(key, Running::{ ..r2_make_run("cc1", "t1", ["cc1"]), steerable: false, opening: false, queue: steer_queue("codex") })
+    dreg_insert_incoming(db, key, false, 100, "still there?", 2000L)
+    let started : Array[String] = []
+    if given_up {
+      let _ = actor_handle_ended_with(None, None, engine, db, owner, key, "t1", Some(CODEX_NO_ANSWER), dir, 2200L, 2200L, fail_kind=TurnFailKind::Unanswered)
+      debug_assert(held_unanswered(owner, key), "held with it")
+    } else {
+      let _ = owner.active.remove(key)
+      match pending_newest_for(db, owner, key) { Ok(Some(n)) => fail_input(owner, key, n); _ => panic("nothing waits") }
+    }
+    accounts(["cc1", "cc2"])
+    debug_assert(profiles_came(None, db, owner) == [key], "an account came for its runtime")
+    debug_assert(pt_deliver(db, owner, key, [], started, 2500L).is_ok(), "asked")
+    debug_assert(started.length() == (if given_up { 0 } else { 1 }), "a start that failed is made again, one given up on is a person's: " + started.length().to_string())
+    engine.close()
+    db.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  }
+}
+
+test "patience: Codex installed or updated does not hand on what is held with a turn given up on" (w : World) {
+  station_sys::set_world(w)
+  for given_up in [true, false] {
+    let dir = fo_temp("patience-installed-" + given_up.to_string())
+    let db = hr_open_db(dir)
+    let owner = wt_test_owner(dir)
+    let engine = r2_test_engine(dir, owner.events)
+    let key = "chat:held"
+    dreg_seed_base(db, key, "t1")
+    let runtime = text_column(ma_row(db, "SELECT runtime FROM sessions"), "runtime")
+    dreg_insert_incoming(db, key, false, 100, "still there?", 2000L)
+    let started : Array[String] = []
+    if given_up {
+      owner.active.set(key, Running::{ ..r2_make_run("cc1", "t1", ["cc1"]), steerable: false, opening: false, queue: steer_queue("codex") })
+      let _ = actor_handle_ended_with(None, None, engine, db, owner, key, "t1", Some(CODEX_NO_ANSWER), dir, 2200L, 2200L, fail_kind=TurnFailKind::Unanswered)
+      debug_assert(held_unanswered(owner, key), "held with it")
+    } else {
+      match pending_newest_for(db, owner, key) { Ok(Some(n)) => fail_input(owner, key, n); _ => panic("nothing waits") }
+    }
+    debug_assert(runtime_changed(db, owner, runtime, true, true) == (if given_up { [] } else { [key] }), "only a start that found it missing")
+    debug_assert(pt_deliver(db, owner, key, [], started, 2500L).is_ok(), "asked")
+    debug_assert(started.length() == (if given_up { 0 } else { 1 }), "a start that failed is made again, one given up on is a person's: " + started.length().to_string())
+    engine.close()
+    db.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  }
+}
+
+// `s1` whose turn `t2` ended with its words unanswered (`out`) or taken, and the turn that goes on after it, `next`, its
+// prompt not written yet.
+fn uw_going_on(w : World, name : String, out : Bool, body : (Scope, SessionEngine, sql_db::Db, TurnOwner, Channel[String], String) -> Unit) -> Unit {
+  bpr_run(w, name + "-" + out.to_string(), ["s1"], fn(s, engine, db, owner, told) {
+    r2_seed_turn(db, "s1", "t2", BPR_PROFILE, "input", 2000L)
+    owner.active.set("s1", Running::{ ..r2_make_run(BPR_PROFILE, "t2", [BPR_PROFILE]), prompt: user_line("the one task") })
+    uw_written(db, owner, "s1", "t2", out, 2100L)
+    let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, "s1", "t2", Some("connection reset by peer"), owner.data, 2200L, 2200L, fail_kind=TurnFailKind::Network)
+    let _ = owner.waiting.remove("s1")
+    r2_seed_turn(db, "s1", "next", BPR_PROFILE, "resume", 2300L)
+    owner.active.set("s1", Running::{ ..r2_make_run(BPR_PROFILE, "next", [BPR_PROFILE]), opening: true, prompt: user_line(with_unread_words(station_drivers::GO_ON_AFTER_NETWORK, out)) })
+    body(s, engine, db, owner, told, "next")
+  })
+}
+
+test "unread words: a turn cut off by a restart before its prompt went is told so again" (w : World) {
+  for out in [true, false] {
+    uw_going_on(w, "unread-restart", out, fn(_, _, db, owner, _, next) {
+      let _ = owner.active.remove("s1")
+      // (a restart cut off by the next one is no surer)
+      for cut in [next, "again"] {
+        if cut == "again" { r2_seed_turn(db, "s1", cut, BPR_PROFILE, "resume", 2500L) }
+        debug_assert(end_cut_off_in_db(db, "s1", cut, 2600L, bind_notice=false) is Ok(true), cut + " cut off")
+        let (words, _) = auto_resume_prompt_for(db, owner, "s1")
+        debug_assert(words == station_drivers::RESUME_AFTER_RESTART + (if out { " " + READ_CHAT_FIRST } else { "" }), cut + ": " + words)
+      }
+    })
+  }
+}
+
+test "unread words: a new run or a new conversation chosen before its prompt went is told so again" (w : World) {
+  for how in ["switch", "afresh"] {
+    for out in [true, false] {
+      uw_going_on(w, "unread-" + how, out, fn(s, engine, db, owner, told, next) {
+        let run = owner.active["s1"]
+        let _ = owner.active.remove("s1")
+        debug_assert(finish_stopped(w, engine, db, owner.data, "s1", next, say=false) is Ok(_), "stopped")
+        owner.borrow.slot_ready.set("s1", (BPR_PROFILE, Ok("{}")))
+        owner.borrow.lent.set(bpr_loan(), Ok("{}"))
+        owner.borrow.lent_at.set(bpr_loan(), clock_now_ms(w))
+        let unread = words_unread(owner, "s1", run)
+        if how == "switch" { switched_go_on(w, s, engine, db, owner, "s1", 1L, unread~) } else { afresh_go_on(w, s, engine, db, owner, "s1", 1L, unread~) }
+        let launched = bpr_launched(told)
+        let words = if how == "switch" { station_drivers::GO_ON_AFTER_SWITCH } else { station_drivers::GO_ON_AFTER_AFRESH }
+        debug_assert(launched.length() == 1 && launched[0].contains(words), how + ": gone on with: " + launched.join("|"))
+        debug_assert(launched[0].contains(READ_CHAT_FIRST) == out, how + ": " + launched[0])
+      })
+    }
+  }
+}
+
+test "unread words: a limit met or a sign-in lost with its words unanswered, what goes on after it is told so" (w : World) {
+  for kind in [TurnFailKind::RateLimit, TurnFailKind::Auth] {
+    for out in [true, false] {
+      bpr_run(w, "unread-failed-" + (if kind is Auth { "auth" } else { "limit" }) + "-" + out.to_string(), ["s1"], fn(s, engine, db, owner, told) {
+        r2_seed_turn(db, "s1", "t2", BPR_PROFILE, "input", 2000L)
+        owner.active.set("s1", Running::{ ..r2_make_run(BPR_PROFILE, "t2", [BPR_PROFILE]), prompt: user_line("the one task") })
+        uw_written(db, owner, "s1", "t2", out, 2100L)
+        let why = if kind is Auth { "not logged in" } else { "You've hit your usage limit." }
+        let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, "s1", "t2", Some(why), owner.data, 2200L, 2200L, fail_kind=kind)
+        debug_assert(!owner.active.contains("s1") && bpr_launched(told).length() == 0, "left where it failed")
+        let last = ma_row(db, "SELECT detail,about_thread,about_n FROM turns WHERE id='t2'")
+        debug_assert(text_column(last, "detail").contains(why) && text_column(last, "detail").ends_with(WORDS_UNREAD) == out, text_column(last, "detail"))
+        // (a sign-in lost offers no 重试: the next turn is a person's own words, and one cut off then is told so)
+        if kind is Auth {
+          debug_assert(cut_off_words(db, "s1").contains(READ_CHAT_FIRST) == out, "known after it")
+          return
+        }
+        let about = "{\"thread\":" + int_column(last, "about_thread").to_string() + ",\"seq\":" + int_column(last, "about_n").to_string() + "}"
+        match retry_failed(w, s, engine, db, owner, "s1", about) { Ok(_) => (); Err((c, e)) => panic("refused: " + c.to_string() + " " + e) }
+        bpr_answered(w, s, engine, db, owner, Ok(""))
+        let launched = bpr_launched(told)
+        debug_assert(launched.length() == 1 && launched[0].contains(READ_CHAT_FIRST) == out, "taken up again: " + launched.join("|"))
+      })
+    }
+  }
+}
+
+// `s1`'s place taken at its account's cap ("session"), or its hourly one: what a turn that never began leaves in the store.
+fn uw_capped(db : sql_db::Db, owner : TurnOwner, cap : String, at : Int64) -> String {
+  let cfg = base_codec::json_null()
+  if cap == "session" {
+    let info = CapPausedInfo::{ queued_auto: None, profile_id: BPR_PROFILE, profile_name: BPR_PROFILE, active: 1, cap: 1, protection: false, newest: "", turn: "cap:s1:" + at.to_string(), offered: false, choice: None, switch_wanted: None }
+    debug_assert(owner.failover.cap_queue.enqueue_and_notice(db, cap_words_from_cfg(cfg), "s1", 1L, at, info) is Ok(true), "queued at its cap")
+  } else {
+    rate_cap_pause_and_notice(db, owner, cfg, "s1", 1L, BPR_PROFILE, BPR_PROFILE, cap, 5, 5, "", at)
+  }
+  let last = ma_row(db, "SELECT detail,about_thread,about_n FROM turns WHERE session_key='s1' ORDER BY started_at DESC, rowid DESC LIMIT 1")
+  debug_assert(text_column(last, "detail").contains("_cap"), "the last turn is the cap's: " + text_column(last, "detail"))
+  "{\"thread\":" + int_column(last, "about_thread").to_string() + ",\"seq\":" + int_column(last, "about_n").to_string() + "}"
+}
+
+test "unread words: a turn taken up again that waited at its account's cap is told so all the same" (w : World) {
+  for cap in ["session", "paused", "unavailable"] {
+    for out in [true, false] {
+      bpr_run(w, "unread-capped-" + cap + "-" + out.to_string(), ["s1"], fn(s, engine, db, owner, told) {
+        r2_seed_turn(db, "s1", "t2", BPR_PROFILE, "input", 2000L)
+        owner.active.set("s1", Running::{ ..r2_make_run(BPR_PROFILE, "t2", [BPR_PROFILE]), prompt: user_line("the one task") })
+        uw_written(db, owner, "s1", "t2", out, 2100L)
+        let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, "s1", "t2", Some("You've hit your usage limit."), owner.data, 2200L, 2200L, fail_kind=TurnFailKind::RateLimit)
+        let about = uw_capped(db, owner, cap, 2300L)
+        match retry_failed(w, s, engine, db, owner, "s1", about) { Ok(_) => (); Err((c, e)) => panic(cap + " refused: " + c.to_string() + " " + e) }
+        bpr_answered(w, s, engine, db, owner, Ok(""))
+        let launched = bpr_launched(told)
+        debug_assert(launched.length() == 1 && launched[0].contains(READ_CHAT_FIRST) == out, cap + ": taken up again: " + launched.join("|"))
+      })
+    }
+  }
+}
+
+test "unread words: a turn cut off that waits at its account's cap is told so after the next restart" (w : World) {
+  for out in [true, false] {
+    uw_going_on(w, "unread-capped-restart", out, fn(_, _, db, owner, _, next) {
+      let _ = owner.active.remove("s1")
+      debug_assert(end_cut_off_in_db(db, "s1", next, 2600L, bind_notice=false) is Ok(true), "cut off")
+      let _ = uw_capped(db, owner, "session", 2700L)
+      let _ = owner.failover.cap_queue.remove("s1")
+      restore_cap_waits(db, owner, Map::new(), 200L)
+      let words = match owner.failover.cap_queue.get("s1") { Some(info) => match info.queued_auto { Some(ResumeWake(_, said, _, _, _)) => said; _ => panic("nothing goes on") }; None => panic("not queued again") }
+      debug_assert(words.contains(READ_CHAT_FIRST) == out, "goes on with: " + words)
+    })
+  }
+}

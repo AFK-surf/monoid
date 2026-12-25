@@ -86,6 +86,8 @@ pub struct ManagedMcp {
   peer_last_attempt : Mutex[Map[String, Int64]]
   // Last shared digest broadcast per workspace and peer so unchanged digests are not resent.
   last_broadcast : Mutex[Map[String, String]]
+  // Where `mark_view` puts its marks (none: nobody shows the servers).
+  view_marks : Mutex[Option[host_runtime::BoundedChan[Bool]]]
   // Serializes `<data>/mcp-catalog.json` snapshot builds and atomic writes across threads.
   persist_lock : Mutex[Int]
   calls : AtomicInt
@@ -163,7 +165,7 @@ pub fn ManagedMcp::start(w : World, s : Scope, data : String, plane : Option[hos
     plane: plane, peers: host_mesh::PeerQueue::new(), roster_latch: host_mesh::RosterLatch::new(),
     local_snapshots: Mutex::new(Map::new()), dynamic_snapshots: Mutex::new(Map::new()), peer_catalog: Mutex::new(Map::new()),
     peer_synced: Mutex::new(Map::new()), refresh: None, versions: peer_versions(), peer_last_attempt: Mutex::new(Map::new()),
-    last_broadcast: Mutex::new(Map::new()), persist_lock: Mutex::new(0),
+    last_broadcast: Mutex::new(Map::new()), view_marks: Mutex::new(None), persist_lock: Mutex::new(0),
     calls: AtomicInt::new(0),
   }
   base.load_catalog()
@@ -173,25 +175,25 @@ pub fn ManagedMcp::start(w : World, s : Scope, data : String, plane : Option[hos
     (Some(_), Some((sp, slot))) => Some(host_runtime::WorkerPool::start_lazy(sp, slot, 8, 2 * host_mesh::PEER_QUEUED_MOST))
     (Some(_), None) => Some(host_runtime::WorkerPool::start(s, 8, 2 * host_mesh::PEER_QUEUED_MOST,
       fn(scope_ : Scope, _i : Int, worker : host_runtime::WorkerPool[PeerWork]) -> Unit {
-        spawn(scope_, fn() -> Unit {
+        spawn(scope_, fn() -> Unit { host_mesh::owner_thread("managed_mcp_refresh", fn() -> Unit {
           worker.run_worker(fn(job : PeerWork, _stop : host_runtime::CancelToken) -> Unit { base.do_peer_work(w, job) })
-        })
+        }) })
       },
     ))
   }
   let m = ManagedMcp::{ ..base, refresh: refresh }
-  spawn(s, fn() -> Unit { scope(w, fn(workers : Scope) -> Unit { m.run(w, workers) }) })
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("managed_mcp", fn() -> Unit { scope(w, fn(workers : Scope) -> Unit { m.run(w, workers) }) }) })
   match plane {
     Some(p) => {
-      spawn(s, fn() -> Unit { scope(w, fn(callers : Scope) -> Unit { m.serve_peers(w, callers) }) })
+      spawn(s, fn() -> Unit { host_mesh::owner_thread("managed_mcp_peers", fn() -> Unit { scope(w, fn(callers : Scope) -> Unit { m.serve_peers(w, callers) }) }) })
       let _ = p.serve(["mcp."], base_codec::json_obj([("mcp", base_codec::json_int(1))]), m.peers, 0L)
       let _ = p.watch_rosters_latch(m.roster_latch)
-      spawn(s, fn() -> Unit {
+      spawn(s, fn() -> Unit { host_mesh::owner_thread("managed_mcp_rosters", fn() -> Unit {
         while m.roster_latch.wait() {
           if m.running.load() == 0 { break }
           let _ = m.input.send(McpTold::PeersSync)
         }
-      })
+      }) })
     }
     None => ()
   }
@@ -298,6 +300,7 @@ pub fn ManagedMcp::reload(self : ManagedMcp, w : World, name : String) -> Unit {
 }
 
 fn ManagedMcp::run(self : ManagedMcp, w : World, workers : Scope) -> Unit {
+  let mut seen = ""
   while true {
     let wait = self.next_retry(clock_now_ms(w))
     let got = if wait < 0L { match self.input.recv() { Some(m) => Ok(Some(m)); None => Ok(None) } } else { self.input.recv_timeout(wait) }
@@ -356,6 +359,7 @@ fn ManagedMcp::run(self : ManagedMcp, w : World, workers : Scope) -> Unit {
       Ok(Some(Wake)) => ()
     }
     self.retry_due(w, workers)
+    seen = self.mark_view(seen)
   }
   let closing : Array[HttpMcp] = []
   self.slots.with_lock(fn(held) {
@@ -363,6 +367,35 @@ fn ManagedMcp::run(self : ManagedMcp, w : World, workers : Scope) -> Unit {
     held.clear()
   })
   self.close_apart(w, workers, closing)
+}
+
+/// `marks` gets one whenever how config.json's servers run changed (`view`): the overview shows it, and a server is
+/// ready, failed or tried again long after whoever changed it was answered.
+pub fn ManagedMcp::mark_view_with(self : ManagedMcp, marks : host_runtime::BoundedChan[Bool]) -> Unit {
+  let _ = self.view_marks.lock()
+  self.view_marks.set(Some(marks))
+  self.view_marks.unlock()
+}
+
+// What `view` says of the servers now, a mark put where it is not what was `seen`.
+fn ManagedMcp::mark_view(self : ManagedMcp, seen : String) -> String {
+  let now = StringBuilder()
+  self.slots.with_lock(fn(held) {
+    for name in sorted_names(held) {
+      match held.get(name) {
+        Some(slot) if slot.workspace is None => {
+          for part in [name, slot.status, slot.error.unwrap_or(""), slot.tools_raw] { now.write_string(part); now.write_string("\u{0}") }
+        }
+        _ => ()
+      }
+    }
+  })
+  let now = now.to_string()
+  if now == seen { return seen }
+  let marks = self.view_marks.lock()
+  self.view_marks.unlock()
+  if let Some(marks) = marks { let _ = marks.try_send(true) }
+  now
 }
 
 fn ManagedMcp::with_slot(self : ManagedMcp, name : String, gen : Int, f : (Slot) -> Slot) -> Unit {
@@ -781,9 +814,10 @@ pub fn ManagedMcp::call_tool(self : ManagedMcp, w : World, server : String, tool
     (Some(asks), _, _) => {
       let reply : Channel[McpCallReply] = Channel::new(1)
       if !asks.send(StdioAsk::Call(tool, base_codec::json_stringify(args), reply)) { return error_reply_json("MCP server " + server + " closed") }
-      match reply.recv_timeout(MCP_CALL_MS + 5000L) {
-        Ok(Some(r)) if r.ok => match base_codec::json_parse(r.body) { Ok(v) => v; Err(e) => error_reply_json(e) }
-        Ok(Some(r)) => error_reply_json(r.body)
+      match host_runtime::wait_until(reply, match caller { Some(c) => host_runtime::CancelToken::any(self.stop, c); None => self.stop }, MCP_CALL_MS + 5000L) {
+        Got(r) if r.ok => match base_codec::json_parse(r.body) { Ok(v) => v; Err(e) => error_reply_json(e) }
+        Got(r) => error_reply_json(r.body)
+        Stopped => error_reply_json("the wait for MCP server " + server + " was cut short; the call may have been done")
         _ => error_reply_json("MCP server " + server + " closed")
       }
     }

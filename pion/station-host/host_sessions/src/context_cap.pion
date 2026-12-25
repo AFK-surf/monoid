@@ -39,11 +39,13 @@ fn suffix_window(model : String) -> Int {
 }
 
 fn model_window(models : Option[base_codec::Json], model : String) -> Option[Int] {
+  model_window_by(fn(id : String) -> Option[base_codec::Json] { match models { Some(all) => base_codec::json_get(all,id); None => None } },model)
+}
+
+fn model_window_by(find : (String) -> Option[base_codec::Json], model : String) -> Option[Int] {
   let suffix = suffix_window(model)
-  if models is Some(all) {
-    if catalog_entry_for(all,model) is Some(entry) {
-      if prop(entry,"context") is Num(n,_) && n > suffix.to_double() && n <= 2147483647.0 && n == n.floor() { return Some(n.to_int()) }
-    }
+  if catalog_lookup(find,model) is Some(entry) {
+    if prop(entry,"context") is Num(n,_) && n > suffix.to_double() && n <= 2147483647.0 && n == n.floor() { return Some(n.to_int()) }
   }
   if suffix > 0 { Some(suffix) } else { None }
 }
@@ -72,8 +74,7 @@ fn context_problem(v : base_codec::Json, runtime : String, model : String, windo
 
 fn context_asked(v : base_codec::Json, runtime : String, model : String, window : Option[Int], refusals~ : Array[OpenLocalErr] = []) -> Result[Unit,sql_db::SqlError] {
   if context_problem(v,runtime,model,window) is Some(e) {
-    refusals.push(e)
-    return Err(reject(station_ops::tr(station_ops::Lang::En,e.key,e.args)))
+    return Err(refuse_change(refusals,e))
   }
   Ok(())
 }

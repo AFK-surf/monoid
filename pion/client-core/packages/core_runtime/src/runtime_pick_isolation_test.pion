@@ -603,7 +603,7 @@ test "runtime: other-station quota ticks isolate pick, cold open skips lent mode
       base_codec::json_obj([
         ("label", base_codec::json_str("5 小时")),
         ("usedPercent", base_codec::json_int(100)),
-        ("resetsAt", base_codec::json_int(7200000)),
+        ("resetsAt", base_codec::json_int64(4102444800000L)),
       ]),
     ])),
   ])
@@ -630,7 +630,7 @@ test "runtime: other-station quota ticks isolate pick, cold open skips lent mode
       base_codec::json_obj([
         ("label", base_codec::json_str("5 小时")),
         ("usedPercent", base_codec::json_int(100)),
-        ("resetsAt", base_codec::json_int(7200000)),
+        ("resetsAt", base_codec::json_int64(4102444800000L)),
       ]),
     ])),
   ])
@@ -673,7 +673,7 @@ test "runtime: other-station quota ticks isolate pick, cold open skips lent mode
     ("state", base_codec::json_str("ok")),
     ("checkedAt", base_codec::json_int(2100)),
     ("windows", base_codec::json_arr([base_codec::json_obj([("scope", base_codec::json_str("gemini")), ("usedPercent", base_codec::json_int(20))])])),
-    ("scoped", base_codec::json_arr([base_codec::json_obj([("scope", base_codec::json_str("gpt-6.2-astra")), ("usedPercent", base_codec::json_int(100)), ("resetsAt", base_codec::json_int(7200000))])])),
+    ("scoped", base_codec::json_arr([base_codec::json_obj([("scope", base_codec::json_str("gpt-6.2-astra")), ("usedPercent", base_codec::json_int(100)), ("resetsAt", base_codec::json_int64(4102444800000L))])])),
   ]))
   sess.core.overview_cache.reset_counters()
   rpi_push_overview(sess, st2, present::cj_with(st2_base, "profiles", base_codec::json_arr([st2_scoped_p])))

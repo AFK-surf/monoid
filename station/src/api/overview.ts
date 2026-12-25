@@ -340,7 +340,7 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
     context: roundCached(round, "st:context", () => contextView(raw)),
     // Whether it sends its log to still.fail (routes/diagnostics.ts).
     diagnostics: roundCached(round, "st:diagnostics", () => diagnosticsView(raw)),
-    network: roundCached(round, "st:network", () => networkView(raw)),
+    network: roundCached(round, "st:network", () => networkView(raw, d.cloud.state, process.env.STILLFAIL_NO_DHT === "1")),
     drive,
     // What its search finds of the machine: its files through Spotlight (macOS) or walked as asked, and
     // whether the person's own mail, messages and the like too.

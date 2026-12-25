@@ -105,7 +105,7 @@ fn ClientCore::wire_station_hooks(
     if !events.revisions.running.contains(th) { events.revisions.moved(th) }
     self.revision_due(events, th, false)
   }
-  events.on_entry_written = fn(th : Int, n : Int) -> Unit { invalidate_chat_entry(pages, station, th, n) }
+  events.on_entry_written = fn(th : Int, n : Int, edits : Option[Int]) -> Unit { invalidate_chat_entry(pages, station, th, n, edits) }
   events.log_indices = Some(self.log_indices)
   events.shared_lang = self.lang
   events.shared_origin = self.cloud_origin
@@ -238,6 +238,7 @@ fn ClientCore::wire_station_hooks(
     if is_removal {
       // A pending detail can answer after the deletion commits but before the frame drains.
       for key in sessions { self.transcripts.detail_reading.remove(tk(station, key)) }
+      for th in events.handoff.threads_gone { self.read_recovery.summary_due.remove(rr_thread_key(station, th)) }
       for th in threads {
         self.history_caught_up(station, th, true)
         let key = chat_page_key(station, th)
@@ -431,7 +432,7 @@ fn ClientCore::wire_station_hooks(
     told.unsure = true
     self.advance_arc_over_untracked(st, span)
     self.rows_memo.count_commit(span, rows_complete=false, touched_station=Some(st))
-    self.rows_memo.invalidate_station(st, keep_row_span=true)
+    self.rows_memo.invalidate_station(st, keep_row_span=true, archived=span.is_none() || events.untracked_archived)
     // (only this station's rows written: those held of the others' stand, and of its own those no row told names
     // where the rest changed only their `unread` and `tone`)
     match span {
@@ -439,9 +440,9 @@ fn ClientCore::wire_station_hooks(
         // (the chats kept read in each inbox: of this station's, those the told rows and read threads name, or all of
         // them where its writes name none; the other stations' and workspaces' stand)
         let named = self.advance_kept_over_untracked(st, db_span, unread, events.untracked_kept_told)
-        self.advance_untracked_chat_memos(st, named, db_span, events.untracked_opened, observed, unread~, kept_told=events.untracked_kept_told, archived_keys=events.untracked_archived_keys)
+        self.advance_untracked_chat_memos(st, named, db_span, events.untracked_opened, observed, unread~, kept_told=events.untracked_kept_told, archived_keys=events.untracked_archived_keys, archived=events.untracked_archived)
       }
-      None => ()
+      None => self.archive_look()
     }
   }
   events.on_rows_archived = fn(st : String, projects_changed : Bool, tags_changed : Bool) -> Unit {

@@ -127,6 +127,15 @@ test "B6e-2a copies: S3-only, mixed, failed, unconfigured and restore offers" {
       panic("evictArchivedAfterDays of " + raw)
     }
   }
+  // Whether the viewer may change the S3 targets, as the station said it: a station from before says nothing.
+  for row in [("true", "true"), ("false", "false"), ("null", ""), ("1", "")] {
+    let (raw, want) = row
+    let got = cj_get(cj_at(b6e2a_copies("{\"to\":7,\"backup\":{\"mode\":\"auto\",\"canEditS3\":" + raw + "}}"), "backup"), "canEditS3")
+    if (match got { Some(v) => base_codec::json_stringify(v); None => "" }) != want {
+      panic("canEditS3 of " + raw)
+    }
+  }
+  if !cj_get(backup, "canEditS3").is_none() { panic("no canEditS3 from a station before it") }
   let failed = b6e2a_copies(settings + target + ",\"error\":\"AccessDenied\",\"reason\":\"error\"}]}}")
   b6e2a_copies_field(cj_arr(cj_at(failed, "backup"), "s3")[0], "statusLine", "同步失败")
   let none = b6e2a_copies(settings + "]}}")

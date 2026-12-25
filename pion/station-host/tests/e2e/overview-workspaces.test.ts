@@ -22,13 +22,19 @@ setupRetireHarness();
 // (a station of the home workspace alone, never reached: named by the share, told of it, shown to the home's members)
 const ELSEWHERE = "e".repeat(64);
 
-async function withTimeout<T>(p: Promise<T>, ms: number, msg: string): Promise<T> {
+/// Resolves once the station took in that `ep`'s device left: what of its asks waited is told to the sessions actor
+/// before the line is written, so whatever is asked of the actor from here on finds their slots free.
+const left = (station: { said: () => string; err: () => string }, ep: { id: () => string }) =>
+  given("the device's connection ended", () => station.said().split("\n").some((l) => l.includes("a device's connection ended") && l.includes(ep.id().slice(0, 12))), station.err);
+
+/// `p`, or an error saying `msg()` as things stand once `ms` ran out.
+async function withTimeout<T>(p: Promise<T>, ms: number, msg: () => string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       p,
       new Promise<never>((_, rej) => {
-        timer = setTimeout(() => rej(new Error(msg)), ms);
+        timer = setTimeout(() => rej(new Error(msg())), ms);
       }),
     ]);
   } finally {
@@ -143,7 +149,7 @@ test("each member's overview, asked and told on a stream coming back, is of thei
       assert.equal(share.users.includes(ELSEWHERE), name === "Home", `${who}: a station of the home workspace alone shown to its members`);
       assert.deepEqual(o.profiles[0].usedBy, mine, `${who}: the connects a profile runs, of its own workspace alone`);
       assert.equal(o.autoChats.enabled, true, `${who}: takes chats assigned automatically, as config.json says`);
-      assert.deepEqual(o.features, ["terminal", "projects", "folders", "stationMove", "scheduling", "plugins", "memberMentions", "lightMove", "chatModelHandoff"], `${who}: advertises graduated features including projects, the scheduler, plugins, and member mentions`);
+      assert.deepEqual(o.features, ["terminal", "projects", "folders", "stationMove", "scheduling", "plugins", "memberMentions", "mergedEntry", "lightMove", "chatModelHandoff"], `${who}: advertises graduated features including projects, the scheduler, plugins, and member mentions`);
       assert.equal(o.autoChats.canEdit, name === "Home", `${who}: only the station's managers change it (the joined member is no manager)`);
       const { shaped, dropped } = throughCore(o);
       assert.equal(dropped, 0, `${who}: the core keeps every connect`);
@@ -264,7 +270,7 @@ test("old v13 store without session_count_meta backfills in background and waits
     //    then confirm home.conn's requests are admitted and parked (would fail with 503 if profiles.gone(token) were removed).
     await epDrop.close();
     await Promise.all(droppedReqs);
-    await new Promise((r) => setTimeout(r, 100));
+    await left(station, epDrop);
     // 1b. P1-1 + R8 P2-2:
     //     First verify an async POST /profiles whose member disconnects mid-probe releases its slot and does NOT park on completion;
     //     then verify a live async POST /profiles with paused probe holds its reserved slot while 32 GETs try to fill the queue.
@@ -302,12 +308,27 @@ test("old v13 store without session_count_meta backfills in background and waits
       goneProfBody,
     ).catch(() => null);
     await goneSeen;
+    // 31 of 32 GETs fill the queue beside the slot GoneProf holds: the one refused says all 32 reached the actor.
+    const epFill = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+    let epFillClosed: Promise<void> | null = null;
+    const closeEpFill = () => (epFillClosed ??= epFill.close());
+    cleanupFns.push(closeEpFill);
+    const fillConn = await openAdminConn(epFill, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", epFill.id()));
+    let settledFill = 0;
+    const fillReqs = Array.from({ length: 32 }, () => adminCall(fillConn.conn, "GET", "/overview").then((r) => { settledFill++; return r; }).catch(() => null));
+    const fillOverflow = await Promise.race(fillReqs);
+    assert.equal(fillOverflow?.status, 503, `32nd GET while GoneProf's async POST /profiles holds 1 reserved slot must hit 503: ${fillOverflow?.body}`);
+    // (a DELETE of no connect takes no slot: refused 503 while none is free, else 400)
+    const noConnect = () => adminCall(home.conn, "DELETE", "/connects/none-such");
     await epGone.close();
     await goneProfReq;
-    await new Promise((r) => setTimeout(r, 80));
+    await left(station, epGone);
+    const heldByGone = await noConnect();
+    assert.equal(heldByGone.status, 503, `GoneProf keeps its slot until its probe ends, its member gone: ${heldByGone.body}`);
     releaseGone();
-    await new Promise((r) => setTimeout(r, 150));
-    // Now start live Review profile; if GoneProf had leaked a parked slot, only 30 GETs would fit instead of 31.
+    // GoneProf ends without parking: its slot comes free while the 31 GETs stay parked (parked for nobody, it never would).
+    await given("GoneProf's slot free", async () => (await noConnect()).status === 400, station.err);
+    // Now start live Review profile: it takes that slot, the only one free.
     const reviewProfilePromise = adminCall(
       home.conn,
       "POST",
@@ -317,25 +338,16 @@ test("old v13 store without session_count_meta backfills in background and waits
     );
     reviewProfilePromise.catch(() => {});
     await revSeen;
-    const epFill = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
-    let epFillClosed: Promise<void> | null = null;
-    const closeEpFill = () => (epFillClosed ??= epFill.close());
-    cleanupFns.push(closeEpFill);
-    const fillConn = await openAdminConn(epFill, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", epFill.id()));
-    let settledFill = 0;
-    const fillReqs = Array.from({ length: 32 }, () => adminCall(fillConn.conn, "GET", "/overview").then((r) => { settledFill++; return r; }).catch(() => null));
-    const fillOverflow = await Promise.race(fillReqs);
-    assert.equal(fillOverflow?.status, 503, `32nd GET while async POST /profiles holds 1 reserved slot must hit 503: ${fillOverflow?.body}`);
-    // Verify the remaining 31 GETs did NOT immediately 503 (proving GoneProf did not leak a parked slot).
-    await new Promise((r) => setTimeout(r, 60));
+    const revOverflow = await adminCall(home.conn, "GET", "/overview");
+    assert.equal(revOverflow.status, 503, `32nd GET while async POST /profiles holds 1 reserved slot must hit 503: ${revOverflow.body}`);
     assert.equal(settledFill, 1, `exactly 1 of 32 fill GETs should overflow 503 (GoneProf must leak 0 parked slots), got ${settledFill}`);
     releaseRev();
-    await new Promise((r) => setTimeout(r, 120));
+    await given("Review written", () => ((readJson(join(a.data, "config.json")).profiles ?? []) as Array<{ id: string }>).some((p) => p.id === "review"), station.err);
     await closeEpFill();
     await Promise.all(fillReqs);
+    await left(station, epFill);
     mockApi.closeAllConnections();
     await new Promise<void>((r) => mockApi.close(() => r()));
-    await new Promise((r) => setTimeout(r, 80));
     // 2. While STILL locked, send member GET /overview, local GET /admin-api/overview, PUT /auto-chats, POST /profiles, and POST /comma/connects (P1-1).
     //    All must park (not settle before COMMIT, not 503) while both member GET /jobs and local GET /admin-api/jobs still answer 200 immediately.
     let commaSettled = false;
@@ -398,7 +410,7 @@ test("old v13 store without session_count_meta backfills in background and waits
     const retryGoneProf = await withTimeout(
       adminCall(home.conn, "POST", "/profiles", { "content-type": "application/json", "idempotency-key": "r10-gone-prof-key" }, goneProfBody),
       2000,
-      "idempotent retry of GoneProf hung after disconnect",
+      () => "idempotent retry of GoneProf hung after disconnect",
     );
     assert.equal(retryGoneProf.status, 200, `idempotent retry of GoneProf must return 200: ${retryGoneProf.body}`);
     const retryGoneJson = JSON.parse(retryGoneProf.body);
@@ -485,7 +497,7 @@ test("old v13 store without session_count_meta backfills in background and waits
     const secondRes = await withTimeout(
       adminCall(connB.conn, "GET", "/overview"),
       2000,
-      "second GET /overview hung after permanent worker failure",
+      () => "second GET /overview hung after permanent worker failure",
     );
     assert.equal(secondRes.status, 500, `second GET after worker DDL failure must immediately be 500: ${secondRes.body}`);
     assert.match(secondRes.body, /session_count_seen/);
@@ -514,31 +526,57 @@ test("old v13 store without session_count_meta backfills in background and waits
   writeFileSync(join(c.data, "mesh", "cloud.json"), JSON.stringify({ ...cMem, station: c.id, origin: pc.origin, relay_url: "", relay_urls: [], revocations: [] }));
   const dbPathC = join(c.data, "stillfail.db");
   copyFileSync(templateDbPath, dbPathC);
+  // The Bot API as a new Telegram connect asks it about its token: answered that the token is wrong, once `refuseBot`.
+  let botAsked!: () => void;
+  let refuseBot!: () => void;
+  const botSeen = new Promise<void>((r) => { botAsked = r; });
+  const botGate = new Promise<void>((r) => { refuseBot = r; });
+  const botApi = createServer(async (_req, res) => {
+    botAsked();
+    await botGate;
+    res.writeHead(401, { "content-type": "application/json", connection: "close" });
+    res.end(JSON.stringify({ ok: false, error_code: 401, description: "Unauthorized" }));
+  });
+  await new Promise<void>((r) => botApi.listen(0, "127.0.0.1", () => r()));
+  const botUrl = `http://127.0.0.1:${(botApi.address() as { port: number }).port}`;
   const holderC = new DatabaseSync(dbPathC, { timeout: 5000 });
   holderC.exec("BEGIN IMMEDIATE");
-  const stationC = await launch(c.data, c.app, { PATH: binOf("a-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "c", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  const stationC = await launch(c.data, c.app, { PATH: binOf("a-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "c", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", STILLFAIL_TELEGRAM_API_URL: botUrl });
   const epC = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   try {
     const portC = await given("stationC mesh listening", () => stationC.meshPort(), stationC.err);
     const connC = await openAdminConn(epC, c.id, `127.0.0.1:${portC}`, signMemberJwt("w1", epC.id()));
-    const parkedGets = Array.from({ length: 31 }, () => {
+    // Each request comes on a stream of its own, so the order sent is not the order they reach the actor in. A Telegram
+    // connect being added holds one slot while 32 GETs ask for the 31 left: the one refused says all 32 reached the
+    // actor and 31 are parked. The connect is then refused, its slot let go before its answer: one slot is free.
+    const adding = adminCall(
+      connC.conn,
+      "POST",
+      "/telegram/connects",
+      { "content-type": "application/json" },
+      Buffer.from(JSON.stringify({ bind: { runtime: "claude" }, telegram: { botToken: `123456789:${"A".repeat(35)}` } })),
+    );
+    adding.catch(() => {});
+    await Promise.race([botSeen, adding.then((r) => { throw new Error(`POST /telegram/connects answered before its bot was asked: ${r.status} ${r.body}`); })]);
+    const parkedGets = Array.from({ length: 32 }, () => {
       const p = adminCall(connC.conn, "GET", "/overview");
       p.catch(() => {});
       return p;
     });
-    // Wait until a 32nd probe GET would be the last slot: wait for the 31 GETs to reach the actor (verified by 5 of 6 writes returning 503 before COMMIT).
-    await new Promise((r) => setTimeout(r, 250));
+    const overflowC = await Promise.race(parkedGets);
+    assert.equal(overflowC.status, 503, `32nd GET while a connect being added holds 1 slot must hit 503: ${overflowC.body}`);
+    refuseBot();
+    const added = await adding;
+    assert.equal(added.status, 400, `a connect with a wrong bot token must be refused: ${added.body}`);
     const putIds = ["c1", "c2", "c3"];
     const delIds = ["c4", "c5", "c6"];
-    let rejectedBeforeCommit = 0;
+    const answeredBeforeCommit: number[] = [];
     let resolveFive503!: () => void;
     const five503Ready = new Promise<void>((resolve) => { resolveFive503 = resolve; });
     const trackWrite = (p: Promise<{ status: number; body: string }>) =>
       p.then((r) => {
-        if (r.status === 503) {
-          rejectedBeforeCommit += 1;
-          if (rejectedBeforeCommit === 5) resolveFive503();
-        }
+        answeredBeforeCommit.push(r.status);
+        if (answeredBeforeCommit.filter((status) => status === 503).length === 5) resolveFive503();
         return r;
       });
     const putPromises = putIds.map((id, idx) =>
@@ -557,7 +595,7 @@ test("old v13 store without session_count_meta backfills in background and waits
     await withTimeout(
       five503Ready,
       5000,
-      `expected 5 concurrent writes to be rejected 503 before COMMIT, got ${rejectedBeforeCommit}`,
+      () => `expected 5 concurrent writes to be rejected 503 before COMMIT, got ${answeredBeforeCommit.filter((status) => status === 503).length} (answered: ${JSON.stringify(answeredBeforeCommit)})`,
     );
     holderC.exec("COMMIT");
     const [getRes, putRes, delRes] = await Promise.all([
@@ -565,7 +603,7 @@ test("old v13 store without session_count_meta backfills in background and waits
       Promise.all(putPromises),
       Promise.all(delPromises),
     ]);
-    for (const r of getRes) assert.equal(r.status, 200, r.body);
+    assert.deepEqual(getRes.map((r) => r.status).sort(), [...Array.from({ length: 31 }, () => 200), 503], "the 31 parked GETs are answered, the one refused above stays the only one");
     const allWrites = [...putRes, ...delRes];
     assert.equal(allWrites.filter((r) => r.status === 200).length, 1, `exactly 1 concurrent write should claim the 32nd slot: ${JSON.stringify(allWrites.map((r) => r.status))}`);
     assert.equal(allWrites.filter((r) => r.status === 503).length, 5, `remaining 5 concurrent writes must be rejected 503: ${JSON.stringify(allWrites.map((r) => r.status))}`);
@@ -589,6 +627,9 @@ test("old v13 store without session_count_meta backfills in background and waits
       }
     });
   } finally {
+    refuseBot();
+    botApi.closeAllConnections();
+    botApi.close();
     try { holderC.exec("ROLLBACK"); } catch {}
     holderC.close();
     await epC.close();

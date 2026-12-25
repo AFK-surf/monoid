@@ -31,7 +31,7 @@ fn w7b_rm_dir(dir : String) -> Unit {
 }
 
 fn w7b_move_handle(data : String) -> MoveHandle {
-  MoveHandle::{
+  MoveHandle::{ leaving: host_runtime::CancelToken::new(),
     asks: Channel::new(4),
     peers: host_mesh::PeerQueue::new(),
     turns: Channel::new(4),

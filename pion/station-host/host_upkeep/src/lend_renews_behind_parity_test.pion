@@ -57,8 +57,7 @@ test "parity(lend-renews-behind): Claude early-renewal answers fresh within boun
   let b = mesh.add_station(b_id, "w", "[]", false, "lrb-cc")
 
   let renew_q : Channel[String] = Channel::new(16)
-  let dummy_homes : Channel[Bool] = Channel::new(4)
-  a.sharing.sessions = Some((renew_q, dummy_homes, 0L))
+  a.sharing.sessions = Some((renew_q, 0L))
 
   let home_a = a.data + "/homes/cc"
   debug_assert(station_sys::mkdir_p(home_a), "mkdir claude home")

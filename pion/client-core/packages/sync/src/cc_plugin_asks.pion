@@ -600,8 +600,11 @@ fn ClientCore::plugin_ask_sign_k(
     if reg::verify_registry(again, reg::SafeModePolicy::Locked(self.plugins_owner_keys(a.ws))) is Err(_) {
       return refuse(self.plugin_untrusted())
     }
-    let sign = match (self.device_sign_key, self.lock_writes.sign) {
-      (Some(k), Some(s)) => if k == key { s } else { return refuse(self.plugin_not_signer()) }
+    let sign = match self.lock_effective_sign_key_for_ws(a.ws) {
+      Some(k) if k == key => match self.signer_for_key(k) {
+        Some(s) => s
+        None => return refuse(self.plugin_not_signer())
+      }
       _ => return refuse(self.plugin_not_signer())
     }
     match self.plugins_owner_signer(a.ws) {

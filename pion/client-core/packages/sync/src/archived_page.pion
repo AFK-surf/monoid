@@ -291,6 +291,7 @@ fn archived_rows_known(
 }
 
 struct ArchivePagePutResult {
+  delta : views::ArchiveDelta
   last : Option[Double]
   count_by : Int
   changed : Bool
@@ -298,8 +299,10 @@ struct ArchivePagePutResult {
   tags_changed : Bool
 }
 
-fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confirmed : Int64, docs : StationSearches) -> sql::SqlResult[ArchivePagePutResult] {
+fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confirmed : Int64, docs : StationSearches, cached : Bool = false, diffs : Option[HotChatRows] = None) -> sql::SqlResult[ArchivePagePutResult] {
   let st = sql::SqlParam::Text(station)
+  let delta = views::ArchiveDelta::new()
+  delta.complete = cached && !page.clear
   let mut count_by = 0
   let mut changed = false
   let mut projects_changed = page.clear
@@ -416,7 +419,7 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
         match local {
           Some((positions, moved)) => {
             places = positions
-            if moved { changed = true }
+            if moved { changed = true; delta.complete = false }
           }
           None => {
             // (the gap holds no more doubles: integer places after `prev_ord`, the untouched rows after it moved past them)
@@ -431,7 +434,7 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
                   params=[sql::SqlParam::Double(shift), st, sql::SqlParam::Double(next), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))],
                 ) {
                   sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-                  sql::SqlResult::Ok(n) => if n > 0 { changed = true }
+                  sql::SqlResult::Ok(n) => if n > 0 { changed = true; delta.complete = false }
                 }
               }
               _ => ()
@@ -443,11 +446,15 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
     let written : Array[base_codec::Json] = []
     for i in 0..<items.length() {
       let (id, row) = items[i]
-      match upsert_chat_change_in_burst(b, station, row, docs, place=Some(places[i]), replace=true, known=Some(known)) {
+      match upsert_chat_change_in_burst(b, station, row, docs, place=Some(places[i]), replace=true, known=Some(known), diffs~, source=ChatWriteSource::Archived) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(put) => {
           if put.changed {
             changed = true
+            if stored.contains(id) && put.before.is_none() { delta.complete = false }
+            delta.ids.push(id)
+            delta.add(put.before, -1)
+            delta.add(Some(put.after), 1)
             let (pc, tc) = views::archive_filter_delta(put.before, Some(put.after))
             if pc { projects_changed = true }
             if tc { tags_changed = true }
@@ -490,6 +497,26 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
   }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
+      // The final range includes every retained id. Read documents only for actual removals, in one batch.
+      if delta.complete {
+        let removed : Array[base_codec::Json] = []
+        for row in gone {
+          if row.1 == 1 && !ids.contains(row.0) && !page.seen.contains(row.0) { removed.push(base_codec::json_str(row.0)) }
+        }
+        if removed.length() > 0 {
+          let keys = base_codec::json_stringify(base_codec::json_arr(removed))
+          match b.query_each("SELECT json FROM chat WHERE station = ? AND archived = 1 AND id IN (SELECT value FROM json_each(?))", [st, sql::SqlParam::Text(keys)], fn(r : sql::SqlRow) -> Bool {
+            match base_codec::json_parse(r.col_text(0)) {
+              base_codec::JsonParseResult::Ok(doc) => delta.add(Some(doc), -1)
+              _ => delta.complete = false
+            }
+            true
+          }) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            _ => ()
+          }
+        }
+      }
       for row in gone {
         let (id, mark) = row
         if ids.get(id).is_none() && page.seen.get(id).is_none() {
@@ -507,6 +534,7 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(n) => if n > 0 {
               changed = true
+              delta.ids.push(id)
               count_by -= mark
               if mark == 1 {
                 projects_changed = true
@@ -526,5 +554,5 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => list_mark_written(b.db, "archived", station, marks)
   }
-  sql::SqlResult::Ok(ArchivePagePutResult::{ last, count_by, changed, projects_changed, tags_changed })
+  sql::SqlResult::Ok(ArchivePagePutResult::{ delta, last, count_by, changed, projects_changed, tags_changed })
 }

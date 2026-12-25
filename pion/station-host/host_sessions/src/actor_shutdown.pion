@@ -32,6 +32,15 @@ fn drain_archived(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remo
   owner.archived.clear()
 }
 
+/// Revokes source grants/approvals and cuts open tunnels after a chat move commits on this station.
+fn revoke_moved_session_grants(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting, passwords : Option[host_passwords::PasswordsService], devices : Option[host_devices::DevicesService], key : String) -> Unit {
+  let _ = owner.device_tunnels.close(key, None)
+  remoting.archived(key, db=Some(db))
+  release_archived_passwords(passwords, key, clock_now_ms(w), db=Some(db))
+  enroll_withdraw_session(db, remoting.box, key, clock_now_ms(w))
+  match devices { Some(d) => d.notify_session_archived(key); None => () }
+}
+
 // What waits on the sessions actor as it stops, answered so: refused.
 fn refuse_stopping(req : Request, data : String = "") -> Unit {
   match req {
@@ -100,8 +109,13 @@ fn refuse_stopping(req : Request, data : String = "") -> Unit {
   }
 }
 
-fn drain_stopping_request(owner : TurnOwner, req : Request) -> Unit {
+fn drain_stopping_request(w : Option[World], db : sql_db::Db, owner : TurnOwner, req : Request) -> Unit {
   match req {
+    // (told as the station stops: handed to the next process with the session's other notices)
+    StationNotice(key, text) => match owner.notices.push(db, key, text, remote_now()) {
+      Ok(_) => ()
+      Err(e) => match w { Some(ww) => io_eprintln(ww, "could not keep a station notice: " + e.message); None => () }
+    }
     Release(k) => owner.rooms.end(k)
     ReleaseStopped(k) => owner.rooms.end_stopped(k)
     CascadeDeleteDone(op_id, rep) => finish_cascade_delete_done(owner, op_id, rep)

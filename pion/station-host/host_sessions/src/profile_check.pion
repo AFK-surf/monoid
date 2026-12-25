@@ -329,6 +329,7 @@ fn check_api_provider_core(
   http_fn : (String, String, Array[(String, String)], String, Int) -> Result[(Int, String), String],
   kimi_api_override : Option[String] = None,
   featherless_override : Option[String] = None,
+  gemini_override : Option[String] = None,
   data : String = "",
 ) -> base_codec::Json {
   let effective_endpoint = if source.served && endpoint.is_none() {
@@ -383,6 +384,8 @@ fn check_api_provider_core(
     featherless_override.unwrap_or(base)
   } else if source.id == "kimi-code" || source.id == "kimi-code-global" {
     kimi_api_override.unwrap_or(base)
+  } else if source.id == "google" {
+    gemini_override.unwrap_or(base)
   } else {
     base
   }
@@ -440,7 +443,7 @@ fn check_api_provider_core(
     }
     Ok((st, _)) if st < 200 || st >= 300 => check_result_at(now, "unknown", words.tr("station.profile.noModelList", [("provider", source.name)]), None, None)
     Ok((_, body)) => {
-      learn_provider_model_facts(data, body, true)
+      learn_provider_model_facts(data, body, true, at=[at.chat, at.responses, at.anthropic])
       if source.id == "opencode" || source.id == "opencode-go" {
         let plan = if source.id == "opencode-go" && key != "" {
           match http_fn("GET", list_at + "/usage", [("authorization", "Bearer " + key)], "", 15000) {
@@ -553,7 +556,7 @@ fn check_api_provider(w : World, stop : host_runtime::CancelToken, data : String
     Ok((st, body))
   }
   // Test endpoint override for kimi-code (corresponds to Node `urls` injection in accounts-kimi.test.ts).
-  let res = check_api_provider_core(clock_now_ms(w), source, endpoint, protocol, key, is_login, words, env_get(w, "STILLFAIL_COMMAND_CODE_API"), env_get(w, "STILLFAIL_OPENROUTER_API"), http_fn, kimi_api_override=env_get(w, "STILLFAIL_KIMI_API"), featherless_override=env_get(w, "STILLFAIL_FEATHERLESS_API"), data=data)
+  let res = check_api_provider_core(clock_now_ms(w), source, endpoint, protocol, key, is_login, words, env_get(w, "STILLFAIL_COMMAND_CODE_API"), env_get(w, "STILLFAIL_OPENROUTER_API"), http_fn, kimi_api_override=env_get(w, "STILLFAIL_KIMI_API"), featherless_override=env_get(w, "STILLFAIL_FEATHERLESS_API"), gemini_override=env_get(w, "STILLFAIL_GEMINI_API"), data=data)
   let st = field(res, "state")
   if (source.id == "custom" || source.id == "featherless") && (st == "ok" || st == "unknown") {
     let probe_url = match station_drivers::resolve_endpoints(source, endpoint, protocol) {
@@ -648,14 +651,27 @@ fn check_profile_into(
   }
   // (an Antigravity CLI subscription's own check reads its sign-in and allowance; only a session opened to ask says
   // what it offers: agy_catalog.pion. One that reads none keeps what was found before.)
-  if field(profile, "runtime") == "agy" && field(check, "state") == "ok" && !is_borrowed(profile) && field(prop(profile, "access"), "kind") == "subscription" {
+  // On a key of its own nothing before says the CLI runs: its session is the check.
+  let runtime = field(profile, "runtime")
+  let checked = field(check, "state") == "ok" || field(check, "state") == "unknown"
+  if runtime == "agy" && checked && !is_borrowed(profile) {
+    let subscription = field(prop(profile, "access"), "kind") == "subscription"
+    let words = host_upkeep::config_lang(w, data)
     match agy_catalog(w, stop, data, profile) {
-      Ok(c) => return agy_catalog_apply(check, c)
+      Ok(c) if subscription => return agy_catalog_apply(check, c)
+      Ok(c) => return agy_catalog_apply(check_result(w, "ok", words.tr("station.profile.works", [("n", c.models.length().to_string())]), None, None), c)
       Err(err) => {
         io_eprintln(w, "accounts: could not list Antigravity CLI models profile=" + field(profile, "id") + " error=" + err)
-        return set_model_effort_error(check, "agy", err)
+        let said = if subscription { check } else { check_result(w, "failed", words.tr("station.profile.agyFailed", [("error", err)]), None, None) }
+        return set_model_effort_error(said, "agy", err)
       }
     }
+  }
+  if runtime == "hermes" && !is_borrowed(profile) {
+    return hermes_models_apply(check, hermes_models(w, stop, data, profile), prev_check, host_upkeep::config_lang(w, data))
+  }
+  if runtime == "kiro" && checked && !is_borrowed(profile) {
+    return kiro_catalog_apply(check, kiro_catalog(w, stop, data, profile), prev_check, host_upkeep::config_lang(w, data))
   }
   // (fx's own check says whether its credential works; only a session opened to ask says its models' levels:
   // accounts/index.ts `modelEfforts`, fx_catalog.pion)
@@ -805,7 +821,7 @@ fn check_profile_checked(
         if !sh.send(host_upkeep::ShareMsg::CopilotLease(p.id, rejected.unwrap_or(""), ch)) {
           return Err("station stopping")
         }
-        match ch.recv().unwrap_or(Err("station stopping")) {
+        match (match host_runtime::wait_unless(ch, stop) { Got(r) => r; _ => Err("station stopping") }) {
           Ok(l) => Ok(CopilotLease::{ token: l.token, api: l.api })
           Err(e) => Err(e)
         }

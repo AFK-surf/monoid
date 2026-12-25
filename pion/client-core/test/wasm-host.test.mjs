@@ -26,9 +26,13 @@ const pending = [
   "pion_core_dir_owner_lock_release", "pion_core_e2e_device_mode", "pion_core_former_file",
   "pion_core_kept_read", "pion_core_kept_stage", "pion_core_listen_close", "pion_core_listen_next",
   "pion_core_listen_open", "pion_core_listen_respond", "pion_core_picked_hash", "pion_core_picked_read",
-  "pion_core_picked_release", "pion_core_secure_ask", "pion_core_secure_close", "pion_core_secure_delete",
-  "pion_core_secure_get", "pion_core_secure_get_many", "pion_core_secure_open", "pion_core_secure_past",
-  "pion_core_secure_set", "pion_core_secure_take",
+  "pion_core_picked_release", "pion_core_secure_ask", "pion_core_secure_check_user", "pion_core_secure_close", "pion_core_secure_delete",
+  "pion_core_secure_get", "pion_core_secure_get_many", "pion_core_secure_kek_backend",
+  "pion_core_secure_kek_get", "pion_core_secure_kek_set", "pion_core_secure_legacy_allow",
+  "pion_core_secure_legacy_dir", "pion_core_secure_open", "pion_core_secure_past", "pion_core_secure_set",
+  "pion_core_secure_take", "pion_core_secure_v2_canon", "pion_core_secure_v2_dir_nonempty",
+  "pion_core_secure_v2_mode", "pion_core_secure_v2_read", "pion_core_secure_v2_remove",
+  "pion_core_secure_v2_same_file", "pion_core_secure_v2_secure_scan", "pion_core_secure_v2_write",
 ];
 
 async function owner(module, observe) {
@@ -92,7 +96,10 @@ for (const file of ["core.wasm", "core.opt.wasm"]) {
     assert.equal(api.pion_core_thread_csw(), -1n);
     assert.equal(api.pion_core_thread_faults(), -1n);
     assert.equal(api.pion_core_thread_sched_wait_us(), -1n);
+    assert.equal(api.pion_core_open_sample(), 0n);
     assert.equal(api.pion_core_thread_nice(), 1000);
+    assert.equal(api.pion_core_process_cpu_us(), -1n);
+    assert.equal(api.pion_core_asleep_us(), -1n);
     for (const name of ["dscp_supported", "perf_on", "e2e_handover_auto", "e2e_handover_by_tests",
       "e2e_trace_requests", "e2e_use_mesh", "e2e_trace_export_ms", "secure_test_asked", "listen_can"]) {
       assert.equal(api["pion_core_" + name](), 0, name);

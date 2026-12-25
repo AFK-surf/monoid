@@ -245,7 +245,7 @@ fn csh_failed(data : String) -> (ClientCore) -> String {
     let events = core.events
     match sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       events.rows_told_clear()
-      match events.upsert_chat_shared_in_burst(b, payload, hot=true) {
+      match events.upsert_chat_shared_in_burst(b, payload, ChatWriteSource::Live, hot=true) {
         sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => sql::SqlResult::Err(shell::ShellError::{ message: "stopped on purpose" })
       }

@@ -34,6 +34,10 @@ struct Client {
   mut gone : Option[AtomicInt]
   // Cancelled when the client disconnects or drain grace elapses while a `Later` request is pending.
   mut cancel : Option[host_runtime::CancelToken]
+  // The route its request matched, as registered ("" before one), when that was, and its handler's word for it.
+  mut route : String
+  mut asked_us : Int64
+  mut named : Option[Mutex[String]]
 }
 
 // The route starts its worker with concrete captures. Run the body there so
@@ -113,18 +117,25 @@ fn Server::detach_client(self : Server, w : World, fd : Int) -> Unit {
   let _ = self.clients.remove(fd)
 }
 
+// Whether a request's authority is this door's (a Unix socket's is not asked).
+fn Server::admits(self : Server, req : http1::Request) -> Bool {
+  self.port <= 0 || allowed(req, self.port) || (self.shown > 0 && allowed(req, self.shown))
+}
+
 fn Server::answer(self : Server, w : World, workers : Scope, fd : Int, c : Client, req : http1::Request, leftover : Bytes, status : () -> String) -> Bool {
   if self.closing {
-    write_reply(c, "503 Service Unavailable", [("Content-Type", "application/json")], "{\"error\":\"station is closing; retry on the new process\"}")
+    let own = match self.routes.closing { Some(f) if req.method == "POST" && self.admits(req) => f(request(req)); _ => None }
+    match own { Some(h) => { c.json_reply = true; begin_body(c, req, h); return false }; None => () }
+    write_reply(c, "503 Service Unavailable", [("Content-Type", "application/json")], CLOSING_SAID)
     return false
   }
   let is_preview = req.path.starts_with("/preview/") || req.path.starts_with("/admin-api/preview/")
-  if self.port > 0 && !allowed(req, self.port) && !(self.shown > 0 && allowed(req, self.shown)) && !(is_preview && local_host_only(req)) { reply(c, "403 Forbidden", "local requests only\n"); return false }
+  if !self.admits(req) && !(is_preview && local_host_only(req)) { reply(c, "403 Forbidden", "local requests only\n"); return false }
   let target = request(req)
   let route = match self.routes.lookup_method(target.path, req.method) {
     Missing => { reply(c,"404 Not Found","unknown path\n"); return false }
     WrongMethod => { reply(c,"405 Method Not Allowed",""); return false }
-    Matched(r) => r
+    Matched(r, template) => { c.route = template; c.asked_us = (self.now)(); r }
   }
   match route {
     Handle(f) => begin_body(c,req,f(target))
@@ -185,8 +196,7 @@ fn Server::answer(self : Server, w : World, workers : Scope, fd : Int, c : Clien
 fn Server::drop_client(self : Server, w : World, fd : Int) -> Unit {
   self.reactor.remove(w, fd)
   if self.clients.get(fd) is Some(c) {
-    if let Some(g) = c.gone { g.store(1) }
-    if let Some(tok) = c.cancel { host_runtime::cancel(tok) }
+    client_left(c.gone, c.cancel)
     match c.stream_close { Some(f) => f(); None => () }
     if (c.body is Some(body)) && (body.handler is Consume(sink)) { sink.close() }
   }
@@ -337,7 +347,7 @@ fn Server::accept(self : Server, w : World, listener : Int) -> Unit {
 
 fn Server::watch_client(self : Server, w : World, fd : Int, until_us : Int64) -> Bool {
   if !self.reactor.add(w, fd, Client(fd), net::EV_READ) { return false }
-  self.clients.set(fd, Client::{live:None, body: None, stream_close: None, buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: (self.now)() + until_us, unsent: -1, answered: false, json_reply: false, streaming: false, status_watch: false, next_status: "", response: "", offset: 0, read_eof: false, held: 0L, gone: None, cancel: None})
+  self.clients.set(fd, Client::{live:None, body: None, stream_close: None, buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: (self.now)() + until_us, unsent: -1, answered: false, json_reply: false, streaming: false, status_watch: false, next_status: "", response: "", offset: 0, read_eof: false, held: 0L, gone: None, cancel: None, route: "", asked_us: 0L, named: None})
   true
 }
 
@@ -363,8 +373,6 @@ fn Server::answered(self : Server, w : World) -> Unit {
     }
   }
 }
-
-extern "C" fn pion_rt_trim_thread() -> Unit
 
 fn Server::run(self : Server, w : World, workers : Scope, listener : Int, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool]) -> Result[Unit, String] {
   if !tcp_set_nonblock(w, listener, true) || !self.reactor.add(w, listener, Listen, net::EV_READ) || !self.reactor.add(w, inbox.fd, Inbox, net::EV_READ) || !self.reactor.add(w, self.answers.fd, Answers, net::EV_READ) { let _ = ready.send(false); return Err("cannot start HTTP actor") }
@@ -417,7 +425,6 @@ fn Server::run(self : Server, w : World, workers : Scope, listener : Int, inbox 
         }
       }
     }
-    pion_rt_trim_thread()
   }
   Ok(())
 }
@@ -437,7 +444,7 @@ fn Server::has_flushing(self : Server) -> Bool {
   false
 }
 
-fn Server::drain(self : Server, w : World, workers : Scope, status : () -> String, grace_deadline_us : Int64, hard_deadline_us : Int64) -> Unit {
+fn Server::drain(self : Server, w : World, workers : Scope, status : () -> String, grace_deadline_us : Int64, hard_deadline_us : Int64, on_left : (ImmArray[DrainLeft]) -> Unit) -> Unit {
   self.closing = true
   if !self.has_held() { return }
   let drain_token = host_runtime::CancelToken::new()
@@ -509,17 +516,18 @@ fn Server::drain(self : Server, w : World, workers : Scope, status : () -> Strin
       }
     }
   }
+  let left = drain_left(self.clients, (self.now)())
+  if left.length() > 0 { on_left(left) }
   // Grace elapsed: cancel any still-wedged held requests and answer them with 503 + Connection: close.
   let mut any_503 = false
   for fd in self.clients.keys() {
     let c = self.clients[fd]
     if c.held != 0L {
-      if let Some(g) = c.gone { g.store(1) }
-      if let Some(tok) = c.cancel { host_runtime::cancel(tok) }
+      client_left(c.gone, c.cancel)
       c.held = 0L
       c.gone = None
       c.cancel = None
-      write_reply(c, "503 Service Unavailable", [("Content-Type", "application/json")], "{\"error\":\"station is closing; retry on the new process\"}")
+      write_reply(c, "503 Service Unavailable", [("Content-Type", "application/json")], CLOSING_SAID)
       self.update(w, fd, c)
       any_503 = true
     }
@@ -556,7 +564,8 @@ pub fn serve(w : World, carry : Option[String], token : host_runtime::CancelToke
 // connections here), taken as this door's authority too.
 // `unix_socket`: when true, `listener` is a station-owned `0600` AF_UNIX socket (such as `<data>/run/mcp.sock`) so
 // TCP loopback port checks are skipped and only the caller's explicitly registered routes are served.
-pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::CancelToken, listener : Int, door : Door, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool], routes : Routes, shown : Int = -1, unix_socket : Bool = false, drain_ms : Int64 = 0L, drain_deadlines : Option[Mutex[(Int64, Int64)]] = None, clock : () -> Int64 = fn() -> Int64 { clock_monotonic_us() }, write_carry : (String, Bytes) -> Result[Unit, String] = fn(path : String, bytes : Bytes) -> Result[Unit, String] { fs_write_atomic_bytes(path, bytes) }) -> Result[Unit, String] {
+// `on_left`: told, on this thread, what a stop had waited its whole grace for (never called where nothing was left).
+pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::CancelToken, listener : Int, door : Door, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool], routes : Routes, shown : Int = -1, unix_socket : Bool = false, drain_ms : Int64 = 0L, drain_deadlines : Option[Mutex[(Int64, Int64)]] = None, clock : () -> Int64 = fn() -> Int64 { clock_monotonic_us() }, write_carry : (String, Bytes) -> Result[Unit, String] = fn(path : String, bytes : Bytes) -> Result[Unit, String] { fs_write_atomic_bytes(path, bytes) }, on_left : (ImmArray[DrainLeft]) -> Unit = fn(_left : ImmArray[DrainLeft]) -> Unit { () }) -> Result[Unit, String] {
   let history = match carry {
     Some(path) => if fs_exists(w,path) {
       let loaded = match fs_read(w,path) { Ok(text) => from_snapshot(text); Err(_) => Err("cannot read event snapshot") }
@@ -610,7 +619,7 @@ pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::Can
         (0L, 0L)
       }
     }
-    if grace_us > 0L || hard_us > 0L { s.drain(w, workers, status, grace_us, hard_us) }
+    if grace_us > 0L || hard_us > 0L { s.drain(w, workers, status, grace_us, hard_us, on_left) }
     for fd in s.clients.keys() { s.drop_client(w, fd) }
     answers.stop()
     host_runtime::cancel(token)

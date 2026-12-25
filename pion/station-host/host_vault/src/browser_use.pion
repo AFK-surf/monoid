@@ -41,14 +41,19 @@ fn VaultDoor::browser_use_with(self : VaultDoor, ws : String, request : String, 
 }
 
 fn VaultDoor::browser_use_on(self : VaultDoor, db : sql_db::Db, ws : String, request : String, session : String, resume : Bool, home : String, now : Int64, plain_allowed : (String) -> Bool, stop : Option[host_runtime::CancelToken] = None) -> Result[Option[BrowserUse],String] {
+  match station_store::session_is_live_here(db, session) {
+    Ok(true) => ()
+    Ok(false) => return Ok(None)
+    Err(_) => return Err("vault storage unavailable")
+  }
   let found = if resume && ws != "" {
     // Resuming a kept browser context that already recorded its historical grant workspace `ws`:
     // match that exact `r.ws = ws` even if the session's current workspace later changed, while
     // strictly refusing any other/wrong explicit `ws`.
-    db.first("SELECT r.body,s.token,COALESCE(s.ws,?4) AS session_ws FROM vault_requests r JOIN sessions s ON s.key=r.session WHERE r.ws=?1 AND r.id=?2 AND r.session=?3 AND r.status='granted' AND s.archived_at IS NULL",
+    db.first("SELECT r.body,s.token,COALESCE(s.ws,?4) AS session_ws FROM vault_requests r JOIN sessions s ON s.key=r.session WHERE r.ws=?1 AND r.id=?2 AND r.session=?3 AND r.status='granted' AND s.archived_at IS NULL AND " + station_store::SESSION_WS_LIVE_SQL,
       [text(ws),text(request),text(session),text(home)])
   } else {
-    db.first("SELECT r.body,s.token,COALESCE(s.ws,?4) AS session_ws FROM vault_requests r JOIN sessions s ON s.key=r.session WHERE r.ws=CASE WHEN ?1='' THEN COALESCE(s.ws,?4) ELSE ?1 END AND r.id=?2 AND r.session=?3 AND r.status='granted' AND s.archived_at IS NULL AND COALESCE(s.ws,?4)=r.ws",
+    db.first("SELECT r.body,s.token,COALESCE(s.ws,?4) AS session_ws FROM vault_requests r JOIN sessions s ON s.key=r.session WHERE r.ws=CASE WHEN ?1='' THEN COALESCE(s.ws,?4) ELSE ?1 END AND r.id=?2 AND r.session=?3 AND r.status='granted' AND s.archived_at IS NULL AND " + station_store::SESSION_WS_LIVE_SQL + " AND COALESCE(s.ws,?4)=r.ws",
       [text(ws),text(request),text(session),text(home)])
   }
   let row = match found {
@@ -58,7 +63,7 @@ fn VaultDoor::browser_use_on(self : VaultDoor, db : sql_db::Db, ws : String, req
       // On resume alone, allow locating the historical granted plain browser request by `(id, session)`
       // even when the session's current workspace differs, while explicit `ws != ""` stays strictly isolated.
       if ws != "" || !resume { return Ok(None) }
-      match db.first("SELECT r.body,s.token,COALESCE(s.ws,?3) AS session_ws FROM vault_requests r JOIN sessions s ON s.key=r.session WHERE r.id=?1 AND r.session=?2 AND r.status='granted' AND s.archived_at IS NULL LIMIT 1",
+      match db.first("SELECT r.body,s.token,COALESCE(s.ws,?3) AS session_ws FROM vault_requests r JOIN sessions s ON s.key=r.session WHERE r.id=?1 AND r.session=?2 AND r.status='granted' AND s.archived_at IS NULL AND " + station_store::SESSION_WS_LIVE_SQL + " LIMIT 1",
         [text(request),text(session),text(home)]) {
         Ok(Some(legacy)) => legacy
         Ok(None) => return Ok(None)

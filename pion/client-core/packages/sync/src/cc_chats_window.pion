@@ -51,11 +51,17 @@ struct ChatsWindows {
   arc_pinned : store::DbKeyedCache[Array[(store::ChatWindowRow, Option[Int64], Option[String])]]
   /// Each workspace's folders' record parsed, by the text it was parsed of (`folder_doc`).
   folder_docs : Map[String, (String, base_codec::Json)]
+  /// Each workspace's folders' record with its order at the chats' stations now, by the record it was made of
+  /// (`folder_doc_now`).
+  folder_docs_now : store::DbKeyedCache[(base_codec::Json, base_codec::Json)]
   folder_soon_ws : Map[String, (Int64, Int64)]
   /// The personal Arc lists made of their windows (`views::personal_arc_kept`).
   arc_made : views::PersonalArcMemo
-  /// The lists' bodies their runtimes were looked up in last, by reference (`arc_known`).
-  known : Array[(base_codec::Json, base_codec::Json, Array[String])]
+  /// Every filed chat read whole, till the account is let go of: a list that read fewer had one of them to show
+  /// (`chats_project_arc`). Tests set it for what such a list is checked against.
+  mut filed_whole : Bool
+  /// The lists whose runtimes were looked up last, by reference (`list_known`).
+  known : Array[ListKnown]
   /// The Arc top's pins read last (`arc_top_named`'s): of which record and stations, their keys and its cache key.
   mut top_named : Option[ArcTopNamed]
 }
@@ -66,7 +72,7 @@ fn ChatsWindows::new() -> ChatsWindows {
     arc_folders_prev: Map::new(), arc_folders_prev_db: -1, arc_folders_snap: None,
     arc_folders: store::DbKeyedCache::new(["chat"], max_entries=128), arc_tops: store::DbKeyedCache::new(["chat"], max_entries=8),
     arc_pinned: store::DbKeyedCache::new(["chat"], max_entries=8),
-    folder_docs: Map::new(), folder_soon_ws: Map::new(), arc_made: views::PersonalArcMemo::new(), known: [], top_named: None,
+    folder_docs: Map::new(), folder_docs_now: store::DbKeyedCache::new(["moved"], max_entries=FOLDER_DOCS_KEPT), folder_soon_ws: Map::new(), arc_made: views::PersonalArcMemo::new(), known: [], filed_whole: false, top_named: None,
   }
 }
 
@@ -78,6 +84,7 @@ fn ChatsWindows::clear(self : ChatsWindows) -> Unit {
   self.bases.clear()
   self.made.clear()
   self.turns.clear()
+  self.filed_whole = false
   self.forget_made()
 }
 
@@ -88,6 +95,7 @@ fn ChatsWindows::forget_made(self : ChatsWindows) -> Unit {
   self.arc_tops.clear()
   self.arc_pinned.clear()
   self.folder_docs.clear()
+  self.folder_docs_now.clear()
   self.folder_soon_ws.clear()
   self.arc_made.clear()
   self.known.clear()
@@ -346,6 +354,31 @@ pub fn ClientCore::take_chat_windows(self : ClientCore) -> Option[(protocol::Top
   Some(fn(t : protocol::Topic) -> Bool { t.name == "chats" && keys.contains(chats_window_key(t)) })
 }
 
+/// The threads of the open chats whose count of letters is not what their page last said, whichever write moved it: a
+/// record that did not move since is not read, one that cannot be read is asked again next frame.
+pub fn ClientCore::take_letter_counts_moved(self : ClientCore) -> Option[Map[String, Bool]] {
+  let targets = self.chat_sub_targets
+  if targets.letters.length() == 0 { return None }
+  let mut moved : Option[Map[String, Bool]] = None
+  for id in targets.letters.keys() {
+    guard targets.letters.get(id) is Some(l) && targets.get(id) is Some((st, Some(th))) && l.guard_.usable(self.db) else { continue }
+    let gen = store::thread_surface_gen_sync(self.db, st, th)
+    if l.gen == gen && l.guard_.is_current(self.db) { continue }
+    guard store::read_thread(self.db, st, th) is sql::SqlResult::Ok(read) else { continue }
+    l.gen = gen
+    let _ = l.guard_.settle(self.db)
+    let now = match read.rec { Some(rec) => if base_codec::json_parse(rec.json) is base_codec::JsonParseResult::Ok(j) { j_int(j, "letters") } else { 0 }; None => 0 }
+    if now != l.shown { let threads = moved.unwrap_or(Map::new()); threads.set(chat_thread_key(st, th), true); moved = Some(threads) }
+  }
+  moved
+}
+
+/// The page of chat `id` failed before it said its count: looked at again the next frame, once for a record, so a
+/// read that keeps failing makes no page each frame. (One that waits is made as what it waits for comes.)
+fn ClientCore::letter_count_failed(self : ClientCore, id : Int64) -> Unit {
+  if self.chat_sub_targets.letters.get(id) is Some(l) && l.failed != l.gen { l.failed = l.gen; l.gen = -1L }
+}
+
 pub fn ClientCore::touch_grouped_chats(self : ClientCore, ws : String) -> Unit {
   if self.device_pages.touched.contains("chats") { return }
   self.chats_windows.open_only = false
@@ -588,13 +621,21 @@ fn ClientCore::call_chat_cc(self : ClientCore, id : Int64, params : base_codec::
 }
 
 /// A chat's `cc` (`compute`'s): its agents' Slack, Feishu, Comma and group threads as its thread's record names them,
-/// each where it is, its platform and whether it is ticked; left as the page made it where there are none.
-fn ClientCore::with_chat_cc(self : ClientCore, view : base_codec::Json, station : String, thread : Option[Int], lang : String, overview : base_codec::Json = base_codec::Json::Null, held : Option[ChatOpenHeld] = None) -> base_codec::Json {
+/// each where it is, its platform and whether it is ticked; left as the page made it where there are none. How many
+/// letters its record counts goes beside them (`views.ts` `compute`'s `letters`), absent when none.
+fn ClientCore::with_chat_cc(self : ClientCore, view : base_codec::Json, station : String, thread : Option[Int], lang : String, overview : base_codec::Json = base_codec::Json::Null, held : Option[ChatOpenHeld] = None, sub : Option[Int64] = None) -> base_codec::Json {
   let th = match thread {
     Some(t) => t
     None => return view
   }
-  let summary = match self.page_summary(station, th, held~) {
+  let read = self.page_summary(station, th, held~)
+  if sub is Some(id) {
+    let guard_ = store::DbGuard::new([], require_trusted=false)
+    let _ = guard_.settle(self.db)
+    let (shown, gen) = match read { Some((s, _)) => (j_int(s, "letters"), store::thread_surface_gen_sync(self.db, station, th)); None => (0, -1L) }
+    self.chat_sub_targets.letters.set(id, LettersShown::{ shown, gen, failed: -1L, guard_ })
+  }
+  let summary = match read {
     Some((s, _)) => s
     None => return view
   }
@@ -618,6 +659,8 @@ fn ClientCore::with_chat_cc(self : ClientCore, view : base_codec::Json, station 
     ]))
   }
   let mut shown = if out.length() == 0 { view } else { present::cj_with(view, "cc", base_codec::json_arr(out)) }
+  let letters = j_int(summary, "letters")
+  if letters > 0 { shown = present::cj_with(shown, "letters", base_codec::json_int(letters)) }
   let surface = cc_text(summary, "surface")
   let connects = if surface.starts_with("feishu:") { present::cj_arr(overview, "connects") } else { chat_place_connects(view, overview) }
   with_chat_place(shown, surface, summary, connects, lang)

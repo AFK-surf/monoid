@@ -1108,9 +1108,37 @@ int64_t pion_core_thread_sched_wait_us(void) {
     return pion_core_offcpu_sched_wait_us_raw();
 }
 
+// Return a trace-local thread token (never exported), or zero if unavailable.
+// out[0..4] holds run-queue wait (us), voluntary and involuntary switches,
+// major faults and input blocks (512 bytes), respectively. Each unknown counter is -1.
+int64_t pion_core_open_sample(int64_t *out) {
+#if defined(__linux__) && defined(RUSAGE_THREAD)
+    struct rusage ru;
+    int ok = getrusage(RUSAGE_THREAD, &ru) == 0;
+    out[0] = pion_core_offcpu_sched_wait_us_raw();
+    out[1] = ok ? ru.ru_nvcsw : -1;
+    out[2] = ok ? ru.ru_nivcsw : -1;
+    out[3] = ok ? ru.ru_majflt : -1;
+    out[4] = ok ? ru.ru_inblock : -1; // 512-byte blocks, always zero without CONFIG_TASK_IO_ACCOUNTING.
+    return (int64_t)(uintptr_t)pthread_self();
+#else
+    (void)out;
+    return 0;
+#endif
+}
+
 // The calling thread's POSIX nice value (-20..19); 1000 (`PION_CORE_NICE_UNKNOWN`) where unknown.
 int32_t pion_core_thread_nice(void) {
     return pion_core_offcpu_nice_raw();
+}
+
+// The whole process's CPU time, and how long the machine was suspended, in microseconds; -1 where unknown.
+int64_t pion_core_process_cpu_us(void) {
+    return pion_core_offcpu_process_cpu_us_raw();
+}
+
+int64_t pion_core_asleep_us(void) {
+    return pion_core_offcpu_asleep_us_raw();
 }
 
 int32_t pion_core_dscp_supported(void) {

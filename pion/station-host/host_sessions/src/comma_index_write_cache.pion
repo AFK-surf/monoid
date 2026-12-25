@@ -1,12 +1,13 @@
 import "base_codec"
 import "sql_db"
-import "station_sys"
 
 // What the Comma builder keeps of an index database between its builds (stats.ts keeps the index's rows in memory
-// under `(data_version, schema_version, rev, total_changes)`), without holding a body: each active row's digest by its
-// key's hex (two seeded 64-bit lanes and the exact byte length, `BodyDigest`), and the rows a build looks at for tombstones (a scope: its keys in rowid order). A build then compares a
-// given row with its digest instead of asking SQLite (`diff_active`), and a usage build of the same days and stations
-// reads none of the rows it looked at before (`STATS_AGE_CANDIDATES_SCOPED`).
+// under `(data_version, schema_version, rev, total_changes)`), without holding a body or a key: each active row has a
+// number, by which its key's lanes and its body's digest are kept (comma_index_keys.pion), and the rows a build looks at
+// for tombstones are a scope (their numbers in rowid order). A build then compares a given row with its digest instead of
+// asking SQLite (`diff_active`), and a usage build of the same days and stations reads none of the rows it looked at
+// before (`STATS_AGE_CANDIDATES_SCOPED`). Every column is a flat array and every station and day a number of `names`: a
+// text a row (its key, its station's id) was most of what the builder's thread kept.
 //
 // It is kept on the builder's connection (`KeptDb`) and stands only while nothing but that connection's builds wrote the
 // file: another connection's commit (`data_version`), a schema change or VACUUM (`schema_version`), a write of this
@@ -29,54 +30,70 @@ let INDEX_AGE_DIRTY_MOST : Int = 4096
 // At most this many rowids a statement when a scope's bodies are read for tombstones.
 let INDEX_ROW_FETCH_BATCH : Int = 500
 
+// A row's day and station as numbers of `TableWriteCache::names` (`NO_NAME`: of no known age).
+val struct RowAge {
+  day : Int
+  station : Int
+}
+
+let NO_AGE : RowAge = RowAge::{ day: -1, station: -1 }
+
 // The rows one kind of build looks at for tombstones: every active row (`all_rows`), or those the age index gives a
-// usage build from `day_key` of `stations` (None: every station). Kept in rowid order: a key kept is active, and every
-// active row such a build could tombstone or fail on is kept (more rows only cost the reading). `rowids` beside
-// `order`, one for one. The Task scope also keeps each row's station as its body says it (`row_stations`, None for a
-// body that is no JSON), whether its task matches the key (`row_task_eq_key`), and the key's place in `order`
-// (`pos`). A usage scope keeps each row's day and station as the age index files them
-// (`row_ages`: read with its rows, `stats_age_candidates_sql`; a row a build wrote since, as its body says once the rows
-// were filed by their days, `stats_row_age_if_valid`, else none; `pos` made as one is), so a build of later days or
-// fewer stations walks it in place of reading its own (`covering_scope`), passing over a row its age leaves out unread.
+// usage build from `day_key` of `stations` (None: every station). Kept in rowid order: a row kept is active, and every
+// active row such a build could tombstone or fail on is kept (more rows only cost the reading). `order` holds the rows'
+// numbers, `rowids` beside it, one for one; `places` a row's place in `order` by its number (-1: not of this scope). The
+// Task scope also keeps each row's station as its body says it (`row_stations`, `NO_NAME` for a body that is no JSON) and
+// whether its task matches the key (`row_task_eq_key`). A usage scope keeps each row's day and station as the age index
+// files them (`row_ages`: read with its rows, `stats_age_candidates_sql`; a row a build wrote since, as its body says once
+// the rows were filed by their days, `stats_row_age_if_valid`, else none), so a build of later days or fewer stations
+// walks it in place of reading its own (`covering_scope`), passing over a row its age leaves out unread.
 struct CachedScope {
   all_rows : Bool
   stations : Option[Array[String]]
   day_key : String
-  mut order : Array[String]
-  set : Map[String, Bool]
+  mut order : Array[Int]
+  places : Array[Int]
   mut rowids : Array[Int64]
-  mut row_stations : Option[Array[Option[String]]]
+  mut row_stations : Option[Array[Int]]
   mut row_task_eq_key : Option[Array[Bool]]
-  mut row_ages : Option[Array[Option[(String, String)]]]
-  // (rows of a known age by their day, those days from the last; and those of no known age or written since: a build of
-  // some days walks only these, as no other row's age has changed. Let go as rows are tombstoned, made again from
-  // `row_ages`)
-  mut by_day : Option[Map[String, Array[Int]]]
+  mut row_ages : Option[Array[RowAge]]
+  // (rows of a known age by their day's number, those days from the last; and those of no known age or written since: a
+  // build of some days walks only these, as no other row's age has changed. Let go as rows are tombstoned, made again
+  // from `row_ages`)
+  mut by_day : Option[Map[Int, Array[Int]]]
   mut days : Array[String]
   mut age_dirty : Array[Int]
-  mut pos : Option[Map[String, Int]]
   mut max_rowid : Int64
   mut used : Int64
+}
+
+// Where row `row` is in `order`; -1 when it is not of this scope.
+fn CachedScope::place(self : CachedScope, row : Int) -> Int {
+  if row >= 0 && row < self.places.length() { self.places[row] } else { -1 }
+}
+
+fn CachedScope::set_place(self : CachedScope, row : Int, at : Int) -> Unit {
+  while self.places.length() <= row { self.places.push(-1) }
+  self.places[row] = at
 }
 
 // The places of the rows a build from `day_key` may look at, in order (ascending): every row of a known day not before
 // it and every row of no known age or written since its day was filed (`by_day`, made the first time it is asked).
 // None for a scope with no ages.
-fn CachedScope::places_from(self : CachedScope, day_key : String) -> Option[Array[Int]] {
+fn CachedScope::places_from(self : CachedScope, names : RowNames, day_key : String) -> Option[Array[Int]] {
   let ra = match self.row_ages { Some(v) => v; None => return None }
   // (rows written since, past a bound: filed by their days anew)
   if self.age_dirty.length() > INDEX_AGE_DIRTY_MOST { self.by_day = None }
   let m = match self.by_day {
     Some(v) => v
     None => {
-      let m : Map[String, Array[Int]] = Map::new()
+      let m : Map[Int, Array[Int]] = Map::new()
       let days : Array[String] = []
       self.age_dirty.clear()
       for i in 0..<ra.length() {
-        match ra[i] {
-          Some((d, _)) => match m.get(d) { Some(a) => a.push(i); None => { m.set(d, [i]); days.push(d) } }
-          None => self.age_dirty.push(i)
-        }
+        let d = ra[i].day
+        if d == NO_NAME { self.age_dirty.push(i); continue }
+        match m.get(d) { Some(a) => a.push(i); None => { m.set(d, [i]); days.push(names.names[d]) } }
       }
       days.sort()
       self.days = days
@@ -87,7 +104,7 @@ fn CachedScope::places_from(self : CachedScope, day_key : String) -> Option[Arra
   let out : Array[Int] = []
   let mut k = self.days.length() - 1
   while k >= 0 && self.days[k] >= day_key {
-    for i in m[self.days[k]] { out.push(i) }
+    for i in m[names.number(self.days[k])] { out.push(i) }
     k = k - 1
   }
   for i in self.age_dirty { out.push(i) }
@@ -95,19 +112,6 @@ fn CachedScope::places_from(self : CachedScope, day_key : String) -> Option[Arra
   let uniq : Array[Int] = []
   for i in out { if uniq.length() == 0 || uniq[uniq.length() - 1] != i { uniq.push(i) } }
   Some(uniq)
-}
-
-// Each key's place in `order`, made from it the first time it is asked.
-fn CachedScope::pos_now(self : CachedScope) -> Map[String, Int] {
-  match self.pos {
-    Some(p) => p
-    None => {
-      let p : Map[String, Int] = Map::new()
-      for i in 0..<self.order.length() { p.set(self.order[i], i) }
-      self.pos = Some(p)
-      p
-    }
-  }
 }
 
 // Use the same fields as the full scan. Invalid JSON must still reach the reader that reports the error.
@@ -141,10 +145,11 @@ fn stats_row_age_if_valid(json : String) -> Option[(String, String)] {
   Some((day, station))
 }
 
-// One step of a scope's walk, in its rowid order: a row that goes by its cached fields, or one whose body is read.
+// One step of a scope's walk, in its rowid order (a row's rowid and number): a row that goes by its cached fields, its key
+// alone read, or one whose body is read.
 enum ScopeStep {
-  DirectDrop(String)
-  Fetch(Int64, String)
+  DirectDrop(Int64, Int)
+  Fetch(Int64, Int)
 }
 
 // Whether a build of this scope may tombstone or fail on a row of this body: a body the age index would give it once
@@ -160,7 +165,14 @@ fn CachedScope::needs(self : CachedScope, age : (Int, String, String)) -> Bool {
 
 // One table's digests and scopes.
 struct TableWriteCache {
-  digests : Map[String, BodyDigest]
+  // (each row's number by its key, and by its number its key and its body's digest; `free` the numbers no row has. A row
+  // no digest and no scope is kept of any longer may keep its number until it is tombstoned or all is cleared)
+  row_of : Map[KeyId, Int]
+  row_keys : Array[KeyId]
+  sums : Array[BodyDigest]
+  free : Array[Int]
+  mut digests : Int
+  names : RowNames
   scopes : Map[String, CachedScope]
   overflow_scopes : Map[String, Bool]
   mut rows : Int
@@ -169,16 +181,20 @@ struct TableWriteCache {
   rows_most : Int
   scopes_most : Int
   // (this cache's own seeds for its digests: random, so no body can be made to look like another's)
-  seed1 : Int64
-  seed2 : Int64
+  seeds : DigestSeeds
 }
 
 fn TableWriteCache::new(digest_most : Int, rows_most : Int, scopes_most : Int, seed1 : Int64, seed2 : Int64) -> TableWriteCache {
-  TableWriteCache::{ digests: Map::new(), scopes: Map::new(), overflow_scopes: Map::new(), rows: 0, tick: 0L, digest_most, rows_most, scopes_most, seed1, seed2 }
+  TableWriteCache::{ row_of: Map::new(), row_keys: [], sums: [], free: [], digests: 0, names: RowNames::new(), scopes: Map::new(), overflow_scopes: Map::new(), rows: 0, tick: 0L, digest_most, rows_most, scopes_most, seeds: DigestSeeds::{ s1: seed1, s2: seed2 } }
 }
 
 fn TableWriteCache::clear(self : TableWriteCache) -> Unit {
-  self.digests.clear()
+  self.row_of.clear()
+  self.row_keys.clear()
+  self.sums.clear()
+  self.free.clear()
+  self.digests = 0
+  self.names.clear()
   self.scopes.clear()
   self.overflow_scopes.clear()
   self.rows = 0
@@ -195,66 +211,43 @@ fn TableWriteCache::mark_overflow_scope(self : TableWriteCache, key : String) ->
   self.overflow_scopes.set(key, true)
 }
 
-// A body as the cache compares it: two 64-bit lanes over its bytes, each seeded and mixed apart, and its exact length.
-// It tells one body from another only within the builder's own process (never stored nor sent), where a hash keyed by
-// a random seed is enough; reading the string's bytes in place, it allocates nothing.
-struct BodyDigest {
-  h1 : Int64
-  h2 : Int64
-  len : Int
-}
+fn TableWriteCache::digest_of(self : TableWriteCache, body : String) -> BodyDigest { self.seeds.digest(body) }
 
-fn BodyDigest::same(self : BodyDigest, other : BodyDigest) -> Bool {
-  self.h1 == other.h1 && self.h2 == other.h2 && self.len == other.len
-}
+fn TableWriteCache::key_id(self : TableWriteCache, key : String) -> KeyId { self.seeds.key(key) }
 
-// `x` shifted right by `k` (0 < k < 64) with zeros coming in.
-fn digest_shr(x : Int64, k : Int) -> Int64 { (x >> k) & ((1L << (64 - k)) - 1L) }
+// Key `k`'s number (-1: none).
+fn TableWriteCache::row(self : TableWriteCache, k : KeyId) -> Int { self.row_of.get(k).unwrap_or(-1) }
 
-// SplitMix64's finalizer: every bit of `x` reaches every bit out.
-fn digest_mix(x : Int64) -> Int64 {
-  let a = (x ^ digest_shr(x, 30)) * -4658895280553007687L
-  let b = (a ^ digest_shr(a, 27)) * -7723592293110705685L
-  b ^ digest_shr(b, 31)
-}
-
-fn TableWriteCache::digest_of(self : TableWriteCache, s : String) -> BodyDigest {
-  // (FNV-1a on one lane, a multiply-rotate on the other; both from this cache's seeds)
-  let mut a = self.seed1 ^ -3750763034362895579L
-  let mut b = self.seed2
-  let n = s.length()
-  for i in 0..<n {
-    let c = s.code_unit_at(i).to_int64()
-    a = (a ^ c) * 1099511628211L
-    b = (b + c + 1L) * -7046029254386353131L
-    b = b ^ digest_shr(b, 29)
-  }
-  let len = n.to_int64()
-  BodyDigest::{ h1: digest_mix(a ^ len), h2: digest_mix(b + len * -7046029254386353131L), len: n }
-}
-
-// Two seeds read from the system's randomness, or fixed ones where it gives none.
-fn digest_seeds() -> (Int64, Int64) {
-  match station_sys::random_bytes(16) {
-    Ok(r) if r.length() == 16 => {
-      let mut a = 0L
-      let mut b = 0L
-      for i in 0..<8 {
-        a = (a << 8) | r[i].to_int().to_int64()
-        b = (b << 8) | r[i + 8].to_int().to_int64()
+// Key `k`'s number, given it now when it has none.
+fn TableWriteCache::row_for(self : TableWriteCache, k : KeyId) -> Int {
+  match self.row_of.get(k) {
+    Some(row) => row
+    None => {
+      let row = match self.free.pop() {
+        Some(r) => { self.row_keys[r] = k; self.sums[r] = NO_DIGEST; r }
+        None => { self.row_keys.push(k); self.sums.push(NO_DIGEST); self.sums.length() - 1 }
       }
-      (a, b)
+      self.row_of.set(k, row)
+      row
     }
-    _ => (6364136223846793005L, 1442695040888963407L)
   }
 }
 
-// The digest kept of the active row of key `hex`, if one is.
-fn TableWriteCache::digest(self : TableWriteCache, hex : String) -> Option[BodyDigest] { self.digests.get(hex) }
+// The digest kept of the active row of key `k`, if one is.
+fn TableWriteCache::digest(self : TableWriteCache, k : KeyId) -> Option[BodyDigest] {
+  match self.row_of.get(k) {
+    Some(row) if self.sums[row].len >= 0 => Some(self.sums[row])
+    _ => None
+  }
+}
 
-// The active row of key `hex` has a body of digest `d` now (kept while there is room; one kept already is replaced).
-fn TableWriteCache::keep_digest(self : TableWriteCache, hex : String, d : BodyDigest) -> Unit {
-  if self.digests.contains(hex) || self.digests.length() < self.digest_most { self.digests.set(hex, d) }
+// The active row of key `k` has a body of digest `d` now (kept while there is room; one kept already is replaced).
+fn TableWriteCache::keep_digest(self : TableWriteCache, k : KeyId, d : BodyDigest) -> Unit {
+  if self.digest(k) is None {
+    if self.digests >= self.digest_most { return }
+    self.digests = self.digests + 1
+  }
+  self.sums[self.row_for(k)] = d
 }
 
 fn TableWriteCache::drop_scope(self : TableWriteCache, key : String) -> Unit {
@@ -315,6 +308,14 @@ fn TableWriteCache::add_scope(self : TableWriteCache, key : String, s : CachedSc
   true
 }
 
+fn TableWriteCache::station_number(self : TableWriteCache, station : Option[String]) -> Int {
+  match station { Some(s) => self.names.number(s); None => NO_NAME }
+}
+
+fn TableWriteCache::age_number(self : TableWriteCache, age : Option[(String, String)]) -> RowAge {
+  match age { Some((day, station)) => RowAge::{ day: self.names.number(day), station: self.names.number(station) }; None => NO_AGE }
+}
+
 // The rows `sql` gives (`rowid`, key hex, body; in rowid order), read once: each body's digest kept, and the rows kept
 // as scope `key` when all fit. At most one row past the room is read; false when they did not fit (none kept as a scope).
 fn TableWriteCache::load_scope(
@@ -329,13 +330,12 @@ fn TableWriteCache::load_scope(
   track_station : Bool = false,
   track_stats_age : Bool = false,
 ) -> Result[Bool, String] {
-  let order : Array[String] = []
-  let set : Map[String, Bool] = Map::new()
+  let order : Array[Int] = []
+  let places : Array[Int] = []
   let rowids : Array[Int64] = []
-  let stations_of : Array[Option[String]] = []
+  let stations_of : Array[Int] = []
   let task_eq_key_of : Array[Bool] = []
-  let ages : Array[Option[(String, String)]] = []
-  let pos : Map[String, Int] = Map::new()
+  let ages : Array[RowAge] = []
   let mut max_rowid = 0L
   let mut n = 0
   let most = self.rows_most
@@ -344,19 +344,21 @@ fn TableWriteCache::load_scope(
     if n > most { return }
     let hex = cur.str(1)
     let body = cur.str(2)
-    order.push(hex)
-    set.set(hex, true)
+    let k = self.seeds.key_of_hex(hex)
+    self.keep_digest(k, self.digest_of(body))
+    let row = self.row_for(k)
+    while places.length() <= row { places.push(-1) }
+    places[row] = order.length()
+    order.push(row)
     max_rowid = cur.i64(0, 0L)
     rowids.push(max_rowid)
     if track_station {
-      pos.set(hex, order.length() - 1)
       let (station, same) = task_row_meta(body, hex)
-      stations_of.push(station)
+      stations_of.push(self.station_number(station))
       task_eq_key_of.push(same)
     }
     // (the age index's day and station for the row, when it files it by them: `stats_age_candidates_sql`)
-    if track_stats_age { ages.push(if cur.i64(3, 0L) == 1L { Some((cur.str(4), cur.str(5))) } else { None }) }
-    self.keep_digest(hex, self.digest_of(body))
+    if track_stats_age { ages.push(self.age_number(if cur.i64(3, 0L) == 1L { Some((cur.str(4), cur.str(5))) } else { None })) }
   }))?
   if n > most {
     self.mark_overflow_scope(key)
@@ -364,60 +366,73 @@ fn TableWriteCache::load_scope(
   }
   let _ = self.overflow_scopes.remove(key)
   Ok(self.add_scope(key, CachedScope::{
-    all_rows: all_rows, stations: stations, day_key: day_key, order: order, set: set, rowids: rowids,
+    all_rows: all_rows, stations: stations, day_key: day_key, order: order, places: places, rowids: rowids,
     row_task_eq_key: if track_station { Some(task_eq_key_of) } else { None },
     row_stations: if track_station { Some(stations_of) } else { None }, row_ages: if track_stats_age { Some(ages) } else { None }, by_day: None, days: [], age_dirty: [],
-    pos: if track_station { Some(pos) } else { None },
     max_rowid: max_rowid, used: 0L,
   }))
 }
 
+let INDEX_CACHE_LOST : String = "the index write cache lost an active row"
+
 // The rows of scope `s` as `RevIndex::write` looks at them (its `scope_candidates`), in rowid order: a key given is
 // passed over; with `station_decision`, a Task row its cached fields settle is passed over (Some(false)) or goes
-// (Some(true), `on_drop`) unread; with `age_skip`, a row whose kept age it says true of is passed over unread (one of
-// no kept age never); every other body is read by rowid, `INDEX_ROW_FETCH_BATCH` a statement of one text,
-// and handed to `look` in order. A row kept that is not active (or not of its key) fails the build.
+// (Some(true), `on_drop`), its body unread: told the row's station and, where its task matches its key, whether `refs`
+// name it; with `age_skip`, a row whose kept age it says true of is passed over unread (one of no kept age never); every
+// other body is read by rowid, `INDEX_ROW_FETCH_BATCH` a statement of one text, and handed to `look` in order. The keys
+// of rows that go are read so too. A row kept that is not active (or not of its key) fails the build.
 fn TableWriteCache::each_of(
   self : TableWriteCache,
   db : sql_db::Db,
   name : String,
   s : CachedScope,
-  station_decision : Option[(String, String, Bool) -> Option[Bool]] = None,
+  station_decision : Option[(String, Option[Bool]) -> Option[Bool]] = None,
+  refs : Array[String] = [],
   age_skip : Option[(String, String) -> Bool] = None,
   places : Option[Array[Int]] = None,
-) -> (Map[String, Bool], (String) -> Unit, (String, () -> String) -> Unit, () -> Bool) -> Result[Unit, String] {
-  let _ = self
-  let sql = "SELECT t.rowid, lower(hex(CAST(t.key AS BLOB))), t.json FROM json_each(?1) k CROSS JOIN " + name + " t ON t.rowid = k.value WHERE t.removed = 0"
-  fn(keys : Map[String, Bool], on_drop : (String) -> Unit, look : (String, () -> String) -> Unit, has_err : () -> Bool) -> Result[Unit, String] {
+) -> (GivenKeys, (String) -> Unit, (String, () -> String) -> Unit, () -> Bool) -> Result[Unit, String] {
+  let from = " FROM json_each(?1) k CROSS JOIN " + name + " t ON t.rowid = k.value WHERE t.removed = 0"
+  let sql = "SELECT t.rowid, lower(hex(CAST(t.key AS BLOB))), t.json" + from
+  let key_sql = "SELECT t.rowid, lower(hex(CAST(t.key AS BLOB)))" + from
+  let named : Map[Int, Bool] = Map::new()
+  if station_decision is Some(_) { for r in refs { let row = self.row(self.key_id(r)); if row >= 0 { named.set(row, true) } } }
+  fn(keys : GivenKeys, on_drop : (String) -> Unit, look : (String, () -> String) -> Unit, has_err : () -> Bool) -> Result[Unit, String] {
     let mut cache_err : Option[String] = None
     let pending_fetch : Array[Int64] = []
+    let pending_drop : Array[Int64] = []
     let pending_actions : Array[ScopeStep] = []
+    let ids_json = fn(ids : Array[Int64]) -> Array[base_codec::Json] {
+      let out : Array[base_codec::Json] = []
+      for id in ids { out.push(sql_db::int64_to_json(id)) }
+      [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(out)))]
+    }
     let flush = fn() -> Result[Unit, String] {
-      if has_err() || cache_err is Some(_) {
-        pending_fetch.clear()
-        pending_actions.clear()
-        return Ok(())
-      }
-      let fetched : Map[Int64, (String, String)] = Map::new()
-      if pending_fetch.length() > 0 {
-        let ids : Array[base_codec::Json] = []
-        for id in pending_fetch { ids.push(sql_db::int64_to_json(id)) }
-        ix(db.each_row(sql, [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids)))], fn(cur : sql_db::RowCursor) -> Unit {
-          fetched.set(cur.raw_i64(0), (cur.str(1), cur.str(2)))
-        }))?
-      }
-      for step in pending_actions {
-        if has_err() || cache_err is Some(_) { break }
-        match step {
-          ScopeStep::DirectDrop(hex) => on_drop(hex)
-          ScopeStep::Fetch(id, hex) => match fetched.get(id) {
-            Some((got, body)) if got == hex => look(hex, fn() -> String { body })
-            // (a key kept that is not active: the cache is out of step, and the build fails rather than skip it)
-            _ => { cache_err = Some("the index write cache lost an active row"); break }
+      if !(has_err() || cache_err is Some(_)) {
+        let fetched : Map[Int64, (String, String)] = Map::new()
+        if pending_fetch.length() > 0 {
+          ix(db.each_row(sql, ids_json(pending_fetch), fn(cur : sql_db::RowCursor) -> Unit { fetched.set(cur.raw_i64(0), (cur.str(1), cur.str(2))) }))?
+        }
+        let dropped : Map[Int64, String] = Map::new()
+        if pending_drop.length() > 0 {
+          ix(db.each_row(key_sql, ids_json(pending_drop), fn(cur : sql_db::RowCursor) -> Unit { dropped.set(cur.raw_i64(0), cur.str(1)) }))?
+        }
+        for step in pending_actions {
+          if has_err() || cache_err is Some(_) { break }
+          // (a row kept that is not active: the cache is out of step, and the build fails rather than skip it)
+          match step {
+            ScopeStep::DirectDrop(id, row) => match dropped.get(id) {
+              Some(got) if self.seeds.key_of_hex(got).same(self.row_keys[row]) => on_drop(got)
+              _ => cache_err = Some(INDEX_CACHE_LOST)
+            }
+            ScopeStep::Fetch(id, row) => match fetched.get(id) {
+              Some((got, body)) if self.seeds.key_of_hex(got).same(self.row_keys[row]) => look(got, fn() -> String { body })
+              _ => cache_err = Some(INDEX_CACHE_LOST)
+            }
           }
         }
       }
       pending_fetch.clear()
+      pending_drop.clear()
       pending_actions.clear()
       Ok(())
     }
@@ -425,34 +440,35 @@ fn TableWriteCache::each_of(
     for j in 0..<n {
       if has_err() || cache_err is Some(_) { break }
       let i = match places { Some(ps) => ps[j]; None => j }
-      let hex = s.order[i]
+      let row = s.order[i]
       // (an age passed over first: it costs no look-up of the key)
       match (age_skip, s.row_ages) {
-        (Some(skip), Some(ra)) => match ra[i] { Some((d, st)) => if skip(d, st) { continue }; None => () }
+        (Some(skip), Some(ra)) => {
+          let a = ra[i]
+          if a.day != NO_NAME && skip(self.names.names[a.day], self.names.names[a.station]) { continue }
+        }
         _ => ()
       }
-      if keys.contains(hex) { continue }
+      if keys.contains(self.row_keys[row]) { continue }
       let decided = match (station_decision, s.row_stations) {
-        (Some(decide), Some(rs)) => match rs[i] {
-          Some(at) => {
-            let task_eq_key = match s.row_task_eq_key { Some(eqs) => eqs[i]; None => false }
-            decide(at, hex, task_eq_key)
-          }
-          None => None
+        (Some(decide), Some(rs)) if rs[i] != NO_NAME => {
+          let task_eq_key = match s.row_task_eq_key { Some(eqs) => eqs[i]; None => false }
+          decide(self.names.names[rs[i]], if task_eq_key { Some(named.contains(row)) } else { None })
         }
         _ => None
       }
       match decided {
         Some(false) => continue
         Some(true) => {
-          if pending_actions.length() == 0 { on_drop(hex) } else { pending_actions.push(ScopeStep::DirectDrop(hex)) }
-          continue
+          pending_drop.push(s.rowids[i])
+          pending_actions.push(ScopeStep::DirectDrop(s.rowids[i], row))
         }
-        None => ()
+        None => {
+          pending_fetch.push(s.rowids[i])
+          pending_actions.push(ScopeStep::Fetch(s.rowids[i], row))
+        }
       }
-      pending_fetch.push(s.rowids[i])
-      pending_actions.push(ScopeStep::Fetch(s.rowids[i], hex))
-      if pending_fetch.length() >= INDEX_ROW_FETCH_BATCH { flush()? }
+      if pending_fetch.length() >= INDEX_ROW_FETCH_BATCH || pending_drop.length() >= INDEX_ROW_FETCH_BATCH { flush()? }
     }
     if pending_actions.length() > 0 { flush()? }
     match cache_err { Some(e) => Err(e); None => Ok(()) }
@@ -463,32 +479,28 @@ fn TableWriteCache::each_of(
 // each scope that may now need it and lacks it takes it where its rowid comes after all it holds, or is let go. Its
 // rowid is `known_rowid` when the write said it, else asked once.
 fn TableWriteCache::wrote(self : TableWriteCache, db : sql_db::Db, name : String, key : String, hex : String, json : String, d : Option[BodyDigest], known_rowid : Option[Int64] = None) -> Result[Unit, String] {
-  self.keep_digest(hex, match d { Some(v) => v; None => self.digest_of(json) })
+  let k = self.key_id(key)
+  self.keep_digest(k, match d { Some(v) => v; None => self.digest_of(json) })
   if self.scopes.length() == 0 { return Ok(()) }
+  let row = self.row_for(k)
   let mut age : Option[(Int, String, String)] = None
   let mut rowid : Option[Int64] = known_rowid
   let gone : Array[String] = []
-  for k in self.scopes.keys() {
-    let s = self.scopes[k]
-    if s.set.contains(hex) {
+  for sk in self.scopes.keys() {
+    let s = self.scopes[sk]
+    let at = s.place(row)
+    if at >= 0 {
       // (its rowid kept as it was: the station and age kept of it are its body's now; ages not read yet are read after)
-      if s.row_stations is Some(_) || s.row_ages is Some(_) {
-        match s.pos_now().get(hex) {
-          Some(at) => {
-            match (s.row_stations, s.row_task_eq_key) {
-              (Some(rs), Some(eqs)) => {
-                let (station, same) = task_row_meta(json, hex)
-                rs[at] = station
-                eqs[at] = same
-              }
-              _ => ()
-            }
-            match s.row_ages { Some(ra) => ra[at] = if s.by_day is Some(_) { stats_row_age_if_valid(json) } else { None }; None => () }
-            if s.by_day is Some(_) { s.age_dirty.push(at) }
-          }
-          None => gone.push(k)
+      match (s.row_stations, s.row_task_eq_key) {
+        (Some(rs), Some(eqs)) => {
+          let (station, same) = task_row_meta(json, hex)
+          rs[at] = self.station_number(station)
+          eqs[at] = same
         }
+        _ => ()
       }
+      match s.row_ages { Some(ra) => ra[at] = if s.by_day is Some(_) { self.age_number(stats_row_age_if_valid(json)) } else { NO_AGE }; None => () }
+      if s.by_day is Some(_) { s.age_dirty.push(at) }
       continue
     }
     let a = match age { Some(v) => v; None => { let v = if s.all_rows { (STATS_AGE_OTHER, "", "") } else { stats_age_classify(json, false) }; if !s.all_rows { age = Some(v) }; v } }
@@ -505,53 +517,54 @@ fn TableWriteCache::wrote(self : TableWriteCache, db : sql_db::Db, name : String
       }
     }
     if id > s.max_rowid && self.rows < self.rows_most {
-      s.order.push(hex)
+      s.set_place(row, s.order.length())
+      s.order.push(row)
       s.rowids.push(id)
-      s.set.set(hex, true)
-      match s.pos { Some(p) => p.set(hex, s.order.length() - 1); None => () }
       match (s.row_stations, s.row_task_eq_key) {
         (Some(rs), Some(eqs)) => {
           let (station, same) = task_row_meta(json, hex)
-          rs.push(station)
+          rs.push(self.station_number(station))
           eqs.push(same)
         }
         _ => ()
       }
-      match s.row_ages { Some(ra) => ra.push(if s.by_day is Some(_) { stats_row_age_if_valid(json) } else { None }); None => () }
+      match s.row_ages { Some(ra) => ra.push(if s.by_day is Some(_) { self.age_number(stats_row_age_if_valid(json)) } else { NO_AGE }); None => () }
       if s.by_day is Some(_) { s.age_dirty.push(s.order.length() - 1) }
       s.max_rowid = id
       self.rows = self.rows + 1
     } else {
-      gone.push(k)
+      gone.push(sk)
     }
   }
-  for k in gone { self.drop_scope(k) }
+  for sk in gone { self.drop_scope(sk) }
   Ok(())
 }
 
-// The rows of keys `hexes` were tombstoned: no longer kept anywhere.
+// The rows of keys `hexes` were tombstoned: no longer kept anywhere, their numbers free.
 fn TableWriteCache::removed(self : TableWriteCache, hexes : Array[String]) -> Unit {
   if hexes.length() == 0 { return }
   self.overflow_scopes.clear()
-  let out : Map[String, Bool] = Map::new()
-  for h in hexes { out.set(h, true); let _ = self.digests.remove(h) }
+  let out : Map[Int, Bool] = Map::new()
+  for h in hexes { let row = self.row(self.seeds.key_of_hex(h)); if row >= 0 { out.set(row, true) } }
+  let gone = out.keys()
   for k in self.scopes.keys() {
     let s = self.scopes[k]
     let mut hit = false
-    for h in hexes { if s.set.contains(h) { hit = true; break } }
+    for row in gone { if s.place(row) >= 0 { hit = true; break } }
     if !hit { continue }
-    let kept : Array[String] = []
+    let kept : Array[Int] = []
     let kept_ids : Array[Int64] = []
-    let kept_stations : Array[Option[String]] = []
+    let kept_stations : Array[Int] = []
     let kept_task_eq_key : Array[Bool] = []
-    let kept_ages : Array[Option[(String, String)]] = []
+    let kept_ages : Array[RowAge] = []
     for i in 0..<s.order.length() {
-      let h = s.order[i]
-      if out.contains(h) {
-        let _ = s.set.remove(h)
+      let row = s.order[i]
+      if out.contains(row) {
+        s.set_place(row, -1)
         continue
       }
-      kept.push(h)
+      s.set_place(row, kept.length())
+      kept.push(row)
       kept_ids.push(s.rowids[i])
       match s.row_stations { Some(rs) => kept_stations.push(rs[i]); None => () }
       match s.row_task_eq_key { Some(rs) => kept_task_eq_key.push(rs[i]); None => () }
@@ -565,14 +578,12 @@ fn TableWriteCache::removed(self : TableWriteCache, hexes : Array[String]) -> Un
     match s.row_ages { Some(_) => s.row_ages = Some(kept_ages); None => () }
     s.by_day = None
     s.age_dirty.clear()
-    match s.pos {
-      Some(_) => {
-        let p : Map[String, Int] = Map::new()
-        for i in 0..<kept.length() { p.set(kept[i], i) }
-        s.pos = Some(p)
-      }
-      None => ()
-    }
+  }
+  for row in gone {
+    if self.sums[row].len >= 0 { self.digests = self.digests - 1 }
+    self.sums[row] = NO_DIGEST
+    let _ = self.row_of.remove(self.row_keys[row])
+    self.free.push(row)
   }
 }
 
@@ -606,10 +617,10 @@ struct IndexDbWriteCache {
 }
 
 fn IndexDbWriteCache::new(digest_most : Int = INDEX_DIGEST_MAX_ROWS, rows_most : Int = INDEX_SCOPE_MAX_TOTAL_ROWS, scopes_most : Int = INDEX_MAX_SCOPES) -> IndexDbWriteCache {
-  let seeds = digest_seeds()
+  let seeds = DigestSeeds::random()
   IndexDbWriteCache::{
     valid: false, in_tx: false, data_version: 0L, schema_version: 0L, total_changes: 0L, sanctioned_delta: 0L, stats_rev: 0L, tasks_rev: 0L,
-    stats: TableWriteCache::new(digest_most, rows_most, scopes_most, seeds.0, seeds.1), tasks: TableWriteCache::new(digest_most, rows_most, 1, seeds.1, seeds.0),
+    stats: TableWriteCache::new(digest_most, rows_most, scopes_most, seeds.s1, seeds.s2), tasks: TableWriteCache::new(digest_most, rows_most, 1, seeds.s2, seeds.s1),
   }
 }
 

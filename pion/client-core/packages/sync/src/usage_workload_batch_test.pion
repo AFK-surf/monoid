@@ -1,6 +1,5 @@
 import "base_codec"
 import "effect"
-import "present"
 import "sql"
 import "sqlite_shell"
 import "store"
@@ -53,28 +52,25 @@ fn uwb_check(db : sql::Sql, ran : Array[String]) -> Unit {
   uwp_must(ran.length() == before, "no SQL for memory hits or denied stations")
   for ws_scope in ["ws", ""] {
     let value = uwb_ok(views::project_usage_workload(db, ws_scope, briefs, now, mem_lookup=Some(lookup), allow_station=Some(allow), nearest=Some(nearest)))
-    let rows = present::cj_arr(value, "stations")
+    let rows = value.stations.items
     uwp_must(rows.length() == briefs.length(), "all stations")
-    for row in rows {
-      let a = present::cj_string(row, "id").unwrap_or("")
+    for i in 0..<rows.length() {
+      let row = rows[i]
+      let a = row.id
       let expected = match a {
-        "ws/mem" => 1
-        "ws/window" => 2
-        "ws/default" | "bare" => 3
-        "ws/near" => 4
-        "ws/denied" => 0
+        "ws/mem" => 1L
+        "ws/window" => 2L
+        "ws/default" | "bare" => 3L
+        "ws/near" => 4L
+        "ws/denied" => 0L
         _ => panic("unexpected station")
       }
-      let got = match base_codec::json_get(row, "cpus") {
-        Some(base_codec::Json::Num(n, _)) => n.to_int()
-        _ => 0
-      }
-      uwp_must(got == expected && present::cj_true(row, "reported") == (expected > 0), a)
+      uwp_must(row.cpus.unwrap_or(0L) == expected && row.reported == (expected > 0L), a)
     }
   }
   for a in ["ws/near", "ws/window"] {
     let v = uwb_ok(views::project_usage_workload(db, "ws", [uwb_brief(a)], now, nearest=Some(nearest)))
-    uwp_must(present::cj_true(v, "reading") == (a == "ws/near"), "only the nearest window is stale")
+    uwp_must(v.empty == (a != "ws/near"), "only the nearest window is still read, so not said empty")
   }
 }
 

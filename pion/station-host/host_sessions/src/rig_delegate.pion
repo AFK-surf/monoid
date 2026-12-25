@@ -3,6 +3,7 @@
 import "base_codec"
 import "host_devices"
 import "host_mesh"
+import "host_runtime"
 import "sql_db"
 import "station_common"
 
@@ -280,6 +281,7 @@ fn child_handed_back_words(title : String, child : String, gone : Array[String])
 fn run_delegated_station_use_worker(
   p : host_mesh::PlaneInbox,
   svc : host_devices::DevicesService,
+  stop : host_runtime::CancelToken,
   said : (host_devices::StationUseSaid) -> base_codec::Json,
   roster_j : base_codec::Json,
   ws : String,
@@ -382,6 +384,10 @@ fn run_delegated_station_use_worker(
           if child_ws != "" && child_ws != ws {
             return text_result("child chat is in another workspace", true)
           }
+          match if dev_opt.is_none() { open_rig_words(p, svc, stop, ws, child_session, rig_id, rig_name, for_child=true) } else { None } {
+            Some(words) => return text_result(words, false)
+            None => ()
+          }
           let del = host_devices::DelegateTarget::{
             card_session: parent_session,
             target_station: None,
@@ -417,6 +423,10 @@ fn run_delegated_station_use_worker(
               return text_result("Child chat " + label + " already holds grant " + gid + " for " + rig_name + ".", false)
             }
             _ => ()
+          }
+          match if dev_opt.is_none() { open_rig_words(p, svc, stop, ws, child_session, rig_id, rig_name, for_child=true, target_station=Some(rs)) } else { None } {
+            Some(words) => return text_result(words, false)
+            None => ()
           }
           let t_chat = field(info_j, "chat")
           let t_title = field(info_j, "title")

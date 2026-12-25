@@ -23,6 +23,9 @@ import "ui"
 import "utf16"
 import "view"
 
+/// How long a picture lets its page come before it is taken, where STILLFAIL_PICTURE_AT says no time.
+let picture_settles_ms : Double = 2000.0
+
 extern "C" fn c_exit(code : Int) -> Unit = "exit"
 
 fn read_text(path : String) -> String {
@@ -171,7 +174,8 @@ fn main() -> Unit {
     h.env = fn(name : String) -> String {
       match name {
         // (STILLFAIL_LOCALE: the words' language a film is drawn in, sf::language's when no core said one)
-        "STILLFAIL_DARK" | "STILLFAIL_GLASS_MATERIAL" | "STILLFAIL_MOTION_AT" | "STILLFAIL_LOCALE" | "STILLFAIL_LOOK" | "STILLFAIL_CLASSIC" | "STILLFAIL_FILM_COMMA_PREFS" | "STILLFAIL_FILM_SPEECH_PLUGINS" | "STILLFAIL_FILM_SPEECH_PREFS" | "STILLFAIL_FILM_SPEECH_KEYS" | "STILLFAIL_FILM_MONOID_LINK" | "STILLFAIL_RECAP" | "STILLFAIL_SNOW" | "STILLFAIL_SNOW_POINTER" | "INVAR_REDUCE_MOTION" | "INVAR_TEXT_RECORD" => native_env(name)
+        // (STILLFAIL_PRODUCT=monoid: the product a film is drawn as, sf::product's when no core said one)
+        "STILLFAIL_DARK" | "STILLFAIL_GLASS_MATERIAL" | "STILLFAIL_MOTION_AT" | "STILLFAIL_LOCALE" | "STILLFAIL_PRODUCT" | "STILLFAIL_LOOK" | "STILLFAIL_CLASSIC" | "STILLFAIL_FILM_COMMA_PREFS" | "STILLFAIL_FILM_SPEECH_PLUGINS" | "STILLFAIL_FILM_SPEECH_PREFS" | "STILLFAIL_FILM_SPEECH_KEYS" | "STILLFAIL_FILM_MONOID_LINK" | "STILLFAIL_RECAP" | "STILLFAIL_SNOW" | "STILLFAIL_SNOW_POINTER" | "INVAR_REDUCE_MOTION" | "INVAR_TEXT_RECORD" => native_env(name)
         _ => ""
       }
     }
@@ -374,9 +378,10 @@ fn main() -> Unit {
     } else {
       ""
     }
+    // (a picture of a page is taken once the page has come: at 0 ms a phone still shows the one it slides over)
     let at_ms = match parse_double_opt(arg("STILLFAIL_PICTURE_AT")) {
       Some(v) => if v >= 0.0 { v } else { 0.0 }
-      None => 0.0
+      None => if script == "" { picture_settles_ms } else { 0.0 }
     }
     let frame_opt : Option[Int] = match parse_double_opt(arg("STILLFAIL_PICTURE_FRAME")) {
       Some(v) => Some(v.to_int())
@@ -403,6 +408,12 @@ fn main() -> Unit {
       corners_held=corners_held,
       scrolls_held=scrolls_held,
     )
+    // (STILLFAIL_PICTURE_MOVING=1: a page on its way is what the picture is of)
+    if ok && script == "" && arg("STILLFAIL_PICTURE_MOVING") != "1" && sfbase::app.nav.moving() {
+      film::remove_file(pic_out) |> ignore
+      film::say("sffilm: at \{at_ms} ms the page is still on its way, so no picture: leave STILLFAIL_PICTURE_AT out, or set STILLFAIL_PICTURE_MOVING=1")
+      c_exit(1)
+    }
     c_exit(if ok { 0 } else { 1 })
   }
 

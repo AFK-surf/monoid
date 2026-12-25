@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -121,7 +122,8 @@ fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::So
   let n = settings::new_profile_opened(core, station, start)
   add_profile_start.remove(station)
   let form = n.form
-  let s = fn() { settings::station_of(core, here(), station) }
+  let s_now = signals::computed(fn(_) { sfbase::station_view_of(settings::station_of(core, here(), station)) }, same=sfbase::opt_station_same, loc="src/sfpages/new_profile.pion@stillfail")
+  let s = fn() { s_now.get() }
   let topic = fn() {
     let (name, params) = new_profile_flow_ask(station, form)
     (core.topic)(name, params).get()
@@ -162,7 +164,7 @@ fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::So
   })
   let pending = fn() { if n.login.get() == "" { None } else { settings::pending_login(core, station, n.login.get()) } }
   // the sign-in made its profile: on to its page, in this page's place
-  v.reacts(fn() { settings::opt_text(pending(), "created") }, fn(made) {
+  v.reacts(fn() { collections::opt_bind(pending(), fn(l) { l.created }) }, fn(made) {
     match made {
       Some(id) => {
         n.active_key.set("")
@@ -233,7 +235,12 @@ fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::So
       }, loc="src/sfpages/new_profile.pion@stillfail")
       "stations" => new_profile_stations_node(b, core, src, here, station, online)
       "machine" =>
-      machine_offers_node(b, core, station, s, fn() { settings::field(settings::field(s(), "overview"), "machineLogins") }, fn(rt) { edit([("provider", settings::str(settings::runtime_plan_provider(rt))), ("method", settings::str("plan"))]) }, tips)
+      machine_offers_node(b, core, station, fn() { collections::opt_map(s(), fn(sv) { sv.name }).unwrap_or("") }, fn() {
+        match s() {
+          Some(sv) => match sv.overview { Some(ov) => Some(ov.machine_logins); Option::None => Option::None }
+          Option::None => Option::None
+        }
+      }, fn(rt) { edit([("provider", settings::str(settings::runtime_plan_provider(rt))), ("method", settings::str("plan"))]) }, tips)
       "method" => new_profile_methods_node(b, d, fn(id) { edit([("method", settings::str(id))]) })
       "ultra" => provider_group_node(b, fn() { settings::field(d(), "ultra") }, fn(id) { edit([("method", settings::str(id))]) })
       "plan" => new_profile_plan_node(b, core, station, n, s, d, install, edit)
@@ -437,10 +444,10 @@ fn new_profile_methods_node(b : view::View, d : () -> Option[codec::Json], choos
 /// A plan's sign-in (`d`'s connect step, its method the plan) in node `b`: the runtime it signs in with installed first
 /// where the station has none (install_step_node); else what the person does in the browser (login_steps_node), or why
 /// it did not go on and the way to start it again; what it will be usable for under it.
-fn new_profile_plan_node(b : view::View, core : settings::Core, station : String, n : settings::NewProfile, s : () -> Option[codec::Json], d : () -> Option[codec::Json], install : () -> Option[codec::Json], edit : (Array[(String, codec::Json)]) -> Unit) -> Unit {
+fn new_profile_plan_node(b : view::View, core : settings::Core, station : String, n : settings::NewProfile, s : () -> Option[core_bus::TypedStationView], d : () -> Option[codec::Json], install : () -> Option[codec::Json], edit : (Array[(String, codec::Json)]) -> Unit) -> Unit {
   let on = fn() { [("station", station), ("id", n.login.get())] }
-  let job = fn() { settings::field(if n.login.get() == "" { Option::None } else { settings::pending_login(core, station, n.login.get()) }, "job") }
-  let state = fn() { settings::text(job(), "state") }
+  let job = fn() { if n.login.get() == "" { Option::None } else { collections::opt_bind(settings::pending_login(core, station, n.login.get()), fn(l) { l.job }) } }
+  let state = fn() { collections::opt_map(job(), fn(j) { j.state }).unwrap_or("") }
   let failed = fn() { n.error.get() != "" || state() == "failed" || state() == "cancelled" }
   let copied : signals::Signal[Bool] = signals::signal(false)
   let regions = fn() { settings::items(d(), "regions") }
@@ -479,7 +486,7 @@ fn new_profile_plan_node(b : view::View, core : settings::Core, station : String
             if n.error.get() != "" {
               n.error.get()
             } else {
-              match settings::opt_text(job(), "error") {
+              match collections::opt_bind(job(), fn(j) { j.error }) {
                 Some(e) => e
                 Option::None => sf::t("web-pages.profiles.signInUnfinished")
               }
@@ -506,7 +513,7 @@ fn new_profile_plan_node(b : view::View, core : settings::Core, station : String
           if id != "" {
             login_code_sent(core, "login.code", settings::obj([("station", settings::str(station)), ("id", settings::str(id)), ("code", settings::str(code))]), sent, refused)
           }
-        }, copied, kind=fn() { settings::text(settings::field(d(), "signIn"), "kind") }, lead=fn() { kiro_sign_in_lead(settings::text(settings::field(d(), "signIn"), "access")) }, in_station=(fn() { settings::text(s(), "name") }, fn() { settings::is_doing(core, ["login.browser"], on()) }, fn(what) {
+        }, copied, kind=fn() { settings::text(settings::field(d(), "signIn"), "kind") }, lead=fn() { kiro_sign_in_lead(settings::text(settings::field(d(), "signIn"), "access")) }, in_station=(fn() { match s() { Some(sv) => sv.name; Option::None => "" } }, fn() { settings::is_doing(core, ["login.browser"], on()) }, fn(what) {
           let id = n.login.untracked()
           if id != "" {
             settings::act(core, what, "login.browser", settings::obj([("station", settings::str(station)), ("id", settings::str(id))]), then=fn(v) {
@@ -519,7 +526,7 @@ fn new_profile_plan_node(b : view::View, core : settings::Core, station : String
     // (a Claude subscription's, on a station that takes it: the token `claude setup-token` makes, instead of the browser's steps)
     f.show(fn() {
       !(install() is Some(codec::Json::Object(_))) &&
-      settings::flag(settings::field(s(), "overview"), "claudeTokenSignIn") &&
+      (match s() { Some(sv) => match sv.overview { Some(ov) => ov.claude_token_sign_in == Some(true); Option::None => false }; Option::None => false }) &&
       settings::text(settings::field(d(), "signIn"), "runtime") == "claude" &&
       settings::text(settings::field(d(), "signIn"), "access") == "" &&
       settings::text(settings::field(d(), "signIn"), "service") == ""
@@ -761,11 +768,11 @@ fn new_profile_form_node(b : view::View, core : settings::Core, station : String
 /// `b`: one kept in a file used as it is (a profile on the machine's login, `profile.useMachineLogin`, its page in this
 /// one's place), one kept only in the keychain offered as a sign-in with the same account (`sign_in`, by its runtime). A
 /// refused one is said so. A list card's row each, as the profiles' list has them (machine_offers_list_node), titled by
-/// the station as the providers' groups under it are (pick_group_node). `logins`: those of station `s`'s overview (as its page has it, or that part alone where a list shows
-/// every station's).
-fn machine_offers_node(b : view::View, core : settings::Core, station : String, s : () -> Option[codec::Json], logins : () -> Option[codec::Json], sign_in : (String) -> Unit, tips : Option[sf::TipLayer]) -> Unit {
+/// the station (`name`) as the providers' groups under it are (pick_group_node). `logins`: those of its overview (as
+/// its page has it, or that part alone where a list shows every station's).
+fn machine_offers_node(b : view::View, core : settings::Core, station : String, name : () -> String, logins : () -> Option[ImmArray[core_bus::TypedMachineLogin]], sign_in : (String) -> Unit, tips : Option[sf::TipLayer]) -> Unit {
   machine_offers_list_node(b, core, station, fn() {
-    sf::t("web-pages.profiles.machineSignedIn", args=[("station", if settings::text(s(), "name") != "" { settings::text(s(), "name") } else { sf::t("web-main.machine.this") })])
+    sf::t("web-pages.profiles.machineSignedIn", args=[("station", match name() { "" => sf::t("web-main.machine.this"); n => n })])
   }, logins, fn(id) { profile_made(core, station, id) }, sign_in, tips, frame=fn(x, heading, body) {
     sf::style_node(x, fn() { ap_offers() }, loc="src/sfpages/new_profile.pion@stillfail")
     sf::pick_group_node(x, heading, body, loc="src/sfpages/new_profile.pion@stillfail")
@@ -816,7 +823,8 @@ pub fn profiles_first_node(v : view::View, core : settings::Core, here : () -> s
           |> ignore
           row.show(fn() { online() && !console_only() }, fn(m) {
             // (its logins offered, as the profiles' list the place holds says them)
-            machine_offers_node(m, core, address, sv, fn() { Some(codec::Json::Array(settings::profiles_offers_of(profiles(), address))) }, fn(rt) {
+            let logins = signals::computed(fn(_) { collections::opt_map(collections::arr_iter(profile_offers(settings::items(profiles(), "machineLogins"))).find_first(fn(o) { o.0 == address }), fn(o) { o.2.take_imm() }) }, same=sfbase::opt_machine_logins_same, loc="src/sfpages/new_profile.pion@stillfail")
+            machine_offers_node(m, core, address, fn() { settings::text(sv(), "name") }, fn() { logins.get() }, fn(rt) {
               // the machine's login signed in again as its vendor's plan, on the add page
               add_profile_start.set(address, [("provider", settings::str(settings::runtime_plan_provider(rt))), ("method", settings::str("plan"))])
               (core.push)(.NewProfile(address))

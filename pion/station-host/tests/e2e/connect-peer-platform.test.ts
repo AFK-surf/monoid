@@ -12,6 +12,7 @@ import { loadAddon, type Connection, type Endpoint } from "../../../../station/s
 import { RemoteSurface } from "../../../../station/src/connects/remote.ts";
 import { SlackSurface } from "../../../../station/src/slack/surface.ts";
 import { loginBlocks } from "../../../../station/src/slack/cards.ts";
+import { DATA as FEISHU_DATA, decode as decodeFeishuFrame, encode as encodeFeishuFrame } from "../../../../station/src/feishu/frame.ts";
 import { FeishuClient } from "../../../../station/src/feishu/web.ts";
 import { FeishuSurface } from "../../../../station/src/feishu/surface.ts";
 import { FeishuThreads } from "../../../../station/src/feishu/threads.ts";
@@ -311,6 +312,24 @@ async function mockPlatforms() {
       const signal = AbortSignal.timeout(10_000);
       while (wss.clients.size < expected) await once(wss, "connection", { signal });
     },
+    /// A person's message in a group, for no one in it: each connected worker hears it and answers its frame.
+    async sayInFeishu(messageId: string): Promise<void> {
+      const payload = Buffer.from(JSON.stringify({
+        header: { event_type: "im.message.receive_v1", event_id: `ev-${messageId}` },
+        event: { sender: { sender_id: { open_id: "ou_talker" }, sender_type: "user" }, message: { chat_id: "oc_talk", message_id: messageId, chat_type: "group", message_type: "text", content: JSON.stringify({ text: "between people" }) } },
+      }));
+      const seqId = BigInt(seq++);
+      await Promise.all([...wss.clients].map((ws) => new Promise<void>((answered) => {
+        const heard = (data: Buffer) => {
+          const f = decodeFeishuFrame(new Uint8Array(data));
+          if (f.method !== FEISHU_DATA || f.seqId !== seqId) return;
+          ws.off("message", heard);
+          answered();
+        };
+        ws.on("message", heard);
+        ws.send(encodeFeishuFrame({ seqId, logId: seqId, service: 1, method: FEISHU_DATA, headers: [["type", "event"]], payload }));
+      })));
+    },
     barrier,
     release: () => releaseBarrier?.(),
     uploadedBytes: () => uploadedBytes,
@@ -594,6 +613,10 @@ test("final 7 peer RPCs + connect.moved: Slack/Feishu contracts, 1 GiB cap, uplo
   await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: connectRef, op: "working", args: [{ channel: "CWORK", threadTs: "1700.5" }, "1700.5", "", null] });
   const slackWork = plat.calls.slice(beforeWork).filter((c) => c.path === "/api/agents.sessions.setStatus");
   assert.deepEqual(slackWork.map((c) => new URLSearchParams(c.body).get("status")), ["processing", "active"]);
+  // A status card is shown for a message people said in a chat of the connect, once the agent does more than think of it (feishu/status.ts `show`).
+  await plat.waitFeishuWorkersReady(2);
+  await plat.sayInFeishu("om_reply");
+  await plat.sayInFeishu(flatThread.threadTs);
   const beforeFsWork = plat.calls.length;
   await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-home", origin: host.id }, op: "working", args: [{ channel: "oc_fixture", threadTs: "om_reply" }, "om_reply", "Thinking", null] });
   await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-home", origin: host.id }, op: "working", args: [{ channel: "oc_fixture", threadTs: "om_reply" }, "om_reply", "Running", null] });

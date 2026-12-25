@@ -1,4 +1,6 @@
 import "base_codec"
+import "host_runtime"
+import "station_sys"
 import "station_tools"
 
 test "mounted servers change when tools go empty-to-loaded while missing_server_message checks configured set" (w : World) {
@@ -126,4 +128,31 @@ test "mounted servers change when tools go empty-to-loaded while missing_server_
     }
     None => panic("expected missing_server_message even without replacement")
   }
+}
+
+test "managed MCP: a server added, lost and taken out each put a mark for who shows them" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir() + "/mcp-view-marks-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(data), "mkdir")
+  let write = fn(text : String) -> Unit { debug_assert(station_sys::write_file_atomic(data + "/config.json", text.to_bytes(), mode=384), "config") }
+  write("{}")
+  let marks : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    let m = ManagedMcp::start(w, s, data, None)
+    m.mark_view_with(marks)
+    let marked = fn(what : String) -> Unit { if !(marks.recv_timeout(20000L) is Ok(Some(true))) { panic("no mark: " + what) } }
+    write("{\"mcpServers\":{\"docs\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:9/mcp\"}}}")
+    m.config_changed()
+    marked("added")
+    let gen = m.slots.with_lock(fn(held) { match held.get("docs") { Some(slot) => slot.gen; None => panic("no server") } })
+    let _ = m.input.send(McpTold::Exited("docs", gen, "refused"))
+    marked("refused")
+    debug_assert(base_codec::json_stringify(base_codec::json_arr(m.view(w))).contains("\"status\":\"reconnecting\""), "said to be tried again")
+    let _ = marks.try_recv()
+    write("{}")
+    m.config_changed()
+    debug_assert(marks.recv_timeout(20000L) is Ok(Some(true)), "taken out")
+    m.stop()
+  })
+  let _ = station_sys::unlink(data + "/config.json")
 }

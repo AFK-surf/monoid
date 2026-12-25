@@ -1,0 +1,113 @@
+import "base_codec"
+import "station_drivers"
+
+// What the runtimes over a bridge (DeepSeek Harness, Cursor, GitHub Copilot, Pi) do with the conversation a chat had: one
+// whose file is gone goes on in a new one, its agent told so (sessions/actor.ts `resumeLost`); one its runtime will not
+// open again is opened anew in a process of its own, unless what failed says nothing of the conversation
+// (`isNonSessionOpenError`): that conversation is kept.
+
+// Before the words of an opening that failed on its conversation alone, for `run_agy_spawn_retries` and
+// `run_bridge_runtime`, never for a chat (`bridge_open_said`).
+let BRIDGE_SESSION_LOST : String = "session lost: "
+
+let BRIDGE_COMPACT_LOST : String = "the conversation to compact is gone"
+
+// The conversation `spec` opens again, "" for none (Pi names its file either way: the one it had is the chat's own).
+fn bridge_resumed(spec : station_drivers::DriverLaunchSpec, input : RunnerInput) -> String {
+  match spec.runtime {
+    Pi => { let id = pi_extract_session_id(spec, ""); if id == input.resume { id } else { "" } }
+    Dsh | Cursor | Copilot => match base_codec::json_parse(spec.setup_json.unwrap_or("{}")) {
+      Ok(j) => field(j, "resume")
+      Err(_) => ""
+    }
+    _ => ""
+  }
+}
+
+// An opening's failure `said`, marked where the turn may begin in a new conversation instead.
+fn bridge_open_failed(spec : station_drivers::DriverLaunchSpec, input : RunnerInput, said : String) -> String {
+  if input.compact || bridge_resumed(spec, input) == "" || station_drivers::is_non_session_open_error(said) { return said }
+  BRIDGE_SESSION_LOST + said
+}
+
+fn bridge_session_lost(error : String) -> Bool { error.starts_with(BRIDGE_SESSION_LOST) }
+
+// Whether the prompt of `p`'s turn was written: its agent may have begun on it, so it is given to no other process.
+fn BridgeProcess::prompted(self : BridgeProcess) -> Bool { self.opened && !self.opening }
+
+// How a turn on `p` ended, its failure marked as its conversation's only while its prompt was not written.
+fn bridge_ended(p : BridgeProcess, result : Result[Unit, String]) -> Result[Unit, String] {
+  match result { Err(e) if p.prompted() => Err(bridge_open_said(e)); r => r }
+}
+
+fn bridge_open_said(error : String) -> String {
+  if bridge_session_lost(error) { error.slice(BRIDGE_SESSION_LOST.length(), error.length()) } else { error }
+}
+
+// `spec` with no conversation to open again: Pi's file is a new one's, `fresh` its id.
+fn bridge_spec_afresh(spec : station_drivers::DriverLaunchSpec, had : String, fresh : String) -> station_drivers::DriverLaunchSpec {
+  if spec.runtime is Pi {
+    let anew = fn(s : String) -> String { s.replace(had + ".jsonl", fresh + ".jsonl") }
+    let args : Array[String] = []
+    let mut file = false
+    for a in spec.args { args.push(if file { anew(a) } else { a }); file = a == "--session" }
+    let meta = match spec.opening_meta_json {
+      Some(raw) => match base_codec::json_parse(raw) {
+        Ok(Obj(fields)) => {
+          let out : Array[(String, base_codec::Json)] = []
+          for f in fields {
+            out.push(match f.0 {
+              "sessionId" => (f.0, base_codec::json_str(fresh))
+              "sessionFile" => (f.0, match f.1 { Str(s) => base_codec::json_str(anew(s)); v => v })
+              _ => f
+            })
+          }
+          Some(base_codec::json_stringify(base_codec::json_obj(out)))
+        }
+        _ => Some(raw)
+      }
+      None => None
+    }
+    return station_drivers::DriverLaunchSpec::{ ..spec, args: ImmArray::from_array(args), opening_meta_json: meta }
+  }
+  let setup = match base_codec::json_parse(spec.setup_json.unwrap_or("{}")) {
+    Ok(Obj(fields)) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fields { if f.0 != "resume" { out.push(f) } }
+      Some(base_codec::json_stringify(base_codec::json_obj(out)))
+    }
+    _ => spec.setup_json
+  }
+  station_drivers::DriverLaunchSpec::{ ..spec, setup_json: setup }
+}
+
+// The first words given to session `opened`: with the note that the chat's conversation is gone where it is another one.
+// A compaction has nothing to say in a new one: refused.
+fn bridge_first_words(input : RunnerInput, opened : String, text : String) -> Result[String, String] {
+  if input.resume == "" || input.resume == opened { return Ok(text) }
+  if input.compact { return Err(BRIDGE_COMPACT_LOST) }
+  Ok(acp_resume_lost_from_disk(input.data, input.key, already_has_long=text.contains("This chat is long")) + "\n\n" + text)
+}
+
+// The messages written into Cursor's or Copilot's running turn and not answered yet, by their request's id. Each is taken
+// only once its bridge says so (`delivered`: cursor.ts, copilot.ts `steer`); one it did not take is the next turn's.
+struct BridgeSteers { asked : Map[String, Int] }
+
+fn BridgeSteers::new() -> BridgeSteers { BridgeSteers::{ asked: Map::new() } }
+
+fn BridgeSteers::wrote(self : BridgeSteers, frame : String, seq : Int) -> Unit {
+  match base_codec::json_parse(frame) { Ok(j) => self.asked.set(field(j, "id"), seq); Err(_) => () }
+}
+
+// Whether `line` answers one of them, told as it was taken or not. Err: the station is stopping.
+fn BridgeSteers::answered(self : BridgeSteers, line : String, input : RunnerInput) -> Result[Bool, String] {
+  if self.asked.length() == 0 { return Ok(false) }
+  let j = match base_codec::json_parse(line) { Ok(v) => v; Err(_) => return Ok(false) }
+  let id = field(j, "id")
+  let seq = match self.asked.get(id) { Some(n) => n; None => return Ok(false) }
+  let _ = self.asked.remove(id)
+  if !(prop(j, "delivered") is Bool(true)) { let _ = input.receipt(seq, BatchReceipt::Rejected); return Ok(true) }
+  if !input.receipt(seq, BatchReceipt::Wrote) { return Err("station stopped") }
+  let _ = input.receipt(seq, BatchReceipt::Through)
+  Ok(true)
+}

@@ -59,18 +59,7 @@ export function parseCloudGarden(raw: unknown): CloudGarden | null {
   if (origin === null || !validGardenLabel(obj.tenant_slug) || !validGardenLabel(obj.handle) || !validGardenToken(obj.token)) {
     return null;
   }
-  const bucket = parseGardenBucket(obj.bucket);
-  return { origin, tenant_slug: obj.tenant_slug, handle: obj.handle, token: obj.token, ...(bucket !== null ? { bucket } : {}) };
-}
-
-/** The granted Drive bucket; a malformed one is none (chats' files stay here), never a refusal of the binding. */
-function parseGardenBucket(raw: unknown): CloudGarden["bucket"] | null {
-  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const { id, prefix } = raw as Record<string, unknown>;
-  if (!validGardenLabel(id)) return null;
-  if (prefix === undefined) return { id };
-  if (typeof prefix !== "string" || prefix === "" || Buffer.byteLength(prefix) > 512 || CONTROL_OR_LINEBREAK_RE.test(prefix)) return null;
-  return { id, prefix };
+  return { origin, tenant_slug: obj.tenant_slug, handle: obj.handle, token: obj.token };
 }
 
 /** Directory holding per-workspace Garden gitconfig include files (`<data>/garden`). */
@@ -129,7 +118,7 @@ export function activeGardenBindings(state: CloudState | null): Map<string, Clou
 }
 
 export type GardenChatSyncTarget = {
-  syncBindings(homeWs: string, bindings: ReadonlyMap<string, CloudGarden>): void;
+  syncBindings(homeWs: string, bindings: ReadonlyMap<string, CloudGarden>, pageBase?: (ws: string) => string): void;
 };
 
 /** Reconciles `<data>/garden/*.gitconfig` files and `ManagedMcp` dynamic `garden:<ws>` servers from `CloudState`. */
@@ -137,20 +126,22 @@ export class GardenSync {
   readonly #data: string;
   readonly #mcp: GardenMcpTarget | null;
   readonly #chatSync: GardenChatSyncTarget | null;
+  readonly #pageBase: (ws: string) => string;
   readonly #applied = new Map<string, string>();
   #chain: Promise<void> = Promise.resolve();
 
-  constructor(data: string, mcp: GardenMcpTarget | null = null, chatSync: GardenChatSyncTarget | null = null) {
+  constructor(data: string, mcp: GardenMcpTarget | null = null, chatSync: GardenChatSyncTarget | null = null, pageBase: (ws: string) => string = () => "") {
     this.#data = data;
     this.#mcp = mcp;
     this.#chatSync = chatSync;
+    this.#pageBase = pageBase;
   }
 
   /** Serialized, idempotent reconciliation called at startup and on every `Cloud` state change. */
   sync(state: CloudState | null): Promise<void> {
     // Forward active bindings synchronously so disconnects abort in-flight HTTP immediately
     // without waiting behind gitconfig I/O or MCP reconnects queued on #chain.
-    this.#chatSync?.syncBindings(state?.workspace ?? "", activeGardenBindings(state));
+    this.#chatSync?.syncBindings(state?.workspace ?? "", activeGardenBindings(state), this.#pageBase);
     const next = this.#chain.then(() => this.#reconcile(state));
     this.#chain = next.catch(() => {});
     return next;

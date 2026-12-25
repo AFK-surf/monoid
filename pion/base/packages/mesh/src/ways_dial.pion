@@ -927,7 +927,7 @@ fn Mesh::observed_high_rtt_ms(self : Mesh) -> Int {
 
 /// RTT-adaptive dial timeout: fast networks strictly keep `connect_timeout_ms` (10 s); high-RTT networks
 /// (> 500 ms from healthy links or a higher-layer RTT hint) relax to the 20 s upper bound.
-fn Mesh::effective_connect_timeout_ms(self : Mesh) -> Int {
+pub fn Mesh::effective_connect_timeout_ms(self : Mesh) -> Int {
   let obs = self.observed_high_rtt_ms()
   if obs > 0 || self.rtt_hint_ms > 500 { 20000 } else { connect_timeout_ms }
 }

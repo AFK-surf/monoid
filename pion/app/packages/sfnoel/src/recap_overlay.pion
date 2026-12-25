@@ -61,7 +61,8 @@ fn RecapBackdropKey::matches(
 ///|
 struct RecapSession {
   id : Int
-  stack : Int
+  ///| Its place among the window's layers, claimed anew as it shows itself: over what was opened while it got ready.
+  stack : signals::Signal[Int]
   mut summary : RecapSummary
   ///| The `json` of `summary` as it is now: what the native year view is drawn of, so it follows data come late.
   summary_json : signals::Signal[String]
@@ -75,6 +76,8 @@ struct RecapSession {
   copied : signals::Signal[Bool]
   ///| The scene drawn by a registered `Recap3dPlayer`, else the summary card.
   mut native : Option[RecapNative]
+  ///| Until its first frame the app under it takes every press and key (`recap_register_3d_player`).
+  waits_unseen : Bool
   ///| One-shot half-res frozen blurred backdrop replacing live root `.blur(10.0)` while native scene is open.
   frozen_backdrop_ready : signals::Signal[Bool]
   backdrop_rev : signals::Signal[Int]
@@ -124,9 +127,45 @@ pub fn recap_register_backdrop_node(v : view::View) -> Unit {
 }
 
 ///|
-/// Whether the 2026 Christmas Recap full-window overlay is open in the current window.
+/// Whether it covers the app: from its scene's first frame on, or as its summary card. Before, while the scene of a
+/// player that `waits_unseen` gets ready, it takes no press, key or focus: the app under it goes on as if it were not
+/// there.
+fn RecapSession::shown(self : RecapSession) -> Bool {
+  !self.waits_unseen || self.native is None || self.fallback_reason.get() != "" || self.ready.get()
+}
+
+///|
+/// Whether the 2026 Christmas Recap covers the current window (`recap_asked`: opened, its scene perhaps still getting
+/// ready).
 pub fn recap_open() -> Bool {
+  match recap_session.get() {
+    Some(sess) => sess.shown()
+    None => false
+  }
+}
+
+///|
+/// Whether the recap was opened in the current window and is not closed, shown yet or not: what the button that opens it
+/// says at the press.
+pub fn recap_asked() -> Bool {
   recap_session.get() is Some(_)
+}
+
+///|
+/// What the recap open in the current window shows, one word for the frame journal's name: its scene's stage (`card`,
+/// `playing`, `paused`, `finished`, `year`), or `summary` where the summary card stands in the scene's place; `None`
+/// where no recap is open.
+pub fn recap_stage() -> Option[String] {
+  match recap_session.get() {
+    Some(sess) => Some(match sess.native {
+      Some(nat) if sess.fallback_reason.get() == "" => {
+        let m = nat.mode.get()
+        if m == "opening" { "playing" } else { m }
+      }
+      _ => "summary"
+    })
+    Option::None => Option::None
+  }
 }
 
 ///|
@@ -363,7 +402,7 @@ fn recap_open_with(src : sfbase::Source) -> Unit {
   recap_session.set(
     Some(RecapSession::{
       id: id,
-      stack: stack,
+      stack: signals::signal(stack, same=fn(a, b) { a == b }),
       summary: summary,
       summary_json: signals::signal(summary.json, same=fn(a, b) { a == b }),
       summary_sig: signals::signal(summary.render_sig, same=fn(a, b) { a == b }),
@@ -372,6 +411,7 @@ fn recap_open_with(src : sfbase::Source) -> Unit {
       exporting: signals::signal(false, same=fn(a, b) { a == b }),
       copied: signals::signal(false, same=fn(a, b) { a == b }),
       native,
+      waits_unseen: recap_player_waits_unseen[0],
       frozen_backdrop_ready: signals::signal(false, same=fn(a, b) { a == b }),
       backdrop_rev: signals::signal(0, same=fn(a, b) { a == b }),
       backdrop_tgt: Option::None,
@@ -386,6 +426,10 @@ fn recap_open_with(src : sfbase::Source) -> Unit {
 ///|
 /// Opens the 2026 Christmas Recap overlay manually (the replay row in 关于 or the desktop rail's button).
 pub fn recap_open_manual(src? : Option[sfbase::Source]) -> Unit {
+  // (pressed again while its scene gets ready: it is on its way, never begun afresh)
+  if recap_session.untracked() is Some(sess) && !signals::untracked(fn() { sess.shown() }) {
+    return
+  }
   let target = match src {
     Some(Some(s)) => Some(s)
     _ => recap_src_slot.untracked()
@@ -451,10 +495,22 @@ pub fn recap_overlay_node(root : view::View, src : sfbase::Source, sides? : () -
         Some(s) if s.id == sid => s
         _ => return
       }
-      n.stacked(.Is(sess.stack), loc="src/sfnoel/recap_overlay.pion@stillfail") |> ignore
-      sf::opaque_layer_enter(sess.stack)
+      n.stacked(.By(fn() { sess.stack.get() }), loc="src/sfnoel/recap_overlay.pion@stillfail") |> ignore
+      // (its scene's first frame comes later than its opening: what was opened over the app meanwhile is under it)
+      let waited = [false]
+      n.reacts(fn() { sess.shown() }, fn(shown) {
+        if !shown {
+          waited[0] = true
+          return
+        }
+        if waited[0] {
+          sf::opaque_layer_leave(sess.stack.untracked())
+          sess.stack.set(sf::claim_layer_stack())
+        }
+        sf::opaque_layer_enter(sess.stack.untracked())
+      })
       n.owns(fn() {
-        sf::opaque_layer_leave(sess.stack)
+        sf::opaque_layer_leave(sess.stack.untracked())
         recap_dispose_session(sess)
         match recap_session.untracked() {
           Some(cur) if cur.id == sess.id => recap_session.set(Option::None)
@@ -465,7 +521,7 @@ pub fn recap_overlay_node(root : view::View, src : sfbase::Source, sides? : () -
 
       sfbase::surface_register(n, fn() {
         match recap_session.untracked() {
-          Some(cur) if cur.id == sess.id => Some(.ModalOverlay)
+          Some(cur) if cur.id == sess.id && sess.shown() => Some(.ModalOverlay)
           _ => Option::None
         }
       }, fn() { true }, fn(action) {
@@ -476,7 +532,10 @@ pub fn recap_overlay_node(root : view::View, src : sfbase::Source, sides? : () -
 
       let close_now = fn() { recap_close(src=Some(src), mark_seen=true) }
       let native_on = fn() { sess.native is Some(_) && sess.fallback_reason.get() == "" }
-      sf::fullscreen_overlay_node(n, close_now, on_key=fn(k, dismiss_escape) {
+      sf::fullscreen_overlay_node(n, close_now, inert=fn() { !sess.shown() }, on_key=fn(k, dismiss_escape) {
+        if !signals::untracked(fn() { sess.shown() }) {
+          return false
+        }
         match sess.native {
           Some(nat) if sess.fallback_reason.untracked() == "" => recap_native_key(nat, k, fn() { ignore(dismiss_escape()) })
           // (a key handler takes the overlay's own Escape: the summary card closes on it as before)

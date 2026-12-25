@@ -4,7 +4,7 @@
 // every connect's (routes/connects.ts). Its key is made here as it is added and never given to a page.
 import { randomBytes } from "node:crypto";
 import type { Request } from "../request.ts";
-import { type Answer, error } from "../request.ts";
+import { type Answer, error, refusedAnswer } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { log } from "../../ops/log.ts";
 import { type Lang, stationLang, tr } from "../../ops/i18n.ts";
@@ -95,7 +95,7 @@ export const groupRoutes = (deps: GroupRoutesDeps): Route[] => {
     try {
       return await f(r, args);
     } catch (e) {
-      if (e instanceof Refused) return error(e.status, e.message);
+      if (e instanceof Refused) return refusedAnswer(e);
       log.error("admin", "admin request failed", { path: r.path, error: (e as Error).message });
       return error(500, (e as Error).message);
     }

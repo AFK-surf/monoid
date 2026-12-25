@@ -157,7 +157,8 @@ test("already-elevated station applies directly without -Verb RunAs and can unin
 });
 
 test("askScript escapes single quotes and handles ERROR_CANCELLED", () => {
-  const script = askScript("C:\\O'Brien\\stillfail-screen-svc.exe", true, "S-1-5-21-1-2-3-1001", true);
+  const script = askScript("C:\\O'Brien\\stillfail-screen-svc.exe", true, "S-1-5-21-1-2-3-1001", "monoid", true);
+  assert.match(script, /@\('install', '--user-sid', 'S-1-5-21-1-2-3-1001', '--product', 'monoid'\)/);
   assert.match(script, /C:\\O''Brien\\stillfail-screen-svc\.exe/);
   assert.match(script, /NativeErrorCode -eq 1223\) \{ exit 4 \}/);
 });

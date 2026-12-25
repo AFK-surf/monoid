@@ -379,12 +379,13 @@ fn LocalOutbox::first_thread_made(self : LocalOutbox, rt : effect::Runtime, firs
       return
     }
   }
+  let reply : Array[Int] = []
   let bound = FirstChatSends::{ ..first, thread: Some(thread) }
   match sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     let record = if proto_str(answer, "session").is_none() && present::cj_arr(answer, "sessions").length() == 0 {
       j_set_field(answer, "session", base_codec::json_str(first.session))
     } else { answer }
-    match put_thread_in_burst(b, station, record, None) {
+    match put_thread_in_burst(b, station, record, None, reply=Some(reply)) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
@@ -399,6 +400,7 @@ fn LocalOutbox::first_thread_made(self : LocalOutbox, rt : effect::Runtime, firs
     }
     sql::SqlResult::Ok(_) => self.set_first(first_sends_key(station, first.session), Some(bound))
   }
+  for th in reply { (self.on_summary_needed)(station, th) }
   self.promote_first_sends(rt, bound, thread)
 }
 

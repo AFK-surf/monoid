@@ -164,7 +164,7 @@ pub fn key_ask_sheet(core : Core, r : codec::Json) -> Unit {
               block.box(fn(code_line) {
                 sf::style_node(code_line, fn() { key_ask_line() }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
                 code_line
-                .words_runs(.By(fn() { [text::span(dev_code, mono=true, bold=true, color=sf::theme().p.text)] }), look=ui::style_words(key_ask_code), loc="src/sfapp/settings/vault_prompts.pion@stillfail")
+                .words_runs(.By(fn() { [text::span(dev_code, mono=true, bold=true, color=sf::theme().p.text)] }), loc="src/sfapp/settings/vault_prompts.pion@stillfail").words_look(.By(fn() { ui::style_words(key_ask_code) }), loc="src/sfapp/settings/vault_prompts.pion@stillfail")
                 |> ignore
               }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
               |> ignore

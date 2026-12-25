@@ -1,5 +1,7 @@
 import "base_codec"
 import "host_runtime"
+import "js_json"
+import "parse_claude"
 import "sql_db"
 
 // Look at a line without advancing the runner's replay offset. The actor must
@@ -47,8 +49,56 @@ fn BoundedLineScanner::ack_line(self : BoundedLineScanner, consumed : (Int64) ->
   }
 }
 
+// The background commands and subagents its process has not ended (claude.ts `background`): they end with it, so it is
+// not let go while one runs (hub.ts `evictIdle`, `holding`).
+struct ClaudeTasks {
+  turn : parse_claude::Turn
+  mut said : Bool
+  clock : () -> Double
+  // The list said last, and where each new one is said (background_work.pion).
+  mut listed : String
+  mut tell : (String) -> Unit
+}
+
+// `snap`: what was said of a process taken up (`claude_snapshot`), "" for nothing.
+fn ClaudeTasks::new(clock~ : () -> Double = fn() -> Double { 0.0 }, snap~ : String = "") -> ClaudeTasks {
+  let turn = parse_claude::Turn::new()
+  let had = snapshot_tasks(snap)
+  if had.length() > 0 { turn.tasks = Some(had) }
+  ClaudeTasks::{ turn, said: false, clock, listed: "[]", tell: fn(_ : String) -> Unit { () } }
+}
+
+// Its list said, where it is not the one said last.
+fn ClaudeTasks::say(self : ClaudeTasks) -> Unit {
+  let now = js_json::stringify(parse_claude::background_of(self.turn))
+  if now == self.listed { return }
+  self.listed = now
+  (self.tell)(now)
+}
+
+fn ClaudeTasks::heard(self : ClaudeTasks, raw : String, frame : base_codec::Json) -> Unit {
+  let kind = field(frame,"type")
+  if kind != "result" && !(kind == "system" && field(frame,"subtype").starts_with("task_")) { return }
+  match js_json::parse(raw) {
+    Ok(f) => {
+      parse_claude::on_frame(f,self.turn,fn(_ : js_json::JValue) -> Unit { () },fn() -> Unit { () },self.clock,fn(_ : String) -> Unit { () })
+      self.say()
+    }
+    Err(_) => ()
+  }
+}
+
+// Whether it holds its process now, where that is not what was said last.
+fn ClaudeTasks::turned(self : ClaudeTasks) -> Option[Bool] {
+  let holding = match parse_claude::background_of(self.turn) { js_json::JValue::Arr(xs) => xs.length() > 0; _ => false }
+  if holding == self.said { return None }
+  self.said = holding
+  Some(holding)
+}
+
 struct ClaudeIdle {
   scanner : BoundedLineScanner
+  tasks : ClaudeTasks
   credential : ActiveCredential
   io : AgentIo
 }
@@ -90,8 +140,9 @@ fn ClaudeIdle::follow(self : ClaudeIdle, w : World, input : RunnerInput, admit :
       Stderr(_) => ()
       Line(item) => {
         pauses = 0
+        let raw = match item { Whole(b) => b.to_string(); Skipped(_,_,_) => "" }
         let frame = match item {
-          Whole(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => j; _ => base_codec::json_null() }
+          Whole(_) => match base_codec::json_parse(raw) { Ok(j) => j; _ => base_codec::json_null() }
           Skipped(_,head,_) => rpc_head(head)
         }
         let kind = field(frame,"type")
@@ -110,6 +161,7 @@ fn ClaudeIdle::follow(self : ClaudeIdle, w : World, input : RunnerInput, admit :
             }
           }
         }
+        self.tasks.heard(raw,frame)
         if kind == "control_request" && field(prop(frame,"request"),"subtype") == "oauth_token_refresh" {
           match claude_refresh(Some(w),input,self.credential,frame,self.io.write,None) {
             Ok(_) => ()
@@ -153,7 +205,9 @@ fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner
     Some(r) if r.stamp == stamp && r.signature != "" && !host_runtime::cancelled(r.stop) && !warm_runner_outlived(r, clock_now_ms(w)) => r
     _ => return None
   }
-  if owner.cmft.reopen_on_end.contains(key) || owner.active.contains(key) || owner.stopping.contains(key) || owner.clearing.contains(key) || owner.switching.contains(key) || owner.suspending.contains(key) || owner.afresh_pending.contains(key) || owner.rooms.held(key) { return None }
+  // (a suspended turn, a nudge waiting for its lent account among them, starts on this process next: two turns open at
+  // once leave one that never ends)
+  if owner.cmft.reopen_on_end.contains(key) || owner.active.contains(key) || has_suspended_turn(owner, key) || owner.stopping.contains(key) || owner.clearing.contains(key) || owner.switching.contains(key) || owner.suspending.contains(key) || owner.afresh_pending.contains(key) || owner.rooms.held(key) { return None }
   let target = base_codec::json_str(key)
   let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [target]) { Ok(Some(r)) => r; _ => return None }
   let thread = match session_notice_thread(db,key) { Ok(Some(t)) => t; Ok(None) => 0L; Err(_) => return None }
@@ -182,11 +236,11 @@ fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner
   slot.idle_at = -1L
   let stop = host_runtime::CancelToken::new()
   let profile = text_column(row,"profile")
-  owner.active.set(key,Running::{queue: steer_queue("claude"),progress_post:false,progress_seq:0L,pending:None,tried:[profile],profile:profile,prompt:"",steerable:true,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:thread,trigger_ts:"",opening:false,direct_ack:0,compact:false})
+  owner.active_put(key,Running::{queue: steer_queue("claude"),progress_post:false,progress_seq:0L,pending:None,tried:[profile],profile:profile,prompt:"",steerable:!claude_tui_row(row),stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:thread,trigger_ts:"",opening:false,direct_ack:0,compact:false})
   sync_owner_read_procs(owner)
   cmft_turn_started(w,db,owner,key,row,cmft_prepared,turn_id=turn)
   owner.borrow.sync_local_active(owner)
   told_session(owner,key)
-  let input = RunnerInput::{compact:false,data:owner.data,profile_home:"",mcp_url:"",credential:"",model:text_column(row,"model"),effort:text_column(row,"effort"),instructions:"",skills_dir:None,ws:text_column(row,"ws"),share:owner.borrow.share,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
+  let input = RunnerInput::{compact:false,data:owner.data,data_slot:owner.data_slot,profile_home:"",mcp_url:"",credential:"",model:text_column(row,"model"),effort:text_column(row,"effort"),instructions:"",skills_dir:None,ws:text_column(row,"ws"),share:owner.borrow.share,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
   Some(WarmTurn::{mar:None,input:input,prompt:"",warm_only:false})
 }

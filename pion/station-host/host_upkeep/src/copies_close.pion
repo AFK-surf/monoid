@@ -46,6 +46,7 @@ pub fn CopiesHandle::begin_deletion_drain(self : CopiesHandle, until_us : Int64 
   })
   self.overview_state.look_wake.close()
   host_runtime::cancel(self.stop_token)
+  self.store_stop.say()
   self.ring()
   Some(self.deletion_drained)
 }
@@ -77,10 +78,10 @@ fn Copies::drain_removals(self : Copies, w : World) -> Result[Unit, String] {
   scope(w,fn(peers : Scope) -> Unit {
     result = self.drain_removals_with(
       fn() -> Bool { self.pass_export(w, draining=true).is_some() },
-      fn(ask, until_us) { ask_export(self.exports, fn() -> Bool { self.stop.load() == COPIES_STOPPED }, ask, until_us=until_us) },
+      fn(ask, until_us) { copies_step("export", fn() { ask_export(self.exports, fn() -> Bool { self.stop.load() == COPIES_STOPPED }, ask, until_us=until_us) }) },
       fn(msg) { io_eprintln(w, msg) },
       fn() { self.read_backup(w) },
-      fn(wake, ms) { wake.recv_timeout(ms) },
+      fn(wake, ms) { copies_step("ledger", fn() { wake.recv_timeout(ms) }) },
       fn() -> Int64 { clock_monotonic_us() },
       fn(until_us, _) { self.start_close_peers(w,peers,until_us,traffic) },
     )

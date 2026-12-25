@@ -637,8 +637,12 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
       Option::None => ""
     }
     let ch = changes()
-    !collections::arr_iter(settings::items(settings::station_of(core, here(), station), "runtimes"))
-    .any(fn(r) { (ch || settings::text(Some(r), "runtime") == runtime) && settings::strings(Some(r), "models").length() > 0 })
+    let runtimes = match sfbase::station_view_of(settings::station_of(core, here(), station)) {
+      Some(sv) => sv.runtimes
+      Option::None => [].take_imm()
+    }
+    !collections::arr_iter(runtimes.to_array())
+    .any(fn(r) { (ch || r.runtime == runtime) && r.models.length() > 0 })
   }
   let bind_on = [("station", station), ("connect", id)]
   let binding = fn() { settings::is_doing(core, ["connect.bindSession"], bind_on) }
@@ -888,7 +892,7 @@ fn cd_auto_tiers_node(b : view::View, src : sfbase::Source, core : settings::Cor
   for tier in ["high", "medium", "low"] {
     let title = match tier { "high" => "web-pages.connect.autoTier.high"; "medium" => "web-pages.connect.autoTier.medium"; _ => "web-pages.connect.autoTier.low" }
     sf::said_row_node(b, fn() { sf::t(title) }, fn(e) {
-      model_triple_node(e, src, station, (if worker { "connect-worker-tier:" } else { "connect-tier:" }) + id + ":" + tier, saved=sf::t(if worker { "web-pages.connect.workerBindSaved" } else { "web-pages.connect.bindSaved" }))
+      model_triple_node(e, src, station, (if worker { "connect-worker-tier:" } else { "connect-tier:" }) + id + ":" + tier, saved=signals::untracked(fn() { sf::t(if worker { "web-pages.connect.workerBindSaved" } else { "web-pages.connect.bindSaved" }) }))
     }, loc="src/sfpages/connect.pion:cd_auto_tiers_node:tier")
   }
 }
@@ -1780,7 +1784,7 @@ fn cd_choose_dialog(core : settings::Core, here : settings::Here, station : Stri
     let out = [("new", sf::t("web-pages.connect.newSession"), sf::t("web-pages.connect.newSessionLead"))]
     // (the sessions it could go into: asked ahead by its page while 更换 shows (cd_run_node), here as it opens)
     let asked = settings::connect_candidates_asked(here, station, id)
-    for s in sfbase::connect_candidates_of((core.topic)("connectCandidates", asked).get().value).unwrap_or([].take_imm()) {
+    for s in sfbase::connect_candidates_of((core.topic)("connectCandidates", asked).get().value) {
       let named = if s.current { s.title_text + " · " + sf::t("web-pages.connect.current") } else { s.title_text }
       out.push((s.key, named, s.description))
     }

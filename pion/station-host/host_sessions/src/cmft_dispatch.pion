@@ -207,6 +207,7 @@ fn cmft_session_made(db : sql_db::Db, row : station_store::NewSession, title : S
 
 /// `cmft.dispatch` (cmft.ts `dispatch`), answered `{ok, chat_key}` or why not.
 fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, connect_id : String, connect_ws : String, server : String, params_json : String) -> Result[String, String] {
+  if owner.cmft.handing_over() { return Err("station is handing over") }
   let cid = connect_id.trim()
   if cid == "" { return Err("cmft.dispatch: missing connect_id") }
   let params = match base_codec::json_parse(params_json) { Ok(p) => p; Err(_) => base_codec::json_null() }
@@ -458,6 +459,16 @@ fn cmft_mark_stale(owner : TurnOwner, key : String, r : WarmRunner) -> Unit {
   if owner.cmft.stale_marked.get(key) == Some(r.stamp) { return }
   owner.cmft.stale_marked.set(key, r.stamp)
   mark_who_stale(station_drivers::runners_dir(owner.data, "/"), r.id)
+}
+
+/// Session `key`'s process runs a program replaced under it: ended as `cmft_reopen` ends it, and none it leaves behind is
+/// taken up again. One told to end stays in `warm` until it has: the next waits for it, and what it ran in the background
+/// is known lost as it goes (`wake_lost_background`).
+fn cmft_replace(owner : TurnOwner, key : String) -> Unit {
+  if let Some(r) = owner.warm.get(key) { cmft_mark_stale(owner, key, r) }
+  cmft_reopen(owner, key)
+  let runners = station_drivers::runners_dir(owner.data, "/")
+  for id in owner.left.keys() { if owner.left[id].key == key { mark_who_stale(runners, id) } }
 }
 
 /// `notifySessionChanged(key, true)`: the session's warm process ended when idle, else started anew before its next turn.

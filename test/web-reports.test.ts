@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { webReports } from "../web/src/app/reports.ts";
+import { reportsMoved, webReports } from "../web/src/app/reports.ts";
 
 test("the web keeps an existing opt-out and drops the previous account identifier", () => {
   const saved = new Map([["stillfail:reporting", "0"], ["stillfail:reports_account", "old"]]);
@@ -32,6 +32,28 @@ test("the web uses core preferences and shared bar timing without browser storag
     assert.equal(tell("reporting", "", "", 0), 0);
     assert.equal(tell("signed_in", "account", "", 0), 0);
   }
+});
+
+test("a choice made in one tab is the other tabs' too, and they are told of it", () => {
+  const shared = memory();
+  shared.setItem("stillfail:reporting", "0");
+  const [one, two] = [webReports(shared), webReports(shared)];
+  one.tell("set_reporting", "", "", 1);
+  assert.equal(two.tell("reporting", "", "", 0), 1);
+  two.tell("set_reporting", "", "", 0);
+  assert.equal(one.tell("reporting", "", "", 0), 0);
+  let told = 0;
+  for (const key of ["stillfail:reporting", null, "stillfail:comma_look"]) reportsMoved({ key }, () => { told++; });
+  assert.equal(told, 2);
+});
+
+test("an opt-out that could not be written down holds in its tab", () => {
+  const full = { ...memory(), setItem() { throw Error(); } };
+  const { tell } = webReports(full);
+  tell("set_reporting", "", "", 0);
+  assert.equal(tell("reporting", "", "", 0), 0);
+  tell("set_reporting", "", "", 1);
+  assert.equal(tell("reporting", "", "", 0), 1);
 });
 
 function memory() {

@@ -266,11 +266,11 @@ fn test_screen_service_worker_and_timeout_kill(w : World, base : String) -> Resu
   // Part 1: Real ScreenService::run worker thread install & uninstall lifecycle.
   let svc1 = host_connects::ScreenService::new()
   let svc1_w = svc1.clone()
-  let dirty1 : Channel[Bool] = Channel::new(16)
+  let dirty1 : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
   svc1.notify_overview(dirty1)
   let stop1 = host_runtime::CancelToken::new()
   scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn() -> Unit { (move svc1_w).run(w, stop1, app) })
+    spawn(s, fn() -> Unit { (move svc1_w).run(w, stop1, app, fn() -> String { "monoid" }) })
     // Wait for initial probe notification.
     if dirty1.recv_timeout(5000L) is Ok(Some(true)) {
       let v0 = svc1.view(true)
@@ -289,7 +289,7 @@ fn test_screen_service_worker_and_timeout_kill(w : World, base : String) -> Resu
           let script1 = fs_read(w, last_script).unwrap_or("")
           if !(base_codec::json_get(v1, "on") is Some(Bool(true))) || !(base_codec::json_get(v1, "running") is Some(Bool(true))) {
             err_msg = Some("install did not reach on=true running=true: " + base_codec::json_stringify(v1))
-          } else if !script1.contains("-Verb RunAs") || !script1.contains("'install', '--user-sid', 'S-1-5-21-100-200-300-1001'") {
+          } else if !script1.contains("-Verb RunAs") || !script1.contains("'install', '--user-sid', 'S-1-5-21-100-200-300-1001', '--product', 'monoid'") {
             err_msg = Some("install script mismatch: " + script1)
           } else {
             // Uninstall (on: false)
@@ -324,11 +324,11 @@ fn test_screen_service_worker_and_timeout_kill(w : World, base : String) -> Resu
     let _ = fs_write(w, state_file, "0")
     let svc2 = host_connects::ScreenService::new()
     let svc2_w = svc2.clone()
-    let dirty2 : Channel[Bool] = Channel::new(16)
+    let dirty2 : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
     svc2.notify_overview(dirty2)
     let stop2 = host_runtime::CancelToken::new()
     scope(w, fn(s : Scope) -> Unit {
-      spawn(s, fn() -> Unit { (move svc2_w).run(w, stop2, app, 300) })
+      spawn(s, fn() -> Unit { (move svc2_w).run(w, stop2, app, fn() -> String { "monoid" }, 300) })
       if dirty2.recv_timeout(5000L) is Ok(Some(true)) {
         let r_hang = svc2.request("{\"on\":true}", true, words)
         if r_hang.status != 200 {
@@ -500,7 +500,7 @@ fn test_slack_relay_and_handover_legacy_edits(w : World, base : String) -> Resul
           if body.contains("cursor=u2") {
             ssr_http_send_hdrs(w, cfd, 200, scope_hdr, "{\"ok\":true,\"members\":[{\"id\":\"UBO\",\"real_name\":\"Bo\",\"profile\":{\"display_name\":\"\",\"real_name\":\"Bo\"}},{\"id\":\"UBOT\",\"is_bot\":true,\"profile\":{\"real_name\":\"Bot\"}},{\"id\":\"UOLD\",\"deleted\":true,\"profile\":{\"real_name\":\"Old\"}}],\"response_metadata\":{\"next_cursor\":\"\"}}")
           } else {
-            ssr_http_send_hdrs(w, cfd, 200, scope_hdr, "{\"ok\":true,\"members\":[{\"id\":\"UANN\",\"profile\":{\"display_name\":\"ann\",\"real_name\":\"Ann Lee\",\"image_72\":\"https://img/ann.png\"}},{\"id\":\"UZW\",\"profile\":{\"display_name\":\"zanwei.guo\",\"real_name\":\"Zanwei.Guo \"}},{\"id\":\"UOUT\",\"profile\":{\"real_name\":\"Not there\"}}],\"response_metadata\":{\"next_cursor\":\"u2\"}}")
+            ssr_http_send_hdrs(w, cfd, 200, scope_hdr, "{\"ok\":true,\"members\":[{\"id\":\"UANN\",\"profile\":{\"display_name\":\"ann\",\"real_name\":\"Ann Lee\",\"image_72\":\"https://img/ann.png\"}},{\"id\":\"UZW\",\"profile\":{\"display_name\":\"marcus.lin\",\"real_name\":\"Marcus.Lin \"}},{\"id\":\"UOUT\",\"profile\":{\"real_name\":\"Not there\"}}],\"response_metadata\":{\"next_cursor\":\"u2\"}}")
           }
         } else if target == "/conversations.join" {
           joined_channels.with_lock(fn(j) { j.push(body) })

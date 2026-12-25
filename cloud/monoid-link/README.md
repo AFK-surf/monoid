@@ -9,7 +9,8 @@ Standalone manual deployment kit for the `monoid-link-server` Cloudflare Worker 
    - `deploy` runs inside `environment: production` with `concurrency: monoid-link-production`, installs the pinned `wrangler` from `cloud/`, downloads and decrypts the ciphertext into a fresh `$RUNNER_TEMP` directory, re-verifies the allowlist, and runs `cloud/monoid-link/deploy.py` (including for `dry_run`). It never executes any script from `monoid-link`.
 2. **Repository-owned config + strict allowlist (`deploy.py`)**:
    - Validates `manifest.json`, rejects symlinks/path traversal/extra files (including `wrangler.*` and `package.json`), verifies SHA-256 and byte counts, and stages verified files into a fresh temporary directory.
-   - Asserts exact equality (keys, values, and JSON types) for the Worker name, route (`link.monoid.build`, `custom_domain: true`), 5 DO bindings, `monoid-link-v1` SQLite migration, `CLI_ASSETS` binding, 2 `ratelimits` bindings, and 8 `vars` (no `build` key).
+   - Asserts exact equality (keys, values, and JSON types) for the Worker name, route (`link.monoid.build`, `custom_domain: true`), 5 DO bindings, `monoid-link-v1` SQLite migration, `CLI_ASSETS` binding, 2 `ratelimits` bindings, the `version_metadata` binding, and 8 `vars` (no `build` key).
+   - The `build` job stops when the Wrangler config of the source has a binding that this template does not have (`--check-source-bindings`). A binding that only the template has does not stop it, so that a rollback to an older source goes through. The log has only names.
 3. **Dynamic collision scan**:
    - Scans `cloud/wrangler*.jsonc` and `cloud/deploy.py` (plus a static floor) and rejects any overlap with existing Monoid Cloud Worker names or hostnames.
 4. **Pre/post checks**:
@@ -47,6 +48,29 @@ Local dry-run verification:
 
 ```bash
 python3 cloud/monoid-link/deploy.py --bundle-dir <path-to-dist-bundle> --dry-run
+```
+
+## Command Line Release (`.github/workflows/release-link-cli.yml`)
+
+Builds, signs and notarizes the four `monoid-link` programs (macOS 14 or later and Linux with glibc 2.28 or later, x64 and arm64). Started by hand on `main`. `cli_release.py` holds every step.
+
+- **Private source, public logs**: what the compiler, git and the scan say goes to a report that leaves the runner only encrypted. The log names the step, the file and whether it passed. To read a compile error, build the same commit elsewhere.
+- **`build`** holds the read-only source key and no signing key. **`sign`** (`environment: production`) holds AFK's Developer ID, never sees the source and runs none of it.
+- **The scan stops the build** at a local path, a private repository, a path or function name of the source, an author, an unknown host, an email address or a key, and at symbols left in. It runs after the build, before the signature, and on the four files as they go out. A new package in `cli/pion.lock` stops it too, until its licence is in `cli_notices.txt` and its name in `REVIEWED_PACKAGES`.
+- **The GitHub release** is a prerelease named `monoid-link-cli-v<version>` and never the latest one, which is Monoid's. People download from the monoid.link Worker.
+
+Trial, which releases and deploys nothing. Its result is encrypted to a key made for it, in a directory of its own, and deleted with it afterwards:
+
+```bash
+gpg --homedir "$TRIAL_HOME" --batch --passphrase '' --quick-gen-key trial default default 1d
+gh workflow run release-link-cli.yml --ref main -f commit_sha=<40-char-sha> -f version=<x.y.z> \
+  -f trial_key="$(gpg --homedir "$TRIAL_HOME" --export trial | base64 -w0)"
+```
+
+Release:
+
+```bash
+gh workflow run release-link-cli.yml --ref main -f commit_sha=<40-char-sha> -f version=<x.y.z> -f trial=false
 ```
 
 ## Rollback & Durable Object Migration Rules

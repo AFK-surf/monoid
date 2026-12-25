@@ -51,6 +51,8 @@ pub struct Sub {
   priv mut masked_auth_gen : Int
   priv mut masked_vault_gen : Int
   priv mut after_keep : Option[Int]
+  // (read by nothing but what reads ahead of a page: Client::reading_ahead)
+  priv mut ahead : Bool
 }
 
 ///|
@@ -426,6 +428,7 @@ pub struct Client {
   priv mut epoch : Int
   priv retire_due : Array[(Int, Int)]
   priv mut generation : Int
+  priv mut asking_ahead : Bool
   priv mut beside : Option[Bytes]
   mut version : Int
   mut fatal : Option[String]
@@ -512,6 +515,7 @@ pub fn Client::new(send : (String) -> Unit, send_bytes? : (String, Bytes) -> Uni
     epoch: 0,
     retire_due: [],
     generation: 0,
+    asking_ahead: false,
     beside: Option::None,
     version: 0,
     fatal: Option::None,
@@ -1481,6 +1485,7 @@ fn Client::subscribe_as(self : Client, topic : String, params : collections::Ord
   let look = subscribe_key(topic, params)
   match collections::ordered_map_get_mapkey(self.by_key, look) {
     Some(s) => {
+      if s.ahead && !self.asking_ahead { self.say_shown(s) }
       if direct {
         s.direct = true
         if s.retiring {
@@ -1538,6 +1543,7 @@ fn Client::subscribe_as(self : Client, topic : String, params : collections::Ord
         masked_auth_gen: if is_masked { cur_a } else { 0 },
         masked_vault_gen: if is_masked { cur_v } else { 0 },
         after_keep: Option::None,
+        ahead: self.asking_ahead,
       }
       self.add_sub(s)
       self.by_key.set(look, s)
@@ -1572,7 +1578,7 @@ fn Client::show_kept_of(self : Client, s : Sub) -> Unit {
   let cur_vault = self.current_vault_gen(s.topic)
   let shown = match self.kept_of(s.look) {
     Some((value, _, _)) => {
-      let clean = (self.kept_sanitizer)(name, value)
+      let clean = sanitize_kept_typed(name, (self.kept_sanitizer)(name, value))
       s.held = Some(clean)
       Some(clean)
     }
@@ -1592,7 +1598,8 @@ fn Client::show_kept_of(self : Client, s : Sub) -> Unit {
       }
       collections::opt_bind(last, fn(o) {
         o.catch_up()
-        collections::opt_map(o.value, fn(v) { (self.kept_sanitizer)(name, v) })
+        self.sensitive_let_go()
+        collections::opt_map(o.value, fn(v) { sanitize_kept_typed(name, (self.kept_sanitizer)(name, v)) })
       })
     }
   }
@@ -1736,6 +1743,28 @@ pub fn Client::sub_id(self : Client, topic : String, params? : collections::Orde
 }
 
 ///|
+/// Runs `read`, a read made ahead of any page: a topic first asked in it is asked `ahead`, so the core leaves what a page
+/// shown does beside reading it (a chat's station read, its opening noted) till the core is told it shows. It is told so
+/// here, once, as anything reads the topic outside `reading_ahead` (subscribe_as, every reader's way in): no page has to
+/// say it, and one read ahead let go of says nothing of another. One asked already stays as it is.
+pub fn Client::reading_ahead(self : Client, read : () -> Unit) -> Unit {
+  let before = self.asking_ahead
+  self.asking_ahead = true
+  read()
+  self.asking_ahead = before
+}
+
+///|
+/// The core told that `s`, asked ahead till now (reading_ahead), shows.
+fn Client::say_shown(self : Client, s : Sub) -> Unit {
+  s.ahead = false
+  // (one never asked yet, waiting for the one let go of before it, is asked as any page's)
+  if s.after_keep is Option::None {
+    (self.send)(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(s.id.to_double(), Option::None)), ("shown", codec::Json::True)])).stringify())
+  }
+}
+
+///|
 /// The core generation and whether this topic's retained value came from it. This lookup acquires no subscription.
 pub fn Client::topic_generation(self : Client, topic : String, params? : collections::OrderedMap[String, codec::Json]) -> (Int, Bool) {
   let params = match params { Some(v) => v, None => collections::ordered_map_new() }
@@ -1758,6 +1787,7 @@ fn Client::ask(self : Client, s : Sub) -> Unit {
   perf_out("sub " + topic_name(s.topic))
   // keyed: lists the core keys (threads, chats…) change item by item rather than as whole lists (delta.mbt applies both)
   let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::Number(s.id.to_double(), Option::None)), ("subscribe", s.topic), ("keyed", codec::Json::True)])
+  if s.ahead { m.set("ahead", codec::Json::True) }
   match s.from {
     Some(f) => m.set("from", codec::Json::Number(f.to_double(), Option::None))
     Option::None => ()
@@ -3386,6 +3416,7 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
           _ => ()
         }
         self.keep_settled(id)
+        self.sensitive_let_go()
         return
       }
       // (what came for it unread before this, read first: what this does, it does to what those did)
@@ -4077,7 +4108,7 @@ fn Client::keep_value(self : Client, s : Sub, value : Later, v : String) -> Unit
   }
   let stored : Later = if name == "profiles" || name == "station" || name == "stationPart" {
     match value.now(topic=name) {
-      Some(j) => Later::{ base: Some((self.kept_sanitizer)(name, j)), items: [], whole: false }
+      Some(j) => Later::{ base: Some(sanitize_kept_typed(name, (self.kept_sanitizer)(name, j))), items: [], whole: false }
       Option::None => return
     }
   } else {

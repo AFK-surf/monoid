@@ -1,0 +1,296 @@
+// A stop whose last lines did not reach the cloud (log_export_unsent.pion): each way they were lost, what the next
+// process sends of them, and what must not come of the files.
+import "base_codec"
+import "host_runtime"
+import "station_sys"
+
+fn unsent_test_root(tag : String) -> String {
+  let root = log_test_dir(tag)
+  debug_assert(station_sys::write_file_atomic(root + "/mesh/cloud.json", "{\"station\":\"st1\"}".to_bytes()), "write cloud.json")
+  root
+}
+
+fn unsent_test_handle(root : String, version : String) -> LogExportHandle {
+  new_log_export_handle(root, version, LOG_TEST_HOME, "linux", "x64", "pion", "station")
+}
+
+fn unsent_test_done(root : String) -> Unit {
+  forget_unsent(root)
+  let _ = station_sys::rmdir(unsent_dir(root))
+  let _ = station_sys::rmdir(root + "/run")
+  log_export_rm_tree(root)
+}
+
+fn unsent_line(ms : Int64, message : String) -> LogLine {
+  LogLine::{ ms, level: LogLevel::Info, at: "station", message, fields: [] }
+}
+
+// What a later process's ordinary round sends, each as `version time message`.
+fn unsent_next_round(h : LogExportHandle) -> Array[String] {
+  let said : Array[String] = []
+  let _ = drain_handle_with(h, fn() -> Int64 { 9000000L }, 0L, fn(body : String, _now : Int64, _tms : Int) -> LogSendResult {
+    let version = extract_resource_attrs(body).get("service.version").unwrap_or("")
+    for r in extract_records(body) {
+      let at = match base_codec::json_get(r, "timeUnixNano") { Some(base_codec::Json::Str(t)) => t; _ => "" }
+      said.push(version + " " + at + " " + record_body(r))
+    }
+    LogSendResult::Sent
+  })
+  said
+}
+
+fn unsent_retry(_body : String, _now : Int64, _tms : Int) -> LogSendResult { LogSendResult::Retryable("still.fail cloud unreachable") }
+
+test "unsent log: a stop while the cloud hangs keeps its lines, and the next process sends them with their own time and version" (w : World) {
+  station_sys::set_world(w)
+  let root = unsent_test_root("unsent-hang")
+  let old = unsent_test_handle(root, "0.1.9")
+  // The next process began before the old one wrote anything.
+  let next = unsent_test_handle(root, "0.1.10")
+  debug_assert(unsent_next_round(next).length() == 0, "nothing left yet")
+  old.add(unsent_line(1700000000123L, "stop step all"))
+  old.add(unsent_line(1700000000456L, "stopping"))
+  let hung : Channel[Unit] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      // The stop's own send never answers, not even once cancelled.
+      old.run_worker(w, 60000L, fn(_b : String, _n : Int64, _t : Int) -> LogSendResult {
+        let _ = hung.recv()
+        LogSendResult::Retryable("shutdown budget exceeded")
+      })
+    })
+    old.shutdown(20L)
+    debug_assert(host_runtime::cancelled(old.http_cancel), "the budget ran out and nothing longer was waited for")
+    hung.close()
+  })
+  let said = unsent_next_round(next)
+  debug_assert(said.length() == 2, "both lines sent by the next process: " + said.length().to_string())
+  debug_assert(said[0] == "0.1.9 1700000000123000000 stop step all", "its own time and version: " + said[0])
+  debug_assert(said[1] == "0.1.9 1700000000456000000 stopping", "its own time and version: " + said[1])
+  debug_assert(unsent_next_round(next).length() == 0 && unsent_names(root).length() == 0, "sent once, then gone")
+  unsent_test_done(root)
+}
+
+test "unsent log: a stop behind a batch already on its way loses neither that batch nor the lines after it" (w : World) {
+  station_sys::set_world(w)
+  let root = unsent_test_root("unsent-behind")
+  let old = unsent_test_handle(root, "0.1.9")
+  old.add(unsent_line(1000L, "on its way"))
+  let began : Channel[Unit] = Channel::new(1)
+  let hung : Channel[Unit] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      old.run_worker(w, 60000L, fn(_b : String, _n : Int64, _t : Int) -> LogSendResult {
+        let _ = began.send(())
+        let _ = hung.recv()
+        LogSendResult::Retryable("shutdown budget exceeded")
+      })
+    })
+    let _ = old.flush_async()
+    let _ = began.recv()
+    old.add(unsent_line(2000L, "stopping"))
+    old.shutdown(20L)
+    hung.close()
+  })
+  let said = unsent_next_round(unsent_test_handle(root, "0.1.10"))
+  debug_assert(said.length() == 2 && said[0].ends_with("on its way") && said[1].ends_with("stopping"), "both, in order: " + said.length().to_string())
+  debug_assert(old.waiting.with_lock(fn(q) { q.length() }) == 0, "the worker put back nothing of what was kept")
+  unsent_test_done(root)
+}
+
+test "unsent log: a stop whose send fails, or is refused with more waiting, keeps what was not answered for good" (w : World) {
+  station_sys::set_world(w)
+  let root = unsent_test_root("unsent-fail")
+  let old = unsent_test_handle(root, "0.1.9")
+  old.add(unsent_line(1000L, "stopping"))
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { old.run_worker(w, 60000L, unsent_retry) })
+    old.shutdown(60000L)
+  })
+  let next = unsent_test_handle(root, "0.1.10")
+  debug_assert(!drain_handle_with(next, fn() -> Int64 { 9000000L }, 0L, unsent_retry), "the cloud still away: a failed round")
+  debug_assert(unsent_names(root).length() == 1, "kept until it is sent")
+  let said = unsent_next_round(next)
+  debug_assert(said.length() == 1 && said[0] == "0.1.9 1000000000 stopping", "sent once the cloud is back")
+
+  // The first batch refused for good ends the round with a second one waiting.
+  let more = unsent_test_handle(root, "0.1.10")
+  for i in 0..<(LOG_MAX_BATCH + 1) { more.add(unsent_line(2000L, "m" + i.to_string())) }
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      more.run_worker(w, 60000L, fn(_b : String, _n : Int64, _t : Int) -> LogSendResult { LogSendResult::Refused(400, "still.fail cloud answered 400") })
+    })
+    more.shutdown(60000L)
+  })
+  let rest = unsent_next_round(unsent_test_handle(root, "0.1.11"))
+  debug_assert(rest.length() == 1 && rest[0].ends_with("m" + LOG_MAX_BATCH.to_string()), "only the lines not refused")
+  unsent_test_done(root)
+}
+
+test "unsent log: two processes keep theirs side by side, private to the user and scrubbed" (w : World) {
+  station_sys::set_world(w)
+  let root = unsent_test_root("unsent-two")
+  for v in ["0.1.9", "0.1.10"] {
+    let h = unsent_test_handle(root, v)
+    h.add(unsent_line(1000L, "bob@example.com stopped at " + LOG_TEST_HOME + "/x"))
+    h.save_unsent(5000L)
+  }
+  let names = unsent_names(root)
+  debug_assert(names.length() == 2, "neither wrote over the other")
+  if station_sys::os_name() != "win32" {
+    for name in names {
+      let parts = station_sys::lstat_raw(unsent_dir(root) + "/" + name).unwrap_or("").split("|")
+      debug_assert(parts[6] == "384", "0600: " + parts[6])
+    }
+    debug_assert(station_sys::lstat_raw(unsent_dir(root)).unwrap_or("").split("|")[6] == "448", "in a 0700 directory")
+  }
+  for name in names {
+    let text = match station_sys::read_file_strict(unsent_dir(root) + "/" + name) { Ok(b) => b.to_string(); Err(_) => "" }
+    debug_assert(text.contains("<email> stopped at ~/x") && !text.contains("bob@example.com"), "only what would have left the machine")
+  }
+  debug_assert(unsent_next_round(unsent_test_handle(root, "0.1.11")).length() == 2, "both sent")
+  unsent_test_done(root)
+}
+
+test "unsent log: logs turned off keep and send nothing, and remove what was kept" (w : World) {
+  station_sys::set_world(w)
+  let root = unsent_test_root("unsent-off")
+  let old = unsent_test_handle(root, "0.1.9")
+  old.add(unsent_line(1000L, "kept while on"))
+  old.save_unsent(5000L)
+  debug_assert(unsent_names(root).length() == 1, "kept while on")
+  let late = unsent_test_handle(root, "0.1.9")
+  late.add(unsent_line(1000L, "waiting as it is turned off"))
+  let next = unsent_test_handle(root, "0.1.10")
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"telemetry\":{\"logs\":false}}".to_bytes()), "turned off")
+  debug_assert(unsent_next_round(next).length() == 0, "nothing sent")
+  debug_assert(unsent_names(root).length() == 0, "what was kept is gone")
+  // (a stopping process not told yet reads the config itself)
+  debug_assert(late.logs_enabled.load() == 1, "not told")
+  late.save_unsent(6000L)
+  debug_assert(unsent_names(root).length() == 0, "nothing kept while off")
+  unsent_test_done(root)
+}
+
+test "unsent log: a station not enrolled, or whose control plane takes no logs, keeps nothing" (w : World) {
+  station_sys::set_world(w)
+  let root = unsent_test_root("unsent-none")
+  for cloud in ["{}", "{\"provider\":\"comma\",\"station\":\"st1\"}"] {
+    debug_assert(station_sys::write_file_atomic(root + "/mesh/cloud.json", cloud.to_bytes()), "write cloud.json")
+    let h = unsent_test_handle(root, "0.1.9")
+    h.add(unsent_line(1000L, "stopping"))
+    h.save_unsent(5000L)
+    debug_assert(unsent_names(root).length() == 0, "nothing kept: " + cloud)
+  }
+  unsent_test_done(root)
+}
+
+test "unsent log: a damaged file is removed and holds back neither the others nor the station's own lines" (w : World) {
+  station_sys::set_world(w)
+  let root = unsent_test_root("unsent-damaged")
+  let old = unsent_test_handle(root, "0.1.9")
+  old.add(unsent_line(1000L, "whole"))
+  old.save_unsent(5000L)
+  for bad in [("0000000000001-00000000-0-3.json", "{\"resourceLogs\":[{\"reso"), ("0000000000002-00000000-0-3.json", ""), ("0000000000003-00000000-0-3.json", "[]")] {
+    debug_assert(station_sys::write_file_atomic(unsent_dir(root) + "/" + bad.0, bad.1.to_bytes()), "write " + bad.0)
+  }
+  let next = unsent_test_handle(root, "0.1.10")
+  next.add(unsent_line(2000L, "its own"))
+  let said = unsent_next_round(next)
+  debug_assert(said.length() == 2 && said[0] == "0.1.10 2000000000 its own" && said[1] == "0.1.9 1000000000 whole", "its own first, then the whole one")
+  debug_assert(unsent_names(root).length() == 0, "the damaged ones are gone")
+  unsent_test_done(root)
+}
+
+test "unsent log: a directory that cannot be had gives the lines up, and the stop and the next start go on" (w : World) {
+  station_sys::set_world(w)
+  let root = unsent_test_root("unsent-nodir")
+  // (a file where run/ would be: no write under it goes through, as on a full or read-only disk)
+  debug_assert(station_sys::write_file_atomic(root + "/run", "x".to_bytes()), "block run/")
+  let old = unsent_test_handle(root, "0.1.9")
+  old.add(unsent_line(1000L, "stopping"))
+  old.save_unsent(5000L)
+  let next = unsent_test_handle(root, "0.1.10")
+  next.add(unsent_line(2000L, "its own"))
+  debug_assert(unsent_next_round(next).length() == 1, "the next process's own lines go")
+  let _ = station_sys::unlink(root + "/run")
+  unsent_test_done(root)
+}
+
+test "unsent log: a file sent but not removable is sent once by a process" (w : World) {
+  station_sys::set_world(w)
+  let root = unsent_test_root("unsent-stuck")
+  let old = unsent_test_handle(root, "0.1.9")
+  old.add(unsent_line(1000L, "stopping"))
+  old.save_unsent(5000L)
+  let next = unsent_test_handle(root, "0.1.10")
+  let name = unsent_names(root)[0]
+  next.resent.with_lock(fn(xs) { xs.push(name) })
+  debug_assert(unsent_next_round(next).length() == 0, "not again")
+  unsent_test_done(root)
+}
+
+test "unsent log: what is kept stays within the lines that may wait, the oldest going first, counted as dropped" (w : World) {
+  station_sys::set_world(w)
+  let root = unsent_test_root("unsent-bound")
+  let first = unsent_test_handle(root, "0.1.8")
+  for i in 0..<3 { first.add(unsent_line(1000L, "a" + i.to_string())) }
+  first.save_unsent(5000L)
+  let second = unsent_test_handle(root, "0.1.9")
+  for i in 0..<(LOG_MAX_WAITING + 2) { second.add(unsent_line(2000L, "b" + i.to_string())) }
+  second.save_unsent(6000L)
+  let mut lines = 0
+  for name in unsent_names(root) { lines = lines + unsent_lines_of(name).unwrap_or(0) }
+  debug_assert(lines == LOG_MAX_WAITING, "no more than may wait: " + lines.to_string())
+  let mut dropped = ""
+  let mut old = 0
+  let _ = drain_handle_with(unsent_test_handle(root, "0.1.10"), fn() -> Int64 { 9000000L }, 0L, fn(body : String, _n : Int64, _t : Int) -> LogSendResult {
+    for r in extract_records(body) {
+      match record_attrs_map(r).get("log.dropped") { Some(n) => dropped = dropped + n + ";"; None => () }
+      if record_body(r).starts_with("a") { old = old + 1 }
+    }
+    LogSendResult::Sent
+  })
+  debug_assert(old == 0 && dropped == "5;", "2 of its own and the 3 oldest, said once: " + dropped)
+
+  for i in 0..<(UNSENT_FILES_MOST + 2) {
+    let h = unsent_test_handle(root, "0.1.9")
+    h.add(unsent_line(1000L, "stopping"))
+    h.save_unsent(7000L + i.to_int64())
+  }
+  debug_assert(unsent_names(root).length() == UNSENT_FILES_MOST, "nor more files than may be")
+  unsent_test_done(root)
+}
+
+test "unsent log: a process ending without its parts keeps its lines first, and ends all the same with their lock held" (w : World) {
+  station_sys::set_world(w)
+  let root = unsent_test_root("unsent-end")
+  let h = unsent_test_handle(root, "0.1.9")
+  set_station_log(Some(h))
+  station_log_emit_ms(1000L, LogLevel::Error, "station", "parts not stopped in time", [])
+  let kept = AtomicInt::new(-1)
+  end_with_log_kept(w, fn() -> Unit { kept.store(unsent_names(root).length()) }, most_ms=60000L)
+  debug_assert(kept.load() == 1, "written before the end")
+  let said = unsent_next_round(unsent_test_handle(root, "0.1.10"))
+  debug_assert(said.length() == 1 && said[0].ends_with("parts not stopped in time"), "the last error sent by the next process")
+
+  let ended = AtomicInt::new(0)
+  let held : Channel[Unit] = Channel::new(1)
+  let release : Channel[Unit] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      h.waiting.with_lock(fn(_) {
+        held.close()
+        let _ = release.recv()
+      })
+    })
+    let _ = held.recv()
+    end_with_log_kept(w, fn() -> Unit {
+      ended.store(1)
+      release.close()
+    }, most_ms=20L)
+  })
+  debug_assert(ended.load() == 1, "a part holding the lock does not hold the end")
+  set_station_log(None)
+  unsent_test_done(root)
+}

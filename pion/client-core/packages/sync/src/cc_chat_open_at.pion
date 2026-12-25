@@ -28,7 +28,7 @@ fn ClientCore::open_at_weighted(
   // (a hole above it asked of the station with the screen whole short of `to`: opened as before, so what that read
   // brings up to `to` is in its window)
   if slot.is_some() && online && w.back_gap && w.fwd_complete && w.fwd_last < to { return false }
-  self.md_store_for(st).note_opened("entry", th.to_string(), self.rt.now())
+  self.note_chat_entry_opened(st, th)
   // (a screen shown from `n` ends the window there; one a hole or the window's end stopped reads to `to` as before)
   let end = if w.fwd_complete { w.fwd_last } else { to }
   let capped = slot.is_some() && !online && span_max < latest
@@ -43,7 +43,7 @@ fn ClientCore::open_at_weighted(
     h.at_window.clear()
     h.at_window.push((st, th, gen, w))
   }
-  self.chat_pages.set(chat_page_key(st, th), page)
+  self.chat_page_opened(st, th, page)
   guard slot is Some(slot) else { return true }
   if capped { slot.capped_offline = true }
   if online && (w.fwd_gap || w.back_gap || (!w.fwd_complete && w.fwd_last < to)) {

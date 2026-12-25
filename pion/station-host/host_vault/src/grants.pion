@@ -64,9 +64,15 @@ pub fn authenticate(db : sql_db::Db, caller : Caller, home : String) -> Result[S
   if caller.token == "" || caller.token.starts_with("revoked:") {
     return Err(Refused(401, "session token required"))
   }
-  match db.first("SELECT key FROM sessions WHERE token=? AND COALESCE(ws,?)=? AND archived_at IS NULL", [text(caller.token), text(home), text(caller.workspace)]) {
-    Ok(Some(row)) if station_store::external_plugin_session(db, row_text(row, "key")) => Err(Refused(403, EXTERNAL_REFUSED))
-    Ok(Some(row)) => Ok(row_text(row, "key"))
+  match db.first("SELECT key FROM sessions WHERE token=? AND COALESCE(ws,?)=? AND archived_at IS NULL AND " + station_store::SESSION_WS_LIVE_UNQUAL_SQL, [text(caller.token), text(home), text(caller.workspace)]) {
+    Ok(Some(row)) => {
+      let key = row_text(row, "key")
+      match station_store::session_is_live_here(db, key) {
+        Ok(true) => if station_store::external_plugin_session(db, key) { Err(Refused(403, EXTERNAL_REFUSED)) } else { Ok(key) }
+        Ok(false) => Err(Refused(401, "session token is no longer valid"))
+        Err(_) => Err(Storage)
+      }
+    }
     Ok(None) => Err(Refused(401, "session token is no longer valid"))
     Err(_) => Err(Storage)
   }

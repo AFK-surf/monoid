@@ -68,3 +68,54 @@ test "recv_trim_idle: on_idle runs once on the idle timeout alone, never on work
   let (plain, _) = recv_trim_idle(false, fn() -> Option[Int] { Some(4) }, fn(_ms : Int64) -> Result[Option[Int], Unit] { Err(()) })
   debug_assert(plain == Some(4), "no on_idle given: as before")
 }
+
+test "TrimPace: a thread woken for every message hands back once a memory sample, and at once when idle" {
+  let pace = TrimPace::new(1000L)
+  let mut due = 0
+  // A minute of wakes 5 ms apart.
+  for i in 1..=12000 { if pace.due(1000L + i.to_int64() * 5L) { due = due + 1 } }
+  debug_assert(due == 2 && pace.trims == 2, "twice in a minute of steady work: " + due.to_string())
+  debug_assert(!pace.due(61001L), "not again right after")
+  debug_assert(pace.due(61002L, idle=true), "idle: whatever the clock says")
+  debug_assert(!pace.due(91001L) && pace.due(91002L), "counted from the last one, idle or not")
+}
+
+test "Reactor: a busy loop hands its caches back on the pace, not on every wait" (w : World) {
+  let token = CancelToken::new()
+  let opened : Result[Reactor[Int], String] = Reactor::open(w, token)
+  let r = match opened { Ok(r) => r; Err(e) => panic(e) }
+  let clock = [trim_clock_ms()]
+  for _ in 0..<1000 {
+    clock[0] = clock[0] + 10L
+    let _ = r.wait(w, 0, now=fn() -> Int64 { clock[0] })
+  }
+  debug_assert(r.pace.trims == 0, "none in 10 s of waits")
+  for _ in 0..<1000 {
+    clock[0] = clock[0] + 100L
+    let _ = r.wait(w, 0, now=fn() -> Int64 { clock[0] })
+  }
+  debug_assert(r.pace.trims == 3, "every 30 s of the next 100: " + r.pace.trims.to_string())
+  r.close(w)
+}
+
+test "recv_rest_idle: rests once 45 s in, then waits out what is left; a wait no longer than that never rests" {
+  let run = fn(wait_ms : Int64, first : Result[Option[Int], Unit]) -> (Result[Option[Int], Unit], String) {
+    let said : Array[String] = []
+    let got = recv_rest_idle(
+      wait_ms,
+      fn() -> Option[Int] { said.push("blocking"); Some(7) },
+      fn(ms : Int64) -> Result[Option[Int], Unit] {
+        said.push(ms.to_string())
+        if said.length() == 1 { first } else { Err(()) }
+      },
+      fn() -> Unit { said.push("rest") },
+    )
+    (got, said.join(","))
+  }
+  debug_assert(run(-1L, Err(())) == (Ok(Some(7)), "45000,rest,blocking"), "no deadline: rested, then blocking")
+  debug_assert(run(60000L, Err(())) == (Err(()), "45000,rest,15000"), "a deadline further off: rested, then what is left")
+  debug_assert(run(45000L, Err(())) == (Err(()), "45000"), "a deadline as near: never rested")
+  debug_assert(run(0L, Err(())) == (Err(()), "0"), "none left")
+  debug_assert(run(-1L, Ok(Some(3))) == (Ok(Some(3)), "45000"), "a message in time")
+  debug_assert(run(-1L, Ok(None)) == (Ok(None), "45000"), "closed: never blocks")
+}

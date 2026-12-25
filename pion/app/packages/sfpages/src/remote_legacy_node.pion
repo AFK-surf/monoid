@@ -59,6 +59,7 @@ fn remote_line_key(l : RemoteLine) -> String {
     RemoteLine::Top => "top"
     RemoteLine::Head(a, _) => "h/" + a
     RemoteLine::Row(r) => r.key
+    RemoteLine::Waiting(p, _) => p.key
     RemoteLine::Empty => "empty"
     RemoteLine::Foot => "foot"
   }
@@ -76,8 +77,12 @@ fn remote_lines(src : sfbase::Source, ws : String, asks_t : Bool) -> Array[Remot
   for st in stations {
     out.push(RemoteLine::Head(st.0, st.1))
     let rows = remote_station_rows(src, st.0, asks_t)
+    let phones = remote_waiting_phones(src, st.0)
     for i, r in rows {
-      out.push(RemoteLine::Row(RemoteRow::{ ..r, last: i == rows.length() - 1 }))
+      out.push(RemoteLine::Row(RemoteRow::{ ..r, last: i == rows.length() - 1 && phones.is_empty() }))
+    }
+    for i, p in phones {
+      out.push(RemoteLine::Waiting(p, i == phones.length() - 1))
     }
   }
   out.push(RemoteLine::Foot)
@@ -434,6 +439,13 @@ pub fn remote_list_node(v : view::View, src : sfbase::Source, ws : () -> String,
           }
           remote_row_node(line, src, ws, at, tips, item, on, on_pick)
         }
+        RemoteLine::Waiting(first, _) =>
+        remote_waiting_row_node(line, at, fn() {
+          match now.get() {
+            RemoteLine::Waiting(p, _) => p
+            _ => first
+          }
+        }, fn() { now.get() is RemoteLine::Waiting(_, true) })
       }
     }, loc="src/sfpages/remote_node.pion@stillfail")
   })
@@ -559,7 +571,7 @@ pub fn remote_has_screen(src : sfbase::Source, station : String, screen : String
 ///|
 /// 中屏 and 大屏's `Place("remote")` beside its list (remote_list_node, its selected row the one shown here): the tab in
 /// front (remote_front_in: the list's first row while none is), its page made here with its own one bar for the pane's
-/// top, as the chats' and the stations' pages are: no row of tabs over it (the list beside it is that row: 左子健,
+/// top, as the chats' and the stations' pages are: no row of tabs over it (the list beside it is that row:
 /// 2026-11-16, 「为啥左边 list 了，上头那个 tab 干啥的」). `start_pad` and `end_pad`: how far in from the pane's ends
 /// that bar's first and last keys stand (clear of the folded sidebar's keys, concentric with the window's or the
 /// panel's corner); `foot_pad`: the room a screen keeps under what it has at its foot (a finger's 键盘, 右键…), clear of
@@ -739,13 +751,15 @@ pub fn remote_workbench_node(v : view::View, src : sfbase::Source, ws : () -> St
 }
 
 ///|
-/// A line of the remote list (remote_list_node's): the room over it, an online station's heading, one of its rows,
-/// nothing online, the room under it.
+/// A line of the remote list (remote_list_node's): the room over it, an online station's heading, one of its rows, a
+/// phone plugged into it that nothing can open yet (and whether it is its station's last), nothing online, the room
+/// under it.
 #derive(Eq)
 enum RemoteLine {
   Top
   Head(String, String)
   Row(RemoteRow)
+  Waiting(RemoteWaiting, Bool)
   Empty
   Foot
 }

@@ -373,6 +373,12 @@ fn profile_copy(p : Option[codec::Json]) -> Bool {
 }
 
 ///|
+/// Whether a share is a copy an account pool gave.
+fn profile_share_is_pooled(share : Option[codec::Json]) -> Bool {
+  settings::text(share, "role") == "user" && settings::text(share, "origin") == "pool"
+}
+
+///|
 /// Whether `p` is a pool-provided copy whose station grants the viewer local runtime-settings overrides
 /// (`share.role == "user"`, `share.origin == "pool"`, `share.poolSettings == true`).
 fn profile_pool_settings(p : Option[codec::Json]) -> Bool {
@@ -773,7 +779,7 @@ fn profile_head_node(h : view::View, core : settings::Core, here : () -> setting
     m.pick(at_once=true, fn() { (settings::text(p(), "runtime"), settings::text(settings::field(p(), "access"), "kind"), settings::text(p(), "providerMark")) }, fn(l, k) {
       sf::provider_logo_node(l, k.0, k.1, glyph, k.2, loc="src/sfpages/accounts.pion@stillfail") |> ignore
     }, loc="src/sfpages/accounts.pion@stillfail")
-  }, fn() { settings::text(p(), "name") }, rename=fn() { profile_rename(core, address, signals::untracked(p)) }, renames=fn() { !settings::flag(p(), "machine") && !profile_copy(p()) }, rename_label=fn() { sf::t("web-pages.settings.stations.rename") }, busy=fn() { settings::is_doing(core, ["profile.put"], on) }, tags=fn(t) { runtime_tags_node(t, p); labels_node(t, fn() { settings::field(p(), "labels") }) }, lines=fn() { [facts()] }, state=fn(st) { profile_state_node(st, core, here, address, id, p, open.ws_sync, ov_ver, tips) }, actions=fn(a) { profile_more_node(a, core, here, address, s, detail, p, open, stint, ov_ver) }, loc="src/sfpages/accounts.pion@stillfail")
+  }, fn() { settings::text(p(), "name") }, rename=fn() { profile_rename(core, address, signals::untracked(p)) }, renames=fn() { !settings::flag(p(), "machine") && !profile_copy(p()) }, rename_label=fn() { sf::t("web-pages.settings.stations.rename") }, busy=fn() { settings::is_doing(core, ["profile.put"], on) }, tags=fn(t) { runtime_tags_node(t, p); labels_node(t, fn() { sfbase::str_entries_of(p(), "labels") }) }, lines=fn() { [facts()] }, state=fn(st) { profile_state_node(st, core, here, address, id, p, open.ws_sync, ov_ver, tips) }, actions=fn(a) { profile_more_node(a, core, here, address, s, detail, p, open, stint, ov_ver) }, loc="src/sfpages/accounts.pion@stillfail")
 }
 
 ///|
@@ -1638,7 +1644,7 @@ fn profile_sign_in_node(b : view::View, core : settings::Core, address : String,
         sf::card_lines_node(q, fn() { sf::t("web-pages.profiles.signingIn", args=[("provider", provider())]) }, note=fn() {
           sf::t("web-pages.profiles.signingInNote")
         }, loc="src/sfpages/accounts.pion@stillfail")
-        login_steps_node(q, core, job, provider, fn() { settings::is_doing(core, ["profile.loginCode"], on) }, fn(code, sent, refused) {
+        login_steps_node(q, core, fn() { sfbase::login_job_of(job()) }, provider, fn() { settings::is_doing(core, ["profile.loginCode"], on) }, fn(code, sent, refused) {
           login_code_sent(core, "profile.loginCode", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("code", settings::str(code))]), sent, refused)
         }, open.copied, kind=fn() { settings::text(p(), "signInKind") }, in_station=(fn() { settings::text(s(), "name") }, fn() { settings::is_doing(core, ["profile.loginBrowser"], on) }, fn(what) {
           settings::act(core, what, "profile.loginBrowser", params(), then=fn(v) { (core.open_screen)(address, settings::text(Some(v), "screen")) })
@@ -1777,14 +1783,15 @@ fn login_code_sent(core : settings::Core, name : String, params : codec::Json, s
 /// `sending` while it is. Where its job says the station has a browser of its own (`browser`), the same page there
 /// (`in_station`: the station's name, whether it is being opened, and what opens it given what it is called) is a button
 /// beside the page's button; copying the link stays in the ⋯ after them.
-pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Option[codec::Json], provider : () -> String, sending : () -> Bool, send : (String, () -> Unit, (String) -> Unit) -> Unit, copied : signals::Signal[Bool], kind? : () -> String, lead? : () -> String, in_station? : (() -> String, () -> Bool, (String) -> Unit)) -> Unit {
+pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Option[core_bus::TypedLoginJob], provider : () -> String, sending : () -> Bool, send : (String, () -> Unit, (String) -> Unit) -> Unit, copied : signals::Signal[Bool], kind? : () -> String, lead? : () -> String, in_station? : (() -> String, () -> Bool, (String) -> Unit)) -> Unit {
   let kind = match kind { Some(v2) => v2, None => fn() { "" } }
   let lead = match lead { Some(v2) => v2, None => fn() { "" } }
 
   // (its `kind` as the core says it, `signInKind` or `FlowSignIn.kind`; empty: none known, the steps' words naming no one)
   let sign_in = kind
-  let state = fn() { settings::text(job(), "state") }
-  let url = fn() { settings::text(job(), "url") }
+  let state = fn() { collections::opt_map(job(), fn(j) { j.state }).unwrap_or("") }
+  let url = fn() { collections::opt_bind(job(), fn(j) { j.url }).unwrap_or("") }
+  let screen = fn() { collections::opt_bind(job(), fn(j) { j.screen }).unwrap_or("") }
   // (1 a code to paste back, 2 a device's code, 6 a Google Cloud project to give (a company's Google account with no
   // licence), else a wait: 3 checked, 4 added, 5 its link made)
   let step = fn() {
@@ -1802,13 +1809,13 @@ pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Optio
   let station_browser = fn(r : view::View) {
     match in_station {
       Some((name, busy, go)) =>
-      r.show(at_once=true, fn() { settings::flag(job(), "browser") }, fn(x) {
+      r.show(at_once=true, fn() { job() is Some(j) && j.browser == Some(true) }, fn(x) {
         sf::button_node(x, fn() {
-          sf::t(if settings::text(job(), "screen") != "" { "common.login.backToStation" } else { "common.login.openInStation" }, args=[("station", name())])
+          sf::t(if screen() != "" { "common.login.backToStation" } else { "common.login.openInStation" }, args=[("station", name())])
         }, fn() {
-          let j = signals::untracked(job)
-          let label = sf::t(if settings::text(j, "screen") != "" { "common.login.backToStation" } else { "common.login.openInStation" }, args=[("station", signals::untracked(name))])
-          let claude = signals::untracked(sign_in) == "claude" && settings::text(j, "screen") == ""
+          let open = signals::untracked(screen) != ""
+          let label = sf::t(if open { "common.login.backToStation" } else { "common.login.openInStation" }, args=[("station", signals::untracked(name))])
+          let claude = signals::untracked(sign_in) == "claude" && !open
           settings::confirm_claude_auth(claude, fn() { go(label) })
         }, tone=sf::Tone::Plain, busy=busy, loc="src/sfpages/accounts.pion@stillfail")
         |> ignore
@@ -1819,8 +1826,7 @@ pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Optio
   let page_more = fn(r : view::View) {
     // (beside the button itself, as it is pressed)
     sf::icon_button_opens_node(r, "more", fn() { sf::t("common.login.otherWays") }, fn(k) {
-      let j = signals::untracked(job)
-      let link = settings::text(j, "url")
+      let link = signals::untracked(url)
       let items = [Some(sf::menu_item_of(sf::t("common.link.copy"), fn() { sfbase::copy_out(link, said=sf::t("common.link.copied")) }))]
       sf::menu(items, from=.Node(k))
     }, loc="src/sfpages/accounts.pion@stillfail")
@@ -1882,7 +1888,7 @@ pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Optio
       6 => typed_step(q, fn() { sf::t("web-pages.profiles.projectStep") }, sf::t("web-pages.profiles.projectPlaceholder"))
       2 => {
         // no code where the page only asks to confirm (Cursor's); OpenCode's and Kimi's carry it in their address
-        let code = fn() { settings::text(job(), "userCode") }
+        let code = fn() { collections::opt_bind(job(), fn(j) { j.user_code }).unwrap_or("") }
         let filled = fn() { sign_in() == "opencode" || sign_in() == "kimi" || code() == "" }
         q.box(fn(d) {
           sf::style_node(d, fn() { pf_device() }, loc="src/sfpages/accounts.pion@stillfail")
@@ -1893,7 +1899,7 @@ pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Optio
             sf::style_node(c, fn() { pf_device_code() }, loc="src/sfpages/accounts.pion@stillfail")
             c.box(fn(w) {
               w
-              .words_runs(.By(fn() { [text::span(code(), mono=true)] }), look=ui::style_words(pf_device_code_words), loc="src/sfpages/accounts.pion@stillfail")
+              .words_runs(.By(fn() { [text::span(code(), mono=true)] }), loc="src/sfpages/accounts.pion@stillfail").words_look(.By(fn() { ui::style_words(pf_device_code_words) }), loc="src/sfpages/accounts.pion@stillfail")
               .ink(.By(fn() { ui::style_ink(pf_device_code_words) }), loc="src/sfpages/accounts.pion@stillfail")
               |> ignore
             }, loc="src/sfpages/accounts.pion@stillfail")

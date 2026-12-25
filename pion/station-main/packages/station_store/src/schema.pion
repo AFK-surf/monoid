@@ -526,6 +526,7 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
     ("usage", "context_window", "INTEGER"),
     // the one chat a share gives, kept as the Node station keeps it (station/src/store/schema.ts addShareThreadColumn)
     ("chat_shares", "thread", "INTEGER"),
+    ("handed_over", "vault_owners", "TEXT"),
   ]
   for i in 0..<misc_cols.length() {
     let (tbl, col, kind) = misc_cols[i]

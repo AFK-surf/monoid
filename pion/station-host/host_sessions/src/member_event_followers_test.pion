@@ -267,3 +267,42 @@ test "agent promotion updates active and pending member events without replacing
   ev.gone(1L)
   ev.db.close()
 }
+
+test "running followers receive output across subscription changes with a settled status snapshot" (w : World) {
+  station_sys::set_world(w)
+  let ev = lr_events("followers-settled-status")
+  let sp = StatusProcesses::new()
+  let owner = TurnOwner::{ ..wt_test_owner(ev.data), status_procs: Some(sp) }
+  owner.active_put("home", r2_make_run("cc1", "turn1", ["cc1"]))
+  ds_must(sp.sync_owner(owner), "initial running snapshot")
+  sp.sync_runners(owner)
+  sync_owner_read_procs(owner)
+  let inbox = host_mesh::PlaneInbox::new()
+  let open = fn(token : Int64) -> Unit {
+    ds_must(follower_open(ev, inbox, token, "running=1"), "subscribe")
+    let _ = inbox.input.try_recv()
+  }
+  let expect = fn(token : Int64, marker : String) -> Unit {
+    ds_must(!sp.sync_owner(owner), "process snapshot unchanged")
+    let msg = "{\"type\":\"step\",\"marker\":\"" + marker + "\"}"
+    ev.tell_live("home", msg)
+    match inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::More(t, text, false))) => ds_must(t == token && text.contains(msg), marker)
+      _ => panic(marker)
+    }
+  }
+  open(1L)
+  expect(1L, "late subscriber")
+  ev.gone(1L)
+  ev.tell_live("home", "{}")
+  ds_must(inbox.input.try_recv().is_err(), "unsubscribed")
+  open(1L)
+  expect(1L, "reconnected")
+  ev.gone(1L)
+  open(2L)
+  expect(2L, "replacement client")
+  owner.active_put("home", r2_make_run("cc1", "turn2", ["cc1"]))
+  expect(2L, "next turn")
+  ev.gone(2L)
+  ev.db.close()
+}

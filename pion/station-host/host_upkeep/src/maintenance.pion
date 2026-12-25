@@ -472,7 +472,7 @@ pub fn ArchiveCadence::drop_left_packed_tmp(
       if r.current.is_none() || r.current == Some(r.id) { continue }
       // (an Antigravity conversation a session went on from goes archived or not: `drop_left_agy`, cold.ts `dropLeftAgy`)
       if r.runtime == "agy" {
-        if now_ms > 0L && packed_left < hit_cap && drop_left_agy(db, data, r.key, r.id, now_ms) > 0 { packed_left += 1 }
+        if now_ms > 0L && packed_left < hit_cap && drop_left_agy(db, data, r.key, r.id, now_ms, t=t) > 0 { packed_left += 1 }
         if packed_left >= hit_cap {
           hit_stopped = true
           break
@@ -491,7 +491,8 @@ pub fn ArchiveCadence::drop_left_packed_tmp(
           }
         }
         if now_ms > 0L && packed_left < hit_cap {
-          let _ = drop_left_tmp_in(db, r.key, r.id, now_ms)
+          let _ = drop_left_tmp_in(db, r.key, r.id, now_ms, stopped=fn() -> Bool { host_runtime::cancelled(t) })
+          if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
           if let Ok(hist_files) = session_history_files(db, data, r.key, false) {
             for hf in hist_files {
               if hf.contains(r.id) && hf.ends_with(".jsonl") {
@@ -538,7 +539,8 @@ fn ArchiveCadence::run_archive_upkeep_post_steps(
   let _ = self.drop_left_packed_tmp(t, db, data, now_ms=now_ms)
   // (Antigravity conversations no session names, a few a round: `relieve_agy_orphans`, lifecycle.ts
   // `runArchiveUpkeepIfDue`)
-  if now_ms > 0L { let _ = relieve_agy_orphans(db, data, now_ms, AGY_ORPHANS_PER_ROUND, fn() -> Bool { host_runtime::cancelled(t) }) }
+  if now_ms > 0L { let _ = relieve_agy_orphans(db, data, now_ms, AGY_ORPHANS_PER_ROUND, fn() -> Bool { host_runtime::cancelled(t) }, t=t) }
+  if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
   if now_ms > 0L { cloud_archive_kick(now_ms) }
   segment_histories(
     t,
@@ -556,7 +558,10 @@ pub fn ArchiveCadence::run_archive_upkeep_if_due(self : ArchiveCadence,w : World
   let last = station_common::json_int64_field(state,"lastArchiveUpkeepAt").unwrap_or(0L)
   if now-self.started < 60000L || now-last < 600000L { return Ok(0) }
   let packed = self.pack_unfinished_archived(w,t,db,data,if ttl>0L { now-ttl } else { -1L },owner,now_ms=now,archived_ms=ttl,pack_fn=pack_fn)
+  // (each part begins only while the station is not stopping)
+  if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
   let measured = clean_idle(w,t,db,data,now,owner)
+  if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
   let _ = self.run_archive_upkeep_post_steps(t,db,data,do_wait=seg_world_wait(w,t),now_ms=now)
   if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
   save_field(w,data,"lastArchiveUpkeepAt",base_codec::json_int64(now))?
@@ -571,7 +576,10 @@ pub fn ArchiveCadence::run_archive_upkeep_if_due_locked(self : ArchiveCadence,w 
   let last = station_common::json_int64_field(state,"lastArchiveUpkeepAt").unwrap_or(0L)
   if now-self.started < 60000L || now-last < 600000L { return Ok(false) }
   let packed = self.pack_unfinished_archived(w,t,db,data,if ttl>0L { now-ttl } else { -1L },owner,now_ms=now,archived_ms=ttl)
+  // (each part begins only while the station is not stopping)
+  if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
   let measured = clean_idle_custom(w,t,db,data,now,86400000L,16,owner,lock,None)
+  if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
   let _ = self.run_archive_upkeep_post_steps(t,db,data,do_wait=seg_world_wait(w,t),now_ms=now)
   if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
   let _ = lock.lock()
@@ -620,6 +628,7 @@ pub fn clean_idle_custom(w : World,t : host_runtime::CancelToken,db : sql_db::Db
     }
     let rows = match db.all("SELECT key,workspace,last_active_at FROM sessions WHERE archived_at IS NULL AND last_active_at<=? AND (last_active_at,key)>(?,?) ORDER BY last_active_at,key LIMIT 128",[base_codec::json_int64(now-idle_ms),base_codec::json_int64(after),base_codec::json_str(key_after)]) { Ok(xs) => xs; Err(e) => return Err(e.message) }
     for row in rows {
+      if host_runtime::cancelled(t) { return Err("idle upkeep cancelled") }
       let key = match row.get("key") { Some(Str(k)) => k; _ => return Err("invalid session key") }
       let at = match row.get("last_active_at") { Some(Num(n,_)) => n.to_int64(); _ => return Err("invalid last activity") }
       after = at
@@ -678,15 +687,30 @@ fn patrol_sessions_loop(
   now_fn : () -> Int64,
   first_ms : Int64 = WORKSPACE_FIRST_MS,
   step_ms : Int = 60000,
+  last_round : Option[Int64] = None,
+  on_round : (Int64) -> Result[Unit, String] = fn(_at : Int64) -> Result[Unit, String] { Ok(()) },
 ) -> Result[Unit, String] {
-  let mut next_measure = now_fn() + first_ms
+  let started = now_fn()
+  let mut next_measure = first_workspace_round(started, first_ms, last_round)
+  // (a round due between two steps is not left for the later one: it would be found later than with no restart)
+  let mut until_first = next_measure - started
   while !host_runtime::cancelled(t) {
-    wait_step(step_ms)?
+    let step = if until_first > 0L && until_first < step_ms.to_int64() { until_first.to_int() } else { step_ms }
+    wait_step(step)?
+    until_first = until_first - step.to_int64()
     if host_runtime::cancelled(t) { break }
     let now = now_fn()
     if now >= next_measure {
-      match measure(db, now) { Err(e) => on_error(e); Ok(_) => () }
-      next_measure = now_fn() + WORKSPACE_CHECK_MS
+      let measured = measure(db, now)
+      let ended = now_fn()
+      next_measure = ended + WORKSPACE_CHECK_MS
+      let stopped = host_runtime::cancelled(t)
+      match measured {
+        Err(e) => on_error(e)
+        Ok(_) => if !stopped { match on_round(ended) { Err(e) => on_error(e); Ok(_) => () } }
+      }
+      // (told to stop as it measured: no archive work begins)
+      if stopped { break }
     }
     on_archive(now)
   }
@@ -726,7 +750,11 @@ pub fn patrol_sessions(w : Option[World],t : host_runtime::CancelToken,data : St
     fn(e : String) -> Unit { match w { Some(ww) => io_eprintln(ww, e); None => () } },
     fn(ms : Int) -> Result[Unit, String] {
       match (w, poll) {
-        (Some(ww), Some(p)) => { let _ = p.wait(ww, ms)?; Ok(()) }
+        (Some(ww), Some(p)) => {
+          if ms.to_int64() >= host_runtime::IDLE_TRIM_WAIT_MS { db.rest() }
+          let _ = p.wait(ww, ms)?
+          Ok(())
+        }
         _ => {
           ticks += 1
           if ticks > 2 { host_runtime::cancel(t) }
@@ -737,6 +765,8 @@ pub fn patrol_sessions(w : Option[World],t : host_runtime::CancelToken,data : St
     fn() -> Int64 { match w { Some(ww) => clock_now_ms(ww); None => clock_monotonic_us() / 1000L } },
     first_ms=first_ms,
     step_ms=step_ms,
+    last_round=workspaces_measured_at(data),
+    on_round=fn(at : Int64) -> Result[Unit, String] { keep_workspaces_measured(data, at) },
   )
   db.close()
   match (w, poll) { (Some(ww), Some(p)) => p.close(ww); _ => () }
