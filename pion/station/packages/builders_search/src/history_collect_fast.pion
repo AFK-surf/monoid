@@ -3,7 +3,7 @@
 //
 // Invariants:
 // - `word_allows_collect_raw_prefilter(w)` only returns `true` when the word is non-empty
-//   printable non-space UTF-8 without `"`, `\`, `/`, `__`, `U+0307`, `U+FFFD`, `U+2026` (`…`
+//   printable non-space UTF-8 without `"`, `\`, `__`, `U+0307`, `U+FFFD`, `U+2026` (`…`
 //   synthesized by `clip`/`clip_units`), JS/Unicode whitespace (`is_space`/`is_white_space`), or
 //   case-folding non-ASCII code points, and is not a case-insensitive substring of any string
 //   synthesized by `timeline_of` / `to_text` / `clip` / `history_text` / `stringify_pretty`
@@ -16,6 +16,8 @@
 //   `\uXXXX` escapes (control/space/DEL excluding `\b\t\n\f\r`, plus non-ASCII excluding
 //   `U+212A`/`U+0130` when the missed word is pure ASCII), validates contiguous backslash runs by
 //   RFC 8259 parity while rejecting `\\+u` (guarding double- and deeper-encoded JSON strings),
+//   rejects a `/` behind any backslash run when the missed word contains `/` (`\/` decodes to it,
+//   `\\/` does on a second decode of a JSON string such as Codex `function_call.arguments`),
 //   rejects `U+212A` (Kelvin `K`) / `U+0130` (dotted `İ`) when the missed word contains `k` / `i`,
 //   rejects edge-underscore words on `cursor`/`grok` MCP tool synthesis records, honors JSON
 //   duplicate-key last-wins semantics on every inspected object, preserves `Err("Invalid time value")`
@@ -234,8 +236,8 @@ pub fn word_allows_collect_raw_prefilter(w : String) -> Bool {
   while i < n {
     let b = w.code_unit_at(i)
     if b < 0x80 {
-      // Require printable non-space ASCII excluding `"`, `\`, `/`.
-      if b <= 0x20 || b == 0x7F || b == 0x22 || b == 0x5C || b == 0x2F {
+      // Require printable non-space ASCII excluding `"`, `\` (a `/` sets flag 16: escapes of it fall back).
+      if b <= 0x20 || b == 0x7F || b == 0x22 || b == 0x5C {
         return false
       }
       // Guard `cursor`/`agy`/`grok` `"mcp__" + provider + "__" + tool` synthesis.
@@ -306,6 +308,8 @@ fn word_prefilter_flags(pat : AsciiCiPattern) -> Int {
       flags = flags | 2
     } else if c >= 0x80 {
       flags = flags | 8
+    } else if c == 0x2F {
+      flags = flags | 16
     }
   }
   flags
@@ -322,6 +326,7 @@ struct FastJson {
   check_kelvin : Bool
   check_dotted_i : Bool
   has_non_ascii : Bool
+  check_slash : Bool
 }
 
 fn FastJson::skip_ws(self : FastJson) -> Unit {
@@ -361,8 +366,9 @@ fn FastJson::skip_string_body(self : FastJson, start_pos : Int) -> Bool {
   let ck = self.check_kelvin
   let ci = self.check_dotted_i
   let na = self.has_non_ascii
+  let cs = self.check_slash
   let mut i = start_pos
-  if !ck && !ci && !na {
+  if !ck && !ci && !na && !cs {
     while i < end {
       let b = s.code_unit_at(i)
       if b >= 0x20 && b != 0x22 && b != 0x5C {
@@ -423,6 +429,10 @@ fn FastJson::skip_string_body(self : FastJson, start_pos : Int) -> Bool {
         return false
       }
       let e = s.code_unit_at(i)
+      // A `/` behind any backslash run may be (or decode again to) the query word's `/`.
+      if cs && e == 0x2F {
+        return false
+      }
       if (bs_count & 1) == 0 {
         if e == 0x75 {
           return false
@@ -476,6 +486,7 @@ fn FastJson::read_plain_str(self : FastJson) -> (Int, Int) {
   let ck = self.check_kelvin
   let ci = self.check_dotted_i
   let na = self.has_non_ascii
+  let cs = self.check_slash
   let mut i = start
   let mut escaped = false
   while i < end {
@@ -496,6 +507,10 @@ fn FastJson::read_plain_str(self : FastJson) -> (Int, Int) {
         return (-1, -1)
       }
       let e = s.code_unit_at(i)
+      // A `/` behind any backslash run may be (or decode again to) the query word's `/`.
+      if cs && e == 0x2F {
+        return (-1, -1)
+      }
       if (bs_count & 1) == 0 {
         if e == 0x75 {
           return (-1, -1)
@@ -559,6 +574,7 @@ fn FastJson::classify_str_trimmed(self : FastJson) -> Int {
   let ck = self.check_kelvin
   let ci = self.check_dotted_i
   let na = self.has_non_ascii
+  let cs = self.check_slash
   let mut i = self.pos + 1
   let mut non_ws = false
   let mut non_ascii = false
@@ -585,6 +601,10 @@ fn FastJson::classify_str_trimmed(self : FastJson) -> Int {
         non_ws = true
       }
       let e = s.code_unit_at(i)
+      // A `/` behind any backslash run may be (or decode again to) the query word's `/`.
+      if cs && e == 0x2F {
+        return -1
+      }
       if (bs_count & 1) == 0 {
         if e == 0x75 {
           return -1
@@ -648,6 +668,7 @@ fn FastJson::scan_claude_user_str(self : FastJson) -> Int {
   let ck = self.check_kelvin
   let ci = self.check_dotted_i
   let na = self.has_non_ascii
+  let cs = self.check_slash
   let mut i = self.pos + 1
   let mut decided = false
   let mut may_cmd = false
@@ -678,6 +699,10 @@ fn FastJson::scan_claude_user_str(self : FastJson) -> Int {
         may_cmd = false
       }
       let e = s.code_unit_at(i)
+      // A `/` behind any backslash run may be (or decode again to) the query word's `/`.
+      if cs && e == 0x2F {
+        return -1
+      }
       if (bs_count & 1) == 0 {
         if e == 0x75 {
           return -1
@@ -1360,8 +1385,9 @@ fn try_count_line_entries_fast_with(
   check_dotted_i : Bool,
   check_edge_us : Bool,
   has_non_ascii : Bool,
+  check_slash : Bool,
 ) -> Option[Int] {
-  let fj = FastJson::{ s: text, end, pos: start, check_kelvin, check_dotted_i, has_non_ascii }
+  let fj = FastJson::{ s: text, end, pos: start, check_kelvin, check_dotted_i, has_non_ascii, check_slash }
   fj.skip_ws()
   if fj.pos >= end {
     return Some(0)
@@ -1391,5 +1417,5 @@ pub fn try_count_line_entries_fast(
   state : ReadState,
 ) -> Option[Int] {
   let stack : Array[Int] = []
-  try_count_line_entries_fast_with(runtime, text, start, end, state, stack, true, true, true, true)
+  try_count_line_entries_fast_with(runtime, text, start, end, state, stack, true, true, true, true, true)
 }
