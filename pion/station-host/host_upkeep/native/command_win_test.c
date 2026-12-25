@@ -195,6 +195,105 @@ static void check_spawn_detached(const wchar_t *dir) {
     free(log_path);
 }
 
+static int env_block_has(const wchar_t *env, const wchar_t *needle) {
+    for (const wchar_t *e = env; e && *e; e += wcslen(e) + 1) {
+        if (wcscmp(e, needle) == 0) return 1;
+    }
+    return 0;
+}
+
+static int env_block_has_name(const wchar_t *env, const wchar_t *name) {
+    for (const wchar_t *e = env; e && *e; e += wcslen(e) + 1) {
+        if (cmd_entry_named(e, name)) return 1;
+    }
+    return 0;
+}
+
+static void check_cmd_shim_quoting(const wchar_t *shim) {
+    char *argv[] = {
+        "env",
+        "probe2",
+        "C:\\Users\\John Doe\\a b",
+        "--format=json",
+        "",
+        "C:\\Users\\John Doe\\",
+        "C:\\dir\\\\",
+        "a&b",
+        NULL,
+    };
+    cmd_launch_t s = { 0 };
+    int ok = cmd_launch_env(argv, 8, &s);
+    wchar_t want[MAX_PATH * 4];
+    want[0] = 0;
+    int wn = swprintf(
+        want,
+        sizeof want / sizeof want[0],
+        L"cmd.exe /d /s /c \"\"%ls\" \"C:\\Users\\John Doe\\a b\" \"--format=json\" \"\" \"C:\\Users\\John Doe\\\\\" \"C:\\dir\\\\\\\\\" \"a&b\"\"",
+        shim);
+    expect(ok && wn > 0 && s.app && s.line && wcscmp(s.line, want) == 0,
+           "a .cmd shim quotes spaced, equals, empty, ampersand, and trailing-backslash arguments");
+    cmd_launch_free(&s);
+
+    {
+        char *barev[] = { "env", "probe2", NULL };
+        cmd_launch_t b0 = { 0 };
+        int bok = cmd_launch_env(barev, 2, &b0);
+        wchar_t want0[MAX_PATH * 2];
+        want0[0] = 0;
+        int w0 = swprintf(want0, sizeof want0 / sizeof want0[0], L"cmd.exe /d /s /c \"\"%ls\"\"", shim);
+        expect(bok && w0 > 0 && b0.line && wcscmp(b0.line, want0) == 0, "a .cmd shim with no extra arguments stays balanced");
+        cmd_launch_free(&b0);
+    }
+
+    static const char *const bad_args[] = { "bad\"quote", "%COMSPEC%", "line1\nline2", "line1\rline2" };
+    for (size_t i = 0; i < sizeof bad_args / sizeof bad_args[0]; ++i) {
+        char *badv[] = { "env", "probe2", (char *)bad_args[i], NULL };
+        cmd_launch_t b = { 0 };
+        expect(!cmd_launch_env(badv, 3, &b), "a .cmd shim rejects arguments with quotes, %, CR, or LF");
+        cmd_launch_free(&b);
+    }
+}
+
+static void check_cmd_many_env_vars(const char *bin8, const wchar_t *exe) {
+    SetEnvironmentVariableW(L"U0", L"drop0");
+    SetEnvironmentVariableW(L"U34", L"drop34");
+
+    char unset_names[35][16];
+    char set_pairs[40][32];
+    char path_set[4 * MAX_PATH];
+    snprintf(path_set, sizeof path_set, "PATH=C:\\nowhere;%s", bin8);
+
+    char *argv[1 + 35 * 2 + 40 + 1 + 2 + 1];
+    int n = 0;
+    argv[n++] = "env";
+    for (int u = 0; u < 35; ++u) {
+        snprintf(unset_names[u], sizeof unset_names[u], "U%d", u);
+        argv[n++] = "-u";
+        argv[n++] = unset_names[u];
+    }
+    for (int s = 0; s < 40; ++s) {
+        snprintf(set_pairs[s], sizeof set_pairs[s], "K%d=v%d", s, s);
+        argv[n++] = set_pairs[s];
+    }
+    argv[n++] = path_set;
+    argv[n++] = "probe";
+    argv[n++] = "--ok";
+    argv[n] = NULL;
+
+    cmd_launch_t l = { 0 };
+    int ok = cmd_launch_env(argv, n, &l);
+    expect(ok && l.app && wcscmp(l.app, exe) == 0, "cmd_launch_env resolves probe.exe past 35 unset and 41 set vars");
+    expect(ok && l.line && wcsstr(l.line, L"--ok") != NULL, "cmd_launch_env preserves program arguments past >32 env entries");
+    expect(ok && l.env && env_block_has(l.env, L"K0=v0") && env_block_has(l.env, L"K39=v39"),
+           "cmd_launch_env keeps K0=v0 and K39=v39 in the environment block");
+    expect(ok && l.env && !env_block_has_name(l.env, L"U0") && !env_block_has_name(l.env, L"U34"),
+           "cmd_launch_env drops both U0 and U34 past the old 32-entry limit");
+    cmd_launch_free(&l);
+
+    SetEnvironmentVariableW(L"U0", NULL);
+    SetEnvironmentVariableW(L"U34", NULL);
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "inherited") == 0) return inherited();
     if (argc > 1 && strcmp(argv[1], "detached-child") == 0) return detached_child();
@@ -241,7 +340,9 @@ int main(int argc, char **argv) {
         cmd_launch_t a = { 0 };
         expect(!cmd_launch_env(argv3, 2, &a), "a program on no directory of the PATH is not found");
         cmd_launch_free(&a);
+        check_cmd_shim_quoting(shim);
     }
+    check_cmd_many_env_vars(bin8, exe);
     {
         wchar_t own[2 * MAX_PATH];
         swprintf(own, 2 * MAX_PATH, L"C:\\nowhere;%ls", bin);
