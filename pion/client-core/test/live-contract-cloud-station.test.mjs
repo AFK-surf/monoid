@@ -158,7 +158,11 @@ const SAID = [
     '[("personal",station_drivers::git_personal_json(now))]',
   ]],
   ["cloud/src/api.ts", apiTs, ['path === "/v1/telemetry/traces" && method === "POST"', "receiveTraces(request, env, claims?.sub ?? null, ctx)"]],
-  ["cloud/src/tracing.ts", read("cloud/src/tracing.ts"), ['request.headers.get("content-type")?.split(";")[0] !== "application/json"', "if (!Array.isArray(value.resourceSpans))"]],
+  ["cloud/src/tracing.ts", read("cloud/src/tracing.ts"), [
+    'request.headers.get("content-type")?.split(";")[0] !== "application/json"',
+    'if (!Array.isArray(list)) throw new Error("shape");',
+    'spans = countOtlpItems(parsed.resourceSpans, "scopeSpans", "spans");',
+  ]],
 
   ["station/src/api/routes/hub.ts", hubRoutes, ['param(r, "after")', 'param(r, "limit") ?? 200', '({ session: h.session, station: h.station, thread: h.thread, there: h.there, at: h.at })', "complete: moved.length < limit"]],
   ["station/src/api/routes/sessions.ts", sessionRoutes, ['if (action === "peek") return peek(', 'if (action === "open") return openFile(', '"stillfail-path"']],
