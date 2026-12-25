@@ -13,7 +13,7 @@ store = { workspace = true }
 sqlite_ffi = { workspace = true }
 
 [link.linux]
-c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/sqlite_plain_malloc.c"]
+c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/sqlite_plain_malloc.c", "native/huge_pages.c"]
 libs = ["pthread", "sqlite3"]
 
 [link.macos]
