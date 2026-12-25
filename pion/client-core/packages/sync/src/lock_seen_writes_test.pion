@@ -1,0 +1,269 @@
+// The devices that came to a workspace's stations, written with its lock record only where the record on disk would say
+// something else of them (`seen_worth_writing`), on real SQLite; what is held meanwhile, what a page is told of it, and
+// one row a device, whatever endpoint it came from.
+
+import "base_codec"
+import "effect"
+import "form"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+/// Noon of a day, unix seconds.
+let LSW_AT : Int = 1797940800
+
+fn lsw_must(c : Bool, what : String) -> Unit {
+  if !c {
+    panic("lock seen writes: " + what)
+  }
+}
+
+/// One station's core on real SQLite: a lock held, or the record of none held.
+struct LswWorld {
+  rt : effect::Runtime
+  sh : sqlite_shell::SqliteShell
+  db : sql::Sql
+  core : ClientCore
+  st : MhStation
+  path : String
+}
+
+fn lsw_open(held : Bool) -> LswWorld {
+  let rt = effect::Runtime::new_at(None, LSW_AT.to_int64() * 1000L)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/lock-seen-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file("acct", path)
+  let db = batch_ok(store::open_account_db(sh.sh, "acct")).db
+  let _ = db.run(sql_workspace_put(), params=[
+    base_codec::json_str(LW_WS),
+    base_codec::json_str("{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"stations\":[{\"id\":\"" + mv_st() + "\"}]}"),
+    base_codec::json_int64(1000L),
+  ])
+  let st = MhStation::new(rt)
+  let chain : Array[form::Json] = if held { [mv_genesis(lw_keys(), [mv_st()])] } else { [] }
+  let core = mh_core(rt, db, lw_keys(), st, LW_WS, chain)
+  if !held {
+    batch_ok(store::put_workspace_pref(db, LW_WS, "lock", "{\"head\":null,\"entries\":[]}"))
+    core.restore_lock_state()
+  }
+  LswWorld::{ rt, sh, db, core, st, path }
+}
+
+fn LswWorld::end(self : LswWorld) -> Unit {
+  irt_wal_end(self.sh, self.path)
+}
+
+fn lsw_row(base : String, device : String, at : Int, label : String) -> String {
+  "{\"workspace\":\"" + LW_WS + "\",\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"device\":\"" + device + "\",\"base\":" +
+  (if base == "" { "null" } else { "\"" + base + "\"" }) + ",\"kind\":\"app\",\"label\":\"" + label + "\",\"first_seen\":" + LSW_AT.to_string() +
+  ",\"last_seen\":" + at.to_string() + "}"
+}
+
+/// The station says `rows` came; whether a page was told as they were read.
+fn LswWorld::says(self : LswWorld, rows : Array[String]) -> Bool {
+  self.st.routes.set("GET /lock/devices", (200, "{\"devices\":[" + rows.join(",") + "]}"))
+  let _ = self.core.outbox.take(most=Some(1000))
+  let got : Array[Bool] = []
+  self.core.read_seen_k(LW_WS, fn(r : Option[Array[base_codec::Json]]) -> Unit { got.push(r.is_some()) })
+  let _ = self.rt.run_ready()
+  lsw_must(got.length() == 1 && got[0], "the devices were read")
+  let mut told = false
+  for e in self.core.outbox.take(most=Some(1000)) {
+    match e {
+      CoreEvent::LockUpdated(_, _, _, _) => told = true
+      _ => ()
+    }
+  }
+  told
+}
+
+fn LswWorld::held(self : LswWorld) -> String {
+  match self.core.lock_seen {
+    Some(j) => base_codec::json_stringify(j)
+    None => ""
+  }
+}
+
+/// What the record says of them, of SQLite itself.
+fn LswWorld::disk(self : LswWorld) -> String {
+  let rows = mt_rows_p(self.db, "SELECT json FROM workspace_pref WHERE workspace = ? AND key = 'lock'", [base_codec::json_str(LW_WS)])
+  match base_codec::json_parse(if rows.is_empty() { "null" } else { sql::col_text(rows[0], 0) }) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match base_codec::json_get(j, "seen") {
+      Some(s) => base_codec::json_stringify(s)
+      None => ""
+    }
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+}
+
+fn LswWorld::seen_at(self : LswWorld, at : Int) -> (Bool, Bool) {
+  let s = "\"last_seen\":" + at.to_string()
+  (self.held().contains(s), self.disk().contains(s))
+}
+
+test "lock seen writes: an hour's new stamps are held, not written; they are written a day after the disk's, held or none held" {
+  for held in [true, false] {
+    let w = lsw_open(held)
+    lsw_must(w.says([lsw_row("b1", "e1", LSW_AT, "Mac")]), "the first told")
+    lsw_must(w.seen_at(LSW_AT) == (true, true), "the first written")
+    // (an hour after another, over midnight too: each held, none a day from what the disk says)
+    for h in 1..<24 {
+      w.rt.advance(3600000)
+      lsw_must(!w.says([lsw_row("b1", "e1", LSW_AT + h * 3600, "Mac")]), "no page shows it otherwise, hour " + h.to_string())
+      lsw_must(w.seen_at(LSW_AT + h * 3600) == (true, false), "held alone, hour " + h.to_string())
+      lsw_must(w.disk().contains("\"last_seen\":" + LSW_AT.to_string()), "the disk as it was")
+    }
+    w.rt.advance(3600000)
+    let _ = w.says([lsw_row("b1", "e1", LSW_AT + 86400, "Mac")])
+    lsw_must(w.seen_at(LSW_AT + 86400) == (true, true), "a day after the disk's: written")
+    w.end()
+  }
+}
+
+test "lock seen writes: a device come, gone or named anew is written at once; an endpoint or the order alone is not" {
+  let w = lsw_open(true)
+  let (a, b) = (lsw_row("b1", "e1", LSW_AT, "Mac"), lsw_row("b2", "e2", LSW_AT - 60, "Phone"))
+  let _ = w.says([a])
+  lsw_must(w.says([a, b]) && w.disk().contains("\"b2\""), "one come")
+  let kept = w.disk()
+  lsw_must(!w.says([b, a]) && w.disk() == kept, "the same two the other way round")
+  // (an app started again comes from another endpoint)
+  lsw_must(!w.says([lsw_row("b1", "e9", LSW_AT, "Mac"), b]) && w.disk() == kept && w.held().contains("\"e9\""), "another endpoint held")
+  lsw_must(w.says([lsw_row("b1", "e9", LSW_AT, "Studio"), b]) && w.disk().contains("Studio"), "named anew")
+  lsw_must(w.disk().contains("\"e9\""), "the newest endpoint written with it")
+  // (which of a person's came latest is shown, their hours are not written)
+  lsw_must(w.says([lsw_row("b1", "e9", LSW_AT, "Studio"), lsw_row("b2", "e2", LSW_AT + 60, "Phone")]), "the order moved: told")
+  lsw_must(w.seen_at(LSW_AT + 60) == (true, false), "and not written")
+  lsw_must(w.says([lsw_row("b2", "e2", LSW_AT + 60, "Phone")]) && !w.disk().contains("Studio"), "one gone")
+  w.end()
+}
+
+test "lock seen writes: how many days ago a device came is told as it moves, whether written or not" {
+  let w = lsw_open(true)
+  let _ = w.says([lsw_row("b1", "e1", LSW_AT - 100000, "Mac")])
+  // (a day ago till now, today after: less than a day from what the disk says)
+  lsw_must(w.says([lsw_row("b1", "e1", LSW_AT - 80000, "Mac")]), "told")
+  lsw_must(w.seen_at(LSW_AT - 80000) == (true, false), "not written")
+  w.end()
+}
+
+test "lock seen writes: the record written for the lock takes what is held with it, and counts from it" {
+  let w = lsw_open(true)
+  let _ = w.says([lsw_row("b1", "e1", LSW_AT, "Mac")])
+  let _ = w.says([lsw_row("b1", "e1", LSW_AT + 7200, "Mac")])
+  lsw_must(w.seen_at(LSW_AT + 7200) == (true, false), "held alone")
+  let c = w.core
+  lsw_must(c.persist_lock_state_for_workspace(LW_WS, c.lock_state, c.lock_root, c.lock_kept_entries, c.lock_kept_aside, c.lock_seen).is_ok(), "the record written")
+  lsw_must(w.seen_at(LSW_AT + 7200) == (true, true), "with what is held")
+  let _ = w.says([lsw_row("b1", "e1", LSW_AT + 90000, "Mac")])
+  lsw_must(w.seen_at(LSW_AT + 90000) == (true, false), "a day after the first, not after this one")
+  let _ = w.says([lsw_row("b1", "e1", LSW_AT + 7200 + 86400, "Mac")])
+  lsw_must(w.seen_at(LSW_AT + 7200 + 86400) == (true, true), "a day after this one")
+  w.end()
+}
+
+test "lock seen writes: started again, the disk's is held and counted from; a lock ended or let go of counts from nothing" {
+  let w = lsw_open(true)
+  let _ = w.says([lsw_row("b1", "e1", LSW_AT, "Mac")])
+  let _ = w.says([lsw_row("b1", "e1", LSW_AT + 3600, "Mac")])
+  let again = LswWorld::{ ..w, core: mh_core(w.rt, w.db, lw_keys(), w.st, LW_WS, []) }
+  again.core.restore_lock_state()
+  lsw_must(again.seen_at(LSW_AT) == (true, true), "as the disk says")
+  let _ = again.says([lsw_row("b1", "e1", LSW_AT + 7200, "Mac")])
+  lsw_must(again.seen_at(LSW_AT + 7200) == (true, false), "held alone")
+  let _ = again.says([lsw_row("b1", "e1", LSW_AT + 86400, "Mac")])
+  lsw_must(again.seen_at(LSW_AT + 86400) == (true, true), "written a day after")
+  // (what the disk says not known: the next change is written, however small)
+  again.core.lock_writes.reset_account()
+  let _ = again.says([lsw_row("b1", "e1", LSW_AT + 86460, "Mac")])
+  lsw_must(again.seen_at(LSW_AT + 86460) == (true, true), "written where the disk's is not known")
+  w.end()
+}
+
+test "lock seen writes: a database that takes no writes is never taken as written" {
+  let w = lsw_open(true)
+  let _ = w.says([lsw_row("b1", "e1", LSW_AT, "Mac")])
+  w.db.set_read_only(true)
+  let _ = w.says([lsw_row("b1", "e1", LSW_AT + 3600, "Mac")])
+  lsw_must(w.seen_at(LSW_AT + 3600) == (true, false), "an hour's held")
+  let _ = w.says([lsw_row("b1", "e1", LSW_AT + 90000, "Mac")])
+  lsw_must(w.seen_at(LSW_AT + 90000) == (true, false), "shown, not written")
+  w.db.set_read_only(false)
+  let _ = w.says([lsw_row("b1", "e1", LSW_AT + 90060, "Mac")])
+  lsw_must(w.seen_at(LSW_AT + 90060) == (true, true), "written once it can be")
+  w.end()
+}
+
+test "lock seen writes: one row a device by its base key, the latest endpoint's; an older client's stay a row an endpoint" {
+  let parse = fn(s : String) -> base_codec::Json {
+    match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => panic(e)
+    }
+  }
+  let early = parse("{\"sub\":\"u\",\"device\":\"e1\",\"base\":\"b\",\"kind\":\"app\",\"label\":\"Mac\",\"first_seen\":5,\"last_seen\":10}")
+  let late = parse("{\"sub\":\"u\",\"device\":\"e2\",\"base\":\"b\",\"kind\":null,\"label\":\"\",\"first_seen\":7,\"last_seen\":20}")
+  let old1 = parse("{\"sub\":\"u\",\"device\":\"e3\",\"base\":null,\"first_seen\":1,\"last_seen\":2}")
+  let old2 = parse("{\"sub\":\"u\",\"device\":\"e4\",\"first_seen\":1,\"last_seen\":3}")
+  let other = parse("{\"sub\":\"v\",\"device\":\"e1\",\"base\":\"b\",\"first_seen\":1,\"last_seen\":3}")
+  // (whichever station is read first)
+  for lists in [[[early, old1], [late, old2, other]], [[late, old1], [early, old2, other]]] {
+    let out = lock_merge_seen(lists)
+    lsw_must(out.length() == 4, "rows: " + base_codec::json_stringify(base_codec::json_arr(out)))
+    let r = out[0]
+    lsw_must(j_str(r, "device") == "e2" && j_str(r, "base") == "b" && j_str(r, "label") == "Mac" && j_str(r, "kind") == "app", "the latest's, its name kept: " + base_codec::json_stringify(r))
+    lsw_must(json_num_or(r, "first_seen", 0.0) == 5.0 && json_num_or(r, "last_seen", 0.0) == 20.0, "the earliest and the latest")
+    lsw_must(j_str(out[1], "device") == "e3" && j_str(out[2], "device") == "e4" && j_str(out[3], "sub") == "v", "the others apart")
+  }
+  // (a record from before, a row an endpoint: made one, written once)
+  let w = lsw_open(true)
+  w.core.lock_seen = Some(base_codec::json_arr([early, late]))
+  w.core.lock_writes.note_seen_put(LW_WS, w.core.lock_seen)
+  let _ = w.says([base_codec::json_stringify(late)])
+  lsw_must(w.disk().contains("\"e2\"") && !w.disk().contains("\"e1\""), "one row on disk: " + w.disk())
+  w.end()
+}
+
+test "lock seen writes: 74 reads in a day over a record of 45 KB write nothing to the log" {
+  let w = lsw_open(true)
+  let rows = fn(i : Int) -> Array[String] {
+    let out : Array[String] = []
+    for d in 0..<130 {
+      // (each read, one of them stamped again, from another endpoint)
+      let moved = d == i % 130
+      let at = LSW_AT - d + (if moved { 0 } else { -1 }) + (if moved { i * 60 } else { 0 })
+      out.push(lsw_row("b" + d.to_string() + "-0123456789abcdef0123456789abcdef0123456789abcdef", "e" + (if moved { i } else { 0 }).to_string() + "-0123456789abcdef0123456789abcdef0123456789abcdef", at, "Someone's Mac " + d.to_string()))
+    }
+    out
+  }
+  let _ = w.says(rows(0))
+  mt_exec(w.db, "PRAGMA wal_autocheckpoint=0")
+  let run = fn(known : Bool) -> (Int, Int) {
+    irt_zero(w.db)
+    let mut bytes = 0
+    let mut last = w.disk()
+    for i in 1..<75 {
+      if !known {
+        w.core.lock_writes.note_seen_put(LW_WS, None)
+      }
+      let _ = w.says(rows(i))
+      dns_ok(w.db.flush_soon())
+      let now = w.disk()
+      if now != last {
+        bytes += now.length()
+      }
+      last = now
+    }
+    (irt_frames(w.db), bytes)
+  }
+  let (frames, bytes) = run(true)
+  // (as before: the record written at every change)
+  let (was, was_bytes) = run(false)
+  ob_say("lock seen, 74 reads of " + w.disk().length().to_string() + " bytes: frames " + was.to_string() + " -> " + frames.to_string() + ", bytes " + was_bytes.to_string() + " -> " + bytes.to_string())
+  lsw_must(w.disk().length() > 35000, "the record's size: " + w.disk().length().to_string())
+  lsw_must(frames == 0 && bytes == 0, "frames: " + frames.to_string())
+  lsw_must(was >= 74, "each change was a commit: " + was.to_string())
+  w.end()
+}

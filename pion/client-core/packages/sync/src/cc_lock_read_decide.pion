@@ -538,9 +538,11 @@ fn ClientCore::moved_kept_of(self : ClientCore, ws : String, served : Array[Lock
   Some(MovedKept::{ logs: all_logs, bodies: all_bodies })
 }
 
-/// The devices that came, as `read_seen_k` read them, written beside the lock record kept where they changed (`seen`):
-/// a lock held, or a record of none held (`{head: null, entries: []}`, the TypeScript core's) kept as it is but for
-/// its `seen`; no record is made for it, and none that cannot be read (or one of none holding entries) written over.
+/// The devices that came, as `read_seen_k` read them, kept beside the lock record (`seen`), and written with it only
+/// where the record on disk would say something else of them (`seen_worth_writing`), else held until the record is
+/// written next: a lock held, or a record of none held (`{head: null, entries: []}`, the TypeScript core's) kept as it
+/// is but for its `seen`; no record is made for it, and none that cannot be read (or one of none holding entries)
+/// written over.
 fn ClientCore::keep_lock_seen(self : ClientCore, ws : String, seen : Array[base_codec::Json]) -> SeenKept {
   // (a record that cannot be read whole is left as it is: nothing written, nothing told)
   if !self.lock_record_sound(ws) {
@@ -563,7 +565,9 @@ fn ClientCore::keep_lock_seen(self : ClientCore, ws : String, seen : Array[base_
   if was == base_codec::json_stringify(next) {
     return SeenKept::Unchanged
   }
-  let wrote = if st.is_some() {
+  let wrote = if !seen_worth_writing(self.lock_writes.seen_put.get(ws), seen) {
+    true
+  } else if st.is_some() {
     self.persist_lock_state_for_workspace(ws, st, root, es, aside, Some(next), cloud_only=self.lock_cloud_only_marked(ws)).is_ok()
   } else {
     // (a record of none held: its `seen` alone written, the rest as kept; none kept, nothing made)
@@ -580,7 +584,12 @@ fn ClientCore::keep_lock_seen(self : ClientCore, ws : String, seen : Array[base_
           }
           if none_held {
             match store::put_workspace_pref(self.db, ws, "lock", base_codec::json_stringify(with_field(doc, "seen", Some(next)))) {
-              sql::SqlResult::Ok(_) => true
+              sql::SqlResult::Ok(_) => {
+                if !self.db.is_read_only() {
+                  self.lock_writes.note_seen_put(ws, Some(next))
+                }
+                true
+              }
               sql::SqlResult::Err(_) => false
             }
           } else {
@@ -603,10 +612,11 @@ fn ClientCore::keep_lock_seen(self : ClientCore, ws : String, seen : Array[base_
       None => ()
     }
   }
-  SeenKept::Changed
+  if seen_shows_as(vj_arr(cur), seen, self.rt.now().to_double() / 1000.0) { SeenKept::Unchanged } else { SeenKept::Changed }
 }
 
-/// What keeping the devices that came did (`keep_lock_seen`): written anew, already so, or not kept at all.
+/// What keeping the devices that came did (`keep_lock_seen`), written to disk or not: kept, a page showing something
+/// else for it; kept, every page as it was; or not kept at all.
 enum SeenKept {
   Changed
   Unchanged
