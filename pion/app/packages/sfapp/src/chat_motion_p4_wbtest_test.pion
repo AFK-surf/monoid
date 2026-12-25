@@ -248,6 +248,80 @@ test "Phase 4 Anti-Silent-Snap: in Comma's look a message that did not go, and i
 }
 
 ///|
+/// Pressed over and over, 重试, 编辑 or 删除 of a message that did not go is done once: at the same place in every frame
+/// after, and where the button is by then while its row still fades out (the default look's 重试; else the row is gone
+/// with the press).
+test "Phase 4 Anti-Silent-Snap: 重试, 编辑 and 删除 pressed again and again are done once, as their row goes too, in both looks" {
+  for size in [(390.0, 844.0, 2), (1280.0, 800.0, 0)] {
+    for comma in [true, false] {
+      for button in [("重试", "chat.retry"), ("编辑", "chat.discard"), ("删除", "chat.discard")] {
+        let (w, h, platform) = size
+        let (label, call) = button
+        let which = "\{w} wide, Comma's look \{comma}, \{label}"
+        new_run()
+        let clock : signals::Ref[Double] = signals::ref_new(0.0)
+        sffixture::fix_clock.v = Some(fn() { clock.v })
+        let calls : Array[Made] = []
+        // (made as the window is, by when the look it is drawn in is known)
+        let made = csm_source()
+        let src = fn() {
+          let base = made()
+          sfbase::Source::{
+            ..base,
+            call: fn(name, params, done) {
+              calls.push(Made::{ name, params, bytes: Option::None, done })
+              (base.call)(name, params, done)
+            },
+          }
+        }
+        let env = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
+        let t = ui::Tester::new(fn(c) { view(c, src()) }, tree=fn(root) { app_tree(src())(root) }, w=w, h=h, platform=platform, env=env, words_over_held=true, loc="src/sfapp/chat_motion_p4_wbtest.mbt:1@stillfail")
+        csm_look_is(comma)
+        if !ui::test_at_a_rate() {
+          t.set_frame_period(1000.0 / 60.0)
+        }
+        t.run_for(ui::move_most_ms)
+        t.tap_text("发消息")
+        t.type_text("这条会失败")
+        tap_send(t)
+        t.run_for(2.0 * ui::move_most_ms)
+        sffixture::fix_clock_set(clock, clock.v + sffixture::fix_deliver_ms)
+        t.draw()
+        t.run_for(ui::move_most_ms)
+        let at = fn() {
+          match csm_words_at(t, label) {
+            Some(b) => Some((b.0 + b.2 / 2.0, b.1 + b.3 / 2.0))
+            Option::None => Option::None
+          }
+        }
+        guard at() is Some((x, y)) else { panic("\{which}: not seen under what did not go") }
+        t.tap_once(x, y)
+        let done = fn() { named(calls, call).length() }
+        if done() != 1 { panic("\{which}: pressed once, \{call} asked \{done()} times") }
+        // (every frame of its fade, and well past it)
+        let mut fading = 0
+        for _ in 0..<20 {
+          t.tap_once(x, y)
+          if at() is Some((now_x, now_y)) {
+            fading += 1
+            t.tap_once(now_x, now_y)
+          }
+        }
+        if !comma && label == "重试" && fading == 0 { panic("\{which}: gone in one frame, never pressed as it fades") }
+        t.run_for(ui::move_most_ms)
+        if done() != 1 { panic("\{which}: pressed again in \{fading} frames of its fade, \{call} asked \{done()} times") }
+        if label == "编辑" {
+          let written = signals::untracked(fn() { sfbase::writing(src(), "ws1/st1:s-c1").text.get() })
+          if written != "这条会失败" { panic("\{which}: written again as \{written}") }
+        }
+        sf::set_comma_look(false)
+        sffixture::fix_clock.v = Option::None
+      }
+    }
+  }
+}
+
+///|
 test "Phase 4 Anti-Silent-Snap: composer removing alpha.txt fades cleanly without words_over while beta.txt slides smoothly" {
   let calls : Array[Made] = []
   let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
