@@ -56,7 +56,6 @@ pub enum TuiRunEvent {
   /// Incoming local hook line `(conn_id, raw_line)`.
   HookLine(Int, String)
   DeadlineFired(Int)
-  PtyError(String)
   PtyExit(Option[Int], Option[String])
 }
 
@@ -1143,7 +1142,6 @@ fn run_bridge_mode(
         execute_tui_effects(io, fx)
       }
       TuiRunEvent::DeadlineFired(gen) => execute_tui_effects(io, machine.on_deadline(gen))
-      TuiRunEvent::PtyError(msg) => execute_tui_effects(io, machine.on_pty_error(msg))
       TuiRunEvent::PtyExit(code, sig) => execute_tui_effects(io, machine.on_pty_exit(code, sig))
     }
     if shutdown {
@@ -1154,12 +1152,7 @@ fn run_bridge_mode(
   0
 }
 
-/// Unified CLI entrypoint for `claude-tui.mjs` (`hook` / `mcp` / `run`).
-pub fn run_claude_tui(io : ClaudeTuiIo, argv : Array[String]) -> Int {
-  run_claude_tui_with_script(io, argv, None)
-}
-
-/// Like `run_claude_tui`, but overrides the script path written into rewritten hook/MCP callback
+/// Runs the driver with the script path to write into rewritten hook/MCP callback
 /// args (e.g., `realpath` of a symlinked `./claude-tui.mjs -> claude-tui-v3.mjs`) while preserving
 /// mode dispatch on the caller's original `argv[1]`.
 pub fn run_claude_tui_with_script(

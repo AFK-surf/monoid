@@ -208,7 +208,7 @@ fn pbc_round(c : ClientCore, sh : sqlite_shell::SqliteShell, link : Bool, cold :
   let steps = cb_steps(sh, start)
   let calls = pbc_cold(sh, start)
   let delta = c.profile_parts.parsed() - parsed
-  ch_must(list is Some(protocol::CoreEvent::Value(_, _, _)) && overview is Some(protocol::CoreEvent::Value(_, _, _)), "both topics answered")
+  ch_must(list is Some(protocol::CoreEvent::Value(_, _, _)) && overview is Some(protocol::CoreEvent::View(_, _)), "both topics answered")
   ch_must(delta == (if cold { 40 } else if link { 0 } else { 1 }), "station parses: " + delta.to_string())
   ch_must(if cold { calls > 0 } else { calls == 0 }, "cold slot reads")
   cw_say("pbc " + (if link { "link" } else { "update" }) + " " + (if cold { "A" } else { "B" }) + " " + round.to_string() + " " + us.to_string() + " " + steps.to_string() + " " + calls.to_string() + " " + delta.to_string())

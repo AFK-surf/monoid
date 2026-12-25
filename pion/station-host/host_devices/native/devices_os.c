@@ -48,21 +48,6 @@ int hd_set_sockbuf(int fd, int bytes) {
   return r1 == 0 && r2 == 0 ? 0 : -1;
 }
 
-static int hd_port(int fd, int peer) {
-  struct sockaddr_storage addr;
-  int len = sizeof(addr);
-  SOCKET socket = hd_socket(fd);
-  int rc = peer ? getpeername(socket, (struct sockaddr *)&addr, &len) :
-                  getsockname(socket, (struct sockaddr *)&addr, &len);
-  if (rc != 0) return -1;
-  if (addr.ss_family == AF_INET) return ntohs(((struct sockaddr_in *)&addr)->sin_port);
-  if (addr.ss_family == AF_INET6) return ntohs(((struct sockaddr_in6 *)&addr)->sin6_port);
-  return -1;
-}
-
-int hd_local_port(int fd) { return hd_port(fd, 0); }
-int hd_peer_port(int fd) { return hd_port(fd, 1); }
-
 int hd_tcp_write_nosig(int fd, const void *buf, int len) {
   if (len <= 0) return 0;
   int n = send(hd_socket(fd), buf, len, 0);
@@ -367,31 +352,6 @@ int hd_random_hex(int nbytes, char *out_buf, int cap) {
   return nbytes * 2;
 }
 
-int hd_copy_file_atomic(const char *src_path, const char *dst_path) {
-  if (!src_path || !dst_path) return -1;
-  char nonce[25];
-  if (hd_random_hex(12, nonce, sizeof(nonce)) < 0) return -1;
-  size_t n = strlen(dst_path) + sizeof(nonce) + sizeof(".part.");
-  char *tmp = malloc(n);
-  if (!tmp) return -1;
-  snprintf(tmp, n, "%s.part.%s", dst_path, nonce);
-  int in = hd_open_ro(src_path);
-  int out = in >= 0 ? hd_open_file(tmp, GENERIC_WRITE, CREATE_NEW, 1) : -1;
-  int rc = -1;
-  if (out >= 0) {
-    char buf[16384];
-    int got;
-    while ((got = hd_read_fd(in, buf, sizeof(buf))) > 0 && hd_write_fd(out, buf, got) == got) {}
-    if (got == 0 && _commit(out) == 0) rc = 0;
-    if (hd_close_fd(out)) rc = -1;
-    if (!rc) rc = hd_rename(tmp, dst_path);
-    if (rc) hd_unlink(tmp);
-  }
-  hd_close_fd(in);
-  free(tmp);
-  return rc;
-}
-
 int hd_count_open_fds(void) {
   DWORD count;
   return GetProcessHandleCount(GetCurrentProcess(), &count) && count <= INT32_MAX ? (int)count : -1;
@@ -486,36 +446,6 @@ int hd_set_sockbuf(int fd, int bytes) {
   int r1 = setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof(bytes));
   int r2 = setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &bytes, sizeof(bytes));
   return (r1 == 0 && r2 == 0) ? 0 : -1;
-}
-
-int hd_local_port(int fd) {
-  struct sockaddr_storage ss;
-  socklen_t len = sizeof(ss);
-  if (getsockname(fd, (struct sockaddr *)&ss, &len) != 0) return -1;
-  if (ss.ss_family == AF_INET) {
-    struct sockaddr_in *in = (struct sockaddr_in *)&ss;
-    return (int)ntohs(in->sin_port);
-  }
-  if (ss.ss_family == AF_INET6) {
-    struct sockaddr_in6 *in6 = (struct sockaddr_in6 *)&ss;
-    return (int)ntohs(in6->sin6_port);
-  }
-  return -1;
-}
-
-int hd_peer_port(int fd) {
-  struct sockaddr_storage ss;
-  socklen_t len = sizeof(ss);
-  if (getpeername(fd, (struct sockaddr *)&ss, &len) != 0) return -1;
-  if (ss.ss_family == AF_INET) {
-    struct sockaddr_in *in = (struct sockaddr_in *)&ss;
-    return (int)ntohs(in->sin_port);
-  }
-  if (ss.ss_family == AF_INET6) {
-    struct sockaddr_in6 *in6 = (struct sockaddr_in6 *)&ss;
-    return (int)ntohs(in6->sin6_port);
-  }
-  return -1;
 }
 
 int hd_tcp_write_nosig(int fd, const void *buf, int len) {
@@ -720,52 +650,6 @@ int hd_mkdir_p(const char *dir) {
     }
   }
   if (mkdir(tmp, 0755) != 0 && errno != EEXIST) return -1;
-  return 0;
-}
-
-int hd_copy_file_atomic(const char *src_path, const char *dst_path) {
-  if (!src_path || !dst_path) return -1;
-  char part_path[PATH_MAX];
-  if (snprintf(part_path, sizeof(part_path), "%s.part", dst_path) >= (int)sizeof(part_path)) return -1;
-  int in_fd = open(src_path, O_RDONLY | O_CLOEXEC);
-  if (in_fd < 0) return -1;
-  int out_fd = open(part_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-  if (out_fd < 0) {
-    close(in_fd);
-    return -1;
-  }
-  unsigned char buf[16384];
-  int ok = 1;
-  for (;;) {
-    ssize_t n = read(in_fd, buf, sizeof(buf));
-    if (n < 0) {
-      if (errno == EINTR) continue;
-      ok = 0;
-      break;
-    }
-    if (n == 0) break;
-    ssize_t off = 0;
-    while (off < n) {
-      ssize_t w = write(out_fd, buf + off, (size_t)(n - off));
-      if (w < 0) {
-        if (errno == EINTR) continue;
-        ok = 0;
-        break;
-      }
-      off += w;
-    }
-    if (!ok) break;
-  }
-  close(in_fd);
-  if (close(out_fd) != 0) ok = 0;
-  if (!ok) {
-    unlink(part_path);
-    return -1;
-  }
-  if (rename(part_path, dst_path) != 0) {
-    unlink(part_path);
-    return -1;
-  }
   return 0;
 }
 

@@ -370,16 +370,6 @@ pub fn js_string_u16_with(v : JValue, fmt_num : (Double) -> String) -> Array[Int
   }
 }
 
-/// `String(v)` on `JValue` with a caller-provided finite-number formatter (`jsjson.mbt:731`).
-pub fn js_string_with(v : JValue, fmt_num : (Double) -> String) -> String {
-  sanitize_str(js_string_u16_with(v, fmt_num))
-}
-
-/// `String(v)` on `JValue` (`jsjson.mbt:731`).
-pub fn js_string(v : JValue) -> String {
-  js_string_with(v, sqlite_ffi::format_js_double)
-}
-
 /// Convert `base_codec::Json` to lossless `JValue` (matching `@replica.of_json` / MoonBit `Map`
 /// last-write-wins semantics on duplicate object keys in O(n) time).
 pub fn jval_from_json(j : base_codec::Json) -> JValue {

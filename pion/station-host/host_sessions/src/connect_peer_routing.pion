@@ -293,23 +293,6 @@ fn rank_station_candidates(candidates : Array[StationCandidate], pool_len : Int,
   out
 }
 
-/// Whether a failed `connect.event` forward may already have reached and begun executing on the target station
-/// (`workspace.ts:125-129` `mayHaveTaken`, `peer_rpc_serve.pion:157,166,194,247`).
-/// Only explicit pre-write dial/offline/refusal errors return `false` so clean failover is allowed;
-/// read-phase disconnects (`"the other station's connection was gone: the request got no answer from it"`),
-/// post-write EOF (`"the other station answered nothing"`), timeouts, and any other unrecognized post-write
-/// transport failure fail closed (`true`) to pin without duplicate sessions.
-fn may_have_taken_connect_error(err : String) -> Bool {
-  let low = station_common::ascii_lower(err)
-  if low.contains("the request got no answer from it") || low.contains("connection was gone") || low.contains("the other station answered nothing") || low.contains("answered nothing") || low.contains("peer request timed out; execution may have happened") {
-    return true
-  }
-  if low == "peer request timed out" || low.contains("the other station did not answer: its connection timed out") || low.contains("peer transport busy") || low.contains("the station is busy") || low.contains("could not open stream before write") || low.contains("before write") || low.contains("the other station could not be reached") || low.contains("no link") || low.contains("no route") || low.contains("not connected") || low.contains("unavailable") || low.contains("offline") || low.contains("cancelled") || low.contains("dial") || low.contains("connect failed") || low.contains("unknown station") || low.contains("refused") || low.contains("no such connect") || low.contains("wrong workspace") {
-    return false
-  }
-  true
-}
-
 /// Typed `mayHaveTaken` (`station/src/connects/workspace.ts:125-129`):
 /// - `!rep.unreached` (`Declined`): remote peer structured refusals (including `"the station is busy; try again shortly"`
 ///   and remote `"station stopping"` before execution) return `false` by type so failover proceeds cleanly; only relayed

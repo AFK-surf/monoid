@@ -295,7 +295,7 @@ fn ClientCore::return_standing(self : ClientCore, ws : String) -> ReturnStanding
 fn ClientCore::return_station_line(self : ClientCore, ws : String, id : String, st : ReturnStanding) -> base_codec::Json {
   let name = match st.names.get(id) {
     Some(n) => n
-    None => if id.length() > 8 { id.slice(0, 8) } else { id }
+    None => present::unlisted_station_told(id, self.lang)
   }
   let is_present = st.present.get(id) is Some(true)
   if st.roster_known && !is_present {

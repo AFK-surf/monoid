@@ -58,6 +58,15 @@ test("a type nothing makes is one gap, and a method of a type in use is its own"
   assert.deepEqual(gapsOf({ [more]: source, ...sessions("say(LATE);", "say(LATE); keep(Box::new().size());") }), []);
 });
 
+test("a message nothing makes, only taken", () => {
+  const more = "pion/station-host/host_sessions/src/more.pion";
+  const source = "enum Ask {\n  Stop\n  Say(String)\n}\nfn take(a : Ask) -> Unit {\n  match a {\n    Stop => ()\n    Say(t) => say(t)\n  }\n}\n";
+  const asked = (what: string) => gapsOf({ [more]: source, ...sessions("say(LATE);", `say(LATE); ${what}`) });
+  assert.deepEqual(asked('take(Say("x"));'), ["unmade host_sessions::Ask::Stop"], "a pattern makes none");
+  assert.deepEqual(asked('take(Ask::Say("x")); take(Ask::Stop);'), []);
+  assert.deepEqual(gapsOf({ [more]: source, ...sessions("say(LATE);", 'say(LATE); take(Say("x"));'), "pion/station-host/host_sessions/src/more_test.pion": 'test "it" { take(Stop) }' }), ["unmade host_sessions::Ask::Stop"], "nor does a test");
+});
+
 test("words, a runtime's request and a hook with no place", () => {
   assert.deepEqual(gapsOf(sessions("say(LATE);", "")), ["uncalled host_sessions::LATE", "words station.notice.late"]);
   assert.deepEqual(gapsOf(sessions('send("set_model")', "()")), ["request set_model"]);
@@ -73,15 +82,17 @@ test("a partial suite says how many assertions it misses, so one more is a new g
   assert.deepEqual(gapsOf(suites(["one", "two"])), ["suite a.test.ts 2"]);
 });
 
-test("the lists name every gap, once, in order, with a date and a reason, and none that is over", () => {
+test("the list names every gap, once, in order, with a date and a reason, and none that is over", () => {
   const gaps = [{ key: "setting keep", at: "a.ts:1" }, { key: "uncalled p::f", at: "b.pion:2" }];
-  const named = "# head\nsetting keep | 2026-12-24 | being closed by a change under way\n";
-  const wrong = (reviewed: string, uncalled = "") => problems(gaps, { reviewed, uncalled });
-  assert.deepEqual(wrong(named, "p::f\n"), []);
-  assert.match(wrong(named).join("\n"), /^b\.pion:2: uncalled p::f: /);
-  assert.match(wrong(named, "p::f\np::gone\n").join("\n"), /no gap any more.*p::gone$/);
-  assert.match(wrong("setting keep\n", "p::f\n").join("\n"), /a line is `<gap> \| <date> \| <why it stands>`/);
-  assert.match(wrong("setting keep | 2026-12-24 | \n", "p::f\n").join("\n"), /a line is/);
-  assert.match(wrong(named + named.slice(7), "p::f\n").join("\n"), /named twice/);
-  assert.match(problems([...gaps, { key: "words a", at: "c" }], { reviewed: "words a | 2026-12-24 | being closed soon\n" + named, uncalled: "p::f\n" }).join("\n"), /out of order: setting keep/);
+  const named = "# head\nsetting keep | 2026-12-24 | kept for the app alone, with no effect\n";
+  const both = named + "uncalled p::f | 2026-12-24 | the clock a test gives\n";
+  const wrong = (allowed: string) => problems(gaps, allowed).join("\n");
+  assert.equal(wrong(both), "");
+  assert.match(wrong(named), /^b\.pion:2: uncalled p::f: /);
+  assert.match(wrong(both + "uncalled p::gone | 2026-12-24 | the clock a test gives\n"), /no gap any more.*p::gone$/);
+  assert.match(wrong("setting keep\n"), /a line is `<gap> \| <date> \| <why it stands>`/);
+  assert.match(wrong("setting keep | 2026-12-24 | \n"), /a line is/);
+  for (const why of ["not followed yet: said otherwise, or not at all", "a gap of the audit, being closed"]) assert.match(wrong(`setting keep | 2026-12-24 | ${why}\n`), /no reason: mend the gap, or name the file and function/);
+  assert.match(wrong(named + named.slice(7)), /named twice/);
+  assert.match(problems([...gaps, { key: "words a", at: "c" }], "words a | 2026-12-24 | said by another key\n" + both).join("\n"), /out of order: setting keep/);
 });

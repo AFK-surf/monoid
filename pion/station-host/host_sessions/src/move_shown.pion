@@ -488,10 +488,6 @@ fn filter_failed_chats(candidates : Array[(Array[String], base_codec::Json)], mo
   out
 }
 
-fn failed_chats_json(db : sql_db::Db, data : String, home : String, ws : String, moving : Map[String,Bool]) -> Array[base_codec::Json] {
-  filter_failed_chats(failed_chats_candidates(db,data,home,ws),moving)
-}
-
 // The overview's `move` for a viewer (`None`: this station's own, of its home workspace): whether it takes moves, the
 // chats handing over from here now, and for those who manage it what failed (move/live.ts).
 fn move_overview(

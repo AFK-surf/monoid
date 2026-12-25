@@ -243,6 +243,9 @@ fn comma_tail_outlines_for(pixel_scale : Double) -> Array[(Array[Double], Bool)]
 /// Comma's outgoing chat bubble tail (`comma_ui::bubble_tail_node`, `chat_message_tail`): sits 8 pt in from the
 /// bubble's right edge and hangs 7 pt under its bottom corner, painted in the bubble's live fill colour.
 fn comma_bubble_tail_node(bubble : view::View, shown : () -> Bool, ground : () -> Int64, curve? : () -> (Double, Double), scale? : () -> Double) -> Unit {
+  if bubble.in_bones() {
+    return
+  }
   bubble.box(fn(t) {
     match (curve, scale) {
       (Some(c), Some(sc)) =>
@@ -446,10 +449,9 @@ fn comma_send_image_scale_at(t_ms : Double) -> Double {
 
 ///|
 /// A sent picture's size at the start against its rest size: its composer thumbnail's (`fw`×`fh`) against its own
-/// (`tw`×`th`), by area.
+/// (`tw`×`th`), covering it as the thumbnail does (what of it is past the thumbnail cut: sent_image_fly's window).
 fn comma_send_image_start_ratio(fw : Double, fh : Double, tw : Double, th : Double) -> Double {
-  let area_ratio = ((sf::dmax(1.0, fw) * sf::dmax(1.0, fh)) / (sf::dmax(1.0, tw) * sf::dmax(1.0, th))).sqrt()
-  sf::dclamp(area_ratio, 0.1, 1.0)
+  sf::dclamp(sf::dmax(fw / sf::dmax(1.0, tw), fh / sf::dmax(1.0, th)), 0.05, 1.0)
 }
 
 ///|
@@ -568,6 +570,10 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
     }
   }
   v.box(fn(b) {
+    if b.in_bones() {
+      // Draw loading bubbles as one clean block so nested text lines never double-composite at mid-breath alpha.
+      b.bone_whole(.Is(true), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
+    }
     let bubble_max_w = fn() { Some(mine_most_of((here.width)())) }
     let comma_bubble = sf::comma_look_now()
     // (read only where comma_bubble: the tree is made again as the look changes. Comma's primary button blue in both
@@ -616,7 +622,9 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
     let comma_fly_bg = fn() -> Int64 {
       let target = comma_bubble_ground()
       let u = comma_fly_material_u()
-      if u >= 1.0 { target } else { sf::mix(target, u, sf::theme().p.raised) }
+      // (none of it as it sets out: the composer it leaves, its + and its send button, seen where they stood till the
+      // bubble's own colour comes in over them, never blanked by a shell of the composer's own ground)
+      if u >= 1.0 { target } else { sf::alpha(sf::mix(target, u, sf::theme().p.raised), u) }
     }
     // (its curved way and its staged scale about its bottom-right, drawn by what it holds: a flying node's own offset
     // and scale are not drawn, View::flies_in draws it where its flight has it)
@@ -692,10 +700,6 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
             .points(.Is(false))
             .radius(.Is(comma_bubble_radius), loc="src/sfpages/message_words_node.pion@stillfail")
             .ground(.By(fn() { if b.flying_now() { comma_fly_bg() } else { 0L } }), loc="src/sfpages/message_words_node.pion@stillfail")
-            .edge(.By(fn() {
-              let u = comma_fly_material_u()
-              if u >= 1.0 { (0.0, 0L) } else { (1.0, sf::alpha(sf::theme().p.line, 1.0 - u)) }
-            }), loc="src/sfpages/message_words_node.pion@stillfail")
             .ground_drawn(.By(comma_fly_ground_drawn), loc="src/sfpages/message_words_node.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/message_words_node.pion@stillfail")
@@ -1125,6 +1129,7 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     },
     dy_told: fn(dy) { lead_dy.v = dy },
     stack: if sf::comma_look_now() { Some(sent_stack_new()) } else { Option::None },
+    looks: sfbase::sent_looks_take(signals::untracked(key)),
   }
   message_row_frame_node(v, key, side, top, fn(r) {
     let has_comma_side_time = sf::comma_look_now()
@@ -1276,7 +1281,7 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       // (said under it, off the flow, where it is not said beside one thing of it: a phone's column, a narrow pane's,
       // what ends in more than one picture or file side by side; nothing while what follows it goes close under it.
       // Never both: comma_side's place or this one's)
-      let comma_under_overlay = fn() { has_comma_side_time && comma_allows_under_overlay && !comma_side_time() && !is_followed() && comma_transient_under() }
+      let comma_under_overlay = fn() { !r.in_bones() && has_comma_side_time && comma_allows_under_overlay && !comma_side_time() && !is_followed() && comma_transient_under() }
       // (its words, or what leads it, on their way here from the composer: nothing said of it beside or under them
       // till they land)
       let flying_now = fn() {
@@ -1309,6 +1314,9 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       // it says changing never takes room from what it is beside. Made only where it is said beside that one: nowhere
       // else at once, never a copy unseen measured and turning at every frame)
       let comma_side_node = fn(host : view::View, slot : CommaSideSlot, last : () -> Bool, overlay : Bool) {
+        if host.in_bones() {
+          return
+        }
         host.box(fn(anchor) {
           if overlay {
             anchor.over(.Is(true), edges=(Some(0.0), Option::None, Option::None, Some(0.0)), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
@@ -1412,6 +1420,9 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       // leaves: what it showed fading where it is, what it shows now seen once its place holds it whole, its place
       // making its way between, no words of either cut by it (msg_part_leave_ms))
       let lone = fn() {
+        if r.in_bones() {
+          return false
+        }
         // (Comma's look: its time, its agents yet to take it, 正在发送 with nothing more to say, said off the flow,
         // beside its bubble or under it (comma_under_overlay); what more there is to say of it in the column under it)
         if comma_out_of_flow() {
@@ -1817,6 +1828,13 @@ struct SentFly {
   led : (view::View) -> Unit
   dy_told : (Double) -> Unit
   stack : Option[SentStack]
+  looks : Array[(String, sfbase::SentLook)]
+}
+
+///|
+/// How part `part` of what was sent looked in the composer (sfbase's SentLook), where it said.
+fn SentFly::look_of(self : SentFly, part : String) -> Option[sfbase::SentLook] {
+  collections::opt_map(collections::arr_iter(self.looks).find_first(fn(l) { l.0 == part }), fn(l) { l.1 })
 }
 
 ///|
@@ -1987,13 +2005,26 @@ fn sent_flies(fly : SentFly, part : String, from : Option[(Double, Double, Doubl
 /// `flyer` goes the flight (its box at the picture's own size, `size`, the whole way), `pic` within it is drawn on its way as
 /// the tuned motion says (a flying node's own scale and offset are not drawn: View::flies_in draws it where its flight
 /// has it), along the Y-lagged + curved J-path, dipping slightly to 0.90 over 80 ms, held at its thumbnail's size until
-/// 140 ms, then springing up to its own about its bottom, riding what is under it (SentStack).
+/// 140 ms, then springing up to its own about its bottom, riding what is under it (SentStack). It sets out just as its
+/// tile stood: covering it, cut to its square, as round (SentLook), the cut opening to all of it as it springs up; the
+/// tile's ✕ on that cut's corner, fading out in its first comma_send_ghost_ms.
 fn sent_image_fly(fly : SentFly, flyer : view::View, pic : view::View, part : String, r : (Double, Double, Double, Double), size : () -> (Double, Double)) -> Unit {
   let geom : signals::Signal[Option[(Double, Double, Double, Double, Double, Double, Double, Double)]] = signals::signal(Option::None)
   let rest_top = signals::ref_new(0.0)
   // (once its flight has been seen going, and gone: landed before its time (a send after it, sent_in_field_land), at
   // its own size and place at once, never drawn small by the clock after)
   let saw_flying = signals::ref_new(false)
+  let look = fly.look_of(part)
+  let tile_corner = match look { Some(l) => l.corner, Option::None => sf::composer_inner() }
+  let from_start = match look { Some(l) => l.from_start, Option::None => false }
+  // (what of the picture, `tw`×`th` at its own size, is seen at a time of the flight, set out at `s0` of it: the tile's
+  // square (over that) at first, all of it by the spring it grows on; off its left and its top, and how big)
+  let window_at = fn(t : Double, tw : Double, th : Double, s0 : Double) -> (Double, Double, Double, Double) {
+    let open = sf::dclamp(comma_send_image_expand_at(t), 0.0, 1.0)
+    let ww = tw + (sf::dmin(tw, r.2 / s0) - tw) * (1.0 - open)
+    let wh = th + (sf::dmin(th, r.3 / s0) - th) * (1.0 - open)
+    if from_start { (0.0, 0.0, ww, wh) } else { ((tw - ww) / 2.0, (th - wh) / 2.0, ww, wh) }
+  }
   let start_at = flyer.cause_at() + fly.delay
   let end_at = start_at + comma_send_duration_ms
   // (by the clock from its send, not by whether its flight is told yet: on the flight's first frame it is drawn where
@@ -2033,7 +2064,51 @@ fn sent_image_fly(fly : SentFly, flyer : view::View, pic : view::View, part : St
     }
     comma_send_image_total_scale_at(img_t_ms(), s0)
   }), about=.At(0.5, 1.0), loc="src/sfpages/message_words_node.pion@stillfail")
+  .clips(.By(fn() { flyer.flying_now() }), loc="src/sfpages/message_words_node.pion@stillfail")
+  .ground_drawn(.By(fn() {
+    if !flyer.flying_now() {
+      return view::ground_as_laid
+    }
+    match geom.get() {
+      Some(g) => {
+        let s0 = comma_send_image_start_ratio(g.0, g.1, g.2, g.3)
+        let t = img_t_ms()
+        let (x, y, ww, wh) = window_at(t, g.2, g.3, s0)
+        let open = sf::dclamp(comma_send_image_expand_at(t), 0.0, 1.0)
+        // (from the tile's corner to its own as they are seen: over how big it is drawn, its dip aside)
+        let seen = tile_corner + (sf::message_file_corner - tile_corner) * open
+        let c = sf::dmin(seen / (s0 + (1.0 - s0) * open), sf::dmin(ww, wh) / 2.0)
+        view::GroundShape::{ dx: x, dy: y, dw: ww - g.2, dh: wh - g.3, corners: Some((c, c, c, c)) }
+      }
+      Option::None => view::ground_as_laid
+    }
+  }), loc="src/sfpages/message_words_node.pion@stillfail")
   |> ignore
+  // (the tile's ✕, on the corner of what is seen of the picture wherever that is drawn, never drawn small with it)
+  sf::corner_remove_ghost_node(flyer, tile_corner, fn() {
+    if !flyer.flying_now() {
+      return 0.0
+    }
+    let now = flyer.drawn_while(fn(t) { t < start_at + comma_send_ghost_ms })
+    1.0 - sf::dclamp((now - start_at) / comma_send_ghost_ms, 0.0, 1.0)
+  }, fn() {
+    if !flyer.flying_now() {
+      return (0.0, 0.0)
+    }
+    match geom.get() {
+      Some(g) => {
+        // (followed while it is seen alone)
+        let now = flyer.drawn_while(fn(t) { t < start_at + comma_send_ghost_ms })
+        let t = sf::dclamp(now - start_at, 0.0, comma_send_ghost_ms)
+        let s0 = comma_send_image_start_ratio(g.0, g.1, g.2, g.3)
+        let s = comma_send_image_total_scale_at(t, s0)
+        let (x, y, ww, _) = window_at(t, g.2, g.3, s0)
+        let (ox, oy) = comma_send_curve_offset(g.4, g.5, t)
+        ((x + ww - g.2 / 2.0) * s - g.2 / 2.0 + ox, g.3 + (y - g.3) * s + oy + fly.stack_ride(rest_top.v, t))
+      }
+      Option::None => (0.0, 0.0)
+    }
+  }, loc="src/sfpages/message_words_node.pion@stillfail")
   fly.flies_in(flyer, part, fn(to) {
     let fcx = r.0 + r.2 / 2.0
     let fcy = r.1 + r.3 / 2.0
@@ -2042,9 +2117,14 @@ fn sent_image_fly(fly : SentFly, flyer : view::View, pic : view::View, part : St
     let s0 = comma_send_image_start_ratio(r.2, r.3, to.2, to.3)
     geom.set(Some((r.2, r.3, to.2, to.3, tcx - fcx, tcy - fcy, start_at, end_at)))
     rest_top.v = to.1
-    fly.stack_note(part, to.1, fn(t) { to.3 * (1.0 - comma_send_image_total_scale_at(t, s0)) })
-    // (scaled about its bottom: set out where its thumbnail's middle stood at its thumbnail's size)
-    Some((fcx - to.2 / 2.0, fcy - to.3 + to.3 * s0 / 2.0, to.2, to.3))
+    // (its top as it is seen: what of it is cut over its window lowers it as its scale does)
+    fly.stack_note(part, to.1, fn(t) {
+      let (_, y, _, _) = window_at(t, to.2, to.3, s0)
+      to.3 - (to.3 - y) * comma_send_image_total_scale_at(t, s0)
+    })
+    // (scaled about its bottom's middle: set out where what is seen of it is its thumbnail)
+    let (x, y, _, _) = window_at(0.0, to.2, to.3, s0)
+    Some((r.0 - to.2 / 2.0 + (to.2 / 2.0 - x) * s0, r.1 - to.3 + (to.3 - y) * s0, to.2, to.3))
     // (not a container: a container's flight cuts what it holds to its box on its way, and the picture drawn off that
     // box along its curve would be cut away; at its own size the whole way, it is never grown either)
   }, particle=false)
@@ -2063,12 +2143,17 @@ fn sent_image_fly(fly : SentFly, flyer : view::View, pic : view::View, part : St
 /// composer's card's to its own in the flight's first comma_send_material_ms (its own ground and edge then drawn here);
 /// `ghost`, the tile's ✕ drawn on its corner fading out in its first comma_send_ghost_ms; `placeholder`, the tile's
 /// empty line for what is said about it (添加说明) at its ground's foot fading out faster still, before its ground has
-/// drawn in over it. Else set out centred on its tile.
-fn sent_file_fly(fly : SentFly, flyer : view::View, card : view::View, part : String, r : (Double, Double, Double, Double), morph? : Bool, tint? : Bool, ghost? : Bool, placeholder? : Bool) -> Unit {
+/// drawn in over it. Else set out centred on its tile. `inside`: what a pill holds (its mark, its name, its size), each
+/// set out where the tile had it and as big (the part's SentLook), going to its place in the pill as its ground
+/// narrows, its material and its corners from the tile's to its own with them.
+fn sent_file_fly(fly : SentFly, flyer : view::View, card : view::View, part : String, r : (Double, Double, Double, Double), morph? : Bool, tint? : Bool, ghost? : Bool, placeholder? : Bool, inside? : Array[(sf::FileCardPart, view::View, view::View)]) -> Unit {
   let morph = morph.unwrap_or(false)
   let tint = tint.unwrap_or(false)
   let ghost = ghost.unwrap_or(false)
   let placeholder = placeholder.unwrap_or(false)
+  let inside = inside.unwrap_or([])
+  // (how its tile looked, where what the pill holds is carried from it)
+  let look = if inside.is_empty() { Option::None } else { fly.look_of(part) }
   if sf::comma_look_now() {
     let geom : signals::Signal[Option[(Double, Double, Double, Double)]] = signals::signal(Option::None)
     let rest_top = signals::ref_new(0.0)
@@ -2131,20 +2216,20 @@ fn sent_file_fly(fly : SentFly, flyer : view::View, card : view::View, part : St
         let now = flyer.drawn_while(fn(t) { t < start_at + ms })
         1.0 - sf::dclamp((now - start_at) / ms, 0.0, 1.0)
       }
+      let material_u = fn() -> Double {
+        if !flyer.flying_now() {
+          return 1.0
+        }
+        let now = flyer.drawn_while(fn(t) { t < start_at + comma_send_material_ms })
+        sf::dclamp((now - start_at) / comma_send_material_ms, 0.0, 1.0)
+      }
+      // (the composer's card's ground as it is seen there: its tint over the composer's raised ground, opaque, so
+      // the two mix as colours seen, never a dark tint's own ink at a part of its alpha)
+      let composer_ground = fn() {
+        let th = sf::theme()
+        sf::over(th.p.raised, if th.dark { sf::alpha(th.p.text, 0.1) } else { th.p.neutral_bg })
+      }
       if tint {
-        let material_u = fn() -> Double {
-          if !flyer.flying_now() {
-            return 1.0
-          }
-          let now = flyer.drawn_while(fn(t) { t < start_at + comma_send_material_ms })
-          sf::dclamp((now - start_at) / comma_send_material_ms, 0.0, 1.0)
-        }
-        // (the composer's card's ground as it is seen there: its tint over the composer's raised ground, opaque, so
-        // the two mix as colours seen, never a dark tint's own ink at a part of its alpha)
-        let composer_ground = fn() {
-          let th = sf::theme()
-          sf::over(th.p.raised, if th.dark { sf::alpha(th.p.text, 0.1) } else { th.p.neutral_bg })
-        }
         card
         .ground(.By(fn() {
           let u = material_u()
@@ -2155,6 +2240,67 @@ fn sent_file_fly(fly : SentFly, flyer : view::View, card : view::View, part : St
           (0.5, if u >= 1.0 { sf::theme().p.line } else { sf::alpha(sf::theme().p.line, u) })
         }), loc="src/sfpages/message_words_node.pion@stillfail")
         |> ignore
+      }
+      // (how far what the pill holds has come from its places in the tile to its own: as its ground narrows)
+      let inside_u = fn() -> Double {
+        if !flyer.flying_now() {
+          return 1.0
+        }
+        match shell.get() {
+          Some(sz) => sf::dclamp(comma_send_width_at(file_t_ms(), sz.2 - sz.0), 0.0, 1.0)
+          Option::None => 0.0
+        }
+      }
+      // (and how far up or down: on the rise all of what is sent shares, so what it holds never nears the words under
+      // it and goes off them again)
+      let inside_rise = fn() -> Double {
+        if !flyer.flying_now() {
+          return 1.0
+        }
+        match geom.get() {
+          Some(g) => sf::dclamp(comma_send_height_at(file_t_ms(), g.0, g.1), 0.0, 1.0)
+          Option::None => 0.0
+        }
+      }
+      match look {
+        Some(l) => {
+          // (where the middle of its name was, down the tile)
+          let line = match collections::arr_iter(l.inside).find_first(fn(i) { i.0 == sf::FileCardPart::Name }) {
+            Some((_, at)) => at.1 + at.3 / 2.0
+            Option::None => 0.0
+          }
+          card
+          .ground(.By(fn() {
+            let u = material_u()
+            if u >= 1.0 { sf::theme().p.sidebar } else { sf::mix(sf::theme().p.sidebar, u, composer_ground()) }
+          }), loc="src/sfpages/message_words_node.pion@stillfail")
+          // (its line in once the tile's ✕ is gone: drawn over all it holds, it would cross it)
+          .edge(.By(fn() {
+            let u = if flyer.flying_now() {
+              let from = start_at + comma_send_ghost_ms
+              let now = flyer.drawn_while(fn(t) { t < from + comma_send_material_ms })
+              sf::dclamp((now - from) / comma_send_material_ms, 0.0, 1.0)
+            } else {
+              1.0
+            }
+            if u <= 0.0 {
+              return (0.0, 0L)
+            }
+            (comma_tokens::border_width_default, if u >= 1.0 { sf::theme().p.line } else { sf::alpha(sf::theme().p.line, u) })
+          }), loc="src/sfpages/message_words_node.pion@stillfail")
+          |> ignore
+          for p in inside {
+            let (kind, place, node) = p
+            guard collections::arr_iter(l.inside).find_first(fn(i) { i.0 == kind }) is Some((_, at)) else { continue }
+            sent_inside_fly(place, node, kind, at, line, l.mark, inside_u, inside_rise, fn() { flyer.flying_now() }, fn() {
+              let (_, _, _, lh) = card.placed_now()
+              let s = s0.untracked()
+              // (the tile's top left in the card as it is laid out: its ground drawn up from its foot where smaller)
+              (s, if s < 1.0 { lh - r.3 / s } else { 0.0 })
+            })
+          }
+        }
+        Option::None => ()
       }
       card
       // (moved left by what its ground is drawn past its right, scaled: its ground's right edge where the flight has
@@ -2178,15 +2324,23 @@ fn sent_file_fly(fly : SentFly, flyer : view::View, card : view::View, part : St
       // smaller)
       .ground_drawn(.By(fn() {
         let (dw, dh) = more()
-        if dw <= 0.0 && dh <= 0.0 {
+        let corners = match look {
+          Some(l) if flyer.flying_now() => {
+            let u = inside_u()
+            let c = l.corner / s0.untracked() * (1.0 - u) + comma_tokens::radius_md * u
+            Some((c, c, c, c))
+          }
+          _ => Option::None
+        }
+        if dw <= 0.0 && dh <= 0.0 && corners is Option::None {
           return view::ground_as_laid
         }
-        view::GroundShape::{ dx: 0.0, dy: if s0.untracked() < 1.0 { -dh } else { 0.0 }, dw, dh, corners: Option::None }
+        view::GroundShape::{ dx: 0.0, dy: if s0.untracked() < 1.0 { -dh } else { 0.0 }, dw, dh, corners }
       }), loc="src/sfpages/message_words_node.pion@stillfail")
       |> ignore
       // (the tile's ✕, fading out on its ground's top right corner)
       if ghost {
-        sf::corner_remove_ghost_node(card, sf::composer_inner(), fn() { fading(comma_send_ghost_ms) }, fn() {
+        sf::corner_remove_ghost_node(card, match look { Some(l) => l.corner, Option::None => sf::composer_inner() }, fn() { fading(comma_send_ghost_ms) }, fn() {
           let (dw, dh) = more()
           (dw, if s0.untracked() < 1.0 { -dh } else { 0.0 })
         }, loc="src/sfpages/message_words_node.pion@stillfail")
@@ -2259,6 +2413,114 @@ fn sent_file_fly(fly : SentFly, flyer : view::View, card : view::View, part : St
     }, particle=false)
   } else {
     fly.flies_in(flyer, part, fn(_) { Some(r) }, container=true, particle=true)
+  }
+}
+
+///|
+/// How much of the way of what a pill holds (sent_inside_fly) takes its mark and its name to their places, what is said
+/// under it still not seen again beside it; the rest, to that coming in there.
+let sent_inside_across : Double = 0.6
+
+///|
+/// How much of the way takes what is said under the name out of sight there (sent_inside_fly).
+let sent_inside_out : Double = 0.4
+
+///|
+/// `x` between 0 and 1, eased at both ends.
+fn sent_inside_eased(x : Double) -> Double {
+  let x = sf::dclamp(x, 0.0, 1.0)
+  x * x * (3.0 - 2.0 * x)
+}
+
+///|
+/// Part `kind` of a file's pill sent from here (`node`, in what the pill itself holds of it, `place`), set out where the
+/// composer's card had it (`from`: x, y, w, h in the card) and as big as it was there, gone to its own place and size as
+/// `u()` (across, and its size) and `rise()` (up or down) come to 1, while `on()`: its mark by its middle, its words by
+/// their left end's; `line`: the middle of the name there, down the card. `tile()`: how big the pill is drawn as it sets
+/// out, and where the composer's card's top is in it; `mark`: the composer's mark's icon, as heavy as it was there,
+/// giving way to the pill's own on the way (an icon's line is no thinner small, so the pill's drawn as big would set out
+/// heavier). What is said under the name fades out there, going with the card, and comes in beside it once the name is in
+/// its place: gone from one to the other, it would cross the name's words, or come nearer the message's words and go off
+/// them again.
+fn sent_inside_fly(place : view::View, node : view::View, kind : sf::FileCardPart, from : (Double, Double, Double, Double), line : Double, mark : String, u : () -> Double, rise : () -> Double, on : () -> Bool, tile : () -> (Double, Double)) -> Unit {
+  let across = if kind == sf::FileCardPart::Mark { 0.5 } else { 0.0 }
+  let grown = match kind {
+    // (the pill's mark 14 in its box, the card's 24)
+    sf::FileCardPart::Mark => sf::card_mark_size / 14.0
+    sf::FileCardPart::Name => signals::untracked(fn() {
+      let th = ui::tree_theme()
+      th.text_size(.Ui).0 / th.text_size(.Caption).0
+    })
+    sf::FileCardPart::Meta => 1.0
+  }
+  let moved = if kind == sf::FileCardPart::Mark { place } else { node }
+  moved
+  // (drawn off, not offset: where it stands, read here, counts an offset of its own)
+  .drawn_off(.By(fn() {
+    if !on() {
+      return (0.0, 0.0)
+    }
+    let u = u()
+    if u >= 1.0 && rise() >= 1.0 {
+      return (0.0, 0.0)
+    }
+    let (s, top) = tile()
+    // (where it stands in the pill: its place's, and its own in that where it is not that)
+    let (px, py, _, _) = if kind == sf::FileCardPart::Meta { place.placed_now() } else { (0.0, 0.0, 0.0, 0.0) }
+    let (mx, my, w, h) = moved.placed_now()
+    let (x, y) = (px + mx, py + my)
+    let dx = (from.0 + from.2 * across) / s - (x + w * across)
+    let dy = top + (from.1 + from.3 / 2.0) / s - (y + h / 2.0)
+    if kind == sf::FileCardPart::Meta {
+      // (where it was till it is out of sight, beside the name from then, up or down with it)
+      return if u < sent_inside_out { (dx, dy) } else { (0.0, (top + line / s - (y + h / 2.0)) * (1.0 - rise())) }
+    }
+    let left = 1.0 - sent_inside_eased(u / sent_inside_across)
+    (dx * left, dy * (1.0 - rise()))
+  }), exact=true, loc="src/sfpages/message_words_node.pion@stillfail")
+  .scale(.By(fn() {
+    if !on() {
+      return 1.0
+    }
+    let start = grown / tile().0
+    start + (1.0 - start) * sent_inside_eased(u() / sent_inside_across)
+  }), about=.At(across, 0.5), loc="src/sfpages/message_words_node.pion@stillfail")
+  |> ignore
+  if kind == sf::FileCardPart::Meta {
+    node.alpha(.By(fn() {
+      if !on() {
+        return 1.0
+      }
+      let u = u()
+      if u < sent_inside_across {
+        1.0 - sent_inside_eased(u / sent_inside_out)
+      } else {
+        sent_inside_eased((u - sent_inside_across) / (1.0 - sent_inside_across))
+      }
+    }), loc="src/sfpages/message_words_node.pion@stillfail")
+    |> ignore
+  }
+  // (the pill's mark's own ground coming in with it: the composer's had none)
+  if kind == sf::FileCardPart::Mark {
+    place.ground(.By(fn() {
+      let hover = sf::theme().p.hover
+      if on() { sf::alpha(hover, u()) } else { hover }
+    }), loc="src/sfpages/message_words_node.pion@stillfail")
+    |> ignore
+    let own_in = fn() { if on() { sent_inside_eased(u() / sent_inside_across) } else { 1.0 } }
+    node.alpha(.By(own_in), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
+    place.box(fn(layer) {
+      layer
+      .over(.Is(true), loc="src/sfpages/message_words_node.pion@stillfail")
+      .points(.Is(false))
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/message_words_node.pion@stillfail")
+      .lies_along(.Is(.Middle), loc="src/sfpages/message_words_node.pion@stillfail")
+      .alpha(.By(fn() { 1.0 - own_in() }), loc="src/sfpages/message_words_node.pion@stillfail")
+      .scale(.Is(1.0 / grown), loc="src/sfpages/message_words_node.pion@stillfail")
+      |> ignore
+      sf::icon_node(layer, mark, sf::card_mark_size, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/message_words_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/message_words_node.pion@stillfail")
+    |> ignore
   }
 }
 

@@ -280,9 +280,10 @@ fn Plane::hub_ask(self : Plane, wanted : Option[String], peer : String, request 
   true
 }
 
-fn Plane::hub_fallback(self : Plane, ask : HubAsk, now : Int64, secs : Int64, why : String, then_tell : Bool) -> Unit {
+// `ask` asked again over iroh. `sent`: the hub may have given it to the other station all the same.
+fn Plane::hub_fallback(self : Plane, ask : HubAsk, now : Int64, secs : Int64, why : String, then_tell : Bool, sent~ : Bool = false) -> Unit {
   if ask.fallback {
-    match self.ask_start(Some(ask.ws), ask.peer, ask.request, None, ask.listed, ask.answer, now, secs, background=ask.background) {
+    match self.ask_start(Some(ask.ws), ask.peer, ask.request, None, ask.listed, ask.answer, now, secs, background=ask.background, tried=if sent { why } else { "" }) {
       Ok(_) => return
       Err((reason, false)) => { ask.answer.tell(Err(reason)); return }
       Err(_) => ()
@@ -320,7 +321,7 @@ fn Plane::hub_peer_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
     if now >= ask.deadline {
       let _ = h.asks.remove(id)
       if ask.telling { ask.answer.tell_unreached("Hub request timed out") }
-      else { self.hub_fallback(ask, now, secs, "Hub request timed out", false) }
+      else { self.hub_fallback(ask, now, secs, "Hub request timed out", false, sent=true) }
     }
   }
   for token in h.inbound.keys() {
@@ -366,7 +367,7 @@ fn Plane::hub_peer_lost(self : Plane, now : Int64, secs : Int64, why : String) -
     let _ = h.asks.remove(id)
     // A mailbox write might have been accepted before the disconnect.
     if ask.telling || why == "station stopping" { ask.answer.tell_unreached(why) }
-    else { self.hub_fallback(ask, now, secs, why, false) }
+    else { self.hub_fallback(ask, now, secs, why, false, sent=true) }
   }
   // Keep only in-flight inbox workers already handed to a handler (seq > 0 && retry_at == 0) for deduplication.
   // Drop ordinary ask.in (seq == 0) and Busy-deferred connector events (retry_at > 0, never handed to a handler)
@@ -617,7 +618,7 @@ fn Plane::hub_peer_result(self : Plane, frame : base_codec::Json, kind : String,
   let why = station_common::json_str_field(frame, "error").unwrap_or(code)
   if ask.telling { ask.answer.tell(Err(why)); return }
   match station_mesh::hub_failure_route(code, hub_text(ask.request, "method"), ask.fallback) {
-    Iroh => self.hub_fallback(ask, now, secs, why, false)
+    Iroh => self.hub_fallback(ask, now, secs, why, false, sent=code == "hub_down")
     IrohThenTell => self.hub_fallback(ask, now, secs, why, true)
     Tell => self.hub_peer_tell(ask, now)
     NoLink => ask.answer.tell_unreached(why)

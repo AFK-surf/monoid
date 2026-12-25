@@ -1,0 +1,151 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "station_sys"
+
+// ToolAsks calls (read-only peer tools and session_send) waiting on another station when AgentsClosing arrives:
+// answered immediately with a normal tool answer (isError: false), never double-answered when late replies arrive,
+// and calls arriving once closing are not sent to peers.
+
+fn tac_parse_payload(reply_body : String, what : String) -> base_codec::Json {
+  let rpc = match base_codec::json_parse(reply_body) { Ok(v) => v; Err(e) => panic(what + " bad rpc json: " + e) }
+  let res = prop(rpc, "result")
+  debug_assert(!(prop(res, "isError") is Bool(true)), what + " must not be an error: " + reply_body)
+  let items = values(prop(res, "content"))
+  debug_assert(items.length() == 1, what + " content length: " + reply_body)
+  let text = field(items[0], "text")
+  match base_codec::json_parse(text) { Ok(v) => v; Err(e) => panic(what + " bad payload json: " + e + " in " + text) }
+}
+
+test "tool-asks closing: in-flight chat_read, session_history, chat_list and session_send answer once on AgentsClosing and drop late replies" (w : World) {
+  station_sys::set_world(w)
+  let dir = tws_dir()
+  let pool = WaitPool::new(1, 8)
+  let plane = host_mesh::PlaneInbox::new()
+  let submit = fn(name : String, args : String) -> Channel[host_http::Reply] {
+    let ch : Channel[host_http::Reply] = Channel::new(2)
+    debug_assert(pool.submit(Job::Tool(StationTool::{
+      name, stop: host_runtime::CancelToken::new(), data: dir, assets: "", session: "s1", workspace: Some("ws1"), plane: Some(plane), upkeep: None, xshare: None,
+      id: "1", args, done: host_http::Pending::waiting(ch), box: None,
+    })), "taken " + name)
+    ch
+  }
+  let asked = fn(label : String) -> host_mesh::Reply {
+    match plane.input.recv() {
+      Some(m) => match tws_asked(m) { Some((l, to)) if l == label => to; Some((l, _)) => panic("asked " + l + ", not " + label); None => panic("asked something else than " + label) }
+      None => panic("not asked " + label)
+    }
+  }
+  let said = fn(ch : Channel[host_http::Reply], what : String) -> base_codec::Json {
+    match ch.recv() { Some(r) => tac_parse_payload(r.body, what); None => panic(what + ": no answer") }
+  }
+  let give = fn(to : host_mesh::Reply, raw : String) -> Unit {
+    to.tell(match base_codec::json_parse(raw) { Ok(v) => Ok(host_mesh::PeerAnswer::of(v, None)); Err(e) => Err(e) })
+  }
+  let link = "{\"chat\":\"" + TWS_LINK + "\"}"
+  scope(w, fn(s : Scope) -> Unit {
+    pool.start(w, s, None, with_tool_asks=true)
+    let read_ch = submit("chat_read", link)
+    let read_to = asked("session.read")
+    let hist_ch = submit("session_history", link)
+    let hist_to = asked("session.read")
+    let list_ch = submit("chat_list", "{\"station\":\"all\"}")
+    give(asked("list"), TWS_STATIONS)
+    let list_to = asked("session.list")
+    let send_ch = submit("session_send", "{\"to\":\"" + TWS_LINK + "\",\"text\":\"hello\"}")
+    let send_to = asked("session.message")
+    debug_assert(read_ch.try_recv().is_err() && hist_ch.try_recv().is_err() && list_ch.try_recv().is_err() && send_ch.try_recv().is_err(), "none answered before AgentsClosing")
+
+    // AgentsClosing closes ToolAsks immediately (before WaitPool::stop).
+    pool.tool_asks.close_agents()
+
+    let read_v = said(read_ch, "chat_read")
+    debug_assert(prop(read_v, "restarting") is Bool(true) && prop(read_v, "sent") is Bool(true) && field(read_v, "station") == "st-b" && field(read_v, "message").contains("read-only"), "chat_read: " + base_codec::json_stringify(read_v))
+    let hist_v = said(hist_ch, "session_history")
+    debug_assert(prop(hist_v, "restarting") is Bool(true) && prop(hist_v, "sent") is Bool(true) && field(hist_v, "station") == "st-b" && field(hist_v, "message").contains("read-only"), "session_history: " + base_codec::json_stringify(hist_v))
+    let list_v = said(list_ch, "chat_list")
+    debug_assert(prop(list_v, "restarting") is Bool(true) && prop(list_v, "sent") is Bool(true) && field(list_v, "message").contains("read-only"), "chat_list: " + base_codec::json_stringify(list_v))
+    let send_v = said(send_ch, "session_send")
+    debug_assert(
+      prop(send_v, "restarting") is Bool(true) && prop(send_v, "sent") is Bool(true)
+      && field(send_v, "station") == "st-b" && field(send_v, "to") == TWS_LINK
+      && field(send_v, "message").contains("may already have been delivered; check before sending again"),
+      "session_send: " + base_codec::json_stringify(send_v),
+    )
+
+    // Late peer replies are dropped; nothing is answered twice.
+    give(read_to, "{\"text\":\"late chat\"}")
+    give(hist_to, "{\"text\":\"late history\"}")
+    give(list_to, "{\"text\":\"late list\"}")
+    give(send_to, "{}")
+    debug_assert(read_ch.try_recv().is_err() && hist_ch.try_recv().is_err() && list_ch.try_recv().is_err() && send_ch.try_recv().is_err(), "no double answer after late replies")
+    debug_assert(pool.tool_asks.waiting() == 0, "nothing kept")
+
+    // New calls after AgentsClosing are not sent to any peer and answer sent:false.
+    let late_read = submit("chat_read", link)
+    let late_read_v = said(late_read, "late chat_read")
+    debug_assert(prop(late_read_v, "restarting") is Bool(true) && prop(late_read_v, "sent") is Bool(false) && field(late_read_v, "station") == "st-b" && field(late_read_v, "message").contains("was not sent"), "late chat_read: " + base_codec::json_stringify(late_read_v))
+
+    let late_send = submit("session_send", "{\"to\":\"" + TWS_LINK + "\",\"text\":\"after\"}")
+    let late_send_v = said(late_send, "late session_send")
+    debug_assert(prop(late_send_v, "restarting") is Bool(true) && prop(late_send_v, "sent") is Bool(false) && field(late_send_v, "to") == TWS_LINK && field(late_send_v, "message").contains("was not sent"), "late session_send: " + base_codec::json_stringify(late_send_v))
+
+    debug_assert(plane.input.try_recv().is_err(), "nothing sent to plane after AgentsClosing")
+    pool.stop()
+  })
+  uc_rm_rf(dir)
+}
+
+test "tool-asks closing: xshare session_send keeps grant when sent and drops it when unsent" (w : World) {
+  station_sys::set_world(w)
+  let dir = tws_dir()
+  let pool = WaitPool::new(1, 8)
+  let plane = host_mesh::PlaneInbox::new()
+  let x = XshareHandle::{
+    input: Channel::new(4), peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(1), roster_latch: host_mesh::RosterLatch::new(),
+    roster_pending: AtomicInt::new(0), listed: Mutex::new(Map::new()),
+  }
+  let ch : Channel[host_http::Reply] = Channel::new(2)
+  let call = StationTool::{
+    name: "session_send", stop: host_runtime::CancelToken::new(), data: dir, assets: "", session: "s1", workspace: Some("ws1"), plane: Some(plane), upkeep: None, xshare: Some(x),
+    id: "1", args: "{\"to\":\"" + TWS_LINK + "\",\"text\":\"hi\"}", done: host_http::Pending::waiting(ch), box: None,
+  }
+  let take_send = fn() -> Unit {
+    let answer = AnswerSent(TWS_LINK, "ses:b", XshareSending::{ session: "s1", grant: "ws2/st-b", unheard: false })
+    pool.tool_asks.take(call, ToolAsked(ToolAsk::{ call, plane, ws: Some("ws2"), station: "st-b", request: "{\"method\":\"session.message\"}", answer }))
+  }
+  let settled = fn() -> (Bool, base_codec::Json) {
+    let took = match x.input.recv() { Some(XSent("s1", "ws2/st-b", took, done)) => { let _ = done.send(true); took }; _ => panic("grant not settled") }
+    let v = match ch.recv() { Some(r) => tac_parse_payload(r.body, "xshare session_send"); None => panic("no answer") }
+    (took, v)
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    pool.start(w, s, None, with_tool_asks=true)
+    take_send()
+    match plane.input.recv() { Some(m) => debug_assert(tws_asked(m) is Some(("session.message", _)), "sent"); None => panic("not asked") }
+    pool.tool_asks.close_agents()
+    let (took_sent, v_sent) = settled()
+    debug_assert(took_sent && prop(v_sent, "sent") is Bool(true), "in-flight keeps grant")
+    take_send()
+    let (took_unsent, v_unsent) = settled()
+    debug_assert(!took_unsent && prop(v_unsent, "sent") is Bool(false) && plane.input.try_recv().is_err(), "unsent drops grant and asks nobody")
+    pool.stop()
+  })
+  uc_rm_rf(dir)
+}
+
+test "tool-asks closing: closing_door_answer intercepts read-only peer tools and session_send" {
+  let door = fn(params : String) -> Option[String] { closing_door_answer("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":" + params + "}") }
+  let read = match door("{\"name\":\"chat_read\",\"arguments\":{\"chat\":\"" + TWS_LINK + "\"}}") { Some(t) => tac_parse_payload(t, "door chat_read"); None => panic("chat_read not intercepted") }
+  debug_assert(prop(read, "restarting") is Bool(true) && prop(read, "sent") is Bool(false) && field(read, "station") == "st-b" && field(read, "message").contains("was not sent"), "door chat_read")
+  let send = match door("{\"name\":\"session_send\",\"arguments\":{\"to\":\"" + TWS_LINK + "\",\"text\":\"hi\"}}") { Some(t) => tac_parse_payload(t, "door session_send"); None => panic("session_send not intercepted") }
+  debug_assert(prop(send, "restarting") is Bool(true) && prop(send, "sent") is Bool(false) && field(send, "station") == "st-b" && field(send, "to") == TWS_LINK && field(send, "message").contains("was not sent"), "door session_send")
+  for tool in ["chat_list", "session_history", "search", "skill_read"] {
+    let v = match door("{\"name\":\"" + tool + "\",\"arguments\":{}}") { Some(t) => tac_parse_payload(t, "door " + tool); None => panic(tool + " not intercepted") }
+    debug_assert(prop(v, "restarting") is Bool(true) && prop(v, "sent") is Bool(false), "door " + tool)
+  }
+  let wrapped = match door("{\"name\":\"station_tool\",\"arguments\":{\"name\":\"chat_read\",\"arguments\":{\"chat\":\"" + TWS_LINK + "\"}}}") { Some(t) => tac_parse_payload(t, "wrapped chat_read"); None => panic("wrapped chat_read not intercepted") }
+  debug_assert(prop(wrapped, "restarting") is Bool(true) && prop(wrapped, "sent") is Bool(false), "wrapped chat_read")
+  debug_assert(door("{\"name\":\"chat_post\",\"arguments\":{}}") is None && door("{\"name\":\"chat_archive\",\"arguments\":{}}") is None, "other tools unchanged")
+}

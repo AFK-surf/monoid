@@ -63,9 +63,9 @@ fn w18_part1_kept_sends(w : World, root : String) -> Result[Unit, String] {
     fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
       ins_b1.answer_from(w, "A", "w1", base_codec::json_stringify(req), bytes, keep_sends=Some(keep_cb), flushing=Some(contract_noop_flush))
     },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       ins_b1.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b1, f), keep_sends=Some(keep_cb), flushing=Some(contract_noop_flush))
-    },
+    }),
     kept_sends=Some(kept_cb),
   )
   // First attempt fails before handover.show because kept_sends is not recovered yet; gone stays held for settle_outs.
@@ -138,9 +138,9 @@ fn w18_part2_handed_return(w : World, root : String) -> Result[Unit, String] {
       }
       Ok(ans)
     },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       ins_b2.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b2, f), flushing=Some(contract_noop_flush))
-    },
+    }),
   )
   ins_b2.release_all_update_holds()
   r2?

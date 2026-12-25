@@ -271,80 +271,6 @@ pub fn install_job_ended_time(db : sql_db::Db) -> Result[Unit, sql_db::SqlError]
   })
 }
 
-/// Bounded 64-row backfill step for `job_ended_by_time` on larger stores (`job-ended-time`).
-pub fn backfill_job_ended_time_step(
-  db : sql_db::Db,
-  limit : Int = 64,
-) -> Result[(Bool, Int), sql_db::SqlError] {
-  let has_tbl = db.has_schema("table", "job_ended_time_meta")?
-  if !has_tbl {
-    return Ok((true, 0))
-  }
-  match db.first("SELECT complete FROM job_ended_time_meta WHERE id = 1", []) {
-    Ok(Some(r)) => if row_i64(r, "complete", 0L) == 1L { return Ok((true, 0)) }
-    Ok(None) => return Ok((true, 0))
-    Err(e) => return Err(e)
-  }
-  with_write_tx(db, "st_backfill_job_ended_time", fn(t : sql_db::Db) -> Result[(Bool, Int), sql_db::SqlError] {
-    let state = match t.first("SELECT version, complete, cursor, end_id FROM job_ended_time_meta WHERE id = 1", []) {
-      Ok(Some(r)) => r
-      Ok(None) => return Ok((true, 0))
-      Err(e) => return Err(e)
-    }
-    if row_i64(state, "complete", 0L) == 1L {
-      return Ok((true, 0))
-    }
-    let end_id = match row_i64_opt(state, "end_id") {
-      Some(v) => v
-      None => {
-        match t.run("UPDATE job_ended_time_meta SET complete = 1, cursor = NULL, end_id = NULL WHERE id = 1", []) {
-          Ok(_) => return Ok((true, 0))
-          Err(e) => return Err(e)
-        }
-      }
-    }
-    let cur_opt = row_i64_opt(state, "cursor")
-    let rows = match cur_opt {
-      None => t.all(
-        "SELECT rowid AS rid, id, ended_at FROM jobs WHERE rowid <= ?1 ORDER BY rowid LIMIT ?2",
-        [sql_db::int64_to_json(end_id), base_codec::json_int(limit)],
-      )?
-      Some(c) => t.all(
-        "SELECT rowid AS rid, id, ended_at FROM jobs WHERE rowid > ?1 AND rowid <= ?2 ORDER BY rowid LIMIT ?3",
-        [sql_db::int64_to_json(c), sql_db::int64_to_json(end_id), base_codec::json_int(limit)],
-      )?
-    }
-    for i in 0..<rows.length() {
-      let r = rows[i]
-      match (row_str_opt(r, "id"), row_i64_opt(r, "ended_at")) {
-        (Some(jid), Some(ea)) => {
-          let _ = t.run(
-            "INSERT INTO job_ended_time_by_id(id, ended_at) VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET ended_at = excluded.ended_at",
-            [base_codec::json_str(jid), sql_db::int64_to_json(ea)],
-          )?
-        }
-        _ => ()
-      }
-    }
-    let done = rows.length() < limit
-    let next_cur = if done {
-      None
-    } else if rows.length() > 0 {
-      Some(row_i64(rows[rows.length() - 1], "rid", 0L))
-    } else {
-      cur_opt
-    }
-    let next_end = if done { None } else { Some(end_id) }
-    match t.run(
-      "UPDATE job_ended_time_meta SET complete = ?1, cursor = ?2, end_id = ?3 WHERE id = 1",
-      [base_codec::json_int(if done { 1 } else { 0 }), opt_i64_to_json(next_cur), opt_i64_to_json(next_end)],
-    ) {
-      Ok(_) => Ok((done, rows.length()))
-      Err(e) => Err(e)
-    }
-  })
-}
-
 fn job_workload_ended_installed(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
   let has_meta = db.has_schema("table", "job_workload_meta")?
   if !has_meta {
@@ -714,14 +640,6 @@ pub fn lookup_job_status(
   }
 }
 
-/// Look up a persisted job's `started_at` timestamp for Node -> Pion remote task handover.
-pub fn lookup_job_started_at(db : sql_db::Db, id : String) -> Option[Int64] {
-  match get_job(db, id) {
-    Ok(Some(j)) => Some(j.started_at)
-    _ => None
-  }
-}
-
 fn persist_job_process(t : sql_db::Db, id : String, group : Int64, started : Int64) -> Result[Unit, sql_db::SqlError] {
   let _ = t.run(
     "INSERT OR REPLACE INTO processes(pgid,started_at,runtime,label) SELECT ?1,?2,'job','job: '||name FROM jobs WHERE id=?3",
@@ -1013,63 +931,6 @@ pub fn note_remote_run(
   })
 }
 
-/// Startup recovery: transition orphaned running jobs (without live `pgid` in `live_pgids`)
-/// to `'failed'` with `ended_at = now_ms`. Returns the ids of recovered jobs.
-pub fn recover_orphaned_jobs(
-  db : sql_db::Db,
-  live_pgids : Array[Int64],
-  now_ms : Int64,
-) -> Result[Array[String], sql_db::SqlError] {
-  db.tx(fn(t : sql_db::Db) -> Result[Array[String], sql_db::SqlError] {
-    let rows = t.all(
-      "SELECT id, pgid, queued FROM jobs INDEXED BY jobs_state WHERE state = 'running'",
-      [],
-    )?
-    let recovered : Array[String] = []
-    for i in 0..<rows.length() {
-      let r = rows[i]
-      let id = row_str(r, "id", "")
-      // Queued jobs waiting for a slot have pgid = NULL and queued != 0; queued = 0 or NULL without pgid is orphaned.
-      match row_i64_opt(r, "pgid") {
-        None => {
-          let is_queued = match row_i64_opt(r, "queued") {
-            Some(q) => q != 0.to_int64()
-            None => false
-          }
-          if !is_queued {
-            match t.run(
-              "UPDATE jobs SET state = 'failed', ended_at = ?1 WHERE id = ?2",
-              [sql_db::int64_to_json(now_ms), base_codec::json_str(id)],
-            ) {
-              Ok(_) => recovered.push(id)
-              Err(e) => return Err(e)
-            }
-          }
-        }
-        Some(pgid) => {
-          let mut alive = false
-          for j in 0..<live_pgids.length() {
-            if live_pgids[j] == pgid {
-              alive = true
-              break
-            }
-          }
-          if !alive {
-            match t.run(
-              "UPDATE jobs SET state = 'failed', pgid = NULL, ended_at = ?1 WHERE id = ?2",
-              [sql_db::int64_to_json(now_ms), base_codec::json_str(id)],
-            ) {
-              Ok(_) => recovered.push(id)
-              Err(e) => return Err(e)
-            }
-          }
-        }
-      }
-    }
-    Ok(recovered)
-  })
-}
-
 /// Remove a recorded process group from the `processes` table (`station/src/store/store.ts` `forgetProcess`).
 pub fn forget_process(db : sql_db::Db, pgid : Int) -> Result[Bool, sql_db::SqlError] {
   with_write_tx(db, "st_forget_process", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
@@ -1082,7 +943,6 @@ pub fn forget_process(db : sql_db::Db, pgid : Int) -> Result[Bool, sql_db::SqlEr
 
 // ── Bounded background TTL pruning of ended ordinary jobs (`station/src/store/job-ttl-prune.ts`) ──
 
-pub let JOBS_TTL_DAYS_DEFAULT : Int64 = 30L
 pub let JOBS_TTL_MS : Int64 = 30L * 86400000L
 pub let JOBS_PRUNE_BATCH : Int = 64
 pub let JOBS_TTL_ENV : String = "STILLFAIL_JOBS_TTL_DAYS"

@@ -123,15 +123,6 @@ pub fn install_usage_cache_in(t : sql_db::Db, now_ms : Int64) -> Result[Unit, sq
   Ok(())
 }
 
-/// `usage-cache.ts` `moveUsageCache`: the quarters of the sessions gone whose workspace was `from`, `to`'s.
-pub fn move_usage_cache(t : sql_db::Db, from : String, to : String) -> Result[Unit, sql_db::SqlError] {
-  if from == to || !has_usage_cache(t)? {
-    return Ok(())
-  }
-  let _ = t.run(USAGE_CACHE_MOVE_SCOPE, [base_codec::json_str(to), base_codec::json_str(from)])?
-  Ok(())
-}
-
 /// `usage-cache.ts` `cacheOfSession`: a session's quarters from `from_ms` on (a quarter's first ms), made of its main
 /// calls alone, the same whoever makes them and whatever order its calls were written in.
 pub fn usage_cache_of_session(db : sql_db::Db, session : String, from_ms : Int64) -> Result[Array[UsageCacheRow], sql_db::SqlError] {

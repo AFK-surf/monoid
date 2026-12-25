@@ -1,0 +1,49 @@
+import "host_connects"
+import "host_http"
+import "host_runtime"
+
+// The member terminals' two routes on a door of the test's own (the host serves them behind its member door): what
+// `viewer_of` reads of a request stands for who the member door found asking.
+fn mount_terminals(
+  routes : host_http::Routes,
+  h : host_connects::ConnectsHandle,
+  viewer_of : (host_http::Request) -> host_connects::TerminalViewer,
+  offered : () -> Bool = fn() -> Bool { true },
+  chat : String = "",
+  chat_dir : String = "",
+) -> Unit {
+  routes.get("/admin-api/terminals", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Respond(host_http::Reply::{ status: 200, body: h.list_terminals_json(viewer_of(req).workspace) })
+  }))
+  let refused = fn(status : Int, error : String) -> host_http::HijackDecision {
+    host_http::HijackDecision::Reject(host_http::Reply::{ status, body: "{\"error\":\"" + error + "\"}" })
+  }
+  routes.pattern("POST", "/admin/api/terminals/:id/view", host_http::Route::Hijack(fn(req : host_http::Request) -> host_http::HijackDecision {
+    let viewer = viewer_of(req)
+    let term_id = req.path.slice("/admin/api/terminals/".length(), req.path.length() - "/view".length())
+    let is_offered = offered()
+    if viewer.workspace == "" { return refused(403, "authenticated workspace is required") }
+    if term_id == "new" && !is_offered { return refused(404, "terminals are not offered on this station") }
+    if term_id == "new" && viewer.read_only { return refused(403, "a read-only member does not open a terminal") }
+    let h_conn = h.clone()
+    let of_chat = own_str(chat)
+    let its_dir = own_str(chat_dir)
+    host_http::HijackDecision::Accept(fn(workers : Scope, conn : host_http::HijackConn) -> Unit {
+      spawn(workers, fn() -> Unit {
+        conn.serve(fn(w : World, fd : Int, initial : Bytes, token : host_runtime::CancelToken) -> Unit {
+          let dir_of = fn(id : String) -> Option[String] { if of_chat != "" && id == of_chat { Some(its_dir) } else { None } }
+          let _ = (move h_conn).serve_terminal_view(
+            w, fd, term_id, viewer, "/bin/sh", token, 15000, offered=is_offered, initial_bytes=move initial, chat_dir=dir_of,
+          )
+        })
+      })
+    })
+  }))
+}
+
+// A copy of its own for another thread.
+fn own_str(s : String) -> String {
+  let sb = StringBuilder()
+  sb.write_string(s)
+  sb.to_string()
+}

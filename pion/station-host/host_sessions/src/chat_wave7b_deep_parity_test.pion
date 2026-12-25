@@ -711,7 +711,7 @@ test "parity(conversation-handover): MoveHandle::hand_with + move_chat_group_wit
     fn(_id : String) -> Result[Unit, String] { Ok(()) },
     fn(_c : base_codec::Json) -> Unit { () },
     fn(carried : base_codec::Json) -> Result[Unit, (String, Bool)] {
-      if field(carried, "session") == gpt { Err(("target refused job-b", true)) } else { Ok(()) }
+      if field(carried, "session") == gpt { Err(("target refused job-b", false)) } else { Ok(()) }
     },
     fn(_k : String) -> Result[Unit, String] { Ok(()) },
     fn(_k : String) -> Result[host_upkeep::ChatLend, String] { Ok(host_upkeep::ChatLend::{ names: [], fresh: [], added: [] }) },

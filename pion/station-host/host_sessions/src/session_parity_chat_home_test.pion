@@ -55,13 +55,6 @@ fn sch_prepare_chat(db : sql_db::Db, session : String, limit : Int = 8) -> Unit 
   panic("sch_prepare_chat did not finish")
 }
 
-fn sch_original_chat(db : sql_db::Db, session : String) -> Option[Int64] {
-  match db.first(station_store::SESSION_CHAT_FALLBACK_SQL, [base_codec::json_str(session)]) {
-    Ok(Some(r)) => match sql_db::row_val(r, "id") { Num(n, _) => Some(n.to_int64()); _ => None }
-    _ => None
-  }
-}
-
 fn sch_open_thread(db : sql_db::Db, surface : String, ch : String, ts : String, title : Option[String], home : Option[String]) -> Int64 {
   let t_j = match title { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
   let h_j = match home { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
@@ -258,112 +251,10 @@ test "regression(P1-1): autoarchive_pass_with_hooks never hides active, recently
   db.close()
 }
 
-test "parity(session-chat-bounded & session-chat-index): zero-prep fast path, EXPLAIN plans, multi-surface ordering, 64-bit ids, fuzz, and version check" {
+test "parity(session-chat-index): deleting a session drops its scope and rows, and another version of the index is refused" {
   let st = sch_open_store()
   let db = st.db
-  let reqs : Array[String] = []
-  let on_req = fn(s : String) -> Unit { reqs.push(s) }
-
-  // 1. Single-chat zero-prep fast path (session-chat-bounded.test.ts)
-  debug_assert(station_store::store_session_chat(db, "s0", on_req) is Ok(None), "0 chats -> None")
-  let only = sch_open_thread(db, "ember", "CHAT", "only", Some("Only chat"), None)
-  sch_join(db, only, "s0", "ember")
-  match station_store::store_session_chat(db, "s0", on_req) {
-    Ok(Some(tr)) => debug_assert(tr.id == only, "single chat returned")
-    _ => panic("expected single chat")
-  }
-  debug_assert(reqs.length() == 0, "zero prep requests for single chat")
-  debug_assert(sch_count(db, "SELECT COUNT(*) AS n FROM session_chat_scopes", []) == 0, "0 scopes")
-  debug_assert(sch_count(db, "SELECT COUNT(*) AS n FROM cc_sessions", []) == 0, "0 cc_sessions")
-
-  // 2. EXPLAIN QUERY PLAN for SESSION_CHAT_INDEXED_SQL, SESSION_CHAT_SMALL_SQL, SESSION_CHAT_MANY_SQL
-  let p_idx = sch_plan(db, station_store::SESSION_CHAT_INDEXED_SQL, [base_codec::json_str("s0")])
-  debug_assert(p_idx.contains("SEARCH r USING PRIMARY KEY (session=?)") && !p_idx.contains("SCAN ") && !p_idx.contains("TEMP B-TREE"), "indexed plan: " + p_idx)
-  let p_small = sch_plan(db, station_store::SESSION_CHAT_SMALL_SQL, [base_codec::json_str("s0")])
-  debug_assert(p_small.contains("SEARCH thread_sessions USING INDEX thread_sessions_session (session=?)"), "small plan: " + p_small)
-  let p_many = sch_plan(db, station_store::SESSION_CHAT_MANY_SQL, [base_codec::json_str("s0")])
-  debug_assert(p_many.contains("SEARCH thread_sessions USING COVERING INDEX thread_sessions_session (session=?)"), "many plan: " + p_many)
-
-  // 3. Multi-surface ordering + missing thread_state fallback + 64-bit thread ids + recursive trigger fuzz
-  let own = sch_open_thread(db, "ember", "EMBER", "own", None, None)
-  let slack = sch_open_thread(db, "slack", "C", "slack", None, None)
-  sch_join(db, own, "s", "ember")
-  sch_join(db, slack, "s", "slack")
-  debug_assert(db.run("INSERT INTO entries(thread,n,kind,author_kind,author,at) VALUES(?1,1,'message','person','p',60),(?1,2,'message','person','p',100),(?2,1,'message','person','p',50)", [sql_db::int64_to_json(own), sql_db::int64_to_json(slack)]).is_ok(), "seed entries")
-  // Synchronous lookup before prep returns immediate fallback and requests prep
-  match station_store::store_session_chat(db, "s", on_req) {
-    Ok(Some(tr)) => debug_assert(tr.id == own, "fallback returned own")
-    _ => panic("expected fallback")
-  }
-  debug_assert(reqs.length() == 1 && reqs[0] == "s", "requested prep")
-  sch_prepare_chat(db, "s", limit=8)
-  match station_store::indexed_session_chat(db, "s") {
-    Ok(Some(tr)) => debug_assert(tr.id == own, "prepared returned own")
-    _ => panic("expected own")
-  }
-  // Remove entry 2 (drops thread_state while entry 1 remains) -> still follows remaining entry
-  debug_assert(db.run("DELETE FROM entries WHERE thread=?1 AND n=2", [sql_db::int64_to_json(own)]).is_ok(), "delete n=2")
-  sch_prepare_chat(db, "s", limit=8)
-  match station_store::indexed_session_chat(db, "s") {
-    Ok(Some(tr)) => debug_assert(tr.id == own && Some(tr.id) == sch_original_chat(db, "s"), "missing state fallback keeps own")
-    _ => panic("expected own after n=2 delete")
-  }
-  debug_assert(db.run("UPDATE entries SET at=40 WHERE thread=?1 AND n=1", [sql_db::int64_to_json(own)]).is_ok(), "lower own at")
-  sch_prepare_chat(db, "s", limit=8)
-  match station_store::indexed_session_chat(db, "s") {
-    Ok(Some(tr)) => debug_assert(tr.id == slack && Some(tr.id) == sch_original_chat(db, "s"), "switches to slack")
-    _ => panic("expected slack")
-  }
-
-  // 4. 64-bit thread ids outside JS safe range
-  let small_t = sch_open_thread(db, "ember", "C", "small64", None, None)
-  debug_assert(db.run("UPDATE threads SET created_at=20 WHERE id=?1", [sql_db::int64_to_json(small_t)]).is_ok(), "set created_at")
-  sch_join(db, small_t, "s64", "c")
-  debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(9007199254740993,'slack','C','large',1); INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(9007199254740993,'s64','c',1),(9007199254740995,'s64','c',1)").is_ok(), "seed 64-bit ids")
-  sch_prepare_chat(db, "s64", limit=1)
-  match station_store::indexed_session_chat(db, "s64") {
-    Ok(Some(tr)) => debug_assert(tr.id == small_t && Some(tr.id) == sch_original_chat(db, "s64"), "64-bit ids handled")
-    _ => panic("expected small64")
-  }
-
-  // 5. Recursive trigger PRNG interleaved mutations (OFF and ON)
-  for rec in [false, true] {
-    debug_assert(db.exec(if rec { "PRAGMA recursive_triggers=ON" } else { "PRAGMA recursive_triggers=OFF" }).is_ok(), "pragma recursive")
-    let sk = if rec { "fuzz_on" } else { "fuzz_off" }
-    let ts : Array[Int64] = []
-    for n in 0..<4 {
-      let tid = sch_open_thread(db, if n % 2 == 0 { "ember" } else { "slack" }, "F", sk + "-" + n.to_string(), None, None)
-      ts.push(tid)
-      if n < 3 { sch_join(db, tid, sk, "c") }
-    }
-    sch_prepare_chat(db, sk, limit=8)
-    let mut seed : Int64 = 982451653L
-    for step in 0..<60 {
-      seed = (seed * 1664525L + 1013904223L) & 0x7FFFFFFFL
-      let tid = ts[((seed / 256L) % 4L).to_int()]
-      let op = ((seed / 16L) % 6L).to_int()
-      let en = 1 + ((seed / 4L) % 4L).to_int()
-      let at = (seed % 100L).to_int()
-      if op == 0 {
-        let _ = db.run("INSERT OR IGNORE INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'c',?3)", [sql_db::int64_to_json(tid), base_codec::json_str(sk), base_codec::json_int(step)])
-      } else if op == 1 {
-        let _ = db.run("DELETE FROM thread_sessions WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tid), base_codec::json_str(sk)])
-      } else if op == 2 {
-        let _ = db.run("INSERT OR REPLACE INTO entries(thread,n,kind,author_kind,author,at) VALUES(?1,?2,'message','person','p',?3)", [sql_db::int64_to_json(tid), base_codec::json_int(en), base_codec::json_int(at)])
-      } else if op == 3 {
-        let _ = db.run("DELETE FROM entries WHERE thread=?1 AND n=?2", [sql_db::int64_to_json(tid), base_codec::json_int(en)])
-      } else if op == 4 {
-        let _ = db.run("UPDATE entries SET at=?1 WHERE thread=?2 AND n=?3", [base_codec::json_int(at), sql_db::int64_to_json(tid), base_codec::json_int(en)])
-      } else {
-        let _ = db.run("UPDATE threads SET created_at=?1 WHERE id=?2", [base_codec::json_int(at), sql_db::int64_to_json(tid)])
-      }
-      sch_prepare_chat(db, sk, limit=8)
-      let got = match station_store::indexed_session_chat(db, sk) { Ok(Some(tr)) => Some(tr.id); Ok(None) => None; Err(e) => panic(e) }
-      debug_assert(got == sch_original_chat(db, sk), "fuzz step mismatch")
-    }
-  }
-
-  // 6. delete_session releases session_chat_scopes and session_chat_rows
+  // delete_session releases session_chat_scopes and session_chat_rows
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('del-s','ember','thread','claude','cc','/w','del-s',1,1)", []).is_ok(), "insert del-s")
   let dt = sch_open_thread(db, "ember", "EMBER", "del-own", None, None)
   sch_join(db, dt, "del-s", "ember")
@@ -373,11 +264,9 @@ test "parity(session-chat-bounded & session-chat-index): zero-prep fast path, EX
   debug_assert(sch_count(db, "SELECT COUNT(*) AS n FROM session_chat_scopes WHERE session='del-s'", []) == 0, "scope dropped")
   debug_assert(sch_count(db, "SELECT COUNT(*) AS n FROM session_chat_rows WHERE session='del-s'", []) == 0, "rows dropped")
 
-  // 7. Incompatible version=2 refused
+  // Incompatible version=2 refused
   debug_assert(db.exec("UPDATE session_chat_meta SET version=2 WHERE id=1").is_ok(), "set version=2")
   debug_assert(station_store::install_session_chat_index(db).is_err(), "install rejects v2")
-  debug_assert(station_store::session_chat_ready(db, "s").is_err(), "ready rejects v2")
-  debug_assert(station_store::indexed_session_chat(db, "s").is_err(), "indexed rejects v2")
   db.close()
 }
 

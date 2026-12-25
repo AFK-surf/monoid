@@ -548,31 +548,3 @@ fn otlp_logs_resource(
   match role { Some(v) => resource.push(otlp_log_attribute("stillfail.role", base_codec::json_str(v))); None => () }
   base_codec::json_obj([("attributes", base_codec::json_arr(resource))])
 }
-
-pub fn build_otlp_logs_body(
-  lines : Array[LogLine],
-  station : String,
-  dropped : Int,
-  home : String,
-  now_ms : Int64,
-  version : String,
-  os : Option[String],
-  arch : Option[String],
-  runtime : Option[String],
-  role : Option[String],
-) -> String {
-  let records : Array[base_codec::Json] = []
-  for l in lines { records.push(log_record(l, home)) }
-  match dropped_record(dropped, now_ms, home) { Some(r) => records.push(r); None => () }
-  let payload = base_codec::json_obj([
-    ("resourceLogs", base_codec::json_arr([
-      base_codec::json_obj([
-        ("resource", otlp_logs_resource(station, version, os, arch, runtime, role)),
-        ("scopeLogs", base_codec::json_arr([
-          base_codec::json_obj([("scope", otlp_logs_scope()), ("logRecords", base_codec::json_arr(records))]),
-        ])),
-      ]),
-    ])),
-  ])
-  base_codec::json_stringify(payload)
-}

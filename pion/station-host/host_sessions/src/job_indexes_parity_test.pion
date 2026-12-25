@@ -283,8 +283,9 @@ test "job-ended-time-bounded parity: small immediate populate, large 64-row back
   debug_assert(base_codec::json_stringify(sql_db::row_val(m1, "cursor")) == "null", "big starts cursor=null")
   debug_assert(jp_i64(m1, "end_id") == max_rid, "big end_id == MAX(rowid)")
   debug_assert(jp_all(big, "SELECT id FROM job_ended_by_time", []).length() == 0, "0 rows copied at open")
-  let (d1, v1) = match station_store::backfill_job_ended_time_step(big, 64) { Ok(p) => p; Err(e) => panic(e.message) }
-  debug_assert(!d1 && v1 == 64, "first step visits 64")
+  debug_assert(builders_legacy::job_ended_time_step(big) is Ok(false), "the first step is not the last")
+  let seen = jp_all(big, "SELECT id FROM job_ended_by_time", []).length()
+  debug_assert(seen > 0 && seen < 100, "the first step takes some of the 100 ended, got " + seen.to_string())
   // Concurrent writes during backfill
   jp_add_job(big, "new1", "s1", "exited", None, 1000L, Some(9000L))
   let _ = jp_run(big, "UPDATE jobs SET state='exited', ended_at=7000 WHERE id='j1'", [])
@@ -293,8 +294,7 @@ test "job-ended-time-bounded parity: small immediate populate, large 64-row back
   let mut done = false
   let mut steps = 0
   while !done && steps < 20 {
-    let (d, _) = match station_store::backfill_job_ended_time_step(big, 64) { Ok(p) => p; Err(e) => panic(e.message) }
-    done = d
+    done = match builders_legacy::job_ended_time_step(big) { Ok(d) => d; Err(_) => panic("job_ended_time_step") }
     steps = steps + 1
   }
   debug_assert(done, "backfill completed")

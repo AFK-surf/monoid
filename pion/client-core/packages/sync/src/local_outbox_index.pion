@@ -165,7 +165,7 @@ fn LocalOutbox::new_slot[T](self : LocalOutbox, value : T) -> OutboxSlot[T] {
 
 fn LocalOutbox::count_key(self : LocalOutbox, key : String, delta : Int) -> Unit {
   let count = self.message_keys.get(key).unwrap_or(0) + delta
-  if count == 0 { self.message_keys.remove(key) } else { self.message_keys.set(key, count) }
+  if count == 0 { self.message_keys.remove(key); self.late_release(key) } else { self.message_keys.set(key, count) }
 }
 
 fn LocalOutbox::count_queue(self : LocalOutbox, queue : Array[base_codec::Json], delta : Int) -> Unit {

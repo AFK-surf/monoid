@@ -94,36 +94,33 @@ test "ov_needed_words: names the tier when known and falls back to generic wordi
 ///|
 /// A made-up pool for `额度与恢复`: the past 48 hours falling from `from` to `now`, then the foreseen week as `ahead`
 /// says it hour by hour (168 values), going without in the hours `starve` marks.
-fn ov_test_traj_pool(from : Double, now : Double, ahead : Array[Double], starve : Array[Bool], over_pace : Bool) -> ModelPool {
-  let traj : Array[Double] = []
+fn ov_test_traj_pool(from : Double, now : Double, ahead : Array[Double], starve : Array[Bool], over_pace : Bool) -> core_bus::TypedOverviewPool {
+  let traj : Array[Int] = []
   for i in 0..=48 {
-    traj.push(from + (now - from) * i.to_double() / 48.0)
+    traj.push(dmath::round_half_up(from + (now - from) * i.to_double() / 48.0).to_int())
   }
   for v in ahead {
-    traj.push(v)
+    traj.push(dmath::round_half_up(v).to_int())
   }
-  ModelPool::{
-    title: "Pool",
-    ready: 3,
-    total: 8,
-    now_pct: now.to_int(),
-    exhaust_hours: if over_pace { Some(0) } else { Option::None },
-    short_full_hours: Option::None,
-    short_back_hours: Option::None,
-    net_now: 0.0,
-    over_pace: over_pace,
-    traj: traj,
-    will_starve: starve,
-    hourly_net: [],
-    needed_accounts: 0,
-    needed_plan: "",
-    speed: [],
+  // (the hours it goes without, each a pair of its own)
+  let spans : Array[Int] = []
+  for h, dry in starve {
+    if dry {
+      spans.push(h)
+      spans.push(h + 1)
+    }
+  }
+  core_bus::TypedOverviewPool::{
+    title: "Pool", ready: 3, total: 8, now_pct: now.to_int(), exhaust_hours: if over_pace { Some(0) } else { Option::None },
+    short_full_hours: Option::None, short_back_hours: Option::None, net_per_hour: 0.0, over_pace: over_pace, traj: core_bus::Rows::of(traj),
+    starve_spans: core_bus::Rows::of(spans), hourly_net: core_bus::Rows::of([]), needed_accounts: Option::None,
+    needed_plan: Option::None, speed: Option::None,
   }
 }
 
 ///|
 /// Its foreseen week dry until a refill 120 hours on (to 60%), then falling 0.3%/h, going without until then.
-fn ov_test_dry_then_refill(over_pace : Bool) -> ModelPool {
+fn ov_test_dry_then_refill(over_pace : Bool) -> core_bus::TypedOverviewPool {
   let ahead : Array[Double] = []
   let starve = Array::make(168, false)
   for h in 0..<168 {

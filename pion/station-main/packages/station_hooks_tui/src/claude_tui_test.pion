@@ -1,5 +1,5 @@
 // Unit tests for `claude_tui.pion` covering CLI dispatch, SHA-256 & literal parity vectors,
-// arg rewriting, deterministic `TuiBridgeMachine` transitions, and `run_claude_tui` I/O ports.
+// arg rewriting, deterministic `TuiBridgeMachine` transitions, and `run_claude_tui_with_script` I/O ports.
 
 import "base_codec"
 
@@ -446,7 +446,7 @@ fn mock_tui_io(
   }
 }
 
-test "run_claude_tui executes hook, mcp, and run modes end-to-end via injectable ports" {
+test "run_claude_tui_with_script executes hook, mcp, and run modes end-to-end via injectable ports" {
   // 1. MCP mode: tools/list without nextCursor notifies ToolsListed; HTTP 500 returns -32603.
   let env_m : Map[String, String] = Map::new()
   env_m.set("STILLFAIL_MCP_TOKEN", "tok-1")
@@ -477,7 +477,7 @@ test "run_claude_tui executes hook, mcp, and run modes end-to-end via injectable
     started_m,
     aborted_m,
   )
-  let rc_mcp = run_claude_tui(io_mcp, ["bin", "claude-tui.mjs", "mcp", "http://127.0.0.1:8080/mcp"])
+  let rc_mcp = run_claude_tui_with_script(io_mcp, ["bin", "claude-tui.mjs", "mcp", "http://127.0.0.1:8080/mcp"], None)
   assert(rc_mcp == 0, "mcp exits 0")
   assert(stdout_m.length() == 3, "three replies written")
   assert(str_contains(stdout_m[0], "\"nextCursor\":\"p2\""), "paged tools/list forwarded")
@@ -504,7 +504,7 @@ test "run_claude_tui executes hook, mcp, and run modes end-to-end via injectable
     [],
     [],
   )
-  assert(run_claude_tui(io_hook, ["bin", "claude-tui.mjs", "hook"]) == 0, "hook exits 0")
+  assert(run_claude_tui_with_script(io_hook, ["bin", "claude-tui.mjs", "hook"], None) == 0, "hook exits 0")
   assert(notified_h.length() == 1, "hook notified bridge")
 
   // 3. Run mode end-to-end turn + clean exit.
@@ -530,7 +530,7 @@ test "run_claude_tui executes hook, mcp, and run modes end-to-end via injectable
     [],
     [],
   )
-  let rc_run = run_claude_tui(
+  let rc_run = run_claude_tui_with_script(
     io_run,
     [
       "bin",
@@ -543,6 +543,7 @@ test "run_claude_tui executes hook, mcp, and run modes end-to-end via injectable
       "--mcp-config",
       "{\"mcpServers\":{\"stillfail\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:4242/mcp\"}}}",
     ],
+    None,
   )
   assert(rc_run == 0, "run mode exits 0")
   assert(stdout_r.length() == 2, "init + result frames")
@@ -571,7 +572,7 @@ test "mcp mode supports overlapping concurrent calls, mid-flight cancellation, n
     McpEvent::StdinEof,
   ]
   let io_c = mock_tui_io(env_c, "", evs_c, [], stdout_c, stderr_c, [], started_c, aborted_c)
-  assert(run_claude_tui(io_c, ["bin", "claude-tui.mjs", "mcp", "http://127.0.0.1:8080/mcp"]) == 0, "concurrent mcp exits 0")
+  assert(run_claude_tui_with_script(io_c, ["bin", "claude-tui.mjs", "mcp", "http://127.0.0.1:8080/mcp"], None) == 0, "concurrent mcp exits 0")
   assert(started_c.length() == 4, "all 4 HTTP requests started concurrently")
   assert(aborted_c.length() == 1 && aborted_c[0] == "1", "req 1 aborted immediately on notifications/cancelled")
   assert(stdout_c.length() == 2, "only ping and req 2 wrote replies; aborted req 1 suppressed error frame")
@@ -590,7 +591,7 @@ test "mcp mode supports overlapping concurrent calls, mid-flight cancellation, n
     McpEvent::HttpDone("12", McpHttpResult::Aborted),
   ]
   let io_eof = mock_tui_io(env_c, "", evs_eof, [], stdout_eof, [], [], started_eof, aborted_eof)
-  assert(run_claude_tui(io_eof, ["bin", "claude-tui.mjs", "mcp", "http://127.0.0.1:8080/mcp"]) == 0, "eof mcp exits 0")
+  assert(run_claude_tui_with_script(io_eof, ["bin", "claude-tui.mjs", "mcp", "http://127.0.0.1:8080/mcp"], None) == 0, "eof mcp exits 0")
   assert(aborted_eof.length() == 2 && aborted_eof[0] == "11" && aborted_eof[1] == "12", "EOF aborts all in-flight requests")
   assert(stdout_eof.length() == 0, "aborted-on-EOF requests emit no frames")
 }
@@ -691,7 +692,7 @@ test "run mode fails closed when random_uuid returns empty key without listening
     clear_deadline: fn() -> Unit {},
     next_run_event: fn() -> Option[TuiRunEvent] { None },
   }
-  let rc = run_claude_tui(
+  let rc = run_claude_tui_with_script(
     io,
     [
       "bin",
@@ -704,6 +705,7 @@ test "run mode fails closed when random_uuid returns empty key without listening
       "--mcp-config",
       "{\"mcpServers\":{\"stillfail\":{\"url\":\"http://127.0.0.1:9999/mcp\"}}}",
     ],
+    None,
   )
   assert(rc == 1, "empty CSPRNG key must exit 1")
   assert(!listened, "must not bind listener when CSPRNG fails")
@@ -718,7 +720,7 @@ test "mcp mode exits 1 on invalid JSON and keeps no-id notifications alive acros
   // 1. Invalid JSON line writes stderr and exits 1 (matching claude-tui.mjs:71).
   let stderr_bad : Array[String] = []
   let io_bad = mock_tui_io(env, "", [McpEvent::StdinLine("{broken json")], [], [], stderr_bad, [], [], [])
-  assert(run_claude_tui(io_bad, ["bin", "claude-tui.mjs", "mcp", "http://127.0.0.1:8080/mcp"]) == 1, "invalid JSON exits 1")
+  assert(run_claude_tui_with_script(io_bad, ["bin", "claude-tui.mjs", "mcp", "http://127.0.0.1:8080/mcp"], None) == 1, "invalid JSON exits 1")
   assert(stderr_bad.length() == 1, "invalid JSON writes stderr")
 
   // 2. StdinEof aborts in-flight requests with id, but keeps no-id notifications running until HttpDone.
@@ -731,7 +733,7 @@ test "mcp mode exits 1 on invalid JSON and keeps no-id notifications alive acros
     McpEvent::HttpDone("__notif_1", McpHttpResult::Response(202, "")),
   ]
   let io_notif = mock_tui_io(env, "", evs, [], [], [], [], [], aborted)
-  assert(run_claude_tui(io_notif, ["bin", "claude-tui.mjs", "mcp", "http://127.0.0.1:8080/mcp"]) == 0, "notif + eof exits 0")
+  assert(run_claude_tui_with_script(io_notif, ["bin", "claude-tui.mjs", "mcp", "http://127.0.0.1:8080/mcp"], None) == 0, "notif + eof exits 0")
   assert(aborted.length() == 1 && aborted[0] == "7", "only id-bearing request aborted on EOF; notification kept alive")
 }
 

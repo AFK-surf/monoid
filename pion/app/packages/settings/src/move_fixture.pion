@@ -72,7 +72,7 @@ pub fn fixture_move_size(size : String) -> Unit {
 }
 
 ///|
-/// A test's switch: why Cedar takes no chat light, "" where it does.
+/// A test's switch: why Cedar takes no chat light, nor Maple a chat gone on with from its backup, "" where they do.
 pub fn fixture_move_light(why : String) -> Unit {
   fx_move.light = why
   fx_changed()
@@ -253,7 +253,7 @@ fn fx_move_view(params : collections::OrderedMap[String, codec::Json]) -> codec:
   let cannot = if fx_move.stage == "empty" { 0 } else if mid || ended { 2 } else { 1 }
   let target = fn(id : String, name : String, free : String, why : String) {
     let why = if id == "st2" && why == "" && text(p, "item") != "" { fx_move.never } else { why }
-    obj([("station", str(id)), ("name", str(name)), ("free", str(free)), ("why", str(why)), ("light", str(if id == "st3" && text(p, "item") != "" { fx_move.light } else { "" }))])
+    obj([("station", str(id)), ("name", str(name)), ("free", str(free)), ("why", str(why)), ("light", str(if (id == "st3" || (id == "st2" && flag(p, "handoff"))) && text(p, "item") != "" { fx_move.light } else { "" }))])
   }
   let targets = if fx_move.targets {
     [

@@ -298,7 +298,11 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
             None
           }
           match blocked {
-            Some(why) => self.local_outbox.send_failed(station, None, Some(session), idem, why)
+            Some(why) => {
+              // (a chat that could not be made waits for the person; every other goes as its station is reached)
+              if !failed { self.local_outbox.late_failed(station, None, Some(session), idem, why, Some(self.rt.now())) }
+              self.local_outbox.send_failed(station, None, Some(session), idem, why)
+            }
             None => ()
           }
           return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("id", base_codec::json_str(qid))]), None))

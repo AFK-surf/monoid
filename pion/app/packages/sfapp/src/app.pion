@@ -1257,6 +1257,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       settings::feature_from(p, "cmdQuote"),
       settings::feature_from(p, "commaLook"),
       settings::feature_from(p, "plugins"),
+      settings::feature_from(p, "monoidLink"),
       (settings::feature_from(p, "agentClickModel"), cm, p is Some(_) && !settings::flag(p, "newcomer")),
     )
   }, fn(_) {
@@ -1278,6 +1279,20 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   })
   // (the plugins' switch turned off: their pages left in each window's own stack)
   root.reacts(fn() { sfbase::plugins_feature.get() }, fn(on) { if !on { sfbase::plugin_pages_left() } })
+  // (the built-in monoid.link switch turned off: its page left in each window's own stack)
+  root.reacts(fn() { sfbase::monoid_link_feature.get() }, fn(on) { if !on { sfbase::monoid_link_pages_left() } })
+  // (forward Monoid account switches or sign-out ONLY while monoid.link is enabled)
+  host_reacts(root, wid, fn() {
+    if sfbase::monoid_link_available() {
+      sfbase::monoid_link_account_snapshot(src)
+    } else {
+      ("", "", "")
+    }
+  }, fn(snap) {
+    if sfbase::monoid_link_available() {
+      sfbase::monoid_link_account_changed(snap.0, snap.1, snap.2)
+    }
+  })
   // (the window's keys as the core's prefs keep them on this device, changed as they are: settings' keymap.mbt;
   // capture this window's id at tree build time so recording in another window never blanks this window's keymap)
   let tree_wid = ui::current_window_id()
@@ -2167,6 +2182,14 @@ pub fn go_place(at : Double, place : String, sets : Array[Array[String]], cur : 
 /// there (`kept`: sfbase's nav_root_kept), or let go and made anew (not `kept`: what a test compares a page kept with,
 /// bar_places_kept_test.mbt).
 pub fn go_place_by(at : Double, place : String, sets : Array[Array[String]], cur : Int, kept : Bool) -> Unit {
+  // (the built-in plugin's page takes the whole window, the bar gone with it: opened over the place shown, as a page is,
+  // so that the way back is under it and the swipe from the edge draws it off; at the root nothing would follow)
+  if place == "monoid-link" {
+    if sfbase::app.nav.top() != .Place(place) {
+      sfbase::open_page(.Place(place))
+    }
+    return
+  }
   let from = match place_of(sfbase::app.nav.top()) {
     Some(p) => p
     Option::None => ""

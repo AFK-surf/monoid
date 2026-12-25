@@ -130,7 +130,12 @@ fn admit_member_write(db : sql_db::Db, owner : TurnOwner, raw : host_mesh::Membe
   if ask.method == "GET" || ask.method == "HEAD" { return Some(ask) }
   let targets = match write_targets(db,owner,ask,path) {
     Ok(ks) => ks
-    Err(e) => { ask.answer(503,"application/json",said_body(e.message),no_cache=true); return None }
+    Err(e) => {
+      let sends = owner.failover.spans.sends
+      sends.refused(ask, sends.taken_at, 503, "admit", send_store_error(e))
+      ask.answer(503,"application/json",said_body(e.message),no_cache=true)
+      return None
+    }
   }
   if targets.length() == 0 { return Some(ask) }
   let keys : Array[String] = []

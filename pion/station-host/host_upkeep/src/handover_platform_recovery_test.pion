@@ -267,9 +267,9 @@ test "settle_outs replays routes when show(done=true) succeeded on peer but rout
       }
       ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req2), bytes, flushing=Some(hpt_noop_flush))
     },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), None, spool=hpt_spooled(dst, f), flushing=Some(hpt_noop_flush))
-    },
+    }),
     routes=Some(fn(_o : HandOut, _db : sql_db::Db) -> Result[Unit, String] {
       route_calls += 1
       Err("hub route timeout")

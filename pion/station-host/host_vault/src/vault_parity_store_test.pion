@@ -238,7 +238,7 @@ test "parity(vault-delete-atomic): failed deletion rolls back vault, items, and 
   ])
   debug_assert(store.put_vault(v_raw).is_ok(), "put vault")
   debug_assert(store.put_item_if(item_raw, form::json_stringify(v_raw), None) is station_vault::VaultWriteResult::Saved, "put item")
-  debug_assert(store.backfill_vault_members("w") == Ok(true), "backfill members")
+  debug_assert(mi_backfill(db, "w") == Ok(true), "backfill members")
   debug_assert(db.exec("CREATE TRIGGER reject_item_deletion BEFORE DELETE ON vault_items BEGIN SELECT RAISE(ABORT, 'cannot delete'); END").is_ok(), "trigger")
   match store.put_vault(del_raw) {
     Err(msg) => debug_assert(msg.contains("cannot delete"), msg)

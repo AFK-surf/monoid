@@ -48,7 +48,7 @@ test "telegram state file is Node's bytes: compact, ordered, no newline" (w : Wo
   debug_assert(tg_test_read(data) == "{\"v\":1,\"bots\":{\"ws|123456|mybot\":{\"offset\":731000042}},\"pairings\":[]}", "after removal: " + tg_test_read(data))
 }
 
-test "telegram state keeps what it does not own and prunes what left" (w : World) {
+test "telegram state keeps what it does not own and forgets a connect that left" (w : World) {
   station_sys::set_world(w)
   let data = make_temp_dir("tg_state_keep")
   let seed = "{\"v\":1,\"bots\":{\"|9|gone\":{\"offset\":5,\"extra\":true},\"ws|1|kept\":{\"offset\":7}},\"pairings\":[{\"connect\":\"gone\",\"workspace\":null,\"code\":\"X\",\"by\":\"b\",\"byName\":\"B\",\"expiresAt\":1,\"more\":1}]}"
@@ -57,8 +57,8 @@ test "telegram state keeps what it does not own and prunes what left" (w : World
   debug_assert(tg_test_read(data) == seed, "untouched: " + tg_test_read(data))
   debug_assert(telegram_state_set_offset(data, "ws|1|kept", 8L), "offset moved")
   debug_assert(tg_test_read(data).contains("\"|9|gone\":{\"offset\":5,\"extra\":true}"), "another bot's entry as it was: " + tg_test_read(data))
-  debug_assert(telegram_prune(data, ["ws|1|kept"], ["kept"]), "pruned")
-  debug_assert(tg_test_read(data) == "{\"v\":1,\"bots\":{\"ws|1|kept\":{\"offset\":8}},\"pairings\":[]}", "pruned bytes: " + tg_test_read(data))
+  debug_assert(telegram_forget(data, "|9|gone", "gone"), "forgotten")
+  debug_assert(tg_test_read(data) == "{\"v\":1,\"bots\":{\"ws|1|kept\":{\"offset\":8}},\"pairings\":[]}", "what is left: " + tg_test_read(data))
   // a state that is not Node's version is read as none, never written over by a read
   let odd = make_temp_dir("tg_state_odd")
   debug_assert(station_sys::write_file_atomic(telegram_state_path(odd), "{\"v\":2}".to_bytes(), mode=384), "odd seeded")
@@ -73,12 +73,6 @@ test "telegram state: a write leaves no code past its time in the file" (w : Wor
   debug_assert(telegram_state_set_offset(data, "k", 1L), "an offset written")
   let got = tg_test_read(data)
   debug_assert(!got.contains("DEAD2345") && got.contains("LIVE2345"), "the dead code went, the live stayed: " + got)
-  // a prune that changes nothing else still drops one that has run out
-  let again = make_temp_dir("tg_state_dead2")
-  let only_dead = "{\"v\":1,\"bots\":{\"k\":{\"offset\":1}},\"pairings\":[{\"connect\":\"mybot\",\"workspace\":null,\"code\":\"DEAD2345\",\"by\":\"a\",\"byName\":\"A\",\"expiresAt\":1000}]}"
-  debug_assert(station_sys::write_file_atomic(telegram_state_path(again), only_dead.to_bytes(), mode=384), "seeded")
-  debug_assert(telegram_prune(again, ["k"], ["mybot"]), "pruned")
-  debug_assert(tg_test_read(again) == "{\"v\":1,\"bots\":{\"k\":{\"offset\":1}},\"pairings\":[]}", "prune drops it: " + tg_test_read(again))
 }
 
 test "telegram state: a file that could not be read is written again once it is mended" (w : World) {
@@ -99,7 +93,6 @@ test "telegram state: a file that is there but cannot be read is never written o
   debug_assert(!telegram_add_pairing(data, p, 1L), "a pairing is not kept over an unreadable file")
   debug_assert(!telegram_state_set_offset(data, "ws|1|k", 5L), "an offset is not kept over one either")
   debug_assert(!telegram_remove_pairings(data, "mybot", None, None), "nothing is removed from it")
-  debug_assert(!telegram_prune(data, [], []), "nor pruned")
   debug_assert(!telegram_forget(data, "ws|1|k", "mybot"), "nor forgotten")
   debug_assert(tg_test_read(data) == "{bad", "the bytes are as they were: " + tg_test_read(data))
   debug_assert(telegram_pairings(data, 1L).length() == 0 && telegram_state_offset(data, "ws|1|k") is None, "readers see no data")
@@ -203,7 +196,6 @@ test "telegram uploads say sizes as Telegram people read them" {
   debug_assert(tg_size_text(52428801L) == "50.0 MB", "50 MB: " + tg_size_text(52428801L))
   debug_assert(tg_size_text(73400320L) == "70.0 MB", "70 MB: " + tg_size_text(73400320L))
   debug_assert(telegram_mention("77", "A [b]") == "[A \\[b\\]](tg://user?id=77)", "mention escapes brackets")
-  debug_assert(telegram_session_link("https://x/y", "chat") == "[chat](https://x/y)", "session link")
 }
 
 test "telegram names book is Node's bytes: compact, at first, a rename and a group title kept once" (w : World) {
@@ -458,7 +450,7 @@ test "telegram send: a text card's last message is the one it is ended on, as a 
   debug_assert(!tg_card_is_asked(false, "") && !tg_card_is_asked(false, "login"), "no card, a login: the first message, as before")
 }
 
-test "telegram state keeps how a card's message was sent after the pairings, left out when none, bounded, pruned with its connect, and as Node writes it" (w : World) {
+test "telegram state keeps how a card's message was sent after the pairings, left out when none, bounded, gone with its connect, and as Node writes it" (w : World) {
   station_sys::set_world(w)
   let data = make_temp_dir("tg_tails")
   debug_assert(telegram_tail_how(data, "mybot", "987654321:710") == "", "none kept yet")
@@ -476,8 +468,8 @@ test "telegram state keeps how a card's message was sent after the pairings, lef
   debug_assert(telegram_tail_how(data, "mybot", "1:0") == "" && telegram_tail_how(data, "other", "1:3") == "" && telegram_tail_how(data, "other", "1:5") == "plain", "the oldest went")
   let kept = match base_codec::json_parse(tg_test_read(data)) { Ok(j) => j; Err(e) => panic(e) }
   debug_assert(match base_codec::json_get(kept, "tails") { Some(base_codec::Json::Arr(xs)) => xs.length() == 200; _ => false }, "200 kept")
-  // a connect that left takes its tails with it, by prune and by forget
-  debug_assert(telegram_prune(data, ["ws|123456|mybot"], ["mybot"]), "pruned")
+  // a connect that left takes its tails with it
+  debug_assert(telegram_forget(data, "ws|1|other", "other"), "the other forgotten")
   debug_assert(telegram_tail_how(data, "other", "1:7") == "" && telegram_tail_how(data, "mybot", "1:6") == "plain", "only the connect that stays keeps its tails")
   debug_assert(telegram_forget(data, "ws|123456|mybot", "mybot"), "forgotten")
   debug_assert(tg_test_read(data) == "{\"v\":1,\"bots\":{},\"pairings\":[]}", "none: left out: " + tg_test_read(data))

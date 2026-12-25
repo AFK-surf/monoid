@@ -162,7 +162,7 @@ fn W175Stream::publish(self : W175Stream, view : String) -> Unit {
       self.frames += 1
       self.rows += (match change.profiles { Some(p) => p.items.length(); None => 0 })
       self.bytes += ("id: run." + self.frames.to_string() + "\nevent: overview-patch\ndata: " + patch + "\n\n").length()
-      self.told = merged
+      self.told = merged.text()
     }
     None => ()
   }

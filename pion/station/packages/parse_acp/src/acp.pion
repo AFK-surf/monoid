@@ -812,11 +812,6 @@ pub fn acp_outcome_with(
   live_wire::completed()
 }
 
-/// acp.ts `acpOutcome`: how a prompt's answer ends the turn.
-pub fn acp_outcome(flavor : String, answer : Option[js_json::JValue]) -> js_json::JValue {
-  acp_outcome_with(flavor, answer, js_json::num_text)
-}
-
 /// A call under way, as it started (acp.ts `Call`, lossless UTF-16).
 pub struct Call {
   pub name : Array[Int]

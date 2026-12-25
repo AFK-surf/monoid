@@ -2,8 +2,6 @@
 
 pub let UNREAD_SQL : String = "SELECT COUNT(*) AS c FROM (SELECT 1 FROM entries WHERE thread = ?1 AND n > ?2 AND kind = 'message' AND letter IS NULL\n  AND NOT (author_kind = 'person' AND author IN (SELECT value FROM json_each(?3))) LIMIT 100)"
 
-pub let HAS_UNREAD_SQL : String = "SELECT EXISTS (SELECT 1 FROM entries WHERE thread = ?1 AND n > ?2 AND kind = 'message' AND letter IS NULL\n  AND NOT (author_kind = 'person' AND author IN (SELECT value FROM json_each(?3)))) AS c"
-
 pub let LEGACY_UNREAD_SQL : String = "SELECT CASE WHEN (SELECT scanned FROM legacy_said_meta WHERE id=1)=0 THEN\n  (SELECT COUNT(*) FROM entries e WHERE e.thread=?1 AND e.n>?2 AND e.kind='message' AND e.letter IS NULL AND NOT (e.author_kind='person' AND e.author IN (SELECT value FROM json_each(?3))))\n  ELSE\n  (SELECT COUNT(*) FROM legacy_said_build s WHERE s.thread=?1 AND s.n>?2 AND NOT (s.author_kind='person' AND s.author IN (SELECT value FROM json_each(?3))))\n  - (SELECT COUNT(*) FROM legacy_said_dirty d CROSS JOIN legacy_said_build s ON s.thread=d.thread AND s.n=d.n\n      WHERE d.thread=?1 AND d.n>?2 AND NOT (s.author_kind='person' AND s.author IN (SELECT value FROM json_each(?3))))\n  + (SELECT COUNT(*) FROM legacy_said_dirty d CROSS JOIN entries e ON e.thread=d.thread AND e.n=d.n\n      WHERE d.thread=?1 AND d.n>?2 AND e.kind='message' AND e.letter IS NULL AND NOT (e.author_kind='person' AND e.author IN (SELECT value FROM json_each(?3)))) END AS c"
 
 pub let CC_SESSION_KEYS_SQL : String = "SELECT CAST(thread AS TEXT) AS thread FROM cc_session_rows INDEXED BY cc_session_order\n  WHERE session=?1 AND surface != 'chat' ORDER BY last_at DESC,created_at DESC,cc_session_rows.thread DESC LIMIT 20"

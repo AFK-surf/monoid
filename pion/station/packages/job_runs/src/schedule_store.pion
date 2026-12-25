@@ -222,13 +222,6 @@ fn schedule_unreadable_changed_in_tx(t : sql_db::Db, job_id : String) -> Result[
   Ok(n > 0)
 }
 
-/// A due schedule whose next run cannot be read any more (its zone gone, its schedule unreadable): its next run let go,
-/// so it is not looked at again until changed.
-pub fn schedule_unreadable_in_tx(t : sql_db::Db, job_id : String) -> Result[Unit, sql_db::SqlError] {
-  let _ = schedule_unreadable_changed_in_tx(t, job_id)?
-  Ok(())
-}
-
 /// Schedule `job_id` run once now by hand (running or paused): a run opened (`manual`), its slot and next run as they
 /// were. None where it is no schedule running or paused.
 pub fn schedule_trigger_in_tx(t : sql_db::Db, job_id : String, now_ms : Int64) -> Result[Option[ScheduleFired], sql_db::SqlError] {

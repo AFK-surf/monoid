@@ -195,22 +195,6 @@ fn SignalStore::drop_but(self : SignalStore, ws : String, keep : Option[Array[St
   })
 }
 
-/// Lets go of plugin `plugin`'s signals in workspace `ws`.
-pub fn SignalStore::purge_plugin(self : SignalStore, ws : String, plugin : String) -> Unit {
-  self.held.with_lock(fn(all : Array[Held]) -> Unit {
-    let left : Array[Held] = []
-    for h in all {
-      if h.ws != ws || h.t.plugin != plugin {
-        left.push(h)
-      }
-    }
-    all.clear()
-    for h in left {
-      all.push(h)
-    }
-  })
-}
-
 /// Workspace `ws`'s signals living at `now_ms` (of plugins `of` alone where given), ordered by target, plugin, key
 /// bytewise. Reads memory alone.
 pub fn SignalStore::live(self : SignalStore, ws : String, now_ms : Int64, of~ : Option[Array[String]] = None) -> Array[SoftTaint] {

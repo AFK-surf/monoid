@@ -385,7 +385,7 @@ fn Plane::pool_dial_completed(self : Plane, d : host_shim::ShellDone, handle : I
     return true
   }
   if d.error != "" || handle < 0L {
-    let why = "the other station could not be reached: " + (if d.error != "" { d.error } else { "connect failed" })
+    let why = NOT_REACHED_ERR + (if d.error != "" { d.error } else { "connect failed" })
     for w in live { self.end_unreached(w, why, now, stopped=false, dial_failed=true) }
     return true
   }
@@ -447,7 +447,7 @@ fn Plane::pool_redial_pending_probe(self : Plane, pending : ImmArray[Exchange], 
       continue
     }
     if q.deadline <= now {
-      self.end_unreached(q, "the other station did not answer: its connection timed out", now, stopped=false)
+      self.end_unreached(q, NOT_CONNECTED_ERR, now, stopped=false)
       continue
     }
     if self.inbox.stopping.load() != 0 || self.net.endpoint < 0L {
@@ -547,7 +547,7 @@ fn Plane::pool_on_probe_done(self : Plane, pc : PooledConn, alive : Bool, now : 
         let why = if q.cancel_reason != "" { q.cancel_reason } else { "stream cancelled" }
         self.end_exchange(q, Err(why), now)
       } else if q.deadline <= now {
-        self.end_unreached(q, "the other station did not answer: its connection timed out", now, stopped=false)
+        self.end_unreached(q, NOT_CONNECTED_ERR, now, stopped=false)
       } else if !self.pool_exchange_admitted(q, secs) {
         self.end_exchange(q, Err("peer membership changed"), now)
       } else {
@@ -839,7 +839,7 @@ fn Plane::pool_tick_pending_probe(self : Plane, pc : PooledConn, now : Int64) ->
       let why = if q.cancel_reason != "" { q.cancel_reason } else { "stream cancelled" }
       self.end_exchange(q, Err(why), now)
     } else if q.deadline <= now {
-      self.end_unreached(q, "the other station did not answer: its connection timed out", now, stopped=false)
+      self.end_unreached(q, NOT_CONNECTED_ERR, now, stopped=false)
     } else {
       kept.push(q)
     }

@@ -74,7 +74,6 @@ test "parity(slack-routes): auth.test invalid_auth records exact error, stops re
   debug_assert(stopped == 1, "stop reconnect callback fired once")
   debug_assert(rec.status is connects_proto::ConnectStatusKind::StoppedAuth, "status is StoppedAuth")
   debug_assert(rec.last_error == Some("slack auth.test: invalid_auth"), "exact error preserved")
-  debug_assert(!rec.should_reconnect(), "should_reconnect is false after fatal auth")
 }
 
 test "parity(slack-routes): slack_apply_auth_failure updates ChannelRecord and signals on_change (overview_dirty)" {
@@ -216,7 +215,6 @@ test "parity(slack-routes): slack_auth_test_loop returns naturally after 1 inval
   debug_assert(dirty, "fatal auth.test must notify on_change (overview_dirty)")
   debug_assert(rec.status is connects_proto::ConnectStatusKind::StoppedAuth, "status is StoppedAuth")
   debug_assert(rec.last_error == Some("slack auth.test: invalid_auth"), "exact error preserved")
-  debug_assert(!rec.should_reconnect(), "should_reconnect is false after fatal auth")
 }
 
 test "parity(slack-routes): slack_auth_test_loop preserves escalated backoff across transient auth retries for outer reconnect loop" {

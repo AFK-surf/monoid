@@ -197,6 +197,14 @@ fn send_zero_file_handoff_to_actor(
   }
 }
 
+/// What `error` is where nothing says whether the chat went: in words that say so.
+fn outcome_unread(error : String) -> String {
+  match unmoved_code(error) {
+    Some("station.refused.station.stopping") | Some("station.refused.station.stoppingUnsure") => "station is stopping while handoff outcome is still unknown"
+    _ => "timed out waiting for zero-file handoff; outcome is still unknown"
+  }
+}
+
 /// The light move of chat `item` itself, preserving an `Unknown` outcome when timeout/stop
 /// occurs after dispatch without a reply and without confirmed source commit.
 fn run_light_move_outcome(
@@ -205,7 +213,7 @@ fn run_light_move_outcome(
   hold : () -> Result[Unit, String],
   held : () -> Unit,
   send : () -> LightMoveSendResult,
-  left : () -> Bool,
+  here : () -> Option[Bool],
   release : () -> Unit,
   stopping~ : () -> Bool = fn() -> Bool { false },
 ) -> LightMoveOutcome {
@@ -217,29 +225,44 @@ fn run_light_move_outcome(
     release()
     return LightMoveOutcome::Stopped
   }
+  // (no answer that says it stayed: settled by where the chat is, and by nothing where that could not be read)
+  let settled = fn(e : String, stayed : LightMoveOutcome) -> LightMoveOutcome {
+    match here() {
+      Some(false) => LightMoveOutcome::Moved
+      Some(true) => stayed
+      None => LightMoveOutcome::Unknown(unmoved_words(lang, outcome_unread(e)))
+    }
+  }
   let sent = send()
   let out = match sent {
-    Failed(_) if stopping() && !left() => LightMoveOutcome::Stopped
     Replied(rep) => match light_move_error(rep) {
-      Some(e) => if stopping() && !left() { LightMoveOutcome::Stopped } else { LightMoveOutcome::Failed(light_failed(lang, e)) }
+      Some(e) => {
+        if stopping() {
+          settled(e, LightMoveOutcome::Stopped)
+        } else {
+          // (a station stopping answers so after the chat went too; any other refusal is of one that stayed)
+          let failed = LightMoveOutcome::Failed(light_failed(lang, e))
+          if rep.status >= 500 { settled(e, failed) } else { failed }
+        }
+      }
       None => LightMoveOutcome::Moved
     }
-    Failed(e) => if left() { LightMoveOutcome::Moved } else { LightMoveOutcome::Failed(light_failed(lang, e)) }
-    Unknown(e) => if left() { LightMoveOutcome::Moved } else { LightMoveOutcome::Unknown(e) }
+    Failed(e) => settled(e, if stopping() { LightMoveOutcome::Stopped } else { LightMoveOutcome::Failed(light_failed(lang, e)) })
+    Unknown(e) => settled(e, LightMoveOutcome::Unknown(unmoved_words(lang, e)))
   }
   release()
   out
 }
 
 /// The light move of chat `item` itself: refused by `check`, held by `hold` (its turn waited for), handed by `send`, let
-/// go of by `release` whatever came of it. `left` says whether the chat went all the same where `send` heard no answer.
+/// go of by `release` whatever came of it. `here` says whether the chat is still here where `send` heard no answer.
 fn run_light_move_with(
   lang : host_upkeep::Words,
   check : () -> Result[Unit, String],
   hold : () -> Result[Unit, String],
   held : () -> Unit,
   send : () -> Result[host_http::Reply, String],
-  left : () -> Bool,
+  here : () -> Option[Bool],
   release : () -> Unit,
 ) -> Result[Unit, String] {
   match run_light_move_outcome(
@@ -250,7 +273,7 @@ fn run_light_move_with(
     fn() -> LightMoveSendResult {
       match send() { Ok(rep) => LightMoveSendResult::Replied(rep); Err(e) => LightMoveSendResult::Failed(e) }
     },
-    left,
+    here,
     release,
   ) {
     Moved => Ok(())
@@ -300,7 +323,7 @@ fn MoveHandle::run_light_go(
     fn() -> Result[Unit, String] { self.hold_all_for_move(box, lang, wait_busy)([item]) },
     fn() -> Unit { self.shown.held(id); self.shown.stage(id, "rows", 0L, 0L) },
     fn() -> LightMoveSendResult { send_zero_file_handoff_checked(box, item, to, stopping=is_stopping) },
-    fn() -> Bool { !handover_left_session_here(data, item) },
+    fn() -> Option[Bool] { session_still_here(data, item) },
     fn() -> Unit { if box.send(Request::Release(item)) { wake() } },
     stopping=is_stopping,
   )

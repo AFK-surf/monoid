@@ -61,7 +61,7 @@ test "Windows PATH discovery splits on semicolon and probes .exe/.cmd/.bat exten
   debug_assert(find_command_for_os(d1 + "/;" + d2 + "/", "python3.12", "win32") is Some(f) && f.on_path.ends_with("python3.12.exe"), "python3.12 bare")
   debug_assert(find_command_for_os(d1 + "/;" + d2 + "/", "missing.exe", "win32") is None, "missing.exe")
   debug_assert(find_command_for_os(d1 + "/;" + d2 + "/", "missing", "win32") is None, "missing")
-  let ps = windows_update_script("C:\\d\\run", [("STILLFAIL_DATA", "C:\\d")], "still.fail station update")
+  let ps = host_upkeep::windows_update_script("C:\\d\\run", [("STILLFAIL_DATA", "C:\\d")], "still.fail station update")
   let ps_bytes = ps.to_bytes()
   debug_assert(ps_bytes.length() >= 3 && (ps_bytes[0].to_int() & 0xFF) == 0xEF && (ps_bytes[1].to_int() & 0xFF) == 0xBB && (ps_bytes[2].to_int() & 0xFF) == 0xBF, "windows_update_script starts with UTF-8 BOM")
   debug_assert(ps.contains("$env:STILLFAIL_DATA = 'C:\\d'"), "env set")

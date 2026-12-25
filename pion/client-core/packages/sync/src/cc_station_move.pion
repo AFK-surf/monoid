@@ -188,6 +188,12 @@ fn move_targets_only(topic : protocol::Topic) -> Bool {
   }
 }
 
+/// Whether what is asked is where a chat of a station not reached may go on from its backup (`handoff`, `copies.handoff`):
+/// answered while that station is down.
+fn move_hands_off(topic : protocol::Topic) -> Bool {
+  topic.param("handoff") is Some(base_codec::Json::Bool(true))
+}
+
 /// Whether the size of the topic's chat is left out (`noSize`): measuring it walks its files on its station.
 fn move_no_size(topic : protocol::Topic) -> Bool {
   topic.param("noSize") is Some(base_codec::Json::Bool(true))
@@ -354,6 +360,23 @@ fn ClientCore::move_chat_why(self : ClientCore, st : String, to : String, agent 
   (none, none)
 }
 
+/// Why station `to` surely could not go on with a chat from its backup ("": it can, or nothing here says it cannot): a
+/// chat of its own opens there on any runtime and model it runs (`handoff_open`), so only where no account of its is of
+/// use, or every one is used up whatever it runs.
+fn ClientCore::handoff_why(self : ClientCore, to : String) -> String {
+  guard self.choose_readable_profiles(to) is Some(profiles) else { return "" }
+  let now_ms = self.choose_now().to_double()
+  let mut taken = false
+  for p in profiles {
+    if !profile_may_take(p, "", "") { continue }
+    // (an account of two windows, one for Gemini and one for the rest, is used up only where both are)
+    let quota = present::profile_quota(p)
+    if !profile_quota_exhausted(quota, "gemini", now_ms) || !profile_quota_exhausted(quota, "claude", now_ms) { return "" }
+    taken = true
+  }
+  if taken { i18n::tr(self.lang, "core-views.move.why.quota") } else { i18n::tr(self.lang, "core-views.move.why.noAccount") }
+}
+
 /// `#moveShown`: what was read as the page draws it, with the workspace's other stations as it has them now.
 fn ClientCore::move_value(self : ClientCore, topic : protocol::Topic, raw : base_codec::Json) -> core_bus::TypedView {
   let st = topic_text(topic, "station")
@@ -364,6 +387,7 @@ fn ClientCore::move_value(self : ClientCore, topic : protocol::Topic, raw : base
   let names : Array[(String, String)] = []
   let stations = self.station_infos(ws, with_last_seen=false).unwrap_or([])
   let docs = self.move_overviews(ws, st, stations)
+  let hands_off = move_hands_off(topic)
   let item = if move_targets_only(topic) { topic_text(topic, "item") } else { "" }
   let agent = if item != "" { self.agent_session(st, item) } else { None }
   for s in stations {
@@ -374,7 +398,7 @@ fn ClientCore::move_value(self : ClientCore, topic : protocol::Topic, raw : base
       Some(o) => self.puts_overview_shown(s.address, o, whole=false)
       None => base_codec::Json::Null
     }
-    let (chat_why, light) = if s.online && item != "" { self.move_chat_why(st, s.address, agent) } else { ("", "") }
+    let (chat_why, light) = if hands_off { ("", if s.online { self.handoff_why(s.address) } else { "" }) } else if s.online && item != "" { self.move_chat_why(st, s.address, agent) } else { ("", "") }
     let there_why = present::move_why(s.online, overview, self.lang)
     let why = if there_why != "" { there_why } else { chat_why }
     let row = core_bus::TypedMoveTarget::{ station: s.id, name: s.name, free: if s.online { present::move_free_text(overview, self.lang) } else { "" }, why, light }
@@ -411,6 +435,9 @@ fn ClientCore::evaluate_station_move_topic(self : ClientCore, id : Int64, topic 
   let st = topic_text(topic, "station")
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || st.length() == 0 || !self.can_read_station(st) {
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  }
+  if move_targets_only(topic) && move_hands_off(topic) {
+    return Some(protocol::CoreEvent::View(id, self.move_value(topic, base_codec::json_obj([]))))
   }
   if !self.station_read_open(st) {
     return Some(protocol::CoreEvent::Waiting(id))

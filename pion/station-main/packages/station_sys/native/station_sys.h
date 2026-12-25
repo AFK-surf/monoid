@@ -43,12 +43,6 @@ extern "C" {
 #define STS_EV_PROC_STDERR_EOF 13u
 #define STS_EV_PROC_EXIT       14u
 
-// Launcher control channel events (pushed via sth_push_sys):
-//   STS_EV_CTRL_LINE: [20][line_utf8_without_lf...]
-//   STS_EV_CTRL_EOF:  [21]
-#define STS_EV_CTRL_LINE 20u
-#define STS_EV_CTRL_EOF  21u
-
 // Process signal events (pushed via sth_push_sys):
 //   STS_EV_SIGNAL: [30][sig_num:i32 le][sig_name_utf8...]
 #define STS_EV_SIGNAL 30u
@@ -98,13 +92,6 @@ int64_t sts_proc_start_time_ms(int32_t pid);
 int64_t sts_proc_start_ticks(int32_t pid);
 int32_t sts_proc_ppid(void);
 void *sts_boot_id(int64_t *out_len);
-
-// 3. Launcher control channel (Unix control fd > 4 e.g. fd 5, Windows named pipe).
-// Rejects reserved fds 0..4 (stdio 0..2 and launcher listening fds 3..4).
-int64_t sts_ctrl_open_fd(uint64_t event_id, int32_t fd);
-int64_t sts_ctrl_open_pipe(uint64_t event_id, const char *pipe_name);
-int32_t sts_ctrl_write(int64_t handle, const uint8_t *data, int64_t len);
-int32_t sts_ctrl_close(int64_t handle);
 
 // 4. Process signals (SIGTERM, SIGINT, SIGUSR1, SIGUSR2, SIGHUP on Unix; SetConsoleCtrlHandler on Windows).
 int32_t sts_signal_watch(uint64_t event_id);

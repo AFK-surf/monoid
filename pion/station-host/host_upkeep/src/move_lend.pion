@@ -461,7 +461,10 @@ pub fn lend_for_chat(w : World, data : String, db : sql_db::Db, here : String, h
   }
   if !account_lendable(p) { return Ok(none) }
   match if share == "" { None } else { log.lent_to(share) } {
-    Some(other) if other != to => return Err("its login is lent to another station for a move (" + (if other.length() > 12 { other.slice(0,12) } else { other }) + "): move what went there back first, or move this chat without what it needs")
+    Some(other) if other != to => {
+      let words = match lang { Some(l) => l; None => config_lang(w,data) }
+      return Err(words.tr("station.move.why.lentElsewhere",[]))
+    }
     _ => ()
   }
   // (noted first, with what the share was before: a stop, or a lend whose own undoing failed, is put right from it)
@@ -530,13 +533,19 @@ fn take_back(w : World, log : LentLog, share : String, fresh : Bool, uses : (Str
 // The logins lent for nothing more looked at again (accounts.ts `lookAt`): as the stations are settled with, and as the
 // one lent one says its last chat on it is gone (`move.unused`: `only`, that share), each taken back only where that
 // station says now that nothing there runs on it. `from`: only those lent to that station ("": every one).
-pub fn lent_look(w : World, data : String, from : String, only : String, uses : (String,String,String) -> Result[Int,String], unlend : (LentShare,String) -> Bool) -> Result[Unit,String] {
+pub fn lent_look(w : World, data : String, from : String, only : String, uses : (String,String,String) -> Result[Int,String], unlend : (LentShare,String) -> Bool, order~ : SettleOrder = SettleOrder::new()) -> Result[Unit,String] {
   let log = lent_load(w,data)?
-  for share in log.shares() {
+  let round = order.round("lent")
+  for share in round.sorted(log.shares(),fn(s : String) -> String { s }) {
     let b = match log.base(share) { Some(b) => b; None => continue }
     if (from != "" && jstr(b,"to") != from) || (only != "" && share != only) { continue }
     // (asked again now, as said or not: another chat there may have begun on it since)
-    take_back(w,log,share,false,uses,unlend)?
+    let asked = fn(to : String, ws : String, s : String) -> Result[Int,String] {
+      let r = uses(to,ws,s)
+      round.asked(share,to,r is Ok(_))
+      r
+    }
+    take_back(w,log,share,false,asked,unlend)?
   }
   Ok(())
 }

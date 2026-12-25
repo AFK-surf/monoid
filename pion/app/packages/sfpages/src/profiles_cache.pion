@@ -7,10 +7,12 @@
 
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "paint"
 import "settings"
 import "sf"
+import "sfbase"
 import "signals"
 import "ui"
 import "view"
@@ -129,28 +131,11 @@ fn ov_cache_drops(s : String) -> Array[OvCacheDrop] {
 }
 
 ///|
-fn ov_cache_row_of(j : codec::Json) -> OvCacheRow {
-  let v = Some(j)
-  let n = collections::arr_map(settings::items(v, "n"), fn(x) {
-    match x {
-      codec::Json::Number(d, _) => d
-      _ => -1.0
-    }
-  })
-  let at = fn(i : Int) -> Double { collections::arr_get(n, i).unwrap_or(-1.0) }
+fn ov_cache_row_of(r : core_bus::TypedModelCacheRow) -> OvCacheRow {
+  let at = fn(i : Int) -> Double { if i < r.n.items.length() { r.n.items[i] } else { -1.0 } }
   OvCacheRow::{
-    key: settings::text(v, "key"),
-    model: settings::text(v, "model"),
-    runtime_text: settings::text(v, "runtimeText"),
-    hit: at(0),
-    drop: at(1),
-    lost_k: at(3),
-    hot: at(5).to_int(),
-    ttl: at(6).to_int(),
-    switched: at(7).to_int(),
-    penalty: at(8),
-    trend: ov_cache_trend(settings::text(v, "trend")),
-    drops: ov_cache_drops(settings::text(v, "drops")),
+    key: r.key, model: r.model, runtime_text: r.runtime_text, hit: at(0), drop: at(1), lost_k: at(3), hot: at(5).to_int(),
+    ttl: at(6).to_int(), switched: at(7).to_int(), penalty: at(8), trend: ov_cache_trend(r.trend), drops: ov_cache_drops(r.drops),
   }
 }
 
@@ -439,7 +424,7 @@ pub fn ov_cache_piece_node(b : view::View, rows : () -> Array[OvCacheRow], key :
       ov_cache_row_node(inner, fn() {
         match now.get() {
           Some((r, _)) => r
-          None => ov_cache_row_of(codec::Json::Null)
+          None => OvCacheRow::{ key: "", model: "", runtime_text: "", hit: -1.0, drop: -1.0, lost_k: -1.0, hot: -1, ttl: -1, switched: -1, penalty: -1.0, trend: [], drops: [] }
         }
       }, fn() { collections::cmp_maximum(0.0, room.width() - (if sf::look_node(inner) is .Narrow { 24.0 } else { 0.0 })) })
     })
@@ -468,27 +453,19 @@ pub fn ov_cache_more_node(b : view::View, hidden : () -> Int) -> Unit {
 }
 
 ///|
-/// How many more models `modelCache` had of `workspace` over `span` than its rows show.
-pub fn ov_cache_hidden(core : settings::Core, workspace : () -> String, span : () -> String) -> () -> Int {
-  let topic = fn() {
-    (core.topic)("modelCache", collections::ordered_map_from_array([
+/// What `modelCache` says of `workspace` over `span`, told only as it comes out otherwise.
+pub fn ov_cache_view(core : settings::Core, workspace : () -> String, span : () -> String) -> () -> Option[core_bus::TypedModelCacheView] {
+  let made = signals::computed(fn(_) {
+    sfbase::model_cache_of((core.topic)("modelCache", collections::ordered_map_from_array([
       ("scope", codec::Json::String(workspace())),
       ("span", codec::Json::String(span())),
-    ])).get()
-  }
-  let made = signals::computed(fn(_) { settings::number(topic().value, "hidden").to_int() }, same=fn(a, b) { a == b })
+    ])).get().value)
+  }, same=fn(a, b) { a == b })
   fn() { made.get() }
 }
 
 ///|
-/// The rows `modelCache` says of `workspace` over `span`, made again only where a row's JSON changed.
-pub fn ov_cache_rows(core : settings::Core, workspace : () -> String, span : () -> String) -> () -> Array[OvCacheRow] {
-  let topic = fn() {
-    (core.topic)("modelCache", collections::ordered_map_from_array([
-      ("scope", codec::Json::String(workspace())),
-      ("span", codec::Json::String(span())),
-    ])).get()
-  }
-  let made = signals::computed(fn(_) { collections::arr_map(settings::items(topic().value, "rows"), ov_cache_row_of) }, same=fn(a, b) { a == b })
-  fn() { made.get() }
+/// The view's rows as they are drawn, none while not answered.
+pub fn ov_cache_rows(v : Option[core_bus::TypedModelCacheView]) -> Array[OvCacheRow] {
+  match v { Some(view) => collections::arr_map(view.rows.items.to_array(), ov_cache_row_of); Option::None => [] }
 }

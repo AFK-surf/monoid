@@ -103,7 +103,6 @@ test "close_agent_screen rejects invalid target, stopped Chrome, and missing own
     browser_archives: Mutex::new(Map::new()),
     running_browsers: Mutex::new([]),
     data_dir: data,
-    next_term_id: AtomicInt::new(1),
     hub_cmds: Channel::new(4),
     drive: DriveHttpState::open(data, 0L),
     screen_views,

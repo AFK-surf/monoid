@@ -386,31 +386,6 @@ pub fn put_cloud_receipt_if(db : sql_db::Db, r : CloudReceipt, check : (CloudCon
   })
 }
 
-pub fn cloud_object_held(db : sql_db::Db, target_scope : String, key : String) -> Result[Option[Int64], sql_db::SqlError] {
-  match db.first("SELECT size FROM cloud_archive_objects WHERE target_id = ?1 AND key = ?2", [base_codec::json_str(target_scope), base_codec::json_str(key)])? {
-    Some(r) => Ok(Some(caw_i64(r, "size")))
-    None => Ok(None)
-  }
-}
-
-pub fn cloud_object_put(db : sql_db::Db, target_scope : String, key : String, sha256 : String, size : Int64, at : Int64, stored : String = "", orig_size : Int64 = 0L, codec : String = "raw") -> Result[Unit, sql_db::SqlError] {
-  let _ = db.run(
-    "INSERT OR REPLACE INTO cloud_archive_objects (target_id, key, sha256, size, uploaded_at,orig_sha256,orig_size,stored_sha256,stored_size,codec) VALUES (?1, ?2, ?3, ?4, ?5,?3,?6,?7,?4,?8)",
-    [base_codec::json_str(target_scope), base_codec::json_str(key), base_codec::json_str(sha256), sql_db::int64_to_json(size), sql_db::int64_to_json(at),sql_db::int64_to_json(orig_size),base_codec::json_str(stored),base_codec::json_str(codec)],
-  )?
-  Ok(())
-}
-
-pub fn cloud_objects_gone(db : sql_db::Db, target_scope : String, keys : Array[String]) -> Result[Unit, sql_db::SqlError] {
-  if keys.length() == 0 { return Ok(()) }
-  db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for k in keys {
-      let _ = t.run("DELETE FROM cloud_archive_objects WHERE target_id = ?1 AND key = ?2", [base_codec::json_str(target_scope), base_codec::json_str(k)])?
-    }
-    Ok(())
-  })
-}
-
 /// A receipt that no longer holds what is on the disk: sealed again next round. An evicted receipt is the only record of
 /// what was let go, so a missing object leaves it as it is; `include_evicted` marks it too once its archive checked out
 /// whole and the disk holds something it does not (a conversation partly back, else checked again every round).

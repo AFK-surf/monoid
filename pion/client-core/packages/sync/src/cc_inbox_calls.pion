@@ -289,7 +289,6 @@ fn ClientCore::inbox_keep_entry(
   at~ : Option[Int64] = None,
   assigned~ : Bool = false,
   defer_marks_push : Bool = false,
-  staged : Bool = false,
   pending_ops~ : Option[(Array[PendingChatOp], Bool)] = None,
 ) -> Result[Unit, String] {
   let prev = self.inbox_record(ws, sub)?
@@ -314,7 +313,7 @@ fn ClientCore::inbox_keep_entry(
     cur.kept.set(key, inbox_kept_of_dots([KeptDot::{ actor, counter, at, seq, assigned: eff_assigned }]))
     []
   }
-  self.inbox_take(ws, sub, cur, None, held=held, defer_marks_push=defer_marks_push, staged=staged, pending_ops~)?
+  self.inbox_take(ws, sub, cur, None, held=held, defer_marks_push=defer_marks_push, pending_ops~)?
   if remove {
     self.inbox_remember_removed_assigned(ws, removed_asgn)
   }

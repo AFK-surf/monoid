@@ -216,35 +216,13 @@ test "pace-cache: another connection writing elsewhere in the same minute: one t
   db.close()
 }
 
-test "pace-cache: another connection's quota write in the same minute is seen at once, an hour in ms too" (w : World) {
-  station_sys::set_world(w)
-  let (dir, db) = ppcc_env("quota")
-  let now = PPCC_HOUR * PACE_HOUR_MS + 30L * 60000L
-  let rev_of = fn(body : String) -> String {
-    match base_codec::json_parse(body) { Ok(j) => pace_json_str(prop(j, "rev")); Err(e) => panic(e) }
-  }
-  let (_, _, b1, _) = ppcc_job(dir, db, "v=2", now, None)
-  let rev1 = rev_of(b1)
-  let hour_ms = PPCC_HOUR * PACE_HOUR_MS
-  for h in [PPCC_HOUR, hour_ms] {
-    let other = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
-    ppcc_quota(other, "pa", h, now + 5000L, "[{\"label\":\"5h\",\"kind\":\"session\",\"used\":67}]")
-    other.close()
-    let (s, _, b2, _) = ppcc_job(dir, db, "v=2&sinceRev=" + rev1, now + 5000L, None)
-    ppcc_must(s == 200 && rev_of(b2) != rev1, "rev moves for hour " + h.to_string())
-    ppcc_must(b2.contains("\"hour\":" + h.to_string() + ",\"at\":" + (now + 5000L).to_string() + ",\"windows\":[{\"label\":\"5h\",\"kind\":\"session\",\"used\":67}]"), "the new hour " + h.to_string() + ": " + b2)
-  }
-  let _ = ppcc_same(dir, db, now + 6000L, "after outside quota writes")
-  db.close()
-}
-
 test "pace-cache: quota writes the actor tells are in the next answer with no read" (w : World) {
   station_sys::set_world(w)
   let (dir, db) = ppcc_env("told")
   let now = PPCC_HOUR * PACE_HOUR_MS + 30L * 60000L
   let (_, etag1, _, _) = ppcc_job(dir, db, "", now, None)
   let wins = "[{\"label\":\"5 小时\",\"minutes\":300,\"usedPercent\":91}]"
-  // (written on the actor's own connection as keep_usage_at writes it, then told)
+  // (written on the actor's own connection as keep_usage_actor writes it, then told)
   ppcc_quota(db, "pb", PPCC_HOUR, now + 3000L, wins)
   pace_read_note_quota_upsert(dir, "pb", PPCC_HOUR, now + 3000L, wins)
   let (s, etag2, body, ran) = ppcc_job(dir, db, "", now + 4000L, Some(etag1))

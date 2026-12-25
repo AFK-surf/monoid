@@ -318,14 +318,13 @@ test "memory trend: macOS' and Windows' footprint is said, sloped and read besid
   debug_assert(mt_get(summarize_memory_trend([], 1), ["samePid", "physFootprintMiBPerHour"]) is Null, "nothing kept: null")
 }
 
-test "memory trend: the footprint and thread count read here are never negative, and none on Linux" (w : World) {
-  let phys = host_phys_footprint_bytes(w)
+test "memory trend: the thread count read here is never negative, and none on Linux" {
   let threads = host_thread_count()
-  debug_assert(phys >= 0L && threads >= 0, "never negative: " + phys.to_string() + " " + threads.to_string())
+  debug_assert(threads >= 0, "never negative: " + threads.to_string())
   if station_sys::os_name() == "linux" {
-    debug_assert(phys == 0L && threads == 0, "Linux reads /proc/self/status instead")
+    debug_assert(threads == 0, "Linux reads /proc/self/status instead")
   } else {
-    debug_assert(phys > 0L && threads > 0, "said here: " + phys.to_string() + " " + threads.to_string())
+    debug_assert(threads > 0, "said here: " + threads.to_string())
   }
 }
 

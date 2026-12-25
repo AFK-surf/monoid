@@ -1,6 +1,7 @@
 import "base_codec"
 import "fs"
 import "host_native"
+import "host_upkeep"
 import "js_json"
 import "jscase"
 import "station_sys"
@@ -12,27 +13,10 @@ import "url"
 let AGENT_ENV_MOST_VARS : Int = 64
 let AGENT_ENV_MOST_VALUE : Int = 4096
 
-// A name a shell takes (`ENV_NAME`: `^[A-Za-z_][A-Za-z0-9_]*$`).
-fn env_name_ok(name : String) -> Bool {
-  let b = name.to_bytes()
-  if b.length() == 0 { return false }
-  for i in 0..<b.length() {
-    let c = b[i].to_int() & 255
-    let alpha = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
-    if !alpha && !(i > 0 && c >= 48 && c <= 57) { return false }
-  }
-  true
-}
+// (host_upkeep's: what it starts itself is given them too)
+fn env_name_ok(name : String) -> Bool { host_upkeep::env_name_ok(name) }
 
-// config.json's `agentEnv`, those of a name a shell takes and a string value (`agentEnv`), in its order.
-fn agent_env_of(cfg : base_codec::Json) -> Array[(String,String)] {
-  let out : Array[(String,String)] = []
-  match base_codec::json_get(cfg,"agentEnv") {
-    Some(Obj(pairs)) => { for kv in pairs { match kv.1 { Str(v) if env_name_ok(kv.0) => out.push((kv.0,v)); _ => () } } }
-    _ => ()
-  }
-  out
-}
+fn agent_env_of(cfg : base_codec::Json) -> Array[(String,String)] { host_upkeep::agent_env_vars(cfg) }
 
 fn env_lookup(env : Array[(String,String)], key : String) -> Option[String] {
   for kv in env { if kv.0 == key { return Some(kv.1) } }
@@ -274,20 +258,6 @@ pub fn pool_egress_apply_proxy_env(env : Array[(String, String)], proxy_url : St
   env_put(env, "no_proxy", merged)
 }
 
-/// Injects a dedicated login-CLI loopback TCP proxy URL into `env`:
-/// sets `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` (and lowercase variants) and resets `NO_PROXY`/`no_proxy`
-/// to `localhost,127.0.0.1,::1` so host residue cannot bypass the login proxy.
-pub fn pool_login_apply_proxy_env(env : Array[(String, String)], local_proxy_url : String) -> Unit {
-  env_put(env, "HTTPS_PROXY", local_proxy_url)
-  env_put(env, "https_proxy", local_proxy_url)
-  env_put(env, "HTTP_PROXY", local_proxy_url)
-  env_put(env, "http_proxy", local_proxy_url)
-  env_put(env, "ALL_PROXY", local_proxy_url)
-  env_put(env, "all_proxy", local_proxy_url)
-  env_put(env, "NO_PROXY", "localhost,127.0.0.1,::1")
-  env_put(env, "no_proxy", "localhost,127.0.0.1,::1")
-}
-
 let POOL_CGROUP_ENV_KEY : String = "STILLFAIL_POOL_CGROUP_PATH"
 let POOL_LAUNCH_SOCKET_ENV_KEY : String = "STILLFAIL_LAUNCH_SOCKET"
 let POOL_LAUNCH_KEY_ENV_KEY : String = "STILLFAIL_LAUNCH_KEY"
@@ -448,7 +418,7 @@ fn pool_cgroup_wrap_argv(program : String, args : Array[String], cgroup_path : S
 /// `<cgroup_path>/cgroup.procs` writability (fail-closed), strips all 8 proxy env vars, and wraps `argv`.
 /// Every CLI of an account's checks starts through here, so a `claude` or `codex` only a desktop app brings is named by
 /// its path here once (desktop_launch.pion): an account whose sessions run on it would else check as failed.
-fn pool_cgroup_prepare_spawn(
+pub fn pool_cgroup_prepare_spawn(
   w : World,
   argv : Array[String],
   env_set : Map[String, String],
@@ -716,6 +686,8 @@ fn apply_pool_egress_to_env_map(
         None => ()
       }
       for kv in arr { env_map.set(kv.0, kv.1) }
+      // (one the station's variables name for http:// would be another way out than the account's)
+      for name in ["HTTP_PROXY", "http_proxy"] { env_map.set(name, proxy_url) }
       if let Some(t) = tz { if t != "" { env_map.set("TZ", t) } }
       Ok(())
     }
@@ -734,6 +706,8 @@ fn apply_pool_egress_to_env_map(
         None => ()
       }
       for kv in arr { env_map.set(kv.0, kv.1) }
+      // (one the station's variables name for http:// would be another way out than the account's)
+      for name in ["HTTP_PROXY", "http_proxy"] { env_map.set(name, proxy_url) }
       if let Some(t) = tz { if t != "" { env_map.set("TZ", t) } }
       Ok(())
     }

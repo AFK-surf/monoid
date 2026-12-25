@@ -1332,8 +1332,12 @@ let switches_known : collections::OrderedMap[String, Int] = collections::ordered
   // (小屏 webdemo's 筛选会话 to 我参与的: the menu gone, the pointer left still where its choice was comes to rest over
   // Home's search key beside the filter, which lights as pointed at)
   ("小屏 webdemo: opener 「筛选会话：全部」 › 「我参与的」", 2),
+  // (大屏, an agent's tab pressed with the terminal or 任务 in front: the composer beside it says 按空格输入 at once, as
+  // what took Space lets go of it at the press; the tab comes once what it reads first is in hand. Kept back till then,
+  // the composer would say what Space no longer does)
+  ("大屏 chat-terminal-side: tab 「Claude」", 2),
+  ("大屏 chat-tabs-side: tab 「Claude · Opus 5.5」", 2),
   // (the rest, each its own)
-  ("中屏 newchat-preset-new-browse-repos: opener 「选择文件夹所在的 station: Willow」 › 「Maple」", 2),
   ("中屏 player-ended: toggle 「下一个」", 2),
   ("中屏 player-failed: toggle 「上一个」", 2),
   ("中屏 player-failed: toggle 「下一个」", 2),
@@ -1342,7 +1346,6 @@ let switches_known : collections::OrderedMap[String, Int] = collections::ordered
   ("中屏 player-video: toggle 「上一个」", 2),
   ("中屏 player-video: toggle 「下一个」", 2),
   ("大屏 chat-view-side: toggle 「搜索」", 2),
-  ("大屏 newchat-preset-new-browse-repos: opener 「选择文件夹所在的 station: Willow」 › 「Maple」", 2),
   ("大屏 player-ended: toggle 「下一个」", 2),
   ("大屏 player-failed: toggle 「上一个」", 2),
   ("大屏 player-failed: toggle 「下一个」", 2),
