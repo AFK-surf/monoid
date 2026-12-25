@@ -6,9 +6,9 @@
 #    - 4a: Atomic swap happy path (apply-mac + env nonce + ppid default + backup cleanup + lkg.json)
 #    - 4a': A trial that commits its health and quits at once is committed, not taken for a crash
 #    - 4b: Atomic swap immediate crash -> fast zombie-reap detection + rollback + quarantine + relaunch old
-#    - 4b': A new build macOS refuses to open is asked for again; refused every time (or never answered for, with nothing
-#           of it run), it is given back, never quarantined,
-#           recorded with a longer hold each time, and the old build is opened; one that also crashes is quarantined
+#    - 4b': A new build macOS refuses to open is asked for again; refused every time, it is given back, never
+#           quarantined, recorded with a longer hold each time, and the old build is opened. One that crashes is quarantined,
+#           also where it was refused before or nobody saw it run, and is never recorded as opened
 #    - 4c: Real TS `release-sign.ts` (desktop + station) -> `verify-manifest` -> `stage` -> `launch-slot` -> `commit-health` + GC
 #    - 4d: Immutable slot crash (fast reap) + hung trial child termination -> rollback + quarantine
 #    - 4d': A slot that crashes once is launched again within its attempts and committed, not quarantined
@@ -188,18 +188,18 @@ cat > "$T2R/open.sh" <<EOF
 ver=\$(cat "\$1/version.txt")
 echo "\$ver" >> "$T2R/launched.log"
 [ "\$ver" = NEW-211 ] && "$BIN" commit-health --state-dir "\$2" --build 211 && sleep 1
-[ "\$ver" = CRASH-213 ] && exit 134
+case "\$ver" in CRASH-*) exit 134 ;; esac
 exit 0
 EOF
 chmod +x "$T2R/open.sh"
-refused_update() { # <refusals> <version text> <build> <launch-cmd>
+refused_update() { # <refusals> <version text> <build> <launch-cmd> [health timeout ms]
   rm -rf "$T2R/target" "$T2R/staged"
   : > "$T2R/launched.log"
   mkdir -p "$T2R/target" "$T2R/staged"
   printf 'OLD-210' > "$T2R/target/version.txt"
   printf '%s' "$2" > "$T2R/staged/version.txt"
   STILLFAIL_UPDATER_TEST_REFUSE_OPENS="$1" "$BIN" apply-mac --target "$T2R/target" --staged "$T2R/staged" \
-    --state-dir "$T2R/state" --build "$3" --prev-build 210 --reopen 1 --health-timeout-ms 6000 \
+    --state-dir "$T2R/state" --build "$3" --prev-build 210 --reopen 1 --health-timeout-ms "${5:-6000}" \
     --skip-mac-bundle-check 1 --launch-cmd "$4"
 }
 given_back() { # <build>: the old build is back, the new one kept for later and not called bad
@@ -227,20 +227,30 @@ given_back 212
 [ "$(record_field count)" = 2 ]
 [ $(($(record_field retryAt) - $(record_field at))) = 7200 ]
 wait_file_eq "$T2R/launched.log" "OLD-210" 20 0.05
-# (the system never answers and runs nothing: the health wait ends, and the new build is not to blame either)
-if refused_update unanswered WAIT-214 214 "$T2R/open.sh"; then
-  echo "FAIL: apply-mac should exit non-zero when the new build does not open" >&2
+# (no answer in time, then the new build comes up by itself and crashes before anyone sees it: quarantined)
+if refused_update unanswered CRASH-214 214 "$T2R/open.sh" 3000; then
+  echo "FAIL: apply-mac should exit non-zero on rollback" >&2
   exit 1
 fi
-given_back 214
-[ "$(record_field build) $(record_field opened) $(record_field count)" = "214 false 1" ]
+[ "$(cat "$T2R/target/version.txt")" = "OLD-210" ]
+grep -q CRASH-214 "$T2R/launched.log"
+grep -q '"badBuilds":\[214\]' "$T2R/state/state.json" || { echo "FAIL: a build that crashed unseen was not quarantined" >&2; exit 1; }
+[ "$(record_field build) $(record_field count)" = "212 2" ]
+# (refused before, then refused and not answered for: never told as opened, and the refusals counted so far stay)
+if refused_update refused,unanswered HANG-212 212 "$T2R/open.sh" 3000; then
+  echo "FAIL: apply-mac should exit non-zero on rollback" >&2
+  exit 1
+fi
+grep -q '"badBuilds":\[214,212\]' "$T2R/state/state.json"
+[ "$(record_field build) $(record_field opened) $(record_field count)" = "212 false 2" ] ||
+  { echo "FAIL: an open nobody saw was told as opened: $(cat "$T2R/state/open-failures.json")" >&2; exit 1; }
 # (refused, then it crashes both times it runs: quarantined, as any crash is)
 if refused_update 1 CRASH-213 213 "$T2R/open.sh"; then
   echo "FAIL: apply-mac should exit non-zero on rollback" >&2
   exit 1
 fi
 [ "$(cat "$T2R/target/version.txt")" = "OLD-210" ]
-grep -q '"badBuilds":\[213\]' "$T2R/state/state.json"
+grep -q '"badBuilds":\[214,212,213\]' "$T2R/state/state.json"
 [ "$(grep -c CRASH-213 "$T2R/launched.log")" = 2 ]
 # (refused twice, then it opens: committed, and told as opened)
 refused_update 2 NEW-211 211 "$T2R/open.sh"

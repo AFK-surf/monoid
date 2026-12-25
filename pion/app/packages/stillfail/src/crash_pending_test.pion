@@ -7,6 +7,8 @@ extern "C" fn crash_begin(mask : Int, reporting : Int, detail : Int) -> Unit = "
 
 extern "C" fn crash_end() -> Int = "sf_test_crash_end"
 
+extern "C" fn update_reads() -> Int = "sf_test_update_reads"
+
 ///|
 /// Each `client.error` call said, as (source, message).
 fn client_errors(sent : Array[String]) -> Array[(String, String)] {
@@ -43,6 +45,11 @@ fn check_crash_pending(platform : Int, mask : Int, reporting : Int, detail : Int
   t.dispose()
   if reads != reporting || sent.length() != expected.length() || client_errors(sent) != expected {
     panic("platform=\{platform} mask=\{mask} reads=\{reads} got " + sent.join(" | "))
+  }
+  // (taken with reporting off too, or what went wrong meanwhile would be told once it is on again)
+  let taken = update_reads()
+  if taken != (if detail > 0 { 1 } else { 0 }) {
+    panic("platform=\{platform} reporting=\{reporting}: the update record was taken \{taken} times")
   }
   for wire in sent {
     guard codec::parse_json(wire) is Ok(codec::Json::Object(m)) else { panic("bad call") }

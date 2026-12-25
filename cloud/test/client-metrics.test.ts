@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { extractClientMetrics, mergeMetrics, emptyMetrics, type ClientMetricsDelta } from "../src/client-metrics.ts";
+import { ERRORS, extractClientMetrics, mergeMetrics, emptyMetrics, type ClientMetricsDelta } from "../src/client-metrics.ts";
 import { CLIENT_KEEP, CLIENT_SLOT, clientMetricsView, slotOf, type ClientMetricsView } from "../src/client-metrics-view.ts";
 import { HUB_METRICS, type HubLoad } from "../src/hub-load.ts";
 import { hubSlot } from "../src/hub-load-view.ts";
@@ -230,6 +230,15 @@ async function later(h: Harness, seconds: number): Promise<number> {
   assert.equal(response.status, 200);
   return (await response.json() as { now: number }).now;
 }
+
+test("every error source the apps name is shown apart, however many come at once", async (t) => {
+  const h = await harness();
+  t.after(() => h.close());
+  const db = await object(h);
+  await db.recordClientMetrics(extractClientMetrics(resources([...ERRORS].map((source) => span("client.error", { source }))), null)!);
+  const shown = (await db.clientMetricsView()).day.dims.error_source!.map((row) => row.name);
+  assert.deepEqual(shown.sort(), [...ERRORS].sort());
+});
 
 test("SQLite merges histograms, caps dimensions on read, and prunes idle data after eight days", async (t) => {
   const h = await harness();

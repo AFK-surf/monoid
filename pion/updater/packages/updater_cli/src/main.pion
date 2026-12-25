@@ -1517,9 +1517,21 @@ fn launch_target_app(
   build : Int64,
   open_timeout_ms : Int64,
 ) -> updater_sys::MacOpen {
-  // (a test: the system refuses this many opens yet, or gives no answer and runs nothing)
+  // (a test: the system refuses this many opens yet; or it gives no answer in time, and the app comes up unseen)
   let refuse = match updater_sys::getenv("STILLFAIL_UPDATER_TEST_REFUSE_OPENS") {
-    Some("unanswered") => return updater_sys::MacOpen::Pending
+    Some("unanswered") => {
+      match launch_cmd {
+        Some(cmd) => {
+          let _ = updater_sys::spawn_detached(cmd, [cmd, target, state_dir])
+        }
+        None => ()
+      }
+      return updater_sys::MacOpen::Pending
+    }
+    Some("refused,unanswered") => {
+      let _ = updater_sys::setenv("STILLFAIL_UPDATER_TEST_REFUSE_OPENS", "unanswered")
+      return updater_sys::MacOpen::Refused("refused by a test")
+    }
     Some(v) => parse_nonneg_i64(v).unwrap_or(0L)
     None => 0L
   }
@@ -1911,8 +1923,11 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
   let _ = updater_sys::setenv("STILLFAIL_UPDATER_STATE_DIR", state_dir)
 
   let mut launch_err = ""
-  // Why the system never got the new build to run, "" where it did.
+  // Why the system refused to run the new build to the last, "" where it did not say so. No answer is no refusal: what
+  // came up after it and ended between two looks was a crash nobody saw, so such a build is judged as one that ran.
   let mut not_opened = ""
+  // The last refusal ("" for none) and the asks it took, told as opened only once the build's health is committed.
+  let mut open_refusal = ""
   let mut open_tries = 0
   let mut launched_pid = 0L
   let mut health_deadline = 0L
@@ -1927,22 +1942,19 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
 
   let mut committed = false
   let mut premature_exit = false
-  // Whether any process of the new build was seen. An open the system has not answered yet may be waiting for a scan of
-  // the bundle or for the person (a prompt of the system's), with nothing of the build run.
-  let mut seen_running = false
   while true {
     let mut crashed_opening = false
     if to_open {
       to_open = false
       let asked = open_target_app(target, launch_cmd, state_dir, nonce, build, open_timeout_ms=open_timeout)
       health_deadline = asked.asked_at + health_timeout_ms
-      open_tries = asked.tries
+      if asked.refusal.length() > 0 {
+        open_refusal = asked.refusal
+        open_tries = asked.tries
+      }
       match asked.end {
         OpenEnd::Opened(cpid) => {
           launched_pid = cpid
-          if asked.refusal.length() > 0 {
-            record_open(state_dir, build, prev_build, true, asked.tries, asked.refusal)
-          }
           if cpid > 0L {
             st = set_trial_pid(st, cpid)
             if !save_state(state_dir, st) {
@@ -1962,9 +1974,10 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
           crashed_opening = true
         }
         OpenEnd::Refused(why) => {
-          if !skip_bundle_check && updater_sys::mac_bundle_running_count(target) > 0 {
-            // (the person got it open after the last ask: its health is waited for as that of one opened here)
-            log_msg(state_dir, "apply-mac: refused, yet running; continuing health wait")
+          if !skip_bundle_check && updater_sys::mac_bundle_running_count(target) != 0 {
+            // (the person got it open after the last ask, or it cannot be told that nobody did: its health is waited
+            // for as that of one opened here, and it is judged as one that ran)
+            log_msg(state_dir, "apply-mac: refused, yet running or not known not to; continuing health wait")
           } else {
             // A build that crashed at its first start and is then refused did run: it is judged by the crash.
             if st.trial_attempts <= 1 { not_opened = why } else { launch_err = why }
@@ -2003,6 +2016,9 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
                 let _ = save_lkg(state_dir, build)
                 forget_bundle(active_backup)
                 log_msg(state_dir, "apply-mac: health confirmed for build=" + build.to_string() + " pid=" + receipt.pid.to_string() + "; committed and cleaned backup")
+                if open_refusal.length() > 0 {
+                  record_open(state_dir, build, prev_build, true, open_tries, open_refusal)
+                }
                 committed = true
                 break
               } else {
@@ -2038,13 +2054,7 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
       premature_exit = true
       break
     }
-    if !seen_running {
-      seen_running = launched_pid > 0L || updater_sys::mac_bundle_running_count(target) > 0
-    }
     if updater_sys::mono_ms() >= health_deadline {
-      if !seen_running && st.trial_attempts <= 1 {
-        not_opened = "no answer, no process"
-      }
       break
     }
     updater_sys::sleep_ms(50L)
