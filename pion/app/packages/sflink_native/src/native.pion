@@ -119,7 +119,14 @@ fn finish_auth_cb(req_id : Int, expected_sub : String, res : link_ui::MonoidIden
   })
   match taken {
     Some((cb, true)) => {
-      if res is link_ui::MonoidIdentityTokenResult::Ok(_) { sl_refused.set("") }
+      if res is link_ui::MonoidIdentityTokenResult::Ok(_) {
+        sl_refused.set("")
+        // (monoid.link itself may still not be reached, however long: what is kept is told, for the network is there)
+        match host_world() {
+          Some(w) => if faults_to_tell(w, sflink_data_dir(), true) { handle_faults_post("", None) }
+          None => ()
+        }
+      }
       cb(res)
     }
     Some((cb, false)) => cb(ask_again())
@@ -132,6 +139,12 @@ fn finish_auth_cb(req_id : Int, expected_sub : String, res : link_ui::MonoidIden
 fn ask_again() -> link_ui::MonoidIdentityTokenResult {
   identity_noted("account-left", "")
   link_ui::MonoidIdentityTokenResult::Refused
+}
+
+fn host_world() -> Option[World] {
+  let mut said : Option[World] = None
+  sl_state.with_lock(fn(st : SflinkState) -> Unit { said = st.world })
+  said
 }
 
 fn let_go_auth_cbs() -> Unit {
@@ -387,9 +400,10 @@ fn back_told(tell : (Option[sfbase::MonoidLinkBack]) -> Unit) -> (Option[link_ui
 
 /// No identity of the account signed in here, told as what its code is known to be (`identity_why`). The log says where
 /// it stopped (`step`) and the code, the page the same two: never the account, the nonce, a token or the core's words.
-fn identity_failed(step : String, code : String, words : String) -> link_ui::MonoidIdentityTokenResult {
+fn identity_failed(sub : String, step : String, code : String, words : String) -> link_ui::MonoidIdentityTokenResult {
   let code = identity_code(code, words)
   identity_noted(step, code)
+  login_fault_kept(sub, step, code)
   sl_refused.set(if code == "" { step } else { step + "/" + code })
   identity_why(code)
 }
@@ -418,6 +432,44 @@ fn identity_code(code : String, words : String) -> String {
   } else {
     code
   }
+}
+
+/// No identity came for `sub`, kept as the runtime's own faults are; none where the plugin is closed or that account left
+/// meanwhile, which is no fault.
+fn login_fault_kept(sub : String, step : String, code : String) -> Unit {
+  let mut stands = false
+  let mut world : Option[World] = None
+  sl_state.with_lock(fn(st : SflinkState) -> Unit {
+    stands = st.coord.enabled && sub != "" && st.account.0 == sub
+    world = st.world
+  })
+  match world {
+    Some(w) if stands => {
+      let (why, status) = identity_fault(step, code)
+      let at = clock_now_ms(w)
+      faults_kept(w, sflink_data_dir(), at, fn(book) { book.add("login_token", why, status, at, 0L) })
+    }
+    _ => ()
+  }
+}
+
+/// What was kept of monoid.link's faults told to the core, which sends it as the app's other faults, or not at all.
+fn handle_faults_post(_raw : String, _bytes : Option[Bytes]) -> Unit {
+  let lines = faults_taken()
+  match sl_ui_src.v {
+    Some(src) => {
+      for line in lines {
+        (src.call)("client.error", codec::Json::Object(collections::ordered_map_from_array([
+          ("source", codec::Json::String("monoid_link")), ("message", codec::Json::String(line)),
+        ])), sfbase::answer_unread)
+      }
+    }
+    None => ()
+  }
+}
+
+fn sflink_reports_allowed(on : Bool) -> Unit {
+  match host_world() { Some(w) => faults_allowed(w, sflink_data_dir(), on), None => () }
 }
 
 fn identity_noted(step : String, code : String) -> Unit {
@@ -459,13 +511,13 @@ fn handle_auth_post(raw : String, _bytes : Option[Bytes]) -> Unit {
     return ()
   }
   if nonce == "" {
-    finish_auth_cb(req_id, req_sub, identity_failed("nonce", "", "invalid nonce"))
+    finish_auth_cb(req_id, req_sub, identity_failed(req_sub, "nonce", "", "invalid nonce"))
     return ()
   }
   let src = match sl_ui_src.v {
     Some(s) => s
     Option::None => {
-      finish_auth_cb(req_id, req_sub, identity_failed("no-page", "", "no page"))
+      finish_auth_cb(req_id, req_sub, identity_failed(req_sub, "no-page", "", "no page"))
       return ()
     }
   }
@@ -484,14 +536,14 @@ fn handle_auth_post(raw : String, _bytes : Option[Bytes]) -> Unit {
       Ok(j) => {
         let aud = settings::text(Some(j), "audience")
         if aud != "" && aud != "monoid.link" {
-          finish_auth_cb(req_id, req_sub, identity_failed("audience", "", "audience mismatch"))
+          finish_auth_cb(req_id, req_sub, identity_failed(req_sub, "audience", "", "audience mismatch"))
           return ()
         }
         let tok = settings::text(Some(j), "identity_token")
         if tok != "" {
           finish_auth_cb(req_id, req_sub, link_ui::MonoidIdentityTokenResult::Ok(tok))
         } else {
-          finish_auth_cb(req_id, req_sub, identity_failed("answer", "", "missing identity_token"))
+          finish_auth_cb(req_id, req_sub, identity_failed(req_sub, "answer", "", "missing identity_token"))
         }
       }
       Err(e) => {
@@ -502,7 +554,7 @@ fn handle_auth_post(raw : String, _bytes : Option[Bytes]) -> Unit {
           post_ui_json("sflink.auth", identity_ask_body(req_id, nonce, true))
           return ()
         }
-        finish_auth_cb(req_id, req_sub, identity_failed(if again { "core-again" } else { "core" }, code, settings::error_text(e)))
+        finish_auth_cb(req_id, req_sub, identity_failed(req_sub, if again { "core-again" } else { "core" }, code, settings::error_text(e)))
       }
     }
   })
@@ -556,9 +608,15 @@ pub extern "C" fn pion_sflink_worker_entry() -> Unit {
         return ()
       }
       let calls = item.host.link_station
-      let hear_no_more = fn() -> Unit { match calls { Some(c) => c.close(), None => () } }
+      let world = item.world
+      let conn_log : Channel[link_runtime::LinkConnEvent] = Channel::new(64)
+      let hear_no_more = fn() -> Unit {
+        match calls { Some(c) => c.close(), None => () }
+        conn_log.close()
+      }
       scope(item.world, fn(s : Scope) -> Unit {
         match calls { Some(c) => spawn(s, fn() -> Unit { forward_station_calls(c) }), None => () }
+        spawn(s, fn() -> Unit { keep_link_faults(world, sflink_data_dir(), conn_log, fn() { post_ui_json("sflink.faults", "{}") }) })
         let (worker, handle) = link_runtime::start_link_plugin_runtime(
           item.world,
           s,
@@ -566,6 +624,7 @@ pub extern "C" fn pion_sflink_worker_entry() -> Unit {
           item.root_home_dir,
           "",
           "",
+          conn_log=Some(conn_log),
         )
         let stop_ch : Channel[Int] = Channel::new(1)
         let mut accepted = false
@@ -721,6 +780,7 @@ fn sflink_account_changed(sub : String, label : String, name : String) -> Unit {
     }
   })
   if left { drop_station_asks() }
+  match host_world() { Some(w) => faults_account(w, sflink_data_dir(), sub), None => () }
   match handle_opt {
     Some(h) => h.notify_host_account_changed(sub)
     None => ()
@@ -818,6 +878,7 @@ fn sflink_mount(parent : view::View, src : sfbase::Source, frame : sfbase::Monoi
     }
   })
   if left { let_go_auth_cbs() }
+  match host_world() { Some(w) => faults_account(w, sflink_data_dir(), sub), None => () }
   let active = ensure_started()
   if active > 0 {
     sl_ready_gen.set(active)
@@ -879,6 +940,7 @@ pub fn install(w : World) -> Unit {
   ui::on_message("sflink.auth", handle_auth_post)
   ui::on_message("sflink.ready", handle_ready_post)
   ui::on_message("sflink.station", handle_station_post)
+  ui::on_message("sflink.faults", handle_faults_post)
   sfbase::monoid_link_set_hooks(sfbase::MonoidLinkHostHooks::{
     mount: sflink_mount,
     account_changed: sflink_account_changed,
@@ -886,6 +948,7 @@ pub fn install(w : World) -> Unit {
     system_wake: sflink_system_wake,
     active_runtimes: sflink_active_runtimes,
     link_waits: fn() { sl_link_waits.set(sl_link_waits.untracked() + 1) },
+    reports_allowed: sflink_reports_allowed,
   })
 }
 
@@ -904,5 +967,6 @@ pub fn install_fixture(make_snapshot : (Bool) -> link_ui::UiSnapshot) -> Unit {
     system_wake: fn() { () },
     active_runtimes: fn() { 0 },
     link_waits: fn() { () },
+    reports_allowed: fn(_) { () },
   })
 }

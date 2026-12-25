@@ -20,6 +20,8 @@ pub struct MonoidLinkHostHooks {
   pub active_runtimes : () -> Int
   /// A chat's link to open in the plugin's page, once it is up (`monoid_link_waiting_take`).
   pub link_waits : () -> Unit
+  /// Whether the person lets this device send reports, told as it is read and as it changes, with the plugin on or off.
+  pub reports_allowed : (Bool) -> Unit
 }
 
 // monoid-process-global: installed once by `stillfail_host` (or `sffilm`) before `run_app`.
@@ -239,6 +241,14 @@ pub fn monoid_link_waiting_node(parent : view::View, frame : MonoidLinkFrame) ->
 pub fn monoid_link_account_changed(sub : String, label : String, name : String) -> Unit {
   match monoid_link_hooks.v {
     Some(h) => (h.account_changed)(sub, label, name)
+    Option::None => ()
+  }
+}
+
+/// Tell the native plugin whether the person lets this device send reports: off, what it kept of its faults goes at once.
+pub fn monoid_link_reports_allowed(on : Bool) -> Unit {
+  match monoid_link_hooks.v {
+    Some(h) => (h.reports_allowed)(on)
     Option::None => ()
   }
 }

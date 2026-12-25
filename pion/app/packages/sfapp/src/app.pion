@@ -1337,6 +1337,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       if !on && sfbase::reporting_host.get() is Some(host) && (host.get)() {
         (host.set)(false)
       }
+      sfbase::monoid_link_reports_allowed(on)
       if traced {
         (src.call)("client.reports", codec::Json::Object(collections::ordered_map_from_array([("on", (if on { codec::Json::True } else { codec::Json::False }))])), sfbase::answer_unread)
       }

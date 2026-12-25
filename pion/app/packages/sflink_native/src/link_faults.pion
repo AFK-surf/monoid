@@ -1,0 +1,289 @@
+// Why monoid.link's connection went, or no sign in to it came: kept on this device in fixed words and numbers alone, and
+// told once monoid.link is reached again, as the app's other faults are (`client.error`). While it is gone nothing could
+// be told, and on Windows the plugin's own log goes nowhere.
+// What is kept is one account's, in one small file of the plugin's directory: gone as that account leaves, and never
+// written while the person has reports off. Closing the plugin, signing out and the app ending are no faults.
+
+import "codec"
+import "collections"
+import "fs"
+import "link_runtime"
+import "settings"
+
+/// Unlike ones kept at most; one more is only counted.
+let FAULTS_MOST : Int = 32
+/// Where monoid.link is never reached, what is kept is told this often as an identity comes: the network is there then.
+let FAULTS_TOLD_AGAIN_MS : Int64 = 600000L
+
+/// Where it went wrong: the plugin's steps, and the app's own (`login_token`: no identity of the account to sign in with).
+let FAULT_PHASES : Array[String] = [
+  "connect", "auth_send", "auth", "subscribe_send", "drain_read", "wake_ping_send", "ping_send", "ping_timeout", "read", "login_exchange",
+  "login_token",
+]
+let FAULT_WHYS : Array[String] = [
+  "timeout", "pong_timeout", "dns", "tls", "proxy", "refused", "reset", "unreachable", "eof", "http_status", "ws_close", "auth_rejected",
+  "protocol", "io", "unknown", "network", "device", "signed_out", "stale", "rate_limited", "no_page", "bad_answer",
+]
+
+/// Those alike in `phase`, `why` and `code`, as one.
+struct FaultRow {
+  phase : String
+  why : String
+  code : Int
+  first : Int64
+  mut last : Int64
+  /// How long the last one's connection had stood.
+  mut up_ms : Int64
+  mut times : Int
+}
+
+struct FaultBook {
+  rows : Array[FaultRow]
+  /// Those not among `rows`: of a full channel, or past `FAULTS_MOST`.
+  mut dropped : Int
+}
+
+fn FaultBook::new() -> FaultBook { FaultBook::{ rows: [], dropped: 0 } }
+
+fn FaultBook::is_empty(self : FaultBook) -> Bool { self.rows.length() == 0 && self.dropped == 0 }
+
+fn FaultBook::add(self : FaultBook, phase : String, why : String, code : Int, at : Int64, up_ms : Int64) -> Unit {
+  for r in self.rows {
+    if r.phase == phase && r.why == why && r.code == code {
+      r.times += 1
+      if at >= r.last { r.last = at; r.up_ms = up_ms }
+      return
+    }
+  }
+  if self.rows.length() >= FAULTS_MOST {
+    self.dropped += 1
+  } else {
+    self.rows.push(FaultRow::{ phase, why, code, first: at, last: at, up_ms, times: 1 })
+  }
+}
+
+/// What is told of it, a line a row, the first with how many are missing: words of this file and numbers.
+fn FaultBook::lines(self : FaultBook) -> Array[String] {
+  let out : Array[String] = []
+  for r in self.rows {
+    out.push("phase=\{r.phase} why=\{r.why} code=\{r.code} first=\{r.first} last=\{r.last} up_ms=\{r.up_ms} times=\{r.times}")
+  }
+  if self.dropped > 0 {
+    let said = "dropped=\{self.dropped}"
+    if out.length() > 0 { out[0] = out[0] + " " + said } else { out.push(said) }
+  }
+  out
+}
+
+fn faults_number(n : Int64) -> codec::Json { codec::Json::Number(n.to_double(), Option::None) }
+
+fn FaultBook::text(self : FaultBook, account : String) -> String {
+  let rows : Array[codec::Json] = []
+  for r in self.rows {
+    rows.push(codec::Json::Object(collections::ordered_map_from_array([
+      ("phase", codec::Json::String(r.phase)), ("why", codec::Json::String(r.why)), ("code", faults_number(r.code.to_int64())),
+      ("first", faults_number(r.first)), ("last", faults_number(r.last)), ("up_ms", faults_number(r.up_ms)),
+      ("times", faults_number(r.times.to_int64())),
+    ])))
+  }
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("account", codec::Json::String(account)), ("dropped", faults_number(self.dropped.to_int64())), ("rows", codec::Json::Array(rows)),
+  ])).stringify()
+}
+
+/// `text` as it was kept for `account`; nothing of another's, and no word that is not one of this file's.
+fn faults_read(text : String, account : String) -> FaultBook {
+  let book = FaultBook::new()
+  let kept = match codec::parse_json(text) { Ok(j) => Some(j), Err(_) => return book }
+  if settings::text(kept, "account") != account { return book }
+  let whole = fn(row : codec::Json, key : String) -> Int64 { settings::number(Some(row), key).to_int64() }
+  for row in settings::items(kept, "rows") {
+    let phase = settings::text(Some(row), "phase")
+    let why = settings::text(Some(row), "why")
+    if book.rows.length() < FAULTS_MOST && FAULT_PHASES.contains(phase) && FAULT_WHYS.contains(why) {
+      book.rows.push(FaultRow::{
+        phase, why, code: whole(row, "code").to_int(), first: whole(row, "first"), last: whole(row, "last"), up_ms: whole(row, "up_ms"),
+        times: whole(row, "times").to_int(),
+      })
+    }
+  }
+  book.dropped = settings::number(kept, "dropped").to_int()
+  book
+}
+
+struct FaultKeeper {
+  /// Whether the person lets reports be sent: none until the app's settings are read, when nothing is kept.
+  mut on : Option[Bool]
+  mut account : String
+  /// Nothing from before this is kept: it was another account's, or came while reports were off.
+  mut since : Int64
+  mut told_at : Int64
+  /// Lines on their way to the UI thread, which alone calls the core.
+  mut out : Array[String]
+}
+
+// monoid-process-global: what the plugin's threads and the UI thread keep of its faults, and the file's one lock.
+let sl_faults : Mutex[FaultKeeper] = Mutex::new(FaultKeeper::{ on: None, account: "", since: 0L, told_at: 0L, out: [] })
+
+fn faults_path(dir : String) -> String { dir + "/conn_faults.json" }
+
+/// The file gone; whether it is.
+fn faults_drop(w : World, dir : String) -> Bool {
+  if dir == "" { return true }
+  match fs::remove_file(w, faults_path(dir)) {
+    Ok(_) => true
+    Err(_) => fs::read_file(w, faults_path(dir)) is Err(_)
+  }
+}
+
+fn FaultKeeper::book(self : FaultKeeper, w : World, dir : String) -> FaultBook {
+  match fs::read_file(w, faults_path(dir)) {
+    Ok(b) => faults_read(b.to_string(), self.account)
+    Err(_) => FaultBook::new()
+  }
+}
+
+/// `change` made to what is kept, for something that came at `at`.
+fn faults_kept(w : World, dir : String, at : Int64, change : (FaultBook) -> Unit) -> Unit {
+  sl_faults.with_lock(fn(k : FaultKeeper) -> Unit {
+    if dir == "" || k.on != Some(true) || k.account == "" || at < k.since { return }
+    let book = k.book(w, dir)
+    change(book)
+    if link_runtime::ensure_private_dir(w, dir) is Ok(_) {
+      let _ = link_runtime::write_secret_file_0600(w, faults_path(dir), book.text(k.account).to_bytes())
+    }
+  })
+}
+
+/// What is kept taken off the disk to be told; whether there is any. `now_and_then`: only where the last was a while ago.
+fn faults_to_tell(w : World, dir : String, now_and_then : Bool) -> Bool {
+  let mut any = false
+  sl_faults.with_lock(fn(k : FaultKeeper) -> Unit {
+    if dir == "" || k.on != Some(true) || k.account == "" { return }
+    let now = clock_now_ms(w)
+    if now_and_then && k.told_at > 0L && now >= k.told_at && now - k.told_at < FAULTS_TOLD_AGAIN_MS { return }
+    let book = k.book(w, dir)
+    // (one that cannot be taken off the disk would be told again each time)
+    if book.is_empty() || !faults_drop(w, dir) { return }
+    k.told_at = now
+    k.out = collections::arr_concat(k.out, book.lines())
+    any = true
+  })
+  any
+}
+
+/// The lines to tell, given once.
+fn faults_taken() -> Array[String] {
+  let mut lines : Array[String] = []
+  sl_faults.with_lock(fn(k : FaultKeeper) -> Unit {
+    lines = k.out
+    k.out = []
+  })
+  lines
+}
+
+/// The account monoid.link is used as: what was kept as another goes with it.
+fn faults_account(w : World, dir : String, account : String) -> Unit {
+  sl_faults.with_lock(fn(k : FaultKeeper) -> Unit {
+    if k.account == account { return }
+    if k.account != "" {
+      let _ = faults_drop(w, dir)
+      k.since = clock_now_ms(w)
+      k.told_at = 0L
+      k.out = []
+    }
+    k.account = account
+  })
+}
+
+/// The person's word on reports. Off, what is kept is gone at once; on again, nothing from meanwhile is told.
+fn faults_allowed(w : World, dir : String, on : Bool) -> Unit {
+  sl_faults.with_lock(fn(k : FaultKeeper) -> Unit {
+    if k.on == Some(on) { return }
+    if on {
+      if k.on == Some(false) { k.since = clock_now_ms(w) }
+    } else {
+      let _ = faults_drop(w, dir)
+      k.out = []
+    }
+    k.on = Some(on)
+  })
+}
+
+/// Keeps what the plugin says of its connection until `events` closes; `tell` as there is something to tell.
+fn keep_link_faults(w : World, dir : String, events : Channel[link_runtime::LinkConnEvent], tell : () -> Unit) -> Unit {
+  while events.recv() is Some(event) { link_fault_heard(w, dir, event, tell) }
+}
+
+fn link_fault_heard(w : World, dir : String, event : link_runtime::LinkConnEvent, tell : () -> Unit) -> Unit {
+  match event {
+    link_runtime::LinkConnEvent::Down(f, before) => faults_kept(w, dir, f.at_ms, fn(book) {
+      book.dropped += before
+      book.add(fault_phase(f.phase), fault_why(f.why), f.code, f.at_ms, f.up_ms)
+    })
+    link_runtime::LinkConnEvent::Up(at, before) => {
+      if before > 0 { faults_kept(w, dir, at, fn(book) { book.dropped += before }) }
+      if faults_to_tell(w, dir, false) { tell() }
+    }
+  }
+}
+
+fn fault_phase(at : link_runtime::LinkFaultAt) -> String {
+  match at {
+    link_runtime::LinkFaultAt::Connect => "connect"
+    link_runtime::LinkFaultAt::AuthSend => "auth_send"
+    link_runtime::LinkFaultAt::Auth => "auth"
+    link_runtime::LinkFaultAt::SubscribeSend => "subscribe_send"
+    link_runtime::LinkFaultAt::DrainRead => "drain_read"
+    link_runtime::LinkFaultAt::WakePingSend => "wake_ping_send"
+    link_runtime::LinkFaultAt::PingSend => "ping_send"
+    link_runtime::LinkFaultAt::PingTimeout => "ping_timeout"
+    link_runtime::LinkFaultAt::Read => "read"
+    link_runtime::LinkFaultAt::LoginExchange => "login_exchange"
+  }
+}
+
+fn fault_why(why : link_runtime::LinkFaultWhy) -> String {
+  match why {
+    link_runtime::LinkFaultWhy::Timeout => "timeout"
+    link_runtime::LinkFaultWhy::PongTimeout => "pong_timeout"
+    link_runtime::LinkFaultWhy::Dns => "dns"
+    link_runtime::LinkFaultWhy::Tls => "tls"
+    link_runtime::LinkFaultWhy::Proxy => "proxy"
+    link_runtime::LinkFaultWhy::Refused => "refused"
+    link_runtime::LinkFaultWhy::Reset => "reset"
+    link_runtime::LinkFaultWhy::Unreachable => "unreachable"
+    link_runtime::LinkFaultWhy::Eof => "eof"
+    link_runtime::LinkFaultWhy::HttpStatus => "http_status"
+    link_runtime::LinkFaultWhy::WsClose => "ws_close"
+    link_runtime::LinkFaultWhy::AuthRejected => "auth_rejected"
+    link_runtime::LinkFaultWhy::Protocol => "protocol"
+    link_runtime::LinkFaultWhy::Io => "io"
+    link_runtime::LinkFaultWhy::Unknown => "unknown"
+  }
+}
+
+/// Why no identity came, of where it stopped (`step`) and the core's code (`identity_code`), and the answer's status where
+/// the code says one.
+fn identity_fault(step : String, code : String) -> (String, Int) {
+  if step == "no-page" { return ("no_page", 0) }
+  if step != "core" && step != "core-again" { return ("bad_answer", 0) }
+  if code.length() == 8 && code.starts_with("http_") {
+    let mut n = 0
+    for i in 5..<8 {
+      let u = code.code_unit_at(i)
+      if u < 48 || u > 57 { return ("unknown", 0) }
+      n = n * 10 + (u - 48)
+    }
+    return ("http_status", n)
+  }
+  match code {
+    "host-network" | "network" => ("network", 0)
+    "host-local" => ("device", 0)
+    "timeout" | "cloud_silent" => ("timeout", 0)
+    "auth_stale" => ("stale", 0)
+    "signed_out" | "unauthenticated" | "unauthorized" | "session_invalidated" | "session_expired" | "invalid_session" => ("signed_out", 0)
+    "rate_limited" => ("rate_limited", 429)
+    _ => ("unknown", 0)
+  }
+}
