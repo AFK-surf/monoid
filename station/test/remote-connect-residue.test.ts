@@ -662,3 +662,145 @@ test("v8: concurrent learn during persist skips stale ghost repoint/delete and n
   assert.equal(wc.remote.surface("rb@orig-a")?.described.team, "T2", "rollback must not clobber concurrent learn()");
   assert.equal(wc.remote.surface("rb@orig-a")?.station, "st-newer");
 });
+
+test("forgetHub waits for initial remote-connects.json load before removing a Hub alias", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "forget-hub-load-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(
+    join(dir, "remote-connects.json"),
+    JSON.stringify({
+      "support@hub.ws_a": { station: HUB_PEER, described: desc("ws_a"), connectId: "support" },
+    }) + "\n",
+  );
+
+  const rc = new RemoteConnects(dir, () => "st-here", async () => ({ result: null }), () => null);
+  const forgotten = rc.forgetHub("support@hub.ws_a");
+  assert.equal(rc.writing(), true, "writing() must report true while forgetHub is pending");
+  await forgotten;
+  await rc.ready();
+  await rc.written();
+
+  assert.equal(rc.hubConnectId("support@hub.ws_a", "ws_a"), null, "load() must not resurrect a Hub alias forgotten before ready()");
+  assert.equal(rc.surface("support@hub.ws_a"), undefined);
+  const saved = JSON.parse(readFileSync(join(dir, "remote-connects.json"), "utf8")) as Record<string, unknown>;
+  assert.equal(saved["support@hub.ws_a"], undefined, "forgotten Hub alias must be removed from disk");
+});
+
+test("forgetHub write-error rollback preserves concurrent learn updates and clears stale surfaces", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "forget-hub-rollback-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const rc = new RemoteConnects(dir, () => "st-here", async () => ({ result: null }), () => null);
+  await rc.ready();
+
+  const t1Desc = { ...desc("ws_a"), team: "T1" };
+  const t2Desc = { ...desc("ws_a"), team: "T2" };
+  await rc.learnHub("swap@hub.ws_a", "ws_a", t1Desc, "swap-cid");
+  await rc.learnHub("keep@hub.ws_a", "ws_a", t1Desc, "keep-cid");
+
+  // Case 1: concurrent learn() during a failing forgetHub write must not be overwritten by rollback.
+  const file = (rc as unknown as { file: { write: (s: string) => Promise<void> } }).file;
+  const origWrite = file.write.bind(file);
+  let enteredFail!: () => void;
+  let rejectFail!: (e: Error) => void;
+  const failEntered = new Promise<void>((res) => { enteredFail = res; });
+  let failFirst = true;
+  file.write = async (s: string) => {
+    if (!failFirst) return origWrite(s);
+    failFirst = false;
+    enteredFail();
+    await new Promise<void>((_, rej) => { rejectFail = rej; });
+  };
+  const forgetting = rc.forgetHub("swap@hub.ws_a");
+  await failEntered;
+  rc.learn("swap@hub.ws_a", "st-peer", t2Desc);
+  assert.equal(rc.surface("swap@hub.ws_a")?.station, "st-peer");
+  file.write = origWrite;
+  rejectFail(new Error("simulated forgetHub disk failure"));
+  await assert.rejects(forgetting, /simulated forgetHub disk failure/);
+  await rc.written();
+
+  assert.equal(rc.hubConnectId("swap@hub.ws_a", "ws_a"), null, "rollback must not restore stale Hub alias over concurrent learn()");
+  assert.equal(rc.surface("swap@hub.ws_a")?.station, "st-peer");
+  assert.equal(rc.surface("swap@hub.ws_a")?.described.team, "T2");
+
+  // Case 2: without a concurrent update, a failing forgetHub write rolls back cleanly.
+  file.write = async () => {
+    file.write = origWrite;
+    throw new Error("disk full");
+  };
+  await assert.rejects(rc.forgetHub("keep@hub.ws_a"), /disk full/);
+  assert.equal(rc.hubConnectId("keep@hub.ws_a", "ws_a"), "keep-cid");
+  assert.equal(rc.surface("keep@hub.ws_a")?.station, HUB_PEER);
+
+  // Case 3: failing learnHub write clears any surface cached while write was in flight.
+  let enteredLearnFail!: () => void;
+  let rejectLearnFail!: (e: Error) => void;
+  const learnFailEntered = new Promise<void>((res) => { enteredLearnFail = res; });
+  file.write = async () => {
+    file.write = origWrite;
+    enteredLearnFail();
+    await new Promise<void>((_, rej) => { rejectLearnFail = rej; });
+  };
+  const learning = rc.learnHub("transient@hub.ws_a", "ws_a", t1Desc, "transient-cid");
+  await learnFailEntered;
+  assert.equal(rc.surface("transient@hub.ws_a")?.station, HUB_PEER);
+  rejectLearnFail(new Error("learnHub disk failure"));
+  await assert.rejects(learning, /learnHub disk failure/);
+  assert.equal(rc.surface("transient@hub.ws_a"), undefined, "learnHub rollback must evict cached surface");
+});
+
+test("writing() and written() track and flush queued #hubWrites", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "hub-writes-flush-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const rc = new RemoteConnects(dir, () => "st-here", async () => ({ result: null }), () => null);
+  await rc.ready();
+
+  // Immediately after enqueueing a Hub write (before microtasks enter file.write), writing() must be true.
+  const file = (rc as unknown as { file: { write: (s: string) => Promise<void> } }).file;
+  const origWrite = file.write.bind(file);
+  let entered1!: () => void;
+  let release1!: () => void;
+  let entered2!: () => void;
+  let release2!: () => void;
+  const write1Entered = new Promise<void>((res) => { entered1 = res; });
+  const write2Entered = new Promise<void>((res) => { entered2 = res; });
+  let callCount = 0;
+  file.write = async (s: string) => {
+    callCount += 1;
+    if (callCount === 1) {
+      entered1();
+      await new Promise<void>((res) => { release1 = res; });
+      return origWrite(s);
+    }
+    if (callCount === 2) {
+      entered2();
+      await new Promise<void>((res) => { release2 = res; });
+      return origWrite(s);
+    }
+    return origWrite(s);
+  };
+
+  const p1 = rc.learnHub("flush@hub.ws_a", "ws_a", desc("ws_a"), "flush-cid");
+  assert.equal(rc.writing(), true, "writing() must be true synchronously after learnHub() enqueues work");
+  await write1Entered;
+
+  // Queue a second Hub write (forgetHub) behind the in-flight learnHub write.
+  const p2 = rc.forgetHub("flush@hub.ws_a");
+  let writtenResolved = false;
+  const flushed = rc.written().then(() => { writtenResolved = true; });
+
+  // Finish the first write; written() must still wait for the queued forgetHub write.
+  release1();
+  await p1;
+  await write2Entered;
+  assert.equal(writtenResolved, false, "written() must not resolve before queued forgetHub completes");
+  assert.equal(rc.writing(), true, "writing() must remain true while queued forgetHub is in flight");
+
+  release2();
+  await p2;
+  await flushed;
+  assert.equal(writtenResolved, true);
+  assert.equal(rc.writing(), false, "writing() must clear once all Hub writes settle");
+  const saved = JSON.parse(readFileSync(join(dir, "remote-connects.json"), "utf8")) as Record<string, unknown>;
+  assert.equal(saved["flush@hub.ws_a"], undefined, "persisted file must reflect the flushed forgetHub");
+});
