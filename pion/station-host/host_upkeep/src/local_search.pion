@@ -965,6 +965,11 @@ pub fn run_local_search_with(
     search_sort_groups(all)
   }
   let pending = flags.load()
+  // Reused groups were stored only uncut, so their `more: true` is a page boundary as `q_obs.more_hits` counts it.
+  let mut reused_more = false
+  for g in reused_groups {
+    if search_group_more(g) { reused_more = true }
+  }
   let emit_final_summary = fn() -> Unit {
     let (group_trunc, hits) = summarize_search_groups(merged_groups)
     emit_summary(
@@ -980,7 +985,7 @@ pub fn run_local_search_with(
       jobs_t_cand_rows,
       jobs_t_delta_rows,
       q_obs.deadline_truncated,
-      q_obs.more_hits,
+      q_obs.more_hits || reused_more,
       (q_obs.msg_ms, q_obs.chat_ms, q_obs.history_ms, q_obs.file_ms, q_obs.job_ms, q_obs.other_ms),
       q_obs.extra_cpu_ns,
       Some(remaining_kinds.contains("message") && words.length() > 0 && search_is_file_backed(db.path())),
@@ -1016,18 +1021,17 @@ pub fn run_local_search_with(
           Some(g0) if !sql_db::search_threads_committing() && sql_db::search_threads_write_gen() == g0 => {
             let mut chat_json : Option[String] = None
             let mut msg_json : Option[String] = None
-            let mut threads_trunc = trunc_threads_meta
             for g in found.groups {
               let kind = search_group_kind(g)
               if kind == "chat" {
-                if search_group_more(g) { threads_trunc = true }
                 chat_json = Some(base_codec::json_stringify(g))
               } else if kind == "message" {
-                if search_group_more(g) { threads_trunc = true }
                 msg_json = Some(base_codec::json_stringify(g))
               }
             }
-            if !threads_trunc {
+            // A group's `more: true` alone is a page boundary (more matches than `offset + limit`), the same for
+            // the same key while nothing was written; only a deadline cut (`trunc_threads_meta`) leaves it unsure.
+            if !trunc_threads_meta {
               threads_entry = Some(SearchThreadsEntry::{
                 has_chat: want_chat,
                 has_message: want_msg,
@@ -1046,14 +1050,12 @@ pub fn run_local_search_with(
         match jobs_g0 {
           Some(g0) if !sql_db::search_jobs_committing() && sql_db::search_jobs_write_gen() == g0 => {
             let mut job_json : Option[String] = None
-            let mut job_trunc = trunc_jobs_meta
             for g in found.groups {
               if search_group_kind(g) == "job" {
-                if search_group_more(g) { job_trunc = true }
                 job_json = Some(base_codec::json_stringify(g))
               }
             }
-            if !job_trunc {
+            if !trunc_jobs_meta {
               job_entry = Some(SearchJobEntry::{
                 job_json: job_json,
                 stamp: SearchStamp::{ gen: g0, ext_token: ext0, file_id: cur_fid0, conn_token: conn0, db_path: db_path0, data_version: dv0, total_changes: tc0 },
