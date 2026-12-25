@@ -59,8 +59,15 @@ test("the console and workspace pane show organization controls only with an ent
       name: "admin-enterprise-fixture", enforce: "pre",
       load(id) {
         if (id.endsWith("/admin/store.ts")) return `
+          import { feedback } from "./views/admin.ts";
           export const afterWrite = async () => {};
-          export const useView = ({ topic, id, list }) => topic === "adminItem" ? { value: {
+          export const read = async () => {};
+          const report = (id) => {
+            const loading = location.search === "?loading";
+            return feedback(id, { feedback: [{ id, number: 7, title: "Report", body: "Steps", logs: loading ? null : "one\\n\\nthree" }] }, loading);
+          };
+          export const useView = ({ topic, id, list }) => topic === "adminItem" && list === "feedback" ? { value: report(id) }
+            : topic === "adminItem" ? { value: {
             id, title: "Design", people: "1", members: [], invitations: [],
             org: id === "owned" ? { id: "o", name: "Studio" } : undefined,
             stations: [{ id: "s", name: "Lab", state: "offline" }]
@@ -101,7 +108,7 @@ test("the console and workspace pane show organization controls only with an ent
   const page = await browser.newPage({ locale: "zh-CN" });
   await page.route("**/*", (route) => {
     const path = new URL(route.request().url()).pathname;
-    return route.fulfill({ path: join(out, path.startsWith("/workspaces/") ? "index.html" : path) });
+    return route.fulfill({ path: join(out, path.startsWith("/workspaces/") || path.startsWith("/feedback/") ? "index.html" : path) });
   });
   const words = catalog("zh");
   for (const local of [false, true]) {
@@ -139,5 +146,21 @@ test("the console and workspace pane show organization controls only with an ent
     await page.locator('nav a[href="/workspaces"]').click();
     assert.equal(await page.locator('nav a[href="/workspaces"][aria-current="page"]').count(), 1);
     assert.equal(await page.locator('main a[href="/workspaces/u1"]').count(), 0);
+  });
+  await t.test("copying a report waits for its log lines", async () => {
+    const url = "https://admin.example.com/feedback/F7";
+    const copy = page.getByRole("button", { name: String(words["web-pages.admin.fb.copy"]), exact: true });
+    await page.goto(url + "?loading");
+    assert.ok(await copy.isDisabled());
+    await page.goto(url);
+    assert.ok(await copy.isEnabled());
+    const text = await copy.evaluate((button) => {
+      let copied = "";
+      Object.defineProperty(navigator, "clipboard", { value: { writeText: async (value: string) => { copied = value; } } });
+      (button as HTMLButtonElement).click();
+      return copied;
+    });
+    assert.ok(text.startsWith("FB-7 Report\n"));
+    assert.ok(text.includes("one\n\nthree"));
   });
 });

@@ -69,6 +69,8 @@ export type FeedbackPage = Timed & {
   context: { key: string; value: string }[]; logs: string | null;
   /** Its logs still to come (the list's row shown till its own read is here). */
   logsLoading?: boolean;
+  /** The list says there are logs, but the report's own read failed. */
+  logsError?: string;
   /** The team's and the reporter's replies, oldest first; whether the team can reply, and what a reply does or why not. */
   replies?: Reply[]; canReply?: boolean; replyHint?: string;
   /** All of it as plain text, to hand to an agent. */

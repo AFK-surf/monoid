@@ -445,6 +445,28 @@ test("each view falls back to its whole lists on an older cloud", async () => {
   assert.ok(codes.rows[0]!.time.created_at!.ago);
 });
 
+test("a report summary keeps a failed log read visible until its own retry succeeds", async () => {
+  const { idb } = browser();
+  const { store } = await signedIn(idb, [account()]);
+  const row = { id: "F2", number: 2, title: "Report", body: "Steps", logs: null, has_logs: true };
+  const topic = { topic: "adminItem", account: "op", list: "feedback", id: "FB-2" };
+  const page = () => store.viewOf<{ id: string; logsLoading: boolean; logsError?: string; text: string }>(topic).value!;
+  const key = "feedback/FB-2";
+  answer = (c) => to("/v1/admin/feedback")(c) ? json({ feedback: [row] }) : json({ error: "unavailable" }, 503);
+  await store.read("op", "feedback");
+  await store.read("op", key);
+  assert.equal(page().id, "F2");
+  assert.equal(page().logsError, "unavailable");
+  answer = () => json({ item: { ...row, logs: "one\n\nthree" } });
+  const retry = store.read("op", key);
+  assert.equal(page().logsLoading, true);
+  assert.equal(page().logsError, undefined);
+  await retry;
+  assert.equal(page().logsLoading, false);
+  assert.equal(page().logsError, undefined);
+  assert.ok(page().text.includes("one\n\nthree"));
+});
+
 test("a cloud that serves the console a page at a time: the first page's counts, a list's pages read on as more is shown, an item read alone, each read again as told, a search's answer never another's", async () => {
   const { idb } = browser();
   const { store } = await signedIn(idb, [account()]);

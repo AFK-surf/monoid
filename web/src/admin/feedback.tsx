@@ -9,6 +9,7 @@ import { stamp } from "./time.ts";
 import type { Account } from "./auth.ts";
 import { admin, type FeedbackStatus } from "./api.ts";
 import { useAction } from "./action.ts";
+import { read } from "./store.ts";
 import { Button, Pill, Select, Time, WaitLine, ErrorLine, TextArea } from "../ui.tsx";
 import * as shellCss from "../styles/shell.css.ts";
 import { t } from "../i18n.ts";
@@ -19,10 +20,10 @@ import type { FeedbackPage, Reply } from "./types.ts";
 export function FeedbackDetail({ account, id, close }: { account: Account; id: string; close: string }) {
   const { value: f, error } = useKept<FeedbackPage>({ topic: "adminItem", account: account.sub, list: "feedback", id });
   if (!f) return error ? <aside className={css.detail}><Failed error={error} /></aside> : <FeedbackShown account={account} close={close} f={SAMPLE_FEEDBACK} bones />;
-  return <FeedbackShown account={account} close={close} f={f} />;
+  return <FeedbackShown account={account} close={close} f={f} retry={() => void read(account.sub, `feedback/${encodeURIComponent(id)}`)} />;
 }
 
-function FeedbackShown({ account, close, f, bones = false }: { account: Account; close: string; f: FeedbackPage; bones?: boolean }) {
+function FeedbackShown({ account, close, f, retry, bones = false }: { account: Account; close: string; f: FeedbackPage; retry?: () => void; bones?: boolean }) {
   const toast = useToast();
   // (by its own id: the page's address may name it FB-n)
   const status = useAction((to: FeedbackStatus) => admin.feedbackStatus(account.sub, f.id, to), (_, to) => toast(t("web-pages.admin.fb.marked", { status: f.statuses.find((s) => s.id === to)?.label ?? to })));
@@ -34,8 +35,12 @@ function FeedbackShown({ account, close, f, bones = false }: { account: Account;
       <div className={css.fbBar}>
         <Select value={status.busy ? status.arg! : f.status} disabled={status.busy} onChange={(v) => { if (v !== f.status) status.run(v as FeedbackStatus); }} label={t("web-pages.admin.fb.status")}
           options={f.statuses.map((s) => ({ value: s.id, label: s.label }))} />
-        <Button icon={Copy} onClick={copy}>{t("web-pages.admin.fb.copy")}</Button>
+        <Button icon={Copy} disabled={f.logsLoading || f.logsError !== undefined} onClick={copy}>{t("web-pages.admin.fb.copy")}</Button>
       </div>
+      {f.logsError !== undefined && <div className={css.fbBar}>
+        <ErrorLine>{t("web-pages.admin.fb.logs")} · {t("web-pages.admin.readFailed", { error: f.logsError })}</ErrorLine>
+        <Button onClick={retry}>{t("web-pages.admin.retry")}</Button>
+      </div>}
       <dl className={css.kv}>
         <dt>{t("web-pages.admin.fb.submitted")}</dt><dd><Time stamp={stamp(f, "created_at")} /></dd>
         <dt>{t("web-pages.admin.fb.channel")}</dt><dd>{f.channelLabel}</dd>

@@ -464,6 +464,8 @@ function valueOf(sub: string, list: string): Value | undefined {
   const e = instance === null ? undefined : entries.get(keyOf(instance, list));
   if (!e) return undefined;
   if (e.value !== undefined) return { ok: e.value };
+  // While retrying a report, show its summary waiting for logs again, not the previous failure.
+  if (e.reading && list.startsWith("feedback/")) return undefined;
   if (e.error) return { err: e.error };
   return undefined;
 }

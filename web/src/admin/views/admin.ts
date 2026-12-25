@@ -1024,7 +1024,12 @@ export function admin(view: Topic, read: (account: string, list: string) => Valu
         const found = rowsOf("feedback", listV.ok).find((x) => strOf(x, "id") === id || (ref !== undefined && get(x, "number") === Number(ref)));
         if (found === undefined && itemV === undefined) return undefined;
         if (found === undefined && itemV !== undefined && "err" in itemV && itemV.err.status !== 404) return itemV;
-        return attempt(() => feedback(found !== undefined ? strOf(found, "id") : id, listV.ok, found !== undefined && get(found, "has_logs") === true && itemV === undefined));
+        const hasLogs = found !== undefined && get(found, "has_logs") === true;
+        return attempt(() => {
+          const report = feedback(found !== undefined ? strOf(found, "id") : id, listV.ok, hasLogs && itemV === undefined);
+          if (hasLogs && report.logs === null && itemV && "err" in itemV) report.logsError = itemV.err.message;
+          return report;
+        });
       }
       const w = read(account, "workspaces");
       if (w === undefined || "err" in w) return w;
