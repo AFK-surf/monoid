@@ -55,19 +55,79 @@ fn vault_keeps(h : VaultHeldEdit, station : String) -> Bool {
   true
 }
 
-/// A holding with item `i` at its version (`holdsItem`).
-fn vault_holding_with(at : base_codec::Json, i : base_codec::Json) -> base_codec::Json {
-  let fs = vj_fields(Some(at)).copy()
-  let items = vj_fields(base_codec::json_get(at, "items")).copy()
-  base_codec::json_obj_set(items, vj_text(i, "id"), base_codec::json_int64(vj_num(i, "version")))
-  base_codec::json_obj_set(fs, "items", base_codec::json_obj(items))
-  let sig = vj_sig(i)
-  if sig.length() > 0 {
-    let sigs = vj_fields(base_codec::json_get(at, "sigs")).copy()
-    base_codec::json_obj_set(sigs, vj_text(i, "id"), base_codec::json_str(sig))
-    base_codec::json_obj_set(fs, "sigs", base_codec::json_obj(sigs))
+/// What a station holds of a vault (`on[vault][station]`), its fields always in this one order, whoever writes it: two
+/// writers each with an order of its own would write the whole record in turn over nothing that moved.
+fn vault_holding(
+  seq : Option[base_codec::Json],
+  items : Array[(String, base_codec::Json)],
+  sig : Option[base_codec::Json],
+  sigs : Array[(String, base_codec::Json)],
+) -> Array[(String, base_codec::Json)] {
+  let fs : Array[(String, base_codec::Json)] = []
+  match seq { Some(x) => fs.push(("seq", x)); None => () }
+  fs.push(("items", base_codec::json_obj(items)))
+  match sig { Some(x) => fs.push(("sig", x)); None => () }
+  if sigs.length() > 0 { fs.push(("sigs", base_codec::json_obj(sigs))) }
+  fs
+}
+
+/// The holding `at` with items `xs` at their versions (`holdsItem`), a later one of the same item over an earlier;
+/// `anew`: these alone.
+fn vault_holding_with(at : base_codec::Json, xs : Array[base_codec::Json], anew : Bool = false) -> base_codec::Json {
+  let items = if anew { [] } else { vj_fields(base_codec::json_get(at, "items")).copy() }
+  let sigs = if anew { [] } else { vj_fields(base_codec::json_get(at, "sigs")).copy() }
+  vault_items_said(items, sigs, xs)
+  let fs = vault_holding(base_codec::json_get(at, "seq"), items, base_codec::json_get(at, "sig"), sigs)
+  for f in vj_fields(Some(at)) {
+    if f.0 != "seq" && f.0 != "items" && f.0 != "sig" && f.0 != "sigs" { fs.push(f) }
   }
   base_codec::json_obj(fs)
+}
+
+/// The versions and signatures of `xs` put in `items` and `sigs`, each item once.
+fn vault_items_said(items : Array[(String, base_codec::Json)], sigs : Array[(String, base_codec::Json)], xs : Array[base_codec::Json]) -> Unit {
+  let places = fn(fs : Array[(String, base_codec::Json)]) -> Map[String, Int] {
+    let out : Map[String, Int] = Map::new()
+    for n in 0..<fs.length() { out.set(fs[n].0, n) }
+    out
+  }
+  let put = fn(fs : Array[(String, base_codec::Json)], at : Map[String, Int], id : String, v : base_codec::Json) -> Unit {
+    match at.get(id) {
+      Some(n) => fs[n] = (id, v)
+      None => {
+        at.set(id, fs.length())
+        fs.push((id, v))
+      }
+    }
+  }
+  let item_at = places(items)
+  let sig_at = places(sigs)
+  for i in xs {
+    let id = vj_text(i, "id")
+    put(items, item_at, id, base_codec::json_int64(vj_num(i, "version")))
+    let sig = vj_sig(i)
+    if sig.length() > 0 { put(sigs, sig_at, id, base_codec::json_str(sig)) }
+  }
+}
+
+/// `station` holds items `xs` of vault `id` (`anew`: and no others), where it is known to hold the vault; one said as it
+/// is known already, in whatever order, moves nothing.
+fn vault_holds_items(h : VaultHeldEdit, id : String, station : String, xs : Array[base_codec::Json], anew : Bool = false) -> Unit {
+  let on = match h.get_in("on", id) { Some(x) => x; None => return }
+  let at = match base_codec::json_get(on, station) { Some(x) => x; None => return }
+  let next = vault_holding_with(at, xs, anew~)
+  if protocol::json_equal(at, next) { return }
+  let fs = vj_fields(Some(on)).copy()
+  base_codec::json_obj_set(fs, station, next)
+  h.set_in("on", id, Some(base_codec::json_obj(fs)))
+}
+
+/// Whether signed record `a` comes after `b`, by `field`: the later, or of one time the one whose canonical text is
+/// greater, as versions of a vault and of an item of one number are told apart (`vault_supersedes`). Two stations may
+/// each keep another record of one time; whichever is read first, every device comes out at the same one.
+fn vault_signed_after(a : base_codec::Json, b : base_codec::Json, field : String = "at") -> Bool {
+  let (x, y) = (vj_num(a, field), vj_num(b, field))
+  x > y || (x == y && vault_canonical_gt(a, b))
 }
 
 /// The first by id of the stations holding a vault (`Object.keys(on).sort()[0]`).
@@ -92,64 +152,23 @@ fn vault_holds(h : VaultHeldEdit, v : base_codec::Json, station : String, items 
   let _ = vault_keeps(h, station)
   let on_raw = vj_fields(h.get_in("on", id))
   let was = base_codec::json_obj_get(on_raw, station)
-  let fs : Array[(String, base_codec::Json)] = [("seq", base_codec::json_int64(vj_num(v, "seq")))]
-  let next_at = match items {
+  let v_sig = vj_sig(v)
+  let sig = if v_sig.length() > 0 { Some(base_codec::json_str(v_sig)) } else { None }
+  let (held_items, held_sigs) = match items {
     Some(xs) => {
-      let it_fs : Array[(String, base_codec::Json)] = []
-      let it_idx : Map[String, Int] = Map::new()
-      let sig_fs : Array[(String, base_codec::Json)] = []
-      let sig_idx : Map[String, Int] = Map::new()
-      for i in xs {
-        let iid = vj_text(i, "id")
-        let ver = base_codec::json_int64(vj_num(i, "version"))
-        match it_idx.get(iid) {
-          Some(pos) => it_fs[pos] = (iid, ver)
-          None => {
-            it_idx.set(iid, it_fs.length())
-            it_fs.push((iid, ver))
-          }
-        }
-        let sig = vj_sig(i)
-        if sig.length() > 0 {
-          let sv = base_codec::json_str(sig)
-          match sig_idx.get(iid) {
-            Some(pos) => sig_fs[pos] = (iid, sv)
-            None => {
-              sig_idx.set(iid, sig_fs.length())
-              sig_fs.push((iid, sv))
-            }
-          }
-        }
-      }
-      fs.push(("items", base_codec::json_obj(it_fs)))
-      let sig = vj_sig(v)
-      if sig.length() > 0 {
-        fs.push(("sig", base_codec::json_str(sig)))
-      }
-      if sig_fs.length() > 0 {
-        fs.push(("sigs", base_codec::json_obj(sig_fs)))
-      }
-      base_codec::json_obj(fs)
+      let its : Array[(String, base_codec::Json)] = []
+      let sigs : Array[(String, base_codec::Json)] = []
+      vault_items_said(its, sigs, xs)
+      (its, sigs)
     }
-    None => {
-      let items_had = match was {
-        Some(w) => match base_codec::json_get(w, "items") { Some(x) => x; None => base_codec::json_obj([]) }
-        None => base_codec::json_obj([])
-      }
-      fs.push(("items", items_had))
-      let sig = vj_sig(v)
-      if sig.length() > 0 {
-        fs.push(("sig", base_codec::json_str(sig)))
-      }
-      match was {
-        Some(w) => match base_codec::json_get(w, "sigs") { Some(s) => fs.push(("sigs", s)); None => () }
-        None => ()
-      }
-      base_codec::json_obj(fs)
+    None => match was {
+      Some(w) => (vj_fields(base_codec::json_get(w, "items")), vj_fields(base_codec::json_get(w, "sigs")))
+      None => ([], [])
     }
   }
+  let next_at = base_codec::json_obj(vault_holding(Some(base_codec::json_int64(vj_num(v, "seq"))), held_items, sig, held_sigs))
   let on_same = match was {
-    Some(prev_at) => vault_json_exact_equal(prev_at, next_at)
+    Some(prev_at) => protocol::json_equal(prev_at, next_at)
     None => false
   }
   if on_same {
@@ -300,6 +319,11 @@ fn vault_take(h : VaultHeldEdit, v : base_codec::Json, fit : VaultFits) -> Unit 
   }
 }
 
+/// Whether `x` is the very record `had`.
+fn vault_is_the(had : Option[base_codec::Json], x : base_codec::Json) -> Bool {
+  match had { Some(p) => physical_equal(p, x); None => false }
+}
+
 /// `c` put among the box certificates (`mergeBox`): one by each `(device, signer)`, those signed by another key on the
 /// same device id kept apart (`extraBoxes`).
 fn vault_merge_box(h : VaultHeldEdit, c : base_codec::Json, fit : VaultFits) -> Unit {
@@ -319,7 +343,7 @@ fn vault_merge_box(h : VaultHeldEdit, c : base_codec::Json, fit : VaultFits) -> 
   let extras_raw = vj_fields(h.get_in("extraBoxes", device))
   let extra_had = base_codec::json_obj_get(extras_raw, c_key)
   match primary {
-    Some(p) if p_key == c_key && extra_had.is_none() && vault_json_exact_equal(p, c) => return
+    Some(p) if p_key == c_key && extra_had.is_none() && protocol::json_equal(p, c) => return
     _ => ()
   }
   let mut c_ok : Option[Bool] = None
@@ -360,7 +384,7 @@ fn vault_merge_box(h : VaultHeldEdit, c : base_codec::Json, fit : VaultFits) -> 
   let box_over = fn(had : Option[base_codec::Json], cand : base_codec::Json) -> Bool {
     match had {
       None => true
-      Some(x) => vault_over(cert_ok(cand), cert_ok(x), vj_num(x, "at") <= vj_num(cand, "at"))
+      Some(x) => vault_over(cert_ok(cand), cert_ok(x), vault_signed_after(cand, x))
     }
   }
   let prev = if primary.is_some() && p_key == c_key { primary } else { extra_had }
@@ -368,7 +392,10 @@ fn vault_merge_box(h : VaultHeldEdit, c : base_codec::Json, fit : VaultFits) -> 
     c
   } else {
     match prev {
-      Some(p) => p
+      Some(p) => {
+        if vj_num(p, "at") == vj_num(c, "at") && !protocol::json_equal(p, c) { h.box_ties += 1 }
+        p
+      }
       None => c
     }
   }
@@ -377,7 +404,7 @@ fn vault_merge_box(h : VaultHeldEdit, c : base_codec::Json, fit : VaultFits) -> 
     Some(p) => p_key == c_key || (!cert_ok(p) && cert_ok(best))
   }
   if to_primary {
-    if box_over(primary, best) {
+    if vault_is_the(primary, best) || box_over(primary, best) {
       h.set_in("boxes", device, Some(best))
       if extra_had.is_some() {
         let left = vh_without(extras_raw, c_key)
@@ -415,7 +442,7 @@ fn vault_merge_ask(h : VaultHeldEdit, a : base_codec::Json, fit : VaultFits) -> 
   let extras_raw = vj_fields(base_codec::json_obj_get(extra_by_vault_raw, device))
   let extra_had = base_codec::json_obj_get(extras_raw, a_key)
   match primary {
-    Some(p) if p_key == a_key && extra_had.is_none() && vault_json_exact_equal(p, a) => return
+    Some(p) if p_key == a_key && extra_had.is_none() && protocol::json_equal(p, a) => return
     _ => ()
   }
   if !fit.ask(a) {
@@ -451,7 +478,7 @@ fn vault_merge_ask(h : VaultHeldEdit, a : base_codec::Json, fit : VaultFits) -> 
   let ask_over = fn(had : Option[base_codec::Json], cand : base_codec::Json) -> Bool {
     ask_ok(cand) && (match had {
       None => true
-      Some(x) => !ask_ok(x) || vj_num(x, "at") <= vj_num(cand, "at")
+      Some(x) => !ask_ok(x) || vault_signed_after(cand, x)
     })
   }
   let prev = if primary.is_some() && p_key == a_key { primary } else { extra_had }
@@ -468,7 +495,7 @@ fn vault_merge_ask(h : VaultHeldEdit, a : base_codec::Json, fit : VaultFits) -> 
     Some(p) => p_key == a_key || !ask_ok(p)
   }
   if to_primary {
-    if ask_over(primary, best) {
+    if vault_is_the(primary, best) || ask_over(primary, best) {
       let by_vault = by_vault_raw.copy()
       base_codec::json_obj_set(by_vault, device, best)
       h.set_in("asks", vault_id, Some(base_codec::json_obj(by_vault)))
@@ -755,7 +782,7 @@ fn ClientCore::vault_heard(self : ClientCore, address : String, name : String, d
           }
           None => ()
         }
-      })
+      }, from=VaultWriteFrom::Event)
       if self.vault_deleted_here(ws, id) {
         let _ = self.vault_forget_items(ws, id)
       } else if !known {
@@ -780,7 +807,7 @@ fn ClientCore::vault_heard(self : ClientCore, address : String, name : String, d
           None => ()
         }
         vault_unheld(h, id, station)
-      })
+      }, from=VaultWriteFrom::Event)
       self.vault_forget_if_out(ws, id, station)
       // (a workspace vault this person was taken out of: offered to join again)
       match base_codec::json_get(d, "vault") {
@@ -818,41 +845,8 @@ fn ClientCore::vault_heard(self : ClientCore, address : String, name : String, d
       self.vault_read_station(address, true)
       self.vault_touched(ws)
     }
-    "vault-item" =>
-    match (vj_field(d, "vault"), vj_field(d, "id")) {
-      (Some(vid), Some(iid)) => {
-        let fit = self.vault_fits(ws)
-        let h0 = match self.vault_held(ws) {
-          Ok(x) => VaultHeldEdit::of(x)
-          Err(_) => return
-        }
-        let _ = self.vault_change_items(ws, vid, fn(all : Array[(String, base_codec::Json)]) -> Bool {
-          if vault_item_newer(h0, fit, d, base_codec::json_obj_get(all, iid)) {
-            base_codec::json_obj_set(all, iid, d)
-            true
-          } else {
-            false
-          }
-        })
-        let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
-          let _ = vault_keeps(h, station)
-          match h.get_in("on", vid) {
-            Some(on) =>
-            match base_codec::json_get(on, station) {
-              Some(at) => {
-                let next = vj_fields(Some(on)).copy()
-                base_codec::json_obj_set(next, station, vault_holding_with(at, d))
-                h.set_in("on", vid, Some(base_codec::json_obj(next)))
-              }
-              None => ()
-            }
-            None => ()
-          }
-        })
-        self.vault_spread_all(ws)
-      }
-      _ => ()
-    }
+    "vault-item" => self.vault_items_heard(ws, station, [d])
+    VAULT_ITEMS_TOLD => self.vault_items_heard(ws, station, vj_arr(base_codec::json_get(d, "items")))
     "vault-box" =>
     if vj_field(d, "device").is_some() {
       let fit = self.vault_fits(ws)
@@ -933,6 +927,51 @@ fn ClientCore::vault_heard(self : ClientCore, address : String, name : String, d
   }
 }
 
+/// The items a station's events told in one go (`joined_vault_items`), as they are now, in the order told: each vault's
+/// items written once, what the station holds of them all in one write of the record, then the stations brought what they
+/// lack once.
+fn ClientCore::vault_items_heard(self : ClientCore, ws : String, station : String, told : Array[base_codec::Json]) -> Unit {
+  let ids : Array[String] = []
+  let by_vault : Map[String, Array[base_codec::Json]] = Map::new()
+  for d in told {
+    match (vj_field(d, "vault"), vj_field(d, "id")) {
+      (Some(vid), Some(_)) =>
+      match by_vault.get(vid) {
+        Some(xs) => xs.push(d)
+        None => {
+          ids.push(vid)
+          by_vault.set(vid, [d])
+        }
+      }
+      _ => ()
+    }
+  }
+  if ids.length() == 0 { return }
+  let fit = self.vault_fits(ws)
+  let h0 = match self.vault_held(ws) {
+    Ok(x) => VaultHeldEdit::of(x)
+    Err(_) => return
+  }
+  for vid in ids {
+    let _ = self.vault_change_items(ws, vid, fn(all : Array[(String, base_codec::Json)]) -> Bool {
+      let mut moved = false
+      for d in by_vault.get(vid).unwrap_or([]) {
+        let iid = vj_text(d, "id")
+        if vault_item_newer(h0, fit, d, base_codec::json_obj_get(all, iid)) {
+          base_codec::json_obj_set(all, iid, d)
+          moved = true
+        }
+      }
+      moved
+    })
+  }
+  let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
+    let _ = vault_keeps(h, station)
+    for vid in ids { vault_holds_items(h, vid, station, by_vault.get(vid).unwrap_or([])) }
+  }, from=VaultWriteFrom::Event)
+  self.vault_spread_all(ws)
+}
+
 /// Whether the version held of vault `id` is deleted.
 fn ClientCore::vault_deleted_here(self : ClientCore, ws : String, id : String) -> Bool {
   match self.vault_held(ws) {
@@ -962,6 +1001,30 @@ fn ClientCore::vault_mark_settled(self : ClientCore, id : String) -> Unit {
       self.vault.settled.push(r)
     }
   }
+}
+
+/// What the events of items told next to each other in one go are joined into (`joined_vault_items`): this core's name
+/// alone, so none a station sends of it is ever taken (`is_vault_event`).
+let VAULT_ITEMS_TOLD : String = "vault-items"
+
+/// The `vault-item` events next to each other in `events` joined into one, `{ items }` in the order told: a rekey tells
+/// every item of a vault at once, and each told apart writes the workspace's whole record.
+fn joined_vault_items(events : Array[(String, base_codec::Json, Bool)]) -> Array[(String, base_codec::Json, Bool)] {
+  let out : Array[(String, base_codec::Json, Bool)] = []
+  let mut i = 0
+  while i < events.length() {
+    let from = i
+    while i < events.length() && events[i].0 == "vault-item" { i += 1 }
+    if i - from < 2 {
+      i = from + 1
+      out.push(events[from])
+      continue
+    }
+    let items : Array[base_codec::Json] = []
+    for n in from..<i { items.push(events[n].1) }
+    out.push((VAULT_ITEMS_TOLD, base_codec::json_obj([("items", base_codec::json_arr(items))]), events[i - 1].2))
+  }
+  out
 }
 
 /// Whether `name` is a station's event of the vault (`heard`'s names).

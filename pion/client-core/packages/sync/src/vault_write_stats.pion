@@ -7,12 +7,39 @@ import "base_codec"
 import "store"
 import "vault_core"
 
-/// The fields of the record this core writes, the only names ever said.
+/// What a change of the record came of, said by whoever makes it: the writes of `on` are told apart by it.
+enum VaultWriteFrom {
+  Unsaid
+  /// This device's own write.
+  Own
+  /// The receipts of the copies brought to a station.
+  Copy
+  /// A station's event.
+  Event
+  /// A read of a station.
+  Read
+}
+
+/// The name the writes of `on` that came of `from` are counted under.
+fn vault_on_said(from : VaultWriteFrom) -> String {
+  match from {
+    VaultWriteFrom::Unsaid => "on:other"
+    VaultWriteFrom::Own => "on:own"
+    VaultWriteFrom::Copy => "on:copy"
+    VaultWriteFrom::Event => "on:event"
+    VaultWriteFrom::Read => "on:read"
+  }
+}
+
+/// The fields of the record this core writes, then the kinds of writes two of them are told apart by (each counted beside
+/// its field, the bytes the whole field's): the only names ever said.
 let VAULT_FIELDS_SAID : Array[String] = [
   "vaults", "later", "before", "reanchorBefore", "incompleteReanchor", "unrecoverableReanchor", "on", "at", "keeps", "refused",
   "hidden", "discoverable", "requests", "asked", "uses", "crossUses", "plain", "plainOn", "plainLasts", "boxes", "extraBoxes",
   "asks", "extraAsks", "joins", "joinDismisses", "memberChains", "memberChainPaths", "memberRoles", "ownStationChains",
   "vaultResets", "servesReset", "resetWal", "resetPending", "resetSafeRootsByStation", "pendingPersonRecovery",
+  "on:copy", "on:event", "on:read", "on:own", "on:other",
+  "boxes:new", "boxes:newer_at", "boxes:same_at", "boxes:older_at", "boxes:gone", "boxes:same_at_kept",
 ]
 
 fn bump_vault_field(m : Map[String, (Int, Int64)], field : String, rows : Int, bytes : Int64) -> Unit {
@@ -22,8 +49,11 @@ fn bump_vault_field(m : Map[String, (Int, Int64)], field : String, rows : Int, b
 }
 
 /// A `vault` record written, `was` before and `now` as written: each field that moved counted (one gone, of no bytes),
-/// unless reporting is off.
-fn ClientCore::note_vault_write(self : ClientCore, was : vault_core::VaultHeld, now : vault_core::VaultHeld) -> Unit {
+/// unless reporting is off. `copied` is the record with the receipts of copies put in it, before the change that came
+/// `from` something else.
+fn ClientCore::note_vault_write(
+  self : ClientCore, was : vault_core::VaultHeld, copied : vault_core::VaultHeld, now : vault_core::VaultHeld, from : VaultWriteFrom,
+) -> Unit {
   if !self.db.write_stats {
     return
   }
@@ -37,6 +67,49 @@ fn ClientCore::note_vault_write(self : ClientCore, was : vault_core::VaultHeld, 
   for f in was.fields {
     if now.get(f.0).is_none() { bump_vault_field(m, f.0, 1, 0L) }
   }
+  let bytes = fn(field : String) -> Int64 {
+    match now.get(field) { Some(x) => base_codec::json_stringify(x).to_bytes().length().to_int64(); None => 0L }
+  }
+  if vault_field_moved(was, copied, "on") { bump_vault_field(m, vault_on_said(VaultWriteFrom::Copy), 1, bytes("on")) }
+  if vault_field_moved(copied, now, "on") { bump_vault_field(m, vault_on_said(from), 1, bytes("on")) }
+  if vault_field_moved(was, now, "boxes") {
+    for kind in vault_box_moves(vj_fields(was.get("boxes")), vj_fields(now.get("boxes"))) { bump_vault_field(m, kind, 1, bytes("boxes")) }
+  }
+}
+
+fn vault_field_moved(was : vault_core::VaultHeld, now : vault_core::VaultHeld, field : String) -> Bool {
+  match (was.get(field), now.get(field)) {
+    (Some(a), Some(b)) => !vault_json_exact_equal(a, b)
+    (None, None) => false
+    _ => true
+  }
+}
+
+/// How the certificates held of the devices moved in one write, each kind once: one of the same time as the one it is put
+/// over is two stations keeping different ones, one newer the device's own making.
+fn vault_box_moves(was : Array[(String, base_codec::Json)], now : Array[(String, base_codec::Json)]) -> Array[String] {
+  let out : Array[String] = []
+  let say = fn(kind : String) -> Unit { if !out.contains(kind) { out.push(kind) } }
+  for f in now {
+    match base_codec::json_obj_get(was, f.0) {
+      None => say("boxes:new")
+      Some(x) => {
+        let (before, after) = (vj_num(x, "at"), vj_num(f.1, "at"))
+        if !vault_json_exact_equal(x, f.1) {
+          say(if after > before { "boxes:newer_at" } else if after == before { "boxes:same_at" } else { "boxes:older_at" })
+        }
+      }
+    }
+  }
+  for f in was {
+    if base_codec::json_obj_get(now, f.0).is_none() { say("boxes:gone") }
+  }
+  out
+}
+
+/// `n` certificates met of the same time as another held, and not put over it: nothing written, so no bytes.
+fn ClientCore::note_vault_box_ties(self : ClientCore, n : Int) -> Unit {
+  if n > 0 && self.db.write_stats { bump_vault_field(self.vault.field_writes, "boxes:same_at_kept", n, 0L) }
 }
 
 /// `<field>=<writes>/<bytes>` of every field counted in `cores` since last asked, the most bytes first, `other` last:

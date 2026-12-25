@@ -306,7 +306,7 @@ fn ClientCore::vault_merge_join(self : ClientCore, h : VaultHeldEdit, a : base_c
     None => true
     Some(x) => {
       if base_codec::json_stringify(x) == base_codec::json_stringify(a) { return }
-      vj_num(x, "at") <= vj_num(a, "at") || !self.vault_join_fits(lock, x)
+      vault_signed_after(a, x) || !self.vault_join_fits(lock, x)
     }
   }
   if over {
@@ -342,7 +342,7 @@ fn ClientCore::vault_merge_join_dismiss(self : ClientCore, h : VaultHeldEdit, d 
     None => true
     Some(x) => {
       if base_codec::json_stringify(x) == base_codec::json_stringify(d) { return }
-      vj_num(x, "upTo") <= vj_num(d, "upTo") || !self.vault_join_dismiss_valid(l, v, x)
+      vault_signed_after(d, x, field="upTo") || !self.vault_join_dismiss_valid(l, v, x)
     }
   }
   if over {
