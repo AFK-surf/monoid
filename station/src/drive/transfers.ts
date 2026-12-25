@@ -35,6 +35,8 @@ export interface Source {
   walk(names: string[]): Promise<{ items: Item[] }>;
   read(path: string, offset: number, length: number): Promise<{ bytes: Buffer; size: number; mtime: number }>;
   release(names: string[]): Promise<void>;
+  /// Closes any stream still open when the transfer finishes, fails, is cancelled, or shuts down.
+  close?(): Promise<void>;
   /// The most one read gives.
   readonly part: number;
 }
@@ -464,6 +466,8 @@ export class Transfers {
       const message = e instanceof Error ? e.message : String(e);
       log.warn("drive", "a transfer failed", { id: t.id, error: message });
       this.#end(t, "failed", message, errorCodeOf(e));
+    } finally {
+      await source.close?.().catch(() => {});
     }
   }
 

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { Effect, Layer } from "effect";
 import { routes } from "../api/routes/transfers.ts";
 import { type Bytes, Refused, bytesOf, withBytes } from "../mesh/bus.ts";
+import { stopBytes } from "../mesh/files.ts";
 import { nameOf } from "../mesh/peer-http.ts";
 import { wall } from "../ops/fibers.ts";
 import { ControlPlane, Events, Parts, Paths, Peers, StationDrive } from "../services.ts";
@@ -79,15 +80,20 @@ export function peerSource(ask: (station: string, request: Json) => Promise<Json
   const stop = async () => {
     const was = coming;
     coming = null;
-    await was?.bytes.return?.();
+    try {
+      await was?.bytes.return?.();
+    } catch {}
   };
   const read = async (path: string, offset: number, again = true): Promise<{ bytes: Buffer; size: number; mtime: number }> => {
     if (coming !== null && (coming.path !== path || coming.at !== offset)) await stop();
     if (coming === null) {
       const got = await ask(station, { ...base, method: "drive.part", path, offset, whole: true });
-      if (typeof got?.size !== "number") throw new Error(`${station} answered no part of ${path}`);
-      const mtime = typeof got.mtime === "number" ? got.mtime : 0;
       const bytes = bytesOf(got);
+      if (typeof got?.size !== "number" || !Number.isSafeInteger(got.size) || got.size < 0) {
+        if (bytes !== null) await stopBytes(bytes).catch(() => {});
+        throw new Error(`${station} answered no part of ${path}`);
+      }
+      const mtime = typeof got.mtime === "number" ? got.mtime : 0;
       if (bytes === null) {
         if (typeof got.data !== "string") throw new Error(`${station} answered no part of ${path}`);
         const clean = got.data.replace(/[\t\n\f\r ]+/g, "");
@@ -103,10 +109,13 @@ export function peerSource(ask: (station: string, request: Json) => Promise<Json
     let n = c.carry.length;
     let ended = false;
     while (n < CHUNK && c.at + n < c.size) {
-      const next = await c.bytes.next().catch((error) => {
-        coming = null;
+      let next: IteratorResult<Buffer>;
+      try {
+        next = await c.bytes.next();
+      } catch (error) {
+        if (coming === c) await stop();
         throw error;
-      });
+      }
       if (next.done) {
         ended = true;
         break;
@@ -118,7 +127,11 @@ export function peerSource(ask: (station: string, request: Json) => Promise<Json
     const bytes = all.subarray(0, CHUNK);
     c.carry = all.subarray(bytes.length);
     c.at += bytes.length;
-    if (ended || c.at >= c.size) coming = null;
+    if (ended) {
+      if (coming === c) coming = null;
+    } else if (c.at >= c.size) {
+      if (coming === c) await stop();
+    }
     // It changed while it came: asked again, as it is now.
     if (bytes.length === 0 && c.at < c.size && again) return read(path, offset, false);
     return { bytes, size: c.size, mtime: c.mtime };
@@ -135,6 +148,7 @@ export function peerSource(ask: (station: string, request: Json) => Promise<Json
       await stop();
       await ask(station, { ...base, method: "drive.release", names });
     },
+    close: stop,
   };
 }
 
