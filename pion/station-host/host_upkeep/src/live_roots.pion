@@ -245,14 +245,28 @@ fn LiveView::read_head(self : LiveView, gen : String, key : String) -> Result[Li
   Ok(LiveHead::{has_file_meta:base_codec::json_get(json,"fileMeta").is_some(),head:head,meta:meta,key:key,legacy:legacy,digest:crypto::sha256_hex(raw),logs:logs,chunks:chunks,manifests:manifests})
 }
 
-fn LiveView::all_heads(self : LiveView, verified : Option[LiveHead] = None) -> Result[Map[String,LiveHead],String] {
+fn LiveView::all_heads(self : LiveView, verified : Option[LiveHead] = None,
+  cached_heads : Option[Map[String,LiveHead]] = None) -> Result[Map[String,LiveHead],String] {
   let heads : Map[String,LiveHead] = Map::new()
   let gens = self.generations()?
   for gen in gens.keys() {
+    let key = gens[gen]
     match verified {
-      Some(h) if h.key == gens[gen] && h.head.gen == gen => heads.set(gen,h)
-      _ => heads.set(gen,self.read_head(gen,gens[gen])?)
+      Some(h) if h.key == key && h.head.gen == gen => { heads.set(gen,h); continue }
+      _ => ()
     }
+    match cached_heads {
+      Some(cache) => match cache.get(key) {
+        Some(h) if !h.legacy && h.key == key && h.head.gen == gen &&
+        h.head.workspace == self.ws && h.head.origin == self.origin => {
+          heads.set(gen,h)
+          continue
+        }
+        _ => ()
+      }
+      None => ()
+    }
+    heads.set(gen,self.read_head(gen,key)?)
   }
   let _ = live_head_objects(heads)?
   Ok(heads)
@@ -331,14 +345,49 @@ fn LiveView::refs(self : LiveView, heads : Map[String,LiveHead]) -> LiveRefs {
   LiveRefs::{legacy:legacy,stored:stored}
 }
 
-fn live_roots(client : station_replica::S3Client, ws : String, origin : String, cat : Catalog,
-  visit : (LiveHead) -> Result[Unit,String] = fn(_) { Ok(()) }) -> Result[Map[String,Bool],String] {
-  let view = LiveView::new(client,ws,origin,cat)?
-  let heads = view.all_heads()?
-  let refs = view.refs(heads)
-  for hash in refs.stored.keys() {
-    if cat.get("f:"+hash)? is None || cat.get("c:"+hash)? is None { return Err("Incomplete S3 copy index") }
+// Groups stored-reference checks by sorted leaf bucket so `f:` and `c:` (which share
+// the first 8 hex digits in `catalog_route`) read each leaf once without thrashing the cache.
+// Any `f:` key separated by a split deeper than 8 hex digits is checked in a second grouped pass.
+fn live_check_stored_refs(cat : Catalog, stored : Map[String,Bool]) -> Result[Unit,String] {
+  let c_groups : Map[String,Array[String]] = Map::new()
+  for hash in stored.keys() {
+    let prefix = cat.bucket("c:"+hash)
+    let group = c_groups.get(prefix).unwrap_or([])
+    group.push(hash)
+    c_groups.set(prefix,group)
   }
+  let f_groups : Map[String,Array[String]] = Map::new()
+  for prefix in station_replica::sort_strings(c_groups.keys()) {
+    let rows = cat.page(prefix)?
+    for hash in c_groups.get(prefix).unwrap_or([]) {
+      if !rows.contains("c:"+hash) { return Err("Incomplete S3 copy index") }
+      let f_key = "f:"+hash
+      let f_prefix = cat.bucket(f_key)
+      if f_prefix == prefix {
+        if !rows.contains(f_key) { return Err("Incomplete S3 copy index") }
+      } else {
+        let group = f_groups.get(f_prefix).unwrap_or([])
+        group.push(hash)
+        f_groups.set(f_prefix,group)
+      }
+    }
+  }
+  for prefix in station_replica::sort_strings(f_groups.keys()) {
+    let rows = cat.page(prefix)?
+    for hash in f_groups.get(prefix).unwrap_or([]) {
+      if !rows.contains("f:"+hash) { return Err("Incomplete S3 copy index") }
+    }
+  }
+  Ok(())
+}
+
+fn live_roots(client : station_replica::S3Client, ws : String, origin : String, cat : Catalog,
+  visit : (LiveHead) -> Result[Unit,String] = fn(_) { Ok(()) },
+  cached_heads : Option[Map[String,LiveHead]] = None) -> Result[Map[String,Bool],String] {
+  let view = LiveView::new(client,ws,origin,cat)?
+  let heads = view.all_heads(cached_heads=cached_heads)?
+  let refs = view.refs(heads)
+  live_check_stored_refs(cat,refs.stored)?
   for gen in heads.keys() { if !heads[gen].legacy { visit(heads[gen])? } }
   Ok(refs.legacy)
 }
