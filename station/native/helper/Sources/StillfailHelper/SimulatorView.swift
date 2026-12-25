@@ -586,7 +586,7 @@ final class SimulatorView: ScreenView {
       reading.readabilityHandler = nil
       guard process.isRunning else { return }
       process.terminate()
-      DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
+      Deadlines.queue.asyncAfter(deadline: .now() + 0.5) {
         if process.isRunning { kill(process.processIdentifier, SIGKILL) }
       }
     }
@@ -606,7 +606,7 @@ final class SimulatorView: ScreenView {
       reading.readabilityHandler = nil
       return nil
     }
-    DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
+    Deadlines.queue.asyncAfter(deadline: .now() + timeout, execute: timer)
     return await withTaskCancellationHandler {
       await withCheckedContinuation { waited.attach($0) }
     } onCancel: {
@@ -622,14 +622,14 @@ final class SimulatorView: ScreenView {
     if HIDInjector.usesDTUHID {
       // (CoreDevice's own devicectl: Xcode's, as its simctl, is a script that may first run `xcodebuild -runFirstLaunch`, which
       // waits for an administrator's password nobody at this view can give)
-      let copied = await piped(text, "/Library/Developer/PrivateFrameworks/CoreDevice.framework/Versions/A/Resources/bin/devicectl", ["device", "pasteboard", "copy", "--device", udid, "--timeout", "5", "--quiet"])
+      let copied = await Self.piped(text, "/Library/Developer/PrivateFrameworks/CoreDevice.framework/Versions/A/Resources/bin/devicectl", ["device", "pasteboard", "copy", "--device", udid, "--timeout", "5", "--quiet"])
       if copied { return true }
     }
-    return await piped(text, "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/bin/simctl", ["pbcopy", udid])
+    return await Self.piped(text, "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/bin/simctl", ["pbcopy", udid])
   }
 
-  /// `file` run with `text` on its stdin; whether it succeeded. Ended after a while: a person's next keys wait on it.
-  private func piped(_ text: String, _ file: String, _ arguments: [String]) async -> Bool {
+  /// `file` run with `text` on its stdin; whether it succeeded. Ended after `limit`: a person's next keys wait on it.
+  static func piped(_ text: String, _ file: String, _ arguments: [String], limit: TimeInterval = 8) async -> Bool {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: file)
     process.arguments = arguments
@@ -643,7 +643,7 @@ final class SimulatorView: ScreenView {
         try process.run()
         input.fileHandleForWriting.write(Data(text.utf8))
         try? input.fileHandleForWriting.close()
-        DispatchQueue.global().asyncAfter(deadline: .now() + 8) { if process.isRunning { process.terminate() } }
+        Deadlines.queue.asyncAfter(deadline: .now() + limit) { if process.isRunning { process.terminate() } }
       } catch {
         process.terminationHandler = nil
         done.resume(returning: false)
