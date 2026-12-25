@@ -9,13 +9,13 @@
 // transport, the address after `--`, and a deadline; quietly, so that what it says is why it failed, not where it
 // clones into and how far it is. An address's name and password (`https://user:token@…`) are
 // used for the clone and kept nowhere: not in what is listed, not in an error, not in the log.
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, readdir, rename, rm, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { log } from "../ops/log.ts";
 import { startEnv } from "../ops/agent-env.ts";
 import { wall } from "../ops/fibers.ts";
+import { endCommand, startCommand } from "../ops/processes.ts";
 import { type RepoIndex, originIn, repoName } from "./presets.ts";
 import { SHARED_REPO_CLONE_CONFIG_ARGS } from "../ops/repo-branches.ts";
 
@@ -45,26 +45,34 @@ const ERROR_MOST = 300;
 const STDERR_HELD = 8 * 1024;
 const TEMP = ".cloning-";
 
-/// git as a process: no terminal, ssh that never asks, stopped at the deadline.
+/// git as a process: no terminal, ssh that never asks, stopped at the deadline (with its whole process group).
 export const runGit: GitRun = (args, env) => {
-  const child = spawn("git", args, { env, stdio: ["ignore", "ignore", "pipe"] });
+  const child = startCommand("git", args, { env, stdio: ["ignore", "ignore", "pipe"] });
   let stderr = "";
   let late = false;
+  let settled = false;
+  let finish!: (ok: boolean, out: string) => void;
   // timer: a deadline to a process (git given CLONE_MOST_MS at most)
   const stop = wall.after(CLONE_MOST_MS, () => {
     late = true;
-    child.kill("SIGKILL");
+    endCommand(child, "SIGKILL");
   });
   const done = new Promise<{ ok: boolean; stderr: string }>((resolve) => {
-    child.on("error", (e) => resolve({ ok: false, stderr: `${stderr}\n${e.message}` }));
-    child.on("close", (code) => resolve({ ok: code === 0, stderr: late ? `${stderr}\ngit clone took longer than ${CLONE_MOST_MS / 60_000} minutes and was stopped` : stderr }));
-  }).finally(stop);
-  // (after its error is heard: one not started (ENFILE, EMFILE) has no stderr, and its error told to none ends the station)
+    finish = (ok, out) => {
+      if (settled) return;
+      settled = true;
+      stop();
+      resolve({ ok, stderr: out });
+    };
+    // (heard before its streams: one not started (ENFILE, EMFILE) has no stderr, and its error told to none ends the station)
+    child.on("error", (e) => finish(false, `${stderr}\n${e.message}`));
+    child.on("close", (code) => finish(!late && code === 0, late ? `${stderr}\ngit clone took longer than ${CLONE_MOST_MS / 60_000} minutes and was stopped` : stderr));
+  });
   child.stderr?.setEncoding("utf8");
   child.stderr?.on("data", (d: string) => {
     stderr = (stderr + d).slice(-STDERR_HELD);
   });
-  return { done, kill: () => void child.kill("SIGKILL") };
+  return { done, kill: () => endCommand(child, "SIGKILL") };
 };
 
 const PART = /^[A-Za-z0-9._-]+$/;
@@ -130,6 +138,9 @@ export class Clones {
   #held = new Map<string, Held[]>();
   /// The leftovers of a station that stopped mid-clone, removed as the first clone starts.
   #swept: Promise<void> | null = null;
+  /// In-flight clone tasks awaited by `close()` so child processes and temp directories finish cleaning up.
+  #running = new Set<Promise<void>>();
+  #closed = false;
 
   constructor(o: { reposDir: () => string; now: () => number; index?: RepoIndex | null; run?: GitRun }) {
     this.reposDir = o.reposDir;
@@ -152,10 +163,12 @@ export class Clones {
   /// `given` cloned into the cache for workspace `ws` by `by`, answered at once: where the cache or the machine has the
   /// repository already, the clone of it under way, or the one started; `changed` told as it goes.
   async start(ws: string | null, given: unknown, by: string, changed: () => void = () => {}): Promise<CloneAnswer> {
+    if (this.#closed) throw new Error("station stopping");
     const url = cloneUrl(given);
     const kept = safeUrl(url);
     const repo = repoName(kept);
     const there = await this.#there(repo, changed);
+    if (this.#closed) throw new Error("station stopping");
     if (there !== null) return { state: "there", path: there, repo, name: basename(there) };
     const key = ws ?? "";
     const all = this.#held.get(key) ?? [];
@@ -173,7 +186,10 @@ export class Clones {
     this.#held.set(key, [...rest, clone]);
     log.info("presets", "clone started", { id: clone.id, repo, by });
     changed();
-    void this.#clone(clone, url, dirName(parts.at(-2) ?? "")).catch((e) => this.#failed(clone, (e as Error).message));
+    const task = this.#clone(clone, url, dirName(parts.at(-2) ?? ""))
+      .catch((e) => this.#failed(clone, (e as Error).message))
+      .finally(() => void this.#running.delete(task));
+    this.#running.add(task);
     return shown(clone);
   }
 
@@ -183,12 +199,30 @@ export class Clones {
     const all = this.#held.get(key) ?? [];
     const clone = all.find((c) => c.id === id);
     if (!clone) return false;
-    this.#held.set(key, all.filter((c) => c !== clone));
+    const next = all.filter((c) => c !== clone);
+    if (next.length === 0) this.#held.delete(key);
+    else this.#held.set(key, next);
     clone.dropped = true;
     clone.kill?.();
     log.info("presets", clone.state === "cloning" ? "clone stopped" : "clone dropped", { id, repo: clone.repo });
     clone.changed();
     return true;
+  }
+
+  /// Stops every clone under way and waits for its process and temporary directory to be cleaned up.
+  async close(): Promise<void> {
+    this.#closed = true;
+    const held = [...this.#held.values()].flat();
+    this.#held.clear();
+    for (const clone of held) {
+      clone.dropped = true;
+      try {
+        clone.kill?.();
+      } catch {}
+    }
+    while (this.#running.size > 0) {
+      await Promise.all([...this.#running]);
+    }
   }
 
   /// Where the station has repository `repo` already: a clone in the cache, or one found on the machine.
@@ -204,10 +238,12 @@ export class Clones {
   }
 
   async #clone(clone: Held, url: string, owner: string): Promise<void> {
+    const stopped = () => clone.dropped === true || this.#closed;
+    if (stopped()) return;
     const dir = this.reposDir();
     await mkdir(dir, { recursive: true });
     await (this.#swept ??= this.#sweep(dir));
-    if (clone.dropped) return;
+    if (stopped()) return;
     const temp = join(dir, `${TEMP}${clone.id}`);
     // (the agents' variables over the station's own, as everything it starts for them has: the proxy the machine's
     // network needs, a token a member set for them; an agent cloning the same repository would reach it the same way)
@@ -216,28 +252,31 @@ export class Clones {
     clone.kill = run.kill;
     const { ok, stderr } = await run.done;
     clone.kill = undefined;
-    if (!ok || clone.dropped) {
+    if (!ok || stopped()) {
       await rm(temp, { recursive: true, force: true }).catch(() => {});
-      if (!clone.dropped) this.#failed(clone, stderr);
+      if (!stopped()) this.#failed(clone, stderr);
       return;
     }
-    const path = await this.#place(temp, dir, clone.name, owner).catch(() => null);
+    const path = await this.#place(temp, dir, clone.name, owner, stopped).catch(() => null);
     if (path === null) {
       await rm(temp, { recursive: true, force: true }).catch(() => {});
-      this.#failed(clone, "the clone could not be put in the repository cache");
+      if (!stopped()) this.#failed(clone, "the clone could not be put in the repository cache");
       return;
     }
     this.#forget(clone);
+    if (stopped()) return;
     log.info("presets", "clone done", { id: clone.id, repo: clone.repo, path });
     clone.changed();
   }
 
   /// `temp` moved to `dir/<name>`, or where that is taken `dir/<owner>-<name>`, then `-2`, `-3`…: where it went.
-  async #place(temp: string, dir: string, name: string, owner: string): Promise<string | null> {
+  async #place(temp: string, dir: string, name: string, owner: string, stopped: () => boolean): Promise<string | null> {
     const base = owner === "" ? name : `${owner}-${name}`;
     for (let i = 0; i < 100; i++) {
+      if (stopped()) return null;
       const to = join(dir, i === 0 ? name : i === 1 ? base : `${base}-${i}`);
       if (await stat(to).then(() => true, () => false)) continue;
+      if (stopped()) return null;
       try {
         await rename(temp, to);
         return to;
@@ -251,7 +290,7 @@ export class Clones {
 
   /// Clone `clone` failed, git's (or the station's) words `said`.
   #failed(clone: Held, said: string): void {
-    if (clone.dropped || clone.state === "failed") return;
+    if (clone.dropped || this.#closed || clone.state === "failed") return;
     clone.state = "failed";
     clone.error = errorOf(said);
     log.info("presets", "clone failed", { id: clone.id, repo: clone.repo, error: clone.error });
@@ -259,7 +298,12 @@ export class Clones {
   }
 
   #forget(clone: Held): void {
-    for (const [key, all] of this.#held) if (all.includes(clone)) this.#held.set(key, all.filter((c) => c !== clone));
+    for (const [key, all] of this.#held) {
+      if (!all.includes(clone)) continue;
+      const next = all.filter((c) => c !== clone);
+      if (next.length === 0) this.#held.delete(key);
+      else this.#held.set(key, next);
+    }
   }
 
   async #sweep(dir: string): Promise<void> {

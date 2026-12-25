@@ -1443,6 +1443,7 @@ export class Hub {
       handed = keptSends.length > 0 ? { sessions, keptSends } : { sessions };
       text = JSON.stringify(handed);
     } catch (error) {
+      await this.clones.close().catch(() => {});
       await this.actorsProgram?.close();
       for (const driver of this.drivers.values()) driver.detach();
       this.stopTimers();
@@ -1452,6 +1453,7 @@ export class Hub {
     // Node reads any size back; a Pion station sets a file over HANDOVER_MAX_BYTES aside (`.oversized`) and takes
     // every live runner up cold in the same start, so it is still written.
     if (bytes > HANDOVER_MAX_BYTES) log.warn("hub", "the handover file is over what a Pion station reads; it takes the sessions up cold", { bytes, most: HANDOVER_MAX_BYTES });
+    await this.clones.close();
     await this.actorsProgram?.close();
     for (const driver of this.drivers.values()) driver.detach();
     // The next station attaches to their runners once this file is there: every ack is in by then.
@@ -1499,6 +1501,7 @@ export class Hub {
     this.abortedHandoverOpens.clear();
     for (const driver of this.drivers.values()) driver.detach();
     await within(this.clock, leftLimitMs, allLeft(), () => new Error("runner detach timed out")).catch(() => {});
+    await this.clones.close().catch(() => {});
     await this.live.close().catch(() => {});
     await this.sandboxNames?.close().catch(() => {});
     await this.sessionDirectories?.close().catch(() => {});
@@ -3569,6 +3572,7 @@ export class Hub {
     this.incoming.abort();
     this.stopTimers();
     this.unlistenRunning();
+    await this.clones.close();
     await this.live.close();
     await this.sandboxNames?.close();
     await this.sessionDirectories?.close();
