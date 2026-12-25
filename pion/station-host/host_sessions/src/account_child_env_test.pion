@@ -1,0 +1,198 @@
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "host_upkeep"
+import "station_drivers"
+import "station_jobs"
+import "station_ops"
+import "station_sys"
+
+// The one environment of the programs started on an account's behalf (account_child_env.pion): whose proxy wins, this
+// machine kept out of it, the logins that never reach an account, and every check and probe that comes by it.
+
+fn ace_root(config : String, pool~ : String = "") -> String {
+  let root = station_sys::tmpdir() + "/sf-account-env-" + station_sys::random_hex(6).unwrap_or("0")
+  let _ = station_sys::mkdir_p(root + "/share")
+  let _ = station_sys::write_file_atomic(root + "/config.json", config.to_bytes())
+  if pool != "" { let _ = station_sys::write_file_atomic(root + "/share/pool.json", pool.to_bytes()) }
+  root
+}
+
+fn ace_gone(root : String) -> Unit { let _ = (station_jobs::sys_fs().remove_dir_all)(root) }
+
+let ACE_AGENT : String = "\"agentEnv\":{\"HTTPS_PROXY\":\"http://agent.example:1\",\"NO_PROXY\":\"corp.example\",\"OPENAI_API_KEY\":\"sk-agent\",\"NODE_EXTRA_CA_CERTS\":\"/ca.pem\",\"STILLFAIL_MESH_FRONT\":\"x\"}"
+
+test "account env: the account's own proxy over agentEnv, agentEnv over the station's, in either case" (w : World) {
+  station_sys::set_world(w)
+  let root = ace_root("{" + ACE_AGENT + ",\"profiles\":[{\"id\":\"plain\",\"runtime\":\"codex\"},{\"id\":\"own\",\"runtime\":\"codex\",\"env\":{\"https_proxy\":\"http://own.example:2\",\"OTHER\":\"1\"}}]}")
+  let station = [("https_proxy", "http://station.example:3"), ("HTTP_PROXY", "http://station.example:3"), ("OPENAI_API_KEY", "sk-station"), ("STILLFAIL_MESH_FRONT", "/front.sock")]
+  let set : Map[String, String] = Map::new()
+  set.set("CODEX_HOME", "/home")
+  let unset : Array[String] = []
+  debug_assert(account_child_env(w, root, "plain", set, unset, scrubbed=station_drivers::codex_scrubbed(), station_env=station) is Ok(_), "plain")
+  debug_assert(set.get("HTTPS_PROXY") == Some("http://agent.example:1"), "agentEnv's proxy")
+  debug_assert(unset.contains("https_proxy") && !set.contains("https_proxy"), "the station's, named in the other case, taken away")
+  debug_assert(!set.contains("HTTP_PROXY") && !unset.contains("HTTP_PROXY"), "the station's other proxy is inherited")
+  debug_assert(set.get("NO_PROXY") == Some("corp.example,localhost,127.0.0.1,::1"), "merged: " + set.get("NO_PROXY").unwrap_or("none"))
+  debug_assert(set.get("no_proxy") == set.get("NO_PROXY"), "in both cases")
+  debug_assert(set.get("NODE_EXTRA_CA_CERTS") == Some("/ca.pem"), "what else agentEnv says comes too")
+  debug_assert(!set.contains("OPENAI_API_KEY") && unset.contains("OPENAI_API_KEY"), "no key over the account's login, from either")
+  debug_assert(!set.contains("STILLFAIL_MESH_FRONT") && unset.contains("STILLFAIL_MESH_FRONT"), "the station's own never given")
+  debug_assert(set.get("CODEX_HOME") == Some("/home") && !unset.contains("CODEX_HOME"), "the caller's stays")
+  let set2 : Map[String, String] = Map::new()
+  let unset2 : Array[String] = []
+  debug_assert(account_child_env(w, root, "own", set2, unset2, station_env=station) is Ok(_), "own")
+  debug_assert(set2.get("https_proxy") == Some("http://own.example:2") && !set2.contains("HTTPS_PROXY") && unset2.contains("HTTPS_PROXY"), "the account's own alone")
+  ace_gone(root)
+}
+
+test "account env: with no agentEnv the station's own proxy stays, this machine kept out of it" (w : World) {
+  station_sys::set_world(w)
+  let root = ace_root("{\"profiles\":[]}")
+  let set : Map[String, String] = Map::new()
+  let unset : Array[String] = []
+  debug_assert(account_child_env(w, root, "", set, unset, station_env=[("ALL_PROXY", "http://s.example:1"), ("no_proxy", "a.example")]) is Ok(_), "made")
+  debug_assert(!set.contains("ALL_PROXY") && unset.length() == 0, "inherited")
+  debug_assert(set.get("NO_PROXY") == Some("a.example,localhost,127.0.0.1,::1"), "merged with the station's")
+  let bare : Map[String, String] = Map::new()
+  debug_assert(account_child_env(w, root, "", bare, unset, station_env=[("PATH", "/bin")]) is Ok(_) && bare.length() == 0, "no proxy: nothing said")
+  let all : Map[String, String] = Map::new()
+  debug_assert(account_child_env(w, root, "", all, unset, station_env=[("ALL_PROXY", "http://s.example:1"), ("NO_PROXY", "*")]) is Ok(_) && all.length() == 0, "* stays")
+  ace_gone(root)
+}
+
+test "account env: a bound account goes out by its pool's way alone, and one refused is not started" (w : World) {
+  station_sys::set_world(w)
+  let own = "\"env\":{\"https_proxy\":\"http://own.example:2\",\"ALL_PROXY\":\"http://own.example:2\"}"
+  let root = ace_root(
+    "{\"agentEnv\":{\"HTTPS_PROXY\":\"http://agent.example:1\",\"HTTP_PROXY\":\"http://agent.example:1\",\"http_proxy\":\"http://agent.example:1\",\"all_proxy\":\"http://agent.example:1\",\"NO_PROXY\":\"*\"},\"profiles\":[{\"id\":\"prof-bound\",\"runtime\":\"claude\"," + own + "},{\"id\":\"prof-unbound\",\"runtime\":\"claude\"}]}",
+    pool="{\"revision\":1,\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":{\"prof-bound\":{\"proxy_url\":\"http://slot1:pw1@127.0.0.1:18091\"}}}\n",
+  )
+  host_connects::with_pool_egress_tcp_hub(w, fn() -> Unit {
+    let set : Map[String, String] = Map::new()
+    let unset : Array[String] = []
+    match account_child_env(w, root, "prof-bound", set, unset, station_env=[("all_proxy", "http://station.example:3"), ("https_proxy", "http://station.example:3")]) { Ok(_) => (); Err(e) => panic(e) }
+    for name in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
+      debug_assert(set.get(name).unwrap_or("").contains("@127.0.0.1:") && !unset.contains(name), name + ": " + set.get(name).unwrap_or("none"))
+    }
+    for name in ["ALL_PROXY", "all_proxy"] { debug_assert(!set.contains(name) && unset.contains(name), name + " taken away") }
+    debug_assert(!set.get("NO_PROXY").unwrap_or("*").contains("*"), "nothing goes past it")
+    for k in set.keys() { debug_assert(!set[k].contains(".example") && !set[k].contains("pw1"), k + " names no other proxy, nor its password") }
+  })
+  let set : Map[String, String] = Map::new()
+  debug_assert(account_child_env(w, root, "prof-unbound", set, [], station_env=[]) is Err(_), "refused")
+  ace_gone(root)
+}
+
+test "account env: a bound account's renewal is given its pool's way out alone" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let root = ace_root("{}", pool="{\"revision\":1,\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":{\"agy\":{\"proxy_url\":\"http://slot1:pw1@127.0.0.1:18091\",\"launch_socket\":\"/run/stillfail/spawn.sock\"}}}\n")
+  let theirs = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
+  let mut agent = "\"PATH\":\"" + root + "/bin:" + station_sys::env_get("PATH").unwrap_or("/usr/bin:/bin") + "\""
+  let mut own = ""
+  for name in theirs {
+    agent = agent + ",\"" + name + "\":\"http://agent.example:1\""
+    own = own + (if own == "" { "" } else { "," }) + "\"" + name + "\":\"http://own.example:2\""
+  }
+  let _ = station_sys::write_file_atomic(root + "/config.json", ("{\"agentEnv\":{" + agent + "},\"profiles\":[{\"id\":\"agy\",\"runtime\":\"agy\",\"home\":\"homes/agy\",\"env\":{" + own + "}}]}").to_bytes())
+  let _ = station_sys::mkdir_p(root + "/bin")
+  debug_assert(station_sys::write_file_mode(root + "/bin/agy", ("#!/bin/sh\nenv > '" + root + "/said'\nexit 3\n").to_bytes(), 493, false), "agy")
+  let home = root + "/homes/agy"
+  let _ = station_sys::mkdir_p(home + "/agy/.gemini/antigravity-cli")
+  let _ = station_sys::write_file_atomic(agy_oauth_token_path(home), "{\"token\":{\"access_token\":\"a\",\"refresh_token\":\"r\"}}".to_bytes())
+  host_connects::with_pool_egress_tcp_hub(w, fn() -> Unit {
+    let said = match host_upkeep::agy_renew(w, host_runtime::CancelToken::new(), home, data=root, profile_id="agy") { Ok(_) => ""; Err(e) => e }
+    let lines = match station_sys::read_file_strict(root + "/said") { Ok(b) => b.to_string().split("\n"); Err(_) => panic("never started: " + said) }
+    let mut named = 0
+    for line in lines {
+      debug_assert(!line.contains(".example:"), "another's proxy: " + line)
+      for name in theirs { if line.starts_with(name + "=") { named = named + 1; debug_assert(line.contains("@127.0.0.1:") && !line.contains("pw1"), line) } }
+    }
+    debug_assert(named == 4, "https and http, in both cases: " + named.to_string())
+  })
+  ace_gone(root)
+}
+
+test "account env: an account with a cgroup of its own is given no proxy" (w : World) {
+  if station_sys::os_name() != "linux" { return }
+  station_sys::set_world(w)
+  let set : Map[String, String] = Map::new()
+  let unset : Array[String] = []
+  host_upkeep::account_env_over([("http_proxy", "http://s.example:1")], [("HTTPS_PROXY", "http://agent.example:1")], [], set, unset)
+  set.set(POOL_CGROUP_ENV_KEY, "/sys/fs/cgroup/none")
+  pool_egress_strip_proxy_env_map(set, env_unset=Some(unset))
+  for name in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] { debug_assert(!set.contains(name) && unset.contains(name), name) }
+}
+
+// Every program a check, an allowance or a probe starts, each a stand-in that writes the environment it was given.
+test "account env: every check and probe gives its program agentEnv, and no login of the station's" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let root = ace_root("{}")
+  let _ = station_sys::mkdir_p(root + "/bin")
+  let path = station_sys::env_get("PATH").unwrap_or("/usr/bin:/bin")
+  let keys = ["OPENAI_API_KEY", "XAI_API_KEY", "WINDSURF_API_KEY", "KIRO_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"]
+  let mut env = "\"PATH\":\"" + root + "/bin:" + path + "\",\"HTTPS_PROXY\":\"http://agent.example:1\",\"OWNERS_VAR\":\"yes\""
+  for k in keys { env = env + ",\"" + k + "\":\"theirs\"" }
+  let mut profiles = ""
+  for rt in ["codex", "grok", "devin", "kiro", "claude", "agy"] {
+    let home = root + "/homes/" + rt
+    let _ = station_sys::mkdir_p(home + "/grok")
+    profiles = profiles + (if profiles == "" { "" } else { "," }) + "{\"id\":\"" + rt + "\",\"runtime\":\"" + rt + "\",\"home\":\"homes/" + rt + "\",\"access\":{\"kind\":\"subscription\"}}"
+  }
+  let _ = station_sys::write_file_atomic(root + "/config.json", ("{\"agentEnv\":{" + env + "},\"profiles\":[" + profiles + "]}").to_bytes())
+  for cli in ["codex", "grok", "devin", "kiro-cli", "claude", "agy"] {
+    let body = "#!/bin/sh\nenv > '" + root + "/said-" + cli + "'\necho 'dial http://lin:pass-word@agent.example:1: refused' >&2\nexit 3\n"
+    debug_assert(station_sys::write_file_mode(root + "/bin/" + cli, body.to_bytes(), 493, false), cli)
+  }
+  let _ = station_sys::write_file_atomic(root + "/homes/grok/grok/auth.json", "{}".to_bytes())
+  let _ = station_sys::mkdir_p(root + "/homes/agy/agy/.gemini/antigravity-cli")
+  let _ = station_sys::write_file_atomic(agy_oauth_token_path(root + "/homes/agy"), "{\"token\":{\"access_token\":\"a\",\"refresh_token\":\"r\"}}".to_bytes())
+  let stop = host_runtime::CancelToken::new()
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  // What `cli` was given as `ask` ran it.
+  let given = fn(cli : String, what : String, ask : () -> String) -> Unit {
+    let file = root + "/said-" + cli
+    let _ = station_sys::unlink(file)
+    let said = ask()
+    let lines = match station_sys::read_file_strict(file) { Ok(b) => b.to_string().split("\n"); Err(_) => panic(what + ": never started: " + said) }
+    debug_assert(lines.contains("HTTPS_PROXY=http://agent.example:1") && lines.contains("OWNERS_VAR=yes"), what + ": agentEnv")
+    debug_assert(lines.contains("NO_PROXY=localhost,127.0.0.1,::1"), what + ": this machine kept out of it")
+    for line in lines { debug_assert(!line.ends_with("_API_KEY=theirs") || !own_key(cli, line), what + ": " + line) }
+    debug_assert(!said.contains("pass-word"), what + " says a password: " + said)
+  }
+  let check = fn(rt : String) -> String { base_codec::json_stringify(check_profile_full(w, stop, root, profile_entry_json(w, root, rt), false)) }
+  given("codex", "codex login status", fn() -> String { check("codex") })
+  given("grok", "grok models", fn() -> String { check("grok") })
+  given("devin", "devin auth status", fn() -> String { check("devin") })
+  given("kiro-cli", "kiro-cli whoami", fn() -> String { check("kiro") })
+  given("grok", "grok billing", fn() -> String { base_codec::json_stringify(grok_quota_probe(w, stop, root, root + "/homes/grok", profile_entry_json(w, root, "grok"), words, 0L)) })
+  given("kiro-cli", "kiro refresh", fn() -> String { let _ = refresh_via_kiro_cli(w, stop, root + "/homes/kiro", data=root, profile_id="kiro"); "" })
+  given("claude", "claude auth status", fn() -> String { match claude_auth_status(w, stop, root + "/homes/claude", data=root, profile_id="claude") { Ok(_) => ""; Err(e) => e } })
+  given("claude", "claude probe", fn() -> String { let _ = claude_probe(w, stop, root + "/homes/claude", "tok", data=root, profile_id="claude"); "" })
+  given("agy", "agy usage", fn() -> String { base_codec::json_stringify(agy_quota_probe(w, stop, root, root + "/homes/agy", false, words, 0L, profile_id="agy")) })
+  given("agy", "agy models", fn() -> String { match host_upkeep::agy_renew(w, stop, root + "/homes/agy", data=root, profile_id="agy") { Ok(_) => ""; Err(e) => e } })
+  ace_gone(root)
+}
+
+// Whether `line` is the key `cli` would sign in with instead of its account's login.
+fn own_key(cli : String, line : String) -> Bool {
+  let key = match cli { "codex" => "OPENAI_"; "grok" => "XAI_"; "devin" => "WINDSURF_"; "kiro-cli" => "KIRO_"; "claude" => "ANTHROPIC_"; _ => "GEMINI_" }
+  line.starts_with(key)
+}
+
+test "account env: a sign-in goes by agentEnv, its callback on this machine past the proxy, or by its own proxy alone" (w : World) {
+  station_sys::set_world(w)
+  let root = ace_root("{" + ACE_AGENT + "}")
+  let station = [("PATH", "/bin"), ("CODEX_HOME", "/theirs"), ("http_proxy", "http://station.example:3")]
+  let env = sign_in_env(root, is_scrubbed_login_var, station_env=station)
+  debug_assert(station_drivers::env_get(env, "HTTPS_PROXY") == Some("http://agent.example:1"), "agentEnv's")
+  debug_assert(station_drivers::env_get(env, "NO_PROXY") == Some("corp.example,localhost,127.0.0.1,::1"), "the callback")
+  debug_assert(station_drivers::env_get(env, "PATH") == Some("/bin"), "the station's")
+  for name in ["CODEX_HOME", "OPENAI_API_KEY", "STILLFAIL_MESH_FRONT"] { debug_assert(station_drivers::env_get(env, name).is_none(), name) }
+  for kv in sign_in_env(root, is_scrubbed_login_var, proxied=false, own_proxy=[("ALL_PROXY", "http://own.example:2")], station_env=station) {
+    debug_assert(!host_upkeep::is_proxy_name(kv.0), "a pool's sign-in: " + kv.0)
+  }
+  ace_gone(root)
+}
