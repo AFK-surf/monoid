@@ -161,10 +161,10 @@ fn install_bus_sinks(core : sync::ClientCore, state : RouterTyped) -> Unit {
   })
 }
 
-/// The router's topics whose values go typed (`jobLog`, `vaultUses`, `vaultItems`, `drive`, `connects`, `connect`, `station`, `archive`, `notices`, `chatLetters`, `chatThings`, `history`, `search`, `chatSearch`, `changelog`,
+/// The router's topics whose values go typed (`jobLog`, `linkRooms`, `vaultUses`, `vaultItems`, `drive`, `connects`, `connect`, `station`, `archive`, `notices`, `chatLetters`, `chatThings`, `history`, `search`, `chatSearch`, `changelog`,
 /// `stationPart` for the six known parts (`archiving`, `profiles`, `machineLogins`, `logins`, `updates`, `copies`; unknown parts and `null` stay JSON)).
 fn router_typed_topic(topic : protocol::Topic) -> Bool {
-  topic.name == "jobLog" || topic.name == "vaultUses" || topic.name == "drive" ||
+  topic.name == "jobLog" || topic.name == "linkRooms" || topic.name == "vaultUses" || topic.name == "drive" ||
   topic.name == "connects" || topic.name == "connect" || topic.name == "station" ||
   topic.name == "notices" || topic.name == "chatThings" || topic.name == "chatLetters" || topic.name == "archive" || topic.name == "vaultItems" || topic.name == "history" ||
   topic.name == "search" || topic.name == "chatSearch" || topic.name == "changelog" ||
@@ -187,6 +187,7 @@ fn bus_router_sub_said(state : RouterTyped, trees : store::MdTrees, topic : prot
   }
   let prev = state.views.get(id)
   let view = match topic.name {
+    "linkRooms" => core_bus::TypedView::LinkRooms(core_bus::typed_link_rooms_from_base(v))
     "vaultUses" => core_bus::TypedView::VaultUses(core_bus::typed_vault_uses_from_base(v))
     "vaultItems" => core_bus::TypedView::VaultItems(core_bus::typed_vault_items_from_base(v))
     "connects" => core_bus::TypedView::Connects(core_bus::typed_connects_from_base(v))

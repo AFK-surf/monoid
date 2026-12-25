@@ -329,6 +329,14 @@ test "a stepped centred dialog's back key matches its close button's 36pt Liquid
 test "dialog corner ladder stays isolated from global corner_ladder and rejects cross-ladder mixing" {
   if !(corner_ladder == [42.0, 26.0, 24.0, 18.0, 10.0]) { panic("assert_eq failed at dialog_head_first_line_wbtest.mbt:351") }
   if !(dialog_corner_ladder == [38.0, 22.0, 14.0, 6.0]) { panic("assert_eq failed at dialog_head_first_line_wbtest.mbt:352") }
+  // A card round a capsule button is the button's corner and the gap out (22 + 8), a run after the others in both looks.
+  if !(button_card_corner == button_corner + corner_inset && button_card_corner == 30.0) { panic("a card round a capsule button is concentric with it") }
+  for ladder in [theme_corner_ladder, comma_corner_ladder] {
+    let n = ladder.length()
+    if !(ladder[n - 2] == button_card_corner && ladder[n - 1] == button_corner && ladder[n - 3] < button_card_corner) {
+      panic("the capsule button's card is a run of its own")
+    }
+  }
   // Desktop pane card row-end action keeps (16, 10), unaffected by dialog_small_corner (6).
   if !(corner_step(card_corner, 24.0) == Some((16.0, 10.0))) { panic("assert_eq failed at dialog_head_first_line_wbtest.mbt:354") }
   if !(corner_step(dialog_card_corner, 16.0, ladder=dialog_corner_ladder) == Some((16.0, 6.0))) { panic("assert_eq failed at dialog_head_first_line_wbtest.mbt:355") }

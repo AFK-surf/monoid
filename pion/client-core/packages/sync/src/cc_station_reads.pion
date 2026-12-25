@@ -470,7 +470,7 @@ fn ClientCore::shown_again_on_confirm(self : ClientCore, topic : protocol::Topic
   if topic.name == "profilePace" {
     return resource_key == "chats:" + topic_text(topic, "station")
   }
-  if topic.name == "driveTransfers" || topic.name == "rigs" || topic.name == "devices" {
+  if topic.name == "driveTransfers" || topic.name == "rigs" || topic.name == "devices" || topic.name == "linkRooms" {
     return topic_text(topic, "workspace") == ws
   }
   // (its stations' use, billing/fleet, and long-running work followed again as the workspace or any of its stations is confirmed)
@@ -527,6 +527,8 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     self.drive_transfers_shown(topic)
   } else if topic.name == "rigs" || topic.name == "devices" {
     self.rigs_devices_shown(topic)
+  } else if topic.name == "linkRooms" {
+    self.link_rooms_shown(topic)
   } else if is_plugin_topic(topic) {
     self.plugins_shown(topic)
   } else if views::owed_read_of(topic.name) == Some("machineLogins") {
@@ -831,6 +833,7 @@ fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : 
     self.read_drive_transfers(st)
   }
   self.projects_info_station_back(st)
+  self.link_rooms_moved(st)
   self.plugins_stream_opened(st)
   self.station_choices_opened(st)
   self.sidebar_opened(st, resumed && !restored)
@@ -967,6 +970,8 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     }
   } else if name == "screens" || name == "terminals" {
     self.station_memory_said(name, st, data)
+  } else if name == "link_rooms" {
+    self.link_rooms_moved(st)
   } else if name == "rigs" || name == "devices" {
     self.rigs_devices_heard(name, st, data)
   } else if name == "machine-logins" || name == "login-screen" {

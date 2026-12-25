@@ -259,6 +259,8 @@ let SH_TABLE : ImmArray[String] = [
   "LinkChecks S0 0:4 0:4 0:4", "passed", "failed", "pending",
   "LinkPerson S0 0:1 2:?1", "login", "avatar",
   "LinkPreview S0 0:1 2:?1 2:?1 2:?1 2:?1 2:?1 2:?1 2:?1 2:?4 2:?1 2:?@LinkPerson 2:?4 2:?4 2:?4 2:?4 2:?*1 2:?@LinkChecks 2:?1 2:?1 2:?1 2:?4 2:?4 2:?1 2:?%4 2:?*@RunJobPreview 2:?4 2:?%@Stamp", "kind", "url", "title", "description", "site", "icon", "image", "repository", "number", "state", "author", "additions", "deletions", "changedFiles", "comments", "labels", "checks", "workflow", "branch", "commit", "startedAt", "finishedAt", "elapsed", "counts", "jobs", "updatedAt", "time",
+  "LinkRoom S0 0:1 0:*1 0:*1 0:*1 0:4 0:4", "channel", "waiting", "done", "open", "at", "upTo",
+  "LinkRoomsView S0 0:*@LinkRoom", "items",
   "LinkShown S0 0:1 0:1 2:?1", "tone", "text", "detail",
   "LinkedAgent S0 0:@RuntimeKind 2:?1", "runtime", "maker",
   "LinkedChat S0 0:1 0:1 2:?2 2:?1 2:?4 2:?*@LinkedAgent", "href", "title", "archived", "note", "thread", "agents",
