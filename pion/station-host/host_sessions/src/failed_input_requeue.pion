@@ -18,6 +18,7 @@ struct CommittedInputBatch {
   bound_runs : Array[String]
   cmft_frames : Array[CmftFrameToken]
   had_read_back : Bool
+  initial : Bool
 }
 
 struct TurnDeliveryLedger {
@@ -362,39 +363,45 @@ fn requeue_committed_batches(
     for rid in b.bound_runs { if !all_runs.contains(rid) { all_runs.push(rid) } }
     for f in b.cmft_frames { all_frames.push(f) }
   }
-  let (requeued_deliveries, requeued_letters, pending_count) = if need_db {
+  let need_unbind = all_runs.length() > 0 && turn != ""
+  let (requeued_deliveries, requeued_letters, pending_count) = if need_db || need_unbind {
     match db.tx(fn(t : sql_db::Db) -> Result[(Int, Int, Option[Int64]), sql_db::SqlError] {
       let mut d_cnt = 0
       let mut l_cnt = 0
-      let has_moved_notes = t.has_schema("table", "moved_notes")?
-      let has_left_files = t.has_schema("table", "left_files")?
-      let has_card_choices = t.has_schema("table", "card_choices")?
-      let has_widget_states = t.has_schema("table", "widget_states")?
-      for b in batches {
-        let at_j = sql_db::int64_to_json(b.at)
-        for item in b.pending.deliveries {
-          let table = if item.letter { "letter_deliveries" } else { "deliveries" }
-          let n = t.run("UPDATE " + table + " SET delivered_at=NULL WHERE session=?1 AND thread=?2 AND n=?3 AND delivered_at=?4", [k, item.thread, item.n, at_j])?
-          if item.letter { l_cnt += n } else { d_cnt += n }
-        }
-        if has_card_choices {
-          for choice in b.pending.choices {
-            let _ = t.run("UPDATE card_choices SET told_at=NULL WHERE session=?1 AND thread=?2 AND n=?3 AND told_at=?4", [k, sql_db::row_val(choice, "thread"), sql_db::row_val(choice, "n"), at_j])?
+      if need_db {
+        let has_moved_notes = t.has_schema("table", "moved_notes")?
+        let has_left_files = t.has_schema("table", "left_files")?
+        let has_card_choices = t.has_schema("table", "card_choices")?
+        let has_widget_states = t.has_schema("table", "widget_states")?
+        for b in batches {
+          let at_j = sql_db::int64_to_json(b.at)
+          for item in b.pending.deliveries {
+            let table = if item.letter { "letter_deliveries" } else { "deliveries" }
+            let n = t.run("UPDATE " + table + " SET delivered_at=NULL WHERE session=?1 AND thread=?2 AND n=?3 AND delivered_at=?4", [k, item.thread, item.n, at_j])?
+            if item.letter { l_cnt += n } else { d_cnt += n }
+          }
+          if has_card_choices {
+            for choice in b.pending.choices {
+              let _ = t.run("UPDATE card_choices SET told_at=NULL WHERE session=?1 AND thread=?2 AND n=?3 AND told_at=?4", [k, sql_db::row_val(choice, "thread"), sql_db::row_val(choice, "n"), at_j])?
+            }
+          }
+          if has_widget_states {
+            for pair in b.pending.widgets {
+              let _ = t.run("UPDATE widget_states SET told_at=NULL WHERE session=?1 AND path=?2 AND model=?3 AND told_at=?4", [k, base_codec::json_str(pair.0), base_codec::json_str(pair.1), at_j])?
+            }
+          }
+          if b.pending.moved {
+            if has_moved_notes {
+              let _ = t.run("UPDATE moved_notes SET told_at=NULL WHERE session=?1 AND told_at=?2", [k, at_j])?
+            }
+            if has_left_files {
+              let _ = t.run("UPDATE left_files SET told_at=NULL WHERE session=?1 AND told_at=?2", [k, at_j])?
+            }
           }
         }
-        if has_widget_states {
-          for pair in b.pending.widgets {
-            let _ = t.run("UPDATE widget_states SET told_at=NULL WHERE session=?1 AND path=?2 AND model=?3 AND told_at=?4", [k, base_codec::json_str(pair.0), base_codec::json_str(pair.1), at_j])?
-          }
-        }
-        if b.pending.moved {
-          if has_moved_notes {
-            let _ = t.run("UPDATE moved_notes SET told_at=NULL WHERE session=?1 AND told_at=?2", [k, at_j])?
-          }
-          if has_left_files {
-            let _ = t.run("UPDATE left_files SET told_at=NULL WHERE session=?1 AND told_at=?2", [k, at_j])?
-          }
-        }
+      }
+      if need_unbind {
+        let _ = job_runs::job_runs_unbind(job_runs::RunsDb::of(t), all_runs, turn)?
       }
       let left = if d_cnt + l_cnt > 0 { Some(station_store::count_pending_in_tx(t, key)?) } else { None }
       Ok((d_cnt, l_cnt, left))
@@ -404,9 +411,6 @@ fn requeue_committed_batches(
     }
   } else {
     (0, 0, None)
-  }
-  if all_runs.length() > 0 && turn != "" {
-    let _ = job_runs::job_runs_unbind(job_runs::RunsDb::of(db), all_runs, turn)
   }
   let requeued_notices = owner.notices.restore_front(key, all_notices)
   let (keep_frames, keep_unnamed) = match kept_batches {
@@ -613,25 +617,23 @@ fn emit_borrow_zero_output_log(
 }
 
 // When a zero-output turn immediately switches accounts with `run.prompt`, `run.prompt` already carries
-// the opening batch (`batches[0]`), while any mid-turn steered batches (`batches[1..]`) or all batches
-// when `run.prompt` is empty must be returned to pending so the new account receives them too.
+// the opening batch (`b.initial == true`), while any mid-turn steered batches (`b.initial == false`) —
+// or all batches when `run.prompt` is empty — must be returned to pending so the new account receives them too.
 fn requeue_steered_on_switch(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, error_msg : String, has_prompt : Bool) -> Unit {
   if turn_produced_output_or_tools(db, owner, key, turn, error_msg) { return }
   let l = match owner.failover.turn_deliveries.get(key) { Some(v) if v.turn == turn => v; _ => return }
-  let start_idx = if has_prompt { 1 } else { 0 }
-  if l.batches.length() <= start_idx { return }
+  let keep : Array[CommittedInputBatch] = []
   let extra : Array[CommittedInputBatch] = []
-  for i in start_idx..<l.batches.length() { extra.push(l.batches[i]) }
-  let kept_batches : Option[Array[CommittedInputBatch]] = if start_idx > 0 {
-    let ks : Array[CommittedInputBatch] = []
-    for i in 0..<start_idx { ks.push(l.batches[i]) }
-    Some(ks)
-  } else {
-    None
+  for b in l.batches {
+    if has_prompt && b.initial {
+      keep.push(b)
+    } else {
+      extra.push(b)
+    }
   }
+  if extra.length() == 0 { return }
+  let kept_batches : Option[Array[CommittedInputBatch]] = if keep.length() > 0 { Some(keep) } else { None }
   if requeue_committed_batches(db, owner, key, turn, extra, kept_batches~).is_ok() {
-    let keep : Array[CommittedInputBatch] = []
-    for i in 0..<start_idx { keep.push(l.batches[i]) }
     l.batches.clear()
     for b in keep { l.batches.push(b) }
   }

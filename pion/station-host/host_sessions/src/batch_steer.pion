@@ -62,7 +62,7 @@ fn commit_written_prefix(db : sql_db::Db, owner : TurnOwner, key : String, r : R
     let cmft_frames : Array[CmftFrameToken] = []
     owner.cmft.confirm_deliveries(key, r.turn, p.deliveries, db=Some(db), confirmed=Some(cmft_frames))
     if !r.compact {
-      ledger_record_commit(owner, key, r.turn, CommittedInputBatch::{ pending: p, at, notices: snap_notices, bound_runs, cmft_frames, had_read_back: false })
+      ledger_record_commit(owner, key, r.turn, CommittedInputBatch::{ pending: p, at, notices: snap_notices, bound_runs, cmft_frames, had_read_back: false, initial: false })
     }
     match left { Some(n) => told_session_pending(owner, key, n, running=true); None => () }
     committed += 1
