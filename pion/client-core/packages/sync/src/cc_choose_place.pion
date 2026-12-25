@@ -261,18 +261,20 @@ fn ClientCore::choose_place_here(self : ClientCore, station : String, key : Stri
 /// Where a new chat of a preset binding model `pm` goes with no policy in force, if not to `station`: where `station`
 /// runs it but has no account that can now, to a station of the pool that has one. One that does not run it at all is
 /// left to say so where the chat is created. It carries what it runs on there, resolved by the preset itself: the pool's
-/// merged options name no account, so `preview` has lost those it allows.
-fn ClientCore::choose_place_bound(self : ClientCore, scope_ws : String, station : String, pm : base_codec::Json, picked : base_codec::Json, gen : Int) -> Option[ChoosePlacement] {
+/// merged options name no account, so `preview` has lost those it allows. `pm`, `preview` and `picked` are all of when
+/// the scheduler was asked: the preset picked meanwhile is never read.
+fn ClientCore::choose_place_bound(self : ClientCore, scope_ws : String, station : String, pm : base_codec::Json, preview : base_codec::Json, picked : base_codec::Json, gen : Int) -> Option[ChoosePlacement] {
   guard self.choose_auto_pool_active(scope_ws, station, allow_any=true, allow_bound=true) is Some(pool) else { return None }
   let ready = fn(st : String) -> Bool { match self.choose_bound_state(st, pm) { present::BoundState::Ready => true; _ => false } }
   if !self.choose_runs_bound(station, pm) || ready(station) { return None }
   guard self.choose_pick_best(pool, scope_ws, Some(pm)) is Some(target) else { return None }
   let there = row_text(target, "station")
   if there == station || !ready(there) { return None }
-  match self.choose_ask_on(there, "new", None) {
-    Ok(ask) => Some(ChoosePlacement::{ station: there, policy: false, gen, carry: Some(j_set_field(ask, "picked", picked)) })
-    Err(_) => None
-  }
+  // (a runtime the preset leaves open is the one shown, where that station has it, else its own)
+  let options = self.choose_station_options(there, self.choose_model_overview_or_null(there))
+  let r = present::resolve_choice(options, present::bound_choice(pm, preview), self.lang)
+  if r.entry.is_none() || r.runtime.is_none() { return None }
+  Some(ChoosePlacement::{ station: there, policy: false, gen, carry: Some(j_set_field(present::picked_value(r), "picked", picked)) })
 }
 
 /// `decide`: `POST /scheduling/place` asked of the station shown, else of any of the workspace's up (an empty
@@ -312,6 +314,7 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
   let read_on = match shown { Some(s) => match cj_string(s, "station") { Some(x) => x; None => at }; None => at }
   let preview = match self.choose_ask_on(read_on, of_name, None, preview=true) { Ok(a) => a; Err(_) => base_codec::Json::Null }
   let picked = self.choose_picked_json(scope_ws)
+  let bound_model = match choose_picked_of(picked) { Some((p, _)) => present::preset_binds(p).0; None => None }
   let fields : Array[(String, base_codec::Json)] = [("kind", base_codec::json_str("chat")), ("workspace", base_codec::json_str(scope_ws))]
   if key.length() > 0 {
     fields.push(("key", base_codec::json_str(key)))
@@ -331,8 +334,8 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
   // (where it was to be made, the allowlist checked there as before: `choose_assert_create_station`)
   let before = fn() -> Result[ChoosePlacement, protocol::CoreError] {
     if of_name == "new" && present::cj_text(preview, "model").is_some() {
-      if self.choose_bound(scope_ws) is Some((_, Some(pm), _)) {
-        if self.choose_place_bound(scope_ws, station, pm, picked, gen) is Some(moved) { return Ok(moved) }
+      if bound_model is Some(pm) {
+        if self.choose_place_bound(scope_ws, station, pm, preview, picked, gen) is Some(moved) { return Ok(moved) }
       } else if self.choose_auto_pool_active(scope_ws, station, allow_any=true) is Some(pool) {
         if !auto_pool_has(pool, station) || !self.choose_auto_station_ready(scope_ws, pool, station, preview) {
           let hits = self.choose_auto_matches(pool, preview)
