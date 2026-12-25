@@ -2189,6 +2189,19 @@ class WorkflowTableTest(unittest.TestCase):
                 self.assertTrue(visible(path, entries), path)
         for path in ("station/test/accept.test.ts", "pion/station-host/host_sessions/src/unrelated.pion"):
             self.assertFalse(visible(path, entries), path)
+        # What a station source the job checks out takes from station/test/support is checked out too, and planned for.
+        shared: set[str] = set()
+        for folder, _, names in os.walk(os.path.join(REPO_ROOT, "station", "src")):
+            for name_ in names:
+                path = os.path.relpath(os.path.join(folder, name_), REPO_ROOT).replace(os.sep, "/")
+                if name_.endswith(".ts") and visible(path, entries):
+                    with open(os.path.join(REPO_ROOT, path), encoding="utf-8") as fh:
+                        for rel in re.findall(r'"((?:\.\./)+test/support/[^"]+)"', fh.read()):
+                            shared.add(os.path.normpath(os.path.join(os.path.dirname(path), rel)).replace(os.sep, "/"))
+        self.assertIn("station/test/support/ops/notice-code.ts", shared)
+        for path in sorted(shared):
+            self.assertTrue(visible(path, entries), path)
+            self.assertTrue(plan_paths([path])["client_core_contract"], path)
         for path in (
             "pion/app/packages/sfapp/src/home_wbtest_test.pion",
             "pion/client-core/packages/sync/src/chat_test.pion",
@@ -2720,6 +2733,7 @@ class MainPlanTest(unittest.TestCase):
         for p in (
             "station/src/api/x.ts",
             "station/src/ops/foo.ts",
+            "station/test/support/ops/foo.ts",
             "station/src/agents/runtime.ts",
             "station/src/read/runtime-view.ts",
             "station/src/mesh/serve.ts",
@@ -2738,7 +2752,7 @@ class MainPlanTest(unittest.TestCase):
         ):
             self.assertTrue(plan_paths([p], main=True)["client_core_contract"], msg=p)
         self.assertTrue(plan_paths(["bin/stillfail.ps1"], main=True)["ui_check"])
-        for p in ("station/src/ops/foo.ts", "web/public/avatars/x.png"):
+        for p in ("station/src/ops/foo.ts", "station/test/support/ops/foo.ts", "web/public/avatars/x.png"):
             self.assertEqual(plan_paths([p]), {k: (k == "client_core_contract") for k in ALL_KEYS}, msg=p)
 
         # Every exact ignored path, representative ignored prefix path, and scripts/pion-base-words.json maps to {}.
