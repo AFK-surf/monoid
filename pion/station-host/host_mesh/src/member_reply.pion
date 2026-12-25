@@ -150,10 +150,14 @@ fn Plane::member_dispatch_ask(self : Plane, door : Door, sid : Int64, viewer : V
   }
 }
 
-// A device reset or stopped reading its request stream while the read was still in flight: cancel it, reset the
-// server-side stream handle so neither `Handle::IStream` nor front `f.socks` leaks until connection close, and release
-// the stream slot while keeping the parent connection open. Late completions after normal reply are clean no-ops.
-fn Plane::member_ask_stopped(self : Plane, token : Int64) -> Unit {
+// `istream.stopped` answered for a read. While the read is still in flight: cancel it, reset the server-side stream
+// handle so neither `Handle::IStream` nor front `f.socks` leaks until connection close, and release the stream slot
+// while keeping the parent connection open. A reply already told as it goes is cut the same way, but only where the
+// device let its stream go (`code`): with nothing more to write, no write would ever fail and say so, and the request
+// would keep its place on the connection and in the part that serves it until the connection closed. A reply that was
+// taken whole answers with no code, perhaps before its own finish is heard, and ends as it would have. Late completions
+// after normal reply are clean no-ops.
+fn Plane::member_ask_stopped(self : Plane, token : Int64, code : Option[Int64] = None) -> Unit {
   match self.members.asked.get(token) {
     Some(asked) => {
       host_runtime::cancel(asked.cancel)
@@ -162,7 +166,10 @@ fn Plane::member_ask_stopped(self : Plane, token : Int64) -> Unit {
       if let Some(door) = self.members.doors.get(asked.conn) { door.state.finish_request_stream(asked.stream) }
       self.emit_ask_gone(token, asked.gone)
     }
-    None => ()
+    None => {
+      if code.is_none() { return }
+      if let Some(st) = self.members.streams.get(token) { self.stream_cut(token, st) }
+    }
   }
 }
 
