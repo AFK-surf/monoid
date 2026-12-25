@@ -577,12 +577,14 @@ pub fn SttDriver::dropped(self : SttDriver, conn : Int64, why : String) -> Unit 
 
 /// Ends the session as the member asks: `commit` (a batch provider handed the recording as `mime`) or `cancel`.
 pub fn SttDriver::end(self : SttDriver, reason : String, mime : String) -> Unit {
-  if self.phase != 1 {
+  if reason != "commit" {
+    if self.phase == 1 || self.phase == 2 {
+      let _ = self.op(proto::OP_STT_END, [("reason", proto::js("cancel"))], STOP_BUDGET_MS)
+      self.finish("cancel", "", "")
+    }
     return
   }
-  if reason != "commit" {
-    let _ = self.op(proto::OP_STT_END, [("reason", proto::js("cancel"))], STOP_BUDGET_MS)
-    self.finish("cancel", "", "")
+  if self.phase != 1 {
     return
   }
   let fields = [("reason", proto::js("commit"))]
