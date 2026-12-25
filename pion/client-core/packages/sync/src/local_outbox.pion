@@ -348,10 +348,12 @@ pub fn LocalOutbox::switch_db(self : LocalOutbox, new_db : sql::Sql) -> Unit {
   // reconciled, a chat made, an overlay settled) is dropped rather than written to `new_db`.
   for m in self.queued_messages.values() {
     self.station_epochs.set(m.station, self.station_epoch(m.station))
+    self.late_end(m.client_key, "")
     let _ = self.remove_queued_message_in_thread(m.station, m.thread, m.client_key)
   }
   for p in self.queued_pending.values() {
     self.station_epochs.set(p.station, self.station_epoch(p.station))
+    self.late_end_pending(p, "")
     let _ = self.remove_queued_pending(p.station, p.client_key)
   }
   for ov in self.queued_overlays.values() {
@@ -360,6 +362,7 @@ pub fn LocalOutbox::switch_db(self : LocalOutbox, new_db : sql::Sql) -> Unit {
     let _ = self.remove_queued_overlay(ov.station, ov.op_id)
   }
   self.first_sends = FirstSends::new()
+  for key in self.message_keys.keys() { self.late_release(key) }
   self.message_keys.clear()
   self.awaiting.clear()
   self.first_stations_read.clear()
@@ -448,9 +451,11 @@ pub fn LocalOutbox::clear_station(self : LocalOutbox, station : String) -> Unit 
   self.made_here.remove(station)
   self.forget_first_sends(station)
   for m in self.messages_at.values(station) {
+    self.late_end(m.client_key, "")
     let _ = self.remove_queued_message_in_thread(station, m.thread, m.client_key)
   }
   for p in self.pending_at.values(station) {
+    self.late_end_pending(p, "")
     let _ = self.remove_queued_pending(station, p.client_key)
   }
   self.unlisted_made_pending.forget(station)
@@ -1069,7 +1074,10 @@ pub fn LocalOutbox::send_message(
     None
   }
   match blocked {
-    Some(why) => self.send_failed(st, Some(thread), None, client_key, why)
+    Some(why) => {
+      self.late_failed(st, Some(thread), None, client_key, why, Some(now))
+      self.send_failed(st, Some(thread), None, client_key, why)
+    }
     None => ()
   }
   if self.online {
@@ -1107,6 +1115,7 @@ fn LocalOutbox::mark_message_transient_failed(
   why : SendFailure,
   error_code~ : Option[base_codec::Json] = None,
 ) -> Unit {
+  self.late_failed(msg.station, Some(msg.thread), None, msg.client_key, why, Some(msg.created_at))
   self.send_failed(msg.station, Some(msg.thread), None, msg.client_key, why)
   self.set_message_state(msg, "failed")
   msg.unreached = true
@@ -1183,6 +1192,7 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
   ]
   let delivery = OutboxDelivery::{ key: msg.client_key, station: msg.station, thread: msg.thread }
   self.delivering_threads.set(fk, delivery)
+  self.late_again(msg.client_key)
   let _ = rt.fork_quiet_named("outbox-send:" + msg.station + ":" + msg.client_key, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
     req_fn("POST", path, self.send_post_headers(msg.station, msg.thread, msg.client_key, send, traced, headers), body, fn(ex : effect::Exit[HttpReply]) -> Unit {
       let lane = thread_flight_key(delivery.station, delivery.thread)
@@ -1213,6 +1223,9 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
       // (a Hub that could not wake the station answers for it below as a 403, but nothing reached the station)
       let unanswered = ex is effect::Exit::Failed(_)
       let ex = station_http_outcome(ex)
+      if ex is effect::Exit::Failed(_) && self.outbox_entry(msg.station, msg.thread, msg.client_key).is_some() {
+        self.late_failed(msg.station, Some(msg.thread), None, msg.client_key, SendFailure::PostFailed, Some(msg.created_at))
+      }
       match (self.send_reports, ex) {
         (Some(r), effect::Exit::Succeeded(reply)) if reply.status >= 200 && reply.status < 300 => r.send_ack(send, rt.now())
         (Some(r), effect::Exit::Succeeded(reply)) if reply.status != 409 =>
@@ -1236,6 +1249,7 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
         }
         effect::Exit::Succeeded(reply) => {
           if reply.status >= 200 && reply.status < 300 {
+            self.late_end(msg.client_key, "delivered")
             let mut reconciled = false
             match base_codec::json_parse(bytes_to_str(reply.body)) {
               base_codec::JsonParseResult::Ok(j) => {

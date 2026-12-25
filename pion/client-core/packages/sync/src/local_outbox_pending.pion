@@ -447,6 +447,7 @@ pub fn LocalOutbox::commit_staged_pending(self : LocalOutbox, rt : Option[effect
   }
   for i in 0..<entry_batch.length() {
     let (st, th, ck, server_n) = entry_batch[i]
+    self.late_end(ck, "settled")
     let _ = self.remove_queued_message_in_thread(st, th, ck)
     self.outbox.tell(CoreEvent::OutboxResolved(st, th, ck, server_n))
     push_pump(st, th)
@@ -761,6 +762,7 @@ fn LocalOutbox::pending_failed(self : LocalOutbox, op : PendingChatOp, why : Str
   op.failed_code = code
   op.making = false
   op.unsent = again
+  if !again { self.late_end_pending(op, "refused") }
   self.pending_activity(op)
   op.queue = queue_marked(op.queue, "failed", Some(why), again, code=code)
   let _ = self.keep_pending(op)
@@ -861,6 +863,7 @@ fn LocalOutbox::dispatch_pending_chat(self : LocalOutbox, rt : effect::Runtime, 
               Some(_) => self.pending_failed(op, recovery, false, code=station_error_code(reply.body))
               None =>
               if reply.status >= 400 && reply.status < 500 {
+                self.late_end_pending(op, "refused")
                 let _ = self.remove_queued_pending(op.station, op.client_key)
                 let burst = sql::Burst::new(self.db)
                 let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
@@ -1278,6 +1281,7 @@ pub fn LocalOutbox::retry_message(self : LocalOutbox, rt : effect::Runtime, stat
     self.set_awaiting(station, slot, outbox_active(m))
     self.threads.rearm(thread_flight_key(station, thread), slot)
   }
+  self.late_by_person(m.client_key)
   self.outbox.tell(CoreEvent::OutboxQueued(station, thread, m.client_key, m.text))
   if self.online {
     self.pump_thread(rt, station, thread)
@@ -1321,6 +1325,7 @@ pub fn LocalOutbox::discard_message(self : LocalOutbox, rt : effect::Runtime, st
   }) {
     sql::SqlResult::Err(e) => return Err(OUTBOX_STORAGE + e.message)
     sql::SqlResult::Ok(_) => {
+      self.late_end(m.client_key, "discarded")
       let _ = self.remove_queued_message_in_thread(station, thread, m.client_key)
       self.refusal_dirty.remove(thread_flight_key(station, thread))
     }
@@ -1404,6 +1409,7 @@ fn LocalOutbox::give_up_pending(self : LocalOutbox, op : PendingChatOp) -> sql::
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
+  self.late_end_pending(op, "discarded")
   let _ = self.remove_queued_pending(op.station, op.client_key)
   for m in op.queue { (self.on_uploads_sent)(upload_ids_of(m)) }
   self.outbox.tell(CoreEvent::OverlayRolledBack(op.station, op.client_key, "session.new", "pending_gone", ""))

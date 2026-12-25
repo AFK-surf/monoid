@@ -997,6 +997,7 @@ fn ClientCore::settle_chat_outbox(self : ClientCore, station : String, th : Int,
   for i in 0..<settled.arrived.length() {
     let (ck, n) = settled.arrived[i]
     let send_key = if i < settled.arrived_send_keys.length() { settled.arrived_send_keys[i] } else { ck }
+    self.local_outbox.late_end(send_key, "settled")
     let _ = self.local_outbox.retire_settled_message(station, th, send_key, ck)
     self.outbox.tell(CoreEvent::OutboxResolved(station, th, ck, n))
   }
