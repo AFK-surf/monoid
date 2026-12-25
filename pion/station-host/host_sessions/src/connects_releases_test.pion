@@ -406,7 +406,7 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
     told: None,
     connect_bots: Map::new(), people: None,
     tags_told: Map::new(),
-    failover: FailoverState::new(), chat_made: None, sayer: None, model_servers: ModelServersHub::new(), said_turns: Map::new(), device_tunnels: LocalDeviceTunnels::new(),
+    failover: FailoverState::new(), chat_made: None, sayer: None, model_servers: ModelServersHub::new(), said_turns: Map::new(), device_tunnels: LocalDeviceTunnels::new(), link: LinkRooms::new(),
     site_instructions: "",
     rooms: RoomUses::new(), inbox_changed: false, assets: "",
     notices: InboxNotices::new(), status_procs: None, failed_input: Map::new(), quota_generation: Map::new(), warm: warm_map, left: left_map,
@@ -728,6 +728,7 @@ test "P1-5/P1-6/P1-7: move_vault uses forgetVault (4 tables=0), redacts deleted 
   let put_req = base_codec::json_obj([
     ("ws", base_codec::json_str("w1")),
     ("owner", base_codec::json_str("alice@example.com")),
+    ("plainNone", base_codec::json_bool(true)),
     ("plain", base_codec::json_arr([
       base_codec::json_obj([
         ("ws", base_codec::json_str("w1")), ("id", base_codec::json_str("p-del")),

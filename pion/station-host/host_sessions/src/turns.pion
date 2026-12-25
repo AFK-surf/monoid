@@ -243,6 +243,8 @@ struct TurnOwner {
   mut sayer : Option[StationSayer]
   model_servers : ModelServersHub
   device_tunnels : LocalDeviceTunnels
+  // The monoid.link rooms sessions here were opened for (link_rooms.pion).
+  link : LinkRooms
 }
 
 // Lets go of the hooks that reach remoting, the member events and the engine as the actor ends, so the owner they
@@ -252,6 +254,7 @@ fn TurnOwner::clear_hooks(self : TurnOwner) -> Unit {
   self.remote_live = None
   self.told = None
   self.chat_made = None
+  self.link.start = None
 }
 
 // `written`: what follows it here before the hooks hear of it.
@@ -439,8 +442,8 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
     Dsh | Cursor | Copilot | Pi => {
       spawn(s,fn() -> Unit { host_upkeep::sessions_thread("turn_bridge", fn() -> Unit {
         match run_bridge_runtime(w,move spec,prompt,stop,input) {
-          Ok(_) => { steer.stop(); if box.send(Request::Ended(key,turn,None,TurnFailKind::Other)) { wake() } }
-          Err((kind,err)) => { steer.stop(); if box.send(Request::Ended(key,turn,Some(err),kind)) { wake() } }
+          Ok(_) => { steer.stop(); let _ = tell_in_order(box, key, turn, Request::Ended(key,turn,None,TurnFailKind::Other)) }
+          Err((kind,err)) => { steer.stop(); let _ = tell_in_order(box, key, turn, Request::Ended(key,turn,Some(err),kind)) }
         }
       }) })
       return Ok(())
@@ -449,8 +452,8 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
   }
   spawn(s,fn() -> Unit { host_upkeep::sessions_thread("turn_child", fn() -> Unit {
     match run_child_typed(w,move spec,prompt,stop,input,profile_id~) {
-      Ok(_) => { steer.stop(); if box.send(Request::Ended(key,turn,None,TurnFailKind::Other)) { wake() } }
-      Err((kind,err)) => { steer.stop(); if box.send(Request::Ended(key,turn,Some(err),kind)) { wake() } }
+      Ok(_) => { steer.stop(); let _ = tell_in_order(box, key, turn, Request::Ended(key,turn,None,TurnFailKind::Other)) }
+      Err((kind,err)) => { steer.stop(); let _ = tell_in_order(box, key, turn, Request::Ended(key,turn,Some(err),kind)) }
     }
   }) })
   Ok(())

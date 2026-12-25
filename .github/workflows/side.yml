@@ -226,7 +226,7 @@ jobs:
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
-        with: { sparse-checkout: *station-paths }
+        with: { sparse-checkout: *station-pion-paths }
       - uses: ./.github/actions/setup
         with: { pnpm-cache-scope: station }
       - uses: ./.github/actions/natives
@@ -250,3 +250,7 @@ jobs:
           /usr/bin/python3 test/linux-gamepad.py
           xvfb-run -a -s '-screen 0 800x600x24' /usr/bin/python3 test/linux-x11-gstreamer.py
           STILLFAIL_TEST_X11_APT=1 xvfb-run -a -s '-screen 0 1280x800x24' node --import ./test/setup-env.mjs --test --test-name-pattern='private APT pair' test/linux-screen-tools.test.ts
+      - name: Pion station X11 screen lifecycle
+        run: |
+          STILLFAIL_MB_STATION_BIN="$(node scripts/native.ts file station-pion)" \
+            node scripts/native.ts run mesh screen-linux -- node --test pion/station-host/tests/e2e/x11-screen-lifecycle.test.ts

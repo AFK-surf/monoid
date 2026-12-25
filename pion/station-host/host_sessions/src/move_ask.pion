@@ -96,7 +96,8 @@ fn ask_station(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : St
 
 // `ask_station` saying beside its failure whether the request may have run there (move/jobs.ts `mayHaveRun`): an ask of
 // it was not answered, though one after it was refused or met no connection. `false`: refused at once, or never sent.
-fn ask_station_said(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json) -> Result[base_codec::Json, (String, Bool)] {
+// (`ask_station_said`'s `true` is another thing: refused.)
+fn ask_station_may_run(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json) -> Result[base_codec::Json, (String, Bool)] {
   let unanswered = move_words(lang, "station.move.why.unanswered", [])
   match ask_in_turn(plane, ws, peer, field(request, "method"), fn() -> MoveAsked { ask_once(plane, ws, peer, request, None) }) {
     Said(r, may_run) => match r.result {
@@ -109,23 +110,40 @@ fn ask_station_said(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws
   }
 }
 
+// `ask_station` saying beside its failure whether the other station refused it (`true`: it answered so), apart from one
+// it may have taken but did not answer (unreached, gone, not in time, stopping): `AskedGone::again` asks that one again.
+fn ask_station_said(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[base_codec::Json, (String, Bool)] {
+  let unanswered = move_words(lang, "station.move.why.unanswered", [])
+  match ask_in_turn(plane, ws, peer, field(request, "method"), fn() -> MoveAsked { ask_once(plane, ws, peer, request, None, stop=stop) }) {
+    Said(r, _) => match r.result { Ok(a) => Ok(a.json()); Err(e) => Err((if r.unreached { unanswered } else { e }, r.refused)) }
+    Leaving => Err((move_words(lang, "station.move.why.stopping", []), false))
+    Late | Again(_) => Err((unanswered, false))
+    Gone(name, _) => Err((gone_words(lang, name), false))
+  }
+}
+
 // `ask_station` with the bytes of `file` after the request, read as they go: `again` where it is to be sent once more
 // from its start (replica/sending.ts), in a turn alone. `carry`: as `ask_station`'s.
 fn ask_station_file(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, file : station_sys::ReadOnlyFile, carry~ : Bool = false) -> Result[base_codec::Json, host_upkeep::SendFail] {
+  match ask_station_file_said(lang, plane, ws, peer, request, file, carry=carry) { Ok(a) => Ok(a); Err((e, _)) => Err(e) }
+}
+
+// `ask_station_file` saying beside its failure whether the other station refused it, as `ask_station_said`.
+fn ask_station_file_said(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, file : station_sys::ReadOnlyFile, carry~ : Bool = false, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[base_codec::Json, (host_upkeep::SendFail, Bool)] {
   let mut sent = false
   let end = ask_in_turn(plane, ws, peer, field(request, "method"), fn() -> MoveAsked {
     sent = true
-    let r = plane.ask_file(Some(ws), peer, request, file)
+    let r = plane.ask_file(Some(ws), peer, request, file, stop=stop)
     let ran = may_have_run(r)
     MoveAsked::Said(r, ran)
   }, bytes=true)
   if !sent { let _ = file.close() }
   let unanswered = move_words(lang, "station.move.why.carryUnanswered", [])
   match end {
-    Said(r, _) => match r.result { Ok(a) => Ok(a.json()); Err(e) => Err(host_upkeep::send_failed(if r.unreached { unanswered } else { e })) }
-    Again(name) => Err(host_upkeep::SendFail::{ words: move_words(lang, "station.move.noAnswer", [("station", name)]), again: true })
-    Gone(name, _) => Err(host_upkeep::send_failed(if carry { unanswered } else { gone_words(lang, name) }))
-    Late | Leaving => Err(host_upkeep::send_failed(unanswered))
+    Said(r, _) => match r.result { Ok(a) => Ok(a.json()); Err(e) => Err((host_upkeep::send_failed(if r.unreached { unanswered } else { e }), r.refused)) }
+    Again(name) => Err((host_upkeep::SendFail::{ words: move_words(lang, "station.move.noAnswer", [("station", name)]), again: true }, false))
+    Gone(name, _) => Err((host_upkeep::send_failed(if carry { unanswered } else { gone_words(lang, name) }), false))
+    Late | Leaving => Err((host_upkeep::send_failed(unanswered), false))
   }
 }
 
@@ -139,17 +157,21 @@ fn ask_chat_file(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : 
   ask_station_file(lang, plane, ws, peer, request, file, carry=true)
 }
 
-// The bundle at `path` of what no remote has of clone `url`, sent to station `to`; one of nothing is not.
+// The bundle at `path` of what no remote has of clone `url`, sent to station `to` as `request`; its failure, and whether
+// it was refused (`ask_station_said`), a bundle that cannot be read too: no ask of it again would do better.
 // Sent once more where its connection was gone, which Node does not (move/told.ts `asked`), on purpose: the other takes it
 // as the same request.
-fn send_repo_bundle(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, to : String, url : String, path : String) -> Result[Unit, String] {
-  let req = base_codec::json_obj([("method", base_codec::json_str("move.repo.bundle")), ("workspace", base_codec::json_str(ws)), ("url", base_codec::json_str(url))])
-  host_upkeep::send_again_once(fn() -> Result[Unit, host_upkeep::SendFail] {
-    let f = match station_sys::file_open_ro(path) { Ok(f) => f; Err(_) => return Ok(()) }
-    if f.size <= 0L { let _ = f.close(); return Ok(()) }
-    let _ = ask_station_file(lang, plane, ws, to, req, f)?
-    Ok(())
-  })
+fn send_repo_bundle(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, to : String, request : base_codec::Json, url : String, path : String, stop : host_runtime::CancelToken) -> Result[base_codec::Json, (String, Bool)] {
+  let send = fn() -> Result[base_codec::Json, (host_upkeep::SendFail, Bool)] {
+    match station_sys::file_open_ro(path) {
+      Ok(f) => ask_station_file_said(lang, plane, ws, to, request, f, stop=stop)
+      Err(_) => Err((host_upkeep::send_failed("the bundle of " + url + " could not be read"), true))
+    }
+  }
+  match match send() { Err((e, _)) if e.again => send(); end => end } {
+    Ok(a) => Ok(a)
+    Err((e, refused)) => Err((e.words, refused))
+  }
 }
 
 // A request asked of station `peer` in workspace `ws`, how it failed told apart: refused there with no ask of it before

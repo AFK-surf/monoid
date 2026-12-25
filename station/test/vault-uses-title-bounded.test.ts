@@ -5,6 +5,7 @@ import { sender, senderTitleIfReady } from "../src/sessions/messages.ts";
 import { prepareLatestThreadStep } from "./reference/backfill/latest-thread-index.ts";
 import { Store } from "../src/store/store.ts";
 import { Secrets } from "../src/vault/secrets.ts";
+import { noPlain } from "./vault-no-plain.ts";
 
 test("a page of secret uses prepares only the names it shows without sorting their old chats", async () => {
   for (const older of [40, 400]) {
@@ -47,7 +48,7 @@ test("a page of secret uses prepares only the names it shows without sorting the
       } as any;
       const secrets = new Secrets({ db, hub, data: ".", now: () => 0, home: () => "w",
         lock: () => ({} as never), proxy: {} as never,
-        vaults: { vault: () => ({ members: ["p"] }) } as never, plain: {} as never,
+        vaults: { vault: () => ({ members: ["p"] }) } as never, plain: noPlain,
         title: (session) => sender(hub, session)[0], titleIfReady: (session) => senderTitleIfReady(hub, session) });
       const body = JSON.stringify({ ws: "w", id: "r", vault: "v", owner: "p@example.test", at: 1,
         item: "item", session: "s", mode: "env", status: "granted" });
@@ -80,7 +81,7 @@ function waitingUses() {
   } as any;
   const secrets = new Secrets({ db, hub, data: ".", now: () => 0, home: () => "w",
     lock: () => ({} as never), proxy: {} as never,
-    vaults: { vault: () => ({ members: permitted ? ["p"] : [] }) } as never, plain: {} as never,
+    vaults: { vault: () => ({ members: permitted ? ["p"] : [] }) } as never, plain: noPlain,
     title: () => { titles++; return "shown"; },
     titleIfReady: () => { if (!present) return null; if (!ready) return undefined; titles++; return "shown"; } });
   const body = JSON.stringify({ ws: "w", id: "r", vault: "v", owner: "p@example.test", at: 1,
@@ -138,7 +139,7 @@ test("a use keeps the session title when its latest-chat index is incompatible",
     const hub = { store, link: () => null, prepareLatestThreads: async () => { prepares++; } } as any;
     const secrets = new Secrets({ db, hub, data: ".", now: () => 0, home: () => "w",
       lock: () => ({} as never), proxy: {} as never,
-      vaults: { vault: () => ({ members: ["p"] }) } as never, plain: {} as never,
+      vaults: { vault: () => ({ members: ["p"] }) } as never, plain: noPlain,
       title: (session) => sender(hub, session)[0], titleIfReady: (session) => senderTitleIfReady(hub, session) });
     const body = JSON.stringify({ ws: "w", id: "r", vault: "v", owner: "p@example.test", at: 1,
       item: "item", session: "s", mode: "env", status: "granted" });
@@ -172,7 +173,7 @@ test("uses of a session's own chat read its name once without looking for its la
       prepareLatestThreads: async () => { throw new Error("an own chat needs no preparation"); } } as any;
     const secrets = new Secrets({ db, hub, data: ".", now: () => 0, home: () => "w",
       lock: () => ({} as never), proxy: {} as never,
-      vaults: { vault: () => ({ members: ["p"] }) } as never, plain: {} as never,
+      vaults: { vault: () => ({ members: ["p"] }) } as never, plain: noPlain,
       title: (session) => sender(hub, session)[0], titleIfReady: (session) => senderTitleIfReady(hub, session) });
     const insert = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,'s','granted',?)");
     for (const id of ["r1", "r2"]) insert.run(id, JSON.stringify({ ws: "w", id, vault: "v", at: 1,

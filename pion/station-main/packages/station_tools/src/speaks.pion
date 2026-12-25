@@ -41,6 +41,9 @@ pub fn core_tools() -> Array[String] {
 /// Tools declared next when fitting a runtime budget, before sorting the rest by size.
 pub fn priority_tools() -> Array[String] {
   [
+    // (only in a session of a monoid.link room, which can do nothing there without them)
+    "link_read",
+    "link_send",
     "search",
     "chat_list",
     "chat_create",
@@ -73,7 +76,7 @@ pub fn host_chat_tools() -> Array[String] {
 
 /// Tools called on every turn (marked always-loaded for runtimes that defer tool loading).
 pub fn every_turn_tools() -> Array[String] {
-  ["chat_post", "chat_state"]
+  ["chat_post", "chat_state", "link_read", "link_send"]
 }
 
 /// Tools by which a session speaks or acts in chats as itself (refused for subagents).

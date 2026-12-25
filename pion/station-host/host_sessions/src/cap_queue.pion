@@ -750,7 +750,19 @@ enum PendingWork {
   AutoWork(String, QueuedAutoTurn)
 }
 
-fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBatch]) -> Array[PendingWork] {
+// The first input replaces the resume in its FIFO position.
+fn cap_place_taken(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
+  let queue = owner.failover.cap_queue
+  let info = match queue.get(key) { Some(i) if i.queued_auto.is_some() => i; _ => return }
+  info.newest = cap_latest_person_msg(db, key)
+  abandon_waiting(owner, key)
+  info.queued_auto = None
+  if info.turn == "" { let _ = queue.remove(key) }
+}
+
+// With `keep_places`, a place its chat's message takes is left in the queue until the message is reached (`cap_place_taken`):
+// a step that stops before it (catch_up.pion) leaves the chat where it stood.
+fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBatch], keep_places~ : Bool = false) -> Array[PendingWork] {
   // A cancelled or transferred input may disappear before the launch runs.
   // Use the inbox snapshot already read by the actor to retire its hold.
   let f = owner.failover
@@ -783,14 +795,10 @@ fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBa
       continue
     }
     if let Some(b) = live.get(key) {
-      // The first input replaces the resume in its FIFO position.
-      if info.queued_auto.is_some() { info.newest = cap_latest_person_msg(db, key); abandon_waiting(owner, key) }
-      info.queued_auto = None
+      if !keep_places { cap_place_taken(db, owner, key) }
       out.push(InputWork(b))
       added.set(key, true)
-    }
-    if let Some(intent) = info.queued_auto { out.push(AutoWork(key, intent)) }
-    if transient && added.contains(key) { let _ = queue.remove(key) }
+    } else if let Some(intent) = info.queued_auto { out.push(AutoWork(key, intent)) }
   }
   for b in batches {
     if !added.contains(text_column(b.session, "key")) { out.push(InputWork(b)) }

@@ -34,32 +34,38 @@ fn MoveHandle::move_single_repo(self : MoveHandle, w : World, data : String, pla
     return failed_item("repos", item, "repository " + item + " is not here")
   }
   self.set("moving", base_codec::json_obj([("module", base_codec::json_str("repos")), ("id", base_codec::json_str(item)), ("label", base_codec::json_str(label)), ("progress", base_codec::json_null()), ("ws", base_codec::json_str(ws))]))
-  let waiter = repo_made_register(url)
-  let mk_res = ask_station(lang, plane, ws, to, base_codec::json_obj([
+  let stopping = move_words(lang, "station.move.why.stopping", [])
+  let made = base_codec::json_obj([
     ("method", base_codec::json_str("move.repo.make")),
     ("workspace", base_codec::json_str(ws)),
     ("url", base_codec::json_str(url)),
     ("name", base_codec::json_str(label)),
-  ]), None)
-  match mk_res {
-    Err(e) => { repo_made_unregister(url); return failed_item("repos", item, e) }
-    Ok(ans) => {
-      if prop(ans, "cloning") is Bool(true) {
-        // (a stop said before it waited here woke nobody)
-        if self.stopping() || self.usage_stop.load() != 0 { repo_made_stopped() }
-        let waited = repo_made_wait(waiter, url, match station_of(plane, ws, to) { Some(p) => p.1; None => to }, lang, CLONE_WAIT_MS)
-        repo_made_unregister(url)
-        match waited { Ok(_) => (); Err(e) => return failed_item("repos", item, e) }
-      } else {
-        repo_made_unregister(url)
-      }
-    }
-  }
+  ])
+  let stop = self.told_to_leave()
+  let waiter = repo_made_register(url)
+  // (a stop said before it waited here woke nobody)
+  if self.stopping() || self.usage_stop.load() != 0 { repo_made_stopped() }
+  let there = match station_of(plane, ws, to) { Some(p) => p.1; None => to }
+  let asks = StepPlane::of(plane)
+  let waited = clone_waited(waiter, stop, stopping, clone_late(lang, url, there, CLONE_WAIT_MS), fn() -> Result[base_codec::Json, (String, Bool)] {
+    asks.ask(fn(plane : host_mesh::PlaneInbox) -> Result[base_codec::Json, (String, Bool)] { ask_station_said(lang, plane, ws, to, made, stop=stop) })
+  })
+  repo_made_unregister(url)
+  match waited { Err(e) => return failed_item("repos", item, e); Ok(_) => () }
   let _ = station_sys::mkdir_p(data + "/move")
   let bundle = data + "/move/" + host_upkeep::random_hex(4) + ".bundle"
-  let made_bundle = match host_upkeep::repo_git(w, repo_dir, ["bundle", "create", "-q", bundle, "--branches", "--tags", "--not", "--remotes"]) { Ok(_) => true; Err(_) => false }
-  if made_bundle {
-    let sent = send_repo_bundle(lang, plane, ws, to, url, bundle)
+  let bundled = host_upkeep::repo_git(w, repo_dir, ["bundle", "create", "-q", bundle, "--branches", "--tags", "--not", "--remotes"], stop=stop)
+  if host_runtime::cancelled(stop) {
+    let _ = station_sys::unlink(bundle)
+    let _ = station_sys::unlink(bundle + ".lock")
+    return failed_item("repos", item, stopping)
+  }
+  // (none made: nothing there that no remote has)
+  let has_bytes = bundled.is_ok() && match station_sys::file_open_ro(bundle) { Ok(f) => { let n = f.size; let _ = f.close(); n > 0L }; Err(_) => false }
+  if has_bytes {
+    let told = "repobundle:" + host_upkeep::random_hex(6)
+    let req = base_codec::json_obj([("method", base_codec::json_str("move.repo.bundle")), ("workspace", base_codec::json_str(ws)), ("url", base_codec::json_str(url)), ("told", base_codec::json_str(told))])
+    let sent = self.ask_step(lang, plane, ws, to, req, told, stop=stop, file=Some(fn(plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken) -> Result[base_codec::Json, (String, Bool)] { send_repo_bundle(lang, plane, ws, to, req, url, bundle, stop) }))
     let _ = station_sys::unlink(bundle)
     match sent { Err(e) => return failed_item("repos", item, e); Ok(_) => () }
   } else {
@@ -260,7 +266,7 @@ fn MoveHandle::move_single_job(self : MoveHandle, w : World, data : String, plan
         ("fromData", base_codec::json_str(data)),
         ("job", restoring(carried)),
       ])
-      match ask_station_said(lang, plane, ws, to, req) {
+      match ask_station_may_run(lang, plane, ws, to, req) {
         Ok(_) => Ok(())
         Err(e) => Err(e)
       }
@@ -672,6 +678,7 @@ fn MoveHandle::move_single_vault(self : MoveHandle, w : World, data : String, pl
     Ok(rows) => { for r in rows { match sql_db::row_val(r, "body") { Str(b) => match base_codec::json_parse(b) { Ok(j) => plain_all.push(j); Err(_) => () }; _ => () } } }
     Err(_) => ()
   }
+  let library = match host_vault::moved_library_said(db, ws, owner) { Ok(f) => f; Err(e) => { db.close(); return failed_item("vault", item, e) } }
   let vaults_all : Array[(String, base_codec::Json)] = []
   match db.all("SELECT id, body FROM vaults WHERE ws=?1 AND json_extract(body,'$.owner')=?2", [base_codec::json_str(ws), base_codec::json_str(owner)]) {
     Ok(rows) => {
@@ -688,7 +695,9 @@ fn MoveHandle::move_single_vault(self : MoveHandle, w : World, data : String, pl
     let batch : Array[base_codec::Json] = []
     let end = if i + 200 < plain_all.length() { i + 200 } else { plain_all.length() }
     for j in i..<end { batch.push(plain_all[j]) }
-    let req = base_codec::json_obj([("method", base_codec::json_str("move.vault.put")), ("workspace", base_codec::json_str(ws)), ("ws", base_codec::json_str(ws)), ("owner", base_codec::json_str(owner)), ("plain", base_codec::json_arr(batch))])
+    let said = [("method", base_codec::json_str("move.vault.put")), ("workspace", base_codec::json_str(ws)), ("ws", base_codec::json_str(ws)), ("owner", base_codec::json_str(owner)), ("plain", base_codec::json_arr(batch))]
+    for kv in library { said.push(kv) }
+    let req = base_codec::json_obj(said)
     match ask_station(lang, plane, ws, to, req, None) { Err(e) => { db.close(); return failed_item("vault", item, e) }; Ok(_) => () }
     i += 200
   }

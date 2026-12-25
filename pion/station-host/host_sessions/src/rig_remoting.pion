@@ -25,21 +25,6 @@ pub enum WorkspaceRole {
   Unknown(String)
 }
 
-pub fn is_rig_allowed_method(method : String) -> Bool {
-  method == "describe" || method == "session.close" || method == "session.size" ||
-  method == "vault.run" || method == "vault.capture" || method == "vault.capabilities" || method == "vault.revoke" ||
-  method.starts_with("rig.") || method.starts_with("task.") || method.starts_with("file.") || method.starts_with("sync.")
-}
-
-pub fn is_rig_ungated_method(method : String) -> Bool {
-  method == "describe" || method == "task.get" || method == "task.gets" ||
-  method == "task.log" || method == "task.list" || method == "task.stop" ||
-  method == "task.files" || method == "task.collected" || method == "task.mirrors" ||
-  method == "task.clean" || method == "file.get" || method == "sync.abort" || method == "sync.changes" ||
-  method == "session.close" || method == "session.size" || method == "vault.capabilities" ||
-  method == "vault.revoke"
-}
-
 fn rig_obj_has_valid_self(raw : Option[base_codec::Json]) -> Bool {
   match raw {
     Some(base_codec::Json::Obj(fs)) => {
@@ -165,10 +150,10 @@ pub fn check_rig_peer_gate(
     }
     WorkspaceRole::Rig(sid) => sid
   }
-  if !is_rig_allowed_method(method) {
+  if !host_mesh::is_rig_allowed_method(method) {
     return Err("method not allowed on rig: " + method)
   }
-  if !is_rig_ungated_method(method) && !method.starts_with("rig.") {
+  if !host_mesh::is_rig_ungated_method(method) && !method.starts_with("rig.") {
     let session = station_common::json_str_field(request, "session").unwrap_or("")
     check_rig_session_grant_auth(devices, station_id, ws, peer, session, true)?
   }

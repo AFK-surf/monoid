@@ -38,6 +38,8 @@ pub struct CliHttpRequest {
   pub redirect : String
   // The most of an answer's body taken (None: what the port takes at most).
   pub max_bytes : Option[Int64]
+  // Whether a failure says why, for a person to read; else `<url>: network error`, which older cores read.
+  pub say_why : Bool
 }
 
 pub struct CliHttpResponse {

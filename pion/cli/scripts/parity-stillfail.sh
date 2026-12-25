@@ -160,17 +160,22 @@ cases() {
   c "-C alone" -- "$sf" -C
   c "-C<repo> alone" -- "$sf" -Crepo
   c "-C<repo> something else" -- "$sf" -Crepo status
-  # admin: Node's admin CLI.
+  # admin: the Pion station, else Node's admin CLI.
   c "admin" -- "$sf" admin
   c "admin, every kind of argument" -- "$sf" admin users get '' 'a b' 'say "hi"' "it's" 'back\slash\' $'a\nline' '*' '$HOME' '--json' -- 'é 中文'
   c "admin as monoid" -- "$bin/monoid" admin whoami
   c "admin by monoid's release path" -- "$mo" admin whoami
   c "admin, STILLFAIL_CMD" STILLFAIL_CMD=acme -- "$sf" admin whoami
   c "admin, STILLFAIL_DATA and a --data" "STILLFAIL_DATA=$work/d" -- "$sf" admin --data mine whoami
+  c "admin, STILLFAIL_STATION_PION" "STILLFAIL_STATION_PION=$work/other-pion" -- "$sf" admin whoami
+  c "admin, STILLFAIL_STATION_PION not executable" "STILLFAIL_STATION_PION=$work/not-executable" -- "$sf" admin whoami
+  c "admin, STILLFAIL_STATION_PION a folder" "STILLFAIL_STATION_PION=$work" -- "$sf" admin whoami
+  c "admin, STILLFAIL_STATION_ENGINE=node" STILLFAIL_STATION_ENGINE=node -- "$sf" admin whoami
+  c "admin, a release without the Pion station" -- "$home/.no-pion/app/bin/stillfail" admin users get 'a b' ''
   c "admin, its stdin and exit code" FAKE_STDIN=1 FAKE_EXIT=9 -- "$sf" admin whoami
-  c "admin, STILLFAIL_NODE" "STILLFAIL_NODE=$work/other-node" -- "$sf" admin whoami
-  path="$work/path:" c "admin, STILLFAIL_NODE not there: the release's, not PATH's" "STILLFAIL_NODE=$work/none" -- "$sf" admin whoami
-  c "admin, STILLFAIL_NODE a folder" "STILLFAIL_NODE=$work" -- "$sf" admin whoami
+  c "admin, STILLFAIL_NODE" "STILLFAIL_NODE=$work/other-node" -- "$home/.no-pion/app/bin/stillfail" admin whoami
+  path="$work/path:" c "admin, STILLFAIL_NODE not there: the release's, not PATH's" "STILLFAIL_NODE=$work/none" -- "$home/.no-pion/app/bin/stillfail" admin whoami
+  c "admin, STILLFAIL_NODE a folder" "STILLFAIL_NODE=$work" -- "$home/.no-pion/app/bin/stillfail" admin whoami
   path="$work/path:" c "admin, PATH's Node" -- "$home/.no-node/app/bin/stillfail" admin whoami
   path="$work/path:" c "admin, a clone (admin-cli.ts)" -- "$home/a clone/bin/stillfail" admin whoami
   c "admin with no Node" -- "$home/.no-node/app/bin/stillfail" admin whoami

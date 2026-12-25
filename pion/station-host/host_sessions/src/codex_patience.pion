@@ -282,7 +282,7 @@ fn codex_stray_over(state : CodexState, thread : String) -> Unit {
   match state.waits.stray_turns.get(thread) {
     Some((key, turn)) => {
       let _ = state.waits.stray_turns.remove(thread)
-      if state.sessions.send(Request::TurnGone(key, turn)) { wake() }
+      let _ = tell_in_order(state.sessions, key, turn, Request::TurnGone(key, turn))
     }
     None => ()
   }

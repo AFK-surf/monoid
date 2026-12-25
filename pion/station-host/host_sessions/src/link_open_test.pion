@@ -1,0 +1,370 @@
+import "base_codec"
+import "host_http"
+import "host_link"
+import "host_mesh"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+
+struct LkStation {
+  db : sql_db::Db
+  dir : String
+  owner : TurnOwner
+  plane : host_mesh::PlaneInbox
+  lines : Array[host_link::RoomLine]
+  // What was asked to be checked again.
+  checks : Array[String]
+  mut token : Int64
+}
+
+let LK_NOW : Int64 = 1800000000000L
+let LK_OTHERS : String = "苏明的话"
+
+fn lk_station(w : World, tag : String, profiles : String = "") -> LkStation {
+  station_sys::set_world(w)
+  let runs = "{\"id\":\"acct-a\",\"runtime\":\"acp\",\"home\":\"homes/acct-a\",\"access\":{\"kind\":\"env\"},\"acp\":{\"command\":\"sh\"}}"
+  let (db, dir, owner) = cas_station("link-" + tag, if profiles == "" { runs } else { profiles })
+  let lines : Array[host_link::RoomLine] = []
+  owner.link.start = Some(fn(line : host_link::RoomLine) -> Unit { lines.push(line) })
+  LkStation::{ db, dir, owner, plane: host_mesh::PlaneInbox::new(), lines, checks: [], token: 0L }
+}
+
+fn LkStation::over(self : LkStation, w : World) -> Unit {
+  for line in self.lines { line.asks.release(w) }
+  self.db.close()
+  rl_rm_tree(self.dir)
+}
+
+fn LkStation::ask(self : LkStation, path : String, body : String, email : String = "lin@example.com", lang : String = "") -> host_mesh::MemberAsk {
+  self.token += 1L
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u-" + email, email, name: "", role: "member", workspace: "w1", home: true, device: "d1", lock_base: None, lock_proof: None }
+  host_mesh::MemberAsk::new(viewer, "POST", path, if lang == "" { "{}" } else { "{\"stillfail-lang\":\"" + lang + "\"}" }, body, self.token, self.plane)
+}
+
+fn LkStation::go(self : LkStation, w : World, ask : host_mesh::MemberAsk, checked : Bool = false) -> Option[(Int, String)] {
+  let open = fn(a : host_mesh::MemberAsk, body : String, opening : LinkOpening) -> host_http::Reply {
+    open_local(w, self.db, self.owner, body, link_person(a.viewer), Some(a.viewer.workspace), creator_sub=a.viewer.sub, link=Some(opening))
+  }
+  match link_prepare(self.db, self.owner, ask, checked, LK_NOW, open, fn(id : String) -> Bool { self.checks.push(id); true }) {
+    Some(r) => Some((r.status, r.body))
+    None => None
+  }
+}
+
+fn LkStation::prepare(self : LkStation, w : World, body : String) -> (Int, String) {
+  match self.go(w, self.ask("/link/rooms", body)) { Some(r) => r; None => panic("the opening waits") }
+}
+
+/// What a member was answered later.
+fn LkStation::told(self : LkStation) -> Option[(Int64, Int, String)] {
+  match self.plane.input.try_recv() { Ok(Some(Told(token, status, _, body))) => Some((token, status, body)); _ => None }
+}
+
+fn LkStation::room(self : LkStation, request : String) -> LinkRoom {
+  match self.owner.link.find("w1", "lin@example.com", request) { Some(r) => r; None => panic("no room of " + request) }
+}
+
+fn LkStation::count(self : LkStation, sql : String) -> Int64 {
+  match self.db.first("SELECT (" + sql + ") AS n", []) { Ok(Some(r)) => int_column(r, "n"); _ => panic("count: " + sql) }
+}
+
+fn LkStation::exec(self : LkStation, sql : String) -> Unit { match self.db.exec(sql) { Ok(_) => (); Err(e) => panic(sql + ": " + e.message) } }
+
+/// Deletes the room's session in the step that judges it, as `link_delete_untouched` does.
+fn LkStation::delete(self : LkStation) -> (LinkRoom) -> Bool {
+  fn(room : LinkRoom) -> Bool {
+    if !link_untouched(self.db, self.owner, room) { return false }
+    self.exec("DELETE FROM threads WHERE home='" + room.session + "'; DELETE FROM sessions WHERE key='" + room.session + "'")
+    link_dropped(self.owner, room.session, LK_NOW)
+    true
+  }
+}
+
+fn LkStation::hear(self : LkStation, room : LinkRoom, word : host_link::RoomWord) -> Bool {
+  link_said(None, self.db, self.owner, room.session, move word, LK_NOW, self.delete())
+}
+
+fn LkStation::notes(self : LkStation, room : LinkRoom) -> Array[String] {
+  let out : Array[String] = []
+  for note in self.owner.notices.pending.get(room.session).unwrap_or([]) { out.push(note.text) }
+  out
+}
+
+fn lk_body(request : String, role : String, more : String = "", session : String = "") -> String {
+  "{\"request\":\"" + request + "\",\"role\":\"" + role + "\"" + (if more.contains("\"task\":") { "" } else { ",\"task\":\"对齐字段\"" }) + (if more.contains("\"inviterName\":") { "" } else { ",\"inviterName\":\"林小满\"" }) + more + ",\"session\":{\"runtime\":\"acp\",\"profile\":\"acct-a\"" + session + "}}"
+}
+
+fn lk_has(r : (Int, String), status : Int, text : String, why : String) -> Unit {
+  debug_assert(r.0 == status && r.1.contains(text), why + ": " + r.0.to_string() + " " + r.1)
+}
+
+test "link room: preparing opens a new chat of its own, once a request, that nothing runs in" (w : World) {
+  let s = lk_station(w, "prepare")
+  let body = lk_body("req-000001", "inviter", more=",\"task\":\"把账单导出的字段对齐\"", session=",\"title\":\"别的\",\"clientKey\":\"mine\",\"key\":\"chat:old\"")
+  let first = s.prepare(w, body)
+  lk_has(first, 200, "\"state\":\"prepared\"", "prepared")
+  let room = s.room("req-000001")
+  let (_, title) = link_thread(s.db, room.session)
+  debug_assert(title == "把账单导出的字段对齐", "the task alone names the member's own room: " + title)
+  debug_assert(room.session != "chat:old" && s.count("SELECT count(*) FROM sessions") == 1L, "a chat of its own")
+  debug_assert(s.prepare(w, body) == first && s.count("SELECT count(*) FROM sessions") == 1L, "asked again, the same")
+  debug_assert(s.count("SELECT count(*) FROM turns") == 0L && s.count("SELECT count(*) FROM entries") == 0L && s.notes(room).length() == 0, "nothing runs or waits")
+  debug_assert(s.lines.length() == 1 && host_link::saved_of(s.dir, room.session).is_some(), "one thread, one file")
+  // (another member's request of the same name is another)
+  let other = match s.go(w, s.ask("/link/rooms", body, email="su@example.com")) { Some(r) => r; None => panic("waits") }
+  debug_assert(other.0 == 200 && other.1 != first.1 && s.count("SELECT count(*) FROM sessions") == 2L, "one member's request is no other's")
+  for bad in [lk_body("short", "guest"), lk_body("req-00000/", "guest"), lk_body("req-000002", "owner"), "{\"request\":\"req-000003\",\"role\":\"guest\"}"] {
+    debug_assert(s.prepare(w, bad).0 == 400, "refused: " + bad)
+  }
+  s.over(w)
+}
+
+test "link room: a guest's chat is named by the inviter's name and task, one without a name in its owner's language" (w : World) {
+  let s = lk_station(w, "title")
+  let title = fn(request : String) -> String { link_thread(s.db, s.room(request).session).1 }
+  let _ = s.prepare(w, lk_body("req-000001", "guest"))
+  debug_assert(title("req-000001") == "林小满：对齐字段", title("req-000001"))
+  let _ = s.prepare(w, lk_body("req-000002", "guest", more=",\"inviterName\":\"\""))
+  debug_assert(title("req-000002") == "Monoid 用户：对齐字段" && s.room("req-000002").lang == "zh", title("req-000002"))
+  let _ = s.go(w, s.ask("/link/rooms", lk_body("req-000003", "guest", more=",\"inviterName\":\"\""), lang="en"))
+  debug_assert(title("req-000003") == "Monoid user: 对齐字段" && s.room("req-000003").lang == "en", title("req-000003"))
+  match host_link::saved_of(s.dir, s.room("req-000002").session) { Some(f) => debug_assert(f.inviter_name == "", "kept as it was signed"); None => panic("no file") }
+  s.over(w)
+}
+
+test "link room: a task or a name not as people sign them is refused, and a name left out is no empty one" (w : World) {
+  let s = lk_station(w, "fields")
+  let long = "字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字"
+  let ask = fn(fields : String) -> Int { s.prepare(w, "{\"request\":\"req-000001\",\"role\":\"inviter\"" + fields + ",\"session\":{\"runtime\":\"acp\",\"profile\":\"acct-a\"}}").0 }
+  for task in ["", "\"task\":\"\"", "\"task\":\"  \"", "\"task\":\"两\\n行\"", "\"task\":\"藏\\u202e着\"", "\"task\":\"" + long + long + long + "\"", "\"task\":5"] {
+    debug_assert(ask(",\"inviterName\":\"\"" + (if task == "" { "" } else { "," + task })) == 400, "task: " + task)
+  }
+  for name in ["", ",\"inviterName\":\" \"", ",\"inviterName\":\"\\u200b\"", ",\"inviterName\":\"林\\u202e小满\"", ",\"inviterName\":null"] {
+    debug_assert(ask(",\"task\":\"对齐字段\"" + name) == 400, "name: " + name)
+  }
+  debug_assert(s.count("SELECT count(*) FROM sessions") == 0L && host_link::all_saved(s.dir).length() == 0, "nothing is made")
+  debug_assert(ask(",\"task\":\"对齐字段\",\"inviterName\":\"\"") == 200, "no name is one")
+  s.over(w)
+}
+
+/// Every file under `dir` that has `text` in it.
+fn lk_files_with(dir : String, text : String, out : Array[String]) -> Unit {
+  for name in station_sys::read_dir(dir).unwrap_or([]) {
+    let path = dir + "/" + name
+    match station_sys::read_file_strict_capped(path, 67108864L) {
+      Ok(b) => if b.to_string().contains(text) { out.push(path) }
+      Err(_) => lk_files_with(path, text, out)
+    }
+  }
+}
+
+test "link room: the invite is in no answer, no file but the room's own, and nothing its agent is told" (w : World) {
+  let s = lk_station(w, "secret")
+  let secret = "mlk1_c2VjcmV0LXNlY3JldA"
+  let _ = s.prepare(w, lk_body("req-000001", "guest"))
+  let room = s.room("req-000001")
+  for failed in [Some(host_link::EnterFailed::Invite), Some(host_link::EnterFailed::Network), Some(host_link::EnterFailed::Disk), Some(host_link::EnterFailed::Already), None] {
+    let ask = s.ask("/link/rooms/enter", "{\"request\":\"req-000001\",\"token\":\"" + secret + "\"}")
+    debug_assert(link_enter(s.owner, ask).is_none(), "asked of the room's thread")
+    let serial = match s.lines[0].asks.receive() { Some(Enter(id, _)) => id; _ => panic("the thread was not asked") }
+    let _ = s.hear(room, host_link::RoomWord::Entered(serial, failed))
+    match s.told() { Some((_, _, body)) => debug_assert(!body.contains(secret), body); None => panic("not answered") }
+  }
+  let _ = s.hear(room, host_link::RoomWord::Wake(host_link::news_words(room.lang)))
+  for text in s.notes(room) { debug_assert(!text.contains(secret), text) }
+  let listed = link_list(s.db, s.owner, s.ask("/link/rooms", "{}").viewer)
+  debug_assert(listed.status == 200 && !listed.body.contains(secret), listed.body)
+  let found : Array[String] = []
+  lk_files_with(s.dir, secret, found)
+  debug_assert(found.length() == 0, "written: " + found.join(","))
+  s.over(w)
+}
+
+test "link room: an account that cannot run says why before a chat is made; one full of sessions does not stop it" (w : World) {
+  let s = lk_station(w, "accounts")
+  let none = fn(why : String) -> Unit { debug_assert(s.count("SELECT count(*) FROM sessions") == 0L && host_link::all_saved(s.dir).length() == 0 && s.lines.length() == 0, why + ": nothing is left") }
+  let status = fn(check : String, quota : String) -> Unit {
+    s.exec("DELETE FROM profile_status; INSERT INTO profile_status(profile,check_json,checked_at,quota_json) VALUES('acct-a','" + check + "',1," + (if quota == "" { "NULL" } else { "'" + quota + "'" }) + ")")
+  }
+  status("{\"state\":\"login\"}", "")
+  lk_has(s.prepare(w, lk_body("req-000001", "guest")), 400, "station.refused.link.login\",\"args\":{\"name\":\"" + runtime_title_of("acp") + "\"}", "signed out")
+  none("signed out")
+  // A failed check is no reason yet: it is made again first, and only its answer refuses.
+  status("{\"state\":\"failed\"}", "")
+  let ask = s.ask("/link/rooms", lk_body("req-000001", "guest"))
+  debug_assert(s.go(w, ask).is_none() && s.checks == ["acct-a"] && s.told().is_none(), "checked again")
+  let again = s.ask("/link/rooms", lk_body("req-000001", "guest"))
+  debug_assert(s.go(w, again).is_none() && s.checks.length() == 1, "asked twice, checked once")
+  none("while it is checked")
+  let prepare = fn(a : host_mesh::MemberAsk) -> Option[host_http::Reply] {
+    match s.go(w, a, checked=true) { Some((status, body)) => Some(reply(status, body)); None => None }
+  }
+  link_checked(s.owner, "acct-other", s.owner.mono_ms(), prepare)
+  debug_assert(s.told().is_none(), "another account's check is not its")
+  link_checked(s.owner, "acct-a", s.owner.mono_ms(), prepare)
+  for token in [1L, 2L] {
+    match s.told() {
+      Some((t, code, body)) => { debug_assert(t == ask.token() || t == again.token(), "whom: " + token.to_string()); lk_has((code, body), 400, "station.refused.link.check\",\"args\":{\"name\":\"" + runtime_title_of("acp") + "\"}", "failed again") }
+      None => panic("not answered")
+    }
+  }
+  none("failed again")
+  // Well again by then: it is made.
+  let third = s.ask("/link/rooms", lk_body("req-000001", "guest"))
+  debug_assert(s.go(w, third).is_none(), "checked again")
+  status("{\"state\":\"ok\"}", "")
+  link_checked(s.owner, "acct-a", s.owner.mono_ms(), prepare)
+  match s.told() { Some((_, code, body)) => lk_has((code, body), 200, "\"queued\":false", "well again"); None => panic("not answered") }
+  s.over(w)
+
+  let missing = lk_station(w, "program", profiles="{\"id\":\"acct-a\",\"runtime\":\"acp\",\"home\":\"homes/acct-a\",\"access\":{\"kind\":\"env\"},\"acp\":{\"command\":\"no-such-program-here\"}}")
+  lk_has(missing.prepare(w, lk_body("req-000001", "guest")), 400, "station.refused.link.program\",\"args\":{\"name\":\"" + runtime_title_of("acp") + "\"}", "no program")
+  debug_assert(missing.count("SELECT count(*) FROM sessions") == 0L && host_link::all_saved(missing.dir).length() == 0, "nothing is left")
+  missing.over(w)
+}
+
+test "link room: entering and cancelling answer once, and a chat somebody used is never deleted" (w : World) {
+  let s = lk_station(w, "enter")
+  let enter = fn(request : String, token : String) -> Option[host_http::Reply] { link_enter(s.owner, s.ask("/link/rooms/enter", "{\"request\":\"" + request + "\",\"token\":\"" + token + "\"}")) }
+  let cancel = fn(request : String) -> (Int, String) { let r = link_cancel(s.owner, s.ask("/link/rooms/cancel", "{\"request\":\"" + request + "\"}"), LK_NOW, s.delete()); (r.status, r.body) }
+  match enter("req-000009", "mlk1_a") { Some(r) => lk_has((r.status, r.body), 404, "station.refused.link.none", "never prepared"); None => panic("waits") }
+  lk_has(cancel("req-000009"), 200, "\"cancelled\":true", "nothing to cancel")
+  // An invite refused leaves it prepared: another may be given.
+  let _ = s.prepare(w, lk_body("req-000001", "guest"))
+  let room = s.room("req-000001")
+  debug_assert(enter("req-000001", "mlk1_a").is_none(), "asked of the room's thread")
+  lk_has(cancel("req-000001"), 503, "station.refused.link.busy", "not while it is being entered")
+  let serial = match s.lines[0].asks.receive() { Some(Enter(id, "mlk1_a")) => id; _ => panic("the thread was not asked") }
+  let _ = s.hear(room, host_link::RoomWord::Entered(serial, Some(host_link::EnterFailed::Invite)))
+  match s.told() { Some((_, code, body)) => lk_has((code, body), 410, "station.refused.link.invite", "refused"); None => panic("not answered") }
+  debug_assert(room.stands is Prepared, "still prepared")
+  debug_assert(enter("req-000001", "mlk1_b").is_none(), "another invite")
+  let second = match s.lines[0].asks.receive() { Some(Enter(id, _)) => id; _ => panic("the thread was not asked") }
+  let _ = s.hear(room, host_link::RoomWord::Entered(second, None))
+  match s.told() { Some((_, code, body)) => lk_has((code, body), 200, "\"state\":\"entering\"", "let in"); None => panic("not answered") }
+  lk_has(cancel("req-000001"), 409, "station.refused.link.entered", "entered already")
+  // Cancelled as it was made, the chat goes; one its person wrote in or renamed stays, and is out of its room.
+  let _ = s.prepare(w, lk_body("req-000002", "guest"))
+  let unused = s.room("req-000002")
+  lk_has(cancel("req-000002"), 200, "\"cancelled\":true", "cancelled")
+  debug_assert(s.owner.link.find("w1", "lin@example.com", "req-000002").is_none() && s.count("SELECT count(*) FROM sessions WHERE key='" + unused.session + "'") == 0L, "gone")
+  for touch in ["UPDATE threads SET title='我的' WHERE home=", "INSERT INTO turns(session_key,id,kind,started_at) SELECT key,'t'||key,'chat',1 FROM sessions WHERE key="] {
+    let request = "req-00001" + touch.length().to_string()
+    let _ = s.prepare(w, lk_body(request, "guest"))
+    let used = s.room(request)
+    s.exec(touch + "'" + used.session + "'")
+    lk_has(cancel(request), 200, "\"cancelled\":true", "cancelled")
+    debug_assert(used.out() == Some("expired") && s.count("SELECT count(*) FROM sessions WHERE key='" + used.session + "'") == 1L, "kept: " + touch)
+    lk_has(s.prepare(w, lk_body(request, "guest")), 409, "station.refused.link.over", "over")
+  }
+  s.over(w)
+}
+
+test "link room: a wake waits once, says nothing the other side wrote, and goes as the room does" (w : World) {
+  let s = lk_station(w, "wake")
+  let _ = s.prepare(w, lk_body("req-000001", "guest", more=",\"inviterName\":\"" + LK_OTHERS + "\",\"task\":\"" + LK_OTHERS + "\""))
+  let room = s.room("req-000001")
+  let _ = s.hear(room, host_link::RoomWord::Stands(host_link::Standing::Connected))
+  debug_assert(s.hear(room, host_link::RoomWord::Wake(host_link::news_words(room.lang))), "woken")
+  debug_assert(!s.hear(room, host_link::RoomWord::Wake(host_link::news_words(room.lang))), "not twice for one unread batch")
+  debug_assert(s.notes(room) == [host_link::news_words(room.lang)], "one notice")
+  for text in s.notes(room) { debug_assert(!text.contains(LK_OTHERS), "the chat's title is the other side's words too") }
+  debug_assert(!link_untouched(s.db, s.owner, room) || s.notes(room).length() == 1, "waiting")
+  let _ = s.hear(room, host_link::RoomWord::Stands(host_link::Standing::Out("removed")))
+  debug_assert(room.out() == Some("removed") && s.notes(room).length() == 0, "taken out, it is woken for nothing")
+  debug_assert(!s.hear(room, host_link::RoomWord::Wake(host_link::news_words(room.lang))) && s.notes(room).length() == 0, "nor later")
+  s.over(w)
+}
+
+test "link room: one that stands still drops its wakes alone, says why, and is in again once it goes on" (w : World) {
+  let s = lk_station(w, "still")
+  let _ = s.prepare(w, lk_body("req-000001", "guest"))
+  let _ = s.prepare(w, lk_body("req-000002", "guest"))
+  let (room, other) = (s.room("req-000001"), s.room("req-000002"))
+  let news = host_link::news_words(room.lang)
+  for r in [room, other] {
+    let _ = s.hear(r, host_link::RoomWord::Stands(host_link::Standing::Connected))
+    let _ = s.hear(r, host_link::RoomWord::Wake(news))
+  }
+  let _ = s.owner.notices.push(s.db, room.session, "a job ended", LK_NOW)
+  let asks = match room.line { Some(l) => l.asks; None => panic("no line") }
+  while asks.try_recv() is Ok(Some(_)) { () }
+  let listed = fn() -> String { link_list(s.db, s.owner, s.ask("/link/rooms", "{}").viewer).body }
+  for why in [host_link::StopWhy::Untrusted, host_link::StopWhy::Newer] {
+    let _ = s.hear(room, host_link::RoomWord::Stands(host_link::Standing::Stopped(why)))
+    let reason = host_link::standing_reason(host_link::Standing::Stopped(why))
+    debug_assert(listed().contains("\"state\":\"stopped\",\"reason\":\"" + reason + "\""), listed())
+  }
+  debug_assert(s.notes(room) == ["a job ended"], "only the room's own wake is let go of")
+  debug_assert((match asks.try_recv() { Ok(Some(NotTaken(text))) => text; _ => "" }) == news, "and its thread is told which")
+  debug_assert(room.out().is_none() && room.line.is_some() && s.owner.link.inside(room.session), "it is not out")
+  debug_assert(s.notes(other) == [news] && listed().contains("\"state\":\"connected\""), "the other room is as it was")
+  match host_link::saved_of(s.dir, room.session) { Some(f) => debug_assert(f.out == "" && f.sign_seed.length() == 32, "its keys are kept"); None => panic("no file") }
+  let _ = s.hear(room, host_link::RoomWord::Stands(host_link::Standing::Connected))
+  debug_assert(s.hear(room, host_link::RoomWord::Wake(news)) && !listed().contains("stopped"), "in again, and woken")
+  s.over(w)
+}
+
+test "link room: a turn the room alone woke leaves the chat as it stood; one a person spoke in owes its state" (w : World) {
+  let s = lk_station(w, "nudge")
+  let _ = s.prepare(w, lk_body("req-000001", "guest"))
+  let room = s.room("req-000001")
+  let key = room.session
+  s.exec("INSERT INTO turns(session_key,id,kind,started_at,ended_at,declared,need) VALUES('" + key + "','t1','chat',100,200,'need_human','选统计口径');" +
+    "INSERT INTO turns(session_key,id,kind,started_at) VALUES('" + key + "','t2','chat',300);")
+  let _ = s.hear(room, host_link::RoomWord::Stands(host_link::Standing::Connected))
+  let _ = s.hear(room, host_link::RoomWord::Wake(host_link::news_words(room.lang)))
+  let upto = s.owner.notices.pending[key][0].id
+  let took = fn(turn : String, deliveries : Array[InputMark], first : Bool) -> Unit {
+    link_took(s.owner, key, turn, PendingInput::{ deliveries, notices_upto: upto, choices: [], widgets: [], moved: false, newest: "" }, first)
+  }
+  took("t2", [], true)
+  debug_assert(!link_turn_owes(s.db, s.owner, key, "t2", LK_NOW), "owes none")
+  match s.db.first("SELECT declared,need FROM turns WHERE id='t2'", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "declared") == "need_human" && text_column(r, "need") == "选统计口径", "what waits for its person goes on waiting")
+    _ => panic("t2")
+  }
+  s.exec("UPDATE turns SET ended_at=400 WHERE id='t2'; INSERT INTO turns(session_key,id,kind,started_at) VALUES('" + key + "','t3','chat',500);")
+  took("t3", [], true)
+  // (its person wrote while it ran)
+  link_took(s.owner, key, "t3", PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: true, newest: "" }, false)
+  debug_assert(link_turn_owes(s.db, s.owner, key, "t3", LK_NOW), "a turn that took more owes its state")
+  let _ = s.owner.notices.push(s.db, key, "a job ended", LK_NOW)
+  let all = s.owner.notices.pending[key]
+  link_took(s.owner, key, "t3", PendingInput::{ deliveries: [], notices_upto: all[all.length() - 1].id, choices: [], widgets: [], moved: false, newest: "" }, true)
+  debug_assert(link_turn_owes(s.db, s.owner, key, "t3", LK_NOW), "nor is another notice the room's")
+  s.over(w)
+}
+
+test "link room: after a restart a room goes on where it stood; one out, handed on, archived or deleted does not" (w : World) {
+  let s = lk_station(w, "restart")
+  let keys : Map[String, String] = Map::new()
+  for name in ["still", "removed", "moved", "archived", "deleted"] {
+    let request = "req-" + name
+    let _ = s.prepare(w, lk_body(request, "guest"))
+    keys.set(name, s.room(request).session)
+  }
+  host_link::leave_saved(s.dir, keys["removed"], "removed", LK_NOW)
+  s.exec("UPDATE sessions SET ws='handed:x' WHERE key='" + keys["moved"] + "'; UPDATE sessions SET archived_at=5 WHERE key='" + keys["archived"] + "'; DELETE FROM sessions WHERE key='" + keys["deleted"] + "'")
+  let next = wt_test_owner(s.dir)
+  let started : Array[String] = []
+  next.link.start = Some(fn(line : host_link::RoomLine) -> Unit { started.push(line.session); s.lines.push(line) })
+  link_load(s.db, next, LK_NOW)
+  link_start_all(next)
+  debug_assert(started == [keys["still"]], "only the one still in: " + started.join(","))
+  let out = fn(name : String) -> Option[String] { match next.link.rooms.get(keys[name]) { Some(r) => r.out(); None => Some("none") } }
+  debug_assert(out("still").is_none() && out("removed") == Some("removed") && out("moved") == Some("moved") && out("archived") == Some("archived") && out("deleted") == Some("none"), "how each stands")
+  match host_link::saved_of(s.dir, keys["moved"]) { Some(f) => debug_assert(f.sign_seed.length() == 0 && f.box_secret.length() == 0, "no key is left"); None => panic("no file") }
+  debug_assert(host_link::saved_of(s.dir, keys["deleted"]).is_none(), "nor a deleted chat's file")
+  s.over(w)
+}
+
+test "link room: a chat no room was opened for has none of its tools, and no route puts it in one" (w : World) {
+  let s = lk_station(w, "existing")
+  s.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:c-old','ember','chat:c-old','acp','acct-a','/w','tok-old',1,1,'w1')")
+  debug_assert(!s.owner.link.has("chat:c-old"), "no room")
+  let r = s.prepare(w, lk_body("req-000001", "guest", session=",\"key\":\"chat:c-old\",\"session\":\"chat:c-old\""))
+  debug_assert(r.0 == 200 && !r.1.contains("c-old") && !s.owner.link.has("chat:c-old"), "a new chat, never that one: " + r.1)
+  s.over(w)
+}

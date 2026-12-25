@@ -1,0 +1,138 @@
+import "base_codec"
+import "host_runtime"
+import "station_sys"
+
+fn lvl_box() -> host_runtime::Mailbox[Request] {
+  let opened : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::with_lines(2, 2)
+  match opened { Ok(b) => b; Err(e) => panic(e) }
+}
+
+fn lvl_step(event : String) -> Request { Request::LiveEvent("k", "{\"type\":\"step\",\"event\":" + event + ",\"key\":\"k\"}") }
+
+fn lvl_piece(id : String, field_name : String, text : String) -> Request {
+  lvl_step("{\"kind\":\"delta\",\"id\":\"" + id + "\",\"field\":\"" + field_name + "\",\"text\":\"" + text + "\"}")
+}
+
+fn lvl_said(req : Request) -> String {
+  match req {
+    LiveEvent(_, _) | LiveText(_, _) => {
+      let (key, payload) = match live_step_of(req) { Some(s) => s; None => panic("a live step") }
+      let ev = match base_codec::json_parse(payload) { Ok(j) => prop(j, "event"); Err(_) => panic(payload) }
+      sched_must(key == "k", "the chat's own")
+      if field(ev, "kind") == "delta" { field(ev, "id") + "." + field(ev, "field") + "=" + field(ev, "text") } else { field(ev, "kind") }
+    }
+    Ended(_, turn, _, _) => "ended " + turn
+    RostersChanged => "other"
+    _ => "?"
+  }
+}
+
+fn lvl_rest(box : host_runtime::Mailbox[Request]) -> String {
+  let out : Array[String] = []
+  while true { match box.receive() { Some(r) => out.push(lvl_said(r)); None => break } }
+  out.join(" | ")
+}
+
+fn lvl_ended(turn : String) -> Request { Request::Ended("k", turn, None, TurnFailKind::Other) }
+
+test "live line: with nothing waiting a step is taken as it was told, and by itself" {
+  let box = lvl_box()
+  let step = lvl_piece("m", "text", "a")
+  for _ in 0..<2 {
+    sched_must(tell_in_order(box, "k", "t", step), "told")
+    sched_must(box.receive() is Some(LiveEvent("k", _)) && !box.waiting(), "the step itself, at once")
+  }
+}
+
+test "live line: pieces of one text waiting are one request, and all else keeps its place, the turn's end last" {
+  let box = lvl_box()
+  let all = [
+    lvl_step("{\"kind\":\"start\",\"id\":\"m\",\"step\":\"text\"}"),
+    lvl_piece("m", "text", "a "), lvl_piece("m", "text", "b\\n"), lvl_piece("m", "text", "\\ud83d\\ude00"),
+    // (another field, another step, half a character, something between: none is put together with what is before it)
+    lvl_piece("m", "input", "c"), lvl_piece("n", "input", "d"), lvl_piece("n", "input", "\\ud83d"), lvl_piece("n", "input", "e"),
+    lvl_step("{\"kind\":\"end\",\"id\":\"m\"}"), lvl_piece("n", "input", "f"),
+    lvl_ended("t"),
+  ]
+  for r in all { sched_must(tell_in_order(box, "k", "t", r), "told") }
+  // (the next turn's piece of a step called the same)
+  sched_must(tell_in_order(box, "k", "u", lvl_piece("n", "input", "g")) && tell_in_order(box, "k", "v", lvl_piece("n", "input", "h")), "told")
+  sched_must(box.try_send(Request::RostersChanged) && box.try_send(Request::RostersChanged), "the chat took no place of the others")
+  let said = lvl_rest(box)
+  sched_must(said == "start | other | other | m.text=a b\n\u{1F600} | m.input=c | n.input=d | n.input=\u{FFFD} | n.input=e | end | n.input=f | ended t | n.input=g | n.input=h", said)
+}
+
+test "live line: a text put together stays within its most, and nothing of it is lost" {
+  let box = lvl_box()
+  let piece = lc_repeat("x", 1000)
+  for _ in 0..<200 { sched_must(tell_in_order(box, "k", "t", lvl_piece("m", "text", piece)), "told") }
+  let mut n = 0
+  let mut requests = 0
+  while true {
+    match box.receive() {
+      Some(r) => { let len = lvl_said(r).length() - "m.text=".length(); sched_must(len <= LIVE_TEXT_MOST_BYTES, "within"); n = n + len; requests = requests + 1 }
+      None => break
+    }
+  }
+  sched_must(n == 200000 && requests == 4, n.to_string() + " in " + requests.to_string())
+}
+
+test "live line: one chat's steps are taken for a moment, then the others have their turn, and its end waits for them all" {
+  let box = lvl_box()
+  for i in 0..<5 { sched_must(tell_in_order(box, "k", "t", lvl_piece("m" + i.to_string(), "text", "a")), "told") }
+  sched_must(tell_in_order(box, "k", "t", lvl_ended("t")) && box.try_send(Request::RostersChanged), "told")
+  let now = [0L]
+  let said : Array[String] = []
+  let again = [0]
+  let mut rounds = 0
+  while true {
+    let req = match box.receive() { Some(r) => r; None => break }
+    rounds = rounds + 1
+    if is_live_step(req) {
+      take_live_steps(box, req, fn(_ : String, payload : String) -> Unit {
+        now[0] = now[0] + LIVE_LINE_STEP_US / 2L
+        said.push(lvl_said(Request::LiveEvent("k", payload)))
+      }, again=fn() -> Unit { again[0] = again[0] + 1 }, now_us=fn() -> Int64 { now[0] })
+      said.push("/")
+    } else { said.push(lvl_said(req)) }
+  }
+  let got = said.join(" ")
+  sched_must(got == "m0.text=a m1.text=a / other m2.text=a m3.text=a / m4.text=a / ended t", got)
+  sched_must(rounds == 5 && again[0] == 3, "asked again after each, while anything waited: " + again[0].to_string())
+  // Taken whole: nothing left, nobody is asked again.
+  sched_must(tell_in_order(box, "k", "t", lvl_piece("m", "text", "a")) && tell_in_order(box, "k", "t", lvl_piece("n", "text", "a")), "told")
+  let first = match box.receive() { Some(r) => r; None => panic("one") }
+  take_live_steps(box, first, fn(_ : String, _ : String) -> Unit {}, again=fn() -> Unit { again[0] = again[0] + 1 }, now_us=fn() -> Int64 { 0L })
+  sched_must(again[0] == 3 && !box.waiting(), "nothing left")
+}
+
+test "live line: what is left as the station stops is received as all else left in the mailbox, the turn's end too" {
+  let box = lvl_box()
+  for i in 0..<9 { sched_must(tell_in_order(box, "k", "t", lvl_piece("m" + i.to_string(), "text", "a")), "told") }
+  sched_must(tell_in_order(box, "k", "t", lvl_ended("t")), "told")
+  sched_must(box.receive() is Some(LiveEvent(_, _)), "one taken")
+  // (as `settle_runners` does: all sent by now, however many)
+  let mut seen = ""
+  for _ in 0..<box.most_waiting() { match box.receive() { Some(r) => { seen = lvl_said(r); if seen == "m4.text=a" { box.stop() }; refuse_stopping(r) }; None => break } }
+  sched_must(seen == "ended t" && !tell_in_order(box, "k", "t", lvl_ended("t")), "all of it, and nothing more is taken in: " + seen)
+}
+
+test "live line: only pieces of one text are ever put together, and pieces that say nothing take no room" {
+  let box = lvl_box()
+  // (a step that only speaks of a "delta" is no piece of a text: it is not looked into, and nothing is put into it)
+  let other = lvl_step("{\"kind\":\"end\",\"id\":\"m\",\"said\":\"delta\"}")
+  let told = [other, other, lvl_piece("m", "text", "a"), lvl_piece("m", "text", "")]
+  for r in told { sched_must(tell_in_order(box, "k", "t", r), "told") }
+  for _ in 0..<1000 { sched_must(tell_in_order(box, "k", "t", lvl_piece("m", "text", "")), "told") }
+  sched_must(tell_in_order(box, "k", "t", lvl_piece("m", "text", "b")), "told")
+  sched_must(box.most_waiting() == 2 + 3, "each other step by itself, the pieces one")
+  sched_must(box.receive() is Some(LiveEvent(_, _)) && box.receive() is Some(LiveEvent(_, _)), "as they were told")
+  match box.receive() {
+    Some(LiveText(_, t)) => {
+      sched_must(t.said.with_lock(fn(said) -> Int { said.pieces.length() }) == 1, "the one that says something")
+      sched_must(lvl_said(Request::LiveText("k", t)) == "m.text=ab", "the text")
+    }
+    _ => panic("one text")
+  }
+  sched_must(!box.waiting(), "nothing left")
+}

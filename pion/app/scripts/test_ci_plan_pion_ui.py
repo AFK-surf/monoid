@@ -444,6 +444,31 @@ class PlanPionUiTest(unittest.TestCase):
             },
         )
 
+    def test_a_pull_request_runs_realsize_as_the_queue_will(self) -> None:
+        def said(path: str, *args: str) -> list[str]:
+            out = subprocess.run([sys.executable, PLANNER_SCRIPT, "--nul", *args], input=path.encode() + b"\0",
+                                 capture_output=True, check=True).stdout.decode()
+            return [x for x in out.split() if x.startswith(("ui_realsize=", "ui_suites="))]
+
+        for path, due in (
+            ("pion/app/packages/sfpages/src/chat_body_node.pion", True),
+            ("pion/ui/packages/sf/src/button.pion", True),
+            ("pion/app/packages/sffixture/src/fixture.pion", True),
+            ("pion/app/packages/sfapp_realsize/src/00_init_order_test.pion", True),
+            ("pion/client-core/packages/store/src/a.pion", False),
+            ("cloud/src/account.ts", False),
+        ):
+            queue = said(path, "--event", "merge_group")
+            self.assertEqual(queue, [f"ui_suites={'true' if due else 'false'}"], path)
+            self.assertEqual(said(path, "--event", "pull_request"),
+                             ["ui_suites=false", f"ui_realsize={'true' if due else 'false'}"], path)
+            self.assertEqual([x for x in said(path) if x.startswith("ui_realsize=")], [], path)
+        with open(WORKFLOW_PATH, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("\n      ui_realsize: ${{ steps.plan.outputs.ui_realsize }}\n", text)
+        reads = [name for name, block in _job_blocks(text).items() if "needs.plan.outputs.ui_realsize == 'true'" in block]
+        self.assertEqual(reads, ["pion-app-realsize"])
+
     def test_pull_request_vs_merge_group_tiering(self) -> None:
         # Ordinary UI change on pull_request keeps fast feedback (ui_check, ui_smoke)
         # while deferring heavy host, ui_suites (8 runs), host_win (2 Windows VMs), and fullstack to merge_group.
@@ -1352,6 +1377,9 @@ class WebBuildGroupTest(unittest.TestCase):
             (whole + ["ui_suites_build_only=true", "ui_suites_build_only=false"], False),
             (whole + ["ui_suites_build_only=1"], False),
             (whole + ["fullstack_build_only=true"], False),
+            (whole + ["ui_realsize=true"], True),
+            (whole + ["ui_realsize=true", "ui_realsize=false"], False),
+            (whole + ["ui_realsize=1"], False),
             ([x for x in whole if not x.startswith(("web_build=", "rules_sched="))] + ["ui_smoke_build_only=true", "ui_suites_build_only=true"], True),
             (whole[:-3] + ["ui_smoke_build_only=true", "ui_suites_build_only=true"], False),
             (whole + ["ui_smoke_build_only=true", f"client_core_test_queue_sha={'a1' * 20}"], True),

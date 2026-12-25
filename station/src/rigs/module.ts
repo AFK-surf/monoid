@@ -33,7 +33,7 @@ import { Agents } from "../sessions/agents.ts";
 import { starterOf } from "../sessions/starter.ts";
 import type { Json, Opened } from "../store/store.ts";
 import { RigAdds } from "./adds.ts";
-import { type RigCarry, RigOutbox, carrying, isTransientRigRefusal } from "./carry.ts";
+import { type RigCarry, RigOutbox, carrying, isTransientRigRefusal, rigFirst } from "./carry.ts";
 import { Refused, type RigRequest, RigRequests, endedWhy, lasting, said, saidForParent } from "./requests.ts";
 import { rigTools } from "./tool.ts";
 
@@ -371,6 +371,8 @@ export const RigsLive = Layer.effectDiscard(
     const flush = outbox.flush.bind(outbox);
     const carry: RigCarry = carrying(outbox, () => requests, time);
     yield* Effect.addFinalizer(() => Effect.sync(() => carry.close()));
+    cloud.rigFirst = rigFirst(outbox, carry, time);
+    yield* Effect.addFinalizer(() => Effect.sync(() => (cloud.rigFirst = () => null)));
 
     const requests = new RigRequests({
       db, hub: hub as any, cardOutcomes, home: () => cloud.home(), self, now: () => wall.now(),

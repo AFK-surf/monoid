@@ -36,11 +36,11 @@ pub struct PlatformIdentityResolved {
   pub email : String
 }
 
-struct HistoricalPlatformUser {
-  ws : String
-  connect : String
-  kind : String
-  user : String
+pub struct HistoricalPlatformUser {
+  pub ws : String
+  pub connect : String
+  pub kind : String
+  pub user : String
 }
 
 fn identity_optout_path(data : String) -> String {
@@ -218,6 +218,22 @@ fn read_seen_member_rows(data : String, ws : String, files : station_cloud::Clou
   out
 }
 
+// When each person was last taken out of workspace `ws`; none where this station is of no such workspace now.
+fn member_revocations(store : station_cloud::CloudStore, ws : String, now_secs : Double) -> Option[Map[String, Int64]] {
+  let out : Map[String, Int64] = Map::new()
+  if store.state.is_none() { return Some(out) }
+  for r in store.membership(ws, now_secs)?.revocations {
+    if r.kind == "sub" && r.id != "" && r.at > out.get(r.id).unwrap_or(-1L) { out.set(r.id, r.at) }
+  }
+  Some(out)
+}
+
+// When member `sub` was last taken out of `ws`, by what this station knows now; -1 for never.
+fn member_revoked_at(w : World, data : String, ws : String, sub : String, now_ms : Int64) -> Int64 {
+  let store = station_cloud::CloudStore::open(data, host_native::cloud_files(w))
+  member_revocations(store, ws, (now_ms / 1000L).to_double()).unwrap_or(Map::new()).get(sub).unwrap_or(-1L)
+}
+
 // Current valid member emails of workspace `ws` on this station, keyed by lower-cased email with
 // the original canonical casing preserved as value.
 // When `ws` has an active workspace lock, `LockState.members` is the sole authoritative roster
@@ -261,21 +277,7 @@ fn workspace_member_emails_with(
     }
     None => ()
   }
-  let revoked_sub_at : Map[String, Int64] = Map::new()
-  match store.state {
-    Some(_) => match store.membership(ws, now_secs) {
-      Some(m) => {
-        for r in m.revocations {
-          if r.kind == "sub" && r.id != "" {
-            let prev = revoked_sub_at.get(r.id).unwrap_or(-1L)
-            if r.at > prev { revoked_sub_at.set(r.id, r.at) }
-          }
-        }
-      }
-      None => return out
-    }
-    None => ()
-  }
+  let revoked_sub_at = match member_revocations(store, ws, now_secs) { Some(m) => m; None => return out }
   for sub in seen.keys() {
     let (email, seen_ms) = seen[sub]
     match revoked_sub_at.get(sub) {
@@ -630,6 +632,22 @@ fn backfill_platform_identities(
 ) -> Int {
   let home_ws = home_workspace(w, data).unwrap_or("")
   let candidates = collect_historical_platform_users(w, db, data, home_ws, filter_ws=filter_ws)
+  bind_platform_users(w, db, data, owner, events, now_ms, publish, candidates.to_imm(), extra_live_emails~)
+}
+
+// Binds each of `candidates` whose email is known, and asks the email of the others. Each is judged by what the store,
+// the roster and the opt-outs say now, whenever they were found.
+fn bind_platform_users(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  owner : TurnOwner,
+  events : MemberEvents,
+  now_ms : Int64,
+  publish : () -> Unit,
+  candidates : ImmArray[HistoricalPlatformUser],
+  extra_live_emails~ : Array[String] = [],
+) -> Int {
   let mut queued_or_bound = 0
   let bound_emails : Array[String] = []
   let bound_seen : Map[String, Bool] = Map::new()

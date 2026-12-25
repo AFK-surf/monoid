@@ -29,6 +29,9 @@ fn mgt_mesh(s : Scope, plane : host_mesh::PlaneInbox, asked : Channel[String], s
         // (this station's own failures, nothing said of the other: its mesh stopped, its stream cut short here)
         "stopped-here" => to.tell(Err("station mesh stopped"))
         "cut" => to.tell(Err("stream cancelled"))
+        // (a step taken up there, `k`, and a clone begun there)
+        "under" => to.tell(ok("{\"under\":true,\"told\":\"k\"}"))
+        "cloning" => to.tell(ok("{\"cloning\":true}"))
         _ => to.tell(ok("{\"done\":true}"))
       }
       n += 1
@@ -68,9 +71,9 @@ fn MgtCase::ask(self : MgtCase, plane : host_mesh::PlaneInbox, method : String) 
   match ask_station(mgt_words(), plane, "ws1", "st-b", mgt_req(method), None) { Ok(_) => "ok"; Err(e) => e }
 }
 
-// What `ask_station_said` says of a job asked to start there: its words, and whether it may run there.
+// What `ask_station_may_run` says of a job asked to start there: its words, and whether it may run there.
 fn MgtCase::start(self : MgtCase, plane : host_mesh::PlaneInbox) -> String {
-  match ask_station_said(mgt_words(), plane, "ws1", "st-b", mgt_req("move.job.start")) {
+  match ask_station_may_run(mgt_words(), plane, "ws1", "st-b", mgt_req("move.job.start")) {
     Ok(_) => "ok"
     Err((e, may_run)) => (if may_run { "may run: " } else { "not there: " }) + e
   }
@@ -199,7 +202,7 @@ test "move-gone: a job that may run there is kept here stopped, and one refused 
         fn(_s : String) -> Result[Array[base_codec::Json], String] { Ok([live]) },
         fn(_id : String) -> Result[Unit, String] { Ok(()) },
         fn(_j : base_codec::Json) -> Unit { again += 1 },
-        fn(_j : base_codec::Json) -> Result[Unit, (String, Bool)] { match ask_station_said(mgt_words(), turn, "ws1", "st-b", mgt_req("move.job.start")) { Ok(_) => Ok(()); Err(e) => Err(e) } },
+        fn(_j : base_codec::Json) -> Result[Unit, (String, Bool)] { match ask_station_may_run(mgt_words(), turn, "ws1", "st-b", mgt_req("move.job.start")) { Ok(_) => Ok(()); Err(e) => Err(e) } },
         fn(_k : String) -> Result[Unit, String] { Ok(()) },
         fn(_k : String) -> Result[host_upkeep::ChatLend, String] { Err("unused") },
         fn(_k : String, _l : host_upkeep::ChatLend) -> Unit {},
@@ -235,7 +238,7 @@ test "move-gone: a file whose connection was gone, or whose station was stopping
     let (ends, said, times) = t
     mgt(w, ends, fn(c) {
       let turn = c.plane.in_turn()
-      let send = fn() -> String { match send_repo_bundle(mgt_words(), turn, "ws1", "st-b", "https://example.com/r.git", path) { Ok(_) => "ok"; Err(e) => e } }
+      let send = fn() -> String { match send_repo_bundle(mgt_words(), turn, "ws1", "st-b", mgt_req("move.repo.bundle"), "https://example.com/r.git", path, host_runtime::CancelToken::new()) { Ok(_) => "ok"; Err((e, _)) => e } }
       let got = send()
       debug_assert(got == said, ends + ": " + got)
       let whole : Array[String] = []

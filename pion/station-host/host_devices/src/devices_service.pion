@@ -33,6 +33,7 @@ pub struct DevicesService {
   token : host_runtime::CancelToken
   whole_streams : Mutex[Map[Int64, WholeDeviceStream]]
   product : station_ops::Product
+  rig_unsent : host_runtime::RigUnsent
 }
 
 pub fn DevicesService::start(
@@ -49,13 +50,14 @@ pub fn DevicesService::start(
   let db_path = own_str(cfg.db_path)
   let home_ws = own_str(cfg.home_workspace)
   let self_pid = cfg.self_pid
+  let rig_unsent = host_runtime::RigUnsent::new()
   let product = host_upkeep::config_lang(w, parent_dir_of(cfg.db_path)).product
   spawn(s, fn() -> Unit {
     let local_cfg = DevicesConfig::{ db_path: own_str(db_path), home_workspace: own_str(home_ws), self_pid: self_pid }
-    run_devices_actor(w, local_cfg, mailbox, token, ready, clock=clock, external_card_outbox=external_card_outbox)
+    run_devices_actor(w, local_cfg, mailbox, token, ready, clock=clock, external_card_outbox=external_card_outbox, rig_unsent=rig_unsent)
   })
   match ready.recv() {
-    Some(Ok(_)) => Ok(DevicesService::{ mailbox: mailbox, token: token, whole_streams: Mutex::new(Map::new()), product: product })
+    Some(Ok(_)) => Ok(DevicesService::{ mailbox: mailbox, token: token, whole_streams: Mutex::new(Map::new()), product: product, rig_unsent: rig_unsent })
     Some(Err(e)) => {
       mailbox.stop()
       Err(e)
@@ -68,12 +70,13 @@ pub fn DevicesService::start(
 }
 
 pub fn DevicesService::clone(self : DevicesService) -> DevicesService {
-  DevicesService::{ mailbox: self.mailbox, token: self.token, whole_streams: self.whole_streams, product: self.product }
+  DevicesService::{ mailbox: self.mailbox, token: self.token, whole_streams: self.whole_streams, product: self.product, rig_unsent: self.rig_unsent }
 }
 
 pub fn DevicesService::stop(self : DevicesService) -> Unit {
   host_runtime::cancel(self.token)
   self.mailbox.stop()
+  self.rig_unsent.close()
 }
 
 pub fn DevicesService::release(self : DevicesService, w : World) -> Unit {

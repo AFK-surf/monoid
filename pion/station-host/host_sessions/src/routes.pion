@@ -166,6 +166,8 @@ pub enum Request {
   StationNotice(String,String)
   // Tool calls that went to the background were answered (message_first.pion).
   CallsBack
+  // What the thread of a session's monoid.link room says (link_rooms.pion).
+  LinkSaid(String, host_link::RoomWord)
   MoveResult(String,String,String) // workspace, home workspace, request
   // Trigger off-actor fixed bug-report poll (`feedback.pion` `tell_fixed_for_station`) on `WaitPool`.
   TellFixed
@@ -176,6 +178,8 @@ pub enum Request {
   // A platform user's verified email was resolved off-actor (`starter_email.pion` / `remote_meta.pion`):
   // auto-bind `(viewer_email, slack_user)` in `identities` if they are a current workspace member and not opted out.
   PlatformIdentityResolved(PlatformIdentityResolved)
+  // The platforms' users the chats kept here name whom no member is bound to yet, as `IdentityLooks` asked (identity_looks.pion).
+  PlatformUsersFound(ImmArray[FoundPlatformUsers])
   // A span another thread timed (the copies' `replica.level`) as JSON text, recorded through
   // `host_mesh::record_trace_payload`'s allow list on the actor's one `Traces`.
   TracePayload(String)
@@ -297,6 +301,8 @@ pub enum Request {
   TimelineEnd(String, Int64)
   SessionsOfRead(SessionsOfDone)
   LiveEvent(String, String)
+  // Pieces of one text of a live step put together while they waited (live_line.pion).
+  LiveText(String, LiveText)
   // An event for members' streams told from another thread (name, its data's JSON, to whom as JSON, its key).
   Told(String, String, String, String)
   // Ephemeral live SSE event (no replay log entry, no id; e.g., billed-fallback).

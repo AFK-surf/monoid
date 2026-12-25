@@ -343,3 +343,39 @@ test "poster: agent and member share GET's verified upload directory through a d
   db.close()
   clone_rm_rf(root)
 }
+
+test "poster: one no maker can make is told apart from one cut off, stopped or left to another's making" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("poster-known")
+  let film = data + "/a.mp4"
+  if !station_sys::write_file_mode(film, "film".to_bytes()) { panic("film") }
+  let known = fn(e : Result[String, String]) -> Result[Option[String], String] {
+    session_poster_known(video_fixture_work(fn(_args : Array[String], _ms : Int) -> Result[String, String] { e }), film, data + "/thumbs")
+  }
+  for e in [Err("exit 1"), Err("ENOENT: ffmpeg"), Ok("")] {
+    if !(known(e) is Ok(None)) { panic("the maker ended, no poster comes of it") }
+  }
+  if !(known(Err("ffmpeg failed or was cancelled")) is Err(_)) { panic("cut off by its time, told as none") }
+  // One maker cut off, the next not here; and one made whole that could not be put in its place (a directory is there).
+  let both = video_fixture_work(fn(args : Array[String], _ms : Int) -> Result[String, String] {
+    if args[0] == "qlmanage" { Err("qlmanage failed or was cancelled") } else { Err("ENOENT: " + args[0]) }
+  })
+  if (session_poster_known(both, film, data + "/thumbs") is Ok(None)) == (station_sys::os_name() == "darwin") { panic("the first maker cut off, told by the second alone") }
+  if !station_sys::mkdir_p(poster_path_for(film, data + "/thumbs") + "/taken") { panic("in its place") }
+  let jpg = match th_fixture_path("photo-small.jpg") { Some(p) => p; None => panic("photo-small.jpg") }
+  let unkept = video_fixture_work(fn(args : Array[String], _ms : Int) -> Result[String, String] {
+    if args[0] != "ffmpeg" { return Err("ENOENT: " + args[0]) }
+    if station_sys::clone_file(jpg, args[args.length() - 1], true).is_err() { panic("jpeg") }
+    Ok("")
+  })
+  if !(session_poster_known(unkept, film, data + "/thumbs") is Err(_)) { panic("made but not kept, told as none") }
+  // A movie that is a JPEG by its bytes: what a maker read is not what it made.
+  let photo = data + "/b.mp4"
+  if station_sys::clone_file(jpg, photo, true).is_err() { panic("a photo's movie") }
+  let nothing = video_fixture_work(fn(args : Array[String], _ms : Int) -> Result[String, String] { if args[0] == "qlmanage" { Ok("") } else { Err("ENOENT: " + args[0]) } })
+  if !(session_poster_known(nothing, photo, data + "/thumbs") is Ok(None)) { panic("what was read is taken as made") }
+  let stopped = video_fixture_work(fn(_args : Array[String], _ms : Int) -> Result[String, String] { Err("exit 255") })
+  host_runtime::cancel(stopped.stop)
+  if !(session_poster_known(stopped, film, data + "/thumbs") is Err(_)) { panic("stopped, told as none") }
+  clone_rm_rf(data)
+}

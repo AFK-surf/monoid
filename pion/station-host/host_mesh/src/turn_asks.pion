@@ -23,6 +23,9 @@ pub fn TurnAsks::new() -> TurnAsks {
 // This inbox for one turn's asks: a station found gone in it is asked nothing more until the turn ends.
 pub fn PlaneInbox::in_turn(self : PlaneInbox) -> PlaneInbox { PlaneInbox::{ ..self, turn: Some(TurnAsks::new()) } }
 
+// This inbox for asks that wait out a station's restart: what the turn found of it neither ends them nor hears of them.
+pub fn PlaneInbox::out_of_turn(self : PlaneInbox) -> PlaneInbox { PlaneInbox::{ ..self, turn: None } }
+
 // The name of `peer` where `method` is not to be asked of it: it was found gone. (What undoes a hand-over there is
 // asked once all the same: a station only slow to answer takes it.)
 pub fn TurnAsks::gone_for(self : TurnAsks, peer : String, method : String) -> Option[String] {

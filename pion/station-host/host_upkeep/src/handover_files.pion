@@ -172,13 +172,101 @@ pub fn drop_scratch(data : String, id : String) -> Unit {
 
 // Where each runtime session's transcripts may be placed here (carry.ts `deriveAllowedTranscripts`): by the runtime
 // sessions the sender named for these keys and the rooms they have here, never a path the copy names alone.
-// The rooms of a hand-over's chats here and their workspaces, as this station derives them from their keys, never as
-// a copy names them: what its placing and its pruning go by alike.
-fn carry_rooms(files : builders_replica::Files, data : String, keys : Array[String]) -> (Map[String,String],Map[String,String]) {
+// The rooms of a hand-over's chats here and their workspaces: where the chat's rows and paths are mapped to, the copy's
+// own room under this data directory, taken only where it is one a station makes for that key
+// (`Files::own_session_room`), else the one this station derives from the key. What placing and pruning go by alike.
+fn occupied_other_rooms(files : builders_replica::Files, data : String, keys : Array[String]) -> Result[Map[String, Bool], String] {
+  let occupied : Map[String, Bool] = Map::new()
+  let db_path = data + "/stillfail.db"
+  if station_sys::lstat_raw(db_path).is_none() {
+    return Ok(occupied)
+  }
+  let db = match sql_db::Db::attach(db_path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  match db.set_read_pragmas(query_only=true) {
+    Ok(_) => ()
+    Err(e) => { db.close(); return Err(e.message) }
+  }
+  let ours = base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(keys)))
+  let rows = match db.all(
+    "SELECT key, COALESCE(workspace, '') AS workspace FROM sessions WHERE key NOT IN (SELECT value FROM json_each(?1))",
+    [ours],
+  ) {
+    Ok(rs) => rs
+    Err(e) => { db.close(); return Err(e.message) }
+  }
+  db.close()
+  for row in rows {
+    let other_key = match row.get("key") { Some(Str(s)) => s; _ => "" }
+    let other_ws = match row.get("workspace") { Some(Str(s)) => s; _ => "" }
+    if other_key != "" {
+      match files.session_room_dir_of(data, other_key) {
+        Some(r) => occupied.set(files.key(r), true)
+        None => ()
+      }
+      occupied.set(files.key(files.resolve(builders_replica::cmft_room_dir(data, other_key))), true)
+    }
+    if other_ws != "" {
+      match files.session_room_of_path(data, other_ws) {
+        Some(r) => occupied.set(files.key(r), true)
+        None => ()
+      }
+    }
+  }
+  Ok(occupied)
+}
+
+fn carry_rooms(files : builders_replica::Files, data : String, keys : Array[String], index : base_codec::Json) -> Result[(Map[String,String],Map[String,String]),String] {
+  let occupied = occupied_other_rooms(files, data, keys)?
   let rooms : Map[String,String] = Map::new()
   let workspaces : Map[String,String] = Map::new()
-  for k in keys { match files.session_room_dir_of(data,k) { Some(r) => { rooms.set(k,r); workspaces.set(k,files.join([r,"workspace"])) }; None => () } }
-  (rooms,workspaces)
+  let claimed : Map[String,String] = Map::new()
+  let put = fn(k : String, r : String) -> Result[Unit,String] {
+    let rk = files.key(r)
+    if occupied.contains(rk) {
+      return Err("session room occupied by another session")
+    }
+    match claimed.get(rk) {
+      Some(other) if other != k => return Err("session room claimed by another session in handover")
+      _ => ()
+    }
+    match rooms.get(k) {
+      Some(prev) => {
+        let pk = files.key(prev)
+        if pk != rk {
+          match claimed.get(pk) {
+            Some(owner) if owner == k => claimed.remove(pk)
+            _ => ()
+          }
+        }
+      }
+      None => ()
+    }
+    claimed.set(rk,k)
+    rooms.set(k,r)
+    workspaces.set(k,files.join([r,"workspace"]))
+    Ok(())
+  }
+  for k in keys {
+    match files.session_room_dir_of(data,k) {
+      Some(r) => put(k,r)?
+      None => ()
+    }
+  }
+  match jget(index,"sessions") {
+    Arr(xs) => { for s in xs {
+      let k = jstr(s,"key")
+      if !keys.contains(k) { continue }
+      match files.own_session_room(data,k,builders_replica::moved(files,jstr(s,"room"),jstr(index,"dataDir"),data)) {
+        Some(r) => put(k,r)?
+        None => ()
+      }
+    } }
+    _ => ()
+  }
+  Ok((rooms,workspaces))
 }
 
 // Where a hand-over's placing takes chat `key`'s paths from (carry.pion `resolve_carry_session_ctx` with projects): its
@@ -248,7 +336,7 @@ pub fn place_carried(w : World, data : String, id : String, carry : String, keys
   with_files(data,fn(files : builders_replica::Files) -> Result[base_codec::Json,String] {
     let index_path = match files.safe_blob(in_files(data,id),carry)? { Some(p) => p; None => return Err("missing or unsafe copy index") }
     let index = match files.read(index_path)? { Some(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(e) => return Err(e) }; None => return Err("missing copy index") }
-    let (rooms,workspaces) = carry_rooms(files,data,keys)
+    let (rooms,workspaces) = carry_rooms(files,data,keys,index)?
     match jget(index,"sessions") {
       Arr(xs) => { for s in xs {
         if !keys.contains(jstr(s,"key")) { return Err("session key not authorized for this handover") }
@@ -417,7 +505,7 @@ fn prune_carried_with_gather(
   let index_path = match files.safe_blob(in_files(data,id),carry)? { Some(p) => p; None => return Err("missing or unsafe copy index") }
   let index = match files.read(index_path)? { Some(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(e) => return Err(e) }; None => return Err("missing copy index") }
   let from = jstr(index,"dataDir")
-  let (rooms,workspaces) = carry_rooms(files,data,keys)
+  let (rooms,workspaces) = carry_rooms(files,data,keys,index)?
   let room_list : Array[String] = []
   for k in rooms.keys() { match rooms.get(k) { Some(r) => room_list.push(r); None => () } }
   let named : Map[String,Bool] = Map::new()
@@ -451,8 +539,19 @@ fn prune_carried_with_gather(
       files.each_line(jstr(s,"at"),fn(line : String) -> Result[Unit,String] {
         match base_codec::json_parse(line) { Ok(f) => {
           let p = jstr(f,"path")
-          let p_key = files.key(files.resolve(p))
-          if p != "" && !named.contains(p_key) && !local_keep.contains(p_key) && files.carried_place(data,p) && (!files.is_transcript_path(data,p) || files.transcript_path_allowed(data,p,allowed)) { gone.push(p) }
+          let rp = files.resolve(p)
+          let p_key = files.key(rp)
+          let room_ok = match files.session_room_of_path(data,p) {
+            Some(_) => {
+              let mut inside = false
+              for r in room_list {
+                if files.within(rp,files.resolve(r)) { inside = true; break }
+              }
+              inside
+            }
+            None => true
+          }
+          if p != "" && room_ok && !named.contains(p_key) && !local_keep.contains(p_key) && files.carried_place(data,p) && (!files.is_transcript_path(data,p) || files.transcript_path_allowed(data,p,allowed)) { gone.push(p) }
         }; Err(_) => () }
         Ok(())
       })?

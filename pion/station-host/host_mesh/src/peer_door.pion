@@ -177,6 +177,8 @@ fn read_line(w : World, r : host_runtime::Reactor[Int], fd : Int) -> String {
 }
 
 fn gateway_error_reply(said : String) -> String {
+  // (not sent, as its rig was not told of a grant's end yet: Node's `NoLink`, peer-http.ts)
+  if said.starts_with(GREET_UNSENT) { return plain("503 Service Unavailable", said.slice(GREET_UNSENT.length(), said.length())) }
   let status = if said.starts_with("timeout ") { "504 Gateway Timeout" } else { "502 Bad Gateway" }
   let why = if said.starts_with("timeout ") {
     said.slice(8, said.length())

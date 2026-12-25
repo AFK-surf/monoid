@@ -346,7 +346,7 @@ fn find_listing(
   if target == "" { return Ok(None) }
   with_find_snapshot(db, "vault_find_listing", fn(s : sql_db::Db) -> Result[Option[FoundListing], GrantError] {
     let local_matches = if is_plain {
-      find_plain_matches(s, ws, owner, wanted)?
+      find_plain_matches(s, ws, plain_library_asked(s, ws, session, owner)?, wanted)?
     } else if member_sub != "" {
       find_encrypted_matches(s, ws, member_sub, wanted)?
     } else {

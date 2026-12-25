@@ -107,9 +107,11 @@ fn exchange_child(w : World, spec : station_drivers::DriverLaunchSpec, home : St
       let mut named = ""
       while true {
         match sessions.recv_timeout(50L) {
-          Ok(Some(LiveEvent(_,step))) => match base_codec::json_parse(step) { Ok(j) => mine.step(prop(j,"event"),stop); Err(_) => () }
           Ok(Some(RuntimeId(_,_,id))) => named = id
-          Ok(Some(_)) => ()
+          Ok(Some(req)) => match live_step_of(req) {
+            Some((_,step)) => match base_codec::json_parse(step) { Ok(j) => mine.step(prop(j,"event"),stop); Err(_) => () }
+            None => ()
+          }
           Ok(None) => break
           Err(_) => if finished.load() != 0 { break }
         }

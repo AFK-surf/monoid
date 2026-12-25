@@ -83,7 +83,7 @@ fn mi_repos(w : World, root : String) -> Result[Unit, String] {
   let _ = mi_git(w, clone, ["commit", "-q", "-am", "not pushed anywhere"])?
   let head = mi_git(w, clone, ["rev-parse", "HEAD"])?.trim()
   let urls = base_codec::json_obj([("urls", base_codec::json_arr([base_codec::json_str(bare)]))])
-  let have = fn() -> String { base_codec::json_stringify(host_upkeep::move_repo_have(w, b, urls)) }
+  let have = fn() -> String { match host_upkeep::move_repo_have(w, b, urls) { Ok(j) => base_codec::json_stringify(j); Err(e) => e } }
   mi_want(have() == "{\"have\":{\"" + bare + "\":false}}", "none there first: " + have())?
   host_upkeep::move_repo_clone(w, b, bare, "proj")?
   mi_want(have() == "{\"have\":{\"" + bare + "\":true}}" && host_upkeep::repo_made_here(w, b, bare), "cloned there, made by the move")?

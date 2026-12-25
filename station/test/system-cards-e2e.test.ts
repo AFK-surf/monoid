@@ -23,6 +23,7 @@ import { SignIns } from "../src/vault/signin.ts";
 import { Secrets } from "../src/vault/secrets.ts";
 import { vaultStore } from "../src/vault/store.ts";
 import { settle, testClock } from "./hub-fakes.ts";
+import { noPlain } from "./vault-no-plain.ts";
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
@@ -236,7 +237,7 @@ test("a vault card: a day-old stranded one and one past its due closed quietly a
   await check("vault", async (s) => {
     const db = s.store.db;
     const secrets = new Secrets({
-      db, vaults: vaultStore(db), plain: {} as never, data: ".", proxy: {} as never, home: () => WS, lock: () => null,
+      db, vaults: vaultStore(db), plain: noPlain, data: ".", proxy: {} as never, home: () => WS, lock: () => null,
       hub: s.hub as never, clock: s.t.clock, now: s.now, cardOutcomes: s.outbox,
     });
     const status = (id: string) => (db.prepare("SELECT status FROM vault_requests WHERE ws = ? AND id = ?").get(WS, id) as { status: string } | undefined)?.status;
