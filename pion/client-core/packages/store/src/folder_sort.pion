@@ -6,7 +6,7 @@ import "base_codec"
 
 /// Every status a chat's row says, in the order they go before a person moves one: what waits on them first.
 pub fn folder_sort_statuses() -> Array[String] {
-  ["wait", "alert", "done", "busy", "waiting", "idle"]
+  ["wait", "alert", "done", "busy", "waiting", "watch", "idle", "settled"]
 }
 
 pub enum FolderSort {
@@ -16,8 +16,8 @@ pub enum FolderSort {
   Status(Array[String])
 }
 
-/// The statuses `s` names in its order, those it does not (one a later app adds) after them; none where it names one
-/// twice or one there is not.
+/// The statuses `s` names in its order, each it does not (one a later app adds) after the one it comes after unmoved, first
+/// where there is none; none where it names one twice or one there is not.
 fn folder_status_order(s : String) -> Option[Array[String]] {
   let all = folder_sort_statuses()
   let out : Array[String] = []
@@ -25,7 +25,12 @@ fn folder_status_order(s : String) -> Option[Array[String]] {
     if !all.contains(w) || out.contains(w) { return None }
     out.push(w)
   }
-  for w in all { if !out.contains(w) { out.push(w) } }
+  for i in 0..<all.length() {
+    if out.contains(all[i]) { continue }
+    let mut at = 0
+    if i > 0 { for k in 0..<out.length() { if out[k] == all[i - 1] { at = k + 1 } } }
+    out.insert(at, all[i])
+  }
   Some(out)
 }
 

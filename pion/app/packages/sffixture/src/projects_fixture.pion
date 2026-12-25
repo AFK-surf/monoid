@@ -640,8 +640,7 @@ fn fx_folder_sorted(by_hand : Array[(String, codec::Json)], rows : Array[(String
       let all = sfbase::folder_statuses()
       let order = if fx_folder_status_order.v == "" { all } else { fx_folder_status_order.v.split(",") }
       ranked(fn(j) {
-        let tone = settings::text(Some(j), "tone")
-        let s = if tone == "busy" && settings::text(Some(j), "stateLead") == "wait" { "waiting" } else if all.contains(tone) { tone } else { "idle" }
+        let s = sfbase::row_status(sfbase::chat_item(j))
         collections::arr_search(order, s).unwrap_or(order.length())
       })
     }

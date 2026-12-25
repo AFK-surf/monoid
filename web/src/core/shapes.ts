@@ -590,7 +590,7 @@ export interface PrefsView {
 	folderSort?: string;
 	/**
 	 * The statuses `folder_sort` `status` puts first to last on this device, by commas (`wait`, `alert`, `done`, `busy`,
-	 * `waiting`, `idle`); none: that order.
+	 * `waiting`, `watch`, `idle`, `settled`); none: that order.
 	 */
 	folderStatusOrder?: string;
 	appearance?: Appearance;

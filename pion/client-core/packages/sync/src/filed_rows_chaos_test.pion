@@ -194,7 +194,7 @@ fn fc_cmds(rng : prop::Rng, steps : Int) -> Array[FcCmd] {
       continue
     }
     out.push(
-      if a < 30 { FcCmd::Row(k, i, rng.below(5), if rng.chance(0.5) { 0 } else { 1 + rng.below(4) }, [0, 1, 1, 3][rng.below(4)] | (if rng.chance(0.4) { 1 << rng.below(9) } else { 0 }), if rng.chance(0.3) { i * 3 + k } else { rng.below(400) }) }
+      if a < 30 { FcCmd::Row(k, i, rng.below(5), if rng.chance(0.5) { 0 } else { 1 + rng.below(6) }, [0, 1, 1, 3][rng.below(4)] | (if rng.chance(0.4) { 1 << rng.below(9) } else { 0 }), if rng.chance(0.3) { i * 3 + k } else { rng.below(400) }) }
       else if a < 34 { FcCmd::Gone(k, i, rng.chance(0.5)) }
       else if a < 46 { FcCmd::Act(k, i, rng.below(6)) }
       else if a < 50 { FcCmd::Send(k, i) }
@@ -231,11 +231,19 @@ fn fc_row(k : Int, i : Int, f : Int, state : Int, bits : Int, at : Int) -> base_
   let id = fc_id(k, i)
   let when = FC_NOW - at.to_int64() * 1000L
   let mut row = personal_row(gp_chat(id, i + 1, if f == 0 { "" } else { "f" + f.to_string() }, when, running=state == 1, asking=state == 2, pinned=if (bits & 8) != 0 { Some(when) } else { None }, mine=(bits & 1) != 0, unread=(bits & 2) != 0, led=(bits & 128) != 0, tags=if i % 5 == 0 { ["bug"] } else { [] }))
+  // (3 failed, 4 waiting, 5 over, 6 watching: its columns say none of the last two)
   if state > 2 {
-    row = present::cj_with(row, "agents", base_codec::json_arr([base_codec::json_obj([
+    let (ending, declared, outcome) = match state {
+      3 => ("failed", "", "failed")
+      5 => ("final", "all_done", "completed")
+      _ => ("waiting", "waiting", "completed")
+    }
+    let agent = [
       ("key", base_codec::json_str("ag-" + id)), ("process", base_codec::json_str(if state == 3 { "cold" } else { "idle" })),
-      ("lastTurn", base_codec::json_obj([("ending", base_codec::json_str(if state == 3 { "failed" } else { "waiting" })), ("declared", base_codec::json_str(if state == 3 { "" } else { "waiting" })), ("outcome", base_codec::json_str(if state == 3 { "failed" } else { "completed" })), ("endedAt", base_codec::json_int64(when)), ("need", base_codec::json_str("CI"))])),
-    ])]))
+      ("lastTurn", base_codec::json_obj([("ending", base_codec::json_str(ending)), ("declared", base_codec::json_str(declared)), ("outcome", base_codec::json_str(outcome)), ("endedAt", base_codec::json_int64(when)), ("need", base_codec::json_str("CI"))])),
+    ]
+    if state == 6 { agent.push(("watch", base_codec::json_obj([("text", base_codec::json_str("CI"))]))) }
+    row = present::cj_with(row, "agents", base_codec::json_arr([base_codec::json_obj(agent)]))
   }
   if (bits & 256) != 0 {
     let agents = present::cj_arr(row, "agents").copy()
@@ -510,6 +518,12 @@ test "filed rows: what this device lays over a chat past those shown, one case e
     ("a message refused", [FcCmd::Sort(5), FcCmd::Window(5), FcCmd::Send(0, 18), FcCmd::Answer(0, false)]),
     // (one waiting, put past those at work, which its columns do not tell)
     ("one waiting", [FcCmd::Sort(5), FcCmd::Window(8), FcCmd::Row(0, 6, 1, 4, 1, 0), FcCmd::Row(0, 18, 1, 1, 1, 100)]),
+    // (one watching and one done with, each put among its own, which their columns do not tell from one with nothing to say)
+    ("one watching", [
+      FcCmd::Sort(5), FcCmd::Window(10), FcCmd::Row(0, 1, 1, 0, 1, 1), FcCmd::Row(0, 3, 1, 0, 1, 2), FcCmd::Row(1, 1, 1, 0, 1, 3),
+      FcCmd::Row(1, 3, 1, 0, 1, 4), FcCmd::Row(0, 6, 1, 5, 1, 0), FcCmd::Row(0, 18, 1, 6, 1, 390),
+    ]),
+    ("one done with, its folder folded", [FcCmd::Sort(5), FcCmd::Window(8), FcCmd::Fold(1), FcCmd::Row(0, 18, 1, 5, 1, 0), FcCmd::Row(0, 6, 1, 6, 1, 390), FcCmd::Fold(0)]),
     // (a change of the thread it began in, which only its record says)
     ("no thread of its own", [FcCmd::Row(0, 18, 1, 1, 17, 0), FcCmd::Act(0, 19, 3), FcCmd::Fold(1)]),
     ("made here", [FcCmd::Window(3), FcCmd::Made(0, 18), FcCmd::Send(0, 18), FcCmd::Fold(1)]),
