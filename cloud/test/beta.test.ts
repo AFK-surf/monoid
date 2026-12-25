@@ -336,3 +336,94 @@ test("without BETA_ORIGIN there is no test channel", () => {
   assert.equal(betaOrigin({ BETA_ORIGIN: " " }), null);
   assert.equal(betaOrigin({ BETA_ORIGIN: "https://beta.still.fail" }), "https://beta.still.fail");
 });
+
+test("the test channel rewrites chunk-split titles without entity double-escaping, handles mixed-case Content-Type, and strips stale ETag", async () => {
+  const chunks = [
+    '<!doctype html><html><head><title>still.',
+    'fail &amp; app.',
+    'still.fail · still.fail',
+    '.example</title><meta property="og:title" content="still.fail &amp; team"></head><body></body></html>',
+  ];
+  const MANIFEST = '{"name":"still.fail","short_name":"still.fail","start_url":"./"}';
+  const enc = new TextEncoder();
+  const makeChunkedHtml = () => {
+    let i = 0;
+    return new ReadableStream({
+      async pull(controller) {
+        if (i < chunks.length) {
+          await Promise.resolve();
+          controller.enqueue(enc.encode(chunks[i++]));
+        } else {
+          controller.close();
+        }
+      },
+    });
+  };
+  const assets = (request: Request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/web/index.html") {
+      return new MFResponse(request.method === "HEAD" ? null : makeChunkedHtml(), {
+        headers: { "content-type": "text/html; charset=utf-8", etag: '"stable-index-v1"' },
+      });
+    }
+    if (path === "/web/web.html") {
+      return new MFResponse(request.method === "HEAD" ? null : '<!doctype html><html><head><title>still.fail &amp; team</title></head><body></body></html>', {
+        headers: { "content-type": "Text/HTML; charset=utf-8", etag: '"stable-web-v1"' },
+      });
+    }
+    if (path === "/web/site.webmanifest") {
+      return new MFResponse(request.method === "HEAD" ? null : MANIFEST, {
+        headers: { "content-type": "application/manifest+json", etag: '"stable-manifest-v1"' },
+      });
+    }
+    return new MFResponse("Not found", { status: 404 });
+  };
+  const h = await harness({ assets: assets as unknown as (request: Request) => Response });
+  try {
+    const betaPage = await h.fetchBeta("/");
+    assert.equal(betaPage.status, 200);
+    assert.equal(betaPage.headers.get("cache-control"), "no-store");
+    assert.equal(betaPage.headers.get("x-robots-tag"), "noindex, nofollow");
+    assert.equal(
+      await betaPage.text(),
+      `<!doctype html><html><head><meta name="stillfail-beta" content="${h.origin}"><title>youdid.wtf &amp; app.still.fail · still.fail.example</title><meta property="og:title" content="youdid.wtf &amp; team"></head><body></body></html>`,
+    );
+    assert.equal(betaPage.headers.get("etag"), null);
+
+    const betaMixed = await h.fetchBeta("/login");
+    assert.equal(betaMixed.status, 200);
+    assert.equal(betaMixed.headers.get("cache-control"), "no-store");
+    assert.equal(betaMixed.headers.get("x-robots-tag"), "noindex, nofollow");
+    assert.equal(betaMixed.headers.get("etag"), null);
+    assert.equal(
+      await betaMixed.text(),
+      `<!doctype html><html><head><meta name="stillfail-beta" content="${h.origin}"><title>youdid.wtf &amp; team</title></head><body></body></html>`,
+    );
+
+    const betaHead = await h.fetchBeta("/", { method: "HEAD" });
+    assert.equal(betaHead.status, 200);
+    assert.equal(betaHead.headers.get("cache-control"), "no-store");
+    assert.equal(betaHead.headers.get("x-robots-tag"), "noindex, nofollow");
+    assert.equal(betaHead.headers.get("etag"), null);
+    assert.equal(await betaHead.text(), "");
+
+    const betaManifest = await h.fetchBeta("/site.webmanifest");
+    assert.equal(betaManifest.status, 200);
+    assert.equal(betaManifest.headers.get("etag"), null);
+    assert.equal(betaManifest.headers.get("x-robots-tag"), "noindex, nofollow");
+    assert.equal(await betaManifest.text(), '{"name":"youdid.wtf","short_name":"youdid.wtf","start_url":"./"}');
+
+    const betaRobotsHead = await h.fetchBeta("/robots.txt", { method: "HEAD" });
+    assert.equal(betaRobotsHead.status, 200);
+    assert.equal(betaRobotsHead.headers.get("x-robots-tag"), "noindex, nofollow");
+    assert.equal(await betaRobotsHead.text(), "");
+
+    const stablePage = await h.fetch("/login");
+    assert.equal(stablePage.status, 200);
+    assert.equal(stablePage.headers.get("cache-control"), "no-store");
+    assert.equal(stablePage.headers.get("etag"), '"stable-web-v1"');
+    assert.equal(await stablePage.text(), '<!doctype html><html><head><title>still.fail &amp; team</title></head><body></body></html>');
+  } finally {
+    await h.close();
+  }
+});

@@ -50,6 +50,8 @@ export function betaNamed(text: string, product: Product): string {
   return text.replace(name, product.test);
 }
 
+const isHtml = (headers: Headers): boolean => /^text\/html(?:$|[\s;])/i.test(headers.get("content-type") ?? "");
+
 /**
  * The app's pages (index.html, at whichever of its routes, and web.html) are not kept: not by the browser's cache, and not in its
  * back/forward cache, where a page keeps its core worker too, frozen holding the lock the core runs under
@@ -57,7 +59,7 @@ export function betaNamed(text: string, product: Product): string {
  * stuck at 正在登录…, 2026-10-09). WebKit never keeps a page sent as no-store there.
  */
 function unkept(file: Response): Response {
-  if (!(file.headers.get("content-type") ?? "").startsWith("text/html")) return file;
+  if (!isHtml(file.headers)) return file;
   const answer = new Response(file.body, file);
   answer.headers.set("cache-control", "no-store");
   return answer;
@@ -93,7 +95,7 @@ async function webAnswer(request: Request, env: Omit<WebEnv, "ASSETS">, assets: 
   const words = url.pathname.startsWith("/push-words/");
   const answer = hardened(copy ?? (words ? unkept(await assets(fileOf(request))) : await page(request, env, assets)), connectConsole(request, env), copy !== null);
   if (compressible) answer.headers.append("vary", "accept-encoding");
-  if (words) return pushWords(answer, url.origin === betaOrigin(env));
+  if (words) return pushWords(answer, url.origin === betaOrigin(env), request.method === "HEAD");
   await built(url, answer, assets);
   if (copy) {
     answer.headers.append("cache-control", "no-transform");
@@ -107,12 +109,12 @@ async function webAnswer(request: Request, env: Omit<WebEnv, "ASSETS">, assets: 
  * each use, so a notification never says what an older build's words say. A file that is not there is a 404, never the
  * app's page (the single-page fallback), which the worker would take for words.
  */
-function pushWords(file: Response, beta: boolean): Response {
+function pushWords(file: Response, beta: boolean, head = false): Response {
   // (a 304 answers a conditional request for the file there is: it stays one, revalidated again next time)
   const there = file.status === 304 || (file.status === 200 && /^application\/json/i.test(file.headers.get("content-type") ?? ""));
   if (!there) {
-    void file.body?.cancel();
-    const missing = hardened(new Response("Not found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } }), null, false);
+    void file.body?.cancel().catch(() => {});
+    const missing = hardened(new Response(head ? null : "Not found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } }), null, false);
     if (beta) missing.headers.set("x-robots-tag", NOINDEX);
     return missing;
   }
@@ -146,7 +148,7 @@ async function readAppVersion(url: URL, assets: AssetFetcher): Promise<string | 
     void file.body?.cancel();
     return undefined;
   }
-  if (file.status !== 200 || /^text\/html/i.test(file.headers.get("content-type") ?? "")) {
+  if (file.status !== 200 || isHtml(file.headers)) {
     void file.body?.cancel();
     return null;
   }
@@ -168,7 +170,7 @@ async function readAppVersion(url: URL, assets: AssetFetcher): Promise<string | 
 async function built(url: URL, answer: Response, assets?: AssetFetcher): Promise<void> {
   const version = url.pathname.startsWith("/mbui/") ? url.searchParams.get("b") : null;
   if (!version && !VITE_ASSET.test(url.pathname)) return;
-  if (answer.status !== 200 || /^text\/html/i.test(answer.headers.get("content-type") ?? "")) return;
+  if (answer.status !== 200 || isHtml(answer.headers)) return;
   if (version && assets) {
     const current = await deployedAppVersion(url, assets);
     if (current === undefined || (current !== null && version !== current)) {
@@ -193,7 +195,7 @@ function acceptsBrotli(request: Request): boolean {
 /** Read the smaller file first. An older build can return the app page for a missing copy. */
 async function packed(url: URL, assets: (request: Request) => Promise<Response> | Response): Promise<Response | null> {
   const file = await assets(new Request(new URL(`${url.pathname}.br`, url)));
-  if (file.status !== 200 || file.headers.has("content-encoding") || /^text\/html/i.test(file.headers.get("content-type") ?? "")) {
+  if (file.status !== 200 || file.headers.has("content-encoding") || isHtml(file.headers)) {
     void file.body?.cancel();
     return null;
   }
@@ -207,32 +209,57 @@ async function packed(url: URL, assets: (request: Request) => Promise<Response> 
 /** The page or file `request` asks for: the app's own, or on the test channel's host, the test channel's. */
 async function page(request: Request, env: Omit<WebEnv, "ASSETS">, assets: (request: Request) => Promise<Response> | Response): Promise<Response> {
   const files = (r: Request) => assets(fileOf(r));
-  if (new URL(request.url).origin !== betaOrigin(env)) return unkept(await files(request));
-  if (new URL(request.url).pathname === "/robots.txt") {
-    return new Response("User-agent: *\nDisallow: /\n", { headers: { "content-type": "text/plain; charset=utf-8", "x-robots-tag": NOINDEX } });
+  const url = new URL(request.url);
+  if (url.origin !== betaOrigin(env)) return unkept(await files(request));
+  const head = request.method === "HEAD";
+  if (url.pathname === "/robots.txt") {
+    return new Response(head ? null : "User-agent: *\nDisallow: /\n", { headers: { "content-type": "text/plain; charset=utf-8", "x-robots-tag": NOINDEX } });
   }
-  const product = productOf(new URL(request.url).origin);
-  const icon = BETA_ICONS[new URL(request.url).pathname];
+  const product = productOf(url.origin);
+  const icon = BETA_ICONS[url.pathname];
   const file = await files(icon ? new Request(new URL(icon, request.url), request) : request);
-  if (new URL(request.url).pathname === "/site.webmanifest" && file.ok) {
-    const answer = new Response(betaNamed(await file.text(), product), file);
-    answer.headers.delete("content-length");
-    answer.headers.set("x-robots-tag", NOINDEX);
-    return answer;
+  if (url.pathname === "/site.webmanifest" && file.ok) {
+    const headers = new Headers(file.headers);
+    headers.delete("content-length");
+    headers.delete("etag");
+    headers.set("x-robots-tag", NOINDEX);
+    if (head) {
+      void file.body?.cancel().catch(() => {});
+      return new Response(null, { status: file.status, statusText: file.statusText, headers });
+    }
+    return new Response(betaNamed(await file.text(), product), { status: file.status, statusText: file.statusText, headers });
   }
   const answer = unkept(new Response(file.body, file));
   answer.headers.set("x-robots-tag", NOINDEX);
-  if (!(answer.headers.get("content-type") ?? "").startsWith("text/html")) return answer;
+  if (!isHtml(answer.headers)) return answer;
+  answer.headers.delete("etag");
+  if (head) {
+    answer.headers.delete("content-length");
+    void answer.body?.cancel().catch(() => {});
+    return new Response(null, { status: answer.status, statusText: answer.statusText, headers: answer.headers });
+  }
+  if (answer.status === 304) return answer;
   const meta = `<meta name="stillfail-beta" content="${env.PUBLIC_ORIGIN.replace(/[&"<>]/g, "")}">`;
+  let title = "";
   return new HTMLRewriter()
-    .on("head", { element: (head) => void head.prepend(meta, { html: true }) })
-    .on("title", { text: (text) => {
-      const named = betaNamed(text.text, product);
-      if (named !== text.text) text.replace(named);
-    } })
+    .on("head", { element: (el) => void el.prepend(meta, { html: true }) })
+    .on("title", {
+      element: () => { title = ""; },
+      text: (text) => {
+        title += text.text;
+        if (!text.lastInTextNode) {
+          text.remove();
+          return;
+        }
+        const full = title;
+        title = "";
+        text.replace(betaNamed(full, product), { html: true });
+      },
+    })
     .on("meta[content]", { element: (tag) => {
       const content = tag.getAttribute("content") ?? "";
-      if (betaNamed(content, product) !== content) tag.setAttribute("content", betaNamed(content, product));
+      const named = betaNamed(content, product);
+      if (named !== content) tag.setAttribute("content", named);
     } })
     .transform(answer);
 }
@@ -296,9 +323,9 @@ export async function serveAdmin(request: Request, assets: (request: Request) =>
 async function adminAnswer(request: Request, assets: (request: Request) => Promise<Response> | Response): Promise<Response> {
   const url = new URL(request.url);
   const file = await assets(request);
-  if (url.pathname.startsWith("/assets/") && /^text\/html/i.test(file.headers.get("content-type") ?? "")) {
-    void file.body?.cancel();
-    return hardened(new Response("Not found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } }), null, false);
+  if (url.pathname.startsWith("/assets/") && isHtml(file.headers)) {
+    void file.body?.cancel().catch(() => {});
+    return hardened(new Response(request.method === "HEAD" ? null : "Not found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } }), null, false);
   }
   const answer = hardened(unkept(file), null, false);
   await built(url, answer);
