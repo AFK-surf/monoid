@@ -35,6 +35,8 @@ struct RigsDevicesStore {
   station_epochs : Map[String, Int64]
   /// The number of the settings signed here last, by rig (and by `<rig>\n<device>` of a device: `Rigs.#numbered`).
   numbered : Map[String, Int64]
+  /// Last accepted rig-level settings `(seq, open, offline)` by `<ws>\n<rig>` so back-to-back toggles preserve the other flag before the next station push.
+  rig_settings_last : Map[String, (Int64, Bool, Bool)]
 }
 
 fn RigsDevicesStore::new() -> RigsDevicesStore {
@@ -47,6 +49,7 @@ fn RigsDevicesStore::new() -> RigsDevicesStore {
     epoch: 0L,
     station_epochs: Map::new(),
     numbered: Map::new(),
+    rig_settings_last: Map::new(),
   }
 }
 
@@ -58,6 +61,7 @@ fn RigsDevicesStore::clear(self : RigsDevicesStore) -> Unit {
   self.reading.clear()
   self.again.clear()
   self.numbered.clear()
+  self.rig_settings_last.clear()
   self.epoch += 1L
 }
 

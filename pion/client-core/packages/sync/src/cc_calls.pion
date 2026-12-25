@@ -191,6 +191,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "rig.add" => return self.call_rig(id, call_name, params)
     "rig.revoke" => return self.call_rig(id, call_name, params)
     "rig.setOpen" => return self.call_rig(id, call_name, params)
+    "rig.setOffline" => return self.call_rig(id, call_name, params)
     "rig.setMode" => return self.call_rig(id, call_name, params)
     "rig.vouch" => return self.call_rig(id, call_name, params)
     "rig.setAutoUpdate" => return self.call_rig(id, call_name, params)

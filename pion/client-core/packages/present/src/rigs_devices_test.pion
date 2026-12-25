@@ -388,6 +388,13 @@ fn rdt_ref_rig_rows(viewer : RigsViewer, view : base_codec::Json, said_all : Arr
       match rd_get(l, "isolation_mode") { Some(base_codec::Json::Str(v)) => row.push(("isolationMode", base_codec::json_str(v))); _ => () }
       row.push(("vaultAllow", base_codec::json_bool(rd_get(l, "vault_allow") is Some(base_codec::Json::Bool(true)))))
     }
+    match latest {
+      Some(r) => match rd_get(r, "offline") {
+        Some(base_codec::Json::Bool(b)) => row.push(("offline", base_codec::json_bool(b)))
+        _ => ()
+      }
+      None => ()
+    }
     if !(host is base_codec::Json::Null) {
       row.push(("host", host))
     }
@@ -787,4 +794,37 @@ test "rigs and devices: byte-for-byte parity at 50x25x4 scale with duplicate ids
   rdt_must(saw_u0 && saw_u23, "unlisted station rig devices retained in DevicesView")
   rdt_must(saw_phone_idx >= 0 && phone0_grants == 10 && phone0_online == "true" && phone0_order_ok, "shared phone merged with online OR and grant key order")
   rdt_must(phone_order.join(",") == "\"phone-0\",\"phone-1\",\"phone-2\",\"phone-3\",\"phone-4\"", "shared phones keep first-seen order: " + phone_order.join(","))
+}
+
+test "rigs_value projects offline LAN mode flag from latest station snapshot" {
+  let viewer = RigsViewer::{
+    sub: Some("u1"),
+    email: "lin@example.com",
+    locked: false,
+    app: true,
+    personal: "member",
+    code_of: fn(_) { "ABC-DEF" },
+  }
+  let view = base_codec::json_obj([
+    ("stations", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("st1")), ("name", base_codec::json_str("Willow"))])])),
+    ("rigs", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("r1")), ("name", base_codec::json_str("Box1")), ("owner", base_codec::json_str("u1")), ("owner_email", base_codec::json_str("lin@example.com")), ("owner_name", base_codec::json_str("Lin"))]),
+      base_codec::json_obj([("id", base_codec::json_str("r2")), ("name", base_codec::json_str("Box2")), ("owner", base_codec::json_str("u1")), ("owner_email", base_codec::json_str("lin@example.com")), ("owner_name", base_codec::json_str("Lin"))]),
+    ])),
+  ])
+  let said = [
+    RigsSaid::{
+      station: "st1",
+      address: "ws1/st1",
+      rigs: [
+        base_codec::json_obj([("id", base_codec::json_str("r1")), ("at", base_codec::json_int(100)), ("reached", base_codec::json_bool(true)), ("open", base_codec::json_bool(false)), ("offline", base_codec::json_bool(true)), ("grants", base_codec::json_arr([])), ("requests", base_codec::json_arr([]))]),
+        base_codec::json_obj([("id", base_codec::json_str("r2")), ("at", base_codec::json_int(100)), ("reached", base_codec::json_bool(true)), ("open", base_codec::json_bool(true)), ("offline", base_codec::json_bool(false)), ("grants", base_codec::json_arr([])), ("requests", base_codec::json_arr([]))]),
+      ],
+    },
+  ]
+  let got = rigs_value(viewer, view, said)
+  let rows = rdt_list(got, "rigs")
+  rdt_must(rows.length() == 2, "two rig rows")
+  rdt_must(rdt_f(rows[0], "offline") == "true" && rdt_f(rows[0], "open") == "false", "r1 offline=true open=false")
+  rdt_must(rdt_f(rows[1], "offline") == "false" && rdt_f(rows[1], "open") == "true", "r2 offline=false open=true")
 }

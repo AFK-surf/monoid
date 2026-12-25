@@ -25,6 +25,8 @@ test "a station that only runs tasks, at each width and with either hand: its mo
     if !(t.find("改为完整 station") is Some(_)) { panic("assertion failed at station_rig_wbtest.mbt:17: " + at) }
     if !(t.find("谁可以使用") is Some(_)) { panic("assertion failed at station_rig_wbtest.mbt:18: " + at) }
     if !(t.find("免批准") is Some(_)) { panic("assertion failed at station_rig_wbtest.mbt:19: " + at) }
+    if !(t.find("离线局域网模式") is Some(_)) { panic("missing offline LAN mode switch: " + at) }
+    if !(t.find("断网时继续允许已批准的授权运行；撤销需等重新连上才生效。") is Some(_)) { panic("missing offline LAN mode note: " + at) }
     scrolled_to(t, w, "修 CI")
     if !(t.find("修 CI") is Some(_)) { panic("assertion failed at station_rig_wbtest.mbt:21: " + at) }
     if !(t.find("zhou@example.com 发起 · Willow · 闲置 1 小时后失效") is Some(_)) { panic("assertion failed at station_rig_wbtest.mbt:22: " + at) }
@@ -46,6 +48,7 @@ test "another's station that only runs tasks: read only, said open, and who make
     if !(t.find("免批准：workspace 的所有对话都可以使用") is Some(_)) { panic("assertion failed at station_rig_wbtest.mbt:38: " + at) }
     if !(t.find("由它的所有者改为完整 station，所有者须是 workspace 的 owner 或 admin。") is Some(_)) { panic("assertion failed at station_rig_wbtest.mbt:39: " + at) }
     if !(t.find("开启后，这个 workspace 的所有对话都能直接使用它，不用逐个批准，也没有时限。") is Option::None) { panic("assertion failed at station_rig_wbtest.mbt:40: " + at) }
+    if !(t.find("离线局域网模式") is Option::None) { panic("other rig must not show offline LAN mode switch: " + at) }
     let faults = t.audit()
     if !(faults.is_empty()) { panic("assertion failed at station_rig_wbtest.mbt:42: " + at + ": " + faults.join(" | ")) }
   }
@@ -415,4 +418,26 @@ test "rig software section: owner sees version, update button, auto-update switc
   if noted.find(sf::t("web-main.versions.overrideHeld")) is None { panic("missing override auto-update note") }
   let noted_faults = noted.audit()
   if !noted_faults.is_empty() { panic("noted rig software audit: " + noted_faults.join(" | ")) }
+}
+
+///|
+test "offline LAN mode switch: owner toggles rig.setOffline cleanly at every width; hidden when unvouched" {
+  let locked = setting_tester(.Station("ws1/aa11"), 390.0, platform=2, mode="settings-station-tasks-locked")
+  if !(locked.find("离线局域网模式") is Option::None) { panic("unvouched rig must not show offline switch") }
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let asked : Array[(String, codec::Json)] = []
+    let t = setting_tester(.Station("ws1/aa11"), w, platform=platform, mode="settings-station-tasks", over=rig_seen_as("member", asked))
+    t.click(.Switch, label="离线局域网模式")
+    t.run_for(ui::move_most_ms)
+    let calls = collections::arr_filter(asked, fn(a) { a.0 == "rig.setOffline" })
+    if !(calls.length() == 1) { panic("expected 1 rig.setOffline call: " + at + " got \{calls.length()}") }
+    let p = Some(calls[0].1)
+    if !(settings::text(p, "workspace") == "ws1" && settings::text(p, "rig") == "aa11" && settings::flag(p, "offline")) {
+      panic("unexpected rig.setOffline params: " + at)
+    }
+    let faults = t.audit()
+    if !faults.is_empty() { panic("offline toggle audit at " + at + ": " + faults.join(" | ")) }
+  }
 }
