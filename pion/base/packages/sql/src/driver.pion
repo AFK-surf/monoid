@@ -21,8 +21,9 @@ pub struct SqlDriver {
   pub run : (Int, String, Array[SqlParam], Option[Budget]) -> Result[Int, shell::ShellError]
   /// `sql.all`, under a budget of its own where one is given.
   pub all : (Int, String, Array[SqlParam], Option[Budget]) -> Result[Array[Array[base_codec::Json]], shell::ShellError]
-  /// `sql.all` with each row read where it stands, as it steps (`on_row` false: no more).
-  pub query_each : (Int, String, Array[SqlParam], (SqlRow) -> Bool) -> Result[Unit, shell::ShellError]
+  /// `sql.all` with each row read where it stands, as it steps (`on_row` false: no more), under a budget of its own
+  /// where one is given: one out of it may have handed some of its rows.
+  pub query_each : (Int, String, Array[SqlParam], (SqlRow) -> Bool, Option[Budget]) -> Result[Unit, shell::ShellError]
   pub in_transaction : (Int) -> Result[Bool, shell::ShellError]
   /// `sql.begin` and `sql.end` (`commit`): `{steps}`, or `{preempted}`.
   pub begin : (Int, Budget) -> Result[Unit, shell::ShellError]

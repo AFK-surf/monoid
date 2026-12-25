@@ -1,0 +1,153 @@
+import "base_codec"
+import "shell"
+import "shell_native"
+import "sql"
+
+// Reads that give way (`Sql::giving_way`) on the driver itself: which are given up, to which word, and what one given
+// up leaves.
+
+extern "C" fn gw_word(i : Int) -> Ptr = "sql_native_test_waiting_word"
+extern "C" fn gw_waits(i : Int, n : Int64) -> Unit = "sql_native_test_set_waiting"
+
+let GW_HEAVY : String = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 100000) SELECT count(*) FROM c"
+
+fn gw_open(r : Rig) -> sql::Sql {
+  gw_waits(0, 0L)
+  gw_waits(1, 0L)
+  shell_native::register_waiting_hook(Some(tell_waiting))
+  tell_waiting(gw_word(0))
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (n INTEGER)"))
+  let _ = ok(db.run("INSERT INTO t WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 20000) SELECT x FROM c"))
+  db
+}
+
+fn gw_done(r : Rig, db : sql::Sql) -> Unit {
+  gw_waits(0, 0L)
+  gw_waits(1, 0L)
+  db.close()
+  tell_waiting(ptr_null())
+  r.done()
+}
+
+/// `HEAVY` read once: "whole", "gave" or what failed.
+fn gw_read(db : sql::Sql) -> String {
+  match db.all(GW_HEAVY) {
+    sql::SqlResult::Ok(rows) => if sql::col_int(rows[0], 0) == 100000 { "whole" } else { "part" }
+    sql::SqlResult::Err(e) => if e.message.starts_with(shell::ASK_PREEMPTED) { "gave" } else { e.message }
+  }
+}
+
+fn gw_each(db : sql::Sql, on_row : (Int) -> Unit) -> (Int, Bool) {
+  let mut n = 0
+  let whole = db.query_each("SELECT n FROM t ORDER BY n", [], fn(row : sql::SqlRow) -> Bool {
+    n += 1
+    on_row(row.col_int(0))
+    true
+  }) is sql::SqlResult::Ok(_)
+  (n, whole)
+}
+
+test "a read given up for what waits leaves its statement kept and reset, the connection in no transaction and no failure said" {
+  let r = rig()
+  let db = gw_open(r)
+  let failures : Array[String] = []
+  db.on_failure = Some(fn(m : String) -> Unit { failures.push(m) })
+  must(gw_read(db) == "whole" && gw_each(db, fn(_n : Int) -> Unit {}) == (20000, true), "read before")
+  let kept = kept_count(db.id)
+  let gen = db.table_generation("t")
+  // what waits stops no read that was not told to give way
+  gw_waits(0, 1L)
+  must(gw_read(db) == "whole", "a read outside giving_way was given up")
+  for round in 0..<3 {
+    gw_waits(0, 1L)
+    let (said, gave) = db.giving_way(fn() -> String { gw_read(db) })
+    must(said == "gave" && gave, "round " + round.to_string() + ": " + said)
+    // one the wait comes part way through: some rows handed, never the end
+    gw_waits(0, 0L)
+    let (got1, gave_part) = db.giving_way(fn() -> (Int, Bool) {
+      gw_each(db, fn(n : Int) -> Unit { if n == 50 { gw_waits(0, 1L) } })
+    })
+    let (rows, whole) = got1
+    must(gave_part && !whole && rows >= 50 && rows < 20000, "part way: " + rows.to_string())
+    must(!ok(db.in_transaction()) && kept_count(db.id) == kept, "the connection as it was")
+    gw_waits(0, 0L)
+    let (got2, none) = db.giving_way(fn() -> (String, (Int, Bool)) { (gw_read(db), gw_each(db, fn(_n : Int) -> Unit {})) })
+    let (again, all) = got2
+    must(again == "whole" && all == (20000, true) && !none, "the same statements whole again")
+  }
+  must(failures.length() == 0, "said as a failure: " + failures.join(","))
+  must(db.table_generation("t") == gen, "a read given up moved the table's generation")
+  must(ok(db.run("INSERT INTO t VALUES (0)")) == 1 && gw_each(db, fn(_n : Int) -> Unit {}).0 == 20001, "a write after it")
+  // an outer one hears what an inner one gave up
+  gw_waits(0, 1L)
+  let (got3, outer) = db.giving_way(fn() -> (String, Bool) { db.giving_way(fn() -> String { gw_read(db) }) })
+  let (_, inner) = got3
+  must(inner && outer, "nested")
+  must(gw_read(db) == "whole", "giving way outlived its call")
+  gw_done(r, db)
+}
+
+test "no read gives way inside a transaction, a pending commit's or a savepoint's, and no write ever does" {
+  let r = rig()
+  let db = gw_open(r)
+  gw_waits(0, 1L)
+  let whole = fn(what : String) -> Unit {
+    let (got4, gave) = db.giving_way(fn() -> (String, (Int, Bool)) { (gw_read(db), gw_each(db, fn(_n : Int) -> Unit {})) })
+    let (read, each) = got4
+    must(read == "whole" && each.1 && !gave, what + ": " + read)
+  }
+  // a write: run whole, and its row kept
+  let (wrote, gave) = db.giving_way(fn() -> Int {
+    ok(db.run("INSERT INTO t WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 100000) SELECT x FROM c"))
+  })
+  must(wrote == 100000 && !gave, "a write gave way")
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  let _ = ok(db.run("INSERT INTO t VALUES (-1)"))
+  whole("a transaction")
+  must(ok(db.in_transaction()), "the transaction was left")
+  let _ = ok(db.exec("COMMIT"))
+  let _ = ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = ok(b.run("INSERT INTO t VALUES (-2)"))
+    whole("a burst")
+    sql::SqlResult::Ok(())
+  }))
+  let _ = ok(db.run_soon("INSERT INTO t VALUES (-3)", [], fn(_f : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }))
+  must(ok(db.in_transaction()), "a commit pending")
+  whole("a pending commit")
+  must(ok(db.in_transaction()), "the pending commit was lost")
+  let _ = ok(db.flush_soon())
+  must(!ok(db.in_transaction()), "settled")
+  must(sql::col_int(ok(db.all("SELECT count(*) FROM t WHERE n < 0"))[0], 0) == 3, "every write kept")
+  let (said, after) = db.giving_way(fn() -> String { gw_read(db) })
+  must(said == "gave" && after, "gives way again once settled")
+  // what no budget may run (in a transaction this handle was not told of) is run without one
+  let raw = match db_of(db.id) { Some(d) => d; None => panic("sql_native: no connection") }
+  must(raw.exec("BEGIN") is Ok(_), "a transaction not told")
+  match db.all_within(sql::budget(give_way=true), "PRAGMA user_version") {
+    sql::Within::Refused(_) => ()
+    _ => panic("sql_native: a pragma is run under a budget there now: this case proves nothing")
+  }
+  let (rows, refused) = db.giving_way(fn() -> Int { ok(db.all("PRAGMA user_version")).length() })
+  must(rows == 1 && !refused, "a statement refused under a budget")
+  must(raw.exec("COMMIT") is Ok(_), "the transaction not told was ended")
+  gw_done(r, db)
+}
+
+test "statements give way to the word named while it is, and to the host's own again after" {
+  let r = rig()
+  let db = gw_open(r)
+  shell_native::set_waiting(gw_word(0))
+  let read = fn() -> Bool { db.giving_way(fn() -> String { gw_read(db) }).1 }
+  gw_waits(0, 1L)
+  must(read(), "the host's word")
+  must(!shell_native::with_waiting(gw_word(1), read), "a message that opens nothing stopped it")
+  gw_waits(1, 1L)
+  gw_waits(0, 0L)
+  must(shell_native::with_waiting(gw_word(1), read), "the word named")
+  must(!read(), "the word named outlived its call")
+  gw_waits(0, 1L)
+  must(read(), "the host's word after")
+  shell_native::set_waiting(ptr_null())
+  gw_done(r, db)
+}

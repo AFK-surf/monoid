@@ -81,18 +81,21 @@ async function instantiatePionCore(
   // One stable address for the lifetime of this instance, like core_pion.c's g_queued.
   // A send may arrive before start requests the word, or while the Wasm stack is suspended.
   // Only publish to an existing allocation here. Never enter the allocator on enqueue.
-  let word = 0n, waiting = 0n, takenMs = 0n;
+  let word = 0n, waiting = 0n, openWaiting = 0n, takenMs = 0n;
   function publish() {
     if (word) slot(word).setBigInt64(0, waiting, true);
   }
-  function enqueueSend(sentAt?: number) {
+  // `opens`: the message opens a chat, counted apart too, like core_pion.c's g_open_waiting.
+  function enqueueSend(sentAt?: number, opens = false) {
     // After sleep, the page and a new worker can have different clock origins. Use wall time only between them.
     const preDispatch = typeof sentAt === "number" && Number.isFinite(sentAt) ? Math.max(0, Date.now() - sentAt) : 0;
     const at = performance.now();
     waiting++;
+    if (opens) openWaiting++;
     publish();
     return async (send: () => Promise<void>) => {
       waiting--;
+      if (opens) openWaiting--;
       publish();
       const wait = Math.floor(preDispatch + (performance.now() - at));
       takenMs = BigInt(wait > 0 ? wait : 0);
@@ -107,6 +110,9 @@ async function instantiatePionCore(
       }
       return word;
     },
+    mb_core_open_waiting: () => openWaiting,
+    // No statement gives way to it here: SQLite runs in this thread, so none can come while one runs.
+    mb_core_open_waiting_word: () => 0n,
     mb_core_taken_wait_ms: () => takenMs,
     pion_core_wall_now_ms: () => BigInt(Date.now()),
     pion_core_mono_us: () => BigInt(Math.floor(performance.now() * 1000)),
@@ -427,10 +433,11 @@ export async function loadAsyncPionCore(...args: [...Inputs, onTrap?: (error: un
     },
     send(json: string, bytes?: Uint8Array, sentAt?: number) {
       const payload = bytes?.slice();
-      const take = enqueueSend(sentAt);
+      const order = classifySend(json, bytes !== undefined);
+      const take = enqueueSend(sentAt, order.prio === CHAT_SUB);
       const task = pending(() => take(() => enter(() => borrowText(mem, json, (j, jl) =>
         borrow(mem, payload, (b, bl) => send(j, jl, b, bl))))));
-      insertSend(tasks, { kind: "send", ...classifySend(json, bytes !== undefined), bypassCount: 0, run: task.run });
+      insertSend(tasks, { kind: "send", ...order, bypassCount: 0, run: task.run });
       void pump();
       return task.promise;
     },
