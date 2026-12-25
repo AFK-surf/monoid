@@ -34,6 +34,75 @@ export interface FeedbackInput {
 
 const text = (value: unknown, max: number): string => (typeof value === "string" ? value.trim().slice(0, max) : "");
 
+const ROUTING_CONTEXT_KEYS = new Set(["workspace", "link", "session", "thread", "desktopPlatform"]);
+const PRIORITY_CONTEXT_KEYS = ["workspace", "link", "session", "thread", "desktopPlatform", "version", "runtime"] as const;
+
+function safeSlice(s: string, end: number): string {
+  if (end <= 0) return "";
+  if (end >= s.length) return s;
+  const last = s.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end--;
+  return s.slice(0, end);
+}
+
+/**
+ * Serializes a feedback `context` object to valid JSON within `limit` characters.
+ * Preserves chat routing fields (`workspace`, `link`, `session`, `thread`, `desktopPlatform`) first so oversized
+ * diagnostic entries never break replies, workspace visibility, or fix notifications.
+ */
+export function fitContext(raw: Record<string, unknown>, limit = FEEDBACK_LIMITS.context): string {
+  const full = JSON.stringify(raw);
+  if (full.length <= limit) return full;
+  const kept: Record<string, unknown> = Object.create(null);
+  let used = 2; // "{}"
+  let count = 0;
+  const seen = new Set<string>();
+  const orderedKeys: string[] = [];
+  for (const key of PRIORITY_CONTEXT_KEYS) {
+    if (Object.hasOwn(raw, key)) {
+      orderedKeys.push(key);
+      seen.add(key);
+    }
+  }
+  for (const key of Object.keys(raw)) {
+    if (!seen.has(key)) orderedKeys.push(key);
+  }
+  for (const key of orderedKeys) {
+    const val = raw[key];
+    if (val === undefined) continue;
+    const serializedVal = JSON.stringify(val);
+    if (serializedVal === undefined) continue;
+    const overhead = (count > 0 ? 1 : 0) + JSON.stringify(key).length + 1;
+    if (used + overhead + serializedVal.length <= limit) {
+      kept[key] = val;
+      used += overhead + serializedVal.length;
+      count++;
+      continue;
+    }
+    if (typeof val === "string" && !ROUTING_CONTEXT_KEYS.has(key)) {
+      const budget = limit - used - overhead;
+      if (budget < 3) continue;
+      let lo = 0;
+      let hi = Math.min(val.length, budget - 2);
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (JSON.stringify(safeSlice(val, mid)).length <= budget) lo = mid;
+        else hi = mid - 1;
+      }
+      const prefix = safeSlice(val, lo);
+      if (prefix.length > 0) {
+        const prefixJsonLen = JSON.stringify(prefix).length;
+        if (prefixJsonLen <= budget) {
+          kept[key] = prefix;
+          used += overhead + prefixJsonLen;
+          count++;
+        }
+      }
+    }
+  }
+  return JSON.stringify(kept);
+}
+
 /** POST /v1/feedback: { key, title, body, area?, reporter?, context?, logs?, workspace? } → { id, number, duplicate }. */
 export async function receiveFeedback(request: Request, env: Env, account: string | null): Promise<Response> {
   if (request.headers.get("content-type")?.split(";")[0] !== "application/json") return reply({ error: "invalid_request" }, 400);
@@ -58,7 +127,9 @@ export async function receiveFeedback(request: Request, env: Env, account: strin
   if (!/^[A-Za-z0-9_.:-]{1,64}$/.test(key) || !title || !body) return reply({ error: "invalid_request" }, 400);
   if (value.workspace !== undefined && value.workspace !== null && !(typeof value.workspace === "string" && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(value.workspace))) return reply({ error: "invalid_request" }, 400);
   const area = FEEDBACK_AREAS.includes(value.area as FeedbackArea) ? (value.area as FeedbackArea) : "unknown";
-  const context = value.context && typeof value.context === "object" && !Array.isArray(value.context) ? JSON.stringify(value.context).slice(0, FEEDBACK_LIMITS.context) : null;
+  const context = value.context && typeof value.context === "object" && !Array.isArray(value.context)
+    ? fitContext(value.context as Record<string, unknown>, FEEDBACK_LIMITS.context)
+    : null;
   const logs = text(value.logs, FEEDBACK_LIMITS.logs) || null;
   const beta = new URL(request.url).origin === betaOrigin(env) || header(request, "channel") === "beta";
   const input: FeedbackInput = {
