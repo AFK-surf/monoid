@@ -85,6 +85,9 @@ struct CodexWaits {
   strays : Map[String,String]
   // The turn each of those was (session, turn), told as it is known to be over (`Request::TurnGone`).
   stray_turns : Map[String,(String,String)]
+  // Its app-server's runner, let go of and not seen to end (0: none): theirs may be at work until it has
+  // (codex_runner.pion `codex_strays_wait`).
+  mut unended : Int
   // Threads still loaded there with no turn or session on them, let go of as it is replaced (codex_accounts.pion).
   left : Map[String,Bool]
   // Turns to interrupt that no session waits on any more: thread, turn id.
@@ -94,7 +97,7 @@ struct CodexWaits {
 }
 
 fn CodexWaits::new() -> CodexWaits {
-  CodexWaits::{ clock: CodexClock::{ last: -1L, at: 0L, woke: -1L }, strays: Map::new(), stray_turns: Map::new(), left: Map::new(), interrupts: [], probe_at: -1L }
+  CodexWaits::{ clock: CodexClock::{ last: -1L, at: 0L, woke: -1L }, strays: Map::new(), stray_turns: Map::new(), unended: 0, left: Map::new(), interrupts: [], probe_at: -1L }
 }
 
 // One turn's waits, in its loop's time (`CodexClock`).

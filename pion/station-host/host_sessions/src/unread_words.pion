@@ -22,17 +22,22 @@ fn with_unread_words(words : String, unread : Bool) -> String {
   if unread { words + " " + READ_CHAT_FIRST } else { words }
 }
 
-// What a turn cut off by a restart goes on with. Whether its own prompt went is not known any more: where the turn before
-// it left words unread, it is told so again.
-fn cut_off_words(db : sql_db::Db, key : String) -> String {
-  let unread = match db.first(
-    "SELECT detail FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL AND kind!='title' AND COALESCE(detail,'')!='other: cut off by restart' ORDER BY started_at DESC, rowid DESC LIMIT 1",
+// Whether the last turn that says so left its words unread: not one cut off by a restart, nor what stands for one that
+// waited at its account's cap (session_cap, the hourly one) and never began.
+fn left_unread(db : sql_db::Db, key : String) -> Bool {
+  match db.first(
+    "SELECT detail FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL AND kind!='title' AND COALESCE(detail,'') NOT IN ('other: cut off by restart','other: session_cap','" + RATE_CAP_DETAIL + "','" + RATE_CAP_UNAVAILABLE_DETAIL + "') ORDER BY started_at DESC, rowid DESC LIMIT 1",
     [base_codec::json_str(key)],
   ) {
     Ok(Some(r)) => text_column(r, "detail").ends_with(WORDS_UNREAD)
     _ => false
   }
-  with_unread_words(station_drivers::RESUME_AFTER_RESTART, unread)
+}
+
+// What a turn cut off by a restart goes on with. Whether its own prompt went is not known any more: where the turn before
+// it left words unread, it is told so again.
+fn cut_off_words(db : sql_db::Db, key : String) -> String {
+  with_unread_words(station_drivers::RESUME_AFTER_RESTART, left_unread(db, key))
 }
 
 // Its agent went with `turn`'s words unanswered: given, as `Written` says, but perhaps to nobody.

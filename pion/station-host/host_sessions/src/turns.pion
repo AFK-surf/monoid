@@ -982,7 +982,7 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
     let _ = owner.failover.cap_queue.remove(key)
   }
   let words = if cap_paused { station_drivers::GO_ON_AFTER_FAILED } else { retry_prompt_words(outcome, declared, detail) }
-  let words = if words == station_drivers::RESUME_AFTER_RESTART { cut_off_words(db, key) } else { with_unread_words(words, detail.unwrap_or("").ends_with(WORDS_UNREAD)) }
+  let words = with_unread_words(words, left_unread(db, key))
   let settle_action = match hub_action_key {
     Some((hk, seq_idx, _)) => Some((hk, seq_idx))
     None => None

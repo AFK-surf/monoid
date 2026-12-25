@@ -233,3 +233,49 @@ test "unread words: a limit met or a sign-in lost with its words unanswered, wha
     }
   }
 }
+
+// `s1`'s place taken at its account's cap ("session"), or its hourly one: what a turn that never began leaves in the store.
+fn uw_capped(db : sql_db::Db, owner : TurnOwner, cap : String, at : Int64) -> String {
+  let cfg = base_codec::json_null()
+  if cap == "session" {
+    let info = CapPausedInfo::{ queued_auto: None, profile_id: BPR_PROFILE, profile_name: BPR_PROFILE, active: 1, cap: 1, protection: false, newest: "", turn: "cap:s1:" + at.to_string(), offered: false, choice: None, switch_wanted: None }
+    debug_assert(owner.failover.cap_queue.enqueue_and_notice(db, cap_words_from_cfg(cfg), "s1", 1L, at, info) is Ok(true), "queued at its cap")
+  } else {
+    rate_cap_pause_and_notice(db, owner, cfg, "s1", 1L, BPR_PROFILE, BPR_PROFILE, cap, 5, 5, "", at)
+  }
+  let last = ma_row(db, "SELECT detail,about_thread,about_n FROM turns WHERE session_key='s1' ORDER BY started_at DESC, rowid DESC LIMIT 1")
+  debug_assert(text_column(last, "detail").contains("_cap"), "the last turn is the cap's: " + text_column(last, "detail"))
+  "{\"thread\":" + int_column(last, "about_thread").to_string() + ",\"seq\":" + int_column(last, "about_n").to_string() + "}"
+}
+
+test "unread words: a turn taken up again that waited at its account's cap is told so all the same" (w : World) {
+  for cap in ["session", "paused", "unavailable"] {
+    for out in [true, false] {
+      bpr_run(w, "unread-capped-" + cap + "-" + out.to_string(), ["s1"], fn(s, engine, db, owner, told) {
+        r2_seed_turn(db, "s1", "t2", BPR_PROFILE, "input", 2000L)
+        owner.active.set("s1", Running::{ ..r2_make_run(BPR_PROFILE, "t2", [BPR_PROFILE]), prompt: user_line("the one task") })
+        uw_written(db, owner, "s1", "t2", out, 2100L)
+        let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, "s1", "t2", Some("You've hit your usage limit."), owner.data, 2200L, 2200L, fail_kind=TurnFailKind::RateLimit)
+        let about = uw_capped(db, owner, cap, 2300L)
+        match retry_failed(w, s, engine, db, owner, "s1", about) { Ok(_) => (); Err((c, e)) => panic(cap + " refused: " + c.to_string() + " " + e) }
+        bpr_answered(w, s, engine, db, owner, Ok(""))
+        let launched = bpr_launched(told)
+        debug_assert(launched.length() == 1 && launched[0].contains(READ_CHAT_FIRST) == out, cap + ": taken up again: " + launched.join("|"))
+      })
+    }
+  }
+}
+
+test "unread words: a turn cut off that waits at its account's cap is told so after the next restart" (w : World) {
+  for out in [true, false] {
+    uw_going_on(w, "unread-capped-restart", out, fn(_, _, db, owner, _, next) {
+      let _ = owner.active.remove("s1")
+      debug_assert(end_cut_off_in_db(db, "s1", next, 2600L, bind_notice=false) is Ok(true), "cut off")
+      let _ = uw_capped(db, owner, "session", 2700L)
+      let _ = owner.failover.cap_queue.remove("s1")
+      restore_cap_waits(db, owner, Map::new(), 200L)
+      let words = match owner.failover.cap_queue.get("s1") { Some(info) => match info.queued_auto { Some(ResumeWake(_, said, _, _, _)) => said; _ => panic("nothing goes on") }; None => panic("not queued again") }
+      debug_assert(words.contains(READ_CHAT_FIRST) == out, "goes on with: " + words)
+    })
+  }
+}
