@@ -19,6 +19,14 @@ const MAX_READS = 40;
 
 export { VERSIONED, isImmutableRelease } from "./release-names.ts";
 
+/** Weak-normalized entity-tag value (`"..."`), stripping Cloudflare's `W/` prefix when an edge PoP compresses a cached copy. */
+function etagValue(tag: string | null): string | null {
+  if (tag === null) return null;
+  const trimmed = tag.trim();
+  const value = trimmed.startsWith("W/") ? trimmed.slice(2) : trimmed;
+  return /^"[^"]+"$/.test(value) ? value : null;
+}
+
 /**
  * Serves an immutable release through Cloudflare's edge cache (`caches.default`) when available, so repeated downloads
  * (CI fetching `natives/*`, updaters fetching builds) hit the edge cache instead of re-reading R2 or `RELEASES_UPSTREAM`.
@@ -45,8 +53,8 @@ export async function cachedRelease(
   const fresh = /\bno-cache\b/i.test(request.headers.get("cache-control") ?? "") || /\bno-cache\b/i.test(request.headers.get("pragma") ?? "");
   let hit = fresh ? undefined : await cache.match(cacheKey).catch(() => undefined);
   // (a copy with no ETag, from before copies were kept only with one, is never the object: dropped unasked)
-  const hitEtag = hit?.headers.get("etag") ?? null;
-  const now = hit && hitEtag !== null ? await current().then((etag) => ({ etag }), (error: unknown) => ({ error })) : undefined;
+  const hitEtag = etagValue(hit?.headers.get("etag") ?? null);
+  const now = hit && hitEtag !== null ? await current().then((etag) => ({ etag: etagValue(etag) }), (error: unknown) => ({ error })) : undefined;
   if (now && "error" in now) console.error(`release ${file}: its ETag not read, the edge's copy served:`, now.error);
   else if (hit && (hitEtag === null || now?.etag !== hitEtag)) {
     // (not waited for: a tee's branch is cancelled only with its other one)
@@ -62,7 +70,7 @@ export async function cachedRelease(
   }
   const response = await load();
   // (kept only with an ETag: a copy without one cannot be held to the origin's, and would cost a look each time for nothing)
-  if (response.status === 200 && request.method === "GET" && ctx && response.headers.has("etag")) {
+  if (response.status === 200 && request.method === "GET" && ctx && etagValue(response.headers.get("etag")) !== null) {
     ctx.waitUntil(cache.put(cacheKey, response.clone()).catch(() => undefined));
   }
   return response;
@@ -78,7 +86,7 @@ export async function releaseEtag(bucket: ReleaseBucket | undefined, upstream: s
   if (!upstream) return null;
   const answer = await fetch(`${upstream.replace(/\/+$/, "")}/${file}`, { method: "HEAD", cache: "no-store" });
   await answer.body?.cancel().catch(() => {});
-  if (answer.status >= 500) throw new Error(`upstream answered ${answer.status}`);
+  if (answer.status >= 500 || answer.status === 408 || answer.status === 429) throw new Error(`upstream answered ${answer.status}`);
   return answer.status === 200 ? answer.headers.get("etag") : null;
 }
 
@@ -355,7 +363,7 @@ function feedFile(feed: string, text: string): string | null {
     // Prefer the macOS drag-to-Applications DMG for first-time website downloads when offered;
     // in-app self-updaters read `file` (.zip) directly from the feed JSON.
     if (feed.startsWith("mac/") && typeof parsed.dmg === "string" && parsed.dmg.length > 0) return parsed.dmg;
-    return typeof parsed.file === "string" ? parsed.file : null;
+    return typeof parsed.file === "string" && parsed.file.length > 0 ? parsed.file : null;
   } catch {
     return null;
   }
