@@ -665,6 +665,57 @@ fn SealStagedPass::stage_archive(
   })
 }
 
+fn SealStagedPass::prefetch_key(self : SealStagedPass, arch : CloudArchive, key : String) -> Result[Unit, String] {
+  let mut refreshes = 0
+  while true {
+    match self.read_cat_get(key) {
+      Ok(_) => return Ok(())
+      Err(e) if e == SEAL_RETRY_SENTINEL && refreshes < SEAL_MAX_SNAPSHOT_REFRESHES => {
+        refreshes += 1
+        seal_refresh_snapshot(self, arch)?
+      }
+      Err(e) => return Err(e)
+    }
+  }
+  Err(SEAL_RETRY_SENTINEL)
+}
+
+fn SealStagedPass::prefetch_commit_leaves(self : SealStagedPass, arch : CloudArchive) -> Result[Unit, String] {
+  for r in self.reused {
+    self.prefetch_key(arch, r.id)?
+    if r.id.starts_with("c:") && r.value.starts_with("b:s:") && r.value.length() == 68 {
+      self.prefetch_key(arch, r.value)?
+    }
+  }
+  for c in self.cas_order {
+    self.prefetch_key(arch, "z:" + c.path)?
+    self.prefetch_key(arch, "c:" + c.stored)?
+    self.prefetch_key(arch, "p:" + c.path)?
+  }
+  for b in self.bundles {
+    self.prefetch_key(arch, "z:" + b.path)?
+    self.prefetch_key(arch, "p:" + b.path)?
+    for e in b.entries {
+      if e.stored {
+        self.prefetch_key(arch, "c:" + e.hash)?
+        self.prefetch_key(arch, "b:s:" + e.hash)?
+      } else {
+        self.prefetch_key(arch, "b:r:" + e.hash)?
+      }
+    }
+  }
+  for ch in self.chats {
+    self.prefetch_key(arch, "z:" + ch.path)?
+    self.prefetch_key(arch, "p:" + ch.path)?
+    self.prefetch_key(arch, ch.q_id)?
+  }
+  for item in self.staged_archives {
+    self.prefetch_key(arch, item.receipt.manifest_key)?
+    self.prefetch_key(arch, "m:" + item.receipt.archive_id)?
+  }
+  Ok(())
+}
+
 fn seal_run_stage(
   arch : CloudArchive,
   plan : SealPlan,
@@ -702,5 +753,10 @@ fn seal_run_stage(
   stager.took = took
   if stager.staged_archives.length() == 0 { return Ok(stager) }
   stager.pack_bundles(arch, carry)?
+  match stager.prefetch_commit_leaves(arch) {
+    Ok(_) => ()
+    Err(e) if e == "Archive cancelled" || arch.is_stopping() => return Err(e)
+    Err(_) => ()
+  }
   Ok(stager)
 }

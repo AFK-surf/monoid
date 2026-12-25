@@ -67,10 +67,13 @@ fn seal_refresh_snapshot(stager : SealStagedPass, arch : CloudArchive) -> Result
   let waited = fn() { match until { Some(at) => clock_monotonic_us() >= at; None => false } }
   let res = with_catalog_write_lock(stager.t, stager.ws, stager.origin, fn() { arch.is_stopping() || waited() }, fn() {
     let fresh = arch.catalog(stager.db, stager.t, stager.ws, stager.origin)?
+    fresh.loaded_limit = 64
     Ok((fresh, catalog_mod_seq(stager.t, stager.ws, stager.origin)))
-  }, try_only=try_only, on_wait=arch.cfg.yield_asks, op="seal_batch_taking")
+  }, try_only=try_only, on_wait=arch.cfg.yield_asks, op="seal_batch_refresh")
   match res {
     Ok((fresh, seq)) => {
+      fresh.seed_unchanged_leaves(stager.cat_snapshot)
+      stager.cat_snapshot.release_caches()
       stager.cat_snapshot = fresh
       stager.snapshot_mod_seq = seq
       stager.last_cat[0] = Some(fresh)
@@ -284,7 +287,16 @@ fn seal_commit_pass(
   if arch.is_stopping() { return Err("Archive cancelled") }
   let contended = catalog_mod_seq(t, ws, arch.cfg.origin) != plan.mod_seq
   let swept = catalog_sweep_seq(t, ws, arch.cfg.origin) != plan.sweep_seq
-  let cat = if contended { arch.catalog(db, t, ws, arch.cfg.origin)? } else { plan.cat }
+  let cat = if contended {
+    let fresh = arch.catalog(db, t, ws, arch.cfg.origin)?
+    fresh.loaded_limit = 64
+    fresh
+  } else { plan.cat }
+  cat.seed_unchanged_leaves(stager.cat_snapshot)
+  if contended {
+    stager.cat_snapshot.release_caches()
+    plan.cat.release_caches()
+  }
   if contended && !seal_verify_reused(cat, stager.reused)? {
     return Ok(SealCommitOutcome::SealRetry)
   }
@@ -448,12 +460,13 @@ fn CloudArchive::seal_batch_taking(
     let waited_1a = fn() { match until_1a { Some(at) => clock_monotonic_us() >= at; None => false } }
     let plan_res = with_catalog_write_lock(t, ws, self.cfg.origin, fn() { self.is_stopping() || waited_1a() }, fn() {
       let cat = self.catalog(db, t, ws, self.cfg.origin)?
+      cat.loaded_limit = 64
       Ok(SealPlan::{
         cat: cat,
         mod_seq: catalog_mod_seq(t, ws, self.cfg.origin),
         sweep_seq: catalog_sweep_seq(t, ws, self.cfg.origin),
       })
-    }, try_only=try_only, on_wait=self.cfg.yield_asks, op="seal_batch_taking")
+    }, try_only=try_only, on_wait=self.cfg.yield_asks, op="seal_batch_plan")
     let plan = match plan_res {
       Ok(p) => p
       Err(e) => {
@@ -481,7 +494,7 @@ fn CloudArchive::seal_batch_taking(
     let waited_2 = fn() { match until_2 { Some(at) => clock_monotonic_us() >= at; None => false } }
     let commit_res = with_catalog_write_lock(t, ws, self.cfg.origin, fn() { self.is_stopping() || waited_2() }, fn() {
       seal_commit_pass(self, db, t, ws, plan, stager, carry)
-    }, try_only=try_only, on_wait=self.cfg.yield_asks, op="seal_batch_taking")
+    }, try_only=try_only, on_wait=self.cfg.yield_asks, op="seal_batch_commit")
     match commit_res {
       Ok(SealCommitOutcome::SealCommitted(receipts, took, unused)) => {
         out = Ok((receipts, took, unused))
