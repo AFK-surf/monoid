@@ -26,16 +26,31 @@ struct SteerQueue {
   // The runner whose connection broke under the turn, or that was not seen to end with it ("" none): it may read what it
   // was written still (written_held.pion `written_steers_ended`).
   mut lost : String
+  // Handed-over unread guard from a legacy snapshot without per-batch `vibeWrittenInputs`.
+  // Preserved across `refresh_unread()` until `handle_turn_read` or a later read receipt drains it.
+  mut legacy_unread : Bool
+  mut legacy_unread_marks : Array[InputMark]
 }
 
 fn steer_queue(runtime : String = "") -> SteerQueue {
   let enabled = runtime == "claude" || runtime == "codex" || runtime == "mar" || runtime == "vibe"
   let numbered = enabled || runtime == "devin" || runtime == "grok" || is_bridge_wire_runtime(runtime)
-  SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", seq: 0, said: false, read: 0, declared_read: 0, echoes: Map::new(), text: "", written: [], calls: [], lost: "" }
+  SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", seq: 0, said: false, read: 0, declared_read: 0, echoes: Map::new(), text: "", written: [], calls: [], lost: "", legacy_unread: false, legacy_unread_marks: [] }
+}
+
+fn Running::clear_legacy_unread(self : Running) -> Unit {
+  self.queue.legacy_unread = false
+  self.queue.legacy_unread_marks = []
 }
 
 fn Running::refresh_unread(self : Running) -> Unit {
   self.clear_unread()
+  if self.queue.legacy_unread {
+    self.unread = true
+    if self.queue.legacy_unread_marks.length() > 0 {
+      self.mark_unread_deliveries(self.queue.legacy_unread_marks)
+    }
+  }
   for b in self.queue.written { self.mark_unread_deliveries(b.pending.deliveries) }
   if self.queue.seq > self.queue.read {
     match self.pending { Some(p) => self.mark_unread_deliveries(p.deliveries); None => () }
@@ -187,6 +202,7 @@ fn batch_receipt(db : sql_db::Db, owner : TurnOwner, key : String, turn : String
   commit_written_prefix(db, owner, key, r, q.read, at)?
   if q.read > q.declared_read {
     q.declared_read = q.read
+    if q.read > 0 { r.clear_legacy_unread() }
     r.refresh_unread()
     undeclare_read(db, owner, key, turn)
   }
