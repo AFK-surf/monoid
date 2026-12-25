@@ -1,6 +1,8 @@
-# Keeps main's Cargo target of the Windows screen helper's tests warm: pipeline.yml's launcher-windows restores it in the
-# merge queue, where a cold test build does not fit the job. No part a release ships is built here: every one made of
-# Rust is prebuild.yml's alone.
+# Keeps main's Cargo targets warm for:
+# - pipeline.yml's launcher-windows tests (where a cold test build does not fit the 5-minute job), and
+# - prebuild.yml's four macos-26 shell-apple* builds (shared ~/.cargo registry + per-slot dependency .rlib/.rmeta,
+#   cleaning stillfail-shell itself before saving so no release artifact is built or published here).
+# No part a release ships is built or published here: every Rust release artifact is prebuild.yml's alone.
 name: native-cargo-cache
 
 on:
@@ -10,6 +12,21 @@ on:
     paths:
       - 'station/native/screen/Cargo.toml'
       - 'station/native/screen/Cargo.lock'
+      - 'client/Cargo.toml'
+      - 'client/Cargo.lock'
+      - 'client/shell/Cargo.toml'
+      - 'libs/mesh-transport/Cargo.toml'
+      - 'libs/mesh-transport/src/**'
+      - 'vendor/libadb/**'
+      - 'vendor/iroh/**'
+      - 'vendor/iroh-mdns-address-lookup/**'
+      - 'vendor/iroh-mainline-address-lookup/**'
+      - 'vendor/n0-mainline/**'
+      - 'vendor/netwatch/**'
+      - 'vendor/noq-udp/**'
+      - 'vendor/swarm-discovery/**'
+      - 'scripts/native.ts'
+      - '.github/cargo_mtime.py'
       - '.github/workflows/native-cargo-cache.yml'
   schedule:
     # Daily on main so last_accessed_at stays fresh against GitHub's LRU/7-day eviction
@@ -24,8 +41,53 @@ permissions:
   contents: read
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      launcher_windows: ${{ steps.plan.outputs.launcher_windows }}
+      shell_apple: ${{ steps.plan.outputs.shell_apple }}
+    steps:
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ "$EVENT_NAME" != "push" ] || [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
+            echo "launcher_windows=true" >> "$GITHUB_OUTPUT"
+            echo "shell_apple=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=""
+          if ! changed=$(gh api "repos/$GITHUB_REPOSITORY/compare/${BEFORE}...${SHA}" --jq '.files[].filename'); then
+            echo "compare API failed; failing open to warm both" >&2
+            echo "launcher_windows=true" >> "$GITHUB_OUTPUT"
+            echo "shell_apple=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$(printf '%s\n' "$changed" | wc -l)" -ge 300 ]; then
+            echo "compare API returned >=300 files (possibly truncated); failing open to warm both" >&2
+            echo "launcher_windows=true" >> "$GITHUB_OUTPUT"
+            echo "shell_apple=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          lw=false
+          sa=false
+          if printf '%s\n' "$changed" | grep -qE '^station/native/screen/Cargo\.(toml|lock)$|^\.github/(workflows/native-cargo-cache\.yml|cargo_mtime\.py)$'; then
+            lw=true
+          fi
+          if printf '%s\n' "$changed" | grep -qE '^(client/Cargo\.(toml|lock)|client/shell/Cargo\.toml|libs/mesh-transport/(Cargo\.toml|src/)|vendor/(libadb|iroh|iroh-mdns-address-lookup|iroh-mainline-address-lookup|n0-mainline|netwatch|noq-udp|swarm-discovery)/|scripts/native\.ts|\.github/(workflows/native-cargo-cache\.yml|cargo_mtime\.py))$'; then
+            sa=true
+          fi
+          echo "launcher_windows=$lw" >> "$GITHUB_OUTPUT"
+          echo "shell_apple=$sa" >> "$GITHUB_OUTPUT"
+
   warm-launcher-windows:
     name: warm (launcher-windows)
+    needs: plan
+    if: needs.plan.outputs.launcher_windows == 'true'
     runs-on: windows-2025
     timeout-minutes: 5
     defaults:
@@ -116,3 +178,169 @@ jobs:
             ~/.cargo/git
             station/native/screen/target
           key: ${{ steps.cargo-key.outputs.key }}
+
+  # Single shared ~/.cargo registry/git cache for all 4 macos-26 shell-apple* slots (never duplicated 4x).
+  warm-shell-cargo-reg:
+    name: warm (shell-apple cargo registry)
+    needs: plan
+    if: needs.plan.outputs.shell_apple == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github
+            scripts/native.ts
+            client
+            libs/mesh-transport
+            vendor/libadb
+            vendor/iroh
+            vendor/iroh-mdns-address-lookup
+            vendor/iroh-mainline-address-lookup
+            vendor/n0-mainline
+            vendor/netwatch
+            vendor/noq-udp
+            vendor/swarm-discovery
+      - uses: ./.github/actions/node
+      - name: Shared Cargo registry cache key
+        id: reg-key
+        run: node scripts/native.ts apple-cache-key --reg-only >> "$GITHUB_OUTPUT"
+      - id: reg-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git
+          key: ${{ steps.reg-key.outputs.reg_key }}
+          restore-keys: prebuild-cargo-reg-v1-
+          enableCrossOsArchive: true
+      - name: Fetch client Cargo crates
+        if: steps.reg-cache.outputs.cache-hit != 'true'
+        run: cargo fetch --locked --manifest-path client/Cargo.toml
+      - id: save-reg
+        if: steps.reg-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git
+          key: ${{ steps.reg-key.outputs.reg_key }}
+          enableCrossOsArchive: true
+      - name: Prune older shared Cargo registry caches
+        if: steps.reg-cache.outputs.cache-hit != 'true' && steps.save-reg.outcome == 'success' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEEP_KEY: ${{ steps.reg-key.outputs.reg_key }}
+        run: |
+          ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=prebuild-cargo-reg-v1-&per_page=100" \
+            --jq ".actions_caches[] | select(.ref == \"refs/heads/main\" and .key != \"$KEEP_KEY\") | .id")
+          for id in $ids; do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" || true
+          done
+
+  warm-shell-apple:
+    name: warm (${{ matrix.spec }})
+    needs: [plan, warm-shell-cargo-reg]
+    if: needs.plan.outputs.shell_apple == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        spec:
+          - shell-apple:darwin-arm64
+          - shell-apple-station:darwin-arm64
+          - shell-apple:ios-arm64
+          - shell-apple:ios-sim-arm64
+    runs-on: macos-26
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.ci-target
+    steps:
+      - name: Disable Spotlight indexing
+        run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi </dev/null >/dev/null 2>&1 &
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github
+            scripts/native.ts
+            client
+            libs/mesh-transport
+            vendor/libadb
+            vendor/iroh
+            vendor/iroh-mdns-address-lookup
+            vendor/iroh-mainline-address-lookup
+            vendor/n0-mainline
+            vendor/netwatch
+            vendor/noq-udp
+            vendor/swarm-discovery
+      - uses: ./.github/actions/node
+      - run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Shell Apple Cargo cache key
+        id: cache-key
+        run: node scripts/native.ts apple-cache-key "${{ matrix.spec }}" >> "$GITHUB_OUTPUT"
+      - id: target-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: .ci-target/native/${{ steps.cache-key.outputs.slot }}
+          key: ${{ steps.cache-key.outputs.key }}
+          restore-keys: ${{ steps.cache-key.outputs.prefix }}-
+      - name: Restore shared Cargo registry cache
+        if: steps.target-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git
+          key: ${{ steps.cache-key.outputs.reg_key }}
+          restore-keys: prebuild-cargo-reg-v1-
+          enableCrossOsArchive: true
+      - name: Restore cached source mtimes
+        if: steps.target-cache.outputs.cache-hit != 'true' && steps.target-cache.outputs.cache-matched-key != ''
+        run: python3 .github/cargo_mtime.py crate-restore ".ci-target/native/${{ steps.cache-key.outputs.slot }}"
+      - name: Warm Apple shell Cargo dependency target
+        if: steps.target-cache.outputs.cache-hit != 'true'
+        run: |
+          node scripts/native.ts warm-apple "${{ matrix.spec }}" "$RUNNER_TEMP/apple-build.jsonl"
+          python3 .github/cargo_mtime.py crate-record ".ci-target/native/${{ steps.cache-key.outputs.slot }}" "$RUNNER_TEMP/apple-build.jsonl"
+          rm -f "$RUNNER_TEMP/apple-build.jsonl"
+          du -sh ".ci-target/native/${{ steps.cache-key.outputs.slot }}" || true
+      - id: save-target
+        if: steps.target-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: .ci-target/native/${{ steps.cache-key.outputs.slot }}
+          key: ${{ steps.cache-key.outputs.key }}
+      - name: Prune older caches for this slot
+        if: steps.target-cache.outputs.cache-hit != 'true' && steps.save-target.outcome == 'success' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRUNE_PREFIX: prebuild-shell-apple-v1-${{ steps.cache-key.outputs.slot }}-
+          KEEP_KEY: ${{ steps.cache-key.outputs.key }}
+        run: |
+          ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=${PRUNE_PREFIX}&per_page=100" \
+            --jq ".actions_caches[] | select(.ref == \"refs/heads/main\" and .key != \"$KEEP_KEY\") | .id")
+          for id in $ids; do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" || true
+          done
