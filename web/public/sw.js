@@ -655,12 +655,16 @@ async function fetchVapidKey() {
 
 // Standalone web pages that never boot the Pion app (cloud/src/web.ts WEB_PAGES + admin console).
 const NON_APP_PAGE = /^\/(?:login|auth\/callback|slack\/installed|l4es\/connected|vault\/oauth|connect\/station|web|admin(?:\/.*)?|w\/[^/]+\/s\/[^/]+\/services\/[^/]+)\/?$/;
+// The static pages in web/public and web/public/en have no app to receive a notification click.
+const STATIC_PAGE = /^\/(?:en\/)?(?:privacy|support|terms|trademark)(?:\.html)?\/?$/;
 
 function isAppPageUrl(rawUrl) {
   if (typeof rawUrl !== "string" || rawUrl === "") return false;
   try {
     const url = new URL(rawUrl, self.location.origin);
-    return url.origin === self.location.origin && !NON_APP_PAGE.test(url.pathname);
+    if (url.origin !== self.location.origin || NON_APP_PAGE.test(url.pathname) || STATIC_PAGE.test(url.pathname)) return false;
+    // Only /join with a key shows the standalone monoid.link page (src/app/link-handoff.ts planJoin).
+    return !(url.pathname === "/join" && url.hash.length > 1);
   } catch {
     return false;
   }

@@ -1,5 +1,5 @@
-// The service worker's notices (web/public/sw.js) run as it is, over pages of the origin as the browser has them: a
-// page counts as the app's only by answering (src/app/core.ts, once its app runs), never by being there.
+// Run the service worker's notices (web/public/sw.js) over pages of its origin. A foreground page must answer to
+// suppress a push. A click picks an app page by URL so even a frozen tab can take it.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -180,6 +180,30 @@ test("a notice clicked skips all standalone non-app pages and opens a window whe
   assert.equal(w.timers.length, 0);
   assert.deepEqual(w.opened, ["/w/a/chats/c1"]);
   for (const p of standalone) {
+    assert.equal(p.focuses, 0, p.url);
+    assert.deepEqual(p.posted, [], p.url);
+  }
+});
+
+test("a notice skips the monoid.link landing page but can wake the app at a bare /join", async () => {
+  const landing = page("https://app.example/join?web=1#made-up-key", true, true);
+  const background = page("https://app.example/join", false, false);
+  const w = worker([landing, background], true);
+  await w.click();
+  assert.equal(landing.focuses, 0);
+  assert.deepEqual(landing.posted, []);
+  assert.equal(background.focuses, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(background.posted)), [{ stillfailNavigate: "/w/a/chats/c1" }]);
+  assert.deepEqual(w.opened, []);
+});
+
+test("a notice opens a new app window when only legal and support pages are open", async () => {
+  const pages = ["/privacy", "/en/terms", "/trademark.html", "/en/support/"].map((path, i) =>
+    page(`https://app.example${path}`, i === 0, i === 0));
+  const w = worker(pages);
+  await w.click();
+  assert.deepEqual(w.opened, ["/w/a/chats/c1"]);
+  for (const p of pages) {
     assert.equal(p.focuses, 0, p.url);
     assert.deepEqual(p.posted, [], p.url);
   }
