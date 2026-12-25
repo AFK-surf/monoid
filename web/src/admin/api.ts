@@ -85,6 +85,9 @@ async function tokenOf(sub: string, rejected?: string): Promise<string> {
   }
 }
 
+/** Largest safe 32-bit timer delay in ms so an oversized `Retry-After` never overflows `setTimeout` to 1 ms. */
+const MAX_RETRY_AFTER_MS = 2_147_483_647;
+
 /**
  * One call as `sub`: its token added (refreshed where needed, and once more where the cloud refused it), its answer a
  * JSON object or its failure: a refusal an ApiError with the cloud's code; what is not the cloud's answer (a page, a
@@ -97,6 +100,7 @@ export async function call<T = unknown>(sub: string, method: string, path: strin
     if (sessionOfSub(sub) !== session) throw new ApiError("signed_out", t("core-logic.accounts.signed_out"), 401);
   };
   let bearer = await tokenOf(sub);
+  same();
   for (let again = true; ; again = false) {
     token?.(bearer);
     const headers: Record<string, string> = { authorization: `Bearer ${bearer}` };
@@ -105,6 +109,7 @@ export async function call<T = unknown>(sub: string, method: string, path: strin
     try {
       response = await fetch(`${location.origin}${path}`, { method, headers, ...(body !== undefined && body !== null ? { body: JSON.stringify(body) } : {}) });
     } catch (e) {
+      same();
       throw new ApiError("network", e instanceof Error ? e.message : String(e));
     }
     if (response.status === 401 && again) {
@@ -119,6 +124,7 @@ export async function call<T = unknown>(sub: string, method: string, path: strin
     try {
       text = await response.text();
     } catch (e) {
+      same();
       throw new ApiError("network", e instanceof Error ? e.message : String(e));
     }
     const html = /^text\/html/i.test(response.headers.get("content-type") ?? "");
@@ -129,9 +135,9 @@ export async function call<T = unknown>(sub: string, method: string, path: strin
     if (response.status < 200 || response.status >= 300) {
       const code = object && typeof (data as { error?: unknown }).error === "string" ? (data as { error: string }).error : `http_${response.status}`;
       const error = cloudError(code, response.status);
-      // (seconds alone: none, blank or a date, and it is waited as a backoff says)
+      // (seconds alone: none, blank or a date, and it is waited as a backoff says; capped to 32-bit timer max)
       const wait = response.status === 429 ? response.headers.get("retry-after")?.trim() ?? "" : "";
-      if (/^\d+$/.test(wait)) error.retryAfterMs = Number(wait) * 1000;
+      if (/^\d+$/.test(wait)) error.retryAfterMs = Math.min(Number(wait) * 1000, MAX_RETRY_AFTER_MS);
       error.data = data ?? {};
       throw error;
     }
