@@ -16,7 +16,7 @@ fn hrt_count(xs : Array[String], s : String) -> Int {
 }
 
 fn hrt_no_accept_others(cp : Copies) -> Unit {
-  cp.backup = station_replica::read_backup_config(match base_codec::json_parse("{\"backup\":{\"acceptOthers\":false}}") { Ok(j) => j; Err(e) => panic(e) })
+  cp.backup = station_replica::read_backup_config(match base_codec::json_parse("{\"backup\":{\"stations\":\"auto\",\"acceptOthers\":false}}") { Ok(j) => j; Err(e) => panic(e) })
 }
 
 test "handover rosters: a roster leaving this station out keeps a copy here it is one of the keepers of, while it takes copies of others" (w : World) {

@@ -749,6 +749,7 @@ fn test_transcript_stop_clean(w : World, root : String) -> Unit {
   // with 0 extra passes AND 0 post-stop level/peer asks (deleting copies_pass.pion:122 triggers level_all -> RED!).
   let d_ok = root + "/tr-pass-ok"
   debug_assert(station_sys::mkdir_p(d_ok + "/replica"), "mkdir tr ok")
+  debug_assert(station_sys::write_file_atomic(d_ok + "/config.json", "{\"backup\":{\"stations\":\"auto\"}}".to_bytes()), "enable peer backup")
   cl_init_db(d_ok + "/stillfail.db").close()
   let pl_ok = host_mesh::PlaneInbox::new()
   let ex_ok : host_runtime::BoundedChan[host_upkeep::ExportAsk] = host_runtime::BoundedChan::new(16)
