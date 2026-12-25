@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { check, IDLE_S, judge } from "./gate-rerun-check.mjs";
+import { check, IDLE_S, JOINS, judge } from "./gate-rerun-check.mjs";
 
 const T0 = Date.parse("2026-11-17T08:00:00Z");
 const at = (s) => new Date(T0 + s * 1000).toISOString();
@@ -223,6 +223,62 @@ test("a missing prebuild does not excuse another failure, even beside a network 
   for (const failure of ["AssertionError: expected a reply", "error[E0308]: mismatched types", "test/a.test.ts: left running after its tests", "exit code 124", "The job has exceeded the maximum execution time", "not ok 1 - a test", "✖ a test", "tests FAILED", "test foo failed", "##[error]another step failed", "Error: cannot open input"]) {
     const r = await run([missingAttempt], { 136520782682: missingPrebuild + failure + "\n504 Gateway Time-out\n" });
     assert.equal(r.ok, false, failure + "\n" + r.said);
+  }
+});
+
+// #16413's first attempt (run 51797802411): the readers stopped at a missing prebuild, and `natives`, which only asks how
+// its jobs ended, failed after them.
+const JOIN_STEP = 'Run test "$HOST_BUILD" = success || test "$HOST_BUILD" = skipped';
+const joined = (over = {}) => job(31, "natives", { took: 3, steps: [step("Set up job"), step(JOIN_STEP, "failure"), step("Complete job")], ...over });
+const readers = job(30, "natives-readers-linux (linux-x64)", { took: 32, steps: [...setup, step("Build reader programs", "failure"), step("Stage native archives in R2", "skipped")] });
+const joinLog = "##[error]Process completed with exit code 1.\n";
+
+test("a job that only joins others goes by theirs: a missing prebuild behind it is let through", async () => {
+  const r = await run([{ run: { conclusion: "failure" }, jobs: [readers, joined(), gateFailed] }], { 30: missingPrebuild, 31: joinLog });
+  assert.equal(r.ok, true, r.said);
+  assert.match(r.said, /natives-readers-linux \(linux-x64\): let through: Build reader programs stopped before its work/);
+  assert.match(r.said, /natives: let through: it only says how the jobs it waits on ended: natives-readers-linux \(linux-x64\), judged here/);
+});
+
+test("a real failure behind a job that only joins others: not let through, alone or beside a missing prebuild", async () => {
+  const broken = job(32, "natives-build (win32-x64)", { took: 60, steps: [...setup, step("Build", "failure")] });
+  for (const jobs of [[broken, joined()], [readers, broken, joined()]]) {
+    const r = await run([{ run: { conclusion: "failure" }, jobs: [...jobs, gateFailed] }], { 30: missingPrebuild, 31: joinLog, 32: "error[E0308]: mismatched types\n" });
+    assert.equal(r.ok, false, r.said);
+    assert.match(r.said, /natives-build \(win32-x64\): NOT let through: Build failed: error\[E0308\]/);
+  }
+});
+
+test("a join's failure that no job it waits on explains is judged as any job's: not let through", async () => {
+  const other = job(33, "natives-mac", { took: 40, steps: [...setup, step("Build", "failure")] });
+  for (const [why, jobs, said = /natives: NOT let through/] of [
+    ["every job it waits on passed", [passed("natives-readers-linux (linux-x64)"), joined()]],
+    ["the one that failed is none of its own", [other, joined()]],
+    ["a name that only begins as one of its own", [{ ...readers, name: "natives-build-linux-extra" }, joined()]],
+    ["it ran its time out", [readers, joined({ took: 295 })]],
+    ["it does more than join", [readers, joined({ steps: [step("Set up job"), step(JOIN_STEP, "failure"), step("Run node scripts/native.ts", "failure")] })]],
+    ["another job of the same step is no join", [readers, joined(), { ...joined(), id: 34, name: "bundle" }], /bundle: NOT let through/],
+  ]) {
+    const r = await run([{ run: { conclusion: "failure" }, jobs: [...jobs, gateFailed] }], { 30: missingPrebuild, 31: joinLog, 33: missingPrebuild, 34: joinLog });
+    assert.equal(r.ok, false, `${why}: ${r.said}`);
+    assert.match(r.said, said, why);
+  }
+});
+
+test("each join is pipeline.yml's: the jobs it waits on, asked of in its one step and nothing else", () => {
+  const yml = readFileSync(new URL("../.github/workflows/pipeline.yml", import.meta.url), "utf8");
+  for (const [name, of] of Object.entries(JOINS)) {
+    const text = yml.match(new RegExp(`^  ${name}:\\n((?:    .*\\n)+)`, "m"))[1];
+    assert.deepEqual(text.match(/^    needs: \[(.+)\]$/m)[1].split(", ").filter((n) => n !== "plan"), of);
+    const steps = text.slice(text.indexOf("    steps:\n")).trimEnd().split("\n").slice(1);
+    const asked = steps.flatMap((l) => { const m = l.match(/^ {10}(\w+): \$\{\{ needs\.([\w-]+)\.result \}\}$/); return m ? [[m[1], m[2]]] : []; });
+    assert.deepEqual(asked.map(([, n]) => n), of);
+    assert.deepEqual(steps, [
+      "      - env:",
+      ...asked.map(([v, n]) => `          ${v}: \${{ needs.${n}.result }}`),
+      "        run: |",
+      ...asked.map(([v]) => `          test "$${v}" = success || test "$${v}" = skipped`),
+    ]);
   }
 });
 
