@@ -238,10 +238,17 @@ fn wait_words_line() -> Double {
 }
 
 ///|
+/// The neutral fill shared by skeleton blocks (`skeleton_node`) and `waiting_node` bones, scaled off the active
+/// palette's primary ink so light, dark, and Theme Studio palettes stay quiet and balanced on canvas and card surfaces.
+pub fn skeleton_bone_color() -> Int64 {
+  alpha(theme().p.text, skeleton_ground)
+}
+
+///|
 /// A page's or a list's content while it is read the first time, as nodes (waiting's): what will come in its bones
 /// (`sample`: what it will show, made of made-up words by the parts that draw it when it comes, in a node of its own
-/// drawn as its bones, View::bones), breathing as waiting's do (breathe's: whole to 0.5 and back in breath_ms, from
-/// moment 0 on). A paused read keeps its bones still. Failures appear at once in red pills above any ongoing read.
+/// drawn as its bones, View::bones), breathing calmly in step with `skeleton_node` (whole to `wait_low` and back in
+/// `skeleton_ms`, from moment 0 on). A paused read keeps its bones still. Failures appear at once in red pills above any ongoing read.
 /// When nothing is left to read, the pills replace the bones and sit in the middle of a full page.
 /// A screen reader also gets the status text from `note`
 /// while it is read. `fill`: it takes the room left (a page's body). `fits`: in a row that fits what it holds to its
@@ -303,12 +310,12 @@ pub fn waiting_node(parent : view::View, sample : (view::View) -> Unit, error? :
         b.grow(.Is(1.0), loc="src/controls/waiting.pion@ui") |> ignore
       }
       b
-      .bones(.By(fn() { theme().p.line }))
+      .bones(.By(skeleton_bone_color))
       .alpha(.By(fn() {
         if !reading() {
           1.0
         } else {
-          let f = b.cycle(breath_ms)
+          let f = b.cycle(skeleton_ms)
           let way = if f < 0.5 { f * 2.0 } else { 2.0 - f * 2.0 }
           1.0 - (1.0 - wait_low) * ui::Ease::InOut.at(way)
         }

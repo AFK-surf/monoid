@@ -182,8 +182,13 @@ test "personal folders: subscription migrates a connected station once and carri
   core.folders_opened(DL_ST)
   let _ = rt.run_ready()
   answer(6,"GET /folders",kept)
-  answer(7,"PUT /folders",kept)
-  gp_must(st.seen.length() == 8,"idempotent reconnect " + st.seen.join(","))
+  gp_must(st.seen.length() == 7,"idempotent reconnect " + st.seen.join(","))
+  // (a later run, which knows of no carry before it: what is there already is not sent again)
+  core.folder_lanes.clear()
+  core.folders_opened(DL_ST)
+  let _ = rt.run_ready()
+  answer(7,"GET /folders",kept)
+  gp_must(st.seen.length() == 8,"nothing to bring " + st.seen.join(","))
 }
 
 test "personal folders: an older filed pin survives a ten chat window" {

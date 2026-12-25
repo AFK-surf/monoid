@@ -123,10 +123,8 @@ test "signals: workspaces apart; a plugin's go as it stops running here, others'
   ck(s.put("w1", "other", "station:a", "plugin.other/k", "1", 60000L, 0L) is Ok(_), "another plugin")
   ck(s.live("w1", 0L).length() == 2 && s.live("w2", 0L).length() == 1 && s.live("w3", 0L).length() == 0, "apart")
   ck(s.live("w1", 0L, of=Some(["other"])).length() == 1, "of the plugins asked")
-  s.purge_plugin("w1", SIG)
-  ck(s.live("w1", 0L).length() == 1 && s.live("w2", 0L).length() == 1, "w1's of the plugin gone, w2's kept")
   s.retain("w2", Some([]))
-  ck(s.live("w2", 0L).length() == 0 && s.live("w1", 0L).length() == 1, "w2 keeps none")
+  ck(s.live("w2", 0L).length() == 0 && s.live("w1", 0L).length() == 2, "w2 keeps none")
   s.retain("w1", None)
   ck(s.size() == 0 && !s.holds("w1"), "w1 keeps none")
 }

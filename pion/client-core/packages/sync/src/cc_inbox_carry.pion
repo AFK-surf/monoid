@@ -8,8 +8,8 @@ import "present"
 // station tells it holds now (`inboxState`'s `digest`) is read only where it is neither that nor what is held here. A
 // station from before says no digest: it is read, and sent whole, as it always was. One carry a station at a time: one
 // asked meanwhile runs once after it. States sent or read whole share a few places (`read_slots.pion`), so what the
-// person asks is never behind every station's, and none begins while a call of the person's is on its way (`doing_calls`),
-// for `INBOX_YIELD_MS` at most. Each request is given up at a deadline (`request_within_k`), so a station
+// person asks is never behind every station's, and none begins while a person waits on anything (`person_waits`), for
+// `INBOX_YIELD_MS` at most. Each request is given up at a deadline (`request_within_k`), so a station
 // that never answers holds neither its carry nor a place past it.
 // One that failed is owed: the next edit, a state taken from another station, its own event or its stream opening carries
 // it. With its stream up none of these may come, so one that may pass (no answer, a 5xx) is tried again by itself, a few
@@ -72,7 +72,7 @@ struct InboxCarries {
   /// What is held here as it was said last, and the last change made of two states: every station is sent the same.
   mut own : Option[InboxSaid]
   mut moved : Option[(String, String, base_codec::Json)]
-  /// What goes on once no call of the person's is on its way.
+  /// What goes on once nothing a person waits on is on its way.
   yielding : Array[() -> Unit]
 }
 
@@ -284,7 +284,7 @@ fn ClientCore::inbox_carry_step(self : ClientCore, run : InboxRun) -> Unit {
   }
 }
 
-/// `f`, a whole state read or sent for `run`, once no call of the person's is on its way (at once where none is), its
+/// `f`, a whole state read or sent for `run`, once nothing a person waits on is on its way (at once where none is), its
 /// place kept; dropped where another run took its place meanwhile.
 fn ClientCore::inbox_yield_k(self : ClientCore, run : InboxRun, f : (InboxPeer) -> Unit) -> Unit {
   let gone = [false]
@@ -296,7 +296,7 @@ fn ClientCore::inbox_yield_k(self : ClientCore, run : InboxRun, f : (InboxPeer) 
       if self.stars_reached(run.address) { f(peer) } else { self.inbox_run_end(run, false) }
     }
   }
-  if run.yielded || self.doing_calls.length() == 0 { return go() }
+  if run.yielded || !self.person_waits() { return go() }
   self.inbox_carries.yielding.push(go)
   // timer: a deadline, INBOX_YIELD_MS the longest it gives way
   self.rt.after(INBOX_YIELD_MS, fn() -> Unit {
@@ -305,9 +305,9 @@ fn ClientCore::inbox_yield_k(self : ClientCore, run : InboxRun, f : (InboxPeer) 
   })
 }
 
-/// A call of the person's ended (`cc_call_doing.pion`): what gave way goes on where it was the last.
+/// What a person waited on ended (`person_waits`): what gave way goes on where it was the last.
 fn ClientCore::inbox_carry_resume(self : ClientCore) -> Unit {
-  if self.doing_calls.length() > 0 || self.inbox_carries.yielding.length() == 0 { return }
+  if self.inbox_carries.yielding.length() == 0 || self.person_waits() { return }
   let turn = self.inbox_carries.yielding.copy()
   self.inbox_carries.yielding.clear()
   for go in turn { go() }
@@ -399,7 +399,7 @@ fn ClientCore::inbox_carry_bring(self : ClientCore, run : InboxRun, there : Opti
     Err(_) => return fail()
   }
   if there is Some(t) && !(held.state is Some(s) && physical_equal(s, t)) {
-    if self.inbox_take(run.ws, run.sub, t, Some(run.address), held=held, staged=true, carry=(run.id, run.gen)) is Err(_) { return fail() }
+    if self.inbox_take(run.ws, run.sub, t, Some(run.address), held=held, carry=(run.id, run.gen)) is Err(_) { return fail() }
   }
   let now = match self.inbox_record(run.ws, run.sub) {
     Ok(h) => h.state
@@ -455,7 +455,7 @@ fn ClientCore::inbox_carry_patch(self : ClientCore, run : InboxRun, base : Inbox
             Some(there) => {
               self.inbox_peer_said(peer, heard, there)
               if !as_held || digest != want.digest {
-                if self.inbox_take(run.ws, run.sub, there.state, Some(run.address), staged=true, carry=(run.id, run.gen), accepted=true) is Err(_) { return fail() }
+                if self.inbox_take(run.ws, run.sub, there.state, Some(run.address), carry=(run.id, run.gen), accepted=true) is Err(_) { return fail() }
               }
               self.inbox_run_end(run, true)
             }
@@ -498,7 +498,7 @@ fn ClientCore::inbox_carry_whole_go(self : ClientCore, run : InboxRun, now : Inb
         peer.known = None
         if status >= 200 && status < 300 {
           match inbox_state_said(base_codec::json_get(said, "state")) {
-            Some(back) => if self.inbox_take(run.ws, run.sub, back, Some(run.address), staged=true, carry=(run.id, run.gen), accepted=true) is Err(_) { return fail() }
+            Some(back) => if self.inbox_take(run.ws, run.sub, back, Some(run.address), carry=(run.id, run.gen), accepted=true) is Err(_) { return fail() }
             None => ()
           }
           self.inbox_run_end(run, true)

@@ -51,19 +51,6 @@ fn wake_signin_outbox(box : Option[host_runtime::Mailbox[Request]]) -> Unit {
   }
 }
 
-fn next_signin_card(db : sql_db::Db, now : Int64, box : Option[host_runtime::Mailbox[Request]]) -> Result[Bool,sql_db::SqlError] {
-  let heads = station_store::card_outcome_heads(db,"0",limit=1,field=Some("signin"))?
-  if heads.length() == 0 { return Ok(false) }
-  let head = heads[0]
-  let metadata = signin_parse_json_or(head.outcome_json,base_codec::json_obj([]))
-  let posted = db.tx(fn(tx : sql_db::Db) -> Result[Option[base_codec::Json],sql_db::SqlError] {
-    if !station_store::complete_card_outcome(tx,head.id,head.thread,head.ts)? { return Ok(None) }
-    write_signin_card_outcome_in_tx(tx,now,head.thread,head.ts,field(metadata,"status"),head.agent,close=head.close,metadata=Some(metadata))
-  })?
-  if let Some(entry) = posted { thread_told(box,head.thread,[entry]) }
-  Ok(true)
-}
-
 fn site_signins_replay(w : World, db : sql_db::Db, _now : Int64, box : host_runtime::Mailbox[Request], after : String) -> (Int64,String) {
   let (save_result, latest) = next_pending_signin_save(w,db,box,after)
   match save_result {

@@ -142,13 +142,6 @@ fn pace_json_f64(j : base_codec::Json) -> Double {
   }
 }
 
-fn pace_json_str(j : base_codec::Json) -> String {
-  match j {
-    base_codec::Json::Str(s) => s
-    _ => ""
-  }
-}
-
 fn pace_compact_window_tuple(w : base_codec::Json) -> base_codec::Json {
   let used_pct = match base_codec::json_get(w, "usedPercent") {
     Some(base_codec::Json::Num(d, r)) => base_codec::Json::Num(d, r)

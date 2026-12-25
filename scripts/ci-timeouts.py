@@ -10,7 +10,8 @@
 # longer (2026-10-22: an iOS job hung 25 minutes on a PR). Only those in LONGER may exceed 5, up to their listed limits:
 # runs of the day's or by hand, which hold no push back, and two not yet made faster. A job whose own runs differ says
 # `${{ github.event_name == 'push' && A || B }}`: A for a push (5 at most), B for the others (its LONGER); or
-# `!= 'schedule'`: A for all but the day's run (a push's, the merge queue's). A job that calls a workflow (`uses:`) is
+# `== 'schedule'` the same for main's half-hourly beta run (pipeline.yml), or `!= 'schedule'`: A for all but the
+# day's run (a push's, the merge queue's). A job that calls a workflow (`uses:`) is
 # that workflow's jobs, checked there. Prints each violation and fails.
 from __future__ import annotations
 import glob, os, re, sys, tempfile
@@ -45,7 +46,7 @@ MAX_PION_WORKFLOW_SLOTS = {
     "pion-updater.yml": 3,
     "pion-launcher.yml": 4,
     "pion-runner.yml": 4,
-    "pion-station.yml": 10,       # 9 static (incl. pion-station-gate for merge_group/Ruleset) + 1 dynamic (gate-natives)
+    "pion-station.yml": 9,        # 8 static (incl. pion-station-gate for merge_group/Ruleset) + 1 dynamic (gate-natives)
     "pion-station-main.yml": 21,  # 19 static (incl. station-host-linux-bin single host builder + pion-station-main-gate + temporary cutover gate station-host-rows-parity; drop back to 20 when Node is removed) + 2 dynamic (station-host-portable)
     "pion-ui.yml": 20,            # 15 Linux work (ui-motion 4->3->2, +pion-rules-sched) + 1 conditional pion-ui-cold-cas prewarm (skipped on warm runs) + 1 plan + 2 Windows + 1 gate
 }
@@ -97,11 +98,11 @@ LONGER = {
     ("stable.yml", "station-pion-symmap-mac"): 10,
     # Two serial packWeb q11 runs (still.fail + monoid) on a cache miss plus upload retries (daily/manual release only).
     ("stable.yml", "web"): 8,
-    # main's beta station waiting on the natives pipeline.yml and main-natives-linux.yml publish (push to main only; blocks
+    # main's beta station waiting on the natives pipeline.yml and main-natives-linux.yml publish (half-hourly on main; blocks
     # no PR or merge): a cold publisher takes its whole 5 minutes plus the upload, so 5 cut the wait short (2026-12-13:
     # runs 49138085322, 49138992842). It ends at once once published, and within 30 s once no publisher is active.
     ("beta-station.yml", "wait-natives"): 12,
-    # main's beta station Linux/Windows pack overlaps wait-natives.sh (push to main only; blocks no PR or merge), so it
+    # main's beta station Linux/Windows pack overlaps wait-natives.sh (half-hourly on main; blocks no PR or merge), so it
     # absorbs the same cold-publisher wait window while failing fast once no publisher remains.
     ("beta-station.yml", "station-other"): 12,
     # The station's L4ES image (main's, path-filtered, after the merge): a ~1 GB image downloaded, repacked and put.
@@ -518,7 +519,7 @@ def check_workflow_file(path: str, root_dir: str) -> list[str]:
         t = j["timeout"]
         base_limit = PION_LIMIT if wf in PION_WORKFLOWS else LIMIT
         most = LONGER.get((wf, j["name"]), base_limit)
-        m = re.match(r"^\$\{\{ *github\.event_name *(?:== *'push'|!= *'(?:schedule|workflow_dispatch)') *&& *(\d+) *\|\| *(\d+) *\}\}$", t or "")
+        m = re.match(r"^\$\{\{ *github\.event_name *(?:== *'(?:push|schedule)'|!= *'(?:schedule|workflow_dispatch)') *&& *(\d+) *\|\| *(\d+) *\}\}$", t or "")
         if t is None:
             bad.append(f"{name}: {j['name']}: no timeout-minutes")
         elif m:

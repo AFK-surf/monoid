@@ -588,11 +588,11 @@ fn test_phone_reverse_tunnel_control_plane_revokes_and_fd_hygiene(w : World) -> 
       Err(e) => debug_assert(false, "start_phone_send failed: " + e)
     }
 
-    // P0 + P1-4: Public `open_authorized_phone_adb` live stream cut IMMEDIATELY on local revoke (0 fd leak)!
+    // P0 + P1-4: A chat's live ADB stream cut IMMEDIATELY on local revoke (0 fd leak)!
     let fds_before = host_devices::os_count_open_fds()
-    let (live_fd, _live_tok) = match svc.open_authorized_phone_adb(w, "sess-1", "ws-1", "", None, 2000L) {
+    let (live_fd, _live_tok) = match svc.open_phone_reverse_tunnel(w, phone_key, "ws-1", "sess-1", gid, "connect", None, 2000L) {
       Ok(p) => p
-      Err(e) => { debug_assert(false, "open_authorized_phone_adb failed: " + e); return }
+      Err(e) => { debug_assert(false, "open_phone_reverse_tunnel failed: " + e); return }
     }
     debug_assert(tcp_write(w, live_fd, "PING") == 4 && tcp_read(w, live_fd, 16) == "PING", "production ADB stream alive")
 
@@ -644,7 +644,7 @@ fn test_phone_reverse_tunnel_control_plane_revokes_and_fd_hygiene(w : World) -> 
     }
     let arch_gid = match grant_proto::PhoneRequestRecord::from_json(du_arch) { Ok(r) => r.id; Err(e) => { debug_assert(false, e); return } }
     debug_assert(svc.handle_phone_control(w, phone_key, "lin@example.com", "ws-1", "{\"adb\":{\"op\":\"decide\",\"request\":\"" + arch_gid + "\",\"scope\":\"hour\"}}", req_tok).status == 200, "approve arch grant")
-    let (arch_fd, _arch_tok) = match svc.open_authorized_phone_adb(w, "sess-arch", "ws-1", "", None, 2000L) {
+    let (arch_fd, _arch_tok) = match svc.open_phone_reverse_tunnel(w, phone_key, "ws-1", "sess-arch", arch_gid, "connect", None, 2000L) {
       Ok(p) => p
       Err(e) => { debug_assert(false, e); return }
     }

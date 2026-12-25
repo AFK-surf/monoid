@@ -64,7 +64,8 @@ add_parts() {
   printf '%s' "$l"
 }
 if [ "$GITHUB_REF" = refs/heads/main ]; then
-  all=$(node scripts/native.ts missing --linux --mac)
+  # (a run with nothing to release leaves what is missing to main-natives-linux.yml, which stops at two failures)
+  if [ "${PLAN_IDLE:-}" = true ]; then all=; else all=$(node scripts/native.ts missing --linux --mac); fi
 elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
   if plan_any station_tests station_tests_pr station mac_build_macos release_smoke side_core; then
     want="$BRANCH_NATIVES"

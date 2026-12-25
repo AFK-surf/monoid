@@ -833,7 +833,16 @@ fn StationEvents::profiles_patch_held(
       Some(Some(jv)) if overview_tag.is_none() &&
       ((k == "connects" && connects_sessions_only(base_codec::json_obj_get(kept, k), jv)) ||
         (k == "disk" && disk_tier_same(base_codec::json_obj_get(kept, k), jv)) ||
-        (k == "updates" && updates_progress_only(base_codec::json_obj_get(kept, k), jv))) => rest.set(k, Some(jv))
+        (k == "updates" && updates_passing_only(base_codec::json_obj_get(kept, k), jv))) => rest.set(k, Some(jv))
+      // (more of it moved: written settled, how its station's own update goes held over that)
+      Some(Some(jv)) if overview_tag.is_none() && k == "updates" && fields =>
+      match updates_settled(jv) {
+        Some(settled) => {
+          only.set(k, Some(settled))
+          rest.set(k, Some(jv))
+        }
+        None => only.set(k, Some(jv))
+      }
       Some(v) => if k == "profiles" || (fields && store::is_overview_overlay_field(k)) { only.set(k, v) } else { rest.set(k, v) }
       None => ()
     }

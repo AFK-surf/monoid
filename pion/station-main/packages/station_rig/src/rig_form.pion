@@ -812,27 +812,6 @@ pub fn parse_signed_join(signed : form::Json) -> Option[Signed[JoinBody]] {
   Some(Signed::{ body: JoinBody::{ v: 1, sub: sub, ws: ws, rig: rig, token: token, lock: lk, at: at }, sig: sig })
 }
 
-pub fn software_body_to_json(b : SoftwareBody) -> form::Json {
-  let fields : Array[(String, form::Json)] = [
-    ("v", form::Json::Num(b.v.to_double())),
-    ("sub", form::Json::Str(b.sub)),
-    ("ws", form::Json::Str(b.ws)),
-    ("rig", form::Json::Str(b.rig)),
-    ("action", form::Json::Str(b.action)),
-    ("seq", form::Json::Num(b.seq.to_double())),
-    ("at", form::Json::Num(b.at.to_double())),
-  ]
-  match b.auto {
-    Some(on) => fields.push(("auto", form::Json::Bool(on)))
-    None => ()
-  }
-  form::Json::Obj(fields)
-}
-
-pub fn canonical_software(b : SoftwareBody) -> Result[String, String] {
-  form::canonical(software_body_to_json(b))
-}
-
 pub fn parse_signed_software(signed : form::Json) -> Option[Signed[SoftwareBody]] {
   let (b, sig, sub, ws, rig, at) = match parse_sig_common(signed) { Some(x) => x; None => return None }
   let action = match form::json_obj_get(b, "action") {
@@ -855,22 +834,6 @@ pub fn parse_signed_software(signed : form::Json) -> Option[Signed[SoftwareBody]
     body: SoftwareBody::{ v: 1, sub: sub, ws: ws, rig: rig, action: action, auto: auto, seq: seq, at: at },
     sig: sig,
   })
-}
-
-pub fn network_body_to_json(b : NetworkBody) -> form::Json {
-  form::Json::Obj([
-    ("v", form::Json::Num(b.v.to_double())),
-    ("sub", form::Json::Str(b.sub)),
-    ("ws", form::Json::Str(b.ws)),
-    ("rig", form::Json::Str(b.rig)),
-    ("dht", form::Json::Bool(b.dht)),
-    ("seq", form::Json::Num(b.seq.to_double())),
-    ("at", form::Json::Num(b.at.to_double())),
-  ])
-}
-
-pub fn canonical_network(b : NetworkBody) -> Result[String, String] {
-  form::canonical(network_body_to_json(b))
 }
 
 pub fn parse_signed_network(signed : form::Json) -> Option[Signed[NetworkBody]] {
@@ -1079,30 +1042,6 @@ pub enum RefusalCode {
   LockChainInvalid
   Frozen
   IoError
-}
-
-pub fn refusal_code_str(c : RefusalCode) -> String {
-  match c {
-    RefusalCode::WrongWorkspace => "wrong-workspace"
-    RefusalCode::Expired => "expired"
-    RefusalCode::Revoked => "revoked"
-    RefusalCode::MethodNotAllowed => "method-not-allowed"
-    RefusalCode::SignatureInvalid => "signature-invalid"
-    RefusalCode::KeyNotOnLock => "key-not-on-lock"
-    RefusalCode::WrongPeer => "wrong-peer"
-    RefusalCode::WrongOwner => "wrong-owner"
-    RefusalCode::Malformed => "malformed"
-    RefusalCode::NoDevice => "no-device"
-    RefusalCode::StaleSettings => "stale-settings"
-    RefusalCode::StaleDevice => "stale-device"
-    RefusalCode::NoGrant => "no-grant"
-    RefusalCode::Held => "held"
-    RefusalCode::AlreadyInWorkspace => "already-in-workspace"
-    RefusalCode::PinNoLock => "pin-no-lock"
-    RefusalCode::LockChainInvalid => "lock-chain-invalid"
-    RefusalCode::Frozen => "frozen"
-    RefusalCode::IoError => "io-error"
-  }
 }
 
 pub struct Refusal {

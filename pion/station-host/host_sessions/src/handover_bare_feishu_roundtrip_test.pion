@@ -121,9 +121,9 @@ test "bare feishu cross-workspace A -> B (feishu@w1) receives tenant_x inbound a
           ins.answer_from(w, src_st, "w1", base_codec::json_stringify(req), bytes, flushing=Some(hhp_noop_flush))
         }
       },
-      fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+      sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
         ins.answer_from(w, src_st, "w1", base_codec::json_stringify(req), None, spool=hhp_spooled(dst_dir, f), flushing=Some(hhp_noop_flush))
-      },
+      }),
     )
     ins.release_all_update_holds()
     match res {

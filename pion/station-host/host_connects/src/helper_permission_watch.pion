@@ -2,10 +2,17 @@ import "base_codec"
 import "host_runtime"
 import "net"
 import "station_common"
+import "station_sys"
+
+/// The last answer, kept over a restart so the pages keep it until this process has asked the Helper: without it each
+/// restart took the grants off the overview and put them back. Only shown: whatever needs a grant asks the Helper.
+let PERMISSIONS_KNOWN_FILE : String = "/run/helper-permissions.json"
 
 struct PermissionSnapshot {
   checked : Int64
   json : String
+  // Whether it is still what the process before this one was told.
+  carried : Bool
 }
 
 struct PermissionWatch {
@@ -29,7 +36,8 @@ pub fn ConnectsHandle::follow_permissions(
   let opened : Result[host_runtime::Mailbox[Unit], String] = host_runtime::Mailbox::new(1)
   let wake = match opened { Ok(wake) => wake; Err(_) => return }
   let hf = self.drive.attach_helper(w, helper, background)
-  let watch = PermissionWatch::{ helper, helper_files: Some(hf), views: self.screen_views, wake, snapshot: Mutex::new(PermissionSnapshot::{ checked: -30000000L, json: "" }) }
+  let known = read_permissions_known(w, helper.data)
+  let watch = PermissionWatch::{ helper, helper_files: Some(hf), views: self.screen_views, wake, snapshot: Mutex::new(PermissionSnapshot::{ checked: -30000000L, json: known, carried: known != "" }) }
   let _ = self.permission_watch.lock()
   self.permission_watch.set(Some(watch))
   self.permission_watch.unlock()
@@ -109,15 +117,45 @@ fn PermissionWatch::refresh_with(
     }
     None => ""
   }
+  // (the Helper does not say: what only the process before was told is no longer to be shown)
+  if updated == "" { return self.drop_carried(dirty, now_us=Some(now_us)) }
   let before = self.snapshot.lock()
-  let changed = updated != "" && updated != before.json
-  self.snapshot.set(PermissionSnapshot::{ checked: now_us, json: if updated == "" { before.json } else { updated } })
+  let changed = updated != before.json
+  self.snapshot.set(PermissionSnapshot::{ checked: now_us, json: updated, carried: false })
   self.snapshot.unlock()
   if changed {
+    let _ = station_sys::mkdir_p(self.helper.data + "/run") && station_sys::write_file_atomic(self.helper.data + PERMISSIONS_KNOWN_FILE, updated.to_bytes())
     let _ = dirty.try_send(true)
     self.views.changed()
   }
   changed
+}
+
+/// The Helper is not to be had: what the process before this one was told of it goes, here and from the disk. What
+/// this process was told stays, as before.
+fn PermissionWatch::drop_carried(self : PermissionWatch, dirty : host_runtime::BoundedChan[Bool], now_us~ : Option[Int64] = None) -> Bool {
+  let before = self.snapshot.lock()
+  let carried = before.carried
+  self.snapshot.set(PermissionSnapshot::{
+    checked: now_us.unwrap_or(before.checked),
+    json: if carried { "" } else { before.json },
+    carried: false,
+  })
+  self.snapshot.unlock()
+  if !carried { return false }
+  let _ = station_sys::unlink(self.helper.data + PERMISSIONS_KNOWN_FILE)
+  let _ = dirty.try_send(true)
+  self.views.changed()
+  true
+}
+
+/// What the process before this one was told, "" where there is none or it does not read as an answer.
+fn read_permissions_known(w : World, data : String) -> String {
+  let text = match fs_read(w, data + PERMISSIONS_KNOWN_FILE) { Ok(t) => t; Err(_) => return "" }
+  match base_codec::json_parse(text) {
+    Ok(j) if base_codec::json_get(j, "grants") is Some(Arr(_)) => text
+    _ => ""
+  }
 }
 
 fn PermissionWatch::refresh(self : PermissionWatch, w : World, stop : host_runtime::CancelToken, dirty : host_runtime::BoundedChan[Bool], force : Bool = true) -> Unit {
@@ -160,7 +198,8 @@ fn PermissionWatch::run(self : PermissionWatch, w : World, stop : host_runtime::
   if reactor.add(w, self.wake.fd, 0, net::EV_READ) && reactor.wait(w, -1).is_ok() {
     while !host_runtime::cancelled(stop) {
       let _ = self.wake.receive()
-      let _ = self.follow(w, stop, dirty, reactor)
+      let followed = self.follow(w, stop, dirty, reactor)
+      if followed.is_err() && !host_runtime::cancelled(stop) { let _ = self.drop_carried(dirty) }
       let before = self.snapshot.lock()
       self.snapshot.set(PermissionSnapshot::{ ..before, checked: clock_monotonic_us() })
       self.snapshot.unlock()

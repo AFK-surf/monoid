@@ -7,10 +7,12 @@
 // them on to Google Cloud). A batch that cannot get there waits for the next round: what goes wrong between a station and
 // still.fail cloud is said most while the way there is broken (2026-11-03: a station's 43 minutes without a presence
 // socket left no line of why). One the cloud refuses is dropped, and lines past what is kept waiting are counted, not
-// kept.
+// kept. What is said from a file kept for this process goes from the disk (log-unsent.ts), after the lines that wait.
+import { createHash } from "node:crypto";
 import { Effect } from "effect";
 import { wall } from "./fibers.ts";
-import { type Level, type Line, writeStderr } from "./log.ts";
+import { type Level, type Line, writeLine, writeStderr } from "./log.ts";
+import { forgetUnsent, keepUnsent, resendUnsent } from "./log-unsent.ts";
 import { scrubMessage } from "./telemetry.ts";
 
 const EVERY_MS = 5_000;
@@ -131,12 +133,17 @@ export function describeError(error: unknown): string {
   return joined.length > MAX_ERROR_TEXT ? `${joined.slice(0, MAX_ERROR_TEXT)}…` : joined;
 }
 
+/// How a body names its station, "" where it was written before the station was enrolled: it goes with the id then had.
+const stationWords = (station: string) => JSON.stringify(attribute("stillfail.station", station));
+
 export type LogExportOptions = {
   /// Read for every batch.
   enabled: () => boolean;
   /// The station's id from its enrollment; null before it is enrolled (nothing is sent then).
   station: () => string | null;
   version: () => string;
+  /// The station's data directory, where batches are kept until the cloud takes them; without it none are.
+  data?: string;
   home?: string;
   /// What each batch says the station runs on and is (main.ts gives them, each left out where not given): the system
   /// as Node names it, the CPU's architecture, the engine (nodejs, moonbit) and the station's role (station, or rig:
@@ -160,6 +167,9 @@ export class LogExport {
   private stop: (() => void) | null = null;
   private saidFailed = 0;
   private closed = false;
+  /// A stop's own flush: what is on the disk waits for the next process.
+  private stopping = false;
+  private readonly resent = new Set<string>();
 
   configure(options: LogExportOptions) {
     this.options = options;
@@ -172,6 +182,7 @@ export class LogExport {
   sendWith(send: (body: string, signal: AbortSignal) => Promise<unknown>, owner?: object) {
     this.send = send;
     this.owner = owner ?? null;
+    this.stopping = false;
   }
 
   /// Flushes waiting lines while `owner`'s transport is still open, then detaches that sender without closing the
@@ -180,6 +191,7 @@ export class LogExport {
   /// is slow or unreachable; a batch still in flight then is aborted and let go, never waited for again.
   async flushAndDetach(owner: object, timeoutMs = 2_000) {
     if (this.owner !== owner) return;
+    this.stopping = true;
     if (timeoutMs > 0) {
       const sent = this.flush();
       await Effect.runPromise(Effect.timeoutOption(Effect.promise(() => sent), `${timeoutMs} millis`));
@@ -202,6 +214,25 @@ export class LogExport {
     if (this.closed || this.options === null || !this.options.enabled()) return;
     this.waiting.push(line);
     this.trim();
+  }
+
+  /// Says `lines`, read from a file kept for this process (`raw`, its text; `at`, when it was made): on stderr now, and
+  /// to the cloud from a file of log-unsent.ts. True once `raw`'s file may go. Where none can be written the lines go
+  /// with this process's own and `raw`'s file stays: twice is fine, lost is not.
+  async sayKept(lines: Line[], raw: string, at: number): Promise<boolean> {
+    for (const line of lines) writeLine(line);
+    const options = this.options;
+    if (options === null) return false;
+    if (lines.length === 0 || !options.enabled()) return true;
+    try {
+      if (options.data === undefined) throw new Error("no data directory");
+      const own = createHash("sha256").update(raw).digest("hex").slice(0, 8);
+      await keepUnsent(options.data, { body: this.body(lines, options.station() ?? ""), lines: lines.length, at, own }, MAX_WAITING);
+      return true;
+    } catch {
+      for (const line of lines) this.add(line);
+      return false;
+    }
   }
 
   /// Past what is kept waiting, the oldest INFO lines go first (a warning or an error says what went wrong), the oldest
@@ -257,7 +288,7 @@ export class LogExport {
       if (options === null || !options.enabled()) {
         this.waiting = [];
         this.dropped = 0;
-        return;
+        break;
       }
       if (station === null) return;
       const lines = this.waiting.splice(0, MAX_BATCH);
@@ -272,15 +303,37 @@ export class LogExport {
           this.dropped += dropped;
           this.trim();
         }
-        // Let go on purpose (a detach past its budget, shutdown): not a failure worth saying.
-        if (signal.aborted) return;
-        // Not through the log: that would send itself.
-        if (wall.now() - this.saidFailed > SAY_FAILED_MS) {
-          this.saidFailed = wall.now();
-          writeStderr(`${new Date(wall.now()).toISOString()}  WARN telemetry: the station's log not sent error=${scrubText(describeError(error), this.home)}\n`);
-        }
+        this.sayFailed(error, signal);
         return;
       }
+    }
+    await this.sendKept(send, owner, signal);
+  }
+
+  /// What the disk holds, once no line waits; never in a stop's own time.
+  private async sendKept(send: (body: string, signal: AbortSignal) => Promise<unknown>, owner: object | null, signal: AbortSignal) {
+    const options = this.options;
+    const station = options?.station() ?? null;
+    if (options?.data === undefined || station === null) return;
+    if (!options.enabled()) return forgetUnsent(options.data);
+    const on = () => !signal.aborted && !this.stopping && this.send === send && this.owner === owner && options.enabled();
+    try {
+      await resendUnsent(options.data, on, (body) => send(body.replace(stationWords(""), () => stationWords(station)), signal).catch((error) => {
+        if (!refused(error)) throw error;
+        this.sayFailed(error, signal);
+      }), this.resent);
+    } catch (error) {
+      this.sayFailed(error, signal);
+    }
+  }
+
+  private sayFailed(error: unknown, signal: AbortSignal) {
+    // Let go on purpose (a detach past its budget, shutdown): not a failure worth saying.
+    if (signal.aborted) return;
+    // Not through the log: that would send itself.
+    if (wall.now() - this.saidFailed > SAY_FAILED_MS) {
+      this.saidFailed = wall.now();
+      writeStderr(`${new Date(wall.now()).toISOString()}  WARN telemetry: the station's log not sent error=${scrubText(describeError(error), this.home)}\n`);
     }
   }
 
@@ -288,6 +341,7 @@ export class LogExport {
   async shutdown() {
     this.stop?.();
     this.closed = true;
+    this.stopping = true;
     if (this.send === null) return;
     const sent = this.flush();
     await Effect.runPromise(Effect.timeoutOption(Effect.promise(() => sent), "5 seconds"));

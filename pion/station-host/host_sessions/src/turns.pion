@@ -49,14 +49,6 @@ fn Running::direct_in_flight(self : Running) -> Bool {
   (self.direct_ack & DIRECT_ACK_BOTH) != 0
 }
 
-fn Running::has_direct_written(self : Running) -> Bool {
-  (self.direct_ack & DIRECT_ACK_WRITTEN) != 0
-}
-
-fn Running::has_direct_read(self : Running) -> Bool {
-  (self.direct_ack & DIRECT_ACK_READ) != 0
-}
-
 fn Running::clear_direct_written(self : Running) -> Unit {
   self.direct_ack = self.direct_ack & (DIRECT_ACK_READ | STEER_ACK_WRITTEN)
 }
@@ -891,6 +883,9 @@ fn retry_failed_preflight_checked(db : sql_db::Db, owner : TurnOwner, key : Stri
     Ok(None) => return Err(RetryFailedErr::RetryStale(404, "unknown session"))
     Err(err) => return Err(RetryFailedErr::RetryTransient(500, err.message))
   }
+  if handoff_ws_is_inactive(text_column(srow, "ws")) {
+    return Err(RetryFailedErr::RetryStale(404, "unknown session"))
+  }
   if owner.rooms.held(key) || owner.active.get(key).is_some() || has_suspended_turn(owner, key) || owner.cmft.has_settling(key) {
     return Err(RetryFailedErr::RetryBusy(409, "session is busy"))
   }
@@ -964,7 +959,8 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
   let detail = optional(text_column(last, "detail"))
   let declared = optional(text_column(last, "declared"))
   let cap_paused = station_sessions::is_cap_paused(outcome, detail)
-  if !station_sessions::is_retryable_turn(outcome, declared, detail) {
+  let auth_failed = outcome == Some("failed") && declared is None && match detail { Some(d) => d.starts_with("auth:"); None => false }
+  if !station_sessions::is_retryable_turn(outcome, declared, detail) && !auth_failed {
     return Err(RetryFailedErr::RetryStale(409, "turn is not retryable"))
   }
   let has_pending = match station_store::has_pending_db(db, key) {
@@ -1009,7 +1005,13 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
     }
     let _ = owner.failover.cap_queue.remove(key)
   }
-  let words = if cap_paused { station_drivers::GO_ON_AFTER_FAILED } else { retry_prompt_words(outcome, declared, detail) }
+  let words = if cap_paused {
+    station_drivers::GO_ON_AFTER_FAILED
+  } else if auth_failed {
+    station_drivers::GO_ON_AFTER_AUTH
+  } else {
+    retry_prompt_words(outcome, declared, detail)
+  }
   let words = with_unread_words(words, left_unread(db, key))
   let settle_action = match hub_action_key {
     Some((hk, seq_idx, _)) => Some((hk, seq_idx))
@@ -1113,15 +1115,50 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
   match plan_res {
     Err(err) if is_missing_or_disabled_profile_error(err) => {
       // Unpinned sessions whose bound profile was removed/disabled auto-failover to a healthy local profile before failing.
-      match try_switch_missing_profile_locally(Some(w), db, owner, active_srow, key, owner.wall_ms(w)) {
+      let now_ms = owner.wall_ms(w)
+      match try_switch_missing_profile_locally(Some(w), db, owner, active_srow, key, now_ms) {
         Some(switched) => {
           active_srow = switched
+          let intent = ResumeWake(thread, words, fail_on_plan_err, pending, restart_turn)
+          let pinned_now = row_flag(active_srow, "profile_pinned").unwrap_or(false)
+          if !admit_auto(w, db, owner, cfg, home, active_srow, key, pinned_now, now_ms, intent) { return Ok(ResumeTurnOutcome::Waiting) }
+          match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+            Ok(Some(refreshed)) => active_srow = refreshed
+            _ => ()
+          }
+          let profile = text_column(active_srow, "profile")
+          if owner.borrow.waits_slot(w, owner, key, profile, pinned_now || cap_admitted(db, key) == profile, ws=text_column(active_srow, "ws"), model=text_column(active_srow, "model")) {
+            keep_auto(owner, key, profile, intent)
+            return Ok(ResumeTurnOutcome::Waiting)
+          }
           let (_, _, plan_row2) = turn_afresh_plan(db, owner, active_srow, key, false)
           planned_mcp_mounts = claude_mcp_servers_for(w, db, owner, plan_row2)
           failure[0] = TurnFailKind::Other
           plan_res = plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, plan_row2, lent, failure~, in_process_runner=has_in_proc, served_endpoint=model_server_endpoint_for_session(owner, key), mcp_servers=planned_mcp_mounts, lent_renews=renews, plugin_tools=claude_plugins_mounted(db, owner, plan_row2), console_only=is_console_only_mode(owner.borrow.share))
         }
-        None => ()
+        None => {
+          // If no local profile is usable and this is a Hub inbox retry (`settle_action.is_some()`,
+          // `!fail_on_plan_err`), hand off to a peer with a free subscription rather than immediately
+          // posting `noProfile`. Manual non-Hub retries stay synchronous so failed handoffs never
+          // swallow their error notice.
+          if !fail_on_plan_err && settle_action.is_some() {
+            if owner.failover.handoff_in_flight.contains(key) {
+              return Ok(ResumeTurnOutcome::Waiting)
+            }
+            let pinned_now = !(sql_db::row_val(active_srow, "profile_pinned") is Num(n, _) && n == 0.0)
+            let skip_mark = owner.failover.handoff_skip_preturn.get(key).unwrap_or("")
+            if skip_mark == "skip" { let _ = owner.failover.handoff_skip_preturn.remove(key) }
+            if !pinned_now && skip_mark != "skip" && handoff_auto_eligible(db, owner, active_srow, key, false, now_ms) {
+              match try_submit_cross_station_handoff(Some(w), db, owner, key, "pre_turn_exhausted", "", now_ms, "", err, failure[0], None, subscription_only=true) {
+                Ok(_) => {
+                  owner.release_slot(key)
+                  return Ok(ResumeTurnOutcome::Waiting)
+                }
+                Err(e) => log_handoff_refusal(Some(w), key, "resume_profile_unavailable", e)
+              }
+            }
+          }
+        }
       }
     }
     _ => ()

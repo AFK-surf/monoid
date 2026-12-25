@@ -22,11 +22,6 @@ pub struct Source {
   pub profile : Option[String]
 }
 
-struct SaidEntry {
-  dir : String
-  said : Said
-}
-
 struct SaidById {
   id : String
   dirs : Map[String, Said]

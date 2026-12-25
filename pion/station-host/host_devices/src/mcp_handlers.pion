@@ -125,45 +125,6 @@ fn enrich_granted_phone_json(
   enrich_granted_phone_json_from_shown(phone_request_shown_json(store, rec), serial, adb_state, server_port, display_outcome=display_outcome)
 }
 
-fn handle_resolve_authorized_phone(
-  store : DevicesStore,
-  phones : Map[String, ActivePhone],
-  now_ms : Int64,
-  now_secs : Int64,
-  session : String,
-  workspace : String,
-  device : String,
-  reply : Channel[Result[(String, String), String]],
-) -> Unit {
-  let live = match store.load_live_phone_grants_for_session(session, now_ms) {
-    Ok(gs) => gs
-    Err(e) => { let _ = reply.send(Err("grant check failed: " + e)); return }
-  }
-  let target = device.trim()
-  let target_lc = ascii_lower(target)
-  for g in live {
-    if store.session_workspace(g.session) != Ok(Some(workspace)) { continue }
-    match store.is_phone_grant_revoked(g.owner, g.id, now_secs) {
-      Ok(true) => continue
-      _ => ()
-    }
-    let owner_lc = ascii_lower(g.owner)
-    for k in phones.keys() {
-      match phones.get(k) {
-        Some(ph) if ph.alive.load() != 0 && ph.workspace == workspace && ascii_lower(ph.owner_email) == owner_lc => {
-          let matched = target == "" || owner_lc == target_lc || ph.serial == target || ph.device_name == target || ph.key == target
-          if matched {
-            let _ = reply.send(Ok((own_str(ph.key), own_str(g.id))))
-            return
-          }
-        }
-        _ => ()
-      }
-    }
-  }
-  let _ = reply.send(Err("this chat holds no live grant for an online phone in workspace"))
-}
-
 fn handle_clear_grant_adb_server(
   doors : Map[String, ActiveDoor],
   grant_server_pids : Mutex[Map[String, Int]],

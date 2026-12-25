@@ -58,10 +58,6 @@ fn kimi_strip_slash(s : String) -> String {
   out
 }
 
-fn kimi_auth_origin(w : World) -> String {
-  kimi_strip_slash(env_get(w, "STILLFAIL_KIMI_AUTH_API").unwrap_or(KIMI_AUTH_DEFAULT))
-}
-
 fn kimi_auth_origin_for(w : World, provider : String, saved_auth_base : Option[String]) -> String {
   match env_get(w, "STILLFAIL_KIMI_AUTH_API") {
     Some(ov) if ov != "" => kimi_strip_slash(ov)
@@ -140,12 +136,6 @@ fn kimi_config(base : String) -> pion_auth_core::KimiConfig {
 
 fn kimi_headers_with(device_id : String, host : String, os : String, arch : String) -> Array[(String, String)] {
   pion_auth_core::kimi_headers(kimi_config_with("", host, os, arch), device_id)
-}
-
-// Formats Kimi renewal errors for logs using only HTTP status and whitelisted RFC 6749/8628 error codes,
-// never logging raw provider free-text bodies.
-fn kimi_safe_error_code(status : Int, raw_err : String) -> String {
-  pion_auth_core::safe_oauth_error_code(status, raw_err)
 }
 
 fn kimi_in(text : String) -> Option[KimiLogin] {

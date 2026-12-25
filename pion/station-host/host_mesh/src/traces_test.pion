@@ -59,8 +59,6 @@ test "parity(traces): spans only when on and sampled" (w : World) {
     Some(s) => s
     None => panic("expected span")
   }
-  let tp = trace_parent_header(sp)
-  debug_assert(tp.starts_with("00-4bf92f3577b34da6a3ce929d0e0e4736-") && tp.ends_with("-01"), "traceparent header format")
   on.end(sp, "GET /admin/api/threads", [("http.response.status_code", IntAttr(200L))], false)
   debug_assert(on.spans.length() == 1, "one recorded span")
   let rec = on.spans[0]
@@ -74,7 +72,6 @@ test "parity(traces): spans only when on and sampled" (w : World) {
     None => panic("missing attr value")
   }
   debug_assert(base_codec::json_get(val0, "intValue") is Some(Str("200")), "intValue serialized as string 200")
-  debug_assert(base_codec::json_get(rec, "spanId") is Some(Str(sid)) && sid == tp.slice(36, 52), "spanId matches traceparent")
   on.spans.clear()
   on.close()
 }

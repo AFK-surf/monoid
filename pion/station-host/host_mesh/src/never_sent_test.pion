@@ -1,0 +1,64 @@
+// Which failed asks were surely never sent (turn_asks.pion `never_sent`): those no connection came for, and none the hub
+// may have given on before.
+
+import "base_codec"
+import "station_sys"
+
+fn ns_popped(rq : ReplyQueue, what : String) -> PeerReply { match hp_reply_pop(rq) { Some(r) => r; None => panic("no answer: " + what) } }
+
+test "never-sent: an ask whose dial timed out or failed was not sent, one whose connection closed after it was written may have run" (w : World) {
+  station_sys::set_world(w)
+  let rq = ReplyQueue::new(8)
+  let late = pp_make("ns-late").plane
+  zz_ask(late, rq, 1L, 1000L)
+  late.active_tick(1000L + CONNECT_MS + 1L)
+  let r = ns_popped(rq, "dial timed out")
+  debug_assert(r.never_sent() && !r.timed_out() && !r.gone(), "no connection came in time")
+
+  let refused = pp_make("ns-refused").plane
+  zz_ask(refused, rq, 2L, 1000L)
+  let _ = refused.peer_completed(zz_done(pp_active_call_for_token(refused, 2L), "no route", "{}"), 1100L, PP_SECS)
+  let r = ns_popped(rq, "dial failed")
+  debug_assert(r.never_sent() && !r.gone(), "its dial failed")
+
+  let cut = pp_make("ns-cut")
+  let p = cut.plane
+  zz_ask(p, rq, 3L, 1000L)
+  p.front_line("{\"id\":" + zz_front_id(cut.front, "connect").to_string() + ",\"ok\":{\"conn\":501,\"remote\":\"" + PP_PEER + "\",\"alpn\":\"x\"}}")
+  zz_drain(p, 1000L)
+  zz_to_read(p, 3L, 71L, 1010L)
+  match p.pool_find_conn(501L) { Some(pc) => p.pool_on_conn_closed(pc, false, 1020L); None => panic("no connection") }
+  let r = ns_popped(rq, "connection closed")
+  debug_assert(!r.never_sent() && r.gone(), "written, then its connection was gone")
+
+  for why in ["the Hub is not connected", PEER_TRANSPORT_BUSY, "the other station could not open stream before write: x"] {
+    Reply::{ queue: rq, token: 9L, wake: 0L }.tell_unreached(why)
+    debug_assert(!ns_popped(rq, why).never_sent(), "not known for sure: " + why)
+  }
+}
+
+test "never-sent: an ask the hub was given and lost may have run, though no connection came as it was asked again directly" (w : World) {
+  station_sys::set_world(w)
+  let ws = "01HZZZZZZZZZZZZZZZZZZZZZZW"
+  let id_a = hss_hex_id(47)
+  let id_b = hss_hex_id(48)
+  let peers_json = "[{\"id\":\"" + id_a + "\",\"name\":\"a\"},{\"id\":\"" + id_b + "\",\"name\":\"b\"}]"
+  let req = base_codec::json_obj([("method", base_codec::json_str("move.job.start")), ("workspace", base_codec::json_str(ws))])
+  for t in [("lost", false), ("hub_down", false), ("no_link", true)] {
+    let (end, never) = t
+    let a = hp_make_plane(id_a, ws, peers_json, MemFs::{ files: Map::new() }, "/never-sent-" + end, "resident", true, true)
+    a.net.endpoint = 1L
+    let rq = ReplyQueue::new(4)
+    let id = ht_ask_id(a, ws, id_b, req, rq, 100L)
+    if end == "lost" { a.hub_peer_lost(200L, 1L, "the hub connection closed") }
+    else {
+      a.hub_peer_frame(base_codec::json_obj([
+        ("type", base_codec::json_str("ask.err")), ("id", base_codec::json_str(id)), ("code", base_codec::json_str(end)), ("error", base_codec::json_str(end)),
+      ]), 200L, 1L)
+    }
+    debug_assert(hp_reply_pop(rq).is_none() && a.net.active.length() == 1, end + ": asked again directly")
+    a.active_tick(200L + CONNECT_MS + 1L)
+    let r = ns_popped(rq, end)
+    debug_assert(r.unreached && !r.stopped && r.never_sent() == never, end + ": " + (match r.result { Err(e) => e; Ok(_) => "ok" }))
+  }
+}

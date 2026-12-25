@@ -12,14 +12,14 @@ import { noPlain } from "./vault-no-plain.ts";
 test("a member field changed from an array to the same text uses the original pending-list behavior", async () => {
   const db = new DatabaseSync(":memory:"), vaults = new VaultStore(db);
   vaults.putVault({ ws: "w", id: "v", seq: 0, members: ["alice-alias"] } as never);
-  const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w" } as never),
+  const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w", members: new Map() } as never),
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
     proxy: {} as never, vaults, plain: noPlain });
   try {
     db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w','r','s','pending',?)")
       .run(JSON.stringify({ ws: "w", id: "r", session: "s", vault: "v", at: 0, item: "i", mode: "env", status: "pending" }));
     await secrets.preparePending("w", true);
-    const pending = () => secrets.pending("w", { ws: "w" } as never, { sub: "alice", email: "alice@example.test" }).map((r) => r.id);
+    const pending = () => secrets.pending("w", { ws: "w", members: new Map() } as never, { sub: "alice", email: "alice@example.test" }).map((r) => r.id);
     assert.deepEqual(pending(), []);
     db.prepare("UPDATE vaults SET body=? WHERE ws='w' AND id='v'")
       .run(JSON.stringify({ ws: "w", id: "v", members: '["alice-alias"]' }));
@@ -61,14 +61,14 @@ test("an old completed lookup is repaired in batches while a prepared old writer
   assert.equal(old.prepare("SELECT 1 FROM vault_member_invalid WHERE ws='w' AND vault='a'").get(), undefined);
   assert.equal(old.prepare("SELECT 1 FROM vault_member_lookup WHERE ws='w' AND sub='alice' AND vault='b'").get(), undefined);
   const db = new DatabaseSync(path), vaults = new VaultStore(db);
-  const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w" } as never),
+  const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w", members: new Map() } as never),
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
     proxy: {} as never, vaults, plain: noPlain });
   try {
     const request = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,'s','pending',?)");
     for (const id of ["a", "b"]) request.run(`r-${id}`, JSON.stringify({ ws: "w", id: `r-${id}`, session: "s",
       vault: id, at: 0, item: "i", mode: "env", status: "pending" }));
-    const pending = () => secrets.pending("w", { ws: "w" } as never, { sub: "alice", email: "alice@example.test" }).map((r) => r.id);
+    const pending = () => secrets.pending("w", { ws: "w", members: new Map() } as never, { sub: "alice", email: "alice@example.test" }).map((r) => r.id);
     assert.equal(vaultMembersComplete(db, "w"), false);
     assert.deepEqual(pending(), ["r-a", "r-b"]);
     assert.equal(backfillVaultMembers(db, "w", 1), false);
@@ -144,13 +144,13 @@ test("a completed old index stays available while its type audit runs in the bac
     members: [i === 0 ? "alice" : "bob"] } as never);
   while (!backfillVaultMembers(db, "w", 32)) {}
   db.exec("DELETE FROM vault_member_type_audit_v3");
-  const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w" } as never),
+  const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w", members: new Map() } as never),
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
     proxy: {} as never, vaults, plain: noPlain });
   try {
     db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w','r','s','pending',?)")
       .run(JSON.stringify({ ws: "w", id: "r", session: "s", vault: "v000", at: 0, item: "i", mode: "env", status: "pending" }));
-    const pending = () => secrets.pending("w", { ws: "w" } as never, { sub: "alice", email: "alice@example.test" }).map((r) => r.id);
+    const pending = () => secrets.pending("w", { ws: "w", members: new Map() } as never, { sub: "alice", email: "alice@example.test" }).map((r) => r.id);
     await secrets.preparePending("w", true);
     assert.equal(vaultMembersComplete(db, "w"), false);
     assert.deepEqual(pending(), ["r"]);
@@ -193,7 +193,7 @@ for (const { description, members, expected } of [
   } });
   const vaults = new VaultStore(observed);
   vaults.putVault({ ws: "w", id: "v", seq: 0, members: ["alice"] } as never);
-  const secrets = new Secrets({ db: observed, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w" } as never),
+  const secrets = new Secrets({ db: observed, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w", members: new Map() } as never),
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
     proxy: {} as never, vaults, plain: noPlain });
   try {
@@ -201,7 +201,7 @@ for (const { description, members, expected } of [
       .run(JSON.stringify({ ws: "w", id: "r", session: "s", vault: "v", at: 0, item: "i", mode: "env", status: "pending" }));
     await secrets.preparePending("w", true);
     armed = true;
-    assert.deepEqual(secrets.pending("w", { ws: "w" } as never, { sub: "alice", email: "alice@example.test" }).map((r) => r.id), expected);
+    assert.deepEqual(secrets.pending("w", { ws: "w", members: new Map() } as never, { sub: "alice", email: "alice@example.test" }).map((r) => r.id), expected);
     assert.equal(armed, false);
   } finally { await secrets.close(); other.close(); db.close(); rmSync(dir, { recursive: true, force: true }); }
 });
@@ -209,7 +209,7 @@ for (const { description, members, expected } of [
 test("the pending-list snapshot leaves an outer transaction under its caller's control", async () => {
   const db = new DatabaseSync(":memory:"), vaults = new VaultStore(db);
   vaults.putVault({ ws: "w", id: "v", seq: 0, members: ["alice"] } as never);
-  const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w" } as never),
+  const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w", members: new Map() } as never),
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
     proxy: {} as never, vaults, plain: noPlain });
   try {
@@ -218,7 +218,7 @@ test("the pending-list snapshot leaves an outer transaction under its caller's c
     await secrets.preparePending("w", true);
     db.exec("BEGIN");
     vaults.putVault({ ws: "w", id: "other", seq: 0, members: ["bob"] } as never);
-    assert.deepEqual(secrets.pending("w", { ws: "w" } as never, { sub: "alice", email: "alice@example.test" }).map((r) => r.id), ["r"]);
+    assert.deepEqual(secrets.pending("w", { ws: "w", members: new Map() } as never, { sub: "alice", email: "alice@example.test" }).map((r) => r.id), ["r"]);
     db.exec("ROLLBACK");
     assert.equal(vaults.vault("w", "other"), null);
   } finally { await secrets.close(); db.close(); }

@@ -958,6 +958,12 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
         whole = true
         self.tell("chat-moved", base_codec::json_obj([("session", str(c, "key")), ("station", str(c, "station")), ("thread", str(c, "thread")), ("there", str(c, "there"))]), sees("ws", str(c, "ws")), None)
       }
+      // (a person is their email, or their sub where they have none: link_open.pion `link_person`)
+      Some(base_codec::Json::Str("linkRooms")) => {
+        let (ws, person) = (field(c, "ws"), field(c, "person"))
+        let who = if person.contains("@") { ("email", str(c, "person")) } else { ("subs", base_codec::json_arr([str(c, "person")])) }
+        self.tell("link_rooms", base_codec::json_obj([]), base_codec::json_obj([("workspace", str(c, "ws")), who]), Some("link_rooms\u{0}" + ws + "\u{0}" + person))
+      }
       Some(base_codec::Json::Str("read")) => self.tell("read", base_codec::json_obj([("viewer", str(c, "viewer")), ("thread", str(c, "thread")), ("n", str(c, "n"))]), base_codec::json_obj([("email", str(c, "viewer")), ("sees", base_codec::json_obj([("thread", str(c, "thread"))]))]), None)
       Some(base_codec::Json::Str("hidden")) => self.tell("hidden", base_codec::json_obj([("thread", str(c, "thread")), ("hidden", str(c, "hidden"))]), base_codec::json_obj([("email", str(c, "viewer")), ("sees", base_codec::json_obj([("thread", str(c, "thread"))]))]), None)
       Some(base_codec::Json::Str("muted")) => self.tell("muted", base_codec::json_obj([("thread", str(c, "thread")), ("muted", str(c, "muted"))]), base_codec::json_obj([("email", str(c, "viewer")), ("sees", base_codec::json_obj([("thread", str(c, "thread"))]))]), None)

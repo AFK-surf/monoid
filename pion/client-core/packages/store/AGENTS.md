@@ -99,6 +99,11 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
 - A workspace's records (`ws_records.pion`) are a row each, their tables made as a workspace's records are first read or
   written, never as the database opens (no schema version), a write touching only the rows it wins: never kept whole
   as one document, whose every row written read and wrote the workspace's whole.
+- A workspace's inbox is a row an entry (`inbox_items.pion`), its table made by the first write, never by an open or a
+  read (a read asks whether it stands, or `no such table` fails a read-only handle). The former `inboxState` document is
+  read beside the rows wherever one stands (an older app writes it again) and moved in by the next write, in its
+  transaction: merged, what either owes a station kept, a station met only where both say so. One that cannot be read
+  refuses the write and stays as it is.
 - A workspace's notices (`notice_rows.pion`) are a row each in as many places as it keeps, a new one over the oldest,
   their table made as one is first kept: a read makes nothing, and neither rows nor the document from before that cannot
   be read are written over.

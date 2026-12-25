@@ -371,7 +371,7 @@ test "FB-241 R2 P0-4 + P1-1/P1-2: move_vault_put_local validates ownerSub/toChai
   let db = fc_ok(sql_db::Db::create(tmp_dir + "/stillfail.db"), "mv_db")
   let _ = match station_vault::VaultStore::new(db) { Ok(s) => s; Err(e) => panic(e) }
   let _ = ensure_vault_use_index_schema(db)
-  let _ = fc_ok(db.run("INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?, 'req_mv', 's1', 'pending', ?)", [text(ws), text("{\"id\":\"req_mv\",\"owner\":\"" + email + "\",\"vault\":\"v_old\"}")]), "seed req")
+  let _ = fc_ok(db.run("INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?, 'req_mv', 's1', 'pending', ?)", [text(ws), text("{\"id\":\"req_mv\",\"owner\":\"" + email + "\",\"ownerSub\":\"" + sub + "\",\"vault\":\"v_old\",\"save\":{\"kind\":\"token\"}}")]), "seed req")
   db.close()
 
   let old_log = e2e_seed(71)
@@ -757,7 +757,7 @@ test "FB-241 R3 P0-A/P0-B/P1-1/P1-2/P1-3: explicit Interactive vs Sync mode, los
   let mv_db = fc_ok(sql_db::Db::create(mv_dir + "/stillfail.db"), "r3mv_db")
   let _ = match station_vault::VaultStore::new(mv_db) { Ok(s) => s; Err(e) => panic(e) }
   let _ = ensure_vault_use_index_schema(mv_db)
-  let _ = fc_ok(mv_db.run("INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?, 'req_empty_v', 's1', 'pending', ?)", [text(ws), text("{\"id\":\"req_empty_v\",\"owner\":\"" + email + "\",\"sub\":\"" + sub + "\",\"vault\":\"\",\"save\":{\"kind\":\"token\"}}")]), "seed empty vault save")
+  let _ = fc_ok(mv_db.run("INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?, 'req_empty_v', 's1', 'pending', ?)", [text(ws), text("{\"id\":\"req_empty_v\",\"owner\":\"" + email + "\",\"ownerSub\":\"" + sub + "\",\"vault\":\"\",\"save\":{\"kind\":\"token\"}}")]), "seed empty vault save")
   mv_db.close()
 
   let mv_files : Map[String, String] = Map::new()
@@ -785,7 +785,7 @@ test "FB-241 R3 P0-A/P0-B/P1-1/P1-2/P1-3: explicit Interactive vs Sync mode, los
   }
   debug_assert(st_after_safe == "pending", "R3 P1-2: safe-mode move must NOT run non-safe-mode cleanup")
 
-  // P1-3: Turn safe mode OFF and send `r2` with `owner = sub` -> MUST resolve `owner_email` and withdraw `vault: ""` pending save!
+  // P1-3: Turn safe mode OFF and send `r2` with `owner = sub` -> MUST withdraw the account's `vault: ""` pending save!
   let _ = mv_files.remove(mv_dir + "/mesh/lock-pending.json")
   mv_db2.close()
   let (_, rb2_json) = e2e_sign_reset(ws, sub, 2L, rb_h, r_b, r_a, a_dev, 3100L, a_sign)
@@ -802,7 +802,7 @@ test "FB-241 R3 P0-A/P0-B/P1-1/P1-2/P1-3: explicit Interactive vs Sync mode, los
   let st_after_off = match fc_ok(mv_db3.first("SELECT status FROM vault_requests WHERE ws=? AND id='req_empty_v'", [text(ws)]), "read req off") {
     Some(r) => row_text(r, "status"); None => panic("missing req_empty_v")
   }
-  debug_assert(st_after_off == "withdrawn", "R3 P1-3: owner=sub move MUST resolve owner_email and withdraw vault=\"\" pending save, got " + st_after_off)
+  debug_assert(st_after_off == "withdrawn", "R3 P1-3: owner=sub move MUST withdraw the account's vault=\"\" pending save, got " + st_after_off)
   mv_db3.close()
   let _ = station_sys::unlink(mv_dir + "/stillfail.db")
   let _ = station_sys::unlink(mv_dir + "/stillfail.db-wal")

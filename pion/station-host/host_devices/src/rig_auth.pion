@@ -61,17 +61,6 @@ pub fn hex_decode(s : String) -> Option[Bytes] {
   Some(out)
 }
 
-pub fn bytes_to_hex(b : Bytes) -> String {
-  let hex = "0123456789abcdef"
-  let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    let v = b[i].to_int() & 0xff
-    sb.write_byte(hex.code_unit_at((v >> 4) & 0xf).to_byte())
-    sb.write_byte(hex.code_unit_at(v & 0xf).to_byte())
-  }
-  sb.to_string()
-}
-
 pub fn is_hex_lower(s : String, expected_len : Int) -> Bool {
   if s.length() != expected_len {
     return false

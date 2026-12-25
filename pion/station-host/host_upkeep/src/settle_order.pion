@@ -1,0 +1,48 @@
+// In which order what is owed the other stations is asked of them, from one settling to the next. A settling asks a
+// station that did not answer nothing more (host_sessions `ask_in_turn`), so one thing owed that is never answered would
+// keep all behind it at the same station from ever being asked: the first of each station's that got no answer is asked
+// last the next time. (Node asks each again at a backoff of its own.)
+
+pub struct SettleOrder {
+  // Those to be asked last, the one put back longest ago first: `<kind>\n<id>`.
+  back : Mutex[Array[String]]
+}
+
+pub fn SettleOrder::new() -> SettleOrder { SettleOrder::{ back: Mutex::new([]) } }
+
+// One settling of the things owed of one `kind`.
+struct SettleRound {
+  order : SettleOrder
+  kind : String
+  // The stations one of its things was put back for already.
+  stations : Map[String, Bool]
+}
+
+fn SettleOrder::round(self : SettleOrder, kind : String) -> SettleRound { SettleRound::{ order: self, kind: kind, stations: Map::new() } }
+
+// `owed` in the order to ask it in, `id` naming each.
+fn[T] SettleRound::sorted(self : SettleRound, owed : Array[T], id : (T) -> String) -> Array[T] {
+  let last : Array[String] = []
+  self.order.back.with_lock(fn(back) { for k in back { last.push(k) } })
+  let out : Array[T] = []
+  for x in owed { if !last.contains(self.kind + "\n" + id(x)) { out.push(x) } }
+  for k in last { for x in owed { if self.kind + "\n" + id(x) == k { out.push(x) } } }
+  out
+}
+
+// `id`, owed station `to`, was asked for: put back where it got no answer and is the first of `to`'s in this settling,
+// in its place again once it is answered.
+fn SettleRound::asked(self : SettleRound, id : String, to : String, answered : Bool) -> Unit {
+  if !answered {
+    if self.stations.contains(to) { return }
+    self.stations.set(to, true)
+  }
+  let key = self.kind + "\n" + id
+  self.order.back.with_lock(fn(back) {
+    let kept : Array[String] = []
+    for k in back { if k != key { kept.push(k) } }
+    back.clear()
+    for k in kept { back.push(k) }
+    if !answered { back.push(key) }
+  })
+}

@@ -34,7 +34,6 @@ enum OverviewBuild {
 enum PendingOverviewKind {
   Direct
   WithField(String, String)
-  WithIntField(String, Int)
   MergeField(String, String)
   // The overview with a field of its own beside its fields (`POST /profiles/:id/move`'s `movedId`).
   WithTop(String, String)
@@ -221,7 +220,6 @@ fn format_overview_body(kind : PendingOverviewKind, ov : base_codec::Json) -> St
   match kind {
     Direct => base_codec::json_stringify(ov)
     WithField(k, v) => base_codec::json_stringify(base_codec::json_obj([(k, base_codec::json_str(v)), ("overview", ov)]))
-    WithIntField(k, n) => base_codec::json_stringify(base_codec::json_obj([(k, base_codec::json_int(n)), ("overview", ov)]))
     WithTop(k, v) => {
       // (a copy: the overview built may be another answer's too)
       let fs : Array[(String, base_codec::Json)] = []

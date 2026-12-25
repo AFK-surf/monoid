@@ -10,14 +10,10 @@ fn make_signed_stamped(
   text : String,
   aseq : Int64,
 ) -> (base_codec::Json, String, group_proto::GroupEventFrame) {
-  let ch = GroupChannel::new("g-hist", seed)
-  ch.member = author
-  let built = match ch.build_signed_post_events(space, topic, "msg.post", base_codec::json_obj([("text", base_codec::json_str(text))]), 1000L + aseq, 0L) {
-    Ok(b) => b
-    Err(e) => panic(e)
-  }
-  let raw = built.body.slice(11, built.body.length() - 2)
-  let ev = match group_proto::GroupEventFrame::from_json(raw) {
+  let ev = match sign_group_event(seed, group_proto::GroupEventFrame::{
+    v: 2, space, author, device: "", dseq: 1L, hlc: [1000L + aseq, 0L], prev: "", topic, kind: "msg.post", enc: 0,
+    body: base_codec::json_obj([("text", base_codec::json_str(text))]), sig: None,
+  }) {
     Ok(f) => f
     Err(e) => panic(e)
   }

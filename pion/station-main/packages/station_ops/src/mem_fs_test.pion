@@ -219,9 +219,6 @@ pub fn MemFs::ops(self : MemFs) -> OpsFs {
         if self.rename_fail_code == "EPERM" || self.rename_fail_code == "EACCES" {
           return Err(FsErr::PermissionDenied(self.rename_fail_code))
         }
-        if self.rename_fail_code == "EXDEV" {
-          return Err(FsErr::CrossDevice(self.rename_fail_code))
-        }
         return Err(FsErr::Busy(self.rename_fail_code))
       }
       let fi = self.find_idx(from)

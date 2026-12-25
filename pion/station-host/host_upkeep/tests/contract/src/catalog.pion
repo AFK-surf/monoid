@@ -1,5 +1,3 @@
-import "base_codec"
-import "proc"
 import "host_upkeep"
 import "host_runtime"
 import "sql_db"
@@ -36,25 +34,4 @@ fn retirement(w : World,data : String,ws : String) -> Result[String,String] {
   let result = host_upkeep::retire_preview(db,host_runtime::CancelToken::new(),data,v.workspace,v.home,[],[],[])
   db.close()
   Ok(result?.to_json())
-}
-
-fn test_login(w : World,data : String,service : String) -> Result[String,String] {
-  let registered : Map[String,host_upkeep::LoginStart] = Map::new()
-  registered.set("local",host_upkeep::LoginStart::{start:fn(id : String,home : String,_v : host_upkeep::UpkeepViewer,_t : host_runtime::CancelToken) -> Result[base_codec::Json,String] {
-    // The test issuer runs on loopback. Its device authorization response is
-    // stored in the real reserved home before the public job is returned.
-    let endpoint = fs_read(w,data + "/issuer")?
-    let opts = proc::spawn_options()
-    let child = proc::child_spawn(w,["curl","-fsS","--max-time","3","--data","client_id=integration","-o",home + "/response",endpoint],opts)?
-    let result = proc::child_wait(w,child)
-    proc::child_close(w,child)
-    match result? { Exited(0) => (); _ => return Err("device authorization failed") }
-    match base_codec::json_parse(fs_read(w,home + "/response")?) {
-      Ok(info) => Ok(base_codec::json_obj([("id",base_codec::json_str(id)),("url",base_codec::json_get(info,"verification_uri").unwrap_or(base_codec::json_null()))]))
-      Err(_) => Err("invalid device authorization response")
-    }
-  }})
-  let registry = host_upkeep::LoginProviders::{services:registered,access:Map::new(),runtimes:Map::new()}
-  let ask = upkeep_routes_wire::LoginRequest::{service:Some(service),access:None,runtime:None,kiro:None}
-  Ok(host_upkeep::create_login(w,data,host_runtime::CancelToken::new(),viewer("home"),ask,registry)?.to_json())
 }

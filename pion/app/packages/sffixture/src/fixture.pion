@@ -1239,9 +1239,12 @@ pub fn fixture_chats(f : Fixture, params : collections::OrderedMap[String, codec
   } else {
     (days, 0)
   }
-  let chats : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("stations", if scope_ == "ws1" { stations } else { codec::Json::Array([]) }), ("days", codec::Json::Array(days)), ("leading", codec::Json::String("agents")), ("note", codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", (if empty { codec::Json::True } else { codec::Json::False }))]))), (// the stations at a glance (Station's place in the bar): Willow online, Maple not (the web's demo: its one, online)
+  let chats : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("stations", if scope_ == "ws1" { stations } else if scope_ == "ws2" && fixture_ws2_has_station(f.mode) { codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws2/st9"))]))]) } else { codec::Json::Array([]) }), ("days", codec::Json::Array(days)), ("leading", codec::Json::String("agents")), ("note", codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", (if empty { codec::Json::True } else { codec::Json::False }))]))), (// the stations at a glance (Station's place in the bar): Willow online, Maple not (the web's demo: its one, online)
     "glyph", if scope_ == "ws1" && f.mode != "webdemo" {
       codec::Json::Object(collections::ordered_map_from_array([("online", if rich { codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None) } else { codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None) }), ("dim", if rich { codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None) } else { codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None) }), ("failing", if rich { codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None) } else { codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None) }), ("working", if rich { codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None) } else { codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None) }), ("connecting", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("label", codec::Json::String("1 台在线")), ("running", codec::Json::Number(running.to_double(), Option::None)), ("now", codec::Json::String("\{running} 个 agent 正在运行")), ("unit", codec::Json::String("个 agent 正在运行"))]))
+    } else if scope_ == "ws2" && !fixture_ws2_has_station(f.mode) {
+      // (个人 has no station: what the core says of none, as `workspaces` counts it and its page asks for the first)
+      codec::Json::Object(collections::ordered_map_from_array([("online", codec::Json::Number(0.0, Option::None)), ("dim", codec::Json::Number(0.0, Option::None)), ("failing", codec::Json::Number(0.0, Option::None)), ("working", codec::Json::Number(0.0, Option::None)), ("connecting", codec::Json::Number(0.0, Option::None)), ("label", codec::Json::String("暂无 agent 在运行"))]))
     } else {
       codec::Json::Object(collections::ordered_map_from_array([("online", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("dim", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("failing", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("working", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("connecting", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("label", codec::Json::String("1 台在线"))]))
   })]))
@@ -1353,6 +1356,13 @@ pub fn fixture_topic(f : Fixture, name : String, params : collections::OrderedMa
 /// draft's for a draft's topic (fixture_topic).
 // kept across runs: let go as a fixture is made (fixture)
 // moved to 00_init_order.pion: fixture_answers
+
+///|
+/// Whether 个人 (ws2) has a station in `mode`: none but where a screen is about one there. `workspaces`' count of it and
+/// what `chats` says of its stations are one roster in the core, so both are made of this.
+fn fixture_ws2_has_station(mode : String) -> Bool {
+  fixture_triage_mode(mode) || mode == "settings-first-station"
+}
 
 ///|
 fn fixture_triage_mode(mode : String) -> Bool {
@@ -1839,9 +1849,9 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     f.mode == "chat-browser-tab" ||
     f.mode == "chat-browser-agent-driving" ||
     f.mode.starts_with("screen-") {
-      codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stations", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("members", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-1")), ("name", codec::Json::String("星火工作室")), ("stations", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("members", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("stations", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("members", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))])
+      codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stations", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("members", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-1")), ("name", codec::Json::String("星火工作室")), ("stations", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("members", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("stations", codec::Json::Number(0.0, Option::None)), ("members", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))])
     } else {
-      codec::Json::Array([codec::Json::Object(fix_ui_config_into(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stations", codec::Json::Number(if settings::fx_no_station(f.mode) { 0.0 } else { 2.0 }, Option::None)), ("members", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]))), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("stations", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("members", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))])
+      codec::Json::Array([codec::Json::Object(fix_ui_config_into(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stations", codec::Json::Number(if settings::fx_no_station(f.mode) { 0.0 } else { 2.0 }, Option::None)), ("members", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]))), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("stations", codec::Json::Number(if fixture_ws2_has_station(f.mode) { 1.0 } else { 0.0 }, Option::None)), ("members", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))])
     }), ("invitations", codec::Json::Array([])), ("loaded", codec::Json::True)]))]))
     "prefs" => {
       let lf : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
@@ -2610,6 +2620,9 @@ fn fixture_experimental(mode : String) -> collections::OrderedMap[String, Bool] 
   if fix_speech_plugins() {
     on.set("plugins", true)
   }
+  if ui::env("STILLFAIL_FILM_MONOID_LINK") == "1" {
+    on.set("monoidLink", true)
+  }
   on
 }
 
@@ -3350,6 +3363,9 @@ pub fn fixture(mode : String) -> sfbase::Source {
           ]))))
         }
         "session.handoff" => {
+          if f.mode == "chat-stuck-switching" {
+            return
+          }
           done(Ok(codec::Json::Object(collections::ordered_map_from_array([("ok", codec::Json::True)]))))
         }
         "session.unlockAuto" => {

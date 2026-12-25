@@ -112,42 +112,6 @@ fn move_error(status : Int, why : String) -> host_http::Reply { move_reply(statu
 
 fn move_words(lang : host_upkeep::Words, key : String, args : Array[(String,String)]) -> String { lang.tr(key,args) }
 
-// What station `peer` answers `request`: a failure as `stop` is cancelled first, the ask having gone all the same.
-fn ask_station(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, bytes : Option[String], stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[base_codec::Json,String] {
-  let queue = host_mesh::ReplyQueue::new(1)
-  let raw = match bytes { Some(b) => Some(b.to_bytes()); None => None }
-  let _ = plane.ask_to(Some(ws),peer,request,raw,host_mesh::Reply::{queue:queue,token:0L,wake:0L})
-  match queue.recv_until(stop,75000L) {
-    Got(r) => match r.result { Ok(a) => Ok(a.json()); Err(e) => Err(if r.unreached { move_words(lang,"station.move.why.unanswered",[]) } else { e }) }
-    Closed | Stopped => Err(move_words(lang,"station.move.why.stopping",[]))
-    Late => Err(move_words(lang,"station.move.why.unanswered",[]))
-  }
-}
-
-// `ask_station` saying beside its failure whether the other station refused it (`true`: answered so, never taken
-// there), apart from one it may have taken but did not answer (unreached, not in time, stopping).
-fn ask_station_said(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[base_codec::Json, (String, Bool)] {
-  let queue = host_mesh::ReplyQueue::new(1)
-  let _ = plane.ask_to(Some(ws),peer,request,None,host_mesh::Reply::{queue:queue,token:0L,wake:0L})
-  match queue.recv_until(stop,75000L) {
-    Got(r) => match r.result { Ok(a) => Ok(a.json()); Err(e) => if r.unreached || r.stopped || r.stopping { Err((if r.unreached { move_words(lang,"station.move.why.unanswered",[]) } else { e }, false)) } else { Err((e, true)) } }
-    Closed | Stopped => Err((move_words(lang,"station.move.why.stopping",[]), false))
-    Late => Err((move_words(lang,"station.move.why.unanswered",[]), false))
-  }
-}
-
-// `ask_station` with the bytes of `file` after the request, read as they go (a hand-over's files): not answered, said
-// as a sending of files that did not go (handover.ts `carryUnanswered`).
-fn ask_station_file(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
-  match ask_station_file_said(lang,plane,ws,peer,request,file) { Ok(a) => Ok(a); Err((e, _)) => Err(e) }
-}
-
-// `ask_station_file` saying beside its failure whether the other station refused it, as `ask_station_said`.
-fn ask_station_file_said(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, file : station_sys::ReadOnlyFile, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[base_codec::Json, (String, Bool)] {
-  let r = plane.ask_file(Some(ws),peer,request,file,stop=stop)
-  match r.result { Ok(a) => Ok(a.json()); Err(e) => Err((if r.unreached { move_words(lang,"station.move.why.carryUnanswered",[]) } else { e }, !(r.unreached || r.stopped || r.stopping))) }
-}
-
 fn plane_answer(plane : host_mesh::PlaneInbox, roster : Bool, ws : String) -> base_codec::Json {
   let queue = host_mesh::ReplyQueue::new(1)
   let to = host_mesh::Reply::{queue:queue,token:0L,wake:0L}
@@ -860,12 +824,12 @@ fn MoveHandle::hand(self : MoveHandle, w : World, data : String, plane : host_me
     fn(o : host_upkeep::HandOut, connects_to_carry : Array[base_codec::Json]) -> Result[Unit,String] {
       let ha = Some(self.hold_all_for_move(box, lang, wait_turn))
       host_upkeep::hand_over(w,o,hooks_for(data,box),fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
-        if field(req,"method") != "handover.begin" || connects_to_carry.length() == 0 { return ask_station(lang,plane,ws,to,req,bytes) }
+        if field(req,"method") != "handover.begin" || connects_to_carry.length() == 0 { return ask_chat(lang,plane,ws,to,req,bytes) }
         let answer = ask_station(lang,plane,ws,to,with_key(req,"described",base_codec::json_arr(connects_to_carry)),bytes)?
         check_connects_handover_caps(connects_to_carry,answer)?
         Ok(answer)
-      },fn(req : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
-        ask_station_file(lang,plane,ws,to,req,file)
+      },fn(req : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[base_codec::Json,host_upkeep::SendFail] {
+        ask_chat_file(lang,plane,ws,to,req,file)
       },routes=Some(hub_handover_routes(plane)),kept_sends=Some(self.kept_sends_fn()),hold_all=ha,pause_check=Some(fn(final_pass : Bool) -> Result[Unit,String] { self.pause_check(o.id,lang,final_pass) }),told=Some(self.told_for(o.id)))
     },
     stopped_for=stopped_for, no_history=no_history, keys_override=keys_override, moved_connects=moved_connects,
@@ -955,25 +919,30 @@ fn MoveHandle::told_for(self : MoveHandle, id : String) -> host_upkeep::Handover
   }
 }
 
-fn MoveHandle::settle_all(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], only : String) -> Unit {
+fn MoveHandle::settle_all(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], only : String, order~ : host_upkeep::SettleOrder = host_upkeep::SettleOrder::new()) -> Unit {
+  // (a turn waits for this one, so its asks end as a turn's do: a station found gone holds it up once for the hand-overs
+  // owed it, once for the connects' moves and once for what is lent it, not once for each, one kind never keeping the
+  // next from being asked; the turn after begins with none found gone, as Node's)
+  let base = plane
   // (one that went and is not shown there yet, as a process before left it too: said moving till it is)
-  settle(w,data,plane,box,only,kept_sends=Some(self.kept_sends_fn()),told=Some(host_upkeep::OutsTold::{
+  settle(w,data,base.in_turn(),box,only,order=order,kept_sends=Some(self.kept_sends_fn()),told=Some(host_upkeep::OutsTold::{
     unshown: fn(id : String, ws : String, to : String, to_name : String, keys : Array[String]) -> Unit { self.shown.unshown(id,ws,to,to_name,keys) },
     settled: fn(id : String) -> Unit { self.shown.end(id) },
   }))
   self.wake_usage_sync(only)
+  let plane = base.in_turn()
   // (the connect directory in line with config.json, and with the station settled with: before a move of its kept is
   // taken for one that never went (move/connects.ts: H→S lost, S→T, H must not run it again))
   self.refresh_directory(w,data,plane,box)
   if only != "" { let _ = self.exchange_directory(w,data,plane,box,only,PROBE_MS) }
-  settle_connects(w,data,plane,box,only,fn(p : String) -> Bool { self.exchange_directory(w,data,plane,box,p,PROBE_MS) })
+  settle_connects(w,data,plane,box,only,fn(p : String) -> Bool { self.exchange_directory(w,data,plane,box,p,PROBE_MS) },order=order)
   // (what a stop left of lending put right, the hand-overs settled first: no turn under way)
   match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
     Ok(db) => { let r = host_upkeep::lent_recover(w,data,db); db.close(); match r { Err(e) => io_eprintln(w,"move: what was being lent not put right: " + e); Ok(_) => () } }
     Err(e) => io_eprintln(w,"move: what was being lent not put right: " + e.message)
   }
   // (and the logins lent for nothing more: taken back where nothing there runs on them)
-  self.lent_looked(w,data,plane,"",only,"")
+  self.lent_looked(w,data,base.in_turn(),"",only,"",order=order)
   // (recover chats waiting in stopped.log whose needed account is now locally available)
   let (_,home) = here_of(plane)
   settle_arrived(data,home,box)
@@ -1046,7 +1015,8 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
   // never re-install holds from a stale stopped.log snapshot here or a concurrent `move.arrived` could be re-locked)
   let (here,_) = here_of(plane)
   let _ = here
-  self.settle_all(w,data,plane,box,"")
+  let order = host_upkeep::SettleOrder::new()
+  self.settle_all(w,data,plane,box,"",order=order)
   // timer: what a hand-over still owes a station that did not answer is asked again with a backoff, as it comes back
   let mut wait = 60000L
   let mut settle_at = clock_now_ms(w) + wait
@@ -1059,7 +1029,7 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
       Ok(n) => n
       Err(_) => {
         if clock_now_ms(w) >= settle_at {
-          self.settle_all(w,data,plane,box,"")
+          self.settle_all(w,data,plane,box,"",order=order)
           wait = if wait < 900000L { wait * 2L } else { 900000L }
           settle_at = clock_now_ms(w) + wait
         }
@@ -1071,10 +1041,11 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
     match next { Some(Pending) => (); _ => { wait = 60000L; settle_at = clock_now_ms(w) + wait } }
     let lang = host_upkeep::config_lang(w,data)
     match next {
-      Some(Go(to,_,_,_,_,_,_,_,_,_,_,_,_)) | Some(Back(to,_,_,_,_,_,_,_,_,_)) => self.settle_all(w,data,plane,box,to)
-      Some(Asked(req)) => self.settle_all(w,data,plane,box,req.peer)
+      Some(Go(to,_,_,_,_,_,_,_,_,_,_,_,_)) | Some(Back(to,_,_,_,_,_,_,_,_,_)) => self.settle_all(w,data,plane,box,to,order=order)
+      Some(Asked(req)) => self.settle_all(w,data,plane,box,req.peer,order=order)
       Some(Pending) | None => ()
     }
+    let plane = match next { None | Some(Pending) => plane; _ => plane.in_turn() }
     match next {
       None => break
       Some(Go(to,name,ws,module,item,by,with_needs,arrive_stopped,wait_done,ask_history,history,wait_busy,light)) => {

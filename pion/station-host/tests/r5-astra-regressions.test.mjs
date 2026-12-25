@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
+import { once } from "node:events";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createRequire } from "node:module";
@@ -273,10 +274,12 @@ test("P2-3: is_launcher recognizes executable under path containing spaces and d
   const answerPath = join(dataDir, "run", "channel-answer");
   const child = spawn(fakeLauncher, [
     "-e",
-    `const fs=require("fs");process.on("SIGHUP",()=>{fs.writeFileSync(${JSON.stringify(hupMarker)},"1");fs.writeFileSync(${JSON.stringify(answerPath)},"ok\\n");});setInterval(()=>{},1000);`,
-  ], { stdio: "ignore" });
+    `const fs=require("fs");process.on("SIGHUP",()=>{fs.writeFileSync(${JSON.stringify(hupMarker)},"1");fs.writeFileSync(${JSON.stringify(answerPath)},"ok\\n");});setInterval(()=>{},1000);process.stdout.write("ready");`,
+  ], { stdio: ["ignore", "pipe", "ignore"] });
   try {
-    await delay(150);
+    // A SIGHUP that comes before the handler stands ends the fake launcher: it says when it does.
+    const said = await Promise.race([once(child.stdout, "data").then(([d]) => String(d)), once(child, "exit").then(() => "exited")]);
+    assert.equal(said, "ready");
     writeFileSync(join(dataDir, "run", "station.json"), JSON.stringify({ pid: child.pid, channel: 1 }));
     const res = spawnSync(binary, ["channel", "beta", "--data", dataDir], { encoding: "utf8" });
     assert.equal(res.status, 0, `channel beta failed: ${res.stderr}\n${res.stdout}`);

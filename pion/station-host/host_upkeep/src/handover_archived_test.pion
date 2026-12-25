@@ -195,10 +195,10 @@ test "HandOut to HandIns e2e: archived empty-ws chat carries packed .tar.zst, pr
   let ask = fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
     ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), bytes, flushing=Some(ha_noop_flush))
   }
-  let ask_file = fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+  let ask_file = sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
     let sp = ha_spooled(dst, f)
     ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), None, spool=sp, flushing=Some(ha_noop_flush))
-  }
+  })
   match hand_over(w, out, hooks, ask, ask_file) {
     Ok(_) => ()
     Err(e) => panic("archived hand_over failed: " + e)

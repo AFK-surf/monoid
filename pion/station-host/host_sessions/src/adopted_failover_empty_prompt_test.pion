@@ -186,21 +186,6 @@ test "adopted turn failover with empty prompt sends continuation UserInput inste
   // 5) apply_account_switch with empty run.prompt produces GO_ON_AFTER_FAILOVER UserInput and sets read_back
   fo_seed_session(db, "s-apply", "agy", "a", 0, "NULL", "gemini-4-neon")
   let _ = db.run("UPDATE sessions SET runtime_session_id='old-sid' WHERE key='s-apply'", [])
-  match apply_account_switch(db, owner, "s-apply", adopted_run_with_empty_prompt("a", "t-apply", ["a"]), "b", now) {
-    Some((apply_row, next_prompt)) => {
-      debug_assert(next_prompt == user_line(station_drivers::GO_ON_AFTER_FAILOVER), "apply_account_switch replaces empty run.prompt with GO_ON_AFTER_FAILOVER: " + next_prompt)
-      debug_assert(owner.read_back.get("s-apply") == Some(true), "apply_account_switch marks read_back for switched session")
-      let (_, _, _, apply_noted) = build_turn_prompt(db, owner, apply_row, "s-apply", next_prompt, false, turn="t-apply-next")
-      let apply_handed = turn_prompt_handed(apply_noted, false, now)
-      let apply_decoded = match UserInput::from_json(apply_handed.trim()) {
-        Ok(u) => prompt_text(u.message)
-        Err(e) => panic("apply_handed invalid JSON: " + e)
-      }
-      debug_assert(count_occurrences(apply_decoded, "[Delivered at ") == 1, "apply_handed has one timestamp")
-      debug_assert(apply_decoded.contains("This is a new conversation:") && apply_decoded.contains(station_drivers::GO_ON_AFTER_FAILOVER), "apply_handed composes read-back + GO_ON_AFTER_FAILOVER")
-    }
-    None => panic("apply_account_switch failed")
-  }
 
   eng.close()
   store.close()

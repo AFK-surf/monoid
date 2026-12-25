@@ -6,8 +6,6 @@ pub let COMPACTION_TIMES_MAX : Int = 20
 
 pub let COMPACTION_DEDUP_WINDOW_MS : Int64 = 60_000L
 
-pub let SESSION_COMPACTIONS_DDL : String = "CREATE TABLE IF NOT EXISTS session_compactions (session TEXT PRIMARY KEY, times TEXT NOT NULL) WITHOUT ROWID"
-
 pub fn parse_compaction_times(raw : base_codec::Json) -> Array[Int64] {
   let out : Array[Int64] = []
   match raw {

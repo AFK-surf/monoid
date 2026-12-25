@@ -357,7 +357,7 @@ fn share_account_row(r : view::View, now : () -> ProfileRow, group : () -> sfbas
 /// 「消耗两个图横着排」, so the picture is pool_share_w wide).
 pub fn pool_share_open(core : settings::Core, scope_ : () -> String) -> Unit {
   let pools = signals::computed(fn(_) {
-    collections::arr_map(settings::items((core.topic)("profilesOverview", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(scope_()))]; collections::ordered_map_from_array(pairs) })).get().value, "pools"), ov_pool_of)
+    sfbase::overview_pools_of((core.topic)("profilesOverview", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(scope_()))]; collections::ordered_map_from_array(pairs) })).get().value)
   }, same=fn(a, b) { a == b }, loc="src/sfpages/share_quota.pion@stillfail")
   share_picture_open("web-main.share.pool", w=pool_share_w, scroll=view::Scroll::new(), fn(v, flat) {
     share_frame_node(v, flat, fn() { "" }, fn(p) {

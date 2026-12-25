@@ -273,25 +273,6 @@ export const MovesLive = Layer.effectDiscard(
               }
               return null;
             },
-            ownerEmail: (w: string, ownerSub: string) => {
-              const seen = seenDevicesOf(cloud).members(w).get(ownerSub);
-              if (typeof seen === "string" && seen.includes("@")) return seen.toLowerCase();
-              const at = w === cloud.home() ? null : w;
-              const lockedEmail = cloud.locked(at)?.state?.members.get(ownerSub)?.email;
-              if (typeof lockedEmail === "string" && lockedEmail.includes("@")) return lockedEmail.toLowerCase();
-              try {
-                const rows = store.db.prepare("SELECT body FROM vault_requests WHERE ws = ?").all(w) as { body: string }[];
-                for (const r of rows) {
-                  try {
-                    const jb = JSON.parse(r.body) as Record<string, unknown>;
-                    const rSub = typeof jb.sub === "string" ? jb.sub : "";
-                    const rOwner = typeof jb.owner === "string" ? jb.owner.trim().toLowerCase() : "";
-                    if (rSub === ownerSub && rOwner.includes("@")) return rOwner;
-                  } catch { /* ignore malformed row */ }
-                }
-              } catch { /* ignore missing table */ }
-              return null;
-            },
             chainsFor: (roots: string[]) => {
               const pc = personChainsOf(cloud);
               const out: Record<string, unknown[]> = {};
@@ -301,7 +282,7 @@ export const MovesLive = Layer.effectDiscard(
               }
               return out;
             },
-            applyResets: (w: string, ownerSub: string, ownerEmail: string, resets: Json[], resetChains: Record<string, unknown[]>) => {
+            applyResets: (w: string, ownerSub: string, resets: Json[], resetChains: Record<string, unknown[]>) => {
               const chainMap = new Map<string, unknown[]>();
               for (const [k, v] of Object.entries(resetChains)) {
                 if (Array.isArray(v) && v.length > 0) chainMap.set(k, v);
@@ -317,7 +298,6 @@ export const MovesLive = Layer.effectDiscard(
                 },
                 w,
                 ownerSub,
-                ownerEmail,
                 resets as VaultReset[],
                 chainMap,
                 held,

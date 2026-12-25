@@ -393,7 +393,7 @@ decide() {
         pion_scale=false
       fi
     fi
-  elif [ "${GITHUB_REF:-}" = refs/heads/main ] && [ "${GITHUB_EVENT_NAME:-}" = push ]; then
+  elif [ "${GITHUB_REF:-}" = refs/heads/main ] && [ "${GITHUB_EVENT_NAME:-}" = schedule ]; then
     station_host_macos=false
     station_host_macos_unit=false
     station_host_macos_sessions=false

@@ -21,7 +21,7 @@ fn rig_tv_unit_sign(seed : Bytes, kind : String, body : form::Json, key_id : Str
     ("body", body),
     ("sig", form::Json::Obj([
       ("key", form::Json::Str(key_id)),
-      ("sig", form::Json::Str(bytes_to_hex(sig))),
+      ("sig", form::Json::Str(crypto::bytes_to_hex(sig))),
     ])),
   ])
 }

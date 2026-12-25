@@ -6,6 +6,7 @@
 
 import "base_codec"
 import "effect"
+import "protocol"
 import "sql"
 import "sqlite_shell"
 import "store"
@@ -381,6 +382,9 @@ test "overview readings updates T1: progress/checkedAt patches skip station & st
   let init_fields = och_fields(o.ps, och_counts(3, 1, 0))
   init_fields.push(("updates", or_upd_pair("updating", 10, "downloading 10%", 1734566400000L, "idle", 0, "", 1734566400000L)))
   owf_whole(o.core, init_fields)
+  // (its state told whole is held over the row written settled: told once)
+  or_must(updates_hits == 1, "T1: the state told whole, got " + updates_hits.to_string())
+  updates_hits = 0
   let ws_q = "\"scope\":\"" + CH_WS + "\""
   let st_q = "\"station\":\"" + st + "\""
   o.subscribe(11, "{\"topic\":\"overview\"," + st_q + "}")
@@ -506,7 +510,7 @@ test "overview readings updates T2: non-station progress and idle checkedAt skip
   o.sh.dispose()
 }
 
-test "overview readings updates T3: fail-closed negative cases all flush to SQLite and clear held readings" {
+test "overview readings updates T3: what stays of its software is written settled, how its station's own update goes held over it" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let told : Array[String] = []
@@ -518,8 +522,6 @@ test "overview readings updates T3: fail-closed negative cases all flush to SQLi
       ("version", base_codec::json_str("0.1.0")),
       ("latest", base_codec::json_str("0.2.0")),
       ("newer", base_codec::json_bool(true)),
-      ("done", base_codec::json_bool(false)),
-      ("message", base_codec::json_str("ok")),
       ("percent", base_codec::json_int(10)),
       ("progress", base_codec::json_str("dl 10%")),
       ("checkedAt", base_codec::json_str("2026-12-19T00:00:00Z")),
@@ -533,30 +535,35 @@ test "overview readings updates T3: fail-closed negative cases all flush to SQLi
     }
     base_codec::json_arr([base_codec::json_obj(fs)])
   }
-  let cases : Array[(String, base_codec::Json)] = [
-    ("state->idle", base_st([("state", base_codec::json_str("idle"))])),
-    ("state->failed", base_st([("state", base_codec::json_str("failed"))])),
-    ("version", base_st([("version", base_codec::json_str("0.2.0"))])),
-    ("latest", base_st([("latest", base_codec::json_str("0.3.0"))])),
-    ("newer", base_st([("newer", base_codec::json_bool(false))])),
-    ("done", base_st([("done", base_codec::json_bool(true))])),
-    ("message", base_st([("message", base_codec::json_str("err"))])),
-    ("unknown-field", base_st([("extraField", base_codec::json_int(1))])),
-    ("len-change", base_codec::json_arr([or_upd_item("station", "updating", 10, "dl 10%", 1734566400000L), or_upd_item("claude", "idle", 0, "", 1734566400000L)])),
-    ("bad-percent-type", base_st([("percent", base_codec::json_str("50%"))])),
-    ("bad-progress-type", base_st([("progress", base_codec::json_int(42))])),
-    ("bad-checkedAt-type", base_st([("checkedAt", base_codec::json_bool(true))])),
+  // (what moved, whether it is written, whether a state that passes is held after)
+  let cases : Array[(String, base_codec::Json, Bool, Bool)] = [
+    ("state->idle", base_st([("state", base_codec::json_str("idle"))]), false, true),
+    ("done", base_st([("state", base_codec::json_str("idle")), ("done", base_codec::json_str("0.2.0"))]), false, true),
+    ("message", base_st([("message", base_codec::json_str("waits"))]), false, true),
+    ("state->failed", base_st([("state", base_codec::json_str("failed"))]), true, false),
+    ("version", base_st([("version", base_codec::json_str("0.2.0"))]), true, true),
+    ("latest", base_st([("latest", base_codec::json_str("0.3.0"))]), true, true),
+    ("newer", base_st([("newer", base_codec::json_bool(false))]), true, true),
+    ("unknown-field", base_st([("extraField", base_codec::json_int(1))]), true, true),
+    ("len-change", base_codec::json_arr([or_upd_item("station", "updating", 10, "dl 10%", 1734566400000L), or_upd_item("claude", "idle", 0, "", 1734566400000L)]), true, true),
+    ("bad-percent-type", base_st([("percent", base_codec::json_str("50%"))]), true, true),
+    ("bad-progress-type", base_st([("progress", base_codec::json_int(42))]), true, true),
+    ("bad-checkedAt-type", base_st([("checkedAt", base_codec::json_bool(true))]), true, true),
+    ("bad-done-type", base_st([("done", base_codec::json_bool(true))]), true, true),
   ]
   for c in cases {
-    let (label, bad_updates) = c
+    let (label, updates, written, holds) = c
     // Reset to baseline and hold a valid progress delta
     or_upd_patch_on(core, base_st([]))
     or_upd_patch_on(core, base_st([("percent", base_codec::json_int(20))]))
     or_must(core.overview_readings.updates_of(core.db.id, OR_ST).is_some(), "T3 pre-held for " + label)
     let gen = core.db.table_generation("station")
-    or_upd_patch_on(core, bad_updates)
-    or_must(core.db.table_generation("station") != gen, "T3 must flush to SQLite for " + label)
-    or_must(core.overview_readings.of(core.db.id, OR_ST).length() == 0, "T3 held readings cleared for " + label)
+    or_upd_patch_on(core, updates)
+    or_must((core.db.table_generation("station") != gen) == written, "T3 written for " + label)
+    or_must((core.overview_readings.of(core.db.id, OR_ST).length() > 0) == holds, "T3 held for " + label)
+    or_must(protocol::json_equal(or_shown(core, "updates"), updates), "T3 shown as told for " + label + ": " + base_codec::json_stringify(or_shown(core, "updates")))
+    let row = base_codec::json_stringify(base_codec::json_get(or_kept(core), "updates").unwrap_or(base_codec::Json::Null))
+    or_must(!row.contains("\"updating\"") && !row.contains("\"done\""), "T3 the row says no state that passes for " + label + ": " + row)
   }
   sh.dispose()
 }

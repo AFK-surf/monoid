@@ -225,6 +225,8 @@ fn mif_moved_twice(answered : Bool) -> Unit {
     ("ws/s2", mif_transport(s2, held2, false, false, moved2), s2),
     ("ws/s3", mif_transport(s3, mif_held(), false, false, []), s3),
   ])
+  core.init_client_reporting(base_codec::json_obj([]))
+  let _ = ch_ok(core, 900, "client.reports", "{\"on\":true}")
   core.start()
   chaos_pages_pump(core, rt, 500)
   mif_send(core, 1, "ck-a", "")
@@ -257,6 +259,10 @@ fn mif_moved_twice(answered : Bool) -> Unit {
   if landed != "ck-a,ck-b" { panic("the last station has " + landed + "; outbox " + mif_outbox(core)) }
   if core.local_outbox.in_flight_thread_count() != 0 { panic("a lane left held: " + core.local_outbox.in_flight_thread_count().to_string()) }
   if core.local_outbox.queued_messages.length() != 0 { panic("left in the outbox: " + mif_outbox(core)) }
+  // (the source's try failing is a late send as any other's, followed to where the chat is now)
+  let late = sp_named(core.take_client_spans(), "chat.send.late")
+  if late.length() != (if answered { 0 } else { 1 }) || core.client_reports.late_sends.length() != 0 { panic("late sends told: " + base_codec::json_stringify(base_codec::json_arr(late))) }
+  if !answered && j_str(span_attrs(late[0]), "stillfail.first_failure") != "post_failed" { panic(base_codec::json_stringify(late[0])) }
 }
 
 test "chat move in flight: moved on again before the source's POST is answered, its failure sends it where the chat is now" {

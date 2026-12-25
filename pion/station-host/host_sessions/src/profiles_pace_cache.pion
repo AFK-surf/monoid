@@ -149,14 +149,6 @@ struct PaceFetched {
   cache_hist : Option[PaceCacheHist]
 }
 
-fn pace_read_cache_clear() -> Unit {
-  PACE_READ_CACHE.with_lock(fn(book) {
-    book.states.clear()
-    book.flights.clear()
-    book.muts.clear()
-  })
-}
-
 fn pace_snap_of(s : PaceReadState) -> PaceReadSnap {
   PaceReadSnap::{ version: s.version, quotas: s.quotas.copy(), spend: s.spend.copy(), speed_quarters: s.speed_quarters.copy(), cache_hours: s.cache_hours.copy(), cache_quarters: s.cache_quarters.copy() }
 }
@@ -639,7 +631,7 @@ fn pace_read_ensure_held(data : String, now : Int64, dv : Int64, open : () -> Re
   out
 }
 
-/// A quota hour the sessions actor committed (usage.pion `keep_usage_at`), put on what is kept of `data` at once.
+/// A quota hour the sessions actor committed (usage.pion `keep_usage_actor`), put on what is kept of `data` at once.
 fn pace_read_note_quota_upsert(data : String, profile : String, hour : Int64, at : Int64, windows_json : String) -> Unit {
   let row = PaceQuotaRow::{ profile: profile, hour: hour, at: at, windows_json: windows_json }
   pace_read_note(data, PaceQuotaMut::Upsert(row))

@@ -9,9 +9,6 @@ import "nodepath"
 /// How long a turn asked to stop has to end before its process is killed (`own-process.ts`).
 pub let STOP_GRACE_MS : Int64 = 30000L
 
-/// How long a killed process has after SIGTERM before SIGKILL (`own-process.ts`).
-pub let KILL_GRACE_MS : Int64 = 5000L
-
 /// How long a running ACP turn may hear nothing with no open tool call or background task
 /// before its process is ended (`acp.ts`).
 pub let ACP_STALL_MS : Int64 = 900000L
@@ -397,11 +394,6 @@ pub struct AgyBackgroundTask {
   pub kind : String
   pub description : String
   pub started_at : Option[Int64]
-}
-
-pub struct AgyStopState {
-  pub fully_idle : Bool
-  pub at : Option[Int64]
 }
 
 pub fn is_valid_agy_session_id(id : String) -> Bool {

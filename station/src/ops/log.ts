@@ -44,12 +44,17 @@ export function writeStderr(text: string, stream: LogWriteStream = process.stder
   }
 }
 
+/// A line on stderr alone: whoever hears the log's lines is not told of it.
+export function writeLine({ ms, level, at, message, fields }: Line) {
+  const rest = Object.entries(fields).map(([k, v]) => ` ${k}=${typeof v === "string" ? v : JSON.stringify(v)}`).join("");
+  writeStderr(`${new Date(ms).toISOString()} ${level.padStart(5)} ${at}: ${message}${rest}\n`);
+}
+
 function line(level: Level, at: string, message: string, fields?: Fields) {
-  const now = wall.now();
-  const rest = fields ? Object.entries(fields).map(([k, v]) => ` ${k}=${typeof v === "string" ? v : JSON.stringify(v)}`).join("") : "";
-  writeStderr(`${new Date(now).toISOString()} ${level.padStart(5)} ${at}: ${message}${rest}\n`);
+  const said = { ms: wall.now(), level, at, message, fields: fields ?? {} };
+  writeLine(said);
   try {
-    onLine?.({ ms: now, level, at, message, fields: fields ?? {} });
+    onLine?.(said);
   } catch {}
 }
 

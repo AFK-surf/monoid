@@ -80,7 +80,6 @@ pub enum CommaOutboundCmd {
   PostTask(String, String, String, String, String, Option[String], Option[String], ImmArray[CommaOutFile], Channel[Result[String, String]])
   // (workspace, task, session, seq, msg_id_opt, index, expected_size, dest_path, reply)
   DownloadFile(String, String, String, Int64, Option[String], Int, Int64, String, Channel[Result[Unit, String]])
-  PushMetadata
   Disconnect(String)
   // (method, params_json): a notification (`cmft.usage`, `cmft.draft`; surface.ts `sendNotification`)
   Notify(String, String)

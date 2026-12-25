@@ -376,9 +376,29 @@ pub fn answer_read_at_with_cancel(
     }
   }
   match got {
-    Ok(reader_data::ReadResult::PreSerialized(text)) => reply(200, text)
-    Ok(reader_data::ReadResult::JsonVal(j)) => reply(200, sql_db::stringify_json(j))
+    Ok(reader_data::ReadResult::PreSerialized(text)) => reply(200, with_handoff_stage_body(data, op, fields, text))
+    Ok(reader_data::ReadResult::JsonVal(j)) => reply(200, with_handoff_stage_body(data, op, fields, sql_db::stringify_json(j)))
     Err(e) => read_refusal(e)
+  }
+}
+
+fn with_handoff_stage_body(data : String, op : String, fields : Array[(String, base_codec::Json)], body : String) -> String {
+  if op != "summary" { return body }
+  let mut key = ""
+  for f in fields {
+    if f.0 == "key" {
+      match f.1 {
+        Str(s) => key = s
+        _ => ()
+      }
+    }
+  }
+  match read_handoff_stage_for(data, key) {
+    None => body
+    Some(st) => match base_codec::json_parse(body) {
+      Ok(j) => base_codec::json_stringify(with_key(j, "handoffStage", handoff_stage_json(st)))
+      Err(_) => body
+    }
   }
 }
 

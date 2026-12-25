@@ -50,7 +50,7 @@ planTest("the queue reruns Linux checks and adds platform checks without changin
   const rows = new Map<string, Record<string, string>>();
   checkPlan(files, { GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge" }, (flags) => rows.set("pr", flags));
   checkPlan(files, { GITHUB_EVENT_NAME: "merge_group", GITHUB_REF: "refs/heads/gh-readonly-queue/main/pr-1" }, (flags) => rows.set("queue", flags));
-  checkPlan(files, { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }, (flags) => rows.set("main", flags));
+  checkPlan(files, { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "schedule" }, (flags) => rows.set("main", flags));
   checkPlan(files, { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "workflow_dispatch" }, (manual) => {
     const pr = rows.get("pr")!, queue = rows.get("queue")!, main = rows.get("main")!;
     for (const flag of ["check_mac", "station_host_macos", "mac_build_macos", "release_smoke", "windows_natives", "launcher_windows", "station_windows_test", "win_installer_test"]) {

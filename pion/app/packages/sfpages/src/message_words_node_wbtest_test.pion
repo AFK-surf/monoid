@@ -1137,7 +1137,7 @@ test "comma look: primary chat mention chip stays one pill across draft-to-linke
 
 ///|
 test "comma look: a send's stacked parts ride what is under them, so the room between them holds while each scales" {
-  let fly = SentFly::{ flight: sent_part_flight, delay: 0.0, lead: sent_words_part, led: fn(_) { }, dy_told: fn(_) { }, stack: Some(sent_stack_new()) }
+  let fly = SentFly::{ flight: sent_part_flight, delay: 0.0, lead: sent_words_part, led: fn(_) { }, dy_told: fn(_) { }, stack: Some(sent_stack_new()), looks: [] }
   // (bubble at the foot, a file pill over it, a picture over that: rest tops 300, 250, 100)
   fly.stack_note(sent_words_part, 300.0, fn(t) { 44.0 * (1.0 - comma_send_bubble_scale_at(t)) })
   fly.stack_note("f:0", 250.0, fn(t) { 32.0 * (1.0 - comma_send_file_scale_at(t)) })
@@ -2227,7 +2227,7 @@ test "comma look: a file up and one going up are pills of one wrap, side by side
 
 ///|
 test "comma look: parts sent side by side (two pictures, two files on a line) ride as one row, never lowered twice" {
-  let fly = SentFly::{ flight: sent_part_flight, delay: 0.0, lead: sent_words_part, led: fn(_) { }, dy_told: fn(_) { }, stack: Some(sent_stack_new()) }
+  let fly = SentFly::{ flight: sent_part_flight, delay: 0.0, lead: sent_words_part, led: fn(_) { }, dy_told: fn(_) { }, stack: Some(sent_stack_new()), looks: [] }
   // (the bubble at the foot; two files side by side over it; two pictures side by side over those)
   fly.stack_note(sent_words_part, 400.0, fn(t) { 44.0 * (1.0 - comma_send_bubble_scale_at(t)) })
   fly.stack_note("f:0", 360.0, fn(t) { 32.0 * (1.0 - comma_send_file_scale_at(t)) })

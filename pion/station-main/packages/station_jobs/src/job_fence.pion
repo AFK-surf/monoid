@@ -7,9 +7,6 @@
 // with `--expand-environment=no` and, where systemd-run refuses it, without, taken only where its shell said
 // AGENT_SCOPE_PROBE_WORD back as given (systemd-run expands a scope's words from 258), and jobs go as it went.
 
-/// The oom_score_adj a job's processes start with (memory.ts OOM_FIRST).
-pub let JOB_OOM_SCORE : Int = 500
-
 /// linux-cgroup.ts FENCE: $0..$3 the job shell's own, $4 its script, $5 the marker, $6 the killed note, then the
 /// fence's argv.
 pub let JOB_FENCE : String = "{ echo 500 >/proc/self/oom_score_adj; } 2>/dev/null\n" +

@@ -312,7 +312,7 @@ fn comma_relayed_cmd(w : World, plane : Option[host_mesh::PlaneInbox], stop : ho
       let _ = reply.send(comma_relayed_download_file(back, ws, task, session, seq, msg_id_opt, index, expected_size, dest_path))
     }
     Ask(_, _, _, _, reply) => { let _ = reply.send(Err("a relayed connect asks Comma through its own station")) }
-    PushMetadata | Disconnect(_) | Notify(_, _) => ()
+    Disconnect(_) | Notify(_, _) => ()
   }
 }
 

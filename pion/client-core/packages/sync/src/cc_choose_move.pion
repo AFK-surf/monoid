@@ -255,6 +255,17 @@ fn ClientCore::choose_spent_here(
   ]))
 }
 
+/// `stay` as the panel says it: `asks` where what is picked (`draft`) runs on another model, runtime or account than what
+/// is set (`value`) and another station could take it, so a panel saving each pick at once waits for this one to be
+/// confirmed. What only sets how the same runs is saved as ever.
+fn choose_stay_said(stay : base_codec::Json, value : base_codec::Json, draft : base_codec::Json) -> base_codec::Json {
+  if present::cj_arr(stay, "at").length() < 2 { return stay }
+  for k in ["model", "runtime", "profile", "profiles"] {
+    if !present::cj_eq(present::cj_at(value, k), present::cj_at(draft, k)) { return present::cj_with(stay, "asks", base_codec::json_bool(true)) }
+  }
+  stay
+}
+
 /// Whether nothing installed here runs `opt`; the stations' union (`union`) says its own.
 fn choose_cannot_run(uninstalled : present::UninstalledRuntimes, union : Bool, opt : base_codec::Json) -> Bool {
   (!union || cj_string(opt, "availability") == Some("borrowable")) && present::option_unrunnable_in(uninstalled, opt)

@@ -1,3 +1,4 @@
+import "fs"
 import "host_runtime"
 import "host_upkeep"
 import "station_sys"
@@ -5,13 +6,37 @@ import "station_sys"
 // A Codex put in place by its repair, looked for as a chat would find it (updates.ts `repairCodexInBackground`): where
 // another one comes first on the PATH, the repair did nothing for anybody, and the command there before is put back.
 
+/// Puts a link to `launcher` at `found.on_path` in one step, what was there kept as `backup`, only if its captured
+/// `(lstat, stat, realpath)` identity is unchanged and its directory is inside `home` (codex-repair.ts:153).
+fn switch_codex_checked(w : World, found : Found, captured_lstat : String, captured_stat : String, launcher : String, home : String, os : String, backup : String) -> Result[String, String] {
+  if !can_switch_codex_in_home(found, home, os) { return Err("Codex command is not writable in HOME") }
+  if station_sys::lstat_raw(found.on_path) != Some(captured_lstat) || station_sys::stat_raw(found.on_path) != Some(captured_stat) || station_sys::realpath(found.on_path) != Some(found.real) {
+    return Err("Codex command changed while repairing it")
+  }
+  if !station_sys::symlink(launcher, backup) { return Err("cannot symlink repaired Codex launcher") }
+  if fs::rename_exchange(w, backup, found.on_path).is_ok() {
+    if station_sys::lstat_raw(backup) == Some(captured_lstat) && station_sys::stat_raw(backup) == Some(captured_stat) { return Ok(backup) }
+    // (put there by someone in that instant: theirs again)
+    if !fs::rename_exchange(w, backup, found.on_path).is_ok() { return Err("Codex command could not be restored; its backup is " + backup) }
+    let _ = station_sys::unlink(backup)
+    return Err("Codex command changed during backup")
+  }
+  // (no such step here: a second name for what is there, then the link put over the first)
+  let _ = station_sys::unlink(backup)
+  let kept = match station_sys::readlink(found.on_path) { Some(target) => station_sys::symlink(target, backup); None => fs::hard_link(w, found.on_path, backup).is_ok() }
+  if !kept { return Err("cannot back up Codex command") }
+  if put_link(w, found.on_path, launcher) { return Ok(backup) }
+  let _ = station_sys::unlink(backup)
+  Err("cannot symlink repaired Codex launcher")
+}
+
 /// Whether the repaired Codex at `launcher`, switched to at `on_path`, stays, and why it is none that `path` finds. Not
 /// found, the switch is undone; where it cannot be, the new one stays too, the words naming the backup.
-fn codex_switched(path : String, on_path : String, launcher : String, backup : String) -> (Bool, Option[host_upkeep::Said]) {
+fn codex_switched(w : World, path : String, on_path : String, launcher : String, backup : String) -> (Bool, Option[host_upkeep::Said]) {
   let real = station_sys::realpath(launcher)
   match find_command(path, "codex") {
     Some(f) if real == Some(f.real) => (true, None)
-    _ => match undo_codex_switch(on_path, launcher, backup) {
+    _ => match undo_codex_switch(w, on_path, launcher, backup) {
       Ok(_) => (false, Some(said("station.updates.codexRepairNotOnPath", [])))
       Err(why) => (true, Some(host_upkeep::Said::Text(why)))
     }
@@ -19,15 +44,16 @@ fn codex_switched(path : String, on_path : String, launcher : String, backup : S
 }
 
 /// `restoreCodex`: never over a command someone put there since.
-fn undo_codex_switch(on_path : String, launcher : String, backup : String) -> Result[Unit, String] {
+fn undo_codex_switch(w : World, on_path : String, launcher : String, backup : String) -> Result[Unit, String] {
   if station_sys::readlink(on_path) != Some(launcher) { return Err("Codex command changed; its backup is " + backup) }
-  let moved = backup + ".failed"
-  if !station_sys::rename(on_path, moved) { return Err("Codex command could not be restored; its backup is " + backup) }
-  if station_sys::readlink(moved) != Some(launcher) || !restore_codex_backup_safe(backup, on_path) {
-    let _ = restore_codex_backup_safe(moved, on_path)
-    return Err("Codex command could not be restored; its backup is " + backup)
+  if !fs::rename_exchange(w, on_path, backup).is_ok() {
+    return if station_sys::rename(backup, on_path) { Ok(()) } else { Err("Codex command could not be restored; its backup is " + backup) }
   }
-  let _ = station_sys::unlink(moved)
+  if station_sys::readlink(backup) != Some(launcher) {
+    let _ = fs::rename_exchange(w, on_path, backup)
+    return Err("Codex command changed; its backup is " + backup)
+  }
+  let _ = station_sys::unlink(backup)
   Ok(())
 }
 

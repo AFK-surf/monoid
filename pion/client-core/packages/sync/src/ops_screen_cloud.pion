@@ -465,5 +465,24 @@ fn ops_cloud_request(op : String, params : base_codec::Json) -> OpResult {
   if op == "account.claimReferral" {
     return make_cloud_op(params, "POST", "/v1/me/referral/claim", Some(p_pick(params, ["code"])))
   }
+  if op == "auth.identityToken" {
+    let audience = match proto_str(params, "audience") {
+      Some(s) if s == "monoid.link" => s
+      _ => return OpResult::Invalid("invalid_params")
+    }
+    let nonce = match proto_str(params, "nonce") {
+      Some(s) if js_trim(s).length() > 0 => s
+      _ => return OpResult::Invalid("invalid_params")
+    }
+    return make_cloud_op(
+      params,
+      "POST",
+      "/v1/auth/identity-token",
+      Some(base_codec::json_obj([
+        ("audience", base_codec::json_str(audience)),
+        ("nonce", base_codec::json_str(nonce)),
+      ])),
+    )
+  }
   OpResult::Unknown
 }

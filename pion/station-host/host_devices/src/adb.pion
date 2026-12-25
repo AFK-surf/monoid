@@ -9,11 +9,6 @@ extern "C" fn hd_tcp_read_nb(fd : Int, buf : Ptr, cap : Int) -> Int
 extern "C" fn hd_poll_write_broken(fd : Int) -> Int
 extern "C" fn hd_shutdown_wr(fd : Int) -> Int
 
-pub enum PhoneTransport {
-  // Real TCP endpoint representing the phone's adbd tunnel endpoint (host, port).
-  TcpEndpoint(String, Int)
-}
-
 pub fn parse_adb_share_head(line : String) -> Result[adb_proto::AdbShareAsk, String] {
   match adb_proto::AdbHeadEnvelope::from_json(line) {
     Ok(env) => Ok(env.adb)

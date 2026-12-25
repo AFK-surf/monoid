@@ -225,7 +225,7 @@ fn ClientCore::folders_carry(self : ClientCore,st : String) -> Unit {
     }
     self.migrate_presets(ws,shared_field(local,"folders"))
     if !present::cj_eq(old,local) { self.folders_carry_all(ws,Some(st)) }
-    if lane.settled && present::cj_eq(remote,local) { after(local); return }
+    if present::cj_eq(remote,local) { after(local); return }
     let put = self.station_send_k(st,"PUT","/folders",local,"folders-put",fn(reply) {
       guard stands() && reply is StationGot::Answered(200,back) else { finish(); return }
       let before = self.folder_doc(ws)

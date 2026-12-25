@@ -103,25 +103,6 @@ fn resolve_platform_connect_for_move(
   ""
 }
 
-/// Returns whether a chat bound to connect `local` in workspace `ws` can be moved across stations
-/// (Hub-hosted Slack/Feishu or Station-hosted routed Slack/Feishu).
-fn connect_chat_movable(data : String, home : String, ws : String, local : String) -> Bool {
-  if local == "" || ws == "" { return false }
-  match remote_connect_of(data, local) {
-    Some((station, described)) => {
-      if field(described, "workspace") != ws { return false }
-      if station == station_mesh::HUB_PEER { return true }
-      station != "" && is_routed_station_connect_kind(field(described, "kind"), field(described, "mode"))
-    }
-    None => match local_connect_entry(data, local) {
-      Some(entry) =>
-      connect_effective_ws(entry, home_ws_opt(home)) == ws &&
-      is_routed_station_connect_kind(entry.kind, entry.mode)
-      None => false
-    }
-  }
-}
-
 /// Whole-station move (`all: true`) eligibility for `platform_chats`: only remote-hosted routed
 /// connects (Hub or another station in `remote-connects.json`) pass. Locally-hosted connects stay
 /// refused as `chats <key>` because a whole move also migrates local connects and leaves archived

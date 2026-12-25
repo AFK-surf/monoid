@@ -6,20 +6,6 @@ import "host_shim"
 import "station_common"
 import "station_sys"
 
-pub enum Pressure {
-  Normal
-  High
-  Critical
-}
-
-pub fn pressure_to_str(p : Pressure) -> String {
-  match p {
-    Pressure::Normal => "normal"
-    Pressure::High => "high"
-    Pressure::Critical => "critical"
-  }
-}
-
 let GIB_F : Double = 1073741824.0
 
 pub struct CpuBusy {
@@ -355,59 +341,6 @@ pub fn measure(
   (load, curr_sample)
 }
 
-/// Relay home + last ping tracker (`station/src/jobs/load.ts` `Net`).
-pub struct NetRelay {
-  pub mut on : Bool
-  pub mut home : Option[String]
-  pub mut ping : Option[RelayPing]
-}
-
-pub fn NetRelay::new() -> NetRelay {
-  NetRelay::{ on: false, home: None, ping: None }
-}
-
-pub fn NetRelay::attach(self : NetRelay, home : Option[String]) -> Unit {
-  self.on = true
-  self.home = home
-}
-
-pub fn NetRelay::detach(self : NetRelay) -> Unit {
-  self.on = false
-  self.home = None
-  self.ping = None
-}
-
-pub fn NetRelay::pinged(self : NetRelay, relay : String, ms : Int) -> Unit {
-  self.ping = Some(RelayPing::{ relay: relay, ms: ms })
-}
-
-pub fn NetRelay::seen(self : NetRelay) -> Option[RelayLoad] {
-  if !self.on {
-    return None
-  }
-  Some(RelayLoad::{ home: self.home, ping: self.ping })
-}
-
-fn fmt_gib(bytes : Int64) -> String {
-  let g = bytes.to_double() / GIB_F
-  if g >= 100.0 {
-    ((g + 0.5).to_int()).to_string() + " GiB"
-  } else {
-    let tenths = ((g * 10.0) + 0.5).to_int()
-    let whole = tenths / 10
-    let frac = tenths % 10
-    if frac == 0 {
-      whole.to_string() + " GiB"
-    } else {
-      whole.to_string() + "." + frac.to_string() + " GiB"
-    }
-  }
-}
-
-fn plural_word(n : Int, one : String, many : String) -> String {
-  n.to_string() + " " + if n == 1 { one } else { many }
-}
-
 fn join_non_empty(parts : Array[String], sep : String) -> String {
   let sb = StringBuilder::new()
   let mut count = 0
@@ -422,75 +355,6 @@ fn join_non_empty(parts : Array[String], sep : String) -> String {
     count = count + 1
   }
   sb.to_string()
-}
-
-/// Formats a one-line load summary matching `station/src/jobs/load.ts` `summary`.
-pub fn load_summary(load : Load) -> String {
-  let machine : Array[String] = []
-  let what = join_non_empty([load.arch, load.os], " ")
-  if what.length() > 0 {
-    machine.push(what)
-  }
-  match load.cpus {
-    Some(c) => {
-      let suffix = if load.cpu_model.length() > 0 { " (" + load.cpu_model + ")" } else { "" }
-      machine.push(c.to_string() + " cores" + suffix)
-    }
-    None => ()
-  }
-  let busy : Array[String] = []
-  match load.cpu_busy {
-    Some(cb) => {
-      let pct = ((cb.share * 100.0) + 0.5).to_int()
-      let span = match cb.seconds {
-        Some(s) => "over the last " + s.to_string() + " s"
-        None => "just now"
-      }
-      busy.push("CPU " + pct.to_string() + "% busy " + span)
-    }
-    None => ()
-  }
-  let room : Array[String] = []
-  match (load.memory.total_bytes, load.memory.available_bytes) {
-    (Some(t), Some(a)) => {
-      if t > 0.to_int64() {
-        room.push("memory " + fmt_gib(a) + " of " + fmt_gib(t) + " free")
-      }
-    }
-    _ => ()
-  }
-  match (load.disk.total_bytes, load.disk.free_bytes) {
-    (Some(t), Some(f)) => {
-      if t > 0.to_int64() {
-        room.push("disk " + fmt_gib(f) + " of " + fmt_gib(t) + " free")
-      }
-    }
-    _ => ()
-  }
-  let r = load.running
-  let running_str = "running "
-  + join_non_empty(
-    [
-      plural_word(r.remote_tasks, "remote task", "remote tasks"),
-      plural_word(r.jobs, "job", "jobs"),
-      plural_word(r.services, "service", "services"),
-      plural_word(r.turns, "agent turn", "agent turns"),
-    ],
-    ", ",
-  )
-  let relay_str = match load.relay {
-    Some(rl) => {
-      match rl.ping {
-        Some(p) => "relay ping " + p.ms.to_string() + " ms"
-        None => ""
-      }
-    }
-    None => ""
-  }
-  join_non_empty(
-    [join_non_empty(machine, ", "), join_non_empty(busy, ", "), join_non_empty(room, ", "), running_str, relay_str],
-    "; ",
-  )
 }
 
 /// What an older station's `describe` (no `load`) is said as (load.ts `OLDER`).

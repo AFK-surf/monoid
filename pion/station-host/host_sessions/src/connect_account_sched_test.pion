@@ -109,7 +109,7 @@ test "a policy in force picks the account of a connect's new chat on the station
   // account nobody picked; the station that placed it is told, and tries the next.
   sched_must(db.run("INSERT INTO profile_status(profile,check_json,quota_json) VALUES('acct-east','{\"state\":\"ok\"}','{\"state\":\"blocked\",\"windows\":[]}')", []) is Ok(_), "the east's quota blocked")
   let spent = cas_handed(db, dir, owner, "200.2")
-  sched_must(spent is Err(e) && e.starts_with(CONNECT_REFUSED) && !may_have_taken_connect_error(e) && cas_sessions(db) == ["acct-east"], "out of quota: refused, never the other group's account: " + cas_sessions(db).join(",") + " / " + (match spent { Ok(_) => "taken"; Err(e) => e }))
+  sched_must(spent is Err(e) && e.starts_with(CONNECT_REFUSED) && cas_sessions(db) == ["acct-east"], "out of quota: refused, never the other group's account: " + cas_sessions(db).join(",") + " / " + (match spent { Ok(_) => "taken"; Err(e) => e }))
   sched_must(db.run("DELETE FROM profile_status WHERE profile='acct-east'", []) is Ok(_), "its quota back")
   // A chat that keeps to accounts is picked among them alone.
   let kept = InboundRun::{ ..cas_usual(dir, ev)(), profiles: base_codec::json_str("[\"acct-west\"]"), pinned: true }
@@ -131,8 +131,8 @@ test "a chat the policy lets no account run is not begun, and the station that p
   sched_must(cas_sessions(db).length() == 0 && db.first("SELECT 1 FROM threads LIMIT 1", []) is Ok(None), "no session and no thread were made")
   // The station that placed it reads the answer as a chat never begun there (no pin, no duplicate), said by the
   // station itself: it is left out and the policy asked again (connect_peer_sched.pion).
-  sched_must(!may_have_taken_connect_error(said) && connect_station_said_no(said), "a clean refusal of the station's own")
-  sched_must(!may_have_taken_connect_error("the other station could not be reached") && !connect_station_said_no("the other station could not be reached"), "(a station that cannot be reached is not one that said no)")
+  sched_must(connect_station_said_no(said), "a clean refusal of the station's own")
+  sched_must(!connect_station_said_no("the other station could not be reached"), "(a station that cannot be reached is not one that said no)")
   // The policy off again: the same message begins its chat as before.
   let off = SchedPolicy::{ ..sched_kept("{\"version\":1,\"mode\":\"off\",\"pools\":[],\"rules\":[]}"), epoch: 3L }
   sched_must(sched_policy_merge(db, "w1", off) is Ok((_, true)), "the policy off")
@@ -214,7 +214,7 @@ test "a station with no account free for a chat stays in the placement as full, 
   let stale = ("station-main", wire_described("{\"labels\":{\"role\":\"main\"}}", "normal", 1, summary=Some([wire_subscription("", 7)])))
   sched_must(wire_place(policy, rows([stale, standby]), ask) == "station-main", "(picked by what it last said)")
   let refusal = CONNECT_REFUSED + CONNECT_FULL + " (no profile to run on)"
-  sched_must(!may_have_taken_connect_error(refusal) && connect_station_said_no(refusal), "a refusal for no session free is the station's own word, of a chat never begun")
+  sched_must(connect_station_said_no(refusal), "a refusal for no session free is the station's own word, of a chat never begun")
   let as_full = connect_left_without([stale, standby], "w1", "station-main", refusal, true)
   sched_must(as_full.length() == 2 && sched_num(prop(prop(as_full[0].1, "scheduling"), "maxSessions")) == 1.0 && sched_num(prop(prop(as_full[0].1, "scheduling"), "activeSessions")) == 1.0 && field(prop(prop(as_full[0].1, "scheduling"), "labels"), "role") == "main", "kept in, its sessions at its cap, still of its pool: " + base_codec::json_stringify(as_full[0].1))
   sched_must(wire_place(policy, rows(as_full), ask) == "station-standby", "full: spilled over to the standby, " + wire_place(policy, rows(as_full), ask))

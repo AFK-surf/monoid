@@ -103,11 +103,17 @@ def plan(revision=''):
     if not ids:
         raise SystemExit('No successful main pipeline for this release. Pick a base whose beta publication finished.')
     name = f'cloud-web-pion-{sha}'
-    for run in ids:
-        artifacts = json.loads(output('gh', 'api', f'repos/{REPO}/actions/runs/{run}/artifacts'))['artifacts']
-        if any(a['name'] == name and not a['expired'] for a in artifacts):
-            return {'sha': sha, 'version': str(version), 'web': 'artifact', 'pipeline_run': str(run)}
-    return {'sha': sha, 'version': str(version), 'web': 'build', 'pipeline_run': str(ids[0])}
+    # By name: main's half-hourly runs that had nothing to release outnumber the one that built it.
+    artifacts = json.loads(output('gh', 'api', f'repos/{REPO}/actions/artifacts?name={name}&per_page=100'))['artifacts']
+    for artifact in artifacts:
+        if artifact['name'] != name or artifact['expired']:
+            continue
+        run = json.loads(output('gh', 'api', f"repos/{REPO}/actions/runs/{artifact['workflow_run']['id']}"))
+        if (run['path'] == '.github/workflows/pipeline.yml' and run['head_branch'] == 'main' and run['head_sha'] == sha
+                and run['head_repository']['full_name'] == REPO and run['conclusion'] == 'success'):
+            return {'sha': sha, 'version': str(version), 'web': 'artifact', 'pipeline_run': str(run['id'])}
+    # (the oldest: those after it found the commit released and built nothing)
+    return {'sha': sha, 'version': str(version), 'web': 'build', 'pipeline_run': str(ids[-1])}
 
 
 if __name__ == '__main__':

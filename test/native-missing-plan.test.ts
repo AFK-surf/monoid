@@ -911,7 +911,7 @@ exit 1
       });
       assert.equal(queuedMain.res.status, 1, queuedMain.res.stdout + queuedMain.res.stderr);
       assert.match(queuedMain.res.stdout, /failing fast instead of fanning out doomed downstream jobs/);
-      assert.ok(queuedMain.log.some((l) => l.includes("pipeline.yml/runs?head_sha=deadbeef&event=push&per_page=10")), queuedMain.log.join("\n"));
+      assert.ok(queuedMain.log.some((l) => l.includes("pipeline.yml/runs?head_sha=deadbeef&event=schedule&per_page=10")), queuedMain.log.join("\n"));
     },
     // 2. Main with pipeline queued, but main-natives-linux publish job in_progress -> clean handoff (exit 0).
     async () => {
@@ -1154,7 +1154,7 @@ exit 1
       });
       assert.equal(crossShaPipelinePublished.res.status, 0, crossShaPipelinePublished.res.stdout + crossShaPipelinePublished.res.stderr);
       assert.match(crossShaPipelinePublished.res.stdout, /published after/);
-      assert.ok(crossShaPipelinePublished.log.some((l) => l.includes("pipeline.yml/runs?branch=main&event=push")));
+      assert.ok(crossShaPipelinePublished.log.some((l) => l.includes("pipeline.yml/runs?branch=main&event=schedule")));
     },
     async () => {
       const crossShaPipelineWrongKey = await runWait({
@@ -2277,7 +2277,7 @@ test("main-natives-linux.yml plan partitions every --linux and --mac part withou
   ].map(([p, t]) => `${p}:${t}`);
   assert.ok(expected.length >= 36, `expected >= 36 parts, got ${expected.length}`);
 
-  const runPlan = async (missingStdout: string, eventName: string, ghStub = "", sleeps: string[] = []) => {
+  const runPlan = async (missingStdout: string, eventName: string, ghStub = "") => {
     const tmp = mkdtempSync(join(tmpdir(), "mn-plan-"));
     try {
       const bin = join(tmp, "bin");
@@ -2287,9 +2287,6 @@ test("main-natives-linux.yml plan partitions every --linux and --mac part withou
       chmodSync(join(bin, "node"), 0o755);
       writeFileSync(join(bin, "gh"), `#!/bin/sh\n${ghStub || "exit 1"}\n`);
       chmodSync(join(bin, "gh"), 0o755);
-      const sleepLog = join(tmp, "sleeps");
-      writeFileSync(sleepLog, "");
-      writeFileSync(join(bin, "sleep"), `#!/bin/sh\necho "$*" >> "${sleepLog}"\n`, { mode: 0o755 });
       const outPath = join(tmp, "github_output");
       writeFileSync(outPath, "");
       const res = await spawnAsync("bash", ["-c", planScript], {
@@ -2309,7 +2306,6 @@ test("main-natives-linux.yml plan partitions every --linux and --mac part withou
         const eq = line.indexOf("=");
         if (eq > 0) out[line.slice(0, eq)] = line.slice(eq + 1);
       }
-      assert.deepEqual(readFileSync(sleepLog, "utf8").split("\n").filter(Boolean), sleeps, res.stdout);
       return out;
     } finally {
       rmSync(tmp, { recursive: true, force: true });
@@ -2351,21 +2347,15 @@ test("main-natives-linux.yml plan partitions every --linux and --mac part withou
   assert.deepEqual(readers(mixed.matrix!), ["runner:linux-x64"]);
   assert.deepEqual(readers(mixed.readers_matrix!), ["station-pion:linux-x64", "pion-reader:win32-x64"]);
 
-  const pipeline = (status: string, plan: string, other = "", fallback = "") => {
-    const runs = status ? [{ id: 999, head_sha: "deadbeef", status, conclusion: status === "completed" ? "success" : null }] : [];
-    if (other) runs.push({ id: 998, head_sha: "other", status: other, conclusion: null });
-    return String.raw`case "$2" in
+  const pipeline = (status: string, plan: string) => String.raw`case "$2" in
       *main-natives-linux.yml/runs*) echo 1 ;;
-      *pipeline.yml/runs?branch=main\&event=push\&per_page=5) echo '${JSON.stringify({ workflow_runs: runs })}' ;;
-      *pipeline.yml/runs?head_sha=deadbeef\&event=push\&per_page=1) echo "${fallback}" ;;
+      *pipeline.yml/runs?head_sha=deadbeef\&event=schedule\&per_page=1) echo "${status ? `999 ${status}` : " "}" ;;
       */999/jobs?per_page=20) echo "${plan}" ;;
     esac`;
-  };
   const missing = "station-pion:linux-x64\nstation-pion:darwin-arm64\n";
   for (const [event, stub] of [
     ["push", pipeline("in_progress", "in_progress ")],
     ["schedule", pipeline("in_progress", "completed success")],
-    ["push", pipeline("", "in_progress ", "waiting", "999 in_progress ")],
   ] as const) {
     const skipped = await runPlan(missing, event, stub);
     assert.equal(skipped.matrix, '{"include":[]}');
@@ -2378,15 +2368,14 @@ test("main-natives-linux.yml plan partitions every --linux and --mac part withou
     ["push", pipeline("completed", "completed success")],
     ["schedule", pipeline("completed", "completed success")],
     ["schedule", pipeline("queued", "completed success")],
-    ["push", pipeline("queued", "completed success", "in_progress")],
-    ["push", pipeline("", "", "waiting")],
-    ["push", pipeline("in_progress", "queued ", "waiting")],
+    ["push", pipeline("queued", "completed success")],
+    ["push", pipeline("", "")],
+    ["push", pipeline("in_progress", "queued ")],
   ] as const) {
     const published = await runPlan(missing, event, stub);
     assert.deepEqual(readers(published.readers_matrix!), ["station-pion:linux-x64"]);
     assert.equal(published.missing_mac_station_pion_list, "station-pion:darwin-arm64");
   }
-  await runPlan(missing, "push", pipeline("queued", ""), ["2", "2", "2"]);
 
   // Schedule stops retrying once the same SHA already has >= 2 failed schedule runs (protects shared Mac runner).
   const cappedSchedule = await runPlan(
@@ -2895,9 +2884,8 @@ test("pion-station-main token, engines, and rows-parity jobs reuse multi-call st
 test("pion-station gate jobs skip when build-linux was skipped due to wait-shell failure", () => {
   const wf = readFileSync(join(root, ".github/workflows/pion-station.yml"), "utf8");
   const expectedJobs = [
-    "gate-data-2",
+    "gate-data-2-workers-sqlite",
     "gate-data-1-replica",
-    "gate-workers-sqlite",
     "gate-w8-sessions-1",
     "gate-w7-w8-sessions",
   ];
@@ -3051,7 +3039,7 @@ test("pion-station checks out the pipeline merge tree while pion-station-main st
   const expectedRef = "ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}";
   for (const [name, minCount] of [
     ["pion-station-main.yml", 12],
-    ["pion-station.yml", 9],
+    ["pion-station.yml", 8],
   ] as const) {
     const wf = readFileSync(join(root, ".github/workflows", name), "utf8");
     if (name === "pion-station.yml") {

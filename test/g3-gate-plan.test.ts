@@ -139,7 +139,7 @@ test("plan.sh reads the G3 paths from check.sh and scopes non-G3 check_base", as
     "true",
     "range=all enables check_base_g3",
   ));
-  checkPlan("shared/shapes/lock.ts", { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }, (flags) => assert.equal(
+  checkPlan("shared/shapes/lock.ts", { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "schedule" }, (flags) => assert.equal(
     flags.check_base_g3,
     "true",
     "push to main enables check_base_g3",
@@ -1100,9 +1100,9 @@ test("station-host-sessions and macOS station-host shards split unit/sessions/bu
   ]) {
     checkPlan(p, {}, (flags) => assert.equal(flags.station_host_sessions, "true", `${p} must enable station_host_sessions`));
   }
-  // On main push, keep all 4 macOS flags false. Run station_host_sessions only when its inputs changed, so it refreshes main CAS and reach snapshots without wasting runs on unrelated pushes.
+  // On main's half-hourly run, keep all 4 macOS flags false. Run station_host_sessions only when its inputs changed, so it refreshes main CAS and reach snapshots without wasting runs on unrelated pushes.
   for (const p of ["station/native/mesh/src/lib.rs", "scripts/check.sh"]) {
-    checkPlan(p, { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }, (out) => {
+    checkPlan(p, { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "schedule" }, (out) => {
       assert.equal(out.station_host_sessions, "false", `main push touching ${p} must skip station_host_sessions`);
       assert.equal(out.station_host_macos, "false");
       assert.equal(out.station_host_macos_unit, "false");
@@ -1111,7 +1111,7 @@ test("station-host-sessions and macOS station-host shards split unit/sessions/bu
     });
   }
   for (const p of ["pion/station-host/host_sessions/src/foo.pion", "scripts/plan.sh"]) {
-    checkPlan(p, { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }, (out) => {
+    checkPlan(p, { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "schedule" }, (out) => {
       assert.equal(out.station_host_sessions, "true", `main push touching ${p} must run station_host_sessions`);
       assert.equal(out.station_host_macos, "false");
       assert.equal(out.station_host_macos_unit, "false");
@@ -1642,11 +1642,15 @@ echo ${shellKey}
     assert.doesNotMatch(entry, /\.(py|sh|ts|mjs|js|json|toml|lock|yml|yaml)$/, `macos-pion-cache.yml cone-mode entry must be a directory: ${entry}`);
   }
   const coneTmp = mkdtempSync(join(tmpdir(), "mac-cone-"));
+  // (a git hook running this hands it GIT_DIR: kept, `git init` made this checkout's shared repository bare)
+  const hookDir = join(coneTmp, "hook.git");
+  const coneEnv = Object.fromEntries(Object.entries({ ...process.env, GIT_DIR: hookDir }).filter(([k]) => !k.startsWith("GIT_")));
   try {
-    assert.equal(spawnSync("git", ["init", "-q"], { cwd: coneTmp, encoding: "utf8" }).status, 0);
-    assert.equal(spawnSync("git", ["sparse-checkout", "init", "--cone"], { cwd: coneTmp, encoding: "utf8" }).status, 0);
-    const coneSet = spawnSync("git", ["sparse-checkout", "set", "--", ...warmerPaths], { cwd: coneTmp, encoding: "utf8" });
+    assert.equal(spawnSync("git", ["init", "-q"], { cwd: coneTmp, encoding: "utf8", env: coneEnv }).status, 0);
+    assert.equal(spawnSync("git", ["sparse-checkout", "init", "--cone"], { cwd: coneTmp, encoding: "utf8", env: coneEnv }).status, 0);
+    const coneSet = spawnSync("git", ["sparse-checkout", "set", "--", ...warmerPaths], { cwd: coneTmp, encoding: "utf8", env: coneEnv });
     assert.equal(coneSet.status, 0, `macos-pion-cache.yml &station-host-paths must be valid cone-mode directories: ${coneSet.stderr}`);
+    assert.ok(!existsSync(hookDir), "git is kept from the repository a hook names");
   } finally {
     rmSync(coneTmp, { recursive: true, force: true });
   }
@@ -1909,7 +1913,7 @@ test("plan.sh tiers bundle, skips noop check-base/check-linux with inline guards
     ".github/workflows/beta-station.yml",
   ];
   for (const p of conservativePaths) {
-    checkPlan([p], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }, (onMain) => {
+    checkPlan([p], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "schedule" }, (onMain) => {
       assert.equal(onMain.check_base, "true", `main check_base true for ${p}`);
       assert.equal(onMain.check_linux, "true", `main check_linux true for ${p}`);
     });
@@ -2109,7 +2113,7 @@ test("plan.sh tiers bundle, skips noop check-base/check-linux with inline guards
       assert.equal(mixed.check_base, "true");
       assert.equal(mixed.check_linux, "true");
     });
-    checkPlan(["pion/app/packages/sfapp/src/app.pion"], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }, (onMain) => {
+    checkPlan(["pion/app/packages/sfapp/src/app.pion"], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "schedule" }, (onMain) => {
       assert.equal(onMain.check_base, "true");
       assert.equal(onMain.check_linux, "true");
     });
@@ -2132,7 +2136,7 @@ test("plan.sh tiers bundle, skips noop check-base/check-linux with inline guards
     "pion/app/scripts/test_ci_plan_pion_ui.py",
     "pion/app/packages/sfapp/README.md",
   ]) {
-    checkPlan([p], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }, (out) => {
+    checkPlan([p], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "schedule" }, (out) => {
       assert.ok(!out.parts!.split(" ").includes("web-beta"), `web-beta skipped for ${p}`);
       assert.equal(out.android_beta, "false", `android_beta skipped for ${p}`);
       assert.equal(out.mac_beta, "false", `mac_beta skipped for ${p}`);
@@ -2140,16 +2144,16 @@ test("plan.sh tiers bundle, skips noop check-base/check-linux with inline guards
     });
   }
   for (const p of ["pion/app/packages/sfapp/src/app.pion", "pion/app/TOOLCHAIN", "pion/app/TOOLCHAIN_SEED"]) {
-    checkPlan([p], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }, (out) => {
+    checkPlan([p], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "schedule" }, (out) => {
       assert.ok(out.parts!.split(" ").includes("web-beta"), `web-beta enabled for ${p}`);
       assert.equal(out.android_beta, "true", `android_beta enabled for ${p}`);
       assert.equal(out.mac_beta, "true", `mac_beta enabled for ${p}`);
       assert.equal(out.win_beta, "true", `win_beta enabled for ${p}`);
     });
   }
-  checkPlan(["pion/app/scripts/android-pion.sh"], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }, (flags) => assert.equal(flags.android_beta, "true"));
+  checkPlan(["pion/app/scripts/android-pion.sh"], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "schedule" }, (flags) => assert.equal(flags.android_beta, "true"));
   for (const path of ["pion/station/TOOLCHAIN", "pion/station/scripts/ensure-pionc.sh"]) {
-    checkPlan([path], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }, (stationTc) => {
+    checkPlan([path], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "schedule" }, (stationTc) => {
       assert.equal(stationTc.mac_beta, "true");
       assert.equal(stationTc.mac_updater, "true");
       assert.equal(stationTc.win_beta, "true");
@@ -2412,7 +2416,7 @@ test("plan.sh tiers bundle, skips noop check-base/check-linux with inline guards
     "pion/app/packages/sfstorybook/src/a.pion",
     "pion/app/packages/sfreplay_flows/src/a.pion",
   ]) {
-    checkPlan([p], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }, (onMain) => {
+    checkPlan([p], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "schedule" }, (onMain) => {
       assert.ok(!onMain.parts!.split(" ").includes("web-beta"), `web-beta skipped for non-shipped ${p}`);
       assert.equal(onMain.android_beta, "false", `android_beta skipped for non-shipped ${p}`);
       assert.equal(onMain.mac_beta, "false", `mac_beta skipped for non-shipped ${p}`);
@@ -2439,7 +2443,7 @@ test("plan.sh tiers bundle, skips noop check-base/check-linux with inline guards
     "pion/app/packages/sfapp/src/app.pion",
     "pion/client-core/packages/views/src/format_view.pion",
   ]) {
-    checkPlan([p], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }, (onMain) => {
+    checkPlan([p], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "schedule" }, (onMain) => {
       assert.ok(onMain.parts!.split(" ").includes("web-beta"), `web-beta enabled for shipped ${p}`);
       assert.equal(onMain.android_beta, "true", `android_beta enabled for shipped ${p}`);
       assert.equal(onMain.mac_beta, "true", `mac_beta enabled for shipped ${p}`);

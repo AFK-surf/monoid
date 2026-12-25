@@ -4,7 +4,7 @@
 /// What waits for the thread as it is let go of with `word`, for a life that ends at `last`; none where it goes on.
 fn left_at(last : String, word : RoomWord) -> Array[RoomAsk] {
   match word {
-    Tool(id, _, _) if last == "a reading" && id == 2L => [RoomAsk::Send(3L, "Too late"), RoomAsk::TurnOver, RoomAsk::Read(4L)]
+    Tool(id, _, _) if last == "a reading" && id == 2L => [RoomAsk::Send(3L, "Too late", ""), RoomAsk::TurnOver, RoomAsk::Read(4L)]
     Wake(text) if last == "a wake" => [RoomAsk::NotTaken(text)]
     Stands(Out(_)) if last == "out" => [RoomAsk::TurnOver, RoomAsk::NotTaken("A first word")]
     _ => []

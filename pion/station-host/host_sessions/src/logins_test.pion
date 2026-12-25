@@ -18,7 +18,7 @@ test "a station named for a login: by id or name, never this one, one name of tw
 
 test "an ended login's record keeps no page, code or output; its cards closed once, for the sessions that posted them" (w : World) {
   station_sys::set_world(w)
-  let started = match station_devices::LoginsManager::new(None).start_words(["gh", "auth", "login"], station_devices::LoginStarter::{ by: station_devices::LoginPerson::{ email: "a@example.com", name: "A" }, workspace: Some("w1"), chat: Some("s1"), chat_title: None }, None, false, 1000L) { Ok(v) => v; Err(r) => panic(r.message) }
+  let started = match station_devices::LoginsManager::new().start_words(["gh", "auth", "login"], station_devices::LoginStarter::{ by: station_devices::LoginPerson::{ email: "a@example.com", name: "A" }, workspace: Some("w1"), chat: Some("s1"), chat_title: None }, None, false, 1000L) { Ok(v) => v; Err(r) => panic(r.message) }
   let shown = station_devices::LoginView::{ ..started, url: Some("https://github.com/login/device"), code: Some("1A2B-C3D4"), error: Some("secret output") }
   let kept = base_codec::json_stringify(login_json(shown, true))
   debug_assert(!kept.contains("github.com/login") && !kept.contains("1A2B") && !kept.contains("secret output"), "the record keeps none of it")

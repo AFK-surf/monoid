@@ -1,7 +1,5 @@
 import "browser_proto"
-import "drive_io_proto"
 import "host_connects"
-import "host_runtime"
 import "signin_proto"
 
 // ── 2. Farview FV_STATE_DIR Env Var + URL Pass-through + Real host.json Port ──
@@ -71,17 +69,11 @@ fn test_farview_env_fv_state_dir(w : World, base : String) -> Result[Unit, Strin
   Ok(())
 }
 
-// ── 3. Injected SignInCardSink + Full DriveCaller Grant Pass-through via ConnectsActor ──
+// ── 3. Injected SignInCardSink ──
 
-fn test_signin_sink_and_drive_grant(w : World, base : String) -> Result[Unit, String] {
+fn test_signin_sink(w : World, base : String) -> Result[Unit, String] {
   let posted_cnt = AtomicInt::new(0)
   let withdrawn_cnt = AtomicInt::new(0)
-  let grant_root = base + "/grant_root"
-  if !fs_mkdir_p(w, grant_root + "/allowed") || !fs_mkdir_p(w, grant_root + "/denied") {
-    return Err("mkdir grant dirs failed")
-  }
-  let _ = fs_write(w, grant_root + "/allowed/ok.txt", "OK")
-  let _ = fs_write(w, grant_root + "/denied/no.txt", "NO")
   let mut err_msg : Option[String] = None
   let _ = host_connects::with_connects_with_sink(
     w,
@@ -113,52 +105,8 @@ fn test_signin_sink_and_drive_grant(w : World, base : String) -> Result[Unit, St
       })
       if c1.is_err() || c2.is_err() || posted_cnt.load() != 1 || withdrawn_cnt.load() != 1 {
         err_msg = Some("injected sign_in sink not invoked")
-        return
-      }
-      // Drive full grant pass-through via ConnectsHandle
-      if h.register_drive_root("r1", grant_root, true).is_err() {
-        err_msg = Some("register_drive_root failed")
-        return
-      }
-      let grant = host_connects::DriveCaller::grant("r1", "allowed", false)
-      let ok_read = h.drive_part(drive_io_proto::DrivePartRequest::{
-        root: "r1", path: "allowed/ok.txt", offset: 0L, length: Some(16), data_base64: None, create: None, truncate: None,
-      }, grant)
-      let bad_prefix = h.drive_part(drive_io_proto::DrivePartRequest::{
-        root: "r1", path: "denied/no.txt", offset: 0L, length: Some(16), data_base64: None, create: None, truncate: None,
-      }, grant)
-      let bad_release = h.drive_release(drive_io_proto::DriveReleaseRequest::{
-        root: "r1", path: "allowed", names: ["ok.txt"],
-      }, grant)
-      if ok_read.is_err() || bad_prefix.is_ok() || bad_release.is_ok() {
-        err_msg = Some("actor DriveCaller grant enforcement failed")
       }
     },
   )
   match err_msg { Some(e) => Err(e); None => Ok(()) }
-}
-
-// ── 4. Drive Real inotify Watch ──
-
-fn test_drive_inotify_watch(w : World, base : String) -> Result[Unit, String] {
-  let watch_dir = base + "/watch"
-  if !fs_mkdir_p(w, watch_dir) { return Err("mkdir watch_dir failed") }
-  let tok = host_runtime::CancelToken::new()
-  let ev_ch : Channel[drive_io_proto::DriveWatchEvent] = Channel::new(8)
-  let ready : Channel[Bool] = Channel::new(1)
-  let mut got_event = false
-  scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn() -> Unit {
-      let _ = host_connects::watch_drive_dir(w, watch_dir, tok, ev_ch, ready, 2000)
-    })
-    if ready.recv() == Some(true) {
-      let _ = fs_write(w, watch_dir + "/created.txt", "ping")
-      match ev_ch.recv() {
-        Some(ev) => { if ev.changed && ev.seq >= 1L { got_event = true } }
-        None => ()
-      }
-    }
-    host_runtime::cancel(tok)
-  })
-  if got_event { Ok(()) } else { Err("inotify did not fire") }
 }

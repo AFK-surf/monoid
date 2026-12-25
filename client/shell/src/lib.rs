@@ -38,6 +38,7 @@ mod storage;
 #[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
 mod tar;
 mod tls;
+mod work;
 mod zstd_ops;
 
 #[cfg(test)]
@@ -124,6 +125,8 @@ pub(crate) enum Handle {
     /// A directory sync's sending (`pack.open`): each file's Git blob id as its pieces are packed (`zstd.pack`), by path,
     /// with where its next piece starts.
     Pack(Arc<Mutex<HashMap<String, (sha1::Sha1, u64)>>>),
+    /// Work on files that may be told to stop (`work.open`).
+    Work(Arc<work::Work>),
 }
 
 impl Handle {
@@ -153,6 +156,7 @@ impl Handle {
             Handle::Unzstd(_) => "unzstd",
             Handle::Zstd(_) => "zstd",
             Handle::Pack(_) => "pack",
+            Handle::Work(_) => "work",
         }
     }
 }
@@ -343,7 +347,7 @@ impl Inner {
                 drop(removed);
                 Ok(Answer::json(json!({})))
             }
-            "stream.close" | "zstd.close" | "pack.close" => {
+            "stream.close" | "zstd.close" | "pack.close" | "work.close" => {
                 // Dropping the response or the halves closes it.
                 self.drop_handle(id_of(&a)?);
                 Ok(Answer::json(json!({})))
@@ -384,7 +388,9 @@ impl Inner {
             | "zstd.check"
             | "tar.pack"
             | "tar.unpack"
-            | "tar.file" => self.run_zstd(op, &a, bytes).await,
+            | "tar.file"
+            | "work.open"
+            | "work.stop" => self.run_zstd(op, &a, bytes).await,
             "storage.get" | "storage.set" | "storage.delete" => self.run_storage(op, &a, bytes).await,
             #[cfg(feature = "station")]
             "image.thumb" => image_thumb::run(a, bytes).await,

@@ -408,7 +408,16 @@ fn try_switch_missing_profile_locally(
   let cfg = failover_disk_json(w_opt, owner.data + "/config.json").unwrap_or(base_codec::json_obj([]))
   let home = failover_home_ws(w_opt, owner.data)
   let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, rt, model, listed, ws, home, console_only=is_console_only_mode(owner.borrow.share))
-  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, eff_tried, strict, exclude_key=key, moving=false, speed=text_column(row, "speed")) {
+  let speed = text_column(row, "speed")
+  // Prefer a healthy local profile with free concurrency headroom; if all healthy local profiles are
+  // at their concurrency cap, fall back to `uncapped=true` (still enforcing ws, console_only, model,
+  // listed, strict, tried, login, quota, and circuit) so callers can queue cleanly on `cap_queue`
+  // instead of surfacing a misleading `noProfile` error.
+  let picked = match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, eff_tried, strict, exclude_key=key, moving=false, speed~) {
+    Ok(v) => Ok(v)
+    Err(_) => select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, eff_tried, strict, exclude_key=key, moving=false, uncapped=true, speed~)
+  }
+  match picked {
     Ok((next_rt, next_p)) if next_rt != rt || next_p.id != prof_id => {
       if next_rt != rt {
         match switch_session_runtime(db, cfg, key, row, next_rt, next_p.id, now_ms, from=Some(prof_id)) {
@@ -430,6 +439,12 @@ fn try_switch_missing_profile_locally(
   }
 }
 
+enum OpenFailoverOutcome {
+  NotHandled
+  Launched
+  DeferredWithoutPrompt
+}
+
 fn handle_open_failure_failover(
   w_opt : Option[World],
   s_opt : Option[Scope],
@@ -448,8 +463,32 @@ fn handle_open_failure_failover(
   on_start~ : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]] = None,
   prior_tried~ : Array[String] = [],
   fail_kind~ : TurnFailKind = TurnFailKind::Other,
+  unsupported_from~ : Option[String] = None,
 ) -> Bool {
-  if fail_kind is TurnFailKind::RuntimeMissing(_) { return false }
+  !(handle_open_failure_failover_outcome(w_opt, s_opt, engine, db, owner, row, key, turn, prompt, err, pending, tid_live, trigger_ts, now_ms, on_start~, prior_tried~, fail_kind~, unsupported_from~) is OpenFailoverOutcome::NotHandled)
+}
+
+fn handle_open_failure_failover_outcome(
+  w_opt : Option[World],
+  s_opt : Option[Scope],
+  engine : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  row : Map[String, base_codec::Json],
+  key : String,
+  turn : String,
+  prompt : String,
+  err : String,
+  pending : Option[PendingInput],
+  tid_live : Int64,
+  trigger_ts : String,
+  now_ms : Int64,
+  on_start~ : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]] = None,
+  prior_tried~ : Array[String] = [],
+  fail_kind~ : TurnFailKind = TurnFailKind::Other,
+  unsupported_from~ : Option[String] = None,
+) -> OpenFailoverOutcome {
+  if fail_kind is TurnFailKind::RuntimeMissing(_) { return OpenFailoverOutcome::NotHandled }
   let prof_id = text_column(row, "profile")
   let tried : Array[String] = []
   for t in prior_tried { tried.push(t) }
@@ -457,34 +496,64 @@ fn handle_open_failure_failover(
   if is_missing_or_disabled_profile_error(err) {
     match try_switch_missing_profile_locally(w_opt, db, owner, row, key, now_ms, tried~) {
       Some(updated) => {
-        let launch = PendingFailover::{ row: updated, turn, prompt, tried, pending, thread_id: tid_live, trigger_ts, on_start, unsupported_from: None }
-        return begin_failover(w_opt, s_opt, engine, db, owner, key, launch, now_ms)
+        // Respect account concurrency caps when the rescued profile is currently full: enqueue on
+        // `cap_queue` and settle the unstarted turn instead of bypassing the cap via `begin_failover`.
+        let cfg = failover_disk_json(w_opt, owner.data + "/config.json").unwrap_or(base_codec::json_obj([]))
+        let home = failover_home_ws(w_opt, owner.data)
+        let next_rt = text_column(updated, "runtime")
+        let next_prof = text_column(updated, "profile")
+        let trig_t = if tid_live > 0L { Some(tid_live) } else { None }
+        match cap_check_and_enqueue(w_opt, db, owner, cfg, home, updated, key, next_rt, next_prof, false, now_ms, mirror_external=pending.is_some(), trigger_thread=trig_t) {
+          Some(admitted_prof) => {
+            let launch_row = if admitted_prof != next_prof {
+              match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+                Ok(Some(r)) => r
+                _ => {
+                  updated.set("profile", base_codec::json_str(admitted_prof))
+                  updated
+                }
+              }
+            } else {
+              updated
+            }
+            let launch = PendingFailover::{ row: launch_row, turn, prompt, tried, pending, thread_id: tid_live, trigger_ts, on_start, unsupported_from }
+            return if begin_failover(w_opt, s_opt, engine, db, owner, key, launch, now_ms) { OpenFailoverOutcome::Launched } else { OpenFailoverOutcome::NotHandled }
+          }
+          None => {
+            settle_waiting_turn(db, owner, key, turn, "aborted", "queued: account at session cap", now_ms)
+            remember_cap_group(owner, updated, key)
+            if pending.is_none() && tid_live > 0L {
+              keep_auto(owner, key, text_column(updated, "profile"), ResumeWake(tid_live, station_drivers::GO_ON_AFTER_FAILOVER, false, None, ""))
+            }
+            return OpenFailoverOutcome::DeferredWithoutPrompt
+          }
+        }
       }
       None => ()
     }
     let pinned = !(sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 0.0)
-    if pinned || tried.length() > station_sessions::MODEL_UNSUPPORTED_TRIED_MOST { return false }
+    if pinned || tried.length() > station_sessions::MODEL_UNSUPPORTED_TRIED_MOST { return OpenFailoverOutcome::NotHandled }
     let skip_mark = owner.failover.handoff_skip_preturn.get(key).unwrap_or("")
     if skip_mark != "skip" && handoff_auto_eligible(db, owner, row, key, false, now_ms) {
-      match try_submit_cross_station_handoff(w_opt, db, owner, key, "pre_turn_exhausted", "", now_ms, turn, err, fail_kind, None) {
+      match try_submit_cross_station_handoff(w_opt, db, owner, key, "pre_turn_exhausted", "", now_ms, turn, err, fail_kind, None, subscription_only=true) {
         Ok(_) => {
           owner.release_slot(key)
           settle_waiting_turn(db, owner, key, turn, "aborted", "handoff: profile unavailable locally", now_ms)
-          return true
+          return OpenFailoverOutcome::DeferredWithoutPrompt
         }
         Err(e) => log_handoff_refusal(w_opt, key, "pre_turn_profile_unavailable", e)
       }
     }
-    return false
+    return OpenFailoverOutcome::NotHandled
   }
   if is_share_not_lent_error(err) {
-    let updated = match switch_unlent_profile(w_opt, db, owner, row, key, err, tried, now_ms) { Some(r) => r; None => return false }
-    let launch = PendingFailover::{ row: updated, turn, prompt, tried, pending, thread_id: tid_live, trigger_ts, on_start, unsupported_from: None }
-    return begin_failover(w_opt, s_opt, engine, db, owner, key, launch, now_ms)
+    let updated = match switch_unlent_profile(w_opt, db, owner, row, key, err, tried, now_ms) { Some(r) => r; None => return OpenFailoverOutcome::NotHandled }
+    let launch = PendingFailover::{ row: updated, turn, prompt, tried, pending, thread_id: tid_live, trigger_ts, on_start, unsupported_from }
+    return if begin_failover(w_opt, s_opt, engine, db, owner, key, launch, now_ms) { OpenFailoverOutcome::Launched } else { OpenFailoverOutcome::NotHandled }
   }
   if is_open_auth_error(err) {
     let dummy_res : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)
-    let dummy_box = match dummy_res { Ok(b) => b; Err(_) => return false }
+    let dummy_box = match dummy_res { Ok(b) => b; Err(_) => return OpenFailoverOutcome::NotHandled }
     let synth_run = Running::{
       queue: steer_queue(),
       progress_post: false, progress_seq: 0L,
@@ -505,7 +574,7 @@ fn handle_open_failure_failover(
       direct_ack: 0,
       compact: false,
     }
-    let ok = handle_auth_failure_ended(w_opt, s_opt, engine, db, owner, key, synth_run, err, now_ms, on_start, TurnFailKind::Auth)
+    let ok = handle_auth_failure_ended(w_opt, s_opt, engine, db, owner, key, synth_run, err, now_ms, on_start, TurnFailKind::Auth, unsupported_from~)
     if !has_auth_recheck_waiter(owner, key) {
       dummy_box.stop()
       match w_opt { Some(w) => dummy_box.release(w); None => () }
@@ -515,9 +584,9 @@ fn handle_open_failure_failover(
       owner.active[key].thread_id = tid_live
       owner.active[key].trigger_ts = trigger_ts
     }
-    return ok
+    return if ok { OpenFailoverOutcome::Launched } else { OpenFailoverOutcome::NotHandled }
   }
-  false
+  OpenFailoverOutcome::NotHandled
 }
 
 fn is_transient_borrow_not_lent_error(err : String) -> Bool {

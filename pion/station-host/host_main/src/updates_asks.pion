@@ -7,6 +7,7 @@ import "station_cli"
 // waits for (a reading, an installer's plan) is done.
 
 fn Updates::asked(self : Updates, w : World, s : Scope, ask : host_upkeep::UpdatesAsk) -> Unit {
+  if self.held_until_read(ask) { self.held_asks.push(ask); return }
   match ask {
     RuntimeMissing(kind) => self.missing_runtime(w, s, kind)
     CheckNow(_, reply) => self.check(w, s, true, true, Some(reply))
@@ -60,6 +61,7 @@ fn Updates::asked(self : Updates, w : World, s : Scope, ask : host_upkeep::Updat
     }
     CancelRuntime(id, lang, reply) => {
       let words = config_lang(w, self.data).in_lang(lang)
+      self.cancel_held(id)
       let _ = reply.send(self.cancel_runtime(w, id, words))
     }
     Hup => self.answer_asks(w, s)

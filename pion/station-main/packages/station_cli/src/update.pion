@@ -362,13 +362,6 @@ fn fetch_feed_typed(channel : String, base : String, ports : CliPorts, retry : B
   Err(FeedFail::Other(url + ": failed"))
 }
 
-fn fetch_feed_json(channel : String, base : String, ports : CliPorts, retry : Bool = true) -> Result[base_codec::Json, String] {
-  match fetch_feed_typed(channel, base, ports, retry~) {
-    Ok(j) => Ok(j)
-    Err(f) => Err(f.text())
-  }
-}
-
 /// Plan a verified forward update (`planUpdate`), a failed feed read said with its code (`plan_update_coded`).
 pub fn plan_update(
   base : String,

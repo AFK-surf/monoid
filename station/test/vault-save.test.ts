@@ -1013,9 +1013,12 @@ for (const legacy of [false, true]) for (const afterExit of [false, true]) {
   });
 }
 
-test("an early device of another member with the same email receives a carried save", async () => {
+// Two members had the email at some time: the save goes to the one who started the chat, whichever the lock names first.
+for (const whose of ["alice", "bob"] as const) test(`of two members with one email, an early device of ${whose} alone, whose chat it is, receives a carried save`, async () => {
   const w = world(0, true);
   const h = harness(() => w.state);
+  h.db.exec("CREATE TABLE session_creators (session_key TEXT PRIMARY KEY, email_lower TEXT, sub TEXT NOT NULL)");
+  h.db.prepare("INSERT INTO session_creators VALUES ('s1', 'alice@x.com', ?)").run(whose);
   let exited!: () => void;
   const previousGone = new Promise<void>((resolve) => { exited = resolve; });
   try {
@@ -1023,18 +1026,21 @@ test("an early device of another member with the same email receives a carried s
     h.onPost(() => {
       h.onPost(null);
       next = h.make({ previousGone });
-      const cert = w.cert(w.bob);
-      h.vaults.putBox(cert);
-      next.boxed(w.state, cert);
+      for (const cert of [w.cert(w.alice), w.cert(w.bob)]) {
+        h.vaults.putBox(cert);
+        next.boxed(w.state, cert);
+      }
       next.carry(JSON.parse(JSON.stringify(h.secrets.carried())));
       next.reboxed();
     });
     await h.secrets.save("s1", { name: "Shared email", kind: "token", reason: "test", value: "sample", cwd: h.dir });
     exited();
     await tick();
-    const [request] = pendingOf(next, w.state, "alice@x.com");
+    const [request] = pendingOf(next, w.state, "alice@x.com", whose);
     assert.ok(request);
-    assert.deepEqual(opened(request, w.bob), { value: "sample" });
+    assert.equal(request.sealed!.length, 1);
+    assert.deepEqual(opened(request, w[whose]), { value: "sample" });
+    assert.deepEqual(pendingOf(next, w.state, "alice@x.com", whose === "alice" ? "bob" : "alice"), []);
   } finally {
     exited();
     rmSync(h.dir, { recursive: true, force: true });
@@ -1633,7 +1639,9 @@ test("a request's changes are told to whom decides it: its owner, nobody without
     // The plain library's, and a secret to keep: its owner's; without one, nobody's (not the whole workspace's).
     assert.deepEqual(told(request({ vault: PLAIN, owner: "bob@x.com" })), ["bob"]);
     assert.deepEqual(told(request({ vault: PLAIN })), []);
-    assert.deepEqual(told(request({ save: { kind: "login", name: "UX7", modes: ["env"], hosts: [] }, owner: "alice@x.com" })), ["alice"]);
+    assert.deepEqual(told(request({ save: { kind: "login", name: "UX7", modes: ["env"], hosts: [] }, owner: "alice@x.com", ownerSub: "alice" })), ["alice"]);
+    // (one that says an email alone, a station's from before: whoever has it now may be another)
+    assert.deepEqual(told(request({ save: { kind: "login", name: "UX7", modes: ["env"], hosts: [] }, owner: "alice@x.com" })), []);
     assert.deepEqual(told(request({ save: { kind: "login", name: "UX7", modes: ["env"], hosts: [] } })), []);
     // A vault's: its members as they are when it is told (again, to a stream that comes back), as written over to the
     // next process.

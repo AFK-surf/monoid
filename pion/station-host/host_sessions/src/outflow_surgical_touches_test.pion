@@ -349,7 +349,7 @@ test "delivery, card edit and manual unarchive keep unrelated chats and the file
     let _ = surgical_read(db, dir, 2, 1, label)
   }
   let handed = station_store::HandedToken::{ thread: 1L, n: 1L, apart: false }
-  ot_check(pli_ok(station_store::mark_handed_delivered_db(db, "member-1", [handed], AW_NOW), "handed") == 1, "one handed")
+  ot_check(pli_ok(station_store::mark_handed_delivered_with_pending_db(db, "member-1", [handed], AW_NOW), "handed").0 == 1, "one handed")
   check("handed")
   ot_check(pli_ok(st.mark_delivered(2L, 1L, "member-2", AW_NOW), "delivered"), "one delivered")
   check("delivered")

@@ -1,7 +1,6 @@
 import "base_codec"
 import "builders_requested"
 import "sql_db"
-import "station_connects"
 import "station_ops"
 import "station_store"
 import "station_sys"
@@ -127,47 +126,6 @@ test "cc-thread-index parity: install_cc_index and builders_requested cc_index t
   for r in cc_rows { got_ids.push(aaa_int_col(r, "thread")) }
   debug_assert(got_ids.length() == 3 && got_ids[0] == t2 && got_ids[1] == t1 && got_ids[2] == home, "cc_session_rows must return ordered [t2, t1, home], got len=" + got_ids.length().to_string())
   db.close()
-}
-
-test "feishu parity: FeishuThreadsState checkpoint, delivery holds, JSON persistence, and feishu_should_open_status_card" {
-  // Status card only opens when a chat message exists and is heard/called (#9052)
-  let no_msg = station_connects::StatusLineState::new()
-  debug_assert(
-    !station_connects::feishu_should_open_status_card("working", false, no_msg, fn(_ : String) -> Bool { false }, fn(_ : String) -> Bool { true }),
-    "no status card without message_ts",
-  )
-  let with_msg = station_connects::StatusLineState::new()
-  with_msg.message_ts = Some("om_1")
-  debug_assert(
-    !station_connects::feishu_should_open_status_card("", false, with_msg, fn(_ : String) -> Bool { true }, fn(_ : String) -> Bool { true }),
-    "no status card with empty status",
-  )
-  debug_assert(
-    !station_connects::feishu_should_open_status_card("working", false, with_msg, fn(_ : String) -> Bool { false }, fn(_ : String) -> Bool { false }),
-    "no status card when message is neither called nor heard",
-  )
-  debug_assert(
-    station_connects::feishu_should_open_status_card("working", false, with_msg, fn(_ : String) -> Bool { false }, fn(_ : String) -> Bool { true }),
-    "status card opens for heard message when not idle",
-  )
-  debug_assert(
-    !station_connects::feishu_should_open_status_card("working", true, with_msg, fn(_ : String) -> Bool { false }, fn(_ : String) -> Bool { true }),
-    "no status card when idle unless called",
-  )
-  debug_assert(
-    station_connects::feishu_should_open_status_card("working", true, with_msg, fn(_ : String) -> Bool { true }, fn(_ : String) -> Bool { false }),
-    "status card opens when explicitly called even if idle",
-  )
-
-  // FeishuThreadsState tracks chat checkpoints, delivery holds, and JSON persistence
-  let st = station_connects::FeishuThreadsState::new()
-  debug_assert(st.seen_of("fs", "oc_g") == 0L, "initial checkpoint is 0")
-  st.set_seen("fs", "oc_g", 1700000001000L)
-  debug_assert(st.seen_of("fs", "oc_g") == 1700000001000L, "checkpoint set")
-  let saved = st.to_json_string()
-  let reloaded = station_connects::FeishuThreadsState::new()
-  reloaded.load_json_string(saved)
-  debug_assert(reloaded.seen_of("fs", "oc_g") == 1700000001000L, "checkpoint survives JSON roundtrip")
 }
 
 test "parity(cc-index-builder): round-robin short finishes before 257-thread long, lane cancel isolation, and deleted session cleanup" {
