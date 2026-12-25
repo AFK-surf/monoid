@@ -628,10 +628,17 @@ check(host.faces.filter((f) => f.face === 3).length === 1, "the code face given 
 // ---- 11. the words: only the language it opens in is fetched and said from the first frame; another chosen is said
 // once its file came, all at once, what was said standing meanwhile, and a network that is not there told ----
 {
-  const catalog = (lang, file) => JSON.parse(readFileSync(join(here, "../../../client/i18n/catalog", lang, file), "utf8"));
-  const button = (lang) => catalog(lang, "android-misc.json")["android-misc.signIn.google"];
-  const newChat = catalog("ja", "core-views.json")["core-views.new_chat"];
-  const failed = catalog("en", "web-pages.json")["web-pages.appearance.language.failed"].replace("{language}", "日本語");
+  // (the words expected are the bundle's own, held to the catalog by gen-carried.mjs --check: the jobs that run this
+  // have no catalog)
+  const wordOf = (lang, key) => {
+    const [keys, said] = readFileSync(join(bundle, `words-${lang}.txt`), "utf8").split("\u{1d}").map((part) => part.split("\u{1e}"));
+    const at = keys.indexOf(key);
+    if (at < 0) throw new Error(`words-${lang}.txt: no ${key}`);
+    return said[at];
+  };
+  const button = (lang) => wordOf(lang, "android-misc.signIn.google");
+  const newChat = wordOf("ja", "core-views.new_chat");
+  const failed = wordOf("en", "web-pages.appearance.language.failed").replace("{language}", "日本語");
   const heard = new Set();
   const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   const online = (is) => {

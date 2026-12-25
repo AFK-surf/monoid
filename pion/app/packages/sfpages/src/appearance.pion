@@ -220,6 +220,7 @@ fn appearance_setting(v : view::View, core : settings::Core, key : String, me : 
           sf::pick(sf::t("common.language"), choices, signals::untracked(current_lang), fn(value) {
             if page_active.v {
               settings::set_pref(core, "language", value)
+              sfbase::words_again(value)
             }
           }, from=.Node(at), search=false)
           lang_presented.v = sf::last_presented()

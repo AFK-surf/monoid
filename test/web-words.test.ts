@@ -30,7 +30,10 @@ function made(at: ReturnType<typeof page>, answers: (() => Response)[], offline 
     boot: (url: string, load: (address: string) => Promise<string>) => load(url),
     again: (url: string, n: number) => (n > 0 ? `${url}?r=${n}` : url),
     post: (said: Record<string, string>) => told.push(said),
-    later: (ms: number) => new Promise<void>((go) => waits.push({ ms, go })),
+    later: (ms: number, signal: AbortSignal) => new Promise<void>((go) => {
+      waits.push({ ms, go });
+      signal.addEventListener("abort", () => go());
+    }),
     offline,
     page: at,
     fetchImpl: async (url: string) => {

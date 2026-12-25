@@ -186,17 +186,20 @@ async function withRetries(url, load, retryDelays = RETRY_DELAYS) {
   }
 }
 
-/// Till trying again is worth it: `ms` on, or as the browser comes online, which alone is waited for while it is not.
-function worthTrying(ms) {
+/// Till trying again is worth it: `ms` on, or as the browser comes online, which alone is waited for while it is not;
+/// or as `signal` says now.
+function worthTrying(ms, signal) {
   return new Promise((resolve) => {
     const hears = typeof addEventListener === "function";
     let timer;
     const finish = () => {
       clearTimeout(timer);
       if (hears) removeEventListener("online", finish);
+      signal.removeEventListener("abort", finish);
       resolve();
     };
     if (hears) addEventListener("online", finish);
+    signal.addEventListener("abort", finish);
     if (!hears || !isOffline()) timer = setTimeout(finish, ms);
   });
 }

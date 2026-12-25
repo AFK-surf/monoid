@@ -7,6 +7,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 
+// A git hook runs this with the repository's own GIT_DIR and GIT_INDEX_FILE set: this test's `git init` then made the
+// repository itself bare (every worktree of it refused after). The test's repository is its own.
+for (const k of Object.keys(process.env)) if (k.startsWith("GIT_")) delete process.env[k];
+
 const root = join(import.meta.dirname, "..");
 const FILE = ".github/workflows/pipeline.yml";
 const pipeline = readFileSync(join(root, FILE), "utf8");

@@ -53,7 +53,7 @@ async function read(url, { fetchImpl = globalThis.fetch, stallMs }) {
   let timer;
   const arm = () => {
     clearTimeout(timer);
-    timer = setTimeout(() => controller.abort(new Error(`${url}: stalled after ${stallMs}ms`)), stallMs);
+    if (stallMs > 0) timer = setTimeout(() => controller.abort(new Error(`${url}: stalled after ${stallMs}ms`)), stallMs);
   };
   try {
     arm();
@@ -72,8 +72,10 @@ async function read(url, { fetchImpl = globalThis.fetch, stallMs }) {
         if (done) break;
         text += decoder.decode(value, { stream: true });
       }
+      text += decoder.decode();
+    } else {
+      text = await r.text();
     }
-    text += decoder.decode();
     if (text.split("\u{1d}").length !== 4) throw new Error(`${url}: not a words file`);
     return text;
   } finally {
@@ -82,8 +84,8 @@ async function read(url, { fetchImpl = globalThis.fetch, stallMs }) {
 }
 
 /// The page's side of the app's words. `url(lang)`: a file's address, `again(url, n)` its n-th try's; `boot(url, load)`
-/// runs `load(address)` with the wasm's own tries; `post` tells the app (the host's "words" channel); `later(ms)` waits
-/// till trying again is worth it, and `offline()` whether the browser says it is.
+/// runs `load(address)` with the wasm's own tries; `post` tells the app (the host's "words" channel); `later(ms,
+/// signal)` waits till trying again is worth it or `signal` says now, and `offline()` whether the browser says it is.
 export function createWords({ url, boot, again, post, later, offline = () => false, first, page = globalThis, fetchImpl, stallMs = 20_000 }) {
   const lang = first ?? firstLang(page);
   const files = new Map();
@@ -110,13 +112,12 @@ export function createWords({ url, boot, again, post, later, offline = () => fal
           told = true;
           post({ failed: l });
         }
-        await Promise.race([
-          later(AGAIN_MS[Math.min(n, AGAIN_MS.length - 1)]),
-          new Promise((now) => coming.set(l, () => {
-            told = false;
-            now();
-          })),
-        ]);
+        const now = new AbortController();
+        coming.set(l, () => {
+          told = false;
+          now.abort();
+        });
+        await later(AGAIN_MS[Math.min(n, AGAIN_MS.length - 1)], now.signal);
       }
     }
   };

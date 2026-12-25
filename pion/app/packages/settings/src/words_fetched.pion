@@ -16,11 +16,15 @@ fn words_kept(lang : String) -> signals::Ref[Option[WordsTable]] {
 }
 
 ///|
+/// The table of a language whose words have not come: no entry (looked in for each word it would have said).
+let words_none : WordsTable = lazy_words_table(signals::ref_new(Option::None), "", "")
+
+///|
 /// This package's words in `lang` (@sf.language), none of them till they came (words_given).
 fn words_in(lang : String) -> WordsTable {
   match words_kept(lang).v {
     Some(t) => t
-    Option::None => lazy_words_table(signals::ref_new(Option::None), "", "")
+    Option::None => words_none
   }
 }
 

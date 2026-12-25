@@ -989,7 +989,7 @@ if part ts; then
     # shellcheck disable=SC2086
     step --inline "pion station host words: no Chinese literal in pion/station-host beyond the list that only falls" node scripts/i18n-words.ts --target pion-station-host $words_args
   fi
-  if touches '^pion/app/packages/|^pion/app/scripts/gen-carried\.mjs$|^scripts/i18n-words\.ts$|^scripts/pion-app-words\.allow$'; then
+  if touches '^pion/app/packages/|^pion/app/scripts/(gen-carried|word-tables)\.mjs$|^scripts/i18n-words\.ts$|^scripts/pion-app-words\.allow$'; then
     # shellcheck disable=SC2086
     step "pion app words: no Chinese literal in pion/app/packages beyond the list that only falls" node scripts/i18n-words.ts --target pion-app $words_args
   fi
@@ -1014,7 +1014,7 @@ if part ts; then
     prep root deps .
     step "TUI words generator's own test" after root node --test test/tui-words.test.ts
   fi
-  if [ $tests_ran = 0 ] && touches '^scripts/(station|i18n)-words\.ts$|^test/(station|i18n)-words\.test\.ts$'; then
+  if [ $tests_ran = 0 ] && touches '^scripts/(station|i18n)-words\.ts$|^pion/app/scripts/word-tables\.mjs$|^test/(station|i18n)-words\.test\.ts$'; then
     prep root deps .
     step "words checks' own tests" after root node --test test/station-words.test.ts test/i18n-words.test.ts
   fi
@@ -1115,11 +1115,15 @@ if part ts; then
   # carries (viz.css, bridge.js, components.js, design/icons, the preview's page.js) are those files as they are, and
   # the iOS share extension's words (pion/app/ios/share) the catalog's and its notification service extension's
   # (pion/app/ios/notify/words) web/push-words.ts's (pion/app/scripts/gen-carried.mjs: written again by it). Each key the app's sources name is in the tables.
-  if touches '^client/i18n/catalog/|^web/src/viz/(viz\.css|bridge\.js|components\.js)$|^design/icons/|^pion/app/assets/preview/page\.js$|^pion/(app|ui)/packages/[^/]+/src/[^/]+\.pion$|^pion/app/scripts/gen-carried\.mjs$|^pion/app/ios/(share|notify/words)/|^web/(push-words|admin-build)\.ts$'; then
+  if touches '^client/i18n/catalog/|^web/src/viz/(viz\.css|bridge\.js|components\.js)$|^design/icons/|^pion/app/assets/preview/page\.js$|^pion/(app|ui)/packages/[^/]+/src/[^/]+\.pion$|^pion/app/scripts/(gen-carried|word-tables)\.mjs$|^pion/app/ios/(share|notify/words)/|^web/(push-words|admin-build)\.ts$'; then
     step "the app's words from client/i18n/catalog and the web's files it carries" node pion/app/scripts/gen-carried.mjs --check
   fi
-  if [ $tests_ran = 0 ] && touches '^pion/app/scripts/gen-carried\.mjs$|^test/gen-carried\.test\.ts$|^web/push-words\.ts$'; then
+  if [ $tests_ran = 0 ] && touches '^pion/app/scripts/(gen-carried|word-tables)\.mjs$|^test/gen-carried\.test\.ts$|^web/push-words\.ts$'; then
     step "the app's words and carried files: what fails and what is written" node --test test/gen-carried.test.ts
+  fi
+  # The web's words, a file a language of those tables, and the page's side that fetches them.
+  if [ $tests_ran = 0 ] && touches '^pion/app/(scripts/(web-words|word-tables)|web/words)\.mjs$|^pion/app/packages/(sfbase|settings)/src/words_tables\.pion$|^test/web-words\.test\.ts$'; then
+    step "the web's words: a file a language, and how the page fetches them" node --test test/web-words.test.ts
   fi
   # core-alloc-gate's budgets file is one sorted line a budget, as pion/client-core/scripts/alloc-budget.mjs writes it,
   # and the script takes no argument it does not know (neither needs pionc).
