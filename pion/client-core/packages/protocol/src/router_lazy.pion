@@ -74,3 +74,12 @@ fn Slice1Router::refresh_lazy_read(
   match timing { Some(t) => t.diff += (t.now)() - start; None => () }
   update
 }
+
+/// A projection can be shared with other readers of this exact topic on refresh.
+pub fn Slice1Router::all_typed_whole(self : Slice1Router, id : Int64, topic : Topic) -> Bool {
+  guard self.typed_whole is Some(f) && f(id, topic) else { return false }
+  for sub in self.subs.named(topic.name) {
+    if same_topic(sub.topic, topic) && !self.is_typed_whole(sub) { return false }
+  }
+  true
+}

@@ -124,9 +124,9 @@ test "chat.around overlap writes only new or byte-different rows of a sparse pag
     notify(before, after, pairs, removed)
   }
   let invalidate = core.events.on_entry_written
-  core.events.on_entry_written = fn(th, n) -> Unit {
+  core.events.on_entry_written = fn(th, n, edits) -> Unit {
     writes.push(n.to_string())
-    invalidate(th, n)
+    invalidate(th, n, edits)
   }
   quote_test_ask(core, 1, "hit")
   let start = sh.ran.length()
@@ -299,10 +299,10 @@ test "chat.around overlap compares preview markers and commits the original with
   let _ = core.outbox.take()
   let writes : Array[Int] = []
   let invalidate = core.events.on_entry_written
-  core.events.on_entry_written = fn(th, n) -> Unit {
+  core.events.on_entry_written = fn(th, n, edits) -> Unit {
     ch_must(th == 8 && n == 1, "only the changed entry")
     writes.push(n)
-    invalidate(th, n)
+    invalidate(th, n, edits)
   }
   // Replay the validated response at the commit boundary. A new lookup would already hit locally.
   let replay = fn(text : String, ops : String, changed : Int, fail : Bool) -> Unit {

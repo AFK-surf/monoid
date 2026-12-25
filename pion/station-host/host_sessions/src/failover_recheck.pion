@@ -3,6 +3,8 @@ import "host_native"
 // Kept out of `actor.pion` / `failover.pion` / `profiles_member.pion` to keep those files from growing.
 
 import "base_codec"
+import "host_upkeep"
+import "jscase"
 import "sql_db"
 import "station_drivers"
 import "station_sessions"
@@ -138,11 +140,20 @@ fn profile_from_config(w_opt : Option[World], data : String, id : String) -> Opt
   }
 }
 
-fn write_restricted_quota_status(db : sql_db::Db, id : String, reason : String, now_ms : Int64) -> Unit {
+// What people read of a restricted account's allowance (accounts/index.ts `blockRestricted`): in the station's
+// language, with what the provider said.
+fn restricted_detail(words : host_upkeep::Words, reason : String) -> String {
+  let mut cleaned = jscase::trim(reason)
+  if jscase::ascii_lower(cleaned).starts_with("api error:") { cleaned = cleaned.slice("api error:".length(), cleaned.length()) }
+  let said = head_chars(jscase::split_by(jscase::trim(cleaned), jscase::is_space).join(" "), 200)
+  if said == "" { words.tr("station.quota.accountRestricted", []) } else { words.tr("station.quota.accountRestrictedSaying", [("said", said)]) }
+}
+
+fn write_restricted_quota_status(db : sql_db::Db, words : host_upkeep::Words, id : String, reason : String, now_ms : Int64) -> Unit {
   let qj = base_codec::json_stringify(base_codec::json_obj([
     ("state", base_codec::json_str("blocked")),
     ("windows", base_codec::json_arr([])),
-    ("detail", base_codec::json_str(reason)),
+    ("detail", base_codec::json_str(restricted_detail(words, reason))),
     ("checkedAt", sql_db::int64_to_json(now_ms)),
     ("restricted", base_codec::json_bool(true)),
   ]))

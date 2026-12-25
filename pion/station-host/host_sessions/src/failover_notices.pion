@@ -44,11 +44,14 @@ let FAILURE_DETAIL_REASONS : ImmArray[String] = ["auth", "refused", "blocked", "
 // One its runtime ended (`ran`) leads with its failure's kind, else what the message says (`station_drivers::failure_of`,
 // `runtime.ts` `failureOf`); one the station failed itself (its process not opened, its files not restored) with
 // `other`, as the actor's `start_turn_handle_error` says it, but for a limit, which waits for its refill. One already
-// led by a reason is kept as it came.
+// led by a reason is kept as it came, but a limit, whose readers look for `rate_limit` (`session_refills`, a retry).
 fn failure_detail(fail_kind : TurnFailKind, msg : String, ran~ : Bool = true) -> String {
   if fail_kind is TurnFailKind::RuntimeMissing(_) { return "other: " + msg }
   let colon = msg.index_of(":")
-  if colon > 0 && base_codec::string_in(FAILURE_DETAIL_REASONS, msg.slice(0, colon)) { return msg }
+  if colon > 0 && base_codec::string_in(FAILURE_DETAIL_REASONS, msg.slice(0, colon)) {
+    let lead = msg.slice(0, colon)
+    if !(fail_kind is TurnFailKind::RateLimit) || lead == "rate_limit" || lead == "limit" { return msg }
+  }
   let reason = if is_rate_limit_failure(fail_kind, msg) {
     "rate_limit"
   } else if !ran || (fail_kind is TurnFailKind::Other && msg == AGY_STATE_DIR_INVALID) {

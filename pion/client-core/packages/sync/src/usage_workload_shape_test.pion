@@ -1,0 +1,40 @@
+// What a browser's page is sent of the machines' load (`core_bus::view_text`) is the shape the contract declares of it
+// (`shared/shapes/usage.ts`, `present::as_shaped`): no field it asks for left out, none it does not name.
+
+import "base_codec"
+import "core_bus"
+import "present"
+
+fn uws_view(full : Bool) -> core_bus::TypedView {
+  let n = fn(v : Int64) -> Option[Int64] { if full { Some(v) } else { None } }
+  let row = core_bus::TypedWorkloadSummary::{
+    title: "t", peak_label: "p", peak_value: "1", avg_label: "a", avg_value: "1",
+    cap_value: if full { Some("8") } else { None }, top: 1000.5, cap: if full { Some(8000.0) } else { None },
+    top_label: "1", zero_label: "0", empty: !full,
+  }
+  let bucket = core_bus::TypedWorkloadBucket::{
+    at: 1796997600000L, label: "l", tick: "12/11", agent: 1L, job: 2L, task: 3L,
+    cpu: n(5L), mem: n(7L), peaks: if full { Some(core_bus::TypedWorkloadPeaks::{ work: 4L, cpu: n(6L), mem: n(8L) }) } else { None }, st: "0,1a",
+  }
+  let station = core_bus::TypedWorkloadStation::{
+    id: "ws/st1", name: "s", online: true, reported: full, peak_text: "1", cpu_text: "2", cpu_warn: false,
+    mem_text: "3", mem_warn: false, cpus: n(8L), mem_total_kib: n(1024L),
+  }
+  core_bus::TypedView::UsageWorkload(core_bus::TypedWorkloadView::{
+    title: "load", station: "", station_name: "", empty: !full, concurrent: row, cpu: row, memory: row,
+    series: core_bus::Rows::of(["Agent"]), buckets: core_bus::Rows::of([bucket]),
+    stations: core_bus::Rows::of([station]), notes: core_bus::Rows::of(["note"]),
+  })
+}
+
+test "the machines' load as a browser is sent it is the shape the contract declares, field for field" {
+  for full in [true, false] {
+    let sent = match base_codec::json_parse(core_bus::view_text(uws_view(full)).1) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => panic("not JSON")
+    }
+    let shaped = present::as_shaped("UsageWorkloadView", sent)
+    if shaped is base_codec::Json::Null { panic("not the shape declared: " + base_codec::json_stringify(sent)) }
+    if full && !base_codec::json_eq(shaped, sent) { panic("a field the contract does not name: " + base_codec::json_stringify(shaped)) }
+  }
+}

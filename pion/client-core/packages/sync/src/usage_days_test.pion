@@ -37,7 +37,7 @@ test "daily usage: the index supplies both views before the blocks, then one gen
   let rollup = match present::build_usage_rollup(doc, core.utc_offset_min, days=30) { Some(v) => v; None => panic("rollup") }
   let show = fn(v : base_codec::Json) -> base_codec::Json {
     let source = present::UsageSource::{ address: addr, name: "A", online: true, value: present::UsageRead::Said(v) }
-    present::usage_view([source], 7, now, 0, base_codec::Json::Null, [], pick=present::UsagePick::{ split: Some("chats"), only: None, day: None, all: false, prices: false, auto_to_owner: true })
+    uv_said(present::usage_view([source], 7, now, 0, base_codec::Json::Null, [], pick=present::UsagePick::{ split: Some("chats"), only: None, day: None, all: false, prices: false, auto_to_owner: true }))
   }
   urs_must(present::cj_eq(show(doc), show(rollup)), "an empty first session overrides the earlier channel")
   let blocks : Array[base_codec::Json] = []

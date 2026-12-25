@@ -662,9 +662,11 @@ fn result_failure_typed(frame : base_codec::Json) -> (TurnFailKind, String) {
   let said = if field(frame,"result").trim() != "" { field(frame,"result") } else if errors.length() > 0 { errors.join("\n") } else { field(frame,"subtype") }
   let reason = parse_claude::classify_result(said)
   if reason == "model_unsupported" { return (TurnFailKind::ModelUnsupported, "model_unsupported") }
-  if reason == "rate_limit" { return (TurnFailKind::RateLimit, "rate_limit") }
   let detail = head_chars(said,1000)
-  if reason == "auth" {
+  // (a limit in its words too: which model or credits ran out, and when they refill, are nowhere else)
+  if reason == "rate_limit" {
+    (TurnFailKind::RateLimit, detail)
+  } else if reason == "auth" {
     (TurnFailKind::Auth, detail)
   } else if reason == "refused" {
     (TurnFailKind::Refused, detail)

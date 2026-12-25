@@ -1,0 +1,32 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "signals"
+
+fn vt_json(agent : Int) -> codec::Json {
+  let row = "{\"title\":\"t\",\"peakLabel\":\"p\",\"peakValue\":\"1\",\"avgLabel\":\"a\",\"avgValue\":\"1\",\"top\":1000,\"topLabel\":\"1\",\"zeroLabel\":\"0\",\"empty\":false}"
+  tt_codec("{\"title\":\"load\",\"station\":\"\",\"stationName\":\"\",\"empty\":false,\"concurrent\":" + row + ",\"cpu\":" + row + ",\"memory\":" + row + ",\"series\":[],\"buckets\":[{\"at\":1,\"label\":\"b\",\"agent\":\{agent},\"job\":0,\"task\":0}],\"stations\":[],\"notes\":[]}")
+}
+
+fn vt_agent(v : Option[codec::Json]) -> Int64 {
+  match workload_of(v) { Some(w) => w.buckets.items[0].agent; Option::None => -1L }
+}
+
+test "a topic made as a struct is read of the struct its value came with, else of its JSON, else as none" {
+  if vt_agent(Some(vt_json(3))) != 3L || vt_agent(Option::None) != -1L || vt_agent(Some(tt_codec("{\"title\":\"load\"}"))) != -1L { panic("its JSON") }
+  let mark = codec::Json::String("view 1")
+  if vt_agent(Some(mark)) != -1L { panic("a mark alone") }
+  let view = core_bus::view_read("usageWorkload", vt_json(5).stringify())
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, mark) { view } else { Option::None } }
+  let got = vt_agent(Some(mark))
+  chats_typed_lookup.v = was
+  if got != 5L { panic("the struct it came with") }
+  // (the app's own let go of, the list still shows what it said last)
+  let src = made_source()
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: src, name: "usageWorkload", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: view }]
+  let kept = vt_agent(Some(mark))
+  last_said.v = last
+  if kept != 5L { panic("the one last said") }
+}

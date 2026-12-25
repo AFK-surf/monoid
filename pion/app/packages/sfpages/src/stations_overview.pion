@@ -1153,32 +1153,22 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
   let wl_days : signals::Signal[Int] = signals::signal(7, same=fn(a, b) { a == b })
   let wl_scrub : signals::Signal[Double] = signals::signal(-1.0, same=fn(a, b) { a == b })
   let wl_station : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
-  let wl_last : signals::Ref[(String, Option[codec::Json])] = signals::ref_new(("", Option::None))
-  // (its buckets read as it comes, while it is still found typed: the charts drawn later of a head kept read these)
-  let wl_buckets : signals::Ref[(Option[codec::Json], ImmArray[core_bus::TypedWorkloadBucket])] = signals::ref_new((Option::None, []))
+  let wl_load : LoadShown[(String, Int)] = LoadShown::new()
   let workload = signals::computed(fn(_) {
     if stations() is Option::None || !(sfbase::usage_workload_enabled.v)() {
       return Option::None
     }
     let ws = here().workspace
     let (name, args) = usage_workload_ask(here(), wl_days.get(), station=wl_station.get())
-    match (core.topic)(name, args).get().value {
-      Some(x) => {
-        wl_last.v = (ws, Some(x))
-        sfbase::workload_buckets_held(wl_buckets, Some(x)) |> ignore
-        Some(x)
-      }
-      Option::None => if wl_last.v.0 == ws { wl_last.v.1 } else { Option::None }
-    }
-  }, same=sfbase::workload_same, loc="src/sfpages/stations_overview.pion@stillfail")
+    wl_load.show((ws, sfbase::workspace_auth_epoch(ws)), sfbase::workload_of((core.topic)(name, args).get().value))
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
   // (another workspace: no moment of the last one's scrubbed to, no station of its picked)
   v.reacts(fn() { here().workspace }, at_start=false, fn(_) {
     wl_scrub.set(-1.0)
     wl_station.set("")
   })
   let wl_shown = fn() {
-    let w = workload.get()
-    w is Some(codec::Json::Object(_)) && !settings::flag(w, "empty")
+    workload.get() is Some(w) && !w.empty
   }
   let fleet = signals::computed(fn(_) { so_fleet(listed(), rigs_now.get(), devices_now.get(), glance.get()) }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
   let offered = signals::computed(fn(_) { scheduling_offered(listed()) }, loc="src/sfpages/stations_overview.pion@stillfail")
@@ -1466,7 +1456,7 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
         }, fn(a) { if a.address == "" { open_releases() } else { open(a.address) } }, acts)
       }
       "wl_h" => sf::section_heading_node(b, fn() { sf::t("web-pages.stations.overview.wlTitle") }, loc="src/sfpages/stations_overview.pion@stillfail")
-      "wl" => so_workload_node(b, fn() { workload.get() }, wl_buckets, wl_days, wl_scrub, wl_station, open_usage_page)
+      "wl" => so_workload_node(b, fn() { workload.get() }, wl_days, wl_scrub, wl_station, open_usage_page)
       "board_h" => so_counted_heading_node(b, fn() { sf::t("web-pages.stations.overview.boardTitle") }, fn() { sf::t("web-pages.stations.overview.boardOnline", args=[("n", board.get().0.length().to_string())]) })
       "b_head" | "b_down" | "b_jobs" | "b_none" => {
         let (piece, _) = so_part_of(board_by, fn() { key }, Option::None)
@@ -1835,11 +1825,11 @@ fn so_card_box_node(parent : view::View, body : (view::View) -> Unit, pad : Doub
 /// work; the machines' CPU; their memory) on the page's own span (`days`: 7 or 30, chosen at its title's end beside
 /// 用量, which opens that page), moment scrubbed to and station; no station's rows under it, the board below says
 /// every machine.
-fn so_workload_node(b : view::View, wl : () -> Option[codec::Json], buckets_last : signals::Ref[(Option[codec::Json], ImmArray[core_bus::TypedWorkloadBucket])], days : signals::Signal[Int], scrub : signals::Signal[Double], station : signals::Signal[String], open_usage : () -> Unit) -> Unit {
+fn so_workload_node(b : view::View, wl : () -> Option[core_bus::TypedWorkloadView], days : signals::Signal[Int], scrub : signals::Signal[Double], station : signals::Signal[String], open_usage : () -> Unit) -> Unit {
   so_card_node(b, pad=sf::card_pad_now(), foot=so_section_foot, fn(card) {
     card.by_room(fn(inner, room) {
       inner.width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-      workload_charts_body(inner, wl, fn() { room.width() + 2.0 * sf::card_pad_now() }, scrub, station, false, buckets_last~, head_trailing=fn(end) {
+      workload_charts_body(inner, wl, fn() { room.width() + 2.0 * sf::card_pad_now() }, scrub, station, false, head_trailing=fn(end) {
         // (its span: as wide as its two words wide, or narrow what its line leaves beside 用量, never pushing it out)
         end.box(fn(span) {
           span.grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore

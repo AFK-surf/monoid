@@ -131,4 +131,34 @@ test "a pool account's settings kept here are what its chats run by" (w : World)
   d.db.close()
 }
 
+test "a pool Codex account's switch for new messages is a manager's too, and holds for the turn under way" (w : World) {
+  let codex = plt_profile("cx", "", "").replace("\"runtime\":\"claude\"", "\"runtime\":\"codex\"")
+  let d = plt_open(w, "plt-message-first", [codex])
+  let _ = mf_running(d.owner, "codex", profile="cx")
+  let (_, ch) = mf_hold(d.owner, "station_task", mf_args("log", "k"))
+  let off = d.put(w, "cx", "{\"backgroundOnMessage\":false}")
+  debug_assert(off == "" && prop(d.seen(w, "member"), "backgroundOnMessage") is Bool(false), "turned off and shown so: " + off)
+  let _ = move_held_calls(w, d.owner, HOLDS_MESSAGE_MS)
+  debug_assert(mf_said(ch) == "", "the running turn's call goes on in front: " + mf_said(ch))
+  let on = d.put(w, "cx", "{\"backgroundOnMessage\":true}")
+  let _ = move_held_calls(w, d.owner, HOLDS_MESSAGE_MS)
+  let said = mf_said(ch)
+  debug_assert(on == "" && said.contains("background as #1"), "on again, the same turn's call makes way: " + on + said)
+  d.db.close()
+}
+
+test "a restricted account says so in the station's language, with the provider's words" (w : World) {
+  let d = plt_open(w, "plt-restricted", [plt_profile("p1", "", "")])
+  debug_assert(station_sys::write_file_atomic(d.dir + "/config.json", ("{\"language\":\"zh\",\"profiles\":[" + plt_profile("p1", "", "") + "]}").to_bytes()), "config")
+  for c in [
+    ("API Error: Your account can't receive replies.\n  See the Verification Portal", "账号受限：Your account can't receive replies. See the Verification Portal"),
+    ("api error:  ", "账号已被服务商限制，请前往验证门户处理"),
+  ] {
+    debug_assert(d.door.handle_restricted_report(Some(w), d.db, "p1", c.0, 7000L) == "blocked", "blocked")
+    let quota = prop(d.seen(w, "admin"), "quota")
+    debug_assert(field(quota, "state") == "blocked" && field(quota, "detail") == c.1, "what the accounts page shows: " + field(quota, "detail"))
+  }
+  d.db.close()
+}
+
 fn plt_num(o : base_codec::Json, key : String) -> Int { match prop(o, key) { Num(n, _) => n.to_int(); _ => -1 } }

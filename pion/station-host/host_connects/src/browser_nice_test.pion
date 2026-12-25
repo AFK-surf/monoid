@@ -40,7 +40,9 @@ test "the station's browser and members' terminals run lower than the station, a
   let own_child = match proc::child_spawn(w, ["/bin/sh", "-c", "ps -o nice= -p $$ >" + dir + "/own"], proc::spawn_options()) { Ok(c) => c; Err(e) => panic(e.to_string()) }
   let _ = proc::child_wait(w, own_child)
   let own = bnt_said(dir + "/own")
-  let lower = if own + 10 > 19 { 19 } else { own + 10 }
+  // (a Mac's highest is 20, as where these tests are a station's job and begin at 10)
+  let most = if station_sys::os_name() == "darwin" { 20 } else { 19 }
+  let lower = if own + 10 > most { most } else { own + 10 }
   for at in [("station", true, lower), ("account", false, own)] {
     let (name, is_lower, want) = at
     let home = dir + "/" + name

@@ -1,0 +1,57 @@
+import "base_codec"
+import "core_bus"
+
+/// A year of nineteen machines, each worked on every day by 24 people in chats of long names.
+fn uz_fleet(now : Int64) -> (Array[UsageSource], Array[base_codec::Json]) {
+  let str = fn(s : String) { base_codec::json_str(s) }
+  let long = "把发布流程里剩下的手工步骤都换成脚本并补上对应的回归测试和说明文档以便新来的同事照着做"
+  let models = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5", "gpt-6.2-astra", "gemini-4-neon", "deepseek-r2", "grok-4"]
+  let members : Array[base_codec::Json] = []
+  let people : Array[(String, base_codec::Json)] = []
+  for i in 0..<24 {
+    let who = base_codec::json_obj([("id", str("user" + i.to_string() + "@example.com")), ("email", str("user" + i.to_string() + "@example.com")), ("name", str("Colleague Number " + i.to_string()))])
+    members.push(who)
+    people.push(("user" + i.to_string() + "@example.com", who))
+  }
+  let sources : Array[UsageSource] = []
+  for st in 0..<19 {
+    let rows : Array[base_codec::Json] = []
+    let threads : Array[(String, base_codec::Json)] = []
+    for j in 0..<240 {
+      let thread = j % 40 + 1
+      threads.push((thread.to_string(), base_codec::json_obj([("title", str(long)), ("surface", str("ember")), ("home", str("chat:c-0123456789abcdef-" + thread.to_string()))])))
+      rows.push(base_codec::json_obj([
+        ("day", str(usage_local_day(now - (j % 60).to_int64() * 86400000L, 480))), ("session", str("chat:c-0123456789abcdef-" + thread.to_string())), ("thread", base_codec::json_int(thread)),
+        ("person", str("user" + (j % 24).to_string() + "@example.com")), ("profile", str("p" + (j % 4).to_string())), ("model", str(models[j % 7])),
+        ("calls", base_codec::json_int(1234)), ("input", base_codec::json_int(5000000)), ("cacheRead", base_codec::json_int(15000000)), ("cacheWrite", base_codec::json_int(1000000)), ("output", base_codec::json_int(2000000)),
+        ("cost", base_codec::json_num(1234.567 / (j + 3).to_double())),
+      ]))
+    }
+    let days : Array[base_codec::Json] = []
+    for d in 0..<370 {
+      days.push(base_codec::json_obj([("day", str(usage_local_day(now - d.to_int64() * 86400000L, 480))), ("tokens", base_codec::json_num(123456789.0 * (d % 13 + 1).to_double()))]))
+    }
+    sources.push(UsageSource::{ address: "ws-01234567/station-" + st.to_string(), name: "a-machine-of-the-fleet-" + st.to_string(), online: true, value: UsageRead::Said(base_codec::json_obj([
+      ("since", base_codec::json_int(0)), ("rows", base_codec::json_arr(rows)), ("people", base_codec::json_obj(people)), ("threads", base_codec::json_obj(threads)),
+      ("history", base_codec::json_obj([("days", base_codec::json_arr(days)), ("archived", base_codec::json_int(12345)), ("remoteRuns", base_codec::json_int(1234)), ("cards", base_codec::json_int(100)), ("picked", base_codec::json_int(50)),
+        ("places", base_codec::json_obj([("ember", base_codec::json_int(1212)), ("slack", base_codec::json_int(184)), ("feishu", base_codec::json_int(34)), ("telegram", base_codec::json_int(9)), ("weixin", base_codec::json_int(8))]))])),
+    ])) })
+  }
+  (sources, members)
+}
+
+test "usage: a big fleet's month and year, its longest value, goes whole within what one message may be" {
+  let now = 1790913600000L
+  let (sources, members) = uz_fleet(now)
+  let over = StringBuilder::new()
+  for lang in ["zh", "en", "ja"] {
+    for split in [None, Some("chats"), Some("models")] {
+      let pick = UsagePick::{ split, only: None, day: None, all: false, prices: false, auto_to_owner: false }
+      let summary = usage_summary(sources, now, 480, "Team", lang=lang)
+      let view = core_bus::TypedUsageView::{ ..usage_view(sources, 30, now, 480, members[0], members, pick=pick, lang=lang), summary }
+      let bytes = core_bus::view_text(core_bus::TypedView::Usage(view)).1.length()
+      if bytes > 32768 { over.write_string(lang + " " + split.unwrap_or("") + ": " + bytes.to_string() + "; ") }
+    }
+  }
+  if over.to_string() != "" { panic(over.to_string()) }
+}

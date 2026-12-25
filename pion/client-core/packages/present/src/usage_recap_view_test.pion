@@ -2,6 +2,12 @@
 // unpriced active days & streak, leap-year/year boundary, and payload < 32 KB.
 
 import "base_codec"
+import "core_bus"
+
+/// The year as its text says it.
+fn urvt_view(sources : Array[UsageRecapSource], year : Int, now_ms : Int64, utc_offset_min : Int, lang : String) -> base_codec::Json {
+  uv_said_text(core_bus::view_text(core_bus::TypedView::UsageRecap(usage_recap_view(sources, year, now_ms, utc_offset_min, lang))).1)
+}
 
 fn urvt_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -110,7 +116,7 @@ test "usage_recap_view merges stations, handles 404 partial, counts unpriced str
     ],
     false,
   )
-  let view = usage_recap_view(
+  let view = urvt_view(
     [
       UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc_a), refused_404: false, failed: false, loading: false },
       UsageRecapSource::{ station: "ws/b", online: true, doc: Some(doc_b), refused_404: false, failed: false, loading: false },
@@ -150,7 +156,7 @@ test "usage_recap_view merges stations, handles 404 partial, counts unpriced str
 
 test "usage_recap_view handles leap year 2024 and future clock" {
   // 2025-02-01T00:00:00Z = 1738368000000L
-  let view = usage_recap_view([], 2024, 1738368000000L, 0, "zh")
+  let view = urvt_view([], 2024, 1738368000000L, 0, "zh")
   urvt_must(cj_num(view, "yearDays") == Some(366.0), "2024 is leap year")
   urvt_must(cj_num(view, "startWeekday") == Some(1.0), "2024-01-01 is Monday (1)")
   urvt_must(cj_string(view, "endDay") == Some("2024-12-31"), "past year ends Dec 31")
@@ -175,7 +181,7 @@ test "usage_recap_view keeps unpriced active days and months >= 0.05 and formats
     [],
     false,
   )
-  let view_zh = usage_recap_view(
+  let view_zh = urvt_view(
     [UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc), refused_404: false, failed: false, loading: false }],
     2026,
     now_ms,
@@ -193,7 +199,7 @@ test "usage_recap_view keeps unpriced active days and months >= 0.05 and formats
   let calls_zh = cj_string(view_zh, "callsText").unwrap_or("")
   urvt_must(calls_zh.contains("次"), "zh callsText must include 次 unit, got " + calls_zh)
 
-  let view_en = usage_recap_view(
+  let view_en = urvt_view(
     [UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc), refused_404: false, failed: false, loading: false }],
     2026,
     now_ms,
@@ -221,7 +227,7 @@ test "usage_recap_view: refused_404/failed station with stale reading:true does 
     true,
   )
   // A healthy + B cached reading:true but now 404/503 -> reading:false, partial:true, keeps A totals only
-  let v1 = usage_recap_view(
+  let v1 = urvt_view(
     [
       UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc_a), refused_404: false, failed: false, loading: false },
       UsageRecapSource::{ station: "ws/b", online: true, doc: Some(doc_b_stale_reading), refused_404: true, failed: false, loading: false },
@@ -233,7 +239,7 @@ test "usage_recap_view: refused_404/failed station with stale reading:true does 
   urvt_must(cj_string(v1, "costText") == Some("$50.00"), "must keep healthy station A total only, got " + cj_string(v1, "costText").unwrap_or(""))
 
   // All stations 404/failed -> reading:false, partial:true, empty:true
-  let v2 = usage_recap_view(
+  let v2 = urvt_view(
     [
       UsageRecapSource::{ station: "ws/b", online: true, doc: Some(doc_b_stale_reading), refused_404: false, failed: true, loading: false },
     ],
@@ -271,7 +277,7 @@ test "usage_recap_view ranks high-token cheaper model ahead of high-cost model a
     [],
     false,
   )
-  let view = usage_recap_view(
+  let view = urvt_view(
     [UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc), refused_404: false, failed: false, loading: false }],
     2026, now_ms, 0, "en",
   )
@@ -313,7 +319,7 @@ test "usage_recap_view ranks unpriced high-token model first with positive share
     [],
     false,
   )
-  let view = usage_recap_view(
+  let view = urvt_view(
     [UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc), refused_404: false, failed: false, loading: false }],
     2026, now_ms, 0, "en",
   )
@@ -340,7 +346,7 @@ test "usage_recap_view preserves tiny positive share, caps top 5, handles tot_to
     [],
     false,
   )
-  let v_tiny = usage_recap_view(
+  let v_tiny = urvt_view(
     [UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc_tiny), refused_404: false, failed: false, loading: false }],
     2026, now_ms, 0, "en",
   )
@@ -367,7 +373,7 @@ test "usage_recap_view preserves tiny positive share, caps top 5, handles tot_to
     [],
     false,
   )
-  let v_six = usage_recap_view(
+  let v_six = urvt_view(
     [UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc_six), refused_404: false, failed: false, loading: false }],
     2026, now_ms, 0, "en",
   )
@@ -388,7 +394,7 @@ test "usage_recap_view preserves tiny positive share, caps top 5, handles tot_to
     [],
     false,
   )
-  let v_tot_gt = usage_recap_view(
+  let v_tot_gt = urvt_view(
     [UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc_tot_gt), refused_404: false, failed: false, loading: false }],
     2026, now_ms, 0, "en",
   )
@@ -408,7 +414,7 @@ test "usage_recap_view preserves tiny positive share, caps top 5, handles tot_to
     [],
     false,
   )
-  let v_cost = usage_recap_view(
+  let v_cost = urvt_view(
     [UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc_cost_only), refused_404: false, failed: false, loading: false }],
     2026, now_ms, 0, "en",
   )
@@ -429,7 +435,7 @@ test "usage_recap_view preserves tiny positive share, caps top 5, handles tot_to
     [],
     false,
   )
-  let v_all_zero = usage_recap_view(
+  let v_all_zero = urvt_view(
     [UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc_all_zero), refused_404: false, failed: false, loading: false }],
     2026, now_ms, 0, "en",
   )
@@ -465,7 +471,7 @@ test "usage_recap_view falls back to calls on zero tokens, breaks ties by calls/
     [],
     false,
   )
-  let v_zero = usage_recap_view(
+  let v_zero = urvt_view(
     [UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc_zero_tok), refused_404: false, failed: false, loading: false }],
     2026, now_ms, 0, "en",
   )
@@ -490,7 +496,7 @@ test "usage_recap_view falls back to calls on zero tokens, breaks ties by calls/
     [],
     false,
   )
-  let v_ties = usage_recap_view(
+  let v_ties = urvt_view(
     [UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc_ties), refused_404: false, failed: false, loading: false }],
     2026, now_ms, 0, "en",
   )
@@ -526,7 +532,7 @@ test "usage_recap_view aggregates cross-station earliestPrompt/latestPrompt with
     "latestPromptMin",
     base_codec::json_int(299),
   )
-  let v_merged = usage_recap_view(
+  let v_merged = urvt_view(
     [
       UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc_a), refused_404: false, failed: false, loading: false },
       UsageRecapSource::{ station: "ws/b", online: true, doc: Some(doc_b), refused_404: false, failed: false, loading: false },
@@ -540,7 +546,7 @@ test "usage_recap_view aggregates cross-station earliestPrompt/latestPrompt with
 
   // Boundary 00:05 (5) and 04:59 (299)
   let doc_night = cj_with(cj_with(base_a, "earliestPromptMin", base_codec::json_int(5)), "latestPromptMin", base_codec::json_int(299))
-  let v_night = usage_recap_view(
+  let v_night = urvt_view(
     [UsageRecapSource::{ station: "ws/n", online: true, doc: Some(doc_night), refused_404: false, failed: false, loading: false }],
     2026, now_ms, 0, "en",
   )
@@ -558,7 +564,7 @@ test "usage_recap_view aggregates cross-station earliestPrompt/latestPrompt with
     "latestPromptMin",
     base_codec::json_str("09:00"),
   )
-  let v_none = usage_recap_view(
+  let v_none = urvt_view(
     [
       UsageRecapSource::{ station: "ws/bad", online: true, doc: Some(doc_bad), refused_404: false, failed: false, loading: false },
       UsageRecapSource::{ station: "ws/frac", online: true, doc: Some(doc_frac), refused_404: false, failed: false, loading: false },
@@ -566,6 +572,6 @@ test "usage_recap_view aggregates cross-station earliestPrompt/latestPrompt with
     ],
     2026, now_ms, 0, "en",
   )
-  urvt_must(base_codec::json_get(v_none, "earliestPrompt").is_none(), "invalid/absent earliestPrompt must be omitted")
-  urvt_must(base_codec::json_get(v_none, "latestPrompt").is_none(), "invalid/absent latestPrompt must be omitted")
+  urvt_must(cj_at(v_none, "earliestPrompt") is Null, "invalid/absent earliestPrompt must be omitted")
+  urvt_must(cj_at(v_none, "latestPrompt") is Null, "invalid/absent latestPrompt must be omitted")
 }
