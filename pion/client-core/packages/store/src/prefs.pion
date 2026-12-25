@@ -20,7 +20,7 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "commaCustomLightness" || f == "commaCustomScheme" ||
   f == "accent" || f == "groundTint" || f == "noticeWindow" || f == "noticeWindowOnTop" || f == "snoozeFor" ||
   f == "windowZoom" || f == "terminalZoom" || f == "motion" ||
-  f == "glass" || f == "haptics" || f == "swipeArchive" || f == "dht" || f == "meshDscp" || f == "otherWorkspaces" || f == "appUpdate" ||
+  f == "glass" || f == "haptics" || f == "swipeArchive" || f == "replySuggest" || f == "dht" || f == "meshDscp" || f == "otherWorkspaces" || f == "appUpdate" ||
   f == "rowPicture" || f == "absoluteTime" || f == "language" || f == "keys" ||
   f == "workspace" || f == "lastChat" || f == "chatTabs" || f == "dropFiles" ||
   f == "dropAs" || f == "archiveHint" || f == "screenTouch" || f == "screenQuality" ||
@@ -1039,20 +1039,11 @@ pub fn apply_prefs_patch(
     Some(_) => return Err("invalid:snoozeFor")
     None => ()
   }
-  match prefs.get("haptics") {
-    Some(base_codec::Json::Str("off")) => ()
-    Some(_) => return Err("invalid:haptics")
-    None => ()
-  }
-  match prefs.get("swipeArchive") {
-    Some(base_codec::Json::Str("off")) => ()
-    Some(_) => return Err("invalid:swipeArchive")
-    None => ()
-  }
-  match prefs.get("dht") {
-    Some(base_codec::Json::Str("off")) => ()
-    Some(_) => return Err("invalid:dht")
-    None => ()
+  for k in ["haptics", "swipeArchive", "replySuggest", "dht"] {
+    match prefs.get(k) {
+      Some(base_codec::Json::Str("off")) | None => ()
+      Some(_) => return Err("invalid:" + k)
+    }
   }
   match prefs.get("meshDscp") {
     Some(base_codec::Json::Str(s)) =>

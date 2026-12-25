@@ -83,6 +83,50 @@ test "通用: 左滑归档对话 on every platform, on until turned off (prefs s
 }
 
 ///|
+test "通用: 回复建议 on every platform, on until turned off (prefs replySuggest: off, null back on), kept as set" {
+  for case in [(390.0, 0), (1280.0, 0), (390.0, 1), (390.0, 2), (1280.0, 2), (1280.0, 3), (1280.0, 4), (1280.0, 5)] {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let sets : Array[codec::Json] = []
+    let t = setting_tester(.General, w, platform=platform, over=fn(s) {
+      {
+        ..s,
+        call: fn(name, params, done) {
+          if name == "prefs.set" {
+            sets.push(params)
+          }
+          (s.call)(name, params, done)
+        },
+      }
+    })
+    if t.find("关闭后对话底部不再显示推荐回复，也不会再请求生成") is Option::None {
+      panic("expected its note: " + at)
+    }
+    if t.get(.Switch, label="回复建议").check != Some(view::Check::On) {
+      panic("expected 回复建议 on by default: " + at)
+    }
+    t.click(.Switch, label="回复建议")
+    t.frame()
+    t.frame()
+    if sets.length() != 1 || sets[0].stringify() != "{\"replySuggest\":\"off\"}" {
+      panic("expected replySuggest=off: " + at)
+    }
+    if t.get(.Switch, label="回复建议").check != Some(view::Check::Off) {
+      panic("expected 回复建议 off as set: " + at)
+    }
+    t.click(.Switch, label="回复建议")
+    t.frame()
+    t.frame()
+    if sets.length() != 2 || sets[1].stringify() != "{\"replySuggest\":null}" {
+      panic("expected replySuggest=null: " + at)
+    }
+    if t.get(.Switch, label="回复建议").check != Some(view::Check::On) {
+      panic("expected 回复建议 on again: " + at)
+    }
+  }
+}
+
+///|
 /// The host's 开机自启 answered by `state` (what the system holds), its writes kept in `sets` and answered `ok`; what it
 /// answered before given back by the returned closure.
 fn fake_auto_launch(state : signals::Ref[Bool], sets : Array[Bool], ok : signals::Ref[Bool], reads? : signals::Ref[Int]) -> () -> Unit {

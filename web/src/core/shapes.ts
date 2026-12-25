@@ -644,6 +644,8 @@ export interface PrefsView {
 	 * put and the list or the page takes the swipe; its menu and archive button still archive), or none for on.
 	 */
 	swipeArchive?: string;
+	/** Suggested replies offered at the end of a chat on this device: `off` (hidden and no longer requested), or none for on. */
+	replySuggest?: string;
 	/**
 	 * Stations looked up in the Mainline DHT from this device: `off` (on the LAN alone, where a company's filter
 	 * marks the DHT as risky), or none for on.

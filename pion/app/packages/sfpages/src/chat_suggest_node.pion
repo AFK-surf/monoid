@@ -1,6 +1,7 @@
 import "collections"
 import "headless"
 import "motion"
+import "settings"
 import "sf"
 import "sfbase"
 import "signals"
@@ -28,6 +29,7 @@ let suggest_lines : Int = 5
 /// none is at work, nothing waits to be decided, and it can be written in from here.
 fn suggest_end(src : sfbase::Source, r : sfbase::ChatRef, view : () -> sfbase::ChatView, last : () -> Option[(Double, Bool)]) -> Option[(Double, Double)] {
   guard sfbase::suggests_on.v && !src.read_only else { return Option::None }
+  guard settings::pref_from(src.topic("prefs", collections::ordered_map_new()).get().value, "replySuggest") != "off" else { return Option::None }
   let v = view()
   guard v.thread is Some(thread) && !v.newer && !v.archived && !v.offline && !v.pending && v.moving is Option::None else { return Option::None }
   guard v.asks.is_empty() && v.outbox.is_empty() && !collections::arr_iter(v.agents).any(sfbase::at_work) else { return Option::None }

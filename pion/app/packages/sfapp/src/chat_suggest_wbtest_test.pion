@@ -99,3 +99,32 @@ test "nothing is asked while a chat waits on a decision, nor drawn where nothing
   suggest_check(!suggest_seen(none.t, "先看草图"), "offered where nothing was suggested")
   none.t.dispose()
 }
+
+///|
+test "nothing is asked or shown while replySuggest is off; toggling back on asks once and toggling off hides immediately" {
+  let screen = cr_screens[0]
+  new_run()
+  sfbase::suggests_on.v = true
+  (sfbase::made().projects)("chat-suggest")
+  let base = (sfbase::made().fixture)("chat-suggest")
+  let asked : Array[String] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    asked.push(name)
+    (base.call)(name, params, done)
+  } }
+  open_fixture_over("chat-suggest", src)
+  (base.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("replySuggest", codec::Json::String("off"))])), fn(_) { })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=screen.1, h=screen.2, platform=screen.3, loc="src/sfapp/chat_suggest_wbtest_test.pion:100:1-100:2@stillfail")
+  t.run_for(3000.0)
+  suggest_check(collections::arr_filter(asked, fn(n) { n == "chat.suggest" }).is_empty(), "asked while replySuggest is off")
+  suggest_check(!suggest_seen(t, "先看草图"), "shown while replySuggest is off")
+  (base.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("replySuggest", codec::Json::Null)])), fn(_) { })
+  t.run_for(2000.0)
+  suggest_check(collections::arr_filter(asked, fn(n) { n == "chat.suggest" }).length() == 1, "not asked once replySuggest is on again")
+  suggest_check(suggest_seen(t, "先看草图"), "not shown once replySuggest is on again")
+  (base.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("replySuggest", codec::Json::String("off"))])), fn(_) { })
+  t.run_for(1000.0)
+  suggest_check(!suggest_seen(t, "先看草图"), "still shown after replySuggest turned off")
+  suggest_check(collections::arr_filter(asked, fn(n) { n == "chat.suggest" }).length() == 1, "asked again after replySuggest turned off")
+  t.dispose()
+}
