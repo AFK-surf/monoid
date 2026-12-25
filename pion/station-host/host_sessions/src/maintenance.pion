@@ -272,6 +272,8 @@ fn RoomUses::defer_recovery(self : RoomUses, key : String, turn : String, tid : 
   })
 }
 
+fn RoomUses::recovery_put_off(self : RoomUses, key : String) -> Bool { self.recovery_deferred.with_lock(fn(m) { m.contains(key) }) }
+
 fn RoomUses::take_deferred_recovery(self : RoomUses, key : String) -> Option[(String, Int64)] {
   let out = self.recovery_deferred.with_lock(fn(m) {
     let out = m.get(key)
@@ -279,6 +281,16 @@ fn RoomUses::take_deferred_recovery(self : RoomUses, key : String) -> Option[(St
     out
   })
   out
+}
+
+// Every one put off, with its turn: the station stops before its room is free (`settle_login_holds_for_handover`).
+fn RoomUses::take_deferred_recoveries(self : RoomUses) -> Array[(String, String)] {
+  self.recovery_deferred.with_lock(fn(m) {
+    let out : Array[(String, String)] = []
+    for key in m.keys() { out.push((key, m[key].0)) }
+    m.clear()
+    out
+  })
 }
 
 // `what` names the work for a stop that waits for it (room_holds.pion).
