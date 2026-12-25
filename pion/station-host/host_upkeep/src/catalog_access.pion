@@ -173,6 +173,12 @@ pub fn catalog_write_locks_held() -> Int {
   n
 }
 
+fn catalog_is_write_locked(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Bool {
+  let key = catalog_fence_key(t, ws, origin)
+  let held = CATALOG_WRITERS.with_lock(fn(m) { m.contains(key) })
+  held
+}
+
 fn catalog_lock_now() -> Int64 { clock_monotonic_us() / 1000L }
 
 fn catalog_lock_log(line : String) -> Unit { host_runtime::log_out(line + "\n") }

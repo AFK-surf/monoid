@@ -617,3 +617,66 @@ test "plugin views: a plugin's page says whose account it uses and where it goes
   if !pvw_said(t).contains("使用各人自己的账号") || !pvw_said(t).contains("api.example.com") { panic("its permissions: " + pvw_said(t)) }
   if !(pvw_audit(t) == []) { panic("audit: " + pvw_audit(t).join(" ; ")) }
 }
+
+///|
+test "plugin views: on a phone, Settings > Plugins lists main_page views by title and opens them" {
+  let rewrite_json = fn(j : codec::Json) -> codec::Json {
+    let s = j.stringify()
+    if !s.contains(pvw_plugin) { return j }
+    let s2 = s.replace("\"views\":[\"counter\"]", "\"views\":[],\"mainPages\":[{\"id\":\"counter\",\"title\":\"计数主视图\",\"icon\":\"chart\"}]")
+    match codec::parse_json(s2) {
+      Ok(v) => v
+      Err(_) => j
+    }
+  }
+  let base_fx = sffixture::fixture("settings-plugin:st1#" + pvw_plugin)
+  let src : sfbase::Source = sfbase::Source::{
+    ..base_fx,
+    topic_read: fn(name, params) {
+      let r = (base_fx.topic_read)(name, params)
+      if name == "plugins" || name == "plugin" {
+        match r.value {
+          Some(v) => sfbase::Topic::{ ..r, value: Some(rewrite_json(v)) }
+          Option::None => r
+        }
+      } else {
+        r
+      }
+    },
+    read_bytes: fn(name, params, done) {
+      (base_fx.read_bytes)(name, params, fn(res) {
+        match res {
+          Ok((said, bytes)) =>
+          if name == "plugin.module" {
+            let mut s = said.stringify()
+            while s.contains("sidebar_applet") {
+              s = s.replace("sidebar_applet", "main_page")
+            }
+            match codec::parse_json(s) {
+              Ok(j) => done(Ok((j, bytes)))
+              Err(_) => panic("rewrite main_page manifest")
+            }
+          } else {
+            done(Ok((said, bytes)))
+          }
+          Err(e) => done(Err(e))
+        }
+      })
+    },
+  }
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion:620@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("settings-plugin:st1#" + pvw_plugin, src)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if t.find("视图") is Option::None || t.find("计数主视图") is Option::None { panic("phone plugin detail lists main_page title: " + pvw_said(t)) }
+  t.tap_text("计数主视图")
+  t.run_for(ui::move_most_ms)
+  for w in ["计数", "+1", "重置"] {
+    if t.find(w) is Option::None { panic("phone main_page content rendered: " + w + ": " + pvw_said(t)) }
+  }
+  let bad = pvw_audit(t)
+  if bad.length() > 0 { panic("phone main_page layout audit: " + bad.join("; ")) }
+}

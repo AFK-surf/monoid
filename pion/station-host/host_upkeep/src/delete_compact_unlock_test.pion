@@ -1,0 +1,672 @@
+// Wave 6B tests: `delete_batch` and `compact` catalog unlock, leaf pre-warming,
+// immutable native `LiveHead` caching, optimistic `sweep` pre-LIST, unlocked
+// `compact_bundles` repacking, and concurrency/legacy safety.
+
+import "base_codec"
+import "crypto"
+import "station_replica"
+import "station_store"
+import "station_sys"
+
+fn dcu_url_key(bucket : String, url : String) -> String {
+  let base = "http://127.0.0.1:9000/" + bucket + "/"
+  let without_q = url.split("?")[0]
+  if without_q.starts_with(base) {
+    ca_unquote(without_q.slice(base.length(), without_q.length()))
+  } else {
+    without_q
+  }
+}
+
+fn dcu_idx_id(key : String) -> String {
+  let parts = key.split("/")
+  let file = parts[parts.length() - 1]
+  if file.ends_with(".enc") { file.slice(0, file.length() - 4) } else { file }
+}
+
+/// Seeds a catalog with a split `A` + `B0..Bf` (17 leaf) layout, a native `LiveHead`
+/// whose stored chunks hit all 16 `B*` leaf pages, and archived session `s1`
+/// (with transcript + small upload). Returns `(target, root_id, shared_small_sha, orphan_small_sha, old_pack_path, orphan_obj_path, all_b_hashes)`.
+fn dcu_seed_split_fixture(
+  rig : CaRig,
+  with_dirty_bundle : Bool,
+  with_sweep_orphan : Bool,
+) -> (station_replica::NormalizedS3Target, String, String, String, String, String, Array[String]) {
+  let (tr1, small1, _) = rig.add_archived("s1", 1L, 1000L, "rt-1")
+  let shared_small = "dcu-shared-small-live-item".to_bytes()
+  let orphan_small = "dcu-orphan-small-dead-item".to_bytes()
+  let shared_sha = crypto::sha256_hex(shared_small)
+  let orphan_sha = crypto::sha256_hex(orphan_small)
+  let tr1_bytes = "{\"type\":\"user\",\"text\":\"dcu session one\"}\n".to_bytes()
+  ca_round_must(station_sys::write_file_mode(tr1, tr1_bytes), "write tr1")
+  ca_round_must(station_sys::write_file_mode(small1, shared_small), "write small1")
+
+  let seed_cloud = rig.cloud()
+  let t = seed_cloud.targets(true)[0]
+  let seed_cat = live_ok(seed_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+
+  // Build one stored chunk per `B0..Bf` nibble (2 per nibble = 32 chunks) so unordered
+  // `live_roots` traversal thrashes the default 8-page leaf cache across all 16 `B*` pages.
+  let hex_digits = "0123456789abcdef"
+  let counts : Map[String, Int] = Map::new()
+  let b_hashes : Array[String] = []
+  let files_map : Map[String, Int64] = Map::new()
+  let meta_map : Map[String, station_replica::FileMeta] = Map::new()
+  let mut idx = 0
+  while b_hashes.length() < 32 {
+    let payload = ("dcu-live-chunk-" + idx.to_string()).to_bytes()
+    idx += 1
+    let h = crypto::sha256_hex(payload)
+    let bp = catalog_route("c:" + h).slice(0, 2)
+    let n = counts.get(bp).unwrap_or(0)
+    if n >= 2 { continue }
+    counts.set(bp, n + 1)
+    let cas_path = seed_cat.allocate("cas")
+    let sealed = live_ok(station_replica::sfb1_seal(seed_cat.key, seed_cat.ctx("cas/" + h), payload, live_ok(ca_nonce())))
+    let proof = live_ok(catalog_s3(seed_cat.client.put_tracked(cas_path, sealed)))
+    seed_cat.allocated.set(cas_path, true)
+    live_ok(seed_cat.uploaded(cas_path, proof))
+    live_ok(seed_cat.set("c:" + h, Some(cas_path)))
+    live_ok(seed_cat.set("f:" + h, Some("1")))
+    files_map.set(h, payload.length().to_int64())
+    meta_map.set(h, station_replica::FileMeta::{
+      orig_sha256: h, orig_size: payload.length().to_int64(),
+      stored_sha256: h, stored_size: payload.length().to_int64(),
+      codec: "raw",
+    })
+    b_hashes.push(h)
+  }
+  for i in 0..<16 {
+    let p = "B" + hex_digits.slice(i, i + 1)
+    ca_round_must(counts.get(p).unwrap_or(0) == 2, "filled bucket " + p)
+  }
+
+  // Publish native LiveHead referencing all 32 stored chunks across B0..Bf.
+  let gen = "dcu-01234567"
+  let head_obj = station_replica::Head::{
+    light_files: None, v: 1, origin: CA_ORIGIN, workspace: "ws", gen: gen,
+    made: 1000L, to: 1L, name: "dcu", data_dir: "/example",
+    batches: [], files: files_map, transcript_files: None, transcript_manifest: None,
+    partial: false, chats: 0, messages: 0, bytes: 0L, runs: [],
+  }
+  let head_path = seed_cat.allocate("head")
+  let head_plain = live_ok(live_head_bytes(seed_cat, head_obj, meta_map, Map::new()))
+  let view = live_ok(LiveView::new(seed_cat.client, "ws", CA_ORIGIN, seed_cat))
+  let head_ctx = station_replica::Sfb1Context::{ ws: "ws", origin: view.tag, logical_path: "head/" + gen }
+  let head_sealed = live_ok(station_replica::sfb1_seal(seed_cat.key, head_ctx, head_plain, live_ok(ca_nonce())))
+  live_ok(ca_s3_put(seed_cat.client, head_path, head_sealed))
+  live_ok(seed_cat.set("h:" + gen, Some(head_path)))
+  live_ok(seed_cat.set("g:" + gen, Some(crypto::sha256_hex("dcu-ledger".to_bytes()))))
+
+  if with_dirty_bundle {
+    live_ok(seed_cat.stage_small(shared_sha, shared_small.length(), "live-s", fn() { Ok(shared_small) }))
+    live_ok(seed_cat.stage_small(orphan_sha, orphan_small.length(), "live-s", fn() { Ok(orphan_small) }))
+    live_ok(seed_cat.set("f:" + shared_sha, Some("1")))
+    live_ok(seed_cat.set("f:" + orphan_sha, Some("1")))
+  }
+
+  live_ok(seed_cat.commit([], 1000L))
+
+  // Seal s1 so its manifest references shared_small (if dirty bundle enabled) and populates `A`.
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+  let seeded = live_ok(seed_cloud.upkeep(rig.db, rig.now_ref[0]))
+  ca_round_must(seeded.sealed == 1, "sealed s1")
+
+  let mut orphan_obj_path = ""
+  if with_sweep_orphan {
+    // Seed the aged sweep orphan after initial upkeep so setup's sweep does not delete it early.
+    let z_cat = live_ok(seed_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+    orphan_obj_path = z_cat.base + "/objects/cas/" + crypto::sha256_hex("dcu-sweep-orphan".to_bytes()) + ".enc"
+    live_ok(ca_s3_put(z_cat.client, orphan_obj_path, "orphan-bytes".to_bytes()))
+    live_ok(z_cat.set("z:" + orphan_obj_path, Some((1000L).to_string())))
+    live_ok(z_cat.commit([], rig.now_ref[0]))
+  }
+
+  let mut old_pack_path = ""
+  if with_dirty_bundle {
+    let mark_cat = live_ok(seed_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+    let shared_loc = live_ok(mark_cat.get("b:s:" + shared_sha)).unwrap_or("")
+    let orphan_loc = live_ok(mark_cat.get("b:s:" + orphan_sha)).unwrap_or("")
+    ca_round_must(shared_loc != "" && shared_loc == orphan_loc, "shared & orphan in one bundle")
+    let fields = shared_loc.split(" ")
+    old_pack_path = mark_cat.base + "/objects/bundle/" + fields[0] + ".enc"
+    // Release orphan_small and keep shared_small so bundle is marked dirty (`d:<id>`).
+    live_ok(mark_cat.set("f:" + orphan_sha, None))
+    live_ok(mark_cat.release_cas(orphan_sha))
+    live_ok(mark_cat.commit([], 1000L + 2L * CLOUD_DAY_MS))
+    // Backdate `d:<id>` past 20 hours (72000000 ms) so non-force compact treats it as due.
+    let d_cat = live_ok(seed_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+    let d_rows = live_ok(d_cat.entries("d:"))
+    ca_round_must(d_rows.length() == 1, "one dirty bundle marker")
+    let dp = d_rows[0].1.split(" ")
+    let old_at = (rig.now_ref[0] - 72000001L).to_string()
+    let aged = old_at + " " + dp[1] + " " + dp[2] + " " + dp[3] + " " + dp[4] + " " + dp[5]
+    live_ok(d_cat.set(d_rows[0].0, Some(aged)))
+    live_ok(d_cat.commit([], rig.now_ref[0]))
+  }
+
+  let split_cat = esu_split_catalog(seed_cloud, rig, t)
+  let root_id = match split_cat.state { Some(s) => s.root.unwrap_or(""); None => "" }
+  ca_round_must(root_id != "", "non-empty split root")
+  (t, root_id, shared_sha, orphan_sha, old_pack_path, orphan_obj_path, b_hashes)
+}
+
+fn dcu_put_legacy_head(
+  cat : Catalog,
+  gen : String,
+  extra_file_bytes : Option[Bytes],
+) -> String {
+  let key = cat.key
+  let base = station_replica::s3_known_base(cat.sink.prefix, key, "ws", CA_ORIGIN)
+  let files_map : Map[String, Int64] = Map::new()
+  let mut file_key = ""
+  match extra_file_bytes {
+    Some(fb) => {
+      let fh = crypto::sha256_hex(fb)
+      file_key = base + "files/" + station_replica::s3_file_tag(key, fh) + ".enc"
+      let fctx = station_replica::Sfb1Context::{ ws: "ws", origin: CA_ORIGIN, logical_path: "files/" + fh }
+      let fsealed = live_ok(station_replica::sfb1_seal(key, fctx, fb, live_ok(ca_nonce())))
+      live_ok(ca_s3_put(cat.client, file_key, fsealed))
+      files_map.set(fh, fb.length().to_int64())
+    }
+    None => ()
+  }
+  let head_obj = station_replica::Head::{
+    light_files: None, v: 1, origin: CA_ORIGIN, workspace: "ws", gen: gen,
+    made: 1000L, to: 1L, name: "legacy", data_dir: "/example",
+    batches: [], files: files_map, transcript_files: None, transcript_manifest: None,
+    partial: false, chats: 0, messages: 0, bytes: 0L, runs: [],
+  }
+  let sb = StringBuilder::new()
+  station_replica::write_head_fields(sb, head_obj)
+  sb.write_string("}")
+  let hpath = base + "head/" + gen + ".enc"
+  let hctx = station_replica::Sfb1Context::{
+    ws: "ws", origin: station_replica::s3_origin_tag(key, CA_ORIGIN), logical_path: "head/" + gen,
+  }
+  let hsealed = live_ok(station_replica::sfb1_seal(key, hctx, sb.to_bytes(), live_ok(ca_nonce())))
+  live_ok(ca_s3_put(cat.client, hpath, hsealed))
+  file_key
+}
+
+test "wave6b: delete_batch holds 0 leaf idx GETs and 0 native LiveHead GETs under lock" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, root_id, _, _, _, _, _) = dcu_seed_split_fixture(rig, false, false)
+  let r1 = ca_receipt(rig, "s1")
+  cb_run(rig.db, "DELETE FROM cloud_archives WHERE conversation_key='s1'")
+  live_ok(catalog_sql(station_store::cloud_delete_queue_enqueue_one(
+    rig.db, t.id, "ws", CA_ORIGIN, "s1", r1.archive_id, r1.manifest_key,
+    r1.manifest_sha256, "", "[]", rig.now_ref[0], target_scope=delete_target_scope(t),
+  )))
+  let mut locked_root_gets = 0
+  let mut locked_leaf_gets = 0
+  let mut locked_native_head_gets = 0
+  let leaf_ids : Array[String] = []
+  let head_keys : Array[String] = []
+  let base_send = rig.bucket.send("kept")
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    if catalog_write_locks_held() > 0 && method == "GET" && !url.contains("list-type=2") {
+      let key = dcu_url_key("kept", url)
+      if key.contains("/idx/") {
+        let id = dcu_idx_id(key)
+        if id == root_id { locked_root_gets += 1 } else {
+          locked_leaf_gets += 1
+          leaf_ids.push(id)
+        }
+      } else if key.contains("/objects/head/") {
+        locked_native_head_gets += 1
+        head_keys.push(key)
+      }
+    }
+    base_send(method, url, headers, body)
+  }, fn() {})
+  let drained = live_ok(cloud.drain_delete_queue(rig.db))
+  ca_round_must(drained == 1, "delete_batch drained s1")
+  let verify_cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  ca_round_must(live_ok(verify_cat.get(r1.manifest_key)).is_none(), "s1 manifest deleted")
+  ca_round_must(live_ok(verify_cat.get("m:" + r1.archive_id)).is_none(), "s1 tags deleted")
+  ca_round_must(locked_leaf_gets == 0,
+    "delete_batch locked leaf /idx/ GETs must be 0, got " + locked_leaf_gets.to_string() +
+    " (root_gets=" + locked_root_gets.to_string() + "): " + leaf_ids.join(","))
+  ca_round_must(locked_native_head_gets == 0,
+    "delete_batch locked native LiveHead GETs must be 0, got " + locked_native_head_gets.to_string() +
+    ": " + head_keys.join(","))
+  ca_round_must(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "wave6b: compact with sweep and dirty bundle holds 0 LIST, 0 bundle GET/PUT, 0 leaf GETs under lock" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, root_id, shared_sha, orphan_sha, old_pack_path, orphan_obj_path, _) = dcu_seed_split_fixture(rig, true, true)
+  // Ensure sweep is due by clearing swept_at.
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
+  ca_round_must(rig.bucket.objects.contains(old_pack_path), "old dirty pack exists before compact")
+  ca_round_must(rig.bucket.objects.contains(orphan_obj_path), "aged sweep orphan exists before compact")
+
+  let mut locked_lists = 0
+  let mut locked_bundle_gets = 0
+  let mut locked_bundle_puts = 0
+  let mut locked_leaf_gets = 0
+  let mut locked_native_head_gets = 0
+  let mut locked_root_gets = 0
+  let details : Array[String] = []
+  let base_send = rig.bucket.send("kept")
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    if catalog_write_locks_held() > 0 {
+      let key = dcu_url_key("kept", url)
+      if method == "GET" && url.contains("list-type=2") {
+        let pfx = ca_query_param(url, "prefix").unwrap_or("")
+        if pfx.ends_with("/idx/") || pfx.ends_with("/objects/") {
+          locked_lists += 1
+          details.push("LIST " + pfx)
+        }
+      } else if method == "GET" && key.contains("/objects/bundle/") {
+        locked_bundle_gets += 1
+        details.push("GET " + key)
+      } else if method == "PUT" && key.contains("/objects/bundle/") {
+        locked_bundle_puts += 1
+        details.push("PUT " + key)
+      } else if method == "GET" && key.contains("/idx/") {
+        let id = dcu_idx_id(key)
+        if id == root_id { locked_root_gets += 1 } else {
+          locked_leaf_gets += 1
+          details.push("LEAF " + id)
+        }
+      } else if method == "GET" && key.contains("/objects/head/") {
+        locked_native_head_gets += 1
+        details.push("HEADOBJ " + key)
+      }
+    }
+    base_send(method, url, headers, body)
+  }, fn() {})
+
+  live_ok(cloud.compact(rig.db, rig.now_ref[0], false))
+  ca_round_must(locked_lists == 0 && locked_bundle_gets == 0 && locked_bundle_puts == 0 &&
+    locked_leaf_gets == 0 && locked_native_head_gets == 0,
+    "compact locked S3 must have 0 LIST/bundle GET/PUT/leaf/native head (root=" + locked_root_gets.to_string() +
+    ", lists=" + locked_lists.to_string() + ", bget=" + locked_bundle_gets.to_string() +
+    ", bput=" + locked_bundle_puts.to_string() + ", leaf=" + locked_leaf_gets.to_string() +
+    ", nhead=" + locked_native_head_gets.to_string() + "): " + details.join(","))
+
+  // Verify compacted bundle contents, old pack deletion, and orphan sweep deletion.
+  let after_cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  ca_round_must(live_ok(after_cat.entries("d:")).length() == 0, "dirty bundle marker cleared")
+  ca_round_must(!rig.bucket.objects.contains(old_pack_path), "old dirty pack deleted")
+  ca_round_must(!rig.bucket.objects.contains(orphan_obj_path), "aged orphan swept and deleted")
+  ca_round_must(live_ok(after_cat.get("c:" + orphan_sha)).is_none(), "orphan small stays deleted")
+  let ref_key = live_ok(after_cat.get("c:" + shared_sha)).unwrap_or("")
+  ca_round_must(ref_key == "b:s:" + shared_sha, "c: still points to b:s:")
+  live_ok(after_cat.verify_small([ref_key], eviction=true))
+  ca_round_must(live_ok(after_cat.read_small(ref_key)) == "dcu-shared-small-live-item".to_bytes(),
+    "surviving small item readable and intact after compact")
+  ca_round_must(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "wave6b: contended sweep falls back to locked LIST after concurrent live_publish" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, _, _, _, _, _, _) = dcu_seed_split_fixture(rig, false, false)
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
+  let side_cloud = rig.cloud()
+  let mut injected = false
+  let mut in_side = false
+  let mut side_head_path = ""
+  let mut side_log_path = ""
+  let mut locked_idx_lists = 0
+  let mut locked_obj_lists = 0
+  let base_send = rig.bucket.send("kept")
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    let is_list = method == "GET" && url.contains("list-type=2")
+    let pfx = if is_list { ca_query_param(url, "prefix").unwrap_or("") } else { "" }
+    if !in_side && catalog_write_locks_held() > 0 && is_list {
+      if pfx.ends_with("/idx/") { locked_idx_lists += 1 }
+      if pfx.ends_with("/objects/") { locked_obj_lists += 1 }
+    }
+    let resp = base_send(method, url, headers, body)
+    // Right after unlocked pre-LIST finishes objects/, inject a concurrent native live head + log commit.
+    if !injected && !in_side && catalog_write_locks_held() == 0 && is_list && pfx.ends_with("/objects/") {
+      let body_str = match resp { Ok(r) => r.body.to_string(); Err(_) => "" }
+      if body_str.contains("<IsTruncated>false</IsTruncated>") {
+        injected = true
+        in_side = true
+        let _ = live_ok(with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+          let c = side_cloud.catalog(rig.db, t, "ws", CA_ORIGIN)?
+          let gen = "dcu-99990001"
+          let batch = "0000000001-0000000001-deadbeef.ndjson.zst"
+          let log_path = c.allocate("log")
+          let log_ctx = station_replica::Sfb1Context::{ ws: "ws", origin: CA_ORIGIN, logical_path: "log/" + gen + "/" + batch }
+          let log_sealed = station_replica::sfb1_seal(c.key, log_ctx, "log-entry".to_bytes(), ca_nonce()?)?
+          ca_s3_put(c.client, log_path, log_sealed)?
+          let logs : Map[String, String] = Map::new()
+          logs.set(batch, log_path)
+          let head_obj = station_replica::Head::{
+            light_files: None, v: 1, origin: CA_ORIGIN, workspace: "ws", gen: gen,
+            made: rig.now_ref[0], to: 1L, name: "side", data_dir: "/example",
+            batches: [batch], files: Map::new(), transcript_files: None, transcript_manifest: None,
+            partial: false, chats: 0, messages: 0, bytes: 0L, runs: [],
+          }
+          let view = LiveView::new(c.client, "ws", CA_ORIGIN, c)?
+          let head_path = c.allocate("head")
+          let head_plain = live_head_bytes(c, head_obj, Map::new(), logs)?
+          let head_ctx = station_replica::Sfb1Context::{ ws: "ws", origin: view.tag, logical_path: "head/" + gen }
+          let head_sealed = station_replica::sfb1_seal(c.key, head_ctx, head_plain, ca_nonce()?)?
+          ca_s3_put(c.client, head_path, head_sealed)?
+          c.set("h:" + gen, Some(head_path))?
+          c.set("g:" + gen, Some(crypto::sha256_hex("side-ledger".to_bytes())))?
+          c.commit([], rig.now_ref[0])?
+          side_head_path = head_path
+          side_log_path = log_path
+          Ok(())
+        }, try_only=true, op="live_publish"))
+        in_side = false
+      }
+    }
+    resp
+  }, fn() {})
+
+  live_ok(cloud.compact(rig.db, rig.now_ref[0], false))
+  ca_round_must(injected, "concurrent live_publish fired after pre-LIST")
+  ca_round_must(locked_idx_lists > 0 && locked_obj_lists > 0,
+    "pre-LIST must be rejected and fall back to locked LIST (idx=" + locked_idx_lists.to_string() +
+    ", obj=" + locked_obj_lists.to_string() + ")")
+  ca_round_must(rig.bucket.objects.contains(side_head_path), "side native head preserved")
+  ca_round_must(rig.bucket.objects.contains(side_log_path), "side native log preserved")
+  ca_round_must(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "wave6b: contended compact_bundles rejects stale prepack and deletes orphan upload" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (_, small1, _) = rig.add_archived("s1", 1L, 1000L, "rt-1")
+  let keep_bytes = "dcu-race-keep-item".to_bytes()
+  let victim_bytes = "dcu-race-victim-item".to_bytes()
+  let dead_bytes = "dcu-race-dead-item".to_bytes()
+  let keep_sha = crypto::sha256_hex(keep_bytes)
+  let victim_sha = crypto::sha256_hex(victim_bytes)
+  let dead_sha = crypto::sha256_hex(dead_bytes)
+  ca_round_must(station_sys::write_file_mode(small1, keep_bytes), "write small1")
+
+  let side_cloud = rig.cloud()
+  let t = side_cloud.targets(true)[0]
+  let seed_cat = live_ok(side_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  live_ok(seed_cat.stage_small(keep_sha, keep_bytes.length(), "live-s", fn() { Ok(keep_bytes) }))
+  live_ok(seed_cat.stage_small(victim_sha, victim_bytes.length(), "live-s", fn() { Ok(victim_bytes) }))
+  live_ok(seed_cat.stage_small(dead_sha, dead_bytes.length(), "live-s", fn() { Ok(dead_bytes) }))
+  live_ok(seed_cat.set("f:" + keep_sha, Some("1")))
+  live_ok(seed_cat.set("f:" + victim_sha, Some("1")))
+  live_ok(seed_cat.set("f:" + dead_sha, Some("1")))
+  live_ok(seed_cat.commit([], 1000L))
+
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+  let seeded = live_ok(side_cloud.upkeep(rig.db, rig.now_ref[0]))
+  ca_round_must(seeded.sealed == 1, "sealed s1")
+
+  let mark_cat = live_ok(side_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let keep_loc = live_ok(mark_cat.get("b:s:" + keep_sha)).unwrap_or("")
+  ca_round_must(keep_loc != "" && keep_loc == live_ok(mark_cat.get("b:s:" + victim_sha)).unwrap_or(""), "shared pack")
+  let old_pack = mark_cat.base + "/objects/bundle/" + keep_loc.split(" ")[0] + ".enc"
+  live_ok(mark_cat.set("f:" + dead_sha, None))
+  live_ok(mark_cat.release_cas(dead_sha))
+  live_ok(mark_cat.commit([], rig.now_ref[0]))
+  // Age `d:` past 20h and ensure compact runs.
+  let d_cat = live_ok(side_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let d_rows = live_ok(d_cat.entries("d:"))
+  ca_round_must(d_rows.length() == 1, "one dirty pack")
+  let dp = d_rows[0].1.split(" ")
+  live_ok(d_cat.set(d_rows[0].0, Some((rig.now_ref[0] - 72000001L).to_string() + " " + dp[1] + " " + dp[2] + " " + dp[3] + " " + dp[4] + " " + dp[5])))
+  live_ok(d_cat.commit([], rig.now_ref[0]))
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=" + rig.now_ref[0].to_string())
+
+  let bundles_before = archive_bundle_keys(rig.bucket.objects)
+  let mut staged_bundle_key = ""
+  let mut in_side = false
+  let mut locked_bundle_puts = 0
+  let base_send = rig.bucket.send("kept")
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if !in_side && catalog_write_locks_held() > 0 && method == "PUT" && key.contains("/objects/bundle/") {
+      locked_bundle_puts += 1
+    }
+    let resp = base_send(method, url, headers, body)
+    // Right after unlocked pre-pack uploads the staged bundle, concurrently delete victim from the same dirty pack.
+    if staged_bundle_key == "" && !in_side && catalog_write_locks_held() == 0 && method == "PUT" && key.contains("/objects/bundle/") {
+      staged_bundle_key = key
+      in_side = true
+      let _ = live_ok(with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let c = side_cloud.catalog(rig.db, t, "ws", CA_ORIGIN)?
+        c.set("f:" + victim_sha, None)?
+        c.release_cas(victim_sha)?
+        c.commit([], rig.now_ref[0] + 1000L)
+      }, try_only=true, op="delete_victim"))
+      in_side = false
+    }
+    resp
+  }, fn() {})
+
+  live_ok(cloud.compact(rig.db, rig.now_ref[0], true, workspace="ws"))
+  ca_round_must(staged_bundle_key != "", "unlocked pre-pack uploaded a bundle")
+  ca_round_must(!rig.bucket.objects.contains(staged_bundle_key),
+    "rejected pre-pack bundle must be deleted from S3 (0 orphans): " + staged_bundle_key)
+  ca_round_must(!rig.bucket.objects.contains(old_pack), "old dirty pack deleted")
+  ca_round_must(locked_bundle_puts >= 1, "fallback compact_bundles ran for force=true")
+  let after_cat = live_ok(side_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  ca_round_must(live_ok(after_cat.entries("d:")).length() == 0, "dirty marker cleared")
+  ca_round_must(live_ok(after_cat.get("c:" + victim_sha)).is_none(), "victim not resurrected")
+  ca_round_must(live_ok(after_cat.get("b:s:" + victim_sha)).is_none(), "victim bundle entry not resurrected")
+  let ref_key = live_ok(after_cat.get("c:" + keep_sha)).unwrap_or("")
+  ca_round_must(live_ok(after_cat.read_small(ref_key)) == keep_bytes, "surviving item intact")
+  let remaining_bundles = archive_bundle_keys(rig.bucket.objects)
+  ca_round_must(remaining_bundles.length() == bundles_before.length(),
+    "expected " + bundles_before.length().to_string() + " final bundles (0 orphans), got " + remaining_bundles.length().to_string())
+  ca_round_must(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "wave6b: legacy v1 head is never cached and concurrent addition is detected under lock" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, _, _, _, _, _, _) = dcu_seed_split_fixture(rig, false, false)
+  let side_cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let existing_gen = "lgy-00000001"
+  let new_gen = "lgy-00000002"
+  let _ = dcu_put_legacy_head(side_cat, existing_gen, None)
+  let mut added_file_key = ""
+  let mut injected = false
+  let mut in_side = false
+  let mut locked_existing_gets = 0
+  let mut locked_new_gets = 0
+  let base_send = rig.bucket.send("kept")
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if !in_side && catalog_write_locks_held() > 0 && method == "GET" && !url.contains("list-type=2") {
+      if key.ends_with("/head/" + existing_gen + ".enc") { locked_existing_gets += 1 }
+      if key.ends_with("/head/" + new_gen + ".enc") { locked_new_gets += 1 }
+    }
+    let resp = base_send(method, url, headers, body)
+    // Inject a brand-new v1 legacy head + overwrite existing v1 head in place right after unlocked warm-up reads existing v1 head.
+    if !injected && !in_side && catalog_write_locks_held() == 0 && method == "GET" && key.ends_with("/head/" + existing_gen + ".enc") {
+      injected = true
+      in_side = true
+      added_file_key = dcu_put_legacy_head(side_cat, new_gen, Some("v1-live-file".to_bytes()))
+      let _ = dcu_put_legacy_head(side_cat, existing_gen, Some("v1-updated-existing".to_bytes()))
+      in_side = false
+    }
+    resp
+  }, fn() {})
+
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
+  live_ok(cloud.compact(rig.db, rig.now_ref[0], false))
+  ca_round_must(injected, "concurrent v1 head injected during warm-up")
+  ca_round_must(locked_existing_gets >= 1,
+    "existing legacy v1 head must be re-read under lock, never cached")
+  ca_round_must(locked_new_gets >= 1,
+    "concurrently added legacy v1 head must be discovered and read under lock")
+  ca_round_must(rig.bucket.objects.contains(added_file_key), "new v1 head file preserved")
+  ca_round_must(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "wave6b-r2: warm-up reads local pin and makes 0 tombstones.enc GETs in delete_batch and compact" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, _, _, _, _, _, _) = dcu_seed_split_fixture(rig, true, true)
+  let side_cloud = rig.cloud()
+  let fence = live_ok(local_fence(t, "ws", CA_ORIGIN))
+  // Build a 5-page tombstones.enc chain committed through real Catalog::commit calls.
+  for i in 0..<5 {
+    let tag = live_ok(catalog_s3(fence.session_tag("dcu-r2-tomb-" + i.to_string(), 10L + i.to_int64())))
+    let ev = station_replica::S3Tombstone::{ session_tag: tag, deleted_at: rig.now_ref[0] + i.to_int64(), archive_id: None }
+    let _ = live_ok(with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+      let c = side_cloud.catalog(rig.db, t, "ws", CA_ORIGIN)?
+      c.commit([ev], rig.now_ref[0] + i.to_int64())
+    }, try_only=true, op="seed_tombstones"))
+  }
+  let r1 = ca_receipt(rig, "s1")
+  cb_run(rig.db, "DELETE FROM cloud_archives WHERE conversation_key='s1'")
+  live_ok(catalog_sql(station_store::cloud_delete_queue_enqueue_one(
+    rig.db, t.id, "ws", CA_ORIGIN, "s1", r1.archive_id, r1.manifest_key,
+    r1.manifest_sha256, "", "[]", rig.now_ref[0], target_scope=delete_target_scope(t),
+  )))
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
+
+  let mut phase = "delete_batch"
+  let mut delete_tomb_gets = 0
+  let mut compact_tomb_gets = 0
+  let base_send = rig.bucket.send("kept")
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    if method == "GET" && !url.contains("list-type=2") {
+      let key = dcu_url_key("kept", url)
+      if key.ends_with("/tombstones.enc") {
+        if phase == "delete_batch" { delete_tomb_gets += 1 } else { compact_tomb_gets += 1 }
+      }
+    }
+    base_send(method, url, headers, body)
+  }, fn() {})
+
+  let drained = live_ok(cloud.drain_delete_queue(rig.db))
+  ca_round_must(drained == 1, "delete_batch drained s1")
+  ca_round_must(delete_tomb_gets == 0,
+    "delete_batch must make 0 /tombstones.enc GETs (unlocked + locked), got " + delete_tomb_gets.to_string())
+
+  phase = "compact"
+  live_ok(cloud.compact(rig.db, rig.now_ref[0], false))
+  ca_round_must(compact_tomb_gets == 0,
+    "compact must make 0 /tombstones.enc GETs (unlocked + locked), got " + compact_tomb_gets.to_string())
+  ca_round_must(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "wave6b-r2: uncertain fence.commit keeps adopted prepack bundle and deletes unadopted bundle" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (_, small1, _) = rig.add_archived("s1", 1L, 1000L, "rt-1")
+  let a_keep = "dcu-r2-pack-a-keep".to_bytes()
+  let a_dead = "dcu-r2-pack-a-dead".to_bytes()
+  let b_victim = "dcu-r2-pack-b-victim".to_bytes()
+  let b_dead = "dcu-r2-pack-b-dead".to_bytes()
+  let a_keep_sha = crypto::sha256_hex(a_keep)
+  let a_dead_sha = crypto::sha256_hex(a_dead)
+  let b_victim_sha = crypto::sha256_hex(b_victim)
+  let b_dead_sha = crypto::sha256_hex(b_dead)
+  ca_round_must(station_sys::write_file_mode(small1, a_keep), "write small1")
+
+  let side_cloud = rig.cloud()
+  let t = side_cloud.targets(true)[0]
+  // Commit Pack A and Pack B separately so each lands in its own bundle and dirty marker.
+  let cat_a = live_ok(side_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  live_ok(cat_a.stage_small(a_keep_sha, a_keep.length(), "live-s", fn() { Ok(a_keep) }))
+  live_ok(cat_a.stage_small(a_dead_sha, a_dead.length(), "live-s", fn() { Ok(a_dead) }))
+  live_ok(cat_a.set("f:" + a_keep_sha, Some("1")))
+  live_ok(cat_a.set("f:" + a_dead_sha, Some("1")))
+  live_ok(cat_a.commit([], 1000L))
+
+  let cat_b = live_ok(side_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  live_ok(cat_b.stage_small(b_victim_sha, b_victim.length(), "live-s", fn() { Ok(b_victim) }))
+  live_ok(cat_b.stage_small(b_dead_sha, b_dead.length(), "live-s", fn() { Ok(b_dead) }))
+  live_ok(cat_b.set("f:" + b_victim_sha, Some("1")))
+  live_ok(cat_b.set("f:" + b_dead_sha, Some("1")))
+  live_ok(cat_b.commit([], 1000L))
+
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+  let seeded = live_ok(side_cloud.upkeep(rig.db, rig.now_ref[0]))
+  ca_round_must(seeded.sealed == 1, "sealed s1")
+
+  let mark_cat = live_ok(side_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let loc_a = live_ok(mark_cat.get("b:s:" + a_keep_sha)).unwrap_or("")
+  let loc_b = live_ok(mark_cat.get("b:s:" + b_victim_sha)).unwrap_or("")
+  ca_round_must(loc_a != "" && loc_b != "" && loc_a != loc_b, "two distinct bundles")
+  let d_key_b = "d:" + loc_b.split(" ")[1]
+  live_ok(mark_cat.set("f:" + a_dead_sha, None))
+  live_ok(mark_cat.release_cas(a_dead_sha))
+  live_ok(mark_cat.set("f:" + b_dead_sha, None))
+  live_ok(mark_cat.release_cas(b_dead_sha))
+  live_ok(mark_cat.commit([], rig.now_ref[0]))
+
+  // Age both `d:` rows past 20h and remember which `entries("d:")` index belongs to Pack B.
+  let d_cat = live_ok(side_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let d_rows = live_ok(d_cat.entries("d:"))
+  ca_round_must(d_rows.length() == 2, "two dirty bundle markers")
+  let mut idx_b = -1
+  for i in 0..<d_rows.length() {
+    let dp = d_rows[i].1.split(" ")
+    live_ok(d_cat.set(d_rows[i].0, Some((rig.now_ref[0] - 72000001L).to_string() + " " + dp[1] + " " + dp[2] + " " + dp[3] + " " + dp[4] + " " + dp[5])))
+    if d_rows[i].0 == d_key_b { idx_b = i }
+  }
+  ca_round_must(idx_b == 0 || idx_b == 1, "located dirty marker for Pack B")
+  live_ok(d_cat.commit([], rig.now_ref[0]))
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=" + rig.now_ref[0].to_string())
+
+  let staged_puts : Array[String] = []
+  let mut injected = false
+  let mut in_side = false
+  let mut failed_fence_put = false
+  let base_send = rig.bucket.send("kept")
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    // Simulate an uncertain fence.commit failure after adopted uploads are published in the catalog commit.
+    if !in_side && catalog_write_locks_held() > 0 && method == "PUT" && key.ends_with("/fence.enc") {
+      failed_fence_put = true
+      return Err("offline")
+    }
+    let resp = base_send(method, url, headers, body)
+    if !injected && !in_side && catalog_write_locks_held() == 0 && method == "PUT" && key.contains("/objects/bundle/") {
+      staged_puts.push(key)
+      if staged_puts.length() == 2 {
+        injected = true
+        in_side = true
+        let _ = live_ok(with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+          let c = side_cloud.catalog(rig.db, t, "ws", CA_ORIGIN)?
+          c.set("f:" + b_victim_sha, None)?
+          c.release_cas(b_victim_sha)?
+          c.commit([], rig.now_ref[0] + 1000L)
+        }, try_only=true, op="delete_b_victim"))
+        in_side = false
+      }
+    }
+    resp
+  }, fn() {})
+
+  let res = cloud.compact(rig.db, rig.now_ref[0], true, workspace="ws")
+  ca_round_must(res.is_err(), "compact must fail when fence.commit returns offline")
+  ca_round_must(injected && staged_puts.length() == 2, "both dirty packs pre-packed before lock")
+  ca_round_must(failed_fence_put, "hook fired on locked PUT /fence.enc")
+  let adopted_key = staged_puts[1 - idx_b]
+  let unadopted_key = staged_puts[idx_b]
+  ca_round_must(rig.bucket.objects.contains(adopted_key),
+    "adopted pre-pack bundle must NOT be deleted on uncertain fence.commit: " + adopted_key)
+  ca_round_must(!rig.bucket.objects.contains(unadopted_key),
+    "unadopted pre-pack bundle MUST be deleted on uncertain fence.commit: " + unadopted_key)
+  ca_round_must(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}

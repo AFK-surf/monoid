@@ -41,10 +41,15 @@ pub struct StreamLink {
   mut misses : Int
   /// Its first stream begun and nothing said yet (`begun`): being opened.
   pub mut opening : Bool
+  /// When the station last admitted this device on a P2P link (`StationEvents::note_link_admitted`).
+  mut admitted_at : Option[Int64]
+  /// Whether the mesh has a way to the station that answers its pings (`MeshStationTransport::mesh_standing`), told by
+  /// its transport and kept as the rest is let go of (`forget`).
+  mut mesh_up : Option[() -> Bool]
 }
 
 pub fn StreamLink::new() -> StreamLink {
-  StreamLink::{ said: false, state: "connecting", why: LinkWhy::Nothing, lock: false, retrying: false, last: None, old: None, reached: false, misses: 0, opening: false }
+  StreamLink::{ said: false, state: "connecting", why: LinkWhy::Nothing, lock: false, retrying: false, last: None, old: None, reached: false, misses: 0, opening: false, admitted_at: None, mesh_up: None }
 }
 
 /// Everything said let go of (a stop, a reset): the link is as a new one is.
@@ -59,6 +64,7 @@ pub fn StreamLink::forget(self : StreamLink) -> Unit {
   self.reached = false
   self.misses = 0
   self.opening = false
+  self.admitted_at = None
 }
 
 fn StreamLink::put(self : StreamLink, state : String, why : LinkWhy, lock : Bool, old : Option[String] = None) -> Unit {

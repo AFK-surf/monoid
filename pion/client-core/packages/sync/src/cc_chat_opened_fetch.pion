@@ -13,6 +13,7 @@ fn OpenedKeptState::clear(self : OpenedKeptState) -> Unit {
   self.clear_parsed()
   self.summaries.clear()
   self.summary_order.clear()
+  self.summary_gone.clear()
   self.entries.clear()
   self.order.clear()
 }
@@ -384,6 +385,11 @@ fn ClientCore::keep_opened_reply(self : ClientCore, read : OpenedFetch, xs : Arr
       k.raw_base.set(read.key, (raw, xs))
       if k.raw_digests.length() >= 64 { k.raw_digests.clear() }
       k.raw_digests.set(read.key, (xs, actual))
+      // (just written as it is, so the page asks for none of it)
+      if store::row_cache_trusted(self.db) && k.raw_current(self.db, opened_chat_gen(self.db)) {
+        if k.raw_rows.length() >= 64 { k.raw_rows.clear() }
+        k.raw_rows.set(read.key, xs)
+      }
       let target = match read.th { Some(th) => "thread:" + th.to_string(); None => "" }
       self.outbox.tell(CoreEvent::OverlayApplied(read.st, target, "chat_window"))
       for pair in self.router.active_subs_named("chatSubchats") {

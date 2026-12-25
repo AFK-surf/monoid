@@ -1,0 +1,446 @@
+// Unlocked warm-up, immutable native `LiveHead` cache, optimistic `sweep` pre-LIST,
+// and unlocked `compact_bundles` staging for `delete_batch` and `compact`.
+import "base_codec"
+import "sql_db"
+import "station_common"
+import "station_replica"
+import "station_store"
+
+let DCU_LOADED_LIMIT : Int = 128
+
+struct SweepPrelist {
+  base : String
+  rev : Int64
+  hash : String
+  root : String
+  idx_keys : Array[String]
+  object_keys : Array[String]
+}
+
+struct StagedPackedBundle {
+  path : String
+  proof : station_replica::S3Write
+  locator : String
+  logicals : Array[String]
+}
+
+struct StagedCompact {
+  d_key : String
+  d_row : String
+  old_locator : String
+  old_pack_path : String
+  old_dir : station_replica::BundleDirectory
+  live_mask : Bytes
+  new_bundles : Array[StagedPackedBundle]
+}
+
+struct DeleteWarmup {
+  cat : Option[Catalog]
+  cached_heads : Option[Map[String,LiveHead]]
+}
+
+struct CompactWarmup {
+  cat : Option[Catalog]
+  cached_heads : Option[Map[String,LiveHead]]
+  prelisted : Option[SweepPrelist]
+  staged : Array[StagedCompact]
+  all_uploaded : Array[String]
+  skip_attempted : Bool
+}
+
+fn dcu_empty_compact() -> CompactWarmup {
+  CompactWarmup::{
+    cat: None, cached_heads: None, prelisted: None,
+    staged: [], all_uploaded: [], skip_attempted: false,
+  }
+}
+
+fn dcu_is_cancel(arch : CloudArchive, err : String) -> Bool {
+  arch.is_stopping() || err == "Archive cancelled" || err == "Backup cleanup stopped" ||
+  err == s3_error_text(station_replica::S3ErrorKind::Cancelled)
+}
+
+fn dcu_open_warm_cat(
+  arch : CloudArchive,
+  db : sql_db::Db,
+  t : station_replica::NormalizedS3Target,
+  ws : String,
+  origin : String,
+) -> Result[Option[Catalog],String] {
+  if arch.is_stopping() { return Err("Archive cancelled") }
+  let sink = match arch.sink_of(t) {
+    Ok(s) => s
+    Err(e) => if dcu_is_cancel(arch, e) { return Err(e) } else { return Ok(None) }
+  }
+  let not_found = s3_error_text(station_replica::S3ErrorKind::NotFound)
+  // Pass the local pin via `catalog_read` so `fence.read` skips replaying historical
+  // `tombstones.enc` pages. Retry once if `C1` rotates out from under this pinned open.
+  for attempt in 0..<2 {
+    if arch.is_stopping() { return Err("Archive cancelled") }
+    let read = match catalog_read(Some(db), t, ws, origin) {
+      Ok(r) => r
+      Err(e) if dcu_is_cancel(arch, e) => return Err(e)
+      Err(_) => return Ok(None)
+    }
+    match Catalog::open(arch.client_of(t), ws, origin, None, read=Some(read), sink=Some(sink)) {
+      Ok(c) => {
+        c.loaded_limit = DCU_LOADED_LIMIT
+        return Ok(Some(c))
+      }
+      Err(e) if dcu_is_cancel(arch, e) => return Err(e)
+      Err(e) if attempt == 0 && e == not_found => continue
+      Err(_) => return Ok(None)
+    }
+  }
+  Ok(None)
+}
+
+/// Warms immutable native `LiveHead` objects (never legacy v1 heads) keyed by object path `h.key`,
+/// grouped `f:`/`c:` leaves, `a:`/`m:` leaves, and optionally `p:`/`z:` (or `w:`) leaves.
+fn dcu_warm_roots_and_leaves(
+  arch : CloudArchive,
+  cat : Catalog,
+  warm_sweep_leaves : Bool,
+  allow_yield : Bool = true,
+) -> Result[Option[Map[String,LiveHead]],String] {
+  let mut cached_heads : Option[Map[String,LiveHead]] = None
+  let roots_res = fn() -> Result[Map[String,LiveHead],String] {
+    if allow_yield { (arch.cfg.yield_asks)() }
+    let view = LiveView::new(cat.client, cat.ws, cat.origin, cat)?
+    let heads = view.all_heads()?
+    let native_only : Map[String,LiveHead] = Map::new()
+    for gen in heads.keys() {
+      let h = heads[gen]
+      // Legacy v1 `head/<gen>.enc` can be overwritten without advancing the fence: never cache it.
+      if !h.legacy { native_only.set(h.key, h) }
+    }
+    if allow_yield { (arch.cfg.yield_asks)() }
+    let refs = view.refs(heads)
+    live_check_stored_refs(cat, refs.stored)?
+    Ok(native_only)
+  }()
+  match roots_res {
+    Ok(native_only) => cached_heads = Some(native_only)
+    Err(e) if dcu_is_cancel(arch, e) => return Err(e)
+    Err(_) => ()
+  }
+  let prefixes : Array[String] = ["a:", "m:"]
+  if warm_sweep_leaves {
+    prefixes.push("p:")
+    prefixes.push("z:")
+  } else if cat.root_rows.contains("v:pending") {
+    prefixes.push("w:")
+  }
+  for pfx in prefixes {
+    if allow_yield { (arch.cfg.yield_asks)() }
+    if arch.is_stopping() { return Err("Archive cancelled") }
+    match cat.scan(pfx, fn(_, _) { Ok(()) }) {
+      Ok(_) => ()
+      Err(e) if dcu_is_cancel(arch, e) => return Err(e)
+      Err(_) => ()
+    }
+  }
+  Ok(cached_heads)
+}
+
+fn dcu_warm_delete_batch(
+  arch : CloudArchive,
+  db : sql_db::Db,
+  t : station_replica::NormalizedS3Target,
+  ws : String,
+  origin : String,
+  jobs : Array[station_store::CloudDeleteItem],
+) -> Result[DeleteWarmup,String] {
+  let cat = match dcu_open_warm_cat(arch, db, t, ws, origin)? {
+    Some(c) => c
+    None => return Ok(DeleteWarmup::{ cat: None, cached_heads: None })
+  }
+  let cached_heads = match dcu_warm_roots_and_leaves(arch, cat, false) {
+    Ok(h) => h
+    Err(e) => { cat.release_caches(); return Err(e) }
+  }
+  for job in jobs {
+    (arch.cfg.yield_asks)()
+    if arch.is_stopping() { cat.release_caches(); return Err("Archive cancelled") }
+    let id = job.archive_id
+    if job.manifest_key == "" || job.manifest_key == "a:" + id { continue }
+    if !station_common::is_lower_hex_len(id, 32) { continue }
+    match cat.get("x:" + id) {
+      Ok(_) => ()
+      Err(e) if dcu_is_cancel(arch, e) => { cat.release_caches(); return Err(e) }
+      Err(_) => ()
+    }
+    if job.manifest_sha256 != "" {
+      match cat.get("u:" + id + ":" + job.manifest_sha256) {
+        Ok(_) => ()
+        Err(e) if dcu_is_cancel(arch, e) => { cat.release_caches(); return Err(e) }
+        Err(_) => ()
+      }
+    }
+  }
+  Ok(DeleteWarmup::{ cat: Some(cat), cached_heads: cached_heads })
+}
+
+fn dcu_prelist_sweep(
+  arch : CloudArchive,
+  cat : Catalog,
+  allow_yield : Bool = true,
+) -> Result[Option[SweepPrelist],String] {
+  let ws_state = match cat.state { Some(s) => s; None => return Ok(None) }
+  let warm_root = match ws_state.root { Some(r) => r; None => return Ok(None) }
+  let idx_keys : Array[String] = []
+  let object_keys : Array[String] = []
+  for dir in ["idx", "objects"] {
+    if allow_yield { (arch.cfg.yield_asks)() }
+    if arch.is_stopping() { return Err("Backup cleanup stopped") }
+    let dest = if dir == "idx" { idx_keys } else { object_keys }
+    let listed = station_replica::sink_list_prefix_pages(cat.sink, cat.base + "/" + dir + "/", fn(keys) {
+      if allow_yield { (arch.cfg.yield_asks)() }
+      if arch.is_stopping() { return false }
+      for k in keys { dest.push(k) }
+      true
+    })
+    match listed {
+      Ok(true) => ()
+      Ok(false) => if arch.is_stopping() { return Err("Backup cleanup stopped") } else { return Ok(None) }
+      Err(e) => if dcu_is_cancel(arch, s3_error_text(e)) { return Err("Backup cleanup stopped") } else { return Ok(None) }
+    }
+  }
+  Ok(Some(SweepPrelist::{
+    base: cat.base,
+    rev: ws_state.pin.revision,
+    hash: ws_state.pin.hash,
+    root: warm_root,
+    idx_keys: idx_keys,
+    object_keys: object_keys,
+  }))
+}
+
+fn dcu_pre_compact_one(
+  arch : CloudArchive,
+  cat : Catalog,
+  d_key : String,
+  d_row : String,
+  now : Int64,
+  force : Bool,
+  all_uploaded : Array[String],
+) -> Result[Option[StagedCompact],String] {
+  let fields = d_row.split(" ")
+  if fields.length() != 6 || (fields[1] != "0" && fields[1] != "1") { return Ok(None) }
+  let at = base_codec::parse_int64_str(fields[0]).unwrap_or(-1L)
+  if at < 0L { return Ok(None) }
+  if !force && fields[1] != "1" && now - at < 72000000L { return Ok(None) }
+  let locator = d_row.slice(fields[0].length() + 3, d_row.length())
+  let pack = match cat.open_pack(locator) {
+    Ok(p) => p
+    Err(e) if dcu_is_cancel(arch, e) => return Err(e)
+    Err(_) => return Ok(None)
+  }
+  let dir = pack.dir
+  if d_key != "d:" + dir.descriptor.id { return Ok(None) }
+  let live = match cat.bundle_matches(dir, locator) {
+    Ok(m) => m
+    Err(e) if dcu_is_cancel(arch, e) => return Err(e)
+    Err(_) => return Ok(None)
+  }
+  let items : Array[station_replica::BundleItem] = []
+  for i in 0..<dir.entries.length() {
+    if live[i].to_int() == 0 { continue }
+    let e = dir.entries[i]
+    items.push(station_replica::BundleItem::{
+      hash: e.hash, stored: e.stored, raw_size: if e.stored { 0 } else { e.length },
+      tier: dir.tier, expiry: dir.expiry, session: "",
+      load: fn() { cat.read_entry(pack, e) },
+    })
+  }
+  let new_bundles : Array[StagedPackedBundle] = []
+  let pack_res = station_replica::pack_bundles(cat.key, cat.ctx("bundles/v1"), items, fn(b) {
+    if arch.is_stopping() { return Err("Backup cleanup stopped") }
+    let path = cat.allocate("bundle")
+    // Track before PUT so even an uncertain network error leaves no S3 orphan.
+    all_uploaded.push(path)
+    let proof = match cat.sink.kind {
+      station_replica::ReplicaSinkKind::CloudBroker => catalog_s3((cat.sink.put_immutable)(path, b.bytes))?
+      station_replica::ReplicaSinkKind::ByoS3 => catalog_s3(cat.client.put_tracked(path, b.bytes))?
+    }
+    let d = b.directory.descriptor
+    let next_loc = path.slice(path.length() - 68, path.length() - 4) + " " + d.id + " " +
+    d.size.to_string() + " " + d.toc_bytes.unwrap_or(0).to_string()
+    let logicals : Array[String] = []
+    for e in b.directory.entries { logicals.push(catalog_logical(e.hash, e.stored)) }
+    new_bundles.push(StagedPackedBundle::{ path: path, proof: proof, locator: next_loc, logicals: logicals })
+    for pfx in ["p:", "z:"] {
+      match cat.get(pfx + path) {
+        Ok(_) => ()
+        Err(e) if dcu_is_cancel(arch, e) => return Err(e)
+        Err(_) => ()
+      }
+    }
+    Ok(())
+  }, ca_nonce, ca_zstd_all)
+  if let Err(e) = pack_res {
+    if dcu_is_cancel(arch, e) { return Err(e) }
+    return Ok(None)
+  }
+  match cat.get("p:" + pack.path) {
+    Ok(_) => ()
+    Err(e) if dcu_is_cancel(arch, e) => return Err(e)
+    Err(_) => ()
+  }
+  Ok(Some(StagedCompact::{
+    d_key: d_key, d_row: d_row, old_locator: locator, old_pack_path: pack.path,
+    old_dir: dir, live_mask: live, new_bundles: new_bundles,
+  }))
+}
+
+fn dcu_apply_staged_compacts(
+  cat : Catalog,
+  staged : Array[StagedCompact],
+  adopted_uploads : Array[String],
+) -> Result[Unit,String] {
+  for s in staged {
+    if cat.get(s.d_key)? != Some(s.d_row) { continue }
+    let mut blocked = false
+    for b in s.new_bundles {
+      if cat.retired.contains(b.path) || cat.previous.contains(b.path) { blocked = true; break }
+    }
+    if blocked { continue }
+    if cat.bundle_matches(s.old_dir, s.old_locator)? != s.live_mask { continue }
+    for b in s.new_bundles {
+      cat.allocated.set(b.path, true)
+      cat.uploaded(b.path, b.proof)?
+      // Clear any `z:` mark written if a contended fallback sweep saw this upload before adoption.
+      cat.set("z:" + b.path, None)?
+      adopted_uploads.push(b.path)
+      // `c:<hash>` already stores `"b:s:<hash>"`; update the `b:s:` / `b:r:` locator rows to match `Catalog::pack`.
+      for logical in b.logicals { cat.set(logical, Some(b.locator))? }
+    }
+    cat.retire(s.old_pack_path)?
+    cat.set(s.d_key, None)?
+  }
+  Ok(())
+}
+
+fn dcu_broker_delete_locked(
+  arch : CloudArchive,
+  db : sql_db::Db,
+  t : station_replica::NormalizedS3Target,
+  ws : String,
+  origin : String,
+  unique : Array[String],
+) -> Unit {
+  let _ = with_catalog_write_lock(t, ws, origin, fn() { arch.is_stopping() }, fn() -> Result[Unit,String] {
+    let fresh = arch.catalog(db, t, ws, origin)?
+    if let Some(s) = fresh.state { let _ = fresh.delete_retired(s, unique) }
+    Ok(())
+  }, try_only=true, op="compact_cleanup")
+}
+
+fn dcu_delete_paths_best_effort(
+  arch : CloudArchive,
+  db : sql_db::Db,
+  t : station_replica::NormalizedS3Target,
+  ws : String,
+  origin : String,
+  last_cat : Option[Catalog],
+  paths : Array[String],
+) -> Unit {
+  let unique : Array[String] = []
+  let seen : Map[String,Bool] = Map::new()
+  for p in paths {
+    if p != "" && !seen.contains(p) {
+      seen.set(p, true)
+      unique.push(p)
+    }
+  }
+  if unique.length() == 0 { return }
+  match last_cat {
+    Some(cat) if cat.sink.kind == station_replica::ReplicaSinkKind::CloudBroker => {
+      let mut cleaned = false
+      if let Some(s) = cat.state {
+        if cat.delete_retired(s, unique).is_ok() { cleaned = true }
+      }
+      if !cleaned { dcu_broker_delete_locked(arch, db, t, ws, origin, unique) }
+    }
+    Some(cat) => { let _ = ca_delete_objects_strict(cat.client, unique) }
+    None => if t.kind == "broker" {
+      dcu_broker_delete_locked(arch, db, t, ws, origin, unique)
+    } else {
+      let _ = ca_delete_objects_strict(arch.client_of(t), unique)
+    }
+  }
+}
+
+fn dcu_unused_paths(all_uploaded : Array[String], adopted_uploads : Array[String]) -> Array[String] {
+  let adopted : Map[String,Bool] = Map::new()
+  for p in adopted_uploads { adopted.set(p, true) }
+  let unused : Array[String] = []
+  for p in all_uploaded { if !adopted.contains(p) { unused.push(p) } }
+  unused
+}
+
+fn dcu_warm_compact(
+  arch : CloudArchive,
+  db : sql_db::Db,
+  t : station_replica::NormalizedS3Target,
+  ws : String,
+  origin : String,
+  now : Int64,
+  force : Bool,
+  attempted : Map[String,Bool],
+  allow_yield : Bool = true,
+) -> Result[CompactWarmup,String] {
+  let cat = match dcu_open_warm_cat(arch, db, t, ws, origin)? {
+    Some(c) => c
+    None => return Ok(dcu_empty_compact())
+  }
+  if cat.root_rows.contains("v:pending") {
+    let domain = delete_target_scope(t) + "\n" + cat.base
+    if attempted.contains(domain) {
+      cat.release_caches()
+      return Ok(CompactWarmup::{ ..dcu_empty_compact(), skip_attempted: true })
+    }
+  }
+  let sweep = if force { false } else { sweep_due(db, cat, now).unwrap_or(false) }
+  let compact_due = cat.compaction_due(now, force).unwrap_or(false)
+  if !sweep && !cat.root_rows.contains("v:pending") && !compact_due {
+    return Ok(CompactWarmup::{ ..dcu_empty_compact(), cat: Some(cat) })
+  }
+  // Pre-LIST before uploading any pre-compacted bundles so a clean snapshot stays 0-LIST under lock.
+  let prelisted = if sweep {
+    match dcu_prelist_sweep(arch, cat, allow_yield=allow_yield) {
+      Ok(pl) => pl
+      Err(e) => { cat.release_caches(); return Err(e) }
+    }
+  } else { None }
+  let cached_heads = match dcu_warm_roots_and_leaves(arch, cat, sweep, allow_yield=allow_yield) {
+    Ok(h) => h
+    Err(e) => { cat.release_caches(); return Err(e) }
+  }
+  let staged : Array[StagedCompact] = []
+  let all_uploaded : Array[String] = []
+  if compact_due {
+    let dirty = cat.entries("d:").unwrap_or([])
+    for pair in dirty {
+      if allow_yield { (arch.cfg.yield_asks)() }
+      if arch.is_stopping() {
+        cat.release_caches()
+        dcu_delete_paths_best_effort(arch, db, t, ws, origin, Some(cat), all_uploaded)
+        return Err("Backup cleanup stopped")
+      }
+      match dcu_pre_compact_one(arch, cat, pair.0, pair.1, now, force, all_uploaded) {
+        Ok(Some(item)) => staged.push(item)
+        Ok(None) => ()
+        Err(e) => {
+          cat.release_caches()
+          dcu_delete_paths_best_effort(arch, db, t, ws, origin, Some(cat), all_uploaded)
+          return Err(e)
+        }
+      }
+    }
+  }
+  Ok(CompactWarmup::{
+    cat: Some(cat), cached_heads: cached_heads, prelisted: prelisted,
+    staged: staged, all_uploaded: all_uploaded, skip_attempted: false,
+  })
+}

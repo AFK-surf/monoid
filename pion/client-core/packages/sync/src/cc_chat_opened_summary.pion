@@ -68,7 +68,14 @@ struct OpenedSummaryHeld {
   split_raw : String
   mut opened_gen : Int64
   mut chat_gen : Int64
-  moved_gen : Int64
+  mut moved_gen : Int64
+  // (each led child as its list names it, and the station it was found on)
+  origins : Array[(String, String)]
+  ats : Array[String]
+  // (children whose tone was made of the list's item too, and that item)
+  item_toned : Map[String, base_codec::Json]
+  // (whether making it read every child, none carried of the one held before)
+  mut whole : Bool
   auth : Map[String, Bool]
   mut result : (Int, Int, String)
   req_pairs : Map[String, (String, String)]
@@ -80,9 +87,25 @@ struct OpenedSummaryHeld {
   stations : Map[String, Bool]
 }
 
-fn OpenedKeptState::drop_summary(self : OpenedKeptState, key : String) -> Unit {
+// How each summary was answered, counted for `chat.open` (`spent_counts`): `hit` and `patched` of the one held, any other
+// word why every child was read again.
+let SUMMARY_COUNTED : String = "chat.summary."
+
+// The most parents whose summary's going is remembered; past it all are forgotten, and count as `first` again.
+let SUMMARY_GONE_MAX : Int = 512
+
+fn OpenedKeptState::drop_summary(self : OpenedKeptState, key : String, why~ : String = "other") -> Unit {
+  if self.summaries.contains(key) {
+    if self.summary_gone.length() >= SUMMARY_GONE_MAX { self.summary_gone.clear() }
+    self.summary_gone.set(key, why)
+  }
   self.summaries.remove(key)
   remove_opened_key(self.summary_order, key)
+}
+
+fn OpenedKeptState::count_summary(self : OpenedKeptState, how : String) -> Unit {
+  let name = SUMMARY_COUNTED + how
+  self.summary_counts.set(name, self.summary_counts.get(name).unwrap_or(0L) + 1L)
 }
 
 fn OpenedSummaryHeld::advance_chat(self : OpenedSummaryHeld, station : String, prefix : String, keys : Map[String, Bool], all : Bool, drop_raw : Bool, deleted : Map[String, Bool], first : Int64, last : Int64) -> Bool {
@@ -120,15 +143,35 @@ fn OpenedSummaryHeld::alias(self : OpenedSummaryHeld, tk : String, actual : Stri
   }
 }
 
-fn ClientCore::summary_current(self : ClientCore, h : OpenedSummaryHeld, station : String, key : String, inline : Option[Array[base_codec::Json]], split : String) -> Bool {
-  if h.station != station || h.parent_key != key || h.split_raw != split || !h.db_guard.is_current(self.db) ||
-  h.chat_gen != self.chat_gen_now() || h.moved_gen != self.station_searches.moved_table_gen.gen || h.opened_gen != opened_table_gen(self.db) { return false }
-  match (inline, h.inline) {
-    (Some(a), Some(b)) => if !physical_equal(a, b) { return false }
-    (None, None) => if split == "" || !store::row_cache_trusted(self.db) { return false }
-    _ => return false
-  }
+/// Whether what `h` holds of each child still stands: the database, the chats told since, and what may be read. Its list
+/// and where its children are now are looked at apart (`summary_list_same`, `summary_moves_same`).
+fn ClientCore::summary_children_stand(self : ClientCore, h : OpenedSummaryHeld, station : String, split : String) -> Bool {
+  if h.station != station || !h.db_guard.is_current(self.db) || h.chat_gen != self.chat_gen_now() { return false }
+  if split != "" && !store::row_cache_trusted(self.db) { return false }
   for at in h.auth.keys() { if h.auth.get(at) != Some(self.can_read_station(at)) { return false } }
+  true
+}
+
+fn ClientCore::summary_list_same(self : ClientCore, h : OpenedSummaryHeld, inline : Option[Array[base_codec::Json]], split : String) -> Bool {
+  match (inline, h.inline) {
+    (Some(a), Some(b)) => physical_equal(a, b)
+    (None, None) => split != "" && h.split_raw == split && h.opened_gen == opened_table_gen(self.db)
+    _ => false
+  }
+}
+
+/// Whether every child is still where `h` found it, `moved` looked at again only where it was written since.
+fn ClientCore::summary_moves_same(self : ClientCore, h : OpenedSummaryHeld) -> Bool {
+  let gen = self.station_searches.moved_table_gen.gen
+  if h.moved_gen == gen { return true }
+  let failed = [false]
+  let moved = self.moved_stations_cached(h.origins, failed=Some(failed))
+  if failed[0] { return false }
+  for i in 0..<h.origins.length() {
+    let (named, req) = h.origins[i]
+    if moved.get(named + "\u{1}" + req).unwrap_or(named) != h.ats[i] { return false }
+  }
+  h.moved_gen = gen
   true
 }
 
@@ -151,27 +194,50 @@ fn ClientCore::with_opened_summary(
   let (count, led, tone) = self.timed_part("chat.opened", fn() -> (Int, Int, String) {
     let k = self.opened_kept
     let held = k.summaries.get(key)
-    if held is Some(h) && self.summary_current(h, station, key, inline, split) && self.patch_summary(h) {
-      if draw is Some(d) { d.opened_summary = h.deps; d.opened_summary_stations = h.stations }
-      if k.summary_order[k.summary_order.length() - 1] != key {
-        remove_opened_key(k.summary_order, key)
-        k.summary_order.push(key)
+    let mut prior : Option[OpenedSummaryHeld] = None
+    let mut why = k.summary_gone.get(key).unwrap_or("first")
+    if held is Some(h) {
+      why = "other"
+      if self.summary_children_stand(h, station, split) {
+        if !self.summary_list_same(h, inline, split) { why = "list_changed"; prior = held }
+        else if !self.summary_moves_same(h) { why = "moved"; prior = held }
+        else {
+          let how = if h.dirty_reqs.length() == 0 { "hit" } else { "patched" }
+          if self.patch_summary(h) {
+            if draw is Some(d) { d.opened_summary = h.deps; d.opened_summary_stations = h.stations }
+            if k.summary_order[k.summary_order.length() - 1] != key {
+              remove_opened_key(k.summary_order, key)
+              k.summary_order.push(key)
+            }
+            k.count_summary(how)
+            return h.result
+          }
+        }
       }
-      return h.result
     }
-    if held.is_some() { k.drop_summary(key) }
     let h = OpenedSummaryHeld::{ db_guard: store::DbGuard::new([], require_trusted=inline.is_none()), station, parent_key: key, inline, split_raw: split,
       opened_gen: opened_table_gen(self.db), chat_gen: self.chat_gen_now(), moved_gen: self.station_searches.moved_table_gen.gen,
+      origins: [], ats: [], item_toned: Map::new(), whole: true,
       auth: Map::new(), deps: Map::new(), stations: Map::new(), result: (0, 0, ""), req_pairs: Map::new(), active_tones: Map::new(),
       id_to_reqs: Map::new(), req_id: Map::new(), dirty_reqs: Map::new() }
+    // The full list held answers alone, and holds itself: a summary kept beside it waits for when that list is gone.
+    if self.summary_of_entry(station, row, inline, h) is Some(result) {
+      if held.is_some() && prior.is_none() { k.drop_summary(key) }
+      if draw is Some(d) { d.opened_summary = h.deps; d.opened_summary_stations = h.stations }
+      k.count_summary("hit")
+      return result
+    }
     let failed = [false]
-    h.result = self.chat_opened_summary(station, row, lang, inline, h, failed)
+    h.result = self.chat_opened_summary(station, row, lang, inline, h, prior, failed)
+    k.count_summary(if h.whole { why } else { "patched" })
+    if held.is_some() { k.drop_summary(key) }
     let _ = h.db_guard.settle(self.db)
     let keep = !failed[0] && h.result.0 > 0 && key != "" && h.chat_gen >= 0L && h.db_guard.is_valid()
     if keep {
-      if k.summary_order.length() == OPENED_KEPT_MAX { k.drop_summary(k.summary_order[0]) }
+      if k.summary_order.length() == OPENED_KEPT_MAX { k.drop_summary(k.summary_order[0], why="evicted") }
       k.summaries.set(key, h)
       k.summary_order.push(key)
+      k.summary_gone.remove(key)
     }
     if draw is Some(d) { d.opened_summary = h.deps; d.opened_summary_stations = h.stations }
     h.result
@@ -184,10 +250,10 @@ fn ClientCore::with_opened_summary(
   present::cj_with(view, "openedText", base_codec::json_str(text))
 }
 
-fn ClientCore::chat_opened_summary(
-  self : ClientCore, station : String, row : base_codec::Json, lang : String,
-  inline : Option[Array[base_codec::Json]], h : OpenedSummaryHeld, failed : Array[Bool],
-) -> (Int, Int, String) {
+/// The summary of the full list where one held still stands; what it depends on put in `h`.
+fn ClientCore::summary_of_entry(
+  self : ClientCore, station : String, row : base_codec::Json, inline : Option[Array[base_codec::Json]], h : OpenedSummaryHeld,
+) -> Option[(Int, Int, String)] {
   let (deps, stations, auth, key) = (h.deps, h.stations, h.auth, h.parent_key)
   let obs = self.station_searches
   if self.opened_kept.entries.get(key) is Some(e) && e.dirty_targets.length() == 0 &&
@@ -211,12 +277,21 @@ fn ClientCore::chat_opened_summary(
           _ => ()
         }
       }
-      failed[0] = true // The full-list cache owns reuse on this path.
-      return (e.items.length(), led, opened_summary_tone_of_items(e.items))
+      return Some((e.items.length(), led, opened_summary_tone_of_items(e.items)))
     }
   }
+  None
+}
+
+/// A parent's summary made of its list, `h` holding what it was made of. Children `prior` holds as they stand are taken
+/// of it and the rest read, up to `SUMMARY_PATCH_MAX` of them; past that every child is read.
+fn ClientCore::chat_opened_summary(
+  self : ClientCore, station : String, row : base_codec::Json, lang : String,
+  inline : Option[Array[base_codec::Json]], h : OpenedSummaryHeld, prior : Option[OpenedSummaryHeld], failed : Array[Bool],
+) -> (Int, Int, String) {
+  let (deps, stations, auth) = (h.deps, h.stations, h.auth)
   let raw = match inline { Some(xs) => xs; None => self.chat_opened_raw(station, row) }
-  let origins : Array[(String, String)] = []
+  let origins = h.origins
   let led : Array[base_codec::Json] = []
   let mut valid = 0
   for o in raw {
@@ -236,6 +311,7 @@ fn ClientCore::chat_opened_summary(
     let (named, req) = origins[i]
     let at = moved.get(named + "\u{1}" + req).unwrap_or(named)
     let tk = at + "\u{1}" + req
+    h.ats.push(at)
     stations.set(at + "\u{1}", true)
     deps.set(tk, true)
     if !auth.contains(at) { auth.set(at, self.can_read_station(at)) }
@@ -245,11 +321,13 @@ fn ClientCore::chat_opened_summary(
       source.set(tk, led[i])
     }
   }
-  let mut tone = ""
+  let ask = match prior { Some(old) => h.take_of(old, source); None => None }
+  h.whole = ask.is_none()
+  let ask = ask.unwrap_or(pairs)
   let mut ctx : Option[present::OpenedItemCtx] = None
-  match store::chat_opened_summary_active(self.db, pairs) {
+  match store::chat_opened_summary_active(self.db, ask) {
     sql::SqlResult::Ok(found) => {
-      for pair in pairs {
+      for pair in ask {
         let (at, req) = pair
         let tk = at + "\u{1}" + req
         let hit = match found.get(tk) { Some(h) => h; None => continue }
@@ -265,6 +343,7 @@ fn ClientCore::chat_opened_summary(
                   Some(c) => c
                   None => { let c = present::OpenedItemCtx::of(lang); ctx = Some(c); c }
                 }
+                h.item_toned.set(tk, o)
                 let f = present::OpenedFound::{ row: Some(row), title: None, thread: None, archived: false }
                 opened_item_tone(present::opened_item_shaped_ctx(o, at, req, Some(f), None, c, None).0)
               }
@@ -273,13 +352,13 @@ fn ClientCore::chat_opened_summary(
           }
         }
         if mark != "" { h.active_tones.set(tk, mark) }
-        if tone == "fail" { continue }
-        if mark == "fail" || mark == "need" || (mark == "run" && tone != "need") || tone == "" { tone = mark }
       }
+      (valid, led.length(), h.tone())
     }
     sql::SqlResult::Err(_) => {
       let ctx = present::OpenedItemCtx::of(lang)
       failed[0] = true
+      h.whole = true
       let items : Array[base_codec::Json] = []
       if store::chat_named_many(self.db, pairs, false, opened_meta=Some(self.opened_meta)) is sql::SqlResult::Ok(found) {
         for pair in pairs {
@@ -292,10 +371,44 @@ fn ClientCore::chat_opened_summary(
           }
         }
       }
-      tone = opened_summary_tone_of_items(items)
+      (valid, led.length(), opened_summary_tone_of_items(items))
     }
   }
-  (valid, led.length(), tone)
+}
+
+/// What `old` holds of this list's children taken as it stands, and the rest answered, to be read; `None` where they are
+/// more than a patch reads, and nothing is taken. A child is read where `old` never found it, where it was told of
+/// since, and where its tone was made of an item the list says otherwise now.
+fn OpenedSummaryHeld::take_of(self : OpenedSummaryHeld, old : OpenedSummaryHeld, source : Map[String, base_codec::Json]) -> Option[Array[(String, String)]] {
+  let ask : Array[(String, String)] = []
+  let taken : Array[String] = []
+  for tk in self.req_pairs.keys() {
+    let pair = match self.req_pairs.get(tk) { Some(p) => p; None => continue }
+    let same_item = match (old.item_toned.get(tk), source.get(tk)) {
+      (Some(a), Some(b)) => physical_equal(a, b) || protocol::json_equal(a, b)
+      (Some(_), None) => false
+      _ => true
+    }
+    if same_item && old.req_pairs.contains(tk) && !old.dirty_reqs.contains(tk) { taken.push(tk); continue }
+    if ask.length() == SUMMARY_PATCH_MAX { return None }
+    ask.push(pair)
+  }
+  for tk in taken {
+    if old.req_id.get(tk) is Some(actual) { self.alias(tk, actual) }
+    if old.active_tones.get(tk) is Some(mark) { self.active_tones.set(tk, mark) }
+    if old.item_toned.get(tk) is Some(o) { self.item_toned.set(tk, o) }
+  }
+  Some(ask)
+}
+
+fn OpenedSummaryHeld::tone(self : OpenedSummaryHeld) -> String {
+  let mut tone = ""
+  for key in self.active_tones.keys() {
+    let mark = self.active_tones.get(key).unwrap_or("")
+    if mark == "fail" { return mark }
+    if mark == "need" || (mark == "run" && tone != "need") || tone == "" { tone = mark }
+  }
+  tone
 }
 
 fn ClientCore::patch_summary(self : ClientCore, h : OpenedSummaryHeld) -> Bool {
@@ -308,18 +421,13 @@ fn ClientCore::patch_summary(self : ClientCore, h : OpenedSummaryHeld) -> Bool {
     let hit = found.get(tk)
     h.alias(tk, match hit { Some(n) if n.id != "" => pair.0 + "\u{1}" + n.id; _ => "" })
     h.active_tones.remove(tk)
+    h.item_toned.remove(tk)
     if hit is Some(n) && n.record is Some(doc) {
       guard self.opened_kept.parsed(tk, doc) is Some(row) && present::opened_row_summary_tone(row) is Some(mark) else { return false }
       if mark != "" { h.active_tones.set(tk, mark) }
     }
   }
-  let mut tone = ""
-  for key in h.active_tones.keys() {
-    let mark = h.active_tones.get(key).unwrap_or("")
-    if mark == "fail" { tone = mark; break }
-    if mark == "need" || (mark == "run" && tone != "need") || tone == "" { tone = mark }
-  }
-  h.result = (h.result.0, h.result.1, tone)
+  h.result = (h.result.0, h.result.1, h.tone())
   h.dirty_reqs.clear()
   true
 }
