@@ -194,6 +194,18 @@ async function freeUdpAddr() {
   return `127.0.0.1:${await freeUdpPort()}`;
 }
 
+function handleMockCloudWsMessage(ws, m) {
+  const raw = String(m);
+  if (raw === "ping") { ws.send("pong"); return; }
+  try {
+    const msg = JSON.parse(raw);
+    if (msg && msg.type === "rig_revoke.sync") {
+      const after = typeof msg.after === "number" && Number.isSafeInteger(msg.after) && msg.after >= 0 ? msg.after : 0;
+      ws.send(JSON.stringify({ type: "rig_revoke.batch", after, head_seq: after, more: false, entries: [] }));
+    }
+  } catch {}
+}
+
 describe("rig_tunnel", { concurrency: 3 }, () => {
 // Once every case ended, the file ends: what a failed case left open (a station, a socket, an endpoint) is named and the
 // process exits rather than waiting on it until the job's deadline cuts it.
@@ -236,7 +248,7 @@ test("R14: client core cardShown+decider (as written above), GET /rigs+log+setti
   wss.on("connection", (ws, req) => {
     const auth = String(req.headers.authorization || "");
     ws.send(JSON.stringify({ type: "state", ...(auth.includes(rigId) ? rigState : wholeState), workspaces: [] }));
-    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+    ws.on("message", (m) => handleMockCloudWsMessage(ws, m));
   });
   httpServer.listen(0, "127.0.0.1");
   await once(httpServer, "listening");
@@ -646,7 +658,7 @@ test("stillfail/http/1 multi-stream rig tunnel, cloud.json persistence, probe no
   wss.on("connection", (ws) => {
     liveWs = ws;
     ws.send(JSON.stringify(makeWsStateFrame()));
-    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+    ws.on("message", (m) => handleMockCloudWsMessage(ws, m));
   });
   httpServer.listen(0, "127.0.0.1");
   await once(httpServer, "listening");
@@ -1075,7 +1087,7 @@ while True:
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws) => {
     ws.send(JSON.stringify({ type: "state", ...state, workspaces: [] }));
-    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+    ws.on("message", (m) => handleMockCloudWsMessage(ws, m));
   });
   httpServer.listen(0, "127.0.0.1");
   await once(httpServer, "listening");
@@ -1606,7 +1618,7 @@ test("R5 P1: legacy bare rig_grant_usage migrates only uniquely owned workspace 
         { workspace: "ws-joined", peers: peersList, rig: rigSelf },
       ],
     }));
-    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+    ws.on("message", (m) => handleMockCloudWsMessage(ws, m));
   });
   httpServer.listen(0, "127.0.0.1");
   await once(httpServer, "listening");
@@ -1815,7 +1827,7 @@ test("R7 P0: mixed-role whole station (full ws-full + rig ws-rig) enforces owner
         { workspace: "ws-rig", peers: peersList, rig: rigSelf },
       ],
     }));
-    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+    ws.on("message", (m) => handleMockCloudWsMessage(ws, m));
   });
   httpServer.listen(0, "127.0.0.1");
   await once(httpServer, "listening");
@@ -1942,7 +1954,7 @@ test("R9: rig.* RPCs without pre-written grants.json, 20 MiB spooled file.put, o
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws) => {
     ws.send(JSON.stringify({ type: "state", ...state, workspaces: [] }));
-    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+    ws.on("message", (m) => handleMockCloudWsMessage(ws, m));
   });
   httpServer.listen(0, "127.0.0.1");
   await once(httpServer, "listening");
@@ -2219,7 +2231,7 @@ test("R10: Pion whole <-> Pion rig interop, 20 MiB whole:true chunked download, 
     const auth = String(req.headers.authorization || "");
     const st = auth.includes(rigId) ? rigState : wholeState;
     ws.send(JSON.stringify({ type: "state", ...st, workspaces: [] }));
-    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+    ws.on("message", (m) => handleMockCloudWsMessage(ws, m));
   });
   httpServer.listen(0, "127.0.0.1");
   await once(httpServer, "listening");
@@ -2554,7 +2566,7 @@ test("R11: Pion whole MCP -> Pion rig E2E (station_list, station_task by name & 
     // Always include enrolled `rigJoinedWorkspaces` in `workspaces` (apply_state only prunes already-joined workspaces absent from `workspaces`,
     // so `whole` is unaffected while `rig` never has `ws-r11-joined` wiped on `reload_cloud` reconnect).
     ws.send(JSON.stringify({ type: "state", ...st, workspaces: rigJoinedWorkspaces }));
-    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+    ws.on("message", (m) => handleMockCloudWsMessage(ws, m));
   });
   httpServer.listen(0, "127.0.0.1");
   await once(httpServer, "listening");
@@ -2865,7 +2877,7 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
     wss.on("connection", (ws, req) => {
       const auth = String(req.headers.authorization || "");
       ws.send(JSON.stringify({ type: "state", ...(auth.includes(rigId) ? rigState : wholeState), workspaces: [] }));
-      ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+      ws.on("message", (m) => handleMockCloudWsMessage(ws, m));
     });
     httpServer.listen(0, "127.0.0.1");
     await once(httpServer, "listening");
@@ -3048,7 +3060,7 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
     wss.on("connection", (ws, req) => {
       const auth = String(req.headers.authorization || "");
       ws.send(JSON.stringify({ type: "state", ...(auth.includes(rigId) ? rigState : wholeState), workspaces: [] }));
-      ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+      ws.on("message", (m) => handleMockCloudWsMessage(ws, m));
     });
     httpServer.listen(0, "127.0.0.1");
     await once(httpServer, "listening");
@@ -3216,7 +3228,7 @@ test("R13: real member-door stillfail/admin/1 GET /rigs + decide (120s<3600s) + 
   wss.on("connection", (ws, req) => {
     const auth = String(req.headers.authorization || "");
     ws.send(JSON.stringify({ type: "state", ...(auth.includes(rigId) ? rigState : wholeState), workspaces: [] }));
-    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+    ws.on("message", (m) => handleMockCloudWsMessage(ws, m));
   });
   httpServer.listen(0, "127.0.0.1");
   await once(httpServer, "listening");
@@ -3453,7 +3465,7 @@ test("R15: security-mode member-door POST /rigs/:id/add vouch + rigsWaiting 422 
   wss.on("connection", (ws, req) => {
     const auth = String(req.headers.authorization || "");
     ws.send(JSON.stringify({ type: "state", ...(auth.includes(rigId) ? rigState : wholeState), workspaces: [] }));
-    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+    ws.on("message", (m) => handleMockCloudWsMessage(ws, m));
   });
   httpServer.listen(0, "127.0.0.1");
   await once(httpServer, "listening");
@@ -3625,7 +3637,7 @@ test("R16: dual-whole rig.proof auto-vouch, dual-sig rig_adds pin preservation, 
     const auth = String(req.headers.authorization || "");
     const st = auth.includes(rigId) ? rigState : whole1State;
     ws.send(JSON.stringify({ type: "state", ...st, workspaces: [] }));
-    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+    ws.on("message", (m) => handleMockCloudWsMessage(ws, m));
   });
   httpServer.listen(0, "127.0.0.1");
   await once(httpServer, "listening");
