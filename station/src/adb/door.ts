@@ -13,14 +13,21 @@ export type Admit = (id: string, holders: number[]) => Promise<string | null>;
 
 /// What adb's client shows of a server refusing it: its `FAIL`, with the message's length in four hex digits.
 export function failure(message: string): string {
-  const said = Buffer.from(message).subarray(0, 0xffff).toString();
-  return `FAIL${Buffer.byteLength(said).toString(16).padStart(4, "0")}${said}`;
+  const raw = Buffer.from(message, "utf8");
+  let end = raw.length;
+  if (end > 0xffff) {
+    end = 0xffff;
+    while (end > 0 && (raw[end]! & 0xc0) === 0x80) end--;
+  }
+  const said = raw.subarray(0, end).toString("utf8");
+  return `FAIL${end.toString(16).padStart(4, "0")}${said}`;
 }
 
 const REFUSING_MS = 5000;
 
 /// The client told why, what it sent read so that its end gets the words rather than a reset.
 function refuse(socket: net.Socket, message: string): void {
+  if (socket.destroyed) return;
   socket.once("close", wall.after(REFUSING_MS, () => socket.destroy()));
   socket.resume();
   socket.end(failure(message));
@@ -29,7 +36,10 @@ function refuse(socket: net.Socket, message: string): void {
 /// Both ways until each has ended (adb half-closes), and whichever fails or closes takes the other with it.
 function join(a: net.Socket, b: net.Socket): void {
   for (const [from, to] of [[a, b], [b, a]] as const) {
-    from.once("error", () => to.destroy());
+    from.once("error", () => {
+      from.destroy();
+      to.destroy();
+    });
     from.once("close", () => to.destroy());
     from.pipe(to);
   }
@@ -37,31 +47,73 @@ function join(a: net.Socket, b: net.Socket): void {
 
 /// A door on a free port of 127.0.0.1 to the server at `socketPath`.
 export function openDoor(id: string, socketPath: string, holdersOf: (port: number) => Promise<number[]>, admit: Admit): Promise<{ port: number; close(): void }> {
+  let closed = false;
+  const active = new Set<net.Socket>();
+  const track = (sock: net.Socket) => {
+    active.add(sock);
+    sock.once("close", () => active.delete(sock));
+  };
+
   const door = net.createServer({ pauseOnConnect: true, allowHalfOpen: true }, (socket) => {
     socket.once("error", () => socket.destroy());
+    if (closed) {
+      socket.destroy();
+      return;
+    }
+    track(socket);
     const port = socket.remotePort;
     void (port === undefined ? Promise.resolve<number[]>([]) : holdersOf(port))
       .catch((): number[] => [])
-      .then((holders) => admit(id, holders))
+      .then((holders) => (closed || socket.destroyed ? null : admit(id, holders)))
       .catch((error: Error) => `could not tell who asks: ${error.message}`)
       .then((why) => {
-        if (socket.destroyed) return;
+        if (closed || socket.destroyed) {
+          socket.destroy();
+          return;
+        }
         if (why !== null) return refuse(socket, why);
         const server = net.connect({ path: socketPath, allowHalfOpen: true });
-        const gone = () => refuse(socket, "this chat's adb server is gone: call phone_use again");
+        track(server);
+        const gone = () => {
+          socket.off("close", abortServer);
+          if (closed || socket.destroyed) return;
+          refuse(socket, "this chat's adb server is gone: call phone_use again");
+        };
+        const abortServer = () => {
+          server.off("error", gone);
+          server.once("error", () => {});
+          server.destroy();
+        };
+        socket.once("close", abortServer);
         server.once("error", gone);
         server.once("connect", () => {
+          socket.off("close", abortServer);
           server.off("error", gone);
+          if (closed || socket.destroyed) {
+            server.once("error", () => {});
+            server.destroy();
+            return;
+          }
           join(socket, server);
           socket.resume();
         });
       });
   });
+
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    for (const sock of [...active]) sock.destroy();
+    active.clear();
+    door.close();
+  };
+
   return new Promise((resolve, reject) => {
     door.once("error", reject);
     door.listen({ host: "127.0.0.1", port: 0 }, () => {
       door.off("error", reject);
-      resolve({ port: (door.address() as net.AddressInfo).port, close: () => void door.close() });
+      door.on("error", () => {});
+      resolve({ port: (door.address() as net.AddressInfo).port, close });
     });
   });
 }
