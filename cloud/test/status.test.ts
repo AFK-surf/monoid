@@ -312,3 +312,108 @@ test("a pipeline's token stands with GitHub's clock a little ahead, and GitHub's
     await down.close();
   }
 });
+
+test("status checks survive RelayLoad errors, isolate degraded from consecutive down failures, bound day windows, and ignore malformed incident entries", async () => {
+  const { publicKey, privateKey } = await (actionsKeys ??= generateKeyPair("RS256"));
+  const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
+  const beijing = "https://203.0.113.7";
+  const h = await harness({
+    statusRepoId: "42",
+    relayUrls: beijing,
+    relayNames: { [beijing]: "北京" },
+    statusPages: { site: "https://site.test/", share: "https://share.test/" },
+    push: (request) => {
+      if (request.url === "https://token.actions.githubusercontent.com/.well-known/jwks") {
+        return { status: 200, body: JSON.stringify({ keys: [jwk] }) };
+      }
+      return { status: 200 };
+    },
+  });
+  try {
+    const bucket = (await h.mf.getR2Bucket("RELEASES", "api")) as unknown as { put(key: string, value: string): Promise<unknown> };
+    await bucket.put("station.json", "{}");
+    const api = (await h.mf.getWorker("api")) as unknown as { scheduled(options: { cron: string; scheduledTime: Date }): Promise<{ outcome: string }> };
+    const cron = async () => assert.equal((await api.scheduled({ cron: "* * * * *", scheduledTime: EVERY_MINUTE_ONLY })).outcome, "ok");
+    const status = async () => (await (await h.fetch("/v1/status")).json()) as Status & { incidents: unknown[] };
+    const states = (s: Status) => Object.fromEntries(s.services.map((v) => [v.name ?? v.id, v.state]));
+    const own = new URL(h.origin).host;
+
+    // 1. RelayLoad.lastSampled throwing must not abort checkServices or drop page/API/releases checks.
+    const loads = await h.object("RELAY_LOAD", "primary");
+    await loads.sqlRows("ALTER TABLE samples RENAME TO samples_bak");
+    await cron();
+    assert.deepEqual(states(await status()), { site: "up", share: "up", api: "up", releases: "up", [own]: "unknown", 北京: "unknown" });
+
+    // Once RelayLoad recovers, relays are checked and recorded normally again.
+    await loads.sqlRows("ALTER TABLE samples_bak RENAME TO samples");
+    await cron();
+    assert.deepEqual(states(await status()), { site: "up", share: "up", api: "up", releases: "up", [own]: "up", 北京: "up" });
+
+    // 2. A degraded check must stay degraded but must not count toward DOWN_AFTER consecutive down checks.
+    const statusNs = (await h.mf.getDurableObjectNamespace("SERVICE_STATUS", "api")) as unknown as {
+      idFromName(name: string): unknown;
+      get(id: unknown): {
+        record(checks: { id: string; found: "up" | "degraded" | "down" }[]): Promise<void>;
+        view(ids: string[]): Promise<{ id: string; state: string; days: (number | null)[] }[]>;
+      };
+    };
+    const statusDo = statusNs.get(statusNs.idFromName("primary"));
+    const relayId = "relay:https://budget-test.example";
+    await statusDo.record([{ id: relayId, found: "degraded" }]);
+    const degradedView = (await statusDo.view([relayId]))[0]!;
+    assert.equal(degradedView.state, "degraded");
+    assert.equal(degradedView.days.at(-1), 0);
+    await statusDo.record([{ id: relayId, found: "down" }]);
+    assert.equal((await statusDo.view([relayId]))[0]!.state, "up");
+    await statusDo.record([{ id: relayId, found: "down" }]);
+    assert.equal((await statusDo.view([relayId]))[0]!.state, "down");
+
+    // 3. Future-dated rows (e.g., clock stepped backward) must never expand days past DAYS (30).
+    assert.equal((await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 2 * 86_400 }) })).status, 200);
+    await statusDo.record([{ id: "api", found: "up" }]);
+    assert.equal((await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: -2 * 86_400 }) })).status, 200);
+    const bounded = (await statusDo.view(["api"]))[0]!;
+    assert.equal(bounded.days.length, 30);
+
+    // 4. Null/non-object entries in incidents or labels, or non-integer issue numbers, are ignored instead of returning 500.
+    const token = await new SignJWT({
+      repository: "o/r",
+      repository_id: "42",
+      workflow_ref: "o/r/.github/workflows/status-incidents.yml@refs/heads/main",
+    })
+      .setProtectedHeader({ alg: "RS256", kid: "actions" })
+      .setIssuer("https://token.actions.githubusercontent.com")
+      .setAudience(h.origin)
+      .setIssuedAt()
+      .setExpirationTime("10 years")
+      .sign(privateKey);
+    const validIssue = {
+      number: 9,
+      html_url: "https://github.com/o/r/issues/9",
+      title: "Relay degraded",
+      body: "Checking routes.",
+      created_at: "2030-01-01T11:00:00Z",
+      closed_at: null,
+      labels: [null, "not-an-object", { name: "P1" }],
+    };
+    const sent = await h.fetch("/v1/status/incidents", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` },
+      body: JSON.stringify([null, "not-an-object", { ...validIssue, number: 1.5 }, validIssue]),
+    });
+    assert.equal(sent.status, 200);
+    assert.deepEqual((await status()).incidents, [
+      {
+        number: 9,
+        url: validIssue.html_url,
+        level: "P1",
+        title: validIssue.title,
+        body: validIssue.body,
+        start: validIssue.created_at,
+        end: null,
+      },
+    ]);
+  } finally {
+    await h.close();
+  }
+});
