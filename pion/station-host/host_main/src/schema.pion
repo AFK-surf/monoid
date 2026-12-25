@@ -339,6 +339,7 @@ fn open_schema_db_detail(
         ("table", "turn_sync_seq_meta"),
         ("index", "turn_sync_seq_thread"), ("index", "turn_sync_seq_session"),
         ("index", "turn_sync_seq_hist"),
+        ("index", "sessions_live_workspace"),
       ]
       // On a failed read, run all the original DDL.
       match db.has_schemas(objects) {
@@ -462,6 +463,10 @@ fn open_schema_db_detail(
       }
       if !existing.contains("station_home_ws") {
         let _ = db.exec(station_store::STATION_HOME_WS_DDL)
+      }
+      // (live non-empty session workspaces for process argument lookup (`#16705`, core_ddl): on a v13 store from before it)
+      if !existing.contains("sessions_live_workspace") {
+        let _ = db.exec(station_store::SESSIONS_LIVE_WORKSPACE_DDL)
       }
       if !existing.contains("turn_sync_seq") || !existing.contains("turn_sync_seq_meta") ||
       !existing.contains("turn_sync_seq_thread") || !existing.contains("turn_sync_seq_hist") ||
