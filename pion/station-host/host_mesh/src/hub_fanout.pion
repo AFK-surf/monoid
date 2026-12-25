@@ -431,6 +431,9 @@ fn hub_sleeping_of(mode : String, idle_ms : Int64) -> Option[HubSleeping] {
   Some(HubSleeping::{ state: station_mesh::HubSleepState::new(idle_ms), asked: "", asked_until: 0L, next_sample: 0L })
 }
 
+/// Whether this station sleeps when idle: `station_mesh::hub_mode_of`, for the parts that keep none of the mesh.
+pub fn is_serverless(config : base_codec::Json, env_mode : String) -> Bool { station_mesh::hub_mode_of(config, env_mode) == "serverless" }
+
 // A serverless station's idle wait (hub-sleep.ts `IDLE_MS`), shorter only where a test says so.
 fn hub_idle_ms(said : Option[String]) -> Int64 {
   match said {
