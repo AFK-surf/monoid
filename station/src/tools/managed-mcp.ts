@@ -161,6 +161,7 @@ export class ManagedMcp {
   private readonly dynamicServers = new Map<string, DynamicMcpSpec>();
   private running = false;
   private closed = false;
+  private closing: Promise<void> | null = null;
   private exposedList: ExposedEntry[] = [];
   /// Last-known local tools per configured static server name, persisted to `<data>/mcp-catalog.json`.
   private readonly localSnapshots = new Map<string, LocalSnapshotEntry>();
@@ -193,14 +194,18 @@ export class ManagedMcp {
     if (this.closed) return;
     this.running = true;
     await this.loadCatalog();
+    if (this.closed) return;
     await this.syncConfig();
+    if (this.closed) return;
     this.schedulePeerSyncAll();
   }
 
   /// Stops all managed servers without permanently closing the manager (e.g. when station leaves workspace).
   async stop(): Promise<void> {
     this.running = false;
+    if (this.closed) return;
     await this.enqueue(async () => {
+      if (this.closed) return;
       const closes: Promise<void>[] = [];
       for (const entry of this.servers.values()) {
         entry.generation++;
@@ -224,37 +229,49 @@ export class ManagedMcp {
   }
 
   /// Permanent shutdown (called in `AgentsLive` finalizer after `door.close`). Preserves disk snapshot across handovers.
-  async close(): Promise<void> {
-    if (this.closed) return;
+  close(): Promise<void> {
+    if (this.closing !== null) return this.closing;
     this.closed = true;
     this.running = false;
-    await this.fibers.close();
-    const closes: Promise<void>[] = [];
-    for (const entry of this.servers.values()) {
-      entry.generation++;
-      entry.cancelRetry?.();
-      entry.cancelRetry = null;
-      if (entry.client) {
-        const c = entry.client;
-        entry.client = null;
-        closes.push(c.close().catch(() => {}));
-      }
-      entry.tools = [];
-      entry.toolsTruncated = false;
-      entry.status = "stopped";
-    }
-    await Promise.all(closes);
-    this.servers.clear();
-    this.exposedList = [];
-    await this.flushPersist();
+    this.closing = (async () => {
+      const closeCurrent = async () => {
+        const closes: Promise<void>[] = [];
+        for (const entry of this.servers.values()) {
+          entry.generation++;
+          entry.cancelRetry?.();
+          entry.cancelRetry = null;
+          if (entry.client) {
+            const c = entry.client;
+            entry.client = null;
+            closes.push(c.close().catch(() => {}));
+          }
+          entry.tools = [];
+          entry.toolsTruncated = false;
+          entry.status = "stopped";
+        }
+        await Promise.all(closes);
+      };
+      await this.fibers.close();
+      // Abort open or connecting clients immediately so an in-flight syncQueue step cannot stall close().
+      await closeCurrent();
+      await this.enqueue(async () => {
+        await closeCurrent();
+        this.servers.clear();
+        this.exposedList = [];
+      });
+      await this.flushPersist();
+    })();
+    return this.closing;
   }
 
   /// Reconciles running servers against current `config.json` and active dynamic connect MCPs, and drops the kept
   /// snapshots of connects it no longer has (at start too: a connect deleted while the station was down).
   /// Never restarts active agent sessions; chats discover updated tools on demand via `tools/list` or `station_tool`.
   async syncConfig(): Promise<void> {
+    if (this.closed) return;
     let connects: Promise<void>[] = [];
     await this.enqueue(async () => {
+      if (this.closed) return;
       const raw = this.deps.config.raw();
       if (this.pruneUnconfiguredSnapshots(raw)) this.persistSoon();
       connects = await this.reconcile(this.effectiveEntries(raw));
@@ -285,8 +302,10 @@ export class ManagedMcp {
   /// A connect that says it has no MCP clears its server even when it has not registered since this station started:
   /// its snapshot, kept with its `source`, is declared until then.
   async clearDynamicServer(sourceKey: string): Promise<void> {
+    if (this.closed) return;
     let connects: Promise<void>[] = [];
     await this.enqueue(async () => {
+      if (this.closed) return;
       const removed = this.dynamicServers.get(sourceKey);
       if (!removed) {
         if (this.pruneSnapshotsOf(sourceKey)) {
@@ -325,6 +344,7 @@ export class ManagedMcp {
   /// Marks targets as `connecting` synchronously so non-blocking callers (e.g. HTTP routes) immediately see it.
   /// Keeps last-known tools across reconnect until the fresh `tools/list` succeeds.
   reload(name?: string): Promise<void> {
+    if (this.closed || !this.running) return Promise.resolve();
     const cfgNow = managedMcpConfig(this.deps.config.raw());
     const initialTargets = name ? (cfgNow[name] ? [name] : []) : Object.keys(cfgNow);
     for (const n of initialTargets) {
@@ -336,6 +356,7 @@ export class ManagedMcp {
       }
     }
     return this.enqueue(async () => {
+      if (this.closed || !this.running) return;
       const cfg = managedMcpConfig(this.deps.config.raw());
       const targets = name ? (cfg[name] ? [name] : []) : Object.keys(cfg);
       if (targets.length === 0) return;
@@ -355,6 +376,7 @@ export class ManagedMcp {
         }
       }
       await Promise.all(tasks);
+      if (this.closed) return;
       this.rebuildExposed();
       this.broadcastChanged();
       this.deps.onStatusChanged?.();
@@ -1040,7 +1062,11 @@ export class ManagedMcp {
   }
 
   private async flushPersist(): Promise<void> {
-    await this.persistQueue.catch(() => {});
+    while (true) {
+      const pending = this.persistQueue;
+      await pending.catch(() => {});
+      if (this.persistQueue === pending && !this.persistDirty) break;
+    }
   }
 
   // ── Background mesh peer sync ──────────────────────────────────────────────
@@ -1610,13 +1636,18 @@ export class ManagedMcp {
 
   private onUnexpectedFailure(entry: ServerEntry, gen: number, error: Error): void {
     if (entry.generation !== gen || this.closed || !this.running) return;
+    // Bump generation so a duplicate same-generation failure (e.g. stdio/SSE onExit + connect() rejection)
+    // is counted once, matching Pion `managed_mcp.pion` `failed_at`.
+    const retryGen = ++entry.generation;
     const now = this.fibers.now();
     const uptime = entry.connectedAt !== null ? now - entry.connectedAt : 0;
     if (entry.connectedAt !== null && uptime >= STABLE_RUN_MS) {
       entry.failures = 0;
     }
     entry.connectedAt = null;
+    const stale = entry.client;
     entry.client = null;
+    if (stale) void stale.close().catch(() => {});
     // Keep last-known `entry.tools` intact across transient disconnects/reconnects so `tools/list` never blanks;
     // reachability is enforced at `callTool` time.
     entry.error = error.message.slice(0, 500);
@@ -1647,7 +1678,7 @@ export class ManagedMcp {
     });
     entry.cancelRetry?.();
     entry.cancelRetry = this.fibers.after(delay, () => { // timer: a retry after a failure, with a backoff (managed MCP reconnect)
-      if (entry.generation !== gen || this.closed || !this.running) return;
+      if (entry.generation !== retryGen || this.closed || !this.running) return;
       entry.cancelRetry = null;
       return this.connectEntry(entry);
     });
