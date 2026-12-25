@@ -5,7 +5,7 @@
 //   - `borrow_retry.pion`: `BORROW_RETRIES`, `BORROW_STARTS`, `BORROW_AUTO_RESUMES`, `BORROW_TRIED`,
 //     `BORROW_REDELIVER`, `BORROW_AUTO_RESUME_QUEUE`
 //
-// `MID_TURN_WAITS` (`waiting_timers.pion:60`) intentionally remains a separate cross-thread
+// `MID_TURN_WAITS` (`waiting_timers.pion`) intentionally remains a separate cross-thread
 // `Mutex[Map[String, MidTurnWait]]` because runner threads mutate it via `slide_mid_turn_wait_at(input.data_slot, input.key)`
 // at `runner.pion:369`, `runner.pion:410`, and `bridge_common.pion:212` without holding `TurnOwner`.
 // `forget_session_retries(owner, key)` and `retry_handover_snapshot(owner)` compose both at a single boundary.
@@ -332,6 +332,16 @@ fn SessionRetries::handover_snapshot(self : SessionRetries, mid_waiting~ : Map[S
 fn forget_session_retries(owner : TurnOwner, key : String) -> Unit {
   owner.retries.forget_session(key)
   cancel_mid_turn_wait(owner, key)
+}
+
+// Archive cleanup: release `failed_input` only when a discarded redeliver timer was holding it
+// (leaving `given_up` and other unrelated holds untouched), then clear all retry/wait state.
+fn abandon_session_retries(owner : TurnOwner, key : String) -> Unit {
+  if owner.retries.net_redeliver_contains(key) || owner.retries.borrow_queue_contains(BorrowQueueKind::Redeliver, key) {
+    clear_failed_input(owner, key)
+    owner.inbox_changed = true
+  }
+  forget_session_retries(owner, key)
 }
 
 // Single typed projection for `handover_file.pion` spanning both `TurnOwner.retries` and `MID_TURN_WAITS`.

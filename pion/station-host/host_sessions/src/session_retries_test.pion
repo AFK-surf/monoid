@@ -2,6 +2,7 @@
 // data directories/session keys, single-shot `forget_session_retries` cleanup, and typed handover round-trip.
 
 import "base_codec"
+import "host_http"
 import "host_runtime"
 import "host_shim"
 import "sql_db"
@@ -38,6 +39,7 @@ test "session retries: two TurnOwner instances sharing the same data dir and key
   srt_populate_all(owner1, key, "agy", mono)
 
   // owner2 sees zero retry/probe/queue state from owner1 even with the exact same data dir and session key.
+  // Note: `MID_TURN_WAITS` remains a cross-thread global keyed by `owner.slot_key(key)` until Wave 1B-2.
   debug_assert(owner2.retries.sessions.is_empty(), "owner2 sessions map empty")
   debug_assert(owner2.retries.net_probes.is_empty(), "owner2 net_probes empty")
   debug_assert(net_failures_of(owner2, key) == 0, "owner2 net_retries == 0")
@@ -200,6 +202,126 @@ test "session retries: handover snapshot round-trips silent, net, and mid_turn_w
   forget_session_retries(next, "s_net")
   forget_session_retries(next, "s_mid")
   engine2.close()
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "session retries: delete 503 keeps net_redeliver and releases failed_input when due" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = nr_setup("retries-del-net")
+  let jobs = parity_jobs(dir)
+  let key = "s-del-net"
+  let ws = lw_mk_room(dir, "del-net")
+  lw_insert_session(db, key, "agy", ws, ws, "sid-del-net")
+  let mono : Int64 = 40_000L
+  fail_input(owner, key, "m-net")
+  net_redeliver_at(owner, key, "agy", mono + 5_000L)
+
+  // Full WaitPool (`most=0`) forces delete_session_deferred_at to return 503 before DB deletion commits.
+  let pool = WaitPool::new(1, 0)
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  let reply = delete_session_deferred_at(Some(w), 1000L, db, jobs, owner, key, None, None, None, CloseWaiter::Local(host_http::Pending::waiting(ch)), waits=Some(pool))
+  match reply {
+    Some(r) => debug_assert(r.status == 503, "expected 503 when WaitPool is full")
+    None => panic("expected immediate 503 reply")
+  }
+  debug_assert(net_redeliver_held(owner, key), "503 delete must keep net_redeliver")
+  debug_assert(owner.failed_input.contains(key), "503 delete must keep failed_input until redeliver fires")
+
+  let due = net_redeliver_due(owner, mono + 5_000L)
+  debug_assert(due == [key], "net_redeliver still fires when due after 503")
+  debug_assert(!owner.failed_input.contains(key), "failed_input released when net_redeliver fires")
+
+  forget_session_retries(owner, key)
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "session retries: delete 503 keeps MID_TURN_WAITS and still wakes active turn when due" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = nr_setup("retries-del-mid")
+  let jobs = parity_jobs(dir)
+  let key = "s-del-mid"
+  let ws = lw_mk_room(dir, "del-mid")
+  lw_insert_session(db, key, "claude", ws, ws, "sid-del-mid")
+  r2_seed_turn(db, key, "t-mid", "cc1", "message", 1000L)
+  debug_assert(db.run("UPDATE turns SET declared='waiting',wait_seconds=60,state_seq=2 WHERE id='t-mid'", []).is_ok(), "mark waiting")
+  let mono : Int64 = 50_000L
+  let run = Running::{ ..r2_make_run("cc1", "t-mid", ["cc1"]), steerable: true }
+  owner.active.set(key, run)
+  arm_mid_turn_wait(owner, key, "t-mid", 60L, mono, decl_seq=2L)
+
+  let pool = WaitPool::new(1, 0)
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  let reply = delete_session_deferred_at(Some(w), 1500L, db, jobs, owner, key, None, None, None, CloseWaiter::Local(host_http::Pending::waiting(ch)), waits=Some(pool))
+  match reply {
+    Some(r) => debug_assert(r.status == 503, "expected 503 when WaitPool is full")
+    None => panic("expected immediate 503 reply")
+  }
+  debug_assert(mid_turn_wait_left(owner, key, "t-mid", mono + 1000L).is_some(), "503 delete must keep MID_TURN_WAITS")
+  let woken = poll_mid_turn_waits(db, owner, mono + 60_000L, now_wall_ms=61_500L)
+  debug_assert(woken == 1, "active mid-turn wait still wakes after 503 delete")
+
+  forget_session_retries(owner, key)
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "session retries: archive abandons redeliver timers before unarchive while preserving unrelated failed_input" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = nr_setup("retries-archive")
+  let jobs = parity_jobs(dir)
+  let events = mk_test_member_events(dir, db)
+  let remoting = open_remoting(w, engine, dir, dir, 8080, db, jobs, owner.notices, None, owner.box, owner.events, None)
+  let mono : Int64 = 70_000L
+
+  // Case 1: net_redeliver holds failed_input -> archive releases it before drain_archived & unarchive.
+  let k_net = "s-arch-net"
+  let ws_net = lw_mk_room(dir, "arch-net")
+  lw_insert_session(db, k_net, "agy", ws_net, ws_net, "sid-arch-net")
+  fail_input(owner, k_net, "m-net")
+  net_redeliver_at(owner, k_net, "agy", mono + 30_000L)
+  owner.inbox_changed = false
+  debug_assert(archive_chat_at(db, jobs, owner, None, k_net, 2000L).is_ok(), "archive net session")
+  debug_assert(!net_redeliver_held(owner, k_net), "net_redeliver cleared on archive")
+  debug_assert(!owner.failed_input.contains(k_net), "net failed_input released on archive")
+  debug_assert(owner.inbox_changed, "inbox_changed flagged on net release")
+  drain_archived(w, db, owner, remoting, None, None)
+  debug_assert(show_again_at(db, owner, events, k_net, 2100L).is_ok(), "unarchive net session")
+  debug_assert(!owner.failed_input.contains(k_net), "net failed_input stays released after unarchive")
+
+  // Case 2: borrow_redeliver holds failed_input -> archive releases it before drain_archived & unarchive.
+  let k_bor = "s-arch-bor"
+  let ws_bor = lw_mk_room(dir, "arch-bor")
+  lw_insert_session(db, k_bor, "claude", ws_bor, ws_bor, "sid-arch-bor")
+  fail_input(owner, k_bor, "m-bor")
+  let item = BorrowRetry::{ key: k_bor, host: "host-a", cache: "prof-a\nws1", turn: "t-bor", tid: 1L, due_mono_ms: mono + 15_000L, scheduled_at: 2000L }
+  owner.retries.borrow_queue_set(BorrowQueueKind::Redeliver, k_bor, item)
+  owner.inbox_changed = false
+  debug_assert(archive_chat_at(db, jobs, owner, None, k_bor, 2200L).is_ok(), "archive borrow session")
+  debug_assert(!owner.retries.borrow_queue_contains(BorrowQueueKind::Redeliver, k_bor), "borrow_redeliver cleared on archive")
+  debug_assert(!owner.failed_input.contains(k_bor), "borrow failed_input released on archive")
+  debug_assert(owner.inbox_changed, "inbox_changed flagged on borrow release")
+  drain_archived(w, db, owner, remoting, None, None)
+  debug_assert(show_again_at(db, owner, events, k_bor, 2300L).is_ok(), "unarchive borrow session")
+  debug_assert(!owner.failed_input.contains(k_bor), "borrow failed_input stays released after unarchive")
+
+  // Case 3: failed_input held for an unrelated reason (given_up, no redeliver timer) must NOT be cleared on archive.
+  let k_gu = "s-arch-gu"
+  let ws_gu = lw_mk_room(dir, "arch-gu")
+  lw_insert_session(db, k_gu, "claude", ws_gu, ws_gu, "sid-arch-gu")
+  fail_input(owner, k_gu, "m-gu")
+  owner.failover.given_up.set(k_gu, "m-gu")
+  owner.inbox_changed = false
+  debug_assert(archive_chat_at(db, jobs, owner, None, k_gu, 2400L).is_ok(), "archive given_up session")
+  debug_assert(owner.failed_input.contains(k_gu), "given_up failed_input preserved on archive")
+  debug_assert(owner.failover.given_up.get(k_gu) == Some("m-gu"), "given_up entry preserved on archive")
+  debug_assert(!owner.inbox_changed, "inbox_changed not flagged when no redeliver timer existed")
+  drain_archived(w, db, owner, remoting, None, None)
+
   engine.close()
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)

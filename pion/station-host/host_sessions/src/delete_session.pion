@@ -771,6 +771,7 @@ fn start_delete_local_session_at(
       owner.notices.forget_calls(key)
       link_dropped(owner,key,now)
       background_forgotten(owner, key)
+      forget_session_retries(owner, key)
       match w { Some(world) => end_archived_site_signins(world,db,owner,key); None => () }
       if let Some(browser) = connects { browser.archive_browser(key) }
       let _ = owner.device_tunnels.close(key, None)
@@ -807,7 +808,6 @@ fn delete_session_deferred_at(
     if !c.deletions_open() { return Some(delete_during_shutdown()) }
   }
   abandon_waiting(owner, key)
-  forget_session_retries(owner, key)
   if let Some(uc) = owner.cmft.counter {
     if !uc.is_dead() && !owner.rooms.has_usage_wait(key) && session_has_exclusive_transcripts(db, key) {
       let gen = uc.changed_seq(key)
